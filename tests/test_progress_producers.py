@@ -108,9 +108,11 @@ class TestIngestProgress:
         assert resolved.message == ("1 adapter(s)" if adapter_names else f"{len(result.adapters)} adapter(s)")
 
     def test_auto_index_tail_reports_under_its_own_group(self, tmp_path, backend):
+        from siftd.config import set_config
         from siftd.paths import embeddings_db_path
 
         db = _make_main_db(tmp_path / "main.db", count=1)
+        set_config("db.path", str(db))
         assert build_index(db_path=db)["chunks_added"] == 1
         ClaudeSession(tmp_path).build()
         events = []

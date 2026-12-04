@@ -1848,6 +1848,12 @@ embed = [
     { name = "onnxruntime" },
     { name = "tokenizers" },
 ]
+embed-local = [
+    { name = "fastembed" },
+    { name = "huggingface-hub" },
+    { name = "onnxruntime" },
+    { name = "tokenizers" },
+]
 mcp = [
     { name = "mcp" },
 ]
@@ -1862,13 +1868,16 @@ requires-dist = [
     { name = "asyncssh" },
     { name = "chardet", marker = "extra == 'dev'", specifier = "<6" },
     { name = "fastembed", marker = "extra == 'embed'" },
+    { name = "fastembed", marker = "extra == 'embed-local'" },
     { name = "httpx" },
     { name = "huggingface-hub", marker = "extra == 'embed'" },
+    { name = "huggingface-hub", marker = "extra == 'embed-local'" },
     { name = "litestar", extras = ["standard"], marker = "extra == 'serve'" },
     { name = "mcp", marker = "extra == 'mcp'", specifier = ">=1.12,<2" },
     { name = "mistune", specifier = ">=3.0" },
     { name = "numpy" },
     { name = "onnxruntime", marker = "extra == 'embed'" },
+    { name = "onnxruntime", marker = "extra == 'embed-local'" },
     { name = "painted", specifier = ">=0.4.0" },
     { name = "playwright", marker = "extra == 'browser'", specifier = "==1.63.0" },
     { name = "prysk", marker = "extra == 'dev'" },
@@ -1879,11 +1888,12 @@ requires-dist = [
     { name = "ruff", marker = "extra == 'dev'", specifier = ">=0.4" },
     { name = "syrupy", marker = "extra == 'dev'" },
     { name = "tokenizers", marker = "extra == 'embed'" },
+    { name = "tokenizers", marker = "extra == 'embed-local'" },
     { name = "tomlkit" },
     { name = "ty", marker = "extra == 'dev'" },
     { name = "uvicorn", marker = "extra == 'serve'" },
 ]
-provides-extras = ["mcp", "embed", "serve", "dev", "browser"]
+provides-extras = ["mcp", "embed-local", "embed", "serve", "dev", "browser"]
 
 [[package]]
 name = "six"

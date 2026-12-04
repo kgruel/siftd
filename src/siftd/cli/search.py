@@ -7,15 +7,15 @@ Supports three engines, selected via --mode:
 """
 
 import argparse
+import sqlite3
 import sys
-from dataclasses import asdict
 from pathlib import Path
 
 from siftd.cli._common import _parse_turns_range, add_anchor_window_args, resolve_db
 from siftd.cli._filters import extract_filter_args
 from siftd.errors import UserInputError
 from siftd.output import status
-from siftd.paths import embeddings_db_path
+from siftd.paths import resolve_embed_db
 
 
 def _print_empty_json_results(args, query: str, db: Path, *, mode: str = "fts", caveats: list | None = None) -> None:
@@ -63,7 +63,7 @@ def cmd_search(args) -> int:
     from siftd.api import embeddings_available
 
     db = resolve_db(args)
-    embed_db = embeddings_db_path()
+    embed_db = resolve_embed_db(db)
 
     if not db.exists():
         status.db_missing(db)
@@ -128,20 +128,44 @@ def cmd_search(args) -> int:
     from siftd.api.search import EmbeddingsRequiredError, resolve_search_mode
 
     requested_mode = getattr(args, "mode", "auto")
-    has_embeddings = embeddings_available() and embed_db.exists()
+    has_embeddings = embeddings_available() and embed_db is not None and embed_db.exists()
 
     # Explicit semantic/hybrid without embeddings: surface the precise reason
-    # (extra missing vs index missing). Keep stdout clean so `--json | jq` stays
-    # valid — human text to stderr, structured error envelope on stdout.
+    # (unpaired --db vs backend unconfigured vs index missing). Keep stdout clean
+    # so `--json | jq` stays valid — human text to stderr, structured error envelope
+    # on stdout.
     if requested_mode in ("semantic", "hybrid") and not has_embeddings and not facet_only:
         import json
-        if not embeddings_available():
+
+        if embed_db is None:
             if args.json:
-                print(json.dumps({"error": f"Mode '{requested_mode}' requires an embedding backend. Configure embed.backend or run 'siftd install embed'"}))
+                print(
+                    json.dumps({
+                        "error": f"Mode '{requested_mode}' cannot run: alternate --db has no paired embeddings database.",
+                    })
+                )
+            else:
+                status.error(
+                    f"Mode '{requested_mode}' cannot run: alternate --db has no paired embeddings database.",
+                    hint="Set db.path and embed.db_path in config, or use --mode fts.",
+                )
+        elif not embeddings_available():
+            if args.json:
+                print(
+                    json.dumps({
+                        "error": (
+                            f"Mode '{requested_mode}' requires an embedding backend. "
+                            "Configure embed.backend or run 'siftd install embed-local'."
+                        ),
+                    })
+                )
             else:
                 status.error(
                     f"Mode '{requested_mode}' requires an embedding backend.",
-                    hint="Configure embed.backend, or run 'siftd install embed' for the local backend.",
+                    hint=(
+                        "Configure embed.backend (e.g. voyage, ollama), or run "
+                        "'siftd install embed-local' and set embed.backend = fastembed."
+                    ),
                 )
         else:
             if args.json:
@@ -162,13 +186,6 @@ def cmd_search(args) -> int:
     except ValueError as e:
         status.error(str(e))
         return 1
-
-    # Explicit `--mode fts` uses the dedicated lean keyword path (which warns
-    # about embeddings-only flags). auto-resolved fts (no embeddings installed)
-    # stays on the main path below, keeping full view/flag support — it just
-    # ranks by FTS5 instead of semantic.
-    if requested_mode == "fts" and not facet_only:
-        return _search_fts_only(args, db, query, filters)
 
     from siftd.api.dispatch import (
         Operation,
@@ -271,6 +288,18 @@ def cmd_search(args) -> int:
     if view_result is None:
         try:
             view_result, caveats = execute_for_render(op)
+        except sqlite3.OperationalError as e:
+            err_msg = str(e).lower()
+            if "no such table" in err_msg and "fts" in err_msg:
+                status.error("FTS index not found.", hint="Run 'siftd ingest' first.")
+            elif "fts5" in err_msg or "syntax" in err_msg:
+                status.error(
+                    f"Invalid search query: {e}",
+                    hint="Check your search query for syntax errors.",
+                )
+            else:
+                status.error(f"Database error: {e}")
+            return 1
         except (RuntimeError, ValueError) as e:
             status.error(str(e))
             return 1
@@ -331,175 +360,6 @@ def cmd_search(args) -> int:
         if isinstance(args.refs, str):
             filter_basenames = [b.strip() for b in args.refs.split(",") if b.strip()]
         print_refs_content(all_refs, filter_basenames)
-
-    return 0
-
-
-def _search_fts_only(args, db: Path, query: str, filters=None) -> int:
-    """FTS5-only search mode — keyword search without embeddings."""
-    import sqlite3
-
-    from painted import Fidelity
-
-    from siftd.api.dispatch import Operation, deserialize_caveats, execute_for_render
-    from siftd.cli._common import fidelity_from_args
-
-    # Warn about flags that are ignored in FTS5-only mode
-    unsupported_flags = []
-    if args.view == "thread":
-        unsupported_flags.append("--view=thread")
-    if args.view == "conversations":
-        unsupported_flags.append("--view=conversations")
-    if args.full:
-        unsupported_flags.append("--full")
-    if args.verbose:
-        unsupported_flags.append("--verbose/-v")
-    if args.select == "first":
-        unsupported_flags.append("--select=first")
-    if args.refs:
-        unsupported_flags.append("--refs")
-    if args.format:
-        unsupported_flags.append("--format")
-
-    if unsupported_flags:
-        flags_str = ", ".join(unsupported_flags)
-        status.warning(f"{flags_str} ignored in FTS5 mode (requires embeddings)")
-
-    # Compose filters
-    if filters is None:
-        filters = extract_filter_args(args)
-
-    # Validate the output format up front — fail fast before any search work,
-    # matching cmd_search (the slice-3 fail-fast principle). fmt is consumed by
-    # the non-empty render below; the empty path emits a manual envelope.
-    from siftd.output.format_registry import select_format
-
-    try:
-        fmt = select_format(
-            name=getattr(args, "format", None),
-            json_mode=args.json,
-            is_tty=sys.stdout.isatty(),
-        )
-    except ValueError as e:
-        status.error(str(e))
-        return 1
-    fidelity = Fidelity()
-
-    from siftd.api.search import search_view
-
-    op = Operation(
-        path="/api/v1/search",
-        method="GET",
-        fn=search_view,
-        params={
-            "q": query,
-            "db_path": db,
-            "n": args.limit,
-            "mode": "fts",
-            "requested_mode": "fts",
-            "workspace": filters.workspace,
-            "model": filters.model,
-            "since": filters.since,
-            "before": filters.before,
-            "tag": filters.tag,
-            "all_tags": filters.all_tags,
-            "no_tag": filters.no_tag,
-            "tag_kind": filters.tag_kind,
-            "owner": filters.owner,
-            "tool": filters.tool,
-            "tool_tag": filters.tool_tag,
-            "exclude_active": not args.no_exclude_active,
-            "include_derivative": args.include_derivative,
-            "raw_fts": getattr(args, "raw_fts", False),
-            # FTS only ever produces the chunks shape; the embeddings-dependent
-            # recipe steps (views/threshold/select/full) were warned-and-dropped
-            # above. --sort and --around still apply.
-            "view": "chunks",
-            "sort": args.sort,
-            "around": getattr(args, "around", None),
-            "turns": getattr(args, "turns_range", None),
-        },
-        render_method="search",
-        fidelity=fidelity_from_args(args),
-        db=db,
-    )
-
-    from siftd.api.dispatch import from_wire
-
-    caveats: list = []
-    view_result = None
-    # --refs forces local (file content never rides the wire); else delegate and
-    # reconstruct the SearchView, indistinguishable from local execution.
-    if not args.refs and _can_delegate_to_serve(args, db=db):
-        from siftd.serve.client import ServeRequest4xx
-        from siftd.serve.delegation import print_serve_4xx, try_serve
-        try:
-            body = try_serve(op)
-        except ServeRequest4xx as e:
-            print_serve_4xx(e)
-            return 1
-        if isinstance(body, dict):
-            # I5: surface the server's caveats on the delegated path.
-            caveats = deserialize_caveats(body)
-            view_result = from_wire(op, body)
-
-    if view_result is None:
-        try:
-            view_result, caveats = execute_for_render(op)
-        except sqlite3.OperationalError as e:
-            err_msg = str(e).lower()
-            if "no such table" in err_msg and "fts" in err_msg:
-                status.error("FTS index not found.", hint="Run 'siftd ingest' first.")
-            elif "fts5" in err_msg or "syntax" in err_msg:
-                status.error(f"Invalid search query: {e}", hint="Check your search query for syntax errors.")
-            else:
-                status.error(f"Database error: {e}")
-            return 1
-
-    import json as json_mod
-
-    # Empty results don't need a formatter — emit the manual FTS envelope (or
-    # text) and return before validating --format (which is ignored in FTS mode
-    # anyway), preserving the prior no-results behavior.
-    if not view_result.results:
-        if args.json:
-            out = {
-                "query": query,
-                "mode": "fts",
-                "view": "chunks",
-                "results": [],
-                "caveats": [asdict(c) for c in caveats],
-            }
-            if unsupported_flags:
-                out["warnings"] = [
-                    f"{flag} ignored in FTS5 mode (requires embeddings)"
-                    for flag in unsupported_flags
-                ]
-            print(json_mod.dumps(out, indent=2))
-        else:
-            status.info(f"No results for: {query}")
-            status.caveats(caveats)
-        return 0
-
-    if view_result.n_skipped > 0:
-        status.info(
-            f"filtered {view_result.n_skipped} result(s) without --around phrase '{args.around}' in conversation"
-        )
-
-    output = fmt.render_search(view_result, fidelity, query=query, mode="fts", caveats=caveats)
-    if isinstance(output, dict):
-        if unsupported_flags:
-            output["warnings"] = [
-                f"{flag} ignored in FTS5 mode (requires embeddings)"
-                for flag in unsupported_flags
-            ]
-        print(json_mod.dumps(output, indent=2, default=str))
-    else:
-        from siftd.output.painted_bridge import emit_output
-
-        emit_output(output)
-        if not isinstance(output, str):
-            status.caveats(caveats)
 
     return 0
 
@@ -590,8 +450,9 @@ def build_search_parser(subparsers) -> None:
         help="Search conversations (auto-selects FTS5 or semantic based on embed.backend)",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""Auto-selects the engine: hybrid (FTS5 + semantic) when an embedding
-backend is configured, else FTS5 keyword search. Set embed.backend for a remote
-provider, or run 'siftd install embed' for the local backend.
+backend is configured, else FTS5 keyword search. Configure embed.backend
+(e.g. voyage, openai, ollama), or run 'siftd install embed-local' and set
+embed.backend = fastembed for local CPU embeddings.
 
 examples:
   siftd search "error handling"                   # auto (hybrid or FTS5)

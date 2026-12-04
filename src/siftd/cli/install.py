@@ -1,8 +1,10 @@
 """CLI handler for 'siftd install' — install optional extras and bundled components."""
 
 import argparse
+import importlib
 import importlib.resources
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -71,7 +73,7 @@ def detect_install_method() -> str:
 
 
 def embed_installed() -> bool:
-    """Check if embed dependencies are already installed."""
+    """Check if embed-local dependencies are already installed."""
     from importlib.util import find_spec
 
     return find_spec("fastembed") is not None
@@ -258,7 +260,7 @@ def _installed_extras() -> set[str]:
     """
     extras: set[str] = set()
     if embed_installed():
-        extras.add("embed")
+        extras.add("embed-local")
     if _serve_installed():
         extras.add("serve")
     if mcp_installed():
@@ -266,25 +268,65 @@ def _installed_extras() -> set[str]:
     return extras
 
 
+def _warm_local_model() -> None:
+    """Pre-download the default local ONNX model into fastembed_cache_dir()."""
+    if os.environ.get("SIFTD_SKIP_MODEL_WARM") == "1":
+        return
+    from siftd.paths import fastembed_cache_dir
+
+    try:
+        importlib.invalidate_caches()
+        target = fastembed_cache_dir()
+        target.mkdir(parents=True, exist_ok=True)
+        try:
+            from loguru import logger as _loguru_logger
+
+            _loguru_logger.disable("fastembed")
+        except ImportError:
+            pass
+        from fastembed import TextEmbedding
+
+        TextEmbedding(
+            model_name="BAAI/bge-small-en-v1.5",
+            cache_dir=str(target),
+            local_files_only=False,
+        )
+    except Exception as exc:
+        status.warning(
+            f"Could not pre-download local embedding model: {exc}",
+            hint=(
+                "If HuggingFace is blocked, set HF_ENDPOINT or embed.model_path, "
+                "or use an API/Ollama backend (embed.backend = voyage|openai|ollama) "
+                "with no download required."
+            ),
+        )
+
+
 def _install_embed(args) -> int:
-    """Install embed optional dependencies."""
-    return _run_extra_install(
+    """Install embed-local optional dependencies and warm the default model."""
+    steps = [
+        "siftd config set embed.backend fastembed   # enable local CPU backend",
+        "siftd embed                                # build embeddings index",
+        'siftd search "query"                       # search',
+    ]
+    rc = _run_extra_install(
         args,
-        "embed",
+        "embed-local",
         is_installed=embed_installed,
         already=InstallOutcome(
-            "Embed dependencies already installed.",
+            "Local embedding dependencies already installed.",
             "Semantic search is ready:",
-            ["siftd embed             # build embeddings index",
-             'siftd search "query"    # search'],
+            steps,
         ),
         success=InstallOutcome(
-            "Embed dependencies installed successfully.",
+            "Local embedding dependencies installed successfully.",
             "Next steps:",
-            ["siftd embed             # build embeddings index",
-             'siftd search "query"    # search'],
+            steps,
         ),
     )
+    if rc == 0 and not getattr(args, "dry_run", False) and embed_installed():
+        _warm_local_model()
+    return rc
 
 
 def mcp_installed() -> bool:
@@ -545,7 +587,7 @@ def cmd_install(args) -> int:
         print_definitions([
             ("skill", "Teach your agent to use siftd (supports multiple harnesses)"),
             ("plugin", "Full Claude Code plugin: skill + hooks + commands"),
-            ("embed", "Semantic search dependencies"),
+            ("embed-local", "Local CPU embedding runtime (fastembed); API/Ollama need no extra"),
             ("mcp", "Local agent search tools over stdio"),
             ("serve", "HTTP server dependencies"),
         ])
@@ -563,6 +605,12 @@ def cmd_install(args) -> int:
         return 0
 
     if args.extra == "embed":
+        status.warning(
+            "Extra 'embed' is deprecated and will be removed in 1.0.0.",
+            hint="Use 'siftd install embed-local' instead. (API and Ollama backends need no extra.)",
+        )
+        return _install_embed(args)
+    elif args.extra == "embed-local":
         return _install_embed(args)
     elif args.extra == "serve":
         return _install_serve(args)
@@ -592,15 +640,15 @@ def build_install_parser(subparsers) -> None:
   siftd install skill --harness pi_agent      # Pi Agent skill
   siftd install plugin                        # full Claude Code plugin
   siftd install plugin --scope project        # plugin for current project only
-  siftd install embed                         # semantic search dependencies
+  siftd install embed-local                   # local CPU embedding runtime (fastembed)
   siftd install serve                         # HTTP server dependencies""",
     )
     p_install.add_argument(
         "extra",
         nargs="?",
         default=None,
-        choices=["embed", "serve", "mcp", "skill", "plugin"],
-        help="Component to install (skill: search workflow, plugin: skill + hooks + commands, embed: semantic search, serve: HTTP server, mcp: agent search tools)",
+        choices=["embed-local", "embed", "serve", "mcp", "skill", "plugin"],
+        help="Component to install (skill: search workflow, plugin: skill + hooks + commands, embed-local: local CPU embedding runtime (fastembed); API/Ollama need no extra, serve: HTTP server, mcp: agent search tools)",
     )
     p_install.add_argument(
         "--dry-run",

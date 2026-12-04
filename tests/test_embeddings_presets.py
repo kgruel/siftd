@@ -74,6 +74,20 @@ def test_strength_defaults_weak_when_omitted():
     assert parsed["plain"].strength == "weak"
 
 
+def test_requires_api_key_classification():
+    loaded = presets.load_presets()
+    for name in ("voyage", "openai", "gemini", "jina", "mistral"):
+        assert loaded[name].requires_api_key is True
+    for name in ("ollama", "custom"):
+        assert loaded[name].requires_api_key is False
+
+
+def test_requires_api_key_defaults_false_when_omitted():
+    parsed = presets._parse_toml('[[preset]]\nname = "plain"\nbase_url = "https://x/v1"\nintent_style = "none"\n')
+    assert parsed["plain"].requires_api_key is False
+
+
+
 def test_unknown_strength_rejected():
     bad = '[[preset]]\nname = "b"\nbase_url = "https://x/v1"\nintent_style = "none"\nstrength = "mighty"\n'
     with pytest.raises(ValueError, match="unknown strength 'mighty'"):

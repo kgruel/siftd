@@ -95,3 +95,10 @@ def test_the_scanners_see_what_they_check(tmp_path):
     assert _PROMISE.search("Deprecated, no effect (removed in 0.13.0)")
     assert _PROMISE.search("accepted through v0.9.x and removed in v0.10.0.")
     assert not _PROMISE.search("removed in a later release")
+
+
+def test_embed_extra_alias_matches_embed_local_while_on_ledger():
+    if "EMBED_EXTRA_REMOVAL" not in _ledger():
+        return
+    optional = tomllib.loads((REPO / "pyproject.toml").read_text())["project"]["optional-dependencies"]
+    assert optional["embed"] == optional["embed-local"]

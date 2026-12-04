@@ -47,7 +47,7 @@ src/siftd/
 ├── data/           # Version-controlled reference data (pricing.toml)
 ├── doctor/         # Health check system (per-check modules)
 ├── domain/         # Domain models (Conversation, Usage, events)
-├── embeddings/     # Semantic search (optional [embed] extra)
+├── embeddings/     # Semantic search (API/Ollama in base; optional [embed-local] extra for ONNX)
 ├── ingestion/      # Ingest orchestration over adapters
 ├── output/         # Format registry, terminal/markdown/json/html renderers
 ├── peek/           # Live session introspection (bypasses DB)

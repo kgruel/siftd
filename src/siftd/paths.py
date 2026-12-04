@@ -40,6 +40,14 @@ def cache_dir() -> Path:
     return base / APP_NAME
 
 
+def fastembed_cache_dir() -> Path:
+    """Return the fastembed model cache directory (~/.cache/siftd/fastembed)."""
+    env = os.environ.get("FASTEMBED_CACHE_PATH")
+    if env:
+        return Path(env).expanduser()
+    return cache_dir() / "fastembed"
+
+
 def state_dir() -> Path:
     """Return the state directory (~/.local/state/siftd)."""
     base = _get_xdg_path("XDG_STATE_HOME", "~/.local/state")
@@ -178,6 +186,19 @@ def embeddings_db_path() -> Path:
                     if override:
                         return Path(override).expanduser()
     return data_dir() / "embeddings.db"
+
+
+def resolve_embed_db(db: Path, explicit_embed_db: Path | None = None) -> Path | None:
+    """Resolve the embeddings DB paired with ``db``, or None if unpaired.
+
+    Returns ``explicit_embed_db`` if given, ``embeddings_db_path()`` when
+    ``db`` matches the configured default database, else ``None``.
+    """
+    if explicit_embed_db is not None:
+        return Path(explicit_embed_db).expanduser()
+    if Path(db).expanduser().resolve() == db_path().expanduser().resolve():
+        return embeddings_db_path()
+    return None
 
 
 def inbox_dir() -> Path:

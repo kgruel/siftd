@@ -13,13 +13,15 @@ from conftest import FIXTURES_DIR
 import siftd.cli.data as data_cli
 from siftd.cli import main
 from siftd.cli.data import _AdapterCounts, _IngestJsonRenderer, _IngestTextRenderer
+from siftd.ingestion import IngestEvent, IngestStats
+
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
 
 
 @dataclass
-class FakeEvent:
+class FakeEvent(IngestEvent):
     """Minimal IngestEvent stand-in for renderer tests."""
 
     adapter: str = "test_adapter"
@@ -39,7 +41,7 @@ class FakeEvent:
 
 
 @dataclass
-class FakeStats:
+class FakeStats(IngestStats):
     """Minimal IngestStats stand-in for renderer tests."""
 
     files_found: int = 10
@@ -51,12 +53,8 @@ class FakeStats:
     prompts: int = 10
     responses: int = 10
     tool_calls: int = 3
-    by_harness: dict = None
+    by_harness: dict = field(default_factory=dict)
     refused_adoptions: list = field(default_factory=list)
-
-    def __post_init__(self):
-        if self.by_harness is None:
-            self.by_harness = {}
 
 
 # ---------------------------------------------------------------------------
@@ -470,6 +468,22 @@ class TestCmdIngest:
         assert "Rebuilding FTS index" not in err
         assert "FTS index rebuilt" not in err
         assert "quieted" in err
+
+    def test_ingest_no_embed_passes_flag_to_run_ingest(self, tmp_path, monkeypatch):
+        called_args = []
+        monkeypatch.setattr(
+            "siftd.api.run_ingest",
+            lambda **kwargs: called_args.append(kwargs) or SimpleNamespace(
+                skipped_locked=False, stats=FakeStats(), elapsed_ms=None,
+                adapters=[], adapter_tiers={}, disabled_adapters=[],
+                dropin_failures=[], auto_index=None,
+            ),
+        )
+        assert main(["--db", str(tmp_path / "db"), "ingest", "--no-embed"]) == 0
+        assert called_args[-1]["no_embed"] is True
+
+        assert main(["--db", str(tmp_path / "db"), "ingest"]) == 0
+        assert called_args[-1]["no_embed"] is False
 
 
 class TestCmdIngestAlreadyRunning:
@@ -895,6 +909,7 @@ class TestDoctorFixPendingTagsRecovery:
     def pending_db(self, tmp_path):
         """A DB with ingested conversations and a queue of unapplied tags."""
         from conftest import conversation_id, make_db
+
         from siftd.storage.sessions import queue_tag
         from siftd.storage.sqlite import open_database
 

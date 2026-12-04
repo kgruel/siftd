@@ -23,11 +23,39 @@ import shutil
 import sqlite3
 import string
 import sys
+import tempfile
 import time
 from contextlib import closing, contextmanager
 from pathlib import Path
 
 import pytest
+
+from siftd.domain.models import (
+    ContentBlock,
+    Conversation,
+    Harness,
+    Prompt,
+    Response,
+    Usage,
+)
+from siftd.domain.source import Source
+from siftd.storage.sqlite import (
+    create_database,
+    get_or_create_harness,
+    get_or_create_model,
+    get_or_create_provider,
+    get_or_create_tool,
+    get_or_create_workspace,
+    insert_conversation,
+    insert_prompt,
+    insert_prompt_content,
+    insert_response,
+    insert_response_content,
+    insert_tool_call,
+    record_ingested_file,
+)
+from siftd.storage.tags import apply_tag, get_or_create_tag
+from siftd.storage.usage_rollup import rebuild_rollups
 
 
 @contextmanager
@@ -101,6 +129,16 @@ def _sandbox_db_home(tmp_path, monkeypatch):
     monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "_xdg_data"))
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "_xdg_config"))
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "_xdg_state"))
+    if "FASTEMBED_CACHE_PATH" not in os.environ:
+        candidates = [
+            Path.home() / ".cache" / "siftd" / "fastembed",
+            Path(tempfile.gettempdir()) / "fastembed_cache",
+        ]
+        chosen = next(
+            (p for p in candidates if p.is_dir() and any(p.iterdir())),
+            candidates[0],
+        )
+        monkeypatch.setenv("FASTEMBED_CACHE_PATH", str(chosen))
     # XDG_CACHE_HOME for the same reason: the dashboard's stats read-through
     # writes the cache file; without this, tests pollute ~/.cache/siftd.
     monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "_xdg_cache"))
@@ -202,33 +240,6 @@ def _reset_painted_icons():
     yield
     use_icons(snapshot)
 
-
-from siftd.domain.models import (
-    ContentBlock,
-    Conversation,
-    Harness,
-    Prompt,
-    Response,
-    Usage,
-)
-from siftd.domain.source import Source
-from siftd.storage.sqlite import (
-    create_database,
-    get_or_create_harness,
-    get_or_create_model,
-    get_or_create_provider,
-    get_or_create_tool,
-    get_or_create_workspace,
-    insert_conversation,
-    insert_prompt,
-    insert_prompt_content,
-    insert_response,
-    insert_response_content,
-    insert_tool_call,
-    record_ingested_file,
-)
-from siftd.storage.tags import apply_tag, get_or_create_tag
-from siftd.storage.usage_rollup import rebuild_rollups
 
 FIXTURES_DIR = Path(__file__).parent / "fixtures"
 
@@ -620,7 +631,7 @@ def make_test_adapter(
                 yield Source(kind="file", location=location)
 
     if harness_log_format is not None:
-        _Adapter.HARNESS_LOG_FORMAT = harness_log_format
+        setattr(_Adapter, "HARNESS_LOG_FORMAT", harness_log_format)
     return _Adapter
 
 

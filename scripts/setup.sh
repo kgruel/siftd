@@ -53,15 +53,15 @@ main() {
     # Optional: embeddings setup
     if [ $with_embed -eq 1 ]; then
         log_info "Installing embeddings dependencies..."
-        uv sync --extra dev --extra embed --quiet
+        uv sync --extra dev --extra embed-local --quiet
 
         log_info "Warming fastembed cache (downloading model)..."
-        uv run python -c "from fastembed import TextEmbedding; TextEmbedding(model_name='BAAI/bge-small-en-v1.5')" 2>/dev/null || {
+        uv run python -c "from siftd.embeddings.fastembed_backend import warm_fastembed_model; from siftd.paths import fastembed_cache_dir; warm_fastembed_model(cache_dir=fastembed_cache_dir())" 2>/dev/null || {
             log_warn "Could not warm fastembed cache"
         }
 
         log_info "Running initial ingest..."
-        uv run siftd ingest || {
+        uv run siftd ingest --no-embed || {
             log_warn "Ingest had issues (may be first run)"
         }
     fi

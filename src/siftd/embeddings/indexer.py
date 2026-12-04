@@ -192,6 +192,7 @@ def build_embeddings_index(
     rebuild: bool = False,
     verbose: bool = False,
     on_progress: ProgressSink | None = None,
+    allow_download: bool = False,
 ) -> IndexStats:
     db = db_path or default_db_path()
     embed_db = embed_db_path or default_embed_path()
@@ -201,7 +202,11 @@ def build_embeddings_index(
 
     progress = _IndexProgress(on_progress)
     progress.phase("starting", terminal=True)
-    backend = get_backend(verbose=verbose)
+    backend = (
+        get_backend(verbose=verbose, allow_download=True)
+        if allow_download
+        else get_backend(verbose=verbose)
+    )
     target_tokens, max_tokens, overlap_tokens = _chunk_bounds(backend)
 
     embed_conn = open_embeddings_db(embed_db)
@@ -604,6 +609,15 @@ def embed_index_status(
         )
         if needs_rebuild:
             stale = conversations_total
+        from siftd.storage.vector_sidecar import rows_path, sidecar_path
+
+        size_paths = [
+            embed_db,
+            Path(f"{embed_db}-wal"),
+            sidecar_path(embed_db),
+            rows_path(embed_db),
+        ]
+        db_size_bytes = sum(p.stat().st_size for p in size_paths if p.exists())
         status = EmbedIndexStatus(
             configured_backend=st.backend,
             configured_usable=st.usable,
@@ -624,8 +638,34 @@ def embed_index_status(
             conversations_indexed=len(indexed_state),
             conversations_total=conversations_total,
             conversations_stale=stale,
-            db_size_bytes=embed_db.stat().st_size,
+            db_size_bytes=db_size_bytes,
         )
     finally:
         embed_conn.close()
     return status
+
+
+def clear_embeddings_index(*, embed_db_path: Path | None = None) -> dict:
+    """Remove the embeddings database, WAL/SHM files, and vector sidecar."""
+    from siftd.storage.vector_sidecar import discard, rows_path, sidecar_path
+
+    embed_db = embed_db_path or default_embed_path()
+    targets = [
+        embed_db,
+        Path(f"{embed_db}-wal"),
+        Path(f"{embed_db}-shm"),
+        sidecar_path(embed_db),
+        rows_path(embed_db),
+    ]
+    existed = any(p.exists() for p in targets)
+    total_bytes = sum(p.stat().st_size for p in targets if p.exists())
+
+    for p in (embed_db, Path(f"{embed_db}-wal"), Path(f"{embed_db}-shm")):
+        p.unlink(missing_ok=True)
+    discard(embed_db)
+
+    return {
+        "cleared": existed,
+        "bytes_freed": total_bytes,
+        "path": str(embed_db),
+    }

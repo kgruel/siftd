@@ -65,17 +65,25 @@ def run_checks(
         adapters_dir,
         formatters_dir,
         queries_dir,
+        resolve_embed_db,
     )
     from siftd.paths import (
         db_path as default_db_path,
     )
-    from siftd.paths import (
-        embeddings_db_path as default_embed_path,
-    )
 
     # Resolve paths
     actual_db_path = db_path or default_db_path()
-    actual_embed_path = embed_db_path or default_embed_path()
+    if embed_db_path is not None:
+        actual_embed_path = embed_db_path
+        paired_embed_db = True
+    else:
+        resolved_embed = resolve_embed_db(actual_db_path)
+        paired_embed_db = resolved_embed is not None
+        actual_embed_path = (
+            resolved_embed
+            if resolved_embed is not None
+            else actual_db_path.with_suffix(".unpaired.embeddings.db")
+        )
 
     # Filter checks if specific ones requested
     checks_to_run = BUILTIN_CHECKS
@@ -85,6 +93,10 @@ def run_checks(
         if unknown:
             raise ValueError(f"Unknown check(s): {', '.join(sorted(unknown))}")
         checks_to_run = [c for c in BUILTIN_CHECKS if c.name in checks]
+
+    # Skip checks that require a paired embeddings DB when --db is unpaired
+    if not paired_embed_db:
+        checks_to_run = [c for c in checks_to_run if not c.requires_embed_db]
 
     # Filter by cost: fast=True runs only fast checks; deep=True includes deep checks
     if fast:

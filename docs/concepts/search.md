@@ -47,12 +47,12 @@ This finds conversations about session expiry, token refresh, keepalive logic �
 
 ### Two backend tiers
 
-siftd resolves an embedding backend from `~/.config/siftd/config.toml`'s `[embed]` table (or falls back to the local backend if it's installed):
+siftd resolves an embedding backend from `~/.config/siftd/config.toml`'s `[embed]` table and is **strictly opt-in** (when `embed.backend` is unset or `"off"`, embeddings are off and search runs FTS5-only):
 
-- **Remote — base install, no extra dependencies.** Set `embed.backend` to a provider preset (`voyage`, `openai`, `gemini`, `jina`, `mistral`, `ollama`, or `custom`) and `embed.api_key`. siftd speaks the provider's OpenAI-compatible `/embeddings` endpoint over `httpx`, which is already a base dependency.
-- **Local — the `[embed]` pip extra.** `siftd install embed` pulls in `fastembed`, `onnxruntime`, and a bundled ONNX model (`bge-small-en-v1.5`) that runs on CPU. No network calls, no account, no key.
+- **Remote — base install, no extra dependencies.** Set `embed.backend` to a provider preset (`voyage`, `openai`, `gemini`, `jina`, `mistral`, `ollama`, or `custom`). `voyage`, `openai`, `gemini`, `jina`, and `mistral` use `embed.api_key`, while `ollama` and `custom` do not require an API key unless the endpoint does. siftd speaks the provider's OpenAI-compatible `/embeddings` endpoint over `httpx`, which is already a base dependency.
+- **Local — the `[embed-local]` pip extra.** `siftd install embed-local` pulls in `fastembed`, `onnxruntime`, `tokenizers`, and `huggingface-hub`, and warms `BAAI/bge-small-en-v1.5` (~130MB) once from HuggingFace into `~/.cache/siftd/fastembed` (honoring `FASTEMBED_CACHE_PATH`, `HF_ENDPOINT`, and `embed.model_path` for offline/airgapped/corporate environments). Explicitly, `siftd ingest`, `siftd search`, and `siftd doctor` never make HuggingFace network calls (`local_files_only=True`).
 
-Resolution is deterministic, not a probing chain: if `embed.backend` is set, that backend is used, and a bad config (unresolvable key, missing model for `ollama`/`custom`) is an error — it never silently falls back to something else. If `embed.backend` is unset, siftd uses the local `fastembed` backend when it's installed, otherwise embeddings are unavailable and search runs FTS5-only. **Configuring a remote backend is what turns on embeddings** — it's never activated implicitly.
+Resolution is deterministic, not a probing chain: if `embed.backend` is set, that backend is used, and a bad config (unresolvable key, missing model for `ollama`/`custom`) is an error — it never silently falls back to something else. `embed.backend` must be set explicitly (e.g. `fastembed`, `voyage`, `openai`, `ollama`, or `"off"` to silence search mode hints). **Configuring an embedding backend is what turns on embeddings** — it's never activated implicitly.
 
 ### Privacy: when does data leave your machine?
 
@@ -71,9 +71,10 @@ This processes new and changed conversations, chunking text into ~256-token wind
 ```bash
 siftd embed --rebuild      # rebuild the whole index from scratch (e.g. after a backend switch)
 siftd embed --status       # backend, model, coverage, staleness, size
+siftd embed --clear        # remove embeddings.db and vector sidecar files
 ```
 
-If `embed.auto_index` is enabled (the default) and an index already exists, `siftd ingest` incrementally embeds new conversations at the end of each run — you don't normally need to run `siftd embed` yourself after the first build. The first run always goes through an explicit `siftd embed`: a first-time backlog can be tens of thousands of chunks, and auto-indexing deliberately skips it rather than hanging `ingest` against a rate-limited provider.
+If `embed.auto_index` is enabled (the default) and an index already exists, `siftd ingest` incrementally embeds new conversations at the end of each run — you don't normally need to run `siftd embed` yourself after the first build (`siftd ingest --no-embed` skips incremental auto-indexing on ingest). The first run always goes through an explicit `siftd embed`: a first-time backlog can be tens of thousands of chunks, and auto-indexing deliberately skips it rather than hanging `ingest` against a rate-limited provider.
 
 ### How chunking works
 
@@ -88,7 +89,7 @@ Why chunk instead of embedding entire conversations?
 
 | Backend | Model | Notes |
 |---------|-------|-------|
-| `fastembed` | bge-small-en-v1.5 | Local, CPU, ~130MB. Default when no `embed.backend` is configured and the `[embed]` extra is installed. |
+| `fastembed` | bge-small-en-v1.5 | Local CPU ONNX (~130MB, cached in `~/.cache/siftd/fastembed`). Requires `[embed-local]` extra and `embed.backend = "fastembed"`. |
 | `voyage` | voyage-4-lite | Remote (Voyage AI). Needs `embed.api_key`. |
 | `openai` | text-embedding-3-small | Remote (OpenAI). Needs `embed.api_key`. |
 | `gemini` | gemini-embedding-001 | Remote (Google, OpenAI-compatible endpoint). Needs `embed.api_key`. |

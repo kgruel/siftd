@@ -30,6 +30,7 @@ class EmbedPreset(NamedTuple):
     max_batch: int
     dimensions_param: str  # wire field for truncation (OpenAI `dimensions`, Voyage/Mistral `output_dimension`)
     strength: str  # "strong" | "weak" — selects the shipped hybrid default (see hybrid_defaults_for_backend)
+    requires_api_key: bool = False
 
 
 # Hybrid-search defaults selected by an embedder's `strength`. Data-derived from the
@@ -91,6 +92,7 @@ def _preset_from_row(row: dict) -> EmbedPreset:
         max_batch=int(row.get("max_batch") or 64),
         dimensions_param=str(row.get("dimensions_param") or "dimensions"),
         strength=_strength(row),
+        requires_api_key=bool(row.get("requires_api_key", False)),
     )
 
 

@@ -42,7 +42,7 @@ Use `search` to find a topic or `list_conversations` to browse recent sessions. 
 
 ### Optional: embeddings
 
-Semantic search needs an embedding backend, and there are two ways to get one — pick based on whether you want data to stay on your machine:
+Semantic search is strictly opt-in via `embed.backend` (when unset, embeddings are off and search runs FTS5 keyword-only). There are two ways to get an embedding backend — pick based on whether you want data to stay on your machine:
 
 **Remote (no extra install)** — set a provider and API key in config, then build the index:
 
@@ -54,13 +54,15 @@ siftd embed
 
 This sends conversation content to the configured provider (Voyage, OpenAI, Gemini, Jina, Mistral, or a custom OpenAI-compatible endpoint) at index and query time — see [Search](../concepts/search.md#privacy-when-does-data-leave-your-machine) for exactly when.
 
-**Local (extra dependencies, no data leaves the machine)** — fastembed, numpy, onnxruntime:
+**Local (the `[embed-local]` extra, no data leaves the machine)** — installs `fastembed`, `onnxruntime`, `tokenizers`, and `huggingface-hub`:
 
 ```bash
-siftd install embed
+siftd install embed-local
+siftd config set embed.backend fastembed
+siftd embed
 ```
 
-This detects how siftd was installed and runs the right command. Use `--dry-run` to preview.
+This downloads `BAAI/bge-small-en-v1.5` once into `~/.cache/siftd/fastembed` (honoring `FASTEMBED_CACHE_PATH`, `HF_ENDPOINT`, and `embed.model_path`), then builds the index locally. Use `--dry-run` to preview installation.
 
 A local Ollama server is a third option that needs no extra: set `embed.backend = ollama` and `embed.model` to a pulled embedding model (e.g. `nomic-embed-text`) — it's a remote-style client talking to `localhost`, so it uses the same no-extra base install as the hosted providers, but nothing leaves the machine.
 
@@ -105,7 +107,8 @@ After installing:
 ```bash
 siftd ingest                    # import conversation logs
 siftd query                     # list recent conversations
-siftd install embed             # add local semantic search (or configure a remote backend instead)
+siftd install embed-local       # add local semantic search extra (or configure a remote backend)
+siftd config set embed.backend fastembed # set local backend (or choose voyage, openai, etc.)
 siftd embed                     # build the embeddings index
 siftd search "your query"       # search
 ```

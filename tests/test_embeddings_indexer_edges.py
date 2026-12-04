@@ -491,6 +491,8 @@ def test_filter_conversations_with_tool_calls_batches(tmp_path):
 
 
 def test_status_reports_coverage_and_size(tmp_path, fake_backend):
+    from siftd.storage.vector_sidecar import rows_path, sidecar_path
+
     db = tmp_path / "main.db"
     edb = tmp_path / "e.db"
     _make_main_db(db, [("c1", [("hello", "world")]), ("c2", [("second", "reply")])])
@@ -502,6 +504,8 @@ def test_status_reports_coverage_and_size(tmp_path, fake_backend):
     assert rep.conversations_total == 2 and rep.conversations_indexed == 2
     assert rep.conversations_stale == 0 and rep.db_size_bytes > 0
     assert rep.chunk_counts.get("exchange", 0) >= 2
+    assert rep.db_size_bytes >= edb.stat().st_size + sidecar_path(edb).stat().st_size + rows_path(edb).stat().st_size
+
 
 
 def test_status_no_index(tmp_path, fake_backend):
@@ -694,10 +698,12 @@ def test_index_built_before_the_preamble_was_extracted_picks_it_up_incrementally
     econn = open_embeddings_db(edb)
     econn.execute("UPDATE chunks SET text = 'question\n\nanswer' WHERE conversation_id = ?", (ids["fork"],))
     old_fp, count = get_indexed_state(econn)[ids["fork"]]
+    assert old_fp is not None
     assert old_fp.endswith(":p1"), "a conversation with a preamble carries it in its fingerprint"
     upsert_indexed_state(econn, ids["fork"], old_fp.rsplit(":", 1)[0], count, commit=True)
     plain_fp = get_indexed_state(econn)[ids["plain"]][0]
     econn.close()
+    assert plain_fp is not None
     assert not plain_fp.rsplit(":", 1)[1].startswith("p"), "no preamble term, so these fingerprints (and their chunks) are unchanged"
     assert not any("zebra" in t for t in _chunk_texts(edb, ids["fork"]))
 
@@ -707,3 +713,100 @@ def test_index_built_before_the_preamble_was_extracted_picks_it_up_incrementally
 
     again = ix.build_embeddings_index(db_path=db, embed_db_path=edb)
     assert again.conversations_indexed == 0 and again.chunks_added == 0
+
+
+def test_clear_embeddings_index_removes_db_wal_shm_and_sidecar(tmp_path, fake_backend):
+    from pathlib import Path
+
+    from siftd.storage.vector_sidecar import rows_path, sidecar_path
+
+    db = tmp_path / "main.db"
+    edb = tmp_path / "e.db"
+    _make_main_db(db, [("c1", [("hello", "world")])])
+    ix.build_embeddings_index(db_path=db, embed_db_path=edb)
+
+    Path(f"{edb}-wal").touch()
+    Path(f"{edb}-shm").touch()
+
+    assert edb.exists()
+    assert sidecar_path(edb).exists()
+    assert rows_path(edb).exists()
+
+    res = ix.clear_embeddings_index(embed_db_path=edb)
+    assert res["cleared"] is True
+    assert res["bytes_freed"] > 0
+    assert res["path"] == str(edb)
+
+    assert not edb.exists()
+    assert not Path(f"{edb}-wal").exists()
+    assert not Path(f"{edb}-shm").exists()
+    assert not sidecar_path(edb).exists()
+    assert not rows_path(edb).exists()
+
+    res2 = ix.clear_embeddings_index(embed_db_path=edb)
+    assert res2 == {"cleared": False, "bytes_freed": 0, "path": str(edb)}
+
+
+def test_build_passes_allow_download_flag(tmp_path, monkeypatch):
+    db = tmp_path / "main.db"
+    edb = tmp_path / "e.db"
+    _make_main_db(db, [("c1", [("hello", "world")])])
+
+    calls = []
+    def fake_get_backend(**kw):
+        calls.append(kw)
+        class FakeBackend:
+            name = "fake"
+            model = "test-model"
+            dimension = 3
+            dimensions = 3
+            def embed_documents(self, docs):
+                return [[0.1, 0.2, 0.3] for _ in docs]
+        return FakeBackend()
+
+    monkeypatch.setattr(ix, "get_backend", fake_get_backend)
+
+    ix.build_embeddings_index(db_path=db, embed_db_path=edb)
+    assert calls[-1].get("allow_download", False) is False
+
+    ix.build_embeddings_index(db_path=db, embed_db_path=edb, allow_download=True)
+    assert calls[-1].get("allow_download") is True
+
+
+
+
+def test_egress_notice_skips_loopback_urls(tmp_path, monkeypatch):
+    import siftd.config as config
+    from siftd.embeddings import egress
+
+    assert egress._is_loopback_url("http://localhost:11434/v1") is True
+    assert egress._is_loopback_url("http://127.0.0.1:8080/v1") is True
+    assert egress._is_loopback_url("http://[::1]:8080/v1") is True
+    assert egress._is_loopback_url("https://api.voyageai.com/v1") is False
+    assert egress._is_loopback_url("") is False
+
+    monkeypatch.setattr(config, "get_config_table", lambda prefix: {"backend": "ollama", "model": "nomic-embed-text"} if prefix == "embed" else None)
+    assert egress.pending_egress_notice("remote:ollama", tmp_path / "e.db") is None
+
+
+def test_egress_notice_renotifies_on_provider_switch_and_rebuild(tmp_path, monkeypatch):
+    import siftd.config as config
+    from siftd.embeddings import egress
+
+    edb = tmp_path / "e.db"
+    open_embeddings_db(edb).close()
+
+    table = {"backend": "voyage", "api_key": "k"}
+    monkeypatch.setattr(config, "get_config_table", lambda prefix: dict(table) if prefix == "embed" else None)
+
+    notice = egress.pending_egress_notice("remote:voyage", edb)
+    assert notice is not None and "voyage" in notice
+
+    egress.mark_egress_notified(edb, "remote:voyage")
+    assert egress.pending_egress_notice("remote:voyage", edb) is None
+    assert egress.pending_egress_notice("remote:voyage", edb, rebuild=True) is not None
+
+    table["backend"] = "openai"
+    notice2 = egress.pending_egress_notice("remote:openai", edb)
+    assert notice2 is not None and "openai" in notice2
+

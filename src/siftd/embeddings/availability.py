@@ -18,12 +18,14 @@ class EmbedStatus:
     """Resolved embedding availability. ``backend`` is the resolved name when usable
     (e.g. "remote:voyage", "fastembed"), else None; ``reason`` is human-readable.
     ``model`` is the configured model name when usable (resolved without an ONNX load),
-    so callers can compare a built index against the current config cheaply."""
+    so callers can compare a built index against the current config cheaply.
+    ``disabled`` is True only when ``embed.backend`` is explicitly set to ``"off"``."""
 
     backend: str | None
     usable: bool
     reason: str
     model: str | None = None
+    disabled: bool = False
 
 
 def _fastembed_importable() -> bool:
@@ -52,9 +54,19 @@ def embedding_status() -> EmbedStatus:
     name = settings.backend
 
     if name == "off":
-        return EmbedStatus(None, False, 'embeddings disabled (embed.backend = "off")')
+        return EmbedStatus(
+            None, False, 'embeddings disabled (embed.backend = "off")', disabled=True
+        )
 
-    if name in ("", "fastembed"):
+    if name == "":
+        return EmbedStatus(
+            None,
+            False,
+            "no embedding backend configured; set embed.backend "
+            "(voyage|openai|ollama|fastembed|...)",
+        )
+
+    if name == "fastembed":
         if _fastembed_importable():
             from siftd.embeddings.fastembed_backend import _DEFAULT_MODEL
 
@@ -64,17 +76,11 @@ def embedding_status() -> EmbedStatus:
                 "local fastembed backend installed",
                 model=settings.model or _DEFAULT_MODEL,
             )
-        if name == "fastembed":
-            return EmbedStatus(
-                None,
-                False,
-                'embed.backend = "fastembed" but the [embed] extra is not installed; '
-                "run `siftd install embed`",
-            )
         return EmbedStatus(
             None,
             False,
-            "no embedding backend configured; set embed.backend or install siftd[embed]",
+            'embed.backend = "fastembed" but the [embed-local] extra is not installed; '
+            "run `siftd install embed-local`",
         )
 
     # Remote preset / custom — validate config (no network) by attempting construction.
@@ -90,8 +96,9 @@ def embedding_status() -> EmbedStatus:
 def embeddings_available() -> bool:
     """Whether a usable embedding backend is configured/installed.
 
-    NEW semantics (was "fastembed importable"): a configured remote backend counts as
-    available even without the [embed] extra. Thin shim over ``embedding_status().usable``.
+    A configured remote or fastembed backend counts as available when its
+    prerequisites are met; unset config returns False. Thin shim over
+    ``embedding_status().usable``.
     """
     return embedding_status().usable
 
@@ -107,11 +114,13 @@ class EmbeddingsNotAvailable(DriftError):
         self.message = (
             f"{operation} requires an embedding backend.\n\n"
             f"  {self.reason}\n\n"
-            "Configure a remote backend (embed.backend = voyage|openai|...) or install\n"
-            "the local extra:\n"
-            "  siftd install embed\n\n"
+            "Configure an API or local-HTTP backend:\n"
+            "  siftd config set embed.backend voyage|openai|ollama|...\n\n"
+            "Or install local ONNX embeddings and enable fastembed:\n"
+            "  siftd install embed-local\n"
+            "  siftd config set embed.backend fastembed\n\n"
             "Or use FTS5 search instead:\n"
-            '  siftd query -s "your search"'
+            '  siftd search --mode fts "your search"'
         )
         super().__init__(self.message)
 

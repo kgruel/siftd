@@ -2,9 +2,9 @@
 
 import os
 import sqlite3
-import stat
 import threading
 from contextlib import closing
+from typing import Any, cast
 
 import pytest
 
@@ -35,7 +35,6 @@ from siftd.doctor.checks import (
     SchemaCurrentCheck,
     WorkspaceIdentityCheck,
 )
-from conftest import skip_if_root
 
 
 @pytest.fixture
@@ -387,14 +386,12 @@ class TestAdapterStaleCheck:
         from siftd.plugin_discovery import PluginInfo
 
         module = types.SimpleNamespace(discover=discover_fn)
-        plugins = [PluginInfo(name=name, origin="builtin", module=module)]
+        plugins = [PluginInfo(name=name, origin="builtin", module=cast(Any, module))]
         import siftd.adapters.registry as registry
 
         monkeypatch.setattr(registry, "load_all_adapters", lambda **kw: plugins)
 
     def _log_file(self, tmp_path, mtime):
-        import os
-
         from siftd.domain.source import Source
 
         log = tmp_path / "session.jsonl"
@@ -431,6 +428,7 @@ class TestAdapterStaleCheck:
         assert f.severity == "warning"
         assert f.fix_available is True
         assert f.fix_command == "siftd ingest"
+        assert f.context is not None
         assert f.context["adapter"] == "fake_adapter"
         assert f.context["gap_seconds"] == pytest.approx(3600, abs=2)
 
@@ -452,8 +450,6 @@ class TestAdapterStaleCheck:
         self, tmp_path, stale_db, monkeypatch
     ):
         """Each path is compared independently, not through adapter-wide maxima."""
-        import os
-
         from siftd.domain.source import Source
         from siftd.storage.sqlite import get_or_create_harness, open_database, record_failed_file
 
@@ -501,6 +497,7 @@ class TestAdapterStaleCheck:
             ctx.close()
 
         assert len(findings) == 1
+        assert findings[0].context is not None
         assert findings[0].context["path"] == str(older)
         assert findings[0].context["stale_file_count"] == 1
 
@@ -658,7 +655,9 @@ class TestEmbedConfigCheck:
         assert len(findings) == 1
         assert findings[0].severity == "info"
         assert "not set up" in findings[0].message
-        assert findings[0].fix_available is True
+        assert findings[0].fix_available is False
+        assert findings[0].fix_command is None
+        assert "embed-local" in (findings[0].hint or "")
 
     def test_nothing_configured_but_db_exists_is_silent(self, check_context, monkeypatch, tmp_path):
         """No backend configured, but an embeddings DB already exists — the missing-extra
@@ -693,8 +692,8 @@ class TestEmbedConfigCheck:
             lambda: avail.EmbedStatus(
                 None,
                 False,
-                'embed.backend = "fastembed" but the [embed] extra is not installed; '
-                "run `siftd install embed`",
+                'embed.backend = "fastembed" but the [embed-local] extra is not installed; '
+                "run `siftd install embed-local`",
             ),
         )
 
@@ -703,7 +702,7 @@ class TestEmbedConfigCheck:
         assert len(findings) == 1
         assert findings[0].severity == "warning"
         assert "unusable" in findings[0].message
-        assert findings[0].fix_command == "siftd install embed"
+        assert findings[0].fix_command == "siftd install embed-local"
 
     def test_off_backend_is_silent(self, check_context, monkeypatch, tmp_path):
         """embed.backend = 'off' is an explicit opt-out, not a misconfiguration."""
@@ -727,11 +726,11 @@ class TestEmbedConfigCheck:
         monkeypatch.setattr("siftd.paths.config_file", lambda: config_path)
         monkeypatch.setattr("siftd.config.config_file", lambda: config_path)
 
-        import siftd.embeddings.egress as egress_mod
         import siftd.embeddings.availability as avail
+        import siftd.embeddings.egress as egress_mod
 
         monkeypatch.setattr(
-            avail, "embedding_status", lambda: avail.EmbedStatus("remote:voyage", True, "remote backend (voyage-4-lite)")
+            avail, "embedding_status", lambda: avail.EmbedStatus(None, False, "embed.backend = 'voyage' requires embed.api_key")
         )
         monkeypatch.setattr(egress_mod, "egress_notice_pending", lambda embed_db_path=None: None)
 
@@ -740,7 +739,9 @@ class TestEmbedConfigCheck:
         assert len(findings) == 1
         assert findings[0].severity == "warning"
         assert "api_key" in findings[0].message
+        assert findings[0].context is not None
         assert findings[0].context["backend"] == "voyage"
+        assert findings[0].fix_command == "siftd config set embed.api_key <ref>"
 
     def test_remote_backend_with_api_key_no_finding(self, check_context, monkeypatch, tmp_path):
         """A cloud preset with an api_key set draws no missing-key warning."""
@@ -749,8 +750,8 @@ class TestEmbedConfigCheck:
         monkeypatch.setattr("siftd.paths.config_file", lambda: config_path)
         monkeypatch.setattr("siftd.config.config_file", lambda: config_path)
 
-        import siftd.embeddings.egress as egress_mod
         import siftd.embeddings.availability as avail
+        import siftd.embeddings.egress as egress_mod
 
         monkeypatch.setattr(
             avail, "embedding_status", lambda: avail.EmbedStatus("remote:voyage", True, "remote backend (voyage-4-lite)")
@@ -766,8 +767,8 @@ class TestEmbedConfigCheck:
         monkeypatch.setattr("siftd.paths.config_file", lambda: config_path)
         monkeypatch.setattr("siftd.config.config_file", lambda: config_path)
 
-        import siftd.embeddings.egress as egress_mod
         import siftd.embeddings.availability as avail
+        import siftd.embeddings.egress as egress_mod
 
         monkeypatch.setattr(
             avail, "embedding_status", lambda: avail.EmbedStatus("remote:ollama", True, "remote backend (nomic-embed-text)")
@@ -1322,7 +1323,9 @@ class TestOrphanedChunksCheck:
         from siftd.storage.embeddings import open_embeddings_db, store_chunk
 
         db, index = make_corpus(tmp_path, monkeypatch)
-        use_backend(monkeypatch, NoReembedding("fastembed", "bge-small"))
+        no_reembed = NoReembedding("fastembed", "bge-small")
+        use_backend(monkeypatch, no_reembed)
+        monkeypatch.setattr("siftd.embeddings.base.resolve_backend", lambda **_kw: no_reembed)
         with closing(open_embeddings_db(index)) as conn:
             saved = conn.execute("SELECT id, embedding FROM chunks").fetchall()
             store_chunk(conn, "deleted", "exchange", "orphan", [1.0, 0.0, 0.0], commit=True)
@@ -1363,7 +1366,7 @@ class TestFreelistCheck:
     def test_freelist_with_pages(self, check_context):
         """Reports freelist pages when present."""
         # Create freelist pages by inserting then deleting data
-        conn = check_context.get_db_conn()
+        check_context.get_db_conn()
 
         # We need a writable connection for this test
         import sqlite3
@@ -1404,6 +1407,7 @@ class TestFreelistCheck:
         assert f.fix_available is False
         assert "free page" in f.message
         assert "reclaimed" in f.message
+        assert f.context is not None
         assert f.context["freelist_count"] > 0
         assert "tip" in f.context
         assert "VACUUM" in f.context["tip"]
@@ -1416,6 +1420,7 @@ class TestFreelistCheck:
             assert f.check == "freelist"
             assert f.severity == "info"
             assert f.fix_available is False
+            assert f.context is not None
             assert "freelist_count" in f.context
             assert "page_count" in f.context
             assert "page_size" in f.context
@@ -1480,6 +1485,7 @@ class TestSchemaCurrentCheck:
             assert "pending" in findings[0].message
             assert findings[0].fix_available is True
             assert findings[0].fix_command == "siftd ingest"
+            assert findings[0].context is not None
             assert "pending" in findings[0].context
             assert len(findings[0].context["pending"]) > 0
         finally:
@@ -1524,6 +1530,7 @@ class TestSchemaCurrentCheck:
             assert f.severity == "warning"
             assert f.fix_available is True
             assert f.fix_command == "siftd ingest"
+            assert f.context is not None
             assert isinstance(f.context["pending"], list)
         finally:
             ctx.close()
@@ -1564,7 +1571,7 @@ class TestFtsStaleCheck:
         """Returns no findings when FTS is in sync with content."""
         from siftd.storage.fts import ensure_fts_table, rebuild_fts_index
 
-        conn = check_context.get_db_conn()
+        check_context.get_db_conn()
 
         # Need a writable connection
         import sqlite3
@@ -1583,9 +1590,9 @@ class TestFtsStaleCheck:
 
     def test_detects_orphaned_fts_entries(self, check_context):
         """Reports findings when FTS has entries not in content tables."""
-        from siftd.storage.fts import ensure_fts_table
-
         import sqlite3
+
+        from siftd.storage.fts import ensure_fts_table
         write_conn = sqlite3.connect(check_context.db_path)
         write_conn.row_factory = sqlite3.Row
         ensure_fts_table(write_conn)
@@ -1608,13 +1615,14 @@ class TestFtsStaleCheck:
         assert findings[0].severity == "warning"
         assert findings[0].fix_available is True
         assert findings[0].fix_command == "siftd ingest --rebuild-fts"
+        assert findings[0].context is not None
         assert findings[0].context["orphaned_count"] == 1
 
     def test_detects_missing_fts_entries(self, check_context):
         """Reports findings when content exists but not in FTS."""
-        from siftd.storage.fts import ensure_fts_table
-
         import sqlite3
+
+        from siftd.storage.fts import ensure_fts_table
         write_conn = sqlite3.connect(check_context.db_path)
         write_conn.row_factory = sqlite3.Row
         ensure_fts_table(write_conn)
@@ -1630,6 +1638,7 @@ class TestFtsStaleCheck:
         assert len(findings) == 1
         assert findings[0].check == "fts-stale"
         assert "missing" in findings[0].message
+        assert findings[0].context is not None
         assert findings[0].context["missing_count"] > 0
 
 
@@ -1663,9 +1672,9 @@ class TestFtsIntegrityCheck:
 
     def test_healthy_fts(self, check_context):
         """Returns no findings when FTS integrity is OK."""
-        from siftd.storage.fts import ensure_fts_table, rebuild_fts_index
-
         import sqlite3
+
+        from siftd.storage.fts import ensure_fts_table, rebuild_fts_index
         write_conn = sqlite3.connect(check_context.db_path)
         write_conn.row_factory = sqlite3.Row
         ensure_fts_table(write_conn)
@@ -2016,6 +2025,7 @@ class TestDbFkIntegrityCheck:
         assert len(findings) == 1
         assert findings[0].severity == "error"
         assert findings[0].fix_available is False
+        assert findings[0].context is not None
         assert findings[0].context["total"] >= 1
 
     def test_check_attributes(self):
@@ -2138,6 +2148,7 @@ class TestDbBlobOrphansCheck:
 
         assert len(findings) == 1
         assert findings[0].severity == "info"
+        assert findings[0].context is not None
         assert findings[0].context["count"] == 1
         assert findings[0].fix_command == "siftd doctor fix --blob-refcount"
 
@@ -2174,6 +2185,7 @@ class TestDbTriggerPresenceCheck:
 
         assert len(findings) == 1
         assert findings[0].severity == "error"
+        assert findings[0].context is not None
         assert "tr_event_tool_call_delete_release_blob" in findings[0].context["missing"]
         assert findings[0].fix_command == "siftd doctor fix --triggers"
 
@@ -2318,6 +2330,30 @@ class TestEmbeddingsAvailableCheck:
         assert findings[0].check == "embeddings-available"
         assert findings[0].severity == "warning"
         assert findings[0].fix_available is False
+        assert "siftd embed --clear" in (findings[0].hint or "")
+        assert findings[0].context == {"install_hint": "siftd install embed-local"}
+
+    def test_embed_db_exists_when_backend_off_is_info(self, check_context, monkeypatch):
+        """Info finding when embed DB exists but backend is explicitly off."""
+        import siftd.embeddings.availability as avail
+        monkeypatch.setattr(
+            avail,
+            "embedding_status",
+            lambda: avail.EmbedStatus(None, False, 'embeddings disabled (embed.backend = "off")', disabled=True),
+        )
+
+        embed_db = check_context.embed_db_path
+        embed_db.touch()
+
+        from siftd.doctor.checks.embeddings_available import EmbeddingsAvailableCheck
+        check = EmbeddingsAvailableCheck()
+        findings = check.run(check_context)
+
+        assert len(findings) == 1
+        assert findings[0].check == "embeddings-available"
+        assert findings[0].severity == "info"
+        assert findings[0].fix_available is False
+        assert "siftd embed --clear" in (findings[0].hint or "")
 
 
 class TestFindingSubstrate:

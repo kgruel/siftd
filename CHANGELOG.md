@@ -10,10 +10,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - `siftd mcp` exposes local search, conversation listing, and conversation or event detail over stdio. Install the optional SDK with `siftd install mcp`.
+- `siftd install embed-local` installs the local CPU ONNX embedding runtime (`fastembed`) and pre-warms `BAAI/bge-small-en-v1.5` into `~/.cache/siftd/fastembed`; `embed.model_path` supports pre-staged offline weights.
+- `siftd embed --clear` removes `embeddings.db` along with WAL/SHM and vector sidecar files, and `siftd ingest --no-embed` skips post-ingest semantic indexing on a run.
 
 ### Changed
 
+- Semantic search is now strictly opt-in via `embed.backend` (unset behaves as off even when `fastembed` is installed). `siftd ingest`, `siftd search`, and `siftd doctor` never make implicit HuggingFace model downloads (`local_files_only=True`), and `embed.backend = "off"` silences keyword-mode search hints.
+- `siftd search --mode fts` now runs through the unified `search_view` pipeline, supporting `--view=conversations|thread`, `--full`, `-v`, `--select=first`, `--refs`, and `--format`.
 - Rewrote `README.md` for 0.16.0, expanded `docs/reference/config.md`'s terminal output section, fixed stale search, storage, and tag documentation and `docs/index.md` navigation, moved internal contributor contracts from `docs/guides/` to `docs/dev/`, and added the `tests/architecture/test_docs_surface.py` documentation ratchet.
+
+### Deprecated
+
+- `siftd[embed]` and `siftd install embed` are deprecated in favor of `siftd[embed-local]` and `siftd install embed-local` (removed in 1.0.0; API and Ollama embedding backends ship in base `siftd`).
+
+### Fixed
+
+- Fixed local `fastembed` model cache defaulting to `/tmp/fastembed_cache` (evicted on reboot), `embed.model` being ignored by `FastEmbedBackend`, eager ONNX inference during `doctor` / status checks, `fastembed` `loguru` stderr output tearing live progress bars, missing `embed.api_key` validation on cloud presets, false/stale remote egress notices on loopback URLs and `siftd embed --rebuild`, and `--db <alt>` cross-contaminating or pruning the default `embeddings.db`.
 
 ## [0.16.0] - 2026-12-01
 

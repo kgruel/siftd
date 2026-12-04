@@ -453,8 +453,10 @@ def _embeddings_stale_caveats(op, result, ctx: ProducerContext) -> list[Finding]
     if not Path(ctx.db_path).exists():
         return []
 
-    from siftd.paths import embeddings_db_path
-    embed_path = embeddings_db_path()
+    from siftd.paths import resolve_embed_db
+    embed_path = resolve_embed_db(Path(ctx.db_path))
+    if embed_path is None:
+        return []
 
     # Compare against conversations in main db
     conn = ctx.db()
@@ -471,8 +473,8 @@ def _embeddings_stale_caveats(op, result, ctx: ProducerContext) -> list[Finding]
         # Index has never been built — all conversations are unindexed
         missing = main_ids
     else:
-        from siftd.api.database import open_database
-        embed_conn = open_database(Path(embed_path), read_only=True)
+        from siftd.api.search import open_embeddings_db
+        embed_conn = open_embeddings_db(Path(embed_path), read_only=True)
         try:
             from siftd.storage.embeddings import get_indexed_state_ids
             indexed_ids = get_indexed_state_ids(embed_conn)
@@ -679,9 +681,12 @@ def _should_nudge_install(op) -> bool:
     requested = op.params.get("requested_mode")
     if requested is not None and requested != "auto":
         return False
-    from siftd.embeddings.availability import embeddings_available
+    from siftd.embeddings import availability
 
-    return not embeddings_available()
+    st = availability.embedding_status()
+    if st.usable or st.disabled:
+        return False
+    return True
 
 
 @caveat_producer(kind="search-index-incompatible", applies_to=_is_search_view_for_render)
@@ -721,7 +726,7 @@ def _search_mode_degraded_caveats(op, result, ctx: ProducerContext) -> list[Find
         check="search-mode-degraded",
         severity="hint",
         channel="both",
-        message="Search running in keyword-only mode — install embeddings for semantic ranking: siftd install embed",
+        message="Search running in keyword-only mode — configure embed.backend for semantic ranking (or set embed.backend = 'off' to silence)",
         fix_available=False,
     )]
 
@@ -777,7 +782,7 @@ def _search_fts5_around_turn_index_caveats(op, result, ctx: ProducerContext) -> 
         "In semantic mode these may differ"
     )
     message += (
-        " — install embeddings for semantic ranking: siftd install embed"
+        " — configure embed.backend for semantic ranking (or set embed.backend = 'off' to silence)"
         if _should_nudge_install(op)
         else "."
     )

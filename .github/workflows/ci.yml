@@ -58,12 +58,12 @@ jobs:
         run: uv python install 3.12
 
       - name: Install dependencies with embeddings
-        run: uv sync --extra dev --extra embed --extra serve
+        run: uv sync --extra dev --extra embed-local --extra serve
 
       - name: Cache fastembed models
         uses: actions/cache@v4
         with:
-          path: /tmp/fastembed_cache
+          path: ~/.cache/siftd/fastembed
           key: fastembed-bge-small-en-v1.5-${{ runner.os }}
 
       - name: Run embedding tests
@@ -106,7 +106,7 @@ jobs:
         run: uv python install 3.12
 
       - name: Install dependencies with all extras
-        run: uv sync --extra dev --extra embed --extra serve
+        run: uv sync --extra dev --extra embed-local --extra serve
 
       - name: Check docs are current
         run: ./dev docs --check
