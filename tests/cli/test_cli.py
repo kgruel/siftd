@@ -330,8 +330,8 @@ class TestBackfillCommand:
         prefix = ["--db", str(test_db)]
         assert main([*prefix, "backfill", "--derivative-tags"]) == 0
         out, err = capsys.readouterr()
-        assert "Updated 1 derivative exchange(s)" in out
-        assert "Updated" not in err
+        assert "Tagged 1 derivative exchange(s)" in out
+        assert "Tagged" not in err
 
         with closing(open_database(test_db, read_only=True)) as conn:
             tagged = conn.execute("""
@@ -343,7 +343,7 @@ class TestBackfillCommand:
 
         assert main([*prefix, "backfill", "--derivative-tags"]) == 0
         out, err = capsys.readouterr()
-        assert "No untagged derivative exchanges or convertible legacy tags found" in err and "Updated" not in out
+        assert "No untagged derivative exchanges or convertible legacy tags found" in err and "Tagged" not in out
 
     def test_backfill_shell_tags(self, test_db_with_tool_tags, capsys):
         """siftd backfill --shell-tags runs on database with tool calls."""

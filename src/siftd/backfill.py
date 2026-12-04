@@ -7,6 +7,7 @@ They use storage primitives but are not storage primitives themselves.
 import json
 import sqlite3
 from collections.abc import Sequence
+from dataclasses import dataclass
 from pathlib import Path
 
 from siftd.domain.shell_categories import (
@@ -244,7 +245,15 @@ def backfill_response_attributes(conn: sqlite3.Connection) -> int:
     return inserted
 
 
-def backfill_derivative_tags(conn: sqlite3.Connection) -> int:
+@dataclass(frozen=True)
+class DerivativeBackfillResult:
+    """Separate counts for newly tagged exchanges and removed legacy tags."""
+
+    exchanges_tagged: int = 0
+    legacy_tags_removed: int = 0
+
+
+def backfill_derivative_tags(conn: sqlite3.Connection) -> DerivativeBackfillResult:
     """Backfill exchange-level siftd:derivative tags and convert legacy conversation tags.
 
     Re-derives exchange-level tags from retrieval tool calls. Where a legacy
@@ -252,12 +261,12 @@ def backfill_derivative_tags(conn: sqlite3.Connection) -> int:
     exchange tags are added and the legacy conversation tag is removed. Legacy
     conversation tags that cannot be reproduced are left intact.
 
-    Idempotent. Returns the count of newly tagged exchanges (or converted
-    conversations when their exchange tags were already present).
+    Idempotent. Returns :class:`DerivativeBackfillResult` with separate counts
+    for newly tagged exchanges/responses and removed legacy conversation tags.
     """
     plan = plan_derivative_tags(conn)
     if not plan.missing_targets and not plan.convertible_conv_ids:
-        return 0
+        return DerivativeBackfillResult()
 
     tag_id = get_or_create_tag(conn, DERIVATIVE_TAG)
     applied = 0
@@ -271,7 +280,7 @@ def backfill_derivative_tags(conn: sqlite3.Connection) -> int:
             converted += 1
 
     conn.commit()
-    return applied if applied else converted
+    return DerivativeBackfillResult(exchanges_tagged=applied, legacy_tags_removed=converted)
 
 
 def backfill_filter_binary(conn: sqlite3.Connection, *, dry_run: bool = False) -> dict[str, int]:

@@ -785,9 +785,11 @@ def cmd_backfill(args) -> int:
         with blocking_step("derivative tags", plain=chrome_line) as step:
             step.phase("Backfilling exchange-level derivative tags")
             result = run_backfill(db_path=db, operation="derivative_tags")
-        count = result.tagged_conversations
-        if count:
-            status.confirm(f"Updated {count} derivative exchange(s).")
+        msg = _format_derivative_backfill_counts(
+            result.tagged_exchanges, result.removed_legacy_derivative_tags
+        )
+        if msg:
+            status.confirm(f"{msg}.")
         else:
             status.info("No untagged derivative exchanges or convertible legacy tags found.")
     elif getattr(args, "models", False):
@@ -1535,12 +1537,29 @@ def _fix_backfill_git_remote(conn, db_path, phase):
     return f"{result['updated']} workspace(s) updated"
 
 
+def _format_derivative_backfill_counts(exchanges_tagged: int, legacy_tags_removed: int) -> str | None:
+    parts: list[str] = []
+    if exchanges_tagged:
+        parts.append(f"tagged {exchanges_tagged} derivative exchange(s)")
+    if legacy_tags_removed:
+        parts.append(f"removed {legacy_tags_removed} legacy conversation tag(s)")
+    if not parts:
+        return None
+    text = " and ".join(parts)
+    return text[0].upper() + text[1:]
+
+
 def _fix_backfill_derivative_tags(conn, db_path, phase):
     from siftd.api.backfill import backfill_derivative_tags
 
     phase("Backfilling exchange-level derivative tags")
-    count = backfill_derivative_tags(conn)
-    return f"{count} derivative exchange(s) updated"
+    stats = backfill_derivative_tags(conn)
+    return (
+        _format_derivative_backfill_counts(
+            stats.exchanges_tagged, stats.legacy_tags_removed
+        )
+        or "0 derivative exchanges tagged, 0 legacy conversation tags removed"
+    )
 
 
 def _fix_pending_tags(conn, db_path, phase):

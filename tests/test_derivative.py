@@ -14,7 +14,7 @@ from siftd.api import get_conversation
 from siftd.api.compat import LEGACY_DERIVATIVE_CONVERSATION_TAG_REMOVAL
 from siftd.api.doctor import run_checks
 from siftd.api.search import build_index, search_view
-from siftd.backfill import backfill_derivative_tags
+from siftd.backfill import DerivativeBackfillResult, backfill_derivative_tags
 from siftd.cli import main
 from siftd.domain import ContentBlock, Conversation, Harness, Prompt, Response, ToolCall
 from siftd.ingestion import ingest_all
@@ -335,7 +335,7 @@ class TestBackfillDerivativeTags:
     def test_backfill_tags_derivative_exchanges_only(self, db_with_tool_calls):
         db_path, ids = db_with_tool_calls
         conn = open_database(db_path)
-        assert backfill_derivative_tags(conn) == 2
+        assert backfill_derivative_tags(conn) == DerivativeBackfillResult(exchanges_tagged=2, legacy_tags_removed=0)
 
         assert DERIVATIVE_TAG in tag_names(conn, "exchange", ids["p1_deriv"])
         assert DERIVATIVE_TAG in tag_names(conn, "exchange", ids["p2"])
@@ -347,8 +347,8 @@ class TestBackfillDerivativeTags:
     def test_backfill_is_idempotent(self, db_with_tool_calls):
         db_path, _ = db_with_tool_calls
         conn = open_database(db_path)
-        assert backfill_derivative_tags(conn) == 2
-        assert backfill_derivative_tags(conn) == 0
+        assert backfill_derivative_tags(conn) == DerivativeBackfillResult(2, 0)
+        assert backfill_derivative_tags(conn) == DerivativeBackfillResult(0, 0)
         conn.close()
 
     def test_backfill_converts_reproducible_legacy_and_keeps_unconvertible(self, db_with_tool_calls):
@@ -360,23 +360,40 @@ class TestBackfillDerivativeTags:
         apply_tag(conn, "conversation", ids["conv3"], tag_id)
         conn.commit()
 
-        # First run converts conv1, tags p2, leaves conv3's legacy tag intact.
-        assert backfill_derivative_tags(conn) == 2
+        # First run converts conv1 (1 legacy tag removed) and tags both exchanges (2).
+        assert backfill_derivative_tags(conn) == DerivativeBackfillResult(exchanges_tagged=2, legacy_tags_removed=1)
         assert DERIVATIVE_TAG in tag_names(conn, "exchange", ids["p1_deriv"])
         assert DERIVATIVE_TAG not in tag_names(conn, "conversation", ids["conv1"])
         assert DERIVATIVE_TAG in tag_names(conn, "conversation", ids["conv3"])
         assert tag_names(conn, "exchange", ids["p3"]) == set()
 
         # Second run is a no-op; unconvertible tag stays put.
-        assert backfill_derivative_tags(conn) == 0
+        assert backfill_derivative_tags(conn) == DerivativeBackfillResult(0, 0)
         assert DERIVATIVE_TAG in tag_names(conn, "conversation", ids["conv3"])
         conn.close()
+
+    def test_backfill_reports_legacy_removal_when_exchanges_already_tagged(self, db_with_tool_calls, capsys):
+        db_path, ids = db_with_tool_calls
+        conn = open_database(db_path)
+        tag_id = get_or_create_tag(conn, DERIVATIVE_TAG)
+        apply_tag(conn, "exchange", ids["p1_deriv"], tag_id)
+        apply_tag(conn, "exchange", ids["p2"], tag_id)
+        apply_tag(conn, "conversation", ids["conv1"], tag_id)
+        conn.commit()
+        conn.close()
+
+        assert main(["--db", str(db_path), "backfill", "--derivative-tags"]) == 0
+        out = capsys.readouterr().out
+        assert "Removed 1 legacy conversation tag(s)" in out
+
+        with closing(open_database(db_path, read_only=True)) as check_conn:
+            assert tag_names(check_conn, "conversation", ids["conv1"]) == set()
 
     def test_backfill_returns_zero_when_no_tools(self, tmp_path):
         db_path = tmp_path / "empty.db"
         conn = create_database(db_path)
         conn.commit()
-        assert backfill_derivative_tags(conn) == 0
+        assert backfill_derivative_tags(conn) == DerivativeBackfillResult(0, 0)
         conn.close()
 
 
@@ -442,8 +459,8 @@ def test_codex_mcp_calls_mark_derivative_exchanges(tmp_path, monkeypatch, backfi
             tag_id = get_or_create_tag(conn, DERIVATIVE_TAG)
             for pid in prompt_ids:
                 remove_tag(conn, "exchange", pid, tag_id)
-            assert backfill_derivative_tags(conn) == 3
-            assert backfill_derivative_tags(conn) == 0
+            assert backfill_derivative_tags(conn) == DerivativeBackfillResult(3, 0)
+            assert backfill_derivative_tags(conn) == DerivativeBackfillResult(0, 0)
 
         for cid, pid, (tool, _, derivative) in zip(ids, prompt_ids, calls, strict=True):
             assert tag_names(conn, "conversation", cid) == set(), tool
@@ -513,8 +530,8 @@ def test_pi_codemode_mcp_calls_mark_derivative_exchanges(tmp_path, monkeypatch, 
         if backfill:
             tag_id = get_or_create_tag(conn, DERIVATIVE_TAG)
             remove_tag(conn, "exchange", prompts[1], tag_id)
-            assert backfill_derivative_tags(conn) == 1
-            assert backfill_derivative_tags(conn) == 0
+            assert backfill_derivative_tags(conn) == DerivativeBackfillResult(1, 0)
+            assert backfill_derivative_tags(conn) == DerivativeBackfillResult(0, 0)
 
         assert tag_names(conn, "conversation", cid) == set()
         assert tag_names(conn, "exchange", prompts[0]) == set()
@@ -893,7 +910,7 @@ class TestDerivativeExchangeSearchExclusion:
         conn.commit()
 
         # Backfill leaves the unconvertible legacy tag untouched.
-        assert backfill_derivative_tags(conn) == 0
+        assert backfill_derivative_tags(conn) == DerivativeBackfillResult(0, 0)
         assert DERIVATIVE_TAG in tag_names(conn, "conversation", cid)
         conn.close()
 
@@ -1050,7 +1067,7 @@ def test_preamble_turn_marks_all_responses_and_excludes_same_turn_echoes(tmp_pat
         tag_id = get_or_create_tag(conn, DERIVATIVE_TAG)
         remove_tag(conn, "response", resp_ids[1], tag_id)
         conn.commit()
-        assert backfill_derivative_tags(conn) == 1
+        assert backfill_derivative_tags(conn) == DerivativeBackfillResult(1, 0)
         assert DERIVATIVE_TAG in tag_names(conn, "response", resp_ids[1])
 
     backend = KeywordAxisBackend(tokens=("preamble_echo_token",))
@@ -1257,7 +1274,8 @@ def test_doctor_derivative_tags_check_and_fix(tmp_path, monkeypatch, capsys):
     main(["--db", str(db_path), "doctor"])
     capsys.readouterr()
     assert main(["--db", str(db_path), "doctor", "fix"]) == 0
-    capsys.readouterr()
+    fix_cap = capsys.readouterr()
+    assert "Tagged 1 derivative exchange(s) and removed 1 legacy conversation tag(s)" in (fix_cap.out + fix_cap.err)
 
     # After fix: no warnings remain; unconvertible info remains; c1 converted, c2 kept.
     after = run_checks(db_path=db_path, checks=["derivative-tags"])

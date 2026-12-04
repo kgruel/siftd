@@ -1282,6 +1282,8 @@ Result metadata for a backfill API run.
 | `operation` | `Literal[response_attributes, shell_tags, derivative_tags, filter_binary, models, pricing]` |  |
 | `dry_run` | `bool` |  |
 | `inserted_attributes` | `int` |  |
+| `tagged_exchanges` | `int` |  |
+| `removed_legacy_derivative_tags` | `int` |  |
 | `tagged_conversations` | `int` |  |
 | `shell_tag_counts` | `dict[str, int]` |  |
 | `filtered` | `int` |  |
