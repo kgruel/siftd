@@ -120,7 +120,7 @@ docstring so its row is meaningful.
 | `tests/` | 233 | 3985 |
 | `tests/adapters/` | 24 | 509 |
 | `tests/architecture/` | 24 | 116 |
-| `tests/cli/` | 32 | 712 |
+| `tests/cli/` | 32 | 711 |
 | `tests/fetch/` | 4 | 41 |
 | `tests/snapshots/` | 1 | 5 |
 
@@ -438,7 +438,7 @@ docstring so its row is meaningful.
 | [cli/test_id_cmd.py](cli/test_id_cmd.py) | 19 | Tests for 'siftd id' command - ULID classification. |
 | [cli/test_ingest_ledger.py](cli/test_ingest_ledger.py) | 15 | The ledger at ingest: counts reach IngestStats, and `siftd ingest` says so only when nonzero. |
 | [cli/test_ingest_reparse.py](cli/test_ingest_reparse.py) | 38 | ``siftd ingest --reparse`` through the argparse layer. |
-| [cli/test_install.py](cli/test_install.py) | 35 | Tests for 'siftd install plugin' and 'siftd install skill' commands. |
+| [cli/test_install.py](cli/test_install.py) | 34 | Tests for 'siftd install plugin' and 'siftd install skill' commands. |
 | [cli/test_lane_grouping.py](cli/test_lane_grouping.py) | 7 | Tests for the lane-grouped top-level help (CLI UX audit, presentation slice). |
 | [cli/test_meta.py](cli/test_meta.py) | 17 | Tests for siftd.cli.meta command handlers. |
 | [cli/test_query_anchor_window.py](cli/test_query_anchor_window.py) | 37 | Tests for anchor + window axes on siftd show <id>. |

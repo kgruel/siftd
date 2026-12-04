@@ -10,7 +10,9 @@ ROOT = Path(__file__).resolve().parents[2]
 TAP = "siftd-smoke/local"
 FORMULA = f"{TAP}/siftd"
 EXTRAS = {
-    "serve": ("litestar", "from litestar import Litestar; from siftd.serve.app import create_app"),
+    # uvicorn is also a transitive dependency of mcp. Litestar, not uvicorn,
+    # identifies a keg with no serve support.
+    "serve": ("litestar", "from litestar import Litestar; import uvicorn; from siftd.serve.app import create_app"),
     "mcp": ("mcp", "from mcp.server.fastmcp import FastMCP"),
     "embed": ("fastembed", "from fastembed import TextEmbedding"),
 }
@@ -37,6 +39,12 @@ def check_install(opt, keg_version, extras):
         run(opt / "libexec/bin/python", "-I", "-c", probe)
 
 
+def probe_inventory(optional_dependencies):
+    app_extras = optional_dependencies.keys() - {"dev", "browser"}
+    assert EXTRAS.keys() == app_extras, f"missing or stale import probes: {EXTRAS.keys() ^ app_extras}"
+    return app_extras
+
+
 def smoke(tmp):
     prefix = brew_path("--prefix")
     if (brew_path("--cellar") / "siftd").exists() or os.path.lexists(prefix / "bin/siftd"):
@@ -48,7 +56,7 @@ def smoke(tmp):
     )
     project = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]
     version = project["version"]
-    app_extras = project["optional-dependencies"].keys() - {"dev", "browser"}
+    app_extras = probe_inventory(project["optional-dependencies"])
     run("uv", "build", "--sdist", "--out-dir", tmp, ROOT)
     sdist = tmp / f"siftd-{version}.tar.gz"
     template = (ROOT / "packaging/homebrew/siftd.rb.in").read_text()
@@ -71,22 +79,30 @@ def smoke(tmp):
         options = set(subprocess.check_output(["brew", "options", "--compact", FORMULA], text=True).split())
         expected = {f"--with-{extra}" for extra in app_extras}
         assert options == expected, f"formula options {options} != package extras {expected}"
-        assert EXTRAS.keys() == app_extras, f"missing or stale import probes: {EXTRAS.keys() ^ app_extras}"
         opt = prefix / "opt/siftd"
         cli = prefix / "bin/siftd"
         enabled = set()
         check_install(opt, version, enabled)
-        for extra in EXTRAS:
+        version_line = f'  version "{version}"\n'
+        assert contents.count(version_line) == 1
+
+        def upgrade(revision):
+            formula.write_text(contents.replace(version_line, version_line + f"  revision {revision}\n"))
+            run("git", "-C", tap_dir, "commit", "-am", f"Bump formula revision to {revision}")
+            run("brew", "upgrade", "siftd")
+            check_install(opt, f"{version}_{revision}", enabled)
+
+        *before_upgrade, remaining = EXTRAS
+        for extra in before_upgrade:
             run(cli, "install", extra)
             enabled.add(extra)
             check_install(opt, version, enabled)
 
-        version_line = f'  version "{version}"\n'
-        assert contents.count(version_line) == 1
-        formula.write_text(contents.replace(version_line, version_line + "  revision 1\n"))
-        run("git", "-C", tap_dir, "commit", "-am", "Bump formula revision")
-        run("brew", "upgrade", "siftd")
+        upgrade(1)
+        run(cli, "install", remaining)
+        enabled.add(remaining)
         check_install(opt, f"{version}_1", enabled)
+        upgrade(2)
         run("brew", "test", FORMULA)
     finally:
         if (brew_path("--cellar") / "siftd").exists():
