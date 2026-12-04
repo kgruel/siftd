@@ -51,7 +51,7 @@ class TestCmdServe:
         rc = cmd_serve(args)
         assert rc == 1
         err = capsys.readouterr().err
-        assert "serve" in err.lower()
+        assert "siftd install serve" in err
 
     def _setup_serve_mocks(self, monkeypatch, tmp_path, captured):
         """Shared setup: mock require_serve, create_app, uvicorn, paths."""

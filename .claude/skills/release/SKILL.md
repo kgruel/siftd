@@ -1,6 +1,6 @@
 ---
 name: release
-description: Cut and publish a siftd release (changelog, version bump, tag, push, CI/PyPI monitor, local reinstall). Use when the user says to release/ship/tag siftd, cut a version, or asks "let's release 0.x.0".
+description: Cut and publish a siftd release (changelog, version bump, tag, push, CI/PyPI monitor, local upgrade). Use when the user says to release/ship/tag siftd, cut a version, or asks "let's release 0.x.0".
 ---
 
 # siftd Release
@@ -107,18 +107,19 @@ curl -s https://pypi.org/pypi/siftd/json | python3 -c \
   "import json,sys; print(json.load(sys.stdin)['info']['version'])"
 ```
 
-## Local reinstall
+## Upgrade the local tool
 
 The `siftd` binary on PATH is a `uv tool` snapshot — it does **not**
-auto-update. Reinstall after every release before dogfooding
+auto-update. Upgrade the existing install after every release before dogfooding
 ([[uv-tool-install-drift]] in project memory):
 
 ```bash
-uv tool uninstall siftd
-uv tool install "siftd[embed,serve]"
+uv tool upgrade siftd
 siftd --version   # confirm it matches the tag
 siftd doctor      # sanity check, pre-existing warnings are fine
 ```
+
+If the tool is pinned to an older version, confirm the pin should be removed and follow the [one-time unpin instructions](../../../docs/guides/install.md#remove-a-uv-version-pin), retaining all desired extras. Do not uninstall the tool as part of a release.
 
 ## Scope notes
 

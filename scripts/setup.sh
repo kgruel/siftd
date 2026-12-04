@@ -46,29 +46,22 @@ main() {
         uv venv .venv
     fi
 
-    # Sync dev dependencies
+    local -a extras=(--extra dev)
+    if [ $with_embed -eq 1 ]; then extras+=(--extra embed); fi
+    if [ $with_serve -eq 1 ]; then extras+=(--extra serve); fi
     log_info "Syncing dependencies..."
-    uv sync --extra dev --quiet
+    uv sync --inexact "${extras[@]}" --quiet
 
-    # Optional: embeddings setup
     if [ $with_embed -eq 1 ]; then
-        log_info "Installing embeddings dependencies..."
-        uv sync --extra dev --extra embed --quiet
-
         log_info "Warming fastembed cache (downloading model)..."
-        uv run python -c "from fastembed import TextEmbedding; TextEmbedding(model_name='BAAI/bge-small-en-v1.5')" 2>/dev/null || {
+        uv run --no-sync python -c "from fastembed import TextEmbedding; TextEmbedding(model_name='BAAI/bge-small-en-v1.5')" 2>/dev/null || {
             log_warn "Could not warm fastembed cache"
         }
 
         log_info "Running initial ingest..."
-        uv run siftd ingest || {
+        uv run --no-sync siftd ingest || {
             log_warn "Ingest had issues (may be first run)"
         }
-    fi
-
-    if [ $with_serve -eq 1 ]; then
-        log_info "Installing serve dependencies..."
-        uv sync --extra dev --extra serve --quiet
     fi
 
     log_success "Worktree ready. Run ./dev check to verify."

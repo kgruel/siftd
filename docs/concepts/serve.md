@@ -14,10 +14,10 @@ SSH sync works for personal multi-machine use. For teams, it falls short:
 
 ## Setting up the server
 
-Install with the `[serve]` extra:
+[Install siftd](../guides/install.md) on the server, then add the HTTP server dependencies:
 
 ```bash
-pip install siftd[serve]
+siftd install serve
 ```
 
 Start with defaults:
@@ -154,7 +154,7 @@ sqlite3 /data/team.db "SELECT user_identity, pushed_at, conversations FROM push_
 
 ```dockerfile
 FROM python:3.12-slim
-RUN pip install siftd[serve]
+RUN pip install 'siftd[serve]'
 EXPOSE 8484
 CMD ["siftd", "serve"]
 ```

@@ -14,9 +14,7 @@ def cmd_serve(args) -> int:
     try:
         require_serve()
     except ImportError as e:
-        from siftd.cli.install import install_hint
-
-        status.error(str(e), hint=f"Install with: {install_hint('serve')}")
+        status.error(str(e), hint="Install with: siftd install serve")
         return 1
 
     from pathlib import Path

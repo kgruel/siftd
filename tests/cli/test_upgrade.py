@@ -1,6 +1,9 @@
 """Tests for siftd upgrade command and version check."""
 
 import json
+import subprocess
+import sys
+from types import SimpleNamespace
 
 import pytest
 
@@ -11,6 +14,7 @@ from siftd.cli.upgrade import (
     _is_newer,
     _read_cache,
     _upgrade_command,
+    _upgrade_env,
     _write_cache,
     cmd_upgrade,
     maybe_print_notice,
@@ -189,46 +193,78 @@ class TestUpgradeCommandAndChecks:
         maybe_start_check()
         assert started == [(_background_check, True), "started"]
 
-    def test_upgrade_command_builder(self, monkeypatch):
-        monkeypatch.setattr("siftd.cli.upgrade.shutil.which", lambda _: None)
-        assert _upgrade_command("pip_venv")[0] == "pip"
-        monkeypatch.setattr("siftd.cli.upgrade.shutil.which", lambda _: "/bin/uv")
-        assert _upgrade_command("pip_user")[0] == "uv"
-        assert _upgrade_command("unknown") is None
+    @pytest.mark.parametrize("extras", [set(), {"embed", "serve", "mcp"}])
+    @pytest.mark.parametrize("method", ["pip_user", "pip_venv"])
+    def test_pip_upgrade_preserves_extras(self, monkeypatch, extras, method):
+        monkeypatch.setattr("siftd.cli.upgrade._installed_extras", lambda: extras)
+        monkeypatch.setattr("shutil.which", lambda _: None)
+        cmd = _upgrade_command(method)
+        assert cmd[:4] == [sys.executable, "-m", "pip", "install"]
+        assert ("--user" in cmd) == (method == "pip_user")
+        assert "--upgrade" in cmd
+        assert cmd[-1] == ("siftd[embed,mcp,serve]" if extras else "siftd")
 
-    def test_cmd_upgrade_paths(self, monkeypatch, capsys):
+    @pytest.mark.parametrize("latest,code,message", [
+        (None, 1, "Could not reach PyPI"), ("0.5.0", 0, "Already up to date"),
+        ("0.6.0", 0, "Update available on PyPI"),
+    ])
+    def test_check_only(self, monkeypatch, tmp_path, capsys, latest, code, message):
         monkeypatch.setattr("siftd.cli.upgrade._get_version", lambda: "0.5.0")
-        monkeypatch.setattr("siftd.cli.upgrade.detect_install_method", lambda: "pip_venv")
+        monkeypatch.setattr("siftd.cli.upgrade.state_dir", lambda: tmp_path)
+        monkeypatch.setattr("siftd.cli.upgrade._fetch_latest_version", lambda: latest)
+        monkeypatch.setattr(subprocess, "run", lambda *a: pytest.fail("unexpected install"))
+        assert cmd_upgrade(SimpleNamespace(check=True)) == code
+        assert message in capsys.readouterr().err
 
-        monkeypatch.setattr("siftd.cli.upgrade._fetch_latest_version", lambda: None)
-        assert cmd_upgrade(type("A", (), {"check": False})()) == 1
-
-        monkeypatch.setattr("siftd.cli.upgrade._fetch_latest_version", lambda: "0.5.0")
-        monkeypatch.setattr("siftd.cli.upgrade._write_cache", lambda latest: None)
-        assert cmd_upgrade(type("A", (), {"check": False})()) == 0
-
-        monkeypatch.setattr("siftd.cli.upgrade._fetch_latest_version", lambda: "0.6.0")
-        assert cmd_upgrade(type("A", (), {"check": True})()) == 0
-
-        monkeypatch.setattr("siftd.cli.upgrade.detect_install_method", lambda: "editable")
-        assert cmd_upgrade(type("A", (), {"check": False})()) == 0
-
-        monkeypatch.setattr("siftd.cli.upgrade.detect_install_method", lambda: "unknown")
-        assert cmd_upgrade(type("A", (), {"check": False})()) == 1
-
-        monkeypatch.setattr("siftd.cli.upgrade.detect_install_method", lambda: "brew")
-
-        class _R:
-            returncode = 0
-
+    @pytest.mark.parametrize("method, extras, expected_cmd, code", [
+        ("uv_tool", {"embed"}, ["uv", "tool", "upgrade", "siftd"], 0),
+        ("pipx", {"serve"}, ["pipx", "upgrade", "siftd"], 7),
+        ("brew", set(), ["brew", "upgrade", "siftd"], 0),
+        ("brew", {"embed"}, None, 1),
+        ("editable", set(), None, 0),
+        ("uv_tool_editable", set(), None, 0),
+        ("unknown", set(), None, 1),
+    ])
+    def test_upgrade_delegates_without_pypi(self, monkeypatch, capsys, method, extras, expected_cmd, code):
+        monkeypatch.setattr("siftd.cli.upgrade.detect_install_method", lambda: method)
+        monkeypatch.setattr("siftd.cli.upgrade._installed_extras", lambda: extras)
+        monkeypatch.setattr("siftd.cli.upgrade._fetch_latest_version", lambda: pytest.fail("unexpected PyPI fetch"))
         calls = []
-        monkeypatch.setattr("siftd.cli.upgrade.subprocess.run", lambda cmd, **k: (calls.append(cmd), _R())[1])
-        seen = []
-        monkeypatch.setattr("siftd.cli.upgrade._write_cache", lambda latest: seen.append(latest))
-        assert cmd_upgrade(type("A", (), {"check": False})()) == 0
-        assert ["brew", "update"] in calls
-        assert "0.5.0" in seen
 
+        monkeypatch.setattr("siftd.cli.upgrade._upgrade_env", lambda method: {})
+
+        def run(cmd, **kwargs):
+            calls.append(cmd)
+            return subprocess.CompletedProcess(cmd, code)
+
+        monkeypatch.setattr(subprocess, "run", run)
+        assert cmd_upgrade(SimpleNamespace(check=False)) == code
+        assert calls == ([expected_cmd] if expected_cmd else [])
+        assert "Upgraded to" not in capsys.readouterr().err
+
+    def test_uv_upgrade_targets_receipt_and_refuses_unrecorded_extras(self, tmp_path, monkeypatch):
+        prefix = tmp_path / "tools" / "siftd"
+        prefix.mkdir(parents=True)
+        monkeypatch.setattr(sys, "prefix", str(prefix))
+        bin_dir = tmp_path / "bin"
+        (prefix / "uv-receipt.toml").write_text(
+            '[tool]\nrequirements = [{ name = "siftd", extras = ["embed"] }]\n'
+            f'entrypoints = [{{ name = "siftd", install-path = "{(bin_dir / "siftd").as_posix()}" }}]\n'
+        )
+        monkeypatch.setattr("siftd.cli.upgrade._installed_extras", lambda: {"embed"})
+        assert _upgrade_env("uv_tool") == {"UV_TOOL_DIR": str(prefix.parent), "UV_TOOL_BIN_DIR": str(bin_dir)}
+        monkeypatch.setattr("siftd.cli.upgrade._installed_extras", lambda: {"embed", "serve"})
+        monkeypatch.setattr("siftd.cli.upgrade.detect_install_method", lambda: "uv_tool")
+        monkeypatch.setattr(subprocess, "run", lambda *a, **kw: pytest.fail("would drop serve"))
+        assert cmd_upgrade(SimpleNamespace(check=False)) == 1
+
+    def test_manager_missing(self, monkeypatch):
         monkeypatch.setattr("siftd.cli.upgrade.detect_install_method", lambda: "pipx")
-        monkeypatch.setattr("siftd.cli.upgrade.subprocess.run", lambda *a, **k: (_ for _ in ()).throw(FileNotFoundError()))
-        assert cmd_upgrade(type("A", (), {"check": False})()) == 1
+
+        monkeypatch.setattr("siftd.cli.upgrade._upgrade_env", lambda method: {})
+
+        def missing(cmd, **kwargs):
+            raise FileNotFoundError(cmd[0])
+
+        monkeypatch.setattr(subprocess, "run", missing)
+        assert cmd_upgrade(SimpleNamespace(check=False)) == 1

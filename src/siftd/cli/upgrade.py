@@ -2,15 +2,23 @@
 
 import json
 import os
-import shutil
+import shlex
 import subprocess
 import sys
 import threading
+import tomllib
 from datetime import UTC, datetime
 from pathlib import Path
 
 from siftd.cli._common import _get_version
-from siftd.cli.install import METHOD_LABELS, detect_install_method
+from siftd.cli.install import (
+    METHOD_LABELS,
+    _installed_extras,
+    _pip_install,
+    _pipx_tool_env,
+    _uv_tool_env,
+    detect_install_method,
+)
 from siftd.dateparse import to_utc
 from siftd.output import status
 from siftd.paths import state_dir
@@ -157,80 +165,88 @@ def maybe_print_notice() -> None:
 
 
 def _upgrade_command(method: str) -> list[str] | None:
-    """Return the shell command to run the upgrade."""
-    uv = shutil.which("uv")
-    pip = "uv pip" if uv else "pip"
-    commands: dict[str, list[str]] = {
-        "uv_tool": ["uv", "tool", "upgrade", "siftd"],
-        "pipx": ["pipx", "upgrade", "siftd"],
-        "brew": ["brew", "upgrade", "siftd"],
-        "pip_venv": [*pip.split(), "install", "--upgrade", "siftd"],
-        "pip_user": [*pip.split(), "install", "--upgrade", "--user", "siftd"],
-    }
-    return commands.get(method)
+    """Use the owner's recorded requirements, or reconstruct the extras for pip."""
+    if method in {"pip_venv", "pip_user"}:
+        extras = ",".join(sorted(_installed_extras()))
+        pkg = f"siftd[{extras}]" if extras else "siftd"
+        return _pip_install(method, "--upgrade", pkg)
+    if method == "uv_tool":
+        return ["uv", "tool", "upgrade", "siftd"]
+    if method in {"brew", "pipx"}:
+        return [method, "upgrade", "siftd"]
+    return None
+
+
+def _upgrade_env(method: str) -> dict[str, str]:
+    """Target this tool, even if PATH or the manager's default tool directory changed."""
+    prefix = Path(sys.prefix)
+    if method == "uv_tool":
+        with (prefix / "uv-receipt.toml").open("rb") as f:
+            tool = tomllib.load(f)["tool"]
+        declared = {
+            extra for req in tool["requirements"] if req["name"] == "siftd"
+            for extra in req.get("extras", [])
+        }
+        missing = _installed_extras() - declared
+        if missing:
+            raise ValueError(f"extras not recorded for siftd: {', '.join(sorted(missing))}")
+        return _uv_tool_env(prefix, tool)
+    if method == "pipx":
+        return _pipx_tool_env(prefix)
+    return {}
 
 
 def cmd_upgrade(args) -> int:
-    """Check for updates and upgrade siftd."""
+    """Check PyPI on request; let the owning package manager resolve upgrades."""
     current = _get_version()
     method = detect_install_method()
     method_label = METHOD_LABELS.get(method, method)
-
-    check_only = getattr(args, "check", False)
-
     status.info(f"siftd {current} (installed via {method_label})")
 
-    # Always fetch fresh when user explicitly runs upgrade
-    status.info("Checking PyPI for updates...")
-    latest = _fetch_latest_version()
-    if latest is None:
-        status.error("Could not reach PyPI")
-        return 1
-
-    _write_cache(latest)
-
-    if not _is_newer(latest, current):
-        status.info("Already up to date.")
+    if args.check:
+        latest = _fetch_latest_version()
+        if latest is None:
+            status.error("Could not reach PyPI")
+            return 1
+        _write_cache(latest)
+        if _is_newer(latest, current):
+            status.info(f"Update available on PyPI: {current} → {latest}")
+        else:
+            status.info("Already up to date.")
         return 0
 
-    status.info(f"Update available: {current} → {latest}")
-
-    if check_only:
+    if method in {"editable", "uv_tool_editable"}:
+        status.info("Editable install — update the source checkout and sync its dependencies.")
         return 0
 
-    if method == "editable":
-        status.info("Editable install detected — upgrade manually (git pull).")
-        return 0
-
-    cmd = _upgrade_command(method)
-    if cmd is None:
+    if method == "brew" and (extras := _installed_extras()):
         status.error(
-            f"Don't know how to upgrade for install method '{method}'.",
-            hint="Try: pip install --upgrade siftd",
+            "Homebrew cannot carry optional dependencies into a new keg.",
+            hint=f"To keep them, switch to uv tool install 'siftd[{','.join(sorted(extras))}]'.",
         )
         return 1
 
-    # Homebrew needs a tap update before upgrade to pull new formulae
-    if method == "brew":
-        status.info("Running: brew update")
-        subprocess.run(["brew", "update"], capture_output=True)
+    cmd = _upgrade_command(method)
+    if cmd is None:
+        status.error("Could not identify the package manager. Upgrade using the original installer.")
+        return 1
 
-    status.info(f"Running: {' '.join(cmd)}")
     try:
-        result = subprocess.run(cmd)
+        env = _upgrade_env(method)
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        status.error(f"Cannot safely upgrade this {method_label} installation: {exc}",
+                     hint="Review the original installation requirements and extras before upgrading manually.")
+        return 1
+
+    status.info(f"Running: {shlex.join(cmd)}")
+    try:
+        result = subprocess.run(cmd, env=os.environ | env)
     except FileNotFoundError:
         status.error(f"'{cmd[0]}' not found on PATH")
         return 1
 
-    # Write current version to cache so the post-command notice doesn't
-    # re-fire (the running process still reports the old version).
-    # Next invocation runs the new binary and the background check refreshes.
-    if result.returncode == 0:
-        _write_cache(current)
-        status.confirm(f"Upgraded to {latest}.")
-    else:
+    if result.returncode:
         status.error("Upgrade command failed.")
-
     return result.returncode
 
 

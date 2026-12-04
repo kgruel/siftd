@@ -2,22 +2,33 @@
 
 ## Installing siftd
 
-The CLI tool. Pick one method:
+Install the CLI once with uv (recommended):
 
 ```bash
-# Recommended — isolated environment, auto-managed
 uv tool install siftd
+```
 
+Add only the features you need with `siftd install embed` (local embeddings), `siftd install serve` (HTTP server), or `siftd install mcp` (MCP SDK). To update the tool later, run `siftd upgrade` rather than installing it again.
+
+### Alternative installs
+
+Choose one instead of uv:
+
+```bash
 # Alternative isolated environment
 pipx install siftd
 
-# Into an existing venv or system Python
+# Into an existing virtual environment
 pip install siftd
 
 # macOS via Homebrew
 brew tap kgruel/siftd
 brew install siftd
 ```
+
+Homebrew manages the base CLI. A formula upgrade can replace its Python environment and discard extras. For that reason, `siftd upgrade` refuses to upgrade a Homebrew installation when it detects optional dependencies. If you need extras, use uv instead of bypassing the check with `brew upgrade`.
+
+For uv and pipx tool installs, `siftd install EXTRA --dry-run` shows the package-manager command before it runs. Adding an extra to a standard install keeps the existing extras and version constraint. If the tool was installed with custom sources or options that siftd cannot safely replay, the command stops rather than replacing that configuration.
 
 ### Connect an MCP client
 
@@ -112,11 +123,17 @@ siftd search "your query"       # search
 
 ## Updating
 
-| Install method | Update command |
-|---|---|
-| `uv tool` | `uv tool upgrade siftd` |
-| `pipx` | `pipx upgrade siftd` |
-| `pip` | `pip install --upgrade siftd` |
-| Homebrew | `brew update && brew upgrade siftd` |
+Run `siftd upgrade` to update directly through the package manager that installed siftd. Use `siftd upgrade --check` to compare against public PyPI without installing anything. A newer version on PyPI does not override a manager pin. For an editable install, update the source checkout and sync its dependencies instead.
 
-After upgrading siftd, re-run `siftd install plugin` to update the bundled plugin files.
+If you installed the bundled plugin, re-run `siftd install plugin` after upgrading to refresh its files.
+
+### Remove a uv version pin
+
+uv respects the version constraint recorded at install time. For example, if the tool receipt specifies `siftd[embed,serve]==0.16.0`, an upgrade cannot move past 0.16.0. To deliberately remove the pin, replace the requirement once, naming **all** the extras you want to keep:
+
+```bash
+uv tool install 'siftd[embed,serve]'   # remove the pin; may leave the current version installed
+uv tool upgrade siftd                 # upgrade using the new requirement and its extras
+```
+
+Adjust the extras to match your install. There is no need to uninstall first. Use `siftd upgrade` for subsequent releases.

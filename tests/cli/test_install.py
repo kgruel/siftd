@@ -3,8 +3,10 @@
 import importlib.util
 import json
 import os
+import shlex
 import stat
 import subprocess
+import sys
 from argparse import Namespace
 from importlib.machinery import ModuleSpec
 from pathlib import Path
@@ -16,12 +18,11 @@ from siftd.cli import main
 from siftd.cli.install import (
     _editable_source_url,
     _find_plugin_source,
-    _install_commands,
     _install_plugin,
     _install_skill,
+    _pip_install,
     cmd_install,
     detect_install_method,
-    install_hint,
 )
 
 
@@ -336,22 +337,93 @@ class TestInstallHelpers:
         monkeypatch.setattr("siftd.cli.install.sys.prefix", "/opt/homebrew/Cellar/siftd")
         assert detect_install_method() == "brew"
 
-    def test_install_hint_and_commands(self, monkeypatch):
-        monkeypatch.setattr("siftd.cli.install.detect_install_method", lambda: "editable")
-        monkeypatch.setattr("siftd.cli.install._pip_cmd", lambda: "pip")
-        assert "pip install -e" in install_hint("embed")
+    @pytest.mark.parametrize("method", ["editable", "pip_venv", "pip_user"])
+    @pytest.mark.parametrize("uv", [True, False])
+    def test_pip_targets_running_interpreter(self, monkeypatch, method, uv):
+        monkeypatch.setattr("shutil.which", lambda name: "/bin/uv" if uv else None)
+        args = ["--upgrade", "siftd[serve]"]
+        if method == "pip_user":
+            prefix = [sys.executable, "-m", "pip", "install", "--user"]
+        elif uv:
+            prefix = ["uv", "pip", "install", "--python", sys.executable]
+        else:
+            prefix = [sys.executable, "-m", "pip", "install"]
+        assert _pip_install(method, *args) == prefix + args
 
-        monkeypatch.setattr("siftd.cli.install.detect_install_method", lambda: "uv_tool_editable")
-        monkeypatch.setattr("siftd.cli.install._editable_source_url", lambda: "file:///tmp/src")
-        assert "uv tool install -e '/tmp/src[embed]'" in install_hint("embed")
+    def test_non_formula_homebrew_python(self, monkeypatch):
+        monkeypatch.setattr(sys, "prefix", "/opt/homebrew/Cellar/python@3.13/3.13.5")
+        monkeypatch.setattr(sys, "base_prefix", "/base")
+        monkeypatch.setattr("siftd.cli.install._editable_source_url", lambda: None)
+        assert detect_install_method() == "pip_venv"
 
-        cmds = _install_commands("serve", source_path="/tmp/src")
-        assert "uv_tool_editable" in cmds
-        assert cmds["pip_user"][0] in {"uv", "pip"}
+    @pytest.mark.parametrize(("file", "method"), [
+        ("uv-receipt.toml", "uv_tool"), ("pipx_metadata.json", "pipx"),
+    ])
+    def test_custom_tool_receipt_detection(self, monkeypatch, tmp_path, file, method):
+        monkeypatch.setattr(sys, "prefix", str(tmp_path))
+        monkeypatch.setattr("siftd.cli.install._editable_source_url", lambda: None)
+        (tmp_path / file).touch()
+        assert detect_install_method() == method
+
+    @pytest.mark.parametrize("case", ["uv-editable", "pipx", "pipx-injected", "pipx-git", "pipx-options"])
+    def test_managed_tool_receipts(self, tmp_path, monkeypatch, capsys, case):
+        prefix = tmp_path / "custom" / "venvs" / "siftd"
+        prefix.mkdir(parents=True)
+        monkeypatch.setattr(sys, "prefix", str(prefix))
+        monkeypatch.setattr("siftd.cli.install.embed_installed", lambda: False)
+        monkeypatch.setattr("siftd.cli.install._installed_extras", set)
+        exposed = tmp_path / "bin" / "siftd"
+        exposed.parent.mkdir()
+        if case == "uv-editable":
+            source = tmp_path / "my project#1"
+            monkeypatch.setattr("siftd.cli.install._editable_source_url", source.as_uri)
+            (prefix / "uv-receipt.toml").write_text(
+                '[tool]\n'
+                f'requirements = [{{name="siftd", extras=["serve"], editable="{source}"}}]\n'
+                f'entrypoints = [{{name="siftd", install-path="{exposed}"}}]'
+            )
+            expected = ["uv", "tool", "install", "-e", f"{source}[embed,serve]"]
+        else:
+            target = prefix / "bin" / "siftd"
+            target.parent.mkdir()
+            target.touch()
+            exposed.symlink_to(target)
+            monkeypatch.setattr("shutil.which", lambda name: str(exposed) if name == "siftd" else None)
+            (prefix / "pipx_metadata.json").write_text(json.dumps({
+                "pipx_metadata_version": "0.12", "backend": "uv", "venv_args": [],
+                "source_interpreter": {"__type__": "Path", "__Path__": "/opt/python/bin/python"},
+                "injected_packages": {"foo": {}} if case == "pipx-injected" else {},
+                "main_package": {
+                    "package": "siftd", "include_dependencies": False, "include_apps": True,
+                    "package_or_url": "git+https://example.invalid/src" if case == "pipx-git" else "siftd[serve]==1.0",
+                    "pip_args": ["--index-url", "elsewhere"] if case == "pipx-options" else [],
+                },
+            }))
+            expected = ["pipx", "install", "siftd[embed,serve]==1.0", "--force"]
+        commands = []
+
+        def run(argv, *, env, **kwargs):
+            commands.append(argv)
+            if case == "pipx":
+                assert env["PIPX_HOME"] == str(prefix.parent.parent)
+                assert env["PIPX_BIN_DIR"] == str(exposed.parent)
+                assert env["PIPX_DEFAULT_PYTHON"] == "/opt/python/bin/python"
+                assert env["PIPX_DEFAULT_BACKEND"] == "uv"
+            return subprocess.CompletedProcess(argv, 0)
+
+        monkeypatch.setattr(subprocess, "run", run)
+        if case in {"uv-editable", "pipx"}:
+            assert main(["install", "embed", "--dry-run"]) == 0
+            assert commands == [] and shlex.join(expected) in capsys.readouterr().out
+            assert main(["install", "embed"]) == 0 and commands == [expected]
+        else:
+            assert main(["install", "embed"]) == 1 and commands == []
+            assert "pipx_metadata.json" in capsys.readouterr().err
 
     @pytest.mark.parametrize(("case", "code"), [
         ("already", 0), ("unknown", 1), ("editable-no-root", 1),
-        ("nonzero", 7), ("missing-uv", 1), ("missing-pipx", 1),
+        ("nonzero", 7), ("missing-uv", 1), ("pipx", 1), ("brew", 1),
+        ("uv-with", 1), ("uv-source", 1), ("uv-options", 1), ("uv-no-receipt", 1),
         ("verified", 0), ("unverified", 0), ("dry-run", 0), ("editable", 0), ("preserve", 0),
     ])
     def test_install_extras(self, monkeypatch, capsys, tmp_path, case, code):
@@ -364,16 +436,30 @@ class TestInstallHelpers:
                 ModuleSpec(name, loader=None, is_package=True) if name in available else None
             ) if name in {"fastembed", "litestar", "mcp"} else real_find_spec(name, *a, **kw),
         )
-        tool = "pipx/venvs/siftd" if case == "missing-pipx" else "uv/tools/siftd"
+        tool = {"pipx": "pipx/venvs/siftd", "brew": "Cellar/siftd"}.get(case, "uv/tools/siftd")
         prefix = tmp_path if case in {"unknown", "editable-no-root", "dry-run", "editable"} else tmp_path / tool
         monkeypatch.setattr("sys.prefix", str(prefix))
         monkeypatch.setattr("sys.base_prefix", str(prefix))
+        if tool == "uv/tools/siftd" and prefix != tmp_path and case != "uv-no-receipt":
+            prefix.mkdir(parents=True)
+            req = '{ name = "siftd", specifier = "==1.0", extras = ["mcp"] }'
+            if case == "uv-with":
+                req += ', { name = "another-tool" }'
+            if case == "uv-source":
+                req = '{ name = "siftd", git = "https://example.invalid/siftd" }'
+            receipt = (
+                f'[tool]\nrequirements = [{req}]\n'
+                f'entrypoints = [{{ name = "siftd", install-path = "{tmp_path}/bin/siftd" }}]\n'
+            )
+            (prefix / "uv-receipt.toml").write_text(receipt + ("[tool.options]\n" if case == "uv-options" else ""))
+        source = tmp_path / "my source#1"
+        source.mkdir()
         metadata = tmp_path / "siftd-1.0.dist-info"
         metadata.mkdir()
         (metadata / "METADATA").write_text("Name: siftd\nVersion: 1.0\n")
         if case in {"editable-no-root", "dry-run", "editable"}:
             (metadata / "direct_url.json").write_text(json.dumps({
-                "url": "https://example.invalid/siftd" if case == "editable-no-root" else tmp_path.as_uri(),
+                "url": "https://example.invalid/siftd" if case == "editable-no-root" else source.as_uri(),
                 "dir_info": {"editable": True},
             }))
         monkeypatch.syspath_prepend(str(tmp_path))
@@ -382,6 +468,9 @@ class TestInstallHelpers:
 
         def run(argv, *, cwd=None, **kwargs):
             commands.append((argv, cwd))
+            if argv[:2] == ["uv", "tool"]:
+                assert kwargs["env"]["UV_TOOL_DIR"] == str(prefix.parent)
+                assert kwargs["env"]["UV_TOOL_BIN_DIR"] == str(tmp_path / "bin")
             if case.startswith("missing-"):
                 raise FileNotFoundError(argv[0])
             if case in {"editable", "verified"}:
@@ -393,20 +482,20 @@ class TestInstallHelpers:
         monkeypatch.setattr(subprocess, "run", run)
         assert main(["install", extra, *(["--dry-run"] if case == "dry-run" else [])]) == code
         out, err = capsys.readouterr()
-        if case in {"already", "unknown", "editable-no-root", "dry-run"}:
+        editable_cmd = ["uv", "pip", "install", "--python", sys.executable, "-e", ".[embed]"]
+        if case.startswith("uv-"):
+            assert commands == [] and "uv-receipt.toml" in err
+        elif case in {"already", "unknown", "editable-no-root", "dry-run", "brew", "pipx"}:
             assert commands == []
-        elif case == "missing-pipx":
-            assert commands == [(["pipx", "install", "siftd[embed]", "--force"], None)]
         elif case == "editable":
-            assert commands == [(["uv", "pip", "install", "-e", ".[embed]"], str(tmp_path))]
-            assert str(tmp_path) in out
+            assert commands == [(editable_cmd, source)]
         else:
-            spec = "siftd[embed,serve]" if case == "preserve" else "siftd[embed]"
-            assert commands == [(["uv", "tool", "install", spec, "--force"], None)]
+            spec = "siftd[embed,mcp,serve]==1.0" if case == "preserve" else "siftd[embed,mcp]==1.0"
+            assert commands == [(["uv", "tool", "install", spec], None)]
         if code:
             assert err and "siftd search" not in out
         elif case == "dry-run":
-            assert "uv pip install -e '.[embed]'" in out and str(tmp_path) in out
+            assert shlex.join(editable_cmd) in out and str(source) in out
             assert err == ""
         elif case == "unverified":
             assert "dependencies not detected" in err and "siftd search" not in out
@@ -426,12 +515,12 @@ class TestInstallHelpers:
         assert rc == 1
 
     def test_find_plugin_source_editable_fallback(self, monkeypatch, tmp_path):
-        fake_repo = tmp_path / "repo"
+        fake_repo = tmp_path / "my repo%20"
         (fake_repo / "plugin").mkdir(parents=True)
 
         class _Dist:
             def read_text(self, name):
-                return '{"url":"file://' + str(fake_repo) + '"}'
+                return json.dumps({"url": fake_repo.as_uri(), "dir_info": {"editable": True}})
 
         monkeypatch.setattr("siftd.cli.install.detect_install_method", lambda: "editable")
         monkeypatch.setattr("siftd.cli.install.distribution", lambda name: _Dist())

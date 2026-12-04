@@ -8,21 +8,15 @@ It ships built-in adapters for Claude Code, Codex CLI, Antigravity CLI, Pi Codin
 
 ## Install
 
-Install siftd in an isolated environment:
+Install siftd once in an isolated environment with uv:
 
 ```bash
 uv tool install siftd
 ```
 
-Other supported install methods:
+Add optional features with `siftd install embed` (local semantic search), `siftd install serve` (HTTP server), or `siftd install mcp` (local tools for MCP clients). To update later, run `siftd upgrade`.
 
-```bash
-pipx install siftd
-pip install siftd
-brew tap kgruel/siftd && brew install siftd
-```
-
-See the [Installation guide](docs/guides/install.md) for optional semantic search dependencies and the Claude Code plugin.
+Homebrew is an alternative for the base CLI, but formula upgrades can discard optional dependencies. If you need extras, use uv. See the [Installation guide](docs/guides/install.md) for alternative install methods and the Claude Code plugin.
 
 ## Ingest your existing sessions
 
