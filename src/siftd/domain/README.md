@@ -14,6 +14,7 @@ See [Data Model](../../../docs/concepts/data-model.md) for how this hierarchy ma
 | [models.py](models.py) | Domain models for siftd. |
 | [peek.py](peek.py) | Shared peek types used by adapters and the peek module. |
 | [progress.py](progress.py) | The progress-event contract — one typed stream every action command emits. |
+| [retrieval.py](retrieval.py) | Shared retrieval tool vocabulary for MCP registration and derivative detection. |
 | [search_types.py](search_types.py) | Shared search-domain types used across API/search/storage/output layers. |
 | [shell_categories.py](shell_categories.py) | Shell command categorization logic. |
 | [source.py](source.py) | Source abstraction for adapter inputs. |

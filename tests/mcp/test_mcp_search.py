@@ -81,7 +81,7 @@ def test_search_compacts_oversized_results_to_fit_budget(tmp_path, monkeypatch):
         external_id="c1",
     )
     (conv_id,) = seed_db(db, [conv])
-    monkeypatch.setattr("siftd.mcp._MAX_RESULT_BYTES", 3500)
+    monkeypatch.setattr("siftd.serialization.mcp.MAX_RESULT_BYTES", 3500)
 
     result = call_tool(make_server(db), "search", q="semaphore", n=5)
     assert result["truncated"] is True

@@ -9,14 +9,13 @@ from mcp.types import ToolAnnotations
 from painted import Fidelity
 from pydantic import Field
 
-import siftd.mcp as _mcp
 from siftd.api import get_conversation, open_database
 from siftd.api import list_conversations as _list_conversations
 from siftd.api.dispatch import Operation, execute_for_render
 from siftd.api.events import get_event, resolve_show_id
 from siftd.api.search import parse_turns_range
 from siftd.dateparse import DATE_VOCABULARY, parse_date
-from siftd.domain.search_types import MCP_TOOL_LIST_CONVERSATIONS, MCP_TOOL_SHOW
+from siftd.domain.retrieval import MCP_TOOL_LIST_CONVERSATIONS, MCP_TOOL_SHOW
 from siftd.errors import UserInputError
 from siftd.mcp import translate_mcp_errors
 from siftd.serialization.mcp import serialize_mcp_result
@@ -74,7 +73,6 @@ def register_reads(server: FastMCP, db: Path) -> None:
                 rows,
                 findings=findings,
                 fidelity=fidelity,
-                max_bytes=_mcp._MAX_RESULT_BYTES,
             )
 
     @server.tool(
@@ -126,7 +124,6 @@ def register_reads(server: FastMCP, db: Path) -> None:
                         "event",
                         event,
                         chars=chars,
-                        max_bytes=_mcp._MAX_RESULT_BYTES,
                     )
 
             if sum((at_turn is not None, from_end, around is not None)) > 1:
@@ -174,5 +171,4 @@ def register_reads(server: FastMCP, db: Path) -> None:
                 findings=findings,
                 fidelity=fidelity,
                 chars=chars,
-                max_bytes=_mcp._MAX_RESULT_BYTES,
             )

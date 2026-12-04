@@ -6,7 +6,7 @@ import sqlite3
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
-from siftd.domain.search_types import MCP_RETRIEVAL_TOOLS
+from siftd.domain.retrieval import MCP_RETRIEVAL_TOOLS
 from siftd.ids import ulid as _ulid
 from siftd.safecall import parse_json
 from siftd.storage.filters import ALL_TAG_KINDS, EVENT_TAG_KINDS

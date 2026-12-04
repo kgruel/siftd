@@ -16,14 +16,16 @@ if TYPE_CHECKING:
 MAX_RESULT_BYTES = 64 * 1024
 
 
-def fits_result_budget(payload: dict[str, Any], *, max_bytes: int = MAX_RESULT_BYTES) -> bool:
+def fits_result_budget(payload: dict[str, Any], *, max_bytes: int | None = None) -> bool:
     """Measure the structured result before FastMCP renders it for the client."""
-    return len(json.dumps(payload, ensure_ascii=False).encode("utf-8")) <= max_bytes
+    budget = MAX_RESULT_BYTES if max_bytes is None else max_bytes
+    return len(json.dumps(payload, ensure_ascii=False).encode("utf-8")) <= budget
 
 
-def bounded_result(payload: dict[str, Any], *, max_bytes: int = MAX_RESULT_BYTES) -> dict[str, Any]:
+def bounded_result(payload: dict[str, Any], *, max_bytes: int | None = None) -> dict[str, Any]:
     """Keep successful tool responses within the structured payload budget."""
-    if not fits_result_budget(payload, max_bytes=max_bytes):
+    budget = MAX_RESULT_BYTES if max_bytes is None else max_bytes
+    if not fits_result_budget(payload, max_bytes=budget):
         raise ValueError(
             "Result exceeds 64 KiB. Request fewer hits or a smaller turn window, "
             "or omit expanded content."
@@ -45,30 +47,31 @@ def serialize_mcp_result(
     fidelity: Fidelity | None = None,
     chars: int | None = None,
     mode: str | None = None,
-    max_bytes: int = MAX_RESULT_BYTES,
+    max_bytes: int | None = None,
 ) -> dict[str, Any]:
     """Project an API result into a budget-checked MCP envelope with non-text caveats."""
+    budget = MAX_RESULT_BYTES if max_bytes is None else max_bytes
     caveats = serialize_caveats([f for f in findings if getattr(f, "channel", None) != "text"])
     if kind == "search":
         if fidelity is None:
             raise ValueError("fidelity is required when serializing search results")
         payload = _attach_caveats(render_search(data, fidelity, mode=mode), caveats)
-        if fits_result_budget(payload, max_bytes=max_bytes):
+        if fits_result_budget(payload, max_bytes=budget):
             return payload
         compact = _attach_caveats(render_search(data, fidelity, mode=mode, compact=True), caveats)
-        return bounded_result(compact, max_bytes=max_bytes)
+        return bounded_result(compact, max_bytes=budget)
     if kind == "list":
         if fidelity is None:
             raise ValueError("fidelity is required when serializing list results")
-        return bounded_result(_attach_caveats(render_list(data, fidelity), caveats), max_bytes=max_bytes)
+        return bounded_result(_attach_caveats(render_list(data, fidelity), caveats), max_bytes=budget)
     if kind == "conversation":
         return bounded_result(
             _attach_caveats(serialize_conversation_detail(data, fidelity=fidelity, chars=chars), caveats),
-            max_bytes=max_bytes,
+            max_bytes=budget,
         )
     if kind == "event":
         return bounded_result(
             _attach_caveats(serialize_event_detail(data, chars=chars), caveats),
-            max_bytes=max_bytes,
+            max_bytes=budget,
         )
     raise ValueError(f"Unknown MCP serialization kind: {kind!r}")

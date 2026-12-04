@@ -17,10 +17,10 @@ import pytest
 from architecture.support import SRC, source_files
 from mcp.server.fastmcp.exceptions import ToolError
 
+from siftd.domain.retrieval import MCP_RETRIEVAL_TOOLS
 from siftd.embeddings.availability import EmbedStatus
 from siftd.mcp.server import create_mcp_server
 from siftd.paths import db_path
-from siftd.domain.search_types import MCP_RETRIEVAL_TOOLS
 from siftd.storage.tags import is_derivative_tool_call
 
 TOOL_INPUTS: dict[str, frozenset[str]] = {
@@ -30,8 +30,10 @@ TOOL_INPUTS: dict[str, frozenset[str]] = {
     "tag": frozenset({"tags", "exchange"}),
 }
 
-READ_ONLY_TOOLS = MCP_RETRIEVAL_TOOLS
-WRITE_TOOLS = frozenset({"tag"})
+RETRIEVAL_TOOLS = MCP_RETRIEVAL_TOOLS
+NON_RETRIEVAL_TOOLS = frozenset({"tag"})
+READ_ONLY_TOOLS = RETRIEVAL_TOOLS
+WRITE_TOOLS = NON_RETRIEVAL_TOOLS
 CLOSED_WORLD_TOOLS = frozenset({"list_conversations", "show", "tag"})
 
 
@@ -145,21 +147,17 @@ def test_allowlist_only_shrinks():
 
 
 def test_mcp_retrieval_tools_match_derivative_detector():
-    """Every registered read-only MCP tool is detected as derivative; write tools are not."""
+    """Registered MCP tools partition cleanly between derivative retrieval and non-retrieval tools."""
     tools = _registered_tools()
-    registered_readonly = {
-        name
-        for name, tool in tools.items()
-        if tool.annotations is not None and tool.annotations.readOnlyHint is True
-    }
-    assert registered_readonly == MCP_RETRIEVAL_TOOLS
+    assert not (RETRIEVAL_TOOLS & NON_RETRIEVAL_TOOLS)
+    assert RETRIEVAL_TOOLS | NON_RETRIEVAL_TOOLS == set(tools)
 
-    for name in registered_readonly:
+    for name in RETRIEVAL_TOOLS:
         assert is_derivative_tool_call(f"mcp__siftd__{name}", {}), name
         assert is_derivative_tool_call(f"siftd_{name}", {}), name
         assert is_derivative_tool_call("codemode", {"code": f"await tools.mcp__siftd__{name}({{}})"}), name
 
-    for name in WRITE_TOOLS:
+    for name in NON_RETRIEVAL_TOOLS:
         assert not is_derivative_tool_call(f"mcp__siftd__{name}", {}), name
         assert not is_derivative_tool_call(f"siftd_{name}", {}), name
         assert not is_derivative_tool_call("codemode", {"code": f"await tools.mcp__siftd__{name}({{}})"}), name

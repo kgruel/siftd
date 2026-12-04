@@ -18,18 +18,6 @@ MATCH_OPEN: str = ">>>"
 MATCH_CLOSE: str = "<<<"
 MATCH_ELLIPSIS: str = "..."
 
-# Canonical names of siftd's read-only MCP retrieval tools. Registered in
-# src/siftd/mcp/ and consumed by storage/tags.py's derivative detector so the
-# two cannot drift apart; pinned by tests/architecture/test_mcp_surface.py.
-MCP_TOOL_SEARCH: str = "search"
-MCP_TOOL_LIST_CONVERSATIONS: str = "list_conversations"
-MCP_TOOL_SHOW: str = "show"
-MCP_RETRIEVAL_TOOLS: frozenset[str] = frozenset({
-    MCP_TOOL_SEARCH,
-    MCP_TOOL_LIST_CONVERSATIONS,
-    MCP_TOOL_SHOW,
-})
-
 
 @dataclass
 class ScoreBreakdown:

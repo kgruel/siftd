@@ -9,8 +9,13 @@ from painted import Fidelity
 
 from siftd.api.caveats import Finding
 from siftd.api.conversations import AmbiguousPrefix
-from siftd.mcp import _MAX_RESULT_BYTES, bounded_result, fits_result_budget, translate_mcp_errors
-from siftd.serialization.mcp import serialize_mcp_result
+from siftd.mcp import translate_mcp_errors
+from siftd.serialization.mcp import (
+    MAX_RESULT_BYTES,
+    bounded_result,
+    fits_result_budget,
+    serialize_mcp_result,
+)
 from siftd.storage.embeddings import IndexCompatError
 
 
@@ -19,14 +24,14 @@ def test_fits_result_budget_accepts_payload_within_limit():
 
 
 def test_fits_result_budget_rejects_payload_over_limit():
-    oversized = {"text": "x" * _MAX_RESULT_BYTES}
+    oversized = {"text": "x" * MAX_RESULT_BYTES}
     assert not fits_result_budget(oversized)
 
 
 def test_fits_result_budget_counts_utf8_bytes_not_characters():
-    # Each 'é' is 2 bytes in UTF-8; _MAX_RESULT_BYTES // 2 + 100 chars exceeds budget.
-    multibyte = {"text": "é" * (_MAX_RESULT_BYTES // 2 + 100)}
-    assert len(multibyte["text"]) < _MAX_RESULT_BYTES
+    # Each 'é' is 2 bytes in UTF-8; MAX_RESULT_BYTES // 2 + 100 chars exceeds budget.
+    multibyte = {"text": "é" * (MAX_RESULT_BYTES // 2 + 100)}
+    assert len(multibyte["text"]) < MAX_RESULT_BYTES
     assert not fits_result_budget(multibyte)
 
 
@@ -37,7 +42,7 @@ def test_bounded_result_returns_payload_when_within_budget():
 
 def test_bounded_result_raises_value_error_when_over_budget():
     with pytest.raises(ValueError, match="64 KiB"):
-        bounded_result({"text": "x" * _MAX_RESULT_BYTES})
+        bounded_result({"text": "x" * MAX_RESULT_BYTES})
 
 
 def test_translate_mcp_errors_preserves_wire_message_and_structured_discriminants():
