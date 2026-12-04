@@ -83,6 +83,7 @@ def smoke(tmp):
         cli = prefix / "bin/siftd"
         enabled = set()
         check_install(opt, version, enabled)
+        run(opt / "libexec/bin/python", "-I", "-c", "from cryptography.hazmat.bindings import _rust")
         version_line = f'  version "{version}"\n'
         assert contents.count(version_line) == 1
 
