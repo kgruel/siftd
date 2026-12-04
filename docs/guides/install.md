@@ -26,9 +26,9 @@ brew tap kgruel/siftd
 brew install siftd
 ```
 
-Homebrew manages the base CLI. A formula upgrade can replace its Python environment and discard extras. For that reason, `siftd upgrade` refuses to upgrade a Homebrew installation when it detects optional dependencies. If you need extras, use uv instead of bypassing the check with `brew upgrade`.
+With Homebrew, `siftd install embed` runs the formula reinstall with `--with-embed` for you. Adding `serve` or `mcp` later keeps your earlier selections. Brew records the options in its keg receipt, so both `siftd upgrade` and a direct `brew upgrade siftd` carry them forward. Adding a new feature rebuilds the formula environment; requesting a working, already-recorded feature is a no-op. The base install does not pull in those extras.
 
-For uv and pipx tool installs, `siftd install EXTRA --dry-run` shows the package-manager command before it runs. Adding an extra to a standard install keeps the existing extras and version constraint. If the tool was installed with custom sources or options that siftd cannot safely replay, the command stops rather than replacing that configuration.
+For Homebrew, uv and pipx installs, `siftd install EXTRA --dry-run` shows the package-manager command before it runs. Adding an extra to a standard install keeps the existing extras and version constraint. If the tool was installed with custom sources or options that siftd cannot safely replay, the command stops rather than replacing that configuration.
 
 ### Connect an MCP client
 

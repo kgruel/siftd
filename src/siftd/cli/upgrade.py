@@ -13,6 +13,7 @@ from pathlib import Path
 from siftd.cli._common import _get_version
 from siftd.cli.install import (
     METHOD_LABELS,
+    _brew_command,
     _installed_extras,
     _pip_install,
     _pipx_tool_env,
@@ -172,7 +173,9 @@ def _upgrade_command(method: str) -> list[str] | None:
         return _pip_install(method, "--upgrade", pkg)
     if method == "uv_tool":
         return ["uv", "tool", "upgrade", "siftd"]
-    if method in {"brew", "pipx"}:
+    if method == "brew":
+        return _brew_command(_installed_extras())
+    if method == "pipx":
         return [method, "upgrade", "siftd"]
     return None
 
@@ -219,23 +222,15 @@ def cmd_upgrade(args) -> int:
         status.info("Editable install — update the source checkout and sync its dependencies.")
         return 0
 
-    if method == "brew" and (extras := _installed_extras()):
-        status.error(
-            "Homebrew cannot carry optional dependencies into a new keg.",
-            hint=f"To keep them, switch to uv tool install 'siftd[{','.join(sorted(extras))}]'.",
-        )
-        return 1
-
-    cmd = _upgrade_command(method)
-    if cmd is None:
-        status.error("Could not identify the package manager. Upgrade using the original installer.")
-        return 1
-
     try:
+        cmd = _upgrade_command(method)
         env = _upgrade_env(method)
     except (OSError, ValueError, KeyError, TypeError) as exc:
-        status.error(f"Cannot safely upgrade this {method_label} installation: {exc}",
-                     hint="Review the original installation requirements and extras before upgrading manually.")
+        status.error(f"Cannot safely upgrade this {method_label} installation: {exc}")
+        return 1
+
+    if cmd is None:
+        status.error("Could not identify the package manager. Upgrade using the original installer.")
         return 1
 
     status.info(f"Running: {shlex.join(cmd)}")

@@ -1,0 +1,39 @@
+class Siftd < Formula
+  include Language::Python::Virtualenv
+
+  desc "Personal LLM usage analytics for CLI coding tools"
+  homepage "https://github.com/kgruel/siftd"
+  url "@URL@"
+  version "@VERSION@"
+  sha256 "@SHA256@"
+  license "MIT"
+
+  option "with-embed", "Install local embedding support"
+  option "with-serve", "Install HTTP server support"
+  option "with-mcp", "Install MCP server support"
+
+  depends_on "uv" => :build
+  depends_on "python@3.12"
+
+  # Fetch the wheels pinned and hashed by the release's uv.lock.
+  allow_network_access! :build
+
+  def install
+    python = "python3.12"
+    virtualenv_create(libexec, python, system_site_packages: false)
+    # Each --with-NAME formula option corresponds to the Python extra NAME.
+    extras = build.used_options.as_flags.grep(/^--with-/).flat_map { |flag| ["--extra", flag.delete_prefix("--with-")] }
+    ENV["UV_PROJECT_ENVIRONMENT"] = libexec.to_s
+    system "uv", "sync", "--locked", "--no-dev", "--no-editable", "--no-python-downloads",
+           "--python", python, "--link-mode", "copy", *extras
+    bin.install_symlink libexec/"bin/siftd"
+  end
+
+  test do
+    assert_match version.to_s, shell_output("#{bin}/siftd --version")
+    python = libexec/"bin/python"
+    system python, "-c", "from fastembed import TextEmbedding" if build.with?("embed")
+    system python, "-c", "import uvicorn; from siftd.serve.app import create_app" if build.with?("serve")
+    system python, "-c", "from mcp.server.fastmcp import FastMCP" if build.with?("mcp")
+  end
+end

@@ -219,8 +219,6 @@ class TestUpgradeCommandAndChecks:
     @pytest.mark.parametrize("method, extras, expected_cmd, code", [
         ("uv_tool", {"embed"}, ["uv", "tool", "upgrade", "siftd"], 0),
         ("pipx", {"serve"}, ["pipx", "upgrade", "siftd"], 7),
-        ("brew", set(), ["brew", "upgrade", "siftd"], 0),
-        ("brew", {"embed"}, None, 1),
         ("editable", set(), None, 0),
         ("uv_tool_editable", set(), None, 0),
         ("unknown", set(), None, 1),
@@ -241,6 +239,28 @@ class TestUpgradeCommandAndChecks:
         assert cmd_upgrade(SimpleNamespace(check=False)) == code
         assert calls == ([expected_cmd] if expected_cmd else [])
         assert "Upgraded to" not in capsys.readouterr().err
+
+    @pytest.mark.parametrize(("options", "command"), [
+        (["--with-embed", "--with-serve"], ["upgrade", "siftd"]),
+        (["--with-embed"], ["reinstall", "siftd", "--with-embed", "--with-serve"]),
+        (None, None),
+    ])
+    def test_homebrew_upgrade(self, tmp_path, monkeypatch, options, command):
+        keg = tmp_path / "Cellar" / "siftd" / "1.0"
+        (keg / "libexec").mkdir(parents=True)
+        monkeypatch.setattr(sys, "prefix", str(keg / "libexec"))
+        if options is not None:
+            (keg / "INSTALL_RECEIPT.json").write_text(json.dumps({"used_options": options}))
+        monkeypatch.setattr("siftd.cli.upgrade._installed_extras", lambda: {"embed", "serve"})
+        calls = []
+
+        def run(cmd, **kwargs):
+            calls.append(cmd)
+            return subprocess.CompletedProcess(cmd, 0)
+
+        monkeypatch.setattr(subprocess, "run", run)
+        assert cmd_upgrade(SimpleNamespace(check=False)) == (0 if command else 1)
+        assert calls == ([[str(tmp_path / "bin" / "brew"), *command]] if command else [])
 
     def test_uv_upgrade_targets_receipt_and_refuses_unrecorded_extras(self, tmp_path, monkeypatch):
         prefix = tmp_path / "tools" / "siftd"

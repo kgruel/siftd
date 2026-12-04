@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Homebrew: `siftd install embed`, `serve`, and `mcp` now apply formula options automatically. Both `siftd upgrade` and plain `brew upgrade siftd` retain those selections.
 - `siftd install` keeps recorded extras and pins when adding features to standard tool installs, and stops before replacing custom configurations it cannot reproduce. `./dev setup --embed --serve` now syncs both extras together.
 - `siftd upgrade` now delegates to the original installer without a PyPI preflight, preserves detected extras for pip installs, and no longer reports an unverified version after a pinned or no-op upgrade.
 - Rewrote `README.md` for 0.16.0, expanded `docs/reference/config.md`'s terminal output section, fixed stale search, storage, and tag documentation and `docs/index.md` navigation, moved internal contributor contracts from `docs/guides/` to `docs/dev/`, and added the `tests/architecture/test_docs_surface.py` documentation ratchet.

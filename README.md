@@ -16,7 +16,7 @@ uv tool install siftd
 
 Add optional features with `siftd install embed` (local semantic search), `siftd install serve` (HTTP server), or `siftd install mcp` (local tools for MCP clients). To update later, run `siftd upgrade`.
 
-Homebrew is an alternative for the base CLI, but formula upgrades can discard optional dependencies. If you need extras, use uv. See the [Installation guide](docs/guides/install.md) for alternative install methods and the Claude Code plugin.
+The same `siftd install` commands work with Homebrew: the formula records selected extras and keeps them on upgrade. See the [Installation guide](docs/guides/install.md) for alternative install methods and the Claude Code plugin.
 
 ## Ingest your existing sessions
 

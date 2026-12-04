@@ -422,7 +422,7 @@ class TestInstallHelpers:
 
     @pytest.mark.parametrize(("case", "code"), [
         ("already", 0), ("unknown", 1), ("editable-no-root", 1),
-        ("nonzero", 7), ("missing-uv", 1), ("pipx", 1), ("brew", 1),
+        ("nonzero", 7), ("missing-uv", 1), ("pipx", 1),
         ("uv-with", 1), ("uv-source", 1), ("uv-options", 1), ("uv-no-receipt", 1),
         ("verified", 0), ("unverified", 0), ("dry-run", 0), ("editable", 0), ("preserve", 0),
     ])
@@ -436,7 +436,7 @@ class TestInstallHelpers:
                 ModuleSpec(name, loader=None, is_package=True) if name in available else None
             ) if name in {"fastembed", "litestar", "mcp"} else real_find_spec(name, *a, **kw),
         )
-        tool = {"pipx": "pipx/venvs/siftd", "brew": "Cellar/siftd"}.get(case, "uv/tools/siftd")
+        tool = "pipx/venvs/siftd" if case == "pipx" else "uv/tools/siftd"
         prefix = tmp_path if case in {"unknown", "editable-no-root", "dry-run", "editable"} else tmp_path / tool
         monkeypatch.setattr("sys.prefix", str(prefix))
         monkeypatch.setattr("sys.base_prefix", str(prefix))
@@ -485,7 +485,7 @@ class TestInstallHelpers:
         editable_cmd = ["uv", "pip", "install", "--python", sys.executable, "-e", ".[embed]"]
         if case.startswith("uv-"):
             assert commands == [] and "uv-receipt.toml" in err
-        elif case in {"already", "unknown", "editable-no-root", "dry-run", "brew", "pipx"}:
+        elif case in {"already", "unknown", "editable-no-root", "dry-run", "pipx"}:
             assert commands == []
         elif case == "editable":
             assert commands == [(editable_cmd, source)]
@@ -505,6 +505,42 @@ class TestInstallHelpers:
             assert "siftd embed" in out and "siftd search" in out
             assert ("already installed" if case == "already" else "installed successfully") in out
             assert err == ""
+
+    @pytest.mark.parametrize(("requested", "installed", "options", "mode"), [
+        ("embed", set(), [], "install"),
+        ("serve", {"embed"}, ["--with-embed"], "install"),
+        ("mcp", {"embed", "serve"}, ["--with-embed", "--with-serve"], "preview"),
+        ("serve", {"serve"}, [], "install"),  # adopt a legacy out-of-band install
+        ("serve", {"serve"}, ["--with-serve"], "noop"),
+        ("embed", set(), [], "manager-error"),
+        ("embed", set(), [], "unrecorded"),
+    ])
+    def test_brew_extra(self, tmp_path, monkeypatch, capsys, requested, installed, options, mode):
+        keg = tmp_path / "Cellar" / "siftd" / "1.0"
+        (keg / "libexec").mkdir(parents=True)
+        opt = tmp_path / "opt" / "siftd"
+        opt.parent.mkdir()
+        opt.symlink_to(keg)
+        receipt = keg / "INSTALL_RECEIPT.json"
+        receipt.write_text(json.dumps({"used_options": options}))
+        monkeypatch.setattr("sys.prefix", str(opt / "libexec"))
+        monkeypatch.setattr("siftd.cli.install._installed_extras", lambda: installed)
+        wanted = sorted(f"--with-{name}" for name in installed | {requested})
+        expected = [str(tmp_path / "bin" / "brew"), "reinstall", "siftd", *wanted]
+        calls = []
+
+        def run(cmd, **kwargs):
+            calls.append(cmd)
+            if mode == "install":
+                receipt.write_text(json.dumps({"used_options": wanted}))
+            return subprocess.CompletedProcess(cmd, 7 if mode == "manager-error" else 0)
+
+        monkeypatch.setattr(subprocess, "run", run)
+        rc = main(["install", requested, *(["--dry-run"] if mode == "preview" else [])])
+        assert calls == ([] if mode in {"preview", "noop"} else [expected])
+        assert rc == {"manager-error": 7, "unrecorded": 1}.get(mode, 0)
+        if mode == "preview":
+            assert shlex.join(expected) in capsys.readouterr().out
 
     def test_cmd_install_help_and_unknown(self, capsys):
         rc = cmd_install(SimpleNamespace(extra=None))

@@ -62,7 +62,7 @@ def detect_install_method() -> str:
         return "uv_tool"
     if "/pipx/venvs/" in venv_path or "\\pipx\\venvs\\" in venv_path:
         return "pipx"
-    if "/Cellar/siftd/" in f"{venv_path}/":
+    if "/Cellar/siftd/" in f"{prefix.resolve()}/":
         return "brew"
 
     # Check editable via PEP 610 direct_url.json
@@ -203,6 +203,27 @@ def _pipx_extra_install(prefix: Path, extras: set[str]) -> tuple[list[str], dict
     return ["pipx", "install", pkg, "--force"], env
 
 
+def _brew_used_options(keg: Path) -> set[str]:
+    receipt = json.loads((keg / "INSTALL_RECEIPT.json").read_text())
+    options = receipt["used_options"]
+    if not isinstance(options, list) or not all(isinstance(option, str) for option in options):
+        raise ValueError("invalid used_options in Homebrew receipt")
+    return set(options)
+
+
+def _brew_command(installed: set[str], extra: str | None = None) -> list[str] | None:
+    """Use the owning Brew and its keg receipt; None means the feature is already managed."""
+    keg = Path(sys.prefix).resolve().parent  # Cellar/siftd/<version>/libexec
+    options = _brew_used_options(keg)
+    wanted = installed | ({extra} if extra else set())
+    flags = sorted(f"--with-{name}" for name in wanted)
+    brew = str(keg.parents[2] / "bin" / "brew")
+    if set(flags) - options or (extra and extra not in installed):
+        # Include unmanaged legacy extras too. Brew carries other recorded options itself.
+        return [brew, "reinstall", "siftd", *flags]
+    return None if extra else [brew, "upgrade", "siftd"]
+
+
 class InstallOutcome(NamedTuple):
     subject: str
     lead: str
@@ -226,11 +247,11 @@ def _run_extra_install(
     already: InstallOutcome,
     success: InstallOutcome,
 ) -> int:
-    if is_installed():
+    method = detect_install_method()
+    if method != "brew" and is_installed():
         _outcome(already)
         return 0
 
-    method = detect_install_method()
     method_label = METHOD_LABELS.get(method, method)
 
     if method == "unknown":
@@ -240,17 +261,21 @@ def _run_extra_install(
         )
         return 1
 
-    if method == "brew":
-        status.error(
-            "Not modifying a Homebrew-managed installation.",
-            hint=f"Install 'siftd[{extra}]' in a separate virtual environment instead.",
-        )
-        return 1
-    extras = _installed_extras() | {extra}
-    extra_spec = ",".join(sorted(extras))
     cwd = None
     env = {}
-    if method in {"uv_tool", "uv_tool_editable", "pipx"}:
+    installed = _installed_extras()
+    extras = installed | {extra}
+    extra_spec = ",".join(sorted(extras))
+    if method == "brew":
+        try:
+            cmd = _brew_command(installed, extra)
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            status.error(f"Cannot read the Homebrew keg receipt: {exc}")
+            return 1
+        if cmd is None:
+            _outcome(already)
+            return 0
+    elif method in {"uv_tool", "uv_tool_editable", "pipx"}:
         prefix = Path(sys.prefix)
         receipt = prefix / ("pipx_metadata.json" if method == "pipx" else "uv-receipt.toml")
         try:
@@ -316,7 +341,18 @@ def _run_extra_install(
 
     # Verify
     print()
-    if is_installed():
+    # Brew may have replaced the running keg. Check the linked receipt, not our sys.path.
+    if method == "brew":
+        linked = Path(cmd[0]).parents[1] / "opt" / "siftd"
+        try:
+            options = _brew_used_options(linked)
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            status.error(f"Cannot verify Homebrew installation: {exc}")
+            return 1
+        if not all(f"--with-{name}" in options for name in extras):
+            status.error("Homebrew did not record the requested feature options.")
+            return 1
+    if method == "brew" or is_installed():
         _outcome(success)
     else:
         status.warning(

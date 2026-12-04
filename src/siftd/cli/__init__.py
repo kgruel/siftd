@@ -390,8 +390,8 @@ def _run_cli(argv) -> int:
         parser.print_help()
         return 0
     exit_code = args.func(args)
-    if args.command == "upgrade":
-        return exit_code  # The running interpreter may still report the old version.
+    if args.command in {"install", "upgrade"}:
+        return exit_code  # The installer may have replaced the running environment.
     from siftd.cli.upgrade import maybe_print_notice, maybe_start_check
 
     maybe_print_notice()
