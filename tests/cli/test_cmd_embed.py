@@ -269,4 +269,21 @@ def test_embed_clear_refuses_main_conversation_db(main_db, capsys):
     assert rc == 2
     assert main_db.exists()
     err = capsys.readouterr().err
-    assert "refusing to clear" in err.lower()
+    assert "conversation database" in err.lower()
+
+
+def test_embed_clear_refuses_symlink_and_names_real_target(main_db, tmp_path, capsys):
+    from siftd.cli import main
+
+    edb = tmp_path / "embed.db"
+    cmd_embed(make_args(db=str(main_db), embed_db=str(edb)))
+    capsys.readouterr()
+
+    link = tmp_path / "embed-link.db"
+    link.symlink_to(edb)
+    rc = main(["--db", str(main_db), "embed", "--embed-db", str(link), "--clear"])
+    assert rc == 2
+    assert link.is_symlink()
+    assert edb.exists()
+    err = capsys.readouterr().err
+    assert str(edb.resolve()) in err

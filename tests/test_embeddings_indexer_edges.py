@@ -755,7 +755,7 @@ def test_clear_embeddings_index_refuses_conversation_db_and_foreign_files(tmp_pa
     # 1. Passing the same path for db_path and embed_db_path is refused and leaves DB intact.
     conv_db = tmp_path / "disposable.db"
     _make_main_db(conv_db, [("c1", [("hello", "world")])])
-    with pytest.raises(UserInputError, match="Refusing to clear"):
+    with pytest.raises(UserInputError, match="conversation database"):
         clear_index(embed_db_path=conv_db, db_path=conv_db)
     assert conv_db.exists()
 
@@ -785,8 +785,24 @@ def test_clear_embeddings_index_refuses_conversation_db_and_foreign_files(tmp_pa
         clear_index(embed_db_path=other_sqlite)
     assert other_sqlite.exists()
 
+    # 5. Symlink to a valid embeddings DB is refused and directs caller to real path;
+    #    both symlink alias and underlying index + sidecars remain intact.
+    from siftd.storage.vector_sidecar import sidecar_path
+
+    real_edb = tmp_path / "real_embed.db"
+    ix.build_embeddings_index(db_path=conv_db, embed_db_path=real_edb)
+    alias_edb = tmp_path / "alias_embed.db"
+    alias_edb.symlink_to(real_edb)
+    with pytest.raises(UserInputError, match=str(real_edb.resolve())) as exc_info:
+        clear_index(embed_db_path=alias_edb, db_path=conv_db)
+    assert str(real_edb.resolve()) in (exc_info.value.hint or "")
+    assert alias_edb.is_symlink()
+    assert real_edb.exists()
+    assert sidecar_path(real_edb).exists()
+
 
 def test_unpaired_db_refused_without_pruning_default_index(tmp_path, fake_backend):
+    from siftd.api import clear_index
     from siftd.errors import UserInputError
     from siftd.paths import db_path as default_db_path
     from siftd.paths import embeddings_db_path as default_embed_path
@@ -805,7 +821,10 @@ def test_unpaired_db_refused_without_pruning_default_index(tmp_path, fake_backen
     _make_main_db(alt_db, [("other", [("different", "corpus")])])
     with pytest.raises(UserInputError, match="no paired embeddings database"):
         ix.build_embeddings_index(db_path=alt_db)
+    with pytest.raises(UserInputError, match="no paired embeddings database"):
+        clear_index(db_path=alt_db)
 
+    assert def_edb.exists()
     conn = open_embeddings_db(def_edb, read_only=True)
     try:
         assert chunk_count(conn) == 2

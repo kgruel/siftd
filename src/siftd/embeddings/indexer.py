@@ -32,7 +32,6 @@ from siftd.embeddings.chunker import (
 )
 from siftd.errors import DriftError, UserInputError
 from siftd.paths import db_path as default_db_path
-from siftd.paths import embeddings_db_path as default_embed_path
 from siftd.paths import resolve_embed_db
 from siftd.storage.embeddings import (
     IndexCompatIssue,
@@ -675,28 +674,32 @@ def _same_path(a: Path, b: Path) -> bool:
     return a_exp.resolve() == b_exp.resolve()
 
 
-def _validate_clear_target(embed_db: Path, *, db_path: Path | None = None) -> None:
-    """Refuse to unlink a main conversation database or any non-embeddings file."""
+def _validate_clear_target(embed_db: Path, *, db: Path) -> None:
+    """Refuse to unlink a main conversation database, symlink alias, or non-embeddings file."""
     import sqlite3
 
     from siftd.storage.sqlite import connect_read_only
 
-    protected = [default_db_path()]
-    if db_path is not None:
-        protected.append(Path(db_path))
-    for main_db in protected:
-        if _same_path(embed_db, main_db):
-            raise UserInputError(
-                f"Refusing to clear {embed_db}: path resolves to the conversation database."
+    if _same_path(embed_db, default_db_path()):
+        raise UserInputError(
+            f"Embeddings database path {embed_db} must not resolve to the conversation database."
+        )
+
+    if embed_db.is_symlink():
+        if embed_db.exists():
+            real_target = embed_db.resolve()
+            err = UserInputError(
+                f"Refusing to clear symlink {embed_db}; target the real index path {real_target} instead."
             )
-
-    if not embed_db.exists() and not embed_db.is_symlink():
-        return
-
-    if embed_db.is_symlink() and not embed_db.exists():
+            err.hint = f"Pass --embed-db {real_target} (or embed_db_path={str(real_target)!r})."
+            raise err
         raise UserInputError(
             f"Refusing to clear {embed_db}: target is a broken symlink, not an embeddings database."
         )
+
+    if not embed_db.exists():
+        return
+
     if not embed_db.is_file():
         raise UserInputError(
             f"Refusing to clear {embed_db}: target is not a regular file."
@@ -752,8 +755,8 @@ def clear_embeddings_index(
     from siftd.storage.embeddings import _embedding_cache
     from siftd.storage.vector_sidecar import discard, rows_path, sidecar_path
 
-    embed_db = Path(embed_db_path).expanduser() if embed_db_path is not None else default_embed_path()
-    _validate_clear_target(embed_db, db_path=db_path)
+    db, embed_db = _resolve_paired_dbs(db_path, embed_db_path)
+    _validate_clear_target(embed_db, db=db)
 
     targets = [
         embed_db,
@@ -762,6 +765,11 @@ def clear_embeddings_index(
         sidecar_path(embed_db),
         rows_path(embed_db),
     ]
+    for p in targets:
+        if p.is_symlink():
+            raise UserInputError(
+                f"Refusing to clear symlink sidecar {p}; target the real index path instead."
+            )
     existed = any(p.exists() for p in targets)
     total_bytes = sum(p.stat().st_size for p in targets if p.exists())
 

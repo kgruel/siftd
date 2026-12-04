@@ -120,7 +120,7 @@ docstring so its row is meaningful.
 | `tests/` | 233 | 4007 |
 | `tests/adapters/` | 24 | 509 |
 | `tests/architecture/` | 24 | 116 |
-| `tests/cli/` | 32 | 713 |
+| `tests/cli/` | 32 | 714 |
 | `tests/fetch/` | 4 | 41 |
 | `tests/snapshots/` | 1 | 5 |
 
@@ -427,7 +427,7 @@ docstring so its row is meaningful.
 | [cli/test_cli.py](cli/test_cli.py) | 31 | CLI smoke tests — verify commands parse and run without import errors. |
 | [cli/test_cli_errors.py](cli/test_cli_errors.py) | 8 | The main() taxonomy backstop: SiftdError renders clean, never a traceback. |
 | [cli/test_cli_pipe.py](cli/test_cli_pipe.py) | 4 | Exercise the CLI's real EPIPE and interruption backstops. |
-| [cli/test_cmd_embed.py](cli/test_cmd_embed.py) | 14 | CLI tests for 'siftd embed' — build / rebuild / status / error surfaces. |
+| [cli/test_cmd_embed.py](cli/test_cmd_embed.py) | 15 | CLI tests for 'siftd embed' — build / rebuild / status / error surfaces. |
 | [cli/test_cmd_peek.py](cli/test_cmd_peek.py) | 41 | Tests for siftd peek command (cmd_peek). |
 | [cli/test_cmd_search.py](cli/test_cmd_search.py) | 30 | Integration tests for 'siftd search' semantic search CLI. |
 | [cli/test_data.py](cli/test_data.py) | 105 | Tests for siftd data CLI commands (ingest, backfill, migrate, doctor, copy). |
