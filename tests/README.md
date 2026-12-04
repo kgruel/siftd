@@ -122,6 +122,7 @@ docstring so its row is meaningful.
 | `tests/architecture/` | 24 | 116 |
 | `tests/cli/` | 32 | 703 |
 | `tests/fetch/` | 4 | 41 |
+| `tests/mcp/` | 3 | 31 |
 | `tests/snapshots/` | 1 | 5 |
 
 ### `tests/`
@@ -233,7 +234,7 @@ docstring so its row is meaningful.
 | [test_maker_pricing.py](test_maker_pricing.py) | 14 | A response is priced at its serving provider's rate, else at its model maker's. |
 | [test_markdown_render.py](test_markdown_render.py) | 21 | Tests for terminal markdown rendering of transcript bodies. |
 | [test_math.py](test_math.py) | 9 | Tests for siftd.math module. |
-| [test_mcp_e2e.py](test_mcp_e2e.py) | 1 | Drive the MCP retrieval tools over the CLI's real stdio transport. |
+| [test_mcp_e2e.py](test_mcp_e2e.py) | 1 | Real-stdio smoke test for `siftd mcp`. |
 | [test_merge.py](test_merge.py) | 41 | Tests for siftd db merge — importing a slice into the main database. |
 | [test_merge_blob_gc.py](test_merge_blob_gc.py) | 2 | D2 — orphan content_blob GC on merge. |
 | [test_merge_owner_scope.py](test_merge_owner_scope.py) | 3 | Multi-tenant write-IDOR guard for the merge path (S0/S1/D1). |
@@ -465,6 +466,14 @@ docstring so its row is meaningful.
 | [fetch/test_gemini_import.py](fetch/test_gemini_import.py) | 10 | Synthetic Gemini import, prompt normalization, HTML responses, and log ordering. |
 | [fetch/test_import.py](fetch/test_import.py) | 15 | Explicit export recognition, provider dispatch, and CLI-to-database import. |
 | [fetch/test_mirror.py](fetch/test_mirror.py) | 12 | Mirror snapshot ordering, log union, path safety, and lazy paths. |
+
+### `tests/mcp/`
+
+| File | Tests | Summary |
+|------|-------|---------|
+| [mcp/test_mcp_budget.py](mcp/test_mcp_budget.py) | 5 | Tests for MCP result size budgeting in siftd.mcp. |
+| [mcp/test_mcp_read.py](mcp/test_mcp_read.py) | 16 | Tests for MCP read tools: list_conversations and show. |
+| [mcp/test_mcp_search.py](mcp/test_mcp_search.py) | 10 | Tests for MCP search tool. |
 
 ### `tests/snapshots/`
 

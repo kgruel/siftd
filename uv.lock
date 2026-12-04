@@ -1834,6 +1834,7 @@ browser = [
 ]
 dev = [
     { name = "chardet" },
+    { name = "mcp" },
     { name = "prysk" },
     { name = "pytest" },
     { name = "pytest-prysk" },
@@ -1865,6 +1866,7 @@ requires-dist = [
     { name = "httpx" },
     { name = "huggingface-hub", marker = "extra == 'embed'" },
     { name = "litestar", extras = ["standard"], marker = "extra == 'serve'" },
+    { name = "mcp", marker = "extra == 'dev'", specifier = ">=1.12,<2" },
     { name = "mcp", marker = "extra == 'mcp'", specifier = ">=1.12,<2" },
     { name = "mistune", specifier = ">=3.0" },
     { name = "numpy" },
