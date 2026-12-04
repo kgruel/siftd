@@ -49,12 +49,14 @@ def serialize_conversation_detail(
     detail: ConversationDetail | Any,
     *,
     fidelity: Fidelity | None = None,
+    chars: int | None = None,
 ) -> dict[str, Any]:
     """Serialize a ConversationDetail to a JSON-safe dict.
 
     Includes full turn data with narrative blocks via JsonEmitter.
     Fidelity controls which blocks are included (thinking, tools, etc.).
-    Default fidelity includes everything.
+    Default fidelity includes everything. When *chars* is provided, text
+    fields are previewed to *chars* and ``truncated`` is set if any changed.
     """
     from painted import Fidelity as _Fidelity
 
@@ -71,7 +73,7 @@ def serialize_conversation_detail(
             + getattr(detail, "total_output_tokens", 0)
         )
 
-    turns_data = []
+    turns_data: list[dict[str, Any]] = []
     for turn in detail.turns:
         emitter = JsonEmitter()
         narrative = getattr(turn, "narrative", [])
@@ -104,7 +106,7 @@ def serialize_conversation_detail(
                 turn_dict["continued_from"] = continued_from
         turns_data.append(turn_dict)
 
-    result = {
+    result: dict[str, Any] = {
         "id": detail.id,
         "workspace": detail.workspace_path,
         "model": detail.model,
@@ -121,4 +123,16 @@ def serialize_conversation_detail(
     if hasattr(detail, "total_input_tokens") and hasattr(detail, "total_output_tokens"):
         result["total_input_tokens"] = detail.total_input_tokens
         result["total_output_tokens"] = detail.total_output_tokens
+    if (turn_window := getattr(detail, "turn_window", None)) is not None:
+        window_start, total_turns = turn_window
+        result["window"] = {
+            "start": window_start if detail.turns else None,
+            "end": window_start + len(detail.turns) - 1 if detail.turns else None,
+            "total_turns": total_turns,
+        }
+    if chars is not None and chars > 0:
+        from siftd.serialization.narrative import preview_fields
+
+        records = (record for turn in turns_data for record in (turn, *turn["narrative"]))
+        preview_fields(result, records, chars)
     return result

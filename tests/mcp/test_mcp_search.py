@@ -49,7 +49,7 @@ def test_search_empty_results_when_query_has_no_matches(tmp_path):
     assert result["results"] == []
 
 
-def test_search_thread_view_groups_and_caps_at_n(tmp_path):
+def test_search_thread_view_groups_tiers_without_post_hoc_trim(tmp_path):
     db = tmp_path / "mcp.db"
     c1 = _conversation_with_prompts(["Semaphore debugging"], workspace="/test/primary", external_id="c1")
     c2 = _conversation_with_prompts(["Semaphore debugging"], workspace="/test/other", external_id="c2")
@@ -57,9 +57,8 @@ def test_search_thread_view_groups_and_caps_at_n(tmp_path):
 
     thread = call_tool(make_server(db), "search", q="semaphore", view="thread", n=1)
     assert thread["view"] == "thread"
-    assert thread["result_count"] == 1
-    (hit,) = [*thread["tier1"], *thread["tier2"]]
-    assert hit["conversation_id"] in ids
+    assert thread["result_count"] == 2
+    assert {hit["conversation_id"] for hit in [*thread["tier1"], *thread["tier2"]]} == ids
 
 
 def test_search_conversations_view_returns_summaries(tmp_path):

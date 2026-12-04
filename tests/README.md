@@ -117,12 +117,12 @@ docstring so its row is meaningful.
 
 | Directory | Test files | Test functions |
 |-----------|------------|----------------|
-| `tests/` | 233 | 3985 |
+| `tests/` | 233 | 3986 |
 | `tests/adapters/` | 24 | 509 |
 | `tests/architecture/` | 24 | 116 |
 | `tests/cli/` | 32 | 703 |
 | `tests/fetch/` | 4 | 41 |
-| `tests/mcp/` | 3 | 31 |
+| `tests/mcp/` | 3 | 32 |
 | `tests/snapshots/` | 1 | 5 |
 
 ### `tests/`
@@ -292,7 +292,7 @@ docstring so its row is meaningful.
 | [test_search_render.py](test_search_render.py) | 12 | Tests for the painted search renderer (painted_bridge.render_search_block). |
 | [test_search_rrf.py](test_search_rrf.py) | 26 | Slice-4 RRF hybrid engine: fusion, threshold rewire, fts normalization, degrade. |
 | [test_search_scale.py](test_search_scale.py) | 8 | What a search costs, and what it must not start costing. |
-| [test_search_serializer_drift.py](test_search_serializer_drift.py) | 5 | Anti-drift tests for search dataclass serialization. |
+| [test_search_serializer_drift.py](test_search_serializer_drift.py) | 6 | Anti-drift tests for search dataclass serialization. |
 | [test_serialization_ingest_backfill.py](test_serialization_ingest_backfill.py) | 3 | Anti-drift tests for ingest/backfill result serialization. |
 | [test_serialization_tags.py](test_serialization_tags.py) | 3 | — |
 | [test_serve.py](test_serve.py) | 51 | Tests for siftd serve — HTTP team sync server. |
@@ -472,7 +472,7 @@ docstring so its row is meaningful.
 | File | Tests | Summary |
 |------|-------|---------|
 | [mcp/test_mcp_budget.py](mcp/test_mcp_budget.py) | 5 | Tests for MCP result size budgeting in siftd.mcp. |
-| [mcp/test_mcp_read.py](mcp/test_mcp_read.py) | 16 | Tests for MCP read tools: list_conversations and show. |
+| [mcp/test_mcp_read.py](mcp/test_mcp_read.py) | 17 | Tests for MCP read tools: list_conversations and show. |
 | [mcp/test_mcp_search.py](mcp/test_mcp_search.py) | 10 | Tests for MCP search tool. |
 
 ### `tests/snapshots/`

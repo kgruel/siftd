@@ -29,7 +29,14 @@ def register_search(server: "FastMCP", db: Path) -> None:
     def search(
         q: Annotated[str, Field(description="Search query. Leave empty to enumerate tagged elements by workspace, date, and tag kind.")] = "",
         workspace: Annotated[str | None, Field(description="Workspace path or name filter.")] = None,
-        n: Annotated[int, Field(ge=1, le=50, description="Maximum number of returned matches.")] = 10,
+        n: Annotated[
+            int,
+            Field(
+                ge=1,
+                le=50,
+                description="Maximum number of returned matches (or minimum candidate pool in thread view).",
+            ),
+        ] = 10,
         view: Annotated[
             Literal["chunks", "thread", "conversations"],
             Field(description="Return matching chunks, threads grouped by relevance, or conversation summaries."),
@@ -155,26 +162,12 @@ def register_search(server: "FastMCP", db: Path) -> None:
             db=db,
         )
         result, findings = execute_for_render(op)
+        caveats = serialize_caveats([finding for finding in findings if finding.channel != "text"])
         output = render_search(result, op.fidelity, mode=resolved_mode)
-        if output["view"] == "thread":
-            # Preserve the search recipe's ordering while enforcing the MCP row limit.
-            output["tier1"] = output["tier1"][:n]
-            output["tier2"] = output["tier2"][: n - len(output["tier1"])]
-            output["result_count"] = len(output["tier1"]) + len(output["tier2"])
-        output["caveats"] = serialize_caveats([finding for finding in findings if finding.channel != "text"])
+        output["caveats"] = caveats
         if fits_result_budget(output):
             return output
 
-        # Keep every hit addressable when its exchanges or references exceed the budget.
-        output["truncated"] = True
-        for group in ("results", "tier1", "tier2"):
-            for row in output.get(group, []):
-                compact = {
-                    key: row[key] for key in ("conversation_id", "event_id", "turn_index", "score", "max_score")
-                    if key in row
-                }
-                excerpt_key = "best_excerpt" if "best_excerpt" in row else "text"
-                compact[excerpt_key] = row[excerpt_key][:200]
-                row.clear()
-                row.update(compact)
-        return bounded_result(output)
+        compact_output = render_search(result, op.fidelity, mode=resolved_mode, compact=True)
+        compact_output["caveats"] = caveats
+        return bounded_result(compact_output)

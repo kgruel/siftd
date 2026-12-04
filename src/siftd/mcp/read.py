@@ -1,7 +1,6 @@
 """MCP tools for listing conversations and following conversation or event IDs."""
 
 import json
-from collections.abc import Iterable
 from contextlib import closing
 from pathlib import Path
 from typing import Any
@@ -20,6 +19,7 @@ from siftd.api.search import parse_turns_range
 from siftd.dateparse import parse_date
 from siftd.mcp import bounded_result
 from siftd.serialization.conversations import serialize_conversation_detail
+from siftd.serialization.events import serialize_event_detail
 from siftd.serialization.serve_fmt import render_list, serialize_caveats
 
 
@@ -27,19 +27,6 @@ def _with_caveats(payload: dict[str, Any], findings: list[Finding]) -> dict[str,
     caveats = serialize_caveats([finding for finding in findings if finding.channel != "text"])
     if caveats:
         payload["caveats"] = caveats
-    return payload
-
-
-def _preview_content(
-    payload: dict[str, Any], records: Iterable[dict[str, Any]], chars: int,
-) -> dict[str, Any]:
-    """Limit content strings while preserving the IDs needed for follow-up."""
-    for record in records:
-        for key in ("prompt", "content", "input", "result"):
-            value = record.get(key)
-            if isinstance(value, str) and len(value) > chars:
-                record[key] = value[:chars - 1] + "…"
-                payload["truncated"] = True
     return payload
 
 
@@ -145,9 +132,7 @@ def register_reads(server: FastMCP, db: Path) -> None:
                     )
                     if event is None:
                         raise ToolError(f"Event not found: {full_id}")
-                    payload = event.to_dict()
-                    records = [*payload.get("content", []), payload.get("tool_call", {})]
-                    return bounded_result(_preview_content(payload, records, chars))
+                    return bounded_result(serialize_event_detail(event, chars=chars))
         except AmbiguousPrefix as exc:
             raise ToolError(json.dumps(exc.to_dict())) from exc
 
@@ -191,14 +176,5 @@ def register_reads(server: FastMCP, db: Path) -> None:
         detail, findings = execute_for_render(op)
         if detail is None:
             raise ToolError(f"Conversation not found: {full_id}")
-        payload = serialize_conversation_detail(detail, fidelity=fidelity)
-        assert detail.turn_window is not None
-        window_start, total_turns = detail.turn_window
-        payload["window"] = {
-            "start": window_start if detail.turns else None,
-            "end": window_start + len(detail.turns) - 1 if detail.turns else None,
-            "total_turns": total_turns,
-        }
-        records = (record for turn in payload["turns"] for record in (turn, *turn["narrative"]))
-        _preview_content(payload, records, chars)
+        payload = serialize_conversation_detail(detail, fidelity=fidelity, chars=chars)
         return bounded_result(_with_caveats(payload, findings))

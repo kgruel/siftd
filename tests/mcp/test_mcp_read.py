@@ -179,6 +179,18 @@ def test_show_event_by_id_returns_prompt_detail(tmp_path):
     assert event["conversation_id"] == conv_id
 
 
+def test_show_event_previews_long_content_and_marks_truncated(tmp_path):
+    db = tmp_path / "mcp.db"
+    (conv_id,) = seed_db(db, [_multi_turn_conversation(["word " * 100])])
+    server = make_server(db)
+
+    event_id = call_tool(server, "show", id=conv_id)["turns"][0]["prompt_id"]
+    event = call_tool(server, "show", id=event_id, chars=30)
+    assert event["truncated"] is True
+    assert len(event["content"][0]["content"]) == 30
+    assert event["content"][0]["content"].endswith("…")
+
+
 # ---------------------------------------------------------------------------
 # show: error contracts
 # ---------------------------------------------------------------------------

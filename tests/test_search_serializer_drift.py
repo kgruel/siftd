@@ -169,3 +169,43 @@ def test_local_and_delegated_chunk_projections(view, key):
     }
     assert common.keys().isdisjoint(extras)
     assert wire[key][0] == common | extras
+
+
+def test_compact_projection_preserves_addressability_and_handles_none():
+    from siftd.domain.search_types import SearchView
+
+    chunk_row = {
+        "conversation_id": "c1",
+        "event_id": "e1",
+        "turn_index": 3,
+        "score": 0.87654,
+        "text": None,
+        "_exchanges": [("e1", "huge " * 500, "huge " * 500)],
+        "file_refs": [NS(basename="f", path="/f", op="r", content="abc")],
+    }
+    sv_chunks = SearchView(results=[chunk_row], view="chunks")
+    compact_chunks = render_search(sv_chunks, NS(depth=1), mode="fts", compact=True)
+    assert compact_chunks["truncated"] is True
+    assert compact_chunks["results"] == [{
+        "conversation_id": "c1",
+        "score": 0.8765,
+        "turn_index": 3,
+        "text": "",
+        "event_id": "e1",
+    }]
+
+    conv_row = {
+        "conversation_id": "c2",
+        "max_score": 0.5,
+        "mean_score": 0.4,
+        "chunk_count": 2,
+        "best_excerpt": None,
+    }
+    sv_convs = SearchView(results=[conv_row], view="conversations")
+    compact_convs = render_search(sv_convs, NS(depth=1), mode="fts", compact=True)
+    assert compact_convs["truncated"] is True
+    assert compact_convs["results"] == [{
+        "conversation_id": "c2",
+        "max_score": 0.5,
+        "best_excerpt": "",
+    }]
