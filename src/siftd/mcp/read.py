@@ -9,25 +9,16 @@ from mcp.types import ToolAnnotations
 from painted import Fidelity
 from pydantic import Field
 
+import siftd.mcp as _mcp
 from siftd.api import get_conversation, open_database
 from siftd.api import list_conversations as _list_conversations
-from siftd.api.caveats import Finding
 from siftd.api.dispatch import Operation, execute_for_render
 from siftd.api.events import get_event, resolve_show_id
 from siftd.api.search import parse_turns_range
 from siftd.dateparse import DATE_VOCABULARY, parse_date
 from siftd.errors import UserInputError
-from siftd.mcp import bounded_result, translate_mcp_errors
-from siftd.serialization.conversations import serialize_conversation_detail
-from siftd.serialization.events import serialize_event_detail
-from siftd.serialization.serve_fmt import render_list, serialize_caveats
-
-
-def _with_caveats(payload: dict[str, Any], findings: list[Finding]) -> dict[str, Any]:
-    caveats = serialize_caveats([finding for finding in findings if finding.channel != "text"])
-    if caveats:
-        payload["caveats"] = caveats
-    return payload
+from siftd.mcp import translate_mcp_errors
+from siftd.serialization.mcp import serialize_mcp_result
 
 
 def register_reads(server: FastMCP, db: Path) -> None:
@@ -76,7 +67,13 @@ def register_reads(server: FastMCP, db: Path) -> None:
                 db=db,
             )
             rows, findings = execute_for_render(op)
-            return bounded_result(_with_caveats(render_list(rows, fidelity), findings))
+            return serialize_mcp_result(
+                "list",
+                rows,
+                findings=findings,
+                fidelity=fidelity,
+                max_bytes=_mcp._MAX_RESULT_BYTES,
+            )
 
     @server.tool(
         title="Show conversation or event",
@@ -122,7 +119,12 @@ def register_reads(server: FastMCP, db: Path) -> None:
                     )
                     if event is None:
                         raise UserInputError(f"Event not found: {full_id}")
-                    return bounded_result(serialize_event_detail(event, chars=chars))
+                    return serialize_mcp_result(
+                        "event",
+                        event,
+                        chars=chars,
+                        max_bytes=_mcp._MAX_RESULT_BYTES,
+                    )
 
             if sum((at_turn is not None, from_end, around is not None)) > 1:
                 raise UserInputError("Choose at most one of at_turn, from_end, and around.")
@@ -163,5 +165,11 @@ def register_reads(server: FastMCP, db: Path) -> None:
             detail, findings = execute_for_render(op)
             if detail is None:
                 raise UserInputError(f"Conversation not found: {full_id}")
-            payload = serialize_conversation_detail(detail, fidelity=fidelity, chars=chars)
-            return bounded_result(_with_caveats(payload, findings))
+            return serialize_mcp_result(
+                "conversation",
+                detail,
+                findings=findings,
+                fidelity=fidelity,
+                chars=chars,
+                max_bytes=_mcp._MAX_RESULT_BYTES,
+            )

@@ -7,14 +7,15 @@ from mcp.types import ToolAnnotations
 from painted import Fidelity
 from pydantic import Field
 
+import siftd.mcp as _mcp
 from siftd.api import embeddings_available
 from siftd.api.dispatch import Operation, execute_for_render
-from siftd.api.search import resolve_search_mode, search_view
+from siftd.api.search import embedding_backend_is_remote, resolve_search_mode, search_view
 from siftd.dateparse import DATE_VOCABULARY, parse_date
 from siftd.errors import UserInputError
-from siftd.mcp import bounded_result, fits_result_budget, translate_mcp_errors
+from siftd.mcp import translate_mcp_errors
 from siftd.paths import db_path, embeddings_db_path
-from siftd.serialization.serve_fmt import render_search, serialize_caveats
+from siftd.serialization.mcp import serialize_mcp_result
 
 if TYPE_CHECKING:
     from mcp.server.fastmcp import FastMCP
@@ -25,13 +26,14 @@ def register_search(server: "FastMCP", db: Path) -> None:
 
     # The configured vector index belongs to the configured conversation database.
     embed_db = embeddings_db_path() if db.resolve() == db_path().resolve() else None
+    open_world = embed_db is not None and embedding_backend_is_remote()
 
     @server.tool(
         title="Search conversations",
         annotations=ToolAnnotations(
             title="Search conversations",
             readOnlyHint=True,
-            openWorldHint=False,
+            openWorldHint=open_world,
         ),
     )
     def search(
@@ -84,12 +86,11 @@ def register_search(server: "FastMCP", db: Path) -> None:
                 db=db,
             )
             result, findings = execute_for_render(op)
-            caveats = serialize_caveats([finding for finding in findings if finding.channel != "text"])
-            output = render_search(result, op.fidelity, mode=resolved_mode)
-            output["caveats"] = caveats
-            if fits_result_budget(output):
-                return output
-
-            compact_output = render_search(result, op.fidelity, mode=resolved_mode, compact=True)
-            compact_output["caveats"] = caveats
-            return bounded_result(compact_output)
+            return serialize_mcp_result(
+                "search",
+                result,
+                findings=findings,
+                fidelity=op.fidelity,
+                mode=resolved_mode,
+                max_bytes=_mcp._MAX_RESULT_BYTES,
+            )

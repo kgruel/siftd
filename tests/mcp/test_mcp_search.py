@@ -4,11 +4,14 @@ from contextlib import closing
 
 import pytest
 from conftest import make_conversation
+from fakes.embedding_corpus import use_backend
+from fakes.embeddings import FakeBackend
 from mcp.server.fastmcp.exceptions import ToolError
 
 from mcp_helpers import call_tool, make_server, seed_db
+from siftd.api.search import build_index
 from siftd.domain import ContentBlock, Prompt
-from siftd.paths import embeddings_db_path
+from siftd.paths import db_path, embeddings_db_path
 from siftd.storage.sqlite import open_database
 from siftd.storage.tags import apply_tag, get_or_create_tag
 
@@ -110,19 +113,45 @@ def test_search_requires_non_empty_query(tmp_path):
 def test_search_translates_invalid_date_to_tool_error(tmp_path):
     db = tmp_path / "mcp.db"
     seed_db(db, [make_conversation()])
-    with pytest.raises(ToolError):
+    with pytest.raises(ToolError, match=r"invalid date format.*not-a-date"):
         call_tool(make_server(db), "search", q="hello", since="not-a-date")
 
 
-def test_search_on_alternate_db_uses_fts_and_ignores_configured_index(tmp_path):
-    db = tmp_path / "alternate.db"
-    (conv_id,) = seed_db(db, [_conversation_with_prompts(["Semaphore debugging"])])
+def test_search_rejects_unknown_argument_with_accepted_inputs(tmp_path):
+    db = tmp_path / "mcp.db"
+    seed_db(db, [make_conversation()])
+    with pytest.raises(ToolError, match=r"include_derivative.*Accepted arguments:.*q") as exc_info:
+        call_tool(make_server(db), "search", q="hello", include_derivative=True)
+    assert "view" in str(exc_info.value)
 
-    # Write a corrupt index at the configured path; alternate DB must never touch it.
-    index = embeddings_db_path()
-    index.parent.mkdir(parents=True, exist_ok=True)
-    index.write_bytes(b"unrelated index")
 
-    result = call_tool(make_server(db), "search", q="semaphore")
-    assert result["mode"] == "fts"
-    assert [row["conversation_id"] for row in result["results"]] == [conv_id]
+def test_search_on_alternate_db_uses_fts_and_ignores_configured_index(tmp_path, monkeypatch):
+    class _CountingBackend(FakeBackend):
+        def __init__(self) -> None:
+            super().__init__("fastembed", "bge-small")
+            self.queries: list[str] = []
+
+        def embed_query(self, text: str) -> list[float]:
+            self.queries.append(text)
+            return super().embed_query(text)
+
+    backend = _CountingBackend()
+    use_backend(monkeypatch, backend)
+
+    configured_db = db_path()
+    (main_id,) = seed_db(configured_db, [_conversation_with_prompts(["Semaphore debugging"], external_id="main")])
+    build_index(db_path=configured_db, embed_db_path=embeddings_db_path())
+    backend.queries.clear()
+
+    alt_db = tmp_path / "alternate.db"
+    (alt_id,) = seed_db(alt_db, [_conversation_with_prompts(["Semaphore debugging"], external_id="alt")])
+
+    configured_result = call_tool(make_server(configured_db), "search", q="semaphore")
+    assert configured_result["mode"] == "hybrid"
+    assert [row["conversation_id"] for row in configured_result["results"]] == [main_id]
+    assert backend.queries == ["semaphore"]
+
+    alt_result = call_tool(make_server(alt_db), "search", q="semaphore")
+    assert alt_result["mode"] == "fts"
+    assert [row["conversation_id"] for row in alt_result["results"]] == [alt_id]
+    assert backend.queries == ["semaphore"]

@@ -117,12 +117,12 @@ docstring so its row is meaningful.
 
 | Directory | Test files | Test functions |
 |-----------|------------|----------------|
-| `tests/` | 233 | 3986 |
+| `tests/` | 233 | 3988 |
 | `tests/adapters/` | 24 | 509 |
-| `tests/architecture/` | 25 | 121 |
+| `tests/architecture/` | 25 | 123 |
 | `tests/cli/` | 32 | 703 |
 | `tests/fetch/` | 4 | 41 |
-| `tests/mcp/` | 4 | 37 |
+| `tests/mcp/` | 4 | 40 |
 | `tests/snapshots/` | 1 | 5 |
 
 ### `tests/`
@@ -137,7 +137,7 @@ docstring so its row is meaningful.
 | [test_api_backfill.py](test_api_backfill.py) | 5 | Tests for siftd.api.backfill. |
 | [test_api_conversations_edges.py](test_api_conversations_edges.py) | 2 | — |
 | [test_api_doctor.py](test_api_doctor.py) | 6 | Tests for siftd.api.doctor — wrapper re-exports from siftd.doctor. |
-| [test_api_events.py](test_api_events.py) | 24 | Phase 4: tests for the event detail surface. |
+| [test_api_events.py](test_api_events.py) | 25 | Phase 4: tests for the event detail surface. |
 | [test_api_export_edges.py](test_api_export_edges.py) | 1 | — |
 | [test_api_ingest.py](test_api_ingest.py) | 16 | Tests for siftd.api.ingest. |
 | [test_api_init_edges.py](test_api_init_edges.py) | 1 | — |
@@ -244,7 +244,7 @@ docstring so its row is meaningful.
 | [test_mmr_focus.py](test_mmr_focus.py) | 1 | — |
 | [test_model_names.py](test_model_names.py) | 7 | Tests for model name parsing. |
 | [test_model_names_edges.py](test_model_names_edges.py) | 1 | — |
-| [test_narrative.py](test_narrative.py) | 13 | Tests for siftd.serialization.narrative + conversations + json_fmt + format_registry. |
+| [test_narrative.py](test_narrative.py) | 14 | Tests for siftd.serialization.narrative + conversations + json_fmt + format_registry. |
 | [test_normalizers.py](test_normalizers.py) | 2 | Cross-format normalizer validation tests. |
 | [test_op_route_parity.py](test_op_route_parity.py) | 7 | Contract tests: CLI Operation params must be accepted by their serve route. |
 | [test_opencode_ingest.py](test_opencode_ingest.py) | 14 | OpenCode change detection through real ingest: what a re-run must notice. |
@@ -409,7 +409,7 @@ docstring so its row is meaningful.
 | [architecture/test_hard_rules.py](architecture/test_hard_rules.py) | 32 | Static code analysis tests for architectural invariants. |
 | [architecture/test_imports.py](architecture/test_imports.py) | 6 | Test import dependency rules to enforce layered architecture. |
 | [architecture/test_lower_layers_dont_print.py](architecture/test_lower_layers_dont_print.py) | 2 | Detect direct `print(...)` calls in non-presentation packages. |
-| [architecture/test_mcp_surface.py](architecture/test_mcp_surface.py) | 5 | The MCP tool surface is intentionally small; each tool's inputs are enumerated. |
+| [architecture/test_mcp_surface.py](architecture/test_mcp_surface.py) | 7 | The MCP tool surface is intentionally small; each tool's inputs are enumerated. |
 | [architecture/test_prefix_resolution.py](architecture/test_prefix_resolution.py) | 2 | One function spells the id-prefix predicate; every resolver asks it. |
 | [architecture/test_price_resolution.py](architecture/test_price_resolution.py) | 5 | Which price a response gets is decided in one place; the sites that read `pricing` are enumerated. |
 | [architecture/test_readonly_opens.py](architecture/test_readonly_opens.py) | 3 | A read-only open derives immutability from the medium. It does not assert it. |
@@ -472,9 +472,9 @@ docstring so its row is meaningful.
 
 | File | Tests | Summary |
 |------|-------|---------|
-| [mcp/test_mcp_budget.py](mcp/test_mcp_budget.py) | 5 | Tests for MCP result size budgeting in siftd.mcp. |
+| [mcp/test_mcp_budget.py](mcp/test_mcp_budget.py) | 7 | Tests for MCP result size budgeting, error translation, and envelope serialization. |
 | [mcp/test_mcp_read.py](mcp/test_mcp_read.py) | 17 | Tests for MCP read tools: list_conversations and show. |
-| [mcp/test_mcp_search.py](mcp/test_mcp_search.py) | 9 | Tests for MCP search tool. |
+| [mcp/test_mcp_search.py](mcp/test_mcp_search.py) | 10 | Tests for MCP search tool. |
 | [mcp/test_mcp_tags.py](mcp/test_mcp_tags.py) | 6 | In-process MCP tests for the session `tag` tool. |
 
 ### `tests/snapshots/`

@@ -100,7 +100,7 @@ def validate_tag_name(name: str) -> str:
         if lower.startswith(prefix):
             raise UserInputError(
                 f"Tag {cleaned!r} uses reserved prefix {prefix!r}; "
-                "system-managed prefixes cannot be applied via MCP."
+                "system-managed prefixes cannot be applied manually."
             )
     return cleaned
 

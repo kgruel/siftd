@@ -7,9 +7,15 @@ from typing import Any
 
 from siftd.api.conversations import AmbiguousPrefix
 from siftd.errors import SiftdError
-
-# FastMCP also emits a text rendering for clients without structured results.
-_MAX_RESULT_BYTES = 64 * 1024
+from siftd.serialization.mcp import (
+    MAX_RESULT_BYTES as _MAX_RESULT_BYTES,
+)
+from siftd.serialization.mcp import (
+    bounded_result as _bounded_result,
+)
+from siftd.serialization.mcp import (
+    fits_result_budget as _fits_result_budget,
+)
 
 
 @contextmanager
@@ -29,14 +35,9 @@ def translate_mcp_errors() -> Iterator[None]:
 
 def fits_result_budget(payload: dict[str, Any]) -> bool:
     """Measure the structured result before FastMCP renders it for the client."""
-    return len(json.dumps(payload, ensure_ascii=False).encode("utf-8")) <= _MAX_RESULT_BYTES
+    return _fits_result_budget(payload, max_bytes=_MAX_RESULT_BYTES)
 
 
 def bounded_result(payload: dict[str, Any]) -> dict[str, Any]:
     """Keep successful tool responses within the structured payload budget."""
-    if not fits_result_budget(payload):
-        raise ValueError(
-            "Result exceeds 64 KiB. Request fewer hits or a smaller turn window, "
-            "or omit expanded content."
-        )
-    return payload
+    return _bounded_result(payload, max_bytes=_MAX_RESULT_BYTES)

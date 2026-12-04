@@ -8,9 +8,7 @@ from typing import Any
 from mcp.server.fastmcp import FastMCP
 
 from siftd.domain import Conversation
-from siftd.mcp.read import register_reads
-from siftd.mcp.search import register_search
-from siftd.mcp.tags import register_tags
+from siftd.mcp.server import create_mcp_server
 from siftd.storage.fts import rebuild_fts_index
 from siftd.storage.sqlite import create_database, store_conversation
 from siftd.storage.usage_rollup import rebuild_rollups
@@ -18,11 +16,7 @@ from siftd.storage.usage_rollup import rebuild_rollups
 
 def make_server(db: Path) -> FastMCP:
     """Create an in-process FastMCP server registered against *db*."""
-    server = FastMCP("siftd")
-    register_search(server, db)
-    register_reads(server, db)
-    register_tags(server, db)
-    return server
+    return create_mcp_server(db)
 
 
 def call_tool(server: FastMCP, name: str, **arguments: Any) -> dict[str, Any]:

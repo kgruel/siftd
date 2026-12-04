@@ -128,8 +128,14 @@ def test_tag_refuses_reserved_prefixes(tmp_path, monkeypatch, bad_tag):
     assert count == 0
 
 
-@pytest.mark.parametrize("bad_tags", [[], ["   "]])
-def test_tag_rejects_empty_tags(tmp_path, monkeypatch, bad_tags):
+@pytest.mark.parametrize(
+    ("bad_tags", "match"),
+    [
+        ([], "at least 1 item"),
+        (["   "], "non-empty"),
+    ],
+)
+def test_tag_rejects_empty_tags(tmp_path, monkeypatch, bad_tags, match):
     db = tmp_path / "mcp.db"
     workspace = tmp_path / "proj"
     workspace.mkdir()
@@ -137,7 +143,7 @@ def test_tag_rejects_empty_tags(tmp_path, monkeypatch, bad_tags):
     monkeypatch.chdir(workspace)
 
     server = make_server(db)
-    with pytest.raises(ToolError):
+    with pytest.raises(ToolError, match=match):
         call_tool(server, "tag", tags=bad_tags)
 
 

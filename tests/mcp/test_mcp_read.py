@@ -78,11 +78,17 @@ def test_list_conversations_filters_by_workspace_and_tags(tmp_path):
     assert [row["id"] for row in by_tag["conversations"]] == [c1_id]
 
 
-@pytest.mark.parametrize("bad_n", [0, 101])
-def test_list_conversations_rejects_out_of_range_n(tmp_path, bad_n):
+@pytest.mark.parametrize(
+    ("bad_n", "match"),
+    [
+        (0, "greater than or equal to 1"),
+        (101, "less than or equal to 100"),
+    ],
+)
+def test_list_conversations_rejects_out_of_range_n(tmp_path, bad_n, match):
     db = tmp_path / "mcp.db"
     seed_db(db, [make_conversation()])
-    with pytest.raises(ToolError):
+    with pytest.raises(ToolError, match=match):
         call_tool(make_server(db), "list_conversations", n=bad_n)
 
 
@@ -225,7 +231,7 @@ def test_show_rejects_turn_window_over_20_turns(tmp_path):
 def test_show_rejects_out_of_bounds_at_turn(tmp_path):
     db = tmp_path / "mcp.db"
     (conv_id,) = seed_db(db, [_multi_turn_conversation(["a", "b"])])
-    with pytest.raises(ToolError):
+    with pytest.raises(ToolError, match="out of range"):
         call_tool(make_server(db), "show", id=conv_id, at_turn=99, turns="-1:+1")
 
 
