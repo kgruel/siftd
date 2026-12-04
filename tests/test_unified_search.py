@@ -114,7 +114,7 @@ def _route_embed_db(monkeypatch, tmp_path):
     """
     p = tmp_path / "embeddings.db"
     monkeypatch.setattr("siftd.paths.embeddings_db_path", lambda: p)
-    monkeypatch.setattr("siftd.cli.search.embeddings_db_path", lambda: p)
+    monkeypatch.setattr("siftd.cli.search.resolve_embed_db", lambda _db: p)
 
 
 class TestNoEmbeddingsInstalled:
@@ -135,10 +135,9 @@ class TestNoEmbeddingsInstalled:
         )
 
         result = cmd_search(args)
-        captured = capsys.readouterr()
+        capsys.readouterr()
 
         assert result == 0
-        # FTS5 mode fallback hint is now the search-mode-degraded caveat (channel="text"),
         # which fires only on non-empty results. Empty-result path: silent fallback.
 
     def test_fts_flag_works_without_embeddings(self, fts_db, capsys, monkeypatch):
@@ -370,7 +369,12 @@ class TestWithEmbeddingsInstalled:
         conn.commit()
         conn.close()
 
+        from siftd.config import set_config
+
         embed_db_path = tmp_path / "embeddings.db"
+        set_config("embed.backend", "fastembed")
+        set_config("db.path", str(db_path))
+        set_config("embed.db_path", str(embed_db_path))
         build_embeddings_index(db_path=db_path, embed_db_path=embed_db_path, verbose=False)
 
         return {"db_path": db_path, "embed_db_path": embed_db_path}
@@ -438,6 +442,7 @@ class TestHelpText:
     def test_search_help_mentions_auto_selection(self, capsys):
         """Search command help mentions auto-selection."""
         import argparse
+
         from siftd.cli.search import build_search_parser
 
         parser = argparse.ArgumentParser()
@@ -454,8 +459,9 @@ class TestHelpText:
 
     def test_query_search_flag_removed(self):
         """Query no longer has a -s/--search flag."""
-        from siftd import cli
         import inspect
+
+        from siftd import cli
         source = inspect.getsource(cli)
 
         # The deprecated --search flag should no longer appear in query definitions
@@ -469,8 +475,10 @@ class TestAutoSelectionHints:
         """When deps installed but index missing, hints at --index."""
         import siftd.embeddings.availability as avail
         from siftd.cli.search import cmd_search
+        from siftd.config import set_config
 
-        # Mock: embeddings available but index doesn't exist
+        # Mock: embeddings available and db paired, but index doesn't exist
+        set_config("db.path", str(fts_db["db_path"]))
         monkeypatch.setattr(avail, "embedding_status", lambda: avail.EmbedStatus("fastembed", True, "ok"))
         # embed_db_path doesn't exist (fts_db fixture doesn't create it)
 
@@ -506,7 +514,7 @@ class TestAutoSelectionHints:
         )
 
         result = cmd_search(args)
-        captured = capsys.readouterr()
+        capsys.readouterr()
 
         assert result == 0
         # The install-embed hint is now the search-mode-degraded caveat (channel="text",
@@ -514,30 +522,28 @@ class TestAutoSelectionHints:
 
 
 class TestFtsOnlyModeWarnings:
-    """Tests for warnings about unsupported flags in FTS-only mode."""
+    """Tests that FTS mode supports all views and flags natively without warnings."""
 
-    def test_unsupported_flags_show_warning(self, fts_db, capsys, monkeypatch):
-        """Unsupported flags in FTS mode show warning."""
+    def test_fts_mode_supports_views_and_full_without_warning(self, fts_db, capsys, monkeypatch):
+        """--mode fts supports --view conversations/--view thread and --full cleanly."""
         import siftd.embeddings.availability as avail
         from siftd.cli.search import cmd_search
 
         monkeypatch.setattr(avail, "embedding_status", lambda: avail.EmbedStatus(None, False, "not configured"))
 
-        args = make_search_args(
-            query=["error"],
-            db=str(fts_db["db_path"]),
-            mode="fts",
-            view="thread",  # Unsupported in FTS mode
-            full=True,      # Unsupported
-        )
+        for view in ("thread", "conversations"):
+            args = make_search_args(
+                query=["error"],
+                db=str(fts_db["db_path"]),
+                mode="fts",
+                view=view,
+                full=True,
+            )
+            result = cmd_search(args)
+            captured = capsys.readouterr()
 
-        result = cmd_search(args)
-        captured = capsys.readouterr()
-
-        assert result == 0
-        assert "ignored in FTS5 mode" in captured.err
-        assert "--view=thread" in captured.err
-        assert "--full" in captured.err
+            assert result == 0
+            assert "ignored in FTS5 mode" not in captured.err
 
     def test_supported_flags_no_warning(self, fts_db, capsys, monkeypatch):
         """Supported flags don't trigger warning."""
@@ -550,8 +556,8 @@ class TestFtsOnlyModeWarnings:
             query=["error"],
             db=str(fts_db["db_path"]),
             mode="fts",
-            json=True,  # Supported in FTS mode
-            limit=5,    # Supported
+            json=True,
+            limit=5,
         )
 
         result = cmd_search(args)

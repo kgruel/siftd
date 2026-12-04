@@ -535,6 +535,7 @@ def cmd_ingest(args) -> int:
                 force=args.force,
                 imports=args.import_path,
                 no_fetch=args.no_fetch,
+                no_embed=getattr(args, "no_embed", False),
             )
     except AdapterSelectionError as exc:
         message = str(exc)
@@ -716,7 +717,7 @@ def _render_auto_index(report, *, json_mode: bool, quiet: bool, renderer) -> Non
     if report is None:
         return
     if json_mode:
-        renderer._emit({
+        payload = {
             "type": "auto_index",
             "ran": report.ran,
             "chunks_added": report.chunks_added,
@@ -725,14 +726,19 @@ def _render_auto_index(report, *, json_mode: bool, quiet: bool, renderer) -> Non
             "skipped_reason": report.skipped_reason,
             "notice": report.notice,
             "error": report.error,
-        })
+        }
+        hint = getattr(report, "hint", None)
+        if hint is not None:
+            payload["hint"] = hint
+        renderer._emit(payload)
         return
     if quiet:
         return
     if report.error:
+        hint = getattr(report, "hint", None) or "Run 'siftd embed' to catch up."
         status.warning(
             f"Auto-index skipped: {report.error}",
-            hint="Run 'siftd embed' to catch up.",
+            hint=hint,
         )
     elif report.skipped_reason:
         subject, hint = embedding_awaiting_message(report.awaiting)
@@ -1509,14 +1515,27 @@ def _embed_fix(db_path, phase, *, rebuild: bool) -> str:
     from siftd.api.search import build_index
     from siftd.cli._common import embedding_egress_notice
     from siftd.output.progress_view import progress_phrase
+    from siftd.paths import resolve_embed_db
+
+    embed_db = resolve_embed_db(db_path)
+    if embed_db is None:
+        raise _FixNotApplied(
+            "alternate --db has no paired embeddings database (run 'siftd --db ... embed --embed-db ...')"
+        )
 
     def on_progress(event):
         detail = progress_phrase(event)
         if detail:
             phase(detail)
 
-    with embedding_egress_notice():
-        result = build_index(db_path=db_path, rebuild=rebuild, on_progress=on_progress)
+    with embedding_egress_notice(embed_db, rebuild=rebuild):
+        result = build_index(
+            db_path=db_path,
+            embed_db_path=embed_db,
+            rebuild=rebuild,
+            on_progress=on_progress,
+            allow_download=True,
+        )
     return f"{result.get('chunks_added', 0)} chunk(s) indexed"
 
 
@@ -1852,6 +1871,11 @@ def build_data_parser(subparsers) -> None:
     p_ingest.add_argument("--json", action="store_true", help="Output newline-delimited JSON events")
     p_ingest.add_argument("--import", dest="import_path", action="append", metavar="PATH", help="Import an export file or folder (repeatable)")
     p_ingest.add_argument("--no-fetch", action="store_true", help="Skip explicit imports")
+    p_ingest.add_argument(
+        "--no-embed",
+        action="store_true",
+        help="Skip post-ingest semantic indexing (overrides embed.auto_index)",
+    )
     p_ingest.add_argument("--rebuild-fts", action="store_true", help="Rebuild FTS index from existing data (skips ingestion)")
     p_ingest.add_argument("--rebuild-rollups", action="store_true", help="Rebuild the usage rollups from existing data (skips ingestion)")
     p_ingest.add_argument(

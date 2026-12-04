@@ -768,6 +768,7 @@ def _init_empty_embed_db():
     No-op without the [embed] extra (storage.embeddings imports numpy at module
     level): the route 501s before resolving the DB path, so it isn't needed.
     """
+    from siftd.config import set_config
     from siftd.paths import embeddings_db_path
 
     try:
@@ -775,6 +776,7 @@ def _init_empty_embed_db():
     except ImportError:
         return
 
+    set_config("embed.backend", "fastembed")
     open_embeddings_db(embeddings_db_path()).close()
 
 
@@ -909,9 +911,8 @@ class TestSearchModeWireContract:
         from fakes.http_peer import http_peer
 
         from siftd.cli import main
-        from siftd.config import set_config
 
-        set_config("embed.backend", "off")
+        # Unset embed.backend = unconfigured (so auto-fallback nudges once; 'off' silences it).
         remote_db, _ = _make_multi_turn_db(tmp_path / "team.db")
         local_db = make_db(tmp_path / "local.db")
         ignored = ("requested_mode",) if legacy_peer else ()
@@ -934,24 +935,25 @@ class TestSearchModeWireContract:
         assert (body["mode"], body["result_count"]) == ("fts", 1)
         assert any(f["check"] == "search-mode-degraded" for f in body["caveats"]) is nudged
 
-    @pytest.mark.parametrize(("available", "requested", "around", "nudged"), [
-        (False, None, False, False),
-        (False, "auto", False, True),
-        (True, "auto", False, False),
-        (False, "auto", True, True),
-        (True, "auto", True, False),
-    ], ids=["old-client", "auto", "already-installed", "around-unavailable", "around-installed"])
+    @pytest.mark.parametrize(("state", "requested", "around", "nudged"), [
+        ("unconfigured", None, False, False),
+        ("unconfigured", "auto", False, True),
+        ("off", "auto", False, False),
+        ("available", "auto", False, False),
+        ("unconfigured", "auto", True, True),
+        ("available", "auto", True, False),
+    ], ids=["old-client", "auto", "explicitly-off", "already-installed", "around-unavailable", "around-installed"])
     def test_keyword_route_discloses_fallback_without_selling_installed_embeddings(
-        self, tmp_path, monkeypatch, available, requested, around, nudged
+        self, tmp_path, monkeypatch, state, requested, around, nudged
     ):
         from fakes.embedding_corpus import use_backend
         from fakes.embeddings import FakeBackend
 
         from siftd.config import set_config
 
-        if available:
+        if state == "available":
             use_backend(monkeypatch, FakeBackend())
-        else:
+        elif state == "off":
             set_config("embed.backend", "off")
         db, _ = _make_multi_turn_db(tmp_path / "team.db")
         params = {"q": "alpha", "mode": "fts"}
@@ -971,7 +973,7 @@ class TestSearchModeWireContract:
             assert "search-mode-degraded" not in caveats
         else:
             assert ("search-mode-degraded" in caveats) is nudged
-        assert any("siftd install embed" in message for message in caveats.values()) is nudged
+        assert any("configure embed.backend" in message for message in caveats.values()) is nudged
 
 
 class TestEventDetailRoute:

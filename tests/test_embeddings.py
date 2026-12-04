@@ -40,6 +40,13 @@ from siftd.storage.sqlite import (
 # Uses semantic_search_db fixture from conftest.py
 
 
+@pytest.fixture(autouse=True)
+def _enable_fastembed():
+    from siftd.config import set_config
+
+    set_config("embed.backend", "fastembed")
+
+
 @pytest.fixture
 def main_db_with_conversations(semantic_search_db):
     """Alias to shared semantic_search_db fixture for embeddings tests."""
@@ -383,10 +390,23 @@ class TestEmbeddingBackend:
         """get_backend takes no per-call override — the backend is config (embed.backend)."""
         import inspect
 
+        from siftd.config import set_config
+        from siftd.embeddings import base
+        from siftd.embeddings.availability import EmbeddingsNotAvailable
+
         params = inspect.signature(get_backend).parameters
         assert "preferred" not in params
-        # Unset config resolves to the local fastembed backend (installed in this lane).
         assert get_backend().name == "fastembed"
+
+        # Unset config does not implicitly fall back to fastembed.
+        set_config("embed.backend", "")
+        base.invalidate_backend_cache()
+        try:
+            with pytest.raises(EmbeddingsNotAvailable):
+                get_backend()
+        finally:
+            set_config("embed.backend", "fastembed")
+            base.invalidate_backend_cache()
 
     def test_unknown_backend_raises(self, monkeypatch):
         """An unknown embed.backend value is a config error, not a silent fallthrough."""
@@ -395,10 +415,9 @@ class TestEmbeddingBackend:
         from siftd.embeddings.base import EmbeddingConfigError
 
         base.invalidate_backend_cache()
-        # read_backend_settings reads via siftd.config.get_config (local import each call).
         monkeypatch.setattr(
-            siftd.config, "get_config",
-            lambda key: "nonexistent_backend" if key == "embed.backend" else None,
+            siftd.config, "get_config_table",
+            lambda section: {"backend": "nonexistent_backend"} if section == "embed" else None,
         )
         try:
             with pytest.raises(EmbeddingConfigError, match="not a known backend"):

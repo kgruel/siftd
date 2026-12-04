@@ -29,6 +29,13 @@ V1_INTERFACE_REMOVAL = "1.0.0"
 LEGACY_AGENT_EDGE_REMOVAL = "1.0.0"
 
 
+# --- `[embed]` optional extra / `siftd install embed` rename ------------------
+# API/Ollama embeddings ship in base, so the optional extra was renamed to
+# `embed-local` (local ONNX via fastembed). `[embed]` and `siftd install embed`
+# remain as deprecated aliases until EMBED_EXTRA_REMOVAL.
+EMBED_EXTRA_REMOVAL = "1.0.0"
+
+
 @dataclass(frozen=True)
 class Deprecation:
     """A deprecated adapter: the successor to name, and the version it leaves."""

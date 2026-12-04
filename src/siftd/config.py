@@ -129,14 +129,16 @@ _CONFIG_SCHEMA: list[_SchemaEntry] = [
     _SchemaEntry("ui.ascii", "bool", _is_bool_like,
                  "Force ASCII glyphs instead of Unicode, overriding TTY/locale detection "
                  "(same effect as SIFTD_ASCII=1; unset auto-detects)", ""),
-    # Embeddings — semantic search backend selection. Configuring a remote backend is the
-    # data-egress opt-in; unset falls back to the local fastembed backend if installed.
+    # Embeddings — semantic search is opt-in via embed.backend (unset = off;
+    # fastembed requires siftd[embed-local], remote presets work in base).
     _SchemaEntry("embed.backend", "string", _is_str,
                  "Embedding backend: voyage|openai|gemini|jina|mistral|ollama|fastembed|custom|off", ""),
     _SchemaEntry("embed.api_key", "string", _is_str,
                  "Remote-backend API key (supports env:/file:/literal via the credentials grammar)", ""),
     _SchemaEntry("embed.model", "string", _is_str,
                  "Embedding model name (overrides the preset default)", ""),
+    _SchemaEntry("embed.model_path", "string", _is_str,
+                 "Local directory with pre-downloaded ONNX model files for fastembed (airgapped/offline use)", ""),
     _SchemaEntry("embed.dimensions", "int", _is_int_like,
                  "Output dimensions (provider matryoshka truncation; overrides preset default)", ""),
     _SchemaEntry("embed.base_url", "string", _is_str,

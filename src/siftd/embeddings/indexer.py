@@ -30,9 +30,9 @@ from siftd.embeddings.chunker import (
     extract_exchange_window_chunks,
     extract_tool_summary_chunks,
 )
-from siftd.errors import DriftError
+from siftd.errors import DriftError, UserInputError
 from siftd.paths import db_path as default_db_path
-from siftd.paths import embeddings_db_path as default_embed_path
+from siftd.paths import resolve_embed_db
 from siftd.storage.embeddings import (
     IndexCompatIssue,
     IndexSchemaTooOld,
@@ -185,6 +185,28 @@ def _chunk_bounds(backend) -> tuple[int, int, int]:
     return 256, 512, 25
 
 
+def _resolve_paired_dbs(
+    db_path: Path | None,
+    embed_db_path: Path | None,
+) -> tuple[Path, Path]:
+    """Resolve ``(db, embed_db)``, rejecting unpaired alternate DBs or self-aliased paths."""
+    db = Path(db_path).expanduser() if db_path is not None else default_db_path()
+    embed_db = resolve_embed_db(db, embed_db_path)
+    if embed_db is None:
+        err = UserInputError(
+            f"Alternate database {db} has no paired embeddings database."
+        )
+        err.hint = (
+            "Pass --embed-db PATH (or embed_db_path=...), or configure db.path and embed.db_path."
+        )
+        raise err
+    if _same_path(embed_db, db):
+        raise UserInputError(
+            f"Embeddings database path {embed_db} must not resolve to the conversation database."
+        )
+    return db, embed_db
+
+
 def build_embeddings_index(
     *,
     db_path: Path | None = None,
@@ -192,16 +214,20 @@ def build_embeddings_index(
     rebuild: bool = False,
     verbose: bool = False,
     on_progress: ProgressSink | None = None,
+    allow_download: bool = False,
 ) -> IndexStats:
-    db = db_path or default_db_path()
-    embed_db = embed_db_path or default_embed_path()
+    db, embed_db = _resolve_paired_dbs(db_path, embed_db_path)
 
     if not db.exists():
         raise FileNotFoundError(f"Database not found: {db}")
 
     progress = _IndexProgress(on_progress)
     progress.phase("starting", terminal=True)
-    backend = get_backend(verbose=verbose)
+    backend = (
+        get_backend(verbose=verbose, allow_download=True)
+        if allow_download
+        else get_backend(verbose=verbose)
+    )
     target_tokens, max_tokens, overlap_tokens = _chunk_bounds(backend)
 
     embed_conn = open_embeddings_db(embed_db)
@@ -531,8 +557,7 @@ def embed_index_status(
     """
     from siftd.embeddings.availability import embedding_status
 
-    db = db_path or default_db_path()
-    embed_db = embed_db_path or default_embed_path()
+    db, embed_db = _resolve_paired_dbs(db_path, embed_db_path)
 
     st = embedding_status()
 
@@ -604,6 +629,15 @@ def embed_index_status(
         )
         if needs_rebuild:
             stale = conversations_total
+        from siftd.storage.vector_sidecar import rows_path, sidecar_path
+
+        size_paths = [
+            embed_db,
+            Path(f"{embed_db}-wal"),
+            sidecar_path(embed_db),
+            rows_path(embed_db),
+        ]
+        db_size_bytes = sum(p.stat().st_size for p in size_paths if p.exists())
         status = EmbedIndexStatus(
             configured_backend=st.backend,
             configured_usable=st.usable,
@@ -624,8 +658,128 @@ def embed_index_status(
             conversations_indexed=len(indexed_state),
             conversations_total=conversations_total,
             conversations_stale=stale,
-            db_size_bytes=embed_db.stat().st_size,
+            db_size_bytes=db_size_bytes,
         )
     finally:
         embed_conn.close()
     return status
+
+
+def _same_path(a: Path, b: Path) -> bool:
+    """True when ``a`` and ``b`` refer to the same filesystem target."""
+    a_exp = Path(a).expanduser()
+    b_exp = Path(b).expanduser()
+    if a_exp.exists() and b_exp.exists():
+        return a_exp.samefile(b_exp)
+    return a_exp.resolve() == b_exp.resolve()
+
+
+def _validate_clear_target(embed_db: Path, *, db: Path) -> None:
+    """Refuse to unlink a main conversation database, symlink alias, or non-embeddings file."""
+    import sqlite3
+
+    from siftd.storage.sqlite import connect_read_only
+
+    if _same_path(embed_db, default_db_path()):
+        raise UserInputError(
+            f"Embeddings database path {embed_db} must not resolve to the conversation database."
+        )
+
+    if embed_db.is_symlink():
+        if embed_db.exists():
+            real_target = embed_db.resolve()
+            err = UserInputError(
+                f"Refusing to clear symlink {embed_db}; target the real index path {real_target} instead."
+            )
+            err.hint = f"Pass --embed-db {real_target} (or embed_db_path={str(real_target)!r})."
+            raise err
+        raise UserInputError(
+            f"Refusing to clear {embed_db}: target is a broken symlink, not an embeddings database."
+        )
+
+    if not embed_db.exists():
+        return
+
+    if not embed_db.is_file():
+        raise UserInputError(
+            f"Refusing to clear {embed_db}: target is not a regular file."
+        )
+
+    try:
+        conn = connect_read_only(embed_db)
+    except (sqlite3.Error, OSError) as exc:
+        raise UserInputError(
+            f"Refusing to clear {embed_db}: file is not a readable SQLite embeddings database ({exc})."
+        ) from None
+
+    try:
+        try:
+            tables = {
+                row[0]
+                for row in conn.execute(
+                    "SELECT name FROM sqlite_master WHERE type = 'table'"
+                ).fetchall()
+            }
+            if tables & {"conversations", "events", "harnesses"}:
+                raise UserInputError(
+                    f"Refusing to clear {embed_db}: file contains conversation tables, not an embeddings index."
+                )
+            if "chunks" not in tables:
+                raise UserInputError(
+                    f"Refusing to clear {embed_db}: file does not contain an embeddings index schema."
+                )
+            cols = {
+                row[1]
+                for row in conn.execute("PRAGMA table_info(chunks)").fetchall()
+            }
+        except sqlite3.Error as exc:
+            raise UserInputError(
+                f"Refusing to clear {embed_db}: file is not a valid SQLite embeddings database ({exc})."
+            ) from None
+    finally:
+        conn.close()
+
+    required_cols = {"id", "conversation_id", "chunk_type", "text", "embedding"}
+    if not required_cols <= cols:
+        raise UserInputError(
+            f"Refusing to clear {embed_db}: 'chunks' table does not match the embeddings schema."
+        )
+
+
+def clear_embeddings_index(
+    *,
+    embed_db_path: Path | None = None,
+    db_path: Path | None = None,
+) -> dict:
+    """Remove the embeddings database, WAL/SHM files, and vector sidecar."""
+    from siftd.storage.embeddings import _embedding_cache
+    from siftd.storage.vector_sidecar import discard, rows_path, sidecar_path
+
+    db, embed_db = _resolve_paired_dbs(db_path, embed_db_path)
+    _validate_clear_target(embed_db, db=db)
+
+    targets = [
+        embed_db,
+        Path(f"{embed_db}-wal"),
+        Path(f"{embed_db}-shm"),
+        sidecar_path(embed_db),
+        rows_path(embed_db),
+    ]
+    for p in targets:
+        if p.is_symlink():
+            raise UserInputError(
+                f"Refusing to clear symlink sidecar {p}; target the real index path instead."
+            )
+    existed = any(p.exists() for p in targets)
+    total_bytes = sum(p.stat().st_size for p in targets if p.exists())
+
+    for p in (embed_db, Path(f"{embed_db}-wal"), Path(f"{embed_db}-shm")):
+        p.unlink(missing_ok=True)
+    discard(embed_db)
+    _embedding_cache.invalidate()
+
+    return {
+        "cleared": existed,
+        "bytes_freed": total_bytes,
+        "path": str(embed_db),
+    }

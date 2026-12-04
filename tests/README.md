@@ -117,10 +117,10 @@ docstring so its row is meaningful.
 
 | Directory | Test files | Test functions |
 |-----------|------------|----------------|
-| `tests/` | 233 | 3985 |
+| `tests/` | 233 | 4007 |
 | `tests/adapters/` | 24 | 509 |
 | `tests/architecture/` | 24 | 116 |
-| `tests/cli/` | 32 | 703 |
+| `tests/cli/` | 32 | 714 |
 | `tests/fetch/` | 4 | 41 |
 | `tests/snapshots/` | 1 | 5 |
 
@@ -153,20 +153,20 @@ docstring so its row is meaningful.
 | [test_assembled_storage.py](test_assembled_storage.py) | 4 | What the assembler produces is what storage can keep, in the order it arrived. |
 | [test_attributes.py](test_attributes.py) | 6 | Tests for storage/attributes.py — set_attribute / get_attributes and downstream consumers. |
 | [test_auth.py](test_auth.py) | 4 | Tests for siftd.api.auth — token acquisition. |
-| [test_auto_index_hook.py](test_auto_index_hook.py) | 22 | Tests for the post-ingest auto-index hook (base lane — collaborators stubbed). |
+| [test_auto_index_hook.py](test_auto_index_hook.py) | 25 | Tests for the post-ingest auto-index hook (base lane — collaborators stubbed). |
 | [test_auto_index_integration.py](test_auto_index_integration.py) | 2 | Real-backend integration for the post-ingest auto-index hook (embed lane — fastembed). |
 | [test_backfill.py](test_backfill.py) | 31 | Tests for siftd.backfill module. |
 | [test_blobs.py](test_blobs.py) | 0 | Blob storage tests — now in test_storage.py. |
 | [test_browser_smoke_remote.py](test_browser_smoke_remote.py) | 13 | Unit coverage for the opt-in Browserless T3 transport and containment. |
 | [test_browser_smoke_waits.py](test_browser_smoke_waits.py) | 15 | Unit coverage for the T3 smoke's condition waits, driven by a scripted CDP wire. |
 | [test_builtin_harness_stats.py](test_builtin_harness_stats.py) | 1 | Correctness guard for the harness-stats builtin query (I20). |
-| [test_caveats.py](test_caveats.py) | 117 | Tests for the caveats producer registry and dispatch threading. |
+| [test_caveats.py](test_caveats.py) | 118 | Tests for the caveats producer registry and dispatch threading. |
 | [test_caveats_wire.py](test_caveats_wire.py) | 6 | I5 — caveat round-trip across the delegation wire. |
 | [test_changelog.py](test_changelog.py) | 3 | CHANGELOG.md's link references stay in step with its version headings. |
 | [test_chunker.py](test_chunker.py) | 16 | Tests for token-aware chunking (schema-v2: estimator-decoupled, widened source_ids). |
 | [test_ci_lanes.py](test_ci_lanes.py) | 5 | CI runs every local pytest lane, unconditionally, with the same marker. |
 | [test_cli_query.py](test_cli_query.py) | 6 | Tests for siftd query CLI error handling. |
-| [test_compat_ledger.py](test_compat_ledger.py) | 3 | The compat ledger's removal versions are enforced by the release that reaches them. |
+| [test_compat_ledger.py](test_compat_ledger.py) | 4 | The compat ledger's removal versions are enforced by the release that reaches them. |
 | [test_config.py](test_config.py) | 68 | Tests for config module. |
 | [test_content_filters.py](test_content_filters.py) | 38 | Tests for binary content filtering. |
 | [test_conversation_links.py](test_conversation_links.py) | 35 | conversation_links: lineage as a first-class edge, resolved at read time. |
@@ -178,17 +178,17 @@ docstring so its row is meaningful.
 | [test_derived_tier_write_paths.py](test_derived_tier_write_paths.py) | 4 | The derived tier (usage_by_conv_model / conversation_stats) is an invariant: |
 | [test_detail_tokens.py](test_detail_tokens.py) | 7 | The conversation detail reports tokens the way the listing (the usage rollup) does. |
 | [test_dispatch.py](test_dispatch.py) | 6 | Tests for siftd.api.dispatch — Operation IR and execution. |
-| [test_doctor.py](test_doctor.py) | 123 | Tests for the doctor module. |
+| [test_doctor.py](test_doctor.py) | 125 | Tests for the doctor module. |
 | [test_doctor_freelist_edges.py](test_doctor_freelist_edges.py) | 1 | Doctor reports space callers could reclaim from a real SQLite freelist. |
 | [test_doctor_view.py](test_doctor_view.py) | 13 | Tests for the painted doctor progress view (siftd/doctor/view.py). |
 | [test_domain_conversation.py](test_domain_conversation.py) | 3 | ``Conversation`` keeps the positional constructor v1 adapters were written against. |
 | [test_embeddings.py](test_embeddings.py) | 20 | Tests for the embeddings subsystem. |
-| [test_embeddings_availability.py](test_embeddings_availability.py) | 14 | Embedding availability — status-driven (config/installed), not reachability. |
-| [test_embeddings_base_edges.py](test_embeddings_base_edges.py) | 21 | Deterministic, config-driven backend resolution (base lane — no fastembed). |
-| [test_embeddings_fastembed_backend_edges.py](test_embeddings_fastembed_backend_edges.py) | 3 | — |
-| [test_embeddings_indexer_edges.py](test_embeddings_indexer_edges.py) | 24 | Edge tests for the schema-v2 index lifecycle (base lane — fake backend, no fastembed). |
-| [test_embeddings_presets.py](test_embeddings_presets.py) | 10 | Embedding preset reference data — loading, per-provider fields, validation. |
-| [test_embeddings_remote_edges.py](test_embeddings_remote_edges.py) | 19 | RemoteBackend edge cases — fake httpx transport, no network (base lane). |
+| [test_embeddings_availability.py](test_embeddings_availability.py) | 16 | Embedding availability — status-driven (config/installed), not reachability. |
+| [test_embeddings_base_edges.py](test_embeddings_base_edges.py) | 22 | Deterministic, config-driven backend resolution (base lane — no fastembed). |
+| [test_embeddings_fastembed_backend_edges.py](test_embeddings_fastembed_backend_edges.py) | 5 | — |
+| [test_embeddings_indexer_edges.py](test_embeddings_indexer_edges.py) | 30 | Edge tests for the schema-v2 index lifecycle (base lane — fake backend, no fastembed). |
+| [test_embeddings_presets.py](test_embeddings_presets.py) | 12 | Embedding preset reference data — loading, per-provider fields, validation. |
+| [test_embeddings_remote_edges.py](test_embeddings_remote_edges.py) | 21 | RemoteBackend edge cases — fake httpx transport, no network (base lane). |
 | [test_embeddings_storage.py](test_embeddings_storage.py) | 15 | Tests for embeddings storage. |
 | [test_event_sequence.py](test_event_sequence.py) | 23 | events.sequence: the recorded order of a conversation, and every reader that follows it. |
 | [test_event_tool_call_triggers.py](test_event_tool_call_triggers.py) | 8 | Tests for tr_event_tool_call_* blob reference-count triggers. |
@@ -427,10 +427,10 @@ docstring so its row is meaningful.
 | [cli/test_cli.py](cli/test_cli.py) | 31 | CLI smoke tests — verify commands parse and run without import errors. |
 | [cli/test_cli_errors.py](cli/test_cli_errors.py) | 8 | The main() taxonomy backstop: SiftdError renders clean, never a traceback. |
 | [cli/test_cli_pipe.py](cli/test_cli_pipe.py) | 4 | Exercise the CLI's real EPIPE and interruption backstops. |
-| [cli/test_cmd_embed.py](cli/test_cmd_embed.py) | 11 | CLI tests for 'siftd embed' — build / rebuild / status / error surfaces. |
+| [cli/test_cmd_embed.py](cli/test_cmd_embed.py) | 15 | CLI tests for 'siftd embed' — build / rebuild / status / error surfaces. |
 | [cli/test_cmd_peek.py](cli/test_cmd_peek.py) | 41 | Tests for siftd peek command (cmd_peek). |
 | [cli/test_cmd_search.py](cli/test_cmd_search.py) | 30 | Integration tests for 'siftd search' semantic search CLI. |
-| [cli/test_data.py](cli/test_data.py) | 103 | Tests for siftd data CLI commands (ingest, backfill, migrate, doctor, copy). |
+| [cli/test_data.py](cli/test_data.py) | 105 | Tests for siftd data CLI commands (ingest, backfill, migrate, doctor, copy). |
 | [cli/test_db.py](cli/test_db.py) | 58 | Tests for siftd db namespace commands. |
 | [cli/test_embed_status_render.py](cli/test_embed_status_render.py) | 3 | Rendering tests for 'siftd embed --status' without loading an embedding model. |
 | [cli/test_export_cli.py](cli/test_export_cli.py) | 15 | Tests for siftd cli export — cmd_export and build_export_parser. |
@@ -438,15 +438,15 @@ docstring so its row is meaningful.
 | [cli/test_id_cmd.py](cli/test_id_cmd.py) | 19 | Tests for 'siftd id' command - ULID classification. |
 | [cli/test_ingest_ledger.py](cli/test_ingest_ledger.py) | 15 | The ledger at ingest: counts reach IngestStats, and `siftd ingest` says so only when nonzero. |
 | [cli/test_ingest_reparse.py](cli/test_ingest_reparse.py) | 38 | ``siftd ingest --reparse`` through the argparse layer. |
-| [cli/test_install.py](cli/test_install.py) | 30 | Tests for 'siftd install plugin' and 'siftd install skill' commands. |
+| [cli/test_install.py](cli/test_install.py) | 33 | Tests for 'siftd install plugin' and 'siftd install skill' commands. |
 | [cli/test_lane_grouping.py](cli/test_lane_grouping.py) | 7 | Tests for the lane-grouped top-level help (CLI UX audit, presentation slice). |
-| [cli/test_meta.py](cli/test_meta.py) | 17 | Tests for siftd.cli.meta command handlers. |
+| [cli/test_meta.py](cli/test_meta.py) | 18 | Tests for siftd.cli.meta command handlers. |
 | [cli/test_query_anchor_window.py](cli/test_query_anchor_window.py) | 37 | Tests for anchor + window axes on siftd show <id>. |
 | [cli/test_query_noembed.py](cli/test_query_noembed.py) | 6 | Additional no-embed tests for siftd.cli.query branches. |
 | [cli/test_report.py](cli/test_report.py) | 6 | Tests for `siftd report` — the canonical named-SQL runner. |
 | [cli/test_search_around_argparse.py](cli/test_search_around_argparse.py) | 25 | Argparse-layer tests for siftd search --around and --turns flags. |
 | [cli/test_search_history_argparse.py](cli/test_search_history_argparse.py) | 14 | Argparse-layer + behavior tests for siftd search --history. |
-| [cli/test_search_noembed.py](cli/test_search_noembed.py) | 26 | Non-embeddings tests for siftd.cli.search command paths. |
+| [cli/test_search_noembed.py](cli/test_search_noembed.py) | 27 | Non-embeddings tests for siftd.cli.search command paths. |
 | [cli/test_serve_cli.py](cli/test_serve_cli.py) | 13 | Tests for siftd cli serve — cmd_serve startup logic and build_serve_parser. |
 | [cli/test_sessions_cli.py](cli/test_sessions_cli.py) | 4 | Tests for siftd.cli.sessions handlers. |
 | [cli/test_show.py](cli/test_show.py) | 6 | Tests for `siftd show` — the canonical conversation reader. |

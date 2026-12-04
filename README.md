@@ -111,15 +111,21 @@ siftd search --around "token refresh" --turns -2:+2
 siftd search --view thread "architecture"    # expand top hits into full threads
 ```
 
-To search by meaning as well as keywords, enable embeddings:
+To search by meaning as well as keywords, configure an embedding backend and build the index:
 
 ```bash
-# Local CPU embeddings (no data leaves your machine)
-siftd install embed
+# API or local Ollama (built into base install — no extra dependencies)
+siftd config set embed.backend voyage
+siftd config set embed.api_key env:VOYAGE_API_KEY
+siftd embed
+
+# Or local CPU embeddings via fastembed (no data leaves your machine)
+siftd install embed-local
+siftd config set embed.backend fastembed
 siftd embed
 ```
 
-You can also point `embed.backend` at a local Ollama instance or a hosted provider (`voyage`, `openai`, `gemini`, `jina`, `mistral`, `custom`) without installing extra dependencies. Once an index is built, `siftd search` upgrades to hybrid mode (FTS5 recall plus semantic ranking and MMR diversification). See [Search](docs/concepts/search.md) for chunking, privacy rules, and score breakdowns.
+Other built-in presets include `openai`, `gemini`, `jina`, `mistral`, `ollama`, and `custom` (any OpenAI-compatible endpoint). Once an index is built, `siftd search` upgrades to hybrid mode (FTS5 recall plus semantic ranking and MMR diversification). See [Search](docs/concepts/search.md) for chunking, privacy rules, and score breakdowns.
 
 ## Tag, peek, export, and report
 

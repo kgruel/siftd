@@ -12,7 +12,7 @@ from time import perf_counter
 from siftd.cli._common import embedding_awaiting_message, embedding_egress_notice, resolve_db
 from siftd.output import fmt_bytes, fmt_count, fmt_duration, fmt_timestamp, status
 from siftd.output.live import chrome_line
-from siftd.paths import embeddings_db_path
+from siftd.paths import resolve_embed_db
 
 
 def cmd_embed(args) -> int:
@@ -20,7 +20,31 @@ def cmd_embed(args) -> int:
     from siftd.api import embeddings_available
 
     db = resolve_db(args)
-    embed_db = Path(args.embed_db).expanduser() if args.embed_db else embeddings_db_path()
+    embed_db = resolve_embed_db(
+        db, Path(args.embed_db).expanduser() if args.embed_db else None
+    )
+    if embed_db is None:
+        status.error(
+            "Alternate --db has no paired embeddings database.",
+            hint="Pass --embed-db PATH alongside --db, or set db.path and embed.db_path in config.",
+        )
+        return 1
+
+    if getattr(args, "clear", False):
+        from siftd.api import clear_index
+
+        res = clear_index(embed_db_path=embed_db, db_path=db)
+        if args.json:
+            import json
+
+            print(json.dumps(res, indent=2))
+        elif res["cleared"]:
+            status.confirm(
+                f"Cleared embeddings index at {embed_db} ({fmt_bytes(res['bytes_freed'])} freed)."
+            )
+        else:
+            status.info(f"No embeddings index at {embed_db}.")
+        return 0
 
     if args.status:
         return _embed_status(args, db, embed_db)
@@ -32,11 +56,15 @@ def cmd_embed(args) -> int:
     # Cheap availability gate (no DB read, no model load). The precise reason is
     # available via `siftd embed --status`.
     if not embeddings_available():
+        from siftd.api import embedding_status
+
+        st = embedding_status()
         status.error(
-            "No embedding backend is configured.",
+            st.reason if not st.usable else "No embedding backend is configured.",
             hint=(
-                "Set embed.backend (voyage|openai|...) with an API key, or run "
-                "'siftd install embed' for the local backend. See 'siftd embed --status'."
+                "Configure a provider (e.g. 'siftd config set embed.backend voyage' + embed.api_key, "
+                "or 'ollama'), or install the local runtime with 'siftd install embed-local' and "
+                "set 'embed.backend = fastembed'."
             ),
         )
         return 1
@@ -47,13 +75,14 @@ def cmd_embed(args) -> int:
     started = perf_counter()
     consumer = ProgressConsumer(shape="bars", plain=chrome_line)
     try:
-        with consumer, embedding_egress_notice(embed_db):
+        with consumer, embedding_egress_notice(embed_db, rebuild=args.rebuild):
             result = build_index(
                 db_path=db,
                 embed_db_path=embed_db,
                 rebuild=args.rebuild,
                 verbose=True,
                 on_progress=consumer.feed,
+                allow_download=True,
             )
     except FileNotFoundError as e:
         status.error(str(e), hint="Run 'siftd ingest' to create it.")
@@ -179,24 +208,31 @@ def build_embed_parser(subparsers) -> None:
         "embed",
         help="Build and inspect the semantic-search index",
         formatter_class=argparse.RawDescriptionHelpFormatter,
-        epilog="""Builds the embeddings index that powers semantic search. The backend
-is config-driven (embed.backend); install the local backend or configure a remote
-one with 'siftd install embed'.
+        epilog="""Builds the embeddings index that powers semantic search. Configure
+embed.backend first (e.g. voyage, openai, ollama), or install the local CPU
+runtime with 'siftd install embed-local' and set embed.backend = fastembed.
 
 examples:
   siftd embed                 # incremental: index new + changed, prune removed
   siftd embed --rebuild       # rebuild the whole index from scratch
-  siftd embed --status        # backend, coverage, staleness, size""",
+  siftd embed --status        # backend, coverage, staleness, size
+  siftd embed --clear         # delete the embeddings index and vector sidecars""",
     )
-    p_embed.add_argument(
+    mode_group = p_embed.add_mutually_exclusive_group()
+    mode_group.add_argument(
         "--rebuild",
         action="store_true",
         help="Rebuild the entire index from scratch (instead of incremental)",
     )
-    p_embed.add_argument(
+    mode_group.add_argument(
         "--status",
         action="store_true",
         help="Show index stats: backend, model, coverage, staleness, size",
+    )
+    mode_group.add_argument(
+        "--clear",
+        action="store_true",
+        help="Delete the embeddings index and vector sidecar files",
     )
     p_embed.add_argument(
         "--embed-db",

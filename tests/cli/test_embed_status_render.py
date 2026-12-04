@@ -3,6 +3,7 @@
 import argparse
 import json
 from pathlib import Path
+from typing import Any
 
 import pytest
 from fakes.embedding_corpus import index_metadata, make_corpus
@@ -13,7 +14,7 @@ from siftd.embeddings.indexer import EmbedIndexStatus
 
 
 def _status(**over) -> EmbedIndexStatus:
-    base = dict(
+    base: dict[str, Any] = dict(
         configured_backend="fastembed",
         configured_usable=True,
         configured_reason="local fastembed backend installed",
@@ -67,7 +68,10 @@ def test_empty_index_renders_not_built_never_rebuild(monkeypatch, capsys):
 def test_status_prints_schema_on_stdout_and_advice_on_stderr(
     tmp_path, monkeypatch, capsys, metadata, schema, hint
 ):
+    from siftd.config import set_config
+
     db, index = make_corpus(tmp_path, monkeypatch)
+    set_config("embed.backend", "fastembed")
     index_metadata(index, **metadata)
     assert main(["--db", str(db), "embed", "--status"]) == 0
     out, err = capsys.readouterr()

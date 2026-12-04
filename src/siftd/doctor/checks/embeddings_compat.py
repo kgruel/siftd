@@ -33,7 +33,7 @@ class EmbeddingsCompatCheck:
             from siftd.embeddings.base import get_backend
 
             backend = get_backend(verbose=False)
-        except (RuntimeError, EmbeddingError):
+        except (RuntimeError, ValueError, OSError, EmbeddingError):
             backend = None
         if backend is not None:
             backend_name, backend_model, backend_dimension = (

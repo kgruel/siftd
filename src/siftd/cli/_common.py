@@ -323,11 +323,15 @@ def embedding_awaiting_message(count: int) -> tuple[str, str]:
 
 
 @contextmanager
-def embedding_egress_notice(embed_db: Path | None = None) -> Iterator[None]:
+def embedding_egress_notice(
+    embed_db: Path | None = None,
+    *,
+    rebuild: bool = False,
+) -> Iterator[None]:
     from siftd.api import egress_notice_pending, mark_egress_notified
     from siftd.output import status
 
-    notice = egress_notice_pending(embed_db_path=embed_db)
+    notice = egress_notice_pending(embed_db_path=embed_db, rebuild=rebuild)
     if notice:
         status.info(notice)
     yield

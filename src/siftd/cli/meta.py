@@ -213,14 +213,20 @@ def cmd_status(args) -> int:
     if stats.last_ingest_at:
         report.section("Ingest", {"Last ingest": fmt_timestamp(stats.last_ingest_at)})
 
-    from siftd.api import embeddings_available
+    from siftd.api import embedding_status
+
+    st = embedding_status()
+    if st.usable:
+        embed_label = "configured (see: siftd embed --status)"
+    elif st.disabled:
+        embed_label = 'disabled (embed.backend = "off")'
+    else:
+        embed_label = "not configured (set embed.backend, or run: siftd install embed-local)"
 
     report.section(
         "Features",
         {
-            "Embeddings": "configured (see: siftd embed --status)"
-            if embeddings_available()
-            else "not configured (run: siftd install embed, or set embed.backend for a remote provider)"
+            "Embeddings": embed_label,
         },
     )
     report.render()

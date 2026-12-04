@@ -8,6 +8,7 @@ failure. No real embedding backend is loaded — embed_status/build_index are st
 from __future__ import annotations
 
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 
@@ -17,7 +18,7 @@ from siftd.embeddings.indexer import EmbedIndexStatus
 
 
 def _index_status(**over) -> EmbedIndexStatus:
-    base = dict(
+    base: dict[str, Any] = dict(
         configured_backend="fastembed", configured_usable=True, configured_reason="ok",
         index_exists=True, needs_rebuild=False, stored_backend="fastembed",
         stored_model="bge", stored_dimension=384, schema_version=2, strategy="exchange-window",
@@ -54,6 +55,40 @@ def wired(monkeypatch):
 def test_auto_index_disabled_returns_none(monkeypatch, tmp_path):
     monkeypatch.setattr("siftd.config.get_embed_auto_index", lambda: False)
     assert ingest_api._maybe_auto_index(tmp_path / "m.db", tmp_path / "e.db") is None
+
+
+def test_unpaired_custom_db_returns_none(wired, tmp_path):
+    assert ingest_api._maybe_auto_index(tmp_path / "unpaired.db") is None
+    assert "build" not in wired
+
+
+def test_compat_issue_short_circuits_before_egress_notice_and_build(remote_wired, wired, monkeypatch, tmp_path):
+    from siftd.storage.embeddings import get_meta, open_embeddings_db
+
+    monkeypatch.setattr(
+        "siftd.api.search.embed_status",
+        lambda **_k: _index_status(
+            total_chunks=100,
+            conversations_stale=3,
+            compat=[SimpleNamespace(kind="backend-mismatch", message="backend mismatch", hint="Run 'siftd embed --rebuild'.")],
+        ),
+    )
+    rep = ingest_api._maybe_auto_index(
+        tmp_path / "m.db", remote_wired,
+        on_notice=lambda _t: pytest.fail("notice must not fire"),
+    )
+    assert rep.ran is False
+    assert rep.skipped_reason == "compat"
+    assert rep.awaiting == 3
+    assert rep.error == "backend mismatch"
+    assert rep.hint == "Run 'siftd embed --rebuild'."
+    assert "build" not in wired
+
+    conn = open_embeddings_db(remote_wired, read_only=True)
+    try:
+        assert get_meta(conn, "auto_index_egress_notified") is None
+    finally:
+        conn.close()
 
 
 def test_no_usable_backend_returns_none(monkeypatch, tmp_path):
@@ -111,7 +146,7 @@ def test_failure_is_isolated_to_report_error(wired, monkeypatch, tmp_path):
     monkeypatch.setattr("siftd.api.search.build_index", _raise)
     rep = ingest_api._maybe_auto_index(tmp_path / "m.db", tmp_path / "e.db")
     assert rep is not None and rep.ran is False
-    assert "rate limited" in rep.error
+    assert rep.error is not None and "rate limited" in rep.error
 
 
 def test_non_embedding_failure_is_also_isolated(wired, monkeypatch, tmp_path):
@@ -123,7 +158,7 @@ def test_non_embedding_failure_is_also_isolated(wired, monkeypatch, tmp_path):
     monkeypatch.setattr("siftd.api.search.build_index", _raise)
     rep = ingest_api._maybe_auto_index(tmp_path / "m.db", tmp_path / "e.db")
     assert rep is not None and rep.ran is False
-    assert "database is locked" in rep.error
+    assert rep.error is not None and "database is locked" in rep.error
 
 
 @pytest.fixture
@@ -252,6 +287,18 @@ def test_run_ingest_isolates_hook_bug(tmp_path, monkeypatch):
     assert result.stats.files_found == 1
 
 
+def test_run_ingest_no_embed_skips_auto_index(tmp_path, monkeypatch):
+    from siftd.ingestion import IngestStats
+
+    _wire_run_ingest(monkeypatch, IngestStats(files_found=1, files_ingested=1))
+    called = []
+    monkeypatch.setattr(ingest_api, "_maybe_auto_index", lambda *a, **k: called.append(1))
+
+    result = ingest_api.run_ingest(db_path=tmp_path / "m.db", adapter_names=["claude_code"], no_embed=True)
+    assert not called
+    assert result.auto_index is None
+
+
 def test_auto_index_config_description_is_active(monkeypatch):
     from siftd import config
 
@@ -293,6 +340,16 @@ def test_render_auto_index_human_states(capsys):
     )
     err = capsys.readouterr().err
     assert "Auto-index skipped" in err and "429 rate limited" in err
+
+    _render_auto_index(
+        ingest_api.AutoIndexReport(
+            ran=False, awaiting=3, skipped_reason="compat",
+            error="backend mismatch", hint="Run 'siftd embed --rebuild'.",
+        ),
+        json_mode=False, quiet=False, renderer=None,
+    )
+    err = capsys.readouterr().err
+    assert "backend mismatch" in err and "Run 'siftd embed --rebuild'." in err
 
 
 def test_render_auto_index_quiet_and_none_are_silent(capsys):

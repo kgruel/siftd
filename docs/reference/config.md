@@ -34,6 +34,7 @@ All keys can be managed via `siftd config set <key> <value>`.
 | `backend` | string | — | Embedding backend: voyage\|openai\|gemini\|jina\|mistral\|ollama\|fastembed\|custom\|off |
 | `api_key` | string | — | Remote-backend API key (supports env:/file:/literal via the credentials grammar) |
 | `model` | string | — | Embedding model name (overrides the preset default) |
+| `model_path` | string | — | Local directory with pre-downloaded ONNX model files for fastembed (airgapped/offline use) |
 | `dimensions` | int | — | Output dimensions (provider matryoshka truncation; overrides preset default) |
 | `base_url` | string | — | OpenAI-compatible embeddings base URL (custom/self-hosted override) |
 | `auto_index` | bool | `true` | Incrementally embed new conversations at the end of ingest (steady-state only; the first-run backlog goes through an explicit 'siftd embed') |

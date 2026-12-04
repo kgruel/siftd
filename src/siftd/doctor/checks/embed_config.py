@@ -1,9 +1,5 @@
 from siftd.doctor.contract import CheckContext, CheckCost, Finding
 
-# Presets that speak to a self-hosted/local endpoint by design — no bearer key is
-# expected for these, unlike the cloud providers (voyage/openai/gemini/jina/mistral).
-_NO_AUTH_PRESETS = frozenset({"ollama", "custom"})
-
 
 class EmbedConfigCheck:
     """Embedding backend usability and pending first-egress disclosure.
@@ -39,15 +35,15 @@ class EmbedConfigCheck:
         configured = self._configured_backend_name()
 
         if not status.usable:
-            if configured and configured != "off":
-                # The reason string already names the fix for a config-shape problem
-                # (unknown backend, missing base_url/model); the one case that needs a
-                # different command is the local extra not being installed.
-                fix_command = (
-                    "siftd install embed"
-                    if "extra is not installed" in status.reason
-                    else "siftd config set embed.backend <value>"
-                )
+            if status.disabled or configured == "off":
+                return []
+            if configured:
+                if "extra is not installed" in status.reason:
+                    fix_command = "siftd install embed-local"
+                elif "requires embed.api_key" in status.reason:
+                    fix_command = "siftd config set embed.api_key <ref>"
+                else:
+                    fix_command = "siftd config set embed.backend <value>"
                 findings.append(
                     Finding(
                         check=self.name,
@@ -58,20 +54,20 @@ class EmbedConfigCheck:
                         context={"backend": configured, "reason": status.reason},
                     )
                 )
-            elif not configured and not ctx.embed_db_path.exists():
+            elif not configured and (not ctx.embed_db_paired or not ctx.embed_db_path.exists()):
                 findings.append(
                     Finding(
                         check=self.name,
                         severity="info",
                         message="Semantic search not set up (no embedding backend configured)",
-                        fix_available=True,
-                        fix_command="siftd install embed",
+                        fix_available=False,
+                        fix_command=None,
+                        hint="Set embed.backend (voyage|openai|ollama|...), or run 'siftd install embed-local' for local CPU",
                         context={"reason": status.reason},
                     )
                 )
             return findings
 
-        findings.extend(self._check_missing_api_key(configured))
         findings.extend(self._check_egress_notice(ctx))
         return findings
 
@@ -80,38 +76,10 @@ class EmbedConfigCheck:
 
         return (get_config("embed.backend") or "").strip().lower()
 
-    def _check_missing_api_key(self, configured: str) -> list[Finding]:
-        """A cloud remote preset with no api_key set will fail at request time (401),
-        not at config-validation time — ``get_preset``/``build_remote_backend`` allow an empty
-        key so self-hosted presets (ollama/custom) keep working unauthenticated."""
-        if not configured or configured in ("", "fastembed", "off", *_NO_AUTH_PRESETS):
-            return []
-
-        from siftd.embeddings.presets import get_preset
-
-        if get_preset(configured) is None:
-            return []  # unknown backend name — config-valid already flags this
-
-        from siftd.config import get_config
-
-        if (get_config("embed.api_key") or "").strip():
-            return []
-
-        return [
-            Finding(
-                check=self.name,
-                severity="warning",
-                message=(
-                    f"embed.backend = '{configured}' has no embed.api_key set; "
-                    "requests will fail authentication"
-                ),
-                fix_available=True,
-                fix_command="siftd config set embed.api_key <ref>",
-                context={"backend": configured},
-            )
-        ]
-
     def _check_egress_notice(self, ctx: CheckContext) -> list[Finding]:
+        if not ctx.embed_db_paired:
+            return []
+
         from siftd.embeddings.egress import egress_notice_pending
 
         notice = egress_notice_pending(ctx.embed_db_path)

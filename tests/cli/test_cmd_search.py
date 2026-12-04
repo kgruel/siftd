@@ -1,3 +1,4 @@
+# ruff: noqa: E402
 """Integration tests for 'siftd search' semantic search CLI.
 
 Tests the query → search → format output flow and key options.
@@ -35,22 +36,25 @@ def populated_db(semantic_search_db):
 
 
 @pytest.fixture
-def indexed_db(populated_db, tmp_path, monkeypatch):
+def indexed_db(populated_db, tmp_path):
     """Create database with embeddings index built, and route search at it.
 
     `siftd search` no longer takes `--embed-db` (index management moved to
-    `siftd embed`), so the built index is wired in by pointing embeddings_db_path()
-    at it — the same resolution the real command uses.
+    `siftd embed`), so the built index is wired in via db.path + embed.db_path
+    config — the same resolution the real command uses.
     """
+    from siftd.config import set_config
+
     embed_db_path = tmp_path / "embeddings.db"
+    set_config("embed.backend", "fastembed")
+    set_config("db.path", str(populated_db["db_path"]))
+    set_config("embed.db_path", str(embed_db_path))
 
     build_embeddings_index(
         db_path=populated_db["db_path"],
         embed_db_path=embed_db_path,
         verbose=False,
     )
-    monkeypatch.setattr("siftd.paths.embeddings_db_path", lambda: embed_db_path)
-    monkeypatch.setattr("siftd.cli.search.embeddings_db_path", lambda: embed_db_path)
 
     return {
         **populated_db,
@@ -132,10 +136,13 @@ class TestSearchSearch:
         assert result == 1
         assert "A search query or tag filter is required" in captured.err
 
-    def test_missing_embed_db_shows_hint(self, populated_db, tmp_path, capsys, monkeypatch):
+    def test_missing_embed_db_shows_hint(self, populated_db, tmp_path, capsys):
         """Missing embeddings database shows helpful message when --mode=semantic used."""
-        monkeypatch.setattr("siftd.paths.embeddings_db_path", lambda: tmp_path / "nonexistent_embed.db")
-        monkeypatch.setattr("siftd.cli.search.embeddings_db_path", lambda: tmp_path / "nonexistent_embed.db")
+        from siftd.config import set_config
+
+        set_config("embed.backend", "fastembed")
+        set_config("db.path", str(populated_db["db_path"]))
+        set_config("embed.db_path", str(tmp_path / "nonexistent_embed.db"))
         args = make_args(
             query=["test"],
             db=str(populated_db["db_path"]),
@@ -357,9 +364,10 @@ class TestSearchServeDelegation:
 
     def test_resolves_url_from_serve_state_file(self, monkeypatch, tmp_path):
         """CLI discovers serve port from runtime state file."""
-        from siftd.serve.delegation import resolve_serve_url as _resolve_serve_base_url
         import json
         import os
+
+        from siftd.serve.delegation import resolve_serve_url as _resolve_serve_base_url
 
         monkeypatch.delenv("SIFTD_SERVE_URL", raising=False)
         monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
@@ -383,9 +391,10 @@ class TestSearchServeDelegation:
 
     def test_serve_port_config_takes_precedence_over_state_file(self, monkeypatch, tmp_path):
         """serve.port config should win over a live state file."""
-        from siftd.serve.delegation import resolve_serve_url as _resolve_serve_base_url
         import json
         import os
+
+        from siftd.serve.delegation import resolve_serve_url as _resolve_serve_base_url
 
         monkeypatch.delenv("SIFTD_SERVE_URL", raising=False)
         monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
@@ -525,7 +534,7 @@ class TestSearchEdgeCases:
         )
 
         result = cmd_search(args)
-        captured = capsys.readouterr()
+        capsys.readouterr()
 
         # Either returns 0 with "No results" or returns successfully
         assert result == 0
@@ -541,7 +550,7 @@ class TestSearchEdgeCases:
             json=True,
         )
         cmd_search(args_default)
-        out_default = capsys.readouterr().out
+        capsys.readouterr()
 
         # Now test with explicit low threshold
         args_low = make_args(
@@ -553,7 +562,7 @@ class TestSearchEdgeCases:
             json=True,
         )
         result = cmd_search(args_low)
-        out_low = capsys.readouterr().out
+        capsys.readouterr()
 
         # Should succeed (no error)
         assert result == 0
@@ -607,10 +616,13 @@ class TestSearchThreadMode:
         conn.commit()
         conn.close()
 
+        from siftd.config import set_config
+
         embed_db_path = tmp_path / "embeddings.db"
+        set_config("embed.backend", "fastembed")
+        set_config("db.path", str(db_path))
+        set_config("embed.db_path", str(embed_db_path))
         build_embeddings_index(db_path=db_path, embed_db_path=embed_db_path, verbose=False)
-        monkeypatch.setattr("siftd.paths.embeddings_db_path", lambda: embed_db_path)
-        monkeypatch.setattr("siftd.cli.search.embeddings_db_path", lambda: embed_db_path)
 
         return {"db_path": db_path, "embed_db_path": embed_db_path}
 

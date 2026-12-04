@@ -1,5 +1,6 @@
 import asyncio
 from types import SimpleNamespace
+from typing import Any, cast
 
 import pytest
 
@@ -7,7 +8,7 @@ pytest.importorskip("litestar")
 
 pytestmark = pytest.mark.serve
 
-from siftd.serve import routes
+from siftd.serve import routes  # noqa: E402
 
 
 def _run(result):
@@ -116,9 +117,9 @@ def test_health_nonexistent_db_returns_zero_counts(tmp_path):
 
 def test_get_push_identity_prefers_user_then_header():
     req1 = SimpleNamespace(user=SimpleNamespace(sub="u1"), headers={})
-    assert routes._get_push_identity(req1) == "u1"
+    assert routes._get_push_identity(cast(Any, req1)) == "u1"
     req2 = SimpleNamespace(user=SimpleNamespace(sub="anonymous"), headers={"x-siftd-identity": "h1"})
-    assert routes._get_push_identity(req2) == "h1"
+    assert routes._get_push_identity(cast(Any, req2)) == "h1"
 
 
 def test_record_push_log_records_an_absent_client_as_null(monkeypatch, tmp_path):

@@ -77,6 +77,13 @@ def embeddings_available() -> bool:
     return _embeddings_available()
 
 
+def embedding_status():
+    """Return the resolved embedding availability status."""
+    from siftd.embeddings import embedding_status as _embedding_status
+
+    return _embedding_status()
+
+
 __all__ = [
     "SearchChunk",
     "SearchResult",
@@ -85,6 +92,7 @@ __all__ = [
     "IncrementalCompatError",
     "EmbeddingConfigError",
     "embeddings_available",
+    "embedding_status",
     "search_chunks",
     "hybrid_search",
     "ConversationScore",
@@ -103,6 +111,7 @@ __all__ = [
     "search_view",
     "parse_turns_range",
     "build_index",
+    "clear_index",
     "embed_status",
     "EmbedIndexStatus",
     # Temporal weighting
@@ -925,6 +934,7 @@ def build_index(
     rebuild: bool = False,
     verbose: bool = False,
     on_progress: ProgressSink | None = None,
+    allow_download: bool = False,
 ) -> dict:
     """Build or incrementally update the embeddings index.
 
@@ -937,6 +947,7 @@ def build_index(
         rebuild: If True, clear and rebuild from scratch.
         verbose: Log the backend identity and per-stage notes.
         on_progress: Optional ``ProgressEvent`` sink for the caller to render.
+        allow_download: Allow fastembed to download missing model weights from HF.
 
     Returns:
         Dict with add/remove counts and backend identity.
@@ -947,19 +958,36 @@ def build_index(
         RuntimeError: If no embedding backend is available.
         EmbeddingsNotAvailable: If no embedding backend is configured/installed.
     """
+    from siftd.paths import db_path as default_db_path
+    from siftd.paths import resolve_embed_db
+
+    resolved_db = Path(db_path).expanduser() if db_path is not None else default_db_path()
+    resolved_embed_db = resolve_embed_db(resolved_db, embed_db_path)
+    if resolved_embed_db is None:
+        err = UserInputError(
+            f"Alternate database {resolved_db} has no paired embeddings database."
+        )
+        err.hint = (
+            "Pass --embed-db PATH (or embed_db_path=...), or configure db.path and embed.db_path."
+        )
+        raise err
+
     from siftd.embeddings import require_embeddings
 
     require_embeddings("Building embeddings index")
 
     from siftd.embeddings.indexer import build_embeddings_index
 
-    stats = build_embeddings_index(
-        db_path=db_path,
-        embed_db_path=embed_db_path,
-        rebuild=rebuild,
-        verbose=verbose,
-        on_progress=on_progress,
-    )
+    kwargs: dict[str, Any] = {
+        "db_path": resolved_db,
+        "embed_db_path": resolved_embed_db,
+        "rebuild": rebuild,
+        "verbose": verbose,
+        "on_progress": on_progress,
+    }
+    if allow_download:
+        kwargs["allow_download"] = True
+    stats = build_embeddings_index(**kwargs)
     return {
         "chunks_added": stats.chunks_added,
         "chunks_removed": stats.chunks_removed,
@@ -970,6 +998,17 @@ def build_index(
         "model": stats.model,
         "dimension": stats.dimension,
     }
+
+
+def clear_index(
+    *,
+    embed_db_path: Path | None = None,
+    db_path: Path | None = None,
+) -> dict:
+    """Remove the embeddings database, WAL/SHM files, and vector sidecar."""
+    from siftd.embeddings.indexer import clear_embeddings_index
+
+    return clear_embeddings_index(embed_db_path=embed_db_path, db_path=db_path)
 
 
 def embed_status(

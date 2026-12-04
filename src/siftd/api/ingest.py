@@ -82,9 +82,10 @@ class AutoIndexReport:
     chunks_added: int = 0
     conversations_indexed: int = 0
     awaiting: int = 0
-    skipped_reason: str | None = None  # "unbuilt" | "backlog" | "notice"
+    skipped_reason: str | None = None  # "unbuilt" | "backlog" | "notice" | "compat"
     notice: str | None = None
     error: str | None = None
+    hint: str | None = None
 
 
 @dataclass
@@ -229,6 +230,7 @@ def run_ingest(
     force: bool = False,
     imports: list[str] | None = None,
     no_fetch: bool = False,
+    no_embed: bool = False,
 ) -> IngestRunResult:
     """Run ingestion from discovered adapters.
 
@@ -305,12 +307,13 @@ def run_ingest(
     # Steady-state auto-index, outside the lock. Belt-and-suspenders: the hook already
     # isolates embedding failures onto the report, but a completed ingest must never be
     # undone by a bug in the gating logic itself either.
-    try:
-        result.auto_index = _maybe_auto_index(
-            path, on_notice=on_notice, on_progress=on_progress,
-        )
-    except Exception:
-        result.auto_index = None
+    if not no_embed:
+        try:
+            result.auto_index = _maybe_auto_index(
+                path, on_notice=on_notice, on_progress=on_progress,
+            )
+        except Exception:
+            result.auto_index = None
 
     result.elapsed_ms = int((perf_counter() - started) * 1000)
     return result
@@ -401,9 +404,14 @@ def _maybe_auto_index(
     if not st.usable:
         return None
 
-    from siftd.paths import embeddings_db_path
+    if embed_db_path is None:
+        from siftd.paths import resolve_embed_db
 
-    embed_db = embed_db_path or embeddings_db_path()
+        embed_db = resolve_embed_db(db_path)
+        if embed_db is None:
+            return None
+    else:
+        embed_db = embed_db_path
 
     from siftd.api.search import embed_status
 
@@ -419,6 +427,20 @@ def _maybe_auto_index(
         return AutoIndexReport(awaiting=status.conversations_stale, skipped_reason="unbuilt")
     if status.conversations_stale > _AUTO_INDEX_BACKLOG_LIMIT:
         return AutoIndexReport(awaiting=status.conversations_stale, skipped_reason="backlog")
+
+    # Schema-upgradable (v2 -> v3) upgrades in place during incremental build without
+    # re-embedding; all other compat issues block incremental indexing.
+    blocking_compat = [
+        c for c in status.compat if getattr(c, "kind", None) != "schema-upgradable"
+    ]
+    if blocking_compat:
+        return AutoIndexReport(
+            ran=False,
+            awaiting=status.conversations_stale,
+            skipped_reason="compat",
+            error=blocking_compat[0].message,
+            hint=blocking_compat[0].hint,
+        )
 
     report = AutoIndexReport()
     # Announce the first remote egress BEFORE the content leaves the machine: surface it
@@ -451,7 +473,11 @@ def _maybe_auto_index(
 
     try:
         result = build_index(
-            db_path=db_path, embed_db_path=embed_db, verbose=False, on_progress=index_sink,
+            db_path=db_path,
+            embed_db_path=embed_db,
+            verbose=False,
+            on_progress=index_sink,
+            allow_download=False,
         )
         report.ran = True
         report.chunks_added = result["chunks_added"]
@@ -464,7 +490,11 @@ def _maybe_auto_index(
     return report
 
 
-def egress_notice_pending(embed_db_path: Path | None = None) -> str | None:
+def egress_notice_pending(
+    embed_db_path: Path | None = None,
+    *,
+    rebuild: bool = False,
+) -> str | None:
     """The one-time remote first-egress disclosure if it hasn't been shown yet, else None.
 
     Public counterpart of the auto-index hook's internal check, for surfaces that trigger
@@ -479,7 +509,7 @@ def egress_notice_pending(embed_db_path: Path | None = None) -> str | None:
     """
     from siftd.embeddings.egress import egress_notice_pending as _egress_notice_pending
 
-    return _egress_notice_pending(embed_db_path)
+    return _egress_notice_pending(embed_db_path, rebuild=rebuild)
 
 
 def mark_egress_notified(embed_db_path: Path | None = None) -> None:

@@ -17,7 +17,8 @@ def _cfg(monkeypatch, **values):
     import siftd.config as config
     import siftd.embeddings.base as base
 
-    monkeypatch.setattr(config, "get_config", lambda key: values.get(key))
+    embed_table = {k.removeprefix("embed."): v for k, v in values.items() if k.startswith("embed.")}
+    monkeypatch.setattr(config, "get_config_table", lambda prefix: dict(embed_table) if prefix == "embed" else None)
     base.invalidate_backend_cache()
 
 
@@ -27,6 +28,7 @@ class TestEmbeddingStatus:
         st = embedding_status()
         assert st.usable is False
         assert st.backend is None
+        assert st.disabled is True
         assert "off" in st.reason
 
     def test_remote_configured_is_usable_without_fastembed(self, monkeypatch):
@@ -51,14 +53,46 @@ class TestEmbeddingStatus:
         st = embedding_status()
         assert st.usable is False
         assert st.backend is None
-        assert "install" in st.reason.lower()
+        assert "embed.backend" in st.reason
+        assert st.disabled is False
 
-    def test_unset_with_fastembed_is_usable(self, monkeypatch):
+    def test_unset_with_fastembed_is_still_unusable(self, monkeypatch):
         _cfg(monkeypatch)
+        monkeypatch.setattr(avail, "_fastembed_importable", lambda: True)
+        st = embedding_status()
+        assert st.usable is False
+        assert st.backend is None
+        assert st.disabled is False
+        assert "embed.backend" in st.reason
+
+    def test_fastembed_configured_usable_and_missing(self, monkeypatch):
+        _cfg(monkeypatch, **{"embed.backend": "fastembed"})
         monkeypatch.setattr(avail, "_fastembed_importable", lambda: True)
         st = embedding_status()
         assert st.usable is True
         assert st.backend == "fastembed"
+        assert st.model == "BAAI/bge-small-en-v1.5"
+        assert st.disabled is False
+
+        _cfg(monkeypatch, **{"embed.backend": "fastembed", "embed.model": "custom/bge"})
+        monkeypatch.setattr(avail, "_fastembed_importable", lambda: True)
+        st = embedding_status()
+        assert st.model == "custom/bge"
+
+        _cfg(monkeypatch, **{"embed.backend": "fastembed"})
+        monkeypatch.setattr(avail, "_fastembed_importable", lambda: False)
+        st = embedding_status()
+        assert st.usable is False
+        assert st.backend is None
+        assert "embed-local" in st.reason
+        assert st.disabled is False
+
+    def test_cloud_preset_missing_api_key_is_unusable(self, monkeypatch):
+        _cfg(monkeypatch, **{"embed.backend": "voyage"})
+        st = embedding_status()
+        assert st.usable is False
+        assert st.backend is None
+        assert "embed.api_key" in st.reason
 
     def test_embeddings_available_returns_bool(self, monkeypatch):
         _cfg(monkeypatch, **{"embed.backend": "off"})
@@ -78,7 +112,10 @@ class TestRequireEmbeddings:
             require_embeddings("Semantic search")
         assert "Semantic search" in str(exc_info.value)
         assert "no backend configured" in str(exc_info.value)
-        assert "siftd install embed" in str(exc_info.value)
+        msg = str(exc_info.value)
+        assert "siftd config set embed.backend" in msg
+        assert "siftd install embed-local" in msg
+        assert "siftd search --mode fts" in msg
 
 
 class TestEmbeddingsModuleExports:
@@ -155,7 +192,7 @@ class TestDoctorChecks:
         findings = EmbeddingsAvailableCheck().run(ctx)
         assert len(findings) == 1
         assert findings[0].severity == "warning"
-        assert "not installed" in findings[0].message
+        assert "no usable embedding backend" in findings[0].message
 
     def test_embeddings_available_check_silent_when_no_db(self, tmp_path, monkeypatch):
         from siftd.doctor.checks import CheckContext, EmbeddingsAvailableCheck

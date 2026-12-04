@@ -343,6 +343,7 @@ class TestIngestLock:
         from siftd.config import set_config
 
         db = tmp_path / "phased.db"
+        set_config("db.path", str(db))
         for session in ("initial", "outer", "overlap"):
             logs = tmp_path / session
             logs.mkdir()

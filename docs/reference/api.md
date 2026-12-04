@@ -886,6 +886,14 @@ Enrich search chunks with context window anchored on FTS5 phrase match.
 def enrich_around_window(conn: Connection, chunks: list, phrase: str, window_start: int, window_end: int) -> tuple[list, int]
 ```
 
+### embedding_status
+
+Return the resolved embedding availability status.
+
+```python
+def embedding_status()
+```
+
 ### embeddings_available
 
 Return whether optional embedding dependencies are installed.
@@ -914,7 +922,7 @@ def first_mention(results: list[siftd.domain.search_types.SearchChunk] | list[di
 Build or incrementally update the embeddings index.
 
 ```python
-def build_index(*, db_path: pathlib.Path | None = ..., embed_db_path: pathlib.Path | None = ..., rebuild: bool = ..., verbose: bool = ..., on_progress: collections.abc.Callable[[siftd.domain.progress.ProgressEvent], None] | None = ...) -> dict
+def build_index(*, db_path: pathlib.Path | None = ..., embed_db_path: pathlib.Path | None = ..., rebuild: bool = ..., verbose: bool = ..., on_progress: collections.abc.Callable[[siftd.domain.progress.ProgressEvent], None] | None = ..., allow_download: bool = ...) -> dict
 ```
 
 **Parameters:**
@@ -923,6 +931,7 @@ def build_index(*, db_path: pathlib.Path | None = ..., embed_db_path: pathlib.Pa
 - `embed_db_path`: Path to embeddings database. Uses default if not specified.
 - `rebuild`: If True, clear and rebuild from scratch.
 - `verbose`: Log the backend identity and per-stage notes.
+- `on_progress`: Optional ``ProgressEvent`` sink for the caller to render.
 
 **Returns:** Dict with add/remove counts and backend identity.
 
@@ -932,6 +941,14 @@ def build_index(*, db_path: pathlib.Path | None = ..., embed_db_path: pathlib.Pa
 - `IncrementalCompatError`: If an incremental build can't proceed.
 - `RuntimeError`: If no embedding backend is available.
 - `EmbeddingsNotAvailable`: If no embedding backend is configured/installed.
+
+### clear_index
+
+Remove the embeddings database, WAL/SHM files, and vector sidecar.
+
+```python
+def clear_index(*, embed_db_path: pathlib.Path | None = ..., db_path: pathlib.Path | None = ...) -> dict
+```
 
 ### embed_status
 
@@ -1373,6 +1390,7 @@ Outcome of the post-ingest auto-index hook, surfaced by the ingest renderer.
 | `skipped_reason` | `str \| None` |  |
 | `notice` | `str \| None` |  |
 | `error` | `str \| None` |  |
+| `hint` | `str \| None` |  |
 
 ### IngestRunResult
 
@@ -1763,7 +1781,7 @@ def sanitize_fts5_query(query: str, *, raw: bool = ..., operator: Literal[and, o
 The one-time remote first-egress disclosure if it hasn't been shown yet, else None.
 
 ```python
-def egress_notice_pending(embed_db_path: pathlib.Path | None = ...) -> str | None
+def egress_notice_pending(embed_db_path: pathlib.Path | None = ..., *, rebuild: bool = ...) -> str | None
 ```
 
 ### mark_egress_notified
@@ -1779,7 +1797,7 @@ def mark_egress_notified(embed_db_path: pathlib.Path | None = ...) -> None
 Run ingestion from discovered adapters.
 
 ```python
-def run_ingest(*, db_path: Path, adapter_names: list[str] | None = ..., scan_paths: list[str] | None = ..., filter_binary: bool | None = ..., on_event: collections.abc.Callable[[siftd.ingestion.orchestration.IngestEvent], None] | None = ..., on_notice: collections.abc.Callable[[str], None] | None = ..., on_progress: collections.abc.Callable[[siftd.domain.progress.ProgressEvent], None] | None = ..., reparse: bool = ..., force: bool = ..., imports: list[str] | None = ..., no_fetch: bool = ...) -> IngestRunResult
+def run_ingest(*, db_path: Path, adapter_names: list[str] | None = ..., scan_paths: list[str] | None = ..., filter_binary: bool | None = ..., on_event: collections.abc.Callable[[siftd.ingestion.orchestration.IngestEvent], None] | None = ..., on_notice: collections.abc.Callable[[str], None] | None = ..., on_progress: collections.abc.Callable[[siftd.domain.progress.ProgressEvent], None] | None = ..., reparse: bool = ..., force: bool = ..., imports: list[str] | None = ..., no_fetch: bool = ..., no_embed: bool = ...) -> IngestRunResult
 ```
 
 ### run_rebuild_fts

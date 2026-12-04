@@ -34,6 +34,8 @@
 #                       unmeasured, extrapolated strong as voyage-class hosted embedders.
 #                       Local/self-hosted default weak (measured on bge; conservative for
 #                       the rest). Picking a provider picks the behavior — no user knob.
+#   requires_api_key    true | false (optional; defaults to false) — whether the
+#                       provider requires embed.api_key (cloud APIs vs local/custom).
 #
 # Dimension resolution: embed.dimensions (config) > default_dimensions (here) > learned
 # from the first real embedding response (recorded on the backend instance).
@@ -47,6 +49,7 @@ intent_style = "param:input_type"
 max_batch = 128
 dimensions_param = "output_dimension"
 strength = "strong"
+requires_api_key = true
 
 [[preset]]
 name = "openai"
@@ -56,6 +59,7 @@ default_dimensions = 1536
 intent_style = "none"
 strength = "strong"
 max_batch = 512
+requires_api_key = true
 
 [[preset]]
 name = "gemini"
@@ -68,6 +72,7 @@ intent_style = "none"
 # RRF cleared the promote gates, not raw model quality.
 strength = "weak"
 max_batch = 64
+requires_api_key = true
 
 [[preset]]
 name = "jina"
@@ -77,6 +82,7 @@ default_dimensions = 1024
 intent_style = "param:task"
 max_batch = 64
 strength = "strong"
+requires_api_key = true
 
 [[preset]]
 name = "mistral"
@@ -87,6 +93,7 @@ intent_style = "none"
 max_batch = 64
 dimensions_param = "output_dimension"
 strength = "strong"
+requires_api_key = true
 
 # Local Ollama server. No default model — set embed.model to a pulled embedding model
 # (e.g. nomic-embed-text). Dimension is learned from the first response.
@@ -96,6 +103,7 @@ base_url = "http://localhost:11434/v1"
 intent_style = "prefix"
 max_batch = 64
 strength = "weak"
+requires_api_key = false
 
 # Any other OpenAI-compatible endpoint. Requires embed.base_url and embed.model.
 [[preset]]
@@ -103,3 +111,4 @@ name = "custom"
 intent_style = "prefix"
 max_batch = 64
 strength = "weak"
+requires_api_key = false

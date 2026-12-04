@@ -6,6 +6,7 @@ dimension-learned-from-first-response.
 """
 
 import json
+from typing import Any
 
 import httpx
 import pytest
@@ -16,7 +17,7 @@ from siftd.embeddings.remote import RemoteBackend
 
 def make_backend(handler, *, sleeps=None, **kwargs):
     client = httpx.Client(transport=httpx.MockTransport(handler))
-    params = dict(
+    params: dict[str, Any] = dict(
         preset_name="test",
         base_url="https://api.example.com/v1",
         model="test-model",
@@ -243,10 +244,42 @@ def test_ollama_preset_url_shape(monkeypatch):
     import siftd.config as config
     from siftd.embeddings import base
 
-    values = {"embed.backend": "ollama", "embed.model": "nomic-embed-text"}
-    monkeypatch.setattr(config, "get_config", lambda key: values.get(key))
+    table = {"backend": "ollama", "model": "nomic-embed-text"}
+    monkeypatch.setattr(config, "get_config_table", lambda prefix: dict(table) if prefix == "embed" else None)
     base.invalidate_backend_cache()
 
     b = base.resolve_backend()
+    assert isinstance(b, RemoteBackend)
     assert b.name == "remote:ollama"
     assert b._url == "http://localhost:11434/v1/embeddings"
+
+
+def test_cloud_presets_require_api_key():
+    from siftd.embeddings.contract import BackendSettings
+    from siftd.embeddings.remote import build_remote_backend
+
+    for name in ("voyage", "openai", "gemini", "jina", "mistral"):
+        settings = BackendSettings(backend=name, api_key="", model="", dimensions=None, base_url="", query_prefix="", document_prefix="")
+        with pytest.raises(EmbeddingConfigError, match=r"requires embed\.api_key"):
+            build_remote_backend(settings)
+
+    # Also test whitespace api_key="   " on "voyage"
+    settings_ws = BackendSettings(backend="voyage", api_key="   ", model="", dimensions=None, base_url="", query_prefix="", document_prefix="")
+    with pytest.raises(EmbeddingConfigError, match=r"requires embed\.api_key"):
+        build_remote_backend(settings_ws)
+
+
+def test_ollama_and_custom_allow_empty_api_key():
+    from siftd.embeddings.contract import BackendSettings
+    from siftd.embeddings.remote import build_remote_backend
+
+    # ollama with model="nomic-embed-text", api_key=""
+    settings_ollama = BackendSettings(backend="ollama", api_key="", model="nomic-embed-text", dimensions=None, base_url="", query_prefix="", document_prefix="")
+    b1 = build_remote_backend(settings_ollama)
+    assert b1.name == "remote:ollama"
+
+    # custom with base_url="http://127.0.0.1:8080/v1", model="m", api_key=""
+    settings_custom = BackendSettings(backend="custom", api_key="", model="m", dimensions=None, base_url="http://127.0.0.1:8080/v1", query_prefix="", document_prefix="")
+    b2 = build_remote_backend(settings_custom)
+    assert b2.name == "remote:custom"
+

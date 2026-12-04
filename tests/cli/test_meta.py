@@ -255,6 +255,7 @@ def test_cmd_workspaces_and_status(monkeypatch, tmp_path, capsys):
     monkeypatch.setattr("siftd.api.dispatch.execute", lambda op: stats)
     monkeypatch.setattr("siftd.serve.delegation.try_serve", lambda op: None)
     monkeypatch.setattr("siftd.embeddings.embeddings_available", lambda: False)
+    monkeypatch.setattr("siftd.embeddings.embedding_status", lambda: SimpleNamespace(usable=False, disabled=False))
 
     assert cmd_status(_args(json=True, db=str(tmp_path / "db.sqlite"))) == 0
     assert '"features"' in capsys.readouterr().out
@@ -278,6 +279,7 @@ def test_status_and_workspaces_remaining_branches(monkeypatch, tmp_path, capsys)
     monkeypatch.setattr("siftd.serve.delegation.try_serve", lambda op: {"ok": 1})
     monkeypatch.setattr("siftd.api.stats.dict_to_stats", lambda d: stats)
     monkeypatch.setattr("siftd.embeddings.embeddings_available", lambda: True)
+    monkeypatch.setattr("siftd.embeddings.embedding_status", lambda: SimpleNamespace(usable=True, disabled=False))
     assert cmd_status(_args(json=False, db=str(tmp_path / "db.sqlite"))) == 0
     out = capsys.readouterr().out
     assert "(unknown)" in out and "Embeddings  configured" in out
@@ -298,6 +300,15 @@ def test_status_and_workspaces_remaining_branches(monkeypatch, tmp_path, capsys)
         lambda op: {"workspaces": [{"path": "/w", "conversations": 2, "last_activity": None}]},
     )
     assert cmd_workspaces(_args(json=False, db=str(tmp_path / "db.sqlite"), limit=1)) == 0
+
+
+def test_status_embeddings_disabled_off(monkeypatch, tmp_path, capsys):
+    from siftd.config import set_config
+    set_config("embed.backend", "off")
+    monkeypatch.setattr("siftd.api.dispatch.execute", lambda op: _stats_obj(tmp_path))
+    monkeypatch.setattr("siftd.serve.delegation.try_serve", lambda op: None)
+    assert cmd_status(_args(json=False, db=str(tmp_path / "db.sqlite"))) == 0
+    assert 'disabled (embed.backend = "off")' in capsys.readouterr().out
 
     # workspaces: execute FileNotFoundError for json and non-json
     monkeypatch.setattr("siftd.serve.delegation.try_serve", lambda op: None)
