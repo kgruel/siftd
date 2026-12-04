@@ -824,6 +824,22 @@ class TestEmbedConfigCheck:
 
         assert EmbedConfigCheck().run(check_context) == []
 
+    def test_unpaired_db_does_not_offer_embed_fix_on_remote_backend(self, test_db, monkeypatch, tmp_path):
+        """run_checks on an unpaired --db does not offer 'siftd embed' for pending egress."""
+        config_path = tmp_path / "config.toml"
+        config_path.write_text('[embed]\nbackend = "voyage"\napi_key = "sk-literal"\n')
+        monkeypatch.setattr("siftd.paths.config_file", lambda: config_path)
+        monkeypatch.setattr("siftd.config.config_file", lambda: config_path)
+
+        import siftd.embeddings.availability as avail
+
+        monkeypatch.setattr(
+            avail, "embedding_status", lambda: avail.EmbedStatus("remote:voyage", True, "remote backend (voyage-4-lite)")
+        )
+
+        findings = run_checks(db_path=test_db, checks=["embed-config"])
+        assert all(f.fix_command != "siftd embed" for f in findings)
+
 
 class TestCostCoverageCheck:
     """Tests for the cost-coverage check."""

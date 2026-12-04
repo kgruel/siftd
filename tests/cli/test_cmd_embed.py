@@ -260,3 +260,13 @@ def test_embed_unpaired_custom_db_errors(main_db, capsys):
     rc = cmd_embed(make_args(db=str(main_db), embed_db=None))
     assert rc == 1
     assert "no paired embeddings database" in capsys.readouterr().err.lower()
+
+
+def test_embed_clear_refuses_main_conversation_db(main_db, capsys):
+    from siftd.cli import main
+
+    rc = main(["--db", str(main_db), "embed", "--embed-db", str(main_db), "--clear"])
+    assert rc == 2
+    assert main_db.exists()
+    err = capsys.readouterr().err
+    assert "refusing to clear" in err.lower()

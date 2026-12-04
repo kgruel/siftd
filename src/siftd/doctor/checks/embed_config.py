@@ -54,7 +54,7 @@ class EmbedConfigCheck:
                         context={"backend": configured, "reason": status.reason},
                     )
                 )
-            elif not configured and not ctx.embed_db_path.exists():
+            elif not configured and (not ctx.embed_db_paired or not ctx.embed_db_path.exists()):
                 findings.append(
                     Finding(
                         check=self.name,
@@ -77,6 +77,9 @@ class EmbedConfigCheck:
         return (get_config("embed.backend") or "").strip().lower()
 
     def _check_egress_notice(self, ctx: CheckContext) -> list[Finding]:
+        if not ctx.embed_db_paired:
+            return []
+
         from siftd.embeddings.egress import egress_notice_pending
 
         notice = egress_notice_pending(ctx.embed_db_path)

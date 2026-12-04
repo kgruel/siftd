@@ -1515,15 +1515,23 @@ def _embed_fix(db_path, phase, *, rebuild: bool) -> str:
     from siftd.api.search import build_index
     from siftd.cli._common import embedding_egress_notice
     from siftd.output.progress_view import progress_phrase
+    from siftd.paths import resolve_embed_db
+
+    embed_db = resolve_embed_db(db_path)
+    if embed_db is None:
+        raise _FixNotApplied(
+            "alternate --db has no paired embeddings database (run 'siftd --db ... embed --embed-db ...')"
+        )
 
     def on_progress(event):
         detail = progress_phrase(event)
         if detail:
             phase(detail)
 
-    with embedding_egress_notice(rebuild=rebuild):
+    with embedding_egress_notice(embed_db, rebuild=rebuild):
         result = build_index(
             db_path=db_path,
+            embed_db_path=embed_db,
             rebuild=rebuild,
             on_progress=on_progress,
             allow_download=True,

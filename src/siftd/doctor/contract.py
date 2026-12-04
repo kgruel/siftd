@@ -67,6 +67,7 @@ class CheckContext:
     adapters_dir: Path
     formatters_dir: Path
     queries_dir: Path
+    embed_db_paired: bool = True
 
     # Read-only connections, keyed by (thread, database) and opened on demand.
     # Never one connection shared across the runner's thread pool: see the
@@ -129,6 +130,8 @@ class CheckContext:
 
     def get_embed_conn(self):
         """Get embeddings database connection (lazy-loaded, one per calling thread)."""
+        if not self.embed_db_paired:
+            raise RuntimeError("No paired embeddings database for this check context")
         return self._get_conn(self.embed_db_path, foreign_keys=False)
 
     def get_adapters(self) -> list:

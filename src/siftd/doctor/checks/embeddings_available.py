@@ -18,7 +18,7 @@ class EmbeddingsAvailableCheck:
         if st.usable:
             return []
 
-        if ctx.embed_db_path.exists():
+        if ctx.embed_db_paired and ctx.embed_db_path.exists():
             if st.disabled:
                 return [
                     Finding(

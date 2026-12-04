@@ -25,7 +25,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- Fixed local `fastembed` model cache defaulting to `/tmp/fastembed_cache` (evicted on reboot), `embed.model` being ignored by `FastEmbedBackend`, eager ONNX inference during `doctor` / status checks, `fastembed` `loguru` stderr output tearing live progress bars, missing `embed.api_key` validation on cloud presets, false/stale remote egress notices on loopback URLs and `siftd embed --rebuild`, and `--db <alt>` cross-contaminating or pruning the default `embeddings.db`.
+- Fixed local `fastembed` model cache defaulting to `/tmp/fastembed_cache` (evicted on reboot), `embed.model` being ignored by `FastEmbedBackend` (now also dispatching `query_embed`/`passage_embed` for asymmetric retrieval models), eager ONNX inference during `doctor` / status checks, `fastembed` `loguru` stderr output tearing live progress bars, missing `embed.api_key` validation on cloud presets, false/stale remote egress notices on loopback URLs and `siftd embed --rebuild`, and `--db <alt>` cross-contaminating or pruning the default `embeddings.db`.
 
 ## [0.16.0] - 2026-12-01
 

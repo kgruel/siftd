@@ -33,7 +33,7 @@ def cmd_embed(args) -> int:
     if getattr(args, "clear", False):
         from siftd.api import clear_index
 
-        res = clear_index(embed_db_path=embed_db)
+        res = clear_index(embed_db_path=embed_db, db_path=db)
         if args.json:
             import json
 

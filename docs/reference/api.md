@@ -947,7 +947,7 @@ def build_index(*, db_path: pathlib.Path | None = ..., embed_db_path: pathlib.Pa
 Remove the embeddings database, WAL/SHM files, and vector sidecar.
 
 ```python
-def clear_index(*, embed_db_path: pathlib.Path | None = ...) -> dict
+def clear_index(*, embed_db_path: pathlib.Path | None = ..., db_path: pathlib.Path | None = ...) -> dict
 ```
 
 ### embed_status

@@ -61,10 +61,19 @@ jobs:
         run: uv sync --extra dev --extra embed-local --extra serve
 
       - name: Cache fastembed models
+        id: fastembed-cache
         uses: actions/cache@v4
         with:
           path: ~/.cache/siftd/fastembed
           key: fastembed-bge-small-en-v1.5-${{ runner.os }}
+
+      - name: Warm fastembed model cache
+        env:
+          CACHE_HIT: ${{ steps.fastembed-cache.outputs.cache-hit }}
+        run: |
+          if [ "$CACHE_HIT" != "true" ]; then
+            uv run python -c "from siftd.embeddings.fastembed_backend import warm_fastembed_model; warm_fastembed_model()"
+          fi
 
       - name: Run embedding tests
         run: uv run pytest tests/ -v --tb=short -m embeddings

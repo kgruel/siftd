@@ -747,6 +747,72 @@ def test_clear_embeddings_index_removes_db_wal_shm_and_sidecar(tmp_path, fake_ba
     assert res2 == {"cleared": False, "bytes_freed": 0, "path": str(edb)}
 
 
+def test_clear_embeddings_index_refuses_conversation_db_and_foreign_files(tmp_path, fake_backend):
+    from siftd.api.search import clear_index
+    from siftd.errors import UserInputError
+    from siftd.paths import db_path as default_db_path
+
+    # 1. Passing the same path for db_path and embed_db_path is refused and leaves DB intact.
+    conv_db = tmp_path / "disposable.db"
+    _make_main_db(conv_db, [("c1", [("hello", "world")])])
+    with pytest.raises(UserInputError, match="Refusing to clear"):
+        clear_index(embed_db_path=conv_db, db_path=conv_db)
+    assert conv_db.exists()
+
+    # 2. Passing a conversation DB without db_path is still caught by schema inspection.
+    with pytest.raises(UserInputError, match="conversation tables"):
+        clear_index(embed_db_path=conv_db)
+    assert conv_db.exists()
+
+    # 3. Default main DB path is refused even before it exists.
+    def_db = default_db_path()
+    with pytest.raises(UserInputError, match="conversation database"):
+        clear_index(embed_db_path=def_db)
+
+    # 4. Non-SQLite file and arbitrary SQLite DB without embeddings schema are refused.
+    notes = tmp_path / "notes.txt"
+    notes.write_text("important notes")
+    with pytest.raises(UserInputError, match="Refusing to clear"):
+        clear_index(embed_db_path=notes)
+    assert notes.read_text() == "important notes"
+
+    other_sqlite = tmp_path / "other.db"
+    conn = sqlite3.connect(other_sqlite)
+    conn.execute("CREATE TABLE items (id INTEGER PRIMARY KEY)")
+    conn.commit()
+    conn.close()
+    with pytest.raises(UserInputError, match="embeddings index schema"):
+        clear_index(embed_db_path=other_sqlite)
+    assert other_sqlite.exists()
+
+
+def test_unpaired_db_refused_without_pruning_default_index(tmp_path, fake_backend):
+    from siftd.errors import UserInputError
+    from siftd.paths import db_path as default_db_path
+    from siftd.paths import embeddings_db_path as default_embed_path
+
+    def_db = default_db_path()
+    def_db.parent.mkdir(parents=True, exist_ok=True)
+    _make_main_db(def_db, [("c1", [("keep one", "ans one")]), ("c2", [("keep two", "ans two")])])
+    ix.build_embeddings_index()
+
+    def_edb = default_embed_path()
+    conn = open_embeddings_db(def_edb, read_only=True)
+    assert chunk_count(conn) == 2
+    conn.close()
+
+    alt_db = tmp_path / "alt.db"
+    _make_main_db(alt_db, [("other", [("different", "corpus")])])
+    with pytest.raises(UserInputError, match="no paired embeddings database"):
+        ix.build_embeddings_index(db_path=alt_db)
+
+    conn = open_embeddings_db(def_edb, read_only=True)
+    try:
+        assert chunk_count(conn) == 2
+    finally:
+        conn.close()
+
+
 def test_build_passes_allow_download_flag(tmp_path, monkeypatch):
     db = tmp_path / "main.db"
     edb = tmp_path / "e.db"

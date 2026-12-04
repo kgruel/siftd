@@ -958,6 +958,20 @@ def build_index(
         RuntimeError: If no embedding backend is available.
         EmbeddingsNotAvailable: If no embedding backend is configured/installed.
     """
+    from siftd.paths import db_path as default_db_path
+    from siftd.paths import resolve_embed_db
+
+    resolved_db = Path(db_path).expanduser() if db_path is not None else default_db_path()
+    resolved_embed_db = resolve_embed_db(resolved_db, embed_db_path)
+    if resolved_embed_db is None:
+        err = UserInputError(
+            f"Alternate database {resolved_db} has no paired embeddings database."
+        )
+        err.hint = (
+            "Pass --embed-db PATH (or embed_db_path=...), or configure db.path and embed.db_path."
+        )
+        raise err
+
     from siftd.embeddings import require_embeddings
 
     require_embeddings("Building embeddings index")
@@ -965,8 +979,8 @@ def build_index(
     from siftd.embeddings.indexer import build_embeddings_index
 
     kwargs: dict[str, Any] = {
-        "db_path": db_path,
-        "embed_db_path": embed_db_path,
+        "db_path": resolved_db,
+        "embed_db_path": resolved_embed_db,
         "rebuild": rebuild,
         "verbose": verbose,
         "on_progress": on_progress,
@@ -986,11 +1000,15 @@ def build_index(
     }
 
 
-def clear_index(*, embed_db_path: Path | None = None) -> dict:
+def clear_index(
+    *,
+    embed_db_path: Path | None = None,
+    db_path: Path | None = None,
+) -> dict:
     """Remove the embeddings database, WAL/SHM files, and vector sidecar."""
     from siftd.embeddings.indexer import clear_embeddings_index
 
-    return clear_embeddings_index(embed_db_path=embed_db_path)
+    return clear_embeddings_index(embed_db_path=embed_db_path, db_path=db_path)
 
 
 def embed_status(

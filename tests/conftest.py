@@ -188,6 +188,7 @@ def paint_log(monkeypatch):
 def _default_color_depth(monkeypatch):
     """Tests see the colour depth CI sees, not the developer's terminal."""
     monkeypatch.delenv("COLORTERM", raising=False)
+    monkeypatch.delenv("NO_COLOR", raising=False)
 
 
 @pytest.fixture

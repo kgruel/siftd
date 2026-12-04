@@ -118,6 +118,7 @@ def run_checks(
         adapters_dir=adapters_dir(),
         formatters_dir=formatters_dir(),
         queries_dir=queries_dir(),
+        embed_db_paired=paired_embed_db,
     )
 
     def _run_one(check):

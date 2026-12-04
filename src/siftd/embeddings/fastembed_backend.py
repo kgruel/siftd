@@ -1,8 +1,9 @@
 """FastEmbed backend — local ONNX embeddings, no network required at query time.
 
-Requires the [embed-local] extra: ``siftd install embed-local``. Keeps ``bge-small-en-v1.5``,
-which is prefix-free/symmetric by design (the safest local default): query and document
-embeddings are identical, so intent needs no per-call handling.
+Requires the [embed-local] extra: ``siftd install embed-local``. Defaults to
+``BAAI/bge-small-en-v1.5``, while dispatching document and query calls through
+``passage_embed()`` and ``query_embed()`` so asymmetric models (e.g. Jina v3,
+E5, Nomic) select their retrieval tasks automatically.
 """
 
 from __future__ import annotations
@@ -109,12 +110,12 @@ class FastEmbedBackend:
         return self._embedder
 
     def embed_documents(self, texts: list[str]) -> list[list[float]]:
-        """Embed a batch of documents. fastembed returns a generator of numpy arrays."""
+        """Embed a batch of documents via fastembed's ``passage_embed``."""
         if not texts:
             return []
         embedder = self._ensure_embedder()
         try:
-            out = [e.tolist() for e in embedder.embed(texts)]
+            out = [e.tolist() for e in embedder.passage_embed(texts)]
         except (ValueError, OSError, RuntimeError, *_onnxruntime_errors()) as exc:
             raise EmbeddingTransientError(
                 f"fastembed inference failed for {self.model!r}: {exc}"
@@ -124,8 +125,17 @@ class FastEmbedBackend:
         return out
 
     def embed_query(self, text: str) -> list[float]:
-        """Embed a single query. bge is symmetric, so this matches document embedding."""
-        return self.embed_documents([text])[0]
+        """Embed a single query via fastembed's ``query_embed``."""
+        embedder = self._ensure_embedder()
+        try:
+            out = [e.tolist() for e in embedder.query_embed(text)]
+        except (ValueError, OSError, RuntimeError, *_onnxruntime_errors()) as exc:
+            raise EmbeddingTransientError(
+                f"fastembed inference failed for {self.model!r}: {exc}"
+            ) from exc
+        if self.dimension is None and out:
+            self.dimension = len(out[0])
+        return out[0]
 
 
 def warm_fastembed_model(
