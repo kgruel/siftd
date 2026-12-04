@@ -386,7 +386,7 @@ def extract_tool_summary_chunks(
 
     from siftd.storage.tags import fetch_derivative_event_ids
 
-    derivative_event_ids = fetch_derivative_event_ids(main_conn)
+    derivative_event_ids = fetch_derivative_event_ids(main_conn, conversation_ids=conversation_ids)
 
     params: tuple = ()
     conv_filter = ""

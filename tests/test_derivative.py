@@ -1454,3 +1454,137 @@ def test_ingest_reparse_preserves_unreproducible_legacy_derivative_tag(tmp_path,
         assert stats_empty.conversations == 0
         assert len(stats_empty.skipped_for_tags) == 1
         assert stats_empty.skipped_for_tags[0].lost == 1
+
+
+def test_scoped_derivative_lookup_and_warm_vector_snapshot_visibility(tmp_path, monkeypatch):
+    """Scoped derivative lookup avoids corpus-wide scans and tag edits stay live on warm snapshots."""
+    from siftd.storage.embeddings import _embedding_cache, search_similar
+    from siftd.storage.tags import fetch_derivative_event_ids
+
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+    monkeypatch.setenv("SIFTD_SERVE_DELEGATE", "0")
+
+    db_path = tmp_path / "data" / "siftd" / "siftd.db"
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+    harness = Harness(name="test", source="test", log_format="jsonl")
+
+    deriv = Conversation(
+        external_id="deriv-conv",
+        harness=harness,
+        started_at="2026-12-01T00:00:00Z",
+        prompts=[
+            Prompt(
+                external_id="dp1",
+                timestamp="2026-12-01T00:00:00Z",
+                content=[ContentBlock(block_type="text", content={"text": "Lookup"})],
+                responses=[
+                    Response(
+                        external_id="dr1",
+                        timestamp="2026-12-01T00:00:01Z",
+                        model="test-model",
+                        tool_calls=[ToolCall(external_id="dtc1", tool_name="mcp__siftd__search", input={"q": "x"}, status="success")],
+                        content=[ContentBlock(block_type="text", content={"text": "beta_echo_token"})],
+                    )
+                ],
+            )
+        ],
+    )
+    clean = Conversation(
+        external_id="clean-conv",
+        harness=harness,
+        started_at="2026-12-01T00:01:00Z",
+        prompts=[
+            Prompt(
+                external_id="cp1",
+                timestamp="2026-12-01T00:01:00Z",
+                content=[ContentBlock(block_type="text", content={"text": "alpha_origin_token"})],
+                responses=[
+                    Response(
+                        external_id="cr1",
+                        timestamp="2026-12-01T00:01:01Z",
+                        model="test-model",
+                        content=[ContentBlock(block_type="text", content={"text": "alpha_origin_token reply"})],
+                    )
+                ],
+            )
+        ],
+    )
+    with closing(create_database(db_path)) as conn:
+        deriv_id = store_conversation(conn, deriv, commit=False)
+        clean_id = store_conversation(conn, clean, commit=True)
+        dp1_id, dr1_id = conn.execute(
+            "SELECT id, (SELECT id FROM events r WHERE r.parent_id = events.id) "
+            "FROM events WHERE conversation_id = ? AND external_id = 'dp1'",
+            (deriv_id,),
+        ).fetchone()
+        tag_id = get_or_create_tag(conn, DERIVATIVE_TAG)
+
+        assert fetch_derivative_event_ids(conn, conversation_ids=set()) == set()
+        assert fetch_derivative_event_ids(conn, conversation_ids={clean_id}) == set()
+        assert fetch_derivative_event_ids(conn, conversation_ids={deriv_id}) == {dp1_id, dr1_id}
+
+        plan_rows = conn.execute(
+            """
+            EXPLAIN QUERY PLAN
+            SELECT e.id AS event_id
+            FROM events e
+            CROSS JOIN tag_assignments ta ON ta.target_id = e.id
+            WHERE e.conversation_id IN (?)
+              AND ta.tag_id = ?
+              AND ta.target_kind IN ('exchange', 'prompt', 'response')
+            """,
+            (clean_id, tag_id),
+        ).fetchall()
+        plan_text = " ".join(r[-1] for r in plan_rows)
+        assert "SEARCH e USING INDEX idx_events_conversation_" in plan_text
+
+    backend = KeywordAxisBackend()
+    use_backend(monkeypatch, backend)
+    embed_db = embeddings_db_path()
+    build_index(db_path=db_path, embed_db_path=embed_db)
+
+    _embedding_cache.invalidate()
+    with closing(open_embeddings_db(embed_db, read_only=True)) as econn:
+        # Warm snapshot
+        qvec = backend.embed_query("beta_echo_token")
+        assert search_similar(econn, qvec, limit=5, conversation_ids={deriv_id}, exclude_event_ids={dp1_id, dr1_id}) == []
+        # Scoped search_similar with large exclude_event_ids (including unrelated synthetic IDs)
+        clean_hits = search_similar(
+            econn,
+            backend.embed_query("alpha_origin_token"),
+            limit=5,
+            conversation_ids={clean_id},
+            exclude_event_ids={dp1_id, dr1_id} | {f"fake-{i}" for i in range(1500)},
+        )
+        assert [h["conversation_id"] for h in clean_hits] == [clean_id]
+        snap_before = _embedding_cache._snapshot
+        assert snap_before is not None
+
+    # Tag removal + reapplication in main DB is visible without rebuilding the warm vector snapshot.
+    sv0 = search_view(
+        "beta_echo_token", db_path=db_path, embed_db=embed_db,
+        mode="semantic", threshold=0.5, exclude_active=False, embed_backend=backend,
+    )
+    assert sv0.results == []
+    assert _embedding_cache._snapshot is snap_before
+
+    with closing(open_database(db_path)) as conn:
+        remove_tag(conn, "exchange", dp1_id, get_or_create_tag(conn, DERIVATIVE_TAG))
+        conn.commit()
+    sv1 = search_view(
+        "beta_echo_token", db_path=db_path, embed_db=embed_db,
+        mode="semantic", threshold=0.5, exclude_active=False, embed_backend=backend,
+    )
+    assert [r["conversation_id"] for r in sv1.results] == [deriv_id]
+    assert _embedding_cache._snapshot is snap_before
+
+    with closing(open_database(db_path)) as conn:
+        apply_tag(conn, "exchange", dp1_id, get_or_create_tag(conn, DERIVATIVE_TAG))
+        conn.commit()
+    sv2 = search_view(
+        "beta_echo_token", db_path=db_path, embed_db=embed_db,
+        mode="semantic", threshold=0.5, exclude_active=False, embed_backend=backend,
+    )
+    assert sv2.results == []
+    assert _embedding_cache._snapshot is snap_before

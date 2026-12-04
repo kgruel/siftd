@@ -1199,13 +1199,55 @@ def rederived_derivative_targets(
     return targets
 
 
-def fetch_derivative_event_ids(conn: sqlite3.Connection) -> set[str]:
-    """Return event IDs belonging to derivative exchanges or directly tagged events."""
+def fetch_derivative_event_ids(
+    conn: sqlite3.Connection,
+    *,
+    conversation_ids: set[str] | frozenset[str] | None = None,
+) -> set[str]:
+    """Return event IDs belonging to derivative exchanges or directly tagged events.
+
+    When *conversation_ids* is provided and small, drives from ``events`` via
+    ``idx_events_conversation_kind`` so scoped queries avoid scanning all
+    derivative tags across the corpus.
+    """
+    if conversation_ids is not None and not conversation_ids:
+        return set()
     if not table_exists(conn, "tags") or not table_exists(conn, "tag_assignments"):
         return set()
     tag_id = get_tag_id(conn, DERIVATIVE_TAG)
     if tag_id is None:
         return set()
+
+    if conversation_ids is not None and len(conversation_ids) <= 2000:
+        out: set[str] = set()
+        ordered = sorted(conversation_ids)
+        batch_size = 450
+        for i in range(0, len(ordered), batch_size):
+            batch = ordered[i : i + batch_size]
+            ph = ",".join("?" for _ in batch)
+            rows = conn.execute(
+                f"""
+                SELECT e.id AS event_id
+                FROM events e
+                CROSS JOIN tag_assignments ta ON ta.target_id = e.id
+                WHERE e.conversation_id IN ({ph})
+                  AND ta.tag_id = ?
+                  AND ta.target_kind IN ('exchange', 'prompt', 'response')
+                UNION
+                SELECT r.id AS event_id
+                FROM events e
+                CROSS JOIN tag_assignments ta ON ta.target_id = e.id
+                JOIN events r ON r.parent_id = e.id
+                WHERE e.conversation_id IN ({ph})
+                  AND ta.tag_id = ?
+                  AND ta.target_kind = 'exchange'
+                  AND r.kind = 'response'
+                """,
+                (*batch, tag_id, *batch, tag_id),
+            ).fetchall()
+            out.update(row["event_id"] for row in rows)
+        return out
+
     rows = conn.execute(
         """
         SELECT ta.target_id AS event_id

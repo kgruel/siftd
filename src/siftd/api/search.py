@@ -1152,16 +1152,23 @@ def _resolve_search_backend(embed_backend: EmbeddingBackend | None) -> Embedding
     return get_backend(verbose=False)
 
 
-def _get_derivative_event_ids(db_path: Path) -> set[str]:
+def _get_derivative_event_ids(
+    db_path: Path,
+    *,
+    conversation_ids: set[str] | frozenset[str] | None = None,
+) -> set[str]:
     """Return event IDs belonging to derivative exchanges (or directly tagged events)."""
     from siftd.storage.sqlite import open_database
     from siftd.storage.tags import fetch_derivative_event_ids
+
+    if conversation_ids is not None and not conversation_ids:
+        return set()
 
     conn = open_database(db_path, read_only=True)
     try:
         if not hasattr(conn, "execute"):
             return set()
-        return fetch_derivative_event_ids(conn)
+        return fetch_derivative_event_ids(conn, conversation_ids=conversation_ids)
     finally:
         conn.close()
 
@@ -1546,8 +1553,6 @@ def hybrid_search(
     if candidate_ids is not None and not candidate_ids:
         return []
 
-    exclude_event_ids = _get_derivative_event_ids(db_path) if exclude_derivative else None
-
     use_mmr = rerank == "mmr"
     # Query embed. A transient (429/5xx/network) failure propagates as
     # EmbeddingTransientError to search_view, which degrades this query to fts.
@@ -1564,6 +1569,11 @@ def hybrid_search(
         )
 
         if mode == "semantic":
+            exclude_event_ids = (
+                _get_derivative_event_ids(db_path, conversation_ids=candidate_ids)
+                if exclude_derivative
+                else None
+            )
             results = _build_vector_list(
                 embed_conn, query_embedding, candidate_ids,
                 search_limit=max(n * 3, n) if use_mmr else n,
@@ -1578,6 +1588,11 @@ def hybrid_search(
             # narrowing) at a 300-deep pool and pure-relevance λ=1.0, fused with a
             # chunk-level keyword list, then the conversation-dedup rollup projects the
             # fused chunk ranking onto n distinct conversations.
+            exclude_event_ids = (
+                _get_derivative_event_ids(db_path, conversation_ids=candidate_ids)
+                if exclude_derivative
+                else None
+            )
             pool = _RRF_POOL
             vector_results = _build_vector_list(
                 embed_conn, query_embedding, candidate_ids,
@@ -1620,7 +1635,7 @@ def hybrid_search(
                 n=n, recall=recall, raw_fts=raw_fts, use_mmr=use_mmr, lambda_=lambda_,
                 mmr_cap=MAX_MMR_CANDIDATES, recency=recency,
                 recency_half_life=recency_half_life, recency_max_boost=recency_max_boost,
-                exclude_derivative=exclude_derivative, exclude_event_ids=exclude_event_ids,
+                exclude_derivative=exclude_derivative,
             )
     finally:
         embed_conn.close()
@@ -1719,6 +1734,9 @@ def _narrow_then_rank(
             narrowed = fts5_ids
     if narrowed is not None and not narrowed:
         return []
+
+    if exclude_event_ids is None and exclude_derivative:
+        exclude_event_ids = _get_derivative_event_ids(db_path, conversation_ids=narrowed)
 
     results = _build_vector_list(
         embed_conn, query_embedding, narrowed,
