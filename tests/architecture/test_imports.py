@@ -43,6 +43,7 @@ ALLOWED_DEPS: dict[str, list[str]] = {
     "search": ["domain", "storage", "embeddings", "peek", "utilities"],
     "output": ["domain", "serialization", "utilities", "content"],
     "doctor": ["domain", "storage", "adapters", "embeddings", "output", "utilities"],
+    "mcp": ["api", "domain", "serialization", "utilities"],
     "serve": ["domain", "serialization", "api", "output", "utilities"],  # output: html_routes uses format_registry + html_fmt for fragment rendering
     "api": [
         "domain",
@@ -58,12 +59,13 @@ ALLOWED_DEPS: dict[str, list[str]] = {
         "fetch",
         "utilities",
     ],
-    "cli": ["api", "output", "utilities", "serve", "doctor"],
+    "cli": ["api", "output", "utilities", "serve", "mcp", "doctor"],
 }
 
 # Map top-level siftd modules to architecture groups.
 # CLI modules are handled via prefix in group_for_module().
 MODULE_GROUPS: dict[str, str] = {
+    "mcp": "mcp",
     "domain": "domain",
     "serialization": "serialization",
     "storage": "storage",

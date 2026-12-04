@@ -66,7 +66,7 @@ Resolution is deterministic, not a probing chain: if `embed.backend` is set, tha
 siftd embed
 ```
 
-This processes new and changed conversations, chunking text into ~256-token windows and computing embeddings for each. The index is stored in a separate SQLite database (`~/.local/share/siftd/embeddings.db`). Run it again any time — it's incremental: only new or changed conversations are re-embedded, and conversations that no longer exist are pruned.
+This processes new and changed conversations, chunking text into ~256-token windows and computing embeddings for each. The index lives in a separate SQLite database (`~/.local/share/siftd/embeddings.db`). For v3 indexes, float32 vectors also sit in an append-only mmap sidecar (`embeddings.vectors.f32` and `.rows`) beside `embeddings.db` for fast, low-memory loads; set `SIFTD_VECTOR_SIDECAR=off` if disk space is tight. Run `siftd embed` again any time. It is incremental: only new or changed conversations are re-embedded, and deleted conversations are pruned.
 
 ```bash
 siftd embed --rebuild      # rebuild the whole index from scratch (e.g. after a backend switch)
@@ -155,7 +155,7 @@ Higher recall means more candidates for embedding search — useful when FTS5 mi
 
 `--mode auto` (the default) resolves to hybrid when a backend is configured and usable, otherwise FTS5 — and that resolution is reported honestly: the output's `mode` field (and the `[engine]` tag in terminal output) always names the engine that actually ran, never `auto`.
 
-A remote backend introduces a failure mode a local one doesn't have: the provider can be unreachable, rate-limited, or the key can be revoked. If that happens mid-query, siftd degrades that single search to FTS5 rather than failing it outright — and still reports the truth: `mode` reflects `fts`, not the `hybrid` you asked for, and a caveat distinguishes "backend unreachable" from "no backend configured." A misconfigured backend (bad key reference, missing required model) is a different case and remains a hard error — silent model-switching is never acceptable, but a transient network blip shouldn't take search down.
+A remote backend introduces a failure mode a local one doesn't have: the provider can be unreachable, rate-limited, or the key can be revoked. If that happens mid-query, siftd degrades that single search to FTS5 rather than failing it outright. It reports what actually ran: `mode` reflects `fts`, not the `hybrid` you asked for, and a caveat distinguishes "backend unreachable" from "no backend configured." On a terminal, fallback caveats write to stderr; `--json` and explicit `--format markdown` keep them in-band. A misconfigured backend (bad key reference, missing required model) remains a hard error: silent model-switching is never acceptable, while a transient network blip shouldn't take search down.
 
 ## Diversity vs relevance
 
@@ -280,19 +280,18 @@ are skipped):
 - **Context** — issuer, workspace filter, and harness session ID when one is
   registered.
 
-Capture is on by default and best-effort: the write happens after results are
-computed and is never allowed to fail or slow a search. Opt out with:
+Capture is off by default. When enabled, writes are best-effort: the write runs on a separate connection after results are computed and never fails or slows a search. Opt in with:
 
 ```console
-siftd config set search.log false
+siftd config set search.log true
 ```
 
-View your history with `siftd search --history [N]`.
+Turn it off again with `siftd config set search.log false`. View your history with `siftd search --history [N]`.
 
 ### Local-only, always
 
 **The search log never syncs and never leaves your machine.** It is not part of
-conversation data — `siftd sync` pushes conversations, and the search log is
+conversation data. `siftd db push` and `siftd db pull` transfer conversations, and the search log is
 deliberately excluded, the same way owner-scoped preference tables (tag pins,
 workspace pins) are. Queries can contain sensitive strings (names, secrets,
 intent), which is exactly why this is a hard invariant rather than a default:

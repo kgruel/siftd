@@ -9,11 +9,12 @@ siftd follows the XDG Base Directory specification:
 | Path | Purpose |
 |------|---------|
 | `~/.local/share/siftd/siftd.db` | Main database (conversations, tags, metadata) |
-| `~/.local/share/siftd/embeddings.db` | Embeddings index (semantic search vectors) |
+| `~/.local/share/siftd/embeddings.db` | Embeddings index (chunk metadata and sync state) |
+| `~/.local/share/siftd/embeddings.vectors.f32` | Optional mmap float32 vector sidecar (`.rows` index beside it) |
 | `~/.config/siftd/` | Configuration, custom adapters, queries |
 | `~/.cache/siftd/` | Reserved for cache files (currently unused; embedding backends manage their own caches) |
 
-The main database contains everything except embeddings. You can delete `embeddings.db` and rebuild it with `siftd embed --rebuild` — it's derived data. `embed.db_path` in config overrides the default location, mirroring `db.path`.
+The main database contains everything except embeddings. You can delete `embeddings.db` and its `.vectors.f32`/`.rows` sidecar files and rebuild them with `siftd embed --rebuild`. Set `SIFTD_VECTOR_SIDECAR=off` to keep vectors inside `embeddings.db` only. `embed.db_path` in config overrides the default location, mirroring `db.path`.
 
 ```bash
 siftd db path    # show all paths
@@ -40,8 +41,8 @@ siftd uses separate databases for conversations and embeddings:
 - FTS5 full-text search index
 - This is your primary data
 
-**Embeddings database (`embeddings.db`):**
-- Vector embeddings for semantic search
+**Embeddings database (`embeddings.db` and vector sidecar):**
+- Vector embeddings for semantic search (stored in the optional `embeddings.vectors.f32` / `.rows` mmap sidecar by default, or streamed from SQLite when `SIFTD_VECTOR_SIDECAR=off`)
 - Chunk metadata linking back to main database, plus per-conversation indexing state (a fingerprint of event count/timestamp/content that detects staleness, including appends to already-indexed conversations)
 - Derived data — can be rebuilt from main database
 

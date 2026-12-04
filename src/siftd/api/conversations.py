@@ -299,6 +299,8 @@ class ConversationDetail:
     block_tags: dict[str, list[tuple[str, str]]] = field(default_factory=dict)
     token_coverage: ConversationTokenCoverage | None = None
     session_usage: list[SessionModelUsage] = field(default_factory=list)
+    # Zero-based start and full turn count for an anchored read.
+    turn_window: tuple[int, int] | None = None
 
     @property
     def exchanges(self) -> list[Exchange]:
@@ -939,12 +941,14 @@ def get_conversation(
 
         # Anchor + window resolution (fetch-layer concern per fidelity-as-contract).
         # All turns are fetched above; we slice here to return only the requested window.
+        turn_window = None
         if anchor is not None:
             anchor_idx = _resolve_anchor(turns, anchor, anchor_value, conn, conv_id)
             start = anchor_idx + (window_start or 0)
             end = anchor_idx + (window_end or 0)
-            start = max(0, start)
-            end = min(len(turns) - 1, end)
+            start = min(len(turns), max(0, start))
+            end = max(-1, min(len(turns) - 1, end))
+            turn_window = (start, len(turns))
             turns = turns[start : end + 1]
 
         return ConversationDetail(
@@ -961,6 +965,7 @@ def get_conversation(
             cost=cost,
             event_tags=event_tags,
             block_tags=block_tags,
+            turn_window=turn_window,
         )
     finally:
         conn.close()

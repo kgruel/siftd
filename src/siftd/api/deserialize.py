@@ -12,7 +12,7 @@ These functions are the inverse of the serializers in
 operation-has-local-form-and-wire-form pattern (the request-side half is
 :meth:`siftd.api.dispatch.Operation.to_local` /
 :meth:`siftd.api.dispatch.Operation.to_wire`, with per-op rules in
-:mod:`siftd.api.op_spec`). See ``docs/guides/delegation-contract.md``.
+:mod:`siftd.api.op_spec`). See ``docs/dev/delegation-contract.md``.
 
 This module lives under ``api/`` (not ``serialization/``) because it must
 construct api-layer dataclasses at runtime; the architectural rule is
@@ -55,7 +55,7 @@ def _coerce_int(value: Any, default: int = 0) -> int:
     shape is correct (e.g. a server bug emitting ``"tokens": "bad"`` for what
     should be an int). The deserializer contract says we return ``None`` on
     schema mismatch rather than raising — see
-    ``docs/guides/delegation-contract.md`` rule #8. This helper enforces that
+    ``docs/dev/delegation-contract.md`` rule #8. This helper enforces that
     at the field level so deserializers don't need their own try/except.
     """
     try:

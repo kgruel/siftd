@@ -30,7 +30,7 @@ When adding a new Python version to the CI matrix:
 The per-version directory routing is implemented in tests/conftest.py via a
 pytest_configure hook that sets syrupy's snapshot_dirname before session start.
 
-See also: docs/guides/snapshot-policy.md
+See also: docs/dev/snapshot-policy.md
 """
 
 import os
@@ -86,6 +86,7 @@ def run_siftd(cwd, *args: str) -> str:
 # are db/auth sub-verbs; running them at top level is an argparse error, which the
 # run_siftd returncode guard now rejects. Branch sub-verbs are covered below.)
 SUBCOMMANDS = [
+    "mcp",
     "ingest",
     "search",
     "embed",

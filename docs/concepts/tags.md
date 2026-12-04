@@ -177,7 +177,7 @@ siftd tag list --on tool_call --prefix shell: --by-workspace     # see patterns 
 
 ### Derivative conversations
 
-Conversations that run `siftd search`, `siftd query`, or `siftd ask` — or invoke the siftd CLI skill — get tagged `siftd:derivative`. These are excluded from search by default — otherwise your searches would find previous search results.
+Conversations that run `siftd search` or `siftd query` (as well as legacy `ask` invocations), or invoke the siftd CLI skill, get tagged `siftd:derivative`. These are excluded from search by default so your searches do not surface previous search results.
 
 ```bash
 siftd search "topic"                        # excludes derivative

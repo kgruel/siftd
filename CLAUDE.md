@@ -123,7 +123,7 @@ it would only accumulate merge debt and defer integration risk to one big merge.
    ride-alongs are cut first. Never weaken a defining item to make a date.
 8. **Cut = tag**, only once the defining set is green and ride-alongs are decided.
    Follow the `release` skill for the mechanics (changelog, bump, tag, CI/PyPI watch,
-   local `uv tool` reinstall).
+   local dogfood upgrade with `uv tool upgrade siftd`).
 
 ## Before you're done
 

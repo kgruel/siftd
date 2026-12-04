@@ -805,18 +805,25 @@ def is_shell_tag_rederived(tag_name: str, tool_name: str | None, input_json: str
 
 
 DERIVATIVE_TAG = "siftd:derivative"
+# Codex and Claude Code qualify MCP names with double underscores. OpenCode
+# joins the configured server and advertised tool names with one underscore.
+_SIFTD_MCP_READ_TOOLS = frozenset(
+    prefix + tool
+    for prefix in ("mcp__siftd__", "siftd_")
+    for tool in ("search", "list_conversations", "show")
+)
+DERIVATIVE_TOOL_NAMES = _SIFTD_MCP_READ_TOOLS | {"shell.execute", "skill.invoke"}
 
 
 def is_derivative_tool_call(tool_name: str, input_data: dict | None) -> bool:
     """Check if a tool call indicates a derivative conversation.
 
-    Derivative conversations invoke `siftd ask`, `siftd query`, or `siftd search` —
-    their content pollutes future searches with repeated search results.
-
-    Detects two patterns:
-    - shell.execute with command containing 'siftd ask', 'siftd query', or 'siftd search'
-    - skill.invoke with skill='siftd' (the siftd CLI skill)
+    Detect siftd's MCP retrieval tools, shell commands for `ask`, `query`, or
+    `search`, and invocations of the siftd skill.
     """
+    if tool_name in _SIFTD_MCP_READ_TOOLS:
+        return True
+
     if not input_data:
         return False
 

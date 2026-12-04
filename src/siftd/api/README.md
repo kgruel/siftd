@@ -18,7 +18,7 @@ the dispatch loop executes and renders — `normalize(input) → Operation → e
 → render(format, fidelity)`. [`op_spec.py`](op_spec.py) holds the per-operation
 rules that let the same `Operation` run locally or be forwarded over HTTP to a
 running server with matching wire and local parameter shapes; see the
-[delegation contract](../../../docs/guides/delegation-contract.md) for how that
+[delegation contract](../../../docs/dev/delegation-contract.md) for how that
 parity is specified. `caveats.py` and `target_ref.py` are the shared grammars
 threaded through many operations (editorial annotations, and "which thing gets
 the tag" respectively).

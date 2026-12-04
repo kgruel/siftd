@@ -16,6 +16,8 @@ These docs explain how siftd works under the hood. Understanding these concepts 
 
 6. **[Sync](sync.md)** — Moving conversations between machines. Remotes, push/pull, delta tracking, SSH transport, and the send/receive pipe primitives.
 
+7. **[Serve](serve.md)** — Running `siftd serve` over a shared database with bearer token auth, push attribution, and remote search or query endpoints.
+
 ## The flow
 
 ```
@@ -41,5 +43,7 @@ For complete specifications, see:
 - [CLI Reference](../reference/cli.md) — all commands and flags
 - [API Reference](../reference/api.md) — library usage
 - [Schema Reference](../reference/schema.md) — database tables and columns
+- [Config Reference](../reference/config.md) — all config keys, defaults, and terminal settings
+- [Exceptions Reference](../reference/exceptions.md) — the error taxonomy, wire statuses, and exit codes
 - [Writing Adapters](../guides/writing-adapters.md) — full adapter implementation guide
 - [Web Chat Imports](../guides/web-ingest.md) — import official export files or folders and understand mirror retention

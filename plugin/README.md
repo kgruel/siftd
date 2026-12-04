@@ -7,7 +7,7 @@ Gives Claude Code agents access to your conversation history. Provides a single 
 siftd must be installed and indexed:
 
 ```bash
-uv pip install /path/to/siftd   # or pip install .
+uv tool install siftd
 siftd ingest                     # ingest conversation logs
 siftd embed                      # build embeddings index (optional; configure embed.backend first for semantic search)
 ```
@@ -100,6 +100,8 @@ plugin/
 ```
 
 ## Updating
+
+Run `siftd upgrade` to update the CLI. The marketplace plugin updates separately:
 
 ```bash
 # Update the marketplace (pulls latest plugin versions)

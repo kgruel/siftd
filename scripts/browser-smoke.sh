@@ -13,7 +13,7 @@ Usage: ./dev browser-smoke [--remote] [--artifacts DIR]
 Run the T3 real-browser CSP smoke (tests/browser_smoke/smoke.py): build a
 fixture DB, serve it from source, drive a browser with real input events, and
 fail on any CSP violation. Method + tier rationale:
-docs/guides/serve-browser-testing.md.
+docs/dev/serve-browser-testing.md.
 
 Without --remote, launch local Chromium over CDP as before. Its isolated
 profile uses Chromium's mock Keychain so the smoke never consults a real macOS

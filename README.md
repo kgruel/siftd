@@ -1,327 +1,233 @@
 # siftd
 
-You've been using Claude Code, Aider, Antigravity, or Codex for months. Each session produces a log file — decisions made, problems solved, dead ends explored. When the session ends, that knowledge sits in a directory you'll never open.
+You run AI coding sessions across Claude Code, Codex CLI, Antigravity CLI, OpenCode, and other tools. Each session leaves a log file on disk, and when the terminal closes, those decisions and fixes stay buried in tool-specific directories.
 
-siftd makes it searchable.
+siftd ingests those logs into a local SQLite database and makes them searchable from your terminal, over SSH, or behind an HTTP server.
+
+It ships built-in adapters for Claude Code, Codex CLI, Antigravity CLI, Pi Coding Agent, OpenCode, VS Code Chat, GitHub Copilot CLI, and Aider, plus explicit `--import` ingestion for official ChatGPT, Claude, and Gemini Apps web exports.
 
 ## Install
 
+Install siftd once in an isolated environment with uv:
+
 ```bash
-pip install siftd
+uv tool install siftd
 ```
 
-## You have sessions everywhere
+Add optional features with `siftd install embed` (local semantic search), `siftd install serve` (HTTP server), or `siftd install mcp` (local tools for MCP clients). To update later, run `siftd upgrade`.
 
-Run your first ingest to see what's already there:
+The same `siftd install` commands work with Homebrew: the formula records selected extras and keeps them on upgrade. See the [Installation guide](docs/guides/install.md) for alternative install methods and the Claude Code plugin.
+
+## Ingest your existing sessions
+
+Scan all discovered adapters and load conversations into `~/.local/share/siftd/siftd.db`:
 
 ```bash
 siftd ingest
 ```
 
-```
-==================================================
-SUMMARY
-==================================================
-Files found:    523
-Files ingested: 448
-Files replaced: 0
-Files skipped:  75
+To import official web chat exports from Claude, ChatGPT, or Gemini Apps, pass `--import`:
 
-Conversations: 448
-Prompts:       6,241
-Responses:     7,893
-Tool calls:    52,107
-
---- By Harness ---
-
-claude_code:
-  conversations: 312
-  prompts: 4,102
-  responses: 5,210
-  tool_calls: 41,893
-
-aider:
-  conversations: 89
-  prompts: 1,456
-  responses: 1,834
-  tool_calls: 7,241
-
-antigravity_cli:
-  conversations: 47
-  prompts: 683
-  responses: 849
-  tool_calls: 2,973
+```bash
+siftd ingest --import ~/Downloads/conversations.json
 ```
 
-siftd found 448 conversations you've had over the past few months. Each one captured prompts, responses, tool calls, file edits, shell commands — structured and queryable.
+See [Web Chat Imports](docs/guides/web-ingest.md) for export steps and local mirror retention.
 
-See what accumulated:
+Check what is in your database:
 
 ```bash
 siftd db stats
 ```
 
 ```
-Database: /home/you/.local/share/siftd/siftd.db
-Size: 42380.2 KB
+  Database  /home/you/.local/share/siftd/siftd.db
+  Size      41.4 MiB
 
---- Counts ---
-  Conversations: 448
-  Prompts: 6,241
-  Responses: 7,893
-  Tool calls: 52,107
-  Harnesses: 3
-  Workspaces: 23
-  Tools: 18
-  Models: 5
-  Ingested files: 448
-
---- Workspaces (top 10) ---
-  myproject: 89 conversations (last 2025-01-15 14:32)
-  auth-service: 45 conversations (last 2025-01-14 16:45)
-  ...
+Counts
+------
+  Conversations   448
+  Prompts         6,241
+  Responses       7,893
+  Tool calls      52,107
+  Adapters        5
+  Workspaces      23
+  Tools           18
+  Models          5
+  Ingested files  448
 ```
 
-Browse recent work:
+## Browse and read conversations
+
+List recent conversations:
 
 ```bash
 siftd query
 ```
 
 ```
-01JGK3M2P4Q5  2025-01-15 14:32  myproject      claude-opus-4-5   12p/34r  18.2k tok  $0.2847
-01JGK2N1R3S4  2025-01-15 10:17  auth-service   claude-opus-4-5   8p/21r   12.5k tok  $0.1923
-01JGK1P0Q2R3  2025-01-14 16:45  myproject      claude-sonnet-4   5p/12r   6.3k tok   $0.0412
-...
+id            started at        workspace     turns  tokens
+────────────  ────────────────  ────────────  ─────  ──────
+01JGK3M2P4Q5  2025-01-15 14:32  myproject        12    18.2k
+01JGK2N1R3S4  2025-01-15 10:17  auth-service      8    12.5k
+01JGK1P0Q2R3  2025-01-14 16:45  myproject         5     6.3k
 ```
 
-Each row is a conversation. The ID prefix is enough to reference it — `01JGK3` will match `01JGK3M2P4Q5`.
-
-Look at a specific conversation:
+Any unambiguous ID prefix matches the conversation. Read one conversation in detail with `siftd show`:
 
 ```bash
-siftd query 01JGK3
+siftd show 01JGK3
 ```
 
-This shows the full exchange: every prompt you typed, every response, every tool call with its inputs and outputs.
+Pass `--thinking`, `--tools`, or `-F` (`--full`) to inspect reasoning blocks, tool payloads, or untruncated text.
 
-## You remember working on something
+## Search by keyword or meaning
 
-A week ago you solved a tricky auth problem. You don't remember which project or what you called it. You just remember the shape of the problem.
-
-Search for it:
+`siftd search` works out of the box using SQLite FTS5 keyword search:
 
 ```bash
 siftd search "token refresh"
 ```
 
 ```
-01JGK3M2P4Q5  2025-01-15 14:32  myproject        claude-opus-4-5   12p/34r
-01JFXN2R1K4M  2024-12-03 09:15  auth-service     claude-opus-4-5   8p/19r
-```
-
-Found two conversations mentioning "token refresh". Without embeddings installed, this uses keyword matching (FTS5). But maybe you used different words — "session expiry", "credential renewal". Keyword search won't find those.
-
-Install the embedding extra to upgrade `siftd search` to hybrid mode — same command, better results:
-
-```bash
-pip install siftd[embed]
-siftd embed    # build embeddings (runs locally, no API calls)
-```
-
-Now the same command finds by meaning:
-
-```bash
-siftd search "handling expired credentials"
-```
-
-```
-Results for: handling expired credentials
+Results for: token refresh  [fts]
 
   01JGK3M2P4Q5  0.847  [RESPONSE]  2025-01-15  myproject
-    The token refresh uses a sliding window approach — store the refresh token in httpOnly cookie, check expiry on each request...
-
-  01JFXN2R1K4M  0.812  [RESPONSE]  2024-12-03  auth-service
-    For credential renewal, we went with a background refresh 30 seconds before expiry rather than waiting for a 401...
+    The token refresh uses a sliding window approach. Store the refresh token in an httpOnly cookie...
 ```
 
-The second result is from a different project, using different words, but siftd found it because the meaning matched.
-
-Narrow results by workspace or time:
+Narrow results by workspace, time, or tag, or expand surrounding context:
 
 ```bash
-siftd search -w myproject "auth"           # only myproject
-siftd search --since 2025-01-01 "testing"  # recent conversations
-siftd search -n 20 "error handling"        # more results
+siftd search -w myproject "auth"             # only myproject
+siftd search --since 2025-01-01 "testing"    # recent conversations
+siftd search --around "token refresh" --turns -2:+2
+siftd search --view thread "architecture"    # expand top hits into full threads
 ```
 
-See the surrounding context:
+To search by meaning as well as keywords, enable embeddings:
 
 ```bash
-siftd search --around "token refresh" --turns -2:+2  # window around the match
-siftd search --mode thread "architecture"            # expand top hits into full threads
+# Local CPU embeddings (no data leaves your machine)
+siftd install embed
+siftd embed
 ```
 
-## This is useful — you'll need it again
+You can also point `embed.backend` at a local Ollama instance or a hosted provider (`voyage`, `openai`, `gemini`, `jina`, `mistral`, `custom`) without installing extra dependencies. Once an index is built, `siftd search` upgrades to hybrid mode (FTS5 recall plus semantic ranking and MMR diversification). See [Search](docs/concepts/search.md) for chunking, privacy rules, and score breakdowns.
 
-You found the auth conversation. It's exactly the pattern you need. Tag it so you can find it instantly next time:
+## Tag, peek, export, and report
+
+Tag conversations so you can find architectural decisions and patterns later:
 
 ```bash
 siftd tag 01JGK3 decision:auth
-```
-
-Tags are freeform. Use prefixes to create namespaces:
-
-```bash
-siftd tag 01JGK3 decision:auth      # architectural decisions
-siftd tag 01JFXN research:oauth     # research/exploration
-siftd tag 01JGK1 pattern:testing    # reusable patterns
-```
-
-Retrieve tagged conversations:
-
-```bash
-siftd query -l decision:auth              # exact tag
-siftd query -l decision:                  # all decision:* tags
-siftd search -l research: "authentication" # search within tagged
-```
-
-List your tags:
-
-```bash
+siftd tag -n 1 pattern:testing
+siftd query -l decision:
 siftd tag list
 ```
 
-```
-  decision:auth (3 conversations)
-  decision:caching (2 conversations)
-  pattern:testing (5 conversations)
-  research:oauth (1 conversations)
-  shell:test (847 tool_calls)
-  shell:vcs (312 tool_calls)
-```
-
-Tag the most recent conversation without looking up the ID:
+Inspect active sessions on disk without waiting for ingest:
 
 ```bash
-siftd tag -n 1 decision:deployment
+siftd peek                  # recent sessions
+siftd peek c520 -n 10       # last 10 exchanges
+siftd peek c520 --follow    # stream live exchanges
 ```
 
-## You want to see a session in progress
-
-Ingest runs periodically, but sometimes you want to see what's happening right now. `peek` reads log files directly:
-
-```bash
-siftd peek
-```
-
-```
-  c520f862  myproject        just now      12 exchanges     claude-opus-4-5 claude_code
-  a3d91bc7  auth-service     2h ago        8 exchanges      claude-opus-4-5 claude_code
-```
-
-Look at the last few exchanges in a session:
-
-```bash
-siftd peek c520           # last 5 exchanges
-siftd peek c520 -n 10     # last 10 exchanges
-siftd peek c520 --full    # no truncation
-```
-
-This is useful for checking on long-running agent sessions or reviewing work before it's ingested.
-
-## You need to reference this in a PR
-
-You're opening a pull request and want to include the conversation that led to this implementation. Export it:
-
-```bash
-siftd export 01JGK3
-```
-
-```markdown
-## Session 01JGK3M2P4
-*myproject · 2025-01-15 14:32*
-
-1. Can you help me implement token refresh? The current flow requires...
-
-2. What about handling the race condition when multiple tabs...
-
-3. Let's add tests for the refresh logic...
-```
-
-Export to a file:
+Export conversations as Markdown or JSON for PRs and reviews:
 
 ```bash
 siftd export 01JGK3 -o context.md
-```
-
-Export your most recent session:
-
-```bash
 siftd export -n 1
+siftd export -l decision:auth
 ```
 
-Export multiple sessions or filter by tag:
+Run built-in or custom parameterized SQL reports stored in `~/.config/siftd/queries/`:
 
 ```bash
-siftd export -n 3                         # last 3 sessions
-siftd export -l decision:auth             # all auth decisions
-siftd export -w myproject --since 7d      # recent work in a project
+siftd report
+siftd report cost --var ws=myproject
 ```
 
-## You use a tool siftd doesn't support
+## Sync across machines and teams
 
-siftd ships adapters for Claude Code, Aider, Antigravity CLI, and Codex, among others. Each adapter carries a support tier (`core`, `contrib`, or `frozen`) that sets expectations for how actively its log format is tracked — `siftd adapters` shows it. If you use something else, write an adapter.
-
-Start from the template or copy an existing adapter to modify:
+Sync conversations between personal machines over SSH, or push to a shared HTTP server:
 
 ```bash
-siftd copy adapter template       # blank template
-siftd copy adapter claude_code    # copy a built-in to customize
-siftd copy adapter --all          # copy all built-ins
-# Creates files in ~/.config/siftd/adapters/
+siftd db remote add homelab deploy@192.168.1.44:/data/siftd/siftd.db
+siftd db push homelab
+siftd db pull homelab
 ```
 
-Edit the adapter to parse your tool's log format. An adapter needs three things:
-
-1. `NAME` — identifier for the adapter
-2. `DEFAULT_LOCATIONS` — where to find log files
-3. `parse(path)` — return a `Conversation` from a log file
-
-Verify it works:
+For teams or remote queries without SSH shell access, install the `[serve]` extra and run `siftd serve` with bearer token auth (`siftd auth login` on clients):
 
 ```bash
-siftd adapters          # should list your adapter
-siftd ingest -v         # verbose output shows what's parsed
-siftd doctor            # run health checks
+siftd install serve
+siftd serve
 ```
 
-See [Writing Adapters](docs/guides/writing-adapters.md) for the full guide.
+See [Sync](docs/concepts/sync.md) and [Serve](docs/concepts/serve.md) for incremental push cursors, OIDC auth, and remote CLI delegation.
+
+## Terminal output
+
+siftd adapts its terminal output to your environment:
+
+- **Day and Night palettes:** `ui.theme = "auto"` (the default) queries your terminal background and selects `day` or `night`, colouring models by lab. Set `ui.theme = "obsidian"` for the pre-0.16.0 palette.
+- **Clean pipes:** Answers, including the settled `doctor` report, write to stdout. Live progress, notices, and terminal caveats write to stderr. A closed pipe exits `141` without a traceback, and `Ctrl+C` exits `130`.
+- **Overrides:** Control formatting with `--color auto|always|never`, `NO_COLOR`, `SIFTD_ASCII`, and `COLUMNS`.
+
+See [Terminal output](docs/reference/config.md#terminal-output) for all terminal settings.
+
+## Custom adapters
+
+Each adapter carries a support tier (`core`, `contrib`, or `frozen`) shown by `siftd adapters`. To support another tool or customize a built-in parser, copy the v2 template into `~/.config/siftd/adapters/`:
+
+```bash
+siftd copy adapter template
+siftd copy adapter claude_code
+```
+
+A version 2 adapter sets `ADAPTER_INTERFACE_VERSION = 2`, `NAME`, and `DEFAULT_LOCATIONS`, and implements `discover()`, `can_handle()`, `read(source)`, and `decoder(source)`. Verify your adapter:
+
+```bash
+siftd adapters
+siftd ingest -v
+siftd doctor
+```
+
+See [Writing Adapters](docs/guides/writing-adapters.md) for the full v2 contract and peek derivation.
 
 ## Commands
 
 | Command | Purpose |
 |---------|---------|
-| `ingest` | Import conversation logs from all adapters |
-| `query` | List conversations, filter by workspace/date/tag, view details |
-| `search` | Semantic search (requires `[embed]` extra) |
-| `tag` | Apply tags to conversations; `tag list` to browse |
-| `export` | Export conversations for PR review or context |
-| `peek` | View live sessions without waiting for ingest |
-| `db` | Database operations — `stats`, `info`, `backup`, `restore`, `vacuum`, `slice`, `path` |
-| `tools` | Shell command category summary and tool usage patterns |
-| `doctor` | Health checks and maintenance |
-| `adapters` | List discovered adapters |
-| `config` | View and modify configuration |
-| `install` | Install optional extras (e.g., `siftd install embed`) |
+| `query` | List and filter conversations by workspace, date, model, or tag |
+| `search` | Search conversations (FTS5 keyword search, or hybrid with embeddings) |
+| `show` | Read one conversation or event in detail |
+| `report` | Run built-in or custom saved SQL reports |
+| `peek` | Inspect or follow live sessions on disk without ingesting |
+| `tag` | Apply, remove, list, rename, or delete tags |
+| `export` | Export conversations as Markdown or JSON |
+| `ingest` | Ingest logs from all adapters or `--import` web exports |
+| `adapters` | List discovered adapters, tiers, and log locations |
+| `doctor` | Run health checks and apply supported maintenance fixes |
+| `db` | Manage the database (`stats`, `info`, `backup`, `restore`, `vacuum`, `slice`, `push`, `pull`, `remote`, `path`) |
+| `embed` | Build, rebuild, and inspect the semantic search index |
+| `mcp` | Expose search, list, and detail tools to a local [MCP client](docs/guides/install.md#connect-an-mcp-client) |
+| `serve` | Start the HTTP team sync and query server |
+| `auth` | Acquire and manage bearer tokens for a remote `siftd serve` |
+| `install` | Install optional extras (`embed`, `serve`, `mcp`) or the Claude Code plugin |
+| `config` | View and modify configuration keys (`get`, `set`, `append`, `remove`, `path`, `tag-prefixes`) |
 
 Run `siftd <command> --help` for full options.
 
-## Going deeper
+## Documentation
 
-To understand how siftd works under the hood:
+Start at the [Documentation index](docs/index.md), or jump directly to a section:
 
-- [Documentation](docs/index.md) — concepts, guides, and reference
+- [Concepts](docs/concepts/index.md): data model, adapters, search, tags, storage, sync, and serve
+- [Installation](docs/guides/install.md), [Writing Adapters](docs/guides/writing-adapters.md), and [Web Chat Imports](docs/guides/web-ingest.md)
+- Reference: [CLI](docs/reference/cli.md), [Config](docs/reference/config.md), [API](docs/reference/api.md), [Schema](docs/reference/schema.md), and [Exceptions](docs/reference/exceptions.md)
 
 ## License
 

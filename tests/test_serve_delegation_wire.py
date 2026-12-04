@@ -9,7 +9,7 @@ Covers two parity properties that previously caused silent drift on delegated re
 
 Exercises :meth:`Operation.to_local` / :meth:`Operation.to_wire` /
 :meth:`Operation.to_wire_body` and the per-op :class:`OpSpec` registry in
-:mod:`siftd.api.op_spec`. See ``docs/guides/delegation-contract.md`` for the
+:mod:`siftd.api.op_spec`. See ``docs/dev/delegation-contract.md`` for the
 pattern.
 """
 

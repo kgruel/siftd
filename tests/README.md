@@ -38,7 +38,7 @@ event), so it silently never ran. `tests/test_ci_lanes.py` keeps lane jobs
 unconditional and each CI `-m` expression equal to its `./dev test*` script's
 marker. Second, the browser smoke is a standalone Python script, not a pytest
 marker, and nothing in `ci.yml` invokes it; it is a manual pre-merge check for
-serve UI / CSP work (`docs/guides/serve-browser-testing.md`). `tests/architecture/test_csp_fitness.py`
+serve UI / CSP work (`docs/dev/serve-browser-testing.md`). `tests/architecture/test_csp_fitness.py`
 holds the T1/T2 CSP fitness functions that *do* run in CI (they `importorskip`
 litestar, so they execute in the serve/embed installs and skip in the base
 lane).
@@ -73,7 +73,7 @@ subprocess go in `tests/acceptance/` (prysk `.t` transcripts) or an
   (`__snapshots__/pyXY/`) because argparse wraps text differently across
   versions, and CI runs the full 3.12/3.13/3.14 matrix — so every version's
   snapshot must be present. Update them deliberately after intentional help
-  changes; see [docs/guides/snapshot-policy.md](../docs/guides/snapshot-policy.md).
+  changes; see [docs/dev/snapshot-policy.md](../docs/dev/snapshot-policy.md).
 - **xdist safety.** The suite runs under `pytest-xdist` (`-n auto`). Never
   `monkeypatch` `sys.stdout` / `sys.stderr` — workers share process stdio and it
   races capture. Use `capsys`/`capfd` or a callback/`file=` parameter instead
@@ -117,10 +117,10 @@ docstring so its row is meaningful.
 
 | Directory | Test files | Test functions |
 |-----------|------------|----------------|
-| `tests/` | 232 | 3983 |
+| `tests/` | 233 | 3985 |
 | `tests/adapters/` | 24 | 509 |
-| `tests/architecture/` | 23 | 112 |
-| `tests/cli/` | 32 | 703 |
+| `tests/architecture/` | 24 | 116 |
+| `tests/cli/` | 32 | 711 |
 | `tests/fetch/` | 4 | 41 |
 | `tests/snapshots/` | 1 | 5 |
 
@@ -173,7 +173,7 @@ docstring so its row is meaningful.
 | [test_credentials.py](test_credentials.py) | 31 | Tests for client-side token acquisition (src/siftd/credentials.py). |
 | [test_date_parsing.py](test_date_parsing.py) | 27 | Tests for date and timestamp parsing in CLI filters. |
 | [test_debug_ids.py](test_debug_ids.py) | 8 | Chunk IDs are always on in JSON. |
-| [test_derivative.py](test_derivative.py) | 20 | Tests for derivative conversation detection, tagging, and backfill. |
+| [test_derivative.py](test_derivative.py) | 22 | Tests for derivative conversation detection, tagging, and backfill. |
 | [test_derived_state.py](test_derived_state.py) | 32 | The FTS tripwire: a write sets it, a covering indexer clears it, nobody forgets. |
 | [test_derived_tier_write_paths.py](test_derived_tier_write_paths.py) | 4 | The derived tier (usage_by_conv_model / conversation_stats) is an invariant: |
 | [test_detail_tokens.py](test_detail_tokens.py) | 7 | The conversation detail reports tokens the way the listing (the usage rollup) does. |
@@ -233,6 +233,7 @@ docstring so its row is meaningful.
 | [test_maker_pricing.py](test_maker_pricing.py) | 14 | A response is priced at its serving provider's rate, else at its model maker's. |
 | [test_markdown_render.py](test_markdown_render.py) | 21 | Tests for terminal markdown rendering of transcript bodies. |
 | [test_math.py](test_math.py) | 9 | Tests for siftd.math module. |
+| [test_mcp_e2e.py](test_mcp_e2e.py) | 1 | Drive the MCP retrieval tools over the CLI's real stdio transport. |
 | [test_merge.py](test_merge.py) | 41 | Tests for siftd db merge — importing a slice into the main database. |
 | [test_merge_blob_gc.py](test_merge_blob_gc.py) | 2 | D2 — orphan content_blob GC on merge. |
 | [test_merge_owner_scope.py](test_merge_owner_scope.py) | 3 | Multi-tenant write-IDOR guard for the merge path (S0/S1/D1). |
@@ -284,7 +285,7 @@ docstring so its row is meaningful.
 | [test_safecall.py](test_safecall.py) | 6 | Tests for siftd.safecall — safe operations with structured error handling. |
 | [test_scanner.py](test_scanner.py) | 30 | Tests for siftd.peek.scanner — session discovery utilities. |
 | [test_schema_fixtures.py](test_schema_fixtures.py) | 7 | Parametrized upgrade tests: load every checked-in schema fixture, run open_database(), |
-| [test_search.py](test_search.py) | 33 | Tests for search module. |
+| [test_search.py](test_search.py) | 34 | Tests for search module. |
 | [test_search_element_tags.py](test_search_element_tags.py) | 10 | WS2: filter-only search enumerates tagged elements; ranked hits carry tags. |
 | [test_search_log.py](test_search_log.py) | 14 | Tests for search-log storage: search_events + search_opens side tables. |
 | [test_search_render.py](test_search_render.py) | 12 | Tests for the painted search renderer (painted_bridge.render_search_block). |
@@ -325,7 +326,7 @@ docstring so its row is meaningful.
 | [test_status.py](test_status.py) | 17 | Contract tests for the status vocabulary (output/status.py). |
 | [test_storage.py](test_storage.py) | 99 | Tests for siftd storage layer coverage. |
 | [test_store_preamble.py](test_store_preamble.py) | 3 | A response that precedes every prompt is stored with no parent, not dropped. |
-| [test_sync.py](test_sync.py) | 84 | Tests for siftd.api.sync — sync protocol utilities. |
+| [test_sync.py](test_sync.py) | 82 | Tests for siftd.api.sync — sync protocol utilities. |
 | [test_sync_e2e.py](test_sync_e2e.py) | 12 | End-to-end sync tests: db send → db receive with real subprocesses. |
 | [test_sync_http_streaming.py](test_sync_http_streaming.py) | 20 | Tests for Y3: HTTP streaming for sync push and pull. |
 | [test_sync_progress.py](test_sync_progress.py) | 11 | Progress events from push and pull, including real HTTP request bodies sent to a fake peer. |
@@ -398,8 +399,9 @@ docstring so its row is meaningful.
 | [architecture/test_byte_formatting.py](architecture/test_byte_formatting.py) | 2 | Detect literal power-of-1024 divisors in CLI and doctor code. |
 | [architecture/test_content_index_pairing.py](architecture/test_content_index_pairing.py) | 5 | Every writer of ``event_content`` is declared, and each names the function that writes its index. |
 | [architecture/test_contracts.py](architecture/test_contracts.py) | 9 | CLI behavior contract tests. |
-| [architecture/test_csp_fitness.py](architecture/test_csp_fitness.py) | 6 | CSP fitness functions (T1 + T2 of docs/guides/serve-browser-testing.md). |
+| [architecture/test_csp_fitness.py](architecture/test_csp_fitness.py) | 6 | CSP fitness functions (T1 + T2 of docs/dev/serve-browser-testing.md). |
 | [architecture/test_dedup_cardinality.py](architecture/test_dedup_cardinality.py) | 2 | A `"file"`-strategy adapter yields at most one conversation per source. |
+| [architecture/test_docs_surface.py](architecture/test_docs_surface.py) | 4 | User-facing documentation surface stays indexed, link-valid, and faithful to the CLI. |
 | [architecture/test_doctor_imports.py](architecture/test_doctor_imports.py) | 2 | Doctor checks reach what siftd.embeddings re-exports through the package. |
 | [architecture/test_event_order.py](architecture/test_event_order.py) | 3 | One definition of event order; every reader that orders events asks it. |
 | [architecture/test_exceptions.py](architecture/test_exceptions.py) | 4 | Every custom exception joins the taxonomy or is explicitly allowlisted. |
@@ -436,7 +438,7 @@ docstring so its row is meaningful.
 | [cli/test_id_cmd.py](cli/test_id_cmd.py) | 19 | Tests for 'siftd id' command - ULID classification. |
 | [cli/test_ingest_ledger.py](cli/test_ingest_ledger.py) | 15 | The ledger at ingest: counts reach IngestStats, and `siftd ingest` says so only when nonzero. |
 | [cli/test_ingest_reparse.py](cli/test_ingest_reparse.py) | 38 | ``siftd ingest --reparse`` through the argparse layer. |
-| [cli/test_install.py](cli/test_install.py) | 30 | Tests for 'siftd install plugin' and 'siftd install skill' commands. |
+| [cli/test_install.py](cli/test_install.py) | 34 | Tests for 'siftd install plugin' and 'siftd install skill' commands. |
 | [cli/test_lane_grouping.py](cli/test_lane_grouping.py) | 7 | Tests for the lane-grouped top-level help (CLI UX audit, presentation slice). |
 | [cli/test_meta.py](cli/test_meta.py) | 17 | Tests for siftd.cli.meta command handlers. |
 | [cli/test_query_anchor_window.py](cli/test_query_anchor_window.py) | 37 | Tests for anchor + window axes on siftd show <id>. |
@@ -453,7 +455,7 @@ docstring so its row is meaningful.
 | [cli/test_show_tools.py](cli/test_show_tools.py) | 6 | — |
 | [cli/test_tags.py](cli/test_tags.py) | 76 | Tests for siftd tag CLI command (apply, remove, list, rename, delete). |
 | [cli/test_update_check_isolation.py](cli/test_update_check_isolation.py) | 1 | Routine CLI calls must not start background update checks in the test suite. |
-| [cli/test_upgrade.py](cli/test_upgrade.py) | 21 | Tests for siftd upgrade command and version check. |
+| [cli/test_upgrade.py](cli/test_upgrade.py) | 25 | Tests for siftd upgrade command and version check. |
 
 ### `tests/fetch/`
 

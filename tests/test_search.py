@@ -4,8 +4,8 @@ from types import SimpleNamespace
 
 import pytest
 
-import siftd.search as search_mod
 import siftd.api.search as api_search
+import siftd.search as search_mod
 from siftd.search import ScoreBreakdown, apply_temporal_weight, mmr_rerank
 
 
@@ -290,25 +290,47 @@ class TestGetActiveConversationIds:
 
 
 class TestResolveCandidates:
-    def test_no_filters_returns_none(self, tmp_path, monkeypatch):
-        import siftd.search
-        from siftd.search import resolve_candidates
+    def test_derivative_exclusion_is_independent_of_user_tag_scope(self, tmp_path):
+        from contextlib import closing
+
+        from conftest import make_db
+
         from siftd.storage.sqlite import open_database
-        siftd.search._active_ids_cache = None
-        db = tmp_path / "test.db"
-        conn = open_database(db)
-        conn.close()
-        # Mock to avoid filesystem scan
-        monkeypatch.setattr(
-            "siftd.search.get_active_conversation_ids",
-            lambda db: set(),
+        from siftd.storage.tags import DERIVATIVE_TAG, apply_tag, get_or_create_tag
+
+        db = make_db(
+            tmp_path / "search.db",
+            conversations=[
+                {"external_id": "derivative", "tags": [DERIVATIVE_TAG]},
+                {"external_id": "muted_prompt"},
+                {"external_id": "muted_conversation", "tags": ["muted"]},
+                {"external_id": "derivative_prompt"},
+            ],
         )
-        # Only exclude_active is on by default, but no active IDs
-        result = resolve_candidates(db, exclude_active=False)
-        # no_tag defaults to derivative exclusion, so this still filters
-        # Actually: no workspace/model/since/before/tag/all_tags/owner, but
-        # effective_exclude = [DERIVATIVE_TAG], so filter_conversations runs
-        assert result is not None or result is None  # depends on DB state
+        with closing(open_database(db)) as conn:
+            ids = {row["external_id"]: row["id"] for row in conn.execute(
+                "SELECT external_id, id FROM conversations",
+            )}
+            for key, tag_name in [("muted_prompt", "muted"), ("derivative_prompt", DERIVATIVE_TAG)]:
+                prompt_id = conn.execute(
+                    "SELECT id FROM events WHERE conversation_id = ? AND kind = 'prompt'",
+                    (ids[key],),
+                ).fetchone()["id"]
+                apply_tag(conn, "prompt", prompt_id, get_or_create_tag(conn, tag_name))
+            conn.commit()
+
+        expected = {ids["muted_conversation"], ids["derivative_prompt"]}
+        assert search_mod.resolve_candidates(
+            db, no_tag=["muted"], tag_kind=["prompt"], exclude_active=False,
+        ) == expected
+        assert search_mod.resolve_candidates(
+            db, no_tag=["muted"], tag_kind=["prompt"], exclude_active=False, include_derivative=True,
+        ) == expected | {ids["derivative"]}
+
+    def test_no_filters_returns_none(self, tmp_path):
+        assert search_mod.resolve_candidates(
+            tmp_path / "test.db", exclude_active=False, include_derivative=True,
+        ) is None
 
     def test_exclude_active(self, tmp_path, monkeypatch):
         from siftd.search import resolve_candidates

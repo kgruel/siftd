@@ -18,7 +18,6 @@ from siftd.api.sync import (
     _filter_signature,
     _friendly_os_error,
     _friendly_remote_error,
-    _is_http_remote,
     _parse_send_metadata,
     _pull_http,
     _pull_local,
@@ -50,15 +49,20 @@ def _db(tmp_path, name="l.db"):
     return p
 
 
-class TestIsHttpRemote:
-    def test_local(self):
-        assert not _is_http_remote(_remote())
+@pytest.mark.parametrize(("target", "kind", "host", "path", "location"), [
+    ("https://siftd.example", "http", None, "https://siftd.example", "https://siftd.example"),
+    ("http://10.0.0.5:8080", "http", None, "http://10.0.0.5:8080", "http://10.0.0.5:8080"),
+    ("box:/srv/siftd.db", "ssh", "box", "/srv/siftd.db", "box:/srv/siftd.db"),
+    ("me@box:siftd.db", "ssh", "me@box", "siftd.db", "me@box:siftd.db"),
+    ("/mnt/share/siftd.db", "local", None, "/mnt/share/siftd.db", "/mnt/share/siftd.db (local)"),
+    ("siftd.db", "local", None, "siftd.db", "siftd.db (local)"),
+])
+def test_remote_target_parses_to_one_kind(target, kind, host, path, location):
+    from siftd.domain.sync import parse_remote_target, remote_location
 
-    def test_http(self):
-        assert _is_http_remote(_remote("http://x"))
-
-    def test_https(self):
-        assert _is_http_remote(_remote("https://x"))
+    assert parse_remote_target(target) == (host, path)
+    assert _remote(path, host=host).kind == kind
+    assert remote_location(host, path) == location
 
 
 class TestFriendlyOsError:

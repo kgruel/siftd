@@ -215,3 +215,18 @@ when stdout isn't a TTY (piped output) or can't encode the Unicode glyph set
 degradation even on a capable terminal (a font missing the glyphs despite a
 UTF-8 locale), and `SIFTD_ASCII=0` forces Unicode even where detection would
 otherwise degrade.
+
+### Streams and exit codes
+
+Answers (including the settled `doctor` report) write to stdout. Live
+progress, notices, and terminal caveats write to stderr so piped stdout stays
+clean. Explicit `--json` and `--format markdown` output keeps caveats in-band.
+A broken pipe exits `141` without a traceback, and `Ctrl+C` exits `130`.
+
+### Themes and narrow terminals
+
+The `night` and `day` palettes colour models by lab and match the web UI.
+`auto` (the default) queries the terminal background (or reads `COLORFGBG`)
+and falls back to `night`. Set `ui.theme = "obsidian"` (`siftd` is an alias)
+for the pre-0.16.0 palette. `query`, `peek`, and `adapters` shed optional
+columns when the terminal is narrow.

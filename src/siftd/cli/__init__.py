@@ -13,6 +13,7 @@ from siftd.cli.embed import build_embed_parser
 from siftd.cli.export import build_export_parser
 from siftd.cli.id_cmd import build_id_parser
 from siftd.cli.install import build_install_parser
+from siftd.cli.mcp_cmd import build_mcp_parser
 from siftd.cli.meta import build_meta_parser
 from siftd.cli.peek import build_peek_parser
 from siftd.cli.query import build_query_parser
@@ -101,7 +102,7 @@ _LANES: tuple[tuple[str, str], ...] = (
     ("CURATE", "tag export"),
     ("INGEST", "ingest adapters"),
     ("MAINTAIN", "doctor db embed"),
-    ("SHARE", "serve auth"),
+    ("SHARE", "serve mcp auth"),
     ("SETUP", "install config"),
 )
 # Plumbing: hook machinery + power-user tools. Hidden from the lane view but
@@ -312,6 +313,7 @@ def _build_parser() -> argparse.ArgumentParser:
     build_meta_parser(subparsers)  # config + adapters
     build_db_parser(subparsers)
     build_serve_parser(subparsers)
+    build_mcp_parser(subparsers)
     build_auth_parser(subparsers)
     build_install_parser(subparsers)
     build_sessions_parser(subparsers)  # register, session-id (hidden)
@@ -388,6 +390,8 @@ def _run_cli(argv) -> int:
         parser.print_help()
         return 0
     exit_code = args.func(args)
+    if args.command in {"install", "upgrade"}:
+        return exit_code
     from siftd.cli.upgrade import maybe_print_notice, maybe_start_check
 
     maybe_print_notice()
@@ -410,7 +414,8 @@ def main(argv=None) -> int:
         finally:
             # Argparse help and version exit by raising SystemExit. Flush on
             # those paths too, so EPIPE doesn't reach interpreter shutdown.
-            sys.stdout.flush()
+            if not getattr(sys.stdout, "closed", False):
+                sys.stdout.flush()
     except BrokenPipeError:
         devnull = os.open(os.devnull, os.O_WRONLY)
         try:

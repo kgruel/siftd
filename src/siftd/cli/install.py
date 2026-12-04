@@ -3,12 +3,17 @@
 import argparse
 import importlib.resources
 import json
+import os
+import re
+import shlex
 import shutil
 import subprocess
 import sys
-from importlib.metadata import distribution
+import tomllib
+from importlib.metadata import PackageNotFoundError, distribution
 from pathlib import Path
 from typing import NamedTuple
+from urllib.parse import urlsplit
 
 from siftd.output import status
 
@@ -22,27 +27,42 @@ def _editable_source_url() -> str | None:
             data = json.loads(direct_url_text)
             if data.get("dir_info", {}).get("editable"):
                 return data.get("url", "")
-    except (FileNotFoundError, TypeError, json.JSONDecodeError):
+    except (FileNotFoundError, PackageNotFoundError, TypeError, json.JSONDecodeError):
         pass
     return None
+
+
+def _editable_source_path() -> Path | None:
+    from urllib.request import url2pathname
+
+    url = urlsplit(_editable_source_url() or "")
+    if url.scheme != "file" or url.netloc.lower() not in {"", "localhost"}:
+        return None
+    path = Path(url2pathname(url.path))
+    return path if path.is_absolute() else None
 
 
 def detect_install_method() -> str:
     """Detect how siftd was installed.
 
     Returns one of: 'uv_tool', 'uv_tool_editable', 'pipx', 'pip_venv',
-    'pip_user', 'editable', 'unknown'
+    'pip_user', 'editable', 'brew', 'unknown'
     """
     # Check tool-managed venvs first — these need their own install flow
     # even when the install is editable (e.g. `uv tool install -e .`)
     venv_path = sys.prefix
+    prefix = Path(venv_path)
+    if (prefix / "uv-receipt.toml").is_file():
+        return "uv_tool_editable" if _editable_source_url() else "uv_tool"
+    if (prefix / "pipx_metadata.json").is_file():
+        return "pipx"
     if "/uv/tools/" in venv_path or "\\uv\\tools\\" in venv_path:
         if _editable_source_url():
             return "uv_tool_editable"
         return "uv_tool"
     if "/pipx/venvs/" in venv_path or "\\pipx\\venvs\\" in venv_path:
         return "pipx"
-    if "/Cellar/" in venv_path or "/homebrew/" in venv_path.lower():
+    if "/Cellar/siftd/" in f"{prefix.resolve()}/":
         return "brew"
 
     # Check editable via PEP 610 direct_url.json
@@ -77,35 +97,12 @@ def embed_installed() -> bool:
     return find_spec("fastembed") is not None
 
 
-def _pip_cmd() -> str:
-    """Return 'uv pip' if uv is on PATH, else 'pip'."""
-    return "uv pip" if shutil.which("uv") else "pip"
-
-
-def install_hint(extra: str) -> str:
-    """Return the install command appropriate for the detected install method.
-
-    Produces a human-readable command string like ``uv tool install 'siftd[serve]' --force``
-    that matches how the user originally installed siftd.
-    """
-    method = detect_install_method()
-    pkg = f"siftd[{extra}]"
-    pip = _pip_cmd()
-
-    if method == "uv_tool_editable":
-        source_url = _editable_source_url() or ""
-        source_path = source_url[7:] if source_url.startswith("file://") else "."
-        return f"uv tool install -e '{source_path}[{extra}]' --force"
-
-    templates = {
-        "uv_tool": f"uv tool install '{pkg}' --force",
-        "pipx": f"pipx install '{pkg}' --force",
-        "brew": f"$(brew --prefix siftd)/libexec/bin/python -m pip install '{pkg}'",
-        "pip_venv": f"{pip} install '{pkg}'",
-        "pip_user": f"{pip} install --user '{pkg}'",
-        "editable": f"{pip} install -e '.[{extra}]'",
-    }
-    return templates.get(method, f"{pip} install '{pkg}'")
+def _pip_install(method: str, *args: str) -> list[str]:
+    if method == "pip_user":
+        return [sys.executable, "-m", "pip", "install", "--user", *args]
+    if shutil.which("uv"):
+        return ["uv", "pip", "install", "--python", sys.executable, *args]
+    return [sys.executable, "-m", "pip", "install", *args]
 
 
 # Human-readable labels
@@ -120,21 +117,115 @@ METHOD_LABELS: dict[str, str] = {
 }
 
 
-def _install_commands(extra: str, *, source_path: str | None = None) -> dict[str, list[str]]:
-    """Build subprocess command lists for installing a given extra."""
-    pkg = f"siftd[{extra}]"
-    pip = _pip_cmd().split()  # ["uv", "pip"] or ["pip"]
-    cmds: dict[str, list[str]] = {
-        "uv_tool": ["uv", "tool", "install", pkg, "--force"],
-        "pipx": ["pipx", "install", pkg, "--force"],
-        "brew": [sys.prefix + "/bin/python", "-m", "pip", "install", pkg],
-        "pip_venv": [*pip, "install", pkg],
-        "pip_user": [*pip, "install", "--user", pkg],
-        "editable": [*pip, "install", "-e", f".[{extra}]"],
-    }
-    if source_path:
-        cmds["uv_tool_editable"] = ["uv", "tool", "install", "-e", f"{source_path}[{extra}]", "--force"]
-    return cmds
+def _uv_tool_env(prefix: Path, tool: dict) -> dict[str, str]:
+    if prefix.name != "siftd":
+        raise ValueError("unexpected uv tool directory name")
+    (entry,) = tool["entrypoints"]
+    bin_path = Path(entry["install-path"])
+    if not bin_path.is_absolute() or bin_path.name not in {"siftd", "siftd.exe"}:
+        raise ValueError("custom entry point")
+    return {"UV_TOOL_DIR": str(prefix.parent), "UV_TOOL_BIN_DIR": str(bin_path.parent)}
+
+
+def _pipx_tool_env(prefix: Path) -> dict[str, str]:
+    if prefix.name != "siftd" or prefix.parent.name != "venvs":
+        raise ValueError("unexpected pipx environment path")
+    # Unlike uv, pipx records executables inside the venv, not their exposed paths.
+    exposed = Path(shutil.which("siftd") or "")
+    if not exposed.is_absolute() or exposed.is_relative_to(prefix) or not exposed.resolve().is_relative_to(prefix):
+        raise ValueError("cannot identify the exposed pipx executable")
+    return {"PIPX_HOME": str(prefix.parent.parent), "PIPX_BIN_DIR": str(exposed.parent)}
+
+
+def _uv_extra_install(prefix: Path, extras: set[str], *, editable: bool) -> tuple[list[str], dict[str, str]]:
+    with (prefix / "uv-receipt.toml").open("rb") as f:
+        tool = tomllib.load(f)["tool"]
+    if set(tool) - {"requirements", "entrypoints"}:
+        raise ValueError("custom tool configuration")
+    requirements = tool["requirements"]
+    if len(requirements) != 1:
+        raise ValueError("expected a single tool requirement; cannot replay additional requirements")
+    req = requirements[0]
+    source_key = "editable" if editable else "specifier"
+    if req["name"] != "siftd" or set(req) - {"name", "extras", source_key}:
+        raise ValueError("not a simple registry requirement")
+    requested = req.get("extras", [])
+    specifier = req.get("specifier", "")
+    if not isinstance(requested, list) or not isinstance(specifier, str):
+        raise ValueError("invalid requirement")
+    extra_spec = ",".join(sorted(extras.union(requested)))
+    if editable:
+        source = Path(req["editable"])
+        if not source.is_absolute() or source != _editable_source_path():
+            raise ValueError("editable source does not match the receipt")
+        args = ["-e", f"{source}[{extra_spec}]"]
+    else:
+        args = [f"siftd[{extra_spec}]{specifier}"]
+    return ["uv", "tool", "install", *args], _uv_tool_env(prefix, tool)
+
+
+def _pipx_replay_settings(prefix: Path) -> tuple[set[str], str, dict[str, str]]:
+    data = json.loads((prefix / "pipx_metadata.json").read_text())
+    main = data["main_package"]
+    if data["pipx_metadata_version"] not in {f"0.{v}" for v in range(4, 13)}:
+        raise ValueError("unsupported pipx receipt version")
+    if data["injected_packages"]:
+        raise ValueError("reinstall would discard injected packages")
+    if data.get("pinned") or main.get("pinned") or main.get("lock_file") or main.get("cooldown_days") is not None:
+        raise ValueError("cannot replay pipx pin, lock, or cooldown settings")
+    if data["venv_args"] or main["pip_args"] not in ([], ["--force-reinstall"]):
+        raise ValueError("cannot replay custom venv or pip arguments")
+    if (main["package"] != "siftd" or main.get("suffix") or data.get("environment") not in {None, "siftd"}
+            or data.get("backend", "pip") not in {"pip", "uv"}):
+        raise ValueError("unsupported pipx environment or backend")
+    if (not data.get("exposure_enabled", True) or not main["include_apps"] or main["include_dependencies"]
+            or main.get("expected_apps") or main.get("include_resources_from") or main.get("include_apps_from")):
+        raise ValueError("cannot replay custom app or resource exposure")
+    match = re.fullmatch(
+        r"siftd(?:\[([\w.-]+(?:,[\w.-]+)*)\])?(==[\w.+!-]+)?", main["package_or_url"],
+    )
+    if match is None:
+        raise ValueError("not a simple registry requirement")
+    requested, pin = match.groups()
+    env = _pipx_tool_env(prefix)
+    if "backend" in data:
+        env["PIPX_DEFAULT_BACKEND"] = data["backend"]
+    interpreter = data["source_interpreter"]
+    if isinstance(interpreter, dict):
+        interpreter = interpreter["__Path__"]
+    if not Path(interpreter).is_absolute():
+        raise ValueError("cannot identify original interpreter")
+    env["PIPX_DEFAULT_PYTHON"] = interpreter
+    return set(requested.split(",")) if requested else set(), pin or "", env
+
+
+def _pipx_extra_install(prefix: Path, extras: set[str]) -> tuple[list[str], dict[str, str]]:
+    recorded, pin, env = _pipx_replay_settings(prefix)
+    pkg = f"siftd[{','.join(sorted(recorded | extras))}]{pin}"
+    return ["pipx", "install", pkg, "--force"], env
+
+
+def _brew_used_options(keg: Path) -> set[str]:
+    receipt = json.loads((keg / "INSTALL_RECEIPT.json").read_text())
+    options = receipt["used_options"]
+    if not isinstance(options, list) or not all(isinstance(option, str) for option in options):
+        raise ValueError("invalid used_options in Homebrew receipt")
+    return set(options)
+
+
+def _brew_command(installed: set[str], extra: str | None = None) -> list[str] | None:
+    prefix = Path(sys.prefix).resolve()
+    if not prefix.match("Cellar/siftd/*/libexec"):
+        raise ValueError(f"not a formula-owned libexec: {prefix}")
+    keg = prefix.parent
+    options = _brew_used_options(keg)
+    wanted = installed | ({extra} if extra else set())
+    flags = sorted(f"--with-{name}" for name in wanted)
+    brew = str(keg.parents[2] / "bin" / "brew")
+    if set(flags) - options or (extra and extra not in installed):
+        # Brew carries other recorded options itself.
+        return [brew, "reinstall", "siftd", *flags]
+    return None if extra else [brew, "upgrade", "siftd"]
 
 
 class InstallOutcome(NamedTuple):
@@ -160,45 +251,61 @@ def _run_extra_install(
     already: InstallOutcome,
     success: InstallOutcome,
 ) -> int:
-    if is_installed():
+    method = detect_install_method()
+    if method != "brew" and is_installed():
         _outcome(already)
         return 0
 
-    method = detect_install_method()
     method_label = METHOD_LABELS.get(method, method)
 
     if method == "unknown":
         status.error(
             "Could not detect installation method.",
-            hint=install_hint(extra),
+            hint="Add the extra with the package manager you originally used.",
         )
         return 1
 
-    # Resolve source path for editable installs
-    source_url = _editable_source_url() or ""
-    source_path = source_url[7:] if source_url.startswith("file://") else None
-
-    # Preserve already-installed extras: force-reinstall methods (uv tool, pipx)
-    # rebuild the environment from scratch, so the package spec must name every
-    # extra we want to keep, not just the new one.
-    extra_spec = ",".join(sorted(_installed_extras() | {extra}))
-
-    cmds = _install_commands(extra_spec, source_path=source_path)
-    cmd = cmds[method]
-
-    # For plain editable installs, we need to be in the project directory
     cwd = None
-    if method == "editable":
-        cwd = source_path
-        if not cwd:
+    env = {}
+    installed = _installed_extras()
+    extras = installed | {extra}
+    extra_spec = ",".join(sorted(extras))
+    if method == "brew":
+        try:
+            cmd = _brew_command(installed, extra)
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            status.error(f"Cannot safely modify the Homebrew installation: {exc}")
+            return 1
+        if cmd is None:
+            _outcome(already)
+            return 0
+    elif method in {"uv_tool", "uv_tool_editable", "pipx"}:
+        prefix = Path(sys.prefix)
+        receipt = prefix / ("pipx_metadata.json" if method == "pipx" else "uv-receipt.toml")
+        try:
+            if method == "pipx":
+                cmd, env = _pipx_extra_install(prefix, extras)
+            else:
+                cmd, env = _uv_extra_install(prefix, extras, editable=method == "uv_tool_editable")
+        except (OSError, ValueError, TypeError, KeyError) as exc:
             status.error(
-                "Detected editable install but could not find project root.",
-                detail="Run from your project directory:",
-                hint=f"pip install -e '.[{extra}]'",
+                f"Cannot safely extend the {method_label} installation from its receipt: {exc}",
+                hint=f"Review {receipt} and rerun the original install command with {extra} added, "
+                     "keeping the source, pins, options and additional packages.",
             )
             return 1
-
-    cmd_str = install_hint(extra_spec)
+    elif method == "editable":
+        cwd = _editable_source_path()
+        if cwd is None:
+            status.error("Detected editable install but could not find project root.")
+            return 1
+        cmd = _pip_install(method, "-e", f".[{extra_spec}]")
+    else:
+        cmd = _pip_install(method, f"siftd[{extra_spec}]")
+    cmd_str = " ".join([
+        *(f"{k}={shlex.quote(v)}" for k, v in env.items()),
+        shlex.join(cmd),
+    ])
 
     from siftd.output.listing import print_definitions, print_heading
 
@@ -217,7 +324,7 @@ def _run_extra_install(
     print()
 
     try:
-        result = subprocess.run(cmd, cwd=cwd, check=False)
+        result = subprocess.run(cmd, cwd=cwd, env=os.environ | env, check=False)
         if result.returncode != 0:
             status.error(
                 f"Command failed with exit code {result.returncode}",
@@ -238,7 +345,18 @@ def _run_extra_install(
 
     # Verify
     print()
-    if is_installed():
+    # Brew may have replaced the running keg. Check the linked receipt, not our sys.path.
+    if method == "brew":
+        linked = Path(cmd[0]).parents[1] / "opt" / "siftd"
+        try:
+            options = _brew_used_options(linked)
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            status.error(f"Cannot verify Homebrew installation: {exc}")
+            return 1
+        if not all(f"--with-{name}" in options for name in extras):
+            status.error("Homebrew did not record the requested feature options.")
+            return 1
+    if method == "brew" or is_installed():
         _outcome(success)
     else:
         status.warning(
@@ -250,17 +368,14 @@ def _run_extra_install(
 
 
 def _installed_extras() -> set[str]:
-    """Return the set of optional extras currently installed.
-
-    Used to preserve extras across force-reinstall flows (uv tool, pipx), which
-    recreate the environment from scratch with only the named extras — installing
-    one would otherwise silently drop the other.
-    """
+    """Return the set of optional extras currently installed."""
     extras: set[str] = set()
     if embed_installed():
         extras.add("embed")
     if _serve_installed():
         extras.add("serve")
+    if mcp_installed():
+        extras.add("mcp")
     return extras
 
 
@@ -283,6 +398,13 @@ def _install_embed(args) -> int:
              'siftd search "query"    # search'],
         ),
     )
+
+
+def mcp_installed() -> bool:
+    """Check whether the optional MCP SDK is installed."""
+    from importlib.util import find_spec
+
+    return find_spec("mcp") is not None
 
 
 def _serve_installed() -> bool:
@@ -324,20 +446,11 @@ def _find_plugin_source() -> Path | None:
             return path
 
     # Editable install fallback: plugin/ lives at repo root, not src/siftd/plugin/
-    if detect_install_method() == "editable":
-        try:
-            dist = distribution("siftd")
-            direct_url_text = dist.read_text("direct_url.json")
-            if direct_url_text:
-                data = json.loads(direct_url_text)
-                url = data.get("url", "")
-                if url.startswith("file://"):
-                    repo_root = Path(url[7:])
-                    candidate = repo_root / "plugin"
-                    if candidate.is_dir():
-                        return candidate
-        except Exception:
-            pass
+    repo_root = _editable_source_path()
+    if repo_root is not None:
+        candidate = repo_root / "plugin"
+        if candidate.is_dir():
+            return candidate
 
     return None
 
@@ -537,6 +650,7 @@ def cmd_install(args) -> int:
             ("skill", "Teach your agent to use siftd (supports multiple harnesses)"),
             ("plugin", "Full Claude Code plugin: skill + hooks + commands"),
             ("embed", "Semantic search dependencies"),
+            ("mcp", "Local agent search tools over stdio"),
             ("serve", "HTTP server dependencies"),
         ])
         print()
@@ -556,6 +670,9 @@ def cmd_install(args) -> int:
         return _install_embed(args)
     elif args.extra == "serve":
         return _install_serve(args)
+    elif args.extra == "mcp":
+        outcome = InstallOutcome("MCP dependencies available.", "Configure your MCP client to run", ["siftd mcp"])
+        return _run_extra_install(args, "mcp", is_installed=mcp_installed, already=outcome, success=outcome)
     elif args.extra == "skill":
         return _install_skill(args)
     elif args.extra == "plugin":
@@ -586,8 +703,8 @@ def build_install_parser(subparsers) -> None:
         "extra",
         nargs="?",
         default=None,
-        choices=["embed", "serve", "skill", "plugin"],
-        help="Component to install (skill: search workflow, plugin: skill + hooks + commands, embed: semantic search, serve: HTTP server)",
+        choices=["embed", "serve", "mcp", "skill", "plugin"],
+        help="Component to install (skill: search workflow, plugin: skill + hooks + commands, embed: semantic search, serve: HTTP server, mcp: agent search tools)",
     )
     p_install.add_argument(
         "--dry-run",

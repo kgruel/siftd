@@ -281,6 +281,7 @@ Full conversation with timeline.
 | `block_tags` | `dict[str, list[tuple[str, str]]]` |  |
 | `token_coverage` | `siftd.domain.stats.ConversationTokenCoverage \| None` |  |
 | `session_usage` | `list[SessionModelUsage]` |  |
+| `turn_window` | `tuple[int, int] \| None` |  |
 
 ### Exchange
 

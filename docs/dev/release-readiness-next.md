@@ -186,7 +186,7 @@ T1/T2 CSP and TestClient tests are not browser JS execution. No CI job invokes
 T3 and no browser smoke ran here. Accumulated serve changes include date-filter
 HTTP/HTML behavior and rendered time labels, but not a new CSP/JS policy; an
 explicit browser-smoke applicability decision/evidence remains for release
-review. See [browser testing](../guides/serve-browser-testing.md).
+review. See [browser testing](serve-browser-testing.md).
 
 ## Review provenance and outstanding gates
 

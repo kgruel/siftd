@@ -1091,7 +1091,7 @@ def conversation_list(
     # axes, but list rendering doesn't currently surface narrative content
     # so the values are intentionally ignored. Declaring them on the route
     # keeps the wire-form parity contract honest (see
-    # docs/guides/delegation-contract.md + tests/test_op_route_parity.py).
+    # docs/dev/delegation-contract.md + tests/test_op_route_parity.py).
     include_thinking: bool = Parameter(query="include_thinking", default=False),
     include_tool_content: bool = Parameter(query="include_tool_content", default=False),
 ) -> dict | Response:

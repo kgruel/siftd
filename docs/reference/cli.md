@@ -29,6 +29,7 @@ MAINTAIN
   embed     Build and inspect the semantic-search index
 SHARE
   serve     Start the HTTP team sync server
+  mcp       Serve agent search tools over stdio
   auth      Acquire and manage a bearer token for a remote siftd serve
 SETUP
   install   Install optional dependencies or bundled components
@@ -714,6 +715,15 @@ OPTIONS
                            without [serve.auth] is refused.
 ```
 
+## siftd mcp
+
+```
+siftd > mcp
+Serve agent search tools over stdio
+
+usage: siftd mcp [-h]
+```
+
 ## siftd auth
 
 ```
@@ -739,12 +749,13 @@ siftd > install
 Install optional dependencies or bundled components
 
 usage: siftd install [-h] [--dry-run] [--scope {user,project}] [--harness NAME]
-                     [{embed,serve,skill,plugin}]
+                     [{embed,serve,mcp,skill,plugin}]
 
 ARGUMENTS
-  {embed,serve,skill,plugin}  Component to install (skill: search workflow,
-                              plugin: skill + hooks + commands, embed: semantic
-                              search, serve: HTTP server)
+  {embed,serve,mcp,skill,plugin}  Component to install (skill: search workflow,
+                                  plugin: skill + hooks + commands, embed:
+                                  semantic search, serve: HTTP server, mcp:
+                                  agent search tools)
 
 OPTIONS
   --dry-run               Show what would be run without executing

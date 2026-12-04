@@ -39,6 +39,7 @@ exclusive groups, type coercion) actually lives, so CLI tests should drive
 | [export.py](export.py) | CLI handler for export command (export conversations as markdown or JSON). |
 | [id_cmd.py](id_cmd.py) | CLI handler for the 'id' command - classify and display ULID information. |
 | [install.py](install.py) | CLI handler for 'siftd install' — install optional extras and bundled components. |
+| [mcp_cmd.py](mcp_cmd.py) | Command-line entry point for the local MCP stdio server. |
 | [meta.py](meta.py) | CLI handlers for meta commands (config, adapters) and db-delegated functions. |
 | [peek.py](peek.py) | CLI handler for peek command (inspect live sessions from disk). |
 | [query.py](query.py) | CLI handlers for query commands (query). |

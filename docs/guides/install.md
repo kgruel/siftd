@@ -2,22 +2,53 @@
 
 ## Installing siftd
 
-The CLI tool. Pick one method:
+Install the CLI once with uv (recommended):
 
 ```bash
-# Recommended — isolated environment, auto-managed
 uv tool install siftd
+```
 
+Add only the features you need with `siftd install embed` (local embeddings), `siftd install serve` (HTTP server), or `siftd install mcp` (MCP SDK). To update the tool later, run `siftd upgrade` rather than installing it again.
+
+### Alternative installs
+
+Choose one instead of uv. For pip, activate the target virtual environment first:
+
+```bash
 # Alternative isolated environment
 pipx install siftd
 
-# Into an existing venv or system Python
 pip install siftd
 
 # macOS via Homebrew
 brew tap kgruel/siftd
 brew install siftd
 ```
+
+With Homebrew, `siftd install embed` runs the formula reinstall with `--with-embed` for you. Adding `serve` or `mcp` later keeps your earlier selections. Brew records the options in its keg receipt, so both `siftd upgrade` and a direct `brew upgrade siftd` carry them forward. Adding a new feature rebuilds the formula environment; requesting a working, already-recorded feature is a no-op. The base install does not pull in those extras.
+
+For Homebrew, uv and pipx installs, `siftd install EXTRA --dry-run` shows the package-manager command before it runs. Adding an extra to a standard install keeps the existing extras and version constraint. If the tool was installed with custom sources or options that siftd cannot safely replay, the command stops rather than replacing that configuration.
+
+### Connect an MCP client
+
+Run `siftd install mcp` to install the SDK. Run `siftd ingest` to populate your local database.
+
+Configure your client to launch `siftd mcp` over stdio. For clients that use an `mcpServers` configuration, add this entry:
+
+```json
+{
+  "mcpServers": {
+    "siftd": {
+      "command": "siftd",
+      "args": ["mcp"]
+    }
+  }
+}
+```
+
+If the client cannot find `siftd`, set `command` to the executable's absolute path. To select a different database, use `["--db", "/path/to/siftd.db", "mcp"]` for `args`.
+
+Use `search` to find a topic or `list_conversations` to browse recent sessions. Pass a hit's `conversation_id` and `turn_index` to `show` as `id` and `at_turn` to read the surrounding exchange. Pass its `event_id` as `id` to inspect that event. Large search results return short excerpts and IDs with `truncated: true`. Use `show` to read a smaller window. Keyword search works with the base index. Semantic search uses the configured database and embedding index. An alternate database selected with `--db` uses keyword search. To enable semantic search for that corpus, configure `db.path` and `embed.db_path` together and build its index.
 
 ### Optional: embeddings
 
@@ -91,11 +122,17 @@ siftd search "your query"       # search
 
 ## Updating
 
-| Install method | Update command |
-|---|---|
-| `uv tool` | `uv tool upgrade siftd` |
-| `pipx` | `pipx upgrade siftd` |
-| `pip` | `pip install --upgrade siftd` |
-| Homebrew | `brew update && brew upgrade siftd` |
+Run `siftd upgrade` to update directly through the package manager that installed siftd. Use `siftd upgrade --check` to compare against public PyPI without installing anything. A newer version on PyPI does not override a manager pin. For an editable install, update the source checkout and sync its dependencies instead.
 
-After upgrading siftd, re-run `siftd install plugin` to update the bundled plugin files.
+If you installed the bundled plugin, re-run `siftd install plugin` after upgrading to refresh its files.
+
+### Remove a uv version pin
+
+uv respects the version constraint recorded at install time. For example, if the tool receipt specifies `siftd[embed,serve]==0.16.0`, an upgrade cannot move past 0.16.0. To deliberately remove the pin, replace the requirement once, naming **all** the extras you want to keep:
+
+```bash
+uv tool install 'siftd[embed,serve]'   # remove the pin; may leave the current version installed
+uv tool upgrade siftd
+```
+
+Adjust the extras to match your install. There is no need to uninstall first. Use `siftd upgrade` for subsequent releases.

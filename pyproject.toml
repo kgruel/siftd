@@ -46,6 +46,7 @@ dependencies = [
 siftd = "siftd.cli:main"
 
 [project.optional-dependencies]
+mcp = ["mcp>=1.12,<2"]
 embed = [
     "fastembed",
     "onnxruntime",

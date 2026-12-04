@@ -1,6 +1,6 @@
 """Contract tests: CLI Operation params must be accepted by their serve route.
 
-The wire-form parity drift that motivated `docs/guides/delegation-contract.md`
+The wire-form parity drift that motivated `docs/dev/delegation-contract.md`
 (see commits ce0a1a0f..9d9d31ad on the homelab-thin-client branch) was caused
 by silent divergence between what the CLI puts in ``op.params`` and what the
 matching Litestar route declares as ``Parameter(query=...)``. Litestar

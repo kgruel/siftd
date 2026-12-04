@@ -18,6 +18,7 @@ from siftd.storage.attributes import set_attribute
 from siftd.storage.sqlite import get_or_create_provider
 from siftd.storage.tags import (
     DERIVATIVE_TAG,
+    DERIVATIVE_TOOL_NAMES,
     apply_tag,
     get_or_create_tag,
     is_derivative_tool_call,
@@ -244,20 +245,17 @@ def backfill_response_attributes(conn: sqlite3.Connection) -> int:
 
 
 def backfill_derivative_tags(conn: sqlite3.Connection) -> int:
-    """Backfill siftd:derivative tags on conversations with siftd search/query tool calls.
+    """Backfill siftd:derivative tags on conversations that retrieved content from siftd.
 
-    Scans all tool calls for shell.execute commands containing 'siftd search' or
-    'siftd query', and skill.invoke calls for the 'siftd' skill. Tags the
-    parent conversation. Skips conversations already tagged.
-
-    Returns count of newly tagged conversations.
+    Returns the count of newly tagged conversations.
     """
-    # Find tool IDs for shell.execute and skill.invoke
-    tool_ids = {}
-    for name in ("shell.execute", "skill.invoke"):
-        row = conn.execute("SELECT id FROM tools WHERE name = ?", (name,)).fetchone()
-        if row:
-            tool_ids[name] = row["id"]
+    placeholders = ",".join("?" for _ in DERIVATIVE_TOOL_NAMES)
+    tool_ids = [
+        row["id"] for row in conn.execute(
+            f"SELECT id FROM tools WHERE name IN ({placeholders})",
+            sorted(DERIVATIVE_TOOL_NAMES),
+        )
+    ]
 
     if not tool_ids:
         return 0
@@ -273,8 +271,7 @@ def backfill_derivative_tags(conn: sqlite3.Connection) -> int:
         already_tagged = {r["target_id"] for r in rows}
 
     # Find candidate tool calls from relevant tools
-    placeholders = ",".join("?" * len(tool_ids))
-    tool_id_list = list(tool_ids.values())
+    placeholders = ",".join("?" for _ in tool_ids)
     cur = conn.execute(f"""
         SELECT e.conversation_id, etc.input, t.name AS tool_name
         FROM events e
@@ -282,7 +279,7 @@ def backfill_derivative_tags(conn: sqlite3.Connection) -> int:
         JOIN tools t ON t.id = etc.tool_id
         WHERE e.kind = 'tool_call'
         AND etc.tool_id IN ({placeholders})
-    """, tool_id_list)
+    """, tool_ids)
 
     # Collect conversation IDs that need tagging
     derivative_conv_ids: set[str] = set()
@@ -293,10 +290,7 @@ def backfill_derivative_tags(conn: sqlite3.Connection) -> int:
 
         raw_input = row["input"]
         data = parse_json(raw_input) if isinstance(raw_input, str) else raw_input
-        if data is None:
-            continue
-
-        if is_derivative_tool_call(row["tool_name"], data):
+        if is_derivative_tool_call(row["tool_name"], data if isinstance(data, dict) else None):
             derivative_conv_ids.add(conv_id)
 
     # Apply tags

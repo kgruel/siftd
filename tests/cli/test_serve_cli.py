@@ -7,6 +7,7 @@ from types import ModuleType, SimpleNamespace
 
 import pytest
 
+from siftd.cli import main
 from siftd.cli.serve import build_serve_parser, cmd_serve
 from siftd.serve import require_serve
 
@@ -39,19 +40,16 @@ class TestBuildServeParser:
 
 
 class TestCmdServe:
-    def test_import_error_returns_1(self, monkeypatch, capsys):
-        """When litestar is not available, cmd_serve prints an install hint and returns 1."""
+    @pytest.mark.parametrize("missing", ["litestar", "uvicorn"])
+    def test_import_error_returns_1(self, monkeypatch, capsys, missing):
+        """Either missing serve dependency must give the user a command to recover."""
+        for name in ("litestar", "uvicorn"):
+            monkeypatch.setitem(sys.modules, name, None if name == missing else ModuleType(name))
 
-        def bad_require():
-            raise ImportError("siftd[serve] requires the [serve] extra.")
-
-        monkeypatch.setattr("siftd.serve.require_serve", bad_require)
-
-        args = SimpleNamespace(no_auth=True, host=None, port=None, db=None)
-        rc = cmd_serve(args)
-        assert rc == 1
-        err = capsys.readouterr().err
-        assert "serve" in err.lower()
+        assert main(["serve", "--no-auth"]) == 1
+        out, err = capsys.readouterr()
+        assert not out
+        assert "siftd install serve" in err
 
     def _setup_serve_mocks(self, monkeypatch, tmp_path, captured):
         """Shared setup: mock require_serve, create_app, uvicorn, paths."""

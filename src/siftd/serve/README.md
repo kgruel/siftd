@@ -20,7 +20,7 @@ in `api/auth.py` under the `[auth]` config namespace. Separately,
 forward to a running server; it depends on no `[serve]` extras and uses the
 stdlib-only [`client.py`](client.py) for transport. See
 [docs/concepts/serve.md](../../../docs/concepts/serve.md) for the operator view
-and the [delegation contract](../../../docs/guides/delegation-contract.md) for
+and the [delegation contract](../../../docs/dev/delegation-contract.md) for
 the wire shape.
 
 <!-- gen:begin modules -->
