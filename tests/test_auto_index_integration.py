@@ -10,9 +10,10 @@ pytestmark = pytest.mark.embeddings
 
 pytest.importorskip("fastembed")
 
-from siftd.api import ingest as ingest_api
-from siftd.api.search import build_index
-from siftd.storage.sqlite import (
+from siftd.api import ingest as ingest_api  # noqa: E402
+from siftd.api.search import build_index  # noqa: E402
+from siftd.config import set_config  # noqa: E402
+from siftd.storage.sqlite import (  # noqa: E402
     create_database,
     get_or_create_harness,
     get_or_create_model,
@@ -23,6 +24,11 @@ from siftd.storage.sqlite import (
     insert_response,
     insert_response_content,
 )
+
+
+@pytest.fixture(autouse=True)
+def _enable_fastembed():
+    set_config("embed.backend", "fastembed")
 
 
 def _add_conversation(db, ext: str, day: int) -> None:

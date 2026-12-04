@@ -29,7 +29,7 @@ main() {
         esac
     done
 
-    local extras="dev embed serve"
+    local extras="dev embed-local serve"
     local marker=""
     pytest_lane "$extras" "$marker" "$verbose" "all"
 }

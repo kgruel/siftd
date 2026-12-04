@@ -56,7 +56,8 @@ def test_list_ids_build_index_and_fts_mode(monkeypatch, tmp_path):
     )
     monkeypatch.setitem(sys.modules, "siftd.embeddings", fake_embeddings_api)
     monkeypatch.setitem(sys.modules, "siftd.embeddings.indexer", fake_indexer)
-    assert api_search.build_index(db_path=tmp_path / "db") == {
+    edb = tmp_path / "edb"
+    assert api_search.build_index(db_path=tmp_path / "db", embed_db_path=edb) == {
         "chunks_added": 2,
         "chunks_removed": 1,
         "conversations_indexed": 4,
@@ -66,6 +67,8 @@ def test_list_ids_build_index_and_fts_mode(monkeypatch, tmp_path):
         "model": "bge",
         "dimension": 384,
     }
+    with pytest.raises(api_search.UserInputError, match="no paired embeddings database"):
+        api_search.build_index(db_path=tmp_path / "unpaired.db")
 
     fake_search = SimpleNamespace(
         resolve_candidates=lambda *a, **k: {"keep"},

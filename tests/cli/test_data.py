@@ -13,13 +13,15 @@ from conftest import FIXTURES_DIR
 import siftd.cli.data as data_cli
 from siftd.cli import main
 from siftd.cli.data import _AdapterCounts, _IngestJsonRenderer, _IngestTextRenderer
+from siftd.ingestion import IngestEvent, IngestStats
+
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
 
 
 @dataclass
-class FakeEvent:
+class FakeEvent(IngestEvent):
     """Minimal IngestEvent stand-in for renderer tests."""
 
     adapter: str = "test_adapter"
@@ -39,7 +41,7 @@ class FakeEvent:
 
 
 @dataclass
-class FakeStats:
+class FakeStats(IngestStats):
     """Minimal IngestStats stand-in for renderer tests."""
 
     files_found: int = 10
@@ -51,12 +53,8 @@ class FakeStats:
     prompts: int = 10
     responses: int = 10
     tool_calls: int = 3
-    by_harness: dict = None
+    by_harness: dict = field(default_factory=dict)
     refused_adoptions: list = field(default_factory=list)
-
-    def __post_init__(self):
-        if self.by_harness is None:
-            self.by_harness = {}
 
 
 # ---------------------------------------------------------------------------
@@ -470,6 +468,22 @@ class TestCmdIngest:
         assert "Rebuilding FTS index" not in err
         assert "FTS index rebuilt" not in err
         assert "quieted" in err
+
+    def test_ingest_no_embed_passes_flag_to_run_ingest(self, tmp_path, monkeypatch):
+        called_args = []
+        monkeypatch.setattr(
+            "siftd.api.run_ingest",
+            lambda **kwargs: called_args.append(kwargs) or SimpleNamespace(
+                skipped_locked=False, stats=FakeStats(), elapsed_ms=None,
+                adapters=[], adapter_tiers={}, disabled_adapters=[],
+                dropin_failures=[], auto_index=None,
+            ),
+        )
+        assert main(["--db", str(tmp_path / "db"), "ingest", "--no-embed"]) == 0
+        assert called_args[-1]["no_embed"] is True
+
+        assert main(["--db", str(tmp_path / "db"), "ingest"]) == 0
+        assert called_args[-1]["no_embed"] is False
 
 
 class TestCmdIngestAlreadyRunning:
@@ -895,6 +909,7 @@ class TestDoctorFixPendingTagsRecovery:
     def pending_db(self, tmp_path):
         """A DB with ingested conversations and a queue of unapplied tags."""
         from conftest import conversation_id, make_db
+
         from siftd.storage.sessions import queue_tag
         from siftd.storage.sqlite import open_database
 
@@ -1305,6 +1320,9 @@ class TestDataDirectBranches:
     def test_doctor_fix_reports_success_and_failure_on_stderr(
         self, test_db, terminal_streams, monkeypatch, capsys, tty,
     ):
+        from siftd.config import set_config
+
+        set_config("db.path", str(test_db))
         terminal_streams(stderr=tty)
         monkeypatch.setenv("SIFTD_ASCII", "0")
         self._cache_fixes(test_db, monkeypatch, capsys, "siftd ingest", "siftd embed")
@@ -1420,9 +1438,11 @@ class TestDataDirectBranches:
     def test_doctor_embed_discloses_before_send_and_retries_after_failure(
         self, test_db, monkeypatch, capsys, fails,
     ):
+        from siftd.config import set_config
         from siftd.paths import embeddings_db_path
         from siftd.storage.embeddings import open_embeddings_db
 
+        set_config("db.path", str(test_db))
         monkeypatch.setattr("siftd.embeddings.availability.embedding_status", lambda: SimpleNamespace(
             backend="remote:openai", usable=True,
         ))
@@ -1451,6 +1471,9 @@ class TestDataDirectBranches:
     def test_doctor_fix_dispatches_embed_through_registry(self, test_db, monkeypatch, capsys):
         """Integration: a cached 'siftd embed' finding resolves through _FIX_REGISTRY and
         actually invokes the embed fixer (not just the function tested in isolation)."""
+        from siftd.config import set_config
+
+        set_config("db.path", str(test_db))
         monkeypatch.setattr(
             "siftd.doctor.fixes.load_findings_cache",
             lambda: [{"fix_command": "siftd embed", "check": "embeddings_stale", "message": "x"}],
@@ -1470,6 +1493,29 @@ class TestDataDirectBranches:
         assert called, "the 'siftd embed' fixer must run through _FIX_REGISTRY"
         assert called.get("rebuild") is False
         assert Path(called["db_path"]) == Path(test_db)
+
+    def test_doctor_fix_unpaired_db_declines_embed_without_touching_default_index(
+        self, test_db, monkeypatch, capsys,
+    ):
+        """A cached 'siftd embed' fix must not run against the default index when --db is unpaired."""
+        monkeypatch.setattr(
+            "siftd.doctor.fixes.load_findings_cache",
+            lambda: [{"fix_command": "siftd embed", "check": "embeddings_stale", "message": "x"}],
+        )
+        cleared = []
+        monkeypatch.setattr(
+            "siftd.doctor.fixes.clear_findings_cache", lambda: cleared.append(True),
+        )
+        called = []
+        monkeypatch.setattr(
+            "siftd.api.search.build_index", lambda **kw: called.append(kw) or {"chunks_added": 0},
+        )
+
+        assert main(["--db", str(test_db), "doctor", "fix"]) == 0
+        out, err = capsys.readouterr()
+        assert called == []
+        assert cleared == []
+        assert "not applied" in err
 
     def test_doctor_fix_does_not_claim_a_locked_out_ingest_was_applied(
         self, test_db, monkeypatch, capsys

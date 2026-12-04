@@ -51,22 +51,35 @@ class BackendSettings(NamedTuple):
     base_url: str
     query_prefix: str
     document_prefix: str
+    model_path: str = ""
 
 
 def read_backend_settings() -> BackendSettings:
     """Read and normalize the settings that determine a backend cache entry."""
-    from siftd.config import get_config
+    from siftd.config import get_config_table
+
+    tbl = get_config_table("embed") or {}
+
+    def raw_str(key: str) -> str:
+        val = tbl.get(key)
+        if val is None or isinstance(val, (dict, list)):
+            return ""
+        return str(val)
 
     def s(key: str) -> str:
-        return (get_config(f"embed.{key}") or "").strip()
+        return raw_str(key).strip()
 
-    dims_raw = get_config("embed.dimensions")
+    dims_raw = tbl.get("dimensions")
     dimensions: int | None = None
-    if dims_raw is not None and str(dims_raw).strip():
+    if dims_raw is not None and not isinstance(dims_raw, (dict, list)) and str(dims_raw).strip():
         # A malformed dimensions value is a config failure, raised like its siblings —
         # never silently coerced to the preset default (that would hide the mistake).
+        if isinstance(dims_raw, bool):
+            raise EmbeddingConfigError(
+                f"embed.dimensions must be a positive integer, got {dims_raw!r}"
+            )
         try:
-            dimensions = int(dims_raw)
+            dimensions = int(str(dims_raw).strip())
         except ValueError:
             raise EmbeddingConfigError(
                 f"embed.dimensions must be a positive integer, got {dims_raw!r}"
@@ -77,10 +90,11 @@ def read_backend_settings() -> BackendSettings:
             )
     return BackendSettings(
         backend=s("backend").lower(),
-        api_key=get_config("embed.api_key") or "",
+        api_key=raw_str("api_key"),
         model=s("model"),
         dimensions=dimensions,
         base_url=s("base_url"),
-        query_prefix=get_config("embed.query_prefix") or "",
-        document_prefix=get_config("embed.document_prefix") or "",
+        query_prefix=raw_str("query_prefix"),
+        document_prefix=raw_str("document_prefix"),
+        model_path=s("model_path"),
     )

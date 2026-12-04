@@ -193,8 +193,9 @@ RANKING
                             from siftd)
 
 Auto-selects the engine: hybrid (FTS5 + semantic) when an embedding
-backend is configured, else FTS5 keyword search. Set embed.backend for a remote
-provider, or run 'siftd install embed' for the local backend.
+backend is configured, else FTS5 keyword search. Configure embed.backend
+(e.g. voyage, openai, ollama), or run 'siftd install embed-local' and set
+embed.backend = fastembed for local CPU embeddings.
 
 examples:
   siftd search "error handling"                   # auto (hybrid or FTS5)
@@ -503,8 +504,8 @@ siftd > ingest
 Ingest logs from all sources
 
 usage: siftd ingest [-h] [-q | -v] [-p DIR] [-a NAME] [--json] [--import PATH]
-                    [--no-fetch] [--rebuild-fts] [--rebuild-rollups] [--reparse]
-                    [--force]
+                    [--no-fetch] [--no-embed] [--rebuild-fts]
+                    [--rebuild-rollups] [--reparse] [--force]
 
 OPTIONS
   -q, --quiet         Only show totals line
@@ -514,6 +515,8 @@ OPTIONS
   --json              Output newline-delimited JSON events
   --import PATH       Import an export file or folder (repeatable)
   --no-fetch          Skip explicit imports
+  --no-embed          Skip post-ingest semantic indexing (overrides
+                      embed.auto_index)
   --rebuild-fts       Rebuild FTS index from existing data (skips ingestion)
   --rebuild-rollups   Rebuild the usage rollups from existing data (skips
                       ingestion)
@@ -676,24 +679,26 @@ Run 'siftd db <command> --help' for details.
 siftd > embed
 Build and inspect the semantic-search index
 
-usage: siftd embed [-h] [--rebuild] [--status] [--embed-db PATH] [--json]
+usage: siftd embed [-h] [--rebuild | --status | --clear] [--embed-db PATH]
+                   [--json]
 
 OPTIONS
   --rebuild        Rebuild the entire index from scratch (instead of
                    incremental)
   --status         Show index stats: backend, model, coverage, staleness, size
+  --clear          Delete the embeddings index and vector sidecar files
   --embed-db PATH  Alternate embeddings database path
   --json           Output --status as JSON
 
-Builds the embeddings index that powers semantic search. The backend
-is config-driven (embed.backend); install the local backend or configure a
-remote
-one with 'siftd install embed'.
+Builds the embeddings index that powers semantic search. Configure
+embed.backend first (e.g. voyage, openai, ollama), or install the local CPU
+runtime with 'siftd install embed-local' and set embed.backend = fastembed.
 
 examples:
   siftd embed                 # incremental: index new + changed, prune removed
   siftd embed --rebuild       # rebuild the whole index from scratch
   siftd embed --status        # backend, coverage, staleness, size
+  siftd embed --clear         # delete the embeddings index and vector sidecars
 ```
 
 ## siftd serve
@@ -749,13 +754,16 @@ siftd > install
 Install optional dependencies or bundled components
 
 usage: siftd install [-h] [--dry-run] [--scope {user,project}] [--harness NAME]
-                     [{embed,serve,mcp,skill,plugin}]
+                     [{embed-local,embed,serve,mcp,skill,plugin}]
 
 ARGUMENTS
-  {embed,serve,mcp,skill,plugin}  Component to install (skill: search workflow,
-                                  plugin: skill + hooks + commands, embed:
-                                  semantic search, serve: HTTP server, mcp:
-                                  agent search tools)
+  {embed-local,embed,serve,mcp,skill,plugin}  Component to install (skill:
+                                              search workflow, plugin: skill +
+                                              hooks + commands, embed-local:
+                                              local CPU embedding runtime
+                                              (fastembed); API/Ollama need no
+                                              extra, serve: HTTP server, mcp:
+                                              agent search tools)
 
 OPTIONS
   --dry-run               Show what would be run without executing
@@ -771,7 +779,8 @@ examples:
   siftd install skill --harness pi_agent      # Pi Agent skill
   siftd install plugin                        # full Claude Code plugin
   siftd install plugin --scope project        # plugin for current project only
-  siftd install embed                         # semantic search dependencies
+  siftd install embed-local
+    # local CPU embedding runtime (fastembed)
   siftd install serve                         # HTTP server dependencies
 ```
 

@@ -36,8 +36,8 @@ dependencies = [
     # compiled deps (same philosophy as httpx above).
     "mistune>=3.0",
     # Vector math for semantic search scoring (brute-force cosine + MMR). In base (not
-    # [embed]) so a remote-backend user gets hybrid search without the local ONNX stack;
-    # the [embed] extra adds only the fastembed inference chain. Import stays lazy on hot
+    # [embed-local]) so a remote-backend user gets hybrid search without the local ONNX stack;
+    # the [embed-local] extra adds only the fastembed inference chain. Import stays lazy on hot
     # non-search paths for startup latency, not because it might be absent.
     "numpy",
 ]
@@ -47,6 +47,13 @@ siftd = "siftd.cli:main"
 
 [project.optional-dependencies]
 mcp = ["mcp>=1.12,<2"]
+embed-local = [
+    "fastembed",
+    "onnxruntime",
+    "tokenizers",
+    "huggingface-hub",
+]
+# Deprecated alias for embed-local; removed in 1.0.0 (see siftd.api.compat.EMBED_EXTRA_REMOVAL).
 embed = [
     "fastembed",
     "onnxruntime",

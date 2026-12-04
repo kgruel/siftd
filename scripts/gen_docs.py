@@ -1142,7 +1142,7 @@ MANIFEST: list[ManagedReadme] = [
     ),
     ManagedReadme(
         "src/siftd/embeddings/README.md",
-        "Semantic search (optional [embed] extra).",
+        "Semantic search (API/Ollama in base; optional [embed-local] extra for local ONNX).",
         [Section("modules", "modules", "src/siftd/embeddings")],
     ),
     ManagedReadme(

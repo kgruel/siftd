@@ -11,6 +11,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from datetime import UTC
 from pathlib import Path
+from typing import Any, cast
 
 import pytest
 from painted import Fidelity
@@ -329,7 +330,7 @@ class TestCapPolicy:
             return [
                 Finding(
                     check="unknown-severity-test",
-                    severity="unknown-future",
+                    severity=cast(Any, "unknown-future"),
                     message="future severity should pass through",
                     fix_available=False,
                 ),
@@ -352,7 +353,6 @@ class TestCapPolicy:
             ]
 
         findings = run_producers(_make_op(), [], _make_ctx())
-        severities = [f.severity for f in findings]
         # error before warning before info before hint
         error_idx = next(i for i, f in enumerate(findings) if f.check == "order-error")
         warning_idx = next(i for i, f in enumerate(findings) if f.check == "order-warning")
@@ -719,7 +719,7 @@ class TestWorkspaceIdentityProducer:
         ]
         findings = _workspace_identity_caveats(op, summaries, _make_ctx())
         assert len(findings) == 2
-        workspace_ids = {f.context["workspace_id"] for f in findings}
+        workspace_ids = {(f.context or {})["workspace_id"] for f in findings}
         assert workspace_ids == {"ws-orphaned1", "ws-orphaned2"}
 
 
@@ -1277,15 +1277,17 @@ class TestEmbeddingsStaleProducer:
         monkeypatch.setattr(
             "siftd.embeddings.availability.embeddings_available", lambda: True
         )
+        embed_file = tmp_path / "nonexistent-embed.db"
         monkeypatch.setattr(
             "siftd.paths.embeddings_db_path",
-            lambda: "/nonexistent/embed.db",
+            lambda: embed_file,
         )
 
         db_file = tmp_path / "main.db"
+        monkeypatch.setattr("siftd.paths.db_path", lambda: db_file)
         conn = create_database(db_file)
         harness_id = get_or_create_harness(conn, "h", source="test", log_format="jsonl")
-        model_id = get_or_create_model(conn, "m")
+        get_or_create_model(conn, "m")
         ws_id = get_or_create_workspace(conn, "/w", "2024-01-01T00:00:00Z")
         conv_id = insert_conversation(conn, external_id="c1", harness_id=harness_id, workspace_id=ws_id, started_at="2024-01-01T00:00:00Z")
         insert_prompt(conn, conv_id, "p1", "2024-01-01T00:00:01Z")
@@ -1378,6 +1380,7 @@ class TestEmbeddingsStaleProducer:
         embed_file = tmp_path / "embed.db"
         embed_file.touch()
 
+        monkeypatch.setattr("siftd.paths.db_path", lambda: db_file)
         monkeypatch.setattr(
             "siftd.embeddings.availability.embeddings_available", lambda: True
         )
@@ -1404,7 +1407,7 @@ class TestEmbeddingsStaleProducer:
                 pass
 
         monkeypatch.setattr(
-            "siftd.api.database.open_database", lambda *a, **kw: FakeConn()
+            "siftd.api.search.open_embeddings_db", lambda *a, **kw: FakeConn()
         )
         monkeypatch.setattr(
             "siftd.api.caveats.ProducerContext.db",
@@ -1433,6 +1436,7 @@ class TestEmbeddingsStaleProducer:
         embed_file = tmp_path / "embed.db"
         embed_file.touch()
 
+        monkeypatch.setattr("siftd.paths.db_path", lambda: db_file)
         monkeypatch.setattr(
             "siftd.embeddings.availability.embeddings_available", lambda: True
         )
@@ -1458,7 +1462,7 @@ class TestEmbeddingsStaleProducer:
                 pass
 
         monkeypatch.setattr(
-            "siftd.api.database.open_database", lambda *a, **kw: FakeConn()
+            "siftd.api.search.open_embeddings_db", lambda *a, **kw: FakeConn()
         )
         monkeypatch.setattr(
             "siftd.api.caveats.ProducerContext.db",
@@ -2119,7 +2123,7 @@ class TestSearchModeDegradedProducer:
 
         chunk = SearchChunk(conversation_id="abc", score=0.9, text="x", chunk_type="prompt")
         op = _make_op(fn=search_view, render_method="search", params={"mode": "hybrid"})
-        findings = _search_mode_degraded_caveats(op, SearchView(results=[chunk], view="chunks"), _make_ctx())
+        findings = _search_mode_degraded_caveats(op, SearchView(results=[cast(Any, chunk)], view="chunks"), _make_ctx())
         assert findings == []
 
     def test_missing_mode_param_no_finding(self):
@@ -2130,7 +2134,7 @@ class TestSearchModeDegradedProducer:
 
         chunk = SearchChunk(conversation_id="abc", score=0.9, text="x", chunk_type="prompt")
         op = _make_op(fn=search_view, render_method="search", params={})
-        findings = _search_mode_degraded_caveats(op, SearchView(results=[chunk], view="chunks"), _make_ctx())
+        findings = _search_mode_degraded_caveats(op, SearchView(results=[cast(Any, chunk)], view="chunks"), _make_ctx())
         assert findings == []
 
     @pytest.mark.parametrize("requested", [None, "auto", "fts"], ids=["default", "auto", "fts"])
@@ -2140,10 +2144,8 @@ class TestSearchModeDegradedProducer:
         from fakes.embedding_corpus import make_corpus
 
         from siftd.cli import main
-        from siftd.config import set_config
 
         db, _ = make_corpus(tmp_path, monkeypatch, built=False)
-        set_config("embed.backend", "off")
         args = ["--db", str(db), "search", "needle", "--json"]
         if requested:
             args.extend(["--mode", requested])
@@ -2159,12 +2161,29 @@ class TestSearchModeDegradedProducer:
             finding, = hints
             assert finding["severity"] == "hint"
             assert finding["fix_available"] is False
-            assert "siftd install embed" in finding["message"]
+            assert "configure embed.backend" in finding["message"]
 
         assert main([arg for arg in args if arg != "--json"]) == 0
         out, err = capsys.readouterr()
-        assert out.count("siftd install embed") == int(requested != "fts")
-        assert "siftd install embed" not in err
+        assert out.count("configure embed.backend") == int(requested != "fts")
+        assert "configure embed.backend" not in err
+
+    def test_off_backend_suppresses_nudge(self, tmp_path, monkeypatch, capsys):
+        import json
+
+        from fakes.embedding_corpus import make_corpus
+
+        from siftd.cli import main
+        from siftd.config import set_config
+
+        db, _ = make_corpus(tmp_path, monkeypatch, built=False)
+        set_config("embed.backend", "off")
+        args = ["--db", str(db), "search", "needle", "--json"]
+        assert main(args) == 0
+        out, err = capsys.readouterr()
+        assert err == ""
+        body = json.loads(out)
+        assert [f for f in body["caveats"] if f["check"] == "search-mode-degraded"] == []
 
     def test_around_suppresses_finding(self):
         """When --around is set in FTS mode, search-fts5-around-turn-index carries
@@ -2184,8 +2203,8 @@ class TestSearchModeDegradedProducer:
             params={"mode": "fts", "around": "phrase"},
         )
 
-        degraded = _search_mode_degraded_caveats(op, SearchView(results=[chunk], view="chunks"), _make_ctx())
-        around = _search_fts5_around_turn_index_caveats(op, SearchView(results=[chunk], view="chunks"), _make_ctx())
+        degraded = _search_mode_degraded_caveats(op, SearchView(results=[cast(Any, chunk)], view="chunks"), _make_ctx())
+        around = _search_fts5_around_turn_index_caveats(op, SearchView(results=[cast(Any, chunk)], view="chunks"), _make_ctx())
 
         assert degraded == [], "search-mode-degraded must yield to search-fts5-around-turn-index"
         assert len(around) == 1
@@ -2215,7 +2234,7 @@ class TestSearchTaggingTipProducer:
 
         chunk = SearchChunk(conversation_id="01JABCDEF", score=0.9, text="x", chunk_type="prompt")
         op = _make_op(fn=search_view, render_method="search")
-        findings = _search_tagging_tip_caveats(op, SearchView(results=[chunk], view="chunks"), _make_ctx())
+        findings = _search_tagging_tip_caveats(op, SearchView(results=[cast(Any, chunk)], view="chunks"), _make_ctx())
         assert len(findings) == 1
         assert "01JABCDEF" in findings[0].message or "01JABCD" in findings[0].message
 
@@ -2227,7 +2246,7 @@ class TestSearchTaggingTipProducer:
 
         chunk = SearchChunk(conversation_id="01JABCDEF", score=0.9, text="x", chunk_type="prompt")
         op = _make_op(fn=search_view, render_method="search")
-        findings = _search_tagging_tip_caveats(op, SearchView(results=[chunk], view="chunks"), _make_ctx())
+        findings = _search_tagging_tip_caveats(op, SearchView(results=[cast(Any, chunk)], view="chunks"), _make_ctx())
 
         f = findings[0]
         assert f.check == "search-tagging-tip"
@@ -2244,6 +2263,6 @@ class TestSearchTaggingTipProducer:
 
         chunk = SearchChunk(conversation_id="", score=0.9, text="x", chunk_type="prompt")
         op = _make_op(fn=search_view, render_method="search")
-        findings = _search_tagging_tip_caveats(op, SearchView(results=[chunk], view="chunks"), _make_ctx())
+        findings = _search_tagging_tip_caveats(op, SearchView(results=[cast(Any, chunk)], view="chunks"), _make_ctx())
         assert findings == []
 

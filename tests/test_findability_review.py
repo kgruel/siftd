@@ -303,8 +303,11 @@ def test_hybrid_rrf_surfaces_keyword_hits_with_empty_index(tmp_path, monkeypatch
     monkeypatch.setenv("SIFTD_HYBRID_STRATEGY", "rrf")
 
     from siftd.api.search import hybrid_search
+    from siftd.config import set_config
     from siftd.storage.embeddings import open_embeddings_db
     from siftd.storage.sqlite import open_database
+
+    set_config("embed.backend", "fastembed")
 
     db_path = tmp_path / "siftd.db"
     embed_db_path = tmp_path / "embeddings.db"

@@ -10,6 +10,6 @@
 
 command -v siftd >/dev/null 2>&1 || exit 0
 
-siftd ingest -a claude_code -q 2>/dev/null
+siftd ingest -a claude_code --no-embed -q 2>/dev/null
 
 exit 0

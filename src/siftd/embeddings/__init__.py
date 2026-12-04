@@ -1,7 +1,7 @@
 """Embedding backends for semantic search.
 
 Resolution is config-driven (``[embed].backend``): a remote OpenAI-compatible provider
-(base install, just an API key) or the local ``fastembed`` ONNX backend (the [embed]
+(base install, just an API key) or the local ``fastembed`` ONNX backend (the [embed-local]
 extra). See ``base.py`` for the deterministic resolver and ``availability.py`` for
 ``embedding_status()``.
 

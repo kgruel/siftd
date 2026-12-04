@@ -1168,7 +1168,7 @@ def search_route(
         )
     except ImportError:
         return Response(
-            content={"error": "search requires siftd[embed]"},
+            content={"error": "search requires embeddings (configure embed.backend and run 'siftd embed')"},
             status_code=501,
         )
 
@@ -1187,7 +1187,7 @@ def search_route(
         mode = resolve_search_mode(mode, has_embeddings=has_embed)
     except EmbeddingsRequiredError as e:
         return Response(
-            content={"error": f"mode {e.mode!r} requires embeddings (siftd[embed] + a built index)"},
+            content={"error": f"mode {e.mode!r} requires embeddings (configure embed.backend and run 'siftd embed')"},
             status_code=400,
         )
     except ValueError as e:

@@ -1,8 +1,8 @@
 """Tests for config module."""
 
 import argparse
-import os
 import stat
+from typing import Any, cast
 
 import pytest
 import tomlkit
@@ -53,6 +53,10 @@ def config_dir(tmp_path, monkeypatch):
 def _w(config_dir, text):
     config_dir.mkdir(parents=True, exist_ok=True)
     (config_dir / "config.toml").write_text(text)
+
+
+def _d(doc: object) -> dict[str, Any]:
+    return cast(dict[str, Any], doc)
 
 
 class TestParseSizeBytes:
@@ -123,11 +127,14 @@ class TestSchema:
         [("serve.host", "string"), ("ui.theme", "string"), (_L, "list[string]")],
     )
     def test_match(self, key, typ):
-        assert _match_schema(key).expected == typ
+        entry = _match_schema(key)
+        assert entry is not None and entry.expected == typ
 
     def test_serve_defaults(self):
-        assert _match_schema("serve.host").default == "127.0.0.1"
-        assert _match_schema("auth.token").expected == "string"
+        serve_host = _match_schema("serve.host")
+        auth_token = _match_schema("auth.token")
+        assert serve_host is not None and serve_host.default == "127.0.0.1"
+        assert auth_token is not None and auth_token.expected == "string"
 
     @pytest.mark.parametrize(
         "key,typ",
@@ -135,6 +142,7 @@ class TestSchema:
             ("embed.backend", "string"),
             ("embed.api_key", "string"),
             ("embed.model", "string"),
+            ("embed.model_path", "string"),
             ("embed.dimensions", "int"),
             ("embed.base_url", "string"),
             ("embed.auto_index", "bool"),
@@ -148,7 +156,8 @@ class TestSchema:
         assert entry is not None and entry.expected == typ
 
     def test_embed_auto_index_default(self):
-        assert _match_schema("embed.auto_index").default == "true"
+        entry = _match_schema("embed.auto_index")
+        assert entry is not None and entry.default == "true"
 
     def test_no_match(self):
         assert _match_schema("totally.unknown.deep.key") is None
@@ -164,7 +173,7 @@ class TestSchema:
         _w(config_dir, 'unknown_key = "v"\n[query]\nlimit = "x"\n')
         assert main(["config"]) == 0
         out, err = capsys.readouterr()
-        assert tomlkit.parse(out)["query"]["limit"] == "x"
+        assert _d(tomlkit.parse(out))["query"]["limit"] == "x"
         assert "Unknown config key" in err and "unknown_key" in err
         assert "query.limit" in err and "expects int" in err
 
@@ -174,7 +183,7 @@ class TestSchema:
         _w(config_dir, '[serve]\nhost = "0.0.0.0"\n')
         assert main(["config"]) == 0
         out, err = capsys.readouterr()
-        assert tomlkit.parse(out)["serve"]["host"] == "0.0.0.0"
+        assert _d(tomlkit.parse(out))["serve"]["host"] == "0.0.0.0"
         assert err == ""
 
     def test_config_accepts_its_own_sync_state_keys(self, config_dir, capsys):
@@ -186,7 +195,7 @@ class TestSchema:
         update_last_sent("box", "2026-03-22T15:00:00Z", filter_signature="s")
         assert main(["config"]) == 0
         out, err = capsys.readouterr()
-        assert tomlkit.parse(out)["sync"]["remotes"]["box"] == {
+        assert _d(tomlkit.parse(out))["sync"]["remotes"]["box"] == {
             "host": "box.local",
             "path": "/data/db",
             "last_push": "2026-01-01T00:00:00Z", "last_push_filters": "p",
@@ -205,7 +214,7 @@ class TestSchema:
     def test_ensure_parent(self):
         doc = tomlkit.document()
         _ensure_parent_table(doc, ["sync", "remotes", "leaf"])
-        assert "remotes" in doc["sync"]
+        assert "remotes" in _d(doc)["sync"]
         with pytest.raises(ValueError, match="is not a table"):
             _ensure_parent_table(tomlkit.parse('search = "x"\n'), ["search", "f"])
 
@@ -219,7 +228,7 @@ class TestConfigCRUD:
     def test_load(self, config_dir, caplog):
         assert len(load_config()) == 0
         _w(config_dir, '[serve]\nhost = "localhost"\n')
-        assert load_config()["serve"]["host"] == "localhost"
+        assert _d(load_config())["serve"]["host"] == "localhost"
         _w(config_dir, "invalid [ toml")
         with caplog.at_level("WARNING", logger="siftd.config"):
             assert len(load_config()) == 0
@@ -263,32 +272,32 @@ class TestConfigCRUD:
 
     def test_coercion_roundtrip(self, config_dir):
         set_config("ingestion.filter_binary", "false")
-        assert load_config()["ingestion"]["filter_binary"] is False
+        assert _d(load_config())["ingestion"]["filter_binary"] is False
         set_config("ingestion.filter_binary", "true")
-        assert load_config()["ingestion"]["filter_binary"] is True
+        assert _d(load_config())["ingestion"]["filter_binary"] is True
         set_config("serve.host", "localhost")
-        assert isinstance(load_config()["serve"]["host"], str)
+        assert isinstance(_d(load_config())["serve"]["host"], str)
 
 
 class TestConfigListOps:
     def test_append_lifecycle(self, config_dir):
         assert append_config_list(_L, "/a") is True
-        assert load_config()["adapters"]["claude_code"]["locations"] == ["/a"]
+        assert _d(load_config())["adapters"]["claude_code"]["locations"] == ["/a"]
         assert append_config_list(_L, "/a") is False  # dedup
         assert append_config_list(_L, "/b") is True
-        assert "/b" in load_config()["adapters"]["claude_code"]["locations"]
+        assert "/b" in _d(load_config())["adapters"]["claude_code"]["locations"]
 
     def test_append_corrupt(self, config_dir):
         _w(config_dir, "invalid [ toml")
         assert append_config_list(_L, "/new") is True
-        assert load_config()["adapters"]["claude_code"]["locations"] == ["/new"]
+        assert _d(load_config())["adapters"]["claude_code"]["locations"] == ["/new"]
 
     def test_remove_lifecycle(self, config_dir):
         _w(config_dir, '[adapters.claude_code]\nlocations = ["a", "b", "a"]\n')
         assert remove_config_list(_L, "a") is True
-        assert load_config()["adapters"]["claude_code"]["locations"] == ["b"]
+        assert _d(load_config())["adapters"]["claude_code"]["locations"] == ["b"]
         assert remove_config_list(_L, "b") is True
-        assert load_config()["adapters"]["claude_code"]["locations"] == []
+        assert _d(load_config())["adapters"]["claude_code"]["locations"] == []
         assert remove_config_list(_L, "b") is False
 
     @pytest.mark.parametrize("fn", [append_config_list, remove_config_list])
@@ -433,12 +442,14 @@ class TestSyncRemotes:
         set_remote_auth("alcove", {"token": "abc"})
         assert get_sync_remotes()[0]["auth"] == {"token": "abc"}
         set_sync_remote("alcove", None, "/data/siftd.db")  # remove host
-        assert get_sync_remote("alcove")["host"] is None
+        alcove = get_sync_remote("alcove")
+        assert alcove is not None and alcove["host"] is None
         assert remove_sync_remote("alcove") is True
         assert len(get_sync_remotes()) == 0
         # No host from start
         set_sync_remote("local", None, "/tmp/siftd.db")
-        assert get_sync_remote("local")["host"] is None
+        local = get_sync_remote("local")
+        assert local is not None and local["host"] is None
         # Remove nonexistent name
         assert remove_sync_remote("nonexistent") is False
 
@@ -468,6 +479,7 @@ class TestSyncRemotes:
         update_last_pull("box", "2026-03-21T12:00:00Z", filter_signature="q")
         update_last_sent("box", "2026-03-22T15:00:00Z", filter_signature="s")
         remote = get_sync_remote("box")
+        assert remote is not None
         assert remote["last_sent"] == "2026-03-22T15:00:00Z"
         assert (remote["last_push_filters"], remote["last_pull_filters"], remote["last_sent_filters"]) == ("p", "q", "s")
         assert remote["last_push"] == "2026-01-01T00:00:00Z"
@@ -491,16 +503,13 @@ class TestSyncRemotes:
 
 class TestSyncTimeouts:
     def test_hardcoded_defaults(self, config_dir):
-        from siftd.config import get_sync_timeouts
         assert get_sync_timeouts() == (30, 600)
 
     def test_sync_global(self, config_dir):
-        from siftd.config import get_sync_timeouts
         _w(config_dir, "[sync]\nconnect_timeout_s = 15\ncommand_timeout_s = 900\n")
         assert get_sync_timeouts() == (15, 900)
 
     def test_transport_overrides_global(self, config_dir):
-        from siftd.config import get_sync_timeouts
         _w(config_dir, (
             "[sync]\nconnect_timeout_s = 15\ncommand_timeout_s = 900\n"
             "[sync.ssh]\nconnect_timeout_s = 20\ncommand_timeout_s = 1200\n"
@@ -510,7 +519,6 @@ class TestSyncTimeouts:
         assert get_sync_timeouts(transport="http") == (15, 900)
 
     def test_per_remote_overrides_transport(self, config_dir):
-        from siftd.config import get_sync_timeouts
         _w(config_dir, (
             "[sync.ssh]\nconnect_timeout_s = 20\ncommand_timeout_s = 300\n"
             "[sync.remotes.alcove]\ncommand_timeout_s = 900\n"
@@ -519,7 +527,6 @@ class TestSyncTimeouts:
         assert get_sync_timeouts("alcove", "ssh") == (20, 900)
 
     def test_per_remote_transport_overrides_all(self, config_dir):
-        from siftd.config import get_sync_timeouts
         _w(config_dir, (
             "[sync]\nconnect_timeout_s = 10\ncommand_timeout_s = 300\n"
             "[sync.ssh]\ncommand_timeout_s = 600\n"
@@ -529,19 +536,16 @@ class TestSyncTimeouts:
         assert get_sync_timeouts("alcove", "ssh") == (5, 1800)
 
     def test_partial_override(self, config_dir):
-        from siftd.config import get_sync_timeouts
         _w(config_dir, "[sync.remotes.box.ssh]\ncommand_timeout_s = 120\n")
         # connect falls through all layers to hardcoded default
         assert get_sync_timeouts("box", "ssh") == (30, 120)
 
     def test_bad_values_ignored(self, config_dir):
-        from siftd.config import get_sync_timeouts
         _w(config_dir, '[sync]\nconnect_timeout_s = "bad"\ncommand_timeout_s = 100\n')
         # bad connect falls through to hardcoded, command resolves normally
         assert get_sync_timeouts() == (30, 100)
 
     def test_nonexistent_remote(self, config_dir):
-        from siftd.config import get_sync_timeouts
         _w(config_dir, "[sync.ssh]\ncommand_timeout_s = 400\n")
         assert get_sync_timeouts("nonexistent", "ssh") == (30, 400)
 

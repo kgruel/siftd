@@ -58,7 +58,7 @@ class RemoteBackend:
         self.model = model
         # int once known; None only until the first response is learned (ollama/custom
         # with no preset default). Typed int for EmbeddingBackend protocol conformance.
-        self.dimension: int = dimension  # type: ignore[assignment]
+        self.dimension: int = dimension
         self._url = base_url.rstrip("/") + "/embeddings"
         self._intent_style = intent_style
         self._max_batch = max(1, max_batch)
@@ -234,6 +234,10 @@ def build_remote_backend(settings: BackendSettings) -> RemoteBackend:
     if not model:
         raise EmbeddingConfigError(
             f"embed.backend = {name!r} requires embed.model (no preset default)"
+        )
+    if preset.requires_api_key and not settings.api_key.strip():
+        raise EmbeddingConfigError(
+            f"embed.backend = {name!r} requires embed.api_key"
         )
 
     api_key = ""

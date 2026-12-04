@@ -9,8 +9,8 @@ pytestmark = pytest.mark.embeddings
 
 pytest.importorskip("fastembed")
 
-from siftd.cli.embed import cmd_embed
-from siftd.storage.sqlite import (
+from siftd.cli.embed import cmd_embed  # noqa: E402
+from siftd.storage.sqlite import (  # noqa: E402
     create_database,
     get_or_create_harness,
     get_or_create_model,
@@ -24,9 +24,15 @@ from siftd.storage.sqlite import (
 
 
 def make_args(**kwargs):
-    defaults = {"db": None, "embed_db": None, "rebuild": False, "status": False, "json": False}
+    defaults = {"db": None, "embed_db": None, "rebuild": False, "status": False, "json": False, "clear": False}
     defaults.update(kwargs)
     return argparse.Namespace(**defaults)
+
+
+@pytest.fixture(autouse=True)
+def _enable_fastembed():
+    from siftd.config import set_config
+    set_config("embed.backend", "fastembed")
 
 
 @pytest.fixture
@@ -117,13 +123,16 @@ def test_embed_missing_db(tmp_path, capsys):
 
 
 def test_embed_no_backend_configured(main_db, tmp_path, monkeypatch, capsys):
+    from siftd.config import set_config
+
     edb = tmp_path / "embed.db"
+    set_config("embed.backend", "")
     monkeypatch.setattr("siftd.api.embeddings_available", lambda: False, raising=False)
     rc = cmd_embed(make_args(db=str(main_db), embed_db=str(edb)))
     assert rc == 1
     err = capsys.readouterr().err
-    assert "No embedding backend is configured" in err
-    assert "siftd install embed" in err or "embed.backend" in err
+    assert "embedding backend" in err.lower()
+    assert "embed.backend" in err or "embed-local" in err
 
 
 def test_embed_v1_index_rebuild_hint(main_db, tmp_path, capsys):
@@ -181,7 +190,7 @@ def test_embed_first_build_surfaces_egress_notice(main_db, tmp_path, capsys, mon
 
     conn = open_embeddings_db(edb, read_only=True)
     try:
-        assert get_meta(conn, "auto_index_egress_notified") == "1"  # burned after success
+        assert get_meta(conn, "auto_index_egress_notified") == "remote:voyage:api.voyageai.com"  # burned after success
     finally:
         conn.close()
 
@@ -216,3 +225,65 @@ def test_embed_failed_build_does_not_burn_the_notice_flag(main_db, tmp_path, cap
         assert get_meta(conn, "auto_index_egress_notified") is None  # not burned on failure
     finally:
         conn.close()
+
+
+def test_embed_clear_removes_index_and_reports_bytes(main_db, tmp_path, capsys):
+    edb = tmp_path / "embed.db"
+    cmd_embed(make_args(db=str(main_db), embed_db=str(edb)))
+    assert edb.exists()
+
+    rc = cmd_embed(make_args(db=str(main_db), embed_db=str(edb), clear=True))
+    assert rc == 0
+    assert not edb.exists()
+    cap1 = capsys.readouterr()
+    assert "Cleared embeddings index" in (cap1.out + cap1.err)
+
+    rc = cmd_embed(make_args(db=str(main_db), embed_db=str(edb), clear=True))
+    assert rc == 0
+    cap2 = capsys.readouterr()
+    assert "No embeddings index" in (cap2.out + cap2.err)
+
+    # Test --clear --json
+    cmd_embed(make_args(db=str(main_db), embed_db=str(edb)))
+    capsys.readouterr()
+    rc = cmd_embed(make_args(db=str(main_db), embed_db=str(edb), clear=True, json=True))
+    assert rc == 0
+    data = json.loads(capsys.readouterr().out)
+    assert data["cleared"] is True
+    assert "bytes_freed" in data
+    assert "path" in data
+
+
+def test_embed_unpaired_custom_db_errors(main_db, capsys):
+    from siftd.config import set_config
+    set_config("db.path", "")
+    rc = cmd_embed(make_args(db=str(main_db), embed_db=None))
+    assert rc == 1
+    assert "no paired embeddings database" in capsys.readouterr().err.lower()
+
+
+def test_embed_clear_refuses_main_conversation_db(main_db, capsys):
+    from siftd.cli import main
+
+    rc = main(["--db", str(main_db), "embed", "--embed-db", str(main_db), "--clear"])
+    assert rc == 2
+    assert main_db.exists()
+    err = capsys.readouterr().err
+    assert "conversation database" in err.lower()
+
+
+def test_embed_clear_refuses_symlink_and_names_real_target(main_db, tmp_path, capsys):
+    from siftd.cli import main
+
+    edb = tmp_path / "embed.db"
+    cmd_embed(make_args(db=str(main_db), embed_db=str(edb)))
+    capsys.readouterr()
+
+    link = tmp_path / "embed-link.db"
+    link.symlink_to(edb)
+    rc = main(["--db", str(main_db), "embed", "--embed-db", str(link), "--clear"])
+    assert rc == 2
+    assert link.is_symlink()
+    assert edb.exists()
+    err = capsys.readouterr().err
+    assert str(edb.resolve()) in err

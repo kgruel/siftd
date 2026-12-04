@@ -339,11 +339,11 @@ class TestInstallHelpers:
     def test_install_hint_and_commands(self, monkeypatch):
         monkeypatch.setattr("siftd.cli.install.detect_install_method", lambda: "editable")
         monkeypatch.setattr("siftd.cli.install._pip_cmd", lambda: "pip")
-        assert "pip install -e" in install_hint("embed")
+        assert "pip install -e" in install_hint("embed-local")
 
         monkeypatch.setattr("siftd.cli.install.detect_install_method", lambda: "uv_tool_editable")
         monkeypatch.setattr("siftd.cli.install._editable_source_url", lambda: "file:///tmp/src")
-        assert "uv tool install -e '/tmp/src[embed]'" in install_hint("embed")
+        assert "uv tool install -e '/tmp/src[embed-local]'" in install_hint("embed-local")
 
         cmds = _install_commands("serve", source_path="/tmp/src")
         assert "uv_tool_editable" in cmds
@@ -357,13 +357,14 @@ class TestInstallHelpers:
     def test_install_extras(self, monkeypatch, capsys, tmp_path, case, code):
         real_find_spec = importlib.util.find_spec
         available = {"fastembed"} if case in {"already", "preserve"} else set()
-        extra = "serve" if case == "preserve" else "embed"
+        extra = "serve" if case == "preserve" else "embed-local"
         monkeypatch.setattr(
             importlib.util, "find_spec",
             lambda name, *a, **kw: (
                 ModuleSpec(name, loader=None, is_package=True) if name in available else None
             ) if name in {"fastembed", "litestar", "mcp"} else real_find_spec(name, *a, **kw),
         )
+        monkeypatch.setattr("siftd.cli.install._warm_local_model", lambda: None)
         tool = "pipx/venvs/siftd" if case == "missing-pipx" else "uv/tools/siftd"
         prefix = tmp_path if case in {"unknown", "editable-no-root", "dry-run", "editable"} else tmp_path / tool
         monkeypatch.setattr("sys.prefix", str(prefix))
@@ -396,24 +397,24 @@ class TestInstallHelpers:
         if case in {"already", "unknown", "editable-no-root", "dry-run"}:
             assert commands == []
         elif case == "missing-pipx":
-            assert commands == [(["pipx", "install", "siftd[embed]", "--force"], None)]
+            assert commands == [(["pipx", "install", "siftd[embed-local]", "--force"], None)]
         elif case == "editable":
-            assert commands == [(["uv", "pip", "install", "-e", ".[embed]"], str(tmp_path))]
+            assert commands == [(["uv", "pip", "install", "-e", ".[embed-local]"], str(tmp_path))]
             assert str(tmp_path) in out
         else:
-            spec = "siftd[embed,serve]" if case == "preserve" else "siftd[embed]"
+            spec = "siftd[embed-local,serve]" if case == "preserve" else "siftd[embed-local]"
             assert commands == [(["uv", "tool", "install", spec, "--force"], None)]
         if code:
             assert err and "siftd search" not in out
         elif case == "dry-run":
-            assert "uv pip install -e '.[embed]'" in out and str(tmp_path) in out
+            assert "uv pip install -e '.[embed-local]'" in out and str(tmp_path) in out
             assert err == ""
         elif case == "unverified":
             assert "dependencies not detected" in err and "siftd search" not in out
         elif case == "preserve":
             assert "siftd serve" in out and err == ""
         else:
-            assert "siftd embed" in out and "siftd search" in out
+            assert "siftd config set embed.backend fastembed" in out and "siftd embed" in out and "siftd search" in out
             assert ("already installed" if case == "already" else "installed successfully") in out
             assert err == ""
 
@@ -521,15 +522,112 @@ class TestInstallRemainingBranches:
         assert _install_skill(_make_skill_args(harness="rel")) == 0
         assert (tmp_path / "rel-dir" / "r.md").exists()
 
-    def test_cmd_install_dispatch(self, monkeypatch):
+    def test_cmd_install_dispatch(self, monkeypatch, capsys):
         monkeypatch.setattr("siftd.cli.install._install_embed", lambda args: 11)
         monkeypatch.setattr("siftd.cli.install._install_serve", lambda args: 12)
         monkeypatch.setattr("siftd.cli.install._install_skill", lambda args: 13)
         monkeypatch.setattr("siftd.cli.install._install_plugin", lambda args: 14)
+        assert cmd_install(SimpleNamespace(extra="embed-local")) == 11
         assert cmd_install(SimpleNamespace(extra="embed")) == 11
+        err = capsys.readouterr().err
+        assert "deprecated" in err.lower() or "removed in 1.0.0" in err
         assert cmd_install(SimpleNamespace(extra="serve")) == 12
         assert cmd_install(SimpleNamespace(extra="skill")) == 13
         assert cmd_install(SimpleNamespace(extra="plugin")) == 14
+
+    def test_install_embed_deprecated_alias_installs_embed_local(self, monkeypatch, capsys, tmp_path):
+        real_find_spec = importlib.util.find_spec
+        available = set()
+        monkeypatch.setattr(
+            importlib.util, "find_spec",
+            lambda name, *a, **kw: (
+                ModuleSpec(name, loader=None, is_package=True) if name in available else None
+            ) if name in {"fastembed", "litestar", "mcp"} else real_find_spec(name, *a, **kw),
+        )
+        monkeypatch.setattr("siftd.cli.install._warm_local_model", lambda: None)
+        tool = "uv/tools/siftd"
+        prefix = tmp_path / tool
+        monkeypatch.setattr("sys.prefix", str(prefix))
+        monkeypatch.setattr("sys.base_prefix", str(prefix))
+        metadata = tmp_path / "siftd-1.0.dist-info"
+        metadata.mkdir()
+        (metadata / "METADATA").write_text("Name: siftd\nVersion: 1.0\n")
+        monkeypatch.syspath_prepend(str(tmp_path))
+        monkeypatch.setattr("shutil.which", lambda name: "/bin/uv" if name == "uv" else None)
+        commands = []
+
+        def run(argv, *, cwd=None, **kwargs):
+            commands.append((argv, cwd))
+            available.add("fastembed")
+            return subprocess.CompletedProcess(argv, 0)
+
+        monkeypatch.setattr(subprocess, "run", run)
+        assert main(["install", "embed"]) == 0
+        assert commands == [(["uv", "tool", "install", "siftd[embed-local]", "--force"], None)]
+        err = capsys.readouterr().err
+        assert "Extra 'embed' is deprecated and will be removed in 1.0.0." in err
+        assert "siftd install embed-local" in err
+
+    @pytest.mark.parametrize("case", ["already", "verified", "dry-run-not-installed", "dry-run-already-installed", "nonzero", "unverified"])
+    def test_install_embed_local_warms_model_unless_dry_run_or_failed(self, monkeypatch, tmp_path, case):
+        real_find_spec = importlib.util.find_spec
+        already_installed = case in {"already", "dry-run-already-installed"}
+        available = {"fastembed"} if already_installed else set()
+        monkeypatch.setattr(
+            importlib.util, "find_spec",
+            lambda name, *a, **kw: (
+                ModuleSpec(name, loader=None, is_package=True) if name in available else None
+            ) if name == "fastembed" else real_find_spec(name, *a, **kw),
+        )
+        tool = "uv/tools/siftd"
+        prefix = tmp_path / tool
+        monkeypatch.setattr("sys.prefix", str(prefix))
+        monkeypatch.setattr("sys.base_prefix", str(prefix))
+        metadata = tmp_path / "siftd-1.0.dist-info"
+        metadata.mkdir()
+        (metadata / "METADATA").write_text("Name: siftd\nVersion: 1.0\n")
+        monkeypatch.syspath_prepend(str(tmp_path))
+        monkeypatch.setattr("shutil.which", lambda name: "/bin/uv" if name == "uv" else None)
+
+        def run(argv, *, cwd=None, **kwargs):
+            if case == "verified":
+                available.add("fastembed")
+            rc = 7 if case == "nonzero" else 0
+            return subprocess.CompletedProcess(argv, rc)
+
+        monkeypatch.setattr(subprocess, "run", run)
+
+        warm_calls = []
+        monkeypatch.setattr("siftd.cli.install._warm_local_model", lambda: warm_calls.append(1))
+
+        dry_run = case.startswith("dry-run")
+        main(["install", "embed-local", *(["--dry-run"] if dry_run else [])])
+
+        if case in {"already", "verified"}:
+            assert len(warm_calls) == 1
+        else:
+            assert len(warm_calls) == 0
+
+    def test_warm_local_model_failure_warns_gracefully(self, monkeypatch, capsys, tmp_path):
+        from siftd.cli.install import _warm_local_model
+        monkeypatch.delenv("SIFTD_SKIP_MODEL_WARM", raising=False)
+        monkeypatch.setenv("FASTEMBED_CACHE_PATH", str(tmp_path / "fastembed"))
+        monkeypatch.setitem(
+            __import__("sys").modules,
+            "fastembed",
+            SimpleNamespace(TextEmbedding=lambda **kw: (_ for _ in ()).throw(OSError("HF blocked")))
+        )
+        _warm_local_model()
+        err = capsys.readouterr().err
+        assert "Could not pre-download local embedding model" in err
+        assert "HF_ENDPOINT" in err
+        assert "embed.model_path" in err
+
+        monkeypatch.setenv("SIFTD_SKIP_MODEL_WARM", "1")
+        monkeypatch.delitem(__import__("sys").modules, "fastembed", raising=False)
+        _warm_local_model()
+        assert "fastembed" not in __import__("sys").modules
+        assert capsys.readouterr().err == ""
 
     def test_remaining_error_and_edge_branches(self, tmp_path, monkeypatch, capsys):
         # detect_install_method unknown via distribution failure
