@@ -1904,7 +1904,7 @@ def build_data_parser(subparsers) -> None:
         epilog="""examples:
   siftd backfill                    # backfill response attributes (cache tokens)
   siftd backfill --shell-tags       # categorize shell commands as shell:git, shell:test, etc.
-  siftd backfill --derivative-tags  # mark siftd-generated conversations
+  siftd backfill --derivative-tags  # tag derivative exchanges and convert legacy tags
   siftd backfill --filter-binary    # filter binary content from existing blobs
   siftd backfill --filter-binary --dry-run  # preview what would be filtered
   siftd backfill --git-remote       # backfill git remote URLs for workspaces missing them
@@ -1914,7 +1914,7 @@ def build_data_parser(subparsers) -> None:
     p_backfill.add_argument("--models", action="store_true", help="Re-parse raw model names to canonical form (e.g. claude-haiku-4.5 -> claude-haiku-4-5)")
     p_backfill.add_argument("--pricing", action="store_true", help="Reproject the pricing reference and rebuild the cost rollup (run after editing pricing.toml)")
     p_backfill.add_argument("--shell-tags", action="store_true", help="Tag shell.execute calls with shell:* categories")
-    p_backfill.add_argument("--derivative-tags", action="store_true", help="Tag conversations containing siftd search/query as siftd:derivative")
+    p_backfill.add_argument("--derivative-tags", action="store_true", help="Tag derivative exchanges and convert re-derivable legacy conversation tags")
     p_backfill.add_argument("--filter-binary", action="store_true", help="Filter binary content (images, base64) from existing blobs")
     p_backfill.add_argument("--git-remote", action="store_true", help="Backfill git remote URLs for workspaces missing them (use 'siftd migrate --merge-workspaces' to also collapse duplicates)")
     p_backfill.add_argument("--dry-run", action="store_true", help="Preview changes without applying (use with --filter-binary or --git-remote)")

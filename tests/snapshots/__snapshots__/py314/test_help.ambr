@@ -151,8 +151,8 @@
     --pricing          Reproject the pricing reference and rebuild the cost rollup
                        (run after editing pricing.toml)
     --shell-tags       Tag shell.execute calls with shell:* categories
-    --derivative-tags  Tag conversations containing siftd search/query as
-                       siftd:derivative
+    --derivative-tags  Tag derivative exchanges and convert re-derivable legacy
+                       conversation tags
     --filter-binary    Filter binary content (images, base64) from existing blobs
     --git-remote       Backfill git remote URLs for workspaces missing them (use
                        'siftd migrate --merge-workspaces' to also collapse
@@ -165,7 +165,8 @@
       # backfill response attributes (cache tokens)
     siftd backfill --shell-tags
       # categorize shell commands as shell:git, shell:test, etc.
-    siftd backfill --derivative-tags  # mark siftd-generated conversations
+    siftd backfill --derivative-tags
+      # tag derivative exchanges and convert legacy tags
     siftd backfill --filter-binary    # filter binary content from existing blobs
     siftd backfill --filter-binary --dry-run  # preview what would be filtered
     siftd backfill --git-remote
@@ -771,8 +772,8 @@
                               1.15)
     --no-exclude-active       Include results from active sessions (excluded by
                               default)
-    --include-derivative      Include derivative conversations (siftd search/query
-                              results)
+    --include-derivative      Include derivative exchanges (turns that retrieved
+                              from siftd)
   
   Auto-selects the engine: hybrid (FTS5 + semantic) when an embedding
   backend is configured, else FTS5 keyword search. Set embed.backend for a remote

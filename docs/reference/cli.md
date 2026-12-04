@@ -189,8 +189,8 @@ RANKING
                             1.15)
   --no-exclude-active       Include results from active sessions (excluded by
                             default)
-  --include-derivative      Include derivative conversations (siftd search/query
-                            results)
+  --include-derivative      Include derivative exchanges (turns that retrieved
+                            from siftd)
 
 Auto-selects the engine: hybrid (FTS5 + semantic) when an embedding
 backend is configured, else FTS5 keyword search. Set embed.backend for a remote
