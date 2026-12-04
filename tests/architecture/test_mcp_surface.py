@@ -18,14 +18,17 @@ from mcp.server.fastmcp import FastMCP
 
 from siftd.mcp.read import register_reads
 from siftd.mcp.search import register_search
+from siftd.mcp.tags import register_tags
 
 TOOL_INPUTS: dict[str, frozenset[str]] = {
     "search": frozenset({"q", "workspace", "since", "before", "tag", "n", "view"}),
     "list_conversations": frozenset({"n", "workspace", "model", "since", "before", "tag"}),
     "show": frozenset({"id", "at_turn", "around", "from_end", "turns", "chars", "tools", "thinking"}),
+    "tag": frozenset({"tags", "exchange"}),
 }
 
 READ_ONLY_TOOLS = frozenset({"search", "list_conversations", "show"})
+WRITE_TOOLS = frozenset({"tag"})
 
 
 def _registered_tools():
@@ -33,6 +36,7 @@ def _registered_tools():
     dummy_db = Path("/nonexistent/siftd.db")
     register_search(server, dummy_db)
     register_reads(server, dummy_db)
+    register_tags(server, dummy_db)
     return {tool.name: tool for tool in asyncio.run(server.list_tools())}
 
 
@@ -55,6 +59,18 @@ def test_mcp_retrieval_tools_have_readonly_annotations():
         assert tool.annotations is not None, f"MCP tool {name!r} must set ToolAnnotations"
         assert tool.annotations.title == tool.title
         assert tool.annotations.readOnlyHint is True, f"MCP tool {name!r} must set readOnlyHint=True"
+        assert tool.annotations.openWorldHint is False, f"MCP tool {name!r} must set openWorldHint=False"
+
+
+def test_mcp_write_tools_have_non_readonly_annotations():
+    tools = _registered_tools()
+    assert READ_ONLY_TOOLS | WRITE_TOOLS == set(tools)
+    for name in WRITE_TOOLS:
+        tool = tools[name]
+        assert tool.title, f"MCP tool {name!r} must set a title"
+        assert tool.annotations is not None, f"MCP tool {name!r} must set ToolAnnotations"
+        assert tool.annotations.title == tool.title
+        assert tool.annotations.readOnlyHint is False, f"MCP tool {name!r} must set readOnlyHint=False"
         assert tool.annotations.openWorldHint is False, f"MCP tool {name!r} must set openWorldHint=False"
 
 
@@ -81,4 +97,5 @@ def test_allowlist_only_shrinks():
         "search": {"q", "workspace", "since", "before", "tag", "n", "view"},
         "list_conversations": {"n", "workspace", "model", "since", "before", "tag"},
         "show": {"id", "at_turn", "around", "from_end", "turns", "chars", "tools", "thinking"},
+        "tag": {"tags", "exchange"},
     }, "TOOL_INPUTS is shrink-only: new MCP tool inputs require explicit review."

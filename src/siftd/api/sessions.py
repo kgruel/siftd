@@ -3,8 +3,12 @@
 Exposes live session registration and pending tag operations to CLI.
 """
 
+import os
 import sqlite3
+from pathlib import Path
 
+from siftd.paths import db_path as _default_db_path
+from siftd.paths import session_id_file as _session_id_file
 from siftd.storage.sessions import (
     DISCARDABLE_KIND,
     PendingTagRecovery,
@@ -25,17 +29,54 @@ from siftd.storage.sessions import (
 from siftd.storage.sessions import (
     register_session as _register_session,
 )
+from siftd.storage.sqlite import open_database as _open_database
 
 __all__ = [
     "DISCARDABLE_KIND",
     "PendingTagRecovery",
     "UnresolvedKind",
+    "detect_current_session",
     "find_active_session",
     "is_session_registered",
     "queue_tag",
     "recover_pending_tags",
     "register_session",
 ]
+
+
+def detect_current_session(
+    workspace_path: str | None = None,
+    *,
+    db: Path | None = None,
+) -> str | None:
+    """Return the active session ID for a workspace, or None.
+
+    Checks two sources:
+    1. Session ID file (~/.local/state/siftd/sessions/<hash>/session-id)
+    2. Active sessions table in the database (fallback)
+    """
+    resolved_workspace = str(Path(workspace_path or os.getcwd()).resolve())
+
+    sid_file = _session_id_file(resolved_workspace)
+    if sid_file.exists():
+        session_id = sid_file.read_text().strip()
+        if session_id:
+            return session_id
+
+    target_db = db if db is not None else _default_db_path()
+    try:
+        if target_db.exists():
+            conn = _open_database(target_db, read_only=True)
+            try:
+                session_id = _find_active_session(conn, resolved_workspace)
+                if session_id:
+                    return session_id
+            finally:
+                conn.close()
+    except Exception:
+        pass
+
+    return None
 
 
 def register_session(

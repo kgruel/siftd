@@ -10,6 +10,7 @@ from mcp.server.fastmcp import FastMCP
 from siftd.domain import Conversation
 from siftd.mcp.read import register_reads
 from siftd.mcp.search import register_search
+from siftd.mcp.tags import register_tags
 from siftd.storage.fts import rebuild_fts_index
 from siftd.storage.sqlite import create_database, store_conversation
 from siftd.storage.usage_rollup import rebuild_rollups
@@ -20,6 +21,7 @@ def make_server(db: Path) -> FastMCP:
     server = FastMCP("siftd")
     register_search(server, db)
     register_reads(server, db)
+    register_tags(server, db)
     return server
 
 

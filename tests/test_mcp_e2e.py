@@ -87,7 +87,7 @@ def test_stdio_smoke(tmp_path):
 
                     tools = await request("tools/list")
                     assert {tool["name"] for tool in tools["tools"]} == {
-                        "search", "show", "list_conversations",
+                        "search", "show", "list_conversations", "tag",
                     }
 
                     result = await request(

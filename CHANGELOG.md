@@ -9,10 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- `siftd mcp` exposes local search, conversation listing, and conversation or event detail over stdio. Install the optional SDK with `siftd install mcp`.
+- `siftd mcp` exposes local search, conversation listing, conversation or event detail, and live session tagging (`tag`) over stdio. Install the optional SDK with `siftd install mcp`.
 
 ### Changed
 
+- Added the MCP `tag` tool (queueing conversation- or exchange-level tags on the active registered session, refusing reserved `siftd:`/`shell:` prefixes) and moved current-session detection into `siftd.api.sessions.detect_current_session`.
 - Trimmed the MCP tool schemas (`search`, `list_conversations`, `show`) to the core retrieval surface, added read-only tool annotations, centralized MCP error translation through `translate_mcp_errors()`, and added the `tests/architecture/test_mcp_surface.py` schema ratchet.
 - Moved MCP search compaction, thread result handling, and `show` content previewing into `siftd.serialization`, keeping `siftd.mcp` to tool registration, argument mapping, and error translation.
 - Included the `mcp` extra in the `dev` dependency group so MCP tests run unconditionally in local dev and CI, and split MCP test coverage into focused in-process tests under `tests/mcp/` plus a single real-stdio smoke test in `tests/test_mcp_e2e.py`.

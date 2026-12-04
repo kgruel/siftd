@@ -13,55 +13,16 @@ from siftd.api import (
     open_database,
     rename_tag_safe,
 )
-from siftd.api.sessions import is_session_registered
+from siftd.api.sessions import detect_current_session, is_session_registered
 from siftd.api.sessions import queue_tag as queue_pending_tag
 from siftd.api.target_ref import LAST_MARKER_KINDS
 from siftd.cli._common import print_ambiguous_error, resolve_db, usage_error
 from siftd.output import fmt_count, status
 from siftd.output._id_format import short_id
-from siftd.paths import ensure_dirs, session_id_file
+from siftd.paths import ensure_dirs
 
 # Subcommand names that can never collide with ULIDs (26-char base32).
 _TAG_SUBCOMMANDS = frozenset({"apply", "remove", "list", "rename", "delete"})
-
-
-def _detect_current_session() -> str | None:
-    """Return the session ID for the current workspace, or None.
-
-    Checks two sources:
-    1. Session ID file (~/.local/state/siftd/sessions/<hash>/session-id)
-    2. Active sessions table in the database (fallback)
-    """
-    import os
-
-    workspace_path = str(Path(os.getcwd()).resolve())
-
-    # Primary: check session-id file (written by session-start hook)
-    sid_file = session_id_file(workspace_path)
-    if sid_file.exists():
-        session_id = sid_file.read_text().strip()
-        if session_id:
-            return session_id
-
-    # Fallback: check active_sessions table
-    try:
-        from siftd.api import open_database
-        from siftd.api.sessions import find_active_session
-        from siftd.paths import db_path
-
-        db = db_path()
-        if db.exists():
-            conn = open_database(db, read_only=True)
-            try:
-                session_id = find_active_session(conn, workspace_path)
-                if session_id:
-                    return session_id
-            finally:
-                conn.close()
-    except Exception:
-        pass
-
-    return None
 
 
 def _parse_tag_args(positional: list[str]) -> tuple[str, str, list[str]] | None:
@@ -628,7 +589,7 @@ def cmd_tag(args) -> int:
     # Resolve --current: auto-detect session, fall back to --last
     session_id = getattr(args, "session", None)
     if getattr(args, "current", False) and not session_id:
-        session_id = _detect_current_session()
+        session_id = detect_current_session(db=db)
         if session_id:
             status.info(f"Detected session: {session_id[:20]}...")
         else:

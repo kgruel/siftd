@@ -16,11 +16,13 @@ def cmd_mcp(args) -> int:
 
     from siftd.mcp.read import register_reads
     from siftd.mcp.search import register_search
+    from siftd.mcp.tags import register_tags
 
     db = resolve_db(args)
     server = FastMCP("siftd", instructions="Search past coding sessions and follow a hit with show.")
     register_search(server, db)
     register_reads(server, db)
+    register_tags(server, db)
     server.run(transport="stdio")
     return 0
 
