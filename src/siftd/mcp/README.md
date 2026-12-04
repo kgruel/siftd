@@ -1,9 +1,15 @@
 # siftd.mcp
 
-The client launches one stdio server per connection. All three tools use the
-database selected at startup. Register tool handlers here and use the API for
-retrieval and the shared serializers for result fields. Keep SDK imports behind
-the CLI command so users can run other commands with the base install.
+The client launches one stdio server per connection. All tools use the database
+selected at startup. Register tool handlers here, use the API for retrieval and
+the shared serializers for result fields, and keep tool inputs minimal (pinned
+by `tests/architecture/test_mcp_surface.py`).
+
+Keep SDK imports behind the CLI command (and lazy inside `translate_mcp_errors`)
+so users can run other commands with the base install. Tool handlers raise
+`UserInputError` or let `SiftdError` / `ValueError` propagate through
+`translate_mcp_errors()` rather than raising `ToolError` directly at call sites.
+Retrieval tools set `readOnlyHint=True` and `openWorldHint=False` annotations.
 
 Successful tools return structured content and a text representation through
 FastMCP. Stdout belongs to the protocol until the client closes stdin.

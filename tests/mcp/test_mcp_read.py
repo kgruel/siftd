@@ -49,18 +49,14 @@ def test_list_conversations_returns_all_ids(tmp_path):
     assert {row["id"] for row in listed["conversations"]} == set(ids)
 
 
-def test_list_conversations_respects_n_and_oldest_order(tmp_path):
+def test_list_conversations_respects_n_newest_first(tmp_path):
     db = tmp_path / "mcp.db"
     c_old = make_conversation(external_id="old", started_at="2024-01-01T10:00:00Z")
     c_new = make_conversation(external_id="new", started_at="2024-01-03T10:00:00Z")
-    old_id, new_id = seed_db(db, [c_old, c_new])
-    server = make_server(db)
+    _, new_id = seed_db(db, [c_old, c_new])
 
-    newest = call_tool(server, "list_conversations", n=1)
+    newest = call_tool(make_server(db), "list_conversations", n=1)
     assert [row["id"] for row in newest["conversations"]] == [new_id]
-
-    oldest = call_tool(server, "list_conversations", n=1, oldest=True)
-    assert [row["id"] for row in oldest["conversations"]] == [old_id]
 
 
 def test_list_conversations_filters_by_workspace_and_tags(tmp_path):
@@ -78,7 +74,7 @@ def test_list_conversations_filters_by_workspace_and_tags(tmp_path):
     by_ws = call_tool(server, "list_conversations", workspace="beta")
     assert [row["id"] for row in by_ws["conversations"]] == [c2_id]
 
-    by_tag = call_tool(server, "list_conversations", tag="pinned")
+    by_tag = call_tool(server, "list_conversations", tag=["pinned"])
     assert [row["id"] for row in by_tag["conversations"]] == [c1_id]
 
 
@@ -86,7 +82,7 @@ def test_list_conversations_filters_by_workspace_and_tags(tmp_path):
 def test_list_conversations_rejects_out_of_range_n(tmp_path, bad_n):
     db = tmp_path / "mcp.db"
     seed_db(db, [make_conversation()])
-    with pytest.raises(ToolError, match="between 1 and 100"):
+    with pytest.raises(ToolError):
         call_tool(make_server(db), "list_conversations", n=bad_n)
 
 
@@ -201,8 +197,8 @@ def test_show_event_previews_long_content_and_marks_truncated(tmp_path):
     [
         ({"id": "   "}, "conversation or event ID"),
         ({"id": "01ZZZZZZZZZZZZZZZZZZZZZZZZ"}, "No conversation or event matches"),
-        ({"id": "abc", "chars": 0}, "between 1 and 10000"),
-        ({"id": "abc", "chars": 10001}, "between 1 and 10000"),
+        ({"id": "abc", "chars": 0}, "greater than or equal to 1"),
+        ({"id": "abc", "chars": 10001}, "less than or equal to 10000"),
     ],
 )
 def test_show_rejects_invalid_inputs(tmp_path, kwargs, match):
@@ -241,6 +237,8 @@ def test_show_rejects_turn_window_options_on_event_id(tmp_path):
 
     with pytest.raises(ToolError, match="conversation ID"):
         call_tool(server, "show", id=event_id, at_turn=0)
+    with pytest.raises(ToolError, match="conversation ID"):
+        call_tool(server, "show", id=event_id, turns="-1:+1")
 
 
 def test_show_reports_ambiguous_prefix(tmp_path):
