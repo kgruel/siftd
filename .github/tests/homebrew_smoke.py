@@ -1,5 +1,3 @@
-"""Exercise the shipped formula and CLI together on a disposable macOS runner."""
-
 import hashlib
 import json
 import os
@@ -60,7 +58,7 @@ def smoke(tmp):
         .replace("@SHA256@", hashlib.sha256(sdist.read_bytes()).hexdigest())
     )
 
-    # Refuse existing taps. Initialize git ourselves so no global identity is needed.
+    # Refuse existing taps.
     run("brew", "tap-new", "--no-git", TAP)
     try:
         tap_dir = brew_path("--repository", TAP)
@@ -83,7 +81,6 @@ def smoke(tmp):
             enabled.add(extra)
             check_install(opt, version, enabled)
 
-        # Change only the formula revision; don't replay options on upgrade.
         version_line = f'  version "{version}"\n'
         assert contents.count(version_line) == 1
         formula.write_text(contents.replace(version_line, version_line + "  revision 1\n"))

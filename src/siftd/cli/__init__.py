@@ -391,7 +391,7 @@ def _run_cli(argv) -> int:
         return 0
     exit_code = args.func(args)
     if args.command in {"install", "upgrade"}:
-        return exit_code  # The installer may have replaced the running environment.
+        return exit_code
     from siftd.cli.upgrade import maybe_print_notice, maybe_start_check
 
     maybe_print_notice()

@@ -98,7 +98,6 @@ def embed_installed() -> bool:
 
 
 def _pip_install(method: str, *args: str) -> list[str]:
-    """Build a pip install command targeting the running interpreter."""
     if method == "pip_user":
         return [sys.executable, "-m", "pip", "install", "--user", *args]
     if shutil.which("uv"):
@@ -119,7 +118,6 @@ METHOD_LABELS: dict[str, str] = {
 
 
 def _uv_tool_env(prefix: Path, tool: dict) -> dict[str, str]:
-    """Use the manager and executable directories of this tool, not ambient defaults."""
     if prefix.name != "siftd":
         raise ValueError("unexpected uv tool directory name")
     (entry,) = tool["entrypoints"]
@@ -130,7 +128,6 @@ def _uv_tool_env(prefix: Path, tool: dict) -> dict[str, str]:
 
 
 def _pipx_tool_env(prefix: Path) -> dict[str, str]:
-    """Identify the active pipx home and the exposed executable that points into it."""
     if prefix.name != "siftd" or prefix.parent.name != "venvs":
         raise ValueError("unexpected pipx environment path")
     # Unlike uv, pipx records executables inside the venv, not their exposed paths.
@@ -141,12 +138,14 @@ def _pipx_tool_env(prefix: Path) -> dict[str, str]:
 
 
 def _uv_extra_install(prefix: Path, extras: set[str], *, editable: bool) -> tuple[list[str], dict[str, str]]:
-    """Extend a registry or local editable requirement without losing its install options."""
     with (prefix / "uv-receipt.toml").open("rb") as f:
         tool = tomllib.load(f)["tool"]
     if set(tool) - {"requirements", "entrypoints"}:
         raise ValueError("custom tool configuration")
-    (req,) = tool["requirements"]  # --with requirements cannot be discarded
+    requirements = tool["requirements"]
+    if len(requirements) != 1:
+        raise ValueError("expected a single tool requirement; cannot replay additional requirements")
+    req = requirements[0]
     source_key = "editable" if editable else "specifier"
     if req["name"] != "siftd" or set(req) - {"name", "extras", source_key}:
         raise ValueError("not a simple registry requirement")
@@ -165,32 +164,29 @@ def _uv_extra_install(prefix: Path, extras: set[str], *, editable: bool) -> tupl
     return ["uv", "tool", "install", *args], _uv_tool_env(prefix, tool)
 
 
-def _pipx_extra_install(prefix: Path, extras: set[str]) -> tuple[list[str], dict[str, str]]:
-    """Replay a standard pipx receipt only when the target and options are known."""
+def _pipx_replay_settings(prefix: Path) -> tuple[set[str], str, dict[str, str]]:
     data = json.loads((prefix / "pipx_metadata.json").read_text())
     main = data["main_package"]
-    if (
-        data["pipx_metadata_version"] not in {f"0.{v}" for v in range(4, 13)}
-        or data["injected_packages"] or data["venv_args"] or data.get("pinned")
-        or data.get("environment") not in {None, "siftd"} or not data.get("exposure_enabled", True)
-        or data.get("backend", "pip") not in {"pip", "uv"}
-        or main.get("lock_file") or main.get("cooldown_days") is not None or main.get("expected_apps")
-        or main.get("include_resources_from") or main.get("include_apps_from")
-        or main["package"] != "siftd" or main.get("pinned") or main.get("suffix")
-        or main["pip_args"] not in ([], ["--force-reinstall"])
-        or main["include_dependencies"] or not main["include_apps"]
-    ):
-        raise ValueError("custom pipx configuration")
+    if data["pipx_metadata_version"] not in {f"0.{v}" for v in range(4, 13)}:
+        raise ValueError("unsupported pipx receipt version")
+    if data["injected_packages"]:
+        raise ValueError("reinstall would discard injected packages")
+    if data.get("pinned") or main.get("pinned") or main.get("lock_file") or main.get("cooldown_days") is not None:
+        raise ValueError("cannot replay pipx pin, lock, or cooldown settings")
+    if data["venv_args"] or main["pip_args"] not in ([], ["--force-reinstall"]):
+        raise ValueError("cannot replay custom venv or pip arguments")
+    if (main["package"] != "siftd" or main.get("suffix") or data.get("environment") not in {None, "siftd"}
+            or data.get("backend", "pip") not in {"pip", "uv"}):
+        raise ValueError("unsupported pipx environment or backend")
+    if (not data.get("exposure_enabled", True) or not main["include_apps"] or main["include_dependencies"]
+            or main.get("expected_apps") or main.get("include_resources_from") or main.get("include_apps_from")):
+        raise ValueError("cannot replay custom app or resource exposure")
     match = re.fullmatch(
         r"siftd(?:\[([\w.-]+(?:,[\w.-]+)*)\])?(==[\w.+!-]+)?", main["package_or_url"],
     )
     if match is None:
         raise ValueError("not a simple registry requirement")
     requested, pin = match.groups()
-    if requested:
-        extras = extras.union(requested.split(","))
-    pkg = f"siftd[{','.join(sorted(extras))}]{pin or ''}"
-
     env = _pipx_tool_env(prefix)
     if "backend" in data:
         env["PIPX_DEFAULT_BACKEND"] = data["backend"]
@@ -200,6 +196,12 @@ def _pipx_extra_install(prefix: Path, extras: set[str]) -> tuple[list[str], dict
     if not Path(interpreter).is_absolute():
         raise ValueError("cannot identify original interpreter")
     env["PIPX_DEFAULT_PYTHON"] = interpreter
+    return set(requested.split(",")) if requested else set(), pin or "", env
+
+
+def _pipx_extra_install(prefix: Path, extras: set[str]) -> tuple[list[str], dict[str, str]]:
+    recorded, pin, env = _pipx_replay_settings(prefix)
+    pkg = f"siftd[{','.join(sorted(recorded | extras))}]{pin}"
     return ["pipx", "install", pkg, "--force"], env
 
 
@@ -212,14 +214,16 @@ def _brew_used_options(keg: Path) -> set[str]:
 
 
 def _brew_command(installed: set[str], extra: str | None = None) -> list[str] | None:
-    """Use the owning Brew and its keg receipt; None means the feature is already managed."""
-    keg = Path(sys.prefix).resolve().parent  # Cellar/siftd/<version>/libexec
+    prefix = Path(sys.prefix).resolve()
+    if not prefix.match("Cellar/siftd/*/libexec"):
+        raise ValueError(f"not a formula-owned libexec: {prefix}")
+    keg = prefix.parent
     options = _brew_used_options(keg)
     wanted = installed | ({extra} if extra else set())
     flags = sorted(f"--with-{name}" for name in wanted)
     brew = str(keg.parents[2] / "bin" / "brew")
     if set(flags) - options or (extra and extra not in installed):
-        # Include unmanaged legacy extras too. Brew carries other recorded options itself.
+        # Brew carries other recorded options itself.
         return [brew, "reinstall", "siftd", *flags]
     return None if extra else [brew, "upgrade", "siftd"]
 
@@ -270,7 +274,7 @@ def _run_extra_install(
         try:
             cmd = _brew_command(installed, extra)
         except (OSError, ValueError, KeyError, TypeError) as exc:
-            status.error(f"Cannot read the Homebrew keg receipt: {exc}")
+            status.error(f"Cannot safely modify the Homebrew installation: {exc}")
             return 1
         if cmd is None:
             _outcome(already)
@@ -283,9 +287,9 @@ def _run_extra_install(
                 cmd, env = _pipx_extra_install(prefix, extras)
             else:
                 cmd, env = _uv_extra_install(prefix, extras, editable=method == "uv_tool_editable")
-        except (OSError, ValueError, TypeError, KeyError):
+        except (OSError, ValueError, TypeError, KeyError) as exc:
             status.error(
-                f"Cannot safely extend the {method_label} installation from its receipt.",
+                f"Cannot safely extend the {method_label} installation from its receipt: {exc}",
                 hint=f"Review {receipt} and rerun the original install command with {extra} added, "
                      "keeping the source, pins, options and additional packages.",
             )
@@ -364,10 +368,7 @@ def _run_extra_install(
 
 
 def _installed_extras() -> set[str]:
-    """Return the set of optional extras currently installed.
-
-    Keep these in the requirement when reinstalling a tool environment.
-    """
+    """Return the set of optional extras currently installed."""
     extras: set[str] = set()
     if embed_installed():
         extras.add("embed")

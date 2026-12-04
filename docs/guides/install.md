@@ -12,13 +12,12 @@ Add only the features you need with `siftd install embed` (local embeddings), `s
 
 ### Alternative installs
 
-Choose one instead of uv:
+Choose one instead of uv. For pip, activate the target virtual environment first:
 
 ```bash
 # Alternative isolated environment
 pipx install siftd
 
-# Into an existing virtual environment
 pip install siftd
 
 # macOS via Homebrew
@@ -133,7 +132,7 @@ uv respects the version constraint recorded at install time. For example, if the
 
 ```bash
 uv tool install 'siftd[embed,serve]'   # remove the pin; may leave the current version installed
-uv tool upgrade siftd                 # upgrade using the new requirement and its extras
+uv tool upgrade siftd
 ```
 
 Adjust the extras to match your install. There is no need to uninstall first. Use `siftd upgrade` for subsequent releases.

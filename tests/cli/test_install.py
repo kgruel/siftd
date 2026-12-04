@@ -418,7 +418,10 @@ class TestInstallHelpers:
             assert main(["install", "embed"]) == 0 and commands == [expected]
         else:
             assert main(["install", "embed"]) == 1 and commands == []
-            assert "pipx_metadata.json" in capsys.readouterr().err
+            err = capsys.readouterr().err
+            reason = {"pipx-injected": "injected packages", "pipx-git": "registry requirement",
+                      "pipx-options": "custom venv or pip arguments"}[case]
+            assert reason in err and "pipx_metadata.json" in err
 
     @pytest.mark.parametrize(("case", "code"), [
         ("already", 0), ("unknown", 1), ("editable-no-root", 1),
@@ -510,7 +513,7 @@ class TestInstallHelpers:
         ("embed", set(), [], "install"),
         ("serve", {"embed"}, ["--with-embed"], "install"),
         ("mcp", {"embed", "serve"}, ["--with-embed", "--with-serve"], "preview"),
-        ("serve", {"serve"}, [], "install"),  # adopt a legacy out-of-band install
+        ("serve", {"serve"}, [], "install"),
         ("serve", {"serve"}, ["--with-serve"], "noop"),
         ("embed", set(), [], "manager-error"),
         ("embed", set(), [], "unrecorded"),
@@ -541,6 +544,17 @@ class TestInstallHelpers:
         assert rc == {"manager-error": 7, "unrecorded": 1}.get(mode, 0)
         if mode == "preview":
             assert shlex.join(expected) in capsys.readouterr().out
+
+    @pytest.mark.parametrize("argv", [["install", "embed"], ["upgrade"]])
+    def test_brew_refuses_nested_environment(self, tmp_path, monkeypatch, capsys, argv):
+        keg = tmp_path / "Cellar/siftd/1.0"
+        prefix = keg / "nested-venv"
+        prefix.mkdir(parents=True)
+        (keg / "INSTALL_RECEIPT.json").write_text('{"used_options":[]}')
+        monkeypatch.setattr(sys, "prefix", str(prefix))
+        monkeypatch.setattr(subprocess, "run", lambda *a, **kw: pytest.fail("would modify unrelated install"))
+        assert main(argv) == 1
+        assert "not a formula-owned libexec" in capsys.readouterr().err
 
     def test_cmd_install_help_and_unknown(self, capsys):
         rc = cmd_install(SimpleNamespace(extra=None))

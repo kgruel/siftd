@@ -21,7 +21,6 @@ class Siftd < Formula
   def install
     python = "python3.12"
     virtualenv_create(libexec, python, system_site_packages: false)
-    # Each --with-NAME formula option corresponds to the Python extra NAME.
     extras = build.used_options.as_flags.grep(/^--with-/).flat_map { |flag| ["--extra", flag.delete_prefix("--with-")] }
     ENV["UV_PROJECT_ENVIRONMENT"] = libexec.to_s
     system "uv", "sync", "--locked", "--no-dev", "--no-editable", "--no-python-downloads",

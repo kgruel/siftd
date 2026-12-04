@@ -166,7 +166,6 @@ def maybe_print_notice() -> None:
 
 
 def _upgrade_command(method: str) -> list[str] | None:
-    """Use the owner's recorded requirements, or reconstruct the extras for pip."""
     if method in {"pip_venv", "pip_user"}:
         extras = ",".join(sorted(_installed_extras()))
         pkg = f"siftd[{extras}]" if extras else "siftd"
@@ -181,7 +180,6 @@ def _upgrade_command(method: str) -> list[str] | None:
 
 
 def _upgrade_env(method: str) -> dict[str, str]:
-    """Target this tool, even if PATH or the manager's default tool directory changed."""
     prefix = Path(sys.prefix)
     if method == "uv_tool":
         with (prefix / "uv-receipt.toml").open("rb") as f:

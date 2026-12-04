@@ -7,7 +7,7 @@ Gives Claude Code agents access to your conversation history. Provides a single 
 siftd must be installed and indexed:
 
 ```bash
-uv tool install siftd            # first install only
+uv tool install siftd
 siftd ingest                     # ingest conversation logs
 siftd embed                      # build embeddings index (optional; configure embed.backend first for semantic search)
 ```
