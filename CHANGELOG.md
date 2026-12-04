@@ -7,16 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Upgrading
+
+- **Semantic search now requires setting `embed.backend` explicitly.** Installing `fastembed` alone no longer activates embeddings implicitly; if you relied on auto-detection for local CPU embeddings, run `siftd config set embed.backend fastembed`. Local model cache moved from `/tmp/fastembed_cache` to `~/.cache/siftd/fastembed` (`FASTEMBED_CACHE_PATH` still overrides); run `siftd embed` or `siftd install embed-local` once to populate it if offline.
+
 ### Added
 
 - `siftd mcp` exposes local search, conversation listing, and conversation or event detail over stdio. Install the optional SDK with `siftd install mcp`.
 - `siftd install embed-local` installs the local CPU ONNX embedding runtime (`fastembed`) and pre-warms `BAAI/bge-small-en-v1.5` into `~/.cache/siftd/fastembed`; `embed.model_path` supports pre-staged offline weights.
-- `siftd embed --clear` removes `embeddings.db` along with WAL/SHM and vector sidecar files, and `siftd ingest --no-embed` skips post-ingest semantic indexing on a run.
+- `siftd embed --clear` removes `embeddings.db` along with WAL/SHM and vector sidecar files (after verifying the embeddings schema and rejecting conversation databases or symlink aliases), and `siftd ingest --no-embed` skips post-ingest semantic indexing on a run.
 
 ### Changed
 
-- Semantic search is now strictly opt-in via `embed.backend` (unset behaves as off even when `fastembed` is installed). `siftd ingest`, `siftd search`, and `siftd doctor` never make implicit HuggingFace model downloads (`local_files_only=True`), and `embed.backend = "off"` silences keyword-mode search hints.
-- `siftd search --mode fts` now runs through the unified `search_view` pipeline, supporting `--view=conversations|thread`, `--full`, `-v`, `--select=first`, `--refs`, and `--format`.
+- Semantic search is strictly opt-in via `embed.backend` (unset behaves as off; `embed.backend = "off"` also silences keyword-mode search hints). `siftd ingest`, `siftd search`, and `siftd doctor` never trigger implicit HuggingFace model downloads (`local_files_only=True`).
+- `siftd search --mode fts` runs through the unified `search_view` pipeline, supporting `--view=conversations|thread`, `--full`, `-v`, `--select=first`, `--refs`, and `--format`.
 - Rewrote `README.md` for 0.16.0, expanded `docs/reference/config.md`'s terminal output section, fixed stale search, storage, and tag documentation and `docs/index.md` navigation, moved internal contributor contracts from `docs/guides/` to `docs/dev/`, and added the `tests/architecture/test_docs_surface.py` documentation ratchet.
 
 ### Deprecated
@@ -25,7 +29,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- Fixed local `fastembed` model cache defaulting to `/tmp/fastembed_cache` (evicted on reboot), `embed.model` being ignored by `FastEmbedBackend` (now also dispatching `query_embed`/`passage_embed` for asymmetric retrieval models), eager ONNX inference during `doctor` / status checks, `fastembed` `loguru` stderr output tearing live progress bars, missing `embed.api_key` validation on cloud presets, false/stale remote egress notices on loopback URLs and `siftd embed --rebuild`, and `--db <alt>` cross-contaminating or pruning the default `embeddings.db`.
+- `FastEmbedBackend` now persists cached weights in `~/.cache/siftd/fastembed` instead of `/tmp/fastembed_cache`, honors `embed.model`, dispatches `query_embed()` and `passage_embed()` so asymmetric local models select their retrieval tasks, resolves model dimensions without eager ONNX loads during `doctor`/status checks, and silences `fastembed`'s `loguru` stderr output so live progress bars don't tear.
+- Enforced `embed.api_key` on cloud embedding presets, exempted loopback URLs (`localhost`, `127.0.0.1`, `::1`) from remote egress notices, and re-disclosed egress on provider switches and `siftd embed --rebuild`.
+- Enforced paired `embeddings.db` resolution across `ingest`, `search`, `embed`, `doctor`, and `build_index`/`clear_index` so alternate `--db` runs never read, prune, or clear the default embeddings index.
 
 ## [0.16.0] - 2026-12-01
 
