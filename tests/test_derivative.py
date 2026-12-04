@@ -1588,3 +1588,62 @@ def test_scoped_derivative_lookup_and_warm_vector_snapshot_visibility(tmp_path, 
     )
     assert sv2.results == []
     assert _embedding_cache._snapshot is snap_before
+
+
+def test_plan_derivative_tags_uses_tool_index_and_handles_null_input_and_slow_lane(tmp_path):
+    """plan_derivative_tags seeks idx_event_tool_call_tool, skips input on exact MCP matches, and check is slow."""
+    from siftd.doctor.checks.derivative_tags import DerivativeTagsCheck
+    from siftd.storage.tags import plan_derivative_tags
+
+    assert DerivativeTagsCheck.cost == "slow"
+
+    db_path = tmp_path / "plan.db"
+    conn = create_database(db_path)
+    hid = get_or_create_harness(conn, "test", source="test", log_format="jsonl")
+    wid = get_or_create_workspace(conn, "/proj", "2026-12-01T00:00:00Z")
+    mid = get_or_create_model(conn, "test-model")
+    mcp_tool_id = get_or_create_tool(conn, "mcp__siftd__search")
+    shell_tool_id = get_or_create_tool(conn, "shell.execute")
+
+    # Conv 1: exact MCP tool call with NULL input (must still be detected without reading input)
+    c1 = insert_conversation(conn, external_id="c1", harness_id=hid, workspace_id=wid, started_at="2026-12-01T00:00:00Z")
+    p1 = insert_prompt(conn, c1, "p1", "2026-12-01T00:00:00Z")
+    r1 = insert_response(conn, c1, p1, mid, None, "r1", "2026-12-01T00:00:01Z")
+    insert_tool_call(conn, r1, c1, mcp_tool_id, "tc1", None, None, "success", "2026-12-01T00:00:01Z")
+
+    # Conv 2: already exchange-tagged shell call PLUS a legacy conversation tag -> still convertible
+    c2 = insert_conversation(conn, external_id="c2", harness_id=hid, workspace_id=wid, started_at="2026-12-01T00:01:00Z")
+    p2 = insert_prompt(conn, c2, "p2", "2026-12-01T00:01:00Z")
+    r2 = insert_response(conn, c2, p2, mid, None, "r2", "2026-12-01T00:01:01Z")
+    insert_tool_call(conn, r2, c2, shell_tool_id, "tc2", json.dumps({"command": "siftd search x"}), "{}", "success", "2026-12-01T00:01:01Z")
+    tag_id = get_or_create_tag(conn, DERIVATIVE_TAG)
+    apply_tag(conn, "exchange", p2, tag_id)
+    apply_tag(conn, "conversation", c2, tag_id)
+    conn.commit()
+
+    eqp = " ".join(
+        r[-1]
+        for r in conn.execute(
+            """
+            EXPLAIN QUERY PLAN
+            SELECT tc.conversation_id, tc.parent_id AS response_id, r.parent_id AS prompt_id
+            FROM event_tool_call etc
+            JOIN events tc ON tc.id = etc.event_id
+            LEFT JOIN events r ON r.id = tc.parent_id
+            WHERE etc.tool_id IN (?) AND tc.kind = 'tool_call'
+            """,
+            (mcp_tool_id,),
+        ).fetchall()
+    )
+    assert "idx_event_tool_call_tool" in eqp
+
+    plan = plan_derivative_tags(conn)
+    assert plan.missing_targets == (("exchange", p1),)
+    assert plan.convertible_conv_ids == (c2,)
+    assert plan.unconvertible_conv_ids == ()
+    conn.close()
+
+    # Check is skipped in fast lane, included when targeted or default slow lane runs
+    fast_findings = run_checks(db_path=db_path, fast=True)
+    assert all(f.check != "derivative-tags" for f in fast_findings)
+    assert any(f.check == "derivative-tags" for f in run_checks(db_path=db_path, checks=["derivative-tags"]))

@@ -88,7 +88,7 @@ that only reads a cached count is `fast`; one that walks the filesystem is
 | `db-blob-refcount-drift` | [checks/db_blob_refcount_drift.py](checks/db_blob_refcount_drift.py) | deep | content_blobs ref_count out of sync with event_tool_call references |
 | `db-fk-integrity` | [checks/db_fk_integrity.py](checks/db_fk_integrity.py) | deep | Foreign key constraint violations in the main database |
 | `db-trigger-presence` | [checks/db_trigger_presence.py](checks/db_trigger_presence.py) | deep | Blob ref-count triggers present in sqlite_master |
-| `derivative-tags` | [checks/derivative_tags.py](checks/derivative_tags.py) | fast | Missing exchange-level derivative tags or convertible legacy tags |
+| `derivative-tags` | [checks/derivative_tags.py](checks/derivative_tags.py) | slow | Missing exchange-level derivative tags or convertible legacy tags |
 | `derived-rollups` | [checks/derived_rollups.py](checks/derived_rollups.py) | slow | Usage rollups out of sync with the event tables |
 | `drop-ins-valid` | [checks/drop_ins_valid.py](checks/drop_ins_valid.py) | fast | Drop-in adapters, formatters, and queries load without errors |
 | `embed-config` | [checks/embed_config.py](checks/embed_config.py) | fast | Embedding backend usability and pending egress disclosure |

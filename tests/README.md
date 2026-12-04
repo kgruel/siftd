@@ -117,7 +117,7 @@ docstring so its row is meaningful.
 
 | Directory | Test files | Test functions |
 |-----------|------------|----------------|
-| `tests/` | 233 | 4007 |
+| `tests/` | 233 | 4009 |
 | `tests/adapters/` | 24 | 509 |
 | `tests/architecture/` | 25 | 123 |
 | `tests/cli/` | 32 | 703 |
@@ -174,7 +174,7 @@ docstring so its row is meaningful.
 | [test_credentials.py](test_credentials.py) | 31 | Tests for client-side token acquisition (src/siftd/credentials.py). |
 | [test_date_parsing.py](test_date_parsing.py) | 27 | Tests for date and timestamp parsing in CLI filters. |
 | [test_debug_ids.py](test_debug_ids.py) | 8 | Chunk IDs are always on in JSON. |
-| [test_derivative.py](test_derivative.py) | 41 | Tests for derivative exchange detection, tagging, search exclusion, backfill, and doctor. |
+| [test_derivative.py](test_derivative.py) | 42 | Tests for derivative exchange detection, tagging, search exclusion, backfill, and doctor. |
 | [test_derived_state.py](test_derived_state.py) | 32 | The FTS tripwire: a write sets it, a covering indexer clears it, nobody forgets. |
 | [test_derived_tier_write_paths.py](test_derived_tier_write_paths.py) | 4 | The derived tier (usage_by_conv_model / conversation_stats) is an invariant: |
 | [test_detail_tokens.py](test_detail_tokens.py) | 7 | The conversation detail reports tokens the way the listing (the usage rollup) does. |
@@ -239,7 +239,7 @@ docstring so its row is meaningful.
 | [test_merge_blob_gc.py](test_merge_blob_gc.py) | 2 | D2 — orphan content_blob GC on merge. |
 | [test_merge_owner_scope.py](test_merge_owner_scope.py) | 3 | Multi-tenant write-IDOR guard for the merge path (S0/S1/D1). |
 | [test_merge_scope.py](test_merge_scope.py) | 13 | A push must cost what the slice costs, not what the database costs. |
-| [test_migrations.py](test_migrations.py) | 74 | Tests for siftd storage migration paths. |
+| [test_migrations.py](test_migrations.py) | 75 | Tests for siftd storage migration paths. |
 | [test_mmr.py](test_mmr.py) | 12 | Tests for MMR diversity reranking in search.py. |
 | [test_mmr_focus.py](test_mmr_focus.py) | 1 | — |
 | [test_model_names.py](test_model_names.py) | 7 | Tests for model name parsing. |

@@ -285,6 +285,10 @@ CREATE TABLE event_tool_call (
 CREATE INDEX idx_event_tool_call_result_hash
     ON event_tool_call(result_hash) WHERE result_hash IS NOT NULL;
 
+-- Indexed for tool-scoped scans such as derivative-tag planning (schema v17+).
+CREATE INDEX idx_event_tool_call_tool
+    ON event_tool_call(tool_id);
+
 -- Trigger to decrement ref_count and garbage collect when event_tool_call rows are deleted
 CREATE TRIGGER tr_event_tool_call_delete_release_blob
 AFTER DELETE ON event_tool_call

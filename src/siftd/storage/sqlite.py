@@ -489,6 +489,7 @@ def open_database(
             # Replace tr_tool_calls_* triggers with tr_event_tool_call_* on every
             # write open so old DBs upgraded in-place get the new trigger names.
             ensure_event_tool_call_triggers(conn)
+            _ensure_event_tool_call_tool_index(conn)
             # Ensure polymorphic cascade-cleanup triggers exist (idempotent).
             ensure_polymorphic_cleanup_triggers(conn)
 
@@ -2780,6 +2781,14 @@ def _migrate_v16_session_model_usage(conn: sqlite3.Connection) -> None:
 
 
 MIGRATIONS[16] = _migrate_v16_session_model_usage
+
+
+def _ensure_event_tool_call_tool_index(conn: sqlite3.Connection) -> None:
+    """Create index on event_tool_call.tool_id if missing. Idempotent."""
+    if table_exists(conn, "event_tool_call"):
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_event_tool_call_tool ON event_tool_call(tool_id)"
+        )
 
 
 def ensure_content_blobs_table(conn: sqlite3.Connection) -> None:

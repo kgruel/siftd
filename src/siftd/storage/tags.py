@@ -1278,70 +1278,118 @@ def plan_derivative_tags(conn: sqlite3.Connection) -> DerivativeTagPlan:
     if not table_exists(conn, "tools") or not table_exists(conn, "tag_assignments"):
         return DerivativeTagPlan()
 
-    placeholders = ",".join("?" for _ in DERIVATIVE_TOOL_NAMES)
-    tool_ids = [
-        row["id"]
-        for row in conn.execute(
-            f"SELECT id FROM tools WHERE name IN ({placeholders})",
-            sorted(DERIVATIVE_TOOL_NAMES),
+    already_tagged: set[tuple[str, str]] = set()
+    legacy_convs: set[str] = set()
+    tag_id = get_tag_id(conn, DERIVATIVE_TAG) if table_exists(conn, "tags") else None
+    if tag_id is not None:
+        cur_tags = conn.execute(
+            "SELECT target_kind, target_id FROM tag_assignments "
+            "WHERE tag_id = ? AND target_kind IN ('exchange', 'response', 'conversation')",
+            (tag_id,),
         )
-    ]
+        while batch := cur_tags.fetchmany(500):
+            for row in batch:
+                kind = row["target_kind"]
+                if kind == "conversation":
+                    legacy_convs.add(row["target_id"])
+                else:
+                    already_tagged.add((kind, row["target_id"]))
+
+    placeholders = ",".join("?" for _ in DERIVATIVE_TOOL_NAMES)
+    direct_tool_ids: list[str] = []
+    inspect_tool_ids: list[str] = []
+    for row in conn.execute(
+        f"SELECT id, name FROM tools WHERE name IN ({placeholders})",
+        sorted(DERIVATIVE_TOOL_NAMES),
+    ):
+        if row["name"] in _SIFTD_MCP_READ_TOOLS:
+            direct_tool_ids.append(row["id"])
+        else:
+            inspect_tool_ids.append(row["id"])
 
     detected_targets: set[tuple[str, str]] = set()
     reproducible_convs: set[str] = set()
     derivative_preamble_convs: set[str] = set()
-    if tool_ids:
-        id_placeholders = ",".join("?" for _ in tool_ids)
-        rows = conn.execute(
+
+    if direct_tool_ids:
+        id_placeholders = ",".join("?" for _ in direct_tool_ids)
+        cur_direct = conn.execute(
+            f"""
+            SELECT tc.conversation_id,
+                   tc.parent_id AS response_id,
+                   r.parent_id AS prompt_id
+            FROM event_tool_call etc
+            JOIN events tc ON tc.id = etc.event_id
+            LEFT JOIN events r ON r.id = tc.parent_id
+            WHERE etc.tool_id IN ({id_placeholders})
+              AND tc.kind = 'tool_call'
+            """,
+            direct_tool_ids,
+        )
+        while batch := cur_direct.fetchmany(500):
+            for row in batch:
+                reproducible_convs.add(row["conversation_id"])
+                if row["prompt_id"] is not None:
+                    detected_targets.add(("exchange", row["prompt_id"]))
+                elif row["response_id"] is not None:
+                    detected_targets.add(("response", row["response_id"]))
+                    derivative_preamble_convs.add(row["conversation_id"])
+
+    if inspect_tool_ids:
+        id_placeholders = ",".join("?" for _ in inspect_tool_ids)
+        skip_tagged_clause = ""
+        params: list[object] = [*inspect_tool_ids]
+        if tag_id is not None:
+            skip_tagged_clause = """
+              AND NOT (
+                  r.parent_id IS NOT NULL
+                  AND EXISTS (
+                      SELECT 1 FROM tag_assignments ta
+                      WHERE ta.tag_id = ? AND ta.target_kind = 'exchange' AND ta.target_id = r.parent_id
+                  )
+                  AND NOT EXISTS (
+                      SELECT 1 FROM tag_assignments ta
+                      WHERE ta.tag_id = ? AND ta.target_kind = 'conversation' AND ta.target_id = tc.conversation_id
+                  )
+              )"""
+            params.extend((tag_id, tag_id))
+        cur_inspect = conn.execute(
             f"""
             SELECT tc.conversation_id,
                    tc.parent_id AS response_id,
                    r.parent_id AS prompt_id,
                    etc.input,
                    t.name AS tool_name
-            FROM events tc
-            JOIN event_tool_call etc ON etc.event_id = tc.id
+            FROM event_tool_call etc
+            JOIN events tc ON tc.id = etc.event_id
             JOIN tools t ON t.id = etc.tool_id
             LEFT JOIN events r ON r.id = tc.parent_id
-            WHERE tc.kind = 'tool_call'
-              AND etc.tool_id IN ({id_placeholders})
+            WHERE etc.tool_id IN ({id_placeholders})
+              AND tc.kind = 'tool_call'
+              AND etc.input LIKE '%siftd%'{skip_tagged_clause}
             """,
-            tool_ids,
-        ).fetchall()
-        for row in rows:
-            raw_input = row["input"]
-            data = parse_json(raw_input) if isinstance(raw_input, str) else raw_input
-            if not is_derivative_tool_call(row["tool_name"], data if isinstance(data, dict) else None):
-                continue
-            reproducible_convs.add(row["conversation_id"])
-            if row["prompt_id"] is not None:
-                detected_targets.add(("exchange", row["prompt_id"]))
-            elif row["response_id"] is not None:
-                detected_targets.add(("response", row["response_id"]))
-                derivative_preamble_convs.add(row["conversation_id"])
+            params,
+        )
+        while batch := cur_inspect.fetchmany(500):
+            for row in batch:
+                raw_input = row["input"]
+                data = parse_json(raw_input) if isinstance(raw_input, str) else raw_input
+                if not is_derivative_tool_call(row["tool_name"], data if isinstance(data, dict) else None):
+                    continue
+                reproducible_convs.add(row["conversation_id"])
+                if row["prompt_id"] is not None:
+                    detected_targets.add(("exchange", row["prompt_id"]))
+                elif row["response_id"] is not None:
+                    detected_targets.add(("response", row["response_id"]))
+                    derivative_preamble_convs.add(row["conversation_id"])
 
     if derivative_preamble_convs:
-        conv_placeholders = ",".join("?" for _ in derivative_preamble_convs)
-        for prow in conn.execute(
-            f"SELECT id FROM events WHERE conversation_id IN ({conv_placeholders}) AND ({PREAMBLE_RESPONSE_SQL})",
-            sorted(derivative_preamble_convs),
-        ).fetchall():
-            detected_targets.add(("response", prow["id"]))
-
-    already_tagged: set[tuple[str, str]] = set()
-    legacy_convs: set[str] = set()
-    tag_id = get_tag_id(conn, DERIVATIVE_TAG) if table_exists(conn, "tags") else None
-    if tag_id is not None:
-        for row in conn.execute(
-            "SELECT target_kind, target_id FROM tag_assignments "
-            "WHERE tag_id = ? AND target_kind IN ('exchange', 'response', 'conversation')",
-            (tag_id,),
-        ).fetchall():
-            kind = row["target_kind"]
-            if kind == "conversation":
-                legacy_convs.add(row["target_id"])
-            else:
-                already_tagged.add((kind, row["target_id"]))
+        for conv_id in sorted(derivative_preamble_convs):
+            for prow in conn.execute(
+                f"SELECT id FROM events WHERE conversation_id = ? AND ({PREAMBLE_RESPONSE_SQL})",
+                (conv_id,),
+            ).fetchall():
+                detected_targets.add(("response", prow["id"]))
 
     return DerivativeTagPlan(
         missing_targets=tuple(sorted(detected_targets - already_tagged)),

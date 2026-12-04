@@ -21,7 +21,7 @@ class DerivativeTagsCheck:
     has_fix = True
     requires_db = True
     requires_embed_db = False
-    cost: CheckCost = "fast"
+    cost: CheckCost = "slow"
 
     def run(self, ctx: CheckContext) -> list[Finding]:
         from siftd.storage.tags import plan_derivative_tags
