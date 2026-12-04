@@ -103,6 +103,44 @@ class TestIsDerivativeToolCall:
         assert not is_derivative_tool_call("shell.execute", {"command": "siftd ingest"})
         assert not is_derivative_tool_call("shell.execute", {"command": "siftd tag abc123 foo"})
 
+    @pytest.mark.parametrize(
+        "cmd",
+        [
+            "siftd --db /tmp/past.db search needle",
+            "siftd --db=/tmp/past.db --color never query",
+            "/usr/local/bin/siftd ask 'prior decision'",
+            "./.venv/bin/siftd search needle",
+            "cd /repo && FOO=1 siftd search needle | head -n 5",
+            "env FOO=1 -u BAR siftd query --limit 5",
+            "uv run siftd --db /tmp/past.db search needle",
+            "uv run --project /repo siftd query",
+            "python -m siftd search needle",
+            "python3 -m siftd --db /tmp/past.db ask needle",
+            "uv run python3 -m siftd search needle",
+            "cd /repo\nsiftd search needle",
+        ],
+    )
+    def test_shell_siftd_parsed_invocations(self, cmd):
+        assert is_derivative_tool_call("shell.execute", {"command": cmd})
+
+    @pytest.mark.parametrize(
+        "cmd",
+        [
+            'printf "%s" "siftd search"',
+            "echo 'siftd query' | grep siftd",
+            'git commit -m "fix siftd search"',
+            "siftd --db /tmp/past.db ingest",
+            "siftd --version",
+            "siftd -h",
+            'python -c "print(\'siftd search\')"',
+            "cat <<'EOF'\nsiftd search needle\nEOF",
+            'echo "siftd search',
+            "command -v siftd search",
+        ],
+    )
+    def test_shell_quoted_or_non_retrieval_does_not_match(self, cmd):
+        assert not is_derivative_tool_call("shell.execute", {"command": cmd})
+
     def test_skill_invoke_siftd(self):
         assert is_derivative_tool_call("skill.invoke", {"skill": "siftd"})
 
@@ -733,12 +771,97 @@ class TestDerivativeExchangeSearchExclusion:
             assert sv_inc.results and {r["conversation_id"] for r in sv_inc.results} == {cid}
 
 
+def test_codex_exec_command_shell_detection_end_to_end(tmp_path, monkeypatch):
+    """Ingested Codex exec_command tags `siftd --db ... search` and leaves `printf` clean."""
+    sessions = tmp_path / "sessions"
+    sessions.mkdir()
+    monkeypatch.setattr(codex_cli, "DEFAULT_LOCATIONS", [str(sessions)])
+
+    records = [
+        ("session_meta", {"id": "shell-detect", "cwd": "/test/project"}),
+        ("response_item", {
+            "type": "message",
+            "role": "user",
+            "content": [{"type": "input_text", "text": "Print command string"}],
+        }),
+        ("response_item", {
+            "type": "function_call",
+            "name": "exec_command",
+            "call_id": "call-printf",
+            "arguments": json.dumps({"cmd": 'printf "%s" "siftd search"'}),
+        }),
+        ("response_item", {
+            "type": "function_call_output",
+            "call_id": "call-printf",
+            "output": "siftd search",
+        }),
+        ("response_item", {
+            "type": "message",
+            "role": "assistant",
+            "content": [{"type": "output_text", "text": "Printed quoted_clean_token"}],
+        }),
+        ("response_item", {
+            "type": "message",
+            "role": "user",
+            "content": [{"type": "input_text", "text": "Run real siftd search"}],
+        }),
+        ("response_item", {
+            "type": "function_call",
+            "name": "exec_command",
+            "call_id": "call-siftd",
+            "arguments": json.dumps({"cmd": "siftd --db /tmp/past.db search needle"}),
+        }),
+        ("response_item", {
+            "type": "function_call_output",
+            "call_id": "call-siftd",
+            "output": "hit",
+        }),
+        ("response_item", {
+            "type": "message",
+            "role": "assistant",
+            "content": [{"type": "output_text", "text": "Echoed real_shell_echo_token"}],
+        }),
+    ]
+    (sessions / "rollout-shell.jsonl").write_text(
+        "".join(
+            json.dumps({"timestamp": "2026-12-01T12:00:00Z", "type": kind, "payload": payload}) + "\n"
+            for kind, payload in records
+        ),
+        encoding="utf-8",
+    )
+
+    db_path = tmp_path / "siftd.db"
+    with closing(create_database(db_path)) as conn:
+        ingest_all(conn, [codex_cli], filter_binary=False)
+        cid = conversation_id(conn, f"{codex_cli.NAME}::shell-detect")
+        assert cid is not None
+        prompts = [
+            r[0]
+            for r in conn.execute(
+                "SELECT id FROM events WHERE conversation_id = ? AND kind = 'prompt' ORDER BY sequence",
+                (cid,),
+            ).fetchall()
+        ]
+        assert len(prompts) == 2
+        assert tag_names(conn, "exchange", prompts[0]) == set()
+        assert DERIVATIVE_TAG in tag_names(conn, "exchange", prompts[1])
+
+    sv_clean = search_view("quoted_clean_token", db_path=db_path, mode="fts", exclude_active=False)
+    assert [r["conversation_id"] for r in sv_clean.results] == [cid]
+
+    sv_echo = search_view("real_shell_echo_token", db_path=db_path, mode="fts", exclude_active=False)
+    assert sv_echo.results == []
+
+
 # ---------------------------------------------------------------------------
 # Doctor check & fix integration
 # ---------------------------------------------------------------------------
 
 
 def test_doctor_derivative_tags_check_and_fix(tmp_path, monkeypatch, capsys):
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
 

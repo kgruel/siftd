@@ -1,7 +1,9 @@
 """Tag CRUD operations for siftd storage."""
 
 import json
+import os
 import re
+import shlex
 import sqlite3
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -820,14 +822,244 @@ DERIVATIVE_TOOL_NAMES = _SIFTD_MCP_READ_TOOLS | {"shell.execute", "skill.invoke"
 _CODEMODE_MCP_RE = re.compile(
     r"\b(?:" + "|".join(re.escape(t) for t in sorted(_SIFTD_MCP_READ_TOOLS)) + r")\b"
 )
+_SIFTD_SHELL_RETRIEVAL_SUBCOMMANDS = frozenset({"ask", "query", "search"})
+_SHELL_SEPARATORS = frozenset({"&&", "||", ";", "|", "|&", "&", "\n", "(", ")"})
+_SHELL_LEADING_KEYWORDS = frozenset({"!", "then", "do", "else", "elif", "{"})
+_SHELL_ENV_ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
+_SHELL_REDIR_RE = re.compile(r"^(?:\d*)(?:>>?|<<-?|<<<|<>|>\||<&|>&|&>>?)$")
+_PYTHON_BIN_RE = re.compile(r"^python(?:\d+(?:\.\d+)*)?$")
+_ENV_VALUE_FLAGS = frozenset({"-u", "--unset", "-C", "--chdir", "-S", "--split-string"})
+_UV_GLOBAL_VALUE_FLAGS = frozenset({
+    "--project", "--directory", "-C", "--config-file", "--cache-dir",
+    "--python-preference", "--python-fetch", "--color",
+})
+_UV_RUN_VALUE_FLAGS = frozenset({
+    "--with", "-w", "--with-editable", "--with-requirements", "--python", "-p",
+    "--package", "--directory", "-C", "--project", "--group", "--only-group",
+    "--no-group", "--extra", "--env-file", "--from", "--index", "--default-index",
+    "--index-url", "--extra-index-url", "--module", "-m", "--script", "-s", "--gui-script",
+})
+_PYTHON_VALUE_FLAGS = frozenset({"-W", "-X", "--check-hash-based-pycs"})
+
+
+def _tokenize_shell_lines(cmd: str) -> list[list[str]]:
+    """Tokenize a shell command into lines of shlex tokens, skipping heredoc bodies."""
+    lex = shlex.shlex(cmd, posix=True, punctuation_chars="();<>|&\n")
+    lex.whitespace_split = True
+    lex.whitespace = " \t\r"
+    lex.commenters = ""
+    tokens = list(lex)
+
+    lines: list[list[str]] = []
+    cur: list[str] = []
+    for tok in tokens:
+        if tok == "\n":
+            lines.append(cur)
+            cur = []
+        else:
+            cur.append(tok)
+    if cur:
+        lines.append(cur)
+
+    # Filter out heredoc body lines when << DELIM or <<- DELIM appears on a command line.
+    filtered: list[list[str]] = []
+    i = 0
+    while i < len(lines):
+        line = lines[i]
+        filtered.append(line)
+        heredoc_delims: list[tuple[str, bool]] = []
+        j = 0
+        while j < len(line) - 1:
+            if line[j] in ("<<", "<<-"):
+                heredoc_delims.append((line[j + 1], line[j] == "<<-"))
+                j += 2
+            else:
+                j += 1
+        i += 1
+        for delim, strip_tabs in heredoc_delims:
+            while i < len(lines):
+                body = lines[i]
+                i += 1
+                if len(body) == 1:
+                    candidate = body[0].lstrip("\t") if strip_tabs else body[0]
+                    if candidate == delim:
+                        break
+    return filtered
+
+
+def _split_simple_commands(cmd: str) -> list[list[str]]:
+    """Split a shell command string into simple command token lists."""
+    try:
+        lines = _tokenize_shell_lines(cmd)
+    except ValueError:
+        return []
+
+    commands: list[list[str]] = []
+    for line in lines:
+        cur: list[str] = []
+        for tok in line:
+            if tok in _SHELL_SEPARATORS:
+                if cur:
+                    commands.append(cur)
+                    cur = []
+            else:
+                cur.append(tok)
+        if cur:
+            commands.append(cur)
+    return commands
+
+
+def _siftd_subcommand(args: list[str]) -> str | None:
+    """Return the subcommand after global flags on ``siftd``, or None."""
+    i = 0
+    while i < len(args):
+        tok = args[i]
+        if tok in ("-h", "--help", "--version"):
+            return None
+        if tok in ("--db", "--color"):
+            i += 2
+            continue
+        if tok.startswith("--db=") or tok.startswith("--color="):
+            i += 1
+            continue
+        if tok == "--":
+            i += 1
+            return args[i] if i < len(args) else None
+        if tok.startswith("-"):
+            i += 1
+            continue
+        return tok
+    return None
+
+
+def _python_siftd_subcommand(args: list[str]) -> str | None:
+    """Return the subcommand for ``python -m siftd ...``, or None."""
+    i = 0
+    while i < len(args):
+        tok = args[i]
+        if tok in ("-c", "-"):
+            return None
+        if tok == "-m":
+            if i + 1 >= len(args) or args[i + 1] not in ("siftd", "siftd.cli"):
+                return None
+            return _siftd_subcommand(args[i + 2 :])
+        if tok.startswith("-m"):
+            mod = tok[2:]
+            if mod not in ("siftd", "siftd.cli"):
+                return None
+            return _siftd_subcommand(args[i + 1 :])
+        if tok in _PYTHON_VALUE_FLAGS:
+            i += 2
+            continue
+        if tok.startswith("-"):
+            i += 1
+            continue
+        return None
+    return None
+
+
+def _uv_run_target(args: list[str]) -> list[str] | None:
+    """Extract `[cmd, ...]` invoked by `uv run ...`, or None."""
+    i = 0
+    while i < len(args):
+        tok = args[i]
+        if tok in _UV_GLOBAL_VALUE_FLAGS:
+            i += 2
+            continue
+        if tok.startswith("-"):
+            i += 1
+            continue
+        if tok != "run":
+            return None
+        i += 1
+        break
+    else:
+        return None
+
+    while i < len(args):
+        tok = args[i]
+        if tok == "--":
+            return args[i + 1 :] or None
+        if tok in _UV_RUN_VALUE_FLAGS:
+            i += 2
+            continue
+        if tok.startswith("-"):
+            i += 1
+            continue
+        return args[i:]
+    return None
+
+
+def _is_siftd_retrieval_invocation(tokens: list[str]) -> bool:
+    """Check whether one simple command token list invokes a retrieval command."""
+    i = 0
+    n = len(tokens)
+    while i < n:
+        tok = tokens[i]
+        if tok in _SHELL_LEADING_KEYWORDS or _SHELL_ENV_ASSIGN_RE.match(tok):
+            i += 1
+            continue
+        if _SHELL_REDIR_RE.match(tok):
+            i += 2
+            continue
+        base = os.path.basename(tok)
+        if base == "env":
+            i += 1
+            while i < n:
+                etok = tokens[i]
+                if etok == "--":
+                    i += 1
+                    break
+                if etok in _ENV_VALUE_FLAGS:
+                    i += 2
+                    continue
+                if etok.startswith("-") or _SHELL_ENV_ASSIGN_RE.match(etok):
+                    i += 1
+                    continue
+                break
+            continue
+        if base in ("command", "exec", "nohup", "time"):
+            i += 1
+            while i < n and tokens[i].startswith("-"):
+                if base == "command" and tokens[i] in ("-v", "-V"):
+                    return False
+                i += 1
+            continue
+        break
+
+    if i >= n:
+        return False
+
+    exe = os.path.basename(tokens[i])
+    rest = tokens[i + 1 :]
+    if exe == "siftd":
+        sub = _siftd_subcommand(rest)
+    elif exe == "uv":
+        target = _uv_run_target(rest)
+        if not target:
+            return False
+        return _is_siftd_retrieval_invocation(target)
+    elif _PYTHON_BIN_RE.match(exe):
+        sub = _python_siftd_subcommand(rest)
+    else:
+        return False
+
+    return sub in _SIFTD_SHELL_RETRIEVAL_SUBCOMMANDS
+
+
+def _is_siftd_retrieval_shell_command(cmd: str) -> bool:
+    """Return True if *cmd* executes a retrieval command."""
+    if "siftd" not in cmd:
+        return False
+    return any(_is_siftd_retrieval_invocation(tokens) for tokens in _split_simple_commands(cmd))
 
 
 def is_derivative_tool_call(tool_name: str, input_data: dict | None) -> bool:
     """Check if a tool call indicates a derivative exchange.
 
     Detect siftd's MCP retrieval tools (direct or inside Pi's ``codemode``),
-    shell commands for ``ask``, ``query``, or ``search``, and invocations of
-    the ``siftd`` skill.
+    shell commands invoking ``siftd ask``, ``siftd query``, or ``siftd search``,
+    and invocations of the ``siftd`` skill.
     """
     if tool_name in _SIFTD_MCP_READ_TOOLS:
         return True
@@ -837,7 +1069,7 @@ def is_derivative_tool_call(tool_name: str, input_data: dict | None) -> bool:
 
     if tool_name == "shell.execute":
         cmd = input_data.get("command") or input_data.get("cmd") or ""
-        return "siftd ask" in cmd or "siftd query" in cmd or "siftd search" in cmd
+        return isinstance(cmd, str) and _is_siftd_retrieval_shell_command(cmd)
 
     if tool_name == "skill.invoke":
         skill = input_data.get("skill") or ""
