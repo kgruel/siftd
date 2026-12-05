@@ -19,6 +19,7 @@ can run independently of those formatters.
 | [events.py](events.py) | JSON serialization for event detail. |
 | [health.py](health.py) | Canonical JSON serialization for serve health status. |
 | [ingest.py](ingest.py) | Ingest result serialization helpers. |
+| [mcp.py](mcp.py) | Budget-aware JSON projections and caveat envelopes for MCP tools. |
 | [narrative.py](narrative.py) | Narrative walker and JSON emitter — shared decision logic for serializing narratives. |
 | [search.py](search.py) | Shared JSON projections for search results and delegated search views. |
 | [serve_fmt.py](serve_fmt.py) | Serve format — JSON serialization for serve route dispatch. |

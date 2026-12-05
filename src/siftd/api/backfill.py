@@ -9,6 +9,7 @@ from typing import Literal
 
 from siftd.api.database import open_database
 from siftd.backfill import (
+    DerivativeBackfillResult,
     backfill_derivative_tags,
     backfill_filter_binary,
     backfill_models,
@@ -34,6 +35,9 @@ class BackfillRunResult:
     operation: BackfillOperation
     dry_run: bool
     inserted_attributes: int = 0
+    tagged_exchanges: int = 0
+    removed_legacy_derivative_tags: int = 0
+    # Deprecated compatibility total (`tagged_exchanges + removed_legacy_derivative_tags`).
     tagged_conversations: int = 0
     shell_tag_counts: dict[str, int] = field(default_factory=dict)
     filtered: int = 0
@@ -47,6 +51,8 @@ class BackfillRunResult:
 __all__ = [
     "BackfillOperation",
     "BackfillRunResult",
+    "DerivativeBackfillResult",
+    "backfill_derivative_tags",
     "run_backfill",
 ]
 
@@ -75,7 +81,10 @@ def run_backfill(
         if operation == "shell_tags":
             result.shell_tag_counts = backfill_shell_tags(conn)
         elif operation == "derivative_tags":
-            result.tagged_conversations = backfill_derivative_tags(conn)
+            stats = backfill_derivative_tags(conn)
+            result.tagged_exchanges = stats.exchanges_tagged
+            result.removed_legacy_derivative_tags = stats.legacy_tags_removed
+            result.tagged_conversations = stats.exchanges_tagged + stats.legacy_tags_removed
         elif operation == "filter_binary":
             stats = backfill_filter_binary(conn, dry_run=dry_run)
             result.filtered = int(stats.get("filtered", 0))

@@ -78,6 +78,7 @@ dev = [
     "ruff>=0.4",
     "ty",
     "chardet<6",
+    "mcp>=1.12,<2",
 ]
 browser = [
     # Client only: remote T3 connects to an existing browser and never installs one.

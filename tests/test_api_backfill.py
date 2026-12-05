@@ -42,10 +42,16 @@ def test_run_backfill_derivative_tags(tmp_path, monkeypatch):
     conn = _FakeConn()
 
     monkeypatch.setattr(backfill_api, "open_database", lambda path: conn)
-    monkeypatch.setattr(backfill_api, "backfill_derivative_tags", lambda _conn: 4)
+    monkeypatch.setattr(
+        backfill_api,
+        "backfill_derivative_tags",
+        lambda _conn: backfill_api.DerivativeBackfillResult(exchanges_tagged=3, legacy_tags_removed=1),
+    )
 
     result = backfill_api.run_backfill(db_path=db, operation="derivative_tags")
 
+    assert result.tagged_exchanges == 3
+    assert result.removed_legacy_derivative_tags == 1
     assert result.tagged_conversations == 4
     assert conn.closed is True
 

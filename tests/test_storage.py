@@ -288,8 +288,22 @@ class TestStoreConversation:
                     tool_calls=[ToolCall(tool_name="shell.execute", external_id="tc1",
                         input={"command": "siftd search foo"}, result={"output": "found"}, status="success")])])])
         cid = sq.store_conversation(db, conv, commit=True)
-        tags = db.execute("SELECT t.name FROM tag_assignments ta JOIN tags t ON t.id=ta.tag_id WHERE ta.target_kind='conversation' AND ta.target_id=?", (cid,)).fetchall()
+        prompt_id = db.execute(
+            "SELECT id FROM events WHERE conversation_id = ? AND kind = 'prompt'",
+            (cid,),
+        ).fetchone()["id"]
+        tags = db.execute(
+            "SELECT t.name FROM tag_assignments ta JOIN tags t ON t.id=ta.tag_id "
+            "WHERE ta.target_kind='exchange' AND ta.target_id=?",
+            (prompt_id,),
+        ).fetchall()
         assert any("derivative" in t["name"] for t in tags)
+        conv_tags = db.execute(
+            "SELECT t.name FROM tag_assignments ta JOIN tags t ON t.id=ta.tag_id "
+            "WHERE ta.target_kind='conversation' AND ta.target_id=?",
+            (cid,),
+        ).fetchall()
+        assert conv_tags == []
 
 
 # === Vocabulary ===

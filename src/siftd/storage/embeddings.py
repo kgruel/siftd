@@ -932,6 +932,7 @@ def search_similar(
     conversation_ids: set[str] | None = None,
     include_embeddings: bool = False,
     exclude_conversation_ids: set[str] | None = None,
+    exclude_event_ids: set[str] | None = None,
 ) -> list[dict]:
     """Find chunks most similar to the query embedding (cosine similarity).
 
@@ -939,6 +940,9 @@ def search_similar(
     If exclude_conversation_ids is provided, mask those conversations from
     results (scores set to -inf before top-k selection, so they never appear
     regardless of how many high-scoring chunks they have).
+    If exclude_event_ids is provided, mask out any chunk whose ``source_ids``
+    (via ``chunk_events``) overlaps those events — e.g. chunks containing a
+    derivative exchange.
     If include_embeddings is True, each result dict includes an 'embedding' key
     with the decoded float list (used by MMR reranking).
     Returns list of dicts: conversation_id, chunk_type, text, score, source_ids.
@@ -986,6 +990,58 @@ def search_similar(
         if mask is None:
             mask = np.zeros(total, dtype=bool)
         mask[_sorted_indices(snap, exclude_conversation_ids)] = True
+
+    if exclude_event_ids and table_exists(conn, "chunk_events"):
+        if indices_arr is not None:
+            in_scope_by_chunk = {snap.chunk_ids[int(i)]: int(i) for i in indices_arr}
+            if len(in_scope_by_chunk) <= len(exclude_event_ids):
+                ce_rows = batched_in_query(
+                    conn,
+                    "SELECT chunk_id, event_id FROM chunk_events WHERE chunk_id IN ({placeholders})",
+                    sorted(in_scope_by_chunk),
+                )
+                bad_indices = [
+                    in_scope_by_chunk[row["chunk_id"]]
+                    for row in ce_rows
+                    if row["event_id"] in exclude_event_ids
+                ]
+            else:
+                ce_rows = batched_in_query(
+                    conn,
+                    "SELECT DISTINCT chunk_id FROM chunk_events WHERE event_id IN ({placeholders})",
+                    sorted(exclude_event_ids),
+                )
+                bad_indices = [
+                    in_scope_by_chunk[row["chunk_id"]]
+                    for row in ce_rows
+                    if row["chunk_id"] in in_scope_by_chunk
+                ]
+            if bad_indices:
+                if mask is None:
+                    mask = np.zeros(total, dtype=bool)
+                mask[bad_indices] = True
+        else:
+            rows = batched_in_query(
+                conn,
+                "SELECT DISTINCT ce.chunk_id, c.conversation_id"
+                " FROM chunk_events ce JOIN chunks c ON c.id = ce.chunk_id"
+                " WHERE ce.event_id IN ({placeholders})",
+                sorted(exclude_event_ids),
+            )
+            if rows:
+                excluded_chunks_by_conv: dict[str, set[str]] = {}
+                for row in rows:
+                    cid = row["conversation_id"]
+                    if conversation_ids is not None and cid not in conversation_ids:
+                        continue
+                    excluded_chunks_by_conv.setdefault(cid, set()).add(row["chunk_id"])
+                if excluded_chunks_by_conv:
+                    if mask is None:
+                        mask = np.zeros(total, dtype=bool)
+                    for cid, bad_chunks in excluded_chunks_by_conv.items():
+                        for idx in snap.conv_id_to_indices.get(cid, ()):
+                            if snap.chunk_ids[idx] in bad_chunks:
+                                mask[idx] = True
 
     query_array = np.asarray(query_embedding, dtype=np.float32)
     query_norm = np.linalg.norm(query_array)

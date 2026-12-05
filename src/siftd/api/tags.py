@@ -10,7 +10,8 @@ from typing import Any, Literal
 
 from painted import Fidelity
 
-from siftd.domain.shell_categories import shell_tag_names
+from siftd.domain.shell_categories import SHELL_TAG_PREFIX, shell_tag_names
+from siftd.errors import UserInputError
 from siftd.paths import db_path as _db_path
 from siftd.storage.filters import ALL_TAG_KINDS, ELEMENT_TAG_KINDS
 from siftd.storage.sqlite import open_database as _open_database
@@ -49,6 +50,7 @@ from siftd.storage.tags import (
 __all__ = [
     "ALL_ENTITY_TYPES",
     "DERIVATIVE_TAG",
+    "RESERVED_TAG_PREFIXES",
     "ApplyTagOutcome",
     "ApplyResult",
     "DeleteResult",
@@ -70,6 +72,7 @@ __all__ = [
     "set_tag_pin",
     "tag_info_from_dict",
     "tag_info_list_from_dict",
+    "validate_tag_name",
 ]
 
 _GRANULAR_KINDS = ELEMENT_TAG_KINDS  # sub-conversation kinds (incl. 'block')
@@ -84,6 +87,22 @@ _ALL_ENTITY_TYPES = ALL_ENTITY_TYPES
 # (e.g. the Swiss "Most used" headline) read TagInfo.auto to demote auto-applied
 # vocabulary from curation views; the names still appear in the namespace tree.
 _AUTO_TAG_VOCABULARY = shell_tag_names() | {DERIVATIVE_TAG}
+RESERVED_TAG_PREFIXES: tuple[str, ...] = ("siftd:", SHELL_TAG_PREFIX)
+
+
+def validate_tag_name(name: str) -> str:
+    """Validate and normalize a user-supplied tag name, rejecting reserved prefixes."""
+    cleaned = name.strip()
+    if not cleaned:
+        raise UserInputError("Tag names must be non-empty.")
+    lower = cleaned.lower()
+    for prefix in RESERVED_TAG_PREFIXES:
+        if lower.startswith(prefix):
+            raise UserInputError(
+                f"Tag {cleaned!r} uses reserved prefix {prefix!r}; "
+                "system-managed prefixes cannot be applied manually."
+            )
+    return cleaned
 
 
 @dataclass

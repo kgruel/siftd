@@ -10,7 +10,8 @@ disk/peek) via duck typing on block_type, content, and tool_calls attributes.
 from __future__ import annotations
 
 from collections import Counter
-from typing import TYPE_CHECKING, Protocol
+from collections.abc import Iterable
+from typing import TYPE_CHECKING, Any, Protocol
 
 if TYPE_CHECKING:
     from painted import Fidelity
@@ -84,6 +85,25 @@ def _truncate(text: str, limit: int, suffix: str = "...") -> str:
     if limit <= 0 or len(text) <= limit:
         return text
     return text[: limit - len(suffix)] + suffix
+
+
+def preview_fields(
+    payload: dict[str, Any],
+    records: Iterable[dict[str, Any]],
+    chars: int,
+    *,
+    keys: tuple[str, ...] = ("prompt", "content", "input", "result"),
+) -> dict[str, Any]:
+    """Truncate text fields in serialized records to *chars* and mark payload."""
+    if chars <= 0:
+        return payload
+    for record in records:
+        for key in keys:
+            value = record.get(key)
+            if isinstance(value, str) and len(value) > chars:
+                record[key] = _truncate(value, chars, suffix="…")
+                payload["truncated"] = True
+    return payload
 
 
 def _collapse_tools(tools: list) -> list[tuple[str, int, str | None]]:

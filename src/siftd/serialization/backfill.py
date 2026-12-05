@@ -23,6 +23,8 @@ class BackfillRunPayload:
     skipped: int
     errors: int
     elapsed_ms: int
+    tagged_exchanges: int = 0
+    removed_legacy_derivative_tags: int = 0
 
 
 def to_backfill_run_payload(result: Any) -> BackfillRunPayload:
@@ -37,6 +39,8 @@ def to_backfill_run_payload(result: Any) -> BackfillRunPayload:
         skipped=result.skipped,
         errors=result.errors,
         elapsed_ms=result.elapsed_ms,
+        tagged_exchanges=getattr(result, "tagged_exchanges", 0),
+        removed_legacy_derivative_tags=getattr(result, "removed_legacy_derivative_tags", 0),
     )
 
 

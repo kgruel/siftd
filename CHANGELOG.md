@@ -13,7 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- `siftd mcp` exposes local search, conversation listing, and conversation or event detail over stdio. Install the optional SDK with `siftd install mcp`.
+- `siftd mcp` exposes local search, conversation listing, conversation or event detail, and live session tagging (`tag`) over stdio. Install the optional SDK with `siftd install mcp`.
 - `siftd install embed-local` installs the local CPU ONNX embedding runtime (`fastembed`) and pre-warms `BAAI/bge-small-en-v1.5` into `~/.cache/siftd/fastembed`; `embed.model_path` supports pre-staged offline weights.
 - `siftd embed --clear` removes `embeddings.db` along with WAL/SHM and vector sidecar files (after verifying the embeddings schema and rejecting conversation databases or symlink aliases), and `siftd ingest --no-embed` skips post-ingest semantic indexing on a run.
 
@@ -21,10 +21,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Semantic search is strictly opt-in via `embed.backend` (unset behaves as off; `embed.backend = "off"` also silences keyword-mode search hints). `siftd ingest`, `siftd search`, and `siftd doctor` never trigger implicit HuggingFace model downloads (`local_files_only=True`).
 - `siftd search --mode fts` runs through the unified `search_view` pipeline, supporting `--view=conversations|thread`, `--full`, `-v`, `--select=first`, `--refs`, and `--format`.
+- Moved current-session detection into `siftd.api.sessions.detect_current_session`, and made `validate_tag_name()` reject reserved `siftd:`/`shell:` prefixes with surface-neutral error wording.
+- Trimmed the MCP tool schemas (`search`, `list_conversations`, `show`, `tag`) to the core retrieval/session surface, rejected unknown tool arguments with accepted-parameter errors, omitted `openWorldHint` on `search` (MCP open-world default) and disabled opt-in search-log capture on MCP retrieval tools so `readOnlyHint=True` stays truthful, centralized MCP error translation through `translate_mcp_errors()`, placed the shared retrieval tool vocabulary in `siftd.domain.retrieval`, and added the `tests/architecture/test_mcp_surface.py` schema ratchet.
+- Moved MCP budget-aware result projection, compact search fallback, non-text caveat attachment, and `show` content previewing into `siftd.serialization` (without mutating source `EventDetail` records during preview truncation), keeping `siftd.mcp` to server setup, argument mapping, and error translation.
+- Marked `siftd:derivative` at exchange granularity (including full folded preamble turns, parsed shell retrieval commands, and Pi `codemode` calls naming siftd MCP retrieval tools) and excluded derivative exchanges from FTS, semantic, and hybrid ranked search while keeping clean exchanges FTS-searchable, excluding derivative tool calls from `tool_summary` chunks, qualifying semantic exclusion at multi-exchange window granularity, and preserving clean FTS hits in hybrid search when a covering window is masked. Added `idx_event_tool_call_tool` (create-if-missing without a schema version bump), moved `derivative-tags` to the `slow` doctor lane, treated re-derivable derivative tags as automatic during `ingest --reparse`, and updated `siftd backfill --derivative-tags` and `siftd doctor fix` to convert re-derivable legacy conversation-level tags idempotently while reporting newly tagged exchanges and removed legacy tags separately.
+- Included the `mcp` extra in the `dev` dependency group so MCP tests run unconditionally in local dev and CI, and split MCP test coverage into focused in-process tests under `tests/mcp/` plus a single real-stdio smoke test in `tests/test_mcp_e2e.py`.
 - Rewrote `README.md` for 0.16.0, expanded `docs/reference/config.md`'s terminal output section, fixed stale search, storage, and tag documentation and `docs/index.md` navigation, moved internal contributor contracts from `docs/guides/` to `docs/dev/`, and added the `tests/architecture/test_docs_surface.py` documentation ratchet.
 
 ### Deprecated
 
+- Conversation-level `siftd:derivative` tags (`target_kind='conversation'`): search keeps honoring existing conversation-level tags until 1.0.0 (`siftd.api.compat.LEGACY_DERIVATIVE_CONVERSATION_TAG_REMOVAL`); run `siftd backfill --derivative-tags` (or `siftd doctor fix`) to convert re-derivable tags to exchange granularity.
 - `siftd[embed]` and `siftd install embed` are deprecated in favor of `siftd[embed-local]` and `siftd install embed-local` (removed in 1.0.0; API and Ollama embedding backends ship in base `siftd`).
 
 ### Fixed

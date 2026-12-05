@@ -38,7 +38,11 @@ Configure your client to launch `siftd mcp` over stdio. For clients that use an 
 
 If the client cannot find `siftd`, set `command` to the executable's absolute path. To select a different database, use `["--db", "/path/to/siftd.db", "mcp"]` for `args`.
 
-Use `search` to find a topic or `list_conversations` to browse recent sessions. Pass a hit's `conversation_id` and `turn_index` to `show` as `id` and `at_turn` to read the surrounding exchange. Pass its `event_id` as `id` to inspect that event. Large search results return short excerpts and IDs with `truncated: true`. Use `show` to read a smaller window. Keyword search works with the base index. Semantic search uses the configured database and embedding index. An alternate database selected with `--db` uses keyword search. To enable semantic search for that corpus, configure `db.path` and `embed.db_path` together and build its index.
+Use `search` to find a topic (`q` plus optional `workspace`, `since`/`before`, `tag`, `n`, and `view`) or `list_conversations` to browse recent sessions by `workspace`, `model`, `since`/`before`, or `tag`. Pass a hit's `conversation_id` and `turn_index` to `show` as `id` and `at_turn` to read the surrounding exchange, or pass its `event_id` as `id` to inspect that event. Large search results return short excerpts and IDs with `truncated: true`; follow up with `show` for a bounded turn window. Search automatically uses hybrid retrieval when the configured database has an embedding index and falls back to keyword search otherwise. An alternate database selected with `--db` uses keyword search; to enable hybrid search for that corpus, configure `db.path` and `embed.db_path` together and build its index.
+
+Use `tag` to queue tags on the current live session (or a specific 1-based `exchange`) so they are applied when the session is ingested. This requires an active session registered by the session-start hook (`siftd install plugin` or `siftd register`); reserved system prefixes (`siftd:`, `shell:`) are refused.
+
+Exchanges that retrieve from siftd via MCP (or `siftd search` / `siftd query`) are marked `siftd:derivative` at ingest and excluded from default search results so echoed results do not pollute future searches, while original work in other turns of the same session remains searchable. MCP `search` keeps them excluded with no override parameter; pass `--include-derivative` on the CLI (or `include_derivative=True` in the Python/HTTP API) to include them.
 
 ### Optional: embeddings
 

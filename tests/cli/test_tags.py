@@ -593,14 +593,16 @@ class TestSubcommandDisambiguation:
 
 class TestTagsEdgeBranches:
     def test_detect_current_session_fallback_and_exception(self, tmp_path, monkeypatch):
-        monkeypatch.chdir(tmp_path)
-        monkeypatch.setattr("siftd.paths.db_path", lambda: tmp_path / "missing.db")
-        assert tags_cli._detect_current_session() is None
+        from siftd.api.sessions import detect_current_session
 
-        monkeypatch.setattr("siftd.paths.db_path", lambda: tmp_path / "exists.db")
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.setattr("siftd.api.sessions._default_db_path", lambda: tmp_path / "missing.db")
+        assert detect_current_session() is None
+
+        monkeypatch.setattr("siftd.api.sessions._default_db_path", lambda: tmp_path / "exists.db")
         (tmp_path / "exists.db").write_text("x")
-        monkeypatch.setattr("siftd.api.open_database", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("x")))
-        assert tags_cli._detect_current_session() is None
+        monkeypatch.setattr("siftd.api.sessions._open_database", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("x")))
+        assert detect_current_session() is None
 
     def test_tag_session_and_subcommand_edges(self, test_db, monkeypatch, capsys):
         # _tag_session remove disallowed and missing tags usage
@@ -655,12 +657,14 @@ class TestTagsEdgeBranches:
         assert "not found" in text or "not applied" in text
 
     def test_remaining_list_rename_delete_and_cmd_tag_branches(self, test_db, monkeypatch, capsys):
-        # _detect_current_session line 59: fallback active-session return
-        monkeypatch.setattr("siftd.paths.db_path", lambda: Path(test_db))
-        monkeypatch.setattr("siftd.cli.tags.session_id_file", lambda ws: Path("/tmp/does-not-exist-session-id"))
-        monkeypatch.setattr("siftd.api.open_database", lambda *a, **k: SimpleNamespace(close=lambda: None))
-        monkeypatch.setattr("siftd.api.sessions.find_active_session", lambda conn, ws: "sess-id")
-        assert tags_cli._detect_current_session() == "sess-id"
+        # detect_current_session fallback active-session return
+        from siftd.api.sessions import detect_current_session
+
+        monkeypatch.setattr("siftd.api.sessions._default_db_path", lambda: Path(test_db))
+        monkeypatch.setattr("siftd.api.sessions._session_id_file", lambda ws: Path("/tmp/does-not-exist-session-id"))
+        monkeypatch.setattr("siftd.api.sessions._open_database", lambda *a, **k: SimpleNamespace(close=lambda: None))
+        monkeypatch.setattr("siftd.api.sessions._find_active_session", lambda conn, ws: "sess-id")
+        assert detect_current_session() == "sess-id"
 
         # _tag_session queued exchange message
         monkeypatch.setattr("siftd.cli.tags.queue_pending_tag", lambda *a, **k: True)

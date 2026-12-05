@@ -158,6 +158,7 @@ def search_similar(
     conversation_ids: set[str] | None = None,
     include_embeddings: bool = False,
     exclude_conversation_ids: set[str] | None = None,
+    exclude_event_ids: set[str] | None = None,
 ) -> list[dict]:
     """Search for similar chunks in the embeddings database.
 
@@ -171,12 +172,24 @@ def search_similar(
             Cheaper than subtracting them from ``conversation_ids`` when the
             positive scope would then cover most of the corpus: storage masks
             scores instead of gathering rows into a second matrix.
+        exclude_event_ids: Optional set of event IDs whose covering chunks
+            should be masked out (e.g. derivative exchanges).
 
     Returns:
         List of result dicts with score, chunk_id, conversation_id, text, etc.
     """
     from siftd.storage.embeddings import search_similar as _search_similar
 
+    if exclude_event_ids:
+        return _search_similar(
+            conn,
+            query_embedding,
+            limit=limit,
+            conversation_ids=conversation_ids,
+            include_embeddings=include_embeddings,
+            exclude_conversation_ids=exclude_conversation_ids,
+            exclude_event_ids=exclude_event_ids,
+        )
     return _search_similar(
         conn,
         query_embedding,
@@ -241,6 +254,7 @@ def fts5_recall_conversations(
     *,
     limit: int = 80,
     raw_fts: bool = False,
+    exclude_derivative: bool = False,
 ) -> tuple[set[str], str]:
     """FTS5 recall to narrow candidate conversations for embedding search.
 
@@ -249,6 +263,8 @@ def fts5_recall_conversations(
         query: The search query string.
         limit: Maximum conversation IDs to return.
         raw_fts: If True, pass query directly to FTS5 without sanitization.
+        exclude_derivative: If True, ignore hits in derivative exchanges or
+            legacy derivative conversations.
 
     Returns:
         Tuple of (conversation_id set, mode string).
@@ -256,6 +272,8 @@ def fts5_recall_conversations(
     """
     from siftd.storage.fts import fts5_recall_conversations as _fts5_recall
 
+    if exclude_derivative:
+        return _fts5_recall(conn, query, limit=limit, raw_fts=raw_fts, exclude_derivative=True)
     return _fts5_recall(conn, query, limit=limit, raw_fts=raw_fts)
 
 
@@ -273,6 +291,7 @@ def fts5_search_content(
     limit: int = 20,
     raw_fts: bool = False,
     conversation_ids: set[str] | None = None,
+    exclude_derivative: bool = False,
 ) -> list[dict]:
     """FTS5 keyword search over content.
 
@@ -284,12 +303,19 @@ def fts5_search_content(
         conversation_ids: Optional candidate scope pushed into the query, so
             ``limit`` selects the top-N in-scope hits rather than the top-N
             global hits.
+        exclude_derivative: If True, ignore hits in derivative exchanges or
+            legacy derivative conversations.
 
     Returns:
         List of dicts with: conversation_id, kind, snippet, rank.
     """
     from siftd.storage.fts import search_content as _search_content
 
+    if exclude_derivative:
+        return _search_content(
+            conn, query, limit=limit, raw_fts=raw_fts,
+            conversation_ids=conversation_ids, exclude_derivative=True,
+        )
     return _search_content(
         conn, query, limit=limit, raw_fts=raw_fts, conversation_ids=conversation_ids,
     )
@@ -1165,6 +1191,27 @@ def _resolve_search_backend(embed_backend: EmbeddingBackend | None) -> Embedding
     return get_backend(verbose=False)
 
 
+def _get_derivative_event_ids(
+    db_path: Path,
+    *,
+    conversation_ids: set[str] | frozenset[str] | None = None,
+) -> set[str]:
+    """Return event IDs belonging to derivative exchanges (or directly tagged events)."""
+    from siftd.storage.sqlite import open_database
+    from siftd.storage.tags import fetch_derivative_event_ids
+
+    if conversation_ids is not None and not conversation_ids:
+        return set()
+
+    conn = open_database(db_path, read_only=True)
+    try:
+        if not hasattr(conn, "execute"):
+            return set()
+        return fetch_derivative_event_ids(conn, conversation_ids=conversation_ids)
+    finally:
+        conn.close()
+
+
 def _build_vector_list(
     embed_conn: sqlite3.Connection,
     query_embedding: list[float],
@@ -1179,6 +1226,7 @@ def _build_vector_list(
     recency_half_life: float,
     recency_max_boost: float,
     db_path: Path,
+    exclude_event_ids: set[str] | None = None,
 ) -> list[dict]:
     """The vector ranked list: cosine → recency → MMR, ordered best-first.
 
@@ -1188,13 +1236,23 @@ def _build_vector_list(
     from siftd.search import apply_temporal_weight, mmr_rerank
     from siftd.storage.sqlite import open_database
 
-    results = search_similar(
-        embed_conn,
-        query_embedding,
-        limit=search_limit,
-        conversation_ids=candidate_ids,
-        include_embeddings=use_mmr,
-    )
+    if exclude_event_ids:
+        results = search_similar(
+            embed_conn,
+            query_embedding,
+            limit=search_limit,
+            conversation_ids=candidate_ids,
+            include_embeddings=use_mmr,
+            exclude_event_ids=exclude_event_ids,
+        )
+    else:
+        results = search_similar(
+            embed_conn,
+            query_embedding,
+            limit=search_limit,
+            conversation_ids=candidate_ids,
+            include_embeddings=use_mmr,
+        )
     if not results:
         return []
 
@@ -1307,6 +1365,7 @@ def _fuse_hybrid(
     k_kw: int = _RRF_K_KW,
     k_vec: int = _RRF_K_VEC,
     dedup: bool = True,
+    exclude_event_ids: set[str] | None = None,
 ) -> list[dict]:
     """Weighted-reciprocal-rank-fuse the vector and keyword lists into one ordered list.
 
@@ -1333,10 +1392,20 @@ def _fuse_hybrid(
     event_ids = [h["event_id"] for h in keyword_hits if h.get("event_id")]
     covering = chunks_for_events(embed_conn, event_ids)
 
+    masked_entrant_convs: set[str] = set()
     for pos, hit in enumerate(keyword_hits):
         kr = pos + 1
         eid = hit.get("event_id")
         chunks = covering.get(eid) if eid else None
+        had_covering = bool(chunks)
+        if chunks and exclude_event_ids:
+            # A multi-exchange window chunk whose source_ids touch a derivative
+            # exchange must not bridge back into fusion via an innocent sibling
+            # hit; let that hit fall through as an FTS-only entrant instead.
+            chunks = [
+                ch for ch in chunks
+                if not exclude_event_ids.intersection(ch.get("source_ids") or ())
+            ]
         if chunks:
             for ch in chunks:
                 cid = ch["chunk_id"]
@@ -1346,6 +1415,8 @@ def _fuse_hybrid(
                     fusion[cid] = item
                 item.note_keyword_rank(kr, eid)
         elif eid:
+            if had_covering:
+                masked_entrant_convs.add(hit["conversation_id"])
             ekey = f"entrant:{eid}"
             item = fusion.get(ekey)
             if item is None:
@@ -1356,13 +1427,23 @@ def _fuse_hybrid(
     def _fused(item: _FusionItem) -> float:
         return item.fused_score(w_kw=w_kw, k_kw=k_kw, k_vec=k_vec)
 
-    # Fused desc; the fusion key (chunk_id / entrant:event_id) breaks ties deterministically.
-    scored = sorted(fusion.items(), key=lambda kv: (-_fused(kv[1]), kv[0]))
+    # Fused desc; prefer addressable content over tool_summary on ties, then fusion key.
+    scored = sorted(
+        fusion.items(),
+        key=lambda kv: (-_fused(kv[1]), kv[1].result.get("chunk_type") == "tool_summary", kv[0]),
+    )
 
     out: list[dict] = []
     seen_convs: set[str] = set()
     for _key, item in scored:
         conv_id = item.result["conversation_id"]
+        if (
+            dedup
+            and conv_id in masked_entrant_convs
+            and item.keyword_rank is None
+            and item.result.get("chunk_type") == "tool_summary"
+        ):
+            continue  # do not let vector-only tool_summary displace a masked-window FTS entrant
         if dedup and conv_id in seen_convs:
             continue  # conversation rollup: best-ranked chunk represents its conversation
         seen_convs.add(conv_id)
@@ -1453,6 +1534,8 @@ def hybrid_search(
     from siftd.search import resolve_candidates
     from siftd.storage.sqlite import open_database
 
+    exclude_derivative = not include_derivative
+
     # --- FTS-only mode ---
     if mode == "fts":
         candidate_ids = resolve_candidates(
@@ -1464,7 +1547,10 @@ def hybrid_search(
         )
         conn = open_database(db_path, read_only=True)
         try:
-            raw = fts5_search_content(conn, q, limit=n * 5, raw_fts=raw_fts)
+            if exclude_derivative:
+                raw = fts5_search_content(conn, q, limit=n * 5, raw_fts=raw_fts, exclude_derivative=True)
+            else:
+                raw = fts5_search_content(conn, q, limit=n * 5, raw_fts=raw_fts)
             if candidate_ids is not None:
                 raw = [r for r in raw if r["conversation_id"] in candidate_ids]
             raw = raw[:n]
@@ -1522,13 +1608,18 @@ def hybrid_search(
         )
 
         if mode == "semantic":
+            exclude_event_ids = (
+                _get_derivative_event_ids(db_path, conversation_ids=candidate_ids)
+                if exclude_derivative
+                else None
+            )
             results = _build_vector_list(
                 embed_conn, query_embedding, candidate_ids,
                 search_limit=max(n * 3, n) if use_mmr else n,
                 mmr_limit=n, use_mmr=use_mmr, lambda_=lambda_,
                 mmr_cap=MAX_MMR_CANDIDATES, recency=recency,
                 recency_half_life=recency_half_life, recency_max_boost=recency_max_boost,
-                db_path=db_path,
+                db_path=db_path, exclude_event_ids=exclude_event_ids,
             )
         elif _hybrid_strategy(_backend) == "rrf":
             # Dedup-on-RRF engine — the 0.11.0 default on strong embedders (see
@@ -1536,13 +1627,18 @@ def hybrid_search(
             # narrowing) at a 300-deep pool and pure-relevance λ=1.0, fused with a
             # chunk-level keyword list, then the conversation-dedup rollup projects the
             # fused chunk ranking onto n distinct conversations.
+            exclude_event_ids = (
+                _get_derivative_event_ids(db_path, conversation_ids=candidate_ids)
+                if exclude_derivative
+                else None
+            )
             pool = _RRF_POOL
             vector_results = _build_vector_list(
                 embed_conn, query_embedding, candidate_ids,
                 search_limit=pool, mmr_limit=pool, use_mmr=use_mmr, lambda_=_RRF_LAMBDA,
                 mmr_cap=MAX_MMR_CANDIDATES, recency=recency,
                 recency_half_life=recency_half_life, recency_max_boost=recency_max_boost,
-                db_path=db_path,
+                db_path=db_path, exclude_event_ids=exclude_event_ids,
             )
             kw_conn = open_database(db_path, read_only=True)
             try:
@@ -1551,15 +1647,24 @@ def hybrid_search(
                 # would otherwise lose in-scope keyword evidence buried below the
                 # global cap). Large scopes fall back to an unscoped fetch + the
                 # post-filter below; see search_content's _FTS_INLINE_SCOPE_MAX.
-                keyword_hits = fts5_search_content(
-                    kw_conn, q, limit=max(pool, n), raw_fts=raw_fts,
-                    conversation_ids=candidate_ids,
-                )
+                if exclude_derivative:
+                    keyword_hits = fts5_search_content(
+                        kw_conn, q, limit=max(pool, n), raw_fts=raw_fts,
+                        conversation_ids=candidate_ids, exclude_derivative=True,
+                    )
+                else:
+                    keyword_hits = fts5_search_content(
+                        kw_conn, q, limit=max(pool, n), raw_fts=raw_fts,
+                        conversation_ids=candidate_ids,
+                    )
             finally:
                 kw_conn.close()
             if candidate_ids is not None:
                 keyword_hits = [h for h in keyword_hits if h["conversation_id"] in candidate_ids]
-            results = _fuse_hybrid(vector_results, keyword_hits, embed_conn, n=n)
+            results = _fuse_hybrid(
+                vector_results, keyword_hits, embed_conn, n=n,
+                exclude_event_ids=exclude_event_ids,
+            )
         else:
             # Default hybrid: narrow-then-rank (FTS5 recall narrows candidates,
             # embeddings rerank). Kept the default by the F3 bench ruling — see
@@ -1569,6 +1674,7 @@ def hybrid_search(
                 n=n, recall=recall, raw_fts=raw_fts, use_mmr=use_mmr, lambda_=lambda_,
                 mmr_cap=MAX_MMR_CANDIDATES, recency=recency,
                 recency_half_life=recency_half_life, recency_max_boost=recency_max_boost,
+                exclude_derivative=exclude_derivative,
             )
     finally:
         embed_conn.close()
@@ -1641,6 +1747,8 @@ def _narrow_then_rank(
     recency: bool,
     recency_half_life: float,
     recency_max_boost: float,
+    exclude_derivative: bool = False,
+    exclude_event_ids: set[str] | None = None,
 ) -> list[dict]:
     """Default hybrid engine: FTS5 recall narrows candidates, embeddings rerank.
 
@@ -1651,7 +1759,9 @@ def _narrow_then_rank(
 
     conn = open_database(db_path, read_only=True)
     try:
-        fts5_ids, fts5_mode = fts5_recall_conversations(conn, q, limit=recall, raw_fts=raw_fts)
+        fts5_ids, fts5_mode = fts5_recall_conversations(
+            conn, q, limit=recall, raw_fts=raw_fts, exclude_derivative=exclude_derivative,
+        )
     finally:
         conn.close()
     narrowed = candidate_ids
@@ -1664,15 +1774,112 @@ def _narrow_then_rank(
     if narrowed is not None and not narrowed:
         return []
 
+    if exclude_event_ids is None and exclude_derivative:
+        exclude_event_ids = _get_derivative_event_ids(db_path, conversation_ids=narrowed)
+
     results = _build_vector_list(
         embed_conn, query_embedding, narrowed,
         search_limit=max(n * 3, n) if use_mmr else n,
         mmr_limit=n, use_mmr=use_mmr, lambda_=lambda_, mmr_cap=mmr_cap,
         recency=recency, recency_half_life=recency_half_life,
         recency_max_boost=recency_max_boost, db_path=db_path,
+        exclude_event_ids=exclude_event_ids,
     )
+    if exclude_derivative and exclude_event_ids and fts5_ids:
+        fts_narrowed = fts5_ids & candidate_ids if candidate_ids is not None else fts5_ids
+        if fts_narrowed:
+            results = _preserve_narrow_fts_entrants(
+                results,
+                q=q,
+                db_path=db_path,
+                embed_conn=embed_conn,
+                fts_narrowed=fts_narrowed,
+                exclude_event_ids=exclude_event_ids,
+                raw_fts=raw_fts,
+                limit=max(recall, n) * 2,
+                n=n,
+            )
     annotate_fts5_breakdown(results, fts5_ids, fts5_mode)
     return results
+
+
+def _preserve_narrow_fts_entrants(
+    results: list[dict],
+    *,
+    q: str,
+    db_path: Path,
+    embed_conn: sqlite3.Connection,
+    fts_narrowed: set[str],
+    exclude_event_ids: set[str],
+    raw_fts: bool,
+    limit: int,
+    n: int,
+) -> list[dict]:
+    """Preserve addressable clean FTS hits when narrow-mode vector masking hides their window."""
+    from siftd.storage.sqlite import open_database
+
+    conn = open_database(db_path, read_only=True)
+    try:
+        kw_hits = fts5_search_content(
+            conn,
+            q,
+            limit=limit,
+            raw_fts=raw_fts,
+            conversation_ids=fts_narrowed,
+            exclude_derivative=True,
+        )
+    finally:
+        conn.close()
+    if not kw_hits:
+        return results
+
+    event_ids = [h["event_id"] for h in kw_hits if h.get("event_id")]
+    covering = chunks_for_events(embed_conn, event_ids)
+    hits_by_conv: dict[str, list[dict]] = {}
+    for hit in kw_hits:
+        if hit.get("event_id"):
+            hits_by_conv.setdefault(hit["conversation_id"], []).append(hit)
+
+    addressable_convs = {
+        r["conversation_id"]
+        for r in results
+        if r.get("chunk_type") != "tool_summary"
+    }
+
+    entrants_by_conv: dict[str, dict] = {}
+    for conv_id, hits in hits_by_conv.items():
+        if conv_id in addressable_convs:
+            continue
+        has_masked_covering = any(
+            exclude_event_ids.intersection(ch.get("source_ids") or ())
+            for h in hits
+            for ch in covering.get(h["event_id"], ())
+        )
+        if not has_masked_covering:
+            continue
+        best = hits[0]
+        entrant = _entrant_result(best)
+        entrant["score"] = _normalize_fts_score(best["rank"])
+        entrants_by_conv[conv_id] = entrant
+
+    if not entrants_by_conv:
+        return results
+
+    out: list[dict] = []
+    replaced_convs: set[str] = set()
+    for r in results:
+        cid = r["conversation_id"]
+        if cid in entrants_by_conv and r.get("chunk_type") == "tool_summary":
+            if cid not in replaced_convs:
+                out.append(entrants_by_conv[cid])
+                replaced_convs.add(cid)
+            continue
+        out.append(r)
+
+    for conv_id, entrant in entrants_by_conv.items():
+        if conv_id not in replaced_convs and len(out) < n:
+            out.append(entrant)
+    return out
 
 
 # ---------------------------------------------------------------------------
@@ -2039,6 +2246,7 @@ def search_view(
     around: str | None = None,
     turns: str | None = None,
     issuer: str | None = None,
+    capture_search_log: bool = True,
 ) -> SearchView:
     """The whole search Operation: engine retrieval + the post-processing recipe.
 
@@ -2150,15 +2358,16 @@ def search_view(
             results=[], view=view, executed_mode=degraded,
             degraded_reason=degraded_reason, degraded_hint=degraded_hint,
         )
-        search_event_id = _capture_search(
-            q, db_path=db_path, sv=sv, mode=mode, executed_mode=degraded or mode,
-            recall=recall, rerank=rerank, lambda_=lambda_, embed_backend=embed_backend,
-            workspace=workspace, owner=owner, issuer=issuer,
-        )
-        if search_event_id is not None:
-            import dataclasses
+        if capture_search_log:
+            search_event_id = _capture_search(
+                q, db_path=db_path, sv=sv, mode=mode, executed_mode=degraded or mode,
+                recall=recall, rerank=rerank, lambda_=lambda_, embed_backend=embed_backend,
+                workspace=workspace, owner=owner, issuer=issuer,
+            )
+            if search_event_id is not None:
+                import dataclasses
 
-            sv = dataclasses.replace(sv, search_event_id=search_event_id)
+                sv = dataclasses.replace(sv, search_event_id=search_event_id)
         return sv
 
     from siftd.storage.sqlite import open_database
@@ -2186,15 +2395,16 @@ def search_view(
         sv = dataclasses.replace(
             sv, executed_mode=degraded, degraded_reason=degraded_reason, degraded_hint=degraded_hint,
         )
-    search_event_id = _capture_search(
-        q, db_path=db_path, sv=sv, mode=mode, executed_mode=degraded or mode,
-        recall=recall, rerank=rerank, lambda_=lambda_, embed_backend=embed_backend,
-        workspace=workspace, owner=owner, issuer=issuer,
-    )
-    if search_event_id is not None:
-        import dataclasses
+    if capture_search_log:
+        search_event_id = _capture_search(
+            q, db_path=db_path, sv=sv, mode=mode, executed_mode=degraded or mode,
+            recall=recall, rerank=rerank, lambda_=lambda_, embed_backend=embed_backend,
+            workspace=workspace, owner=owner, issuer=issuer,
+        )
+        if search_event_id is not None:
+            import dataclasses
 
-        sv = dataclasses.replace(sv, search_event_id=search_event_id)
+            sv = dataclasses.replace(sv, search_event_id=search_event_id)
     return sv
 
 

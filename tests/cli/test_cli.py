@@ -317,7 +317,7 @@ class TestBackfillCommand:
 
         with closing(open_database(test_db)) as conn:
             rows = conn.execute(
-                "SELECT id, conversation_id FROM events WHERE kind = 'response' ORDER BY timestamp"
+                "SELECT id, parent_id, conversation_id FROM events WHERE kind = 'response' ORDER BY timestamp"
             ).fetchall()
             tool = get_or_create_tool(conn, "shell.execute")
             for row, command in zip(rows, ["siftd query", "pytest"], strict=True):
@@ -330,20 +330,20 @@ class TestBackfillCommand:
         prefix = ["--db", str(test_db)]
         assert main([*prefix, "backfill", "--derivative-tags"]) == 0
         out, err = capsys.readouterr()
-        assert "Tagged 1 conversations as siftd:derivative" in out
+        assert "Tagged 1 derivative exchange(s)" in out
         assert "Tagged" not in err
 
         with closing(open_database(test_db, read_only=True)) as conn:
             tagged = conn.execute("""
                 SELECT ta.target_id FROM tag_assignments ta
                 JOIN tags t ON t.id = ta.tag_id
-                WHERE t.name = 'siftd:derivative' AND ta.target_kind = 'conversation'
+                WHERE t.name = 'siftd:derivative' AND ta.target_kind = 'exchange'
             """).fetchall()
-        assert [row["target_id"] for row in tagged] == [rows[0]["conversation_id"]]
+        assert [row["target_id"] for row in tagged] == [rows[0]["parent_id"]]
 
         assert main([*prefix, "backfill", "--derivative-tags"]) == 0
         out, err = capsys.readouterr()
-        assert "No untagged derivative conversations found" in err and "Tagged" not in out
+        assert "No untagged derivative exchanges or convertible legacy tags found" in err and "Tagged" not in out
 
     def test_backfill_shell_tags(self, test_db_with_tool_tags, capsys):
         """siftd backfill --shell-tags runs on database with tool calls."""

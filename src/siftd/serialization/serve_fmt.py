@@ -103,8 +103,9 @@ def render_search(result: Any, fidelity: Fidelity, **context: Any) -> dict:
     # ``executed_mode`` (set when the engine degraded hybrid/semantic → fts at
     # runtime) is authoritative for the wire ``mode`` — the pre-resolved
     # render_context mode is fixed before execution and would misreport a degrade.
-    count, rows = search_result_rows(sv, for_delegation=True)
-    return {
+    compact = bool(context.get("compact", False))
+    count, rows = search_result_rows(sv, for_delegation=True, compact=compact)
+    envelope: dict[str, Any] = {
         "mode": getattr(sv, "executed_mode", None) or context.get("mode"),
         "view": sv.view,
         "n_skipped": sv.n_skipped,
@@ -112,6 +113,9 @@ def render_search(result: Any, fidelity: Fidelity, **context: Any) -> dict:
         "result_count": count,
         **rows,
     }
+    if compact:
+        envelope["truncated"] = True
+    return envelope
 
 
 def render_export(conversations: list, fidelity: Fidelity) -> dict:

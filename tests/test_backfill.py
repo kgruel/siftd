@@ -6,6 +6,7 @@ import sqlite3
 import pytest
 
 from siftd.backfill import (
+    DerivativeBackfillResult,
     _usage_carrier_indices,
     backfill_derivative_tags,
     backfill_filter_binary,
@@ -238,30 +239,30 @@ class TestBackfillResponseAttributes:
 
 class TestBackfillDerivativeTags:
     def test_no_calls(self, db):
-        assert backfill_derivative_tags(db) == 0
+        assert backfill_derivative_tags(db) == DerivativeBackfillResult(0, 0)
 
     def test_tags_siftd_search(self, db):
         _chain(db)
         _tc(db, "tc1", "r1", "c1", _tid(db), {"command": "siftd search 'q'"})
         db.commit()
-        assert backfill_derivative_tags(db) == 1
+        assert backfill_derivative_tags(db) == DerivativeBackfillResult(1, 0)
 
     def test_skips_non_derivative(self, db):
         _chain(db)
         _tc(db, "tc1", "r1", "c1", _tid(db), {"command": "git status"})
         db.commit()
-        assert backfill_derivative_tags(db) == 0
+        assert backfill_derivative_tags(db) == DerivativeBackfillResult(0, 0)
 
     def test_null_input(self, db):
         _chain(db)
         db.execute("INSERT INTO events (id, kind, conversation_id, parent_id, timestamp) VALUES ('tc1', 'tool_call', 'c1', 'r1', '2024-01-01')")
         db.execute("INSERT INTO event_tool_call (event_id, tool_id, input) VALUES ('tc1', ?, NULL)", (_tid(db),))
         db.commit()
-        assert backfill_derivative_tags(db) == 0
+        assert backfill_derivative_tags(db) == DerivativeBackfillResult(0, 0)
 
     def test_bare_db(self, tmp_path):
         conn = _bare_db(tmp_path)
-        assert backfill_derivative_tags(conn) == 0
+        assert backfill_derivative_tags(conn) == DerivativeBackfillResult(0, 0)
         conn.close()
 
 

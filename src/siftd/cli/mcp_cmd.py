@@ -12,15 +12,13 @@ def cmd_mcp(args) -> int:
         status.error("MCP dependencies are missing.", hint="Run siftd install mcp.")
         return 1
 
-    from mcp.server.fastmcp import FastMCP
-
-    from siftd.mcp.read import register_reads
-    from siftd.mcp.search import register_search
+    from siftd.mcp.server import create_mcp_server
 
     db = resolve_db(args)
-    server = FastMCP("siftd", instructions="Search past coding sessions and follow a hit with show.")
-    register_search(server, db)
-    register_reads(server, db)
+    server = create_mcp_server(
+        db,
+        instructions="Search past coding sessions and follow a hit with show.",
+    )
     server.run(transport="stdio")
     return 0
 

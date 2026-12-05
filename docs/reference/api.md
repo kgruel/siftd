@@ -410,7 +410,7 @@ def list_conversations(*, fidelity: Fidelity, db_path: pathlib.Path | None = ...
 Get full conversation detail by ID.
 
 ```python
-def get_conversation(id: str, *, fidelity: Fidelity, db_path: pathlib.Path | None = ..., tool_filter: str | None = ..., owner: str | None = ..., anchor: str | None = ..., anchor_value: int | str | None = ..., window_start: int | None = ..., window_end: int | None = ..., search_event_id: str | None = ...) -> siftd.api.conversations.ConversationDetail | None
+def get_conversation(id: str, *, fidelity: Fidelity, db_path: pathlib.Path | None = ..., tool_filter: str | None = ..., owner: str | None = ..., anchor: str | None = ..., anchor_value: int | str | None = ..., window_start: int | None = ..., window_end: int | None = ..., search_event_id: str | None = ..., capture_search_log: bool = ...) -> siftd.api.conversations.ConversationDetail | None
 ```
 
 **Parameters:**
@@ -1299,6 +1299,8 @@ Result metadata for a backfill API run.
 | `operation` | `Literal[response_attributes, shell_tags, derivative_tags, filter_binary, models, pricing]` |  |
 | `dry_run` | `bool` |  |
 | `inserted_attributes` | `int` |  |
+| `tagged_exchanges` | `int` |  |
+| `removed_legacy_derivative_tags` | `int` |  |
 | `tagged_conversations` | `int` |  |
 | `shell_tag_counts` | `dict[str, int]` |  |
 | `filtered` | `int` |  |

@@ -1680,9 +1680,16 @@ class TestDataDirectBranches:
         rc = main(["--db", str(test_db), "backfill", "--shell-tags"])
         assert rc == 0
 
-        monkeypatch.setattr("siftd.api.backfill.backfill_derivative_tags", lambda conn: 1)
+        from siftd.api.backfill import DerivativeBackfillResult
+
+        monkeypatch.setattr(
+            "siftd.api.backfill.backfill_derivative_tags",
+            lambda conn: DerivativeBackfillResult(exchanges_tagged=1, legacy_tags_removed=2),
+        )
         rc = main(["--db", str(test_db), "backfill", "--derivative-tags"])
         assert rc == 0
+        out = capsys.readouterr().out
+        assert "Tagged 1 derivative exchange(s) and removed 2 legacy conversation tag(s)" in out
 
         monkeypatch.setattr(
             "siftd.api.backfill.backfill_filter_binary",

@@ -384,6 +384,10 @@ def extract_tool_summary_chunks(
     import os
     from collections import defaultdict
 
+    from siftd.storage.tags import fetch_derivative_event_ids
+
+    derivative_event_ids = fetch_derivative_event_ids(main_conn, conversation_ids=conversation_ids)
+
     params: tuple = ()
     conv_filter = ""
     if conversation_ids:
@@ -392,7 +396,8 @@ def extract_tool_summary_chunks(
         params = tuple(conversation_ids)
 
     rows = main_conn.execute(
-        f"""SELECT e.conversation_id, t.name AS tool_name, t.category,
+        f"""SELECT e.conversation_id, e.id AS event_id, e.parent_id,
+                   t.name AS tool_name, t.category,
                    etc.input, etc.status
             FROM events e
             JOIN event_tool_call etc ON etc.event_id = e.id
@@ -405,8 +410,12 @@ def extract_tool_summary_chunks(
     # Each entry: (tool_name, category, raw_input, status)
     conv_tool_calls: dict[str, list[tuple[str, str, str, str]]] = defaultdict(list)
     for row in rows:
+        if derivative_event_ids and (
+            row[1] in derivative_event_ids or (row[2] and row[2] in derivative_event_ids)
+        ):
+            continue
         conv_tool_calls[row[0]].append(
-            (row[1] or "unknown", row[2] or "", row[3] or "", row[4] or "")
+            (row[3] or "unknown", row[4] or "", row[5] or "", row[6] or "")
         )
 
     chunks: list[dict] = []

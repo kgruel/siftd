@@ -80,7 +80,9 @@ def test_backfill_payload_serializer_key_drift_guard():
             operation="filter_binary",
             dry_run=True,
             inserted_attributes=0,
-            tagged_conversations=0,
+            tagged_exchanges=2,
+            removed_legacy_derivative_tags=1,
+            tagged_conversations=3,
             shell_tag_counts={"git": 2},
             filtered=3,
             skipped=4,
@@ -91,3 +93,6 @@ def test_backfill_payload_serializer_key_drift_guard():
     out = serialize_backfill_run_payload(payload)
 
     assert set(out.keys()) == {f.name for f in fields(BackfillRunPayload)}
+    assert out["tagged_exchanges"] == 2
+    assert out["removed_legacy_derivative_tags"] == 1
+    assert out["tagged_conversations"] == 3

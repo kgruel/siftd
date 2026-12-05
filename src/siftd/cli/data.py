@@ -789,13 +789,15 @@ def cmd_backfill(args) -> int:
             status.info("No untagged shell commands found.")
     elif args.derivative_tags:
         with blocking_step("derivative tags", plain=chrome_line) as step:
-            step.phase("Backfilling derivative conversation tags")
+            step.phase("Backfilling exchange-level derivative tags")
             result = run_backfill(db_path=db, operation="derivative_tags")
-        count = result.tagged_conversations
-        if count:
-            status.confirm(f"Tagged {count} conversations as siftd:derivative.")
+        msg = _format_derivative_backfill_counts(
+            result.tagged_exchanges, result.removed_legacy_derivative_tags
+        )
+        if msg:
+            status.confirm(f"{msg}.")
         else:
-            status.info("No untagged derivative conversations found.")
+            status.info("No untagged derivative exchanges or convertible legacy tags found.")
     elif getattr(args, "models", False):
         with blocking_step("model names", plain=chrome_line) as step:
             step.phase("Re-parsing model names to canonical form")
@@ -1554,6 +1556,31 @@ def _fix_backfill_git_remote(conn, db_path, phase):
     return f"{result['updated']} workspace(s) updated"
 
 
+def _format_derivative_backfill_counts(exchanges_tagged: int, legacy_tags_removed: int) -> str | None:
+    parts: list[str] = []
+    if exchanges_tagged:
+        parts.append(f"tagged {exchanges_tagged} derivative exchange(s)")
+    if legacy_tags_removed:
+        parts.append(f"removed {legacy_tags_removed} legacy conversation tag(s)")
+    if not parts:
+        return None
+    text = " and ".join(parts)
+    return text[0].upper() + text[1:]
+
+
+def _fix_backfill_derivative_tags(conn, db_path, phase):
+    from siftd.api.backfill import backfill_derivative_tags
+
+    phase("Backfilling exchange-level derivative tags")
+    stats = backfill_derivative_tags(conn)
+    return (
+        _format_derivative_backfill_counts(
+            stats.exchanges_tagged, stats.legacy_tags_removed
+        )
+        or "0 derivative exchanges tagged, 0 legacy conversation tags removed"
+    )
+
+
 def _fix_pending_tags(conn, db_path, phase):
     # Never discards: this is the batch path (`siftd doctor fix`), where the
     # user has not opted into deleting anything. Unresolved rows are counted
@@ -1600,6 +1627,7 @@ _FIX_REGISTRY: dict[str, FixStep] = {
     "siftd embed": ("Indexing embeddings", _fix_embed),
     "siftd embed --rebuild": ("Rebuilding embeddings index", _fix_embed_rebuild),
     "siftd backfill --git-remote": ("Backfilling git remote URLs", _fix_backfill_git_remote),
+    "siftd backfill --derivative-tags": ("Backfilling derivative exchange tags", _fix_backfill_derivative_tags),
     "siftd doctor fix --pending-tags": ("Applying queued session tags", _fix_pending_tags),
     "siftd doctor fix --blob-refcount": ("Repairing content blob ref counts", _fix_blob_refcount),
     "siftd doctor fix --triggers": ("Recreating blob ref-count triggers", _fix_blob_triggers),
@@ -1900,7 +1928,7 @@ def build_data_parser(subparsers) -> None:
         epilog="""examples:
   siftd backfill                    # backfill response attributes (cache tokens)
   siftd backfill --shell-tags       # categorize shell commands as shell:git, shell:test, etc.
-  siftd backfill --derivative-tags  # mark siftd-generated conversations
+  siftd backfill --derivative-tags  # tag derivative exchanges and convert legacy tags
   siftd backfill --filter-binary    # filter binary content from existing blobs
   siftd backfill --filter-binary --dry-run  # preview what would be filtered
   siftd backfill --git-remote       # backfill git remote URLs for workspaces missing them
@@ -1910,7 +1938,7 @@ def build_data_parser(subparsers) -> None:
     p_backfill.add_argument("--models", action="store_true", help="Re-parse raw model names to canonical form (e.g. claude-haiku-4.5 -> claude-haiku-4-5)")
     p_backfill.add_argument("--pricing", action="store_true", help="Reproject the pricing reference and rebuild the cost rollup (run after editing pricing.toml)")
     p_backfill.add_argument("--shell-tags", action="store_true", help="Tag shell.execute calls with shell:* categories")
-    p_backfill.add_argument("--derivative-tags", action="store_true", help="Tag conversations containing siftd search/query as siftd:derivative")
+    p_backfill.add_argument("--derivative-tags", action="store_true", help="Tag derivative exchanges and convert re-derivable legacy conversation tags")
     p_backfill.add_argument("--filter-binary", action="store_true", help="Filter binary content (images, base64) from existing blobs")
     p_backfill.add_argument("--git-remote", action="store_true", help="Backfill git remote URLs for workspaces missing them (use 'siftd migrate --merge-workspaces' to also collapse duplicates)")
     p_backfill.add_argument("--dry-run", action="store_true", help="Preview changes without applying (use with --filter-binary or --git-remote)")

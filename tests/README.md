@@ -117,11 +117,12 @@ docstring so its row is meaningful.
 
 | Directory | Test files | Test functions |
 |-----------|------------|----------------|
-| `tests/` | 233 | 4007 |
+| `tests/` | 233 | 4032 |
 | `tests/adapters/` | 24 | 509 |
-| `tests/architecture/` | 24 | 116 |
+| `tests/architecture/` | 25 | 123 |
 | `tests/cli/` | 32 | 714 |
 | `tests/fetch/` | 4 | 41 |
+| `tests/mcp/` | 4 | 42 |
 | `tests/snapshots/` | 1 | 5 |
 
 ### `tests/`
@@ -136,7 +137,7 @@ docstring so its row is meaningful.
 | [test_api_backfill.py](test_api_backfill.py) | 5 | Tests for siftd.api.backfill. |
 | [test_api_conversations_edges.py](test_api_conversations_edges.py) | 2 | — |
 | [test_api_doctor.py](test_api_doctor.py) | 6 | Tests for siftd.api.doctor — wrapper re-exports from siftd.doctor. |
-| [test_api_events.py](test_api_events.py) | 24 | Phase 4: tests for the event detail surface. |
+| [test_api_events.py](test_api_events.py) | 25 | Phase 4: tests for the event detail surface. |
 | [test_api_export_edges.py](test_api_export_edges.py) | 1 | — |
 | [test_api_ingest.py](test_api_ingest.py) | 16 | Tests for siftd.api.ingest. |
 | [test_api_init_edges.py](test_api_init_edges.py) | 1 | — |
@@ -173,7 +174,7 @@ docstring so its row is meaningful.
 | [test_credentials.py](test_credentials.py) | 31 | Tests for client-side token acquisition (src/siftd/credentials.py). |
 | [test_date_parsing.py](test_date_parsing.py) | 27 | Tests for date and timestamp parsing in CLI filters. |
 | [test_debug_ids.py](test_debug_ids.py) | 8 | Chunk IDs are always on in JSON. |
-| [test_derivative.py](test_derivative.py) | 22 | Tests for derivative conversation detection, tagging, and backfill. |
+| [test_derivative.py](test_derivative.py) | 43 | Tests for derivative exchange detection, tagging, search exclusion, backfill, and doctor. |
 | [test_derived_state.py](test_derived_state.py) | 32 | The FTS tripwire: a write sets it, a covering indexer clears it, nobody forgets. |
 | [test_derived_tier_write_paths.py](test_derived_tier_write_paths.py) | 4 | The derived tier (usage_by_conv_model / conversation_stats) is an invariant: |
 | [test_detail_tokens.py](test_detail_tokens.py) | 7 | The conversation detail reports tokens the way the listing (the usage rollup) does. |
@@ -233,17 +234,17 @@ docstring so its row is meaningful.
 | [test_maker_pricing.py](test_maker_pricing.py) | 14 | A response is priced at its serving provider's rate, else at its model maker's. |
 | [test_markdown_render.py](test_markdown_render.py) | 21 | Tests for terminal markdown rendering of transcript bodies. |
 | [test_math.py](test_math.py) | 9 | Tests for siftd.math module. |
-| [test_mcp_e2e.py](test_mcp_e2e.py) | 1 | Drive the MCP retrieval tools over the CLI's real stdio transport. |
+| [test_mcp_e2e.py](test_mcp_e2e.py) | 1 | Real-stdio smoke test for `siftd mcp`. |
 | [test_merge.py](test_merge.py) | 41 | Tests for siftd db merge — importing a slice into the main database. |
 | [test_merge_blob_gc.py](test_merge_blob_gc.py) | 2 | D2 — orphan content_blob GC on merge. |
 | [test_merge_owner_scope.py](test_merge_owner_scope.py) | 3 | Multi-tenant write-IDOR guard for the merge path (S0/S1/D1). |
 | [test_merge_scope.py](test_merge_scope.py) | 13 | A push must cost what the slice costs, not what the database costs. |
-| [test_migrations.py](test_migrations.py) | 74 | Tests for siftd storage migration paths. |
+| [test_migrations.py](test_migrations.py) | 75 | Tests for siftd storage migration paths. |
 | [test_mmr.py](test_mmr.py) | 12 | Tests for MMR diversity reranking in search.py. |
 | [test_mmr_focus.py](test_mmr_focus.py) | 1 | — |
 | [test_model_names.py](test_model_names.py) | 7 | Tests for model name parsing. |
 | [test_model_names_edges.py](test_model_names_edges.py) | 1 | — |
-| [test_narrative.py](test_narrative.py) | 13 | Tests for siftd.serialization.narrative + conversations + json_fmt + format_registry. |
+| [test_narrative.py](test_narrative.py) | 14 | Tests for siftd.serialization.narrative + conversations + json_fmt + format_registry. |
 | [test_normalizers.py](test_normalizers.py) | 2 | Cross-format normalizer validation tests. |
 | [test_op_route_parity.py](test_op_route_parity.py) | 7 | Contract tests: CLI Operation params must be accepted by their serve route. |
 | [test_opencode_ingest.py](test_opencode_ingest.py) | 14 | OpenCode change detection through real ingest: what a re-run must notice. |
@@ -291,7 +292,7 @@ docstring so its row is meaningful.
 | [test_search_render.py](test_search_render.py) | 12 | Tests for the painted search renderer (painted_bridge.render_search_block). |
 | [test_search_rrf.py](test_search_rrf.py) | 26 | Slice-4 RRF hybrid engine: fusion, threshold rewire, fts normalization, degrade. |
 | [test_search_scale.py](test_search_scale.py) | 8 | What a search costs, and what it must not start costing. |
-| [test_search_serializer_drift.py](test_search_serializer_drift.py) | 5 | Anti-drift tests for search dataclass serialization. |
+| [test_search_serializer_drift.py](test_search_serializer_drift.py) | 6 | Anti-drift tests for search dataclass serialization. |
 | [test_serialization_ingest_backfill.py](test_serialization_ingest_backfill.py) | 3 | Anti-drift tests for ingest/backfill result serialization. |
 | [test_serialization_tags.py](test_serialization_tags.py) | 3 | — |
 | [test_serve.py](test_serve.py) | 51 | Tests for siftd serve — HTTP team sync server. |
@@ -408,6 +409,7 @@ docstring so its row is meaningful.
 | [architecture/test_hard_rules.py](architecture/test_hard_rules.py) | 32 | Static code analysis tests for architectural invariants. |
 | [architecture/test_imports.py](architecture/test_imports.py) | 6 | Test import dependency rules to enforce layered architecture. |
 | [architecture/test_lower_layers_dont_print.py](architecture/test_lower_layers_dont_print.py) | 2 | Detect direct `print(...)` calls in non-presentation packages. |
+| [architecture/test_mcp_surface.py](architecture/test_mcp_surface.py) | 7 | The MCP tool surface is intentionally small; each tool's inputs are enumerated. |
 | [architecture/test_prefix_resolution.py](architecture/test_prefix_resolution.py) | 2 | One function spells the id-prefix predicate; every resolver asks it. |
 | [architecture/test_price_resolution.py](architecture/test_price_resolution.py) | 5 | Which price a response gets is decided in one place; the sites that read `pricing` are enumerated. |
 | [architecture/test_readonly_opens.py](architecture/test_readonly_opens.py) | 3 | A read-only open derives immutability from the medium. It does not assert it. |
@@ -465,6 +467,15 @@ docstring so its row is meaningful.
 | [fetch/test_gemini_import.py](fetch/test_gemini_import.py) | 10 | Synthetic Gemini import, prompt normalization, HTML responses, and log ordering. |
 | [fetch/test_import.py](fetch/test_import.py) | 15 | Explicit export recognition, provider dispatch, and CLI-to-database import. |
 | [fetch/test_mirror.py](fetch/test_mirror.py) | 12 | Mirror snapshot ordering, log union, path safety, and lazy paths. |
+
+### `tests/mcp/`
+
+| File | Tests | Summary |
+|------|-------|---------|
+| [mcp/test_mcp_budget.py](mcp/test_mcp_budget.py) | 7 | Tests for MCP result size budgeting, error translation, and envelope serialization. |
+| [mcp/test_mcp_read.py](mcp/test_mcp_read.py) | 18 | Tests for MCP read tools: list_conversations and show. |
+| [mcp/test_mcp_search.py](mcp/test_mcp_search.py) | 11 | Tests for MCP search tool. |
+| [mcp/test_mcp_tags.py](mcp/test_mcp_tags.py) | 6 | In-process MCP tests for the session `tag` tool. |
 
 ### `tests/snapshots/`
 

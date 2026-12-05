@@ -554,7 +554,7 @@ examples:
     # Scope options — join the "ranking" section
     scope_group = p_search.add_argument_group("ranking")
     scope_group.add_argument("--no-exclude-active", action="store_true", help="Include results from active sessions (excluded by default)")
-    scope_group.add_argument("--include-derivative", action="store_true", help="Include derivative conversations (siftd search/query results)")
+    scope_group.add_argument("--include-derivative", action="store_true", help="Include derivative exchanges (turns that retrieved from siftd)")
 
     # Index management moved to `siftd embed`. --index/--rebuild/--backend/--embed-db are
     # no longer flags here; parse_known_args routes them to _search_unknown_hint below,

@@ -58,6 +58,19 @@ def _chunk(r: dict, *, for_delegation: bool) -> dict:
     return chunk
 
 
+def _compact_chunk(r: dict) -> dict:
+    """Compact chunk projection keeping every match addressable within budget."""
+    compact: dict[str, Any] = {
+        "conversation_id": r.get("conversation_id"),
+        "score": round(r.get("score") or 0.0, 4),
+        "turn_index": r.get("turn_index"),
+        "text": (r.get("text") or "")[:200],
+    }
+    if r.get("event_id") is not None:
+        compact["event_id"] = r.get("event_id")
+    return compact
+
+
 def _conversation(r: dict) -> dict:
     """Serialize one conversations-view aggregate render-dict to wire shape."""
     return {
@@ -71,8 +84,17 @@ def _conversation(r: dict) -> dict:
     }
 
 
+def _compact_conversation(r: dict) -> dict:
+    """Compact aggregate-view projection keeping every conversation addressable."""
+    return {
+        "conversation_id": r.get("conversation_id"),
+        "max_score": round(r.get("max_score") or 0.0, 4),
+        "best_excerpt": (r.get("best_excerpt") or "")[:200],
+    }
+
+
 def search_result_rows(
-    view: SearchView, *, for_delegation: bool = False
+    view: SearchView, *, for_delegation: bool = False, compact: bool = False
 ) -> tuple[int, dict[str, list[dict]]]:
     """Return the result count and named row lists for a search envelope.
 
@@ -80,9 +102,12 @@ def search_result_rows(
     Each surface owns its envelope metadata.
     """
     if view.view == "conversations":
-        return len(view.results), {"results": [_conversation(r) for r in view.results]}
+        project_conv = _compact_conversation if compact else _conversation
+        return len(view.results), {"results": [project_conv(r) for r in view.results]}
 
     def chunks(results: list[dict]) -> list[dict]:
+        if compact:
+            return [_compact_chunk(r) for r in results]
         return [_chunk(r, for_delegation=for_delegation) for r in results]
 
     if view.view == "thread":

@@ -2236,3 +2236,31 @@ class TestMigrationsV8:
 
         assert "tool_search" not in fixture_tables
         assert "tool_search" not in migrated_tables
+
+
+class TestEventToolCallToolIndex:
+    """Opening a v16 DB creates idx_event_tool_call_tool idempotently without bumping user_version."""
+
+    def test_v16_write_open_ensures_tool_id_index(self, tmp_path, monkeypatch):
+        import siftd.storage.sqlite as sqlite_mod
+        monkeypatch.setattr(sqlite_mod, "backup_database", lambda s, t: None)
+
+        v16_sql = (Path(__file__).parent / "fixtures" / "schemas" / "v16.sql").read_text()
+        path = tmp_path / "v16.db"
+        raw = sqlite3.connect(str(path))
+        raw.executescript(v16_sql)
+        raw.commit()
+        raw.close()
+
+        conn = open_database(path)
+        try:
+            assert conn.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION
+            idx = conn.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'idx_event_tool_call_tool'"
+            ).fetchone()
+            assert idx is not None
+            from siftd.storage.sqlite import _ensure_event_tool_call_tool_index
+
+            _ensure_event_tool_call_tool_index(conn)
+        finally:
+            conn.close()
