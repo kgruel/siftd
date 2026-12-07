@@ -10,7 +10,9 @@ Two derived shapes live here besides the chunk rows themselves:
   decode of every chunk's JSON (schema v3).
 * The in-memory matrix is the only thing a search needs resident: ids, types
   and the conversation index are cheap lists, while ``text``/``source_ids`` are
-  read from SQLite for the handful of rows a query actually returns.
+  read from SQLite for the handful of rows a query actually returns. The atlas
+  and related conversations read their per-conversation means from the same
+  matrix (:func:`conversation_vectors`), never from the blobs.
 """
 
 import json
@@ -19,7 +21,7 @@ import sqlite3
 import struct
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
@@ -811,6 +813,49 @@ def _ensure_cache_loaded(conn: sqlite3.Connection) -> "_CacheSnapshot":
     """
     db_path_hint = conn.execute("PRAGMA database_list").fetchone()[2] or ""
     return _embedding_cache.snapshot(conn, db_path_hint)
+
+
+_MEAN_BLOCK = 1024
+
+
+def conversation_vectors(
+    conn: sqlite3.Connection,
+    conversation_ids: Iterable[str] | None = None,
+    *,
+    chunk_type: str = "exchange",
+) -> Iterator[tuple[str, np.ndarray, int]]:
+    """Each conversation's mean vector, by id: ``(id, vector, chunks)``.
+
+    The mean of its ``chunk_type`` rows (of all its rows when it has none of that
+    type), normalised, as float32; ``chunks`` counts every row it has. Read from the
+    same snapshot a search scores — the sidecar when it is trustworthy, else one
+    streamed load — so the index's vectors are decoded in one place, and a process
+    that searches and draws the atlas holds one matrix. The rows are already
+    normalised; the sums run in float64. ``conversation_ids`` restricts it; an id
+    with no vectors is absent.
+    """
+    snap = _ensure_cache_loaded(conn)
+    index = snap.conv_id_to_indices
+    ids = sorted(index if conversation_ids is None else set(conversation_ids) & index.keys())
+    for start in range(0, len(ids), _MEAN_BLOCK):
+        block = ids[start:start + _MEAN_BLOCK]
+        counts = np.fromiter((len(index[cid]) for cid in block), dtype=np.intp, count=len(block))
+        live = np.fromiter(
+            (i for cid in block for i in index[cid]), dtype=np.intp, count=int(counts.sum()),
+        )
+        typed = np.fromiter(
+            (snap.chunk_types[i] == chunk_type for i in live), dtype=bool, count=len(live),
+        )
+        starts = np.concatenate(([0], np.cumsum(counts)[:-1]))
+        rows = snap.matrix[snap.file_rows(live)].astype(np.float64)
+        everything = np.add.reduceat(rows, starts)
+        of_type = np.add.reduceat(rows * typed[:, None], starts)
+        n_typed = np.add.reduceat(typed.astype(np.int64), starts)
+        total = np.where(n_typed[:, None] > 0, of_type, everything)
+        norms = np.linalg.norm(total, axis=1, keepdims=True)
+        means = (total / np.where(norms > 0, norms, 1.0)).astype(np.float32)
+        for j, cid in enumerate(block):
+            yield cid, means[j], int(counts[j])
 
 
 # Above this share of the corpus, a positive scope is applied by masking the

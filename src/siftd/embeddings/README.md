@@ -52,6 +52,7 @@ flow is the `siftd embed` command.
 
 | Module | Summary |
 |--------|---------|
+| [atlas.py](atlas.py) | The atlas's maths: centred conversation vectors, neighbours, spherical k-means, the kNN force layout, place terms. |
 | [availability.py](availability.py) | Embedding availability — is a backend *configured/installed*? |
 | [base.py](base.py) | Embedding backend protocol, exception taxonomy, and deterministic resolution. |
 | [chunker.py](chunker.py) | Token-aware text chunking for embeddings. |

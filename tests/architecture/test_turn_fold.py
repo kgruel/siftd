@@ -57,6 +57,9 @@ PROMPT_SELECTIONS: dict[tuple[str, str], str] = {
     ("storage/queries.py", "fetch_exchanges"): (
         "Selects the prompts whose turns are wanted and hands them, with the responses, to fold_turns."
     ),
+    ("storage/queries.py", "fetch_opening_prompt_texts"): (
+        "The first prompt text of each conversation, as a listing's one-line handle; it names no turn."
+    ),
     ("storage/queries.py", "fetch_prompt_timestamps"): "Timestamp lookup for given prompt ids.",
     ("storage/queries.py", "fetch_prompts_for_conversation"): (
         "get_conversation's prompt rows, which it hands to fold_turns."
@@ -137,6 +140,7 @@ def test_allowlists_only_shrink():
         ("storage/conversation_stats.py", "_insert_stats"),
         ("storage/events.py", "get_prompts_for_conv"),
         ("storage/queries.py", "fetch_exchanges"),
+        ("storage/queries.py", "fetch_opening_prompt_texts"),
         ("storage/queries.py", "fetch_prompt_timestamps"),
         ("storage/queries.py", "fetch_prompts_for_conversation"),
         ("storage/sqlite.py", "_migrate_v4_polymorphic_schema"),

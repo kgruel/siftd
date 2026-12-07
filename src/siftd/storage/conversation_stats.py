@@ -199,7 +199,11 @@ class CostCoverage:
 
 
 def get_cost_coverage(
-    conn: sqlite3.Connection, *, owner: str | None = None
+    conn: sqlite3.Connection,
+    *,
+    owner: str | None = None,
+    workspace_id: str | None = None,
+    model_name: str | None = None,
 ) -> CostCoverage | None:
     """Get cost coverage statistics from conversation_stats.
 
@@ -216,8 +220,11 @@ def get_cost_coverage(
 
     When ``owner`` is set, scoped to conversations owned by that user_id (via
     :func:`owner_predicate`); ``owner=None`` is unscoped (single-tenant/local
-    default).
+    default). ``workspace_id`` keeps one workspace's conversations and
+    ``model_name`` the conversations with usage billed to that canonical model;
+    coverage stays a count of conversations either way.
     """
+    from siftd.storage.economy import model_name_sql
     from siftd.storage.sql_helpers import (
         has_conversation_owners_table,
         owner_predicate,
@@ -228,8 +235,18 @@ def get_cost_coverage(
     if owner and not has_conversation_owners_table(conn):
         return CostCoverage(0, 0, 0, 0.0)
 
-    owner_where = f" WHERE {owner_predicate('conversation_id')}" if owner else ""
-    params = [owner] if owner else []
+    clauses = [owner_predicate("conversation_id")] if owner else []
+    params: list = [owner] if owner else []
+    if workspace_id:
+        clauses.append("conversation_id IN (SELECT id FROM conversations WHERE workspace_id = ?)")
+        params.append(workspace_id)
+    if model_name is not None:
+        clauses.append(
+            "conversation_id IN (SELECT u.conversation_id FROM usage_by_conv_model u"
+            f" WHERE {model_name_sql('u.model_id')} = ?)"
+        )
+        params.append(model_name)
+    owner_where = f" WHERE {' AND '.join(clauses)}" if clauses else ""
     row = conn.execute(
         "SELECT"
         " COUNT(*) FILTER (WHERE total_tokens > 0) AS with_tokens,"

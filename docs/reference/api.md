@@ -261,6 +261,11 @@ Summary row for conversation listing.
 | `parent_id` | `str \| None` |  |
 | `agent_type` | `str \| None` |  |
 | `token_coverage` | `siftd.domain.stats.ConversationTokenCoverage \| None` |  |
+| `opening` | `str \| None` |  |
+| `harness` | `str \| None` |  |
+| `lineage` | `siftd.api.conversations.ConversationLineage \| None` |  |
+| `timing` | `siftd.api.conversations.ConversationTiming \| None` |  |
+| `economy` | `siftd.api.conversations.ConversationEconomy \| None` |  |
 
 ### ConversationDetail
 
@@ -282,6 +287,8 @@ Full conversation with timeline.
 | `token_coverage` | `siftd.domain.stats.ConversationTokenCoverage \| None` |  |
 | `session_usage` | `list[SessionModelUsage]` |  |
 | `turn_window` | `tuple[int, int] \| None` |  |
+| `lineage` | `siftd.api.conversations.ConversationLineage \| None` |  |
+| `turn_metrics` | `siftd.api.turn_metrics.TurnMetrics \| None` |  |
 
 ### Exchange
 
@@ -320,6 +327,7 @@ Tool call with optional input/result for --tools mode.
 | `input` | `str \| None` |  |
 | `result` | `str \| None` |  |
 | `tool_call_id` | `str \| None` |  |
+| `member_ids` | `list[str]` |  |
 
 ### ToolCallSummary
 
@@ -410,7 +418,7 @@ def list_conversations(*, fidelity: Fidelity, db_path: pathlib.Path | None = ...
 Get full conversation detail by ID.
 
 ```python
-def get_conversation(id: str, *, fidelity: Fidelity, db_path: pathlib.Path | None = ..., tool_filter: str | None = ..., owner: str | None = ..., anchor: str | None = ..., anchor_value: int | str | None = ..., window_start: int | None = ..., window_end: int | None = ..., search_event_id: str | None = ...) -> siftd.api.conversations.ConversationDetail | None
+def get_conversation(id: str, *, fidelity: Fidelity, db_path: pathlib.Path | None = ..., tool_filter: str | None = ..., owner: str | None = ..., anchor: str | None = ..., anchor_value: int | str | None = ..., window_start: int | None = ..., window_end: int | None = ..., search_event_id: str | None = ..., record_open: bool = ...) -> siftd.api.conversations.ConversationDetail | None
 ```
 
 **Parameters:**
@@ -1107,7 +1115,7 @@ Per-workspace detail, keyed by the workspace ULID.
 Get cost coverage statistics from conversation_stats.
 
 ```python
-def get_cost_coverage(conn: sqlite3.Connection | None = ..., *, db_path: pathlib.Path | None = ..., owner: str | None = ...) -> siftd.storage.conversation_stats.CostCoverage | None
+def get_cost_coverage(conn: sqlite3.Connection | None = ..., *, db_path: pathlib.Path | None = ..., owner: str | None = ..., workspace_id: str | None = ..., model_name: str | None = ...) -> siftd.storage.conversation_stats.CostCoverage | None
 ```
 
 ### get_stats
@@ -1153,7 +1161,7 @@ def get_usage_distributions(*, db_path: pathlib.Path | None = ..., owner: str | 
 Input-token economy over the rollup (the reckoning's cache lever).
 
 ```python
-def get_input_economy(*, db_path: pathlib.Path | None = ..., owner: str | None = ..., model_name: str | None = ...) -> InputEconomy
+def get_input_economy(*, db_path: pathlib.Path | None = ..., owner: str | None = ..., model_name: str | None = ..., workspace_id: str | None = ...) -> InputEconomy
 ```
 
 ### get_usage_summary
@@ -1161,7 +1169,7 @@ def get_input_economy(*, db_path: pathlib.Path | None = ..., owner: str | None =
 Get aggregate token/cost totals across all conversations.
 
 ```python
-def get_usage_summary(*, db_path: pathlib.Path | None = ..., owner: str | None = ...) -> UsageSummary
+def get_usage_summary(*, db_path: pathlib.Path | None = ..., owner: str | None = ..., workspace_id: str | None = ..., model_name: str | None = ...) -> UsageSummary
 ```
 
 ### dict_to_stats
@@ -1222,7 +1230,7 @@ def get_cached_stats(db_path: Path, *, owner: str | None = ...) -> DatabaseStats
 
 ### invalidate_stats_cache
 
-Drop in-memory stats cache entries for ``db_path`` (or all databases).
+Drop in-memory stats and economy cache entries for ``db_path`` (or all databases).
 
 ```python
 def invalidate_stats_cache(db_path: pathlib.Path | None = ...) -> None

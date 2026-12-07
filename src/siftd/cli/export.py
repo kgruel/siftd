@@ -5,6 +5,7 @@ import sqlite3
 from pathlib import Path
 
 from siftd.api.conversations import AmbiguousPrefix as _AmbiguousPrefix
+from siftd.api.conversations import InvalidSearchQuery as _InvalidSearchQuery
 from siftd.cli._common import print_ambiguous_error as _print_ambiguous_error
 from siftd.cli._common import resolve_db
 from siftd.output import status
@@ -86,6 +87,9 @@ def cmd_export(args) -> int:
             return 2
         except FileNotFoundError as e:
             status.error(str(e))
+            return 1
+        except _InvalidSearchQuery as e:
+            status.error(f"Invalid search query: {e.reason}")
             return 1
         except sqlite3.OperationalError as e:
             err_msg = str(e).lower()

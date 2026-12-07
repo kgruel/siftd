@@ -707,13 +707,15 @@ examples:
 siftd > serve
 Serve the siftd database over HTTP for team sync.
 
-usage: siftd serve [-h] [--host ADDR] [--port PORT] [--no-auth]
+usage: siftd serve [-h] [--host ADDR] [--port PORT] [--no-auth] [--ui DIR]
                    [--unsafe-public-no-auth]
 
 OPTIONS
   --host ADDR              Bind address (default: 127.0.0.1)
   --port PORT              Listen port (default: 8484)
   --no-auth                Disable authentication (development only)
+  --ui DIR                 Serve the prebuilt web UI in DIR at / in place of the
+                           built-in one (experimental; build it with ./dev ui)
   --unsafe-public-no-auth  Allow binding a non-loopback address with NO
                            authentication. Dangerous: exposes the entire corpus
                            for read and write. Without this flag, a public bind

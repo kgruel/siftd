@@ -1,0 +1,48 @@
+{
+  "$schema": "../../exact/scripts/app.schema.json",
+  "name": "siftd",
+  "short_name": "siftd",
+  "description": "A sieve for your coding agents' conversations.",
+  "id": "network.gruel.siftd",
+  "start_url": "/",
+  "display": "standalone",
+  "theme_color": "#e3e5df",
+  "background_color": "#e3e5df",
+  "background_color_dark": "#0b1421",
+  "icons": [
+    {
+      "src": "assets/brand/favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml"
+    },
+    {
+      "src": "assets/brand/siftd-mark.svg",
+      "sizes": "64x64",
+      "type": "image/svg+xml"
+    }
+  ],
+  "app": {
+    "id": "network.gruel.siftd",
+    "name": "siftd"
+  },
+  "host": {
+    "web": {}
+  },
+  "deploy": {
+    "store": {
+      "web": "0"
+    }
+  },
+  "env": [
+    "SIFTD_API"
+  ],
+  "commands": {
+    "server": [
+      "bun",
+      "server.ts"
+    ]
+  },
+  "server": {
+    "database": false
+  }
+}

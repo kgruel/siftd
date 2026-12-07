@@ -1,0 +1,1560 @@
+size 1440x900
+
+test "everything is in the pan until a mesh stands"
+  clock data
+  expect text "kept" == "5"
+  expect text "total" == "of 5"
+  expect text "listing" == "in the pan"
+  expect text "title-0" == "Review the sqlite migration before we merge it."
+  expect tree has "slot"
+  expect tree missing "mesh-1"
+
+test "a word is a mesh: typed, it fills the slot; Return stands it up"
+  type "field" "sqlite"
+  clock +200
+  clock data
+  expect text "kept" == "2"
+  expect text "slot-held" == "3"
+  type "field" key "Enter"
+  clock data
+  expect state draft == ""
+  expect text "kept" == "2"
+  expect text "mesh-1-held" == "3"
+  expect tree has "slot"
+
+test "a bay pulls out as a tray; its mesh turns over and lifts"
+  at "/?m=ws%3Asiftd"
+  clock data
+  clock settle
+  expect text "kept" == "2"
+  tap "mesh-1-look"
+  clock data
+  clock settle
+  expect text "tray-held" == "3 conversations"
+  tap "tray-flip"
+  clock data
+  clock settle
+  expect text "kept" == "3"
+  expect tree missing "tray"
+  tap "mesh-1-lift"
+  clock data
+  expect text "kept" == "5"
+  expect tree missing "mesh-1"
+
+test "what the pan is made of is a row of meshes: a service's mark sifts by it"
+  clock data
+  clock settle
+  tap "share-via:claude_code"
+  clock data
+  clock settle
+  expect text "kept" == "2"
+  expect text "mesh-1-held" == "3"
+  tap "share-via:claude_code"
+  clock data
+  expect text "kept" == "5"
+
+test "Tab picks a suggestion and Return stands it up"
+  type "field" "port"
+  clock +200
+  clock data
+  expect tree has "hint-ws:portal"
+  type "field" key "Tab"
+  expect state hintAt == 0
+  type "field" key "Enter"
+  clock data
+  expect state draft == ""
+  expect text "kept" == "2"
+  expect tree has "mesh-1"
+
+test "writing a mesh's opposite turns it over"
+  at "/?m=ws%3Asiftd"
+  clock data
+  expect text "kept" == "2"
+  type "field" "-in:Siftd"
+  type "field" key "Enter"
+  clock data
+  expect text "kept" == "3"
+  expect tree has "mesh-1"
+  expect tree missing "mesh-2"
+
+test "Return on a control does not open a conversation"
+  clock data
+  clock settle
+  type "field" key "ArrowDown"
+  expect state sel == 0
+  type "arrange-ws" key "Enter"
+  clock data
+  expect tree missing "reader"
+  expect state arrange == "ws"
+
+test "the key to the grammar opens and shuts"
+  clock data
+  tap "help"
+  expect tree has "legend"
+  tap "legend-shut"
+  expect tree missing "legend"
+
+test "? opens the key from the well while the draft is empty, and is typed once there is a draft"
+  clock data
+  type "field" key "?"
+  expect tree has "legend"
+  expect text "field" == ""
+  tap "legend-shut"
+  type "field" "sq"
+  type "field" key "?"
+  expect tree missing "legend"
+  expect text "field" == "sq?"
+
+test "the hopper sits flush until a mesh stands, and then lifts them all"
+  clock data
+  expect disabled "hopper"
+  type "field" "sqlite"
+  type "field" key "Enter"
+  clock data
+  expect enabled "hopper"
+  expect text "kept" == "2"
+  tap "hopper"
+  clock data
+  expect text "kept" == "5"
+  expect tree missing "mesh-1"
+  expect disabled "hopper"
+
+test "the pan and the assay are in the bar on every route, and from a conversation the pan is the way back"
+  at "/?m=ws%3Aportal"
+  clock data
+  clock settle
+  tap "row-01C"
+  clock data
+  clock settle
+  expect tree has "reader"
+  expect tree has "face-pan"
+  tap "face-pan"
+  clock data
+  clock settle
+  expect tree missing "reader"
+  expect state sel == 0
+  expect text "kept" == "2"
+  tap "row-01C"
+  clock data
+  clock settle
+  tap "face-assay"
+  clock data
+  clock settle
+  expect text "listing" == "the assay of the pan"
+  expect tree has "face-pan"
+  expect text "kept" == "2"
+  tap "face-pan"
+  clock data
+  expect text "listing" == "in the pan"
+  expect tree missing "assay-page"
+
+test "an empty ribbon says no mesh is standing, and a mesh takes its place"
+  at "/assay"
+  clock data
+  clock settle
+  expect text "ribbon-empty" == "no mesh standing"
+  type "field" "sqlite"
+  type "field" key "Enter"
+  clock data
+  expect tree missing "ribbon-empty"
+  expect tree has "mesh-1"
+
+test "standing a mesh up strikes it, turning it over strikes it again, and nothing waits for either"
+  clock data
+  expect state strikes == 0
+  type "field" "sqlite"
+  type "field" key "Enter"
+  clock data
+  expect state strikes == 1
+  expect state struck == "sqlite"
+  expect text "kept" == "2"
+  clock settle
+  tap "mesh-1-flip"
+  clock data
+  expect state strikes == 2
+  expect state struck == "-sqlite"
+  expect text "kept" == "3"
+  tap "mesh-1-flip"
+  clock data
+  expect state struck == "sqlite"
+  tap "row-01A"
+  clock data
+  expect state struck == ""
+
+test "a sift that keeps nothing says so"
+  at "/?m=ws%3Asiftd%7Cmodel%3Agemini"
+  clock data
+  expect text "kept" == "0"
+  expect tree has "nothing"
+
+test "a conversation opens inside the pan: the sift stays, the next kept is one step, and back returns"
+  at "/?m=ws%3Aportal"
+  clock data
+  clock settle
+  tap "row-01C"
+  clock data
+  clock settle
+  expect text "reader-title" == "Draw the reading room for the portal."
+  expect text "reader-place" == "1 of 2 in the pan"
+  expect tree has "mesh-1"
+  expect tree has "turn-0"
+  tap "reader-next"
+  clock data
+  expect text "reader-place" == "2 of 2 in the pan"
+  tap "back"
+  clock data
+  clock settle
+  expect text "kept" == "2"
+  expect tree missing "reader"
+
+test "a conversation is a sieve of its own: tools and thinking are folded until their layer passes"
+  at "/c/01A"
+  clock data
+  clock settle
+  expect tree has "fold-t0-0"
+  expect tree missing "call-t0-1"
+  tap "layer-calls"
+  clock data
+  expect tree has "call-t0-1"
+  expect tree missing "thought-t0-0"
+  tap "call-t0-1"
+  clock data
+  expect tree has "call-detail"
+  tap "layer-thought"
+  clock data
+  expect tree has "thought-t0-0"
+  tap "layer-words"
+  clock data
+  expect tree has "fold-t0-0"
+  expect tree missing "call-t0-1"
+
+test "a conversation's core is the whole of it, a bed a turn, and a press on a bed goes to its turn"
+  at "/c/01A"
+  clock data
+  clock settle
+  expect text "core-total" == "3"
+  expect tree has "core-here"
+  expect tree missing "bed-0"
+  tap "core" hover
+  clock data
+  expect tree has "bed-0"
+  expect tree has "bed-2"
+  expect tree missing "bed-3"
+  tap "bed-2"
+  clock data
+  expect state turnAt == 2
+  expect tree has "turn-2"
+  type "reader-scroll" key "k"
+  clock data
+  expect state turnAt == 1
+
+test "a layer key latches while its layer passes, and one with nothing to pass sits flush"
+  at "/c/01C"
+  clock data
+  clock settle
+  expect disabled "layer-failed"
+  expect disabled "layer-thought"
+  expect enabled "layer-calls"
+  tap "layer-calls"
+  clock data
+  expect state show == "calls"
+  expect tree has "call-t0-0"
+  tap "layer-words"
+  clock data
+  expect state show == ""
+  expect tree missing "call-t0-0"
+
+test "a label sifts by itself"
+  at "/c/01A"
+  clock data
+  clock settle
+  tap "sift-review"
+  clock data
+  expect tree has "mesh-1"
+  expect text "reader-place" == "1 of 1 in the pan"
+
+test "a label goes on and comes off"
+  at "/c/01B"
+  clock data
+  clock settle
+  type "label-field" "keep"
+  type "label-field" key "Enter"
+  clock data
+  expect tree has "label-keep"
+  expect state labelDraft == ""
+  tap "unlabel-keep"
+  clock data
+  expect tree missing "label-keep"
+
+
+test "the Reader opens as it did, its X-Ray slot empty while XRAY is off"
+  at "/c/01A"
+  clock data
+  clock settle
+  expect state xrayOpen == false
+  expect tree has "reader"
+  expect tree has "core-here"
+  expect tree missing "xray"
+  type "reader-scroll" key "j"
+  clock data
+  expect state turnAt == 1
+  expect tree missing "xray"
+
+test "XRAY latches the log where the rail was and unlatches it; the keys still work, and nothing it binds is refused"
+  at "/c/01A"
+  clock data
+  clock settle
+  expect tree has "list"
+  expect tree has "xray-key"
+  tap "xray-key"
+  clock data
+  clock settle
+  expect state xrayOpen == true
+  expect tree has "xray"
+  expect tree has "xray-calls"
+  expect tree has "xray-cursor"
+  expect tree missing "list"
+  expect state xray.status == "ready"
+  expect tree missing "xray-readout"
+  type "reader-scroll" key "j"
+  clock data
+  expect state turnAt == 1
+  expect tree has "xray-readout"
+  type "reader-scroll" key "k"
+  clock data
+  expect state turnAt == 0
+  expect tree has "xray-readout"
+  tap "field-probe"
+  clock data
+  expect state probed.refused == ""
+  type "reader-scroll" key "x"
+  clock data
+  clock settle
+  expect state xrayOpen == false
+  expect tree missing "xray"
+  expect tree has "list"
+  type "reader-scroll" key "x"
+  clock data
+  expect state xrayOpen == true
+  type "reader-scroll" key "Escape"
+  clock data
+  clock settle
+  expect tree has "field"
+
+test "the log's formation tops: ] steps the cursor to the next, [ back; an hour away is a gap in the record"
+  at "/c/01A"
+  clock data
+  clock settle
+  tap "xray-key"
+  clock data
+  clock settle
+  expect tree has "xray-top-1"
+  expect tree has "xray-top-2"
+  expect state turnAt == 0
+  expect tree missing "xray-readout"
+  type "reader-scroll" key "]"
+  clock data
+  expect state turnAt == 1
+  expect tree has "xray-readout"
+  expect tree has "xray-readout-top"
+  type "reader-scroll" key "]"
+  clock data
+  expect state turnAt == 2
+  type "reader-scroll" key "]"
+  clock data
+  expect state turnAt == 2
+  type "reader-scroll" key "["
+  clock data
+  expect state turnAt == 1
+  type "reader-scroll" key "["
+  clock data
+  expect state turnAt == 1
+  type "reader-scroll" key "k"
+  clock data
+  expect state turnAt == 0
+  type "reader-scroll" key "]"
+  clock data
+  expect state turnAt == 1
+  expect tree has "xray-sittings"
+
+test "a press on the log moves the cursor to that turn at once, a drag scrubs it, and neither reaches the table"
+  at "/c/01A"
+  clock data
+  clock settle
+  type "reader-scroll" key "x"
+  clock data
+  clock settle
+  expect state turnAt == 0
+  tap "xray-log" drag 0 690 from 120 2 mouse
+  clock data
+  expect state turnAt == 2
+  expect state xrayDown == false
+  expect state px == -1
+  expect tree has "xray-cursor"
+  tap "xray-log" drag 0 1 from 120 2 mouse
+  clock data
+  expect state turnAt == 0
+  expect state px == -1
+  tap "field-probe"
+  clock data
+  expect state probed.refused == ""
+
+test "where the files are not recorded, the FILES note's count is the RAN key's"
+  at "/c/01B"
+  clock data
+  clock settle
+  type "reader-scroll" key "x"
+  clock data
+  clock settle
+  tap "paper-files"
+  clock data
+  expect tree has "paper-files-open"
+  expect text "files-note" == "which files it touched is not recorded: Codex CLI worked through the shell, the 2 calls under RAN"
+
+test "the bore's papers: FILES, RELATED and SWARM open their ruled sections; a file's tick goes to its turn"
+  at "/c/01A"
+  clock data
+  clock settle
+  expect tree missing "papers"
+  type "reader-scroll" key "x"
+  clock data
+  clock settle
+  expect tree has "papers"
+  tap "paper-files"
+  clock data
+  expect tree has "paper-files-open"
+  expect tree missing "paper-sheet"
+  expect tree has "papers-inline"
+  expect tree has "strip-migrate.py"
+  type "strip-migrate.py" key "ArrowRight"
+  clock data
+  expect tree has "strip-migrate.py-at"
+  type "strip-migrate.py" key "Enter"
+  clock data
+  expect state turnAt == 2
+  tap "strip-schema.sql"
+  clock data
+  expect state turnAt == 0
+  tap "paper-related"
+  clock data
+  expect tree has "paper-related-open"
+  expect tree has "related-01B"
+  tap "paper-swarm"
+  clock data
+  expect tree has "paper-swarm-open"
+  expect tree has "sidetrack-01B"
+  expect tree has "swarm-bore"
+  expect state papers == "files,related,swarm"
+  tap "paper-files"
+  clock data
+  expect tree missing "paper-files-open"
+  expect state papers == "related,swarm"
+  tap "field-probe"
+  clock data
+  expect state probed.refused == ""
+  expect tree has "paper-atlas"
+  tap "paper-atlas"
+  clock data
+  clock settle
+  expect state mapping == true
+  expect state az == 4
+
+// X11: a paper opened deep in a long log is laid as a sheet under the head (absolute over the transcript, from just
+// below the bank: its box is in the window by construction; the grammar reads no boxes, so the measured check is in
+// reports/xray-r3.md). The transcript beneath never moves: the turn you were reading is the turn you are on after.
+test "a paper opened deep in a long log is laid as a sheet under the head; put away, the turn you were reading stays"
+  at "/c/01A"
+  clock data
+  request POST "/__long" {"on": true}
+  reload
+  clock data
+  clock settle
+  type "reader-scroll" key "x"
+  clock data
+  clock settle
+  type "reader-scroll" key "j"
+  type "reader-scroll" key "j"
+  type "reader-scroll" key "j"
+  type "reader-scroll" key "j"
+  type "reader-scroll" key "j"
+  type "reader-scroll" key "j"
+  clock data
+  type "reader-scroll" key "j"
+  type "reader-scroll" key "j"
+  type "reader-scroll" key "j"
+  type "reader-scroll" key "j"
+  type "reader-scroll" key "j"
+  type "reader-scroll" key "j"
+  clock data
+  type "reader-scroll" key "j"
+  type "reader-scroll" key "j"
+  type "reader-scroll" key "j"
+  type "reader-scroll" key "j"
+  type "reader-scroll" key "j"
+  type "reader-scroll" key "j"
+  clock data
+  clock settle
+  expect state turnAt == 18
+  tap "paper-files"
+  clock data
+  expect tree has "paper-sheet"
+  expect tree has "paper-files-open"
+  expect state turnAt == 18
+  tap "paper-files"
+  clock data
+  expect tree missing "paper-sheet"
+  expect tree missing "papers-open"
+  expect state turnAt == 18
+  tap "paper-related"
+  clock data
+  expect tree has "paper-sheet"
+  expect tree has "paper-related-open"
+  tap "paper-swarm"
+  clock data
+  expect tree has "paper-swarm-open"
+  expect state papers == "related,swarm"
+  tap "paper-related"
+  clock data
+  expect tree has "paper-sheet"
+  tap "paper-swarm"
+  clock data
+  expect tree missing "paper-sheet"
+  expect state turnAt == 18
+  expect state papers == ""
+  type "reader-scroll" key "j"
+  clock data
+  expect state turnAt == 19
+  request POST "/__long" {"on": false}
+
+// X24: on a change of conversation the transcript goes to the turn the head names. The Reader's scroller is kept from
+// one conversation to the next, so it held the last one's place (back at turn 1 it stood at turn 18; a shorter log
+// opened at its foot). Each conversation lays a sentinel at the flow's top whose first report sets the transcript at
+// the head's turn, and stands an open paper above the transcript again. The grammar reads no boxes: the landing is
+// held here (the sentinel reported, the paper's sheet stood down), and the scroll measured in reports/xray-r4.md.
+test "a change of conversation lays the transcript where the head says: turn 1, its top, a paper above it"
+  at "/c/01A"
+  clock data
+  request POST "/__long" {"on": true}
+  reload
+  clock data
+  clock settle
+  expect tree missing "reader-landing"
+  type "reader-scroll" key "x"
+  clock data
+  clock settle
+  type "reader-scroll" key "j"
+  type "reader-scroll" key "j"
+  type "reader-scroll" key "j"
+  type "reader-scroll" key "j"
+  type "reader-scroll" key "j"
+  type "reader-scroll" key "j"
+  clock data
+  type "reader-scroll" key "j"
+  type "reader-scroll" key "j"
+  type "reader-scroll" key "j"
+  type "reader-scroll" key "j"
+  type "reader-scroll" key "j"
+  type "reader-scroll" key "j"
+  clock data
+  type "reader-scroll" key "j"
+  type "reader-scroll" key "j"
+  type "reader-scroll" key "j"
+  type "reader-scroll" key "j"
+  type "reader-scroll" key "j"
+  type "reader-scroll" key "j"
+  clock data
+  clock settle
+  expect state turnAt == 18
+  tap "paper-files"
+  clock data
+  expect tree has "paper-sheet"
+  type "reader-scroll" key "ArrowDown"
+  clock data
+  clock settle
+  expect state turnAt == 0
+  expect tree missing "reader-landing"
+  expect tree missing "paper-sheet"
+  expect tree has "papers-inline"
+  type "reader-scroll" key "ArrowUp"
+  clock data
+  clock settle
+  expect state turnAt == 0
+  expect tree missing "reader-landing"
+  expect tree has "papers-inline"
+  tap "paper-files"
+  clock data
+  request POST "/__long" {"on": false}
+
+test "RELATED on a bore the server has no neighbours for reads – and opens the sentence that says why"
+  at "/c/01A"
+  clock data
+  request POST "/__index" {"on": false}
+  reload
+  clock data
+  clock settle
+  type "reader-scroll" key "x"
+  clock data
+  clock settle
+  expect tree has "paper-related"
+  tap "paper-related"
+  clock data
+  expect tree has "paper-related-open"
+  expect state papers == "related"
+  request POST "/__index" {"on": true}
+
+test "a compaction is a formation top on the log"
+  at "/c/01C"
+  clock data
+  clock settle
+  tap "xray-key"
+  clock data
+  clock settle
+  expect text "xray-top-name-1" == "COMPACTED"
+
+// Exact unsets a computed style a row does not take and says so only in its journal (the core's wash was cut by a
+// computed clip that was refused, so every bed was washed). The probe reads the journal: nothing the views bind is
+// refused on the pan, a sift, a conversation's core stepped through with a layer on, and the assay.
+test "no style the views bind is refused: the pan, a sift, a conversation's core stepped through, the assay"
+  clock data
+  clock settle
+  type "field" "sqlite"
+  type "field" key "Enter"
+  clock data
+  clock settle
+  tap "row-01A"
+  clock data
+  clock settle
+  expect tree has "core-wash-bed"
+  tap "core" hover
+  clock data
+  tap "bed-2"
+  clock data
+  type "reader-scroll" key "k"
+  clock data
+  tap "layer-calls"
+  clock data
+  tap "face-assay"
+  clock data
+  clock settle
+  expect tree has "hero-figure"
+  tap "field-probe"
+  clock data
+  expect state probed.refused == ""
+
+test "no style the views bind is refused on a narrow window: a conversation's core lying across it"
+  size 390x844
+  at "/c/01A"
+  clock data
+  clock settle
+  expect tree has "core-wash-bed"
+  type "reader-scroll" key "j"
+  clock data
+  tap "field-probe"
+  clock data
+  expect state probed.refused == ""
+
+test "the assay weighs the pan, and its lines are meshes"
+  clock data
+  clock settle
+  tap "face-assay"
+  clock data
+  clock settle
+  expect text "listing" == "the assay of the pan"
+  expect tree has "assay-page"
+  expect tree has "hero-figure"
+  tap "flow-table"
+  tap "twin-harness:claude_code"
+  clock data
+  expect text "kept" == "2"
+  expect tree has "mesh-1"
+
+test "the assay's basis switches every plate and caption together"
+  at "/assay"
+  clock data
+  clock settle
+  expect text "plate-1-note" == "tokens above · dollars below"
+  tap "basis-cost"
+  clock data
+  expect state weigh == "cost"
+  expect text "plate-1-note" == "dollars above · tokens below"
+  expect text "plate-3-note" == "area cost · colour the lab"
+  clock +600
+  tap "basis-tokens"
+  clock data
+  expect text "plate-1-note" == "tokens above · dollars below"
+  expect text "plate-2-note" == "by tokens"
+
+test "a flow-table button applies its mesh"
+  at "/assay"
+  clock data
+  clock settle
+  tap "flow-table"
+  tap "twin-lab:openai"
+  clock data
+  expect text "kept" == "2"
+  expect tree has "mesh-1"
+  tap "twin-workspace:siftd"
+  clock data
+  expect text "kept" == "1"
+  expect tree has "mesh-2"
+
+test "the assay's plates have their tables and twins"
+  at "/assay"
+  clock data
+  clock settle
+  expect tree missing "kinds"
+  expect tree missing "flow-lists"
+  tap "plate-one-table"
+  expect tree has "kinds"
+  expect text "plate-one-table" == "close the table"
+  tap "flow-table"
+  expect tree has "stage-bill"
+  expect tree missing "notes"
+  tap "notes-toggle"
+  expect tree has "notes"
+  tap "days-table"
+  expect tree has "weeks"
+  tap "hour-09"
+  clock data
+  expect tree has "mesh-1"
+
+test "the specimen card renders at its own address"
+  at "/assay/card?m=via%3Aclaude_code"
+  clock data
+  clock settle
+  expect tree has "card"
+  expect text "card-weighed" == "2 conversations weighed"
+  tap "card-back"
+  clock data
+  expect tree has "assay-page"
+  expect text "kept" == "2"
+
+test "a floor opens and closes in place"
+  at "/assay"
+  clock data
+  clock settle
+  tap "floor-open-siftd"
+  clock data
+  expect tree has "floor-sheet-siftd"
+  expect tree has "floor-sentence-siftd"
+  expect text "kept" == "5"
+  tap "floor-open-siftd"
+  expect tree missing "floor-sheet-siftd"
+
+test "a swarm folds and unfolds by key and by caret"
+  clock data
+  clock settle
+  expect tree has "row-01B"
+  expect text "swarm-01A" == "◆1"
+  expect text "threads" == "· 4 threads"
+  expect text "kept" == "5"
+  type "field" key "ArrowDown"
+  expect state sel == 0
+  type "field" key "ArrowLeft"
+  clock data
+  expect tree missing "row-01B"
+  expect text "kept" == "5"
+  expect text "said" == "Review the sqlite migration before we merge it.. Claude Code, siftd, 20 Nov. 1 sub-agent, folded. Return opens it."
+  type "field" key "ArrowRight"
+  clock data
+  expect tree has "row-01B"
+  type "field" key "ArrowDown"
+  expect state sel == 1
+  expect text "said" == "Rename the adapter interface.. Codex CLI, siftd, 19 Nov. Sub-agent of Review the sqlite migration before we merge it. Return opens it."
+  type "field" key "ArrowLeft"
+  expect state sel == 0
+  tap "fold-01A"
+  clock data
+  expect tree missing "row-01B"
+  tap "fold-01A"
+  clock data
+  expect tree has "row-01B"
+
+test "is:subagent keeps the sub-agent under a held parent; its opposite keeps the rest"
+  type "field" "is:subagent"
+  type "field" key "Enter"
+  clock data
+  expect text "kept" == "1"
+  expect tree has "ghost-01A"
+  expect tree has "row-01B"
+  expect tree missing "fold-01A"
+  type "field" "-is:subagent"
+  type "field" key "Enter"
+  clock data
+  expect text "kept" == "4"
+  expect tree missing "row-01B"
+  expect tree has "row-01A"
+  expect tree missing "threads"
+
+test "has:error keeps what had a failed tool call, and is suggested as you type"
+  type "field" "has:"
+  clock +200
+  clock data
+  expect tree has "hint-has:error"
+  expect tree has "hint-has:agents"
+  type "field" "has:error"
+  type "field" key "Enter"
+  clock data
+  expect text "kept" == "1"
+  expect text "mesh-1-held" == "4"
+  expect tree has "row-01A"
+
+test "a span of days, typed by hand, keeps those days inclusive"
+  type "field" "on:2026-11-17..2026-11-19"
+  clock +200
+  clock data
+  expect text "slot-held" == "2"
+  type "field" key "Enter"
+  clock data
+  expect text "kept" == "3"
+  expect tree has "row-01B"
+  expect tree has "row-01D"
+  expect tree has "ghost-01A"
+  expect tree missing "row-01E"
+  type "field" "on:2026-11-10..banana"
+  clock +200
+  clock data
+  expect tree has "slot-odd"
+
+test "a meaning mesh waits for Return, then keeps its matches"
+  type "field" "~sqlite"
+  clock +200
+  clock data
+  expect text "kept" == "5"
+  expect text "slot-value" == "Return to search by meaning"
+  type "field" key "Enter"
+  clock data
+  expect text "kept" == "2"
+  expect text "mesh-1-held" == "3"
+  expect tree has "row-01A"
+  expect tree has "row-01D"
+  expect tree missing "row-01C"
+
+test "a narrow window is the same sift as a page"
+  size 390x844
+  at "/?m=ws%3Asiftd"
+  clock data
+  expect text "kept" == "2"
+  expect tree has "strip"
+  expect tree missing "grains"
+  expect tree has "field-strip"
+  tap "mesh-1-look"
+  clock data
+  expect text "tray-held" == "3 conversations"
+  tap "tray-shut"
+  expect tree missing "tray"
+  tap "mesh-1-lift"
+  clock data
+  expect text "kept" == "5"
+
+test "with reduced motion the same places are reached at once"
+  prefer prefers-reduced-motion reduce
+  clock data
+  type "field" "sqlite"
+  clock +200
+  clock data
+  type "field" key "Enter"
+  clock data
+  expect text "kept" == "2"
+  tap "mesh-1-look"
+  clock data
+  expect text "tray-held" == "3 conversations"
+  tap "tray-shut"
+  tap "row-01A"
+  clock data
+  expect text "reader-place" == "1 of 2 in the pan"
+
+test "a conversation that is not in the archive says so"
+  at "/c/nope"
+  clock data
+  expect tree has "missing"
+  expect text "reader-title" == "Not in the archive"
+
+test "a conversation with no opening is titled by its workspace, and the line beneath begins with the tokens"
+  at "/c/01E"
+  clock data
+  expect text "reader-title" == "archive"
+  expect tree missing "reader-workspace"
+  tap "reader-prev"
+  clock data
+  expect text "reader-title" == "Does the sqlite cache survive a restart?"
+  expect tree has "reader-workspace"
+
+test "an archive that does not answer is said in words, and can be tried again"
+  fail fetch "http://127.0.0.1"
+  clock data
+  expect tree has "unreachable"
+  pass fetch "http://127.0.0.1"
+  tap "retry"
+  clock data
+  expect text "kept" == "5"
+
+// A canvas has no text: the field's draw answers what it knows through the `fieldProbe`
+// source, re-asked by the hidden `field-probe` control. `clock settle` neither waits for
+// nor moves the canvas (it asks for frames only in rAF), so a landing is a `clock +N`.
+
+test "every grain is drawn, poured once from the hopper, and at rest the field draws nothing"
+  clock data
+  expect tree has "grains"
+  expect tree has "grains-fly"
+  expect tree has "texture"
+  clock +1200
+  tap "field-probe"
+  clock data
+  expect state probed.n == 5
+  expect state probed.awake == 0
+  expect state probed.animating == false
+  expect state probed.trigger == "pour"
+
+test "a commit flies the grains with a toss and lands them; the list is already redrawn"
+  clock data
+  clock +1200
+  type "field" "sqlite"
+  type "field" key "Enter"
+  clock data
+  expect text "kept" == "2"
+  clock +16
+  tap "field-probe"
+  clock data
+  expect state probed.trigger == "commit"
+  expect state probed.animating == true
+  clock +1500
+  tap "field-probe"
+  clock data
+  expect state probed.awake == 0
+
+test "with reduced motion a sift lands in one step"
+  prefer prefers-reduced-motion reduce
+  clock data
+  type "field" "sqlite"
+  type "field" key "Enter"
+  clock data
+  tap "field-probe"
+  clock data
+  expect state probed.trigger == "commit"
+  expect state probed.awake == 0
+
+test "the arrangement gains the plate, and its decades are meshes"
+  clock data
+  clock +1200
+  tap "arrange-plate"
+  clock data
+  expect state arrange == "plate"
+  tap "field-probe"
+  clock data
+  expect state probed.trigger == "arrange"
+  tap "decade-$>10"
+  clock data
+  expect text "kept" == "1"
+  expect tree has "mesh-1"
+
+test "hovering the field rings the nearest grain and says it in a card; its row washes"
+  clock data
+  clock +1200
+  tap "field-band" hover
+  clock data
+  expect tree has "loupe-card"
+  expect text "loupe-title" == "Draw the reading room for the portal."
+  expect text "loupe-cost" == "$22.00"
+
+test "a drag on the field brushes a span of time into the draft; Return stands it up"
+  clock data
+  clock +1200
+  tap "field-band" drag 300 0 over 300 mouse
+  clock data
+  clock +200
+  clock data
+  expect tree has "slot-value"
+  type "field" key "Enter"
+  clock data
+  expect tree has "mesh-1"
+  expect state draft == ""
+
+test "sound is off until switched on, then a commit clacks and a lift lifts"
+  clock data
+  expect state soundOn == false
+  tap "sound"
+  expect state soundOn == true
+  expect sound has "assets/sounds/held.wav"
+  type "field" "sqlite"
+  type "field" key "Enter"
+  clock data
+  expect sound has "assets/sounds/stand.wav" gain 0.25
+  clock settle
+  tap "mesh-1-lift"
+  clock data
+  expect sound has "assets/sounds/lift.wav"
+
+// Escape on the assay closes the floor opened last before it does anything else, then the
+// one before it, then steps back to the pan. (That the focus lands on the closed floor's own
+// button is checked in a browser: a journey cannot read the focus.)
+test "Escape closes the floor opened last, then the next, then steps back to the pan"
+  at "/assay"
+  clock data
+  clock settle
+  tap "floor-open-siftd"
+  clock data
+  tap "floor-open-portal"
+  clock data
+  expect tree has "floor-sheet-siftd"
+  expect tree has "floor-sheet-portal"
+  type "basis-cost" key "Escape"
+  expect state floorsOpen == "siftd"
+  expect tree missing "floor-sheet-portal"
+  expect tree has "floor-sheet-siftd"
+  type "floor-open-portal" key "Escape"
+  expect state floorsOpen == ""
+  expect tree missing "floor-sheet-siftd"
+  expect tree has "assay-page"
+  type "floor-open-siftd" key "Escape"
+  clock data
+  expect tree missing "assay-page"
+
+test "the strip shows every share that fits whole"
+  clock data
+  expect tree has "share-via:claude_code"
+  expect tree has "share-by:google"
+  expect tree missing "share-via-more"
+
+test "the strip's shares that do not fit whole are one +N"
+  size 900x900
+  at "/?m=-in%3Aqq%7C-tag%3Aqq%7C-via%3Aqq%7C-by%3Aqq%7C-model%3Aqq%7C-branch%3Aqq"
+  clock data
+  expect text "kept" == "5"
+  expect tree missing "share-via:claude_code"
+  expect text "share-via-more" == "+3"
+  expect text "share-by-more" == "+3"
+
+// `probed.ghosts` is the last set of arcs the draw drew: it stays when the pointer leaves, so a journey reads it after
+// the probe's own press has taken the pointer away. A journey cannot press Tab onto a control, so a key on the lift
+// button (Shift, which does nothing else) stands for focusing it.
+
+test "a small catch is beads, and hovering its bay says where its grains would go, in each arrangement"
+  size 1440x900
+  clock data
+  clock +1500
+  tap "field-probe"
+  clock data
+  expect state probed.ghosts == ""
+  type "field" "sqlite"
+  type "field" key "Enter"
+  clock data
+  clock +1500
+  tap "mesh-1" hover
+  clock +100
+  tap "field-probe"
+  clock data
+  expect state probed.bays == "0:beads:3"
+  expect state probed.horizon == false
+  expect state probed.jewels == 0
+  expect state probed.ghosts == "pan:3,edge:1"
+  tap "arrange-ws"
+  clock data
+  clock +1500
+  tap "mesh-1" hover
+  clock +100
+  tap "field-probe"
+  clock data
+  expect state probed.ghosts == "pan:3,edge:0"
+  tap "arrange-plate"
+  clock data
+  clock +1500
+  tap "mesh-1" hover
+  clock +100
+  tap "field-probe"
+  clock data
+  expect state probed.bays == "0:beads:3"
+  expect state probed.ghosts == "pan:3,edge:1"
+  clock +2000
+  tap "field-probe"
+  clock data
+  expect state probed.awake == 0
+  expect state probed.animating == false
+
+test "focusing a bay's lift button from the keys shows the same arcs as hovering the bay"
+  size 1440x900
+  clock data
+  type "field" "sqlite"
+  type "field" key "Enter"
+  clock data
+  clock +1500
+  expect state ghost == -1
+  type "mesh-1-lift" key "Shift"
+  clock data
+  expect state ghost == 0
+  clock +100
+  tap "field-probe"
+  clock data
+  expect state probed.ghosts == "pan:3,edge:1"
+  expect state ghost == -1
+  clock +2000
+  tap "field-probe"
+  clock data
+  expect state probed.awake == 0
+  expect state probed.animating == false
+
+test "1,200 kept is beads; 1,201 is a horizon of sixty jewels"
+  size 1440x900
+  clock data
+  request POST "/__fixture" {"n": 1195}
+  reload
+  clock data
+  clock +1500
+  tap "field-probe"
+  clock data
+  expect state probed.n == 1200
+  expect state probed.horizon == false
+  expect state probed.jewels == 0
+  request POST "/__fixture" {"n": 1196}
+  reload
+  clock data
+  clock +1500
+  tap "field-probe"
+  clock data
+  expect state probed.n == 1201
+  expect state probed.horizon == true
+  expect state probed.jewels == 60
+  clock +2000
+  tap "field-probe"
+  clock data
+  expect state probed.awake == 0
+  expect state probed.animating == false
+
+test "a big bay is sediment under a dense horizon; its arcs are the same in every arrangement; lifting it leaves the horizon"
+  size 1440x900
+  clock data
+  request POST "/__fixture" {"n": 1600}
+  reload
+  clock data
+  type "field" "tokens:<7m"
+  type "field" key "Enter"
+  clock data
+  clock +2000
+  tap "field-probe"
+  clock data
+  expect state probed.n == 1605
+  expect state probed.horizon == true
+  expect state probed.jewels == 60
+  expect state probed.bays == "0:strata:348"
+  expect state probed.ghosts == ""
+  tap "mesh-1" hover
+  clock +100
+  tap "field-probe"
+  clock data
+  expect state probed.ghosts == "pan:348,edge:0"
+  tap "arrange-plate"
+  clock data
+  clock +2000
+  tap "mesh-1" hover
+  clock +100
+  tap "field-probe"
+  clock data
+  expect state probed.horizon == false
+  expect state probed.jewels == 0
+  expect state probed.bays == "0:strata:348"
+  expect state probed.ghosts == "pan:348,edge:0"
+  tap "arrange-when"
+  clock data
+  clock +2000
+  tap "field-probe"
+  clock data
+  expect state probed.horizon == true
+  expect state probed.jewels == 60
+  tap "mesh-1-lift"
+  clock data
+  clock +2000
+  tap "field-probe"
+  clock data
+  expect state probed.bays == ""
+  expect state probed.horizon == true
+  expect state probed.jewels == 60
+  clock +2000
+  tap "field-probe"
+  clock data
+  expect state probed.awake == 0
+  expect state probed.animating == false
+
+test "two big bays: the arcs split between the next bay and the pan, past the clock's edge, and the summary follows the arrangement"
+  size 1440x900
+  epoch "2026-11-28T12:00:00Z"
+  clock data
+  request POST "/__fixture" {"n": 1600}
+  reload
+  clock data
+  type "field" "7d"
+  type "field" key "Enter"
+  clock data
+  type "field" "tokens:<7m"
+  type "field" key "Enter"
+  clock data
+  clock +2000
+  tap "field-probe"
+  clock data
+  expect state probed.bays == "0:strata:1393,1:strata:40"
+  expect state probed.horizon == false
+  expect state probed.ghosts == ""
+  tap "mesh-1" hover
+  clock +100
+  tap "field-probe"
+  clock data
+  expect state probed.ghosts == "pan:1085,bay1:308,edge:1083"
+  tap "arrange-ws"
+  clock data
+  clock +2000
+  tap "mesh-1" hover
+  clock +100
+  tap "field-probe"
+  clock data
+  expect state probed.ghosts == "pan:1085,bay1:308,edge:0"
+  tap "mesh-2" hover
+  clock +100
+  tap "field-probe"
+  clock data
+  expect state probed.ghosts == "pan:40,edge:0"
+  tap "arrange-plate"
+  clock data
+  clock +2000
+  tap "mesh-1" hover
+  clock +100
+  tap "field-probe"
+  clock data
+  expect state probed.bays == "0:strata:1393,1:strata:40"
+  expect state probed.ghosts == "pan:1085,bay1:308,edge:1083"
+  clock +2000
+  tap "field-probe"
+  clock data
+  expect state probed.awake == 0
+  expect state probed.animating == false
+
+test "the stand-in is put back to its five rows"
+  size 1440x900
+  clock data
+  request POST "/__fixture" {"n": 0}
+  reload
+  clock data
+  clock +1500
+  tap "field-probe"
+  clock data
+  expect state probed.n == 5
+  expect state probed.bays == ""
+
+
+test "the atlas is a third face in the bar: it latches, the sheet stands under the ribbon, and Escape returns to the pan"
+  clock data
+  clock settle
+  expect tree has "face-atlas"
+  tap "face-atlas"
+  clock data
+  clock settle
+  expect state mapping == true
+  expect tree has "atlas-page"
+  expect tree has "ribbon"
+  expect tree missing "list"
+  expect text "atlas-kept" == "5"
+  expect text "atlas-sift" == "everything"
+  tap "field-probe"
+  clock data
+  expect state probed.refused == ""
+  expect tree has "atlas-neatline"
+  type "field" key "Escape"
+  clock data
+  clock settle
+  expect state mapping == false
+  expect tree has "list"
+  expect tree missing "atlas-page"
+
+test "a conversation opened from the atlas keeps ATLAS latched, and Escape returns to the sheet"
+  at "/atlas?m=ws%3Aportal"
+  clock data
+  clock settle
+  expect text "atlas-kept" == "2"
+  tap "mesh-1-look"
+  clock data
+  clock settle
+  expect tree has "tray"
+  tap "row-01A"
+  clock data
+  clock settle
+  expect tree has "reader"
+  expect state fromAtlas == true
+  type "reader-scroll" key "Escape"
+  clock data
+  clock settle
+  expect state mapping == true
+  expect tree has "atlas-page"
+  expect tree missing "reader"
+  expect text "kept" == "2"
+  tap "face-pan"
+  clock data
+  clock settle
+  expect state mapping == false
+  expect tree has "list"
+
+test "on a narrow window the atlas says it is drawn on a wide one, and the bar has no ATLAS key"
+  size 390x844
+  at "/atlas"
+  clock data
+  expect tree has "atlas-narrow"
+  expect tree missing "face-atlas"
+  expect tree missing "atlas-page"
+
+test "the sheet stands every grain on its ground, names its places in the gazetteer, and at rest draws nothing"
+  at "/atlas"
+  clock data
+  clock +1500
+  tap "field-probe"
+  clock data
+  expect state atlasProbed.status == "ready"
+  expect state atlasProbed.points == 5
+  expect state atlasProbed.places == 3
+  expect state atlasProbed.awake == 0
+  expect tree has "atlas-grains"
+  expect tree has "atlas-over"
+  expect tree has "atlas-legend"
+  expect tree has "gaz-0"
+  expect tree has "gaz-2"
+  expect text "atlas-datum" == "KNN-FORCE OF 384 DIMS"
+  expect text "atlas-clearing" == "a name's clearing: none here"
+  expect state probed.refused == ""
+
+test "a place has a card over the legend while its gazetteer row has attention, and its exemplars open the Reader"
+  at "/atlas"
+  clock data
+  clock +1500
+  expect tree has "atlas-legend"
+  expect tree missing "atlas-card"
+  tap "gaz-2" hover
+  clock data
+  expect tree has "atlas-card"
+  expect tree has "atlas-card-ex-01E"
+  expect state aheed == 2
+  expect tree has "atlas-name-2"
+  tap "atlas-ground" hover
+  clock data
+  expect tree missing "atlas-card"
+  expect state aheed == -1
+  type "gaz-2" key "Shift"
+  clock data
+  expect tree has "atlas-card"
+  expect text "atlas-card-kept" == "1 of 1"
+  type "atlas-ground" key "Shift"
+  clock data
+  expect tree missing "atlas-card"
+  type "gaz-2" key "Shift"
+  clock data
+  tap "atlas-card-ex-01E"
+  clock data
+  clock settle
+  expect state reading == true
+  expect state openId == "01E"
+  type "reader-scroll" key "Escape"
+  clock data
+  clock settle
+  expect state mapping == true
+
+test "Escape on a gazetteer row lets the place go and gives the ground the focus; a second Escape leaves the atlas"
+  at "/atlas"
+  clock data
+  clock +1500
+  type "gaz-2" key "Shift"
+  clock data
+  expect tree has "atlas-card"
+  expect state aheed == 2
+  expect state aheld == true
+  type "gaz-2" key "Escape"
+  clock data
+  expect state mapping == true
+  expect tree missing "atlas-card"
+  expect state aheed == -1
+  expect state aheld == false
+  expect tree has "atlas-focus"
+  type "atlas-ground" key "Escape"
+  clock data
+  clock settle
+  expect state mapping == false
+
+// Attention never sticks (R5-1): a name stepped down under the pointer by a change of view fires no leave, so the App
+// lets its place go as if the pointer had left it, card and rings with it; a row's attention is not affected.
+test "a hovered name that stops printing lets its place go; a row's attention stays"
+  at "/atlas"
+  clock data
+  clock +1500
+  tap "atlas-name-2" hover
+  clock data
+  expect state aheed == 2
+  expect state anamed == true
+  expect tree has "atlas-card"
+  type "atlas-ground" key "+"
+  clock +400
+  type "atlas-ground" key "+"
+  clock +400
+  type "atlas-ground" key "+"
+  clock +400
+  type "atlas-ground" key "+"
+  clock +400
+  clock data
+  expect tree missing "atlas-name-2"
+  expect state aheed == -1
+  expect state anamed == false
+  expect state aname == false
+  expect tree missing "atlas-card"
+  type "atlas-ground" key "0"
+  clock +400
+  clock data
+  tap "atlas-name-2" hover
+  clock data
+  expect state aheed == 2
+  type "gaz-0" key "Enter"
+  clock +400
+  clock data
+  expect tree missing "atlas-name-2"
+  expect state anamed == false
+  expect state aheed == 0
+  expect state aheld == true
+  expect tree has "atlas-card"
+
+test "the gazetteer orders its places by the grains the sift keeps or by what they cost"
+  at "/atlas?m=-via%3Aclaude_code"
+  clock data
+  clock +1500
+  type "gaz-2" key "ArrowDown"
+  clock data
+  expect text "atlas-card-kept" == "1 of 1"
+  tap "gaz-by-cost"
+  clock data
+  type "gaz-2" key "ArrowDown"
+  clock data
+  expect text "atlas-card-kept" == "1 of 2"
+  expect text "atlas-card-cost" == "– of $22.00 · 1 unpriced"
+  tap "gaz-by-grains"
+  clock data
+  type "gaz-2" key "ArrowDown"
+  clock data
+  expect text "atlas-card-kept" == "1 of 1"
+
+test "the keys glide the sheet in and out, 0 shows the whole of it, and a wheel zooms it"
+  at "/atlas"
+  clock data
+  clock +500
+  type "atlas-ground" key "+"
+  clock +400
+  expect state az == 1.5
+  type "atlas-ground" key "-"
+  clock +400
+  expect state az == 1
+  tap "atlas-zoom-in"
+  clock +400
+  expect state az == 1.5
+  type "atlas-ground" key "0"
+  clock +400
+  expect state az == 1
+  expect state azoomed == false
+  tap "atlas-ground" wheel 0 -300
+  clock +400
+  expect state azoomed == true
+  tap "atlas-home"
+  clock +400
+  expect state az == 1
+
+test "a grain pressed on the sheet opens it, and Escape brings the sheet back exactly as it was left"
+  at "/atlas"
+  clock data
+  clock +500
+  type "gaz-2" key "Enter"
+  clock +400
+  expect state placeAt == 2
+  expect state azdeep == true
+  tap "atlas-ground" drag 1 0 from 528 380 mouse
+  clock data
+  clock settle
+  expect state reading == true
+  expect state fromAtlas == true
+  expect state openId == "01E"
+  type "reader-scroll" key "Escape"
+  clock data
+  clock settle
+  expect state mapping == true
+  expect state azdeep == true
+  expect state placeAt == 2
+  expect tree has "atlas-grains"
+
+test "a place's name writes its mesh into the draft, and Return stands it: the sift keeps that place"
+  at "/atlas"
+  clock data
+  clock +500
+  tap "atlas-name-2"
+  clock data
+  expect state draft == "atlas:c2@24b0cd"
+  type "field" key "Enter"
+  clock data
+  clock settle
+  expect state stack == "atlas:c2@24b0cd"
+  expect text "kept" == "1"
+  expect text "atlas-sift" == "in archive"
+  tap "field-probe"
+  clock data
+  expect state probed.refused == ""
+
+test "a claim staked across the sheet writes its polygon into the draft, shows its papers, and Return stands it"
+  at "/atlas"
+  clock data
+  clock +500
+  tap "atlas-claim"
+  expect state claiming == true
+  tap "atlas-ground" drag 200 300 from 60 120 over 300 mouse
+  clock data
+  expect tree has "atlas-papers"
+  expect text "atlas-claim-kept" == "1"
+  type "field" key "Enter"
+  clock data
+  clock settle
+  expect text "kept" == "1"
+  expect tree missing "atlas-papers"
+  expect tree has "atlas-gazetteer"
+  tap "field-probe"
+  clock data
+  expect state probed.refused == ""
+
+test "the ground takes the keyboard: j walks the loupe to the costliest kept grain, Return opens it, Escape comes back to it"
+  at "/atlas"
+  clock data
+  clock +500
+  type "atlas-ground" key "j"
+  clock data
+  expect state akey == "01C"
+  expect tree has "atlas-focus"
+  expect tree has "loupe-card"
+  type "atlas-ground" key "j"
+  clock data
+  expect state akey == "01A"
+  type "atlas-ground" key "k"
+  clock data
+  expect state akey == "01C"
+  type "atlas-ground" key "Enter"
+  clock data
+  clock settle
+  expect state reading == true
+  expect state openId == "01C"
+  type "reader-scroll" key "Escape"
+  clock data
+  clock settle
+  expect state mapping == true
+  expect state akey == "01C"
+  clock +200
+  expect tree has "atlas-focus"
+  expect state aground == false
+  tap "field-probe"
+  clock data
+  expect state probed.refused == ""
+
+test "with nothing surveyed the sheet is its neatline and the empty pan, and says what to run"
+  at "/atlas"
+  clock data
+  request POST "/__index" {"on": false}
+  reload
+  clock data
+  clock settle
+  expect tree has "atlas-empty"
+  expect tree missing "atlas-grains"
+  expect text "atlas-hint" == "siftd embed"
+  request POST "/__index" {"on": true}

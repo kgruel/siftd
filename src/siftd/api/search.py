@@ -2039,6 +2039,7 @@ def search_view(
     around: str | None = None,
     turns: str | None = None,
     issuer: str | None = None,
+    log: bool = True,
 ) -> SearchView:
     """The whole search Operation: engine retrieval + the post-processing recipe.
 
@@ -2061,7 +2062,8 @@ def search_view(
     ``issuer`` is an explicit override for the search-log capture (serve routes
     pass ``"web"``); CLI callers omit it and the capture site infers cli/agent
     from session registration (see docs/dev/search-log-design-2026-07-07.md).
-    Capture is best-effort and never affects this return value.
+    Capture is best-effort and never affects this return value. ``log=False``
+    runs the search and records nothing (a draft the caller has not committed).
     """
     _validate_view_axes(view, sort, select, around, turns)
 
@@ -2154,7 +2156,7 @@ def search_view(
             q, db_path=db_path, sv=sv, mode=mode, executed_mode=degraded or mode,
             recall=recall, rerank=rerank, lambda_=lambda_, embed_backend=embed_backend,
             workspace=workspace, owner=owner, issuer=issuer,
-        )
+        ) if log else None
         if search_event_id is not None:
             import dataclasses
 
@@ -2190,7 +2192,7 @@ def search_view(
         q, db_path=db_path, sv=sv, mode=mode, executed_mode=degraded or mode,
         recall=recall, rerank=rerank, lambda_=lambda_, embed_backend=embed_backend,
         workspace=workspace, owner=owner, issuer=issuer,
-    )
+    ) if log else None
     if search_event_id is not None:
         import dataclasses
 

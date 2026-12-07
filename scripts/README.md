@@ -44,5 +44,6 @@ current command list.
 | [test-serve](test-serve.sh) | Run serve tests |
 | [test-slow](test-slow.sh) | Run slow tests |
 | [test](test.sh) | Run base tests |
+| [ui](ui.sh) | Build the web UI (ui/, an Exact app) into ui/dist; --test runs its tests |
 | [upstream-format](upstream-format.sh) | Check a core adapter against its latest upstream release |
 <!-- gen:end -->

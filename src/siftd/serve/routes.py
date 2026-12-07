@@ -294,6 +294,7 @@ def index() -> dict:
             {"method": "GET", "path": "/api/v1/conversations/{id}", "description": "Get conversation detail"},
             {"method": "GET", "path": "/api/v1/search", "description": "Semantic + FTS search"},
             {"method": "GET", "path": "/api/v1/stats", "description": "Database statistics"},
+            {"method": "GET", "path": "/api/v1/stats/economy", "description": "Token and cost economy, cache dividend, tool errors"},
             {"method": "GET", "path": "/api/v1/workspaces", "description": "List workspaces"},
             {"method": "GET", "path": "/api/v1/workspaces/{id}", "description": "Workspace detail by ULID"},
             {"method": "GET", "path": "/api/v1/tags", "description": "List tags with counts"},
@@ -301,6 +302,9 @@ def index() -> dict:
             {"method": "POST", "path": "/api/v1/tag", "description": "Apply, remove, rename, or delete tags"},
             {"method": "POST", "path": "/api/v1/sessions/{id}/tags", "description": "Queue a pending tag for a live session"},
             {"method": "GET", "path": "/api/v1/events/{id}", "description": "Get a single event by ID"},
+            {"method": "GET", "path": "/api/v1/atlas", "description": "Every conversation on one sheet by meaning, its places named"},
+            {"method": "GET", "path": "/api/v1/conversations/{id}/related", "description": "A conversation's nearest neighbours by meaning"},
+            {"method": "GET", "path": "/api/v1/conversations/{id}/files", "description": "The files a conversation touched, and who else touched them"},
         ],
     }
 
@@ -325,6 +329,31 @@ def stats_route(request: Request, db_path: Path) -> dict | Response:
         return get_cached_stats(db_path, owner=owner)
 
     return _dispatch("/api/v1/stats", "GET", stats_read, {}, "stats", db_path)
+
+
+@get("/api/v1/stats/economy", sync_to_thread=True)
+def stats_economy_route(
+    request: Request,
+    db_path: Path,
+    model: str | None = Parameter(query="model", default=None),
+    workspace_id: str | None = Parameter(query="workspace_id", default=None),
+) -> dict | Response:
+    """The usage economy: tokens and cost by class, cache dividend, tool errors, rhythm.
+
+    ``model`` scopes to one canonical model name (as ``/api/v1/stats`` lists
+    them) and ``workspace_id`` to one workspace's ULID; both optional. Owner-scoped
+    like every other read, and read through the same per-owner cache as stats.
+    """
+    from siftd.api.stats import get_cached_economy
+
+    owner = _effective_owner(request, None)
+    return _dispatch(
+        "/api/v1/stats/economy", "GET", get_cached_economy,
+        {"db_path": db_path, "owner": owner,
+         "model_name": model if isinstance(model, str) and model else None,
+         "workspace_id": workspace_id if isinstance(workspace_id, str) and workspace_id else None},
+        "economy", db_path,
+    )
 
 
 @get("/api/v1/workspaces", sync_to_thread=True)
@@ -1025,6 +1054,11 @@ def conversation_detail(
     anchor_value: str | None = Parameter(query="anchor_value", default=None),
     window_start: int | None = Parameter(query="window_start", default=None),
     window_end: int | None = Parameter(query="window_end", default=None),
+    # Opt-in enrichment, comma-separated: ``lineage`` adds the parent edges and
+    # the sub-agent's type and description, as on the listing row; ``metrics``
+    # adds ``turn_metrics`` (every turn's time, tokens, context, cost and calls)
+    # and the element ``tags`` of each narrative tool call.
+    visible: str | None = Parameter(query="visible", default=None),
 ) -> dict | Response:
     """Get a single conversation by ID (supports prefix match).
 
@@ -1037,12 +1071,14 @@ def conversation_detail(
 
     from siftd.api.conversations import get_conversation
 
-    visible: set[str] = {"text"}
+    visible_tags: set[str] = {"text"}
     if include_thinking:
-        visible.add("thinking")
+        visible_tags.add("thinking")
     if include_tool_content:
-        visible.add("tools")
-    fidelity = Fidelity(depth=3, visible=frozenset(visible))
+        visible_tags.add("tools")
+    if isinstance(visible, str):
+        visible_tags |= {t.strip() for t in visible.split(",")} & {"lineage", "metrics"}
+    fidelity = Fidelity(depth=3, visible=frozenset(visible_tags))
 
     # Coerce anchor_value: int for at_turn, str for around, None otherwise.
     coerced_value: int | str | None = anchor_value
@@ -1063,9 +1099,68 @@ def conversation_detail(
         {"id": id, "fidelity": fidelity, "db_path": db_path,
          "tool_filter": tool_filter, "owner": owner,
          "anchor": anchor, "anchor_value": coerced_value,
-         "window_start": window_start, "window_end": window_end},
+         "window_start": window_start, "window_end": window_end,
+         "record_open": not isinstance(anchor, str)},
         "detail", db_path,
         fidelity=fidelity,
+    )
+
+
+@get("/api/v1/atlas", sync_to_thread=True)
+def atlas_route(request: Request, db_path: Path) -> dict | Response:
+    """Every conversation the caller may see, set down on one sheet by meaning, its places named.
+
+    Read-only. A missing, empty or old index is a 200 whose ``status`` says so
+    (``no_index``, ``empty``, ``needs_rebuild``) with a ``hint``; a large cold
+    survey answers ``building`` while it is computed off the request.
+    """
+    from siftd.api.atlas import get_atlas
+
+    owner = _effective_owner(request, None)
+    return _dispatch("/api/v1/atlas", "GET", get_atlas, {"db_path": db_path, "owner": owner}, "atlas", db_path)
+
+
+@get("/api/v1/conversations/{id:str}/related", sync_to_thread=True)
+def conversation_related(
+    request: Request,
+    db_path: Path,
+    id: str,
+    n: int = Parameter(query="n", default=12),
+    kin: str = Parameter(query="kin", default="flag"),
+) -> dict | Response:
+    """A conversation's nearest conversations by meaning, on the atlas's vectors.
+
+    ``n`` (1 to 50, default 12); ``kin=flag`` (default) names each neighbour's
+    relation (``parent``, ``child``, ``fork``, ``sibling``), ``kin=exclude``
+    leaves kin out. 404 for an unknown id; 200 with ``related: []`` and a
+    ``status`` when there are no vectors.
+    """
+    from siftd.api.atlas import related_conversations
+
+    owner = _effective_owner(request, None)
+    return _dispatch(
+        "/api/v1/conversations/{id}/related", "GET", related_conversations,
+        {"id": id, "db_path": db_path, "n": n, "kin": kin, "owner": owner},
+        "related", db_path,
+    )
+
+
+@get("/api/v1/conversations/{id:str}/files", sync_to_thread=True)
+def conversation_files_route(request: Request, db_path: Path, id: str) -> dict | Response:
+    """The files a conversation read, edited and wrote, at which turns, and the conversations that touched them too.
+
+    Its own files answer at once; ``shared`` comes from a path index that a
+    large archive builds off the request (``shared_status: "building"``
+    meanwhile). ``coverage`` says whether its harness records file calls at all.
+    404 for an unknown id.
+    """
+    from siftd.api.files import conversation_files
+
+    owner = _effective_owner(request, None)
+    return _dispatch(
+        "/api/v1/conversations/{id}/files", "GET", conversation_files,
+        {"id": id, "db_path": db_path, "owner": owner},
+        "files", db_path,
     )
 
 
@@ -1094,6 +1189,21 @@ def conversation_list(
     # docs/dev/delegation-contract.md + tests/test_op_route_parity.py).
     include_thinking: bool = Parameter(query="include_thinking", default=False),
     include_tool_content: bool = Parameter(query="include_tool_content", default=False),
+    # Opt-in row enrichments, comma-separated (see _fidelity_from_visible):
+    # ``opening`` adds the person's first words, cut to a line; ``harness`` the
+    # name of the tool that produced it; ``lineage`` its parent edges and agent
+    # type/description; ``timing`` its end, branch and tool-call counts;
+    # ``economy`` its tokens and cost by class and its cache dividend. Any mix:
+    # ``visible=opening,harness,lineage,timing,economy``.
+    visible: str | None = Parameter(query="visible", default=None),
+    # ``fields=id`` answers only the ids of the matching conversations, newest
+    # first (or oldest, with ``oldest``), as ``{"conversations": [{"id": ...}]}``:
+    # for a client that filters by id and reads no row. It ignores ``visible``.
+    fields: str | None = Parameter(query="fields", default=None),
+    # ``omit=token_coverage`` leaves each row's ``token_coverage`` out and skips
+    # the read that counts it (a pass over every response). Without it the rows
+    # are unchanged. No other value is accepted.
+    omit: str | None = Parameter(query="omit", default=None),
 ) -> dict | Response:
     """List conversations with filtering."""
     since, before = _date_bounds(since, before)
@@ -1102,7 +1212,18 @@ def conversation_list(
     from siftd.api.conversations import list_conversations
 
     del include_thinking, include_tool_content  # accepted-but-unused; see signature comment
-    fidelity = Fidelity(depth=3)
+    # No ``visible`` keeps the Fidelity this route has always built. (A direct
+    # call that omits it passes Litestar's Parameter default, not a string.)
+    asked = visible if isinstance(visible, str) and visible else None
+    fidelity = _fidelity_from_visible(asked, depth=3) if asked else Fidelity(depth=3)
+    if isinstance(omit, str) and omit:
+        if omit != "token_coverage":
+            return Response(content={"error": f"omit must be 'token_coverage', got {omit!r}"}, status_code=400)
+        fidelity = Fidelity(depth=fidelity.depth, visible=fidelity.visible | {"no_token_coverage"})
+    if isinstance(fields, str) and fields:
+        if fields != "id":
+            return Response(content={"error": f"fields must be 'id', got {fields!r}"}, status_code=400)
+        fidelity = Fidelity(depth=1, visible=frozenset({"text", "ids"}))
 
     owner = _effective_owner(request, owner)
     return _dispatch(
@@ -1157,6 +1278,8 @@ def search_route(
     full: bool = Parameter(query="full", default=False),
     around: str | None = Parameter(query="around", default=None),
     turns: str | None = Parameter(query="turns", default=None),
+    # False runs the search and writes no search-log row (a draft, not a committed search).
+    log: bool = Parameter(query="log", default=True),
 ) -> dict | Response:
     """Semantic + FTS search against team DB."""
     since, before = _date_bounds(since, before)
@@ -1211,7 +1334,7 @@ def search_route(
              "view": view, "sort": sort, "select": select,
              "threshold": threshold, "full": full,
              "around": around, "turns": turns,
-             "issuer": "web"},
+             "issuer": "web", "log": log is not False},
             "search", db_path,
             render_context={"mode": mode},
         )

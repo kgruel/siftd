@@ -226,6 +226,55 @@ class TestInMemoryStatsCache:
         finally:
             reader.close()
 
+    def test_economy_is_cached_per_owner_and_scope_until_a_write(self, tmp_path, monkeypatch):
+        from siftd.api.stats import get_cached_economy
+        from siftd.storage.sqlite import get_or_create_harness, get_or_create_workspace, insert_conversation
+
+        db = tmp_path / "economy.db"
+        make_db(db, conversations=[{"external_id": "c1"}])
+        connect = sqlite3.connect
+        database_opens = []
+
+        def count_opens(database, *args, **kwargs):
+            database_opens.append(database)
+            return connect(database, *args, **kwargs)
+
+        def count(**scope):
+            return get_cached_economy(db, **scope).usage.total_conversations
+
+        def assert_cached_counts(total):
+            archive = count()
+            assert archive == total
+            assert count(owner="alice") == 0
+            assert count(model_name="test-model") == 1
+            opens = len(database_opens)
+            assert opens
+            assert count() == total
+            assert count(owner="alice") == 0
+            assert count(model_name="test-model") == 1
+            assert len(database_opens) == opens
+
+        monkeypatch.setattr(sqlite3, "connect", count_opens)
+        assert_cached_counts(1)
+
+        reader = open_database(db, read_only=True)
+        try:
+            writer = open_database(db)
+            try:
+                h = get_or_create_harness(writer, "claude_code", source="anthropic", log_format="jsonl")
+                w = get_or_create_workspace(writer, "/proj", "2024-01-01T00:00:00Z")
+                insert_conversation(writer, "c2", h, w, "2024-01-02T00:00:00Z")
+                writer.commit()
+            finally:
+                writer.close()
+            assert_cached_counts(2)
+            invalidate_stats_cache(db)
+            opens = len(database_opens)
+            assert count() == 2
+            assert len(database_opens) > opens
+        finally:
+            reader.close()
+
     def test_write_mid_sweep_is_not_certified_fresh(self, tmp_path, monkeypatch):
         db = tmp_path / "race.db"
         make_db(db, conversations=[{"external_id": "c1"}])

@@ -1,0 +1,472 @@
+use Row, Quote, Lens from "./shapes.contract"
+use Mark from "./marks.contract"
+
+
+style Stamp
+  font-family="Departure Mono, Martian Mono, monospace"
+  font-size=11
+  line-height="12px"
+  letter-spacing=0
+  text-transform="uppercase"
+  color="ink.mute"
+
+style Fact
+  font-family="Martian Mono, Schibsted Grotesk, ui-monospace, monospace"
+  font-size=11.5
+  color="ink.soft"
+  font-variant-numeric="tabular-nums"
+
+style Meta
+  font-family="Martian Mono, Schibsted Grotesk, ui-monospace, monospace"
+  font-size=10
+  color="ink.mute"
+  font-variant-numeric="tabular-nums"
+
+style Tag
+  font-family="Departure Mono, Martian Mono, monospace"
+  font-size=11
+  line-height="12px"
+  letter-spacing=0
+  text-transform="uppercase"
+  color="ink.soft"
+
+style Display
+  font-family="Syne, Schibsted Grotesk, sans-serif"
+  font-weight=700
+  font-style="normal"
+
+// Exact's `:active` takes paint only (no translate, no shadow), so a press darkens the face here;
+// the travel down the shadow is `KeyButton`'s and `KeySwitch`'s, below (their pointer handlers
+// replace the `:active` paint).
+style Key
+  appearance="none"
+  cursor="pointer"
+  box-sizing="border-box"
+  display="flex"
+  align-items="center"
+  justify-content="center"
+  gap=6
+  height=24
+  min-width=24
+  padding="0 8px"
+  border="1.5px solid var(--line.strong)"
+  border-radius=2
+  background-color="raised"
+  color="ink.soft"
+  box-shadow="2px 2px 0 var(--key.edge)"
+  font-family="Departure Mono, Martian Mono, monospace"
+  font-size=11
+  line-height="12px"
+  letter-spacing=0
+  text-transform="uppercase"
+  white-space="nowrap"
+  :active
+    background-color="sunk"
+  :checked
+    background-color="key.on"
+    color="key.on.ink"
+    border-color="key.on"
+    box-shadow="0px 0px 0 var(--key.edge)"
+
+style KeyHeavy
+  appearance="none"
+  cursor="pointer"
+  box-sizing="border-box"
+  display="flex"
+  align-items="center"
+  justify-content="center"
+  gap=6
+  height=24
+  min-width=24
+  padding="0 8px"
+  border="1.5px solid var(--line.strong)"
+  border-radius=2
+  background-color="raised"
+  color="ink.soft"
+  box-shadow="2px 2px 0 var(--key.edge)"
+  font-family="Departure Mono, Martian Mono, monospace"
+  font-size=11
+  line-height="12px"
+  letter-spacing=0
+  text-transform="uppercase"
+  white-space="nowrap"
+  :active
+    -exact-press-scale=0.92
+  :checked
+    background-color="key.on"
+    color="key.on.ink"
+    border-color="key.on"
+    box-shadow="0px 0px 0 var(--key.edge)"
+
+style Slab
+  box-shadow="4px 4px 0 -1px var(--slab.fill), 4px 4px 0 0 var(--slab.edge)"
+
+component PanMark
+  props
+    size: number
+    state: string
+  view
+    svg width=size height=size viewBox="0 0 64 64" flex="none" fill="none" aria-hidden=true
+      path d="M54 32A24 24 0 1 1 32 8" stroke="currentColor" stroke-width=5.6 stroke-linecap="butt" stroke-dasharray=(state == "dashed" ? "7 5" : "none")
+      path d="M44 35A16 16 0 1 1 28 19" stroke="currentColor" stroke-width=5 stroke-linecap="butt" opacity=0.72 stroke-dasharray=(state == "dashed" ? "6 4.5" : "none")
+      path d="M34 38A8.5 8.5 0 1 1 25.5 29.5" stroke="currentColor" stroke-width=4.4 stroke-linecap="butt" opacity=0.45 stroke-dasharray=(state == "dashed" ? "5 4" : "none")
+      if state == "kept"
+        circle cx=24 cy=40 r=6.2 fill="var(--kept)"
+
+fn grouped(n: number): string = n < 10000 ? `${n}` : n < 1000000 ? `${floor(n / 1000)},${n % 1000 < 10 ? "00" : n % 1000 < 100 ? "0" : ""}${n % 1000}` : `${n}`
+fn monoW(s: string, px: number): number = ceil(s.length * 0.65 * px)
+fn plural(n: number, one: string, many: string): string = `${grouped(n)} ${n == 1 ? one : many}`
+
+component KeyButton
+  props
+    label: string
+    said: string
+    tip: string
+    tid: string
+    still: bool
+    press: action
+  state down = false
+  action sink(e: PointerEvent)
+    down = true
+  action rise(e: PointerEvent)
+    down = false
+  action leave(over: bool)
+    if not over
+      down = false
+  view
+    button press=press class=Key pointerdown=sink pointerup=rise hover=leave aria-label=said title=tip testId=tid
+      translate=(down ? "2px 2px" : "0px 0px")
+      box-shadow=(down ? "0px 0px 0 var(--key.edge)" : "2px 2px 0 var(--key.edge)")
+      transition=(still ? "none" : "translate 70ms cubic-bezier(0.23, 1, 0.32, 1), box-shadow 70ms cubic-bezier(0.23, 1, 0.32, 1)")
+      text label
+
+component KeySwitch
+  props
+    label: string
+    said: string
+    tip: string
+    tid: string
+    on: bool
+    still: bool
+    press: action
+  state down = false
+  action sink(e: PointerEvent)
+    down = true
+  action rise(e: PointerEvent)
+    down = false
+  action leave(over: bool)
+    if not over
+      down = false
+  view
+    button press=press class=Key pointerdown=sink pointerup=rise hover=leave aria-pressed=on aria-label=said title=tip testId=tid
+      translate=(down or on ? "2px 2px" : "0px 0px")
+      box-shadow=(down or on ? "0px 0px 0 var(--key.edge)" : "2px 2px 0 var(--key.edge)")
+      transition=(still ? "none" : "translate 70ms cubic-bezier(0.23, 1, 0.32, 1), box-shadow 70ms cubic-bezier(0.23, 1, 0.32, 1)")
+      text label
+
+// ---- More keys ----------------------------------------------------------------------------------
+// The same box, travel and latch as KeyButton and KeySwitch, for the faces and the semantics those
+// two do not have. `aria-pressed` and `aria-expanded` cannot be left out conditionally, so each is
+// the one its use needs: KeyPick (one of a bank, latched in pyrite while it is the picked one, its
+// face the caller's), KeyOpen (opens something, and has an id so the focus can come back to it),
+// KeyLink (goes somewhere), and the glyph keys, 24 square: KeyGlyph presses, KeyGlyphSwitch latches,
+// KeyAim says when it has the focus.
+
+component KeyPick
+  props
+    name: string
+    said: string
+    tid: string
+    on: bool
+    still: bool
+    press: action
+  state down = false
+  action sink(e: PointerEvent)
+    down = true
+  action rise(e: PointerEvent)
+    down = false
+  action leave(over: bool)
+    if not over
+      down = false
+  slot
+  view
+    button id=name press=press class=Key flex="none" pointerdown=sink pointerup=rise hover=leave aria-pressed=on aria-label=said testId=tid
+      translate=(down or on ? "2px 2px" : "0px 0px")
+      box-shadow=(down or on ? "0px 0px 0 var(--key.edge)" : "2px 2px 0 var(--key.edge)")
+      transition=(still ? "none" : "translate 70ms cubic-bezier(0.23, 1, 0.32, 1), box-shadow 70ms cubic-bezier(0.23, 1, 0.32, 1)")
+      :checked
+        background-color="kept.wash"
+        border-color="kept"
+        color="kept.ink"
+      children
+
+component KeyOpen
+  props
+    name: string
+    said: string
+    tip: string
+    tid: string
+    open: bool
+    still: bool
+    press: action
+  state down = false
+  action sink(e: PointerEvent)
+    down = true
+  action rise(e: PointerEvent)
+    down = false
+  action leave(over: bool)
+    if not over
+      down = false
+  slot
+  view
+    button id=name press=press class=Key flex="none" pointerdown=sink pointerup=rise hover=leave aria-expanded=open aria-label=said title=tip testId=tid
+      translate=(down or open ? "2px 2px" : "0px 0px")
+      box-shadow=(down or open ? "0px 0px 0 var(--key.edge)" : "2px 2px 0 var(--key.edge)")
+      border-color=(open ? "kept" : "line.strong") background-color=(open ? "kept.wash" : "raised") color=(open ? "kept.ink" : "ink.soft")
+      transition=(still ? "none" : "translate 70ms cubic-bezier(0.23, 1, 0.32, 1), box-shadow 70ms cubic-bezier(0.23, 1, 0.32, 1)")
+      children
+
+component KeyAim
+  props
+    glyph: string
+    said: string
+    tip: string
+    tid: string
+    still: bool
+    press: action
+    aim: action
+    unaim: action
+  view
+    button press=press focus=aim blur=unaim class=KeyHeavy width=24 padding=0 flex="none" aria-label=said title=tip testId=tid
+      Glyph(name=glyph)
+
+// A link in a box: one face of a switch between pages, latched down and inverted while it is the
+// page you are on (its `aria-current`; a link has no `aria-pressed`, so the latch is drawn here).
+component KeyLink
+  props
+    label: string
+    href: string
+    tid: string
+    current: bool
+    still: bool
+  state down = false
+  action sink(e: PointerEvent)
+    down = true
+  action rise(e: PointerEvent)
+    down = false
+  action leave(over: bool)
+    if not over
+      down = false
+  view
+    link href=href class=Key flex="none" text-decoration="none" pointerdown=sink pointerup=rise hover=leave aria-current=(current ? "page" : "false") testId=tid
+      translate=(down or current ? "2px 2px" : "0px 0px")
+      box-shadow=(down or current ? "0px 0px 0 var(--key.edge)" : "2px 2px 0 var(--key.edge)")
+      background-color=(current ? "key.on" : "raised") color=(current ? "key.on.ink" : "ink.soft") border-color=(current ? "key.on" : "line.strong")
+      transition=(still ? "none" : "translate 70ms cubic-bezier(0.23, 1, 0.32, 1), box-shadow 70ms cubic-bezier(0.23, 1, 0.32, 1)")
+      text label
+
+component Glyph
+  props
+    name: string
+  view
+    svg width=8 height=8 viewBox="0 0 8 8" flex="none" fill="currentColor" aria-hidden=true
+      if name == "turn"
+        rect x=5 y=0 width=1 height=3
+        rect x=0 y=1 width=7 height=1
+        rect x=6 y=1 width=1 height=1
+        rect x=2 y=5 width=1 height=3
+        rect x=1 y=6 width=7 height=1
+      else
+        path d="M0 0h1v1H0zM1 1h1v1H1zM2 2h1v1H2zM3 3h2v2H3zM5 5h1v1H5zM6 6h1v1H6zM7 7h1v1H7zM7 0h1v1H7zM6 1h1v1H6zM5 2h1v1H5zM2 5h1v1H2zM1 6h1v1H1zM0 7h1v1H0z"
+
+component KeyGlyph
+  props
+    glyph: string
+    said: string
+    tip: string
+    tid: string
+    still: bool
+    press: action
+  view
+    button press=press class=KeyHeavy width=24 padding=0 flex="none" aria-label=said title=tip testId=tid
+      Glyph(name=glyph)
+
+component KeyGlyphSwitch
+  props
+    glyph: string
+    said: string
+    tip: string
+    tid: string
+    on: bool
+    still: bool
+    press: action
+  view
+    button press=press class=KeyHeavy width=24 padding=0 flex="none" aria-pressed=on aria-label=said title=tip testId=tid
+      translate=(on ? "2px 2px" : "0px 0px")
+      box-shadow=(on ? "0px 0px 0 var(--key.edge)" : "2px 2px 0 var(--key.edge)")
+      transition=(still ? "none" : "translate 70ms cubic-bezier(0.23, 1, 0.32, 1), box-shadow 70ms cubic-bezier(0.23, 1, 0.32, 1)")
+      Glyph(name=glyph)
+
+component KeyName
+  props
+    name: string
+  view
+    text name class=Tag flex="none" padding="1px 4px 0" min-width=10 text-align="center" color="ink.soft"
+      border="1px solid var(--line.strong)" border-right-width=2 border-bottom-width=2 border-radius=2
+
+component Rivets
+  props
+    tone: string
+  view
+    view position="absolute" top=0 left=0 right=0 bottom=0 pointer-events="none" aria-hidden=true
+      view position="absolute" top=2 left=2 width=2 height=2 background-color=tone
+      view position="absolute" top=2 right=2 width=2 height=2 background-color=tone
+      view position="absolute" bottom=2 left=2 width=2 height=2 background-color=tone
+      view position="absolute" bottom=2 right=2 width=2 height=2 background-color=tone
+
+component RowLine
+  props
+    r: Row
+    i: number
+    level: string
+    selected: bool
+    hot: bool
+    current: bool
+    href: string
+    quote: Quote
+    quoted: bool
+    wide: bool
+    room: number
+    over: action
+    aim: action
+  slot
+  view
+    row align-items="stretch" role="listitem" aria-level=(r.child ? 2 : 1) testId=`line-${r.id}` position="relative"
+      border-top="1px solid var(--line.soft)"
+      background-color=(current ? "kept.wash" : selected ? "kept.wash" : hot ? "raised" : "transparent")
+      box-shadow=(current or selected ? "inset 3px 0 0 var(--kept)" : "none")
+      children
+      if r.child
+        view flex="none" width=22 margin="0 0 0 0" aria-hidden=true
+          view width=1 height="100%" margin="0 0 0 8px" background-color="ink.faint"
+      link id=`row-${i}` href=href display="flex" gap=12 color=(current or selected ? "ink.soft" : "ink.mute") text-decoration="none" hover=over focus=aim flex="1 1 0px" min-width=0 testId=`row-${r.id}`
+        aria-label=`${r.child ? "Sub-agent. " : ""}${(r.opening == "" ? r.workspace : r.opening).slice(0, 90)}. ${r.viaName}, ${r.workspace}, ${r.when}${r.why == "" ? "" : `. ${r.why}`}${r.said == "" ? "" : `. ${r.said}`}`
+        align-items=(level == "rows" or level == "rail" ? "center" : "flex-start")
+        padding=(level == "rail" ? "7px 12px 7px 0" : level == "rows" ? "8px 0" : level == "tall" ? "14px 0" : "22px 0")
+        aria-current=(current ? "true" : "false")
+        row flex="none" width=16 height=(level == "slabs" ? 32 : level == "tall" ? 26 : 20) align-items="center" justify-content="center" color=r.ore title=(r.child ? `Sub-agent, ${r.viaName}` : r.viaName)
+          if r.child
+            text "◆" font-size=11
+          else
+            Mark(name=r.via, size=(level == "rail" ? 13 : 15))
+        column flex="1 1 12rem" min-width=0 gap=(level == "slabs" ? 10 : level == "tall" ? 6 : 3)
+          row align-items="baseline" gap=10 min-width=0
+            if r.child and r.agent != ""
+              text r.agent class=Tag flex="none" padding="1px 4px" border="1px solid var(--ink.faint)" border-radius=2 max-width="9rem" white-space="nowrap" overflow="hidden" text-overflow="ellipsis" testId=`agent-${r.id}`
+            text (r.opening == "" ? r.workspace : r.opening) testId=`title-${i}`
+              font-size=(level == "rail" ? 13 : level == "rows" ? 14 : level == "tall" ? 17 : 21)
+              line-height=(level == "slabs" ? 1.22 : 1.3)
+              letter-spacing=(level == "slabs" ? "-0.01em" : level == "tall" ? "-0.005em" : "0")
+              font-weight=500
+              font-style=(r.opening == "" or r.ghost ? "italic" : "normal") color=(r.ghost ? "ink.mute" : r.opening == "" ? "ink.soft" : "ink")
+              overflow="hidden" text-overflow="ellipsis" min-width=0
+              line-clamp=(level == "rows" or level == "rail" ? 1 : level == "slabs" ? 3 : 2)
+            if r.swarm > 0
+              text (r.swarmOf != r.swarm ? `◆${r.swarm}/${r.swarmOf}` : `◆${r.swarm}`) class=Fact flex="none" color=(r.ghost ? "ink.mute" : "ink.soft") title=r.said testId=`swarm-${r.id}`
+            if r.ghost
+              text "held" class=Stamp flex="none" testId=`ghost-${r.id}`
+            if level == "rows"
+              for tag in r.tags key=tag
+                text tag class=Tag flex="none" padding="1px 4px" border="1px solid var(--ink.faint)" border-radius=2 max-width="12rem" white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
+          if level == "tall" or level == "slabs" or (level == "rows" and not wide)
+            row align-items="center" gap=10 min-width=0 flex-wrap="wrap"
+              text r.workspace class=Meta flex="none" color="ink.soft"
+              text r.viaName class=Meta flex="none" color="currentColor"
+              if r.model != "unknown"
+                row align-items="center" gap=5 flex="none" color="currentColor"
+                  Mark(name=r.by, size=11)
+                  text r.model class=Meta color="currentColor"
+              text r.turns class=Meta flex="none" color="currentColor"
+              text `${r.sum ? "Σ " : ""}${r.tokens} tokens` class=Meta flex="none" color="currentColor"
+              if r.cost != ""
+                text (r.sum ? `Σ ${r.cost}` : r.cost) class=Meta flex="none" color="ink" font-weight=500
+              else
+                text "–" class=Meta flex="none" color="currentColor" title="unpriced" testId=`cost-${r.id}`
+              if level != "rows"
+                for tag in r.tags key=tag
+                  text tag class=Tag flex="none" padding="1px 4px" border="1px solid var(--ink.faint)" border-radius=2 max-width="12rem" white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
+          if (quote.id != "" or quoted) and level != "rail"
+            text font-size=12 line-height="16px" min-height=16 color="ink.mute" white-space="nowrap" overflow="hidden" text-overflow="ellipsis" min-width=0
+              text quote.before
+              text quote.hit color="kept.ink" font-weight=600
+              text quote.after
+        if wide and level == "rows" and room >= 0
+          text r.workspace class=Meta flex="0 0 7rem" color="ink.soft" white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
+          if room >= 1
+            row align-items="center" gap=5 flex="0 0 10.5rem" min-width=0 color="currentColor"
+              if r.model != "unknown"
+                Mark(name=r.by, size=11)
+                text r.model class=Meta color="currentColor" white-space="nowrap" overflow="hidden" text-overflow="ellipsis" min-width=0
+          if room >= 2
+            text r.turns class=Fact flex="0 0 4.5rem" text-align="right" color="currentColor"
+            text (r.sum ? `Σ${r.tokens}` : r.tokens) class=Fact flex="0 0 3.25rem" text-align="right"
+          if r.cost == ""
+            text "–" class=Fact flex="0 0 4rem" text-align="right" color="currentColor" title="unpriced" testId=`cost-${r.id}`
+          else
+            text (r.sum ? `Σ${r.cost}` : r.cost) class=Fact flex="0 0 4rem" text-align="right" color="ink" font-weight=500
+        if r.why != "" and r.why != "no mention"
+          text r.why class=Fact font-size=11 color="ink.soft" flex="none" white-space="nowrap" max-width="9rem" overflow="hidden" text-overflow="ellipsis"
+        text r.when class=Fact color="currentColor" text-align="right" white-space="nowrap"
+          flex=(level == "rail" ? "none" : wide ? "0 0 5.25rem" : "none")
+          padding=(level == "tall" ? "5px 0 0" : level == "slabs" ? "10px 0 0" : "0")
+
+component Caret
+  props
+    r: Row
+    level: string
+    toggle: action
+  view
+    if r.fold != ""
+      button press=toggle appearance="none" cursor="pointer" flex="none" width=22 align-self=(level == "rail" ? "center" : "flex-start") display="flex" align-items="center" justify-content="flex-start" color="ink.soft" font-size=13 tabindex=-1 -exact-hit-slop="2px"
+        height=(level == "slabs" ? 32 : level == "tall" ? 26 : 20) margin=(level == "rail" ? "0" : level == "rows" ? "8px 0 0" : level == "tall" ? "14px 0 0" : "22px 0 0")
+        aria-expanded=(r.fold == "open") aria-label=`${r.fold == "open" ? "Fold" : "Unfold"} ${plural(r.swarm, "sub-agent", "sub-agents")}` testId=`fold-${r.id}`
+        text (r.fold == "open" ? "▾" : "▸") class=Fact font-size=12 color="ink.soft"
+    else
+      view flex="none" width=22
+
+component LoupeCard
+  props
+    lens: Lens
+    still: bool
+    factPx: number
+  view
+    column position="absolute" left=0 top=0 width=lens.w height=lens.h box-sizing="border-box" z-index=5 pointer-events="none" aria-hidden=true testId="loupe-card"
+      translate=`${lens.cx}px ${lens.cy}px`
+      class=Slab background-color="raised" border="1.5px solid var(--kept)" border-radius=3 padding="12px 14px" overflow="hidden"
+      animation=(still ? "none" : `${lens.fresh % 2 == 0 ? "appear" : "appearAgain"} 120ms cubic-bezier(0.23, 1, 0.32, 1) both`)
+      row align-items="center" gap=5 height=lens.eh flex="none" white-space="nowrap" min-width=0
+        text "loupe" class=Stamp color="kept.ink" flex="none"
+        text "·" class=Fact font-size=9 line-height="10px" color="kept.ink" flex="none" width=6 text-align="center" display=(lens.viaName != "" ? "block" : "none")
+        text lens.viaName class=Stamp color="kept.ink" flex="none" display=(lens.viaName != "" ? "block" : "none")
+        text "·" class=Fact font-size=9 line-height="10px" color="kept.ink" flex="none" width=6 text-align="center" display=(lens.model != "" ? "block" : "none")
+        row align-items="center" gap=4 flex="none" display=(lens.model != "" ? "flex" : "none")
+          row color=lens.ore flex="none"
+            Mark(name=lens.by, size=10)
+          text lens.model class=Stamp color="kept.ink"
+      text lens.title font-size=14 font-weight=600 line-height="18px" height=(18 * lens.lines) flex="none" margin-top=6 color="ink" line-clamp=lens.lines overflow="hidden" testId="loupe-title"
+      column gap=2 margin-top=5 flex="none" class=Meta font-size=factPx
+        row align-items="center" column-gap=10 height=13 white-space="nowrap" min-width=0
+          text lens.workspace color="ink.soft" flex="none" display=(lens.workspace != "" ? "block" : "none")
+          text lens.when color="ink.mute" flex="none"
+          text lens.took color="ink.mute" flex="none" display=(lens.took != "" ? "block" : "none")
+        row align-items="center" column-gap=10 height=13 white-space="nowrap" min-width=0
+          text lens.tokens color="ink" flex="none"
+          text lens.cost color="ink" flex="none" testId="loupe-cost"
+          text lens.cache color="moss" flex="none" display=(lens.cache != "" ? "block" : "none")
+        row align-items="center" column-gap=10 height=13 white-space="nowrap" min-width=0 display=(lens.lineage ? "flex" : "none")
+          text lens.agents color="ink.soft" flex="none" display=(lens.agents != "" ? "block" : "none")
+          text lens.errors color="ink.soft" flex="none" display=(lens.errors != "" ? "block" : "none")
+          text `⑂ ${lens.branch}` color="ink.mute" flex="none" display=(lens.branch != "" ? "block" : "none")
+      row align-items="baseline" gap=6 margin-top=4 flex="none" display=(lens.place != "" ? "flex" : "none") testId="loupe-place"
+        text "in" class=Stamp color="kept.ink" flex="none"
+        text lens.place class=Fact font-size=11 line-height="13px" height=(13 * lens.placeLines) white-space="pre-line" color="ink.soft" min-width=0

@@ -6,6 +6,7 @@ import sys
 from pathlib import Path
 
 from siftd.api.conversations import AmbiguousPrefix as _AmbiguousPrefix
+from siftd.api.conversations import InvalidSearchQuery as _InvalidSearchQuery
 from siftd.cli._common import (
     _parse_turns_range,
     apply_config_defaults,
@@ -408,6 +409,9 @@ def cmd_query(args) -> int:
             conversations, caveats = execute_for_render(op)
         except FileNotFoundError as e:
             status.error(str(e), hint="Run 'siftd ingest' to create it.")
+            return 1
+        except _InvalidSearchQuery as e:
+            status.error(f"Invalid search query: {e.reason}", hint="Check your search query for syntax errors.")
             return 1
         except sqlite3.OperationalError as e:
             err_msg = str(e).lower()
