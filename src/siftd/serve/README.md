@@ -25,7 +25,18 @@ in `api/auth.py` under the `[auth]` config namespace. A browser is a client too:
 its send side is [`static/oidc.js`](static/oidc.js), the one OIDC auth-code +
 PKCE flow both web UIs load (the htmx shell before its `static/auth.js`, the
 Sieve from its `app.json` head). Keep it the only one: no second flow in either
-UI (`test_one_flow_for_both_uis`). Separately,
+UI (`test_one_flow_for_both_uis`).
+
+Authorization also lives in [`auth.py`](auth.py), behind one door. Every route
+that reads or writes conversations gets its owner filter from
+`owner_filter(request, Access.X, requested)`, where `X` is the route's class:
+`READ`, `ANNOTATE` (tagging, which also checks the tagging scope) or `SYNC`
+(push and pull, always the caller's own). Nothing else in this package reads
+`request.user` (`test_only_the_auth_module_reads_the_caller`). A new route has
+to be entered in the class table in
+[`tests/architecture/test_serve_route_access.py`](../../../tests/architecture/test_serve_route_access.py),
+which derives each route's class from its code. Audit records name the caller
+with `actor_identity`, never with the owner filter. Separately,
 [`delegation.py`](delegation.py) is what lets a plain CLI invocation transparently
 forward to a running server; it depends on no `[serve]` extras and uses the
 stdlib-only [`client.py`](client.py) for transport. See
@@ -39,7 +50,7 @@ the wire shape.
 | Module | Summary |
 |--------|---------|
 | [app.py](app.py) | Litestar application factory for siftd serve. |
-| [auth.py](auth.py) | Authentication middleware for siftd serve. |
+| [auth.py](auth.py) | Authentication and authorization for siftd serve. |
 | [client.py](client.py) | Stdlib-only HTTP client for talking to a running siftd-serve. |
 | [delegation.py](delegation.py) | Serve delegation policy — transparently delegate CLI commands to siftd-serve. |
 | [html_routes.py](html_routes.py) | HTML route handlers for htmx-driven web UI. |

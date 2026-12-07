@@ -18,30 +18,9 @@ from litestar.params import Parameter
 from litestar.response import File, Response
 
 from siftd.api import remove_database
+from siftd.serve.auth import ANONYMOUS, Access, actor_identity, owner_filter
 
 log = logging.getLogger(__name__)
-
-
-def _effective_owner(request: Request, owner: str | None) -> str | None:
-    """Bind owner filtering to the authenticated identity when auth is enabled.
-
-    When auth middleware is installed, request.user is always present for
-    non-no_auth routes and contains a UserIdentity with .sub.
-    When auth is not installed, request.user access raises — owner remains advisory.
-    """
-    try:
-        user = request.user
-    except Exception:
-        return owner
-    sub = getattr(user, "sub", None)
-    if sub and sub != "anonymous":
-        return sub
-    return owner
-
-
-def _actor_identity(request: Request) -> str:
-    """Resolve the authenticated actor for audit records, or 'anonymous'."""
-    return _effective_owner(request, None) or "anonymous"
 
 
 def _date_param(value: str | None, name: str) -> str | None:
@@ -323,7 +302,7 @@ def stats_route(request: Request, db_path: Path) -> dict | Response:
     """Return database statistics, read through the process-local per-owner cache."""
     from siftd.api.stats import get_cached_stats
 
-    owner = _effective_owner(request, None)
+    owner = owner_filter(request, Access.READ)
 
     def stats_read():
         return get_cached_stats(db_path, owner=owner)
@@ -346,7 +325,7 @@ def stats_economy_route(
     """
     from siftd.api.stats import get_cached_economy
 
-    owner = _effective_owner(request, None)
+    owner = owner_filter(request, Access.READ)
     return _dispatch(
         "/api/v1/stats/economy", "GET", get_cached_economy,
         {"db_path": db_path, "owner": owner,
@@ -365,7 +344,7 @@ def workspaces_route(
     """List workspaces with conversation counts."""
     from siftd.api.stats import list_workspaces
 
-    owner = _effective_owner(request, None)
+    owner = owner_filter(request, Access.READ)
     return _dispatch(
         "/api/v1/workspaces", "GET", list_workspaces,
         {"db_path": db_path, "n": n, "owner": owner},
@@ -383,7 +362,7 @@ def workspace_detail_route(
 
     Mirrors /api/v1/conversations/{id}: the master list is /api/v1/workspaces,
     this is the per-entity detail (stat grid + by-model mix + recent sessions).
-    404 when no workspace has that id. Owner-scoped via the effective owner.
+    404 when no workspace has that id. Owner-scoped through the owner filter.
 
     Routed through ``_dispatch`` (like the sibling detail/list routes) so it
     shares the structured-error envelope and caveat-channel plumbing; the 404
@@ -391,7 +370,7 @@ def workspace_detail_route(
     """
     from siftd.api.stats import workspace_detail
 
-    owner = _effective_owner(request, None)
+    owner = owner_filter(request, Access.READ)
     fidelity = _fidelity_from_visible(None, depth=2)
     return _dispatch(
         "/api/v1/workspaces/{id}", "GET", workspace_detail,
@@ -419,7 +398,7 @@ def tags_route(
     since, before = _date_bounds(since, before)
     from siftd.api.tags import list_tags
 
-    owner = _effective_owner(request, None)
+    owner = owner_filter(request, Access.READ)
     fidelity = _fidelity_from_visible(visible)
     return _dispatch(
         "/api/v1/tags", "GET", list_tags,
@@ -451,10 +430,8 @@ async def tag_write_route(request: Request, db_path: Path) -> dict | Response:
         serialize_delete_result,
         serialize_rename_result,
     )
-    from siftd.serve.auth import require_write
 
-    require_write(request)
-    owner = _effective_owner(request, None)
+    owner = owner_filter(request, Access.ANNOTATE)
 
     import json as json_mod
 
@@ -516,7 +493,7 @@ async def tag_write_route(request: Request, db_path: Path) -> dict | Response:
 
     record_audit_event(
         db_path=db_path,
-        actor=_actor_identity(request),
+        actor=actor_identity(request),
         action=f"tag.{action}",
         target_type=str(body.get("entity_type", "conversation"))
         if action in ("apply", "remove")
@@ -546,7 +523,7 @@ def event_detail_route(
     # auth middleware only authenticates, it does not scope reads. A
     # cross-owner event resolves to None below and surfaces as 404 (not 403),
     # so existence isn't leaked across tenants.
-    owner = _effective_owner(request, None)
+    owner = owner_filter(request, Access.READ)
 
     try:
         detail = get_event(
@@ -581,9 +558,11 @@ async def session_queue_tag_route(
 
     from siftd.api import open_database, record_audit_event
     from siftd.api.sessions import queue_tag as _queue_tag
-    from siftd.serve.auth import require_write
 
-    require_write(request)
+    # The door checks the tagging scope. A queued tag names a live session, not
+    # a stored conversation, so there is no owner to resolve: the tag is
+    # applied when that session's conversation is next ingested here.
+    owner_filter(request, Access.ANNOTATE)
 
     import json as json_mod
 
@@ -641,7 +620,7 @@ async def session_queue_tag_route(
 
     record_audit_event(
         db_path=db_path,
-        actor=_actor_identity(request),
+        actor=actor_identity(request),
         action="session.queue_tag",
         target_type="session",
         target=session_id,
@@ -691,7 +670,7 @@ def export_route(
     since, before = _date_bounds(since, before)
     from painted import Fidelity
 
-    owner = _effective_owner(request, owner)
+    owner = owner_filter(request, Access.READ, owner)
 
     if format is not None:
         from siftd.api.export import export_document
@@ -799,6 +778,14 @@ async def push(request: Request, db_path: Path) -> Response | dict:
     from siftd.serve.auth import require_write
 
     require_write(request)
+    # Ownership is recorded here and only here, under the pusher's own
+    # identity: the door never widens SYNC. Without auth the advisory
+    # X-Siftd-Identity header names the pusher for the push log.
+    identity = (
+        owner_filter(request, Access.SYNC)
+        or request.headers.get("x-siftd-identity")
+        or ANONYMOUS
+    )
 
     tmp_path: Path | None = None
     handed_off = False
@@ -823,7 +810,6 @@ async def push(request: Request, db_path: Path) -> Response | dict:
 
         from siftd.ids import ulid
 
-        identity = _get_push_identity(request)
         push_id = ulid()
         source_ip = _client_ip(request)
 
@@ -922,7 +908,7 @@ def pull(
     since, before = _date_bounds(since, before)
     from siftd.api.sync import SYNC_HTTP_CHUNK_SIZE
 
-    owner = _effective_owner(request, owner)
+    owner = owner_filter(request, Access.SYNC, owner)
 
     if dry_run:
         # Count-only path — never creates a slice file.
@@ -1091,7 +1077,7 @@ def conversation_detail(
                 status_code=400,
             )
 
-    owner = _effective_owner(request, None)
+    owner = owner_filter(request, Access.READ)
     # Pass the detail template path (not the list path) so _dispatch's OpSpec
     # lookup resolves the conversations-detail spec (not_found_on_none=True).
     return _dispatch(
@@ -1116,7 +1102,7 @@ def atlas_route(request: Request, db_path: Path) -> dict | Response:
     """
     from siftd.api.atlas import get_atlas
 
-    owner = _effective_owner(request, None)
+    owner = owner_filter(request, Access.READ)
     return _dispatch("/api/v1/atlas", "GET", get_atlas, {"db_path": db_path, "owner": owner}, "atlas", db_path)
 
 
@@ -1137,7 +1123,7 @@ def conversation_related(
     """
     from siftd.api.atlas import related_conversations
 
-    owner = _effective_owner(request, None)
+    owner = owner_filter(request, Access.READ)
     return _dispatch(
         "/api/v1/conversations/{id}/related", "GET", related_conversations,
         {"id": id, "db_path": db_path, "n": n, "kin": kin, "owner": owner},
@@ -1156,7 +1142,7 @@ def conversation_files_route(request: Request, db_path: Path, id: str) -> dict |
     """
     from siftd.api.files import conversation_files
 
-    owner = _effective_owner(request, None)
+    owner = owner_filter(request, Access.READ)
     return _dispatch(
         "/api/v1/conversations/{id}/files", "GET", conversation_files,
         {"id": id, "db_path": db_path, "owner": owner},
@@ -1225,7 +1211,7 @@ def conversation_list(
             return Response(content={"error": f"fields must be 'id', got {fields!r}"}, status_code=400)
         fidelity = Fidelity(depth=1, visible=frozenset({"text", "ids"}))
 
-    owner = _effective_owner(request, owner)
+    owner = owner_filter(request, Access.READ, owner)
     return _dispatch(
         "/api/v1/conversations", "GET", list_conversations,
         {"fidelity": fidelity, "db_path": db_path, "workspace": workspace, "model": model,
@@ -1296,7 +1282,7 @@ def search_route(
             status_code=501,
         )
 
-    owner = _effective_owner(request, owner)
+    owner = owner_filter(request, Access.READ, owner)
 
     # Resolve the engine on the served database's own index and report the
     # concrete value back via the envelope.
@@ -1348,22 +1334,6 @@ def search_route(
 # ---------------------------------------------------------------------------
 # Attribution helpers
 # ---------------------------------------------------------------------------
-
-
-def _get_push_identity(request: Request) -> str:
-    """Extract user identity from auth middleware or header fallback."""
-    # From auth middleware (if enabled)
-    try:
-        user = request.user
-    except Exception:
-        user = None
-    if user and hasattr(user, "sub") and user.sub != "anonymous":
-        return user.sub
-    # Fallback: explicit header (for --no-auth setups)
-    header_identity = request.headers.get("x-siftd-identity")
-    if header_identity:
-        return header_identity
-    return "anonymous"
 
 
 def _record_push_log(

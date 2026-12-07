@@ -121,9 +121,9 @@ docstring so its row is meaningful.
 
 | Directory | Test files | Test functions |
 |-----------|------------|----------------|
-| `tests/` | 242 | 4152 |
+| `tests/` | 242 | 4158 |
 | `tests/adapters/` | 24 | 509 |
-| `tests/architecture/` | 27 | 122 |
+| `tests/architecture/` | 28 | 124 |
 | `tests/cli/` | 32 | 715 |
 | `tests/fetch/` | 4 | 41 |
 | `tests/snapshots/` | 1 | 5 |
@@ -303,7 +303,7 @@ docstring so its row is meaningful.
 | [test_serialization_tags.py](test_serialization_tags.py) | 3 | — |
 | [test_serve.py](test_serve.py) | 51 | Tests for siftd serve — HTTP team sync server. |
 | [test_serve_app_edges.py](test_serve_app_edges.py) | 3 | — |
-| [test_serve_auth_edges.py](test_serve_auth_edges.py) | 45 | — |
+| [test_serve_auth_edges.py](test_serve_auth_edges.py) | 52 | — |
 | [test_serve_auth_focus.py](test_serve_auth_focus.py) | 1 | — |
 | [test_serve_browser_login.py](test_serve_browser_login.py) | 11 | Browser auth-code+PKCE login surface. |
 | [test_serve_client.py](test_serve_client.py) | 2 | Tests for the stdlib-only siftd-serve HTTP client. |
@@ -319,7 +319,7 @@ docstring so its row is meaningful.
 | [test_serve_html_routes_stepup.py](test_serve_html_routes_stepup.py) | 9 | — |
 | [test_serve_list_fields.py](test_serve_list_fields.py) | 8 | ``fields=id`` answers the conversation list with ids alone; ``omit=token_coverage`` drops that field and its read. |
 | [test_serve_push_concurrency.py](test_serve_push_concurrency.py) | 6 | A push must not own the server's event loop, and must not queue behind itself. |
-| [test_serve_routes_edges.py](test_serve_routes_edges.py) | 25 | — |
+| [test_serve_routes_edges.py](test_serve_routes_edges.py) | 24 | — |
 | [test_serve_routes_stepup.py](test_serve_routes_stepup.py) | 8 | — |
 | [test_serve_swiss_shell.py](test_serve_swiss_shell.py) | 85 | Serve-lane tests for the Swiss shell + folio/stub routes (Phase B slice 1). |
 | [test_serve_tags_visible.py](test_serve_tags_visible.py) | 2 | Route test: GET /api/v1/tags?visible=activity enriches with the activity spark. |
@@ -428,6 +428,7 @@ docstring so its row is meaningful.
 | [architecture/test_replacement_carry.py](architecture/test_replacement_carry.py) | 10 | A conversation replacement is answerable to one list of what it must carry. |
 | [architecture/test_rollback_is_one_door.py](architecture/test_rollback_is_one_door.py) | 2 | Every rollback in the ingest loop goes through `_rollback`. |
 | [architecture/test_serve_config_declared.py](architecture/test_serve_config_declared.py) | 2 | Every `serve.*` config key the code reads is declared in the config schema. |
+| [architecture/test_serve_route_access.py](architecture/test_serve_route_access.py) | 2 | Every serve route is classed, and every data route asks the one owner door. |
 | [architecture/test_shared_mechanics.py](architecture/test_shared_mechanics.py) | 2 | One module in `tests/architecture/` locates the source tree; the rest import it. |
 | [architecture/test_status_vocabulary.py](architecture/test_status_vocabulary.py) | 2 | Detect direct print calls whose leading literal spells a status prefix. |
 | [architecture/test_timestamp_converters.py](architecture/test_timestamp_converters.py) | 2 | `dateparse` is the only module that turns a timestamp string into a datetime. |

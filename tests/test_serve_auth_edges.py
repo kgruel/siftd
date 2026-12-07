@@ -11,7 +11,16 @@ pytestmark = pytest.mark.serve
 
 from litestar.exceptions import NotAuthorizedException
 
-from siftd.serve.auth import UserIdentity, _parse_scope_string, create_auth_middleware, require_write
+from siftd.serve.auth import (
+    Access,
+    ScopePolicy,
+    UserIdentity,
+    _parse_scope_string,
+    actor_identity,
+    create_auth_middleware,
+    owner_filter,
+    require_write,
+)
 
 
 def _run(coro):
@@ -502,43 +511,86 @@ def test_require_write_rejects_anonymous_when_auth_on():
         require_write(request)
 
 
+def _granted(sub="u", scopes=(), **config):
+    """A caller as the middleware hands it on: scopes, then the policy's permissions."""
+    return ScopePolicy.from_config(config).grant(UserIdentity(sub=sub, scopes=frozenset(scopes)))
+
+
 def test_require_write_allows_when_no_write_scopes_configured():
     """Auth configured but no write_scopes — all authenticated users can write."""
-    import siftd.serve.auth as auth_mod
-    old = auth_mod._write_scopes
-    auth_mod._write_scopes = frozenset()
-    try:
-        request = SimpleNamespace(user=UserIdentity(sub="u", scopes=frozenset({"siftd:read"})))
-        require_write(request)  # should not raise
-    finally:
-        auth_mod._write_scopes = old
+    require_write(SimpleNamespace(user=_granted(scopes={"siftd:read"})))  # should not raise
 
 
 def test_require_write_rejects_missing_scope():
     """Write scopes configured — user without them gets 403."""
     from litestar.exceptions import PermissionDeniedException
 
-    import siftd.serve.auth as auth_mod
-    old = auth_mod._write_scopes
-    auth_mod._write_scopes = frozenset({"siftd:write"})
-    try:
-        request = SimpleNamespace(user=UserIdentity(sub="u", scopes=frozenset({"siftd:read"})))
-        with pytest.raises(PermissionDeniedException, match="Insufficient scope"):
-            require_write(request)
-    finally:
-        auth_mod._write_scopes = old
+    request = SimpleNamespace(user=_granted(scopes={"siftd:read"}, write_scopes=["siftd:write"]))
+    with pytest.raises(PermissionDeniedException, match="Insufficient scope"):
+        require_write(request)
 
 
 def test_require_write_allows_with_scope():
     """User with write scope passes."""
-    import siftd.serve.auth as auth_mod
-    old = auth_mod._write_scopes
-    auth_mod._write_scopes = frozenset({"siftd:write"})
-    try:
-        request = SimpleNamespace(user=UserIdentity(sub="u", scopes=frozenset({"siftd:read", "siftd:write"})))
-        require_write(request)  # should not raise
-    finally:
-        auth_mod._write_scopes = old
+    request = SimpleNamespace(user=_granted(scopes={"siftd:read", "siftd:write"}, write_scopes=["siftd:write"]))
+    require_write(request)  # should not raise
+
+
+def test_an_identity_not_granted_by_a_policy_permits_nothing():
+    from litestar.exceptions import PermissionDeniedException
+
+    with pytest.raises(PermissionDeniedException):
+        require_write(SimpleNamespace(user=UserIdentity(sub="u", scopes=frozenset({"siftd:write"}))))
+
+
+# --- The owner door ---
+
+
+@pytest.mark.parametrize("access", list(Access))
+def test_owner_filter_with_auth_off_is_the_requested_owner(access):
+    assert owner_filter(SimpleNamespace(), access, "bob") == "bob"
+    assert owner_filter(SimpleNamespace(), access) is None
+
+
+@pytest.mark.parametrize("access", list(Access))
+def test_owner_filter_with_auth_on_is_the_caller_whatever_was_requested(access):
+    request = SimpleNamespace(user=_granted(sub="alice"))
+    assert owner_filter(request, access, "bob") == "alice"
+
+
+@pytest.mark.parametrize("access", list(Access))
+def test_owner_filter_refuses_a_caller_without_a_token(access):
+    """A data route reached as `anonymous` was declared no_auth by mistake: refuse it."""
+    from litestar.exceptions import PermissionDeniedException
+
+    with pytest.raises(PermissionDeniedException, match="Authentication required"):
+        owner_filter(SimpleNamespace(user=UserIdentity(sub="anonymous")), access, "bob")
+
+
+def test_annotate_needs_the_tagging_permission_and_read_does_not():
+    from litestar.exceptions import PermissionDeniedException
+
+    reader = SimpleNamespace(user=_granted(sub="bob", scopes={"siftd:read"}, write_scopes=["siftd:write"]))
+    assert owner_filter(reader, Access.READ) == "bob"
+    with pytest.raises(PermissionDeniedException, match="Insufficient scope for tagging"):
+        owner_filter(reader, Access.ANNOTATE)
+
+
+def test_an_unexpected_error_reading_the_caller_is_not_auth_off():
+    """Only "no auth middleware" means auth is off; anything else must not fail open."""
+
+    class _Broken:
+        @property
+        def user(self):
+            raise RuntimeError("boom")
+
+    with pytest.raises(RuntimeError):
+        owner_filter(_Broken(), Access.READ, "bob")
+
+
+def test_actor_identity_is_the_caller_or_anonymous():
+    assert actor_identity(SimpleNamespace(user=_granted(sub="alice"))) == "alice"
+    assert actor_identity(SimpleNamespace()) == "anonymous"
 
 
 # --- S3: OIDC error sanitization ---

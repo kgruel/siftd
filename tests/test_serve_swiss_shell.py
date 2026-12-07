@@ -1286,7 +1286,7 @@ def test_dashboard_scopes_to_authenticated_owner(tmp_path):
 
     A single-owner fixture would pass even if the route leaked — the two-owner
     assertion is what discriminates. Static-token auth maps identity→request.user.sub,
-    which _effective_owner threads into the reads.
+    which owner_filter threads into the reads.
     """
     db = _make_owned_db(tmp_path / "owned.db")
     auth = {"static_token": "s3cret", "identity": "alice"}

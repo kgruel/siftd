@@ -1,6 +1,5 @@
 import asyncio
 from types import SimpleNamespace
-from typing import Any, cast
 
 import pytest
 
@@ -115,13 +114,6 @@ def test_health_nonexistent_db_returns_zero_counts(tmp_path):
     assert out["status"] == "ok" and out["db_size_bytes"] == 0 and out["conversations"] == 0
 
 
-def test_get_push_identity_prefers_user_then_header():
-    req1 = SimpleNamespace(user=SimpleNamespace(sub="u1"), headers={})
-    assert routes._get_push_identity(cast(Any, req1)) == "u1"
-    req2 = SimpleNamespace(user=SimpleNamespace(sub="anonymous"), headers={"x-siftd-identity": "h1"})
-    assert routes._get_push_identity(cast(Any, req2)) == "h1"
-
-
 def test_record_push_log_records_an_absent_client_as_null(monkeypatch, tmp_path):
     calls = {}
 
@@ -176,8 +168,10 @@ def test_dispatch_query_error_returns_400(monkeypatch, tmp_path):
     assert "Missing template variables" in out.content["error"]
 
 
-def test_event_detail_route_threads_effective_owner(monkeypatch, tmp_path):
+def test_event_detail_route_threads_the_owner_filter(monkeypatch, tmp_path):
     """I03: the event route must scope reads to the authenticated owner."""
+    from siftd.serve.auth import ScopePolicy, UserIdentity
+
     seen = {}
 
     def _fake_get_event(event_id, **kwargs):
@@ -186,12 +180,11 @@ def test_event_detail_route_threads_effective_owner(monkeypatch, tmp_path):
         return None  # -> 404, fine for this wiring check
 
     monkeypatch.setattr("siftd.api.events.get_event", _fake_get_event)
-    monkeypatch.setattr(routes, "_effective_owner", lambda _req, _o: "alice")
 
-    req = SimpleNamespace(user=SimpleNamespace(sub="alice"))
+    req = SimpleNamespace(user=ScopePolicy().grant(UserIdentity(sub="alice")))
     out = _run(routes.event_detail_route.fn(req, "01EVT", tmp_path / "db.db", neighbors=False))
 
-    assert seen["owner"] == "alice", "route must pass the effective owner to get_event"
+    assert seen["owner"] == "alice", "route must pass the owner filter to get_event"
     assert out.status_code == 404  # _fake_get_event returned None
 
 
@@ -215,13 +208,12 @@ def test_dispatch_ambiguous_prefix_returns_structured_400(monkeypatch, tmp_path)
 
 
 def test_tag_write_invalid_json_returns_400(monkeypatch, tmp_path):
-    req = SimpleNamespace(user=SimpleNamespace(sub="anonymous"))
+    req = SimpleNamespace()  # no auth middleware: auth is off
 
     async def _body():
         return b"not json"
     req.body = _body
 
-    monkeypatch.setattr("siftd.serve.auth.require_write", lambda _r: None)
     out = _run(routes.tag_write_route.fn(req, tmp_path / "db.db"))
     assert hasattr(out, "status_code") and out.status_code == 400
     assert "invalid JSON" in out.content["error"]
@@ -230,13 +222,12 @@ def test_tag_write_invalid_json_returns_400(monkeypatch, tmp_path):
 def test_tag_write_rename_missing_fields_returns_400(monkeypatch, tmp_path):
     import json as json_mod
 
-    req = SimpleNamespace(user=SimpleNamespace(sub="anonymous"))
+    req = SimpleNamespace()  # no auth middleware: auth is off
 
     async def _body():
         return json_mod.dumps({"action": "rename"}).encode()
     req.body = _body
 
-    monkeypatch.setattr("siftd.serve.auth.require_write", lambda _r: None)
     monkeypatch.setattr("siftd.storage.sqlite.open_database", lambda _p: SimpleNamespace(close=lambda: None))
     out = _run(routes.tag_write_route.fn(req, tmp_path / "db.db"))
     assert hasattr(out, "status_code") and out.status_code == 400
@@ -246,13 +237,12 @@ def test_tag_write_rename_missing_fields_returns_400(monkeypatch, tmp_path):
 def test_tag_write_delete_missing_tag_name_returns_400(monkeypatch, tmp_path):
     import json as json_mod
 
-    req = SimpleNamespace(user=SimpleNamespace(sub="anonymous"))
+    req = SimpleNamespace()  # no auth middleware: auth is off
 
     async def _body():
         return json_mod.dumps({"action": "delete"}).encode()
     req.body = _body
 
-    monkeypatch.setattr("siftd.serve.auth.require_write", lambda _r: None)
     monkeypatch.setattr("siftd.storage.sqlite.open_database", lambda _p: SimpleNamespace(close=lambda: None))
     out = _run(routes.tag_write_route.fn(req, tmp_path / "db.db"))
     assert hasattr(out, "status_code") and out.status_code == 400
@@ -262,13 +252,12 @@ def test_tag_write_delete_missing_tag_name_returns_400(monkeypatch, tmp_path):
 def test_tag_write_missing_entity_returns_400(monkeypatch, tmp_path):
     import json as json_mod
 
-    req = SimpleNamespace(user=SimpleNamespace(sub="anonymous"))
+    req = SimpleNamespace()  # no auth middleware: auth is off
 
     async def _body():
         return json_mod.dumps({"action": "apply", "tags": ["foo"]}).encode()
     req.body = _body
 
-    monkeypatch.setattr("siftd.serve.auth.require_write", lambda _r: None)
     monkeypatch.setattr("siftd.storage.sqlite.open_database", lambda _p: SimpleNamespace(close=lambda: None))
     out = _run(routes.tag_write_route.fn(req, tmp_path / "db.db"))
     assert hasattr(out, "status_code") and out.status_code == 400
@@ -278,13 +267,12 @@ def test_tag_write_missing_entity_returns_400(monkeypatch, tmp_path):
 def test_tag_write_invalid_last_returns_400(monkeypatch, tmp_path):
     import json as json_mod
 
-    req = SimpleNamespace(user=SimpleNamespace(sub="anonymous"))
+    req = SimpleNamespace()  # no auth middleware: auth is off
 
     async def _body():
         return json_mod.dumps({"action": "apply", "tags": ["foo"], "last": "abc"}).encode()
     req.body = _body
 
-    monkeypatch.setattr("siftd.serve.auth.require_write", lambda _r: None)
     monkeypatch.setattr("siftd.storage.sqlite.open_database", lambda _p: SimpleNamespace(close=lambda: None))
     out = _run(routes.tag_write_route.fn(req, tmp_path / "db.db"))
     assert hasattr(out, "status_code") and out.status_code == 400
@@ -294,13 +282,12 @@ def test_tag_write_invalid_last_returns_400(monkeypatch, tmp_path):
 def test_tag_write_no_matching_entities_returns_404(monkeypatch, tmp_path):
     import json as json_mod
 
-    req = SimpleNamespace(user=SimpleNamespace(sub="anonymous"))
+    req = SimpleNamespace()  # no auth middleware: auth is off
 
     async def _body():
         return json_mod.dumps({"action": "apply", "tags": ["foo"], "entity_id": "missing123"}).encode()
     req.body = _body
 
-    monkeypatch.setattr("siftd.serve.auth.require_write", lambda _r: None)
     monkeypatch.setattr("siftd.storage.sqlite.open_database", lambda _p: SimpleNamespace(close=lambda: None))
     monkeypatch.setattr("siftd.api.conversations.resolve_entity_id", lambda *a, **kw: None)
     out = _run(routes.tag_write_route.fn(req, tmp_path / "db.db"))
@@ -328,7 +315,7 @@ def test_session_queue_tag_route_happy_path(monkeypatch, tmp_path):
 
     db_path = _make_session_db(tmp_path)
 
-    req = SimpleNamespace(user=SimpleNamespace(sub="anonymous"))
+    req = SimpleNamespace()  # no auth middleware: auth is off
 
     async def _body():
         return json_mod.dumps({
@@ -338,7 +325,6 @@ def test_session_queue_tag_route_happy_path(monkeypatch, tmp_path):
         }).encode()
     req.body = _body
 
-    monkeypatch.setattr("siftd.serve.auth.require_write", lambda _r: None)
     out = _run(routes.session_queue_tag_route.fn(req, "sess-1", db_path))
     assert out == {"queued": ["review-me"], "duplicate": []}
 
@@ -360,16 +346,15 @@ def test_session_queue_tag_route_duplicate(monkeypatch, tmp_path):
 
     db_path = _make_session_db(tmp_path)
 
-    req = SimpleNamespace(user=SimpleNamespace(sub="anonymous"))
+    req = SimpleNamespace()  # no auth middleware: auth is off
 
     async def _body():
         return json_mod.dumps({"tags": ["dup-me"]}).encode()
     req.body = _body
 
-    monkeypatch.setattr("siftd.serve.auth.require_write", lambda _r: None)
     _run(routes.session_queue_tag_route.fn(req, "sess-1", db_path))
     # Second call with the same body
-    req2 = SimpleNamespace(user=SimpleNamespace(sub="anonymous"))
+    req2 = SimpleNamespace()
     req2.body = _body
     out = _run(routes.session_queue_tag_route.fn(req2, "sess-1", db_path))
     assert out == {"queued": [], "duplicate": ["dup-me"]}
@@ -379,13 +364,12 @@ def test_session_queue_tag_route_missing_db_returns_404(monkeypatch, tmp_path):
     """Non-existent DB returns 404 instead of silently creating one."""
     import json as json_mod
 
-    req = SimpleNamespace(user=SimpleNamespace(sub="anonymous"))
+    req = SimpleNamespace()  # no auth middleware: auth is off
 
     async def _body():
         return json_mod.dumps({"tags": ["x"]}).encode()
     req.body = _body
 
-    monkeypatch.setattr("siftd.serve.auth.require_write", lambda _r: None)
     out = _run(routes.session_queue_tag_route.fn(
         req, "sess-1", tmp_path / "missing.db",
     ))
@@ -398,7 +382,7 @@ def test_session_queue_tag_route_invalid_marker_returns_400(monkeypatch, tmp_pat
     import json as json_mod
 
     db_path = _make_session_db(tmp_path)
-    req = SimpleNamespace(user=SimpleNamespace(sub="anonymous"))
+    req = SimpleNamespace()  # no auth middleware: auth is off
 
     async def _body():
         return json_mod.dumps({
@@ -407,7 +391,6 @@ def test_session_queue_tag_route_invalid_marker_returns_400(monkeypatch, tmp_pat
         }).encode()
     req.body = _body
 
-    monkeypatch.setattr("siftd.serve.auth.require_write", lambda _r: None)
     out = _run(routes.session_queue_tag_route.fn(req, "sess-1", db_path))
     assert hasattr(out, "status_code") and out.status_code == 400
     assert "Unknown last_marker" in out.content["error"]
@@ -417,13 +400,12 @@ def test_session_queue_tag_route_empty_tags_returns_400(monkeypatch, tmp_path):
     """Empty tags list returns 400 (and never opens the DB)."""
     import json as json_mod
 
-    req = SimpleNamespace(user=SimpleNamespace(sub="anonymous"))
+    req = SimpleNamespace()  # no auth middleware: auth is off
 
     async def _body():
         return json_mod.dumps({"tags": []}).encode()
     req.body = _body
 
-    monkeypatch.setattr("siftd.serve.auth.require_write", lambda _r: None)
     out = _run(routes.session_queue_tag_route.fn(
         req, "sess-1", tmp_path / "irrelevant.db",
     ))

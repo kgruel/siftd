@@ -19,7 +19,8 @@ from litestar.response import Redirect, Response
 
 from siftd.errors import UserInputError
 from siftd.output._id_format import short_id
-from siftd.serve.routes import _date_param, _effective_owner
+from siftd.serve.auth import Access, actor_identity, owner_filter
+from siftd.serve.routes import _date_param
 
 # An event anchor is an events-table ULID; this charset also covers any adapter
 # id we might anchor on. Validating here keeps a malformed/hostile ``?event=``
@@ -597,7 +598,7 @@ def ui_folio(
     )
     from siftd.output.format_registry import get_format
 
-    owner = _effective_owner(request, None)
+    owner = owner_filter(request, Access.READ)
     fmt = get_format("html")
     # depth=3 fetches the rollup's canonical cost (+ tags) for the ledger foot.
     # The body mode rides the fidelity's visibility axis: reading needs only
@@ -674,7 +675,7 @@ def ui_dashboard(
     )
     from siftd.output.html_fmt import render_dashboard
 
-    owner = _effective_owner(request, None)
+    owner = owner_filter(request, Access.READ)
 
     # Read-through the process-local per-owner stats cache (stamped with the
     # DB/WAL witness so any write invalidates it cleanly).
@@ -737,7 +738,7 @@ def ui_sessions(
 
         live = list_active_sessions(include_inactive=False, limit=12)
 
-    owner = _effective_owner(request, None)
+    owner = owner_filter(request, Access.READ)
     # n=50 counts top-level sessions; each one's sub-agents come along for free
     # and nest under it (so a parent and its children never split across the
     # page boundary).
@@ -776,7 +777,7 @@ def ui_tags(request: Request, db_path: Path) -> Response:
     from siftd.api.tags import list_tags
     from siftd.output.format_registry import get_format
 
-    owner = _effective_owner(request, None)
+    owner = owner_filter(request, Access.READ)
     tags = list_tags(db_path=db_path, owner=owner)
     fmt = get_format("html")
     return _html_response(fmt.render_tags(
@@ -819,7 +820,7 @@ def ui_workspaces(
     from siftd.output.format_registry import get_format
 
     sort = sort if sort in _WS_SORTS else "sessions"
-    owner = _effective_owner(request, None)
+    owner = owner_filter(request, Access.READ)
     rows = list_workspaces(db_path=db_path, owner=owner, n=1000, with_usage=True, sort=sort)
     # Local-only: the remediation is a local migration, and suppressing it under
     # an owner scope also avoids advertising cross-tenant corpus shape.
@@ -857,7 +858,7 @@ def ui_workspace_detail(
     from siftd.api.stats import list_workspaces, workspace_detail
     from siftd.output.format_registry import get_format
 
-    owner = _effective_owner(request, None)
+    owner = owner_filter(request, Access.READ)
     # depth=3 so the recent rows carry the rollup's canonical cost, like the folio.
     fidelity = _fidelity(depth=3, chars=0)
 
@@ -1050,7 +1051,7 @@ def ui_meta(
     from siftd.api.tags import list_tags
 
     owner_facet = owner or ""  # the user-supplied owner FACET (prefilled below)
-    owner = _effective_owner(request, None)
+    owner = owner_filter(request, Access.READ)
     has_embed = semantic_index(db_path).path is not None
 
     model_names: list[str] = []
@@ -1433,14 +1434,14 @@ def ui_query(
             media_type="text/html",
             status_code=400,
         )
-    owner_filter = owner or None  # the user-supplied owner FACET (before resolution)
-    owner = _effective_owner(request, owner or None)
+    owner_facet = owner or None  # the user-supplied owner FACET (before resolution)
+    owner = owner_filter(request, Access.READ, owner or None)
     tag = [t for t in (tag or []) if t] or None
     # Active facets = the user narrowing the corpus (the owner facet is the raw
-    # user value, NOT the always-present effective owner). Drives the no-query
+    # user value, NOT the owner filter the door resolved). Drives the no-query
     # branch: no term + no facet → the search prompt; no term + a facet → browse.
     has_facets = bool(
-        workspace or model or tag or tool or since or before or owner_filter
+        workspace or model or tag or tool or since or before or owner_facet
     )
 
     # Clamp the result shape to the canonical vocabulary BEFORE delegating —
@@ -1585,7 +1586,7 @@ def ui_find_context(
         get_conversation,
     )
 
-    owner = _effective_owner(request, None)
+    owner = owner_filter(request, Access.READ)
     # The unfold is a reading preview (render_search_context renders mode="reading"):
     # prose + thinking only, char-capped so each turn is a scannable excerpt.
     # tools=False — tool I/O isn't inlined here (it's the chip/ledger's job), and
@@ -1691,17 +1692,13 @@ async def ui_tag(request: Request, db_path: Path) -> Response:
     fragment's re-post identity. A miss under owner scope is a 404 (the target
     is simply not visible), never a 403.
     """
-    from siftd.serve.auth import require_write
-
-    require_write(request)
-
     from siftd.api import record_audit_event
     from siftd.api.conversations import AmbiguousPrefix
     from siftd.api.tags import modify_target_tag
     from siftd.output.html_fmt import render_tag_section
-    from siftd.serve.routes import _actor_identity, _client_ip
+    from siftd.serve.routes import _client_ip
 
-    owner = _effective_owner(request, None)
+    owner = owner_filter(request, Access.ANNOTATE)
     form = await request.form()
     action = str(form.get("action", "apply"))
     target_id = str(form.get("id", ""))
@@ -1743,7 +1740,7 @@ async def ui_tag(request: Request, db_path: Path) -> Response:
 
     record_audit_event(
         db_path=db_path,
-        actor=_actor_identity(request),
+        actor=actor_identity(request),
         action=f"tag.{action}",
         target_type=resolved_kind,
         target=resolved_id,
@@ -1774,12 +1771,12 @@ def ui_raw_text(request: Request, db_path: Path, kind: str, target_id: str) -> R
     line caps — so the Copy buttons fetch the stored text here and write it
     to the clipboard (enhance.js). Owner-scoped through the owning
     conversation; an unresolvable, foreign, or unknown-kind target is a 404,
-    never a 403 that would confirm existence. Read-only: no write scope, no
+    never a 403 that would confirm existence. Read-only: no tagging scope, no
     audit — copy is a read.
     """
     from siftd.api.conversations import AmbiguousPrefix, get_copy_text
 
-    owner = _effective_owner(request, None)
+    owner = owner_filter(request, Access.READ)
     try:
         text = get_copy_text(kind, target_id, db_path=db_path, owner=owner)
     except AmbiguousPrefix:
@@ -1795,22 +1792,18 @@ def ui_raw_text(request: Request, db_path: Path, kind: str, target_id: str) -> R
 async def ui_tag_pin(request: Request, db_path: Path) -> Response:
     """Pin or unpin a tag for the effective owner; return the re-rendered Tags view.
 
-    Mirrors ``ui_tag``: write-scoped, owner-scoped, audited. Returns the whole
+    Mirrors ``ui_tag``: needs the tagging scope, owner-scoped, audited. Returns the whole
     view fragment (swapped into ``#main``) rather than a single row so the pinned
     zone reflects the change immediately — a pinned tag jumps to the top, an
     unpinned one drops back into the tree. Async because it ``await``s the form
     body; the pin itself is one tiny INSERT/DELETE.
     """
-    from siftd.serve.auth import require_write
-
-    require_write(request)
-
     from siftd.api import record_audit_event
     from siftd.api.tags import list_tags, set_tag_pin
     from siftd.output.format_registry import get_format
-    from siftd.serve.routes import _actor_identity, _client_ip
+    from siftd.serve.routes import _client_ip
 
-    owner = _effective_owner(request, None)
+    owner = owner_filter(request, Access.ANNOTATE)
     form = await request.form()
     action = "unpin" if str(form.get("action", "pin")) == "unpin" else "pin"
     tag_name = str(form.get("tag", "")).strip()
@@ -1819,7 +1812,7 @@ async def ui_tag_pin(request: Request, db_path: Path) -> Response:
         set_tag_pin(tag_name, pinned=(action == "pin"), db_path=db_path, owner=owner)
         record_audit_event(
             db_path=db_path,
-            actor=_actor_identity(request),
+            actor=actor_identity(request),
             action=f"tag.{action}",
             target_type="tag",
             target=tag_name,
@@ -1836,21 +1829,17 @@ async def ui_tag_pin(request: Request, db_path: Path) -> Response:
 @post("/workspace/pin")
 async def ui_workspace_pin(request: Request, db_path: Path) -> Response:
     """Pin or unpin a workspace for the effective owner; return the re-rendered
-    Workspaces view. Mirrors ``ui_tag_pin``: write-scoped, owner-scoped, audited,
+    Workspaces view. Mirrors ``ui_tag_pin``: tagging scope, owner-scoped, audited,
     whole-fragment swap (so the head's Pinned/Recent zones reflect the change).
     The active ``sort`` rides the form so the re-render preserves the body order.
     """
-    from siftd.serve.auth import require_write
-
-    require_write(request)
-
     from siftd.api import record_audit_event
     from siftd.api.migrations import workspace_duplicate_count
     from siftd.api.stats import list_workspaces, set_workspace_pin
     from siftd.output.format_registry import get_format
-    from siftd.serve.routes import _actor_identity, _client_ip
+    from siftd.serve.routes import _client_ip
 
-    owner = _effective_owner(request, None)
+    owner = owner_filter(request, Access.ANNOTATE)
     form = await request.form()
     action = "unpin" if str(form.get("action", "pin")) == "unpin" else "pin"
     ws_id = str(form.get("ws", "")).strip()
@@ -1861,7 +1850,7 @@ async def ui_workspace_pin(request: Request, db_path: Path) -> Response:
         set_workspace_pin(ws_id, pinned=(action == "pin"), db_path=db_path, owner=owner)
         record_audit_event(
             db_path=db_path,
-            actor=_actor_identity(request),
+            actor=actor_identity(request),
             action=f"workspace.{action}",
             target_type="workspace",
             target=ws_id,
@@ -1894,7 +1883,7 @@ def ui_tags_suggest(
 
     from siftd.api.tags import list_tags
 
-    owner = _effective_owner(request, None)
+    owner = owner_filter(request, Access.READ)
     all_tags = list_tags(db_path=db_path, owner=owner)
     prefix = tag.lower()
     options = [
@@ -1936,7 +1925,7 @@ def ui_export(
             "id": [id],
             "fidelity": _fidelity(depth=3, chars=0, tools=True, thinking=True),
             "db_path": db_path,
-            "owner": _effective_owner(request, None),
+            "owner": owner_filter(request, Access.READ),
         },
         render_method="raw",
         fidelity=_fidelity(depth=3, chars=0, tools=True, thinking=True),

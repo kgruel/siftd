@@ -1,11 +1,16 @@
-"""Authentication middleware for siftd serve.
+"""Authentication and authorization for siftd serve.
 
-Supports three modes:
+Authentication supports three modes:
 - static_token: Compare against a configured secret (local dev/testing)
 - OIDC: JWT validation against a configurable issuer's JWKS
 - Introspection: RFC 7662 token introspection
 
 When no auth_config is provided, middleware is not installed.
+
+Authorization is the rest of this module. The middleware turns a token's scopes
+into what its caller may do (:class:`ScopePolicy`, per app), and every route
+that reads or writes conversations asks :func:`owner_filter` — the one door —
+which conversations that is, by the route's :class:`Access` class.
 """
 
 from __future__ import annotations
@@ -13,9 +18,10 @@ from __future__ import annotations
 import logging
 import time
 from dataclasses import dataclass
+from enum import StrEnum
 
 from litestar.connection import ASGIConnection
-from litestar.exceptions import NotAuthorizedException
+from litestar.exceptions import ImproperlyConfiguredException, NotAuthorizedException, PermissionDeniedException
 from litestar.middleware import AbstractAuthenticationMiddleware, AuthenticationResult
 
 # JWKS cache lifetime, and the minimum interval between forced refetches (a
@@ -24,43 +30,128 @@ from litestar.middleware import AbstractAuthenticationMiddleware, Authentication
 _JWKS_CACHE_TTL_S = 3600
 _JWKS_FORCE_REFETCH_MIN_S = 60
 
+# The identity the middleware gives a request it let through without a token
+# (``/static/*`` and ``no_auth`` routes). It owns nothing and may do nothing.
+ANONYMOUS = "anonymous"
 
-@dataclass
+
+@dataclass(frozen=True)
 class UserIdentity:
-    """Authenticated user from token validation."""
+    """Authenticated user from token validation, and what the token permits.
+
+    The token validators fill ``sub`` and ``scopes``; the middleware then sets
+    the permissions from the app's :class:`ScopePolicy`, so an identity built
+    any other way permits nothing.
+    """
 
     sub: str  # subject / identity string
     scopes: frozenset[str] = frozenset()
+    may_write: bool = False  # push (and everything annotate permits)
+    may_annotate: bool = False  # tag conversations the caller can read
 
 
-_write_scopes: frozenset[str] = frozenset()
+@dataclass(frozen=True)
+class ScopePolicy:
+    """The ``[serve.auth]`` scope lists, and what a set of token scopes permits.
+
+    Scopes match by exact membership in the token's parsed scope set: no
+    prefix, substring or pattern matching anywhere.
+    """
+
+    required: frozenset[str] = frozenset()  # all-of, for any access
+    write: frozenset[str] = frozenset()  # any-of; empty means every caller may write
+
+    @classmethod
+    def from_config(cls, auth_config: dict) -> ScopePolicy:
+        return cls(
+            required=frozenset(auth_config.get("required_scopes", [])),
+            write=frozenset(auth_config.get("write_scopes", [])),
+        )
+
+    @property
+    def every_scope(self) -> frozenset[str]:
+        """Every configured scope: what a static token holds."""
+        return self.required | self.write
+
+    def grant(self, identity: UserIdentity) -> UserIdentity:
+        """``identity`` with the permissions its scopes earn under this policy."""
+        may_write = not self.write or bool(identity.scopes & self.write)
+        return UserIdentity(
+            sub=identity.sub,
+            scopes=identity.scopes,
+            may_write=may_write,
+            may_annotate=may_write,
+        )
+
+
+class Access(StrEnum):
+    """What a route does with conversations, which decides whose it may touch.
+
+    Routes that touch no conversation data are not classed here; the exact
+    route-to-class table is ``tests/architecture/test_serve_route_access.py``.
+    """
+
+    READ = "read"  # owner-filtered reads
+    ANNOTATE = "annotate"  # tag writes on conversations the caller can read
+    SYNC = "sync"  # push and pull: always the caller's own conversations
+
+
+def caller(request) -> UserIdentity | None:
+    """The authenticated caller, or None when the server runs without auth.
+
+    Without auth middleware Litestar refuses ``request.user``; a request built
+    by hand in a test simply has no ``user``. Both mean auth is off.
+    """
+    try:
+        return request.user
+    except (AttributeError, ImproperlyConfiguredException):
+        return None
+
+
+def owner_filter(request, access: Access, requested: str | None = None) -> str | None:
+    """The one door: the owner filter of a route that reads or writes conversations.
+
+    ``requested`` is the owner the client asked for, when the route takes one.
+
+    - Auth off: ``requested``, which is advisory (a filter, not a boundary).
+    - Auth on: the caller's own identity, for every class.
+    - ``ANNOTATE`` also needs a caller who may tag (403 otherwise), checked
+      before anything is looked up, so the refusal says nothing about whether
+      the target exists.
+
+    A caller the middleware let through without a token reaching a data route
+    means a data route was declared ``no_auth``; it is refused rather than
+    shown everything.
+    """
+    who = caller(request)
+    if who is None:
+        return requested
+    if who.sub == ANONYMOUS:
+        raise PermissionDeniedException("Authentication required")
+    if access is Access.ANNOTATE and not who.may_annotate:
+        raise PermissionDeniedException("Insufficient scope for tagging")
+    return who.sub
 
 
 def require_write(request) -> None:
-    """Check that the authenticated user has write scopes. Raises 403 if not.
-
-    Call from write route handlers.
-
-    Behavior:
-    - If auth middleware is not installed (auth off): allow (no-op).
-    - If auth middleware is installed: require an authenticated, non-anonymous user.
-    - If write scopes are configured: require at least one write scope.
-    """
-    from litestar.exceptions import PermissionDeniedException
-
-    try:
-        user = request.user
-    except Exception:
-        return  # No auth middleware installed — allow all
-    if user is None or getattr(user, "sub", None) in (None, "anonymous"):
+    """403 unless the caller may write (push). A no-op when auth is off."""
+    who = caller(request)
+    if who is None:
+        return
+    if who.sub == ANONYMOUS:
         raise PermissionDeniedException("Authentication required for write operation")
-
-    if not _write_scopes:
-        return  # No write scopes configured — writes unrestricted
-
-    scopes = getattr(user, "scopes", frozenset()) or frozenset()
-    if not scopes & _write_scopes:
+    if not who.may_write:
         raise PermissionDeniedException("Insufficient scope for write operation")
+
+
+def actor_identity(request) -> str:
+    """Who did it, for audit records: the caller's own identity, or ``anonymous``.
+
+    Never the owner filter: a caller allowed beyond their own conversations is
+    still recorded as themselves.
+    """
+    who = caller(request)
+    return who.sub if who is not None else ANONYMOUS
 
 
 def _parse_scope_string(scope_value: str | list | None) -> frozenset[str]:
@@ -158,18 +249,16 @@ def create_auth_middleware(auth_config: dict) -> type[AbstractAuthenticationMidd
     """Create an auth middleware class bound to the given config.
 
     Uses a closure because AbstractAuthenticationMiddleware.__init__ doesn't
-    accept custom kwargs.
+    accept custom kwargs. The scope policy rides on the class for the same
+    reason, so each app's permissions are its own.
     """
-    global _write_scopes
-
-    required = frozenset(auth_config.get("required_scopes", []))
-    write = frozenset(auth_config.get("write_scopes", []))
-    _write_scopes = write  # module-level for require_write()
+    policy = ScopePolicy.from_config(auth_config)
 
     class SiftdAuthMiddleware(AbstractAuthenticationMiddleware):
         """Bearer token authentication middleware."""
 
         _config = auth_config
+        _policy = policy
         _jwks_cache: object | None = None
         _jwks_fetched_at: float = 0
         # Keyed by sha256(token) (not the raw bearer) and size-capped, so a
@@ -184,11 +273,11 @@ def create_auth_middleware(auth_config: dict) -> type[AbstractAuthenticationMidd
             # Static assets and opt-out routes bypass auth
             path = connection.scope.get("path", "")
             if path.startswith("/static/"):
-                return AuthenticationResult(user=UserIdentity(sub="anonymous"), auth=None)
+                return AuthenticationResult(user=UserIdentity(sub=ANONYMOUS), auth=None)
 
             handler = connection.scope.get("route_handler")
             if handler and getattr(handler, "opt", {}).get("no_auth"):
-                return AuthenticationResult(user=UserIdentity(sub="anonymous"), auth=None)
+                return AuthenticationResult(user=UserIdentity(sub=ANONYMOUS), auth=None)
 
             auth_header = connection.headers.get("authorization", "")
             if not auth_header.startswith("Bearer "):
@@ -206,11 +295,12 @@ def create_auth_middleware(auth_config: dict) -> type[AbstractAuthenticationMidd
                 raise NotAuthorizedException("No auth mode configured")
 
             # Check required scopes (applies to all modes)
+            required = self._policy.required
             if required and not required <= identity.scopes:
                 missing = required - identity.scopes
                 raise NotAuthorizedException(f"Missing required scopes: {', '.join(sorted(missing))}")
 
-            return AuthenticationResult(user=identity, auth=token)
+            return AuthenticationResult(user=self._policy.grant(identity), auth=token)
 
         def _validate_static(self, token: str) -> UserIdentity:
             """Compare token against a configured static secret."""
@@ -230,7 +320,7 @@ def create_auth_middleware(auth_config: dict) -> type[AbstractAuthenticationMidd
             # Static tokens get all configured scopes (full access for dev)
             return UserIdentity(
                 sub=self._config.get("identity", "local"),
-                scopes=required | write,
+                scopes=self._policy.every_scope,
             )
 
         async def _validate_oidc(self, token: str) -> UserIdentity:
