@@ -210,6 +210,12 @@ _CONFIG_SCHEMA: list[_SchemaEntry] = [
                  "Scopes the token must have for any access (all-of)", ""),
     _SchemaEntry("serve.auth.write_scopes", "list[string]", _is_str_list,
                  "Additional scopes required for write operations (any-of)", ""),
+    _SchemaEntry("serve.auth.annotate_scopes", "list[string]", _is_str_list,
+                 "Scopes that allow tagging the conversations the caller can read, without push (any-of; "
+                 "a write scope also allows it). Needs write_scopes. Unset: tagging needs a write scope.", ""),
+    _SchemaEntry("serve.auth.read_all_scopes", "list[string]", _is_str_list,
+                 "Scopes that read every owner's conversations, not only the caller's own (any-of). "
+                 "Push and pull stay the caller's own. Unset: everyone reads only their own.", ""),
     # Browser SSO — the server advertises these PUBLIC params at GET /auth/config
     # so the browser UI can run an auth-code+PKCE login (the browser is a client,
     # exactly like the CLI device-code path). Only effective in issuer (JWKS) mode;

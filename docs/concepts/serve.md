@@ -79,6 +79,37 @@ identity_claim = "username"
 
 `--no-auth` disables token validation entirely. The health endpoint always bypasses auth.
 
+### Scopes: who reads, tags and pushes what
+
+A conversation belongs to whoever pushed it: the push stamps it with the pusher's identity (the token's `identity_claim`). Conversations ingested on the server itself belong to nobody. By default every caller reads, searches, exports and tags only their own conversations, and pushes and pulls only their own.
+
+Four lists in `[serve.auth]` widen that. Each is matched against the token's scopes by exact name (no prefixes or patterns), and each left unset keeps the behaviour from before it existed:
+
+```toml
+[serve.auth]
+issuer = "https://auth.example.com"
+required_scopes = ["siftd"]                # all of these, for any request
+write_scopes = ["siftd:write"]             # any of these: push, and tag
+annotate_scopes = ["siftd:annotate"]       # any of these: tag, but not push
+read_all_scopes = ["siftd:read-all"]       # any of these: read everyone's conversations
+```
+
+| Caller holds | Reads | Tags | Pushes | Pulls |
+|--------------|-------|------|--------|-------|
+| none of the lists | own | no | no | own |
+| a write scope | own | own | yes, stamped as theirs | own |
+| an annotate scope | own | own | no | own |
+| a read-all scope | everyone's | no | no | own |
+| read-all and annotate (or write) | everyone's | everyone's | only with write | own |
+
+- **Write** works as it always has: unset `write_scopes` lets every authenticated caller push and tag.
+- **Annotate** lets a caller tag without letting them push. It only means something next to `write_scopes`, so setting it without them is refused at startup. Unset, tagging needs a write scope, as before.
+- **Read-all** lifts the owner filter on reads and tagging: every list, search, export, statistic, atlas and conversation read covers the whole archive, and the `owner` parameter becomes an ordinary filter, as it is with `--no-auth`. Push and pull never widen: a push is stamped with the pusher's own identity, and a pull returns only the caller's own conversations. Unset, nobody reads past their own.
+
+A caller who may tag but cannot read a conversation gets the same 404 as for a conversation that does not exist. A caller without the tagging scope gets 403 before anything is looked up. The audit log records who tagged, never whose conversation it was. Renaming or deleting a tag that other owners' conversations carry needs a read-all scope as well.
+
+A `static_token` is one shared secret for one identity, the operator's, so it holds every scope the lists name: with `read_all_scopes` set it reads everyone's conversations; without it, it reads only what was pushed under its `identity`, as before.
+
 ## Client setup
 
 Add an HTTP remote — same command as SSH, just use a URL:

@@ -48,6 +48,7 @@ class UserIdentity:
     scopes: frozenset[str] = frozenset()
     may_write: bool = False  # push (and everything annotate permits)
     may_annotate: bool = False  # tag conversations the caller can read
+    reads_all: bool = False  # reads (and tags) every owner's conversations; never sync
 
 
 @dataclass(frozen=True)
@@ -55,23 +56,35 @@ class ScopePolicy:
     """The ``[serve.auth]`` scope lists, and what a set of token scopes permits.
 
     Scopes match by exact membership in the token's parsed scope set: no
-    prefix, substring or pattern matching anywhere.
+    prefix, substring or pattern matching anywhere. Each list left unset keeps
+    the behaviour from before it existed: no ``annotate`` means tagging needs
+    write, as before; no ``read_all`` means nobody reads past their own.
     """
 
     required: frozenset[str] = frozenset()  # all-of, for any access
     write: frozenset[str] = frozenset()  # any-of; empty means every caller may write
+    annotate: frozenset[str] = frozenset()  # any-of; write satisfies it too
+    read_all: frozenset[str] = frozenset()  # any-of; empty means nobody
 
     @classmethod
     def from_config(cls, auth_config: dict) -> ScopePolicy:
         return cls(
             required=frozenset(auth_config.get("required_scopes", [])),
             write=frozenset(auth_config.get("write_scopes", [])),
+            annotate=frozenset(auth_config.get("annotate_scopes", [])),
+            read_all=frozenset(auth_config.get("read_all_scopes", [])),
         )
 
     @property
     def every_scope(self) -> frozenset[str]:
-        """Every configured scope: what a static token holds."""
-        return self.required | self.write
+        """Every configured scope: what a static token holds.
+
+        A static token is one shared secret for one identity, the operator's
+        own, so it carries the whole policy: whatever the operator configured,
+        that token may do. With no extra lists set it is exactly the old
+        ``required | write``.
+        """
+        return self.required | self.write | self.annotate | self.read_all
 
     def grant(self, identity: UserIdentity) -> UserIdentity:
         """``identity`` with the permissions its scopes earn under this policy."""
@@ -80,7 +93,8 @@ class ScopePolicy:
             sub=identity.sub,
             scopes=identity.scopes,
             may_write=may_write,
-            may_annotate=may_write,
+            may_annotate=may_write or bool(identity.scopes & self.annotate),
+            reads_all=bool(identity.scopes & self.read_all),
         )
 
 
@@ -114,10 +128,13 @@ def owner_filter(request, access: Access, requested: str | None = None) -> str |
     ``requested`` is the owner the client asked for, when the route takes one.
 
     - Auth off: ``requested``, which is advisory (a filter, not a boundary).
-    - Auth on: the caller's own identity, for every class.
+    - Auth on: the caller's own identity, for every class, except that a
+      caller who reads all gets ``requested`` (advisory, as with auth off) on
+      ``READ`` and ``ANNOTATE``. ``SYNC`` is always the caller's own.
     - ``ANNOTATE`` also needs a caller who may tag (403 otherwise), checked
       before anything is looked up, so the refusal says nothing about whether
-      the target exists.
+      the target exists. What the caller may tag is what they may read: an
+      unreadable target is the same "not found" as a missing one.
 
     A caller the middleware let through without a token reaching a data route
     means a data route was declared ``no_auth``; it is refused rather than
@@ -130,6 +147,8 @@ def owner_filter(request, access: Access, requested: str | None = None) -> str |
         raise PermissionDeniedException("Authentication required")
     if access is Access.ANNOTATE and not who.may_annotate:
         raise PermissionDeniedException("Insufficient scope for tagging")
+    if who.reads_all and access is not Access.SYNC:
+        return requested
     return who.sub
 
 
@@ -228,21 +247,30 @@ def validate_auth_config(auth_config: dict | None) -> None:
     mode — turning a per-request, opaque "No auth mode configured" 401 into a
     loud, single boot-time error. A common cause is a stale ``delegation_token``
     (now a client-side ``[auth]`` key), so that case gets a targeted hint.
+
+    Also refuses ``annotate_scopes`` without ``write_scopes``: with no write
+    scopes every caller may already push and tag, so the annotate list would
+    grant nothing, silently.
     """
     if not auth_config:
         return  # empty/None → no middleware installed → nothing to validate
-    if any(auth_config.get(m) for m in _AUTH_MODES):
-        return
-    hint = ""
-    if auth_config.get("delegation_token"):
-        hint = (
-            " — `delegation_token` is a CLIENT key: set it under [auth].token, and "
-            "for a shared secret set serve.auth.static_token to the same value"
+    if not any(auth_config.get(m) for m in _AUTH_MODES):
+        hint = ""
+        if auth_config.get("delegation_token"):
+            hint = (
+                " — `delegation_token` is a CLIENT key: set it under [auth].token, and "
+                "for a shared secret set serve.auth.static_token to the same value"
+            )
+        raise ValueError(
+            f"[serve.auth] is configured but names no auth mode "
+            f"(one of: {', '.join(_AUTH_MODES)}){hint}",
         )
-    raise ValueError(
-        f"[serve.auth] is configured but names no auth mode "
-        f"(one of: {', '.join(_AUTH_MODES)}){hint}",
-    )
+    if auth_config.get("annotate_scopes") and not auth_config.get("write_scopes"):
+        raise ValueError(
+            "[serve.auth] annotate_scopes is set without write_scopes: with write_scopes unset every "
+            "caller may already push and tag, so annotate_scopes would grant nothing. Set write_scopes "
+            "to the scopes that may push, or drop annotate_scopes",
+        )
 
 
 def create_auth_middleware(auth_config: dict) -> type[AbstractAuthenticationMiddleware]:

@@ -31,7 +31,9 @@ Authorization also lives in [`auth.py`](auth.py), behind one door. Every route
 that reads or writes conversations gets its owner filter from
 `owner_filter(request, Access.X, requested)`, where `X` is the route's class:
 `READ`, `ANNOTATE` (tagging, which also checks the tagging scope) or `SYNC`
-(push and pull, always the caller's own). Nothing else in this package reads
+(push and pull, always the caller's own). An authenticated caller is bound to
+their own `sub`, except that a `read_all_scopes` holder gets the requested owner
+on `READ` and `ANNOTATE`, as with auth off. Nothing else in this package reads
 `request.user` (`test_only_the_auth_module_reads_the_caller`). A new route has
 to be entered in the class table in
 [`tests/architecture/test_serve_route_access.py`](../../../tests/architecture/test_serve_route_access.py),

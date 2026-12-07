@@ -576,6 +576,65 @@ def test_annotate_needs_the_tagging_permission_and_read_does_not():
         owner_filter(reader, Access.ANNOTATE)
 
 
+_FULL_POLICY = {"write_scopes": ["w"], "annotate_scopes": ["a"], "read_all_scopes": ["r"]}
+
+
+@pytest.mark.parametrize(("scopes", "may_write", "may_annotate", "reads_all"), [
+    ((), False, False, False),
+    (("w",), True, True, False),
+    (("a",), False, True, False),
+    (("r",), False, False, True),
+    (("r", "a"), False, True, True),
+    (("w", "r"), True, True, True),
+    (("W", "a:x", "r "), False, False, False),  # exact names only
+])
+def test_a_policy_grants_by_exact_membership(scopes, may_write, may_annotate, reads_all):
+    who = _granted(scopes=scopes, **_FULL_POLICY)
+    assert (who.may_write, who.may_annotate, who.reads_all) == (may_write, may_annotate, reads_all)
+
+
+def test_unset_lists_keep_the_old_permissions():
+    """No annotate list: tagging is write. No read-all list: nobody reads past their own."""
+    who = _granted(scopes={"a", "r"}, write_scopes=["w"])
+    assert (who.may_write, who.may_annotate, who.reads_all) == (False, False, False)
+    anyone = _granted(scopes=set())
+    assert (anyone.may_write, anyone.may_annotate, anyone.reads_all) == (True, True, False)
+
+
+def test_a_static_token_holds_every_configured_scope():
+    policy = ScopePolicy.from_config({"required_scopes": ["q"], **_FULL_POLICY})
+    assert policy.every_scope == {"q", "w", "a", "r"}
+    assert ScopePolicy.from_config({"write_scopes": ["w"]}).every_scope == {"w"}
+
+
+@pytest.mark.parametrize("access", [Access.READ, Access.ANNOTATE])
+def test_a_reader_of_all_gets_the_requested_owner_as_with_auth_off(access):
+    who = SimpleNamespace(user=_granted(sub="bob", scopes={"r", "a"}, **_FULL_POLICY))
+    assert owner_filter(who, access, "alice") == "alice"
+    assert owner_filter(who, access) is None
+
+
+def test_a_reader_of_all_syncs_only_their_own():
+    who = SimpleNamespace(user=_granted(sub="bob", scopes={"r", "w"}, **_FULL_POLICY))
+    assert owner_filter(who, Access.SYNC, "alice") == "bob"
+    assert owner_filter(who, Access.SYNC) == "bob"
+
+
+def test_reading_all_is_not_tagging():
+    from litestar.exceptions import PermissionDeniedException
+
+    who = SimpleNamespace(user=_granted(sub="bob", scopes={"r"}, **_FULL_POLICY))
+    with pytest.raises(PermissionDeniedException, match="Insufficient scope for tagging"):
+        owner_filter(who, Access.ANNOTATE)
+
+
+def test_annotate_never_satisfies_push():
+    from litestar.exceptions import PermissionDeniedException
+
+    with pytest.raises(PermissionDeniedException, match="Insufficient scope for write"):
+        require_write(SimpleNamespace(user=_granted(scopes={"a", "r"}, **_FULL_POLICY)))
+
+
 def test_an_unexpected_error_reading_the_caller_is_not_auth_off():
     """Only "no auth middleware" means auth is off; anything else must not fail open."""
 
@@ -1016,6 +1075,16 @@ def test_validate_auth_config_delegation_token_gets_targeted_hint():
 
     with pytest.raises(ValueError, match=r"delegation_token.*CLIENT"):
         validate_auth_config({"delegation_token": "secret"})
+
+
+def test_validate_auth_config_refuses_annotate_without_write():
+    """With write_scopes unset everyone may tag already: an annotate list would grant nothing."""
+    from siftd.serve.auth import validate_auth_config
+
+    with pytest.raises(ValueError, match="annotate_scopes is set without write_scopes"):
+        validate_auth_config({"issuer": "x", "annotate_scopes": ["siftd:annotate"]})
+    validate_auth_config({"issuer": "x", "annotate_scopes": ["a"], "write_scopes": ["w"]})
+    validate_auth_config({"issuer": "x", "read_all_scopes": ["r"]})  # read-all stands alone
 
 
 def test_create_app_rejects_modeless_auth_config(tmp_path):
