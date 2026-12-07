@@ -413,8 +413,8 @@ def _page_shell(
     ver_html = f'<div class="ver">{esc(version)}</div>' if version else ""
 
     init_title = _VIEW_TITLES.get(active, "siftd")
-    css_v, enhance_v, auth_v = (
-        _asset_v("siftd.css"), _asset_v("enhance.js"), _asset_v("auth.js")
+    css_v, enhance_v, oidc_v, auth_v = (
+        _asset_v("siftd.css"), _asset_v("enhance.js"), _asset_v("oidc.js"), _asset_v("auth.js")
     )
 
     # #main is normally an empty shell that hx-gets its view on load. The search
@@ -481,6 +481,7 @@ def _page_shell(
 <script src="/static/vendor/prism/prism-core.min.js"></script>
 <script src="/static/vendor/prism/autoloader.min.js" data-autoloader-path="/static/vendor/prism/components/"></script>
 <script src="/static/enhance.js{enhance_v}"></script>
+<script src="/static/oidc.js{oidc_v}"></script>
 <script src="/static/auth.js{auth_v}"></script>
 </body>
 </html>"""

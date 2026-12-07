@@ -117,7 +117,7 @@ docstring so its row is meaningful.
 
 | Directory | Test files | Test functions |
 |-----------|------------|----------------|
-| `tests/` | 242 | 4149 |
+| `tests/` | 242 | 4150 |
 | `tests/adapters/` | 24 | 509 |
 | `tests/architecture/` | 26 | 120 |
 | `tests/cli/` | 32 | 715 |
@@ -301,7 +301,7 @@ docstring so its row is meaningful.
 | [test_serve_app_edges.py](test_serve_app_edges.py) | 3 | — |
 | [test_serve_auth_edges.py](test_serve_auth_edges.py) | 45 | — |
 | [test_serve_auth_focus.py](test_serve_auth_focus.py) | 1 | — |
-| [test_serve_browser_login.py](test_serve_browser_login.py) | 9 | Browser auth-code+PKCE login surface. |
+| [test_serve_browser_login.py](test_serve_browser_login.py) | 10 | Browser auth-code+PKCE login surface. |
 | [test_serve_client.py](test_serve_client.py) | 2 | Tests for the stdlib-only siftd-serve HTTP client. |
 | [test_serve_client_auth.py](test_serve_client_auth.py) | 9 | Client-side auth wiring in serve/client.py. |
 | [test_serve_client_edges.py](test_serve_client_edges.py) | 16 | — |

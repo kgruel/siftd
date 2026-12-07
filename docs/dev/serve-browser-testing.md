@@ -48,8 +48,8 @@ which htmx evaluates via `new Function`.
 
 ### ⚠ connect-src and browser SSO
 
-The browser login flow (`static/auth.js`) does two cross-origin requests to the
-IdP: discovery (`GET issuer/.well-known/...`) and the PKCE token exchange
+The browser login flow (`static/oidc.js`, which the htmx UI's `static/auth.js`
+builds on) does two cross-origin requests to the IdP: discovery (`GET issuer/.well-known/...`) and the PKCE token exchange
 (`POST token_endpoint`). The policy is `default-src 'self'` with `connect-src`
 scoped to `'self'` — and `_build_csp()` (`src/siftd/serve/app.py`) widens
 `connect-src` to the configured `serve.auth.issuer` origin whenever one is set,
@@ -57,7 +57,7 @@ so those fetches are allowed. **Don't drop that widening** — without it SSO
 login breaks with a CSP error and the "Sign in with SSO" button dead-ends (now
 surfaced via `loginError()`, not silent). The token POST also requires CORS
 from the IdP regardless of CSP (granted by registering the serve origin as a
-Redirect URI). The sessionStorage token store `auth.js` uses leans on
+Redirect URI). The sessionStorage token store `oidc.js` keeps leans on
 `script-src` keeping XSS out — so the CSP and the login flow are coupled: don't
 tighten one without checking the other.
 

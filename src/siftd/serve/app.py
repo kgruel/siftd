@@ -91,7 +91,7 @@ def _build_csp(auth_config: dict | None, *, allow_wasm: bool = False) -> str:
 
     ``connect-src`` is the key control: even after a hypothetical script
     injection, a bearer token in sessionStorage could not be exfiltrated to an
-    off-origin endpoint. But the browser SSO flow (``auth.js``) discovers the
+    off-origin endpoint. But the browser SSO flow (``oidc.js``) discovers the
     IdP via ``fetch(issuer/.well-known/openid-configuration)`` and exchanges the
     auth code via ``fetch(token_endpoint)`` — both governed by ``connect-src``.
     So when an OIDC issuer is configured we widen ``connect-src`` to that

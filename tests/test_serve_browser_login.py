@@ -2,10 +2,13 @@
 
 The browser is a client like the CLI: GET /auth/config advertises the PUBLIC
 OIDC params it needs to acquire a token, and the served shell loads the
-client-side flow from /static/auth.js. The server stays a pure validator —
-these tests assert the advertisement contract and that the shell wires the
-external script, not the flow itself (that runs in a browser).
+client-side flow from /static/oidc.js, then its sign-in UI from
+/static/auth.js. The server stays a pure validator — these tests assert the
+advertisement contract and that the shell wires the external scripts, not the
+flow itself (that runs in a browser).
 """
+
+from pathlib import Path
 
 import pytest
 
@@ -87,22 +90,36 @@ def test_auth_config_never_leaks_secrets(tmp_path):
 
 
 def test_shell_loads_external_auth_script(tmp_path):
-    """The shell references /static/auth.js and no longer inlines the token logic."""
+    """The shell loads the shared flow, then its own sign-in UI, and inlines no token logic."""
     with _client(tmp_path, {"issuer": "https://idp.example.com", "browser_client_id": "pub"}) as c:
         shell = c.get("/").text
     # cache-busted with a ?v=<mtime> query (the static router ignores it)
+    assert '<script src="/static/oidc.js?v=' in shell
     assert '<script src="/static/auth.js?v=' in shell
+    # auth.js builds on window.siftdAuth, which oidc.js publishes as it loads
+    assert shell.index("/static/oidc.js") < shell.index("/static/auth.js")
     # the old inline token bootstrap is gone (moved to the external file)
     assert "sessionStorage.getItem('siftd_token')" not in shell
 
 
-def test_auth_js_is_served_and_csp_clean(tmp_path):
-    """auth.js serves publicly and uses PKCE without any eval/new Function."""
+def test_oidc_js_is_served_and_csp_clean(tmp_path):
+    """oidc.js serves publicly and uses PKCE without any eval/new Function."""
     with _client(tmp_path, {"issuer": "https://idp.example.com", "browser_client_id": "pub"}) as c:
-        resp = c.get("/static/auth.js")
+        resp = c.get("/static/oidc.js")
     assert resp.status_code == 200
     js = resp.text
     assert "code_challenge_method" in js and "S256" in js
     # CSP without 'unsafe-eval' forbids these — guard against reintroduction.
     assert "eval(" not in js
     assert "new Function" not in js
+
+
+STATIC = Path(__file__).resolve().parents[1] / "src" / "siftd" / "serve" / "static"
+
+
+def test_one_flow():
+    """There is one PKCE flow and one token store, oidc.js; auth.js is the htmx UI's sign-in on top of it."""
+    auth_js = (STATIC / "auth.js").read_text()
+    for flow in ("code_challenge", "grant_type", "siftd_token", "siftd_pkce", "/.well-known/"):
+        assert flow not in auth_js, flow
+    assert "window.siftdAuth" in auth_js
