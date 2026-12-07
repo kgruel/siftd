@@ -124,7 +124,7 @@ class TestSchema:
 
     @pytest.mark.parametrize(
         "key,typ",
-        [("serve.host", "string"), ("ui.theme", "string"), (_L, "list[string]")],
+        [("serve.host", "string"), ("serve.ui_dir", "string"), ("ui.theme", "string"), (_L, "list[string]")],
     )
     def test_match(self, key, typ):
         entry = _match_schema(key)
@@ -253,6 +253,10 @@ class TestConfigCRUD:
         set_config("query.limit", "20")
         content = (config_dir / "config.toml").read_text()
         assert "# My config" in content and "localhost" in content
+
+    def test_set_accepts_the_ui_dir_serve_reads(self, config_dir):
+        set_config("serve.ui_dir", "~/siftd-ui/dist")
+        assert get_config("serve.ui_dir") == "~/siftd-ui/dist"
 
     def test_set_rejects_unknown(self, config_dir):
         with pytest.raises(ValueError, match="Unknown config key"):

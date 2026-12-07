@@ -173,6 +173,9 @@ _CONFIG_SCHEMA: list[_SchemaEntry] = [
                  "Bind address", "127.0.0.1"),
     _SchemaEntry("serve.port", "int", _is_int_like,
                  "Listen port", "8484"),
+    _SchemaEntry("serve.ui_dir", "string", _is_str,
+                 "Prebuilt web UI directory to serve at / in place of the built-in one "
+                 "(--ui overrides it; experimental)", ""),
     _SchemaEntry("serve.request_max_body_size", "int or size string", _is_size_like,
                  "Maximum request body size (e.g. '500MB', '1GB', bytes as int). Uses SI prefixes (1 MB = 1 000 000 bytes) matching Caddy. Must be changed in lockstep with Caddyfile request_body max_size.", "500MB"),
     # Serve auth — static_token, OIDC, or introspection
