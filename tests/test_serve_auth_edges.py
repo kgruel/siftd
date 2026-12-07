@@ -467,6 +467,21 @@ def test_parse_scope_string():
     assert _parse_scope_string(["read", "write"]) == frozenset({"read", "write"})
 
 
+@pytest.mark.parametrize(("claim", "scopes"), [
+    ("a  b\tc\n", {"a", "b", "c"}),
+    (["a", 1, None, "", "b"], {"a", "b"}),
+    (5, set()),
+    ({"a": True}, set()),
+    (True, set()),
+])
+def test_a_scope_claim_of_any_shape_parses_to_exact_names(claim, scopes):
+    """Exact names, never a 500: an odd claim carries no scopes rather than failing the request."""
+    assert _parse_scope_string(claim) == scopes
+    from siftd.serve.auth import _identity_from_introspection
+
+    assert _identity_from_introspection({"username": "u", "scope": claim}, "username").scopes == scopes
+
+
 def test_required_scopes_rejects_missing():
     MW = create_auth_middleware({"static_token": "tok", "required_scopes": ["siftd:read"]})
     mw = object.__new__(MW)
@@ -1085,6 +1100,23 @@ def test_validate_auth_config_refuses_annotate_without_write():
         validate_auth_config({"issuer": "x", "annotate_scopes": ["siftd:annotate"]})
     validate_auth_config({"issuer": "x", "annotate_scopes": ["a"], "write_scopes": ["w"]})
     validate_auth_config({"issuer": "x", "read_all_scopes": ["r"]})  # read-all stands alone
+
+
+@pytest.mark.parametrize("key", ["required_scopes", "write_scopes", "annotate_scopes", "read_all_scopes"])
+@pytest.mark.parametrize("value", ["siftd:write", ["siftd write"], [""], [1], {"siftd:write": True}])
+def test_validate_auth_config_refuses_a_scope_list_that_names_no_exact_scopes(key, value):
+    """A bare string would be the set of its characters; a spaced name never matches a token's scope."""
+    from siftd.serve.auth import validate_auth_config
+
+    with pytest.raises(ValueError, match=f"{key} must be a list of scope names"):
+        validate_auth_config({"issuer": "x", "write_scopes": ["w"], key: value})
+
+
+def test_validate_auth_config_accepts_lists_of_scope_names():
+    from siftd.serve.auth import validate_auth_config
+
+    validate_auth_config({"issuer": "x", "required_scopes": [], "write_scopes": ["siftd:write", "admin"],
+                          "annotate_scopes": ["siftd:annotate"], "read_all_scopes": ["siftd:read-all"]})
 
 
 def test_create_app_rejects_modeless_auth_config(tmp_path):

@@ -62,6 +62,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `serve.rate_limit_per_minute`, `serve.allow_live_endpoints` and `serve.trusted_proxies`, which `siftd serve` already read, are declared in the config schema: `siftd config set` accepts them, a config that sets them no longer warns of an unknown key, and `docs/reference/config.md` lists them. `serve.trusted_proxies` is a comma-separated string; a TOML array was never read, and now draws a type warning instead.
 - `siftd serve` no longer treats an unexpected error reading the authenticated caller as "auth is off", which left the owner filter at whatever the client asked for; only a server without auth middleware is unscoped. A request that reaches a data route without a token is refused rather than given the requested owner.
 - Each `siftd serve` app keeps its own `write_scopes`. They lived in a module global that the most recently created app overwrote, so two apps in one process (tests, an embedding host) shared the last one's.
+- `siftd serve` refuses to start when a `[serve.auth]` scope list (`required_scopes`, `write_scopes`, `annotate_scopes`, `read_all_scopes`) is not a list of one-word scope names. A bare string such as `write_scopes = "siftd:write"` was read as the set of its characters, so a token holding `siftd:write` could not write.
+- A token whose `scope` claim is neither a string nor a list (from the JWT or the introspection answer) now carries no scopes instead of failing the request with a 500; a list keeps only its strings.
 
 ## [0.16.0] - 2026-12-01
 

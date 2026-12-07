@@ -68,11 +68,12 @@ class ScopePolicy:
 
     @classmethod
     def from_config(cls, auth_config: dict) -> ScopePolicy:
+        """The policy the table names; ValueError if a list is not a list of scope names."""
         return cls(
-            required=frozenset(auth_config.get("required_scopes", [])),
-            write=frozenset(auth_config.get("write_scopes", [])),
-            annotate=frozenset(auth_config.get("annotate_scopes", [])),
-            read_all=frozenset(auth_config.get("read_all_scopes", [])),
+            required=_scope_names("required_scopes", auth_config.get("required_scopes", [])),
+            write=_scope_names("write_scopes", auth_config.get("write_scopes", [])),
+            annotate=_scope_names("annotate_scopes", auth_config.get("annotate_scopes", [])),
+            read_all=_scope_names("read_all_scopes", auth_config.get("read_all_scopes", [])),
         )
 
     @property
@@ -96,6 +97,23 @@ class ScopePolicy:
             may_annotate=may_write or bool(identity.scopes & self.annotate),
             reads_all=bool(identity.scopes & self.read_all),
         )
+
+
+def _scope_names(key: str, value: object) -> frozenset[str]:
+    """A configured scope list as the set of the names it lists.
+
+    Scopes match by exact name, so the list must hold single words: a bare
+    string would otherwise be read as the set of its characters, and a name
+    with a space in it could never match a token's scope.
+    """
+    if not isinstance(value, (list, tuple)) or not all(
+        isinstance(name, str) and name and not any(c.isspace() for c in name) for name in value
+    ):
+        raise ValueError(
+            f'[serve.auth] {key} must be a list of scope names, one word each, as in ["siftd:write"]; '
+            f"got {value!r}",
+        )
+    return frozenset(value)
 
 
 class Access(StrEnum):
@@ -173,13 +191,18 @@ def actor_identity(request) -> str:
     return who.sub if who is not None else ANONYMOUS
 
 
-def _parse_scope_string(scope_value: str | list | None) -> frozenset[str]:
-    """Parse a scope value into a frozenset — handles space-delimited string or list."""
-    if not scope_value:
-        return frozenset()
+def _parse_scope_string(scope_value: object) -> frozenset[str]:
+    """A token's scopes, as the set of exact names the policy matches against.
+
+    RFC 6749 spells them as one space-delimited string; some issuers send a
+    list. A list keeps only its strings, and any other value carries no
+    scopes: the token is otherwise valid, and no scopes is the least it may do.
+    """
+    if isinstance(scope_value, str):
+        return frozenset(scope_value.split())
     if isinstance(scope_value, list):
-        return frozenset(scope_value)
-    return frozenset(scope_value.split())
+        return frozenset(name for name in scope_value if isinstance(name, str) and name)
+    return frozenset()
 
 
 def _jwks_origin_matches_issuer(jwks_uri: str, issuer: str) -> bool:
@@ -248,9 +271,10 @@ def validate_auth_config(auth_config: dict | None) -> None:
     loud, single boot-time error. A common cause is a stale ``delegation_token``
     (now a client-side ``[auth]`` key), so that case gets a targeted hint.
 
-    Also refuses ``annotate_scopes`` without ``write_scopes``: with no write
-    scopes every caller may already push and tag, so the annotate list would
-    grant nothing, silently.
+    Also refuses a scope list that is not a list of scope names (see
+    :func:`_scope_names`), and ``annotate_scopes`` without ``write_scopes``:
+    with no write scopes every caller may already push and tag, so the
+    annotate list would grant nothing, silently.
     """
     if not auth_config:
         return  # empty/None → no middleware installed → nothing to validate
@@ -265,6 +289,7 @@ def validate_auth_config(auth_config: dict | None) -> None:
             f"[serve.auth] is configured but names no auth mode "
             f"(one of: {', '.join(_AUTH_MODES)}){hint}",
         )
+    ScopePolicy.from_config(auth_config)
     if auth_config.get("annotate_scopes") and not auth_config.get("write_scopes"):
         raise ValueError(
             "[serve.auth] annotate_scopes is set without write_scopes: with write_scopes unset every "
