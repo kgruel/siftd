@@ -24,15 +24,22 @@ type Lens = Result<'atlasLens'>;
 /** What the draw has done, for the probe. */
 export const seen = { draws: 0, awake: 0, overDraws: 0, inView: 0, painted: 0, keptInView: 0, keptPainted: 0, beads: false, segments: 0, hot: '', labels: 0 };
 
-/** The line the sheet says when it has nothing to draw, and the command it names. */
+/**
+ * The line the sheet says when it has nothing to draw, and what to do about it:
+ * the server's hint as it sent it (a command or a sentence, such as "configure
+ * embed.backend and run 'siftd embed'"), or, when it sent none, `run` and the
+ * command.
+ */
 export function sayOf(status: string, hint: string): { said: string; run: string } {
+  let why: string;
   switch (status) {
     case 'ready': case '': return { said: '', run: '' };
     case 'building': return { said: 'The survey is being drawn; the sheet asks again every few seconds.', run: '' };
-    case 'needs_rebuild': return { said: 'The index is out of date: run', run: hint || 'siftd embed' };
-    case 'empty': return { said: 'The index holds nothing yet: run', run: hint || 'siftd embed' };
-    default: return { said: 'Nothing is surveyed: run', run: hint || 'siftd embed' };
+    case 'needs_rebuild': why = 'The index is out of date:'; break;
+    case 'empty': why = 'The index holds nothing yet:'; break;
+    default: why = 'Nothing is surveyed:';
   }
+  return hint.trim() !== '' ? { said: why, run: hint } : { said: `${why} run`, run: 'siftd embed' };
 }
 
 function placesOn(stack: string, draft: string, survey: string): Set<number> {

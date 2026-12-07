@@ -50,12 +50,16 @@ test('not ready, or malformed, is read as nothing on the sheet, never half a she
   expect(toAtlas(null, 5).status).toBe('missing');
 });
 
-test('the sheet says what to run when there is nothing on it, and nothing when there is', () => {
+test('the sheet says what to do when there is nothing on it, and nothing when there is', () => {
   expect(sayOf('ready', '')).toEqual({ said: '', run: '' });
   expect(sayOf('', '')).toEqual({ said: '', run: '' });
-  expect(sayOf('no_index', 'siftd embed')).toEqual({ said: 'Nothing is surveyed: run', run: 'siftd embed' });
+  // The server's hint is shown as it was sent, a command or a sentence; "run" is the UI's own, for no hint.
+  expect(sayOf('no_index', 'siftd embed')).toEqual({ said: 'Nothing is surveyed:', run: 'siftd embed' });
+  expect(sayOf('no_index', "configure embed.backend and run 'siftd embed'")).toEqual({ said: 'Nothing is surveyed:', run: "configure embed.backend and run 'siftd embed'" });
+  expect(sayOf('needs_rebuild', 'siftd embed --rebuild')).toEqual({ said: 'The index is out of date:', run: 'siftd embed --rebuild' });
   expect(sayOf('missing', '')).toEqual({ said: 'Nothing is surveyed: run', run: 'siftd embed' });
   expect(sayOf('needs_rebuild', '')).toEqual({ said: 'The index is out of date: run', run: 'siftd embed' });
+  expect(sayOf('empty', ' ')).toEqual({ said: 'The index holds nothing yet: run', run: 'siftd embed' });
   expect(sayOf('building', '')).toEqual({ said: 'The survey is being drawn; the sheet asks again every few seconds.', run: '' });
 });
 
