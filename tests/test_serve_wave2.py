@@ -93,6 +93,18 @@ def _fresh_atlas_memory():
     clear_atlas_cache()
 
 
+@pytest.fixture
+def backend():
+    """A usable embedding backend, which the atlas and related need as search does; ``backend.undo()`` takes it away."""
+    from fakes.embedding_corpus import use_backend
+    from fakes.embeddings import FakeBackend
+
+    with pytest.MonkeyPatch.context() as mp:
+        use_backend(mp, FakeBackend())
+        yield mp
+
+
+@pytest.mark.usefixtures("backend")
 class TestAtlas:
     def test_the_sheet_has_the_wires_shape(self, archive, client):
         r = client.get("/api/v1/atlas")
@@ -142,11 +154,25 @@ class TestAtlas:
             related = c.get(f"/api/v1/conversations/{alternate.ids['orchard0']}/related")
         assert atlas.status_code == related.status_code == 200
         body = atlas.json()
-        assert (body["status"], "hint" in body, body["index"]) == ("no_index", False, None)
+        hint = "configure db.path and embed.db_path for this corpus"
+        assert (body["status"], body["hint"], body["index"]) == ("no_index", hint, None)
         assert body["unplaced"]["count"] == len(alternate.ids)
         assert (related.json()["status"], related.json()["related"]) == ("no_index", [])
 
+    def test_with_embeddings_off_there_is_no_atlas_and_no_related(self, archive, client, backend):
+        from siftd.config import set_config
 
+        backend.undo()
+        set_config("embed.backend", "off")
+        body = client.get("/api/v1/atlas").json()
+        hint = "configure embed.backend and run 'siftd embed'"
+        assert (body["status"], body["hint"], body["index"], body["layout"]) == ("no_index", hint, None, None)
+        assert body["points"]["ids"] == [] and body["unplaced"]["count"] == len(archive.ids)
+        related = client.get(f"/api/v1/conversations/{archive.ids['orchard0']}/related").json()
+        assert (related["status"], related["related"]) == ("no_index", [])
+
+
+@pytest.mark.usefixtures("backend")
 class TestRelated:
     def test_neighbours_with_kin_flagged_or_left_out(self, archive, client):
         cid = archive.ids["lighthouse1"]

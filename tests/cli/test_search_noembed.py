@@ -20,7 +20,7 @@ from siftd.domain.search_types import SearchView
 def _route_embed_db(monkeypatch, tmp_path):
     """Point resolve_embed_db at tmp_path/embed.db for the whole module."""
     p = tmp_path / "embed.db"
-    monkeypatch.setattr("siftd.cli.search.resolve_embed_db", lambda _db: p)
+    monkeypatch.setattr("siftd.paths.resolve_embed_db", lambda _db, _explicit=None: p)
 
 
 def make_args(**kwargs):
@@ -218,9 +218,7 @@ def test_enrich_exchanges(tmp_path):
 
 def test_search_semantic_unpaired_db_errors(test_db, monkeypatch, capsys):
     """Semantic search with an unpaired DB errors out."""
-    from siftd.paths import resolve_embed_db
-
-    monkeypatch.setattr("siftd.cli.search.resolve_embed_db", resolve_embed_db)
+    monkeypatch.setattr("siftd.paths.resolve_embed_db", lambda _db, _explicit=None: None)
     args = make_args(query=["x"], db=str(test_db), mode="semantic")
     assert cmd_search(args) == 1
     assert "no paired embeddings database" in capsys.readouterr().err
@@ -302,7 +300,7 @@ def test_cmd_search_config_error_is_clean(test_db, tmp_path, monkeypatch, capsys
     embed = tmp_path / "embed.db"
     embed.write_text("x")
     monkeypatch.setattr("siftd.embeddings.embeddings_available", lambda: True)
-    monkeypatch.setattr("siftd.cli.search.resolve_embed_db", lambda _db: embed)
+    monkeypatch.setattr("siftd.paths.resolve_embed_db", lambda _db, _explicit=None: embed)
     monkeypatch.setattr(
         "siftd.api.dispatch.execute",
         lambda op: (_ for _ in ()).throw(

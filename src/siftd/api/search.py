@@ -15,7 +15,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from statistics import mean as _mean
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
 from siftd.domain.progress import ProgressSink
 from siftd.domain.search_types import (
@@ -1039,6 +1039,40 @@ class EmbeddingsRequiredError(UserInputError):
     def __init__(self, mode: str) -> None:
         self.mode = mode
         super().__init__(f"mode {mode!r} requires embeddings")
+
+
+@dataclass(frozen=True)
+class SemanticIndex:
+    """Whether embeddings are enabled for a database: its index, or what is missing.
+
+    ``path`` is set only when they are. Otherwise ``missing`` names the first
+    thing lacking: ``"pairing"`` (an alternate database with no paired index),
+    ``"backend"`` (no usable ``embed.backend``: unset, ``off``, or not
+    installed) or ``"index"`` (none built yet).
+    """
+
+    path: Path | None
+    missing: Literal["pairing", "backend", "index"] | None = None
+
+
+def semantic_index(db_path: Path, embed_db: Path | None = None) -> SemanticIndex:
+    """Whether embeddings are enabled for ``db_path``: the test search goes semantic on.
+
+    ``has_embeddings`` for :func:`resolve_search_mode` is ``path is not None``,
+    and the atlas and related conversations answer only when it is. Enabled
+    means a usable backend (:func:`embeddings_available`) and an existing index
+    paired with the database (:func:`siftd.paths.resolve_embed_db`).
+    """
+    from siftd.paths import resolve_embed_db
+
+    path = resolve_embed_db(db_path, embed_db)
+    if path is None:
+        return SemanticIndex(None, "pairing")
+    if not embeddings_available():
+        return SemanticIndex(None, "backend")
+    if not path.exists():
+        return SemanticIndex(None, "index")
+    return SemanticIndex(path)
 
 
 def resolve_search_mode(requested: str, *, has_embeddings: bool) -> str:

@@ -5,6 +5,8 @@ import time
 
 import pytest
 from fakes.archive import TOPICS, build_archive, write_index
+from fakes.embedding_corpus import use_backend
+from fakes.embeddings import FakeBackend
 
 from siftd.api import atlas as atlas_api
 from siftd.storage.embeddings import open_embeddings_db, set_meta
@@ -15,6 +17,14 @@ def _fresh_memory():
     atlas_api.clear_atlas_cache()
     yield
     atlas_api.clear_atlas_cache()
+
+
+@pytest.fixture(autouse=True)
+def backend():
+    """A usable embedding backend, which the atlas needs as search does; ``backend.undo()`` takes it away."""
+    with pytest.MonkeyPatch.context() as mp:
+        use_backend(mp, FakeBackend())
+        yield mp
 
 
 @pytest.fixture
@@ -78,9 +88,25 @@ class TestStatus:
         configured.parent.mkdir(parents=True, exist_ok=True)
         configured.write_bytes(b"unrelated index")
         a = atlas_api.get_atlas(db_path=archive.db)
-        assert (a.status, a.hint, a.index, a.ids) == ("no_index", None, None, [])
+        hint = "configure db.path and embed.db_path for this corpus"
+        assert (a.status, a.hint, a.index, a.ids) == ("no_index", hint, None, [])
         assert len(a.unplaced) == len(archive.ids)
         r = atlas_api.related_conversations(archive.ids["orchard0"], db_path=archive.db)
+        assert (r.status, r.related) == ("no_index", [])
+
+    @pytest.mark.parametrize("setting", ["off", None], ids=["off", "unset"])
+    def test_without_an_embedding_backend_there_is_no_atlas(self, archive, backend, setting):
+        """As search falls back to keywords, the atlas and related answer ``no_index`` over a good index."""
+        from siftd.config import set_config
+
+        backend.undo()
+        if setting:
+            set_config("embed.backend", setting)
+        a = _atlas(archive)
+        hint = "configure embed.backend and run 'siftd embed'"
+        assert (a.status, a.hint, a.index, a.ids, a.places) == ("no_index", hint, None, [], [])
+        assert len(a.unplaced) == len(archive.ids)
+        r = atlas_api.related_conversations(archive.ids["orchard0"], db_path=archive.db, embed_db=archive.embed_db)
         assert (r.status, r.related) == ("no_index", [])
 
 

@@ -3,10 +3,13 @@
 ``GET /api/v1/atlas`` reads :func:`get_atlas`; ``GET /api/v1/conversations/{id}/related``
 reads :func:`related_conversations`. Both read the same per-conversation vectors,
 averaged from the index's loaded matrix (the one search scores:
-:func:`siftd.storage.embeddings.conversation_vectors`), which needs no embedding
-backend: only a query needs one, and neither asks one. Nor do they need the
-index's current schema: an index ``siftd embed`` has not yet upgraded is read as
-it is (:mod:`siftd.storage.atlas_vectors`).
+:func:`siftd.storage.embeddings.conversation_vectors`). Reading them calls no
+embedding backend, since neither asks a query, but both answer only when
+embeddings are enabled for the database, by the same test search goes semantic
+on (:func:`siftd.api.search.semantic_index`): with ``embed.backend`` unset or
+``off`` they answer ``no_index``, as search answers by keyword. Nor do they need
+the index's current schema: an index ``siftd embed`` has not yet upgraded is
+read as it is (:mod:`siftd.storage.atlas_vectors`).
 
 **Two cached layers, in memory and in** ``paths.cache_dir()``:
 
@@ -67,6 +70,11 @@ BASIS = "conversation-mean-centred"
 DUPLICATE_AT = 0.99
 HINT_EMBED = "siftd embed"
 HINT_REBUILD = "siftd embed --rebuild"
+HINTS_WITHOUT_INDEX: dict[str | None, str] = {
+    "pairing": "configure db.path and embed.db_path for this corpus",
+    "backend": "configure embed.backend and run 'siftd embed'",
+    "index": HINT_EMBED,
+}
 _FORMAT = 1
 
 
@@ -875,20 +883,22 @@ def get_atlas(
 
     Never raises for a missing or empty index: the status says what there is
     (``ready``, ``building``, ``no_index``, ``empty``, ``needs_rebuild``) and,
-    when there is something to run, ``hint`` says what. The index read is the
-    one paired with ``db`` (:func:`siftd.paths.resolve_embed_db`): an alternate
-    database given no ``embed_db`` has none, so it is ``no_index`` with no hint.
+    when there is something to run, ``hint`` says what. The sheet is drawn only
+    when embeddings are enabled for ``db`` (:func:`siftd.api.search.semantic_index`,
+    the test search goes semantic on); otherwise it is ``no_index``, and the
+    hint names what is missing.
     """
+    from siftd.api.search import semantic_index
     from siftd.paths import db_path as default_db_path
-    from siftd.paths import resolve_embed_db
 
     db = db_path or default_db_path()
     if not db.exists():
         raise FileNotFoundError(f"Database not found: {db}")
-    embed = resolve_embed_db(db, embed_db)
+    index = semantic_index(db, embed_db)
     ground = _ground(db, owner)
+    embed = index.path
     if embed is None:
-        return Atlas(status="no_index", unplaced=list(ground.ids))
+        return Atlas(status="no_index", hint=HINTS_WITHOUT_INDEX[index.missing], unplaced=list(ground.ids))
     info = _read_index(embed, background=True)
     if info.status == "building":
         return Atlas(status="building", index=_index_block(info, ground, None, db))
@@ -967,8 +977,8 @@ def related_conversations(
     taking ``n`` (1 to 50).
     """
     from siftd.api.conversations import resolve_entity_id
+    from siftd.api.search import semantic_index
     from siftd.paths import db_path as default_db_path
-    from siftd.paths import resolve_embed_db
     from siftd.storage.sqlite import open_database
     from siftd.storage.survey import kin_of
 
@@ -988,7 +998,7 @@ def related_conversations(
     finally:
         conn.close()
 
-    embed = resolve_embed_db(db, embed_db)
+    embed = semantic_index(db, embed_db).path
     if embed is None:
         return Related(id=cid, status="no_index")
     info = _read_index(embed)

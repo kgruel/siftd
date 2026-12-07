@@ -6,9 +6,8 @@ from typing import TYPE_CHECKING, Annotated, Any, Literal
 from painted import Fidelity
 from pydantic import Field
 
-from siftd.api import embeddings_available
 from siftd.api.dispatch import Operation, execute_for_render
-from siftd.api.search import EmbeddingsRequiredError, resolve_search_mode, search_view
+from siftd.api.search import EmbeddingsRequiredError, resolve_search_mode, search_view, semantic_index
 from siftd.dateparse import DATE_VOCABULARY, parse_date
 from siftd.errors import UserInputError
 from siftd.mcp import bounded_result, fits_result_budget
@@ -103,7 +102,7 @@ def register_search(server: "FastMCP", db: Path) -> None:
                     "This database has no configured embedding index. Use auto or fts, "
                     "or configure db.path and embed.db_path for this corpus."
                 )
-            has_embeddings = mode != "fts" and embed_db is not None and embed_db.exists() and embeddings_available()
+            has_embeddings = mode != "fts" and semantic_index(db).path is not None
             try:
                 resolved_mode = resolve_search_mode(mode, has_embeddings=has_embeddings)
             except EmbeddingsRequiredError as exc:
