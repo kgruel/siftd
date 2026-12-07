@@ -1464,7 +1464,9 @@ def hybrid_search(
     Args:
         q: Search query string.
         db_path: Path to main database.
-        embed_db: Path to embeddings database. Required for hybrid/semantic modes.
+        embed_db: Path to embeddings database. Defaults to the one paired with
+            ``db_path``; an alternate database has none, so hybrid/semantic raise
+            :class:`EmbeddingsRequiredError` there unless one is given.
         n: Desired result count after all processing.
         mode: "hybrid" (FTS5 recall narrows candidates, embeddings rerank), "fts"
             (keyword only), "semantic" (vector only).
@@ -1522,10 +1524,12 @@ def hybrid_search(
 
     # --- Hybrid / semantic modes need embeddings ---
     from siftd.embeddings.indexer import SCHEMA_VERSION
-    from siftd.paths import embeddings_db_path as default_embed_db
+    from siftd.paths import resolve_embed_db
     from siftd.search import MAX_MMR_CANDIDATES
 
-    effective_embed_db = embed_db or default_embed_db()
+    effective_embed_db = resolve_embed_db(db_path, embed_db)
+    if effective_embed_db is None:
+        raise EmbeddingsRequiredError(mode)
     _backend = _resolve_search_backend(embed_backend)
     if recall is None:
         recall = _preset_recall(_backend)

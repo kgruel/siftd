@@ -11,7 +11,7 @@ from siftd.api.search import EmbeddingsRequiredError, resolve_search_mode, searc
 from siftd.dateparse import DATE_VOCABULARY, parse_date
 from siftd.errors import UserInputError
 from siftd.mcp import bounded_result, fits_result_budget
-from siftd.paths import db_path, embeddings_db_path
+from siftd.paths import resolve_embed_db
 from siftd.serialization.serve_fmt import render_search, serialize_caveats
 
 if TYPE_CHECKING:
@@ -22,7 +22,7 @@ def register_search(server: "FastMCP", db: Path) -> None:
     """Register search against the server's selected database."""
 
     # The configured vector index belongs to the configured conversation database.
-    embed_db = embeddings_db_path() if db.resolve() == db_path().resolve() else None
+    embed_db = resolve_embed_db(db)
 
     @server.tool()
     def search(

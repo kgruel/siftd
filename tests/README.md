@@ -117,9 +117,9 @@ docstring so its row is meaningful.
 
 | Directory | Test files | Test functions |
 |-----------|------------|----------------|
-| `tests/` | 242 | 4145 |
+| `tests/` | 242 | 4148 |
 | `tests/adapters/` | 24 | 509 |
-| `tests/architecture/` | 25 | 117 |
+| `tests/architecture/` | 26 | 120 |
 | `tests/cli/` | 32 | 715 |
 | `tests/fetch/` | 4 | 41 |
 | `tests/snapshots/` | 1 | 5 |
@@ -143,7 +143,7 @@ docstring so its row is meaningful.
 | [test_api_merge_edges.py](test_api_merge_edges.py) | 2 | — |
 | [test_api_migrations_edges.py](test_api_migrations_edges.py) | 2 | — |
 | [test_api_search_capture.py](test_api_search_capture.py) | 10 | Search-log capture at the api/search.py::search_view Operation (S2). |
-| [test_api_search_edges.py](test_api_search_edges.py) | 11 | — |
+| [test_api_search_edges.py](test_api_search_edges.py) | 12 | — |
 | [test_api_search_opens.py](test_api_search_opens.py) | 11 | Opened-signal linkage at api/conversations.py::get_conversation (S3). |
 | [test_api_sessions_edges.py](test_api_sessions_edges.py) | 1 | — |
 | [test_api_slice_edges.py](test_api_slice_edges.py) | 2 | — |
@@ -309,7 +309,7 @@ docstring so its row is meaningful.
 | [test_serve_delegation.py](test_serve_delegation.py) | 19 | Tests for serve/delegation.py — generalized CLI-to-serve delegation policy. |
 | [test_serve_delegation_edges.py](test_serve_delegation_edges.py) | 21 | — |
 | [test_serve_delegation_wire.py](test_serve_delegation_wire.py) | 15 | Tests for wire-format expansion + parity between CLI op params and serve routes. |
-| [test_serve_e2e_smoke.py](test_serve_e2e_smoke.py) | 49 | E2E smoke tests for the serve HTTP path. |
+| [test_serve_e2e_smoke.py](test_serve_e2e_smoke.py) | 50 | E2E smoke tests for the serve HTTP path. |
 | [test_serve_fmt.py](test_serve_fmt.py) | 8 | Tests for siftd.serialization.serve_fmt — serve-side JSON renderers. |
 | [test_serve_html_routes_edges.py](test_serve_html_routes_edges.py) | 8 | — |
 | [test_serve_html_routes_stepup.py](test_serve_html_routes_stepup.py) | 9 | — |
@@ -317,7 +317,7 @@ docstring so its row is meaningful.
 | [test_serve_push_concurrency.py](test_serve_push_concurrency.py) | 6 | A push must not own the server's event loop, and must not queue behind itself. |
 | [test_serve_routes_edges.py](test_serve_routes_edges.py) | 25 | — |
 | [test_serve_routes_stepup.py](test_serve_routes_stepup.py) | 8 | — |
-| [test_serve_swiss_shell.py](test_serve_swiss_shell.py) | 84 | Serve-lane tests for the Swiss shell + folio/stub routes (Phase B slice 1). |
+| [test_serve_swiss_shell.py](test_serve_swiss_shell.py) | 85 | Serve-lane tests for the Swiss shell + folio/stub routes (Phase B slice 1). |
 | [test_serve_tags_visible.py](test_serve_tags_visible.py) | 2 | Route test: GET /api/v1/tags?visible=activity enriches with the activity spark. |
 | [test_serve_ui.py](test_serve_ui.py) | 36 | Tests for the prebuilt web UI: its static host and the row data it asks for. |
 | [test_serve_wave2.py](test_serve_wave2.py) | 15 | Routes the web UI's atlas and X-Ray read: per-turn metrics, the atlas, related, files and an unlogged search. |
@@ -410,6 +410,7 @@ docstring so its row is meaningful.
 | [architecture/test_contracts.py](architecture/test_contracts.py) | 9 | CLI behavior contract tests. |
 | [architecture/test_csp_fitness.py](architecture/test_csp_fitness.py) | 6 | CSP fitness functions (T1 + T2 of docs/dev/serve-browser-testing.md). |
 | [architecture/test_dedup_cardinality.py](architecture/test_dedup_cardinality.py) | 2 | A `"file"`-strategy adapter yields at most one conversation per source. |
+| [architecture/test_default_index_resolution.py](architecture/test_default_index_resolution.py) | 3 | The configured embeddings index is reached through the pairing resolver; the sites that name it are enumerated. |
 | [architecture/test_docs_surface.py](architecture/test_docs_surface.py) | 4 | User-facing documentation surface stays indexed, link-valid, and faithful to the CLI. |
 | [architecture/test_doctor_imports.py](architecture/test_doctor_imports.py) | 2 | Doctor checks reach what siftd.embeddings re-exports through the package. |
 | [architecture/test_event_order.py](architecture/test_event_order.py) | 3 | One definition of event order; every reader that orders events asks it. |

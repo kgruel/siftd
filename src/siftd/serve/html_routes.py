@@ -1044,15 +1044,13 @@ def ui_meta(
 
     from html import escape
 
-    from siftd.api import embeddings_available
-    from siftd.api.search import SEARCH_MODES, SEARCH_VIEWS
+    from siftd.api.search import SEARCH_MODES, SEARCH_VIEWS, semantic_index
     from siftd.api.stats import list_models, list_tools, list_workspaces
     from siftd.api.tags import list_tags
-    from siftd.paths import embeddings_db_path
 
     owner_facet = owner or ""  # the user-supplied owner FACET (prefilled below)
     owner = _effective_owner(request, None)
-    has_embed = embeddings_available() and embeddings_db_path().exists()
+    has_embed = semantic_index(db_path).path is not None
 
     model_names: list[str] = []
     try:
@@ -1282,18 +1280,17 @@ def _find_search_fragment(
     """
     import sqlite3
 
-    from siftd.api import embeddings_available
     from siftd.api.search import (
         EmbeddingsRequiredError,
         resolve_search_mode,
         search_view,
+        semantic_index,
     )
     from siftd.domain.search_types import SearchView
-    from siftd.paths import embeddings_db_path
 
-    has_embed = embeddings_available() and embeddings_db_path().exists()
+    index = semantic_index(db_path)
     try:
-        engine = resolve_search_mode(mode, has_embeddings=has_embed)
+        engine = resolve_search_mode(mode, has_embeddings=index.path is not None)
     except (EmbeddingsRequiredError, ValueError):
         # An explicit semantic/hybrid request against a server without
         # embeddings degrades to keyword search rather than erroring the pane.
@@ -1306,6 +1303,7 @@ def _find_search_fragment(
         return search_view(
             term,
             db_path=db_path,
+            embed_db=index.path,
             n=n,
             mode=eng,
             view=view,

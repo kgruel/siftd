@@ -795,7 +795,7 @@ Unified search pipeline — FTS5, semantic, or hybrid.
 
 - `q`: Search query string.
 - `db_path`: Path to main database.
-- `embed_db`: Path to embeddings database. Required for hybrid/semantic modes.
+- `embed_db`: Path to embeddings database. Defaults to the one paired with ``db_path``; an alternate database has none, so hybrid/semantic raise :class:`EmbeddingsRequiredError` there unless one is given.
 - `n`: Desired result count after all processing.
 - `mode`: "hybrid" (FTS5 recall narrows candidates, embeddings rerank), "fts" (keyword only), "semantic" (vector only).
 - `rerank`: "mmr" for diversity reranking of the vector list, "relevance" for pure cosine order.

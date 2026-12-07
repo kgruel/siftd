@@ -1288,6 +1288,7 @@ def search_route(
             EmbeddingsRequiredError,
             resolve_search_mode,
             search_view,
+            semantic_index,
         )
     except ImportError:
         return Response(
@@ -1297,17 +1298,13 @@ def search_route(
 
     owner = _effective_owner(request, owner)
 
-    # Resolve the engine and report the concrete value back via the envelope.
-    # embeddings_available comes through the api boundary (serve must not import
-    # siftd.embeddings directly — see tests/architecture/test_imports.py).
-    from siftd.api import embeddings_available
-    from siftd.paths import embeddings_db_path
-
-    has_embed = embeddings_available() and embeddings_db_path().exists()
+    # Resolve the engine on the served database's own index and report the
+    # concrete value back via the envelope.
+    index = semantic_index(db_path)
     if requested_mode is None:
         requested_mode = mode
     try:
-        mode = resolve_search_mode(mode, has_embeddings=has_embed)
+        mode = resolve_search_mode(mode, has_embeddings=index.path is not None)
     except EmbeddingsRequiredError as e:
         return Response(
             content={"error": f"mode {e.mode!r} requires embeddings (configure embed.backend and run 'siftd embed')"},
@@ -1318,7 +1315,7 @@ def search_route(
     try:
         return _dispatch(
             "/api/v1/search", "GET", search_view,
-            {"q": q, "db_path": db_path, "n": n, "recall": recall,
+            {"q": q, "db_path": db_path, "embed_db": index.path, "n": n, "recall": recall,
              "mode": mode, "requested_mode": requested_mode, "workspace": workspace,
              "model": model, "since": since, "before": before,
              "exclude_active": exclude_active,

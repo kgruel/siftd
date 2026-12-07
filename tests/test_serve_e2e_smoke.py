@@ -756,14 +756,15 @@ class TestRequestBodySizeLimit:
 # ---------------------------------------------------------------------------
 
 
-def _init_empty_embed_db():
-    """Create an initialized, empty embeddings DB at the sandboxed default path.
+def _init_empty_embed_db(db: Path) -> None:
+    """Make ``db`` the configured database, with an initialized, empty index at the sandboxed default path.
 
-    The search route resolves the *server's* default embeddings DB (embed_db is
-    wire-excluded), which `_sandbox_db_home` redirects into tmp. Hybrid/semantic
-    searches raise FileNotFoundError (-> 404) when that DB is absent; these
-    wire-contract tests assert the route accepts the mode, so they need the DB
-    to exist — empty is enough (missing index metadata degrades with a warning).
+    The search route reads only the index paired with the database it serves
+    (embed_db is wire-excluded); the configured database's is the default path,
+    which `_sandbox_db_home` redirects into tmp. Hybrid/semantic searches answer
+    400 without one; these wire-contract tests assert the route accepts the mode,
+    so they need it to exist — empty is enough (missing index metadata degrades
+    with a warning).
 
     No-op without the [embed] extra (storage.embeddings imports numpy at module
     level): the route 501s before resolving the DB path, so it isn't needed.
@@ -776,6 +777,7 @@ def _init_empty_embed_db():
     except ImportError:
         return
 
+    set_config("db.path", str(db))
     set_config("embed.backend", "fastembed")
     open_embeddings_db(embeddings_db_path()).close()
 
@@ -849,8 +851,8 @@ class TestSearchModeWireContract:
     @pytest.mark.embeddings
     def test_search_mode_hybrid_accepted(self, tmp_path):
         """mode=hybrid is accepted by the route (backward-compat check)."""
-        _init_empty_embed_db()
         db, _ = _make_multi_turn_db(tmp_path / "team.db")
+        _init_empty_embed_db(db)
         app = create_app(db_path=db, auth_config=None)
         with TestClient(app) as client:
             resp = client.get(
@@ -862,8 +864,8 @@ class TestSearchModeWireContract:
     @pytest.mark.embeddings
     def test_search_mode_semantic_accepted(self, tmp_path):
         """mode=semantic is accepted by the route (backward-compat check)."""
-        _init_empty_embed_db()
         db, _ = _make_multi_turn_db(tmp_path / "team.db")
+        _init_empty_embed_db(db)
         app = create_app(db_path=db, auth_config=None)
         with TestClient(app) as client:
             resp = client.get(
@@ -884,6 +886,36 @@ class TestSearchModeWireContract:
         assert resp.status_code == 200, (
             f"mode=fts must return 200 without embeddings; got {resp.status_code}: {resp.text}"
         )
+
+    def test_a_server_on_an_alternate_database_never_searches_the_configured_index(self, tmp_path, monkeypatch):
+        """The configured corpus's index exists and a backend is usable, but it belongs to another database."""
+        from conftest import make_db
+        from fakes.embedding_corpus import make_corpus
+
+        from siftd.api import search as search_api
+        from siftd.api.ingest import run_rebuild_fts
+
+        (tmp_path / "configured").mkdir()
+        make_corpus(tmp_path / "configured", monkeypatch)
+        alternate = make_db(tmp_path / "alternate.db", conversations=[
+            dict(external_id="other", prompt_text="needle", response_text="elsewhere"),
+        ])
+        run_rebuild_fts(db_path=alternate)
+        opened: list[Path] = []
+        real_open = search_api.open_embeddings_db
+
+        def spy(path, **kwargs):
+            opened.append(Path(path))
+            return real_open(path, **kwargs)
+
+        monkeypatch.setattr(search_api, "open_embeddings_db", spy)
+        with TestClient(create_app(db_path=alternate, auth_config=None)) as client:
+            auto = client.get("/api/v1/search", params={"q": "needle"})
+            semantic = client.get("/api/v1/search", params={"q": "needle", "mode": "semantic"})
+
+        assert opened == []
+        assert (auto.status_code, auto.json()["mode"], auto.json()["result_count"]) == (200, "fts", 1)
+        assert semantic.status_code == 400
 
     def test_semantic_search_returns_compat_remedy_in_the_existing_error_field(self, tmp_path, monkeypatch):
         from fakes.embedding_corpus import as_v2, make_corpus
