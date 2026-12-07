@@ -55,6 +55,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A search result's file references now include Pi's file calls (which name the path `path`) and Antigravity's (`read_file`, `edit_file`, `write_file`, with `Path`), not only Claude Code's: about a third of the file touches on a real archive were missing.
 - `GET /api/v1/conversations/{id}` no longer records an "opened" signal for a refetch of a window of the conversation (`anchor` set): the web reader asks for windows of a conversation it already has open, and each was being counted as another open of whatever search had last listed it.
 - `GET /api/v1/conversations?search=` answers 400 with an error body, instead of 500, when the search is not a valid FTS5 expression (an unbalanced parenthesis or quote, a bare `AND`).
+- `serve.rate_limit_per_minute`, `serve.allow_live_endpoints` and `serve.trusted_proxies`, which `siftd serve` already read, are declared in the config schema: `siftd config set` accepts them, a config that sets them no longer warns of an unknown key, and `docs/reference/config.md` lists them. `serve.trusted_proxies` is a comma-separated string; a TOML array was never read, and now draws a type warning instead.
 
 ## [0.16.0] - 2026-12-01
 

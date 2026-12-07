@@ -178,6 +178,15 @@ _CONFIG_SCHEMA: list[_SchemaEntry] = [
                  "(--ui overrides it; experimental)", ""),
     _SchemaEntry("serve.request_max_body_size", "int or size string", _is_size_like,
                  "Maximum request body size (e.g. '500MB', '1GB', bytes as int). Uses SI prefixes (1 MB = 1 000 000 bytes) matching Caddy. Must be changed in lockstep with Caddyfile request_body max_size.", "500MB"),
+    _SchemaEntry("serve.rate_limit_per_minute", "int", _is_int_like,
+                 "Requests one client may make per minute, keyed by its real IP (X-Forwarded-For only from "
+                 "serve.trusted_proxies); 0 disables the limit. /static and /api/v1/health are exempt.", "600"),
+    _SchemaEntry("serve.allow_live_endpoints", "bool", _is_bool_like,
+                 "Show the server host's live sessions (/follow and the Sessions view's live zone), which no "
+                 "owner scoping covers. Unset: on for a loopback bind, off for any other.", ""),
+    _SchemaEntry("serve.trusted_proxies", "string", _is_str,
+                 "Comma-separated proxy IPs whose X-Forwarded-For names the client (for the rate limit and "
+                 "the push and audit logs). A TOML array is not read. Unset trusts no proxy.", ""),
     # Serve auth — static_token, OIDC, or introspection
     _SchemaEntry("serve.auth.static_token", "string", _is_str,
                  "Static bearer token the SERVER validates against (supports env:VAR syntax)", ""),
