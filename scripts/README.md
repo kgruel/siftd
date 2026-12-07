@@ -26,7 +26,7 @@ current command list.
 |---------|-------------|
 | [agent-close](agent-close.sh) | Cleanup agent worktrees after merge |
 | [agent](agent.sh) | Launch agent in a worktree with prompt template |
-| [browser-smoke](browser-smoke.sh) | Run the real-browser CSP smoke (T3) against a from-source server |
+| [browser-smoke](browser-smoke.sh) | Run the real-browser CSP smoke (T3), or the sign-in check, against a from-source server |
 | [check](check.sh) | Run lint + test + optional lanes (CI equivalent, quiet by default) |
 | [docs](docs.sh) | Generate docs; --check fails if the result is not staged or committed |
 | [gen-adapter-fixture](gen-adapter-fixture.sh) | Generate or update tests/fixtures/adapters/<adapter>/<case>/expected.json |

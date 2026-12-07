@@ -212,7 +212,8 @@ field is a short strip of the grains instead of the stage.
 | `shapes.contract` | The seam: every shape a source answers with. |
 | `app.tamber` | The palette: concrete and Prussian slate by Day, the cyanotype bath and chalk by Night; pyrite for what is kept, moss the one living accent, a mineral ore per lab ("Identity", below). |
 | `app.ts` | Wiring only: the sources, the grants, and the surfaces handed to `lib/field`, `lib/atlas` and `lib/plates`. |
-| `lib/corpus.ts` | Loads every conversation once (`/api/v1/conversations?visible=opening,harness,lineage,timing,economy`) and answers each sift from memory. Only a text mesh asks the server; a `~` mesh asks `/api/v1/search?mode=auto`, once, on Return. |
+| `lib/corpus.ts` | Loads every conversation once (`/api/v1/conversations?visible=opening,harness,lineage,timing,economy`) and answers each sift from memory. Only a text mesh asks the server; a `~` mesh asks `/api/v1/search?mode=auto`, once, on Return. Every request goes through `send`, the one place a bearer is put on and a 401 is mended; a refusal is a `Refusal` (its `reason` is `signin` for a 401). |
+| `lib/auth.ts` | Sign-in as the data module sees it: the bearer for a same-origin `/api/v1/` path and nothing else (`bearerFor`), one refresh after a 401 (`mend`), and the `signin`, `enter` and `leave` sources. The flow is siftd's `/static/oidc.js`, shared with the htmx UI and loaded by `app.json`'s head; this reads only its page global, `siftdAuth`. |
 | `lib/mesh.ts` | The mesh grammar above. |
 | `lib/table.ts` | The geometry: the only place a length is decided, so the columns and the grains land on the same numbers. Also where every grain rests: the mounds (`placeMounds`, `pour`), the dense horizon and its jewels (`horizonOf`), the bays (`pileBays`: `beadPile`, `mound`, `plateDrift`). |
 | `lib/sift.ts` | The `sift` source: meshes, shares and the strip's `+N`, rows (a parent and its kept sub-agents folded into one), the tray, hints, a bay's readout and lift note (`readoutOf`). |
@@ -1567,15 +1568,25 @@ main thread):
   photographs the card's own address in headless Chromium.
 - Markdown is rendered by a WebAssembly module, so `siftd serve --ui` adds
   `'wasm-unsafe-eval'` to its Content-Security-Policy (and only then).
+- **A data module cannot see the page's `location`, `history`, `document` or
+  storage**: the bundler hands it `undefined` for each, even through
+  `globalThis`. Any other page global it can read, and call in the page. Its
+  `fetch` is Exact's admission wrapper over the page's, captured when the app
+  boots, so a later wrapper on `window.fetch` never sees its requests. That is
+  why sign-in is a plain script in the head (`/static/oidc.js`, which owns the
+  address and sessionStorage) and the token is put on in `send`
+  (`lib/corpus.ts`) from its one global, `siftdAuth`.
 
 ## Not here yet
 
 - **Live sessions.** The server has no JSON route for them. A ride-along of
   Wave 2, cut.
-- **Sign-in.** The UI sends no token (so the Atlas, which asks the server, is
-  also closed on an authenticated one). It works against `siftd serve --no-auth`
-  or a server with no `[serve.auth]`; against an authenticated server every read
-  is refused and the page says the archive is not answering.
+- **Signing in with a pasted token.** On a server whose `[serve.auth]` offers
+  no browser sign-in (a static token, introspection, or an issuer without
+  `browser_client_id`), the sign-in panel says so and has no key; the htmx UI
+  takes a pasted token there, this one does not yet.
+- **Signing out of the IdP.** `sign out` forgets the page's tokens; the IdP's
+  own session stays, so `sign in` may come straight back without a prompt.
 - **Packaging.** `ui/dist` is not in the wheel. Shipping it means either
   committing the build or giving CI an Exact checkout.
 - **Lighting a share across every plate** when one is pointed at on the assay.
@@ -1666,7 +1677,7 @@ main thread):
   paths such as `-users-kaygee-code-siftd--7`; both reach the sheet and the
   list as they are.
 - **The Atlas on the owner's server.** It needs its own embeddings index (about
-  half was built when this was written), and the UI a way to sign in.
+  half was built when this was written).
 - **Display-P3 field canvases.** Tried and reverted ("Exact"): a P3 bitmap cost
   a pointer move about 1.5 ms more at device scale 2.
 - **Isolated preview services.** The preview services share the project's

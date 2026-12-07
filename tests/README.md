@@ -29,6 +29,7 @@ truth from `.github/workflows/ci.yml`, not an aspiration.
 | Serve tests (across `tests/`, `mark.serve`) | HTTP routes, auth, delegation wire parity, Swiss UI renderers, e2e TestClient smoke | `serve` | `./dev test-serve`, `./dev test-all` | `test-with-serve` (3.12) |
 | Slow tests (`mark.slow`) | Tests >10s: real-subprocess sync e2e and similar | `slow` | `./dev test-slow` | `test-slow` (3.12) |
 | `tests/browser_smoke/` (`smoke.py`) | T3 real-browser CSP smoke: headless Chromium over CDP | none — standalone script | `./dev browser-smoke` | **none** — no CI job runs it |
+| `tests/browser_smoke/` (`signin.py`) | Browser sign-in through both web UIs against a fake OIDC issuer on loopback; needs a built Sieve | none — standalone script | `./dev browser-smoke --signin` | **none** — no CI job runs it |
 
 Two caveats worth internalizing. First, every pytest lane job in `ci.yml` is
 unconditional — it runs on pull requests, main pushes, and the publish call
@@ -36,9 +37,12 @@ alike. The `slow` lane was once gated on `github.event_name ==
 'workflow_call'`, which a called workflow never sees (it gets the caller's
 event), so it silently never ran. `tests/test_ci_lanes.py` keeps lane jobs
 unconditional and each CI `-m` expression equal to its `./dev test*` script's
-marker. Second, the browser smoke is a standalone Python script, not a pytest
-marker, and nothing in `ci.yml` invokes it; it is a manual pre-merge check for
-serve UI / CSP work (`docs/dev/serve-browser-testing.md`). `tests/architecture/test_csp_fitness.py`
+marker. Second, the browser smoke and the sign-in check are standalone Python
+scripts, not pytest markers, and nothing in `ci.yml` invokes them; they are
+manual pre-merge checks for serve UI / CSP / sign-in work
+(`docs/dev/serve-browser-testing.md`). The sign-in check's contract half (one
+flow for both UIs, wired in each, public where it must be) is pytest:
+`test_serve_browser_login.py`, in the serve lane. `tests/architecture/test_csp_fitness.py`
 holds the T1/T2 CSP fitness functions that *do* run in CI (they `importorskip`
 litestar, so they execute in the serve/embed installs and skip in the base
 lane).
@@ -117,7 +121,7 @@ docstring so its row is meaningful.
 
 | Directory | Test files | Test functions |
 |-----------|------------|----------------|
-| `tests/` | 242 | 4150 |
+| `tests/` | 242 | 4151 |
 | `tests/adapters/` | 24 | 509 |
 | `tests/architecture/` | 26 | 120 |
 | `tests/cli/` | 32 | 715 |
@@ -301,7 +305,7 @@ docstring so its row is meaningful.
 | [test_serve_app_edges.py](test_serve_app_edges.py) | 3 | — |
 | [test_serve_auth_edges.py](test_serve_auth_edges.py) | 45 | — |
 | [test_serve_auth_focus.py](test_serve_auth_focus.py) | 1 | — |
-| [test_serve_browser_login.py](test_serve_browser_login.py) | 10 | Browser auth-code+PKCE login surface. |
+| [test_serve_browser_login.py](test_serve_browser_login.py) | 11 | Browser auth-code+PKCE login surface. |
 | [test_serve_client.py](test_serve_client.py) | 2 | Tests for the stdlib-only siftd-serve HTTP client. |
 | [test_serve_client_auth.py](test_serve_client_auth.py) | 9 | Client-side auth wiring in serve/client.py. |
 | [test_serve_client_edges.py](test_serve_client_edges.py) | 16 | — |

@@ -1,5 +1,6 @@
 import { expect, test } from 'bun:test';
 import { makeReader, took, inputText, outputText, type Deps } from '../lib/reader';
+import { Refusal } from '../lib/corpus';
 
 const rich = (n: number, from: number) => Array.from({ length: n }, (_, i) => ({
   timestamp: '2026-11-20T10:00:00Z', prompt: `Prompt ${from + i}`,
@@ -248,4 +249,11 @@ test('tag refusals are replies, never throws; empty names are not asked', async 
   expect(await reader.tag(['zz', 'x', 'apply'])).toEqual({ ok: false, error: 'no matching entities found' });
   const miss = setup(8, { postJson: async () => ({ results: [{ tag: 'x', status: 'not_found', count: 0 }] }) as any });
   expect((await miss.reader.tag(['c1', 'x', 'remove'])).ok).toBe(false);
+});
+
+test('a 403 on tagging says the sign-in may not tag, and changes no label', async () => {
+  const { reader } = setup(8, { postJson: async () => { throw new Refusal('Insufficient scope for write operation', 403); } });
+  const before = (await reader.transcript(['c1', '', 6, 0, 0])).tags;
+  expect(await reader.tag(['c1', 'keep', 'apply'])).toEqual({ ok: false, error: 'This sign-in does not permit tagging.' });
+  expect((await reader.transcript(['c1', '', 6, 0, 0])).tags).toEqual(before);
 });

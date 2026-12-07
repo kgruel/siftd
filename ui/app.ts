@@ -10,12 +10,13 @@ import { xray } from './lib/xray';
 import { files } from './lib/files';
 import { related } from './lib/related';
 import { swarm } from './lib/lineage';
+import { signin, enter, leave } from './lib/auth';
 
 const API: string = import.meta.env.SIFTD_API ?? '';
 configure(API);
 export const grants = 'net.fetch http:\nnet.fetch https:';
 
-const sources: Sources = { sift, quotes, transcript, callDetail, tag, assay, ...assaySources, fieldLens, fieldBrush, fieldLandings, fieldProbe, atlasView, atlasLens, atlasProbe, xray, files, related, swarm };
+const sources: Sources = { sift, quotes, transcript, callDetail, tag, assay, ...assaySources, fieldLens, fieldBrush, fieldLandings, fieldProbe, atlasView, atlasLens, atlasProbe, xray, files, related, swarm, signin, enter, leave };
 
 export const answer: Answer = (source, args, store, storage, native) =>
   sources[source](args, store, storage, native);

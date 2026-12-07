@@ -1,13 +1,15 @@
 """Browser auth-code+PKCE login surface.
 
 The browser is a client like the CLI: GET /auth/config advertises the PUBLIC
-OIDC params it needs to acquire a token, and the served shell loads the
-client-side flow from /static/oidc.js, then its sign-in UI from
-/static/auth.js. The server stays a pure validator — these tests assert the
-advertisement contract and that the shell wires the external scripts, not the
-flow itself (that runs in a browser).
+OIDC params it needs to acquire a token, and both web UIs load the one
+client-side flow, /static/oidc.js: the htmx shell before its own sign-in UI
+(/static/auth.js), the Sieve from its app.json head. The server stays a pure
+validator — these tests assert the advertisement contract and that each UI
+wires the shared script, not the flow itself (that runs in a browser:
+``./dev browser-smoke --signin``).
 """
 
+import json
 from pathlib import Path
 
 import pytest
@@ -115,11 +117,47 @@ def test_oidc_js_is_served_and_csp_clean(tmp_path):
 
 
 STATIC = Path(__file__).resolve().parents[1] / "src" / "siftd" / "serve" / "static"
+UI = Path(__file__).resolve().parents[1] / "ui"
 
 
-def test_one_flow():
-    """There is one PKCE flow and one token store, oidc.js; auth.js is the htmx UI's sign-in on top of it."""
+def test_one_flow_for_both_uis():
+    """There is one PKCE flow and one token store; neither UI grows its own.
+
+    auth.js is the htmx UI's sign-in on top of oidc.js; the Sieve reaches the
+    same flow through its page head (its data module cannot touch
+    sessionStorage) and its lib/auth.ts reads only ``siftdAuth``.
+    """
     auth_js = (STATIC / "auth.js").read_text()
     for flow in ("code_challenge", "grant_type", "siftd_token", "siftd_pkce", "/.well-known/"):
         assert flow not in auth_js, flow
     assert "window.siftdAuth" in auth_js
+    head = json.loads((UI / "app.json").read_text())["host"]["web"]["head"]
+    assert {"script": {"src": "/static/oidc.js"}} in head
+    for path in (UI / "lib").rglob("*.ts"):
+        sieve = path.read_text()
+        grown = [
+            flow
+            for flow in ("code_challenge", "grant_type", "siftd_token", "siftd_refresh", "/.well-known/")
+            if flow in sieve
+        ]
+        assert not grown, f"{path.relative_to(UI)} runs its own sign-in: {grown}"
+
+
+def test_a_built_ui_signs_in_without_a_bearer(tmp_path):
+    """With --ui and auth on, what a signed-out page needs to sign in is public, the data is not."""
+    dist = tmp_path / "dist"
+    dist.mkdir()
+    (dist / "shell.html").write_text('<!doctype html><script src="/static/oidc.js"></script>')
+    (dist / "routes.json").write_text(json.dumps({"routes": [{"name": "home", "pattern": "/"}]}))
+    db = tmp_path / "team.db"
+    create_database(db)
+    app = serve_app.create_app(
+        db_path=db,
+        auth_config={"issuer": "https://idp.example.com", "browser_client_id": "pub"},
+        ui_dir=dist,
+    )
+    with TestClient(app, raise_server_exceptions=False) as c:
+        assert c.get("/").status_code == 200
+        assert c.get("/static/oidc.js").status_code == 200
+        assert c.get("/auth/config").json()["enabled"] is True
+        assert c.get("/api/v1/conversations").status_code == 401

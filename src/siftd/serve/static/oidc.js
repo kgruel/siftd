@@ -8,8 +8,9 @@
  * the person there, exchanges the code on the way back, and keeps the tokens in
  * sessionStorage. The server never sees the exchange.
  *
- * It draws nothing. A UI builds its own sign-in on `window.siftdAuth`: the
- * htmx UI's is /static/auth.js.
+ * It draws nothing. Each UI builds its own sign-in on `window.siftdAuth`: the
+ * htmx UI in /static/auth.js, and the Sieve (ui/, loaded from its app.json
+ * head), whose data module cannot reach sessionStorage or location itself.
  *
  * A callback (`?code=…&state=…`) is taken as this script loads: the state is
  * checked and the address cleaned at once, before either UI reads it, and the

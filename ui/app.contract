@@ -1,4 +1,4 @@
-use Time, Viewport, Geo, Mesh, Share, Bin, Decade, Row, Hint, Sieve, Lens, Brush, FieldProbe, Landings, SoundHit, Quote, Transcript, Call, Reply, Assay, Aim, FloorSheet, AtlasView, AtlasProbe, XRayView, FilesView, RelatedView, SwarmView from "./shapes.contract"
+use Time, Viewport, Geo, Mesh, Share, Bin, Decade, Row, Hint, Sieve, Lens, Brush, FieldProbe, Landings, SoundHit, Quote, Transcript, Call, Reply, Account, Assay, Aim, FloorSheet, AtlasView, AtlasProbe, XRayView, FilesView, RelatedView, SwarmView from "./shapes.contract"
 use Stamp, Fact, Meta, Display, Key, Slab, KeyButton, KeySwitch, KeyPick, KeyOpen, KeyLink, KeyGlyph, KeyGlyphSwitch, KeyAim, KeyName, Glyph, Rivets, PanMark, plural, grouped, monoW, RowLine, Caret, KeyHeavy, LoupeCard from "./parts.contract"
 use Mark from "./marks.contract"
 use Reader from "./reader.contract"
@@ -230,6 +230,15 @@ component App
   resource plateAt = plateAim(aimPlate, aimX, aimY, aimX0, aimY0, aimDown, aimFocus, assay.seq) when weighing as shape Aim else empty()
   resource floorSheets = floors(floorsOpen, stack, live, weigh, viewport.width, time.utcOffset) with time.epochAtZero when weighing and floorsOpen != "" as shape FloorSheet[] else empty()
   mutation labelled as shape Reply queue refreshes sieve, script, assay then afterLabel
+  // Sign-in (lib/auth.ts): the sift was refused for want of it, who is signed in, and the two acts.
+  derive signinAsked = match failure(sieve) {
+    case some(f) => f.code == "signin",
+    case none => false
+  }
+  resource account = signin(signinAsked, sieve.ready) as shape Account else empty()
+  mutation entering as shape Reply
+  mutation leaving as shape Reply
+  derive enterError = match entering { case some(r) => r.error, case none => "" }
 
   derive still = viewport.prefersReducedMotion
   derive dark = viewport.prefersColorScheme == "dark"
@@ -562,6 +571,10 @@ component App
     nav = replace(back(nav), path("atlas") + query)
   action retry
     refresh sieve
+  action signIn
+    send entering = enter()
+  action signOut
+    send leaving = leave()
   action setWeigh(v: string)
     weigh = v
 
@@ -1012,7 +1025,7 @@ component App
       header appearance="none" display="flex" flex-direction=(wide ? "row" : "column") align-items=(wide ? "center" : "stretch") padding=(wide ? "0 28px 0 16px" : "0 16px") height=(wide ? 52 : 94) box-sizing="border-box" flex="none" border-bottom="1px solid var(--line)"
         row align-items="center" gap=(wide ? 20 : 10) flex=(wide ? 1 : "none") min-width=0 height=(wide ? 52 : 48)
           link href=(path("home") + query) display="flex" align-items="center" gap=8 flex="none" color="ink" text-decoration="none" aria-label="siftd: the sieve" testId="wordmark"
-            PanMark(size=(wide ? 25 : 24), state=(failed(sieve) ? "dashed" : sieve.ready and sieve.kept == 0 ? "empty" : "kept"))
+            PanMark(size=(wide ? 25 : 24), state=(signinAsked ? "empty" : failed(sieve) ? "dashed" : sieve.ready and sieve.kept == 0 ? "empty" : "kept"))
             text "siftd" class=Display font-size=(wide ? 21 : 19) line-height=1.2 letter-spacing="0.01em"
           nav appearance="none" display="flex" gap=4 flex="none" align-items="center" padding="2px 2px 2px 0" margin=(wide ? "0 0 0 -6px" : "0") aria-label="Faces of the pan"
             KeyLink(label="pan", href=(path("home") + query), tid="face-pan", current=(not weighing and not carding and not lost and not mapping and not fromAtlas), still=still)
@@ -1023,6 +1036,11 @@ component App
             Well(draft=draft, stack=stack, typing=typing, hintAt=hintAt, strikes=strikes, still=still, dark=dark, wide=true, reading=reading, edit=edit, commit=commit, began=began, ended=ended)
           else
             view flex=1 min-width=0
+          if account.on and not signinAsked
+            row align-items="center" gap=8 flex="none" min-width=0 testId="account"
+              if wide and account.who != ""
+                text account.who class=Meta max-width=200 white-space="nowrap" overflow="hidden" text-overflow="ellipsis" testId="signed-in-as"
+              KeyButton(label="sign out", said=(account.who != "" ? `Sign out ${account.who}` : "Sign out"), tip=(account.who != "" ? `Signed in as ${account.who}` : "Signed in"), tid="signout", still=still, press=signOut)
           if viewport.width >= 440
             KeySwitch(label=(soundOn ? "sound" : "quiet"), said="Sound", tip=(soundOn ? "Sound is on" : "Sound is off"), tid="sound", on=soundOn, still=still, press=toggleSound)
           KeyOpen(name="help", said="What you can write, and the keys", tip="", tid="help", open=help, still=still, press=toggleHelp)
@@ -1056,16 +1074,28 @@ component App
             Hints(hints=sieve.hints, at=hintAt, next=nextHint, wide=false, pick=toggle)
 
         if failed(sieve)
-          column gap=14 padding=48 align-items="flex-start" flex=1 testId="unreachable"
-            row align-items="center" gap=14 color="ink.soft"
-              PanMark(size=48, state="dashed")
-              text "siftd isn’t answering." class=Display font-size=26 color="ink" role="heading" aria-level=1
-            text "The page loaded but the archive behind it did not reply." font-size=13.5 color="ink.soft"
-            KeyButton(label="try again", said="Try again", tip="", tid="retry", still=still, press=retry)
+          if signinAsked
+            column gap=14 padding=48 align-items="flex-start" flex=1 testId="signin"
+              row align-items="center" gap=14 color="ink.soft"
+                PanMark(size=48, state="empty")
+                text "Sign in to siftd." class=Display font-size=26 color="ink" role="heading" aria-level=1
+              if not pending(account)
+                text (account.can ? "The archive answers only to someone signed in." : "The archive asks for a token, and this server offers no sign-in in the browser.") font-size=13.5 color="ink.soft"
+                if account.can
+                  KeyButton(label="sign in", said="Sign in", tip="", tid="signin-key", still=still, press=signIn)
+              if enterError != ""
+                text enterError font-size=12.5 font-style="italic" color="ink.soft" role="alert" testId="signin-error"
+          else
+            column gap=14 padding=48 align-items="flex-start" flex=1 testId="unreachable"
+              row align-items="center" gap=14 color="ink.soft"
+                PanMark(size=48, state="dashed")
+                text "siftd isn’t answering." class=Display font-size=26 color="ink" role="heading" aria-level=1
+              text "The page loaded but the archive behind it did not reply." font-size=13.5 color="ink.soft"
+              KeyButton(label="try again", said="Try again", tip="", tid="retry", still=still, press=retry)
         else
           if not sieve.ready
             column padding=48 flex=1
-              text "pouring" class=Stamp animation=(still ? "none" : "breathe 1.6s ease-in-out infinite") testId="pouring"
+              text (account.signing ? "signing in" : "pouring") class=Stamp animation=(still ? "none" : "breathe 1.6s ease-in-out infinite") testId="pouring"
           else
             if wide
               main position="relative" flex=1 min-height=0 overflow="hidden" testId="table"

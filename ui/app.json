@@ -26,7 +26,15 @@
     "name": "siftd"
   },
   "host": {
-    "web": {}
+    "web": {
+      "head": [
+        {
+          "script": {
+            "src": "/static/oidc.js"
+          }
+        }
+      ]
+    }
   },
   "deploy": {
     "store": {

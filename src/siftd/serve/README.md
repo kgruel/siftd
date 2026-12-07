@@ -21,7 +21,11 @@ you touch either side: [`auth.py`](auth.py) here is the *validate* side —
 middleware that checks incoming tokens (static token, OIDC/JWKS, or RFC 7662
 introspection) per the `serve.auth` config, installed only when auth is
 configured. The *send* side (acquiring and attaching a token as a client) lives
-in `api/auth.py` under the `[auth]` config namespace. Separately,
+in `api/auth.py` under the `[auth]` config namespace. A browser is a client too:
+its send side is [`static/oidc.js`](static/oidc.js), the one OIDC auth-code +
+PKCE flow both web UIs load (the htmx shell before its `static/auth.js`, the
+Sieve from its `app.json` head). Keep it the only one: no second flow in either
+UI (`test_one_flow_for_both_uis`). Separately,
 [`delegation.py`](delegation.py) is what lets a plain CLI invocation transparently
 forward to a running server; it depends on no `[serve]` extras and uses the
 stdlib-only [`client.py`](client.py) for transport. See

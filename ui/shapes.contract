@@ -348,6 +348,15 @@ shape Reply
   ok: bool
   error: string
 
+// Who is signed in (`signin`, lib/auth.ts): whether this page can send someone to sign in,
+// whether a sign-in's code exchange is still running, whether a token is held, and the name
+// it carries ('' when none, or when it names no one).
+shape Account
+  can: bool
+  signing: bool
+  on: bool
+  who: string
+
 
 shape Line
   token: string

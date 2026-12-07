@@ -4,6 +4,7 @@ import { parseMesh, passes, type MeshSpec } from './mesh';
 import { askAtlas } from './atlas/mesh';
 import { cleanOpening } from './opening';
 import type { Usage } from './economy';
+import { bearerFor, mend, settled } from './auth';
 
 
 let API = '';
@@ -12,9 +13,24 @@ export function configure(api: string): void {
   API = api;
 }
 
-function request(path: string, init: RequestInit = {}): Request {
+/**
+ * A refusal from siftd, with its status. A 401 that a refresh could not mend
+ * carries `reason` `signin`, which the view reads as `failure(x).code`.
+ */
+export class Refusal extends Error {
+  readonly status: number;
+  readonly reason: string;
+  constructor(message: string, status: number) {
+    super(message);
+    this.status = status;
+    this.reason = status === 401 ? 'signin' : '';
+  }
+}
+
+function request(path: string, init: RequestInit = {}, bearer: string | null = null): Request {
   return new Request(`${API}${path}`, {
     ...init,
+    headers: bearer === null ? init.headers : { ...(init.headers as Record<string, string> | undefined), authorization: `Bearer ${bearer}` },
     mode: API === '' ? 'same-origin' : 'cors',
     credentials: API === '' ? 'same-origin' : 'omit',
     redirect: 'error',
@@ -22,31 +38,47 @@ function request(path: string, init: RequestInit = {}): Request {
   });
 }
 
+/**
+ * Every request to siftd goes out here: after any sign-in callback's code
+ * exchange, with the token on a same-origin `/api/v1/` path (`lib/auth.ts`),
+ * and asked once more, never twice, when a 401 was mended.
+ */
+async function send(path: string, init: RequestInit, timeout: number): Promise<Response> {
+  await settled();
+  const sent = bearerFor(API, path);
+  const response = await fetch(request(path, init, sent), { exactTimeout: timeout });
+  if (response.status !== 401 || !(await mend(sent))) return response;
+  return await fetch(request(path, init, bearerFor(API, path)), { exactTimeout: timeout });
+}
+
 const where = (path: string) => path.split('?')[0];
+
+const refused = (status: number, path: string, said = '') =>
+  new Refusal(status === 401 ? 'siftd asks you to sign in.' : said || `siftd answered ${status} for ${where(path)}`, status);
 
 const CORPUS_WAIT = 180_000;
 
 export async function getJson<T>(path: string, timeout = 30_000): Promise<T> {
-  const response = await fetch(request(path), { exactTimeout: timeout });
-  if (!response.ok) throw new Error(`siftd answered ${response.status} for ${where(path)}`);
+  const response = await send(path, {}, timeout);
+  if (!response.ok) throw refused(response.status, path);
   return await response.json() as T;
 }
 
 /** A JSON POST. A refusal throws the server's own `{"error": …}` when it sent one. */
 export async function postJson<T>(path: string, body: unknown): Promise<T> {
-  const response = await fetch(request(path, {
+  const response = await send(path, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify(body),
-  }), { exactTimeout: 30_000 });
+  }, 30_000);
   const text = await response.text();
   if (!response.ok) {
-    let message = `siftd answered ${response.status} for ${where(path)}`;
+    let said = '';
     try {
-      const said = JSON.parse(text) as { error?: unknown };
-      if (typeof said?.error === 'string' && said.error !== '') message = said.error;
+      const reply = JSON.parse(text) as { error?: unknown };
+      if (typeof reply?.error === 'string') said = reply.error;
     } catch {   }
-    throw new Error(message);
+    throw refused(response.status, path, said);
   }
   return (text.trim() === '' ? null : JSON.parse(text)) as T;
 }
