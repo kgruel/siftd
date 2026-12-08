@@ -121,7 +121,7 @@ docstring so its row is meaningful.
 
 | Directory | Test files | Test functions |
 |-----------|------------|----------------|
-| `tests/` | 243 | 4200 |
+| `tests/` | 243 | 4209 |
 | `tests/adapters/` | 24 | 509 |
 | `tests/architecture/` | 28 | 128 |
 | `tests/cli/` | 32 | 715 |
@@ -303,9 +303,9 @@ docstring so its row is meaningful.
 | [test_serialization_tags.py](test_serialization_tags.py) | 3 | — |
 | [test_serve.py](test_serve.py) | 51 | Tests for siftd serve — HTTP team sync server. |
 | [test_serve_app_edges.py](test_serve_app_edges.py) | 3 | — |
-| [test_serve_auth_edges.py](test_serve_auth_edges.py) | 65 | — |
+| [test_serve_auth_edges.py](test_serve_auth_edges.py) | 68 | — |
 | [test_serve_auth_focus.py](test_serve_auth_focus.py) | 1 | — |
-| [test_serve_auth_scopes.py](test_serve_auth_scopes.py) | 28 | Who reads, tags, pushes and pulls what under `[serve.auth]`'s scope lists, in every auth mode. |
+| [test_serve_auth_scopes.py](test_serve_auth_scopes.py) | 34 | Who reads, tags, pushes and pulls what under `[serve.auth]`'s scope lists, in every auth mode. |
 | [test_serve_browser_login.py](test_serve_browser_login.py) | 11 | Browser auth-code+PKCE login surface. |
 | [test_serve_client.py](test_serve_client.py) | 2 | Tests for the stdlib-only siftd-serve HTTP client. |
 | [test_serve_client_auth.py](test_serve_client_auth.py) | 9 | Client-side auth wiring in serve/client.py. |

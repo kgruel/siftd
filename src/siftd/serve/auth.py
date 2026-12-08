@@ -8,7 +8,8 @@ Authentication supports three modes:
 When no auth_config is provided, middleware is not installed.
 
 Authorization is the rest of this module. The middleware turns a token's scopes
-into what its caller may do (:class:`ScopePolicy`, per app), and every route
+(the names its ``scope_claims`` carry) into what its caller may do
+(:class:`ScopePolicy`, per app), and every route
 that reads or writes conversations asks :func:`owner_filter` — the one door —
 which conversations that is, by the route's :class:`Access` class. Who the
 caller is, for their own state and for the record, is :func:`viewer` and
@@ -20,6 +21,7 @@ from __future__ import annotations
 
 import logging
 import time
+from collections.abc import Mapping
 from dataclasses import dataclass
 from enum import StrEnum
 
@@ -44,6 +46,9 @@ ANONYMOUS = "anonymous"
 _TAG_REFUSAL = "Insufficient scope for tagging"
 _WRITE_REFUSAL = "Insufficient scope for write operation"
 
+# The token claims a caller's scopes are read from when ``scope_claims`` is unset.
+_SCOPE_CLAIMS = ("scope",)
+
 
 def _names_nobody(sub: str) -> bool:
     """True for an identity no caller may hold: empty, or the token-less ``anonymous``."""
@@ -60,7 +65,7 @@ class UserIdentity:
     """
 
     sub: str  # subject / identity string
-    scopes: frozenset[str] = frozenset()
+    scopes: frozenset[str] = frozenset()  # every name the policy's scope claims carry (ScopePolicy.scopes_in)
     may_write: bool = False  # push (and everything annotate permits)
     may_annotate: bool = False  # tag conversations the caller can read
     reads_all: bool = False  # reads (and tags) every owner's conversations; never sync
@@ -71,26 +76,42 @@ class UserIdentity:
 class ScopePolicy:
     """The ``[serve.auth]`` scope lists, and what a set of token scopes permits.
 
-    Scopes match by exact membership in the token's parsed scope set: no
-    prefix, substring or pattern matching anywhere. Each list left unset keeps
-    the behaviour from before it existed: no ``annotate`` means tagging needs
-    write, as before; no ``read_all`` means nobody reads past their own.
+    A token's scopes are one set: every name its listed ``claims`` carry,
+    pooled (:meth:`scopes_in`), so a role or group named like a scope grants
+    it. Every list matches by exact membership in that set: no prefix,
+    substring or pattern matching anywhere, and no claim weighs more than
+    another. Each list left unset keeps the behaviour from before it existed:
+    no ``annotate`` means tagging needs write, as before; no ``read_all``
+    means nobody reads past their own; ``claims`` unset reads ``scope`` alone.
     """
 
     required: frozenset[str] = frozenset()  # all-of, for any access
     write: frozenset[str] = frozenset()  # any-of; empty means every caller may write
     annotate: frozenset[str] = frozenset()  # any-of; write satisfies it too
     read_all: frozenset[str] = frozenset()  # any-of; empty means nobody
+    claims: tuple[str, ...] = _SCOPE_CLAIMS  # the token claims the scopes are read from
 
     @classmethod
     def from_config(cls, auth_config: dict) -> ScopePolicy:
-        """The policy the table names; ValueError if a list is not a list of scope names."""
+        """The policy the table names; ValueError if a list is not a list of scope (or claim) names."""
         return cls(
             required=_scope_names("required_scopes", auth_config.get("required_scopes", [])),
             write=_scope_names("write_scopes", auth_config.get("write_scopes", [])),
             annotate=_scope_names("annotate_scopes", auth_config.get("annotate_scopes", [])),
             read_all=_scope_names("read_all_scopes", auth_config.get("read_all_scopes", [])),
+            claims=_claim_names(auth_config.get("scope_claims", list(_SCOPE_CLAIMS))),
         )
+
+    def scopes_in(self, token: Mapping[str, object]) -> frozenset[str]:
+        """A token's scopes: every name the listed claims carry, pooled.
+
+        ``token`` is the JWT payload or the introspection reply. Each listed
+        claim is read as a scope claim is (:func:`_parse_scope_string`); one
+        the token lacks, or of a shape that names nothing, adds nothing. Only
+        the listed claims are read: with ``("roles",)`` the ``scope`` claim
+        grants nothing.
+        """
+        return frozenset().union(*(_parse_scope_string(token.get(claim)) for claim in self.claims))
 
     @property
     def every_scope(self) -> frozenset[str]:
@@ -136,6 +157,21 @@ def _scope_names(key: str, value: object) -> frozenset[str]:
             f"got {value!r}",
         )
     return frozenset(value)
+
+
+def _claim_names(value: object) -> tuple[str, ...]:
+    """The configured ``scope_claims``: the names of the token claims scopes are read from.
+
+    An empty list would read no claim, so no caller could hold any scope; a
+    bare string would be the set of its characters. Both are refused, as a
+    malformed scope list is. Each name is a top-level claim, read as spelled.
+    """
+    if not isinstance(value, (list, tuple)) or not value or not all(isinstance(name, str) and name for name in value):
+        raise ValueError(
+            f'[serve.auth] scope_claims must be a non-empty list of claim names, as in ["scope", "roles"]; '
+            f"got {value!r}",
+        )
+    return tuple(dict.fromkeys(value))
 
 
 class Access(StrEnum):
@@ -246,13 +282,16 @@ def _token_identity(identity: object, claim: str) -> str:
 
 
 def _parse_scope_string(scope_value: object) -> frozenset[str]:
-    """A token's scopes, as the set of exact names the policy matches against.
+    """One scope claim's value, as the set of exact names the policy matches against.
 
-    RFC 6749 spells them as one string delimited by spaces (SP only: a tab or
+    RFC 6749 spells scopes as one string delimited by spaces (SP only: a tab or
     any other whitespace is not a delimiter, and a name holding one matches no
-    configured scope, which may hold none); some issuers send a list. A list
-    keeps only its strings, and any other value carries no scopes: the token
-    is otherwise valid, and no scopes is the least it may do.
+    configured scope, which may hold none); some issuers send a list, as role
+    and group claims usually are. A list keeps only its strings, each one whole
+    name: an entry with a space in it is one name, which no configured scope
+    can match, never the words it holds (a group called "no siftd:read-all"
+    grants nothing). Any other value carries no scopes: the token is otherwise
+    valid, and no scopes is the least it may do.
     """
     if isinstance(scope_value, str):
         return frozenset(name for name in scope_value.split(" ") if name)
@@ -295,11 +334,12 @@ def _default_port(scheme: str) -> int:
     return 443 if scheme == "https" else 80
 
 
-def _identity_from_introspection(body: dict, identity_claim: str) -> UserIdentity:
-    """Build a UserIdentity from an introspection response.
+def _identity_from_introspection(body: dict, identity_claim: str, policy: ScopePolicy) -> UserIdentity:
+    """Build a UserIdentity from an introspection response, fresh or cached.
 
     Mirrors the OIDC-path policy (:func:`_token_identity`): reject if the
-    configured identity claim is missing, empty or reserved.
+    configured identity claim is missing, empty or reserved. The scopes are
+    what ``policy``'s scope claims carry in the reply.
     """
     identity = body.get(identity_claim)
     if not isinstance(identity, str) or not identity:
@@ -308,7 +348,7 @@ def _identity_from_introspection(body: dict, identity_claim: str) -> UserIdentit
         )
     return UserIdentity(
         sub=_token_identity(identity, identity_claim),
-        scopes=_parse_scope_string(body.get("scope")),
+        scopes=policy.scopes_in(body),
     )
 
 
@@ -330,7 +370,8 @@ def validate_auth_config(auth_config: dict | None) -> None:
     (now a client-side ``[auth]`` key), so that case gets a targeted hint.
 
     Also refuses a scope list that is not a list of scope names (see
-    :func:`_scope_names`), ``annotate_scopes`` without ``write_scopes`` (with
+    :func:`_scope_names`), a ``scope_claims`` that is not a non-empty list of
+    claim names (:func:`_claim_names`), ``annotate_scopes`` without ``write_scopes`` (with
     no write scopes every caller may already push and tag, so the annotate
     list would grant nothing, silently), and a static token whose
     ``identity`` names nobody: an empty one would own nothing and filter
@@ -498,7 +539,7 @@ def create_auth_middleware(auth_config: dict) -> type[AbstractAuthenticationMidd
                 # (see _token_identity).
                 return UserIdentity(
                     sub=_token_identity(payload.get(identity_claim), identity_claim),
-                    scopes=_parse_scope_string(payload.get("scope")),
+                    scopes=self._policy.scopes_in(payload),
                 )
             except jwt.PyJWTError as e:
                 logging.getLogger(__name__).debug("OIDC token validation failed: %s", e)
@@ -515,7 +556,7 @@ def create_auth_middleware(auth_config: dict) -> type[AbstractAuthenticationMidd
                 cached, expires_at = cached_entry
                 if now < expires_at:
                     identity_claim = self._config.get("identity_claim", "username")
-                    return _identity_from_introspection(cached, identity_claim)
+                    return _identity_from_introspection(cached, identity_claim, self._policy)
 
             url = self._config["introspection_url"]
             client_id = self._config.get("client_id", "")
@@ -548,7 +589,7 @@ def create_auth_middleware(auth_config: dict) -> type[AbstractAuthenticationMidd
                 cache_deadline = min(cache_deadline, float(token_exp))
             self._store_introspection(cache_key, body, cache_deadline, now)
             identity_claim = self._config.get("identity_claim", "username")
-            return _identity_from_introspection(body, identity_claim)
+            return _identity_from_introspection(body, identity_claim, self._policy)
 
         @staticmethod
         def _cache_key(token: str) -> str:

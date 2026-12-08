@@ -83,6 +83,7 @@ All keys can be managed via `siftd config set <key> <value>`.
 | `introspection_url` | string | — | RFC 7662 token introspection endpoint |
 | `client_id` | string | — | Client ID for introspection auth |
 | `client_secret` | string | — | Client secret for introspection (supports env:VAR syntax) |
+| `scope_claims` | list[string] | `["scope"]` | Token claims whose names are the caller's scopes, pooled, for every scope list: a string gives its space-separated words, a list its strings, anything else nothing. Read from the JWT or the introspection reply; a group or role named like a scope grants it. |
 | `required_scopes` | list[string] | — | Scopes the token must have for any access (all-of) |
 | `write_scopes` | list[string] | — | Additional scopes required for write operations (any-of) |
 | `annotate_scopes` | list[string] | — | Scopes that allow tagging the conversations the caller can read, without push (any-of; a write scope also allows it). Needs write_scopes. Unset: tagging needs a write scope. |

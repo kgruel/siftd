@@ -206,6 +206,10 @@ _CONFIG_SCHEMA: list[_SchemaEntry] = [
                  "Client ID for introspection auth", ""),
     _SchemaEntry("serve.auth.client_secret", "string", _is_str,
                  "Client secret for introspection (supports env:VAR syntax)", ""),
+    _SchemaEntry("serve.auth.scope_claims", "list[string]", _is_str_list,
+                 "Token claims whose names are the caller's scopes, pooled, for every scope list: a string "
+                 "gives its space-separated words, a list its strings, anything else nothing. Read from the JWT "
+                 "or the introspection reply; a group or role named like a scope grants it.", '["scope"]'),
     _SchemaEntry("serve.auth.required_scopes", "list[string]", _is_str_list,
                  "Scopes the token must have for any access (all-of)", ""),
     _SchemaEntry("serve.auth.write_scopes", "list[string]", _is_str_list,

@@ -10,8 +10,9 @@ server). The policy:
 
 Each caller kind runs every data route under OIDC (JWKS) and introspection,
 with real tokens through the real middleware; the static token has its own
-tests, and the last class proves a server that sets only write_scopes behaves
-as it did before these lists existed.
+tests, and a server that sets only write_scopes is shown to behave as it did
+before these lists existed. ``scope_claims`` has its own class: a role or
+group claim it lists is pooled with ``scope`` for every list.
 """
 
 from __future__ import annotations
@@ -23,7 +24,7 @@ import shutil
 import sqlite3
 import time
 from contextlib import closing
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 import pytest
@@ -61,6 +62,8 @@ class Caller:
     owns: frozenset[str]  # topics: what pull returns
     may_tag: bool
     may_push: bool
+    # More claims the token (or its introspection answer) carries, such as roles; these win over `scope`.
+    claims: dict = field(default_factory=dict, hash=False)
 
 
 CALLERS = {
@@ -153,7 +156,7 @@ def _jwt(caller: Caller) -> str:
 
     now = datetime.datetime.now(datetime.UTC)
     claims = {"sub": caller.sub, "iss": ISSUER, "aud": "siftd", "iat": now,
-              "exp": now + datetime.timedelta(hours=1), "scope": " ".join(caller.scopes)}
+              "exp": now + datetime.timedelta(hours=1), "scope": " ".join(caller.scopes), **caller.claims}
     return jwt.encode(claims, _signing_key()[0], algorithm="RS256", headers={"kid": "scopes-test"})
 
 
@@ -190,10 +193,10 @@ def serve(archive, monkeypatch):
     from siftd.serve import auth
 
     opened = []
+    real = auth.create_auth_middleware  # once: a second server's middleware is not primed by the first's
 
     def start(mode: str, policy: dict, callers: dict[str, Caller] = CALLERS, *, live: bool = True) -> Server:
         tokens = {name: (_jwt(c) if mode == "jwks" else f"opaque-{i}") for i, (name, c) in enumerate(callers.items())}
-        real = auth.create_auth_middleware
 
         def primed(config):
             mw = real(config)
@@ -202,7 +205,7 @@ def serve(archive, monkeypatch):
             else:
                 for name, token in tokens.items():
                     answer = {"active": True, "username": callers[name].sub,
-                              "scope": " ".join(callers[name].scopes)}
+                              "scope": " ".join(callers[name].scopes), **callers[name].claims}
                     mw._introspection_cache[mw._cache_key(token)] = (answer, time.time() + 600)
             return mw
 
@@ -463,9 +466,11 @@ class TestStaticToken:
         config = {"static_token": "op-secret", "identity": "operator", **policy}
         return TestClient(create_app(db_path=archive.db, auth_config=config), raise_server_exceptions=False)
 
-    def test_with_read_all_configured_the_token_reads_and_tags_everything(self, archive, tmp_path):
+    # scope_claims names where an issuer's token carries scopes; a static token has no claims to read.
+    @pytest.mark.parametrize("claims", [{}, {"scope_claims": ["roles"]}], ids=["scope", "roles"])
+    def test_with_read_all_configured_the_token_reads_and_tags_everything(self, archive, tmp_path, claims):
         headers = {"Authorization": "Bearer op-secret"}
-        with self._start(archive, POLICY) as client:
+        with self._start(archive, {**POLICY, **claims}) as client:
             listed = _ok(client.get("/api/v1/conversations", params={"n": 100}, headers=headers))["conversations"]
             assert {archive.topic_of[c["id"]] for c in listed} == EVERY_TOPIC
             cid = archive.ids["lighthouse1"]
@@ -510,6 +515,101 @@ def test_without_the_new_lists_every_caller_is_bound_to_their_own_and_tags_with_
     pushed = srv.client.post("/api/v1/push", content=_slice_bytes(tmp_path, "today"),
                              headers={**srv.as_(name), "Content-Type": "application/octet-stream"})
     assert pushed.status_code == (200 if writes else 403)
+
+
+# -- where a caller's scopes come from: scope_claims ------------------------------------------------
+
+# An issuer with roles (an introspection reply's `roles`, say): the auditor role reads everyone's.
+ROLES_POLICY = {**POLICY, "read_all_scopes": ["siftd:read-all", "siftd-auditor"]}
+GLACIER = frozenset({"glacier"})
+
+
+def _bob(**claims) -> Caller:
+    """bob, whose `scope` names nothing the policy lists, carrying ``claims`` beside it."""
+    return Caller("bob", ("openid",), GLACIER, GLACIER, False, False, claims=claims)
+
+
+def _push(srv: Server, name: str, tmp_path: Path, external_id: str):
+    return srv.client.post("/api/v1/push", content=_slice_bytes(tmp_path, external_id),
+                           headers={**srv.as_(name), "Content-Type": "application/octet-stream"})
+
+
+@pytest.mark.parametrize("mode", MODES)
+class TestScopeClaims:
+    """A caller's scopes are every name the listed claims carry, pooled; every list matches that one set."""
+
+    @pytest.mark.parametrize("roles", [["engineer", "siftd-auditor"], "engineer siftd-auditor"], ids=["list", "string"])
+    def test_a_role_grants_read_all_only_where_its_claim_is_listed(self, serve, mode, roles):
+        callers = {"auditor": _bob(roles=roles)}
+        unset = serve(mode, ROLES_POLICY, callers)
+        spelled = serve(mode, {**ROLES_POLICY, "scope_claims": ["scope"]}, callers)
+        listed = serve(mode, {**ROLES_POLICY, "scope_claims": ["scope", "roles"]}, callers)
+        assert _reads(unset, "auditor") == _reads(spelled, "auditor") == _as_if_reading(GLACIER)
+        assert _reads(listed, "auditor") == _as_if_reading(EVERY_TOPIC)
+
+    def test_a_listed_claim_is_all_that_is_read(self, serve, mode, tmp_path):
+        """With ``["roles"]`` the ``scope`` claim grants nothing: not read-all, not write."""
+        scoped = Caller("bob", ("siftd:read-all", "siftd:write"), EVERY_TOPIC, GLACIER, True, True,
+                        claims={"roles": ["engineer"]})
+        roles_only = serve(mode, {**ROLES_POLICY, "scope_claims": ["roles"]}, {"scoped": scoped})
+        assert _reads(roles_only, "scoped") == _as_if_reading(GLACIER)
+        tagged = _tag(roles_only, "scoped", roles_only.archive.ids["glacier0"])
+        assert (tagged.status_code, tagged.json()["detail"]) == (403, "Insufficient scope for tagging")
+        pushed = _push(roles_only, "scoped", tmp_path, "roles-only")
+        assert (pushed.status_code, pushed.json()["detail"]) == (403, "Insufficient scope for write operation")
+        both = serve(mode, {**ROLES_POLICY, "scope_claims": ["scope", "roles"]}, {"scoped": scoped})
+        assert _reads(both, "scoped") == _as_if_reading(EVERY_TOPIC)
+
+    @pytest.mark.parametrize("junk", [
+        5, 1.5, True, None, "", [], {"siftd-auditor": True}, [["siftd-auditor"]],
+        [1, None, False, {"role": "siftd-auditor"}],
+    ], ids=repr)
+    def test_a_role_claim_of_any_other_shape_grants_nothing_and_answers_normally(self, serve, mode, junk):
+        callers = {"junk": _bob(roles=junk), "auditor": _bob(roles=["siftd-auditor"])}
+        srv = serve(mode, {**ROLES_POLICY, "scope_claims": ["scope", "roles"]}, callers)
+        assert _reads(srv, "junk") == _as_if_reading(GLACIER)  # every read answers 200
+        for topic in EVERY_TOPIC:
+            code = 200 if topic in GLACIER else 404
+            assert set(_per_conversation(srv, "junk", topic).values()) == {code}, topic
+        tagged = _tag(srv, "junk", srv.archive.ids["glacier0"])
+        assert (tagged.status_code, tagged.json()["detail"]) == (403, "Insufficient scope for tagging")
+        assert _reads(srv, "auditor") == _as_if_reading(EVERY_TOPIC)  # beside it, a role that grants
+
+    def test_a_list_entry_is_one_name_and_a_string_is_split_on_spaces(self, serve, mode):
+        """A role named "siftd-auditor engineer" is that one name, which no scope list can hold;
+        a string claim is a space-delimited list of names, as ``scope`` is."""
+        callers = {"entry": _bob(roles=["siftd-auditor engineer"]), "string": _bob(roles="siftd-auditor engineer")}
+        srv = serve(mode, {**ROLES_POLICY, "scope_claims": ["scope", "roles"]}, callers)
+        assert _reads(srv, "entry") == _as_if_reading(GLACIER)
+        assert _reads(srv, "string") == _as_if_reading(EVERY_TOPIC)
+
+    def test_every_list_matches_the_pooled_names(self, serve, mode, tmp_path):
+        """required, write and annotate match the same pooled set read-all does: one namespace, so a
+        group named like a scope grants it."""
+        policy = {**POLICY, "required_scopes": ["siftd"], "scope_claims": ["scope", "groups"]}
+        callers = {
+            "writer": Caller("alice", ("openid", "siftd"), frozenset({"lighthouse"}), frozenset({"lighthouse"}),
+                             True, True, claims={"groups": ["staff", "siftd:write"]}),
+            "tagger": Caller("bob", ("openid",), GLACIER, GLACIER, True, False,
+                             claims={"groups": ["siftd", "siftd:annotate"]}),
+            "outsider": Caller("carol", ("openid", "siftd:write"), frozenset(), frozenset(), False, False,
+                               claims={"groups": ["staff"]}),
+        }
+        srv = serve(mode, policy, callers)
+        assert _push(srv, "writer", tmp_path, "by-group").status_code == 200
+        assert _owner_of_pushed(srv.archive, "by-group") == ["alice"]
+        assert _tag(srv, "tagger", srv.archive.ids["glacier0"]).status_code == 200
+        assert _push(srv, "tagger", tmp_path, "tagger-push").status_code == 403
+        refused = srv.get("outsider", "/api/v1/conversations")
+        assert refused.status_code == 401 and "siftd" in refused.text
+
+
+@pytest.mark.parametrize("config", [MODES["jwks"], MODES["introspection"], {"static_token": "s"}],
+                         ids=["jwks", "introspection", "static"])
+@pytest.mark.parametrize("value", ["roles", [], ["roles", ""]], ids=repr)
+def test_a_scope_claims_that_names_no_claim_does_not_boot(archive, config, value):
+    with pytest.raises(ValueError, match="scope_claims must be a non-empty list of claim names"):
+        create_app(db_path=archive.db, auth_config={**config, **POLICY, "scope_claims": value})
 
 
 # -- tag names: a name held beyond the caller is not there, to them ------------------------------

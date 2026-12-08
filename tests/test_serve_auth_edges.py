@@ -227,10 +227,10 @@ def test_validate_introspection_cache_path_also_rejects_missing_claim():
     from siftd.serve.auth import _identity_from_introspection
 
     with pytest.raises(NotAuthorizedException, match="identity claim"):
-        _identity_from_introspection({"active": True}, "username")
+        _identity_from_introspection({"active": True}, "username", ScopePolicy())
     # Empty string also rejected.
     with pytest.raises(NotAuthorizedException, match="identity claim"):
-        _identity_from_introspection({"username": ""}, "username")
+        _identity_from_introspection({"username": ""}, "username", ScopePolicy())
 
 
 def test_validate_oidc_rejects_empty_identity_claim(monkeypatch):
@@ -484,7 +484,53 @@ def test_a_scope_claim_of_any_shape_parses_to_exact_names(claim, scopes):
     assert _parse_scope_string(claim) == scopes
     from siftd.serve.auth import _identity_from_introspection
 
-    assert _identity_from_introspection({"username": "u", "scope": claim}, "username").scopes == scopes
+    assert _identity_from_introspection({"username": "u", "scope": claim}, "username", ScopePolicy()).scopes == scopes
+
+
+@pytest.mark.parametrize(("claims", "token", "scopes"), [
+    (["scope"], {"scope": "a b", "roles": ["r"]}, {"a", "b"}),
+    (["scope", "roles"], {"scope": "a", "roles": ["r", "a"]}, {"a", "r"}),
+    (["roles"], {"scope": "a", "roles": "r  s"}, {"r", "s"}),  # a string splits on spaces
+    (["roles"], {"roles": ["r s", "t"]}, {"r s", "t"}),  # a list entry is one whole name
+    (["roles", "groups"], {"roles": 5, "groups": ["g"]}, {"g"}),  # junk in one claim spoils no other
+    (["roles", "groups"], {"roles": [["r"], {"r": 1}, None, True, 2], "groups": None}, set()),
+    (["roles"], {}, set()),
+])
+def test_a_policys_scopes_are_every_name_its_scope_claims_carry(claims, token, scopes):
+    assert ScopePolicy.from_config({"scope_claims": claims}).scopes_in(token) == scopes
+
+
+def test_introspection_reads_the_scope_claims_fresh_and_cached(monkeypatch):
+    """The reply is cached whole, and its scopes are read from it the same way on every hit."""
+    posts = []
+
+    class _Resp:
+        status_code = 200
+
+        def json(self):
+            return {"active": True, "username": "u", "scope": "openid", "roles": ["siftd-auditor"]}
+
+    class _Client:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *a):
+            return False
+
+        async def post(self, url, **kwargs):
+            posts.append(url)
+            return _Resp()
+
+    class _HTTPX:
+        AsyncClient = _Client
+
+    monkeypatch.setitem(sys.modules, "httpx", _HTTPX)
+    MW = create_auth_middleware({"introspection_url": "https://idp/introspect", "scope_claims": ["roles"]})
+    mw = object.__new__(MW)
+    fresh = _run(mw._validate_introspection("tok"))
+    cached = _run(mw._validate_introspection("tok"))
+    assert len(posts) == 1
+    assert fresh.scopes == cached.scopes == {"siftd-auditor"}
 
 
 def test_required_scopes_rejects_missing():
@@ -1137,6 +1183,18 @@ def test_validate_auth_config_refuses_a_scope_list_that_names_no_exact_scopes(ke
 
     with pytest.raises(ValueError, match=f"{key} must be a list of scope names"):
         validate_auth_config({"issuer": "x", "write_scopes": ["w"], key: value})
+
+
+@pytest.mark.parametrize("value", ["roles", [], [""], [1], ["roles", None], {"roles": True}, None])
+def test_validate_auth_config_refuses_scope_claims_that_name_no_claim(value):
+    """A bare string would be the set of its characters; an empty list would read no claim at all."""
+    from siftd.serve.auth import validate_auth_config
+
+    with pytest.raises(ValueError, match="scope_claims must be a non-empty list of claim names"):
+        validate_auth_config({"issuer": "x", "scope_claims": value})
+    validate_auth_config({"issuer": "x", "scope_claims": ["roles"]})
+    validate_auth_config({"issuer": "x", "scope_claims": ["scope", "groups"]})
+    validate_auth_config({"issuer": "x"})  # unset reads `scope`
 
 
 def test_validate_auth_config_accepts_lists_of_scope_names():
