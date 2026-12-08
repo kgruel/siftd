@@ -38,9 +38,8 @@ name the claims in `scope_claims` carry (`scope` alone by default), and every
 scope list matches that set (`ScopePolicy.scopes_in`): a role or group reaches a
 permission only by being named in a list, never by a path of its own. The
 door's answer is what every data call takes as `owner`, and only after the door
-has answered; the server
-host's live sessions, which belong to nobody, are read only when that answer is
-`None`. Whose personal state a request touches (pins, the search log, open
+has answered; the server host's live sessions, which belong to nobody, are read
+only when that answer is `None`. Whose personal state a request touches (pins, the search log, open
 signals) is `viewer(request)`, the caller's own identity, and audit records name
 the caller with `actor_identity`: neither is ever the owner filter. Nothing
 else in this package reads the caller
