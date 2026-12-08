@@ -1197,6 +1197,19 @@ def test_validate_auth_config_refuses_scope_claims_that_name_no_claim(value):
     validate_auth_config({"issuer": "x"})  # unset reads `scope`
 
 
+@pytest.mark.parametrize("name", [" ", "\t", " scope", "scope ", "scope\n", "sco\x00pe", "scope ", "​scope"],
+                         ids=repr)
+def test_validate_auth_config_refuses_a_claim_name_that_is_a_typo(name):
+    """A blank or padded name, or one holding a control or invisible character, names no claim an
+    issuer sends: refused at boot, not left to match nothing at runtime."""
+    from siftd.serve.auth import validate_auth_config
+
+    with pytest.raises(ValueError, match="scope_claims must be a non-empty list of claim names"):
+        validate_auth_config({"issuer": "x", "scope_claims": ["scope", name]})
+    # Any other spelling is a claim name as written: inner spaces, dots, non-ASCII letters.
+    validate_auth_config({"issuer": "x", "scope_claims": ["realm_access.roles", "app roles", "rôles"]})
+
+
 def test_validate_auth_config_accepts_lists_of_scope_names():
     from siftd.serve.auth import validate_auth_config
 

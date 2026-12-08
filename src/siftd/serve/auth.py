@@ -164,14 +164,21 @@ def _claim_names(value: object) -> tuple[str, ...]:
 
     An empty list would read no claim, so no caller could hold any scope; a
     bare string would be the set of its characters. Both are refused, as a
-    malformed scope list is. Each name is a top-level claim, read as spelled.
+    malformed scope list is. Each name is a top-level claim, read as spelled,
+    so a blank or space-padded name, or one holding a control or other
+    unprintable character, is a typo that would silently match nothing:
+    refused too. Inner spaces, dots and non-ASCII letters are kept as written.
     """
-    if not isinstance(value, (list, tuple)) or not value or not all(isinstance(name, str) and name for name in value):
+    if not isinstance(value, (list, tuple)) or not value or not all(_is_claim_name(name) for name in value):
         raise ValueError(
-            f'[serve.auth] scope_claims must be a non-empty list of claim names, as in ["scope", "roles"]; '
-            f"got {value!r}",
+            f'[serve.auth] scope_claims must be a non-empty list of claim names, as in ["scope", "roles"] '
+            f"(printable, with no leading or trailing space); got {value!r}",
         )
     return tuple(dict.fromkeys(value))
+
+
+def _is_claim_name(name: object) -> bool:
+    return isinstance(name, str) and bool(name) and name.isprintable() and name == name.strip()
 
 
 class Access(StrEnum):
