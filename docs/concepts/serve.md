@@ -83,7 +83,7 @@ identity_claim = "username"
 
 A conversation belongs to whoever pushed it: the push stamps it with the pusher's identity (the token's `identity_claim`). Conversations ingested on the server itself belong to nobody. By default every caller reads, searches, exports and tags only their own conversations, and pushes and pulls only their own.
 
-Four lists in `[serve.auth]` widen that. Each is matched against the token's scopes by exact name (no prefixes or patterns), and each left unset keeps the behaviour from before it existed:
+Four lists in `[serve.auth]` widen that. Each is matched against the token's scopes (its `scope` claim, or the claims `scope_claims` lists: [below](#where-scopes-come-from-scope_claims)) by exact name (no prefixes or patterns), and each left unset keeps the behaviour from before it existed:
 
 ```toml
 [serve.auth]
@@ -116,9 +116,45 @@ The live sessions of the machine the server runs on (the Sessions view's live zo
 
 A token whose identity is empty or `anonymous` (the identity siftd gives a request with no token) is refused with 401: it would own nothing and be told apart from no one. Earlier releases answered a token claiming `anonymous` as if auth were off.
 
-A `static_token` is one shared secret for one identity, the operator's, so it holds every scope the lists name: with `read_all_scopes` set it reads everyone's conversations; without it, it reads only what was pushed under its `identity`, as before. Its `identity` must name someone: an empty one, or `anonymous`, is refused at startup.
+A `static_token` is one shared secret for one identity, the operator's, so it holds every scope the lists name: with `read_all_scopes` set it reads everyone's conversations; without it, it reads only what was pushed under its `identity`, as before. Its `identity` must name someone: an empty one, or `anonymous`, is refused at startup. It carries no claims, so `scope_claims` does not change what it holds.
 
 Without a token, `/api/v1/health` reports whether the server and its database are up and current, but on a server with auth it leaves out the archive's conversation count and size, which describe every owner's conversations.
+
+#### Where scopes come from: `scope_claims`
+
+By default a caller's scopes are the token's `scope` claim. An issuer that hands out roles or groups instead can be read as well: `scope_claims` lists the claims whose names are the caller's scopes. Their names are pooled into one set, and every list above, `required_scopes` included, matches against that set exactly as it matches `scope` alone. The list is exactly what is read: `scope_claims = ["roles"]` ignores the `scope` claim. It is read from the JWT with `issuer`, and from the introspection reply (cached or fresh) with `introspection_url`.
+
+Each listed claim is a top-level claim, named as spelled: a nested one, such as Keycloak's `realm_access.roles`, is not reached. A string gives its space-separated words, as `scope` does. A list gives its strings, each one whole name: a group called `siftd readers` is that one name, which no list can hold (scope names have no spaces), never `siftd` and `readers`. A number, an object, `null` or a list inside the list gives nothing, and the request is answered as it would be without that claim. A `scope_claims` that is not a non-empty list of claim names stops `siftd serve` at startup.
+
+An OAuth service whose introspection reply carries the caller's roles, such as
+
+```json
+{"active": true, "username": "jdoe", "scope": "openid", "roles": ["engineer", "siftd-auditor"]}
+```
+
+lets the `siftd-auditor` role read everyone's conversations with:
+
+```toml
+[serve.auth]
+introspection_url = "https://oauth.internal.example/introspect"
+client_id = "siftd-server"
+client_secret = "env:SIFTD_AUTH_SECRET"
+identity_claim = "username"
+scope_claims = ["roles"]
+read_all_scopes = ["siftd-auditor"]
+```
+
+An issuer whose JWT names the user's groups in a `groups` claim (Authentik's default `profile` mapping adds one) can let a group read everyone's conversations beside the scope:
+
+```toml
+[serve.auth]
+issuer = "https://auth.example.com/application/o/siftd/"
+scope_claims = ["scope", "groups"]
+write_scopes = ["siftd:write"]
+read_all_scopes = ["siftd:read-all", "siftd-admins"]   # the scope, or membership of the group
+```
+
+Names from every listed claim share one namespace. A group or role named like a scope grants that scope: with `groups` listed, a group called `siftd:write` lets its members push, exactly as the `siftd:write` scope does. Whoever can create groups or assign roles at the issuer can therefore grant siftd's permissions, as whoever can grant scopes there already could. List only claims the issuer controls, and give the lists names no ordinary group or role carries.
 
 ## Client setup
 

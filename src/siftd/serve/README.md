@@ -33,8 +33,12 @@ that reads or writes conversations gets its owner filter from
 `READ`, `ANNOTATE` (tagging, which also checks the tagging scope) or `SYNC`
 (push and pull, always the caller's own). An authenticated caller is bound to
 their own `sub`, except that a `read_all_scopes` holder gets the requested owner
-on `READ` and `ANNOTATE`, as with auth off. The door's answer is what every
-data call takes as `owner`, and only after the door has answered; the server
+on `READ` and `ANNOTATE`, as with auth off. A caller's scopes are one set, every
+name the claims in `scope_claims` carry (`scope` alone by default), and every
+scope list matches that set (`ScopePolicy.scopes_in`): a role or group reaches a
+permission only by being named in a list, never by a path of its own. The
+door's answer is what every data call takes as `owner`, and only after the door
+has answered; the server
 host's live sessions, which belong to nobody, are read only when that answer is
 `None`. Whose personal state a request touches (pins, the search log, open
 signals) is `viewer(request)`, the caller's own identity, and audit records name
