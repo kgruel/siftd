@@ -2057,6 +2057,7 @@ def search_view(
     exclude_active: bool = True,
     include_derivative: bool = False,
     owner: str | None = None,
+    viewer: str | None = None,
     tool: str | None = None,
     tool_tag: str | None = None,
     # Engine tuning. recall=None ⇒ the shipped default (40; see NARROW_RECALL_DEFAULT).
@@ -2102,8 +2103,14 @@ def search_view(
     from session registration (see docs/dev/search-log-design-2026-07-07.md).
     Capture is best-effort and never affects this return value. ``log=False``
     runs the search and records nothing (a draft the caller has not committed).
+
+    ``owner`` filters the conversations searched; ``viewer`` is whose search
+    log the capture is written to, and defaults to ``owner``. A server passes
+    the caller's own identity, so a caller who may read beyond their own
+    conversations never writes into another owner's log by filtering to them.
     """
     _validate_view_axes(view, sort, select, around, turns)
+    searcher = owner if viewer is None else viewer
 
     # Filter-only search: no query, but a tag facet → enumerate tagged elements
     # (recency-ordered), skipping the FTS/vector engines entirely (decision 1).
@@ -2193,7 +2200,7 @@ def search_view(
         search_event_id = _capture_search(
             q, db_path=db_path, sv=sv, mode=mode, executed_mode=degraded or mode,
             recall=recall, rerank=rerank, lambda_=lambda_, embed_backend=embed_backend,
-            workspace=workspace, owner=owner, issuer=issuer,
+            workspace=workspace, owner=searcher, issuer=issuer,
         ) if log else None
         if search_event_id is not None:
             import dataclasses
@@ -2229,7 +2236,7 @@ def search_view(
     search_event_id = _capture_search(
         q, db_path=db_path, sv=sv, mode=mode, executed_mode=degraded or mode,
         recall=recall, rerank=rerank, lambda_=lambda_, embed_backend=embed_backend,
-        workspace=workspace, owner=owner, issuer=issuer,
+        workspace=workspace, owner=searcher, issuer=issuer,
     ) if log else None
     if search_event_id is not None:
         import dataclasses

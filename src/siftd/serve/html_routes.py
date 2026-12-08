@@ -19,7 +19,7 @@ from litestar.response import Redirect, Response
 
 from siftd.errors import UserInputError
 from siftd.output._id_format import short_id
-from siftd.serve.auth import Access, actor_identity, owner_filter
+from siftd.serve.auth import Access, actor_identity, owner_filter, viewer
 from siftd.serve.routes import _date_param
 
 # An event anchor is an events-table ULID; this charset also covers any adapter
@@ -621,7 +621,7 @@ def ui_folio(
     try:
         detail = get_conversation(
             conv_id, fidelity=fidelity, db_path=db_path, owner=owner,
-            search_event_id=_safe_event_id(search_event_id),
+            search_event_id=_safe_event_id(search_event_id), viewer=viewer(request),
         )
     except AmbiguousPrefix as exc:
         return _html_response(
@@ -719,10 +719,13 @@ def ui_sessions(
 ) -> Response:
     """The Swiss 'Sessions' view: a Live zone over a day-grouped Ingested timeline.
 
-    Live zone = the peek scan (server-local session files, no owner concept) —
-    rendered only when ``live_enabled`` (the F7 ``allow_live_endpoints``
-    policy: off on a public bind, so the host's sessions are never shown to
-    remote users; ``/follow`` isn't registered then either). Ingested zone =
+    Live zone = the peek scan (the server host's session files, which belong
+    to nobody) — rendered only when ``live_enabled`` (the F7
+    ``allow_live_endpoints`` policy: off on a public bind, so the host's
+    sessions are never shown to remote users; ``/follow`` isn't registered
+    then either) and only for a caller the door leaves unfiltered (auth off,
+    or a reader of all): a caller bound to their own conversations has no
+    live session here, as they have no unowned conversation. Ingested zone =
     ``list_conversations``, owner-scoped like every DB read.
     """
     red = _shell_redirect(request, "sessions")
@@ -732,13 +735,14 @@ def ui_sessions(
     from siftd.api.conversations import list_conversations
     from siftd.output.format_registry import get_format
 
+    owner = owner_filter(request, Access.READ)
+    live_enabled = live_enabled and owner is None
     live: list = []
     if live_enabled:
         from siftd.api.peek import list_active_sessions
 
         live = list_active_sessions(include_inactive=False, limit=12)
 
-    owner = owner_filter(request, Access.READ)
     # n=50 counts top-level sessions; each one's sub-agents come along for free
     # and nest under it (so a parent and its children never split across the
     # page boundary).
@@ -778,7 +782,7 @@ def ui_tags(request: Request, db_path: Path) -> Response:
     from siftd.output.format_registry import get_format
 
     owner = owner_filter(request, Access.READ)
-    tags = list_tags(db_path=db_path, owner=owner)
+    tags = list_tags(db_path=db_path, owner=owner, viewer=viewer(request))
     fmt = get_format("html")
     return _html_response(fmt.render_tags(
         tags,
@@ -821,7 +825,9 @@ def ui_workspaces(
 
     sort = sort if sort in _WS_SORTS else "sessions"
     owner = owner_filter(request, Access.READ)
-    rows = list_workspaces(db_path=db_path, owner=owner, n=1000, with_usage=True, sort=sort)
+    rows = list_workspaces(
+        db_path=db_path, owner=owner, viewer=viewer(request), n=1000, with_usage=True, sort=sort,
+    )
     # Local-only: the remediation is a local migration, and suppressing it under
     # an owner scope also avoids advertising cross-tenant corpus shape.
     duplicates = workspace_duplicate_count(db_path) if owner is None else (0, 0)
@@ -864,7 +870,7 @@ def ui_workspace_detail(
 
     ws_id = ws
     if not ws_id:
-        top = list_workspaces(db_path=db_path, owner=owner, n=1)
+        top = list_workspaces(db_path=db_path, owner=owner, viewer=viewer(request), n=1)
         if not top:
             return _html_response(_stub("workspaces", "Workspaces", "no workspaces yet"))
         ws_id = top[0]["id"]
@@ -1062,13 +1068,13 @@ def ui_meta(
 
     ws_rows: list = []
     try:
-        ws_rows = list_workspaces(db_path=db_path, n=200, owner=owner)
+        ws_rows = list_workspaces(db_path=db_path, n=200, owner=owner, viewer=viewer(request))
     except Exception:
         pass
 
     tag_names: list[str] = []
     try:
-        tag_names = [t.name for t in list_tags(db_path=db_path, owner=owner)]
+        tag_names = [t.name for t in list_tags(db_path=db_path, owner=owner, viewer=viewer(request))]
     except Exception:
         pass
 
@@ -1244,6 +1250,7 @@ def _find_search_fragment(
     since: str | None,
     before: str | None,
     owner: str | None,
+    searcher: str | None,
     n: int,
     mode: str,
     view: str,
@@ -1318,6 +1325,7 @@ def _find_search_fragment(
             tag=tag,
             tool=tool,
             owner=owner,
+            viewer=searcher,
             issuer="web",
         )
 
@@ -1377,6 +1385,7 @@ def _find_search_fragment(
 def ui_query(
     request: Request,
     db_path: Path,
+    live_enabled: bool = False,
     workspace: str | None = Parameter(query="workspace", default=None),
     since: str | None = Parameter(query="since", default=None),
     before: str | None = Parameter(query="before", default=None),
@@ -1435,7 +1444,8 @@ def ui_query(
             status_code=400,
         )
     owner_facet = owner or None  # the user-supplied owner FACET (before resolution)
-    owner = owner_filter(request, Access.READ, owner or None)
+    searcher = viewer(request, owner_facet)
+    owner = owner_filter(request, Access.READ, owner_facet)
     tag = [t for t in (tag or []) if t] or None
     # Active facets = the user narrowing the corpus (the owner facet is the raw
     # user value, NOT the owner filter the door resolved). Drives the no-query
@@ -1488,8 +1498,8 @@ def ui_query(
             return _find_search_fragment(
                 db_path, term, fmt, ctx,
                 workspace=workspace, model=model, tag=tag, tool=tool,
-                since=since, before=before, owner=owner, n=n, mode=mode, view=view,
-                sort=sort, threshold=threshold_val, full=full_text,
+                since=since, before=before, owner=owner, searcher=searcher, n=n, mode=mode,
+                view=view, sort=sort, threshold=threshold_val, full=full_text,
             )
 
     # No content term: Find is search-first (Slice 2b). With no active facet the
@@ -1524,7 +1534,9 @@ def ui_query(
         db=db_path,
         render_context=ctx,
     )
-    return _html_response(dispatch(op, fmt=fmt))
+    # The active-sessions caveat counts the host's live sessions: only for a
+    # caller the door leaves unfiltered, where live endpoints are allowed.
+    return _html_response(dispatch(op, fmt=fmt, host_sessions=live_enabled and owner is None))
 
 
 @get("/find/context", sync_to_thread=True)
@@ -1596,6 +1608,7 @@ def ui_find_context(
         detail = get_conversation(
             conv_id, fidelity=fidelity, db_path=db_path, owner=owner,
             anchor="at_turn", anchor_value=at, window_start=-w, window_end=w,
+            viewer=viewer(request),
         )
     except (AmbiguousPrefix, AnchorError, ValueError, OSError, sqlite3.DatabaseError):
         # A bad/ambiguous id, an out-of-range anchor, or a corrupt DB/FTS image
@@ -1632,6 +1645,11 @@ def ui_follow(
     self-refreshing (whole-folio outerHTML swap, so the rail, ledger and
     token foot all advance together); enhance.js keeps the body pinned to
     the bottom across swaps — it is a tail.
+
+    The session files are the server host's and belong to nobody: like an
+    unowned conversation, only a caller the door leaves unfiltered (auth off,
+    or a reader of all) may follow one. Anyone else is answered as for a
+    session that does not exist, before any is looked up.
     """
     red = _shell_redirect(request, "sessions", follow=sid or None)
     if red is not None:
@@ -1645,6 +1663,8 @@ def ui_follow(
 
     if not sid:
         return _html_response('<p class="empty">No session ID</p>')
+    if owner_filter(request, Access.READ) is not None:
+        return _html_response(f'<p class="empty">Session not found: {escape(sid[:12])}</p>')
 
     try:
         path = find_session_file(sid)
@@ -1808,8 +1828,9 @@ async def ui_tag_pin(request: Request, db_path: Path) -> Response:
     action = "unpin" if str(form.get("action", "pin")) == "unpin" else "pin"
     tag_name = str(form.get("tag", "")).strip()
 
+    pinner = viewer(request)
     if tag_name:
-        set_tag_pin(tag_name, pinned=(action == "pin"), db_path=db_path, owner=owner)
+        set_tag_pin(tag_name, pinned=(action == "pin"), db_path=db_path, owner=owner, viewer=pinner)
         record_audit_event(
             db_path=db_path,
             actor=actor_identity(request),
@@ -1819,7 +1840,7 @@ async def ui_tag_pin(request: Request, db_path: Path) -> Response:
             source_ip=_client_ip(request),
         )
 
-    tags = list_tags(db_path=db_path, owner=owner)
+    tags = list_tags(db_path=db_path, owner=owner, viewer=pinner)
     fmt = get_format("html")
     return _html_response(fmt.render_tags(
         tags, list_base="/find", shell_base="/", pin_action_url="/tag/pin",
@@ -1846,8 +1867,9 @@ async def ui_workspace_pin(request: Request, db_path: Path) -> Response:
     sort = str(form.get("sort", "sessions"))
     sort = sort if sort in _WS_SORTS else "sessions"
 
+    pinner = viewer(request)
     if ws_id:
-        set_workspace_pin(ws_id, pinned=(action == "pin"), db_path=db_path, owner=owner)
+        set_workspace_pin(ws_id, pinned=(action == "pin"), db_path=db_path, owner=owner, viewer=pinner)
         record_audit_event(
             db_path=db_path,
             actor=actor_identity(request),
@@ -1857,7 +1879,7 @@ async def ui_workspace_pin(request: Request, db_path: Path) -> Response:
             source_ip=_client_ip(request),
         )
 
-    rows = list_workspaces(db_path=db_path, owner=owner, n=1000, with_usage=True, sort=sort)
+    rows = list_workspaces(db_path=db_path, owner=owner, viewer=pinner, n=1000, with_usage=True, sort=sort)
     duplicates = workspace_duplicate_count(db_path) if owner is None else (0, 0)
     fmt = get_format("html")
     return _html_response(fmt.render_workspaces(
@@ -1884,7 +1906,7 @@ def ui_tags_suggest(
     from siftd.api.tags import list_tags
 
     owner = owner_filter(request, Access.READ)
-    all_tags = list_tags(db_path=db_path, owner=owner)
+    all_tags = list_tags(db_path=db_path, owner=owner, viewer=viewer(request))
     prefix = tag.lower()
     options = [
         f'<option value="{escape(t.name)}">'
@@ -1926,6 +1948,7 @@ def ui_export(
             "fidelity": _fidelity(depth=3, chars=0, tools=True, thinking=True),
             "db_path": db_path,
             "owner": owner_filter(request, Access.READ),
+            "viewer": viewer(request),
         },
         render_method="raw",
         fidelity=_fidelity(depth=3, chars=0, tools=True, thinking=True),

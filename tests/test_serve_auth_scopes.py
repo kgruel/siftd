@@ -182,7 +182,7 @@ class Server:
 
 @pytest.fixture
 def serve(archive, monkeypatch):
-    """``serve(mode, policy)``: a Server whose middleware knows every caller's token, offline.
+    """``serve(mode, policy, callers, live=)``: a Server whose middleware knows every caller's token, offline.
 
     JWKS mode is primed with the test key; introspection with each token's
     answer. Everything after that is the real middleware and the real routes.
@@ -191,7 +191,7 @@ def serve(archive, monkeypatch):
 
     opened = []
 
-    def start(mode: str, policy: dict, callers: dict[str, Caller] = CALLERS) -> Server:
+    def start(mode: str, policy: dict, callers: dict[str, Caller] = CALLERS, *, live: bool = True) -> Server:
         tokens = {name: (_jwt(c) if mode == "jwks" else f"opaque-{i}") for i, (name, c) in enumerate(callers.items())}
         real = auth.create_auth_middleware
 
@@ -207,8 +207,8 @@ def serve(archive, monkeypatch):
             return mw
 
         monkeypatch.setattr(auth, "create_auth_middleware", primed)
-        client = TestClient(create_app(db_path=archive.db, auth_config={**MODES[mode], **policy}),
-                            raise_server_exceptions=False)
+        app = create_app(db_path=archive.db, auth_config={**MODES[mode], **policy}, allow_live_endpoints=live)
+        client = TestClient(app, raise_server_exceptions=False)
         client.__enter__()
         opened.append(client)
         return Server(client, archive, tokens)
@@ -391,10 +391,15 @@ class TestMatrix:
             assert resp.status_code == expected, (topic, resp.text[:200])
         assert _tagged(srv.archive) == (set(who.reads) if who.may_tag else set())
 
-    def test_queueing_a_tag_on_a_live_session_needs_the_tagging_scope(self, serve, mode, name):
+    def test_queueing_a_tag_on_a_live_session_needs_write(self, serve, mode, name):
+        """A queued tag names a session id, not a conversation the caller reads, and lands
+        on whoever's conversation that session is: write, as push, never annotate."""
         srv, who = serve(mode, POLICY), CALLERS[name]
         resp = srv.client.post("/api/v1/sessions/live-session-1/tags", headers=srv.as_(name), json={"tags": ["seen"]})
-        assert resp.status_code == (200 if who.may_tag else 403), resp.text
+        if who.may_push:
+            assert resp.status_code == 200, resp.text
+        else:
+            assert (resp.status_code, resp.json()["detail"]) == (403, "Insufficient scope for write operation")
 
     def test_push_needs_write_and_is_owned_by_the_pusher(self, serve, mode, name, tmp_path):
         srv, who = serve(mode, POLICY), CALLERS[name]
@@ -433,7 +438,7 @@ class TestWhatTheAuditAndTagNamesKeep:
         srv = serve(mode, POLICY)
         body = {"action": "rename", "old_name": "topic:lighthouse", "new_name": "topic:beacon"}
         refused = srv.client.post("/api/v1/tag", headers=srv.as_("B annotate"), json=body)
-        assert refused.status_code == 403 and "in use by another owner" in refused.json()["detail"]
+        assert (refused.status_code, refused.json()) == (404, {"error": "Tag not found: topic:lighthouse"})
         assert srv.client.post("/api/v1/tag", headers=srv.as_("B read-all annotate"), json=body).status_code == 200
         assert _tagged(srv.archive, "topic:beacon") == {"lighthouse"}
 
@@ -496,9 +501,261 @@ def test_without_the_new_lists_every_caller_is_bound_to_their_own_and_tags_with_
     assert _reads(srv, name) == _as_if_reading(who.owns)
     cid = srv.archive.ids[TARGET["lighthouse"]]
     expected = 403 if not writes else 200 if "lighthouse" in who.owns else 404
-    assert _tag(srv, name, cid).status_code == expected
+    tagged = _tag(srv, name, cid)
+    assert tagged.status_code == expected
+    if not writes:  # in write's words, as before tagging had a scope of its own
+        assert tagged.json()["detail"] == "Insufficient scope for write operation"
     queued = srv.client.post("/api/v1/sessions/s/tags", headers=srv.as_(name), json={"tags": ["seen"]})
     assert queued.status_code == (200 if writes else 403)
     pushed = srv.client.post("/api/v1/push", content=_slice_bytes(tmp_path, "today"),
                              headers={**srv.as_(name), "Content-Type": "application/octet-stream"})
     assert pushed.status_code == (200 if writes else 403)
+
+
+# -- tag names: a name held beyond the caller is not there, to them ------------------------------
+
+
+def _tag_rows(archive: Archive) -> tuple[list, list]:
+    with closing(sqlite3.connect(archive.db)) as conn:
+        assigned = conn.execute("SELECT t.name, a.target_kind, a.target_id FROM tag_assignments a "
+                                "JOIN tags t ON t.id = a.tag_id ORDER BY 1, 2, 3").fetchall()
+        pending = conn.execute("SELECT harness_session_id, tag_name FROM pending_tags ORDER BY 1, 2").fetchall()
+    return assigned, pending
+
+
+def _named(body: dict, name: str) -> str:
+    """A response body with the tag name it echoes masked, so two answers compare."""
+    return json.dumps(body, sort_keys=True).replace(name, "<name>")
+
+
+@pytest.mark.parametrize("mode", MODES)
+class TestTagNamesHeldElsewhere:
+    """A tag name spans owners. To a caller bound to their own conversations, a name they do
+    not hold every use of answers as a missing one, and nothing changes."""
+
+    @pytest.mark.parametrize("action", ["rename", "delete"])
+    @pytest.mark.parametrize("held", ["topic:lighthouse", "topic:compiler"])  # alice's; nobody's
+    def test_rename_and_delete_answer_as_for_a_missing_tag(self, serve, mode, action, held):
+        srv = serve(mode, POLICY)
+        before = _tag_rows(srv.archive)
+
+        def attempt(tag):
+            body = ({"action": "rename", "old_name": tag, "new_name": "renamed"} if action == "rename"
+                    else {"action": "delete", "tag_name": tag})
+            return srv.client.post("/api/v1/tag", headers=srv.as_("B annotate"), json=body)
+
+        refused, missing = attempt(held), attempt("topic:nosuch")
+        assert (refused.status_code, missing.status_code) == (404, 404), refused.text
+        assert _named(refused.json(), held) == _named(missing.json(), "topic:nosuch")
+        assert _tag_rows(srv.archive) == before
+
+    def test_removing_a_tag_the_caller_does_not_hold_answers_as_a_missing_tag(self, serve, mode):
+        srv = serve(mode, POLICY)
+        own = srv.archive.ids["glacier0"]
+
+        def remove(tag):
+            return srv.client.post("/api/v1/tag", headers=srv.as_("B annotate"),
+                                   json={"action": "remove", "tags": [tag], "entity_id": own})
+
+        held, missing = remove("topic:lighthouse"), remove("topic:nosuch")
+        assert (held.status_code, missing.status_code) == (200, 200), held.text
+        assert _named(held.json(), "topic:lighthouse") == _named(missing.json(), "topic:nosuch")
+
+    def test_a_tag_the_caller_holds_every_use_of_is_theirs_to_rename_and_delete(self, serve, mode):
+        srv = serve(mode, POLICY)
+        post = functools.partial(srv.client.post, "/api/v1/tag", headers=srv.as_("B annotate"))
+        assert post(json={"action": "rename", "old_name": "topic:glacier", "new_name": "topic:ice"}).status_code == 200
+        assert _tagged(srv.archive, "topic:ice") == {"glacier"}
+        assert post(json={"action": "delete", "tag_name": "topic:ice"}).status_code == 200
+        assert _tagged(srv.archive, "topic:ice") == set()
+
+    def test_a_queued_tag_of_the_name_keeps_it_from_an_owner_scoped_delete(self, serve, mode):
+        """Queued tags belong to nobody until they land: deleting the name would drop them."""
+        srv = serve(mode, POLICY)
+        queued = srv.client.post("/api/v1/sessions/someone-elses-session/tags", headers=srv.as_("owner A"),
+                                 json={"tags": ["topic:glacier"]})
+        assert queued.status_code == 200, queued.text
+        before = _tag_rows(srv.archive)
+        resp = srv.client.post("/api/v1/tag", headers=srv.as_("B annotate"),
+                               json={"action": "delete", "tag_name": "topic:glacier"})
+        assert (resp.status_code, resp.json()) == (404, {"error": "Tag not found: topic:glacier"})
+        assert _tag_rows(srv.archive) == before
+        assert ("someone-elses-session", "topic:glacier") in before[1]
+
+
+# -- personal state: the caller's own, whatever they read -----------------------------------------
+
+
+@pytest.fixture
+def _search_log(monkeypatch):
+    """Capture is opt-in (`[search] log`); these test it."""
+    monkeypatch.setattr("siftd.config.get_search_log_enabled", lambda: True)
+
+
+@pytest.mark.parametrize("mode", MODES)
+@pytest.mark.usefixtures("_search_log")
+class TestPersonalStateIsTheCallers:
+    def test_a_reader_of_all_searches_into_their_own_log(self, serve, mode):
+        """``owner`` narrows what a reader of all searches; it never names whose log it is."""
+        srv = serve(mode, POLICY)
+        _ok(srv.get("B read-all", "/api/v1/search", q="look", mode="fts", owner="alice"))
+        _ok(srv.get("B read-all", "/api/v1/search", q="look", mode="fts"))
+        found = srv.client.get("/query", params={"search": "look", "owner": "alice"},
+                               headers={**srv.as_("B read-all"), "HX-Request": "true"})
+        assert found.status_code == 200
+        with closing(sqlite3.connect(srv.archive.db)) as conn:
+            owners = [r[0] for r in conn.execute("SELECT owner FROM search_events ORDER BY issued_at, rowid")]
+        assert owners == ["bob", "bob", "bob"]
+
+    def test_a_reader_of_all_never_binds_an_open_to_anothers_search(self, serve, mode):
+        srv = serve(mode, POLICY)
+        hits = _ok(srv.get("owner A", "/api/v1/search", q="look", mode="fts"))["results"]
+        cid = hits[0]["conversation_id"]
+        with closing(sqlite3.connect(srv.archive.db)) as conn:
+            (event,) = conn.execute("SELECT id FROM search_events WHERE owner = 'alice'").fetchone()
+
+        def open_as(name):
+            resp = srv.client.get("/folio", params={"id": cid, "search_event_id": event},
+                                  headers={**srv.as_(name), "HX-Request": "true"})
+            assert resp.status_code == 200, resp.text[:200]
+            with closing(sqlite3.connect(srv.archive.db)) as conn:
+                return conn.execute("SELECT count(*) FROM search_opens WHERE search_event_id = ?",
+                                    (event,)).fetchone()[0]
+
+        assert open_as("B read-all") == 0
+        assert open_as("owner A") == 1  # her own click still binds
+
+    def test_a_reader_of_all_pins_as_themselves(self, serve, mode):
+        """Pins are personal: never in the shared '' bucket, never seen by another reader of all."""
+        both = ("siftd:read-all", "siftd:annotate")
+        callers = {who: Caller(who, both, EVERY_TOPIC, frozenset(), True, False) for who in ("bob", "carol")}
+        srv = serve(mode, POLICY, callers)
+        ws = next(w["id"] for w in _ok(srv.get("bob", "/api/v1/workspaces"))["workspaces"]
+                  if w["path"] == WORKSPACE_OF["lighthouse"])
+        htmx = {**srv.as_("bob"), "HX-Request": "true"}
+        assert srv.client.post("/tag/pin", headers=htmx, data={"tag": "topic:lighthouse"}).status_code == 201
+        assert srv.client.post("/workspace/pin", headers=htmx, data={"ws": ws}).status_code == 201
+        with closing(sqlite3.connect(srv.archive.db)) as conn:
+            tag_pins = conn.execute("SELECT owner FROM tag_pins").fetchall()
+            ws_pins = conn.execute("SELECT owner FROM workspace_pins").fetchall()
+        assert (tag_pins, ws_pins) == ([("bob",)], [("bob",)])
+
+        def pinned(name):
+            page = srv.client.get("/view/tags", headers={**srv.as_(name), "HX-Request": "true"}).text
+            return "pin pin--on" in page
+
+        assert (pinned("bob"), pinned("carol")) == (True, False)
+
+
+# -- identities that name nobody --------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("mode", MODES)
+def test_a_token_whose_identity_is_anonymous_is_not_authenticated(serve, mode):
+    """`anonymous` is the token-less caller's: a token claiming it is refused before any route.
+
+    Released servers (v0.16.0) answered such a token with every owner's conversations.
+    """
+    nobody = Caller("anonymous", ("siftd:read-all", "siftd:write"), EVERY_TOPIC, EVERY_TOPIC, True, True)
+    srv = serve(mode, POLICY, {"nobody": nobody})
+    for path in ("/api/v1/conversations", "/api/v1/pull"):
+        assert srv.get("nobody", path).status_code == 401, path
+
+
+@pytest.mark.parametrize("identity", ["", "anonymous"])
+def test_a_static_token_that_names_nobody_does_not_boot(archive, identity):
+    with pytest.raises(ValueError, match="identity must name the static token's owner"):
+        create_app(db_path=archive.db, auth_config={"static_token": "s", "identity": identity, **POLICY})
+
+
+# -- lineage, live sessions and archive-wide counts -------------------------------------------------
+
+
+def test_a_continuation_names_no_parent_its_reader_cannot_read(serve):
+    """bob's fork of alice's conversation says what it continues by the source's own id."""
+    from siftd.storage.sqlite import insert_response
+
+    srv = serve("jwks", POLICY)
+    fork, parent = srv.archive.ids["lighthouse4"], srv.archive.ids["lighthouse0"]
+    with closing(sqlite3.connect(srv.archive.db)) as conn:
+        conn.execute("UPDATE conversation_owners SET user_id = 'bob' WHERE conversation_id = ?", (fork,))
+        insert_response(conn, fork, None, None, None, "preamble-1", "2026-01-01T00:00:00Z")
+        conn.commit()
+
+    def shown(name):
+        detail = srv.get(name, f"/api/v1/conversations/{fork}")
+        folio = srv.client.get("/folio", params={"id": fork}, headers={**srv.as_(name), "HX-Request": "true"})
+        assert (detail.status_code, folio.status_code) == (200, 200), detail.text[:200]
+        return detail.text + folio.text
+
+    assert parent[:12] in shown("B read-all")  # a reader of both sees the stored parent
+    assert parent[:12] not in shown("B")
+    assert "lighthouse0 (fork)" in shown("B")
+
+
+def _host_sessions(monkeypatch, tmp_path) -> list[str]:
+    """One live session on the server host, and a record of every read of the host's sessions."""
+    from siftd.domain.peek import SessionInfo
+
+    reads: list[str] = []
+    transcript = tmp_path / "live.jsonl"
+    shutil.copyfile(Path(__file__).parent / "fixtures" / "claude_code_minimal.jsonl", transcript)
+    session = SessionInfo(session_id="hostlive0001", file_path=transcript, workspace_path="/home/u/gamma",
+                          workspace_name="gamma", model="m", last_activity=time.time(), exchange_count=1,
+                          adapter_name="claude_code")
+
+    def listing(**kwargs):
+        reads.append("list")
+        return [session]
+
+    def finding(sid):
+        reads.append("find")
+        return transcript
+
+    monkeypatch.setattr("siftd.api.peek.list_active_sessions", listing)
+    monkeypatch.setattr("siftd.peek.list_active_sessions", listing)
+    monkeypatch.setattr("siftd.api.peek.find_session_file", finding)
+    return reads
+
+
+def test_the_hosts_live_sessions_are_for_a_caller_the_door_leaves_unfiltered(serve, monkeypatch, tmp_path):
+    reads = _host_sessions(monkeypatch, tmp_path)
+    srv = serve("jwks", POLICY)
+    htmx = {"HX-Request": "true"}
+
+    def page(name, path, **params):
+        resp = srv.client.get(path, params=params, headers={**srv.as_(name), **htmx})
+        assert resp.status_code == 200, resp.text[:200]
+        return resp.text
+
+    missing = page("B", "/follow", sid="nosuchsess01")
+    assert "hostlive0001" not in page("B", "/view/sessions")
+    assert page("B", "/follow", sid="hostlive0001") == missing.replace("nosuchsess01", "hostlive0001")
+    assert reads == []
+    assert "hostlive0001" in page("B read-all", "/view/sessions")
+    assert "Session not found" not in page("B read-all", "/follow", sid="hostlive0001")
+
+
+def test_with_live_endpoints_off_no_caveat_counts_the_hosts_sessions(serve, monkeypatch, tmp_path):
+    reads = _host_sessions(monkeypatch, tmp_path)
+    srv = serve("jwks", POLICY, live=False)
+    listed = _ok(srv.get("B read-all", "/api/v1/conversations", workspace="gamma"))
+    found = srv.client.get("/query", params={"workspace": "gamma"},
+                           headers={**srv.as_("B read-all"), "HX-Request": "true"})
+    assert found.status_code == 200
+    assert "active-sessions" not in json.dumps(listed.get("caveats", []))
+    assert reads == []
+
+
+def test_health_under_auth_leaves_out_the_archives_counts(serve):
+    srv = serve("jwks", POLICY)
+    body = _ok(srv.client.get("/api/v1/health"))
+    assert body["status"] and not {"conversations", "db_size_bytes"} & set(body)
+
+
+def test_a_pull_estimate_is_scaled_by_the_callers_own_conversations(serve):
+    """Against the file size, a share of the whole archive would tell how many conversations others have."""
+    srv = serve("jwks", POLICY)
+    resp = srv.get("owner A", "/api/v1/pull", dry_run=1)
+    assert resp.headers["x-siftd-conversations"] == "9"
+    assert int(resp.headers["x-siftd-estimated-size"]) == srv.archive.db.stat().st_size

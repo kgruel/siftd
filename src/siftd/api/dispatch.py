@@ -168,19 +168,21 @@ def execute_for_render(op: Operation) -> tuple[Any, list[Any]]:
     return result, findings
 
 
-def dispatch(op: Operation, *, fmt: Any) -> Any:
+def dispatch(op: Operation, *, fmt: Any, host_sessions: bool = True) -> Any:
     """Execute + render in one call.
 
     Does not attempt serve delegation — the caller handles that via
     serve.delegation.try_serve(op) before calling dispatch. Caveat
     producers run between execute and render; their findings are threaded
     into render_context["caveats"] for the renderer to consume.
+    ``host_sessions`` is :attr:`ProducerContext.host_sessions`: a server
+    passes whether this caller may see its host's live sessions.
     """
     from siftd.api.caveats import ProducerContext, run_producers
     from siftd.paths import db_path as default_db_path
 
     result = execute(op)
-    ctx = ProducerContext(db_path=op.params.get("db_path") or default_db_path())
+    ctx = ProducerContext(db_path=op.params.get("db_path") or default_db_path(), host_sessions=host_sessions)
     try:
         findings = run_producers(op, result, ctx)
     finally:

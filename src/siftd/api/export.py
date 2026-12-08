@@ -52,6 +52,7 @@ def export_conversations(
     search: str | None = None,
     db_path: Path | None = None,
     owner: str | None = None,
+    viewer: str | None = None,
 ) -> list[ExportedConversation]:
     """Export conversations matching the specified criteria.
 
@@ -59,6 +60,9 @@ def export_conversations(
     renderer can emit ``*[thinking]*`` placeholders even when the caller's
     fidelity omits it; expanded vs. placeholder is then a render-time
     decision against the caller-supplied fidelity.
+
+    ``viewer`` is whose searches each export's open signal binds to
+    (:func:`get_conversation`); it defaults to ``owner``.
     """
     from dataclasses import replace
 
@@ -74,6 +78,7 @@ def export_conversations(
                 fidelity=fetch_fidelity,
                 db_path=db_path,
                 owner=owner,
+                viewer=viewer,
             )
             if detail:
                 results.append(_detail_to_export(detail))
@@ -101,6 +106,7 @@ def export_conversations(
             fidelity=fetch_fidelity,
             db_path=db_path,
             owner=owner,
+            viewer=viewer,
         )
         if detail:
             results.append(_detail_to_export(detail))
@@ -364,6 +370,7 @@ def export_document(
     view: str = "conversations",
     db_path: Path | None = None,
     owner: str | None = None,
+    viewer: str | None = None,
 ) -> ExportArtifact:
     """Export conversations as a complete document.
 
@@ -382,7 +389,8 @@ def export_document(
         n: Max conversations when neither id nor last is given. Passed through
             to export_conversations where it defaults to 10 when 0. CLI callers
             use ``last`` instead; ``n`` exists for programmatic use.
-        Other args: passed through to export_conversations.
+        Other args: passed through to export_conversations (``viewer``:
+            whose searches the exports' open signals bind to).
 
     Returns:
         ExportArtifact with serialized content, media_type, and filename.
@@ -400,7 +408,7 @@ def export_document(
         fidelity=fidelity,
         id=id, last=last, n=n, workspace=workspace, tag=tag,
         no_tag=no_tag, tag_kind=tag_kind, since=since, before=before,
-        search=search, db_path=db_path, owner=owner,
+        search=search, db_path=db_path, owner=owner, viewer=viewer,
     )
 
     if format == "json":

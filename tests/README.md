@@ -121,9 +121,9 @@ docstring so its row is meaningful.
 
 | Directory | Test files | Test functions |
 |-----------|------------|----------------|
-| `tests/` | 243 | 4185 |
+| `tests/` | 243 | 4200 |
 | `tests/adapters/` | 24 | 509 |
-| `tests/architecture/` | 28 | 124 |
+| `tests/architecture/` | 28 | 128 |
 | `tests/cli/` | 32 | 715 |
 | `tests/fetch/` | 4 | 41 |
 | `tests/snapshots/` | 1 | 5 |
@@ -153,7 +153,7 @@ docstring so its row is meaningful.
 | [test_api_slice_edges.py](test_api_slice_edges.py) | 2 | — |
 | [test_api_stats_edges.py](test_api_stats_edges.py) | 2 | — |
 | [test_api_tags_edges.py](test_api_tags_edges.py) | 2 | — |
-| [test_api_tags_mutation.py](test_api_tags_mutation.py) | 13 | — |
+| [test_api_tags_mutation.py](test_api_tags_mutation.py) | 14 | — |
 | [test_assembled_storage.py](test_assembled_storage.py) | 4 | What the assembler produces is what storage can keep, in the order it arrived. |
 | [test_atlas.py](test_atlas.py) | 36 | The atlas survey and related conversations over a tiny embeddings index: statuses, shape, kin, names, caches, owners. |
 | [test_attributes.py](test_attributes.py) | 6 | Tests for storage/attributes.py — set_attribute / get_attributes and downstream consumers. |
@@ -305,7 +305,7 @@ docstring so its row is meaningful.
 | [test_serve_app_edges.py](test_serve_app_edges.py) | 3 | — |
 | [test_serve_auth_edges.py](test_serve_auth_edges.py) | 65 | — |
 | [test_serve_auth_focus.py](test_serve_auth_focus.py) | 1 | — |
-| [test_serve_auth_scopes.py](test_serve_auth_scopes.py) | 14 | Who reads, tags, pushes and pulls what under `[serve.auth]`'s scope lists, in every auth mode. |
+| [test_serve_auth_scopes.py](test_serve_auth_scopes.py) | 28 | Who reads, tags, pushes and pulls what under `[serve.auth]`'s scope lists, in every auth mode. |
 | [test_serve_browser_login.py](test_serve_browser_login.py) | 11 | Browser auth-code+PKCE login surface. |
 | [test_serve_client.py](test_serve_client.py) | 2 | Tests for the stdlib-only siftd-serve HTTP client. |
 | [test_serve_client_auth.py](test_serve_client_auth.py) | 9 | Client-side auth wiring in serve/client.py. |
@@ -429,7 +429,7 @@ docstring so its row is meaningful.
 | [architecture/test_replacement_carry.py](architecture/test_replacement_carry.py) | 10 | A conversation replacement is answerable to one list of what it must carry. |
 | [architecture/test_rollback_is_one_door.py](architecture/test_rollback_is_one_door.py) | 2 | Every rollback in the ingest loop goes through `_rollback`. |
 | [architecture/test_serve_config_declared.py](architecture/test_serve_config_declared.py) | 2 | Every `serve.*` config key the code reads is declared in the config schema. |
-| [architecture/test_serve_route_access.py](architecture/test_serve_route_access.py) | 2 | Every serve route is classed, and every data route asks the one owner door. |
+| [architecture/test_serve_route_access.py](architecture/test_serve_route_access.py) | 6 | Every serve route is classed, and every data read it makes goes through the one owner door. |
 | [architecture/test_shared_mechanics.py](architecture/test_shared_mechanics.py) | 2 | One module in `tests/architecture/` locates the source tree; the rest import it. |
 | [architecture/test_status_vocabulary.py](architecture/test_status_vocabulary.py) | 2 | Detect direct print calls whose leading literal spells a status prefix. |
 | [architecture/test_timestamp_converters.py](architecture/test_timestamp_converters.py) | 2 | `dateparse` is the only module that turns a timestamp string into a datetime. |

@@ -33,12 +33,20 @@ that reads or writes conversations gets its owner filter from
 `READ`, `ANNOTATE` (tagging, which also checks the tagging scope) or `SYNC`
 (push and pull, always the caller's own). An authenticated caller is bound to
 their own `sub`, except that a `read_all_scopes` holder gets the requested owner
-on `READ` and `ANNOTATE`, as with auth off. Nothing else in this package reads
-`request.user` (`test_only_the_auth_module_reads_the_caller`). A new route has
-to be entered in the class table in
+on `READ` and `ANNOTATE`, as with auth off. The door's answer is what every
+data call takes as `owner`, and only after the door has answered; the server
+host's live sessions, which belong to nobody, are read only when that answer is
+`None`. Whose personal state a request touches (pins, the search log, open
+signals) is `viewer(request)`, the caller's own identity, and audit records name
+the caller with `actor_identity`: neither is ever the owner filter. Nothing
+else in this package reads the caller
+(`test_only_the_auth_module_reads_the_caller`). A new route has to be entered
+in the class table in
 [`tests/architecture/test_serve_route_access.py`](../../../tests/architecture/test_serve_route_access.py),
-which derives each route's class from its code. Audit records name the caller
-with `actor_identity`, never with the owner filter. Separately,
+which derives each route's class from its code and follows its data calls,
+through serve's own helpers and the `Operation`s it builds, to check each one
+takes the door's answer and `viewer`; a data call no owner filter applies to
+is stated there, with why. Separately,
 [`delegation.py`](delegation.py) is what lets a plain CLI invocation transparently
 forward to a running server; it depends on no `[serve]` extras and uses the
 stdlib-only [`client.py`](client.py) for transport. See

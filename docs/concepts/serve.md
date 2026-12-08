@@ -102,15 +102,23 @@ read_all_scopes = ["siftd:read-all"]       # any of these: read everyone's conve
 | a read-all scope | everyone's | no | no | own |
 | read-all and annotate (or write) | everyone's | everyone's | only with write | own |
 
-- **Write** works as it always has: unset `write_scopes` lets every authenticated caller push and tag.
+- **Write** works as it always has: unset `write_scopes` lets every authenticated caller push and tag. Queueing a tag for a live session (`POST /api/v1/sessions/{id}/tags`) always needs write: the tag names a session, not a conversation the caller can read, and lands on whichever conversation that session turns out to be.
 - **Annotate** lets a caller tag without letting them push. It only means something next to `write_scopes`, so setting it without them is refused at startup. Unset, tagging needs a write scope, as before, and a refusal says so in the same words ("Insufficient scope for write operation").
 - **Read-all** lifts the owner filter on reads and tagging: every list, search, export, statistic, atlas and conversation read covers the whole archive, and the `owner` parameter becomes an ordinary filter, as it is with `--no-auth`. Push and pull never widen: a push is stamped with the pusher's own identity, and a pull returns only the caller's own conversations. Unset, nobody reads past their own.
 
-A caller who may tag but cannot read a conversation gets the same 404 as for a conversation that does not exist. A caller without the tagging scope gets 403 before anything is looked up. The audit log records who tagged, never whose conversation it was. Renaming or deleting a tag that other owners' conversations carry needs a read-all scope as well.
+What is personal stays the caller's own whatever they read: pins, the search log and the open signals that tie a conversation back to the search that found it are kept under the caller's identity, never under the `owner` they filtered by.
+
+A caller who may tag but cannot read a conversation gets the same 404 as for a conversation that does not exist. A caller without the tagging scope gets 403 before anything is looked up. The audit log records who tagged, never whose conversation it was.
+
+Tag names are shared by every owner. A caller bound to their own conversations may rename or delete a tag only when every use of it is on a conversation they own: one also carried by another owner's conversation, by a conversation nobody owns, by a workspace, or queued for a live session answers "Tag not found", exactly as a tag that does not exist, and so does removing from your own conversation a tag you do not use. One thing still tells a caller that a name exists somewhere: renaming a tag of their own to it is refused as a duplicate. Only names kept per owner would close that.
+
+The live sessions of the machine the server runs on (the Sessions view's live zone, `/follow`, and the "active sessions not yet ingested" caveat) belong to nobody, like a conversation ingested on the server. They are shown only where `allow_live_endpoints` allows them, and only to a caller the owner filter leaves unfiltered: with auth off, or holding a read-all scope.
 
 A token whose identity is empty or `anonymous` (the identity siftd gives a request with no token) is refused with 401: it would own nothing and be told apart from no one. Earlier releases answered a token claiming `anonymous` as if auth were off.
 
 A `static_token` is one shared secret for one identity, the operator's, so it holds every scope the lists name: with `read_all_scopes` set it reads everyone's conversations; without it, it reads only what was pushed under its `identity`, as before. Its `identity` must name someone: an empty one, or `anonymous`, is refused at startup.
+
+Without a token, `/api/v1/health` reports whether the server and its database are up and current, but on a server with auth it leaves out the archive's conversation count and size, which describe every owner's conversations.
 
 ## Client setup
 

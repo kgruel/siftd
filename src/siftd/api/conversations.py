@@ -993,6 +993,7 @@ def get_conversation(
     window_end: int | None = None,
     search_event_id: str | None = None,
     record_open: bool = True,
+    viewer: str | None = None,
 ) -> ConversationDetail | None:
     """Get full conversation detail by ID.
 
@@ -1018,6 +1019,11 @@ def get_conversation(
             linkage. Omitted (the CLI path) falls back to the session/window
             heuristic (see docs/dev/search-log-design-2026-07-07.md). Best-effort;
             never affects the return value.
+        viewer: Whose searches the open is bound to; defaults to ``owner``.
+            ``owner`` filters what may be read, ``viewer`` is who is reading:
+            a server passes the caller's own identity, so a caller who may
+            read beyond their own conversations never binds an open to another
+            owner's search.
 
     Returns:
         ConversationDetail with timeline, or None if not found.
@@ -1048,7 +1054,9 @@ def get_conversation(
             return None
 
         if record_open:
-            _capture_open(conv_id, db=db, owner=owner, search_event_id=search_event_id)
+            _capture_open(
+                conv_id, db=db, owner=owner if viewer is None else viewer, search_event_id=search_event_id,
+            )
 
         # Fetch metadata (workspace, started_at) by the now-resolved full ID.
         # conv_id was just resolved, so this is an exact match; None means a
@@ -1160,7 +1168,7 @@ def get_conversation(
                     response_ids=list(span.response_ids),
                     tool_call_ids=[tc["tool_call_id"] for tc in all_tcs],
                     preamble=preamble,
-                    continued_from=_continued_from(conn, conv_id) if preamble else None,
+                    continued_from=_continued_from(conn, conv_id, owner=owner) if preamble else None,
                 )
             )
 
@@ -1231,15 +1239,18 @@ def get_conversation(
         conn.close()
 
 
-def _continued_from(conn: sqlite3.Connection, conversation_id: str) -> str | None:
+def _continued_from(conn: sqlite3.Connection, conversation_id: str, *, owner: str | None = None) -> str | None:
     """What the conversation continues, spelled for a header, or None with no lineage link.
 
     The relation that says what it continues (fork, resume, branch) wins over
     the one that says where it ran (subagent), so a forked sub-agent reads as
     a fork of its parent's transcript. A parent that is stored is named by its
-    short id; one that was never ingested by the id the source gave it.
+    short id; one that was never ingested by the id the source gave it. Under
+    ``owner`` a parent the owner cannot read is one that was never ingested:
+    named by the source's id, which the child's own link carries, never by
+    another owner's stored id.
     """
-    links = get_conversation_links(conn, [conversation_id]).get(conversation_id, [])
+    links = get_conversation_links(conn, [conversation_id], owner=owner).get(conversation_id, [])
     link = continued_link(links)
     if link is None:
         return None
@@ -1303,6 +1314,9 @@ def _capture_open(
                     # only records against a search that actually surfaced
                     # this conversation. Cross-owner injection is impossible
                     # in this regime — there is no other owner to injure.
+                    # (An authenticated caller never lands here: serve keys
+                    # opens on the caller's own identity, never on an owner
+                    # filter that a reader of all leaves unset.)
                     row = conn.execute(
                         "SELECT result_ids FROM search_events WHERE id = ?",
                         (search_event_id,),
@@ -1315,8 +1329,9 @@ def _capture_open(
                     rank = ids.index(conversation_id) + 1
                 else:
                     # Authenticated multi-user mode (serve always passes the
-                    # token sub): STRICT owner scoping — a click may only bind
-                    # to a search this caller owns. A cross-owner or
+                    # caller's own identity, never the owner filter): STRICT
+                    # owner scoping — a click may only bind to a search this
+                    # caller owns. A cross-owner or
                     # nonexistent id resolves to no row and records nothing
                     # (guards against forged/injected event ids).
                     row = conn.execute(

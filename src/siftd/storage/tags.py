@@ -256,15 +256,66 @@ def delete_tag(conn: sqlite3.Connection, name: str, *, commit: bool = False) -> 
     return removed
 
 
-def _tag_owner_participation(
+def tag_used_only_by(conn: sqlite3.Connection, name: str, owner: str) -> bool:
+    """True when every use of the tag ``name`` is on a conversation ``owner`` owns.
+
+    The guard on an owner-scoped rename or delete, which change the name for
+    every use of it: only a caller who holds all of them may. A use is an
+    assignment, on a conversation or one of its events or content blocks, or
+    a queued pending tag of that name. Each counts against ``owner`` unless it
+    sits on a conversation ``owner`` owns: another owner's, one nobody owns
+    (ingested on the server), a workspace (shared by every owner in it), an
+    assignment whose target is gone, and every pending tag (which belongs to
+    nobody until it lands) all do.
+
+    False for a tag that does not exist or has no assignment, which to an
+    owner-scoped caller is not there either: so the answer for a tag held
+    elsewhere is the answer for a missing one.
+    """
+    tag_id = get_tag_id(conn, name)
+    if tag_id is None or not has_conversation_owners_table(conn):
+        return False
+    if conn.execute("SELECT 1 FROM tag_assignments WHERE tag_id = ? LIMIT 1", (tag_id,)).fetchone() is None:
+        return False
+    event_kinds = ",".join(f"'{k}'" for k in sorted(EVENT_TAG_KINDS))
+    beyond = conn.execute(
+        f"""
+        SELECT 1 FROM tag_assignments ta
+        WHERE ta.tag_id = ?
+          AND COALESCE(
+                CASE
+                  WHEN ta.target_kind = 'conversation' THEN ta.target_id
+                  WHEN ta.target_kind IN ({event_kinds})
+                    THEN (SELECT e.conversation_id FROM events e WHERE e.id = ta.target_id)
+                  WHEN ta.target_kind = 'block'
+                    THEN (SELECT e.conversation_id FROM event_content ec
+                          JOIN events e ON e.id = ec.event_id WHERE ec.id = ta.target_id)
+                END, '')
+              NOT IN (SELECT conversation_id FROM conversation_owners WHERE user_id = ?)
+        LIMIT 1
+        """,
+        (tag_id, owner),
+    ).fetchone()
+    if beyond is not None:
+        return False
+    if not table_exists(conn, "pending_tags"):
+        return True
+    return conn.execute("SELECT 1 FROM pending_tags WHERE tag_name = ? LIMIT 1", (name,)).fetchone() is None
+
+
+def owner_uses_tag(
     conn: sqlite3.Connection,
     tag_id: str,
     owner: str | None,
-    *,
-    others: bool,
 ) -> bool:
-    """True when the tag has an assignment on an entity owned by ``owner``
-    (``others=False``) or by anyone else (``others=True``).
+    """Return True when this tag is associated with an entity ``owner`` owns.
+
+    ``list_tags`` is owner-scoped, so this is whether the tag is in ``owner``'s
+    list at all. The pin write guards on it (otherwise a crafted request could
+    pin a foreign tenant's tag and surface its name, a cross-tenant existence
+    oracle, exactly as the workspace-pin participation guard prevents for
+    workspaces), and an owner-scoped remove answers a tag outside it as
+    missing.
 
     One arm per ownership join topology: conversation (direct), event kinds
     (events → conversation), block (event_content → events → conversation),
@@ -275,58 +326,31 @@ def _tag_owner_participation(
     if not has_conversation_owners_table(conn):
         return False
 
-    op = "!=" if others else "="
     event_kinds = ",".join(f"'{k}'" for k in sorted(EVENT_TAG_KINDS))
     arms = (
         # conversation-kind: direct ownership join
         "SELECT 1 FROM tag_assignments ta "
         "JOIN conversation_owners co ON co.conversation_id = ta.target_id "
-        f"WHERE ta.tag_id = ? AND ta.target_kind = 'conversation' AND co.user_id {op} ? LIMIT 1",
+        "WHERE ta.tag_id = ? AND ta.target_kind = 'conversation' AND co.user_id = ? LIMIT 1",
         # event-kind: ownership via event → conversation
         "SELECT 1 FROM tag_assignments ta "
         "JOIN events e ON e.id = ta.target_id "
         "JOIN conversation_owners co ON co.conversation_id = e.conversation_id "
         f"WHERE ta.tag_id = ? AND ta.target_kind IN ({event_kinds}) "
-        f"AND co.user_id {op} ? LIMIT 1",
+        "AND co.user_id = ? LIMIT 1",
         # block-kind: ownership via event_content → event → conversation
         "SELECT 1 FROM tag_assignments ta "
         "JOIN event_content ec ON ec.id = ta.target_id "
         "JOIN events e ON e.id = ec.event_id "
         "JOIN conversation_owners co ON co.conversation_id = e.conversation_id "
-        f"WHERE ta.tag_id = ? AND ta.target_kind = 'block' AND co.user_id {op} ? LIMIT 1",
+        "WHERE ta.tag_id = ? AND ta.target_kind = 'block' AND co.user_id = ? LIMIT 1",
         # workspace-kind: participation — any conversation in the workspace
         "SELECT 1 FROM tag_assignments ta "
         "JOIN conversations c ON c.workspace_id = ta.target_id "
         "JOIN conversation_owners co ON co.conversation_id = c.id "
-        f"WHERE ta.tag_id = ? AND ta.target_kind = 'workspace' AND co.user_id {op} ? LIMIT 1",
+        "WHERE ta.tag_id = ? AND ta.target_kind = 'workspace' AND co.user_id = ? LIMIT 1",
     )
     return any(conn.execute(sql, (tag_id, owner)).fetchone() for sql in arms)
-
-
-def tag_used_by_other_owners(
-    conn: sqlite3.Connection,
-    tag_id: str,
-    owner: str | None,
-) -> bool:
-    """Return True when a tag is associated with entities owned by other users."""
-    return _tag_owner_participation(conn, tag_id, owner, others=True)
-
-
-def owner_uses_tag(
-    conn: sqlite3.Connection,
-    tag_id: str,
-    owner: str | None,
-) -> bool:
-    """Return True when this tag is associated with an entity ``owner`` owns.
-
-    The owner-scoped analogue of the existence check in :func:`set_tag_pin`, and
-    the positive inverse of :func:`tag_used_by_other_owners` (``co.user_id = ?``
-    rather than ``!= ?``). ``list_tags`` is owner-scoped, so the pin write guards
-    on the owner actually using the tag — otherwise a crafted request could pin a
-    foreign tenant's tag and surface its name (a cross-tenant existence oracle),
-    exactly as the workspace-pin participation guard prevents for workspaces.
-    """
-    return _tag_owner_participation(conn, tag_id, owner, others=False)
 
 
 def ensure_tag_pins_table(conn: sqlite3.Connection) -> None:
@@ -490,6 +514,7 @@ def list_tags(
     since: str | None = None,
     before: str | None = None,
     owner: str | None = None,
+    viewer: str | None = None,
 ) -> list[dict]:
     """List all tags with usage counts.
 
@@ -498,6 +523,7 @@ def list_tags(
         since: Only count associations where the conversation started after this ISO date.
         before: Only count associations where the conversation started before this ISO date.
         owner: Only count associations owned by this user_id.
+        viewer: Whose pins the ``pinned`` flag reads; defaults to ``owner``.
 
     ``workspace_count`` ignores since/before: a workspace assignment has no
     conversation anchor, so a time-filtered workspace count has no coherent
@@ -519,7 +545,7 @@ def list_tags(
     if has_tag_pins_table(conn):
         pin_select = "(tp.tag_id IS NOT NULL)"
         pin_join = "LEFT JOIN tag_pins tp ON tp.tag_id = t.id AND tp.owner = ?"
-        pin_params: list[object] = [owner or ""]
+        pin_params: list[object] = [(owner if viewer is None else viewer) or ""]
     else:
         pin_select = "0"
         pin_join = ""

@@ -1221,6 +1221,7 @@ def fetch_top_workspaces(
     limit: int = 10,
     *,
     owner: str | None = None,
+    viewer: str | None = None,
     with_usage: bool = False,
     sort: str = "sessions",
 ) -> list[sqlite3.Row]:
@@ -1242,8 +1243,9 @@ def fetch_top_workspaces(
     (last activity), ``tokens``, or ``cost``; the token/cost sorts fall back to
     ``sessions`` when ``with_usage`` is off (those columns don't exist then).
     A ``pinned`` column (0/1) rides every row via a guarded LEFT JOIN on
-    workspace_pins (owner-scoped), so the view can lift pinned workspaces into
-    the head without a second query.
+    workspace_pins, so the view can lift pinned workspaces into the head
+    without a second query. The pins read are ``viewer``'s, defaulting to
+    ``owner``'s: ``owner`` filters the workspaces, ``viewer`` is whose pins.
     """
     if owner and not has_conversation_owners_table(conn):
         return []
@@ -1277,7 +1279,7 @@ def fetch_top_workspaces(
     if has_workspace_pins_table(conn):
         pin_outer = ", (wp.workspace_id IS NOT NULL) AS pinned"
         pin_join = "LEFT JOIN workspace_pins wp ON wp.workspace_id = w.id AND wp.owner = ?"
-        pin_params: tuple[object, ...] = (owner or "",)
+        pin_params: tuple[object, ...] = ((owner if viewer is None else viewer) or "",)
     else:
         pin_outer = ", 0 AS pinned"
         pin_join = ""

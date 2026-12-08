@@ -152,6 +152,7 @@ def list_workspaces(
     *,
     db_path: Path | None = None,
     owner: str | None = None,
+    viewer: str | None = None,
     with_usage: bool = False,
     sort: str = "sessions",
 ) -> list[sqlite3.Row]:
@@ -161,6 +162,8 @@ def list_workspaces(
         conn: Database connection. Opened from db_path if not provided.
         n: Maximum workspaces to return.
         db_path: Path to database. Ignored if conn provided.
+        owner: Only workspaces this owner has conversations in.
+        viewer: Whose pins the ``pinned`` column reads; defaults to ``owner``.
         with_usage: Also return ``inp``/``out``/``cost`` columns from the rollup
             (cost ``None`` when the workspace has no priced usage). Off by default
             so the name-only callers stay on the lean query; the Workspaces view
@@ -184,7 +187,7 @@ def list_workspaces(
     try:
         owner_kw = {"owner": owner} if owner else {}
         return fetch_top_workspaces(
-            conn, limit=n, with_usage=with_usage, sort=sort, **owner_kw
+            conn, limit=n, with_usage=with_usage, sort=sort, viewer=viewer, **owner_kw
         )
     finally:
         if should_close:
@@ -197,6 +200,7 @@ def set_workspace_pin(
     pinned: bool,
     db_path: Path | None = None,
     owner: str | None = None,
+    viewer: str | None = None,
 ) -> bool:
     """Pin or unpin a workspace (by ULID) for an owner. Returns True if state changed.
 
@@ -209,6 +213,10 @@ def set_workspace_pin(
     always allowed (it only removes state), so a pin can never become unreachable.
     Owner-scoped, so one tenant's pins never touch another's view. Manages its own
     connection and transaction.
+
+    ``owner`` is the filter (what may be pinned); ``viewer`` is whose pin it is,
+    defaulting to ``owner``. A server passes the caller's own identity, so a
+    caller who reads every owner's workspaces still pins as themselves.
     """
     from siftd.storage.queries import owner_participates_in_workspace as _participates
     from siftd.storage.queries import pin_workspace as _pin
@@ -219,19 +227,20 @@ def set_workspace_pin(
     if not wid:
         return False
 
+    pinner = owner if viewer is None else viewer
     path = db_path or default_db_path()
     conn = open_database(path)
     try:
         if not pinned:
             # Unpin always allowed: it only removes the owner's own state, and
             # gating it could strand a pin whose workspace dropped from the list.
-            changed = _unpin(conn, owner=owner, workspace_id=wid)
+            changed = _unpin(conn, owner=pinner, workspace_id=wid)
         elif not _exists(conn, wid):
             return False
         elif owner and not _participates(conn, owner, wid):
             return False  # can't pin a workspace this owner can't see
         else:
-            changed = _pin(conn, owner=owner, workspace_id=wid)
+            changed = _pin(conn, owner=pinner, workspace_id=wid)
         conn.commit()
         return changed
     finally:

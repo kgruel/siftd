@@ -39,9 +39,15 @@ class ProducerContext:
 
     Holds a lazily-opened read-only SQLite connection so 10+ producers
     don't each open their own connection on the same call.
+
+    ``host_sessions`` says whether a producer may read the live session files
+    of the machine it runs on (the CLI's own machine; for ``siftd serve`` the
+    server host, whose sessions belong to nobody). The CLI may; serve passes
+    it per request, off unless the caller may see the host's live sessions.
     """
 
     db_path: str | Path
+    host_sessions: bool = True
     _conn: sqlite3.Connection | None = field(default=None, init=False, repr=False)
 
     def db(self) -> sqlite3.Connection:
@@ -244,7 +250,7 @@ def _active_sessions_caveats(op, summaries, ctx: ProducerContext) -> list[Findin
     Active sessions are by definition not yet ingested (still being written).
     Reports count of live sessions for awareness.
     """
-    if not summaries:
+    if not summaries or not ctx.host_sessions:
         return []
 
     workspace = op.params.get("workspace")
