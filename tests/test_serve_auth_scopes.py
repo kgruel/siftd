@@ -685,8 +685,10 @@ def test_a_continuation_names_no_parent_its_reader_cannot_read(serve):
     def shown(name):
         detail = srv.get(name, f"/api/v1/conversations/{fork}")
         folio = srv.client.get("/folio", params={"id": fork}, headers={**srv.as_(name), "HX-Request": "true"})
-        assert (detail.status_code, folio.status_code) == (200, 200), detail.text[:200]
-        return detail.text + folio.text
+        exported = srv.get(name, "/api/v1/export", id=fork, format="md")
+        assert (detail.status_code, folio.status_code, exported.status_code) == (200, 200, 200), detail.text[:200]
+        assert "(fork)" in exported.text  # the export names what the preamble continues too
+        return detail.text + folio.text + exported.text
 
     assert parent[:12] in shown("B read-all")  # a reader of both sees the stored parent
     assert parent[:12] not in shown("B")

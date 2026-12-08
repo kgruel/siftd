@@ -43,7 +43,8 @@ def test_index_lists_core_endpoints():
 def test_dispatch_wrappers_forward_params(monkeypatch, tmp_path):
     seen = []
 
-    def fake_dispatch(path, method, fn, params, render_method, db, render_context=None, *, fidelity=None):
+    def fake_dispatch(path, method, fn, params, render_method, db, render_context=None, *, fidelity=None,
+                      host_sessions=False):
         seen.append((path, method, render_method, params, db))
         return {"ok": True}
 
