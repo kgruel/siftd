@@ -20,6 +20,7 @@ from siftd.serve.auth import (
     create_auth_middleware,
     owner_filter,
     require_write,
+    viewer,
 )
 
 
@@ -468,7 +469,11 @@ def test_parse_scope_string():
 
 
 @pytest.mark.parametrize(("claim", "scopes"), [
-    ("a  b\tc\n", {"a", "b", "c"}),
+    # RFC 6749 delimits scopes by SP alone: any other whitespace is part of a name,
+    # so "openid<TAB>r" is one name, never a grant of "r".
+    ("a  b\tc\n", {"a", "b\tc\n"}),
+    ("openid\u00a0siftd:read-all", {"openid\u00a0siftd:read-all"}),
+    (" a ", {"a"}),
     (["a", 1, None, "", "b"], {"a", "b"}),
     (5, set()),
     ({"a": True}, set()),
@@ -573,22 +578,44 @@ def test_owner_filter_with_auth_on_is_the_caller_whatever_was_requested(access):
     assert owner_filter(request, access, "bob") == "alice"
 
 
+@pytest.mark.parametrize("sub", ["anonymous", ""])
 @pytest.mark.parametrize("access", list(Access))
-def test_owner_filter_refuses_a_caller_without_a_token(access):
-    """A data route reached as `anonymous` was declared no_auth by mistake: refuse it."""
+def test_owner_filter_refuses_a_caller_with_no_identity(access, sub):
+    """`anonymous` (no token) or an empty identity owns nothing: refused, never shown everything."""
     from litestar.exceptions import PermissionDeniedException
 
+    request = SimpleNamespace(user=_granted(sub=sub, scopes={"r", "w"}, **_FULL_POLICY))
     with pytest.raises(PermissionDeniedException, match="Authentication required"):
-        owner_filter(SimpleNamespace(user=UserIdentity(sub="anonymous")), access, "bob")
+        owner_filter(request, access, "bob")
+    with pytest.raises(PermissionDeniedException, match="Authentication required"):
+        require_write(request)
+    with pytest.raises(PermissionDeniedException, match="Authentication required"):
+        viewer(request, "bob")
 
 
-def test_annotate_needs_the_tagging_permission_and_read_does_not():
+def test_viewer_is_the_caller_and_with_auth_off_the_requested_owner():
+    reader_of_all = SimpleNamespace(user=_granted(sub="bob", scopes={"r"}, **_FULL_POLICY))
+    assert owner_filter(reader_of_all, Access.READ, "alice") == "alice"
+    assert viewer(reader_of_all, "alice") == "bob"
+    assert viewer(SimpleNamespace(), "alice") == "alice"
+    assert viewer(SimpleNamespace()) is None
+
+
+@pytest.mark.parametrize(("annotate_scopes", "refusal"), [
+    # Unset, tagging is write's, and a refusal reads as it did before annotate existed.
+    ([], "Insufficient scope for write operation"),
+    (["siftd:annotate"], "Insufficient scope for tagging"),
+])
+def test_annotate_needs_the_tagging_permission_and_read_does_not(annotate_scopes, refusal):
     from litestar.exceptions import PermissionDeniedException
 
-    reader = SimpleNamespace(user=_granted(sub="bob", scopes={"siftd:read"}, write_scopes=["siftd:write"]))
+    reader = SimpleNamespace(user=_granted(
+        sub="bob", scopes={"siftd:read"}, write_scopes=["siftd:write"], annotate_scopes=annotate_scopes,
+    ))
     assert owner_filter(reader, Access.READ) == "bob"
-    with pytest.raises(PermissionDeniedException, match="Insufficient scope for tagging"):
+    with pytest.raises(PermissionDeniedException) as refused:
         owner_filter(reader, Access.ANNOTATE)
+    assert refused.value.detail == refusal
 
 
 _FULL_POLICY = {"write_scopes": ["w"], "annotate_scopes": ["a"], "read_all_scopes": ["r"]}
@@ -1125,3 +1152,14 @@ def test_create_app_rejects_modeless_auth_config(tmp_path):
 
     with pytest.raises(ValueError, match="names no auth mode"):
         create_app(db_path=tmp_path / "x.db", auth_config={"identity": "local"})
+
+
+@pytest.mark.parametrize("identity", ["", "anonymous", None, 7])
+def test_validate_auth_config_refuses_a_static_identity_that_names_nobody(identity):
+    """An empty identity owned nothing and filtered nothing: its pushes took the client's header."""
+    from siftd.serve.auth import validate_auth_config
+
+    with pytest.raises(ValueError, match="identity must name the static token's owner"):
+        validate_auth_config({"static_token": "s", "identity": identity})
+    validate_auth_config({"static_token": "s"})  # unset is "local"
+    validate_auth_config({"static_token": "s", "identity": "operator"})

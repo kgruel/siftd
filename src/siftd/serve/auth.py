@@ -10,7 +10,10 @@ When no auth_config is provided, middleware is not installed.
 Authorization is the rest of this module. The middleware turns a token's scopes
 into what its caller may do (:class:`ScopePolicy`, per app), and every route
 that reads or writes conversations asks :func:`owner_filter` — the one door —
-which conversations that is, by the route's :class:`Access` class.
+which conversations that is, by the route's :class:`Access` class. Who the
+caller is, for their own state and for the record, is :func:`viewer` and
+:func:`actor_identity`: never the owner filter, which for a caller who reads
+everyone's conversations is not them.
 """
 
 from __future__ import annotations
@@ -31,8 +34,20 @@ _JWKS_CACHE_TTL_S = 3600
 _JWKS_FORCE_REFETCH_MIN_S = 60
 
 # The identity the middleware gives a request it let through without a token
-# (``/static/*`` and ``no_auth`` routes). It owns nothing and may do nothing.
+# (``/static/*`` and ``no_auth`` routes). It owns nothing and may do nothing, so
+# no token may carry it (nor the empty identity) as its own.
 ANONYMOUS = "anonymous"
+
+# The refusal a caller without the tagging permission gets. A server that names
+# no annotate_scopes tags with write, so it refuses in write's words, as it did
+# before tagging was a permission of its own.
+_TAG_REFUSAL = "Insufficient scope for tagging"
+_WRITE_REFUSAL = "Insufficient scope for write operation"
+
+
+def _names_nobody(sub: str) -> bool:
+    """True for an identity no caller may hold: empty, or the token-less ``anonymous``."""
+    return not sub or sub == ANONYMOUS
 
 
 @dataclass(frozen=True)
@@ -49,6 +64,7 @@ class UserIdentity:
     may_write: bool = False  # push (and everything annotate permits)
     may_annotate: bool = False  # tag conversations the caller can read
     reads_all: bool = False  # reads (and tags) every owner's conversations; never sync
+    tag_refusal: str = _WRITE_REFUSAL  # what a refused tag write says (see ScopePolicy.grant)
 
 
 @dataclass(frozen=True)
@@ -88,7 +104,12 @@ class ScopePolicy:
         return self.required | self.write | self.annotate | self.read_all
 
     def grant(self, identity: UserIdentity) -> UserIdentity:
-        """``identity`` with the permissions its scopes earn under this policy."""
+        """``identity`` with the permissions its scopes earn under this policy.
+
+        A refused tag write names the missing permission: tagging when this
+        policy lists annotate scopes, write when it does not (tagging is then
+        write's, and the refusal reads as it always has).
+        """
         may_write = not self.write or bool(identity.scopes & self.write)
         return UserIdentity(
             sub=identity.sub,
@@ -96,6 +117,7 @@ class ScopePolicy:
             may_write=may_write,
             may_annotate=may_write or bool(identity.scopes & self.annotate),
             reads_all=bool(identity.scopes & self.read_all),
+            tag_refusal=_TAG_REFUSAL if self.annotate else _WRITE_REFUSAL,
         )
 
 
@@ -154,17 +176,18 @@ def owner_filter(request, access: Access, requested: str | None = None) -> str |
       the target exists. What the caller may tag is what they may read: an
       unreadable target is the same "not found" as a missing one.
 
-    A caller the middleware let through without a token reaching a data route
-    means a data route was declared ``no_auth``; it is refused rather than
-    shown everything.
+    A caller with no identity of their own (``anonymous``, the identity the
+    middleware gives a request it let through without a token, or an empty
+    one) owns nothing and reaches nothing: refused, never shown everything.
+    The validators refuse such tokens; this is the door's own guard.
     """
     who = caller(request)
     if who is None:
         return requested
-    if who.sub == ANONYMOUS:
+    if _names_nobody(who.sub):
         raise PermissionDeniedException("Authentication required")
     if access is Access.ANNOTATE and not who.may_annotate:
-        raise PermissionDeniedException("Insufficient scope for tagging")
+        raise PermissionDeniedException(who.tag_refusal)
     if who.reads_all and access is not Access.SYNC:
         return requested
     return who.sub
@@ -175,10 +198,27 @@ def require_write(request) -> None:
     who = caller(request)
     if who is None:
         return
-    if who.sub == ANONYMOUS:
+    if _names_nobody(who.sub):
         raise PermissionDeniedException("Authentication required for write operation")
     if not who.may_write:
-        raise PermissionDeniedException("Insufficient scope for write operation")
+        raise PermissionDeniedException(_WRITE_REFUSAL)
+
+
+def viewer(request, requested: str | None = None) -> str | None:
+    """Whose personal state a request reads and writes: pins, the search log, opened signals.
+
+    The caller's own identity, never the owner filter: a caller who reads
+    everyone's conversations, or narrows them with ``owner``, still pins,
+    searches and opens as themselves. With auth off there is one user and the
+    ``owner`` parameter is advisory, so personal state follows ``requested``
+    as it always has.
+    """
+    who = caller(request)
+    if who is None:
+        return requested
+    if _names_nobody(who.sub):
+        raise PermissionDeniedException("Authentication required")
+    return who.sub
 
 
 def actor_identity(request) -> str:
@@ -191,15 +231,31 @@ def actor_identity(request) -> str:
     return who.sub if who is not None else ANONYMOUS
 
 
+def _token_identity(identity: object, claim: str) -> str:
+    """The identity a token's claim names; 401 when it names nobody a caller may be.
+
+    Missing or empty is refused rather than collapsed under a synthetic owner,
+    which would conflate distinct subjects in ``conversation_owners``; and
+    ``anonymous`` is the token-less caller's, which no token may claim.
+    """
+    if not isinstance(identity, str) or not identity:
+        raise NotAuthorizedException(f"Token missing required identity claim: {claim!r}")
+    if _names_nobody(identity):
+        raise NotAuthorizedException(f"Token identity claim {claim!r} names a reserved identity")
+    return identity
+
+
 def _parse_scope_string(scope_value: object) -> frozenset[str]:
     """A token's scopes, as the set of exact names the policy matches against.
 
-    RFC 6749 spells them as one space-delimited string; some issuers send a
-    list. A list keeps only its strings, and any other value carries no
-    scopes: the token is otherwise valid, and no scopes is the least it may do.
+    RFC 6749 spells them as one string delimited by spaces (SP only: a tab or
+    any other whitespace is not a delimiter, and a name holding one matches no
+    configured scope, which may hold none); some issuers send a list. A list
+    keeps only its strings, and any other value carries no scopes: the token
+    is otherwise valid, and no scopes is the least it may do.
     """
     if isinstance(scope_value, str):
-        return frozenset(scope_value.split())
+        return frozenset(name for name in scope_value.split(" ") if name)
     if isinstance(scope_value, list):
         return frozenset(name for name in scope_value if isinstance(name, str) and name)
     return frozenset()
@@ -242,9 +298,8 @@ def _default_port(scheme: str) -> int:
 def _identity_from_introspection(body: dict, identity_claim: str) -> UserIdentity:
     """Build a UserIdentity from an introspection response.
 
-    Mirrors the OIDC-path policy: reject if the configured identity claim is
-    missing or empty, instead of collapsing distinct tokens under a synthetic
-    "unknown" owner.
+    Mirrors the OIDC-path policy (:func:`_token_identity`): reject if the
+    configured identity claim is missing, empty or reserved.
     """
     identity = body.get(identity_claim)
     if not isinstance(identity, str) or not identity:
@@ -252,7 +307,7 @@ def _identity_from_introspection(body: dict, identity_claim: str) -> UserIdentit
             f"Introspection response missing identity claim: {identity_claim!r}",
         )
     return UserIdentity(
-        sub=identity,
+        sub=_token_identity(identity, identity_claim),
         scopes=_parse_scope_string(body.get("scope")),
     )
 
@@ -261,6 +316,9 @@ def _identity_from_introspection(body: dict, identity_claim: str) -> UserIdentit
 # select exactly one of these; otherwise middleware installs but every request
 # falls through to "No auth mode configured" (a fail-closed 401 on everything).
 _AUTH_MODES = ("static_token", "issuer", "introspection_url")
+
+# Who a static token is when ``[serve.auth] identity`` is unset.
+_STATIC_IDENTITY = "local"
 
 
 def validate_auth_config(auth_config: dict | None) -> None:
@@ -272,9 +330,11 @@ def validate_auth_config(auth_config: dict | None) -> None:
     (now a client-side ``[auth]`` key), so that case gets a targeted hint.
 
     Also refuses a scope list that is not a list of scope names (see
-    :func:`_scope_names`), and ``annotate_scopes`` without ``write_scopes``:
-    with no write scopes every caller may already push and tag, so the
-    annotate list would grant nothing, silently.
+    :func:`_scope_names`), ``annotate_scopes`` without ``write_scopes`` (with
+    no write scopes every caller may already push and tag, so the annotate
+    list would grant nothing, silently), and a static token whose
+    ``identity`` names nobody: an empty one would own nothing and filter
+    nothing, and ``anonymous`` is the token-less caller's.
     """
     if not auth_config:
         return  # empty/None → no middleware installed → nothing to validate
@@ -290,6 +350,14 @@ def validate_auth_config(auth_config: dict | None) -> None:
             f"(one of: {', '.join(_AUTH_MODES)}){hint}",
         )
     ScopePolicy.from_config(auth_config)
+    if "static_token" in auth_config:
+        identity = auth_config.get("identity", _STATIC_IDENTITY)
+        if not isinstance(identity, str) or _names_nobody(identity):
+            raise ValueError(
+                f"[serve.auth] identity must name the static token's owner (the default is "
+                f"{_STATIC_IDENTITY!r}); {identity!r} names nobody, so its pushes would be owned by "
+                f"no one and its reads filtered by no owner",
+            )
     if auth_config.get("annotate_scopes") and not auth_config.get("write_scopes"):
         raise ValueError(
             "[serve.auth] annotate_scopes is set without write_scopes: with write_scopes unset every "
@@ -370,9 +438,10 @@ def create_auth_middleware(auth_config: dict) -> type[AbstractAuthenticationMidd
                 raise NotAuthorizedException("Static token is not configured (empty or missing env var)")
             if not hmac.compare_digest(token, expected):
                 raise NotAuthorizedException("Invalid token")
-            # Static tokens get all configured scopes (full access for dev)
+            # Static tokens get all configured scopes (full access for dev).
+            # validate_auth_config refused an identity that names nobody at boot.
             return UserIdentity(
-                sub=self._config.get("identity", "local"),
+                sub=_token_identity(self._config.get("identity", _STATIC_IDENTITY), "identity"),
                 scopes=self._policy.every_scope,
             )
 
@@ -425,16 +494,10 @@ def create_auth_middleware(auth_config: dict) -> type[AbstractAuthenticationMidd
                         token_iss, issuer,
                     )
                     raise NotAuthorizedException("Token issuer mismatch")
-                # Reject if the configured identity claim is missing — collapsing
-                # multiple tokens under a synthetic "unknown" owner would conflate
-                # distinct subjects in conversation_owners.
-                identity = payload.get(identity_claim)
-                if not isinstance(identity, str) or not identity:
-                    raise NotAuthorizedException(
-                        f"Token missing required identity claim: {identity_claim!r}",
-                    )
+                # Reject an identity claim that is missing, empty or reserved
+                # (see _token_identity).
                 return UserIdentity(
-                    sub=identity,
+                    sub=_token_identity(payload.get(identity_claim), identity_claim),
                     scopes=_parse_scope_string(payload.get("scope")),
                 )
             except jwt.PyJWTError as e:
