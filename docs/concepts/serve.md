@@ -154,7 +154,7 @@ write_scopes = ["siftd:write"]
 read_all_scopes = ["siftd:read-all", "siftd-admins"]   # the scope, or membership of the group
 ```
 
-Names from every listed claim share one namespace. A group or role named like a scope grants that scope: with `groups` listed, a group called `siftd:write` lets its members push, exactly as the `siftd:write` scope does. Whoever can create groups or assign roles at the issuer can therefore grant siftd's permissions, as whoever can grant scopes there already could. List only claims the issuer controls, and give the lists names no ordinary group or role carries.
+Names from every listed claim share one namespace. A group or role named like a scope grants that scope: with `groups` listed, a group called `siftd:write` lets its members push, exactly as the `siftd:write` scope does. Whoever can create groups or assign roles at the issuer can therefore grant siftd's permissions, as whoever can grant scopes there already could. List only claims the issuer controls, and give the lists names no ordinary group or role carries. Leave the identity claim (`identity_claim`, usually `sub`) out: listed, it makes each caller's own name one of their scopes, split on spaces like any string, so with `read_all_scopes = ["siftd-auditor"]` a user named `siftd-auditor` would read everyone's conversations.
 
 ## Client setup
 
