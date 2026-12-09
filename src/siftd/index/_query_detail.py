@@ -45,8 +45,7 @@ def fetch_lineage_dict(conn: sqlite3.Connection, session_row: sqlite3.Row, *, ow
 
 
 def _continued_from(conn: sqlite3.Connection, sess_id: str, *, owner: str | None) -> str | None:
-    rows = conn.execute("SELECT kind, parent_session_id, parent_external_id FROM session_links WHERE session_id = ?", (sess_id,)).fetchall()
-    if not rows:
+    if not (rows := conn.execute("SELECT kind, parent_session_id, parent_external_id FROM session_links WHERE session_id = ?", (sess_id,)).fetchall()):
         return None
     chosen = next((r for r in rows if r["kind"] not in CONTAINMENT_KINDS), rows[0])
     pid = chosen["parent_session_id"]
@@ -60,39 +59,26 @@ def _emit_tool_blocks(pending: list[sqlite3.Row], *, include_tool_content: bool,
         return []
     if include_tool_content:
         return [
-            {
-                "type": "tool_call", "name": tc["tool_name"] or "unknown", "count": 1, "tool_call_id": tc["id"],
-                **{k: tc[c] for k, c in (("status", "tool_status"), ("input", "tool_input"), ("result", "tool_result"), ("event_id", "parent_event_id")) if tc[c]},
-                **({"tags": sorted(set(json.loads(tc["tool_tags_json"] or "[]")))} if include_tags else {}),
-            }
+            {"type": "tool_call", "name": tc["tool_name"] or "unknown", "count": 1, "tool_call_id": tc["id"], **{k: tc[c] for k, c in (("status", "tool_status"), ("input", "tool_input"), ("result", "tool_result"), ("event_id", "parent_event_id")) if tc[c]}, **({"tags": sorted(set(json.loads(tc["tool_tags_json"] or "[]")))} if include_tags else {})}
             for tc in pending
         ]
     runs: list[tuple[str, str, list[sqlite3.Row]]] = []
     for tc in pending:
         name, status = tc["tool_name"] or "unknown", tc["tool_status"] or "unknown"
-        if runs and runs[-1][0] == name and runs[-1][1] == status:
+        if runs and runs[-1][:2] == (name, status):
             runs[-1][2].append(tc)
         else:
             runs.append((name, status, [tc]))
     return [
-        {
-            "type": "tool_call", "name": name, "count": len(items), "status": status,
-            **({"tool_call_id": items[0]["id"]} if len(items) == 1 else {}),
-            **({"event_id": items[0]["parent_event_id"]} if items[0]["parent_event_id"] else {}),
-            **({"tags": sorted({t for it in items for t in json.loads(it["tool_tags_json"] or "[]")})} if include_tags else {}),
-        }
-        for name, status, items in runs
+        {"type": "tool_call", "name": n, "count": len(items), "status": st, **({"tool_call_id": items[0]["id"]} if len(items) == 1 else {}), **({"event_id": items[0]["parent_event_id"]} if items[0]["parent_event_id"] else {}), **({"tags": sorted({t for it in items for t in json.loads(it["tool_tags_json"] or "[]")})} if include_tags else {})}
+        for n, st, items in runs
     ]
 
 
-def _build_turn_narrative(
-    resp_rows: list[sqlite3.Row], blocks_by_event: dict[str, list[sqlite3.Row]], tcs_by_resp: dict[str, list[sqlite3.Row]],
-    *, include_thinking: bool, include_tool_content: bool, include_tags: bool,
-) -> list[dict[str, Any]]:
+def _build_turn_narrative(resp_rows: list[sqlite3.Row], blocks_by_event: dict[str, list[sqlite3.Row]], tcs_by_resp: dict[str, list[sqlite3.Row]], *, include_thinking: bool, include_tool_content: bool, include_tags: bool) -> list[dict[str, Any]]:
     narrative: list[dict[str, Any]] = []
     for resp in resp_rows:
-        rid = str(resp["id"])
-        resp_tcs = tcs_by_resp.get(rid, [])
+        rid, resp_tcs = str(resp["id"]), tcs_by_resp.get(str(resp["id"]), [])
         tc_by_ext = {str(tc["external_id"]): tc for tc in resp_tcs if tc["external_id"]}
         used_ext, matched_ids, tc_idx, pending = set(), set(), 0, []
 
@@ -103,22 +89,17 @@ def _build_turn_narrative(
 
         for blk in blocks_by_event.get(rid, []):
             btype, raw = blk["block_type"], blk["content"]
-            if btype == "text":
+            if btype == "text" or (btype == "thinking" and include_thinking) or (btype in ("tool_result", "tool_output") and include_tool_content):
                 _flush()
-                if txt := extract_text(raw).strip():
-                    narrative.append({"type": "text", "content": txt, "event_id": rid})
-            elif btype == "thinking" and include_thinking:
-                _flush()
-                if txt := extract_thinking(raw).strip():
-                    narrative.append({"type": "thinking", "content": txt, "event_id": rid})
+                fn = extract_text if btype == "text" else (extract_thinking if btype == "thinking" else extract_tool_result)
+                if txt := fn(raw).strip():
+                    narrative.append({"type": btype, "content": txt, "event_id": rid})
             elif btype == "tool_use":
-                tc: sqlite3.Row | None = None
-                if (tuid := extract_tool_use_id(raw)) and tuid in tc_by_ext:
-                    tc = tc_by_ext[tuid]
+                tc: sqlite3.Row | None = tc_by_ext.get(tuid) if (tuid := extract_tool_use_id(raw)) else None
+                if tc is not None and tuid:
                     used_ext.add(tuid)
                 while tc is None and tc_idx < len(resp_tcs):
-                    cand = resp_tcs[tc_idx]
-                    tc_idx += 1
+                    cand, tc_idx = resp_tcs[tc_idx], tc_idx + 1
                     if not ((cext := cand["external_id"]) and cext in used_ext):
                         tc = cand
                         if cext:
@@ -126,11 +107,6 @@ def _build_turn_narrative(
                 if tc is not None:
                     matched_ids.add(str(tc["id"]))
                     pending.append(tc)
-            elif btype in ("tool_result", "tool_output") and include_tool_content:
-                _flush()
-                if txt := extract_tool_result(raw).strip():
-                    narrative.append({"type": btype, "content": txt, "event_id": rid})
-
         pending.extend(tc for tc in resp_tcs if str(tc["id"]) not in matched_ids)
         _flush()
     return narrative
@@ -140,10 +116,8 @@ def _resolve_anchor_idx(conn: sqlite3.Connection, sess_id: str, turns: list[dict
     if anchor in ("from_start", "from_end"):
         return 0 if anchor == "from_start" else max(0, len(turns) - 1)
     if anchor == "at_turn":
-        if anchor_value is None:
-            raise ValueError("anchor=at_turn requires integer anchor_value")
         try:
-            idx = int(anchor_value)
+            idx = int(anchor_value)  # type: ignore[arg-type]
         except (TypeError, ValueError) as exc:
             raise ValueError(f"anchor_value must be an integer for anchor=at_turn, got {anchor_value!r}") from exc
         if not 0 <= idx < len(turns):
@@ -160,6 +134,14 @@ def _resolve_anchor_idx(conn: sqlite3.Connection, sess_id: str, turns: list[dict
     raise ValueError(f"unknown anchor: {anchor!r}")
 
 
+def _tm_row(r: sqlite3.Row) -> dict[str, Any]:
+    d = dict(r)
+    d.pop("session_id", None)
+    d["models"] = json.loads(d.pop("models_json") or "[]")
+    d["tool_tags"] = json.loads(d.pop("tool_tags_json") or "{}")
+    return d
+
+
 def build_conversation_detail(
     conn: sqlite3.Connection, session_row: sqlite3.Row, *, owner: str | None = None,
     include_thinking: bool = False, include_tool_content: bool = False, visible: frozenset[str] = frozenset(),
@@ -173,18 +155,17 @@ def build_conversation_detail(
     for cr in conn.execute("SELECT ec.event_id, ec.block_index, ec.block_type, ec.content FROM event_content ec JOIN events e ON e.id = ec.event_id WHERE e.session_id = ? ORDER BY ec.event_id, ec.block_index", (sess_id,)):
         blocks_by_event.setdefault(str(cr["event_id"]), []).append(cr)
 
-    turns_by_ord: dict[int, dict[str, Any]] = {}
-    tcs_by_resp: dict[str, list[sqlite3.Row]] = {}
+    turns_by_ord, tcs_by_resp = {}, {}
     resp_total = resp_in = resp_out = resp_tok = 0
     for ev in conn.execute("SELECT * FROM events WHERE session_id = ? ORDER BY turn, seq", (sess_id,)):
-        bucket = turns_by_ord.setdefault(int(ev["turn"]), {"prompt": None, "responses": [], "tool_calls": []})
+        b = turns_by_ord.setdefault(int(ev["turn"]), {"prompt": None, "responses": [], "tool_calls": []})
         if ev["kind"] == "prompt":
-            bucket["prompt"] = ev
+            b["prompt"] = ev
         elif ev["kind"] == "response":
-            bucket["responses"].append(ev)
+            b["responses"].append(ev)
             resp_total, resp_in, resp_out, resp_tok = resp_total + 1, resp_in + (ev["input_tokens"] is not None), resp_out + (ev["output_tokens"] is not None), resp_tok + (ev["input_tokens"] is not None or ev["output_tokens"] is not None)
         elif ev["kind"] == "tool_call":
-            bucket["tool_calls"].append(ev)
+            b["tool_calls"].append(ev)
             if ev["parent_event_id"]:
                 tcs_by_resp.setdefault(str(ev["parent_event_id"]), []).append(ev)
 
@@ -195,19 +176,11 @@ def build_conversation_detail(
         p_text = " ".join(extract_text(x["content"]) for x in blocks_by_event.get(str(p_row["id"]), []) if x["block_type"] == "text").strip() or None if p_row is not None else None
         stamp = p_row["timestamp"] if p_row is not None else (r_rows[0]["timestamp"] if r_rows else session_row["started_at"])
         td: dict[str, Any] = {
-            "timestamp": stamp, "prompt": p_text,
-            "narrative": _build_turn_narrative(r_rows, blocks_by_event, tcs_by_resp, include_thinking=include_thinking, include_tool_content=include_tool_content, include_tags=show_metrics),
+            "timestamp": stamp, "prompt": p_text, "narrative": _build_turn_narrative(r_rows, blocks_by_event, tcs_by_resp, include_thinking=include_thinking, include_tool_content=include_tool_content, include_tags=show_metrics),
             "tokens": {"input": sum(int(r["input_tokens"] or 0) for r in r_rows), "output": sum(int(r["output_tokens"] or 0) for r in r_rows)},
+            **({"prompt_id": p_row["id"]} if p_row is not None else {"preamble": True, **({"continued_from": cont} if (cont := _continued_from(conn, sess_id, owner=owner)) else {})}),
+            **({"response_ids": [str(r["id"]) for r in r_rows]} if r_rows else {}), **({"tool_call_ids": [str(tc["id"]) for tc in tc_rows]} if tc_rows else {}),
         }
-        if p_row is not None:
-            td["prompt_id"] = p_row["id"]
-        else:
-            td["preamble"] = True
-            if cont := _continued_from(conn, sess_id, owner=owner):
-                td["continued_from"] = cont
-        for key, rows_seq in (("response_ids", r_rows), ("tool_call_ids", tc_rows)):
-            if rows_seq:
-                td[key] = [str(x["id"]) for x in rows_seq]
         all_turns.append(td)
 
     shown_turns = all_turns
@@ -219,8 +192,7 @@ def build_conversation_detail(
         "id": sess_id, "workspace": session_row["workspace_path"], "model": session_row["model"], "started_at": session_row["started_at"],
         "tags": tags, "total_tokens": int(session_row["total_tokens"]), "total_input_tokens": int(session_row["input_tokens"]),
         "total_output_tokens": int(session_row["output_tokens"]), "cost": econ["cost"] if econ is not None else None,
-        "token_coverage": {"responses": resp_total, "with_input": resp_in, "with_output": resp_out, "with_tokens": resp_tok},
-        "turns": shown_turns,
+        "token_coverage": {"responses": resp_total, "with_input": resp_in, "with_output": resp_out, "with_tokens": resp_tok}, "turns": shown_turns,
     }
     if su := conn.execute("SELECT value FROM session_attributes WHERE session_id = ? AND key = 'session_usage_json' AND scope = 'internal'", (sess_id,)).fetchone():
         conv_dict["session_usage"] = json.loads(su["value"])
@@ -229,17 +201,7 @@ def build_conversation_detail(
     if show_metrics:
         conv_dict["turn_metrics"] = {
             "cost_basis": econ["cost_basis"] if econ is not None else "responses",
-            "rows": [
-                {
-                    "turn": int(r["turn"]), "started_at": r["started_at"], "ended_at": r["ended_at"], "duration_ms": r["duration_ms"],
-                    "responses": int(r["responses"]), "input_tokens": int(r["input_tokens"]), "output_tokens": int(r["output_tokens"]),
-                    "cache_read_tokens": int(r["cache_read_tokens"]), "cache_creation_tokens": int(r["cache_creation_tokens"]),
-                    "context_tokens": r["context_tokens"], "cost": r["cost"], "cumulative_cost": r["cumulative_cost"],
-                    "cumulative_tokens": int(r["cumulative_tokens"]), "models": json.loads(r["models_json"] or "[]"),
-                    "tool_calls": int(r["tool_calls"]), "tool_errors": int(r["tool_errors"]), "tool_tags": json.loads(r["tool_tags_json"] or "{}"),
-                }
-                for r in conn.execute("SELECT * FROM turn_metrics WHERE session_id = ? ORDER BY turn", (sess_id,))
-            ],
+            "rows": [_tm_row(r) for r in conn.execute("SELECT * FROM turn_metrics WHERE session_id = ? ORDER BY turn", (sess_id,))],
         }
     return {"conversation": conv_dict}
 
@@ -250,19 +212,16 @@ def build_event_detail(conn: sqlite3.Connection, event_row: sqlite3.Row, *, neig
     sess = conn.execute("SELECT id, started_at, workspace_path, model FROM sessions WHERE id = ?", (sess_id,)).fetchone()
     blocks = [{"block_type": r["block_type"], "content": r["content"], "block_index": int(r["block_index"])} for r in conn.execute("SELECT block_type, content, block_index FROM event_content WHERE event_id = ? ORDER BY block_index", (eid,))]
     out: dict[str, Any] = {
-        "id": eid, "kind": kind, "conversation_id": sess_id, "parent_id": event_row["parent_event_id"],
-        "external_id": event_row["external_id"], "timestamp": event_row["timestamp"],
-        "tags": json.loads(event_row["tool_tags_json"] or "[]") if kind == "tool_call" else [],
+        "id": eid, "kind": kind, "conversation_id": sess_id, "parent_id": event_row["parent_event_id"], "external_id": event_row["external_id"],
+        "timestamp": event_row["timestamp"], "tags": json.loads(event_row["tool_tags_json"] or "[]") if kind == "tool_call" else [],
+        **({"conversation": {"id": sess["id"], "started_at": sess["started_at"], "workspace": sess["workspace_path"], "model": sess["model"]}} if sess else {}),
+        **({"content": blocks} if blocks else {}),
     }
-    if sess is not None:
-        out["conversation"] = {"id": sess["id"], "started_at": sess["started_at"], "workspace": sess["workspace_path"], "model": sess["model"]}
     if neighbors:
         seq = int(event_row["seq"])
         pr = conn.execute("SELECT id FROM events WHERE session_id = ? AND kind = ? AND seq < ? ORDER BY seq DESC LIMIT 1", (sess_id, kind, seq)).fetchone()
         nr = conn.execute("SELECT id FROM events WHERE session_id = ? AND kind = ? AND seq > ? ORDER BY seq ASC LIMIT 1", (sess_id, kind, seq)).fetchone()
         out["neighbors"] = {"prev_event_id": pr["id"] if pr else None, "next_event_id": nr["id"] if nr else None}
-    if blocks:
-        out["content"] = blocks
     if kind == "response":
         out["response"] = {"input_tokens": event_row["input_tokens"], "output_tokens": event_row["output_tokens"], "model": event_row["model"], "provider": event_row["provider"]}
         out["tool_calls"] = [{"id": c["id"], "external_id": c["external_id"], "timestamp": c["timestamp"], "tool_name": c["tool_name"], "status": c["tool_status"]} for c in conn.execute("SELECT id, external_id, timestamp, tool_name, tool_status FROM events WHERE session_id = ? AND parent_event_id = ? AND kind = 'tool_call' ORDER BY seq", (sess_id, eid))]
@@ -276,23 +235,19 @@ def build_conversation_files(conn: sqlite3.Connection, session_row: sqlite3.Row,
     """Build the ``GET /api/v1/conversations/{id}/files`` payload."""
     sess_id, harness = str(session_row["id"]), session_row["harness"]
     if not bool(session_row["files_recorded"]):
-        raw_work = conn.execute("SELECT value FROM session_attributes WHERE session_id = ? AND key = 'unnamed_file_work' AND scope = 'internal'", (sess_id,)).fetchone()
-        parts = str(raw_work["value"]).split(",") if raw_work is not None else []
+        raw = conn.execute("SELECT value FROM session_attributes WHERE session_id = ? AND key = 'unnamed_file_work' AND scope = 'internal'", (sess_id,)).fetchone()
+        parts = str(raw["value"]).split(",") if raw is not None else []
         shell_n, unnamed_n = 0, 0
         if len(parts) == 2 and parts[0].isdigit() and parts[1].isdigit():
             shell_n, unnamed_n = int(parts[0]), int(parts[1])
         return {"id": sess_id, "files": [], "shared": [], "shared_status": "ready", "coverage": {"harness": harness, "recorded": False, "note": unrecorded_file_note(harness, shell_n, unnamed_n), "shell_commands": shell_n, "unnamed_file_calls": unnamed_n}}
-
     file_rows = conn.execute("SELECT path, basename, reads, edits, writes, turns_json, first_at, last_at FROM session_files WHERE session_id = ? ORDER BY path", (sess_id,)).fetchall()
     files = [{"path": f["path"], "basename": f["basename"], "ops": {"r": int(f["reads"]), "e": int(f["edits"]), "w": int(f["writes"])}, "turns": json.loads(f["turns_json"]), "first_at": f["first_at"], "last_at": f["last_at"]} for f in file_rows]
     shared: list[dict[str, Any]] = []
     if file_rows:
         own_c, own_p = owner_sql("sf.session_id", owner)
         agg: dict[str, _SharedAcc] = {}
-        for row in conn.execute(
-            f"SELECT sf.session_id, sf.path, sf.last_at FROM session_files sf WHERE sf.path IN (SELECT value FROM json_each(?)) AND sf.session_id != ?{f' AND {own_c}' if own_c else ''} ORDER BY sf.session_id, sf.path",
-            (json.dumps([str(f["path"]) for f in file_rows]), sess_id, *own_p),
-        ):
+        for row in conn.execute(f"SELECT sf.session_id, sf.path, sf.last_at FROM session_files sf WHERE sf.path IN (SELECT value FROM json_each(?)) AND sf.session_id != ?{f' AND {own_c}' if own_c else ''} ORDER BY sf.session_id, sf.path", (json.dumps([str(f["path"]) for f in file_rows]), sess_id, *own_p)):
             oid = str(row["session_id"])
             acc = agg.setdefault(oid, _SharedAcc(oid, str(row["last_at"])))
             acc.files += 1

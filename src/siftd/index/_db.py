@@ -45,32 +45,30 @@ def ro_connection(index_path: Path) -> Iterator[sqlite3.Connection]:
     """Open a read-only index connection via ``schema.open_index_ro`` with domain error mapping."""
     if not index_path.is_file():
         raise IndexUnavailableError("index database not found")
+    conn: sqlite3.Connection | None = None
+    ready = False
     try:
         conn = open_index_ro(index_path)
-    except sqlite3.OperationalError as exc:
-        raise (IndexBusyError("index database is busy") if is_sqlite_busy(exc) else IndexUnavailableError("index database is unreadable")) from exc
-    except sqlite3.DatabaseError as exc:
-        raise IndexUnavailableError("index database is unreadable") from exc
-    try:
-        try:
-            ver = read_schema_version(conn)
-        except sqlite3.OperationalError as exc:
-            raise (IndexBusyError("index database is busy") if is_sqlite_busy(exc) else IndexUnavailableError("index database is unreadable")) from exc
-        except sqlite3.DatabaseError as exc:
-            raise IndexUnavailableError("index database is unreadable") from exc
-        if ver is None:
+        if read_schema_version(conn) is None:
             raise IndexUnavailableError("index database is uninitialized")
+        ready = True
         yield conn
     except sqlite3.OperationalError as exc:
         if is_sqlite_busy(exc):
             raise IndexBusyError("index database is busy") from exc
+        if not ready:
+            raise IndexUnavailableError("index database is unreadable") from exc
+        raise
+    except sqlite3.DatabaseError as exc:
+        if not ready:
+            raise IndexUnavailableError("index database is unreadable") from exc
         raise
     finally:
-        conn.close()
+        if conn is not None:
+            conn.close()
 
 
 def owner_sql(session_col: str, owner: str | None) -> tuple[str, tuple[Any, ...]]:
-    """Return ``(sql_predicate, params)`` enforcing ``session_owners`` when ``owner`` is set."""
     return (f"{session_col} IN (SELECT session_id FROM session_owners WHERE owner = ?)", (owner,)) if owner is not None else ("", ())
 
 
@@ -93,15 +91,14 @@ def resolve_session_row(conn: sqlite3.Connection, ref_or_id: str, *, owner: str 
         return None
     own_c, own_p = owner_sql("s.id", owner)
     own_and = f" AND {own_c}" if own_c else ""
-    if row := conn.execute(f"SELECT s.* FROM sessions s WHERE (s.id = ? OR s.canonical_ref = ? OR s.external_id = ?){own_and} LIMIT 1", (raw, raw, raw, *own_p)).fetchone():
-        return row
-    if row := conn.execute(f"SELECT s.* FROM session_aliases a JOIN sessions s ON s.id = a.session_id WHERE a.alias = ?{own_and} LIMIT 1", (raw, *own_p)).fetchone():
-        return row
+    for sql, args in (
+        (f"SELECT s.* FROM sessions s WHERE (s.id = ? OR s.canonical_ref = ? OR s.external_id = ?){own_and} LIMIT 1", (raw, raw, raw, *own_p)),
+        (f"SELECT s.* FROM session_aliases a JOIN sessions s ON s.id = a.session_id WHERE a.alias = ?{own_and} LIMIT 1", (raw, *own_p)),
+    ):
+        if row := conn.execute(sql, args).fetchone():
+            return row
     pat = _like_prefix(raw)
-    matches = conn.execute(
-        f"SELECT DISTINCT s.id FROM sessions s LEFT JOIN session_aliases a ON a.session_id = s.id WHERE (s.id LIKE ? ESCAPE '\\' OR a.alias LIKE ? ESCAPE '\\'){own_and} ORDER BY s.id",
-        (pat, pat, *own_p),
-    ).fetchall()
+    matches = conn.execute(f"SELECT DISTINCT s.id FROM sessions s LEFT JOIN session_aliases a ON a.session_id = s.id WHERE (s.id LIKE ? ESCAPE '\\' OR a.alias LIKE ? ESCAPE '\\'){own_and} ORDER BY s.id", (pat, pat, *own_p)).fetchall()
     return _unique_row(conn, "sessions", raw, matches, "conversations")
 
 

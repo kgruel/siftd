@@ -31,7 +31,7 @@ from siftd.config import device_name as default_device_name
 from siftd.ids import annotation_edge_ref, canonical_sid, session_id, session_ref
 from siftd.index._atlas import build_atlas_cache, load_prior_atlas
 from siftd.index._db import IndexUnavailableError, resolve_session_row
-from siftd.index._rules import normalize_external_id, safe_utc_z
+from siftd.index._rules import safe_utc_z
 from siftd.index.folds import FoldedSession, fold_conversation
 from siftd.index.schema import (
     finalize_and_swap_index,
@@ -57,29 +57,23 @@ class RebuildResult:
 
 
 def _insert_many(conn: sqlite3.Connection, table: str, rows: Sequence[Mapping[str, Any]], *, or_replace: bool = False) -> None:
-    if not rows:
-        return
-    cols = tuple(rows[0])
-    verb = "INSERT OR REPLACE" if or_replace else "INSERT"
-    conn.executemany(f"{verb} INTO {table} ({', '.join(cols)}) VALUES ({', '.join(f':{c}' for c in cols)})", rows)
+    if rows:
+        cols = tuple(rows[0])
+        conn.executemany(f"{'INSERT OR REPLACE' if or_replace else 'INSERT'} INTO {table} ({', '.join(cols)}) VALUES ({', '.join(f':{c}' for c in cols)})", rows)
 
 
-def _vault_device_name() -> str:
-    return re.sub(r"[^a-z0-9-]+", "-", default_device_name().lower()).strip("-") or "local"
-
-
-def _session_rank(folded: FoldedSession) -> tuple[int, str, str, str]:
-    c = folded.catalog
-    return (len(folded.events), str(c.get("ended_at") or c.get("started_at") or ""), str(c.get("source_device") or ""), str(c.get("source_ref") or ""))
+def _keep_best(mapping: dict[str, FoldedSession], folded: FoldedSession) -> None:
+    key = lambda f: (len(f.events), str(f.catalog.get("ended_at") or f.catalog.get("started_at") or ""), str(f.catalog.get("source_device") or ""), str(f.catalog.get("source_ref") or ""))  # noqa: E731
+    if (prev := mapping.get(folded.canonical_ref)) is None or key(folded) > key(prev):
+        mapping[folded.canonical_ref] = folded
 
 
 def _load_vault_sessions(vault_dir: Path, pricing: PricingTable) -> dict[str, FoldedSession]:
-    """Decode and fold all primary sources from a capvault directory."""
     if not (vault_dir / "vault.json").is_file():
         return {}
     from siftd.capture.vault import list_primary_sources, reconstruct_bundle
 
-    vault = Vault(vault_dir, _vault_device_name())
+    vault = Vault(vault_dir, re.sub(r"[^a-z0-9-]+", "-", default_device_name().lower()).strip("-") or "local")
     by_ref: dict[str, FoldedSession] = {}
     for harness in HARNESSES:
         for addr in sorted(list_primary_sources(vault, harness), key=lambda a: (a.device, a.source, a.generation or 0)):
@@ -88,66 +82,38 @@ def _load_vault_sessions(vault_dir: Path, pricing: PricingTable) -> dict[str, Fo
             except VaultError:
                 continue
             asm = harnesslog.assemble(env.bundle)
-            try:
-                ckey: str | None = harnesslog.cache_key(env.bundle)
-            except harnesslog.NotCacheable:
-                ckey = None
-            use_path_key = asm.key if len(asm.conversations) == 1 else None
+            ckey: str | None = None
+            with contextlib.suppress(harnesslog.NotCacheable):
+                ckey = harnesslog.cache_key(env.bundle)
+            use_key = asm.key if len(asm.conversations) == 1 else None
             for conv in asm.conversations:
-                folded = fold_conversation(
-                    conv, harness=harness.name, harness_source=harness.info.source, pricing=pricing,
-                    path_key=use_path_key, source_kind="vault", source_device=addr.device, source_ref=addr.source,
-                    cache_key=ckey, git_remote=env.host_facts.git_remote, fallback_branch=env.host_facts.branch,
-                    erased_lines=len(env.erased_lines),
-                )
-                prev = by_ref.get(folded.canonical_ref)
-                if prev is None or _session_rank(folded) > _session_rank(prev):
-                    by_ref[folded.canonical_ref] = folded
+                _keep_best(by_ref, fold_conversation(conv, harness=harness.name, harness_source=harness.info.source, pricing=pricing, path_key=use_key, source_kind="vault", source_device=addr.device, source_ref=addr.source, cache_key=ckey, git_remote=env.host_facts.git_remote, fallback_branch=env.host_facts.branch, erased_lines=len(env.erased_lines)))
     return by_ref
 
 
-@dataclass
-class _LegacyInputs:
-    sessions: dict[str, FoldedSession]
-    aliases: dict[str, str]
-    owners: dict[str, set[str]]
-    user_tags: list[AnnotationEvent]
-    derived_tags: dict[str, set[str]]
-
-
-def _load_legacy_sessions(legacy_db: Path, pricing: PricingTable, vault_refs: set[str]) -> _LegacyInputs:
-    """Read and fold legacy v16 sessions; preserve aliases/owners/tags even when superseded by vault."""
-    out = _LegacyInputs(sessions={}, aliases={}, owners={}, user_tags=[], derived_tags={})
+def _load_legacy_sessions(legacy_db: Path, pricing: PricingTable, vault_refs: set[str]) -> tuple[dict[str, FoldedSession], dict[str, str], dict[str, set[str]], list[AnnotationEvent], dict[str, set[str]]]:
+    sessions, aliases, owners, user_tags, derived_tags = {}, {}, {}, [], {}
     if not legacy_db.is_file():
-        return out
+        return sessions, aliases, owners, user_tags, derived_tags
     from siftd.legacy.reader import read_legacy_db
 
     for ls in read_legacy_db(legacy_db):
-        sid = canonical_sid(ls.harness, normalize_external_id(ls.harness, ls.conversation.external_id))
-        cref = session_ref(ls.harness, sid)
+        cref = session_ref(ls.harness, canonical_sid(ls.harness, ls.conversation.external_id))
         sess_id = session_id(cref)
         if ls.legacy_id and ls.legacy_id != sess_id:
-            out.aliases[ls.legacy_id] = sess_id
+            aliases[ls.legacy_id] = sess_id
         if ls.owners:
-            out.owners.setdefault(sess_id, set()).update(ls.owners)
+            owners.setdefault(sess_id, set()).update(ls.owners)
         if ls.derived_tags:
-            out.derived_tags.setdefault(sess_id, set()).update(ls.derived_tags)
+            derived_tags.setdefault(sess_id, set()).update(ls.derived_tags)
         for lt in ls.user_tags:
             if tag_name := lt.name.strip():
                 ts = safe_utc_z(lt.applied_at) or safe_utc_z(ls.conversation.started_at) or "1970-01-01T00:00:00Z"
                 with contextlib.suppress(ValueError):
-                    out.user_tags.append(AnnotationEvent(target=cref, tag=tag_name, state="present", at=ts, by="legacy"))
-        if cref in vault_refs:
-            continue
-        folded = fold_conversation(
-            ls.conversation, harness=ls.harness, harness_source=ls.harness_source, pricing=pricing,
-            source_kind="legacy", source_device=None, source_ref=str(legacy_db),
-            git_remote=ls.git_remote, event_legacy_ids=ls.event_legacy_ids,
-        )
-        prev = out.sessions.get(cref)
-        if prev is None or _session_rank(folded) > _session_rank(prev):
-            out.sessions[cref] = folded
-    return out
+                    user_tags.append(AnnotationEvent(target=cref, tag=tag_name, state="present", at=ts, by="legacy"))
+        if cref not in vault_refs:
+            _keep_best(sessions, fold_conversation(ls.conversation, harness=ls.harness, harness_source=ls.harness_source, pricing=pricing, source_kind="legacy", source_device=None, source_ref=str(legacy_db), git_remote=ls.git_remote, event_legacy_ids=ls.event_legacy_ids))
+    return sessions, aliases, owners, user_tags, derived_tags
 
 
 def _resolve_lineage(sessions: list[FoldedSession]) -> tuple[dict[str, tuple[str | None, str | None]], list[dict[str, Any]]]:
@@ -163,7 +129,7 @@ def _resolve_lineage(sessions: list[FoldedSession]) -> tuple[dict[str, tuple[str
             pid = by_ext.get((harness, pext)) or by_sid.get((harness, pext))
             if pid is None:
                 with contextlib.suppress(ValueError):
-                    pid = by_sid.get((harness, canonical_sid(harness, normalize_external_id(harness, pext))))
+                    pid = by_sid.get((harness, canonical_sid(harness, pext)))
             row = {**link, "parent_session_id": None if pid == s.session_id else pid}
             resolved.append(row)
             all_links.append(row)
@@ -172,48 +138,28 @@ def _resolve_lineage(sessions: list[FoldedSession]) -> tuple[dict[str, tuple[str
     return primary, all_links
 
 
-def _insert_folded_data(
-    conn: sqlite3.Connection, search_idx: SearchIndex, sessions: list[FoldedSession],
-    aliases: dict[str, str], owners_by_session: dict[str, set[str]], default_owner: str | None,
-) -> None:
+def _insert_folded_data(conn: sqlite3.Connection, search_idx: SearchIndex, sessions: list[FoldedSession], aliases: dict[str, str], owners_by_session: dict[str, set[str]], default_owner: str | None) -> None:
     ws_agg: dict[str, dict[str, Any]] = {}
     for s in sessions:
         if (ws := s.workspace) is None:
             continue
-        cur = ws_agg.get(ws["id"])
-        if cur is None:
+        if (cur := ws_agg.get(ws["id"])) is None:
             ws_agg[ws["id"]] = dict(ws)
         else:
-            cur["first_seen_at"] = min(cur["first_seen_at"], ws["first_seen_at"])
-            cur["last_seen_at"] = max(cur["last_seen_at"], ws["last_seen_at"])
-            cur["git_remote"] = cur["git_remote"] or ws["git_remote"]
-
+            cur["first_seen_at"], cur["last_seen_at"], cur["git_remote"] = min(cur["first_seen_at"], ws["first_seen_at"]), max(cur["last_seen_at"], ws["last_seen_at"]), cur["git_remote"] or ws["git_remote"]
     primary_parents, all_links = _resolve_lineage(sessions)
     sess_rows = [{**s.catalog, "parent_id": primary_parents[s.session_id][0], "parent_kind": primary_parents[s.session_id][1]} for s in sessions]
-    valid_ids = {s.session_id for s in sessions}
-
-    for table, rows, replace in (
-        ("workspaces", [ws_agg[k] for k in sorted(ws_agg)], False), ("sessions", sess_rows, False),
-        ("session_links", all_links, False), ("session_economy", [s.economy for s in sessions], False),
-        ("session_model_usage", [r for s in sessions for r in s.model_usage], False),
-        ("session_tools", [r for s in sessions for r in s.tools], False),
-        ("session_tool_tags", [r for s in sessions for r in s.tool_tags], False),
-        ("session_attributes", [r for s in sessions for r in s.attributes], True),
-        ("session_files", [r for s in sessions for r in s.files], False),
-        ("turn_metrics", [r for s in sessions for r in s.turn_metrics], False),
-        ("events", [r for s in sessions for r in s.events], False),
-        ("event_content", [r for s in sessions for r in s.event_content], False),
+    for table, rows, rep in (
+        ("workspaces", [ws_agg[k] for k in sorted(ws_agg)], False), ("sessions", sess_rows, False), ("session_links", all_links, False), ("session_economy", [s.economy for s in sessions], False),
+        ("session_model_usage", [r for s in sessions for r in s.model_usage], False), ("session_tools", [r for s in sessions for r in s.tools], False), ("session_tool_tags", [r for s in sessions for r in s.tool_tags], False),
+        ("session_attributes", [r for s in sessions for r in s.attributes], True), ("session_files", [r for s in sessions for r in s.files], False), ("turn_metrics", [r for s in sessions for r in s.turn_metrics], False),
+        ("events", [r for s in sessions for r in s.events], False), ("event_content", [r for s in sessions for r in s.event_content], False),
     ):
-        _insert_many(conn, table, rows, or_replace=replace)
-
+        _insert_many(conn, table, rows, or_replace=rep)
+    valid_ids = {s.session_id for s in sessions}
     if alias_rows := [(a, sid) for a, sid in sorted(aliases.items()) if sid in valid_ids]:
         conn.executemany("INSERT OR IGNORE INTO session_aliases (alias, session_id) VALUES (?, ?)", alias_rows)
-    owner_rows = [
-        (s.session_id, ow)
-        for s in sessions
-        for ow in sorted(owners_by_session.get(s.session_id) or ({default_owner} if default_owner else set()))
-    ]
-    if owner_rows:
+    if owner_rows := [(s.session_id, ow) for s in sessions for ow in sorted(owners_by_session.get(s.session_id) or ({default_owner} if default_owner else set()))]:
         conn.executemany("INSERT OR IGNORE INTO session_owners (session_id, owner) VALUES (?, ?)", owner_rows)
     for s in sessions:
         search_idx.put(s.session_id, s.search_units, s.search_chunks)
@@ -227,8 +173,8 @@ def rebuild_index(
     """Rebuild the disposable SQLite index from durable inputs and swap it atomically."""
     pricing = PricingTable(load_pricing_reference())
     vault_sessions = _load_vault_sessions(vault_dir, pricing) if vault_dir is not None else {}
-    legacy_inputs = _load_legacy_sessions(legacy_db, pricing, set(vault_sessions)) if legacy_db is not None else _LegacyInputs({}, {}, {}, [], {})
-    ordered = sorted({**legacy_inputs.sessions, **vault_sessions}.values(), key=lambda s: s.session_id)
+    leg_sessions, leg_aliases, leg_owners, leg_user_tags, leg_derived = _load_legacy_sessions(legacy_db, pricing, set(vault_sessions)) if legacy_db is not None else ({}, {}, {}, [], {})
+    ordered = sorted({**leg_sessions, **vault_sessions}.values(), key=lambda s: s.session_id)
     ref_to_session = {s.canonical_ref: s for s in ordered}
     built_at = max((str(s.catalog["ended_at"] or s.catalog["started_at"]) for s in ordered), default="1970-01-01T00:00:00Z")
     db_id = hashlib.sha256(str(index_path.resolve()).encode("utf-8")).hexdigest()
@@ -247,8 +193,8 @@ def rebuild_index(
     embedded_chunks, atlas_status, annotations_applied = 0, "no_index", 0
     try:
         search_idx = SearchIndex(staged_conn)
-        _insert_folded_data(staged_conn, search_idx, ordered, legacy_inputs.aliases, legacy_inputs.owners, default_owner)
-        meta_rows = [("built_at", built_at), ("db_id", db_id), ("from_vault", str(len(vault_sessions))), ("from_legacy", str(len(legacy_inputs.sessions)))]
+        _insert_folded_data(staged_conn, search_idx, ordered, leg_aliases, leg_owners, default_owner)
+        meta_rows = [("built_at", built_at), ("db_id", db_id), ("from_vault", str(len(vault_sessions))), ("from_legacy", str(len(leg_sessions)))]
         if vectors_dir is not None and embedder is not None:
             store = VectorStore(vectors_dir, embedder)
             search_idx.embed_missing(store)
@@ -261,23 +207,16 @@ def rebuild_index(
         def _replay_annotations(conn: sqlite3.Connection) -> None:
             nonlocal annotations_applied
             conn.execute("DELETE FROM session_tags")
-            events = list(legacy_inputs.user_tags) + (read_annotations(annotations_dir) if annotations_dir is not None else [])
+            events = list(leg_user_tags) + (read_annotations(annotations_dir) if annotations_dir is not None else [])
             folded_all = fold_annotations(events)
-            user_rows = [
-                (ref_to_session[cref].session_id, tag, "user", ev.at, ev.by)
-                for cref, tag_map in sorted(effective_tags_by_session(events).items())
-                if cref in ref_to_session
-                for tag, ev in sorted(tag_map.items())
-            ]
+            user_rows: list[tuple[str, str, str, str, str]] = []
+            for c, tm in sorted(effective_tags_by_session(events).items()):
+                if (sess := ref_to_session.get(c)) is not None:
+                    user_rows.extend((sess.session_id, t, "user", ev.at, ev.by) for t, ev in sorted(tm.items()))
             if user_rows:
                 conn.executemany("INSERT INTO session_tags (session_id, tag, source, applied_at, applied_by) VALUES (?, ?, ?, ?, ?)", user_rows)
             annotations_applied = len(user_rows)
-            derived_rows = [
-                (s.session_id, dt, "derived", s.catalog["started_at"], "siftd")
-                for s in ordered
-                for dt in sorted(set(s.derived_tags) | legacy_inputs.derived_tags.get(s.session_id, set()))
-                if not ((ex := folded_all.get((s.canonical_ref, dt))) is not None and ex.state == "absent")
-            ]
+            derived_rows = [(s.session_id, dt, "derived", s.catalog["started_at"], "siftd") for s in ordered for dt in sorted(set(s.derived_tags) | leg_derived.get(s.session_id, set())) if not ((ex := folded_all.get((s.canonical_ref, dt))) is not None and ex.state == "absent")]
             if derived_rows:
                 conn.executemany("INSERT OR IGNORE INTO session_tags (session_id, tag, source, applied_at, applied_by) VALUES (?, ?, ?, ?, ?)", derived_rows)
 
@@ -285,18 +224,16 @@ def rebuild_index(
     except BaseException:
         with contextlib.suppress(Exception):
             staged_conn.close()
-        for sidecar in (staged_path, Path(f"{staged_path}-wal"), Path(f"{staged_path}-shm"), Path(f"{staged_path}-journal")):
+        for sidecar in (staged_path, *(Path(f"{staged_path}{ext}") for ext in ("-wal", "-shm", "-journal"))):
             with contextlib.suppress(FileNotFoundError):
                 sidecar.unlink()
         raise
+    return RebuildResult(index_path, len(ordered), len(vault_sessions), len(leg_sessions), annotations_applied, embedded_chunks, atlas_status)
 
-    return RebuildResult(index_path, len(ordered), len(vault_sessions), len(legacy_inputs.sessions), annotations_applied, embedded_chunks, atlas_status)
 
-
-def _tag_visible_to_owner(conn: sqlite3.Connection, tag: str, owner: str | None) -> bool:
-    if owner is None:
-        return conn.execute("SELECT 1 FROM session_tags WHERE tag = ? LIMIT 1", (tag,)).fetchone() is not None
-    return conn.execute("SELECT 1 FROM session_tags st JOIN session_owners so ON so.session_id = st.session_id WHERE st.tag = ? AND so.owner = ? LIMIT 1", (tag, owner)).fetchone() is not None
+def _tag_visible(conn: sqlite3.Connection, tag: str, owner: str | None) -> bool:
+    sql, args = ("SELECT 1 FROM session_tags WHERE tag = ? LIMIT 1", (tag,)) if owner is None else ("SELECT 1 FROM session_tags st JOIN session_owners so ON so.session_id = st.session_id WHERE st.tag = ? AND so.owner = ? LIMIT 1", (tag, owner))
+    return conn.execute(sql, args).fetchone() is not None
 
 
 def _tag_targets_exclusive(conn: sqlite3.Connection, tag: str, owner: str | None) -> list[tuple[str, str]]:
@@ -310,48 +247,34 @@ def _tag_targets_exclusive(conn: sqlite3.Connection, tag: str, owner: str | None
     return [(str(r["id"]), str(r["canonical_ref"])) for r in rows]
 
 
-def _mutate_entity_tags(
-    conn: sqlite3.Connection, annotations_dir: Path, device: str, actor: str, action: str,
-    entity_id: str | None, tags: Sequence[str], owner: str | None,
-) -> dict[str, object]:
+def _mutate_entity_tags(conn: sqlite3.Connection, annotations_dir: Path, device: str, actor: str, action: str, entity_id: str | None, tags: Sequence[str], owner: str | None) -> dict[str, object]:
     if not entity_id:
         raise ValueError("entity_id is required")
     if (row := resolve_session_row(conn, entity_id, owner=owner)) is None:
         raise FileNotFoundError("no matching entities found")
-    cleaned = [str(t).strip() for t in tags if str(t).strip()]
-    if not cleaned:
+    if not (cleaned := [str(t).strip() for t in tags if str(t).strip()]):
         raise ValueError("tags must be non-empty")
-    sess_id, cref = str(row["id"]), str(row["canonical_ref"])
-    results: list[dict[str, object]] = []
+    sess_id, cref, results = str(row["id"]), str(row["canonical_ref"]), []
     for t in cleaned:
         annotation_edge_ref(cref, t)
         present = conn.execute("SELECT 1 FROM session_tags WHERE session_id = ? AND tag = ?", (sess_id, t)).fetchone() is not None
         if action == "apply":
             ev = append_annotation(annotations_dir, device, target=cref, tag=t, state="present", by=actor)
-            conn.execute(
-                "INSERT INTO session_tags (session_id, tag, source, applied_at, applied_by) VALUES (?, ?, 'user', ?, ?)"
-                " ON CONFLICT(session_id, tag) DO UPDATE SET source='user', applied_at=excluded.applied_at, applied_by=excluded.applied_by",
-                (sess_id, t, ev.at, ev.by),
-            )
-            results.append({"tag": t, "status": "applied", "count": 0 if present else 1})
-        elif not _tag_visible_to_owner(conn, t, owner):
+            conn.execute("INSERT INTO session_tags (session_id, tag, source, applied_at, applied_by) VALUES (?, ?, 'user', ?, ?) ON CONFLICT(session_id, tag) DO UPDATE SET source='user', applied_at=excluded.applied_at, applied_by=excluded.applied_by", (sess_id, t, ev.at, ev.by))
+            results.append({"tag": t, "status": "applied", "count": int(not present)})
+        elif not _tag_visible(conn, t, owner):
             results.append({"tag": t, "status": "not_found", "count": 0})
-        elif present:
-            append_annotation(annotations_dir, device, target=cref, tag=t, state="absent", by=actor)
-            conn.execute("DELETE FROM session_tags WHERE session_id = ? AND tag = ?", (sess_id, t))
-            results.append({"tag": t, "status": "removed", "count": 1})
         else:
-            results.append({"tag": t, "status": "removed", "count": 0})
+            if present:
+                append_annotation(annotations_dir, device, target=cref, tag=t, state="absent", by=actor)
+                conn.execute("DELETE FROM session_tags WHERE session_id = ? AND tag = ?", (sess_id, t))
+            results.append({"tag": t, "status": "removed", "count": int(present)})
     conn.commit()
     return {"action": action, "results": results}
 
 
-def _mutate_global_tag(
-    conn: sqlite3.Connection, annotations_dir: Path, device: str, actor: str, action: str,
-    old_name: str | None, new_name: str | None, tag_name: str | None, owner: str | None,
-) -> dict[str, object]:
-    src = (old_name if action == "rename" else tag_name) or ""
-    src = src.strip()
+def _mutate_global_tag(conn: sqlite3.Connection, annotations_dir: Path, device: str, actor: str, action: str, old_name: str | None, new_name: str | None, tag_name: str | None, owner: str | None) -> dict[str, object]:
+    src = ((old_name if action == "rename" else tag_name) or "").strip()
     dst = (new_name or "").strip() if action == "rename" else None
     if not src or (action == "rename" and not dst):
         raise ValueError(f"{action} requires tag name(s)")
@@ -361,7 +284,7 @@ def _mutate_global_tag(
         annotation_edge_ref(targets[0][1], dst)
         if src == dst:
             return {"status": "renamed", "old_name": src, "new_name": dst}
-        if _tag_visible_to_owner(conn, dst, owner):
+        if _tag_visible(conn, dst, owner):
             raise ValueError(f"Tag already exists: {dst}")
     for sid_val, cref_val in targets:
         append_annotation(annotations_dir, device, target=cref_val, tag=src, state="absent", by=actor)

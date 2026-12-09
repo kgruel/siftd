@@ -66,6 +66,21 @@ def test_canonical_sid_aligns_claude_subagent_vault_and_legacy() -> None:
     assert session_id(session_ref("claude_code", from_vault)) == session_id(session_ref("claude_code", from_legacy))
 
 
+def test_canonical_sid_normalizes_aider_and_whitespace() -> None:
+    aider_sid = canonical_sid("aider", "aider::f8e74e127577::2025-07-15 14:32:01")
+    assert aider_sid == "f8e74e127577::2025-07-15T14:32:01"
+    assert canonical_sid("aider", f"aider::{aider_sid}") == aider_sid
+    assert session_ref("aider", aider_sid) == "session:aider/f8e74e127577::2025-07-15T14:32:01"
+
+    other_sid = canonical_sid("vscode", "  vscode::my chat\t1  ")
+    assert other_sid == "my%20chat%091"
+    assert session_id(session_ref("vscode", other_sid)).startswith("s_")
+
+    for bad in ("", "   ", "aider::", "aider::   "):
+        with pytest.raises(ValueError):
+            canonical_sid("aider", bad)
+
+
 def test_event_workspace_and_sln_refs() -> None:
     ref = session_ref("codex_cli", "abc-123")
     e1 = event_id(ref, "prompt", "line:1:0")
@@ -147,7 +162,8 @@ def test_pricing_reference_and_resolution_rules() -> None:
         harness_source="anthropic",
     )
     assert c_anth.total == pytest.approx(3.0 + 0.3 + 3.75 + 15.0)
-    assert c_anth.cache_dividend == pytest.approx(2.7)
+    assert c_anth.cache_dividend == pytest.approx(1.95)
+    assert c_anth.total + c_anth.cache_dividend == pytest.approx(3 * 3.0 + 15.0)
 
 
 def test_disposable_index_schema_ftsvec_and_atomic_swap(tmp_path: Path) -> None:

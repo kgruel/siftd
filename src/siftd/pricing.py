@@ -172,8 +172,8 @@ def compute_cost(
     c_cr = cr * cache_read_rate / 1_000_000.0
     c_cc = cc * cache_creation_rate / 1_000_000.0
     c_out = out * output_rate / 1_000_000.0
-    # Cache dividend = what cache reads would have cost at full uncached input rate minus actual cache_read cost
-    dividend = cr * (input_rate - cache_read_rate) / 1_000_000.0
+    # Cache dividend = net savings vs paying uncached input rate on all input tokens (total + dividend == full)
+    dividend = (cr * (input_rate - cache_read_rate) - cc * (cache_creation_rate - input_rate)) / 1_000_000.0
     return CostBreakdown(
         total=c_in + c_cr + c_cc + c_out,
         uncached_input=c_in,
