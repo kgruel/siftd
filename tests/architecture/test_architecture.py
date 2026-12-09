@@ -73,6 +73,7 @@ def test_single_door_sqlite_connect() -> None:
             "siftd.index.schema::open_index_ro[connect]": Door(),
             "siftd.index.schema::open_index_rw[connect]": Door(),
             "siftd.index.schema::open_staging_index[connect]": Door(),
+            "siftd.legacy.reader::open_legacy_ro[connect]": Door(),
         },
         fix="open connections via siftd.index.schema (or declare a read-only legacy door)",
     ).check()
