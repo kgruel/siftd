@@ -12,9 +12,10 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+from urllib.parse import unquote
 
 import harnesslog
-from capvault import Vault, VaultError
+from capvault import Generation, Vault, VaultError
 from ftsvec import Embedder, VectorStore
 from ftsvec import Index as SearchIndex
 from harnesslog.decoders import HARNESSES
@@ -68,27 +69,62 @@ def _keep_best(mapping: dict[str, FoldedSession], folded: FoldedSession) -> None
         mapping[folded.canonical_ref] = folded
 
 
-def _load_vault_sessions(vault_dir: Path, pricing: PricingTable) -> dict[str, FoldedSession]:
+def _is_whole_erased(gen: Generation, erased_lines: tuple[int, ...], convs: Sequence[Any]) -> bool:
+    if gen.through_byte > 0 and sum(length for _, length in gen.erased) >= gen.through_byte:
+        return True
+    return bool(erased_lines) and not convs
+
+
+def _erased_ref_from_source(harness_name: str, source: str) -> str | None:
+    prefix = f"{harness_name}/"
+    raw_sid = unquote(source[len(prefix) :] if source.startswith(prefix) else source)
+    with contextlib.suppress(ValueError):
+        return session_ref(harness_name, canonical_sid(harness_name, raw_sid))
+    return None
+
+
+def _load_vault_sessions(vault_dir: Path, pricing: PricingTable) -> tuple[dict[str, FoldedSession], set[str]]:
     if not (vault_dir / "vault.json").is_file():
-        return {}
+        return {}, set()
     from siftd.capture.vault import list_primary_sources, reconstruct_bundle
 
     vault = Vault(vault_dir, re.sub(r"[^a-z0-9-]+", "-", default_device_name().lower()).strip("-") or "local")
     by_ref: dict[str, FoldedSession] = {}
+    refs_by_source: dict[str, set[str]] = {}
+    erased_sources: set[tuple[str, str]] = set()
+    erased_refs: set[str] = set()
     for harness in HARNESSES:
         for addr in sorted(list_primary_sources(vault, harness), key=lambda a: (a.device, a.source, a.generation or 0)):
             try:
                 env = reconstruct_bundle(vault, harness, addr, tail=False)
-            except VaultError:
+            except VaultError as exc:
+                if exc.code == "erased":
+                    erased_sources.add((harness.name, addr.source))
                 continue
             asm = harnesslog.assemble(env.bundle)
+            if _is_whole_erased(env.generation, env.erased_lines, asm.conversations):
+                erased_sources.add((harness.name, addr.source))
+                if asm.key is not None and asm.key.sid:
+                    with contextlib.suppress(ValueError):
+                        erased_refs.add(session_ref(harness.name, asm.key.sid))
+                continue
             ckey: str | None = None
             with contextlib.suppress(harnesslog.NotCacheable):
                 ckey = harnesslog.cache_key(env.bundle)
             use_key = asm.key if len(asm.conversations) == 1 else None
             for conv in asm.conversations:
-                _keep_best(by_ref, fold_conversation(conv, harness=harness.name, harness_source=harness.info.source, pricing=pricing, path_key=use_key, source_kind="vault", source_device=addr.device, source_ref=addr.source, cache_key=ckey, git_remote=env.host_facts.git_remote, fallback_branch=env.host_facts.branch, erased_lines=len(env.erased_lines)))
-    return by_ref
+                folded = fold_conversation(conv, harness=harness.name, harness_source=harness.info.source, pricing=pricing, path_key=use_key, source_kind="vault", source_device=addr.device, source_ref=addr.source, cache_key=ckey, git_remote=env.host_facts.git_remote, fallback_branch=env.host_facts.branch, erased_lines=len(env.erased_lines))
+                refs_by_source.setdefault(addr.source, set()).add(folded.canonical_ref)
+                _keep_best(by_ref, folded)
+    erased_src_names = {src for _, src in erased_sources}
+    for hname, src in erased_sources:
+        erased_refs.update(refs_by_source.get(src, ()))
+        if (derived := _erased_ref_from_source(hname, src)) is not None:
+            erased_refs.add(derived)
+    for cref in list(by_ref):
+        if cref in erased_refs or by_ref[cref].catalog.get("source_ref") in erased_src_names:
+            by_ref.pop(cref, None)
+    return by_ref, erased_refs
 
 
 def _load_legacy_sessions(legacy_db: Path, pricing: PricingTable, vault_refs: set[str]) -> tuple[dict[str, FoldedSession], dict[str, str], dict[str, set[str]], list[AnnotationEvent], dict[str, set[str]]]:
@@ -172,8 +208,8 @@ def rebuild_index(
 ) -> RebuildResult:
     """Rebuild the disposable SQLite index from durable inputs and swap it atomically."""
     pricing = PricingTable(load_pricing_reference())
-    vault_sessions = _load_vault_sessions(vault_dir, pricing) if vault_dir is not None else {}
-    leg_sessions, leg_aliases, leg_owners, leg_user_tags, leg_derived = _load_legacy_sessions(legacy_db, pricing, set(vault_sessions)) if legacy_db is not None else ({}, {}, {}, [], {})
+    vault_sessions, erased_refs = _load_vault_sessions(vault_dir, pricing) if vault_dir is not None else ({}, set())
+    leg_sessions, leg_aliases, leg_owners, leg_user_tags, leg_derived = _load_legacy_sessions(legacy_db, pricing, set(vault_sessions) | erased_refs) if legacy_db is not None else ({}, {}, {}, [], {})
     ordered = sorted({**leg_sessions, **vault_sessions}.values(), key=lambda s: s.session_id)
     ref_to_session = {s.canonical_ref: s for s in ordered}
     built_at = max((str(s.catalog["ended_at"] or s.catalog["started_at"]) for s in ordered), default="1970-01-01T00:00:00Z")
