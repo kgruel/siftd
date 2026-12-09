@@ -32,6 +32,13 @@ main() {
 
     local ui="$DEV_ROOT/ui"
     local exact="${EXACT:-$ui/../../exact}"
+    if [ ! -f "$exact/scripts/app-cli.mjs" ] && [ -z "${EXACT:-}" ]; then
+        local common_dir
+        common_dir="$(git -C "$DEV_ROOT" rev-parse --path-format=absolute --git-common-dir 2>/dev/null || true)"
+        if [ -n "$common_dir" ] && [ "$(basename "$common_dir")" = ".git" ]; then
+            exact="$(dirname "$(dirname "$common_dir")")/exact"
+        fi
+    fi
     if [ ! -f "$exact/scripts/app-cli.mjs" ]; then
         log_error "No Exact checkout at $exact"
         echo "  Clone https://github.com/expo/exact beside this repository (or set EXACT)," >&2
