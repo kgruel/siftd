@@ -1,178 +1,339 @@
-"""Read-only query boundary over the disposable SQLite index.
-
-Every owner-scoped function takes ``owner: str | None = None`` and enforces
-``session_owners`` filtering when ``owner`` is set (matching the single-door
-contract enforced by ``serve/auth.py`` and ``tests/architecture/``).
-"""
+"""Read-only query boundary over the disposable SQLite index."""
 
 from __future__ import annotations
 
+import hashlib
+import json
+import sqlite3
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
+
+from ftsvec import Embedder, VectorStore, matches, parse_query, search
+from ftsvec import Index as SearchIndex
+from harnesslog.tree import CONTAINMENT_KINDS
+
+from siftd.index._atlas import read_atlas, read_related
+from siftd.index._db import (
+    AmbiguousPrefixError,
+    IndexBusyError,
+    IndexUnavailableError,
+    owner_sql,
+    resolve_event_row,
+    resolve_session_row,
+    ro_connection,
+)
+from siftd.index._query_detail import build_conversation_detail, build_conversation_files, build_event_detail
+from siftd.index._query_stats import (
+    build_stats,
+    build_stats_economy,
+    build_tags_list,
+    build_workspace_detail,
+    build_workspaces_list,
+)
+from siftd.index._rules import parse_date_bound
+from siftd.index.schema import INDEX_SCHEMA_VERSION, read_schema_version
+
+__all__ = [
+    "AmbiguousPrefixError", "IndexBusyError", "IndexUnavailableError",
+    "get_atlas", "get_conversation_detail", "get_conversation_files", "get_event_detail",
+    "get_health", "get_related", "get_stats", "get_stats_economy", "get_workspace_detail",
+    "list_conversations", "list_tags", "list_workspaces", "resolve_session_id", "search_index",
+]
 
 
-class IndexBusyError(Exception):
-    """Raised when SQLite reports busy/locked beyond ``busy_timeout``."""
-
-
-class IndexUnavailableError(Exception):
-    """Raised when the index database does not exist or is unreadable."""
-
-
-def resolve_session_id(
-    index_path: Path,
-    ref_or_id: str,
-    *,
-    owner: str | None = None,
-) -> str | None:
+def resolve_session_id(index_path: Path, ref_or_id: str, *, owner: str | None = None) -> str | None:
     """Resolve a session ID, canonical ref, legacy ULID alias, or unique prefix to ``sessions.id``."""
-    raise NotImplementedError("Stage 1 index worker")
+    with ro_connection(index_path) as conn:
+        row = resolve_session_row(conn, ref_or_id, owner=owner)
+        return str(row["id"]) if row is not None else None
 
 
 def get_health(index_path: Path, *, include_counts: bool = True) -> dict[str, Any]:
     """Health summary for ``GET /api/v1/health``."""
-    raise NotImplementedError("Stage 1 index worker")
+    db_id = hashlib.sha256(str(index_path.resolve()).encode("utf-8")).hexdigest()
+    size_bytes, conversations, migration_pending = 0, 0, False
+    if index_path.is_file():
+        size_bytes = index_path.stat().st_size
+        with ro_connection(index_path) as conn:
+            ver = read_schema_version(conn)
+            migration_pending = ver is None or ver < INDEX_SCHEMA_VERSION
+            row = conn.execute("SELECT COUNT(*) FROM sessions").fetchone()
+            conversations = int(row[0]) if row is not None else 0
+    body: dict[str, Any] = {"service": "siftd", "status": "ok", "db_id": db_id, "migration_pending": migration_pending}
+    if include_counts:
+        body.update({"db_size_bytes": size_bytes, "conversations": conversations})
+    return body
+
+
+def _build_session_filters(
+    *, owner: str | None = None, workspace: str | None = None, workspace_id: str | None = None,
+    model: str | None = None, harness: str | None = None, tag: str | None = None, since: str | None = None, before: str | None = None,
+) -> tuple[list[str], list[Any]]:
+    clauses: list[str] = []
+    params: list[Any] = []
+    if (own := owner_sql("s.id", owner))[0]:
+        clauses.append(own[0])
+        params.extend(own[1])
+    if workspace:
+        clauses.append("(s.workspace_path LIKE ? OR EXISTS (SELECT 1 FROM workspaces w WHERE w.id = s.workspace_id AND w.git_remote LIKE ?))")
+        params.extend((f"%{workspace}%", f"%{workspace}%"))
+    if workspace_id:
+        clauses.append("s.workspace_id = ?")
+        params.append(workspace_id)
+    if model:
+        clauses.append("(s.model LIKE ? OR EXISTS (SELECT 1 FROM session_model_usage m WHERE m.session_id = s.id AND m.model LIKE ?))")
+        params.extend((f"%{model}%", f"%{model}%"))
+    if harness:
+        clauses.append("s.harness = ?")
+        params.append(harness)
+    if tag:
+        t_op, t_val = ("LIKE ?", f"{tag}%") if tag.endswith(":") else ("= ?", tag)
+        clauses.append(f"(EXISTS (SELECT 1 FROM session_tags st WHERE st.session_id = s.id AND st.tag {t_op}) OR EXISTS (SELECT 1 FROM session_tool_tags stt WHERE stt.session_id = s.id AND stt.tag {t_op}))")
+        params.extend((t_val, t_val))
+    for op, bound in ((">=", parse_date_bound(since)), ("<", parse_date_bound(before))):
+        if bound:
+            clauses.append(f"s.started_at {op} ?")
+            params.append(bound)
+    return clauses, params
+
+
+def _list_conversations_conn(
+    conn: sqlite3.Connection, *, owner: str | None = None, n: int = 50, workspace: str | None = None,
+    workspace_id: str | None = None, model: str | None = None, harness: str | None = None, tag: str | None = None,
+    since: str | None = None, before: str | None = None, search_q: str | None = None,
+    visible: frozenset[str] = frozenset(), omit: frozenset[str] = frozenset(), fields: frozenset[str] = frozenset(),
+) -> list[dict[str, Any]]:
+    if omit and not (omit <= {"token_coverage"}):
+        raise ValueError(f"omit must be 'token_coverage', got {sorted(omit)!r}")
+    if fields and not (fields <= {"id"}):
+        raise ValueError(f"fields must be 'id', got {sorted(fields)!r}")
+
+    clauses, params = _build_session_filters(owner=owner, workspace=workspace, workspace_id=workspace_id, model=model, harness=harness, tag=tag, since=since, before=before)
+    if search_q is not None and search_q.strip():
+        if parse_query(search_q) is None or not (matched := matches(SearchIndex(conn), search_q)):
+            return []
+        clauses.append("s.id IN (SELECT value FROM json_each(?))")
+        params.append(json.dumps(sorted(matched)))
+
+    where = f" WHERE {' AND '.join(clauses)}" if clauses else ""
+    limit_sql = f" LIMIT {int(n)}" if n > 0 else ""
+    if "id" in fields:
+        return [{"id": str(r["id"])} for r in conn.execute(f"SELECT s.id FROM sessions s{where} ORDER BY s.started_at DESC, s.id ASC{limit_sql}", params)]
+
+    rows = conn.execute(
+        f"SELECT s.*, e.cost, e.cost_uncached_input, e.cost_cache_read, e.cost_cache_write, e.cost_output, e.cache_dividend"
+        f" FROM sessions s LEFT JOIN session_economy e ON e.session_id = s.id{where} ORDER BY s.started_at DESC, s.id ASC{limit_sql}",
+        params,
+    ).fetchall()
+    if not rows:
+        return []
+
+    ids_json = json.dumps([str(r["id"]) for r in rows])
+    tags_by_sid: dict[str, list[str]] = {}
+    for tr in conn.execute("SELECT session_id, tag FROM session_tags WHERE session_id IN (SELECT value FROM json_each(?)) ORDER BY session_id, tag", (ids_json,)):
+        tags_by_sid.setdefault(str(tr["session_id"]), []).append(str(tr["tag"]))
+    owner_by_sid = {str(r["session_id"]): str(r["owner"]) for r in conn.execute("SELECT session_id, MIN(owner) AS owner FROM session_owners WHERE session_id IN (SELECT value FROM json_each(?)) GROUP BY session_id", (ids_json,))}
+    cov_by_sid = (
+        {str(r["session_id"]): {"responses": int(r["responses"]), "with_input": int(r["with_input"]), "with_output": int(r["with_output"]), "with_tokens": int(r["with_tokens"])} for r in conn.execute("SELECT session_id, COUNT(*) AS responses, COUNT(input_tokens) AS with_input, COUNT(output_tokens) AS with_output, COUNT(COALESCE(input_tokens, output_tokens)) AS with_tokens FROM events WHERE kind = 'response' AND session_id IN (SELECT value FROM json_each(?)) GROUP BY session_id", (ids_json,))}
+        if "token_coverage" not in omit
+        else {}
+    )
+
+    links_by_sid: dict[str, list[dict[str, Any]]] = {}
+    subagent_parent: dict[str, str | None] = {}
+    if "lineage" in visible:
+        vis_set = {str(r[0]) for r in conn.execute("SELECT session_id FROM session_owners WHERE owner = ?", (owner,))} if owner is not None else None
+        for lr in conn.execute("SELECT session_id, kind, parent_session_id FROM session_links WHERE session_id IN (SELECT value FROM json_each(?)) ORDER BY session_id, (CASE WHEN kind = 'subagent' THEN 0 ELSE 1 END), kind", (ids_json,)):
+            sid, pid = str(lr["session_id"]), lr["parent_session_id"]
+            if pid is not None and vis_set is not None and pid not in vis_set:
+                pid = None
+            links_by_sid.setdefault(sid, []).append({"kind": lr["kind"], "parent_id": pid})
+            if lr["kind"] in CONTAINMENT_KINDS and sid not in subagent_parent:
+                subagent_parent[sid] = pid
+
+    tools_by_sid: dict[str, dict[str, int]] = {}
+    errors_by_sid: dict[str, dict[str, int]] = {}
+    tool_tags_by_sid: dict[str, dict[str, int]] = {}
+    if "timing" in visible:
+        for tr in conn.execute("SELECT session_id, tool_name, call_count, error_count FROM session_tools WHERE session_id IN (SELECT value FROM json_each(?)) ORDER BY session_id, call_count DESC, tool_name", (ids_json,)):
+            sid = str(tr["session_id"])
+            tools_by_sid.setdefault(sid, {})[str(tr["tool_name"])] = int(tr["call_count"])
+            if int(tr["error_count"]) > 0:
+                errors_by_sid.setdefault(sid, {})[str(tr["tool_name"])] = int(tr["error_count"])
+        for ttr in conn.execute("SELECT session_id, tag, call_count FROM session_tool_tags WHERE session_id IN (SELECT value FROM json_each(?)) ORDER BY session_id, call_count DESC, tag", (ids_json,)):
+            tool_tags_by_sid.setdefault(str(ttr["session_id"]), {})[str(ttr["tag"])] = int(ttr["call_count"])
+
+    detail_present = (
+        {str(r["session_id"]): set(str(r["value"]).split(",")) for r in conn.execute("SELECT session_id, value FROM session_attributes WHERE key = 'detail_tokens_present' AND scope = 'internal' AND session_id IN (SELECT value FROM json_each(?))", (ids_json,))}
+        if "economy" in visible
+        else {}
+    )
+
+    out: list[dict[str, Any]] = []
+    for r in rows:
+        sid = str(r["id"])
+        item: dict[str, Any] = {"id": sid, "workspace": r["workspace_path"], "model": r["model"], "started_at": r["started_at"], "prompts": int(r["prompts"]), "responses": int(r["responses"]), "tokens": int(r["total_tokens"]), "cost": r["cost"], "tags": tags_by_sid.get(sid, [])}
+        if "token_coverage" not in omit:
+            item["token_coverage"] = cov_by_sid.get(sid, {"responses": 0, "with_input": 0, "with_output": 0, "with_tokens": 0})
+        if sid in owner_by_sid:
+            item["owner"] = owner_by_sid[sid]
+        if r["preamble"]:
+            item["preamble"] = True
+        if "opening" in visible and r["opening"]:
+            item["opening"] = r["opening"]
+        if "harness" in visible and r["harness"]:
+            item["harness"] = r["harness"]
+        if "lineage" in visible:
+            item.update({k: v for k, v in (("parent_id", subagent_parent.get(sid)), ("agent_type", r["agent_type"]), ("agent_description", r["agent_description"]), ("links", links_by_sid.get(sid))) if v is not None})
+        if "timing" in visible:
+            item.update({k: r[k] for k in ("ended_at", "branch") if r[k] is not None})
+            item.update({"error_count": int(r["error_count"]), "tool_calls": tools_by_sid.get(sid, {}), "tool_errors": dict(sorted(errors_by_sid.get(sid, {}).items())), "tool_tags": tool_tags_by_sid.get(sid, {})})
+        if "economy" in visible:
+            pres = detail_present.get(sid, set())
+            c5, c1, reas = int(r["cache_write_5m"]), int(r["cache_write_1h"]), int(r["reasoning_tokens"])
+            item.update({
+                "input_tokens": int(r["input_tokens"]), "cache_read_tokens": int(r["cache_read_tokens"]),
+                "cache_creation_tokens": int(r["cache_write_tokens"]),
+                "cache_creation_5m_tokens": c5 if (c5 > 0 or "cache_write_5m" in pres) else None,
+                "cache_creation_1h_tokens": c1 if (c1 > 0 or "cache_write_1h" in pres) else None,
+                "output_tokens": int(r["output_tokens"]), "reasoning_tokens": reas if (reas > 0 or "reasoning" in pres) else None,
+                "cost_uncached_input": r["cost_uncached_input"], "cost_cache_read": r["cost_cache_read"],
+                "cost_cache_write": r["cost_cache_write"], "cost_output": r["cost_output"], "cache_dividend": r["cache_dividend"],
+            })
+        out.append(item)
+    return out
 
 
 def list_conversations(
-    index_path: Path,
-    *,
-    owner: str | None = None,
-    n: int = 50,
-    workspace: str | None = None,
-    model: str | None = None,
-    harness: str | None = None,
-    tag: str | None = None,
-    since: str | None = None,
-    before: str | None = None,
-    search: str | None = None,
-    visible: frozenset[str] = frozenset(),
-    omit: frozenset[str] = frozenset(),
-    fields: frozenset[str] = frozenset(),
+    index_path: Path, *, owner: str | None = None, n: int = 50, workspace: str | None = None,
+    workspace_id: str | None = None, model: str | None = None, harness: str | None = None, tag: str | None = None,
+    since: str | None = None, before: str | None = None, search: str | None = None,
+    visible: frozenset[str] = frozenset(), omit: frozenset[str] = frozenset(), fields: frozenset[str] = frozenset(),
 ) -> dict[str, Any]:
     """Conversation listing backing ``GET /api/v1/conversations``, CLI ``query``, and MCP."""
-    raise NotImplementedError("Stage 1 index worker")
+    with ro_connection(index_path) as conn:
+        return {"conversations": _list_conversations_conn(conn, owner=owner, n=n, workspace=workspace, workspace_id=workspace_id, model=model, harness=harness, tag=tag, since=since, before=before, search_q=search, visible=visible, omit=omit, fields=fields)}
 
 
 def get_conversation_detail(
-    index_path: Path,
-    session_id: str,
-    *,
-    owner: str | None = None,
-    include_thinking: bool = False,
-    include_tool_content: bool = False,
-    visible: frozenset[str] = frozenset(),
-    anchor: str | None = None,
-    anchor_value: str | None = None,
-    window_start: int | None = None,
-    window_end: int | None = None,
+    index_path: Path, session_id: str, *, owner: str | None = None, include_thinking: bool = False,
+    include_tool_content: bool = False, visible: frozenset[str] = frozenset(), anchor: str | None = None,
+    anchor_value: str | None = None, window_start: int | None = None, window_end: int | None = None,
 ) -> dict[str, Any] | None:
     """Conversation detail backing ``GET /api/v1/conversations/{id}`` and CLI ``show``."""
-    raise NotImplementedError("Stage 1 index worker")
+    with ro_connection(index_path) as conn:
+        if (row := resolve_session_row(conn, session_id, owner=owner)) is None:
+            return None
+        return build_conversation_detail(conn, row, owner=owner, include_thinking=include_thinking, include_tool_content=include_tool_content, visible=visible, anchor=anchor, anchor_value=anchor_value, window_start=window_start, window_end=window_end)
 
 
-def get_event_detail(
-    index_path: Path,
-    event_id: str,
-    *,
-    owner: str | None = None,
-    neighbors: bool = False,
-) -> dict[str, Any] | None:
+def get_event_detail(index_path: Path, event_id: str, *, owner: str | None = None, neighbors: bool = False) -> dict[str, Any] | None:
     """Single event detail backing ``GET /api/v1/events/{id}``."""
-    raise NotImplementedError("Stage 1 index worker")
+    with ro_connection(index_path) as conn:
+        row = resolve_event_row(conn, event_id, owner=owner)
+        return build_event_detail(conn, row, neighbors=neighbors) if row is not None else None
+
+
+def _apply_marks(text: str, marks: tuple[tuple[int, int], ...]) -> str:
+    if not marks:
+        return text
+    parts, pos = [], 0
+    for start, end in marks:
+        if start >= pos:
+            parts.extend((text[pos:start], ">>>", text[start:end], "<<<"))
+            pos = end
+    parts.append(text[pos:])
+    return "".join(parts)
 
 
 def search_index(
-    index_path: Path,
-    q: str,
-    *,
-    owner: str | None = None,
-    vectors_dir: Path | None = None,
-    mode: str = "auto",
-    view: str = "conversations",
-    n: int = 20,
-    workspace: str | None = None,
-    model: str | None = None,
-    harness: str | None = None,
-    tag: str | None = None,
-    since: str | None = None,
-    before: str | None = None,
-    log: bool = True,
+    index_path: Path, q: str, *, owner: str | None = None, vectors_dir: Path | None = None,
+    mode: str = "auto", view: str = "conversations", n: int = 20, workspace: str | None = None,
+    model: str | None = None, harness: str | None = None, tag: str | None = None, since: str | None = None,
+    before: str | None = None, log: bool = True, embedder: Embedder | None = None,
 ) -> dict[str, Any]:
     """Hybrid FTS5 + vector search (via ``ftsvec.search``) backing ``GET /api/v1/search``."""
-    raise NotImplementedError("Stage 1 index worker")
+    del log
+    if mode not in ("auto", "fts", "hybrid", "semantic"):
+        raise ValueError(f"unknown search mode: {mode!r}")
+    if view not in ("conversations", "chunks"):
+        raise ValueError(f"unknown search view: {view!r}")
+    if n < 1:
+        raise ValueError("n must be at least 1")
+
+    store: VectorStore | None = None
+    fusion: Literal["narrow", "rrf"] = "narrow"
+    if mode != "fts":
+        if vectors_dir is not None and embedder is not None:
+            store, fusion = VectorStore(vectors_dir, embedder), ("rrf" if mode == "hybrid" else "narrow")
+        elif mode in ("hybrid", "semantic"):
+            raise ValueError(f"mode {mode!r} requires embeddings")
+
+    with ro_connection(index_path) as conn:
+        clauses, params = _build_session_filters(owner=owner, workspace=workspace, model=model, harness=harness, tag=tag, since=since, before=before)
+        scope = {str(r[0]) for r in conn.execute(f"SELECT s.id FROM sessions s WHERE {' AND '.join(clauses)}", params)} if clauses else None
+        if not q or not q.strip():
+            return {"mode": "hybrid" if store is not None else "fts", "view": view, "n_skipped": 0, "empty_reason": "empty query", "result_count": 0, "results": []}
+        hits, rem = search(SearchIndex(conn), q, n=n, scope=scope, store=store, fusion=fusion)
+        executed = "hybrid" if rem.engine == "hybrid" else "fts"
+        if not hits:
+            return {"mode": executed, "view": view, "n_skipped": 0, "empty_reason": "no matches", "result_count": 0, "results": []}
+
+        sess_meta = {str(r["id"]): (r["started_at"], r["workspace_path"]) for r in conn.execute("SELECT id, started_at, workspace_path FROM sessions WHERE id IN (SELECT value FROM json_each(?))", (json.dumps(sorted({h.doc for h in hits})),))}
+        if view == "conversations":
+            rows_out = [{"conversation_id": h.doc, "max_score": round(float(h.score), 4), "mean_score": round(float(h.score), 4), "chunk_count": max(1, len(h.anchors)), "started_at": sess_meta.get(h.doc, (None, None))[0], "workspace": sess_meta.get(h.doc, (None, None))[1], "best_excerpt": _apply_marks(h.text, h.marks)} for h in hits]
+        else:
+            anchors = sorted({h.anchor for h in hits if h.anchor})
+            turns = {str(r["id"]): int(r["turn"]) for r in conn.execute("SELECT id, turn FROM events WHERE id IN (SELECT value FROM json_each(?))", (json.dumps(anchors),))} if anchors else {}
+            rows_out = [
+                {
+                    "conversation_id": h.doc, "score": round(float(h.score), 4), "chunk_type": h.kind or "exchange",
+                    "text": _apply_marks(h.text, h.marks), "conversation": {"started_at": sess_meta.get(h.doc, (None, None))[0], "workspace": sess_meta.get(h.doc, (None, None))[1]},
+                    "chunk_id": f"{h.doc}:{h.anchor}", "source_ids": list(h.anchors), "turn_index": turns.get(h.anchor), "display_label": "",
+                    **({"event_id": h.anchor} if h.anchor else {}),
+                }
+                for h in hits
+            ]
+        return {"mode": executed, "view": view, "n_skipped": 0, "empty_reason": None, "result_count": len(rows_out), "results": rows_out}
 
 
 def get_stats(index_path: Path, *, owner: str | None = None) -> dict[str, Any]:
-    """Archive statistics backing ``GET /api/v1/stats`` and CLI ``stats``."""
-    raise NotImplementedError("Stage 1 index worker")
+    with ro_connection(index_path) as conn:
+        return build_stats(conn, index_path, owner=owner)
 
 
-def get_stats_economy(
-    index_path: Path,
-    *,
-    owner: str | None = None,
-    model: str | None = None,
-    workspace_id: str | None = None,
-) -> dict[str, Any]:
-    """Archive economy breakdown backing ``GET /api/v1/stats/economy``."""
-    raise NotImplementedError("Stage 1 index worker")
+def get_stats_economy(index_path: Path, *, owner: str | None = None, model: str | None = None, workspace_id: str | None = None) -> dict[str, Any]:
+    with ro_connection(index_path) as conn:
+        return build_stats_economy(conn, owner=owner, model=model, workspace_id=workspace_id)
 
 
 def get_atlas(index_path: Path, *, owner: str | None = None) -> dict[str, Any]:
-    """Atlas survey payload backing ``GET /api/v1/atlas``."""
-    raise NotImplementedError("Stage 1 index worker")
+    with ro_connection(index_path) as conn:
+        return read_atlas(conn, owner=owner)
 
 
-def get_related(
-    index_path: Path,
-    session_id: str,
-    *,
-    owner: str | None = None,
-    n: int = 12,
-    kin: str = "include",
-) -> dict[str, Any] | None:
-    """Semantic neighbours backing ``GET /api/v1/conversations/{id}/related``."""
-    raise NotImplementedError("Stage 1 index worker")
+def get_related(index_path: Path, session_id: str, *, owner: str | None = None, n: int = 12, kin: str = "include") -> dict[str, Any] | None:
+    with ro_connection(index_path) as conn:
+        row = resolve_session_row(conn, session_id, owner=owner)
+        return read_related(conn, str(row["id"]), owner=owner, n=n, kin=kin) if row is not None else None
 
 
-def get_conversation_files(
-    index_path: Path,
-    session_id: str,
-    *,
-    owner: str | None = None,
-) -> dict[str, Any] | None:
-    """Touched files and shared sessions backing ``GET /api/v1/conversations/{id}/files``."""
-    raise NotImplementedError("Stage 1 index worker")
+def get_conversation_files(index_path: Path, session_id: str, *, owner: str | None = None) -> dict[str, Any] | None:
+    with ro_connection(index_path) as conn:
+        row = resolve_session_row(conn, session_id, owner=owner)
+        return build_conversation_files(conn, row, owner=owner) if row is not None else None
 
 
-def list_tags(
-    index_path: Path,
-    *,
-    owner: str | None = None,
-    since: str | None = None,
-    before: str | None = None,
-    visible: frozenset[str] = frozenset(),
-) -> dict[str, Any]:
-    """Tag listing & activity backing ``GET /api/v1/tags``."""
-    raise NotImplementedError("Stage 1 index worker")
+def list_tags(index_path: Path, *, owner: str | None = None, since: str | None = None, before: str | None = None, visible: frozenset[str] = frozenset()) -> dict[str, Any]:
+    with ro_connection(index_path) as conn:
+        return build_tags_list(conn, owner=owner, since=since, before=before, visible=visible)
 
 
-def list_workspaces(
-    index_path: Path,
-    *,
-    owner: str | None = None,
-    n: int = 10000,
-) -> dict[str, Any]:
-    """Workspace listing backing ``GET /api/v1/workspaces``."""
-    raise NotImplementedError("Stage 1 index worker")
+def list_workspaces(index_path: Path, *, owner: str | None = None, n: int = 10000) -> dict[str, Any]:
+    with ro_connection(index_path) as conn:
+        return build_workspaces_list(conn, owner=owner, n=n)
 
 
-def get_workspace_detail(
-    index_path: Path,
-    workspace_id: str,
-    *,
-    owner: str | None = None,
-) -> dict[str, Any] | None:
-    """Workspace detail backing ``GET /api/v1/workspaces/{id}``."""
-    raise NotImplementedError("Stage 1 index worker")
+def get_workspace_detail(index_path: Path, workspace_id: str, *, owner: str | None = None) -> dict[str, Any] | None:
+    with ro_connection(index_path) as conn:
+        return build_workspace_detail(conn, workspace_id, owner=owner, recent_loader=lambda c, wid, ow: _list_conversations_conn(c, owner=ow, workspace_id=wid, n=10))
