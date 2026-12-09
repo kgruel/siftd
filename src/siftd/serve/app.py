@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
@@ -38,6 +39,18 @@ from siftd.serve.routes import (
     workspaces_route,
 )
 from siftd.serve.ui_static import create_ui_handlers
+
+log = logging.getLogger("siftd.serve")
+
+
+def _safe_wire_message(exc: Exception, fallback: str) -> str:
+    """Return a client-safe error message without exposing host filesystem paths."""
+    if getattr(exc, "filename", None):
+        return fallback
+    msg = str(exc).strip()
+    if not msg or "/" in msg or "\\" in msg:
+        return fallback
+    return msg
 
 
 def _origin(url: str) -> str | None:
@@ -152,19 +165,37 @@ def create_app(
 
     def _index_busy(_request: Any, exc: Any) -> Response:
         return Response(
-            content={"error": str(exc) or "index is busy"},
+            content={"error": _safe_wire_message(exc, "index is busy")},
             status_code=503,
             headers={"Retry-After": "1"},
         )
 
     def _index_unavailable(_request: Any, exc: Any) -> Response:
-        return Response(content={"error": str(exc) or "index unavailable"}, status_code=503)
+        log.warning("index unavailable: %s", exc)
+        return Response(
+            content={"error": _safe_wire_message(exc, "index unavailable")},
+            status_code=503,
+        )
+
+    def _bad_input(_request: Any, exc: Any) -> Response:
+        return Response(content={"error": str(exc) or "invalid request"}, status_code=400)
+
+    def _not_found(_request: Any, exc: Any) -> Response:
+        log.warning("resource not found: %s", exc)
+        return Response(content={"error": _safe_wire_message(exc, "resource not found")}, status_code=404)
+
+    def _forbidden(_request: Any, exc: Any) -> Response:
+        return Response(content={"error": _safe_wire_message(exc, "permission denied")}, status_code=403)
 
     return Litestar(
         route_handlers=route_handlers,
         exception_handlers={
             IndexBusyError: _index_busy,
             IndexUnavailableError: _index_unavailable,
+            ValueError: _bad_input,
+            FileNotFoundError: _not_found,
+            LookupError: _not_found,
+            PermissionError: _forbidden,
         },
         dependencies={
             "index_path": Provide(provide_index_path),

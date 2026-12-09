@@ -1,0 +1,536 @@
+"""Tests for ``siftd.surface`` (faces ops, painted/mistune renderers, MCP server) and ``siftd.cli``."""
+
+from __future__ import annotations
+
+import io
+import json
+import shutil
+import sys
+import types
+from pathlib import Path
+from typing import Any
+
+import anyio
+import pytest
+from capvault import Address, Erased, Pass, VaultError
+from faces import Answer, BadInput, Caller, NotFound, Remainder, Unavailable, input_schema, to_json
+from faces import call as faces_call
+
+from siftd.capture import vault as capture_vault
+from siftd.cli import main as cli_main
+from siftd.index import IndexBusyError, IndexUnavailableError, RebuildResult
+from siftd.index import builder as idx_builder
+from siftd.index import query as idx_query
+from siftd.peek import FollowTurn, LiveSession
+from siftd.surface import mcp_server, render
+from siftd.surface.ops import CallContext, build_faces, translate_error
+
+FIXTURES = Path(__file__).parent / "fixtures"
+
+SAMPLE_CONV_ROW = {
+    "id": "s_abc123456789012345678901",
+    "started_at": "2026-12-09T10:00:00Z",
+    "workspace": "/home/me/proj",
+    "model": "claude-sonnet-4-5",
+    "harness": "claude_code",
+    "prompts": 2,
+    "tokens": 1250,
+    "cost": 0.0125,
+    "tags": ["work:review"],
+}
+
+SAMPLE_CONV_DETAIL = {
+    "conversation": {
+        "id": "s_abc123456789012345678901",
+        "workspace": "/home/me/proj",
+        "harness": "claude_code",
+        "model": "claude-sonnet-4-5",
+        "started_at": "2026-12-09T10:00:00Z",
+        "branch": "main",
+        "tags": ["work:review"],
+        "turns": [
+            {
+                "prompt": "Check **README** please",
+                "narrative": [
+                    {"type": "thinking", "text": "Inspect the README first."},
+                    {"type": "text", "text": "Here is the summary:\n\n- clean\n- concise"},
+                    {"type": "tool_call", "name": "Read", "status": "success"},
+                ],
+            }
+        ],
+    }
+}
+
+
+def _ctx(tmp_path: Path, *, owner: str | None = None) -> CallContext:
+    return CallContext(
+        index_path=tmp_path / "index.db",
+        vault_dir=tmp_path / "vault",
+        annotations_dir=tmp_path / "annotations",
+        vectors_dir=tmp_path / "vectors",
+        legacy_db=tmp_path / "siftd.db",
+        owner=owner,
+        actor="tester",
+        device="MyHost.local",
+        config_path=tmp_path / "config.toml",
+    )
+
+
+def _op(name: str, default_ctx: CallContext | None = None):
+    catalog = build_faces(default_context=default_ctx)
+    return catalog, next(op for op in catalog.ops if op.name == name)
+
+
+# --- faces ops & error translation -------------------------------------------
+
+
+def test_build_faces_catalog_and_schemas() -> None:
+    catalog = build_faces()
+    names = {op.name for op in catalog.ops}
+    assert names == {
+        "capture",
+        "erase",
+        "ingest",
+        "rebuild",
+        "search",
+        "query",
+        "show",
+        "tag",
+        "export",
+        "stats",
+        "config",
+    }
+    for op in catalog.ops:
+        schema = input_schema(op)
+        assert schema["type"] == "object"
+        assert "properties" in schema and "required" in schema
+
+
+def test_translate_error_domain_mapping() -> None:
+    busy = translate_error(IndexBusyError("locked"))
+    assert isinstance(busy, Unavailable) and busy.retry_after == 1
+    assert isinstance(translate_error(IndexUnavailableError("missing")), Unavailable)
+    assert isinstance(translate_error(VaultError("source-unknown", "x")), NotFound)
+    assert isinstance(translate_error(VaultError("address-invalid", "x")), BadInput)
+    assert isinstance(translate_error(VaultError("chunk-missing", "x")), Unavailable)
+    assert isinstance(translate_error(FileNotFoundError("no such session")), NotFound)
+    assert isinstance(translate_error(ValueError("bad query")), BadInput)
+    assert translate_error(RuntimeError("unexpected")) is None
+
+
+def test_ops_query_show_search_stats_export(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    ctx = _ctx(tmp_path, owner="alice")
+    seen: dict[str, Any] = {}
+
+    def fake_list(index_path, **kw):
+        seen["list"] = (index_path, kw)
+        return {"conversations": [SAMPLE_CONV_ROW]}
+
+    def fake_detail(index_path, sid, **kw):
+        seen["detail"] = (index_path, sid, kw)
+        return None if sid == "missing" else SAMPLE_CONV_DETAIL
+
+    def fake_search(index_path, q, **kw):
+        seen["search"] = (index_path, q, kw)
+        return {"q": q, "mode": "fts", "results": [{"conversation_id": SAMPLE_CONV_ROW["id"], "score": 0.9, "best_excerpt": ">>>sqlite<<< lock"}]}
+
+    def fake_stats(index_path, **kw):
+        seen["stats"] = kw
+        return {"counts": {"conversations": 3}}
+
+    def fake_econ(index_path, **kw):
+        seen["economy"] = kw
+        return {"conversations": 3, "cost": {"total": 1.25}}
+
+    monkeypatch.setattr(idx_query, "list_conversations", fake_list)
+    monkeypatch.setattr(idx_query, "get_conversation_detail", fake_detail)
+    monkeypatch.setattr(idx_query, "search_index", fake_search)
+    monkeypatch.setattr(idx_query, "get_stats", fake_stats)
+    monkeypatch.setattr(idx_query, "get_stats_economy", fake_econ)
+
+    caller = Caller("python", ctx)
+
+    cat, op_q = _op("query")
+    ans_q = faces_call(cat, op_q, {"workspace": "proj", "n": "10", "visible": "opening,harness"}, source="text", caller=caller)
+    assert to_json(ans_q)["conversations"][0]["id"] == SAMPLE_CONV_ROW["id"]
+    assert seen["list"][1]["owner"] == "alice"
+    assert seen["list"][1]["visible"] == frozenset({"opening", "harness"})
+
+    _, op_show = _op("show")
+    ans_show = faces_call(cat, op_show, {"session_id": SAMPLE_CONV_ROW["id"], "metrics": True}, source="json", caller=caller)
+    assert to_json(ans_show)["conversation"]["id"] == SAMPLE_CONV_ROW["id"]
+    assert seen["detail"][2]["visible"] == frozenset({"metrics"})
+    with pytest.raises(NotFound):
+        faces_call(cat, op_show, {"session_id": "missing"}, source="json", caller=caller)
+
+    _, op_search = _op("search")
+    ans_s = faces_call(cat, op_search, {"q": "sqlite lock", "mode": "fts"}, source="text", caller=caller)
+    assert to_json(ans_s)["mode"] == "fts"
+    with pytest.raises(BadInput):
+        faces_call(cat, op_search, {"q": "   "}, source="text", caller=caller)
+
+    _, op_stats = _op("stats")
+    assert to_json(faces_call(cat, op_stats, {}, source="json", caller=caller))["counts"]["conversations"] == 3
+    assert to_json(faces_call(cat, op_stats, {"economy": True, "model": "sonnet"}, source="json", caller=caller))["cost"]["total"] == 1.25
+    assert seen["economy"]["model"] == "sonnet"
+
+    _, op_export = _op("export")
+    ans_exp = faces_call(cat, op_export, {"format": "md"}, source="json", caller=caller)
+    exp_json = to_json(ans_exp)
+    assert exp_json["count"] == 1 and "# /home/me/proj" in exp_json["content"]
+    with pytest.raises(NotFound):
+        faces_call(cat, op_export, {"ids": ["missing"]}, source="json", caller=caller)
+
+
+def test_ops_capture_erase_rebuild_ingest_tag_config(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    ctx = _ctx(tmp_path)
+    caller = Caller("python", ctx)
+    cat = build_faces()
+    ops = {op.name: op for op in cat.ops}
+
+    sample_addr = Address("myhost-local", "claude_code/s1", 1)
+    sample_pass = Pass(address=sample_addr, reason="new", lines=4, bytes=120, held=0, chunks=("abc",))
+    sample_cap = capture_vault.CaptureResult(
+        source="claude_code/s1",
+        address=sample_addr,
+        primary=sample_pass,
+        side_passes={},
+        facts_pass=sample_pass,
+    )
+
+    monkeypatch.setattr(capture_vault, "capture_all", lambda vault, **kw: [sample_cap])
+    monkeypatch.setattr(capture_vault, "capture_source", lambda vault, h, p, **kw: sample_cap)
+    monkeypatch.setattr(capture_vault, "erase_source", lambda vault, addr, **kw: Erased(removed=("chunk1",), held_by=()))
+    monkeypatch.setattr(
+        idx_builder,
+        "rebuild_index",
+        lambda **kw: RebuildResult(
+            index_path=ctx.index_path,
+            sessions_indexed=5,
+            from_vault=4,
+            from_legacy=1,
+            annotations_applied=2,
+            embedded_chunks=10,
+            atlas_status="ready",
+        ),
+    )
+    monkeypatch.setattr(
+        idx_builder,
+        "apply_tag_mutation",
+        lambda **kw: {"action": kw["action"], "results": [{"tag": t, "status": "applied", "count": 1} for t in kw["tags"]]},
+    )
+
+    # capture (all + single path + bad harness)
+    cap_out = to_json(faces_call(cat, ops["capture"], {"harness": "claude_code"}, source="json", caller=caller))
+    assert cap_out["captured"] == 1 and cap_out["device"] == "myhost-local"
+    cap_single = to_json(
+        faces_call(cat, ops["capture"], {"harness": "claude_code", "path": str(FIXTURES / "claude_code_minimal.jsonl")}, source="json", caller=caller)
+    )
+    assert cap_single["results"][0]["source"] == "claude_code/s1"
+    with pytest.raises(BadInput):
+        faces_call(cat, ops["capture"], {"harness": "nonexistent"}, source="json", caller=caller)
+
+    # erase (valid + invalid cap address)
+    er_out = to_json(faces_call(cat, ops["erase"], {"address": "cap:myhost-local/claude_code/s1@1:2", "reason": "pii"}, source="json", caller=caller))
+    assert er_out["removed_chunks"] == ["chunk1"]
+    with pytest.raises(BadInput):
+        faces_call(cat, ops["erase"], {"address": "not-a-cap-address"}, source="json", caller=caller)
+
+    # rebuild & ingest
+    reb_out = to_json(faces_call(cat, ops["rebuild"], {"atlas": False}, source="json", caller=caller))
+    assert reb_out["sessions_indexed"] == 5 and isinstance(reb_out["index_path"], str)
+    ing_out = to_json(faces_call(cat, ops["ingest"], {"skip_capture": True}, source="json", caller=caller))
+    assert ing_out["capture"] is None and ing_out["index"]["from_vault"] == 4
+    ing_full = to_json(faces_call(cat, ops["ingest"], {}, source="json", caller=caller))
+    assert ing_full["capture"]["captured"] == 1
+
+    # tag validation + apply
+    tag_out = to_json(faces_call(cat, ops["tag"], {"action": "apply", "entity_id": "s_1", "tags": ["pin"]}, source="json", caller=caller))
+    assert tag_out["results"] == [{"tag": "pin", "status": "applied", "count": 1}]
+    with pytest.raises(BadInput):
+        faces_call(cat, ops["tag"], {"action": "apply", "tags": ["pin"]}, source="json", caller=caller)
+    with pytest.raises(BadInput):
+        faces_call(cat, ops["tag"], {"action": "rename", "old_name": "a"}, source="json", caller=caller)
+    with pytest.raises(BadInput):
+        faces_call(cat, ops["tag"], {"action": "delete"}, source="json", caller=caller)
+
+    # config roundtrip
+    set_res = to_json(faces_call(cat, ops["config"], {"key": "serve.port", "value": "9090"}, source="json", caller=caller))
+    assert set_res["value"] == 9090
+    get_res = to_json(faces_call(cat, ops["config"], {"key": "serve.port"}, source="json", caller=caller))
+    assert get_res == {"key": "serve.port", "found": True, "value": 9090, "remainder": []}
+    all_res = to_json(faces_call(cat, ops["config"], {}, source="json", caller=caller))
+    assert all_res["config"]["serve"]["port"] == 9090
+    with pytest.raises(BadInput):
+        faces_call(cat, ops["config"], {"value": "123"}, source="json", caller=caller)
+
+
+# --- renderers & painted no_color discipline ---------------------------------
+
+
+def test_resolve_ansi_and_print_rendered_no_color_discipline(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("NO_COLOR", raising=False)
+    monkeypatch.delenv("FORCE_COLOR", raising=False)
+
+    buf = io.StringIO()
+    assert render.resolve_ansi(stream=buf) is False
+    assert render.resolve_ansi(stream=buf, force_color=True) is True
+    assert render.resolve_ansi(stream=buf, force_color=False) is False
+
+    monkeypatch.setenv("NO_COLOR", "1")
+    assert render.resolve_ansi(stream=buf) is False
+    monkeypatch.delenv("NO_COLOR")
+    monkeypatch.setenv("FORCE_COLOR", "1")
+    assert render.resolve_ansi(stream=buf) is True
+
+    # Verify explicit ANSI emission vs zero ANSI escapes through print_rendered
+    block = render.markdown_to_block("# Heading\n\nSome **bold** and `code` text.")
+    plain_buf = io.StringIO()
+    render.print_rendered(block, stream=plain_buf, use_ansi=False)
+    plain_out = plain_buf.getvalue()
+    assert "\x1b[" not in plain_out
+    assert "Heading" in plain_out and "bold" in plain_out and "code" in plain_out
+
+    ansi_buf = io.StringIO()
+    render.print_rendered(block, stream=ansi_buf, use_ansi=True)
+    ansi_out = ansi_buf.getvalue()
+    assert "\x1b[" in ansi_out
+    assert "Heading" in ansi_out
+
+    # Verify painted.print_block receives explicit no_color=not use_ansi
+    seen_calls: list[dict[str, Any]] = []
+
+    def spy_print_block(blk, stream=None, *, use_ansi=None, no_color=None):
+        seen_calls.append({"use_ansi": use_ansi, "no_color": no_color})
+
+    monkeypatch.setattr(render, "print_block", spy_print_block)
+    render.print_rendered(block, stream=plain_buf, use_ansi=False)
+    render.print_rendered(block, stream=plain_buf, use_ansi=True)
+    assert seen_calls == [
+        {"use_ansi": False, "no_color": True},
+        {"use_ansi": True, "no_color": False},
+    ]
+
+
+def test_render_markdown_terminal_json_and_mistune_elements() -> None:
+    md_text = (
+        "# Title\n\n"
+        "A **bold**, *italic*, `code`, ~~old~~, and [link](https://example.test).\n\n"
+        "- bullet one\n"
+        "- bullet two\n\n"
+        "1. first\n"
+        "2. second\n\n"
+        "> quoted line\n\n"
+        "```python\nx = 1\n```\n\n"
+        "| A | B |\n|---|---|\n| 1 | 2 |\n\n"
+        "---\n"
+    )
+    buf = io.StringIO()
+    render.print_rendered(render.markdown_to_block(md_text), stream=buf, use_ansi=False)
+    out = buf.getvalue()
+    for needle in ("# Title", "bold", "italic", "code", "https://example.test", "- bullet one", "1. first", "| quoted line", "[python]", "x = 1", "A | B"):
+        assert needle in out
+
+    # Conversation detail & list & search & Answer with Remainder
+    ans = Answer(
+        data={"conversations": [SAMPLE_CONV_ROW]},
+        remainder=(Remainder(kind="unpriced", note="1 session unpriced", count=1),),
+    )
+    md_out = render.render_markdown(ans)
+    assert "| ID | Started |" in md_out and "unpriced" in md_out
+    json_out = json.loads(render.render_json(ans))
+    assert json_out["remainder"][0]["kind"] == "unpriced"
+
+    term_buf = io.StringIO()
+    render.emit(ans, fmt="terminal", stream=term_buf, use_ansi=False)
+    assert SAMPLE_CONV_ROW["id"][:12] in term_buf.getvalue()
+    assert "unpriced" in term_buf.getvalue()
+
+    detail_md = render.render_markdown(SAMPLE_CONV_DETAIL)
+    assert "### User" in detail_md and "Tool `Read`" in detail_md and "Thinking" in detail_md
+
+    search_buf = io.StringIO()
+    render.emit(
+        {"q": "sqlite", "mode": "fts", "results": [{"conversation_id": "s_123", "score": 0.85, "workspace": "/p", "best_excerpt": "hit"}]},
+        fmt="terminal",
+        stream=search_buf,
+        use_ansi=False,
+    )
+    assert "Search: sqlite" in search_buf.getvalue() and "0.850" in search_buf.getvalue()
+
+    # LiveSession & FollowTurn renderers
+    live = [LiveSession("s_live123456", "session:claude_code/live1", "claude_code", Path("/tmp/a.jsonl"), 1.0, "/p", "sonnet", "main", 3)]
+    turn = FollowTurn("assistant", "2026-12-09T10:00:00Z", "Done.", tool_calls=(("Read", 2),), input_tokens=10, output_tokens=5)
+    tbuf = io.StringIO()
+    render.emit(live, fmt="terminal", stream=tbuf, use_ansi=False)
+    render.emit(turn, fmt="terminal", stream=tbuf, use_ansi=False)
+    assert "s_live123456" in tbuf.getvalue() and "Readx2" in tbuf.getvalue()
+
+
+# --- MCP stdio server --------------------------------------------------------
+
+
+def test_mcp_server_registration_and_tool_execution(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    pytest.importorskip("mcp")
+    from mcp.server.fastmcp.exceptions import ToolError
+
+    monkeypatch.setattr(idx_query, "list_conversations", lambda *a, **kw: {"conversations": [SAMPLE_CONV_ROW]})
+    monkeypatch.setattr(idx_query, "get_conversation_detail", lambda _p, sid, **kw: None if sid == "missing" else SAMPLE_CONV_DETAIL)
+
+    server = mcp_server.build_mcp_server(
+        index_path=tmp_path / "index.db",
+        vault_dir=tmp_path / "vault",
+        annotations_dir=tmp_path / "annotations",
+        vectors_dir=tmp_path / "vectors",
+    )
+    tools = server._tool_manager._tools
+    assert set(tools) == {"capture", "erase", "ingest", "rebuild", "search", "query", "show", "tag", "export", "stats", "config"}
+    assert tools["query"].annotations.readOnlyHint is True
+    assert tools["erase"].annotations.destructiveHint is True
+    assert tools["tag"].annotations.readOnlyHint is False
+
+    # read_only=True exposes only query tools
+    ro_server = mcp_server.build_mcp_server(index_path=tmp_path / "index.db", read_only=True)
+    assert set(ro_server._tool_manager._tools) == {"search", "query", "show", "export", "stats"}
+
+    # Execute tools via FastMCP
+    async def run_calls() -> None:
+        res = await server.call_tool("query", {"n": 5})
+        # FastMCP returns (content_blocks, structured_dict) or CallToolResult
+        payload = res[1] if isinstance(res, tuple) else res.structuredContent
+        assert payload["conversations"][0]["id"] == SAMPLE_CONV_ROW["id"]
+        assert payload["remainder"] == []
+
+        with pytest.raises(ToolError, match="not-found:"):
+            await server.call_tool("show", {"session_id": "missing"})
+
+        with pytest.raises(ToolError, match="bad-input:"):
+            await server.call_tool("search", {"q": ""})
+
+    anyio.run(run_calls)
+
+    # run_mcp_stdio invokes server.run(transport="stdio")
+    ran: list[str] = []
+
+    class FakeServer:
+        def run(self, *, transport: str) -> None:
+            ran.append(transport)
+
+    monkeypatch.setattr(mcp_server, "build_mcp_server", lambda **kw: FakeServer())
+    mcp_server.run_mcp_stdio(index_path=tmp_path / "index.db")
+    assert ran == ["stdio"]
+
+
+# --- CLI dispatch ------------------------------------------------------------
+
+
+def test_cli_faces_commands_aliases_and_exit_codes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(idx_query, "list_conversations", lambda *a, **kw: {"conversations": [SAMPLE_CONV_ROW]})
+    monkeypatch.setattr(idx_query, "get_conversation_detail", lambda _p, sid, **kw: None if sid == "missing" else SAMPLE_CONV_DETAIL)
+    monkeypatch.setattr(idx_query, "search_index", lambda _p, q, **kw: {"q": q, "mode": "fts", "results": []})
+    monkeypatch.setattr(idx_query, "get_stats", lambda *a, **kw: {"counts": {"conversations": 1}})
+    monkeypatch.setattr(idx_builder, "apply_tag_mutation", lambda **kw: {"action": kw["action"], "results": [{"tag": "pin", "status": "applied", "count": 1}]})
+
+    # query --json (flag after subcommand)
+    out, err = io.StringIO(), io.StringIO()
+    rc = cli_main(["query", "--index", str(tmp_path / "index.db"), "--json"], stdout=out, stderr=err)
+    assert rc == 0 and err.getvalue() == ""
+    assert json.loads(out.getvalue())["conversations"][0]["id"] == SAMPLE_CONV_ROW["id"]
+
+    # --md before subcommand
+    out, err = io.StringIO(), io.StringIO()
+    rc = cli_main(["--md", "show", SAMPLE_CONV_ROW["id"]], stdout=out, stderr=err)
+    assert rc == 0 and "# /home/me/proj" in out.getvalue()
+
+    # annotate alias for tag
+    out, err = io.StringIO(), io.StringIO()
+    rc = cli_main(["annotate", "-e", "s_1", "-t", "pin", "--json"], stdout=out, stderr=err)
+    assert rc == 0 and json.loads(out.getvalue())["results"][0]["status"] == "applied"
+
+    # export outputs pure markdown by default
+    out, err = io.StringIO(), io.StringIO()
+    rc = cli_main(["export", SAMPLE_CONV_ROW["id"]], stdout=out, stderr=err)
+    assert rc == 0 and "# /home/me/proj" in out.getvalue()
+
+    # search joins multi-word positional query
+    out, err = io.StringIO(), io.StringIO()
+    rc = cli_main(["search", "sqlite", "wal", "lock", "--json"], stdout=out, stderr=err)
+    assert rc == 0 and json.loads(out.getvalue())["q"] == "sqlite wal lock"
+
+    # Exit codes: NotFound -> 1, BadInput -> 2, IndexBusyError -> 3
+    out, err = io.StringIO(), io.StringIO()
+    assert cli_main(["show", "missing"], stdout=out, stderr=err) == 1
+    assert "conversation not found" in err.getvalue()
+
+    out, err = io.StringIO(), io.StringIO()
+    assert cli_main(["search", ""], stdout=out, stderr=err) == 2
+
+    monkeypatch.setattr(idx_query, "get_stats", lambda *a, **kw: (_ for _ in ()).throw(IndexBusyError("busy")))
+    out, err = io.StringIO(), io.StringIO()
+    assert cli_main(["stats"], stdout=out, stderr=err) == 3
+
+    # Empty argv prints help and returns 0
+    out, err = io.StringIO(), io.StringIO()
+    assert cli_main([], stdout=out, stderr=err) == 0 and "usage: siftd" in out.getvalue()
+
+
+def test_cli_peek_serve_and_mcp_subcommands(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # Peek list, detail, --last-response, --last-prompt, --follow
+    live_log = tmp_path / "sess-cli.jsonl"
+    shutil.copyfile(FIXTURES / "claude_code_minimal.jsonl", live_log)
+    from harnesslog.decoders import HARNESSES
+
+    claude = next(h for h in HARNESSES if h.name == "claude_code")
+    fake_sess = LiveSession("s_cli123456789", "session:claude_code/sess-cli", "claude_code", live_log, 1.0, "/test/workspace", "claude-3-opus", None, 1)
+
+    monkeypatch.setattr("siftd.cli.list_live_sessions", lambda **kw: [fake_sess])
+    monkeypatch.setattr("siftd.cli.find_live_session", lambda prefix, **kw: (claude, fake_sess) if prefix.startswith("s_cli") else None)
+
+    out, err = io.StringIO(), io.StringIO()
+    assert cli_main(["peek", "--json"], stdout=out, stderr=err) == 0
+    assert json.loads(out.getvalue())[0]["session_id"] == "s_cli123456789"
+
+    out, err = io.StringIO(), io.StringIO()
+    assert cli_main(["peek", "s_cli", "--last-prompt"], stdout=out, stderr=err) == 0
+    assert "README" in out.getvalue()
+
+    out, err = io.StringIO(), io.StringIO()
+    assert cli_main(["peek", "s_cli", "--last-response"], stdout=out, stderr=err) == 0
+    assert "simple test project" in out.getvalue()
+
+    out, err = io.StringIO(), io.StringIO()
+    assert cli_main(["peek", "s_cli", "--follow", "--timeout", "0", "--json"], stdout=out, stderr=err) == 0
+    ndjson_lines = [json.loads(line) for line in out.getvalue().strip().splitlines()]
+    assert [row["role"] for row in ndjson_lines] == ["user", "assistant", "assistant"]
+
+    # Mutually exclusive peek flags -> exit 2
+    out, err = io.StringIO(), io.StringIO()
+    assert cli_main(["peek", "--last-prompt", "--last-response"], stdout=out, stderr=err) == 2
+
+    # Serve fail-closed on public host without auth
+    out, err = io.StringIO(), io.StringIO()
+    rc = cli_main(
+        ["serve", "--host", "0.0.0.0", "--no-auth", "--config", str(tmp_path / "empty.toml"), "--index", str(tmp_path / "index.db")],
+        stdout=out,
+        stderr=err,
+    )
+    assert rc == 2 and "refusing to bind public address" in err.getvalue()
+
+    # Serve loopback launches uvicorn with app
+    launched: dict[str, Any] = {}
+    fake_uvicorn = types.SimpleNamespace(run=lambda app, **kw: launched.update({"app": app, **kw}))
+    monkeypatch.setitem(sys.modules, "uvicorn", fake_uvicorn)
+    out, err = io.StringIO(), io.StringIO()
+    rc = cli_main(
+        ["serve", "--host", "127.0.0.1", "--port", "8799", "--no-auth", "--config", str(tmp_path / "empty.toml"), "--index", str(tmp_path / "index.db")],
+        stdout=out,
+        stderr=err,
+    )
+    assert rc == 0 and launched["host"] == "127.0.0.1" and launched["port"] == 8799
+
+    # MCP subcommand dispatches to run_mcp_stdio
+    mcp_calls: list[dict[str, Any]] = []
+    monkeypatch.setattr("siftd.cli.run_mcp_stdio", lambda **kw: mcp_calls.append(kw))
+    out, err = io.StringIO(), io.StringIO()
+    assert cli_main(["mcp", "--read-only", "--index", str(tmp_path / "index.db")], stdout=out, stderr=err) == 0
+    assert mcp_calls[0]["read_only"] is True

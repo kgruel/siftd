@@ -1,18 +1,34 @@
 """``faces.Op`` and ``faces.Faces`` declarations for siftd's shared command/query surface.
 
-Every shared operation (``query``, ``show``, ``search``, ``stats``, ``tag``,
-``export``, ``capture``, ``erase``, ``rebuild``, ``config``) is declared once
-here and projected onto CLI, HTTP, and MCP without duplicating parameter tables.
+Every shared operation (``capture``, ``erase``, ``ingest``, ``rebuild``,
+``search``, ``query``, ``show``, ``tag``, ``export``, ``stats``, ``config``)
+is declared once here and projected onto CLI, HTTP, and MCP without duplicating
+parameter tables.
 """
 
 from __future__ import annotations
 
+import json
+import re
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Annotated, Any, Literal
 
-from faces import Faces, Failure, Unavailable
+from capvault import Address, Vault, VaultError
+from faces import Answer, Arg, BadInput, Caller, Faces, Failure, NotFound, Op, Unavailable, command, query
+from harnesslog import Harness
+from harnesslog.decoders import HARNESSES
 
+from siftd import paths as siftd_paths
+from siftd.capture import vault as capture_vault
+from siftd.config import device_name as default_device_name
+from siftd.config import get_config, load_config, set_config
 from siftd.index import IndexBusyError, IndexUnavailableError
+from siftd.index import builder as idx_builder
+from siftd.index import query as idx_query
+from siftd.surface.render import render_markdown
+
+_VAULT_DEVICE_BAD_RE = re.compile(r"[^a-z0-9-]+")
 
 
 @dataclass(frozen=True)
@@ -27,6 +43,104 @@ class CallContext:
     owner: str | None = None
     actor: str = "local"
     device: str = "local"
+    config_path: Path | None = None
+
+
+def default_call_context(
+    *,
+    index_path: Path | None = None,
+    vault_dir: Path | None = None,
+    annotations_dir: Path | None = None,
+    vectors_dir: Path | None = None,
+    legacy_db: Path | None = None,
+    owner: str | None = None,
+    actor: str = "local",
+    device: str | None = None,
+    config_path: Path | None = None,
+) -> CallContext:
+    """Resolve a :class:`CallContext` from explicit overrides or XDG defaults."""
+    resolved_legacy = legacy_db if legacy_db is not None else siftd_paths.legacy_db_path()
+    return CallContext(
+        index_path=index_path if index_path is not None else siftd_paths.index_db_path(),
+        vault_dir=vault_dir if vault_dir is not None else siftd_paths.vault_dir(),
+        annotations_dir=annotations_dir if annotations_dir is not None else siftd_paths.annotations_dir(),
+        vectors_dir=vectors_dir if vectors_dir is not None else siftd_paths.vectors_dir(),
+        legacy_db=resolved_legacy,
+        owner=owner,
+        actor=actor,
+        device=default_device_name(device, path=config_path),
+        config_path=config_path,
+    )
+
+
+def _vault_device(raw: str) -> str:
+    cleaned = _VAULT_DEVICE_BAD_RE.sub("-", raw.strip().lower()).strip("-")
+    return cleaned or "local"
+
+
+def _resolve_harnesses(name: str | None) -> tuple[Harness, ...]:
+    if not name:
+        return HARNESSES
+    by_name = {h.name: h for h in HARNESSES}
+    if name not in by_name:
+        valid = ", ".join(sorted(by_name))
+        raise BadInput(f"unknown harness {name!r}; expected one of: {valid}")
+    return (by_name[name],)
+
+
+def _select_harness_for_path(path: Path, name: str | None) -> Harness:
+    if name:
+        return _resolve_harnesses(name)[0]
+    for harness in HARNESSES:
+        if harness.claims(path):
+            return harness
+    raise BadInput(f"could not infer harness for {path}; pass --harness explicitly")
+
+
+def _parse_config_value(raw: str) -> Any:
+    stripped = raw.strip()
+    if stripped.lower() == "true":
+        return True
+    if stripped.lower() == "false":
+        return False
+    try:
+        parsed = json.loads(stripped)
+        if isinstance(parsed, (int, float, bool, list, dict)):
+            return parsed
+    except ValueError:
+        pass
+    return raw
+
+
+def _serialize_capture_results(vault: Vault, results: list[capture_vault.CaptureResult]) -> dict[str, Any]:
+    return {
+        "vault_dir": str(vault.root),
+        "device": vault.device,
+        "captured": len(results),
+        "results": [
+            {
+                "source": r.source,
+                "address": str(r.address),
+                "reason": r.primary.reason,
+                "lines": r.primary.lines,
+                "bytes": r.primary.bytes,
+                "held": r.primary.held,
+            }
+            for r in results
+        ],
+    }
+
+
+def _serialize_rebuild_result(res: idx_builder.RebuildResult) -> dict[str, Any]:
+    return {
+        "index_path": str(res.index_path),
+        "sessions_indexed": res.sessions_indexed,
+        "from_vault": res.from_vault,
+        "from_legacy": res.from_legacy,
+        "annotations_applied": res.annotations_applied,
+        "embedded_chunks": res.embedded_chunks,
+        "atlas_status": res.atlas_status,
+    }
 
 
 def translate_error(exc: Exception) -> Failure | None:
@@ -35,9 +149,297 @@ def translate_error(exc: Exception) -> Failure | None:
         return Unavailable("index is busy; retry shortly", retry_after=1)
     if isinstance(exc, IndexUnavailableError):
         return Unavailable(str(exc))
+    if isinstance(exc, VaultError):
+        if exc.code in ("source-unknown", "generation-unknown", "line-unknown"):
+            return NotFound(str(exc))
+        if exc.code in ("address-invalid", "shape-mismatch", "path-conflict", "erased"):
+            return BadInput(str(exc))
+        return Unavailable(str(exc))
+    if isinstance(exc, (FileNotFoundError, LookupError)):
+        return NotFound(str(exc))
+    if isinstance(exc, ValueError):
+        return BadInput(str(exc))
     return None
 
 
-def build_faces() -> Faces:
-    """Construct the siftd :class:`faces.Faces` catalog (populated in Stage 1 ``surface``)."""
-    return Faces(name="siftd", ops=(), translate=translate_error)
+def build_faces(default_context: CallContext | None = None) -> Faces:
+    """Construct the siftd :class:`faces.Faces` catalog."""
+
+    def _ctx(caller: Caller) -> CallContext:
+        if isinstance(caller.context, CallContext):
+            return caller.context
+        if default_context is not None:
+            return default_context
+        return default_call_context(actor=caller.face)
+
+    def capture_op(
+        harness: Annotated[str | None, Arg(help="Restrict capture to one harness name")] = None,
+        path: Annotated[str | None, Arg(help="Capture one specific session file path")] = None,
+        idle_after: Annotated[float, Arg(help="Seconds of inactivity before sealing held lines")] = 900.0,
+        force: Annotated[bool, Arg(help="Force sealing held complete lines immediately")] = False,
+        caller: Caller = Caller("python"),
+    ) -> Answer[dict[str, Any]]:
+        """Capture raw harness session logs into the durable vault."""
+        ctx = _ctx(caller)
+        vault = Vault(ctx.vault_dir, _vault_device(ctx.device))
+        if path is not None:
+            target_path = Path(path).expanduser()
+            selected = _select_harness_for_path(target_path, harness)
+            result = capture_vault.capture_source(vault, selected, target_path, idle_after=idle_after, force=force)
+            return Answer(data=_serialize_capture_results(vault, [result]))
+        selected_harnesses = _resolve_harnesses(harness)
+        results = capture_vault.capture_all(vault, harnesses=selected_harnesses, idle_after=idle_after, force=force)
+        return Answer(data=_serialize_capture_results(vault, results))
+
+    def erase_op(
+        address: Annotated[str, Arg(help="Capture address cap:<device>/<source>[@<gen>[:<line>]]")],
+        reason: Annotated[str, Arg(short="-r", help="Audit reason recorded in the erasure log")] = "",
+        settle: Annotated[bool, Arg(help="Rewrite or sweep affected chunks immediately")] = True,
+        gc: Annotated[bool, Arg(help="Run chunk garbage collection after settling")] = False,
+        caller: Caller = Caller("python"),
+    ) -> Answer[dict[str, Any]]:
+        """Erase a captured line, generation, or source from the durable vault."""
+        ctx = _ctx(caller)
+        addr = Address.parse(address)
+        vault = Vault(ctx.vault_dir, _vault_device(ctx.device))
+        erased = capture_vault.erase_source(vault, addr, reason=reason, settle=settle, gc=gc)
+        return Answer(
+            data={
+                "address": str(addr),
+                "removed_chunks": list(erased.removed),
+                "held_by": [str(a) for a in erased.held_by],
+            }
+        )
+
+    def rebuild_op(
+        atlas: Annotated[bool, Arg(help="Build 2-D atlas projection and neighbour index")] = True,
+        include_legacy: Annotated[bool, Arg(help="Include read-only legacy v16 siftd.db when present")] = True,
+        default_owner: Annotated[str | None, Arg(help="Default owner for unowned sessions")] = None,
+        caller: Caller = Caller("python"),
+    ) -> Answer[dict[str, Any]]:
+        """Rebuild the disposable SQLite index from durable vault, legacy DB, and annotations."""
+        ctx = _ctx(caller)
+        res = idx_builder.rebuild_index(
+            index_path=ctx.index_path, vault_dir=ctx.vault_dir, annotations_dir=ctx.annotations_dir,
+            legacy_db=ctx.legacy_db if include_legacy else None, vectors_dir=ctx.vectors_dir,
+            default_owner=default_owner or ctx.owner, build_atlas=atlas,
+        )
+        return Answer(data=_serialize_rebuild_result(res))
+
+    def ingest_op(
+        harness: Annotated[str | None, Arg(help="Restrict capture to one harness name")] = None,
+        force: Annotated[bool, Arg(help="Force sealing held complete lines immediately")] = False,
+        skip_capture: Annotated[bool, Arg(help="Skip raw log capture and only rebuild the index")] = False,
+        atlas: Annotated[bool, Arg(help="Build 2-D atlas projection and neighbour index")] = True,
+        include_legacy: Annotated[bool, Arg(help="Include read-only legacy v16 siftd.db when present")] = True,
+        default_owner: Annotated[str | None, Arg(help="Default owner for unowned sessions")] = None,
+        caller: Caller = Caller("python"),
+    ) -> Answer[dict[str, Any]]:
+        """Capture new harness logs into the vault and rebuild the disposable index."""
+        ctx = _ctx(caller)
+        capture_summary: dict[str, Any] | None = None
+        if not skip_capture:
+            vault = Vault(ctx.vault_dir, _vault_device(ctx.device))
+            results = capture_vault.capture_all(vault, harnesses=_resolve_harnesses(harness), force=force)
+            capture_summary = _serialize_capture_results(vault, results)
+        res = idx_builder.rebuild_index(
+            index_path=ctx.index_path, vault_dir=ctx.vault_dir, annotations_dir=ctx.annotations_dir,
+            legacy_db=ctx.legacy_db if include_legacy else None, vectors_dir=ctx.vectors_dir,
+            default_owner=default_owner or ctx.owner, build_atlas=atlas,
+        )
+        return Answer(data={"capture": capture_summary, "index": _serialize_rebuild_result(res)})
+
+    def query_op(
+        workspace: Annotated[str | None, Arg(short="-w", help="Filter by workspace path substring")] = None,
+        model: Annotated[str | None, Arg(short="-m", help="Filter by model name")] = None,
+        harness: Annotated[str | None, Arg(help="Filter by harness name")] = None,
+        tag: Annotated[str | None, Arg(short="-t", help="Filter by tag")] = None,
+        since: Annotated[str | None, Arg(help="Include sessions started on or after date")] = None,
+        before: Annotated[str | None, Arg(help="Include sessions started before date")] = None,
+        search: Annotated[str | None, Arg(short="-s", help="Filter by FTS query")] = None,
+        n: Annotated[int, Arg(short="-n", help="Maximum conversations to return")] = 20,
+        visible: Annotated[tuple[str, ...], Arg(help="Extra sections (opening,harness,lineage,timing,economy)")] = (),
+        caller: Caller = Caller("python"),
+    ) -> Answer[dict[str, Any]]:
+        """List conversations from the index with optional filters."""
+        if n < 0:
+            raise BadInput(f"n must be >= 0, got {n}")
+        ctx = _ctx(caller)
+        data = idx_query.list_conversations(
+            ctx.index_path, owner=ctx.owner, n=n, workspace=workspace, model=model, harness=harness,
+            tag=tag, since=since, before=before, search=search, visible=frozenset(visible),
+        )
+        return Answer(data=data)
+
+    def show_op(
+        session_id: Annotated[str, Arg(help="Session ID, canonical ref, legacy ULID, or unique prefix")],
+        thinking: Annotated[bool, Arg(help="Include model thinking blocks")] = False,
+        tools: Annotated[bool, Arg(help="Include tool call inputs and outputs")] = False,
+        metrics: Annotated[bool, Arg(help="Include per-turn metrics and shell tool tags")] = False,
+        anchor: Annotated[str | None, Arg(help="Window anchor (e.g. at_turn)")] = None,
+        anchor_value: Annotated[str | None, Arg(help="Anchor target value")] = None,
+        window_start: Annotated[int | None, Arg(help="Window offset before anchor")] = None,
+        window_end: Annotated[int | None, Arg(help="Window offset after anchor")] = None,
+        caller: Caller = Caller("python"),
+    ) -> Answer[dict[str, Any]]:
+        """Show a single conversation by session ID, canonical ref, legacy ULID, or unique prefix."""
+        ctx = _ctx(caller)
+        data = idx_query.get_conversation_detail(
+            ctx.index_path, session_id, owner=ctx.owner, include_thinking=thinking, include_tool_content=tools,
+            visible=frozenset({"metrics"}) if metrics else frozenset(),
+            anchor=anchor, anchor_value=anchor_value, window_start=window_start, window_end=window_end,
+        )
+        if data is None:
+            raise NotFound(f"conversation not found: {session_id}")
+        return Answer(data=data)
+
+    def search_op(
+        q: Annotated[str, Arg(positional=True, help="Search query text")] = "",
+        mode: Annotated[Literal["auto", "fts", "semantic", "hybrid"], Arg(help="Search mode")] = "auto",
+        view: Annotated[Literal["conversations", "chunks"], Arg(help="Result grouping view")] = "conversations",
+        n: Annotated[int, Arg(short="-n", help="Maximum results to return")] = 20,
+        workspace: Annotated[str | None, Arg(short="-w", help="Filter by workspace")] = None,
+        model: Annotated[str | None, Arg(short="-m", help="Filter by model")] = None,
+        harness: Annotated[str | None, Arg(help="Filter by harness")] = None,
+        tag: Annotated[str | None, Arg(short="-t", help="Filter by tag")] = None,
+        since: Annotated[str | None, Arg(help="Include sessions on or after date")] = None,
+        before: Annotated[str | None, Arg(help="Include sessions before date")] = None,
+        caller: Caller = Caller("python"),
+    ) -> Answer[dict[str, Any]]:
+        """Search conversations using FTS5, vector similarity, or hybrid ranking."""
+        if not q.strip():
+            raise BadInput("search query cannot be empty")
+        if n < 0:
+            raise BadInput(f"n must be >= 0, got {n}")
+        ctx = _ctx(caller)
+        data = idx_query.search_index(
+            ctx.index_path, q, owner=ctx.owner, vectors_dir=ctx.vectors_dir, mode=mode, view=view, n=n,
+            workspace=workspace, model=model, harness=harness, tag=tag, since=since, before=before, log=True,
+        )
+        return Answer(data=data)
+
+    def tag_op(
+        action: Annotated[Literal["apply", "remove", "rename", "delete"], Arg(short="-a", help="Annotation action")] = "apply",
+        entity_id: Annotated[str | None, Arg(short="-e", help="Target session ID, canonical ref, or prefix")] = None,
+        tags: Annotated[tuple[str, ...], Arg(short="-t", help="Tag name(s) to apply or remove")] = (),
+        old_name: Annotated[str | None, Arg(help="Existing tag name (for rename)")] = None,
+        new_name: Annotated[str | None, Arg(help="Replacement tag name (for rename)")] = None,
+        tag_name: Annotated[str | None, Arg(help="Tag name (for delete)")] = None,
+        caller: Caller = Caller("python"),
+    ) -> Answer[dict[str, Any]]:
+        """Apply, remove, rename, or delete durable session annotations."""
+        if action in ("apply", "remove"):
+            if not entity_id:
+                raise BadInput(f"action {action!r} requires entity_id")
+            if not tags:
+                raise BadInput(f"action {action!r} requires at least one tag")
+        elif action == "rename":
+            if not old_name or not new_name:
+                raise BadInput("action 'rename' requires old_name and new_name")
+        elif action == "delete" and not tag_name:
+            raise BadInput("action 'delete' requires tag_name")
+        ctx = _ctx(caller)
+        res = idx_builder.apply_tag_mutation(
+            index_path=ctx.index_path, annotations_dir=ctx.annotations_dir, device=ctx.device, actor=ctx.actor,
+            action=action, tags=tags, entity_id=entity_id, old_name=old_name, new_name=new_name,
+            tag_name=tag_name, owner=ctx.owner,
+        )
+        return Answer(data=dict(res))
+
+    def export_op(
+        ids: Annotated[tuple[str, ...], Arg(positional=True, help="Session ID(s) or prefixes to export")] = (),
+        format: Annotated[Literal["md", "json"], Arg(short="-f", help="Export format")] = "md",
+        workspace: Annotated[str | None, Arg(short="-w", help="Filter by workspace when no IDs are given")] = None,
+        tag: Annotated[str | None, Arg(short="-t", help="Filter by tag when no IDs are given")] = None,
+        since: Annotated[str | None, Arg(help="Include sessions on or after date")] = None,
+        before: Annotated[str | None, Arg(help="Include sessions before date")] = None,
+        n: Annotated[int, Arg(short="-n", help="Maximum conversations to export when filtering")] = 10,
+        thinking: Annotated[bool, Arg(help="Include thinking blocks")] = False,
+        tools: Annotated[bool, Arg(help="Include tool call inputs and outputs")] = False,
+        caller: Caller = Caller("python"),
+    ) -> Answer[dict[str, Any]]:
+        """Export one or more conversations as Markdown or JSON."""
+        ctx = _ctx(caller)
+        target_ids = list(ids)
+        if not target_ids:
+            listed = idx_query.list_conversations(
+                ctx.index_path, owner=ctx.owner, n=n, workspace=workspace, tag=tag, since=since, before=before,
+            )
+            target_ids = [str(row["id"]) for row in listed.get("conversations") or () if row.get("id")]
+
+        conversations: list[dict[str, Any]] = []
+        for sid in target_ids:
+            detail = idx_query.get_conversation_detail(
+                ctx.index_path, sid, owner=ctx.owner, include_thinking=thinking, include_tool_content=tools,
+            )
+            if detail is None:
+                if ids:
+                    raise NotFound(f"conversation not found: {sid}")
+                continue
+            conv = detail.get("conversation", detail)
+            if isinstance(conv, dict):
+                conversations.append(conv)
+
+        content = (
+            render_markdown({"conversations": conversations})
+            if format == "md"
+            else json.dumps({"conversations": conversations}, indent=2, ensure_ascii=False)
+        )
+        return Answer(data={"format": format, "count": len(conversations), "conversations": conversations, "content": content})
+
+    def stats_op(
+        economy: Annotated[bool, Arg(help="Show token/cost economy breakdown")] = False,
+        model: Annotated[str | None, Arg(short="-m", help="Filter economy breakdown by model")] = None,
+        workspace_id: Annotated[str | None, Arg(short="-w", help="Filter economy breakdown by workspace ID")] = None,
+        caller: Caller = Caller("python"),
+    ) -> Answer[dict[str, Any]]:
+        """Show archive statistics or token/cost economy breakdown."""
+        ctx = _ctx(caller)
+        data = (
+            idx_query.get_stats_economy(ctx.index_path, owner=ctx.owner, model=model, workspace_id=workspace_id)
+            if (economy or model or workspace_id)
+            else idx_query.get_stats(ctx.index_path, owner=ctx.owner)
+        )
+        return Answer(data=data)
+
+    def config_op(
+        key: Annotated[str | None, Arg(positional=True, help="Dotted config key (omit to show full config)")] = None,
+        value: Annotated[str | None, Arg(help="Value to write for key in config.toml")] = None,
+        caller: Caller = Caller("python"),
+    ) -> Answer[dict[str, Any]]:
+        """Read or update siftd configuration keys in config.toml."""
+        ctx = _ctx(caller)
+        if value is not None:
+            if not key:
+                raise BadInput("cannot set a config value without a key")
+            parsed = _parse_config_value(value)
+            written = set_config(key, parsed, path=ctx.config_path)
+            return Answer(data={"key": key, "value": parsed, "path": str(written)})
+        if key is not None:
+            sentinel = object()
+            found_val = get_config(key, default=sentinel, path=ctx.config_path)
+            return Answer(data={"key": key, "found": found_val is not sentinel, "value": None if found_val is sentinel else found_val})
+        return Answer(data={"config": load_config(ctx.config_path)})
+
+    ops: tuple[Op, ...] = (
+        command(capture_op, name="capture", idempotent=True, destructive=False),
+        command(erase_op, name="erase", idempotent=True, destructive=True),
+        command(ingest_op, name="ingest", idempotent=True, destructive=False),
+        command(rebuild_op, name="rebuild", idempotent=True, destructive=False),
+        query(search_op, name="search"),
+        query(query_op, name="query"),
+        query(show_op, name="show"),
+        command(tag_op, name="tag", idempotent=True, destructive=False),
+        query(export_op, name="export"),
+        query(stats_op, name="stats"),
+        command(config_op, name="config", idempotent=True, destructive=False),
+    )
+    return Faces(name="siftd", ops=ops, translate=translate_error)
+
+
+__all__ = [
+    "CallContext",
+    "build_faces",
+    "default_call_context",
+    "translate_error",
+]
