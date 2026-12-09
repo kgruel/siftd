@@ -30,37 +30,30 @@ _VALID_TAG_ACTIONS = frozenset({"apply", "remove", "rename", "delete"})
 
 
 def _csv_set(raw: str | None) -> frozenset[str]:
-    if not raw:
-        return frozenset()
-    return frozenset(part.strip() for part in raw.split(",") if part.strip())
+    return frozenset(p.strip() for p in raw.split(",") if p.strip()) if raw else frozenset()
+
+
+def _err(message: str, status: int = 400) -> Response:
+    return Response(content={"error": message}, status_code=status)
 
 
 def _safe_not_found(exc: Exception, fallback: str = "resource not found") -> str:
     if getattr(exc, "filename", None):
         return fallback
     msg = str(exc).strip()
-    if not msg or "/" in msg or "\\" in msg:
-        return fallback
-    return msg
+    return fallback if (not msg or "/" in msg or "\\" in msg) else msg
 
 
 @get("/auth/config", opt={"no_auth": True}, sync_to_thread=False)
 def auth_config_route(auth_config: dict[str, Any] | None) -> dict[str, Any]:
     """Advertise public OIDC params for ``/static/oidc.js`` (Sieve browser SSO)."""
     cfg = auth_config or {}
-    issuer = cfg.get("issuer")
-    client_id = cfg.get("browser_client_id")
+    issuer, client_id = cfg.get("issuer"), cfg.get("browser_client_id")
     if not issuer or not client_id:
         return {"enabled": False}
     scopes = cfg.get("browser_scopes") or ["openid", "profile", "email", "offline_access"]
-    if isinstance(scopes, str):
-        scopes = scopes.split()
-    return {
-        "enabled": True,
-        "issuer": str(issuer).rstrip("/"),
-        "client_id": client_id,
-        "scope": " ".join(scopes),
-    }
+    scopes = scopes.split() if isinstance(scopes, str) else scopes
+    return {"enabled": True, "issuer": str(issuer).rstrip("/"), "client_id": client_id, "scope": " ".join(scopes)}
 
 
 @get("/api/v1/health", opt={"no_auth": True}, sync_to_thread=True)
@@ -93,27 +86,15 @@ def conversations_route(
 ) -> dict[str, Any] | Response:
     owner = owner_filter(request, Access.READ, requested_owner)
     if n < 0:
-        return Response(content={"error": f"n must be >= 0, got {n}"}, status_code=400)
-    omit_set = _csv_set(omit)
+        return _err(f"n must be >= 0, got {n}")
+    omit_set, fields_set = _csv_set(omit), _csv_set(fields)
     if omit_set - _VALID_OMIT:
-        return Response(content={"error": f"omit must be 'token_coverage', got {omit!r}"}, status_code=400)
-    fields_set = _csv_set(fields)
+        return _err(f"omit must be 'token_coverage', got {omit!r}")
     if fields_set - _VALID_FIELDS:
-        return Response(content={"error": f"fields must be 'id', got {fields!r}"}, status_code=400)
+        return _err(f"fields must be 'id', got {fields!r}")
     return idx_query.list_conversations(
-        index_path,
-        owner=owner,
-        n=n,
-        workspace=workspace,
-        model=model,
-        harness=harness,
-        tag=tag,
-        since=since,
-        before=before,
-        search=search,
-        visible=_csv_set(visible),
-        omit=omit_set,
-        fields=fields_set,
+        index_path, owner=owner, n=n, workspace=workspace, model=model, harness=harness, tag=tag,
+        since=since, before=before, search=search, visible=_csv_set(visible), omit=omit_set, fields=fields_set,
     )
 
 
@@ -135,25 +116,12 @@ def conversation_detail_route(
         try:
             int(anchor_value)
         except ValueError:
-            return Response(
-                content={"error": f"anchor_value must be an integer for anchor=at_turn, got {anchor_value!r}"},
-                status_code=400,
-            )
+            return _err(f"anchor_value must be an integer for anchor=at_turn, got {anchor_value!r}")
     result = idx_query.get_conversation_detail(
-        index_path,
-        id,
-        owner=owner,
-        include_thinking=include_thinking,
-        include_tool_content=include_tool_content,
-        visible=_csv_set(visible),
-        anchor=anchor,
-        anchor_value=anchor_value,
-        window_start=window_start,
-        window_end=window_end,
+        index_path, id, owner=owner, include_thinking=include_thinking, include_tool_content=include_tool_content,
+        visible=_csv_set(visible), anchor=anchor, anchor_value=anchor_value, window_start=window_start, window_end=window_end,
     )
-    if result is None:
-        return Response(content={"error": "conversation not found"}, status_code=404)
-    return result
+    return _err("conversation not found", 404) if result is None else result
 
 
 @get("/api/v1/conversations/{id:str}/related", sync_to_thread=True)
@@ -166,42 +134,25 @@ def conversation_related_route(
 ) -> dict[str, Any] | Response:
     owner = owner_filter(request, Access.READ)
     if kin not in _VALID_KIN:
-        return Response(
-            content={"error": f"kin must be one of 'include', 'flag', or 'exclude', got {kin!r}"},
-            status_code=400,
-        )
-    normalized_kin = "include" if kin == "flag" else kin
-    result = idx_query.get_related(index_path, id, owner=owner, n=min(max(n, 1), 50), kin=normalized_kin)
-    if result is None:
-        return Response(content={"error": "conversation not found"}, status_code=404)
-    return result
+        return _err(f"kin must be one of 'include', 'flag', or 'exclude', got {kin!r}")
+    result = idx_query.get_related(index_path, id, owner=owner, n=min(max(n, 1), 50), kin="include" if kin == "flag" else kin)
+    return _err("conversation not found", 404) if result is None else result
 
 
 @get("/api/v1/conversations/{id:str}/files", sync_to_thread=True)
-def conversation_files_route(
-    request: Request,
-    index_path: Path,
-    id: str,
-) -> dict[str, Any] | Response:
+def conversation_files_route(request: Request, index_path: Path, id: str) -> dict[str, Any] | Response:
     owner = owner_filter(request, Access.READ)
     result = idx_query.get_conversation_files(index_path, id, owner=owner)
-    if result is None:
-        return Response(content={"error": "conversation not found"}, status_code=404)
-    return result
+    return _err("conversation not found", 404) if result is None else result
 
 
 @get("/api/v1/events/{event_id:str}", sync_to_thread=True)
 def event_detail_route(
-    request: Request,
-    index_path: Path,
-    event_id: str,
-    neighbors: bool = Parameter(query="neighbors", default=False),
+    request: Request, index_path: Path, event_id: str, neighbors: bool = Parameter(query="neighbors", default=False),
 ) -> dict[str, Any] | Response:
     owner = owner_filter(request, Access.READ)
     result = idx_query.get_event_detail(index_path, event_id, owner=owner, neighbors=neighbors)
-    if result is None:
-        return Response(content={"error": "event not found"}, status_code=404)
-    return result
+    return _err("event not found", 404) if result is None else result
 
 
 @get("/api/v1/search", sync_to_thread=True)
@@ -224,26 +175,14 @@ def search_route(
 ) -> dict[str, Any] | Response:
     owner = owner_filter(request, Access.READ, requested_owner)
     if mode not in _VALID_SEARCH_MODES:
-        return Response(content={"error": f"unsupported search mode: {mode!r}"}, status_code=400)
+        return _err(f"unsupported search mode: {mode!r}")
     if view not in _VALID_SEARCH_VIEWS:
-        return Response(content={"error": f"unsupported search view: {view!r}"}, status_code=400)
+        return _err(f"unsupported search view: {view!r}")
     if n < 0:
-        return Response(content={"error": f"n must be >= 0, got {n}"}, status_code=400)
+        return _err(f"n must be >= 0, got {n}")
     return idx_query.search_index(
-        index_path,
-        q,
-        owner=owner,
-        vectors_dir=vectors_dir,
-        mode=mode,
-        view=view,
-        n=n,
-        workspace=workspace,
-        model=model,
-        harness=harness,
-        tag=tag,
-        since=since,
-        before=before,
-        log=log,
+        index_path, q, owner=owner, vectors_dir=vectors_dir, mode=mode, view=view, n=n,
+        workspace=workspace, model=model, harness=harness, tag=tag, since=since, before=before, log=log,
     )
 
 
@@ -283,79 +222,50 @@ def tags_route(
 
 
 @get("/api/v1/workspaces", sync_to_thread=True)
-def workspaces_route(
-    request: Request,
-    index_path: Path,
-    n: int = Parameter(query="n", default=10000),
-) -> dict[str, Any] | Response:
+def workspaces_route(request: Request, index_path: Path, n: int = Parameter(query="n", default=10000)) -> dict[str, Any] | Response:
     owner = owner_filter(request, Access.READ)
-    if n < 0:
-        return Response(content={"error": f"n must be >= 0, got {n}"}, status_code=400)
-    return idx_query.list_workspaces(index_path, owner=owner, n=n)
+    return _err(f"n must be >= 0, got {n}") if n < 0 else idx_query.list_workspaces(index_path, owner=owner, n=n)
 
 
 @get("/api/v1/workspaces/{id:str}", sync_to_thread=True)
 def workspace_detail_route(request: Request, index_path: Path, id: str) -> dict[str, Any] | Response:
     owner = owner_filter(request, Access.READ)
     result = idx_query.get_workspace_detail(index_path, id, owner=owner)
-    if result is None:
-        return Response(content={"error": "workspace not found"}, status_code=404)
-    return result
+    return _err("workspace not found", 404) if result is None else result
 
 
 @post("/api/v1/tag", status_code=200)
-async def tag_write_route(
-    request: Request,
-    index_path: Path,
-    annotations_dir: Path,
-    device: str,
-) -> dict[str, Any] | Response:
+async def tag_write_route(request: Request, index_path: Path, annotations_dir: Path, device: str) -> dict[str, Any] | Response:
     """Apply, remove, rename, or delete session annotations (writes to annotations.jsonl + live index)."""
-    owner = owner_filter(request, Access.ANNOTATE)
-    actor = actor_identity(request)
+    owner, actor = owner_filter(request, Access.ANNOTATE), actor_identity(request)
     try:
         body = json.loads(await request.body())
     except (json.JSONDecodeError, ValueError):
-        return Response(content={"error": "invalid JSON body"}, status_code=400)
+        return _err("invalid JSON body")
     if not isinstance(body, dict):
-        return Response(content={"error": "request body must be a JSON object"}, status_code=400)
+        return _err("request body must be a JSON object")
 
     action = str(body.get("action", "apply"))
     if action not in _VALID_TAG_ACTIONS:
-        return Response(content={"error": f"unsupported tag action: {action!r}"}, status_code=400)
+        return _err(f"unsupported tag action: {action!r}")
 
     raw_tags = body.get("tags")
-    if raw_tags is None:
-        tags: list[str] = []
-    elif isinstance(raw_tags, list):
-        tags = [str(t) for t in raw_tags]
-    else:
-        return Response(content={"error": "tags must be a list of strings"}, status_code=400)
+    if raw_tags is not None and not isinstance(raw_tags, list):
+        return _err("tags must be a list of strings")
+    tags = [str(t) for t in raw_tags] if isinstance(raw_tags, list) else []
+    entity_id, old_name, new_name, tag_name = body.get("entity_id"), body.get("old_name"), body.get("new_name"), body.get("tag_name")
 
-    entity_id = body.get("entity_id")
-    old_name = body.get("old_name")
-    new_name = body.get("new_name")
-    tag_name = body.get("tag_name")
-
-    if action in ("apply", "remove"):
-        if not entity_id:
-            return Response(content={"error": f"action {action!r} requires entity_id"}, status_code=400)
-        if not tags:
-            return Response(content={"error": f"action {action!r} requires a non-empty tags list"}, status_code=400)
-    elif action == "rename" and (not old_name or not new_name):
-        return Response(content={"error": "action 'rename' requires old_name and new_name"}, status_code=400)
-    elif action == "delete" and not tag_name:
-        return Response(content={"error": "action 'delete' requires tag_name"}, status_code=400)
+    if action in ("apply", "remove") and (not entity_id or not tags):
+        return _err(f"action {action!r} requires entity_id and a non-empty tags list")
+    if action == "rename" and (not old_name or not new_name):
+        return _err("action 'rename' requires old_name and new_name")
+    if action == "delete" and not tag_name:
+        return _err("action 'delete' requires tag_name")
 
     try:
         return await asyncio.to_thread(
             idx_builder.apply_tag_mutation,
-            index_path=index_path,
-            annotations_dir=annotations_dir,
-            device=device,
-            actor=actor,
-            action=action,
-            tags=tags,
+            index_path=index_path, annotations_dir=annotations_dir, device=device, actor=actor, action=action, tags=tags,
             entity_id=str(entity_id) if entity_id is not None else None,
             old_name=str(old_name) if old_name is not None else None,
             new_name=str(new_name) if new_name is not None else None,
@@ -365,6 +275,6 @@ async def tag_write_route(
     except PermissionError as exc:
         raise PermissionDeniedException(str(exc)) from exc
     except ValueError as exc:
-        return Response(content={"error": str(exc)}, status_code=400)
+        return _err(str(exc))
     except (FileNotFoundError, LookupError) as exc:
-        return Response(content={"error": _safe_not_found(exc)}, status_code=404)
+        return _err(_safe_not_found(exc), 404)

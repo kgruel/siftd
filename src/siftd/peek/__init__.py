@@ -1,8 +1,7 @@
 """Live session introspection (bypasses the disposable index).
 
 Uses ONLY the public ``harnesslog`` API (``discover``, ``open_file``,
-``assemble``, ``Follower``, ``Cursor``, ``harnesslog.decoders.HARNESSES``) —
-zero internal decoder imports (enforced by ``tests/architecture/``).
+``assemble``, ``Follower``, ``Cursor``, ``harnesslog.decoders.HARNESSES``).
 """
 
 from __future__ import annotations
@@ -13,26 +12,9 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, tzinfo
 from pathlib import Path
 
-from harnesslog import (
-    AssemblyError,
-    Cursor,
-    DecodeError,
-    Follower,
-    Harness,
-    SideCache,
-    assemble,
-    discover,
-    open_file,
-)
+from harnesslog import AssemblyError, Cursor, DecodeError, Follower, Harness, SideCache, assemble, discover, open_file
 from harnesslog.decoders import HARNESSES
-from harnesslog.records import (
-    PromptRec,
-    Record,
-    ResponseRec,
-    ToolCallRec,
-    ToolResultRec,
-    UsageRec,
-)
+from harnesslog.records import PromptRec, Record, ResponseRec, ToolCallRec, ToolResultRec, UsageRec
 from harnesslog.tree import ContentBlock, Conversation, Response
 
 from siftd.ids import canonical_sid, parse_session_ref, session_id, session_ref
@@ -69,8 +51,7 @@ class AmbiguousSessionError(ValueError):
     """Raised when a session prefix matches more than one live session."""
 
     def __init__(self, prefix: str, matches: tuple[LiveSession, ...]) -> None:
-        self.prefix = prefix
-        self.matches = matches
+        self.prefix, self.matches = prefix, matches
         names = ", ".join(m.session_id for m in matches[:5])
         super().__init__(f"ambiguous session prefix {prefix!r}: matches {len(matches)} sessions ({names})")
 
@@ -84,18 +65,10 @@ class _PendingAssistant:
     input_tokens: int = 0
     output_tokens: int = 0
 
-    def has_content(self) -> bool:
-        return bool(self.texts or self.tool_counts or self.input_tokens or self.output_tokens)
-
     def to_turn(self) -> FollowTurn:
-        text = "\n".join(t for t in self.texts if t) or None
         return FollowTurn(
-            role="assistant",
-            timestamp=self.timestamp,
-            text=text,
-            tool_calls=tuple(self.tool_counts.items()),
-            input_tokens=self.input_tokens,
-            output_tokens=self.output_tokens,
+            role="assistant", timestamp=self.timestamp, text="\n".join(t for t in self.texts if t) or None,
+            tool_calls=tuple(self.tool_counts.items()), input_tokens=self.input_tokens, output_tokens=self.output_tokens,
         )
 
 
@@ -104,60 +77,34 @@ def _local_tz() -> tzinfo:
 
 
 def _extract_text(blocks: Iterable[ContentBlock]) -> str | None:
-    parts: list[str] = []
-    for block in blocks:
-        if block.block_type != "text":
-            continue
-        raw = block.content
-        text = raw.get("text") if isinstance(raw, dict) else (raw if isinstance(raw, str) else None)
-        if isinstance(text, str) and text.strip():
-            parts.append(text.strip())
+    parts = [
+        text.strip()
+        for blk in blocks
+        if blk.block_type == "text"
+        and isinstance((text := blk.content.get("text") if isinstance(blk.content, dict) else blk.content), str)
+        and text.strip()
+    ]
     return "\n".join(parts) if parts else None
-
-
-def _conversation_model(conv: Conversation) -> str | None:
-    model: str | None = None
-    for resp in conv.preamble:
-        if resp.model:
-            model = resp.model
-    for prompt in conv.prompts:
-        for resp in prompt.responses:
-            if resp.model:
-                model = resp.model
-    return model
 
 
 def _response_to_turn(resp: Response) -> FollowTurn:
     counts: dict[str, int] = {}
     for tc in resp.tool_calls:
         counts[tc.tool_name] = counts.get(tc.tool_name, 0) + 1
-    in_tok = resp.usage.input_tokens or 0 if resp.usage is not None else 0
-    out_tok = resp.usage.output_tokens or 0 if resp.usage is not None else 0
     return FollowTurn(
-        role="assistant",
-        timestamp=resp.timestamp,
-        text=_extract_text(resp.content),
+        role="assistant", timestamp=resp.timestamp, text=_extract_text(resp.content),
         tool_calls=tuple(counts.items()),
-        input_tokens=in_tok,
-        output_tokens=out_tok,
+        input_tokens=(resp.usage.input_tokens or 0) if resp.usage else 0,
+        output_tokens=(resp.usage.output_tokens or 0) if resp.usage else 0,
     )
 
 
 def conversation_to_turns(conv: Conversation) -> list[FollowTurn]:
     """Project an assembled :class:`harnesslog.tree.Conversation` into :class:`FollowTurn` items."""
-    turns: list[FollowTurn] = []
-    for resp in conv.preamble:
-        turns.append(_response_to_turn(resp))
+    turns = [_response_to_turn(r) for r in conv.preamble]
     for prompt in conv.prompts:
-        turns.append(
-            FollowTurn(
-                role="user",
-                timestamp=prompt.timestamp,
-                text=_extract_text(prompt.content),
-            )
-        )
-        for resp in prompt.responses:
-            turns.append(_response_to_turn(resp))
+        turns.append(FollowTurn(role="user", timestamp=prompt.timestamp, text=_extract_text(prompt.content)))
+        turns.extend(_response_to_turn(r) for r in prompt.responses)
     return turns
 
 
@@ -168,30 +115,22 @@ def project_records(records: Iterable[Record]) -> list[FollowTurn]:
 
     def flush() -> None:
         nonlocal pending
-        if pending is not None and pending.has_content():
+        if pending is not None and (pending.texts or pending.tool_counts or pending.input_tokens or pending.output_tokens):
             out.append(pending.to_turn())
         pending = None
 
     for rec in records:
         if isinstance(rec, PromptRec):
             flush()
-            out.append(
-                FollowTurn(
-                    role="user",
-                    timestamp=rec.at,
-                    text=_extract_text(rec.content),
-                )
-            )
+            out.append(FollowTurn(role="user", timestamp=rec.at, text=_extract_text(rec.content)))
         elif isinstance(rec, ResponseRec):
             text = _extract_text(rec.content)
-            same_key = pending is not None and rec.key is not None and pending.key == rec.key
-            append_tool_only = pending is not None and rec.key is None and text is None
-            if not same_key and not append_tool_only:
+            keep = pending is not None and ((rec.key is not None and pending.key == rec.key) or (rec.key is None and text is None))
+            if not keep:
                 flush()
                 pending = _PendingAssistant(key=rec.key, timestamp=rec.at)
             assert pending is not None
-            if pending.timestamp is None and rec.at is not None:
-                pending.timestamp = rec.at
+            pending.timestamp = pending.timestamp or rec.at
             if text:
                 pending.texts.append(text)
             if rec.usage is not None:
@@ -200,16 +139,12 @@ def project_records(records: Iterable[Record]) -> list[FollowTurn]:
                 if rec.usage.output_tokens is not None:
                     pending.output_tokens = rec.usage.output_tokens
         elif isinstance(rec, ToolCallRec):
-            if pending is None:
-                pending = _PendingAssistant(key=rec.parent_key, timestamp=rec.at)
-            if pending.timestamp is None and rec.at is not None:
-                pending.timestamp = rec.at
+            pending = pending or _PendingAssistant(key=rec.parent_key, timestamp=rec.at)
+            pending.timestamp = pending.timestamp or rec.at
             pending.tool_counts[rec.name] = pending.tool_counts.get(rec.name, 0) + 1
         elif isinstance(rec, UsageRec):
-            if pending is None:
-                pending = _PendingAssistant(key=rec.target_key, timestamp=rec.at)
-            if pending.timestamp is None and rec.at is not None:
-                pending.timestamp = rec.at
+            pending = pending or _PendingAssistant(key=rec.target_key, timestamp=rec.at)
+            pending.timestamp = pending.timestamp or rec.at
             pending.input_tokens += rec.usage.input_tokens or 0
             pending.output_tokens += rec.usage.output_tokens or 0
         elif isinstance(rec, ToolResultRec):
@@ -219,16 +154,10 @@ def project_records(records: Iterable[Record]) -> list[FollowTurn]:
     return out
 
 
-def _decode_file(
-    harness: Harness,
-    path: Path,
-    *,
-    cache: SideCache | None = None,
-) -> list[tuple[LiveSession, Conversation]]:
+def _decode_file(harness: Harness, path: Path, *, cache: SideCache | None = None) -> list[tuple[LiveSession, Conversation]]:
     try:
         mtime = path.stat().st_mtime
-        tz = _local_tz() if harness.local_time else None
-        bundle = open_file(harness, path, tz=tz, cache=cache)
+        bundle = open_file(harness, path, tz=_local_tz() if harness.local_time else None, cache=cache)
         asm = assemble(bundle)
     except (OSError, ValueError, DecodeError, AssemblyError):
         return []
@@ -238,27 +167,18 @@ def _decode_file(
     for conv in asm.conversations:
         try:
             ext_id = conv.external_id.replace(" ", "T") if harness.name == "aider" else conv.external_id
-            sid = canonical_sid(harness.name, ext_id, path_key=bundle.key if single else None)
-            ref = session_ref(harness.name, sid)
+            ref = session_ref(harness.name, canonical_sid(harness.name, ext_id, path_key=bundle.key if single else None))
             sid_hash = session_id(ref)
         except ValueError:
             continue
-        out.append(
-            (
-                LiveSession(
-                    session_id=sid_hash,
-                    canonical_ref=ref,
-                    harness=harness.name,
-                    path=path,
-                    mtime=mtime,
-                    workspace_path=conv.workspace_path,
-                    model=_conversation_model(conv),
-                    branch=conv.branch,
-                    turns=conv.turn_count,
-                ),
-                conv,
-            )
-        )
+        models = [r.model for r in (*conv.preamble, *(r for p in conv.prompts for r in p.responses)) if r.model]
+        out.append((
+            LiveSession(
+                session_id=sid_hash, canonical_ref=ref, harness=harness.name, path=path, mtime=mtime,
+                workspace_path=conv.workspace_path, model=models[-1] if models else None, branch=conv.branch, turns=conv.turn_count,
+            ),
+            conv,
+        ))
     return out
 
 
@@ -279,31 +199,30 @@ def list_live_sessions(
 
     candidates: list[tuple[float, Harness, Path]] = []
     for harness in selected:
-        harness_roots = roots.get(harness.name) if roots is not None else None
-        if roots is not None and harness_roots is None:
+        if roots is not None and harness.name not in roots:
             continue
-        for path in discover(harness, harness_roots):
+        for path in discover(harness, roots[harness.name] if roots is not None else None):
             try:
                 mtime = path.stat().st_mtime
             except OSError:
                 continue
-            if cutoff is not None and mtime < cutoff:
-                continue
-            candidates.append((mtime, harness, path))
+            if cutoff is None or mtime >= cutoff:
+                candidates.append((mtime, harness, path))
 
     candidates.sort(key=lambda item: (-item[0], str(item[2])))
-    ws_needle = workspace.lower() if workspace else None
-    br_needle = branch.lower() if branch else None
-
-    cache = SideCache()
-    sessions: list[LiveSession] = []
+    ws_needle, br_needle, cache, sessions = (
+        workspace.lower() if workspace else None,
+        branch.lower() if branch else None,
+        SideCache(),
+        [],
+    )
     for _mtime, harness, path in candidates:
-        for session, _conv in _decode_file(harness, path, cache=cache):
-            if ws_needle and (not session.workspace_path or ws_needle not in session.workspace_path.lower()):
+        for sess, _conv in _decode_file(harness, path, cache=cache):
+            if ws_needle and (not sess.workspace_path or ws_needle not in sess.workspace_path.lower()):
                 continue
-            if br_needle and (not session.branch or br_needle not in session.branch.lower()):
+            if br_needle and (not sess.branch or br_needle not in sess.branch.lower()):
                 continue
-            sessions.append(session)
+            sessions.append(sess)
             if len(sessions) >= limit:
                 return sessions
     return sessions
@@ -321,25 +240,20 @@ def find_live_session(
         return None
     selected = harnesses if harnesses is not None else HARNESSES
     by_name = {h.name: h for h in selected}
-    sessions = list_live_sessions(harnesses=selected, limit=10_000, roots=roots)
-
-    exact: list[LiveSession] = []
-    prefixed: list[LiveSession] = []
-    for sess in sessions:
+    exact, prefixed = [], []
+    for sess in list_live_sessions(harnesses=selected, limit=10_000, roots=roots):
         _, raw_sid = parse_session_ref(sess.canonical_ref)
         keys = (sess.session_id, sess.canonical_ref, raw_sid, sess.path.stem)
         if needle in keys:
             exact.append(sess)
         elif any(k.startswith(needle) for k in keys):
             prefixed.append(sess)
-
-    matches = exact if exact else prefixed
+    matches = exact or prefixed
     if not matches:
         return None
     if len(matches) > 1:
         raise AmbiguousSessionError(needle, tuple(matches))
-    chosen = matches[0]
-    return by_name[chosen.harness], chosen
+    return by_name[matches[0].harness], matches[0]
 
 
 def read_live_session(
@@ -353,17 +267,12 @@ def read_live_session(
     decoded = _decode_file(harness, Path(path))
     if not decoded:
         raise FileNotFoundError(f"no readable session at {path}")
-    chosen = decoded[-1]
-    if target_session_id:
-        for item in decoded:
-            if item[0].session_id == target_session_id or item[0].canonical_ref == target_session_id:
-                chosen = item
-                break
-    session, conv = chosen
-    turns = conversation_to_turns(conv)
-    if last_n is not None and last_n > 0:
-        turns = turns[-last_n:]
-    return session, turns
+    chosen = next(
+        (item for item in decoded if target_session_id in (item[0].session_id, item[0].canonical_ref)),
+        decoded[-1],
+    )
+    turns = conversation_to_turns(chosen[1])
+    return chosen[0], (turns[-last_n:] if last_n is not None and last_n > 0 else turns)
 
 
 def follow_live_session(
@@ -377,24 +286,20 @@ def follow_live_session(
     timeout: float | None = None,
 ) -> Cursor:
     """Tail ``path`` using :class:`harnesslog.Follower`, stopping cleanly on deletion or timeout."""
-    tz = _local_tz() if harness.local_time else None
-    follower = Follower(harness, Path(path), from_end=from_end, cursor=cursor, tz=tz)
-    deadline = time.monotonic() + timeout if timeout is not None else None
-    step = max(poll_interval, 0.001)
-
+    follower = Follower(harness, Path(path), from_end=from_end, cursor=cursor, tz=_local_tz() if harness.local_time else None)
+    deadline, step = (time.monotonic() + timeout if timeout is not None else None), max(poll_interval, 0.001)
     try:
         while True:
             items, _reset = follower.poll()
             if follower.deleted:
                 return follower.cursor
-            if items:
-                for turn in project_records(rec for _, rec, _ in items):
-                    on_turn(turn)
+            for turn in project_records(rec for _, rec, _ in items):
+                on_turn(turn)
             if deadline is not None:
-                remaining = deadline - time.monotonic()
-                if remaining <= 0:
+                rem = deadline - time.monotonic()
+                if rem <= 0:
                     return follower.cursor
-                time.sleep(min(step, remaining))
+                time.sleep(min(step, rem))
             else:
                 time.sleep(step)
     except KeyboardInterrupt:
@@ -402,13 +307,6 @@ def follow_live_session(
 
 
 __all__ = [
-    "AmbiguousSessionError",
-    "FollowTurn",
-    "LiveSession",
-    "conversation_to_turns",
-    "find_live_session",
-    "follow_live_session",
-    "list_live_sessions",
-    "project_records",
-    "read_live_session",
+    "AmbiguousSessionError", "FollowTurn", "LiveSession", "conversation_to_turns",
+    "find_live_session", "follow_live_session", "list_live_sessions", "project_records", "read_live_session",
 ]

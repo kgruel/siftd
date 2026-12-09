@@ -15,17 +15,7 @@ from siftd.surface.render import (
 )
 
 __all__ = [
-    "CallContext",
-    "build_faces",
-    "build_mcp_server",
-    "default_call_context",
-    "emit",
-    "markdown_to_block",
-    "print_rendered",
-    "render_json",
-    "render_markdown",
-    "render_terminal",
-    "resolve_ansi",
-    "run_mcp_stdio",
-    "translate_error",
+    "CallContext", "build_faces", "build_mcp_server", "default_call_context", "emit",
+    "markdown_to_block", "print_rendered", "render_json", "render_markdown", "render_terminal",
+    "resolve_ansi", "run_mcp_stdio", "translate_error",
 ]
