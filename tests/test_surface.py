@@ -52,9 +52,9 @@ SAMPLE_CONV_DETAIL = {
             {
                 "prompt": "Check **README** please",
                 "narrative": [
-                    {"type": "thinking", "text": "Inspect the README first."},
-                    {"type": "text", "text": "Here is the summary:\n\n- clean\n- concise"},
-                    {"type": "tool_call", "name": "Read", "status": "success"},
+                    {"type": "thinking", "content": "Inspect the README first.", "event_id": "e_r1"},
+                    {"type": "text", "content": "Here is the summary:\n\n- clean\n- concise", "event_id": "e_r1"},
+                    {"type": "tool_call", "name": "Read", "count": 1, "status": "success"},
                 ],
             }
         ],
@@ -348,6 +348,62 @@ def test_render_markdown_terminal_json_and_mistune_elements() -> None:
 
     detail_md = render.render_markdown(SAMPLE_CONV_DETAIL)
     assert "### User" in detail_md and "Tool `Read`" in detail_md and "Thinking" in detail_md
+    assert "Here is the summary:" in detail_md and "Inspect the README first." in detail_md
+
+
+def test_render_show_and_export_preserve_content_blocks(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Regression for Defect #3 (#31): real _query_detail emits 'content' on text/thinking blocks."""
+    real_wire_detail = {
+        "conversation": {
+            "id": "s_realwire12345678901234",
+            "workspace": "/test/workspace",
+            "harness": "claude_code",
+            "model": "claude-3-opus-20240229",
+            "started_at": "2024-01-15T10:00:00Z",
+            "turns": [
+                {
+                    "prompt": "Hello, read the README",
+                    "narrative": [
+                        {"type": "thinking", "content": "Plan to read README.md first.", "event_id": "e_1"},
+                        {"type": "text", "content": "I'll read the README for you.", "event_id": "e_1"},
+                        {"type": "tool_call", "name": "file.read", "count": 2, "status": "success"},
+                        {"type": "tool_calls", "tools": [{"name": "shell.execute", "count": 1, "status": "success"}]},
+                        {"type": "text", "content": "The README contains a simple test project description.", "event_id": "e_2"},
+                    ],
+                }
+            ],
+        }
+    }
+    monkeypatch.setattr(idx_query, "get_conversation_detail", lambda _p, _sid, **kw: real_wire_detail)
+
+    # CLI show (terminal)
+    out, err = io.StringIO(), io.StringIO()
+    assert cli_main(["show", "s_realwire", "--thinking", "--no-color"], stdout=out, stderr=err) == 0
+    term = out.getvalue()
+    assert "Plan to read README.md first." in term
+    assert "I'll read the README for you." in term
+    assert "The README contains a simple test project description." in term
+    assert "file.read" in term and "x2" in term and "shell.execute" in term
+
+    # CLI show (--md)
+    out, err = io.StringIO(), io.StringIO()
+    assert cli_main(["show", "s_realwire", "--thinking", "--md"], stdout=out, stderr=err) == 0
+    md = out.getvalue()
+    assert "Plan to read README.md first." in md
+    assert "I'll read the README for you." in md
+    assert "The README contains a simple test project description." in md
+
+    # CLI export (--format md --thinking)
+    out, err = io.StringIO(), io.StringIO()
+    assert cli_main(["export", "s_realwire", "--format", "md", "--thinking"], stdout=out, stderr=err) == 0
+    exp_md = out.getvalue()
+    assert "Plan to read README.md first." in exp_md
+    assert "I'll read the README for you." in exp_md
+    assert "The README contains a simple test project description." in exp_md
+
+    # Legacy 'text' key fallback remains supported
+    fallback = {"conversation": {"id": "s_fb", "turns": [{"prompt": "hi", "narrative": [{"type": "text", "text": "legacy reply"}]}]}}
+    assert "legacy reply" in render.render_markdown(fallback)
 
     search_buf = io.StringIO()
     render.emit(
