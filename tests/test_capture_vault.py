@@ -1000,3 +1000,110 @@ def test_erase_source_gc_flag_controls_orphan_chunk_sweep(tmp_path: Path) -> Non
     assert ("0" * 64) in erased.removed
     assert not orphan_chunk.exists()
     assert not orphan_tmp.exists()
+
+
+def test_capture_all_disambiguates_colliding_live_paths_and_stays_idempotent(tmp_path: Path) -> None:
+    """Reproduce multiple live Claude Code workflow journal.jsonl files sharing SessionKey('claude_code', 'journal')."""
+    claude_root = tmp_path / "claude" / "projects" / "-home-dev-app"
+    unique_sid = "99999999-aaaa-bbbb-cccc-dddddddddddd"
+    wf_paths: list[Path] = []
+    for wf_id in ("wf_01", "wf_02", "wf_03"):
+        wf_dir = claude_root / unique_sid / "subagents" / "workflows" / wf_id
+        wf_dir.mkdir(parents=True)
+        jp = wf_dir / "journal.jsonl"
+        jp.write_bytes(
+            _jsonl_bytes(
+                [
+                    {
+                        "type": "user",
+                        "uuid": f"u-{wf_id}",
+                        "sessionId": f"sess-{wf_id}",
+                        "timestamp": "2026-12-09T12:00:00Z",
+                        "message": {"role": "user", "content": f"run {wf_id}"},
+                    }
+                ]
+            )
+        )
+        wf_paths.append(jp)
+
+    # Include a normal unique session alongside the colliding workflow journals
+    unique_path = claude_root / f"{unique_sid}.jsonl"
+    unique_path.write_bytes(
+        _jsonl_bytes(
+            [
+                {
+                    "type": "user",
+                    "uuid": "u-main",
+                    "sessionId": unique_sid,
+                    "timestamp": "2026-12-09T12:00:00Z",
+                    "message": {"role": "user", "content": "main session"},
+                }
+            ]
+        )
+    )
+
+    vault = Vault(tmp_path / "vault", device="laptop")
+    pass1 = capture_all(vault, harnesses=[claude_code.HARNESS], roots={"claude_code": [claude_root]}, force=True)
+    assert len(pass1) == 4
+    sources_p1 = [r.source for r in pass1]
+    assert len(set(sources_p1)) == 4
+    assert f"claude_code/{unique_sid}" in sources_p1
+    journal_sources = sorted(s for s in sources_p1 if s.startswith("claude_code/journal-"))
+    assert len(journal_sources) == 3
+
+    # Second capture_all pass is strictly idempotent
+    pass2 = capture_all(vault, harnesses=[claude_code.HARNESS], roots={"claude_code": [claude_root]}, force=True)
+    assert [r.source for r in pass2] == sources_p1
+    assert all(r.primary.reason == "unchanged" and r.facts_pass.reason == "unchanged" for r in pass2)
+
+    # Deleting 2 of the 3 journals leaves the 3rd pinned to its existing hashed source (no duplicate!)
+    wf_paths[0].unlink()
+    wf_paths[1].unlink()
+    pass3 = capture_all(vault, harnesses=[claude_code.HARNESS], roots={"claude_code": [claude_root]}, force=True)
+    assert len(pass3) == 2
+    assert all(r.primary.reason == "unchanged" for r in pass3)
+    assert len(list_primary_sources(vault, claude_code.HARNESS)) == 4
+
+    # Direct capture_source on the remaining journal also resolves to its existing hashed source
+    direct_res = capture_source(vault, claude_code.HARNESS, wf_paths[2], force=True)
+    assert direct_res.source in journal_sources
+    assert direct_res.primary.reason == "unchanged"
+
+
+def test_capture_source_disambiguates_sequential_and_blob_path_collisions(tmp_path: Path) -> None:
+    """Day-1 unique file keeps unsuffixed source_id; Day-2 colliding path disambiguates cleanly."""
+    vault = Vault(tmp_path / "vault", device="laptop")
+
+    # Day 1: single journal.jsonl gets clean unsuffixed claude_code/journal
+    d1 = tmp_path / "wf_a" / "journal.jsonl"
+    d1.parent.mkdir()
+    d1.write_bytes(_jsonl_bytes([{"type": "user", "uuid": "u1", "sessionId": "sa", "timestamp": "2026-12-09T12:00:00Z", "message": {"role": "user", "content": "A"}}]))
+    r1 = capture_source(vault, claude_code.HARNESS, d1, force=True)
+    assert r1.source == "claude_code/journal"
+
+    # Day 2: second live journal.jsonl at another path disambiguates without path-conflict
+    d2 = tmp_path / "wf_b" / "journal.jsonl"
+    d2.parent.mkdir()
+    d2.write_bytes(_jsonl_bytes([{"type": "user", "uuid": "u2", "sessionId": "sb", "timestamp": "2026-12-09T12:01:00Z", "message": {"role": "user", "content": "B"}}]))
+    r2 = capture_source(vault, claude_code.HARNESS, d2, force=True)
+    assert r2.source.startswith("claude_code/journal-") and r2.source != r1.source
+
+    # Re-capturing both stays pinned to their respective sources (even after d1 is deleted!)
+    assert capture_source(vault, claude_code.HARNESS, d1, force=True).primary.reason == "unchanged"
+    d1.unlink()
+    r2_again = capture_source(vault, claude_code.HARNESS, d2, force=True)
+    assert r2_again.source == r2.source and r2_again.primary.reason == "unchanged"
+
+    # Colliding lines=False VS Code stems in separate workspaceStorage hashes stay distinct
+    vs_root = tmp_path / "vs" / "workspaceStorage"
+    for hdir, ws_name in (("h1", "/proj/one"), ("h2", "/proj/two")):
+        cdir = vs_root / hdir / "chatSessions"
+        cdir.mkdir(parents=True)
+        (vs_root / hdir / "workspace.json").write_text(json.dumps({"folder": f"file://{ws_name}"}), encoding="utf-8")
+        shutil.copy2(FIXTURES / "vscode_turn_patches.jsonl", cdir / "same-id.jsonl")
+
+    vs_res = capture_all(vault, harnesses=[vscode.HARNESS], roots={"vscode": [vs_root]})
+    assert len(vs_res) == 2 and len({r.source for r in vs_res}) == 2
+    shutil.rmtree(vs_root)
+    workspaces = {assemble(reconstruct_bundle(vault, vscode.HARNESS, r.address).bundle).conversations[0].workspace_path for r in vs_res}
+    assert workspaces == {"/proj/one", "/proj/two"}
