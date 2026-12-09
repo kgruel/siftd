@@ -114,7 +114,7 @@ def _route_embed_db(monkeypatch, tmp_path):
     """
     p = tmp_path / "embeddings.db"
     monkeypatch.setattr("siftd.paths.embeddings_db_path", lambda: p)
-    monkeypatch.setattr("siftd.cli.search.resolve_embed_db", lambda _db: p)
+    monkeypatch.setattr("siftd.paths.resolve_embed_db", lambda _db, _explicit=None: p)
 
 
 class TestNoEmbeddingsInstalled:

@@ -1,0 +1,375 @@
+use Transcript, XRayView, FilesView, RelatedView, SwarmView from "./shapes.contract"
+use Stamp, Fact, Meta, KeyName, KeyButton, Slab, Key, grouped from "./parts.contract"
+use Mark from "./marks.contract"
+
+fn notchHatch(ink: string): string = `repeating-linear-gradient(45deg, ${ink} 0 1px, transparent 1px 3px), repeating-linear-gradient(-45deg, ${ink} 0 1px, transparent 1px 3px)`
+
+style HeadBox
+  position="absolute"
+  top=22
+  height=45
+  box-sizing="border-box"
+  border="1px solid var(--line.strong)"
+  border-bottom="none"
+
+style HeadIn
+  position="absolute"
+  top=5
+  bottom=0
+
+fn turnAtDepth(edge: number[], y: number): number = max(0, min(edge.length - 1, edge.filter(e => e <= y).length - 1))
+
+fn familyCodes(): string[] = ["rn", "rd", "ed", "sr", "fe", "dl", "ot"]
+
+component XRay
+  props
+    open: bool
+    script: Transcript
+    xray: XRayView
+    files: FilesView
+    related: RelatedView
+    turnAt: number
+    aim: number
+    down: bool
+    papers: string
+    still: bool
+    dark: bool
+    railW: number
+    pad: number
+    toTurn: action
+    togglePaper: action
+    aimAt: action
+    hold: action
+    fit: action
+    keyed: bool
+  derive shown = aim >= 0 ? aim : (keyed ? turnAt : -1)
+  derive shownY = match xray.mid.at(shown) { case some(m) => m, case none => 0 }
+  derive below = shownY < 120
+  action press(e: PointerEvent)
+    stopPropagation()
+    let f = frame("xray-depth")
+    hold(true)
+    toTurn(turnAtDepth(xray.edge, e.clientY - f.y))
+  action move(e: PointerEvent)
+    let f = frame("xray-depth")
+    let i = turnAtDepth(xray.edge, e.clientY - f.y)
+    if down
+      if i != turnAt
+        toTurn(i)
+    else
+      aimAt(i)
+  action release(e: PointerEvent)
+    stopPropagation()
+    hold(false)
+  action over(on: bool)
+    if not on and not down
+      aimAt(-1)
+  view
+    if open
+      column flex="none" box-sizing="border-box" width=(railW + 2 * pad + 1) margin="-16px 8px -20px -28px" padding="0 12px 0 16px"
+        border-right="1px solid var(--line)" background-color="page" min-height=0 role="region" aria-label="X-ray: the log of this conversation" testId="xray"
+        view flex="none" position="relative" height=68 aria-hidden=true testId="xray-head"
+          view position="absolute" top=28 left=xray.lanes.topsX width=xray.lanes.topsW height=40
+            text "tops" class=Stamp color="ink.soft" position="absolute" top=0 left=0
+            row position="absolute" top=14 left=0 gap=3
+              KeyName(name="[")
+              KeyName(name="]")
+          view class=HeadBox left=(xray.lanes.callsX - 1) width=(xray.lanes.callsW + 2)
+            view class=HeadIn left=0 right=0
+              text "calls" class=Stamp color="ink.soft" position="absolute" top=0 left=4
+              svg position="absolute" top=2 right=4 width=33 height=8 viewBox="0 0 33 8"
+                path d="M5.5 0V8M13.5 0V8M16.5 0V8M19.5 0V8M23.5 0V8M25.5 0V8M27.5 0V8M29.5 0V8M31.5 0V8" fill="none" stroke="ink.soft" stroke-width=1
+              for c, f in familyCodes() key=c
+                text c class=Stamp color="ink.mute" position="absolute" top=(f % 2 == 0 ? 14 : 26) left=max(4, f * 11)
+              view position="absolute" top=28 right=4 width=7 height=8 background-image=notchHatch("ink.soft")
+          view class=HeadBox left=(xray.lanes.ctxX - 1) width=(xray.lanes.ctxW + 2)
+            view class=HeadIn left=4 right=4
+              row position="absolute" top=0 left=0 right=0 justify-content="space-between"
+                row gap=7
+                  text xray.ctx.name class=Stamp color="ink.soft"
+                  text xray.ctx.unit class=Stamp color="ink.mute"
+                text xray.cost.name class=Stamp color="ink.soft"
+              ScaleHead(lo=xray.ctx.lo, hi=xray.ctx.hi, said=xray.ctx.said, dash=0, ink="ink", top=14)
+              ScaleHead(lo=xray.cost.lo, hi=xray.cost.hi, said=xray.cost.said, dash=5, ink="ink.soft", top=26)
+          view class=HeadBox left=(xray.lanes.timeX - 1) width=(xray.lanes.timeW + 2)
+            view class=HeadIn left=4 right=4
+              row position="absolute" top=0 left=0 gap=7
+                text xray.time.name class=Stamp color="ink.soft"
+                text xray.time.unit class=Stamp color="ink.mute"
+              if xray.time.said != ""
+                text xray.time.said class=Stamp color="ink.mute" position="absolute" top=14 left=0
+              else
+                text xray.time.lo class=Stamp color="ink.mute" position="absolute" top=14 left=0
+                text xray.time.hi class=Stamp color="ink.mute" position="absolute" top=14 right=0
+                view position="absolute" top=17 left=18 right=18 height=5 background-color="line" border-right="1px solid var(--ink.soft)" box-sizing="border-box"
+        view flex=1 min-height=0 position="relative" id="xray-depth" resize=fit testId="xray-log"
+          pointerdown=press pointermove=move pointerup=release hover=over cursor="row-resize" touch-action="none"
+          svg position="absolute" top=0 left=0 width="100%" height="100%" viewBox=`0 0 ${max(1, xray.w)} ${max(1, xray.h)}` preserveAspectRatio="none" aria-hidden=true
+            path d=xray.fine fill="none" stroke="line.soft" stroke-width=1 vector-effect="non-scaling-stroke"
+            path d=xray.heavyGrid fill="none" stroke="line" stroke-width=1 vector-effect="non-scaling-stroke"
+            path d=xray.waves fill="none" stroke=(dark ? "line.strong" : "ink.faint") stroke-width=1 vector-effect="non-scaling-stroke" testId="xray-waves"
+          view position="absolute" top=-1 bottom=-1 left=(xray.lanes.callsX - 1) width=(xray.lanes.callsW + 2) box-sizing="border-box"
+            border="1px solid var(--line.strong)" aria-hidden=true testId="xray-calls"
+            svg position="absolute" top=0 left=0 width=xray.lanes.callsW height="100%" viewBox=`0 0 ${xray.lanes.callsW} ${max(1, xray.h)}` preserveAspectRatio="none"
+              path d=xray.callRules fill="none" stroke="line.soft" stroke-width=1 vector-effect="non-scaling-stroke"
+              path d=xray.calls1 fill="none" stroke="ink.soft" stroke-width=1 vector-effect="non-scaling-stroke"
+              path d=xray.calls2 fill="none" stroke="ink.soft" stroke-width=1 vector-effect="non-scaling-stroke"
+              path d=xray.calls3 fill="none" stroke="ink.soft" stroke-width=1 vector-effect="non-scaling-stroke"
+            for n in xray.notches key=n.turn
+              view position="absolute" right=0 top=n.y height=n.h width=7 box-sizing="border-box" background-color="sunk" background-image=notchHatch("ink")
+                border-left="1px solid var(--line.strong)"
+          view position="absolute" top=-1 bottom=-1 left=(xray.lanes.ctxX - 1) width=(xray.lanes.ctxW + 2) box-sizing="border-box"
+            border="1px solid var(--line.strong)" aria-hidden=true testId="xray-ctx"
+            svg position="absolute" top=0 left=0 width=xray.lanes.ctxW height="100%" viewBox=`0 0 ${xray.lanes.ctxW} ${max(1, xray.h)}` preserveAspectRatio="none"
+              path d=xray.ctx.divisions fill="none" stroke="line.soft" stroke-width=1 vector-effect="non-scaling-stroke"
+              path d=xray.ctx.heavy fill="none" stroke="line" stroke-width=1 vector-effect="non-scaling-stroke"
+              path d=xray.cost.solid fill="none" stroke="ink.soft" stroke-width=1 stroke-dasharray="5 3" vector-effect="non-scaling-stroke"
+              path d=xray.ctx.wrapped fill="none" stroke="ink" stroke-width=1 stroke-dasharray="1 2" vector-effect="non-scaling-stroke"
+              path d=xray.ctx.solid fill="none" stroke="ink" stroke-width=1 vector-effect="non-scaling-stroke"
+            for m in xray.ctx.marks key=m.y
+              text m.label class=Stamp color="ink" position="absolute" top=(m.y + 2 > xray.h - 13 ? m.y - 13 : m.y + 2) left=m.x padding="0 1px" background-color="page"
+          view position="absolute" top=-1 bottom=-1 left=(xray.lanes.timeX - 1) width=(xray.lanes.timeW + 2) box-sizing="border-box"
+            border="1px solid var(--line.strong)" aria-hidden=true testId="xray-time"
+            svg position="absolute" top=0 left=0 width=xray.lanes.timeW height="100%" viewBox=`0 0 ${xray.lanes.timeW} ${max(1, xray.h)}` preserveAspectRatio="none"
+              path d=xray.time.fill fill="line" stroke="none"
+              path d=xray.time.divisions fill="none" stroke="line.soft" stroke-width=1 vector-effect="non-scaling-stroke"
+              path d=xray.time.heavy fill="none" stroke="ink.faint" stroke-width=1 vector-effect="non-scaling-stroke"
+              path d=xray.time.solid fill="none" stroke="ink.faint" stroke-width=1 vector-effect="non-scaling-stroke"
+              path d=xray.time.wrapped fill="none" stroke="ink" stroke-width=1 stroke-dasharray="1 2" vector-effect="non-scaling-stroke"
+            for m in xray.time.marks key=m.y
+              text m.label class=Stamp color="ink" position="absolute" top=(m.y + 2 > xray.h - 13 ? m.y - 13 : m.y + 2) left=m.x padding="0 1px" background-color="page"
+          for t in xray.tops key=t.turn
+            view position="absolute" left=0 right=(t.kind == "away" ? "auto" : 0) width=(t.kind == "away" ? xray.lanes.topsW : "auto") top=t.y height=1
+              background-color="ink.soft" pointer-events="none" aria-hidden=true testId=`xray-top-${t.turn}`
+            text t.name class=Stamp color="ink" position="absolute" testId=`xray-top-name-${t.turn}` left=0 top=(t.y + 2 > xray.h - 14 ? t.y - 13 : t.y + 2) pointer-events="none"
+              white-space="nowrap" aria-hidden=true
+          if xray.mid.length > 0
+            view position="absolute" bottom="100%" left=0 height="100%" width="calc(100% + 83px)" pointer-events="none" aria-hidden=true
+              translate=`0px ${match xray.mid.at(turnAt) { case some(m) => m, case none => 0 }}px`
+              view position="absolute" bottom=-1 left=0 width=6 height=2 background-color="kept" testId="xray-cursor-stub"
+              view position="absolute" bottom=-1 left=(xray.lanes.callsX - 1) right=0 height=2 background-color="kept" testId="xray-cursor"
+          if shown >= 0
+            for r in xray.read.slice(shown, shown + 1) key="readout"
+              if shown != turnAt
+                view position="absolute" left=0 right=0 top=0 height=0 pointer-events="none" aria-hidden=true
+                  translate=`0px ${match xray.mid.at(shown) { case some(m) => m, case none => 0 }}px`
+                  view position="absolute" left=(xray.lanes.callsX - 1) right=0 top=0 height=1 background-color="ink.mute"
+              column position="absolute" left=8 right=0 top=0 bottom=0 align-items="flex-end" pointer-events="none" aria-hidden=true testId="xray-readout-room"
+                view min-height=0 flex-shrink=1 flex-grow=(below ? 0 : 1) flex-basis=(below ? shownY + 10 : 0)
+                column flex="none" max-width="100%" box-sizing="border-box"
+                  class=Slab background-color="raised" border="1.5px solid var(--kept)" border-radius=3 padding="8px 11px 9px" gap=4 testId="xray-readout"
+                  row flex-wrap="wrap" align-items="baseline" column-gap=8 row-gap=2
+                    if r.top != ""
+                      text r.top class=Stamp color="ink" testId="xray-readout-top"
+                    text `turn ${shown + 1}` class=Stamp color="kept.ink" white-space="nowrap"
+                    text r.clock class=Fact font-size=11.5 color="ink.soft" white-space="nowrap"
+                  if r.took != "–" or r.cost != "$–" or r.ctx != "–"
+                    row flex-wrap="wrap" align-items="baseline" column-gap=10 row-gap=2 class=Fact font-size=12 color="ink" white-space="nowrap" testId="xray-readout-figures"
+                      text r.took
+                      text r.cost font-weight=500
+                      text `${r.ctx} ctx`
+                  if r.said != ""
+                    text r.said class=Stamp color="ink.soft" testId="xray-readout-said"
+                  if r.calls != ""
+                    text r.calls class=Fact font-size=11 color="ink.soft"
+                  if r.failed != ""
+                    text r.failed class=Fact font-size=11 color="ink"
+                  if r.shell != ""
+                    text `shell ${r.shell}` class=Fact font-size=11 color="ink.soft"
+                  if r.model != ""
+                    text `model ${r.model}` class=Fact font-size=11 color="ink.soft"
+                view min-height=0 flex-shrink=1 flex-grow=(below ? 1 : 0) flex-basis=(below ? 0 : max(0, xray.h - shownY + 10))
+        view flex="none" height=70 position="relative"
+          text xray.sittings class=Fact font-size=11 color="ink.soft" position="absolute" top=9 left=0 white-space="nowrap" testId="xray-sittings"
+
+component ScaleHead
+  props
+    lo: string
+    hi: string
+    said: string
+    dash: number
+    ink: string
+    top: number
+  view
+    view position="absolute" top=top left=0 right=0 height=12
+      if said != ""
+        text said class=Stamp color="ink.mute" position="absolute" top=0 left=0
+      else
+        text lo class=Stamp color="ink.mute" position="absolute" top=0 left=0
+        text hi class=Stamp color="ink.mute" position="absolute" top=0 right=0
+        view position="absolute" top=6 left=(lo.length * 7 + 4) right=(hi.length * 7 + 4) height=1
+          background-image=(dash == 0 ? "linear-gradient(ink, ink)" : `repeating-linear-gradient(90deg, ${ink} 0 ${dash}px, transparent ${dash}px ${dash + 3}px)`)
+
+
+component PaperKey
+  props
+    name: string
+    said: string
+    tid: string
+    open: bool
+    off: bool
+    still: bool
+    press: action
+  state down = false
+  action sink(e: PointerEvent)
+    down = true
+  action rise(e: PointerEvent)
+    down = false
+  action leave(over: bool)
+    if not over
+      down = false
+  slot
+  view
+    button id=name press=press class=Key flex="none" padding="0 6px" gap=4 disabled=off pointerdown=sink pointerup=rise hover=leave aria-expanded=open aria-label=said testId=tid
+      translate=(down or open or off ? "2px 2px" : "0px 0px")
+      box-shadow=(down or open or off ? "0px 0px 0 var(--key.edge)" : "2px 2px 0 var(--key.edge)")
+      border-color=(open ? "kept" : "line.strong") background-color=(open ? "kept.wash" : "raised") color=(open ? "kept.ink" : "ink.soft")
+      transition=(still ? "none" : "translate 70ms cubic-bezier(0.23, 1, 0.32, 1), box-shadow 70ms cubic-bezier(0.23, 1, 0.32, 1)")
+      :disabled
+        background-color="page"
+        border-color="line"
+        color="ink.mute"
+      children
+
+component PaperHead
+  props
+    name: string
+    facts: string
+  view
+    row align-items="baseline" gap=10 padding="0 0 8px" border-bottom="1px solid var(--line)" min-width=0
+      text name class=Stamp color="ink"
+      text facts class=Fact font-size=11.5 color="ink.soft" min-width=0 overflow="hidden" text-overflow="ellipsis" white-space="nowrap"
+
+component Papers
+  props
+    papers: string
+    files: FilesView
+    related: RelatedView
+    swarm: SwarmView
+    total: number
+    turnAt: number
+    query: string
+    still: bool
+    via: string
+    ran: number
+    toTurn: action
+    onSheet: action
+  view
+    column gap=22 testId="papers-open"
+      if papers.split(",").includes("files")
+        column gap=0 testId="paper-files-open"
+          PaperHead(name="files", facts=filesFacts(files.status, files.recorded, files.files.length, files.sharing, files.shared.length))
+          if not files.recorded
+            text filesNote(files, via, ran) font-size=13 font-style="italic" color="ink.soft" padding="8px 0" border-bottom="1px solid var(--line.soft)" testId="files-note"
+          for f in files.files.slice(0, 40) key=f.path
+            row align-items="center" gap=12 height=30 border-bottom="1px solid var(--line.soft)" min-width=0
+              text f.label class=Fact font-size=12 color="ink" title=f.path flex=1 min-width=0 overflow="hidden" text-overflow="ellipsis" white-space="nowrap"
+              text opsOf(f.reads, f.edits, f.writes) class=Fact font-size=11 color="ink.soft" flex="none" width=96 white-space="nowrap"
+              DepthStrip(turns=f.turns, strip=f.strip, total=total, label=f.label, tid=`strip-${f.basename}`, toTurn=toTurn)
+              text (f.others > 0 ? "shared" : "") class=Meta font-size=11 color="ink.mute" flex="none" width=46 text-align="right"
+          if files.files.length > 40
+            text `${files.files.length - 40} more` class=Fact font-size=11 color="ink.soft" padding="8px 0 0"
+      if papers.split(",").includes("related")
+        column gap=0 testId="paper-related-open"
+          row align-items="center" gap=10 min-width=0
+            view flex=1 min-width=0
+              PaperHead(name="related", facts=relatedFacts(related.status, related.related.length))
+            if related.x >= 0
+              KeyButton(label="atlas", said="This conversation on the atlas", tip="", tid="paper-atlas", still=still, press=onSheet)
+          for r in related.related key=r.id
+            link href=`/c/${r.id}${query}` display="flex" align-items="center" gap=10 min-height=30 box-sizing="border-box" padding="4px 0" border-bottom="1px solid var(--line.soft)" min-width=0
+              text-decoration="none" color="ink" testId=`related-${r.id}`
+              :hover
+                background-color="sunk"
+              row flex="none" color=r.ore
+                Mark(name=r.via, size=12)
+              text r.workspace class=Meta font-size=11 color="ink.soft" flex="none" width=related.wsW max-width="33%" overflow-wrap="anywhere" testId=`related-ws-${r.id}`
+              text r.title font-size=13.5 line-height="18px" color="ink" flex=1 min-width=0 line-clamp=2 overflow="hidden" overflow-wrap="anywhere" title=r.title testId=`related-title-${r.id}`
+              if r.kin != ""
+                text r.kin class=Stamp color="ink.soft" flex="none"
+              text r.when class=Fact font-size=11 color="ink.soft" flex="none"
+              text r.score.toFixed(2) class=Fact font-size=11.5 color="ink" flex="none" width=36 text-align="right"
+      if papers.split(",").includes("swarm")
+        column gap=0 testId="paper-swarm-open"
+          PaperHead(name="swarm", facts=(swarm.sidetracks.length == 0 ? (swarm.spawned > 0 ? `${swarm.spawned} ${swarm.spawned == 1 ? "agent was" : "agents were"} sent from this bore; none of their conversations are linked here` : "no sidetracks: nothing was sent out from this bore") : `${swarm.sidetracks.length} ${swarm.sidetracks.length == 1 ? "sidetrack" : "sidetracks"} from ${swarm.open ? "this bore" : swarm.rootTitle}, over ${swarm.rootTurns} ${swarm.rootTurns == 1 ? "turn" : "turns"}`))
+          row gap=18 align-items="flex-start" min-width=0
+            if swarm.sidetracks.length > 0
+              view flex="none" position="relative" width=168 height=168 margin="10px 0 0" aria-hidden=true testId="swarm-bore"
+                svg position="absolute" top=0 left=0 width=168 height=168 viewBox="0 0 168 168"
+                  path d="M30.5 10V158" fill="none" stroke="ink" stroke-width=2
+                  path d=swarm.comb fill="none" stroke="ink.soft" stroke-width=1
+                  path d=swarm.selfLeg fill="none" stroke="kept" stroke-width=1
+                text "1" class=Stamp color="ink.mute" position="absolute" top=4 left=0 width=24 text-align="right"
+                if swarm.rootTurns > 1
+                  text `${swarm.rootTurns}` class=Stamp color="ink.mute" position="absolute" top=152 left=0 width=24 text-align="right"
+                for s in swarm.sent.filter(s => s.stamp) key=s.turn
+                  text `${s.count}` class=Stamp color="ink" position="absolute" top=(s.y - 6.5) left=s.x
+            column flex=1 min-width=0
+              for s in swarm.sidetracks key=s.id
+                link href=`/c/${s.id}${query}` display="flex" align-items="center" gap=10 height=30 border-bottom="1px solid var(--line.soft)" min-width=0
+                  text-decoration="none" color="ink" testId=`sidetrack-${s.id}`
+                  :hover
+                    background-color="sunk"
+                  text (s.turn >= 0 ? `turn ${s.turn + 1}` : "before") class=Stamp color=(s.self ? "kept.ink" : "ink.soft") flex="none" width=63
+                  row flex="none" color=s.ore
+                    Mark(name=s.via, size=12)
+                  if s.agent != ""
+                    text s.agent class=Fact font-size=11 color="ink.soft" flex="none"
+                  text s.title font-size=13.5 color=(s.self ? "kept.ink" : "ink") flex=1 min-width=0 overflow="hidden" text-overflow="ellipsis" white-space="nowrap"
+                  text `${s.turns} ${s.turns == 1 ? "turn" : "turns"}` class=Fact font-size=11 color="ink.soft" flex="none"
+                  text s.cost class=Fact font-size=11.5 color="ink" flex="none" width=60 text-align="right"
+
+fn filesFacts(status: string, recorded: bool, n: number, sharing: string, shared: number): string =
+  status != "ready" ? "the server keeps no record of files" : not recorded ? "not recorded" : `${n} touched (r read, e edited, w written) · ${sharedSaid(sharing, shared)}`
+
+fn filesNote(files: FilesView, via: string, ran: number): string =
+  (files.shellCommands > 0 and ran > 0) ? `which files it touched is not recorded: ${via != "" ? via : "it"} worked through the shell, the ${grouped(ran)} ${ran == 1 ? "call" : "calls"} under RAN${unnamedFileCallsNote(files.unnamedFileCalls)}` : files.note != "" ? files.note : "This service edits files through the shell; no file calls are recorded."
+fn unnamedFileCallsNote(n: number): string =
+  n == 0 ? "" : ` and ${grouped(n)} ${n == 1 ? "file call that names" : "file calls that name"} no path`
+
+fn opsOf(r: number, e: number, w: number): string = [r > 0 ? `${r}r` : "", e > 0 ? `${e}e` : "", w > 0 ? `${w}w` : ""].filter(x => x != "").join(" ")
+
+fn sharedSaid(sharing: string, n: number): string =
+  sharing == "building" ? "the conversations that share them are still being counted" : n >= 50 ? "50+ other conversations touched some" : `${n} other ${n == 1 ? "conversation" : "conversations"} touched some`
+
+component DepthStrip
+  props
+    turns: number[]
+    strip: string
+    total: number
+    label: string
+    tid: string
+    toTurn: action
+  state at = -1
+  action press(e: PointerEvent)
+    let x = e.offsetX / 160 * max(1, total)
+    match sortBy(turns, t => max(t + 0.5 - x, x - t - 0.5)).at(0)
+      case some(t)
+        at = turns.indexOf(t)
+        toTurn(t)
+      case none
+        at = -1
+  action keys(k: string)
+    if k == "ArrowRight"
+      preventDefault()
+      at = min(turns.length - 1, at + 1)
+    if k == "ArrowLeft"
+      preventDefault()
+      at = max(0, at - 1)
+    if k == "Enter"
+      match turns.at(at)
+        case some(t)
+          toTurn(t)
+        case none
+          at = at
+  view
+    view flex="none" position="relative" width=160 height=24 cursor="pointer" tabindex=0 pointerdown=press key=keys testId=tid
+      aria-label=`${label}: touched at turns ${turns.map(t => t + 1).join(", ")}. Left and Right step them; Return goes to one.`
+      svg position="absolute" top=0 left=0 width=160 height=24 viewBox="0 0 160 24" pointer-events="none" aria-hidden=true
+        path d="M0 11.5H160" fill="none" stroke="line" stroke-width=1
+        path d=strip fill="none" stroke="ink" stroke-width=1
+      for t in turns.slice(max(0, at), at + 1) key="at"
+        view position="absolute" top=4 width=3 height=16 left=`${floor((t + 0.5) / max(1, total) * 159) - 1}px` background-color="kept" pointer-events="none" aria-hidden=true testId=`${tid}-at`
+
+fn relatedFacts(status: string, n: number): string =
+  status == "" ? "asked of the server; no answer yet" : status == "no_index" ? "nothing is indexed: run siftd embed" : status == "not_indexed" ? "this conversation is not indexed yet" : status != "ready" ? "the server has no neighbours to give" : n == 0 ? "no near neighbours" : `${n} nearest by meaning, best first`

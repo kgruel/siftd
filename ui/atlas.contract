@@ -1,0 +1,451 @@
+use Sieve, Lens, Mesh, AtlasView, AtlasPlace, AtlasLabel from "./shapes.contract"
+use Stamp, Fact, Display, PanMark, KeyHeavy, KeySwitch, LoupeCard, grouped, plural from "./parts.contract"
+use Mark from "./marks.contract"
+
+fn writtenAs(t: string, i: number, meshes: Mesh[]): string =
+  match meshes.at(i) {
+    case some(m) => t.startsWith("atlas:") or t.startsWith("-atlas:") ? `${m.kind} ${m.value}` : t,
+    case none => t
+  }
+
+style AtlasName
+  appearance="none"
+  cursor="pointer"
+  box-sizing="border-box"
+  display="flex"
+  flex-direction="column"
+  align-items="center"
+  gap=1
+  padding="2px 4px"
+  border="1.5px solid transparent"
+  border-radius=2
+  white-space="nowrap"
+  :hover
+    background-color="raised"
+    border-color="line.strong"
+    box-shadow="2px 2px 0 key.edge"
+
+style GazRow
+  display="flex"
+  align-items="flex-start"
+  gap=8
+  min-height=24
+  padding="4px 8px 4px 7px"
+  box-sizing="border-box"
+  border-left="3px solid transparent"
+  cursor="pointer"
+  outline="none"
+  :hover
+    background-color="sunk"
+
+style CardRow
+  display="flex"
+  align-items="flex-start"
+  gap=8
+  min-height=25
+  padding="4px 8px 4px 7px"
+  box-sizing="border-box"
+  border-left="3px solid transparent"
+  border-top="1px solid var(--line)"
+  cursor="pointer"
+  outline="none"
+  text-decoration="none"
+  color="ink"
+  :hover
+    background-color="sunk"
+  :focus-visible
+    background-color="kept.wash"
+    border-color="kept"
+
+// A name broken only where it is two (R5-6): a word joiner (U+2060) after each hyphen forbids the break the browser
+// takes there (`meta-` / `discussion`). It is default-ignorable: no face draws it and it adds no width, so the hyphen
+// is the face's own and place.ts counts the name as it reads.
+fn bindHyphens(s: string): string = s.replaceAll("-", "-\u{2060}")
+
+fn daysOf(first: number, last: number, offset: number): string =
+  formatDate(first, offset, "medium") == formatDate(last, offset, "medium") ? formatDate(first, offset, "medium") : `${formatDate(first, offset, "medium")} – ${formatDate(last, offset, "medium")}`
+
+component AtlasPage
+  props
+    atlas: AtlasView
+    at: Lens
+    sieve: Sieve
+    stack: string
+    query: string
+    draft: string
+    ax: number
+    ay: number
+    az: number
+    k: number
+    aw: number
+    ah: number
+    vx: number
+    vy: number
+    vz: number
+    glideN: number
+    gliding: bool
+    apx: number
+    apy: number
+    adown: bool
+    overName: bool
+    claiming: bool
+    claim: string
+    claimDrag: bool
+    placeAt: number
+    still: bool
+    dark: bool
+    offset: number
+    move: action
+    press: action
+    release: action
+    leave: action
+    wheel: action
+    zoom: action
+    home: action
+    claimKey: action
+    place: action
+    write: action
+    size: action
+    keyed: action
+    nameOver: action
+    heedTo: action
+    letGo: number
+    walked: string
+  state focused = false
+  state gazAt = -1
+  state gazOver = -1
+  state gazIn = -1
+  state cardAt = -1
+  state onCard = false
+  state inCard = false
+  state boxH = 0
+  derive heed = gazOver >= 0 ? gazOver : gazIn >= 0 ? gazIn : (onCard or inCard) ? cardAt : -1
+  // A name that stops printing under the pointer (a zoom or a sift steps it down) fires no leave: the App lets it go
+  // (R5-1), and a name hovered before that let-go no longer counts.
+  state nameAt = -1
+  state nameLet = 0
+  derive nameLive = nameAt >= 0 and nameLet == letGo ? nameAt : -1
+  derive attend = nameLive >= 0 ? nameLive : heed
+  action heedWith(n: number, go: number, gi: number, oc: bool, ic: bool, ca: number)
+    let rest = go >= 0 ? go : gi >= 0 ? gi : (oc or ic) ? ca : -1
+    heedTo(n >= 0 ? n : rest, gi >= 0 or ic, n >= 0, rest)
+  action nameHover(id: number, on: bool)
+    let n = on ? id : (nameLive == id ? -1 : nameLive)
+    let ca = on ? id : cardAt
+    nameAt = n
+    nameLet = letGo
+    cardAt = ca
+    nameOver(on)
+    heedWith(n, gazOver, gazIn, onCard, inCard, ca)
+  action gazFocus(id: number, e: FocusEvent)
+    gazAt = id
+    gazIn = id
+    cardAt = id
+    heedWith(nameLive, gazOver, id, onCard, inCard, id)
+  action gazBlur(e: FocusEvent)
+    let gi = match e.relatedTarget {
+      case some(t) => t.startsWith("gaz-") or t.startsWith("card-") ? gazIn : -1,
+      case none => -1
+    }
+    gazIn = gi
+    heedWith(nameLive, gazOver, gi, onCard, inCard, cardAt)
+  action gazHover(id: number, on: bool)
+    let go = on ? id : (gazOver == id ? -1 : gazOver)
+    let ca = on ? id : (gazIn >= 0 ? gazIn : cardAt)
+    gazOver = go
+    cardAt = ca
+    heedWith(nameLive, go, gazIn, onCard, inCard, ca)
+  action cardHover(on: bool)
+    onCard = on
+    heedWith(nameLive, gazOver, gazIn, on, inCard, cardAt)
+  action cardIn(e: FocusEvent)
+    inCard = true
+    heedWith(nameLive, gazOver, gazIn, onCard, true, cardAt)
+  action cardOut(e: FocusEvent)
+    let held = match e.relatedTarget {
+      case some(t) => t.startsWith("card-"),
+      case none => false
+    }
+    let gi = held ? gazIn : match e.relatedTarget {
+      case some(t) => t.startsWith("gaz-") ? gazIn : -1,
+      case none => -1
+    }
+    inCard = held
+    gazIn = gi
+    heedWith(nameLive, gazOver, gi, onCard, held, cardAt)
+  action legendBox(w: number, h: number)
+    boxH = h
+  state order = "grains"
+  action byGrains
+    order = "grains"
+  action byCost
+    order = "cost"
+  action groundIn(e: FocusEvent)
+    focused = e.target == "atlas-ground"
+  action groundOut(e: FocusEvent)
+    focused = false
+  action holdName(e: PointerEvent)
+    stopPropagation()
+  action gazKey(i: number, n: number, id: number, token: string, k: string)
+    if k == "ArrowDown" or k == "ArrowUp"
+      preventDefault()
+      stopPropagation()
+      focus(`gaz-${min(n - 1, max(0, k == "ArrowDown" ? i + 1 : i - 1))}`)
+    if k == "Enter"
+      preventDefault()
+      stopPropagation()
+      place(id)
+    if k == " "
+      preventDefault()
+      stopPropagation()
+      write(token)
+  view
+    row flex=1 min-height=0 min-width=0 align-items="stretch" gap=20 padding="16px 28px 20px 28px" box-sizing="border-box" testId="atlas-page" key=keyed tabindex=-1
+      view flex="1 1 0px" min-width=0 min-height=0 display="flex" box-sizing="border-box" border="2px solid var(--line.strong)" background-color="page" testId="atlas-sheet"
+        view flex=1 min-width=0 min-height=0 position="relative" overflow="hidden" resize=size testId="atlas-neatline"
+          if atlas.status == "ready"
+            view position="absolute" left=0 top=0 width=aw height=ah tabindex=0 outline="none" touch-action="none" id="atlas-ground" focusin=groundIn focusout=groundOut
+              pointermove=move pointerdown=press pointerup=release hover=leave wheel=wheel
+              cursor=(claimDrag or claiming ? "crosshair" : adown ? "grabbing" : at.near ? "pointer" : "grab")
+              role="application" aria-keyshortcuts="ArrowLeft ArrowRight ArrowUp ArrowDown + - 0" aria-label=`The survey sheet: ${plural(atlas.points, "conversation", "conversations")} placed by meaning, ${plural(atlas.places.length, "place", "places")}. Arrows pan, plus and minus zoom, zero shows the whole sheet; the gazetteer beside it walks the places.`
+              testId="atlas-ground"
+              canvas surface=atlasSheet(atlas.seq, sieve.fieldSeq, ax, ay, az, vx, vy, vz, glideN, still, stack, draft, atlas.heed, atlas.names)
+                position="absolute" left=0 top=0 width=aw height=ah min-height=0 pointer-events="none" aria-hidden=true color="ink" testId="atlas-grains"
+              canvas surface=atlasOver(atlas.seq, sieve.fieldSeq, ax, ay, az, glideN, still, (overName ? -1 : apx), apy, adown, claim, claimDrag, walked, attend, atlas.names)
+                position="absolute" left=0 top=0 width=aw height=ah min-height=0 pointer-events="none" aria-hidden=true color="ink" testId="atlas-over"
+              view position="absolute" left=18 top=18 width=max(0, aw - 36) height=max(0, ah - 36) overflow="hidden" pointer-events="none" aria-hidden=true testId="atlas-names"
+                for l in atlas.labels key=l.key
+                  if l.kind == "place"
+                    view class=AtlasName position="absolute" left=0 top=0 width=l.w height=l.h pointer-events="auto" tabindex=-1
+                      translate=`${round((l.x - ax) * k + aw / 2) + l.dx - 18}px ${round((l.y - ay) * k + ah / 2) + l.dy - 18}px`
+                      transition=(gliding and not still ? "translate 160ms cubic-bezier(0.23, 1, 0.32, 1)" : "none")
+                      press=write(l.token) pointerdown=holdName hover=nameHover(l.place) title=`Sift by ${l.text != "" ? `${l.text} / ` : ""}${l.term}${l.term2 != "" ? ` ${l.term2}` : ""}` testId=`atlas-name-${l.place}`
+                      if l.text != ""
+                        text l.text font-family="Departure Mono, Martian Mono, monospace" font-size=l.px line-height=(l.px > 11 ? "24px" : "12px") letter-spacing=`${l.track}px` text-transform="uppercase" color=(l.on ? "kept.ink" : l.none ? "ink.mute" : l.tone)
+                      if l.term2 != ""
+                        text l.term class=Fact font-size=l.termPx line-height=(l.termPx > 11 ? "18px" : "13px") height=(l.termPx > 11 ? 18 : 13) flex="none" color=(l.on ? "kept.ink" : l.none ? "ink.mute" : l.termPx > 11 ? "ink" : "ink.soft")
+                      row align-items="baseline" height=(l.termPx > 11 ? 18 : 13) flex="none"
+                        if (l.term2 != "" ? l.term2 : l.term) != ""
+                          text (l.term2 != "" ? l.term2 : l.term) class=Fact font-size=l.termPx line-height=(l.termPx > 11 ? "18px" : "13px") color=(l.on ? "kept.ink" : l.none ? "ink.mute" : l.termPx > 11 ? "ink" : "ink.soft") margin-right=l.space
+                        text l.figure class=Fact font-size=11 line-height="13px" width=l.fw text-align="left" flex="none" color=(l.none ? "ink.mute" : "ink.soft") testId=`atlas-figure-${l.place}`
+                  else
+                    view position="absolute" left=0 top=0 width=l.w height=l.h padding="2px" box-sizing="border-box" pointer-events="none"
+                      translate=`${round((l.x - ax) * k + aw / 2) + l.dx - 18}px ${round((l.y - ay) * k + ah / 2) + l.dy - 18}px`
+                      transition=(gliding and not still ? "translate 160ms cubic-bezier(0.23, 1, 0.32, 1)" : "none")
+                      text l.text font-size=12 font-weight=500 line-height="15px" color="ink" white-space="pre"
+          if focused
+            view position="absolute" left=20 top=20 right=20 bottom=20 border="2px solid var(--kept.ink)" pointer-events="none" aria-hidden=true testId="atlas-focus"
+          view position="absolute" left=17 top=17 right=17 bottom=17 border="1px solid var(--line.strong)" pointer-events="none" aria-hidden=true
+          if atlas.status != "" and atlas.status != "ready"
+            column position="absolute" left=0 top=0 right=0 bottom=0 align-items="center" justify-content="center" testId="atlas-empty"
+              row align-items="center" gap=12 color="ink.soft"
+                PanMark(size=32, state=(atlas.status == "building" ? "dashed" : "empty"))
+                row align-items="baseline" gap=6
+                  text atlas.said font-size=13.5 color="ink.soft" testId="atlas-said"
+                  if atlas.run != ""
+                    text atlas.run class=Fact font-size=13 color="ink" testId="atlas-hint"
+          if atlas.status == "ready"
+            row position="absolute" left=28 bottom=28 gap=4 align-items="center" testId="atlas-keys"
+              button class=KeyHeavy press=zoom(-1) aria-label="Zoom out" title="Zoom out (-)" testId="atlas-zoom-out"
+                text "-"
+              button class=KeyHeavy press=zoom(1) aria-label="Zoom in" title="Zoom in (+)" testId="atlas-zoom-in"
+                text "+"
+              button class=KeyHeavy press=home aria-label="The whole sheet" title="The whole sheet (0)" testId="atlas-home"
+                text "0"
+              view width=8 flex="none"
+              button class=KeyHeavy press=claimKey aria-pressed=claiming aria-label="Claim: drag on the sheet to stake a claim; a straight stroke stakes the box it spans" title="Claim: drag round ground, or straight across a box (or hold Shift and drag)" testId="atlas-claim"
+                text "claim"
+          view position="absolute" left=0 top=0 width=0 height=0 z-index=5 pointer-events="none" aria-hidden=true
+            if at.id != "" and not adown and not claimDrag
+              LoupeCard(lens=at, still=still, factPx=11)
+
+      column flex="none" width=304 min-height=0 gap=14 box-sizing="border-box" testId="atlas-margin"
+        column flex="none" box-sizing="border-box" border="1.5px solid var(--line.strong)" background-color="raised" testId="atlas-title-block"
+          row align-items="center" justify-content="space-between" padding="7px 10px 6px" border-bottom="1px solid var(--line.strong)"
+            text "the atlas" class=Stamp color="kept.ink" role="heading" aria-level=1 id="atlas" tabindex=-1 outline="none"
+              aria-label=`The atlas of ${plural(sieve.kept, "conversation", "conversations")}`
+            text (atlas.survey != "" ? `survey ${atlas.survey.slice(0, 6)}` : "sheet 1") class=Stamp color="ink.soft" aria-hidden=true
+          column gap=5 padding="9px 10px 10px" border-bottom="1px solid var(--line)"
+            text (draft != "" ? "the draft" : "the sift") class=Stamp color=(draft != "" ? "kept.ink" : "ink.soft") testId="atlas-sift-head"
+            if stack == "" and draft == ""
+              text "everything" class=Stamp color="ink" line-height="20px" testId="atlas-sift"
+            else
+              row flex-wrap="wrap" column-gap=6 row-gap=3 align-items="baseline" min-height=20
+                if stack != ""
+                  text stack.split("|").map((t, i) => writtenAs(t, i, sieve.meshes)).join("  ") class=Fact font-size=12 line-height=1.45 color="ink" overflow-wrap="anywhere" testId="atlas-sift"
+                if draft != ""
+                  text writtenAs(draft, (stack == "" ? 0 : stack.split("|").length), sieve.meshes) class=Fact font-size=12 line-height=1.45 color="ink" padding="0 4px" border="1px dashed var(--kept)" overflow-wrap="anywhere" testId="atlas-draft"
+          column gap=3 padding="9px 10px 10px" border-bottom="1px solid var(--line)"
+            row align-items="baseline" gap=7
+              text grouped(atlas.surveyed != "" ? atlas.shown : sieve.kept) class=Display font-size=26 line-height=1.2 letter-spacing="-0.03em" color="kept" font-variant-numeric="tabular-nums" testId="atlas-kept"
+              text `of ${grouped(atlas.surveyed != "" ? atlas.indexed : sieve.total)}` class=Fact font-size=11.5 color="ink.mute" white-space="nowrap"
+            if atlas.unsurveyed > 0
+              row align-items="baseline" column-gap=6 flex-wrap="wrap" testId="atlas-unsurveyed"
+                text `${grouped(atlas.unsurveyed)} not yet surveyed:` class=Stamp color="ink.soft"
+                text "siftd embed" class=Fact font-size=11.5 color="ink"
+            if atlas.empty > 0
+              text `${grouped(atlas.empty)} empty: nothing to survey` class=Stamp color="ink.soft" testId="atlas-empties"
+            text (sieve.kept > 0 ? `${sieve.tallyCost} priced` : "–") class=Fact font-size=11.5 color="ink.soft"
+            if atlas.status == "ready"
+              row align-items="flex-start" column-gap=6 min-height=atlas.inViewRoom testId="atlas-in-view"
+                text "in view:" class=Stamp color="ink.soft" flex="none" line-height="14px"
+                text (atlas.inView != "" ? `${atlas.inView} ${grouped(atlas.inViewKept)}` : "none kept") class=Fact font-size=11.5 line-height="14px" color=(atlas.inView != "" ? "ink" : "ink.mute") flex=1 min-width=0 overflow-wrap="anywhere"
+          row align-items="center" column-gap=10 row-gap=6 flex-wrap="wrap" padding="9px 10px 10px" min-height=18 testId="atlas-labs"
+            for s in (atlas.status == "ready" ? atlas.labs : sieve.by) key=(s.token != "" ? s.token : "other")
+              if s.token != ""
+                row align-items="center" gap=5 flex="none" title=s.name
+                  row color=s.ore flex="none"
+                    Mark(name=s.mark, size=12)
+                  text grouped(s.count) class=Fact font-size=11 color="ink.soft"
+              else
+                text `+${grouped(s.count)}` class=Fact font-size=11 color="ink.soft" flex="none" title=`${plural(s.count, "conversation", "conversations")} from other labs`
+
+        if atlas.status == "ready"
+          column flex="none" gap=5 padding="0 2px" testId="atlas-legend" position="relative" resize=legendBox visibility=(attend >= 0 and atlas.cards.filter(c => c.id == attend).length > 0 ? "hidden" : "visible")
+            text "legend" class=Stamp color="ink.soft"
+            row gap=8 align-items="center"
+              svg width=28 height=12 viewBox="0 0 28 12" flex="none" aria-hidden=true
+                if not dark
+                  path d="M0 8C3 4 8 2 13 2" fill="none" stroke="var(--raised)" stroke-width=1
+                path d="M1 9C4 5 9 3 14 3" fill="none" stroke="var(--ink.faint)" stroke-width=1 stroke-linecap="round"
+                path d="M14 3C19 3 24 5 27 9" fill="none" stroke=(dark ? "var(--ink.faint)" : "var(--ink)") stroke-width=(dark ? 1 : 2) stroke-linecap="round"
+              text `grains a cell: ${atlas.levels}` class=Fact font-size=11 line-height="14px" color="ink.soft" white-space="nowrap" testId="atlas-levels"
+            if atlas.index > 0
+              row gap=8 align-items="center"
+                svg width=28 height=12 viewBox="0 0 28 12" flex="none" aria-hidden=true
+                  path d="M1 9C4 5 9 3 14 3" fill="none" stroke=(dark ? "var(--ink.mute)" : "var(--ink.faint)") stroke-width=(dark ? 1.5 : 2) stroke-linecap="round"
+                  path d="M14 3C19 3 24 5 27 9" fill="none" stroke=(dark ? "var(--ink.mute)" : "var(--ink)") stroke-width=(dark ? 1.5 : 3) stroke-linecap="round"
+                text `index line: every fifth (${atlas.index})` class=Fact font-size=11 line-height="14px" color="ink.soft" white-space="nowrap"
+            row gap=8 align-items="center"
+              view width=28 height=12 flex="none" display="flex" align-items="center" justify-content="center"
+                view width=max(2, min(26, atlas.cell * k)) height=max(2, min(12, atlas.cell * k)) border="1px solid var(--ink.soft)" box-sizing="border-box"
+              text (atlas.cell * k <= 26 ? "a cell, at this zoom" : `a cell: ${round(atlas.cell * k)} px here`) class=Fact font-size=11 line-height="14px" color="ink.soft" white-space="nowrap"
+            row gap=8 align-items="center"
+              view width=28 height=12 flex="none" display="flex" align-items="center" justify-content="center"
+                view width=4 height=4 border-radius=2 background-color="ore.jade" flex="none"
+              text "a grain alone: no ring" class=Fact font-size=11 line-height="14px" color="ink.soft" white-space="nowrap"
+            row gap=8 align-items="center"
+              row width=28 height=12 flex="none" gap=2 align-items="center" justify-content="center"
+                view width=2 height=2 background-color="ore.lapis" flex="none"
+                view width=3 height=3 background-color="ore.lapis" flex="none"
+                view width=5 height=5 background-color="ore.lapis" flex="none"
+                view width=7 height=7 background-color="ore.lapis" flex="none"
+              text "size: cost  hue: lab" class=Fact font-size=11 line-height="14px" color="ink.soft" white-space="pre"
+            row gap=8 align-items="center"
+              row width=28 height=12 flex="none" gap=4 align-items="center" justify-content="center"
+                view width=4 height=4 background-color=(dark ? "color-mix(in srgb, var(--ink) 8%, var(--page))" : "line") flex="none"
+                view width=5 height=5 border="1px solid var(--ore.lapis)" box-sizing="border-box" flex="none"
+              text "matte: held  hollow: unpriced" class=Fact font-size=11 line-height="14px" color="ink.soft" white-space="pre"
+            row gap=8 align-items="center"
+              svg width=28 height=12 viewBox="0 0 28 12" flex="none" aria-hidden=true
+                path d="M1 6H27" fill="none" stroke="var(--ink)" stroke-width=1 stroke-dasharray="4 3"
+                path d="M14 3V9" fill="none" stroke="var(--ink)" stroke-width=1
+              text "nearest by meaning" class=Fact font-size=11 line-height="14px" color="ink.soft" white-space="nowrap"
+            row gap=8 align-items="center"
+              svg width=28 height=12 viewBox="0 0 28 12" flex="none" aria-hidden=true
+                path d="M1 6H27" fill="none" stroke="var(--ink)" stroke-width=1
+              text "swarm: parent, sub-agents" class=Fact font-size=11 line-height="14px" color="ink.soft" white-space="nowrap"
+            row gap=8 align-items="flex-start" testId="atlas-clearing-row"
+              svg width=28 height=12 viewBox="0 0 28 12" flex="none" margin-top=1 aria-hidden=true
+                path d="M0 1h2v2h-2zM3 7h2v2h-2zM1 10h2v2h-2zM5 2h2v2h-2zM23 0h2v2h-2zM26 4h2v2h-2zM22 8h2v2h-2zM25 10h2v2h-2zM10 0h2v2h-2zM17 10h2v2h-2z" fill="var(--ore.lapis)"
+                path d="M9 6H13M15 6H19" fill="none" stroke="var(--ink.soft)" stroke-width=2
+              text (atlas.hidden == 0 ? "a name's clearing: none here" : atlas.hiddenKept >= 0 ? `clearing: ${grouped(atlas.hidden)} hidden · ${atlas.hiddenKept > 0 ? grouped(atlas.hiddenKept) : "none"} kept` : `a name's clearing: ${grouped(atlas.hidden)} hidden here`) class=Fact font-size=11 line-height="14px" height=14 color="ink.soft" white-space="nowrap" testId="atlas-clearing"
+            column gap=2 padding="5px 0 0" border-top="1px solid var(--line)"
+              text atlas.datum class=Stamp color="ink.soft" testId="atlas-datum"
+              if atlas.kept10 != ""
+                text atlas.kept10 class=Stamp color="ink.soft"
+              if atlas.surveyed != ""
+                row align-items="baseline" testId="atlas-surveyed"
+                  text atlas.surveyed class=Stamp color="ink" flex="none"
+                  if atlas.unsurveyed == 0 and atlas.empty > 0
+                    text "·" class=Fact font-size=11 line-height="12px" color="ink.soft" flex="none" width=20 text-align="center" aria-hidden=true
+                    text `${grouped(atlas.empty)} empty` class=Stamp color="ink" flex="none"
+            for c in atlas.cards.filter(c => c.id == attend) key=c.id
+              column position="absolute" left=0 top=0 right=0 bottom=0 visibility="visible" box-sizing="border-box" border="1.5px solid var(--line.strong)" background-color="raised" overflow="hidden"
+                hover=cardHover focusin=cardIn focusout=cardOut role="region" aria-label=`The place ${c.head != "" ? `${c.head} / ` : ""}${c.term}` testId="atlas-card"
+                column flex="none" gap=3 padding="7px 10px 7px"
+                  row align-items="flex-start" gap=8
+                    row flex=1 min-width=0 flex-wrap="wrap" column-gap=4 align-items="flex-start"
+                      if c.head != ""
+                        text c.head class=Stamp color="ink" line-height="14px" min-width=0 overflow-wrap="anywhere"
+                      text (c.head != "" ? `/ ${c.term}` : c.term) class=Fact font-size=11.5 line-height="14px" color="ink" min-width=0 overflow-wrap="anywhere" testId="atlas-card-name"
+                    text c.square class=Stamp color="ink.soft" flex="none" width=21 text-align="right" line-height="14px"
+                  row align-items="flex-start" height=14
+                    text c.kept class=Fact font-size=11.5 line-height="14px" color="ink" flex="none" testId="atlas-card-kept"
+                    text "·" class=Fact font-size=11 line-height="14px" color="ink.soft" flex="none" width=20 text-align="center" aria-hidden=true
+                    text c.cost class=Fact font-size=11.5 line-height="14px" color="ink" flex="none" testId="atlas-card-cost"
+                  if c.unpriced != ""
+                    text c.unpriced class=Fact font-size=11.5 line-height="14px" height=14 color="ink.soft" white-space="nowrap" testId="atlas-card-unpriced"
+                  if c.under != ""
+                    text c.under class=Fact font-size=11 line-height="14px" height=14 color="ink.soft" white-space="nowrap" testId="atlas-card-under"
+                  view height=1 flex="none" background-color="line"
+                  if c.workspace != ""
+                    row align-items="flex-start" gap=6
+                      text "workspace" class=Stamp color="ink.soft" flex="none" width=72 line-height="14px"
+                      text bindHyphens(c.workspace) class=Fact font-size=11 line-height="14px" color="ink" flex=1 min-width=0 overflow-wrap="anywhere"
+                      text c.workspaceShare class=Fact font-size=11 line-height="14px" color="ink.soft" flex="none" width=32 text-align="right"
+                  if c.harness != ""
+                    row align-items="flex-start" gap=6
+                      text "harness" class=Stamp color="ink.soft" flex="none" width=72 line-height="14px"
+                      text bindHyphens(c.harness) class=Fact font-size=11 line-height="14px" color="ink" flex=1 min-width=0 overflow-wrap="anywhere"
+                      text c.harnessShare class=Fact font-size=11 line-height="14px" color="ink.soft" flex="none" width=32 text-align="right"
+                  if c.agents != ""
+                    row align-items="flex-start" gap=6
+                      text "sub-agents" class=Stamp color="ink.soft" flex="none" width=72 line-height="14px"
+                      view flex=1 min-width=0
+                      text c.agents class=Fact font-size=11 line-height="14px" color="ink.soft" flex="none" width=32 text-align="right" testId="atlas-card-agents"
+                  if c.opens != ""
+                    row align-items="flex-start" gap=6
+                      text "opens" class=Stamp color="ink.soft" flex="none" width=72 line-height="14px"
+                      text c.opens class=Fact font-size=11 line-height="14px" color="ink" flex=1 min-width=0 overflow-wrap="anywhere" testId="atlas-card-opens"
+                      text c.opensShare class=Fact font-size=11 line-height="14px" color="ink.soft" flex="none" width=32 text-align="right"
+                  if c.first > 0
+                    row align-items="flex-start" gap=6
+                      text "days" class=Stamp color="ink.soft" flex="none" width=72 line-height="14px"
+                      text daysOf(c.first, c.last, offset) class=Fact font-size=11 line-height="14px" color="ink" flex=1 min-width=0 overflow-wrap="anywhere"
+                column flex="none"
+                  for e in c.exemplars.filter(e => e.bottom <= boxH) key=e.id
+                    link href=`/c/${e.id}${query}` class=CardRow id=`card-ex-${e.id}` aria-label=`Open ${e.title}, ${e.cost}` testId=`atlas-card-ex-${e.id}`
+                      text e.title font-size=12.5 line-height="16px" color="ink" flex=1 min-width=0 overflow-wrap="anywhere"
+                      text e.cost class=Fact font-size=11 line-height="16px" color="ink.soft" flex="none" text-align="right" width=52
+
+          if claim != "" and (claimDrag or (atlas.claim.token != "" and draft == atlas.claim.token))
+            column flex="none" gap=6 padding="9px 10px 10px" border="1.5px solid var(--kept)" background-color="raised" testId="atlas-papers"
+              row align-items="center" justify-content="space-between"
+                text "the claim" class=Stamp color="kept.ink"
+                text atlas.claim.squares class=Stamp color="ink.soft" testId="atlas-claim-squares"
+              row align-items="baseline" gap=7
+                text grouped(atlas.claim.kept) class=Display font-size=22 line-height=1.2 letter-spacing="-0.03em" color="kept" font-variant-numeric="tabular-nums" testId="atlas-claim-kept"
+                text `kept of ${plural(atlas.claim.count, "grain", "grains")} inside` class=Fact font-size=11.5 color="ink.mute"
+              text (atlas.claim.cost != "–" ? `${atlas.claim.cost} priced` : "–") class=Fact font-size=11.5 color="ink.soft"
+              row align-items="center" column-gap=12 row-gap=6 flex-wrap="wrap" min-height=14
+                for s in atlas.claim.labs.filter(s => s.token != "") key=s.token
+                  row align-items="center" gap=5 flex="none" title=s.name
+                    row color=s.ore flex="none"
+                      Mark(name=s.mark, size=12)
+                    text grouped(s.count) class=Fact font-size=11 color="ink.soft"
+              text (claimDrag ? "Let go to close it." : "Return stands it as a mesh; Esc lets it go.") font-size=12.5 line-height=1.35 color="ink.soft"
+          else
+            column flex="1 1 0px" min-height=0 gap=4 testId="atlas-gazetteer"
+              row align-items="center" gap=8 padding="0 2px 2px"
+                text "gazetteer" class=Stamp color="ink.soft" flex="none"
+                text "kept of all" class=Fact font-size=11 color="ink.mute" flex=1 min-width=0 aria-hidden=true
+                row gap=6 flex="none" role="group" aria-label="Order the places"
+                  KeySwitch(label="grains", said="Order the places by the grains the sift keeps there", tip="", tid="gaz-by-grains", on=(order != "cost"), still=still, press=byGrains)
+                  KeySwitch(label="cost", said="Order the places by what the kept cost", tip="", tid="gaz-by-cost", on=(order == "cost"), still=still, press=byCost)
+              scroll flex="1 1 0px" min-height=0 border-top="1px solid var(--line.strong)" role="listbox" aria-label="The places on the sheet: arrows walk them, Return goes there, Space sifts by it"
+                column
+                  for p, i in (order == "cost" ? sortBy(atlas.places, q => q.spent, "desc") : atlas.places) key=p.id
+                    view class=GazRow id=`gaz-${i}` tabindex=(i == 0 ? 0 : -1) role="option" aria-selected=((gazAt >= 0 ? gazAt : placeAt) == p.id)
+                      press=place(p.id) key=gazKey(i, atlas.places.length, p.id, p.token) focusin=gazFocus(p.id) focusout=gazBlur hover=gazHover(p.id)
+                      aria-label=`${p.name}, square ${p.square}, ${grouped(p.kept)} of ${grouped(p.size)} kept, ${p.cost}`
+                      background-color=((gazAt >= 0 ? gazAt : placeAt) == p.id ? "kept.wash" : "transparent") border-left-color=((gazAt >= 0 ? gazAt : placeAt) == p.id ? "kept" : "transparent")
+                      border-bottom="1px solid var(--line.soft)" testId=`gaz-${p.id}`
+                      row flex=1 min-width=0 align-items="baseline" flex-wrap="wrap" column-gap=4
+                        if p.head != ""
+                          text bindHyphens(p.head) font-size=12.5 line-height="16px" color=(p.on ? "kept.ink" : p.kept > 0 ? "ink.soft" : "ink.mute") min-width=0 overflow-wrap="anywhere" testId=`gaz-head-${p.id}`
+                        if p.term != ""
+                          text bindHyphens(p.head != "" ? `/ ${p.term}` : p.term) font-size=12.5 line-height="16px" color=(p.on ? "kept.ink" : p.kept > 0 ? "ink" : "ink.mute") min-width=0 overflow-wrap="anywhere"
+                      text p.square class=Stamp color="ink.soft" flex="none" width=21 line-height="16px" testId=`gaz-square-${p.id}`
+                      text `${grouped(p.kept)}/${grouped(p.size)}` class=Fact font-size=11 line-height="16px" color=(p.kept > 0 ? "ink.soft" : "ink.mute") flex="none" text-align="right" width=66
+                      text p.cost class=Fact font-size=11 line-height="16px" color="ink.soft" flex="none" text-align="right" width=46

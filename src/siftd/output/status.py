@@ -138,7 +138,7 @@ def _emit(
     callout_severity = Severity(_CALLOUT_SEVERITY.get(severity, "info"))
     with use_icons(ASCII_ICONS if prefers_ascii(out) else IconSet()):
         block = callout(subject, severity=callout_severity, detail=detail, hint=hint)
-    notice(lambda: print_block(block, out, use_ansi=should_use_ansi(out)))
+    notice(lambda: print_block(block, out, use_ansi=should_use_ansi(out), no_color=False))
 
 
 def confirm(subject: str, *, detail: str | None = None, hint: str | None = None,

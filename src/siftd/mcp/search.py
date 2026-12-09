@@ -6,13 +6,12 @@ from typing import TYPE_CHECKING, Annotated, Any, Literal
 from painted import Fidelity
 from pydantic import Field
 
-from siftd.api import embeddings_available
 from siftd.api.dispatch import Operation, execute_for_render
-from siftd.api.search import EmbeddingsRequiredError, resolve_search_mode, search_view
+from siftd.api.search import EmbeddingsRequiredError, resolve_search_mode, search_view, semantic_index
 from siftd.dateparse import DATE_VOCABULARY, parse_date
 from siftd.errors import UserInputError
 from siftd.mcp import bounded_result, fits_result_budget
-from siftd.paths import db_path, embeddings_db_path
+from siftd.paths import resolve_embed_db
 from siftd.serialization.serve_fmt import render_search, serialize_caveats
 
 if TYPE_CHECKING:
@@ -23,7 +22,7 @@ def register_search(server: "FastMCP", db: Path) -> None:
     """Register search against the server's selected database."""
 
     # The configured vector index belongs to the configured conversation database.
-    embed_db = embeddings_db_path() if db.resolve() == db_path().resolve() else None
+    embed_db = resolve_embed_db(db)
 
     @server.tool()
     def search(
@@ -103,7 +102,7 @@ def register_search(server: "FastMCP", db: Path) -> None:
                     "This database has no configured embedding index. Use auto or fts, "
                     "or configure db.path and embed.db_path for this corpus."
                 )
-            has_embeddings = mode != "fts" and embed_db is not None and embed_db.exists() and embeddings_available()
+            has_embeddings = mode != "fts" and semantic_index(db).path is not None
             try:
                 resolved_mode = resolve_search_mode(mode, has_embeddings=has_embeddings)
             except EmbeddingsRequiredError as exc:

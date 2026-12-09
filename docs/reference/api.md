@@ -261,6 +261,11 @@ Summary row for conversation listing.
 | `parent_id` | `str \| None` |  |
 | `agent_type` | `str \| None` |  |
 | `token_coverage` | `siftd.domain.stats.ConversationTokenCoverage \| None` |  |
+| `opening` | `str \| None` |  |
+| `harness` | `str \| None` |  |
+| `lineage` | `siftd.api.conversations.ConversationLineage \| None` |  |
+| `timing` | `siftd.api.conversations.ConversationTiming \| None` |  |
+| `economy` | `siftd.api.conversations.ConversationEconomy \| None` |  |
 
 ### ConversationDetail
 
@@ -282,6 +287,8 @@ Full conversation with timeline.
 | `token_coverage` | `siftd.domain.stats.ConversationTokenCoverage \| None` |  |
 | `session_usage` | `list[SessionModelUsage]` |  |
 | `turn_window` | `tuple[int, int] \| None` |  |
+| `lineage` | `siftd.api.conversations.ConversationLineage \| None` |  |
+| `turn_metrics` | `siftd.api.turn_metrics.TurnMetrics \| None` |  |
 
 ### Exchange
 
@@ -320,6 +327,7 @@ Tool call with optional input/result for --tools mode.
 | `input` | `str \| None` |  |
 | `result` | `str \| None` |  |
 | `tool_call_id` | `str \| None` |  |
+| `member_ids` | `list[str]` |  |
 
 ### ToolCallSummary
 
@@ -410,7 +418,7 @@ def list_conversations(*, fidelity: Fidelity, db_path: pathlib.Path | None = ...
 Get full conversation detail by ID.
 
 ```python
-def get_conversation(id: str, *, fidelity: Fidelity, db_path: pathlib.Path | None = ..., tool_filter: str | None = ..., owner: str | None = ..., anchor: str | None = ..., anchor_value: int | str | None = ..., window_start: int | None = ..., window_end: int | None = ..., search_event_id: str | None = ...) -> siftd.api.conversations.ConversationDetail | None
+def get_conversation(id: str, *, fidelity: Fidelity, db_path: pathlib.Path | None = ..., tool_filter: str | None = ..., owner: str | None = ..., anchor: str | None = ..., anchor_value: int | str | None = ..., window_start: int | None = ..., window_end: int | None = ..., search_event_id: str | None = ..., record_open: bool = ..., viewer: str | None = ...) -> siftd.api.conversations.ConversationDetail | None
 ```
 
 **Parameters:**
@@ -423,6 +431,7 @@ def get_conversation(id: str, *, fidelity: Fidelity, db_path: pathlib.Path | Non
 - `anchor_value`: Value for the anchor: int for 'at_turn', str for 'around'. Ignored for 'from_start' and 'from_end'.
 - `window_start`: Turn offset from anchor (inclusive). None = anchor only.
 - `window_end`: Turn offset from anchor (inclusive). None = anchor only.
+- `search_event_id`: When this open followed a specific search result click, the originating search_events.id — precise 'web-click' open-signal linkage. Omitted (the CLI path) falls back to the session/window heuristic (see docs/dev/search-log-design-2026-07-07.md). Best-effort; never affects the return value.
 
 **Returns:** ConversationDetail with timeline, or None if not found.
 
@@ -787,7 +796,7 @@ Unified search pipeline — FTS5, semantic, or hybrid.
 
 - `q`: Search query string.
 - `db_path`: Path to main database.
-- `embed_db`: Path to embeddings database. Required for hybrid/semantic modes.
+- `embed_db`: Path to embeddings database. Defaults to the one paired with ``db_path``; an alternate database has none, so hybrid/semantic raise :class:`EmbeddingsRequiredError` there unless one is given.
 - `n`: Desired result count after all processing.
 - `mode`: "hybrid" (FTS5 recall narrows candidates, embeddings rerank), "fts" (keyword only), "semantic" (vector only).
 - `rerank`: "mmr" for diversity reranking of the vector list, "relevance" for pure cosine order.
@@ -1107,7 +1116,7 @@ Per-workspace detail, keyed by the workspace ULID.
 Get cost coverage statistics from conversation_stats.
 
 ```python
-def get_cost_coverage(conn: sqlite3.Connection | None = ..., *, db_path: pathlib.Path | None = ..., owner: str | None = ...) -> siftd.storage.conversation_stats.CostCoverage | None
+def get_cost_coverage(conn: sqlite3.Connection | None = ..., *, db_path: pathlib.Path | None = ..., owner: str | None = ..., workspace_id: str | None = ..., model_name: str | None = ...) -> siftd.storage.conversation_stats.CostCoverage | None
 ```
 
 ### get_stats
@@ -1153,7 +1162,7 @@ def get_usage_distributions(*, db_path: pathlib.Path | None = ..., owner: str | 
 Input-token economy over the rollup (the reckoning's cache lever).
 
 ```python
-def get_input_economy(*, db_path: pathlib.Path | None = ..., owner: str | None = ..., model_name: str | None = ...) -> InputEconomy
+def get_input_economy(*, db_path: pathlib.Path | None = ..., owner: str | None = ..., model_name: str | None = ..., workspace_id: str | None = ...) -> InputEconomy
 ```
 
 ### get_usage_summary
@@ -1161,7 +1170,7 @@ def get_input_economy(*, db_path: pathlib.Path | None = ..., owner: str | None =
 Get aggregate token/cost totals across all conversations.
 
 ```python
-def get_usage_summary(*, db_path: pathlib.Path | None = ..., owner: str | None = ...) -> UsageSummary
+def get_usage_summary(*, db_path: pathlib.Path | None = ..., owner: str | None = ..., workspace_id: str | None = ..., model_name: str | None = ...) -> UsageSummary
 ```
 
 ### dict_to_stats
@@ -1192,7 +1201,7 @@ def list_models(conn: sqlite3.Connection | None = ..., *, db_path: pathlib.Path 
 List workspaces with conversation counts.
 
 ```python
-def list_workspaces(conn: sqlite3.Connection | None = ..., n: int = ..., *, db_path: pathlib.Path | None = ..., owner: str | None = ..., with_usage: bool = ..., sort: str = ...) -> list[Row]
+def list_workspaces(conn: sqlite3.Connection | None = ..., n: int = ..., *, db_path: pathlib.Path | None = ..., owner: str | None = ..., viewer: str | None = ..., with_usage: bool = ..., sort: str = ...) -> list[Row]
 ```
 
 **Parameters:**
@@ -1200,6 +1209,8 @@ def list_workspaces(conn: sqlite3.Connection | None = ..., n: int = ..., *, db_p
 - `conn`: Database connection. Opened from db_path if not provided.
 - `n`: Maximum workspaces to return.
 - `db_path`: Path to database. Ignored if conn provided.
+- `owner`: Only workspaces this owner has conversations in.
+- `viewer`: Whose pins the ``pinned`` column reads; defaults to ``owner``.
 - `with_usage`: Also return ``inp``/``out``/``cost`` columns from the rollup (cost ``None`` when the workspace has no priced usage). Off by default so the name-only callers stay on the lean query; the Workspaces view opts in.
 
 **Returns:** Rows with 'id' (workspace ULID), 'path', 'git_remote', 'convs', 'last_activity', and 'pinned' (0/1, owner-scoped) keys (plus 'inp'/'out'/'cost' when ``with_usage``). The ULID 'id' is the workspace's stable identity (workspaces.id) — the read API addresses workspaces by it, not by the slash-containing path.
@@ -1222,7 +1233,7 @@ def get_cached_stats(db_path: Path, *, owner: str | None = ...) -> DatabaseStats
 
 ### invalidate_stats_cache
 
-Drop in-memory stats cache entries for ``db_path`` (or all databases).
+Drop in-memory stats and economy cache entries for ``db_path`` (or all databases).
 
 ```python
 def invalidate_stats_cache(db_path: pathlib.Path | None = ...) -> None
@@ -1265,7 +1276,7 @@ A conversation prepared for export.
 Export conversations matching the specified criteria.
 
 ```python
-def export_conversations(*, fidelity: Fidelity, id: list[str] | None = ..., last: int | None = ..., n: int = ..., workspace: str | None = ..., tag: list[str] | None = ..., no_tag: list[str] | None = ..., tag_kind: list[str] | None = ..., since: str | None = ..., before: str | None = ..., search: str | None = ..., db_path: pathlib.Path | None = ..., owner: str | None = ...) -> list[ExportedConversation]
+def export_conversations(*, fidelity: Fidelity, id: list[str] | None = ..., last: int | None = ..., n: int = ..., workspace: str | None = ..., tag: list[str] | None = ..., no_tag: list[str] | None = ..., tag_kind: list[str] | None = ..., since: str | None = ..., before: str | None = ..., search: str | None = ..., db_path: pathlib.Path | None = ..., owner: str | None = ..., viewer: str | None = ...) -> list[ExportedConversation]
 ```
 
 ### export_document
@@ -1273,7 +1284,7 @@ def export_conversations(*, fidelity: Fidelity, id: list[str] | None = ..., last
 Export conversations as a complete document.
 
 ```python
-def export_document(*, fidelity: Fidelity, format: str = ..., no_header: bool = ..., id: list[str] | None = ..., last: int | None = ..., n: int = ..., workspace: str | None = ..., tag: list[str] | None = ..., no_tag: list[str] | None = ..., tag_kind: list[str] | None = ..., since: str | None = ..., before: str | None = ..., search: str | None = ..., view: str = ..., db_path: pathlib.Path | None = ..., owner: str | None = ...) -> ExportArtifact
+def export_document(*, fidelity: Fidelity, format: str = ..., no_header: bool = ..., id: list[str] | None = ..., last: int | None = ..., n: int = ..., workspace: str | None = ..., tag: list[str] | None = ..., no_tag: list[str] | None = ..., tag_kind: list[str] | None = ..., since: str | None = ..., before: str | None = ..., search: str | None = ..., view: str = ..., db_path: pathlib.Path | None = ..., owner: str | None = ..., viewer: str | None = ...) -> ExportArtifact
 ```
 
 **Parameters:**
@@ -1687,7 +1698,7 @@ def get_or_create_tag(conn: Connection, name: str, description: str | None = ...
 List all tags with usage counts.
 
 ```python
-def list_tags(db_path: pathlib.Path | None = ..., conn: sqlite3.Connection | None = ..., *, since: str | None = ..., before: str | None = ..., owner: str | None = ..., fidelity: painted.core.fidelity.Fidelity | None = ...) -> list[TagInfo]
+def list_tags(db_path: pathlib.Path | None = ..., conn: sqlite3.Connection | None = ..., *, since: str | None = ..., before: str | None = ..., owner: str | None = ..., viewer: str | None = ..., fidelity: painted.core.fidelity.Fidelity | None = ...) -> list[TagInfo]
 ```
 
 **Parameters:**
@@ -1696,6 +1707,8 @@ def list_tags(db_path: pathlib.Path | None = ..., conn: sqlite3.Connection | Non
 - `conn`: Existing connection to use.
 - `since`: Only count associations where conversation started after this ISO date.
 - `before`: Only count associations where conversation started before this ISO date.
+- `owner`: Only count associations on this owner's conversations.
+- `viewer`: Whose pins ``pinned`` reports; defaults to ``owner``.
 
 **Returns:** List of TagInfo objects sorted by name.
 

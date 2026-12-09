@@ -2,8 +2,10 @@
 
 import sqlite3
 import threading
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any, Literal, NamedTuple
 
 from siftd.domain.stats import (
     DatabaseStats,
@@ -41,6 +43,8 @@ def get_cost_coverage(
     *,
     db_path: Path | None = None,
     owner: str | None = None,
+    workspace_id: str | None = None,
+    model_name: str | None = None,
 ) -> CostCoverage | None:
     """Get cost coverage statistics from conversation_stats.
 
@@ -70,7 +74,7 @@ def get_cost_coverage(
         should_close = True
 
     try:
-        return _storage_get_cost_coverage(conn, owner=owner)
+        return _storage_get_cost_coverage(conn, owner=owner, workspace_id=workspace_id, model_name=model_name)
     finally:
         if should_close:
             conn.close()
@@ -148,6 +152,7 @@ def list_workspaces(
     *,
     db_path: Path | None = None,
     owner: str | None = None,
+    viewer: str | None = None,
     with_usage: bool = False,
     sort: str = "sessions",
 ) -> list[sqlite3.Row]:
@@ -157,6 +162,8 @@ def list_workspaces(
         conn: Database connection. Opened from db_path if not provided.
         n: Maximum workspaces to return.
         db_path: Path to database. Ignored if conn provided.
+        owner: Only workspaces this owner has conversations in.
+        viewer: Whose pins the ``pinned`` column reads; defaults to ``owner``.
         with_usage: Also return ``inp``/``out``/``cost`` columns from the rollup
             (cost ``None`` when the workspace has no priced usage). Off by default
             so the name-only callers stay on the lean query; the Workspaces view
@@ -180,7 +187,7 @@ def list_workspaces(
     try:
         owner_kw = {"owner": owner} if owner else {}
         return fetch_top_workspaces(
-            conn, limit=n, with_usage=with_usage, sort=sort, **owner_kw
+            conn, limit=n, with_usage=with_usage, sort=sort, viewer=viewer, **owner_kw
         )
     finally:
         if should_close:
@@ -193,6 +200,7 @@ def set_workspace_pin(
     pinned: bool,
     db_path: Path | None = None,
     owner: str | None = None,
+    viewer: str | None = None,
 ) -> bool:
     """Pin or unpin a workspace (by ULID) for an owner. Returns True if state changed.
 
@@ -205,6 +213,10 @@ def set_workspace_pin(
     always allowed (it only removes state), so a pin can never become unreachable.
     Owner-scoped, so one tenant's pins never touch another's view. Manages its own
     connection and transaction.
+
+    ``owner`` is the filter (what may be pinned); ``viewer`` is whose pin it is,
+    defaulting to ``owner``. A server passes the caller's own identity, so a
+    caller who reads every owner's workspaces still pins as themselves.
     """
     from siftd.storage.queries import owner_participates_in_workspace as _participates
     from siftd.storage.queries import pin_workspace as _pin
@@ -215,19 +227,20 @@ def set_workspace_pin(
     if not wid:
         return False
 
+    pinner = owner if viewer is None else viewer
     path = db_path or default_db_path()
     conn = open_database(path)
     try:
         if not pinned:
             # Unpin always allowed: it only removes the owner's own state, and
             # gating it could strand a pin whose workspace dropped from the list.
-            changed = _unpin(conn, owner=owner, workspace_id=wid)
+            changed = _unpin(conn, owner=pinner, workspace_id=wid)
         elif not _exists(conn, wid):
             return False
         elif owner and not _participates(conn, owner, wid):
             return False  # can't pin a workspace this owner can't see
         else:
-            changed = _pin(conn, owner=owner, workspace_id=wid)
+            changed = _pin(conn, owner=pinner, workspace_id=wid)
         conn.commit()
         return changed
     finally:
@@ -306,36 +319,67 @@ def db_witness(db_path: Path | None = None) -> _Witness:
     return (*_pair_stat(path), wal_mtime if wal_size else 0, wal_size)
 
 
-# Process-local stats cache for long-lived servers (`serve`). Keyed by resolved
-# database path and owner so tenants stay isolated, stamped with the pre-sweep
-# db_witness so cross-process writes (e.g. local `siftd ingest`) invalidate
-# automatically and a write landing mid-sweep cannot certify stale data.
+class _StatsCacheKey(NamedTuple):
+    db_path: Path
+    owner: str | None
+    read: Literal["stats", "economy"]
+    scope: tuple[str | None, ...]
+
+
+@dataclass(frozen=True)
+class _StatsCacheEntry:
+    witness: _Witness
+    value: Any
+
+
 _stats_cache_lock = threading.Lock()
-_stats_cache: dict[tuple[Path, str | None], tuple[_Witness, DatabaseStats]] = {}
+_stats_cache: dict[_StatsCacheKey, _StatsCacheEntry] = {}
+
+
+def _cached[T](key: _StatsCacheKey, compute: Callable[[], T]) -> T:
+    witness = db_witness(key.db_path)
+    with _stats_cache_lock:
+        entry = _stats_cache.get(key)
+        if entry is not None and entry.witness == witness:
+            return entry.value
+    value = compute()
+    with _stats_cache_lock:
+        for stale in [k for k, entry in _stats_cache.items() if k.db_path == key.db_path and entry.witness != witness]:
+            del _stats_cache[stale]
+        _stats_cache[key] = _StatsCacheEntry(witness, value)
+    return value
 
 
 def get_cached_stats(db_path: Path, *, owner: str | None = None) -> DatabaseStats:
     """Return process-cached stats for ``(db_path, owner)``, recomputing on write."""
-    key = (db_path.resolve(), owner)
-    witness = db_witness(db_path)
-    with _stats_cache_lock:
-        entry = _stats_cache.get(key)
-        if entry is not None and entry[0] == witness:
-            return entry[1]
-    stats = get_stats(db_path=db_path, owner=owner)
-    with _stats_cache_lock:
-        _stats_cache[key] = (witness, stats)
-    return stats
+    return _cached(
+        _StatsCacheKey(db_path.resolve(), owner, "stats", ()),
+        lambda: get_stats(db_path=db_path, owner=owner),
+    )
+
+
+def get_cached_economy(
+    db_path: Path,
+    *,
+    owner: str | None = None,
+    model_name: str | None = None,
+    workspace_id: str | None = None,
+) -> "EconomyReport":
+    """:func:`get_economy` for ``(db_path, owner)`` and the scope, cached as :func:`get_cached_stats` is."""
+    return _cached(
+        _StatsCacheKey(db_path.resolve(), owner, "economy", (model_name, workspace_id)),
+        lambda: get_economy(db_path=db_path, owner=owner, model_name=model_name, workspace_id=workspace_id),
+    )
 
 
 def invalidate_stats_cache(db_path: Path | None = None) -> None:
-    """Drop in-memory stats cache entries for ``db_path`` (or all databases)."""
+    """Drop in-memory stats and economy cache entries for ``db_path`` (or all databases)."""
     with _stats_cache_lock:
         if db_path is None:
             _stats_cache.clear()
         else:
             resolved = db_path.resolve()
-            for key in [k for k in _stats_cache if k[0] == resolved]:
+            for key in [k for k in _stats_cache if k.db_path == resolved]:
                 del _stats_cache[key]
 
 
@@ -536,12 +580,22 @@ class GroupUsage:
     cost: float | None
 
 
-def get_usage_summary(*, db_path: Path | None = None, owner: str | None = None) -> UsageSummary:
+def get_usage_summary(
+    *,
+    db_path: Path | None = None,
+    owner: str | None = None,
+    workspace_id: str | None = None,
+    model_name: str | None = None,
+) -> UsageSummary:
     """Get aggregate token/cost totals across all conversations.
 
     When ``owner`` is set, totals are scoped to conversations owned by that
     user_id (via :func:`owner_predicate`); ``owner=None`` is unscoped, the
-    single-tenant/local default.
+    single-tenant/local default. ``workspace_id`` scopes to one workspace's
+    conversations. ``model_name`` scopes to one canonical model's usage rows (the
+    ``get_input_economy`` rule): the count is the conversations with usage of it
+    and the cost is theirs for that model, rounded per conversation as
+    ``conversation_stats.cost`` is.
     """
     from siftd.storage.sql_helpers import has_conversation_owners_table, owner_predicate
     from siftd.storage.sqlite import open_database
@@ -551,8 +605,14 @@ def get_usage_summary(*, db_path: Path | None = None, owner: str | None = None) 
     try:
         if owner and not has_conversation_owners_table(conn):
             return UsageSummary(0, 0, 0, 0.0)
-        conv_where = f" WHERE {owner_predicate('c.id')}" if owner else ""
-        conv_params = [owner] if owner else []
+        if model_name is not None:
+            return _model_usage_summary(conn, owner=owner, workspace_id=workspace_id, model_name=model_name)
+        conv_clauses = [owner_predicate("c.id")] if owner else []
+        conv_params: list = [owner] if owner else []
+        if workspace_id:
+            conv_clauses.append("c.workspace_id = ?")
+            conv_params.append(workspace_id)
+        conv_where = f" WHERE {' AND '.join(conv_clauses)}" if conv_clauses else ""
         # Conversation count + token totals. The count stays over `conversations`
         # (LEFT JOIN keeps zero-response conversations in the corpus total); the
         # token sums come from the rollup (usage_by_conv_model — the single usage
@@ -573,9 +633,10 @@ def get_usage_summary(*, db_path: Path | None = None, owner: str | None = None) 
         has_stats = table_exists(conn, "conversation_stats")
         total_cost = 0.0
         if has_stats:
-            cost_where = (
-                f" WHERE {owner_predicate('conversation_id')}" if owner else ""
-            )
+            cost_clauses = [owner_predicate("conversation_id")] if owner else []
+            if workspace_id:
+                cost_clauses.append("conversation_id IN (SELECT id FROM conversations WHERE workspace_id = ?)")
+            cost_where = f" WHERE {' AND '.join(cost_clauses)}" if cost_clauses else ""
             cost_row = conn.execute(
                 f"SELECT COALESCE(SUM(cost), 0) AS cost FROM conversation_stats{cost_where}",
                 conv_params,
@@ -591,6 +652,44 @@ def get_usage_summary(*, db_path: Path | None = None, owner: str | None = None) 
         )
     finally:
         conn.close()
+
+
+def _model_usage_summary(
+    conn: sqlite3.Connection, *, owner: str | None, workspace_id: str | None, model_name: str,
+) -> UsageSummary:
+    """:func:`get_usage_summary` for one model's usage rows."""
+    from siftd.storage.economy import has_economy_tables, model_name_sql
+    from siftd.storage.sql_helpers import owner_predicate
+
+    if not has_economy_tables(conn):
+        return UsageSummary(0, 0, 0, 0.0)
+    clauses = [f"{model_name_sql('u.model_id')} = ?"]
+    params: list = [model_name]
+    if owner:
+        clauses.append(owner_predicate("u.conversation_id"))
+        params.append(owner)
+    if workspace_id:
+        clauses.append("c.workspace_id = ?")
+        params.append(workspace_id)
+    row = conn.execute(
+        "SELECT COUNT(*) AS n, COALESCE(SUM(inp), 0) AS inp, COALESCE(SUM(out), 0) AS out,"
+        " COALESCE(SUM(cread), 0) AS cread, COALESCE(SUM(ccreate), 0) AS ccreate,"
+        " COALESCE(SUM(cost), 0) AS cost FROM ("
+        " SELECT u.conversation_id, SUM(u.input_tokens) AS inp, SUM(u.output_tokens) AS out,"
+        " SUM(u.cache_read_tokens) AS cread, SUM(u.cache_creation_tokens) AS ccreate,"
+        " ROUND(SUM(u.cost), 4) AS cost"
+        " FROM usage_by_conv_model u JOIN conversations c ON c.id = u.conversation_id"
+        f" WHERE {' AND '.join(clauses)} GROUP BY u.conversation_id)",
+        params,
+    ).fetchone()
+    return UsageSummary(
+        total_conversations=row["n"],
+        total_input_tokens=row["inp"],
+        total_output_tokens=row["out"],
+        total_cost=row["cost"],
+        total_cache_read_tokens=row["cread"],
+        total_cache_creation_tokens=row["ccreate"],
+    )
 
 
 def get_usage_by_model(*, db_path: Path | None = None, owner: str | None = None) -> list[GroupUsage]:
@@ -767,13 +866,15 @@ def get_input_economy(
     db_path: Path | None = None,
     owner: str | None = None,
     model_name: str | None = None,
+    workspace_id: str | None = None,
 ) -> InputEconomy:
     """Input-token economy over the rollup (the reckoning's cache lever).
 
     Three SUMs over ``usage_by_conv_model``: true-total input + the two broken-
     out cache components. ``owner`` scopes to a tenant; ``model_name`` scopes to
     one canonical model (the chart-brushing — same COALESCE key as the other
-    reads) so the strip can follow the Model-mix selection.
+    reads) so the strip can follow the Model-mix selection; ``workspace_id`` to
+    one workspace's conversations.
     """
     from siftd.storage.sql_helpers import has_conversation_owners_table, owner_predicate
 
@@ -792,6 +893,9 @@ def get_input_economy(
             model_join = " LEFT JOIN models m ON m.id = u.model_id"
             clauses.append("COALESCE(m.name, m.raw_name, 'unknown') = ?")
             params.append(model_name)
+        if workspace_id:
+            clauses.append("u.conversation_id IN (SELECT id FROM conversations WHERE workspace_id = ?)")
+            params.append(workspace_id)
         where = (" WHERE " + " AND ".join(clauses)) if clauses else ""
         row = conn.execute(
             "SELECT COALESCE(SUM(u.input_tokens), 0) AS inp,"
@@ -920,6 +1024,193 @@ def get_usage_distributions(
     ]
 
     return UsageDistributions(by_day, by_hour, by_dow)
+
+
+@dataclass
+class PricedUsage:
+    """Usage priced by token class: one model's, or a whole scope's (``model`` None).
+
+    ``input_tokens`` is the true total (uncached + cache read + cache creation).
+    The dollars are sums over the rows that were priced and None when none was:
+    the four ``cost_*`` parts add up to ``cost``; ``cache_dividend`` is what
+    caching saved at the same rates (reads at the input rate minus their billed
+    rate, less the cache writes' premium over the input rate). ``priced_*_tokens``
+    are the tokens in priced rows, so the priced share is stated, not implied.
+    """
+
+    model: str | None
+    conversations: int
+    input_tokens: int
+    cache_read_tokens: int
+    cache_creation_tokens: int
+    output_tokens: int
+    cost: float | None
+    cost_uncached_input: float | None
+    cost_cache_read: float | None
+    cost_cache_write: float | None
+    cost_output: float | None
+    cache_dividend: float | None
+    priced_input_tokens: int
+    priced_output_tokens: int
+
+    @property
+    def uncached_input_tokens(self) -> int:
+        return max(0, self.input_tokens - self.cache_read_tokens - self.cache_creation_tokens)
+
+    @property
+    def priced_token_pct(self) -> float:
+        """Share of the scope's tokens (input + output) that were priced, 0-100."""
+        total = self.input_tokens + self.output_tokens
+        return (self.priced_input_tokens + self.priced_output_tokens) / total * 100 if total else 0.0
+
+
+@dataclass
+class ToolCallTotal:
+    """One canonical tool's calls and failed calls (status ``error``) within a scope."""
+
+    tool: str
+    calls: int
+    errors: int
+
+
+@dataclass
+class DetailTokens:
+    """A breakdown token count some adapters record: its total and how many conversations record it."""
+
+    tokens: int
+    conversations: int
+
+
+@dataclass
+class EconomyReport:
+    """The usage economy of a scope: tokens and cost by class, cache, tool calls, rhythm.
+
+    Composed from the stats reads, all scoped alike (``owner``, ``workspace_id``,
+    ``model_name``): ``usage`` (:func:`get_usage_summary`), ``input_economy``
+    (:func:`get_input_economy`), ``cost_coverage`` (:func:`get_cost_coverage`),
+    ``distributions`` (:func:`get_usage_distributions`), plus the usage priced by
+    class per model and in total, the detail tokens (``reasoning``,
+    ``cache_creation_5m``, ``cache_creation_1h``: absent when nothing in scope
+    records them) and the tool-call and tool-tag counts. A model scope keeps that
+    model's usage rows; tool calls name no model, so there it keeps the
+    conversations with usage of the model.
+    """
+
+    model_name: str | None
+    workspace_id: str | None
+    usage: UsageSummary
+    input_economy: InputEconomy
+    cost_coverage: CostCoverage | None
+    priced: PricedUsage
+    by_model: list[PricedUsage]
+    detail_tokens: dict[str, DetailTokens]
+    tool_calls: list[ToolCallTotal]
+    tool_tags: list[tuple[str, int]]
+    distributions: UsageDistributions
+
+    @property
+    def cost(self) -> float | None:
+        """The scope's cost: the sum of its conversations' costs, None when nothing was priced."""
+        return self.usage.total_cost if self.priced.cost is not None else None
+
+
+def _priced_usage(row, *, model: str | None) -> PricedUsage:
+    return PricedUsage(
+        model=model,
+        conversations=row["conversations"],
+        input_tokens=row["input_tokens"],
+        cache_read_tokens=row["cache_read_tokens"],
+        cache_creation_tokens=row["cache_creation_tokens"],
+        output_tokens=row["output_tokens"],
+        cost=row["cost"],
+        cost_uncached_input=row["cost_uncached_input"],
+        cost_cache_read=row["cost_cache_read"],
+        cost_cache_write=row["cost_cache_write"],
+        cost_output=row["cost_output"],
+        cache_dividend=row["cache_dividend"],
+        priced_input_tokens=row["priced_input_tokens"],
+        priced_output_tokens=row["priced_output_tokens"],
+    )
+
+
+def _sum_priced(rows: list[PricedUsage], conversations: int) -> PricedUsage:
+    """The scope's total of per-model rows; a dollar field stays None when every row's is."""
+
+    def total(name: str) -> float | None:
+        values = [getattr(r, name) for r in rows if getattr(r, name) is not None]
+        return sum(values) if values else None
+
+    return PricedUsage(
+        model=None,
+        conversations=conversations,
+        input_tokens=sum(r.input_tokens for r in rows),
+        cache_read_tokens=sum(r.cache_read_tokens for r in rows),
+        cache_creation_tokens=sum(r.cache_creation_tokens for r in rows),
+        output_tokens=sum(r.output_tokens for r in rows),
+        cost=total("cost"),
+        cost_uncached_input=total("cost_uncached_input"),
+        cost_cache_read=total("cost_cache_read"),
+        cost_cache_write=total("cost_cache_write"),
+        cost_output=total("cost_output"),
+        cache_dividend=total("cache_dividend"),
+        priced_input_tokens=sum(r.priced_input_tokens for r in rows),
+        priced_output_tokens=sum(r.priced_output_tokens for r in rows),
+    )
+
+
+def get_economy(
+    *,
+    db_path: Path | None = None,
+    owner: str | None = None,
+    model_name: str | None = None,
+    workspace_id: str | None = None,
+) -> EconomyReport:
+    """The usage economy of the archive, or of one model and/or workspace (see EconomyReport).
+
+    The per-conversation ``?visible=economy`` fields of the listing sum to these
+    totals over the same conversations (unscoped by model); a test holds that.
+    """
+    from siftd.storage.economy import (
+        fetch_detail_token_totals,
+        fetch_economy_by_model,
+        fetch_tool_call_tag_totals,
+        fetch_tool_call_totals,
+    )
+
+    path = db_path or default_db_path()
+    usage = get_usage_summary(db_path=path, owner=owner, model_name=model_name, workspace_id=workspace_id)
+    input_economy = get_input_economy(db_path=path, owner=owner, model_name=model_name, workspace_id=workspace_id)
+    coverage = get_cost_coverage(db_path=path, owner=owner, model_name=model_name, workspace_id=workspace_id)
+    distributions = get_usage_distributions(
+        db_path=path, owner=owner, model_name=model_name, workspace_id=workspace_id,
+    )
+
+    conn = open_database(path, read_only=True)
+    try:
+        scope = {"owner": owner, "model_name": model_name, "workspace_id": workspace_id}
+        by_model = [_priced_usage(r, model=r["model"]) for r in fetch_economy_by_model(conn, **scope)]
+        details = {
+            name: DetailTokens(tokens, conversations)
+            for name, (tokens, conversations) in fetch_detail_token_totals(conn, **scope).items()
+        }
+        tool_calls = [ToolCallTotal(r["tool"], r["calls"], r["errors"] or 0) for r in fetch_tool_call_totals(conn, **scope)]
+        tool_tags = [(r["tag"], r["calls"]) for r in fetch_tool_call_tag_totals(conn, **scope)]
+    finally:
+        conn.close()
+
+    return EconomyReport(
+        model_name=model_name,
+        workspace_id=workspace_id,
+        usage=usage,
+        input_economy=input_economy,
+        cost_coverage=coverage,
+        priced=_sum_priced(by_model, usage.total_conversations),
+        by_model=by_model,
+        detail_tokens=details,
+        tool_calls=tool_calls,
+        tool_tags=tool_tags,
+        distributions=distributions,
+    )
 
 
 @dataclass

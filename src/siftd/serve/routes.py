@@ -18,30 +18,9 @@ from litestar.params import Parameter
 from litestar.response import File, Response
 
 from siftd.api import remove_database
+from siftd.serve.auth import ANONYMOUS, Access, actor_identity, owner_filter, require_write, viewer
 
 log = logging.getLogger(__name__)
-
-
-def _effective_owner(request: Request, owner: str | None) -> str | None:
-    """Bind owner filtering to the authenticated identity when auth is enabled.
-
-    When auth middleware is installed, request.user is always present for
-    non-no_auth routes and contains a UserIdentity with .sub.
-    When auth is not installed, request.user access raises — owner remains advisory.
-    """
-    try:
-        user = request.user
-    except Exception:
-        return owner
-    sub = getattr(user, "sub", None)
-    if sub and sub != "anonymous":
-        return sub
-    return owner
-
-
-def _actor_identity(request: Request) -> str:
-    """Resolve the authenticated actor for audit records, or 'anonymous'."""
-    return _effective_owner(request, None) or "anonymous"
 
 
 def _date_param(value: str | None, name: str) -> str | None:
@@ -150,6 +129,7 @@ def _dispatch(
     render_context: dict | None = None,
     *,
     fidelity: Any | None = None,
+    host_sessions: bool = False,
 ) -> Any:
     """Build an Operation and dispatch it through the format protocol.
 
@@ -157,6 +137,10 @@ def _dispatch(
     Uses serve_fmt (serialization layer) so the JSON wire contract is
     owned by serialization/; html_routes deliberately uses output/ for
     fragment rendering.
+
+    ``host_sessions`` lets the caveat producers read the server host's live
+    session files (``ProducerContext.host_sessions``); off unless the route
+    says the caller may see them.
 
     Catches exceptions and returns a structured JSON error response
     instead of letting raw tracebacks propagate as 500 errors.
@@ -199,7 +183,9 @@ def _dispatch(
             from siftd.api.caveats import ProducerContext, run_producers
             from siftd.paths import db_path as default_db_path
 
-            ctx = ProducerContext(db_path=params.get("db_path") or db or default_db_path())
+            ctx = ProducerContext(
+                db_path=params.get("db_path") or db or default_db_path(), host_sessions=host_sessions,
+            )
             try:
                 findings = run_producers(op, result, ctx)
             finally:
@@ -294,6 +280,7 @@ def index() -> dict:
             {"method": "GET", "path": "/api/v1/conversations/{id}", "description": "Get conversation detail"},
             {"method": "GET", "path": "/api/v1/search", "description": "Semantic + FTS search"},
             {"method": "GET", "path": "/api/v1/stats", "description": "Database statistics"},
+            {"method": "GET", "path": "/api/v1/stats/economy", "description": "Token and cost economy, cache dividend, tool errors"},
             {"method": "GET", "path": "/api/v1/workspaces", "description": "List workspaces"},
             {"method": "GET", "path": "/api/v1/workspaces/{id}", "description": "Workspace detail by ULID"},
             {"method": "GET", "path": "/api/v1/tags", "description": "List tags with counts"},
@@ -301,17 +288,30 @@ def index() -> dict:
             {"method": "POST", "path": "/api/v1/tag", "description": "Apply, remove, rename, or delete tags"},
             {"method": "POST", "path": "/api/v1/sessions/{id}/tags", "description": "Queue a pending tag for a live session"},
             {"method": "GET", "path": "/api/v1/events/{id}", "description": "Get a single event by ID"},
+            {"method": "GET", "path": "/api/v1/atlas", "description": "Every conversation on one sheet by meaning, its places named"},
+            {"method": "GET", "path": "/api/v1/conversations/{id}/related", "description": "A conversation's nearest neighbours by meaning"},
+            {"method": "GET", "path": "/api/v1/conversations/{id}/files", "description": "The files a conversation touched, and who else touched them"},
         ],
     }
 
 
 @get("/api/v1/health", opt={"no_auth": True}, sync_to_thread=True)
-def health(db_path: Path) -> dict:
-    """Health check — returns DB status."""
+def health(db_path: Path, auth_config: dict | None = None) -> dict:
+    """Health check — returns DB status.
+
+    Served without a token, so on a server with auth it leaves out the
+    archive's conversation count and size: those describe every owner's
+    conversations (the shell's footer drops them under auth for the same
+    reason). Without auth the answer is unchanged.
+    """
     from siftd.api import get_health_status
     from siftd.serialization import serialize_health_status
 
-    return serialize_health_status(get_health_status(db_path))
+    body = serialize_health_status(get_health_status(db_path))
+    if auth_config:
+        body.pop("conversations", None)
+        body.pop("db_size_bytes", None)
+    return body
 
 
 @get("/api/v1/stats", sync_to_thread=True)
@@ -319,12 +319,39 @@ def stats_route(request: Request, db_path: Path) -> dict | Response:
     """Return database statistics, read through the process-local per-owner cache."""
     from siftd.api.stats import get_cached_stats
 
-    owner = _effective_owner(request, None)
+    owner = owner_filter(request, Access.READ)
 
-    def stats_read():
+    def stats_read(owner: str | None = None):
         return get_cached_stats(db_path, owner=owner)
 
-    return _dispatch("/api/v1/stats", "GET", stats_read, {}, "stats", db_path)
+    # ``owner`` rides the params like every other route's, so the caveat
+    # channel's owner guard (api/caveats.py run_producers) sees it.
+    return _dispatch("/api/v1/stats", "GET", stats_read, {"owner": owner}, "stats", db_path)
+
+
+@get("/api/v1/stats/economy", sync_to_thread=True)
+def stats_economy_route(
+    request: Request,
+    db_path: Path,
+    model: str | None = Parameter(query="model", default=None),
+    workspace_id: str | None = Parameter(query="workspace_id", default=None),
+) -> dict | Response:
+    """The usage economy: tokens and cost by class, cache dividend, tool errors, rhythm.
+
+    ``model`` scopes to one canonical model name (as ``/api/v1/stats`` lists
+    them) and ``workspace_id`` to one workspace's ULID; both optional. Owner-scoped
+    like every other read, and read through the same per-owner cache as stats.
+    """
+    from siftd.api.stats import get_cached_economy
+
+    owner = owner_filter(request, Access.READ)
+    return _dispatch(
+        "/api/v1/stats/economy", "GET", get_cached_economy,
+        {"db_path": db_path, "owner": owner,
+         "model_name": model if isinstance(model, str) and model else None,
+         "workspace_id": workspace_id if isinstance(workspace_id, str) and workspace_id else None},
+        "economy", db_path,
+    )
 
 
 @get("/api/v1/workspaces", sync_to_thread=True)
@@ -336,10 +363,10 @@ def workspaces_route(
     """List workspaces with conversation counts."""
     from siftd.api.stats import list_workspaces
 
-    owner = _effective_owner(request, None)
+    owner = owner_filter(request, Access.READ)
     return _dispatch(
         "/api/v1/workspaces", "GET", list_workspaces,
-        {"db_path": db_path, "n": n, "owner": owner},
+        {"db_path": db_path, "n": n, "owner": owner, "viewer": viewer(request)},
         "workspaces", db_path,
     )
 
@@ -354,7 +381,7 @@ def workspace_detail_route(
 
     Mirrors /api/v1/conversations/{id}: the master list is /api/v1/workspaces,
     this is the per-entity detail (stat grid + by-model mix + recent sessions).
-    404 when no workspace has that id. Owner-scoped via the effective owner.
+    404 when no workspace has that id. Owner-scoped through the owner filter.
 
     Routed through ``_dispatch`` (like the sibling detail/list routes) so it
     shares the structured-error envelope and caveat-channel plumbing; the 404
@@ -362,7 +389,7 @@ def workspace_detail_route(
     """
     from siftd.api.stats import workspace_detail
 
-    owner = _effective_owner(request, None)
+    owner = owner_filter(request, Access.READ)
     fidelity = _fidelity_from_visible(None, depth=2)
     return _dispatch(
         "/api/v1/workspaces/{id}", "GET", workspace_detail,
@@ -390,12 +417,12 @@ def tags_route(
     since, before = _date_bounds(since, before)
     from siftd.api.tags import list_tags
 
-    owner = _effective_owner(request, None)
+    owner = owner_filter(request, Access.READ)
     fidelity = _fidelity_from_visible(visible)
     return _dispatch(
         "/api/v1/tags", "GET", list_tags,
         {"db_path": db_path, "since": since, "before": before, "owner": owner,
-         "fidelity": fidelity},
+         "viewer": viewer(request), "fidelity": fidelity},
         "tags", db_path, fidelity=fidelity,
     )
 
@@ -422,10 +449,8 @@ async def tag_write_route(request: Request, db_path: Path) -> dict | Response:
         serialize_delete_result,
         serialize_rename_result,
     )
-    from siftd.serve.auth import require_write
 
-    require_write(request)
-    owner = _effective_owner(request, None)
+    owner = owner_filter(request, Access.ANNOTATE)
 
     import json as json_mod
 
@@ -487,7 +512,7 @@ async def tag_write_route(request: Request, db_path: Path) -> dict | Response:
 
     record_audit_event(
         db_path=db_path,
-        actor=_actor_identity(request),
+        actor=actor_identity(request),
         action=f"tag.{action}",
         target_type=str(body.get("entity_type", "conversation"))
         if action in ("apply", "remove")
@@ -517,7 +542,7 @@ def event_detail_route(
     # auth middleware only authenticates, it does not scope reads. A
     # cross-owner event resolves to None below and surfaces as 404 (not 403),
     # so existence isn't leaked across tenants.
-    owner = _effective_owner(request, None)
+    owner = owner_filter(request, Access.READ)
 
     try:
         detail = get_event(
@@ -552,8 +577,11 @@ async def session_queue_tag_route(
 
     from siftd.api import open_database, record_audit_event
     from siftd.api.sessions import queue_tag as _queue_tag
-    from siftd.serve.auth import require_write
-
+    # Write, not annotate. A queued tag names a harness session id, not a
+    # conversation the caller can read, and is stored with no owner; the drain
+    # (ingest, `siftd doctor fix --pending-tags`) applies it to whichever
+    # conversation that session is, anyone's. Until queued tags are bound to
+    # the caller this stays with the scope that may push.
     require_write(request)
 
     import json as json_mod
@@ -612,7 +640,7 @@ async def session_queue_tag_route(
 
     record_audit_event(
         db_path=db_path,
-        actor=_actor_identity(request),
+        actor=actor_identity(request),
         action="session.queue_tag",
         target_type="session",
         target=session_id,
@@ -662,7 +690,8 @@ def export_route(
     since, before = _date_bounds(since, before)
     from painted import Fidelity
 
-    owner = _effective_owner(request, owner)
+    opener = viewer(request, owner)
+    owner = owner_filter(request, Access.READ, owner)
 
     if format is not None:
         from siftd.api.export import export_document
@@ -684,7 +713,7 @@ def export_route(
              "id": id, "last": last, "n": n,
              "workspace": workspace, "tag": tag, "no_tag": no_tag,
              "tag_kind": tag_kind, "since": since, "before": before,
-             "search": search, "view": view, "db_path": db_path, "owner": owner},
+             "search": search, "view": view, "db_path": db_path, "owner": owner, "viewer": opener},
             "export-artifact", db_path,
             fidelity=fidelity,
         )
@@ -700,7 +729,7 @@ def export_route(
         {"fidelity": fidelity, "id": id, "workspace": workspace,
          "since": since,
          "before": before, "tag": tag, "no_tag": no_tag, "tag_kind": tag_kind,
-         "n": n, "db_path": db_path, "owner": owner},
+         "n": n, "db_path": db_path, "owner": owner, "viewer": opener},
         "export", db_path,
         fidelity=fidelity,
     )
@@ -767,9 +796,13 @@ async def push(request: Request, db_path: Path) -> Response | dict:
     per-app lock, and the stats refresh — the one cost that is not part of the
     merge — is scheduled instead of awaited.
     """
-    from siftd.serve.auth import require_write
-
     require_write(request)
+    # Ownership is recorded here and only here, under the pusher's own
+    # identity: the door never widens SYNC, and with auth on it always names
+    # the caller (an identity that names nobody is refused). Only without auth
+    # does the advisory X-Siftd-Identity header name the pusher, for the log.
+    pusher = owner_filter(request, Access.SYNC)
+    identity = pusher if pusher is not None else (request.headers.get("x-siftd-identity") or ANONYMOUS)
 
     tmp_path: Path | None = None
     handed_off = False
@@ -794,7 +827,6 @@ async def push(request: Request, db_path: Path) -> Response | dict:
 
         from siftd.ids import ulid
 
-        identity = _get_push_identity(request)
         push_id = ulid()
         source_ip = _client_ip(request)
 
@@ -893,7 +925,7 @@ def pull(
     since, before = _date_bounds(since, before)
     from siftd.api.sync import SYNC_HTTP_CHUNK_SIZE
 
-    owner = _effective_owner(request, owner)
+    owner = owner_filter(request, Access.SYNC, owner)
 
     if dry_run:
         # Count-only path — never creates a slice file.
@@ -917,10 +949,15 @@ def pull(
         )
         conversations = len(convs)
 
+        # The file's size, scaled by the share the filters keep of the
+        # conversations this owner filter reaches. Never of the whole archive:
+        # with the file size (which /api/v1/stats reports) that count would tell
+        # an owner-scoped caller how many conversations everyone else has. With
+        # other owners in the file the estimate errs high.
         estimated_size = 0
         try:
             db_size = db_path.stat().st_size
-            total_count = len(list_conversations(fidelity=count_fidelity, db_path=db_path, n=0))
+            total_count = len(list_conversations(fidelity=count_fidelity, db_path=db_path, n=0, owner=owner))
             if total_count > 0:
                 estimated_size = (db_size * conversations) // total_count
         except Exception:
@@ -1025,6 +1062,11 @@ def conversation_detail(
     anchor_value: str | None = Parameter(query="anchor_value", default=None),
     window_start: int | None = Parameter(query="window_start", default=None),
     window_end: int | None = Parameter(query="window_end", default=None),
+    # Opt-in enrichment, comma-separated: ``lineage`` adds the parent edges and
+    # the sub-agent's type and description, as on the listing row; ``metrics``
+    # adds ``turn_metrics`` (every turn's time, tokens, context, cost and calls)
+    # and the element ``tags`` of each narrative tool call.
+    visible: str | None = Parameter(query="visible", default=None),
 ) -> dict | Response:
     """Get a single conversation by ID (supports prefix match).
 
@@ -1037,12 +1079,14 @@ def conversation_detail(
 
     from siftd.api.conversations import get_conversation
 
-    visible: set[str] = {"text"}
+    visible_tags: set[str] = {"text"}
     if include_thinking:
-        visible.add("thinking")
+        visible_tags.add("thinking")
     if include_tool_content:
-        visible.add("tools")
-    fidelity = Fidelity(depth=3, visible=frozenset(visible))
+        visible_tags.add("tools")
+    if isinstance(visible, str):
+        visible_tags |= {t.strip() for t in visible.split(",")} & {"lineage", "metrics"}
+    fidelity = Fidelity(depth=3, visible=frozenset(visible_tags))
 
     # Coerce anchor_value: int for at_turn, str for around, None otherwise.
     coerced_value: int | str | None = anchor_value
@@ -1055,17 +1099,76 @@ def conversation_detail(
                 status_code=400,
             )
 
-    owner = _effective_owner(request, None)
+    owner = owner_filter(request, Access.READ)
     # Pass the detail template path (not the list path) so _dispatch's OpSpec
     # lookup resolves the conversations-detail spec (not_found_on_none=True).
     return _dispatch(
         "/api/v1/conversations/{id}", "GET", get_conversation,
         {"id": id, "fidelity": fidelity, "db_path": db_path,
-         "tool_filter": tool_filter, "owner": owner,
+         "tool_filter": tool_filter, "owner": owner, "viewer": viewer(request),
          "anchor": anchor, "anchor_value": coerced_value,
-         "window_start": window_start, "window_end": window_end},
+         "window_start": window_start, "window_end": window_end,
+         "record_open": not isinstance(anchor, str)},
         "detail", db_path,
         fidelity=fidelity,
+    )
+
+
+@get("/api/v1/atlas", sync_to_thread=True)
+def atlas_route(request: Request, db_path: Path) -> dict | Response:
+    """Every conversation the caller may see, set down on one sheet by meaning, its places named.
+
+    Read-only. A missing, empty or old index is a 200 whose ``status`` says so
+    (``no_index``, ``empty``, ``needs_rebuild``) with a ``hint``; a large cold
+    survey answers ``building`` while it is computed off the request.
+    """
+    from siftd.api.atlas import get_atlas
+
+    owner = owner_filter(request, Access.READ)
+    return _dispatch("/api/v1/atlas", "GET", get_atlas, {"db_path": db_path, "owner": owner}, "atlas", db_path)
+
+
+@get("/api/v1/conversations/{id:str}/related", sync_to_thread=True)
+def conversation_related(
+    request: Request,
+    db_path: Path,
+    id: str,
+    n: int = Parameter(query="n", default=12),
+    kin: str = Parameter(query="kin", default="flag"),
+) -> dict | Response:
+    """A conversation's nearest conversations by meaning, on the atlas's vectors.
+
+    ``n`` (1 to 50, default 12); ``kin=flag`` (default) names each neighbour's
+    relation (``parent``, ``child``, ``fork``, ``sibling``), ``kin=exclude``
+    leaves kin out. 404 for an unknown id; 200 with ``related: []`` and a
+    ``status`` when there are no vectors.
+    """
+    from siftd.api.atlas import related_conversations
+
+    owner = owner_filter(request, Access.READ)
+    return _dispatch(
+        "/api/v1/conversations/{id}/related", "GET", related_conversations,
+        {"id": id, "db_path": db_path, "n": n, "kin": kin, "owner": owner},
+        "related", db_path,
+    )
+
+
+@get("/api/v1/conversations/{id:str}/files", sync_to_thread=True)
+def conversation_files_route(request: Request, db_path: Path, id: str) -> dict | Response:
+    """The files a conversation read, edited and wrote, at which turns, and the conversations that touched them too.
+
+    Its own files answer at once; ``shared`` comes from a path index that a
+    large archive builds off the request (``shared_status: "building"``
+    meanwhile). ``coverage`` says whether its harness records file calls at all.
+    404 for an unknown id.
+    """
+    from siftd.api.files import conversation_files
+
+    owner = owner_filter(request, Access.READ)
+    return _dispatch(
+        "/api/v1/conversations/{id}/files", "GET", conversation_files,
+        {"id": id, "db_path": db_path, "owner": owner},
+        "files", db_path,
     )
 
 
@@ -1073,6 +1176,7 @@ def conversation_detail(
 def conversation_list(
     request: Request,
     db_path: Path,
+    live_enabled: bool = False,
     workspace: str | None = Parameter(query="workspace", default=None),
     since: str | None = Parameter(query="since", default=None),
     before: str | None = Parameter(query="before", default=None),
@@ -1094,6 +1198,21 @@ def conversation_list(
     # docs/dev/delegation-contract.md + tests/test_op_route_parity.py).
     include_thinking: bool = Parameter(query="include_thinking", default=False),
     include_tool_content: bool = Parameter(query="include_tool_content", default=False),
+    # Opt-in row enrichments, comma-separated (see _fidelity_from_visible):
+    # ``opening`` adds the person's first words, cut to a line; ``harness`` the
+    # name of the tool that produced it; ``lineage`` its parent edges and agent
+    # type/description; ``timing`` its end, branch and tool-call counts;
+    # ``economy`` its tokens and cost by class and its cache dividend. Any mix:
+    # ``visible=opening,harness,lineage,timing,economy``.
+    visible: str | None = Parameter(query="visible", default=None),
+    # ``fields=id`` answers only the ids of the matching conversations, newest
+    # first (or oldest, with ``oldest``), as ``{"conversations": [{"id": ...}]}``:
+    # for a client that filters by id and reads no row. It ignores ``visible``.
+    fields: str | None = Parameter(query="fields", default=None),
+    # ``omit=token_coverage`` leaves each row's ``token_coverage`` out and skips
+    # the read that counts it (a pass over every response). Without it the rows
+    # are unchanged. No other value is accepted.
+    omit: str | None = Parameter(query="omit", default=None),
 ) -> dict | Response:
     """List conversations with filtering."""
     since, before = _date_bounds(since, before)
@@ -1102,9 +1221,20 @@ def conversation_list(
     from siftd.api.conversations import list_conversations
 
     del include_thinking, include_tool_content  # accepted-but-unused; see signature comment
-    fidelity = Fidelity(depth=3)
+    # No ``visible`` keeps the Fidelity this route has always built. (A direct
+    # call that omits it passes Litestar's Parameter default, not a string.)
+    asked = visible if isinstance(visible, str) and visible else None
+    fidelity = _fidelity_from_visible(asked, depth=3) if asked else Fidelity(depth=3)
+    if isinstance(omit, str) and omit:
+        if omit != "token_coverage":
+            return Response(content={"error": f"omit must be 'token_coverage', got {omit!r}"}, status_code=400)
+        fidelity = Fidelity(depth=fidelity.depth, visible=fidelity.visible | {"no_token_coverage"})
+    if isinstance(fields, str) and fields:
+        if fields != "id":
+            return Response(content={"error": f"fields must be 'id', got {fields!r}"}, status_code=400)
+        fidelity = Fidelity(depth=1, visible=frozenset({"text", "ids"}))
 
-    owner = _effective_owner(request, owner)
+    owner = owner_filter(request, Access.READ, owner)
     return _dispatch(
         "/api/v1/conversations", "GET", list_conversations,
         {"fidelity": fidelity, "db_path": db_path, "workspace": workspace, "model": model,
@@ -1114,6 +1244,10 @@ def conversation_list(
          "n": n, "oldest": oldest, "owner": owner},
         "list", db_path,
         fidelity=fidelity,
+        # The active-sessions caveat counts the host's live sessions, which
+        # belong to nobody: only for a caller the door leaves unfiltered, and
+        # only where live endpoints are allowed at all.
+        host_sessions=live_enabled and owner is None,
     )
 
 
@@ -1157,6 +1291,8 @@ def search_route(
     full: bool = Parameter(query="full", default=False),
     around: str | None = Parameter(query="around", default=None),
     turns: str | None = Parameter(query="turns", default=None),
+    # False runs the search and writes no search-log row (a draft, not a committed search).
+    log: bool = Parameter(query="log", default=True),
 ) -> dict | Response:
     """Semantic + FTS search against team DB."""
     since, before = _date_bounds(since, before)
@@ -1165,6 +1301,7 @@ def search_route(
             EmbeddingsRequiredError,
             resolve_search_mode,
             search_view,
+            semantic_index,
         )
     except ImportError:
         return Response(
@@ -1172,19 +1309,16 @@ def search_route(
             status_code=501,
         )
 
-    owner = _effective_owner(request, owner)
+    searcher = viewer(request, owner)
+    owner = owner_filter(request, Access.READ, owner)
 
-    # Resolve the engine and report the concrete value back via the envelope.
-    # embeddings_available comes through the api boundary (serve must not import
-    # siftd.embeddings directly — see tests/architecture/test_imports.py).
-    from siftd.api import embeddings_available
-    from siftd.paths import embeddings_db_path
-
-    has_embed = embeddings_available() and embeddings_db_path().exists()
+    # Resolve the engine on the served database's own index and report the
+    # concrete value back via the envelope.
+    index = semantic_index(db_path)
     if requested_mode is None:
         requested_mode = mode
     try:
-        mode = resolve_search_mode(mode, has_embeddings=has_embed)
+        mode = resolve_search_mode(mode, has_embeddings=index.path is not None)
     except EmbeddingsRequiredError as e:
         return Response(
             content={"error": f"mode {e.mode!r} requires embeddings (configure embed.backend and run 'siftd embed')"},
@@ -1195,7 +1329,7 @@ def search_route(
     try:
         return _dispatch(
             "/api/v1/search", "GET", search_view,
-            {"q": q, "db_path": db_path, "n": n, "recall": recall,
+            {"q": q, "db_path": db_path, "embed_db": index.path, "n": n, "recall": recall,
              "mode": mode, "requested_mode": requested_mode, "workspace": workspace,
              "model": model, "since": since, "before": before,
              "exclude_active": exclude_active,
@@ -1205,13 +1339,13 @@ def search_route(
              "tag": tag, "all_tags": all_tags,
              "no_tag": no_tag, "tag_kind": tag_kind,
              "include_derivative": include_derivative,
-             "owner": owner, "tool": tool, "tool_tag": tool_tag,
+             "owner": owner, "viewer": searcher, "tool": tool, "tool_tag": tool_tag,
              "raw_fts": raw_fts,
              # Recipe controls — search_view runs the post-processing recipe.
              "view": view, "sort": sort, "select": select,
              "threshold": threshold, "full": full,
              "around": around, "turns": turns,
-             "issuer": "web"},
+             "issuer": "web", "log": log is not False},
             "search", db_path,
             render_context={"mode": mode},
         )
@@ -1228,22 +1362,6 @@ def search_route(
 # ---------------------------------------------------------------------------
 # Attribution helpers
 # ---------------------------------------------------------------------------
-
-
-def _get_push_identity(request: Request) -> str:
-    """Extract user identity from auth middleware or header fallback."""
-    # From auth middleware (if enabled)
-    try:
-        user = request.user
-    except Exception:
-        user = None
-    if user and hasattr(user, "sub") and user.sub != "anonymous":
-        return user.sub
-    # Fallback: explicit header (for --no-auth setups)
-    header_identity = request.headers.get("x-siftd-identity")
-    if header_identity:
-        return header_identity
-    return "anonymous"
 
 
 def _record_push_log(

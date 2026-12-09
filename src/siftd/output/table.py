@@ -221,7 +221,7 @@ def print_table(
         columns, rows, width=width, as_ascii=ascii_mode,
         keep_tail=keep_tail, drop_order=drop_order,
     )
-    print_block(block, use_ansi=should_use_ansi())
+    print_block(block, use_ansi=should_use_ansi(), no_color=False)
 
 
 def _fit_columns(

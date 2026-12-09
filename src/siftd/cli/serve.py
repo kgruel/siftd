@@ -93,6 +93,9 @@ def cmd_serve(args) -> int:
     else:
         allow_live_endpoints = str(live_cfg).strip().lower() in ("1", "true", "yes", "on")
 
+    ui_dir = getattr(args, "ui", None) or get_config("serve.ui_dir")
+    ui_kwargs = {"ui_dir": Path(str(ui_dir)).expanduser()} if ui_dir else {}
+
     try:
         app = create_app(
             db_path=db_path,
@@ -100,6 +103,7 @@ def cmd_serve(args) -> int:
             request_max_body_size=request_max_body_size,
             rate_limit_per_minute=rate_limit_per_minute,
             allow_live_endpoints=allow_live_endpoints,
+            **ui_kwargs,
         )
     except ValueError as e:
         status.error(f"invalid configuration — {e}")
@@ -131,6 +135,7 @@ def cmd_serve(args) -> int:
             ("url", [(f"http://{host}:{port}/", domain_styles().identifier)]),
             ("db", str(db_path)),
             ("auth", auth_state),
+            *([("ui", str(ui_kwargs["ui_dir"]))] if ui_kwargs else []),
         ]
     )
     print_block(banner, sys.stderr, use_ansi=should_use_ansi(sys.stderr))
@@ -178,6 +183,11 @@ def build_serve_parser(subparsers) -> None:
     parser.add_argument(
         "--no-auth", action="store_true",
         help="Disable authentication (development only)",
+    )
+    parser.add_argument(
+        "--ui", metavar="DIR",
+        help="Serve the prebuilt web UI in DIR at / in place of the built-in "
+             "one (experimental; build it with ./dev ui)",
     )
     parser.add_argument(
         "--unsafe-public-no-auth", action="store_true",

@@ -11,7 +11,17 @@ pytestmark = pytest.mark.serve
 
 from litestar.exceptions import NotAuthorizedException
 
-from siftd.serve.auth import UserIdentity, _parse_scope_string, create_auth_middleware, require_write
+from siftd.serve.auth import (
+    Access,
+    ScopePolicy,
+    UserIdentity,
+    _parse_scope_string,
+    actor_identity,
+    create_auth_middleware,
+    owner_filter,
+    require_write,
+    viewer,
+)
 
 
 def _run(coro):
@@ -217,10 +227,10 @@ def test_validate_introspection_cache_path_also_rejects_missing_claim():
     from siftd.serve.auth import _identity_from_introspection
 
     with pytest.raises(NotAuthorizedException, match="identity claim"):
-        _identity_from_introspection({"active": True}, "username")
+        _identity_from_introspection({"active": True}, "username", ScopePolicy())
     # Empty string also rejected.
     with pytest.raises(NotAuthorizedException, match="identity claim"):
-        _identity_from_introspection({"username": ""}, "username")
+        _identity_from_introspection({"username": ""}, "username", ScopePolicy())
 
 
 def test_validate_oidc_rejects_empty_identity_claim(monkeypatch):
@@ -458,6 +468,71 @@ def test_parse_scope_string():
     assert _parse_scope_string(["read", "write"]) == frozenset({"read", "write"})
 
 
+@pytest.mark.parametrize(("claim", "scopes"), [
+    # RFC 6749 delimits scopes by SP alone: any other whitespace is part of a name,
+    # so "openid<TAB>r" is one name, never a grant of "r".
+    ("a  b\tc\n", {"a", "b\tc\n"}),
+    ("openid\u00a0siftd:read-all", {"openid\u00a0siftd:read-all"}),
+    (" a ", {"a"}),
+    (["a", 1, None, "", "b"], {"a", "b"}),
+    (5, set()),
+    ({"a": True}, set()),
+    (True, set()),
+])
+def test_a_scope_claim_of_any_shape_parses_to_exact_names(claim, scopes):
+    """Exact names, never a 500: an odd claim carries no scopes rather than failing the request."""
+    assert _parse_scope_string(claim) == scopes
+    from siftd.serve.auth import _identity_from_introspection
+
+    assert _identity_from_introspection({"username": "u", "scope": claim}, "username", ScopePolicy()).scopes == scopes
+
+
+@pytest.mark.parametrize(("claims", "token", "scopes"), [
+    (["scope"], {"scope": "a b", "roles": ["r"]}, {"a", "b"}),
+    (["scope", "roles"], {"scope": "a", "roles": ["r", "a"]}, {"a", "r"}),
+    (["roles"], {"scope": "a", "roles": "r  s"}, {"r", "s"}),  # a string splits on spaces
+    (["roles"], {"roles": ["r s", "t"]}, {"r s", "t"}),  # a list entry is one whole name
+    (["roles", "groups"], {"roles": 5, "groups": ["g"]}, {"g"}),  # junk in one claim spoils no other
+    (["roles", "groups"], {"roles": [["r"], {"r": 1}, None, True, 2], "groups": None}, set()),
+    (["roles"], {}, set()),
+])
+def test_a_policys_scopes_are_every_name_its_scope_claims_carry(claims, token, scopes):
+    assert ScopePolicy.from_config({"scope_claims": claims}).scopes_in(token) == scopes
+
+
+def test_introspection_reads_the_scope_claims_fresh_and_cached(monkeypatch):
+    """The reply is cached whole, and its scopes are read from it the same way on every hit."""
+    posts = []
+
+    class _Resp:
+        status_code = 200
+
+        def json(self):
+            return {"active": True, "username": "u", "scope": "openid", "roles": ["siftd-auditor"]}
+
+    class _Client:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *a):
+            return False
+
+        async def post(self, url, **kwargs):
+            posts.append(url)
+            return _Resp()
+
+    class _HTTPX:
+        AsyncClient = _Client
+
+    monkeypatch.setitem(sys.modules, "httpx", _HTTPX)
+    MW = create_auth_middleware({"introspection_url": "https://idp/introspect", "scope_claims": ["roles"]})
+    mw = object.__new__(MW)
+    fresh = _run(mw._validate_introspection("tok"))
+    cached = _run(mw._validate_introspection("tok"))
+    assert len(posts) == 1
+    assert fresh.scopes == cached.scopes == {"siftd-auditor"}
+
+
 def test_required_scopes_rejects_missing():
     MW = create_auth_middleware({"static_token": "tok", "required_scopes": ["siftd:read"]})
     mw = object.__new__(MW)
@@ -502,43 +577,167 @@ def test_require_write_rejects_anonymous_when_auth_on():
         require_write(request)
 
 
+def _granted(sub="u", scopes=(), **config):
+    """A caller as the middleware hands it on: scopes, then the policy's permissions."""
+    return ScopePolicy.from_config(config).grant(UserIdentity(sub=sub, scopes=frozenset(scopes)))
+
+
 def test_require_write_allows_when_no_write_scopes_configured():
     """Auth configured but no write_scopes — all authenticated users can write."""
-    import siftd.serve.auth as auth_mod
-    old = auth_mod._write_scopes
-    auth_mod._write_scopes = frozenset()
-    try:
-        request = SimpleNamespace(user=UserIdentity(sub="u", scopes=frozenset({"siftd:read"})))
-        require_write(request)  # should not raise
-    finally:
-        auth_mod._write_scopes = old
+    require_write(SimpleNamespace(user=_granted(scopes={"siftd:read"})))  # should not raise
 
 
 def test_require_write_rejects_missing_scope():
     """Write scopes configured — user without them gets 403."""
     from litestar.exceptions import PermissionDeniedException
 
-    import siftd.serve.auth as auth_mod
-    old = auth_mod._write_scopes
-    auth_mod._write_scopes = frozenset({"siftd:write"})
-    try:
-        request = SimpleNamespace(user=UserIdentity(sub="u", scopes=frozenset({"siftd:read"})))
-        with pytest.raises(PermissionDeniedException, match="Insufficient scope"):
-            require_write(request)
-    finally:
-        auth_mod._write_scopes = old
+    request = SimpleNamespace(user=_granted(scopes={"siftd:read"}, write_scopes=["siftd:write"]))
+    with pytest.raises(PermissionDeniedException, match="Insufficient scope"):
+        require_write(request)
 
 
 def test_require_write_allows_with_scope():
     """User with write scope passes."""
-    import siftd.serve.auth as auth_mod
-    old = auth_mod._write_scopes
-    auth_mod._write_scopes = frozenset({"siftd:write"})
-    try:
-        request = SimpleNamespace(user=UserIdentity(sub="u", scopes=frozenset({"siftd:read", "siftd:write"})))
-        require_write(request)  # should not raise
-    finally:
-        auth_mod._write_scopes = old
+    request = SimpleNamespace(user=_granted(scopes={"siftd:read", "siftd:write"}, write_scopes=["siftd:write"]))
+    require_write(request)  # should not raise
+
+
+def test_an_identity_not_granted_by_a_policy_permits_nothing():
+    from litestar.exceptions import PermissionDeniedException
+
+    with pytest.raises(PermissionDeniedException):
+        require_write(SimpleNamespace(user=UserIdentity(sub="u", scopes=frozenset({"siftd:write"}))))
+
+
+# --- The owner door ---
+
+
+@pytest.mark.parametrize("access", list(Access))
+def test_owner_filter_with_auth_off_is_the_requested_owner(access):
+    assert owner_filter(SimpleNamespace(), access, "bob") == "bob"
+    assert owner_filter(SimpleNamespace(), access) is None
+
+
+@pytest.mark.parametrize("access", list(Access))
+def test_owner_filter_with_auth_on_is_the_caller_whatever_was_requested(access):
+    request = SimpleNamespace(user=_granted(sub="alice"))
+    assert owner_filter(request, access, "bob") == "alice"
+
+
+@pytest.mark.parametrize("sub", ["anonymous", ""])
+@pytest.mark.parametrize("access", list(Access))
+def test_owner_filter_refuses_a_caller_with_no_identity(access, sub):
+    """`anonymous` (no token) or an empty identity owns nothing: refused, never shown everything."""
+    from litestar.exceptions import PermissionDeniedException
+
+    request = SimpleNamespace(user=_granted(sub=sub, scopes={"r", "w"}, **_FULL_POLICY))
+    with pytest.raises(PermissionDeniedException, match="Authentication required"):
+        owner_filter(request, access, "bob")
+    with pytest.raises(PermissionDeniedException, match="Authentication required"):
+        require_write(request)
+    with pytest.raises(PermissionDeniedException, match="Authentication required"):
+        viewer(request, "bob")
+
+
+def test_viewer_is_the_caller_and_with_auth_off_the_requested_owner():
+    reader_of_all = SimpleNamespace(user=_granted(sub="bob", scopes={"r"}, **_FULL_POLICY))
+    assert owner_filter(reader_of_all, Access.READ, "alice") == "alice"
+    assert viewer(reader_of_all, "alice") == "bob"
+    assert viewer(SimpleNamespace(), "alice") == "alice"
+    assert viewer(SimpleNamespace()) is None
+
+
+@pytest.mark.parametrize(("annotate_scopes", "refusal"), [
+    # Unset, tagging is write's, and a refusal reads as it did before annotate existed.
+    ([], "Insufficient scope for write operation"),
+    (["siftd:annotate"], "Insufficient scope for tagging"),
+])
+def test_annotate_needs_the_tagging_permission_and_read_does_not(annotate_scopes, refusal):
+    from litestar.exceptions import PermissionDeniedException
+
+    reader = SimpleNamespace(user=_granted(
+        sub="bob", scopes={"siftd:read"}, write_scopes=["siftd:write"], annotate_scopes=annotate_scopes,
+    ))
+    assert owner_filter(reader, Access.READ) == "bob"
+    with pytest.raises(PermissionDeniedException) as refused:
+        owner_filter(reader, Access.ANNOTATE)
+    assert refused.value.detail == refusal
+
+
+_FULL_POLICY = {"write_scopes": ["w"], "annotate_scopes": ["a"], "read_all_scopes": ["r"]}
+
+
+@pytest.mark.parametrize(("scopes", "may_write", "may_annotate", "reads_all"), [
+    ((), False, False, False),
+    (("w",), True, True, False),
+    (("a",), False, True, False),
+    (("r",), False, False, True),
+    (("r", "a"), False, True, True),
+    (("w", "r"), True, True, True),
+    (("W", "a:x", "r "), False, False, False),  # exact names only
+])
+def test_a_policy_grants_by_exact_membership(scopes, may_write, may_annotate, reads_all):
+    who = _granted(scopes=scopes, **_FULL_POLICY)
+    assert (who.may_write, who.may_annotate, who.reads_all) == (may_write, may_annotate, reads_all)
+
+
+def test_unset_lists_keep_the_old_permissions():
+    """No annotate list: tagging is write. No read-all list: nobody reads past their own."""
+    who = _granted(scopes={"a", "r"}, write_scopes=["w"])
+    assert (who.may_write, who.may_annotate, who.reads_all) == (False, False, False)
+    anyone = _granted(scopes=set())
+    assert (anyone.may_write, anyone.may_annotate, anyone.reads_all) == (True, True, False)
+
+
+def test_a_static_token_holds_every_configured_scope():
+    policy = ScopePolicy.from_config({"required_scopes": ["q"], **_FULL_POLICY})
+    assert policy.every_scope == {"q", "w", "a", "r"}
+    assert ScopePolicy.from_config({"write_scopes": ["w"]}).every_scope == {"w"}
+
+
+@pytest.mark.parametrize("access", [Access.READ, Access.ANNOTATE])
+def test_a_reader_of_all_gets_the_requested_owner_as_with_auth_off(access):
+    who = SimpleNamespace(user=_granted(sub="bob", scopes={"r", "a"}, **_FULL_POLICY))
+    assert owner_filter(who, access, "alice") == "alice"
+    assert owner_filter(who, access) is None
+
+
+def test_a_reader_of_all_syncs_only_their_own():
+    who = SimpleNamespace(user=_granted(sub="bob", scopes={"r", "w"}, **_FULL_POLICY))
+    assert owner_filter(who, Access.SYNC, "alice") == "bob"
+    assert owner_filter(who, Access.SYNC) == "bob"
+
+
+def test_reading_all_is_not_tagging():
+    from litestar.exceptions import PermissionDeniedException
+
+    who = SimpleNamespace(user=_granted(sub="bob", scopes={"r"}, **_FULL_POLICY))
+    with pytest.raises(PermissionDeniedException, match="Insufficient scope for tagging"):
+        owner_filter(who, Access.ANNOTATE)
+
+
+def test_annotate_never_satisfies_push():
+    from litestar.exceptions import PermissionDeniedException
+
+    with pytest.raises(PermissionDeniedException, match="Insufficient scope for write"):
+        require_write(SimpleNamespace(user=_granted(scopes={"a", "r"}, **_FULL_POLICY)))
+
+
+def test_an_unexpected_error_reading_the_caller_is_not_auth_off():
+    """Only "no auth middleware" means auth is off; anything else must not fail open."""
+
+    class _Broken:
+        @property
+        def user(self):
+            raise RuntimeError("boom")
+
+    with pytest.raises(RuntimeError):
+        owner_filter(_Broken(), Access.READ, "bob")
+
+
+def test_actor_identity_is_the_caller_or_anonymous():
+    assert actor_identity(SimpleNamespace(user=_granted(sub="alice"))) == "alice"
+    assert actor_identity(SimpleNamespace()) == "anonymous"
 
 
 # --- S3: OIDC error sanitization ---
@@ -966,9 +1165,72 @@ def test_validate_auth_config_delegation_token_gets_targeted_hint():
         validate_auth_config({"delegation_token": "secret"})
 
 
+def test_validate_auth_config_refuses_annotate_without_write():
+    """With write_scopes unset everyone may tag already: an annotate list would grant nothing."""
+    from siftd.serve.auth import validate_auth_config
+
+    with pytest.raises(ValueError, match="annotate_scopes is set without write_scopes"):
+        validate_auth_config({"issuer": "x", "annotate_scopes": ["siftd:annotate"]})
+    validate_auth_config({"issuer": "x", "annotate_scopes": ["a"], "write_scopes": ["w"]})
+    validate_auth_config({"issuer": "x", "read_all_scopes": ["r"]})  # read-all stands alone
+
+
+@pytest.mark.parametrize("key", ["required_scopes", "write_scopes", "annotate_scopes", "read_all_scopes"])
+@pytest.mark.parametrize("value", ["siftd:write", ["siftd write"], [""], [1], {"siftd:write": True}])
+def test_validate_auth_config_refuses_a_scope_list_that_names_no_exact_scopes(key, value):
+    """A bare string would be the set of its characters; a spaced name never matches a token's scope."""
+    from siftd.serve.auth import validate_auth_config
+
+    with pytest.raises(ValueError, match=f"{key} must be a list of scope names"):
+        validate_auth_config({"issuer": "x", "write_scopes": ["w"], key: value})
+
+
+@pytest.mark.parametrize("value", ["roles", [], [""], [1], ["roles", None], {"roles": True}, None])
+def test_validate_auth_config_refuses_scope_claims_that_name_no_claim(value):
+    """A bare string would be the set of its characters; an empty list would read no claim at all."""
+    from siftd.serve.auth import validate_auth_config
+
+    with pytest.raises(ValueError, match="scope_claims must be a non-empty list of claim names"):
+        validate_auth_config({"issuer": "x", "scope_claims": value})
+    validate_auth_config({"issuer": "x", "scope_claims": ["roles"]})
+    validate_auth_config({"issuer": "x", "scope_claims": ["scope", "groups"]})
+    validate_auth_config({"issuer": "x"})  # unset reads `scope`
+
+
+@pytest.mark.parametrize("name", [" ", "\t", " scope", "scope ", "scope\n", "sco\x00pe", "scope ", "​scope"],
+                         ids=repr)
+def test_validate_auth_config_refuses_a_claim_name_that_is_a_typo(name):
+    """A blank or padded name, or one holding a control or invisible character, names no claim an
+    issuer sends: refused at boot, not left to match nothing at runtime."""
+    from siftd.serve.auth import validate_auth_config
+
+    with pytest.raises(ValueError, match="scope_claims must be a non-empty list of claim names"):
+        validate_auth_config({"issuer": "x", "scope_claims": ["scope", name]})
+    # Any other spelling is a claim name as written: inner spaces, dots, non-ASCII letters.
+    validate_auth_config({"issuer": "x", "scope_claims": ["realm_access.roles", "app roles", "rôles"]})
+
+
+def test_validate_auth_config_accepts_lists_of_scope_names():
+    from siftd.serve.auth import validate_auth_config
+
+    validate_auth_config({"issuer": "x", "required_scopes": [], "write_scopes": ["siftd:write", "admin"],
+                          "annotate_scopes": ["siftd:annotate"], "read_all_scopes": ["siftd:read-all"]})
+
+
 def test_create_app_rejects_modeless_auth_config(tmp_path):
     """The preflight runs at the create_app chokepoint, not just per-request."""
     from siftd.serve.app import create_app
 
     with pytest.raises(ValueError, match="names no auth mode"):
         create_app(db_path=tmp_path / "x.db", auth_config={"identity": "local"})
+
+
+@pytest.mark.parametrize("identity", ["", "anonymous", None, 7])
+def test_validate_auth_config_refuses_a_static_identity_that_names_nobody(identity):
+    """An empty identity owned nothing and filtered nothing: its pushes took the client's header."""
+    from siftd.serve.auth import validate_auth_config
+
+    with pytest.raises(ValueError, match="identity must name the static token's owner"):
+        validate_auth_config({"static_token": "s", "identity": identity})
+    validate_auth_config({"static_token": "s"})  # unset is "local"
+    validate_auth_config({"static_token": "s", "identity": "operator"})

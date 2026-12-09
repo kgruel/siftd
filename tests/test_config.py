@@ -124,7 +124,7 @@ class TestSchema:
 
     @pytest.mark.parametrize(
         "key,typ",
-        [("serve.host", "string"), ("ui.theme", "string"), (_L, "list[string]")],
+        [("serve.host", "string"), ("serve.ui_dir", "string"), ("ui.theme", "string"), (_L, "list[string]")],
     )
     def test_match(self, key, typ):
         entry = _match_schema(key)
@@ -253,6 +253,24 @@ class TestConfigCRUD:
         set_config("query.limit", "20")
         content = (config_dir / "config.toml").read_text()
         assert "# My config" in content and "localhost" in content
+
+    def test_set_accepts_the_ui_dir_serve_reads(self, config_dir):
+        set_config("serve.ui_dir", "~/siftd-ui/dist")
+        assert get_config("serve.ui_dir") == "~/siftd-ui/dist"
+
+    @pytest.mark.parametrize("key,value,read_back", [
+        ("serve.rate_limit_per_minute", "0", "0"),
+        ("serve.allow_live_endpoints", "true", "True"),
+        ("serve.trusted_proxies", "10.0.0.1,10.0.0.2", "10.0.0.1,10.0.0.2"),
+    ])
+    def test_set_accepts_the_serve_keys_serve_reads(self, config_dir, capsys, key, value, read_back):
+        from siftd.cli import main
+
+        set_config(key, value)
+        # The string `siftd serve` and `_client_ip` read back through get_config.
+        assert get_config(key) == read_back
+        assert main(["config"]) == 0
+        assert capsys.readouterr().err == ""  # declared: no unknown-key warning
 
     def test_set_rejects_unknown(self, config_dir):
         with pytest.raises(ValueError, match="Unknown config key"):

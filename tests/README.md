@@ -29,6 +29,7 @@ truth from `.github/workflows/ci.yml`, not an aspiration.
 | Serve tests (across `tests/`, `mark.serve`) | HTTP routes, auth, delegation wire parity, Swiss UI renderers, e2e TestClient smoke | `serve` | `./dev test-serve`, `./dev test-all` | `test-with-serve` (3.12) |
 | Slow tests (`mark.slow`) | Tests >10s: real-subprocess sync e2e and similar | `slow` | `./dev test-slow` | `test-slow` (3.12) |
 | `tests/browser_smoke/` (`smoke.py`) | T3 real-browser CSP smoke: headless Chromium over CDP | none — standalone script | `./dev browser-smoke` | **none** — no CI job runs it |
+| `tests/browser_smoke/` (`signin.py`) | Browser sign-in through both web UIs against a fake OIDC issuer on loopback; needs a built Sieve | none — standalone script | `./dev browser-smoke --signin` | **none** — no CI job runs it |
 
 Two caveats worth internalizing. First, every pytest lane job in `ci.yml` is
 unconditional — it runs on pull requests, main pushes, and the publish call
@@ -36,9 +37,12 @@ alike. The `slow` lane was once gated on `github.event_name ==
 'workflow_call'`, which a called workflow never sees (it gets the caller's
 event), so it silently never ran. `tests/test_ci_lanes.py` keeps lane jobs
 unconditional and each CI `-m` expression equal to its `./dev test*` script's
-marker. Second, the browser smoke is a standalone Python script, not a pytest
-marker, and nothing in `ci.yml` invokes it; it is a manual pre-merge check for
-serve UI / CSP work (`docs/dev/serve-browser-testing.md`). `tests/architecture/test_csp_fitness.py`
+marker. Second, the browser smoke and the sign-in check are standalone Python
+scripts, not pytest markers, and nothing in `ci.yml` invokes them; they are
+manual pre-merge checks for serve UI / CSP / sign-in work
+(`docs/dev/serve-browser-testing.md`). The sign-in check's contract half (one
+flow for both UIs, wired in each, public where it must be) is pytest:
+`test_serve_browser_login.py`, in the serve lane. `tests/architecture/test_csp_fitness.py`
 holds the T1/T2 CSP fitness functions that *do* run in CI (they `importorskip`
 litestar, so they execute in the serve/embed installs and skip in the base
 lane).
@@ -117,10 +121,10 @@ docstring so its row is meaningful.
 
 | Directory | Test files | Test functions |
 |-----------|------------|----------------|
-| `tests/` | 233 | 4007 |
+| `tests/` | 243 | 4210 |
 | `tests/adapters/` | 24 | 509 |
-| `tests/architecture/` | 24 | 116 |
-| `tests/cli/` | 32 | 714 |
+| `tests/architecture/` | 28 | 128 |
+| `tests/cli/` | 32 | 715 |
 | `tests/fetch/` | 4 | 41 |
 | `tests/snapshots/` | 1 | 5 |
 
@@ -143,14 +147,15 @@ docstring so its row is meaningful.
 | [test_api_merge_edges.py](test_api_merge_edges.py) | 2 | — |
 | [test_api_migrations_edges.py](test_api_migrations_edges.py) | 2 | — |
 | [test_api_search_capture.py](test_api_search_capture.py) | 10 | Search-log capture at the api/search.py::search_view Operation (S2). |
-| [test_api_search_edges.py](test_api_search_edges.py) | 11 | — |
+| [test_api_search_edges.py](test_api_search_edges.py) | 12 | — |
 | [test_api_search_opens.py](test_api_search_opens.py) | 11 | Opened-signal linkage at api/conversations.py::get_conversation (S3). |
 | [test_api_sessions_edges.py](test_api_sessions_edges.py) | 1 | — |
 | [test_api_slice_edges.py](test_api_slice_edges.py) | 2 | — |
 | [test_api_stats_edges.py](test_api_stats_edges.py) | 2 | — |
 | [test_api_tags_edges.py](test_api_tags_edges.py) | 2 | — |
-| [test_api_tags_mutation.py](test_api_tags_mutation.py) | 13 | — |
+| [test_api_tags_mutation.py](test_api_tags_mutation.py) | 14 | — |
 | [test_assembled_storage.py](test_assembled_storage.py) | 4 | What the assembler produces is what storage can keep, in the order it arrived. |
+| [test_atlas.py](test_atlas.py) | 36 | The atlas survey and related conversations over a tiny embeddings index: statuses, shape, kin, names, caches, owners. |
 | [test_attributes.py](test_attributes.py) | 6 | Tests for storage/attributes.py — set_attribute / get_attributes and downstream consumers. |
 | [test_auth.py](test_auth.py) | 4 | Tests for siftd.api.auth — token acquisition. |
 | [test_auto_index_hook.py](test_auto_index_hook.py) | 25 | Tests for the post-ingest auto-index hook (base lane — collaborators stubbed). |
@@ -167,7 +172,7 @@ docstring so its row is meaningful.
 | [test_ci_lanes.py](test_ci_lanes.py) | 5 | CI runs every local pytest lane, unconditionally, with the same marker. |
 | [test_cli_query.py](test_cli_query.py) | 6 | Tests for siftd query CLI error handling. |
 | [test_compat_ledger.py](test_compat_ledger.py) | 4 | The compat ledger's removal versions are enforced by the release that reaches them. |
-| [test_config.py](test_config.py) | 68 | Tests for config module. |
+| [test_config.py](test_config.py) | 70 | Tests for config module. |
 | [test_content_filters.py](test_content_filters.py) | 38 | Tests for binary content filtering. |
 | [test_conversation_links.py](test_conversation_links.py) | 35 | conversation_links: lineage as a first-class edge, resolved at read time. |
 | [test_credentials.py](test_credentials.py) | 31 | Tests for client-side token acquisition (src/siftd/credentials.py). |
@@ -197,6 +202,7 @@ docstring so its row is meaningful.
 | [test_export.py](test_export.py) | 40 | Tests for the export API and formatter-driven rendering. |
 | [test_export_elements.py](test_export_elements.py) | 7 | WS6: element export (siftd export --view elements --tag X). |
 | [test_file_refs.py](test_file_refs.py) | 4 | — |
+| [test_files.py](test_files.py) | 14 | A conversation's files: the three path spellings, turns, coverage per harness, the shared list and its path index. |
 | [test_findability_review.py](test_findability_review.py) | 6 | — |
 | [test_fixture_redaction.py](test_fixture_redaction.py) | 2 | Adapter fixtures carry no personal data, so captured transcripts can be committed. |
 | [test_follow.py](test_follow.py) | 23 | Tests for siftd.peek.follow — live session following utilities. |
@@ -247,6 +253,7 @@ docstring so its row is meaningful.
 | [test_normalizers.py](test_normalizers.py) | 2 | Cross-format normalizer validation tests. |
 | [test_op_route_parity.py](test_op_route_parity.py) | 7 | Contract tests: CLI Operation params must be accepted by their serve route. |
 | [test_opencode_ingest.py](test_opencode_ingest.py) | 14 | OpenCode change detection through real ingest: what a re-run must notice. |
+| [test_opening.py](test_opening.py) | 13 | The listing's opening: a harness's wrapping comes off before the cut (siftd.api.opening). |
 | [test_output_common.py](test_output_common.py) | 36 | Tests for siftd.output.common — pure formatting helpers. |
 | [test_output_format_registry.py](test_output_format_registry.py) | 1 | — |
 | [test_output_formats.py](test_output_formats.py) | 133 | Tests for output format rendering: lists, search, detail, narrative. |
@@ -296,31 +303,36 @@ docstring so its row is meaningful.
 | [test_serialization_tags.py](test_serialization_tags.py) | 3 | — |
 | [test_serve.py](test_serve.py) | 51 | Tests for siftd serve — HTTP team sync server. |
 | [test_serve_app_edges.py](test_serve_app_edges.py) | 3 | — |
-| [test_serve_auth_edges.py](test_serve_auth_edges.py) | 45 | — |
+| [test_serve_auth_edges.py](test_serve_auth_edges.py) | 69 | — |
 | [test_serve_auth_focus.py](test_serve_auth_focus.py) | 1 | — |
-| [test_serve_browser_login.py](test_serve_browser_login.py) | 9 | Browser auth-code+PKCE login surface. |
+| [test_serve_auth_scopes.py](test_serve_auth_scopes.py) | 34 | Who reads, tags, pushes and pulls what under `[serve.auth]`'s scope lists, in every auth mode. |
+| [test_serve_browser_login.py](test_serve_browser_login.py) | 11 | Browser auth-code+PKCE login surface. |
 | [test_serve_client.py](test_serve_client.py) | 2 | Tests for the stdlib-only siftd-serve HTTP client. |
 | [test_serve_client_auth.py](test_serve_client_auth.py) | 9 | Client-side auth wiring in serve/client.py. |
 | [test_serve_client_edges.py](test_serve_client_edges.py) | 16 | — |
+| [test_serve_compression.py](test_serve_compression.py) | 1 | The server gzips a large JSON body for a client that accepts it, and says so. |
 | [test_serve_delegation.py](test_serve_delegation.py) | 19 | Tests for serve/delegation.py — generalized CLI-to-serve delegation policy. |
 | [test_serve_delegation_edges.py](test_serve_delegation_edges.py) | 21 | — |
 | [test_serve_delegation_wire.py](test_serve_delegation_wire.py) | 15 | Tests for wire-format expansion + parity between CLI op params and serve routes. |
-| [test_serve_e2e_smoke.py](test_serve_e2e_smoke.py) | 49 | E2E smoke tests for the serve HTTP path. |
+| [test_serve_e2e_smoke.py](test_serve_e2e_smoke.py) | 50 | E2E smoke tests for the serve HTTP path. |
 | [test_serve_fmt.py](test_serve_fmt.py) | 8 | Tests for siftd.serialization.serve_fmt — serve-side JSON renderers. |
 | [test_serve_html_routes_edges.py](test_serve_html_routes_edges.py) | 8 | — |
 | [test_serve_html_routes_stepup.py](test_serve_html_routes_stepup.py) | 9 | — |
+| [test_serve_list_fields.py](test_serve_list_fields.py) | 8 | ``fields=id`` answers the conversation list with ids alone; ``omit=token_coverage`` drops that field and its read. |
 | [test_serve_push_concurrency.py](test_serve_push_concurrency.py) | 6 | A push must not own the server's event loop, and must not queue behind itself. |
-| [test_serve_routes_edges.py](test_serve_routes_edges.py) | 25 | — |
+| [test_serve_routes_edges.py](test_serve_routes_edges.py) | 24 | — |
 | [test_serve_routes_stepup.py](test_serve_routes_stepup.py) | 8 | — |
-| [test_serve_swiss_shell.py](test_serve_swiss_shell.py) | 84 | Serve-lane tests for the Swiss shell + folio/stub routes (Phase B slice 1). |
+| [test_serve_swiss_shell.py](test_serve_swiss_shell.py) | 85 | Serve-lane tests for the Swiss shell + folio/stub routes (Phase B slice 1). |
 | [test_serve_tags_visible.py](test_serve_tags_visible.py) | 2 | Route test: GET /api/v1/tags?visible=activity enriches with the activity spark. |
+| [test_serve_ui.py](test_serve_ui.py) | 36 | Tests for the prebuilt web UI: its static host and the row data it asks for. |
+| [test_serve_wave2.py](test_serve_wave2.py) | 15 | Routes the web UI's atlas and X-Ray read: per-turn metrics, the atlas, related, files and an unlogged search. |
 | [test_serve_workspace_detail_route.py](test_serve_workspace_detail_route.py) | 3 | Route test for GET /api/v1/workspaces/{id} (workspace-detail Operation). |
 | [test_serve_workspaces_view.py](test_serve_workspaces_view.py) | 7 | Serve-lane smoke for the Swiss Workspaces view (master ledger + detail). |
 | [test_sessions.py](test_sessions.py) | 28 | Tests for live session tracking and pending tag storage. |
 | [test_shell_categorization.py](test_shell_categorization.py) | 7 | Tests for categorize_shell_command — pure function with 15 categories. |
 | [test_slice.py](test_slice.py) | 16 | Tests for siftd db slice — filtered database export. |
 | [test_sql_helper_hygiene.py](test_sql_helper_hygiene.py) | 16 | H4: SQL helper hygiene — table and column allowlist tests. |
-| [test_stats_cache.py](test_stats_cache.py) | 10 | Tests for stats serialization and the process-local stats cache. |
+| [test_stats_cache.py](test_stats_cache.py) | 11 | Tests for stats serialization and the process-local stats cache. |
 | [test_stats_tier.py](test_stats_tier.py) | 12 | The statistics sweep reads the derived tier; these pin what that must not change. |
 | [test_stats_usage_owner_scope.py](test_stats_usage_owner_scope.py) | 5 | Owner-scoping regression tests for the /stats usage breakdowns. |
 | [test_status.py](test_status.py) | 17 | Contract tests for the status vocabulary (output/status.py). |
@@ -346,6 +358,7 @@ docstring so its row is meaningful.
 | [test_tool_presenters.py](test_tool_presenters.py) | 39 | Tests for painted bridge tool-specific presenters and fidelity integration. |
 | [test_transcript_tags.py](test_transcript_tags.py) | 3 | WS3: element tag chips in CLI conversation-detail transcripts. |
 | [test_turn_fold.py](test_turn_fold.py) | 40 | One fold from stored events to turns, and the preamble made visible on every read surface. |
+| [test_turn_metrics.py](test_turn_metrics.py) | 9 | Per-turn metrics on the conversation detail (``visible=metrics``): time, context, cost and calls per turn. |
 | [test_unified_search.py](test_unified_search.py) | 20 | Tests for unified search command with auto-selection. |
 | [test_upgrade_reads.py](test_upgrade_reads.py) | 18 | Reads must work on a database the current build has never written. |
 | [test_usage_read_sites.py](test_usage_read_sites.py) | 7 | Read-site regressions for the S2 rollup re-point (api.stats). |
@@ -354,6 +367,7 @@ docstring so its row is meaningful.
 | [test_usage_tool_lifecycle.py](test_usage_tool_lifecycle.py) | 12 | Raw harness fixture answers through the CLI's storage lifecycle. |
 | [test_vector_loader.py](test_vector_loader.py) | 45 | S3 — vector loader, candidate masking, cache safety, determinism. |
 | [test_version_skew.py](test_version_skew.py) | 4 | Slices travel between releases, so a merge may not assume anything about them. |
+| [test_whole_archive_reads.py](test_whole_archive_reads.py) | 5 | A whole-archive ask reads each table once, and gives the answer the per-row reads give. |
 | [test_wire_form_roundtrip.py](test_wire_form_roundtrip.py) | 32 | Round-trip tests for the wire-form deserializers. |
 | [test_workspace_detail.py](test_workspace_detail.py) | 7 | Behavioral tests for the workspace-detail Operation (api.stats.workspace_detail). |
 | [test_workspace_detail_idor.py](test_workspace_detail_idor.py) | 4 | COMMIT-A correctness/security tests for workspace_detail. |
@@ -401,6 +415,7 @@ docstring so its row is meaningful.
 | [architecture/test_contracts.py](architecture/test_contracts.py) | 9 | CLI behavior contract tests. |
 | [architecture/test_csp_fitness.py](architecture/test_csp_fitness.py) | 6 | CSP fitness functions (T1 + T2 of docs/dev/serve-browser-testing.md). |
 | [architecture/test_dedup_cardinality.py](architecture/test_dedup_cardinality.py) | 2 | A `"file"`-strategy adapter yields at most one conversation per source. |
+| [architecture/test_default_index_resolution.py](architecture/test_default_index_resolution.py) | 3 | The configured embeddings index is reached through the pairing resolver; the sites that name it are enumerated. |
 | [architecture/test_docs_surface.py](architecture/test_docs_surface.py) | 4 | User-facing documentation surface stays indexed, link-valid, and faithful to the CLI. |
 | [architecture/test_doctor_imports.py](architecture/test_doctor_imports.py) | 2 | Doctor checks reach what siftd.embeddings re-exports through the package. |
 | [architecture/test_event_order.py](architecture/test_event_order.py) | 3 | One definition of event order; every reader that orders events asks it. |
@@ -413,12 +428,15 @@ docstring so its row is meaningful.
 | [architecture/test_readonly_opens.py](architecture/test_readonly_opens.py) | 3 | A read-only open derives immutability from the medium. It does not assert it. |
 | [architecture/test_replacement_carry.py](architecture/test_replacement_carry.py) | 10 | A conversation replacement is answerable to one list of what it must carry. |
 | [architecture/test_rollback_is_one_door.py](architecture/test_rollback_is_one_door.py) | 2 | Every rollback in the ingest loop goes through `_rollback`. |
+| [architecture/test_serve_config_declared.py](architecture/test_serve_config_declared.py) | 2 | Every `serve.*` config key the code reads is declared in the config schema. |
+| [architecture/test_serve_route_access.py](architecture/test_serve_route_access.py) | 6 | Every serve route is classed, and every data read it makes goes through the one owner door. |
 | [architecture/test_shared_mechanics.py](architecture/test_shared_mechanics.py) | 2 | One module in `tests/architecture/` locates the source tree; the rest import it. |
 | [architecture/test_status_vocabulary.py](architecture/test_status_vocabulary.py) | 2 | Detect direct print calls whose leading literal spells a status prefix. |
 | [architecture/test_timestamp_converters.py](architecture/test_timestamp_converters.py) | 2 | `dateparse` is the only module that turns a timestamp string into a datetime. |
 | [architecture/test_timestamps.py](architecture/test_timestamps.py) | 2 | Every timestamp an adapter emits carries a UTC designator. |
 | [architecture/test_tool_aliases.py](architecture/test_tool_aliases.py) | 3 | Raw tool names reach canonical `category.action` forms, or are listed as not doing so. |
 | [architecture/test_turn_fold.py](architecture/test_turn_fold.py) | 5 | One fold from events to turns; the places that ask "which events are prompts" are enumerated. |
+| [architecture/test_vector_decoding.py](architecture/test_vector_decoding.py) | 1 | The embeddings index's vectors are decoded in one place: the loader, and the sidecar that mirrors it. |
 
 ### `tests/cli/`
 
@@ -447,7 +465,7 @@ docstring so its row is meaningful.
 | [cli/test_search_around_argparse.py](cli/test_search_around_argparse.py) | 25 | Argparse-layer tests for siftd search --around and --turns flags. |
 | [cli/test_search_history_argparse.py](cli/test_search_history_argparse.py) | 14 | Argparse-layer + behavior tests for siftd search --history. |
 | [cli/test_search_noembed.py](cli/test_search_noembed.py) | 27 | Non-embeddings tests for siftd.cli.search command paths. |
-| [cli/test_serve_cli.py](cli/test_serve_cli.py) | 13 | Tests for siftd cli serve — cmd_serve startup logic and build_serve_parser. |
+| [cli/test_serve_cli.py](cli/test_serve_cli.py) | 14 | Tests for siftd cli serve — cmd_serve startup logic and build_serve_parser. |
 | [cli/test_sessions_cli.py](cli/test_sessions_cli.py) | 4 | Tests for siftd.cli.sessions handlers. |
 | [cli/test_show.py](cli/test_show.py) | 6 | Tests for `siftd show` — the canonical conversation reader. |
 | [cli/test_show_argparse.py](cli/test_show_argparse.py) | 21 | CLI-layer argparse tests for anchor + window flags on siftd show <id>. |

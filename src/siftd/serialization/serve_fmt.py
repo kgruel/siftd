@@ -32,6 +32,34 @@ def render_stats(stats: Any, fidelity: Fidelity) -> dict:
     return serialize_stats(stats)
 
 
+def render_economy(report: Any, fidelity: Fidelity) -> dict:
+    """Serialize an EconomyReport (``GET /api/v1/stats/economy``) to JSON-safe dict."""
+    from siftd.serialization.stats import serialize_economy_report
+
+    return serialize_economy_report(report)
+
+
+def render_atlas(atlas: Any, fidelity: Fidelity) -> dict:
+    """Serialize the survey sheet (``GET /api/v1/atlas``) to a JSON-safe dict."""
+    from siftd.serialization.atlas import serialize_atlas
+
+    return serialize_atlas(atlas)
+
+
+def render_related(related: Any, fidelity: Fidelity) -> dict:
+    """Serialize a conversation's related neighbours (``GET /api/v1/conversations/{id}/related``)."""
+    from siftd.serialization.atlas import serialize_related
+
+    return serialize_related(related)
+
+
+def render_files(result: Any, fidelity: Fidelity) -> dict:
+    """Serialize a conversation's files (``GET /api/v1/conversations/{id}/files``)."""
+    from siftd.serialization.files import serialize_conversation_files
+
+    return serialize_conversation_files(result)
+
+
 def render_workspaces(rows: list, fidelity: Fidelity) -> dict:
     """Serialize workspace rows to JSON-safe dict."""
     return {
@@ -154,7 +182,12 @@ def render_detail(detail: Any, fidelity: Fidelity) -> dict:
 
 
 def render_list(summaries: list, fidelity: Fidelity) -> dict:
-    """Serialize conversation list to JSON-safe dict."""
+    """Serialize conversation list to JSON-safe dict.
+
+    A list asked for as ids only (``"ids"`` in ``fidelity.visible``) is just the ids.
+    """
     from siftd.serialization.conversations import serialize_conversation_list
 
+    if "ids" in getattr(fidelity, "visible", ()):
+        return {"conversations": [{"id": c.id} for c in summaries]}
     return {"conversations": serialize_conversation_list(summaries)}

@@ -43,7 +43,8 @@ def test_index_lists_core_endpoints():
 def test_dispatch_wrappers_forward_params(monkeypatch, tmp_path):
     seen = []
 
-    def fake_dispatch(path, method, fn, params, render_method, db, render_context=None, *, fidelity=None):
+    def fake_dispatch(path, method, fn, params, render_method, db, render_context=None, *, fidelity=None,
+                      host_sessions=False):
         seen.append((path, method, render_method, params, db))
         return {"ok": True}
 
@@ -122,7 +123,6 @@ def test_push_and_pull_light_paths(monkeypatch, tmp_path):
         return {"status": "created", "conversations": 2}
 
     monkeypatch.setattr("siftd.api.receive.receive_database", _fake_receive)
-    monkeypatch.setattr(routes, "_get_push_identity", lambda _r: "u")
     monkeypatch.setattr(routes, "_record_push_log", lambda *a, **k: None)
     # The push invalidates the in-memory stats cache rather than sweeping inline.
     invalidated = []
@@ -234,18 +234,8 @@ def test_tag_write_rename_delete_remove_apply_paths(monkeypatch, tmp_path):
     assert out_a["results"][0]["count"] == 1
 
 
-def test_search_success_and_identity_exception_paths(monkeypatch, tmp_path):
+def test_search_success_path(monkeypatch, tmp_path):
     db = tmp_path / "db.db"
     monkeypatch.setattr(routes, "_dispatch", lambda *a, **k: {"ok": True})
     out = _run(routes.search_route.fn(SimpleNamespace(), db, q="hi", mode="fts"))
     assert out == {"ok": True}
-
-    class _BadUser:
-        @property
-        def user(self):
-            raise RuntimeError("no user")
-
-    req2 = _BadUser()
-    req2.headers = {}
-    assert routes._get_push_identity(req2) == "anonymous"
-    assert routes._get_push_identity(SimpleNamespace(user=SimpleNamespace(sub="anonymous"), headers={})) == "anonymous"

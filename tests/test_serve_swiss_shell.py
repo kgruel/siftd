@@ -820,11 +820,12 @@ def test_meta_shows_engine_toggle_with_embeddings(ctx, monkeypatch, tmp_path):
     """With embeddings the engine choice is real, so the mode toggle appears
     (auto/hybrid/semantic/keyword). Only the control strip is exercised — no
     search runs — so faking availability is sufficient."""
+    from siftd.api.search import SemanticIndex
+
     client, _cid = ctx
     existing = tmp_path / "embeds.db"
     existing.write_bytes(b"")
-    monkeypatch.setattr("siftd.api.embeddings_available", lambda: True)
-    monkeypatch.setattr("siftd.paths.embeddings_db_path", lambda: existing)
+    monkeypatch.setattr("siftd.api.search.semantic_index", lambda *_a, **_k: SemanticIndex(existing))
 
     body = client.get("/meta").text
     assert 'name="mode"' in body
@@ -885,6 +886,39 @@ def test_query_search_routes_through_engine(tmp_path):
     assert 'class="search-hit"' in body               # an excerpt hit, not a table row
     assert 'hx-get="/folio?id=' in body               # hit drills into the folio
     assert 'class="conversation-list"' not in body    # not the recency list table
+
+
+def test_find_on_an_alternate_database_never_searches_the_configured_index(tmp_path, monkeypatch):
+    """The configured corpus's index exists and a backend is usable, but it belongs to another database."""
+    from fakes.embedding_corpus import make_corpus
+
+    from siftd.api import open_database
+    from siftd.api import search as search_api
+
+    (tmp_path / "configured").mkdir()
+    make_corpus(tmp_path / "configured", monkeypatch)
+    db, _cid = _make_db(tmp_path / "team.db")
+    conn = open_database(db, read_only=False)
+    try:
+        search_api.rebuild_fts_index(conn)
+        conn.commit()
+    finally:
+        conn.close()
+    opened: list[Path] = []
+    real_open = search_api.open_embeddings_db
+
+    def spy(path, **kwargs):
+        opened.append(Path(path))
+        return real_open(path, **kwargs)
+
+    monkeypatch.setattr(search_api, "open_embeddings_db", spy)
+    with _hx_client(create_app(db_path=db, auth_config=None)) as client:
+        strip = client.get("/meta").text
+        body = client.get("/query", params={"search": "reply", "mode": "hybrid"}).text
+
+    assert opened == []
+    assert "[fts]" in body and 'class="search-hit"' in body
+    assert 'name="mode"' not in strip
 
 
 def test_query_search_no_match_shows_empty_not_500(tmp_path):
@@ -1252,7 +1286,7 @@ def test_dashboard_scopes_to_authenticated_owner(tmp_path):
 
     A single-owner fixture would pass even if the route leaked — the two-owner
     assertion is what discriminates. Static-token auth maps identity→request.user.sub,
-    which _effective_owner threads into the reads.
+    which owner_filter threads into the reads.
     """
     db = _make_owned_db(tmp_path / "owned.db")
     auth = {"static_token": "s3cret", "identity": "alice"}

@@ -32,6 +32,8 @@ Personal LLM usage analytics. Ingests conversation logs from CLI coding tools in
 ./dev check          # Lint + test (CI equivalent, quiet by default)
 ./dev check --all    # ...plus the serve, embeddings, and slow lanes (also --serve/--embed/--slow)
 ./dev agent <template> <path>  # Launch agent with prompt template
+./dev ui             # Build the web UI in ui/ (an Exact app; needs a ../exact checkout)
+./dev ui --test      # Its unit tests and browser journeys
 ```
 
 Commands are discovered from `scripts/*.sh`. Add a command by creating `scripts/<name>.sh` with `# DESC: description` at the top.
@@ -60,6 +62,7 @@ src/siftd/
 ├── errors.py       # SiftdError taxonomy (exit-code + HTTP-status contract)
 └── safecall.py     # Unified exception handling
 tests/              # Pytest, mirrors src structure
+ui/                 # Experimental web UI (Exact, not Python); `siftd serve --ui ui/dist`
 ```
 
 ## Folder guides

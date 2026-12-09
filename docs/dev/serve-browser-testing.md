@@ -12,6 +12,10 @@ browser CSP smoke of the serve UI found a real bug; tiers landed 2026-06-10.
 - **T3** — `./dev browser-smoke` → `tests/browser_smoke/smoke.py` (manual,
   pre-merge: serve-layer changes touching headers/CSP/UI JS — see
   `tests/README.md`; no CI job runs it)
+- **Sign-in** — `./dev browser-smoke --signin` → `tests/browser_smoke/signin.py`
+  (manual, pre-merge: changes to `static/oidc.js`, `static/auth.js`, the
+  Sieve's `ui/lib/auth.ts` or its requests; no CI job runs it). See
+  [the sign-in check](#the-sign-in-check-fake-issuer).
 
 ## Why this exists
 
@@ -48,8 +52,8 @@ which htmx evaluates via `new Function`.
 
 ### ⚠ connect-src and browser SSO
 
-The browser login flow (`static/auth.js`) does two cross-origin requests to the
-IdP: discovery (`GET issuer/.well-known/...`) and the PKCE token exchange
+The browser login flow (`static/oidc.js`, shared by the htmx UI's `static/auth.js`
+and the Sieve) does two cross-origin requests to the IdP: discovery (`GET issuer/.well-known/...`) and the PKCE token exchange
 (`POST token_endpoint`). The policy is `default-src 'self'` with `connect-src`
 scoped to `'self'` — and `_build_csp()` (`src/siftd/serve/app.py`) widens
 `connect-src` to the configured `serve.auth.issuer` origin whenever one is set,
@@ -57,7 +61,7 @@ so those fetches are allowed. **Don't drop that widening** — without it SSO
 login breaks with a CSP error and the "Sign in with SSO" button dead-ends (now
 surfaced via `loginError()`, not silent). The token POST also requires CORS
 from the IdP regardless of CSP (granted by registering the serve origin as a
-Redirect URI). The sessionStorage token store `auth.js` uses leans on
+Redirect URI). The sessionStorage token store `oidc.js` keeps leans on
 `script-src` keeping XSS out — so the CSP and the login flow are coupled: don't
 tighten one without checking the other.
 
@@ -153,6 +157,29 @@ changes touching headers/CSP/UI JS rather than a CI job, since it needs a
 browser dependency. Its waits are condition-based with deadlines (step 4
 above), so a slow page makes it slower rather than wrong; a timeout fails the
 run naming the condition that never held, and the violation verdict still runs.
+
+## The sign-in check (fake issuer)
+
+`./dev browser-smoke --signin` signs in through both web UIs with real input in
+local Chromium. Nothing leaves loopback: `tests/browser_smoke/signin.py` runs an
+OIDC issuer of its own (discovery, JWKS, an authorize endpoint that approves at
+once, a token endpoint that checks PKCE and rotates refresh tokens, CORS for the
+siftd origin) and a from-source `siftd serve` in issuer mode, so the server's
+JWKS validation is the real one. The fixture is the CSP smoke's, with its
+conversations owned by the signed-in subject except one pushed by another.
+
+It checks the htmx UI's overlay, SSO round trip and sign-out on the shared flow;
+the Sieve without `[serve.auth]` exactly as before (no bearer, no
+`/auth/config`); and the Sieve signed out (a sign-in panel, no redirect until it
+is pressed), the round trip back to the deep link it left, the bearer on every
+same-origin `/api/v1/` request and on nothing else (asset, `/auth/config`,
+issuer), one silent refresh after a 401, one refused refresh ending at the panel
+with no retry loop, a 403 on tagging said plainly, and sign-out. `--shots DIR`
+keeps a desktop-width screenshot of each Sieve state; `--ui DIR` serves another
+build than `ui/dist`.
+
+What it cannot stand in for: a real IdP's CORS, registered redirect URIs, and
+the claims its access tokens carry.
 
 ## Remote Browserless mode
 

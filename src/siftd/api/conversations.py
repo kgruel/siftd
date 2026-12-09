@@ -12,6 +12,7 @@ from typing import ClassVar
 
 from painted import Fidelity
 
+from siftd.api.turn_metrics import TurnMetrics, build_turn_metrics
 from siftd.domain.models import SessionModelUsage, continued_link
 from siftd.domain.search_types import ROLE_ASSISTANT, ROLE_USER
 from siftd.domain.stats import ConversationTokenCoverage
@@ -23,22 +24,29 @@ from siftd.storage.conversation_stats import (
     get_conversation_cost,
     has_conversation_stats_table,
 )
+from siftd.storage.economy import WHOLE_ARCHIVE_AT, fetch_conversation_economy, fetch_detail_tokens
 from siftd.storage.filters import WhereBuilder
-from siftd.storage.fts import fts5_first_event_in_conversation
+from siftd.storage.fts import fts5_first_event_in_conversation, fts5_query_error
 from siftd.storage.fts import sanitize_fts5_query as sanitize_fts5_query  # re-export for the api boundary
 from siftd.storage.links import get_conversation_links, get_subagent_children, subagent_parent_sql
 from siftd.storage.queries import (
+    fetch_agent_attributes,
     fetch_conversation_by_id_or_prefix,
+    fetch_conversation_ends,
     fetch_conversation_model,
     fetch_conversation_tags,
     fetch_conversation_token_coverage,
     fetch_conversation_usage,
+    fetch_harness_names,
+    fetch_opening_prompt_texts,
     fetch_prompt_text_contents,
     fetch_prompts_for_conversation,
     fetch_response_content_blocks,
     fetch_responses_for_conversation,
     fetch_session_model_usage,
     fetch_tags_for_conversations,
+    fetch_tool_call_counts,
+    fetch_tool_call_tag_counts,
     fetch_tool_calls_for_conversation,
 )
 from siftd.storage.sql_helpers import (
@@ -89,6 +97,18 @@ class AnchorPhraseInvalid(AnchorError):
     def __init__(self, phrase: str) -> None:
         self.phrase = phrase
         super().__init__(f"--around {phrase!r} is not a valid FTS5 phrase")
+
+
+class InvalidSearchQuery(UserInputError):
+    """A listing's ``search`` is not an FTS5 expression the index accepts (a 400, not a crash)."""
+
+    def __init__(self, query: str, reason: str) -> None:
+        self.query = query
+        self.reason = reason
+        super().__init__(
+            f"invalid search {query!r}: {reason}. The search filter is an FTS5 expression:"
+            ' put words with punctuation in double quotes ("like this").'
+        )
 
 
 class AmbiguousPrefix(UserInputError):
@@ -155,6 +175,10 @@ class ToolCallDetail:
     input: str | None = None
     result: str | None = None
     tool_call_id: str | None = None
+    # Every stored call the entry stands for, in order: one id, or a collapsed
+    # run's ids (``tool_call_id`` is None when ``count`` > 1). Not serialized;
+    # it lets a reader find the run's element tags.
+    member_ids: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -226,6 +250,85 @@ class Exchange:
 
 
 @dataclass
+class LineageLink:
+    """One parent edge: how a conversation relates to the one it came from.
+
+    ``kind`` is ``subagent`` (it ran inside the parent: a spawned sub-agent) or
+    what it continues: ``fork``, ``resume`` or ``branch``. ``parent_id`` is the
+    stored parent's id, None when the parent was never ingested or is not
+    visible to the caller (a dangling edge).
+    """
+
+    kind: str
+    parent_id: str | None
+
+
+@dataclass
+class ConversationLineage:
+    """Where a conversation came from: its parent edges and, for a sub-agent, what it was.
+
+    ``parent_id`` is the sub-agent parent (the edge of kind ``subagent``, the id
+    the listing nests by), None for a top-level conversation or an orphan.
+    ``links`` holds every edge, containment first; a forked sub-agent has two.
+    ``agent_type`` / ``agent_description`` come from the Claude Code sidecar
+    and are None for every other harness.
+    """
+
+    parent_id: str | None = None
+    agent_type: str | None = None
+    agent_description: str | None = None
+    links: list[LineageLink] = field(default_factory=list)
+
+
+@dataclass
+class ConversationTiming:
+    """When a conversation ended, on which branch, and what its tool calls did.
+
+    ``tool_calls`` counts calls per canonical tool name; ``tool_errors`` holds
+    the tools with at least one failed call (status ``error``); ``tool_tags``
+    counts the tool calls carrying each tag (``shell:vcs``, ...).
+    """
+
+    ended_at: str | None = None
+    branch: str | None = None
+    tool_calls: dict[str, int] = field(default_factory=dict)
+    tool_errors: dict[str, int] = field(default_factory=dict)
+    tool_tags: dict[str, int] = field(default_factory=dict)
+
+    @property
+    def error_count(self) -> int:
+        """Failed tool calls in the conversation."""
+        return sum(self.tool_errors.values())
+
+
+@dataclass
+class ConversationEconomy:
+    """One conversation's tokens by class and its cost split by class, summable across rows.
+
+    Tokens are the rollup's: ``input_tokens`` is the true total (uncached +
+    cache read + cache creation). The detail counts are None when no response
+    of the conversation records them (unknown, not zero): reasoning (a subset of
+    output, recorded by codex_cli) and the 5-minute / 1-hour split of cache
+    creation (recorded by claude_code). Dollars are None when nothing in the
+    conversation was priced; the four ``cost_*`` parts add up to its cost, and
+    ``cache_dividend`` is what caching saved at the same rates.
+    """
+
+    input_tokens: int = 0
+    cache_read_tokens: int = 0
+    cache_creation_tokens: int = 0
+    output_tokens: int = 0
+    cache_creation_5m_tokens: int | None = None
+    cache_creation_1h_tokens: int | None = None
+    reasoning_tokens: int | None = None
+    cost_uncached_input: float | None = None
+    cost_cache_read: float | None = None
+    cost_cache_write: float | None = None
+    cost_output: float | None = None
+    cache_dividend: float | None = None
+
+
+@dataclass
 class ConversationSummary:
     """Summary row for conversation listing."""
 
@@ -260,6 +363,21 @@ class ConversationSummary:
     # sub-agents whose sidecar had rotated off disk before ingest.
     agent_type: str | None = None
     token_coverage: ConversationTokenCoverage | None = None
+    # The first prompt's text, collapsed and cut to a line: the listing's human
+    # handle. Filled only when the caller asks (``"opening"`` in
+    # ``Fidelity.visible``); None otherwise, and for a conversation with no
+    # prompt text.
+    opening: str | None = None
+    # The harness that produced it (``harnesses.name``: "claude_code",
+    # "codex_cli", ...). Filled only when the caller asks (``"harness"`` in
+    # ``Fidelity.visible``); None otherwise, and for a conversation whose harness
+    # row is missing.
+    harness: str | None = None
+    # Each filled only when the caller asks (``"lineage"`` / ``"timing"`` /
+    # ``"economy"`` in ``Fidelity.visible``), None otherwise.
+    lineage: ConversationLineage | None = None
+    timing: ConversationTiming | None = None
+    economy: ConversationEconomy | None = None
 
     @property
     def turn_count(self) -> int:
@@ -301,6 +419,11 @@ class ConversationDetail:
     session_usage: list[SessionModelUsage] = field(default_factory=list)
     # Zero-based start and full turn count for an anchored read.
     turn_window: tuple[int, int] | None = None
+    # Filled only when the caller asks (``"lineage"`` in ``Fidelity.visible``).
+    lineage: ConversationLineage | None = None
+    # Every turn's time, tokens, context, cost and calls, whatever the anchor or
+    # window; filled only when the caller asks (``"metrics"``).
+    turn_metrics: TurnMetrics | None = None
 
     @property
     def exchanges(self) -> list[Exchange]:
@@ -432,6 +555,8 @@ def _list_conversations_impl(
     wb.owner(owner)
 
     if search:
+        if (reason := fts5_query_error(conn, search)) is not None:
+            raise InvalidSearchQuery(search, reason)
         wb.add(
             "c.id IN (SELECT conversation_id FROM content_fts WHERE content_fts MATCH ?)",
             search,
@@ -488,6 +613,15 @@ def _list_conversations_impl(
     if not conv_ids:
         return []
 
+    if "ids" in fidelity.visible:
+        return [
+            ConversationSummary(
+                id=cid, workspace_path=None, model=None, started_at=None,
+                prompt_count=0, response_count=0, total_tokens=0, cost=None,
+            )
+            for cid in conv_ids
+        ]
+
     if group_subagents:
         # Pull every descendant of the paged roots (owner-scoped, no n-limit) so
         # the renderer can nest them — they were excluded from the count above.
@@ -502,6 +636,7 @@ def _list_conversations_impl(
             conv_ids.extend(frontier)
 
     placeholders = ",".join("?" * len(conv_ids))
+    has_preamble = _has_preamble_sql(len(conv_ids))
     use_stats = has_conversation_stats_table(conn)
 
     live_tokens = _LIVE_TOKENS_SQL
@@ -527,7 +662,7 @@ def _list_conversations_impl(
                     COALESCE(cs.response_count,
                         (SELECT COUNT(*) FROM events WHERE kind = 'response' AND conversation_id = c.id)
                     ) AS responses,
-                    {_HAS_PREAMBLE_SQL} AS has_preamble,
+                    {has_preamble} AS has_preamble,
                     COALESCE(cs.total_tokens, {live_tokens}) AS tokens,
                     COALESCE(cs.model_name, {live_model}) AS model,
                     cs.cost
@@ -555,7 +690,7 @@ def _list_conversations_impl(
                     c.started_at, c.external_id AS external_id,
                     (SELECT COUNT(*) FROM events WHERE kind = 'prompt' AND conversation_id = c.id) AS prompts,
                     (SELECT COUNT(*) FROM events WHERE kind = 'response' AND conversation_id = c.id) AS responses,
-                    {_HAS_PREAMBLE_SQL} AS has_preamble,
+                    {has_preamble} AS has_preamble,
                     {live_tokens} AS tokens,
                     NULL AS cost
                 FROM conversations c
@@ -565,12 +700,22 @@ def _list_conversations_impl(
             conv_ids,
         ).fetchall()
 
-    coverage_by_conv = fetch_conversation_token_coverage(conn, conv_ids)
+    with_coverage = "no_token_coverage" not in fidelity.visible
+    coverage_by_conv = fetch_conversation_token_coverage(conn, conv_ids) if with_coverage else {}
     # Bulk-fetch tags, owners, and sub-agent types
     tags_by_conv = fetch_tags_for_conversations(conn, conv_ids)
     owner_by_conv = _fetch_owners_for_conversations(conn, conv_ids)
-    agent_type_by_conv = _fetch_agent_types_for_conversations(conn, conv_ids)
+    agent_by_conv = fetch_agent_attributes(conn, conv_ids)
     parents_by_conv = _fetch_subagent_parents(conn, conv_ids, owner=owner)
+    asked = fidelity.visible
+    opening_by_conv = _fetch_openings(conn, conv_ids) if "opening" in asked else {}
+    harness_by_conv = fetch_harness_names(conn, conv_ids) if "harness" in asked else {}
+    lineage_by_conv = (
+        _fetch_lineage(conn, conv_ids, parents_by_conv, agent_by_conv, owner=owner)
+        if "lineage" in asked else {}
+    )
+    timing_by_conv = _fetch_timing(conn, conv_ids) if "timing" in asked else {}
+    economy_by_conv = _fetch_economy(conn, conv_ids) if "economy" in asked else {}
 
     summaries: list[ConversationSummary] = []
     for row in rows:
@@ -587,16 +732,125 @@ def _list_conversations_impl(
                 has_preamble=bool(row["has_preamble"]),
                 total_tokens=row["tokens"],
                 cost=row["cost"],
-                token_coverage=coverage_by_conv.get(row["conversation_id"], ConversationTokenCoverage()),
+                token_coverage=(
+                    coverage_by_conv.get(row["conversation_id"], ConversationTokenCoverage()) if with_coverage else None
+                ),
                 tags=tags_by_conv.get(row["conversation_id"], []),
                 owner=owner_by_conv.get(row["conversation_id"]),
                 external_id=ext,
                 parent_external_id=parent_ext,
                 parent_id=parent_id,
-                agent_type=agent_type_by_conv.get(row["conversation_id"]),
+                agent_type=agent_by_conv.get(row["conversation_id"], (None, None))[0],
+                opening=opening_by_conv.get(row["conversation_id"]),
+                harness=harness_by_conv.get(row["conversation_id"]),
+                lineage=lineage_by_conv.get(row["conversation_id"]),
+                timing=timing_by_conv.get(row["conversation_id"]),
+                economy=economy_by_conv.get(row["conversation_id"]),
             )
         )
     return summaries
+
+
+# How much of the first prompt text block is read to find the person's words: the
+# workflow harness's relay preamble alone is ~420 characters, and a window that
+# ends inside a wrapper yields nothing rather than wrapper text.
+OPENING_WINDOW = 4000
+OPENING_CHARS = 240
+
+
+def _fetch_openings(conn: sqlite3.Connection, conversation_ids: list[str]) -> dict[str, str]:
+    """Each conversation's opening: the person's first words, cut to a line.
+
+    The harness's wrapping is taken off before the cut (``siftd.api.opening``),
+    so a long preamble cannot fill it. A conversation whose first prompt text is
+    only wrapping is absent, as is one with no prompt text.
+    """
+    from siftd.api.opening import cut_line, person_opening
+
+    windows = fetch_opening_prompt_texts(conn, conversation_ids, max_chars=None, read_chars=OPENING_WINDOW)
+    openings: dict[str, str] = {}
+    for cid, window in windows.items():
+        if text := person_opening(window):
+            openings[cid] = cut_line(text, OPENING_CHARS)
+    return openings
+
+
+def _fetch_lineage(
+    conn: sqlite3.Connection,
+    conversation_ids: list[str],
+    parents_by_conv: dict[str, tuple[str | None, str | None]],
+    agent_by_conv: dict[str, tuple[str | None, str | None]],
+    *,
+    owner: str | None,
+) -> dict[str, ConversationLineage]:
+    """Every conversation's lineage: its edges (owner-scoped parents) and its agent attributes."""
+    links_by_conv = get_conversation_links(conn, conversation_ids, owner=owner)
+    out: dict[str, ConversationLineage] = {}
+    for cid in conversation_ids:
+        parent_ext, parent_id = parents_by_conv.get(cid, (None, None))
+        links = [LineageLink(e.kind, e.parent_id) for e in links_by_conv.get(cid, [])]
+        if not links and parent_ext:
+            # A legacy sub-agent with no stored edge: subagent_parent_sql reads
+            # its parent from the "<root>::agent::<id>" spelling.
+            links = [LineageLink("subagent", parent_id)]
+        agent_type, description = agent_by_conv.get(cid, (None, None))
+        out[cid] = ConversationLineage(
+            parent_id=parent_id, agent_type=agent_type, agent_description=description, links=links,
+        )
+    return out
+
+
+def _fetch_timing(conn: sqlite3.Connection, conversation_ids: list[str]) -> dict[str, ConversationTiming]:
+    """Every conversation's end, branch, tool-call counts and tool-call tag counts."""
+    ends = fetch_conversation_ends(conn, conversation_ids)
+    tools = fetch_tool_call_counts(conn, conversation_ids)
+    tags = fetch_tool_call_tag_counts(conn, conversation_ids)
+    out: dict[str, ConversationTiming] = {}
+    for cid in conversation_ids:
+        ended_at, branch = ends.get(cid, (None, None))
+        counts = tools.get(cid, {})
+        out[cid] = ConversationTiming(
+            ended_at=ended_at,
+            branch=branch,
+            tool_calls={name: calls for name, (calls, _) in sorted(counts.items(), key=lambda kv: (-kv[1][0], kv[0]))},
+            tool_errors={name: errors for name, (_, errors) in sorted(counts.items()) if errors},
+            tool_tags=dict(sorted(tags.get(cid, {}).items(), key=lambda kv: (-kv[1], kv[0]))),
+        )
+    return out
+
+
+_DOLLAR_PLACES = 6
+
+
+def _dollars(value: float | None) -> float | None:
+    return None if value is None else round(value, _DOLLAR_PLACES)
+
+
+def _fetch_economy(conn: sqlite3.Connection, conversation_ids: list[str]) -> dict[str, ConversationEconomy]:
+    """Every conversation's tokens by class, cost by class and cache dividend (see ConversationEconomy)."""
+    usage = fetch_conversation_economy(conn, conversation_ids)
+    details = fetch_detail_tokens(conn, conversation_ids)
+    out: dict[str, ConversationEconomy] = {}
+    for cid in conversation_ids:
+        row = usage.get(cid)
+        detail = details.get(cid, {})
+        economy = ConversationEconomy(
+            cache_creation_5m_tokens=detail.get("cache_creation_5m"),
+            cache_creation_1h_tokens=detail.get("cache_creation_1h"),
+            reasoning_tokens=detail.get("reasoning"),
+        )
+        if row is not None:
+            economy.input_tokens = row["input_tokens"]
+            economy.cache_read_tokens = row["cache_read_tokens"]
+            economy.cache_creation_tokens = row["cache_creation_tokens"]
+            economy.output_tokens = row["output_tokens"]
+            economy.cost_uncached_input = _dollars(row["cost_uncached_input"])
+            economy.cost_cache_read = _dollars(row["cost_cache_read"])
+            economy.cost_cache_write = _dollars(row["cost_cache_write"])
+            economy.cost_output = _dollars(row["cost_output"])
+            economy.cache_dividend = _dollars(row["cache_dividend"])
+        out[cid] = economy
+    return out
 
 
 # SQL for "conversation c has a preamble turn": a response stored with no parent
@@ -613,6 +867,16 @@ _LIVE_TOKENS_SQL = (
 )
 
 _HAS_PREAMBLE_SQL = f"EXISTS (SELECT 1 FROM events WHERE {PREAMBLE_RESPONSE_SQL} AND conversation_id = c.id)"
+# The same predicate for a whole-archive ask: the parentless responses read once
+# as a set (the index on parent_id is usable here, and the `+` above is what turns
+# it off for the per-row form). At a handful of rows the set costs more than the probes.
+_HAS_PREAMBLE_SET_SQL = (
+    "c.id IN (SELECT conversation_id FROM events WHERE parent_id IS NULL AND kind = 'response')"
+)
+
+
+def _has_preamble_sql(row_count: int) -> str:
+    return _HAS_PREAMBLE_SET_SQL if row_count >= WHOLE_ARCHIVE_AT else _HAS_PREAMBLE_SQL
 
 def _fetch_subagent_parents(
     conn, conversation_ids: list[str], *, owner: str | None = None,
@@ -635,33 +899,6 @@ def _fetch_subagent_parents(
         prefix_params=(owner,) if owner else (),
     )
     return {r["id"]: (r["parent_ext"], r["parent_id"]) for r in rows if r["parent_ext"]}
-
-
-def _fetch_agent_types_for_conversations(
-    conn,
-    conversation_ids: list[str],
-) -> dict[str, str]:
-    """Map conversation_id -> sub-agent type, from the 'subagent_type' attribute.
-
-    Captured at ingest from the Claude Code agent-<id>.meta.json sidecar (see the
-    claude_code adapter). Absent for top-level sessions and for historical
-    sub-agents whose sidecar rotated off disk before ingest. Defensive against a
-    pre-v4 DB with no attributes table (read-only opens) — returns {} rather
-    than raising, matching the owners fetcher's degrade-don't-crash contract.
-    """
-    if not conversation_ids:
-        return {}
-    placeholders = ",".join("?" * len(conversation_ids))
-    try:
-        rows = conn.execute(
-            "SELECT target_id, value FROM attributes"
-            " WHERE target_kind = 'conversation' AND key = 'subagent_type'"
-            f" AND target_id IN ({placeholders})",
-            conversation_ids,
-        ).fetchall()
-    except sqlite3.OperationalError:
-        return {}
-    return {row["target_id"]: row["value"] for row in rows}
 
 
 def _fetch_owners_for_conversations(
@@ -755,6 +992,8 @@ def get_conversation(
     window_start: int | None = None,
     window_end: int | None = None,
     search_event_id: str | None = None,
+    record_open: bool = True,
+    viewer: str | None = None,
 ) -> ConversationDetail | None:
     """Get full conversation detail by ID.
 
@@ -780,6 +1019,11 @@ def get_conversation(
             linkage. Omitted (the CLI path) falls back to the session/window
             heuristic (see docs/dev/search-log-design-2026-07-07.md). Best-effort;
             never affects the return value.
+        viewer: Whose searches the open is bound to; defaults to ``owner``.
+            ``owner`` filters what may be read, ``viewer`` is who is reading:
+            a server passes the caller's own identity, so a caller who may
+            read beyond their own conversations never binds an open to another
+            owner's search.
 
     Returns:
         ConversationDetail with timeline, or None if not found.
@@ -809,7 +1053,10 @@ def get_conversation(
         if not conv_id:
             return None
 
-        _capture_open(conv_id, db=db, owner=owner, search_event_id=search_event_id)
+        if record_open:
+            _capture_open(
+                conv_id, db=db, owner=owner if viewer is None else viewer, search_event_id=search_event_id,
+            )
 
         # Fetch metadata (workspace, started_at) by the now-resolved full ID.
         # conv_id was just resolved, so this is an exact match; None means a
@@ -921,7 +1168,7 @@ def get_conversation(
                     response_ids=list(span.response_ids),
                     tool_call_ids=[tc["tool_call_id"] for tc in all_tcs],
                     preamble=preamble,
-                    continued_from=_continued_from(conn, conv_id) if preamble else None,
+                    continued_from=_continued_from(conn, conv_id, owner=owner) if preamble else None,
                 )
             )
 
@@ -939,6 +1186,16 @@ def get_conversation(
             else None
         )
 
+        turn_metrics = None
+        if "metrics" in fidelity.visible:
+            turn_metrics = build_turn_metrics(
+                conn, conv_id, spans,
+                prompt_stamps={p["id"]: p["timestamp"] for p in prompts},
+                call_status={tc["tool_call_id"]: tc["status"] for tc in tool_calls},
+                event_tags=event_tags,
+                session_billed=bool(session_usage),
+            )
+
         # Anchor + window resolution (fetch-layer concern per fidelity-as-contract).
         # All turns are fetched above; we slice here to return only the requested window.
         turn_window = None
@@ -950,6 +1207,15 @@ def get_conversation(
             end = max(-1, min(len(turns) - 1, end))
             turn_window = (start, len(turns))
             turns = turns[start : end + 1]
+
+        lineage = None
+        if "lineage" in fidelity.visible:
+            lineage = _fetch_lineage(
+                conn, [conv_id],
+                _fetch_subagent_parents(conn, [conv_id], owner=owner),
+                fetch_agent_attributes(conn, [conv_id]),
+                owner=owner,
+            )[conv_id]
 
         return ConversationDetail(
             id=conv_id,
@@ -966,20 +1232,25 @@ def get_conversation(
             event_tags=event_tags,
             block_tags=block_tags,
             turn_window=turn_window,
+            lineage=lineage,
+            turn_metrics=turn_metrics,
         )
     finally:
         conn.close()
 
 
-def _continued_from(conn: sqlite3.Connection, conversation_id: str) -> str | None:
+def _continued_from(conn: sqlite3.Connection, conversation_id: str, *, owner: str | None = None) -> str | None:
     """What the conversation continues, spelled for a header, or None with no lineage link.
 
     The relation that says what it continues (fork, resume, branch) wins over
     the one that says where it ran (subagent), so a forked sub-agent reads as
     a fork of its parent's transcript. A parent that is stored is named by its
-    short id; one that was never ingested by the id the source gave it.
+    short id; one that was never ingested by the id the source gave it. Under
+    ``owner`` a parent the owner cannot read is one that was never ingested:
+    named by the source's id, which the child's own link carries, never by
+    another owner's stored id.
     """
-    links = get_conversation_links(conn, [conversation_id]).get(conversation_id, [])
+    links = get_conversation_links(conn, [conversation_id], owner=owner).get(conversation_id, [])
     link = continued_link(links)
     if link is None:
         return None
@@ -1043,6 +1314,9 @@ def _capture_open(
                     # only records against a search that actually surfaced
                     # this conversation. Cross-owner injection is impossible
                     # in this regime — there is no other owner to injure.
+                    # (An authenticated caller never lands here: serve keys
+                    # opens on the caller's own identity, never on an owner
+                    # filter that a reader of all leaves unset.)
                     row = conn.execute(
                         "SELECT result_ids FROM search_events WHERE id = ?",
                         (search_event_id,),
@@ -1055,8 +1329,9 @@ def _capture_open(
                     rank = ids.index(conversation_id) + 1
                 else:
                     # Authenticated multi-user mode (serve always passes the
-                    # token sub): STRICT owner scoping — a click may only bind
-                    # to a search this caller owns. A cross-owner or
+                    # caller's own identity, never the owner filter): STRICT
+                    # owner scoping — a click may only bind to a search this
+                    # caller owns. A cross-owner or
                     # nonexistent id resolves to no row and records nothing
                     # (guards against forged/injected event ids).
                     row = conn.execute(
@@ -1462,6 +1737,7 @@ def _tool_call_detail(
         input=tc["input"] if include_tool_content else None,
         result=tc["result"] if include_tool_content else None,
         tool_call_id=tc["tool_call_id"],
+        member_ids=[tc["tool_call_id"]],
     )
 
 
@@ -1531,10 +1807,12 @@ def _collapse_tool_details(
     collapsed: list[ToolCallDetail] = []
     prev = tools[0]
     count = 1
+    members: list[str] = list(prev.member_ids)
 
     for tc in tools[1:]:
         if tc.tool_name == prev.tool_name and tc.status == prev.status:
             count += 1
+            members.extend(tc.member_ids)
         else:
             collapsed.append(ToolCallDetail(
                 tool_name=prev.tool_name,
@@ -1543,9 +1821,11 @@ def _collapse_tool_details(
                 input=prev.input,
                 result=prev.result,
                 tool_call_id=prev.tool_call_id if count == 1 else None,
+                member_ids=members,
             ))
             prev = tc
             count = 1
+            members = list(tc.member_ids)
 
     collapsed.append(ToolCallDetail(
         tool_name=prev.tool_name,
@@ -1554,6 +1834,7 @@ def _collapse_tool_details(
         input=prev.input,
         result=prev.result,
         tool_call_id=prev.tool_call_id if count == 1 else None,
+        member_ids=members,
     ))
     return collapsed
 

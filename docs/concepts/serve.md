@@ -79,6 +79,83 @@ identity_claim = "username"
 
 `--no-auth` disables token validation entirely. The health endpoint always bypasses auth.
 
+### Scopes: who reads, tags and pushes what
+
+A conversation belongs to whoever pushed it: the push stamps it with the pusher's identity (the token's `identity_claim`). Conversations ingested on the server itself belong to nobody. By default every caller reads, searches, exports and tags only their own conversations, and pushes and pulls only their own.
+
+Four lists in `[serve.auth]` widen that. Each is matched against the token's scopes (its `scope` claim, or the claims `scope_claims` lists: [below](#where-scopes-come-from-scope_claims)) by exact name (no prefixes or patterns), and each left unset keeps the behaviour from before it existed:
+
+```toml
+[serve.auth]
+issuer = "https://auth.example.com"
+required_scopes = ["siftd"]                # all of these, for any request
+write_scopes = ["siftd:write"]             # any of these: push, and tag
+annotate_scopes = ["siftd:annotate"]       # any of these: tag, but not push
+read_all_scopes = ["siftd:read-all"]       # any of these: read everyone's conversations
+```
+
+| Caller holds | Reads | Tags | Pushes | Pulls |
+|--------------|-------|------|--------|-------|
+| none of the lists | own | no | no | own |
+| a write scope | own | own | yes, stamped as theirs | own |
+| an annotate scope | own | own | no | own |
+| a read-all scope | everyone's | no | no | own |
+| read-all and annotate (or write) | everyone's | everyone's | only with write | own |
+
+- **Write** works as it always has: unset `write_scopes` lets every authenticated caller push and tag. Queueing a tag for a live session (`POST /api/v1/sessions/{id}/tags`) always needs write: the tag names a session, not a conversation the caller can read, and lands on whichever conversation that session turns out to be.
+- **Annotate** lets a caller tag without letting them push. It only means something next to `write_scopes`, so setting it without them is refused at startup. Unset, tagging needs a write scope, as before, and a refusal says so in the same words ("Insufficient scope for write operation").
+- **Read-all** lifts the owner filter on reads and tagging: every list, search, export, statistic, atlas and conversation read covers the whole archive, and the `owner` parameter becomes an ordinary filter, as it is with `--no-auth`. Push and pull never widen: a push is stamped with the pusher's own identity, and a pull returns only the caller's own conversations. Unset, nobody reads past their own.
+
+What is personal stays the caller's own whatever they read: pins, the search log and the open signals that tie a conversation back to the search that found it are kept under the caller's identity, never under the `owner` they filtered by.
+
+A caller who may tag but cannot read a conversation gets the same 404 as for a conversation that does not exist. A caller without the tagging scope gets 403 before anything is looked up. The audit log records who tagged, never whose conversation it was.
+
+Tag names are shared by every owner. A caller bound to their own conversations may rename or delete a tag only when every use of it is on a conversation they own: one also carried by another owner's conversation, by a conversation nobody owns, by a workspace, or queued for a live session answers "Tag not found", exactly as a tag that does not exist, and so does removing from your own conversation a tag you do not use. One thing still tells a caller that a name exists somewhere: renaming a tag of their own to it is refused as a duplicate. Only names kept per owner would close that.
+
+The live sessions of the machine the server runs on (the Sessions view's live zone, `/follow`, and the "active sessions not yet ingested" caveat) belong to nobody, like a conversation ingested on the server. They are shown only where `allow_live_endpoints` allows them, and only to a caller the owner filter leaves unfiltered: with auth off, or holding a read-all scope.
+
+A token whose identity is empty or `anonymous` (the identity siftd gives a request with no token) is refused with 401: it would own nothing and be told apart from no one. Earlier releases answered a token claiming `anonymous` as if auth were off.
+
+A `static_token` is one shared secret for one identity, the operator's, so it holds every scope the lists name: with `read_all_scopes` set it reads everyone's conversations; without it, it reads only what was pushed under its `identity`, as before. Its `identity` must name someone: an empty one, or `anonymous`, is refused at startup. It carries no claims, so `scope_claims` does not change what it holds.
+
+Without a token, `/api/v1/health` reports whether the server and its database are up and current, but on a server with auth it leaves out the archive's conversation count and size, which describe every owner's conversations.
+
+#### Where scopes come from: `scope_claims`
+
+By default a caller's scopes are the token's `scope` claim. An issuer that hands out roles or groups instead can be read as well: `scope_claims` lists the claims whose names are the caller's scopes. Their names are pooled into one set, and every list above, `required_scopes` included, matches against that set exactly as it matches `scope` alone. The list is exactly what is read: `scope_claims = ["roles"]` ignores the `scope` claim. It is read from the JWT with `issuer`, and from the introspection reply (cached or fresh) with `introspection_url`.
+
+Each listed claim is a top-level claim, named as spelled: a nested one, such as Keycloak's `realm_access.roles`, is not reached. A string gives its space-separated words, as `scope` does. A list gives its strings, each one whole name: a group called `Archive Readers` is that one name, which no list can hold (scope names have no spaces), never `Archive` and `Readers`. A number, an object, `null` or a list inside the list gives nothing, and the request is answered as it would be without that claim. A `scope_claims` that is not a non-empty list of claim names stops `siftd serve` at startup, and so does a name that is blank, padded with spaces, or holds a tab, newline or other unprintable character: no issuer sends such a claim, so it can only be a typo.
+
+An OAuth service whose introspection reply carries the caller's roles, such as
+
+```json
+{"active": true, "username": "jdoe", "scope": "openid", "roles": ["engineer", "siftd-auditor"]}
+```
+
+lets the `siftd-auditor` role read everyone's conversations with:
+
+```toml
+[serve.auth]
+introspection_url = "https://oauth.internal.example/introspect"
+client_id = "siftd-server"
+client_secret = "env:SIFTD_AUTH_SECRET"
+identity_claim = "username"
+scope_claims = ["roles"]
+read_all_scopes = ["siftd-auditor"]
+```
+
+An issuer whose JWT names the user's groups in a `groups` claim (Authentik's default `profile` mapping adds one) can let a group read everyone's conversations beside the scope:
+
+```toml
+[serve.auth]
+issuer = "https://auth.example.com/application/o/siftd/"
+scope_claims = ["scope", "groups"]
+write_scopes = ["siftd:write"]
+read_all_scopes = ["siftd:read-all", "siftd-admins"]   # the scope, or membership of the group
+```
+
+Names from every listed claim share one namespace. A group or role named like a scope grants that scope: with `groups` listed, a group called `siftd:write` lets its members push, exactly as the `siftd:write` scope does. Whoever can create groups or assign roles at the issuer can therefore grant siftd's permissions, as whoever can grant scopes there already could. List only claims the issuer controls, and give the lists names no ordinary group or role carries. Leave the identity claim (`identity_claim`, usually `sub`) out: listed, it makes each caller's own name one of their scopes, split on spaces like any string, so with `read_all_scopes = ["siftd-auditor"]` a user named `siftd-auditor` would read everyone's conversations.
+
 ## Client setup
 
 Add an HTTP remote — same command as SSH, just use a URL:
@@ -137,7 +214,7 @@ A readable database awaiting an upgrade returns HTTP 200 from `/api/v1/health` w
 
 Pull, conversations, and search accept filter params: `workspace`, `since`, `before`, `model`, `tag`, `n`.
 
-Delegation is server-authoritative for embeddings: a client delegating `siftd search` to a served instance gets semantic/hybrid results only if *the server* has a usable `[embed]` backend configured (local extra or remote preset) — the client's own config and API key are never sent. If the server has no backend, or its remote backend is unreachable, the search degrades to FTS5 and the response's `mode` field reports what actually ran, the same truthful-degrade contract as local search (see [Search](search.md#when-embeddings-arent-reachable)).
+Delegation is server-authoritative for embeddings: a client delegating `siftd search` to a served instance gets semantic/hybrid results only if *the server* has a usable `[embed]` backend configured (local extra or remote preset) and an index paired with the database it serves (a server on an alternate `--db` has none, and searches by keyword) — the client's own config and API key are never sent. If the server has no backend, or its remote backend is unreachable, the search degrades to FTS5 and the response's `mode` field reports what actually ran, the same truthful-degrade contract as local search (see [Search](search.md#when-embeddings-arent-reachable)).
 
 ## Attribution
 

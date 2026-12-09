@@ -31,6 +31,7 @@ the tag" respectively).
 | [_pi_identity_preflight.py](_pi_identity_preflight.py) | Private, fixture-only Pi identity exposure diagnostic (never an apply token). |
 | [_search_log_capture.py](_search_log_capture.py) | Shared search-log capture helpers used by api/search.py and api/conversations.py. |
 | [adapters.py](adapters.py) | Adapter discovery API. |
+| [atlas.py](atlas.py) | The atlas: every indexed conversation set down on one survey sheet by meaning, its places named, its kin known. |
 | [auth.py](auth.py) | Authentication helpers for sync remotes and serve. |
 | [backfill.py](backfill.py) | Backfill API wrappers. |
 | [caveats.py](caveats.py) | Caveats — editorial annotations threaded from execute through render. |
@@ -44,11 +45,13 @@ the tag" respectively).
 | [export.py](export.py) | Export API for siftd. |
 | [fetch.py](fetch.py) | Compose explicit export imports into the raw mirror; no database access. |
 | [file_refs.py](file_refs.py) | File reference queries for search results. |
+| [files.py](files.py) | A conversation's files: what it read, edited and wrote, at which turns, and which other conversations touched them too. |
 | [inbox.py](inbox.py) | Sync inbox — stage received payloads for deferred merge. |
 | [ingest.py](ingest.py) | Ingest API wrappers. |
 | [merge.py](merge.py) | Merge an external SQLite database (slice) into the main siftd database. |
 | [migrations.py](migrations.py) | Migration API wrappers for workspace identity maintenance. |
 | [op_spec.py](op_spec.py) | Per-operation wire/local serialization rules. |
+| [opening.py](opening.py) | A conversation's opening as a person would title it: the harness's wrapping taken off. |
 | [peek.py](peek.py) | API for live session inspection. |
 | [receive.py](receive.py) | Receive a database file and create-or-merge into the target. |
 | [resources.py](resources.py) | Resource copy API for adapters, queries, and formatters. |
@@ -60,4 +63,5 @@ the tag" respectively).
 | [sync.py](sync.py) | Sync local conversations with a remote siftd database. |
 | [tags.py](tags.py) | Tag management API for siftd. |
 | [target_ref.py](target_ref.py) | TargetRef — one grammar for "which thing gets the tag". |
+| [turn_metrics.py](turn_metrics.py) | Per-turn instruments for a conversation: time, tokens, context, cost and tool calls of every turn. |
 <!-- gen:end -->

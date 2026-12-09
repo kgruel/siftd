@@ -34,6 +34,9 @@ from siftd.storage.tags import (
     list_tags as _list_tags,
 )
 from siftd.storage.tags import (
+    owner_uses_tag as _owner_uses_tag,
+)
+from siftd.storage.tags import (
     remove_tag as _remove_tag,
 )
 from siftd.storage.tags import (
@@ -43,7 +46,7 @@ from siftd.storage.tags import (
     tag_activity_series as _tag_activity_series,
 )
 from siftd.storage.tags import (
-    tag_used_by_other_owners as _tag_used_by_other_owners,
+    tag_used_only_by as _tag_used_only_by,
 )
 
 __all__ = [
@@ -172,6 +175,7 @@ def list_tags(
     since: str | None = None,
     before: str | None = None,
     owner: str | None = None,
+    viewer: str | None = None,
     fidelity: Fidelity | None = None,
 ) -> list[TagInfo]:
     """List all tags with usage counts.
@@ -181,6 +185,8 @@ def list_tags(
         conn: Existing connection to use.
         since: Only count associations where conversation started after this ISO date.
         before: Only count associations where conversation started before this ISO date.
+        owner: Only count associations on this owner's conversations.
+        viewer: Whose pins ``pinned`` reports; defaults to ``owner``.
         fidelity: Optional rendering contract. When it carries the ``"activity"``
             visible tag (``fidelity.shows("activity")``), each TagInfo is enriched
             with a per-week conversation-activity sparkline; otherwise the extra
@@ -196,7 +202,7 @@ def list_tags(
         should_close = True
 
     try:
-        rows = _list_tags(conn, since=since, before=before, owner=owner)
+        rows = _list_tags(conn, since=since, before=before, owner=owner, viewer=viewer)
         infos = [
             TagInfo(
                 name=r["name"],
@@ -327,6 +333,10 @@ def apply_tags(
     """Apply or remove tags with shared orchestration.
 
     This function owns DB lifecycle and transaction boundaries.
+
+    Under ``owner``, removing a tag the owner does not use (one only other
+    owners' conversations carry) reports ``not_found``, as for a tag that does
+    not exist: whether a name exists elsewhere is not the caller's to learn.
     """
     from siftd.api.conversations import get_recent_conversation_ids, resolve_entity_id
 
@@ -362,6 +372,8 @@ def apply_tags(
         for tag_name in tags:
             if remove:
                 tag_id = _get_tag_id(conn, tag_name)
+                if tag_id and owner and not _owner_uses_tag(conn, tag_id, owner):
+                    tag_id = None  # used only beyond this owner: not there, to them
                 if not tag_id:
                     outcomes.append(ApplyTagOutcome(tag=tag_name, status="not_found", count=0))
                     continue
@@ -397,15 +409,21 @@ def rename_tag_safe(
     new_name: str,
     owner: str | None = None,
 ) -> RenameResult:
-    """Rename a tag with owner-scope protections."""
+    """Rename a tag with owner-scope protections.
+
+    A rename changes the name for every use of it, so under ``owner`` it needs
+    the owner to hold every use (:func:`siftd.storage.tags.tag_used_only_by`);
+    a tag used anywhere else, or queued for a session, answers "Tag not found"
+    exactly as a missing one does, so the refusal says nothing about who else
+    uses the name.
+    """
     if not old_name or not new_name:
         raise ValueError("rename requires old_name and new_name")
 
     conn = _open_database(db_path)
     try:
-        tag_id = _get_tag_id(conn, old_name) if owner else None
-        if tag_id and _tag_used_by_other_owners(conn, tag_id, owner):
-            raise PermissionError("tag is in use by another owner")
+        if owner and not _tag_used_only_by(conn, old_name, owner):
+            raise FileNotFoundError(f"Tag not found: {old_name}")
 
         renamed = _rename_tag(conn, old_name, new_name, commit=True)
         if not renamed:
@@ -425,15 +443,18 @@ def delete_tag_safe(
     tag_name: str,
     owner: str | None = None,
 ) -> DeleteResult:
-    """Delete a tag with owner-scope protections."""
+    """Delete a tag with owner-scope protections.
+
+    As :func:`rename_tag_safe`: under ``owner`` only a tag the owner holds
+    every use of may go, and any other answers "Tag not found".
+    """
     if not tag_name:
         raise ValueError("delete requires tag_name")
 
     conn = _open_database(db_path)
     try:
-        tag_id = _get_tag_id(conn, tag_name) if owner else None
-        if tag_id and _tag_used_by_other_owners(conn, tag_id, owner):
-            raise PermissionError("tag is in use by another owner")
+        if owner and not _tag_used_only_by(conn, tag_name, owner):
+            raise FileNotFoundError(f"Tag not found: {tag_name}")
 
         removed = _delete_tag(conn, tag_name, commit=True)
         if removed < 0:
@@ -589,6 +610,7 @@ def set_tag_pin(
     pinned: bool,
     db_path: Path | None = None,
     owner: str | None = None,
+    viewer: str | None = None,
 ) -> bool:
     """Pin or unpin a tag (by name) for an owner. Returns True if state changed.
 
@@ -601,8 +623,11 @@ def set_tag_pin(
     existence-only guard, matching its see-everything view. *Unpin* is always
     allowed (it only removes state), mirroring :func:`set_workspace_pin`. Manages
     its own connection and transaction.
+
+    ``owner`` is the filter (what may be pinned); ``viewer`` is whose pin it is,
+    defaulting to ``owner``. A server passes the caller's own identity, so a
+    caller who reads every owner's tags still pins as themselves.
     """
-    from siftd.storage.tags import owner_uses_tag as _owner_uses
     from siftd.storage.tags import pin_tag as _pin
     from siftd.storage.tags import unpin_tag as _unpin
 
@@ -610,6 +635,7 @@ def set_tag_pin(
     if not name:
         return False
 
+    pinner = owner if viewer is None else viewer
     path = db_path or _db_path()
     conn = _open_database(path)
     try:
@@ -618,13 +644,13 @@ def set_tag_pin(
             # Unpin always allowed: it only removes the owner's own state, and a
             # missing tag (its pins already cascade-deleted) simply has nothing
             # to remove.
-            changed = _unpin(conn, owner=owner, tag_id=tag_id) if tag_id else False
+            changed = _unpin(conn, owner=pinner, tag_id=tag_id) if tag_id else False
         elif not tag_id:
             return False
-        elif owner and not _owner_uses(conn, tag_id, owner):
+        elif owner and not _owner_uses_tag(conn, tag_id, owner):
             return False  # can't pin a tag this owner doesn't use
         else:
-            changed = _pin(conn, owner=owner, tag_id=tag_id)
+            changed = _pin(conn, owner=pinner, tag_id=tag_id)
         conn.commit()
         return changed
     finally:

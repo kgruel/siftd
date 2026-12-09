@@ -14,9 +14,11 @@ can run independently of those formatters.
 
 | Module | Summary |
 |--------|---------|
+| [atlas.py](atlas.py) | JSON for the atlas survey sheet (``GET /api/v1/atlas``) and a conversation's related neighbours. |
 | [backfill.py](backfill.py) | Backfill result serialization helpers. |
 | [conversations.py](conversations.py) | Canonical JSON serialization for conversation objects. |
 | [events.py](events.py) | JSON serialization for event detail. |
+| [files.py](files.py) | JSON for a conversation's files (``GET /api/v1/conversations/{id}/files``). |
 | [health.py](health.py) | Canonical JSON serialization for serve health status. |
 | [ingest.py](ingest.py) | Ingest result serialization helpers. |
 | [narrative.py](narrative.py) | Narrative walker and JSON emitter — shared decision logic for serializing narratives. |

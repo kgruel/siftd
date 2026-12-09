@@ -207,6 +207,17 @@ def test_hybrid_uses_default_backend_when_no_injection(monkeypatch, tmp_path):
     assert out and calls.get("backend") is backend
 
 
+def test_an_alternate_database_never_falls_back_to_the_configured_index(monkeypatch, tmp_path):
+    """With no index given, the engine reads the one paired with ``db_path``, and an alternate database has none."""
+    opened = []
+    monkeypatch.setattr(api_search, "open_embeddings_db", lambda path, **_k: opened.append(path))
+    backend = SimpleNamespace(name="b", model="m", dimension=1, embed_query=lambda q: [0.1])
+    for mode in ("semantic", "hybrid"):
+        with pytest.raises(api_search.EmbeddingsRequiredError):
+            api_search.hybrid_search("q", db_path=tmp_path / "alternate.db", mode=mode, embed_backend=backend)
+    assert opened == []
+
+
 # ---------------------------------------------------------------------------
 # narrow-then-rank composition — the SHIPPED default (no SIFTD_HYBRID_STRATEGY).
 # RRF's tests pin the env knob; these exercise the TRUE default path (fts5 recall

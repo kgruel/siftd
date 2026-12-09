@@ -1,0 +1,31 @@
+import type { Answer, Ctx2D, Frame, Sources } from './app.contract.d.ts';
+import { configure } from './lib/corpus';
+import { sift, quotes } from './lib/sift';
+import { transcript, callDetail, tag } from './lib/reader';
+import { assay, assaySources } from './lib/assay';
+import { fieldSurfaces, drawField, fieldBrush, fieldLandings, fieldLens, fieldProbe } from './lib/field';
+import { plateSurfaces, drawPlate } from './lib/plates';
+import { atlasSurfaces, drawAtlas, atlasView, atlasLens, atlasProbe } from './lib/atlas';
+import { xray } from './lib/xray';
+import { files } from './lib/files';
+import { related } from './lib/related';
+import { swarm } from './lib/lineage';
+import { signin, enter, leave } from './lib/auth';
+
+const API: string = import.meta.env.SIFTD_API ?? '';
+configure(API);
+export const grants = 'net.fetch http:\nnet.fetch https:';
+
+const sources: Sources = { sift, quotes, transcript, callDetail, tag, assay, ...assaySources, fieldLens, fieldBrush, fieldLandings, fieldProbe, atlasView, atlasLens, atlasProbe, xray, files, related, swarm, signin, enter, leave };
+
+export const answer: Answer = (source, args, store, storage, native) =>
+  sources[source](args, store, storage, native);
+
+// The canvases. Exact wants the roster and `draw` declared here; each surface
+// belongs to the field (the table's grains), the atlas's sheet or the assay's plates.
+export const surfaces: Record<string, number> = { ...fieldSurfaces, ...atlasSurfaces, ...plateSurfaces };
+export function draw(surface: string, args: any[], ctx: Ctx2D, frame: Frame): boolean {
+  if (surface in fieldSurfaces) return drawField(surface, args, ctx, frame);
+  if (surface in atlasSurfaces) return drawAtlas(surface, args, ctx, frame);
+  return drawPlate(surface, args, ctx, frame);
+}

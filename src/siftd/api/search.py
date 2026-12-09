@@ -15,7 +15,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from statistics import mean as _mean
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
 from siftd.domain.progress import ProgressSink
 from siftd.domain.search_types import (
@@ -1041,6 +1041,40 @@ class EmbeddingsRequiredError(UserInputError):
         super().__init__(f"mode {mode!r} requires embeddings")
 
 
+@dataclass(frozen=True)
+class SemanticIndex:
+    """Whether embeddings are enabled for a database: its index, or what is missing.
+
+    ``path`` is set only when they are. Otherwise ``missing`` names the first
+    thing lacking: ``"pairing"`` (an alternate database with no paired index),
+    ``"backend"`` (no usable ``embed.backend``: unset, ``off``, or not
+    installed) or ``"index"`` (none built yet).
+    """
+
+    path: Path | None
+    missing: Literal["pairing", "backend", "index"] | None = None
+
+
+def semantic_index(db_path: Path, embed_db: Path | None = None) -> SemanticIndex:
+    """Whether embeddings are enabled for ``db_path``: the test search goes semantic on.
+
+    ``has_embeddings`` for :func:`resolve_search_mode` is ``path is not None``,
+    and the atlas and related conversations answer only when it is. Enabled
+    means a usable backend (:func:`embeddings_available`) and an existing index
+    paired with the database (:func:`siftd.paths.resolve_embed_db`).
+    """
+    from siftd.paths import resolve_embed_db
+
+    path = resolve_embed_db(db_path, embed_db)
+    if path is None:
+        return SemanticIndex(None, "pairing")
+    if not embeddings_available():
+        return SemanticIndex(None, "backend")
+    if not path.exists():
+        return SemanticIndex(None, "index")
+    return SemanticIndex(path)
+
+
 def resolve_search_mode(requested: str, *, has_embeddings: bool) -> str:
     """Resolve a requested engine mode to the concrete engine that will run.
 
@@ -1430,7 +1464,9 @@ def hybrid_search(
     Args:
         q: Search query string.
         db_path: Path to main database.
-        embed_db: Path to embeddings database. Required for hybrid/semantic modes.
+        embed_db: Path to embeddings database. Defaults to the one paired with
+            ``db_path``; an alternate database has none, so hybrid/semantic raise
+            :class:`EmbeddingsRequiredError` there unless one is given.
         n: Desired result count after all processing.
         mode: "hybrid" (FTS5 recall narrows candidates, embeddings rerank), "fts"
             (keyword only), "semantic" (vector only).
@@ -1488,10 +1524,12 @@ def hybrid_search(
 
     # --- Hybrid / semantic modes need embeddings ---
     from siftd.embeddings.indexer import SCHEMA_VERSION
-    from siftd.paths import embeddings_db_path as default_embed_db
+    from siftd.paths import resolve_embed_db
     from siftd.search import MAX_MMR_CANDIDATES
 
-    effective_embed_db = embed_db or default_embed_db()
+    effective_embed_db = resolve_embed_db(db_path, embed_db)
+    if effective_embed_db is None:
+        raise EmbeddingsRequiredError(mode)
     _backend = _resolve_search_backend(embed_backend)
     if recall is None:
         recall = _preset_recall(_backend)
@@ -2019,6 +2057,7 @@ def search_view(
     exclude_active: bool = True,
     include_derivative: bool = False,
     owner: str | None = None,
+    viewer: str | None = None,
     tool: str | None = None,
     tool_tag: str | None = None,
     # Engine tuning. recall=None ⇒ the shipped default (40; see NARROW_RECALL_DEFAULT).
@@ -2039,6 +2078,7 @@ def search_view(
     around: str | None = None,
     turns: str | None = None,
     issuer: str | None = None,
+    log: bool = True,
 ) -> SearchView:
     """The whole search Operation: engine retrieval + the post-processing recipe.
 
@@ -2061,9 +2101,16 @@ def search_view(
     ``issuer`` is an explicit override for the search-log capture (serve routes
     pass ``"web"``); CLI callers omit it and the capture site infers cli/agent
     from session registration (see docs/dev/search-log-design-2026-07-07.md).
-    Capture is best-effort and never affects this return value.
+    Capture is best-effort and never affects this return value. ``log=False``
+    runs the search and records nothing (a draft the caller has not committed).
+
+    ``owner`` filters the conversations searched; ``viewer`` is whose search
+    log the capture is written to, and defaults to ``owner``. A server passes
+    the caller's own identity, so a caller who may read beyond their own
+    conversations never writes into another owner's log by filtering to them.
     """
     _validate_view_axes(view, sort, select, around, turns)
+    searcher = owner if viewer is None else viewer
 
     # Filter-only search: no query, but a tag facet → enumerate tagged elements
     # (recency-ordered), skipping the FTS/vector engines entirely (decision 1).
@@ -2153,8 +2200,8 @@ def search_view(
         search_event_id = _capture_search(
             q, db_path=db_path, sv=sv, mode=mode, executed_mode=degraded or mode,
             recall=recall, rerank=rerank, lambda_=lambda_, embed_backend=embed_backend,
-            workspace=workspace, owner=owner, issuer=issuer,
-        )
+            workspace=workspace, owner=searcher, issuer=issuer,
+        ) if log else None
         if search_event_id is not None:
             import dataclasses
 
@@ -2189,8 +2236,8 @@ def search_view(
     search_event_id = _capture_search(
         q, db_path=db_path, sv=sv, mode=mode, executed_mode=degraded or mode,
         recall=recall, rerank=rerank, lambda_=lambda_, embed_backend=embed_backend,
-        workspace=workspace, owner=owner, issuer=issuer,
-    )
+        workspace=workspace, owner=searcher, issuer=issuer,
+    ) if log else None
     if search_event_id is not None:
         import dataclasses
 

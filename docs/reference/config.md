@@ -64,7 +64,11 @@ All keys can be managed via `siftd config set <key> <value>`.
 | `db` | string | — | Database path for serve (overrides db.path) |
 | `host` | string | `127.0.0.1` | Bind address |
 | `port` | int | `8484` | Listen port |
+| `ui_dir` | string | — | Prebuilt web UI directory to serve at / in place of the built-in one (--ui overrides it; experimental) |
 | `request_max_body_size` | int or size string | `500MB` | Maximum request body size (e.g. '500MB', '1GB', bytes as int). Uses SI prefixes (1 MB = 1 000 000 bytes) matching Caddy. Must be changed in lockstep with Caddyfile request_body max_size. |
+| `rate_limit_per_minute` | int | `600` | Requests one client may make per minute, keyed by its real IP (X-Forwarded-For only from serve.trusted_proxies); 0 disables the limit. /static and /api/v1/health are exempt. |
+| `allow_live_endpoints` | bool | — | Show the server host's live sessions (/follow and the Sessions view's live zone), which no owner scoping covers. Unset: on for a loopback bind, off for any other. |
+| `trusted_proxies` | string | — | Comma-separated proxy IPs whose X-Forwarded-For names the client (for the rate limit and the push and audit logs). A TOML array is not read. Unset trusts no proxy. |
 
 ## [serve.auth]
 
@@ -79,8 +83,11 @@ All keys can be managed via `siftd config set <key> <value>`.
 | `introspection_url` | string | — | RFC 7662 token introspection endpoint |
 | `client_id` | string | — | Client ID for introspection auth |
 | `client_secret` | string | — | Client secret for introspection (supports env:VAR syntax) |
+| `scope_claims` | list[string] | `["scope"]` | Token claims whose names are the caller's scopes, pooled, for every scope list: a string gives its space-separated words, a list its strings, anything else nothing. Read from the JWT or the introspection reply; a group or role named like a scope grants it. |
 | `required_scopes` | list[string] | — | Scopes the token must have for any access (all-of) |
 | `write_scopes` | list[string] | — | Additional scopes required for write operations (any-of) |
+| `annotate_scopes` | list[string] | — | Scopes that allow tagging the conversations the caller can read, without push (any-of; a write scope also allows it). Needs write_scopes. Unset: tagging needs a write scope. |
+| `read_all_scopes` | list[string] | — | Scopes that read every owner's conversations, not only the caller's own (any-of). Push and pull stay the caller's own. Unset: everyone reads only their own. |
 | `browser_client_id` | string | — | PUBLIC OAuth client ID the browser UI uses for auth-code+PKCE login (usually the same value as auth.client_id). Empty disables browser SSO. |
 | `browser_scopes` | list[string] | — | Scopes the browser requests at login as a TOML array; offline_access yields a refresh token. Defaults to ['openid','profile','email','offline_access']. |
 

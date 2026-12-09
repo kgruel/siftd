@@ -54,22 +54,35 @@ def insert_conversation_link(
 def get_conversation_links(
     conn: sqlite3.Connection,
     conversation_ids: Sequence[str],
+    *,
+    owner: str | None = None,
 ) -> dict[str, list[ConversationLink]]:
     """Parent edges for the given conversations, keyed by child id, containment first.
 
     Conversations with no edge are absent. The parent resolves by joining the
     child's harness and the edge's ``parent_external_id`` against
     ``conversations`` (``UNIQUE (harness_id, external_id)``, so at most one row).
+    ``owner`` resolves a parent only among that user's conversations: another
+    user's parent reads as not stored (``parent_id`` None), so its id is never
+    listed. On a database with no ownership table every parent is then unresolved.
     """
+    parent_visible = ""
+    prefix: tuple[str, ...] = ()
+    if owner and has_conversation_owners_table(conn):
+        parent_visible = f" AND {owner_predicate('p.id')}"
+        prefix = (owner,)
+    elif owner:
+        parent_visible = " AND 0"
     rows = batched_in_query(
         conn,
         "SELECT l.conversation_id, l.kind, l.parent_external_id, l.anchor, p.id AS parent_id"
         " FROM conversation_links l"
         " JOIN conversations c ON c.id = l.conversation_id"
         " LEFT JOIN conversations p"
-        "   ON p.harness_id = c.harness_id AND p.external_id = l.parent_external_id"
+        f"   ON p.harness_id = c.harness_id AND p.external_id = l.parent_external_id{parent_visible}"
         " WHERE l.conversation_id IN ({placeholders})",
         conversation_ids,
+        prefix_params=prefix,
     )
     links: dict[str, list[ConversationLink]] = {}
     for row in rows:

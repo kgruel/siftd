@@ -15,7 +15,6 @@ from siftd.cli._common import _parse_turns_range, add_anchor_window_args, resolv
 from siftd.cli._filters import extract_filter_args
 from siftd.errors import UserInputError
 from siftd.output import status
-from siftd.paths import resolve_embed_db
 
 
 def _print_empty_json_results(args, query: str, db: Path, *, mode: str = "fts", caveats: list | None = None) -> None:
@@ -60,10 +59,7 @@ def _validate_search_axes(args) -> str | None:
 
 def cmd_search(args) -> int:
     """Unified search over conversations — auto-selects FTS5 or semantic based on availability."""
-    from siftd.api import embeddings_available
-
     db = resolve_db(args)
-    embed_db = resolve_embed_db(db)
 
     if not db.exists():
         status.db_missing(db)
@@ -125,10 +121,11 @@ def cmd_search(args) -> int:
     # Determine the engine that will run. --mode is the engine selector
     # (auto|fts|semantic|hybrid); 'auto' resolves against local availability.
     # The resolved value is what gets reported back as output.mode — never 'auto'.
-    from siftd.api.search import EmbeddingsRequiredError, resolve_search_mode
+    from siftd.api.search import EmbeddingsRequiredError, resolve_search_mode, semantic_index
 
     requested_mode = getattr(args, "mode", "auto")
-    has_embeddings = embeddings_available() and embed_db is not None and embed_db.exists()
+    index = semantic_index(db)
+    has_embeddings = index.path is not None
 
     # Explicit semantic/hybrid without embeddings: surface the precise reason
     # (unpaired --db vs backend unconfigured vs index missing). Keep stdout clean
@@ -137,7 +134,7 @@ def cmd_search(args) -> int:
     if requested_mode in ("semantic", "hybrid") and not has_embeddings and not facet_only:
         import json
 
-        if embed_db is None:
+        if index.missing == "pairing":
             if args.json:
                 print(
                     json.dumps({
@@ -149,7 +146,7 @@ def cmd_search(args) -> int:
                     f"Mode '{requested_mode}' cannot run: alternate --db has no paired embeddings database.",
                     hint="Set db.path and embed.db_path in config, or use --mode fts.",
                 )
-        elif not embeddings_available():
+        elif index.missing == "backend":
             if args.json:
                 print(
                     json.dumps({

@@ -1,0 +1,32 @@
+tamber assay
+
+// Day is poured concrete under one sun (upper left); Night is the same print in its
+// cyanotype bath. Tuned in OKLCH; tests/identity.test.ts proves the APCA pairs and the
+// distances between moss and the ores. lib/field/palette.ts and lib/plates/palette.ts
+// copy these (a canvas cannot read a token) and their tests hold them equal.
+theme
+  AccentColor = light-dark(#7d5402, #f4be42)
+  page = light-dark(#e3e5df, #0b1421)
+  raised = light-dark(#f2f3ee, #121f31)
+  sunk = light-dark(#d8dbd3, #070e18)
+  ink = light-dark(#131f2e, #eaf0f6)
+  ink.soft = light-dark(#3d4b5c, #becde1)
+  ink.mute = light-dark(#566270, #a8bbd3)
+  ink.faint = light-dark(#8b949e, #415978)
+  line = light-dark(#bdc3ba, #213552)
+  line.soft = light-dark(#cdd2ca, #17273e)
+  line.strong = light-dark(#131f2e, #406291)
+  kept = light-dark(#ad7408, #f4be42)
+  kept.ink = light-dark(#7d5402, #f4be42)
+  kept.wash = light-dark(#e8dfc5, #2a2715)
+  moss = light-dark(#4a6718, #9edcae)
+  shadow = light-dark(#131f2e, #040810)
+  slab.fill = light-dark(#131f2e, #0b1421)
+  slab.edge = light-dark(#131f2e, #406291)
+  key.on = light-dark(#131f2e, #406291)
+  key.on.ink = light-dark(#e3e5df, #eaf0f6)
+  key.edge = light-dark(#131f2e, #243b5c)
+  ore.clay = light-dark(#bc533b, #e6836b)
+  ore.jade = light-dark(#1d716b, #54c6bd)
+  ore.lapis = light-dark(#2658a8, #61a2ea)
+  ore.slate = light-dark(#6f7e8d, #77889b)

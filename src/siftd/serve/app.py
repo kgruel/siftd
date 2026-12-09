@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from litestar import Litestar
+from litestar.config.compression import CompressionConfig
 from litestar.datastructures import MutableScopeHeaders
 from litestar.di import Provide
 from litestar.enums import ScopeType
@@ -42,8 +43,11 @@ from siftd.serve.html_routes import (
 from siftd.serve.routes import (
     _database_busy,
     _database_busy_response,
+    atlas_route,
     conversation_detail,
+    conversation_files_route,
     conversation_list,
+    conversation_related,
     event_detail_route,
     export_route,
     health,
@@ -52,6 +56,7 @@ from siftd.serve.routes import (
     push,
     search_route,
     session_queue_tag_route,
+    stats_economy_route,
     stats_route,
     sync_status_route,
     tag_write_route,
@@ -74,7 +79,7 @@ def _origin(url: str) -> str | None:
     return f"{p.scheme}://{p.netloc}"
 
 
-def _build_csp(auth_config: dict | None) -> str:
+def _build_csp(auth_config: dict | None, *, allow_wasm: bool = False) -> str:
     """Build the Content-Security-Policy header value (finding F3).
 
     All JS (htmx, prism) is vendored under ``/static`` so there is no external
@@ -86,13 +91,20 @@ def _build_csp(auth_config: dict | None) -> str:
 
     ``connect-src`` is the key control: even after a hypothetical script
     injection, a bearer token in sessionStorage could not be exfiltrated to an
-    off-origin endpoint. But the browser SSO flow (``auth.js``) discovers the
+    off-origin endpoint. But the browser SSO flow (``oidc.js``) discovers the
     IdP via ``fetch(issuer/.well-known/openid-configuration)`` and exchanges the
     auth code via ``fetch(token_endpoint)`` — both governed by ``connect-src``.
     So when an OIDC issuer is configured we widen ``connect-src`` to that
     origin; otherwise client-side login would silently fail. The authorize
     *redirect* is navigation, not connect-src, so it needs no allowance.
     HSTS is left to the TLS-terminating reverse proxy (Caddy).
+
+    ``allow_wasm`` adds ``'wasm-unsafe-eval'`` to ``script-src``: the prebuilt
+    web UI (``ui_dir``) renders Markdown with a same-origin WebAssembly module,
+    which the browser refuses to compile without it. The keyword admits
+    WebAssembly compilation only; JavaScript ``eval``/``new Function`` stay
+    blocked, and the module itself must still come from ``'self'``. It is off
+    unless that UI is served, so the built-in UI's policy is unchanged.
     """
     connect = "'self'"
     issuer = (auth_config or {}).get("issuer") if auth_config else None
@@ -100,9 +112,10 @@ def _build_csp(auth_config: dict | None) -> str:
         origin = _origin(str(issuer))
         if origin:
             connect = f"'self' {origin}"
+    wasm = " 'wasm-unsafe-eval'" if allow_wasm else ""
     return (
         "default-src 'self'; "
-        "script-src 'self' 'unsafe-inline'; "
+        f"script-src 'self' 'unsafe-inline'{wasm}; "
         "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
         "font-src 'self' https://fonts.gstatic.com; "
         "img-src 'self' data:; "
@@ -156,6 +169,7 @@ def create_app(
     request_max_body_size: int = 500_000_000,  # 500 MB in SI bytes (matches Caddy default)
     rate_limit_per_minute: int | None = 600,
     allow_live_endpoints: bool = True,
+    ui_dir: Path | None = None,
 ) -> Litestar:
     """Create the Litestar application.
 
@@ -175,6 +189,10 @@ def create_app(
             only (finding F7). Live session data is read from the *server
             host's* filesystem, bypassing DB owner scoping, so it must be off
             on a shared/public deployment.
+        ui_dir: A prebuilt web UI (the Exact app under ``ui/``) to serve at
+            ``/`` in place of the htmx shell. The htmx fragment routes stay
+            registered; only the shell at ``/`` gives way. ``None`` (the
+            default) leaves the built-in UI exactly as it was.
     """
 
     async def provide_db_path() -> Path:
@@ -189,7 +207,9 @@ def create_app(
     async def provide_live_enabled() -> bool:
         return allow_live_endpoints
 
-    middleware: list[Any] = [_SecurityHeadersMiddleware(csp=_build_csp(auth_config))]
+    middleware: list[Any] = [
+        _SecurityHeadersMiddleware(csp=_build_csp(auth_config, allow_wasm=ui_dir is not None))
+    ]
     if auth_config:
         from siftd.serve.auth import create_auth_middleware, validate_auth_config
 
@@ -217,10 +237,11 @@ def create_app(
     static_router = create_static_files_router(path="/static", directories=[static_dir])
 
     route_handlers: list[Any] = [
-        index, health, stats_route, workspaces_route, workspace_detail_route,
+        index, health, stats_route, stats_economy_route, workspaces_route, workspace_detail_route,
         tag_write_route, session_queue_tag_route, tags_route,
         export_route,
         push, pull, sync_status_route, conversation_detail, conversation_list,
+        conversation_related, conversation_files_route, atlas_route,
         event_detail_route, search_route,
         ui_shell, ui_auth_config, ui_folio, ui_dashboard, ui_sessions,
         ui_tags, ui_workspaces, ui_workspace_detail, ui_workspace_pin, ui_view_stub,
@@ -230,6 +251,11 @@ def create_app(
     ]
     if allow_live_endpoints:
         route_handlers.append(ui_follow)
+    if ui_dir is not None:
+        from siftd.serve.ui_static import create_ui_handlers
+
+        route_handlers = [h for h in route_handlers if h is not ui_shell]
+        route_handlers.extend(create_ui_handlers(ui_dir))
 
     def _database_error(request, exc) -> Response:
         if _database_busy(exc):
@@ -282,4 +308,5 @@ def create_app(
         },
         middleware=middleware,
         request_max_body_size=request_max_body_size,
+        compression_config=CompressionConfig(backend="gzip", gzip_compress_level=1),
     )

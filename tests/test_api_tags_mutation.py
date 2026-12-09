@@ -250,11 +250,53 @@ def test_rename_delete_owner_protection(test_db):
     finally:
         conn.close()
 
-    with pytest.raises(PermissionError, match="another owner"):
+    # To alice the tag is not there: the refusal is a missing tag's, naming no other owner.
+    with pytest.raises(FileNotFoundError, match="Tag not found: protected:tag"):
         rename_tag_safe(db_path=test_db, old_name="protected:tag", new_name="protected:renamed", owner="alice")
 
-    with pytest.raises(PermissionError, match="another owner"):
+    with pytest.raises(FileNotFoundError, match="Tag not found: protected:tag"):
         delete_tag_safe(db_path=test_db, tag_name="protected:tag", owner="alice")
+
+    assert rename_tag_safe(
+        db_path=test_db, old_name="protected:tag", new_name="protected:renamed", owner="bob",
+    ).new_name == "protected:renamed"
+
+
+@pytest.mark.parametrize("beyond", ["unowned conversation", "workspace", "queued", "dangling"])
+def test_a_tag_is_an_owners_to_rename_only_when_they_hold_every_use(test_db, beyond):
+    """Any use beyond the owner's own conversations, owned by nobody included, keeps the name."""
+    from siftd.storage.tags import tag_used_only_by
+
+    conv1, conv2 = _conversation_ids(test_db)[:2]
+    conn = open_database(test_db)
+    try:
+        tag_id = get_or_create_tag(conn, "shared:name")
+        apply_tag(conn, "conversation", conv1, tag_id, commit=False)
+        conn.execute(
+            "INSERT OR REPLACE INTO conversation_owners (conversation_id, user_id, push_id, assigned_at) "
+            "VALUES (?, ?, ?, ?)",
+            (conv1, "bob", None, "2026-03-28T00:00:00Z"),
+        )
+        assert tag_used_only_by(conn, "shared:name", "bob") is True
+        if beyond == "unowned conversation":
+            apply_tag(conn, "conversation", conv2, tag_id, commit=False)
+        elif beyond == "workspace":
+            ws = conn.execute("SELECT workspace_id FROM conversations WHERE id = ?", (conv1,)).fetchone()[0]
+            apply_tag(conn, "workspace", ws, tag_id, commit=False)
+        elif beyond == "queued":
+            conn.execute("INSERT INTO pending_tags (id, harness_session_id, tag_name, created_at) "
+                         "VALUES ('p1', 's1', 'shared:name', '2026-03-28T00:00:00Z')")
+        else:
+            apply_tag(conn, "conversation", "01GONE0000000000000000000", tag_id, commit=False)
+        conn.commit()
+        assert tag_used_only_by(conn, "shared:name", "bob") is False
+        assert tag_used_only_by(conn, "no:such", "bob") is False
+    finally:
+        conn.close()
+
+    with pytest.raises(FileNotFoundError, match="Tag not found: shared:name"):
+        delete_tag_safe(db_path=test_db, tag_name="shared:name", owner="bob")
+    assert delete_tag_safe(db_path=test_db, tag_name="shared:name").status == "deleted"  # unscoped: as before
 
 
 def test_modify_target_tag_workspace_blocked_under_owner_scope(test_db):
@@ -291,9 +333,10 @@ def test_owner_participation_covers_block_tags(test_db):
     Regression: the event arm enumerated only the four event kinds, so a tag
     whose only usage was a block was (a) deletable/renamable across tenants —
     tag_used_by_other_owners returned False — and (b) unpinnable by its own
-    owner — owner_uses_tag returned False.
+    owner — owner_uses_tag returned False. The delete guard is now
+    tag_used_only_by, which follows the block to its conversation too.
     """
-    from siftd.storage.tags import owner_uses_tag, tag_used_by_other_owners
+    from siftd.storage.tags import owner_uses_tag, tag_used_only_by
 
     conv1 = _conversation_ids(test_db)[0]
     conn = open_database(test_db)
@@ -315,13 +358,13 @@ def test_owner_participation_covers_block_tags(test_db):
         # bob owns the conversation holding the tagged block: he uses the tag,
         # and to alice it is another owner's.
         assert owner_uses_tag(conn, tag_id, "bob") is True
-        assert tag_used_by_other_owners(conn, tag_id, "alice") is True
+        assert tag_used_only_by(conn, "block:only", "alice") is False
         # Inverses hold too.
         assert owner_uses_tag(conn, tag_id, "alice") is False
-        assert tag_used_by_other_owners(conn, tag_id, "bob") is False
+        assert tag_used_only_by(conn, "block:only", "bob") is True
     finally:
         conn.close()
 
     # The guard actually blocks the cross-tenant delete/rename.
-    with pytest.raises(PermissionError, match="another owner"):
+    with pytest.raises(FileNotFoundError, match="Tag not found"):
         delete_tag_safe(db_path=test_db, tag_name="block:only", owner="alice")

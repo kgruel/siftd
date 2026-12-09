@@ -108,7 +108,7 @@ def print_heading(text: str) -> None:
 
     from siftd.output.terminal import should_use_ansi
 
-    print_block(heading(text), use_ansi=should_use_ansi())
+    print_block(heading(text), use_ansi=should_use_ansi(), no_color=False)
 
 
 def definitions(
@@ -222,6 +222,7 @@ def print_definitions(
             value_style=value_style,
         ),
         use_ansi=should_use_ansi(),
+        no_color=False,
     )
 
 
@@ -241,7 +242,7 @@ def print_lines(
     out = stream if stream is not None else sys.stdout
     block = lines(items, indent=indent, style=style)
     if block.height > 0:
-        print_block(block, out, use_ansi=should_use_ansi(out))
+        print_block(block, out, use_ansi=should_use_ansi(out), no_color=False)
 
 
 class StatusReport:
@@ -344,4 +345,4 @@ class StatusReport:
 
         block = self.to_block()
         if block.height > 0:
-            print_block(block, use_ansi=should_use_ansi())
+            print_block(block, use_ansi=should_use_ansi(), no_color=False)
