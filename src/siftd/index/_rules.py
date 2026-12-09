@@ -14,16 +14,10 @@ from harnesslog.decoders import HARNESSES
 _ISO_Z_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z$")
 
 
-def normalize_external_id(harness: str, external_id: str) -> str:
-    """Apply idempotent pre-merge sid normalization (Aider space -> ``T``)."""
-    return external_id.strip().replace(" ", "T") if harness == "aider" else external_id
-
-
 def to_utc(value: str) -> datetime:
     """Resolve an ISO-8601 timestamp string to an aware UTC datetime (naive = UTC)."""
-    candidate = f"{value[:-1]}Z" if value.endswith("z") else value
     try:
-        parsed = datetime.fromisoformat(candidate)
+        parsed = datetime.fromisoformat(f"{value[:-1]}Z" if value.endswith("z") else value)
     except ValueError as exc:
         raise ValueError(f"invalid timestamp: {value!r}") from exc
     return (parsed.replace(tzinfo=UTC) if parsed.tzinfo is None else parsed).astimezone(UTC)
@@ -65,34 +59,29 @@ def parse_date_bound(value: str | None) -> str | None:
         return None
     kw = raw.lower()
     if kw in ("today", "yesterday"):
-        return (date.today() - timedelta(days=1 if kw == "yesterday" else 0)).isoformat()
+        return (date.today() - timedelta(days=int(kw == "yesterday"))).isoformat()
     if m := re.fullmatch(r"(\d+)([dw])", kw):
         try:
             return (date.today() - timedelta(days=int(m[1]) * (7 if m[2] == "w" else 1))).isoformat()
         except OverflowError as exc:
             raise ValueError(f"invalid date: {raw!r} is out of range") from exc
     if re.fullmatch(r"\d{4}-\d{2}-\d{2}", raw):
-        try:
-            return date.fromisoformat(raw).isoformat()
-        except ValueError as exc:
-            raise ValueError(f"invalid date: {raw!r} is not a real calendar date") from exc
+        return date.fromisoformat(raw).isoformat()
     if re.match(r"\d{4}-\d{2}-\d{2}.\d{2}:\d{2}", raw):
         return to_utc(raw).replace(tzinfo=None).isoformat(timespec="seconds")
     raise ValueError(f"invalid date format: {raw!r}")
 
 
-_CLAUDE_VAR = "opus|sonnet|haiku|fable"
-_GEMINI_VAR = "pro|flash|flash-lite|ultra"
 _OPENAI_RE = re.compile(r"^(?:gpt-[A-Za-z0-9][A-Za-z0-9._-]*|o\d+(?:-[a-z0-9]+)*|codex-[A-Za-z0-9][A-Za-z0-9._-]*)$")
 _CLAUDE_PATTERNS = (
-    (re.compile(rf"^claude-({_CLAUDE_VAR})-(\d+)-(\d+)-(\d{{8}})$"), lambda m: f"claude-{m[1]}-{m[2]}-{m[3]}"),
-    (re.compile(rf"^claude-(\d+)-(\d+)-({_CLAUDE_VAR})-(\d{{8}})$"), lambda m: f"claude-{m[1]}-{m[2]}-{m[3]}"),
-    (re.compile(rf"^claude-(\d+)-({_CLAUDE_VAR})-(\d{{8}})$"), lambda m: f"claude-{m[1]}-{m[2]}"),
-    (re.compile(rf"^claude-({_CLAUDE_VAR})-(\d+)[.-](\d+)$"), lambda m: f"claude-{m[1]}-{m[2]}-{m[3]}"),
-    (re.compile(rf"^claude-({_CLAUDE_VAR})-(\d+)$"), lambda m: m.group(0)),
+    (re.compile(r"^claude-(opus|sonnet|haiku|fable)-(\d+)-(\d+)-(\d{8})$"), lambda m: f"claude-{m[1]}-{m[2]}-{m[3]}"),
+    (re.compile(r"^claude-(\d+)-(\d+)-(opus|sonnet|haiku|fable)-(\d{8})$"), lambda m: f"claude-{m[1]}-{m[2]}-{m[3]}"),
+    (re.compile(r"^claude-(\d+)-(opus|sonnet|haiku|fable)-(\d{8})$"), lambda m: f"claude-{m[1]}-{m[2]}"),
+    (re.compile(r"^claude-(opus|sonnet|haiku|fable)-(\d+)[.-](\d+)$"), lambda m: f"claude-{m[1]}-{m[2]}-{m[3]}"),
+    (re.compile(r"^claude-(opus|sonnet|haiku|fable)-(\d+)$"), lambda m: m.group(0)),
 )
-_GEMINI_GA_RE = re.compile(rf"^gemini-(\d+(?:\.\d+)?)-({_GEMINI_VAR})(-preview)?$")
-_GEMINI_TOOLS_RE = re.compile(rf"^gemini-(\d+(?:\.\d+)?)-({_GEMINI_VAR})-preview-customtools$")
+_GEMINI_GA_RE = re.compile(r"^gemini-(\d+(?:\.\d+)?)-(pro|flash|flash-lite|ultra)(-preview)?$")
+_GEMINI_TOOLS_RE = re.compile(r"^gemini-(\d+(?:\.\d+)?)-(pro|flash|flash-lite|ultra)-preview-customtools$")
 
 
 def parse_model_name(raw_name: str | None) -> tuple[str | None, str | None]:
@@ -100,10 +89,7 @@ def parse_model_name(raw_name: str | None) -> tuple[str | None, str | None]:
     if not raw_name or not (name := raw_name.strip()):
         return None, None
     if name.startswith("claude-"):
-        for pat, fmt in _CLAUDE_PATTERNS:
-            if m := pat.match(name):
-                return fmt(m), "anthropic"
-        return name, None
+        return next(((fmt(m), "anthropic") for pat, fmt in _CLAUDE_PATTERNS if (m := pat.match(name))), (name, None))
     if name.startswith("gemini-"):
         if m := _GEMINI_GA_RE.match(name):
             return f"gemini-{m[1]}-{m[2]}", "google"
@@ -111,26 +97,24 @@ def parse_model_name(raw_name: str | None) -> tuple[str | None, str | None]:
     return (name, "openai") if _OPENAI_RE.match(name) else (name, None)
 
 
-SHELL_TAG_PREFIX = "shell:"
-DERIVATIVE_TAG = "siftd:derivative"
-# category -> (first-word commands, regex patterns, pipe commands, substring keywords)
+SHELL_TAG_PREFIX, DERIVATIVE_TAG = "shell:", "siftd:derivative"
+# (category, first-word commands, regex patterns, pipe commands, substring keywords)
 _SHELL_RULES: tuple[tuple[str, frozenset[str], tuple[str, ...], tuple[str, ...], tuple[str, ...]], ...] = (
     ("test", frozenset(), (r"\bcargo\s+test\b", r"\bgo\s+test\b", r"\bnpm\s+test\b"), (), ("pytest", "jest", "vitest", "mocha")),
-    ("lint", frozenset(("ruff", "eslint", "mypy", "pylint", "flake8", "black", "isort")), (r"\buv\s+run\s+(?:ty|ruff)\b",), (), ()),
-    ("vcs", frozenset(("git", "yadm", "gh")), (), (), ()),
-    ("search", frozenset(("grep", "rg", "find", "ag")), (), ("grep", "rg"), ()),
-    ("file", frozenset(("ls", "cat", "head", "tail", "mv", "cp", "rm", "mkdir", "tree", "wc", "nl", "touch", "chmod", "chown", "ln", "sed", "awk")), (), ("head", "tail", "wc", "nl", "sed", "awk"), ()),
-    ("remote", frozenset(("ssh", "scp", "rsync", "curl", "wget", "ping", "dig", "nc", "netstat")), (), (), ()),
-    ("db", frozenset(("sqlite3", "sqlite-utils", "psql", "mysql")), (), ("sqlite3",), ()),
-    ("infra", frozenset(("docker", "terraform", "ansible", "kubectl", "k9s", "helm")), (), (), ()),
-    ("ai", frozenset(("claude", "gemini", "aider", "codex")), (), (), ()),
+    ("lint", frozenset("ruff eslint mypy pylint flake8 black isort".split()), (r"\buv\s+run\s+(?:ty|ruff)\b",), (), ()),
+    ("vcs", frozenset("git yadm gh".split()), (), (), ()),
+    ("search", frozenset("grep rg find ag".split()), (), ("grep", "rg"), ()),
+    ("file", frozenset("ls cat head tail mv cp rm mkdir tree wc nl touch chmod chown ln sed awk".split()), (), ("head", "tail", "wc", "nl", "sed", "awk"), ()),
+    ("remote", frozenset("ssh scp rsync curl wget ping dig nc netstat".split()), (), (), ()),
+    ("db", frozenset("sqlite3 sqlite-utils psql mysql".split()), (), ("sqlite3",), ()),
+    ("infra", frozenset("docker terraform ansible kubectl k9s helm".split()), (), (), ()),
+    ("ai", frozenset("claude gemini aider codex".split()), (), (), ()),
     ("python", frozenset(("python", "python3")), (r"\buv\s+run\s+python",), (), ()),
-    ("node", frozenset(("npm", "node", "yarn", "pnpm", "npx", "bun")), (), (), ()),
-    ("package", frozenset(("pip", "brew", "apt", "cargo")), (r"^uv\s+(?!run)",), (), ()),
-    ("shell", frozenset(("echo", "sleep", "source", ".", "date", "which", "pwd", "env", "export", "bash", "zsh", "sh", "tmux", "screen", "open", "pbcopy", "pbpaste", "for", "while", "if", "case", "test", "[")), (), (), ()),
+    ("node", frozenset("npm node yarn pnpm npx bun".split()), (), (), ()),
+    ("package", frozenset("pip brew apt cargo".split()), (r"^uv\s+(?!run)",), (), ()),
+    ("shell", frozenset("echo sleep source . date which pwd env export bash zsh sh tmux screen open pbcopy pbpaste for while if case test [".split()), (), (), ()),
 )
-SHELL_TAG_NAMES = frozenset(f"{SHELL_TAG_PREFIX}{cat}" for cat, *_ in _SHELL_RULES)
-AUTO_TAG_VOCABULARY = SHELL_TAG_NAMES | {DERIVATIVE_TAG}
+AUTO_TAG_VOCABULARY = frozenset(f"{SHELL_TAG_PREFIX}{c}" for c, *_ in _SHELL_RULES) | {DERIVATIVE_TAG}
 _SIFTD_MCP_READ_TOOLS = frozenset(p + t for p in ("mcp__siftd__", "siftd_") for t in ("search", "list_conversations", "show"))
 
 
@@ -140,18 +124,15 @@ def categorize_shell_command(cmd: str) -> str | None:
     parts = re.sub(r"^cd\s+[^&]+&&\s*", "", cmd).strip().split()
     first = parts[0] if parts else ""
     for cat, cmds, pats, pipes, kws in _SHELL_RULES:
-        if first in cmds or any(kw in cmd for kw in kws) or any(re.search(p, cmd) for p in pats):
+        if first in cmds or any(kw in cmd for kw in kws):
             return cat
-        if any(re.search(rf"\|\s*{pc}\b", cmd) for pc in pipes):
+        if any(re.search(p, cmd) for p in pats) or any(re.search(rf"\|\s*{pc}\b", cmd) for pc in pipes):
             return cat
     return None
 
 
 def shell_tag_for_call(tool_name: str, input_data: Mapping[str, Any] | None) -> str | None:
-    if tool_name != "shell.execute" or not input_data:
-        return None
-    cmd = input_data.get("command") or input_data.get("cmd") or ""
-    if not isinstance(cmd, str) or not cmd:
+    if tool_name != "shell.execute" or not input_data or not isinstance(cmd := input_data.get("command") or input_data.get("cmd"), str):
         return None
     return f"{SHELL_TAG_PREFIX}{cat}" if (cat := categorize_shell_command(cmd)) else None
 
@@ -171,23 +152,15 @@ OPENING_WINDOW, OPENING_CHARS = 4000, 240
 
 
 def _xml_block(tag: str) -> re.Pattern[str]:
-    t = re.escape(tag)
-    return re.compile(rf"<{t}(?:\s[^>]*)?>([\s\S]*?)(?:</{t}>|\Z)", re.IGNORECASE)
+    return re.compile(rf"<{re.escape(tag)}(?:\s[^>]*)?>([\s\S]*?)(?:</{re.escape(tag)}>|\Z)", re.IGNORECASE)
 
 
-_COMMAND_NAME, _COMMAND_ARGS, _BASH_INPUT = _xml_block("command-name"), _xml_block("command-args"), _xml_block("bash-input")
-_INJECTED_BLOCKS = tuple(
-    _xml_block(t)
-    for t in (
-        "system-reminder", "local-command-stdout", "local-command-stderr", "local-command-caveat",
-        "bash-stdout", "bash-stderr", "user-prompt-submit-hook", "tools-used-before-summary", "command-message",
-    )
-)
+_CMD_NAME, _CMD_ARGS, _BASH_IN = _xml_block("command-name"), _xml_block("command-args"), _xml_block("bash-input")
+_INJECTED = tuple(_xml_block(t) for t in ("system-reminder", "local-command-stdout", "local-command-stderr", "local-command-caveat", "bash-stdout", "bash-stderr", "user-prompt-submit-hook", "tools-used-before-summary", "command-message"))
 _IMAGE_TAG = re.compile(r"<image\b[^>]*>(?:\s*</image>)?", re.IGNORECASE)
 _WORKFLOW_RE = re.compile(r"^\s*\[Workflow harness\s*[—–-][^\]]*\]\s*", re.IGNORECASE)
 _WORKFLOW_HANDOVER_RE = re.compile(r"\b(?:this request wins|task text follows)\s*:\s*", re.IGNORECASE)
 _CAVEAT_RE = re.compile(r"Caveat:\s*The messages below were generated by the user[^.…]*[.…]?(?:\s*DO NOT respond to these messages[^.]*(?:\.|\Z))?", re.IGNORECASE)
-_BARE_RE = re.compile(r"[\s…]*")
 
 
 def person_opening(text: str) -> str:
@@ -199,20 +172,19 @@ def person_opening(text: str) -> str:
             return ""
         t = rest[handover.end() :]
     if "<" in t or "caveat" in t.lower():
-        if (name := _COMMAND_NAME.search(t)) is not None:
-            args = _COMMAND_ARGS.search(t)
-            t = _COMMAND_ARGS.sub(" ", _COMMAND_NAME.sub(" ", t))
+        if (name := _CMD_NAME.search(t)) is not None:
+            args = _CMD_ARGS.search(t)
+            t = _CMD_ARGS.sub(" ", _CMD_NAME.sub(" ", t))
             cmd = name.group(1).strip()
-            typed = "" if not cmd else (cmd if cmd.startswith("/") else f"/{cmd}")
-            t = f"{typed} {args.group(1).strip() if args else ''} {t}"
+            t = f"{'' if not cmd else (cmd if cmd.startswith('/') else f'/{cmd}')} {args.group(1).strip() if args else ''} {t}"
         else:
-            t = _COMMAND_ARGS.sub(lambda m: f" {m.group(1)} ", t)
-        t = _BASH_INPUT.sub(lambda m: f" !{m.group(1).strip()} ", t)
-        for blk in _INJECTED_BLOCKS:
+            t = _CMD_ARGS.sub(lambda m: f" {m.group(1)} ", t)
+        t = _BASH_IN.sub(lambda m: f" !{m.group(1).strip()} ", t)
+        for blk in _INJECTED:
             t = blk.sub(" ", t)
         t = _CAVEAT_RE.sub(" ", _IMAGE_TAG.sub(" ", t))
     t = " ".join(t.split())
-    return "" if _BARE_RE.fullmatch(t) else t
+    return "" if re.fullmatch(r"[\s…]*", t) else t
 
 
 def cut_line(text: str, max_chars: int = OPENING_CHARS) -> str:
@@ -229,10 +201,7 @@ def canonical_tool_name(harness: str, raw_name: str | None) -> str:
 
 
 def extract_file_path(input_data: Mapping[str, Any] | None, *, workspace_path: str | None = None) -> str | None:
-    if not isinstance(input_data, Mapping):
-        return None
-    raw = next((v.strip() for k in ("file_path", "path", "Path") if isinstance(v := input_data.get(k), str) and v.strip()), None)
-    if not raw:
+    if not isinstance(input_data, Mapping) or not (raw := next((v.strip() for k in ("file_path", "path", "Path") if isinstance(v := input_data.get(k), str) and v.strip()), None)):
         return None
     if not raw.startswith("/"):
         if not (workspace_path and workspace_path.startswith("/")):
@@ -290,14 +259,13 @@ def extract_tool_use_id(raw: Any) -> str | None:
 def extract_tool_result(raw: Any) -> str:
     if (obj := _as_dict(raw)) is not None:
         for k in ("text", "content", "output", "result"):
-            if k not in obj:
-                continue
-            val = obj[k]
-            if isinstance(val, str):
-                return val
-            if isinstance(val, dict):
-                return val["text"] if isinstance(val.get("text"), str) else dump_json(val)
-            if isinstance(val, list):
-                return "\n".join(x if isinstance(x, str) else (str(x["text"]) if isinstance(x, dict) and "text" in x else dump_json(x)) for x in val)
-            return str(val)
+            if k in obj:
+                val = obj[k]
+                if isinstance(val, str):
+                    return val
+                if isinstance(val, dict):
+                    return val["text"] if isinstance(val.get("text"), str) else dump_json(val)
+                if isinstance(val, list):
+                    return "\n".join(x if isinstance(x, str) else (str(x["text"]) if isinstance(x, dict) and "text" in x else dump_json(x)) for x in val)
+                return str(val)
     return raw if isinstance(raw, str) else ""

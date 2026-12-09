@@ -63,11 +63,15 @@ def canonical_sid(
     raw = external_id.strip()
     lead = f"{harness}::"
     if raw.startswith(lead):
-        raw = raw[len(lead) :]
+        raw = raw[len(lead) :].strip()
+    if not raw:
+        raise ValueError(f"cannot derive canonical sid for harness={harness!r}, external_id={external_id!r}")
     if harness == "claude_code" and "::agent::" in raw:
         raw = raw.replace("::agent::", ".", 1)
-    if not raw or any(ch.isspace() for ch in raw):
-        raise ValueError(f"cannot derive canonical sid for harness={harness!r}, external_id={external_id!r}")
+    elif harness == "aider":
+        raw = raw.replace(" ", "T")
+    if any(ch.isspace() for ch in raw):
+        raw = "".join("".join(f"%{b:02X}" for b in ch.encode("utf-8")) if ch.isspace() else ch for ch in raw)
     return raw
 
 

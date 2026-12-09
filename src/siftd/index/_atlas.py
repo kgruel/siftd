@@ -8,7 +8,7 @@ import json
 import sqlite3
 import zlib
 from collections import Counter
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Iterable, Sequence
 from typing import Any
 
 import numpy as np
@@ -32,8 +32,7 @@ def _top_item(counter: Counter[str | None]) -> tuple[str | None, int]:
 def _words(items: Iterable[str], *, drop_leaf: bool = False) -> set[str]:
     out: set[str] = set()
     for it in items:
-        parts = it.strip("/").split("/")[:-1] if drop_leaf else [it]
-        for p in parts:
+        for p in (it.strip("/").split("/")[:-1] if drop_leaf else [it]):
             out.update(surveysheet.WORD.findall(p.lower()))
     return out
 
@@ -43,16 +42,12 @@ def kin_exclude_map(conn: sqlite3.Connection, session_ids: Sequence[str], *, own
     wanted = set(session_ids)
     if not wanted:
         return {}
-    if owner is not None:
-        c1, p1 = owner_sql("l.session_id", owner)
-        c2, p2 = owner_sql("l.parent_session_id", owner)
-        rows = conn.execute(f"SELECT l.session_id, l.kind, l.parent_session_id FROM session_links l WHERE l.parent_session_id IS NOT NULL AND {c1} AND {c2}", (*p1, *p2)).fetchall()
-    else:
-        rows = conn.execute("SELECT session_id, kind, parent_session_id FROM session_links WHERE parent_session_id IS NOT NULL").fetchall()
+    c1, p1 = owner_sql("l.session_id", owner)
+    c2, p2 = owner_sql("l.parent_session_id", owner)
+    own_and = f" AND {c1} AND {c2}" if owner is not None else ""
     excl: dict[str, set[str]] = {}
     broods: dict[str, list[str]] = {}
-    for row in rows:
-        child, kind, parent = row["session_id"], row["kind"], row["parent_session_id"]
+    for child, kind, parent in conn.execute(f"SELECT l.session_id, l.kind, l.parent_session_id FROM session_links l WHERE l.parent_session_id IS NOT NULL{own_and}", (*p1, *p2)):
         if child in wanted and parent in wanted and child != parent:
             excl.setdefault(child, set()).add(parent)
             excl.setdefault(parent, set()).add(child)
@@ -67,40 +62,34 @@ def kin_exclude_map(conn: sqlite3.Connection, session_ids: Sequence[str], *, own
 def kin_of_session(conn: sqlite3.Connection, session_id: str, *, owner: str | None = None) -> dict[str, str]:
     """Map visible kin session IDs of ``session_id`` to relation (parent/child/fork/sibling)."""
     out: dict[str, str] = {}
+    vis = set(_visible_ids(conn, owner)) if owner is not None else None
 
     def note(other: str | None, rel: str) -> None:
-        if other and other != session_id and _KIN_RANK[rel] < _KIN_RANK.get(out.get(other, ""), 9):
+        if not other or other == session_id or (vis is not None and other not in vis):
+            return
+        if _KIN_RANK[rel] < _KIN_RANK.get(out.get(other, ""), 9):
             out[other] = rel
 
-    p_own, p_p = owner_sql("l.parent_session_id", owner)
-    c_own, c_p = owner_sql("l.session_id", owner)
-    p_and, c_and = (f" AND {p_own}" if p_own else ""), (f" AND {c_own}" if c_own else "")
     sub_parents: list[str] = []
-    for row in conn.execute(f"SELECT l.kind, l.parent_session_id FROM session_links l WHERE l.session_id = ? AND l.parent_session_id IS NOT NULL{p_and}", (session_id, *p_p)):
-        if row["kind"] in CONTAINMENT_KINDS:
-            note(row["parent_session_id"], "parent")
-            sub_parents.append(row["parent_session_id"])
+    for child, kind, parent in conn.execute("SELECT session_id, kind, parent_session_id FROM session_links WHERE (session_id = ? OR parent_session_id = ?) AND parent_session_id IS NOT NULL", (session_id, session_id)):
+        is_sub = kind in CONTAINMENT_KINDS
+        if child == session_id:
+            note(parent, "parent" if is_sub else "fork")
+            if is_sub and (vis is None or parent in vis):
+                sub_parents.append(parent)
         else:
-            note(row["parent_session_id"], "fork")
-    for row in conn.execute(f"SELECT l.session_id, l.kind FROM session_links l WHERE l.parent_session_id = ?{c_and}", (session_id, *c_p)):
-        note(row["session_id"], "child" if row["kind"] in CONTAINMENT_KINDS else "fork")
+            note(child, "child" if is_sub else "fork")
     for pid in sub_parents:
-        for row in conn.execute(f"SELECT l.session_id, l.kind FROM session_links l WHERE l.parent_session_id = ?{c_and}", (pid, *c_p)):
-            if row["kind"] in CONTAINMENT_KINDS:
-                note(row["session_id"], "sibling")
+        for child, kind in conn.execute("SELECT session_id, kind FROM session_links WHERE parent_session_id = ?", (pid,)):
+            if kind in CONTAINMENT_KINDS:
+                note(child, "sibling")
     return out
 
 
-def _describe_clusters(
-    conn: sqlite3.Connection, sheet: surveysheet.Sheet, ids: Sequence[str], x: np.ndarray, y: np.ndarray, labels: np.ndarray, drawn: Sequence[surveysheet.DrawnCluster] | None = None
-) -> list[dict[str, Any]]:
+def _describe_clusters(conn: sqlite3.Connection, sheet: surveysheet.Sheet, ids: Sequence[str], x: np.ndarray, y: np.ndarray, labels: np.ndarray, drawn: Sequence[surveysheet.DrawnCluster] | None = None) -> list[dict[str, Any]]:
     pos = {cid: i for i, cid in enumerate(ids)}
     grounds = {r["id"]: (r["workspace_path"], r["harness"]) for r in conn.execute("SELECT id, workspace_path, harness FROM sessions WHERE id IN (SELECT value FROM json_each(?))", (json.dumps(list(ids)),))}
-    common = (
-        _words(r[0] for r in conn.execute("SELECT DISTINCT tool_name FROM session_tools") if r[0])
-        | {str(r[0]).lower() for r in conn.execute("SELECT DISTINCT harness FROM sessions") if r[0]}
-        | _words((r[0] for r in conn.execute("SELECT path FROM workspaces") if r[0]), drop_leaf=True)
-    )
+    common = _words(r[0] for r in conn.execute("SELECT DISTINCT tool_name FROM session_tools") if r[0]) | {str(r[0]).lower() for r in conn.execute("SELECT DISTINCT harness FROM sessions") if r[0]} | _words((r[0] for r in conn.execute("SELECT path FROM workspaces") if r[0]), drop_leaf=True)
     docs: dict[str, list[str]] = {}
     if sample := sorted({cid for c in sheet.clusters for cid in c.central}):
         for doc_id, text in conn.execute("SELECT d.doc, c.text FROM searchidx_docs d JOIN searchidx_chunks c ON c.doc = d.ord WHERE d.doc IN (SELECT value FROM json_each(?)) ORDER BY d.doc, c.ord", (json.dumps(sample),)):
@@ -130,8 +119,7 @@ def _describe_clusters(
         if size <= 0:
             continue
         cid = d.centre if d is not None else c.centre
-        if cid is None or cid not in pos:
-            cid = ids[int(np.flatnonzero(labels == c.id)[0])]
+        cid = cid if (cid is not None and cid in pos) else ids[int(np.flatnonzero(labels == c.id)[0])]
         ci = pos[cid]
         exemplars = (list(d.exemplars) if d is not None else [m for m in c.central[:3] if m in pos]) or [cid]
         out.append({
@@ -143,28 +131,18 @@ def _describe_clusters(
     return out
 
 
-def _put_atlas_row(
-    conn: sqlite3.Connection, key: str, status: str, gen: int, model: str, dim: int, built_at: str, surveyed_at: str, blob: bytes, meta: Any, nb_blob: bytes | None = None
-) -> None:
+def _put_atlas_row(conn: sqlite3.Connection, key: str, status: str, gen: int, model: str, dim: int, built_at: str, surveyed_at: str, blob: bytes, meta: Any, nb_blob: bytes | None = None) -> None:
     s_dig = f"sha256:{hashlib.sha256(blob).hexdigest()}" if blob else ""
     n_dig = f"sha256:{hashlib.sha256(nb_blob).hexdigest()}" if nb_blob else None
-    conn.execute(
-        "INSERT INTO atlas_cache (key, status, index_generation, model, dimension, built_at, surveyed_at, sheet_digest, sheet_blob, neighbours_digest, neighbours_blob, meta_json)"
-        " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-        (key, status, gen, model, dim, built_at, surveyed_at, s_dig, blob, n_dig, nb_blob, dump_json(meta)),
-    )
+    conn.execute("INSERT INTO atlas_cache (key, status, index_generation, model, dimension, built_at, surveyed_at, sheet_digest, sheet_blob, neighbours_digest, neighbours_blob, meta_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", (key, status, gen, model, dim, built_at, surveyed_at, s_dig, blob, n_dig, nb_blob, dump_json(meta)))
 
 
 def _load_doc_vectors(conn: sqlite3.Connection) -> tuple[dict[str, Any], surveysheet.Vectors, dict[str, int]] | None:
     row = conn.execute("SELECT model, dimension, built_at, surveyed_at, sheet_blob, meta_json FROM atlas_cache WHERE key = 'doc_vectors'").fetchone()
-    if row is None:
-        return None
-    meta = json.loads(row["meta_json"])
-    ids, chunks, dim = meta.get("ids") or [], meta.get("chunks") or [], int(row["dimension"])
-    if not ids or dim <= 0:
+    if row is None or (dim := int(row["dimension"])) <= 0 or not (ids := (meta := json.loads(row["meta_json"])).get("ids")):
         return None
     mat = np.frombuffer(zlib.decompress(bytes(row["sheet_blob"])), dtype="<f4").reshape((len(ids), dim)).copy()
-    return {"model": row["model"], "dimension": dim, "built_at": row["built_at"], "surveyed_at": row["surveyed_at"]}, surveysheet.Vectors(space=f"{row['model']}@{dim}", ids=ids, matrix=mat), dict(zip(ids, chunks, strict=True))
+    return {"model": row["model"], "dimension": dim, "built_at": row["built_at"], "surveyed_at": row["surveyed_at"]}, surveysheet.Vectors(space=f"{row['model']}@{dim}", ids=ids, matrix=mat), dict(zip(ids, meta.get("chunks") or [], strict=True))
 
 
 def load_prior_atlas(conn: sqlite3.Connection) -> tuple[surveysheet.Sheet | None, surveysheet.Neighbours | None, str | None]:
@@ -172,21 +150,15 @@ def load_prior_atlas(conn: sqlite3.Connection) -> tuple[surveysheet.Sheet | None
     if row is None or row["status"] != "ready":
         return None, None, None
     sheet: surveysheet.Sheet | None = None
+    nb: surveysheet.Neighbours | None = None
     with contextlib.suppress(TypeError, ValueError):
         sheet = surveysheet.loads(bytes(row["sheet_blob"]))
-    if sheet is None:
-        return None, None, None
-    nb: surveysheet.Neighbours | None = None
-    if row["neighbours_blob"]:
-        with contextlib.suppress(TypeError, ValueError):
+        if row["neighbours_blob"]:
             nb = surveysheet.loads_neighbours(bytes(row["neighbours_blob"]))
-    return sheet, nb, str(row["surveyed_at"])
+    return (sheet, nb, str(row["surveyed_at"])) if sheet is not None else (None, None, None)
 
 
-def build_atlas_cache(
-    conn: sqlite3.Connection, search_idx: SearchIndex, store: VectorStore, *, built_at: str,
-    prior_sheet: surveysheet.Sheet | None = None, prior_neighbours: surveysheet.Neighbours | None = None, prior_surveyed_at: str | None = None,
-) -> str:
+def build_atlas_cache(conn: sqlite3.Connection, search_idx: SearchIndex, store: VectorStore, *, built_at: str, prior_sheet: surveysheet.Sheet | None = None, prior_neighbours: surveysheet.Neighbours | None = None, prior_surveyed_at: str | None = None) -> str:
     """Compute and store ``atlas_cache`` rows from ``ftsvec.doc_vectors`` + ``surveysheet``."""
     dv = doc_vectors(search_idx, store, kinds=("exchange",))
     model, gen = store.identity, search_idx.generation
@@ -194,21 +166,18 @@ def build_atlas_cache(
     if not dv.ids or dv.vectors.size == 0:
         _put_atlas_row(conn, "default", "empty", gen, model, 0, built_at, built_at, b"", {})
         return "empty"
-
     dim = int(dv.vectors.shape[1])
     space = f"{model}@{dim}"
     vecs = surveysheet.Vectors(space=space, ids=dv.ids, matrix=dv.vectors)
+
     placed: surveysheet.Placement | None = None
     if prior_sheet is not None and prior_sheet.space == space and prior_sheet.dim == dim:
-        try:
+        with contextlib.suppress(ValueError):
             cand = surveysheet.place(prior_sheet, vecs)
-        except ValueError:
-            cand = None
-        if cand is not None and cand.resurvey is None and len(cand.x):
-            mx, my = float(np.abs(cand.x).max()), float(np.abs(cand.y).max())
-            if mx >= my and (len(cand.ids) == 1 or max(mx, my) >= 0.9999):
-                placed = cand
-
+            if cand.resurvey is None and len(cand.x):
+                mx, my = float(np.abs(cand.x).max()), float(np.abs(cand.y).max())
+                if mx >= my and (len(cand.ids) == 1 or max(mx, my) >= 0.9999):
+                    placed = cand
     if placed is not None:
         sheet, surveyed_at, ids_out, x_out, y_out, cl_out = placed.sheet, prior_surveyed_at or built_at, placed.ids, placed.x, placed.y, placed.cluster
         placed_later = sum(1 for d in placed.disposition if d == "later")
@@ -224,8 +193,7 @@ def build_atlas_cache(
     if placed_later > 0 or list(ids_out) != list(sheet.ids):
         meta["placement"] = {"ids": list(ids_out), "x": [round(float(v), 4) for v in x_out.tolist()], "y": [round(float(v), 4) for v in y_out.tolist()], "cluster": [int(v) for v in cl_out.tolist()]}
     _put_atlas_row(conn, "default", "ready", gen, model, dim, built_at, surveyed_at, surveysheet.dumps(sheet), meta, surveysheet.dumps_neighbours(nb))
-    dv_blob = zlib.compress(np.ascontiguousarray(vecs.matrix, dtype="<f4").tobytes(), level=3)
-    _put_atlas_row(conn, "doc_vectors", "internal", gen, model, dim, built_at, surveyed_at, dv_blob, {"ids": list(vecs.ids), "chunks": [int(chunk_counts[i]) for i in vecs.ids], "dim": dim})
+    _put_atlas_row(conn, "doc_vectors", "internal", gen, model, dim, built_at, surveyed_at, zlib.compress(np.ascontiguousarray(vecs.matrix, dtype="<f4").tobytes(), level=3), {"ids": list(vecs.ids), "chunks": [int(chunk_counts[i]) for i in vecs.ids], "dim": dim})
     return "ready"
 
 
@@ -238,16 +206,11 @@ def _visible_ids(conn: sqlite3.Connection, owner: str | None) -> list[str]:
 def _empty_exchanges(conn: sqlite3.Connection, unplaced: Sequence[str]) -> int:
     if not unplaced:
         return 0
-    n_with = conn.execute("SELECT COUNT(*) FROM searchidx_docs d WHERE d.doc IN (SELECT value FROM json_each(?)) AND EXISTS (SELECT 1 FROM searchidx_chunks c WHERE c.doc = d.ord)", (json.dumps(list(unplaced)),)).fetchone()[0]
-    return len(unplaced) - int(n_with)
+    return len(unplaced) - int(conn.execute("SELECT COUNT(*) FROM searchidx_docs d WHERE d.doc IN (SELECT value FROM json_each(?)) AND EXISTS (SELECT 1 FROM searchidx_chunks c WHERE c.doc = d.ord)", (json.dumps(list(unplaced)),)).fetchone()[0])
 
 
-def _empty_atlas(status: str, unplaced: list[str], *, index: dict[str, Any] | None = None) -> dict[str, Any]:
-    return {"status": status, "hint": ATLAS_HINT, "index": index, "layout": None, "points": {"ids": [], "x": [], "y": [], "cluster": [], "nn": []}, "clusters": [], "unplaced": {"count": len(unplaced), "ids": unplaced}}
-
-
-def _empty_index_meta(conn: sqlite3.Connection, built_at: str, model: str, dim: int, visible: list[str]) -> dict[str, Any]:
-    return {"built_at": built_at, "model": model, "dimension": dim, "conversations_indexed": 0, "conversations_empty": _empty_exchanges(conn, visible), "conversations_total": len(visible), "chunks": 0}
+def _sheet_pts(sheet: surveysheet.Sheet) -> tuple[list[str], list[float], list[float], list[int]]:
+    return list(sheet.ids), [round(float(v), 4) for v in sheet.x.tolist()], [round(float(v), 4) for v in sheet.y.tolist()], [int(v) for v in sheet.cluster.tolist()]
 
 
 def _ready_atlas(conn: sqlite3.Connection, sheet: surveysheet.Sheet, nb: surveysheet.Neighbours, pts: tuple[list[str], list[float], list[float], list[int]], clusters: list[dict[str, Any]], visible: list[str], info: dict[str, Any]) -> dict[str, Any]:
@@ -262,38 +225,39 @@ def _ready_atlas(conn: sqlite3.Connection, sheet: surveysheet.Sheet, nb: surveys
     }
 
 
-def _sheet_pts(sheet: surveysheet.Sheet) -> tuple[list[str], list[float], list[float], list[int]]:
-    return list(sheet.ids), [round(float(v), 4) for v in sheet.x.tolist()], [round(float(v), 4) for v in sheet.y.tolist()], [int(v) for v in sheet.cluster.tolist()]
+def _slice_vecs(all_v: surveysheet.Vectors, keep: list[int]) -> surveysheet.Vectors:
+    return surveysheet.Vectors(space=all_v.space, ids=[all_v.ids[i] for i in keep], matrix=all_v.matrix[keep])
 
 
 def read_atlas(conn: sqlite3.Connection, *, owner: str | None = None) -> dict[str, Any]:
     """Read the Sieve ``GET /api/v1/atlas`` payload (owner-scoped when ``owner`` is set)."""
     visible = _visible_ids(conn, owner)
+    def _empty(status: str, index: dict[str, Any] | None = None) -> dict[str, Any]:
+        return {"status": status, "hint": ATLAS_HINT, "index": index, "layout": None, "points": {"ids": [], "x": [], "y": [], "cluster": [], "nn": []}, "clusters": [], "unplaced": {"count": len(visible), "ids": visible}}
+
+    def _zero_idx(built_at: str, model: str, dim: int) -> dict[str, Any]:
+        return {"built_at": built_at, "model": model, "dimension": dim, "conversations_indexed": 0, "conversations_empty": _empty_exchanges(conn, visible), "conversations_total": len(visible), "chunks": 0}
+
     row = conn.execute("SELECT status, model, dimension, built_at, surveyed_at, sheet_blob, neighbours_blob, meta_json FROM atlas_cache WHERE key = 'default'").fetchone()
     if row is None or row["status"] == "no_index":
-        return _empty_atlas("no_index", visible)
+        return _empty("no_index")
     if str(row["status"]) != "ready":
-        return _empty_atlas(str(row["status"]), visible, index=_empty_index_meta(conn, row["built_at"], row["model"], int(row["dimension"]), visible))
+        return _empty(str(row["status"]), _zero_idx(row["built_at"], row["model"], int(row["dimension"])))
     if owner is None:
         sheet, nb, meta = surveysheet.loads(bytes(row["sheet_blob"])), surveysheet.loads_neighbours(bytes(row["neighbours_blob"])), json.loads(row["meta_json"])
         pl = meta.get("placement")
         pts = (list(pl["ids"]), list(pl["x"]), list(pl["y"]), list(pl["cluster"])) if pl else _sheet_pts(sheet)
-        info = {"built_at": row["built_at"], "surveyed_at": row["surveyed_at"], "model": row["model"], "dimension": int(row["dimension"]), "chunks": int(meta.get("chunks_total", 0)), "placed_later": int(meta.get("placed_later", 0))}
-        return _ready_atlas(conn, sheet, nb, pts, list(meta.get("clusters", [])), visible, info)
+        return _ready_atlas(conn, sheet, nb, pts, list(meta.get("clusters", [])), visible, {"built_at": row["built_at"], "surveyed_at": row["surveyed_at"], "model": row["model"], "dimension": int(row["dimension"]), "chunks": int(meta.get("chunks_total", 0)), "placed_later": int(meta.get("placed_later", 0))})
     if (cached := _load_doc_vectors(conn)) is None:
-        return _empty_atlas("no_index", visible)
+        return _empty("no_index")
     info, all_vecs, chunk_counts = cached
     keep = [i for i, cid in enumerate(all_vecs.ids) if cid in set(visible)]
     if not keep:
-        return _empty_atlas("empty", visible, index=_empty_index_meta(conn, info["built_at"], info["model"], info["dimension"], visible))
-    sub_vecs = surveysheet.Vectors(space=all_vecs.space, ids=[all_vecs.ids[i] for i in keep], matrix=all_vecs.matrix[keep])
+        return _empty("empty", _zero_idx(info["built_at"], info["model"], info["dimension"]))
+    sub_vecs = _slice_vecs(all_vecs, keep)
     sheet = surveysheet.survey(sub_vecs)
     nb = surveysheet.nearest(sub_vecs, ATLAS_NN, mean=sheet.mean, exclude=kin_exclude_map(conn, sub_vecs.ids, owner=owner))
     return _ready_atlas(conn, sheet, nb, _sheet_pts(sheet), _describe_clusters(conn, sheet, sheet.ids, sheet.x, sheet.y, sheet.cluster), visible, {**info, "chunks": int(sum(chunk_counts.get(c, 0) for c in sheet.ids)), "placed_later": 0})
-
-
-def _empty_related(session_id: str, status: str, index: dict[str, Any] | None = None) -> dict[str, Any]:
-    return {"id": session_id, "status": status, "basis": ATLAS_BASIS, "index": index, "related": [], "dropped": {"duplicate": 0}}
 
 
 def read_related(conn: sqlite3.Connection, session_id: str, *, owner: str | None = None, n: int = 12, kin: str = "include") -> dict[str, Any]:
@@ -303,23 +267,16 @@ def read_related(conn: sqlite3.Connection, session_id: str, *, owner: str | None
     if not 1 <= n <= 50:
         raise ValueError(f"n must be between 1 and 50, got {n}")
     if (cached := _load_doc_vectors(conn)) is None:
-        return _empty_related(session_id, "no_index")
+        return {"id": session_id, "status": "no_index", "basis": ATLAS_BASIS, "index": None, "related": [], "dropped": {"duplicate": 0}}
     info, all_vecs, _ = cached
     idx_blk = {"built_at": info["built_at"], "model": info["model"]}
+    vecs: surveysheet.Vectors | None = all_vecs
     if owner is not None:
-        vis_set = set(_visible_ids(conn, owner))
-        keep = [i for i, cid in enumerate(all_vecs.ids) if cid in vis_set]
-        if not keep:
-            return _empty_related(session_id, "not_indexed", idx_blk)
-        vecs = surveysheet.Vectors(space=all_vecs.space, ids=[all_vecs.ids[i] for i in keep], matrix=all_vecs.matrix[keep])
-    else:
-        vecs = all_vecs
-    if session_id not in vecs.row:
-        return _empty_related(session_id, "not_indexed", idx_blk)
-    relations: Mapping[str, str] = kin_of_session(conn, session_id, owner=owner)
+        vis = set(_visible_ids(conn, owner))
+        keep = [i for i, cid in enumerate(all_vecs.ids) if cid in vis]
+        vecs = _slice_vecs(all_vecs, keep) if keep else None
+    if vecs is None or session_id not in vecs.row:
+        return {"id": session_id, "status": "not_indexed", "basis": ATLAS_BASIS, "index": idx_blk, "related": [], "dropped": {"duplicate": 0}}
+    relations = kin_of_session(conn, session_id, owner=owner)
     rel = surveysheet.related(vecs, session_id, n, exclude=tuple(relations) if kin == "exclude" else (), collapse_at=DUPLICATE_AT)
-    return {
-        "id": session_id, "status": "ready", "basis": ATLAS_BASIS, "index": idx_blk,
-        "related": [{"id": oid, "score": round(float(sc), 3), "kin": None if kin == "exclude" else relations.get(oid)} for oid, sc in rel.neighbours],
-        "dropped": {"duplicate": rel.dropped},
-    }
+    return {"id": session_id, "status": "ready", "basis": ATLAS_BASIS, "index": idx_blk, "related": [{"id": oid, "score": round(float(sc), 3), "kin": None if kin == "exclude" else relations.get(oid)} for oid, sc in rel.neighbours], "dropped": {"duplicate": rel.dropped}}
