@@ -21,19 +21,7 @@ from siftd.capture.vault import (
 )
 
 __all__ = [
-    "ENVELOPE_VERSION",
-    "CaptureResult",
-    "DecodedEnvelope",
-    "ErasedPolicy",
-    "HostFacts",
-    "capture_all",
-    "capture_source",
-    "collect_host_facts",
-    "encode_segment",
-    "erase_source",
-    "list_primary_sources",
-    "primary_source_name",
-    "reconstruct_bundle",
-    "source_id_for",
-    "sync_lock",
+    "ENVELOPE_VERSION", "CaptureResult", "DecodedEnvelope", "ErasedPolicy", "HostFacts",
+    "capture_all", "capture_source", "collect_host_facts", "encode_segment", "erase_source",
+    "list_primary_sources", "primary_source_name", "reconstruct_bundle", "source_id_for", "sync_lock",
 ]
