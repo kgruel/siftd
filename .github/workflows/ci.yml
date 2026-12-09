@@ -8,7 +8,7 @@ on:
   workflow_call:
 
 jobs:
-  # Local near-equivalent: ./dev check (includes docs; local lint auto-fixes while CI only checks)
+  # Local near-equivalent: ./dev check
   test:
     runs-on: ubuntu-latest
     strategy:
@@ -27,7 +27,7 @@ jobs:
         run: uv python install ${{ matrix.python-version }}
 
       - name: Install dependencies
-        run: uv sync --extra dev --extra mcp
+        run: uv sync --extra dev --extra serve --extra mcp
 
       - name: Configure git for tests
         run: |
@@ -40,43 +40,11 @@ jobs:
       - name: Run lint
         run: uv run ruff check src/
 
-      - name: Run tests
-        run: uv run pytest tests/ -v --tb=short -m "not embeddings and not serve and not slow"
+      - name: Run architecture ratchets
+        run: uv run pytest tests/architecture/ -v --tb=short
 
-  # Local equivalent: ./dev test-embed
-  test-with-embeddings:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Install uv
-        uses: astral-sh/setup-uv@v7
-        with:
-          version: "latest"
-
-      - name: Set up Python
-        run: uv python install 3.12
-
-      - name: Install dependencies with embeddings
-        run: uv sync --extra dev --extra embed-local --extra serve
-
-      - name: Cache fastembed models
-        id: fastembed-cache
-        uses: actions/cache@v4
-        with:
-          path: ~/.cache/siftd/fastembed
-          key: fastembed-bge-small-en-v1.5-${{ runner.os }}
-
-      - name: Warm fastembed model cache
-        env:
-          CACHE_HIT: ${{ steps.fastembed-cache.outputs.cache-hit }}
-        run: |
-          if [ "$CACHE_HIT" != "true" ]; then
-            uv run python -c "from siftd.embeddings.fastembed_backend import warm_fastembed_model; warm_fastembed_model()"
-          fi
-
-      - name: Run embedding tests
-        run: uv run pytest tests/ -v --tb=short -m embeddings
+      - name: Run base tests
+        run: uv run pytest tests/ -v --tb=short -m "not embeddings and not serve and not slow" --ignore=tests/architecture/
 
   # Local equivalent: ./dev test-serve
   test-with-serve:
@@ -98,10 +66,8 @@ jobs:
       - name: Run serve tests
         run: uv run pytest tests/ -v --tb=short -m "serve and not embeddings"
 
-  # Local equivalent: ./dev docs --check
-  # Full extras so api.md generates (optional deps missing = a skipped target,
-  # which --strict treats as a hard failure rather than a false green).
-  docs:
+  # Local equivalent: ./dev test-embed
+  test-with-embeddings:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -114,18 +80,19 @@ jobs:
       - name: Set up Python
         run: uv python install 3.12
 
-      - name: Install dependencies with all extras
+      - name: Install dependencies with embeddings
         run: uv sync --extra dev --extra embed-local --extra serve
 
-      - name: Check docs are current
-        run: ./dev docs --check
+      - name: Cache fastembed models
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/siftd/fastembed
+          key: fastembed-bge-small-en-v1.5-${{ runner.os }}
+
+      - name: Run embedding tests
+        run: uv run pytest tests/ -v --tb=short -m embeddings
 
   # Local equivalent: ./dev test-slow
-  # Unconditional, like every other lane: it runs on PRs, on main pushes, and
-  # when publish calls this workflow. It used to be gated on
-  # `github.event_name == 'workflow_call'`, which is never true: a called
-  # workflow sees the *caller's* event (`push` for a tag, or
-  # `workflow_dispatch`), so the job was skipped on every run, publish included.
   test-slow:
     runs-on: ubuntu-latest
     steps:
@@ -140,7 +107,7 @@ jobs:
         run: uv python install 3.12
 
       - name: Install dependencies
-        run: uv sync --extra dev
+        run: uv sync --extra dev --extra serve --extra mcp
 
       - name: Configure git for tests
         run: |
