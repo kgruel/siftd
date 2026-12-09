@@ -1,0 +1,457 @@
+"""Hypothesis property tests and stateful capture/erase/headless-decode oracle."""
+
+from __future__ import annotations
+
+import json
+import shutil
+import tempfile
+from dataclasses import dataclass, field
+from pathlib import Path
+from urllib.parse import unquote
+
+import capvault._zstd as cap_zstd
+import pytest
+from capvault import Address, Vault, VaultError
+from harnesslog import Line, assemble, cache_key, open_file
+from harnesslog.decoders import claude_code, vscode
+from hypothesis import assume, given, settings
+from hypothesis import strategies as st
+from hypothesis.stateful import RuleBasedStateMachine, invariant, precondition, rule
+
+from siftd.capture import (
+    capture_source,
+    encode_segment,
+    erase_source,
+    list_primary_sources,
+    reconstruct_bundle,
+    sync_lock,
+)
+
+# ---------------------------------------------------------------------------
+# Property tests
+# ---------------------------------------------------------------------------
+
+
+@given(seg=st.text(min_size=1, max_size=60).filter(lambda s: s not in (".", "..")))
+@settings(max_examples=120)
+def test_encode_segment_roundtrip_and_capvault_validity(seg: str) -> None:
+    encoded = encode_segment(seg)
+    assert "/" not in encoded
+    assert Address("dev", encoded).source == encoded
+    assert unquote(encoded) == seg
+
+
+def _claude_line(idx: int, secret: str) -> bytes:
+    role = "user" if idx % 2 == 0 else "assistant"
+    if role == "user":
+        obj = {
+            "type": "user",
+            "uuid": f"u-{idx}",
+            "sessionId": "prop-sess",
+            "agentId": "sub1",
+            "timestamp": f"2026-12-09T10:00:{idx % 60:02d}Z",
+            "message": {"role": "user", "content": f"turn {idx} {secret}"},
+        }
+    else:
+        obj = {
+            "type": "assistant",
+            "uuid": f"a-{idx}",
+            "sessionId": "prop-sess",
+            "agentId": "sub1",
+            "timestamp": f"2026-12-09T10:00:{idx % 60:02d}Z",
+            "message": {
+                "id": f"m-{idx}",
+                "role": "assistant",
+                "model": "claude-sonnet-4-5",
+                "content": [{"type": "text", "text": f"reply {idx} {secret}"}],
+            },
+        }
+    return json.dumps(obj, separators=(",", ":")).encode("utf-8") + b"\n"
+
+
+@given(
+    n_lines=st.integers(min_value=2, max_value=8),
+    has_partial=st.booleans(),
+    erase_mask=st.lists(st.booleans(), min_size=2, max_size=9),
+    chunk_target=st.sampled_from([128, 256, 4096]),
+)
+@settings(max_examples=40, deadline=None)
+def test_lines_erasure_subsets_preserve_offsets_purge_secrets_and_distinct_keys(
+    n_lines: int,
+    has_partial: bool,
+    erase_mask: list[bool],
+    chunk_target: int,
+) -> None:
+    total_sealed = n_lines + (1 if has_partial else 0)
+    to_erase = sorted(i + 1 for i in range(total_sealed) if i < len(erase_mask) and erase_mask[i])
+    assume(bool(to_erase))
+
+    with tempfile.TemporaryDirectory(prefix="siftd_prop_") as tmp:
+        root = Path(tmp)
+        src_dir = root / "origins"
+        sub_dir = src_dir / "projects" / "-repo" / "prop-sess" / "subagents"
+        sub_dir.mkdir(parents=True)
+        path = sub_dir / "agent-sub1.jsonl"
+
+        secrets = {i + 1: f"TOK_PROP_{i + 1:03d}_XYZ" for i in range(total_sealed)}
+        raw_lines = [_claude_line(i, secrets[i + 1]) for i in range(n_lines)]
+        partial = f'{{"type":"user","partial":"{secrets[n_lines + 1]}"'.encode() if has_partial else b""
+        path.write_bytes(b"".join(raw_lines) + partial)
+
+        orig_bundle = open_file(claude_code.HARNESS, path)
+        orig_key = cache_key(orig_bundle)
+
+        vault_a = Vault(root / "vault_a", device="laptop")
+        cap = capture_source(vault_a, claude_code.HARNESS, path, target=chunk_target, force=True)
+
+        for line_no in to_erase:
+            erase_source(vault_a, Address("laptop", cap.source, 1, line_no), reason=f"erase {line_no}")
+
+        # Copy chunks-first under sync_lock, DELETE origins, decode headlessly
+        dst_root = root / "vault_b"
+        dst_root.mkdir()
+        with sync_lock(root / "vault_a"):
+            shutil.copy2(root / "vault_a" / "vault.json", dst_root / "vault.json")
+            shutil.copytree(root / "vault_a" / "chunks", dst_root / "chunks")
+            shutil.copytree(root / "vault_a" / "devices", dst_root / "devices")
+        shutil.rmtree(src_dir)
+        vault_b = Vault(dst_root, device="analyzer")
+
+        # Every erased line's secret is physically purged from all chunks
+        all_chunk_bytes = b"".join(cap_zstd.decompress(p.read_bytes()) for p in (dst_root / "chunks").glob("*/*.zst"))
+        for line_no in to_erase:
+            assert secrets[line_no].encode() not in all_chunk_bytes
+
+        env = reconstruct_bundle(vault_b, claude_code.HARNESS, cap.address, erased_policy="tombstone")
+        assert env.erased_lines == tuple(to_erase)
+        assert env.peeled_held is has_partial
+        partial_erased = has_partial and (n_lines + 1 in to_erase)
+        assert env.bundle.held == (b"" if (not has_partial or partial_erased) else partial)
+
+        # Verify exact line numbers, byte offsets, and tombstones for every complete line
+        offset = 0
+        assert len(env.bundle.lines) == n_lines
+        for idx, raw in enumerate(raw_lines):
+            line_no = idx + 1
+            got = env.bundle.lines[idx]
+            if line_no in to_erase:
+                assert got == Line(line_no, None, None)
+            else:
+                assert got == Line(line_no, offset, raw)
+            offset += len(raw)
+
+        assembled = assemble(env.bundle)
+        erased_complete = sum(1 for n in to_erase if n <= n_lines)
+        assert assembled.ledger.lines["erased"] == erased_complete
+        assert sum(assembled.ledger.lines.values()) == n_lines + (1 if env.bundle.held else 0)
+        if erased_complete > 0:
+            assert cache_key(env.bundle) != orig_key
+
+        with pytest.raises(VaultError) as exc_info:
+            reconstruct_bundle(vault_b, claude_code.HARNESS, cap.address, erased_policy="error")
+        assert exc_info.value.code == "erased"
+
+
+# ---------------------------------------------------------------------------
+# Hypothesis stateful capture / erase / headless-decode oracle
+# ---------------------------------------------------------------------------
+
+
+@dataclass
+class _GenModel:
+    complete_lines: list[bytes] = field(default_factory=list)
+    partial_tail: bytes = b""
+    erased: set[int] = field(default_factory=set)
+    line_secrets: dict[int, bytes] = field(default_factory=dict)
+
+    @property
+    def sealed_count(self) -> int:
+        return len(self.complete_lines) + (1 if self.partial_tail else 0)
+
+
+class CaptureEraseHeadlessMachine(RuleBasedStateMachine):
+    """Stateful model exercising live growth, partial tails, forks, sidecars, erasures, and headless decode."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._tmp = tempfile.TemporaryDirectory(prefix="siftd_stateful_")
+        self.root = Path(self._tmp.name)
+        self.origin = self.root / "origin"
+        self.sub_dir = self.origin / "projects" / "-repo" / "sf-sess" / "subagents"
+        self.sub_dir.mkdir(parents=True)
+        self.cc_path = self.sub_dir / "agent-sf1.jsonl"
+        self.meta_path = self.sub_dir / "agent-sf1.meta.json"
+
+        self.vs_hash = self.origin / "workspaceStorage" / "h0"
+        (self.vs_hash / "chatSessions").mkdir(parents=True)
+        self.vs_path = self.vs_hash / "chatSessions" / "vs-sf.jsonl"
+        self.vs_ws_path = self.vs_hash / "workspace.json"
+
+        self.vault_root = self.root / "vault"
+        self.vault = Vault(self.vault_root, device="laptop")
+        self.analyzer = Vault(self.vault_root, device="analyzer")
+
+        # Live file model for claude_code
+        self.seq = 0
+        self.live_lines: list[bytes] = []
+        self.live_secrets: list[bytes] = []
+        self.live_tail: bytes = b""
+        self.live_tail_secret: bytes | None = None
+        self.live_meta: bytes | None = None
+
+        # Vault model for claude_code
+        self.cc_source: str | None = None
+        self.cc_gens: dict[int, _GenModel] = {}
+        self.cc_current_gen: int | None = None
+        self.cc_meta_manifest_kind: str = "absent"  # "file" | "absent"
+        self.cc_meta_bytes: bytes | None = None
+        self.cc_meta_erased: bool = False
+
+        # Vault model for vscode (lines=False)
+        self.vs_source: str | None = None
+        self.vs_expected_convs: list | None = None
+        self.vs_ws_present: bool = False
+        self.vs_ws_erased: bool = False
+        self.vs_whole_erased: bool = False
+
+    def teardown(self) -> None:
+        self._tmp.cleanup()
+
+    def _write_cc_file(self) -> None:
+        self.cc_path.write_bytes(b"".join(self.live_lines) + self.live_tail)
+
+    @rule()
+    def append_complete_line(self) -> None:
+        # If there was a partial tail, replace/complete it with a fresh complete line
+        self.seq += 1
+        secret = f"SECRET_SF_{self.seq:04d}".encode()
+        line = _claude_line(self.seq, secret.decode())
+        self.live_tail = b""
+        self.live_tail_secret = None
+        self.live_lines.append(line)
+        self.live_secrets.append(secret)
+        self._write_cc_file()
+
+    @rule()
+    def write_partial_tail(self) -> None:
+        self.seq += 1
+        secret = f"PARTIAL_SF_{self.seq:04d}".encode()
+        self.live_tail = b'{"type":"user","partial":"' + secret
+        self.live_tail_secret = secret
+        self._write_cc_file()
+
+    @rule()
+    @precondition(lambda self: len(self.live_lines) >= 2)
+    def truncate_cc_file(self) -> None:
+        # Shrink file by 1 line (forces capvault to fork a new generation on next capture)
+        self.live_lines.pop()
+        self.live_secrets.pop()
+        self.live_tail = b""
+        self.live_tail_secret = None
+        self._write_cc_file()
+
+    @rule(present=st.booleans(), label=st.sampled_from(["Explore", "Plan", "Review"]))
+    def mutate_meta_sidecar(self, present: bool, label: str) -> None:
+        if present:
+            data = json.dumps({"agentType": label, "description": f"desc-{label}"}).encode("utf-8")
+            self.meta_path.write_bytes(data)
+            self.live_meta = data
+        else:
+            self.meta_path.unlink(missing_ok=True)
+            self.live_meta = None
+
+    @rule()
+    @precondition(lambda self: self.cc_path.is_file() and (bool(self.live_lines) or bool(self.live_tail)))
+    def capture_claude(self) -> None:
+        res = capture_source(self.vault, claude_code.HARNESS, self.cc_path, target=256, force=True)
+        self.cc_source = res.source
+        gno = res.address.generation
+        assert gno is not None
+        self.cc_current_gen = gno
+
+        gen_model = self.cc_gens.get(gno)
+        if gen_model is None:
+            gen_model = _GenModel()
+            self.cc_gens[gno] = gen_model
+        # With force=True, capvault seals every complete line plus any partial tail
+        gen_model.complete_lines = list(self.live_lines)
+        gen_model.partial_tail = self.live_tail
+        gen_model.line_secrets = {i + 1: sec for i, sec in enumerate(self.live_secrets)}
+        if self.live_tail and self.live_tail_secret is not None:
+            gen_model.line_secrets[len(self.live_lines) + 1] = self.live_tail_secret
+
+        if self.live_meta is not None:
+            self.cc_meta_manifest_kind = "file"
+            # New bytes create a new un-erased generation; identical bytes keep prior erased state
+            if self.cc_meta_bytes != self.live_meta:
+                self.cc_meta_erased = False
+            self.cc_meta_bytes = self.live_meta
+        else:
+            self.cc_meta_manifest_kind = "absent"
+
+    @rule(data=st.data())
+    @precondition(
+        lambda self: self.cc_current_gen is not None
+        and any(
+            n not in self.cc_gens[self.cc_current_gen].erased
+            for n in range(1, self.cc_gens[self.cc_current_gen].sealed_count + 1)
+        )
+    )
+    def erase_claude_line(self, data: st.DataObject) -> None:
+        assert self.cc_source is not None and self.cc_current_gen is not None
+        gm = self.cc_gens[self.cc_current_gen]
+        candidates = [n for n in range(1, gm.sealed_count + 1) if n not in gm.erased]
+        line_no = data.draw(st.sampled_from(candidates))
+        erase_source(self.vault, Address("laptop", self.cc_source, self.cc_current_gen, line_no), reason="redact")
+        gm.erased.add(line_no)
+
+        # If no other un-erased generation still holds this secret, verify physical chunk removal!
+        secret = gm.line_secrets.get(line_no)
+        if secret is not None:
+            still_live = any(
+                (other_g != self.cc_current_gen or other_n != line_no)
+                and other_n not in other_gm.erased
+                and other_sec == secret
+                for other_g, other_gm in self.cc_gens.items()
+                for other_n, other_sec in other_gm.line_secrets.items()
+            )
+            if not still_live:
+                for zst in (self.vault_root / "chunks").glob("*/*.zst"):
+                    assert secret not in cap_zstd.decompress(zst.read_bytes())
+
+    @rule()
+    @precondition(
+        lambda self: self.cc_source is not None
+        and self.cc_meta_bytes is not None
+        and not self.cc_meta_erased
+    )
+    def erase_claude_meta(self) -> None:
+        assert self.cc_source is not None
+        erase_source(self.vault, Address("laptop", f"{self.cc_source}/side/meta"), reason="redact meta")
+        self.cc_meta_erased = True
+
+    @rule(text=st.sampled_from(["alpha", "beta", "gamma"]), with_ws=st.booleans())
+    @precondition(lambda self: not self.vs_whole_erased)
+    def capture_vscode_snapshot(self, text: str, with_ws: bool) -> None:
+        patch = {
+            "kind": 0,
+            "v": {
+                "version": 3,
+                "sessionId": "vs-sf",
+                "creationDate": 1700000000000,
+                "requests": [
+                    {
+                        "requestId": "r1",
+                        "responseId": "rsp1",
+                        "timestamp": 1700000000000,
+                        "message": {"text": f"prompt {text}"},
+                        "response": [{"value": f"answer {text}"}],
+                    }
+                ],
+            },
+        }
+        self.vs_path.write_text(json.dumps(patch) + "\n", encoding="utf-8")
+        if with_ws:
+            ws_data = json.dumps({"folder": f"file:///ws/{text}"})
+            old_ws = self.vs_ws_path.read_text(encoding="utf-8") if self.vs_ws_path.exists() else None
+            self.vs_ws_path.write_text(ws_data, encoding="utf-8")
+            if old_ws != ws_data:
+                self.vs_ws_erased = False
+            self.vs_ws_present = True
+        else:
+            self.vs_ws_path.unlink(missing_ok=True)
+            self.vs_ws_present = False
+
+        # Snapshot direct assemble BEFORE capture/any later mutation
+        self.vs_expected_convs = assemble(open_file(vscode.HARNESS, self.vs_path)).conversations
+        res = capture_source(self.vault, vscode.HARNESS, self.vs_path)
+        self.vs_source = res.source
+
+    @rule()
+    @precondition(lambda self: self.vs_source is not None and not self.vs_whole_erased)
+    def erase_vscode_whole(self) -> None:
+        assert self.vs_source is not None
+        erase_source(self.vault, Address("laptop", self.vs_source), reason="wipe vscode", gc=True)
+        self.vs_whole_erased = True
+
+    @invariant()
+    def primary_listing_excludes_envelope_children(self) -> None:
+        cc_primaries = list_primary_sources(self.analyzer, claude_code.HARNESS)
+        expected_cc = [Address("laptop", self.cc_source)] if self.cc_source is not None else []
+        assert cc_primaries == expected_cc
+
+        vs_primaries = list_primary_sources(self.analyzer, vscode.HARNESS)
+        expected_vs = [Address("laptop", self.vs_source)] if self.vs_source is not None else []
+        assert vs_primaries == expected_vs
+
+    @invariant()
+    def claude_headless_decode_matches_oracle(self) -> None:
+        if self.cc_source is None or self.cc_current_gen is None:
+            return
+        gm = self.cc_gens[self.cc_current_gen]
+        at = Address("laptop", self.cc_source, self.cc_current_gen)
+        env = reconstruct_bundle(self.analyzer, claude_code.HARNESS, at, tail=False, peel_unterminated=True, erased_policy="tombstone")
+
+        assert env.generation.terminated is (not bool(gm.partial_tail))
+        assert env.peeled_held is bool(gm.partial_tail)
+        partial_erased = bool(gm.partial_tail) and (len(gm.complete_lines) + 1 in gm.erased)
+        assert env.bundle.held == (b"" if (not gm.partial_tail or partial_erased) else gm.partial_tail)
+        assert env.erased_lines == tuple(sorted(gm.erased))
+
+        offset = 0
+        assert len(env.bundle.lines) == len(gm.complete_lines)
+        for idx, raw in enumerate(gm.complete_lines):
+            n = idx + 1
+            if n in gm.erased:
+                assert env.bundle.lines[idx] == Line(n, None, None)
+            else:
+                assert env.bundle.lines[idx] == Line(n, offset, raw)
+            offset += len(raw)
+
+        expected_meta = (
+            self.cc_meta_bytes
+            if (self.cc_meta_manifest_kind == "file" and not self.cc_meta_erased)
+            else None
+        )
+        assert env.bundle.side.get("meta") == expected_meta
+        expected_erased_roles = ("meta",) if (self.cc_meta_manifest_kind == "file" and self.cc_meta_erased) else ()
+        assert env.erased_side_roles == expected_erased_roles
+
+        assembled = assemble(env.bundle)
+        erased_complete = sum(1 for n in gm.erased if n <= len(gm.complete_lines))
+        assert assembled.ledger.lines["erased"] == erased_complete
+        assert sum(assembled.ledger.lines.values()) == len(gm.complete_lines) + (1 if env.bundle.held else 0)
+
+        if gm.erased or expected_erased_roles:
+            with pytest.raises(VaultError) as exc_info:
+                reconstruct_bundle(self.analyzer, claude_code.HARNESS, at, erased_policy="error")
+            assert exc_info.value.code == "erased"
+
+    @invariant()
+    def vscode_headless_decode_matches_oracle(self) -> None:
+        if self.vs_source is None:
+            return
+        at = Address("laptop", self.vs_source)
+        if self.vs_whole_erased:
+            with pytest.raises(VaultError) as exc_info:
+                reconstruct_bundle(self.analyzer, vscode.HARNESS, at)
+            assert exc_info.value.code == "erased"
+            return
+
+        # Copy vault into an isolated headless dir to ensure zero dependency on origin
+        with tempfile.TemporaryDirectory(prefix="siftd_vs_hl_") as hl_tmp:
+            dst = Path(hl_tmp) / "vault_copy"
+            dst.mkdir()
+            with sync_lock(self.vault_root):
+                shutil.copy2(self.vault_root / "vault.json", dst / "vault.json")
+                if (self.vault_root / "chunks").exists():
+                    shutil.copytree(self.vault_root / "chunks", dst / "chunks")
+                if (self.vault_root / "devices").exists():
+                    shutil.copytree(self.vault_root / "devices", dst / "devices")
+            hl_vault = Vault(dst, device="headless")
+            env = reconstruct_bundle(hl_vault, vscode.HARNESS, at)
+            assert assemble(env.bundle).conversations == self.vs_expected_convs
+
+
+TestCaptureEraseHeadlessOracle = CaptureEraseHeadlessMachine.TestCase
+TestCaptureEraseHeadlessOracle.settings = settings(max_examples=25, stateful_step_count=18, deadline=None)

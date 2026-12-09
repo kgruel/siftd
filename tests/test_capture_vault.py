@@ -1,0 +1,1002 @@
+"""Comprehensive capture envelope tests: 8/8 harness headless parity, erasure, tails, sync_lock."""
+
+from __future__ import annotations
+
+import fcntl
+import gc
+import json
+import os
+import shutil
+import sqlite3
+import subprocess
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+import capvault._zstd as cap_zstd
+import pytest
+from capvault import Address, Vault, VaultError
+from harnesslog import Bundle, Line, NotCacheable, SideCache, assemble, cache_key, open_file, records
+from harnesslog.decoders import (
+    HARNESSES,
+    aider,
+    antigravity_cli,
+    claude_code,
+    codex_cli,
+    copilot_cli,
+    opencode,
+    pi_agent,
+    vscode,
+)
+
+from siftd.capture import (
+    ENVELOPE_VERSION,
+    HostFacts,
+    capture_all,
+    capture_source,
+    collect_host_facts,
+    encode_segment,
+    erase_source,
+    list_primary_sources,
+    primary_source_name,
+    reconstruct_bundle,
+    source_id_for,
+    sync_lock,
+)
+
+FIXTURES = Path(__file__).parent / "fixtures"
+
+
+# ---------------------------------------------------------------------------
+# Helpers
+# ---------------------------------------------------------------------------
+
+
+def _jsonl_bytes(objs: list[dict]) -> bytes:
+    return b"".join(json.dumps(o, separators=(",", ":")).encode("utf-8") + b"\n" for o in objs)
+
+
+def _encode_varint(n: int) -> bytes:
+    out = bytearray()
+    while True:
+        b = n & 0x7F
+        n >>= 7
+        if n:
+            out.append(b | 0x80)
+        else:
+            out.append(b)
+            return bytes(out)
+
+
+def _encode_ld(field_no: int, payload: bytes) -> bytes:
+    return _encode_varint((field_no << 3) | 2) + _encode_varint(len(payload)) + payload
+
+
+def _make_gen_metadata_protobuf(model_display_name: str) -> bytes:
+    return _encode_ld(1, _encode_ld(21, model_display_name.encode("utf-8")))
+
+
+def _copy_vault_headless(src_vault_root: Path, dst_vault_root: Path, *, delete_source_dir: Path) -> Vault:
+    """Copy vault chunks-first under sync_lock, delete origin dir, open as a different device."""
+    dst_vault_root.mkdir(parents=True, exist_ok=True)
+    with sync_lock(src_vault_root):
+        shutil.copy2(src_vault_root / "vault.json", dst_vault_root / "vault.json")
+        if (src_vault_root / "chunks").exists():
+            shutil.copytree(src_vault_root / "chunks", dst_vault_root / "chunks")
+        if (src_vault_root / "devices").exists():
+            shutil.copytree(src_vault_root / "devices", dst_vault_root / "devices")
+    shutil.rmtree(delete_source_dir)
+    assert not delete_source_dir.exists()
+    return Vault(dst_vault_root, device="analyzer")
+
+
+def _snapshot_direct(direct_bundle: Bundle) -> tuple[object, list, str | None, Bundle]:
+    """Evaluate a direct bundle BEFORE deleting origin files (required for lines=False harnesses)."""
+    a_direct = assemble(direct_bundle)
+    r_direct = list(records(direct_bundle))
+    if direct_bundle.harness.lines:
+        k_direct: str | None = cache_key(direct_bundle)
+    else:
+        with pytest.raises(NotCacheable):
+            cache_key(direct_bundle)
+        k_direct = None
+    return a_direct, r_direct, k_direct, direct_bundle
+
+
+def _assert_exact_parity(direct_snap: tuple[object, list, str | None, Bundle], vault_bundle: Bundle) -> None:
+    a_direct, r_direct, k_direct, direct_bundle = direct_snap
+    a_vault = assemble(vault_bundle)
+    assert a_vault.conversations == a_direct.conversations  # type: ignore[attr-defined]
+    assert a_vault.ledger == a_direct.ledger  # type: ignore[attr-defined]
+    assert a_vault.key == a_direct.key  # type: ignore[attr-defined]
+    assert a_vault.key_disagreements == a_direct.key_disagreements  # type: ignore[attr-defined]
+    assert list(records(vault_bundle)) == r_direct
+    assert vault_bundle.lines == direct_bundle.lines
+    assert vault_bundle.held == direct_bundle.held
+    if direct_bundle.harness.lines:
+        assert cache_key(vault_bundle) == k_direct
+    else:
+        with pytest.raises(NotCacheable):
+            cache_key(vault_bundle)
+
+
+def _make_opencode_v1_db(db_path: Path, *, wal_uncheckpointed: bool = False) -> sqlite3.Connection | None:
+    conn = sqlite3.connect(db_path)
+    if wal_uncheckpointed:
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("PRAGMA wal_autocheckpoint=0")
+    conn.executescript(
+        """
+        CREATE TABLE session (id TEXT PRIMARY KEY, directory TEXT, parent_id TEXT, time_created INTEGER, time_updated INTEGER);
+        CREATE TABLE message (id TEXT PRIMARY KEY, session_id TEXT, data TEXT, time_created INTEGER, time_updated INTEGER);
+        CREATE TABLE part (id TEXT PRIMARY KEY, message_id TEXT, session_id TEXT, data TEXT, time_created INTEGER, time_updated INTEGER);
+        """
+    )
+    conn.execute("INSERT INTO session VALUES ('oc-s1', '/work/oc', NULL, 1700000000000, 1700000010000)")
+    conn.execute(
+        "INSERT INTO message VALUES ('m1', 'oc-s1', ?, 1700000001000, 1700000001000)",
+        (json.dumps({"role": "user"}),),
+    )
+    conn.execute(
+        "INSERT INTO part VALUES ('p1', 'm1', 'oc-s1', ?, 1700000001000, 1700000001000)",
+        (json.dumps({"type": "text", "text": "Inspect open WAL rows"}),),
+    )
+    conn.commit()
+    if wal_uncheckpointed:
+        # Add assistant turn after initial checkpoint so it lives ONLY in -wal!
+        conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        conn.execute(
+            "INSERT INTO message VALUES ('m2', 'oc-s1', ?, 1700000005000, 1700000005000)",
+            (json.dumps({"role": "assistant", "modelID": "claude-sonnet-4-5", "tokens": {"input": 50, "output": 20}}),),
+        )
+        conn.execute(
+            "INSERT INTO part VALUES ('p2', 'm2', 'oc-s1', ?, 1700000005000, 1700000005000)",
+            (json.dumps({"type": "text", "text": "WAL-only answer visible headlessly"}),),
+        )
+        conn.commit()
+        return conn
+    conn.close()
+    return None
+
+
+def _make_opencode_v2_db(db_path: Path) -> None:
+    conn = sqlite3.connect(db_path)
+    conn.executescript(
+        """
+        CREATE TABLE session_v2 (
+            id TEXT PRIMARY KEY, directory TEXT, parent_id TEXT, fork_session_id TEXT,
+            time_created INTEGER, time_updated INTEGER
+        );
+        CREATE TABLE session_message (
+            id TEXT PRIMARY KEY, session_id TEXT, type TEXT, seq INTEGER,
+            time_created INTEGER, time_updated INTEGER, data TEXT
+        );
+        CREATE TABLE session_part (
+            message_id TEXT, session_id TEXT, ordinal INTEGER, type TEXT, call_id TEXT,
+            time_created INTEGER, time_updated INTEGER, data TEXT
+        );
+        """
+    )
+    conn.execute("INSERT INTO session_v2 VALUES ('oc-v2', '/work/oc2', NULL, NULL, 1700000100000, 1700000110000)")
+    conn.execute(
+        "INSERT INTO session_message VALUES ('u1', 'oc-v2', 'user', 1, 1700000101000, 1700000101000, ?)",
+        (json.dumps({"text": "Hello v2"}),),
+    )
+    conn.execute(
+        "INSERT INTO session_message VALUES ('a1', 'oc-v2', 'assistant', 2, 1700000105000, 1700000105000, ?)",
+        (json.dumps({"model": {"id": "gpt-5"}, "tokens": {"input": 30, "output": 12}}),),
+    )
+    conn.execute(
+        "INSERT INTO session_part VALUES ('a1', 'oc-v2', 0, 'text', NULL, 1700000105000, 1700000105000, ?)",
+        (json.dumps({"type": "text", "text": "Reply from v2"}),),
+    )
+    conn.commit()
+    conn.close()
+
+
+def _build_all_8_harness_corpus(src_root: Path) -> dict[str, tuple[Path, dict]]:
+    """Create realistic source files for all 8 harnesses in ``harnesslog.decoders.HARNESSES``."""
+    entries: dict[str, tuple[Path, dict]] = {}
+
+    # 1. claude_code (subagent with meta.json sidecar)
+    cc_sid = "11111111-2222-3333-4444-555555555555"
+    cc_sub_dir = src_root / "claude" / "projects" / "-home-dev-app" / cc_sid / "subagents"
+    cc_sub_dir.mkdir(parents=True)
+    cc_sub = cc_sub_dir / "agent-abc123.jsonl"
+    cc_sub.write_bytes(
+        _jsonl_bytes(
+            [
+                {
+                    "type": "user",
+                    "uuid": "su-1",
+                    "sessionId": cc_sid,
+                    "agentId": "abc123",
+                    "cwd": "/home/dev/app",
+                    "gitBranch": "main",
+                    "timestamp": "2026-12-08T10:00:00Z",
+                    "message": {"role": "user", "content": "Check auth"},
+                },
+                {
+                    "type": "assistant",
+                    "uuid": "sa-1",
+                    "sessionId": cc_sid,
+                    "agentId": "abc123",
+                    "timestamp": "2026-12-08T10:00:05Z",
+                    "message": {
+                        "id": "m1",
+                        "role": "assistant",
+                        "model": "claude-haiku-4-5",
+                        "content": [{"type": "text", "text": "JWT checks look solid."}],
+                        "usage": {"input_tokens": 80, "output_tokens": 20},
+                    },
+                },
+            ]
+        )
+    )
+    (cc_sub_dir / "agent-abc123.meta.json").write_text(
+        json.dumps({"agentType": "Explore", "description": "Audit JWT", "model": "claude-haiku-4-5"}),
+        encoding="utf-8",
+    )
+    entries["claude_code"] = (cc_sub, {})
+
+    # 2. codex_cli
+    cx_dir = src_root / "codex" / "sessions" / "2026" / "12"
+    cx_dir.mkdir(parents=True)
+    cx_file = cx_dir / "rollout-2026-12-08-22222222-3333-4444-5555-666666666666.jsonl"
+    shutil.copy2(FIXTURES / "codex_cli_minimal.jsonl", cx_file)
+    entries["codex_cli"] = (cx_file, {})
+
+    # 3. pi_agent
+    pi_dir = src_root / "pi" / ".pi" / "agent" / "sessions" / "-work-app"
+    pi_dir.mkdir(parents=True)
+    pi_file = pi_dir / "2026-12-08T10-00-00Z_33333333-4444-5555-6666-777777777777.jsonl"
+    shutil.copy2(FIXTURES / "pi_agent_minimal.jsonl", pi_file)
+    entries["pi_agent"] = (pi_file, {})
+
+    # 4. antigravity_cli (tasks/ dir + history.jsonl + conversations/<cid>.db protobuf)
+    ag_root = src_root / "antigravity"
+    cid = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+    ag_logs = ag_root / "brain" / cid / ".system_generated" / "logs"
+    ag_tasks = ag_root / "brain" / cid / ".system_generated" / "tasks"
+    ag_dbs = ag_root / "conversations"
+    ag_logs.mkdir(parents=True)
+    ag_tasks.mkdir(parents=True)
+    ag_dbs.mkdir(parents=True)
+    task_log = ag_tasks / "task-1.log"
+    task_log.write_text("UNTRUNCATED TASK LOG\nALL GREEN\n", encoding="utf-8")
+    ag_file = ag_logs / "transcript_full.jsonl"
+    ag_file.write_bytes(
+        _jsonl_bytes(
+            [
+                {"step_index": 1, "type": "USER_INPUT", "created_at": "2026-12-08T11:00:00Z", "content": "<USER_REQUEST>\nRun tests\n</USER_REQUEST>"},
+                {
+                    "step_index": 2,
+                    "type": "PLANNER_RESPONSE",
+                    "created_at": "2026-12-08T11:00:02Z",
+                    "content": "Launching background test run.",
+                    "tool_calls": [{"name": "run_command", "args": {"CommandLine": '"pytest"'}}],
+                    "input_tokens": 100,
+                    "cache_read_tokens": 200,
+                    "output_tokens": 30,
+                },
+                {
+                    "step_index": 3,
+                    "type": "RUN_COMMAND",
+                    "created_at": "2026-12-08T11:00:03Z",
+                    "status": "RUNNING",
+                    "content": f"Tool is running as a background task with task id: {cid}/task-1",
+                },
+                {
+                    "step_index": 4,
+                    "type": "SYSTEM_MESSAGE",
+                    "created_at": "2026-12-08T11:00:09Z",
+                    "content": f'Task id "{cid}/task-1" finished with result:\nTRUNCATED\nLog: file://{task_log}\n</SYSTEM_MESSAGE>',
+                },
+            ]
+        )
+    )
+    (ag_root / "history.jsonl").write_bytes(_jsonl_bytes([{"conversationId": cid, "workspace": "/work/ag-repo"}]))
+    ag_conn = sqlite3.connect(ag_dbs / f"{cid}.db")
+    ag_conn.execute("CREATE TABLE gen_metadata (id INTEGER PRIMARY KEY, data BLOB)")
+    ag_conn.execute("INSERT INTO gen_metadata (data) VALUES (?)", (_make_gen_metadata_protobuf("Gemini 3.5 Pro"),))
+    ag_conn.commit()
+    ag_conn.close()
+    entries["antigravity_cli"] = (ag_file, {})
+
+    # 5. aider (local_time=True)
+    aider_dir = src_root / "aider_proj"
+    aider_dir.mkdir(parents=True)
+    aider_file = aider_dir / ".aider.chat.history.md"
+    shutil.copy2(FIXTURES / ".aider.chat.history.md", aider_file)
+    entries["aider"] = (aider_file, {"tz": ZoneInfo("America/New_York")})
+
+    # 6. opencode (lines=False, SQLite)
+    oc_dir = src_root / "opencode"
+    oc_dir.mkdir(parents=True)
+    oc_file = oc_dir / "opencode.db"
+    _make_opencode_v2_db(oc_file)
+    entries["opencode"] = (oc_file, {})
+
+    # 7. vscode (lines=False, JSONL patches + workspace.json)
+    vs_hash = src_root / "vscode" / "workspaceStorage" / "deadbeef"
+    vs_chat = vs_hash / "chatSessions"
+    vs_chat.mkdir(parents=True)
+    (vs_hash / "workspace.json").write_text(json.dumps({"folder": "file:///work/vs-proj"}), encoding="utf-8")
+    vs_file = vs_chat / "vscode-turn-patches.jsonl"
+    shutil.copy2(FIXTURES / "vscode_turn_patches.jsonl", vs_file)
+    entries["vscode"] = (vs_file, {})
+
+    # 8. copilot_cli
+    cp_dir = src_root / "copilot" / ".copilot" / "session-state" / "cp-sess-1"
+    cp_dir.mkdir(parents=True)
+    cp_file = cp_dir / "events.jsonl"
+    shutil.copy2(FIXTURES / "copilot_cli_minimal.jsonl", cp_file)
+    entries["copilot_cli"] = (cp_file, {})
+
+    return entries
+
+
+# ---------------------------------------------------------------------------
+# 1. 8/8 Harness Headless Decode Parity (Origin Deleted!)
+# ---------------------------------------------------------------------------
+
+
+def test_all_eight_harnesses_headless_decode_parity_after_deleting_origin(tmp_path: Path) -> None:
+    """Every harness in HARNESSES decodes bit-identically headlessly AFTER deleting all origin files."""
+    src_root = tmp_path / "origins"
+    corpus = _build_all_8_harness_corpus(src_root)
+    assert set(corpus) == {h.name for h in HARNESSES}, "test must cover every harness in HARNESSES"
+
+    vault_a = Vault(tmp_path / "vault_a", device="laptop")
+    cache = SideCache()
+    direct_snaps: dict[str, tuple[object, list, str | None, Bundle]] = {}
+    captured_addrs: dict[str, Address] = {}
+
+    for harness in HARNESSES:
+        path, opts = corpus[harness.name]
+        tz = opts.get("tz")
+        direct_snaps[harness.name] = _snapshot_direct(open_file(harness, path, tz=tz, cache=cache))
+        hf = HostFacts(git_remote="git@example.com:org/repo.git", branch="main", tz=tz or ZoneInfo("UTC"))
+        res = capture_source(vault_a, harness, path, host_facts=hf, cache=cache, force=True)
+        captured_addrs[harness.name] = res.address
+
+        # Repeat capture is strictly idempotent
+        res2 = capture_source(vault_a, harness, path, host_facts=hf, cache=cache, force=True)
+        assert res2.primary.reason == "unchanged"
+        assert res2.facts_pass.reason == "unchanged"
+
+    # Copy vault under sync_lock, DELETE ALL origin files, open as different device
+    vault_b = _copy_vault_headless(tmp_path / "vault_a", tmp_path / "vault_b", delete_source_dir=src_root)
+
+    for harness in HARNESSES:
+        primaries = list_primary_sources(vault_b, harness)
+        assert primaries == [Address("laptop", captured_addrs[harness.name].source)]
+        env = reconstruct_bundle(vault_b, harness, captured_addrs[harness.name])
+        _assert_exact_parity(direct_snaps[harness.name], env.bundle)
+
+        # Host facts round-trip cleanly without leaking tz onto non-local-time harnesses
+        assert env.host_facts.git_remote == "git@example.com:org/repo.git"
+        assert env.host_facts.branch == "main"
+        if harness.local_time:
+            assert env.bundle.tz == ZoneInfo("America/New_York")
+        else:
+            assert env.bundle.tz is None
+
+    # Spot-check sidecar & facts preservation after origin deletion
+    env_cc = reconstruct_bundle(vault_b, claude_code.HARNESS, captured_addrs["claude_code"])
+    assert assemble(env_cc.bundle).conversations[0].attributes["subagent_type"] == "Explore"
+    env_ag = reconstruct_bundle(vault_b, antigravity_cli.HARNESS, captured_addrs["antigravity_cli"])
+    ag_conv = assemble(env_ag.bundle).conversations[0]
+    assert ag_conv.workspace_path == "/work/ag-repo"
+    assert ag_conv.prompts[0].responses[0].model == "Gemini 3.5 Pro"
+    assert ag_conv.prompts[0].responses[0].tool_calls[0].result == {"output": "UNTRUNCATED TASK LOG\nALL GREEN\n"}
+    env_vs = reconstruct_bundle(vault_b, vscode.HARNESS, captured_addrs["vscode"])
+    assert assemble(env_vs.bundle).conversations[0].workspace_path == "/work/vs-proj"
+
+
+# ---------------------------------------------------------------------------
+# 2. lines=False Snapshot Handling (OpenCode WAL, VS Code JSON/JSONL, Cleanup)
+# ---------------------------------------------------------------------------
+
+
+def test_opencode_uncheckpointed_wal_and_checkpoint_transition(tmp_path: Path) -> None:
+    src_root = tmp_path / "oc_src"
+    src_root.mkdir()
+    db_path = src_root / "opencode.db"
+    live_conn = _make_opencode_v1_db(db_path, wal_uncheckpointed=True)
+    assert live_conn is not None
+    assert db_path.with_name("opencode.db-wal").stat().st_size > 0
+
+    try:
+        direct_wal = open_file(opencode.HARNESS, db_path)
+        a_direct_wal = assemble(direct_wal)
+        assert len(a_direct_wal.conversations[0].prompts[0].responses) == 1
+
+        vault_a = Vault(tmp_path / "vault_a", device="laptop")
+        res1 = capture_source(vault_a, opencode.HARNESS, db_path)
+        assert "wal" in res1.side_passes
+
+        # Now checkpoint and remove WAL; capture again -> side_manifest marks wal absent
+        live_conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        live_conn.execute("PRAGMA journal_mode=DELETE")
+        live_conn.close()
+        live_conn = None
+        assert not db_path.with_name("opencode.db-wal").exists()
+
+        direct_post = open_file(opencode.HARNESS, db_path)
+        a_direct_post = assemble(direct_post)
+        res2 = capture_source(vault_a, opencode.HARNESS, db_path)
+        assert "wal" not in res2.side_passes
+    finally:
+        if live_conn is not None:
+            live_conn.close()
+
+    vault_b = _copy_vault_headless(tmp_path / "vault_a", tmp_path / "vault_b", delete_source_dir=src_root)
+    env = reconstruct_bundle(vault_b, opencode.HARNESS, res2.address)
+    assert assemble(env.bundle).conversations == a_direct_post.conversations == a_direct_wal.conversations
+    # Stale WAL was NOT resurrected into the staging directory
+    staged = Path(env.bundle.path)
+    assert not staged.with_name(staged.name + "-wal").exists()
+
+    # Verify weakref finalizer cleans up the staging temp directory
+    stage_root = staged.parent.parent.parent
+    assert stage_root.is_dir()
+    del env
+    gc.collect()
+    assert not stage_root.exists()
+
+
+def test_opencode_wal_only_rows_survive_origin_deletion(tmp_path: Path) -> None:
+    src_root = tmp_path / "oc_wal_src"
+    src_root.mkdir()
+    db_path = src_root / "opencode.db"
+    live_conn = _make_opencode_v1_db(db_path, wal_uncheckpointed=True)
+    assert live_conn is not None
+    try:
+        direct = open_file(opencode.HARNESS, db_path)
+        direct_a = assemble(direct)
+        vault_a = Vault(tmp_path / "vault_a", device="laptop")
+        res = capture_source(vault_a, opencode.HARNESS, db_path)
+    finally:
+        live_conn.close()
+
+    vault_b = _copy_vault_headless(tmp_path / "vault_a", tmp_path / "vault_b", delete_source_dir=src_root)
+    env = reconstruct_bundle(vault_b, opencode.HARNESS, res.address)
+    vault_a_res = assemble(env.bundle)
+    assert vault_a_res.conversations == direct_a.conversations
+    assert vault_a_res.conversations[0].prompts[0].responses[0].content[0].content["text"] == "WAL-only answer visible headlessly"
+
+
+def test_vscode_empty_window_json_and_erased_workspace_side(tmp_path: Path) -> None:
+    src_root = tmp_path / "vs_src"
+    empty_win = src_root / "globalStorage" / "emptyWindowChatSessions"
+    empty_win.mkdir(parents=True)
+    json_path = empty_win / "empty-win-1.json"
+    json_path.write_text(
+        json.dumps(
+            {
+                "version": 3,
+                "sessionId": "empty-win-1",
+                "creationDate": 1700000000000,
+                "requests": [
+                    {
+                        "requestId": "r1",
+                        "responseId": "rsp1",
+                        "timestamp": 1700000000000,
+                        "message": {"text": "Quick question"},
+                        "response": [{"value": "Quick answer"}],
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    direct_snap = _snapshot_direct(open_file(vscode.HARNESS, json_path))
+    vault_a = Vault(tmp_path / "vault_a", device="laptop")
+    res = capture_source(vault_a, vscode.HARNESS, json_path)
+    assert "workspace" not in res.side_passes
+
+    vault_b = _copy_vault_headless(tmp_path / "vault_a", tmp_path / "vault_b", delete_source_dir=src_root)
+    env = reconstruct_bundle(vault_b, vscode.HARNESS, res.address)
+    _assert_exact_parity(direct_snap, env.bundle)
+    assert assemble(env.bundle).conversations[0].workspace_path is None
+
+    # Now test workspace.json present -> erased -> degrades cleanly to workspace_path=None
+    ws_dir = tmp_path / "vs_ws" / "workspaceStorage" / "h1"
+    (ws_dir / "chatSessions").mkdir(parents=True)
+    (ws_dir / "workspace.json").write_text(json.dumps({"folder": "file:///secret/proj"}), encoding="utf-8")
+    p2 = ws_dir / "chatSessions" / "s2.jsonl"
+    shutil.copy2(FIXTURES / "vscode_turn_patches.jsonl", p2)
+    res2 = capture_source(vault_a, vscode.HARNESS, p2)
+    erase_source(vault_a, Address("laptop", f"{res2.source}/side/workspace"), reason="redact workspace")
+    env_tomb = reconstruct_bundle(vault_a, vscode.HARNESS, res2.address, erased_policy="tombstone")
+    assert env_tomb.erased_side_roles == ("workspace",)
+    assert assemble(env_tomb.bundle).conversations[0].workspace_path is None
+    with pytest.raises(VaultError) as exc_info:
+        reconstruct_bundle(vault_a, vscode.HARNESS, res2.address, erased_policy="error")
+    assert exc_info.value.code == "erased"
+
+
+# ---------------------------------------------------------------------------
+# 3. gen.terminated Held-Tail Peeling
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("case_name", "tail_bytes"),
+    [
+        ("truncated_json", b'{"type":"user","uuid":"u-2","message":{"role":"us'),
+        (
+            "valid_json_no_newline",
+            b'{"type":"user","uuid":"u-2","sessionId":"s-tail","timestamp":"2026-12-08T13:00:05Z","message":{"role":"user","content":"no nl"}}',
+        ),
+        ("only_partial", b'{"type":"user","partial":true'),
+    ],
+)
+def test_gen_terminated_held_tail_peeling(tmp_path: Path, case_name: str, tail_bytes: bytes) -> None:
+    base = _jsonl_bytes(
+        [
+            {"type": "user", "uuid": "u-1", "sessionId": "s-tail", "timestamp": "2026-12-08T13:00:00Z", "message": {"role": "user", "content": "hi"}},
+            {"type": "assistant", "uuid": "a-1", "sessionId": "s-tail", "timestamp": "2026-12-08T13:00:01Z", "message": {"id": "m1", "role": "assistant", "content": [{"type": "text", "text": "yo"}]}},
+        ]
+    )
+    src_dir = tmp_path / "src"
+    src_dir.mkdir()
+    p = src_dir / f"{case_name}.jsonl"
+    p.write_bytes(tail_bytes if case_name == "only_partial" else base + tail_bytes)
+
+    direct_snap = _snapshot_direct(open_file(claude_code.HARNESS, p))
+    vault_a = Vault(tmp_path / "vault_a", device="laptop")
+    cap = capture_source(vault_a, claude_code.HARNESS, p, force=True)
+
+    vault_b = _copy_vault_headless(tmp_path / "vault_a", tmp_path / "vault_b", delete_source_dir=src_dir)
+    assert vault_b.generation(cap.address).terminated is False
+
+    env_peeled = reconstruct_bundle(vault_b, claude_code.HARNESS, cap.address, peel_unterminated=True)
+    env_naive = reconstruct_bundle(vault_b, claude_code.HARNESS, cap.address, peel_unterminated=False)
+
+    _assert_exact_parity(direct_snap, env_peeled.bundle)
+    assert env_peeled.peeled_held is True
+    assert env_naive.peeled_held is False
+    assert cache_key(env_naive.bundle) != direct_snap[2]
+
+
+def test_growth_after_forced_partial_seal_and_erased_unterminated_tail(tmp_path: Path) -> None:
+    base = _jsonl_bytes(
+        [
+            {"type": "user", "uuid": "u-1", "sessionId": "s-grow", "timestamp": "2026-12-08T13:00:00Z", "message": {"role": "user", "content": "hi"}},
+            {"type": "assistant", "uuid": "a-1", "sessionId": "s-grow", "timestamp": "2026-12-08T13:00:01Z", "message": {"id": "m1", "role": "assistant", "content": [{"type": "text", "text": "yo"}]}},
+        ]
+    )
+    p = tmp_path / "growing.jsonl"
+    p.write_bytes(base + b'{"type":"user","part')
+
+    vault = Vault(tmp_path / "vault", device="laptop")
+    c1 = capture_source(vault, claude_code.HARNESS, p, force=True)
+    assert c1.address.generation == 1
+    assert vault.generation(c1.address).terminated is False
+
+    # Completing the line forks generation 2 with terminated=True
+    p.write_bytes(
+        base
+        + b'{"type":"user","uuid":"u-2","sessionId":"s-grow","timestamp":"2026-12-08T13:00:05Z","message":{"role":"user","content":"done"}}\n'
+    )
+    c2 = capture_source(vault, claude_code.HARNESS, p, force=True)
+    assert c2.address.generation == 2
+    assert vault.generation(c2.address).terminated is True
+
+    # Erasing line 3 (unterminated partial tail) in gen 1
+    erase_source(vault, Address("laptop", c1.source, 1, 3), reason="secret in partial tail")
+    env_tomb = reconstruct_bundle(vault, claude_code.HARNESS, Address("laptop", c1.source, 1), peel_unterminated=True)
+    assert env_tomb.generation.terminated is False
+    assert env_tomb.peeled_held is True
+    assert env_tomb.erased_lines == (3,)
+    assert len(env_tomb.bundle.lines) == 2
+
+    with pytest.raises(VaultError) as exc_info:
+        reconstruct_bundle(vault, claude_code.HARNESS, Address("laptop", c1.source, 1), erased_policy="error")
+    assert exc_info.value.code == "erased"
+
+    # Gen 2 is completely untouched
+    env_g2 = reconstruct_bundle(vault, claude_code.HARNESS, c2.address)
+    assert len(env_g2.bundle.lines) == 3
+    assert env_g2.erased_lines == ()
+
+
+# ---------------------------------------------------------------------------
+# 4. Erase Tombstones, Chunk Purging, Whole-Source Erase, Side-Dir Edge Cases
+# ---------------------------------------------------------------------------
+
+
+def test_mid_session_line_erase_tombstones_offsets_and_cache_keys(tmp_path: Path) -> None:
+    src_dir = tmp_path / "src"
+    src_dir.mkdir()
+    p = src_dir / "sess-erase.jsonl"
+    raw_lines = [
+        json.dumps(obj, separators=(",", ":")).encode("utf-8") + b"\n"
+        for obj in [
+            {"type": "user", "uuid": "u-1", "sessionId": "sess-erase", "cwd": "/repo", "timestamp": "2026-12-08T14:00:00Z", "message": {"role": "user", "content": "Read .env"}},
+            {"type": "assistant", "uuid": "a-1", "sessionId": "sess-erase", "timestamp": "2026-12-08T14:00:01Z", "message": {"id": "m1", "role": "assistant", "model": "claude-sonnet-4-5", "content": [{"type": "tool_use", "id": "call_1", "name": "Read", "input": {"file_path": ".env"}}]}},
+            {"type": "user", "uuid": "u-2", "sessionId": "sess-erase", "timestamp": "2026-12-08T14:00:02Z", "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "call_1", "content": "API_KEY=sk-ant-SECRET999"}]}},
+            {"type": "assistant", "uuid": "a-2", "sessionId": "sess-erase", "timestamp": "2026-12-08T14:00:03Z", "message": {"id": "m2", "role": "assistant", "model": "claude-sonnet-4-5", "content": [{"type": "text", "text": "Done."}]}},
+        ]
+    ]
+    p.write_bytes(b"".join(raw_lines))
+
+    orig_bundle = open_file(claude_code.HARNESS, p)
+    shorter_bundle = Bundle.of(claude_code.HARNESS, p, b"".join(raw_lines[:2] + raw_lines[3:]), side={"meta": None})
+    blank_bundle = Bundle.of(claude_code.HARNESS, p, b"".join(raw_lines[:2] + [b"\n"] + raw_lines[3:]), side={"meta": None})
+
+    vault_a = Vault(tmp_path / "vault_a", device="laptop")
+    cap = capture_source(vault_a, claude_code.HARNESS, p, force=True)
+    erased = erase_source(vault_a, Address("laptop", cap.source, 1, 3), reason="secret in tool_result")
+    assert len(erased.removed) == 1
+
+    # Secret bytes are physically absent from every .zst chunk on disk
+    for zst in (tmp_path / "vault_a" / "chunks").glob("*/*.zst"):
+        assert b"SECRET999" not in cap_zstd.decompress(zst.read_bytes())
+
+    vault_b = _copy_vault_headless(tmp_path / "vault_a", tmp_path / "vault_b", delete_source_dir=src_dir)
+    env = reconstruct_bundle(vault_b, claude_code.HARNESS, cap.address, erased_policy="tombstone")
+    assert env.erased_lines == (3,)
+    assert env.bundle.lines[2] == Line(3, None, None)
+    assert env.bundle.lines[3].n == 4
+    assert env.bundle.lines[3].offset == sum(len(x) for x in raw_lines[:3])
+
+    a_erased = assemble(env.bundle)
+    assert a_erased.ledger.lines == {"unit": 3, "erased": 1}
+    assert a_erased.conversations[0].prompts[0].responses[0].tool_calls[0].status == "pending"
+    assert len({cache_key(orig_bundle), cache_key(env.bundle), cache_key(shorter_bundle), cache_key(blank_bundle)}) == 4
+
+    with pytest.raises(VaultError) as exc_info:
+        reconstruct_bundle(vault_b, claude_code.HARNESS, cap.address, erased_policy="error")
+    assert exc_info.value.code == "erased"
+
+    with pytest.raises(ValueError, match="unknown erased_policy"):
+        reconstruct_bundle(vault_b, claude_code.HARNESS, cap.address, erased_policy="invalid")  # type: ignore[arg-type]
+
+
+def test_whole_source_erase_sweeps_envelope_children_and_blobs(tmp_path: Path) -> None:
+    src_root = tmp_path / "origins"
+    corpus = _build_all_8_harness_corpus(src_root)
+    vault = Vault(tmp_path / "vault", device="laptop")
+
+    ag_path = corpus["antigravity_cli"][0]
+    cap_ag = capture_source(vault, antigravity_cli.HARNESS, ag_path, force=True)
+    erased_ag = erase_source(vault, Address("laptop", cap_ag.source), reason="full redact", gc=True)
+    assert len(erased_ag.removed) >= 3  # primary + task log + facts.json
+    assert erased_ag.held_by == ()
+    for zst in (tmp_path / "vault" / "chunks").glob("*/*.zst"):
+        raw = cap_zstd.decompress(zst.read_bytes())
+        assert b"UNTRUNCATED TASK LOG" not in raw
+        assert b"Gemini 3.5 Pro" not in raw
+
+    # Headless tombstone decode yields zero conversations and records erased side role
+    env_ag = reconstruct_bundle(vault, antigravity_cli.HARNESS, Address("laptop", cap_ag.source))
+    assert assemble(env_ag.bundle).conversations == []
+    assert env_ag.erased_side_roles == ("tasks/task-1.log",)
+
+    # Whole-source erase on a lines=False blob (OpenCode) raises VaultError("erased") on reconstruct
+    oc_path = corpus["opencode"][0]
+    cap_oc = capture_source(vault, opencode.HARNESS, oc_path)
+    erase_source(vault, Address("laptop", cap_oc.source), reason="wipe db", gc=True)
+    with pytest.raises(VaultError) as exc_info:
+        reconstruct_bundle(vault, opencode.HARNESS, Address("laptop", cap_oc.source))
+    assert exc_info.value.code == "erased"
+
+
+def test_antigravity_empty_tasks_dir_deleted_side_file_and_erased_task_fallback(tmp_path: Path) -> None:
+    ag_root = tmp_path / "ag_root"
+    cid = "bbbbbbbb-1111-2222-3333-444444444444"
+    logs_dir = ag_root / "brain" / cid / ".system_generated" / "logs"
+    tasks_dir = ag_root / "brain" / cid / ".system_generated" / "tasks"
+    logs_dir.mkdir(parents=True)
+    tasks_dir.mkdir(parents=True)  # exists, empty!
+    tpath = logs_dir / "transcript_full.jsonl"
+    tpath.write_bytes(_jsonl_bytes([{"step_index": 1, "type": "USER_INPUT", "created_at": "2026-12-08T12:00:00Z", "content": "hi"}]))
+
+    vault = Vault(tmp_path / "vault", device="laptop")
+    cap = capture_source(vault, antigravity_cli.HARNESS, tpath, force=True)
+    direct_empty = open_file(antigravity_cli.HARNESS, tpath)
+    env_empty = reconstruct_bundle(vault, antigravity_cli.HARNESS, cap.address)
+    assert env_empty.bundle.side == {"tasks": {}}
+    assert cache_key(env_empty.bundle) == cache_key(direct_empty)
+
+    # Create ephemeral task file -> capture -> delete -> re-capture -> must NOT be resurrected
+    ephemeral = tasks_dir / "ephemeral.log"
+    ephemeral.write_text("temp secret", encoding="utf-8")
+    capture_source(vault, antigravity_cli.HARNESS, tpath, force=True)
+    ephemeral.unlink()
+    capture_source(vault, antigravity_cli.HARNESS, tpath, force=True)
+    env_after_del = reconstruct_bundle(vault, antigravity_cli.HARNESS, cap.address)
+    assert env_after_del.bundle.side == {"tasks": {}}
+    assert cache_key(env_after_del.bundle) == cache_key(open_file(antigravity_cli.HARNESS, tpath))
+
+    # Prefix-scan fallback when facts.json itself is erased
+    erase_source(vault, Address("laptop", f"{cap.source}/facts.json"), reason="drop facts")
+    env_fallback = reconstruct_bundle(vault, antigravity_cli.HARNESS, cap.address, erased_policy="tombstone")
+    assert "ephemeral.log" in (env_fallback.bundle.side.get("tasks") or {})
+    with pytest.raises(VaultError) as exc_info:
+        reconstruct_bundle(vault, antigravity_cli.HARNESS, cap.address, erased_policy="error")
+    assert exc_info.value.code == "erased"
+
+
+# ---------------------------------------------------------------------------
+# 5. sync_lock, Open Tail, capture_all, collect_host_facts, Helpers
+# ---------------------------------------------------------------------------
+
+
+def test_sync_lock_blocks_exclusive_lock_and_allows_shared(tmp_path: Path) -> None:
+    vault_root = tmp_path / "vault"
+    vault = Vault(vault_root, device="homelab")
+    manifest = vault_root / "vault.json"
+
+    with sync_lock(vault_root):
+        # Another shared lock succeeds
+        fd_sh = os.open(manifest, os.O_RDONLY)
+        try:
+            fcntl.flock(fd_sh, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            fcntl.flock(fd_sh, fcntl.LOCK_UN)
+        finally:
+            os.close(fd_sh)
+
+        # Exclusive lock (like erase/settle) is blocked while sync_lock is held
+        fd_ex = os.open(manifest, os.O_RDONLY)
+        try:
+            with pytest.raises(BlockingIOError):
+                fcntl.flock(fd_ex, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        finally:
+            os.close(fd_ex)
+
+    # Once sync_lock exits, exclusive lock and settle() proceed cleanly
+    fd_ex2 = os.open(manifest, os.O_RDONLY)
+    try:
+        fcntl.flock(fd_ex2, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        fcntl.flock(fd_ex2, fcntl.LOCK_UN)
+    finally:
+        os.close(fd_ex2)
+    assert vault.settle() == ()
+
+
+def test_unsealed_open_tail_live_vs_headless(tmp_path: Path) -> None:
+    src_dir = tmp_path / "src"
+    src_dir.mkdir()
+    p = src_dir / "live.jsonl"
+    p.write_bytes(
+        _jsonl_bytes(
+            [{"type": "user", "uuid": "u-1", "sessionId": "live-1", "timestamp": "2026-12-08T15:00:00Z", "message": {"role": "user", "content": "live turn"}}]
+        )
+    )
+    direct_snap = _snapshot_direct(open_file(claude_code.HARNESS, p))
+    vault_a = Vault(tmp_path / "vault_a", device="laptop")
+    cap = capture_source(vault_a, claude_code.HARNESS, p, force=False, idle_after=900.0)
+    assert cap.primary.lines == 0 and cap.primary.held == p.stat().st_size
+
+    # Origin device with tail=True matches open_file
+    env_live = reconstruct_bundle(vault_a, claude_code.HARNESS, cap.address, tail=True)
+    _assert_exact_parity(direct_snap, env_live.bundle)
+
+    # Copied headless vault sees 0 sealed lines
+    vault_b = _copy_vault_headless(tmp_path / "vault_a", tmp_path / "vault_b", delete_source_dir=src_dir)
+    env_headless = reconstruct_bundle(vault_b, claude_code.HARNESS, cap.address, tail=True)
+    assert env_headless.bundle.lines == ()
+
+
+def test_capture_all_discovers_all_eight_harnesses_and_respects_empty_roots(tmp_path: Path) -> None:
+    src_root = tmp_path / "origins"
+    _build_all_8_harness_corpus(src_root)
+    roots: dict[str, list[Path]] = {
+        "claude_code": [src_root / "claude"],
+        "codex_cli": [src_root / "codex"],
+        "pi_agent": [src_root / "pi"],
+        "antigravity_cli": [src_root / "antigravity"],
+        "aider": [src_root / "aider_proj"],
+        "opencode": [src_root / "opencode"],
+        "vscode": [src_root / "vscode" / "workspaceStorage"],
+        "copilot_cli": [src_root / "copilot"],
+    }
+    vault = Vault(tmp_path / "vault", device="laptop")
+    results = capture_all(vault, harnesses=HARNESSES, roots=roots, tz=ZoneInfo("UTC"), force=True)
+    assert len(results) == len(HARNESSES) == 8
+
+    # Passing an explicit empty root list skips the harness instead of scanning default user home
+    empty_res = capture_all(vault, harnesses=[claude_code.HARNESS], roots={"claude_code": []}, force=True)
+    assert empty_res == []
+
+    # Verify facts.json envelope version and list_primary_sources device filter
+    for res in results:
+        doc = json.loads(vault.read(Address("laptop", f"{res.source}/facts.json")).decode("utf-8"))
+        assert doc["v"] == ENVELOPE_VERSION
+    assert list_primary_sources(vault, claude_code.HARNESS, device="other-box") == []
+    assert len(list_primary_sources(vault, claude_code.HARNESS, device="laptop")) == 1
+
+
+def test_collect_host_facts_git_repo_detached_and_non_git(tmp_path: Path) -> None:
+    non_git = tmp_path / "plain"
+    non_git.mkdir()
+    assert collect_host_facts(non_git, tz=ZoneInfo("UTC")) == HostFacts(None, None, ZoneInfo("UTC"))
+    assert collect_host_facts(None) == HostFacts()
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    env = {
+        **os.environ,
+        "GIT_AUTHOR_NAME": "Test",
+        "GIT_AUTHOR_EMAIL": "t@example.com",
+        "GIT_COMMITTER_NAME": "Test",
+        "GIT_COMMITTER_EMAIL": "t@example.com",
+    }
+    subprocess.run(["git", "-C", str(repo), "init", "-b", "feat/envelope"], check=True, capture_output=True)
+    subprocess.run(["git", "-C", str(repo), "remote", "add", "origin", "https://example.com/org/repo.git"], check=True, capture_output=True)
+    (repo / "README.md").write_text("hi\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(repo), "add", "README.md"], check=True, capture_output=True)
+    subprocess.run(["git", "-C", str(repo), "commit", "-m", "init"], check=True, capture_output=True, env=env)
+
+    hf = collect_host_facts(repo, tz=ZoneInfo("UTC"))
+    assert hf == HostFacts(git_remote="https://example.com/org/repo.git", branch="feat/envelope", tz=ZoneInfo("UTC"))
+
+    # Detached HEAD reports branch=None rather than literal "HEAD"
+    subprocess.run(["git", "-C", str(repo), "checkout", "--detach", "HEAD"], check=True, capture_output=True)
+    hf_detached = collect_host_facts(repo)
+    assert hf_detached.git_remote == "https://example.com/org/repo.git"
+    assert hf_detached.branch is None
+
+
+def test_missing_file_and_naming_helpers(tmp_path: Path) -> None:
+    vault = Vault(tmp_path / "vault", device="laptop")
+    missing = tmp_path / "does-not-exist.jsonl"
+    res = capture_source(vault, claude_code.HARNESS, missing, force=True)
+    assert res.primary.reason == "missing"
+    assert res.facts_pass.reason == "missing"
+    assert list(vault.sources()) == []
+
+    # Default local timezone kicks in automatically for local_time harnesses when host_facts=None
+    aider_file = tmp_path / ".aider.chat.history.md"
+    shutil.copy2(FIXTURES / ".aider.chat.history.md", aider_file)
+    res_aider = capture_source(vault, aider.HARNESS, aider_file, force=True)
+    env_aider = reconstruct_bundle(vault, aider.HARNESS, res_aider.address)
+    assert env_aider.bundle.tz is not None
+    assert len(assemble(env_aider.bundle).conversations) >= 1
+
+    # Naming helpers
+    with pytest.raises(ValueError):
+        encode_segment("")
+    with pytest.raises(ValueError):
+        encode_segment(".")
+    with pytest.raises(ValueError):
+        encode_segment("..")
+    assert encode_segment("a/b c%20") == "a%2Fb%20c%2520"
+    assert source_id_for(aider.HARNESS, "/proj/.aider.chat.history.md").startswith("path-")
+    assert source_id_for(copilot_cli.HARNESS, "../events.jsonl").startswith("path-")
+    assert primary_source_name(claude_code.HARNESS, "/x/y.jsonl", source_id="custom/id") == "claude_code/custom%2Fid"
+
+
+def test_cross_device_erasure_sync_and_shape_mismatches(tmp_path: Path) -> None:
+    """Spoke A captures, Spoke B erases A's source, homelab merges under sync_lock and honors erasure."""
+    src_dir = tmp_path / "src"
+    src_dir.mkdir()
+    p = src_dir / "cross-dev.jsonl"
+    p.write_bytes(
+        _jsonl_bytes(
+            [
+                {"type": "user", "uuid": "u-1", "sessionId": "cross-dev", "timestamp": "2026-12-09T10:00:00Z", "message": {"role": "user", "content": "keep me"}},
+                {"type": "assistant", "uuid": "a-1", "sessionId": "cross-dev", "timestamp": "2026-12-09T10:00:01Z", "message": {"id": "m1", "role": "assistant", "content": [{"type": "text", "text": "TOP_SECRET_CROSS"}]}},
+            ]
+        )
+    )
+    laptop_root = tmp_path / "laptop_vault"
+    homelab_root = tmp_path / "homelab_vault"
+    laptop = Vault(laptop_root, device="laptop")
+    cap = capture_source(laptop, claude_code.HARNESS, p, force=True)
+
+    # Sync laptop -> homelab chunks-first under sync_lock
+    homelab = Vault(homelab_root, device="homelab")
+    with sync_lock(homelab_root):
+        shutil.copytree(laptop_root / "chunks", homelab_root / "chunks", dirs_exist_ok=True)
+        shutil.copytree(laptop_root / "devices" / "laptop", homelab_root / "devices" / "laptop", dirs_exist_ok=True)
+
+    # A second device ("bench") records an erasure against laptop's source in its own erasure log
+    bench = Vault(homelab_root, device="bench")
+    erase_source(bench, Address("laptop", cap.source, 1, 2), reason="cross-device redact", settle=True)
+
+    # Homelab reconstructs headlessly and sees line 2 tombstoned & secret physically gone
+    shutil.rmtree(src_dir)
+    for zst in (homelab_root / "chunks").glob("*/*.zst"):
+        assert b"TOP_SECRET_CROSS" not in cap_zstd.decompress(zst.read_bytes())
+    env = reconstruct_bundle(homelab, claude_code.HARNESS, Address("laptop", cap.source))
+    assert env.erased_lines == (2,)
+    assert env.bundle.lines[1] == Line(2, None, None)
+
+    # Shape mismatches raise ValueError loudly
+    with pytest.raises(ValueError, match="expected 'blob'"):
+        reconstruct_bundle(homelab, opencode.HARNESS, Address("laptop", cap.source))
+    with pytest.raises(ValueError, match="expected 'lines'"):
+        reconstruct_bundle(homelab, claude_code.HARNESS, Address("laptop", f"{cap.source}/facts.json"))
+
+
+def test_capture_all_collects_git_host_facts_and_aider_identity_path_override(tmp_path: Path) -> None:
+    repo = tmp_path / "git_proj"
+    repo.mkdir()
+    git_env = {
+        **os.environ,
+        "GIT_AUTHOR_NAME": "Test",
+        "GIT_AUTHOR_EMAIL": "t@example.com",
+        "GIT_COMMITTER_NAME": "Test",
+        "GIT_COMMITTER_EMAIL": "t@example.com",
+    }
+    subprocess.run(["git", "-C", str(repo), "init", "-b", "main"], check=True, capture_output=True)
+    subprocess.run(["git", "-C", str(repo), "remote", "add", "origin", "git@example.com:team/proj.git"], check=True, capture_output=True)
+    aider_file = repo / ".aider.chat.history.md"
+    shutil.copy2(FIXTURES / ".aider.chat.history.md", aider_file)
+    subprocess.run(["git", "-C", str(repo), "add", ".aider.chat.history.md"], check=True, capture_output=True)
+    subprocess.run(["git", "-C", str(repo), "commit", "-m", "init"], check=True, capture_output=True, env=git_env)
+
+    # VS Code session pointing at the same git repo via workspace.json
+    vs_root = tmp_path / "vs" / "workspaceStorage"
+    vs_chat = vs_root / "h1" / "chatSessions"
+    vs_chat.mkdir(parents=True)
+    (vs_root / "h1" / "workspace.json").write_text(json.dumps({"folder": f"file://{repo}"}), encoding="utf-8")
+    shutil.copy2(FIXTURES / "vscode_turn_patches.jsonl", vs_chat / "s1.jsonl")
+
+    vault = Vault(tmp_path / "vault", device="laptop")
+    tz = ZoneInfo("America/Chicago")
+    res = capture_all(
+        vault,
+        harnesses=[aider.HARNESS, vscode.HARNESS],
+        roots={"aider": [repo], "vscode": [vs_root]},
+        tz=tz,
+        force=True,
+    )
+    assert len(res) == 2
+    for item in res:
+        h = aider.HARNESS if item.source.startswith("aider/") else vscode.HARNESS
+        env = reconstruct_bundle(vault, h, item.address)
+        assert env.host_facts == HostFacts(git_remote="git@example.com:team/proj.git", branch="main", tz=tz)
+
+    # Explicit identity_path override round-trips identically to open_file
+    custom_id_path = "/canonical/team/proj/.aider.chat.history.md"
+    direct_custom = open_file(aider.HARNESS, aider_file, tz=tz, identity_path=custom_id_path)
+    cap_custom = capture_source(
+        vault,
+        aider.HARNESS,
+        aider_file,
+        source_id="custom-aider",
+        host_facts=HostFacts(tz=tz),
+        identity_path=custom_id_path,
+        force=True,
+    )
+    env_custom = reconstruct_bundle(vault, aider.HARNESS, cap_custom.address)
+    assert env_custom.bundle.identity_path == custom_id_path
+    assert cache_key(env_custom.bundle) == cache_key(direct_custom)
+
+
+def test_erase_source_gc_flag_controls_orphan_chunk_sweep(tmp_path: Path) -> None:
+    p = tmp_path / "s.jsonl"
+    p.write_bytes(
+        _jsonl_bytes(
+            [
+                {"type": "user", "uuid": "u-1", "sessionId": "gc-1", "timestamp": "2026-12-09T10:00:00Z", "message": {"role": "user", "content": "one"}},
+                {"type": "user", "uuid": "u-2", "sessionId": "gc-1", "timestamp": "2026-12-09T10:00:01Z", "message": {"role": "user", "content": "two"}},
+            ]
+        )
+    )
+    vault_root = tmp_path / "vault"
+    vault = Vault(vault_root, device="laptop")
+    cap = capture_source(vault, claude_code.HARNESS, p, force=True)
+
+    # Plant an orphaned chunk + temp file under chunks/
+    orphan_dir = vault_root / "chunks" / "00"
+    orphan_dir.mkdir(parents=True, exist_ok=True)
+    orphan_chunk = orphan_dir / ("0" * 64 + ".zst")
+    orphan_tmp = orphan_dir / ".tmp-stale"
+    orphan_chunk.write_bytes(b"stale")
+    orphan_tmp.write_bytes(b"stale")
+
+    # settle=False leaves orphan chunk and temp file alone
+    erase_source(vault, Address("laptop", cap.source, 1, 1), reason="line 1", settle=False, gc=False)
+    assert orphan_chunk.exists() and orphan_tmp.exists()
+
+    # settle=True, gc=True sweeps both orphan chunk and stale temp file
+    erased = erase_source(vault, Address("laptop", cap.source, 1, 2), reason="line 2", settle=True, gc=True)
+    assert ("0" * 64) in erased.removed
+    assert not orphan_chunk.exists()
+    assert not orphan_tmp.exists()
