@@ -1,0 +1,645 @@
+"""Gate 2: Real booted ``siftd serve --ui ui/dist`` + ``check-wire.ts`` + 13-route HTTP/OIDC/IDOR + CLI + MCP E2E."""
+
+from __future__ import annotations
+
+import importlib.util
+import json
+import re
+import subprocess
+import sys
+import threading
+import time
+import urllib.request
+from datetime import UTC, datetime, timedelta
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from siftd.annotations import read_annotations
+from siftd.index import query as idx_query
+from siftd.index.builder import rebuild_index
+from verify.helpers import (
+    CHECK_WIRE_SCRIPT,
+    REPO_ROOT,
+    SIFTD_BIN,
+    UI_DIST_DIR,
+    DeterministicHashEmbedder,
+    build_rich_v16_db,
+    find_bun,
+    free_port,
+)
+
+FIXTURES = REPO_ROOT / "tests" / "fixtures"
+ANSI_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
+
+
+def _wait_health(base_url: str, *, timeout: float = 15.0) -> dict[str, Any]:
+    deadline = time.monotonic() + timeout
+    last_err: Exception | None = None
+    while time.monotonic() < deadline:
+        try:
+            with urllib.request.urlopen(f"{base_url}/api/v1/health", timeout=1.0) as resp:
+                if resp.status == 200:
+                    return json.loads(resp.read().decode("utf-8"))
+        except Exception as exc:
+            last_err = exc
+            time.sleep(0.15)
+    raise AssertionError(f"siftd serve failed to become healthy at {base_url}: {last_err}")
+
+
+def _http_get(url: str) -> tuple[int, dict[str, str], bytes]:
+    with urllib.request.urlopen(url, timeout=5.0) as resp:
+        headers = {k.lower(): v for k, v in resp.headers.items()}
+        return int(resp.status), headers, resp.read()
+
+
+def _extend_for_wire_atlas(db_path: Path) -> int:
+    """Append additional topic-clustered conversations + 3rd prompt on gemini_cli so check-wire exercises every branch."""
+    import sqlite3
+
+    conn = sqlite3.connect(db_path)
+    # Give the session-billed gemini_cli conversation a 3rd prompt so check-wire selects it in detailIds
+    gm_cid = "01ALICE0000000000000000004"
+    conn.execute(
+        "INSERT INTO events (id, kind, conversation_id, parent_id, timestamp, sequence) "
+        "VALUES ('01ALICE0000000000000000004P02', 'prompt', ?, NULL, '2026-06-03T12:03:00Z', NULL)",
+        (gm_cid,),
+    )
+    conn.execute(
+        "INSERT INTO event_content (id, event_id, block_index, block_type, content) "
+        "VALUES ('01ALICE0000000000000000004P02C0', '01ALICE0000000000000000004P02', 0, 'text', ?)",
+        (json.dumps({"text": "Third pre-v13 prompt summarizing session billed usage"}),),
+    )
+    conn.execute(
+        "INSERT INTO events (id, kind, conversation_id, parent_id, timestamp, sequence) "
+        "VALUES ('01ALICE0000000000000000004R02', 'response', ?, '01ALICE0000000000000000004P02', '2026-06-03T12:04:00Z', NULL)",
+        (gm_cid,),
+    )
+    conn.execute(
+        "INSERT INTO event_response (event_id, model_id, provider_id, input_tokens, output_tokens) "
+        "VALUES ('01ALICE0000000000000000004R02', 'm_gemini', 'p_goog', 4000, 500)",
+    )
+    conn.execute(
+        "INSERT INTO event_content (id, event_id, block_index, block_type, content) "
+        "VALUES ('01ALICE0000000000000000004R02B0', '01ALICE0000000000000000004R02', 0, 'text', ?)",
+        (json.dumps({"text": "Session-level billing aggregates all model usage."}),),
+    )
+
+    # Add 9 conversations across two elongated topic poles (sqlite/storage vs oauth/tokens) so PCA long axis is cleanly x
+    topics = [
+        ("sqlite schema migration trigger index wal checkpoint", "Validated sqlite storage schema and index."),
+        ("sqlite fts5 virtual table tokenizer query plan", "Benchmarked fts5 query latency on sqlite."),
+        ("sqlite staging swap lock delete journal mode", "Verified atomic staging swap in sqlite."),
+        ("sqlite pragma foreign keys busy timeout readonly", "Enforced readonly pragma on legacy sqlite."),
+        ("sqlite vacuum page size btree integrity check", "Passed sqlite integrity check cleanly."),
+        ("oauth oidc jwks rs256 signature audience issuer", "Verified oidc jwks rs256 token validation."),
+        ("oauth bearer token scope claims roles permission", "Enforced scope claims policy on bearer token."),
+        ("oauth introspection cache ttl revocation expiry", "Tested introspection ttl cache bounds."),
+        ("oauth pkce browser redirect session cookie csp", "Validated pkce browser oauth csp headers."),
+    ]
+    for i, (prompt_txt, reply_txt) in enumerate(topics, start=10):
+        cid = f"01WIRE00000000000000000{i:03d}"
+        ts_p = f"2026-06-{i:02d}T09:00:00Z"
+        ts_r = f"2026-06-{i:02d}T09:01:00Z"
+        conn.execute(
+            "INSERT INTO conversations (id, external_id, harness_id, workspace_id, started_at, ended_at) "
+            "VALUES (?, ?, 'h_cc', 'w_alice', ?, ?)",
+            (cid, f"claude_code::wire-topic-{i}", ts_p, ts_r),
+        )
+        conn.execute(
+            "INSERT INTO conversation_owners (conversation_id, user_id, assigned_at) VALUES (?, 'alice', ?)",
+            (cid, ts_p),
+        )
+        conn.execute(
+            "INSERT INTO events (id, kind, conversation_id, parent_id, timestamp, sequence) "
+            "VALUES (?, 'prompt', ?, NULL, ?, 0)",
+            (f"{cid}P0", cid, ts_p),
+        )
+        conn.execute(
+            "INSERT INTO event_content (id, event_id, block_index, block_type, content) VALUES (?, ?, 0, 'text', ?)",
+            (f"{cid}P0C0", f"{cid}P0", json.dumps({"text": prompt_txt})),
+        )
+        conn.execute(
+            "INSERT INTO events (id, kind, conversation_id, parent_id, timestamp, sequence) "
+            "VALUES (?, 'response', ?, ?, ?, 1)",
+            (f"{cid}R0", cid, f"{cid}P0", ts_r),
+        )
+        conn.execute(
+            "INSERT INTO event_response (event_id, model_id, provider_id, input_tokens, output_tokens) "
+            "VALUES (?, 'm_sonnet', 'p_anth', 2500, 300)",
+            (f"{cid}R0",),
+        )
+        conn.execute(
+            "INSERT INTO event_content (id, event_id, block_index, block_type, content) VALUES (?, ?, 0, 'text', ?)",
+            (f"{cid}R0B0", f"{cid}R0", json.dumps({"text": reply_txt})),
+        )
+    conn.commit()
+    total = int(conn.execute("SELECT COUNT(*) FROM conversations").fetchone()[0])
+    conn.close()
+    return total
+
+
+@pytest.mark.serve
+@pytest.mark.slow
+def test_gate2_booted_serve_ui_and_check_wire(tmp_path: Path) -> None:
+    """Boot real ``siftd serve --ui ui/dist``, verify UI + security headers + ``bun ui/tools/check-wire.ts`` (0 failed)."""
+    if importlib.util.find_spec("litestar") is None or importlib.util.find_spec("uvicorn") is None:
+        pytest.skip("optional 'serve' extra not installed in current environment")
+    bun = find_bun()
+    if bun is None:
+        pytest.skip("bun executable not found for ui/tools/check-wire.ts")
+    if not (UI_DIST_DIR / "shell.html").is_file():
+        pytest.skip(f"prebuilt Sieve UI missing at {UI_DIST_DIR} (run ./dev ui)")
+
+    leg_db = tmp_path / "rich_v16.db"
+    meta = build_rich_v16_db(leg_db)
+    total_convs = _extend_for_wire_atlas(leg_db)
+    idx_path = tmp_path / "index.db"
+    ann_dir = tmp_path / "annotations"
+    vec_dir = tmp_path / "vectors"
+    rb = rebuild_index(
+        index_path=idx_path,
+        annotations_dir=ann_dir,
+        legacy_db=leg_db,
+        vectors_dir=vec_dir,
+        embedder=DeterministicHashEmbedder(),
+        build_atlas=True,
+    )
+    assert rb.sessions_indexed == total_convs
+    assert rb.atlas_status == "ready"
+    alice_sid = idx_query.resolve_session_id(idx_path, meta["alice_legacy_ids"][0])
+    assert alice_sid is not None
+
+    port = free_port()
+    base = f"http://127.0.0.1:{port}"
+    proc = subprocess.Popen(
+        [
+            str(SIFTD_BIN),
+            "serve",
+            "--index",
+            str(idx_path),
+            "--annotations",
+            str(ann_dir),
+            "--vectors",
+            str(vec_dir),
+            "--ui",
+            str(UI_DIST_DIR),
+            "--host",
+            "127.0.0.1",
+            "--port",
+            str(port),
+            "--no-auth",
+        ],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        health = _wait_health(base)
+        assert health["status"] == "ok"
+        assert health["conversations"] == total_convs
+
+        # Root Sieve UI + SPA fallback + static OIDC helper + /auth/config + security headers
+        st, hdrs, body = _http_get(f"{base}/")
+        assert st == 200
+        assert b"<html" in body.lower()
+        assert hdrs.get("x-content-type-options") == "nosniff"
+        assert hdrs.get("x-frame-options") == "DENY"
+        assert hdrs.get("referrer-policy") == "no-referrer"
+        assert "'wasm-unsafe-eval'" in hdrs.get("content-security-policy", "")
+
+        st_spa, _, body_spa = _http_get(f"{base}/c/{alice_sid}")
+        assert st_spa == 200 and b"<html" in body_spa.lower()
+
+        st_oidc, _, body_oidc = _http_get(f"{base}/static/oidc.js")
+        assert st_oidc == 200 and len(body_oidc) > 100
+
+        st_cfg, _, body_cfg = _http_get(f"{base}/auth/config")
+        assert st_cfg == 200 and json.loads(body_cfg) == {"enabled": False}
+
+        # Run Sieve's real wire-contract checker against the live server!
+        wire = subprocess.run(
+            [bun, str(CHECK_WIRE_SCRIPT), base, "--sample", "16"],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=60,
+        )
+        assert wire.returncode == 0, f"check-wire.ts failed (rc={wire.returncode}):\n{wire.stdout}\n{wire.stderr}"
+        assert "0 failed" in wire.stdout, f"expected 0 failed in check-wire.ts output:\n{wire.stdout}"
+        assert "(atlas not ready)" not in wire.stdout, f"atlas was not ready:\n{wire.stdout}"
+        for expected_flag in (
+            "a shared row seen: true",
+            "a recorded:false harness seen: true",
+            "session true",
+            "a null cost true",
+            "a context cliff true",
+            "shell tags true",
+            "a prompt with no response true",
+        ):
+            assert expected_flag in wire.stdout, f"missing check-wire coverage {expected_flag!r}:\n{wire.stdout}"
+    finally:
+        proc.terminate()
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait(timeout=5)
+
+
+@pytest.mark.serve
+def test_gate2_all_13_routes_oidc_scope_policy_and_idor(tmp_path: Path) -> None:
+    """Full 13-route HTTP/OIDC RS256 JWKS + ``scope_claims`` + ``ScopePolicy`` + IDOR + 401/403/404 matrix."""
+    import jwt
+    from cryptography.hazmat.primitives.asymmetric import rsa
+    from litestar.testing import TestClient
+
+    from siftd.serve.app import create_app
+
+    leg_db = tmp_path / "rich_v16.db"
+    meta = build_rich_v16_db(leg_db)
+    idx_path = tmp_path / "index.db"
+    ann_dir = tmp_path / "annotations"
+    vec_dir = tmp_path / "vectors"
+    rb = rebuild_index(
+        index_path=idx_path,
+        annotations_dir=ann_dir,
+        legacy_db=leg_db,
+        vectors_dir=vec_dir,
+        embedder=DeterministicHashEmbedder(),
+        build_atlas=True,
+    )
+    assert rb.sessions_indexed == 7 and rb.atlas_status == "ready"
+
+    alice_ids = [idx_query.resolve_session_id(idx_path, lid) for lid in meta["alice_legacy_ids"]]
+    bob_ids = [idx_query.resolve_session_id(idx_path, lid) for lid in meta["bob_legacy_ids"]]
+    assert all(alice_ids) and all(bob_ids)
+    alice_id_set = {str(x) for x in alice_ids}
+    bob_id_set = {str(x) for x in bob_ids}
+    a1, b1, b2 = str(alice_ids[0]), str(bob_ids[0]), str(bob_ids[1])
+
+    # Extract Bob's event ID and Bob-only workspace ID via unfiltered query
+    b1_det = idx_query.get_conversation_detail(idx_path, b1)
+    assert b1_det is not None
+    bob_event_id = str(b1_det["conversation"]["turns"][0]["prompt_id"])
+    all_ws = idx_query.list_workspaces(idx_path)["workspaces"]
+    bob_ws_id = next(w["id"] for w in all_ws if w["path"] == "/proj/bob-secret")
+    shared_ws_id = next(w["id"] for w in all_ws if w["path"] == "/proj/shared")
+    a1_det = idx_query.get_conversation_detail(idx_path, a1)
+    assert a1_det is not None
+    alice_event_id = str(a1_det["conversation"]["turns"][0]["prompt_id"])
+
+    # Spin up local RS256 OIDC discovery + JWKS server
+    priv_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    jwk_dict = json.loads(jwt.algorithms.RSAAlgorithm.to_jwk(priv_key.public_key()))
+    jwk_dict["kid"] = "verify-key-1"
+    jwk_dict["alg"] = "RS256"
+    jwk_dict["use"] = "sig"
+    jwks_body = json.dumps({"keys": [jwk_dict]}).encode("utf-8")
+
+    idp_port = free_port()
+    issuer = f"http://127.0.0.1:{idp_port}"
+    disco_body = json.dumps({"issuer": issuer, "jwks_uri": f"{issuer}/jwks.json"}).encode("utf-8")
+
+    class _IdpHandler(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:  # noqa: N802
+            if self.path == "/.well-known/openid-configuration":
+                payload = disco_body
+            elif self.path == "/jwks.json":
+                payload = jwks_body
+            else:
+                self.send_response(404)
+                self.end_headers()
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+
+        def log_message(self, format: str, *args: object) -> None:  # noqa: A002
+            del format, args
+
+    idp_server = ThreadingHTTPServer(("127.0.0.1", idp_port), _IdpHandler)
+    idp_thread = threading.Thread(target=idp_server.serve_forever, daemon=True)
+    idp_thread.start()
+
+    def _mint(sub: str, *, roles: list[str] | None = None, scope: str | None = None) -> dict[str, str]:
+        now = datetime.now(UTC)
+        claims: dict[str, Any] = {
+            "sub": sub,
+            "iss": issuer,
+            "aud": "siftd",
+            "iat": int(now.timestamp()),
+            "exp": int((now + timedelta(minutes=10)).timestamp()),
+        }
+        if roles is not None:
+            claims["roles"] = roles
+        if scope is not None:
+            claims["scope"] = scope
+        token = jwt.encode(claims, priv_key, algorithm="RS256", headers={"kid": "verify-key-1"})
+        return {"Authorization": f"Bearer {token}"}
+
+    auth_cfg = {
+        "issuer": issuer,
+        "audience": "siftd",
+        "scope_claims": ["roles"],
+        "required_scopes": ["siftd:read"],
+        "write_scopes": ["siftd:write"],
+        "annotate_scopes": ["siftd:annotate"],
+        "read_all_scopes": ["siftd:read-all"],
+        "browser_client_id": "sieve-browser",
+    }
+
+    try:
+        app = create_app(
+            index_path=idx_path,
+            annotations_dir=ann_dir,
+            vectors_dir=vec_dir,
+            device="serve-host",
+            auth_config=auth_cfg,
+        )
+        with TestClient(app=app) as client:
+            # 0. Public / no-auth routes (health MUST hide archive counts when auth is on)
+            h = client.get("/api/v1/health")
+            assert h.status_code == 200
+            assert "conversations" not in h.json() and "db_size_bytes" not in h.json()
+            cfg = client.get("/auth/config")
+            assert cfg.status_code == 200 and cfg.json()["enabled"] is True and cfg.json()["client_id"] == "sieve-browser"
+            assert client.get("/static/oidc.js").status_code == 200
+
+            # 1. 401 checks: missing token, wrong claim (scope instead of roles), missing required scope, reserved anonymous
+            assert client.get("/api/v1/conversations").status_code == 401
+            assert client.get("/api/v1/conversations", headers=_mint("alice", scope="siftd:read siftd:read-all")).status_code == 401
+            assert client.get("/api/v1/conversations", headers=_mint("alice", roles=[])).status_code == 401
+            assert client.get("/api/v1/conversations", headers=_mint("anonymous", roles=["siftd:read"])).status_code == 401
+
+            # 2. 403 check: read-only Alice cannot tag even nonexistent entity (checked before lookup)
+            ro_alice = _mint("alice", roles=["siftd:read"])
+            r_403 = client.post(
+                "/api/v1/tag",
+                headers=ro_alice,
+                json={"action": "apply", "entity_id": "s_nonexistent00000000000000", "tags": ["nope"]},
+            )
+            assert r_403.status_code == 403
+            assert "tagging" in r_403.text.lower()
+
+            # 3. Full 13-route IDOR matrix for Alice (read + annotate, NOT read-all)
+            alice = _mint("alice", roles=["siftd:read", "siftd:annotate"])
+
+            # Route 1: GET /api/v1/conversations (query ?owner=bob must be ignored!)
+            r_list = client.get("/api/v1/conversations?owner=bob&n=50", headers=alice)
+            assert r_list.status_code == 200
+            got_ids = {c["id"] for c in r_list.json()["conversations"]}
+            assert got_ids == alice_id_set and got_ids.isdisjoint(bob_id_set)
+
+            # Route 2: GET /api/v1/conversations/{id} (Bob canonical + Bob legacy ULID -> 404)
+            assert client.get(f"/api/v1/conversations/{a1}", headers=alice).status_code == 200
+            assert client.get(f"/api/v1/conversations/{b1}", headers=alice).status_code == 404
+            assert client.get(f"/api/v1/conversations/{meta['bob_legacy_ids'][0]}", headers=alice).status_code == 404
+
+            # Route 3: GET /api/v1/conversations/{id}/related (must never surface Bob even on shared file/workspace!)
+            r_rel = client.get(f"/api/v1/conversations/{a1}/related?n=20", headers=alice)
+            assert r_rel.status_code == 200
+            rel_ids = {item["id"] for item in r_rel.json()["related"]}
+            assert rel_ids.isdisjoint(bob_id_set)
+            assert client.get(f"/api/v1/conversations/{b1}/related", headers=alice).status_code == 404
+
+            # Route 4: GET /api/v1/conversations/{id}/files
+            assert client.get(f"/api/v1/conversations/{a1}/files", headers=alice).status_code == 200
+            assert client.get(f"/api/v1/conversations/{b1}/files", headers=alice).status_code == 404
+
+            # Route 5: GET /api/v1/events/{event_id} (Bob deterministic ID + Bob legacy prompt ID -> 404)
+            assert client.get(f"/api/v1/events/{alice_event_id}", headers=alice).status_code == 200
+            assert client.get(f"/api/v1/events/{bob_event_id}", headers=alice).status_code == 404
+            assert client.get(f"/api/v1/events/{meta['bob_prompt_legacy_id']}", headers=alice).status_code == 404
+
+            # Route 6: GET /api/v1/search (Bob-only terms + ?owner=bob -> 0 results)
+            r_s1 = client.get("/api/v1/search?q=payroll&owner=bob", headers=alice)
+            assert r_s1.status_code == 200 and r_s1.json()["results"] == []
+            r_s2 = client.get("/api/v1/search?q=sqlite", headers=alice)
+            assert r_s2.status_code == 200
+            assert {h["conversation_id"] for h in r_s2.json()["results"]}.issubset(alice_id_set)
+
+            # Route 7: GET /api/v1/stats (Alice-only count = 5, never 7)
+            r_st = client.get("/api/v1/stats", headers=alice)
+            assert r_st.status_code == 200 and r_st.json()["counts"]["conversations"] == 5
+
+            # Route 8: GET /api/v1/stats/economy (excludes Bob's tokens)
+            r_ec_alice = client.get("/api/v1/stats/economy", headers=alice).json()
+            r_ec_all = idx_query.get_stats_economy(idx_path)
+            assert r_ec_alice["tokens"]["input"] < r_ec_all["tokens"]["input"]
+
+            # Route 9: GET /api/v1/atlas (only Alice points)
+            r_at = client.get("/api/v1/atlas", headers=alice)
+            assert r_at.status_code == 200
+            assert set(r_at.json()["points"]["ids"]) == alice_id_set
+
+            # Route 10: GET /api/v1/tags (shared-tag conversation_count=1 for Alice, bob-secret-tag absent)
+            r_tg = client.get("/api/v1/tags", headers=alice)
+            assert r_tg.status_code == 200
+            tags_by_name = {t["name"]: t["conversation_count"] for t in r_tg.json()["tags"]}
+            assert "bob-secret-tag" not in tags_by_name
+            assert tags_by_name.get("shared-tag") == 1 and tags_by_name.get("alice-only") == 1
+
+            # Route 11 & 12: GET /api/v1/workspaces & /api/v1/workspaces/{id}
+            r_ws = client.get("/api/v1/workspaces", headers=alice)
+            assert r_ws.status_code == 200
+            ws_by_path = {w["path"]: w for w in r_ws.json()["workspaces"]}
+            assert "/proj/bob-secret" not in ws_by_path
+            assert ws_by_path["/proj/shared"]["conversations"] == 3  # Alice's 3, not Bob's 4th
+            assert client.get(f"/api/v1/workspaces/{bob_ws_id}", headers=alice).status_code == 404
+            r_wsd = client.get(f"/api/v1/workspaces/{shared_ws_id}", headers=alice)
+            assert r_wsd.status_code == 200 and r_wsd.json()["sessions"] == 3
+
+            # Route 13: POST /api/v1/tag (apply/remove/rename/delete + cross-tenant & shared-tag guards)
+            assert client.post("/api/v1/tag", headers=alice, json={"action": "apply", "entity_id": b1, "tags": ["pwn"]}).status_code == 404
+            assert client.post("/api/v1/tag", headers=alice, json={"action": "rename", "old_name": "shared-tag", "new_name": "hijacked"}).status_code == 404
+            assert client.post("/api/v1/tag", headers=alice, json={"action": "delete", "tag_name": "shared-tag"}).status_code == 404
+            assert client.post("/api/v1/tag", headers=alice, json={"action": "delete", "tag_name": "bob-secret-tag"}).status_code == 404
+
+            assert client.post("/api/v1/tag", headers=alice, json={"action": "apply", "entity_id": a1, "tags": ["alice-fresh"]}).status_code == 200
+            assert client.post("/api/v1/tag", headers=alice, json={"action": "remove", "entity_id": a1, "tags": ["alice-fresh"]}).status_code == 200
+            assert client.post("/api/v1/tag", headers=alice, json={"action": "rename", "old_name": "alice-only", "new_name": "alice-renamed"}).status_code == 200
+            assert client.post("/api/v1/tag", headers=alice, json={"action": "delete", "tag_name": "alice-renamed"}).status_code == 200
+
+            # 4. Auditor (read_all + annotate): reads all, filters by ?owner=bob, tags Bob with audit actor="auditor"!
+            auditor = _mint("auditor", roles=["siftd:read", "siftd:annotate", "siftd:read-all"])
+            r_all = client.get("/api/v1/conversations?n=50", headers=auditor)
+            assert r_all.status_code == 200 and len(r_all.json()["conversations"]) == 7
+            r_bob_only = client.get("/api/v1/conversations?owner=bob&n=50", headers=auditor)
+            assert r_bob_only.status_code == 200 and {c["id"] for c in r_bob_only.json()["conversations"]} == bob_id_set
+            assert client.get(f"/api/v1/conversations/{b2}", headers=auditor).status_code == 200
+            r_aud_tag = client.post("/api/v1/tag", headers=auditor, json={"action": "apply", "entity_id": b2, "tags": ["audit:ok"]})
+            assert r_aud_tag.status_code == 200
+
+            events = read_annotations(ann_dir)
+            aud_ev = [e for e in events if e.tag == "audit:ok"]
+            assert len(aud_ev) == 1 and aud_ev[0].by == "auditor"
+    finally:
+        idp_server.shutdown()
+        idp_server.server_close()
+
+
+def test_gate2_cli_e2e_and_defect3_regression(tmp_path: Path) -> None:
+    """Real ``siftd`` CLI E2E across all verbs + ``--no-color`` ANSI check + Defect #3 Markdown text regression."""
+    vault_dir = tmp_path / "vault"
+    ann_dir = tmp_path / "annotations"
+    vec_dir = tmp_path / "vectors"
+    idx_path = tmp_path / "index.db"
+    cfg_path = tmp_path / "config.toml"
+    absent_legacy = tmp_path / "no-legacy.db"
+    common = [
+        "--vault", str(vault_dir),
+        "--annotations", str(ann_dir),
+        "--vectors", str(vec_dir),
+        "--index", str(idx_path),
+        "--legacy-db", str(absent_legacy),
+        "--config", str(cfg_path),
+        "--device", "verify-cli",
+    ]
+
+    def _run(*args: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run([str(SIFTD_BIN), *common, *args], capture_output=True, text=True, check=False)
+
+    # 1. capture + rebuild
+    r_cap = _run("capture", "--harness", "claude_code", "--path", str(FIXTURES / "claude_code_minimal.jsonl"), "--force", "--json")
+    assert r_cap.returncode == 0, r_cap.stderr
+    cap_data = json.loads(r_cap.stdout)
+    assert cap_data["captured"] == 1
+    cap_addr = cap_data["results"][0]["address"]
+
+    r_rb = _run("rebuild", "--no-atlas", "--no-include-legacy", "--json")
+    assert r_rb.returncode == 0, r_rb.stderr
+    assert json.loads(r_rb.stdout)["sessions_indexed"] == 1
+
+    # 2. query + show (--no-color terminal & --md Defect #3 regression) + export --format md
+    r_q = _run("query", "--json")
+    assert r_q.returncode == 0, r_q.stderr
+    sid = json.loads(r_q.stdout)["conversations"][0]["id"]
+
+    r_show_term = _run("show", sid, "--thinking", "--no-color")
+    assert r_show_term.returncode == 0, r_show_term.stderr
+    assert not ANSI_RE.search(r_show_term.stdout), "ANSI escape leaked under --no-color"
+    assert "README" in r_show_term.stdout
+
+    r_show_md = _run("show", sid, "--thinking", "--md")
+    assert r_show_md.returncode == 0, r_show_md.stderr
+    assert "### Assistant" in r_show_md.stdout
+    assert "minimal" in r_show_md.stdout.lower() or "readme" in r_show_md.stdout.lower()
+    # Explicitly confirm assistant narrative text survived (Defect #3 dropped content blocks!)
+    detail = idx_query.get_conversation_detail(idx_path, sid, include_thinking=True)
+    assert detail is not None
+    text_blocks = [
+        b["content"]
+        for t in detail["conversation"]["turns"]
+        for b in t.get("narrative", [])
+        if b.get("type") == "text" and b.get("content")
+    ]
+    assert text_blocks, "fixture must contain at least one assistant text block"
+    assert text_blocks[0].strip() in r_show_md.stdout
+
+    r_exp = _run("export", sid, "--format", "md", "--thinking")
+    assert r_exp.returncode == 0, r_exp.stderr
+    assert text_blocks[0].strip() in r_exp.stdout
+
+    # 3. search + tag + annotate alias + stats + stats --economy + config
+    r_srch = _run("search", "README", "--json")
+    assert r_srch.returncode == 0 and len(json.loads(r_srch.stdout)["results"]) == 1
+
+    assert _run("tag", "-a", "apply", "-e", sid, "-t", "cli-smoke", "--json").returncode == 0
+    assert _run("annotate", "-a", "remove", "-e", sid, "-t", "cli-smoke", "--json").returncode == 0
+    assert json.loads(_run("stats", "--json").stdout)["counts"]["conversations"] == 1
+    assert "tokens" in json.loads(_run("stats", "--economy", "--json").stdout)
+    assert _run("config", "verify.key", "--value", "42", "--json").returncode == 0
+    assert json.loads(_run("config", "verify.key", "--json").stdout)["value"] == 42
+
+    # 4. peek (live read-only list)
+    r_peek = _run("peek", "--harness", "claude_code", "--all", "--json")
+    assert r_peek.returncode == 0 and isinstance(json.loads(r_peek.stdout), list)
+
+    # 5. erase + rebuild -> session gone
+    assert _run("erase", cap_addr, "-r", "verify-cleanup", "--json").returncode == 0
+    r_rb2 = _run("rebuild", "--no-atlas", "--no-include-legacy", "--json")
+    assert r_rb2.returncode == 0 and json.loads(r_rb2.stdout)["sessions_indexed"] == 0
+
+
+@pytest.mark.slow
+def test_gate2_mcp_stdio_e2e(tmp_path: Path) -> None:
+    """Real ``siftd mcp --read-only`` JSON-RPC stdio roundtrip (skips cleanly if optional ``mcp`` extra absent)."""
+    if importlib.util.find_spec("mcp") is None:
+        pytest.skip("optional 'mcp' extra not installed in current environment")
+
+    leg_db = tmp_path / "mcp_v16.db"
+    build_rich_v16_db(leg_db)
+    idx_path = tmp_path / "index.db"
+    rebuild_index(index_path=idx_path, legacy_db=leg_db, build_atlas=False)
+
+    proc = subprocess.Popen(
+        [
+            sys.executable,
+            "-c",
+            "import sys; from siftd.cli import main; sys.exit(main(sys.argv[1:]))",
+            "mcp",
+            "--read-only",
+            "--index",
+            str(idx_path),
+            "--vault",
+            str(tmp_path / "vault"),
+            "--annotations",
+            str(tmp_path / "annotations"),
+            "--vectors",
+            str(tmp_path / "vectors"),
+            "--legacy-db",
+            str(leg_db),
+        ],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    assert proc.stdin is not None and proc.stdout is not None
+    try:
+        def _send(msg: dict[str, Any]) -> None:
+            assert proc.stdin is not None
+            proc.stdin.write(json.dumps(msg) + "\n")
+            proc.stdin.flush()
+
+        def _recv(expected_id: int) -> dict[str, Any]:
+            assert proc.stdout is not None
+            while True:
+                line = proc.stdout.readline()
+                assert line, f"MCP server exited early: {proc.stderr.read() if proc.stderr else ''}"
+                msg = json.loads(line)
+                if msg.get("id") == expected_id:
+                    return msg
+
+        _send({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {"protocolVersion": "2024-11-05", "capabilities": {}, "clientInfo": {"name": "verifier", "version": "1.0"}},
+        })
+        init_res = _recv(1)
+        assert "result" in init_res
+
+        _send({"jsonrpc": "2.0", "method": "notifications/initialized"})
+        _send({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}})
+        tools_res = _recv(2)
+        tool_names = {t["name"] for t in tools_res["result"]["tools"]}
+        assert tool_names == {"search", "query", "show", "export", "stats"}
+
+        _send({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "query", "arguments": {"n": 10}}})
+        q_res = _recv(3)
+        assert not q_res["result"].get("isError", False)
+        payload = json.loads(q_res["result"]["content"][0]["text"])
+        assert len(payload["conversations"]) == 7
+    finally:
+        proc.stdin.close()
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait(timeout=5)

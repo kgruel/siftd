@@ -1,0 +1,402 @@
+"""Shared helpers for the Phase B adversarial verification suite."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import shutil
+import socket
+import sqlite3
+import sys
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+LEGACY_REPO = Path.home() / "code" / "siftd"
+LEGACY_PY = LEGACY_REPO / ".venv" / "bin" / "python"
+LOCAL_V16_DB = Path.home() / ".local" / "share" / "siftd" / "siftd.db"
+V16_SCHEMA_SQL = REPO_ROOT / "tests" / "fixtures" / "schemas" / "v16.sql"
+UI_DIST_DIR = REPO_ROOT / "ui" / "dist"
+CHECK_WIRE_SCRIPT = REPO_ROOT / "ui" / "tools" / "check-wire.ts"
+SIFTD_BIN = Path(sys.executable).parent / "siftd"
+
+
+def find_bun() -> str | None:
+    """Locate the bun executable used for ``ui/tools/check-wire.ts``."""
+    pinned = Path.home() / ".bun-1.4.2" / "bin" / "bun"
+    if pinned.is_file():
+        return str(pinned)
+    return shutil.which("bun")
+
+
+def free_port() -> int:
+    """Allocate an ephemeral loopback TCP port."""
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.bind(("127.0.0.1", 0))
+        return int(sock.getsockname()[1])
+
+
+def file_sha256(path: Path) -> str:
+    """Return SHA-256 hex digest of a file."""
+    h = hashlib.sha256()
+    with path.open("rb") as fh:
+        for chunk in iter(lambda: fh.read(65536), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+class DeterministicHashEmbedder:
+    """Pure, deterministic unit-norm embedder implementing ``ftsvec.Embedder``."""
+
+    identity = "verify-hash-v1"
+    dim = 32
+
+    def embed(self, texts: list[str], role: str = "document") -> np.ndarray:
+        del role
+        rows: list[np.ndarray] = []
+        for text in texts:
+            vec = np.zeros(self.dim, dtype=np.float32)
+            for token in text.lower().split()[:128]:
+                digest = int(hashlib.blake2b(token.encode("utf-8"), digest_size=4).hexdigest(), 16)
+                vec[digest % self.dim] += 1.0 if (digest & self.dim) == 0 else -1.0
+            norm = float(np.linalg.norm(vec))
+            if norm == 0.0:
+                vec[0] = 1.0
+            else:
+                vec /= norm
+            rows.append(vec)
+        if not rows:
+            return np.zeros((0, self.dim), dtype=np.float32)
+        return np.asarray(rows, dtype=np.float32)
+
+
+def build_rich_v16_db(db_path: Path) -> dict[str, Any]:
+    """Build a deterministic synthetic v16 SQLite DB exercising all wire, auth, and legacy features.
+
+    Covers:
+    - Multiple owners (``alice`` and ``bob``) + shared workspace + Bob-only workspace
+    - Multiple harnesses (``claude_code``, ``codex_cli``, ``gemini_cli``, ``pi_agent``)
+    - Pre-v13 NULL-``sequence`` events with same-timestamp ties broken by ``(timestamp, id)``
+    - Parent/subagent lineage, session-billed ``conversation_model_usage``, unpriced model,
+      priced cache-aware turns (with 5m/1h cache writes + reasoning tokens), prompt-only turn,
+      context cliff, ``shell:*`` tool calls, shared touched files + unrecorded shell-only harness
+    - User tags, shared tags, and derived ``siftd:derivative`` tag
+    """
+    conn = sqlite3.connect(db_path)
+    conn.executescript(V16_SCHEMA_SQL.read_text(encoding="utf-8"))
+
+    conn.executemany(
+        "INSERT INTO harnesses (id, name, source, log_format) VALUES (?, ?, ?, ?)",
+        [
+            ("h_cc", "claude_code", "anthropic", "jsonl"),
+            ("h_cx", "codex_cli", "openai", "jsonl"),
+            ("h_gm", "gemini_cli", "google", "json"),
+            ("h_pi", "pi_agent", "multi", "jsonl"),
+        ],
+    )
+    conn.executemany(
+        "INSERT INTO models (id, raw_name, name, creator) VALUES (?, ?, ?, ?)",
+        [
+            ("m_sonnet", "claude-sonnet-4-5-20250929", "claude-sonnet-4-5", "anthropic"),
+            ("m_gpt", "gpt-5", "gpt-5", "openai"),
+            ("m_gemini", "gemini-2.5-pro", "gemini-2.5-pro", "google"),
+            ("m_local", "local-unpriced-7b", "local-unpriced-7b", None),
+        ],
+    )
+    conn.executemany(
+        "INSERT INTO providers (id, name) VALUES (?, ?)",
+        [("p_anth", "anthropic"), ("p_oai", "openai"), ("p_goog", "google"), ("p_loc", "local")],
+    )
+    conn.executemany(
+        "INSERT INTO tools (id, name) VALUES (?, ?)",
+        [
+            ("t_read", "file.read"),
+            ("t_edit", "file.edit"),
+            ("t_write", "file.write"),
+            ("t_sh", "shell.execute"),
+        ],
+    )
+    conn.executemany(
+        "INSERT INTO workspaces (id, path, git_remote, discovered_at) VALUES (?, ?, ?, ?)",
+        [
+            ("w_shared", "/proj/shared", "git@github.com:org/shared.git", "2026-06-01T00:00:00Z"),
+            ("w_alice", "/proj/alice-lab", "git@github.com:alice/lab.git", "2026-06-01T00:00:00Z"),
+            ("w_bob", "/proj/bob-secret", None, "2026-06-01T00:00:00Z"),
+        ],
+    )
+    conn.executemany(
+        "INSERT INTO tags (id, name, created_at) VALUES (?, ?, ?)",
+        [
+            ("tg_shared", "shared-tag", "2026-06-01T00:00:00Z"),
+            ("tg_alice", "alice-only", "2026-06-01T00:00:00Z"),
+            ("tg_bob", "bob-secret-tag", "2026-06-01T00:00:00Z"),
+            ("tg_deriv", "siftd:derivative", "2026-06-01T00:00:00Z"),
+        ],
+    )
+
+    def _add_turn(
+        cid: str,
+        turn_idx: int,
+        prompt_ts: str,
+        prompt_text: str,
+        *,
+        resp_ts: str | None = None,
+        model_id: str = "m_sonnet",
+        prov_id: str = "p_anth",
+        in_tok: int = 1000,
+        out_tok: int = 200,
+        cache_read: int | None = None,
+        cache_create: int | None = None,
+        thinking: str | None = None,
+        reply: str | None = None,
+        tool_calls: list[tuple[str, str, dict[str, Any], str, str]] | None = None,
+        null_sequence: bool = False,
+        seq_base: int = 0,
+    ) -> tuple[str, str | None, list[str]]:
+        pid = f"{cid}P{turn_idx:02d}"
+        conn.execute(
+            "INSERT INTO events (id, kind, conversation_id, parent_id, timestamp, sequence) VALUES (?, 'prompt', ?, NULL, ?, ?)",
+            (pid, cid, prompt_ts, None if null_sequence else seq_base),
+        )
+        conn.execute(
+            "INSERT INTO event_content (id, event_id, block_index, block_type, content) VALUES (?, ?, 0, 'text', ?)",
+            (f"{pid}C0", pid, json.dumps({"text": prompt_text})),
+        )
+        if resp_ts is None:
+            return pid, None, []
+        rid = f"{cid}R{turn_idx:02d}"
+        conn.execute(
+            "INSERT INTO events (id, kind, conversation_id, parent_id, timestamp, sequence) VALUES (?, 'response', ?, ?, ?, ?)",
+            (rid, cid, pid, resp_ts, None if null_sequence else seq_base + 1),
+        )
+        conn.execute(
+            "INSERT INTO event_response (event_id, model_id, provider_id, input_tokens, output_tokens) VALUES (?, ?, ?, ?, ?)",
+            (rid, model_id, prov_id, in_tok, out_tok),
+        )
+        if cache_read is not None:
+            conn.execute(
+                "INSERT INTO attributes (id, target_kind, target_id, key, value, scope) VALUES (?, 'response', ?, 'cache_read_input_tokens', ?, 'provider')",
+                (f"{rid}CR", rid, str(cache_read)),
+            )
+        if cache_create is not None:
+            conn.execute(
+                "INSERT INTO attributes (id, target_kind, target_id, key, value, scope) VALUES (?, 'response', ?, 'cache_creation_input_tokens', ?, 'provider')",
+                (f"{rid}CC", rid, str(cache_create)),
+            )
+            conn.execute(
+                "INSERT INTO attributes (id, target_kind, target_id, key, value, scope) VALUES (?, 'response', ?, 'cache_creation_ephemeral_5m_input_tokens', ?, 'provider')",
+                (f"{rid}C5", rid, str(cache_create)),
+            )
+        bidx = 0
+        if thinking:
+            conn.execute(
+                "INSERT INTO event_content (id, event_id, block_index, block_type, content) VALUES (?, ?, ?, 'thinking', ?)",
+                (f"{rid}B{bidx}", rid, bidx, json.dumps({"thinking": thinking})),
+            )
+            bidx += 1
+        tc_ids: list[str] = []
+        for k, (tool_id, status, tc_in, tc_ts, tc_end) in enumerate(tool_calls or ()):
+            tcid = f"{cid}T{turn_idx:02d}{k:02d}"
+            tc_ids.append(tcid)
+            conn.execute(
+                "INSERT INTO event_content (id, event_id, block_index, block_type, content) VALUES (?, ?, ?, 'tool_use', ?)",
+                (f"{rid}B{bidx}", rid, bidx, json.dumps({"id": tcid, "name": tool_id})),
+            )
+            bidx += 1
+            conn.execute(
+                "INSERT INTO events (id, kind, conversation_id, parent_id, external_id, timestamp, sequence) VALUES (?, 'tool_call', ?, ?, ?, ?, ?)",
+                (tcid, cid, rid, tcid, tc_ts, None if null_sequence else seq_base + 2 + k),
+            )
+            res_json = json.dumps({"output": f"ok:{k}"})
+            rhash = hashlib.sha256(res_json.encode("utf-8")).hexdigest()
+            conn.execute(
+                "INSERT OR IGNORE INTO content_blobs (hash, content, ref_count, created_at) VALUES (?, ?, 1, ?)",
+                (rhash, res_json, tc_ts),
+            )
+            conn.execute(
+                "INSERT INTO event_tool_call (event_id, tool_id, input, result_hash, status) VALUES (?, ?, ?, ?, ?)",
+                (tcid, tool_id, json.dumps(tc_in), rhash, status),
+            )
+            conn.execute(
+                "INSERT INTO attributes (id, target_kind, target_id, key, value, scope) VALUES (?, 'tool_call', ?, 'completed_at', ?, NULL)",
+                (f"{tcid}END", tcid, tc_end),
+            )
+        if reply:
+            conn.execute(
+                "INSERT INTO event_content (id, event_id, block_index, block_type, content) VALUES (?, ?, ?, 'text', ?)",
+                (f"{rid}B{bidx}", rid, bidx, json.dumps({"text": reply})),
+            )
+        return pid, rid, tc_ids
+
+    # 1. Alice parent conversation (claude_code, 4 turns: cache, shell tags, context cliff, unanswered prompt!)
+    a1 = "01ALICE0000000000000000001"
+    conn.execute(
+        "INSERT INTO conversations (id, external_id, harness_id, workspace_id, branch, started_at, ended_at) VALUES (?, ?, 'h_cc', 'w_shared', 'main', '2026-06-01T10:00:00Z', '2026-06-01T10:15:00Z')",
+        (a1, "claude_code::alice-parent"),
+    )
+    conn.execute("INSERT INTO conversation_owners (conversation_id, user_id, assigned_at) VALUES (?, 'alice', '2026-06-01T10:00:00Z')", (a1,))
+    _add_turn(
+        a1, 0, "2026-06-01T10:00:00Z", "Inspect sqlite schema and run pytest",
+        resp_ts="2026-06-01T10:01:00Z", in_tok=5000, out_tok=400, cache_read=40000, cache_create=10000,
+        thinking="Check schema.py before running tests.",
+        reply="The sqlite schema uses DELETE mode cleanly.",
+        tool_calls=[
+            ("t_read", "success", {"file_path": "/proj/shared/schema.py"}, "2026-06-01T10:00:20Z", "2026-06-01T10:00:25Z"),
+            ("t_sh", "success", {"command": "pytest tests/test_contracts.py"}, "2026-06-01T10:00:30Z", "2026-06-01T10:00:50Z"),
+        ],
+        seq_base=0,
+    )
+    _add_turn(
+        a1, 1, "2026-06-01T10:02:00Z", "Edit query module and inspect git diff",
+        resp_ts="2026-06-01T10:03:00Z", in_tok=6000, out_tok=500, cache_read=60000, cache_create=5000,
+        reply="Updated query filters and verified sqlite index.",
+        tool_calls=[
+            ("t_edit", "success", {"file_path": "/proj/shared/query.py"}, "2026-06-01T10:02:20Z", "2026-06-01T10:02:25Z"),
+            ("t_sh", "error", {"command": "git status"}, "2026-06-01T10:02:30Z", "2026-06-01T10:02:45Z"),
+        ],
+        seq_base=10,
+    )
+    # Turn 2: context cliff (much smaller input after compaction)
+    _add_turn(
+        a1, 2, "2026-06-01T10:05:00Z", "Summarize sqlite migration results",
+        resp_ts="2026-06-01T10:06:00Z", in_tok=2000, out_tok=300, cache_read=2000, cache_create=0,
+        reply="All migration checks pass with zero regressions.",
+        seq_base=20,
+    )
+    # Turn 3: unanswered prompt (no response, no tool calls)
+    _add_turn(a1, 3, "2026-06-01T10:10:00Z", "Follow up later on compaction", resp_ts=None, seq_base=30)
+    conn.executemany(
+        "INSERT INTO tag_assignments (id, target_kind, target_id, tag_id, applied_at) VALUES (?, 'conversation', ?, ?, '2026-06-01T10:15:00Z')",
+        [("ta_a1_s", a1, "tg_shared"), ("ta_a1_a", a1, "tg_alice")],
+    )
+
+    # 2. Alice subagent child of a1 (claude_code, touches shared file schema.py)
+    a2 = "01ALICE0000000000000000002"
+    conn.execute(
+        "INSERT INTO conversations (id, external_id, harness_id, workspace_id, started_at, ended_at) VALUES (?, ?, 'h_cc', 'w_shared', '2026-06-01T10:04:00Z', '2026-06-01T10:05:00Z')",
+        (a2, "claude_code::alice-parent::agent::a101"),
+    )
+    conn.execute("INSERT INTO conversation_owners (conversation_id, user_id, assigned_at) VALUES (?, 'alice', '2026-06-01T10:04:00Z')", (a2,))
+    conn.execute("INSERT INTO conversation_links (conversation_id, kind, parent_external_id) VALUES (?, 'subagent', 'claude_code::alice-parent')", (a2,))
+    conn.execute("INSERT INTO attributes (id, target_kind, target_id, key, value, scope) VALUES ('att_a2_t', 'conversation', ?, 'subagent_type', 'Explore', 'analyzer')", (a2,))
+    conn.execute("INSERT INTO attributes (id, target_kind, target_id, key, value, scope) VALUES ('att_a2_d', 'conversation', ?, 'agent_description', 'Audit sqlite schema', 'analyzer')", (a2,))
+    _add_turn(
+        a2, 0, "2026-06-01T10:04:00Z", "Explore sqlite schema triggers",
+        resp_ts="2026-06-01T10:04:40Z", in_tok=3000, out_tok=250,
+        reply="Verified sqlite foreign keys and triggers.",
+        tool_calls=[("t_read", "success", {"file_path": "/proj/shared/schema.py"}, "2026-06-01T10:04:10Z", "2026-06-01T10:04:15Z")],
+        seq_base=0,
+    )
+
+    # 3. Alice codex_cli conversation (shell-only -> coverage.recorded == False!)
+    a3 = "01ALICE0000000000000000003"
+    conn.execute(
+        "INSERT INTO conversations (id, external_id, harness_id, workspace_id, started_at, ended_at) VALUES (?, ?, 'h_cx', 'w_alice', '2026-06-02T11:00:00Z', '2026-06-02T11:05:00Z')",
+        (a3, "codex_cli::alice-codex"),
+    )
+    conn.execute("INSERT INTO conversation_owners (conversation_id, user_id, assigned_at) VALUES (?, 'alice', '2026-06-02T11:00:00Z')", (a3,))
+    _add_turn(
+        a3, 0, "2026-06-02T11:00:00Z", "Run sqlite3 check and rg search",
+        resp_ts="2026-06-02T11:01:00Z", model_id="m_gpt", prov_id="p_oai", in_tok=8000, out_tok=600, cache_read=4000,
+        reply="Checked sqlite3 pragmas via shell.",
+        tool_calls=[("t_sh", "success", {"command": "sqlite3 index.db .tables"}, "2026-06-02T11:00:20Z", "2026-06-02T11:00:30Z")],
+        seq_base=0,
+    )
+    _add_turn(
+        a3, 1, "2026-06-02T11:02:00Z", "Check ruff lint status",
+        resp_ts="2026-06-02T11:03:00Z", model_id="m_gpt", prov_id="p_oai", in_tok=9000, out_tok=500, cache_read=5000,
+        reply="Ruff lint passed cleanly.",
+        tool_calls=[("t_sh", "success", {"command": "ruff check src/"}, "2026-06-02T11:02:20Z", "2026-06-02T11:02:40Z")],
+        seq_base=10,
+    )
+
+    # 4. Alice gemini_cli conversation (pre-v13 NULL sequence + session-billed conversation_model_usage!)
+    a4 = "01ALICE0000000000000000004"
+    conn.execute(
+        "INSERT INTO conversations (id, external_id, harness_id, workspace_id, started_at, ended_at) VALUES (?, ?, 'h_gm', 'w_alice', '2026-06-03T12:00:00Z', '2026-06-03T12:05:00Z')",
+        (a4, "gemini_cli::alice-gemini"),
+    )
+    conn.execute("INSERT INTO conversation_owners (conversation_id, user_id, assigned_at) VALUES (?, 'alice', '2026-06-03T12:00:00Z')", (a4,))
+    conn.execute(
+        "INSERT INTO conversation_model_usage (conversation_id, model_id, input_tokens, output_tokens, cache_read_tokens, cache_creation_tokens) VALUES (?, 'm_gemini', 12000, 1500, 6000, 0)",
+        (a4,),
+    )
+    # Two prompts with IDENTICAL timestamp and NULL sequence: id '01ALICE...P00' sorts before '01ALICE...P01'!
+    # Keep resp_ts at the same instant so turn 1's started_at >= turn 0's ended_at for check-wire.ts.
+    _add_turn(
+        a4, 0, "2026-06-03T12:00:00Z", "First pre-v13 prompt about vector embeddings",
+        resp_ts="2026-06-03T12:00:00Z", model_id="m_gemini", prov_id="p_goog", in_tok=6000, out_tok=700,
+        reply="Embeddings use cosine similarity.", null_sequence=True,
+    )
+    _add_turn(
+        a4, 1, "2026-06-03T12:00:00Z", "Second pre-v13 prompt same timestamp tiebreak",
+        resp_ts="2026-06-03T12:02:00Z", model_id="m_gemini", prov_id="p_goog", in_tok=6000, out_tok=800,
+        reply="Tie broken deterministically by event id.", null_sequence=True,
+    )
+
+    # 5. Alice pi_agent unpriced local model conversation (cost == None!)
+    a5 = "01ALICE0000000000000000005"
+    conn.execute(
+        "INSERT INTO conversations (id, external_id, harness_id, workspace_id, started_at, ended_at) VALUES (?, ?, 'h_pi', 'w_shared', '2026-06-04T13:00:00Z', '2026-06-04T13:05:00Z')",
+        (a5, "pi_agent::alice-local"),
+    )
+    conn.execute("INSERT INTO conversation_owners (conversation_id, user_id, assigned_at) VALUES (?, 'alice', '2026-06-04T13:00:00Z')", (a5,))
+    _add_turn(
+        a5, 0, "2026-06-04T13:00:00Z", "Run local llama architecture check",
+        resp_ts="2026-06-04T13:01:00Z", model_id="m_local", prov_id="p_loc", in_tok=4000, out_tok=300,
+        reply="Local model response has null cost.",
+        tool_calls=[("t_read", "success", {"file_path": "/proj/shared/schema.py"}, "2026-06-04T13:00:20Z", "2026-06-04T13:00:25Z")],
+        seq_base=0,
+    )
+    _add_turn(
+        a5, 1, "2026-06-04T13:02:00Z", "Verify local unpriced second turn",
+        resp_ts="2026-06-04T13:03:00Z", model_id="m_local", prov_id="p_loc", in_tok=5000, out_tok=400,
+        reply="Still unpriced, never zero.",
+        seq_base=10,
+    )
+    conn.execute("INSERT INTO tag_assignments (id, target_kind, target_id, tag_id, applied_at) VALUES ('ta_a5_d', 'conversation', ?, 'tg_deriv', '2026-06-04T13:05:00Z')", (a5,))
+
+    # 6. Bob conversation in shared workspace (touches /proj/shared/schema.py AND carries shared-tag!)
+    b1 = "01BOB000000000000000000001"
+    conn.execute(
+        "INSERT INTO conversations (id, external_id, harness_id, workspace_id, started_at, ended_at) VALUES (?, ?, 'h_cc', 'w_shared', '2026-06-05T14:00:00Z', '2026-06-05T14:05:00Z')",
+        (b1, "claude_code::bob-shared"),
+    )
+    conn.execute("INSERT INTO conversation_owners (conversation_id, user_id, assigned_at) VALUES (?, 'bob', '2026-06-05T14:00:00Z')", (b1,))
+    b1_p, _, _ = _add_turn(
+        b1, 0, "2026-06-05T14:00:00Z", "Bob rotates secret credentials in shared repo",
+        resp_ts="2026-06-05T14:01:00Z", in_tok=3500, out_tok=250,
+        reply="Rotated secret vault keys.",
+        tool_calls=[("t_read", "success", {"file_path": "/proj/shared/schema.py"}, "2026-06-05T14:00:20Z", "2026-06-05T14:00:25Z")],
+        seq_base=0,
+    )
+    conn.execute("INSERT INTO tag_assignments (id, target_kind, target_id, tag_id, applied_at) VALUES ('ta_b1_s', 'conversation', ?, 'tg_shared', '2026-06-05T14:05:00Z')", (b1,))
+
+    # 7. Bob private conversation in bob-only workspace with bob-secret-tag
+    b2 = "01BOB000000000000000000002"
+    conn.execute(
+        "INSERT INTO conversations (id, external_id, harness_id, workspace_id, started_at, ended_at) VALUES (?, ?, 'h_cc', 'w_bob', '2026-06-06T15:00:00Z', '2026-06-06T15:05:00Z')",
+        (b2, "claude_code::bob-private"),
+    )
+    conn.execute("INSERT INTO conversation_owners (conversation_id, user_id, assigned_at) VALUES (?, 'bob', '2026-06-06T15:00:00Z')", (b2,))
+    _add_turn(
+        b2, 0, "2026-06-06T15:00:00Z", "Bob audits confidential payroll spreadsheet",
+        resp_ts="2026-06-06T15:01:00Z", in_tok=4200, out_tok=300,
+        reply="Payroll numbers verified.",
+        tool_calls=[("t_write", "success", {"file_path": "/proj/bob-secret/payroll.csv"}, "2026-06-06T15:00:20Z", "2026-06-06T15:00:25Z")],
+        seq_base=0,
+    )
+    conn.execute("INSERT INTO tag_assignments (id, target_kind, target_id, tag_id, applied_at) VALUES ('ta_b2_b', 'conversation', ?, 'tg_bob', '2026-06-06T15:05:00Z')", (b2,))
+
+    conn.commit()
+    conn.close()
+    return {
+        "alice_legacy_ids": [a1, a2, a3, a4, a5],
+        "bob_legacy_ids": [b1, b2],
+        "bob_prompt_legacy_id": b1_p,
+        "pre_v13_legacy_id": a4,
+        "unpriced_legacy_id": a5,
+        "codex_legacy_id": a3,
+    }
