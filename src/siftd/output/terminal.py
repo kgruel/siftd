@@ -50,13 +50,14 @@ def ellipsis(stream: "TextIO | None" = None, *, as_ascii: bool | None = None) ->
 def should_use_ansi(stream: "TextIO | None" = None) -> bool:
     """Whether ``stream`` should receive ANSI colour/style escapes.
 
-    painted's ``print_block`` defaults ``use_ansi`` to ``stream.isatty()`` and
-    never consults ``NO_COLOR``; this honours the convention so every CLI surface
-    strips colour when the user asks (https://no-color.org), not only when
-    piped. A non-empty ``NO_COLOR`` (the widely-adopted reading) disables
-    colour even on a TTY; otherwise an interactive TTY gets colour and a pipe
-    does not. Callers pass the result as ``print_block(..., use_ansi=...)``.
-    ``stream`` defaults to ``sys.stdout``.
+    Resolves ``--color`` override, ``stream.isatty()``, and ``NO_COLOR``
+    (https://no-color.org) in one place: ``--color=always`` forces colour even
+    under ``NO_COLOR``, ``--color=never`` suppresses it, and ``auto`` enables
+    colour on an interactive TTY when ``NO_COLOR`` is unset or empty. Callers
+    passing ``use_ansi=should_use_ansi(...)`` to painted's ``print_block`` should
+    also pass ``no_color=not use_ansi`` so painted's writer does not re-read
+    ``NO_COLOR`` and override ``--color=always``. ``stream`` defaults to
+    ``sys.stdout``.
     """
     if _color_override == "always":
         return True

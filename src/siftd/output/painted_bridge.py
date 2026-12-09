@@ -80,7 +80,8 @@ def print_block(block: Block) -> None:
     from siftd.output.terminal import should_use_ansi
 
     _, _, _, _, _, _, painted_print_block = _painted()
-    painted_print_block(block, use_ansi=should_use_ansi())
+    use_ansi = should_use_ansi()
+    painted_print_block(block, use_ansi=use_ansi, no_color=not use_ansi)
 
 
 def emit_output(result) -> None:

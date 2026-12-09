@@ -1127,14 +1127,14 @@ wheels = [
 
 [[package]]
 name = "painted"
-version = "0.4.0"
+version = "0.15.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "wcwidth" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/c3/73/c35cb7f68e865cbbf92f6266444e5a37b3378d67067495f4b161464943ab/painted-0.4.0.tar.gz", hash = "sha256:a1c52e9698f74b11ba9dec020e6a6fca4ca2511873f429d7507a7b6f450db583", size = 1140497, upload-time = "2026-06-22T19:32:07.664Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/e8/e1/8770893cc64572fdc4fe2ec9ca59b3ebc3d083b7808600ac34e77df51fd4/painted-0.15.0.tar.gz", hash = "sha256:04978fcdc9942b74bc99237ff832d8c81fb130be6ad833b82e5059618e2ab595", size = 2068082, upload-time = "2026-09-29T17:03:05.922Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/69/5f/d98f5ca5d7ffb0d1ce19786101abad3c16297504dbad9a55e2e55eef8e4c/painted-0.4.0-py3-none-any.whl", hash = "sha256:dedd5d02c7ea14701cf78ccdd53d8e839170a3399063ce372af5eb2296af245c", size = 171628, upload-time = "2026-06-22T19:32:05.886Z" },
+    { url = "https://files.pythonhosted.org/packages/35/a7/38c8a3acb8b070d164abb95a850d94593a80fb17eee4ffc2bc27ec6165f0/painted-0.15.0-py3-none-any.whl", hash = "sha256:1195b077a0e020c51dbade8d5e22377f3ace56a3ff0b1bca6ba57d11dec0b214", size = 621531, upload-time = "2026-09-29T17:03:04.054Z" },
 ]
 
 [[package]]
@@ -1878,7 +1878,7 @@ requires-dist = [
     { name = "numpy" },
     { name = "onnxruntime", marker = "extra == 'embed'" },
     { name = "onnxruntime", marker = "extra == 'embed-local'" },
-    { name = "painted", specifier = ">=0.4.0" },
+    { name = "painted", specifier = ">=0.15.0" },
     { name = "playwright", marker = "extra == 'browser'", specifier = "==1.63.0" },
     { name = "prysk", marker = "extra == 'dev'" },
     { name = "pyjwt", extras = ["crypto"], marker = "extra == 'serve'" },

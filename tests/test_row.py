@@ -19,9 +19,14 @@ def _text(line) -> str:
     return "".join(cell.char for cell in block.row(0)) if block.height else ""
 
 
+class _TtyStringIO(io.StringIO):
+    def isatty(self) -> bool:
+        return True
+
+
 def _ansi(line) -> str:
-    buf = io.StringIO()
-    print_block(line.to_block(line.width), buf, use_ansi=True)
+    buf = _TtyStringIO()
+    print_block(line.to_block(line.width), buf, use_ansi=True, no_color=False)
     return buf.getvalue()
 
 
@@ -58,8 +63,8 @@ def test_meaningful_style_survives_or_plain():
     styled = _ansi(row_line([("x", Style(fg=2))]))
     assert styled != _ansi(row_line([("x", None)]))  # not flattened to plain
     direct = Line(spans=(Span("x", Style(fg=2)),))
-    buf = io.StringIO()
-    print_block(direct.to_block(direct.width), buf, use_ansi=True)
+    buf = _TtyStringIO()
+    print_block(direct.to_block(direct.width), buf, use_ansi=True, no_color=False)
     assert styled == buf.getvalue()  # identical to the raw span — no substitution
 
 

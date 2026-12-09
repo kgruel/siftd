@@ -72,9 +72,14 @@ def test_indent_and_gutter_are_honoured():
     assert _text(block).splitlines()[0] == "    k   v"
 
 
+class _TtyStringIO(io.StringIO):
+    def isatty(self) -> bool:
+        return True
+
+
 def _ansi(block) -> str:
-    buf = io.StringIO()
-    print_block(block, buf, use_ansi=True)
+    buf = _TtyStringIO()
+    print_block(block, buf, use_ansi=True, no_color=False)
     return buf.getvalue()
 
 

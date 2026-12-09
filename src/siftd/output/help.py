@@ -223,7 +223,7 @@ def render_help(page: HelpPage, *, stream: TextIO | None = None) -> str:
     # A tty-reporting buffer for the colour path so painted emits the terminal's
     # true depth (see _AnsiBuffer); a plain buffer for the piped/plain path.
     buf: io.StringIO = _AnsiBuffer() if use_ansi else io.StringIO()
-    print_block(block, buf, use_ansi=use_ansi)
+    print_block(block, buf, use_ansi=use_ansi, no_color=not use_ansi)
     text = "\n".join(line.rstrip() for line in buf.getvalue().split("\n"))
     return text.rstrip("\n") + "\n"
 

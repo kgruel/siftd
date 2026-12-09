@@ -48,6 +48,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `siftd serve` refuses a tag write from a caller without the tagging scope with `Insufficient scope for tagging` when `annotate_scopes` is set (still 403); without it the refusal still says `Insufficient scope for write operation`. Every route that reads or writes conversations now resolves its owner through one function, which `tests/architecture/test_serve_route_access.py` holds to an exact table of every served route and its class, and follows each route's data calls to check they take that function's answer.
 - Under `siftd serve` with auth, renaming or deleting a tag needs the caller to hold every use of it: a tag also on another owner's conversation, on a conversation nobody owns (ingested on the server), on a workspace, or queued for a live session answers `404 Tag not found`, as a missing tag does (it was `403 tag is in use by another owner`, and a tag on only unowned conversations could be renamed or deleted by anyone who could tag). Removing from your own conversation a tag you do not use answers `not_found`, as for a missing tag.
 - A `[serve.auth]` scope claim is split on spaces only, as RFC 6749 spells it: a tab, newline or non-breaking space is part of a scope's name, not a separator.
+- Raised the `painted` floor and lock from `0.4.0` to `0.15.0` so CI tests the version production runs, and gated the GitLab homelab image build/deploy pipeline on `v*` release tags (and manual web runs) instead of every `main` push.
 
 ### Deprecated
 
@@ -72,6 +73,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Each `siftd serve` app keeps its own `write_scopes`. They lived in a module global that the most recently created app overwrote, so two apps in one process (tests, an embedding host) shared the last one's.
 - `siftd serve` refuses to start when a `[serve.auth]` scope list (`required_scopes`, `write_scopes`, `annotate_scopes`, `read_all_scopes`) is not a list of one-word scope names. A bare string such as `write_scopes = "siftd:write"` was read as the set of its characters, so a token holding `siftd:write` could not write.
 - A token whose `scope` claim is neither a string nor a list (from the JWT or the introspection answer) now carries no scopes instead of failing the request with a 500; a list keeps only its strings.
+- Passed `no_color` explicitly when calling `painted.print_block` from `siftd`'s resolved color policy so `--color=always` keeps emitting ANSI color under `NO_COLOR=1` on `painted 0.15.0`.
 
 ## [0.16.0] - 2026-12-01
 
