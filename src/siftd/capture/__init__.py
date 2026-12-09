@@ -1,0 +1,39 @@
+"""Capture domain contract: capvault + harnesslog collector envelope."""
+
+from __future__ import annotations
+
+from siftd.capture.vault import (
+    ENVELOPE_VERSION,
+    CaptureResult,
+    DecodedEnvelope,
+    ErasedPolicy,
+    HostFacts,
+    capture_all,
+    capture_source,
+    collect_host_facts,
+    encode_segment,
+    erase_source,
+    list_primary_sources,
+    primary_source_name,
+    reconstruct_bundle,
+    source_id_for,
+    sync_lock,
+)
+
+__all__ = [
+    "ENVELOPE_VERSION",
+    "CaptureResult",
+    "DecodedEnvelope",
+    "ErasedPolicy",
+    "HostFacts",
+    "capture_all",
+    "capture_source",
+    "collect_host_facts",
+    "encode_segment",
+    "erase_source",
+    "list_primary_sources",
+    "primary_source_name",
+    "reconstruct_bundle",
+    "source_id_for",
+    "sync_lock",
+]

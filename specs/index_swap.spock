@@ -1,0 +1,253 @@
+// Formal protocol specification of live `siftd serve` read-only queries
+// racing against disposable staging index rebuild + atomic `os.replace` swap
+// AND concurrent `POST /api/v1/tag` writes (`annotations.jsonl` + live index).
+//
+// Faithful to src/siftd/index/schema.py (`open_index_ro`, `open_index_rw`,
+// `open_staging_index`, `finalize_and_swap_index`, `index_write_lock`).
+//
+// Models:
+//   - safe_delete_mode_locked_swap:    live DB stays in DELETE mode (no persistent -wal),
+//                                      swap acquires index_write_lock and replays annotations
+//                                      appended during build before os.replace -> SAFE
+//   - bug_swap_leaves_live_wal:        live DB runs in WAL mode while os.replace swaps the
+//                                      main file -> new reader sees mismatched -wal -> FAILS
+//   - bug_swap_without_replay:         rebuilder swaps staged DB without replaying annotations
+//                                      appended during build -> loses committed tag -> FAILS
+//   - bug_swap_without_lock:           rebuilder swaps without holding index_write_lock against
+//                                      concurrent tag writer -> loses committed tag -> FAILS
+
+const MAX_INODES: Int;
+const MAX_TAGS: Int;
+
+// Protocol toggles (all true in the safe implementation).
+const LIVE_DELETE_MODE: Bool;    // true: live index.db has no persistent -wal sidecar
+const LOCK_SWAP_AND_TAG: Bool;   // true: both tag writer and swap hold index_write_lock
+const REPLAY_BEFORE_SWAP: Bool;  // true: swap replays annotations.jsonl appended during build
+
+type Inode = 0..MAX_INODES;
+type TagId = 1..=MAX_TAGS;
+
+struct DbInode {
+    gen: Int,
+    tags: Set<TagId>,
+}
+
+type LockHolder =
+    | Unlocked
+    | LockTagWriter
+    | LockRebuilder
+
+type ReaderPc =
+    | ReaderIdle
+    | ReaderOpen { fd: Inode, snap_gen: Int, wal_corrupt: Bool }
+
+type TagPc =
+    | TagIdle
+    | TagAppended { tag: TagId } // durably appended to annotations.jsonl; updating live index next
+
+type RebuildPc =
+    | RebuildIdle
+    | RebuildStaging { staged_tags: Set<TagId> }
+    | RebuildLocked { staged_tags: Set<TagId> }
+    | RebuildReady { staged_tags: Set<TagId> }
+
+struct State {
+    inodes: Map<Inode, DbInode>,
+    dir_entry: Inode,
+    next_ino: Int,
+    next_gen: Int,
+
+    // Which inode any lingering `index.db-wal` sidecar belongs to (None in DELETE mode).
+    live_wal_owner: Option<Inode>,
+
+    // Durable source of truth: tags committed to annotations/<device>.jsonl.
+    durable_tags: Set<TagId>,
+    next_tag: Int,
+
+    lock: LockHolder,
+    reader: ReaderPc,
+    tag_writer: TagPc,
+    rebuilder: RebuildPc,
+}
+
+impl State {
+    action init() -> State {
+        let no_tags: Set<TagId> = {};
+        let db0 = DbInode { gen: 0, tags: no_tags };
+        State {
+            inodes: { 0 -> db0 },
+            dir_entry: 0,
+            next_ino: 1,
+            next_gen: 1,
+            live_wal_owner: if LIVE_DELETE_MODE { None } else { Some(0) },
+            durable_tags: no_tags,
+            next_tag: 1,
+            lock: Unlocked,
+            reader: ReaderIdle,
+            tag_writer: TagIdle,
+            rebuilder: RebuildIdle,
+        }
+    }
+
+    // --- Live `siftd serve` read-only reader (`open_index_ro`) ---
+
+    action reader_open(self) -> State {
+        require self.reader == ReaderIdle;
+        let fd = self.dir_entry;
+        let corrupt = match self.live_wal_owner {
+            None => false,
+            Some(wal_ino) => wal_ino != fd,
+        };
+        Self {
+            ..self,
+            reader: ReaderOpen { fd, snap_gen: self.inodes[fd].gen, wal_corrupt: corrupt },
+        }
+    }
+
+    action reader_finish(self) -> State {
+        require let ReaderOpen { fd, snap_gen, wal_corrupt } = self.reader;
+        let _ = (fd, snap_gen, wal_corrupt);
+        Self { ..self, reader: ReaderIdle }
+    }
+
+    // --- Live `POST /api/v1/tag` writer (append annotations.jsonl, then update live index) ---
+
+    action tag_start_and_append(self) -> State {
+        require self.tag_writer == TagIdle;
+        require self.next_tag <= MAX_TAGS;
+        require !LOCK_SWAP_AND_TAG || self.lock == Unlocked;
+        let t: TagId = self.next_tag;
+        Self {
+            ..self,
+            durable_tags: self.durable_tags | {t},
+            next_tag: self.next_tag + 1,
+            lock: if LOCK_SWAP_AND_TAG { LockTagWriter } else { self.lock },
+            tag_writer: TagAppended { tag: t },
+        }
+    }
+
+    action tag_update_live_index(self) -> State {
+        require let TagAppended { tag } = self.tag_writer;
+        let cur = self.dir_entry;
+        let db = self.inodes[cur];
+        let updated = DbInode { gen: db.gen, tags: db.tags | {tag} };
+        Self {
+            ..self,
+            inodes: self.inodes.update(cur, updated),
+            live_wal_owner: if LIVE_DELETE_MODE { None } else { Some(cur) },
+            lock: if self.lock == LockTagWriter { Unlocked } else { self.lock },
+            tag_writer: TagIdle,
+        }
+    }
+
+    // --- Disposable staging index rebuild + finalize_and_swap_index ---
+
+    // Step 1: Build staged DB (unblocked against readers and tag writes!), snapshotting annotations at build start.
+    action rebuild_start(self) -> State {
+        require self.rebuilder == RebuildIdle;
+        require self.next_ino < MAX_INODES;
+        Self {
+            ..self,
+            rebuilder: RebuildStaging { staged_tags: self.durable_tags },
+        }
+    }
+
+    // Step 2: Acquire index_write_lock before pre-swap replay and atomic os.replace.
+    action rebuild_acquire_lock(self) -> State {
+        require let RebuildStaging { staged_tags } = self.rebuilder;
+        require !LOCK_SWAP_AND_TAG || self.lock == Unlocked;
+        Self {
+            ..self,
+            lock: if LOCK_SWAP_AND_TAG { LockRebuilder } else { self.lock },
+            rebuilder: RebuildLocked { staged_tags },
+        }
+    }
+
+    // Step 3: Replay any annotations appended during the build (`on_before_swap`), finalize WAL -> DELETE.
+    action rebuild_replay_and_finalize(self) -> State {
+        require let RebuildLocked { staged_tags } = self.rebuilder;
+        let final_tags = if REPLAY_BEFORE_SWAP { self.durable_tags } else { staged_tags };
+        Self {
+            ..self,
+            rebuilder: RebuildReady { staged_tags: final_tags },
+        }
+    }
+
+    // Step 4: Atomically `os.replace(staged, live)` and release lock.
+    action rebuild_swap(self) -> State {
+        require let RebuildReady { staged_tags } = self.rebuilder;
+        let new_ino = self.next_ino;
+        let new_db = DbInode { gen: self.next_gen, tags: staged_tags };
+        // Note: os.replace replaces ONLY the main file path; if live_wal_owner was Some(old_ino),
+        // the old `-wal` file remains on disk pointing to the old inode!
+        Self {
+            ..self,
+            inodes: self.inodes.update(new_ino, new_db),
+            dir_entry: new_ino,
+            next_ino: self.next_ino + 1,
+            next_gen: self.next_gen + 1,
+            lock: if self.lock == LockRebuilder { Unlocked } else { self.lock },
+            rebuilder: RebuildIdle,
+        }
+    }
+
+    action next(self) -> State {
+        any {
+            self.reader_open(),
+            self.reader_finish(),
+            self.tag_start_and_append(),
+            self.tag_update_live_index(),
+            self.rebuild_start(),
+            self.rebuild_acquire_lock(),
+            self.rebuild_replay_and_finalize(),
+            self.rebuild_swap(),
+        }
+    }
+
+    // --- Safety Invariants ---
+
+    // 1. A live reader NEVER opens an index inode with a mismatched sibling `-wal` file.
+    fn no_wal_inode_mismatch(self) -> Bool {
+        match self.reader {
+            ReaderIdle => true,
+            ReaderOpen { fd, snap_gen, wal_corrupt } => !wal_corrupt && self.inodes[fd].gen == snap_gen,
+        }
+    }
+
+    // 2. Whenever no tag write is in-flight, every tag committed to annotations.jsonl is
+    //    visible in the live index (a rebuild swap never drops a concurrent tag!).
+    fn no_committed_tag_lost(self) -> Bool {
+        (self.tag_writer == TagIdle) ==> (self.durable_tags <= self.inodes[self.dir_entry].tags)
+    }
+}
+
+model safe_delete_mode_locked_swap {
+    const MAX_INODES = 2;
+    const MAX_TAGS = 2;
+    const LIVE_DELETE_MODE = true;
+    const LOCK_SWAP_AND_TAG = true;
+    const REPLAY_BEFORE_SWAP = true;
+    init = State::init;
+    next = State::next;
+    invariants = [State::no_wal_inode_mismatch, State::no_committed_tag_lost];
+    deadlock = false;
+    expect = ok;
+}
+
+model bug_swap_leaves_live_wal {
+    ..safe_delete_mode_locked_swap;
+    const LIVE_DELETE_MODE = false;
+    expect = invariant(State::no_wal_inode_mismatch);
+}
+
+model bug_swap_without_replay {
+    ..safe_delete_mode_locked_swap;
+    const REPLAY_BEFORE_SWAP = false;
+    expect = invariant(State::no_committed_tag_lost);
+}
+
+model bug_swap_without_lock {
+    ..safe_delete_mode_locked_swap;
+    const LOCK_SWAP_AND_TAG = false;
+    expect = invariant(State::no_committed_tag_lost);
+}

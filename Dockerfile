@@ -46,9 +46,6 @@ WORKDIR /src
 # pyproject + README first so the metadata layer caches independently of src.
 COPY pyproject.toml README.md ./
 COPY src ./src
-# plugin/ is a forced-include wheel target (see [tool.hatch.build.targets.wheel
-# .force-include] in pyproject.toml) — hatchling needs it present at build time.
-COPY plugin ./plugin
 
 # Install siftd + the serve extra into a relocatable venv. Same base image in
 # both stages, so the venv's interpreter shebangs resolve in the runtime stage.

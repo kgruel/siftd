@@ -4,8 +4,8 @@ build-backend = "hatchling.build"
 
 [project]
 name = "siftd"
-version = "0.16.0"
-description = "Personal LLM usage analytics. Ingest conversation logs from CLI coding tools, query via FTS5 and semantic search."
+version = "0.18.0.dev0"
+description = "Personal LLM usage analytics. Captures conversation logs from CLI coding tools into a durable vault and builds a disposable FTS5 + semantic search index."
 readme = "README.md"
 license = "MIT"
 requires-python = ">=3.12"
@@ -21,39 +21,29 @@ classifiers = [
     "Topic :: Software Development :: Documentation",
 ]
 dependencies = [
-    "asyncssh",
+    "capvault",
+    "faces",
+    "ftsvec",
+    "harnesslog",
+    "surveysheet",
     "painted>=0.15.0",
     "tomlkit",
-    # Client-side HTTP: sync push/pull, serve delegation, and device-code token
-    # refresh all need an HTTP client. In base (not [serve]) so a thin client
-    # talking to a remote siftd-serve works without the server stack. Pure-Python
-    # dependency chain (httpcore/h11/certifi/idna/sniffio) — no compiled deps.
     "httpx",
-    # Markdown parsing for transcript bodies. In base (not [serve]) because the
-    # terminal query/peek/show views render markdown too, not just the HTML serve
-    # UI — both human-facing surfaces share this one parser (output/markdown_render
-    # for the terminal, output/narrative HtmlEmitter for serve). Pure-Python, no
-    # compiled deps (same philosophy as httpx above).
     "mistune>=3.0",
-    # Vector math for semantic search scoring (brute-force cosine + MMR). In base (not
-    # [embed-local]) so a remote-backend user gets hybrid search without the local ONNX stack;
-    # the [embed-local] extra adds only the fastembed inference chain. Import stays lazy on hot
-    # non-search paths for startup latency, not because it might be absent.
-    "numpy",
+    "numpy>=2.0",
 ]
 
 [project.scripts]
 siftd = "siftd.cli:main"
 
 [project.optional-dependencies]
-mcp = ["mcp>=1.12,<2"]
+mcp = ["mcp>=1.30,<2"]
 embed-local = [
     "fastembed",
     "onnxruntime",
     "tokenizers",
     "huggingface-hub",
 ]
-# Deprecated alias for embed-local; removed in 1.0.0 (see siftd.api.compat.EMBED_EXTRA_REMOVAL).
 embed = [
     "fastembed",
     "onnxruntime",
@@ -63,32 +53,31 @@ embed = [
 serve = [
     "litestar[standard]",
     "uvicorn",
-    # PyJWT[crypto] is server-only: serve/auth.py validates RS256 tokens against
-    # the issuer's JWKS. The client never decodes JWTs (credentials.py reads the
-    # exp claim with a hand-rolled base64 parse, no PyJWT), so the cryptography
-    # chain stays out of the base install. httpx moved to base deps.
     "PyJWT[crypto]",
 ]
 dev = [
+    "ratchets",
+    "hypothesis>=6.100",
     "pytest>=8.0",
     "pytest-xdist",
-    "prysk",
-    "pytest-prysk",
-    "syrupy",
     "ruff>=0.4",
     "ty",
     "chardet<6",
 ]
 browser = [
-    # Client only: remote T3 connects to an existing browser and never installs one.
     "playwright==1.63.0",
 ]
 
+[tool.uv.sources]
+capvault = { path = "/home/kaygee/code/capvault", editable = true }
+faces = { path = "/home/kaygee/code/faces", editable = true }
+ftsvec = { path = "/home/kaygee/code/ftsvec", editable = true }
+harnesslog = { path = "/home/kaygee/code/harnesslog", editable = true }
+ratchets = { path = "/home/kaygee/code/ratchets", editable = true }
+surveysheet = { path = "/home/kaygee/code/surveysheet", editable = true }
+
 [tool.hatch.build.targets.wheel]
 packages = ["src/siftd"]
-
-[tool.hatch.build.targets.wheel.force-include]
-"plugin" = "siftd/plugin"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
@@ -107,9 +96,6 @@ target-version = "py312"
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP"]
 ignore = ["E501"]
-
-[tool.ty.src]
-exclude = ["bench/**"]
 
 [tool.ty.rules]
 # Ignore unresolved imports for optional dependencies

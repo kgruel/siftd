@@ -1,0 +1,404 @@
+"""Disposable SQLite index schema, single-door openers, and atomic swap protocol.
+
+Everything in this database is derived from durable inputs (``capvault``,
+``annotations/*.jsonl``, optional read-only legacy v16 ``siftd.db``, and
+``pricing.toml``) and can be deleted and rebuilt identically at any time.
+
+Schema combines:
+- Session catalog (whole numbers + UTC ``Z`` instants, sln-positioned),
+  ownership, lineage, aliases (legacy ULIDs), workspaces, transcript events,
+  pure folds (economy, tools, files, turn_metrics, shell:* tags), and folded
+  user annotations.
+- ``ftsvec`` search tables (``searchidx_*`` via :meth:`ftsvec.Index.ensure_schema`).
+- ``surveysheet`` cache (``atlas_cache`` storing ``sheet/v1`` and
+  ``neighbours/v1`` bytes plus index-generation provenance).
+
+Live serve read vs rebuild/swap safety (verified in ``specs/index_swap.spock``):
+- The live ``index.db`` stays in ``PRAGMA journal_mode=DELETE`` (zero persistent
+  ``-wal``/``-shm`` sidecars), so active ``mode=ro`` readers pin their open
+  inode cleanly while ``os.replace(staged, live)`` atomically publishes a
+  complete, self-contained new inode.
+- Staging builds may use WAL/MEMORY for bulk speed, then MUST checkpoint and
+  switch to ``journal_mode=DELETE`` + ``fsync`` before swap.
+- Both rebuild-swap and live annotation index writes acquire exclusive ``flock``
+  on ``<live>.lock``; before swapping, the builder replays any annotations
+  appended during the build so zero committed tags are lost.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import fcntl
+import os
+import sqlite3
+from collections.abc import Callable, Iterator
+from pathlib import Path
+from urllib.parse import quote
+
+from ftsvec import Index as SearchIndex
+
+from siftd.paths import index_lock_path
+
+INDEX_SCHEMA_VERSION = 1
+
+_DDL = """
+CREATE TABLE IF NOT EXISTS index_meta (
+    key   TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS workspaces (
+    id            TEXT PRIMARY KEY,          -- deterministic w_<24 base32>
+    path          TEXT NOT NULL UNIQUE,      -- normalized absolute path
+    name          TEXT NOT NULL,             -- basename
+    git_remote    TEXT,
+    first_seen_at TEXT NOT NULL,             -- UTC Z
+    last_seen_at  TEXT NOT NULL              -- UTC Z
+);
+CREATE INDEX IF NOT EXISTS idx_workspaces_remote ON workspaces(git_remote);
+
+-- Catalog row: whole numbers only (tokens, turns, errors, duration_ms) + UTC Z instants.
+-- Never stores USD cost (cost lives in derived session_economy / session_model_usage).
+CREATE TABLE IF NOT EXISTS sessions (
+    id                 TEXT PRIMARY KEY,          -- deterministic s_<24 base32>
+    canonical_ref      TEXT NOT NULL UNIQUE,      -- session:<harness>/<sid>
+    harness            TEXT NOT NULL,             -- claude_code, codex_cli, ...
+    harness_source     TEXT,                      -- anthropic, openai, google, multi, ...
+    sid                TEXT NOT NULL,             -- per-harness canonical sid
+    external_id        TEXT NOT NULL,             -- harnesslog Conversation.external_id
+    source_kind        TEXT NOT NULL,             -- 'vault' | 'legacy'
+    source_device      TEXT,                      -- capturing device (vault) or NULL (legacy)
+    source_ref         TEXT,                      -- vault source name or legacy file/db path
+    cache_key          TEXT,                      -- harnesslog cache_key (NULL for legacy/uncacheable)
+    workspace_id       TEXT REFERENCES workspaces(id) ON DELETE SET NULL,
+    workspace_path     TEXT,
+    branch             TEXT,
+    model              TEXT,                      -- primary/display model name
+    started_at         TEXT NOT NULL,             -- UTC Z
+    ended_at           TEXT,                      -- UTC Z or NULL
+    duration_ms        INTEGER,                   -- whole ms or NULL
+    opening            TEXT NOT NULL DEFAULT '',  -- cleaned first prompt snippet
+    preamble           INTEGER NOT NULL DEFAULT 0 CHECK (preamble IN (0, 1)),
+    prompts            INTEGER NOT NULL DEFAULT 0,
+    responses          INTEGER NOT NULL DEFAULT 0,
+    tool_calls         INTEGER NOT NULL DEFAULT 0,
+    error_count        INTEGER NOT NULL DEFAULT 0,
+    input_tokens       INTEGER NOT NULL DEFAULT 0,
+    output_tokens      INTEGER NOT NULL DEFAULT 0,
+    cache_read_tokens  INTEGER NOT NULL DEFAULT 0,
+    cache_write_tokens INTEGER NOT NULL DEFAULT 0,
+    cache_write_5m     INTEGER NOT NULL DEFAULT 0,
+    cache_write_1h     INTEGER NOT NULL DEFAULT 0,
+    reasoning_tokens   INTEGER NOT NULL DEFAULT 0,
+    total_tokens       INTEGER NOT NULL DEFAULT 0,
+    parent_id          TEXT,                      -- resolved parent session id (if known)
+    parent_kind        TEXT,                      -- 'subagent' | 'fork' | 'resume' | 'branch' | NULL
+    agent_type         TEXT,
+    agent_description  TEXT,
+    files_recorded     INTEGER NOT NULL DEFAULT 1 CHECK (files_recorded IN (0, 1)),
+    erased_lines       INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_sessions_started ON sessions(started_at DESC);
+CREATE INDEX IF NOT EXISTS idx_sessions_harness ON sessions(harness);
+CREATE INDEX IF NOT EXISTS idx_sessions_workspace ON sessions(workspace_id);
+CREATE INDEX IF NOT EXISTS idx_sessions_external ON sessions(harness, external_id);
+CREATE INDEX IF NOT EXISTS idx_sessions_parent ON sessions(parent_id);
+
+-- Legacy ULID and superseded ID resolution aliases.
+CREATE TABLE IF NOT EXISTS session_aliases (
+    alias      TEXT PRIMARY KEY,
+    session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_session_aliases_session ON session_aliases(session_id);
+
+-- Multi-owner scoping (populated from legacy conversation_owners or vault owner mapping).
+CREATE TABLE IF NOT EXISTS session_owners (
+    session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+    owner      TEXT NOT NULL,
+    PRIMARY KEY (session_id, owner)
+);
+CREATE INDEX IF NOT EXISTS idx_session_owners_owner ON session_owners(owner, session_id);
+
+-- Lineage edges (one per kind per session; parent_external_id resolved to parent_session_id).
+CREATE TABLE IF NOT EXISTS session_links (
+    session_id         TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+    kind               TEXT NOT NULL,             -- subagent | fork | resume | branch
+    parent_external_id TEXT NOT NULL,
+    parent_session_id  TEXT,
+    anchor             TEXT,
+    PRIMARY KEY (session_id, kind)
+);
+CREATE INDEX IF NOT EXISTS idx_session_links_parent ON session_links(parent_session_id);
+
+-- Derived USD economy per session (recomputable from pricing.toml).
+CREATE TABLE IF NOT EXISTS session_economy (
+    session_id           TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,
+    cost_basis           TEXT NOT NULL,           -- 'responses' | 'session'
+    cost                 REAL,                    -- NULL = unpriced, never $0
+    cost_uncached_input  REAL,
+    cost_cache_read      REAL,
+    cost_cache_write     REAL,
+    cost_output          REAL,
+    cache_dividend       REAL
+);
+
+-- Per-model token & cost rollup within a session.
+CREATE TABLE IF NOT EXISTS session_model_usage (
+    session_id         TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+    model              TEXT NOT NULL,
+    provider           TEXT,
+    responses          INTEGER NOT NULL DEFAULT 0,
+    input_tokens       INTEGER NOT NULL DEFAULT 0,
+    output_tokens      INTEGER NOT NULL DEFAULT 0,
+    cache_read_tokens  INTEGER NOT NULL DEFAULT 0,
+    cache_write_tokens INTEGER NOT NULL DEFAULT 0,
+    cost               REAL,
+    PRIMARY KEY (session_id, model)
+);
+CREATE INDEX IF NOT EXISTS idx_session_model_usage_model ON session_model_usage(model);
+
+-- Per-session tool counts and error counts.
+CREATE TABLE IF NOT EXISTS session_tools (
+    session_id  TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+    tool_name   TEXT NOT NULL,
+    call_count  INTEGER NOT NULL DEFAULT 0,
+    error_count INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (session_id, tool_name)
+);
+
+-- Derived shell:* tags folded from tool calls (never persisted in annotations.jsonl).
+CREATE TABLE IF NOT EXISTS session_tool_tags (
+    session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+    tag        TEXT NOT NULL,
+    call_count INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (session_id, tag)
+);
+
+-- Folded durable user annotations (from annotations/*.jsonl + legacy user tags)
+-- plus derived session-level tags (e.g. 'siftd:derivative').
+CREATE TABLE IF NOT EXISTS session_tags (
+    session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+    tag        TEXT NOT NULL,
+    source     TEXT NOT NULL DEFAULT 'user' CHECK (source IN ('user', 'derived')),
+    applied_at TEXT NOT NULL,                     -- UTC Z
+    applied_by TEXT NOT NULL,
+    PRIMARY KEY (session_id, tag)
+);
+CREATE INDEX IF NOT EXISTS idx_session_tags_tag ON session_tags(tag, session_id);
+
+-- Session-level attributes preserved from decoders or legacy DB (e.g. custom title).
+CREATE TABLE IF NOT EXISTS session_attributes (
+    session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+    key        TEXT NOT NULL,
+    value      TEXT NOT NULL,
+    scope      TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY (session_id, key, scope)
+);
+
+-- Per-session touched file summaries (backing GET /api/v1/conversations/{id}/files).
+CREATE TABLE IF NOT EXISTS session_files (
+    session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+    path       TEXT NOT NULL,                     -- absolute path
+    basename   TEXT NOT NULL,
+    reads      INTEGER NOT NULL DEFAULT 0,
+    edits      INTEGER NOT NULL DEFAULT 0,
+    writes     INTEGER NOT NULL DEFAULT 0,
+    turns_json TEXT NOT NULL,                     -- ascending JSON array of turn ordinals
+    first_at   TEXT NOT NULL,                     -- UTC Z
+    last_at    TEXT NOT NULL,                     -- UTC Z
+    PRIMARY KEY (session_id, path)
+);
+CREATE INDEX IF NOT EXISTS idx_session_files_path ON session_files(path, session_id);
+
+-- Per-turn metrics fold (backing ?visible=metrics on GET /api/v1/conversations/{id}).
+CREATE TABLE IF NOT EXISTS turn_metrics (
+    session_id            TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+    turn                  INTEGER NOT NULL,       -- 0-based turn ordinal
+    started_at            TEXT NOT NULL,          -- UTC Z
+    ended_at              TEXT,                   -- UTC Z or NULL
+    duration_ms           INTEGER,                -- whole ms or NULL
+    responses             INTEGER NOT NULL DEFAULT 0,
+    input_tokens          INTEGER NOT NULL DEFAULT 0,
+    output_tokens         INTEGER NOT NULL DEFAULT 0,
+    cache_read_tokens     INTEGER NOT NULL DEFAULT 0,
+    cache_creation_tokens INTEGER NOT NULL DEFAULT 0,
+    context_tokens        INTEGER,                -- last response input tokens or NULL
+    cost                  REAL,
+    cumulative_cost       REAL,
+    cumulative_tokens     INTEGER NOT NULL DEFAULT 0,
+    models_json           TEXT NOT NULL DEFAULT '[]',
+    tool_calls            INTEGER NOT NULL DEFAULT 0,
+    tool_errors           INTEGER NOT NULL DEFAULT 0,
+    tool_tags_json        TEXT NOT NULL DEFAULT '{}',
+    PRIMARY KEY (session_id, turn)
+);
+
+-- Ordered transcript events (prompts, responses, tool_calls).
+CREATE TABLE IF NOT EXISTS events (
+    id              TEXT PRIMARY KEY,             -- deterministic e_<24 base32>
+    session_id      TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+    kind            TEXT NOT NULL CHECK (kind IN ('prompt', 'response', 'tool_call')),
+    turn            INTEGER NOT NULL,             -- 0-based turn ordinal
+    seq             INTEGER NOT NULL,             -- strict total order within session
+    parent_event_id TEXT,
+    external_id     TEXT,
+    capture_ref     TEXT,                         -- cap:<device>/<source>@<gen>:<line> or NULL
+    timestamp       TEXT NOT NULL,                -- UTC Z
+    model           TEXT,
+    provider        TEXT,
+    input_tokens    INTEGER,
+    output_tokens   INTEGER,
+    cache_read      INTEGER,
+    cache_creation  INTEGER,
+    tool_name       TEXT,
+    raw_tool_name   TEXT,
+    tool_status     TEXT,                         -- success | error | pending | NULL
+    tool_input      TEXT,                         -- JSON text
+    tool_result     TEXT,                         -- JSON text
+    tool_tags_json  TEXT NOT NULL DEFAULT '[]',   -- derived shell:* tags for this tool_call
+    legacy_id       TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_events_session_seq ON events(session_id, seq);
+CREATE INDEX IF NOT EXISTS idx_events_session_turn ON events(session_id, turn, seq);
+CREATE INDEX IF NOT EXISTS idx_events_legacy ON events(legacy_id) WHERE legacy_id IS NOT NULL;
+
+CREATE TABLE IF NOT EXISTS event_content (
+    event_id    TEXT NOT NULL REFERENCES events(id) ON DELETE CASCADE,
+    block_index INTEGER NOT NULL,
+    block_type  TEXT NOT NULL,                    -- text | thinking | tool_use | tool_result | ...
+    content     TEXT NOT NULL,                    -- JSON-encoded block payload
+    PRIMARY KEY (event_id, block_index)
+);
+
+-- Cached surveysheet artifacts (sheet/v1 + neighbours/v1) paired with this index.
+CREATE TABLE IF NOT EXISTS atlas_cache (
+    key                TEXT PRIMARY KEY,          -- 'default' (or owner-scoped key if ever needed)
+    status             TEXT NOT NULL,             -- ready | empty | needs_rebuild
+    index_generation   INTEGER NOT NULL,
+    model              TEXT NOT NULL,
+    dimension          INTEGER NOT NULL,
+    built_at           TEXT NOT NULL,             -- UTC Z
+    surveyed_at        TEXT NOT NULL,             -- UTC Z
+    sheet_digest       TEXT NOT NULL,
+    sheet_blob         BLOB NOT NULL,             -- surveysheet.dumps() (sheet/v1)
+    neighbours_digest  TEXT,
+    neighbours_blob    BLOB,                      -- surveysheet.dumps_neighbours() (neighbours/v1)
+    meta_json          TEXT NOT NULL DEFAULT '{}' -- clusters labels/exemplars/layout metadata
+);
+"""
+
+
+def _sqlite_ro_uri(path: Path) -> str:
+    return f"file:{quote(str(path.resolve()), safe='/')}?mode=ro"
+
+
+def ensure_index_schema(conn: sqlite3.Connection) -> SearchIndex:
+    """Create all siftd index tables and ftsvec ``searchidx_*`` tables idempotently."""
+    conn.execute("PRAGMA foreign_keys = ON")
+    conn.executescript(_DDL)
+    conn.execute(
+        "INSERT OR REPLACE INTO index_meta (key, value) VALUES ('schema_version', ?)",
+        (str(INDEX_SCHEMA_VERSION),),
+    )
+    return SearchIndex.ensure_schema(conn)
+
+
+def read_schema_version(conn: sqlite3.Connection) -> int | None:
+    """Return the index schema version, or None if the database is uninitialized."""
+    row = conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'index_meta'"
+    ).fetchone()
+    if row is None:
+        return None
+    ver = conn.execute("SELECT value FROM index_meta WHERE key = 'schema_version'").fetchone()
+    return int(ver[0]) if ver is not None else None
+
+
+def open_index_ro(path: Path) -> sqlite3.Connection:
+    """Single door for read-only index connections (serve & read CLI/MCP queries)."""
+    conn = sqlite3.connect(_sqlite_ro_uri(path), uri=True, check_same_thread=False)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA query_only = ON")
+    conn.execute("PRAGMA busy_timeout = 5000")
+    return conn
+
+
+def open_index_rw(path: Path) -> sqlite3.Connection:
+    """Open the live index for short locked updates (DELETE journal mode: zero persistent WAL)."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(str(path), check_same_thread=False)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA journal_mode = DELETE")
+    conn.execute("PRAGMA foreign_keys = ON")
+    conn.execute("PRAGMA busy_timeout = 5000")
+    ensure_index_schema(conn)
+    return conn
+
+
+def open_staging_index(staged_path: Path) -> sqlite3.Connection:
+    """Open a fresh staging index for bulk rebuild (caller finalizes via ``finalize_and_swap_index``)."""
+    staged_path.parent.mkdir(parents=True, exist_ok=True)
+    for sidecar in (staged_path, Path(f"{staged_path}-wal"), Path(f"{staged_path}-shm"), Path(f"{staged_path}-journal")):
+        with contextlib.suppress(FileNotFoundError):
+            sidecar.unlink()
+    conn = sqlite3.connect(str(staged_path), check_same_thread=False)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA journal_mode = WAL")
+    conn.execute("PRAGMA synchronous = NORMAL")
+    conn.execute("PRAGMA foreign_keys = ON")
+    ensure_index_schema(conn)
+    return conn
+
+
+@contextlib.contextmanager
+def index_write_lock(live_path: Path) -> Iterator[None]:
+    """Exclusive flock serializing live index swaps and live annotation index writes."""
+    lock_file = index_lock_path(live_path)
+    lock_file.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(lock_file, os.O_RDWR | os.O_CREAT, 0o644)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        fcntl.flock(fd, fcntl.LOCK_UN)
+        os.close(fd)
+
+
+def _fsync_path(path: Path) -> None:
+    fd = os.open(path, os.O_RDONLY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def finalize_and_swap_index(
+    staged_conn: sqlite3.Connection,
+    staged_path: Path,
+    live_path: Path,
+    *,
+    on_before_swap: Callable[[sqlite3.Connection], None] | None = None,
+) -> None:
+    """Finalize a staging index to a self-contained single file and atomically swap it into ``live_path``.
+
+    Protocol (proven in ``specs/index_swap.spock``):
+    1. Acquire exclusive ``index_write_lock(live_path)`` so no live annotation write
+       or competing rebuild races the swap.
+    2. Run ``on_before_swap(staged_conn)`` (replaying any ``annotations/*.jsonl``
+       events appended during the build) and commit.
+    3. Checkpoint WAL and switch ``staged_conn`` to ``PRAGMA journal_mode=DELETE``,
+       eliminating ``-wal``/``-shm`` sidecars completely, then close and ``fsync``.
+    4. Atomically ``os.replace(staged_path, live_path)`` and ``fsync`` the parent dir.
+    """
+    live_path.parent.mkdir(parents=True, exist_ok=True)
+    with index_write_lock(live_path):
+        if on_before_swap is not None:
+            on_before_swap(staged_conn)
+        staged_conn.commit()
+        staged_conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        staged_conn.execute("PRAGMA journal_mode = DELETE")
+        staged_conn.commit()
+        staged_conn.close()
+        _fsync_path(staged_path)
+        os.replace(staged_path, live_path)
+        _fsync_path(live_path.parent)

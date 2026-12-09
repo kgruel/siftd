@@ -1,11 +1,16 @@
-"""XDG Base Directory paths for siftd.
+"""XDG Base Directory paths for rebuilt siftd.
 
-Follows XDG Base Directory Specification:
-- XDG_DATA_HOME (~/.local/share) - database, persistent data
-- XDG_CONFIG_HOME (~/.config) - configuration files
-- XDG_CACHE_HOME (~/.cache) - cache files
-- XDG_STATE_HOME (~/.local/state) - runtime state (sessions, etc.)
+Durable data (never destroyed by rebuilding the index):
+- ``vault_dir()``       — ``~/.local/share/siftd/vault`` (capvault chunks + device manifests)
+- ``annotations_dir()`` — ``~/.local/share/siftd/annotations`` (per-device ``<device>.jsonl``)
+- ``vectors_dir()``     — ``~/.local/share/siftd/vectors`` (ftsvec CAS VectorStore)
+- ``legacy_db_path()``  — ``~/.local/share/siftd/siftd.db`` (permanent read-only v16 archive)
+
+Disposable derived index (safe to delete and rebuild at any time):
+- ``index_db_path()``   — ``~/.local/share/siftd/index.db`` (SQLite catalog + ftsvec + surveysheet)
 """
+
+from __future__ import annotations
 
 import contextlib
 import hashlib
@@ -17,57 +22,100 @@ from pathlib import Path
 APP_NAME = "siftd"
 
 
-def _get_xdg_path(env_var: str, default: str) -> Path:
-    """Get XDG path from environment or use default."""
+def _xdg(env_var: str, default: str) -> Path:
     return Path(os.environ.get(env_var, default)).expanduser()
 
 
 def data_dir() -> Path:
-    """Return the data directory (~/.local/share/siftd)."""
-    base = _get_xdg_path("XDG_DATA_HOME", "~/.local/share")
-    return base / APP_NAME
+    """Return the data directory (``~/.local/share/siftd``)."""
+    return _xdg("XDG_DATA_HOME", "~/.local/share") / APP_NAME
 
 
 def config_dir() -> Path:
-    """Return the config directory (~/.config/siftd)."""
-    base = _get_xdg_path("XDG_CONFIG_HOME", "~/.config")
-    return base / APP_NAME
+    """Return the config directory (``~/.config/siftd``)."""
+    return _xdg("XDG_CONFIG_HOME", "~/.config") / APP_NAME
 
 
 def cache_dir() -> Path:
-    """Return the cache directory (~/.cache/siftd)."""
-    base = _get_xdg_path("XDG_CACHE_HOME", "~/.cache")
-    return base / APP_NAME
-
-
-def fastembed_cache_dir() -> Path:
-    """Return the fastembed model cache directory (~/.cache/siftd/fastembed)."""
-    env = os.environ.get("FASTEMBED_CACHE_PATH")
-    if env:
-        return Path(env).expanduser()
-    return cache_dir() / "fastembed"
+    """Return the cache directory (``~/.cache/siftd``)."""
+    return _xdg("XDG_CACHE_HOME", "~/.cache") / APP_NAME
 
 
 def state_dir() -> Path:
-    """Return the state directory (~/.local/state/siftd)."""
-    base = _get_xdg_path("XDG_STATE_HOME", "~/.local/state")
-    return base / APP_NAME
+    """Return the state directory (``~/.local/state/siftd``)."""
+    return _xdg("XDG_STATE_HOME", "~/.local/state") / APP_NAME
+
+
+def config_file() -> Path:
+    """Return ``~/.config/siftd/config.toml``."""
+    return config_dir() / "config.toml"
+
+
+def pricing_override_file() -> Path:
+    """Return ``~/.config/siftd/pricing.toml`` (optional user pricing override)."""
+    return config_dir() / "pricing.toml"
+
+
+def fastembed_cache_dir() -> Path:
+    """Return fastembed model cache directory."""
+    env = os.environ.get("FASTEMBED_CACHE_PATH")
+    return Path(env).expanduser() if env else cache_dir() / "fastembed"
 
 
 def credentials_dir() -> Path:
-    """Return the OAuth credentials directory (~/.local/state/siftd/credentials)."""
+    """Return OAuth credentials directory (``~/.local/state/siftd/credentials``)."""
     return state_dir() / "credentials"
 
 
 def credential_file(issuer: str) -> Path:
-    """Return the stored-credential file for an OIDC issuer.
+    """Stored OAuth credential file keyed by issuer URL hash."""
+    return credentials_dir() / f"{hashlib.sha256(issuer.encode()).hexdigest()[:12]}.json"
 
-    Keyed by a hash of the issuer URL (mirrors ``session_id_file``) so issuer
-    URLs containing slashes, schemes, or ports collapse to a flat,
-    filesystem-safe filename.
-    """
-    issuer_hash = hashlib.sha256(issuer.encode()).hexdigest()[:12]
-    return credentials_dir() / f"{issuer_hash}.json"
+
+def _config_path_override(section: str, key: str) -> Path | None:
+    cfg = config_file()
+    if not cfg.exists():
+        return None
+    try:
+        doc = tomllib.loads(cfg.read_text(encoding="utf-8"))
+    except (OSError, tomllib.TOMLDecodeError):
+        return None
+    table = doc.get(section)
+    if isinstance(table, dict):
+        val = table.get(key)
+        if isinstance(val, str) and val.strip():
+            return Path(val.strip()).expanduser()
+    return None
+
+
+def vault_dir() -> Path:
+    """Return the durable capvault root (``~/.local/share/siftd/vault``)."""
+    return _config_path_override("vault", "path") or (data_dir() / "vault")
+
+
+def annotations_dir() -> Path:
+    """Return the durable per-device annotations directory (``~/.local/share/siftd/annotations``)."""
+    return _config_path_override("annotations", "path") or (data_dir() / "annotations")
+
+
+def vectors_dir() -> Path:
+    """Return the durable ftsvec VectorStore directory (``~/.local/share/siftd/vectors``)."""
+    return _config_path_override("vectors", "path") or (data_dir() / "vectors")
+
+
+def index_db_path() -> Path:
+    """Return the disposable SQLite index path (``~/.local/share/siftd/index.db``)."""
+    return _config_path_override("index", "path") or (data_dir() / "index.db")
+
+
+def index_lock_path(db: Path) -> Path:
+    """Return the lock file serializing index swaps and live annotation index updates."""
+    return db.with_name(f"{db.name}.lock")
+
+
+def legacy_db_path() -> Path:
+    """Return the read-only legacy v16 database path (``~/.local/share/siftd/siftd.db``)."""
+    return _config_path_override("legacy", "path") or _config_path_override("db", "path") or (data_dir() / "siftd.db")
 
 
 def atomic_write_secure(
@@ -77,21 +125,15 @@ def atomic_write_secure(
     file_mode: int = 0o600,
     dir_mode: int = 0o700,
 ) -> None:
-    """Atomically write ``content`` to ``path`` with restrictive permissions.
-
-    Ensures the parent directory exists and is mode ``dir_mode`` (default 0o700),
-    writes to a temp file in that same directory at ``file_mode`` (default 0o600),
-    then atomically ``os.replace``s the target. Closing the gap where the file
-    could be world-readable or observed half-written. Shared by config writes
-    and credential storage; the only sanctioned way to persist sensitive files.
-    """
-    data = content.encode() if isinstance(content, str) else content
+    """Atomically write ``content`` to ``path`` with restrictive permissions."""
+    data = content.encode("utf-8") if isinstance(content, str) else content
     parent = path.parent
     parent.mkdir(parents=True, exist_ok=True)
     parent.chmod(dir_mode)
     fd, tmp = tempfile.mkstemp(dir=parent, suffix=".tmp")
     try:
         os.write(fd, data)
+        os.fsync(fd)
         os.fchmod(fd, file_mode)
     finally:
         os.close(fd)
@@ -103,115 +145,7 @@ def atomic_write_secure(
         raise
 
 
-def session_id_file(workspace_path: str) -> Path:
-    """Return the session ID file for a workspace.
-
-    Uses a hash of the workspace path to create a unique directory:
-    ~/.local/state/siftd/sessions/<workspace-hash>/session-id
-    """
-    workspace_hash = hashlib.sha256(workspace_path.encode()).hexdigest()[:12]
-    return state_dir() / "sessions" / workspace_hash / "session-id"
-
-
-def queries_dir() -> Path:
-    """Return the queries directory (~/.config/siftd/queries)."""
-    return config_dir() / "queries"
-
-
-def adapters_dir() -> Path:
-    """Return the adapters directory (~/.config/siftd/adapters)."""
-    return config_dir() / "adapters"
-
-
-def formatters_dir() -> Path:
-    """Return the formatters directory (~/.config/siftd/formatters)."""
-    return config_dir() / "formatters"
-
-
-def config_file() -> Path:
-    """Return the config file path (~/.config/siftd/config.toml)."""
-    return config_dir() / "config.toml"
-
-
-def pricing_override_file() -> Path:
-    """Return the user pricing-override path (~/.config/siftd/pricing.toml).
-
-    Overrides the shipped pricing reference (siftd/data/pricing.toml) per
-    (model, provider). Need not exist.
-    """
-    return config_dir() / "pricing.toml"
-
-
-def db_path() -> Path:
-    """Return the database path, checking config override first.
-
-    Reads ``[db].path`` directly from config.toml using stdlib ``tomllib`` so
-    this module stays independent from ``siftd.config``.
-    """
-    cfg = config_file()
-    if cfg.exists():
-        try:
-            doc = tomllib.loads(cfg.read_text())
-        except (OSError, tomllib.TOMLDecodeError):
-            doc = None
-        if isinstance(doc, dict):
-            db = doc.get("db")
-            if isinstance(db, dict) and "path" in db:
-                value = db.get("path")
-                if value is not None and not isinstance(value, (dict, list)):
-                    override = str(value)
-                    if override:
-                        return Path(override).expanduser()
-    return data_dir() / "siftd.db"
-
-
-def embeddings_db_path() -> Path:
-    """Return the embeddings database path (derived data, separate from main DB).
-
-    Reads ``[embed].db_path`` directly from config.toml using stdlib ``tomllib`` (mirrors
-    ``db_path()``) so this module stays independent from ``siftd.config``.
-    """
-    cfg = config_file()
-    if cfg.exists():
-        try:
-            doc = tomllib.loads(cfg.read_text())
-        except (OSError, tomllib.TOMLDecodeError):
-            doc = None
-        if isinstance(doc, dict):
-            embed = doc.get("embed")
-            if isinstance(embed, dict) and "db_path" in embed:
-                value = embed.get("db_path")
-                if value is not None and not isinstance(value, (dict, list)):
-                    override = str(value)
-                    if override:
-                        return Path(override).expanduser()
-    return data_dir() / "embeddings.db"
-
-
-def resolve_embed_db(db: Path, explicit_embed_db: Path | None = None) -> Path | None:
-    """Resolve the embeddings DB paired with ``db``, or None if unpaired.
-
-    Returns ``explicit_embed_db`` if given, ``embeddings_db_path()`` when
-    ``db`` matches the configured default database, else ``None``.
-    """
-    if explicit_embed_db is not None:
-        return Path(explicit_embed_db).expanduser()
-    if Path(db).expanduser().resolve() == db_path().expanduser().resolve():
-        return embeddings_db_path()
-    return None
-
-
-def inbox_dir() -> Path:
-    """Return the sync inbox directory (~/.local/share/siftd/inbox)."""
-    return data_dir() / "inbox"
-
-
 def ensure_dirs() -> None:
-    """Create all XDG directories if they don't exist."""
-    data_dir().mkdir(parents=True, exist_ok=True)
-    config_dir().mkdir(parents=True, exist_ok=True)
-    queries_dir().mkdir(parents=True, exist_ok=True)
-    adapters_dir().mkdir(parents=True, exist_ok=True)
-    formatters_dir().mkdir(parents=True, exist_ok=True)
-    cache_dir().mkdir(parents=True, exist_ok=True)
-    inbox_dir().mkdir(parents=True, exist_ok=True)
+    """Create standard XDG data/config/cache directories."""
+    for d in (data_dir(), config_dir(), cache_dir(), vault_dir(), annotations_dir(), vectors_dir()):
+        d.mkdir(parents=True, exist_ok=True)

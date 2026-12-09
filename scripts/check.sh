@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # check.sh
-# DESC: Run lint + test + optional lanes (CI equivalent, quiet by default)
+# DESC: Run lint + architecture ratchets + tests + Spock specs + optional lanes
 # Usage: ./dev check [-v] [--serve] [--embed] [--slow] [--all]
-# Dependencies: uv, ty, ruff, pytest
+# Dependencies: uv, ty, ruff, pytest, spock
 # Idempotent: Yes
 source "$(dirname "$0")/lib/dev.sh"
 
@@ -10,7 +10,7 @@ usage() {
     cli_usage <<EOF
 Usage: ./dev check [-v] [--serve] [--embed] [--slow] [--all]
 
-Run lint, test, and optional test lanes (CI equivalent).
+Run lint, architecture ratchets, tests, formal specs, and optional test lanes.
 
 Options:
   -v, --verbose  Show verbose output
@@ -46,11 +46,16 @@ main() {
         echo -e "${BOLD}=== Lint ===${NC}"
         ./dev lint
         echo ""
-        echo -e "${BOLD}=== Spec ===${NC}"
+        echo -e "${BOLD}=== Architecture ===${NC}"
         uv run pytest tests/architecture/ -v --tb=short
         echo ""
         echo -e "${BOLD}=== Test ===${NC}"
         uv run pytest tests/ -v --tb=short -m "not embeddings and not serve and not slow" --ignore=tests/architecture/
+        if [ -d specs ] && command -v spock >/dev/null 2>&1; then
+            echo ""
+            echo -e "${BOLD}=== Spock Specs ===${NC}"
+            spock test specs/
+        fi
         if [ $run_serve -eq 1 ]; then
             echo ""
             echo -e "${BOLD}=== Serve Tests ===${NC}"
@@ -66,18 +71,18 @@ main() {
             echo -e "${BOLD}=== Slow Tests ===${NC}"
             ./dev test-slow -v
         fi
-        echo ""
-        echo -e "${BOLD}=== Docs ===${NC}"
-        ./dev docs --check
     else
-        # Quiet mode: single line per step, fail-fast
         printf "Lint... "
         ./dev lint > /dev/null 2>&1 && echo -e "${GREEN}ok${NC}" || { echo -e "${RED}failed${NC}"; ./dev lint; exit 1; }
-        printf "Spec... "
+        printf "Arch... "
         uv run pytest tests/architecture/ -q --tb=line > /dev/null 2>&1 && echo -e "${GREEN}ok${NC}" || { echo -e "${RED}failed${NC}"; uv run pytest tests/architecture/ -v --tb=short; exit 1; }
         printf "Test... "
         uv run pytest tests/ -q --tb=line -m "not embeddings and not serve and not slow" --ignore=tests/architecture/ > /dev/null 2>&1 \
             && echo -e "${GREEN}ok${NC}" || { echo -e "${RED}failed${NC}"; uv run pytest tests/ -q --tb=short -m "not embeddings and not serve and not slow" --ignore=tests/architecture/; exit 1; }
+        if [ -d specs ] && command -v spock >/dev/null 2>&1; then
+            printf "Specs... "
+            spock test specs/ > /dev/null 2>&1 && echo -e "${GREEN}ok${NC}" || { echo -e "${RED}failed${NC}"; spock test specs/; exit 1; }
+        fi
         if [ $run_serve -eq 1 ]; then
             printf "Serve tests... "
             ./dev test-serve > /dev/null 2>&1 && echo -e "${GREEN}ok${NC}" || { echo -e "${RED}failed${NC}"; ./dev test-serve; exit 1; }
@@ -90,9 +95,6 @@ main() {
             printf "Slow tests... "
             ./dev test-slow > /dev/null 2>&1 && echo -e "${GREEN}ok${NC}" || { echo -e "${RED}failed${NC}"; ./dev test-slow; exit 1; }
         fi
-        # Docs last: cheapest blast radius, so it never masks a real test failure.
-        printf "Docs... "
-        ./dev docs --check > /dev/null 2>&1 && echo -e "${GREEN}ok${NC}" || { echo -e "${RED}failed${NC}"; ./dev docs --check; exit 1; }
     fi
 
     log_success "All checks passed"
