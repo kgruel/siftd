@@ -16,6 +16,7 @@ import shutil
 import subprocess
 import tempfile
 import weakref
+from collections import Counter
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 from datetime import datetime, tzinfo
@@ -194,14 +195,50 @@ def _capture_side_inputs(
     return side_passes, side_manifest
 
 
-def capture_source(
-    vault: Vault, harness: Harness, path: Path | str, *, source_id: str | None = None,
-    host_facts: HostFacts | None = None, cache: SideCache | None = None, identity_path: str | None = None,
-    target: int = TARGET, idle_after: float = 900.0, force: bool = False,
+def _bound_path(vault: Vault, source: str) -> str | None:
+    try:
+        gen = vault.generation(Address(vault.device, source))
+    except VaultError as exc:
+        if exc.code == "source-unknown":
+            return None
+        raise
+    if gen.path is not None:
+        return gen.path
+    try:
+        doc = json.loads(vault.read(Address(vault.device, f"{source}/facts.json")).decode("utf-8"))
+        sp = doc.get("source_path")
+        return sp if isinstance(sp, str) else ""
+    except (VaultError, ValueError):
+        return ""
+
+
+def _matches_path(bound: str, where: str, path: Path) -> bool:
+    if not bound:
+        return False
+    if bound == where:
+        return True
+    with contextlib.suppress(OSError):
+        return os.path.samefile(bound, path)
+    return False
+
+
+def _resolve_source_name(vault: Vault, harness: Harness, path: Path, *, force_suffix: bool = False) -> str:
+    where = os.path.abspath(path)
+    base = primary_source_name(harness, path)
+    hashed = f"{base}-{hashlib.sha256(where.encode('utf-8')).hexdigest()[:12]}"
+    base_bound = _bound_path(vault, base)
+    if base_bound is not None:
+        return base if _matches_path(base_bound, where, path) else hashed
+    if force_suffix or _bound_path(vault, hashed) is not None:
+        return hashed
+    return base
+
+
+def _capture_named(
+    vault: Vault, harness: Harness, path: Path, source: str, *,
+    host_facts: HostFacts | None, cache: SideCache | None, identity_path: str | None,
+    target: int, idle_after: float, force: bool,
 ) -> CaptureResult:
-    """Capture a harnesslog source, its declared side inputs, and its facts envelope into ``vault``."""
-    path = Path(path)
-    source = primary_source_name(harness, path, source_id=source_id)
     primary_pass = (
         vault.capture(source, path, target=target, idle_after=idle_after, force=force)
         if harness.lines
@@ -226,6 +263,24 @@ def capture_source(
     return CaptureResult(source, primary_pass.address, primary_pass, side_passes, facts_pass)
 
 
+def capture_source(
+    vault: Vault, harness: Harness, path: Path | str, *, source_id: str | None = None,
+    host_facts: HostFacts | None = None, cache: SideCache | None = None, identity_path: str | None = None,
+    target: int = TARGET, idle_after: float = 900.0, force: bool = False,
+) -> CaptureResult:
+    """Capture a harnesslog source, its declared side inputs, and its facts envelope into ``vault``."""
+    p = Path(path)
+    source = (
+        primary_source_name(harness, p, source_id=source_id)
+        if source_id is not None
+        else _resolve_source_name(vault, harness, p)
+    )
+    return _capture_named(
+        vault, harness, p, source, host_facts=host_facts, cache=cache, identity_path=identity_path,
+        target=target, idle_after=idle_after, force=force,
+    )
+
+
 def capture_all(
     vault: Vault, *, harnesses: Iterable[Harness] | None = None, roots: dict[str, Iterable[Path]] | None = None,
     tz: tzinfo | None = None, idle_after: float = 900.0, force: bool = False,
@@ -246,11 +301,19 @@ def capture_all(
         if effective_tz is None and harness.local_time:
             default_local_tz = default_local_tz or _local_tz()
             effective_tz = default_local_tz
-        for path in sorted(discover(harness, harness_roots)):
+        discovered = sorted(discover(harness, harness_roots))
+        base_counts = Counter(primary_source_name(harness, p) for p in discovered)
+        for path in discovered:
             ws = _workspace_hint(harness, path, cache)
             if (ws, effective_tz) not in hf_cache:
                 hf_cache[(ws, effective_tz)] = collect_host_facts(ws, tz=effective_tz)
-            results.append(capture_source(vault, harness, path, host_facts=hf_cache[(ws, effective_tz)], cache=cache, idle_after=idle_after, force=force))
+            source = _resolve_source_name(vault, harness, path, force_suffix=base_counts[primary_source_name(harness, path)] > 1)
+            results.append(
+                _capture_named(
+                    vault, harness, path, source, host_facts=hf_cache[(ws, effective_tz)], cache=cache,
+                    identity_path=None, target=TARGET, idle_after=idle_after, force=force,
+                )
+            )
     return results
 
 
