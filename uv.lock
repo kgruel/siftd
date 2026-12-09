@@ -256,6 +256,14 @@ wheels = [
 ]
 
 [[package]]
+name = "codehygiene"
+version = "0.8.0"
+source = { git = "https://github.com/brianbell-x/codehygiene.git?rev=c14c3cd9b120af89f417ba24e91aae960806cedc#c14c3cd9b120af89f417ba24e91aae960806cedc" }
+dependencies = [
+    { name = "numpy" },
+]
+
+[[package]]
 name = "colorama"
 version = "0.4.6"
 source = { registry = "https://pypi.org/simple" }
@@ -2024,6 +2032,7 @@ browser = [
 ]
 dev = [
     { name = "chardet" },
+    { name = "codehygiene" },
     { name = "hypothesis" },
     { name = "pytest" },
     { name = "pytest-xdist" },
@@ -2056,6 +2065,7 @@ serve = [
 requires-dist = [
     { name = "capvault", editable = "/home/kaygee/code/capvault" },
     { name = "chardet", marker = "extra == 'dev'", specifier = "<6" },
+    { name = "codehygiene", marker = "extra == 'dev'", git = "https://github.com/brianbell-x/codehygiene.git?rev=c14c3cd9b120af89f417ba24e91aae960806cedc" },
     { name = "faces", editable = "/home/kaygee/code/faces" },
     { name = "fastembed", marker = "extra == 'embed'" },
     { name = "fastembed", marker = "extra == 'embed-local'" },

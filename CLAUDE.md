@@ -48,6 +48,7 @@ specs/              # Spock formal protocol specs (`./dev spec`)
 ./dev test-serve     # Serve lane (Litestar + auth + routes)
 ./dev test-embed     # Embeddings lane
 ./dev spec           # Spock formal specs in specs/
+./dev hygiene        # Advisory structural readability scan (codehygiene, non-blocking)
 ./dev check          # Lint + ratchets arch + tests + Spock specs
 ./dev check --all    # ...plus serve, embed, slow lanes
 ./dev ui             # Build Sieve web UI in ui/

@@ -57,6 +57,7 @@ serve = [
 ]
 dev = [
     "ratchets",
+    "codehygiene",
     "hypothesis>=6.100",
     "pytest>=8.0",
     "pytest-xdist",
@@ -70,6 +71,7 @@ browser = [
 
 [tool.uv.sources]
 capvault = { path = "/home/kaygee/code/capvault", editable = true }
+codehygiene = { git = "https://github.com/brianbell-x/codehygiene.git", rev = "c14c3cd9b120af89f417ba24e91aae960806cedc" }
 faces = { path = "/home/kaygee/code/faces", editable = true }
 ftsvec = { path = "/home/kaygee/code/ftsvec", editable = true }
 harnesslog = { path = "/home/kaygee/code/harnesslog", editable = true }
