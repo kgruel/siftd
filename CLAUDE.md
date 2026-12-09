@@ -1,134 +1,59 @@
-Personal LLM usage analytics. Ingests conversation logs from CLI coding tools into SQLite, queries via FTS5 full-text search and semantic search (optional embeddings).
+# siftd (clean rebuild)
 
-## What it does
+Personal LLM session capture and analytics built on 6 standalone libraries:
+`capvault` (raw capture vault), `harnesslog` (8 log decoders + `Follower`),
+`ftsvec` (SQLite FTS5 + CAS vectors), `surveysheet` (2-D atlas + incremental neighbours),
+`faces` (typed CLI/HTTP/MCP surface), and `ratchets` (architecture tests).
 
-- **Ingest**: Discovers and parses conversation logs from multiple AI coding tools
-- **Search**: FTS5 for keyword search, embeddings for semantic similarity
-- **Query**: Filter by workspace, model, date, tags; export for review workflows
-- **Analyze**: Tool usage patterns, cost tracking, session history
+## Architecture
 
-## Supported adapters
+Durable state is separated from the disposable SQLite index:
+- **Durable:** `vault/` (`capvault`), `annotations/<device>.jsonl` (per-device append-only edge log), `vectors/` (`ftsvec.VectorStore`), optional read-only legacy v16 `siftd.db`.
+- **Disposable:** `index.db` — SQLite catalog + pure folds + `ftsvec` `searchidx_*` + `surveysheet` `atlas_cache`. Rebuilt cleanly via staging DB + atomic swap (`finalize_and_swap_index`, `DELETE` journal mode, `index.db.lock` + pre-swap annotation replay).
 
-- Claude Code (`~/.claude/projects`)
-- Aider (`~/.aider`)
-- Antigravity CLI (`~/.gemini/antigravity-cli`)
-- Codex CLI (`~/.codex/sessions`)
-- VS Code Chat (`~/.config/Code/User/workspaceStorage/*/chatSessions/`, also global storage)
-- Pi Coding Agent (`~/.pi/agent/sessions`)
-- OpenCode (`~/.local/share/opencode/opencode.db`)
-- Copilot CLI (`~/.copilot/session-state`, also the legacy platform location)
-- Drop-in adapters via `~/.config/siftd/adapters/`
+```
+src/siftd/
+├── ids.py          # Deterministic URL-safe slash-free IDs (s_/e_/w_) + canonical sln refs
+├── paths.py        # XDG paths (vault, annotations, vectors, index.db, legacy siftd.db)
+├── config.py       # ~/.config/siftd/config.toml loader/writer
+├── pricing.py      # pricing.toml loader + exact (model, serving) -> (model, creator) -> None rules
+├── annotations.py  # Per-device append-only annotations.jsonl + commutative LWW fold
+├── data/           # pricing.toml (lifted verbatim)
+├── capture/        # capvault + harnesslog collector envelope, flock -s vault.json sync, erase
+├── legacy/         # Read-only v16 siftd.db -> harnesslog models (exact pre-v13 NULL-sequence order)
+├── index/          # schema.py (locked), pure folds, rebuild/swap, read-only query API
+├── peek/           # Live session introspection via public harnesslog.Follower / Cursor ONLY
+├── surface/        # faces.Op / Faces catalog, painted>=0.15.0 renderers, MCP stdio
+├── cli/            # Thin CLI entrypoint (`siftd = "siftd.cli:main"`)
+└── serve/          # Litestar JSON API (13 Sieve routes + health + /auth/config) + auth.py + ui_static.py + static/oidc.js
+ui/                 # Sieve web frontend (Exact, untouched); served via `siftd serve --ui ui/dist`
+specs/              # Spock formal protocol specs (`./dev spec`)
+```
+
+## Non-negotiable invariants (enforced by `tests/architecture/` + `specs/`)
+
+- **Acyclic 8-layer DAG** (`ratchets.layers`): `core` <- `capture`/`legacy`/`peek` <- `index` <- `surface` <- `serve`/`cli`.
+- **Single-door SQLite opens:** only `siftd.index.schema` (and read-only `siftd.legacy.reader`) call `sqlite3.connect`. `cli`, `serve`, `surface`, `peek`, and `capture` never import `sqlite3`.
+- **Single-door auth:** `siftd.serve.auth` is lifted verbatim; only it reads `request.user`/`caller()`. Every data route in `serve/routes.py` calls `owner_filter(request, Access.READ | Access.ANNOTATE)` and stays in `tests/architecture/test_serve_routes.py`.
+- **Zero decoder internals in `peek`:** use only public `harnesslog` (`Follower`, `Cursor`, `discover`, `open_file`, `assemble`, `harnesslog.decoders.HARNESSES`).
+- **`painted>=0.15.0` color discipline:** print only via `siftd.surface.render.print_rendered()`, which passes explicit `no_color=not use_ansi` to `painted.print_block`.
+- **Size ceilings:** <= 650 code lines/file, <= 6,500 total `src/siftd/` code lines.
+- **Dropped permanently in this rebuild:** htmx/HTML UI (`--format html`, `html_*`, `siftd.css`, `auth.js`, `enhance.js`), SSH/inbox/push/pull/merge/slice sync (`asyncssh`), drop-in adapters/formatters, v1 `parse()`, web fetch/imports, `install`/`upgrade`/`skill_gen`/`plugin/`/`backfill`/`id`/`register`/`session-id`, legacy search tuning knobs (`--recall`, `--mmr-lambda`, `--recency*`, `--threshold`, `--select first`).
 
 ## Development
 
 ```bash
-./dev setup          # Setup worktree (venv + deps)
-./dev setup --embed  # Setup with embeddings (downloads model)
-./dev lint           # Run ty + ruff (with autofix)
-./dev test           # Run base tests (excludes embeddings, serve, slow lanes)
-./dev test-all       # Run all tests including embeddings
-./dev docs           # Generate reference docs + README generated spans
-./dev docs --check   # Verify generated docs are staged (strict; last step of ./dev check)
-./dev check          # Lint + test (CI equivalent, quiet by default)
-./dev check --all    # ...plus the serve, embeddings, and slow lanes (also --serve/--embed/--slow)
-./dev agent <template> <path>  # Launch agent with prompt template
-./dev ui             # Build the web UI in ui/ (an Exact app; needs a ../exact checkout)
-./dev ui --test      # Its unit tests and browser journeys
+./dev lint           # ty + ruff
+./dev test           # Base pytest lane (incl. Hypothesis)
+./dev test-serve     # Serve lane (Litestar + auth + routes)
+./dev test-embed     # Embeddings lane
+./dev spec           # Spock formal specs in specs/
+./dev check          # Lint + ratchets arch + tests + Spock specs
+./dev check --all    # ...plus serve, embed, slow lanes
+./dev ui             # Build Sieve web UI in ui/
 ```
-
-Commands are discovered from `scripts/*.sh`. Add a command by creating `scripts/<name>.sh` with `# DESC: description` at the top.
-
-## Structure
-
-```
-src/siftd/
-├── adapters/       # Log parsing per tool (SDK in adapters/sdk.py)
-├── api/            # Public API layer (CLI and serve consume this)
-├── cli/            # CLI package — thin dispatcher + per-command modules
-├── content/        # Content-block helpers (binary filtering)
-├── data/           # Version-controlled reference data (pricing.toml)
-├── doctor/         # Health check system (per-check modules)
-├── domain/         # Domain models (Conversation, Usage, events)
-├── embeddings/     # Semantic search (API/Ollama in base; optional [embed-local] extra for ONNX)
-├── ingestion/      # Ingest orchestration over adapters
-├── output/         # Format registry, terminal/markdown/json/html renderers
-├── peek/           # Live session introspection (bypasses DB)
-├── serialization/  # Serve-layer JSON formatting (architecture boundary)
-├── serve/          # HTTP server (optional [serve] extra) — routes, auth, htmx UI
-├── storage/        # SQLite ops, schema, content blobs
-├── builtin_queries/ # Shipped SQL reports
-├── search.py       # Hybrid FTS5 + vector search, MMR reranking
-├── config.py       # Config management (~/.config/siftd/config.toml)
-├── errors.py       # SiftdError taxonomy (exit-code + HTTP-status contract)
-└── safecall.py     # Unified exception handling
-tests/              # Pytest, mirrors src structure
-ui/                 # Experimental web UI (Exact, not Python); `siftd serve --ui ui/dist`
-```
-
-## Folder guides
-
-Every subpackage above (plus `src/siftd/`, `tests/`, `scripts/`) has a
-`README.md`: an authored preamble with the local invariants, then generated
-inventory tables. **Read the folder's README before working inside it** —
-this file stays the map; the READMEs hold the local rules. Spans between
-`<!-- gen:begin -->`/`<!-- gen:end -->` markers are generated by `./dev docs`
-— never edit them by hand. Contract and extension guide:
-`.claude/skills/dev-docs/SKILL.md`.
-
-## Conventions
-
-- `commit=False` default on storage functions; caller controls transactions
-- ULIDs for primary keys (except `content_blobs` which uses SHA256 hash)
-- XDG paths: data `~/.local/share/siftd`, config `~/.config/siftd`
-- Adapters: set `ADAPTER_INTERFACE_VERSION = 2`; implement `discover()`, `can_handle()`, `read(source)` and `decoder(source)` (the framework derives `parse()` and the peek hooks, and every record lands in a ledger). Version 1 (`parse()`) is legacy and still loads
-- Queries: `~/.config/siftd/queries/*.sql` with `$var` or `:var` substitution
-- CLI is a package; logic lives in `cli/<command>.py` submodules
-- API layer (`api/`) is the boundary — CLI and serve both consume it, neither touches storage directly
-- Operation IR: `dispatch()` in `api/dispatch.py` — normalize→execute→render pipeline for all query commands
-
-## CLI Quick Reference
-
-```bash
-siftd ingest              # Import conversation logs from all adapters
-siftd search "<query>"    # Hybrid search; falls back to FTS5 without embeddings
-siftd query               # List recent conversations
-siftd search -w proj "error"    # Search content, filtered by workspace
-siftd show <id>           # View conversation detail
-siftd peek                # View live/recent sessions (bypasses DB)
-siftd tag <id> <tag>      # Tag a conversation
-siftd export --last       # Export most recent session
-siftd embed               # Embedding index lifecycle (build/status/clear)
-```
-
-Run `siftd <cmd> --help` for full options.
-
-## Release process
-
-Trunk-based. `main` is the only long-lived branch; **publishing is tagging**, not
-merging — nothing reaches users until a `v*` tag fires the CI → publish → homebrew
-chain. There are no release or staging branches: "the 0.x.0 work" is already
-expressible as *commits on main since the previous tag*, and a second container for
-it would only accumulate merge debt and defer integration risk to one big merge.
-(Revisit only if multi-version support becomes real — not before 1.0.)
-
-1. **`main` is always releasable.** Never publish from it directly.
-2. **One slice = one short-lived branch**, merged when `./dev check` is green, then
-   deleted. Commit freely on the branch as work goes green; push is user-initiated.
-3. **Re-run the harness on `main` after every merge.** Branch-level green is not
-   transitive across merge.
-4. **`CHANGELOG.md`'s `[Unreleased]` is the release container.** Each slice adds its
-   line as it lands — never reconstruct the changelog archaeologically at cut time.
-5. **Breaking changes ship behind a compat ledger** with a stated removal version, so
-   every intermediate state of `main` is a working surface, never a half-done rename.
-6. **Scope lives in the loops roadmap node** for the version (`sl read project --kind
-   roadmap`). Slices ratify into it; it answers "is this in the release?"
-7. **Tier the scope: defining vs ride-along.** Defining items gate the release;
-   ride-alongs are cut first. Never weaken a defining item to make a date.
-8. **Cut = tag**, only once the defining set is green and ride-alongs are decided.
-   Follow the `release` skill for the mechanics (changelog, bump, tag, CI/PyPI watch,
-   local `uv tool` reinstall).
 
 ## Before you're done
 
-1. Run: `./dev check`
-2. Commit all changes including lock files
+1. Run `./dev check` (and `./dev test-serve` when touching `serve/`).
+2. Commit all changes cleanly on your branch/workspace.
