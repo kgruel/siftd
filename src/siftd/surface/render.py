@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Any, TextIO
 
 import mistune
-from faces import Answer, to_json
+from faceplate import Answer, to_json
 from painted import Block, Line, Span, Style, join_vertical, print_block
 
 from siftd.peek import FollowTurn, LiveSession

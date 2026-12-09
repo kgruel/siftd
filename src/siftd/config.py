@@ -57,7 +57,7 @@ def set_config(key: str, value: Any, *, path: Path | None = None) -> Path:
 
 
 def device_name(override: str | None = None, *, path: Path | None = None) -> str:
-    """Resolve the local device identifier for capvault & annotations.jsonl."""
+    """Resolve the local device identifier for rawcask & annotations.jsonl."""
     raw = override or os.environ.get("SIFTD_DEVICE") or get_config("device.name", path=path) or socket.gethostname()
     cleaned = _DEVICE_SAFE_RE.sub("-", str(raw).strip()).strip("-.")
     if not cleaned:

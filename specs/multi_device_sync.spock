@@ -1,4 +1,4 @@
-// Formal protocol specification of multi-device capvault + per-device
+// Formal protocol specification of multi-device rawcask + per-device
 // annotations/<device>.jsonl sync + cross-device erasure + disposable index rebuild.
 //
 // Two spokes (laptop, bench) and a union node (homelab) hold one session and one

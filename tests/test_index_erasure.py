@@ -14,9 +14,9 @@ from typing import Any
 
 import harnesslog
 import pytest
-from capvault import Address, Generation, Vault, VaultError
 from harnesslog.decoders import HARNESSES
 from harnesslog.tree import ContentBlock, Conversation, Prompt, Response, Usage
+from rawcask import Address, Generation, Vault, VaultError
 
 from siftd.annotations import append_annotation
 from siftd.capture.vault import DecodedEnvelope, HostFacts

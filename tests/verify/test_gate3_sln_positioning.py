@@ -19,8 +19,8 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from capvault import Vault
 from harnesslog.decoders import HARNESSES
+from rawcask import Vault
 
 from siftd.annotations import append_annotation, fold_annotations, read_annotations
 from siftd.capture.vault import capture_source

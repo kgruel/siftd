@@ -18,8 +18,8 @@ from types import ModuleType
 from typing import Any
 
 import pytest
-from capvault import Vault, VaultError
 from harnesslog.decoders import HARNESSES
+from rawcask import Vault, VaultError
 
 from siftd import pricing as real_pricing
 from siftd.annotations import append_annotation

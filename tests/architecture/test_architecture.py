@@ -1,11 +1,11 @@
-"""Architecture ratchets for rebuilt siftd (powered by ``ratchets``)."""
+"""Architecture pins for rebuilt siftd (powered by ``archpin``)."""
 
 from __future__ import annotations
 
 import ast
 from pathlib import Path
 
-from ratchets import Allow, Door, Matcher, Tree, call_to, imports, layers, sites
+from archpin import Allow, Door, Matcher, Tree, call_to, imports, layers, sites
 
 ROOT = Path(__file__).resolve().parents[2]
 TREE = Tree.load(ROOT / "src" / "siftd", repo=ROOT)

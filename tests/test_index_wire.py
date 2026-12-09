@@ -10,9 +10,9 @@ from typing import Any
 import harnesslog
 import numpy as np
 import pytest
-from capvault import Address, Generation, Vault, VaultError
 from harnesslog.decoders import HARNESSES
 from harnesslog.tree import ContentBlock, Conversation, Lineage, Prompt, Response, ToolCall, Usage
+from rawcask import Address, Generation, Vault, VaultError
 
 from siftd.annotations import append_annotation
 from siftd.capture.vault import DecodedEnvelope, HostFacts
@@ -497,7 +497,7 @@ def test_wire_atlas_related_incremental_place_and_search(tmp_path: Path, monkeyp
     with pytest.raises(ValueError):
         get_related(idx, sids["s01"], n=51)
 
-    # ---- Incremental surveysheet.place() on second rebuild (+1 session < 25% growth)
+    # ---- Incremental platmap.place() on second rebuild (+1 session < 25% growth)
     extra_conv = _make_conv("claude_code::s11", started_at="2026-03-10T10:00:00Z", ended_at="2026-03-10T10:02:00Z", workspace="/work/alpha", topic="sqlite query planner optimization")
     env["legacy_list"].append(LegacySession(legacy_id="01LEG110000000000000000000", harness="claude_code", harness_source="anthropic", conversation=extra_conv, owners=("alice",)))
     res2 = rebuild_index(index_path=idx, vault_dir=env["vault_dir"], annotations_dir=env["ann_dir"], legacy_db=env["legacy_db"], vectors_dir=env["vec_dir"], embedder=env["embedder"])

@@ -40,7 +40,7 @@ jobs:
       - name: Run lint
         run: uv run ruff check src/
 
-      - name: Run architecture ratchets
+      - name: Run architecture pins
         run: uv run pytest tests/architecture/ -v --tb=short
 
       - name: Run base tests

@@ -12,9 +12,8 @@ import subprocess
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-import capvault._zstd as cap_zstd
 import pytest
-from capvault import Address, Vault, VaultError
+import rawcask._zstd as rawcask_zstd
 from harnesslog import Bundle, Line, NotCacheable, SideCache, assemble, cache_key, open_file, records
 from harnesslog.decoders import (
     HARNESSES,
@@ -27,6 +26,7 @@ from harnesslog.decoders import (
     pi_agent,
     vscode,
 )
+from rawcask import Address, Vault, VaultError
 
 from siftd.capture import (
     ENVELOPE_VERSION,
@@ -633,7 +633,7 @@ def test_mid_session_line_erase_tombstones_offsets_and_cache_keys(tmp_path: Path
 
     # Secret bytes are physically absent from every .zst chunk on disk
     for zst in (tmp_path / "vault_a" / "chunks").glob("*/*.zst"):
-        assert b"SECRET999" not in cap_zstd.decompress(zst.read_bytes())
+        assert b"SECRET999" not in rawcask_zstd.decompress(zst.read_bytes())
 
     vault_b = _copy_vault_headless(tmp_path / "vault_a", tmp_path / "vault_b", delete_source_dir=src_dir)
     env = reconstruct_bundle(vault_b, claude_code.HARNESS, cap.address, erased_policy="tombstone")
@@ -666,7 +666,7 @@ def test_whole_source_erase_sweeps_envelope_children_and_blobs(tmp_path: Path) -
     assert len(erased_ag.removed) >= 3  # primary + task log + facts.json
     assert erased_ag.held_by == ()
     for zst in (tmp_path / "vault" / "chunks").glob("*/*.zst"):
-        raw = cap_zstd.decompress(zst.read_bytes())
+        raw = rawcask_zstd.decompress(zst.read_bytes())
         assert b"UNTRUNCATED TASK LOG" not in raw
         assert b"Gemini 3.5 Pro" not in raw
 
@@ -901,7 +901,7 @@ def test_cross_device_erasure_sync_and_shape_mismatches(tmp_path: Path) -> None:
     # Homelab reconstructs headlessly and sees line 2 tombstoned & secret physically gone
     shutil.rmtree(src_dir)
     for zst in (homelab_root / "chunks").glob("*/*.zst"):
-        assert b"TOP_SECRET_CROSS" not in cap_zstd.decompress(zst.read_bytes())
+        assert b"TOP_SECRET_CROSS" not in rawcask_zstd.decompress(zst.read_bytes())
     env = reconstruct_bundle(homelab, claude_code.HARNESS, Address("laptop", cap.source))
     assert env.erased_lines == (2,)
     assert env.bundle.lines[1] == Line(2, None, None)

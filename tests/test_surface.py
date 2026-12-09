@@ -1,4 +1,4 @@
-"""Tests for ``siftd.surface`` (faces ops, painted/mistune renderers, MCP server) and ``siftd.cli``."""
+"""Tests for ``siftd.surface`` (faceplate ops, painted/mistune renderers, MCP server) and ``siftd.cli``."""
 
 from __future__ import annotations
 
@@ -12,9 +12,9 @@ from typing import Any
 
 import anyio
 import pytest
-from capvault import Address, Erased, Pass, VaultError
-from faces import Answer, BadInput, Caller, NotFound, Remainder, Unavailable, input_schema, to_json
-from faces import call as faces_call
+from faceplate import Answer, BadInput, Caller, NotFound, Remainder, Unavailable, input_schema, to_json
+from faceplate import call as faceplate_call
+from rawcask import Address, Erased, Pass, VaultError
 
 from siftd.capture import vault as capture_vault
 from siftd.cli import main as cli_main
@@ -81,7 +81,7 @@ def _op(name: str, default_ctx: CallContext | None = None):
     return catalog, next(op for op in catalog.ops if op.name == name)
 
 
-# --- faces ops & error translation -------------------------------------------
+# --- faceplate ops & error translation ---------------------------------------
 
 
 def test_build_faces_catalog_and_schemas() -> None:
@@ -151,35 +151,35 @@ def test_ops_query_show_search_stats_export(tmp_path: Path, monkeypatch: pytest.
     caller = Caller("python", ctx)
 
     cat, op_q = _op("query")
-    ans_q = faces_call(cat, op_q, {"workspace": "proj", "n": "10", "visible": "opening,harness"}, source="text", caller=caller)
+    ans_q = faceplate_call(cat, op_q, {"workspace": "proj", "n": "10", "visible": "opening,harness"}, source="text", caller=caller)
     assert to_json(ans_q)["conversations"][0]["id"] == SAMPLE_CONV_ROW["id"]
     assert seen["list"][1]["owner"] == "alice"
     assert seen["list"][1]["visible"] == frozenset({"opening", "harness"})
 
     _, op_show = _op("show")
-    ans_show = faces_call(cat, op_show, {"session_id": SAMPLE_CONV_ROW["id"], "metrics": True}, source="json", caller=caller)
+    ans_show = faceplate_call(cat, op_show, {"session_id": SAMPLE_CONV_ROW["id"], "metrics": True}, source="json", caller=caller)
     assert to_json(ans_show)["conversation"]["id"] == SAMPLE_CONV_ROW["id"]
     assert seen["detail"][2]["visible"] == frozenset({"metrics"})
     with pytest.raises(NotFound):
-        faces_call(cat, op_show, {"session_id": "missing"}, source="json", caller=caller)
+        faceplate_call(cat, op_show, {"session_id": "missing"}, source="json", caller=caller)
 
     _, op_search = _op("search")
-    ans_s = faces_call(cat, op_search, {"q": "sqlite lock", "mode": "fts"}, source="text", caller=caller)
+    ans_s = faceplate_call(cat, op_search, {"q": "sqlite lock", "mode": "fts"}, source="text", caller=caller)
     assert to_json(ans_s)["mode"] == "fts"
     with pytest.raises(BadInput):
-        faces_call(cat, op_search, {"q": "   "}, source="text", caller=caller)
+        faceplate_call(cat, op_search, {"q": "   "}, source="text", caller=caller)
 
     _, op_stats = _op("stats")
-    assert to_json(faces_call(cat, op_stats, {}, source="json", caller=caller))["counts"]["conversations"] == 3
-    assert to_json(faces_call(cat, op_stats, {"economy": True, "model": "sonnet"}, source="json", caller=caller))["cost"]["total"] == 1.25
+    assert to_json(faceplate_call(cat, op_stats, {}, source="json", caller=caller))["counts"]["conversations"] == 3
+    assert to_json(faceplate_call(cat, op_stats, {"economy": True, "model": "sonnet"}, source="json", caller=caller))["cost"]["total"] == 1.25
     assert seen["economy"]["model"] == "sonnet"
 
     _, op_export = _op("export")
-    ans_exp = faces_call(cat, op_export, {"format": "md"}, source="json", caller=caller)
+    ans_exp = faceplate_call(cat, op_export, {"format": "md"}, source="json", caller=caller)
     exp_json = to_json(ans_exp)
     assert exp_json["count"] == 1 and "# /home/me/proj" in exp_json["content"]
     with pytest.raises(NotFound):
-        faces_call(cat, op_export, {"ids": ["missing"]}, source="json", caller=caller)
+        faceplate_call(cat, op_export, {"ids": ["missing"]}, source="json", caller=caller)
 
 
 def test_ops_capture_erase_rebuild_ingest_tag_config(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -221,48 +221,48 @@ def test_ops_capture_erase_rebuild_ingest_tag_config(tmp_path: Path, monkeypatch
     )
 
     # capture (all + single path + bad harness)
-    cap_out = to_json(faces_call(cat, ops["capture"], {"harness": "claude_code"}, source="json", caller=caller))
+    cap_out = to_json(faceplate_call(cat, ops["capture"], {"harness": "claude_code"}, source="json", caller=caller))
     assert cap_out["captured"] == 1 and cap_out["device"] == "myhost-local"
     cap_single = to_json(
-        faces_call(cat, ops["capture"], {"harness": "claude_code", "path": str(FIXTURES / "claude_code_minimal.jsonl")}, source="json", caller=caller)
+        faceplate_call(cat, ops["capture"], {"harness": "claude_code", "path": str(FIXTURES / "claude_code_minimal.jsonl")}, source="json", caller=caller)
     )
     assert cap_single["results"][0]["source"] == "claude_code/s1"
     with pytest.raises(BadInput):
-        faces_call(cat, ops["capture"], {"harness": "nonexistent"}, source="json", caller=caller)
+        faceplate_call(cat, ops["capture"], {"harness": "nonexistent"}, source="json", caller=caller)
 
     # erase (valid + invalid cap address)
-    er_out = to_json(faces_call(cat, ops["erase"], {"address": "cap:myhost-local/claude_code/s1@1:2", "reason": "pii"}, source="json", caller=caller))
+    er_out = to_json(faceplate_call(cat, ops["erase"], {"address": "cap:myhost-local/claude_code/s1@1:2", "reason": "pii"}, source="json", caller=caller))
     assert er_out["removed_chunks"] == ["chunk1"]
     with pytest.raises(BadInput):
-        faces_call(cat, ops["erase"], {"address": "not-a-cap-address"}, source="json", caller=caller)
+        faceplate_call(cat, ops["erase"], {"address": "not-a-cap-address"}, source="json", caller=caller)
 
     # rebuild & ingest
-    reb_out = to_json(faces_call(cat, ops["rebuild"], {"atlas": False}, source="json", caller=caller))
+    reb_out = to_json(faceplate_call(cat, ops["rebuild"], {"atlas": False}, source="json", caller=caller))
     assert reb_out["sessions_indexed"] == 5 and isinstance(reb_out["index_path"], str)
-    ing_out = to_json(faces_call(cat, ops["ingest"], {"skip_capture": True}, source="json", caller=caller))
+    ing_out = to_json(faceplate_call(cat, ops["ingest"], {"skip_capture": True}, source="json", caller=caller))
     assert ing_out["capture"] is None and ing_out["index"]["from_vault"] == 4
-    ing_full = to_json(faces_call(cat, ops["ingest"], {}, source="json", caller=caller))
+    ing_full = to_json(faceplate_call(cat, ops["ingest"], {}, source="json", caller=caller))
     assert ing_full["capture"]["captured"] == 1
 
     # tag validation + apply
-    tag_out = to_json(faces_call(cat, ops["tag"], {"action": "apply", "entity_id": "s_1", "tags": ["pin"]}, source="json", caller=caller))
+    tag_out = to_json(faceplate_call(cat, ops["tag"], {"action": "apply", "entity_id": "s_1", "tags": ["pin"]}, source="json", caller=caller))
     assert tag_out["results"] == [{"tag": "pin", "status": "applied", "count": 1}]
     with pytest.raises(BadInput):
-        faces_call(cat, ops["tag"], {"action": "apply", "tags": ["pin"]}, source="json", caller=caller)
+        faceplate_call(cat, ops["tag"], {"action": "apply", "tags": ["pin"]}, source="json", caller=caller)
     with pytest.raises(BadInput):
-        faces_call(cat, ops["tag"], {"action": "rename", "old_name": "a"}, source="json", caller=caller)
+        faceplate_call(cat, ops["tag"], {"action": "rename", "old_name": "a"}, source="json", caller=caller)
     with pytest.raises(BadInput):
-        faces_call(cat, ops["tag"], {"action": "delete"}, source="json", caller=caller)
+        faceplate_call(cat, ops["tag"], {"action": "delete"}, source="json", caller=caller)
 
     # config roundtrip
-    set_res = to_json(faces_call(cat, ops["config"], {"key": "serve.port", "value": "9090"}, source="json", caller=caller))
+    set_res = to_json(faceplate_call(cat, ops["config"], {"key": "serve.port", "value": "9090"}, source="json", caller=caller))
     assert set_res["value"] == 9090
-    get_res = to_json(faces_call(cat, ops["config"], {"key": "serve.port"}, source="json", caller=caller))
+    get_res = to_json(faceplate_call(cat, ops["config"], {"key": "serve.port"}, source="json", caller=caller))
     assert get_res == {"key": "serve.port", "found": True, "value": 9090, "remainder": []}
-    all_res = to_json(faces_call(cat, ops["config"], {}, source="json", caller=caller))
+    all_res = to_json(faceplate_call(cat, ops["config"], {}, source="json", caller=caller))
     assert all_res["config"]["serve"]["port"] == 9090
     with pytest.raises(BadInput):
-        faces_call(cat, ops["config"], {"value": "123"}, source="json", caller=caller)
+        faceplate_call(cat, ops["config"], {"value": "123"}, source="json", caller=caller)
 
 
 # --- renderers & painted no_color discipline ---------------------------------
@@ -480,7 +480,7 @@ def test_mcp_server_registration_and_tool_execution(tmp_path: Path, monkeypatch:
 # --- CLI dispatch ------------------------------------------------------------
 
 
-def test_cli_faces_commands_aliases_and_exit_codes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_cli_faceplate_commands_aliases_and_exit_codes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(idx_query, "list_conversations", lambda *a, **kw: {"conversations": [SAMPLE_CONV_ROW]})
     monkeypatch.setattr(idx_query, "get_conversation_detail", lambda _p, sid, **kw: None if sid == "missing" else SAMPLE_CONV_DETAIL)
     monkeypatch.setattr(idx_query, "search_index", lambda _p, q, **kw: {"q": q, "mode": "fts", "results": []})

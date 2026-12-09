@@ -1,4 +1,4 @@
-"""Collector envelope bridging ``capvault`` and ``harnesslog``.
+"""Collector envelope bridging ``rawcask`` and ``harnesslog``.
 
 Layout: ``<harness>/<source_id>`` (lines or blob), ``.../side/<role>[/<name>]`` (blobs),
 and ``.../facts.json`` (harness facts, host facts, identity_path, side_manifest, source_path).
@@ -25,9 +25,9 @@ from typing import Any, Literal
 from urllib.parse import quote, unquote
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from capvault import TARGET, Address, Erased, Generation, Pass, Vault, VaultError
 from harnesslog import Bundle, Harness, Line, SideCache, discover, parse_zone, read_facts, zone
 from harnesslog.decoders import HARNESSES
+from rawcask import TARGET, Address, Erased, Generation, Pass, Vault, VaultError
 
 ENVELOPE_VERSION = 1
 ErasedPolicy = Literal["tombstone", "error"]
@@ -55,7 +55,7 @@ class CaptureResult:
 
 @dataclass(frozen=True)
 class DecodedEnvelope:
-    """A :class:`harnesslog.Bundle` reconstructed headlessly from a ``capvault.Vault``."""
+    """A :class:`harnesslog.Bundle` reconstructed headlessly from a ``rawcask.Vault``."""
 
     bundle: Bundle
     generation: Generation
@@ -78,14 +78,14 @@ def sync_lock(vault_root: Path) -> Iterator[None]:
 
 
 def encode_segment(name: str) -> str:
-    """Encode one path/role/filename segment as a canonical capvault source segment."""
+    """Encode one path/role/filename segment as a canonical rawcask source segment."""
     if name in ("", ".", ".."):
         raise ValueError(f"cannot encode reserved segment {name!r}")
     return quote(name, safe="")
 
 
 def source_id_for(harness: Harness, path: PurePath | str) -> str:
-    """Derive a single-segment capvault source_id for ``(harness, path)``."""
+    """Derive a single-segment rawcask source_id for ``(harness, path)``."""
     p = PurePath(path)
     key = harness.key(p)
     if key is not None and key.sid not in ("", ".", ".."):

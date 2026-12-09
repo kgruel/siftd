@@ -15,10 +15,10 @@ from typing import Any
 from urllib.parse import unquote
 
 import harnesslog
-from capvault import Generation, Vault, VaultError
 from ftsvec import Embedder, VectorStore
 from ftsvec import Index as SearchIndex
 from harnesslog.decoders import HARNESSES
+from rawcask import Generation, Vault, VaultError
 
 from siftd.annotations import (
     AnnotationEvent,

@@ -1,4 +1,4 @@
-"""Atlas survey & semantic neighbours backed by ``surveysheet`` + ``ftsvec``."""
+"""Atlas survey & semantic neighbours backed by ``platmap`` + ``ftsvec``."""
 
 from __future__ import annotations
 
@@ -12,7 +12,7 @@ from collections.abc import Iterable, Sequence
 from typing import Any
 
 import numpy as np
-import surveysheet
+import platmap
 from ftsvec import Index as SearchIndex
 from ftsvec import VectorStore, doc_vectors
 from harnesslog.tree import CONTAINMENT_KINDS
@@ -33,7 +33,7 @@ def _words(items: Iterable[str], *, drop_leaf: bool = False) -> set[str]:
     out: set[str] = set()
     for it in items:
         for p in (it.strip("/").split("/")[:-1] if drop_leaf else [it]):
-            out.update(surveysheet.WORD.findall(p.lower()))
+            out.update(platmap.WORD.findall(p.lower()))
     return out
 
 
@@ -86,7 +86,7 @@ def kin_of_session(conn: sqlite3.Connection, session_id: str, *, owner: str | No
     return out
 
 
-def _describe_clusters(conn: sqlite3.Connection, sheet: surveysheet.Sheet, ids: Sequence[str], x: np.ndarray, y: np.ndarray, labels: np.ndarray, drawn: Sequence[surveysheet.DrawnCluster] | None = None) -> list[dict[str, Any]]:
+def _describe_clusters(conn: sqlite3.Connection, sheet: platmap.Sheet, ids: Sequence[str], x: np.ndarray, y: np.ndarray, labels: np.ndarray, drawn: Sequence[platmap.DrawnCluster] | None = None) -> list[dict[str, Any]]:
     pos = {cid: i for i, cid in enumerate(ids)}
     grounds = {r["id"]: (r["workspace_path"], r["harness"]) for r in conn.execute("SELECT id, workspace_path, harness FROM sessions WHERE id IN (SELECT value FROM json_each(?))", (json.dumps(list(ids)),))}
     common = _words(r[0] for r in conn.execute("SELECT DISTINCT tool_name FROM session_tools") if r[0]) | {str(r[0]).lower() for r in conn.execute("SELECT DISTINCT harness FROM sessions") if r[0]} | _words((r[0] for r in conn.execute("SELECT path FROM workspaces") if r[0]), drop_leaf=True)
@@ -106,11 +106,11 @@ def _describe_clusters(conn: sqlite3.Connection, sheet: surveysheet.Sheet, ids: 
         leaf = (ws.rstrip("/").rsplit("/", 1)[-1].lower() or None) if ws else None
         ws_info[c.id] = {"name": leaf or "unknown", "path": ws, "share": max(0.01, round(ws_n / size, 2))} if ws else None
         hs_info[c.id] = {"name": hs, "share": max(0.01, round(hs_n / size, 2))} if hs else None
-        leads[c.id] = leaf if ws and (ws_n / size) >= 0.6 and surveysheet.reads_as_name(leaf or "") else None
-        spares[c.id], strike[c.id] = [leaf, hs], set(surveysheet.WORD.findall(leaf or "")) | ({leaf} if leaf else set())
+        leads[c.id] = leaf if ws and (ws_n / size) >= 0.6 and platmap.reads_as_name(leaf or "") else None
+        spares[c.id], strike[c.id] = [leaf, hs], set(platmap.WORD.findall(leaf or "")) | ({leaf} if leaf else set())
 
-    c_terms = surveysheet.terms(sheet, docs, common=common, strike=strike, per=3)
-    c_names = surveysheet.names(c_terms, lead=leads, spare=spares)
+    c_terms = platmap.terms(sheet, docs, common=common, strike=strike, per=3)
+    c_names = platmap.names(c_terms, lead=leads, spare=spares)
     drawn_by_id = {d.id: d for d in drawn} if drawn is not None else {}
     out: list[dict[str, Any]] = []
     for c in sheet.clusters:
@@ -137,29 +137,29 @@ def _put_atlas_row(conn: sqlite3.Connection, key: str, status: str, gen: int, mo
     conn.execute("INSERT INTO atlas_cache (key, status, index_generation, model, dimension, built_at, surveyed_at, sheet_digest, sheet_blob, neighbours_digest, neighbours_blob, meta_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", (key, status, gen, model, dim, built_at, surveyed_at, s_dig, blob, n_dig, nb_blob, dump_json(meta)))
 
 
-def _load_doc_vectors(conn: sqlite3.Connection) -> tuple[dict[str, Any], surveysheet.Vectors, dict[str, int]] | None:
+def _load_doc_vectors(conn: sqlite3.Connection) -> tuple[dict[str, Any], platmap.Vectors, dict[str, int]] | None:
     row = conn.execute("SELECT model, dimension, built_at, surveyed_at, sheet_blob, meta_json FROM atlas_cache WHERE key = 'doc_vectors'").fetchone()
     if row is None or (dim := int(row["dimension"])) <= 0 or not (ids := (meta := json.loads(row["meta_json"])).get("ids")):
         return None
     mat = np.frombuffer(zlib.decompress(bytes(row["sheet_blob"])), dtype="<f4").reshape((len(ids), dim)).copy()
-    return {"model": row["model"], "dimension": dim, "built_at": row["built_at"], "surveyed_at": row["surveyed_at"]}, surveysheet.Vectors(space=f"{row['model']}@{dim}", ids=ids, matrix=mat), dict(zip(ids, meta.get("chunks") or [], strict=True))
+    return {"model": row["model"], "dimension": dim, "built_at": row["built_at"], "surveyed_at": row["surveyed_at"]}, platmap.Vectors(space=f"{row['model']}@{dim}", ids=ids, matrix=mat), dict(zip(ids, meta.get("chunks") or [], strict=True))
 
 
-def load_prior_atlas(conn: sqlite3.Connection) -> tuple[surveysheet.Sheet | None, surveysheet.Neighbours | None, str | None]:
+def load_prior_atlas(conn: sqlite3.Connection) -> tuple[platmap.Sheet | None, platmap.Neighbours | None, str | None]:
     row = conn.execute("SELECT status, surveyed_at, sheet_blob, neighbours_blob FROM atlas_cache WHERE key = 'default'").fetchone()
     if row is None or row["status"] != "ready":
         return None, None, None
-    sheet: surveysheet.Sheet | None = None
-    nb: surveysheet.Neighbours | None = None
+    sheet: platmap.Sheet | None = None
+    nb: platmap.Neighbours | None = None
     with contextlib.suppress(TypeError, ValueError):
-        sheet = surveysheet.loads(bytes(row["sheet_blob"]))
+        sheet = platmap.loads(bytes(row["sheet_blob"]))
         if row["neighbours_blob"]:
-            nb = surveysheet.loads_neighbours(bytes(row["neighbours_blob"]))
+            nb = platmap.loads_neighbours(bytes(row["neighbours_blob"]))
     return (sheet, nb, str(row["surveyed_at"])) if sheet is not None else (None, None, None)
 
 
-def build_atlas_cache(conn: sqlite3.Connection, search_idx: SearchIndex, store: VectorStore, *, built_at: str, prior_sheet: surveysheet.Sheet | None = None, prior_neighbours: surveysheet.Neighbours | None = None, prior_surveyed_at: str | None = None) -> str:
-    """Compute and store ``atlas_cache`` rows from ``ftsvec.doc_vectors`` + ``surveysheet``."""
+def build_atlas_cache(conn: sqlite3.Connection, search_idx: SearchIndex, store: VectorStore, *, built_at: str, prior_sheet: platmap.Sheet | None = None, prior_neighbours: platmap.Neighbours | None = None, prior_surveyed_at: str | None = None) -> str:
+    """Compute and store ``atlas_cache`` rows from ``ftsvec.doc_vectors`` + ``platmap``."""
     dv = doc_vectors(search_idx, store, kinds=("exchange",))
     model, gen = store.identity, search_idx.generation
     conn.execute("DELETE FROM atlas_cache WHERE key IN ('default', 'doc_vectors')")
@@ -168,12 +168,12 @@ def build_atlas_cache(conn: sqlite3.Connection, search_idx: SearchIndex, store: 
         return "empty"
     dim = int(dv.vectors.shape[1])
     space = f"{model}@{dim}"
-    vecs = surveysheet.Vectors(space=space, ids=dv.ids, matrix=dv.vectors)
+    vecs = platmap.Vectors(space=space, ids=dv.ids, matrix=dv.vectors)
 
-    placed: surveysheet.Placement | None = None
+    placed: platmap.Placement | None = None
     if prior_sheet is not None and prior_sheet.space == space and prior_sheet.dim == dim:
         with contextlib.suppress(ValueError):
-            cand = surveysheet.place(prior_sheet, vecs)
+            cand = platmap.place(prior_sheet, vecs)
             if cand.resurvey is None and len(cand.x):
                 mx, my = float(np.abs(cand.x).max()), float(np.abs(cand.y).max())
                 if mx >= my and (len(cand.ids) == 1 or max(mx, my) >= 0.9999):
@@ -183,16 +183,16 @@ def build_atlas_cache(conn: sqlite3.Connection, search_idx: SearchIndex, store: 
         placed_later = sum(1 for d in placed.disposition if d == "later")
         clusters = _describe_clusters(conn, sheet, ids_out, x_out, y_out, cl_out, drawn=placed.clusters)
     else:
-        sheet, surveyed_at, placed_later = surveysheet.survey(vecs), built_at, 0
+        sheet, surveyed_at, placed_later = platmap.survey(vecs), built_at, 0
         ids_out, x_out, y_out, cl_out = sheet.ids, sheet.x, sheet.y, sheet.cluster
         clusters = _describe_clusters(conn, sheet, ids_out, x_out, y_out, cl_out)
 
-    nb = surveysheet.nearest(vecs, ATLAS_NN, mean=sheet.mean, exclude=kin_exclude_map(conn, vecs.ids), prior=prior_neighbours)
+    nb = platmap.nearest(vecs, ATLAS_NN, mean=sheet.mean, exclude=kin_exclude_map(conn, vecs.ids), prior=prior_neighbours)
     chunk_counts = dict(zip(dv.ids, dv.chunks.tolist(), strict=True))
     meta: dict[str, Any] = {"placed_later": placed_later, "chunks_total": int(sum(chunk_counts.values())), "clusters": clusters}
     if placed_later > 0 or list(ids_out) != list(sheet.ids):
         meta["placement"] = {"ids": list(ids_out), "x": [round(float(v), 4) for v in x_out.tolist()], "y": [round(float(v), 4) for v in y_out.tolist()], "cluster": [int(v) for v in cl_out.tolist()]}
-    _put_atlas_row(conn, "default", "ready", gen, model, dim, built_at, surveyed_at, surveysheet.dumps(sheet), meta, surveysheet.dumps_neighbours(nb))
+    _put_atlas_row(conn, "default", "ready", gen, model, dim, built_at, surveyed_at, platmap.dumps(sheet), meta, platmap.dumps_neighbours(nb))
     _put_atlas_row(conn, "doc_vectors", "internal", gen, model, dim, built_at, surveyed_at, zlib.compress(np.ascontiguousarray(vecs.matrix, dtype="<f4").tobytes(), level=3), {"ids": list(vecs.ids), "chunks": [int(chunk_counts[i]) for i in vecs.ids], "dim": dim})
     return "ready"
 
@@ -209,24 +209,24 @@ def _empty_exchanges(conn: sqlite3.Connection, unplaced: Sequence[str]) -> int:
     return len(unplaced) - int(conn.execute("SELECT COUNT(*) FROM searchidx_docs d WHERE d.doc IN (SELECT value FROM json_each(?)) AND EXISTS (SELECT 1 FROM searchidx_chunks c WHERE c.doc = d.ord)", (json.dumps(list(unplaced)),)).fetchone()[0])
 
 
-def _sheet_pts(sheet: surveysheet.Sheet) -> tuple[list[str], list[float], list[float], list[int]]:
+def _sheet_pts(sheet: platmap.Sheet) -> tuple[list[str], list[float], list[float], list[int]]:
     return list(sheet.ids), [round(float(v), 4) for v in sheet.x.tolist()], [round(float(v), 4) for v in sheet.y.tolist()], [int(v) for v in sheet.cluster.tolist()]
 
 
-def _ready_atlas(conn: sqlite3.Connection, sheet: surveysheet.Sheet, nb: surveysheet.Neighbours, pts: tuple[list[str], list[float], list[float], list[int]], clusters: list[dict[str, Any]], visible: list[str], info: dict[str, Any]) -> dict[str, Any]:
+def _ready_atlas(conn: sqlite3.Connection, sheet: platmap.Sheet, nb: platmap.Neighbours, pts: tuple[list[str], list[float], list[float], list[int]], clusters: list[dict[str, Any]], visible: list[str], info: dict[str, Any]) -> dict[str, Any]:
     ids, xs, ys, cls = pts
     unplaced = [cid for cid in visible if cid not in set(ids)]
     return {
         "status": "ready",
         "index": {"built_at": info["built_at"], "model": info["model"], "dimension": info["dimension"], "conversations_indexed": len(ids), "conversations_empty": _empty_exchanges(conn, unplaced), "conversations_total": len(visible), "chunks": info["chunks"]},
-        "layout": {"method": surveysheet.METHOD, "version": surveysheet.METHOD_VERSION, "k": sheet.params.neighbours, "epochs": sheet.params.epochs, "seed": sheet.params.seed, "survey": sheet.id, "surveyed_at": info["surveyed_at"], "placed_later": info["placed_later"], "neighbours_kept": round(float(sheet.neighbours_kept), 2)},
+        "layout": {"method": platmap.METHOD, "version": platmap.METHOD_VERSION, "k": sheet.params.neighbours, "epochs": sheet.params.epochs, "seed": sheet.params.seed, "survey": sheet.id, "surveyed_at": info["surveyed_at"], "placed_later": info["placed_later"], "neighbours_kept": round(float(sheet.neighbours_kept), 2)},
         "points": {"ids": ids, "x": xs, "y": ys, "cluster": cls, "nn": [int(v) for r in nb.index.tolist() for v in r]},
         "clusters": clusters, "unplaced": {"count": len(unplaced), "ids": unplaced},
     }
 
 
-def _slice_vecs(all_v: surveysheet.Vectors, keep: list[int]) -> surveysheet.Vectors:
-    return surveysheet.Vectors(space=all_v.space, ids=[all_v.ids[i] for i in keep], matrix=all_v.matrix[keep])
+def _slice_vecs(all_v: platmap.Vectors, keep: list[int]) -> platmap.Vectors:
+    return platmap.Vectors(space=all_v.space, ids=[all_v.ids[i] for i in keep], matrix=all_v.matrix[keep])
 
 
 def read_atlas(conn: sqlite3.Connection, *, owner: str | None = None) -> dict[str, Any]:
@@ -244,7 +244,7 @@ def read_atlas(conn: sqlite3.Connection, *, owner: str | None = None) -> dict[st
     if str(row["status"]) != "ready":
         return _empty(str(row["status"]), _zero_idx(row["built_at"], row["model"], int(row["dimension"])))
     if owner is None:
-        sheet, nb, meta = surveysheet.loads(bytes(row["sheet_blob"])), surveysheet.loads_neighbours(bytes(row["neighbours_blob"])), json.loads(row["meta_json"])
+        sheet, nb, meta = platmap.loads(bytes(row["sheet_blob"])), platmap.loads_neighbours(bytes(row["neighbours_blob"])), json.loads(row["meta_json"])
         pl = meta.get("placement")
         pts = (list(pl["ids"]), list(pl["x"]), list(pl["y"]), list(pl["cluster"])) if pl else _sheet_pts(sheet)
         return _ready_atlas(conn, sheet, nb, pts, list(meta.get("clusters", [])), visible, {"built_at": row["built_at"], "surveyed_at": row["surveyed_at"], "model": row["model"], "dimension": int(row["dimension"]), "chunks": int(meta.get("chunks_total", 0)), "placed_later": int(meta.get("placed_later", 0))})
@@ -255,8 +255,8 @@ def read_atlas(conn: sqlite3.Connection, *, owner: str | None = None) -> dict[st
     if not keep:
         return _empty("empty", _zero_idx(info["built_at"], info["model"], info["dimension"]))
     sub_vecs = _slice_vecs(all_vecs, keep)
-    sheet = surveysheet.survey(sub_vecs)
-    nb = surveysheet.nearest(sub_vecs, ATLAS_NN, mean=sheet.mean, exclude=kin_exclude_map(conn, sub_vecs.ids, owner=owner))
+    sheet = platmap.survey(sub_vecs)
+    nb = platmap.nearest(sub_vecs, ATLAS_NN, mean=sheet.mean, exclude=kin_exclude_map(conn, sub_vecs.ids, owner=owner))
     return _ready_atlas(conn, sheet, nb, _sheet_pts(sheet), _describe_clusters(conn, sheet, sheet.ids, sheet.x, sheet.y, sheet.cluster), visible, {**info, "chunks": int(sum(chunk_counts.get(c, 0) for c in sheet.ids)), "placed_later": 0})
 
 
@@ -270,7 +270,7 @@ def read_related(conn: sqlite3.Connection, session_id: str, *, owner: str | None
         return {"id": session_id, "status": "no_index", "basis": ATLAS_BASIS, "index": None, "related": [], "dropped": {"duplicate": 0}}
     info, all_vecs, _ = cached
     idx_blk = {"built_at": info["built_at"], "model": info["model"]}
-    vecs: surveysheet.Vectors | None = all_vecs
+    vecs: platmap.Vectors | None = all_vecs
     if owner is not None:
         vis = set(_visible_ids(conn, owner))
         keep = [i for i, cid in enumerate(all_vecs.ids) if cid in vis]
@@ -278,5 +278,5 @@ def read_related(conn: sqlite3.Connection, session_id: str, *, owner: str | None
     if vecs is None or session_id not in vecs.row:
         return {"id": session_id, "status": "not_indexed", "basis": ATLAS_BASIS, "index": idx_blk, "related": [], "dropped": {"duplicate": 0}}
     relations = kin_of_session(conn, session_id, owner=owner)
-    rel = surveysheet.related(vecs, session_id, n, exclude=tuple(relations) if kin == "exclude" else (), collapse_at=DUPLICATE_AT)
+    rel = platmap.related(vecs, session_id, n, exclude=tuple(relations) if kin == "exclude" else (), collapse_at=DUPLICATE_AT)
     return {"id": session_id, "status": "ready", "basis": ATLAS_BASIS, "index": idx_blk, "related": [{"id": oid, "score": round(float(sc), 3), "kin": None if kin == "exclude" else relations.get(oid)} for oid, sc in rel.neighbours], "dropped": {"duplicate": rel.dropped}}

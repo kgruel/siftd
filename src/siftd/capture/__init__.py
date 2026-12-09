@@ -1,4 +1,4 @@
-"""Capture domain contract: capvault + harnesslog collector envelope."""
+"""Capture domain contract: rawcask + harnesslog collector envelope."""
 
 from __future__ import annotations
 

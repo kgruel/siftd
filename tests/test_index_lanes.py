@@ -118,8 +118,8 @@ def _make_domain_session(idx: int, domain: str, owner: str, *, parent_ext: str |
 
 
 @pytest.mark.embeddings
-def test_embeddings_vector_store_hybrid_search_and_surveysheet_atlas(tmp_path: Path) -> None:
-    """Exercise real ftsvec.VectorStore CAS reuse, hybrid/semantic search, and surveysheet atlas/related."""
+def test_embeddings_vector_store_hybrid_search_and_platmap_atlas(tmp_path: Path) -> None:
+    """Exercise real ftsvec.VectorStore CAS reuse, hybrid/semantic search, and platmap atlas/related."""
     idx = tmp_path / "index.db"
     vec_dir = tmp_path / "vectors"
     ann_dir = tmp_path / "annotations"

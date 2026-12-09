@@ -15,9 +15,9 @@ import time
 from pathlib import Path
 
 import pytest
-from capvault import Vault
 from harnesslog import assemble, discover, open_file
 from harnesslog.decoders import HARNESSES
+from rawcask import Vault
 
 from siftd.annotations import append_annotation
 from siftd.capture.vault import capture_all, capture_source, erase_source, list_primary_sources, reconstruct_bundle

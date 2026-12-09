@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # check.sh
-# DESC: Run lint + architecture ratchets + tests + Spock specs + optional lanes
+# DESC: Run lint + architecture pins + tests + Spock specs + optional lanes
 # Usage: ./dev check [-v] [--serve] [--embed] [--slow] [--all]
 # Dependencies: uv, ty, ruff, pytest, spock
 # Idempotent: Yes
@@ -10,7 +10,7 @@ usage() {
     cli_usage <<EOF
 Usage: ./dev check [-v] [--serve] [--embed] [--slow] [--all]
 
-Run lint, architecture ratchets, tests, formal specs, and optional test lanes.
+Run lint, architecture pins, tests, formal specs, and optional test lanes.
 
 Options:
   -v, --verbose  Show verbose output

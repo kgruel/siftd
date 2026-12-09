@@ -7,9 +7,9 @@ import sys
 from pathlib import Path
 from typing import Any, TextIO
 
-from faces import Caller, Faces, Failure, Op
-from faces import call as faces_call
-from faces import cli as faces_cli
+from faceplate import Caller, Faces, Failure, Op
+from faceplate import call as faceplate_call
+from faceplate import cli as faceplate_cli
 from harnesslog.decoders import HARNESSES
 
 from siftd.config import auth_config as load_auth_config
@@ -70,7 +70,7 @@ def _build_parser(catalog: Faces) -> tuple[argparse.ArgumentParser, dict[str, Op
     for op in catalog.ops:
         aliases = _OP_ALIASES.get(op.name, ())
         sub = subparsers.add_parser(op.name, aliases=aliases, help=(op.doc.splitlines()[0] if op.doc else op.name), description=op.doc, parents=[shared])
-        faces_cli.add_args(op, sub)
+        faceplate_cli.add_args(op, sub)
         ops_by_cmd[op.name] = op
         for alias in aliases:
             ops_by_cmd[alias] = op
@@ -282,9 +282,9 @@ def main(argv: list[str] | None = None, *, stdout: TextIO | None = None, stderr:
     op = ops_by_cmd[ns.command]
     raw = {k: v for k, v in vars(ns).items() if k in op.names}
     try:
-        answer = faces_call(catalog, op, raw, source="text", caller=Caller("cli", ctx))
+        answer = faceplate_call(catalog, op, raw, source="text", caller=Caller("cli", ctx))
     except Exception as exc:
-        code = faces_cli.exit_code(catalog, exc)
+        code = faceplate_cli.exit_code(catalog, exc)
         _err(exc.message if isinstance(exc, Failure) else str(exc), stderr=err)
         return code
 

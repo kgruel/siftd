@@ -1,6 +1,6 @@
 """Disposable SQLite index schema, single-door openers, and atomic swap protocol.
 
-Everything in this database is derived from durable inputs (``capvault``,
+Everything in this database is derived from durable inputs (``rawcask``,
 ``annotations/*.jsonl``, optional read-only legacy v16 ``siftd.db``, and
 ``pricing.toml``) and can be deleted and rebuilt identically at any time.
 
@@ -10,7 +10,7 @@ Schema combines:
   pure folds (economy, tools, files, turn_metrics, shell:* tags), and folded
   user annotations.
 - ``ftsvec`` search tables (``searchidx_*`` via :meth:`ftsvec.Index.ensure_schema`).
-- ``surveysheet`` cache (``atlas_cache`` storing ``sheet/v1`` and
+- ``platmap`` cache (``atlas_cache`` storing ``sheet/v1`` and
   ``neighbours/v1`` bytes plus index-generation provenance).
 
 Live serve read vs rebuild/swap safety (verified in ``specs/index_swap.spock``):
@@ -270,7 +270,7 @@ CREATE TABLE IF NOT EXISTS event_content (
     PRIMARY KEY (event_id, block_index)
 );
 
--- Cached surveysheet artifacts (sheet/v1 + neighbours/v1) paired with this index.
+-- Cached platmap artifacts (sheet/v1 + neighbours/v1) paired with this index.
 CREATE TABLE IF NOT EXISTS atlas_cache (
     key                TEXT PRIMARY KEY,          -- 'default' (or owner-scoped key if ever needed)
     status             TEXT NOT NULL,             -- ready | empty | needs_rebuild
@@ -280,9 +280,9 @@ CREATE TABLE IF NOT EXISTS atlas_cache (
     built_at           TEXT NOT NULL,             -- UTC Z
     surveyed_at        TEXT NOT NULL,             -- UTC Z
     sheet_digest       TEXT NOT NULL,
-    sheet_blob         BLOB NOT NULL,             -- surveysheet.dumps() (sheet/v1)
+    sheet_blob         BLOB NOT NULL,             -- platmap.dumps() (sheet/v1)
     neighbours_digest  TEXT,
-    neighbours_blob    BLOB,                      -- surveysheet.dumps_neighbours() (neighbours/v1)
+    neighbours_blob    BLOB,                      -- platmap.dumps_neighbours() (neighbours/v1)
     meta_json          TEXT NOT NULL DEFAULT '{}' -- clusters labels/exemplars/layout metadata
 );
 """

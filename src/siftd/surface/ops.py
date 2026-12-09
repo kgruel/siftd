@@ -1,4 +1,4 @@
-"""``faces.Op`` and ``faces.Faces`` declarations for siftd's shared command/query surface."""
+"""``faceplate.Op`` and ``faceplate.Faces`` declarations for siftd's shared command/query surface."""
 
 from __future__ import annotations
 
@@ -8,10 +8,10 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Annotated, Any, Literal
 
-from capvault import Address, Vault, VaultError
-from faces import Answer, Arg, BadInput, Caller, Faces, Failure, NotFound, Op, Unavailable, command, query
+from faceplate import Answer, Arg, BadInput, Caller, Faces, Failure, NotFound, Op, Unavailable, command, query
 from harnesslog import Harness
 from harnesslog.decoders import HARNESSES
+from rawcask import Address, Vault, VaultError
 
 from siftd import paths as siftd_paths
 from siftd.capture import vault as capture_vault
@@ -27,7 +27,7 @@ _VAULT_DEVICE_BAD_RE = re.compile(r"[^a-z0-9-]+")
 
 @dataclass(frozen=True)
 class CallContext:
-    """Host context injected via :class:`faces.Caller` (never exposed on any wire)."""
+    """Host context injected via :class:`faceplate.Caller` (never exposed on any wire)."""
 
     index_path: Path
     vault_dir: Path
@@ -122,7 +122,7 @@ def _run_rebuild(ctx: CallContext, *, atlas: bool, include_legacy: bool, default
 
 
 def translate_error(exc: Exception) -> Failure | None:
-    """Translate domain exceptions into :class:`faces.Failure`."""
+    """Translate domain exceptions into :class:`faceplate.Failure`."""
     if isinstance(exc, IndexBusyError):
         return Unavailable("index is busy; retry shortly", retry_after=1)
     if isinstance(exc, IndexUnavailableError):
@@ -141,7 +141,7 @@ def translate_error(exc: Exception) -> Failure | None:
 
 
 def build_faces(default_context: CallContext | None = None) -> Faces:
-    """Construct the siftd :class:`faces.Faces` catalog."""
+    """Construct the siftd :class:`faceplate.Faces` catalog."""
 
     def _ctx(caller: Caller) -> CallContext:
         if isinstance(caller.context, CallContext):

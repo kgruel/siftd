@@ -1,4 +1,4 @@
-"""Typed CLI, HTTP, and MCP surface built on ``faces`` and ``painted>=0.15.0``."""
+"""Typed CLI, HTTP, and MCP surface built on ``faceplate`` and ``painted>=0.15.0``."""
 
 from __future__ import annotations
 

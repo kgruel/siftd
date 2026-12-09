@@ -1,13 +1,13 @@
 """XDG Base Directory paths for rebuilt siftd.
 
 Durable data (never destroyed by rebuilding the index):
-- ``vault_dir()``       — ``~/.local/share/siftd/vault`` (capvault chunks + device manifests)
+- ``vault_dir()``       — ``~/.local/share/siftd/vault`` (rawcask chunks + device manifests)
 - ``annotations_dir()`` — ``~/.local/share/siftd/annotations`` (per-device ``<device>.jsonl``)
 - ``vectors_dir()``     — ``~/.local/share/siftd/vectors`` (ftsvec CAS VectorStore)
 - ``legacy_db_path()``  — ``~/.local/share/siftd/siftd.db`` (permanent read-only v16 archive)
 
 Disposable derived index (safe to delete and rebuild at any time):
-- ``index_db_path()``   — ``~/.local/share/siftd/index.db`` (SQLite catalog + ftsvec + surveysheet)
+- ``index_db_path()``   — ``~/.local/share/siftd/index.db`` (SQLite catalog + ftsvec + platmap)
 """
 
 from __future__ import annotations
@@ -89,7 +89,7 @@ def _config_path_override(section: str, key: str) -> Path | None:
 
 
 def vault_dir() -> Path:
-    """Return the durable capvault root (``~/.local/share/siftd/vault``)."""
+    """Return the durable rawcask root (``~/.local/share/siftd/vault``)."""
     return _config_path_override("vault", "path") or (data_dir() / "vault")
 
 

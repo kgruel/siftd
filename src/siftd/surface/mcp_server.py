@@ -1,11 +1,11 @@
-"""MCP stdio server projection over ``faces.mcp``."""
+"""MCP stdio server projection over ``faceplate.mcp``."""
 
 from __future__ import annotations
 
 from pathlib import Path
 from typing import Any
 
-from faces import Faces
+from faceplate import Faces
 
 from siftd.surface.ops import build_faces, default_call_context
 
@@ -25,9 +25,9 @@ def build_mcp_server(
     config_path: Path | None = None,
     read_only: bool = False,
 ) -> Any:
-    """Build a :class:`mcp.server.fastmcp.FastMCP` server with siftd's ``faces`` tools registered."""
+    """Build a :class:`mcp.server.fastmcp.FastMCP` server with siftd's ``faceplate`` tools registered."""
     try:
-        from faces.mcp import register
+        from faceplate.mcp import register
         from mcp.server.fastmcp import FastMCP
     except ImportError as exc:
         raise RuntimeError("MCP server requires optional MCP dependencies; install with 'uv sync --extra mcp'") from exc

@@ -30,6 +30,21 @@ wheels = [
 ]
 
 [[package]]
+name = "archpin"
+version = "0.1.0"
+source = { editable = "/home/kaygee/code/archpin" }
+
+[package.metadata]
+
+[package.metadata.requires-dev]
+dev = [
+    { name = "hypothesis", specifier = ">=6.100" },
+    { name = "pytest", specifier = ">=8.0" },
+    { name = "ruff", specifier = ">=0.4" },
+    { name = "ty" },
+]
+
+[[package]]
 name = "attrs"
 version = "26.1.0"
 source = { registry = "https://pypi.org/simple" }
@@ -89,26 +104,6 @@ wheels = [
     { url = "https://files.pythonhosted.org/packages/dd/88/32a725dcd19e3fc9ab618d00221653cc4c36531690fd39084088a3f0e108/backports_zstd-1.8.1-pp312-pypy312_pp80-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:163ccb94abb8851202462d8b884f48505cd3764c21d8def741b3acd86f87849f", size = 399080, upload-time = "2026-11-26T07:34:09.763Z" },
     { url = "https://files.pythonhosted.org/packages/c3/a2/0ae7ee93656146d70ce3adec63a8f6724aa21f6c79882fbfdf47651d61eb/backports_zstd-1.8.1-pp312-pypy312_pp80-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:59a81de734f1a10146d3b477bb26fffafce15cc7673df8d59a0b583cb442ed13", size = 417499, upload-time = "2026-11-26T07:34:11.269Z" },
     { url = "https://files.pythonhosted.org/packages/1c/12/10ef6c519eca730e7d6eebaeaef54c56902e8c7925b2d11edfe831f3f5c2/backports_zstd-1.8.1-pp312-pypy312_pp80-win_amd64.whl", hash = "sha256:33ef8a9f2fd88803ad309f9c965d51e4f2af7ec42266580a0d2778dbce0de728", size = 394948, upload-time = "2026-11-26T07:34:12.687Z" },
-]
-
-[[package]]
-name = "capvault"
-version = "0.1.0"
-source = { editable = "/home/kaygee/code/capvault" }
-dependencies = [
-    { name = "backports-zstd", marker = "python_full_version < '3.14'" },
-]
-
-[package.metadata]
-requires-dist = [{ name = "backports-zstd", marker = "python_full_version < '3.14'" }]
-
-[package.metadata.requires-dev]
-dev = [
-    { name = "hypothesis", specifier = ">=6.100" },
-    { name = "pytest", specifier = ">=8.0" },
-    { name = "pytest-xdist" },
-    { name = "ruff", specifier = ">=0.4" },
-    { name = "ty" },
 ]
 
 [[package]]
@@ -356,9 +351,9 @@ wheels = [
 ]
 
 [[package]]
-name = "faces"
+name = "faceplate"
 version = "0.1.0"
-source = { editable = "/home/kaygee/code/faces" }
+source = { editable = "/home/kaygee/code/faceplate" }
 
 [package.metadata]
 requires-dist = [{ name = "mcp", marker = "extra == 'mcp'", specifier = ">=1.30,<2" }]
@@ -1408,6 +1403,25 @@ wheels = [
 ]
 
 [[package]]
+name = "platmap"
+version = "0.1.0"
+source = { editable = "/home/kaygee/code/platmap" }
+dependencies = [
+    { name = "numpy" },
+]
+
+[package.metadata]
+requires-dist = [{ name = "numpy", specifier = ">=1.26" }]
+
+[package.metadata.requires-dev]
+dev = [
+    { name = "hypothesis", specifier = ">=6.100" },
+    { name = "pytest", specifier = ">=8.0" },
+    { name = "ruff", specifier = ">=0.8" },
+    { name = "ty" },
+]
+
+[[package]]
 name = "playwright"
 version = "1.63.0"
 source = { registry = "https://pypi.org/simple" }
@@ -1796,16 +1810,21 @@ wheels = [
 ]
 
 [[package]]
-name = "ratchets"
+name = "rawcask"
 version = "0.1.0"
-source = { editable = "/home/kaygee/code/ratchets" }
+source = { editable = "/home/kaygee/code/rawcask" }
+dependencies = [
+    { name = "backports-zstd", marker = "python_full_version < '3.14'" },
+]
 
 [package.metadata]
+requires-dist = [{ name = "backports-zstd", marker = "python_full_version < '3.14'" }]
 
 [package.metadata.requires-dev]
 dev = [
     { name = "hypothesis", specifier = ">=6.100" },
     { name = "pytest", specifier = ">=8.0" },
+    { name = "pytest-xdist" },
     { name = "ruff", specifier = ">=0.4" },
     { name = "ty" },
 ]
@@ -2014,15 +2033,15 @@ name = "siftd"
 version = "0.18.0.dev0"
 source = { editable = "." }
 dependencies = [
-    { name = "capvault" },
-    { name = "faces" },
+    { name = "faceplate" },
     { name = "ftsvec" },
     { name = "harnesslog" },
     { name = "httpx" },
     { name = "mistune" },
     { name = "numpy" },
     { name = "painted" },
-    { name = "surveysheet" },
+    { name = "platmap" },
+    { name = "rawcask" },
     { name = "tomlkit" },
 ]
 
@@ -2031,12 +2050,12 @@ browser = [
     { name = "playwright" },
 ]
 dev = [
+    { name = "archpin" },
     { name = "chardet" },
     { name = "codehygiene" },
     { name = "hypothesis" },
     { name = "pytest" },
     { name = "pytest-xdist" },
-    { name = "ratchets" },
     { name = "ruff" },
     { name = "ty" },
 ]
@@ -2063,10 +2082,10 @@ serve = [
 
 [package.metadata]
 requires-dist = [
-    { name = "capvault", editable = "/home/kaygee/code/capvault" },
+    { name = "archpin", marker = "extra == 'dev'", editable = "/home/kaygee/code/archpin" },
     { name = "chardet", marker = "extra == 'dev'", specifier = "<6" },
     { name = "codehygiene", marker = "extra == 'dev'", git = "https://github.com/brianbell-x/codehygiene.git?rev=c14c3cd9b120af89f417ba24e91aae960806cedc" },
-    { name = "faces", editable = "/home/kaygee/code/faces" },
+    { name = "faceplate", editable = "/home/kaygee/code/faceplate" },
     { name = "fastembed", marker = "extra == 'embed'" },
     { name = "fastembed", marker = "extra == 'embed-local'" },
     { name = "ftsvec", editable = "/home/kaygee/code/ftsvec" },
@@ -2082,13 +2101,13 @@ requires-dist = [
     { name = "onnxruntime", marker = "extra == 'embed'" },
     { name = "onnxruntime", marker = "extra == 'embed-local'" },
     { name = "painted", specifier = ">=0.15.0" },
+    { name = "platmap", editable = "/home/kaygee/code/platmap" },
     { name = "playwright", marker = "extra == 'browser'", specifier = "==1.63.0" },
     { name = "pyjwt", extras = ["crypto"], marker = "extra == 'serve'" },
     { name = "pytest", marker = "extra == 'dev'", specifier = ">=8.0" },
     { name = "pytest-xdist", marker = "extra == 'dev'" },
-    { name = "ratchets", marker = "extra == 'dev'", editable = "/home/kaygee/code/ratchets" },
+    { name = "rawcask", editable = "/home/kaygee/code/rawcask" },
     { name = "ruff", marker = "extra == 'dev'", specifier = ">=0.4" },
-    { name = "surveysheet", editable = "/home/kaygee/code/surveysheet" },
     { name = "tokenizers", marker = "extra == 'embed'" },
     { name = "tokenizers", marker = "extra == 'embed-local'" },
     { name = "tomlkit" },
@@ -2148,25 +2167,6 @@ dependencies = [
 sdist = { url = "https://files.pythonhosted.org/packages/48/bb/3d8757f21e9a53d9035c9eb039a777047139a16bfdbedfc7a58241c3d914/starlette-1.10.0.tar.gz", hash = "sha256:b8399098d4c1e3522734f7235dc79b1fc967f96cf139c81e0fa30479e0685f9b", size = 2734356, upload-time = "2026-10-24T15:04:12.342Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/88/2e/947cfe02def9371c07cd5bf5b6b61c829e9aecb9904db02a66cfafbc1eec/starlette-1.10.0-py3-none-any.whl", hash = "sha256:478c0ab3b4ced6e82719849c118fa406f0278a3499c1a898cd15cd31bdc38ce4", size = 80571, upload-time = "2026-10-24T15:04:10.371Z" },
-]
-
-[[package]]
-name = "surveysheet"
-version = "0.1.0"
-source = { editable = "/home/kaygee/code/surveysheet" }
-dependencies = [
-    { name = "numpy" },
-]
-
-[package.metadata]
-requires-dist = [{ name = "numpy", specifier = ">=1.26" }]
-
-[package.metadata.requires-dev]
-dev = [
-    { name = "hypothesis", specifier = ">=6.100" },
-    { name = "pytest", specifier = ">=8.0" },
-    { name = "ruff", specifier = ">=0.8" },
-    { name = "ty" },
 ]
 
 [[package]]

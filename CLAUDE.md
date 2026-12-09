@@ -1,15 +1,15 @@
 # siftd (clean rebuild)
 
 Personal LLM session capture and analytics built on 6 standalone libraries:
-`capvault` (raw capture vault), `harnesslog` (8 log decoders + `Follower`),
-`ftsvec` (SQLite FTS5 + CAS vectors), `surveysheet` (2-D atlas + incremental neighbours),
-`faces` (typed CLI/HTTP/MCP surface), and `ratchets` (architecture tests).
+`rawcask` (raw capture vault), `harnesslog` (8 log decoders + `Follower`),
+`ftsvec` (SQLite FTS5 + CAS vectors), `platmap` (2-D atlas + incremental neighbours),
+`faceplate` (typed CLI/HTTP/MCP surface), and `archpin` (architecture tests).
 
 ## Architecture
 
 Durable state is separated from the disposable SQLite index:
-- **Durable:** `vault/` (`capvault`), `annotations/<device>.jsonl` (per-device append-only edge log), `vectors/` (`ftsvec.VectorStore`), optional read-only legacy v16 `siftd.db`.
-- **Disposable:** `index.db` — SQLite catalog + pure folds + `ftsvec` `searchidx_*` + `surveysheet` `atlas_cache`. Rebuilt cleanly via staging DB + atomic swap (`finalize_and_swap_index`, `DELETE` journal mode, `index.db.lock` + pre-swap annotation replay).
+- **Durable:** `vault/` (`rawcask`), `annotations/<device>.jsonl` (per-device append-only edge log), `vectors/` (`ftsvec.VectorStore`), optional read-only legacy v16 `siftd.db`.
+- **Disposable:** `index.db` — SQLite catalog + pure folds + `ftsvec` `searchidx_*` + `platmap` `atlas_cache`. Rebuilt cleanly via staging DB + atomic swap (`finalize_and_swap_index`, `DELETE` journal mode, `index.db.lock` + pre-swap annotation replay).
 
 ```
 src/siftd/
@@ -19,11 +19,11 @@ src/siftd/
 ├── pricing.py      # pricing.toml loader + exact (model, serving) -> (model, creator) -> None rules
 ├── annotations.py  # Per-device append-only annotations.jsonl + commutative LWW fold
 ├── data/           # pricing.toml (lifted verbatim)
-├── capture/        # capvault + harnesslog collector envelope, flock -s vault.json sync, erase
+├── capture/        # rawcask + harnesslog collector envelope, flock -s vault.json sync, erase
 ├── legacy/         # Read-only v16 siftd.db -> harnesslog models (exact pre-v13 NULL-sequence order)
 ├── index/          # schema.py (locked), pure folds, rebuild/swap, read-only query API
 ├── peek/           # Live session introspection via public harnesslog.Follower / Cursor ONLY
-├── surface/        # faces.Op / Faces catalog, painted>=0.15.0 renderers, MCP stdio
+├── surface/        # faceplate.Op / Faces catalog, painted>=0.15.0 renderers, MCP stdio
 ├── cli/            # Thin CLI entrypoint (`siftd = "siftd.cli:main"`)
 └── serve/          # Litestar JSON API (13 Sieve routes + health + /auth/config) + auth.py + ui_static.py + static/oidc.js
 ui/                 # Sieve web frontend (Exact, untouched); served via `siftd serve --ui ui/dist`
@@ -32,7 +32,7 @@ specs/              # Spock formal protocol specs (`./dev spec`)
 
 ## Non-negotiable invariants (enforced by `tests/architecture/` + `specs/`)
 
-- **Acyclic 8-layer DAG** (`ratchets.layers`): `core` <- `capture`/`legacy`/`peek` <- `index` <- `surface` <- `serve`/`cli`.
+- **Acyclic 8-layer DAG** (`archpin.layers`): `core` <- `capture`/`legacy`/`peek` <- `index` <- `surface` <- `serve`/`cli`.
 - **Single-door SQLite opens:** only `siftd.index.schema` (and read-only `siftd.legacy.reader`) call `sqlite3.connect`. `cli`, `serve`, `surface`, `peek`, and `capture` never import `sqlite3`.
 - **Single-door auth:** `siftd.serve.auth` is lifted verbatim; only it reads `request.user`/`caller()`. Every data route in `serve/routes.py` calls `owner_filter(request, Access.READ | Access.ANNOTATE)` and stays in `tests/architecture/test_serve_routes.py`.
 - **Zero decoder internals in `peek`:** use only public `harnesslog` (`Follower`, `Cursor`, `discover`, `open_file`, `assemble`, `harnesslog.decoders.HARNESSES`).
@@ -49,7 +49,7 @@ specs/              # Spock formal protocol specs (`./dev spec`)
 ./dev test-embed     # Embeddings lane
 ./dev spec           # Spock formal specs in specs/
 ./dev hygiene        # Advisory structural readability scan (codehygiene, non-blocking)
-./dev check          # Lint + ratchets arch + tests + Spock specs
+./dev check          # Lint + archpin arch + tests + Spock specs
 ./dev check --all    # ...plus serve, embed, slow lanes
 ./dev ui             # Build Sieve web UI in ui/
 ```

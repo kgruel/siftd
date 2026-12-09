@@ -9,14 +9,14 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from urllib.parse import unquote
 
-import capvault._zstd as cap_zstd
 import pytest
-from capvault import Address, Vault, VaultError
+import rawcask._zstd as rawcask_zstd
 from harnesslog import Line, assemble, cache_key, open_file
 from harnesslog.decoders import claude_code, vscode
 from hypothesis import assume, given, settings
 from hypothesis import strategies as st
 from hypothesis.stateful import RuleBasedStateMachine, invariant, precondition, rule
+from rawcask import Address, Vault, VaultError
 
 from siftd.capture import (
     capture_source,
@@ -34,7 +34,7 @@ from siftd.capture import (
 
 @given(seg=st.text(min_size=1, max_size=60).filter(lambda s: s not in (".", "..")))
 @settings(max_examples=120)
-def test_encode_segment_roundtrip_and_capvault_validity(seg: str) -> None:
+def test_encode_segment_roundtrip_and_rawcask_validity(seg: str) -> None:
     encoded = encode_segment(seg)
     assert "/" not in encoded
     assert Address("dev", encoded).source == encoded
@@ -118,7 +118,7 @@ def test_lines_erasure_subsets_preserve_offsets_purge_secrets_and_distinct_keys(
         vault_b = Vault(dst_root, device="analyzer")
 
         # Every erased line's secret is physically purged from all chunks
-        all_chunk_bytes = b"".join(cap_zstd.decompress(p.read_bytes()) for p in (dst_root / "chunks").glob("*/*.zst"))
+        all_chunk_bytes = b"".join(rawcask_zstd.decompress(p.read_bytes()) for p in (dst_root / "chunks").glob("*/*.zst"))
         for line_no in to_erase:
             assert secrets[line_no].encode() not in all_chunk_bytes
 
@@ -243,7 +243,7 @@ class CaptureEraseHeadlessMachine(RuleBasedStateMachine):
     @rule()
     @precondition(lambda self: len(self.live_lines) >= 2)
     def truncate_cc_file(self) -> None:
-        # Shrink file by 1 line (forces capvault to fork a new generation on next capture)
+        # Shrink file by 1 line (forces rawcask to fork a new generation on next capture)
         self.live_lines.pop()
         self.live_secrets.pop()
         self.live_tail = b""
@@ -273,7 +273,7 @@ class CaptureEraseHeadlessMachine(RuleBasedStateMachine):
         if gen_model is None:
             gen_model = _GenModel()
             self.cc_gens[gno] = gen_model
-        # With force=True, capvault seals every complete line plus any partial tail
+        # With force=True, rawcask seals every complete line plus any partial tail
         gen_model.complete_lines = list(self.live_lines)
         gen_model.partial_tail = self.live_tail
         gen_model.line_secrets = {i + 1: sec for i, sec in enumerate(self.live_secrets)}
@@ -317,7 +317,7 @@ class CaptureEraseHeadlessMachine(RuleBasedStateMachine):
             )
             if not still_live:
                 for zst in (self.vault_root / "chunks").glob("*/*.zst"):
-                    assert secret not in cap_zstd.decompress(zst.read_bytes())
+                    assert secret not in rawcask_zstd.decompress(zst.read_bytes())
 
     @rule()
     @precondition(
