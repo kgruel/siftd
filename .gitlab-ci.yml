@@ -38,6 +38,8 @@ image:build:
     - docker login -u "$CI_REGISTRY_USER" -p "$CI_REGISTRY_PASSWORD" "$CI_REGISTRY"
     - |
       docker build \
+        --build-arg UI_MODE=exact \
+        ${EXACT_BUILDER:+--build-arg "EXACT_BUILDER=${EXACT_BUILDER}"} \
         --cache-from "${CI_REGISTRY_IMAGE}:latest" \
         --tag "${CI_REGISTRY_IMAGE}:latest" \
         --tag "${CI_REGISTRY_IMAGE}:${CI_COMMIT_SHORT_SHA}" \

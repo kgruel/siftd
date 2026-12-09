@@ -1,5 +1,5 @@
 # Build context hygiene for the production Dockerfile.
-# The builder only needs pyproject.toml, README.md, src/, plugin/.
+# The builder needs pyproject.toml, README.md, src/, plugin/, and ui/ sources.
 # Everything else is noise (and some of it is large or sensitive).
 
 .git
@@ -19,6 +19,18 @@
 dist
 build
 *.egg-info
+
+# Web UI build outputs, caches, and test/tool scaffolding (ui/ sources stay in context)
+ui/dist
+ui/dist.*
+ui/target
+ui/.exact
+ui/node_modules
+ui/tests
+ui/tools
+ui/HANDOFF.md
+ui/app.contract.d.ts
+ui/.env.local
 
 # Tests + dev scaffolding (not needed in the image)
 tests

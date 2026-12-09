@@ -16,6 +16,27 @@
 # source the same way; this is its productionized sibling (non-root,
 # multi-stage, healthcheck, OCI labels).
 
+# Optional Sieve web UI stage (ui/, built with Exact):
+#   UI_MODE=none  (default): skips the Exact builder so public `docker build .`
+#                            has zero tailnet dependency; /opt/siftd-ui is empty.
+#   UI_MODE=exact (homelab): builds ui/ into /opt/siftd-ui using the pre-warmed
+#                            exact-builder image (enable with serve.ui_dir = "/opt/siftd-ui").
+ARG UI_MODE=none
+ARG EXACT_BUILDER=registry.gruel.network/gruel/gruel.network/exact-builder:bb94e796
+
+# ---- ui-builder (optional) -------------------------------------------------
+FROM python:3.13-slim AS ui-none
+RUN mkdir -p /ui-dist
+
+FROM ${EXACT_BUILDER} AS ui-exact
+WORKDIR /src/ui
+COPY ui/ ./
+RUN env -u SIFTD_API EXACT=/opt/exact EXACT_FEEDBACK=0 \
+    bun exact.mjs web-build --out /ui-dist \
+    && chmod -R a+rX /ui-dist
+
+FROM ui-${UI_MODE} AS ui-assets
+
 # ---- builder ---------------------------------------------------------------
 FROM python:3.13-slim AS builder
 
@@ -48,6 +69,7 @@ RUN apt-get update \
     && useradd -r -u 10001 -s /usr/sbin/nologin siftd
 
 COPY --from=builder /opt/venv /opt/venv
+COPY --from=ui-assets /ui-dist /opt/siftd-ui
 
 ENV PATH="/opt/venv/bin:$PATH" \
     HOME=/var/lib/siftd \
