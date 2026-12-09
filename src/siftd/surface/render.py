@@ -222,6 +222,34 @@ def _fmt_num(val: Any, kind: str) -> str:
         return str(val)
 
 
+def _fmt_tool_bullet(blk: Mapping[str, Any]) -> str:
+    name = blk.get("name") or blk.get("tool_name") or "tool"
+    count = blk.get("count")
+    times = f" x{count}" if isinstance(count, int) and count > 1 else ""
+    suffix = f" ({blk['status']})" if blk.get("status") else ""
+    return f"- Tool `{name}`{times}{suffix}"
+
+
+def _md_narrative_block(blk: Mapping[str, Any], lines: list[str]) -> None:
+    bt = blk.get("type")
+    if bt == "tool_call":
+        lines.append(_fmt_tool_bullet(blk))
+        return
+    if bt == "tool_calls" and isinstance(blk.get("tools"), list):
+        lines.extend(_fmt_tool_bullet(t) for t in blk["tools"] if isinstance(t, Mapping))
+        return
+    body = blk.get("content") or blk.get("text")
+    if not body:
+        return
+    txt = str(body).strip()
+    if bt == "text":
+        lines.extend([txt, ""])
+    elif bt == "thinking":
+        lines.extend(["<details><summary>Thinking</summary>", "", txt, "", "</details>", ""])
+    elif bt in ("tool_result", "tool_output"):
+        lines.extend(["```", txt, "```", ""])
+
+
 def _md_conversation(conv: Mapping[str, Any]) -> str:
     cid = conv.get("id", "unknown")
     lines = [f"# {conv.get('workspace') or conv.get('workspace_path') or cid}", ""]
@@ -240,15 +268,8 @@ def _md_conversation(conv: Mapping[str, Any]) -> str:
         if isinstance(narrative, list) and narrative:
             lines.extend(["### Assistant", ""])
             for blk in narrative:
-                bt = blk.get("type")
-                if bt == "text" and blk.get("text"):
-                    lines.extend([str(blk["text"]).strip(), ""])
-                elif bt == "thinking" and blk.get("text"):
-                    lines.extend(["<details><summary>Thinking</summary>", "", str(blk["text"]).strip(), "", "</details>", ""])
-                elif bt == "tool_call":
-                    name = blk.get("name") or blk.get("tool_name") or "tool"
-                    suffix = f" ({blk['status']})" if blk.get("status") else ""
-                    lines.append(f"- Tool `{name}`{suffix}")
+                if isinstance(blk, Mapping):
+                    _md_narrative_block(blk, lines)
             lines.append("")
         elif resp := (turn.get("response") or turn.get("response_text")):
             lines.extend(["### Assistant", "", str(resp).strip(), ""])
@@ -263,6 +284,14 @@ def _md_table(headers: Sequence[str], align: Sequence[str], rows: Sequence[Seque
     return "\n".join(out)
 
 
+def _hit_workspace(hit: Mapping[str, Any]) -> str:
+    ws = hit.get("workspace")
+    if ws:
+        return str(ws)
+    conv = hit.get("conversation")
+    return str(conv.get("workspace") or "") if isinstance(conv, Mapping) else ""
+
+
 def _md_search(payload: Mapping[str, Any]) -> str:
     lines = [f"# Search: {payload.get('q') or payload.get('query') or ''} ({payload.get('mode') or 'auto'})", ""]
     results = payload.get("results") or []
@@ -271,7 +300,8 @@ def _md_search(payload: Mapping[str, Any]) -> str:
     for idx, hit in enumerate(results, start=1):
         cid = hit.get("conversation_id") or hit.get("id") or ""
         score = hit.get("max_score", hit.get("score"))
-        meta = (f" ({float(score):.3f})" if isinstance(score, (int, float)) else "") + (f" — {hit['workspace']}" if hit.get("workspace") else "")
+        ws = _hit_workspace(hit)
+        meta = (f" ({float(score):.3f})" if isinstance(score, (int, float)) else "") + (f" — {ws}" if ws else "")
         lines.append(f"{idx}. `{cid}`{meta}")
         if ex := str(hit.get("best_excerpt") or hit.get("excerpt") or hit.get("text") or "").strip():
             lines.append(f"   > {ex.replace(chr(10), ' ')}")
@@ -400,7 +430,8 @@ def _terminal_search(payload: Mapping[str, Any]) -> Block:
     for hit in results:
         cid = str(hit.get("conversation_id") or hit.get("id") or "")[:12]
         score = hit.get("max_score", hit.get("score"))
-        meta = (f" {float(score):.3f}" if isinstance(score, (int, float)) else "") + (f"  {hit['workspace']}" if hit.get("workspace") else "")
+        ws = _hit_workspace(hit)
+        meta = (f" {float(score):.3f}" if isinstance(score, (int, float)) else "") + (f"  {ws}" if ws else "")
         lines.append(_line((cid, _LABEL), (meta, _DIM)))
         if ex := str(hit.get("best_excerpt") or hit.get("excerpt") or hit.get("text") or "").strip():
             lines.append(_line((f"  {ex.replace(chr(10), ' ')}", _PLAIN)))
