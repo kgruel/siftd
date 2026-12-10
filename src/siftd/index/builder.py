@@ -1,4 +1,14 @@
-"""Disposable index builder: vault + legacy v16 DB + annotations -> staged DB + atomic swap."""
+"""Disposable index builder: full staged rebuild + swap, incremental locked in-place updates, and tag mutations.
+
+Full rebuilds (:func:`rebuild_index`) stream vault + legacy v16 DB + annotations
+into a staging database and atomically publish it via :func:`finalize_and_swap_index`
+(recovering any hot rollback journal into its owning inode before ``os.replace``).
+Incremental updates (:func:`update_index`) and live tag mutations
+(:func:`apply_tag_mutation`) serialize on ``index_write_lock``, recover any hot
+rollback journal into its owning inode first, and apply a single ``DELETE``-mode
+transaction (falling back to full rebuild on global invalidation or concurrent
+``inc_state`` movement).
+"""
 
 from __future__ import annotations
 
@@ -13,7 +23,7 @@ import threading
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 from urllib.parse import unquote
 
 import harnesslog
@@ -36,16 +46,10 @@ from siftd.config import device_name as default_device_name
 from siftd.ids import annotation_edge_ref, canonical_sid, session_id, session_ref
 from siftd.index import schema as idx_schema
 from siftd.index._atlas import build_atlas_cache, load_prior_atlas
-from siftd.index._db import IndexUnavailableError, resolve_session_row
+from siftd.index._db import IndexBusyError, IndexUnavailableError, is_sqlite_busy, resolve_session_row
 from siftd.index._rules import safe_utc_z
 from siftd.index.folds import FoldedSession, fold_conversation
-from siftd.index.schema import (
-    finalize_and_swap_index,
-    index_write_lock,
-    open_index_ro,
-    open_index_rw,
-    open_staging_index,
-)
+from siftd.index.schema import finalize_and_swap_index, open_staging_index
 from siftd.pricing import PriceEntry, PricingTable, load_pricing_reference
 
 if TYPE_CHECKING:
@@ -695,7 +699,7 @@ def _load_prior_atlas_if_needed(
     if not (build_atlas and vectors_dir is not None and embedder is not None and index_path.is_file()):
         return None, None, None
     with contextlib.suppress(sqlite3.DatabaseError, OSError):
-        ro = open_index_ro(index_path)
+        ro = idx_schema.open_index_ro(index_path)
         try:
             return load_prior_atlas(ro)
         finally:
@@ -1017,21 +1021,27 @@ class _UpsertOp:
     old_owners: tuple[str, ...]
 
 
-def _read_index_meta_ro(index_path: Path) -> tuple[int | None, dict[str, str]] | None:
+def _read_index_meta_ro(
+    index_path: Path,
+) -> tuple[Literal["ok", "hot_journal", "unavailable"], tuple[int, dict[str, str]] | None]:
     if not index_path.is_file():
-        return None
+        return "unavailable", None
     try:
-        ro = open_index_ro(index_path)
+        ro = idx_schema.open_index_ro(index_path)
         try:
             ver = idx_schema.read_schema_version(ro)
             if ver is None:
-                return None
+                return "unavailable", None
             meta = {str(r["key"]): str(r["value"]) for r in ro.execute("SELECT key, value FROM index_meta")}
-            return ver, meta
+            return "ok", (ver, meta)
         finally:
             ro.close()
+    except sqlite3.OperationalError as exc:
+        if idx_schema.is_hot_journal_error(exc, index_path):
+            return "hot_journal", None
+        return "unavailable", None
     except (sqlite3.DatabaseError, OSError):
-        return None
+        return "unavailable", None
 
 
 def _fast_noop_result(
@@ -1045,7 +1055,7 @@ def _fast_noop_result(
     build_atlas: bool,
 ) -> RebuildResult | None:
     try:
-        ro = open_index_ro(index_path)
+        ro = idx_schema.open_index_ro(index_path)
         try:
             existing_tags = _read_existing_session_tags(ro)
             desired_tags = _compute_desired_tags(
@@ -1265,7 +1275,7 @@ def _pre_embed_chunks(index_path: Path, vectors_dir: Path | None, embedder: Embe
     winning_folded: list[FoldedSession] = [folded for _, folded in plan.to_upsert]
     cached_shas: set[bytes] = set()
     with contextlib.suppress(sqlite3.DatabaseError, OSError):
-        ro = open_index_ro(index_path)
+        ro = idx_schema.open_index_ro(index_path)
         try:
             up_sids = [folded.session_id for _, folded in plan.to_upsert]
             existing_rows = {
@@ -1786,20 +1796,28 @@ def _commit_phase2_under_lock(
     db_id: str,
     expected_stamp: str,
 ) -> RebuildResult | None:
-    with index_write_lock(index_path):
-        reloaded = _read_index_meta_ro(index_path)
-        if reloaded is None:
-            return None
-        ver_now, meta_now = reloaded
-        if (
-            ver_now != idx_schema.INDEX_SCHEMA_VERSION
-            or meta_now.get("fold_version") != str(FOLD_VERSION)
-            or meta_now.get("build_stamp") != expected_stamp
-            or meta_now.get("inc_state") != meta0.get("inc_state")
-        ):
-            return None
-        conn = open_index_rw(index_path)
+    with idx_schema.index_write_lock(index_path):
         try:
+            idx_schema.recover_hot_journal(index_path)
+        except (sqlite3.DatabaseError, OSError):
+            return None
+        if not index_path.is_file():
+            return None
+        try:
+            conn = idx_schema.open_index_rw(index_path, ensure_schema=False)
+        except (sqlite3.DatabaseError, OSError):
+            return None
+        try:
+            ver_now = idx_schema.read_schema_version(conn)
+            if ver_now != idx_schema.INDEX_SCHEMA_VERSION:
+                return None
+            meta_now = {str(r["key"]): str(r["value"]) for r in conn.execute("SELECT key, value FROM index_meta")}
+            if (
+                meta_now.get("fold_version") != str(FOLD_VERSION)
+                or meta_now.get("build_stamp") != expected_stamp
+                or meta_now.get("inc_state") != meta0.get("inc_state")
+            ):
+                return None
             result = _apply_phase2_incremental(
                 conn,
                 plan=plan,
@@ -1861,8 +1879,18 @@ def update_index(
     )
 
     # Phase 0 (no lock): check schema, fold version, build stamp, and inc_state.
-    loaded = _read_index_meta_ro(index_path)
-    if loaded is None:
+    # On hot rollback journal, recover under index_write_lock and re-read before releasing so we
+    # continue incrementally when the recovered index is valid instead of falling back to full rebuild.
+    status0, loaded = _read_index_meta_ro(index_path)
+    if status0 == "hot_journal":
+        with idx_schema.index_write_lock(index_path):
+            try:
+                idx_schema.recover_hot_journal(index_path)
+            except (sqlite3.DatabaseError, OSError):
+                status0, loaded = "unavailable", None
+            else:
+                status0, loaded = _read_index_meta_ro(index_path)
+    if status0 != "ok" or loaded is None:
         return _fallback()
     ver0, meta0 = loaded
     inc_state = _parse_inc_state(meta0.get("inc_state"))
@@ -2065,9 +2093,15 @@ def apply_tag_mutation(
         raise ValueError(f"unsupported tag action: {eff_action!r}")
     if not index_path.is_file():
         raise IndexUnavailableError("index database not found")
-    with index_write_lock(index_path):
-        conn = open_index_rw(index_path)
+    with idx_schema.index_write_lock(index_path):
+        conn: sqlite3.Connection | None = None
         try:
+            idx_schema.recover_hot_journal(index_path)
+            if not index_path.is_file():
+                raise IndexUnavailableError(f"index not found: {index_path}")
+            conn = idx_schema.open_index_rw(index_path, ensure_schema=False)
+            if idx_schema.read_schema_version(conn) is None:
+                raise IndexUnavailableError("index database is uninitialized")
             if eff_action in ("apply", "remove"):
                 result = _mutate_entity_tags(conn, annotations_dir, device, actor, eff_action, entity_id, tags, owner)
             else:
@@ -2076,8 +2110,23 @@ def apply_tag_mutation(
                 )
             conn.commit()
             return result
+        except sqlite3.OperationalError as exc:
+            if conn is not None:
+                with contextlib.suppress(sqlite3.Error):
+                    conn.rollback()
+            if is_sqlite_busy(exc):
+                raise IndexBusyError("index database is busy") from exc
+            raise IndexUnavailableError("index database is unreadable") from exc
+        except sqlite3.DatabaseError as exc:
+            if conn is not None:
+                with contextlib.suppress(sqlite3.Error):
+                    conn.rollback()
+            raise IndexUnavailableError("index database is unreadable") from exc
         except BaseException:
-            conn.rollback()
+            if conn is not None:
+                with contextlib.suppress(sqlite3.Error):
+                    conn.rollback()
             raise
         finally:
-            conn.close()
+            if conn is not None:
+                conn.close()

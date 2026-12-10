@@ -1,0 +1,536 @@
+// Formal protocol specification of locked in-place SQLite index updates
+// (`update_index` Phase 2 and `apply_tag_mutation`) racing against staged
+// full rebuild + atomic `os.replace` swap (`finalize_and_swap_index`),
+// read-only `siftd serve` queries (`open_index_ro`), and process SIGKILL
+// crashes that leave a path-bound hot rollback journal (`index.db-journal`).
+//
+// Faithful to src/siftd/index/schema.py (`open_index_ro`, `open_index_rw`,
+// `recover_hot_journal`, `finalize_and_swap_index`, `index_write_lock`) and
+// src/siftd/index/builder.py (`update_index`, `apply_tag_mutation`).
+//
+// Core crash-safety invariant:
+//   A rollback journal is bound to a filesystem PATH, not an inode. Under
+//   `index_write_lock`, any leftover `<live>-journal` MUST be recovered into
+//   its owning inode before any read-write operation or `os.replace` touches
+//   `<live>`. Never swap a new inode next to an old inode's journal, and never
+//   unlink `<live>-journal` without first recovering `<live>`.
+//
+// Models:
+//   - safe_inplace_and_swap:               recover-then-swap + Phase 0/2/tag recovery +
+//                                          inc_state re-check under lock + lock serialization -> SAFE
+//   - bug_swap_leaves_hot_journal:         os.replace without recover_hot_journal -> F1 corruption -> FAILS
+//   - bug_unlink_journal_without_recovery: unlink -journal without recovering -> torn file -> FAILS
+//   - bug_no_inc_state_recheck:            Phase 2 skips inc_state check under lock -> lost update -> FAILS
+//   - bug_unserialized_inplace_writers:    in-place writers skip index_write_lock -> corruption -> FAILS
+
+const MAX_INODES: Int;
+const MAX_VERSIONS: Int;
+
+// Protocol toggles (safe defaults in safe_inplace_and_swap).
+const RECOVER_BEFORE_SWAP: Bool;        // true: finalize_and_swap_index calls recover_hot_journal before os.replace
+const UNLINK_WITHOUT_RECOVERY: Bool;    // false: never unlink -journal without first rolling it back into live_path
+const CHECK_INC_STATE_UNDER_LOCK: Bool; // true: Phase 2 re-verifies inc_state under index_write_lock
+const LOCK_INPLACE_WRITERS: Bool;       // true: updater and tag_writer acquire index_write_lock
+
+type Inode = 0..MAX_INODES;
+
+struct Journal {
+    owner_ino: Inode,
+    saved_ver: Int,
+}
+
+struct DbInode {
+    committed: Int,
+    dirty: Bool,
+    corrupted: Bool,
+    torn: Bool,
+}
+
+type LockHolder =
+    | Unlocked
+    | LockUpdater
+    | LockTagWriter
+    | LockRebuilder
+
+type ReaderPc =
+    | ReaderIdle
+    | ReaderOpen { fd: Inode, snap_ver: Int, saw_bad: Bool }
+
+type UpdaterPc =
+    | UpdIdle
+    | UpdPlanned { base_ver: Int }
+    | UpdDirty { base_ver: Int, target_ino: Inode }
+
+type TagPc =
+    | TagIdle
+    | TagDirty { target_ino: Inode }
+
+type RebuildPc =
+    | RebuildIdle
+    | RebuildStaging
+    | RebuildLocked
+    | RebuildReady
+
+struct State {
+    inodes: Map<Inode, DbInode>,
+    dir_entry: Inode,
+    next_ino: Int,
+    next_ver: Int,
+
+    // Path-bound rollback journal at `<live_path>-journal`.
+    journal: Option<Journal>,
+
+    // Set true if an incremental or tag write clobbers a concurrent update or unlinked inode.
+    lost_update: Bool,
+
+    lock: LockHolder,
+    reader: ReaderPc,
+    updater: UpdaterPc,
+    tag_writer: TagPc,
+    rebuilder: RebuildPc,
+}
+
+// SQLite hot-journal rollback semantics: applying a rollback journal to its own
+// inode restores the clean pre-crash version; applying a journal whose owner_ino
+// differs from the current file at `<live_path>` corrupts the file (F1).
+fn apply_journal(db: DbInode, cur: Inode, journal: Option<Journal>) -> DbInode {
+    match journal {
+        None => db,
+        Some(j) =>
+            if j.owner_ino == cur {
+                DbInode {
+                    committed: j.saved_ver,
+                    dirty: false,
+                    corrupted: db.corrupted,
+                    torn: db.torn,
+                }
+            } else {
+                DbInode {
+                    committed: db.committed,
+                    dirty: false,
+                    corrupted: true,
+                    torn: db.torn,
+                }
+            },
+    }
+}
+
+// In DELETE mode, SQLite EXCLUSIVE locks (writes & hot-journal recovery) wait
+// until no active SHARED reader holds `ino`.
+fn no_reader_on(reader: ReaderPc, ino: Inode) -> Bool {
+    match reader {
+        ReaderIdle => true,
+        ReaderOpen { fd, snap_ver, saw_bad } => {
+            let _ = (snap_ver, saw_bad);
+            fd != ino
+        },
+    }
+}
+
+impl State {
+    action init() -> State {
+        let db0 = DbInode { committed: 0, dirty: false, corrupted: false, torn: false };
+        State {
+            inodes: { 0 -> db0 },
+            dir_entry: 0,
+            next_ino: 1,
+            next_ver: 1,
+            journal: None,
+            lost_update: false,
+            lock: Unlocked,
+            reader: ReaderIdle,
+            updater: UpdIdle,
+            tag_writer: TagIdle,
+            rebuilder: RebuildIdle,
+        }
+    }
+
+    // --- Live read-only reader (`open_index_ro`) ---
+    // If `<live>-journal` exists, `mode=ro` fails transiently with SQLITE_READONLY_ROLLBACK
+    // and never exposes uncommitted pages. Otherwise it opens `dir_entry` cleanly.
+
+    action reader_open(self) -> State {
+        require self.reader == ReaderIdle;
+        require self.journal == None;
+        let fd = self.dir_entry;
+        let db = self.inodes[fd];
+        let saw_bad = db.dirty || db.corrupted || db.torn;
+        Self {
+            ..self,
+            reader: ReaderOpen { fd, snap_ver: db.committed, saw_bad },
+        }
+    }
+
+    action reader_finish(self) -> State {
+        require let ReaderOpen { fd, snap_ver, saw_bad } = self.reader;
+        let _ = (fd, snap_ver, saw_bad);
+        Self { ..self, reader: ReaderIdle }
+    }
+
+    // --- Incremental updater (`update_index`: Phase 0 -> Phase 1 -> Phase 2) ---
+
+    // Phase 0 (no lock, clean index): read `inc_state` version and plan unlocked Phase 1.
+    action update_plan(self) -> State {
+        require self.updater == UpdIdle;
+        require self.journal == None;
+        let db = self.inodes[self.dir_entry];
+        require !db.dirty && !db.corrupted && !db.torn;
+        Self {
+            ..self,
+            updater: UpdPlanned { base_ver: db.committed },
+        }
+    }
+
+    // Phase 0 (hot journal): take `index_write_lock`, recover `<live>-journal` into
+    // `dir_entry`, read `inc_state` before releasing lock, and continue incrementally.
+    action update_phase0_recover(self) -> State {
+        require self.updater == UpdIdle;
+        require self.journal != None;
+        require !LOCK_INPLACE_WRITERS || self.lock == Unlocked;
+        let cur = self.dir_entry;
+        require no_reader_on(self.reader, cur);
+        let recovered = apply_journal(self.inodes[cur], cur, self.journal);
+        let in_flight_conflict = match self.tag_writer {
+            TagIdle => false,
+            TagDirty { target_ino } => target_ino == cur,
+        };
+        let final_db = DbInode {
+            committed: recovered.committed,
+            dirty: recovered.dirty,
+            corrupted: recovered.corrupted || in_flight_conflict,
+            torn: recovered.torn,
+        };
+        Self {
+            ..self,
+            inodes: self.inodes.update(cur, final_db),
+            journal: None,
+            updater: UpdPlanned { base_ver: final_db.committed },
+        }
+    }
+
+    // Phase 2 begin (under `index_write_lock`): recover hot journal first, re-verify
+    // `inc_state` (falling back to full rebuild if it moved), else start single DELETE tx.
+    action update_begin_phase2(self) -> State {
+        require let UpdPlanned { base_ver } = self.updater;
+        require !LOCK_INPLACE_WRITERS || self.lock == Unlocked;
+        require self.next_ver <= MAX_VERSIONS;
+        let cur = self.dir_entry;
+        require no_reader_on(self.reader, cur);
+        let recovered = apply_journal(self.inodes[cur], cur, self.journal);
+        let conflict = match self.tag_writer {
+            TagIdle => false,
+            TagDirty { target_ino } => target_ino == cur,
+        };
+        if CHECK_INC_STATE_UNDER_LOCK && recovered.committed != base_ver {
+            // inc_state moved concurrently: abort Phase 2 and fall back cleanly outside lock.
+            let clean_db = DbInode {
+                committed: recovered.committed,
+                dirty: recovered.dirty,
+                corrupted: recovered.corrupted || conflict,
+                torn: recovered.torn,
+            };
+            Self {
+                ..self,
+                inodes: self.inodes.update(cur, clean_db),
+                journal: None,
+                updater: UpdIdle,
+            }
+        } else {
+            let dirty_db = DbInode {
+                committed: recovered.committed,
+                dirty: true,
+                corrupted: recovered.corrupted || conflict,
+                torn: recovered.torn,
+            };
+            Self {
+                ..self,
+                inodes: self.inodes.update(cur, dirty_db),
+                journal: Some(Journal { owner_ino: cur, saved_ver: recovered.committed }),
+                lock: if LOCK_INPLACE_WRITERS { LockUpdater } else { self.lock },
+                updater: UpdDirty { base_ver, target_ino: cur },
+            }
+        }
+    }
+
+    // Phase 2 single commit: flushes new version, deletes rollback journal, releases lock.
+    action update_commit(self) -> State {
+        require let UpdDirty { base_ver, target_ino } = self.updater;
+        require self.next_ver <= MAX_VERSIONS;
+        let db = self.inodes[target_ino];
+        let stale_base = db.committed != base_ver;
+        let swapped_away = target_ino != self.dir_entry;
+        let committed_db = DbInode {
+            committed: self.next_ver,
+            dirty: false,
+            corrupted: db.corrupted,
+            torn: db.torn,
+        };
+        Self {
+            ..self,
+            inodes: self.inodes.update(target_ino, committed_db),
+            next_ver: self.next_ver + 1,
+            journal: None,
+            lost_update: self.lost_update || stale_base || swapped_away,
+            lock: if self.lock == LockUpdater { Unlocked } else { self.lock },
+            updater: UpdIdle,
+        }
+    }
+
+    // SIGKILL mid Phase 2 / pre-commit: OS drops flock, leaving dirty pages + hot journal.
+    action update_sigkill(self) -> State {
+        require let UpdDirty { base_ver, target_ino } = self.updater;
+        let _ = base_ver;
+        let db = self.inodes[target_ino];
+        Self {
+            ..self,
+            journal: Some(Journal { owner_ino: target_ino, saved_ver: db.committed }),
+            lock: if self.lock == LockUpdater { Unlocked } else { self.lock },
+            updater: UpdIdle,
+        }
+    }
+
+    // --- Live tag writer (`apply_tag_mutation`) ---
+
+    action tag_begin(self) -> State {
+        require self.tag_writer == TagIdle;
+        require !LOCK_INPLACE_WRITERS || self.lock == Unlocked;
+        let cur = self.dir_entry;
+        require no_reader_on(self.reader, cur);
+        let recovered = apply_journal(self.inodes[cur], cur, self.journal);
+        let conflict = match self.updater {
+            UpdDirty { base_ver, target_ino } => {
+                let _ = base_ver;
+                target_ino == cur
+            },
+            _ => false,
+        };
+        let dirty_db = DbInode {
+            committed: recovered.committed,
+            dirty: true,
+            corrupted: recovered.corrupted || conflict,
+            torn: recovered.torn,
+        };
+        Self {
+            ..self,
+            inodes: self.inodes.update(cur, dirty_db),
+            journal: Some(Journal { owner_ino: cur, saved_ver: recovered.committed }),
+            lock: if LOCK_INPLACE_WRITERS { LockTagWriter } else { self.lock },
+            tag_writer: TagDirty { target_ino: cur },
+        }
+    }
+
+    action tag_commit(self) -> State {
+        require let TagDirty { target_ino } = self.tag_writer;
+        let db = self.inodes[target_ino];
+        let clean_db = DbInode {
+            committed: db.committed,
+            dirty: false,
+            corrupted: db.corrupted,
+            torn: db.torn,
+        };
+        Self {
+            ..self,
+            inodes: self.inodes.update(target_ino, clean_db),
+            journal: None,
+            lost_update: self.lost_update || (target_ino != self.dir_entry),
+            lock: if self.lock == LockTagWriter { Unlocked } else { self.lock },
+            tag_writer: TagIdle,
+        }
+    }
+
+    // SIGKILL mid tag mutation: OS drops flock, leaving dirty pages + hot journal.
+    action tag_sigkill(self) -> State {
+        require let TagDirty { target_ino } = self.tag_writer;
+        let db = self.inodes[target_ino];
+        Self {
+            ..self,
+            journal: Some(Journal { owner_ino: target_ino, saved_ver: db.committed }),
+            lock: if self.lock == LockTagWriter { Unlocked } else { self.lock },
+            tag_writer: TagIdle,
+        }
+    }
+
+    // --- Full staged rebuild + `finalize_and_swap_index` ---
+
+    action rebuild_start(self) -> State {
+        require self.rebuilder == RebuildIdle;
+        require self.next_ino < MAX_INODES;
+        require self.next_ver <= MAX_VERSIONS;
+        Self { ..self, rebuilder: RebuildStaging }
+    }
+
+    action rebuild_acquire_lock(self) -> State {
+        require self.rebuilder == RebuildStaging;
+        require self.lock == Unlocked;
+        Self {
+            ..self,
+            lock: LockRebuilder,
+            rebuilder: RebuildLocked,
+        }
+    }
+
+    // Journal handling inside `finalize_and_swap_index` BEFORE `os.replace`.
+    action rebuild_handle_journal(self) -> State {
+        require self.rebuilder == RebuildLocked;
+        let cur = self.dir_entry;
+        if UNLINK_WITHOUT_RECOVERY {
+            // Buggy shortcut: unlink `<live>-journal` without rolling it back first.
+            // If `cur` has uncommitted dirty pages, `cur` is now torn without a journal!
+            let db = self.inodes[cur];
+            let next_db = DbInode {
+                committed: db.committed,
+                dirty: db.dirty,
+                corrupted: db.corrupted,
+                torn: db.torn || db.dirty,
+            };
+            Self {
+                ..self,
+                inodes: self.inodes.update(cur, next_db),
+                journal: None,
+                rebuilder: RebuildReady,
+            }
+        } else if RECOVER_BEFORE_SWAP {
+            // Safe protocol: recover hot journal into its owning inode before os.replace.
+            require self.journal == None || no_reader_on(self.reader, cur);
+            let recovered = apply_journal(self.inodes[cur], cur, self.journal);
+            Self {
+                ..self,
+                inodes: self.inodes.update(cur, recovered),
+                journal: None,
+                rebuilder: RebuildReady,
+            }
+        } else {
+            // Buggy (pre-fix F1): skip recovery and leave any hot journal next to the swap target.
+            Self {
+                ..self,
+                rebuilder: RebuildReady,
+            }
+        }
+    }
+
+    // SIGKILL between `recover_hot_journal` and `os.replace`.
+    action rebuild_sigkill_after_recovery(self) -> State {
+        require self.rebuilder == RebuildReady;
+        Self {
+            ..self,
+            lock: Unlocked,
+            rebuilder: RebuildIdle,
+        }
+    }
+
+    // Atomically `os.replace(staged_path, live_path)` and release `index_write_lock`.
+    action rebuild_swap(self) -> State {
+        require self.rebuilder == RebuildReady;
+        require self.next_ino < MAX_INODES;
+        require self.next_ver <= MAX_VERSIONS;
+        let new_ino = self.next_ino;
+        let new_db = DbInode {
+            committed: self.next_ver,
+            dirty: false,
+            corrupted: false,
+            torn: false,
+        };
+        Self {
+            ..self,
+            inodes: self.inodes.update(new_ino, new_db),
+            dir_entry: new_ino,
+            next_ino: self.next_ino + 1,
+            next_ver: self.next_ver + 1,
+            lock: Unlocked,
+            rebuilder: RebuildIdle,
+        }
+    }
+
+    action next(self) -> State {
+        any {
+            self.reader_open(),
+            self.reader_finish(),
+            self.update_plan(),
+            self.update_phase0_recover(),
+            self.update_begin_phase2(),
+            self.update_commit(),
+            self.update_sigkill(),
+            self.tag_begin(),
+            self.tag_commit(),
+            self.tag_sigkill(),
+            self.rebuild_start(),
+            self.rebuild_acquire_lock(),
+            self.rebuild_handle_journal(),
+            self.rebuild_sigkill_after_recovery(),
+            self.rebuild_swap(),
+        }
+    }
+
+    // --- Safety Invariants ---
+
+    // 1. A rollback journal is never rolled into a different inode, nor do two
+    //    unserialized in-place writers corrupt the live index.
+    fn never_corrupt_index(self) -> Bool {
+        !self.inodes[self.dir_entry].corrupted
+    }
+
+    // 2. The live index never has uncommitted dirty pages without a matching rollback journal.
+    fn no_torn_file_without_journal(self) -> Bool {
+        let db = self.inodes[self.dir_entry];
+        !db.torn && (!db.dirty || self.journal != None)
+    }
+
+    // 3. Any open read-only reader sees a clean, consistent snapshot (never dirty, torn, or corrupt).
+    fn reader_sees_consistent_snapshot(self) -> Bool {
+        match self.reader {
+            ReaderIdle => true,
+            ReaderOpen { fd, snap_ver, saw_bad } => {
+                let db = self.inodes[fd];
+                !saw_bad && !db.dirty && !db.corrupted && !db.torn && db.committed == snap_ver
+            },
+        }
+    }
+
+    // 4. Phase 2 re-verifying `inc_state` under `index_write_lock` prevents overwriting a concurrent update.
+    fn no_lost_update(self) -> Bool {
+        !self.lost_update
+    }
+}
+
+model safe_inplace_and_swap {
+    const MAX_INODES = 3;
+    const MAX_VERSIONS = 3;
+    const RECOVER_BEFORE_SWAP = true;
+    const UNLINK_WITHOUT_RECOVERY = false;
+    const CHECK_INC_STATE_UNDER_LOCK = true;
+    const LOCK_INPLACE_WRITERS = true;
+    init = State::init;
+    next = State::next;
+    invariants = [
+        State::never_corrupt_index,
+        State::no_torn_file_without_journal,
+        State::reader_sees_consistent_snapshot,
+        State::no_lost_update,
+    ];
+    deadlock = false;
+    expect = ok;
+}
+
+model bug_swap_leaves_hot_journal {
+    ..safe_inplace_and_swap;
+    const RECOVER_BEFORE_SWAP = false;
+    expect = invariant(State::never_corrupt_index);
+}
+
+model bug_unlink_journal_without_recovery {
+    ..safe_inplace_and_swap;
+    const UNLINK_WITHOUT_RECOVERY = true;
+    expect = invariant(State::no_torn_file_without_journal);
+}
+
+model bug_no_inc_state_recheck {
+    ..safe_inplace_and_swap;
+    const CHECK_INC_STATE_UNDER_LOCK = false;
+    expect = invariant(State::no_lost_update);
+}
+
+model bug_unserialized_inplace_writers {
+    ..safe_inplace_and_swap;
+    const LOCK_INPLACE_WRITERS = false;
+    expect = invariant(State::never_corrupt_index);
+}

@@ -1,20 +1,27 @@
-"""Concurrent read vs atomic swap vs tag mutation tests matching specs/index_swap.spock."""
+"""Concurrent read vs atomic swap vs in-place update/tag mutation and SIGKILL crash-safety tests."""
 
 from __future__ import annotations
 
 import json
+import os
+import select
+import signal
 import sqlite3
+import subprocess
+import sys
+import textwrap
 import threading
 from pathlib import Path
+from typing import Any
 from unittest.mock import patch
 
 import pytest
 from harnesslog.decoders import claude_code
 from harnesslog.tree import ContentBlock, Conversation, Prompt, Response, Usage
-from rawcask import Vault
+from rawcask import Address, Vault
 
 from siftd.annotations import append_annotation, read_annotations
-from siftd.capture import HostFacts, capture_source
+from siftd.capture import HostFacts, capture_source, erase_source
 from siftd.ids import canonical_sid, session_id, session_ref
 from siftd.index.builder import apply_tag_mutation, rebuild_index, update_index
 from siftd.index.query import (
@@ -26,7 +33,13 @@ from siftd.index.query import (
     list_conversations,
     search_index,
 )
-from siftd.index.schema import finalize_and_swap_index, open_index_ro
+from siftd.index.schema import (
+    INDEX_SCHEMA_VERSION,
+    finalize_and_swap_index,
+    open_index_ro,
+    open_index_rw,
+    read_schema_version,
+)
 from siftd.legacy.reader import LegacySession
 
 
@@ -369,3 +382,459 @@ def test_concurrent_readers_tag_mutations_and_incremental_updates(tmp_path: Path
         assert conn.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
     finally:
         conn.close()
+
+
+# --- Deterministic SIGKILL crash-safety tests (specs/index_inplace.spock) ----------------------------------
+
+_SIFTD_TABLES = (
+    "workspaces",
+    "sessions",
+    "session_links",
+    "session_aliases",
+    "session_owners",
+    "session_economy",
+    "session_model_usage",
+    "session_tools",
+    "session_tool_tags",
+    "session_attributes",
+    "session_files",
+    "turn_metrics",
+    "events",
+    "event_content",
+    "session_tags",
+    "atlas_cache",
+)
+
+
+def _dump_index_snapshot(index_path: Path) -> dict[str, Any]:
+    conn = open_index_ro(index_path)
+    try:
+        snap: dict[str, Any] = {}
+        for tbl in _SIFTD_TABLES:
+            rows = [tuple(r) for r in conn.execute(f"SELECT * FROM {tbl}").fetchall()]
+            snap[tbl] = sorted(rows, key=lambda r: tuple("" if v is None else str(v) for v in r))
+        snap["index_meta"] = [
+            tuple(r) for r in conn.execute("SELECT key, value FROM index_meta WHERE key != 'db_id' ORDER BY key")
+        ]
+        snap["searchidx_docs"] = [str(r[0]) for r in conn.execute("SELECT doc FROM searchidx_docs ORDER BY doc")]
+        snap["searchidx_units"] = [
+            tuple(r)
+            for r in conn.execute(
+                "SELECT d.doc, u.anchor, u.text FROM searchidx_units u "
+                "JOIN searchidx_docs d ON d.ord = u.doc ORDER BY d.doc, u.anchor, u.text"
+            )
+        ]
+        snap["searchidx_chunks"] = [
+            tuple(r)
+            for r in conn.execute(
+                "SELECT d.doc, c.ord, c.kind, c.sha, c.anchors, c.text FROM searchidx_chunks c "
+                "JOIN searchidx_docs d ON d.ord = c.doc ORDER BY d.doc, c.ord"
+            )
+        ]
+        snap["searchidx_vrows"] = [
+            tuple(r)
+            for r in conn.execute(
+                "SELECT d.doc, v.space, v.epoch, v.rows FROM searchidx_vrows v "
+                "JOIN searchidx_docs d ON d.ord = v.doc ORDER BY d.doc, v.space"
+            )
+        ]
+        snap["searchidx_meta"] = [
+            tuple(r)
+            for r in conn.execute(
+                "SELECT key, value FROM searchidx_meta WHERE key NOT IN ('generation', 'holder') ORDER BY key"
+            )
+        ]
+        snap["searchidx_fts"] = [
+            tuple(r)
+            for r in conn.execute(
+                "SELECT d.doc, u.anchor, f.text FROM searchidx_units u "
+                "JOIN searchidx_docs d ON d.ord = u.doc "
+                "JOIN searchidx_fts f ON f.rowid = u.id ORDER BY d.doc, u.anchor, f.text"
+            )
+        ]
+        return snap
+    finally:
+        conn.close()
+
+
+def _assert_index_equals_oracle(live_idx: Path, oracle_idx: Path) -> None:
+    for suffix in ("-journal", "-wal", "-shm"):
+        assert not Path(f"{live_idx}{suffix}").exists(), f"stale sidecar left: {live_idx}{suffix}"
+    conn = open_index_ro(live_idx)
+    try:
+        assert conn.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+        assert conn.execute("PRAGMA journal_mode").fetchone()[0].lower() == "delete"
+    finally:
+        conn.close()
+    assert _dump_index_snapshot(live_idx) == _dump_index_snapshot(oracle_idx)
+
+
+def _assert_ro_hits_hot_journal(idx: Path) -> None:
+    journal = Path(f"{idx}-journal")
+    assert journal.exists() and journal.stat().st_size > 0
+    conn = open_index_ro(idx)
+    try:
+        with pytest.raises(sqlite3.OperationalError) as exc_info:
+            conn.execute("SELECT COUNT(*) FROM sqlite_master").fetchone()
+        assert exc_info.value.sqlite_errorcode == getattr(sqlite3, "SQLITE_READONLY_ROLLBACK", 776)
+    finally:
+        conn.close()
+
+
+def _run_until_ready_and_sigkill(script: str, args: list[str], *, timeout: float = 20.0) -> None:
+    proc = subprocess.Popen(
+        [sys.executable, "-c", script, *args],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    assert proc.stdout is not None and proc.stderr is not None
+    try:
+        ready = False
+        while True:
+            rlist, _, _ = select.select([proc.stdout], [], [], timeout)
+            if not rlist:
+                os.kill(proc.pid, signal.SIGKILL)
+                proc.wait(timeout=5)
+                raise AssertionError(f"child timed out waiting for READY; stderr:\n{proc.stderr.read()}")
+            line = proc.stdout.readline()
+            if not line:
+                break
+            if line.strip() == "READY":
+                ready = True
+                break
+        if not ready:
+            rc = proc.wait(timeout=5)
+            raise AssertionError(f"child exited ({rc}) without READY; stderr:\n{proc.stderr.read()}")
+        os.kill(proc.pid, signal.SIGKILL)
+        proc.wait(timeout=10)
+        assert proc.returncode == -signal.SIGKILL
+    finally:
+        if proc.poll() is None:
+            os.kill(proc.pid, signal.SIGKILL)
+            proc.wait(timeout=5)
+        proc.stdout.close()
+        proc.stderr.close()
+
+
+def _seed_kill_corpus(tmp_path: Path, count: int = 30) -> tuple[Path, Path, Path, Path, list[str]]:
+    vault_dir = tmp_path / "vault"
+    ann_dir = tmp_path / "annotations"
+    logs_dir = tmp_path / "logs"
+    idx = tmp_path / "index.db"
+    vault = Vault(vault_dir, "laptop")
+    sources: list[str] = []
+    pad = "detail " * 80
+    for i in range(count):
+        sid_raw = f"kill-seed-{i:02d}"
+        log = _write_cc_session(
+            logs_dir / f"{sid_raw}.jsonl",
+            sid_raw,
+            f"Seed session {i} {pad}",
+            f"2026-06-{1 + (i % 28):02d}T10:{i % 60:02d}:00Z",
+        )
+        cap = capture_source(vault, claude_code.HARNESS, log, host_facts=HostFacts(), force=True)
+        sources.append(cap.source)
+    rebuild_index(index_path=idx, vault_dir=vault_dir, annotations_dir=ann_dir, build_atlas=False)
+    return vault_dir, ann_dir, logs_dir, idx, sources
+
+
+def _mutate_kill_vault(vault_dir: Path, logs_dir: Path, seed_sources: list[str]) -> None:
+    vault = Vault(vault_dir, "laptop")
+    pad = "delta " * 80
+    for i in range(15):
+        sid_raw = f"kill-add-{i:02d}"
+        log = _write_cc_session(
+            logs_dir / f"{sid_raw}.jsonl",
+            sid_raw,
+            f"Added session {i} {pad}",
+            f"2026-07-{1 + (i % 28):02d}T12:{i % 60:02d}:00Z",
+        )
+        capture_source(vault, claude_code.HARNESS, log, host_facts=HostFacts(), force=True)
+    for src in seed_sources[5:8]:
+        erase_source(vault, Address("laptop", src), reason="sigkill-matrix-erase")
+
+
+_CHILD_INPLACE_KILL = textwrap.dedent(
+    """
+    import sys, time
+    from pathlib import Path
+    from siftd.index import schema
+    from siftd.index.builder import apply_tag_mutation, update_index
+
+    mode, idx_s, vault_s, ann_s, target_sid = sys.argv[1:6]
+    idx, vault_dir, ann_dir = Path(idx_s), Path(vault_s), Path(ann_s)
+    journal = Path(f"{idx}-journal")
+    real_open_rw = schema.open_index_rw
+
+    def wrapped_open_rw(path, *, ensure_schema=True):
+        conn = real_open_rw(path, ensure_schema=ensure_schema)
+        if Path(path) == idx:
+            conn.execute("PRAGMA cache_size = 2")
+            writes = 0
+
+            def trace(sql):
+                nonlocal writes
+                upper = sql.strip().upper()
+                if upper.startswith(("INSERT", "UPDATE", "DELETE")):
+                    writes += 1
+                if mode == "mid_phase2":
+                    if writes >= 25 and journal.is_file() and journal.stat().st_size > 4096:
+                        print("READY", flush=True)
+                        time.sleep(60)
+                elif mode == "before_phase2_commit":
+                    if upper == "COMMIT" and journal.is_file() and journal.stat().st_size > 4096:
+                        print("READY", flush=True)
+                        time.sleep(60)
+                elif mode == "mid_tag_mutation":
+                    if upper == "COMMIT" and journal.is_file() and journal.stat().st_size > 0:
+                        print("READY", flush=True)
+                        time.sleep(60)
+
+            conn.set_trace_callback(trace)
+        return conn
+
+    schema.open_index_rw = wrapped_open_rw
+
+    if mode in ("mid_phase2", "before_phase2_commit"):
+        update_index(index_path=idx, vault_dir=vault_dir, annotations_dir=ann_dir, build_atlas=False)
+    elif mode == "mid_tag_mutation":
+        tags = [f"sigkill-tag-{i:03d}-" + ("x" * 160) for i in range(200)]
+        apply_tag_mutation(
+            index_path=idx,
+            annotations_dir=ann_dir,
+            device="laptop",
+            actor="alice",
+            action="apply",
+            entity_id=target_sid,
+            tags=tags,
+        )
+    """
+)
+
+_CHILD_RECOVERY_SWAP_KILL = textwrap.dedent(
+    """
+    import os, sys, time
+    from pathlib import Path
+    from siftd.index.builder import rebuild_index
+
+    idx_s, vault_s, ann_s = sys.argv[1:4]
+    idx, vault_dir, ann_dir = Path(idx_s), Path(vault_s), Path(ann_s)
+    journal = Path(f"{idx}-journal")
+    real_replace = os.replace
+
+    def wrapped_replace(src, dst):
+        if Path(dst) == idx:
+            assert not journal.exists(), "hot journal must be recovered before os.replace"
+            print("READY", flush=True)
+            time.sleep(60)
+        return real_replace(src, dst)
+
+    os.replace = wrapped_replace
+    rebuild_index(index_path=idx, vault_dir=vault_dir, annotations_dir=ann_dir, build_atlas=False)
+    """
+)
+
+
+@pytest.mark.parametrize(
+    "kill_point",
+    ["mid_phase2", "before_phase2_commit", "mid_tag_mutation", "between_recovery_and_swap"],
+)
+@pytest.mark.parametrize("first_op", ["ingest", "rebuild", "tag_mutation", "read"])
+def test_sigkill_hot_journal_crash_recovery_matrix(tmp_path: Path, kill_point: str, first_op: str) -> None:
+    """SIGKILL at any write or swap boundary never leaves an index that opens and answers wrongly."""
+    vault_dir, ann_dir, logs_dir, idx, seed_sources = _seed_kill_corpus(tmp_path, count=30)
+    target_sid = session_id(session_ref("claude_code", "kill-seed-00"))
+    journal = Path(f"{idx}-journal")
+
+    if kill_point in ("mid_phase2", "before_phase2_commit", "between_recovery_and_swap"):
+        _mutate_kill_vault(vault_dir, logs_dir, seed_sources)
+
+    if kill_point == "between_recovery_and_swap":
+        _run_until_ready_and_sigkill(
+            _CHILD_INPLACE_KILL,
+            ["mid_phase2", str(idx), str(vault_dir), str(ann_dir), target_sid],
+        )
+        _assert_ro_hits_hot_journal(idx)
+        _run_until_ready_and_sigkill(
+            _CHILD_RECOVERY_SWAP_KILL,
+            [str(idx), str(vault_dir), str(ann_dir)],
+        )
+        assert not journal.exists()
+    else:
+        _run_until_ready_and_sigkill(
+            _CHILD_INPLACE_KILL,
+            [kill_point, str(idx), str(vault_dir), str(ann_dir), target_sid],
+        )
+        _assert_ro_hits_hot_journal(idx)
+
+    ino_before = idx.stat().st_ino
+    oracle = tmp_path / "oracle.db"
+
+    if first_op == "ingest":
+        update_index(index_path=idx, vault_dir=vault_dir, annotations_dir=ann_dir, build_atlas=False)
+        if kill_point in ("mid_phase2", "before_phase2_commit"):
+            assert idx.stat().st_ino == ino_before
+        rebuild_index(index_path=oracle, vault_dir=vault_dir, annotations_dir=ann_dir, build_atlas=False)
+        _assert_index_equals_oracle(idx, oracle)
+    elif first_op == "rebuild":
+        rebuild_index(index_path=idx, vault_dir=vault_dir, annotations_dir=ann_dir, build_atlas=False)
+        rebuild_index(index_path=oracle, vault_dir=vault_dir, annotations_dir=ann_dir, build_atlas=False)
+        _assert_index_equals_oracle(idx, oracle)
+    elif first_op == "tag_mutation":
+        res = apply_tag_mutation(
+            index_path=idx,
+            annotations_dir=ann_dir,
+            device="laptop",
+            actor="alice",
+            action="apply",
+            entity_id=target_sid,
+            tags=["post-crash-tag"],
+        )
+        assert res["action"] == "apply"
+        assert not journal.exists()
+        conn = open_index_ro(idx)
+        try:
+            assert conn.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+            assert conn.execute("PRAGMA journal_mode").fetchone()[0].lower() == "delete"
+        finally:
+            conn.close()
+        det = get_conversation_detail(idx, target_sid)
+        assert det is not None and "post-crash-tag" in det["conversation"]["tags"]
+        assert get_stats(idx)["counts"]["conversations"] == 30
+        assert len(list_conversations(idx, n=100)["conversations"]) == 30
+
+        update_index(index_path=idx, vault_dir=vault_dir, annotations_dir=ann_dir, build_atlas=False)
+        rebuild_index(index_path=oracle, vault_dir=vault_dir, annotations_dir=ann_dir, build_atlas=False)
+        _assert_index_equals_oracle(idx, oracle)
+    else:
+        assert first_op == "read"
+        if kill_point == "between_recovery_and_swap":
+            assert len(list_conversations(idx, n=100)["conversations"]) == 30
+            assert get_stats(idx)["counts"]["conversations"] == 30
+            conn = open_index_ro(idx)
+            try:
+                assert conn.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+            finally:
+                conn.close()
+        else:
+            with pytest.raises(IndexUnavailableError):
+                list_conversations(idx)
+            with pytest.raises(IndexUnavailableError):
+                get_stats(idx)
+
+        update_index(index_path=idx, vault_dir=vault_dir, annotations_dir=ann_dir, build_atlas=False)
+        rebuild_index(index_path=oracle, vault_dir=vault_dir, annotations_dir=ann_dir, build_atlas=False)
+        _assert_index_equals_oracle(idx, oracle)
+
+
+def test_sigkill_hot_journal_on_stale_schema_version_falls_back_cleanly(tmp_path: Path) -> None:
+    """Hot-journal recovery uses ``ensure_schema=False`` so stale ``schema_version`` still triggers full rebuild."""
+    vault_dir, ann_dir, _logs_dir, idx, _sources = _seed_kill_corpus(tmp_path, count=12)
+    target_sid = session_id(session_ref("claude_code", "kill-seed-00"))
+
+    conn = open_index_rw(idx, ensure_schema=False)
+    try:
+        conn.execute("UPDATE index_meta SET value = '0' WHERE key = 'schema_version'")
+        conn.commit()
+    finally:
+        conn.close()
+
+    stale_write_child = textwrap.dedent(
+        """
+        import sys, time
+        from pathlib import Path
+        from siftd.index.schema import open_index_rw
+
+        idx = Path(sys.argv[1])
+        sid = sys.argv[2]
+        journal = Path(f"{idx}-journal")
+        conn = open_index_rw(idx, ensure_schema=False)
+        conn.execute("PRAGMA cache_size = 2")
+
+        def trace(sql):
+            if sql.strip().upper() == "COMMIT" and journal.is_file() and journal.stat().st_size > 4096:
+                print("READY", flush=True)
+                time.sleep(60)
+
+        conn.set_trace_callback(trace)
+        rows = [(sid, f"stale-{i:03d}-" + ("y" * 160), "user", "2026-06-01T00:00:00Z", "alice") for i in range(200)]
+        conn.executemany(
+            "INSERT INTO session_tags (session_id, tag, source, applied_at, applied_by) VALUES (?, ?, ?, ?, ?)",
+            rows,
+        )
+        conn.commit()
+        """
+    )
+    _run_until_ready_and_sigkill(stale_write_child, [str(idx), target_sid])
+    _assert_ro_hits_hot_journal(idx)
+
+    ino_before = idx.stat().st_ino
+    update_index(index_path=idx, vault_dir=vault_dir, annotations_dir=ann_dir, build_atlas=False)
+    assert idx.stat().st_ino != ino_before
+
+    ro = open_index_ro(idx)
+    try:
+        assert read_schema_version(ro) == INDEX_SCHEMA_VERSION
+    finally:
+        ro.close()
+
+    oracle = tmp_path / "oracle.db"
+    rebuild_index(index_path=oracle, vault_dir=vault_dir, annotations_dir=ann_dir, build_atlas=False)
+    _assert_index_equals_oracle(idx, oracle)
+
+
+def test_corrupt_and_missing_index_with_leftover_journal(tmp_path: Path) -> None:
+    """Corrupt non-SQLite ``index.db`` + leftover journal and missing ``index.db`` + orphan journal are safe."""
+    vault_dir, ann_dir, _logs_dir, oracle, _sources = _seed_kill_corpus(tmp_path, count=6)
+    target_sid = session_id(session_ref("claude_code", "kill-seed-00"))
+
+    # Case 1: corrupt non-SQLite index.db + leftover index.db-journal
+    corrupt_idx = tmp_path / "corrupt_index.db"
+    corrupt_journal = Path(f"{corrupt_idx}-journal")
+    corrupt_idx.write_bytes(b"not a sqlite database at all")
+    corrupt_journal.write_bytes(b"stale journal bytes" * 64)
+
+    with pytest.raises(IndexUnavailableError):
+        apply_tag_mutation(
+            index_path=corrupt_idx,
+            annotations_dir=ann_dir,
+            device="laptop",
+            actor="alice",
+            action="apply",
+            entity_id=target_sid,
+            tags=["should-fail"],
+        )
+
+    rebuild_index(index_path=corrupt_idx, vault_dir=vault_dir, annotations_dir=ann_dir, build_atlas=False)
+    _assert_index_equals_oracle(corrupt_idx, oracle)
+
+    corrupt_idx.write_bytes(b"corrupt again")
+    corrupt_journal.write_bytes(b"stale journal bytes" * 64)
+    update_index(index_path=corrupt_idx, vault_dir=vault_dir, annotations_dir=ann_dir, build_atlas=False)
+    _assert_index_equals_oracle(corrupt_idx, oracle)
+
+    # Case 2: missing index.db + orphan index.db-journal (apply_tag_mutation must never create a 0-byte index.db!)
+    missing_idx = tmp_path / "missing_index.db"
+    orphan_journal = Path(f"{missing_idx}-journal")
+    orphan_journal.write_bytes(b"orphan journal bytes" * 64)
+
+    with pytest.raises(IndexUnavailableError):
+        apply_tag_mutation(
+            index_path=missing_idx,
+            annotations_dir=ann_dir,
+            device="laptop",
+            actor="alice",
+            action="apply",
+            entity_id=target_sid,
+            tags=["should-not-create-db"],
+        )
+    assert not missing_idx.exists()
+
+    rebuild_index(index_path=missing_idx, vault_dir=vault_dir, annotations_dir=ann_dir, build_atlas=False)
+    _assert_index_equals_oracle(missing_idx, oracle)
+
+    missing_idx.unlink()
+    orphan_journal.write_bytes(b"orphan journal bytes" * 64)
+    update_index(index_path=missing_idx, vault_dir=vault_dir, annotations_dir=ann_dir, build_atlas=False)
+    _assert_index_equals_oracle(missing_idx, oracle)
