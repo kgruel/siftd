@@ -1,24 +1,29 @@
 """Test-shape ratchets: the suite grows by kind, never by accretion. Every list here may only shrink.
 
-A. ROSTER         the files under tests/ are exactly these.
-B. PURE / SHELL   every siftd module is classified; every PURE module names its Hypothesis property
-                  (PROPERTY_FOR) or owes one (NO_PROPERTY_YET).
-C. STATEFUL       each durable subsystem has one RuleBasedStateMachine, and every machine is one of them.
-D. PRIVATE_REACH  tests use siftd's public names; today's exceptions are pinned.
-R. RELATIONS      each metamorphic relation of the index is one named property, or is wanted (RELATIONS_WANTED).
+A. ROSTER          the files under tests/ are exactly these.
+B. PURE / SHELL    every siftd module is classified; every PURE module names its Hypothesis property
+                   (PROPERTY_FOR) or owes one (NO_PROPERTY_YET).
+C. STATEFUL        each durable subsystem has one RuleBasedStateMachine, and every machine is one of them.
+D. PRIVATE_REACH   tests use siftd's public names; today's exceptions are pinned.
+R. RELATIONS       each metamorphic relation of the index is one named property, or is wanted (RELATIONS_WANTED).
+E. KNOWN_FAILURES  each found defect is a strict xfail, pinned with its reason; SKIPS pins every skip the same way.
 
 None of these counts tests or lines. Each holds an enumerable property against an exact list: growing a
-list is a reviewed edit with a reason, and an entry that no longer matches anything fails until deleted.
+list is a reviewed edit with a reason, and an entry that no longer matches anything is pending until deleted.
+Two lanes (``_review.py``): what a worker can fix fails in every lane; what only the owner's edit here settles
+(a paid debt, a new module, a new known failure) is a warning by default and fails in the review lane.
 """
 
 from __future__ import annotations
 
 import ast
 import textwrap
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
-from _shape import ROOT, bindings, machines, private_reach, properties, read_tests, touched
+from _review import GROWTH, PAID, PREFIX, hold, pending, pending_items
+from _shape import ROOT, Mark, bindings, known_failures, machines, private_reach, properties, read_tests, touched
 from archpin import Allow, Exempt, Tree
 
 TREE = Tree.load(ROOT / "src" / "siftd", repo=ROOT)
@@ -36,6 +41,7 @@ PROOFS = {
 
 ROSTER = frozenset(
     {
+        "tests/architecture/_review.py",
         "tests/architecture/_shape.py",
         "tests/architecture/test_architecture.py",
         "tests/architecture/test_serve_routes.py",
@@ -128,14 +134,25 @@ PROPERTY_FOR: dict[str, tuple[str, ...]] = {
 NO_PROPERTY_YET = Allow(pin=0, entries={})
 
 
+def _check_classified(modules: frozenset[str], *, review: bool | None = None) -> None:
+    """B. ``modules`` against PURE and SHELL: a module in both fails; a new one, or a gone one, waits for the owner."""
+    assert not PURE & SHELL, f"both PURE and SHELL: {sorted(PURE & SHELL)}"
+    new = [
+        f"PURE/SHELL: {m} is unclassified (properties that reach it: "
+        f"{', '.join(sorted(t for t, reached in PROOFS.items() if m in reached)) or 'none'}): add it to PURE "
+        "(deterministic logic: it owes a Hypothesis property) or SHELL (I/O, wiring, rendering)"
+        for m in sorted(modules - PURE - SHELL)
+    ]
+    gone = [
+        f"{'PURE' if m in PURE else 'SHELL'}: {m} is classified but gone: delete it"
+        for m in sorted((PURE | SHELL) - modules)
+    ]
+    pending(*new, *gone, review=review)
+
+
 def test_every_module_is_classified() -> None:
     """B. Every siftd module is PURE or SHELL, exactly one."""
-    assert not PURE & SHELL, f"both PURE and SHELL: {sorted(PURE & SHELL)}"
-    assert not TREE.modules - PURE - SHELL, (
-        f"unclassified: {sorted(TREE.modules - PURE - SHELL)}. Add it to PURE (deterministic logic: it owes a "
-        "Hypothesis property) or SHELL (I/O, wiring, rendering: covered by a stateful model, wire test, or gate)."
-    )
-    assert not (PURE | SHELL) - TREE.modules, f"classified but gone: {sorted((PURE | SHELL) - TREE.modules)}"
+    _check_classified(TREE.modules)
 
 
 def test_property_for_names_real_properties() -> None:
@@ -163,11 +180,12 @@ def test_every_pure_module_has_a_property_or_owes_one() -> None:
     assert not missing, f"PURE modules in neither list (module: properties that reach it): {missing}"
     assert not (owed | named) - PURE, f"not PURE: {sorted((owed | named) - PURE)}"
     unproven = {m: 1 for m in PURE - named}
-    NO_PROPERTY_YET.check(
+    report = NO_PROPERTY_YET.check(
         unproven,
         rule="pure modules without a property",
         fix="write a Hypothesis property for it in the test file of its kind and name it in PROPERTY_FOR",
-    ).check()
+    )
+    hold(report, "NO_PROPERTY_YET")
 
 
 # --- C. Stateful models ------------------------------------------------------------------------------------
@@ -231,14 +249,15 @@ def _reach(files: dict[str, ast.Module]) -> tuple[dict[str, int], dict[str, str]
     return found, where
 
 
-def _check_reach(files: dict[str, ast.Module]) -> None:
+def _check_reach(files: dict[str, ast.Module], *, review: bool | None = None) -> None:
     found, where = _reach(files)
-    PRIVATE_REACH.check(
+    report = PRIVATE_REACH.check(
         found,
         rule="tests use siftd's public names",
         fix="test through the module's public API (or its package re-export), not a private module or name",
         where=where,
-    ).check()
+    )
+    hold(report, "PRIVATE_REACH", review=review)
 
 
 def test_tests_reach_siftd_through_public_names() -> None:
@@ -313,8 +332,8 @@ def _givens(tree: ast.Module) -> set[str]:
     return {f"{RELATIONS_FILE}::{name}" for name, node in properties(tree).items() if isinstance(node, ast.FunctionDef)}
 
 
-def _relation_problems(tree: ast.Module) -> list[str]:
-    """What breaks R when RELATIONS_FILE parses to ``tree``."""
+def _relation_problems(tree: ast.Module) -> tuple[list[str], list[str]]:
+    """What R finds when RELATIONS_FILE parses to ``tree``: what blocks, and what waits for the owner."""
     givens = _givens(tree)
     problems = [
         f"{r}: both in RELATIONS and RELATIONS_WANTED" for r in sorted(set(RELATIONS) & set(RELATIONS_WANTED.entries))
@@ -324,30 +343,41 @@ def _relation_problems(tree: ast.Module) -> list[str]:
         for relation, test in sorted(RELATIONS.items())
         if test != f"{RELATIONS_FILE}::test_{relation}" or test not in givens
     ]
-    problems += [
-        f"{test}: names no relation. Fold the check into the property of the relation it holds, or name a new "
-        "relation in RELATIONS in a reviewed change."
-        for test in sorted(givens - set(RELATIONS.values()))
-    ]
-    return problems
+    waiting = []
+    for test in sorted(givens - set(RELATIONS.values())):
+        relation = test.removeprefix(f"{RELATIONS_FILE}::test_")
+        if relation in RELATIONS_WANTED.entries:
+            waiting.append(f"RELATIONS: wanted relation {relation} now has a property ({test}): move it to RELATIONS")
+        else:
+            waiting.append(
+                f"RELATIONS: {test} names no relation: name it in RELATIONS or fold it into an existing relation's "
+                "property"
+            )
+    return problems, waiting
+
+
+def _check_relations(tree: ast.Module, *, review: bool | None = None) -> None:
+    problems, waiting = _relation_problems(tree)
+    assert not problems, "\n".join(problems)
+    givens = _givens(tree)
+    unwritten = {r: 1 for r in RELATIONS_WANTED.entries if f"{RELATIONS_FILE}::test_{r}" not in givens}
+    report = RELATIONS_WANTED.check(
+        unwritten,
+        rule="index relations without a property",
+        fix=f"write test_<relation> in {RELATIONS_FILE}, name it in RELATIONS, and delete its RELATIONS_WANTED entry",
+    )
+    pending(*waiting, *pending_items(report, "RELATIONS_WANTED"), review=review)
 
 
 def test_index_relations_are_named_properties() -> None:
     """R. Each relation in RELATIONS is its module-level `@given` test, every `@given` test in RELATIONS_FILE holds
     a relation in RELATIONS, a relation is named or wanted (never both), and the wanted ledger's pin is exact."""
-    problems = _relation_problems(FILES[RELATIONS_FILE])
-    assert not problems, "\n".join(problems)
-    givens = _givens(FILES[RELATIONS_FILE])
-    unwritten = {r: 1 for r in RELATIONS_WANTED.entries if f"{RELATIONS_FILE}::test_{r}" not in givens}
-    RELATIONS_WANTED.check(
-        unwritten,
-        rule="index relations without a property",
-        fix=f"write test_<relation> in {RELATIONS_FILE}, name it in RELATIONS, and delete its RELATIONS_WANTED entry",
-    ).check()
+    _check_relations(FILES[RELATIONS_FILE])
 
 
 def test_relation_check_has_teeth() -> None:
-    """R. The check names a relation whose test is not a `@given` function and a property that holds no relation."""
+    """R. The check fails a relation whose test is not a `@given` function, and a property that holds no relation, or
+    a wanted one, waits to be named."""
     probe = ast.parse(
         textwrap.dedent(
             """
@@ -358,10 +388,211 @@ def test_relation_check_has_teeth() -> None:
 
             @given(corpus=corpora())
             def test_some_unnamed_relation(corpus): ...
+
+            @given(corpus=corpora())
+            def test_incremental_equals_full(corpus): ...
             """
         )
     )
-    problems = "\n".join(_relation_problems(probe))
+    problems, waiting = map("\n".join, _relation_problems(probe))
     assert "date_partition: " in problems
-    assert f"{RELATIONS_FILE}::test_some_unnamed_relation: names no relation" in problems
     assert "order_independence: " not in problems
+    assert f"{RELATIONS_FILE}::test_some_unnamed_relation names no relation" in waiting
+    assert "wanted relation incremental_equals_full now has a property" in waiting
+
+
+# --- E. Known failures and skips ---------------------------------------------------------------------------
+
+# Each defect a test has found and the code still has: a strict xfail on that test, keyed by test id, its why the
+# mark's reason. The fix makes the test XPASS, which fails the run until the mark (and its entry) goes.
+KNOWN_FAILURES = Allow(
+    pin=10,
+    entries={
+        "tests/test_contracts.py::test_annotation_fold_is_order_independent_across_spellings_of_one_instant": Exempt(
+            "two accepted spellings of one instant tie, and the fold keeps whichever came first"
+        ),
+        "tests/test_contracts.py::test_canonical_sid_is_idempotent": Exempt(
+            "canonical_sid strips one '<harness>::' and rewrites one '::agent::'"
+        ),
+        "tests/test_contracts.py::test_normalize_workspace_path_is_idempotent": Exempt(
+            "normalize_workspace_path trims whitespace before it strips the trailing slash"
+        ),
+        "tests/test_index_folds.py::test_a_leading_cd_does_not_change_the_shell_category": Exempt(
+            "the `cd <dir> &&` prefix is dropped for the first word only, not for ^-anchored rules"
+        ),
+        "tests/test_index_folds.py::test_a_tool_result_reads_the_same_decoded_or_stored": Exempt(
+            "a list item's non-string text is rendered by str(): key order and repr leak in"
+        ),
+        "tests/test_index_folds.py::test_fold_catalog_model_is_the_most_used_named_model": Exempt(
+            "model-less responses are counted as a model, so they can outvote named ones"
+        ),
+        "tests/test_index_folds.py::test_fold_event_ids_are_distinct_whatever_the_external_ids": Exempt(
+            "a repeat is keyed native:<id>#<n>, which can be another event's own key"
+        ),
+        "tests/test_index_folds.py::test_parse_model_name_keeps_the_maker_of_its_own_names": Exempt(
+            "a dated Claude 3 name maps to a name that no longer says its maker"
+        ),
+        "tests/test_index_folds.py::test_safe_utc_z_gives_the_one_spelling_of_a_real_instant": Exempt(
+            "format_utc_z returns any Z-shaped string unchecked, canonical or not, real or not"
+        ),
+        "tests/test_index_properties.py::test_line_erasure_covers_copies": Exempt(
+            "a line erased on one device stays indexed: the rebuild keeps another device's unerased copy"
+        ),
+    },
+)
+
+# Each test (or file, for a module-level skip) a missing dependency or host resource skips; its why is the skips'
+# reasons, in order, joined by "; ".
+SKIPS = Allow(
+    pin=14,
+    entries={
+        "tests/architecture/test_serve_routes.py": Exempt("needs litestar"),
+        "tests/test_legacy.py::test_differential_harnesslog_fixtures_roundtrip_via_legacy_v16_db": Exempt(
+            "~/code/siftd read-only oracle not present"
+        ),
+        "tests/test_legacy.py::test_differential_parity_against_legacy_siftd_oracle": Exempt(
+            "~/code/siftd read-only oracle not present"
+        ),
+        "tests/test_serve.py": Exempt("needs litestar; needs jwt", count=2),
+        "tests/test_surface.py::test_mcp_server_registration_and_tool_execution": Exempt("needs mcp"),
+        "tests/verify/test_gate1_differential.py::test_gate1a_live_raw_logs_differential_vs_legacy": Exempt(
+            "legacy oracle venv missing at {LEGACY_PY}; no local raw harness logs available on host", count=2
+        ),
+        "tests/verify/test_gate1_differential.py::test_gate1b_live_v16_db_differential_vs_legacy": Exempt(
+            "host legacy DB or legacy oracle venv unavailable"
+        ),
+        "tests/verify/test_gate2_serve_e2e.py::test_gate2_booted_serve_ui_and_check_wire": Exempt(
+            "optional 'serve' extra not installed in current environment; bun executable not found for "
+            "ui/tools/check-wire.ts; prebuilt Sieve UI missing at {UI_DIST_DIR} (run ./dev ui)",
+            count=3,
+        ),
+        "tests/verify/test_gate2_serve_e2e.py::test_gate2_mcp_stdio_e2e": Exempt(
+            "optional 'mcp' extra not installed in current environment"
+        ),
+        "tests/verify/test_gate3_sln_positioning.py::test_gate3_sln_deterministic_id_and_loops_check": Exempt(
+            "loops CLI not installed on host"
+        ),
+    },
+)
+
+# Each ledger of marks, and the fix its growth asks of a worker before the owner accepts it.
+MARK_LEDGERS = {
+    "KNOWN_FAILURES": (KNOWN_FAILURES, "fix the defect the test found"),
+    "SKIPS": (SKIPS, "skip only for a missing dependency or host resource"),
+}
+XFAILS = frozenset({"mark.xfail", "xfail()"})
+
+
+def _check_known_failures(files: dict[str, ast.Module], *, review: bool | None = None) -> None:
+    """E. A loose xfail or a mark without a reason fails; a new, gone, or reworded mark waits for the owner."""
+    loose: list[str] = []
+    marks: dict[str, dict[str, list[Mark]]] = {name: {} for name in MARK_LEDGERS}
+    for rel, tree in files.items():
+        for mark in known_failures(tree):
+            if mark.kind in XFAILS and not mark.strict:
+                loose.append(
+                    f"{rel}:{mark.line}: {mark.kind} is not strict: record a known failure as "
+                    "@pytest.mark.xfail(strict=True, reason=...), so its fix shows as an XPASS"
+                )
+            if not mark.reason:
+                loose.append(f"{rel}:{mark.line}: {mark.kind} gives no reason: pass reason=... (its entry's why)")
+            test = f"{rel}::{mark.scope}" if mark.scope else rel
+            marks["KNOWN_FAILURES" if mark.kind in XFAILS else "SKIPS"].setdefault(test, []).append(mark)
+    assert not loose, "\n".join(loose)
+    items: list[str] = []
+    for name, (allow, fix) in MARK_LEDGERS.items():
+        why = {test: "; ".join(m.reason for m in found) for test, found in marks[name].items()}
+        report = allow.check(
+            {test: len(found) for test, found in marks[name].items()},
+            rule=name.lower().replace("_", " "),
+            fix=fix,
+            where={test: f"{test.partition('::')[0]}:{found[0].line}" for test, found in marks[name].items()},
+        )
+        items += pending_items(report, name, PAID | GROWTH, notes={test: f"why: {w}" for test, w in why.items()})
+        items += [
+            f"{name}: {test}: its reason now reads {why[test]!r}: make that the why"
+            for test, entry in sorted(allow.entries.items())
+            if test in why and len(marks[name][test]) == entry.count and why[test] != entry.why
+        ]
+    pending(*items, review=review)
+
+
+def test_known_failures_and_skips_are_pinned() -> None:
+    """E. Every xfail is strict, every mark gives its reason, and each is in its ledger with that reason as its why."""
+    _check_known_failures(FILES)
+
+
+def test_known_failure_detector_has_teeth() -> None:
+    """E. The detector sees every mark and call on the test it marks; a loose xfail fails, a new mark waits."""
+    probe = textwrap.dedent(
+        """
+        import pytest
+        from pytest import mark
+
+        pytestmark = [pytest.mark.skipif(not POSIX, reason="posix only")]
+        pytest.importorskip("litestar")
+
+        @pytest.mark.xfail(strict=True, reason="a found defect")
+        def test_a(): ...
+
+        @mark.skip("not yet")
+        def test_b():
+            def helper():
+                pytest.skip(f"no {thing} here")
+
+        class TestC:
+            @pytest.mark.parametrize("x", [pytest.param(1, marks=pytest.mark.xfail(strict=True, reason="one"))])
+            def test_d(self, x):
+                pytest.skip.Exception, "pytest.mark.xfail"
+                pytest.xfail("imperative")
+
+        @pytest.mark.xfail(reason="loose")
+        def test_e(): ...
+        """
+    )
+    assert [(m.scope, m.kind, m.reason, m.strict) for m in known_failures(ast.parse(probe))] == [
+        ("", "mark.skipif", "posix only", False),
+        ("", "importorskip()", "needs litestar", False),
+        ("test_a", "mark.xfail", "a found defect", True),
+        ("test_b", "skip()", "no {thing} here", False),
+        ("test_b", "mark.skip", "not yet", False),
+        ("TestC::test_d", "xfail()", "imperative", False),
+        ("TestC::test_d", "mark.xfail", "one", True),
+        ("test_e", "mark.xfail", "loose", False),
+    ]
+    with pytest.raises(AssertionError, match=r"(?s):20: xfail\(\) is not strict.*:22: mark\.xfail is not strict"):
+        _check_known_failures({**FILES, "tests/test_probe.py": ast.parse(probe)}, review=False)
+    strict = {**FILES, "tests/test_probe.py": ast.parse(probe.split("class TestC")[0])}
+    with pytest.warns(UserWarning) as caught:
+        _check_known_failures(strict, review=False)
+    assert any("KNOWN_FAILURES: NEW tests/test_probe.py::test_a: " in str(w.message) for w in caught)
+    with pytest.raises(AssertionError, match=f"{PREFIX}SKIPS: NEW tests/test_probe.py::test_b: .*no {{thing}} here"):
+        _check_known_failures(strict, review=True)
+
+
+# --- Lanes -------------------------------------------------------------------------------------------------
+
+
+def _waits(check: Callable[[], None], review: bool) -> None:
+    """``check`` reports what waits for the owner: a warning in the default lane, a failure in the review lane."""
+    if review:
+        with pytest.raises(AssertionError, match=PREFIX):
+            check()
+    else:
+        with pytest.warns(UserWarning, match=PREFIX):
+            check()
+
+
+@pytest.mark.parametrize("review", [False, True], ids=["default", "review"])
+def test_paid_debt_waits_for_the_owner_and_new_debt_blocks(review: bool) -> None:
+    """Lanes. A paid PRIVATE_REACH entry (its file reaches nothing private now), a gone module, and a new one wait
+    for the owner; a new private reach and a relation whose property is gone fail in both lanes."""
+    ledgered = {key.partition(" -> ")[0] for key in PRIVATE_REACH.entries} - {"tests/test_index_concurrency.py"}
+    _waits(lambda: _check_reach({rel: FILES[rel] for rel in ledgered}, review=review), review)
+    _waits(lambda: _check_classified(TREE.modules - {"siftd.config"}, review=review), review)
+    _waits(lambda: _check_classified(TREE.modules | {"siftd.index.planted"}, review=review), review)
+    reach = ast.parse("from siftd.index._db import open_index_rw\n")
+    with pytest.raises(AssertionError, match="NEW"):
+        _check_reach({**FILES, "tests/test_probe.py": reach}, review=review)
+    with pytest.raises(AssertionError, match="order_independence: "):
+        _check_relations(ast.parse("def test_order_independence(corpus): ...\n"), review=review)

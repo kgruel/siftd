@@ -2,7 +2,8 @@
 
 Each rule is ``rule_<name>(tree) -> Report``. ``test_<name>`` holds the real tree to it, and ``PLANTED[<name>]``
 shows it fails on a skeleton siftd carrying one planted violation. ``test_every_rule_has_teeth`` fails a rule
-without a planted violation, and any test here that is not one of these.
+without a planted violation, and any test here that is not one of these. A new violation fails in every lane;
+a paid debt (an exemption nothing matches) waits for the owner's edit (``_review.hold``).
 """
 
 from __future__ import annotations
@@ -12,7 +13,8 @@ from collections.abc import Callable
 from pathlib import Path
 
 import pytest
-from archpin import Allow, Door, Matcher, Report, Tree, call_to, imports, layers, sites
+from _review import blocking, hold
+from archpin import Allow, Door, Exempt, Matcher, Report, Tree, call_to, imports, layers, sites
 
 ROOT = Path(__file__).resolve().parents[2]
 TREE = Tree.load(ROOT / "src" / "siftd", repo=ROOT)
@@ -67,7 +69,7 @@ def rule_layers(tree: Tree) -> Report:
 
 
 def test_layers() -> None:
-    rule_layers(TREE).check()
+    hold(rule_layers(TREE))
 
 
 def rule_single_door_sqlite_connect(tree: Tree) -> Report:
@@ -87,7 +89,7 @@ def rule_single_door_sqlite_connect(tree: Tree) -> Report:
 
 
 def test_single_door_sqlite_connect() -> None:
-    rule_single_door_sqlite_connect(TREE).check()
+    hold(rule_single_door_sqlite_connect(TREE))
 
 
 def rule_upper_layers_never_import_sqlite3(tree: Tree) -> Report:
@@ -102,7 +104,7 @@ def rule_upper_layers_never_import_sqlite3(tree: Tree) -> Report:
 
 
 def test_upper_layers_never_import_sqlite3() -> None:
-    rule_upper_layers_never_import_sqlite3(TREE).check()
+    hold(rule_upper_layers_never_import_sqlite3(TREE))
 
 
 def rule_only_serve_auth_reads_the_caller(tree: Tree) -> Report:
@@ -119,7 +121,7 @@ def rule_only_serve_auth_reads_the_caller(tree: Tree) -> Report:
 
 
 def test_only_serve_auth_reads_the_caller() -> None:
-    rule_only_serve_auth_reads_the_caller(TREE).check()
+    hold(rule_only_serve_auth_reads_the_caller(TREE))
 
 
 def rule_peek_has_zero_internal_decoder_imports(tree: Tree) -> Report:
@@ -144,7 +146,7 @@ def rule_peek_has_zero_internal_decoder_imports(tree: Tree) -> Report:
 
 
 def test_peek_has_zero_internal_decoder_imports() -> None:
-    rule_peek_has_zero_internal_decoder_imports(TREE).check()
+    hold(rule_peek_has_zero_internal_decoder_imports(TREE))
 
 
 def rule_painted_print_block_single_door(tree: Tree) -> Report:
@@ -159,7 +161,7 @@ def rule_painted_print_block_single_door(tree: Tree) -> Report:
 
 
 def test_painted_print_block_single_door() -> None:
-    rule_painted_print_block_single_door(TREE).check()
+    hold(rule_painted_print_block_single_door(TREE))
 
 
 def rule_dropped_legacy_deps_never_return(tree: Tree) -> Report:
@@ -174,7 +176,42 @@ def rule_dropped_legacy_deps_never_return(tree: Tree) -> Report:
 
 
 def test_dropped_legacy_deps_never_return() -> None:
-    rule_dropped_legacy_deps_never_return(TREE).check()
+    hold(rule_dropped_legacy_deps_never_return(TREE))
+
+
+_INDEX_ENTRIES = call_to("rebuild_index", "search_index")
+
+
+def _without_embedder(node: ast.AST, scope) -> str | None:
+    """A call of rebuild_index or search_index with no ``embedder=`` keyword (or a rename that hides its calls)."""
+    if isinstance(node, ast.Call) and any(k.arg == "embedder" for k in node.keywords):
+        return None
+    return _INDEX_ENTRIES(node, scope)
+
+
+def rule_index_callers_pass_an_embedder(tree: Tree) -> Report:
+    """Outside siftd.index, every rebuild_index(...) and search_index(...) passes embedder=: without one, a rebuild
+    writes no vectors and a semantic or hybrid search has no query vector."""
+    wanted = "embeddings are dead from here: wanted, siftd resolves the configured embedder and passes it"
+    return sites(
+        tree,
+        Matcher(_without_embedder, descend=True),
+        rule="index callers pass an embedder",
+        exclude=["siftd.index.*"],
+        allow=Allow(
+            pin=3,
+            entries={
+                "siftd.serve.routes::search_route[search_index]": Exempt(f"server search: {wanted}"),
+                "siftd.surface.ops::_run_rebuild[rebuild_index]": Exempt(f"CLI and MCP rebuild: {wanted}"),
+                "siftd.surface.ops::build_faces.search_op[search_index]": Exempt(f"CLI and MCP search: {wanted}"),
+            },
+        ),
+        fix="resolve the embedder siftd is configured with and pass it as embedder=",
+    )
+
+
+def test_index_callers_pass_an_embedder() -> None:
+    hold(rule_index_callers_pass_an_embedder(TREE))
 
 
 # --- Teeth -------------------------------------------------------------------------------------------------
@@ -232,6 +269,10 @@ PLANTED: dict[str, tuple[dict[str, str], str]] = {
         "siftd.cli::<module>[print_block]",
     ),
     "dropped_legacy_deps_never_return": ({"siftd/serve/app.py": "import asyncssh\n"}, "siftd.serve.app -> asyncssh"),
+    "index_callers_pass_an_embedder": (
+        {"siftd/cli/__init__.py": "from siftd.index import rebuild_index\n\nrebuild_index('index.db')\n"},
+        "siftd.cli::<module>[rebuild_index]",
+    ),
 }
 
 
@@ -244,20 +285,22 @@ def _skeleton(root: Path, planted: dict[str, str] | None = None) -> Tree:
 
 
 def test_skeleton_passes_every_rule(tmp_path: Path) -> None:
-    """A planted tree differs from a clean one by its violation alone, so a failing rule failed on that."""
+    """A planted tree differs from a clean one by its violation alone, so a failing rule failed on that. (The
+    skeleton has none of the real tree's debt: a rule's exemptions find nothing there, which is not a failure.)"""
     tree = _skeleton(tmp_path)
     for rule in _rules().values():
-        rule(tree).check()
+        report = rule(tree)
+        assert not blocking(report), report.render()
 
 
 @pytest.mark.parametrize("name", sorted(PLANTED))
 def test_rule_has_teeth(name: str, tmp_path: Path) -> None:
-    """Each rule fails on the skeleton with its one planted violation, and names it."""
+    """Each rule fails on the skeleton with its one planted violation, in every lane, and names it."""
     files, key = PLANTED[name]
     report = _rules()[name](_skeleton(tmp_path, files))
     with pytest.raises(AssertionError):
-        report.check()
-    assert key in report.keys(), report.render()
+        hold(report, review=False)
+    assert key in {f.key for f in blocking(report)}, report.render()
 
 
 def test_every_rule_has_teeth() -> None:

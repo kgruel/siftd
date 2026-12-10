@@ -55,13 +55,16 @@ The suite grows by kind, never by accretion. `tests/architecture/test_test_shape
 
 - **Kinds:** Hypothesis properties for pure logic, one `RuleBasedStateMachine` per durable subsystem (`STATEFUL`), wire and edge examples, and the `tests/verify/` gates. Prefer a property, or a new rule on the existing model, over another example.
 - **Where a test goes:** into the existing file of its kind. The file set is pinned (`ROSTER`); a new file is a reviewed edit there.
-- **New module:** classify it `PURE` or `SHELL`. A `PURE` module names its property in `PROPERTY_FOR`; `NO_PROPERTY_YET` lists the properties still owed.
+- **New module:** the owner classifies it `PURE` or `SHELL` (until then it is pending); say which you would pick and why. A `PURE` module names its property in `PROPERTY_FOR`; `NO_PROPERTY_YET` lists the properties still owed.
 - **Public names only:** tests never import, reach, or patch a private siftd module or name (`_x`). Existing exceptions are pinned in `PRIVATE_REACH`.
-- **Allowlists only shrink:** growing one is a reviewed edit with a `why`; an entry that no longer matches anything fails until it is deleted.
+- **Allowlists only shrink:** growing one is a reviewed edit with a `why`; an entry that no longer matches anything (a paid debt) is pending until the owner deletes it.
+- **A found defect is a strict xfail:** record it as `@pytest.mark.xfail(strict=True, reason=...)` on the property that finds it; never weaken the property or skip it. `KNOWN_FAILURES` pins each by test with its reason as the `why`, and `SKIPS` every skip. The fix turns it into an XPASS, which fails until the mark goes.
 - **Mutation testing judges the tests:** `./dev mutate` (mutmut, PURE modules only) is the judge of whether a property really tests its module.
 - **Survivors are a worklist, never a percentage target:** a surviving mutant names a behaviour no test pins; never chase a score.
 - **Slow, on demand:** it is not part of `./dev check`; run it after changing a PURE module or its property.
 - **`tests/architecture/` is a gate, and only the owner edits it:** feature work never touches it, not even to shrink a list after paying a debt. Surface the change you need (which entry, why) and leave the edit to review. Every architecture rule ships with a planted violation (`PLANTED`) that proves it bites.
+- **Two lanes:** what you can fix without touching the gate fails `./dev check`. What only the owner's edit can settle (a paid debt, a new module, a new known failure or skip) is pending: a `PENDING OWNER EDIT` warning in `./dev check` (`-v` shows it), a failure in the review lane (`SIFTD_GATE_REVIEW=1`), which is the merge gate. `./dev review` lists the pending items, one line each, for the owner.
+- **Gate paths are the owner's:** `tests/architecture/`, `dev`, the check, lint, test, review, mutate and perf scripts, `scripts/lib/`, `AGENTS.md`, `CLAUDE.md`, any `conftest.py`, and the pytest, ruff, ty, mutmut and hypothesis tables of `pyproject.toml` (`GATE_PATHS` and `GATE_TABLES` in `scripts/review.sh`). `./dev review` lists every one your branch changes.
 
 ## Development
 
@@ -73,8 +76,9 @@ The suite grows by kind, never by accretion. `tests/architecture/test_test_shape
 ./dev spec           # Spock formal specs in specs/
 ./dev hygiene        # Advisory size report + structural readability scan (non-blocking)
 ./dev mutate         # Slow, on-demand mutation testing of the PURE modules (not part of check)
-./dev check          # Lint + archpin arch + tests + Spock specs
+./dev check          # Lint + archpin arch (default lane) + tests + Spock specs
 ./dev check --all    # ...plus serve, embed, slow lanes
+./dev review [base]  # Gate-path changes since base (default: rebuild) + pending owner edits (review lane)
 ./dev ui             # Build Sieve web UI in ui/
 ```
 

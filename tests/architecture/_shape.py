@@ -1,4 +1,4 @@
-"""AST readers behind ``test_test_shape.py``: what a test file binds, reaches into, and proves.
+"""AST readers behind ``test_test_shape.py``: what a test file binds, reaches into, proves, and marks as failing.
 
 Nothing here imports the tests it reads. A name is resolved through the file's own imports only:
 ``from siftd.index import builder as b`` makes ``b._x`` reach ``siftd.index.builder._x``.
@@ -9,6 +9,7 @@ from __future__ import annotations
 import ast
 import re
 from collections.abc import Iterator, Mapping
+from dataclasses import dataclass
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -124,3 +125,79 @@ def touched(node: ast.AST, binds: Mapping[str, str], modules: frozenset[str], re
         if dotted:
             out.add(dotted if dotted in modules else reexports[dotted])
     return out
+
+
+@dataclass(frozen=True)
+class Mark:
+    """One known failure or skip: ``scope`` is the test it marks (``Class::test``), ``""`` at module level."""
+
+    scope: str
+    kind: str  # mark.xfail, mark.skip, mark.skipif (decorator, pytestmark, param) or xfail(), skip(), importorskip()
+    reason: str
+    strict: bool
+    line: int
+
+
+SKIP_MARKS = frozenset({"xfail", "skip", "skipif"})
+SKIP_CALLS = frozenset({"xfail", "skip", "importorskip"})
+
+
+def text(node: ast.expr) -> str:
+    """A reason as written: a string's value, an f-string with its ``{fields}``, else the source."""
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return node.value
+    if isinstance(node, ast.JoinedStr):
+        return "".join(v.value if isinstance(v, ast.Constant) else f"{{{ast.unparse(v.value)}}}" for v in node.values)
+    return ast.unparse(node)
+
+
+def _mark(node: ast.expr) -> str | None:
+    """``mark.<kind>`` for ``pytest.mark.<kind>`` or ``mark.<kind>``."""
+    if isinstance(node, ast.Attribute) and node.attr in SKIP_MARKS and called(node.value) == "mark":
+        return f"mark.{node.attr}"
+    return None
+
+
+def _skip_call(node: ast.Call) -> str | None:
+    """``<kind>()`` for a call of ``pytest.xfail``, ``pytest.skip`` or ``pytest.importorskip``."""
+    func = node.func
+    if isinstance(func, ast.Attribute) and func.attr in SKIP_CALLS and getattr(func.value, "id", None) == "pytest":
+        return f"{func.attr}()"
+    return None
+
+
+def _found(kind: str, node: ast.expr, scope: str) -> Mark:
+    """The mark ``node`` makes: a call carries its reason (``reason=``, else its first argument) and strictness."""
+    keywords = {k.arg: k.value for k in node.keywords} if isinstance(node, ast.Call) else {}
+    args = node.args if isinstance(node, ast.Call) else []
+    if "reason" in keywords:
+        reason = text(keywords["reason"])
+    elif not args or kind in ("mark.xfail", "mark.skipif"):  # their first argument is a condition
+        reason = ""
+    else:
+        reason = f"needs {text(args[0])}" if kind == "importorskip()" else text(args[0])
+    strict = isinstance(s := keywords.get("strict"), ast.Constant) and s.value is True
+    return Mark(scope, kind, reason, strict, node.lineno)
+
+
+def known_failures(tree: ast.Module) -> Iterator[Mark]:
+    """Every xfail, skip and skipif mark and every ``pytest.xfail``/``skip``/``importorskip`` call.
+
+    A mark or call belongs to the test it sits on or in: a decorator to its def, a nested helper's call to the
+    outer test, a ``pytestmark`` or module-level call to the file (scope ``""``).
+    """
+
+    def walk(node: ast.AST, scope: str, in_def: bool) -> Iterator[Mark]:
+        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef) and not in_def:
+            scope = f"{scope}::{node.name}" if scope else node.name
+            in_def = not isinstance(node, ast.ClassDef)
+        children = list(ast.iter_child_nodes(node))
+        if isinstance(node, ast.Call) and (kind := _mark(node.func) or _skip_call(node)):
+            yield _found(kind, node, scope)
+            children.remove(node.func)  # the mark is the call's: its name is not a second, bare mark
+        elif isinstance(node, ast.expr) and (kind := _mark(node)):
+            yield _found(kind, node, scope)
+        for child in children:
+            yield from walk(child, scope, in_def)
+
+    yield from walk(tree, "", False)
