@@ -25,6 +25,7 @@ from siftd.capture import vault as cap_vault
 from siftd.ids import canonical_sid, session_id, session_ref
 from siftd.index import schema as idx_schema
 from siftd.index._atlas import build_atlas_cache, load_prior_atlas
+from siftd.index._db import IndexBusyError, is_sqlite_busy
 from siftd.index._rules import safe_utc_z
 from siftd.index.changes import (
     SessionRank,
@@ -726,7 +727,12 @@ def rebuild_index(
                 legacy_derived=leg_derived,
             )
 
-        swap(staged_conn, staged_path, index_path, on_before_swap=_on_before_swap)
+        try:
+            swap(staged_conn, staged_path, index_path, on_before_swap=_on_before_swap)
+        except sqlite3.OperationalError as exc:
+            if is_sqlite_busy(exc):
+                raise IndexBusyError("index database is busy") from exc
+            raise
     except BaseException:
         with contextlib.suppress(Exception):
             staged_conn.close()

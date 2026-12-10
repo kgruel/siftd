@@ -5,23 +5,30 @@
 // crashes that leave a path-bound hot rollback journal (`index.db-journal`).
 //
 // Faithful to src/siftd/index/schema.py (`open_index_ro`, `open_index_rw`,
-// `recover_hot_journal`, `finalize_and_swap_index`, `index_write_lock`) and
-// src/siftd/index/builder.py (`update_index`, `apply_tag_mutation`).
+// `recover_hot_journal`, `finalize_and_swap_index`, `index_write_lock`),
+// src/siftd/index/_db.py (`ro_connection`, `_open_read_snapshot`),
+// src/siftd/index/update.py (`update_index`), and
+// src/siftd/index/tagmut.py (`apply_tag_mutation`).
 //
 // Core crash-safety invariant:
 //   A rollback journal is bound to a filesystem PATH, not an inode. Under
 //   `index_write_lock`, any leftover `<live>-journal` MUST be recovered into
 //   its owning inode before any read-write operation or `os.replace` touches
 //   `<live>`. Never swap a new inode next to an old inode's journal, and never
-//   unlink `<live>-journal` without first recovering `<live>`.
+//   unlink `<live>-journal` without first recovering `<live>`. Each read call
+//   holds one SHARED read transaction from open to close so a pre-swap reader
+//   never re-checks a post-swap writer's `<live>-journal` (776) and a single
+//   call never reads a torn mixture across an in-place commit.
 //
 // Models:
-//   - safe_inplace_and_swap:               recover-then-swap + Phase 0/2/tag recovery +
-//                                          inc_state re-check under lock + lock serialization -> SAFE
-//   - bug_swap_leaves_hot_journal:         os.replace without recover_hot_journal -> F1 corruption -> FAILS
-//   - bug_unlink_journal_without_recovery: unlink -journal without recovering -> torn file -> FAILS
-//   - bug_no_inc_state_recheck:            Phase 2 skips inc_state check under lock -> lost update -> FAILS
-//   - bug_unserialized_inplace_writers:    in-place writers skip index_write_lock -> corruption -> FAILS
+//   - safe_inplace_and_swap:                       recover-then-swap + Phase 0/2/tag recovery +
+//                                                  inc_state re-check under lock + lock serialization +
+//                                                  per-call read snapshot -> SAFE
+//   - bug_swap_leaves_hot_journal:                 os.replace without recover_hot_journal -> F1 corruption -> FAILS
+//   - bug_unlink_journal_without_recovery:         unlink -journal without recovering -> torn file -> FAILS
+//   - bug_no_inc_state_recheck:                    Phase 2 skips inc_state check under lock -> lost update -> FAILS
+//   - bug_unserialized_inplace_writers:            in-place writers skip index_write_lock -> corruption -> FAILS
+//   - bug_autocommit_reader_hits_journal_or_torn_read: autocommit reader hits 776 or torn read -> FAILS
 
 const MAX_INODES: Int;
 const MAX_VERSIONS: Int;
@@ -31,6 +38,7 @@ const RECOVER_BEFORE_SWAP: Bool;        // true: finalize_and_swap_index calls r
 const UNLINK_WITHOUT_RECOVERY: Bool;    // false: never unlink -journal without first rolling it back into live_path
 const CHECK_INC_STATE_UNDER_LOCK: Bool; // true: Phase 2 re-verifies inc_state under index_write_lock
 const LOCK_INPLACE_WRITERS: Bool;       // true: updater and tag_writer acquire index_write_lock
+const READER_HOLDS_SNAPSHOT: Bool;      // true: ro_connection holds BEGIN + first read for the whole call
 
 type Inode = 0..MAX_INODES;
 
@@ -54,7 +62,7 @@ type LockHolder =
 
 type ReaderPc =
     | ReaderIdle
-    | ReaderOpen { fd: Inode, snap_ver: Int, saw_bad: Bool }
+    | ReaderOpen { fd: Inode, snap_ver: Int, holds_tx: Bool, saw_bad: Bool }
 
 type UpdaterPc =
     | UpdIdle
@@ -116,13 +124,15 @@ fn apply_journal(db: DbInode, cur: Inode, journal: Option<Journal>) -> DbInode {
 }
 
 // In DELETE mode, SQLite EXCLUSIVE locks (writes & hot-journal recovery) wait
-// until no active SHARED reader holds `ino`.
+// until no active SHARED reader transaction holds `ino`. Autocommit readers do
+// not hold a lock between statements, and snapshot readers on a pre-swap inode
+// (`fd != ino`) overlap with writers on the new post-swap inode (`ino`).
 fn no_reader_on(reader: ReaderPc, ino: Inode) -> Bool {
     match reader {
         ReaderIdle => true,
-        ReaderOpen { fd, snap_ver, saw_bad } => {
+        ReaderOpen { fd, snap_ver, holds_tx, saw_bad } => {
             let _ = (snap_ver, saw_bad);
-            fd != ino
+            !holds_tx || fd != ino
         },
     }
 }
@@ -145,9 +155,10 @@ impl State {
         }
     }
 
-    // --- Live read-only reader (`open_index_ro`) ---
-    // If `<live>-journal` exists, `mode=ro` fails transiently with SQLITE_READONLY_ROLLBACK
-    // and never exposes uncommitted pages. Otherwise it opens `dir_entry` cleanly.
+    // --- Live read-only reader (`ro_connection` / `_open_read_snapshot`) ---
+    // If `<live>-journal` exists, `mode=ro` retries on SQLITE_READONLY_ROLLBACK (776)
+    // and never exposes uncommitted pages. Once the first read succeeds, a snapshot
+    // reader holds its SHARED transaction (`holds_tx == true`) for the whole call.
 
     action reader_open(self) -> State {
         require self.reader == ReaderIdle;
@@ -157,13 +168,27 @@ impl State {
         let saw_bad = db.dirty || db.corrupted || db.torn;
         Self {
             ..self,
-            reader: ReaderOpen { fd, snap_ver: db.committed, saw_bad },
+            reader: ReaderOpen { fd, snap_ver: db.committed, holds_tx: READER_HOLDS_SNAPSHOT, saw_bad },
+        }
+    }
+
+    // Subsequent statement within the same read call (possibly after a swap and a
+    // writer starting on the new inode, or an in-place commit on the same inode).
+    action reader_step(self) -> State {
+        require let ReaderOpen { fd, snap_ver, holds_tx, saw_bad } = self.reader;
+        let db = self.inodes[fd];
+        let hit_776 = !holds_tx && self.journal != None;
+        let torn_read = !holds_tx && (db.dirty || db.committed != snap_ver);
+        let next_bad = saw_bad || db.corrupted || db.torn || hit_776 || torn_read;
+        Self {
+            ..self,
+            reader: ReaderOpen { fd, snap_ver, holds_tx, saw_bad: next_bad },
         }
     }
 
     action reader_finish(self) -> State {
-        require let ReaderOpen { fd, snap_ver, saw_bad } = self.reader;
-        let _ = (fd, snap_ver, saw_bad);
+        require let ReaderOpen { fd, snap_ver, holds_tx, saw_bad } = self.reader;
+        let _ = (fd, snap_ver, holds_tx, saw_bad);
         Self { ..self, reader: ReaderIdle }
     }
 
@@ -444,6 +469,7 @@ impl State {
     action next(self) -> State {
         any {
             self.reader_open(),
+            self.reader_step(),
             self.reader_finish(),
             self.update_plan(),
             self.update_phase0_recover(),
@@ -475,13 +501,14 @@ impl State {
         !db.torn && (!db.dirty || self.journal != None)
     }
 
-    // 3. Any open read-only reader sees a clean, consistent snapshot (never dirty, torn, or corrupt).
+    // 3. Any open read-only reader sees a clean, consistent snapshot (never dirty, torn,
+    //    corrupt, or 776 on a subsequent statement within the same call).
     fn reader_sees_consistent_snapshot(self) -> Bool {
         match self.reader {
             ReaderIdle => true,
-            ReaderOpen { fd, snap_ver, saw_bad } => {
+            ReaderOpen { fd, snap_ver, holds_tx, saw_bad } => {
                 let db = self.inodes[fd];
-                !saw_bad && !db.dirty && !db.corrupted && !db.torn && db.committed == snap_ver
+                !saw_bad && !db.corrupted && !db.torn && (!holds_tx || (!db.dirty && db.committed == snap_ver))
             },
         }
     }
@@ -499,6 +526,7 @@ model safe_inplace_and_swap {
     const UNLINK_WITHOUT_RECOVERY = false;
     const CHECK_INC_STATE_UNDER_LOCK = true;
     const LOCK_INPLACE_WRITERS = true;
+    const READER_HOLDS_SNAPSHOT = true;
     init = State::init;
     next = State::next;
     invariants = [
@@ -533,4 +561,10 @@ model bug_unserialized_inplace_writers {
     ..safe_inplace_and_swap;
     const LOCK_INPLACE_WRITERS = false;
     expect = invariant(State::never_corrupt_index);
+}
+
+model bug_autocommit_reader_hits_journal_or_torn_read {
+    ..safe_inplace_and_swap;
+    const READER_HOLDS_SNAPSHOT = false;
+    expect = invariant(State::reader_sees_consistent_snapshot);
 }

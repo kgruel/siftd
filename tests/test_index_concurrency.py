@@ -16,6 +16,7 @@ from typing import Any
 from unittest.mock import patch
 
 import pytest
+from faceplate import Unavailable
 from harnesslog.decoders import claude_code
 from harnesslog.tree import ContentBlock, Conversation, Prompt, Response, Usage
 from rawcask import Address, Vault
@@ -41,6 +42,7 @@ from siftd.index.schema import (
     read_schema_version,
 )
 from siftd.legacy.reader import LegacySession
+from siftd.surface.ops import translate_error
 
 
 def _make_sessions(count: int) -> list[LegacySession]:
@@ -838,3 +840,249 @@ def test_corrupt_and_missing_index_with_leftover_journal(tmp_path: Path) -> None
     orphan_journal.write_bytes(b"orphan journal bytes" * 64)
     update_index(index_path=missing_idx, vault_dir=vault_dir, annotations_dir=ann_dir, build_atlas=False)
     _assert_index_equals_oracle(missing_idx, oracle)
+
+
+def test_update_index_maps_busy_to_index_busy_error(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """``update_index`` maps SQLite busy/locked under a held SHARED read lock to ``IndexBusyError`` (503 retry=1)."""
+    vault_dir = tmp_path / "vault"
+    ann_dir = tmp_path / "annotations"
+    logs_dir = tmp_path / "logs"
+    idx = tmp_path / "index.db"
+
+    vault = Vault(vault_dir, "laptop")
+    for i in range(4):
+        sid_raw = f"busy-seed-{i}"
+        log = _write_cc_session(logs_dir / f"{sid_raw}.jsonl", sid_raw, f"Busy seed {i}", f"2026-06-0{i + 1}T10:00:00Z")
+        capture_source(vault, claude_code.HARNESS, log, host_facts=HostFacts(), force=True)
+    rebuild_index(index_path=idx, vault_dir=vault_dir, annotations_dir=ann_dir, build_atlas=False)
+
+    new_log = _write_cc_session(logs_dir / "busy-new.jsonl", "busy-new", "Busy new session", "2026-06-10T10:00:00Z")
+    capture_source(vault, claude_code.HARNESS, new_log, host_facts=HostFacts(), force=True)
+
+    real_open_rw = open_index_rw
+
+    def _short_timeout_rw(path: Path, *, ensure_schema: bool = True) -> sqlite3.Connection:
+        conn = real_open_rw(path, ensure_schema=ensure_schema)
+        conn.execute("PRAGMA busy_timeout = 50")
+        return conn
+
+    monkeypatch.setattr("siftd.index.schema.open_index_rw", _short_timeout_rw)
+
+    ro = open_index_ro(idx)
+    try:
+        ro.execute("BEGIN")
+        ro.execute("SELECT 1 FROM sessions LIMIT 1").fetchall()
+        with pytest.raises(IndexBusyError) as exc_info:
+            update_index(index_path=idx, vault_dir=vault_dir, annotations_dir=ann_dir, build_atlas=False)
+        failure = translate_error(exc_info.value)
+        assert isinstance(failure, Unavailable)
+        assert failure.retry_after == 1
+        assert not Path(f"{idx}-journal").exists()
+    finally:
+        if ro.in_transaction:
+            ro.execute("ROLLBACK")
+        ro.close()
+
+    res = update_index(index_path=idx, vault_dir=vault_dir, annotations_dir=ann_dir, build_atlas=False)
+    assert res.sessions_indexed == 5
+    oracle = tmp_path / "oracle.db"
+    rebuild_index(index_path=oracle, vault_dir=vault_dir, annotations_dir=ann_dir, build_atlas=False)
+    _assert_index_equals_oracle(idx, oracle)
+
+
+def test_ro_connection_snapshot_prevents_torn_reads_and_old_inode_776(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``ro_connection`` holds one snapshot per call (no torn ``get_stats``) and survives old-inode 776 races."""
+    vault_dir = tmp_path / "vault"
+    ann_dir = tmp_path / "annotations"
+    logs_dir = tmp_path / "logs"
+    idx = tmp_path / "index.db"
+
+    vault = Vault(vault_dir, "laptop")
+    for i in range(6):
+        sid_raw = f"snap-{i}"
+        log = _write_cc_session(
+            logs_dir / f"{sid_raw}.jsonl", sid_raw, f"Snapshot seed {i}", f"2026-06-0{i + 1}T10:00:00Z"
+        )
+        capture_source(vault, claude_code.HARNESS, log, host_facts=HostFacts(), force=True)
+    rebuild_index(index_path=idx, vault_dir=vault_dir, annotations_dir=ann_dir, build_atlas=False)
+    target_sid = session_id(session_ref("claude_code", "snap-0"))
+
+    # 1. Torn-read prevention: get_stats holds its SHARED snapshot while update_index waits to commit 3 new sessions.
+    for i in range(3):
+        sid_raw = f"snap-add-{i}"
+        log = _write_cc_session(
+            logs_dir / f"{sid_raw}.jsonl", sid_raw, f"Snapshot added {i}", f"2026-06-1{i + 1}T10:00:00Z"
+        )
+        capture_source(vault, claude_code.HARNESS, log, host_facts=HostFacts(), force=True)
+
+    main_tid = threading.get_ident()
+    real_connect = sqlite3.connect
+    real_open_rw = open_index_rw
+    phase2_entered = threading.Event()
+    update_done = threading.Event()
+    update_errors: list[BaseException] = []
+    update_thread: list[threading.Thread] = []
+    paused_once = False
+
+    def _run_update() -> None:
+        try:
+            update_index(index_path=idx, vault_dir=vault_dir, annotations_dir=ann_dir, build_atlas=False)
+        except BaseException as exc:  # pragma: no cover - surfaced below
+            update_errors.append(exc)
+        finally:
+            update_done.set()
+
+    def _signaling_open_rw(path: Path, *, ensure_schema: bool = True) -> sqlite3.Connection:
+        conn = real_open_rw(path, ensure_schema=ensure_schema)
+        if Path(path) == idx:
+            phase2_entered.set()
+        return conn
+
+    def _torn_probe_connect(target: Any, *args: Any, **kwargs: Any) -> sqlite3.Connection:
+        conn = real_connect(target, *args, **kwargs)
+        if threading.get_ident() == main_tid and kwargs.get("uri") and "mode=ro" in str(target):
+
+            def _trace(sql: str) -> None:
+                nonlocal paused_once
+                if not paused_once and "FROM sessions" in sql:
+                    paused_once = True
+                    t = threading.Thread(target=_run_update)
+                    update_thread.append(t)
+                    t.start()
+                    assert phase2_entered.wait(timeout=10), "update_index never reached Phase 2"
+                    # Give Phase 2 time to hit the reader's SHARED lock; autocommit would commit here and tear stats.
+                    assert not update_done.wait(timeout=0.15), "update_index committed mid-get_stats"
+
+            conn.set_trace_callback(_trace)
+        return conn
+
+    with monkeypatch.context() as mp:
+        mp.setattr(sqlite3, "connect", _torn_probe_connect)
+        mp.setattr("siftd.index.schema.open_index_rw", _signaling_open_rw)
+        st_before = get_stats(idx)
+
+    assert paused_once and update_thread
+    update_thread[0].join(timeout=15)
+    assert update_done.is_set() and not update_errors, f"update errors: {update_errors!r}"
+    assert st_before["counts"]["conversations"] == 6
+    assert sum(h["conversation_count"] for h in st_before["harness_counts"]) == 6
+
+    st_after = get_stats(idx)
+    assert st_after["counts"]["conversations"] == 9
+    assert sum(h["conversation_count"] for h in st_after["harness_counts"]) == 9
+
+    # Helper that spills a live rollback journal on the current (post-swap) inode and holds it until released.
+    def _spill_journal_worker(spilled: threading.Event, release: threading.Event, errs: list[BaseException]) -> None:
+        conn: sqlite3.Connection | None = None
+        try:
+            conn = real_open_rw(idx, ensure_schema=False)
+            conn.execute("PRAGMA cache_size = 2")
+            rows = [
+                (target_sid, f"spill-tag-{i:03d}-" + ("z" * 160), "user", "2026-06-01T00:00:00Z", "alice")
+                for i in range(200)
+            ]
+            conn.executemany(
+                "INSERT INTO session_tags (session_id, tag, source, applied_at, applied_by) VALUES (?, ?, ?, ?, ?)",
+                rows,
+            )
+            journal = Path(f"{idx}-journal")
+            assert journal.is_file() and journal.stat().st_size > 0
+            spilled.set()
+            assert release.wait(timeout=10)
+            conn.rollback()
+        except BaseException as exc:  # pragma: no cover - surfaced below
+            errs.append(exc)
+            spilled.set()
+        finally:
+            if conn is not None:
+                if conn.in_transaction:
+                    conn.rollback()
+                conn.close()
+
+    # 2a. Pre-ready old-inode 776: reader opens old inode before swap + new-inode spill, hits 776 on first read,
+    #     and retries cleanly onto the live inode.
+    spilled_pre = threading.Event()
+    release_pre = threading.Event()
+    errs_pre: list[BaseException] = []
+    spill_t_pre: list[threading.Thread] = []
+    ro_opens = 0
+
+    def _pre_ready_776_connect(target: Any, *args: Any, **kwargs: Any) -> sqlite3.Connection:
+        nonlocal ro_opens
+        conn = real_connect(target, *args, **kwargs)
+        if threading.get_ident() == main_tid and kwargs.get("uri") and "mode=ro" in str(target):
+            ro_opens += 1
+            if ro_opens == 1:
+                swapped = False
+
+                def _trace_pre(sql: str) -> None:
+                    nonlocal swapped
+                    if not swapped and sql.strip().upper() == "BEGIN":
+                        swapped = True
+                        rebuild_index(index_path=idx, vault_dir=vault_dir, annotations_dir=ann_dir, build_atlas=False)
+                        t = threading.Thread(target=_spill_journal_worker, args=(spilled_pre, release_pre, errs_pre))
+                        spill_t_pre.append(t)
+                        t.start()
+                        assert spilled_pre.wait(timeout=10)
+
+                conn.set_trace_callback(_trace_pre)
+            elif ro_opens == 2:
+                release_pre.set()
+        return conn
+
+    try:
+        with monkeypatch.context() as mp:
+            mp.setattr(sqlite3, "connect", _pre_ready_776_connect)
+            st_retry = get_stats(idx)
+    finally:
+        release_pre.set()
+        for t in spill_t_pre:
+            t.join(timeout=10)
+
+    assert not errs_pre, f"pre-ready spill errors: {errs_pre!r}"
+    assert ro_opens >= 2
+    assert st_retry["counts"]["conversations"] == 9
+    assert sum(h["conversation_count"] for h in st_retry["harness_counts"]) == 9
+
+    # 2b. Post-ready old-inode survival: swap + new-inode journal spill mid-get_stats never triggers 776 on the
+    #     already-open snapshot reader.
+    spilled_post = threading.Event()
+    release_post = threading.Event()
+    errs_post: list[BaseException] = []
+    spill_t_post: list[threading.Thread] = []
+    post_swapped = False
+
+    def _post_ready_776_connect(target: Any, *args: Any, **kwargs: Any) -> sqlite3.Connection:
+        conn = real_connect(target, *args, **kwargs)
+        if threading.get_ident() == main_tid and kwargs.get("uri") and "mode=ro" in str(target):
+
+            def _trace_post(sql: str) -> None:
+                nonlocal post_swapped
+                if not post_swapped and "FROM sessions" in sql:
+                    post_swapped = True
+                    rebuild_index(index_path=idx, vault_dir=vault_dir, annotations_dir=ann_dir, build_atlas=False)
+                    t = threading.Thread(target=_spill_journal_worker, args=(spilled_post, release_post, errs_post))
+                    spill_t_post.append(t)
+                    t.start()
+                    assert spilled_post.wait(timeout=10)
+
+            conn.set_trace_callback(_trace_post)
+        return conn
+
+    try:
+        with monkeypatch.context() as mp:
+            mp.setattr(sqlite3, "connect", _post_ready_776_connect)
+            st_post = get_stats(idx)
+        assert post_swapped
+        journal_during = Path(f"{idx}-journal")
+        assert journal_during.is_file() and journal_during.stat().st_size > 0
+    finally:
+        release_post.set()
+        for t in spill_t_post:
+            t.join(timeout=10)
+
+    assert not errs_post, f"post-ready spill errors: {errs_post!r}"
+    assert st_post["counts"]["conversations"] == 9
+    assert sum(h["conversation_count"] for h in st_post["harness_counts"]) == 9

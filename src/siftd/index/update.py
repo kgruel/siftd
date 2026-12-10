@@ -22,6 +22,7 @@ from siftd.ids import session_ref
 from siftd.index import rebuild as idx_rebuild
 from siftd.index import schema as idx_schema
 from siftd.index._atlas import load_prior_atlas
+from siftd.index._db import IndexBusyError, is_sqlite_busy
 from siftd.index.changes import (
     SessionRank,
     decode_source_entry,
@@ -115,6 +116,8 @@ def _read_index_meta_ro(
         finally:
             ro.close()
     except sqlite3.OperationalError as exc:
+        if is_sqlite_busy(exc):
+            raise IndexBusyError("index database is busy") from exc
         if idx_schema.is_hot_journal_error(exc, index_path):
             return "hot_journal", None
         return "unavailable", None
@@ -815,12 +818,20 @@ def _commit_phase2_under_lock(
     with idx_schema.index_write_lock(index_path):
         try:
             idx_schema.recover_hot_journal(index_path)
+        except sqlite3.OperationalError as exc:
+            if is_sqlite_busy(exc):
+                raise IndexBusyError("index database is busy") from exc
+            return None
         except (sqlite3.DatabaseError, OSError):
             return None
         if not index_path.is_file():
             return None
         try:
             conn = idx_schema.open_index_rw(index_path, ensure_schema=False)
+        except sqlite3.OperationalError as exc:
+            if is_sqlite_busy(exc):
+                raise IndexBusyError("index database is busy") from exc
+            return None
         except (sqlite3.DatabaseError, OSError):
             return None
         try:
@@ -851,8 +862,15 @@ def _commit_phase2_under_lock(
             if result is None:
                 conn.rollback()
             return result
+        except sqlite3.OperationalError as exc:
+            with contextlib.suppress(sqlite3.Error):
+                conn.rollback()
+            if is_sqlite_busy(exc):
+                raise IndexBusyError("index database is busy") from exc
+            raise
         except BaseException:
-            conn.rollback()
+            with contextlib.suppress(sqlite3.Error):
+                conn.rollback()
             raise
         finally:
             conn.close()
@@ -907,6 +925,10 @@ def update_index(
         with idx_schema.index_write_lock(index_path):
             try:
                 idx_schema.recover_hot_journal(index_path)
+            except sqlite3.OperationalError as exc:
+                if is_sqlite_busy(exc):
+                    raise IndexBusyError("index database is busy") from exc
+                status0, loaded = "unavailable", None
             except (sqlite3.DatabaseError, OSError):
                 status0, loaded = "unavailable", None
             else:

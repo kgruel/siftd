@@ -37,6 +37,9 @@ class AmbiguousPrefixError(ValueError):
         }
 
 
+_SQLITE_READONLY_ROLLBACK = getattr(sqlite3, "SQLITE_READONLY_ROLLBACK", 776)
+
+
 def is_sqlite_busy(exc: BaseException) -> bool:
     if not isinstance(exc, sqlite3.OperationalError):
         return False
@@ -47,15 +50,34 @@ def is_sqlite_busy(exc: BaseException) -> bool:
     return "locked" in msg or "busy" in msg
 
 
+def _open_read_snapshot(index_path: Path) -> sqlite3.Connection:
+    for attempt in range(3):
+        conn = open_index_ro(index_path)
+        try:
+            conn.execute("BEGIN")
+            conn.execute("SELECT 1 FROM sqlite_master LIMIT 1").fetchall()
+            return conn
+        except sqlite3.OperationalError as exc:
+            with contextlib.suppress(sqlite3.Error):
+                conn.close()
+            if getattr(exc, "sqlite_errorcode", None) != _SQLITE_READONLY_ROLLBACK or attempt == 2:
+                raise
+        except BaseException:
+            with contextlib.suppress(sqlite3.Error):
+                conn.close()
+            raise
+    raise AssertionError("unreachable")
+
+
 @contextlib.contextmanager
 def ro_connection(index_path: Path) -> Iterator[sqlite3.Connection]:
-    """Open a read-only index connection via ``schema.open_index_ro`` with domain error mapping."""
+    """Open a read-only index snapshot via ``schema.open_index_ro`` with domain error mapping."""
     if not index_path.is_file():
         raise IndexUnavailableError("index database not found")
     conn: sqlite3.Connection | None = None
     ready = False
     try:
-        conn = open_index_ro(index_path)
+        conn = _open_read_snapshot(index_path)
         if read_schema_version(conn) is None:
             raise IndexUnavailableError("index database is uninitialized")
         ready = True
@@ -72,7 +94,11 @@ def ro_connection(index_path: Path) -> Iterator[sqlite3.Connection]:
         raise
     finally:
         if conn is not None:
-            conn.close()
+            with contextlib.suppress(sqlite3.Error):
+                if conn.in_transaction:
+                    conn.execute("ROLLBACK")
+            with contextlib.suppress(sqlite3.Error):
+                conn.close()
 
 
 def owner_sql(session_col: str, owner: str | None) -> tuple[str, tuple[Any, ...]]:
