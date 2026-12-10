@@ -50,11 +50,12 @@ from siftd.index._db import IndexBusyError, IndexUnavailableError, is_sqlite_bus
 from siftd.index._rules import safe_utc_z
 from siftd.index.folds import FoldedSession, fold_conversation
 from siftd.index.schema import finalize_and_swap_index, open_staging_index
+from siftd.legacy import reader as legacy_reader
 from siftd.pricing import PriceEntry, PricingTable, load_pricing_reference
 
 if TYPE_CHECKING:
     from siftd.capture.vault import DecodedEnvelope
-    from siftd.legacy.reader import LegacySession
+    from siftd.legacy.reader import LegacySession, LegacyWatermark
 
 FOLD_VERSION = 1
 _COMMIT_EVERY = 256
@@ -120,50 +121,26 @@ def _pricing_digest(entries: Sequence[PriceEntry]) -> str:
     return hashlib.sha256(json.dumps(rows, separators=(",", ":")).encode("utf-8")).hexdigest()
 
 
-def _legacy_fingerprint(legacy_db: Path | None) -> str | None:
-    if legacy_db is None or not legacy_db.is_file():
+def _legacy_watermark_digest(watermark: LegacyWatermark | None) -> str | None:
+    if watermark is None:
         return None
-    try:
-        st = legacy_db.stat()
-        with legacy_db.open("rb") as f:
-            head = f.read(100)
-    except OSError:
-        return None
-    h = hashlib.sha256()
-    h.update(json.dumps([str(legacy_db), st.st_ino, st.st_size, st.st_mtime_ns]).encode("utf-8"))
-    h.update(b"\0")
-    h.update(head)
-    wal_path = Path(f"{legacy_db}-wal")
-    try:
-        wst = wal_path.stat()
-        with wal_path.open("rb") as wf:
-            wh = hashlib.sha256()
-            while chunk := wf.read(65536):
-                wh.update(chunk)
-    except OSError:
-        pass
-    else:
-        h.update(b"\0wal\0")
-        h.update(json.dumps([wst.st_ino, wst.st_size, wst.st_mtime_ns]).encode("utf-8"))
-        h.update(b"\0")
-        h.update(wh.digest())
-    shm_path = Path(f"{legacy_db}-shm")
-    try:
-        with shm_path.open("rb") as sf:
-            shead = sf.read(48)
-    except OSError:
-        pass
-    else:
-        h.update(b"\0shm\0")
-        h.update(shead)
-    return h.hexdigest()[:32]
+    payload = {
+        "status": watermark.status,
+        "schema_version": watermark.schema_version,
+        "user_version": watermark.user_version,
+        "has_sequence": watermark.has_sequence,
+        "tables": list(watermark.tables),
+        "table_hashes": [list(pair) for pair in watermark.table_hashes],
+        "table_spans": [list(span) for span in watermark.table_spans],
+    }
+    return hashlib.sha256(_canonical_json(payload).encode("utf-8")).hexdigest()[:32]
 
 
 def _build_stamp(
     *,
     pricing_entries: Sequence[PriceEntry],
     default_owner: str | None,
-    legacy_db: Path | None,
+    legacy_watermark: LegacyWatermark | None,
     vault_dir: Path | None,
     vectors_dir: Path | None,
     embedder: Embedder | None,
@@ -183,7 +160,7 @@ def _build_stamp(
                 "harnesses": {h.name: h.version for h in HARNESSES},
             },
             "default_owner": default_owner,
-            "legacy_fp": _legacy_fingerprint(legacy_db),
+            "legacy_watermark": _legacy_watermark_digest(legacy_watermark),
             "vault_key": str(vault_dir.resolve()) if vault_dir is not None else None,
             "vectors_cfg": vectors_cfg,
         }
@@ -888,10 +865,11 @@ def rebuild_index(
         )
     pricing_entries = load_pricing_reference()
     pricing = PricingTable(pricing_entries)
+    wm_before = legacy_reader.read_legacy_watermark(legacy_db)
     stamp = _build_stamp(
         pricing_entries=pricing_entries,
         default_owner=default_owner,
-        legacy_db=legacy_db,
+        legacy_watermark=wm_before,
         vault_dir=vault_dir,
         vectors_dir=vectors_dir,
         embedder=embedder,
@@ -919,6 +897,12 @@ def rebuild_index(
             if legacy_db is not None
             else ({}, {}, [], {})
         )
+        if legacy_db is not None and legacy_db.is_file():
+            wm_after = legacy_reader.read_legacy_watermark(legacy_db)
+            if wm_after != wm_before or (wm_before is not None and wm_before.status == "unreadable"):
+                inc_state_valid = False
+        elif wm_before is not None:
+            inc_state_valid = False
 
         # Phase 2: finalize relational tables and drop per-session streaming bookkeeping.
         _finalize_workspaces(staged_conn)
@@ -1871,7 +1855,7 @@ def update_index(
     expected_stamp = _build_stamp(
         pricing_entries=pricing_entries,
         default_owner=default_owner,
-        legacy_db=legacy_db,
+        legacy_watermark=legacy_reader.read_legacy_watermark(legacy_db),
         vault_dir=vault_dir,
         vectors_dir=vectors_dir,
         embedder=embedder,

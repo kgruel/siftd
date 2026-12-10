@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import os
 import re
 import sqlite3
 from pathlib import Path
@@ -41,7 +40,7 @@ from siftd.index.query import (
     resolve_session_id,
     search_index,
 )
-from siftd.legacy.reader import LegacySession, LegacyTag
+from siftd.legacy.reader import LegacySession, LegacyTag, read_legacy_db, read_legacy_watermark
 
 ISO_Z_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z$")
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -943,8 +942,8 @@ def test_incremental_edge_cases_external_sync_remote_fallback_and_atlas(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Cover incremental edge cases: externally synced annotation before ``apply_tag_mutation``, clock-skew LWW
-    healing, workspace ``git_remote`` provider deletion fallback, WAL-mode legacy DB mid-file frame writes, and
-    incremental ``update_index`` with stub embedder + ``place``."""
+    healing, workspace ``git_remote`` provider deletion fallback, and incremental ``update_index`` with stub embedder
+    + ``place``."""
     vault_dir = tmp_path / "vault"
     ann_dir = tmp_path / "annotations"
     vec_dir = tmp_path / "vectors"
@@ -1215,51 +1214,152 @@ def test_incremental_edge_cases_external_sync_remote_fallback_and_atlas(
     ws_after = {w["path"]: w["git_remote"] for w in list_workspaces(idx)["workspaces"]}
     assert ws_after["/work/shared"] == survivor[3]
 
-    # 5. WAL-mode legacy_db mid-file frame overwrite with preserved -wal mtime triggers full rebuild.
+
+def test_legacy_watermark_ignores_unread_wal_and_tracks_consumed_tables(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Consumed-table legacy watermark ignores unread WAL writes/checkpoints/close and tracks consumed mutations."""
     legacy_wal = tmp_path / "legacy_wal.db"
     wal_idx = tmp_path / "wal_index.db"
-    wal_conn = sqlite3.connect(str(legacy_wal))
+
+    def _open_rw() -> sqlite3.Connection:
+        c = sqlite3.connect(str(legacy_wal))
+        c.execute("PRAGMA journal_mode = WAL")
+        c.execute("PRAGMA wal_autocheckpoint = 0")
+        return c
+
+    wal_conn = _open_rw()
     try:
-        wal_conn.execute("PRAGMA journal_mode = WAL")
-        wal_conn.execute("PRAGMA wal_autocheckpoint = 0")
         wal_conn.executescript((FIXTURES / "schemas" / "v16.sql").read_text(encoding="utf-8"))
         wal_conn.execute("INSERT INTO harnesses (id, name, source) VALUES ('h1', 'claude_code', 'anthropic')")
-        for i in range(6):
-            wal_conn.execute(
-                "INSERT INTO content_blobs (hash, content, ref_count, created_at) "
-                "VALUES (?, ?, 1, '2026-01-01T00:00:00Z')",
-                (f"pad{i:03d}", "x" * 3000),
-            )
-            wal_conn.commit()
-        wal_conn.execute("PRAGMA wal_checkpoint(PASSIVE)")
         wal_conn.execute(
             "INSERT INTO conversations (id, external_id, harness_id, started_at, ended_at) "
             "VALUES ('01WAL010000000000000000000', 'claude_code::wal-1', 'h1', "
             "'2026-04-01T10:00:00Z', '2026-04-01T10:01:00Z')"
         )
+        wal_conn.execute(
+            "INSERT INTO events (id, kind, conversation_id, external_id, timestamp, sequence) "
+            "VALUES ('01WEV01', 'prompt', '01WAL010000000000000000000', 'p1', '2026-04-01T10:00:00Z', 0)"
+        )
         wal_conn.commit()
 
-        res_wal0 = rebuild_index(index_path=wal_idx, legacy_db=legacy_wal, build_atlas=False)
-        assert res_wal0.sessions_indexed == 1
+        res0 = rebuild_index(index_path=wal_idx, legacy_db=legacy_wal, build_atlas=False)
+        assert res0.sessions_indexed == 1
+        wm0 = read_legacy_watermark(legacy_wal)
+        assert wm0 is not None and wm0.status == "ok"
 
-        wal_file = Path(f"{legacy_wal}-wal")
-        st_before = wal_file.stat()
-        wal_before = wal_file.read_bytes()
+        res_noop = update_index(index_path=wal_idx, legacy_db=legacy_wal, build_atlas=False)
+        assert res_noop.sessions_indexed == 1
+        assert read_legacy_watermark(legacy_wal) == wm0
+
+        # Unread-table writes (search_events, active_sessions) + PASSIVE/TRUNCATE checkpoints leave watermark identical.
+        wal_conn.execute(
+            "INSERT INTO search_events (id, query, issued_at, issuer, owner, fp_strategy, fp_mode, executed_mode, "
+            "result_ids, result_count) VALUES ('se1', 'sqlite', '2026-04-01T11:00:00Z', 'cli', '', 'v1', 'fts', "
+            "'fts', '[]', 0)"
+        )
+        wal_conn.execute(
+            "INSERT INTO active_sessions (harness_session_id, adapter_name, workspace_path, started_at, last_seen_at) "
+            "VALUES ('act-1', 'claude_code', '/work/live', '2026-04-01T11:00:00Z', '2026-04-01T11:01:00Z')"
+        )
+        wal_conn.commit()
+        assert read_legacy_watermark(legacy_wal) == wm0
+        assert update_index(index_path=wal_idx, legacy_db=legacy_wal, build_atlas=False).sessions_indexed == 1
+
+        wal_conn.execute("PRAGMA wal_checkpoint(PASSIVE)")
+        assert read_legacy_watermark(legacy_wal) == wm0
+        assert update_index(index_path=wal_idx, legacy_db=legacy_wal, build_atlas=False).sessions_indexed == 1
+
+        wal_conn.execute(
+            "UPDATE active_sessions SET last_seen_at = '2026-04-01T11:05:00Z' WHERE harness_session_id = 'act-1'"
+        )
+        wal_conn.commit()
+        wal_conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        assert read_legacy_watermark(legacy_wal) == wm0
+        assert update_index(index_path=wal_idx, legacy_db=legacy_wal, build_atlas=False).sessions_indexed == 1
+
+        # Closing the owning connection removes -wal/-shm sidecars; watermark still stays identical.
+        wal_conn.close()
+        assert not Path(f"{legacy_wal}-wal").exists()
+        assert not Path(f"{legacy_wal}-shm").exists()
+        assert read_legacy_watermark(legacy_wal) == wm0
+        assert update_index(index_path=wal_idx, legacy_db=legacy_wal, build_atlas=False).sessions_indexed == 1
+        assert len(list_conversations(wal_idx, n=20)["conversations"]) == 1
+
+        # Re-open RW connection and mutate consumed tables: each mutation changes the watermark and updates index.
+        wal_conn = _open_rw()
+
+        # 1. New conversation + event
         wal_conn.execute(
             "INSERT INTO conversations (id, external_id, harness_id, started_at, ended_at) "
             "VALUES ('01WAL020000000000000000000', 'claude_code::wal-2', 'h1', "
             "'2026-04-02T10:00:00Z', '2026-04-02T10:01:00Z')"
         )
+        wal_conn.execute(
+            "INSERT INTO events (id, kind, conversation_id, external_id, timestamp, sequence) "
+            "VALUES ('01WEV02', 'prompt', '01WAL020000000000000000000', 'p2', '2026-04-02T10:00:00Z', 0)"
+        )
         wal_conn.commit()
-        os.utime(wal_file, ns=(st_before.st_atime_ns, st_before.st_mtime_ns))
-        wal_after = wal_file.read_bytes()
-        assert wal_file.stat().st_size == st_before.st_size
-        assert wal_after[:32] == wal_before[:32] and wal_after[-64:] == wal_before[-64:]
-        assert wal_after != wal_before
-
-        swaps = 0
-        res_wal1 = update_index(index_path=wal_idx, legacy_db=legacy_wal, build_atlas=False)
-        assert swaps == 1 and res_wal1.sessions_indexed == 2
+        wm1 = read_legacy_watermark(legacy_wal)
+        assert wm1 is not None and wm1 != wm0
+        assert update_index(index_path=wal_idx, legacy_db=legacy_wal, build_atlas=False).sessions_indexed == 2
         assert resolve_session_id(wal_idx, "01WAL020000000000000000000") is not None
+        assert len(list_conversations(wal_idx, n=20)["conversations"]) == 2
+
+        # 2. Tag + conversation tag assignment
+        wal_conn.execute("INSERT INTO tags (id, name, created_at) VALUES ('t_wal', 'wal-tag', '2026-04-02T10:05:00Z')")
+        wal_conn.execute(
+            "INSERT INTO tag_assignments (id, target_kind, target_id, tag_id, applied_at) "
+            "VALUES ('ta_wal', 'conversation', '01WAL020000000000000000000', 't_wal', '2026-04-02T10:05:00Z')"
+        )
+        wal_conn.commit()
+        wm2 = read_legacy_watermark(legacy_wal)
+        assert wm2 is not None and wm2 != wm1
+        update_index(index_path=wal_idx, legacy_db=legacy_wal, build_atlas=False)
+        assert "wal-tag" in {t["name"] for t in list_tags(wal_idx)["tags"]}
+
+        # 3. Conversation owner
+        wal_conn.execute(
+            "INSERT INTO conversation_owners (conversation_id, user_id, assigned_at) "
+            "VALUES ('01WAL020000000000000000000', 'bob', '2026-04-02T10:06:00Z')"
+        )
+        wal_conn.commit()
+        wm3 = read_legacy_watermark(legacy_wal)
+        assert wm3 is not None and wm3 != wm2
+        update_index(index_path=wal_idx, legacy_db=legacy_wal, build_atlas=False)
+        assert resolve_session_id(wal_idx, "01WAL020000000000000000000", owner="bob") is not None
+        assert resolve_session_id(wal_idx, "01WAL020000000000000000000", owner="alice") is None
+
+        # 4. Mid-read movement during rebuild_index: a commit landing while read_legacy_db streams causes
+        #    wm_after != wm_before (omitting inc_state), so the next update_index picks up the new row.
+        real_read_legacy = read_legacy_db
+        mutated_mid_read = False
+
+        def _mutating_read_legacy(path: Path):
+            nonlocal mutated_mid_read
+            for item in real_read_legacy(path):
+                yield item
+                if not mutated_mid_read:
+                    mutated_mid_read = True
+                    wal_conn.execute(
+                        "INSERT INTO conversations (id, external_id, harness_id, started_at, ended_at) "
+                        "VALUES ('01WAL030000000000000000000', 'claude_code::wal-3', 'h1', "
+                        "'2026-04-03T10:00:00Z', '2026-04-03T10:01:00Z')"
+                    )
+                    wal_conn.execute(
+                        "INSERT INTO events (id, kind, conversation_id, external_id, timestamp, sequence) "
+                        "VALUES ('01WEV03', 'prompt', '01WAL030000000000000000000', 'p3', '2026-04-03T10:00:00Z', 0)"
+                    )
+                    wal_conn.commit()
+
+        with monkeypatch.context() as mp:
+            mp.setattr("siftd.legacy.reader.read_legacy_db", _mutating_read_legacy)
+            res_mid = rebuild_index(index_path=wal_idx, legacy_db=legacy_wal, build_atlas=False)
+        assert mutated_mid_read and res_mid.sessions_indexed == 2
+        assert resolve_session_id(wal_idx, "01WAL030000000000000000000") is None
+
+        res_after = update_index(index_path=wal_idx, legacy_db=legacy_wal, build_atlas=False)
+        assert res_after.sessions_indexed == 3
+        assert resolve_session_id(wal_idx, "01WAL030000000000000000000") is not None
     finally:
         wal_conn.close()
