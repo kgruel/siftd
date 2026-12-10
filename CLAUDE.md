@@ -49,6 +49,17 @@ Cut to get the rebuild small; these come back as thin compositions of the librar
 
 There is no line-count limit. `./dev hygiene` reports code lines per layer and the largest files as information. Never shorten code to hit a number: lines stay within 120 columns (`ruff format`, E501 enforced), and a function that is hard to read gets split, not packed.
 
+## Tests
+
+The suite grows by kind, never by accretion. `tests/architecture/test_test_shape.py` blocks on kinds, never on counts or sizes.
+
+- **Kinds:** Hypothesis properties for pure logic, one `RuleBasedStateMachine` per durable subsystem (`STATEFUL`), wire and edge examples, and the `tests/verify/` gates. Prefer a property, or a new rule on the existing model, over another example.
+- **Where a test goes:** into the existing file of its kind. The file set is pinned (`ROSTER`); a new file is a reviewed edit there.
+- **New module:** classify it `PURE` or `SHELL`. A `PURE` module names its property in `PROPERTY_FOR`; `NO_PROPERTY_YET` lists the properties still owed.
+- **Public names only:** tests never import, reach, or patch a private siftd module or name (`_x`). Existing exceptions are pinned in `PRIVATE_REACH`.
+- **Allowlists only shrink:** growing one is a reviewed edit with a `why`; an entry that no longer matches anything fails until it is deleted.
+- **`tests/architecture/` is a gate:** feature work never edits it to make itself pass. Every architecture rule ships with a planted violation (`PLANTED`) that proves it bites.
+
 ## Development
 
 ```bash
