@@ -1,0 +1,216 @@
+"""Shell helpers for build stamps, vault fingerprinting, and lazy vault source decoding."""
+
+from __future__ import annotations
+
+import contextlib
+import re
+from collections.abc import Iterator, Sequence
+from dataclasses import dataclass
+from pathlib import Path
+from typing import TYPE_CHECKING, Any, Literal
+
+import harnesslog
+from ftsvec import Embedder, VectorStore
+from harnesslog import Harness
+from harnesslog.decoders import HARNESSES
+from rawcask import Address, Generation, Vault, VaultError
+
+from siftd.capture import vault as cap_vault
+from siftd.config import device_name as default_device_name
+from siftd.index import schema as idx_schema
+from siftd.index.changes import erased_refs_for, is_byte_whole_erased, is_whole_erased, source_key
+from siftd.index.folds import FoldedSession, fold_conversation
+from siftd.index.stamp import (
+    FOLD_VERSION,
+    build_stamp,
+    legacy_watermark_digest,
+    pricing_digest,
+    source_fingerprint,
+)
+from siftd.pricing import PriceEntry, PricingTable
+
+if TYPE_CHECKING:
+    from siftd.capture.vault import DecodedEnvelope
+    from siftd.legacy.reader import LegacyWatermark
+
+
+@dataclass(frozen=True, slots=True)
+class DecodedVaultSource:
+    """Result of reconstructing and checking one primary vault source."""
+
+    status: Literal["live", "erased", "skip"]
+    erased_refs: tuple[str, ...]
+    generation: Generation | None
+    sessions: Iterator[FoldedSession]
+
+
+def vault_device_name() -> str:
+    """Normalize the local device name for rawcask vault reads."""
+    return re.sub(r"[^a-z0-9-]+", "-", default_device_name().lower()).strip("-") or "local"
+
+
+def compute_build_stamp(
+    *,
+    pricing_entries: Sequence[PriceEntry],
+    default_owner: str | None,
+    legacy_watermark: LegacyWatermark | None,
+    vault_dir: Path | None,
+    vectors_dir: Path | None,
+    embedder: Embedder | None,
+    build_atlas: bool,
+    fold_version: int = FOLD_VERSION,
+) -> str:
+    """Gather global build inputs from the environment and compute the pure build stamp."""
+    vectors_cfg: list[Any] | None = None
+    if vectors_dir is not None and embedder is not None:
+        store = VectorStore(vectors_dir, embedder)
+        vectors_cfg = [store.identity, store.space, str(vectors_dir.resolve()), bool(build_atlas)]
+    legacy_digest = (
+        legacy_watermark_digest(
+            status=legacy_watermark.status,
+            schema_version=legacy_watermark.schema_version,
+            user_version=legacy_watermark.user_version,
+            has_sequence=legacy_watermark.has_sequence,
+            tables=legacy_watermark.tables,
+            table_hashes=legacy_watermark.table_hashes,
+            table_spans=legacy_watermark.table_spans,
+        )
+        if legacy_watermark is not None
+        else None
+    )
+    return build_stamp(
+        schema_version=idx_schema.INDEX_SCHEMA_VERSION,
+        fold_version=fold_version,
+        pricing_sha=pricing_digest(pricing_entries),
+        ir_version=harnesslog.IR_VERSION,
+        harness_versions={h.name: h.version for h in HARNESSES},
+        default_owner=default_owner,
+        legacy_digest=legacy_digest,
+        vault_key=str(vault_dir.resolve()) if vault_dir is not None else None,
+        vectors_cfg=vectors_cfg,
+    )
+
+
+def collect_side_sources(vault: Vault) -> dict[tuple[str, str], list[Address]]:
+    """Group vault side-input sources by their ``(device, primary_source)`` parent."""
+    by_parent: dict[tuple[str, str], list[Address]] = {}
+    for at in vault.sources():
+        idx = at.source.find("/side/")
+        if idx != -1:
+            by_parent.setdefault((at.device, at.source[:idx]), []).append(at)
+    return by_parent
+
+
+def compute_source_fingerprint(
+    vault: Vault, addr: Address, primary_gen: Generation, side_addrs: Sequence[Address]
+) -> str | None:
+    """Read side/facts input keys from ``vault`` and compute the pure source fingerprint."""
+    try:
+        facts_ik: str | None = vault.generation(Address(addr.device, f"{addr.source}/facts.json")).input_key
+    except VaultError as exc:
+        if exc.code == "source-unknown":
+            facts_ik = None
+        else:
+            return None
+    side_iks: list[tuple[str, str]] = []
+    for sat in side_addrs:
+        try:
+            side_iks.append((sat.source, vault.generation(sat).input_key))
+        except VaultError as exc:
+            if exc.code != "source-unknown":
+                return None
+    return source_fingerprint(
+        primary_input_key=primary_gen.input_key,
+        primary_path=primary_gen.path,
+        primary_terminated=primary_gen.terminated,
+        primary_generation=primary_gen.address.generation,
+        facts_input_key=facts_ik,
+        side_input_keys=side_iks,
+    )
+
+
+def scan_vault_fingerprints(
+    vault_dir: Path | None,
+) -> tuple[Vault | None, dict[str, tuple[Harness, Address]], dict[str, str]] | None:
+    """Scan every primary vault source and return ``(vault, addrs_by_key, fingerprints_by_key)``."""
+    if vault_dir is None or not (vault_dir / "vault.json").is_file():
+        return None, {}, {}
+    vault = Vault(vault_dir, vault_device_name())
+    side_by_parent = collect_side_sources(vault)
+    current_addrs: dict[str, tuple[Harness, Address]] = {}
+    current_fps: dict[str, str] = {}
+    for harness in HARNESSES:
+        addrs = sorted(
+            cap_vault.list_primary_sources(vault, harness),
+            key=lambda a: (a.device, a.source, a.generation or 0),
+        )
+        for addr in addrs:
+            try:
+                gen = vault.generation(addr)
+            except VaultError:
+                return None
+            fp = compute_source_fingerprint(vault, addr, gen, side_by_parent.get((addr.device, addr.source), ()))
+            if fp is None:
+                return None
+            key = source_key(addr.device, addr.source)
+            current_addrs[key] = (harness, addr)
+            current_fps[key] = fp
+    return vault, current_addrs, current_fps
+
+
+def fold_conversations(
+    env: DecodedEnvelope, harness: Harness, addr: Address, pricing: PricingTable, asm: Any
+) -> Iterator[FoldedSession]:
+    """Lazily fold assembled conversations from one decoded vault envelope."""
+    ckey: str | None = None
+    with contextlib.suppress(harnesslog.NotCacheable):
+        ckey = harnesslog.cache_key(env.bundle)
+    use_key = asm.key if len(asm.conversations) == 1 else None
+    for conv in asm.conversations:
+        yield fold_conversation(
+            conv,
+            harness=harness.name,
+            harness_source=harness.info.source,
+            pricing=pricing,
+            path_key=use_key,
+            source_kind="vault",
+            source_device=addr.device,
+            source_ref=addr.source,
+            cache_key=ckey,
+            git_remote=env.host_facts.git_remote,
+            fallback_branch=env.host_facts.branch,
+            erased_lines=len(env.erased_lines),
+        )
+
+
+def decode_vault_source(vault: Vault, harness: Harness, addr: Address, pricing: PricingTable) -> DecodedVaultSource:
+    """Reconstruct one primary vault source, classify erasure, and return a lazy session iterator."""
+    try:
+        env = cap_vault.reconstruct_bundle(vault, harness, addr, tail=False)
+    except VaultError as exc:
+        if exc.code == "erased":
+            return DecodedVaultSource("erased", erased_refs_for(harness.name, addr.source), None, iter(()))
+        return DecodedVaultSource("skip", (), None, iter(()))
+    if is_byte_whole_erased(env.generation.through_byte, env.generation.erased):
+        path_key = harness.key(env.bundle.path)
+        key_sid = path_key.sid if path_key is not None else None
+        return DecodedVaultSource(
+            "erased", erased_refs_for(harness.name, addr.source, key_sid), env.generation, iter(())
+        )
+    asm = harnesslog.assemble(env.bundle)
+    if is_whole_erased(
+        env.generation.through_byte,
+        env.generation.erased,
+        env.erased_lines,
+        bool(asm.conversations),
+    ):
+        key_sid = asm.key.sid if asm.key is not None else None
+        return DecodedVaultSource(
+            "erased", erased_refs_for(harness.name, addr.source, key_sid), env.generation, iter(())
+        )
+    return DecodedVaultSource(
+        "live",
+        (),
+        env.generation,
+        fold_conversations(env, harness, addr, pricing, asm),
+    )

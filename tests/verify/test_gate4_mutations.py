@@ -241,7 +241,7 @@ def test_mutant_06_index_cross_device_erasure_suppression(tmp_path: Path) -> Non
     # Mutant (isolated temp copy): drop vault erased_refs before legacy pass -> legacy DB resurrects erased session!
     mut_builder = _load_mutated_copy(
         tmp_path,
-        "src/siftd/index/builder.py",
+        "src/siftd/index/rebuild.py",
         "_stream_legacy_sessions(stage, legacy_db, pricing, erased_refs)",
         "_stream_legacy_sessions(stage, legacy_db, pricing, set())",
         "mut_builder_erasure",

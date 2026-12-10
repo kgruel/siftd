@@ -1,0 +1,321 @@
+"""Pure change-detection, winner-ranking, erasure-expansion, and ownership/alias rules."""
+
+from __future__ import annotations
+
+import contextlib
+import json
+from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Set as AbstractSet
+from dataclasses import dataclass
+from typing import Any
+from urllib.parse import unquote
+
+from siftd.ids import canonical_sid, session_ref
+from siftd.index.folds import FoldedSession
+from siftd.index.stamp import canonical_json
+
+INC_STATE_KEYS = ("derived", "legacy_derived", "legacy_tags", "sources", "ws_remotes")
+
+
+@dataclass(frozen=True, slots=True)
+class SessionRank:
+    """Deterministic precedence rank for one candidate session of a canonical ref."""
+
+    session_id: str
+    source_kind: str
+    event_count: int
+    activity_at: str
+    source_device: str
+    source_ref: str
+
+
+@dataclass(frozen=True, slots=True)
+class SourceEntry:
+    """Decoded per-source record stored inside ``index_meta.inc_state``."""
+
+    fingerprint: str
+    refs: tuple[str, ...]
+    erased: bool
+
+
+@dataclass(frozen=True, slots=True)
+class ErasureExpansion:
+    """Expanded cross-device erasure sets computed from encoded source entries."""
+
+    decoded: dict[str, SourceEntry]
+    erased_sources: frozenset[str]
+    erased_refs: frozenset[str]
+    newly_erased_peer_refs: frozenset[str]
+
+
+def _rank_tuple(rank: SessionRank) -> tuple[int, int, str, str, str]:
+    return (
+        1 if rank.source_kind == "vault" else 0,
+        rank.event_count,
+        rank.activity_at,
+        rank.source_device,
+        rank.source_ref,
+    )
+
+
+def rank_for_folded(folded: FoldedSession, source_kind: str = "vault") -> SessionRank:
+    """Build a :class:`SessionRank` from a freshly folded session."""
+    return SessionRank(
+        session_id=folded.session_id,
+        source_kind=source_kind,
+        event_count=len(folded.events),
+        activity_at=str(folded.catalog.get("ended_at") or folded.catalog.get("started_at") or ""),
+        source_device=str(folded.catalog.get("source_device") or ""),
+        source_ref=str(folded.catalog.get("source_ref") or ""),
+    )
+
+
+def rank_from_catalog(
+    *,
+    session_id: str,
+    source_kind: str,
+    event_count: int,
+    started_at: str | None,
+    ended_at: str | None,
+    source_device: str | None,
+    source_ref: str | None,
+) -> SessionRank:
+    """Build a :class:`SessionRank` from stored catalog columns and event count."""
+    return SessionRank(
+        session_id=session_id,
+        source_kind=source_kind,
+        event_count=event_count,
+        activity_at=str(ended_at or started_at or ""),
+        source_device=str(source_device or ""),
+        source_ref=str(source_ref or ""),
+    )
+
+
+def candidate_beats(candidate: SessionRank, existing: SessionRank) -> bool:
+    """Return True iff ``candidate`` strictly outranks ``existing`` (vault always beats legacy)."""
+    return _rank_tuple(candidate) > _rank_tuple(existing)
+
+
+def should_replace_existing(
+    candidate: SessionRank,
+    existing: SessionRank | None,
+    *,
+    existing_stale: bool = False,
+) -> bool:
+    """Return True iff ``candidate`` should replace ``existing`` (or insert when absent/stale)."""
+    return existing is None or existing_stale or candidate_beats(candidate, existing)
+
+
+def source_key(device: str, source: str) -> str:
+    """Encode ``(device, source)`` as a unique string key."""
+    return f"{device}\0{source}"
+
+
+def split_source_key(key: str) -> tuple[str, str]:
+    """Split a :func:`source_key` back into ``(device, source)``."""
+    dev, _, src = key.partition("\0")
+    return dev, src
+
+
+def encode_source_entry(source: str, fp: str, refs: Sequence[str], *, erased: bool) -> str | list[Any]:
+    """Compactly encode one vault source entry for ``inc_state``."""
+    sorted_refs = sorted(set(refs))
+    if erased:
+        return [fp, sorted_refs, 1]
+    if sorted_refs == [f"session:{source}"]:
+        return fp
+    return [fp, sorted_refs]
+
+
+def decode_source_entry(source: str, entry: Any) -> SourceEntry:
+    """Decode one vault source entry from ``inc_state``."""
+    if isinstance(entry, str):
+        return SourceEntry(fingerprint=entry, refs=(f"session:{source}",), erased=False)
+    return SourceEntry(
+        fingerprint=str(entry[0]),
+        refs=tuple(str(r) for r in entry[1]),
+        erased=len(entry) >= 3 and bool(entry[2]),
+    )
+
+
+def source_fingerprints_from_state(sources: Mapping[str, Any]) -> dict[str, str]:
+    """Extract ``source_key -> fingerprint`` without decoding ref lists."""
+    return {k: (v if isinstance(v, str) else str(v[0])) for k, v in sources.items()}
+
+
+def encode_inc_state(
+    *,
+    sources: Mapping[str, Any],
+    ws_remotes: Mapping[str, Sequence[str]],
+    derived: Mapping[str, Iterable[str]],
+    legacy_derived: Mapping[str, Iterable[str]],
+    legacy_tags: Sequence[Sequence[str]],
+) -> str:
+    """Serialize incremental bookkeeping deterministically for ``index_meta.inc_state``."""
+    return canonical_json(
+        {
+            "derived": {str(sid): sorted(set(tags)) for sid, tags in derived.items() if tags},
+            "legacy_derived": {str(sid): sorted(set(tags)) for sid, tags in legacy_derived.items() if tags},
+            "legacy_tags": sorted([str(x) for x in row] for row in legacy_tags),
+            "sources": dict(sources),
+            "ws_remotes": {str(wid): [str(v[0]), str(v[1])] for wid, v in ws_remotes.items()},
+        }
+    )
+
+
+def parse_inc_state(raw: str | None) -> dict[str, Any] | None:
+    """Validate and parse ``index_meta.inc_state``, returning None if missing or malformed."""
+    if not raw:
+        return None
+    try:
+        obj = json.loads(raw)
+    except ValueError:
+        return None
+    if not isinstance(obj, dict) or not all(k in obj for k in INC_STATE_KEYS):
+        return None
+    if not isinstance(obj["sources"], dict) or not isinstance(obj["ws_remotes"], dict):
+        return None
+    if not isinstance(obj["derived"], dict) or not isinstance(obj["legacy_derived"], dict):
+        return None
+    if not isinstance(obj["legacy_tags"], list):
+        return None
+    return obj
+
+
+def is_byte_whole_erased(through_byte: int, erased: Sequence[tuple[int, int]]) -> bool:
+    """Return True when erased byte spans cover the entire sealed generation."""
+    return through_byte > 0 and sum(length for _, length in erased) >= through_byte
+
+
+def is_whole_erased(
+    through_byte: int,
+    erased: Sequence[tuple[int, int]],
+    erased_lines: Sequence[int],
+    has_conversations: bool,
+) -> bool:
+    """Return True when a source is wholly erased by byte range or has only erased lines and no live sessions."""
+    if is_byte_whole_erased(through_byte, erased):
+        return True
+    return bool(erased_lines) and not has_conversations
+
+
+def erased_ref_from_source(harness_name: str, source: str) -> str | None:
+    """Derive the canonical session ref implied by a vault primary source name, if valid."""
+    prefix = f"{harness_name}/"
+    raw_sid = unquote(source[len(prefix) :] if source.startswith(prefix) else source)
+    with contextlib.suppress(ValueError):
+        return session_ref(harness_name, canonical_sid(harness_name, raw_sid))
+    return None
+
+
+def erased_refs_for(harness_name: str, source: str, key_sid: str | None = None) -> tuple[str, ...]:
+    """Return all canonical session refs suppressed by erasing ``(harness_name, source)``."""
+    refs: set[str] = set()
+    if key_sid:
+        with contextlib.suppress(ValueError):
+            refs.add(session_ref(harness_name, key_sid))
+    if (derived := erased_ref_from_source(harness_name, source)) is not None:
+        refs.add(derived)
+    return tuple(sorted(refs))
+
+
+def expand_erasures(
+    sources: Mapping[str, Any],
+    *,
+    newly_erased_sources: AbstractSet[str] = frozenset(),
+) -> ErasureExpansion:
+    """Decode ``sources`` and propagate whole-source erasures across same-named peer sources on other devices."""
+    decoded: dict[str, SourceEntry] = {}
+    erased_sources: set[str] = set()
+    erased_refs: set[str] = set()
+    for key, entry in sources.items():
+        _, src = split_source_key(key)
+        info = decode_source_entry(src, entry)
+        decoded[key] = info
+        if info.erased:
+            erased_sources.add(src)
+            erased_refs.update(info.refs)
+    newly_erased_peer_refs: set[str] = set()
+    if erased_sources:
+        for key, info in decoded.items():
+            _, src = split_source_key(key)
+            if not info.erased and src in erased_sources:
+                erased_refs.update(info.refs)
+                if src in newly_erased_sources:
+                    newly_erased_peer_refs.update(info.refs)
+    return ErasureExpansion(
+        decoded=decoded,
+        erased_sources=frozenset(erased_sources),
+        erased_refs=frozenset(erased_refs),
+        newly_erased_peer_refs=frozenset(newly_erased_peer_refs),
+    )
+
+
+def diff_source_fingerprints(
+    prev: Mapping[str, SourceEntry],
+    curr_fps: Mapping[str, str],
+) -> tuple[list[str], list[str], list[str]]:
+    """Diff previous source entries against current fingerprints -> ``(added, modified, removed)``."""
+    added = sorted(k for k in curr_fps if k not in prev)
+    modified = sorted(k for k, fp in curr_fps.items() if k in prev and prev[k].fingerprint != fp)
+    removed = sorted(k for k in prev if k not in curr_fps)
+    return added, modified, removed
+
+
+def plan_peer_keys(
+    ordered_keys: Sequence[str],
+    decoded_new: Mapping[str, SourceEntry],
+    *,
+    changed_keys: AbstractSet[str],
+    erased_sources: AbstractSet[str],
+    live_affected_refs: AbstractSet[str],
+) -> list[str]:
+    """Select unchanged, unerased peer source keys that must be re-decoded for ``live_affected_refs``."""
+    if not live_affected_refs:
+        return []
+    peers: list[str] = []
+    for key in ordered_keys:
+        if key in changed_keys or key not in decoded_new:
+            continue
+        info = decoded_new[key]
+        _, src = split_source_key(key)
+        if info.erased or src in erased_sources or not any(r in live_affected_refs for r in info.refs):
+            continue
+        peers.append(key)
+    return peers
+
+
+def select_vault_winners(
+    ordered_keys: Sequence[str],
+    live_by_key: Mapping[str, Sequence[FoldedSession]],
+    *,
+    erased_sources: AbstractSet[str],
+    live_affected_refs: AbstractSet[str],
+) -> dict[str, tuple[SessionRank, FoldedSession]]:
+    """Pick the winning vault session per affected canonical ref using :func:`should_replace_existing`."""
+    winners: dict[str, tuple[SessionRank, FoldedSession]] = {}
+    for key in ordered_keys:
+        if key not in live_by_key or split_source_key(key)[1] in erased_sources:
+            continue
+        for folded in live_by_key[key]:
+            cref = folded.canonical_ref
+            if cref not in live_affected_refs:
+                continue
+            rank = rank_for_folded(folded)
+            prev = winners.get(cref)
+            if should_replace_existing(rank, prev[0] if prev is not None else None):
+                winners[cref] = (rank, folded)
+    return winners
+
+
+def effective_owners(explicit_owners: Iterable[str], default_owner: str | None) -> tuple[str, ...]:
+    """Resolve effective session owners: sorted unique explicit owners, else ``(default_owner,)`` if set."""
+    cleaned = sorted({str(ow) for ow in explicit_owners if ow})
+    if cleaned:
+        return tuple(cleaned)
+    return (default_owner,) if default_owner else ()
+
+
+def filter_aliases(aliases: Iterable[tuple[str, str]], valid_ids: AbstractSet[str]) -> list[tuple[str, str]]:
+    """Return sorted unique ``(alias, session_id)`` pairs whose ``session_id`` exists in ``valid_ids``."""
+    return sorted({(str(alias), str(sid)) for alias, sid in aliases if sid in valid_ids})
