@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
+from ftsvec import EmbedderUnavailable
 from litestar import Litestar
 from litestar.config.compression import CompressionConfig
 from litestar.datastructures import MutableScopeHeaders
@@ -121,11 +122,12 @@ def create_app(
     device: str | None = None,
     auth_config: dict[str, Any] | None = None,
     ui_dir: Path | None = None,
+    config_path: Path | None = None,
 ) -> Litestar:
     """Create the Litestar ASGI application serving the 13 Sieve JSON routes, OIDC, and optional Sieve UI."""
     resolved_annotations = annotations_dir if annotations_dir is not None else default_annotations_dir()
     resolved_vectors = vectors_dir if vectors_dir is not None else default_vectors_dir()
-    resolved_device = device if device is not None else device_name()
+    resolved_device = device if device is not None else device_name(path=config_path)
 
     middleware: list[Any] = [_SecurityHeadersMiddleware(csp=_build_csp(auth_config, allow_wasm=ui_dir is not None))]
     if auth_config:
@@ -151,6 +153,7 @@ def create_app(
         exception_handlers={
             IndexBusyError: _err_handler(503, "index is busy", headers={"Retry-After": "1"}),
             IndexUnavailableError: _err_handler(503, "index unavailable"),
+            EmbedderUnavailable: _err_handler(503, "embedder unavailable"),
             ValueError: _err_handler(400, "invalid request", scrub=False),
             FileNotFoundError: _err_handler(404, "resource not found"),
             LookupError: _err_handler(404, "resource not found"),
@@ -162,6 +165,7 @@ def create_app(
             "vectors_dir": Provide(_const(resolved_vectors)),
             "device": Provide(_const(resolved_device)),
             "auth_config": Provide(_const(auth_config)),
+            "config_path": Provide(_const(config_path)),
         },
         middleware=middleware,
         compression_config=CompressionConfig(backend="gzip", gzip_compress_level=1),

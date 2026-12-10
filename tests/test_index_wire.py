@@ -4,12 +4,19 @@ from __future__ import annotations
 
 import hashlib
 import re
+import subprocess
+import sys
+import threading
+import time
+import types
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
 import harnesslog
 import numpy as np
 import pytest
+from ftsvec import EmbedderUnavailable
 from harnesslog.decoders import HARNESSES
 from harnesslog.tree import ContentBlock, Conversation, Lineage, Prompt, Response, ToolCall, Usage
 from rawcask import Address, Generation, Vault, VaultError
@@ -18,6 +25,16 @@ from siftd.annotations import append_annotation
 from siftd.capture.vault import DecodedEnvelope, HostFacts
 from siftd.ids import canonical_sid, session_id, session_ref, workspace_id
 from siftd.index.builder import apply_tag_mutation, rebuild_index
+from siftd.index.embedder import (
+    DEFAULT_FASTEMBED_MODEL,
+    EMBEDDER_BACKENDS,
+    EmbedderConfigError,
+    EmbedderExtraMissingError,
+    EmbedderSettings,
+    FastEmbedder,
+    resolve_embedder,
+    resolve_search_embedder,
+)
 from siftd.index.query import (
     AmbiguousPrefixError,
     IndexUnavailableError,
@@ -900,3 +917,318 @@ def test_no_index_atlas_and_tag_mutations(tmp_path: Path, monkeypatch: pytest.Mo
     # Missing index -> IndexUnavailableError
     with pytest.raises(IndexUnavailableError):
         list_conversations(tmp_path / "missing.db")
+
+
+def test_embedder_lazy_imports_without_fastembed() -> None:
+    """Importing siftd.index and siftd.index.embedder never loads fastembed, onnxruntime, or loguru."""
+    proc = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            (
+                "import sys, siftd.index, siftd.index.embedder; "
+                "assert 'fastembed' not in sys.modules; "
+                "assert 'onnxruntime' not in sys.modules; "
+                "assert 'loguru' not in sys.modules"
+            ),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr
+
+
+@pytest.mark.parametrize(
+    ("raw_toml", "expected_identity", "resolve_err", "auto_note_substr", "semantic_err", "semantic_substr"),
+    [
+        # Unset / missing file
+        (None, None, None, None, EmbedderConfigError, "siftd config embed.backend --value fastembed"),
+        # Explicitly disabled
+        ('[embed]\nbackend = " OFF "\n', None, None, None, EmbedderConfigError, "off"),
+        # Configured fastembed with [embed-local] absent
+        (
+            '[embed]\nbackend = "fastembed"\n',
+            None,
+            EmbedderExtraMissingError,
+            "embed-local",
+            EmbedderExtraMissingError,
+            "embed-local",
+        ),
+        # Unknown backend
+        ('[embed]\nbackend = "voyage"\n', None, EmbedderConfigError, "voyage", EmbedderConfigError, "voyage"),
+        # Malformed TOML and malformed [embed] shapes
+        ("[embed\nbackend = ", None, EmbedderConfigError, "TOML", EmbedderConfigError, "TOML"),
+        ('embed = "not-a-table"\n', None, EmbedderConfigError, "table", EmbedderConfigError, "table"),
+        ("[embed]\nbackend = false\n", None, EmbedderConfigError, "bool", EmbedderConfigError, "bool"),
+        ('[embed]\nbackend = "fastembed"\nmodel = 42\n', None, EmbedderConfigError, "int", EmbedderConfigError, "int"),
+        # Directory instead of file -> OSError wrapped without leaking path
+        ("DIR", None, EmbedderConfigError, "read", EmbedderConfigError, "read"),
+        # Registered stub backend via public EMBEDDER_BACKENDS seam
+        ('[embed]\nbackend = "STUB"\nmodel = "mini-v1"\n', "stub:mini-v1", None, None, None, None),
+    ],
+    ids=[
+        "missing",
+        "off",
+        "fastembed_no_extra",
+        "unknown_backend",
+        "malformed_toml",
+        "non_table_embed",
+        "bool_backend",
+        "int_model",
+        "dir_config_path",
+        "registered_stub",
+    ],
+)
+def test_embedder_resolution_matrix(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    raw_toml: str | None,
+    expected_identity: str | None,
+    resolve_err: type[Exception] | None,
+    auto_note_substr: str | None,
+    semantic_err: type[Exception] | None,
+    semantic_substr: str | None,
+) -> None:
+    """Table-driven matrix over config states x search modes, asserting zero leaked host paths."""
+    monkeypatch.setitem(sys.modules, "fastembed", None)
+    seen_calls: list[tuple[EmbedderSettings, bool]] = []
+
+    def _stub_factory(settings: EmbedderSettings, allow_download: bool) -> Any:
+        seen_calls.append((settings, allow_download))
+        return _StubEmbedder(identity=f"stub:{settings.model or 'default'}")
+
+    monkeypatch.setitem(EMBEDDER_BACKENDS, "stub", _stub_factory)
+
+    if raw_toml == "DIR":
+        cfg = tmp_path
+    else:
+        cfg = tmp_path / "config.toml"
+        if raw_toml is not None:
+            cfg.write_text(raw_toml, encoding="utf-8")
+
+    # fts and unknown modes never fail on config state
+    assert resolve_search_embedder("fts", cfg) == (None, None)
+    assert resolve_search_embedder("unknown-mode", cfg) == (None, None)
+
+    # resolve_embedder (rebuild path, allow_download=True)
+    if resolve_err is not None:
+        with pytest.raises(resolve_err) as exc_rb:
+            resolve_embedder(cfg, allow_download=True)
+        assert str(tmp_path) not in str(exc_rb.value)
+    else:
+        emb = resolve_embedder(cfg, allow_download=True)
+        assert (emb.identity if emb is not None else None) == expected_identity
+
+    # auto mode: returns embedder when ready, else degrades to (None, note) without raising
+    auto_emb, auto_note = resolve_search_embedder("auto", cfg)
+    assert (auto_emb.identity if auto_emb is not None else None) == expected_identity
+    if auto_note_substr is None:
+        assert auto_note is None
+    else:
+        assert auto_note is not None and auto_note_substr in auto_note and str(tmp_path) not in auto_note
+
+    # semantic & hybrid modes: require a working embedder, else raise with actionable path-free message
+    for mode in ("semantic", "hybrid"):
+        if semantic_err is not None:
+            with pytest.raises(semantic_err) as exc_s:
+                resolve_search_embedder(mode, cfg)
+            msg = str(exc_s.value)
+            assert semantic_substr is not None and semantic_substr in msg
+            assert str(tmp_path) not in msg
+        else:
+            emb_s, note_s = resolve_search_embedder(mode, cfg)
+            assert emb_s is not None and emb_s.identity == expected_identity and note_s is None
+
+    if expected_identity is not None:
+        assert seen_calls[0] == (EmbedderSettings(backend="stub", model="mini-v1"), True)
+        assert all(dl is False for _, dl in seen_calls[1:])
+
+
+def test_fastembedder_contract_and_error_wrapping(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Verify FastEmbedder lazy load, roles, instance caching, thread safety, and EmbedderUnavailable wrapping."""
+    # Construction, empty input, and bad role never import fastembed or create cache_dir
+    monkeypatch.setitem(sys.modules, "fastembed", None)
+    cache_dir = tmp_path / "fe-cache"
+    emb = FastEmbedder(cache_dir=cache_dir, allow_download=False)
+    assert emb.identity == f"fastembed:{DEFAULT_FASTEMBED_MODEL}"
+    empty = emb.embed([], "document")
+    assert empty.shape == (0, 0) and empty.dtype == np.float32 and not cache_dir.exists()
+    with pytest.raises(ValueError, match="unsupported embed role"):
+        emb.embed(["hello"], "passage")  # type: ignore[arg-type]
+    with pytest.raises(EmbedderExtraMissingError) as exc_missing:
+        emb.embed(["hello"], "query")
+    assert "embed-local" in str(exc_missing.value) and str(tmp_path) not in str(exc_missing.value)
+
+    # Fake fastembed module with recording TextEmbedding
+    events: list[tuple[str, Any]] = []
+    state: dict[str, Any] = {"inits": 0, "init_delay": 0.0, "init_err": None, "infer_mode": "ok"}
+
+    class _FakeTextEmbedding:
+        def __init__(self, **kwargs: Any) -> None:
+            if state["init_delay"] > 0:
+                time.sleep(state["init_delay"])
+            if state["init_err"] is not None:
+                raise state["init_err"]
+            state["inits"] += 1
+            events.append(("init", kwargs))
+
+        def passage_embed(self, texts: Sequence[str]) -> Any:
+            events.append(("passage", list(texts)))
+            return self._emit(texts, offset=1.0)
+
+        def query_embed(self, texts: Sequence[str]) -> Any:
+            events.append(("query", list(texts)))
+            return self._emit(texts, offset=2.0)
+
+        def _emit(self, texts: Sequence[str], *, offset: float) -> Any:
+            mode = state["infer_mode"]
+            if mode == "boom":
+                raise RuntimeError(f"onnx failure at {tmp_path}/model.onnx")
+            if mode == "short":
+                return iter([np.array([1.0, 0.0], dtype=np.float32)] * max(0, len(texts) - 1))
+            if mode == "ragged":
+                return iter([np.array([1.0, 0.0]), np.array([1.0, 0.0, 0.0])])
+            if mode == "zero_dim":
+                return iter([np.array([], dtype=np.float32) for _ in texts])
+            return (np.array([offset + i, 1.0, 0.5, -0.5], dtype=np.float64) for i, _ in enumerate(texts))
+
+    fake_mod = types.ModuleType("fastembed")
+    fake_mod.TextEmbedding = _FakeTextEmbedding  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "fastembed", fake_mod)
+
+    # allow_download=False does not create cache_dir, passes local_files_only=True, caches on instance
+    ro_cache = tmp_path / "ro-cache"
+    ro_emb = FastEmbedder("BAAI/bge-small-en-v1.5", cache_dir=ro_cache, allow_download=False)
+    q_vecs = ro_emb.embed(["search query"], "query")
+    assert q_vecs.shape == (1, 4) and q_vecs.dtype == np.float32 and q_vecs.flags["C_CONTIGUOUS"]
+    assert not ro_cache.exists()
+    assert events[0] == (
+        "init",
+        {"model_name": "BAAI/bge-small-en-v1.5", "cache_dir": str(ro_cache), "local_files_only": True},
+    )
+    assert events[1] == ("query", ["search query"])
+
+    d_vecs = ro_emb.embed(["doc one", "doc two"], "document")
+    assert d_vecs.shape == (2, 4) and d_vecs.dtype == np.float32 and d_vecs.flags["C_CONTIGUOUS"]
+    assert state["inits"] == 1 and events[-1] == ("passage", ["doc one", "doc two"])
+
+    # Separate instance loads independently (no process-wide cache); allow_download=True creates cache_dir
+    dl_cache = tmp_path / "dl-cache"
+    dl_emb = FastEmbedder("BAAI/bge-small-en-v1.5", cache_dir=dl_cache, allow_download=True)
+    assert dl_emb.embed(["hello"], "document").shape == (1, 4)
+    assert dl_cache.is_dir() and state["inits"] == 2
+    assert events[-2] == (
+        "init",
+        {"model_name": "BAAI/bge-small-en-v1.5", "cache_dir": str(dl_cache), "local_files_only": False},
+    )
+
+    # Thread-safe single load per instance under concurrency
+    conc_emb = FastEmbedder("BAAI/bge-small-en-v1.5", cache_dir=ro_cache, allow_download=False)
+    state["inits"] = 0
+    state["init_delay"] = 0.03
+    barrier = threading.Barrier(6)
+    thread_errors: list[BaseException] = []
+
+    def _worker() -> None:
+        try:
+            barrier.wait(timeout=5)
+            assert conc_emb.embed(["concurrent"], "query").shape == (1, 4)
+        except BaseException as exc:  # pragma: no cover
+            thread_errors.append(exc)
+
+    threads = [threading.Thread(target=_worker) for _ in range(6)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=10)
+    assert not thread_errors and state["inits"] == 1
+    state["init_delay"] = 0.0
+
+    # Failed loads raise EmbedderUnavailable without host paths or slashes and are NOT cached
+    retry_ro = FastEmbedder("BAAI/bge-small-en-v1.5", cache_dir=ro_cache, allow_download=False)
+    retry_dl = FastEmbedder("BAAI/bge-small-en-v1.5", cache_dir=dl_cache, allow_download=True)
+    state["init_err"] = RuntimeError(f"missing {tmp_path}/weights.onnx")
+    with pytest.raises(EmbedderUnavailable) as exc_ro_fail:
+        retry_ro.embed(["q"], "query")
+    ro_msg = str(exc_ro_fail.value)
+    assert "siftd rebuild" in ro_msg and str(tmp_path) not in ro_msg and "/" not in ro_msg and "\\" not in ro_msg
+
+    with pytest.raises(EmbedderUnavailable) as exc_dl_fail:
+        retry_dl.embed(["d"], "document")
+    dl_msg = str(exc_dl_fail.value)
+    assert str(tmp_path) not in dl_msg and "/" not in dl_msg and "\\" not in dl_msg
+
+    state["init_err"] = None
+    assert retry_ro.embed(["recovered"], "query").shape == (1, 4)
+
+    # Inference and malformed-output failures wrap in EmbedderUnavailable with zero leaked paths
+    for infer_mode, texts in (("boom", ["a"]), ("short", ["a", "b"]), ("ragged", ["a", "b"]), ("zero_dim", ["a"])):
+        state["infer_mode"] = infer_mode
+        with pytest.raises(EmbedderUnavailable) as exc_inf:
+            ro_emb.embed(texts, "document")
+        assert str(tmp_path) not in str(exc_inf.value)
+        assert "/" not in str(exc_inf.value) and "\\" not in str(exc_inf.value)
+    state["infer_mode"] = "ok"
+
+
+def test_search_index_semantic_errors_and_atlas_hint(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Verify search_index error paths for missing vectors, unavailable embedder, empty archive, and ATLAS_HINT."""
+    env = _build_rich_corpus(tmp_path, monkeypatch, embed=False)
+    idx, vec_dir = env["index_path"], env["vec_dir"]
+
+    atlas = get_atlas(idx)
+    assert atlas["status"] == "no_index"
+    assert atlas["hint"] == "siftd config embed.backend --value fastembed && siftd rebuild"
+
+    # Direct callers without embedder or vectors_dir get actionable ValueErrors
+    with pytest.raises(ValueError, match="siftd config embed.backend --value fastembed"):
+        search_index(idx, "sqlite", mode="semantic")
+    with pytest.raises(ValueError, match="vectors directory"):
+        search_index(idx, "sqlite", mode="hybrid", embedder=_StubEmbedder(), vectors_dir=None)
+
+    # Chunks exist, vectors never built: semantic/hybrid raise ValueError mentioning rebuild; auto degrades to FTS
+    for mode in ("semantic", "hybrid"):
+        with pytest.raises(ValueError, match="siftd rebuild"):
+            search_index(idx, "sqlite", mode=mode, vectors_dir=vec_dir, embedder=_StubEmbedder())
+    auto_fallback = search_index(idx, "sqlite", mode="auto", vectors_dir=vec_dir, embedder=_StubEmbedder())
+    assert auto_fallback["mode"] == "fts" and auto_fallback["result_count"] >= 1
+
+    # Vectors built, embedder fails with EmbedderUnavailable at query time:
+    # semantic/hybrid -> IndexUnavailableError (slash-free), auto -> degrades to FTS
+    env_emb = _build_rich_corpus(tmp_path / "with_emb", monkeypatch, embed=True)
+
+    class _UnavailableEmbedder:
+        identity = env_emb["embedder"].identity
+
+        def embed(self, texts: Sequence[str], role: str = "document") -> np.ndarray:
+            del texts, role
+            raise EmbedderUnavailable("local weights missing")
+
+    for mode in ("semantic", "hybrid"):
+        with pytest.raises(IndexUnavailableError) as exc_unavail:
+            search_index(
+                env_emb["index_path"],
+                "kubernetes",
+                mode=mode,
+                vectors_dir=env_emb["vec_dir"],
+                embedder=_UnavailableEmbedder(),
+            )
+        msg = str(exc_unavail.value)
+        assert "siftd rebuild" in msg and "/" not in msg and "\\" not in msg
+    auto_unavail = search_index(
+        env_emb["index_path"],
+        "kubernetes",
+        mode="auto",
+        vectors_dir=env_emb["vec_dir"],
+        embedder=_UnavailableEmbedder(),
+    )
+    assert auto_unavail["mode"] == "fts" and auto_unavail["result_count"] >= 1
+
+    # Empty index (0 chunks) with semantic mode returns empty result cleanly instead of raising
+    empty_idx = tmp_path / "empty.db"
+    rebuild_index(index_path=empty_idx)
+    empty_res = search_index(
+        empty_idx, "anything", mode="semantic", vectors_dir=tmp_path / "empty_vecs", embedder=_StubEmbedder()
+    )
+    assert empty_res["result_count"] == 0 and empty_res["results"] == []

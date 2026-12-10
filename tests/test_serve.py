@@ -5,10 +5,14 @@ from __future__ import annotations
 import datetime
 import functools
 import json
+import re
+import sys
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 import pytest
 
 pytest.importorskip("litestar")
@@ -19,10 +23,19 @@ pytestmark = pytest.mark.serve
 import jwt  # noqa: E402
 from cryptography.hazmat.primitives import serialization  # noqa: E402
 from cryptography.hazmat.primitives.asymmetric import rsa  # noqa: E402
+from ftsvec import EmbedderUnavailable  # noqa: E402
+from harnesslog.decoders import HARNESSES  # noqa: E402
 from jwt.algorithms import RSAAlgorithm  # noqa: E402
 from litestar.testing import TestClient  # noqa: E402
+from rawcask import Vault  # noqa: E402
 
-from siftd.index import IndexBusyError, IndexUnavailableError  # noqa: E402
+from siftd.capture.vault import capture_source  # noqa: E402
+from siftd.index import (  # noqa: E402
+    EMBEDDER_BACKENDS,
+    IndexBusyError,
+    IndexUnavailableError,
+    resolve_embedder,
+)
 from siftd.index import builder as idx_builder  # noqa: E402
 from siftd.index import query as idx_query  # noqa: E402
 from siftd.serve.app import create_app  # noqa: E402
@@ -597,3 +610,172 @@ def test_serve_introspection_mode_and_scope_claims(tmp_path: Path, monkeypatch: 
             ).status_code
             == 404
         )
+
+
+class _ServeConceptEmbedder:
+    """Deterministic concept-axis embedder for serve search/atlas E2E tests."""
+
+    _AXES: tuple[frozenset[str], ...] = (
+        frozenset({"kubernetes", "helm", "pods", "ingress", "containers", "orchestration"}),
+        frozenset({"sqlite", "btree", "wal", "fts5", "relational", "storage"}),
+        frozenset({"css", "react", "viewport", "canvas", "browser", "styling"}),
+        frozenset({"rust", "borrow", "tokio", "cargo", "memory", "ownership"}),
+    )
+
+    def __init__(self, identity: str = "stub:serve-v1", *, fail: bool = False) -> None:
+        self.identity = identity
+        self.fail = fail
+        self.dim = 8
+
+    def embed(self, texts: Sequence[str], role: str = "document") -> np.ndarray:
+        del role
+        if self.fail:
+            raise EmbedderUnavailable("local weights missing")
+        out = np.zeros((len(texts), self.dim), dtype=np.float32)
+        for i, text in enumerate(texts):
+            for w in re.findall(r"[a-z0-9]+", text.lower()):
+                for axis, vocab in enumerate(self._AXES):
+                    if w in vocab:
+                        out[i, axis] += 4.0
+                out[i, 4 + (sum(w.encode("utf-8")) % 4)] += 0.25
+            norm = float(np.linalg.norm(out[i]))
+            if norm > 0:
+                out[i] /= norm
+            else:
+                out[i, 0] = 1.0
+        return out
+
+
+def test_serve_embedder_wiring_search_modes_atlas_and_errors(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Serve E2E: config_path DI, registered stub semantic/hybrid/auto/fts + atlas ready + 400/503 error matrix."""
+    vault_dir = tmp_path / "vault"
+    ann_dir = tmp_path / "annotations"
+    vec_dir = tmp_path / "vectors"
+    idx_path = tmp_path / "index.db"
+    logs_dir = tmp_path / "logs"
+    logs_dir.mkdir()
+
+    cc_harness = next(h for h in HARNESSES if h.name == "claude_code")
+    vault = Vault(vault_dir, "serve-dev")
+    fixtures = [
+        ("sv-k8s", "/work/ops", "Deploy kubernetes helm pods", "Ingress pods ready.", "2026-07-01T10:00:00Z"),
+        ("sv-db", "/work/db", "Tune sqlite btree wal", "FTS5 planner verified.", "2026-07-02T10:00:00Z"),
+        ("sv-ui", "/work/ui", "Fix css react viewport", "Canvas styling clean.", "2026-07-03T10:00:00Z"),
+        ("sv-rs", "/work/rs", "Debug rust borrow tokio", "Cargo build green.", "2026-07-04T10:00:00Z"),
+    ]
+    for sid, ws, prompt, reply, ts in fixtures:
+        log_path = logs_dir / f"{sid}.jsonl"
+        log_path.write_text(
+            "\n".join(
+                [
+                    json.dumps(
+                        {
+                            "type": "user",
+                            "sessionId": sid,
+                            "cwd": ws,
+                            "timestamp": ts,
+                            "uuid": f"{sid}-u1",
+                            "message": {"role": "user", "content": [{"type": "text", "text": prompt}]},
+                        }
+                    ),
+                    json.dumps(
+                        {
+                            "type": "assistant",
+                            "sessionId": sid,
+                            "timestamp": ts,
+                            "uuid": f"{sid}-a1",
+                            "message": {
+                                "role": "assistant",
+                                "model": "claude-sonnet-4-5-20250929",
+                                "content": [{"type": "text", "text": reply}],
+                                "usage": {"input_tokens": 100, "output_tokens": 30},
+                            },
+                        }
+                    ),
+                ]
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        capture_source(vault, cc_harness, log_path, force=True)
+
+    monkeypatch.setitem(
+        EMBEDDER_BACKENDS,
+        "stub",
+        lambda settings, _dl: _ServeConceptEmbedder(identity=f"stub:{settings.model or 'serve-v1'}"),
+    )
+    monkeypatch.setitem(
+        EMBEDDER_BACKENDS,
+        "stub-fail",
+        lambda settings, _dl: _ServeConceptEmbedder(identity=f"stub:{settings.model or 'serve-v1'}", fail=True),
+    )
+
+    monkeypatch.delenv("SIFTD_DEVICE", raising=False)
+    cfg_stub = tmp_path / "stub.toml"
+    cfg_stub.write_text('[device]\nname = "cfg-host"\n\n[embed]\nbackend = "stub"\n', encoding="utf-8")
+    embedder = resolve_embedder(cfg_stub, allow_download=True)
+    assert embedder is not None
+    rb = idx_builder.rebuild_index(
+        index_path=idx_path,
+        vault_dir=vault_dir,
+        annotations_dir=ann_dir,
+        vectors_dir=vec_dir,
+        embedder=embedder,
+        build_atlas=True,
+    )
+    assert rb.sessions_indexed == 4 and rb.atlas_status == "ready"
+
+    # 1. Configured stub: device resolved from config_path, atlas ready, FTS misses zero-overlap while semantic hits!
+    app_stub = create_app(index_path=idx_path, annotations_dir=ann_dir, vectors_dir=vec_dir, config_path=cfg_stub)
+    with TestClient(app=app_stub) as client:
+        r_atlas = client.get("/api/v1/atlas")
+        assert r_atlas.status_code == 200 and r_atlas.json()["status"] == "ready"
+        first_sid = r_atlas.json()["points"]["ids"][0]
+        r_tag = client.post("/api/v1/tag", json={"action": "apply", "entity_id": first_sid, "tags": ["wired"]})
+        assert r_tag.status_code == 200 and (ann_dir / "cfg-host.jsonl").is_file()
+
+        r_fts = client.get("/api/v1/search?q=containers+orchestration&mode=fts")
+        assert r_fts.status_code == 200 and r_fts.json()["mode"] == "fts" and r_fts.json()["result_count"] == 0
+
+        for mode in ("semantic", "hybrid", "auto"):
+            r_sem = client.get(f"/api/v1/search?q=containers+orchestration&mode={mode}")
+            assert r_sem.status_code == 200
+            body = r_sem.json()
+            assert body["mode"] == "hybrid" and body["result_count"] >= 1
+            assert body["results"][0]["workspace"] == "/work/ops"
+
+    # 2. Config/runtime error matrix: auto/fts stay 200, semantic/hybrid return 400 or 503 with zero leaked paths
+    monkeypatch.setitem(sys.modules, "fastembed", None)
+    error_matrix: list[tuple[str, str | None, int, str]] = [
+        ("missing", None, 400, "siftd config embed.backend --value fastembed"),
+        ("fastembed", '[embed]\nbackend = "fastembed"\n', 400, "embed-local"),
+        ("bad", '[embed]\nbackend = "bogus"\n', 400, "bogus"),
+        ("other-model", '[embed]\nbackend = "stub"\nmodel = "unbuilt-model"\n', 400, "siftd rebuild"),
+        ("fail", '[embed]\nbackend = "stub-fail"\n', 503, "siftd rebuild"),
+    ]
+    for name, raw_toml, expected_status, expected_snippet in error_matrix:
+        cfg = tmp_path / f"{name}.toml"
+        if raw_toml is not None:
+            cfg.write_text(raw_toml, encoding="utf-8")
+        app_case = create_app(index_path=idx_path, annotations_dir=ann_dir, vectors_dir=vec_dir, config_path=cfg)
+        with TestClient(app=app_case) as client:
+            for ok_mode in ("auto", "fts"):
+                r_ok = client.get(f"/api/v1/search?q=kubernetes&mode={ok_mode}")
+                assert r_ok.status_code == 200 and r_ok.json()["mode"] == "fts" and r_ok.json()["result_count"] >= 1
+            for err_mode in ("semantic", "hybrid"):
+                r_err = client.get(f"/api/v1/search?q=kubernetes&mode={err_mode}")
+                assert r_err.status_code == expected_status
+                assert expected_snippet in r_err.json()["error"]
+                assert str(tmp_path) not in r_err.text
+
+    # 3. Direct EmbedderUnavailable exception handler returns 503 and scrubs paths
+    monkeypatch.setattr(
+        idx_query,
+        "search_index",
+        lambda *a, **kw: (_ for _ in ()).throw(EmbedderUnavailable(f"missing {tmp_path}/model.onnx")),
+    )
+    with TestClient(app=app_stub) as client:
+        r_direct = client.get("/api/v1/search?q=kubernetes&mode=semantic")
+        assert r_direct.status_code == 503
+        assert r_direct.json()["error"] == "embedder unavailable"
+        assert str(tmp_path) not in r_direct.text

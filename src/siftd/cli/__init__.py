@@ -273,6 +273,7 @@ def _run_serve(ns: argparse.Namespace, ctx: CallContext, *, stderr: TextIO) -> i
             device=ctx.device,
             auth_config=auth_cfg,
             ui_dir=Path(str(ui_raw)).expanduser() if ui_raw else None,
+            config_path=ctx.config_path,
         )
     except ValueError as exc:
         _err(f"invalid serve configuration: {exc}", stderr=stderr)
@@ -294,6 +295,7 @@ def _run_mcp(ns: argparse.Namespace, ctx: CallContext, *, stderr: TextIO) -> int
             legacy_db=ctx.legacy_db,
             owner=ctx.owner,
             device=ctx.device,
+            config_path=ctx.config_path,
             read_only=bool(ns.read_only),
         )
     except RuntimeError as exc:

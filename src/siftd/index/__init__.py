@@ -3,6 +3,13 @@
 from __future__ import annotations
 
 from siftd.index.builder import RebuildResult, apply_tag_mutation, rebuild_index
+from siftd.index.embedder import (
+    EMBEDDER_BACKENDS,
+    EmbedderConfigError,
+    EmbedderExtraMissingError,
+    resolve_embedder,
+    resolve_search_embedder,
+)
 from siftd.index.folds import FoldedSession, fold_conversation
 from siftd.index.query import IndexBusyError, IndexUnavailableError, resolve_session_id
 from siftd.index.schema import (
@@ -17,7 +24,10 @@ from siftd.index.schema import (
 )
 
 __all__ = [
+    "EMBEDDER_BACKENDS",
     "INDEX_SCHEMA_VERSION",
+    "EmbedderConfigError",
+    "EmbedderExtraMissingError",
     "FoldedSession",
     "IndexBusyError",
     "IndexUnavailableError",
@@ -32,5 +42,7 @@ __all__ = [
     "open_staging_index",
     "read_schema_version",
     "rebuild_index",
+    "resolve_embedder",
+    "resolve_search_embedder",
     "resolve_session_id",
 ]

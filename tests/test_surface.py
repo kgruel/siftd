@@ -4,23 +4,35 @@ from __future__ import annotations
 
 import io
 import json
+import re
 import shutil
 import sys
 import types
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
 import anyio
+import numpy as np
 import pytest
 from faceplate import Answer, BadInput, Caller, NotFound, Remainder, Unavailable, input_schema, to_json
 from faceplate import call as faceplate_call
+from ftsvec import EmbedderUnavailable
 from rawcask import Address, Erased, Pass, VaultError
 
 from siftd.capture import vault as capture_vault
 from siftd.cli import main as cli_main
-from siftd.index import IndexBusyError, IndexUnavailableError, RebuildResult
+from siftd.index import (
+    EMBEDDER_BACKENDS,
+    EmbedderConfigError,
+    EmbedderExtraMissingError,
+    IndexBusyError,
+    IndexUnavailableError,
+    RebuildResult,
+)
 from siftd.index import builder as idx_builder
 from siftd.index import query as idx_query
+from siftd.index.embedder import EmbedderSettings
 from siftd.peek import FollowTurn, LiveSession
 from siftd.surface import mcp_server, render
 from siftd.surface.ops import CallContext, build_faces, translate_error
@@ -110,6 +122,9 @@ def test_translate_error_domain_mapping() -> None:
     busy = translate_error(IndexBusyError("locked"))
     assert isinstance(busy, Unavailable) and busy.retry_after == 1
     assert isinstance(translate_error(IndexUnavailableError("missing")), Unavailable)
+    assert isinstance(translate_error(EmbedderUnavailable("offline")), Unavailable)
+    assert isinstance(translate_error(EmbedderConfigError("bad embed config")), BadInput)
+    assert isinstance(translate_error(EmbedderExtraMissingError("missing embed-local")), BadInput)
     assert isinstance(translate_error(VaultError("source-unknown", "x")), NotFound)
     assert isinstance(translate_error(VaultError("address-invalid", "x")), BadInput)
     assert isinstance(translate_error(VaultError("chunk-missing", "x")), Unavailable)
@@ -507,16 +522,36 @@ def test_mcp_server_registration_and_tool_execution(tmp_path: Path, monkeypatch:
     pytest.importorskip("mcp")
     from mcp.server.fastmcp.exceptions import ToolError
 
+    seen_search: list[dict[str, Any]] = []
     monkeypatch.setattr(idx_query, "list_conversations", lambda *a, **kw: {"conversations": [SAMPLE_CONV_ROW]})
     monkeypatch.setattr(
         idx_query, "get_conversation_detail", lambda _p, sid, **kw: None if sid == "missing" else SAMPLE_CONV_DETAIL
     )
+
+    def _fake_search(_p: Path, q: str, **kw: Any) -> dict[str, Any]:
+        seen_search.append({"q": q, **kw})
+        return {"mode": "hybrid" if kw.get("embedder") is not None else "fts", "results": []}
+
+    monkeypatch.setattr(idx_query, "search_index", _fake_search)
+
+    class _McpStubEmbedder:
+        identity = "stub:mcp"
+
+        def embed(self, texts: Sequence[str], role: str = "document") -> np.ndarray:
+            del role
+            return np.ones((len(texts), 4), dtype=np.float32)
+
+    mcp_stub = _McpStubEmbedder()
+    monkeypatch.setitem(EMBEDDER_BACKENDS, "stub", lambda _s, _dl: mcp_stub)
+    mcp_cfg = tmp_path / "mcp-config.toml"
+    mcp_cfg.write_text('[embed]\nbackend = "stub"\n', encoding="utf-8")
 
     server = mcp_server.build_mcp_server(
         index_path=tmp_path / "index.db",
         vault_dir=tmp_path / "vault",
         annotations_dir=tmp_path / "annotations",
         vectors_dir=tmp_path / "vectors",
+        config_path=mcp_cfg,
     )
     tools = server._tool_manager._tools
     assert set(tools) == {
@@ -548,6 +583,11 @@ def test_mcp_server_registration_and_tool_execution(tmp_path: Path, monkeypatch:
         assert payload["conversations"][0]["id"] == SAMPLE_CONV_ROW["id"]
         assert payload["remainder"] == []
 
+        res_search = await server.call_tool("search", {"q": "semantic hit", "mode": "semantic"})
+        s_payload = res_search[1] if isinstance(res_search, tuple) else res_search.structuredContent
+        assert s_payload["mode"] == "hybrid"
+        assert seen_search and seen_search[-1]["embedder"] is mcp_stub
+
         with pytest.raises(ToolError, match="not-found:"):
             await server.call_tool("show", {"session_id": "missing"})
 
@@ -556,16 +596,21 @@ def test_mcp_server_registration_and_tool_execution(tmp_path: Path, monkeypatch:
 
     anyio.run(run_calls)
 
-    # run_mcp_stdio invokes server.run(transport="stdio")
+    # run_mcp_stdio forwards config_path and invokes server.run(transport="stdio")
     ran: list[str] = []
+    stdio_kwargs: list[dict[str, Any]] = []
 
     class FakeServer:
         def run(self, *, transport: str) -> None:
             ran.append(transport)
 
-    monkeypatch.setattr(mcp_server, "build_mcp_server", lambda **kw: FakeServer())
-    mcp_server.run_mcp_stdio(index_path=tmp_path / "index.db")
-    assert ran == ["stdio"]
+    def _fake_build(**kw: Any) -> FakeServer:
+        stdio_kwargs.append(kw)
+        return FakeServer()
+
+    monkeypatch.setattr(mcp_server, "build_mcp_server", _fake_build)
+    mcp_server.run_mcp_stdio(index_path=tmp_path / "index.db", config_path=mcp_cfg)
+    assert ran == ["stdio"] and stdio_kwargs[0]["config_path"] == mcp_cfg
 
 
 # --- CLI dispatch ------------------------------------------------------------
@@ -690,10 +735,21 @@ def test_cli_peek_serve_and_mcp_subcommands(tmp_path: Path, monkeypatch: pytest.
     )
     assert rc == 2 and "refusing to bind public address" in err.getvalue()
 
-    # Serve loopback launches uvicorn with app
+    # Serve loopback launches uvicorn with app and forwards --config to create_app
     launched: dict[str, Any] = {}
+    serve_app_kwargs: list[dict[str, Any]] = []
     fake_uvicorn = types.SimpleNamespace(run=lambda app, **kw: launched.update({"app": app, **kw}))
     monkeypatch.setitem(sys.modules, "uvicorn", fake_uvicorn)
+    from siftd.serve import app as serve_app_mod
+
+    real_create_app = serve_app_mod.create_app
+
+    def _spy_create_app(**kw: Any) -> Any:
+        serve_app_kwargs.append(kw)
+        return real_create_app(**kw)
+
+    monkeypatch.setattr(serve_app_mod, "create_app", _spy_create_app)
+    serve_cfg = tmp_path / "empty.toml"
     out, err = io.StringIO(), io.StringIO()
     rc = cli_main(
         [
@@ -704,7 +760,7 @@ def test_cli_peek_serve_and_mcp_subcommands(tmp_path: Path, monkeypatch: pytest.
             "8799",
             "--no-auth",
             "--config",
-            str(tmp_path / "empty.toml"),
+            str(serve_cfg),
             "--index",
             str(tmp_path / "index.db"),
         ],
@@ -712,10 +768,212 @@ def test_cli_peek_serve_and_mcp_subcommands(tmp_path: Path, monkeypatch: pytest.
         stderr=err,
     )
     assert rc == 0 and launched["host"] == "127.0.0.1" and launched["port"] == 8799
+    assert serve_app_kwargs and serve_app_kwargs[0]["config_path"] == serve_cfg
 
-    # MCP subcommand dispatches to run_mcp_stdio
+    # MCP subcommand dispatches to run_mcp_stdio and forwards --config
     mcp_calls: list[dict[str, Any]] = []
     monkeypatch.setattr("siftd.cli.run_mcp_stdio", lambda **kw: mcp_calls.append(kw))
     out, err = io.StringIO(), io.StringIO()
-    assert cli_main(["mcp", "--read-only", "--index", str(tmp_path / "index.db")], stdout=out, stderr=err) == 0
-    assert mcp_calls[0]["read_only"] is True
+    assert (
+        cli_main(
+            ["mcp", "--read-only", "--index", str(tmp_path / "index.db"), "--config", str(serve_cfg)],
+            stdout=out,
+            stderr=err,
+        )
+        == 0
+    )
+    assert mcp_calls[0]["read_only"] is True and mcp_calls[0]["config_path"] == serve_cfg
+
+
+class _ConceptStubEmbedder:
+    """Deterministic concept-axis embedder enabling zero-keyword-overlap semantic search tests."""
+
+    _AXES: tuple[frozenset[str], ...] = (
+        frozenset({"kubernetes", "helm", "pods", "ingress", "containers", "orchestration"}),
+        frozenset({"sqlite", "btree", "wal", "fts5", "relational", "storage"}),
+        frozenset({"css", "react", "viewport", "canvas", "browser", "styling"}),
+        frozenset({"rust", "borrow", "tokio", "cargo", "memory", "ownership"}),
+    )
+
+    def __init__(self, identity: str = "stub:concept-v1") -> None:
+        self.identity = identity
+        self.dim = 8
+
+    def embed(self, texts: Sequence[str], role: str = "document") -> np.ndarray:
+        del role
+        out = np.zeros((len(texts), self.dim), dtype=np.float32)
+        for i, text in enumerate(texts):
+            words = re.findall(r"[a-z0-9]+", text.lower())
+            for w in words:
+                for axis, vocab in enumerate(self._AXES):
+                    if w in vocab:
+                        out[i, axis] += 4.0
+                out[i, 4 + (sum(w.encode("utf-8")) % 4)] += 0.25
+            norm = float(np.linalg.norm(out[i]))
+            if norm > 0:
+                out[i] /= norm
+            else:
+                out[i, 0] = 1.0
+        return out
+
+
+def _write_cc_log(path: Path, session_id: str, workspace: str, prompt: str, reply: str, ts: str) -> Path:
+    rows = [
+        {
+            "type": "user",
+            "sessionId": session_id,
+            "cwd": workspace,
+            "timestamp": ts,
+            "uuid": f"{session_id}-u1",
+            "message": {"role": "user", "content": [{"type": "text", "text": prompt}]},
+        },
+        {
+            "type": "assistant",
+            "sessionId": session_id,
+            "timestamp": ts,
+            "uuid": f"{session_id}-a1",
+            "message": {
+                "role": "assistant",
+                "model": "claude-sonnet-4-5-20250929",
+                "content": [{"type": "text", "text": reply}],
+                "usage": {"input_tokens": 120, "output_tokens": 40},
+            },
+        },
+    ]
+    path.write_text("\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8")
+    return path
+
+
+def test_cli_and_faceplate_embedder_wiring_e2e(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """CLI & faceplate E2E: rebuild/ingest/search/atlas with configured stub, missing extra, unconfigured, invalid."""
+    vault_dir = tmp_path / "vault"
+    ann_dir = tmp_path / "annotations"
+    vec_dir = tmp_path / "vectors"
+    idx_path = tmp_path / "index.db"
+    absent_legacy = tmp_path / "no-legacy.db"
+    logs_dir = tmp_path / "logs"
+    logs_dir.mkdir()
+
+    sessions = [
+        ("cc-k8s", "/work/ops", "Deploy kubernetes helm pods", "Configured ingress for pods.", "2026-07-01T10:00:00Z"),
+        ("cc-db", "/work/db", "Tune sqlite btree wal", "Verified fts5 query plan.", "2026-07-02T10:00:00Z"),
+        ("cc-ui", "/work/ui", "Debug css react viewport", "Fixed canvas rendering.", "2026-07-03T10:00:00Z"),
+        ("cc-rs", "/work/rs", "Fix rust borrow tokio", "Cargo tests now pass.", "2026-07-04T10:00:00Z"),
+    ]
+    base_flags = [
+        "--vault",
+        str(vault_dir),
+        "--annotations",
+        str(ann_dir),
+        "--vectors",
+        str(vec_dir),
+        "--index",
+        str(idx_path),
+        "--legacy-db",
+        str(absent_legacy),
+        "--device",
+        "dev-embed",
+    ]
+    for sid, ws, prompt, reply, ts in sessions:
+        log_file = _write_cc_log(logs_dir / f"{sid}.jsonl", sid, ws, prompt, reply, ts)
+        out, err = io.StringIO(), io.StringIO()
+        rc = cli_main(
+            ["capture", "--harness", "claude_code", "--path", str(log_file), "--force", "--json", *base_flags],
+            stdout=out,
+            stderr=err,
+        )
+        assert rc == 0, err.getvalue()
+
+    def _run(*args: str, cfg: Path) -> tuple[int, str, str]:
+        out, err = io.StringIO(), io.StringIO()
+        rc = cli_main([*args, *base_flags, "--config", str(cfg)], stdout=out, stderr=err)
+        return rc, out.getvalue(), err.getvalue()
+
+    # 1. Configured stub via EMBEDDER_BACKENDS: rebuild, ingest --skip-capture, atlas ready, zero-overlap semantic!
+    seen_dl: list[bool] = []
+
+    def _stub_factory(settings: EmbedderSettings, allow_download: bool) -> _ConceptStubEmbedder:
+        seen_dl.append(allow_download)
+        return _ConceptStubEmbedder(identity=f"stub:{settings.model or 'concept'}")
+
+    monkeypatch.setitem(EMBEDDER_BACKENDS, "stub", _stub_factory)
+    stub_cfg = tmp_path / "stub.toml"
+    stub_cfg.write_text('[embed]\nbackend = "stub"\n', encoding="utf-8")
+
+    rc, out_s, err_s = _run("rebuild", "--no-include-legacy", "--json", cfg=stub_cfg)
+    assert rc == 0, err_s
+    reb_data = json.loads(out_s)
+    assert reb_data["sessions_indexed"] == 4
+    assert reb_data["embedded_chunks"] >= 4
+    assert reb_data["atlas_status"] == "ready"
+    assert reb_data["remainder"] == []
+    assert idx_query.get_atlas(idx_path)["status"] == "ready"
+    assert seen_dl[-1] is True
+
+    rc, out_s, err_s = _run("ingest", "--skip-capture", "--no-include-legacy", "--json", cfg=stub_cfg)
+    assert rc == 0, err_s
+    ing_data = json.loads(out_s)
+    assert ing_data["index"]["embedded_chunks"] >= 4
+    assert ing_data["index"]["atlas_status"] == "ready"
+    assert ing_data["remainder"] == []
+
+    # Zero-keyword-overlap query: FTS finds nothing, while semantic/hybrid/auto find the kubernetes session!
+    rc, out_fts, err_fts = _run("search", "containers orchestration", "--mode", "fts", "--json", cfg=stub_cfg)
+    assert rc == 0, err_fts
+    assert json.loads(out_fts)["result_count"] == 0
+
+    for mode in ("semantic", "hybrid", "auto"):
+        rc, out_m, err_m = _run("search", "containers orchestration", "--mode", mode, "--json", cfg=stub_cfg)
+        assert rc == 0, err_m
+        payload = json.loads(out_m)
+        assert payload["mode"] == "hybrid" and payload["result_count"] >= 1
+        assert payload["results"][0]["workspace"] == "/work/ops"
+        assert payload["remainder"] == []
+        assert seen_dl[-1] is False
+
+    # 2. Degraded/error config states x rebuild/ingest/search modes (table-driven)
+    monkeypatch.setitem(sys.modules, "fastembed", None)
+    error_cases: list[tuple[str, str | None, int, str | None, str, str]] = [
+        # (name, toml_text, rebuild_rc, rebuild_rem_substr, sem_err_substr, auto_rem_substr)
+        ("unconfigured", None, 0, None, "siftd config embed.backend --value fastembed", ""),
+        ("missing_extra", '[embed]\nbackend = "fastembed"\n', 0, "embed-local", "embed-local", "embed-local"),
+        ("invalid_backend", '[embed]\nbackend = "bogus"\n', 2, None, "bogus", "bogus"),
+    ]
+    for name, raw_toml, rb_rc, rb_rem, sem_substr, auto_rem in error_cases:
+        cfg = tmp_path / f"{name}.toml"
+        if raw_toml is not None:
+            cfg.write_text(raw_toml, encoding="utf-8")
+
+        rc_rb, out_rb, err_rb = _run("rebuild", "--no-include-legacy", "--json", cfg=cfg)
+        assert rc_rb == rb_rc
+        if rb_rc == 0:
+            rb_data = json.loads(out_rb)
+            assert rb_data["embedded_chunks"] == 0 and rb_data["atlas_status"] == "no_index"
+            if rb_rem is None:
+                assert rb_data["remainder"] == []
+            else:
+                assert rb_data["remainder"][0]["kind"] == "embed-unavailable"
+                assert rb_rem in rb_data["remainder"][0]["note"]
+                rc_ing, out_ing, err_ing = _run("ingest", "--skip-capture", "--no-include-legacy", "--json", cfg=cfg)
+                assert rc_ing == 0, err_ing
+                assert json.loads(out_ing)["remainder"][0]["kind"] == "embed-unavailable"
+        else:
+            assert sem_substr in err_rb
+
+        rc_auto, out_auto, err_auto = _run("search", "kubernetes", "--mode", "auto", "--json", cfg=cfg)
+        assert rc_auto == 0, err_auto
+        auto_data = json.loads(out_auto)
+        assert auto_data["mode"] == "fts" and auto_data["result_count"] >= 1
+        if auto_rem:
+            assert auto_data["remainder"][0]["kind"] == "embed-unavailable"
+            assert auto_rem in auto_data["remainder"][0]["note"]
+        else:
+            assert auto_data["remainder"] == []
+
+        rc_fts, out_fts, err_fts = _run("search", "kubernetes", "--mode", "fts", "--json", cfg=cfg)
+        assert rc_fts == 0, err_fts
+        assert json.loads(out_fts)["remainder"] == []
+
+        for mode in ("semantic", "hybrid"):
+            rc_m, _, err_m = _run("search", "kubernetes", "--mode", mode, cfg=cfg)
+            assert rc_m == 2 and sem_substr in err_m
