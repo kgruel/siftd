@@ -40,3 +40,6 @@ ROADMAP.md
 BACKLOG.md
 PLAN.md
 PROGRESS.json
+
+# mutmut working directory (./dev mutate)
+mutants/

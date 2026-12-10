@@ -58,6 +58,9 @@ The suite grows by kind, never by accretion. `tests/architecture/test_test_shape
 - **New module:** classify it `PURE` or `SHELL`. A `PURE` module names its property in `PROPERTY_FOR`; `NO_PROPERTY_YET` lists the properties still owed.
 - **Public names only:** tests never import, reach, or patch a private siftd module or name (`_x`). Existing exceptions are pinned in `PRIVATE_REACH`.
 - **Allowlists only shrink:** growing one is a reviewed edit with a `why`; an entry that no longer matches anything fails until it is deleted.
+- **Mutation testing judges the tests:** `./dev mutate` (mutmut, PURE modules only) is the judge of whether a property really tests its module.
+- **Survivors are a worklist, never a percentage target:** a surviving mutant names a behaviour no test pins; never chase a score.
+- **Slow, on demand:** it is not part of `./dev check`; run it after changing a PURE module or its property.
 - **`tests/architecture/` is a gate, and only the owner edits it:** feature work never touches it, not even to shrink a list after paying a debt. Surface the change you need (which entry, why) and leave the edit to review. Every architecture rule ships with a planted violation (`PLANTED`) that proves it bites.
 
 ## Development
@@ -69,6 +72,7 @@ The suite grows by kind, never by accretion. `tests/architecture/test_test_shape
 ./dev test-embed     # Embeddings lane
 ./dev spec           # Spock formal specs in specs/
 ./dev hygiene        # Advisory size report + structural readability scan (non-blocking)
+./dev mutate         # Slow, on-demand mutation testing of the PURE modules (not part of check)
 ./dev check          # Lint + archpin arch + tests + Spock specs
 ./dev check --all    # ...plus serve, embed, slow lanes
 ./dev ui             # Build Sieve web UI in ui/

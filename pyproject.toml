@@ -64,6 +64,7 @@ dev = [
     "ruff>=0.4",
     "ty",
     "chardet<6",
+    "mutmut",
 ]
 browser = [
     "playwright==1.63.0",
@@ -101,3 +102,25 @@ select = ["E", "F", "I", "UP"]
 [tool.ty.rules]
 # Ignore unresolved imports for optional dependencies
 unresolved-import = "ignore"
+
+[tool.mutmut]
+# Slow, on-demand judge of test quality for the PURE modules. Run via `./dev mutate`.
+source_paths = ["src/siftd"]
+only_mutate = [
+    "src/siftd/ids.py",
+    "src/siftd/annotations.py",
+    "src/siftd/pricing.py",
+    "src/siftd/index/folds.py",
+    "src/siftd/index/_rules.py",
+]
+mutants_dir = "mutants"
+also_copy = ["tests", "src/siftd/data"]
+pytest_add_cli_args = ["-n", "0", "-p", "no:cacheprovider"]
+pytest_add_cli_args_test_selection = [
+    "tests/test_contracts.py",
+    "tests/test_index_folds.py",
+    "tests/test_index_properties.py",
+    "tests/test_index_oracle.py",
+    "tests/test_legacy.py",
+    "tests/test_surface.py",
+]
