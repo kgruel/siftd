@@ -1971,7 +1971,6 @@ def test_a_leading_cd_does_not_change_the_shell_category(cmd: str) -> None:
 # --- Pure builder-rule properties (stamp, changes, tags, lineage, workspaces) --------------------------------
 
 _HEX_RE = re.compile(r"^[0-9a-f]+$")
-_SMALL_NAME_ST = st.sampled_from(["alpha", "beta", "gamma", "delta", "eps"])
 _PRICE_ENTRY_ST = st.builds(
     PriceEntry,
     model=st.sampled_from(["claude-sonnet-4-5", "gpt-5", "gemini-2.5-pro", "local-llm"]),
@@ -1992,18 +1991,82 @@ _TABLE_SPAN_ST = st.tuples(
 )
 
 
+@given(entries=st.lists(_PRICE_ENTRY_ST, min_size=1, max_size=5))
+def test_pricing_digest_is_order_independent_and_sensitive(entries: list[PriceEntry]) -> None:
+    """``pricing_digest`` is 64-hex, order-independent, and sensitive to rate, model, and provider."""
+    p_sha = pricing_digest(entries)
+    assert len(p_sha) == 64 and _HEX_RE.fullmatch(p_sha)
+    assert pricing_digest(list(reversed(entries))) == p_sha
+    e0 = entries[0]
+    mut_rate = e0._replace(
+        input_per_mtok=(e0.input_per_mtok or 0.0) + 1.0,
+        output_per_mtok=(e0.output_per_mtok if e0.output_per_mtok is not None else 2.0),
+    )
+    assert pricing_digest([mut_rate, *entries[1:]]) != p_sha
+    assert pricing_digest([e0._replace(model=f"{e0.model}-x"), *entries[1:]]) != p_sha
+    assert pricing_digest([e0._replace(provider=f"{e0.provider}-x"), *entries[1:]]) != p_sha
+
+
 @given(
-    entries=st.lists(_PRICE_ENTRY_ST, min_size=1, max_size=5),
+    status=st.sampled_from(["ok", "non_legacy", "unreadable"]),
+    schema_ver=st.integers(1, 5),
+    user_ver=st.integers(0, 16),
+    has_seq=st.booleans(),
     tables=st.lists(st.sampled_from(["conversations", "events", "tags", "workspaces"]), max_size=4),
     table_hashes=st.lists(
         st.tuples(st.sampled_from(["tags", "owners", "links", "files"]), st.sampled_from(["aa11", "bb22", "cc33"])),
         max_size=4,
     ),
     table_spans=st.lists(_TABLE_SPAN_ST, max_size=4),
+)
+def test_legacy_watermark_digest_is_order_independent_and_sensitive(
+    status: str,
+    schema_ver: int,
+    user_ver: int,
+    has_seq: bool,
+    tables: list[str],
+    table_hashes: list[tuple[str, str]],
+    table_spans: list[tuple[str, int, int | None, int | None, float]],
+) -> None:
+    """``legacy_watermark_digest`` is 32-hex, order-independent across all lists, and sensitive to every field."""
+    kw: dict[str, Any] = {
+        "status": status,
+        "schema_version": schema_ver,
+        "user_version": user_ver,
+        "has_sequence": has_seq,
+        "tables": tables,
+        "table_hashes": table_hashes,
+        "table_spans": table_spans,
+    }
+    wm = legacy_watermark_digest(**kw)
+    assert len(wm) == 32 and _HEX_RE.fullmatch(wm)
+    assert (
+        legacy_watermark_digest(
+            **{
+                **kw,
+                "tables": list(reversed(tables)),
+                "table_hashes": list(reversed(table_hashes)),
+                "table_spans": list(reversed(table_spans)),
+            }
+        )
+        == wm
+    )
+    for field, alt in (
+        ("status", f"{status}!"),
+        ("schema_version", schema_ver + 1),
+        ("user_version", user_ver + 1),
+        ("has_sequence", not has_seq),
+        ("tables", [*tables, "extra"]),
+        ("table_hashes", [*table_hashes, ("z", "ff")]),
+        ("table_spans", [*table_spans, ("z", 1, 1, 1, 1.0)]),
+    ):
+        assert legacy_watermark_digest(**{**kw, field: alt}) != wm
+
+
+@given(
     schema_ver=st.integers(1, 5),
-    user_ver=st.integers(0, 16),
-    has_seq=st.booleans(),
-    status=st.sampled_from(["ok", "non_legacy", "unreadable"]),
+    fold_ver=st.integers(1, 5),
+    pricing_sha=st.sampled_from(["aa" * 32, "bb" * 32]),
     ir_ver=st.sampled_from([1, 2, "v1"]),
     harnesses=st.dictionaries(
         st.sampled_from(["claude_code", "codex_cli", "aider", "pi_agent"]),
@@ -2012,8 +2075,62 @@ _TABLE_SPAN_ST = st.tuples(
         max_size=4,
     ),
     default_owner=st.sampled_from([None, "alice", "bob"]),
+    legacy_digest=st.sampled_from([None, "00" * 16, "11" * 16]),
     vault_key=st.sampled_from([None, "/vault/a", "/vault/b"]),
     vectors_cfg=st.sampled_from([None, ("id-1", "sp-1", "/vec", True), ("id-1", "sp-1", "/vec", False)]),
+)
+def test_build_stamp_is_order_independent_and_sensitive(
+    schema_ver: int,
+    fold_ver: int,
+    pricing_sha: str,
+    ir_ver: int | str,
+    harnesses: dict[str, int | str],
+    default_owner: str | None,
+    legacy_digest: str | None,
+    vault_key: str | None,
+    vectors_cfg: tuple[Any, ...] | None,
+) -> None:
+    """``build_stamp`` is canonical JSON, invariant to harness dict order, and sensitive to every field."""
+    rev_h = dict(reversed(list(harnesses.items())))
+    assert canonical_json({"b": 1, "a": harnesses}) == canonical_json({"a": rev_h, "b": 1})
+    kw: dict[str, Any] = {
+        "schema_version": schema_ver,
+        "fold_version": fold_ver,
+        "pricing_sha": pricing_sha,
+        "ir_version": ir_ver,
+        "harness_versions": harnesses,
+        "default_owner": default_owner,
+        "legacy_digest": legacy_digest,
+        "vault_key": vault_key,
+        "vectors_cfg": vectors_cfg,
+    }
+    stamp = build_stamp(**kw)
+    assert build_stamp(**{**kw, "harness_versions": rev_h}) == stamp
+    assert json.loads(stamp) == {
+        "schema_version": schema_ver,
+        "fold_version": fold_ver,
+        "pricing_digest": pricing_sha,
+        "harness_versions": {"ir": ir_ver, "harnesses": harnesses},
+        "default_owner": default_owner,
+        "legacy_watermark": legacy_digest,
+        "vault_key": vault_key,
+        "vectors_cfg": list(vectors_cfg) if vectors_cfg is not None else None,
+    }
+    for field, alt in (
+        ("schema_version", schema_ver + 1),
+        ("fold_version", fold_ver + 1),
+        ("pricing_sha", f"{pricing_sha}0"),
+        ("ir_version", f"{ir_ver}!"),
+        ("harness_versions", {**harnesses, "extra": 9}),
+        ("default_owner", "other" if default_owner != "other" else None),
+        ("legacy_digest", "ff" * 16 if legacy_digest != "ff" * 16 else None),
+        ("vault_key", "/vault/other" if vault_key != "/vault/other" else None),
+        ("vectors_cfg", None if vectors_cfg is not None else ["id-x"]),
+    ):
+        assert build_stamp(**{**kw, field: alt}) != stamp
+
+
+@given(
     primary_ik=st.sampled_from(["ik-a", "ik-b"]),
     primary_path=st.sampled_from([None, "/logs/a.jsonl", "/logs/b.jsonl"]),
     primary_term=st.booleans(),
@@ -2025,21 +2142,7 @@ _TABLE_SPAN_ST = st.tuples(
         unique_by=lambda p: p[0],
     ),
 )
-@settings(max_examples=120)
-def test_stamp_sensitivity_and_order_independence(
-    entries: list[PriceEntry],
-    tables: list[str],
-    table_hashes: list[tuple[str, str]],
-    table_spans: list[tuple[str, int, int | None, int | None, float]],
-    schema_ver: int,
-    user_ver: int,
-    has_seq: bool,
-    status: str,
-    ir_ver: int | str,
-    harnesses: dict[str, int | str],
-    default_owner: str | None,
-    vault_key: str | None,
-    vectors_cfg: tuple[Any, ...] | None,
+def test_source_fingerprint_is_order_independent_and_sensitive(
     primary_ik: str,
     primary_path: str | None,
     primary_term: bool,
@@ -2047,20 +2150,40 @@ def test_stamp_sensitivity_and_order_independence(
     facts_ik: str | None,
     side_pairs: list[tuple[str, str]],
 ) -> None:
-    """Stamp digests are canonical, order-independent, and sensitive to every single input field."""
+    """``source_fingerprint`` is 32-hex, order-independent across sequence/mapping forms, and field-sensitive."""
+    kw: dict[str, Any] = {
+        "primary_input_key": primary_ik,
+        "primary_path": primary_path,
+        "primary_terminated": primary_term,
+        "primary_generation": primary_gen,
+        "facts_input_key": facts_ik,
+        "side_input_keys": side_pairs,
+    }
+    fp = source_fingerprint(**kw)
+    assert len(fp) == 32 and _HEX_RE.fullmatch(fp)
+    assert source_fingerprint(**{**kw, "side_input_keys": dict(reversed(side_pairs))}) == fp
+    assert source_fingerprint(
+        primary_input_key=primary_ik,
+        primary_path=primary_path,
+        primary_terminated=primary_term,
+        primary_generation=primary_gen,
+    ) == source_fingerprint(**{**kw, "facts_input_key": None, "side_input_keys": ()})
+    for field, alt in (
+        ("primary_input_key", f"{primary_ik}!"),
+        ("primary_path", "/other.jsonl" if primary_path != "/other.jsonl" else None),
+        ("primary_terminated", not primary_term),
+        ("primary_generation", 99 if primary_gen != 99 else None),
+        ("facts_input_key", "fk-other" if facts_ik != "fk-other" else None),
+        ("side_input_keys", [*side_pairs, ("side/extra", "sk-x")]),
+    ):
+        assert source_fingerprint(**{**kw, field: alt}) != fp
+
+
+def test_stamp_wire_examples() -> None:
+    """Pin stamp wire constants, canonical separators, pricing None-vs-tuple order, and watermark span sort."""
     assert FOLD_VERSION == 1
+    assert canonical_json({"b": 1, "a": 2}) == '{"a":2,"b":1}'
 
-    # canonical_json: compact, sorted keys, order-independent
-    rev_h = dict(reversed(list(harnesses.items())))
-    cj = canonical_json({"b": 1, "a": harnesses})
-    assert cj == canonical_json({"a": rev_h, "b": 1})
-    assert cj == json.dumps({"b": 1, "a": harnesses}, sort_keys=True, separators=(",", ":"))
-
-    # pricing_digest: 64-hex, order-independent, exact canonical preimage, sensitive to rate/model/provider changes
-    p_sha = pricing_digest(entries)
-    assert len(p_sha) == 64 and _HEX_RE.fullmatch(p_sha)
-    assert pricing_digest(list(reversed(entries))) == p_sha
-    # Pin canonical sort order when effective_rates() is None vs tuple for same (model, provider)
     pe_none = PriceEntry("m", "p", 1.0, None, None, None, "test", "2026-01-01")
     pe_priced = PriceEntry("m", "p", 1.0, 2.0, None, None, "test", "2026-01-01")
     assert pricing_digest([pe_priced, pe_none]) == pricing_digest([pe_none, pe_priced])
@@ -2070,98 +2193,14 @@ def test_stamp_sensitivity_and_order_independence(
             canonical_json([["m", "p", None], ["m", "p", list(pe_priced.effective_rates() or ())]]).encode("utf-8")
         ).hexdigest()
     )
-    e0 = entries[0]
-    mut_rate = PriceEntry(
-        e0.model,
-        e0.provider,
-        (e0.input_per_mtok or 0.0) + 1.0,
-        (e0.output_per_mtok if e0.output_per_mtok is not None else 2.0),
-        e0.cache_read_per_mtok,
-        e0.cache_creation_per_mtok,
-        e0.source,
-        e0.as_of,
-    )
-    assert pricing_digest([mut_rate, *entries[1:]]) != p_sha
-    assert (
-        pricing_digest(
-            [
-                PriceEntry(
-                    e0.model + "-x",
-                    e0.provider,
-                    e0.input_per_mtok,
-                    e0.output_per_mtok,
-                    e0.cache_read_per_mtok,
-                    e0.cache_creation_per_mtok,
-                    e0.source,
-                    e0.as_of,
-                ),
-                *entries[1:],
-            ]
-        )
-        != p_sha
-    )
-    assert (
-        pricing_digest(
-            [
-                PriceEntry(
-                    e0.model,
-                    e0.provider + "-x",
-                    e0.input_per_mtok,
-                    e0.output_per_mtok,
-                    e0.cache_read_per_mtok,
-                    e0.cache_creation_per_mtok,
-                    e0.source,
-                    e0.as_of,
-                ),
-                *entries[1:],
-            ]
-        )
-        != p_sha
-    )
 
-    # legacy_watermark_digest: 32-hex, order-independent (incl. None vs 0 spans), sensitive to every field
-    wm = legacy_watermark_digest(
-        status=status,
-        schema_version=schema_ver,
-        user_version=user_ver,
-        has_sequence=has_seq,
-        tables=tables,
-        table_hashes=table_hashes,
-        table_spans=table_spans,
-    )
-    assert len(wm) == 32 and _HEX_RE.fullmatch(wm)
-    assert (
-        legacy_watermark_digest(
-            status=status,
-            schema_version=schema_ver,
-            user_version=user_ver,
-            has_sequence=has_seq,
-            tables=list(reversed(tables)),
-            table_hashes=list(reversed(table_hashes)),
-            table_spans=list(reversed(table_spans)),
-        )
-        == wm
-    )
     assert legacy_watermark_digest(status="ok") == legacy_watermark_digest(
-        status="ok",
-        schema_version=0,
-        user_version=0,
-        has_sequence=False,
-        tables=(),
-        table_hashes=(),
-        table_spans=(),
+        status="ok", schema_version=0, user_version=0, has_sequence=False, tables=(), table_hashes=(), table_spans=()
     )
-    # None vs 0 vs positive ints in min/max span ids stay distinct, total-ordered, and order-independent
-    span_a = ("events", 1, None, 0, 0.0)
-    span_b = ("events", 1, 0, None, 0.0)
-    span_c = ("events", 1, 0, 0, 0.0)
-    span_d = ("events", 1, 1, 0, 0.0)
-    span_e = ("events", 1, 2, 0, 0.0)
-    span_f = ("events", 1, 0, 1, 0.0)
-    span_g = ("events", 1, 0, 2, 0.0)
-    all_spans = [span_a, span_b, span_c, span_d, span_e, span_f, span_g]
-    assert legacy_watermark_digest(status="ok", table_spans=all_spans) == legacy_watermark_digest(
-        status="ok", table_spans=list(reversed(all_spans))
+    span_a, span_b, span_c = ("events", 1, None, 0, 0.0), ("events", 1, 0, None, 0.0), ("events", 1, 0, 0, 0.0)
+    spans = [span_a, span_b, span_c, ("events", 1, 1, 0, 0.0), ("events", 1, 0, 1, 0.0)]
+    assert legacy_watermark_digest(status="ok", table_spans=spans) == legacy_watermark_digest(
+        status="ok", table_spans=list(reversed(spans))
     )
     assert legacy_watermark_digest(status="ok", table_spans=[span_a]) != legacy_watermark_digest(
         status="ok", table_spans=[span_c]
@@ -2169,198 +2208,20 @@ def test_stamp_sensitivity_and_order_independence(
     assert legacy_watermark_digest(status="ok", table_spans=[span_b]) != legacy_watermark_digest(
         status="ok", table_spans=[span_c]
     )
-    # Pin exact wire digest stability for default watermark payload keys (incl. None-before-0 on min_id and max_id)
-    assert (
-        legacy_watermark_digest(status="ok", table_spans=[span_c, span_b, span_a])
-        == hashlib.sha256(
-            canonical_json(
-                {
-                    "status": "ok",
-                    "schema_version": 0,
-                    "user_version": 0,
-                    "has_sequence": False,
-                    "tables": [],
-                    "table_hashes": [],
-                    "table_spans": [list(span_a), list(span_b), list(span_c)],
-                }
-            ).encode("utf-8")
-        ).hexdigest()[:32]
-    )
-    assert (
-        legacy_watermark_digest(
-            status=status + "!",
-            schema_version=schema_ver,
-            user_version=user_ver,
-            has_sequence=has_seq,
-            tables=tables,
-            table_hashes=table_hashes,
-            table_spans=table_spans,
-        )
-        != wm
-    )
-    assert (
-        legacy_watermark_digest(
-            status=status,
-            schema_version=schema_ver + 1,
-            user_version=user_ver,
-            has_sequence=has_seq,
-            tables=tables,
-            table_hashes=table_hashes,
-            table_spans=table_spans,
-        )
-        != wm
-    )
-    assert (
-        legacy_watermark_digest(
-            status=status,
-            schema_version=schema_ver,
-            user_version=user_ver + 1,
-            has_sequence=has_seq,
-            tables=tables,
-            table_hashes=table_hashes,
-            table_spans=table_spans,
-        )
-        != wm
-    )
-    assert (
-        legacy_watermark_digest(
-            status=status,
-            schema_version=schema_ver,
-            user_version=user_ver,
-            has_sequence=not has_seq,
-            tables=tables,
-            table_hashes=table_hashes,
-            table_spans=table_spans,
-        )
-        != wm
-    )
-    assert (
-        legacy_watermark_digest(
-            status=status,
-            schema_version=schema_ver,
-            user_version=user_ver,
-            has_sequence=has_seq,
-            tables=[*tables, "extra"],
-            table_hashes=table_hashes,
-            table_spans=table_spans,
-        )
-        != wm
-    )
-    assert (
-        legacy_watermark_digest(
-            status=status,
-            schema_version=schema_ver,
-            user_version=user_ver,
-            has_sequence=has_seq,
-            tables=tables,
-            table_hashes=[*table_hashes, ("z", "ff")],
-            table_spans=table_spans,
-        )
-        != wm
-    )
-    assert (
-        legacy_watermark_digest(
-            status=status,
-            schema_version=schema_ver,
-            user_version=user_ver,
-            has_sequence=has_seq,
-            tables=tables,
-            table_hashes=table_hashes,
-            table_spans=[*table_spans, ("z", 1, 1, 1, 1.0)],
-        )
-        != wm
-    )
-
-    # build_stamp: exact JSON payload, order-independent harnesses, sensitive to every input
-    st_kwargs: dict[str, Any] = {
-        "schema_version": schema_ver,
-        "fold_version": FOLD_VERSION,
-        "pricing_sha": p_sha,
-        "ir_version": ir_ver,
-        "harness_versions": harnesses,
-        "default_owner": default_owner,
-        "legacy_digest": wm,
-        "vault_key": vault_key,
-        "vectors_cfg": vectors_cfg,
-    }
-    stamp = build_stamp(**st_kwargs)
-    assert build_stamp(**{**st_kwargs, "harness_versions": rev_h}) == stamp
-    parsed = json.loads(stamp)
-    assert parsed == {
-        "schema_version": schema_ver,
-        "fold_version": FOLD_VERSION,
-        "pricing_digest": p_sha,
-        "harness_versions": {"ir": ir_ver, "harnesses": harnesses},
-        "default_owner": default_owner,
-        "legacy_watermark": wm,
-        "vault_key": vault_key,
-        "vectors_cfg": list(vectors_cfg) if vectors_cfg is not None else None,
-    }
-    for field, alt in (
-        ("schema_version", schema_ver + 1),
-        ("fold_version", FOLD_VERSION + 1),
-        ("pricing_sha", p_sha + "0"),
-        ("ir_version", f"{ir_ver}!"),
-        ("harness_versions", {**harnesses, "extra": 9}),
-        ("default_owner", "other" if default_owner != "other" else None),
-        ("legacy_digest", None),
-        ("vault_key", "/vault/other" if vault_key != "/vault/other" else None),
-        ("vectors_cfg", None if vectors_cfg is not None else ["id-x"]),
-    ):
-        assert build_stamp(**{**st_kwargs, field: alt}) != stamp
-
-    # source_fingerprint: 32-hex, order-independent across Mapping and Sequence forms, sensitive to all fields
-    fp = source_fingerprint(
-        primary_input_key=primary_ik,
-        primary_path=primary_path,
-        primary_terminated=primary_term,
-        primary_generation=primary_gen,
-        facts_input_key=facts_ik,
-        side_input_keys=side_pairs,
-    )
-    assert len(fp) == 32 and _HEX_RE.fullmatch(fp)
-    assert (
-        source_fingerprint(
-            primary_input_key=primary_ik,
-            primary_path=primary_path,
-            primary_terminated=primary_term,
-            primary_generation=primary_gen,
-            facts_input_key=facts_ik,
-            side_input_keys=dict(reversed(side_pairs)),
-        )
-        == fp
-    )
-    assert source_fingerprint(
-        primary_input_key=primary_ik,
-        primary_path=primary_path,
-        primary_terminated=primary_term,
-        primary_generation=primary_gen,
-    ) == source_fingerprint(
-        primary_input_key=primary_ik,
-        primary_path=primary_path,
-        primary_terminated=primary_term,
-        primary_generation=primary_gen,
-        facts_input_key=None,
-        side_input_keys=(),
-    )
-    for kw in (
-        {"primary_input_key": primary_ik + "!"},
-        {"primary_path": "/other.jsonl" if primary_path != "/other.jsonl" else None},
-        {"primary_terminated": not primary_term},
-        {"primary_generation": 99 if primary_gen != 99 else None},
-        {"facts_input_key": "fk-other" if facts_ik != "fk-other" else None},
-        {"side_input_keys": [*side_pairs, ("side/extra", "sk-x")]},
-    ):
-        base_fp_kw: dict[str, Any] = {
-            "primary_input_key": primary_ik,
-            "primary_path": primary_path,
-            "primary_terminated": primary_term,
-            "primary_generation": primary_gen,
-            "facts_input_key": facts_ik,
-            "side_input_keys": side_pairs,
-            **kw,
-        }
-        assert source_fingerprint(**base_fp_kw) != fp
+    expected_wm = hashlib.sha256(
+        canonical_json(
+            {
+                "status": "ok",
+                "schema_version": 0,
+                "user_version": 0,
+                "has_sequence": False,
+                "tables": [],
+                "table_hashes": [],
+                "table_spans": [list(span_a), list(span_b), list(span_c)],
+            }
+        ).encode("utf-8")
+    ).hexdigest()[:32]
+    assert legacy_watermark_digest(status="ok", table_spans=[span_c, span_b, span_a]) == expected_wm
 
 
 _RANK_ST = st.builds(
@@ -2374,20 +2235,129 @@ _RANK_ST = st.builds(
 )
 
 
+@given(ranks=st.tuples(_RANK_ST, _RANK_ST, _RANK_ST))
+def test_session_rank_is_a_strict_preorder_where_vault_beats_legacy(
+    ranks: tuple[SessionRank, SessionRank, SessionRank],
+) -> None:
+    """``candidate_beats`` is a strict preorder where vault always outranks legacy and tie-breaks strictly."""
+    r1, r2, r3 = ranks
+    assert not candidate_beats(r1, r1)
+    if candidate_beats(r1, r2):
+        assert not candidate_beats(r2, r1)
+    if candidate_beats(r1, r2) and candidate_beats(r2, r3):
+        assert candidate_beats(r1, r3)
+
+    vault_r = replace(r1, source_kind="vault")
+    legacy_r = replace(r2, source_kind="legacy")
+    assert candidate_beats(vault_r, legacy_r) and not candidate_beats(legacy_r, vault_r)
+
+    assert candidate_beats(
+        replace(r1, event_count=r1.event_count + 1, activity_at="", source_device="", source_ref=""), r1
+    )
+    assert candidate_beats(replace(r1, activity_at=f"{r1.activity_at}z", source_device="", source_ref=""), r1)
+    assert candidate_beats(replace(r1, source_device=f"{r1.source_device}z", source_ref=""), r1)
+    assert candidate_beats(replace(r1, source_ref=f"{r1.source_ref}z"), r1)
+
+    assert should_replace_existing(r1, None) is True
+    assert should_replace_existing(r1, r2, existing_stale=True) is True
+    assert should_replace_existing(r1, r2) == candidate_beats(r1, r2)
+    assert should_replace_existing(r1, r2, existing_stale=False) == candidate_beats(r1, r2)
+
+
 @given(
-    ranks=st.tuples(_RANK_ST, _RANK_ST, _RANK_ST),
     dev=st.sampled_from(["laptop", "desktop", "bench"]),
     src=st.sampled_from(["claude_code/s1", "codex_cli/s2", "aider/proj%201"]),
     fp=st.sampled_from(["fp1111", "fp2222", "fp3333"]),
-    extra_refs=st.lists(
+    refs=st.lists(
         st.sampled_from(["session:claude_code/s1", "session:claude_code/s2", "session:codex_cli/s2"]), max_size=3
     ),
     erased_flag=st.booleans(),
+    derived_tags=st.lists(st.sampled_from(["a", "b", "c"]), max_size=4),
+    leg_derived_tags=st.lists(st.sampled_from(["c", "d"]), max_size=3),
+)
+def test_source_key_and_entry_codecs_round_trip(
+    dev: str,
+    src: str,
+    fp: str,
+    refs: list[str],
+    erased_flag: bool,
+    derived_tags: list[str],
+    leg_derived_tags: list[str],
+) -> None:
+    """``source_key``, source entries, and ``inc_state`` round-trip canonically."""
+    skey = source_key(dev, src)
+    assert "\0" in skey and split_source_key(skey) == (dev, src)
+
+    enc = encode_source_entry(src, fp, refs, erased=erased_flag)
+    if not erased_flag and sorted(set(refs)) == [f"session:{src}"]:
+        assert enc == fp
+    elif erased_flag:
+        assert isinstance(enc, list) and len(enc) == 3 and enc[2] == 1
+    else:
+        assert isinstance(enc, list) and len(enc) == 2
+    assert decode_source_entry(src, enc) == SourceEntry(fp, tuple(sorted(set(refs))), erased_flag)
+    assert source_fingerprints_from_state({skey: enc}) == {skey: fp}
+
+    leg_tags = [
+        [f"session:{src}", "t2", "2026-01-01T00:00:00Z", "leg"],
+        ["session:a/0", "t1", "2026-01-01T00:00:00Z", "leg"],
+    ]
+    raw_state = encode_inc_state(
+        sources={skey: enc},
+        ws_remotes={"w_1": ["s_1", "git@host:repo"]},
+        derived={"s_1": derived_tags, "s_empty": []},
+        legacy_derived={"s_2": leg_derived_tags},
+        legacy_tags=leg_tags,
+    )
+    parsed = parse_inc_state(raw_state)
+    assert parsed is not None and tuple(sorted(parsed)) == INC_STATE_KEYS
+    assert parsed["derived"] == ({"s_1": sorted(set(derived_tags))} if derived_tags else {})
+    assert parsed["legacy_derived"] == ({"s_2": sorted(set(leg_derived_tags))} if leg_derived_tags else {})
+    assert parsed["ws_remotes"] == {"w_1": ["s_1", "git@host:repo"]}
+    assert parsed["legacy_tags"] == sorted(leg_tags)
+
+
+@given(
     through_byte=st.integers(0, 100),
     spans=st.lists(st.tuples(st.integers(0, 50), st.integers(0, 60)), max_size=4),
     erased_lines=st.lists(st.integers(1, 10), max_size=3),
     has_convs=st.booleans(),
-    explicit_owners=st.lists(st.sampled_from(["", "alice", "bob", "alice"]), max_size=4),
+)
+def test_erasure_predicates_match_byte_and_line_coverage(
+    through_byte: int,
+    spans: list[tuple[int, int]],
+    erased_lines: list[int],
+    has_convs: bool,
+) -> None:
+    """Whole-erasure holds iff erased byte spans cover ``through_byte > 0`` or erased lines leave zero conversations."""
+    byte_erased = through_byte > 0 and sum(length for _, length in spans) >= through_byte
+    assert is_byte_whole_erased(through_byte, spans) == byte_erased
+    assert is_whole_erased(through_byte, spans, erased_lines, has_convs) == (
+        byte_erased or (bool(erased_lines) and not has_convs)
+    )
+
+
+@given(
+    prev_fps=st.dictionaries(
+        st.sampled_from(["a\0s1", "a\0s2", "a\0s3", "a\0s4"]), st.sampled_from(["fp1", "fp2"]), max_size=4
+    ),
+    curr_fps=st.dictionaries(
+        st.sampled_from(["a\0s1", "a\0s2", "a\0s3", "a\0s4"]), st.sampled_from(["fp1", "fp2"]), max_size=4
+    ),
+)
+def test_diff_source_fingerprints_partitions_keys(prev_fps: dict[str, str], curr_fps: dict[str, str]) -> None:
+    """``diff_source_fingerprints`` returns sorted, disjoint ``(added, modified, removed)`` partitions."""
+    prev_entries = {k: SourceEntry(fp, (), False) for k, fp in prev_fps.items()}
+    added, modified, removed = diff_source_fingerprints(prev_entries, curr_fps)
+    assert added == sorted(added) and modified == sorted(modified) and removed == sorted(removed)
+    assert set(added) == curr_fps.keys() - prev_fps.keys()
+    assert set(removed) == prev_fps.keys() - curr_fps.keys()
+    assert set(modified) == {k for k in prev_fps.keys() & curr_fps.keys() if prev_fps[k] != curr_fps[k]}
+    assert not (set(added) & set(modified)) and not (set(added) & set(removed)) and not (set(modified) & set(removed))
+
+
+@given(
+    explicit_owners=st.lists(st.sampled_from(["", "alice", "bob"]), max_size=4),
     default_owner=st.sampled_from([None, "", "owner-default"]),
     alias_pairs=st.lists(
         st.tuples(st.sampled_from(["a1", "a2", "a3"]), st.sampled_from(["s_1", "s_2", "s_3"])),
@@ -2395,104 +2365,93 @@ _RANK_ST = st.builds(
     ),
     valid_ids=st.sets(st.sampled_from(["s_1", "s_2"]), max_size=2),
 )
-@settings(max_examples=120)
-def test_changes_codecs_rank_erasure_and_owners(
-    ranks: tuple[SessionRank, SessionRank, SessionRank],
-    dev: str,
-    src: str,
-    fp: str,
-    extra_refs: list[str],
-    erased_flag: bool,
-    through_byte: int,
-    spans: list[tuple[int, int]],
-    erased_lines: list[int],
-    has_convs: bool,
+def test_effective_owners_and_filter_aliases_laws(
     explicit_owners: list[str],
     default_owner: str | None,
     alias_pairs: list[tuple[str, str]],
     valid_ids: set[str],
 ) -> None:
-    """Winner rank is a strict preorder (vault > legacy); codecs, erasure, diff/peer planning, and owners hold."""
-    r1, r2, r3 = ranks
-    # Strict preorder laws: irreflexive, asymmetric, transitive
-    assert not candidate_beats(r1, r1)
-    if candidate_beats(r1, r2):
-        assert not candidate_beats(r2, r1)
-    if candidate_beats(r1, r2) and candidate_beats(r2, r3):
-        assert candidate_beats(r1, r3)
+    """``effective_owners`` and ``filter_aliases`` are sorted, deduplicated, and order-independent."""
+    owners = effective_owners(explicit_owners, default_owner)
+    assert list(owners) == sorted(set(owners)) and all(owners)
+    assert effective_owners(list(reversed(explicit_owners)), default_owner) == owners
+    assert effective_owners([*explicit_owners, *explicit_owners], default_owner) == owners
+    if any(explicit_owners):
+        assert effective_owners(explicit_owners, "sentinel") == effective_owners(explicit_owners, None)
+        assert set(owners) == {ow for ow in explicit_owners if ow}
+    else:
+        assert owners == ((default_owner,) if default_owner else ())
 
-    # Vault ALWAYS beats legacy; legacy NEVER beats vault
-    v_low = SessionRank("s_1", "vault", 0, "", "", "")
-    l_high = SessionRank("s_1", "legacy", 999, "2099-01-01T00:00:00Z", "zzz", "zzz")
-    assert candidate_beats(v_low, l_high)
-    assert not candidate_beats(l_high, v_low)
-    # Exact tie-break order within equal source_kind: event_count > activity_at > source_device > source_ref
-    base_r = SessionRank("s_1", "vault", 2, "2026-01-02T00:00:00Z", "dev-b", "ref-b")
-    assert candidate_beats(replace(base_r, event_count=3, activity_at="", source_device="", source_ref=""), base_r)
-    assert candidate_beats(replace(base_r, activity_at="2026-01-03T00:00:00Z", source_device="", source_ref=""), base_r)
-    assert candidate_beats(replace(base_r, source_device="dev-c", source_ref=""), base_r)
-    assert candidate_beats(replace(base_r, source_ref="ref-c"), base_r)
+    aliases = filter_aliases(alias_pairs, valid_ids)
+    assert aliases == sorted(set(aliases))
+    assert filter_aliases(list(reversed(alias_pairs)), valid_ids) == aliases
+    assert all(sid in valid_ids and (a, sid) in alias_pairs for a, sid in aliases)
+    assert all((a, sid) in aliases for a, sid in alias_pairs if sid in valid_ids)
 
-    # should_replace_existing handles None, stale, default, and live existing
-    assert should_replace_existing(r1, None) is True
-    assert should_replace_existing(r1, r2, existing_stale=True) is True
-    assert should_replace_existing(r1, r2) == candidate_beats(r1, r2)
-    assert should_replace_existing(r1, r2, existing_stale=False) == candidate_beats(r1, r2)
 
-    # rank_from_catalog and rank_for_folded agree
-    assert rank_from_catalog(
-        session_id="s_1",
-        source_kind="vault",
-        event_count=3,
-        started_at="2026-01-01T00:00:00Z",
-        ended_at=None,
-        source_device=None,
-        source_ref=None,
-    ) == SessionRank("s_1", "vault", 3, "2026-01-01T00:00:00Z", "", "")
-    assert rank_from_catalog(
-        session_id="s_1",
-        source_kind="vault",
-        event_count=3,
-        started_at="2026-01-01T00:00:00Z",
-        ended_at="2026-01-02T00:00:00Z",
-        source_device="lap",
-        source_ref="claude_code/a",
-    ) == SessionRank("s_1", "vault", 3, "2026-01-02T00:00:00Z", "lap", "claude_code/a")
-    assert rank_from_catalog(
-        session_id="s_1",
-        source_kind="legacy",
-        event_count=0,
-        started_at=None,
-        ended_at="",
-        source_device="",
-        source_ref="",
-    ) == SessionRank("s_1", "legacy", 0, "", "", "")
+def test_changes_rules_examples() -> None:
+    """Pin boundary/wire examples for rank constructors, malformed inc_state, erasure expansion, and peer planning."""
+    assert split_source_key("dev\0a\0b") == ("dev", "a\0b")
 
-    f_small = fold_conversation(
-        Conversation("s1", _CODEX, "2026-03-01T10:00:00Z", prompts=[Prompt("2026-03-01T10:00:01Z")]),
-        harness="codex_cli",
-        harness_source="openai",
-        pricing=_PRICING,
-        source_kind="vault",
-        source_device="dev-a",
-        source_ref="codex_cli/s1",
-    )
-    f_big = fold_conversation(
-        Conversation(
-            "s1",
-            _CODEX,
-            "2026-03-01T10:00:00Z",
-            ended_at="2026-03-01T10:05:00Z",
-            prompts=[Prompt("2026-03-01T10:00:01Z"), Prompt("2026-03-01T10:02:00Z")],
+    # rank_from_catalog and rank_for_folded agreement + fallback on empty fields
+    for kw, want in (
+        (
+            dict(
+                session_id="s_1",
+                source_kind="vault",
+                event_count=3,
+                started_at="2026-01-01T00:00:00Z",
+                ended_at=None,
+                source_device=None,
+                source_ref=None,
+            ),
+            SessionRank("s_1", "vault", 3, "2026-01-01T00:00:00Z", "", ""),
         ),
-        harness="codex_cli",
-        harness_source="openai",
-        pricing=_PRICING,
-        source_kind="vault",
-        source_device="dev-b",
-        source_ref="codex_cli/s1",
-    )
-    rf_big = rank_for_folded(f_big)
+        (
+            dict(
+                session_id="s_1",
+                source_kind="vault",
+                event_count=3,
+                started_at="2026-01-01T00:00:00Z",
+                ended_at="2026-01-02T00:00:00Z",
+                source_device="lap",
+                source_ref="claude_code/a",
+            ),
+            SessionRank("s_1", "vault", 3, "2026-01-02T00:00:00Z", "lap", "claude_code/a"),
+        ),
+        (
+            dict(
+                session_id="s_1",
+                source_kind="legacy",
+                event_count=0,
+                started_at=None,
+                ended_at="",
+                source_device="",
+                source_ref="",
+            ),
+            SessionRank("s_1", "legacy", 0, "", "", ""),
+        ),
+    ):
+        assert rank_from_catalog(**kw) == want  # type: ignore[arg-type]
+
+    def _fold_codex(
+        sid: str, *, n: int = 0, end: str | None = None, dev: str | None = None, ref: str | None = None
+    ) -> FoldedSession:
+        prompts = [Prompt(f"2026-03-01T10:0{i}:01Z") for i in range(n)]
+        return fold_conversation(
+            Conversation(sid, _CODEX, "2026-03-01T10:00:00Z" if n else "", ended_at=end, prompts=prompts),
+            harness="codex_cli",
+            harness_source="openai",
+            pricing=_PRICING,
+            source_kind="vault",
+            source_device=dev,
+            source_ref=ref,
+        )
+
+    f_small = _fold_codex("s1", n=1, dev="dev-a", ref="codex_cli/s1")
+    f_big = _fold_codex("s1", n=2, end="2026-03-01T10:05:00Z", dev="dev-b", ref="codex_cli/s1")
+    f_bare = _fold_codex("s_bare")
+    rf_big, rf_small = rank_for_folded(f_big), rank_for_folded(f_small)
     assert rf_big == rank_from_catalog(
         session_id=f_big.session_id,
         source_kind="vault",
@@ -2502,7 +2461,6 @@ def test_changes_codecs_rank_erasure_and_owners(
         source_device=f_big.catalog["source_device"],
         source_ref=f_big.catalog["source_ref"],
     )
-    rf_small = rank_for_folded(f_small)
     assert rf_small == rank_from_catalog(
         session_id=f_small.session_id,
         source_kind="vault",
@@ -2512,60 +2470,17 @@ def test_changes_codecs_rank_erasure_and_owners(
         source_device="dev-a",
         source_ref="codex_cli/s1",
     )
-    f_bare = fold_conversation(
-        Conversation("s_bare", _CODEX, ""),
-        harness="codex_cli",
-        harness_source="openai",
-        pricing=_PRICING,
-    )
-    f_empty_cat = replace(f_bare, catalog={**f_bare.catalog, "started_at": "", "ended_at": None})
-    assert rank_for_folded(f_empty_cat, "legacy") == SessionRank(f_bare.session_id, "legacy", 0, "", "", "")
+    assert rank_for_folded(
+        replace(f_bare, catalog={**f_bare.catalog, "started_at": "", "ended_at": None}), "legacy"
+    ) == SessionRank(f_bare.session_id, "legacy", 0, "", "", "")
     assert candidate_beats(rf_big, rf_small)
 
-    # source_key / split_source_key round-trip (leftmost NUL split)
-    skey = source_key(dev, src)
-    assert "\0" in skey and split_source_key(skey) == (dev, src)
-    assert split_source_key("dev\0a\0b") == ("dev", "a\0b")
-
-    # encode_source_entry / decode_source_entry / source_fingerprints_from_state round-trip
-    assert encode_source_entry("claude_code/s1", "fp", ["session:claude_code/s1"], erased=False) == "fp"
-    assert encode_source_entry("claude_code/s1", "fp", ["session:claude_code/s2"], erased=False) == [
-        "fp",
-        ["session:claude_code/s2"],
-    ]
-    enc = encode_source_entry(src, fp, extra_refs, erased=erased_flag)
-    if not erased_flag and sorted(set(extra_refs)) == [f"session:{src}"]:
-        assert enc == fp
-    elif erased_flag:
-        assert isinstance(enc, list) and len(enc) == 3 and enc[2] == 1
-    else:
-        assert isinstance(enc, list) and len(enc) == 2
-    dec = decode_source_entry(src, enc)
-    assert dec == SourceEntry(fingerprint=fp, refs=tuple(sorted(set(extra_refs))), erased=erased_flag)
-    assert source_fingerprints_from_state({skey: enc}) == {skey: fp}
-
-    # encode_inc_state / parse_inc_state round-trip & malformed rejection
-    encoded_state = encode_inc_state(
-        sources={skey: enc},
-        ws_remotes={"w_1": ["s_1", "git@host:repo"]},
-        derived={"s_1": ["b", "a", "a"], "s_empty": []},
-        legacy_derived={"s_2": ["d", "c"]},
-        legacy_tags=[
-            ["session:claude_code/s2", "t2", "2026-01-01T00:00:00Z", "leg"],
-            ["session:claude_code/s1", "t1", "2026-01-01T00:00:00Z", "leg"],
-        ],
+    # parse_inc_state malformed rejection
+    valid_state = {k: ([] if k == "legacy_tags" else {}) for k in INC_STATE_KEYS}
+    assert all(parse_inc_state(bad) is None for bad in (None, "", "{bad", "[]"))
+    assert all(
+        parse_inc_state(json.dumps({k: v for k, v in valid_state.items() if k != mk})) is None for mk in INC_STATE_KEYS
     )
-    parsed_state = parse_inc_state(encoded_state)
-    assert parsed_state is not None and tuple(sorted(parsed_state)) == INC_STATE_KEYS
-    assert parsed_state["derived"] == {"s_1": ["a", "b"]}
-    assert parsed_state["legacy_derived"] == {"s_2": ["c", "d"]}
-    assert parsed_state["ws_remotes"] == {"w_1": ["s_1", "git@host:repo"]}
-    assert parsed_state["legacy_tags"][0][0] < parsed_state["legacy_tags"][1][0]
-    assert parse_inc_state(None) is None and parse_inc_state("") is None and parse_inc_state("{bad") is None
-    assert parse_inc_state("[]") is None
-    for missing_k in INC_STATE_KEYS:
-        bad = {k: v for k, v in parsed_state.items() if k != missing_k}
-        assert parse_inc_state(json.dumps(bad)) is None
     for bad_k, bad_val in (
         ("sources", []),
         ("ws_remotes", []),
@@ -2573,26 +2488,21 @@ def test_changes_codecs_rank_erasure_and_owners(
         ("legacy_derived", []),
         ("legacy_tags", {}),
     ):
-        assert parse_inc_state(json.dumps({**parsed_state, bad_k: bad_val})) is None
+        assert parse_inc_state(json.dumps({**valid_state, bad_k: bad_val})) is None
 
-    # Erasure predicates & ref extraction
-    byte_total = sum(length for _, length in spans)
-    assert is_byte_whole_erased(through_byte, spans) == (through_byte > 0 and byte_total >= through_byte)
-    assert is_byte_whole_erased(0, [(0, 10)]) is False
-    assert is_byte_whole_erased(1, [(0, 1)]) is True
-    assert is_byte_whole_erased(10, [(0, 10)]) is True
-    assert is_byte_whole_erased(10, [(10, 9)]) is False
-    assert is_whole_erased(through_byte, spans, erased_lines, has_convs) == (
-        is_byte_whole_erased(through_byte, spans) or (bool(erased_lines) and not has_convs)
-    )
-    assert is_whole_erased(10, [], [1], False) is True
-    assert is_whole_erased(10, [], [1], True) is False
+    # Erasure boundaries & ref extraction
+    assert is_byte_whole_erased(0, [(0, 10)]) is False and is_byte_whole_erased(1, [(0, 1)]) is True
+    assert is_byte_whole_erased(10, [(0, 10)]) is True and is_byte_whole_erased(10, [(10, 9)]) is False
+    assert is_whole_erased(10, [], [1], False) is True and is_whole_erased(10, [], [1], True) is False
     assert is_whole_erased(10, [], [], False) is False
-    assert erased_ref_from_source("claude_code", "claude_code/sess-1") == "session:claude_code/sess-1"
-    assert erased_ref_from_source("claude_code", "claude_code/s1::agent::a2") == "session:claude_code/s1.a2"
-    assert erased_ref_from_source("aider", "aider/a%20b") == "session:aider/aTb"
-    assert erased_ref_from_source("claude_code", "sess-1") == "session:claude_code/sess-1"
-    assert erased_ref_from_source("claude_code", "claude_code/") is None
+    for harness_name, src_name, want_ref in (
+        ("claude_code", "claude_code/sess-1", "session:claude_code/sess-1"),
+        ("claude_code", "claude_code/s1::agent::a2", "session:claude_code/s1.a2"),
+        ("aider", "aider/a%20b", "session:aider/aTb"),
+        ("claude_code", "sess-1", "session:claude_code/sess-1"),
+        ("claude_code", "claude_code/", None),
+    ):
+        assert erased_ref_from_source(harness_name, src_name) == want_ref
     assert erased_refs_for("claude_code", "claude_code/sess-1", "key-2") == (
         "session:claude_code/key-2",
         "session:claude_code/sess-1",
@@ -2600,10 +2510,12 @@ def test_changes_codecs_rank_erasure_and_owners(
     assert erased_refs_for("claude_code", "claude_code/sess-1", "") == ("session:claude_code/sess-1",)
     assert erased_refs_for("claude_code", "claude_code/", "bad id") == ()
 
-    # Cross-device erasure expansion + newly_erased_peer_refs
-    k_er = source_key("dev-a", "claude_code/shared")
-    k_peer = source_key("dev-b", "claude_code/shared")
-    k_other = source_key("dev-b", "claude_code/other")
+    # Cross-device erasure expansion
+    k_er, k_peer, k_other = (
+        source_key("dev-a", "claude_code/shared"),
+        source_key("dev-b", "claude_code/shared"),
+        source_key("dev-b", "claude_code/other"),
+    )
     src_entries = {
         k_er: encode_source_entry("claude_code/shared", "fp1", ["session:claude_code/r1"], erased=True),
         k_peer: encode_source_entry(
@@ -2619,40 +2531,26 @@ def test_changes_codecs_rank_erasure_and_owners(
     exp_old = expand_erasures(src_entries, newly_erased_sources=frozenset())
     assert exp_old.erased_refs == exp_new.erased_refs and exp_old.newly_erased_peer_refs == frozenset()
 
-    # diff_source_fingerprints partitions added / modified / removed cleanly
-    prev_map = {
-        "a\0same": SourceEntry("fp0", ("r0",), False),
-        "a\0mod": SourceEntry("fp1", ("r1",), False),
-        "a\0del": SourceEntry("fp2", ("r2",), False),
-    }
-    curr_map = {"a\0same": "fp0", "a\0mod": "fp1-new", "a\0add": "fp3"}
-    assert diff_source_fingerprints(prev_map, curr_map) == (["a\0add"], ["a\0mod"], ["a\0del"])
-
-    # plan_peer_keys + select_vault_winners (erased/unrelated BEFORE matching peer, winner BEFORE loser)
-    k1 = source_key("dev-a", "codex_cli/s1")
-    k2 = source_key("dev-b", "codex_cli/s1")
-    k3 = source_key("dev-c", "codex_cli/erased")
-    k4 = source_key("dev-d", "codex_cli/unrelated")
+    # plan_peer_keys + select_vault_winners
+    k1, k2 = source_key("dev-a", "codex_cli/s1"), source_key("dev-b", "codex_cli/s1")
+    k3, k4 = source_key("dev-c", "codex_cli/erased"), source_key("dev-d", "codex_cli/unrelated")
     dec_new = {
         k1: SourceEntry("fp1", (f_small.canonical_ref,), False),
         k2: SourceEntry("fp2", (f_big.canonical_ref,), False),
         k3: SourceEntry("fp3", (f_small.canonical_ref,), True),
         k4: SourceEntry("fp4", ("session:codex_cli/other",), False),
     }
+    ref_set = {f_small.canonical_ref}
     assert plan_peer_keys(
         [k3, k4, k1, "missing\0x", k2],
         dec_new,
         changed_keys={k1},
         erased_sources=frozenset(),
-        live_affected_refs={f_small.canonical_ref},
+        live_affected_refs=ref_set,
     ) == [k2]
     assert (
         plan_peer_keys(
-            [k1, k2],
-            dec_new,
-            changed_keys=frozenset(),
-            erased_sources={"codex_cli/s1"},
-            live_affected_refs={f_small.canonical_ref},
+            [k1, k2], dec_new, changed_keys=frozenset(), erased_sources={"codex_cli/s1"}, live_affected_refs=ref_set
         )
         == []
     )
@@ -2663,41 +2561,16 @@ def test_changes_codecs_rank_erasure_and_owners(
         == []
     )
 
-    f_huge_erased = fold_conversation(
-        Conversation(
-            "s1",
-            _CODEX,
-            "2026-03-01T10:00:00Z",
-            ended_at="2026-03-01T10:09:00Z",
-            prompts=[
-                Prompt("2026-03-01T10:00:01Z"),
-                Prompt("2026-03-01T10:02:00Z"),
-                Prompt("2026-03-01T10:04:00Z"),
-            ],
-        ),
-        harness="codex_cli",
-        harness_source="openai",
-        pricing=_PRICING,
-        source_kind="vault",
-        source_device="dev-c",
-        source_ref="codex_cli/erased",
-    )
+    f_huge_erased = _fold_codex("s1", n=3, end="2026-03-01T10:09:00Z", dev="dev-c", ref="codex_cli/erased")
     winners = select_vault_winners(
         [k3, "missing\0x", k2, k1],
         {k1: [f_small], k2: [f_bare, f_big], k3: [f_huge_erased]},
         erased_sources={"codex_cli/erased"},
-        live_affected_refs={f_small.canonical_ref},
+        live_affected_refs=ref_set,
     )
-    assert list(winners) == [f_big.canonical_ref]
-    assert winners[f_big.canonical_ref] == (rf_big, f_big)
+    assert list(winners) == [f_big.canonical_ref] and winners[f_big.canonical_ref] == (rf_big, f_big)
     assert winners[f_big.canonical_ref][0].source_kind == "vault"
     assert select_vault_winners([k1], {k1: [f_small]}, erased_sources=frozenset(), live_affected_refs=frozenset()) == {}
-
-    # effective_owners & filter_aliases
-    non_empty = sorted({ow for ow in explicit_owners if ow})
-    want_owners = tuple(non_empty) if non_empty else ((default_owner,) if default_owner else ())
-    assert effective_owners(explicit_owners, default_owner) == want_owners
-    assert filter_aliases(alias_pairs, valid_ids) == sorted({(a, s) for a, s in alias_pairs if s in valid_ids})
 
 
 _TAG_NAME_ST = st.sampled_from(["bug", "urgent", "review", "siftd:derivative"])
@@ -2709,58 +2582,48 @@ _ANN_EVENT_ST = st.builds(
     at=st.sampled_from(["2026-04-01T10:00:00Z", "2026-04-02T10:00:00Z", "2026-04-03T10:00:00Z"]),
     by=st.sampled_from(["alice", "bob", "legacy"]),
 )
+_TAG_ROW_MAP_ST = st.dictionaries(
+    st.tuples(st.sampled_from(["s_1", "s_2"]), _TAG_NAME_ST),
+    st.builds(
+        TagRow,
+        source=st.sampled_from(["user", "derived"]),
+        applied_at=st.sampled_from(["2026-04-01T10:00:00Z", "2026-04-02T10:00:00Z"]),
+        applied_by=st.sampled_from(["alice", "siftd"]),
+    ),
+    max_size=6,
+)
 
 
 @given(
     events=st.lists(_ANN_EVENT_ST, max_size=8),
     derived_s1=st.lists(_TAG_NAME_ST, max_size=3),
     leg_derived_s1=st.lists(_TAG_NAME_ST, max_size=3),
-    existing_extra=st.lists(
-        st.tuples(
-            st.sampled_from(["s_1", "s_2"]),
-            _TAG_NAME_ST,
-            st.sampled_from(["user", "derived"]),
-            st.sampled_from(["2026-04-01T10:00:00Z", "2026-04-02T10:00:00Z"]),
-            st.sampled_from(["alice", "siftd"]),
-        ),
-        max_size=5,
-    ),
-    present_set=st.sets(_TAG_NAME_ST, max_size=3),
-    elsewhere_set=st.sets(_TAG_NAME_ST, max_size=3),
-    mut_tags=st.lists(st.sampled_from([" bug ", "urgent", "review", "   ", ""]), min_size=1, max_size=5),
 )
-@settings(max_examples=120)
-def test_tags_lww_derived_diff_and_mutation_plan(
+def test_compute_desired_tags_satisfies_lww_and_derived_suppression(
     events: list[AnnotationEvent],
     derived_s1: list[str],
     leg_derived_s1: list[str],
-    existing_extra: list[tuple[str, str, str, str, str]],
-    present_set: set[str],
-    elsewhere_set: set[str],
-    mut_tags: list[str],
 ) -> None:
-    """Tag replay satisfies LWW + derived suppression, diff reconciles exactly, and live mutation plans stay exact."""
+    """``compute_desired_tags`` obeys LWW user precedence, derived suppression, and legacy tag round-trips."""
     sessions = {
         "s_1": SessionTagTarget("session:claude_code/s1", "2026-03-01T00:00:00Z"),
         "s_2": SessionTagTarget("session:claude_code/s2", "2026-03-02T00:00:00Z"),
     }
-    derived_map = {"s_1": derived_s1}
-    leg_derived_map = {"s_1": leg_derived_s1}
+    derived_map, leg_derived_map = {"s_1": derived_s1}, {"s_1": leg_derived_s1}
 
-    # legacy_tags_to_events / events_to_legacy_tags round-trip
-    present_events = [ev for ev in events if ev.state == "present"]
-    encoded_leg = events_to_legacy_tags(present_events)
+    encoded_leg = events_to_legacy_tags([ev for ev in events if ev.state == "present"])
     decoded_leg = legacy_tags_to_events(encoded_leg)
     assert events_to_legacy_tags(decoded_leg) == encoded_leg
     assert all(ev.state == "present" for ev in decoded_leg)
 
-    # compute_desired_tags matches pre-folded fold_tag_events (full or partial) and respects LWW + derived suppression
     folded_all, eff = fold_tag_events(events)
     desired = compute_desired_tags(sessions, events=events, derived=derived_map, legacy_derived=leg_derived_map)
-    desired_pre = compute_desired_tags(
-        sessions, derived=derived_map, legacy_derived=leg_derived_map, folded_all=folded_all, effective=eff
+    assert (
+        compute_desired_tags(
+            sessions, derived=derived_map, legacy_derived=leg_derived_map, folded_all=folded_all, effective=eff
+        )
+        == desired
     )
-    assert desired == desired_pre
     assert (
         compute_desired_tags(
             sessions, events=events, derived=derived_map, legacy_derived=leg_derived_map, folded_all=folded_all
@@ -2786,10 +2649,13 @@ def test_tags_lww_derived_diff_and_mutation_plan(
         else:
             assert desired[("s_1", tag)] == TagRow("derived", "2026-03-01T00:00:00Z", "siftd")
 
-    # diff_session_tags reconciles any existing state to desired minimally
-    existing: dict[tuple[str, str], TagRow] = {
-        (sid, tag): TagRow("user" if src == "user" else "derived", at, by) for sid, tag, src, at, by in existing_extra
-    }
+
+@given(existing=_TAG_ROW_MAP_ST, desired=_TAG_ROW_MAP_ST)
+def test_diff_session_tags_reconciles_minimally_and_is_idempotent(
+    existing: dict[tuple[str, str], TagRow],
+    desired: dict[tuple[str, str], TagRow],
+) -> None:
+    """``diff_session_tags`` minimally transforms ``existing`` into ``desired`` and is empty at fixed points."""
     diff = diff_session_tags(existing, desired)
     reconciled = dict(existing)
     for k in diff.to_delete:
@@ -2800,64 +2666,79 @@ def test_tags_lww_derived_diff_and_mutation_plan(
         assert existing.get((sid, tag)) != row
         reconciled[(sid, tag)] = row
     assert reconciled == desired
-    empty_diff = diff_session_tags(desired, desired)
-    assert empty_diff.to_delete == () and empty_diff.to_upsert == ()
+    assert list(diff.to_delete) == sorted(diff.to_delete)
+    assert [(sid, tag) for sid, tag, *_ in diff.to_upsert] == sorted((sid, tag) for sid, tag, *_ in diff.to_upsert)
+    empty = diff_session_tags(desired, desired)
+    assert empty.to_delete == () and empty.to_upsert == ()
 
-    # resolve_tag_action
-    assert resolve_tag_action("ignored", "present") == "apply"
-    assert resolve_tag_action("ignored", "absent") == "remove"
-    for valid in ("apply", "remove", "rename", "delete"):
-        assert resolve_tag_action(valid, None) == valid
-    with pytest.raises(ValueError, match="unsupported tag action"):
-        resolve_tag_action("bogus", None)
 
-    # plan_entity_tag_mutation
+@given(
+    present_set=st.sets(_TAG_NAME_ST, max_size=3),
+    elsewhere_set=st.sets(_TAG_NAME_ST, max_size=3),
+    mut_tags=st.lists(st.sampled_from([" bug ", "urgent", "review", "   ", ""]), min_size=1, max_size=5),
+)
+def test_plan_entity_tag_mutation_tracks_sequential_state(
+    present_set: set[str],
+    elsewhere_set: set[str],
+    mut_tags: list[str],
+) -> None:
+    """``plan_entity_tag_mutation`` tracks sequential presence/visibility across duplicate and blank inputs."""
     cleaned = [t.strip() for t in mut_tags if t.strip()]
     if not cleaned:
         with pytest.raises(ValueError, match=r"^tags must be non-empty$"):
             plan_entity_tag_mutation(
                 "apply", canonical_ref="session:claude_code/s1", tags=mut_tags, present_tags=present_set
             )
-    else:
-        ops_apply = plan_entity_tag_mutation(
-            "apply",
-            canonical_ref="session:claude_code/s1",
-            tags=mut_tags,
-            present_tags=present_set,
-            visible_elsewhere=elsewhere_set,
-        )
-        seen_present = set(present_set)
-        assert len(ops_apply) == len(cleaned)
-        for tag, op in zip(cleaned, ops_apply, strict=True):
-            assert op.tag == tag and op.event_state == "present" and op.db_op == "upsert" and op.status == "applied"
-            assert op.count == (0 if tag in seen_present else 1)
-            seen_present.add(tag)
+        return
 
-        ops_remove = plan_entity_tag_mutation(
-            "remove",
-            canonical_ref="session:claude_code/s1",
-            tags=mut_tags,
-            present_tags=present_set,
-            visible_elsewhere=elsewhere_set,
-        )
-        rem_present = set(present_set)
-        rem_visible = set(present_set) | set(elsewhere_set)
-        assert len(ops_remove) == len(cleaned)
-        for tag, op in zip(cleaned, ops_remove, strict=True):
-            assert op.tag == tag
-            if tag not in rem_visible:
-                assert op.event_state is None and op.db_op == "none" and op.status == "not_found" and op.count == 0
-            elif tag in rem_present:
-                assert op.event_state == "absent" and op.db_op == "delete" and op.status == "removed" and op.count == 1
-                rem_present.discard(tag)
-                if tag not in elsewhere_set:
-                    rem_visible.discard(tag)
-            else:
-                assert op.event_state is None and op.db_op == "none" and op.status == "removed" and op.count == 0
+    ops_apply = plan_entity_tag_mutation(
+        "apply",
+        canonical_ref="session:claude_code/s1",
+        tags=mut_tags,
+        present_tags=present_set,
+        visible_elsewhere=elsewhere_set,
+    )
+    seen = set(present_set)
+    assert len(ops_apply) == len(cleaned)
+    for tag, op in zip(cleaned, ops_apply, strict=True):
+        assert op.tag == tag and op.event_state == "present" and op.db_op == "upsert" and op.status == "applied"
+        assert op.count == (0 if tag in seen else 1)
+        seen.add(tag)
+
+    ops_remove = plan_entity_tag_mutation(
+        "remove",
+        canonical_ref="session:claude_code/s1",
+        tags=mut_tags,
+        present_tags=present_set,
+        visible_elsewhere=elsewhere_set,
+    )
+    rem_present = set(present_set)
+    rem_visible = set(present_set) | set(elsewhere_set)
+    assert len(ops_remove) == len(cleaned)
+    for tag, op in zip(cleaned, ops_remove, strict=True):
+        assert op.tag == tag
+        if tag not in rem_visible:
+            assert op.event_state is None and op.db_op == "none" and op.status == "not_found" and op.count == 0
+        elif tag in rem_present:
+            assert op.event_state == "absent" and op.db_op == "delete" and op.status == "removed" and op.count == 1
+            rem_present.discard(tag)
+            if tag not in elsewhere_set:
+                rem_visible.discard(tag)
+        else:
+            assert op.event_state is None and op.db_op == "none" and op.status == "removed" and op.count == 0
+
+
+def test_tags_validation_and_global_plan_examples() -> None:
+    """Pin action normalization, edge validation, and global rename/delete planning constraints."""
+    assert resolve_tag_action("ignored", "present") == "apply"
+    assert resolve_tag_action("ignored", "absent") == "remove"
+    for valid in ("apply", "remove", "rename", "delete"):
+        assert resolve_tag_action(valid, None) == valid
+    with pytest.raises(ValueError, match="unsupported tag action"):
+        resolve_tag_action("bogus", None)
     with pytest.raises(ValueError):
         plan_entity_tag_mutation("apply", canonical_ref="session:claude_code/s1", tags=["bad tag"], present_tags=set())
 
-    # parse_global_tag_names & plan_global_tag_mutation
     assert parse_global_tag_names("delete", tag_name="  bug ") == ("bug", None)
     assert parse_global_tag_names("rename", old_name=" bug ", new_name=" fix ") == ("bug", "fix")
     for kw, expected_msg in (
@@ -2875,30 +2756,30 @@ def test_tags_lww_derived_diff_and_mutation_plan(
     with pytest.raises(ValueError):
         plan_global_tag_mutation("rename", src="bug", dst="bad tag", targets=targets, dst_visible=False)
     same_plan = plan_global_tag_mutation("rename", src="bug", dst="bug", targets=targets, dst_visible=True)
-    assert (
-        same_plan.src == "bug"
-        and same_plan.dst == "bug"
-        and same_plan.apply_writes is False
-        and same_plan.targets == ()
-        and same_plan.response == {"status": "renamed", "old_name": "bug", "new_name": "bug"}
+    assert (same_plan.src, same_plan.dst, same_plan.apply_writes, same_plan.targets, same_plan.response) == (
+        "bug",
+        "bug",
+        False,
+        (),
+        {"status": "renamed", "old_name": "bug", "new_name": "bug"},
     )
     with pytest.raises(ValueError, match=r"^Tag already exists: fix$"):
         plan_global_tag_mutation("rename", src="bug", dst="fix", targets=targets, dst_visible=True)
     ren_plan = plan_global_tag_mutation("rename", src="bug", dst="fix", targets=targets, dst_visible=False)
-    assert (
-        ren_plan.src == "bug"
-        and ren_plan.dst == "fix"
-        and ren_plan.apply_writes is True
-        and ren_plan.targets == tuple(targets)
-        and ren_plan.response == {"status": "renamed", "old_name": "bug", "new_name": "fix"}
+    assert (ren_plan.src, ren_plan.dst, ren_plan.apply_writes, ren_plan.targets, ren_plan.response) == (
+        "bug",
+        "fix",
+        True,
+        tuple(targets),
+        {"status": "renamed", "old_name": "bug", "new_name": "fix"},
     )
     del_plan = plan_global_tag_mutation("delete", src="bug", dst=None, targets=targets, dst_visible=False)
-    assert (
-        del_plan.src == "bug"
-        and del_plan.dst is None
-        and del_plan.apply_writes is True
-        and del_plan.targets == tuple(targets)
-        and del_plan.response == {"status": "deleted", "tag_name": "bug"}
+    assert (del_plan.src, del_plan.dst, del_plan.apply_writes, del_plan.targets, del_plan.response) == (
+        "bug",
+        None,
+        True,
+        tuple(targets),
+        {"status": "deleted", "tag_name": "bug"},
     )
 
 
@@ -2923,71 +2804,66 @@ _LINK_ST = st.builds(
     identities=st.lists(_IDENT_ST, max_size=8),
     links=st.lists(_LINK_ST, max_size=8, unique_by=lambda lr: lr.rowid),
 )
-@settings(max_examples=120)
-def test_lineage_resolution_and_subagent_priority(
+def test_lineage_lookup_and_resolution_are_order_independent_and_reject_self_links(
     identities: list[SessionIdentity],
     links: list[LinkRow],
 ) -> None:
-    """Lineage resolution is order-independent, rejects self-links, prefers highest id and subagent kind."""
-    # candidate_parent_sids handles prefixed, already-canonical, and empty inputs
-    assert candidate_parent_sids("claude_code", "claude_code::abc") == ("claude_code::abc", "abc")
-    assert candidate_parent_sids("claude_code", "abc") == ("abc",)
-    assert candidate_parent_sids("claude_code", "") == ("",)
-
-    # build_identity_maps: order-independent, highest session_id wins duplicates
+    """Lineage maps, lookup, resolution, and unresolved-child matching are order-independent and guard self-links."""
     by_ext, by_sid = build_identity_maps(identities)
-    by_ext_rev, by_sid_rev = build_identity_maps(list(reversed(identities)))
-    assert by_ext == by_ext_rev and by_sid == by_sid_rev
+    assert build_identity_maps(list(reversed(identities))) == (by_ext, by_sid)
     for ident in identities:
         assert by_ext[(ident.harness, ident.external_id)] >= ident.session_id
         assert by_sid[(ident.harness, ident.sid)] >= ident.session_id
 
-    # Lookup precedence: external_id > sid > canonical_sid, scoped by harness
     lookup = build_identity_lookup(identities)
     lookup_rev = build_identity_lookup(list(reversed(identities)))
     for lr in links:
         got = lookup(lr.harness, lr.parent_external_id)
-        assert got == lookup_rev(lr.harness, lr.parent_external_id)
-        # Self-link guard
-        if got == lr.session_id:
-            assert resolve_parent_id(lr.session_id, lr.harness, lr.parent_external_id, lookup) is None
-        else:
-            assert resolve_parent_id(lr.session_id, lr.harness, lr.parent_external_id, lookup) == got
+        expected_pid = by_ext.get((lr.harness, lr.parent_external_id))
+        if expected_pid is None:
+            for cand_sid in candidate_parent_sids(lr.harness, lr.parent_external_id):
+                if (cand := by_sid.get((lr.harness, cand_sid))) is not None:
+                    expected_pid = cand
+                    break
+        assert got == expected_pid == lookup_rev(lr.harness, lr.parent_external_id)
+        assert resolve_parent_id(lr.session_id, lr.harness, lr.parent_external_id, lookup) == (
+            None if got == lr.session_id else got
+        )
 
-    # select_primary_parent prefers subagent (even if None) over non-subagent kinds
-    with pytest.raises(ValueError, match=r"^resolved links must be non-empty$"):
-        select_primary_parent(())
-    assert select_primary_parent([("s_1", "fork"), (None, "subagent")]) == (None, "subagent")
-    assert select_primary_parent([("s_1", "fork"), ("s_2", "resume")]) == ("s_1", "fork")
-
-    # resolve_session_links: order-independent, matches independent oracle, default includes NULL updates
     res_full = resolve_session_links(links, lookup)
-    res_rev = resolve_session_links(list(reversed(links)), lookup, include_null_link_updates=True)
+    assert resolve_session_links(list(reversed(links)), lookup, include_null_link_updates=True) == res_full
     res_nonnull = resolve_session_links(links, lookup, include_null_link_updates=False)
-    assert res_full == res_rev
     assert res_nonnull.session_updates == res_full.session_updates
     assert res_nonnull.link_updates == tuple(u for u in res_full.link_updates if u[0] is not None)
-    assert len(res_full.link_updates) == len(links)
+
     ordered_links = sorted(links, key=lambda lr: (lr.session_id, lr.rowid))
-    expected_link_updates = tuple(
+    expected_links = tuple(
         (resolve_parent_id(lr.session_id, lr.harness, lr.parent_external_id, lookup), lr.rowid) for lr in ordered_links
     )
-    assert res_full.link_updates == expected_link_updates
+    assert res_full.link_updates == expected_links
     by_sid_links: dict[str, list[tuple[str | None, str]]] = {}
-    for lr, (pid, _rid) in zip(ordered_links, expected_link_updates, strict=True):
+    for lr, (pid, _rid) in zip(ordered_links, expected_links, strict=True):
         assert pid != lr.session_id
         by_sid_links.setdefault(lr.session_id, []).append((pid, lr.kind))
     assert len(res_full.session_updates) == len(by_sid_links)
     for su in res_full.session_updates:
-        want_pid, want_kind = select_primary_parent(by_sid_links[su.session_id])
-        assert (su.parent_id, su.parent_kind) == (want_pid, want_kind)
+        assert (su.parent_id, su.parent_kind) == select_primary_parent(by_sid_links[su.session_id])
 
-    # match_unresolved_children matches by external_id, sid, or canonical_sid within same harness
     unresolved = [(f"child_{lr.rowid}", lr.parent_external_id, lr.harness) for lr in links]
     matched = match_unresolved_children(unresolved, identities)
     for child_sid, pext, harness in unresolved:
-        expected = lookup(harness, pext) is not None
-        assert (child_sid in matched) == expected
+        assert (child_sid in matched) == (lookup(harness, pext) is not None)
+
+
+def test_lineage_candidate_and_primary_parent_examples() -> None:
+    """Pin ``candidate_parent_sids`` normalization and ``select_primary_parent`` subagent priority."""
+    assert candidate_parent_sids("claude_code", "claude_code::abc") == ("claude_code::abc", "abc")
+    assert candidate_parent_sids("claude_code", "abc") == ("abc",)
+    assert candidate_parent_sids("claude_code", "") == ("",)
+    with pytest.raises(ValueError, match=r"^resolved links must be non-empty$"):
+        select_primary_parent(())
+    assert select_primary_parent([("s_1", "fork"), (None, "subagent")]) == (None, "subagent")
+    assert select_primary_parent([("s_1", "fork"), ("s_2", "resume")]) == ("s_1", "fork")
 
 
 _TS_ST = st.sampled_from(
@@ -3000,6 +2876,38 @@ _WS_FACT_ST = st.builds(
     started_at=_TS_ST,
     ended_at=st.one_of(st.none(), st.just(""), _TS_ST),
 )
+
+
+@given(
+    candidates=st.lists(
+        st.builds(
+            RemoteProvider,
+            session_id=st.sampled_from(["s_1", "s_2", "s_3"]),
+            git_remote=st.sampled_from(["", "git@host:a", "git@host:b", "git@host:c"]),
+        ),
+        max_size=8,
+    )
+)
+def test_select_remote_provider_picks_minimum_session_id_first_on_ties(candidates: list[RemoteProvider]) -> None:
+    """``select_remote_provider`` ignores empty remotes and picks the minimum ``session_id``, first-seen on ties."""
+    non_empty = [c for c in candidates if c.git_remote]
+    expected = min(non_empty, key=lambda c: c.session_id) if non_empty else None
+    assert select_remote_provider(c for c in candidates) == expected
+
+
+@given(facts=st.lists(_WS_FACT_ST, max_size=6, unique_by=lambda f: f.session_id))
+def test_aggregate_workspace_is_order_independent_for_unique_sessions(facts: list[SessionWorkspaceFact]) -> None:
+    """For unique ``session_id``s, streaming ``aggregate_workspace`` is order-independent and computes exact bounds."""
+    span = aggregate_workspace(f for f in facts)
+    assert span == aggregate_workspace(f for f in reversed(facts))
+    if not facts:
+        assert span is None
+        return
+    assert span is not None
+    assert span.first_seen_at == min(f.started_at for f in facts)
+    assert span.last_seen_at == max((f.ended_at or f.started_at) for f in facts)
+    cands = [RemoteProvider(f.session_id, f.git_remote) for f in facts if f.git_remote]
+    assert span.remote_provider == select_remote_provider(c for c in cands)
 
 
 @given(
@@ -3017,45 +2925,13 @@ _WS_FACT_ST = st.builds(
         unique_by=lambda x: x[0],
     ),
 )
-@settings(max_examples=120)
-def test_workspaces_streaming_aggregation_and_remote_invariants(
+def test_refresh_workspace_remote_matches_full_aggregation_unless_provider_lost(
     before_facts: list[SessionWorkspaceFact],
     deleted_sids: set[str],
     upserted_specs: list[tuple[str, str | None, str | None, str, str | None]],
 ) -> None:
-    """Streaming workspace aggregation is order-independent and agrees with incremental remote-provider refresh."""
-    assert aggregate_workspace(iter(())) is None
-    assert select_remote_provider(iter(())) is None
-    assert select_remote_provider([RemoteProvider("s_1", "")]) is None
-    assert select_remote_provider([RemoteProvider("s_1", ""), RemoteProvider("s_2", "git@a")]) == RemoteProvider(
-        "s_2", "git@a"
-    )
-    assert session_time_bounds("2026-01-01T00:00:00Z", None) == ("2026-01-01T00:00:00Z", "2026-01-01T00:00:00Z")
-    assert session_time_bounds("2026-01-01T00:00:00Z", "") == ("2026-01-01T00:00:00Z", "2026-01-01T00:00:00Z")
-    assert session_time_bounds("2026-01-01T00:00:00Z", "2026-01-02T00:00:00Z") == (
-        "2026-01-01T00:00:00Z",
-        "2026-01-02T00:00:00Z",
-    )
-
-    # Single-pass generator aggregation is order-independent and computes exact min/max/remote
-    old_span = aggregate_workspace(f for f in before_facts)
-    old_span_rev = aggregate_workspace(f for f in reversed(before_facts))
-    assert old_span == old_span_rev
-    if not before_facts:
-        assert old_span is None
-    else:
-        assert old_span is not None
-        assert old_span.first_seen_at == min(f.started_at for f in before_facts)
-        assert old_span.last_seen_at == max((f.ended_at or f.started_at) for f in before_facts)
-        cands = [RemoteProvider(f.session_id, f.git_remote) for f in before_facts if f.git_remote]
-        assert old_span.remote_provider == select_remote_provider(c for c in cands)
-        if cands:
-            assert old_span.remote_provider == min(cands, key=lambda c: c.session_id)
-        else:
-            assert old_span.remote_provider is None
-
-    # Incremental remote-provider theorem: whenever provider is NOT lost (or no unchanged sessions remain),
-    # refresh_workspace_remote equals full aggregate_workspace(after).remote_provider!
+    """Incremental ``refresh_workspace_remote`` matches full aggregation whenever the provider is not lost."""
+    old_span = aggregate_workspace(before_facts)
     upserted_sids = {sid for sid, *_ in upserted_specs}
     upserted_ws_by_sid = {sid: (wid, rem) for sid, wid, rem, _, _ in upserted_specs}
     upserted_in_target = [
@@ -3065,8 +2941,7 @@ def test_workspaces_streaming_aggregation_and_remote_invariants(
     ]
     upserted_candidates = [RemoteProvider(f.session_id, f.git_remote or "") for f in upserted_in_target]
     unchanged = [f for f in before_facts if f.session_id not in deleted_sids and f.session_id not in upserted_sids]
-    after_facts = [*unchanged, *upserted_in_target]
-    new_span = aggregate_workspace(after_facts)
+    new_span = aggregate_workspace([*unchanged, *upserted_in_target])
 
     old_provider = old_span.remote_provider if old_span is not None else None
     lost = is_remote_provider_lost(
@@ -3083,73 +2958,36 @@ def test_workspaces_streaming_aggregation_and_remote_invariants(
             upserted_sids=upserted_sids,
             upserted_candidates=upserted_candidates,
         )
-        expected_remote = new_span.remote_provider if new_span is not None else None
-        assert refreshed == expected_remote
+        assert refreshed == (new_span.remote_provider if new_span is not None else None)
 
-    # Explicit boundary pins for is_remote_provider_lost (not lost vs lost with/without smaller replacement)
+
+def test_workspaces_boundary_examples() -> None:
+    """Pin boundary cases for ``session_time_bounds``, ``is_remote_provider_lost``, and ``refresh_workspace_remote``."""
+    t0, t1 = "2026-01-01T00:00:00Z", "2026-01-02T00:00:00Z"
+    assert aggregate_workspace(iter(())) is None and select_remote_provider(iter(())) is None
+    assert session_time_bounds(t0, None) == (t0, t0) and session_time_bounds(t0, "") == (t0, t0)
+    assert session_time_bounds(t0, t1) == (t0, t1)
+
     p2 = RemoteProvider("s_2", "git@host:orig")
-    assert (
-        is_remote_provider_lost(
-            None, workspace_id="w_target", deleted_sids={"s_2"}, upserted_workspace_by_sid={}, upserted_candidates=()
+    for prov, del_, ws_map, cands, want in (
+        (None, {"s_2"}, {}, (), False),
+        (p2, set(), {}, (), False),
+        (p2, set(), {"s_2": ("w_target", "git@host:updated")}, [RemoteProvider("s_2", "git@host:updated")], False),
+        (p2, set(), {"s_2": ("w_other", "git@host:moved")}, (), True),
+        (p2, set(), {"s_2": ("w_target", None)}, (), True),
+        (p2, {"s_2"}, {}, [RemoteProvider("s_1", ""), RemoteProvider("s_2", "git@host:same")], True),
+        (p2, {"s_2"}, {}, [RemoteProvider("s_1", "git@host:smaller")], False),
+    ):
+        assert (
+            is_remote_provider_lost(
+                prov,
+                workspace_id="w_target",
+                deleted_sids=del_,
+                upserted_workspace_by_sid=ws_map,
+                upserted_candidates=cands,
+            )
+            is want
         )
-        is False
-    )
-    assert (
-        is_remote_provider_lost(
-            p2, workspace_id="w_target", deleted_sids=set(), upserted_workspace_by_sid={}, upserted_candidates=()
-        )
-        is False
-    )
-    assert (
-        is_remote_provider_lost(
-            p2,
-            workspace_id="w_target",
-            deleted_sids=set(),
-            upserted_workspace_by_sid={"s_2": ("w_target", "git@host:updated")},
-            upserted_candidates=[RemoteProvider("s_2", "git@host:updated")],
-        )
-        is False
-    )
-    assert (
-        is_remote_provider_lost(
-            p2,
-            workspace_id="w_target",
-            deleted_sids=set(),
-            upserted_workspace_by_sid={"s_2": ("w_other", "git@host:moved")},
-            upserted_candidates=(),
-        )
-        is True
-    )
-    assert (
-        is_remote_provider_lost(
-            p2,
-            workspace_id="w_target",
-            deleted_sids=set(),
-            upserted_workspace_by_sid={"s_2": ("w_target", None)},
-            upserted_candidates=(),
-        )
-        is True
-    )
-    assert (
-        is_remote_provider_lost(
-            p2,
-            workspace_id="w_target",
-            deleted_sids={"s_2"},
-            upserted_workspace_by_sid={},
-            upserted_candidates=[RemoteProvider("s_1", ""), RemoteProvider("s_2", "git@host:same")],
-        )
-        is True
-    )
-    assert (
-        is_remote_provider_lost(
-            p2,
-            workspace_id="w_target",
-            deleted_sids={"s_2"},
-            upserted_workspace_by_sid={},
-            upserted_candidates=[RemoteProvider("s_1", "git@host:smaller")],
-        )
-        is False
-    )
     assert (
         refresh_workspace_remote(
             RemoteProvider("s_2", ""), deleted_sids=set(), upserted_sids=set(), upserted_candidates=()

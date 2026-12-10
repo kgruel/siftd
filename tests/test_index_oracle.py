@@ -122,8 +122,8 @@ def _dump_tables(index_path: Path, tables: tuple[str, ...]) -> dict[str, list[tu
         conn.close()
 
 
-def _dump_normalized_index(index_path: Path) -> dict[str, list[tuple[Any, ...]]]:
-    """Dump all 16 siftd tables, searchidx_*, and atlas_cache normalized for history-only columns."""
+def dump_normalized_index(index_path: Path) -> dict[str, list[tuple[Any, ...]]]:
+    """Dump all 16 siftd tables, ``searchidx_*`` (incl. vrows/FTS), and ``atlas_cache`` normalized."""
     conn = open_index_ro(index_path)
     try:
         out: dict[str, list[tuple[Any, ...]]] = {}
@@ -139,7 +139,7 @@ def _dump_normalized_index(index_path: Path) -> dict[str, list[tuple[Any, ...]]]
             (str(r[0]), str(r[1]), str(r[2]))
             for r in conn.execute(
                 "SELECT d.doc, u.anchor, u.text FROM searchidx_units u "
-                "JOIN searchidx_docs d ON d.ord = u.doc ORDER BY d.doc, u.id"
+                "JOIN searchidx_docs d ON d.ord = u.doc ORDER BY d.doc, u.anchor, u.text"
             )
         ]
         out["searchidx_chunks"] = [
@@ -149,10 +149,25 @@ def _dump_normalized_index(index_path: Path) -> dict[str, list[tuple[Any, ...]]]
                 "JOIN searchidx_docs d ON d.ord = c.doc ORDER BY d.doc, c.ord"
             )
         ]
+        out["searchidx_vrows"] = [
+            (str(r[0]), str(r[1]), int(r[2]), bytes(r[3]))
+            for r in conn.execute(
+                "SELECT d.doc, v.space, v.epoch, v.rows FROM searchidx_vrows v "
+                "JOIN searchidx_docs d ON d.ord = v.doc ORDER BY d.doc, v.space"
+            )
+        ]
         out["searchidx_meta"] = [
             (str(r[0]), str(r[1]))
             for r in conn.execute(
                 "SELECT key, value FROM searchidx_meta WHERE key NOT IN ('generation', 'holder') ORDER BY key"
+            )
+        ]
+        out["searchidx_fts"] = [
+            (str(r[0]), str(r[1]), str(r[2]))
+            for r in conn.execute(
+                "SELECT d.doc, u.anchor, f.text FROM searchidx_units u "
+                "JOIN searchidx_docs d ON d.ord = u.doc "
+                "JOIN searchidx_fts f ON f.rowid = u.id ORDER BY d.doc, u.anchor, f.text"
             )
         ]
         out["atlas_cache"] = [
@@ -187,16 +202,26 @@ def _snapshot_read_api(index_path: Path) -> dict[str, Any]:
     return snap
 
 
-def _assert_indexes_equal(live_path: Path, oracle_path: Path) -> None:
-    live_tables = _dump_normalized_index(live_path)
-    oracle_tables = _dump_normalized_index(oracle_path)
+def assert_indexes_equal(live_path: Path, oracle_path: Path, *, check_read_api: bool = True) -> None:
+    """Assert ``live_path`` is clean DELETE-mode SQLite matching ``oracle_path`` table-for-table (and read API)."""
+    for suffix in ("-journal", "-wal", "-shm"):
+        assert not Path(f"{live_path}{suffix}").exists(), f"stale sidecar left: {live_path}{suffix}"
+    conn = open_index_ro(live_path)
+    try:
+        assert conn.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+        assert conn.execute("PRAGMA journal_mode").fetchone()[0].lower() == "delete"
+    finally:
+        conn.close()
+    live_tables = dump_normalized_index(live_path)
+    oracle_tables = dump_normalized_index(oracle_path)
     assert live_tables.keys() == oracle_tables.keys()
     for tbl in live_tables:
         assert live_tables[tbl] == oracle_tables[tbl], f"table mismatch: {tbl}"
-    live_api = _snapshot_read_api(live_path)
-    oracle_api = _snapshot_read_api(oracle_path)
-    for key in live_api:
-        assert live_api[key] == oracle_api[key], f"read API mismatch: {key}"
+    if check_read_api:
+        live_api = _snapshot_read_api(live_path)
+        oracle_api = _snapshot_read_api(oracle_path)
+        for key in live_api:
+            assert live_api[key] == oracle_api[key], f"read API mismatch: {key}"
 
 
 def _ulid(kind: str, *parts: object) -> str:
@@ -1550,13 +1575,13 @@ class NukeIndexMachine(RuleBasedStateMachine):
     @rule()
     def nuke_and_rebuild(self) -> None:
         was_synced = self.synced and self.index_path.is_file()
-        before_tables = _dump_normalized_index(self.index_path) if was_synced else None
+        before_tables = dump_normalized_index(self.index_path) if was_synced else None
         before_api = _snapshot_read_api(self.index_path) if was_synced else None
         if self.index_path.exists():
             self.index_path.unlink()
         self._rebuild_into(self.index_path)
         if was_synced:
-            assert _dump_normalized_index(self.index_path) == before_tables
+            assert dump_normalized_index(self.index_path) == before_tables
             assert _snapshot_read_api(self.index_path) == before_api
         self.synced = True
         self._oracle_checked = True
@@ -1585,7 +1610,7 @@ class NukeIndexMachine(RuleBasedStateMachine):
             if self.oracle_path.exists():
                 self.oracle_path.unlink()
             self._rebuild_into(self.oracle_path)
-            _assert_indexes_equal(self.index_path, self.oracle_path)
+            assert_indexes_equal(self.index_path, self.oracle_path)
             self._oracle_checked = True
 
 

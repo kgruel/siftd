@@ -20,6 +20,7 @@ from faceplate import Unavailable
 from harnesslog.decoders import claude_code
 from harnesslog.tree import ContentBlock, Conversation, Prompt, Response, Usage
 from rawcask import Address, Vault
+from test_index_oracle import assert_indexes_equal
 
 from siftd.annotations import append_annotation, read_annotations
 from siftd.capture import HostFacts, capture_source, erase_source
@@ -390,88 +391,6 @@ def test_concurrent_readers_tag_mutations_and_incremental_updates(tmp_path: Path
 
 # --- Deterministic SIGKILL crash-safety tests (specs/index_inplace.spock) ----------------------------------
 
-_SIFTD_TABLES = (
-    "workspaces",
-    "sessions",
-    "session_links",
-    "session_aliases",
-    "session_owners",
-    "session_economy",
-    "session_model_usage",
-    "session_tools",
-    "session_tool_tags",
-    "session_attributes",
-    "session_files",
-    "turn_metrics",
-    "events",
-    "event_content",
-    "session_tags",
-    "atlas_cache",
-)
-
-
-def _dump_index_snapshot(index_path: Path) -> dict[str, Any]:
-    conn = open_index_ro(index_path)
-    try:
-        snap: dict[str, Any] = {}
-        for tbl in _SIFTD_TABLES:
-            rows = [tuple(r) for r in conn.execute(f"SELECT * FROM {tbl}").fetchall()]
-            snap[tbl] = sorted(rows, key=lambda r: tuple("" if v is None else str(v) for v in r))
-        snap["index_meta"] = [
-            tuple(r) for r in conn.execute("SELECT key, value FROM index_meta WHERE key != 'db_id' ORDER BY key")
-        ]
-        snap["searchidx_docs"] = [str(r[0]) for r in conn.execute("SELECT doc FROM searchidx_docs ORDER BY doc")]
-        snap["searchidx_units"] = [
-            tuple(r)
-            for r in conn.execute(
-                "SELECT d.doc, u.anchor, u.text FROM searchidx_units u "
-                "JOIN searchidx_docs d ON d.ord = u.doc ORDER BY d.doc, u.anchor, u.text"
-            )
-        ]
-        snap["searchidx_chunks"] = [
-            tuple(r)
-            for r in conn.execute(
-                "SELECT d.doc, c.ord, c.kind, c.sha, c.anchors, c.text FROM searchidx_chunks c "
-                "JOIN searchidx_docs d ON d.ord = c.doc ORDER BY d.doc, c.ord"
-            )
-        ]
-        snap["searchidx_vrows"] = [
-            tuple(r)
-            for r in conn.execute(
-                "SELECT d.doc, v.space, v.epoch, v.rows FROM searchidx_vrows v "
-                "JOIN searchidx_docs d ON d.ord = v.doc ORDER BY d.doc, v.space"
-            )
-        ]
-        snap["searchidx_meta"] = [
-            tuple(r)
-            for r in conn.execute(
-                "SELECT key, value FROM searchidx_meta WHERE key NOT IN ('generation', 'holder') ORDER BY key"
-            )
-        ]
-        snap["searchidx_fts"] = [
-            tuple(r)
-            for r in conn.execute(
-                "SELECT d.doc, u.anchor, f.text FROM searchidx_units u "
-                "JOIN searchidx_docs d ON d.ord = u.doc "
-                "JOIN searchidx_fts f ON f.rowid = u.id ORDER BY d.doc, u.anchor, f.text"
-            )
-        ]
-        return snap
-    finally:
-        conn.close()
-
-
-def _assert_index_equals_oracle(live_idx: Path, oracle_idx: Path) -> None:
-    for suffix in ("-journal", "-wal", "-shm"):
-        assert not Path(f"{live_idx}{suffix}").exists(), f"stale sidecar left: {live_idx}{suffix}"
-    conn = open_index_ro(live_idx)
-    try:
-        assert conn.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
-        assert conn.execute("PRAGMA journal_mode").fetchone()[0].lower() == "delete"
-    finally:
-        conn.close()
-    assert _dump_index_snapshot(live_idx) == _dump_index_snapshot(oracle_idx)
-
 
 def _assert_ro_hits_hot_journal(idx: Path) -> None:
     journal = Path(f"{idx}-journal")
@@ -681,11 +600,11 @@ def test_sigkill_hot_journal_crash_recovery_matrix(tmp_path: Path, kill_point: s
         if kill_point in ("mid_phase2", "before_phase2_commit"):
             assert idx.stat().st_ino == ino_before
         rebuild_index(index_path=oracle, vault_dir=vault_dir, annotations_dir=ann_dir, build_atlas=False)
-        _assert_index_equals_oracle(idx, oracle)
+        assert_indexes_equal(idx, oracle, check_read_api=False)
     elif first_op == "rebuild":
         rebuild_index(index_path=idx, vault_dir=vault_dir, annotations_dir=ann_dir, build_atlas=False)
         rebuild_index(index_path=oracle, vault_dir=vault_dir, annotations_dir=ann_dir, build_atlas=False)
-        _assert_index_equals_oracle(idx, oracle)
+        assert_indexes_equal(idx, oracle, check_read_api=False)
     elif first_op == "tag_mutation":
         res = apply_tag_mutation(
             index_path=idx,
@@ -711,7 +630,7 @@ def test_sigkill_hot_journal_crash_recovery_matrix(tmp_path: Path, kill_point: s
 
         update_index(index_path=idx, vault_dir=vault_dir, annotations_dir=ann_dir, build_atlas=False)
         rebuild_index(index_path=oracle, vault_dir=vault_dir, annotations_dir=ann_dir, build_atlas=False)
-        _assert_index_equals_oracle(idx, oracle)
+        assert_indexes_equal(idx, oracle, check_read_api=False)
     else:
         assert first_op == "read"
         if kill_point == "between_recovery_and_swap":
@@ -730,7 +649,7 @@ def test_sigkill_hot_journal_crash_recovery_matrix(tmp_path: Path, kill_point: s
 
         update_index(index_path=idx, vault_dir=vault_dir, annotations_dir=ann_dir, build_atlas=False)
         rebuild_index(index_path=oracle, vault_dir=vault_dir, annotations_dir=ann_dir, build_atlas=False)
-        _assert_index_equals_oracle(idx, oracle)
+        assert_indexes_equal(idx, oracle, check_read_api=False)
 
 
 def test_sigkill_hot_journal_on_stale_schema_version_falls_back_cleanly(tmp_path: Path) -> None:
@@ -786,7 +705,7 @@ def test_sigkill_hot_journal_on_stale_schema_version_falls_back_cleanly(tmp_path
 
     oracle = tmp_path / "oracle.db"
     rebuild_index(index_path=oracle, vault_dir=vault_dir, annotations_dir=ann_dir, build_atlas=False)
-    _assert_index_equals_oracle(idx, oracle)
+    assert_indexes_equal(idx, oracle, check_read_api=False)
 
 
 def test_corrupt_and_missing_index_with_leftover_journal(tmp_path: Path) -> None:
@@ -812,12 +731,12 @@ def test_corrupt_and_missing_index_with_leftover_journal(tmp_path: Path) -> None
         )
 
     rebuild_index(index_path=corrupt_idx, vault_dir=vault_dir, annotations_dir=ann_dir, build_atlas=False)
-    _assert_index_equals_oracle(corrupt_idx, oracle)
+    assert_indexes_equal(corrupt_idx, oracle, check_read_api=False)
 
     corrupt_idx.write_bytes(b"corrupt again")
     corrupt_journal.write_bytes(b"stale journal bytes" * 64)
     update_index(index_path=corrupt_idx, vault_dir=vault_dir, annotations_dir=ann_dir, build_atlas=False)
-    _assert_index_equals_oracle(corrupt_idx, oracle)
+    assert_indexes_equal(corrupt_idx, oracle, check_read_api=False)
 
     # Case 2: missing index.db + orphan index.db-journal (apply_tag_mutation must never create a 0-byte index.db!)
     missing_idx = tmp_path / "missing_index.db"
@@ -837,12 +756,12 @@ def test_corrupt_and_missing_index_with_leftover_journal(tmp_path: Path) -> None
     assert not missing_idx.exists()
 
     rebuild_index(index_path=missing_idx, vault_dir=vault_dir, annotations_dir=ann_dir, build_atlas=False)
-    _assert_index_equals_oracle(missing_idx, oracle)
+    assert_indexes_equal(missing_idx, oracle, check_read_api=False)
 
     missing_idx.unlink()
     orphan_journal.write_bytes(b"orphan journal bytes" * 64)
     update_index(index_path=missing_idx, vault_dir=vault_dir, annotations_dir=ann_dir, build_atlas=False)
-    _assert_index_equals_oracle(missing_idx, oracle)
+    assert_indexes_equal(missing_idx, oracle, check_read_api=False)
 
 
 def test_update_index_maps_busy_to_index_busy_error(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -890,7 +809,7 @@ def test_update_index_maps_busy_to_index_busy_error(tmp_path: Path, monkeypatch:
     assert res.sessions_indexed == 5
     oracle = tmp_path / "oracle.db"
     rebuild_index(index_path=oracle, vault_dir=vault_dir, annotations_dir=ann_dir, build_atlas=False)
-    _assert_index_equals_oracle(idx, oracle)
+    assert_indexes_equal(idx, oracle, check_read_api=False)
 
 
 def test_ro_connection_snapshot_prevents_torn_reads_and_old_inode_776(
