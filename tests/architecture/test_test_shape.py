@@ -113,22 +113,19 @@ SHELL = frozenset(
 PROPERTY_FOR: dict[str, tuple[str, ...]] = {
     "siftd.annotations": ("tests/test_contracts.py::test_annotation_fold_is_commutative_and_idempotent",),
     "siftd.ids": ("tests/test_contracts.py::test_session_id_is_deterministic_url_safe_and_slash_free",),
+    "siftd.index._rules": (
+        "tests/test_index_folds.py::test_utc_formatting_round_trips_and_is_idempotent",
+        "tests/test_index_folds.py::test_cut_line_fits_and_keeps_a_prefix",
+    ),
+    "siftd.index.folds": (
+        "tests/test_index_folds.py::test_fold_is_deterministic_and_blind_to_dict_order",
+        "tests/test_index_folds.py::test_fold_emits_one_safe_distinct_event_per_node_in_document_order",
+    ),
     "siftd.pricing": ("tests/test_contracts.py::test_compute_cost_components_sum_to_total_and_unpriced_stays_none",),
 }
 
-# PURE modules that owe a property: the next job's to-do list. Each why names the property wanted.
-NO_PROPERTY_YET = Allow(
-    pin=2,
-    entries={
-        "siftd.index._rules": Exempt(
-            "wanted: format_utc_z and parse_model_name are idempotent on their own output; cut_line never "
-            "exceeds max_chars"
-        ),
-        "siftd.index.folds": Exempt(
-            "wanted: fold_conversation is deterministic, and every event id it mints is safe and distinct"
-        ),
-    },
-)
+# PURE modules that owe a property: each why names the property wanted. Empty today; a new PURE module may start here.
+NO_PROPERTY_YET = Allow(pin=0, entries={})
 
 
 def test_every_module_is_classified() -> None:

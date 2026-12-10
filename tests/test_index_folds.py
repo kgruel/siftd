@@ -4,17 +4,27 @@ from __future__ import annotations
 
 import json
 import re
-from datetime import UTC
-from pathlib import Path
+from collections import Counter
+from dataclasses import asdict, replace
+from datetime import UTC, date, datetime, timedelta, timezone
+from itertools import accumulate
+from pathlib import Path, PurePosixPath
+from typing import Any
 
 import harnesslog
 import pytest
+from ftsvec import Unit, window
+from harnesslog import SessionKey
 from harnesslog.decoders import HARNESSES
 from harnesslog.tree import (
     BILLED_MODEL_ATTRIBUTE,
+    CONTAINMENT_KINDS,
     SESSION_COVERED_RESPONSE_ATTRIBUTE,
+    UNALLOCATED_MODEL_USAGE_ATTRIBUTE,
+    UNALLOCATED_SESSION_USAGE_ATTRIBUTE,
     ContentBlock,
     Conversation,
+    HarnessInfo,
     Lineage,
     Prompt,
     Response,
@@ -22,20 +32,55 @@ from harnesslog.tree import (
     ToolCall,
     Usage,
 )
+from hypothesis import assume, example, given, settings
+from hypothesis import strategies as st
 
-from siftd.ids import is_safe_id
+from siftd.ids import (
+    canonical_sid,
+    event_id,
+    is_safe_id,
+    normalize_workspace_path,
+    session_id,
+    session_ref,
+    workspace_id,
+)
 from siftd.index._rules import (
+    AUTO_TAG_VOCABULARY,
+    DERIVATIVE_TAG,
+    FILE_TOOLS,
+    OPENING_CHARS,
+    OPENING_WINDOW,
+    SHELL_TAG_PREFIX,
+    SHELL_TOOL,
+    canonical_tool_name,
     categorize_shell_command,
     cut_line,
+    dump_json,
     extract_file_path,
+    extract_text,
+    extract_thinking,
+    extract_tool_result,
+    extract_tool_use_id,
+    format_utc_z,
     is_derivative_tool_call,
     parse_date_bound,
     parse_model_name,
     person_opening,
+    safe_instant,
+    safe_utc_z,
     shell_tag_for_call,
+    to_utc,
+    unrecorded_file_note,
 )
-from siftd.index.folds import fold_conversation
-from siftd.pricing import PricingTable, compute_cost, load_pricing_reference
+from siftd.index.folds import FoldedSession, fold_conversation
+from siftd.pricing import (
+    CostBreakdown,
+    PriceEntry,
+    PricingTable,
+    compute_cost,
+    load_pricing_reference,
+    uncached_input_tokens,
+)
 
 FIXTURES = Path(__file__).parent / "fixtures"
 ISO_Z_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z$")
@@ -408,3 +453,1437 @@ def test_fold_session_billed_and_unpriced_models(pricing: PricingTable) -> None:
     fu = fold_conversation(unpriced, harness="pi_agent", harness_source="local", pricing=pricing)
     assert fu.economy["cost"] is None
     assert fu.turn_metrics[0]["cost"] is None
+
+
+# --- Generated conversations: the laws of fold_conversation ------------------------------------------------------
+
+_T0 = datetime(2026, 3, 1, 10, 0, tzinfo=UTC)
+_EPOCH = "1970-01-01T00:00:00Z"
+_EAST = timezone(timedelta(hours=5, minutes=30))
+_SPELLINGS = ("z", "lower", "js", "offset", "east", "naive")
+_CANONICAL_SPELLINGS = ("z", "lower", "offset", "east", "naive")  # those format_utc_z turns into one string
+
+
+def _spell(moment: datetime, how: str) -> str:
+    """``moment`` the way one harness or another writes it; "z" is the canonical spelling."""
+    utc = moment.astimezone(UTC)
+    fraction = f"{utc.microsecond:06d}".rstrip("0")
+    canonical = utc.strftime("%Y-%m-%dT%H:%M:%S") + (f".{fraction}" if fraction else "")
+    return {
+        "z": f"{canonical}Z",
+        "lower": f"{canonical}z",
+        "js": utc.strftime("%Y-%m-%dT%H:%M:%S.") + f"{utc.microsecond // 1000:03d}Z",  # toISOString: always millis
+        "offset": utc.isoformat(),
+        "east": utc.astimezone(_EAST).isoformat(),
+        "naive": utc.replace(tzinfo=None).isoformat(),  # naive means UTC
+    }[how]
+
+
+# Few distinct seconds, so equal instants and same-second stamps (where "…:05Z" sorts after "…:05.25Z") are common
+_MOMENT_ST = st.builds(
+    lambda s, ms: _T0 + timedelta(seconds=s, milliseconds=ms),
+    st.integers(-2, 6) | st.sampled_from([-600, 7200]),
+    st.sampled_from([0, 0, 250, 500]),
+)
+_READABLE_STAMP_ST = st.builds(_spell, _MOMENT_ST, st.sampled_from(_SPELLINGS))
+# Mostly readable, in every spelling, sometimes not (absent or junk), so the fallbacks run too
+_STAMP_ST = st.one_of(_READABLE_STAMP_ST, _READABLE_STAMP_ST, _READABLE_STAMP_ST, st.sampled_from(["", "soon"]))
+
+# A price for each way a response can be billed: through its maker (two spellings of one model), only when served by
+# github, on an incomplete row (so never), and not at all. Cache rates are given for one model and default for others.
+_PRICING = PricingTable(
+    [
+        PriceEntry("claude-sonnet-4-5", "anthropic", 3.0, 15.0, 0.3, 3.75, None, None),
+        PriceEntry("gpt-5", "openai", 1.25, 10.0, None, None, None, None),
+        PriceEntry("local-llm", "github", 0.5, 1.5, None, 0.75, None, None),
+        PriceEntry("gpt-half", "openai", 2.0, None, None, None, None, None),
+    ]
+)
+_NAMED_MODELS = ("claude-sonnet-4-5-20250929", "claude-sonnet-4-5", "gpt-5", "local-llm", "gpt-half", "mystery-99")
+_MODEL_ST = st.sampled_from((*_NAMED_MODELS, *_NAMED_MODELS[:4], None))  # more often priced than not
+_HARNESS_PAIRS = (
+    ("claude_code", "anthropic"),  # cache-exclusive input
+    ("opencode", "multi"),  # cache-exclusive by harness name
+    ("codex_cli", "openai"),  # cache-inclusive input
+    ("copilot_cli", "github"),
+    ("pi_agent", "multi"),
+)
+# What a cache or detail attribute holds, and what it means
+_COUNT_OF = {"0": 0, "1": 1, "40": 40, "1200": 1200, "-5": 0, "x": None}
+_CACHE_READ_KEYS = ("cache_read_input_tokens", "cached_input_tokens")
+_DETAIL_KEYS = (
+    ("cache_creation_ephemeral_5m_input_tokens", "cache_write_5m", "cache_write_5m"),
+    ("cache_creation_ephemeral_1h_input_tokens", "cache_write_1h", "cache_write_1h"),
+    ("reasoning_output_tokens", "reasoning", "reasoning_tokens"),
+)  # (response attribute, name in detail_tokens_present, catalog column)
+_TOKEN_KEYS = (*_CACHE_READ_KEYS, "cache_creation_input_tokens", *(k for k, _, _ in _DETAIL_KEYS))
+
+_WORDS_ST = st.lists(st.sampled_from(["fix", "the", "index", "café", "tests", "x.y"]), min_size=1, max_size=4).map(
+    " ".join
+)
+_TEXT_ST = st.one_of(
+    _WORDS_ST,
+    _WORDS_ST.map(lambda w: f"  {w}\n\n{w}  "),
+    _WORDS_ST.map(lambda w: f"<system-reminder>ctx</system-reminder>{w}"),
+    st.sampled_from(["", "   ", "…", f"<system-reminder>{'x ' * (OPENING_WINDOW // 2)}</system-reminder>Real"]),
+)
+_BLOCK_ST = st.one_of(
+    _TEXT_ST.map(lambda t: ContentBlock("text", {"text": t})),
+    _WORDS_ST.map(lambda t: ContentBlock("thinking", {"thinking": t})),
+    st.just(ContentBlock("text", {"image": "png", "alt": "a"})),
+)
+_FILE_INPUT_ST = st.builds(
+    lambda k, p, extra: {k: p, **extra},
+    st.sampled_from(["file_path", "path", "Path"]),
+    st.sampled_from(["src/app.py", "/abs/b.py", "/abs/b.py/", "notes.txt", "/", "  ", "./x/../y.py"]),
+    st.sampled_from([{}, {"limit": 5}]),
+)
+_SHELL_INPUT_ST = st.builds(
+    lambda k, c: {k: c},
+    st.sampled_from(["command", "cmd"]),
+    st.sampled_from(["pytest -q", "git status", "cd repo && rg x", "ls -la", "uv sync", "siftd search x", "zork"]),
+)
+_OTHER_INPUT_ST = st.sampled_from([{}, {"skill": "siftd"}, {"pattern": "x", "glob": "*.py"}, None])
+# Raw tool names (several harnesses' aliases and the canonical names), each with the input it usually gets
+_FILE_TOOL_NAMES = ("Read", "Edit", "Write", "read", "edit", "write", "view", "create", "apply_patch")
+_TOOL_FAMILIES = (
+    (
+        (*_FILE_TOOL_NAMES, "file.read", "file.edit", "file.write", "read_file", "edit_file", "write_file"),
+        _FILE_INPUT_ST,
+    ),
+    (("Bash", "bash", "shell_command", "shell.execute"), _SHELL_INPUT_ST),
+    (("Skill", "skill.invoke", "mcp__siftd__search", "search.grep", ""), _OTHER_INPUT_ST),
+)
+_TOOL_NAME_AND_INPUT_ST = st.sampled_from(_TOOL_FAMILIES).flatmap(
+    lambda family: st.tuples(
+        st.sampled_from(family[0]), st.one_of(family[1], family[1], family[1], _FILE_INPUT_ST | _SHELL_INPUT_ST)
+    )
+)
+_TOOL_CALL_ST = st.builds(
+    lambda name_and_input, **fields: ToolCall(*name_and_input, **fields),
+    _TOOL_NAME_AND_INPUT_ST,
+    result=st.sampled_from([None, {"ok": True, "out": "é"}]),
+    status=st.sampled_from(["success", "error", "error", "pending", ""]),
+    external_id=st.sampled_from([None, "t1", "t2"]),
+    timestamp=st.none() | _STAMP_ST,
+    attributes=st.one_of(
+        st.just({}),
+        _STAMP_ST.map(lambda s: {"completed_at": s, "background_task_id": "b1"}),
+        st.just({"background_task_id": "b1", "exit": "0", "pid": 7}),  # a value that is not text is not kept
+    ),
+)
+
+
+@st.composite
+def _responses(draw: st.DrawFn) -> Response:
+    attrs = draw(st.dictionaries(st.sampled_from(_TOKEN_KEYS), st.sampled_from(sorted(_COUNT_OF)), max_size=4))
+    flag = draw(st.sampled_from([None, None, BILLED_MODEL_ATTRIBUTE, UNALLOCATED_MODEL_USAGE_ATTRIBUTE]))
+    flag = flag or draw(st.sampled_from([None, None, None, SESSION_COVERED_RESPONSE_ATTRIBUTE]))
+    if flag is not None:
+        attrs[flag] = draw(st.sampled_from(_NAMED_MODELS)) if flag == BILLED_MODEL_ATTRIBUTE else "1"
+    if draw(st.booleans()):
+        attrs["note"] = "kept"
+    return Response(
+        timestamp=draw(_STAMP_ST),
+        content=draw(st.lists(_BLOCK_ST, max_size=2)),
+        tool_calls=draw(st.lists(_TOOL_CALL_ST, max_size=3)),
+        usage=draw(st.none() | st.builds(Usage, st.none() | st.integers(-5, 5000), st.none() | st.integers(-5, 900))),
+        model=draw(_MODEL_ST),
+        provider=draw(st.sampled_from([None, None, "anthropic", "openai"])),
+        external_id=draw(st.sampled_from([None, "r1", "r2"])),
+        attributes=attrs,
+    )
+
+
+_PROMPT_ST = st.builds(
+    Prompt,
+    timestamp=_STAMP_ST,
+    content=st.lists(_BLOCK_ST, max_size=2),
+    responses=st.lists(_responses(), max_size=3),
+    external_id=st.sampled_from([None, "p1", "p2"]),
+)
+_TOKENS_ST = st.none() | st.integers(0, 9000)
+_SESSION_USAGE_ST = st.builds(
+    SessionModelUsage, st.sampled_from(_NAMED_MODELS), _TOKENS_ST, _TOKENS_ST, _TOKENS_ST, _TOKENS_ST
+)
+# fold_conversation's optional arguments, and what each means when it is left out
+_FOLD_DEFAULTS: dict[str, Any] = {
+    "path_key": None,
+    "source_kind": "vault",
+    "source_device": None,
+    "source_ref": None,
+    "cache_key": None,
+    "git_remote": None,
+    "fallback_branch": None,
+    "erased_lines": 0,
+    "capture_refs": None,
+    "event_legacy_ids": None,
+}
+_EVENT_SLOT_ST = st.tuples(st.sampled_from(["prompt", "response", "tool_call"]), st.integers(0, 5))
+
+
+@st.composite
+def _folds(draw: st.DrawFn) -> tuple[Conversation, dict[str, Any]]:
+    """A conversation and the arguments to fold it with: most examples have several turns, tools and timestamps."""
+    harness, source = draw(st.sampled_from(_HARNESS_PAIRS))
+    conv = Conversation(
+        external_id=draw(st.sampled_from([f"{harness}::sess-1", "sess-1", "sess-1::agent::a7"])),
+        harness=HarnessInfo(harness, source),
+        started_at=draw(_STAMP_ST),
+        prompts=draw(st.lists(_PROMPT_ST, max_size=4)),
+        preamble=draw(st.lists(_responses(), max_size=2)),
+        session_usage=draw(st.lists(_SESSION_USAGE_ST, min_size=1, max_size=3))
+        if draw(st.sampled_from([False, False, True]))
+        else [],
+        workspace_path=draw(
+            st.sampled_from(
+                ["/work/proj", "/work/proj/", "/work/SANDBOX", "/work/proj /", None, "rel/ws", "/", "", "  "]
+            )
+        ),
+        branch=draw(st.sampled_from([None, "", " main ", "dev"])),
+        ended_at=draw(st.none() | _STAMP_ST),
+        attributes=draw(
+            st.fixed_dictionaries(
+                {},
+                optional={
+                    "subagent_type": st.just("Explore"),
+                    "agent_description": st.sampled_from(["  Look   into\tit ", "   ", "word " * 60, "y" * 201]),
+                    "title": st.just("kept"),
+                    "turns": st.just(3),  # not text: not kept
+                },
+            )
+        )
+        | draw(st.sampled_from([{}, {}, {}, {}, {UNALLOCATED_SESSION_USAGE_ATTRIBUTE: "1"}])),
+        lineage=tuple(
+            draw(
+                st.lists(
+                    st.builds(
+                        Lineage,
+                        st.sampled_from(["subagent", "fork", "resume", "branch"]),
+                        st.sampled_from(["p-1", "p-2"]),
+                        st.sampled_from([None, "a1"]),
+                    ),
+                    max_size=3,
+                )
+            )
+        ),
+    )
+    options = {
+        "path_key": st.builds(
+            SessionKey, st.just(harness), st.sampled_from(["", "key-1"]), st.sampled_from([None, "", "parent-1"])
+        ),
+        "source_kind": st.sampled_from(["vault", "legacy"]),
+        "source_device": st.sampled_from([None, "laptop"]),
+        "source_ref": st.just("ref.jsonl"),
+        "cache_key": st.just("ck"),
+        "git_remote": st.just("git@host:proj"),
+        "fallback_branch": st.just("trunk"),
+        "erased_lines": st.integers(0, 3),
+        "capture_refs": st.dictionaries(_EVENT_SLOT_ST, st.sampled_from(["cap:lap/s@1:3", "cap:lap/s@1:9"])),
+        "event_legacy_ids": st.dictionaries(_EVENT_SLOT_ST, st.sampled_from(["01LEG_A", "01LEG_B"])),
+    }
+    kw = draw(st.fixed_dictionaries({}, optional=options))
+    return conv, {"harness": harness, "harness_source": source, "pricing": _PRICING, **kw}
+
+
+_FOLD_ST = _folds()
+_FILE_CALL_ST = st.builds(
+    lambda name, path, stamp: ToolCall(name, {"file_path": path}, timestamp=stamp),
+    st.sampled_from(sorted(FILE_TOOLS)),
+    st.sampled_from(["/abs/a.py", "/abs/b.py", "/abs/b.py/", "/abs/b.py /", "src/a.py", "/", "/abs/APPENDIX", "  "]),
+    st.none() | _STAMP_ST,
+)
+
+
+@st.composite
+def _file_work(draw: st.DrawFn) -> tuple[Conversation, dict[str, Any]]:
+    """A session that mostly reads and edits a few files, touching each more than once at stamps that tie and cross."""
+    harness, source = draw(st.sampled_from(_HARNESS_PAIRS))
+    calls = st.lists(_FILE_CALL_ST, min_size=1, max_size=4)
+    responses = st.lists(st.builds(Response, _STAMP_ST, tool_calls=calls), min_size=1, max_size=2)
+    conv = Conversation(
+        "sess-f",
+        HarnessInfo(harness, source),
+        draw(_STAMP_ST),
+        prompts=draw(st.lists(st.builds(Prompt, _STAMP_ST, responses=responses), min_size=1, max_size=3)),
+        workspace_path=draw(st.sampled_from(["/work/proj", None])),
+    )
+    return conv, {"harness": harness, "harness_source": source, "pricing": _PRICING}
+
+
+def _priced_turn(harness: str, source: str) -> tuple[Conversation, dict[str, Any]]:
+    """A fully priced turn, then one of each billing case: cache reads, a model only the harness serves, and so on."""
+    stamp = "2026-03-01T10:00:00Z"
+    cached = {"cache_read_input_tokens": "40", "cache_creation_input_tokens": "1"}
+    priced = [Response(stamp, usage=Usage(333, 5), model="gpt-5", attributes={"cached_input_tokens": "40"})]
+    mixed = [
+        Response(stamp, usage=Usage(1201, 77), model="claude-sonnet-4-5", attributes=cached),
+        Response(stamp, usage=Usage(101, 0), model="local-llm"),
+        Response(stamp, usage=Usage(7, 1), model="local-llm", provider="anthropic"),
+        Response(stamp, attributes={"cache_creation_input_tokens": "1"}),  # no usage, yet one token of input
+    ]
+    prompts = [Prompt(stamp, responses=priced), Prompt(stamp, responses=mixed)]
+    conv = Conversation(f"{harness}::s", HarnessInfo(harness, source), stamp, prompts=prompts)
+    return conv, {"harness": harness, "harness_source": source, "pricing": _PRICING}
+
+
+_T = "2026-03-01T10:00:0"  # the first nine seconds of a day, one digit short
+
+
+def _case(conv: Conversation) -> tuple[Conversation, dict[str, Any]]:
+    """``conv`` with the arguments to fold it as its own harness."""
+    return conv, {"harness": conv.harness.name, "harness_source": conv.harness.source, "pricing": _PRICING}
+
+
+_CODEX = HarnessInfo("codex_cli", "openai")
+_REPEATED_WORK = _case(  # one file touched twice at one instant spelled two ways, and two git commands
+    Conversation(
+        "s",
+        _CODEX,
+        f"{_T}0Z",
+        prompts=[
+            Prompt(
+                f"{_T}1Z",
+                responses=[
+                    Response(
+                        f"{_T}2Z",
+                        tool_calls=[
+                            ToolCall("file.read", {"file_path": "/abs/a.py"}, timestamp=f"{_T}5.250Z"),
+                            ToolCall("file.edit", {"file_path": "/abs/a.py"}, timestamp=f"{_T}5.25Z"),
+                            ToolCall("shell.execute", {"command": "git status"}),
+                            ToolCall("shell.execute", {"command": "git log"}),
+                        ],
+                    )
+                ],
+            )
+        ],
+    )
+)
+_FRACTIONS_SORT_BEFORE_WHOLES = _case(  # "…05.25Z" sorts before "…05Z" as text, but comes after it in time
+    Conversation(
+        "s",
+        _CODEX,
+        f"{_T}0Z",
+        prompts=[Prompt(f"{_T}6Z", responses=[Response(f"{_T}7Z"), Response(f"{_T}7.5Z")])],
+        preamble=[Response(f"{_T}5Z"), Response(f"{_T}5.250Z")],
+    )
+)
+_ONE_NAMED_ONE_NOT = _case(  # a tie between a model and no model
+    Conversation(
+        "s",
+        _CODEX,
+        f"{_T}0Z",
+        prompts=[Prompt(f"{_T}1Z", responses=[Response(f"{_T}2Z"), Response(f"{_T}3Z", model="gpt-5")])],
+    )
+)
+_CLAUDE_SUBAGENT = _case(  # a claude_code subagent that states another relation but not its parent session
+    Conversation("s::agent::a7", HarnessInfo("claude_code", "anthropic"), f"{_T}0Z", lineage=(Lineage("fork", "p-1"),))
+)
+_SERVED_SNAPSHOT = (  # a session snapshot of a model that only the harness's own provider prices
+    Conversation(
+        "s",
+        HarnessInfo("copilot_cli", "github"),
+        "2026-03-01T10:00:00Z",
+        session_usage=[SessionModelUsage("local-llm", 1000, 100, 40, 0)],
+    ),
+    {"harness": "copilot_cli", "harness_source": "github", "pricing": _PRICING},
+)
+
+
+def _opt(kw: dict[str, Any], name: str) -> Any:
+    return kw.get(name, _FOLD_DEFAULTS[name])
+
+
+def _walk(conv: Conversation) -> list[tuple[str, Any, int, int | None]]:
+    """Every node that becomes an event, in document order: (kind, node, turn, position of its parent)."""
+    nodes: list[tuple[str, Any, int, int | None]] = []
+    turns = ([(None, conv.preamble)] if conv.preamble else []) + [(p, p.responses) for p in conv.prompts]
+    for turn, (prompt, responses) in enumerate(turns):
+        if prompt is not None:
+            nodes.append(("prompt", prompt, turn, None))
+        prompt_at = len(nodes) - 1 if prompt is not None else None
+        for resp in responses:
+            nodes.append(("response", resp, turn, prompt_at))
+            resp_at = len(nodes) - 1
+            nodes.extend(("tool_call", tc, turn, resp_at) for tc in resp.tool_calls)
+    return nodes
+
+
+def _ordinals(nodes: list[tuple[str, Any, int, int | None]]) -> list[int]:
+    """Each node's position among the nodes of its kind (the index a capture ref or legacy id is filed under)."""
+    seen: Counter[str] = Counter()
+    out = []
+    for kind, *_ in nodes:
+        out.append(seen[kind])
+        seen[kind] += 1
+    return out
+
+
+def _documented_event_ids(nodes: list[tuple[str, Any, int, int | None]], ref: str, caps: dict) -> list[str]:
+    """``native:<id>`` (``#<ordinal>`` on a repeat), else ``cap:<ref>#<ordinal>``, else ``seq:<ordinal>``."""
+    repeated: set[tuple[str, str]] = set()
+    ids = []
+    for (kind, node, _, _), n in zip(nodes, _ordinals(nodes), strict=True):
+        if node.external_id:
+            key = f"native:{node.external_id}" + (f"#{n}" if (kind, node.external_id) in repeated else "")
+            repeated.add((kind, node.external_id))
+        else:
+            key = f"cap:{caps[(kind, n)]}#{n}" if caps.get((kind, n)) else f"seq:{n}"
+        ids.append(event_id(ref, kind, key))
+    return ids
+
+
+def _session_billed(conv: Conversation) -> bool:
+    return bool(conv.session_usage) or UNALLOCATED_SESSION_USAGE_ATTRIBUTE in conv.attributes
+
+
+def _billed(resp: Response) -> tuple[str | None, str | None]:
+    """The model a response is billed to and its maker, by harnesslog's billing attributes (None: billed elsewhere)."""
+    if UNALLOCATED_MODEL_USAGE_ATTRIBUTE in resp.attributes or SESSION_COVERED_RESPONSE_ATTRIBUTE in resp.attributes:
+        return None, None
+    return parse_model_name(resp.attributes.get(BILLED_MODEL_ATTRIBUTE) or resp.model)
+
+
+def _response_cost(resp: Response, event: dict[str, Any], harness_source: str) -> CostBreakdown:
+    """A response's billed price applied to the counts its event reports (input there includes the cache)."""
+    model, creator = _billed(resp)
+    return compute_cost(
+        _PRICING.resolve(model, provider=resp.provider, harness_source=harness_source, creator=creator),
+        input_tokens=event["input_tokens"] or 0,
+        output_tokens=max(0, event["output_tokens"] or 0),
+        cache_read_tokens=event["cache_read"] or 0,
+        cache_creation_tokens=event["cache_creation"] or 0,
+        inclusive_input=True,
+    )
+
+
+def _money(values: list[float]) -> object:
+    """What a sum of priced costs must read: None when nothing was priced, never 0."""
+    return pytest.approx(sum(values), abs=2e-6) if values else None
+
+
+def _rows(folded: FoldedSession) -> list[dict[str, Any]]:
+    return [
+        folded.economy,
+        *folded.model_usage,
+        *folded.tools,
+        *folded.tool_tags,
+        *folded.files,
+        *folded.turn_metrics,
+        *folded.events,
+        *folded.links,
+        *folded.attributes,
+    ]
+
+
+@given(case=_FOLD_ST)
+@settings(max_examples=50, deadline=None)
+def test_fold_is_deterministic_and_blind_to_dict_order(case: tuple[Conversation, dict[str, Any]]) -> None:
+    conv, kw = case
+
+    def flip(d: dict | None) -> dict | None:
+        return None if d is None else dict(reversed(d.items()))
+
+    def flip_resp(r: Response) -> Response:
+        calls = [replace(tc, attributes=flip(tc.attributes), input=flip(tc.input)) for tc in r.tool_calls]
+        blocks = [replace(b, content=flip(b.content)) for b in r.content]
+        return replace(r, attributes=flip(r.attributes), content=blocks, tool_calls=calls)
+
+    flipped = replace(
+        conv,
+        attributes=flip(conv.attributes),
+        preamble=[flip_resp(r) for r in conv.preamble],
+        prompts=[
+            replace(
+                p,
+                content=[replace(b, content=flip(b.content)) for b in p.content],
+                responses=[flip_resp(r) for r in p.responses],
+            )
+            for p in conv.prompts
+        ],
+    )
+    folded = fold_conversation(conv, **kw)
+    assert fold_conversation(conv, **kw) == folded
+    assert fold_conversation(flipped, **kw) == folded
+    assert all(row["session_id"] == folded.session_id for row in _rows(folded))
+    assert folded.catalog["id"] == folded.economy["session_id"] == folded.session_id
+
+
+@given(case=_FOLD_ST)
+@settings(max_examples=50, deadline=None)
+def test_fold_emits_one_safe_distinct_event_per_node_in_document_order(
+    case: tuple[Conversation, dict[str, Any]],
+) -> None:
+    conv, kw = case
+    folded = fold_conversation(conv, **kw)
+    nodes = _walk(conv)
+    caps, legacy = _opt(kw, "capture_refs") or {}, _opt(kw, "event_legacy_ids") or {}
+    events = folded.events
+    ids = [ev["id"] for ev in events]
+    assert [(ev["seq"], ev["kind"], ev["turn"]) for ev in events] == [
+        (seq, kind, turn) for seq, (kind, _, turn, _) in enumerate(nodes)
+    ]
+    assert len(set(ids)) == len(ids) and all(i.startswith("e_") and is_safe_id(i) for i in ids)
+    assert ids == _documented_event_ids(nodes, folded.canonical_ref, caps)
+    for ev, (kind, node, _, parent), n in zip(events, nodes, _ordinals(nodes), strict=True):
+        assert ev["parent_event_id"] == (None if parent is None else ids[parent])
+        assert (ev["external_id"], ev["capture_ref"], ev["legacy_id"]) == (
+            node.external_id,
+            caps.get((kind, n)),
+            legacy.get((kind, n)),
+        )
+        tool_fields = (ev["tool_name"], ev["raw_tool_name"], ev["tool_status"], ev["tool_input"], ev["tool_result"])
+        if kind == "tool_call":
+            tool = canonical_tool_name(kw["harness"], node.tool_name)
+            tag = shell_tag_for_call(tool, node.input)
+            assert tool_fields == (
+                tool,
+                node.tool_name,
+                node.status or "pending",
+                None if node.input is None else dump_json(node.input),
+                None if node.result is None else dump_json(node.result),
+            )
+            assert ev["tool_tags_json"] == dump_json([tag] if tag else [])
+        else:
+            assert tool_fields == (None,) * 5 and ev["tool_tags_json"] == "[]"
+        if kind == "response":
+            assert (ev["model"], ev["provider"]) == (parse_model_name(node.model)[0], node.provider)
+        else:
+            assert (ev["model"], ev["provider"], ev["input_tokens"], ev["cache_read"]) == (None,) * 4
+    assert [(c["event_id"], c["block_index"], c["block_type"], c["content"]) for c in folded.event_content] == [
+        (ids[at], b, blk.block_type, dump_json(blk.content))
+        for at, (kind, node, _, _) in enumerate(nodes)
+        if kind != "tool_call"
+        for b, blk in enumerate(node.content)
+    ]
+
+
+@given(case=_FOLD_ST | _file_work())
+@example(case=_REPEATED_WORK)
+@settings(max_examples=50, deadline=None)
+def test_fold_counts_every_call_tool_tag_and_file_once(case: tuple[Conversation, dict[str, Any]]) -> None:
+    conv, kw = case
+    folded = fold_conversation(conv, **kw)
+    cat, nodes = folded.catalog, _walk(conv)
+    calls = [(node, ev) for (kind, node, _, _), ev in zip(nodes, folded.events, strict=True) if kind == "tool_call"]
+    tools = [canonical_tool_name(kw["harness"], tc.tool_name) for tc, _ in calls]
+    errors = [tc.status == "error" for tc, _ in calls]
+    assert (cat["prompts"], cat["responses"], cat["tool_calls"], cat["error_count"], cat["preamble"]) == (
+        len(conv.prompts),
+        sum(kind == "response" for kind, *_ in nodes),
+        len(calls),
+        sum(errors),
+        int(bool(conv.preamble)),
+    )
+    assert [(r["tool_name"], r["call_count"], r["error_count"]) for r in folded.tools] == [
+        (t, tools.count(t), sum(e for u, e in zip(tools, errors, strict=True) if u == t)) for t in sorted(set(tools))
+    ]
+    tags = [tag for (tc, _), t in zip(calls, tools, strict=True) if (tag := shell_tag_for_call(t, tc.input))]
+    assert [(r["tag"], r["call_count"]) for r in folded.tool_tags] == sorted(Counter(tags).items())
+    derivative = any(is_derivative_tool_call(t, tc.input) for (tc, _), t in zip(calls, tools, strict=True))
+    assert folded.derived_tags == ((DERIVATIVE_TAG,) if derivative else ())
+
+    # A file call that names a path is one read, edit or write of it; the rest leave the files unrecorded
+    touches = [
+        (extract_file_path(tc.input, workspace_path=cat["workspace_path"]), FILE_TOOLS[t], ev)
+        for (tc, ev), t in zip(calls, tools, strict=True)
+        if t in FILE_TOOLS
+    ]
+    named = [(path, op, ev) for path, op, ev in touches if path]
+    assert [f["path"] for f in folded.files] == sorted({path for path, _, _ in named})
+    for f in folded.files:
+        mine = [(op, ev) for path, op, ev in named if path == f["path"]]
+        assert (f["reads"], f["edits"], f["writes"]) == tuple(sum(op == o for op, _ in mine) for o in "rew")
+        assert json.loads(f["turns_json"]) == sorted({ev["turn"] for _, ev in mine})
+        assert f["basename"] == (PurePosixPath(f["path"]).name or "/")
+        stamps = [(to_utc(ev["timestamp"]), i, ev["timestamp"]) for i, (_, ev) in enumerate(mine)]
+        assert f["first_at"] == min(stamps)[2]  # the earliest, and the first of equals
+        assert f["last_at"] == max(stamps, key=lambda s: (s[0], -s[1]))[2]
+    shell, unnamed = tools.count(SHELL_TOOL), len(touches) - len(named)
+    recorded = bool(named) or not (shell or unnamed)
+    assert cat["files_recorded"] == int(recorded)
+    internal = {a["key"]: a["value"] for a in folded.attributes if a["scope"] == "internal"}
+    assert internal.get("unnamed_file_work") == (None if recorded else f"{shell},{unnamed}")
+
+    # Attributes: each tool call's (stamps normalized) under its event, then the conversation's own
+    by_scope: dict[str, list[tuple[str, str]]] = {}
+    for a in folded.attributes:
+        by_scope.setdefault(a["scope"], []).append((a["key"], a["value"]))
+    for tc, ev in calls:
+        want = [
+            (k, (safe_utc_z(v) or v) if k == "completed_at" else v)
+            for k, v in sorted(tc.attributes.items())
+            if isinstance(v, str)
+        ]
+        assert by_scope.pop(f"event:{ev['id']}", []) == want
+    assert by_scope.pop("", []) == sorted((k, v) for k, v in conv.attributes.items() if isinstance(v, str))
+    assert set(by_scope) <= {"internal"}
+    usage_json = internal.get("session_usage_json")
+    assert (json.loads(usage_json) if usage_json else []) == [asdict(s) for s in conv.session_usage]
+
+
+@given(case=_FOLD_ST)
+@example(case=_priced_turn("claude_code", "anthropic"))
+@example(case=_priced_turn("opencode", "multi"))
+@example(case=_priced_turn("copilot_cli", "github"))
+@settings(max_examples=50, deadline=None)
+def test_fold_conserves_tokens_from_events_to_turns_models_and_catalog(
+    case: tuple[Conversation, dict[str, Any]],
+) -> None:
+    conv, kw = case
+    harness, source = kw["harness"], kw["harness_source"]
+    folded = fold_conversation(conv, **kw)
+    cat, nodes, events = folded.catalog, _walk(conv), folded.events
+    responses = [(node, ev) for (kind, node, _, _), ev in zip(nodes, events, strict=True) if kind == "response"]
+
+    # Each response event reports its true input (uncached + cache read + cache creation) and what it was told
+    for resp, ev in responses:
+        attrs = resp.attributes
+        raw_in, raw_out = (resp.usage.input_tokens, resp.usage.output_tokens) if resp.usage else (None, None)
+        cr = next((n for k in _CACHE_READ_KEYS if (n := _COUNT_OF.get(attrs.get(k, ""))) is not None), None)
+        cc = _COUNT_OF.get(attrs.get("cache_creation_input_tokens", "")) or 0
+        true_in = uncached_input_tokens(raw_in or 0, cr or 0, harness_source=source, harness_name=harness)
+        true_in += (cr or 0) + cc
+        assert ev["input_tokens"] == (true_in if raw_in is not None or true_in else None)
+        assert (ev["output_tokens"], ev["cache_read"], ev["cache_creation"] or 0) == (raw_out, cr, cc)
+        assert (ev["cache_creation"] is None) == ("cache_creation_input_tokens" not in attrs)
+
+    # Turns sum their own events
+    assert [tm["turn"] for tm in folded.turn_metrics] == list(range(conv.turn_count))
+    for tm in folded.turn_metrics:
+        evs = [ev for ev in events if ev["turn"] == tm["turn"]]
+        rs, tcs = [ev for ev in evs if ev["kind"] == "response"], [ev for ev in evs if ev["kind"] == "tool_call"]
+        assert (tm["responses"], tm["tool_calls"], tm["tool_errors"]) == (
+            len(rs),
+            len(tcs),
+            sum(ev["tool_status"] == "error" for ev in tcs),
+        )
+        assert (tm["input_tokens"], tm["output_tokens"], tm["cache_read_tokens"], tm["cache_creation_tokens"]) == (
+            sum(ev["input_tokens"] or 0 for ev in rs),
+            sum(max(0, ev["output_tokens"] or 0) for ev in rs),
+            sum(ev["cache_read"] or 0 for ev in rs),
+            sum(ev["cache_creation"] or 0 for ev in rs),
+        )
+        assert tm["context_tokens"] == next(
+            (e["input_tokens"] for e in rs[::-1] if e["input_tokens"] is not None), None
+        )
+        assert json.loads(tm["models_json"]) == list(dict.fromkeys(ev["model"] for ev in rs if ev["model"]))
+        assert json.loads(tm["tool_tags_json"]) == Counter(t for ev in tcs for t in json.loads(ev["tool_tags_json"]))
+    tms = folded.turn_metrics
+    assert [tm["cumulative_tokens"] for tm in tms] == list(
+        accumulate(t["input_tokens"] + t["output_tokens"] for t in tms)
+    )
+
+    # Model rows: one per billed model (a session snapshot replaces what its responses said); the catalog sums them
+    billed = Counter(_billed(resp)[0] or "unknown" for resp, _ in responses)
+    rows = {r["model"]: r for r in folded.model_usage}
+    assert list(rows) == sorted(rows)
+    by_session: dict[str, list[SessionModelUsage]] = {}
+    for su in conv.session_usage:
+        by_session.setdefault(parse_model_name(su.model)[0] or "", []).append(su)
+    from_responses = set(billed) - ({"unknown"} if _session_billed(conv) else set()) - set(by_session)
+    assert set(rows) == set(by_session) | from_responses
+    for model, row in rows.items():
+        assert row["responses"] == billed[model]
+        assert row["input_tokens"] >= row["cache_read_tokens"] + row["cache_write_tokens"]
+        sus = by_session.get(model)
+        mine = [(resp, ev) for resp, ev in responses if (_billed(resp)[0] or "unknown") == model]
+        if sus is not None:  # the snapshot's input includes its cache
+            assert row["provider"] == source
+            assert (row["input_tokens"], row["output_tokens"], row["cache_read_tokens"], row["cache_write_tokens"]) == (
+                sum(max(s.input_tokens or 0, (s.cache_read_tokens or 0) + (s.cache_creation_tokens or 0)) for s in sus),
+                sum(s.output_tokens or 0 for s in sus),
+                sum(s.cache_read_tokens or 0 for s in sus),
+                sum(s.cache_creation_tokens or 0 for s in sus),
+            )
+        else:
+            assert row["provider"] == (mine[0][0].provider or source)
+            assert (row["input_tokens"], row["output_tokens"], row["cache_read_tokens"], row["cache_write_tokens"]) == (
+                sum(ev["input_tokens"] or 0 for _, ev in mine),
+                sum(max(0, ev["output_tokens"] or 0) for _, ev in mine),
+                sum(ev["cache_read"] or 0 for _, ev in mine),
+                sum(ev["cache_creation"] or 0 for _, ev in mine),
+            )
+    for column in ("input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens"):
+        assert cat[column] == sum(r[column] for r in rows.values())
+    assert cat["total_tokens"] == cat["input_tokens"] + cat["output_tokens"]
+    if not _session_billed(conv):
+        assert (cat["input_tokens"], cat["output_tokens"], cat["cache_read_tokens"], cat["cache_write_tokens"]) == (
+            sum(tm["input_tokens"] for tm in tms),
+            sum(tm["output_tokens"] for tm in tms),
+            sum(tm["cache_read_tokens"] for tm in tms),
+            sum(tm["cache_creation_tokens"] for tm in tms),
+        )
+        assert cat["total_tokens"] == (tms[-1]["cumulative_tokens"] if tms else 0)
+
+    # Detail counts (cache-write windows, reasoning) are summed wherever a response states them
+    present = []
+    for attr, name, column in _DETAIL_KEYS:
+        stated = [n for resp, _ in responses if (n := _COUNT_OF.get(resp.attributes.get(attr, ""))) is not None]
+        assert cat[column] == sum(stated)
+        present += [name] if stated else []
+    internal = {a["key"]: a["value"] for a in folded.attributes if a["scope"] == "internal"}
+    assert internal.get("detail_tokens_present") == (",".join(sorted(present)) or None)
+
+
+@given(case=_FOLD_ST)
+@example(case=_priced_turn("claude_code", "anthropic"))
+@example(case=_priced_turn("opencode", "multi"))
+@example(case=_priced_turn("copilot_cli", "github"))
+@example(case=_SERVED_SNAPSHOT)
+@settings(max_examples=50, deadline=None)
+def test_fold_prices_each_response_and_the_economy_sums_the_models(case: tuple[Conversation, dict[str, Any]]) -> None:
+    conv, kw = case
+    source = kw["harness_source"]
+    folded = fold_conversation(conv, **kw)
+    nodes, eco = _walk(conv), folded.economy
+    responses = [
+        (node, ev, turn) for (kind, node, turn, _), ev in zip(nodes, folded.events, strict=True) if kind == "response"
+    ]
+    costs = [_response_cost(resp, ev, source) for resp, ev, _ in responses]
+    session_billed = _session_billed(conv)
+    assert eco["cost_basis"] == ("session" if session_billed else "responses")
+
+    # Each model row costs what its responses (or its session snapshot, priced at its totals) cost
+    expected: dict[str, list[CostBreakdown]] = {}
+    for su in conv.session_usage:
+        model, creator = parse_model_name(su.model)
+        price = _PRICING.resolve(model, harness_source=source, creator=creator)
+        counts = (su.input_tokens, su.output_tokens, su.cache_read_tokens, su.cache_creation_tokens)
+        i, o, r, c = (n or 0 for n in counts)
+        cb = compute_cost(
+            price, input_tokens=i, output_tokens=o, cache_read_tokens=r, cache_creation_tokens=c, inclusive_input=True
+        )
+        expected.setdefault(model or "", []).append(cb)
+    covered = set(expected)
+    for (resp, _, _), cb in zip(responses, costs, strict=True):
+        model = _billed(resp)[0] or "unknown"
+        if model not in covered and not (session_billed and model == "unknown"):
+            expected.setdefault(model, []).append(cb)
+    rows = {r["model"]: r for r in folded.model_usage}
+    assert set(rows) == set(expected)
+    for model, cbs in expected.items():
+        assert rows[model]["cost"] == _money([cb.total for cb in cbs if cb.total is not None])
+
+    # The economy is the sum of the rows, component by component; unpriced is None, never 0
+    priced = [cb for cbs in expected.values() for cb in cbs if cb.total is not None]
+    for column, part in (
+        ("cost", "total"),
+        ("cost_uncached_input", "uncached_input"),
+        ("cost_cache_read", "cache_read"),
+        ("cost_cache_write", "cache_creation"),
+        ("cost_output", "output"),
+        ("cache_dividend", "cache_dividend"),
+    ):
+        assert eco[column] == _money([getattr(cb, part) for cb in priced])
+    parts = ("cost_uncached_input", "cost_cache_read", "cost_cache_write", "cost_output")
+    if eco["cost"] is not None:
+        assert eco["cost"] == pytest.approx(sum(eco[p] for p in parts), abs=1e-5)
+    money = [eco[c] for c in ("cost", *parts, "cache_dividend")] + [r["cost"] for r in rows.values()]
+    money += [tm[c] for tm in folded.turn_metrics for c in ("cost", "cumulative_cost")]
+    assert all(m is None or m == round(m, 6) for m in money)  # stored to the micro-dollar
+
+    # A turn costs its responses when every one is priced; the running total counts whatever was priced
+    if session_billed:
+        assert all(tm["cost"] is None and tm["cumulative_cost"] is None for tm in folded.turn_metrics)
+        return
+    running: list[float] = []
+    for tm in folded.turn_metrics:
+        mine = [cb.total for (_, _, turn), cb in zip(responses, costs, strict=True) if turn == tm["turn"]]
+        known = [c for c in mine if c is not None]
+        assert tm["cost"] == (_money(known) if mine and len(known) == len(mine) else None)
+        running += known
+        assert tm["cumulative_cost"] == _money(running)
+    assert eco["cost"] == _money(running)
+
+
+@given(case=_FOLD_ST)
+@settings(max_examples=50, deadline=None)
+def test_fold_search_inputs_come_from_this_sessions_text(case: tuple[Conversation, dict[str, Any]]) -> None:
+    conv, kw = case
+    folded = fold_conversation(conv, **kw)
+    nodes, ids = _walk(conv), [ev["id"] for ev in folded.events]
+    said = {}
+    for at, (kind, node, _, _) in enumerate(nodes):
+        if kind != "tool_call":
+            texts = [t for b in node.content if b.block_type == "text" and (t := extract_text(b.content))]
+            if joined := "\n".join(texts).strip():
+                said[at] = joined
+    assert folded.search_units == tuple(Unit(anchor=ids[at], text=text) for at, text in said.items())
+
+    # Chunks cover whole turns that said something (prompt first, every response), and only their words
+    spoken = {nodes[at][2] for at in said}
+    anchors = [a for ch in folded.search_chunks for a in ch.anchors]
+    assert set(anchors) == {
+        ids[at] for at, (kind, _, turn, _) in enumerate(nodes) if kind != "tool_call" and turn in spoken
+    }
+    assert all(
+        ch.kind == "exchange" and [ids.index(a) for a in ch.anchors] == sorted(map(ids.index, ch.anchors))
+        for ch in folded.search_chunks
+    )
+    # A turn's exchange is its texts in order, a blank line apart; chunks window them at siftd's sizes
+    turns: dict[int, list[str]] = {}
+    for at, text in said.items():
+        turns.setdefault(nodes[at][2], []).append(text)
+    exchanges = [Unit(anchor=str(turn), text="\n\n".join(texts)) for turn, texts in turns.items()]
+    want = window(exchanges, target=256, max=384, overlap=25)
+    assert [ch.text for ch in folded.search_chunks] == [w.text for w in want]
+
+
+def _sized(tokens: int) -> str:
+    """A sentence that ftsvec estimates at exactly ``tokens`` tokens (four characters each)."""
+    return "w" * (4 * tokens - 1) + "."
+
+
+# Sentence sizes on either side of the window's limits: about 256 tokens, never over 384, 25 carried over
+_WINDOW_SIZES = (1, 25, 26, 128, 129, 200, 256, 257, 384, 385)
+
+
+@given(turns=st.lists(st.lists(st.sampled_from(_WINDOW_SIZES), min_size=1, max_size=3), min_size=1, max_size=4))
+@example(turns=[[128], [129]])  # 257 tokens of turns: two windows
+@example(turns=[[256, 128]])  # one turn of 385 tokens: split
+@example(turns=[[200, 26, 200]])  # split, and 26 tokens is more than the carry-over
+@settings(max_examples=60, deadline=None)
+def test_fold_windows_turns_at_256_tokens_never_over_384_with_25_carried(turns: list[list[int]]) -> None:
+    texts = [" ".join(map(_sized, sizes)) for sizes in turns]
+    stamp = "2026-03-01T10:00:00Z"
+    prompts = [Prompt(stamp, content=[ContentBlock("text", {"text": t})]) for t in texts]
+    conv = Conversation("sess-w", HarnessInfo("codex_cli"), stamp, prompts=prompts)
+    folded = fold_conversation(conv, harness="codex_cli", harness_source="openai", pricing=_PRICING)
+    want = window([Unit(anchor=str(i), text=t) for i, t in enumerate(texts)], target=256, max=384, overlap=25)
+    assert [ch.text for ch in folded.search_chunks] == [w.text for w in want]
+
+
+@given(case=_FOLD_ST)
+@example(case=_CLAUDE_SUBAGENT)
+@settings(max_examples=50, deadline=None)
+def test_fold_links_at_most_one_parent_per_relation(case: tuple[Conversation, dict[str, Any]]) -> None:
+    conv, kw = case
+    harness, path_key = kw["harness"], _opt(kw, "path_key")
+    folded = fold_conversation(conv, **kw)
+    kinds = [ln["kind"] for ln in folded.links]
+    assert kinds == sorted(set(kinds), key=lambda k: (k not in CONTAINMENT_KINDS, k))  # where it ran, then the rest
+    assert folded.catalog["parent_kind"] == (kinds[0] if kinds else None)
+    assert folded.catalog["parent_id"] is None
+    # A subagent with no stated parent: a claude_code "<session>::agent::<agent>" id names it, else the path's parent
+    implied = None
+    if harness == "claude_code" and "::agent::" in conv.external_id:
+        implied = conv.external_id.split("::agent::", 1)[0]
+    elif path_key is not None and path_key.parent:
+        implied = f"{harness}::{path_key.parent}"
+    for kind in {ln.kind for ln in conv.lineage} | {"subagent"}:
+        stated = conv.parent(kind)  # the first link of a kind wins
+        parent, anchor = (stated.parent, stated.anchor) if stated else (implied if kind == "subagent" else None, None)
+        want = {"kind": kind, "parent_external_id": parent, "parent_session_id": None, "anchor": anchor}
+        assert [ln for ln in folded.links if ln["kind"] == kind] == (
+            [{"session_id": folded.session_id, **want}] if parent else []
+        )
+
+
+@given(case=_FOLD_ST)
+@example(case=_FRACTIONS_SORT_BEFORE_WHOLES)
+@settings(max_examples=50, deadline=None)
+def test_fold_times_never_run_backwards(case: tuple[Conversation, dict[str, Any]]) -> None:
+    conv, kw = case
+    folded = fold_conversation(conv, **kw)
+    cat, nodes, events = folded.catalog, _walk(conv), folded.events
+    start = safe_utc_z(conv.started_at) or _EPOCH
+    assert (cat["started_at"], cat["ended_at"]) == (start, safe_utc_z(conv.ended_at))
+    if cat["ended_at"] is None:
+        assert cat["duration_ms"] is None
+    else:
+        assert cat["duration_ms"] == max(0, round((to_utc(cat["ended_at"]) - to_utc(start)).total_seconds() * 1000))
+
+    # An unreadable stamp is the parent's: a response takes its prompt's (or the start), a call its response's
+    for ev, (_, node, _, parent) in zip(events, nodes, strict=True):
+        assert ev["timestamp"] == (
+            safe_utc_z(node.timestamp) or (events[parent]["timestamp"] if parent is not None else start)
+        )
+
+    # A turn spans from its prompt (else its first stamp) to its last stamp or tool completion, never backwards
+    for tm in folded.turn_metrics:
+        mine = [(ev, node) for ev, (_, node, turn, _) in zip(events, nodes, strict=True) if turn == tm["turn"]]
+        later = [to_utc(ev["timestamp"]) for ev, _ in mine if ev["kind"] != "prompt"]
+        later += [
+            to_utc(c)
+            for ev, n in mine
+            if ev["kind"] == "tool_call" and (c := safe_utc_z(n.attributes.get("completed_at")))
+        ]
+        prompt = [to_utc(ev["timestamp"]) for ev, _ in mine if ev["kind"] == "prompt"]
+        begin = prompt[0] if prompt else min(later)
+        assert tm["started_at"] == _spell(begin, "z")
+        if not later:
+            assert tm["ended_at"] is None and tm["duration_ms"] is None
+            continue
+        end = max(begin, *later)
+        assert (tm["ended_at"], tm["duration_ms"]) == (_spell(end, "z"), round((end - begin).total_seconds() * 1000))
+
+
+def _respelled(conv: Conversation, how: str) -> Conversation:
+    """``conv`` with every readable timestamp spelled ``how``."""
+
+    def spell(stamp: str | None) -> str | None:
+        return _spell(moment, how) if (moment := safe_instant(stamp)) is not None else stamp
+
+    def call(tc: ToolCall) -> ToolCall:
+        attrs = {k: (spell(v) if k == "completed_at" else v) for k, v in tc.attributes.items()}
+        return replace(tc, timestamp=spell(tc.timestamp), attributes=attrs)
+
+    def resp(r: Response) -> Response:
+        return replace(r, timestamp=spell(r.timestamp), tool_calls=[call(tc) for tc in r.tool_calls])
+
+    return replace(
+        conv,
+        started_at=spell(conv.started_at),
+        ended_at=spell(conv.ended_at),
+        preamble=[resp(r) for r in conv.preamble],
+        prompts=[
+            replace(p, timestamp=spell(p.timestamp), responses=[resp(r) for r in p.responses]) for p in conv.prompts
+        ],
+    )
+
+
+@given(case=_FOLD_ST, a=st.sampled_from(_CANONICAL_SPELLINGS), b=st.sampled_from(_CANONICAL_SPELLINGS))
+@settings(max_examples=40, deadline=None)
+def test_fold_depends_on_instants_not_their_spelling(case: tuple[Conversation, dict[str, Any]], a: str, b: str) -> None:
+    conv, kw = case
+    assert fold_conversation(_respelled(conv, a), **kw) == fold_conversation(_respelled(conv, b), **kw)
+
+
+def _primary_model(conv: Conversation) -> str | None:
+    """The model a session used most (ties: the least name); without one, its session snapshot's largest model."""
+    named = Counter(
+        m
+        for r in [*conv.preamble, *(r for p in conv.prompts for r in p.responses)]
+        if (m := parse_model_name(r.model)[0])
+    )
+    if named:
+        return min(named, key=lambda m: (-named[m], m))
+    if conv.session_usage:
+        top = min(conv.session_usage, key=lambda s: (-((s.input_tokens or 0) + (s.output_tokens or 0)), s.model))
+        return parse_model_name(top.model)[0]
+    return None
+
+
+@given(case=_FOLD_ST)
+@example(case=_ONE_NAMED_ONE_NOT)
+@settings(max_examples=50, deadline=None)
+def test_fold_catalog_describes_the_conversation(case: tuple[Conversation, dict[str, Any]]) -> None:
+    conv, kw = case
+    harness = kw["harness"]
+    folded = fold_conversation(conv, **kw)
+    cat = folded.catalog
+    sid = canonical_sid(harness, conv.external_id, path_key=_opt(kw, "path_key"))
+    ref = session_ref(harness, sid)
+    assert (folded.session_id, folded.canonical_ref, cat["id"], cat["canonical_ref"], cat["sid"]) == (
+        session_id(ref),
+        ref,
+        session_id(ref),
+        ref,
+        sid,
+    )
+    assert (cat["harness"], cat["harness_source"], cat["external_id"]) == (
+        harness,
+        kw["harness_source"],
+        conv.external_id,
+    )
+    for name in ("source_kind", "source_device", "source_ref", "cache_key", "erased_lines"):
+        assert cat[name] == _opt(kw, name)
+    assert cat["branch"] == ((conv.branch or _opt(kw, "fallback_branch") or "").strip() or None)
+
+    raw_ws = (conv.workspace_path or "").strip()
+    ws = normalize_workspace_path(raw_ws) if raw_ws else None
+    assert (cat["workspace_path"], cat["workspace_id"]) == (ws, ws and workspace_id(ws))
+    assert folded.workspace == (
+        ws
+        and {
+            "id": workspace_id(ws),
+            "path": ws,
+            "name": PurePosixPath(ws).name or "/",
+            "git_remote": _opt(kw, "git_remote"),
+            "first_seen_at": cat["started_at"],
+            "last_seen_at": cat["ended_at"] or cat["started_at"],
+        }
+    )
+
+    # The opening is the person's words in the first prompt text there is
+    first = next(
+        (
+            raw
+            for p in conv.prompts
+            for b in p.content
+            if b.block_type == "text" and (raw := extract_text(b.content)).strip()
+        ),
+        None,
+    )
+    assert cat["opening"] == (cut_line(person_opening(first[:OPENING_WINDOW]), OPENING_CHARS) if first else "")
+    desc = " ".join((conv.attributes.get("agent_description") or "").split())
+    assert (cat["agent_type"], cat["agent_description"]) == (
+        conv.attributes.get("subagent_type"),
+        cut_line(desc, 200) if desc else None,
+    )
+
+    responses = [*conv.preamble, *(r for p in conv.prompts for r in p.responses)]
+    unnamed = sum(not parse_model_name(r.model)[0] for r in responses)
+    named = Counter(m for r in responses if (m := parse_model_name(r.model)[0]))
+    if not named or max(named.values()) >= unnamed:  # the rest is test_fold_catalog_model_is_the_most_used_named_model
+        assert cat["model"] == _primary_model(conv)
+
+
+def _one_turn(responses: list[Response] | None = None, prompt_ids: list[str | None] | None = None) -> FoldedSession:
+    stamp = "2026-03-01T10:00:00Z"
+    prompts = [Prompt(stamp, external_id=p) for p in (prompt_ids or [None])]
+    prompts[0].responses = responses or []
+    conv = Conversation("sess-1", HarnessInfo("codex_cli"), stamp, prompts=prompts)
+    return fold_conversation(conv, harness="codex_cli", harness_source="openai", pricing=_PRICING)
+
+
+@given(
+    usage=st.lists(_SESSION_USAGE_ST, min_size=1, max_size=4),
+    models=st.lists(st.none(), max_size=2),
+    unallocated=st.booleans(),
+)
+@example(
+    usage=[SessionModelUsage("gpt-5", None, 5), SessionModelUsage("claude-sonnet-4-5", 5, 0)],
+    models=[],
+    unallocated=False,
+)  # a tie: no count is no tokens
+@settings(max_examples=60, deadline=None)
+def test_fold_catalog_model_without_a_named_response_is_the_largest_session_model(
+    usage: list[SessionModelUsage], models: list[None], unallocated: bool
+) -> None:
+    stamp = "2026-03-01T10:00:00Z"
+    conv = Conversation(
+        "sess-1",
+        HarnessInfo("copilot_cli"),
+        stamp,
+        prompts=[Prompt(stamp, responses=[Response(stamp, model=m) for m in models])],
+        session_usage=usage,
+        attributes={UNALLOCATED_SESSION_USAGE_ATTRIBUTE: "1"} if unallocated else {},
+    )
+    folded = fold_conversation(conv, harness="copilot_cli", harness_source="github", pricing=_PRICING)
+    largest = min(usage, key=lambda s: (-((s.input_tokens or 0) + (s.output_tokens or 0)), s.model))
+    assert folded.catalog["model"] == _primary_model(conv) == parse_model_name(largest.model)[0]
+
+
+@pytest.mark.xfail(strict=True, reason="model-less responses are counted as a model, so they can outvote named ones")
+@given(models=st.lists(_MODEL_ST, max_size=6))
+@example(models=[None, None, "gpt-5"])
+@settings(max_examples=40, deadline=None)
+def test_fold_catalog_model_is_the_most_used_named_model(models: list[str | None]) -> None:
+    responses = [Response("2026-03-01T10:00:01Z", model=m) for m in models]
+    named = Counter(m for r in responses if (m := parse_model_name(r.model)[0]))
+    assert _one_turn(responses).catalog["model"] == (min(named, key=lambda m: (-named[m], m)) if named else None)
+
+
+@pytest.mark.xfail(strict=True, reason="a repeat is keyed native:<id>#<n>, which can be another event's own key")
+@given(prompt_ids=st.lists(st.sampled_from(["a", "a#1", "a#2", None]), min_size=1, max_size=5))
+@example(prompt_ids=["a", "a#2", "a"])
+@settings(max_examples=40, deadline=None)
+def test_fold_event_ids_are_distinct_whatever_the_external_ids(prompt_ids: list[str | None]) -> None:
+    ids = [ev["id"] for ev in _one_turn(prompt_ids=prompt_ids).events]
+    assert len(set(ids)) == len(ids)
+
+
+# --- The index's pure rules ---------------------------------------------------------------------------------------
+
+_ANY_MOMENT_ST = st.datetimes(
+    min_value=datetime(1990, 1, 1),
+    max_value=datetime(2100, 1, 1),
+    timezones=st.sampled_from([UTC, timezone(timedelta(hours=-6)), _EAST]) | st.none(),
+)
+
+
+@given(moment=_ANY_MOMENT_ST, how=st.sampled_from(_CANONICAL_SPELLINGS))
+@settings(max_examples=150)
+def test_utc_formatting_round_trips_and_is_idempotent(moment: datetime, how: str) -> None:
+    utc = moment.replace(tzinfo=UTC) if moment.tzinfo is None else moment.astimezone(UTC)  # naive means UTC
+    text = format_utc_z(moment)
+    assert text == _spell(utc, "z")  # the canonical spelling: Z, and no trailing zeros
+    assert format_utc_z(utc.astimezone(_EAST)) == text
+    assert format_utc_z(text) == safe_utc_z(text) == text  # idempotent on its own output
+    spelled = _spell(utc, how)
+    for parsed in (to_utc(text), to_utc(spelled), safe_instant(spelled)):
+        assert parsed == utc and parsed is not None and parsed.utcoffset() == timedelta(0)
+    assert format_utc_z(spelled) == safe_utc_z(spelled) == text  # every readable spelling of an instant
+    for blank in (None, "", "  "):
+        assert format_utc_z(blank) is None and safe_utc_z(blank) is None and safe_instant(blank) is None
+    for junk in ("soon", "2026-13-01T10:00:00", "10:00"):
+        assert safe_utc_z(junk) is None and safe_instant(junk) is None
+        with pytest.raises(ValueError):
+            to_utc(junk)
+
+
+@pytest.mark.xfail(
+    strict=True, reason="format_utc_z returns any Z-shaped string unchecked, canonical or not, real or not"
+)
+@given(text=st.one_of(_READABLE_STAMP_ST, st.sampled_from(["2026-02-30T10:00:00Z", "2026-03-01T25:00:00Z"])))
+@example(text="2026-03-01T10:00:00.000Z")
+@example(text="2026-02-30T10:00:00Z")
+def test_safe_utc_z_gives_the_one_spelling_of_a_real_instant(text: str) -> None:
+    moment = safe_instant(text)
+    assert safe_utc_z(text) == (None if moment is None else _spell(moment, "z"))
+
+
+_MODEL_PART_ST = st.sampled_from(
+    [
+        *("claude-", "gpt-", "gemini-", "codex-", "o", "-", ".", " ", "x"),
+        *("opus", "sonnet", "haiku", "fable", "pro", "flash", "flash-lite", "ultra", "-preview", "-customtools"),
+        *("3", "4", "5", "2.5", "20250929"),
+    ]
+)
+
+
+@given(
+    raw=st.lists(_MODEL_PART_ST, max_size=7).map("".join),
+    family=st.sampled_from(["opus", "sonnet", "haiku", "fable"]),
+    tier=st.sampled_from(["pro", "flash", "flash-lite", "ultra"]),
+    major=st.integers(0, 12),
+    minor=st.integers(0, 12),
+)
+@settings(max_examples=200)
+def test_parse_model_name_is_idempotent_on_its_own_names(
+    raw: str, family: str, tier: str, major: int, minor: int
+) -> None:
+    name, creator = parse_model_name(raw)
+    assert (name is None) == (not raw.strip()) and parse_model_name(f" {raw}\t") == (name, creator)
+    assert name is None or parse_model_name(name)[0] == name
+    assert creator in (None, "anthropic", "openai", "google")
+    prefix = {"anthropic": ("claude-",), "google": ("gemini-",), "openai": ("gpt-", "o", "codex-")}
+    assert creator is None or name is not None and name.startswith(prefix[creator])
+    # The dated, dotted and dashed spellings of one Claude model name it one way; Gemini drops a plain -preview
+    plain = f"claude-{family}-{major}-{minor}"
+    for spelling in (f"{plain}-20250929", f"claude-{family}-{major}.{minor}", plain):
+        assert parse_model_name(spelling) == (plain, "anthropic")
+    assert parse_model_name(f"claude-{family}-{major}") == (f"claude-{family}-{major}", "anthropic")
+    assert parse_model_name(f"claude-{major}-{minor}-{family}-20250929") == (
+        f"claude-{major}-{minor}-{family}",
+        "anthropic",
+    )
+    assert parse_model_name(f"claude-{major}-{family}-20250929") == (f"claude-{major}-{family}", "anthropic")
+    assert parse_model_name(f"claude-{family}") == (f"claude-{family}", None)
+    gemini = f"gemini-{major}.{minor}-{tier}"
+    assert parse_model_name(f"{gemini}-preview") == parse_model_name(gemini) == (gemini, "google")
+    assert parse_model_name(f"{gemini}-preview-customtools") == (f"{gemini}-preview-customtools", "google")
+    assert parse_model_name(f"{gemini}-exp") == (f"{gemini}-exp", None)
+    assert parse_model_name(f"gpt-{major}.{minor}-mini") == (f"gpt-{major}.{minor}-mini", "openai")
+    assert parse_model_name(f"o{major}-mini") == (f"o{major}-mini", "openai")
+
+
+@pytest.mark.xfail(strict=True, reason="a dated Claude 3 name maps to a name that no longer says its maker")
+@given(raw=st.lists(_MODEL_PART_ST, max_size=7).map("".join))
+@example(raw="claude-3-5-haiku-20241022")
+def test_parse_model_name_keeps_the_maker_of_its_own_names(raw: str) -> None:
+    name, creator = parse_model_name(raw)
+    assert name is None or parse_model_name(name) == (name, creator)
+
+
+@given(text=st.text(alphabet=" ab…\n", max_size=14), limit=st.integers(1, 10))
+@settings(max_examples=150)
+def test_cut_line_fits_and_keeps_a_prefix(text: str, limit: int) -> None:
+    cut = cut_line(text, limit)
+    assert len(cut) <= limit
+    if len(text) <= limit:
+        assert cut == text
+    else:
+        assert cut.endswith("…") and text.startswith(cut[:-1]) and cut[:-1] == cut[:-1].rstrip()
+    assert cut_line(text) == cut_line(text, OPENING_CHARS)
+
+
+@given(
+    harness=st.sampled_from([h.name for h in HARNESSES] + ["nonesuch"]),
+    raw=st.sampled_from(sorted({n for h in HARNESSES for kv in h.tool_aliases.items() for n in kv}) + ["", "zork"])
+    | st.none(),
+)
+@settings(max_examples=150)
+def test_canonical_tool_name_is_the_harness_alias_and_idempotent(harness: str, raw: str | None) -> None:
+    aliases = next((h.tool_aliases for h in HARNESSES if h.name == harness), {})
+    canon = canonical_tool_name(harness, raw)
+    assert canon == (aliases.get(raw, raw) if raw else "unknown")
+    assert canonical_tool_name(harness, canon) == canon
+
+
+_JSON_KEYS = ("text", "thinking", "id", "tool_use_id", "call_id", "content", "output", "result")
+_JSON_ST = st.recursive(
+    st.none() | st.booleans() | st.integers() | st.floats(allow_nan=False, allow_infinity=False) | st.text(max_size=6),
+    lambda kids: st.lists(kids, max_size=3)
+    | st.dictionaries(
+        st.sampled_from([*_JSON_KEYS, "subject", "command", "cmd", "path"]) | st.text(max_size=3), kids, max_size=4
+    ),
+    max_leaves=8,
+)
+
+
+def _rendered(val: Any) -> str:
+    """How a tool result's value reads: text as is, an object by its text, a list line by line, else as JSON or str."""
+    if isinstance(val, str):
+        return val
+    if isinstance(val, dict):
+        return val["text"] if isinstance(val.get("text"), str) else dump_json(val)
+    if isinstance(val, list):
+        return "\n".join(
+            x if isinstance(x, str) else (str(x["text"]) if isinstance(x, dict) and "text" in x else dump_json(x))
+            for x in val
+        )
+    return str(val)
+
+
+_SCALAR_ST = st.none() | st.booleans() | st.integers() | st.text(max_size=6)
+# A content block as a decoder hands it over: any JSON under the keys extractors read; subject and description scalar
+_BLOCK_DICT_ST = st.fixed_dictionaries(
+    {}, optional={**dict.fromkeys(_JSON_KEYS, _JSON_ST), "subject": _SCALAR_ST, "description": _SCALAR_ST}
+)
+
+
+@given(block=_BLOCK_DICT_ST, raw=_JSON_ST | _JSON_ST.map(json.dumps))  # JSON as decoded, or still as text
+@example(block={"text": "said"}, raw="[1]")  # a text block thinks its text
+@example(block={"call_id": "c1", "content": [{"text": "line"}, {"x": 1}, "more"]}, raw="")
+@settings(max_examples=200)
+def test_block_extractors_read_documented_keys_as_decoded_or_stored(block: dict[str, Any], raw: Any) -> None:
+    stored = dump_json(block)
+    assert json.loads(stored) == block and dump_json(dict(reversed(block.items()))) == stored
+    assert stored == json.dumps(block, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    text = next((block[k] for k in ("text",) if isinstance(block.get(k), str)), None)
+    thinking = next((block[k] for k in ("thinking", "text") if isinstance(block.get(k), str)), None)
+    if thinking is None and ("subject" in block or "description" in block):
+        s, d = block.get("subject"), block.get("description")
+        thinking = f"{s}: {d}" if s and d else str(d or s or "")
+    result_key = next((k for k in ("text", "content", "output", "result") if k in block), None)
+    use_id = next(
+        (block[k] for k in ("id", "tool_use_id", "call_id") if isinstance(block.get(k), str) and block[k]), None
+    )
+    for value, seen, otherwise in ((block, block, ""), (stored, json.loads(stored), stored)):
+        # (a stored block with nothing to read reads as itself)
+        assert extract_text(value) == (otherwise if text is None else text)
+        assert extract_thinking(value) == (otherwise if thinking is None else thinking)
+        assert extract_tool_result(value) == (otherwise if result_key is None else _rendered(seen[result_key]))
+        assert extract_tool_use_id(value) == use_id
+    # Anything else: a string that is not a JSON object is its own text, and the rest reads as nothing
+    try:
+        is_object = isinstance(json.loads(raw), dict) if isinstance(raw, str) else isinstance(raw, dict)
+    except ValueError:
+        is_object = False
+    if not is_object:
+        own = raw if isinstance(raw, str) else ""
+        assert extract_text(raw) == extract_thinking(raw) == extract_tool_result(raw) == own
+        assert extract_tool_use_id(raw) is None
+    assert json.loads(dump_json(raw)) == raw
+
+
+@pytest.mark.xfail(strict=True, reason="a list item's non-string text is rendered by str(): key order and repr leak in")
+@given(block=_BLOCK_DICT_ST)
+@example(block={"content": [{"text": {"b": None, "a": None}}]})
+@settings(max_examples=50)
+def test_a_tool_result_reads_the_same_decoded_or_stored(block: dict[str, Any]) -> None:
+    assert extract_tool_result(block) == extract_tool_result(dump_json(block))
+
+
+@given(
+    inputs=st.dictionaries(
+        st.sampled_from(["file_path", "path", "Path", "other"]),
+        st.sampled_from(
+            [
+                "/abs/a.py",
+                "/abs/dir/",
+                "/",
+                "//",
+                "  /abs/c.py ",
+                "src/a.py",
+                "./a/../b.py",
+                "docs/APPENDIX",
+                "   ",
+                "",
+                7,
+            ]
+        ),
+    ),
+    workspace=st.sampled_from([None, "", "/ws", "/ws/", "rel"]),
+    tool=st.sampled_from(["shell.execute", "skill.invoke", "file.read", "mcp__siftd__search"]),
+    raw=_JSON_ST,
+)
+@settings(max_examples=200)
+def test_tool_input_rules_are_total_and_name_absolute_paths(
+    inputs: dict[str, Any], workspace: str | None, tool: str, raw: Any
+) -> None:
+    named = next(
+        (v.strip() for k in ("file_path", "path", "Path") if isinstance(v := inputs.get(k), str) and v.strip()), None
+    )
+    if named is None:
+        want = None
+    elif named.startswith("/"):
+        want = PurePosixPath(named)
+    else:
+        want = PurePosixPath(workspace) / named if workspace and workspace.startswith("/") else None
+    got = extract_file_path(inputs, workspace_path=workspace)
+    assert (got is None) == (want is None)
+    if got is not None:
+        assert got.startswith("/") and (got == "/" or not got.endswith("/"))
+        assert PurePosixPath(got) == want or (got == "/" and str(want) == "//")
+    # Total on whatever a decoder hands over
+    for value in (raw, {"command": raw}, {"cmd": raw, "skill": raw, "file_path": raw}, None):
+        mapping = value if isinstance(value, dict) else None
+        assert extract_file_path(value) is None or str(extract_file_path(value)).startswith("/")
+        assert shell_tag_for_call(tool, mapping) in AUTO_TAG_VOCABULARY | {None}
+        assert is_derivative_tool_call(tool, mapping) in (True, False)
+
+
+@given(
+    days=st.integers(0, 2000),
+    moment=st.datetimes(
+        min_value=datetime(2000, 1, 2),
+        max_value=datetime(2099, 12, 30),
+        timezones=st.sampled_from([UTC, timezone(timedelta(hours=-6)), _EAST]),
+    ),
+    later=st.timedeltas(min_value=timedelta(0), max_value=timedelta(days=3)),
+    pad=st.sampled_from(["", " ", "\t"]),
+)
+@settings(max_examples=150)
+def test_parse_date_bound_accepts_its_forms_in_time_order(
+    days: int, moment: datetime, later: timedelta, pad: str
+) -> None:
+    today = date.today()
+    assert parse_date_bound(None) is None and parse_date_bound("") is None and parse_date_bound(pad + " ") is None
+    assert parse_date_bound(f"{pad}Today{pad}") == today.isoformat()
+    assert parse_date_bound("YESTERDAY") == (today - timedelta(days=1)).isoformat()
+    assert parse_date_bound(f"{pad}{days}d") == (today - timedelta(days=days)).isoformat()
+    assert parse_date_bound(f"{days}W") == (today - timedelta(weeks=days)).isoformat()
+    assert parse_date_bound(f"{days + 1}d") < parse_date_bound(f"{days}d")  # type: ignore[operator]
+    day = moment.date().isoformat()
+    assert parse_date_bound(day) == day
+    stamp = parse_date_bound(moment.isoformat())
+    assert stamp == moment.astimezone(UTC).replace(tzinfo=None).isoformat(timespec="seconds")
+    assert parse_date_bound(moment.isoformat(sep=" ", timespec="minutes")) == stamp[:16] + ":00"  # type: ignore[index]
+    assert parse_date_bound((moment + later).isoformat()) >= stamp  # type: ignore[operator]
+    for junk in ("not-a-date", "7x", "d7", "2026/01/15", "2026-1-5", "2026-02-30", "99999999999d", "4000000d"):
+        with pytest.raises(ValueError):
+            parse_date_bound(junk)
+
+
+_PLAIN_ST = st.lists(st.sampled_from(["fix", "the", "café", "x.y", "(ok)", "…", "Caveats"]), max_size=4).flatmap(
+    lambda ws: st.sampled_from([" ", "  ", "\n", "\t "]).map(lambda sep: sep.join(ws))
+)
+_INJECTED_TAGS = (
+    "system-reminder",
+    "local-command-stdout",
+    "local-command-stderr",
+    "local-command-caveat",
+    "bash-stdout",
+    "bash-stderr",
+    "user-prompt-submit-hook",
+    "tools-used-before-summary",
+    "command-message",
+)
+_CAVEAT = (
+    "Caveat: The messages below were generated by the user while running local commands. DO NOT respond to these "
+    "messages or otherwise consider them in your response unless the user explicitly asks you to. "
+)
+
+
+@given(
+    plain=_PLAIN_ST,
+    args=_PLAIN_ST,
+    tag=st.sampled_from(_INJECTED_TAGS),
+    name=st.sampled_from(["review", "/review", "", "  "]),
+    junk=_PLAIN_ST,
+)
+@settings(max_examples=150)
+def test_person_opening_strips_harness_wrapping(plain: str, args: str, tag: str, name: str, junk: str) -> None:
+    def said(text: str) -> str:
+        words = " ".join(text.split())
+        return "" if not words.replace("…", "").strip() else words
+
+    assert person_opening(plain) == said(plain)
+    out = person_opening(f"<{tag}>{junk}</{tag}>{plain}<IMAGE src='a.png'></image>")
+    assert out == said(plain) and out == " ".join(out.split())
+    assert person_opening(f"{plain}<{tag.upper()} id='1'>{junk}") == said(plain)  # an unclosed block runs to the end
+    assert person_opening(_CAVEAT + plain) == said(plain)
+    assert person_opening(f"[Workflow harness — v1] {junk} Task text follows: {plain}") == said(plain)
+    assert person_opening(f"[Workflow harness - v2] {junk}") == ""
+    cmd = name.strip()
+    prefix = cmd if cmd.startswith("/") or not cmd else f"/{cmd}"
+    wrapped = f"<command-message>m</command-message><command-name>{name}</command-name>"
+    assert person_opening(f"{wrapped}<command-args>{args}</command-args>{plain}") == said(f"{prefix} {args} {plain}")
+    assert person_opening(f"{wrapped}{plain}") == said(f"{prefix} {plain}")
+    assert person_opening(f"<command-args>{args}</command-args>{plain}") == said(f"{args} {plain}")
+    assert person_opening(f"<bash-input> {args} </bash-input><bash-stdout>{junk}</bash-stdout>") == said(
+        f"!{args.strip()}"
+    )
+
+
+@given(harness=st.sampled_from([None, "", "codex_cli"]), shell=st.integers(0, 2500), unnamed=st.integers(0, 2500))
+@example(harness=None, shell=1, unnamed=1)  # one of each: no plural
+@settings(max_examples=100)
+def test_unrecorded_file_note_counts_each_way(harness: str | None, shell: int, unnamed: int) -> None:
+    assume(shell or unnamed)
+    head, ways = unrecorded_file_note(harness, shell, unnamed).split(" worked through ")
+    assert head == f"which files it touched is not recorded: {harness or 'its harness'}"
+    want = [f"{shell:,} shell command" + ("" if shell == 1 else "s")] if shell else []
+    if unnamed:
+        want.append(
+            f"{unnamed:,} file call that names no path" if unnamed == 1 else f"{unnamed:,} file calls that name no path"
+        )
+    assert ways.split(" and ") == want
+
+
+_SHELL_COMMANDS = {
+    "pytest tests/ -q": "test",
+    "npm test": "test",
+    "ruff check src": "lint",
+    "uv run ty check": "lint",
+    "git status -sb": "vcs",
+    "rg pattern src/": "search",
+    "cat f | grep needle": "search",
+    "ls -la": "file",
+    "echo hi | wc -l": "file",
+    "curl -s https://x": "remote",
+    "sqlite3 index.db .tables": "db",
+    "docker compose ps": "infra",
+    "claude --version": "ai",
+    "python3 s.py": "python",
+    "uv run python -c 1": "python",
+    "npm run build": "node",
+    "uv sync": "package",
+    "echo hello": "shell",
+    "zork --flag": None,
+    "": None,
+    "   ": None,
+}
+_SIFTD_READS = [p + t for p in ("mcp__siftd__", "siftd_") for t in ("search", "list_conversations", "show")]
+
+
+@given(
+    cmd=st.sampled_from(sorted(_SHELL_COMMANDS)),
+    workdir=st.sampled_from(["repo", "/tmp/a b"]),
+    key=st.sampled_from(["command", "cmd"]),
+    tool=st.sampled_from(["shell.execute", "skill.invoke", "file.read", *_SIFTD_READS]),
+    asks=st.sampled_from(["", "siftd search x", "siftd query -n 5", "siftd ask why", "siftd show"]),
+    skill=st.sampled_from(["siftd", "other", None]),
+)
+@settings(max_examples=150)
+def test_shell_commands_tag_by_category_and_siftd_reads_are_derivative(
+    cmd: str, workdir: str, key: str, tool: str, asks: str, skill: str | None
+) -> None:
+    category = _SHELL_COMMANDS[cmd]
+    assert categorize_shell_command(cmd) == category
+    if not cmd.startswith("uv "):  # see test_a_leading_cd_does_not_change_the_shell_category
+        assert categorize_shell_command(f"cd {workdir} && {cmd}") == category
+    tag = f"{SHELL_TAG_PREFIX}{category}" if category else None
+    assert tag is None or tag in AUTO_TAG_VOCABULARY
+    assert shell_tag_for_call(SHELL_TOOL, {key: cmd}) == tag
+    assert shell_tag_for_call(tool, {key: cmd}) == (tag if tool == SHELL_TOOL else None)
+    assert shell_tag_for_call(SHELL_TOOL, {key: 7}) is None and shell_tag_for_call(SHELL_TOOL, None) is None
+    inputs = {key: f"{cmd} && {asks}".strip(), **({"skill": skill} if skill else {})}
+    reads_siftd = any(p in asks for p in ("siftd ask", "siftd query", "siftd search"))
+    assert is_derivative_tool_call(tool, inputs) == (
+        tool in _SIFTD_READS or (tool == SHELL_TOOL and reads_siftd) or (tool == "skill.invoke" and skill == "siftd")
+    )
+    assert is_derivative_tool_call(tool, {}) == is_derivative_tool_call(tool, None) == (tool in _SIFTD_READS)
+
+
+@pytest.mark.xfail(
+    strict=True, reason="the `cd <dir> &&` prefix is dropped for the first word only, not for ^-anchored rules"
+)
+@given(cmd=st.sampled_from(sorted(_SHELL_COMMANDS)))
+@example(cmd="uv sync")
+def test_a_leading_cd_does_not_change_the_shell_category(cmd: str) -> None:
+    assert categorize_shell_command(f"cd repo && {cmd}") == categorize_shell_command(cmd)
