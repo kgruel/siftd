@@ -131,31 +131,31 @@ def compute_source_fingerprint(
 
 def scan_vault_fingerprints(
     vault_dir: Path | None,
-) -> tuple[Vault | None, dict[str, tuple[Harness, Address]], dict[str, str]] | None:
-    """Scan every primary vault source and return ``(vault, addrs_by_key, fingerprints_by_key)``."""
+) -> tuple[Vault | None, dict[str, tuple[Harness, Address, Generation]], dict[str, str]] | None:
+    """Scan every primary vault source once and return ``(vault, sources_by_key, fingerprints_by_key)``."""
     if vault_dir is None or not (vault_dir / "vault.json").is_file():
         return None, {}, {}
     vault = Vault(vault_dir, vault_device_name())
-    side_by_parent = collect_side_sources(vault)
-    current_addrs: dict[str, tuple[Harness, Address]] = {}
+    try:
+        scanned_sources = cap_vault.scan_vault_sources(vault, harnesses=HARNESSES)
+    except VaultError:
+        return None
+    current_sources: dict[str, tuple[Harness, Address, Generation]] = {}
     current_fps: dict[str, str] = {}
-    for harness in HARNESSES:
-        addrs = sorted(
-            cap_vault.list_primary_sources(vault, harness),
-            key=lambda a: (a.device, a.source, a.generation or 0),
+    for item in scanned_sources:
+        gen = item.generation
+        fp = source_fingerprint(
+            primary_input_key=gen.input_key,
+            primary_path=gen.path,
+            primary_terminated=gen.terminated,
+            primary_generation=gen.address.generation,
+            facts_input_key=item.facts_generation.input_key if item.facts_generation is not None else None,
+            side_input_keys=[(sgen.address.source, sgen.input_key) for _, sgen in item.side_generations],
         )
-        for addr in addrs:
-            try:
-                gen = vault.generation(addr)
-            except VaultError:
-                return None
-            fp = compute_source_fingerprint(vault, addr, gen, side_by_parent.get((addr.device, addr.source), ()))
-            if fp is None:
-                return None
-            key = source_key(addr.device, addr.source)
-            current_addrs[key] = (harness, addr)
-            current_fps[key] = fp
-    return vault, current_addrs, current_fps
+        key = source_key(item.address.device, item.address.source)
+        current_sources[key] = (item.harness, item.address, gen)
+        current_fps[key] = fp
+    return vault, current_sources, current_fps
 
 
 def fold_conversations(
@@ -183,10 +183,21 @@ def fold_conversations(
         )
 
 
-def decode_vault_source(vault: Vault, harness: Harness, addr: Address, pricing: PricingTable) -> DecodedVaultSource:
+def decode_vault_source(
+    vault: Vault,
+    harness: Harness,
+    addr: Address,
+    pricing: PricingTable,
+    *,
+    generation: Generation | None = None,
+) -> DecodedVaultSource:
     """Reconstruct one primary vault source, classify erasure, and return a lazy session iterator."""
     try:
-        env = cap_vault.reconstruct_bundle(vault, harness, addr, tail=False)
+        env = (
+            cap_vault.reconstruct_bundle(vault, harness, addr, tail=False, generation=generation)
+            if generation is not None
+            else cap_vault.reconstruct_bundle(vault, harness, addr, tail=False)
+        )
     except VaultError as exc:
         if exc.code == "erased":
             return DecodedVaultSource("erased", erased_refs_for(harness.name, addr.source), None, iter(()))

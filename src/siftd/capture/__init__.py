@@ -8,6 +8,7 @@ from siftd.capture.vault import (
     DecodedEnvelope,
     ErasedPolicy,
     HostFacts,
+    ScannedSource,
     capture_all,
     capture_source,
     collect_host_facts,
@@ -16,6 +17,7 @@ from siftd.capture.vault import (
     list_primary_sources,
     primary_source_name,
     reconstruct_bundle,
+    scan_vault_sources,
     source_id_for,
     sync_lock,
 )
@@ -26,6 +28,7 @@ __all__ = [
     "DecodedEnvelope",
     "ErasedPolicy",
     "HostFacts",
+    "ScannedSource",
     "capture_all",
     "capture_source",
     "collect_host_facts",
@@ -34,6 +37,7 @@ __all__ = [
     "list_primary_sources",
     "primary_source_name",
     "reconstruct_bundle",
+    "scan_vault_sources",
     "source_id_for",
     "sync_lock",
 ]

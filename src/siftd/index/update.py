@@ -15,7 +15,7 @@ from ftsvec import Embedder, VectorStore
 from ftsvec import Index as SearchIndex
 from ftsvec.keys import chunk_key
 from harnesslog import Harness
-from rawcask import Address, Vault
+from rawcask import Address, Generation, Vault
 
 from siftd.annotations import read_annotations
 from siftd.ids import session_ref
@@ -237,9 +237,14 @@ def _fast_noop_result(
 
 
 def _decode_one_source(
-    vault: Vault, harness: Harness, addr: Address, pricing: PricingTable
+    vault: Vault,
+    harness: Harness,
+    addr: Address,
+    pricing: PricingTable,
+    *,
+    generation: Generation | None = None,
 ) -> tuple[Literal["live", "erased", "skip"], tuple[str, ...], list[FoldedSession]]:
-    dec = decode_vault_source(vault, harness, addr, pricing)
+    dec = decode_vault_source(vault, harness, addr, pricing, generation=generation)
     if dec.status == "skip":
         return "skip", (), []
     if dec.status == "erased":
@@ -250,7 +255,7 @@ def _decode_one_source(
 
 def _plan_incremental_vault(
     vault: Vault | None,
-    current_addrs: Mapping[str, tuple[Harness, Address]],
+    current_addrs: Mapping[str, tuple[Harness, Address, Generation]],
     current_fps: Mapping[str, str],
     prev_sources: Mapping[str, Any],
     pricing: PricingTable,
@@ -280,12 +285,12 @@ def _plan_incremental_vault(
     for key in current_addrs:
         if key not in changed_keys or vault is None:
             continue
-        harness, addr = current_addrs[key]
+        harness, addr, gen = current_addrs[key]
         prev_entry = prev_info.get(key)
         prev_erased = prev_entry.erased if prev_entry is not None else False
         if prev_entry is not None:
             affected_refs.update(prev_entry.refs)
-        status, refs, folded_list = _decode_one_source(vault, harness, addr, pricing)
+        status, refs, folded_list = _decode_one_source(vault, harness, addr, pricing, generation=gen)
         if status == "skip":
             if prev_erased:
                 prev_erased_cleared = True
@@ -320,8 +325,8 @@ def _plan_incremental_vault(
             erased_sources=expansion.erased_sources,
             live_affected_refs=live_affected,
         ):
-            harness, addr = current_addrs[key]
-            status, _p_refs, folded_list = _decode_one_source(vault, harness, addr, pricing)
+            harness, addr, gen = current_addrs[key]
+            status, _p_refs, folded_list = _decode_one_source(vault, harness, addr, pricing, generation=gen)
             if status == "live":
                 live_by_key[key] = [f for f in folded_list if f.canonical_ref in live_affected]
 

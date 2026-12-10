@@ -65,6 +65,17 @@ class DecodedEnvelope:
     peeled_held: bool = False
 
 
+@dataclass(frozen=True)
+class ScannedSource:
+    """One primary vault source with its pre-fetched primary, facts, and side generations."""
+
+    harness: Harness
+    address: Address
+    generation: Generation
+    facts_generation: Generation | None
+    side_generations: tuple[tuple[str, Generation], ...]
+
+
 @contextlib.contextmanager
 def sync_lock(vault_root: Path) -> Iterator[None]:
     """Acquire shared ``flock -s`` on ``vault.json`` for safe chunks-first additive sync."""
@@ -373,6 +384,66 @@ def list_primary_sources(vault: Vault, harness: Harness, *, device: str | None =
     ]
 
 
+def scan_vault_sources(
+    vault: Vault,
+    *,
+    harnesses: Iterable[Harness] = HARNESSES,
+    device: str | None = None,
+) -> list[ScannedSource]:
+    """Walk ``vault`` once and fetch ``generation()`` once per primary, facts, and side source."""
+    harness_list = tuple(harnesses)
+    by_prefix = {f"{encode_segment(h.name)}/": h for h in harness_list}
+    primaries_by_harness: dict[str, list[Address]] = {h.name: [] for h in harness_list}
+    facts_by_parent: dict[tuple[str, str], Address] = {}
+    sides_by_parent: dict[tuple[str, str], list[tuple[str, Address]]] = {}
+
+    for at in vault.sources(device=device):
+        head, sep, rest = at.source.partition("/")
+        if not sep:
+            continue
+        harness = by_prefix.get(f"{head}/")
+        if harness is None:
+            continue
+        if "/" not in rest:
+            primaries_by_harness[harness.name].append(at)
+            continue
+        source_id, _, sub = rest.partition("/")
+        parent_key = (at.device, f"{head}/{source_id}")
+        if sub == "facts.json":
+            facts_by_parent[parent_key] = at
+        elif sub.startswith("side/"):
+            sides_by_parent.setdefault(parent_key, []).append((sub[len("side/") :], at))
+
+    scanned: list[ScannedSource] = []
+    for harness in harness_list:
+        expected_shape = "lines" if harness.lines else "blob"
+        addrs = sorted(
+            primaries_by_harness[harness.name],
+            key=lambda a: (a.device, a.source, a.generation or 0),
+        )
+        for at in addrs:
+            gen = vault.generation(at)
+            if gen.shape != expected_shape:
+                continue
+            parent_key = (at.device, at.source)
+            facts_gen: Generation | None = None
+            if (facts_at := facts_by_parent.get(parent_key)) is not None:
+                try:
+                    facts_gen = vault.generation(facts_at)
+                except VaultError as exc:
+                    if exc.code != "source-unknown":
+                        raise
+            side_gens: list[tuple[str, Generation]] = []
+            for rel, sat in sorted(sides_by_parent.get(parent_key, ()), key=lambda item: (item[0], item[1].source)):
+                try:
+                    side_gens.append((rel, vault.generation(sat)))
+                except VaultError as exc:
+                    if exc.code != "source-unknown":
+                        raise
+            scanned.append(ScannedSource(harness, at, gen, facts_gen, tuple(side_gens)))
+    return scanned
+
+
 def _read_facts_envelope(
     vault: Vault, at: Address, *, erased_policy: ErasedPolicy
 ) -> tuple[dict[str, object], HostFacts, str | None, str | None, dict[str, dict[str, Any]] | None]:
@@ -536,12 +607,15 @@ def reconstruct_bundle(
     tail: bool = False,
     peel_unterminated: bool = True,
     erased_policy: ErasedPolicy = "tombstone",
+    generation: Generation | None = None,
 ) -> DecodedEnvelope:
     """Reconstruct a :class:`harnesslog.Bundle` purely from ``vault`` (headless when ``tail=False``)."""
     if erased_policy not in ("tombstone", "error"):
         raise ValueError(f"unknown erased_policy: {erased_policy!r}")
+    if generation is not None and (generation.address.device != at.device or generation.address.source != at.source):
+        raise ValueError(f"generation address {generation.address} does not match {at}")
 
-    gen = vault.generation(at)
+    gen = generation if generation is not None else vault.generation(at)
     harness_facts, host_facts, identity_path, source_path_str, side_manifest = _read_facts_envelope(
         vault, at, erased_policy=erased_policy
     )
