@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
+import sqlite3
 from pathlib import Path
 from typing import Any
 
@@ -51,9 +53,11 @@ class _StubEmbedder:
     def __init__(self, dim: int = 16, identity: str = "stub-embed-v1") -> None:
         self.dim = dim
         self.identity = identity
+        self.embedded_texts: list[str] = []
 
     def embed(self, texts: list[str], purpose: str = "document") -> np.ndarray:
-        del purpose
+        if purpose == "document":
+            self.embedded_texts.extend(texts)
         out = np.zeros((len(texts), self.dim), dtype=np.float32)
         for i, text in enumerate(texts):
             words = re.findall(r"[a-z0-9_]+", text.lower()) or ["empty"]
@@ -938,8 +942,9 @@ def _write_vault_cc_log(path: Path, sid: str, *, workspace: str, topic: str, ts:
 def test_incremental_edge_cases_external_sync_remote_fallback_and_atlas(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Cover incremental edge cases: externally synced annotation before ``apply_tag_mutation``, workspace
-    ``git_remote`` provider deletion fallback, and incremental ``update_index`` with stub embedder + ``place``."""
+    """Cover incremental edge cases: externally synced annotation before ``apply_tag_mutation``, clock-skew LWW
+    healing, workspace ``git_remote`` provider deletion fallback, WAL-mode legacy DB mid-file frame writes, and
+    incremental ``update_index`` with stub embedder + ``place``."""
     vault_dir = tmp_path / "vault"
     ann_dir = tmp_path / "annotations"
     vec_dir = tmp_path / "vectors"
@@ -1035,13 +1040,14 @@ def test_incremental_edge_cases_external_sync_remote_fallback_and_atlas(
 
     monkeypatch.setattr(idx_builder, "finalize_and_swap_index", _spy_swap)
 
-    # 2. Externally synced annotation arrives, THEN apply_tag_mutation runs (pre_fp != stored_fp -> keeps fp stale),
-    #    THEN update_index reconciles BOTH tags without falling back to full rebuild.
+    # 2. Externally synced annotation arrives, THEN apply_tag_mutation runs, THEN update_index reconciles BOTH
+    #    tags in place without falling back to full rebuild.
     target_raw, target_sid, _, _ = seeded[2]
+    target_ref = session_ref("claude_code", target_raw)
     append_annotation(
         ann_dir,
         "remote-dev",
-        target=session_ref("claude_code", target_raw),
+        target=target_ref,
         tag="synced-tag",
         state="present",
         by="bob",
@@ -1067,6 +1073,61 @@ def test_incremental_edge_cases_external_sync_remote_fallback_and_atlas(
     assert swaps == 0
     det = get_conversation_detail(idx, target_sid)
     assert det is not None and {"local-tag", "synced-tag"} <= set(det["conversation"]["tags"])
+
+    # 2b. Clock-skew LWW: future-timestamp absent annotation beats local apply_tag_mutation;
+    #     update_index detects the session_tags divergence and heals in place to match fresh rebuild_index.
+    append_annotation(
+        ann_dir,
+        "remote-skew",
+        target=target_ref,
+        tag="skew-tag",
+        state="absent",
+        by="carol",
+        at="2099-01-01T00:00:00.000000Z",
+    )
+    swaps = 0
+    update_index(
+        index_path=idx,
+        vault_dir=vault_dir,
+        annotations_dir=ann_dir,
+        vectors_dir=vec_dir,
+        embedder=embedder,
+        build_atlas=True,
+    )
+    assert swaps == 0
+    apply_tag_mutation(
+        index_path=idx,
+        annotations_dir=ann_dir,
+        device="laptop",
+        actor="alice",
+        action="apply",
+        entity_id=target_sid,
+        tags=["skew-tag"],
+    )
+    swaps = 0
+    update_index(
+        index_path=idx,
+        vault_dir=vault_dir,
+        annotations_dir=ann_dir,
+        vectors_dir=vec_dir,
+        embedder=embedder,
+        build_atlas=True,
+    )
+    assert swaps == 0
+    det_healed = get_conversation_detail(idx, target_sid)
+    assert det_healed is not None and "skew-tag" not in det_healed["conversation"]["tags"]
+    fresh_idx = tmp_path / "fresh_skew.db"
+    rebuild_index(
+        index_path=fresh_idx,
+        vault_dir=vault_dir,
+        annotations_dir=ann_dir,
+        vectors_dir=vec_dir,
+        embedder=embedder,
+        build_atlas=False,
+    )
+    assert list_tags(idx) == list_tags(fresh_idx)
+    det_fresh = get_conversation_detail(fresh_idx, target_sid)
+    assert det_fresh is not None and det_healed["conversation"]["tags"] == det_fresh["conversation"]["tags"]
 
     # 3. Incremental update with 1 new vault session + stub embedder + platmap.place() (0 full-rebuild swaps).
     new_log = _write_vault_cc_log(
@@ -1094,6 +1155,45 @@ def test_incremental_edge_cases_external_sync_remote_fallback_and_atlas(
     hyb = search_index(idx, "planner optimization", mode="hybrid", vectors_dir=vec_dir, embedder=embedder)
     assert session_id(session_ref("claude_code", "edge-i")) in {r["conversation_id"] for r in hyb["results"]}
 
+    # 3b. Pre-embedding skips losing mirror copies AND already-cached chunks on winning updates.
+    mirror_vault = Vault(vault_dir, "aaa")
+    capture_source(
+        mirror_vault,
+        claude_code.HARNESS,
+        new_log,
+        host_facts=HostFacts(git_remote="git@example:org/beta.git"),
+        force=True,
+    )
+    embedder.embedded_texts.clear()
+    swaps = 0
+    update_index(
+        index_path=idx,
+        vault_dir=vault_dir,
+        annotations_dir=ann_dir,
+        vectors_dir=vec_dir,
+        embedder=embedder,
+        build_atlas=True,
+    )
+    assert swaps == 0 and embedder.embedded_texts == []
+    capture_source(
+        vault,
+        claude_code.HARNESS,
+        new_log,
+        host_facts=HostFacts(git_remote="git@example:org/beta.git", branch="feat/cached-chunks"),
+        force=True,
+    )
+    embedder.embedded_texts.clear()
+    swaps = 0
+    update_index(
+        index_path=idx,
+        vault_dir=vault_dir,
+        annotations_dir=ann_dir,
+        vectors_dir=vec_dir,
+        embedder=embedder,
+        build_atlas=True,
+    )
+    assert swaps == 0 and embedder.embedded_texts == []
+
     # 4. Deleting the workspace git_remote provider (min session_id in /work/shared) while another session remains
     #    in /work/shared safely triggers fallback so the remaining session's git_remote takes over.
     shared_pair = sorted(seeded[:2], key=lambda item: item[1])
@@ -1114,3 +1214,52 @@ def test_incremental_edge_cases_external_sync_remote_fallback_and_atlas(
     assert swaps == 1 and res_fb.sessions_indexed == 8
     ws_after = {w["path"]: w["git_remote"] for w in list_workspaces(idx)["workspaces"]}
     assert ws_after["/work/shared"] == survivor[3]
+
+    # 5. WAL-mode legacy_db mid-file frame overwrite with preserved -wal mtime triggers full rebuild.
+    legacy_wal = tmp_path / "legacy_wal.db"
+    wal_idx = tmp_path / "wal_index.db"
+    wal_conn = sqlite3.connect(str(legacy_wal))
+    try:
+        wal_conn.execute("PRAGMA journal_mode = WAL")
+        wal_conn.execute("PRAGMA wal_autocheckpoint = 0")
+        wal_conn.executescript((FIXTURES / "schemas" / "v16.sql").read_text(encoding="utf-8"))
+        wal_conn.execute("INSERT INTO harnesses (id, name, source) VALUES ('h1', 'claude_code', 'anthropic')")
+        for i in range(6):
+            wal_conn.execute(
+                "INSERT INTO content_blobs (hash, content, ref_count, created_at) "
+                "VALUES (?, ?, 1, '2026-01-01T00:00:00Z')",
+                (f"pad{i:03d}", "x" * 3000),
+            )
+            wal_conn.commit()
+        wal_conn.execute("PRAGMA wal_checkpoint(PASSIVE)")
+        wal_conn.execute(
+            "INSERT INTO conversations (id, external_id, harness_id, started_at, ended_at) "
+            "VALUES ('01WAL010000000000000000000', 'claude_code::wal-1', 'h1', "
+            "'2026-04-01T10:00:00Z', '2026-04-01T10:01:00Z')"
+        )
+        wal_conn.commit()
+
+        res_wal0 = rebuild_index(index_path=wal_idx, legacy_db=legacy_wal, build_atlas=False)
+        assert res_wal0.sessions_indexed == 1
+
+        wal_file = Path(f"{legacy_wal}-wal")
+        st_before = wal_file.stat()
+        wal_before = wal_file.read_bytes()
+        wal_conn.execute(
+            "INSERT INTO conversations (id, external_id, harness_id, started_at, ended_at) "
+            "VALUES ('01WAL020000000000000000000', 'claude_code::wal-2', 'h1', "
+            "'2026-04-02T10:00:00Z', '2026-04-02T10:01:00Z')"
+        )
+        wal_conn.commit()
+        os.utime(wal_file, ns=(st_before.st_atime_ns, st_before.st_mtime_ns))
+        wal_after = wal_file.read_bytes()
+        assert wal_file.stat().st_size == st_before.st_size
+        assert wal_after[:32] == wal_before[:32] and wal_after[-64:] == wal_before[-64:]
+        assert wal_after != wal_before
+
+        swaps = 0
+        res_wal1 = update_index(index_path=wal_idx, legacy_db=legacy_wal, build_atlas=False)
+        assert swaps == 1 and res_wal1.sessions_indexed == 2
+        assert resolve_session_id(wal_idx, "01WAL020000000000000000000") is not None
+    finally:
+        wal_conn.close()

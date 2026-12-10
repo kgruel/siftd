@@ -19,6 +19,7 @@ from urllib.parse import unquote
 import harnesslog
 from ftsvec import Chunk, Embedder, Unit, VectorStore
 from ftsvec import Index as SearchIndex
+from ftsvec.keys import chunk_key
 from harnesslog import Harness
 from harnesslog.decoders import HARNESSES
 from rawcask import Address, Generation, Vault, VaultError
@@ -132,18 +133,25 @@ def _legacy_fingerprint(legacy_db: Path | None) -> str | None:
     try:
         wst = wal_path.stat()
         with wal_path.open("rb") as wf:
-            whead = wf.read(32)
-            wf.seek(max(0, wst.st_size - 64))
-            wtail = wf.read(64)
+            wh = hashlib.sha256()
+            while chunk := wf.read(65536):
+                wh.update(chunk)
     except OSError:
         pass
     else:
         h.update(b"\0wal\0")
         h.update(json.dumps([wst.st_ino, wst.st_size, wst.st_mtime_ns]).encode("utf-8"))
         h.update(b"\0")
-        h.update(whead)
-        h.update(b"\0")
-        h.update(wtail)
+        h.update(wh.digest())
+    shm_path = Path(f"{legacy_db}-shm")
+    try:
+        with shm_path.open("rb") as sf:
+            shead = sf.read(48)
+    except OSError:
+        pass
+    else:
+        h.update(b"\0shm\0")
+        h.update(shead)
     return h.hexdigest()[:32]
 
 
@@ -176,21 +184,6 @@ def _build_stamp(
             "vectors_cfg": vectors_cfg,
         }
     )
-
-
-def _annotations_fingerprint(annotations_dir: Path | None) -> str:
-    if annotations_dir is None or not annotations_dir.is_dir():
-        return ""
-    files = sorted(p for p in annotations_dir.glob("*.jsonl") if p.is_file())
-    if not files:
-        return ""
-    h = hashlib.sha256()
-    for p in files:
-        h.update(p.name.encode("utf-8"))
-        h.update(b"\0")
-        h.update(hashlib.sha256(p.read_bytes()).digest())
-        h.update(b"\0")
-    return h.hexdigest()[:32]
 
 
 def _source_key(device: str, source: str) -> str:
@@ -321,8 +314,12 @@ def _insert_many(
         )
 
 
+def _is_byte_whole_erased(gen: Generation) -> bool:
+    return gen.through_byte > 0 and sum(length for _, length in gen.erased) >= gen.through_byte
+
+
 def _is_whole_erased(gen: Generation, erased_lines: tuple[int, ...], convs: Sequence[Any]) -> bool:
-    if gen.through_byte > 0 and sum(length for _, length in gen.erased) >= gen.through_byte:
+    if _is_byte_whole_erased(gen):
         return True
     return bool(erased_lines) and not convs
 
@@ -493,6 +490,9 @@ def _stream_vault_sessions(
         except VaultError as exc:
             if exc.code == "erased":
                 _record_erased_source(harness, addr, None, None)
+            return
+        if _is_byte_whole_erased(env.generation):
+            _record_erased_source(harness, addr, harness.key(env.bundle.path), env.generation)
             return
         asm = harnesslog.assemble(env.bundle)
         if _is_whole_erased(env.generation, env.erased_lines, asm.conversations):
@@ -780,8 +780,6 @@ def _replay_annotations(
     legacy_derived: Mapping[str, set[str]],
 ) -> int:
     conn.execute("DELETE FROM session_tags")
-    ann_fp = _annotations_fingerprint(annotations_dir)
-    conn.execute("INSERT OR REPLACE INTO index_meta (key, value) VALUES ('annotations_fp', ?)", (ann_fp,))
     events = list(legacy_user_tags) + (read_annotations(annotations_dir) if annotations_dir is not None else [])
     folded_all = fold_annotations(events)
     eff = effective_tags_by_session(events)
@@ -833,7 +831,7 @@ def _read_stage_ws_remotes(conn: sqlite3.Connection) -> dict[str, list[str]]:
         str(r[0]): [str(r[1]), str(r[2])]
         for r in conn.execute(
             "SELECT workspace_id, MIN(session_id), git_remote FROM stage_scratch._stage_ws "
-            "WHERE git_remote IS NOT NULL AND git_remote != '' GROUP BY workspace_id ORDER BY workspace_id"
+            "WHERE git_remote IS NOT NULL GROUP BY workspace_id ORDER BY workspace_id"
         )
     }
 
@@ -1039,7 +1037,9 @@ def _read_index_meta_ro(index_path: Path) -> tuple[int | None, dict[str, str]] |
 def _fast_noop_result(
     index_path: Path,
     meta: Mapping[str, str],
+    inc_state: Mapping[str, Any],
     *,
+    annotations_dir: Path | None,
     vectors_dir: Path | None,
     embedder: Embedder | None,
     build_atlas: bool,
@@ -1047,12 +1047,20 @@ def _fast_noop_result(
     try:
         ro = open_index_ro(index_path)
         try:
+            existing_tags = _read_existing_session_tags(ro)
+            desired_tags = _compute_desired_tags(
+                ro,
+                annotations_dir=annotations_dir,
+                legacy_tags_raw=inc_state["legacy_tags"],
+                derived=inc_state["derived"],
+                legacy_derived=inc_state["legacy_derived"],
+            )
+            if existing_tags != desired_tags:
+                return None
             sessions_indexed = int(ro.execute("SELECT COUNT(*) FROM sessions").fetchone()[0])
             from_vault = int(meta.get("from_vault", "0"))
             from_legacy = int(meta.get("from_legacy", "0"))
-            annotations_applied = int(
-                ro.execute("SELECT COUNT(*) FROM session_tags WHERE source = 'user'").fetchone()[0]
-            )
+            annotations_applied = sum(1 for src, _, _ in existing_tags.values() if src == "user")
             embedded_chunks, atlas_status = 0, "no_index"
             if vectors_dir is not None and embedder is not None:
                 store = VectorStore(vectors_dir, embedder)
@@ -1116,6 +1124,8 @@ def _decode_one_source(
         if exc.code == "erased":
             return "erased", _erased_refs_for(harness.name, addr.source, None), []
         return "skip", [], []
+    if _is_byte_whole_erased(env.generation):
+        return "erased", _erased_refs_for(harness.name, addr.source, harness.key(env.bundle.path)), []
     asm = harnesslog.assemble(env.bundle)
     if _is_whole_erased(env.generation, env.erased_lines, asm.conversations):
         return "erased", _erased_refs_for(harness.name, addr.source, asm.key), []
@@ -1248,15 +1258,62 @@ def _plan_incremental_vault(
     return _IncPlan(changed_keys, removed_keys, new_sources, tuple(to_delete), tuple(to_upsert))
 
 
-def _pre_embed_chunks(
-    vectors_dir: Path | None, embedder: Embedder | None, to_upsert: Sequence[tuple[_SessionRank, FoldedSession]]
-) -> None:
-    if vectors_dir is None or embedder is None or not to_upsert:
-        return
-    texts = list(dict.fromkeys(ch.text for _, folded in to_upsert for ch in folded.search_chunks))
-    if not texts:
+def _pre_embed_chunks(index_path: Path, vectors_dir: Path | None, embedder: Embedder | None, plan: _IncPlan) -> None:
+    if vectors_dir is None or embedder is None or not plan.to_upsert:
         return
     store = VectorStore(vectors_dir, embedder)
+    winning_folded: list[FoldedSession] = [folded for _, folded in plan.to_upsert]
+    cached_shas: set[bytes] = set()
+    with contextlib.suppress(sqlite3.DatabaseError, OSError):
+        ro = open_index_ro(index_path)
+        try:
+            up_sids = [folded.session_id for _, folded in plan.to_upsert]
+            existing_rows = {
+                str(r["id"]): r
+                for r in ro.execute(
+                    "SELECT s.id, s.source_kind, s.source_device, s.source_ref, s.started_at, s.ended_at, "
+                    "(SELECT COUNT(*) FROM events e WHERE e.session_id = s.id) AS ev_cnt "
+                    "FROM sessions s WHERE s.id IN (SELECT value FROM json_each(?))",
+                    (json.dumps(up_sids),),
+                )
+            }
+            winning_folded = []
+            for rank, folded in plan.to_upsert:
+                row = existing_rows.get(folded.session_id)
+                if row is not None and str(row["source_kind"]) == "vault":
+                    existing_key = _source_key(str(row["source_device"] or ""), str(row["source_ref"] or ""))
+                    if existing_key not in plan.changed_keys and existing_key not in plan.removed_keys:
+                        existing_rank = (
+                            int(row["ev_cnt"]),
+                            str(row["ended_at"] or row["started_at"] or ""),
+                            str(row["source_device"] or ""),
+                            str(row["source_ref"] or ""),
+                        )
+                        if rank.rank_key() <= existing_rank:
+                            continue
+                winning_folded.append(folded)
+            if not winning_folded:
+                return
+            win_sids = [f.session_id for f in winning_folded]
+            cached_shas = {
+                bytes(r[0])
+                for r in ro.execute(
+                    "SELECT DISTINCT c.sha FROM searchidx_docs d "
+                    "JOIN searchidx_vrows v ON v.doc = d.ord AND v.space = ? "
+                    "JOIN searchidx_chunks c ON c.doc = d.ord "
+                    "WHERE d.doc IN (SELECT value FROM json_each(?))",
+                    (store.space, json.dumps(win_sids)),
+                )
+            }
+        finally:
+            ro.close()
+    texts = list(
+        dict.fromkeys(
+            ch.text for folded in winning_folded for ch in folded.search_chunks if chunk_key(ch.text) not in cached_shas
+        )
+    )
+    if not texts:
+        return
     for i in range(0, len(texts), 64):
         batch = texts[i : i + 64]
         store.add(batch, embedder.embed(batch, "document"))
@@ -1536,16 +1593,25 @@ def _build_desired_tags(
     return desired
 
 
-def _reconcile_all_session_tags(
+def _read_existing_session_tags(conn: sqlite3.Connection) -> dict[tuple[str, str], tuple[str, str, str]]:
+    return {
+        (str(r[0]), str(r[1])): (str(r[2]), str(r[3]), str(r[4]))
+        for r in conn.execute("SELECT session_id, tag, source, applied_at, applied_by FROM session_tags")
+    }
+
+
+def _compute_desired_tags(
     conn: sqlite3.Connection,
     *,
     annotations_dir: Path | None,
     legacy_tags_raw: Sequence[Sequence[str]],
     derived: Mapping[str, Sequence[str]],
     legacy_derived: Mapping[str, Sequence[str]],
-) -> None:
+) -> dict[tuple[str, str], tuple[str, str, str]]:
     legacy_events = [AnnotationEvent(target=t, tag=g, state="present", at=a, by=b) for t, g, a, b in legacy_tags_raw]
     events = legacy_events + (read_annotations(annotations_dir) if annotations_dir is not None else [])
+    if not events and not derived and not legacy_derived:
+        return {}
     folded_all = fold_annotations(events)
     eff = effective_tags_by_session(events)
     sess_info: dict[str, tuple[str, str]] = {}
@@ -1562,11 +1628,27 @@ def _reconcile_all_session_tags(
             (json.dumps(derived_sids),),
         ):
             sess_info[str(r["id"])] = (str(r["canonical_ref"]), str(r["started_at"]))
-    desired = _build_desired_tags(sess_info, folded_all, eff, derived, legacy_derived)
-    existing = {
-        (str(r[0]), str(r[1])): (str(r[2]), str(r[3]), str(r[4]))
-        for r in conn.execute("SELECT session_id, tag, source, applied_at, applied_by FROM session_tags")
-    }
+    if not sess_info:
+        return {}
+    return _build_desired_tags(sess_info, folded_all, eff, derived, legacy_derived)
+
+
+def _reconcile_all_session_tags(
+    conn: sqlite3.Connection,
+    *,
+    annotations_dir: Path | None,
+    legacy_tags_raw: Sequence[Sequence[str]],
+    derived: Mapping[str, Sequence[str]],
+    legacy_derived: Mapping[str, Sequence[str]],
+) -> None:
+    desired = _compute_desired_tags(
+        conn,
+        annotations_dir=annotations_dir,
+        legacy_tags_raw=legacy_tags_raw,
+        derived=derived,
+        legacy_derived=legacy_derived,
+    )
+    existing = _read_existing_session_tags(conn)
     if to_remove := sorted(existing.keys() - desired.keys()):
         conn.executemany("DELETE FROM session_tags WHERE session_id = ? AND tag = ?", to_remove)
     if to_put := [(sid, tag, *val) for (sid, tag), val in sorted(desired.items()) if existing.get((sid, tag)) != val]:
@@ -1577,52 +1659,11 @@ def _reconcile_all_session_tags(
         )
 
 
-def _reconcile_session_tags(
-    conn: sqlite3.Connection,
-    *,
-    annotations_dir: Path | None,
-    ann_fp_now: str,
-    stored_ann_fp: str,
-    legacy_tags_raw: Sequence[Sequence[str]],
-    derived: Mapping[str, Sequence[str]],
-    legacy_derived: Mapping[str, Sequence[str]],
-    upserts: Sequence[_UpsertOp],
-) -> None:
-    if ann_fp_now != stored_ann_fp:
-        _reconcile_all_session_tags(
-            conn,
-            annotations_dir=annotations_dir,
-            legacy_tags_raw=legacy_tags_raw,
-            derived=derived,
-            legacy_derived=legacy_derived,
-        )
-        return
-    if not upserts:
-        return
-    up_crefs = {u.folded.canonical_ref for u in upserts}
-    up_sids = {u.folded.session_id for u in upserts}
-    has_legacy_hit = any(row[0] in up_crefs for row in legacy_tags_raw)
-    has_derived_hit = any(sid in derived or sid in legacy_derived for sid in up_sids)
-    if not ann_fp_now and not has_legacy_hit and not has_derived_hit:
-        return
-    legacy_events = [AnnotationEvent(target=t, tag=g, state="present", at=a, by=b) for t, g, a, b in legacy_tags_raw]
-    events = legacy_events + (read_annotations(annotations_dir) if annotations_dir is not None else [])
-    folded_all = fold_annotations(events)
-    eff = effective_tags_by_session(events)
-    sess_info = {u.folded.session_id: (u.folded.canonical_ref, str(u.folded.catalog["started_at"])) for u in upserts}
-    if desired := _build_desired_tags(sess_info, folded_all, eff, derived, legacy_derived):
-        conn.executemany(
-            "INSERT INTO session_tags (session_id, tag, source, applied_at, applied_by) VALUES (?, ?, ?, ?, ?)",
-            [(sid, tag, *val) for (sid, tag), val in sorted(desired.items())],
-        )
-
-
 def _apply_phase2_incremental(
     conn: sqlite3.Connection,
     *,
     plan: _IncPlan,
     inc_state: Mapping[str, Any],
-    meta_now: Mapping[str, str],
     index_path: Path,
     annotations_dir: Path | None,
     vectors_dir: Path | None,
@@ -1683,16 +1724,12 @@ def _apply_phase2_incremental(
     _refresh_touched_workspaces(conn, touched_ws, ws_remotes, deleted_sids, upserted_by_sid, ws_upserted_remotes)
     _resolve_affected_lineage(conn, deletes, upserts)
 
-    ann_fp_now = _annotations_fingerprint(annotations_dir)
-    _reconcile_session_tags(
+    _reconcile_all_session_tags(
         conn,
         annotations_dir=annotations_dir,
-        ann_fp_now=ann_fp_now,
-        stored_ann_fp=meta_now.get("annotations_fp", ""),
         legacy_tags_raw=inc_state["legacy_tags"],
         derived=derived,
         legacy_derived=inc_state["legacy_derived"],
-        upserts=upserts,
     )
 
     annotations_applied = int(conn.execute("SELECT COUNT(*) FROM session_tags WHERE source = 'user'").fetchone()[0])
@@ -1721,7 +1758,7 @@ def _apply_phase2_incremental(
         build_atlas=build_atlas,
         prior_atlas=prior_atlas,
         update_atlas=sessions_changed,
-        extra_meta=(("annotations_fp", ann_fp_now), ("inc_state", inc_json)),
+        extra_meta=(("inc_state", inc_json),),
     )
     conn.commit()
     return RebuildResult(
@@ -1767,7 +1804,6 @@ def _commit_phase2_under_lock(
                 conn,
                 plan=plan,
                 inc_state=inc_state,
-                meta_now=meta_now,
                 index_path=index_path,
                 annotations_dir=annotations_dir,
                 vectors_dir=vectors_dir,
@@ -1846,12 +1882,16 @@ def update_index(
     db_id = hashlib.sha256(str(index_path.resolve()).encode("utf-8")).hexdigest()
     prev_sources: dict[str, Any] = inc_state["sources"]
     prev_fps = {k: (v if isinstance(v, str) else str(v[0])) for k, v in prev_sources.items()}
-    if (
-        current_fps == prev_fps
-        and _annotations_fingerprint(annotations_dir) == meta0.get("annotations_fp")
-        and meta0.get("db_id") == db_id
-    ):
-        noop = _fast_noop_result(index_path, meta0, vectors_dir=vectors_dir, embedder=embedder, build_atlas=build_atlas)
+    if current_fps == prev_fps and meta0.get("db_id") == db_id:
+        noop = _fast_noop_result(
+            index_path,
+            meta0,
+            inc_state,
+            annotations_dir=annotations_dir,
+            vectors_dir=vectors_dir,
+            embedder=embedder,
+            build_atlas=build_atlas,
+        )
         if noop is not None:
             return noop
 
@@ -1867,7 +1907,7 @@ def update_index(
     )
     if plan is None:
         return _fallback()
-    _pre_embed_chunks(vectors_dir, embedder, plan.to_upsert)
+    _pre_embed_chunks(index_path, vectors_dir, embedder, plan)
 
     # Phase 2 (under index_write_lock): re-verify, apply in-place RW transaction, or fall back outside lock.
     result = _commit_phase2_under_lock(
@@ -2028,22 +2068,12 @@ def apply_tag_mutation(
     with index_write_lock(index_path):
         conn = open_index_rw(index_path)
         try:
-            fp_row = conn.execute("SELECT value FROM index_meta WHERE key = 'annotations_fp'").fetchone()
-            stored_fp = str(fp_row[0]) if fp_row is not None else None
-            pre_fp = _annotations_fingerprint(annotations_dir) if stored_fp is not None else None
             if eff_action in ("apply", "remove"):
                 result = _mutate_entity_tags(conn, annotations_dir, device, actor, eff_action, entity_id, tags, owner)
             else:
                 result = _mutate_global_tag(
                     conn, annotations_dir, device, actor, eff_action, old_name, new_name, tag_name, owner
                 )
-            if stored_fp is not None and pre_fp == stored_fp:
-                post_fp = _annotations_fingerprint(annotations_dir)
-                if post_fp != stored_fp:
-                    conn.execute(
-                        "INSERT OR REPLACE INTO index_meta (key, value) VALUES ('annotations_fp', ?)",
-                        (post_fp,),
-                    )
             conn.commit()
             return result
         except BaseException:
