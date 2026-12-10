@@ -2,7 +2,8 @@
 
 A seeded synthetic corpus is written as real Claude Code logs into a scratch home at two sizes N1 < N2. Each
 scenario's action calls one siftd surface op, as the CLI does, in a fresh child process that counts SQL
-statements (a ``sqlite3`` trace callback on every connection) and peak Python allocation (``tracemalloc``).
+statements (a ``sqlite3`` trace callback on every connection), peak Python allocation (``tracemalloc``), and
+the files it opens under the scratch corpus (an audit hook, ``sys.addaudithook``).
 A budget bounds the growth exponent ``k = log(m2 / m1) / log(N2 / N1)``: 0 is flat, 1 linear, 2 quadratic.
 Budgets and their known-failure marks are data, in ``scripts/perf_budgets.toml``. Wall time and RSS are
 reported as information only; both include tracemalloc's own overhead.
@@ -143,6 +144,44 @@ class Tracer:
             self.shapes.setdefault(" ".join(LITERAL.sub("?", sql).split()), sql)
 
 
+class FileTracer:
+    """An audit hook that counts the files and directories an action opens under the scratch corpus ``root``.
+
+    ``file_opens`` counts ``open`` events: ``open()``, ``os.open`` (so ``tempfile.mkstemp``), and every pathlib
+    read and write. Wrapping a descriptor that is already open (``os.fdopen``) raises the event with an int and is
+    not counted. ``dir_scans`` counts ``os.scandir`` and ``os.listdir`` events, which ``os.walk``, ``glob`` and
+    pathlib's ``iterdir``, ``glob`` and ``rglob`` all raise. It counts listings, not the entries they visit: a walk
+    over a fixed set of directories is flat however many files they hold, so it is information, never a budget.
+
+    Not counted, because they raise no audit event: ``os.stat`` (and so ``exists``, ``is_file`` and
+    ``DirEntry.stat``), and the files SQLite opens from C (the database, its journal and WAL; ``statements`` covers
+    SQLite's work). A fix that replaces opens with stats lowers ``file_opens`` and is invisible here.
+
+    Only paths under ``root`` count: the interpreter, imports (some first made inside the action) and siftd's
+    package data are not the corpus, and are the same at every size. ``armed`` brackets the action, so the
+    harness's own walks of the work path (``tree_bytes``) do not count.
+    """
+
+    def __init__(self, root: Path) -> None:
+        self.roots = tuple({str(root), os.path.realpath(root)})
+        self.armed, self.opens, self.scans = False, 0, 0
+
+    def under_root(self, path: Any) -> bool:
+        if path is None:
+            path = "."  # os.scandir() and os.listdir() with no argument list the working directory
+        if not isinstance(path, (str, bytes, os.PathLike)):
+            return False  # a descriptor: os.fdopen wraps a file already opened (and counted) by path
+        full = os.path.abspath(os.fsdecode(path))
+        return any(full == root or full.startswith(root + os.sep) for root in self.roots)
+
+    def __call__(self, event: str, args: tuple[Any, ...]) -> None:
+        if self.armed and event in ("open", "os.scandir", "os.listdir") and self.under_root(args[0]):
+            if event == "open":
+                self.opens += 1
+            else:
+                self.scans += 1
+
+
 def tree_bytes(path: Path) -> int:
     if path.is_file():
         return path.stat().st_size
@@ -201,10 +240,14 @@ def child(spec: dict[str, Any]) -> dict[str, Any]:
     faces = build_faces(ctx)
     op = next(op for op in faces.ops if op.name == spec["op"])
     vault_before = tree_bytes(ctx.vault_dir)
+    files = FileTracer(work)
+    sys.addaudithook(files)
 
     tracemalloc.start()
     started = time.perf_counter()
+    files.armed = True
     call(faces, op, spec["args"], source="json", caller=Caller("cli", ctx))
+    files.armed = False
     wall_s = time.perf_counter() - started
     peak_alloc = tracemalloc.get_traced_memory()[1]
     tracemalloc.stop()
@@ -212,6 +255,8 @@ def child(spec: dict[str, Any]) -> dict[str, Any]:
     out = {
         "statements": tracer.count - tracer.nested,
         "nested_statements": tracer.nested,
+        "file_opens": files.opens,
+        "dir_scans": files.scans,
         "peak_alloc": peak_alloc,
         "index_bytes": tree_bytes(ctx.index_path),
         "vault_growth": tree_bytes(ctx.vault_dir) - vault_before,
@@ -273,7 +318,8 @@ SCENARIOS = (
 )
 # Each stage is an earlier stage plus one step: a surface op run in a child, or the new session's log written.
 STAGES = {"vault": ("logs", "capture"), "index": ("vault", "rebuild"), "index_and_new_log": ("index", "new log")}
-MEASURED = ("statements", "nested_statements", "peak_alloc", "max_rss", "wall_s")
+COUNTS = ("statements", "nested_statements", "file_opens", "dir_scans")
+MEASURED = (*COUNTS, "peak_alloc", "max_rss", "wall_s")
 Pair = tuple[dict[str, Any], dict[str, Any]]  # one scenario's measurements at N1 and at N2
 
 
@@ -321,7 +367,7 @@ class Bench:
 
 # --- budgets ------------------------------------------------------------------------------------------------
 
-BUDGETABLE = ("statements", "peak_alloc", "index_bytes", "vault_growth")
+BUDGETABLE = ("statements", "file_opens", "peak_alloc", "index_bytes", "vault_growth")
 MET_MARKED = "met: the owner removes the mark"
 
 
@@ -399,7 +445,7 @@ def evaluate(
 def show(metric: str, value: float) -> str:
     if metric == "wall_s":
         return f"{value:.2f}s"
-    if metric.endswith("statements"):
+    if metric in COUNTS:
         return f"{int(value):,}"
     for unit in ("B", "K", "M"):
         if abs(value) < 1024:
@@ -450,6 +496,49 @@ def as_json(sizes: tuple[int, int], seed: int, measured: dict[str, Pair], rows: 
 # --- selftest and entry point -------------------------------------------------------------------------------
 
 
+def planted_opens(base: Path, n: int, per_session: bool) -> int:
+    """``file_opens`` of a planted action over ``n`` sessions' files: one open each, or one in all.
+
+    Noise the tracer must leave out grows with ``n`` in both: opens in a sibling directory that shares the root's
+    name as a prefix, descriptors wrapped with ``os.fdopen``, and the harness's reads once the action is over.
+    """
+    root, sibling = base / f"n{n}", base / f"n{n}-sibling"
+    for directory in (root, sibling):
+        directory.mkdir(parents=True)
+        for i in range(n):
+            (directory / f"{i}.jsonl").write_bytes(b"{}\n")
+    files = FileTracer(root)
+    sys.addaudithook(files)  # a hook cannot be removed: disarmed, it counts nothing more
+    files.armed = True
+    for i in range(n if per_session else 1):
+        (root / f"{i}.jsonl").read_bytes()
+    for i in range(n):
+        (sibling / f"{i}.jsonl").read_bytes()
+    with open(root / "0.jsonl", "rb") as held:
+        for _ in range(n):
+            os.fdopen(os.dup(held.fileno()), "rb").close()
+    files.armed = False
+    for i in range(n):
+        (root / f"{i}.jsonl").read_bytes()
+    return files.opens
+
+
+def planted_problems() -> list[str]:
+    """A planted open per session misses a flat ``file_opens`` budget; a fixed number of opens meets it."""
+    sizes, want = (50, 200), {"flat": "pass", "linear": "FAIL"}
+    measured: dict[str, Pair] = {}
+    with tempfile.TemporaryDirectory(prefix="siftd-perf-selftest-") as tmp:
+        for shape in want:
+            m1, m2 = (planted_opens(Path(tmp, shape), n, per_session=shape == "linear") for n in sizes)
+            measured[shape] = ({"file_opens": m1}, {"file_opens": m2})
+    rows, _, _ = evaluate(sizes, measured, [Budget(shape, "file_opens", 0.1) for shape in want], False)
+    return [
+        f"planted {row['scenario']} file_opens {row['values']}: {row['verdict']}, expected {want[row['scenario']]}"
+        for row in rows
+        if row["verdict"] != want[row["scenario"]]
+    ]
+
+
 def selftest() -> int:
     """The evaluator's teeth: synthetic flat, linear, and quadratic measurements against every verdict."""
     sizes, gap = (500, 2000), "a recorded gap"
@@ -488,10 +577,12 @@ def selftest() -> int:
         rows, _, code = evaluate(sizes, {"s": ({"m": 100}, {"m": 400})}, [budget], False)
         if (rows[0]["verdict"], code) != (want, int(want_fail)):
             problems.append(f"linear, {allowance} a session allowed, mark={mark!r}: {rows[0]['verdict']}, exit {code}")
+    problems += planted_problems()
     budgets = load_budgets()  # the real budgets file parses and names only measured scenarios and metrics
     print(
         "\n".join(problems)
-        or f"selftest: {len(cases) + len(slopes)} verdicts, 5 exponents and {len(budgets)} budgets ok"
+        or f"selftest: {len(cases) + len(slopes)} verdicts, 5 exponents, planted flat and linear file_opens, "
+        f"and {len(budgets)} budgets ok"
     )
     return int(bool(problems))
 
