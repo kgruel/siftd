@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from siftd.index.builder import RebuildResult, apply_tag_mutation, rebuild_index
+from siftd.index.builder import FOLD_VERSION, RebuildResult, apply_tag_mutation, rebuild_index, update_index
 from siftd.index.folds import FoldedSession, fold_conversation
 from siftd.index.query import IndexBusyError, IndexUnavailableError, resolve_session_id
 from siftd.index.schema import (
@@ -17,6 +17,7 @@ from siftd.index.schema import (
 )
 
 __all__ = [
+    "FOLD_VERSION",
     "INDEX_SCHEMA_VERSION",
     "FoldedSession",
     "IndexBusyError",
@@ -33,4 +34,5 @@ __all__ = [
     "read_schema_version",
     "rebuild_index",
     "resolve_session_id",
+    "update_index",
 ]

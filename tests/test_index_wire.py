@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import re
 from pathlib import Path
 from typing import Any
@@ -10,14 +11,16 @@ from typing import Any
 import harnesslog
 import numpy as np
 import pytest
-from harnesslog.decoders import HARNESSES
+from harnesslog.decoders import HARNESSES, claude_code
 from harnesslog.tree import ContentBlock, Conversation, Lineage, Prompt, Response, ToolCall, Usage
 from rawcask import Address, Generation, Vault, VaultError
 
 from siftd.annotations import append_annotation
+from siftd.capture import capture_source, erase_source
 from siftd.capture.vault import DecodedEnvelope, HostFacts
 from siftd.ids import canonical_sid, session_id, session_ref, workspace_id
-from siftd.index.builder import apply_tag_mutation, rebuild_index
+from siftd.index import builder as idx_builder
+from siftd.index.builder import apply_tag_mutation, rebuild_index, update_index
 from siftd.index.query import (
     AmbiguousPrefixError,
     IndexUnavailableError,
@@ -900,3 +903,214 @@ def test_no_index_atlas_and_tag_mutations(tmp_path: Path, monkeypatch: pytest.Mo
     # Missing index -> IndexUnavailableError
     with pytest.raises(IndexUnavailableError):
         list_conversations(tmp_path / "missing.db")
+
+
+def _write_vault_cc_log(path: Path, sid: str, *, workspace: str, topic: str, ts: str) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    records = [
+        {
+            "type": "user",
+            "sessionId": sid,
+            "cwd": workspace,
+            "timestamp": ts,
+            "uuid": f"{sid}-u0",
+            "message": {"role": "user", "content": [{"type": "text", "text": f"Investigate {topic} in {workspace}"}]},
+        },
+        {
+            "type": "assistant",
+            "sessionId": sid,
+            "cwd": workspace,
+            "timestamp": ts,
+            "uuid": f"{sid}-a0",
+            "message": {
+                "id": f"{sid}-m0",
+                "role": "assistant",
+                "model": "claude-sonnet-4-5-20250929",
+                "content": [{"type": "text", "text": f"Completed analysis of {topic} successfully."}],
+                "usage": {"input_tokens": 300, "output_tokens": 90},
+            },
+        },
+    ]
+    path.write_bytes(b"".join(json.dumps(r).encode("utf-8") + b"\n" for r in records))
+    return path
+
+
+def test_incremental_edge_cases_external_sync_remote_fallback_and_atlas(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Cover incremental edge cases: externally synced annotation before ``apply_tag_mutation``, workspace
+    ``git_remote`` provider deletion fallback, and incremental ``update_index`` with stub embedder + ``place``."""
+    vault_dir = tmp_path / "vault"
+    ann_dir = tmp_path / "annotations"
+    vec_dir = tmp_path / "vectors"
+    logs_dir = tmp_path / "logs"
+    idx = tmp_path / "index.db"
+    vault = Vault(vault_dir, "laptop")
+    embedder = _StubEmbedder()
+
+    # 1. Seed 8 real vault sessions (2 sharing /work/shared with distinct git_remotes) and build with atlas.
+    seeded: list[tuple[str, str, str, str]] = []  # (raw_sid, sess_id, source, git_remote)
+    specs = [
+        (
+            "edge-a",
+            "/work/shared",
+            "sqlite fts5 fulltext indexing search query btree",
+            "2026-04-01T10:00:00Z",
+            "git@example:org/first.git",
+        ),
+        (
+            "edge-b",
+            "/work/shared",
+            "sqlite fts5 vacuum checkpoint journal schema",
+            "2026-04-02T10:00:00Z",
+            "git@example:org/second.git",
+        ),
+        (
+            "edge-c",
+            "/work/beta",
+            "sqlite fts5 planner pragma transaction table",
+            "2026-04-03T10:00:00Z",
+            "git@example:org/beta.git",
+        ),
+        (
+            "edge-d",
+            "/work/beta",
+            "sqlite fts5 query index trigger cursor",
+            "2026-04-04T10:00:00Z",
+            "git@example:org/beta.git",
+        ),
+        (
+            "edge-e",
+            "/work/gamma",
+            "kubernetes helm deployment ingress cluster pods",
+            "2026-04-05T10:00:00Z",
+            "git@example:org/gamma.git",
+        ),
+        (
+            "edge-f",
+            "/work/gamma",
+            "kubernetes container rollout service namespace",
+            "2026-04-06T10:00:00Z",
+            "git@example:org/gamma.git",
+        ),
+        (
+            "edge-g",
+            "/work/gamma",
+            "kubernetes statefulset configmap secret probe",
+            "2026-04-07T10:00:00Z",
+            "git@example:org/gamma.git",
+        ),
+        (
+            "edge-h",
+            "/work/delta",
+            "kubernetes daemonset replicaset autoscaler node",
+            "2026-04-08T10:00:00Z",
+            "git@example:org/delta.git",
+        ),
+    ]
+    for raw_sid, ws, topic, ts, remote in specs:
+        log = _write_vault_cc_log(logs_dir / f"{raw_sid}.jsonl", raw_sid, workspace=ws, topic=topic, ts=ts)
+        cap = capture_source(vault, claude_code.HARNESS, log, host_facts=HostFacts(git_remote=remote), force=True)
+        seeded.append((raw_sid, session_id(session_ref("claude_code", raw_sid)), cap.source, remote))
+
+    res0 = rebuild_index(
+        index_path=idx,
+        vault_dir=vault_dir,
+        annotations_dir=ann_dir,
+        vectors_dir=vec_dir,
+        embedder=embedder,
+        build_atlas=True,
+    )
+    assert res0.sessions_indexed == 8 and res0.atlas_status == "ready"
+    atlas0 = get_atlas(idx)
+    assert atlas0["status"] == "ready" and atlas0["layout"]["placed_later"] == 0
+
+    real_swap = idx_builder.finalize_and_swap_index
+    swaps = 0
+
+    def _spy_swap(*args: Any, **kwargs: Any) -> Any:
+        nonlocal swaps
+        swaps += 1
+        return real_swap(*args, **kwargs)
+
+    monkeypatch.setattr(idx_builder, "finalize_and_swap_index", _spy_swap)
+
+    # 2. Externally synced annotation arrives, THEN apply_tag_mutation runs (pre_fp != stored_fp -> keeps fp stale),
+    #    THEN update_index reconciles BOTH tags without falling back to full rebuild.
+    target_raw, target_sid, _, _ = seeded[2]
+    append_annotation(
+        ann_dir,
+        "remote-dev",
+        target=session_ref("claude_code", target_raw),
+        tag="synced-tag",
+        state="present",
+        by="bob",
+    )
+    apply_tag_mutation(
+        index_path=idx,
+        annotations_dir=ann_dir,
+        device="laptop",
+        actor="alice",
+        action="apply",
+        entity_id=target_sid,
+        tags=["local-tag"],
+    )
+    swaps = 0
+    update_index(
+        index_path=idx,
+        vault_dir=vault_dir,
+        annotations_dir=ann_dir,
+        vectors_dir=vec_dir,
+        embedder=embedder,
+        build_atlas=True,
+    )
+    assert swaps == 0
+    det = get_conversation_detail(idx, target_sid)
+    assert det is not None and {"local-tag", "synced-tag"} <= set(det["conversation"]["tags"])
+
+    # 3. Incremental update with 1 new vault session + stub embedder + platmap.place() (0 full-rebuild swaps).
+    new_log = _write_vault_cc_log(
+        logs_dir / "edge-i.jsonl",
+        "edge-i",
+        workspace="/work/beta",
+        topic="sqlite query planner optimization",
+        ts="2026-04-09T10:00:00Z",
+    )
+    capture_source(
+        vault, claude_code.HARNESS, new_log, host_facts=HostFacts(git_remote="git@example:org/beta.git"), force=True
+    )
+    swaps = 0
+    res_inc = update_index(
+        index_path=idx,
+        vault_dir=vault_dir,
+        annotations_dir=ann_dir,
+        vectors_dir=vec_dir,
+        embedder=embedder,
+        build_atlas=True,
+    )
+    assert swaps == 0 and res_inc.sessions_indexed == 9 and res_inc.atlas_status == "ready"
+    atlas1 = get_atlas(idx)
+    assert atlas1["layout"]["survey"] == atlas0["layout"]["survey"] and atlas1["layout"]["placed_later"] == 1
+    hyb = search_index(idx, "planner optimization", mode="hybrid", vectors_dir=vec_dir, embedder=embedder)
+    assert session_id(session_ref("claude_code", "edge-i")) in {r["conversation_id"] for r in hyb["results"]}
+
+    # 4. Deleting the workspace git_remote provider (min session_id in /work/shared) while another session remains
+    #    in /work/shared safely triggers fallback so the remaining session's git_remote takes over.
+    shared_pair = sorted(seeded[:2], key=lambda item: item[1])
+    provider, survivor = shared_pair[0], shared_pair[1]
+    ws_before = {w["path"]: w["git_remote"] for w in list_workspaces(idx)["workspaces"]}
+    assert ws_before["/work/shared"] == provider[3]
+
+    erase_source(vault, Address("laptop", provider[2]), reason="edge: erase remote provider", gc=True)
+    swaps = 0
+    res_fb = update_index(
+        index_path=idx,
+        vault_dir=vault_dir,
+        annotations_dir=ann_dir,
+        vectors_dir=vec_dir,
+        embedder=embedder,
+        build_atlas=True,
+    )
+    assert swaps == 1 and res_fb.sessions_indexed == 8
+    ws_after = {w["path"]: w["git_remote"] for w in list_workspaces(idx)["workspaces"]}
+    assert ws_after["/work/shared"] == survivor[3]

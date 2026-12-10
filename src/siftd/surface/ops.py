@@ -120,7 +120,9 @@ def _cap_summary(vault: Vault, results: list[capture_vault.CaptureResult]) -> di
     }
 
 
-def _run_rebuild(ctx: CallContext, *, atlas: bool, include_legacy: bool, default_owner: str | None) -> dict[str, Any]:
+def _run_rebuild(
+    ctx: CallContext, *, atlas: bool, include_legacy: bool, default_owner: str | None, incremental: bool = False
+) -> dict[str, Any]:
     res = idx_builder.rebuild_index(
         index_path=ctx.index_path,
         vault_dir=ctx.vault_dir,
@@ -129,6 +131,7 @@ def _run_rebuild(ctx: CallContext, *, atlas: bool, include_legacy: bool, default
         vectors_dir=ctx.vectors_dir,
         default_owner=default_owner or ctx.owner,
         build_atlas=atlas,
+        incremental=incremental,
     )
     return {
         "index_path": str(res.index_path),
@@ -243,7 +246,9 @@ def build_faces(default_context: CallContext | None = None) -> Faces:
         return Answer(
             data={
                 "capture": cap_summary,
-                "index": _run_rebuild(ctx, atlas=atlas, include_legacy=include_legacy, default_owner=default_owner),
+                "index": _run_rebuild(
+                    ctx, atlas=atlas, include_legacy=include_legacy, default_owner=default_owner, incremental=True
+                ),
             }
         )
 

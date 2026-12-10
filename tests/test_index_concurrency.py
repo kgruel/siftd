@@ -2,17 +2,21 @@
 
 from __future__ import annotations
 
+import json
 import sqlite3
 import threading
 from pathlib import Path
 from unittest.mock import patch
 
 import pytest
+from harnesslog.decoders import claude_code
 from harnesslog.tree import ContentBlock, Conversation, Prompt, Response, Usage
+from rawcask import Vault
 
 from siftd.annotations import append_annotation, read_annotations
+from siftd.capture import HostFacts, capture_source
 from siftd.ids import canonical_sid, session_id, session_ref
-from siftd.index.builder import apply_tag_mutation, rebuild_index
+from siftd.index.builder import apply_tag_mutation, rebuild_index, update_index
 from siftd.index.query import (
     IndexBusyError,
     IndexUnavailableError,
@@ -230,3 +234,138 @@ def test_error_mapping_unavailable_and_busy(tmp_path: Path, monkeypatch: pytest.
     monkeypatch.setattr("siftd.index._db.open_index_ro", _raise_busy)
     with pytest.raises(IndexBusyError):
         list_conversations(empty_db)
+
+
+def _write_cc_session(path: Path, sid: str, text: str, ts: str) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    records = [
+        {
+            "type": "user",
+            "sessionId": sid,
+            "cwd": "/work/conc",
+            "timestamp": ts,
+            "uuid": f"{sid}-u0",
+            "message": {"role": "user", "content": [{"type": "text", "text": text}]},
+        },
+        {
+            "type": "assistant",
+            "sessionId": sid,
+            "cwd": "/work/conc",
+            "timestamp": ts,
+            "uuid": f"{sid}-a0",
+            "message": {
+                "id": f"{sid}-m0",
+                "role": "assistant",
+                "model": "claude-sonnet-4-5-20250929",
+                "content": [{"type": "text", "text": f"Reply for {text}"}],
+                "usage": {"input_tokens": 120, "output_tokens": 40},
+            },
+        },
+    ]
+    path.write_bytes(b"".join(json.dumps(r).encode("utf-8") + b"\n" for r in records))
+    return path
+
+
+def test_concurrent_readers_tag_mutations_and_incremental_updates(tmp_path: Path) -> None:
+    """Concurrent readers, ``apply_tag_mutation``, and ``update_index`` leave DELETE mode, zero sidecars,
+    zero lost tags, and intact SQLite."""
+    idx = tmp_path / "index.db"
+    vault_dir = tmp_path / "vault"
+    ann_dir = tmp_path / "annotations"
+    logs_dir = tmp_path / "logs"
+
+    seed_vault = Vault(vault_dir, "laptop")
+    for i in range(4):
+        sid_raw = f"conc-seed-{i}"
+        log = _write_cc_session(
+            logs_dir / f"{sid_raw}.jsonl", sid_raw, f"Incremental seed session {i}", f"2026-05-0{i + 1}T10:00:00Z"
+        )
+        capture_source(seed_vault, claude_code.HARNESS, log, host_facts=HostFacts(), force=True)
+
+    rebuild_index(index_path=idx, vault_dir=vault_dir, annotations_dir=ann_dir, build_atlas=False)
+    target_sid = session_id(session_ref("claude_code", "conc-seed-0"))
+
+    stop = threading.Event()
+    errors: list[BaseException] = []
+    reads_done = [0]
+
+    def _reader() -> None:
+        try:
+            while not stop.is_set():
+                rows = list_conversations(idx, n=50)["conversations"]
+                assert len(rows) >= 4
+                det = get_conversation_detail(idx, target_sid)
+                assert det is not None and det["conversation"]["id"] == target_sid
+                assert get_stats(idx)["counts"]["conversations"] >= 4
+                assert search_index(idx, "Incremental", mode="fts")["result_count"] >= 1
+                assert get_health(idx)["status"] == "ok"
+                reads_done[0] += 1
+        except BaseException as exc:  # pragma: no cover - surfaced below
+            errors.append(exc)
+
+    def _tag_writer(device: str, prefix: str, n_tags: int) -> None:
+        try:
+            for k in range(n_tags):
+                res = apply_tag_mutation(
+                    index_path=idx,
+                    annotations_dir=ann_dir,
+                    device=device,
+                    actor=f"actor-{device}",
+                    action="apply",
+                    entity_id=target_sid,
+                    tags=[f"{prefix}-{k}"],
+                )
+                assert res["action"] == "apply"
+        except BaseException as exc:  # pragma: no cover - surfaced below
+            errors.append(exc)
+
+    def _updater() -> None:
+        try:
+            v = Vault(vault_dir, "laptop")
+            for k in range(6):
+                sid_raw = f"conc-inc-{k}"
+                log = _write_cc_session(
+                    logs_dir / f"{sid_raw}.jsonl",
+                    sid_raw,
+                    f"Incremental added session {k}",
+                    f"2026-05-1{k}T12:00:00Z",
+                )
+                capture_source(v, claude_code.HARNESS, log, host_facts=HostFacts(), force=True)
+                update_index(index_path=idx, vault_dir=vault_dir, annotations_dir=ann_dir, build_atlas=False)
+        except BaseException as exc:  # pragma: no cover - surfaced below
+            errors.append(exc)
+
+    readers = [threading.Thread(target=_reader) for _ in range(3)]
+    writers = [
+        threading.Thread(target=_tag_writer, args=("dev-a", "ia", 10)),
+        threading.Thread(target=_tag_writer, args=("dev-b", "ib", 10)),
+    ]
+    updater = threading.Thread(target=_updater)
+
+    for t in [*readers, *writers, updater]:
+        t.start()
+    for t in [*writers, updater]:
+        t.join(timeout=30)
+    stop.set()
+    for t in readers:
+        t.join(timeout=15)
+
+    assert not errors, f"concurrent errors: {errors!r}"
+    assert reads_done[0] > 0
+
+    for suffix in ("-wal", "-shm", "-journal"):
+        assert not Path(f"{idx}{suffix}").exists()
+    assert not list(tmp_path.glob(f".{idx.name}.*.staging"))
+
+    expected_tags = {f"ia-{k}" for k in range(10)} | {f"ib-{k}" for k in range(10)}
+    assert expected_tags <= {ev.tag for ev in read_annotations(ann_dir) if ev.state == "present"}
+    live_det = get_conversation_detail(idx, target_sid)
+    assert live_det is not None and expected_tags <= set(live_det["conversation"]["tags"])
+    assert len(list_conversations(idx, n=50)["conversations"]) == 10
+
+    conn = open_index_ro(idx)
+    try:
+        assert conn.execute("PRAGMA journal_mode").fetchone()[0].lower() == "delete"
+        assert conn.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+    finally:
+        conn.close()
