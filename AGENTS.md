@@ -62,6 +62,7 @@ The suite grows by kind, never by accretion. `tests/architecture/test_test_shape
 - **Mutation testing judges the tests:** `./dev mutate` (mutmut, PURE modules only) is the judge of whether a property really tests its module.
 - **Survivors are a worklist, never a percentage target:** a surviving mutant names a behaviour no test pins; never chase a score.
 - **Slow, on demand:** it is not part of `./dev check`; run it after changing a PURE module or its property.
+- **Perf budgets are on scaling shape, never on time:** `./dev perf` builds a seeded corpus at two sizes and bounds how each cost (SQL statements, peak allocation, index bytes) grows between them (`scripts/perf_budgets.toml`). A budget that fails is a finding, never a threshold to loosen; a `known_failure` mark records a gap, and the owner removes it once the budget is met. About two minutes, not part of `./dev check`; run it after changing capture, rebuild or a read path.
 - **`tests/architecture/` is a gate, and only the owner edits it:** feature work never touches it, not even to shrink a list after paying a debt. Surface the change you need (which entry, why) and leave the edit to review. Every architecture rule ships with a planted violation (`PLANTED`) that proves it bites.
 - **Two lanes:** what you can fix without touching the gate fails `./dev check`. What only the owner's edit can settle (a paid debt, a new module, a new known failure or skip) is pending: a `PENDING OWNER EDIT` warning in `./dev check` (`-v` shows it), a failure in the review lane (`SIFTD_GATE_REVIEW=1`), which is the merge gate. `./dev review` lists the pending items, one line each, for the owner.
 - **Gate paths are the owner's:** `tests/architecture/`, `dev`, the check, lint, test, review, mutate and perf scripts, `scripts/lib/`, `AGENTS.md`, `CLAUDE.md`, any `conftest.py`, and the pytest, ruff, ty, mutmut and hypothesis tables of `pyproject.toml` (`GATE_PATHS` and `GATE_TABLES` in `scripts/review.sh`). `./dev review` lists every one your branch changes.
@@ -76,6 +77,7 @@ The suite grows by kind, never by accretion. `tests/architecture/test_test_shape
 ./dev spec           # Spock formal specs in specs/
 ./dev hygiene        # Advisory size report + structural readability scan (non-blocking)
 ./dev mutate         # Slow, on-demand mutation testing of the PURE modules (not part of check)
+./dev perf [--full]  # Scaling-shape budgets on a seeded synthetic corpus (not part of check)
 ./dev check          # Lint + archpin arch (default lane) + tests + Spock specs
 ./dev check --all    # ...plus serve, embed, slow lanes
 ./dev review [base]  # Gate-path changes since base (default: rebuild) + pending owner edits (review lane)
