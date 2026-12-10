@@ -54,7 +54,15 @@ def _make_sessions(count: int) -> list[LegacySession]:
                 )
             ],
         )
-        out.append(LegacySession(legacy_id=f"01CNC{i:021d}", harness="claude_code", harness_source="anthropic", conversation=conv, owners=("alice",)))
+        out.append(
+            LegacySession(
+                legacy_id=f"01CNC{i:021d}",
+                harness="claude_code",
+                harness_source="anthropic",
+                conversation=conv,
+                owners=("alice",),
+            )
+        )
     return out
 
 
@@ -65,7 +73,9 @@ def test_concurrent_readers_swaps_and_tag_mutations(tmp_path: Path) -> None:
     legacy_db = tmp_path / "legacy.db"
     legacy_db.write_bytes(b"stub")
     sessions = _make_sessions(6)
-    target_sid = session_id(session_ref("claude_code", canonical_sid("claude_code", sessions[0].conversation.external_id)))
+    target_sid = session_id(
+        session_ref("claude_code", canonical_sid("claude_code", sessions[0].conversation.external_id))
+    )
 
     with patch("siftd.legacy.reader.read_legacy_db", side_effect=lambda _p: iter(sessions)):
         rebuild_index(index_path=idx, annotations_dir=ann_dir, legacy_db=legacy_db, build_atlas=False)
@@ -190,7 +200,15 @@ def test_error_mapping_unavailable_and_busy(tmp_path: Path, monkeypatch: pytest.
     with pytest.raises(IndexUnavailableError):
         list_conversations(missing)
     with pytest.raises(IndexUnavailableError):
-        apply_tag_mutation(index_path=missing, annotations_dir=tmp_path / "ann", device="d", actor="a", action="apply", entity_id="s_1", tags=["t"])
+        apply_tag_mutation(
+            index_path=missing,
+            annotations_dir=tmp_path / "ann",
+            device="d",
+            actor="a",
+            action="apply",
+            entity_id="s_1",
+            tags=["t"],
+        )
 
     corrupt = tmp_path / "corrupt.db"
     corrupt.write_bytes(b"not a sqlite database at all")

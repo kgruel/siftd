@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # lint.sh
-# DESC: Run ty type checker + ruff linter (with autofix)
+# DESC: Run ty type checker + ruff linter (with autofix) + ruff format --check
 # Usage: ./dev lint
 # Dependencies: uv, ty, ruff
 # Idempotent: Yes
@@ -10,7 +10,7 @@ usage() {
     cli_usage <<EOF
 Usage: ./dev lint
 
-Run type checking (ty) and linting (ruff) with autofix.
+Run type checking (ty), linting (ruff, with autofix), and a format check (ruff format --check).
 EOF
 }
 
@@ -42,12 +42,25 @@ main() {
     # Lint with autofix
     log_info "Running ruff..."
     set +e
-    ruff_out=$(uv run ruff check src/ --fix 2>&1)
+    ruff_out=$(uv run ruff check src/ tests/ scripts/ --fix 2>&1)
     ruff_status=$?
     set -e
 
     if [ $ruff_status -ne 0 ]; then
         echo "$ruff_out" | grep -v "^\[" | head -20
+        errors=1
+    fi
+
+    # Layout is the formatter's, at 120 columns: check only, never rewrite here
+    log_info "Running ruff format --check..."
+    set +e
+    fmt_out=$(uv run ruff format --check src/ tests/ scripts/ 2>&1)
+    fmt_status=$?
+    set -e
+
+    if [ $fmt_status -ne 0 ]; then
+        echo "$fmt_out" | head -20
+        echo "Run: uv run ruff format src/ tests/ scripts/"
         errors=1
     fi
 

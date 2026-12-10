@@ -42,7 +42,7 @@ def _rfc3339_whole_second_z(ts: str) -> str:
 
 def _deterministic_salt(domain_key: str) -> str:
     """16-byte deterministic salt encoded in lowercase RFC 4648 base32hex (no padding)."""
-    raw16 = hashlib.sha256(f"siftd:sln-gate:v1:{domain_key}".encode("utf-8")).digest()[:16]
+    raw16 = hashlib.sha256(f"siftd:sln-gate:v1:{domain_key}".encode()).digest()[:16]
     return base64.b32hexencode(raw16).decode("ascii").rstrip("=").lower()
 
 
@@ -98,14 +98,16 @@ def _build_sln_drafts(index_path: Path, annotations_dir: Path) -> list[dict[str,
             if r["duration_ms"] is not None:
                 payload["duration_ms"] = int(r["duration_ms"])
             _assert_whole_numbers_only(payload, path=cref)
-            drafts.append({
-                "kind": "siftd.session.v1",
-                "of": cref,
-                "occurred": started_z,
-                "emitted": FIXED_EMITTED,
-                "salt": _deterministic_salt(f"session:{cref}"),
-                "payload": payload,
-            })
+            drafts.append(
+                {
+                    "kind": "siftd.session.v1",
+                    "of": cref,
+                    "occurred": started_z,
+                    "emitted": FIXED_EMITTED,
+                    "salt": _deterministic_salt(f"session:{cref}"),
+                    "payload": payload,
+                }
+            )
     finally:
         conn.close()
 
@@ -121,15 +123,17 @@ def _build_sln_drafts(index_path: Path, annotations_dir: Path) -> list[dict[str,
             "at": occurred_z,
         }
         _assert_whole_numbers_only(payload, path=ev.edge)
-        drafts.append({
-            "kind": "siftd.annotation.v1",
-            "of": ev.edge,
-            "about": [ev.target],
-            "occurred": occurred_z,
-            "emitted": FIXED_EMITTED,
-            "salt": _deterministic_salt(f"edge:{ev.edge}:{ev.state}:{occurred_z}:{ev.by}"),
-            "payload": payload,
-        })
+        drafts.append(
+            {
+                "kind": "siftd.annotation.v1",
+                "of": ev.edge,
+                "about": [ev.target],
+                "occurred": occurred_z,
+                "emitted": FIXED_EMITTED,
+                "salt": _deterministic_salt(f"edge:{ev.edge}:{ev.state}:{occurred_z}:{ev.by}"),
+                "payload": payload,
+            }
+        )
     return drafts
 
 
@@ -187,14 +191,26 @@ def test_gate3_sln_deterministic_id_and_loops_check(tmp_path: Path) -> None:
     target_a = "session:claude_code/alice-parent"
     target_b = "session:claude_code/sess-sln"
     # Multi-device LWW including exact timestamp tiebreak (add-wins) and removal
-    append_annotation(ann_dir, "laptop", target=target_a, tag="sln:verified", state="absent", by="alice", at="2026-12-09T10:00:00Z")
-    append_annotation(ann_dir, "bench", target=target_a, tag="sln:verified", state="present", by="bob", at="2026-12-09T10:00:00Z")
-    append_annotation(ann_dir, "laptop", target=target_b, tag="sln:vault", state="present", by="ada", at="2026-12-09T10:05:00Z")
-    append_annotation(ann_dir, "bench", target=target_b, tag="sln:retracted", state="present", by="ada", at="2026-12-09T10:06:00Z")
-    append_annotation(ann_dir, "bench", target=target_b, tag="sln:retracted", state="absent", by="ada", at="2026-12-09T10:07:00Z")
+    append_annotation(
+        ann_dir, "laptop", target=target_a, tag="sln:verified", state="absent", by="alice", at="2026-12-09T10:00:00Z"
+    )
+    append_annotation(
+        ann_dir, "bench", target=target_a, tag="sln:verified", state="present", by="bob", at="2026-12-09T10:00:00Z"
+    )
+    append_annotation(
+        ann_dir, "laptop", target=target_b, tag="sln:vault", state="present", by="ada", at="2026-12-09T10:05:00Z"
+    )
+    append_annotation(
+        ann_dir, "bench", target=target_b, tag="sln:retracted", state="present", by="ada", at="2026-12-09T10:06:00Z"
+    )
+    append_annotation(
+        ann_dir, "bench", target=target_b, tag="sln:retracted", state="absent", by="ada", at="2026-12-09T10:07:00Z"
+    )
 
     idx_path = tmp_path / "index.db"
-    rb = rebuild_index(index_path=idx_path, vault_dir=vault_dir, annotations_dir=ann_dir, legacy_db=leg_db, build_atlas=False)
+    rb = rebuild_index(
+        index_path=idx_path, vault_dir=vault_dir, annotations_dir=ann_dir, legacy_db=leg_db, build_atlas=False
+    )
     assert rb.sessions_indexed == 8
 
     drafts = _build_sln_drafts(idx_path, ann_dir)

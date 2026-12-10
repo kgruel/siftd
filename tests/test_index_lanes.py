@@ -99,8 +99,20 @@ def _make_domain_session(idx: int, domain: str, owner: str, *, parent_ext: str |
                         attributes={"cache_read_input_tokens": "300", "cache_creation_input_tokens": "100"},
                         content=[ContentBlock("text", {"text": f"Implemented {w2} with {w3} verification."})],
                         tool_calls=[
-                            ToolCall(tool_name="file.read", external_id=f"tc-r-{idx}", timestamp=st_at, input={"file_path": f"{ws}/core.py"}, status="success"),
-                            ToolCall(tool_name="shell.execute", external_id=f"tc-s-{idx}", timestamp=en_at, input={"command": "pytest -q"}, status="success"),
+                            ToolCall(
+                                tool_name="file.read",
+                                external_id=f"tc-r-{idx}",
+                                timestamp=st_at,
+                                input={"file_path": f"{ws}/core.py"},
+                                status="success",
+                            ),
+                            ToolCall(
+                                tool_name="shell.execute",
+                                external_id=f"tc-s-{idx}",
+                                timestamp=en_at,
+                                input={"command": "pytest -q"},
+                                status="success",
+                            ),
                         ],
                     )
                 ],
@@ -136,7 +148,9 @@ def test_embeddings_vector_store_hybrid_search_and_platmap_atlas(tmp_path: Path)
 
     embedder = _SemanticEmbedder()
     with patch("siftd.legacy.reader.read_legacy_db", side_effect=lambda _p: iter(sessions)):
-        res1 = rebuild_index(index_path=idx, annotations_dir=ann_dir, legacy_db=legacy_db, vectors_dir=vec_dir, embedder=embedder)
+        res1 = rebuild_index(
+            index_path=idx, annotations_dir=ann_dir, legacy_db=legacy_db, vectors_dir=vec_dir, embedder=embedder
+        )
 
     assert res1.sessions_indexed == 15
     assert res1.embedded_chunks >= 15
@@ -149,7 +163,9 @@ def test_embeddings_vector_store_hybrid_search_and_platmap_atlas(tmp_path: Path)
     calls_after_first = embedder.embed_calls
     idx.unlink()
     with patch("siftd.legacy.reader.read_legacy_db", side_effect=lambda _p: iter(sessions)):
-        res2 = rebuild_index(index_path=idx, annotations_dir=ann_dir, legacy_db=legacy_db, vectors_dir=vec_dir, embedder=embedder)
+        res2 = rebuild_index(
+            index_path=idx, annotations_dir=ann_dir, legacy_db=legacy_db, vectors_dir=vec_dir, embedder=embedder
+        )
     assert res2.embedded_chunks == res1.embedded_chunks
     assert embedder.embed_calls == calls_after_first  # 100% CAS hit, zero re-embedding!
 
@@ -165,23 +181,38 @@ def test_embeddings_vector_store_hybrid_search_and_platmap_atlas(tmp_path: Path)
     # Incremental placement when adding 1 new session (< 25% growth)
     sessions.append(_make_domain_session(15, "db", "alice"))
     with patch("siftd.legacy.reader.read_legacy_db", side_effect=lambda _p: iter(sessions)):
-        rebuild_index(index_path=idx, annotations_dir=ann_dir, legacy_db=legacy_db, vectors_dir=vec_dir, embedder=embedder)
+        rebuild_index(
+            index_path=idx, annotations_dir=ann_dir, legacy_db=legacy_db, vectors_dir=vec_dir, embedder=embedder
+        )
     atlas_placed = get_atlas(idx)
     assert atlas_placed["layout"]["survey"] == atlas["layout"]["survey"]
     assert atlas_placed["layout"]["placed_later"] == 1
 
     # Hybrid + semantic + auto search modes (conversations & chunks)
     for mode in ("auto", "hybrid", "semantic"):
-        res_s = search_index(idx, "sqlite btree schema", mode=mode, view="conversations", vectors_dir=vec_dir, embedder=embedder, n=5)
+        res_s = search_index(
+            idx, "sqlite btree schema", mode=mode, view="conversations", vectors_dir=vec_dir, embedder=embedder, n=5
+        )
         assert res_s["mode"] == "hybrid" and res_s["result_count"] >= 1
         top_det = get_conversation_detail(idx, res_s["results"][0]["conversation_id"])
         assert top_det is not None and top_det["conversation"]["workspace"] == "/work/db"
 
-    chunks_s = search_index(idx, "kubernetes helm pod", mode="hybrid", view="chunks", vectors_dir=vec_dir, embedder=embedder, owner="alice", n=5)
+    chunks_s = search_index(
+        idx,
+        "kubernetes helm pod",
+        mode="hybrid",
+        view="chunks",
+        vectors_dir=vec_dir,
+        embedder=embedder,
+        owner="alice",
+        n=5,
+    )
     assert chunks_s["mode"] == "hybrid" and chunks_s["view"] == "chunks" and chunks_s["result_count"] >= 1
 
     # Related with kin=flag vs kin=exclude
-    child_sid = session_id(session_ref("claude_code", canonical_sid("claude_code", sessions[3].conversation.external_id)))
+    child_sid = session_id(
+        session_ref("claude_code", canonical_sid("claude_code", sessions[3].conversation.external_id))
+    )
     rel_ex = get_related(idx, child_sid, kin="exclude", n=8)
     assert rel_ex is not None and rel_ex["status"] == "ready" and all(r["kin"] is None for r in rel_ex["related"])
 
@@ -198,10 +229,15 @@ def test_slow_scaled_nuke_and_concurrent_swap_stress(tmp_path: Path) -> None:
     domains = ("db", "ui", "ops")
     sessions = [_make_domain_session(i, domains[i % 3], "alice" if i < 24 else "bob") for i in range(36)]
     embedder = _SemanticEmbedder()
-    sids = [session_id(session_ref("claude_code", canonical_sid("claude_code", s.conversation.external_id))) for s in sessions]
+    sids = [
+        session_id(session_ref("claude_code", canonical_sid("claude_code", s.conversation.external_id)))
+        for s in sessions
+    ]
 
     with patch("siftd.legacy.reader.read_legacy_db", side_effect=lambda _p: iter(sessions)):
-        rebuild_index(index_path=idx, annotations_dir=ann_dir, legacy_db=legacy_db, vectors_dir=vec_dir, embedder=embedder)
+        rebuild_index(
+            index_path=idx, annotations_dir=ann_dir, legacy_db=legacy_db, vectors_dir=vec_dir, embedder=embedder
+        )
 
     stop = threading.Event()
     errors: list[BaseException] = []
@@ -226,7 +262,15 @@ def test_slow_scaled_nuke_and_concurrent_swap_stress(tmp_path: Path) -> None:
         try:
             for k in range(15):
                 target = sids[(start_idx + k) % len(sids)]
-                res = apply_tag_mutation(index_path=idx, annotations_dir=ann_dir, device=device, actor=f"actor-{device}", action="apply", entity_id=target, tags=[f"stress-{device}-{k}"])
+                res = apply_tag_mutation(
+                    index_path=idx,
+                    annotations_dir=ann_dir,
+                    device=device,
+                    actor=f"actor-{device}",
+                    action="apply",
+                    entity_id=target,
+                    tags=[f"stress-{device}-{k}"],
+                )
                 assert res["action"] == "apply"
         except BaseException as exc:  # pragma: no cover
             errors.append(exc)
@@ -234,13 +278,17 @@ def test_slow_scaled_nuke_and_concurrent_swap_stress(tmp_path: Path) -> None:
     def _rebuilder() -> None:
         try:
             for _ in range(6):
-                rebuild_index(index_path=idx, annotations_dir=ann_dir, legacy_db=legacy_db, vectors_dir=vec_dir, embedder=embedder)
+                rebuild_index(
+                    index_path=idx, annotations_dir=ann_dir, legacy_db=legacy_db, vectors_dir=vec_dir, embedder=embedder
+                )
         except BaseException as exc:  # pragma: no cover
             errors.append(exc)
 
     with patch("siftd.legacy.reader.read_legacy_db", side_effect=lambda _p: iter(sessions)):
         readers = [threading.Thread(target=_reader, args=(i,)) for i in range(4)]
-        writers = [threading.Thread(target=_writer, args=(dev, i * 5)) for i, dev in enumerate(("dev-a", "dev-b", "dev-c"))]
+        writers = [
+            threading.Thread(target=_writer, args=(dev, i * 5)) for i, dev in enumerate(("dev-a", "dev-b", "dev-c"))
+        ]
         rebuilder = threading.Thread(target=_rebuilder)
         for t in [*readers, *writers, rebuilder]:
             t.start()
@@ -268,9 +316,16 @@ def test_slow_scaled_nuke_and_concurrent_swap_stress(tmp_path: Path) -> None:
         conn.close()
 
     econ_before = get_stats_economy(idx)
-    list_before = list_conversations(idx, n=0, visible=frozenset({"opening", "harness", "lineage", "timing", "economy"}))
+    list_before = list_conversations(
+        idx, n=0, visible=frozenset({"opening", "harness", "lineage", "timing", "economy"})
+    )
     idx.unlink()
     with patch("siftd.legacy.reader.read_legacy_db", side_effect=lambda _p: iter(sessions)):
-        rebuild_index(index_path=idx, annotations_dir=ann_dir, legacy_db=legacy_db, vectors_dir=vec_dir, embedder=embedder)
+        rebuild_index(
+            index_path=idx, annotations_dir=ann_dir, legacy_db=legacy_db, vectors_dir=vec_dir, embedder=embedder
+        )
     assert get_stats_economy(idx) == econ_before
-    assert list_conversations(idx, n=0, visible=frozenset({"opening", "harness", "lineage", "timing", "economy"})) == list_before
+    assert (
+        list_conversations(idx, n=0, visible=frozenset({"opening", "harness", "lineage", "timing", "economy"}))
+        == list_before
+    )

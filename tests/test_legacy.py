@@ -69,7 +69,8 @@ def _seed_basic_v16(path: Path) -> Path:
         )
         conn.execute(
             "INSERT INTO workspaces (id, path, git_remote, discovered_at) "
-            "VALUES ('01W00000000000000000000001', '/home/dev/proj', 'git@github.com:org/proj.git', '2025-01-01T00:00:00Z')"
+            "VALUES ('01W00000000000000000000001', '/home/dev/proj', 'git@github.com:org/proj.git', "
+            "'2025-01-01T00:00:00Z')"
         )
         conn.execute(
             "INSERT INTO models (id, raw_name, name, creator) "
@@ -211,7 +212,9 @@ class TestMissingAndEmptyDBs:
         conn = sqlite3.connect(str(db))
         conn.executescript(
             """
-            CREATE TABLE harnesses (id TEXT PRIMARY KEY, name TEXT NOT NULL, source TEXT, log_format TEXT, display_name TEXT);
+            CREATE TABLE harnesses (
+                id TEXT PRIMARY KEY, name TEXT NOT NULL, source TEXT, log_format TEXT, display_name TEXT
+            );
             CREATE TABLE conversations (
                 id TEXT PRIMARY KEY, external_id TEXT NOT NULL, harness_id TEXT NOT NULL,
                 workspace_id TEXT, branch TEXT, started_at TEXT NOT NULL, ended_at TEXT
@@ -393,8 +396,7 @@ class TestRetiredAndWebHarnesses:
                 "VALUES ('h_gem', 'gemini_cli', '0.1', 'Gemini CLI', 'google', 'json')"
             )
             conn.execute(
-                "INSERT INTO models (id, raw_name, name, creator) "
-                "VALUES ('m_gem', ?, ?, 'google')",
+                "INSERT INTO models (id, raw_name, name, creator) VALUES ('m_gem', ?, ?, 'google')",
                 (model_msg["model"], model_msg["model"]),
             )
             conn.execute("INSERT INTO providers (id, name) VALUES ('p_google', 'google')")
@@ -509,9 +511,11 @@ class TestLegacyMetadata:
                 "('m2', 'claude-haiku-4-5-20251001', 'claude-haiku-4-5', 'anthropic')"
             )
             conn.execute(
-                "INSERT INTO conversations (id, external_id, harness_id, workspace_id, branch, started_at, ended_at) VALUES "
+                "INSERT INTO conversations (id, external_id, harness_id, workspace_id, branch, started_at, "
+                "ended_at) VALUES "
                 "('01C_PARENT', 'claude_code::root-1', 'h1', 'w1', '', '2025-01-01T00:00:00Z', NULL), "
-                "('01C_CHILD', 'claude_code::root-1::agent::a1', 'h1', 'w1', 'feat/x', '2025-01-01T00:01:00Z', '2025-01-01T00:02:00Z'), "
+                "('01C_CHILD', 'claude_code::root-1::agent::a1', 'h1', 'w1', 'feat/x', '2025-01-01T00:01:00Z', "
+                "'2025-01-01T00:02:00Z'), "
                 "('01C_FALLBACK', 'claude_code::root-1::agent::a2', 'h1', NULL, NULL, '2025-01-01T00:03:00Z', NULL), "
                 "('01C_FORKONLY', 'claude_code::root-1::agent::a3', 'h1', NULL, NULL, '2025-01-01T00:04:00Z', NULL)"
             )
@@ -650,7 +654,10 @@ class TestLegacyMetadata:
             )
             # Insert block_index out of order (2, 0, 1)
             conn.executemany(
-                "INSERT INTO event_content (id, event_id, block_index, block_type, content) VALUES (?, '01P1', ?, 'text', ?)",
+                (
+                    "INSERT INTO event_content (id, event_id, block_index, block_type, content) VALUES (?, '01P1', ?, "
+                    "'text', ?)"
+                ),
                 [
                     ("b2", 2, json.dumps({"text": "third"})),
                     ("b0", 0, json.dumps({"text": "first"})),
@@ -686,7 +693,13 @@ class TestTagsAndLegacyIds:
                 [
                     ("ta1", "conversation", "01C00000000000000000000001", "t_deriv", "2025-01-01T10:05:00+00:00"),
                     ("ta2", "conversation", "01C00000000000000000000001", "t_work", "2025-01-01T05:00:00-05:00"),
-                    ("ta3", "conversation", "01C00000000000000000000001", "t_review", "2025-01-01T10:06:00.250000+00:00"),
+                    (
+                        "ta3",
+                        "conversation",
+                        "01C00000000000000000000001",
+                        "t_review",
+                        "2025-01-01T10:06:00.250000+00:00",
+                    ),
                     # Non-conversation tags must NOT leak into session user_tags or derived_tags
                     ("ta4", "tool_call", "01E00000000000000000000003", "t_shell", "2025-01-01T10:00:03+00:00"),
                     ("ta5", "workspace", "01W00000000000000000000001", "t_ws", "2025-01-01T10:00:00+00:00"),
@@ -716,7 +729,10 @@ class TestTagsAndLegacyIds:
                 [("t1", "naive"), ("t2", "lowerz"), ("t3", "rawbad")],
             )
             conn.executemany(
-                "INSERT INTO tag_assignments (id, target_kind, target_id, tag_id, applied_at) VALUES (?, 'conversation', '01C00000000000000000000001', ?, ?)",
+                (
+                    "INSERT INTO tag_assignments (id, target_kind, target_id, tag_id, applied_at) VALUES (?, "
+                    "'conversation', '01C00000000000000000000001', ?, ?)"
+                ),
                 [
                     ("a1", "t1", "2025-01-01T10:00:00"),
                     ("a2", "t2", "2025-01-01T10:00:01z"),
@@ -764,7 +780,10 @@ class TestTagsAndLegacyIds:
             for rid in ("01EV_PRE_R0", "01EV_R1", "01EV_R2", "01EV_R3"):
                 conn.execute("INSERT INTO event_response (event_id) VALUES (?)", (rid,))
             for tid in ("01EV_PRE_TC0", "01EV_TC1", "01EV_TC2"):
-                conn.execute("INSERT INTO event_tool_call (event_id, tool_id, input, status) VALUES (?, 't1', '{}', 'success')", (tid,))
+                conn.execute(
+                    "INSERT INTO event_tool_call (event_id, tool_id, input, status) VALUES (?, 't1', '{}', 'success')",
+                    (tid,),
+                )
             conn.commit()
         finally:
             conn.close()
@@ -784,7 +803,9 @@ class TestTagsAndLegacyIds:
         }
         # Canonical sid alignment with harnesslog SessionKey
         sid_legacy = canonical_sid(session.harness, session.conversation.external_id)
-        sid_vault = canonical_sid("claude_code", "ignored", path_key=SessionKey("claude_code", "sess-9.agent-a", "sess-9"))
+        sid_vault = canonical_sid(
+            "claude_code", "ignored", path_key=SessionKey("claude_code", "sess-9.agent-a", "sess-9")
+        )
         assert sid_legacy == sid_vault == "sess-9.agent-a"
         assert session_id(session_ref("claude_code", sid_legacy)) == session_id(session_ref("claude_code", sid_vault))
 
@@ -814,7 +835,10 @@ class TestTagsAndLegacyIds:
         sessions = list(read_legacy_db(db))
         assert len(sessions) == total
         assert [s.legacy_id for s in sessions] == [f"01CBATCH{i:018d}" for i in range(total)]
-        assert all(len(s.conversation.prompts) == 1 and s.event_legacy_ids[("prompt", 0)] == f"01PBATCH{i:018d}" for i, s in enumerate(sessions))
+        assert all(
+            len(s.conversation.prompts) == 1 and s.event_legacy_ids[("prompt", 0)] == f"01PBATCH{i:018d}"
+            for i, s in enumerate(sessions)
+        )
 
 
 _ORACLE_SCRIPT = r"""
@@ -838,7 +862,9 @@ db_path = Path(sys.argv[1])
 conn = create_database(db_path)
 conn.execute("PRAGMA journal_mode = DELETE")
 
-h_claude = get_or_create_harness(conn, "claude_code", source="anthropic", log_format="jsonl", display_name="Claude Code")
+h_claude = get_or_create_harness(
+    conn, "claude_code", source="anthropic", log_format="jsonl", display_name="Claude Code"
+)
 ensure_tool_aliases(conn, h_claude, {"Bash": "shell.execute", "Read": "file.read"})
 
 # 1. Rich Claude conversation with preamble, tool calls (auto shell:vcs + siftd:derivative), attrs, user tags, owner
@@ -903,7 +929,10 @@ cid1 = store_conversation(conn, c1)
 t_review = get_or_create_tag(conn, "review")
 apply_tag(conn, "conversation", cid1, t_review, applied_at="2025-03-01T10:10:00+00:00")
 conn.execute(
-    "INSERT INTO conversation_owners (conversation_id, user_id, assigned_at) VALUES (?, 'alice', '2025-03-01T10:00:00Z')",
+    (
+        "INSERT INTO conversation_owners (conversation_id, user_id, assigned_at) VALUES (?, 'alice', "
+        "'2025-03-01T10:00:00Z')"
+    ),
     (cid1,),
 )
 
@@ -924,7 +953,9 @@ c2 = Conversation(
             timestamp="2025-03-01T10:01:00Z",
             external_id="sp-1",
             content=[ContentBlock("text", {"text": "Check schema"})],
-            responses=[Response(timestamp="2025-03-01T10:01:10Z", external_id="sr-1", model="claude-haiku-4-5-20251001")],
+            responses=[
+                Response(timestamp="2025-03-01T10:01:10Z", external_id="sr-1", model="claude-haiku-4-5-20251001")
+            ],
         )
     ],
 )
@@ -980,7 +1011,14 @@ c4 = Conversation(
                         ContentBlock("text", {"text": "Listing now."}),
                     ],
                     tool_calls=[
-                        ToolCall("list_files", {"path": "."}, {"files": ["README.md"]}, "success", "gtc-1", "2024-08-01T12:00:03Z"),
+                        ToolCall(
+                            "list_files",
+                            {"path": "."},
+                            {"files": ["README.md"]},
+                            "success",
+                            "gtc-1",
+                            "2024-08-01T12:00:03Z",
+                        ),
                     ],
                 )
             ],
@@ -1151,7 +1189,9 @@ def _make_resp(r):
 
 for item in payload:
     h = item["harness"]
-    hid = get_or_create_harness(conn, h["name"], source=h["source"], log_format=h["log_format"], display_name=h["display_name"])
+    hid = get_or_create_harness(
+        conn, h["name"], source=h["source"], log_format=h["log_format"], display_name=h["display_name"]
+    )
     if item["tool_aliases"]:
         ensure_tool_aliases(conn, hid, item["tool_aliases"])
     conv = Conversation(
@@ -1336,9 +1376,7 @@ def test_hypothesis_event_order_and_legacy_id_bijection(
     shuffle_rng,
 ) -> None:
     """Property test: read_legacy_db matches SQLite (sequence NULLS FIRST, timestamp, id) and bijects legacy IDs."""
-    rows: list[tuple[str, str, int | None]] = [
-        (f"01P{i:023d}", ts, seq) for i, (ts, seq) in enumerate(items)
-    ]
+    rows: list[tuple[str, str, int | None]] = [(f"01P{i:023d}", ts, seq) for i, (ts, seq) in enumerate(items)]
     shuffled = list(rows)
     shuffle_rng.shuffle(shuffled)
     conn = sqlite3.connect(str(_hyp_order_db))

@@ -37,18 +37,27 @@ specs/              # Spock formal protocol specs (`./dev spec`)
 - **Single-door auth:** `siftd.serve.auth` is lifted verbatim; only it reads `request.user`/`caller()`. Every data route in `serve/routes.py` calls `owner_filter(request, Access.READ | Access.ANNOTATE)` and stays in `tests/architecture/test_serve_routes.py`.
 - **Zero decoder internals in `peek`:** use only public `harnesslog` (`Follower`, `Cursor`, `discover`, `open_file`, `assemble`, `harnesslog.decoders.HARNESSES`).
 - **`painted>=0.15.0` color discipline:** print only via `siftd.surface.render.print_rendered()`, which passes explicit `no_color=not use_ansi` to `painted.print_block`.
-- **Size ceilings:** <= 650 code lines/file, <= 6,500 total `src/siftd/` code lines.
-- **Dropped permanently in this rebuild:** htmx/HTML UI (`--format html`, `html_*`, `siftd.css`, `auth.js`, `enhance.js`), SSH/inbox/push/pull/merge/slice sync (`asyncssh`), drop-in adapters/formatters, v1 `parse()`, web fetch/imports, `install`/`upgrade`/`skill_gen`/`plugin/`/`backfill`/`id`/`register`/`session-id`, legacy search tuning knobs (`--recall`, `--mmr-lambda`, `--recency*`, `--threshold`, `--select first`).
+- **Dropped permanently in this rebuild:** htmx/HTML UI (`--format html`, `html_*`, `siftd.css`, `auth.js`, `enhance.js`), the SSH sync implementation (`asyncssh`, inbox, merge, slice), drop-in adapters/formatters, v1 `parse()`, web fetch/imports, `install`/`upgrade`/`skill_gen`/`plugin/`/`backfill`/`id`/`register`/`session-id`, legacy search tuning knobs (`--recall`, `--mmr-lambda`, `--recency*`, `--threshold`, `--select first`).
+
+## Not carried over yet (returning in a new shape)
+
+Cut to get the rebuild small; these come back as thin compositions of the libraries, not as the old subsystems:
+
+- **Device-to-server sync (push/pull):** an additive file copy of `vault/` and `annotations/` under `capture.vault.sync_lock` (modelled in `specs/multi_device_sync.spock`).
+
+## Size is advisory
+
+There is no line-count limit. `./dev hygiene` reports code lines per layer and the largest files as information. Never shorten code to hit a number: lines stay within 120 columns (`ruff format`, E501 enforced), and a function that is hard to read gets split, not packed.
 
 ## Development
 
 ```bash
-./dev lint           # ty + ruff
+./dev lint           # ty + ruff check + ruff format --check
 ./dev test           # Base pytest lane (incl. Hypothesis)
 ./dev test-serve     # Serve lane (Litestar + auth + routes)
 ./dev test-embed     # Embeddings lane
 ./dev spec           # Spock formal specs in specs/
-./dev hygiene        # Advisory structural readability scan (codehygiene, non-blocking)
+./dev hygiene        # Advisory size report + structural readability scan (non-blocking)
 ./dev check          # Lint + archpin arch + tests + Spock specs
 ./dev check --all    # ...plus serve, embed, slow lanes
 ./dev ui             # Build Sieve web UI in ui/

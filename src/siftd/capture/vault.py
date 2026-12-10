@@ -118,7 +118,9 @@ def _local_tz() -> tzinfo:
 
 def _git(workspace: Path, *args: str) -> str | None:
     try:
-        res = subprocess.run(["git", "-C", str(workspace), *args], capture_output=True, text=True, timeout=2.0, check=False)
+        res = subprocess.run(
+            ["git", "-C", str(workspace), *args], capture_output=True, text=True, timeout=2.0, check=False
+        )
     except (OSError, subprocess.SubprocessError):
         return None
     return (res.stdout.strip() or None) if res.returncode == 0 else None
@@ -128,7 +130,9 @@ def collect_host_facts(workspace: Path | None = None, *, tz: tzinfo | None = Non
     """Collect host facts (``git_remote``, ``branch``, ``tz``) at capture time."""
     if workspace is None or not workspace.is_dir():
         return HostFacts(tz=tz)
-    return HostFacts(_git(workspace, "remote", "get-url", "origin"), _git(workspace, "symbolic-ref", "--short", "HEAD"), tz)
+    return HostFacts(
+        _git(workspace, "remote", "get-url", "origin"), _git(workspace, "symbolic-ref", "--short", "HEAD"), tz
+    )
 
 
 def _side_inputs_for(harness: Harness, path: Path) -> dict[str, Path]:
@@ -155,7 +159,9 @@ def _workspace_hint(harness: Harness, path: Path, cache: SideCache) -> Path | No
     return candidate if candidate is not None and candidate.is_dir() else None
 
 
-def _capture_side_dir(vault: Vault, prefix: str, side_path: Path, target: int) -> tuple[dict[str, Pass] | None, dict[str, Any]]:
+def _capture_side_dir(
+    vault: Vault, prefix: str, side_path: Path, target: int
+) -> tuple[dict[str, Pass] | None, dict[str, Any]]:
     try:
         entries = sorted(side_path.iterdir())
     except OSError:
@@ -235,9 +241,17 @@ def _resolve_source_name(vault: Vault, harness: Harness, path: Path, *, force_su
 
 
 def _capture_named(
-    vault: Vault, harness: Harness, path: Path, source: str, *,
-    host_facts: HostFacts | None, cache: SideCache | None, identity_path: str | None,
-    target: int, idle_after: float, force: bool,
+    vault: Vault,
+    harness: Harness,
+    path: Path,
+    source: str,
+    *,
+    host_facts: HostFacts | None,
+    cache: SideCache | None,
+    identity_path: str | None,
+    target: int,
+    idle_after: float,
+    force: bool,
 ) -> CaptureResult:
     primary_pass = (
         vault.capture(source, path, target=target, idle_after=idle_after, force=force)
@@ -264,9 +278,17 @@ def _capture_named(
 
 
 def capture_source(
-    vault: Vault, harness: Harness, path: Path | str, *, source_id: str | None = None,
-    host_facts: HostFacts | None = None, cache: SideCache | None = None, identity_path: str | None = None,
-    target: int = TARGET, idle_after: float = 900.0, force: bool = False,
+    vault: Vault,
+    harness: Harness,
+    path: Path | str,
+    *,
+    source_id: str | None = None,
+    host_facts: HostFacts | None = None,
+    cache: SideCache | None = None,
+    identity_path: str | None = None,
+    target: int = TARGET,
+    idle_after: float = 900.0,
+    force: bool = False,
 ) -> CaptureResult:
     """Capture a harnesslog source, its declared side inputs, and its facts envelope into ``vault``."""
     p = Path(path)
@@ -276,14 +298,27 @@ def capture_source(
         else _resolve_source_name(vault, harness, p)
     )
     return _capture_named(
-        vault, harness, p, source, host_facts=host_facts, cache=cache, identity_path=identity_path,
-        target=target, idle_after=idle_after, force=force,
+        vault,
+        harness,
+        p,
+        source,
+        host_facts=host_facts,
+        cache=cache,
+        identity_path=identity_path,
+        target=target,
+        idle_after=idle_after,
+        force=force,
     )
 
 
 def capture_all(
-    vault: Vault, *, harnesses: Iterable[Harness] | None = None, roots: dict[str, Iterable[Path]] | None = None,
-    tz: tzinfo | None = None, idle_after: float = 900.0, force: bool = False,
+    vault: Vault,
+    *,
+    harnesses: Iterable[Harness] | None = None,
+    roots: dict[str, Iterable[Path]] | None = None,
+    tz: tzinfo | None = None,
+    idle_after: float = 900.0,
+    force: bool = False,
 ) -> list[CaptureResult]:
     """Discover and capture all sources across the selected harnesses."""
     cache = SideCache()
@@ -291,7 +326,7 @@ def capture_all(
     results: list[CaptureResult] = []
     default_local_tz: tzinfo | None = None
 
-    for harness in (HARNESSES if harnesses is None else harnesses):
+    for harness in HARNESSES if harnesses is None else harnesses:
         harness_roots: list[Path] | None = None
         if roots is not None and harness.name in roots:
             harness_roots = list(roots[harness.name])
@@ -307,11 +342,21 @@ def capture_all(
             ws = _workspace_hint(harness, path, cache)
             if (ws, effective_tz) not in hf_cache:
                 hf_cache[(ws, effective_tz)] = collect_host_facts(ws, tz=effective_tz)
-            source = _resolve_source_name(vault, harness, path, force_suffix=base_counts[primary_source_name(harness, path)] > 1)
+            source = _resolve_source_name(
+                vault, harness, path, force_suffix=base_counts[primary_source_name(harness, path)] > 1
+            )
             results.append(
                 _capture_named(
-                    vault, harness, path, source, host_facts=hf_cache[(ws, effective_tz)], cache=cache,
-                    identity_path=None, target=TARGET, idle_after=idle_after, force=force,
+                    vault,
+                    harness,
+                    path,
+                    source,
+                    host_facts=hf_cache[(ws, effective_tz)],
+                    cache=cache,
+                    identity_path=None,
+                    target=TARGET,
+                    idle_after=idle_after,
+                    force=force,
                 )
             )
     return results
@@ -322,7 +367,8 @@ def list_primary_sources(vault: Vault, harness: Harness, *, device: str | None =
     expected_shape = "lines" if harness.lines else "blob"
     prefix = f"{encode_segment(harness.name)}/"
     return [
-        at for at in vault.sources(device=device, prefix=prefix)
+        at
+        for at in vault.sources(device=device, prefix=prefix)
         if "/" not in at.source[len(prefix) :] and vault.generation(at).shape == expected_shape
     ]
 
@@ -338,7 +384,11 @@ def _read_facts_envelope(
         return {}, HostFacts(), None, None, None
 
     hf_raw = doc.get("host_facts")
-    host_facts = HostFacts(hf_raw.get("git_remote"), hf_raw.get("branch"), parse_zone(hf_raw.get("tz"))) if isinstance(hf_raw, dict) else HostFacts()
+    host_facts = (
+        HostFacts(hf_raw.get("git_remote"), hf_raw.get("branch"), parse_zone(hf_raw.get("tz")))
+        if isinstance(hf_raw, dict)
+        else HostFacts()
+    )
     return (
         doc["harness_facts"] if isinstance(doc.get("harness_facts"), dict) else {},
         host_facts,
@@ -349,7 +399,13 @@ def _read_facts_envelope(
 
 
 def _read_optional_blob(
-    vault: Vault, addr: Address, label: str, erased_roles: list[str], *, erased_policy: ErasedPolicy, allow_missing: bool
+    vault: Vault,
+    addr: Address,
+    label: str,
+    erased_roles: list[str],
+    *,
+    erased_policy: ErasedPolicy,
+    allow_missing: bool,
 ) -> bytes | None:
     try:
         return vault.read(addr)
@@ -365,7 +421,12 @@ def _read_optional_blob(
 
 
 def _read_side(
-    vault: Vault, at: Address, declared_roles: set[str], side_manifest: dict[str, dict[str, Any]] | None, *, erased_policy: ErasedPolicy
+    vault: Vault,
+    at: Address,
+    declared_roles: set[str],
+    side_manifest: dict[str, dict[str, Any]] | None,
+    *,
+    erased_policy: ErasedPolicy,
 ) -> tuple[dict[str, bytes | dict[str, bytes] | None], tuple[str, ...]]:
     side: dict[str, bytes | dict[str, bytes] | None] = {role: None for role in declared_roles}
     erased_roles: list[str] = []
@@ -375,11 +436,25 @@ def _read_side(
             if kind == "absent":
                 side[role] = None
             elif kind == "file":
-                side[role] = _read_optional_blob(vault, Address(at.device, f"{at.source}/side/{role_seg}"), role, erased_roles, erased_policy=erased_policy, allow_missing=True)
+                side[role] = _read_optional_blob(
+                    vault,
+                    Address(at.device, f"{at.source}/side/{role_seg}"),
+                    role,
+                    erased_roles,
+                    erased_policy=erased_policy,
+                    allow_missing=True,
+                )
             elif kind == "dir":
                 entries: dict[str, bytes] = {}
                 for fname in spec.get("files", []):
-                    data = _read_optional_blob(vault, Address(at.device, f"{at.source}/side/{role_seg}/{encode_segment(fname)}"), f"{role}/{fname}", erased_roles, erased_policy=erased_policy, allow_missing=True)
+                    data = _read_optional_blob(
+                        vault,
+                        Address(at.device, f"{at.source}/side/{role_seg}/{encode_segment(fname)}"),
+                        f"{role}/{fname}",
+                        erased_roles,
+                        erased_policy=erased_policy,
+                        allow_missing=True,
+                    )
                     if data is not None:
                         entries[fname] = data
                 side[role] = entries
@@ -390,13 +465,17 @@ def _read_side(
         parts = side_at.source[len(side_prefix) :].split("/")
         if len(parts) == 1:
             role = unquote(parts[0])
-            side[role] = _read_optional_blob(vault, side_at, role, erased_roles, erased_policy=erased_policy, allow_missing=False)
+            side[role] = _read_optional_blob(
+                vault, side_at, role, erased_roles, erased_policy=erased_policy, allow_missing=False
+            )
         elif len(parts) == 2:
             role, fname = unquote(parts[0]), unquote(parts[1])
             existing = side.get(role)
             bucket: dict[str, bytes] = existing if isinstance(existing, dict) else {}
             side[role] = bucket
-            data = _read_optional_blob(vault, side_at, f"{role}/{fname}", erased_roles, erased_policy=erased_policy, allow_missing=False)
+            data = _read_optional_blob(
+                vault, side_at, f"{role}/{fname}", erased_roles, erased_policy=erased_policy, allow_missing=False
+            )
             if data is not None:
                 bucket[fname] = data
     return side, tuple(erased_roles)
@@ -407,14 +486,23 @@ def _safe_segment(name: str, fallback: str) -> str:
 
 
 def _reconstruct_blob_bundle(
-    vault: Vault, harness: Harness, gen: Generation, at: Address, *, source_path_str: str | None,
-    host_facts: HostFacts, side_manifest: dict[str, dict[str, Any]] | None, erased_policy: ErasedPolicy,
+    vault: Vault,
+    harness: Harness,
+    gen: Generation,
+    at: Address,
+    *,
+    source_path_str: str | None,
+    host_facts: HostFacts,
+    side_manifest: dict[str, dict[str, Any]] | None,
+    erased_policy: ErasedPolicy,
 ) -> DecodedEnvelope:
     if gen.shape != "blob":
         raise ValueError(f"{at} has shape {gen.shape!r}, expected 'blob'")
     blocks = vault.blocks(gen.address)
     side, erased_side_roles = _read_side(vault, at, set(), side_manifest, erased_policy=erased_policy)
-    orig_path = PurePath(source_path_str) if source_path_str is not None else PurePath(unquote(at.source.split("/")[-1]))
+    orig_path = (
+        PurePath(source_path_str) if source_path_str is not None else PurePath(unquote(at.source.split("/")[-1]))
+    )
     parent_name = _safe_segment(orig_path.parent.name, "chatSessions" if harness.name == "vscode" else "snapshot")
     file_name = _safe_segment(orig_path.name, "snapshot")
 
@@ -441,17 +529,33 @@ def _reconstruct_blob_bundle(
 
 
 def reconstruct_bundle(
-    vault: Vault, harness: Harness, at: Address, *,
-    tail: bool = False, peel_unterminated: bool = True, erased_policy: ErasedPolicy = "tombstone",
+    vault: Vault,
+    harness: Harness,
+    at: Address,
+    *,
+    tail: bool = False,
+    peel_unterminated: bool = True,
+    erased_policy: ErasedPolicy = "tombstone",
 ) -> DecodedEnvelope:
     """Reconstruct a :class:`harnesslog.Bundle` purely from ``vault`` (headless when ``tail=False``)."""
     if erased_policy not in ("tombstone", "error"):
         raise ValueError(f"unknown erased_policy: {erased_policy!r}")
 
     gen = vault.generation(at)
-    harness_facts, host_facts, identity_path, source_path_str, side_manifest = _read_facts_envelope(vault, at, erased_policy=erased_policy)
+    harness_facts, host_facts, identity_path, source_path_str, side_manifest = _read_facts_envelope(
+        vault, at, erased_policy=erased_policy
+    )
     if not harness.lines:
-        return _reconstruct_blob_bundle(vault, harness, gen, at, source_path_str=source_path_str, host_facts=host_facts, side_manifest=side_manifest, erased_policy=erased_policy)
+        return _reconstruct_blob_bundle(
+            vault,
+            harness,
+            gen,
+            at,
+            source_path_str=source_path_str,
+            host_facts=host_facts,
+            side_manifest=side_manifest,
+            erased_policy=erased_policy,
+        )
     if gen.shape != "lines":
         raise ValueError(f"{at} has shape {gen.shape!r}, expected 'lines'")
     raw_path = gen.path or source_path_str
@@ -484,13 +588,29 @@ def reconstruct_bundle(
             hl_lines.append(Line(cap_line.address.line, cap_line.offset, cap_line.data))
     erased_lines.sort()
 
-    side, erased_side_roles = _read_side(vault, at, set(harness.side_inputs(source_path)), side_manifest, erased_policy=erased_policy)
-    bundle = Bundle(harness, source_path, tuple(hl_lines), held, side=side, facts=harness_facts, tz=host_facts.tz if harness.local_time else None, identity_path=identity_path)
+    side, erased_side_roles = _read_side(
+        vault, at, set(harness.side_inputs(source_path)), side_manifest, erased_policy=erased_policy
+    )
+    bundle = Bundle(
+        harness,
+        source_path,
+        tuple(hl_lines),
+        held,
+        side=side,
+        facts=harness_facts,
+        tz=host_facts.tz if harness.local_time else None,
+        identity_path=identity_path,
+    )
     return DecodedEnvelope(bundle, gen, host_facts, tuple(erased_lines), erased_side_roles, peeled_held)
 
 
 def erase_source(
-    vault: Vault, address: Address, *, reason: str = "", settle: bool = True, gc: bool = False,
+    vault: Vault,
+    address: Address,
+    *,
+    reason: str = "",
+    settle: bool = True,
+    gc: bool = False,
 ) -> Erased:
     """Erase a line, generation, or whole source in ``vault`` and optionally settle chunks."""
     res = vault.erase(address, reason=reason)

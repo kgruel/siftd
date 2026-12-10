@@ -305,9 +305,7 @@ def ensure_index_schema(conn: sqlite3.Connection) -> SearchIndex:
 
 def read_schema_version(conn: sqlite3.Connection) -> int | None:
     """Return the index schema version, or None if the database is uninitialized."""
-    row = conn.execute(
-        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'index_meta'"
-    ).fetchone()
+    row = conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'index_meta'").fetchone()
     if row is None:
         return None
     ver = conn.execute("SELECT value FROM index_meta WHERE key = 'schema_version'").fetchone()
@@ -338,7 +336,12 @@ def open_index_rw(path: Path) -> sqlite3.Connection:
 def open_staging_index(staged_path: Path) -> sqlite3.Connection:
     """Open a fresh staging index for bulk rebuild (caller finalizes via ``finalize_and_swap_index``)."""
     staged_path.parent.mkdir(parents=True, exist_ok=True)
-    for sidecar in (staged_path, Path(f"{staged_path}-wal"), Path(f"{staged_path}-shm"), Path(f"{staged_path}-journal")):
+    for sidecar in (
+        staged_path,
+        Path(f"{staged_path}-wal"),
+        Path(f"{staged_path}-shm"),
+        Path(f"{staged_path}-journal"),
+    ):
         with contextlib.suppress(FileNotFoundError):
             sidecar.unlink()
     conn = sqlite3.connect(str(staged_path), check_same_thread=False)

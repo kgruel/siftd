@@ -59,7 +59,10 @@ def default_call_context(
         annotations_dir=annotations_dir if annotations_dir is not None else siftd_paths.annotations_dir(),
         vectors_dir=vectors_dir if vectors_dir is not None else siftd_paths.vectors_dir(),
         legacy_db=legacy_db if legacy_db is not None else siftd_paths.legacy_db_path(),
-        owner=owner, actor=actor, device=default_device_name(device, path=config_path), config_path=config_path,
+        owner=owner,
+        actor=actor,
+        device=default_device_name(device, path=config_path),
+        config_path=config_path,
     )
 
 
@@ -100,9 +103,18 @@ def _parse_config_value(raw: str) -> Any:
 
 def _cap_summary(vault: Vault, results: list[capture_vault.CaptureResult]) -> dict[str, Any]:
     return {
-        "vault_dir": str(vault.root), "device": vault.device, "captured": len(results),
+        "vault_dir": str(vault.root),
+        "device": vault.device,
+        "captured": len(results),
         "results": [
-            {"source": r.source, "address": str(r.address), "reason": r.primary.reason, "lines": r.primary.lines, "bytes": r.primary.bytes, "held": r.primary.held}
+            {
+                "source": r.source,
+                "address": str(r.address),
+                "reason": r.primary.reason,
+                "lines": r.primary.lines,
+                "bytes": r.primary.bytes,
+                "held": r.primary.held,
+            }
             for r in results
         ],
     }
@@ -110,14 +122,22 @@ def _cap_summary(vault: Vault, results: list[capture_vault.CaptureResult]) -> di
 
 def _run_rebuild(ctx: CallContext, *, atlas: bool, include_legacy: bool, default_owner: str | None) -> dict[str, Any]:
     res = idx_builder.rebuild_index(
-        index_path=ctx.index_path, vault_dir=ctx.vault_dir, annotations_dir=ctx.annotations_dir,
-        legacy_db=ctx.legacy_db if include_legacy else None, vectors_dir=ctx.vectors_dir,
-        default_owner=default_owner or ctx.owner, build_atlas=atlas,
+        index_path=ctx.index_path,
+        vault_dir=ctx.vault_dir,
+        annotations_dir=ctx.annotations_dir,
+        legacy_db=ctx.legacy_db if include_legacy else None,
+        vectors_dir=ctx.vectors_dir,
+        default_owner=default_owner or ctx.owner,
+        build_atlas=atlas,
     )
     return {
-        "index_path": str(res.index_path), "sessions_indexed": res.sessions_indexed, "from_vault": res.from_vault,
-        "from_legacy": res.from_legacy, "annotations_applied": res.annotations_applied,
-        "embedded_chunks": res.embedded_chunks, "atlas_status": res.atlas_status,
+        "index_path": str(res.index_path),
+        "sessions_indexed": res.sessions_indexed,
+        "from_vault": res.from_vault,
+        "from_legacy": res.from_legacy,
+        "annotations_applied": res.annotations_applied,
+        "embedded_chunks": res.embedded_chunks,
+        "atlas_status": res.atlas_status,
     }
 
 
@@ -160,9 +180,18 @@ def build_faces(default_context: CallContext | None = None) -> Faces:
         vault = Vault(ctx.vault_dir, _vault_device(ctx.device))
         if path is not None:
             target = Path(path).expanduser()
-            res = capture_vault.capture_source(vault, _select_harness_for_path(target, harness), target, idle_after=idle_after, force=force)
+            res = capture_vault.capture_source(
+                vault, _select_harness_for_path(target, harness), target, idle_after=idle_after, force=force
+            )
             return Answer(data=_cap_summary(vault, [res]))
-        return Answer(data=_cap_summary(vault, capture_vault.capture_all(vault, harnesses=_resolve_harnesses(harness), idle_after=idle_after, force=force)))
+        return Answer(
+            data=_cap_summary(
+                vault,
+                capture_vault.capture_all(
+                    vault, harnesses=_resolve_harnesses(harness), idle_after=idle_after, force=force
+                ),
+            )
+        )
 
     def erase_op(
         address: Annotated[str, Arg(help="Capture address cap:<device>/<source>[@<gen>[:<line>]]")],
@@ -173,8 +202,16 @@ def build_faces(default_context: CallContext | None = None) -> Faces:
     ) -> Answer[dict[str, Any]]:
         """Erase a captured line, generation, or source from the durable vault."""
         ctx, addr = _ctx(caller), Address.parse(address)
-        erased = capture_vault.erase_source(Vault(ctx.vault_dir, _vault_device(ctx.device)), addr, reason=reason, settle=settle, gc=gc)
-        return Answer(data={"address": str(addr), "removed_chunks": list(erased.removed), "held_by": [str(a) for a in erased.held_by]})
+        erased = capture_vault.erase_source(
+            Vault(ctx.vault_dir, _vault_device(ctx.device)), addr, reason=reason, settle=settle, gc=gc
+        )
+        return Answer(
+            data={
+                "address": str(addr),
+                "removed_chunks": list(erased.removed),
+                "held_by": [str(a) for a in erased.held_by],
+            }
+        )
 
     def rebuild_op(
         atlas: Annotated[bool, Arg(help="Build 2-D atlas projection and neighbour index")] = True,
@@ -183,7 +220,9 @@ def build_faces(default_context: CallContext | None = None) -> Faces:
         caller: Caller = Caller("python"),
     ) -> Answer[dict[str, Any]]:
         """Rebuild the disposable SQLite index from durable vault, legacy DB, and annotations."""
-        return Answer(data=_run_rebuild(_ctx(caller), atlas=atlas, include_legacy=include_legacy, default_owner=default_owner))
+        return Answer(
+            data=_run_rebuild(_ctx(caller), atlas=atlas, include_legacy=include_legacy, default_owner=default_owner)
+        )
 
     def ingest_op(
         harness: Annotated[str | None, Arg(help="Restrict capture to one harness name")] = None,
@@ -198,8 +237,15 @@ def build_faces(default_context: CallContext | None = None) -> Faces:
         ctx, cap_summary = _ctx(caller), None
         if not skip_capture:
             vault = Vault(ctx.vault_dir, _vault_device(ctx.device))
-            cap_summary = _cap_summary(vault, capture_vault.capture_all(vault, harnesses=_resolve_harnesses(harness), force=force))
-        return Answer(data={"capture": cap_summary, "index": _run_rebuild(ctx, atlas=atlas, include_legacy=include_legacy, default_owner=default_owner)})
+            cap_summary = _cap_summary(
+                vault, capture_vault.capture_all(vault, harnesses=_resolve_harnesses(harness), force=force)
+            )
+        return Answer(
+            data={
+                "capture": cap_summary,
+                "index": _run_rebuild(ctx, atlas=atlas, include_legacy=include_legacy, default_owner=default_owner),
+            }
+        )
 
     def query_op(
         workspace: Annotated[str | None, Arg(short="-w", help="Filter by workspace path substring")] = None,
@@ -217,10 +263,21 @@ def build_faces(default_context: CallContext | None = None) -> Faces:
         if n < 0:
             raise BadInput(f"n must be >= 0, got {n}")
         ctx = _ctx(caller)
-        return Answer(data=idx_query.list_conversations(
-            ctx.index_path, owner=ctx.owner, n=n, workspace=workspace, model=model, harness=harness,
-            tag=tag, since=since, before=before, search=search, visible=frozenset(visible),
-        ))
+        return Answer(
+            data=idx_query.list_conversations(
+                ctx.index_path,
+                owner=ctx.owner,
+                n=n,
+                workspace=workspace,
+                model=model,
+                harness=harness,
+                tag=tag,
+                since=since,
+                before=before,
+                search=search,
+                visible=frozenset(visible),
+            )
+        )
 
     def show_op(
         session_id: Annotated[str, Arg(help="Session ID, canonical ref, legacy ULID, or unique prefix")],
@@ -236,9 +293,16 @@ def build_faces(default_context: CallContext | None = None) -> Faces:
         """Show a single conversation by session ID, canonical ref, legacy ULID, or unique prefix."""
         ctx = _ctx(caller)
         data = idx_query.get_conversation_detail(
-            ctx.index_path, session_id, owner=ctx.owner, include_thinking=thinking, include_tool_content=tools,
+            ctx.index_path,
+            session_id,
+            owner=ctx.owner,
+            include_thinking=thinking,
+            include_tool_content=tools,
             visible=frozenset({"metrics"}) if metrics else frozenset(),
-            anchor=anchor, anchor_value=anchor_value, window_start=window_start, window_end=window_end,
+            anchor=anchor,
+            anchor_value=anchor_value,
+            window_start=window_start,
+            window_end=window_end,
         )
         if data is None:
             raise NotFound(f"conversation not found: {session_id}")
@@ -263,13 +327,29 @@ def build_faces(default_context: CallContext | None = None) -> Faces:
         if n < 0:
             raise BadInput(f"n must be >= 0, got {n}")
         ctx = _ctx(caller)
-        return Answer(data=idx_query.search_index(
-            ctx.index_path, q, owner=ctx.owner, vectors_dir=ctx.vectors_dir, mode=mode, view=view, n=n,
-            workspace=workspace, model=model, harness=harness, tag=tag, since=since, before=before, log=True,
-        ))
+        return Answer(
+            data=idx_query.search_index(
+                ctx.index_path,
+                q,
+                owner=ctx.owner,
+                vectors_dir=ctx.vectors_dir,
+                mode=mode,
+                view=view,
+                n=n,
+                workspace=workspace,
+                model=model,
+                harness=harness,
+                tag=tag,
+                since=since,
+                before=before,
+                log=True,
+            )
+        )
 
     def tag_op(
-        action: Annotated[Literal["apply", "remove", "rename", "delete"], Arg(short="-a", help="Annotation action")] = "apply",
+        action: Annotated[
+            Literal["apply", "remove", "rename", "delete"], Arg(short="-a", help="Annotation action")
+        ] = "apply",
         entity_id: Annotated[str | None, Arg(short="-e", help="Target session ID, canonical ref, or prefix")] = None,
         tags: Annotated[tuple[str, ...], Arg(short="-t", help="Tag name(s) to apply or remove")] = (),
         old_name: Annotated[str | None, Arg(help="Existing tag name (for rename)")] = None,
@@ -285,11 +365,23 @@ def build_faces(default_context: CallContext | None = None) -> Faces:
         if action == "delete" and not tag_name:
             raise BadInput("action 'delete' requires tag_name")
         ctx = _ctx(caller)
-        return Answer(data=dict(idx_builder.apply_tag_mutation(
-            index_path=ctx.index_path, annotations_dir=ctx.annotations_dir, device=ctx.device, actor=ctx.actor,
-            action=action, tags=tags, entity_id=entity_id, old_name=old_name, new_name=new_name,
-            tag_name=tag_name, owner=ctx.owner,
-        )))
+        return Answer(
+            data=dict(
+                idx_builder.apply_tag_mutation(
+                    index_path=ctx.index_path,
+                    annotations_dir=ctx.annotations_dir,
+                    device=ctx.device,
+                    actor=ctx.actor,
+                    action=action,
+                    tags=tags,
+                    entity_id=entity_id,
+                    old_name=old_name,
+                    new_name=new_name,
+                    tag_name=tag_name,
+                    owner=ctx.owner,
+                )
+            )
+        )
 
     def export_op(
         ids: Annotated[tuple[str, ...], Arg(positional=True, help="Session ID(s) or prefixes to export")] = (),
@@ -306,14 +398,29 @@ def build_faces(default_context: CallContext | None = None) -> Faces:
         """Export one or more conversations as Markdown or JSON."""
         ctx = _ctx(caller)
         target_ids = list(ids) or [
-            str(r["id"]) for r in (idx_query.list_conversations(
-                ctx.index_path, owner=ctx.owner, n=n, workspace=workspace, tag=tag, since=since, before=before,
-            ).get("conversations") or ()) if r.get("id")
+            str(r["id"])
+            for r in (
+                idx_query.list_conversations(
+                    ctx.index_path,
+                    owner=ctx.owner,
+                    n=n,
+                    workspace=workspace,
+                    tag=tag,
+                    since=since,
+                    before=before,
+                ).get("conversations")
+                or ()
+            )
+            if r.get("id")
         ]
         conversations: list[dict[str, Any]] = []
         for sid in target_ids:
             detail = idx_query.get_conversation_detail(
-                ctx.index_path, sid, owner=ctx.owner, include_thinking=thinking, include_tool_content=tools,
+                ctx.index_path,
+                sid,
+                owner=ctx.owner,
+                include_thinking=thinking,
+                include_tool_content=tools,
             )
             if detail is None:
                 if ids:
@@ -322,8 +429,14 @@ def build_faces(default_context: CallContext | None = None) -> Faces:
             conv = detail.get("conversation", detail)
             if isinstance(conv, dict):
                 conversations.append(conv)
-        content = render_markdown({"conversations": conversations}) if format == "md" else json.dumps({"conversations": conversations}, indent=2, ensure_ascii=False)
-        return Answer(data={"format": format, "count": len(conversations), "conversations": conversations, "content": content})
+        content = (
+            render_markdown({"conversations": conversations})
+            if format == "md"
+            else json.dumps({"conversations": conversations}, indent=2, ensure_ascii=False)
+        )
+        return Answer(
+            data={"format": format, "count": len(conversations), "conversations": conversations, "content": content}
+        )
 
     def stats_op(
         economy: Annotated[bool, Arg(help="Show token/cost economy breakdown")] = False,
@@ -333,10 +446,13 @@ def build_faces(default_context: CallContext | None = None) -> Faces:
     ) -> Answer[dict[str, Any]]:
         """Show archive statistics or token/cost economy breakdown."""
         ctx = _ctx(caller)
-        return Answer(data=(
-            idx_query.get_stats_economy(ctx.index_path, owner=ctx.owner, model=model, workspace_id=workspace_id)
-            if (economy or model or workspace_id) else idx_query.get_stats(ctx.index_path, owner=ctx.owner)
-        ))
+        return Answer(
+            data=(
+                idx_query.get_stats_economy(ctx.index_path, owner=ctx.owner, model=model, workspace_id=workspace_id)
+                if (economy or model or workspace_id)
+                else idx_query.get_stats(ctx.index_path, owner=ctx.owner)
+            )
+        )
 
     def config_op(
         key: Annotated[str | None, Arg(positional=True, help="Dotted config key (omit to show full config)")] = None,
@@ -349,11 +465,15 @@ def build_faces(default_context: CallContext | None = None) -> Faces:
             if not key:
                 raise BadInput("cannot set a config value without a key")
             parsed = _parse_config_value(value)
-            return Answer(data={"key": key, "value": parsed, "path": str(set_config(key, parsed, path=ctx.config_path))})
+            return Answer(
+                data={"key": key, "value": parsed, "path": str(set_config(key, parsed, path=ctx.config_path))}
+            )
         if key is not None:
             sentinel = object()
             found = get_config(key, default=sentinel, path=ctx.config_path)
-            return Answer(data={"key": key, "found": found is not sentinel, "value": None if found is sentinel else found})
+            return Answer(
+                data={"key": key, "found": found is not sentinel, "value": None if found is sentinel else found}
+            )
         return Answer(data={"config": load_config(ctx.config_path)})
 
     ops: tuple[Op, ...] = (
@@ -361,9 +481,12 @@ def build_faces(default_context: CallContext | None = None) -> Faces:
         command(erase_op, name="erase", idempotent=True, destructive=True),
         command(ingest_op, name="ingest", idempotent=True, destructive=False),
         command(rebuild_op, name="rebuild", idempotent=True, destructive=False),
-        query(search_op, name="search"), query(query_op, name="query"), query(show_op, name="show"),
+        query(search_op, name="search"),
+        query(query_op, name="query"),
+        query(show_op, name="show"),
         command(tag_op, name="tag", idempotent=True, destructive=False),
-        query(export_op, name="export"), query(stats_op, name="stats"),
+        query(export_op, name="export"),
+        query(stats_op, name="stats"),
         command(config_op, name="config", idempotent=True, destructive=False),
     )
     return Faces(name="siftd", ops=ops, translate=translate_error)

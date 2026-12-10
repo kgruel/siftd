@@ -96,7 +96,9 @@ def _snapshot_queries(index_path: Path, sample_sid: str | None) -> dict[str, Any
         "search": search_index(index_path, "topic", mode="fts"),
     }
     if sample_sid is not None:
-        snap["detail"] = get_conversation_detail(index_path, sample_sid, visible=frozenset({"metrics", "lineage"}), include_tool_content=True)
+        snap["detail"] = get_conversation_detail(
+            index_path, sample_sid, visible=frozenset({"metrics", "lineage"}), include_tool_content=True
+        )
         snap["files"] = get_conversation_files(index_path, sample_sid)
     return snap
 
@@ -127,8 +129,20 @@ def _make_legacy_session(idx: int, ws: str, owner: str, cmd: str, topic: str) ->
                         attributes={"cache_read_input_tokens": "200"},
                         content=[ContentBlock("text", {"text": f"Resolved topic {topic} for session {idx}"})],
                         tool_calls=[
-                            ToolCall(tool_name="file.read", external_id=f"tc-f-{idx}", timestamp=st_at, input={"file_path": f"{ws}/mod.py"}, status="success"),
-                            ToolCall(tool_name="shell.execute", external_id=f"tc-s-{idx}", timestamp=en_at, input={"command": cmd}, status="success"),
+                            ToolCall(
+                                tool_name="file.read",
+                                external_id=f"tc-f-{idx}",
+                                timestamp=st_at,
+                                input={"file_path": f"{ws}/mod.py"},
+                                status="success",
+                            ),
+                            ToolCall(
+                                tool_name="shell.execute",
+                                external_id=f"tc-s-{idx}",
+                                timestamp=en_at,
+                                input={"command": cmd},
+                                status="success",
+                            ),
                         ],
                     )
                 ],
@@ -167,7 +181,9 @@ class NukeIndexMachine(RuleBasedStateMachine):
 
     def _rebuild(self) -> None:
         with patch("siftd.legacy.reader.read_legacy_db", side_effect=lambda _p: iter(self.sessions)):
-            rebuild_index(index_path=self.index_path, annotations_dir=self.ann_dir, legacy_db=self.legacy_db, build_atlas=False)
+            rebuild_index(
+                index_path=self.index_path, annotations_dir=self.ann_dir, legacy_db=self.legacy_db, build_atlas=False
+            )
         self.dirty = False
 
     @initialize()
@@ -271,7 +287,9 @@ def test_nuke_index_with_vectors_and_atlas_bit_identical(tmp_path: Path) -> None
     ]
 
     with patch("siftd.legacy.reader.read_legacy_db", side_effect=lambda _p: iter(sessions)):
-        rebuild_index(index_path=idx, annotations_dir=ann_dir, legacy_db=legacy_db, vectors_dir=vec_dir, embedder=embedder)
+        rebuild_index(
+            index_path=idx, annotations_dir=ann_dir, legacy_db=legacy_db, vectors_dir=vec_dir, embedder=embedder
+        )
 
     tables = (*_SIFTD_TABLES, "atlas_cache")
     dump1 = _dump_tables(idx, tables)
@@ -282,9 +300,14 @@ def test_nuke_index_with_vectors_and_atlas_bit_identical(tmp_path: Path) -> None
     # Nuke index.db completely and rebuild cold
     idx.unlink()
     with patch("siftd.legacy.reader.read_legacy_db", side_effect=lambda _p: iter(sessions)):
-        rebuild_index(index_path=idx, annotations_dir=ann_dir, legacy_db=legacy_db, vectors_dir=vec_dir, embedder=embedder)
+        rebuild_index(
+            index_path=idx, annotations_dir=ann_dir, legacy_db=legacy_db, vectors_dir=vec_dir, embedder=embedder
+        )
 
     assert _dump_tables(idx, tables) == dump1
     assert get_atlas(idx) == atlas1
     assert get_related(idx, sid0) == rel1
-    assert sqlite3.connect(f"file:{idx}?mode=ro", uri=True).execute("PRAGMA journal_mode").fetchone()[0].lower() == "delete"
+    assert (
+        sqlite3.connect(f"file:{idx}?mode=ro", uri=True).execute("PRAGMA journal_mode").fetchone()[0].lower()
+        == "delete"
+    )

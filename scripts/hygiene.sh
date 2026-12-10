@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # hygiene.sh
-# DESC: Advisory structural readability scan via codehygiene (non-blocking unless --check)
+# DESC: Advisory size report + structural readability scan via codehygiene (non-blocking unless --check)
 # Usage: ./dev hygiene [path...] [--json] [--check]
 # Dependencies: uv, codehygiene
 # Idempotent: Yes
@@ -11,6 +11,8 @@ main() {
     cd "$DEV_ROOT"
 
     if [ $# -eq 0 ]; then
+        uv run python scripts/sizes.py
+        echo
         uv run codehygiene src/siftd/
     else
         uv run codehygiene "$@"

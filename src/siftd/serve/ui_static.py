@@ -60,10 +60,7 @@ def _route_matchers(routes_file: Path) -> list[re.Pattern[str]]:
         pattern = route.get("pattern") if isinstance(route, dict) else None
         if not pattern or route.get("notfound"):
             continue
-        parts = [
-            "[^/]+" if part.startswith(":") else re.escape(part)
-            for part in pattern.strip("/").split("/")
-        ]
+        parts = ["[^/]+" if part.startswith(":") else re.escape(part) for part in pattern.strip("/").split("/")]
         matchers.append(re.compile("^/" + "/".join(parts) + "/?$" if parts != [""] else "^/$"))
     return matchers
 
@@ -81,19 +78,13 @@ def create_ui_handlers(ui_dir: Path) -> list[Any]:
     root = ui_dir.resolve()
     shell = root / "shell.html"
     if not shell.is_file():
-        raise ValueError(
-            f"--ui {ui_dir} is not a built web UI (no shell.html); build it with ./dev ui"
-        )
+        raise ValueError(f"--ui {ui_dir} is not a built web UI (no shell.html); build it with ./dev ui")
 
     def _file_response(path: Path) -> Response:
         media_type = _MEDIA_TYPES.get(path.suffix.lower()) or (
             mimetypes.guess_type(path.name)[0] or "application/octet-stream"
         )
-        cache = (
-            "public, max-age=31536000, immutable"
-            if _FINGERPRINTED.search(path.name)
-            else "no-cache"
-        )
+        cache = "public, max-age=31536000, immutable" if _FINGERPRINTED.search(path.name) else "no-cache"
         return Response(
             content=path.read_bytes(),
             media_type=media_type,

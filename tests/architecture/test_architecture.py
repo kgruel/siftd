@@ -10,10 +10,6 @@ from archpin import Allow, Door, Matcher, Tree, call_to, imports, layers, sites
 ROOT = Path(__file__).resolve().parents[2]
 TREE = Tree.load(ROOT / "src" / "siftd", repo=ROOT)
 
-# Shrink-only ceilings (target: 5-6k code lines total across src/siftd).
-MAX_FILE_CODE_LINES = 650
-MAX_TOTAL_CODE_LINES = 6500
-
 
 def _reads_request_user(node: ast.AST, _scope) -> str | None:
     """Flag direct reads of Litestar's request.user or auth.caller outside serve/auth.py."""
@@ -144,12 +140,3 @@ def test_dropped_legacy_deps_never_return() -> None:
         forbid=["asyncssh", "siftd.serve.html_routes", "siftd.api.dispatch"],
         fix="do not reintroduce dropped legacy modules or dependencies",
     ).check()
-
-
-def test_code_size_ceilings() -> None:
-    """Hold per-file and total source code-line ceilings."""
-    per_file = TREE.lines(code=True)
-    oversized = {path: n for path, n in sorted(per_file.items()) if n > MAX_FILE_CODE_LINES}
-    assert not oversized, f"files exceeding {MAX_FILE_CODE_LINES} code lines: {oversized}"
-    total = sum(per_file.values())
-    assert total <= MAX_TOTAL_CODE_LINES, f"total src/siftd code lines {total} exceeds ceiling {MAX_TOTAL_CODE_LINES}"

@@ -132,7 +132,11 @@ def test_ops_query_show_search_stats_export(tmp_path: Path, monkeypatch: pytest.
 
     def fake_search(index_path, q, **kw):
         seen["search"] = (index_path, q, kw)
-        return {"q": q, "mode": "fts", "results": [{"conversation_id": SAMPLE_CONV_ROW["id"], "score": 0.9, "best_excerpt": ">>>sqlite<<< lock"}]}
+        return {
+            "q": q,
+            "mode": "fts",
+            "results": [{"conversation_id": SAMPLE_CONV_ROW["id"], "score": 0.9, "best_excerpt": ">>>sqlite<<< lock"}],
+        }
 
     def fake_stats(index_path, **kw):
         seen["stats"] = kw
@@ -151,13 +155,17 @@ def test_ops_query_show_search_stats_export(tmp_path: Path, monkeypatch: pytest.
     caller = Caller("python", ctx)
 
     cat, op_q = _op("query")
-    ans_q = faceplate_call(cat, op_q, {"workspace": "proj", "n": "10", "visible": "opening,harness"}, source="text", caller=caller)
+    ans_q = faceplate_call(
+        cat, op_q, {"workspace": "proj", "n": "10", "visible": "opening,harness"}, source="text", caller=caller
+    )
     assert to_json(ans_q)["conversations"][0]["id"] == SAMPLE_CONV_ROW["id"]
     assert seen["list"][1]["owner"] == "alice"
     assert seen["list"][1]["visible"] == frozenset({"opening", "harness"})
 
     _, op_show = _op("show")
-    ans_show = faceplate_call(cat, op_show, {"session_id": SAMPLE_CONV_ROW["id"], "metrics": True}, source="json", caller=caller)
+    ans_show = faceplate_call(
+        cat, op_show, {"session_id": SAMPLE_CONV_ROW["id"], "metrics": True}, source="json", caller=caller
+    )
     assert to_json(ans_show)["conversation"]["id"] == SAMPLE_CONV_ROW["id"]
     assert seen["detail"][2]["visible"] == frozenset({"metrics"})
     with pytest.raises(NotFound):
@@ -171,7 +179,12 @@ def test_ops_query_show_search_stats_export(tmp_path: Path, monkeypatch: pytest.
 
     _, op_stats = _op("stats")
     assert to_json(faceplate_call(cat, op_stats, {}, source="json", caller=caller))["counts"]["conversations"] == 3
-    assert to_json(faceplate_call(cat, op_stats, {"economy": True, "model": "sonnet"}, source="json", caller=caller))["cost"]["total"] == 1.25
+    assert (
+        to_json(faceplate_call(cat, op_stats, {"economy": True, "model": "sonnet"}, source="json", caller=caller))[
+            "cost"
+        ]["total"]
+        == 1.25
+    )
     assert seen["economy"]["model"] == "sonnet"
 
     _, op_export = _op("export")
@@ -200,7 +213,9 @@ def test_ops_capture_erase_rebuild_ingest_tag_config(tmp_path: Path, monkeypatch
 
     monkeypatch.setattr(capture_vault, "capture_all", lambda vault, **kw: [sample_cap])
     monkeypatch.setattr(capture_vault, "capture_source", lambda vault, h, p, **kw: sample_cap)
-    monkeypatch.setattr(capture_vault, "erase_source", lambda vault, addr, **kw: Erased(removed=("chunk1",), held_by=()))
+    monkeypatch.setattr(
+        capture_vault, "erase_source", lambda vault, addr, **kw: Erased(removed=("chunk1",), held_by=())
+    )
     monkeypatch.setattr(
         idx_builder,
         "rebuild_index",
@@ -217,21 +232,38 @@ def test_ops_capture_erase_rebuild_ingest_tag_config(tmp_path: Path, monkeypatch
     monkeypatch.setattr(
         idx_builder,
         "apply_tag_mutation",
-        lambda **kw: {"action": kw["action"], "results": [{"tag": t, "status": "applied", "count": 1} for t in kw["tags"]]},
+        lambda **kw: {
+            "action": kw["action"],
+            "results": [{"tag": t, "status": "applied", "count": 1} for t in kw["tags"]],
+        },
     )
 
     # capture (all + single path + bad harness)
     cap_out = to_json(faceplate_call(cat, ops["capture"], {"harness": "claude_code"}, source="json", caller=caller))
     assert cap_out["captured"] == 1 and cap_out["device"] == "myhost-local"
     cap_single = to_json(
-        faceplate_call(cat, ops["capture"], {"harness": "claude_code", "path": str(FIXTURES / "claude_code_minimal.jsonl")}, source="json", caller=caller)
+        faceplate_call(
+            cat,
+            ops["capture"],
+            {"harness": "claude_code", "path": str(FIXTURES / "claude_code_minimal.jsonl")},
+            source="json",
+            caller=caller,
+        )
     )
     assert cap_single["results"][0]["source"] == "claude_code/s1"
     with pytest.raises(BadInput):
         faceplate_call(cat, ops["capture"], {"harness": "nonexistent"}, source="json", caller=caller)
 
     # erase (valid + invalid cap address)
-    er_out = to_json(faceplate_call(cat, ops["erase"], {"address": "cap:myhost-local/claude_code/s1@1:2", "reason": "pii"}, source="json", caller=caller))
+    er_out = to_json(
+        faceplate_call(
+            cat,
+            ops["erase"],
+            {"address": "cap:myhost-local/claude_code/s1@1:2", "reason": "pii"},
+            source="json",
+            caller=caller,
+        )
+    )
     assert er_out["removed_chunks"] == ["chunk1"]
     with pytest.raises(BadInput):
         faceplate_call(cat, ops["erase"], {"address": "not-a-cap-address"}, source="json", caller=caller)
@@ -245,7 +277,11 @@ def test_ops_capture_erase_rebuild_ingest_tag_config(tmp_path: Path, monkeypatch
     assert ing_full["capture"]["captured"] == 1
 
     # tag validation + apply
-    tag_out = to_json(faceplate_call(cat, ops["tag"], {"action": "apply", "entity_id": "s_1", "tags": ["pin"]}, source="json", caller=caller))
+    tag_out = to_json(
+        faceplate_call(
+            cat, ops["tag"], {"action": "apply", "entity_id": "s_1", "tags": ["pin"]}, source="json", caller=caller
+        )
+    )
     assert tag_out["results"] == [{"tag": "pin", "status": "applied", "count": 1}]
     with pytest.raises(BadInput):
         faceplate_call(cat, ops["tag"], {"action": "apply", "tags": ["pin"]}, source="json", caller=caller)
@@ -255,7 +291,9 @@ def test_ops_capture_erase_rebuild_ingest_tag_config(tmp_path: Path, monkeypatch
         faceplate_call(cat, ops["tag"], {"action": "delete"}, source="json", caller=caller)
 
     # config roundtrip
-    set_res = to_json(faceplate_call(cat, ops["config"], {"key": "serve.port", "value": "9090"}, source="json", caller=caller))
+    set_res = to_json(
+        faceplate_call(cat, ops["config"], {"key": "serve.port", "value": "9090"}, source="json", caller=caller)
+    )
     assert set_res["value"] == 9090
     get_res = to_json(faceplate_call(cat, ops["config"], {"key": "serve.port"}, source="json", caller=caller))
     assert get_res == {"key": "serve.port", "found": True, "value": 9090, "remainder": []}
@@ -328,7 +366,19 @@ def test_render_markdown_terminal_json_and_mistune_elements() -> None:
     buf = io.StringIO()
     render.print_rendered(render.markdown_to_block(md_text), stream=buf, use_ansi=False)
     out = buf.getvalue()
-    for needle in ("# Title", "bold", "italic", "code", "https://example.test", "- bullet one", "1. first", "| quoted line", "[python]", "x = 1", "A | B"):
+    for needle in (
+        "# Title",
+        "bold",
+        "italic",
+        "code",
+        "https://example.test",
+        "- bullet one",
+        "1. first",
+        "| quoted line",
+        "[python]",
+        "x = 1",
+        "A | B",
+    ):
         assert needle in out
 
     # Conversation detail & list & search & Answer with Remainder
@@ -368,7 +418,11 @@ def test_render_show_and_export_preserve_content_blocks(tmp_path: Path, monkeypa
                         {"type": "text", "content": "I'll read the README for you.", "event_id": "e_1"},
                         {"type": "tool_call", "name": "file.read", "count": 2, "status": "success"},
                         {"type": "tool_calls", "tools": [{"name": "shell.execute", "count": 1, "status": "success"}]},
-                        {"type": "text", "content": "The README contains a simple test project description.", "event_id": "e_2"},
+                        {
+                            "type": "text",
+                            "content": "The README contains a simple test project description.",
+                            "event_id": "e_2",
+                        },
                     ],
                 }
             ],
@@ -402,12 +456,21 @@ def test_render_show_and_export_preserve_content_blocks(tmp_path: Path, monkeypa
     assert "The README contains a simple test project description." in exp_md
 
     # Legacy 'text' key fallback remains supported
-    fallback = {"conversation": {"id": "s_fb", "turns": [{"prompt": "hi", "narrative": [{"type": "text", "text": "legacy reply"}]}]}}
+    fallback = {
+        "conversation": {
+            "id": "s_fb",
+            "turns": [{"prompt": "hi", "narrative": [{"type": "text", "text": "legacy reply"}]}],
+        }
+    }
     assert "legacy reply" in render.render_markdown(fallback)
 
     search_buf = io.StringIO()
     render.emit(
-        {"q": "sqlite", "mode": "fts", "results": [{"conversation_id": "s_123", "score": 0.85, "workspace": "/p", "best_excerpt": "hit"}]},
+        {
+            "q": "sqlite",
+            "mode": "fts",
+            "results": [{"conversation_id": "s_123", "score": 0.85, "workspace": "/p", "best_excerpt": "hit"}],
+        },
         fmt="terminal",
         stream=search_buf,
         use_ansi=False,
@@ -415,8 +478,22 @@ def test_render_show_and_export_preserve_content_blocks(tmp_path: Path, monkeypa
     assert "Search: sqlite" in search_buf.getvalue() and "0.850" in search_buf.getvalue()
 
     # LiveSession & FollowTurn renderers
-    live = [LiveSession("s_live123456", "session:claude_code/live1", "claude_code", Path("/tmp/a.jsonl"), 1.0, "/p", "sonnet", "main", 3)]
-    turn = FollowTurn("assistant", "2026-12-09T10:00:00Z", "Done.", tool_calls=(("Read", 2),), input_tokens=10, output_tokens=5)
+    live = [
+        LiveSession(
+            "s_live123456",
+            "session:claude_code/live1",
+            "claude_code",
+            Path("/tmp/a.jsonl"),
+            1.0,
+            "/p",
+            "sonnet",
+            "main",
+            3,
+        )
+    ]
+    turn = FollowTurn(
+        "assistant", "2026-12-09T10:00:00Z", "Done.", tool_calls=(("Read", 2),), input_tokens=10, output_tokens=5
+    )
     tbuf = io.StringIO()
     render.emit(live, fmt="terminal", stream=tbuf, use_ansi=False)
     render.emit(turn, fmt="terminal", stream=tbuf, use_ansi=False)
@@ -431,7 +508,9 @@ def test_mcp_server_registration_and_tool_execution(tmp_path: Path, monkeypatch:
     from mcp.server.fastmcp.exceptions import ToolError
 
     monkeypatch.setattr(idx_query, "list_conversations", lambda *a, **kw: {"conversations": [SAMPLE_CONV_ROW]})
-    monkeypatch.setattr(idx_query, "get_conversation_detail", lambda _p, sid, **kw: None if sid == "missing" else SAMPLE_CONV_DETAIL)
+    monkeypatch.setattr(
+        idx_query, "get_conversation_detail", lambda _p, sid, **kw: None if sid == "missing" else SAMPLE_CONV_DETAIL
+    )
 
     server = mcp_server.build_mcp_server(
         index_path=tmp_path / "index.db",
@@ -440,7 +519,19 @@ def test_mcp_server_registration_and_tool_execution(tmp_path: Path, monkeypatch:
         vectors_dir=tmp_path / "vectors",
     )
     tools = server._tool_manager._tools
-    assert set(tools) == {"capture", "erase", "ingest", "rebuild", "search", "query", "show", "tag", "export", "stats", "config"}
+    assert set(tools) == {
+        "capture",
+        "erase",
+        "ingest",
+        "rebuild",
+        "search",
+        "query",
+        "show",
+        "tag",
+        "export",
+        "stats",
+        "config",
+    }
     assert tools["query"].annotations.readOnlyHint is True
     assert tools["erase"].annotations.destructiveHint is True
     assert tools["tag"].annotations.readOnlyHint is False
@@ -482,10 +573,16 @@ def test_mcp_server_registration_and_tool_execution(tmp_path: Path, monkeypatch:
 
 def test_cli_faceplate_commands_aliases_and_exit_codes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(idx_query, "list_conversations", lambda *a, **kw: {"conversations": [SAMPLE_CONV_ROW]})
-    monkeypatch.setattr(idx_query, "get_conversation_detail", lambda _p, sid, **kw: None if sid == "missing" else SAMPLE_CONV_DETAIL)
+    monkeypatch.setattr(
+        idx_query, "get_conversation_detail", lambda _p, sid, **kw: None if sid == "missing" else SAMPLE_CONV_DETAIL
+    )
     monkeypatch.setattr(idx_query, "search_index", lambda _p, q, **kw: {"q": q, "mode": "fts", "results": []})
     monkeypatch.setattr(idx_query, "get_stats", lambda *a, **kw: {"counts": {"conversations": 1}})
-    monkeypatch.setattr(idx_builder, "apply_tag_mutation", lambda **kw: {"action": kw["action"], "results": [{"tag": "pin", "status": "applied", "count": 1}]})
+    monkeypatch.setattr(
+        idx_builder,
+        "apply_tag_mutation",
+        lambda **kw: {"action": kw["action"], "results": [{"tag": "pin", "status": "applied", "count": 1}]},
+    )
 
     # query --json (flag after subcommand)
     out, err = io.StringIO(), io.StringIO()
@@ -537,10 +634,22 @@ def test_cli_peek_serve_and_mcp_subcommands(tmp_path: Path, monkeypatch: pytest.
     from harnesslog.decoders import HARNESSES
 
     claude = next(h for h in HARNESSES if h.name == "claude_code")
-    fake_sess = LiveSession("s_cli123456789", "session:claude_code/sess-cli", "claude_code", live_log, 1.0, "/test/workspace", "claude-3-opus", None, 1)
+    fake_sess = LiveSession(
+        "s_cli123456789",
+        "session:claude_code/sess-cli",
+        "claude_code",
+        live_log,
+        1.0,
+        "/test/workspace",
+        "claude-3-opus",
+        None,
+        1,
+    )
 
     monkeypatch.setattr("siftd.cli.list_live_sessions", lambda **kw: [fake_sess])
-    monkeypatch.setattr("siftd.cli.find_live_session", lambda prefix, **kw: (claude, fake_sess) if prefix.startswith("s_cli") else None)
+    monkeypatch.setattr(
+        "siftd.cli.find_live_session", lambda prefix, **kw: (claude, fake_sess) if prefix.startswith("s_cli") else None
+    )
 
     out, err = io.StringIO(), io.StringIO()
     assert cli_main(["peek", "--json"], stdout=out, stderr=err) == 0
@@ -566,7 +675,16 @@ def test_cli_peek_serve_and_mcp_subcommands(tmp_path: Path, monkeypatch: pytest.
     # Serve fail-closed on public host without auth
     out, err = io.StringIO(), io.StringIO()
     rc = cli_main(
-        ["serve", "--host", "0.0.0.0", "--no-auth", "--config", str(tmp_path / "empty.toml"), "--index", str(tmp_path / "index.db")],
+        [
+            "serve",
+            "--host",
+            "0.0.0.0",
+            "--no-auth",
+            "--config",
+            str(tmp_path / "empty.toml"),
+            "--index",
+            str(tmp_path / "index.db"),
+        ],
         stdout=out,
         stderr=err,
     )
@@ -578,7 +696,18 @@ def test_cli_peek_serve_and_mcp_subcommands(tmp_path: Path, monkeypatch: pytest.
     monkeypatch.setitem(sys.modules, "uvicorn", fake_uvicorn)
     out, err = io.StringIO(), io.StringIO()
     rc = cli_main(
-        ["serve", "--host", "127.0.0.1", "--port", "8799", "--no-auth", "--config", str(tmp_path / "empty.toml"), "--index", str(tmp_path / "index.db")],
+        [
+            "serve",
+            "--host",
+            "127.0.0.1",
+            "--port",
+            "8799",
+            "--no-auth",
+            "--config",
+            str(tmp_path / "empty.toml"),
+            "--index",
+            str(tmp_path / "index.db"),
+        ],
         stdout=out,
         stderr=err,
     )

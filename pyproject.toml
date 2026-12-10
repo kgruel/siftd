@@ -97,7 +97,6 @@ target-version = "py312"
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP"]
-ignore = ["E501"]
 
 [tool.ty.rules]
 # Ignore unresolved imports for optional dependencies

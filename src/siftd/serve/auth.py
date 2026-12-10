@@ -153,8 +153,7 @@ def _scope_names(key: str, value: object) -> frozenset[str]:
         isinstance(name, str) and name and not any(c.isspace() for c in name) for name in value
     ):
         raise ValueError(
-            f'[serve.auth] {key} must be a list of scope names, one word each, as in ["siftd:write"]; '
-            f"got {value!r}",
+            f'[serve.auth] {key} must be a list of scope names, one word each, as in ["siftd:write"]; got {value!r}',
         )
     return frozenset(value)
 
@@ -330,11 +329,7 @@ def _jwks_origin_matches_issuer(jwks_uri: str, issuer: str) -> bool:
         b_port = b.port or _default_port(b.scheme)
     except (ValueError, Exception):
         return False
-    return (
-        a.scheme == b.scheme
-        and a.hostname == b.hostname
-        and a_port == b_port
-    )
+    return a.scheme == b.scheme and a.hostname == b.hostname and a_port == b_port
 
 
 def _default_port(scheme: str) -> int:
@@ -394,8 +389,7 @@ def validate_auth_config(auth_config: dict | None) -> None:
                 "for a shared secret set serve.auth.static_token to the same value"
             )
         raise ValueError(
-            f"[serve.auth] is configured but names no auth mode "
-            f"(one of: {', '.join(_AUTH_MODES)}){hint}",
+            f"[serve.auth] is configured but names no auth mode (one of: {', '.join(_AUTH_MODES)}){hint}",
         )
     ScopePolicy.from_config(auth_config)
     if "static_token" in auth_config:
@@ -437,7 +431,8 @@ def create_auth_middleware(auth_config: dict) -> type[AbstractAuthenticationMidd
         _introspection_cache_max: int = 1024
 
         async def authenticate_request(
-            self, connection: ASGIConnection,
+            self,
+            connection: ASGIConnection,
         ) -> AuthenticationResult:
             # Static assets and opt-out routes bypass auth
             path = connection.scope.get("path", "")
@@ -518,7 +513,8 @@ def create_auth_middleware(auth_config: dict) -> type[AbstractAuthenticationMidd
                     raise NotAuthorizedException("No matching JWKS key for token")
                 try:
                     payload = jwt.decode(
-                        token, signing_key.key,
+                        token,
+                        signing_key.key,
                         algorithms=["RS256", "ES256"],
                         audience=audience,
                         # Validate `iss` ourselves below rather than via PyJWT's
@@ -539,7 +535,8 @@ def create_auth_middleware(auth_config: dict) -> type[AbstractAuthenticationMidd
                     # this. (The token's signature already validated above.)
                     logging.getLogger(__name__).warning(
                         "OIDC token iss %r does not match configured serve.auth.issuer %r",
-                        token_iss, issuer,
+                        token_iss,
+                        issuer,
                     )
                     raise NotAuthorizedException("Token issuer mismatch")
                 # Reject an identity claim that is missing, empty or reserved

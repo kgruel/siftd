@@ -20,10 +20,8 @@ from harnesslog.decoders import (
     aider,
     antigravity_cli,
     claude_code,
-    codex_cli,
     copilot_cli,
     opencode,
-    pi_agent,
     vscode,
 )
 from rawcask import Address, Vault, VaultError
@@ -126,9 +124,15 @@ def _make_opencode_v1_db(db_path: Path, *, wal_uncheckpointed: bool = False) -> 
         conn.execute("PRAGMA wal_autocheckpoint=0")
     conn.executescript(
         """
-        CREATE TABLE session (id TEXT PRIMARY KEY, directory TEXT, parent_id TEXT, time_created INTEGER, time_updated INTEGER);
-        CREATE TABLE message (id TEXT PRIMARY KEY, session_id TEXT, data TEXT, time_created INTEGER, time_updated INTEGER);
-        CREATE TABLE part (id TEXT PRIMARY KEY, message_id TEXT, session_id TEXT, data TEXT, time_created INTEGER, time_updated INTEGER);
+        CREATE TABLE session (
+            id TEXT PRIMARY KEY, directory TEXT, parent_id TEXT, time_created INTEGER, time_updated INTEGER
+        );
+        CREATE TABLE message (
+            id TEXT PRIMARY KEY, session_id TEXT, data TEXT, time_created INTEGER, time_updated INTEGER
+        );
+        CREATE TABLE part (
+            id TEXT PRIMARY KEY, message_id TEXT, session_id TEXT, data TEXT, time_created INTEGER, time_updated INTEGER
+        );
         """
     )
     conn.execute("INSERT INTO session VALUES ('oc-s1', '/work/oc', NULL, 1700000000000, 1700000010000)")
@@ -267,7 +271,12 @@ def _build_all_8_harness_corpus(src_root: Path) -> dict[str, tuple[Path, dict]]:
     ag_file.write_bytes(
         _jsonl_bytes(
             [
-                {"step_index": 1, "type": "USER_INPUT", "created_at": "2026-12-08T11:00:00Z", "content": "<USER_REQUEST>\nRun tests\n</USER_REQUEST>"},
+                {
+                    "step_index": 1,
+                    "type": "USER_INPUT",
+                    "created_at": "2026-12-08T11:00:00Z",
+                    "content": "<USER_REQUEST>\nRun tests\n</USER_REQUEST>",
+                },
                 {
                     "step_index": 2,
                     "type": "PLANNER_RESPONSE",
@@ -463,7 +472,10 @@ def test_opencode_wal_only_rows_survive_origin_deletion(tmp_path: Path) -> None:
     env = reconstruct_bundle(vault_b, opencode.HARNESS, res.address)
     vault_a_res = assemble(env.bundle)
     assert vault_a_res.conversations == direct_a.conversations
-    assert vault_a_res.conversations[0].prompts[0].responses[0].content[0].content["text"] == "WAL-only answer visible headlessly"
+    assert (
+        vault_a_res.conversations[0].prompts[0].responses[0].content[0].content["text"]
+        == "WAL-only answer visible headlessly"
+    )
 
 
 def test_vscode_empty_window_json_and_erased_workspace_side(tmp_path: Path) -> None:
@@ -527,7 +539,8 @@ def test_vscode_empty_window_json_and_erased_workspace_side(tmp_path: Path) -> N
         ("truncated_json", b'{"type":"user","uuid":"u-2","message":{"role":"us'),
         (
             "valid_json_no_newline",
-            b'{"type":"user","uuid":"u-2","sessionId":"s-tail","timestamp":"2026-12-08T13:00:05Z","message":{"role":"user","content":"no nl"}}',
+            b'{"type":"user","uuid":"u-2","sessionId":"s-tail","timestamp":"2026-12-08T13:00:05Z",'
+            b'"message":{"role":"user","content":"no nl"}}',
         ),
         ("only_partial", b'{"type":"user","partial":true'),
     ],
@@ -535,8 +548,20 @@ def test_vscode_empty_window_json_and_erased_workspace_side(tmp_path: Path) -> N
 def test_gen_terminated_held_tail_peeling(tmp_path: Path, case_name: str, tail_bytes: bytes) -> None:
     base = _jsonl_bytes(
         [
-            {"type": "user", "uuid": "u-1", "sessionId": "s-tail", "timestamp": "2026-12-08T13:00:00Z", "message": {"role": "user", "content": "hi"}},
-            {"type": "assistant", "uuid": "a-1", "sessionId": "s-tail", "timestamp": "2026-12-08T13:00:01Z", "message": {"id": "m1", "role": "assistant", "content": [{"type": "text", "text": "yo"}]}},
+            {
+                "type": "user",
+                "uuid": "u-1",
+                "sessionId": "s-tail",
+                "timestamp": "2026-12-08T13:00:00Z",
+                "message": {"role": "user", "content": "hi"},
+            },
+            {
+                "type": "assistant",
+                "uuid": "a-1",
+                "sessionId": "s-tail",
+                "timestamp": "2026-12-08T13:00:01Z",
+                "message": {"id": "m1", "role": "assistant", "content": [{"type": "text", "text": "yo"}]},
+            },
         ]
     )
     src_dir = tmp_path / "src"
@@ -563,8 +588,20 @@ def test_gen_terminated_held_tail_peeling(tmp_path: Path, case_name: str, tail_b
 def test_growth_after_forced_partial_seal_and_erased_unterminated_tail(tmp_path: Path) -> None:
     base = _jsonl_bytes(
         [
-            {"type": "user", "uuid": "u-1", "sessionId": "s-grow", "timestamp": "2026-12-08T13:00:00Z", "message": {"role": "user", "content": "hi"}},
-            {"type": "assistant", "uuid": "a-1", "sessionId": "s-grow", "timestamp": "2026-12-08T13:00:01Z", "message": {"id": "m1", "role": "assistant", "content": [{"type": "text", "text": "yo"}]}},
+            {
+                "type": "user",
+                "uuid": "u-1",
+                "sessionId": "s-grow",
+                "timestamp": "2026-12-08T13:00:00Z",
+                "message": {"role": "user", "content": "hi"},
+            },
+            {
+                "type": "assistant",
+                "uuid": "a-1",
+                "sessionId": "s-grow",
+                "timestamp": "2026-12-08T13:00:01Z",
+                "message": {"id": "m1", "role": "assistant", "content": [{"type": "text", "text": "yo"}]},
+            },
         ]
     )
     p = tmp_path / "growing.jsonl"
@@ -577,8 +614,8 @@ def test_growth_after_forced_partial_seal_and_erased_unterminated_tail(tmp_path:
 
     # Completing the line forks generation 2 with terminated=True
     p.write_bytes(
-        base
-        + b'{"type":"user","uuid":"u-2","sessionId":"s-grow","timestamp":"2026-12-08T13:00:05Z","message":{"role":"user","content":"done"}}\n'
+        base + b'{"type":"user","uuid":"u-2","sessionId":"s-grow","timestamp":"2026-12-08T13:00:05Z",'
+        b'"message":{"role":"user","content":"done"}}\n'
     )
     c2 = capture_source(vault, claude_code.HARNESS, p, force=True)
     assert c2.address.generation == 2
@@ -614,17 +651,59 @@ def test_mid_session_line_erase_tombstones_offsets_and_cache_keys(tmp_path: Path
     raw_lines = [
         json.dumps(obj, separators=(",", ":")).encode("utf-8") + b"\n"
         for obj in [
-            {"type": "user", "uuid": "u-1", "sessionId": "sess-erase", "cwd": "/repo", "timestamp": "2026-12-08T14:00:00Z", "message": {"role": "user", "content": "Read .env"}},
-            {"type": "assistant", "uuid": "a-1", "sessionId": "sess-erase", "timestamp": "2026-12-08T14:00:01Z", "message": {"id": "m1", "role": "assistant", "model": "claude-sonnet-4-5", "content": [{"type": "tool_use", "id": "call_1", "name": "Read", "input": {"file_path": ".env"}}]}},
-            {"type": "user", "uuid": "u-2", "sessionId": "sess-erase", "timestamp": "2026-12-08T14:00:02Z", "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "call_1", "content": "API_KEY=sk-ant-SECRET999"}]}},
-            {"type": "assistant", "uuid": "a-2", "sessionId": "sess-erase", "timestamp": "2026-12-08T14:00:03Z", "message": {"id": "m2", "role": "assistant", "model": "claude-sonnet-4-5", "content": [{"type": "text", "text": "Done."}]}},
+            {
+                "type": "user",
+                "uuid": "u-1",
+                "sessionId": "sess-erase",
+                "cwd": "/repo",
+                "timestamp": "2026-12-08T14:00:00Z",
+                "message": {"role": "user", "content": "Read .env"},
+            },
+            {
+                "type": "assistant",
+                "uuid": "a-1",
+                "sessionId": "sess-erase",
+                "timestamp": "2026-12-08T14:00:01Z",
+                "message": {
+                    "id": "m1",
+                    "role": "assistant",
+                    "model": "claude-sonnet-4-5",
+                    "content": [{"type": "tool_use", "id": "call_1", "name": "Read", "input": {"file_path": ".env"}}],
+                },
+            },
+            {
+                "type": "user",
+                "uuid": "u-2",
+                "sessionId": "sess-erase",
+                "timestamp": "2026-12-08T14:00:02Z",
+                "message": {
+                    "role": "user",
+                    "content": [
+                        {"type": "tool_result", "tool_use_id": "call_1", "content": "API_KEY=sk-ant-SECRET999"}
+                    ],
+                },
+            },
+            {
+                "type": "assistant",
+                "uuid": "a-2",
+                "sessionId": "sess-erase",
+                "timestamp": "2026-12-08T14:00:03Z",
+                "message": {
+                    "id": "m2",
+                    "role": "assistant",
+                    "model": "claude-sonnet-4-5",
+                    "content": [{"type": "text", "text": "Done."}],
+                },
+            },
         ]
     ]
     p.write_bytes(b"".join(raw_lines))
 
     orig_bundle = open_file(claude_code.HARNESS, p)
     shorter_bundle = Bundle.of(claude_code.HARNESS, p, b"".join(raw_lines[:2] + raw_lines[3:]), side={"meta": None})
-    blank_bundle = Bundle.of(claude_code.HARNESS, p, b"".join(raw_lines[:2] + [b"\n"] + raw_lines[3:]), side={"meta": None})
+    blank_bundle = Bundle.of(
+        claude_code.HARNESS, p, b"".join(raw_lines[:2] + [b"\n"] + raw_lines[3:]), side={"meta": None}
+    )
 
     vault_a = Vault(tmp_path / "vault_a", device="laptop")
     cap = capture_source(vault_a, claude_code.HARNESS, p, force=True)
@@ -692,7 +771,9 @@ def test_antigravity_empty_tasks_dir_deleted_side_file_and_erased_task_fallback(
     logs_dir.mkdir(parents=True)
     tasks_dir.mkdir(parents=True)  # exists, empty!
     tpath = logs_dir / "transcript_full.jsonl"
-    tpath.write_bytes(_jsonl_bytes([{"step_index": 1, "type": "USER_INPUT", "created_at": "2026-12-08T12:00:00Z", "content": "hi"}]))
+    tpath.write_bytes(
+        _jsonl_bytes([{"step_index": 1, "type": "USER_INPUT", "created_at": "2026-12-08T12:00:00Z", "content": "hi"}])
+    )
 
     vault = Vault(tmp_path / "vault", device="laptop")
     cap = capture_source(vault, antigravity_cli.HARNESS, tpath, force=True)
@@ -763,7 +844,15 @@ def test_unsealed_open_tail_live_vs_headless(tmp_path: Path) -> None:
     p = src_dir / "live.jsonl"
     p.write_bytes(
         _jsonl_bytes(
-            [{"type": "user", "uuid": "u-1", "sessionId": "live-1", "timestamp": "2026-12-08T15:00:00Z", "message": {"role": "user", "content": "live turn"}}]
+            [
+                {
+                    "type": "user",
+                    "uuid": "u-1",
+                    "sessionId": "live-1",
+                    "timestamp": "2026-12-08T15:00:00Z",
+                    "message": {"role": "user", "content": "live turn"},
+                }
+            ]
         )
     )
     direct_snap = _snapshot_direct(open_file(claude_code.HARNESS, p))
@@ -826,7 +915,11 @@ def test_collect_host_facts_git_repo_detached_and_non_git(tmp_path: Path) -> Non
         "GIT_COMMITTER_EMAIL": "t@example.com",
     }
     subprocess.run(["git", "-C", str(repo), "init", "-b", "feat/envelope"], check=True, capture_output=True)
-    subprocess.run(["git", "-C", str(repo), "remote", "add", "origin", "https://example.com/org/repo.git"], check=True, capture_output=True)
+    subprocess.run(
+        ["git", "-C", str(repo), "remote", "add", "origin", "https://example.com/org/repo.git"],
+        check=True,
+        capture_output=True,
+    )
     (repo / "README.md").write_text("hi\n", encoding="utf-8")
     subprocess.run(["git", "-C", str(repo), "add", "README.md"], check=True, capture_output=True)
     subprocess.run(["git", "-C", str(repo), "commit", "-m", "init"], check=True, capture_output=True, env=env)
@@ -878,8 +971,24 @@ def test_cross_device_erasure_sync_and_shape_mismatches(tmp_path: Path) -> None:
     p.write_bytes(
         _jsonl_bytes(
             [
-                {"type": "user", "uuid": "u-1", "sessionId": "cross-dev", "timestamp": "2026-12-09T10:00:00Z", "message": {"role": "user", "content": "keep me"}},
-                {"type": "assistant", "uuid": "a-1", "sessionId": "cross-dev", "timestamp": "2026-12-09T10:00:01Z", "message": {"id": "m1", "role": "assistant", "content": [{"type": "text", "text": "TOP_SECRET_CROSS"}]}},
+                {
+                    "type": "user",
+                    "uuid": "u-1",
+                    "sessionId": "cross-dev",
+                    "timestamp": "2026-12-09T10:00:00Z",
+                    "message": {"role": "user", "content": "keep me"},
+                },
+                {
+                    "type": "assistant",
+                    "uuid": "a-1",
+                    "sessionId": "cross-dev",
+                    "timestamp": "2026-12-09T10:00:01Z",
+                    "message": {
+                        "id": "m1",
+                        "role": "assistant",
+                        "content": [{"type": "text", "text": "TOP_SECRET_CROSS"}],
+                    },
+                },
             ]
         )
     )
@@ -924,7 +1033,11 @@ def test_capture_all_collects_git_host_facts_and_aider_identity_path_override(tm
         "GIT_COMMITTER_EMAIL": "t@example.com",
     }
     subprocess.run(["git", "-C", str(repo), "init", "-b", "main"], check=True, capture_output=True)
-    subprocess.run(["git", "-C", str(repo), "remote", "add", "origin", "git@example.com:team/proj.git"], check=True, capture_output=True)
+    subprocess.run(
+        ["git", "-C", str(repo), "remote", "add", "origin", "git@example.com:team/proj.git"],
+        check=True,
+        capture_output=True,
+    )
     aider_file = repo / ".aider.chat.history.md"
     shutil.copy2(FIXTURES / ".aider.chat.history.md", aider_file)
     subprocess.run(["git", "-C", str(repo), "add", ".aider.chat.history.md"], check=True, capture_output=True)
@@ -974,8 +1087,20 @@ def test_erase_source_gc_flag_controls_orphan_chunk_sweep(tmp_path: Path) -> Non
     p.write_bytes(
         _jsonl_bytes(
             [
-                {"type": "user", "uuid": "u-1", "sessionId": "gc-1", "timestamp": "2026-12-09T10:00:00Z", "message": {"role": "user", "content": "one"}},
-                {"type": "user", "uuid": "u-2", "sessionId": "gc-1", "timestamp": "2026-12-09T10:00:01Z", "message": {"role": "user", "content": "two"}},
+                {
+                    "type": "user",
+                    "uuid": "u-1",
+                    "sessionId": "gc-1",
+                    "timestamp": "2026-12-09T10:00:00Z",
+                    "message": {"role": "user", "content": "one"},
+                },
+                {
+                    "type": "user",
+                    "uuid": "u-2",
+                    "sessionId": "gc-1",
+                    "timestamp": "2026-12-09T10:00:01Z",
+                    "message": {"role": "user", "content": "two"},
+                },
             ]
         )
     )
@@ -1077,14 +1202,38 @@ def test_capture_source_disambiguates_sequential_and_blob_path_collisions(tmp_pa
     # Day 1: single journal.jsonl gets clean unsuffixed claude_code/journal
     d1 = tmp_path / "wf_a" / "journal.jsonl"
     d1.parent.mkdir()
-    d1.write_bytes(_jsonl_bytes([{"type": "user", "uuid": "u1", "sessionId": "sa", "timestamp": "2026-12-09T12:00:00Z", "message": {"role": "user", "content": "A"}}]))
+    d1.write_bytes(
+        _jsonl_bytes(
+            [
+                {
+                    "type": "user",
+                    "uuid": "u1",
+                    "sessionId": "sa",
+                    "timestamp": "2026-12-09T12:00:00Z",
+                    "message": {"role": "user", "content": "A"},
+                }
+            ]
+        )
+    )
     r1 = capture_source(vault, claude_code.HARNESS, d1, force=True)
     assert r1.source == "claude_code/journal"
 
     # Day 2: second live journal.jsonl at another path disambiguates without path-conflict
     d2 = tmp_path / "wf_b" / "journal.jsonl"
     d2.parent.mkdir()
-    d2.write_bytes(_jsonl_bytes([{"type": "user", "uuid": "u2", "sessionId": "sb", "timestamp": "2026-12-09T12:01:00Z", "message": {"role": "user", "content": "B"}}]))
+    d2.write_bytes(
+        _jsonl_bytes(
+            [
+                {
+                    "type": "user",
+                    "uuid": "u2",
+                    "sessionId": "sb",
+                    "timestamp": "2026-12-09T12:01:00Z",
+                    "message": {"role": "user", "content": "B"},
+                }
+            ]
+        )
+    )
     r2 = capture_source(vault, claude_code.HARNESS, d2, force=True)
     assert r2.source.startswith("claude_code/journal-") and r2.source != r1.source
 
@@ -1105,5 +1254,8 @@ def test_capture_source_disambiguates_sequential_and_blob_path_collisions(tmp_pa
     vs_res = capture_all(vault, harnesses=[vscode.HARNESS], roots={"vscode": [vs_root]})
     assert len(vs_res) == 2 and len({r.source for r in vs_res}) == 2
     shutil.rmtree(vs_root)
-    workspaces = {assemble(reconstruct_bundle(vault, vscode.HARNESS, r.address).bundle).conversations[0].workspace_path for r in vs_res}
+    workspaces = {
+        assemble(reconstruct_bundle(vault, vscode.HARNESS, r.address).bundle).conversations[0].workspace_path
+        for r in vs_res
+    }
     assert workspaces == {"/proj/one", "/proj/two"}

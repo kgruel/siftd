@@ -118,7 +118,9 @@ def test_lines_erasure_subsets_preserve_offsets_purge_secrets_and_distinct_keys(
         vault_b = Vault(dst_root, device="analyzer")
 
         # Every erased line's secret is physically purged from all chunks
-        all_chunk_bytes = b"".join(rawcask_zstd.decompress(p.read_bytes()) for p in (dst_root / "chunks").glob("*/*.zst"))
+        all_chunk_bytes = b"".join(
+            rawcask_zstd.decompress(p.read_bytes()) for p in (dst_root / "chunks").glob("*/*.zst")
+        )
         for line_no in to_erase:
             assert secrets[line_no].encode() not in all_chunk_bytes
 
@@ -321,9 +323,7 @@ class CaptureEraseHeadlessMachine(RuleBasedStateMachine):
 
     @rule()
     @precondition(
-        lambda self: self.cc_source is not None
-        and self.cc_meta_bytes is not None
-        and not self.cc_meta_erased
+        lambda self: self.cc_source is not None and self.cc_meta_bytes is not None and not self.cc_meta_erased
     )
     def erase_claude_meta(self) -> None:
         assert self.cc_source is not None
@@ -390,7 +390,9 @@ class CaptureEraseHeadlessMachine(RuleBasedStateMachine):
             return
         gm = self.cc_gens[self.cc_current_gen]
         at = Address("laptop", self.cc_source, self.cc_current_gen)
-        env = reconstruct_bundle(self.analyzer, claude_code.HARNESS, at, tail=False, peel_unterminated=True, erased_policy="tombstone")
+        env = reconstruct_bundle(
+            self.analyzer, claude_code.HARNESS, at, tail=False, peel_unterminated=True, erased_policy="tombstone"
+        )
 
         assert env.generation.terminated is (not bool(gm.partial_tail))
         assert env.peeled_held is bool(gm.partial_tail)
@@ -409,9 +411,7 @@ class CaptureEraseHeadlessMachine(RuleBasedStateMachine):
             offset += len(raw)
 
         expected_meta = (
-            self.cc_meta_bytes
-            if (self.cc_meta_manifest_kind == "file" and not self.cc_meta_erased)
-            else None
+            self.cc_meta_bytes if (self.cc_meta_manifest_kind == "file" and not self.cc_meta_erased) else None
         )
         assert env.bundle.side.get("meta") == expected_meta
         expected_erased_roles = ("meta",) if (self.cc_meta_manifest_kind == "file" and self.cc_meta_erased) else ()

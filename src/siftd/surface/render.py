@@ -95,9 +95,13 @@ def _lines_to_block(lines: Sequence[Line]) -> Block:
 
 def _merge(base: Style, **kw: Any) -> Style:
     return Style(
-        fg=kw.get("fg", base.fg), bg=base.bg, bold=base.bold or kw.get("bold", False),
-        italic=base.italic or kw.get("italic", False), underline=base.underline or kw.get("underline", False),
-        reverse=base.reverse, dim=base.dim or kw.get("dim", False),
+        fg=kw.get("fg", base.fg),
+        bg=base.bg,
+        bold=base.bold or kw.get("bold", False),
+        italic=base.italic or kw.get("italic", False),
+        underline=base.underline or kw.get("underline", False),
+        reverse=base.reverse,
+        dim=base.dim or kw.get("dim", False),
     )
 
 
@@ -254,8 +258,11 @@ def _md_conversation(conv: Mapping[str, Any]) -> str:
     cid = conv.get("id", "unknown")
     lines = [f"# {conv.get('workspace') or conv.get('workspace_path') or cid}", ""]
     meta = [
-        ("ID", cid), ("Harness", conv.get("harness")), ("Model", conv.get("model")),
-        ("Started", conv.get("started_at")), ("Branch", conv.get("branch")),
+        ("ID", cid),
+        ("Harness", conv.get("harness")),
+        ("Model", conv.get("model")),
+        ("Started", conv.get("started_at")),
+        ("Branch", conv.get("branch")),
         ("Tags", ", ".join(str(t) for t in conv.get("tags") or ()) or None),
     ]
     lines.extend(f"- **{k}:** {v}" for k, v in meta if v)
@@ -325,10 +332,21 @@ def _md_generic(payload: Mapping[str, Any]) -> str:
 
 def _md_live_sessions(sessions: Sequence[Mapping[str, Any]]) -> str:
     rows = [
-        (f"`{str(s.get('session_id', ''))[:12]}`", str(s.get("harness", "")), str(s.get("workspace_path") or "-"), str(s.get("model") or "-"), str(s.get("turns", 0)))
+        (
+            f"`{str(s.get('session_id', ''))[:12]}`",
+            str(s.get("harness", "")),
+            str(s.get("workspace_path") or "-"),
+            str(s.get("model") or "-"),
+            str(s.get("turns", 0)),
+        )
         for s in sessions
     ]
-    return _md_table(("Session", "Harness", "Workspace", "Model", "Turns"), ("---", "---", "---", "---", "---:"), rows, "_No live sessions found._")
+    return _md_table(
+        ("Session", "Harness", "Workspace", "Model", "Turns"),
+        ("---", "---", "---", "---", "---:"),
+        rows,
+        "_No live sessions found._",
+    )
 
 
 def render_markdown(data: Any) -> str:
@@ -353,13 +371,22 @@ def render_markdown(data: Any) -> str:
         else:
             rows = [
                 (
-                    f"`{str(c.get('id', ''))[:12]}`", str(c.get("started_at") or "")[:19],
-                    str(c.get("workspace") or "-"), str(c.get("model") or "-"),
-                    str(c.get("prompts", c.get("turns", 0))), _fmt_num(c.get("tokens"), "tok"), _fmt_num(c.get("cost"), "cost"),
+                    f"`{str(c.get('id', ''))[:12]}`",
+                    str(c.get("started_at") or "")[:19],
+                    str(c.get("workspace") or "-"),
+                    str(c.get("model") or "-"),
+                    str(c.get("prompts", c.get("turns", 0))),
+                    _fmt_num(c.get("tokens"), "tok"),
+                    _fmt_num(c.get("cost"), "cost"),
                 )
                 for c in convs
             ]
-            body = _md_table(("ID", "Started", "Workspace", "Model", "Turns", "Tokens", "Cost"), ("---", "---", "---", "---", "---:", "---:", "---:"), rows, "_No conversations found._")
+            body = _md_table(
+                ("ID", "Started", "Workspace", "Model", "Turns", "Tokens", "Cost"),
+                ("---", "---", "---", "---", "---:", "---:", "---:"),
+                rows,
+                "_No conversations found._",
+            )
     elif isinstance(payload.get("results"), list) and ("q" in payload or "mode" in payload):
         body = _md_search(payload)
     elif isinstance(payload.get("sessions"), list):
@@ -400,7 +427,10 @@ def render_live_sessions_block(sessions: Sequence[LiveSession]) -> Block:
         return _lines_to_block([_line(("No live sessions found.", _DIM))])
     lines = [_line(("SESSION      HARNESS          TURNS  MODEL                WORKSPACE", _HEADING))]
     for s in sessions:
-        row = f"{s.harness[:16].ljust(16)} {str(s.turns).rjust(5)}  {(s.model or '-')[:20].ljust(20)} {s.workspace_path or '-'}"
+        harness_col = s.harness[:16].ljust(16)
+        turns_col = str(s.turns).rjust(5)
+        model_col = (s.model or "-")[:20].ljust(20)
+        row = f"{harness_col} {turns_col}  {model_col} {s.workspace_path or '-'}"
         lines.append(_line((f"{s.session_id[:12].ljust(12)} ", _LABEL), (row, _PLAIN)))
     return _lines_to_block(lines)
 
@@ -410,7 +440,9 @@ def _terminal_conversations(convs: Sequence[Mapping[str, Any]], *, width: int | 
         return _lines_to_block([_line(("No conversations found.", _DIM))])
     if any("turns" in c for c in convs):
         return markdown_to_block("\n\n---\n\n".join(_md_conversation(c) for c in convs), width=width)
-    lines = [_line(("ID           STARTED              MODEL                TURNS  TOKENS    COST      WORKSPACE", _HEADING))]
+    lines = [
+        _line(("ID           STARTED              MODEL                TURNS  TOKENS    COST      WORKSPACE", _HEADING))
+    ]
     for c in convs:
         row = (
             f"{str(c.get('started_at') or '')[:19].ljust(19)}  {str(c.get('model') or '-')[:20].ljust(20)} "
@@ -458,7 +490,11 @@ def render_terminal(data: Any, *, op_name: str | None = None, width: int | None 
 
     remainders = payload.get("remainder")
     if isinstance(remainders, list) and remainders:
-        rem = [_line((f"! [{r.get('kind', 'info')}] {r.get('note', '')}", _WARN)) for r in remainders if isinstance(r, Mapping)]
+        rem = [
+            _line((f"! [{r.get('kind', 'info')}] {r.get('note', '')}", _WARN))
+            for r in remainders
+            if isinstance(r, Mapping)
+        ]
         if rem:
             return join_vertical(body, _lines_to_block(rem))
     return body
@@ -489,6 +525,13 @@ def emit(
 
 
 __all__ = [
-    "emit", "markdown_to_block", "print_rendered", "render_follow_turn",
-    "render_json", "render_live_sessions_block", "render_markdown", "render_terminal", "resolve_ansi",
+    "emit",
+    "markdown_to_block",
+    "print_rendered",
+    "render_follow_turn",
+    "render_json",
+    "render_live_sessions_block",
+    "render_markdown",
+    "render_terminal",
+    "resolve_ansi",
 ]

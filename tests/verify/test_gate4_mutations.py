@@ -64,13 +64,19 @@ def test_mutant_01_capture_colliding_source_disambiguation(tmp_path: Path, monke
         p.write_text(f'{{"run":{i}}}\n', encoding="utf-8")
 
     # Control: real code captures both cleanly
-    ok = cap_vault.capture_all(Vault(tmp_path / "v_ok", "dev"), harnesses=[cc], roots={"claude_code": [root]}, force=True)
+    ok = cap_vault.capture_all(
+        Vault(tmp_path / "v_ok", "dev"), harnesses=[cc], roots={"claude_code": [root]}, force=True
+    )
     assert len(ok) == 2
 
     # Mutant: always return unhashed primary_source_name
-    monkeypatch.setattr(cap_vault, "_resolve_source_name", lambda _v, h, p, force_suffix=False: cap_vault.primary_source_name(h, p))
+    monkeypatch.setattr(
+        cap_vault, "_resolve_source_name", lambda _v, h, p, force_suffix=False: cap_vault.primary_source_name(h, p)
+    )
     with pytest.raises(VaultError) as exc_info:
-        cap_vault.capture_all(Vault(tmp_path / "v_mut", "dev"), harnesses=[cc], roots={"claude_code": [root]}, force=True)
+        cap_vault.capture_all(
+            Vault(tmp_path / "v_mut", "dev"), harnesses=[cc], roots={"claude_code": [root]}, force=True
+        )
     assert exc_info.value.code == "path-conflict"
 
 
@@ -111,8 +117,10 @@ def test_mutant_03_legacy_pre_v13_null_sequence_order(tmp_path: Path) -> None:
     mut_legacy = _load_mutated_copy(
         tmp_path,
         "src/siftd/legacy/reader.py",
-        'order = "e.conversation_id, e.sequence, e.timestamp, e.id" if has_seq else "e.conversation_id, e.timestamp, e.id"',
-        'order = "e.conversation_id, e.sequence, e.timestamp, e.id DESC" if has_seq else "e.conversation_id, e.timestamp, e.id DESC"',
+        'order = "e.conversation_id, e.sequence, e.timestamp, e.id" '
+        'if has_seq else "e.conversation_id, e.timestamp, e.id"',
+        'order = "e.conversation_id, e.sequence, e.timestamp, e.id DESC" '
+        'if has_seq else "e.conversation_id, e.timestamp, e.id DESC"',
         "mut_legacy_order",
     )
     assert _first_prompt(mut_legacy) != "First pre-v13 prompt about vector embeddings"
@@ -135,8 +143,12 @@ def test_mutant_04_legacy_strict_readonly_guard(tmp_path: Path) -> None:
     mut_legacy = _load_mutated_copy(
         tmp_path,
         "src/siftd/legacy/reader.py",
-        'conn = sqlite3.connect(uri, uri=True, check_same_thread=False)\n    conn.row_factory = sqlite3.Row\n    conn.execute("PRAGMA query_only = ON")',
-        'conn = sqlite3.connect(str(db_path), check_same_thread=False)\n    conn.row_factory = sqlite3.Row\n    conn.execute("PRAGMA query_only = OFF")',
+        "conn = sqlite3.connect(uri, uri=True, check_same_thread=False)\n"
+        "    conn.row_factory = sqlite3.Row\n"
+        '    conn.execute("PRAGMA query_only = ON")',
+        "conn = sqlite3.connect(str(db_path), check_same_thread=False)\n"
+        "    conn.row_factory = sqlite3.Row\n"
+        '    conn.execute("PRAGMA query_only = OFF")',
         "mut_legacy_rw",
     )
     rw_conn = mut_legacy.open_legacy_ro(leg_db)
@@ -148,7 +160,7 @@ def test_mutant_04_legacy_strict_readonly_guard(tmp_path: Path) -> None:
 
 
 def test_mutant_05_index_pre_swap_annotation_replay(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """M5 (index): dropping ``on_before_swap`` replay loses annotations appended during rebuild (``index_swap.spock``)."""
+    """M5 (index): dropping ``on_before_swap`` replay loses annotations appended mid-rebuild (``index_swap.spock``)."""
     leg_db = tmp_path / "v16.db"
     meta = build_rich_v16_db(leg_db)
     ann_dir = tmp_path / "annotations"
@@ -159,8 +171,13 @@ def test_mutant_05_index_pre_swap_annotation_replay(tmp_path: Path, monkeypatch:
 
     def _inject_mid_build_then_real_swap(conn: Any, staged: Path, live: Path, *, on_before_swap: Any = None) -> None:
         append_annotation(
-            ann_dir, "laptop", target="session:claude_code/alice-parent", tag="mid-build-tag",
-            state="present", by="ada", at="2026-12-09T12:00:00Z",
+            ann_dir,
+            "laptop",
+            target="session:claude_code/alice-parent",
+            tag="mid-build-tag",
+            state="present",
+            by="ada",
+            at="2026-12-09T12:00:00Z",
         )
         original_swap(conn, staged, live, on_before_swap=on_before_swap)
 
@@ -186,7 +203,10 @@ def test_mutant_05_index_pre_swap_annotation_replay(tmp_path: Path, monkeypatch:
 
 
 def test_mutant_06_index_cross_device_erasure_suppression(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """M6 (index): ignoring vault ``erased_refs`` lets legacy DB resurrect an erased session (``multi_device_sync.spock``)."""
+    """M6 (index): ignoring vault ``erased_refs`` lets legacy DB resurrect an erased session.
+
+    Models ``multi_device_sync.spock``.
+    """
     cc = next(h for h in HARNESSES if h.name == "claude_code")
     s_er = tmp_path / "sess-erased.jsonl"
     shutil.copy2(FIXTURES / "claude_code_minimal.jsonl", s_er)
@@ -198,27 +218,45 @@ def test_mutant_06_index_cross_device_erasure_suppression(tmp_path: Path, monkey
     leg_db = tmp_path / "leg.db"
     conn = sqlite3.connect(leg_db)
     conn.executescript((REPO_ROOT / "tests" / "fixtures" / "schemas" / "v16.sql").read_text(encoding="utf-8"))
-    conn.execute("INSERT INTO harnesses (id, name, source, log_format) VALUES ('h1', 'claude_code', 'anthropic', 'jsonl')")
-    conn.execute("INSERT INTO conversations (id, external_id, harness_id, started_at) VALUES ('01LEG000000000000000000099', 'claude_code::sess-erased', 'h1', '2026-01-01T00:00:00Z')")
-    conn.execute("INSERT INTO events (id, kind, conversation_id, timestamp, sequence) VALUES ('01P99', 'prompt', '01LEG000000000000000000099', '2026-01-01T00:00:00Z', 0)")
+    conn.execute(
+        "INSERT INTO harnesses (id, name, source, log_format) VALUES ('h1', 'claude_code', 'anthropic', 'jsonl')"
+    )
+    conn.execute(
+        "INSERT INTO conversations (id, external_id, harness_id, started_at) VALUES "
+        "('01LEG000000000000000000099', 'claude_code::sess-erased', 'h1', '2026-01-01T00:00:00Z')"
+    )
+    conn.execute(
+        "INSERT INTO events (id, kind, conversation_id, timestamp, sequence) VALUES ('01P99', 'prompt', "
+        "'01LEG000000000000000000099', '2026-01-01T00:00:00Z', 0)"
+    )
     conn.commit()
     conn.close()
 
     # Control: real builder suppresses legacy resurrection
-    rb_ok = idx_builder.rebuild_index(index_path=tmp_path / "ok.db", vault_dir=vault_dir, legacy_db=leg_db, build_atlas=False)
+    rb_ok = idx_builder.rebuild_index(
+        index_path=tmp_path / "ok.db", vault_dir=vault_dir, legacy_db=leg_db, build_atlas=False
+    )
     assert rb_ok.sessions_indexed == 0
 
     # Mutant: drop erased_refs -> legacy DB resurrects erased session!
     real_load = idx_builder._load_vault_sessions
     monkeypatch.setattr(idx_builder, "_load_vault_sessions", lambda vd, pr: (real_load(vd, pr)[0], set()))
-    rb_mut = idx_builder.rebuild_index(index_path=tmp_path / "mut.db", vault_dir=vault_dir, legacy_db=leg_db, build_atlas=False)
+    rb_mut = idx_builder.rebuild_index(
+        index_path=tmp_path / "mut.db", vault_dir=vault_dir, legacy_db=leg_db, build_atlas=False
+    )
     assert rb_mut.sessions_indexed == 1
 
 
 def test_mutant_07_pricing_cache_dividend_write_premium(tmp_path: Path) -> None:
     """M7 (pricing): omitting cache-write premium breaks ``total + cache_dividend == full_uncached_cost``."""
     entry = real_pricing.PriceEntry("claude-sonnet-4-5", "anthropic", 3.0, 15.0, 0.3, 3.75, "test", "2026-01-01")
-    kwargs = dict(input_tokens=5_000, output_tokens=1_000, cache_read_tokens=40_000, cache_creation_tokens=20_000, harness_source="anthropic")
+    kwargs = dict(
+        input_tokens=5_000,
+        output_tokens=1_000,
+        cache_read_tokens=40_000,
+        cache_creation_tokens=20_000,
+        harness_source="anthropic",
+    )
     full_uncached = (5_000 + 40_000 + 20_000) * 3.0 / 1e6 + 1_000 * 15.0 / 1e6
 
     # Control: real compute_cost satisfies total + cache_dividend == full_uncached
@@ -273,7 +311,7 @@ def test_mutant_08_surface_markdown_narrative_content_key(monkeypatch: pytest.Mo
 
 @pytest.mark.serve
 def test_mutant_09_serve_owner_filter_idor(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """M9 (serve/auth): trusting ``requested`` in ``owner_filter`` exposes cross-tenant IDOR on ``/api/v1/conversations``."""
+    """M9 (serve/auth): trusting ``requested`` in ``owner_filter`` exposes cross-tenant IDOR on conversations."""
     from litestar.testing import TestClient
 
     from siftd.serve import routes as serve_routes
@@ -285,7 +323,9 @@ def test_mutant_09_serve_owner_filter_idor(tmp_path: Path, monkeypatch: pytest.M
     idx_builder.rebuild_index(index_path=idx_path, legacy_db=leg_db, build_atlas=False)
 
     auth_cfg = {"static_token": "alice-tok", "identity": "alice", "required_scopes": ["siftd:read"]}
-    app = create_app(index_path=idx_path, annotations_dir=tmp_path / "ann", vectors_dir=tmp_path / "vec", auth_config=auth_cfg)
+    app = create_app(
+        index_path=idx_path, annotations_dir=tmp_path / "ann", vectors_dir=tmp_path / "vec", auth_config=auth_cfg
+    )
     hdr = {"Authorization": "Bearer alice-tok"}
 
     with TestClient(app=app) as client:
@@ -315,7 +355,8 @@ def test_mutant_10_serve_scope_policy_annotate_bypass(tmp_path: Path, monkeypatc
     assert a1 is not None
 
     # Use static_token but restrict ScopePolicy via introspection-free custom middleware check:
-    # Build two apps with write_scopes + annotate_scopes where static_token identity has only read scope via monkeypatched every_scope
+    # Build two apps with write_scopes + annotate_scopes where static_token identity has only read scope
+    # via monkeypatched every_scope
     auth_cfg = {
         "static_token": "ro-tok",
         "identity": "alice",
@@ -327,7 +368,9 @@ def test_mutant_10_serve_scope_policy_annotate_bypass(tmp_path: Path, monkeypatc
     hdr = {"Authorization": "Bearer ro-tok"}
 
     # Control: real ScopePolicy.grant denies tagging with 403
-    app_ok = create_app(index_path=idx_path, annotations_dir=tmp_path / "ann_ok", vectors_dir=tmp_path / "vec", auth_config=auth_cfg)
+    app_ok = create_app(
+        index_path=idx_path, annotations_dir=tmp_path / "ann_ok", vectors_dir=tmp_path / "vec", auth_config=auth_cfg
+    )
     with TestClient(app=app_ok) as client:
         r_ok = client.post("/api/v1/tag", headers=hdr, json={"action": "apply", "entity_id": a1, "tags": ["denied"]})
         assert r_ok.status_code == 403
@@ -338,7 +381,9 @@ def test_mutant_10_serve_scope_policy_annotate_bypass(tmp_path: Path, monkeypatc
         "grant",
         lambda _self, ident: serve_auth.UserIdentity(sub=ident.sub, scopes=ident.scopes, may_annotate=True),
     )
-    app_mut = create_app(index_path=idx_path, annotations_dir=tmp_path / "ann_mut", vectors_dir=tmp_path / "vec", auth_config=auth_cfg)
+    app_mut = create_app(
+        index_path=idx_path, annotations_dir=tmp_path / "ann_mut", vectors_dir=tmp_path / "vec", auth_config=auth_cfg
+    )
     with TestClient(app=app_mut) as client:
         r_mut = client.post("/api/v1/tag", headers=hdr, json={"action": "apply", "entity_id": a1, "tags": ["bypassed"]})
         assert r_mut.status_code == 200

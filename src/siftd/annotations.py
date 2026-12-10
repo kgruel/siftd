@@ -69,7 +69,10 @@ class AnnotationEvent:
         }
 
     def to_json_line(self) -> bytes:
-        return json.dumps(self.to_dict(), sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8") + b"\n"
+        return (
+            json.dumps(self.to_dict(), sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+            + b"\n"
+        )
 
     @classmethod
     def from_dict(cls, raw: dict[str, object]) -> AnnotationEvent:
@@ -78,7 +81,13 @@ class AnnotationEvent:
         state = raw.get("state")
         at = raw.get("at")
         by = raw.get("by")
-        if not (isinstance(target, str) and isinstance(tag, str) and isinstance(state, str) and isinstance(at, str) and isinstance(by, str)):
+        if not (
+            isinstance(target, str)
+            and isinstance(tag, str)
+            and isinstance(state, str)
+            and isinstance(at, str)
+            and isinstance(by, str)
+        ):
             raise ValueError(f"malformed annotation record: {raw!r}")
         if state == "present":
             lit_state: AnnotationState = "present"

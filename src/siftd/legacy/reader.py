@@ -117,7 +117,10 @@ def _load_lookups(conn: sqlite3.Connection, tables: frozenset[str]) -> _Lookups:
             for r in conn.execute("SELECT id, name, source, log_format, display_name FROM harnesses")
         },
         workspaces=(
-            {r["id"]: (r["path"], r["git_remote"] or None) for r in conn.execute("SELECT id, path, git_remote FROM workspaces")}
+            {
+                r["id"]: (r["path"], r["git_remote"] or None)
+                for r in conn.execute("SELECT id, path, git_remote FROM workspaces")
+            }
             if "workspaces" in tables
             else {}
         ),
@@ -126,7 +129,9 @@ def _load_lookups(conn: sqlite3.Connection, tables: frozenset[str]) -> _Lookups:
             if "models" in tables
             else {}
         ),
-        providers={r["id"]: r["name"] for r in conn.execute("SELECT id, name FROM providers")} if "providers" in tables else {},
+        providers={r["id"]: r["name"] for r in conn.execute("SELECT id, name FROM providers")}
+        if "providers" in tables
+        else {},
         tools={r["id"]: r["name"] for r in conn.execute("SELECT id, name FROM tools")} if "tools" in tables else {},
     )
 
@@ -137,7 +142,10 @@ def _fetch_events(
     has_er, has_etc = "event_response" in tables, "event_tool_call" in tables
     has_blob = has_etc and "content_blobs" in tables
     cols = [
-        f"e.id, e.kind, e.conversation_id, e.parent_id, e.external_id, e.timestamp, {'e.sequence' if has_seq else 'NULL AS sequence'}",
+        (
+            "e.id, e.kind, e.conversation_id, e.parent_id, e.external_id, e.timestamp, "
+            f"{'e.sequence' if has_seq else 'NULL AS sequence'}"
+        ),
         "er.model_id, er.provider_id, er.input_tokens, er.output_tokens"
         if has_er
         else "NULL AS model_id, NULL AS provider_id, NULL AS input_tokens, NULL AS output_tokens",

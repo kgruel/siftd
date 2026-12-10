@@ -93,8 +93,19 @@ def conversations_route(
     if fields_set - _VALID_FIELDS:
         return _err(f"fields must be 'id', got {fields!r}")
     return idx_query.list_conversations(
-        index_path, owner=owner, n=n, workspace=workspace, model=model, harness=harness, tag=tag,
-        since=since, before=before, search=search, visible=_csv_set(visible), omit=omit_set, fields=fields_set,
+        index_path,
+        owner=owner,
+        n=n,
+        workspace=workspace,
+        model=model,
+        harness=harness,
+        tag=tag,
+        since=since,
+        before=before,
+        search=search,
+        visible=_csv_set(visible),
+        omit=omit_set,
+        fields=fields_set,
     )
 
 
@@ -118,8 +129,16 @@ def conversation_detail_route(
         except ValueError:
             return _err(f"anchor_value must be an integer for anchor=at_turn, got {anchor_value!r}")
     result = idx_query.get_conversation_detail(
-        index_path, id, owner=owner, include_thinking=include_thinking, include_tool_content=include_tool_content,
-        visible=_csv_set(visible), anchor=anchor, anchor_value=anchor_value, window_start=window_start, window_end=window_end,
+        index_path,
+        id,
+        owner=owner,
+        include_thinking=include_thinking,
+        include_tool_content=include_tool_content,
+        visible=_csv_set(visible),
+        anchor=anchor,
+        anchor_value=anchor_value,
+        window_start=window_start,
+        window_end=window_end,
     )
     return _err("conversation not found", 404) if result is None else result
 
@@ -135,7 +154,9 @@ def conversation_related_route(
     owner = owner_filter(request, Access.READ)
     if kin not in _VALID_KIN:
         return _err(f"kin must be one of 'include', 'flag', or 'exclude', got {kin!r}")
-    result = idx_query.get_related(index_path, id, owner=owner, n=min(max(n, 1), 50), kin="include" if kin == "flag" else kin)
+    result = idx_query.get_related(
+        index_path, id, owner=owner, n=min(max(n, 1), 50), kin="include" if kin == "flag" else kin
+    )
     return _err("conversation not found", 404) if result is None else result
 
 
@@ -148,7 +169,10 @@ def conversation_files_route(request: Request, index_path: Path, id: str) -> dic
 
 @get("/api/v1/events/{event_id:str}", sync_to_thread=True)
 def event_detail_route(
-    request: Request, index_path: Path, event_id: str, neighbors: bool = Parameter(query="neighbors", default=False),
+    request: Request,
+    index_path: Path,
+    event_id: str,
+    neighbors: bool = Parameter(query="neighbors", default=False),
 ) -> dict[str, Any] | Response:
     owner = owner_filter(request, Access.READ)
     result = idx_query.get_event_detail(index_path, event_id, owner=owner, neighbors=neighbors)
@@ -181,8 +205,20 @@ def search_route(
     if n < 0:
         return _err(f"n must be >= 0, got {n}")
     return idx_query.search_index(
-        index_path, q, owner=owner, vectors_dir=vectors_dir, mode=mode, view=view, n=n,
-        workspace=workspace, model=model, harness=harness, tag=tag, since=since, before=before, log=log,
+        index_path,
+        q,
+        owner=owner,
+        vectors_dir=vectors_dir,
+        mode=mode,
+        view=view,
+        n=n,
+        workspace=workspace,
+        model=model,
+        harness=harness,
+        tag=tag,
+        since=since,
+        before=before,
+        log=log,
     )
 
 
@@ -222,7 +258,9 @@ def tags_route(
 
 
 @get("/api/v1/workspaces", sync_to_thread=True)
-def workspaces_route(request: Request, index_path: Path, n: int = Parameter(query="n", default=10000)) -> dict[str, Any] | Response:
+def workspaces_route(
+    request: Request, index_path: Path, n: int = Parameter(query="n", default=10000)
+) -> dict[str, Any] | Response:
     owner = owner_filter(request, Access.READ)
     return _err(f"n must be >= 0, got {n}") if n < 0 else idx_query.list_workspaces(index_path, owner=owner, n=n)
 
@@ -235,7 +273,9 @@ def workspace_detail_route(request: Request, index_path: Path, id: str) -> dict[
 
 
 @post("/api/v1/tag", status_code=200)
-async def tag_write_route(request: Request, index_path: Path, annotations_dir: Path, device: str) -> dict[str, Any] | Response:
+async def tag_write_route(
+    request: Request, index_path: Path, annotations_dir: Path, device: str
+) -> dict[str, Any] | Response:
     """Apply, remove, rename, or delete session annotations (writes to annotations.jsonl + live index)."""
     owner, actor = owner_filter(request, Access.ANNOTATE), actor_identity(request)
     try:
@@ -253,7 +293,12 @@ async def tag_write_route(request: Request, index_path: Path, annotations_dir: P
     if raw_tags is not None and not isinstance(raw_tags, list):
         return _err("tags must be a list of strings")
     tags = [str(t) for t in raw_tags] if isinstance(raw_tags, list) else []
-    entity_id, old_name, new_name, tag_name = body.get("entity_id"), body.get("old_name"), body.get("new_name"), body.get("tag_name")
+    entity_id, old_name, new_name, tag_name = (
+        body.get("entity_id"),
+        body.get("old_name"),
+        body.get("new_name"),
+        body.get("tag_name"),
+    )
 
     if action in ("apply", "remove") and (not entity_id or not tags):
         return _err(f"action {action!r} requires entity_id and a non-empty tags list")
@@ -265,7 +310,12 @@ async def tag_write_route(request: Request, index_path: Path, annotations_dir: P
     try:
         return await asyncio.to_thread(
             idx_builder.apply_tag_mutation,
-            index_path=index_path, annotations_dir=annotations_dir, device=device, actor=actor, action=action, tags=tags,
+            index_path=index_path,
+            annotations_dir=annotations_dir,
+            device=device,
+            actor=actor,
+            action=action,
+            tags=tags,
             entity_id=str(entity_id) if entity_id is not None else None,
             old_name=str(old_name) if old_name is not None else None,
             new_name=str(new_name) if new_name is not None else None,

@@ -60,7 +60,9 @@ def _add_common_flags(parser: argparse.ArgumentParser, *, suppress_defaults: boo
 
 
 def _build_parser(catalog: Faces) -> tuple[argparse.ArgumentParser, dict[str, Op]]:
-    parser = argparse.ArgumentParser(prog="siftd", description="Personal LLM session capture, live inspection, search, and analytics.")
+    parser = argparse.ArgumentParser(
+        prog="siftd", description="Personal LLM session capture, live inspection, search, and analytics."
+    )
     _add_common_flags(parser, suppress_defaults=False)
     shared = argparse.ArgumentParser(add_help=False)
     _add_common_flags(shared, suppress_defaults=True)
@@ -69,24 +71,36 @@ def _build_parser(catalog: Faces) -> tuple[argparse.ArgumentParser, dict[str, Op
     ops_by_cmd: dict[str, Op] = {}
     for op in catalog.ops:
         aliases = _OP_ALIASES.get(op.name, ())
-        sub = subparsers.add_parser(op.name, aliases=aliases, help=(op.doc.splitlines()[0] if op.doc else op.name), description=op.doc, parents=[shared])
+        sub = subparsers.add_parser(
+            op.name,
+            aliases=aliases,
+            help=(op.doc.splitlines()[0] if op.doc else op.name),
+            description=op.doc,
+            parents=[shared],
+        )
         faceplate_cli.add_args(op, sub)
         ops_by_cmd[op.name] = op
         for alias in aliases:
             ops_by_cmd[alias] = op
 
-    p_peek = subparsers.add_parser("peek", help="Inspect or follow live session files directly on disk", parents=[shared])
+    p_peek = subparsers.add_parser(
+        "peek", help="Inspect or follow live session files directly on disk", parents=[shared]
+    )
     p_peek.add_argument("session_id", nargs="?", help="Session ID, canonical ref, or prefix for detail/follow")
     p_peek.add_argument("-w", "--workspace", metavar="SUBSTR", help="Filter live sessions by workspace substring")
     p_peek.add_argument("--branch", metavar="SUBSTR", help="Filter live sessions by branch substring")
     p_peek.add_argument("--harness", metavar="NAME", help="Restrict live discovery to one harness")
     p_peek.add_argument("-n", "--limit", type=int, default=20, metavar="N", help="Maximum live sessions to list")
-    p_peek.add_argument("--all", dest="include_all", action="store_true", help="Include inactive sessions (no time window)")
+    p_peek.add_argument(
+        "--all", dest="include_all", action="store_true", help="Include inactive sessions (no time window)"
+    )
     p_peek.add_argument("--exchanges", type=int, default=5, metavar="N", help="Number of recent turns to display")
     p_peek.add_argument("-f", "--follow", action="store_true", help="Follow a live session in real time")
     p_peek.add_argument("--from-end", action="store_true", help="Attach --follow at current end of file")
     p_peek.add_argument("--timeout", type=float, metavar="SECONDS", help="Stop --follow after SECONDS")
-    p_peek.add_argument("--poll-interval", type=float, default=0.5, metavar="SECONDS", help="Poll interval for --follow")
+    p_peek.add_argument(
+        "--poll-interval", type=float, default=0.5, metavar="SECONDS", help="Poll interval for --follow"
+    )
     p_peek.add_argument("--last-response", action="store_true", help="Print only the last assistant response text")
     p_peek.add_argument("--last-prompt", action="store_true", help="Print only the last user prompt text")
 
@@ -95,7 +109,9 @@ def _build_parser(catalog: Faces) -> tuple[argparse.ArgumentParser, dict[str, Op
     p_serve.add_argument("--port", type=int, metavar="PORT", help="Listen port (default: serve.port or 8484)")
     p_serve.add_argument("--ui", metavar="DIR", help="Serve prebuilt Sieve UI directory (built with ./dev ui)")
     p_serve.add_argument("--no-auth", action="store_true", help="Disable authentication middleware")
-    p_serve.add_argument("--unsafe-public-no-auth", action="store_true", help="Allow binding a public address without auth")
+    p_serve.add_argument(
+        "--unsafe-public-no-auth", action="store_true", help="Allow binding a public address without auth"
+    )
 
     p_mcp = subparsers.add_parser("mcp", help="Run the MCP stdio server", parents=[shared])
     p_mcp.add_argument("--read-only", action="store_true", help="Expose only read-only query tools")
@@ -109,10 +125,15 @@ def _opt_path(ns: argparse.Namespace, name: str) -> Path | None:
 
 def _context_from_args(ns: argparse.Namespace) -> CallContext:
     return default_call_context(
-        index_path=_opt_path(ns, "index_path"), vault_dir=_opt_path(ns, "vault_dir"),
-        annotations_dir=_opt_path(ns, "annotations_dir"), vectors_dir=_opt_path(ns, "vectors_dir"),
-        legacy_db=_opt_path(ns, "legacy_db"), owner=getattr(ns, "owner", None), actor="cli",
-        device=getattr(ns, "device", None), config_path=_opt_path(ns, "config_path"),
+        index_path=_opt_path(ns, "index_path"),
+        vault_dir=_opt_path(ns, "vault_dir"),
+        annotations_dir=_opt_path(ns, "annotations_dir"),
+        vectors_dir=_opt_path(ns, "vectors_dir"),
+        legacy_db=_opt_path(ns, "legacy_db"),
+        owner=getattr(ns, "owner", None),
+        actor="cli",
+        device=getattr(ns, "device", None),
+        config_path=_opt_path(ns, "config_path"),
     )
 
 
@@ -140,12 +161,17 @@ def _run_peek(ns: argparse.Namespace, *, stdout: TextIO, stderr: TextIO, use_ans
     if ns.harness:
         harnesses = tuple(h for h in HARNESSES if h.name == ns.harness)
         if not harnesses:
-            _err(f"unknown harness {ns.harness!r}; expected one of: {', '.join(sorted(h.name for h in HARNESSES))}", stderr=stderr)
+            _err(
+                f"unknown harness {ns.harness!r}; expected one of: {', '.join(sorted(h.name for h in HARNESSES))}",
+                stderr=stderr,
+            )
             return 2
 
     fmt, since_s = _output_format(ns), (None if ns.include_all else 7200.0)
     if not ns.session_id and not ns.follow and not ns.last_response and not ns.last_prompt:
-        sessions = list_live_sessions(harnesses=harnesses, limit=ns.limit, workspace=ns.workspace, branch=ns.branch, since_seconds=since_s)
+        sessions = list_live_sessions(
+            harnesses=harnesses, limit=ns.limit, workspace=ns.workspace, branch=ns.branch, since_seconds=since_s
+        )
         emit(sessions, fmt=fmt, stream=stdout, use_ansi=use_ansi)
         return 0
 
@@ -160,7 +186,9 @@ def _run_peek(ns: argparse.Namespace, *, stdout: TextIO, stderr: TextIO, use_ans
             return 1
         harness, session = found
     else:
-        sessions = list_live_sessions(harnesses=harnesses, limit=1, workspace=ns.workspace, branch=ns.branch, since_seconds=since_s)
+        sessions = list_live_sessions(
+            harnesses=harnesses, limit=1, workspace=ns.workspace, branch=ns.branch, since_seconds=since_s
+        )
         if not sessions:
             _err("no live sessions found", stderr=stderr)
             return 1
@@ -179,6 +207,7 @@ def _run_peek(ns: argparse.Namespace, *, stdout: TextIO, stderr: TextIO, use_ans
         return 0
 
     if ns.follow:
+
         def on_turn(turn: FollowTurn) -> None:
             if fmt == "json":
                 stdout.write(render_json(turn, indent=None) + "\n")
@@ -189,7 +218,14 @@ def _run_peek(ns: argparse.Namespace, *, stdout: TextIO, stderr: TextIO, use_ans
             stdout.flush()
 
         try:
-            follow_live_session(harness, session.path, on_turn=on_turn, from_end=ns.from_end, poll_interval=ns.poll_interval, timeout=ns.timeout)
+            follow_live_session(
+                harness,
+                session.path,
+                on_turn=on_turn,
+                from_end=ns.from_end,
+                poll_interval=ns.poll_interval,
+                timeout=ns.timeout,
+            )
         except ValueError as exc:
             _err(str(exc), stderr=stderr)
             return 2
@@ -219,14 +255,24 @@ def _run_serve(ns: argparse.Namespace, ctx: CallContext, *, stderr: TextIO) -> i
     port = int(ns.port if ns.port is not None else (cfg.get("port") or 8484))
     auth_cfg = None if ns.no_auth else load_auth_config(ctx.config_path)
     if host not in _LOOPBACK_HOSTS and not auth_cfg and not ns.unsafe_public_no_auth:
-        _err(f"refusing to bind public address {host!r} with authentication disabled; configure [serve.auth] or pass --unsafe-public-no-auth", stderr=stderr)
+        _err(
+            (
+                f"refusing to bind public address {host!r} with authentication disabled; configure [serve.auth] or "
+                "pass --unsafe-public-no-auth"
+            ),
+            stderr=stderr,
+        )
         return 2
 
     ui_raw = ns.ui or cfg.get("ui_dir")
     try:
         app = create_app(
-            index_path=ctx.index_path, annotations_dir=ctx.annotations_dir, vectors_dir=ctx.vectors_dir,
-            device=ctx.device, auth_config=auth_cfg, ui_dir=Path(str(ui_raw)).expanduser() if ui_raw else None,
+            index_path=ctx.index_path,
+            annotations_dir=ctx.annotations_dir,
+            vectors_dir=ctx.vectors_dir,
+            device=ctx.device,
+            auth_config=auth_cfg,
+            ui_dir=Path(str(ui_raw)).expanduser() if ui_raw else None,
         )
     except ValueError as exc:
         _err(f"invalid serve configuration: {exc}", stderr=stderr)
@@ -241,9 +287,14 @@ def _run_serve(ns: argparse.Namespace, ctx: CallContext, *, stderr: TextIO) -> i
 def _run_mcp(ns: argparse.Namespace, ctx: CallContext, *, stderr: TextIO) -> int:
     try:
         run_mcp_stdio(
-            index_path=ctx.index_path, vault_dir=ctx.vault_dir, annotations_dir=ctx.annotations_dir,
-            vectors_dir=ctx.vectors_dir, legacy_db=ctx.legacy_db, owner=ctx.owner,
-            device=ctx.device, read_only=bool(ns.read_only),
+            index_path=ctx.index_path,
+            vault_dir=ctx.vault_dir,
+            annotations_dir=ctx.annotations_dir,
+            vectors_dir=ctx.vectors_dir,
+            legacy_db=ctx.legacy_db,
+            owner=ctx.owner,
+            device=ctx.device,
+            read_only=bool(ns.read_only),
         )
     except RuntimeError as exc:
         _err(str(exc), stderr=stderr)
@@ -289,7 +340,12 @@ def main(argv: list[str] | None = None, *, stdout: TextIO | None = None, stderr:
         return code
 
     fmt = _output_format(ns)
-    if op.name == "export" and fmt == "terminal" and isinstance(answer.data, dict) and isinstance(answer.data.get("content"), str):
+    if (
+        op.name == "export"
+        and fmt == "terminal"
+        and isinstance(answer.data, dict)
+        and isinstance(answer.data.get("content"), str)
+    ):
         out.write(answer.data["content"] + "\n")
         out.flush()
         return 0

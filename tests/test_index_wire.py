@@ -121,7 +121,11 @@ def _make_conv(
                         model=model,
                         provider="anthropic" if model.startswith("claude") else "openai",
                         usage=Usage(input_tokens=1200, output_tokens=300),
-                        attributes={"cache_read_input_tokens": "600", "cache_creation_input_tokens": "200", "cache_creation_ephemeral_5m_input_tokens": "200"},
+                        attributes={
+                            "cache_read_input_tokens": "600",
+                            "cache_creation_input_tokens": "200",
+                            "cache_creation_ephemeral_5m_input_tokens": "200",
+                        },
                         content=[
                             ContentBlock("thinking", {"thinking": f"Thinking about {topic}"}),
                             ContentBlock("text", {"text": f"Completed work on {topic} with tests."}),
@@ -152,7 +156,15 @@ def _make_conv(
             )
         )
     preamble = (
-        [Response(external_id=f"{ext_id}-pre", timestamp=started_at, model=model, usage=Usage(input_tokens=100, output_tokens=20), content=[ContentBlock("text", {"text": "Preamble context"})])]
+        [
+            Response(
+                external_id=f"{ext_id}-pre",
+                timestamp=started_at,
+                model=model,
+                usage=Usage(input_tokens=100, output_tokens=20),
+                content=[ContentBlock("text", {"text": "Preamble context"})],
+            )
+        ]
         if with_preamble
         else []
     )
@@ -185,12 +197,13 @@ def _build_rich_corpus(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, embed
 
     # Vault fixture (real claude_code_minimal.jsonl + erased lines=False blob that raises VaultError)
     cc_harness = next(h for h in HARNESSES if h.name == "claude_code")
-    oc_harness = next(h for h in HARNESSES if h.name == "opencode")
     cc_src = tmp_path / "test-session-1.jsonl"
     cc_src.write_bytes((FIXTURES / "claude_code_minimal.jsonl").read_bytes())
     cc_bundle = harnesslog.open_file(cc_harness, cc_src)
     cc_conv = harnesslog.assemble(cc_bundle).conversations[0]
-    cc_cref = session_ref("claude_code", canonical_sid("claude_code", cc_conv.external_id, path_key=harnesslog.assemble(cc_bundle).key))
+    cc_cref = session_ref(
+        "claude_code", canonical_sid("claude_code", cc_conv.external_id, path_key=harnesslog.assemble(cc_bundle).key)
+    )
     cc_sid = session_id(cc_cref)
 
     def _fake_list(_vault: Vault, harness: Any) -> list[Address]:
@@ -203,7 +216,17 @@ def _build_rich_corpus(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, embed
     def _fake_reconstruct(_vault: Vault, harness: Any, addr: Address, *, tail: bool = False) -> DecodedEnvelope:
         if harness.name == "opencode":
             raise VaultError("erased")
-        gen = Generation(address=addr, shape="lines", chunks=(), erased=(), through_line=1, through_byte=1, current=True, input_key="k", path=None)
+        gen = Generation(
+            address=addr,
+            shape="lines",
+            chunks=(),
+            erased=(),
+            through_line=1,
+            through_byte=1,
+            current=True,
+            input_key="k",
+            path=None,
+        )
         return DecodedEnvelope(
             bundle=cc_bundle,
             generation=gen,
@@ -215,18 +238,159 @@ def _build_rich_corpus(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, embed
     monkeypatch.setattr("siftd.capture.vault.reconstruct_bundle", _fake_reconstruct)
 
     # Legacy sessions: includes duplicate of vault session (to test vault-wins + legacy alias/owner/tag preservation!),
-    # 10 diverse sessions across 2 owners (alice & bob), parent+child+sibling+fork kin, duplicate text, empty session, unrecorded-files session.
+    # 10 diverse sessions across 2 owners (alice & bob), parent+child+sibling+fork kin, duplicate text, empty session,
+    # unrecorded-files session.
     topics = [
-        ("claude_code::s01", "2026-03-01T10:00:00Z", "2026-03-01T10:05:00Z", "/work/alpha", "claude-sonnet-4-5-20250929", "sqlite fts5 fulltext indexing search query", ("/work/alpha/src/db.py", "/work/alpha/src/query.py"), "pytest tests/", None, "subagent", True, True, False),
-        ("claude_code::s02", "2026-03-02T11:00:00Z", "2026-03-02T11:04:00Z", "/work/alpha", "claude-sonnet-4-5-20250929", "sqlite fts5 subagent indexing helper", ("/work/alpha/src/db.py",), "ruff check src", "claude_code::s01", "subagent", False, False, False),
-        ("claude_code::s03", "2026-03-02T11:10:00Z", "2026-03-02T11:14:00Z", "/work/alpha", "claude-sonnet-4-5-20250929", "sqlite fts5 sibling indexing helper", ("/work/alpha/src/db.py",), "git status", "claude_code::s01", "subagent", False, False, False),
-        ("claude_code::s04", "2026-03-03T12:00:00Z", "2026-03-03T12:06:00Z", "/work/alpha", "claude-opus-4-5", "kubernetes helm deployment ingress cluster pods", ("/work/alpha/deploy/helm.yaml",), "kubectl get pods", "claude_code::s01", "fork", False, False, False),
-        ("claude_code::s05", "2026-03-04T13:00:00Z", "2026-03-04T13:05:00Z", "/work/beta", "gpt-5", "react typescript frontend css canvas animation", (), "npm test", None, "subagent", False, False, False),
-        ("claude_code::s06", "2026-03-05T14:00:00Z", "2026-03-05T14:04:00Z", "/work/beta", "gpt-5", "react typescript frontend css canvas animation", ("/work/beta/ui/app.ts",), "npm run build", None, "subagent", False, False, False),
-        ("claude_code::s07", "2026-03-06T15:00:00Z", "2026-03-06T15:04:00Z", "/work/gamma", "claude-sonnet-4-5-20250929", "postgres migration vacuum btree planner tuning", ("/work/gamma/sql/mig.sql",), "psql -c 'SELECT 1'", None, "subagent", False, False, False),
-        ("claude_code::s08", "2026-03-07T16:00:00Z", "2026-03-07T16:04:00Z", "/work/gamma", "claude-sonnet-4-5-20250929", "rust cargo borrow checker async tokio runtime", ("/work/gamma/src/main.rs",), "cargo test", None, "subagent", False, False, False),
-        ("claude_code::s09", "2026-03-08T17:00:00Z", "2026-03-08T17:04:00Z", "/work/delta", "claude-sonnet-4-5-20250929", "python hypothesis property testing stateful oracle", ("/work/delta/tests/test_prop.py",), "pytest -q", None, "subagent", False, False, False),
-        ("claude_code::s10", "2026-03-09T18:00:00Z", "2026-03-09T18:01:00Z", "/work/delta", "claude-sonnet-4-5-20250929", "empty", (), None, None, "subagent", False, False, True),
+        (
+            "claude_code::s01",
+            "2026-03-01T10:00:00Z",
+            "2026-03-01T10:05:00Z",
+            "/work/alpha",
+            "claude-sonnet-4-5-20250929",
+            "sqlite fts5 fulltext indexing search query",
+            ("/work/alpha/src/db.py", "/work/alpha/src/query.py"),
+            "pytest tests/",
+            None,
+            "subagent",
+            True,
+            True,
+            False,
+        ),
+        (
+            "claude_code::s02",
+            "2026-03-02T11:00:00Z",
+            "2026-03-02T11:04:00Z",
+            "/work/alpha",
+            "claude-sonnet-4-5-20250929",
+            "sqlite fts5 subagent indexing helper",
+            ("/work/alpha/src/db.py",),
+            "ruff check src",
+            "claude_code::s01",
+            "subagent",
+            False,
+            False,
+            False,
+        ),
+        (
+            "claude_code::s03",
+            "2026-03-02T11:10:00Z",
+            "2026-03-02T11:14:00Z",
+            "/work/alpha",
+            "claude-sonnet-4-5-20250929",
+            "sqlite fts5 sibling indexing helper",
+            ("/work/alpha/src/db.py",),
+            "git status",
+            "claude_code::s01",
+            "subagent",
+            False,
+            False,
+            False,
+        ),
+        (
+            "claude_code::s04",
+            "2026-03-03T12:00:00Z",
+            "2026-03-03T12:06:00Z",
+            "/work/alpha",
+            "claude-opus-4-5",
+            "kubernetes helm deployment ingress cluster pods",
+            ("/work/alpha/deploy/helm.yaml",),
+            "kubectl get pods",
+            "claude_code::s01",
+            "fork",
+            False,
+            False,
+            False,
+        ),
+        (
+            "claude_code::s05",
+            "2026-03-04T13:00:00Z",
+            "2026-03-04T13:05:00Z",
+            "/work/beta",
+            "gpt-5",
+            "react typescript frontend css canvas animation",
+            (),
+            "npm test",
+            None,
+            "subagent",
+            False,
+            False,
+            False,
+        ),
+        (
+            "claude_code::s06",
+            "2026-03-05T14:00:00Z",
+            "2026-03-05T14:04:00Z",
+            "/work/beta",
+            "gpt-5",
+            "react typescript frontend css canvas animation",
+            ("/work/beta/ui/app.ts",),
+            "npm run build",
+            None,
+            "subagent",
+            False,
+            False,
+            False,
+        ),
+        (
+            "claude_code::s07",
+            "2026-03-06T15:00:00Z",
+            "2026-03-06T15:04:00Z",
+            "/work/gamma",
+            "claude-sonnet-4-5-20250929",
+            "postgres migration vacuum btree planner tuning",
+            ("/work/gamma/sql/mig.sql",),
+            "psql -c 'SELECT 1'",
+            None,
+            "subagent",
+            False,
+            False,
+            False,
+        ),
+        (
+            "claude_code::s08",
+            "2026-03-07T16:00:00Z",
+            "2026-03-07T16:04:00Z",
+            "/work/gamma",
+            "claude-sonnet-4-5-20250929",
+            "rust cargo borrow checker async tokio runtime",
+            ("/work/gamma/src/main.rs",),
+            "cargo test",
+            None,
+            "subagent",
+            False,
+            False,
+            False,
+        ),
+        (
+            "claude_code::s09",
+            "2026-03-08T17:00:00Z",
+            "2026-03-08T17:04:00Z",
+            "/work/delta",
+            "claude-sonnet-4-5-20250929",
+            "python hypothesis property testing stateful oracle",
+            ("/work/delta/tests/test_prop.py",),
+            "pytest -q",
+            None,
+            "subagent",
+            False,
+            False,
+            False,
+        ),
+        (
+            "claude_code::s10",
+            "2026-03-09T18:00:00Z",
+            "2026-03-09T18:01:00Z",
+            "/work/delta",
+            "claude-sonnet-4-5-20250929",
+            "empty",
+            (),
+            None,
+            None,
+            "subagent",
+            False,
+            False,
+            True,
+        ),
     ]
 
     legacy_list: list[LegacySession] = [
@@ -245,7 +409,21 @@ def _build_rich_corpus(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, embed
     sid_map: dict[str, str] = {"vault_cc": cc_sid}
     for idx, (ext, st, en, ws, mod, topic, files, sh, par, lkind, open_t, pre, empty_t) in enumerate(topics, start=1):
         owner = "alice" if idx <= 7 else "bob"
-        conv = _make_conv(ext, started_at=st, ended_at=en, workspace=ws, model=mod, topic=topic, files=files, shell_cmd=sh, parent_ext=par, link_kind=lkind, open_tail=open_t, with_preamble=pre, empty_text=empty_t)
+        conv = _make_conv(
+            ext,
+            started_at=st,
+            ended_at=en,
+            workspace=ws,
+            model=mod,
+            topic=topic,
+            files=files,
+            shell_cmd=sh,
+            parent_ext=par,
+            link_kind=lkind,
+            open_tail=open_t,
+            with_preamble=pre,
+            empty_text=empty_t,
+        )
         cref = session_ref("claude_code", canonical_sid("claude_code", ext))
         sid_map[f"s{idx:02d}"] = session_id(cref)
         legacy_list.append(
@@ -257,7 +435,11 @@ def _build_rich_corpus(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, embed
                 git_remote=f"git@github.com:org/{ws.rsplit('/', 1)[-1]}.git",
                 owners=(owner,),
                 user_tags=(LegacyTag(name=f"topic:group{1 if idx <= 4 else 2}", applied_at=st),),
-                event_legacy_ids={("prompt", 0): f"01EV_P0_{idx:02d}", ("response", 0): f"01EV_R0_{idx:02d}", ("tool_call", 0): f"01EV_TC0_{idx:02d}"},
+                event_legacy_ids={
+                    ("prompt", 0): f"01EV_P0_{idx:02d}",
+                    ("response", 0): f"01EV_R0_{idx:02d}",
+                    ("tool_call", 0): f"01EV_TC0_{idx:02d}",
+                },
             )
         )
 
@@ -276,8 +458,15 @@ def _build_rich_corpus(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, embed
         build_atlas=True,
     )
     return {
-        "index_path": index_path, "vault_dir": vault_dir, "ann_dir": ann_dir, "vec_dir": vec_dir,
-        "legacy_db": legacy_db, "embedder": embedder, "res": res, "sids": sid_map, "legacy_list": legacy_list,
+        "index_path": index_path,
+        "vault_dir": vault_dir,
+        "ann_dir": ann_dir,
+        "vec_dir": vec_dir,
+        "legacy_db": legacy_db,
+        "embedder": embedder,
+        "res": res,
+        "sids": sid_map,
+        "legacy_list": legacy_list,
     }
 
 
@@ -363,7 +552,9 @@ def test_wire_list_detail_events_files_stats_tags_workspaces(tmp_path: Path, mon
             if blk["type"] == "tool_call":
                 assert "tags" not in blk
 
-    with_m = get_conversation_detail(idx, sids["s01"], visible=frozenset({"metrics", "lineage"}), include_thinking=True, include_tool_content=True)
+    with_m = get_conversation_detail(
+        idx, sids["s01"], visible=frozenset({"metrics", "lineage"}), include_thinking=True, include_tool_content=True
+    )
     assert with_m is not None
     conv = with_m["conversation"]
     tm = conv["turn_metrics"]
@@ -371,19 +562,34 @@ def test_wire_list_detail_events_files_stats_tags_workspaces(tmp_path: Path, mon
     # Open final turn invariants (check-wire.ts:218-233)
     open_row = tm["rows"][-1]
     assert open_row["ended_at"] is None and open_row["duration_ms"] is None
-    assert open_row["responses"] == 0 and open_row["context_tokens"] is None and open_row["cost"] is None and open_row["models"] == []
+    assert (
+        open_row["responses"] == 0
+        and open_row["context_tokens"] is None
+        and open_row["cost"] is None
+        and open_row["models"] == []
+    )
     # Every tool_call block carries tags + tool_call_id + event_id
     tcs = [b for t in conv["turns"] for b in t["narrative"] if b["type"] == "tool_call"]
     assert tcs and all(isinstance(b["tags"], list) and b["tool_call_id"] and b["event_id"] for b in tcs)
     assert any("shell:test" in b["tags"] for b in tcs)
 
     # Windowed fetch still carries ALL turn_metrics rows!
-    win = get_conversation_detail(idx, sids["s01"], visible=frozenset({"metrics"}), anchor="at_turn", anchor_value="1", window_start=0, window_end=0)
+    win = get_conversation_detail(
+        idx,
+        sids["s01"],
+        visible=frozenset({"metrics"}),
+        anchor="at_turn",
+        anchor_value="1",
+        window_start=0,
+        window_end=0,
+    )
     assert win is not None and len(win["conversation"]["turns"]) == 1
     assert len(win["conversation"]["turn_metrics"]["rows"]) == 3
 
     # anchor=around uses ftsvec.match_units
-    around = get_conversation_detail(idx, sids["s01"], anchor="around", anchor_value="fulltext", window_start=0, window_end=0)
+    around = get_conversation_detail(
+        idx, sids["s01"], anchor="around", anchor_value="fulltext", window_start=0, window_end=0
+    )
     assert around is not None and len(around["conversation"]["turns"]) == 1
     with pytest.raises(ValueError):
         get_conversation_detail(idx, sids["s01"], anchor="bogus")
@@ -396,7 +602,11 @@ def test_wire_list_detail_events_files_stats_tags_workspaces(tmp_path: Path, mon
     assert ev_tc is not None and ev_tc["kind"] == "tool_call" and "completed_at" in ev_tc["tool_call"]["attributes"]
     _assert_iso_z(ev_tc["tool_call"]["attributes"]["completed_at"])
     ev_leg_pre = get_event_detail(idx, "01EV_R0_01", neighbors=True)
-    assert ev_leg_pre is not None and ev_leg_pre["kind"] == "response" and ev_leg_pre["neighbors"]["next_event_id"] is not None
+    assert (
+        ev_leg_pre is not None
+        and ev_leg_pre["kind"] == "response"
+        and ev_leg_pre["neighbors"]["next_event_id"] is not None
+    )
     ev_leg_tc = get_event_detail(idx, "01EV_R0_02", neighbors=True)
     assert ev_leg_tc is not None and ev_leg_tc["kind"] == "response" and ev_leg_tc["tool_calls"]
     assert get_event_detail(idx, "01EV_R0_08", owner="alice") is None
@@ -421,7 +631,9 @@ def test_wire_list_detail_events_files_stats_tags_workspaces(tmp_path: Path, mon
     assert st["counts"]["conversations"] == 11 and st["token_coverage"]["responses"] > 0
     tags_act = list_tags(idx, visible=frozenset({"activity"}))["tags"]
     assert any(t["name"] == "shell:test" and t["auto"] is True and t["tool_call_count"] >= 1 for t in tags_act)
-    assert any(t["name"] == "topic:group1" and isinstance(t["activity"], list) and len(t["activity"]) == 12 for t in tags_act)
+    assert any(
+        t["name"] == "topic:group1" and isinstance(t["activity"], list) and len(t["activity"]) == 12 for t in tags_act
+    )
 
     ws_list = list_workspaces(idx, owner="alice")["workspaces"]
     alpha_id = workspace_id("/work/alpha")
@@ -441,11 +653,11 @@ def test_wire_atlas_related_incremental_place_and_search(tmp_path: Path, monkeyp
     # ---- /api/v1/atlas (check-wire.ts lines 57-122)
     atlas = get_atlas(idx)
     assert atlas["status"] == "ready"
-    I, L, P, C = atlas["index"], atlas["layout"], atlas["points"], atlas["clusters"]
-    _assert_iso_z(I["built_at"])
+    index_info, L, P, C = atlas["index"], atlas["layout"], atlas["points"], atlas["clusters"]
+    _assert_iso_z(index_info["built_at"])
     _assert_iso_z(L["surveyed_at"])
-    assert I["conversations_indexed"] + I["conversations_empty"] <= I["conversations_total"]
-    assert 0 <= I["conversations_empty"] <= atlas["unplaced"]["count"]
+    assert index_info["conversations_indexed"] + index_info["conversations_empty"] <= index_info["conversations_total"]
+    assert 0 <= index_info["conversations_empty"] <= atlas["unplaced"]["count"]
     assert sids["s10"] in atlas["unplaced"]["ids"]
     assert abs(L["neighbours_kept"] * 100 - round(L["neighbours_kept"] * 100)) < 1e-9
 
@@ -455,7 +667,12 @@ def test_wire_atlas_related_incremental_place_and_search(tmp_path: Path, monkeyp
     assert mx <= 1.0 and my <= 1.0 and max(mx, my) >= 0.9999 and mx >= my
     assert all(abs(v * 1e4 - round(v * 1e4)) < 1e-6 for v in [*P["x"], *P["y"]])
     # nn never self, never dup, never kin
-    kin_pairs = {(sids["s01"], sids["s02"]), (sids["s01"], sids["s03"]), (sids["s02"], sids["s03"]), (sids["s01"], sids["s04"])}
+    kin_pairs = {
+        (sids["s01"], sids["s02"]),
+        (sids["s01"], sids["s03"]),
+        (sids["s02"], sids["s03"]),
+        (sids["s01"], sids["s04"]),
+    }
     for i in range(n):
         trio = [j for j in P["nn"][3 * i : 3 * i + 3] if j >= 0]
         assert i not in trio and len(set(trio)) == len(trio)
@@ -465,7 +682,9 @@ def test_wire_atlas_related_incremental_place_and_search(tmp_path: Path, monkeyp
     atlas_set = set(P["ids"])
     for c in C:
         assert c["size"] == sum(1 for cl in P["cluster"] if cl == c["id"])
-        assert any(P["cluster"][i] == c["id"] and P["x"][i] == c["centre"][0] and P["y"][i] == c["centre"][1] for i in range(n))
+        assert any(
+            P["cluster"][i] == c["id"] and P["x"][i] == c["centre"][0] and P["y"][i] == c["centre"][1] for i in range(n)
+        )
         assert 1 <= len(c["exemplars"]) <= 3 and all(ex in atlas_set for ex in c["exemplars"])
         assert 0 < c["workspace"]["share"] <= 1 and 0 < c["harness"]["share"] <= 1
 
@@ -498,19 +717,46 @@ def test_wire_atlas_related_incremental_place_and_search(tmp_path: Path, monkeyp
         get_related(idx, sids["s01"], n=51)
 
     # ---- Incremental platmap.place() on second rebuild (+1 session < 25% growth)
-    extra_conv = _make_conv("claude_code::s11", started_at="2026-03-10T10:00:00Z", ended_at="2026-03-10T10:02:00Z", workspace="/work/alpha", topic="sqlite query planner optimization")
-    env["legacy_list"].append(LegacySession(legacy_id="01LEG110000000000000000000", harness="claude_code", harness_source="anthropic", conversation=extra_conv, owners=("alice",)))
-    res2 = rebuild_index(index_path=idx, vault_dir=env["vault_dir"], annotations_dir=env["ann_dir"], legacy_db=env["legacy_db"], vectors_dir=env["vec_dir"], embedder=env["embedder"])
+    extra_conv = _make_conv(
+        "claude_code::s11",
+        started_at="2026-03-10T10:00:00Z",
+        ended_at="2026-03-10T10:02:00Z",
+        workspace="/work/alpha",
+        topic="sqlite query planner optimization",
+    )
+    env["legacy_list"].append(
+        LegacySession(
+            legacy_id="01LEG110000000000000000000",
+            harness="claude_code",
+            harness_source="anthropic",
+            conversation=extra_conv,
+            owners=("alice",),
+        )
+    )
+    res2 = rebuild_index(
+        index_path=idx,
+        vault_dir=env["vault_dir"],
+        annotations_dir=env["ann_dir"],
+        legacy_db=env["legacy_db"],
+        vectors_dir=env["vec_dir"],
+        embedder=env["embedder"],
+    )
     assert res2.sessions_indexed == 12
     atlas2 = get_atlas(idx)
-    assert atlas2["status"] == "ready" and atlas2["layout"]["survey"] == L["survey"] and atlas2["layout"]["placed_later"] == 1
+    assert (
+        atlas2["status"] == "ready"
+        and atlas2["layout"]["survey"] == L["survey"]
+        and atlas2["layout"]["placed_later"] == 1
+    )
 
     # ---- /api/v1/search (fts, auto, hybrid, semantic, chunks, >>>marks<<<, owner scoping)
     s_fts = search_index(idx, "kubernetes", mode="fts", log=False)
     assert s_fts["mode"] == "fts" and s_fts["result_count"] >= 1
     assert ">>>" in s_fts["results"][0]["best_excerpt"] and "<<<" in s_fts["results"][0]["best_excerpt"]
 
-    s_hyb = search_index(idx, "kubernetes pods", mode="hybrid", view="chunks", vectors_dir=env["vec_dir"], embedder=env["embedder"])
+    s_hyb = search_index(
+        idx, "kubernetes pods", mode="hybrid", view="chunks", vectors_dir=env["vec_dir"], embedder=env["embedder"]
+    )
     assert s_hyb["mode"] == "hybrid" and s_hyb["view"] == "chunks" and s_hyb["result_count"] >= 1
     assert s_hyb["results"][0]["conversation_id"] == sids["s04"] and s_hyb["results"][0]["turn_index"] in (0, 1)
 
@@ -535,34 +781,121 @@ def test_no_index_atlas_and_tag_mutations(tmp_path: Path, monkeypatch: pytest.Mo
     assert get_related(idx, sids["s01"])["status"] == "no_index"  # type: ignore[index]
 
     # apply + idempotent re-apply
-    r1 = apply_tag_mutation(index_path=idx, annotations_dir=ann_dir, device="laptop", actor="alice", action="apply", entity_id=sids["s01"], tags=["urgent", "db"])
-    assert r1 == {"action": "apply", "results": [{"tag": "urgent", "status": "applied", "count": 1}, {"tag": "db", "status": "applied", "count": 1}]}
-    r2 = apply_tag_mutation(index_path=idx, annotations_dir=ann_dir, device="laptop", actor="alice", action="apply", entity_id=sids["s01"], tags=["urgent"])
+    r1 = apply_tag_mutation(
+        index_path=idx,
+        annotations_dir=ann_dir,
+        device="laptop",
+        actor="alice",
+        action="apply",
+        entity_id=sids["s01"],
+        tags=["urgent", "db"],
+    )
+    assert r1 == {
+        "action": "apply",
+        "results": [{"tag": "urgent", "status": "applied", "count": 1}, {"tag": "db", "status": "applied", "count": 1}],
+    }
+    r2 = apply_tag_mutation(
+        index_path=idx,
+        annotations_dir=ann_dir,
+        device="laptop",
+        actor="alice",
+        action="apply",
+        entity_id=sids["s01"],
+        tags=["urgent"],
+    )
     assert r2["results"] == [{"tag": "urgent", "status": "applied", "count": 0}]
 
     # remove existing, absent-on-entity, unknown tag
-    r3 = apply_tag_mutation(index_path=idx, annotations_dir=ann_dir, device="laptop", actor="alice", action="remove", entity_id=sids["s01"], tags=["db", "no-such-tag"])
-    assert r3["results"] == [{"tag": "db", "status": "removed", "count": 1}, {"tag": "no-such-tag", "status": "not_found", "count": 0}]
+    r3 = apply_tag_mutation(
+        index_path=idx,
+        annotations_dir=ann_dir,
+        device="laptop",
+        actor="alice",
+        action="remove",
+        entity_id=sids["s01"],
+        tags=["db", "no-such-tag"],
+    )
+    assert r3["results"] == [
+        {"tag": "db", "status": "removed", "count": 1},
+        {"tag": "no-such-tag", "status": "not_found", "count": 0},
+    ]
 
     # state override kwarg
-    r_state = apply_tag_mutation(index_path=idx, annotations_dir=ann_dir, device="laptop", actor="alice", action="apply", state="absent", entity_id=sids["s01"], tags=["urgent"])
+    r_state = apply_tag_mutation(
+        index_path=idx,
+        annotations_dir=ann_dir,
+        device="laptop",
+        actor="alice",
+        action="apply",
+        state="absent",
+        entity_id=sids["s01"],
+        tags=["urgent"],
+    )
     assert r_state["action"] == "remove" and r_state["results"] == [{"tag": "urgent", "status": "removed", "count": 1}]
 
     # rename + duplicate rejection + cross-owner rejection
-    apply_tag_mutation(index_path=idx, annotations_dir=ann_dir, device="laptop", actor="alice", action="apply", entity_id=sids["s01"], tags=["alpha-tag", "existing-tag"], owner="alice")
-    ren = apply_tag_mutation(index_path=idx, annotations_dir=ann_dir, device="laptop", actor="alice", action="rename", old_name="alpha-tag", new_name="beta-tag", owner="alice")
+    apply_tag_mutation(
+        index_path=idx,
+        annotations_dir=ann_dir,
+        device="laptop",
+        actor="alice",
+        action="apply",
+        entity_id=sids["s01"],
+        tags=["alpha-tag", "existing-tag"],
+        owner="alice",
+    )
+    ren = apply_tag_mutation(
+        index_path=idx,
+        annotations_dir=ann_dir,
+        device="laptop",
+        actor="alice",
+        action="rename",
+        old_name="alpha-tag",
+        new_name="beta-tag",
+        owner="alice",
+    )
     assert ren == {"status": "renamed", "old_name": "alpha-tag", "new_name": "beta-tag"}
     with pytest.raises(ValueError):
-        apply_tag_mutation(index_path=idx, annotations_dir=ann_dir, device="laptop", actor="alice", action="rename", old_name="beta-tag", new_name="existing-tag", owner="alice")
+        apply_tag_mutation(
+            index_path=idx,
+            annotations_dir=ann_dir,
+            device="laptop",
+            actor="alice",
+            action="rename",
+            old_name="beta-tag",
+            new_name="existing-tag",
+            owner="alice",
+        )
     with pytest.raises(FileNotFoundError):
-        apply_tag_mutation(index_path=idx, annotations_dir=ann_dir, device="laptop", actor="bob", action="rename", old_name="beta-tag", new_name="stolen", owner="bob")
+        apply_tag_mutation(
+            index_path=idx,
+            annotations_dir=ann_dir,
+            device="laptop",
+            actor="bob",
+            action="rename",
+            old_name="beta-tag",
+            new_name="stolen",
+            owner="bob",
+        )
 
     # delete + rebuild persistence
-    dele = apply_tag_mutation(index_path=idx, annotations_dir=ann_dir, device="laptop", actor="alice", action="delete", tag_name="existing-tag", owner="alice")
+    dele = apply_tag_mutation(
+        index_path=idx,
+        annotations_dir=ann_dir,
+        device="laptop",
+        actor="alice",
+        action="delete",
+        tag_name="existing-tag",
+        owner="alice",
+    )
     assert dele == {"status": "deleted", "tag_name": "existing-tag"}
     rebuild_index(index_path=idx, vault_dir=env["vault_dir"], annotations_dir=ann_dir, legacy_db=env["legacy_db"])
     det = get_conversation_detail(idx, sids["s01"])
-    assert det is not None and "beta-tag" in det["conversation"]["tags"] and "existing-tag" not in det["conversation"]["tags"]
+    assert (
+        det is not None
+        and "beta-tag" in det["conversation"]["tags"]
+        and "existing-tag" not in det["conversation"]["tags"]
+    )
 
     # Missing index -> IndexUnavailableError
     with pytest.raises(IndexUnavailableError):

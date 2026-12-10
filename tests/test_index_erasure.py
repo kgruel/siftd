@@ -29,7 +29,9 @@ from siftd.legacy.reader import LegacySession, LegacyTag
 FIXTURES = Path(__file__).parent / "fixtures"
 
 
-def _make_legacy_conv(ext_id: str, *, harness: str = "claude_code", started_at: str = "2026-03-01T10:00:00Z") -> Conversation:
+def _make_legacy_conv(
+    ext_id: str, *, harness: str = "claude_code", started_at: str = "2026-03-01T10:00:00Z"
+) -> Conversation:
     return Conversation(
         harness=harness,
         external_id=ext_id,
@@ -103,7 +105,17 @@ def test_cross_device_erasure_lines_source_both_orders(
     def _fake_reconstruct(_vault: Vault, harness: Any, addr: Address, *, tail: bool = False) -> DecodedEnvelope:
         if addr.device == erased_dev:
             return _erased_lines_envelope(harness, addr, tmp_path / "sess-erased.jsonl")
-        gen = Generation(address=addr, shape="lines", chunks=(), erased=(), through_line=4, through_byte=400, current=True, input_key="live-k", path=None)
+        gen = Generation(
+            address=addr,
+            shape="lines",
+            chunks=(),
+            erased=(),
+            through_line=4,
+            through_byte=400,
+            current=True,
+            input_key="live-k",
+            path=None,
+        )
         return DecodedEnvelope(bundle=live_bundle, generation=gen, host_facts=HostFacts(), erased_lines=())
 
     monkeypatch.setattr("siftd.capture.vault.list_primary_sources", _fake_list)
@@ -138,7 +150,17 @@ def test_cross_device_erasure_vault_error_and_non_erased_error(
     def _fake_reconstruct(_vault: Vault, harness: Any, addr: Address, *, tail: bool = False) -> DecodedEnvelope:
         if addr.device == erased_dev:
             raise VaultError(error_code, str(addr))
-        gen = Generation(address=addr, shape="blob", chunks=(), erased=(), through_line=0, through_byte=400, current=True, input_key="live-k", path=None)
+        gen = Generation(
+            address=addr,
+            shape="blob",
+            chunks=(),
+            erased=(),
+            through_line=0,
+            through_byte=400,
+            current=True,
+            input_key="live-k",
+            path=None,
+        )
         return DecodedEnvelope(bundle=live_bundle, generation=gen, host_facts=HostFacts(), erased_lines=())
 
     monkeypatch.setattr("siftd.capture.vault.list_primary_sources", _fake_list)
@@ -158,7 +180,10 @@ def test_cross_device_erasure_vault_error_and_non_erased_error(
 
 
 def test_vault_erasure_blocks_legacy_resurrection(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Whole-erased vault sources (lines, percent-encoded, Aider, collision-disambiguated) never resurrect from legacy_db."""
+    """Whole-erased vault sources (lines, percent-encoded, Aider, collision-disambiguated) never resurrect.
+
+    The resurrection source is ``legacy_db``.
+    """
     vault_dir = tmp_path / "vault"
     Vault(vault_dir, "laptop")
     ann_dir = tmp_path / "annotations"
@@ -277,14 +302,44 @@ def test_partial_line_erasure_and_unerased_empty_file_still_index(
 
     def _fake_reconstruct(_vault: Vault, harness: Any, addr: Address, *, tail: bool = False) -> DecodedEnvelope:
         if addr.source == "claude_code/sess-partial":
-            gen = Generation(address=addr, shape="lines", chunks=(), erased=((10, 40),), through_line=4, through_byte=500, current=True, input_key="part-k", path=None)
+            gen = Generation(
+                address=addr,
+                shape="lines",
+                chunks=(),
+                erased=((10, 40),),
+                through_line=4,
+                through_byte=500,
+                current=True,
+                input_key="part-k",
+                path=None,
+            )
             return DecodedEnvelope(bundle=partial_bundle, generation=gen, host_facts=HostFacts(), erased_lines=(2,))
         if addr.device == "laptop":
             # Un-erased empty file (0 bytes, no erased ranges, no erased lines)
             empty_bundle = harnesslog.Bundle(harness=harness, path=tmp_path / "sess-empty-peer.jsonl", lines=())
-            gen = Generation(address=addr, shape="lines", chunks=(), erased=(), through_line=0, through_byte=0, current=True, input_key="empty-k", path=None)
+            gen = Generation(
+                address=addr,
+                shape="lines",
+                chunks=(),
+                erased=(),
+                through_line=0,
+                through_byte=0,
+                current=True,
+                input_key="empty-k",
+                path=None,
+            )
             return DecodedEnvelope(bundle=empty_bundle, generation=gen, host_facts=HostFacts(), erased_lines=())
-        gen = Generation(address=addr, shape="lines", chunks=(), erased=(), through_line=4, through_byte=500, current=True, input_key="peer-k", path=None)
+        gen = Generation(
+            address=addr,
+            shape="lines",
+            chunks=(),
+            erased=(),
+            through_line=4,
+            through_byte=500,
+            current=True,
+            input_key="peer-k",
+            path=None,
+        )
         return DecodedEnvelope(bundle=peer_bundle, generation=gen, host_facts=HostFacts(), erased_lines=())
 
     monkeypatch.setattr("siftd.capture.vault.list_primary_sources", _fake_list)

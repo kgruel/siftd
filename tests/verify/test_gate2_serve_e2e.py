@@ -56,7 +56,7 @@ def _http_get(url: str) -> tuple[int, dict[str, str], bytes]:
 
 
 def _extend_for_wire_atlas(db_path: Path) -> int:
-    """Append additional topic-clustered conversations + 3rd prompt on gemini_cli so check-wire exercises every branch."""
+    """Append topic-clustered conversations + 3rd prompt on gemini_cli so check-wire exercises every branch."""
     import sqlite3
 
     conn = sqlite3.connect(db_path)
@@ -74,7 +74,8 @@ def _extend_for_wire_atlas(db_path: Path) -> int:
     )
     conn.execute(
         "INSERT INTO events (id, kind, conversation_id, parent_id, timestamp, sequence) "
-        "VALUES ('01ALICE0000000000000000004R02', 'response', ?, '01ALICE0000000000000000004P02', '2026-06-03T12:04:00Z', NULL)",
+        "VALUES ('01ALICE0000000000000000004R02', 'response', ?, '01ALICE0000000000000000004P02', "
+        "'2026-06-03T12:04:00Z', NULL)",
         (gm_cid,),
     )
     conn.execute(
@@ -87,7 +88,8 @@ def _extend_for_wire_atlas(db_path: Path) -> int:
         (json.dumps({"text": "Session-level billing aggregates all model usage."}),),
     )
 
-    # Add 9 conversations across two elongated topic poles (sqlite/storage vs oauth/tokens) so PCA long axis is cleanly x
+    # Add 9 conversations across two elongated topic poles (sqlite/storage vs oauth/tokens)
+    # so PCA long axis is cleanly x
     topics = [
         ("sqlite schema migration trigger index wal checkpoint", "Validated sqlite storage schema and index."),
         ("sqlite fts5 virtual table tokenizer query plan", "Benchmarked fts5 query latency on sqlite."),
@@ -144,7 +146,7 @@ def _extend_for_wire_atlas(db_path: Path) -> int:
 @pytest.mark.serve
 @pytest.mark.slow
 def test_gate2_booted_serve_ui_and_check_wire(tmp_path: Path) -> None:
-    """Boot real ``siftd serve --ui ui/dist``, verify UI + security headers + ``bun ui/tools/check-wire.ts`` (0 failed)."""
+    """Boot real ``siftd serve --ui ui/dist``; verify UI, headers, ``bun ui/tools/check-wire.ts`` (0 failed)."""
     if importlib.util.find_spec("litestar") is None or importlib.util.find_spec("uvicorn") is None:
         pytest.skip("optional 'serve' extra not installed in current environment")
     bun = find_bun()
@@ -367,14 +369,24 @@ def test_gate2_all_13_routes_oidc_scope_policy_and_idor(tmp_path: Path) -> None:
             assert h.status_code == 200
             assert "conversations" not in h.json() and "db_size_bytes" not in h.json()
             cfg = client.get("/auth/config")
-            assert cfg.status_code == 200 and cfg.json()["enabled"] is True and cfg.json()["client_id"] == "sieve-browser"
+            assert (
+                cfg.status_code == 200 and cfg.json()["enabled"] is True and cfg.json()["client_id"] == "sieve-browser"
+            )
             assert client.get("/static/oidc.js").status_code == 200
 
-            # 1. 401 checks: missing token, wrong claim (scope instead of roles), missing required scope, reserved anonymous
+            # 1. 401 checks: missing token, wrong claim (scope instead of roles), missing required scope,
+            # reserved anonymous
             assert client.get("/api/v1/conversations").status_code == 401
-            assert client.get("/api/v1/conversations", headers=_mint("alice", scope="siftd:read siftd:read-all")).status_code == 401
+            assert (
+                client.get(
+                    "/api/v1/conversations", headers=_mint("alice", scope="siftd:read siftd:read-all")
+                ).status_code
+                == 401
+            )
             assert client.get("/api/v1/conversations", headers=_mint("alice", roles=[])).status_code == 401
-            assert client.get("/api/v1/conversations", headers=_mint("anonymous", roles=["siftd:read"])).status_code == 401
+            assert (
+                client.get("/api/v1/conversations", headers=_mint("anonymous", roles=["siftd:read"])).status_code == 401
+            )
 
             # 2. 403 check: read-only Alice cannot tag even nonexistent entity (checked before lookup)
             ro_alice = _mint("alice", roles=["siftd:read"])
@@ -455,15 +467,59 @@ def test_gate2_all_13_routes_oidc_scope_policy_and_idor(tmp_path: Path) -> None:
             assert r_wsd.status_code == 200 and r_wsd.json()["sessions"] == 3
 
             # Route 13: POST /api/v1/tag (apply/remove/rename/delete + cross-tenant & shared-tag guards)
-            assert client.post("/api/v1/tag", headers=alice, json={"action": "apply", "entity_id": b1, "tags": ["pwn"]}).status_code == 404
-            assert client.post("/api/v1/tag", headers=alice, json={"action": "rename", "old_name": "shared-tag", "new_name": "hijacked"}).status_code == 404
-            assert client.post("/api/v1/tag", headers=alice, json={"action": "delete", "tag_name": "shared-tag"}).status_code == 404
-            assert client.post("/api/v1/tag", headers=alice, json={"action": "delete", "tag_name": "bob-secret-tag"}).status_code == 404
+            assert (
+                client.post(
+                    "/api/v1/tag", headers=alice, json={"action": "apply", "entity_id": b1, "tags": ["pwn"]}
+                ).status_code
+                == 404
+            )
+            assert (
+                client.post(
+                    "/api/v1/tag",
+                    headers=alice,
+                    json={"action": "rename", "old_name": "shared-tag", "new_name": "hijacked"},
+                ).status_code
+                == 404
+            )
+            assert (
+                client.post(
+                    "/api/v1/tag", headers=alice, json={"action": "delete", "tag_name": "shared-tag"}
+                ).status_code
+                == 404
+            )
+            assert (
+                client.post(
+                    "/api/v1/tag", headers=alice, json={"action": "delete", "tag_name": "bob-secret-tag"}
+                ).status_code
+                == 404
+            )
 
-            assert client.post("/api/v1/tag", headers=alice, json={"action": "apply", "entity_id": a1, "tags": ["alice-fresh"]}).status_code == 200
-            assert client.post("/api/v1/tag", headers=alice, json={"action": "remove", "entity_id": a1, "tags": ["alice-fresh"]}).status_code == 200
-            assert client.post("/api/v1/tag", headers=alice, json={"action": "rename", "old_name": "alice-only", "new_name": "alice-renamed"}).status_code == 200
-            assert client.post("/api/v1/tag", headers=alice, json={"action": "delete", "tag_name": "alice-renamed"}).status_code == 200
+            assert (
+                client.post(
+                    "/api/v1/tag", headers=alice, json={"action": "apply", "entity_id": a1, "tags": ["alice-fresh"]}
+                ).status_code
+                == 200
+            )
+            assert (
+                client.post(
+                    "/api/v1/tag", headers=alice, json={"action": "remove", "entity_id": a1, "tags": ["alice-fresh"]}
+                ).status_code
+                == 200
+            )
+            assert (
+                client.post(
+                    "/api/v1/tag",
+                    headers=alice,
+                    json={"action": "rename", "old_name": "alice-only", "new_name": "alice-renamed"},
+                ).status_code
+                == 200
+            )
+            assert (
+                client.post(
+                    "/api/v1/tag", headers=alice, json={"action": "delete", "tag_name": "alice-renamed"}
+                ).status_code
+                == 200
+            )
 
             # 4. Auditor (read_all + annotate): reads all, filters by ?owner=bob, tags Bob with audit actor="auditor"!
             auditor = _mint("auditor", roles=["siftd:read", "siftd:annotate", "siftd:read-all"])
@@ -472,7 +528,9 @@ def test_gate2_all_13_routes_oidc_scope_policy_and_idor(tmp_path: Path) -> None:
             r_bob_only = client.get("/api/v1/conversations?owner=bob&n=50", headers=auditor)
             assert r_bob_only.status_code == 200 and {c["id"] for c in r_bob_only.json()["conversations"]} == bob_id_set
             assert client.get(f"/api/v1/conversations/{b2}", headers=auditor).status_code == 200
-            r_aud_tag = client.post("/api/v1/tag", headers=auditor, json={"action": "apply", "entity_id": b2, "tags": ["audit:ok"]})
+            r_aud_tag = client.post(
+                "/api/v1/tag", headers=auditor, json={"action": "apply", "entity_id": b2, "tags": ["audit:ok"]}
+            )
             assert r_aud_tag.status_code == 200
 
             events = read_annotations(ann_dir)
@@ -492,20 +550,35 @@ def test_gate2_cli_e2e_and_defect3_regression(tmp_path: Path) -> None:
     cfg_path = tmp_path / "config.toml"
     absent_legacy = tmp_path / "no-legacy.db"
     common = [
-        "--vault", str(vault_dir),
-        "--annotations", str(ann_dir),
-        "--vectors", str(vec_dir),
-        "--index", str(idx_path),
-        "--legacy-db", str(absent_legacy),
-        "--config", str(cfg_path),
-        "--device", "verify-cli",
+        "--vault",
+        str(vault_dir),
+        "--annotations",
+        str(ann_dir),
+        "--vectors",
+        str(vec_dir),
+        "--index",
+        str(idx_path),
+        "--legacy-db",
+        str(absent_legacy),
+        "--config",
+        str(cfg_path),
+        "--device",
+        "verify-cli",
     ]
 
     def _run(*args: str) -> subprocess.CompletedProcess[str]:
         return subprocess.run([str(SIFTD_BIN), *common, *args], capture_output=True, text=True, check=False)
 
     # 1. capture + rebuild
-    r_cap = _run("capture", "--harness", "claude_code", "--path", str(FIXTURES / "claude_code_minimal.jsonl"), "--force", "--json")
+    r_cap = _run(
+        "capture",
+        "--harness",
+        "claude_code",
+        "--path",
+        str(FIXTURES / "claude_code_minimal.jsonl"),
+        "--force",
+        "--json",
+    )
     assert r_cap.returncode == 0, r_cap.stderr
     cap_data = json.loads(r_cap.stdout)
     assert cap_data["captured"] == 1
@@ -602,6 +675,7 @@ def test_gate2_mcp_stdio_e2e(tmp_path: Path) -> None:
     )
     assert proc.stdin is not None and proc.stdout is not None
     try:
+
         def _send(msg: dict[str, Any]) -> None:
             assert proc.stdin is not None
             proc.stdin.write(json.dumps(msg) + "\n")
@@ -616,12 +690,18 @@ def test_gate2_mcp_stdio_e2e(tmp_path: Path) -> None:
                 if msg.get("id") == expected_id:
                     return msg
 
-        _send({
-            "jsonrpc": "2.0",
-            "id": 1,
-            "method": "initialize",
-            "params": {"protocolVersion": "2024-11-05", "capabilities": {}, "clientInfo": {"name": "verifier", "version": "1.0"}},
-        })
+        _send(
+            {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "initialize",
+                "params": {
+                    "protocolVersion": "2024-11-05",
+                    "capabilities": {},
+                    "clientInfo": {"name": "verifier", "version": "1.0"},
+                },
+            }
+        )
         init_res = _recv(1)
         assert "result" in init_res
 

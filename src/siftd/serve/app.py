@@ -44,10 +44,21 @@ from siftd.serve.ui_static import create_ui_handlers
 log = logging.getLogger("siftd.serve")
 
 _ROUTES = (
-    auth_config_route, health_route, conversations_route, conversation_detail_route,
-    conversation_related_route, conversation_files_route, event_detail_route, search_route,
-    stats_route, stats_economy_route, atlas_route, tags_route, workspaces_route,
-    workspace_detail_route, tag_write_route,
+    auth_config_route,
+    health_route,
+    conversations_route,
+    conversation_detail_route,
+    conversation_related_route,
+    conversation_files_route,
+    event_detail_route,
+    search_route,
+    stats_route,
+    stats_economy_route,
+    atlas_route,
+    tags_route,
+    workspaces_route,
+    workspace_detail_route,
+    tag_write_route,
 )
 
 
@@ -124,7 +135,9 @@ def create_app(
     static_router = create_static_files_router(path="/static", directories=[Path(__file__).parent / "static"])
     route_handlers: list[Any] = [*_ROUTES, static_router, *(create_ui_handlers(ui_dir) if ui_dir is not None else ())]
 
-    def _err_handler(status: int, fallback: str, *, scrub: bool = True, headers: dict[str, str] | None = None) -> Callable[[Any, Any], Response]:
+    def _err_handler(
+        status: int, fallback: str, *, scrub: bool = True, headers: dict[str, str] | None = None
+    ) -> Callable[[Any, Any], Response]:
         def _handle(_request: Any, exc: Any) -> Response:
             if status in (404, 503):
                 log.warning("%s: %s", fallback, exc)

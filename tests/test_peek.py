@@ -40,8 +40,16 @@ def _seed_harness_roots(tmp_path: Path) -> dict[str, list[Path]]:
 
     files = [
         (claude_root / "proj-a" / "sess-claude-1.jsonl", FIXTURES / "claude_code_minimal.jsonl", 100.0),
-        (codex_root / "2024" / "01" / "rollout-2024-01-15-00000001-0000-0000-0000-000000000001.jsonl", FIXTURES / "codex_cli_minimal.jsonl", 200.0),
-        (pi_root / "proj-a" / "2024-03-10_00000002-0000-0000-0000-000000000002.jsonl", FIXTURES / "pi_agent_minimal.jsonl", 300.0),
+        (
+            codex_root / "2024" / "01" / "rollout-2024-01-15-00000001-0000-0000-0000-000000000001.jsonl",
+            FIXTURES / "codex_cli_minimal.jsonl",
+            200.0,
+        ),
+        (
+            pi_root / "proj-a" / "2024-03-10_00000002-0000-0000-0000-000000000002.jsonl",
+            FIXTURES / "pi_agent_minimal.jsonl",
+            300.0,
+        ),
         (copilot_root / "cop-sess-1" / "events.jsonl", FIXTURES / "copilot_cli_minimal.jsonl", 400.0),
         (aider_root / "proj-aider" / ".aider.chat.history.md", FIXTURES / ".aider.chat.history.md", 500.0),
     ]
@@ -167,26 +175,30 @@ def test_follow_live_session_initial_from_end_and_cursor_handoff(tmp_path: Path)
     assert [t.role for t in replayed] == ["user", "assistant", "assistant"]
 
     # 2. Append a new user prompt and assistant reply; resume from cursor1
-    new_user = json.dumps({
-        "type": "user",
-        "uuid": "msg-005",
-        "timestamp": "2024-01-15T10:01:00Z",
-        "sessionId": "test-session-1",
-        "cwd": "/test/workspace",
-        "message": {"role": "user", "content": "Follow-up question"},
-    })
-    new_asst = json.dumps({
-        "type": "assistant",
-        "uuid": "msg-006",
-        "timestamp": "2024-01-15T10:01:01Z",
-        "sessionId": "test-session-1",
-        "message": {
-            "role": "assistant",
-            "model": "claude-3-opus-20240229",
-            "content": [{"type": "text", "text": "Follow-up answer"}],
-            "usage": {"input_tokens": 200, "output_tokens": 30},
-        },
-    })
+    new_user = json.dumps(
+        {
+            "type": "user",
+            "uuid": "msg-005",
+            "timestamp": "2024-01-15T10:01:00Z",
+            "sessionId": "test-session-1",
+            "cwd": "/test/workspace",
+            "message": {"role": "user", "content": "Follow-up question"},
+        }
+    )
+    new_asst = json.dumps(
+        {
+            "type": "assistant",
+            "uuid": "msg-006",
+            "timestamp": "2024-01-15T10:01:01Z",
+            "sessionId": "test-session-1",
+            "message": {
+                "role": "assistant",
+                "model": "claude-3-opus-20240229",
+                "content": [{"type": "text", "text": "Follow-up answer"}],
+                "usage": {"input_tokens": 200, "output_tokens": 30},
+            },
+        }
+    )
     with log.open("a", encoding="utf-8") as f:
         f.write(new_user + "\n")
         f.write(new_asst + "\n")
@@ -204,13 +216,15 @@ def test_follow_live_session_initial_from_end_and_cursor_handoff(tmp_path: Path)
 
     def append_later() -> None:
         time.sleep(0.05)
-        tail_msg = json.dumps({
-            "type": "user",
-            "uuid": "msg-007",
-            "timestamp": "2024-01-15T10:02:00Z",
-            "sessionId": "test-session-1",
-            "message": {"role": "user", "content": "Arrived live"},
-        })
+        tail_msg = json.dumps(
+            {
+                "type": "user",
+                "uuid": "msg-007",
+                "timestamp": "2024-01-15T10:02:00Z",
+                "sessionId": "test-session-1",
+                "message": {"role": "user", "content": "Arrived live"},
+            }
+        )
         with log.open("a", encoding="utf-8") as f:
             # Write partial line first, then complete it
             f.write(tail_msg[:20])

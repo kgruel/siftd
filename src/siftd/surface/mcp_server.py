@@ -9,7 +9,10 @@ from faceplate import Faces
 
 from siftd.surface.ops import build_faces, default_call_context
 
-_INSTRUCTIONS = "Inspect, search, annotate, capture, and manage past LLM coding sessions. Start with query or search, then follow a hit with show."
+_INSTRUCTIONS = (
+    "Inspect, search, annotate, capture, and manage past LLM coding sessions. "
+    "Start with query or search, then follow a hit with show."
+)
 
 
 def build_mcp_server(
@@ -33,12 +36,21 @@ def build_mcp_server(
         raise RuntimeError("MCP server requires optional MCP dependencies; install with 'uv sync --extra mcp'") from exc
 
     ctx = default_call_context(
-        index_path=index_path, vault_dir=vault_dir, annotations_dir=annotations_dir, vectors_dir=vectors_dir,
-        legacy_db=legacy_db, owner=owner, actor=actor, device=device, config_path=config_path,
+        index_path=index_path,
+        vault_dir=vault_dir,
+        annotations_dir=annotations_dir,
+        vectors_dir=vectors_dir,
+        legacy_db=legacy_db,
+        owner=owner,
+        actor=actor,
+        device=device,
+        config_path=config_path,
     )
     catalog = build_faces(default_context=ctx)
     if read_only:
-        catalog = Faces(name=catalog.name, ops=tuple(op for op in catalog.ops if op.kind == "query"), translate=catalog.translate)
+        catalog = Faces(
+            name=catalog.name, ops=tuple(op for op in catalog.ops if op.kind == "query"), translate=catalog.translate
+        )
     server = FastMCP("siftd", instructions=_INSTRUCTIONS)
     register(catalog, server)
     return server
@@ -57,8 +69,14 @@ def run_mcp_stdio(
 ) -> None:
     """Boot the stdio MCP server over :func:`siftd.surface.ops.build_faces`."""
     build_mcp_server(
-        index_path=index_path, vault_dir=vault_dir, annotations_dir=annotations_dir, vectors_dir=vectors_dir,
-        legacy_db=legacy_db, owner=owner, device=device, read_only=read_only,
+        index_path=index_path,
+        vault_dir=vault_dir,
+        annotations_dir=annotations_dir,
+        vectors_dir=vectors_dir,
+        legacy_db=legacy_db,
+        owner=owner,
+        device=device,
+        read_only=read_only,
     ).run(transport="stdio")
 
 

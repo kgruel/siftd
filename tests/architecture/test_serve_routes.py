@@ -70,7 +70,9 @@ def _owner_filter_access_classes(fn) -> set[str]:
         func_name = node.func.id if isinstance(node.func, ast.Name) else getattr(node.func, "attr", None)
         if func_name != "owner_filter":
             continue
-        access = node.args[1] if len(node.args) > 1 else next((k.value for k in node.keywords if k.arg == "access"), None)
+        access = (
+            node.args[1] if len(node.args) > 1 else next((k.value for k in node.keywords if k.arg == "access"), None)
+        )
         if isinstance(access, ast.Attribute):
             found.add(access.attr.lower())
         else:

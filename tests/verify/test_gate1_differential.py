@@ -75,8 +75,7 @@ def test_gate1a_fixture_headless_parity_and_colliding_journals(tmp_path: Path) -
     # Delete ALL origin files; headless reconstruction + rebuild_index must still match direct decode
     shutil.rmtree(root)
     decoded = [
-        assemble(reconstruct_bundle(vault, cc, addr, tail=False).bundle)
-        for addr in list_primary_sources(vault, cc)
+        assemble(reconstruct_bundle(vault, cc, addr, tail=False).bundle) for addr in list_primary_sources(vault, cc)
     ]
     vault_convs = [c for a in decoded for c in a.conversations]
     assert len(vault_convs) == len(direct.conversations) == 1
@@ -111,9 +110,7 @@ def test_gate1a_live_raw_logs_differential_vs_legacy(tmp_path: Path) -> None:
         sized = sorted(
             (st.st_size, p)
             for p in found
-            if p.name != "journal.jsonl"
-            and 500 < (st := p.stat()).st_size < 150_000
-            and (now - st.st_mtime) >= 60.0
+            if p.name != "journal.jsonl" and 500 < (st := p.stat()).st_size < 150_000 and (now - st.st_mtime) >= 60.0
         )
         if sized:
             for idx_i in (0, len(sized) // 2, len(sized) - 1):
@@ -286,7 +283,8 @@ convs = list_conversations(fidelity=fid, db_path=slice_db, n=0)
 details, files = {}, {}
 det_fid = Fidelity(depth=3, visible=frozenset({'text', 'thinking', 'tools', 'metrics', 'lineage'}))
 for c in convs[:30]:
-    details[c.id] = serialize_conversation_detail(get_conversation(c.id, fidelity=det_fid, db_path=slice_db), fidelity=det_fid)
+    conv = get_conversation(c.id, fidelity=det_fid, db_path=slice_db)
+    details[c.id] = serialize_conversation_detail(conv, fidelity=det_fid)
     files[c.id] = serialize_conversation_files(conversation_files(c.id, db_path=slice_db))
 print(json.dumps({
     'conversations': serialize_conversation_list(convs),
@@ -395,7 +393,9 @@ def test_gate1c_nuke_the_index_and_cross_device_erasure(tmp_path: Path) -> None:
     leg_db = tmp_path / "legacy.db"
     conn = sqlite3.connect(leg_db)
     conn.executescript((REPO_ROOT / "tests" / "fixtures" / "schemas" / "v16.sql").read_text(encoding="utf-8"))
-    conn.execute("INSERT INTO harnesses (id, name, source, log_format) VALUES ('h1', 'claude_code', 'anthropic', 'jsonl')")
+    conn.execute(
+        "INSERT INTO harnesses (id, name, source, log_format) VALUES ('h1', 'claude_code', 'anthropic', 'jsonl')"
+    )
     conn.execute(
         "INSERT INTO conversations (id, external_id, harness_id, started_at) "
         "VALUES ('01LEG000000000000000000001', 'claude_code::sess-erased', 'h1', '2026-01-01T00:00:00Z')"
@@ -408,14 +408,35 @@ def test_gate1c_nuke_the_index_and_cross_device_erasure(tmp_path: Path) -> None:
     conn.close()
 
     # Multi-device annotations on kept session
-    append_annotation(ann_dir, "laptop", target="session:claude_code/sess-keep", tag="t:keep", state="present", by="ada", at="2026-12-09T12:00:00Z")
-    append_annotation(ann_dir, "bench", target="session:claude_code/sess-keep", tag="t:bench", state="present", by="bob", at="2026-12-09T12:01:00Z")
+    append_annotation(
+        ann_dir,
+        "laptop",
+        target="session:claude_code/sess-keep",
+        tag="t:keep",
+        state="present",
+        by="ada",
+        at="2026-12-09T12:00:00Z",
+    )
+    append_annotation(
+        ann_dir,
+        "bench",
+        target="session:claude_code/sess-keep",
+        tag="t:bench",
+        state="present",
+        by="bob",
+        at="2026-12-09T12:01:00Z",
+    )
 
     embedder = DeterministicHashEmbedder()
     idx = tmp_path / "index.db"
     rb1 = rebuild_index(
-        index_path=idx, vault_dir=vault_dir, annotations_dir=ann_dir, legacy_db=leg_db,
-        vectors_dir=vec_dir, embedder=embedder, build_atlas=True,
+        index_path=idx,
+        vault_dir=vault_dir,
+        annotations_dir=ann_dir,
+        legacy_db=leg_db,
+        vectors_dir=vec_dir,
+        embedder=embedder,
+        build_atlas=True,
     )
     assert rb1.sessions_indexed == 1  # sess-erased suppressed across BOTH bench and legacy_db!
 
@@ -444,8 +465,13 @@ def test_gate1c_nuke_the_index_and_cross_device_erasure(tmp_path: Path) -> None:
     idx.unlink()
     assert not idx.exists()
     rb2 = rebuild_index(
-        index_path=idx, vault_dir=vault_dir, annotations_dir=ann_dir, legacy_db=leg_db,
-        vectors_dir=vec_dir, embedder=embedder, build_atlas=True,
+        index_path=idx,
+        vault_dir=vault_dir,
+        annotations_dir=ann_dir,
+        legacy_db=leg_db,
+        vectors_dir=vec_dir,
+        embedder=embedder,
+        build_atlas=True,
     )
     assert rb2.sessions_indexed == 1
     assert _snapshot() == snap1

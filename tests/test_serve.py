@@ -77,8 +77,20 @@ class _StubBackend:
     def __init__(self) -> None:
         self.calls = []
         self.sessions: dict[str, dict[str, Any]] = {
-            "s_alice1": {"id": "s_alice1", "owner": "alice", "workspace": "/code/alpha", "workspace_id": "w_alpha", "tags": ["work"]},
-            "s_bob1": {"id": "s_bob1", "owner": "bob", "workspace": "/code/beta", "workspace_id": "w_beta", "tags": ["personal"]},
+            "s_alice1": {
+                "id": "s_alice1",
+                "owner": "alice",
+                "workspace": "/code/alpha",
+                "workspace_id": "w_alpha",
+                "tags": ["work"],
+            },
+            "s_bob1": {
+                "id": "s_bob1",
+                "owner": "bob",
+                "workspace": "/code/beta",
+                "workspace_id": "w_beta",
+                "tags": ["personal"],
+            },
         }
         self.events: dict[str, dict[str, Any]] = {
             "e_alice1": {"id": "e_alice1", "owner": "alice", "kind": "tool_call", "tool_call": {"tool_name": "Read"}},
@@ -151,7 +163,13 @@ class _StubBackend:
 
         def get_atlas(index_path: Path, **kw: Any) -> dict[str, Any]:
             self.calls.append(("atlas", kw))
-            return {"status": "no_index", "hint": "siftd rebuild", "points": {"ids": [], "x": [], "y": [], "cluster": [], "nn": []}, "clusters": [], "unplaced": {"count": 0, "ids": []}}
+            return {
+                "status": "no_index",
+                "hint": "siftd rebuild",
+                "points": {"ids": [], "x": [], "y": [], "cluster": [], "nn": []},
+                "clusters": [],
+                "unplaced": {"count": 0, "ids": []},
+            }
 
         def list_tags(index_path: Path, **kw: Any) -> dict[str, Any]:
             self.calls.append(("tags", kw))
@@ -182,7 +200,10 @@ class _StubBackend:
                     raise FileNotFoundError("conversation not found")
                 return {
                     "action": action,
-                    "results": [{"tag": t, "status": "applied" if action == "apply" else "removed", "count": 1} for t in kw["tags"]],
+                    "results": [
+                        {"tag": t, "status": "applied" if action == "apply" else "removed", "count": 1}
+                        for t in kw["tags"]
+                    ],
                 }
             if action == "rename":
                 return {"status": "renamed", "old_name": kw["old_name"], "new_name": kw["new_name"]}
@@ -204,7 +225,9 @@ class _StubBackend:
         monkeypatch.setattr(idx_builder, "apply_tag_mutation", apply_tag_mutation)
 
 
-def test_all_sieve_routes_health_static_ui_and_security_headers(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_all_sieve_routes_health_static_ui_and_security_headers(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     stub = _StubBackend()
     stub.install(monkeypatch)
 
@@ -212,7 +235,9 @@ def test_all_sieve_routes_health_static_ui_and_security_headers(tmp_path: Path, 
     ui_dir.mkdir()
     (ui_dir / "shell.html").write_text("<!doctype html><html><body>Sieve</body></html>", encoding="utf-8")
     (ui_dir / "app.js").write_text("console.log('ok');", encoding="utf-8")
-    (ui_dir / "routes.json").write_text(json.dumps({"routes": [{"pattern": "/"}, {"pattern": "/c/:id"}]}), encoding="utf-8")
+    (ui_dir / "routes.json").write_text(
+        json.dumps({"routes": [{"pattern": "/"}, {"pattern": "/c/:id"}]}), encoding="utf-8"
+    )
 
     app = create_app(index_path=tmp_path / "index.db", annotations_dir=tmp_path / "ann", ui_dir=ui_dir)
     with TestClient(app=app) as client:
@@ -239,9 +264,17 @@ def test_all_sieve_routes_health_static_ui_and_security_headers(tmp_path: Path, 
         assert client.get("/../secret.txt").status_code == 404
 
         # All 13 Sieve data routes
-        assert len(client.get("/api/v1/conversations?visible=opening,harness&omit=token_coverage").json()["conversations"]) == 2
-        assert client.get("/api/v1/conversations?fields=id").json() == {"conversations": [{"id": "s_alice1"}, {"id": "s_bob1"}]}
-        assert client.get("/api/v1/conversations/s_alice1?visible=metrics&anchor=at_turn&anchor_value=0").status_code == 200
+        assert (
+            len(client.get("/api/v1/conversations?visible=opening,harness&omit=token_coverage").json()["conversations"])
+            == 2
+        )
+        assert client.get("/api/v1/conversations?fields=id").json() == {
+            "conversations": [{"id": "s_alice1"}, {"id": "s_bob1"}]
+        }
+        assert (
+            client.get("/api/v1/conversations/s_alice1?visible=metrics&anchor=at_turn&anchor_value=0").status_code
+            == 200
+        )
         assert client.get("/api/v1/conversations/s_alice1/related?n=500&kin=flag").status_code == 200
         rel_call = next(c[1] for c in stub.calls if c[0] == "related")
         assert rel_call["n"] == 50 and rel_call["kin"] == "include"
@@ -258,7 +291,9 @@ def test_all_sieve_routes_health_static_ui_and_security_headers(tmp_path: Path, 
         tag_resp = client.post("/api/v1/tag", json={"action": "apply", "entity_id": "s_alice1", "tags": ["pin"]})
         assert tag_resp.status_code == 200
         assert tag_resp.json()["results"] == [{"tag": "pin", "status": "applied", "count": 1}]
-        assert client.post("/api/v1/tag", json={"action": "rename", "old_name": "a", "new_name": "b"}).status_code == 200
+        assert (
+            client.post("/api/v1/tag", json={"action": "rename", "old_name": "a", "new_name": "b"}).status_code == 200
+        )
         assert client.post("/api/v1/tag", json={"action": "delete", "tag_name": "b"}).status_code == 200
 
 
@@ -279,10 +314,18 @@ def test_serve_validation_and_error_handling_never_leaks_paths(tmp_path: Path, m
         assert client.get("/api/v1/workspaces?n=-5").status_code == 400
 
         # POST /api/v1/tag 400s
-        assert client.post("/api/v1/tag", content=b"{bad json", headers={"content-type": "application/json"}).status_code == 400
+        assert (
+            client.post("/api/v1/tag", content=b"{bad json", headers={"content-type": "application/json"}).status_code
+            == 400
+        )
         assert client.post("/api/v1/tag", json=["not", "a", "dict"]).status_code == 400
         assert client.post("/api/v1/tag", json={"action": "drop_table"}).status_code == 400
-        assert client.post("/api/v1/tag", json={"action": "apply", "entity_id": "s_alice1", "tags": "notalist"}).status_code == 400
+        assert (
+            client.post(
+                "/api/v1/tag", json={"action": "apply", "entity_id": "s_alice1", "tags": "notalist"}
+            ).status_code
+            == 400
+        )
         assert client.post("/api/v1/tag", json={"action": "apply", "tags": ["pin"]}).status_code == 400
         assert client.post("/api/v1/tag", json={"action": "rename", "old_name": "a"}).status_code == 400
         assert client.post("/api/v1/tag", json={"action": "delete"}).status_code == 400
@@ -293,10 +336,15 @@ def test_serve_validation_and_error_handling_never_leaks_paths(tmp_path: Path, m
         assert client.get("/api/v1/conversations/NOSUCH/files").status_code == 404
         assert client.get("/api/v1/events/NOSUCH").status_code == 404
         assert client.get("/api/v1/workspaces/NOSUCH").status_code == 404
-        assert client.post("/api/v1/tag", json={"action": "apply", "entity_id": "NOSUCH", "tags": ["pin"]}).status_code == 404
+        assert (
+            client.post("/api/v1/tag", json={"action": "apply", "entity_id": "NOSUCH", "tags": ["pin"]}).status_code
+            == 404
+        )
 
         # Domain ValueError -> 400; PermissionError -> 403; FileNotFoundError with host path -> scrubbed 404
-        monkeypatch.setattr(idx_query, "search_index", lambda *a, **kw: (_ for _ in ()).throw(ValueError("bad FTS syntax")))
+        monkeypatch.setattr(
+            idx_query, "search_index", lambda *a, **kw: (_ for _ in ()).throw(ValueError("bad FTS syntax"))
+        )
         r_bad = client.get("/api/v1/search?q=bad")
         assert r_bad.status_code == 400 and "bad FTS syntax" in r_bad.json()["error"]
 
@@ -309,8 +357,13 @@ def test_serve_validation_and_error_handling_never_leaks_paths(tmp_path: Path, m
         assert r_fnf.status_code == 404
         assert "/home/secret" not in r_fnf.text
 
-        monkeypatch.setattr(idx_builder, "apply_tag_mutation", lambda **kw: (_ for _ in ()).throw(PermissionError("denied")))
-        assert client.post("/api/v1/tag", json={"action": "apply", "entity_id": "s_alice1", "tags": ["pin"]}).status_code == 403
+        monkeypatch.setattr(
+            idx_builder, "apply_tag_mutation", lambda **kw: (_ for _ in ()).throw(PermissionError("denied"))
+        )
+        assert (
+            client.post("/api/v1/tag", json={"action": "apply", "entity_id": "s_alice1", "tags": ["pin"]}).status_code
+            == 403
+        )
 
         # 503 IndexBusyError (with Retry-After: 1) & IndexUnavailableError (path scrubbed)
         monkeypatch.setattr(idx_query, "get_atlas", lambda *a, **kw: (_ for _ in ()).throw(IndexBusyError("locked")))
@@ -351,7 +404,9 @@ def test_serve_oidc_scope_policy_scope_claims_and_idor(tmp_path: Path, monkeypat
     tok_alice = _mint_jwt("alice", scopes="siftd:access")
     tok_bob_annotate_via_role = _mint_jwt("bob", scopes="siftd:access", extra_claims={"roles": ["siftd:annotate"]})
     tok_carol_read_all = _mint_jwt("carol", scopes="siftd:access siftd:read-all")
-    tok_carol_read_all_annotate = _mint_jwt("carol", scopes="siftd:access", extra_claims={"roles": ["siftd:read-all", "siftd:annotate"]})
+    tok_carol_read_all_annotate = _mint_jwt(
+        "carol", scopes="siftd:access", extra_claims={"roles": ["siftd:read-all", "siftd:annotate"]}
+    )
     tok_near_miss = _mint_jwt("bob", scopes="siftd:access siftd:read-all:x SIFTD:READ-ALL siftd:annotat")
     tok_no_required = _mint_jwt("alice", scopes="openid")
     tok_wrong_iss = _mint_jwt("alice", scopes="siftd:access", issuer="https://evil.test")
@@ -374,7 +429,9 @@ def test_serve_oidc_scope_policy_scope_claims_and_idor(tmp_path: Path, monkeypat
 
         # Alice (owner-scoped, no annotate): sees ONLY alice's data even with ?owner=bob (IDOR blocked!)
         h_alice = {"Authorization": f"Bearer {tok_alice}"}
-        assert [c["id"] for c in client.get("/api/v1/conversations?owner=bob", headers=h_alice).json()["conversations"]] == ["s_alice1"]
+        assert [
+            c["id"] for c in client.get("/api/v1/conversations?owner=bob", headers=h_alice).json()["conversations"]
+        ] == ["s_alice1"]
         assert client.get("/api/v1/conversations/s_alice1", headers=h_alice).status_code == 200
         assert client.get("/api/v1/conversations/s_bob1", headers=h_alice).status_code == 404
         assert client.get("/api/v1/conversations/s_bob1/related", headers=h_alice).status_code == 404
@@ -382,29 +439,63 @@ def test_serve_oidc_scope_policy_scope_claims_and_idor(tmp_path: Path, monkeypat
         assert client.get("/api/v1/events/e_bob1", headers=h_alice).status_code == 404
         assert client.get("/api/v1/workspaces/w_beta", headers=h_alice).status_code == 404
         # Alice lacks annotate -> 403 even on her own conversation (checked before lookup)
-        r_tag_refused = client.post("/api/v1/tag", json={"action": "apply", "entity_id": "s_alice1", "tags": ["x"]}, headers=h_alice)
+        r_tag_refused = client.post(
+            "/api/v1/tag", json={"action": "apply", "entity_id": "s_alice1", "tags": ["x"]}, headers=h_alice
+        )
         assert r_tag_refused.status_code == 403 and "tagging" in r_tag_refused.text.lower()
 
-        # Bob with siftd:annotate via `roles` claim (scope_claims pooling): tags own (200), cross-owner -> 404 (never 403!)
+        # Bob with siftd:annotate via `roles` claim (scope_claims pooling): tags own (200),
+        # cross-owner -> 404 (never 403!)
         h_bob = {"Authorization": f"Bearer {tok_bob_annotate_via_role}"}
-        assert client.post("/api/v1/tag", json={"action": "apply", "entity_id": "s_bob1", "tags": ["ok"]}, headers=h_bob).status_code == 200
-        assert client.post("/api/v1/tag", json={"action": "apply", "entity_id": "s_alice1", "tags": ["idor"]}, headers=h_bob).status_code == 404
+        assert (
+            client.post(
+                "/api/v1/tag", json={"action": "apply", "entity_id": "s_bob1", "tags": ["ok"]}, headers=h_bob
+            ).status_code
+            == 200
+        )
+        assert (
+            client.post(
+                "/api/v1/tag", json={"action": "apply", "entity_id": "s_alice1", "tags": ["idor"]}, headers=h_bob
+            ).status_code
+            == 404
+        )
 
         # Near-miss scopes grant neither read-all nor annotate
         h_near = {"Authorization": f"Bearer {tok_near_miss}"}
-        assert [c["id"] for c in client.get("/api/v1/conversations", headers=h_near).json()["conversations"]] == ["s_bob1"]
-        assert client.post("/api/v1/tag", json={"action": "apply", "entity_id": "s_bob1", "tags": ["x"]}, headers=h_near).status_code == 403
+        assert [c["id"] for c in client.get("/api/v1/conversations", headers=h_near).json()["conversations"]] == [
+            "s_bob1"
+        ]
+        assert (
+            client.post(
+                "/api/v1/tag", json={"action": "apply", "entity_id": "s_bob1", "tags": ["x"]}, headers=h_near
+            ).status_code
+            == 403
+        )
 
         # Carol with read-all: reads everyone, ?owner=alice advisory filter works, cannot tag without annotate
         h_carol = {"Authorization": f"Bearer {tok_carol_read_all}"}
         assert len(client.get("/api/v1/conversations", headers=h_carol).json()["conversations"]) == 2
-        assert [c["id"] for c in client.get("/api/v1/conversations?owner=alice", headers=h_carol).json()["conversations"]] == ["s_alice1"]
-        assert client.post("/api/v1/tag", json={"action": "apply", "entity_id": "s_alice1", "tags": ["x"]}, headers=h_carol).status_code == 403
+        assert [
+            c["id"] for c in client.get("/api/v1/conversations?owner=alice", headers=h_carol).json()["conversations"]
+        ] == ["s_alice1"]
+        assert (
+            client.post(
+                "/api/v1/tag", json={"action": "apply", "entity_id": "s_alice1", "tags": ["x"]}, headers=h_carol
+            ).status_code
+            == 403
+        )
 
         # Carol with read-all + annotate: can tag alice's conversation, actor recorded as 'carol' (not 'alice')
         h_carol_ann = {"Authorization": f"Bearer {tok_carol_read_all_annotate}"}
         stub.calls.clear()
-        assert client.post("/api/v1/tag", json={"action": "apply", "entity_id": "s_alice1", "tags": ["reviewed"]}, headers=h_carol_ann).status_code == 200
+        assert (
+            client.post(
+                "/api/v1/tag",
+                json={"action": "apply", "entity_id": "s_alice1", "tags": ["reviewed"]},
+                headers=h_carol_ann,
+            ).status_code
+            == 200
+        )
         tag_call = next(c[1] for c in stub.calls if c[0] == "tag")
         assert tag_call["actor"] == "carol" and tag_call["owner"] is None
 
@@ -418,7 +509,9 @@ def test_serve_static_token_and_config_validation(tmp_path: Path, monkeypatch: p
     with pytest.raises(ValueError, match="names no auth mode"):
         create_app(index_path=tmp_path / "index.db", auth_config={"required_scopes": ["a"]})
     with pytest.raises(ValueError, match="annotate_scopes is set without write_scopes"):
-        create_app(index_path=tmp_path / "index.db", auth_config={"static_token": "x", "annotate_scopes": ["siftd:annotate"]})
+        create_app(
+            index_path=tmp_path / "index.db", auth_config={"static_token": "x", "annotate_scopes": ["siftd:annotate"]}
+        )
 
     app = create_app(
         index_path=tmp_path / "index.db",
@@ -489,7 +582,18 @@ def test_serve_introspection_mode_and_scope_claims(tmp_path: Path, monkeypatch: 
         assert client.get("/api/v1/conversations", headers={"Authorization": "Bearer tok-no-id"}).status_code == 401
 
         h_bob = {"Authorization": "Bearer tok-bob"}
-        assert [c["id"] for c in client.get("/api/v1/conversations", headers=h_bob).json()["conversations"]] == ["s_bob1"]
-        assert client.post("/api/v1/tag", json={"action": "apply", "entity_id": "s_bob1", "tags": ["ok"]}, headers=h_bob).status_code == 200
-        assert client.post("/api/v1/tag", json={"action": "apply", "entity_id": "s_alice1", "tags": ["nope"]}, headers=h_bob).status_code == 404
-
+        assert [c["id"] for c in client.get("/api/v1/conversations", headers=h_bob).json()["conversations"]] == [
+            "s_bob1"
+        ]
+        assert (
+            client.post(
+                "/api/v1/tag", json={"action": "apply", "entity_id": "s_bob1", "tags": ["ok"]}, headers=h_bob
+            ).status_code
+            == 200
+        )
+        assert (
+            client.post(
+                "/api/v1/tag", json={"action": "apply", "entity_id": "s_alice1", "tags": ["nope"]}, headers=h_bob
+            ).status_code
+            == 404
+        )

@@ -41,7 +41,19 @@ from siftd.index.schema import (
 )
 from siftd.pricing import PriceEntry, PricingTable, compute_cost, load_pricing_reference
 
-_HARNESS_ST = st.sampled_from(["claude_code", "codex_cli", "pi_agent", "antigravity_cli", "aider", "opencode", "vscode", "copilot_cli", "gemini_cli"])
+_HARNESS_ST = st.sampled_from(
+    [
+        "claude_code",
+        "codex_cli",
+        "pi_agent",
+        "antigravity_cli",
+        "aider",
+        "opencode",
+        "vscode",
+        "copilot_cli",
+        "gemini_cli",
+    ]
+)
 _SID_ST = st.text(alphabet="abcdefghijklmnopqrstuvwxyz0123456789-_.", min_size=1, max_size=40)
 _TAG_ST = st.text(alphabet="abcdefghijklmnopqrstuvwxyz0123456789-_:", min_size=1, max_size=24)
 _ACTOR_ST = st.text(alphabet="abcdefghijklmnopqrstuvwxyz0123456789-_", min_size=1, max_size=16)
@@ -138,11 +150,13 @@ def test_annotation_tie_break_add_wins_and_per_device_roundtrip(tmp_path: Path) 
 def test_pricing_reference_and_resolution_rules() -> None:
     entries = load_pricing_reference()
     assert len(entries) > 0
-    table = PricingTable([
-        PriceEntry("claude-sonnet-4-5", "anthropic", 3.0, 15.0, None, None, "ref", "2026-01-01"),
-        PriceEntry("claude-sonnet-4-5", "openrouter", 3.5, 16.0, 0.35, 4.0, "ref", "2026-01-01"),
-        PriceEntry("claude-sonnet-4-5", "incomplete", 3.0, None, None, None, "ref", "2026-01-01"),
-    ])
+    table = PricingTable(
+        [
+            PriceEntry("claude-sonnet-4-5", "anthropic", 3.0, 15.0, None, None, "ref", "2026-01-01"),
+            PriceEntry("claude-sonnet-4-5", "openrouter", 3.5, 16.0, 0.35, 4.0, "ref", "2026-01-01"),
+            PriceEntry("claude-sonnet-4-5", "incomplete", 3.0, None, None, None, "ref", "2026-01-01"),
+        ]
+    )
     # Serving provider beats maker when complete
     assert table.resolve("claude-sonnet-4-5", provider="openrouter", creator="anthropic").provider == "openrouter"  # type: ignore[union-attr]
     # Incomplete serving provider does NOT shadow maker price
@@ -176,7 +190,8 @@ def test_disposable_index_schema_ftsvec_and_atomic_swap(tmp_path: Path) -> None:
     assert SearchIndex(conn_live).present
     conn_live.execute(
         "INSERT INTO sessions (id, canonical_ref, harness, sid, external_id, source_kind, started_at) "
-        "VALUES ('s_old', 'session:claude_code/old', 'claude_code', 'old', 'claude_code::old', 'vault', '2026-12-09T00:00:00Z')"
+        "VALUES ('s_old', 'session:claude_code/old', 'claude_code', 'old', 'claude_code::old', 'vault', "
+        "'2026-12-09T00:00:00Z')"
     )
     conn_live.commit()
     conn_live.close()
@@ -191,7 +206,8 @@ def test_disposable_index_schema_ftsvec_and_atomic_swap(tmp_path: Path) -> None:
     staged_conn = open_staging_index(staged)
     staged_conn.execute(
         "INSERT INTO sessions (id, canonical_ref, harness, sid, external_id, source_kind, started_at) "
-        "VALUES ('s_new', 'session:claude_code/new', 'claude_code', 'new', 'claude_code::new', 'vault', '2026-12-09T01:00:00Z')"
+        "VALUES ('s_new', 'session:claude_code/new', 'claude_code', 'new', 'claude_code::new', 'vault', "
+        "'2026-12-09T01:00:00Z')"
     )
 
     def replay_tags(c: sqlite3.Connection) -> None:
