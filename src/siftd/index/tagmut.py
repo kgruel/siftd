@@ -5,14 +5,21 @@ from __future__ import annotations
 import contextlib
 import json
 import sqlite3
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Literal
 
-from siftd.annotations import AnnotationState, append_annotation
+from siftd.annotations import AnnotationEvent, AnnotationState, append_annotation, read_annotations
 from siftd.index import schema as idx_schema
 from siftd.index._db import IndexBusyError, IndexUnavailableError, is_sqlite_busy, resolve_session_row
+from siftd.index.changes import parse_inc_state
+from siftd.index.rebuild import load_session_tag_targets
 from siftd.index.tags import (
+    SessionTagTarget,
+    TagRow,
+    compute_desired_tags,
+    diff_session_tags,
+    legacy_tags_to_events,
     parse_global_tag_names,
     plan_entity_tag_mutation,
     plan_global_tag_mutation,
@@ -73,6 +80,78 @@ def _tag_targets_exclusive(conn: sqlite3.Connection, tag: str, owner: str | None
     return [(str(r["id"]), str(r["canonical_ref"])) for r in rows]
 
 
+def _reconcile_session_tags(
+    conn: sqlite3.Connection,
+    targets: Mapping[str, SessionTagTarget],
+    *,
+    annotations_dir: Path,
+) -> None:
+    if not targets:
+        return
+    sids = sorted(targets)
+    touched_crefs = {t.canonical_ref for t in targets.values()}
+    existing: dict[tuple[str, str], TagRow] = {}
+    for r in conn.execute(
+        "SELECT session_id, tag, source, applied_at, applied_by FROM session_tags "
+        "WHERE session_id IN (SELECT value FROM json_each(?))",
+        (json.dumps(sids),),
+    ):
+        src: Literal["user", "derived"] = "user" if str(r["source"]) == "user" else "derived"
+        existing[(str(r["session_id"]), str(r["tag"]))] = TagRow(
+            source=src,
+            applied_at=str(r["applied_at"]),
+            applied_by=str(r["applied_by"]),
+        )
+
+    meta_row = conn.execute("SELECT value FROM index_meta WHERE key = 'inc_state'").fetchone()
+    inc_state = parse_inc_state(str(meta_row[0]) if meta_row is not None else None)
+    if inc_state is not None:
+        legacy_events = legacy_tags_to_events(
+            [row for row in inc_state["legacy_tags"] if len(row) >= 4 and str(row[0]) in touched_crefs]
+        )
+        derived: Mapping[str, Sequence[str]] = {
+            sid: inc_state["derived"][sid] for sid in sids if sid in inc_state["derived"]
+        }
+        legacy_derived: Mapping[str, Sequence[str]] = {
+            sid: inc_state["legacy_derived"][sid] for sid in sids if sid in inc_state["legacy_derived"]
+        }
+    else:
+        legacy_events = [
+            AnnotationEvent(
+                target=targets[sid].canonical_ref,
+                tag=tag,
+                state="present",
+                at=row.applied_at,
+                by=row.applied_by,
+            )
+            for (sid, tag), row in existing.items()
+            if row.source == "user" and row.applied_by == "legacy"
+        ]
+        derived_map: dict[str, list[str]] = {}
+        for (sid, tag), row in existing.items():
+            if row.source == "derived":
+                derived_map.setdefault(sid, []).append(tag)
+        derived = derived_map
+        legacy_derived = {}
+
+    ann_events = [ev for ev in read_annotations(annotations_dir) if ev.target in touched_crefs]
+    desired = compute_desired_tags(
+        targets,
+        events=[*legacy_events, *ann_events],
+        derived=derived,
+        legacy_derived=legacy_derived,
+    )
+    diff = diff_session_tags(existing, desired)
+    if diff.to_delete:
+        conn.executemany("DELETE FROM session_tags WHERE session_id = ? AND tag = ?", diff.to_delete)
+    if diff.to_upsert:
+        conn.executemany(
+            "INSERT OR REPLACE INTO session_tags (session_id, tag, source, applied_at, applied_by) "
+            "VALUES (?, ?, ?, ?, ?)",
+            diff.to_upsert,
+        )
+
+
 def _mutate_entity_tags(
     conn: sqlite3.Connection,
     annotations_dir: Path,
@@ -101,22 +180,19 @@ def _mutate_entity_tags(
         present_tags=present_tags,
         visible_elsewhere=visible_elsewhere,
     )
+    mutated = False
     results: list[dict[str, object]] = []
     for op in ops:
-        if op.event_state == "present":
-            ev = append_annotation(annotations_dir, device, target=cref, tag=op.tag, state="present", by=actor)
-            conn.execute(
-                (
-                    "INSERT INTO session_tags (session_id, tag, source, applied_at, applied_by) VALUES (?, ?, 'user', "
-                    "?, ?) ON CONFLICT(session_id, tag) DO UPDATE SET source='user', applied_at=excluded.applied_at, "
-                    "applied_by=excluded.applied_by"
-                ),
-                (sess_id, op.tag, ev.at, ev.by),
-            )
-        elif op.event_state == "absent":
-            append_annotation(annotations_dir, device, target=cref, tag=op.tag, state="absent", by=actor)
-            conn.execute("DELETE FROM session_tags WHERE session_id = ? AND tag = ?", (sess_id, op.tag))
+        if op.event_state is not None:
+            append_annotation(annotations_dir, device, target=cref, tag=op.tag, state=op.event_state, by=actor)
+            mutated = True
         results.append({"tag": op.tag, "status": op.status, "count": op.count})
+    if mutated:
+        _reconcile_session_tags(
+            conn,
+            {sess_id: SessionTagTarget(cref, str(row["started_at"]))},
+            annotations_dir=annotations_dir,
+        )
     return {"action": action, "results": results}
 
 
@@ -136,20 +212,12 @@ def _mutate_global_tag(
     dst_visible = _tag_visible(conn, dst, owner) if (dst is not None and dst != src and targets) else False
     plan = plan_global_tag_mutation(action, src=src, dst=dst, targets=targets, dst_visible=dst_visible)
     if plan.apply_writes:
-        for sid_val, cref_val in plan.targets:
+        for _sid_val, cref_val in plan.targets:
             append_annotation(annotations_dir, device, target=cref_val, tag=plan.src, state="absent", by=actor)
-            conn.execute("DELETE FROM session_tags WHERE session_id = ? AND tag = ?", (sid_val, plan.src))
             if plan.dst is not None:
-                ev_add = append_annotation(
-                    annotations_dir, device, target=cref_val, tag=plan.dst, state="present", by=actor
-                )
-                conn.execute(
-                    (
-                        "INSERT OR REPLACE INTO session_tags (session_id, tag, source, applied_at, applied_by) "
-                        "VALUES (?, ?, 'user', ?, ?)"
-                    ),
-                    (sid_val, plan.dst, ev_add.at, ev_add.by),
-                )
+                append_annotation(annotations_dir, device, target=cref_val, tag=plan.dst, state="present", by=actor)
+        targets_map = load_session_tag_targets(conn, refs=(), sids=[sid for sid, _ in plan.targets])
+        _reconcile_session_tags(conn, targets_map, annotations_dir=annotations_dir)
     return dict(plan.response)
 
 

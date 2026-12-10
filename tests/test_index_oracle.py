@@ -440,8 +440,6 @@ class NukeIndexMachine(RuleBasedStateMachine):
 
         self.synced = False
         self._oracle_checked = False
-        self._skewed_targets: set[str] = set()
-        self._skewed_tags: set[str] = set()
         self.vault_sessions: dict[str, _VaultSession] = {}
         self.aider_copies: list[_AiderCopy] = []
         self.shared_aider_by_dev: dict[str, _AiderCopy] = {}
@@ -1255,8 +1253,6 @@ class NukeIndexMachine(RuleBasedStateMachine):
         seq = self._bump_seq()
         if stamp_kind == "skewed_future":
             at = "2099-01-01T00:00:00.000000Z"
-            self._skewed_targets.add(cref)
-            self._skewed_tags.add(tag)
         elif stamp_kind == "equal":
             at = "2025-06-15T12:00:00.000000Z"
         else:
@@ -1287,15 +1283,7 @@ class NukeIndexMachine(RuleBasedStateMachine):
                 entity_id=sid,
                 tags=[tag],
             )
-            conn = open_index_ro(self.index_path)
-            try:
-                cref_row = conn.execute("SELECT canonical_ref FROM sessions WHERE id = ?", (sid,)).fetchone()
-            finally:
-                conn.close()
-            cref = str(cref_row[0]) if cref_row is not None else ""
-            if cref in self._skewed_targets:
-                self.synced = False
-            elif self.synced:
+            if self.synced:
                 self._oracle_checked = False
             return
 
@@ -1314,9 +1302,7 @@ class NukeIndexMachine(RuleBasedStateMachine):
                 old_name=old_name,
                 new_name=new_name,
             )
-            if self._skewed_targets or old_name in self._skewed_tags:
-                self.synced = False
-            elif self.synced:
+            if self.synced:
                 self._oracle_checked = False
         else:
             apply_tag_mutation(
@@ -1327,9 +1313,7 @@ class NukeIndexMachine(RuleBasedStateMachine):
                 action="delete",
                 tag_name=old_name,
             )
-            if self._skewed_targets or old_name in self._skewed_tags:
-                self.synced = False
-            elif self.synced:
+            if self.synced:
                 self._oracle_checked = False
 
     @rule(

@@ -907,6 +907,96 @@ def test_no_index_atlas_and_tag_mutations(tmp_path: Path, monkeypatch: pytest.Mo
         list_conversations(tmp_path / "missing.db")
 
 
+def test_apply_tag_mutation_reconciles_through_lww_fold_under_clock_skew(tmp_path: Path) -> None:
+    """Live ``apply_tag_mutation`` (apply/remove/rename/delete) reconciles via LWW fold and matches cold rebuild."""
+    vault_dir = tmp_path / "vault"
+    ann_dir = tmp_path / "annotations"
+    logs_dir = tmp_path / "logs"
+    idx = tmp_path / "index.db"
+    oracle = tmp_path / "oracle.db"
+
+    vault = Vault(vault_dir, "laptop")
+    log = _write_vault_cc_log(
+        logs_dir / "skew-0.jsonl",
+        "skew-0",
+        workspace="/work/skew",
+        topic="clock skew tag fold",
+        ts="2026-04-01T10:00:00Z",
+    )
+    capture_source(vault, claude_code.HARNESS, log, host_facts=HostFacts(), force=True)
+    cref = session_ref("claude_code", "skew-0")
+    sid = session_id(cref)
+    future_at = "2099-01-01T00:00:00.000000Z"
+
+    def _assert_matches_cold_rebuild() -> None:
+        rebuild_index(index_path=oracle, vault_dir=vault_dir, annotations_dir=ann_dir, build_atlas=False)
+        assert get_conversation_detail(idx, sid) == get_conversation_detail(oracle, sid)
+        assert list_tags(idx) == list_tags(oracle)
+
+    # 1. Review Section F repro: future `absent` on `phone` wins over live `apply` on `laptop`.
+    append_annotation(ann_dir, "phone", target=cref, tag="urgent", state="absent", by="bob", at=future_at)
+    rebuild_index(index_path=idx, vault_dir=vault_dir, annotations_dir=ann_dir, build_atlas=False)
+    apply_tag_mutation(
+        index_path=idx,
+        annotations_dir=ann_dir,
+        device="laptop",
+        actor="alice",
+        action="apply",
+        entity_id=sid,
+        tags=["urgent"],
+    )
+    det = get_conversation_detail(idx, sid)
+    assert det is not None and "urgent" not in det["conversation"]["tags"]
+    _assert_matches_cold_rebuild()
+
+    # 2. Future `present` on `phone` wins over live `remove` on `laptop`.
+    append_annotation(ann_dir, "phone", target=cref, tag="pinned", state="present", by="bob", at=future_at)
+    rebuild_index(index_path=idx, vault_dir=vault_dir, annotations_dir=ann_dir, build_atlas=False)
+    apply_tag_mutation(
+        index_path=idx,
+        annotations_dir=ann_dir,
+        device="laptop",
+        actor="alice",
+        action="remove",
+        entity_id=sid,
+        tags=["pinned"],
+    )
+    det = get_conversation_detail(idx, sid)
+    assert det is not None and "pinned" in det["conversation"]["tags"]
+    _assert_matches_cold_rebuild()
+
+    # 3. `rename` against future `present` source and future `absent` destination matches cold rebuild.
+    append_annotation(ann_dir, "phone", target=cref, tag="blocked-dst", state="absent", by="bob", at=future_at)
+    rebuild_index(index_path=idx, vault_dir=vault_dir, annotations_dir=ann_dir, build_atlas=False)
+    apply_tag_mutation(
+        index_path=idx,
+        annotations_dir=ann_dir,
+        device="laptop",
+        actor="alice",
+        action="rename",
+        old_name="pinned",
+        new_name="blocked-dst",
+    )
+    det = get_conversation_detail(idx, sid)
+    assert (
+        det is not None and "pinned" in det["conversation"]["tags"] and "blocked-dst" not in det["conversation"]["tags"]
+    )
+    _assert_matches_cold_rebuild()
+
+    # 4. `delete` against future `present` tag keeps the tag live, matching cold rebuild.
+    apply_tag_mutation(
+        index_path=idx,
+        annotations_dir=ann_dir,
+        device="laptop",
+        actor="alice",
+        action="delete",
+        tag_name="pinned",
+    )
+    det = get_conversation_detail(idx, sid)
+    assert det is not None and "pinned" in det["conversation"]["tags"]
+    _assert_matches_cold_rebuild()
+
+
 def _write_vault_cc_log(path: Path, sid: str, *, workspace: str, topic: str, ts: str) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
     records = [
