@@ -3,6 +3,8 @@
 # Each row bounds the growth exponent k = log(m2 / m1) / log(N2 / N1) of one scenario's metric between the
 # two corpus sizes: 0 is flat, 1 linear, 2 quadratic. Metrics: statements (SQL statements siftd issues; the ones
 # SQLite nests inside them, such as FTS5 ranking reads, are reported apart as nested_statements),
+# file_opens (files the action opens under the scratch corpus, counted by an audit hook; SQLite's own opens and
+# os.stat raise no audit event and are not counted; directory listings are reported apart as dir_scans),
 # peak_alloc (tracemalloc peak), index_bytes, vault_growth. Wall time and RSS are reported, never budgeted.
 #
 # max_per_session = <amount> also meets a budget when each added session costs at most that much (bytes for
@@ -24,6 +26,19 @@ scenario = "ingest_one_new"
 metric = "statements"
 max_k = 0.1
 known_failure = "every ingest is a full rebuild: cache_key is stored but never read"
+
+# Ingesting one new session, or recapturing an unchanged corpus, opens no file per existing session.
+[[budget]]
+scenario = "ingest_one_new"
+metric = "file_opens"
+max_k = 0.1
+known_failure = "every ingest re-reads every harness log to capture it and every vault source to index it"
+
+[[budget]]
+scenario = "recapture_unchanged"
+metric = "file_opens"
+max_k = 0.1
+known_failure = "an unchanged recapture re-reads every harness log and its vault source to find nothing new"
 
 # A rebuild's work and its index grow linearly with the corpus, never faster.
 [[budget]]
@@ -61,6 +76,27 @@ max_k = 0.05
 [[budget]]
 scenario = "stats"
 metric = "statements"
+max_k = 0.05
+
+# A read opens no corpus file per session (SQLite's own opens are not counted).
+[[budget]]
+scenario = "list"
+metric = "file_opens"
+max_k = 0.05
+
+[[budget]]
+scenario = "detail"
+metric = "file_opens"
+max_k = 0.05
+
+[[budget]]
+scenario = "search"
+metric = "file_opens"
+max_k = 0.05
+
+[[budget]]
+scenario = "stats"
+metric = "file_opens"
 max_k = 0.05
 
 # A page does not load the corpus.
