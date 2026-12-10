@@ -24,8 +24,8 @@ Concurrency & crash-safety protocols (verified in ``specs/index_swap.spock`` and
   switch to ``journal_mode=DELETE`` + ``fsync``, recover any hot rollback
   journal into its owning ``live_path`` inode via :func:`recover_hot_journal`,
   and only then ``os.replace(staged, live)`` + ``fsync(parent)``.
-- Incremental updates (:func:`siftd.index.builder.update_index`) and live tag
-  mutations (:func:`siftd.index.builder.apply_tag_mutation`) serialize on
+- Incremental updates (:func:`siftd.index.update.update_index`) and live tag
+  mutations (:func:`siftd.index.tagmut.apply_tag_mutation`) serialize on
   ``<live>.lock``, recover any hot rollback journal into its owning inode first,
   open ``index.db`` in ``DELETE`` mode with ``ensure_schema=False`` (``mode=rw``
   so missing files are never created as 0-byte stubs), and commit once.

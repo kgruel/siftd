@@ -24,7 +24,6 @@ from rawcask import Address, Vault
 from siftd.annotations import append_annotation, read_annotations
 from siftd.capture import HostFacts, capture_source, erase_source
 from siftd.ids import canonical_sid, session_id, session_ref
-from siftd.index.builder import apply_tag_mutation, rebuild_index, update_index
 from siftd.index.query import (
     IndexBusyError,
     IndexUnavailableError,
@@ -34,6 +33,7 @@ from siftd.index.query import (
     list_conversations,
     search_index,
 )
+from siftd.index.rebuild import rebuild_index
 from siftd.index.schema import (
     INDEX_SCHEMA_VERSION,
     finalize_and_swap_index,
@@ -41,6 +41,8 @@ from siftd.index.schema import (
     open_index_rw,
     read_schema_version,
 )
+from siftd.index.tagmut import apply_tag_mutation
+from siftd.index.update import update_index
 from siftd.legacy.reader import LegacySession
 from siftd.surface.ops import translate_error
 
@@ -204,7 +206,7 @@ def test_pre_swap_replay_preserves_mid_rebuild_tag(tmp_path: Path) -> None:
 
     with (
         patch("siftd.legacy.reader.read_legacy_db", side_effect=lambda _p: iter(sessions)),
-        patch("siftd.index.builder.finalize_and_swap_index", side_effect=_injecting_swap),
+        patch("siftd.index.schema.finalize_and_swap_index", side_effect=_injecting_swap),
     ):
         res = rebuild_index(index_path=idx, annotations_dir=ann_dir, legacy_db=legacy_db, build_atlas=False)
 
@@ -562,7 +564,8 @@ _CHILD_INPLACE_KILL = textwrap.dedent(
     import sys, time
     from pathlib import Path
     from siftd.index import schema
-    from siftd.index.builder import apply_tag_mutation, update_index
+    from siftd.index.tagmut import apply_tag_mutation
+    from siftd.index.update import update_index
 
     mode, idx_s, vault_s, ann_s, target_sid = sys.argv[1:6]
     idx, vault_dir, ann_dir = Path(idx_s), Path(vault_s), Path(ann_s)
@@ -618,7 +621,7 @@ _CHILD_RECOVERY_SWAP_KILL = textwrap.dedent(
     """
     import os, sys, time
     from pathlib import Path
-    from siftd.index.builder import rebuild_index
+    from siftd.index.rebuild import rebuild_index
 
     idx_s, vault_s, ann_s = sys.argv[1:4]
     idx, vault_dir, ann_dir = Path(idx_s), Path(vault_s), Path(ann_s)

@@ -33,7 +33,6 @@ from rawcask import Address, Vault
 from siftd.annotations import append_annotation
 from siftd.capture import HostFacts, capture_source, erase_source
 from siftd.ids import canonical_sid, session_id, session_ref
-from siftd.index.builder import apply_tag_mutation, rebuild_index, update_index
 from siftd.index.query import (
     get_atlas,
     get_conversation_detail,
@@ -46,7 +45,10 @@ from siftd.index.query import (
     list_workspaces,
     search_index,
 )
+from siftd.index.rebuild import rebuild_index
 from siftd.index.schema import open_index_ro
+from siftd.index.tagmut import apply_tag_mutation
+from siftd.index.update import update_index
 from siftd.legacy.reader import LegacySession, LegacyTag
 
 V16_SCHEMA = Path(__file__).parent / "fixtures" / "schemas" / "v16.sql"
@@ -215,12 +217,15 @@ def _claude_log_bytes(
     derivative: bool = False,
     parent_sid: str | None = None,
     agent_id: str | None = None,
+    content_sid: str | None = None,
     extra_read_turn0: bool = False,
     turn0_end_sec: int = 30,
     branch: str | None = None,
 ) -> bytes:
     who: dict[str, str] = (
-        {"sessionId": parent_sid, "agentId": agent_id} if (parent_sid and agent_id) else {"sessionId": sid}
+        {"sessionId": content_sid or parent_sid, "agentId": agent_id}
+        if (parent_sid and agent_id)
+        else {"sessionId": content_sid or sid}
     )
     records: list[dict[str, Any]] = []
     for t in range(turns):
@@ -385,6 +390,7 @@ class _VaultSession:
     derivative: bool = False
     parent_sid: str | None = None
     agent_id: str | None = None
+    content_sid: str | None = None
     copies: dict[tuple[str, str], _VaultCopy] = field(default_factory=dict)
 
     @property
@@ -418,6 +424,7 @@ class _AiderCopy:
     path: Path
     num_sessions: int
     erased_whole: bool = False
+    erased_indexed: bool = False
 
 
 class NukeIndexMachine(RuleBasedStateMachine):
@@ -432,7 +439,7 @@ class NukeIndexMachine(RuleBasedStateMachine):
 
         self.vault_dir = self.root / "vault"
         self.ann_dir = self.root / "annotations"
-        self.legacy_db = self.root / "siftd.db"
+        self.legacy_db: Path | None = None
         self.index_path = self.root / "index.db"
         self.oracle_path = self.root / "oracle.db"
         self.pricing_path = self.root / "xdg_config" / "siftd" / "pricing.toml"
@@ -462,6 +469,7 @@ class NukeIndexMachine(RuleBasedStateMachine):
         return val
 
     def _init_legacy_db(self) -> None:
+        assert self.legacy_db is not None
         conn = sqlite3.connect(self.legacy_db)
         try:
             conn.execute("PRAGMA synchronous = OFF")
@@ -607,6 +615,7 @@ class NukeIndexMachine(RuleBasedStateMachine):
                 derivative=sess.derivative,
                 parent_sid=sess.parent_sid,
                 agent_id=sess.agent_id,
+                content_sid=sess.content_sid,
                 extra_read_turn0=extra_read_turn0,
                 turn0_end_sec=turn0_end_sec,
                 branch=branch,
@@ -638,20 +647,31 @@ class NukeIndexMachine(RuleBasedStateMachine):
             self.known_refs.append(sess.canonical_ref)
         return copy
 
-    def _capture_shared_aider(self, device: str, num_sessions: int) -> _AiderCopy:
+    def _capture_shared_aider(
+        self,
+        device: str,
+        num_sessions: int,
+        *,
+        topic: str = "aider sqlite",
+        branch: str | None = None,
+    ) -> _AiderCopy:
         self.shared_aider_path.parent.mkdir(parents=True, exist_ok=True)
-        self.shared_aider_path.write_text(_aider_text(num_sessions), encoding="utf-8")
+        self.shared_aider_path.write_text(_aider_text(num_sessions, topic=topic), encoding="utf-8")
         vault = Vault(self.vault_dir, device)
         cap = capture_source(
             vault,
             aider.HARNESS,
             self.shared_aider_path,
-            host_facts=HostFacts(tz=ZoneInfo("UTC")),
+            host_facts=HostFacts(branch=branch, tz=ZoneInfo("UTC")),
             force=True,
         )
         copy = _AiderCopy(device=device, source=cap.source, path=self.shared_aider_path, num_sessions=num_sessions)
+        prev = self.shared_aider_by_dev.get(device)
         self.shared_aider_by_dev[device] = copy
-        self.aider_copies.append(copy)
+        if prev is not None and prev in self.aider_copies:
+            self.aider_copies[self.aider_copies.index(prev)] = copy
+        else:
+            self.aider_copies.append(copy)
         return copy
 
     def _rebuild_into(self, path: Path) -> None:
@@ -664,11 +684,15 @@ class NukeIndexMachine(RuleBasedStateMachine):
             build_atlas=False,
         )
 
-    @initialize()
-    def seed_initial(self) -> None:
-        self._init_legacy_db()
+    @initialize(mode=st.sampled_from(["vault_only", "vault_only", "vault_and_legacy"]))
+    def seed_initial(self, mode: str) -> None:
+        if mode == "vault_and_legacy":
+            self.legacy_db = self.root / "siftd.db"
+            self._init_legacy_db()
+        else:
+            self.legacy_db = None
 
-        # 1. Vault+legacy shadowed claude_code session with explicit legacy owner != default_owner (primes M5).
+        # 1. Claude Code session in /work/alpha (shadowed in siftd.db when use_legacy=True).
         v_shadow = _VaultSession(sid="v_shadow", harness="claude_code", workspace="/work/alpha", day=2, hour=10)
         self.vault_sessions[v_shadow.sid] = v_shadow
         self._write_and_capture_copy(
@@ -749,32 +773,33 @@ class NukeIndexMachine(RuleBasedStateMachine):
             branch=None,
         )
 
-        # Shadow v_shadow in siftd.db + 1 legacy-only session.
-        conn = sqlite3.connect(self.legacy_db)
-        try:
-            self._insert_legacy_conv(
-                conn,
-                harness="claude_code",
-                external_id=v_shadow.legacy_external_id,
-                workspace="/work/alpha",
-                day=2,
-                hour=10,
-                owner="alice",
-                tag="legacy-seed",
-            )
-            self._insert_legacy_conv(
-                conn,
-                harness="claude_code",
-                external_id="claude_code::legacy-only-0",
-                workspace="/work/gamma",
-                day=2,
-                hour=9,
-                owner="bob",
-                tag="legacy-seed",
-            )
-            conn.commit()
-        finally:
-            conn.close()
+        if self.legacy_db is not None:
+            # Shadow v_shadow in siftd.db + 1 legacy-only session.
+            conn = sqlite3.connect(self.legacy_db)
+            try:
+                self._insert_legacy_conv(
+                    conn,
+                    harness="claude_code",
+                    external_id=v_shadow.legacy_external_id,
+                    workspace="/work/alpha",
+                    day=2,
+                    hour=10,
+                    owner="alice",
+                    tag="legacy-seed",
+                )
+                self._insert_legacy_conv(
+                    conn,
+                    harness="claude_code",
+                    external_id="claude_code::legacy-only-0",
+                    workspace="/work/gamma",
+                    day=2,
+                    hour=9,
+                    owner="bob",
+                    tag="legacy-seed",
+                )
+                conn.commit()
+            finally:
+                conn.close()
 
         self._rebuild_into(self.index_path)
         self.synced = True
@@ -789,6 +814,9 @@ class NukeIndexMachine(RuleBasedStateMachine):
             default_owner=DEFAULT_OWNER,
             build_atlas=False,
         )
+        for ac in self.aider_copies:
+            if ac.erased_whole:
+                ac.erased_indexed = True
         self.synced = True
         self._oracle_checked = False
 
@@ -797,9 +825,19 @@ class NukeIndexMachine(RuleBasedStateMachine):
         if sync_now:
             self._ingest()
 
+    def _erased_sources(self) -> list[tuple[Literal["session", "aider"], Any]]:
+        out: list[tuple[Literal["session", "aider"], Any]] = [
+            ("session", (sess, copy))
+            for sess in self.vault_sessions.values()
+            for copy in sess.copies.values()
+            if copy.erased_whole
+        ]
+        out.extend(("aider", ac) for ac in self.aider_copies if ac.erased_whole)
+        return out
+
     @rule(
-        kind=st.sampled_from(["add_waiting_parent", "new_session", "new_subagent"]),
-        harness_choice=st.sampled_from(["claude_code", "codex_cli", "aider"]),
+        kind=st.sampled_from(["add_waiting_parent", "new_session"]),
+        harness_choice=st.sampled_from(["claude_code", "claude_code", "codex_cli", "aider"]),
         device=st.sampled_from(DEVICES),
         ws=st.sampled_from(WORKSPACES),
         remote=st.sampled_from(REMOTES),
@@ -807,7 +845,9 @@ class NukeIndexMachine(RuleBasedStateMachine):
         hour=st.integers(0, 23),
         turns=st.integers(1, 2),
         derivative=st.booleans(),
-        sync_now=st.booleans(),
+        content_sid_mode=st.sampled_from(["match", "fresh_alias", "share_existing"]),
+        peer_pick=st.integers(0, 30),
+        sync_now=st.sampled_from([True, False]),
     )
     def add_vault_session(
         self,
@@ -820,8 +860,20 @@ class NukeIndexMachine(RuleBasedStateMachine):
         hour: int,
         turns: int,
         derivative: bool,
+        content_sid_mode: str,
+        peer_pick: int,
         sync_now: bool,
     ) -> None:
+        seq = self._bump_seq()
+        cc_roots = [s for s in self.vault_sessions.values() if s.harness == "claude_code" and s.parent_sid is None]
+        if content_sid_mode == "fresh_alias":
+            content_sid: str | None = f"ext-{seq}"
+        elif content_sid_mode == "share_existing" and cc_roots:
+            other = cc_roots[peer_pick % len(cc_roots)]
+            content_sid = other.content_sid or other.sid
+        else:
+            content_sid = None
+
         if kind == "add_waiting_parent" and not self.v_parent_added:
             sess = _VaultSession(
                 sid="v_parent",
@@ -830,6 +882,7 @@ class NukeIndexMachine(RuleBasedStateMachine):
                 day=day,
                 hour=hour,
                 derivative=derivative,
+                content_sid=content_sid,
             )
             self.vault_sessions[sess.sid] = sess
             self._write_and_capture_copy(
@@ -841,35 +894,6 @@ class NukeIndexMachine(RuleBasedStateMachine):
                 branch="main",
             )
             self.v_parent_added = True
-            self._finish_durable_change(sync_now)
-            return
-
-        seq = self._bump_seq()
-        if kind == "new_subagent":
-            parents = [
-                s.sid for s in self.vault_sessions.values() if s.harness == "claude_code" and s.parent_sid is None
-            ]
-            parent_sid = parents[seq % len(parents)] if parents else "v_parent"
-            agent_id = f"ag{seq}"
-            sess = _VaultSession(
-                sid=f"{parent_sid}.{agent_id}",
-                harness="claude_code",
-                workspace=ws,
-                day=day,
-                hour=hour,
-                derivative=derivative,
-                parent_sid=parent_sid,
-                agent_id=agent_id,
-            )
-            self.vault_sessions[sess.sid] = sess
-            self._write_and_capture_copy(
-                sess,
-                device=device,
-                origin="origin",
-                turns=turns,
-                git_remote=remote,
-                branch="main",
-            )
             self._finish_durable_change(sync_now)
             return
 
@@ -901,7 +925,120 @@ class NukeIndexMachine(RuleBasedStateMachine):
                 day=day,
                 hour=hour,
                 derivative=derivative,
+                content_sid=content_sid,
             )
+        self.vault_sessions[sess.sid] = sess
+        self._write_and_capture_copy(
+            sess,
+            device=device,
+            origin="origin",
+            turns=turns,
+            git_remote=remote,
+            branch="main",
+        )
+        self._finish_durable_change(sync_now)
+
+    @rule(
+        device=st.sampled_from(DEVICES),
+        ws=st.sampled_from(WORKSPACES),
+        remote=st.sampled_from(REMOTES),
+        day=st.integers(1, 5),
+        hour=st.integers(0, 23),
+        turns=st.integers(1, 2),
+        derivative=st.booleans(),
+        base_pick=st.integers(0, 30),
+        sync_now=st.sampled_from([True, False]),
+    )
+    def fork_claude_session(
+        self,
+        device: str,
+        ws: str,
+        remote: str | None,
+        day: int,
+        hour: int,
+        turns: int,
+        derivative: bool,
+        base_pick: int,
+        sync_now: bool,
+    ) -> None:
+        """Model Claude Code ``--resume`` / ``--fork-session``: a new file sharing an existing ``sessionId``."""
+        cc_roots = [s for s in self.vault_sessions.values() if s.harness == "claude_code" and s.parent_sid is None]
+        if not cc_roots:
+            return
+        base = cc_roots[base_pick % len(cc_roots)]
+        seq = self._bump_seq()
+        sess = _VaultSession(
+            sid=f"cc-fork-{seq}",
+            harness="claude_code",
+            workspace=ws,
+            day=day,
+            hour=hour,
+            derivative=derivative,
+            content_sid=base.content_sid or base.sid,
+        )
+        self.vault_sessions[sess.sid] = sess
+        self._write_and_capture_copy(
+            sess,
+            device=device,
+            origin="origin",
+            turns=turns,
+            git_remote=remote,
+            branch="main",
+        )
+        self._finish_durable_change(sync_now)
+
+    @rule(
+        device=st.sampled_from(DEVICES),
+        ws=st.sampled_from(WORKSPACES),
+        remote=st.sampled_from(REMOTES),
+        day=st.integers(1, 5),
+        hour=st.integers(0, 23),
+        turns=st.integers(1, 2),
+        derivative=st.booleans(),
+        parent_kind=st.sampled_from(["aliased", "any"]),
+        parent_pick=st.integers(0, 30),
+        ref_by_content_sid=st.booleans(),
+        sync_now=st.sampled_from([True, False]),
+    )
+    def add_subagent(
+        self,
+        device: str,
+        ws: str,
+        remote: str | None,
+        day: int,
+        hour: int,
+        turns: int,
+        derivative: bool,
+        parent_kind: str,
+        parent_pick: int,
+        ref_by_content_sid: bool,
+        sync_now: bool,
+    ) -> None:
+        seq = self._bump_seq()
+        parents = [s for s in self.vault_sessions.values() if s.harness == "claude_code" and s.parent_sid is None]
+        if parents:
+            aliased = [s for s in parents if s.content_sid is not None]
+            pool = list(reversed(aliased)) if (parent_kind == "aliased" and aliased) else list(reversed(parents))
+            parent = pool[parent_pick % len(pool)]
+            parent_sid = parent.sid
+            sub_content_sid = (
+                parent.content_sid if (ref_by_content_sid and parent.content_sid is not None) else parent.sid
+            )
+        else:
+            parent_sid = "v_parent"
+            sub_content_sid = None
+        agent_id = f"ag{seq}"
+        sess = _VaultSession(
+            sid=f"{parent_sid}.{agent_id}",
+            harness="claude_code",
+            workspace=ws,
+            day=day,
+            hour=hour,
+            derivative=derivative,
+            parent_sid=parent_sid,
+            agent_id=agent_id,
+            content_sid=sub_content_sid,
+        )
         self.vault_sessions[sess.sid] = sess
         self._write_and_capture_copy(
             sess,
@@ -958,14 +1095,21 @@ class NukeIndexMachine(RuleBasedStateMachine):
         pick=st.integers(0, 30),
         device=st.sampled_from(DEVICES),
         moved=st.booleans(),
-        turns=st.integers(1, 2),
-        sync_now=st.sampled_from([True, False, False]),
+        turns=st.sampled_from([1, 2]),
+        sync_now=st.sampled_from([True, False]),
     )
     def add_peer_copy(self, target_kind: str, pick: int, device: str, moved: bool, turns: int, sync_now: bool) -> None:
         if target_kind == "shared_aider":
-            if "homelab" not in self.shared_aider_by_dev:
-                self._capture_shared_aider("homelab", turns)
-                self._finish_durable_change(sync_now)
+            prev = self.shared_aider_by_dev.get(device)
+            target_dev = device
+            if prev is not None and not prev.erased_whole:
+                erased_devs = [d for d, c in self.shared_aider_by_dev.items() if c.erased_whole]
+                if not erased_devs:
+                    return
+                target_dev = erased_devs[pick % len(erased_devs)]
+            seq = self._bump_seq()
+            self._capture_shared_aider(target_dev, turns, topic=f"aider sqlite {seq}", branch=f"aider-{seq}")
+            self._finish_durable_change(sync_now)
             return
         sessions = list(self.vault_sessions.values())
         if not sessions:
@@ -973,16 +1117,21 @@ class NukeIndexMachine(RuleBasedStateMachine):
         sess = sessions[pick % len(sessions)]
         origin = "moved" if moved else "origin"
         existing = sess.copies.get((device, origin))
-        if existing is not None and existing.erased_whole:
-            return
         first_copy = next(iter(sess.copies.values()))
+        branch = first_copy.branch
+        turn0_end_sec = 30
+        if existing is not None and existing.erased_whole:
+            seq = self._bump_seq()
+            branch = f"recap-{seq}"
+            turn0_end_sec = 10 + (seq % 45)
         self._write_and_capture_copy(
             sess,
             device=device,
             origin=origin,
             turns=turns,
             git_remote=first_copy.git_remote,
-            branch=first_copy.branch,
+            branch=branch,
+            turn0_end_sec=turn0_end_sec,
         )
         self._finish_durable_change(sync_now)
 
@@ -1047,9 +1196,7 @@ class NukeIndexMachine(RuleBasedStateMachine):
             erase_source(vault, Address(copy.device, f"{copy.source}/facts.json"), reason="oracle: erase facts")
         self._finish_durable_change(sync_now)
 
-    @rule(pick=st.integers(0, 30), sync_now=st.booleans())
-    def shrink_peer_winner(self, pick: int, sync_now: bool) -> None:
-        """Shrink a winning 2+ turn copy whose peer is untouched so the unchanged peer copy wins (kills M3 & M2)."""
+    def _shrink_candidates(self) -> list[tuple[_VaultSession, _VaultCopy]]:
         candidates: list[tuple[_VaultSession, _VaultCopy]] = []
         for sess in self.vault_sessions.values():
             live = [c for c in sess.copies.values() if not c.erased_whole]
@@ -1057,8 +1204,13 @@ class NukeIndexMachine(RuleBasedStateMachine):
                 winner = max(live, key=lambda c: (c.turns, c.extra_read_turn0, c.device, c.origin))
                 if winner.turns >= 2:
                     candidates.append((sess, winner))
-        if not candidates:
-            return
+        return candidates
+
+    @precondition(lambda self: bool(self._shrink_candidates()))
+    @rule(pick=st.integers(0, 30), sync_now=st.booleans())
+    def shrink_peer_winner(self, pick: int, sync_now: bool) -> None:
+        """Shrink a winning 2+ turn copy whose peer is untouched so the unchanged peer copy wins."""
+        candidates = self._shrink_candidates()
         sess, winner = candidates[0] if candidates[0][0].sid == "v_mirror" else candidates[pick % len(candidates)]
         self._write_and_capture_copy(
             sess,
@@ -1085,13 +1237,15 @@ class NukeIndexMachine(RuleBasedStateMachine):
         erase_source(vault, live_lines[line_pick % len(live_lines)], reason="oracle: erase line")
         self._finish_durable_change(sync_now)
 
-    @rule(sync_now=st.booleans())
+    @precondition(
+        lambda self: "phone" not in self.shared_aider_by_dev
+        and (bench := self.shared_aider_by_dev.get("bench")) is not None
+        and not bench.erased_whole
+        and not any(c.erased_whole for c in self.shared_aider_by_dev.values())
+    )
+    @rule(sync_now=st.sampled_from([True, True, False]))
     def sync_erased_peer_copy(self, sync_now: bool) -> None:
-        """Simulate a synced peer device whose shared-path aider copy was captured and erased before indexing
-        (kills M4 in both ``expand_erasures`` and ``update.py`` even when ``siftd.db`` is present)."""
-        bench_aider = self.shared_aider_by_dev.get("bench")
-        if bench_aider is None or bench_aider.erased_whole or "phone" in self.shared_aider_by_dev:
-            return
+        """Simulate a synced peer device whose shared-path aider copy was captured and erased before indexing."""
         peer_copy = self._capture_shared_aider("phone", 1)
         vault = Vault(self.vault_dir, "phone")
         erase_source(vault, Address("phone", peer_copy.source), reason="oracle: erase peer aider", gc=True)
@@ -1101,7 +1255,7 @@ class NukeIndexMachine(RuleBasedStateMachine):
     @rule(
         target_kind=st.sampled_from(["shared_aider_laptop", "vault_copy"]),
         pick=st.integers(0, 30),
-        sync_now=st.booleans(),
+        sync_now=st.sampled_from([True, True, False]),
     )
     def erase_vault_whole(self, target_kind: str, pick: int, sync_now: bool) -> None:
         if target_kind == "shared_aider_laptop":
@@ -1128,6 +1282,61 @@ class NukeIndexMachine(RuleBasedStateMachine):
         obj.erased_whole = True
         self._finish_durable_change(sync_now)
 
+    @precondition(lambda self: bool(self._erased_sources()))
+    @rule(
+        target_kind=st.sampled_from(["shared_aider", "vault_copy"]),
+        pick=st.integers(0, 30),
+        turns=st.sampled_from([1, 1, 2]),
+        sync_now=st.sampled_from([True, True, False]),
+    )
+    def recapture_erased_source(self, target_kind: str, pick: int, turns: int, sync_now: bool) -> None:
+        erased = self._erased_sources()
+        if target_kind == "shared_aider":
+            indexed_shared = [
+                item
+                for item in erased
+                if item[0] == "aider" and item[1].path == self.shared_aider_path and item[1].erased_indexed
+            ]
+            all_shared = [item for item in erased if item[0] == "aider" and item[1].path == self.shared_aider_path]
+            pool = indexed_shared or all_shared or erased
+        else:
+            vault_only = [
+                item for item in erased if not (item[0] == "aider" and item[1].path == self.shared_aider_path)
+            ]
+            pool = vault_only or erased
+        kind, payload = pool[pick % len(pool)]
+        seq = self._bump_seq()
+        if kind == "aider":
+            ac: _AiderCopy = payload
+            if ac.path == self.shared_aider_path:
+                self._capture_shared_aider(ac.device, turns, topic=f"aider sqlite {seq}", branch=f"aider-{seq}")
+            else:
+                ac.path.write_text(_aider_text(turns, topic=f"aider recap {seq}"), encoding="utf-8")
+                vault = Vault(self.vault_dir, ac.device)
+                capture_source(
+                    vault,
+                    aider.HARNESS,
+                    ac.path,
+                    host_facts=HostFacts(branch=f"aider-{seq}", tz=ZoneInfo("UTC")),
+                    force=True,
+                )
+                ac.num_sessions = turns
+                ac.erased_whole = False
+                ac.erased_indexed = False
+        else:
+            sess, copy = payload
+            self._write_and_capture_copy(
+                sess,
+                device=copy.device,
+                origin=copy.origin,
+                turns=turns,
+                git_remote=copy.git_remote,
+                branch=f"recap-{seq}",
+                turn0_end_sec=10 + (seq % 45),
+            )
+        self._finish_durable_change(sync_now)
+
+    @precondition(lambda self: self.legacy_db is not None)
     @rule(
         op=st.sampled_from(
             [
@@ -1144,9 +1353,10 @@ class NukeIndexMachine(RuleBasedStateMachine):
         tag=st.sampled_from(["legacy-seed", "bug", "perf", "ship"]),
         branch=st.sampled_from(["main", "legacy/branch", "hotfix"]),
         ws=st.sampled_from(WORKSPACES),
-        sync_now=st.sampled_from([True, True, False]),
+        sync_now=st.booleans(),
     )
     def mutate_legacy_db(self, op: str, pick: int, owner: str, tag: str, branch: str, ws: str, sync_now: bool) -> None:
+        assert self.legacy_db is not None
         conn = sqlite3.connect(self.legacy_db)
         mutated_consumed = False
         try:
@@ -1316,9 +1526,7 @@ class NukeIndexMachine(RuleBasedStateMachine):
             if self.synced:
                 self._oracle_checked = False
 
-    @rule(
-        mode=st.sampled_from(["override_high", "override_low", "delete"]), sync_now=st.sampled_from([True, True, False])
-    )
+    @rule(mode=st.sampled_from(["override_high", "override_low", "delete"]), sync_now=st.booleans())
     def change_pricing(self, mode: str, sync_now: bool) -> None:
         if mode == "delete":
             if self.pricing_path.exists():
@@ -1362,6 +1570,15 @@ class NukeIndexMachine(RuleBasedStateMachine):
             try:
                 assert conn.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
                 assert conn.execute("PRAGMA journal_mode").fetchone()[0].lower() == "delete"
+                for row in conn.execute(
+                    "SELECT l.session_id, l.parent_session_id, MAX(p.id) "
+                    "FROM session_links l "
+                    "JOIN sessions c ON c.id = l.session_id "
+                    "JOIN sessions p ON p.harness = c.harness AND p.external_id = l.parent_external_id "
+                    "GROUP BY l.rowid"
+                ):
+                    expected = None if str(row[2]) == str(row[0]) else str(row[2])
+                    assert row[1] == expected, f"lineage tie-break mismatch for {row[0]}: {row[1]} != {expected}"
             finally:
                 conn.close()
         if self.synced and not self._oracle_checked and self.index_path.is_file():
@@ -1373,7 +1590,7 @@ class NukeIndexMachine(RuleBasedStateMachine):
 
 
 TestNukeIndexOracle = NukeIndexMachine.TestCase
-TestNukeIndexOracle.settings = settings(max_examples=25, stateful_step_count=12, deadline=None)
+TestNukeIndexOracle.settings = settings(max_examples=30, stateful_step_count=17, deadline=None)
 
 
 def _make_legacy_session(idx: int, ws: str, owner: str, cmd: str, topic: str) -> LegacySession:

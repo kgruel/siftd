@@ -65,6 +65,36 @@ class DecodedEnvelope:
     peeled_held: bool = False
 
 
+@dataclass(frozen=True, slots=True)
+class ClassifiedSource:
+    """Parsed vault source layout classification: primary, ``facts.json``, or ``side/<rel>``."""
+
+    kind: Literal["primary", "facts", "side"]
+    harness_seg: str
+    parent_source: str
+    side_rel: str = ""
+
+
+def classify_vault_source(source: str) -> ClassifiedSource | None:
+    """Classify a vault source string into primary, ``facts.json``, or ``side/<rel>`` under its primary parent."""
+    harness_seg, sep, rest = source.partition("/")
+    if not sep or not harness_seg or not rest:
+        return None
+    if "/" not in rest:
+        return ClassifiedSource("primary", harness_seg, source)
+    source_id, _, sub = rest.partition("/")
+    if not source_id:
+        return None
+    parent_source = f"{harness_seg}/{source_id}"
+    if sub == "facts.json":
+        return ClassifiedSource("facts", harness_seg, parent_source)
+    if sub.startswith("side/"):
+        side_rel = sub[len("side/") :]
+        if side_rel:
+            return ClassifiedSource("side", harness_seg, parent_source, side_rel)
+    return None
+
+
 @dataclass(frozen=True)
 class ScannedSource:
     """One primary vault source with its pre-fetched primary, facts, and side generations."""
@@ -376,11 +406,15 @@ def capture_all(
 def list_primary_sources(vault: Vault, harness: Harness, *, device: str | None = None) -> list[Address]:
     """List primary sources for ``harness`` in ``vault``, excluding ``/side/...`` and ``/facts.json``."""
     expected_shape = "lines" if harness.lines else "blob"
-    prefix = f"{encode_segment(harness.name)}/"
+    harness_seg = encode_segment(harness.name)
+    prefix = f"{harness_seg}/"
     return [
         at
         for at in vault.sources(device=device, prefix=prefix)
-        if "/" not in at.source[len(prefix) :] and vault.generation(at).shape == expected_shape
+        if (cls := classify_vault_source(at.source)) is not None
+        and cls.kind == "primary"
+        and cls.harness_seg == harness_seg
+        and vault.generation(at).shape == expected_shape
     ]
 
 
@@ -392,27 +426,24 @@ def scan_vault_sources(
 ) -> list[ScannedSource]:
     """Walk ``vault`` once and fetch ``generation()`` once per primary, facts, and side source."""
     harness_list = tuple(harnesses)
-    by_prefix = {f"{encode_segment(h.name)}/": h for h in harness_list}
+    by_harness_seg = {encode_segment(h.name): h for h in harness_list}
     primaries_by_harness: dict[str, list[Address]] = {h.name: [] for h in harness_list}
     facts_by_parent: dict[tuple[str, str], Address] = {}
     sides_by_parent: dict[tuple[str, str], list[tuple[str, Address]]] = {}
 
     for at in vault.sources(device=device):
-        head, sep, rest = at.source.partition("/")
-        if not sep:
+        cls = classify_vault_source(at.source)
+        if cls is None:
             continue
-        harness = by_prefix.get(f"{head}/")
+        harness = by_harness_seg.get(cls.harness_seg)
         if harness is None:
             continue
-        if "/" not in rest:
+        if cls.kind == "primary":
             primaries_by_harness[harness.name].append(at)
-            continue
-        source_id, _, sub = rest.partition("/")
-        parent_key = (at.device, f"{head}/{source_id}")
-        if sub == "facts.json":
-            facts_by_parent[parent_key] = at
-        elif sub.startswith("side/"):
-            sides_by_parent.setdefault(parent_key, []).append((sub[len("side/") :], at))
+        elif cls.kind == "facts":
+            facts_by_parent[(at.device, cls.parent_source)] = at
+        elif cls.kind == "side":
+            sides_by_parent.setdefault((at.device, cls.parent_source), []).append((cls.side_rel, at))
 
     scanned: list[ScannedSource] = []
     for harness in harness_list:

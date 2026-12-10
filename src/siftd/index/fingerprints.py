@@ -58,7 +58,6 @@ def compute_build_stamp(
     vectors_dir: Path | None,
     embedder: Embedder | None,
     build_atlas: bool,
-    fold_version: int = FOLD_VERSION,
 ) -> str:
     """Gather global build inputs from the environment and compute the pure build stamp."""
     vectors_cfg: list[Any] | None = None
@@ -80,7 +79,7 @@ def compute_build_stamp(
     )
     return build_stamp(
         schema_version=idx_schema.INDEX_SCHEMA_VERSION,
-        fold_version=fold_version,
+        fold_version=FOLD_VERSION,
         pricing_sha=pricing_digest(pricing_entries),
         ir_version=harnesslog.IR_VERSION,
         harness_versions={h.name: h.version for h in HARNESSES},
@@ -95,10 +94,25 @@ def collect_side_sources(vault: Vault) -> dict[tuple[str, str], list[Address]]:
     """Group vault side-input sources by their ``(device, primary_source)`` parent."""
     by_parent: dict[tuple[str, str], list[Address]] = {}
     for at in vault.sources():
-        idx = at.source.find("/side/")
-        if idx != -1:
-            by_parent.setdefault((at.device, at.source[:idx]), []).append(at)
+        cls = cap_vault.classify_vault_source(at.source)
+        if cls is not None and cls.kind == "side":
+            by_parent.setdefault((at.device, cls.parent_source), []).append(at)
     return by_parent
+
+
+def _fingerprint_from_generations(
+    primary_gen: Generation,
+    facts_gen: Generation | None,
+    side_gens: Sequence[Generation],
+) -> str:
+    return source_fingerprint(
+        primary_input_key=primary_gen.input_key,
+        primary_path=primary_gen.path,
+        primary_terminated=primary_gen.terminated,
+        primary_generation=primary_gen.address.generation,
+        facts_input_key=facts_gen.input_key if facts_gen is not None else None,
+        side_input_keys=[(sgen.address.source, sgen.input_key) for sgen in side_gens],
+    )
 
 
 def compute_source_fingerprint(
@@ -106,27 +120,20 @@ def compute_source_fingerprint(
 ) -> str | None:
     """Read side/facts input keys from ``vault`` and compute the pure source fingerprint."""
     try:
-        facts_ik: str | None = vault.generation(Address(addr.device, f"{addr.source}/facts.json")).input_key
+        facts_gen: Generation | None = vault.generation(Address(addr.device, f"{addr.source}/facts.json"))
     except VaultError as exc:
         if exc.code == "source-unknown":
-            facts_ik = None
+            facts_gen = None
         else:
             return None
-    side_iks: list[tuple[str, str]] = []
+    side_gens: list[Generation] = []
     for sat in side_addrs:
         try:
-            side_iks.append((sat.source, vault.generation(sat).input_key))
+            side_gens.append(vault.generation(sat))
         except VaultError as exc:
             if exc.code != "source-unknown":
                 return None
-    return source_fingerprint(
-        primary_input_key=primary_gen.input_key,
-        primary_path=primary_gen.path,
-        primary_terminated=primary_gen.terminated,
-        primary_generation=primary_gen.address.generation,
-        facts_input_key=facts_ik,
-        side_input_keys=side_iks,
-    )
+    return _fingerprint_from_generations(primary_gen, facts_gen, side_gens)
 
 
 def scan_vault_fingerprints(
@@ -144,13 +151,10 @@ def scan_vault_fingerprints(
     current_fps: dict[str, str] = {}
     for item in scanned_sources:
         gen = item.generation
-        fp = source_fingerprint(
-            primary_input_key=gen.input_key,
-            primary_path=gen.path,
-            primary_terminated=gen.terminated,
-            primary_generation=gen.address.generation,
-            facts_input_key=item.facts_generation.input_key if item.facts_generation is not None else None,
-            side_input_keys=[(sgen.address.source, sgen.input_key) for _, sgen in item.side_generations],
+        fp = _fingerprint_from_generations(
+            gen,
+            item.facts_generation,
+            [sgen for _, sgen in item.side_generations],
         )
         key = source_key(item.address.device, item.address.source)
         current_sources[key] = (item.harness, item.address, gen)

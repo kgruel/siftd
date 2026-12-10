@@ -20,7 +20,6 @@ from siftd.annotations import append_annotation
 from siftd.capture import capture_source
 from siftd.capture.vault import DecodedEnvelope, HostFacts
 from siftd.ids import canonical_sid, session_id, session_ref, workspace_id
-from siftd.index.builder import apply_tag_mutation, rebuild_index, update_index
 from siftd.index.query import (
     AmbiguousPrefixError,
     IndexUnavailableError,
@@ -39,6 +38,9 @@ from siftd.index.query import (
     resolve_session_id,
     search_index,
 )
+from siftd.index.rebuild import rebuild_index
+from siftd.index.tagmut import apply_tag_mutation
+from siftd.index.update import update_index
 from siftd.legacy.reader import LegacySession, LegacyTag, read_legacy_db, read_legacy_watermark
 
 ISO_Z_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z$")

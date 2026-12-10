@@ -9,7 +9,7 @@ import json
 import os
 import sqlite3
 import threading
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -508,7 +508,6 @@ def finalize_meta_and_vectors(
     embedder: Embedder | None,
     build_atlas: bool,
     prior_atlas: tuple[Any, Any, str | None],
-    fold_version: int = FOLD_VERSION,
     update_atlas: bool = True,
     extra_meta: Sequence[tuple[str, str]] = (),
 ) -> tuple[int, int, int, int, str]:
@@ -531,7 +530,7 @@ def finalize_meta_and_vectors(
         ("db_id", db_id),
         ("from_vault", str(from_vault)),
         ("from_legacy", str(from_legacy)),
-        ("fold_version", str(fold_version)),
+        ("fold_version", str(FOLD_VERSION)),
         ("build_stamp", build_stamp),
         *extra_meta,
     ]
@@ -630,8 +629,6 @@ def rebuild_index(
     embedder: Embedder | None = None,
     default_owner: str | None = None,
     build_atlas: bool = True,
-    swap: Callable[..., None] = idx_schema.finalize_and_swap_index,
-    fold_version: int = FOLD_VERSION,
 ) -> RebuildResult:
     """Rebuild the disposable SQLite index from durable inputs and swap it atomically."""
     pricing_entries = load_pricing_reference()
@@ -645,7 +642,6 @@ def rebuild_index(
         vectors_dir=vectors_dir,
         embedder=embedder,
         build_atlas=build_atlas,
-        fold_version=fold_version,
     )
     del pricing_entries
     db_id = hashlib.sha256(str(index_path.resolve()).encode("utf-8")).hexdigest()
@@ -702,7 +698,6 @@ def rebuild_index(
             embedder=embedder,
             build_atlas=build_atlas,
             prior_atlas=prior_atlas,
-            fold_version=fold_version,
         )
         if inc_state_valid:
             _write_inc_state(
@@ -728,7 +723,7 @@ def rebuild_index(
             )
 
         try:
-            swap(staged_conn, staged_path, index_path, on_before_swap=_on_before_swap)
+            idx_schema.finalize_and_swap_index(staged_conn, staged_path, index_path, on_before_swap=_on_before_swap)
         except sqlite3.OperationalError as exc:
             if is_sqlite_busy(exc):
                 raise IndexBusyError("index database is busy") from exc

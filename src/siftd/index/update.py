@@ -6,7 +6,7 @@ import contextlib
 import hashlib
 import json
 import sqlite3
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
@@ -46,6 +46,7 @@ from siftd.index.folds import FoldedSession
 from siftd.index.lineage import (
     LinkRow,
     SessionIdentity,
+    build_identity_lookup,
     candidate_parent_sids,
     match_unresolved_children,
     resolve_session_links,
@@ -65,7 +66,13 @@ from siftd.index.tags import (
     fold_tag_events,
     legacy_tags_to_events,
 )
-from siftd.index.workspaces import RemoteProvider, is_remote_provider_lost, refresh_workspace_remote
+from siftd.index.workspaces import (
+    RemoteProvider,
+    SessionWorkspaceFact,
+    aggregate_workspace,
+    is_remote_provider_lost,
+    refresh_workspace_remote,
+)
 from siftd.legacy import reader as legacy_reader
 from siftd.pricing import PricingTable, load_pricing_reference
 
@@ -552,12 +559,20 @@ def _refresh_touched_workspaces(
     ws_upserted_remotes: Mapping[str, list[RemoteProvider]],
 ) -> None:
     for wid in sorted(touched_ws):
-        agg = conn.execute(
-            "SELECT COUNT(*), MIN(started_at), MAX(COALESCE(NULLIF(ended_at, ''), started_at)) "
-            "FROM sessions WHERE workspace_id = ?",
-            (wid,),
-        ).fetchone()
-        if int(agg[0]) == 0:
+        cur = conn.execute("SELECT id, started_at, ended_at FROM sessions WHERE workspace_id = ?", (wid,))
+        try:
+            span = aggregate_workspace(
+                SessionWorkspaceFact(
+                    session_id=str(r[0]),
+                    git_remote=None,
+                    started_at=str(r[1]),
+                    ended_at=str(r[2]) if r[2] is not None else None,
+                )
+                for r in cur
+            )
+        finally:
+            cur.close()
+        if span is None:
             conn.execute("DELETE FROM workspaces WHERE id = ?", (wid,))
             ws_remotes.pop(wid, None)
             continue
@@ -575,31 +590,8 @@ def _refresh_touched_workspaces(
             new_remote = None
         conn.execute(
             "UPDATE workspaces SET first_seen_at = ?, last_seen_at = ?, git_remote = ? WHERE id = ?",
-            (str(agg[1]), str(agg[2]), new_remote, wid),
+            (span.first_seen_at, span.last_seen_at, new_remote, wid),
         )
-
-
-def _lookup_parent_id(
-    conn: sqlite3.Connection, harness: str, pext: str, cache: dict[tuple[str, str], str | None]
-) -> str | None:
-    key = (harness, pext)
-    if key in cache:
-        return cache[key]
-    row = conn.execute(
-        "SELECT id FROM sessions WHERE harness = ? AND external_id = ? ORDER BY id DESC LIMIT 1", key
-    ).fetchone()
-    pid = str(row[0]) if row is not None else None
-    if pid is None:
-        for cand_sid in candidate_parent_sids(harness, pext):
-            with contextlib.suppress(ValueError):
-                row = conn.execute(
-                    "SELECT id FROM sessions WHERE canonical_ref = ?", (session_ref(harness, cand_sid),)
-                ).fetchone()
-                if row is not None:
-                    pid = str(row[0])
-                    break
-    cache[key] = pid
-    return pid
 
 
 def _resolve_affected_lineage(
@@ -676,10 +668,44 @@ def _resolve_affected_lineage(
         )
         for r in raw_links
     ]
-    cache: dict[tuple[str, str], str | None] = {}
-    res = resolve_session_links(
-        links, lambda harness, pext: _lookup_parent_id(conn, harness, pext, cache), include_null_link_updates=True
-    )
+    exts_by_harness: dict[str, set[str]] = {}
+    cand_refs: set[str] = set()
+    for lr in links:
+        exts_by_harness.setdefault(lr.harness, set()).add(lr.parent_external_id)
+        for cand_sid in candidate_parent_sids(lr.harness, lr.parent_external_id):
+            with contextlib.suppress(ValueError):
+                cand_refs.add(session_ref(lr.harness, cand_sid))
+    candidates: list[SessionIdentity] = []
+    for harness, exts in sorted(exts_by_harness.items()):
+        for row in conn.execute(
+            "SELECT id, harness, external_id, sid FROM sessions "
+            "WHERE harness = ? AND external_id IN (SELECT value FROM json_each(?))",
+            (harness, json.dumps(sorted(exts))),
+        ):
+            candidates.append(
+                SessionIdentity(
+                    session_id=str(row["id"]),
+                    harness=str(row["harness"]),
+                    external_id=str(row["external_id"]),
+                    sid=str(row["sid"]),
+                )
+            )
+    if cand_refs:
+        for row in conn.execute(
+            "SELECT id, harness, external_id, sid FROM sessions "
+            "WHERE canonical_ref IN (SELECT value FROM json_each(?))",
+            (json.dumps(sorted(cand_refs)),),
+        ):
+            candidates.append(
+                SessionIdentity(
+                    session_id=str(row["id"]),
+                    harness=str(row["harness"]),
+                    external_id=str(row["external_id"]),
+                    sid=str(row["sid"]),
+                )
+            )
+    lookup = build_identity_lookup(candidates)
+    res = resolve_session_links(links, lookup, include_null_link_updates=True)
     if res.link_updates:
         conn.executemany("UPDATE session_links SET parent_session_id = ? WHERE rowid = ?", res.link_updates)
     if res.session_updates:
@@ -702,7 +728,6 @@ def _apply_phase2_incremental(
     build_atlas: bool,
     db_id: str,
     expected_stamp: str,
-    fold_version: int,
 ) -> RebuildResult | None:
     deletes, upserts, touched_ws, ws_affected_sids, ws_upserted_remotes = _collect_phase2_ops(conn, plan)
     deleted_sids = {d.sid for d in deletes}
@@ -784,7 +809,6 @@ def _apply_phase2_incremental(
         embedder=embedder,
         build_atlas=build_atlas,
         prior_atlas=prior_atlas,
-        fold_version=fold_version,
         update_atlas=sessions_changed,
         extra_meta=(("inc_state", inc_json),),
     )
@@ -813,7 +837,6 @@ def _commit_phase2_under_lock(
     build_atlas: bool,
     db_id: str,
     expected_stamp: str,
-    fold_version: int,
 ) -> RebuildResult | None:
     with idx_schema.index_write_lock(index_path):
         try:
@@ -840,7 +863,7 @@ def _commit_phase2_under_lock(
                 return None
             meta_now = {str(r["key"]): str(r["value"]) for r in conn.execute("SELECT key, value FROM index_meta")}
             if (
-                meta_now.get("fold_version") != str(fold_version)
+                meta_now.get("fold_version") != str(FOLD_VERSION)
                 or meta_now.get("build_stamp") != expected_stamp
                 or meta_now.get("inc_state") != meta0.get("inc_state")
             ):
@@ -857,7 +880,6 @@ def _commit_phase2_under_lock(
                 build_atlas=build_atlas,
                 db_id=db_id,
                 expected_stamp=expected_stamp,
-                fold_version=fold_version,
             )
             if result is None:
                 conn.rollback()
@@ -886,8 +908,6 @@ def update_index(
     embedder: Embedder | None = None,
     default_owner: str | None = None,
     build_atlas: bool = True,
-    swap: Callable[..., None] = idx_schema.finalize_and_swap_index,
-    fold_version: int = FOLD_VERSION,
 ) -> RebuildResult:
     """Incrementally update ``index_path`` in place, falling back to full rebuild on global invalidation."""
 
@@ -901,8 +921,6 @@ def update_index(
             embedder=embedder,
             default_owner=default_owner,
             build_atlas=build_atlas,
-            swap=swap,
-            fold_version=fold_version,
         )
 
     pricing_entries = load_pricing_reference()
@@ -914,7 +932,6 @@ def update_index(
         vectors_dir=vectors_dir,
         embedder=embedder,
         build_atlas=build_atlas,
-        fold_version=fold_version,
     )
 
     # Phase 0 (no lock): check schema, fold version, build stamp, and inc_state.
@@ -939,7 +956,7 @@ def update_index(
     inc_state = parse_inc_state(meta0.get("inc_state"))
     if (
         ver0 != idx_schema.INDEX_SCHEMA_VERSION
-        or meta0.get("fold_version") != str(fold_version)
+        or meta0.get("fold_version") != str(FOLD_VERSION)
         or meta0.get("build_stamp") != expected_stamp
         or inc_state is None
     ):
@@ -992,6 +1009,5 @@ def update_index(
         build_atlas=build_atlas,
         db_id=db_id,
         expected_stamp=expected_stamp,
-        fold_version=fold_version,
     )
     return result if result is not None else _fallback()

@@ -23,8 +23,8 @@ from jwt.algorithms import RSAAlgorithm  # noqa: E402
 from litestar.testing import TestClient  # noqa: E402
 
 from siftd.index import IndexBusyError, IndexUnavailableError  # noqa: E402
-from siftd.index import builder as idx_builder  # noqa: E402
 from siftd.index import query as idx_query  # noqa: E402
+from siftd.index import tagmut as idx_tagmut  # noqa: E402
 from siftd.serve.app import create_app  # noqa: E402
 
 ISSUER = "https://idp.example.test/oauth/siftd"
@@ -222,7 +222,7 @@ class _StubBackend:
         monkeypatch.setattr(idx_query, "list_tags", list_tags)
         monkeypatch.setattr(idx_query, "list_workspaces", list_workspaces)
         monkeypatch.setattr(idx_query, "get_workspace_detail", get_workspace_detail)
-        monkeypatch.setattr(idx_builder, "apply_tag_mutation", apply_tag_mutation)
+        monkeypatch.setattr(idx_tagmut, "apply_tag_mutation", apply_tag_mutation)
 
 
 def test_all_sieve_routes_health_static_ui_and_security_headers(
@@ -358,7 +358,7 @@ def test_serve_validation_and_error_handling_never_leaks_paths(tmp_path: Path, m
         assert "/home/secret" not in r_fnf.text
 
         monkeypatch.setattr(
-            idx_builder, "apply_tag_mutation", lambda **kw: (_ for _ in ()).throw(PermissionError("denied"))
+            idx_tagmut, "apply_tag_mutation", lambda **kw: (_ for _ in ()).throw(PermissionError("denied"))
         )
         assert (
             client.post("/api/v1/tag", json={"action": "apply", "entity_id": "s_alice1", "tags": ["pin"]}).status_code

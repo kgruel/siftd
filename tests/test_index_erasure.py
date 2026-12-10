@@ -22,9 +22,10 @@ from siftd.annotations import append_annotation
 from siftd.capture import capture_source, erase_source
 from siftd.capture.vault import DecodedEnvelope, HostFacts
 from siftd.ids import canonical_sid, session_id, session_ref
-from siftd.index.builder import rebuild_index, update_index
 from siftd.index.query import get_conversation_detail, list_conversations
+from siftd.index.rebuild import rebuild_index
 from siftd.index.schema import open_index_ro
+from siftd.index.update import update_index
 from siftd.legacy.reader import LegacySession, LegacyTag
 
 FIXTURES = Path(__file__).parent / "fixtures"

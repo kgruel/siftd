@@ -22,7 +22,7 @@ from rawcask import Vault
 from siftd.annotations import append_annotation
 from siftd.capture.vault import capture_all, capture_source, erase_source, list_primary_sources, reconstruct_bundle
 from siftd.index import query as idx_query
-from siftd.index.builder import rebuild_index
+from siftd.index.rebuild import rebuild_index
 from siftd.legacy.reader import read_legacy_db
 from verify.helpers import (
     LEGACY_PY,

@@ -40,7 +40,10 @@ def session_time_bounds(started_at: str, ended_at: str | None) -> tuple[str, str
 
 
 def select_remote_provider(candidates: Iterable[RemoteProvider]) -> RemoteProvider | None:
-    """Stream over candidates in O(1) memory and pick the non-empty remote with the minimum ``session_id``."""
+    """Stream over candidates in O(1) memory and pick the non-empty remote with the minimum ``session_id``.
+
+    On equal ``session_id`` values, the first candidate seen wins (``<``).
+    """
     best: RemoteProvider | None = None
     for cand in candidates:
         if not cand.git_remote:
@@ -67,8 +70,7 @@ def aggregate_workspace(facts: Iterable[SessionWorkspaceFact]) -> WorkspaceSpan 
                 last_seen = last_at
         if fact.git_remote:
             cand = RemoteProvider(session_id=fact.session_id, git_remote=fact.git_remote)
-            if best_remote is None or cand.session_id < best_remote.session_id:
-                best_remote = cand
+            best_remote = select_remote_provider((cand,) if best_remote is None else (best_remote, cand))
     if first_seen is None:
         return None
     return WorkspaceSpan(first_seen_at=first_seen, last_seen_at=last_seen, remote_provider=best_remote)

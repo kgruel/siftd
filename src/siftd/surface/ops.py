@@ -18,8 +18,10 @@ from siftd.capture import vault as capture_vault
 from siftd.config import device_name as default_device_name
 from siftd.config import get_config, load_config, set_config
 from siftd.index import IndexBusyError, IndexUnavailableError
-from siftd.index import builder as idx_builder
 from siftd.index import query as idx_query
+from siftd.index import rebuild as idx_rebuild
+from siftd.index import tagmut as idx_tagmut
+from siftd.index import update as idx_update
 from siftd.surface.render import render_markdown
 
 _VAULT_DEVICE_BAD_RE = re.compile(r"[^a-z0-9-]+")
@@ -123,16 +125,26 @@ def _cap_summary(vault: Vault, results: list[capture_vault.CaptureResult]) -> di
 def _run_rebuild(
     ctx: CallContext, *, atlas: bool, include_legacy: bool, default_owner: str | None, incremental: bool = False
 ) -> dict[str, Any]:
-    res = idx_builder.rebuild_index(
-        index_path=ctx.index_path,
-        vault_dir=ctx.vault_dir,
-        annotations_dir=ctx.annotations_dir,
-        legacy_db=ctx.legacy_db if include_legacy else None,
-        vectors_dir=ctx.vectors_dir,
-        default_owner=default_owner or ctx.owner,
-        build_atlas=atlas,
-        incremental=incremental,
-    )
+    if incremental:
+        res = idx_update.update_index(
+            index_path=ctx.index_path,
+            vault_dir=ctx.vault_dir,
+            annotations_dir=ctx.annotations_dir,
+            legacy_db=ctx.legacy_db if include_legacy else None,
+            vectors_dir=ctx.vectors_dir,
+            default_owner=default_owner or ctx.owner,
+            build_atlas=atlas,
+        )
+    else:
+        res = idx_rebuild.rebuild_index(
+            index_path=ctx.index_path,
+            vault_dir=ctx.vault_dir,
+            annotations_dir=ctx.annotations_dir,
+            legacy_db=ctx.legacy_db if include_legacy else None,
+            vectors_dir=ctx.vectors_dir,
+            default_owner=default_owner or ctx.owner,
+            build_atlas=atlas,
+        )
     return {
         "index_path": str(res.index_path),
         "sessions_indexed": res.sessions_indexed,
@@ -372,7 +384,7 @@ def build_faces(default_context: CallContext | None = None) -> Faces:
         ctx = _ctx(caller)
         return Answer(
             data=dict(
-                idx_builder.apply_tag_mutation(
+                idx_tagmut.apply_tag_mutation(
                     index_path=ctx.index_path,
                     annotations_dir=ctx.annotations_dir,
                     device=ctx.device,
