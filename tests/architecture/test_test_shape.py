@@ -5,6 +5,7 @@ B. PURE / SHELL   every siftd module is classified; every PURE module names its 
                   (PROPERTY_FOR) or owes one (NO_PROPERTY_YET).
 C. STATEFUL       each durable subsystem has one RuleBasedStateMachine, and every machine is one of them.
 D. PRIVATE_REACH  tests use siftd's public names; today's exceptions are pinned.
+R. RELATIONS      each metamorphic relation of the index is one named property, or is wanted (RELATIONS_WANTED).
 
 None of these counts tests or lines. Each holds an enumerable property against an exact list: growing a
 list is a reviewed edit with a reason, and an entry that no longer matches anything fails until deleted.
@@ -47,6 +48,7 @@ ROSTER = frozenset(
         "tests/test_index_folds.py",
         "tests/test_index_lanes.py",
         "tests/test_index_oracle.py",
+        "tests/test_index_properties.py",
         "tests/test_index_wire.py",
         "tests/test_legacy.py",
         "tests/test_peek.py",
@@ -281,3 +283,90 @@ def test_private_reach_detector_has_teeth(tmp_path: Path) -> None:
     ]
     with pytest.raises(AssertionError, match="NEW"):
         _check_reach({**FILES, "tests/test_probe.py": tree})
+
+
+# --- R. Index relations ------------------------------------------------------------------------------------
+
+# Metamorphic relations of the disposable index: how the results of two related builds must relate, whatever the
+# right answer is. Each is one module-level `@given` function in RELATIONS_FILE, named test_<relation>.
+RELATIONS_FILE = "tests/test_index_properties.py"
+RELATIONS = {
+    "order_independence": f"{RELATIONS_FILE}::test_order_independence",
+    "date_partition": f"{RELATIONS_FILE}::test_date_partition",
+    "filter_partition": f"{RELATIONS_FILE}::test_filter_partition",
+    "owner_scoping": f"{RELATIONS_FILE}::test_owner_scoping",
+    "search_consistency": f"{RELATIONS_FILE}::test_search_consistency",
+    "erasure": f"{RELATIONS_FILE}::test_erasure",
+    "duplicate_idempotence": f"{RELATIONS_FILE}::test_duplicate_idempotence",
+    "rebuild_is_idempotent": f"{RELATIONS_FILE}::test_rebuild_is_idempotent",
+}
+
+# Relations no property can hold yet: the next job's to-do list. Each why states the relation and what it waits on.
+RELATIONS_WANTED = Allow(
+    pin=1,
+    entries={
+        "incremental_equals_full": Exempt(
+            "ingesting A then B gives the same index as rebuilding A and B together; wanted once rebuild reuses "
+            "unchanged sessions via cache_key"
+        ),
+    },
+)
+
+
+def _givens(tree: ast.Module) -> set[str]:
+    """The module-level `@given` functions of RELATIONS_FILE's syntax tree, as test ids."""
+    return {f"{RELATIONS_FILE}::{name}" for name, node in properties(tree).items() if isinstance(node, ast.FunctionDef)}
+
+
+def _relation_problems(tree: ast.Module) -> list[str]:
+    """What breaks R when RELATIONS_FILE parses to ``tree``."""
+    givens = _givens(tree)
+    problems = [
+        f"{r}: both in RELATIONS and RELATIONS_WANTED" for r in sorted(set(RELATIONS) & set(RELATIONS_WANTED.entries))
+    ]
+    problems += [
+        f"{relation}: {test} is not {RELATIONS_FILE}::test_{relation}, a module-level @given function"
+        for relation, test in sorted(RELATIONS.items())
+        if test != f"{RELATIONS_FILE}::test_{relation}" or test not in givens
+    ]
+    problems += [
+        f"{test}: names no relation. Fold the check into the property of the relation it holds, or name a new "
+        "relation in RELATIONS in a reviewed change."
+        for test in sorted(givens - set(RELATIONS.values()))
+    ]
+    return problems
+
+
+def test_index_relations_are_named_properties() -> None:
+    """R. Each relation in RELATIONS is its module-level `@given` test, every `@given` test in RELATIONS_FILE holds
+    a relation in RELATIONS, a relation is named or wanted (never both), and the wanted ledger's pin is exact."""
+    problems = _relation_problems(FILES[RELATIONS_FILE])
+    assert not problems, "\n".join(problems)
+    givens = _givens(FILES[RELATIONS_FILE])
+    unwritten = {r: 1 for r in RELATIONS_WANTED.entries if f"{RELATIONS_FILE}::test_{r}" not in givens}
+    RELATIONS_WANTED.check(
+        unwritten,
+        rule="index relations without a property",
+        fix=f"write test_<relation> in {RELATIONS_FILE}, name it in RELATIONS, and delete its RELATIONS_WANTED entry",
+    ).check()
+
+
+def test_relation_check_has_teeth() -> None:
+    """R. The check names a relation whose test is not a `@given` function and a property that holds no relation."""
+    probe = ast.parse(
+        textwrap.dedent(
+            """
+            @given(corpus=corpora())
+            def test_order_independence(corpus): ...
+
+            def test_date_partition(): ...
+
+            @given(corpus=corpora())
+            def test_some_unnamed_relation(corpus): ...
+            """
+        )
+    )
+    problems = "\n".join(_relation_problems(probe))
+    assert "date_partition: " in problems
+    assert f"{RELATIONS_FILE}::test_some_unnamed_relation: names no relation" in problems
+    assert "order_independence: " not in problems
