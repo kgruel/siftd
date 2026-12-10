@@ -28,8 +28,9 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal
 
+import pytest
 from harnesslog.decoders import claude_code, codex_cli
-from hypothesis import event, given, settings
+from hypothesis import Phase, event, given, settings
 from hypothesis import strategies as st
 from rawcask import Address, Vault
 
@@ -720,6 +721,18 @@ def duplicate_cases(draw: st.DrawFn) -> tuple[Corpus, int, str]:
     return corpus, n, draw(st.sampled_from(places))
 
 
+@st.composite
+def line_erasures(draw: st.DrawFn) -> tuple[Corpus, int, str, str]:
+    """A corpus, one of its vault sessions (with no mirror, so its only other copy is one the property adds), the
+    word one of its prompts or replies opens with (each opens with its own, so one line of its log holds it), and
+    the device to erase that line on: the session's home or SPARE_DEVICE."""
+    corpus, n = draw(vault_picks())
+    s = replace(corpus.sessions[n], mirror=False)
+    corpus = replace(corpus, sessions=tuple(s if o.n == n else o for o in corpus.sessions))
+    word = draw(st.sampled_from([text.split()[0] for turn in (0, 1) for text in s.texts(turn)]))
+    return corpus, n, word, draw(st.sampled_from((s.home, SPARE_DEVICE)))
+
+
 # --- Properties --------------------------------------------------------------------------------------------
 
 
@@ -927,6 +940,45 @@ def test_erasure(case: tuple[Corpus, int]) -> None:
         gone = {victim.id}
         assert after["listing"] == [unlink(row, gone) for row in before["listing"] if row["id"] != victim.id]
         assert after["sessions"] == {i: forget(v, gone) for i, v in before["sessions"].items() if i != victim.id}
+
+
+@pytest.mark.xfail(
+    strict=True, reason="a line erased on one device stays indexed: the rebuild keeps another device's unerased copy"
+)
+# While it is xfail every run fails, and Hypothesis's explain phase would spend a minute on it; restore it with the fix.
+@settings(max_examples=10, deadline=None, phases=tuple(p for p in Phase if p is not Phase.explain))
+@given(case=line_erasures())
+def test_line_erasure_covers_copies(case: tuple[Corpus, int, str, str]) -> None:
+    """Erasing on one device the line of a vault session's log that holds a word, while another device holds a full
+    copy of the session, and rebuilding, reads exactly as erasing it with no other copy: the word finds the session
+    in no search, its listing row and detail no longer quote it, and every other session reads as before."""
+    corpus, n, word, device = case
+    s = corpus.sessions[n]
+    event("erased on the session's home device" if device == s.home else "erased on the copy's device")
+    probes = (*corpus.probes(), word)
+    with workdir() as root:
+        alone = build(root / "alone", corpus)
+        copied = build(root / "copied", corpus, extra=[Capture(SPARE_DEVICE, s, 2)])
+        before = observe(alone.index, probes)
+        for built, on in ((alone, s.home), (copied, device)):
+            vault = Vault(built.root / "vault", on)
+            (line,) = [ln.address for ln in vault.lines(Address(on, built.source(on, n))) if word.encode() in ln.data]
+            erase_source(vault, line, reason="property: erase a line")
+            built.rebuild()
+        after = observe(alone.index, probes)
+
+        assert s.id in {h["conversation_id"] for h in before["search"][word]}
+        assert s.id not in {h["conversation_id"] for h in after["search"][word]}
+        assert s.id not in ids(alone.index, search=word)
+        row = next(row for row in after["listing"] if row["id"] == s.id)
+        assert f"{word} " not in json.dumps([row, after["sessions"][s.id]["detail"], after["sessions"][s.id]["events"]])
+        rest = [(r, after["sessions"][r["id"]]["detail"]) for r in after["listing"] if r["id"] != s.id]
+        assert rest == [(r, before["sessions"][r["id"]]["detail"]) for r in before["listing"] if r["id"] != s.id]
+
+        with_copy = observe(copied.index, probes)
+        found = {h["conversation_id"] for h in with_copy["search"][word]}
+        assert s.id not in found, "the erased line's text is still found through the other device's copy"
+        assert_same(with_copy, after)
 
 
 @settings(max_examples=12, deadline=None)

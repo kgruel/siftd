@@ -299,16 +299,13 @@ RELATIONS = {
     "erasure": f"{RELATIONS_FILE}::test_erasure",
     "duplicate_idempotence": f"{RELATIONS_FILE}::test_duplicate_idempotence",
     "rebuild_is_idempotent": f"{RELATIONS_FILE}::test_rebuild_is_idempotent",
+    "line_erasure_covers_copies": f"{RELATIONS_FILE}::test_line_erasure_covers_copies",
 }
 
 # Relations no property can hold yet: the next job's to-do list. Each why states the relation and what it waits on.
 RELATIONS_WANTED = Allow(
-    pin=2,
+    pin=1,
     entries={
-        "line_erasure_covers_copies": Exempt(
-            "erasing a line on one device hides its text from the index even when another device holds a copy of "
-            "the session; today the unerased copy wins and the text stays searchable (confirmed by probe)"
-        ),
         "incremental_equals_full": Exempt(
             "ingesting A then B gives the same index as rebuilding A and B together; wanted once rebuild reuses "
             "unchanged sessions via cache_key"
