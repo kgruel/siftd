@@ -58,7 +58,7 @@ The suite grows by kind, never by accretion. `tests/architecture/test_test_shape
 - **New module:** classify it `PURE` or `SHELL`. A `PURE` module names its property in `PROPERTY_FOR`; `NO_PROPERTY_YET` lists the properties still owed.
 - **Public names only:** tests never import, reach, or patch a private siftd module or name (`_x`). Existing exceptions are pinned in `PRIVATE_REACH`.
 - **Allowlists only shrink:** growing one is a reviewed edit with a `why`; an entry that no longer matches anything fails until it is deleted.
-- **`tests/architecture/` is a gate:** feature work never edits it to make itself pass. Every architecture rule ships with a planted violation (`PLANTED`) that proves it bites.
+- **`tests/architecture/` is a gate, and only the owner edits it:** feature work never touches it, not even to shrink a list after paying a debt. Surface the change you need (which entry, why) and leave the edit to review. Every architecture rule ships with a planted violation (`PLANTED`) that proves it bites.
 
 ## Development
 
