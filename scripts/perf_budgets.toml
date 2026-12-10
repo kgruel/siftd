@@ -5,6 +5,9 @@
 # SQLite nests inside them, such as FTS5 ranking reads, are reported apart as nested_statements),
 # peak_alloc (tracemalloc peak), index_bytes, vault_growth. Wall time and RSS are reported, never budgeted.
 #
+# max_per_session = <amount> also meets a budget when each added session costs at most that much (bytes for
+# peak_alloc): bookkeeping of a few hundred bytes a session is linear and fine; the sessions themselves are not.
+#
 # known_failure = "<reason>" records a gap the code has today. Missing a marked budget is reported as a known
 # failure and passes; meeting it asks the owner to remove the mark (and fails under SIFTD_GATE_REVIEW=1).
 # Only the owner edits this file: a budget that fails is a finding, never a threshold to loosen.
@@ -13,6 +16,7 @@
 scenario = "rebuild"
 metric = "peak_alloc"
 max_k = 0.3
+max_per_session = 2048  # today each session costs about 50 KB: the folded session itself, held until the insert
 known_failure = "rebuild_index folds every session into memory before inserting any"
 
 [[budget]]

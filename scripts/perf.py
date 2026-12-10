@@ -331,6 +331,7 @@ class Budget:
     metric: str
     max_k: float
     known_failure: str | None = None  # a recorded gap: missing the budget is reported, not failed
+    max_per_session: float | None = None  # also met when each added session costs at most this much
 
 
 def load_budgets(path: Path = BUDGETS) -> list[Budget]:
@@ -351,16 +352,23 @@ def exponent(m1: float, m2: float, n1: int, n2: int) -> float:
     return math.log(m2 / m1) / math.log(n2 / n1)
 
 
-def verdict(k: float, budget: Budget, review: bool) -> tuple[str, bool]:
-    """The verdict on one budget, and whether it fails the run."""
-    if k <= budget.max_k:
+def per_session(m1: float, m2: float, n1: int, n2: int) -> float:
+    """What one added session costs: the slope between the two sizes."""
+    return (m2 - m1) / (n2 - n1)
+
+
+def verdict(k: float, slope: float, budget: Budget, review: bool) -> tuple[str, bool]:
+    """The verdict on one budget, and whether it fails the run. A budget is met by a small exponent, or, where it
+    allows one, by a small cost per added session: bookkeeping of a few hundred bytes a session is linear and fine."""
+    if k <= budget.max_k or (budget.max_per_session is not None and slope <= budget.max_per_session):
         return ("pass", False) if budget.known_failure is None else (MET_MARKED, review)
     return ("FAIL", True) if budget.known_failure is None else ("known failure", False)
 
 
 def measure_row(sizes: tuple[int, int], scenario: str, metric: str, pair: Pair) -> dict[str, Any]:
     m1, m2 = pair[0][metric], pair[1][metric]
-    return {"scenario": scenario, "metric": metric, "values": [m1, m2], "k": exponent(m1, m2, *sizes)}
+    k, slope = exponent(m1, m2, *sizes), per_session(m1, m2, *sizes)
+    return {"scenario": scenario, "metric": metric, "values": [m1, m2], "k": k, "per_session": slope}
 
 
 def evaluate(
@@ -371,8 +379,9 @@ def evaluate(
     for b in budgets:
         if b.scenario in measured:  # a scenario left out of this run leaves its budgets unjudged
             row = measure_row(sizes, b.scenario, b.metric, measured[b.scenario])
-            label, fails = verdict(row["k"], b, review)
-            rows.append({**row, "max_k": b.max_k, "verdict": label, "known_failure": b.known_failure})
+            label, fails = verdict(row["k"], row["per_session"], b, review)
+            limits = {"max_k": b.max_k, "max_per_session": b.max_per_session}
+            rows.append({**row, **limits, "verdict": label, "known_failure": b.known_failure})
             failed |= fails
     budgeted = {(b.scenario, b.metric) for b in budgets}
     info = [
@@ -414,7 +423,13 @@ def report(sizes: tuple[int, int], measured: dict[str, Pair], rows: list[dict], 
     print(f"{head} {'budget':>8}  verdict")
     for row in rows:
         why = f" ({row['known_failure']})" if row["known_failure"] and row["verdict"] != "pass" else ""
-        print(f"{cells(row)} {'<= ' + str(row['max_k']):>8}  {row['verdict']}{why}")
+        slope = row["max_per_session"]
+        allowed = (
+            ""
+            if slope is None
+            else (f"  [{show(row['metric'], row['per_session'])} a session, {show(row['metric'], slope)} allowed]")
+        )
+        print(f"{cells(row)} {'<= ' + str(row['max_k']):>8}  {row['verdict']}{why}{allowed}")
     print(f"\ninformation only, never budgeted\n{head}")
     for row in info:
         print(cells(row))
@@ -451,6 +466,13 @@ def selftest() -> int:
         ("flat", 0.3, gap, False, MET_MARKED, False),
         ("flat", 0.3, gap, True, MET_MARKED, True),
     ]
+    slopes = [  # linear growth of 0.2 a session, allowance per session, known_failure, expected verdict, fails
+        (0.2, None, "pass", False),
+        (0.1, None, "FAIL", True),
+        (None, None, "FAIL", True),
+        (0.2, gap, MET_MARKED, False),
+        (0.1, gap, "known failure", False),
+    ]
     problems = [
         f"exponent({shape}) = {k}, expected {want}"
         for shape, want in (("flat", 0.0), ("linear", 1.0), ("quadratic", 2.0), ("zero", 0.0), ("from zero", math.inf))
@@ -461,8 +483,16 @@ def selftest() -> int:
         rows, _, code = evaluate(sizes, {"s": ({"m": m1}, {"m": m2})}, [Budget("s", "m", max_k, mark)], review)
         if (rows[0]["verdict"], code) != (want, int(want_fail)):
             problems.append(f"{shape} k<={max_k} mark={mark!r} review={review}: {rows[0]['verdict']}, exit {code}")
+    for allowance, mark, want, want_fail in slopes:
+        budget = Budget("s", "m", 0.3, mark, allowance)
+        rows, _, code = evaluate(sizes, {"s": ({"m": 100}, {"m": 400})}, [budget], False)
+        if (rows[0]["verdict"], code) != (want, int(want_fail)):
+            problems.append(f"linear, {allowance} a session allowed, mark={mark!r}: {rows[0]['verdict']}, exit {code}")
     budgets = load_budgets()  # the real budgets file parses and names only measured scenarios and metrics
-    print("\n".join(problems) or f"selftest: {len(cases)} verdicts, 5 exponents and {len(budgets)} budgets ok")
+    print(
+        "\n".join(problems)
+        or f"selftest: {len(cases) + len(slopes)} verdicts, 5 exponents and {len(budgets)} budgets ok"
+    )
     return int(bool(problems))
 
 
