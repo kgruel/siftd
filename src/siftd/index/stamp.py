@@ -43,7 +43,12 @@ def legacy_watermark_digest(
     table_hashes: Sequence[tuple[str, str]] = (),
     table_spans: Sequence[tuple[str, int, int | None, int | None, float]] = (),
 ) -> str:
-    """Order-independent 32-hex digest of a legacy consumed-table watermark."""
+    """Order-independent 32-hex digest of a legacy watermark.
+
+    Covers any change in the 13 hashed metadata tables plus ``schema_version``/``user_version``
+    and rowid-span appends/deletes in the 6 event/content tables (not in-place ``UPDATE``s of
+    existing rows in those 6 span tables when no hashed table changes).
+    """
     payload = {
         "status": status,
         "schema_version": schema_version,

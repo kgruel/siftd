@@ -1187,10 +1187,10 @@ def test_incremental_embedder_atlas_and_pre_embed_skip(tmp_path: Path) -> None:
     assert rows_meta[new_sid]["branch"] == "feat/cached-chunks"
 
 
-def test_legacy_watermark_ignores_unread_wal_and_tracks_consumed_tables(
+def test_legacy_watermark_ignores_unread_wal_and_tracks_hashed_tables_and_event_appends(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Consumed-table legacy watermark ignores unread WAL writes/checkpoints/close and tracks consumed mutations."""
+    """Legacy watermark ignores unread WAL writes/checkpoints/close and detects hashed-table edits and event appends."""
     legacy_wal = tmp_path / "legacy_wal.db"
     wal_idx = tmp_path / "wal_index.db"
 
@@ -1335,3 +1335,58 @@ def test_legacy_watermark_ignores_unread_wal_and_tracks_consumed_tables(
         assert resolve_session_id(wal_idx, "01WAL030000000000000000000") is not None
     finally:
         wal_conn.close()
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason=(
+        "legacy watermark tracks rowid spans on event tables, "
+        "so in-place UPDATEs to event_content keep update_index incremental"
+    ),
+)
+def test_legacy_watermark_detects_in_place_event_content_update(tmp_path: Path) -> None:
+    """Pin the narrowed watermark boundary: in-place ``UPDATE event_content`` is not yet detected."""
+    legacy_wal = tmp_path / "legacy_update_gap.db"
+    live_idx = tmp_path / "live.db"
+    oracle_idx = tmp_path / "oracle.db"
+
+    conn1 = sqlite3.connect(str(legacy_wal))
+    try:
+        conn1.execute("PRAGMA journal_mode = WAL")
+        conn1.execute("PRAGMA wal_autocheckpoint = 0")
+        conn1.executescript((FIXTURES / "schemas" / "v16.sql").read_text(encoding="utf-8"))
+        conn1.execute("INSERT INTO harnesses (id, name, source) VALUES ('h1', 'claude_code', 'anthropic')")
+        conn1.execute(
+            "INSERT INTO conversations (id, external_id, harness_id, started_at, ended_at) "
+            "VALUES ('01UPD010000000000000000000', 'claude_code::upd-1', 'h1', "
+            "'2026-04-01T10:00:00Z', '2026-04-01T10:01:00Z')"
+        )
+        conn1.execute(
+            "INSERT INTO events (id, kind, conversation_id, external_id, timestamp, sequence) "
+            "VALUES ('01UEV01', 'prompt', '01UPD010000000000000000000', 'p1', '2026-04-01T10:00:00Z', 0)"
+        )
+        conn1.execute(
+            "INSERT INTO event_content (id, event_id, block_index, block_type, content) "
+            "VALUES ('01UEC01', '01UEV01', 0, 'text', ?)",
+            (json.dumps({"text": "original text"}),),
+        )
+        conn1.commit()
+    finally:
+        conn1.close()
+
+    rebuild_index(index_path=live_idx, legacy_db=legacy_wal, build_atlas=False)
+
+    conn2 = sqlite3.connect(str(legacy_wal))
+    try:
+        conn2.execute(
+            "UPDATE event_content SET content = ? WHERE id = '01UEC01'", (json.dumps({"text": "edited text"}),)
+        )
+        conn2.commit()
+    finally:
+        conn2.close()
+
+    update_index(index_path=live_idx, legacy_db=legacy_wal, build_atlas=False)
+    rebuild_index(index_path=oracle_idx, legacy_db=legacy_wal, build_atlas=False)
+
+    sid = session_id(session_ref("claude_code", "upd-1"))
+    assert get_conversation_detail(live_idx, sid) == get_conversation_detail(oracle_idx, sid)

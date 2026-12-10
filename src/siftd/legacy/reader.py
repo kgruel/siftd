@@ -64,7 +64,7 @@ class LegacySession:
 
 @dataclass(frozen=True)
 class LegacyWatermark:
-    """Content watermark over the tables consumed by :func:`read_legacy_db`."""
+    """Watermark over hashed metadata tables and rowid spans of event tables consumed by :func:`read_legacy_db`."""
 
     status: Literal["ok", "non_legacy", "unreadable"]
     schema_version: int = 0
@@ -494,24 +494,30 @@ def _hash_query_rows(
 
 
 def read_legacy_watermark(db_path: Path | None) -> LegacyWatermark | None:
-    """Read a content watermark over the legacy v16 tables consumed by :func:`read_legacy_db`.
+    """Read a legacy v16 watermark detecting hashed-table edits and event-table appends/deletes.
 
     Opens ``db_path`` strictly read-only via :func:`open_legacy_ro` and reads all
-    consumed tables inside one ``BEGIN`` ... ``ROLLBACK`` snapshot — never reading
+    tracked tables inside one ``BEGIN`` ... ``ROLLBACK`` snapshot — never reading
     ``-wal``/``-shm`` sidecars, mtime, or inode, and never touching unread tables
     (``search_events``, ``search_opens``, ``active_sessions``, ``pending_tags``,
     ``content_fts``, ``sync_inbox``, ``pricing``, ``tool_aliases``, ``tag_pins``,
     ``workspace_pins``, ``usage_by_conv_model``, ``conversation_stats``).
 
-    Small metadata/catalog tables are SHA-256 hashed over their exact consumed
-    columns in deterministic order (JSON-encoded per row so ``None`` and ``""``
-    never collide). Large transcript/blob tables (``events``, ``event_response``,
-    ``event_tool_call``, ``event_content``, ``content_blobs``, and non-prompt
-    ``attributes``) use covering-index ``(COUNT(*), MIN(rowid), MAX(rowid),
-    TOTAL(rowid))`` spans instead of scanning multi-megabyte blob payloads; this
-    keeps watermark checks fast while relying on ``ingested_files``
-    ``(path, file_hash, ingested_at)`` to catch in-place re-ingests by old
-    ``siftd`` and rowid spans to catch direct inserts/deletes.
+    What this watermark detects:
+    - **Any change** in the 13 hashed metadata/catalog table specs (SHA-256 over
+      exact consumed columns in deterministic order, JSON-encoded per row so
+      ``None`` and ``""`` never collide) plus ``PRAGMA schema_version`` and
+      ``PRAGMA user_version``.
+    - **Appends and deletes** via covering-index ``(COUNT(*), MIN(rowid),
+      MAX(rowid), TOTAL(rowid))`` spans in the 6 large event/content tables
+      (``events``, ``event_response``, ``event_tool_call``, ``event_content``,
+      ``content_blobs``, and non-conversation ``attributes``).
+
+    What this watermark does **not** detect:
+    - In-place ``UPDATE``s of existing rows in those 6 event/content span tables
+      (or same-rowid delete+insert replacements) when no hashed table changes.
+      Full content hashing of multi-million-row event tables is intentionally
+      avoided to keep incremental ingest watermark checks fast.
     """
     if db_path is None or not db_path.is_file():
         return None
