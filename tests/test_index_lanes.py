@@ -14,6 +14,7 @@ import numpy as np
 import pytest
 from ftsvec import VectorStore
 from harnesslog.tree import ContentBlock, Conversation, Lineage, Prompt, Response, ToolCall, Usage
+from verify.helpers import seed_topic_vault
 
 from siftd.annotations import read_annotations
 from siftd.cli import main as cli_main
@@ -225,118 +226,34 @@ def test_embeddings_fastembed_real_model_rebuild_search_and_atlas(tmp_path: Path
     """Real fastembed ONNX model E2E through CLI rebuild, semantic/hybrid search, and ready atlas."""
     pytest.importorskip("fastembed")
 
-    vault_dir = tmp_path / "vault"
-    ann_dir = tmp_path / "annotations"
-    vec_dir = tmp_path / "vectors"
-    idx_path = tmp_path / "index.db"
-    cfg_path = tmp_path / "config.toml"
-    absent_legacy = tmp_path / "no-legacy.db"
-    logs_dir = tmp_path / "logs"
-    logs_dir.mkdir()
-
+    idx_path, cfg_path = tmp_path / "index.db", tmp_path / "config.toml"
+    seed_topic_vault(tmp_path / "vault", tmp_path / "logs", prefix="real", device="embed-real")
     cfg_path.write_text('[embed]\nbackend = "fastembed"\n', encoding="utf-8")
     common = [
-        "--vault",
-        str(vault_dir),
-        "--annotations",
-        str(ann_dir),
-        "--vectors",
-        str(vec_dir),
-        "--index",
-        str(idx_path),
-        "--legacy-db",
-        str(absent_legacy),
-        "--config",
-        str(cfg_path),
-        "--device",
-        "embed-real",
+        f"--vault={tmp_path / 'vault'}",
+        f"--annotations={tmp_path / 'annotations'}",
+        f"--vectors={tmp_path / 'vectors'}",
+        f"--index={idx_path}",
+        f"--legacy-db={tmp_path / 'no-legacy.db'}",
+        f"--config={cfg_path}",
+        "--device=embed-real",
     ]
-    samples = [
-        (
-            "real-k8s",
-            "/work/ops",
-            "Deploy kubernetes pods with helm ingress",
-            "Cluster deployment verified.",
-            "2026-08-01T10:00:00Z",
-        ),
-        (
-            "real-db",
-            "/work/db",
-            "Optimize sqlite btree query plan and wal",
-            "Database index latency improved.",
-            "2026-08-02T10:00:00Z",
-        ),
-        (
-            "real-ui",
-            "/work/ui",
-            "Refine react css grid layout and viewport",
-            "Browser styling looks crisp.",
-            "2026-08-03T10:00:00Z",
-        ),
-        (
-            "real-rs",
-            "/work/rs",
-            "Resolve rust async borrow checker error",
-            "Cargo test suite passes.",
-            "2026-08-04T10:00:00Z",
-        ),
-    ]
-    for sid, ws, prompt, reply, ts in samples:
-        log_file = logs_dir / f"{sid}.jsonl"
-        log_file.write_text(
-            "\n".join(
-                [
-                    json.dumps(
-                        {
-                            "type": "user",
-                            "sessionId": sid,
-                            "cwd": ws,
-                            "timestamp": ts,
-                            "uuid": f"{sid}-u1",
-                            "message": {"role": "user", "content": [{"type": "text", "text": prompt}]},
-                        }
-                    ),
-                    json.dumps(
-                        {
-                            "type": "assistant",
-                            "sessionId": sid,
-                            "timestamp": ts,
-                            "uuid": f"{sid}-a1",
-                            "message": {
-                                "role": "assistant",
-                                "model": "claude-sonnet-4-5-20250929",
-                                "content": [{"type": "text", "text": reply}],
-                                "usage": {"input_tokens": 100, "output_tokens": 30},
-                            },
-                        }
-                    ),
-                ]
-            )
-            + "\n",
-            encoding="utf-8",
-        )
-        out, err = io.StringIO(), io.StringIO()
-        assert (
-            cli_main(
-                ["capture", "--harness", "claude_code", "--path", str(log_file), "--force", "--json", *common],
-                stdout=out,
-                stderr=err,
-            )
-            == 0
-        ), err.getvalue()
-
     out, err = io.StringIO(), io.StringIO()
     assert cli_main(["rebuild", "--no-include-legacy", "--json", *common], stdout=out, stderr=err) == 0, err.getvalue()
     reb = json.loads(out.getvalue())
     assert reb["sessions_indexed"] == 4 and reb["embedded_chunks"] >= 4 and reb["atlas_status"] == "ready"
 
-    for mode, query_text in (("semantic", "container orchestration cluster"), ("hybrid", "sqlite database index")):
+    for mode, query_text, expected_ws in (
+        ("semantic", "container orchestration platform", "/work/ops"),
+        ("hybrid", "sqlite database index", "/work/db"),
+    ):
         out, err = io.StringIO(), io.StringIO()
         assert cli_main(["search", query_text, "--mode", mode, "--json", *common], stdout=out, stderr=err) == 0, (
             err.getvalue()
         )
         payload = json.loads(out.getvalue())
         assert payload["mode"] == "hybrid" and payload["result_count"] >= 1
+        assert payload["results"][0]["workspace"] == expected_ws
 
     atlas = get_atlas(idx_path)
     assert atlas["status"] == "ready" and atlas["index"]["model"].startswith("fastembed:")

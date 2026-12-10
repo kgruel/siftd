@@ -19,7 +19,7 @@ from litestar.response import Response
 from litestar.static_files import create_static_files_router
 
 from siftd.config import device_name
-from siftd.index import IndexBusyError, IndexUnavailableError
+from siftd.index import IndexBusyError, IndexUnavailableError, SearchEmbedder
 from siftd.paths import annotations_dir as default_annotations_dir
 from siftd.paths import vectors_dir as default_vectors_dir
 from siftd.serve.auth import create_auth_middleware, validate_auth_config
@@ -124,10 +124,14 @@ def create_app(
     ui_dir: Path | None = None,
     config_path: Path | None = None,
 ) -> Litestar:
-    """Create the Litestar ASGI application serving the 13 Sieve JSON routes, OIDC, and optional Sieve UI."""
+    """Create the Litestar ASGI application serving the 13 Sieve JSON routes, OIDC, and optional Sieve UI.
+
+    Search resolves the configured embedder lazily once per app instance; ``[embed]`` changes require a restart.
+    """
     resolved_annotations = annotations_dir if annotations_dir is not None else default_annotations_dir()
     resolved_vectors = vectors_dir if vectors_dir is not None else default_vectors_dir()
     resolved_device = device if device is not None else device_name(path=config_path)
+    search_embedder = SearchEmbedder(config_path)
 
     middleware: list[Any] = [_SecurityHeadersMiddleware(csp=_build_csp(auth_config, allow_wasm=ui_dir is not None))]
     if auth_config:
@@ -165,7 +169,7 @@ def create_app(
             "vectors_dir": Provide(_const(resolved_vectors)),
             "device": Provide(_const(resolved_device)),
             "auth_config": Provide(_const(auth_config)),
-            "config_path": Provide(_const(config_path)),
+            "search_embedder": Provide(_const(search_embedder)),
         },
         middleware=middleware,
         compression_config=CompressionConfig(backend="gzip", gzip_compress_level=1),

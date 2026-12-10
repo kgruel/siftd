@@ -4,14 +4,21 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import shutil
 import socket
 import sqlite3
 import sys
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
 import numpy as np
+from ftsvec import EmbedderUnavailable
+from harnesslog.decoders import HARNESSES
+from rawcask import Vault
+
+from siftd.capture.vault import capture_source
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 LEGACY_REPO = Path.home() / "code" / "siftd"
@@ -70,6 +77,83 @@ class DeterministicHashEmbedder:
         if not rows:
             return np.zeros((0, self.dim), dtype=np.float32)
         return np.asarray(rows, dtype=np.float32)
+
+
+class ConceptStubEmbedder:
+    """Deterministic concept-axis embedder enabling zero-keyword-overlap semantic search tests."""
+
+    _AXES: tuple[frozenset[str], ...] = (
+        frozenset({"kubernetes", "helm", "pods", "ingress", "container", "containers", "orchestration", "cluster"}),
+        frozenset({"sqlite", "btree", "wal", "fts5", "relational", "storage", "database"}),
+        frozenset({"css", "react", "viewport", "canvas", "browser", "styling", "layout"}),
+        frozenset({"rust", "borrow", "tokio", "cargo", "memory", "ownership", "async"}),
+    )
+
+    def __init__(self, identity: str = "stub:concept-v1", *, fail: bool = False) -> None:
+        self.identity = identity
+        self.fail = fail
+        self.dim = 8
+
+    def embed(self, texts: Sequence[str], role: str = "document") -> np.ndarray:
+        del role
+        if self.fail:
+            raise EmbedderUnavailable("local weights missing")
+        out = np.zeros((len(texts), self.dim), dtype=np.float32)
+        for i, text in enumerate(texts):
+            for w in re.findall(r"[a-z0-9]+", text.lower()):
+                for axis, vocab in enumerate(self._AXES):
+                    if w in vocab:
+                        out[i, axis] += 4.0
+                out[i, 4 + (sum(w.encode("utf-8")) % 4)] += 0.25
+            norm = float(np.linalg.norm(out[i]))
+            if norm > 0:
+                out[i] /= norm
+            else:
+                out[i, 0] = 1.0
+        return out
+
+
+TOPIC_SESSIONS: tuple[tuple[str, str, str, str], ...] = (
+    ("k8s", "/work/ops", "Deploy kubernetes pods with helm ingress", "Cluster deployment verified."),
+    ("db", "/work/db", "Optimize sqlite btree query plan and wal", "Verified fts5 database index latency."),
+    ("ui", "/work/ui", "Refine react css grid layout and viewport", "Fixed browser canvas styling."),
+    ("rs", "/work/rs", "Resolve rust async borrow tokio error", "Cargo test suite passes."),
+)
+
+
+def seed_topic_vault(vault_dir: Path, logs_dir: Path, *, prefix: str = "cc", device: str = "dev-embed") -> Vault:
+    """Write and capture the 4-topic ``claude_code`` corpus into ``vault_dir``."""
+    logs_dir.mkdir(parents=True, exist_ok=True)
+    cc_harness = next(h for h in HARNESSES if h.name == "claude_code")
+    vault = Vault(vault_dir, device)
+    for idx, (slug, workspace, prompt, reply) in enumerate(TOPIC_SESSIONS, start=1):
+        sid, ts = f"{prefix}-{slug}", f"2026-07-0{idx}T10:00:00Z"
+        rows = [
+            {
+                "type": "user",
+                "sessionId": sid,
+                "cwd": workspace,
+                "timestamp": ts,
+                "uuid": f"{sid}-u1",
+                "message": {"role": "user", "content": [{"type": "text", "text": prompt}]},
+            },
+            {
+                "type": "assistant",
+                "sessionId": sid,
+                "timestamp": ts,
+                "uuid": f"{sid}-a1",
+                "message": {
+                    "role": "assistant",
+                    "model": "claude-sonnet-4-5-20250929",
+                    "content": [{"type": "text", "text": reply}],
+                    "usage": {"input_tokens": 100, "output_tokens": 30},
+                },
+            },
+        ]
+        log_path = logs_dir / f"{sid}.jsonl"
+        log_path.write_text("\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8")
+        capture_source(vault, cc_harness, log_path, force=True)
+    return vault
 
 
 def build_rich_v16_db(db_path: Path) -> dict[str, Any]:

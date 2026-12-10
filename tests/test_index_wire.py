@@ -10,6 +10,7 @@ import threading
 import time
 import types
 from collections.abc import Sequence
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
@@ -20,6 +21,7 @@ from ftsvec import EmbedderUnavailable
 from harnesslog.decoders import HARNESSES
 from harnesslog.tree import ContentBlock, Conversation, Lineage, Prompt, Response, ToolCall, Usage
 from rawcask import Address, Generation, Vault, VaultError
+from verify.helpers import ConceptStubEmbedder
 
 from siftd.annotations import append_annotation
 from siftd.capture.vault import DecodedEnvelope, HostFacts
@@ -32,6 +34,7 @@ from siftd.index.embedder import (
     EmbedderExtraMissingError,
     EmbedderSettings,
     FastEmbedder,
+    SearchEmbedder,
     resolve_embedder,
     resolve_search_embedder,
 )
@@ -940,44 +943,20 @@ def test_embedder_lazy_imports_without_fastembed() -> None:
 
 
 @pytest.mark.parametrize(
-    ("raw_toml", "expected_identity", "resolve_err", "auto_note_substr", "semantic_err", "semantic_substr"),
+    ("raw_toml", "expected_identity", "resolve_err", "snippet"),
     [
-        # Unset / missing file
-        (None, None, None, None, EmbedderConfigError, "siftd config embed.backend --value fastembed"),
-        # Explicitly disabled
-        ('[embed]\nbackend = " OFF "\n', None, None, None, EmbedderConfigError, "off"),
-        # Configured fastembed with [embed-local] absent
-        (
-            '[embed]\nbackend = "fastembed"\n',
-            None,
-            EmbedderExtraMissingError,
-            "embed-local",
-            EmbedderExtraMissingError,
-            "embed-local",
+        pytest.param(None, None, None, "siftd config embed.backend --value fastembed", id="missing"),
+        pytest.param('[embed]\nbackend = " OFF "\n', None, None, "off", id="off"),
+        pytest.param('[embed]\nbackend = "fastembed"\n', None, EmbedderExtraMissingError, "embed-local", id="no_extra"),
+        pytest.param('[embed]\nbackend = "voyage"\n', None, EmbedderConfigError, "voyage", id="unknown_backend"),
+        pytest.param("[embed\nbackend = ", None, EmbedderConfigError, "TOML", id="malformed_toml"),
+        pytest.param('embed = "not-a-table"\n', None, EmbedderConfigError, "table", id="non_table_embed"),
+        pytest.param("[embed]\nbackend = false\n", None, EmbedderConfigError, "bool", id="bool_backend"),
+        pytest.param('[embed]\nbackend = "fastembed"\nmodel = 42\n', None, EmbedderConfigError, "int", id="int_model"),
+        pytest.param("DIR", None, EmbedderConfigError, "read", id="dir_config_path"),
+        pytest.param(
+            '[embed]\nbackend = "STUB"\nmodel = "mini-v1"\n', "stub:mini-v1", None, None, id="registered_stub"
         ),
-        # Unknown backend
-        ('[embed]\nbackend = "voyage"\n', None, EmbedderConfigError, "voyage", EmbedderConfigError, "voyage"),
-        # Malformed TOML and malformed [embed] shapes
-        ("[embed\nbackend = ", None, EmbedderConfigError, "TOML", EmbedderConfigError, "TOML"),
-        ('embed = "not-a-table"\n', None, EmbedderConfigError, "table", EmbedderConfigError, "table"),
-        ("[embed]\nbackend = false\n", None, EmbedderConfigError, "bool", EmbedderConfigError, "bool"),
-        ('[embed]\nbackend = "fastembed"\nmodel = 42\n', None, EmbedderConfigError, "int", EmbedderConfigError, "int"),
-        # Directory instead of file -> OSError wrapped without leaking path
-        ("DIR", None, EmbedderConfigError, "read", EmbedderConfigError, "read"),
-        # Registered stub backend via public EMBEDDER_BACKENDS seam
-        ('[embed]\nbackend = "STUB"\nmodel = "mini-v1"\n', "stub:mini-v1", None, None, None, None),
-    ],
-    ids=[
-        "missing",
-        "off",
-        "fastembed_no_extra",
-        "unknown_backend",
-        "malformed_toml",
-        "non_table_embed",
-        "bool_backend",
-        "int_model",
-        "dir_config_path",
-        "registered_stub",
     ],
 )
 def test_embedder_resolution_matrix(
@@ -986,9 +965,7 @@ def test_embedder_resolution_matrix(
     raw_toml: str | None,
     expected_identity: str | None,
     resolve_err: type[Exception] | None,
-    auto_note_substr: str | None,
-    semantic_err: type[Exception] | None,
-    semantic_substr: str | None,
+    snippet: str | None,
 ) -> None:
     """Table-driven matrix over config states x search modes, asserting zero leaked host paths."""
     monkeypatch.setitem(sys.modules, "fastembed", None)
@@ -1007,9 +984,11 @@ def test_embedder_resolution_matrix(
         if raw_toml is not None:
             cfg.write_text(raw_toml, encoding="utf-8")
 
-    # fts and unknown modes never fail on config state
-    assert resolve_search_embedder("fts", cfg) == (None, None)
-    assert resolve_search_embedder("unknown-mode", cfg) == (None, None)
+    # fts and unknown modes never resolve or fail on config state
+    holder = SearchEmbedder(cfg)
+    assert holder.for_mode("fts") == (None, None)
+    assert holder.for_mode("unknown-mode") == (None, None)
+    assert not seen_calls
 
     # resolve_embedder (rebuild path, allow_download=True)
     if resolve_err is not None:
@@ -1021,28 +1000,32 @@ def test_embedder_resolution_matrix(
         assert (emb.identity if emb is not None else None) == expected_identity
 
     # auto mode: returns embedder when ready, else degrades to (None, note) without raising
-    auto_emb, auto_note = resolve_search_embedder("auto", cfg)
+    auto_emb, auto_note = holder.for_mode("auto")
     assert (auto_emb.identity if auto_emb is not None else None) == expected_identity
-    if auto_note_substr is None:
+    if resolve_err is None:
         assert auto_note is None
     else:
-        assert auto_note is not None and auto_note_substr in auto_note and str(tmp_path) not in auto_note
+        assert auto_note is not None and snippet is not None and snippet in auto_note and str(tmp_path) not in auto_note
 
-    # semantic & hybrid modes: require a working embedder, else raise with actionable path-free message
+    # semantic & hybrid modes on the same SearchEmbedder reuse the memoized resolution/error
+    semantic_err = resolve_err or (EmbedderConfigError if expected_identity is None else None)
     for mode in ("semantic", "hybrid"):
         if semantic_err is not None:
             with pytest.raises(semantic_err) as exc_s:
-                resolve_search_embedder(mode, cfg)
+                holder.for_mode(mode)
             msg = str(exc_s.value)
-            assert semantic_substr is not None and semantic_substr in msg
-            assert str(tmp_path) not in msg
+            assert snippet is not None and snippet in msg and str(tmp_path) not in msg
         else:
-            emb_s, note_s = resolve_search_embedder(mode, cfg)
+            emb_s, note_s = holder.for_mode(mode)
             assert emb_s is not None and emb_s.identity == expected_identity and note_s is None
 
     if expected_identity is not None:
-        assert seen_calls[0] == (EmbedderSettings(backend="stub", model="mini-v1"), True)
-        assert all(dl is False for _, dl in seen_calls[1:])
+        assert seen_calls == [
+            (EmbedderSettings(backend="stub", model="mini-v1"), True),
+            (EmbedderSettings(backend="stub", model="mini-v1"), False),
+        ]
+        wrapped, wrapped_note = resolve_search_embedder("auto", cfg)
+        assert wrapped is not None and wrapped.identity == expected_identity and wrapped_note is None
 
 
 def test_fastembedder_contract_and_error_wrapping(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1062,7 +1045,7 @@ def test_fastembedder_contract_and_error_wrapping(tmp_path: Path, monkeypatch: p
 
     # Fake fastembed module with recording TextEmbedding
     events: list[tuple[str, Any]] = []
-    state: dict[str, Any] = {"inits": 0, "init_delay": 0.0, "init_err": None, "infer_mode": "ok"}
+    state: dict[str, Any] = {"inits": 0, "init_delay": 0.0, "init_err": None, "infer_err": None}
 
     class _FakeTextEmbedding:
         def __init__(self, **kwargs: Any) -> None:
@@ -1082,15 +1065,8 @@ def test_fastembedder_contract_and_error_wrapping(tmp_path: Path, monkeypatch: p
             return self._emit(texts, offset=2.0)
 
         def _emit(self, texts: Sequence[str], *, offset: float) -> Any:
-            mode = state["infer_mode"]
-            if mode == "boom":
-                raise RuntimeError(f"onnx failure at {tmp_path}/model.onnx")
-            if mode == "short":
-                return iter([np.array([1.0, 0.0], dtype=np.float32)] * max(0, len(texts) - 1))
-            if mode == "ragged":
-                return iter([np.array([1.0, 0.0]), np.array([1.0, 0.0, 0.0])])
-            if mode == "zero_dim":
-                return iter([np.array([], dtype=np.float32) for _ in texts])
+            if state["infer_err"] is not None:
+                raise state["infer_err"]
             return (np.array([offset + i, 1.0, 0.5, -0.5], dtype=np.float64) for i, _ in enumerate(texts))
 
     fake_mod = types.ModuleType("fastembed")
@@ -1125,24 +1101,14 @@ def test_fastembedder_contract_and_error_wrapping(tmp_path: Path, monkeypatch: p
 
     # Thread-safe single load per instance under concurrency
     conc_emb = FastEmbedder("BAAI/bge-small-en-v1.5", cache_dir=ro_cache, allow_download=False)
-    state["inits"] = 0
-    state["init_delay"] = 0.03
+    state["inits"], state["init_delay"] = 0, 0.03
     barrier = threading.Barrier(6)
-    thread_errors: list[BaseException] = []
-
-    def _worker() -> None:
-        try:
-            barrier.wait(timeout=5)
-            assert conc_emb.embed(["concurrent"], "query").shape == (1, 4)
-        except BaseException as exc:  # pragma: no cover
-            thread_errors.append(exc)
-
-    threads = [threading.Thread(target=_worker) for _ in range(6)]
-    for t in threads:
-        t.start()
-    for t in threads:
-        t.join(timeout=10)
-    assert not thread_errors and state["inits"] == 1
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        futs = [
+            pool.submit(lambda: (barrier.wait(timeout=5), conc_emb.embed(["concurrent"], "query"))) for _ in range(6)
+        ]
+        assert all(f.result()[1].shape == (1, 4) for f in futs)
+    assert state["inits"] == 1
     state["init_delay"] = 0.0
 
     # Failed loads raise EmbedderUnavailable without host paths or slashes and are NOT cached
@@ -1162,14 +1128,11 @@ def test_fastembedder_contract_and_error_wrapping(tmp_path: Path, monkeypatch: p
     state["init_err"] = None
     assert retry_ro.embed(["recovered"], "query").shape == (1, 4)
 
-    # Inference and malformed-output failures wrap in EmbedderUnavailable with zero leaked paths
-    for infer_mode, texts in (("boom", ["a"]), ("short", ["a", "b"]), ("ragged", ["a", "b"]), ("zero_dim", ["a"])):
-        state["infer_mode"] = infer_mode
-        with pytest.raises(EmbedderUnavailable) as exc_inf:
-            ro_emb.embed(texts, "document")
-        assert str(tmp_path) not in str(exc_inf.value)
-        assert "/" not in str(exc_inf.value) and "\\" not in str(exc_inf.value)
-    state["infer_mode"] = "ok"
+    # Inference bugs propagate directly rather than silently degrading as EmbedderUnavailable
+    state["infer_err"] = RuntimeError("onnx runtime bug")
+    with pytest.raises(RuntimeError, match="onnx runtime bug"):
+        ro_emb.embed(["a"], "document")
+    state["infer_err"] = None
 
 
 def test_search_index_semantic_errors_and_atlas_hint(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1197,14 +1160,7 @@ def test_search_index_semantic_errors_and_atlas_hint(tmp_path: Path, monkeypatch
     # Vectors built, embedder fails with EmbedderUnavailable at query time:
     # semantic/hybrid -> IndexUnavailableError (slash-free), auto -> degrades to FTS
     env_emb = _build_rich_corpus(tmp_path / "with_emb", monkeypatch, embed=True)
-
-    class _UnavailableEmbedder:
-        identity = env_emb["embedder"].identity
-
-        def embed(self, texts: Sequence[str], role: str = "document") -> np.ndarray:
-            del texts, role
-            raise EmbedderUnavailable("local weights missing")
-
+    failing_emb = ConceptStubEmbedder(env_emb["embedder"].identity, fail=True)
     for mode in ("semantic", "hybrid"):
         with pytest.raises(IndexUnavailableError) as exc_unavail:
             search_index(
@@ -1212,16 +1168,12 @@ def test_search_index_semantic_errors_and_atlas_hint(tmp_path: Path, monkeypatch
                 "kubernetes",
                 mode=mode,
                 vectors_dir=env_emb["vec_dir"],
-                embedder=_UnavailableEmbedder(),
+                embedder=failing_emb,
             )
         msg = str(exc_unavail.value)
         assert "siftd rebuild" in msg and "/" not in msg and "\\" not in msg
     auto_unavail = search_index(
-        env_emb["index_path"],
-        "kubernetes",
-        mode="auto",
-        vectors_dir=env_emb["vec_dir"],
-        embedder=_UnavailableEmbedder(),
+        env_emb["index_path"], "kubernetes", mode="auto", vectors_dir=env_emb["vec_dir"], embedder=failing_emb
     )
     assert auto_unavail["mode"] == "fts" and auto_unavail["result_count"] >= 1
 

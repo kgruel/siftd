@@ -7,6 +7,7 @@ from siftd.index.embedder import (
     EMBEDDER_BACKENDS,
     EmbedderConfigError,
     EmbedderExtraMissingError,
+    SearchEmbedder,
     resolve_embedder,
     resolve_search_embedder,
 )
@@ -32,6 +33,7 @@ __all__ = [
     "IndexBusyError",
     "IndexUnavailableError",
     "RebuildResult",
+    "SearchEmbedder",
     "apply_tag_mutation",
     "ensure_index_schema",
     "finalize_and_swap_index",

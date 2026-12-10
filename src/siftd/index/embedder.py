@@ -82,6 +82,7 @@ class FastEmbedder:
     @classmethod
     def from_settings(cls, settings: EmbedderSettings, allow_download: bool = False) -> FastEmbedder:
         """Construct a :class:`FastEmbedder` after verifying ``fastembed`` can be imported."""
+        _silence_fastembed_logging()
         _import_text_embedding()
         return cls(model=settings.model or DEFAULT_FASTEMBED_MODEL, allow_download=allow_download)
 
@@ -125,25 +126,11 @@ class FastEmbedder:
         client = self._load()
         import numpy as np
 
-        try:
-            raw_rows = list(client.query_embed(items) if role == "query" else client.passage_embed(items))
-        except EmbedderUnavailable:
-            raise
-        except Exception as exc:
-            raise EmbedderUnavailable("embedding inference failed") from exc
-
-        if len(raw_rows) != len(items):
-            raise EmbedderUnavailable("embedding model returned an unexpected number of vectors")
-
-        try:
-            rows = [np.asarray(row, dtype=np.float32) for row in raw_rows]
-            matrix = np.ascontiguousarray(np.stack(rows, axis=0), dtype=np.float32)
-        except Exception as exc:
-            raise EmbedderUnavailable("embedding model returned malformed vectors") from exc
-
-        if matrix.ndim != 2 or matrix.shape[0] != len(items) or matrix.shape[1] <= 0:
-            raise EmbedderUnavailable("embedding model returned invalid vector shape")
-        return matrix
+        raw_rows = list(client.query_embed(items) if role == "query" else client.passage_embed(items))
+        if not raw_rows:
+            return np.empty((0, 0), dtype=np.float32)
+        rows = [np.asarray(row, dtype=np.float32) for row in raw_rows]
+        return np.ascontiguousarray(np.stack(rows, axis=0), dtype=np.float32)
 
 
 EMBEDDER_BACKENDS: dict[str, Callable[[EmbedderSettings, bool], Embedder]] = {
@@ -202,6 +189,69 @@ def _unconfigured_embedder_message(mode: str, *, disabled: bool = False) -> str:
     )
 
 
+def _select_for_mode(
+    mode: str,
+    *,
+    embedder: Embedder | None,
+    backend: str,
+    error: EmbedderConfigError | None,
+) -> tuple[Embedder | None, str | None]:
+    if mode == "auto":
+        if error is not None:
+            return None, str(error)
+        return embedder, None
+    if mode in ("semantic", "hybrid"):
+        if error is not None:
+            raise type(error)(str(error))
+        if embedder is None:
+            raise EmbedderConfigError(_unconfigured_embedder_message(mode, disabled=backend == "off"))
+        return embedder, None
+    return None, None
+
+
+class SearchEmbedder:
+    """Lazy, thread-safe per-owner holder for a query-time :class:`ftsvec.Embedder`.
+
+    Resolves ``[embed]`` from ``config_path`` at most once on the first non-FTS search
+    (with ``allow_download=False``) and memoizes either the resolved embedder or the
+    configuration error. Long-lived processes (``siftd serve``, ``siftd mcp``) hold one
+    instance and must restart to pick up ``[embed]`` changes.
+    """
+
+    def __init__(self, config_path: Path | None = None) -> None:
+        self.config_path = config_path
+        self._lock = threading.Lock()
+        self._state: tuple[Embedder | None, str, EmbedderConfigError | None] | None = None
+
+    def _resolve(self) -> tuple[Embedder | None, str, EmbedderConfigError | None]:
+        state = self._state
+        if state is not None:
+            return state
+        with self._lock:
+            state = self._state
+            if state is not None:
+                return state
+            embedder: Embedder | None = None
+            backend = ""
+            error: EmbedderConfigError | None = None
+            try:
+                settings = _read_embedder_settings(self.config_path)
+                backend = settings.backend
+                embedder = _resolve_from_settings(settings, allow_download=False)
+            except EmbedderConfigError as exc:
+                error = exc
+            state = (embedder, backend, error)
+            self._state = state
+            return state
+
+    def for_mode(self, mode: str) -> tuple[Embedder | None, str | None]:
+        """Return ``(embedder, note)`` for ``mode`` or raise :class:`EmbedderConfigError`."""
+        if mode not in ("auto", "semantic", "hybrid"):
+            return None, None
+        embedder, backend, error = self._resolve()
+        return _select_for_mode(mode, embedder=embedder, backend=backend, error=error)
+
+
 def resolve_embedder(config_path: Path | None = None, *, allow_download: bool = False) -> Embedder | None:
     """Resolve the configured :class:`ftsvec.Embedder`, or ``None`` when unset/disabled."""
     return _resolve_from_settings(_read_embedder_settings(config_path), allow_download=allow_download)
@@ -215,20 +265,7 @@ def resolve_search_embedder(mode: str, config_path: Path | None = None) -> tuple
     - ``"semantic"`` and ``"hybrid"`` require an available configured embedder and raise
       :class:`EmbedderConfigError` with actionable setup guidance otherwise.
     """
-    if mode == "fts":
-        return None, None
-    if mode == "auto":
-        try:
-            return resolve_embedder(config_path, allow_download=False), None
-        except EmbedderConfigError as exc:
-            return None, str(exc)
-    if mode in ("semantic", "hybrid"):
-        settings = _read_embedder_settings(config_path)
-        embedder = _resolve_from_settings(settings, allow_download=False)
-        if embedder is None:
-            raise EmbedderConfigError(_unconfigured_embedder_message(mode, disabled=settings.backend == "off"))
-        return embedder, None
-    return None, None
+    return SearchEmbedder(config_path).for_mode(mode)
 
 
 __all__ = [
@@ -238,6 +275,7 @@ __all__ = [
     "EmbedderExtraMissingError",
     "EmbedderSettings",
     "FastEmbedder",
+    "SearchEmbedder",
     "resolve_embedder",
     "resolve_search_embedder",
 ]

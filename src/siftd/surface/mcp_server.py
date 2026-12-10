@@ -28,7 +28,10 @@ def build_mcp_server(
     config_path: Path | None = None,
     read_only: bool = False,
 ) -> Any:
-    """Build a :class:`mcp.server.fastmcp.FastMCP` server with siftd's ``faceplate`` tools registered."""
+    """Build a :class:`mcp.server.fastmcp.FastMCP` server with siftd's ``faceplate`` tools registered.
+
+    Search resolves its configured embedder lazily once per server; ``[embed]`` changes require a restart.
+    """
     try:
         from faceplate.mcp import register
         from mcp.server.fastmcp import FastMCP
