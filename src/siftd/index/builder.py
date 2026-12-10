@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import hashlib
+import json
 import os
 import re
 import sqlite3
@@ -11,14 +12,15 @@ import threading
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from urllib.parse import unquote
 
 import harnesslog
-from ftsvec import Embedder, VectorStore
+from ftsvec import Chunk, Embedder, Unit, VectorStore
 from ftsvec import Index as SearchIndex
+from harnesslog import Harness
 from harnesslog.decoders import HARNESSES
-from rawcask import Generation, Vault, VaultError
+from rawcask import Address, Generation, Vault, VaultError
 
 from siftd.annotations import (
     AnnotationEvent,
@@ -42,6 +44,40 @@ from siftd.index.schema import (
     open_staging_index,
 )
 from siftd.pricing import PricingTable, load_pricing_reference
+
+if TYPE_CHECKING:
+    from siftd.legacy.reader import LegacySession
+
+_COMMIT_EVERY = 256
+
+_STAGE_TABLES_DDL = """
+CREATE TEMP TABLE _stage_search (
+    session_id  TEXT PRIMARY KEY,
+    units_json  TEXT NOT NULL,
+    chunks_json TEXT NOT NULL
+);
+CREATE TEMP TABLE _stage_ws (
+    session_id    TEXT PRIMARY KEY,
+    workspace_id  TEXT NOT NULL,
+    git_remote    TEXT,
+    first_seen_at TEXT NOT NULL,
+    last_seen_at  TEXT NOT NULL
+);
+CREATE INDEX temp.idx_stage_ws_wid ON _stage_ws(workspace_id, session_id);
+"""
+
+
+@dataclass(frozen=True, slots=True)
+class _SessionRank:
+    session_id: str
+    source_kind: str
+    event_count: int
+    rank_ts: str
+    source_device: str
+    source_ref: str
+
+    def rank_key(self) -> tuple[int, str, str, str]:
+        return (self.event_count, self.rank_ts, self.source_device, self.source_ref)
 
 
 @dataclass(frozen=True)
@@ -71,19 +107,6 @@ def _insert_many(
         )
 
 
-def _keep_best(mapping: dict[str, FoldedSession], folded: FoldedSession) -> None:
-    def key(f: FoldedSession) -> tuple[int, str, str, str]:
-        return (
-            len(f.events),
-            str(f.catalog.get("ended_at") or f.catalog.get("started_at") or ""),
-            str(f.catalog.get("source_device") or ""),
-            str(f.catalog.get("source_ref") or ""),
-        )
-
-    if (prev := mapping.get(folded.canonical_ref)) is None or key(folded) > key(prev):
-        mapping[folded.canonical_ref] = folded
-
-
 def _is_whole_erased(gen: Generation, erased_lines: tuple[int, ...], convs: Sequence[Any]) -> bool:
     if gen.through_byte > 0 and sum(length for _, length in gen.erased) >= gen.through_byte:
         return True
@@ -98,72 +121,193 @@ def _erased_ref_from_source(harness_name: str, source: str) -> str | None:
     return None
 
 
-def _load_vault_sessions(vault_dir: Path, pricing: PricingTable) -> tuple[dict[str, FoldedSession], set[str]]:
+def _delete_staged_session(conn: sqlite3.Connection, sid: str, derived_by_sid: dict[str, set[str]]) -> None:
+    conn.execute("DELETE FROM sessions WHERE id = ?", (sid,))
+    conn.execute("DELETE FROM temp._stage_ws WHERE session_id = ?", (sid,))
+    conn.execute("DELETE FROM temp._stage_search WHERE session_id = ?", (sid,))
+    derived_by_sid.pop(sid, None)
+
+
+def _upsert_folded_session(
+    conn: sqlite3.Connection,
+    folded: FoldedSession,
+    rank_by_ref: dict[str, _SessionRank],
+    derived_by_sid: dict[str, set[str]],
+    *,
+    source_kind: str,
+) -> bool:
+    cand = _SessionRank(
+        session_id=folded.session_id,
+        source_kind=source_kind,
+        event_count=len(folded.events),
+        rank_ts=str(folded.catalog.get("ended_at") or folded.catalog.get("started_at") or ""),
+        source_device=str(folded.catalog.get("source_device") or ""),
+        source_ref=str(folded.catalog.get("source_ref") or ""),
+    )
+    prev = rank_by_ref.get(folded.canonical_ref)
+    if prev is not None:
+        if not (cand.rank_key() > prev.rank_key()):
+            return False
+        _delete_staged_session(conn, prev.session_id, derived_by_sid)
+
+    if (ws := folded.workspace) is not None:
+        conn.execute(
+            "INSERT OR IGNORE INTO workspaces (id, path, name, git_remote, first_seen_at, last_seen_at) "
+            "VALUES (:id, :path, :name, :git_remote, :first_seen_at, :last_seen_at)",
+            ws,
+        )
+        conn.execute(
+            "INSERT OR REPLACE INTO temp._stage_ws (session_id, workspace_id, git_remote, first_seen_at, last_seen_at) "
+            "VALUES (?, ?, ?, ?, ?)",
+            (folded.session_id, ws["id"], ws["git_remote"], ws["first_seen_at"], ws["last_seen_at"]),
+        )
+
+    for table, rows, rep in (
+        ("sessions", (folded.catalog,), False),
+        ("session_links", folded.links, False),
+        ("session_economy", (folded.economy,), False),
+        ("session_model_usage", folded.model_usage, False),
+        ("session_tools", folded.tools, False),
+        ("session_tool_tags", folded.tool_tags, False),
+        ("session_attributes", folded.attributes, True),
+        ("session_files", folded.files, False),
+        ("turn_metrics", folded.turn_metrics, False),
+        ("events", folded.events, False),
+        ("event_content", folded.event_content, False),
+    ):
+        _insert_many(conn, table, rows, or_replace=rep)
+
+    units_json = json.dumps([[u.anchor, u.text] for u in folded.search_units], separators=(",", ":"))
+    chunks_json = json.dumps(
+        [[ch.text, list(ch.anchors), ch.kind] for ch in folded.search_chunks], separators=(",", ":")
+    )
+    conn.execute(
+        "INSERT OR REPLACE INTO temp._stage_search (session_id, units_json, chunks_json) VALUES (?, ?, ?)",
+        (folded.session_id, units_json, chunks_json),
+    )
+    rank_by_ref[folded.canonical_ref] = cand
+    if folded.derived_tags:
+        derived_by_sid[folded.session_id] = set(folded.derived_tags)
+    return True
+
+
+def _record_source_ref(refs_by_source: dict[str, str | set[str]], source: str, cref: str) -> None:
+    prev = refs_by_source.get(source)
+    if prev is None:
+        refs_by_source[source] = cref
+    elif isinstance(prev, str):
+        if prev != cref:
+            refs_by_source[source] = {prev, cref}
+    else:
+        prev.add(cref)
+
+
+def _stream_vault_sessions(
+    conn: sqlite3.Connection,
+    vault_dir: Path,
+    pricing: PricingTable,
+    rank_by_ref: dict[str, _SessionRank],
+    derived_by_sid: dict[str, set[str]],
+) -> set[str]:
     if not (vault_dir / "vault.json").is_file():
-        return {}, set()
+        return set()
     from siftd.capture.vault import list_primary_sources, reconstruct_bundle
 
     vault = Vault(vault_dir, re.sub(r"[^a-z0-9-]+", "-", default_device_name().lower()).strip("-") or "local")
-    by_ref: dict[str, FoldedSession] = {}
-    refs_by_source: dict[str, set[str]] = {}
+    refs_by_source: dict[str, str | set[str]] = {}
     erased_sources: set[tuple[str, str]] = set()
     erased_refs: set[str] = set()
-    for harness in HARNESSES:
-        for addr in sorted(list_primary_sources(vault, harness), key=lambda a: (a.device, a.source, a.generation or 0)):
-            try:
-                env = reconstruct_bundle(vault, harness, addr, tail=False)
-            except VaultError as exc:
-                if exc.code == "erased":
-                    erased_sources.add((harness.name, addr.source))
-                continue
-            asm = harnesslog.assemble(env.bundle)
-            if _is_whole_erased(env.generation, env.erased_lines, asm.conversations):
+
+    def _ingest_source(harness: Harness, addr: Address) -> int:
+        try:
+            env = reconstruct_bundle(vault, harness, addr, tail=False)
+        except VaultError as exc:
+            if exc.code == "erased":
                 erased_sources.add((harness.name, addr.source))
-                if asm.key is not None and asm.key.sid:
-                    with contextlib.suppress(ValueError):
-                        erased_refs.add(session_ref(harness.name, asm.key.sid))
-                continue
-            ckey: str | None = None
-            with contextlib.suppress(harnesslog.NotCacheable):
-                ckey = harnesslog.cache_key(env.bundle)
-            use_key = asm.key if len(asm.conversations) == 1 else None
-            for conv in asm.conversations:
-                folded = fold_conversation(
-                    conv,
-                    harness=harness.name,
-                    harness_source=harness.info.source,
-                    pricing=pricing,
-                    path_key=use_key,
-                    source_kind="vault",
-                    source_device=addr.device,
-                    source_ref=addr.source,
-                    cache_key=ckey,
-                    git_remote=env.host_facts.git_remote,
-                    fallback_branch=env.host_facts.branch,
-                    erased_lines=len(env.erased_lines),
-                )
-                refs_by_source.setdefault(addr.source, set()).add(folded.canonical_ref)
-                _keep_best(by_ref, folded)
+            return 0
+        asm = harnesslog.assemble(env.bundle)
+        if _is_whole_erased(env.generation, env.erased_lines, asm.conversations):
+            erased_sources.add((harness.name, addr.source))
+            if asm.key is not None and asm.key.sid:
+                with contextlib.suppress(ValueError):
+                    erased_refs.add(session_ref(harness.name, asm.key.sid))
+            return 0
+        ckey: str | None = None
+        with contextlib.suppress(harnesslog.NotCacheable):
+            ckey = harnesslog.cache_key(env.bundle)
+        use_key = asm.key if len(asm.conversations) == 1 else None
+        written = 0
+        for conv in asm.conversations:
+            folded = fold_conversation(
+                conv,
+                harness=harness.name,
+                harness_source=harness.info.source,
+                pricing=pricing,
+                path_key=use_key,
+                source_kind="vault",
+                source_device=addr.device,
+                source_ref=addr.source,
+                cache_key=ckey,
+                git_remote=env.host_facts.git_remote,
+                fallback_branch=env.host_facts.branch,
+                erased_lines=len(env.erased_lines),
+            )
+            _record_source_ref(refs_by_source, addr.source, folded.canonical_ref)
+            if _upsert_folded_session(conn, folded, rank_by_ref, derived_by_sid, source_kind="vault"):
+                written += 1
+            del folded
+        return written
+
+    pending_writes = 0
+    for harness in HARNESSES:
+        addrs = sorted(list_primary_sources(vault, harness), key=lambda a: (a.device, a.source, a.generation or 0))
+        for addr in addrs:
+            pending_writes += _ingest_source(harness, addr)
+            if pending_writes >= _COMMIT_EVERY:
+                conn.commit()
+                pending_writes = 0
+        del addrs
+
     erased_src_names = {src for _, src in erased_sources}
     for hname, src in erased_sources:
-        erased_refs.update(refs_by_source.get(src, ()))
+        if (seen := refs_by_source.get(src)) is not None:
+            if isinstance(seen, str):
+                erased_refs.add(seen)
+            else:
+                erased_refs.update(seen)
         if (derived := _erased_ref_from_source(hname, src)) is not None:
             erased_refs.add(derived)
-    for cref in list(by_ref):
-        if cref in erased_refs or by_ref[cref].catalog.get("source_ref") in erased_src_names:
-            by_ref.pop(cref, None)
-    return by_ref, erased_refs
+    refs_by_source.clear()
+    if erased_refs or erased_src_names:
+        doomed = [
+            cref for cref, rank in rank_by_ref.items() if cref in erased_refs or rank.source_ref in erased_src_names
+        ]
+        for cref in doomed:
+            rank = rank_by_ref.pop(cref)
+            _delete_staged_session(conn, rank.session_id, derived_by_sid)
+    conn.commit()
+    return erased_refs
 
 
-def _load_legacy_sessions(
-    legacy_db: Path, pricing: PricingTable, vault_refs: set[str]
-) -> tuple[dict[str, FoldedSession], dict[str, str], dict[str, set[str]], list[AnnotationEvent], dict[str, set[str]]]:
-    sessions, aliases, owners, user_tags, derived_tags = {}, {}, {}, [], {}
+def _stream_legacy_sessions(
+    conn: sqlite3.Connection,
+    legacy_db: Path,
+    pricing: PricingTable,
+    rank_by_ref: dict[str, _SessionRank],
+    erased_refs: set[str],
+    derived_by_sid: dict[str, set[str]],
+) -> tuple[dict[str, str], dict[str, set[str]], list[AnnotationEvent], dict[str, set[str]]]:
+    aliases: dict[str, str] = {}
+    owners: dict[str, set[str]] = {}
+    user_tags: list[AnnotationEvent] = []
+    derived_tags: dict[str, set[str]] = {}
     if not legacy_db.is_file():
-        return sessions, aliases, owners, user_tags, derived_tags
+        return aliases, owners, user_tags, derived_tags
     from siftd.legacy.reader import read_legacy_db
 
-    for ls in read_legacy_db(legacy_db):
+    legacy_db_str = str(legacy_db)
+
+    def _ingest_one(ls: LegacySession) -> int:
         cref = session_ref(ls.harness, canonical_sid(ls.harness, ls.conversation.external_id))
         sess_id = session_id(cref)
         if ls.legacy_id and ls.legacy_id != sess_id:
@@ -177,103 +321,148 @@ def _load_legacy_sessions(
                 ts = safe_utc_z(lt.applied_at) or safe_utc_z(ls.conversation.started_at) or "1970-01-01T00:00:00Z"
                 with contextlib.suppress(ValueError):
                     user_tags.append(AnnotationEvent(target=cref, tag=tag_name, state="present", at=ts, by="legacy"))
-        if cref not in vault_refs:
-            _keep_best(
-                sessions,
-                fold_conversation(
-                    ls.conversation,
-                    harness=ls.harness,
-                    harness_source=ls.harness_source,
-                    pricing=pricing,
-                    source_kind="legacy",
-                    source_device=None,
-                    source_ref=str(legacy_db),
-                    git_remote=ls.git_remote,
-                    event_legacy_ids=ls.event_legacy_ids,
-                ),
-            )
-    return sessions, aliases, owners, user_tags, derived_tags
-
-
-def _resolve_lineage(
-    sessions: list[FoldedSession],
-) -> tuple[dict[str, tuple[str | None, str | None]], list[dict[str, Any]]]:
-    by_ext = {(s.catalog["harness"], s.catalog["external_id"]): s.session_id for s in sessions}
-    by_sid = {(s.catalog["harness"], s.catalog["sid"]): s.session_id for s in sessions}
-    all_links: list[dict[str, Any]] = []
-    primary: dict[str, tuple[str | None, str | None]] = {}
-    for s in sessions:
-        harness = s.catalog["harness"]
-        resolved: list[dict[str, Any]] = []
-        for link in s.links:
-            pext = link["parent_external_id"]
-            pid = by_ext.get((harness, pext)) or by_sid.get((harness, pext))
-            if pid is None:
-                with contextlib.suppress(ValueError):
-                    pid = by_sid.get((harness, canonical_sid(harness, pext)))
-            row = {**link, "parent_session_id": None if pid == s.session_id else pid}
-            resolved.append(row)
-            all_links.append(row)
-        sub = next((ln for ln in resolved if ln["kind"] == "subagent"), None)
-        primary[s.session_id] = (
-            (sub["parent_session_id"], "subagent")
-            if sub is not None
-            else ((resolved[0]["parent_session_id"], resolved[0]["kind"]) if resolved else (None, None))
+        existing = rank_by_ref.get(cref)
+        if cref in erased_refs or (existing is not None and existing.source_kind == "vault"):
+            return 0
+        folded = fold_conversation(
+            ls.conversation,
+            harness=ls.harness,
+            harness_source=ls.harness_source,
+            pricing=pricing,
+            source_kind="legacy",
+            source_device=None,
+            source_ref=legacy_db_str,
+            git_remote=ls.git_remote,
+            event_legacy_ids=ls.event_legacy_ids,
         )
-    return primary, all_links
+        return int(_upsert_folded_session(conn, folded, rank_by_ref, derived_by_sid, source_kind="legacy"))
+
+    pending_writes = 0
+    for ls in read_legacy_db(legacy_db):
+        pending_writes += _ingest_one(ls)
+        if pending_writes >= _COMMIT_EVERY:
+            conn.commit()
+            pending_writes = 0
+    conn.commit()
+    return aliases, owners, user_tags, derived_tags
 
 
-def _insert_folded_data(
+def _finalize_workspaces(conn: sqlite3.Connection) -> None:
+    conn.execute(
+        "DELETE FROM workspaces WHERE NOT EXISTS (SELECT 1 FROM sessions WHERE sessions.workspace_id = workspaces.id)"
+    )
+    conn.execute(
+        "UPDATE workspaces SET "
+        "first_seen_at = (SELECT MIN(sw.first_seen_at) FROM temp._stage_ws sw WHERE sw.workspace_id = workspaces.id), "
+        "last_seen_at = (SELECT MAX(sw.last_seen_at) FROM temp._stage_ws sw WHERE sw.workspace_id = workspaces.id), "
+        "git_remote = ("
+        "    SELECT sw.git_remote FROM temp._stage_ws sw "
+        "    WHERE sw.workspace_id = workspaces.id AND sw.git_remote IS NOT NULL AND sw.git_remote != '' "
+        "    ORDER BY sw.session_id ASC LIMIT 1"
+        ")"
+    )
+    conn.execute("DROP TABLE temp._stage_ws")
+
+
+def _resolve_parent_id(conn: sqlite3.Connection, harness: str, pext: str, self_sid: str) -> str | None:
+    row = conn.execute(
+        "SELECT id FROM sessions WHERE harness = ? AND external_id = ? ORDER BY id DESC LIMIT 1",
+        (harness, pext),
+    ).fetchone()
+    pid = str(row[0]) if row is not None else None
+    if pid is None:
+        with contextlib.suppress(ValueError):
+            row = conn.execute(
+                "SELECT id FROM sessions WHERE canonical_ref = ? LIMIT 1",
+                (session_ref(harness, pext),),
+            ).fetchone()
+            pid = str(row[0]) if row is not None else None
+    if pid is None:
+        with contextlib.suppress(ValueError):
+            row = conn.execute(
+                "SELECT id FROM sessions WHERE canonical_ref = ? LIMIT 1",
+                (session_ref(harness, canonical_sid(harness, pext)),),
+            ).fetchone()
+            pid = str(row[0]) if row is not None else None
+    return None if pid == self_sid else pid
+
+
+def _resolve_lineage_sql(conn: sqlite3.Connection) -> None:
+    cur = conn.execute(
+        "SELECT l.rowid, l.session_id, l.kind, l.parent_external_id, s.harness "
+        "FROM session_links l JOIN sessions s ON s.id = l.session_id "
+        "ORDER BY l.session_id, l.rowid"
+    )
+    link_updates: list[tuple[str, int]] = []
+    sess_updates: list[tuple[str | None, str | None, str]] = []
+    cur_sid: str | None = None
+    cur_resolved: list[tuple[str | None, str]] = []
+
+    def _flush_session() -> None:
+        if cur_sid is None or not cur_resolved:
+            return
+        sub = next((ln for ln in cur_resolved if ln[1] == "subagent"), None)
+        parent_id, parent_kind = (sub[0], "subagent") if sub is not None else cur_resolved[0]
+        sess_updates.append((parent_id, parent_kind, cur_sid))
+
+    try:
+        for lr in cur:
+            sid = str(lr["session_id"])
+            if sid != cur_sid:
+                _flush_session()
+                cur_sid, cur_resolved = sid, []
+            pid = _resolve_parent_id(conn, str(lr["harness"]), str(lr["parent_external_id"]), sid)
+            if pid is not None:
+                link_updates.append((pid, int(lr["rowid"])))
+            cur_resolved.append((pid, str(lr["kind"])))
+    finally:
+        cur.close()
+    _flush_session()
+
+    if link_updates:
+        conn.executemany("UPDATE session_links SET parent_session_id = ? WHERE rowid = ?", link_updates)
+    if sess_updates:
+        conn.executemany("UPDATE sessions SET parent_id = ?, parent_kind = ? WHERE id = ?", sess_updates)
+
+
+def _insert_aliases_and_owners(
     conn: sqlite3.Connection,
-    search_idx: SearchIndex,
-    sessions: list[FoldedSession],
-    aliases: dict[str, str],
-    owners_by_session: dict[str, set[str]],
+    rank_by_ref: dict[str, _SessionRank],
+    leg_aliases: dict[str, str],
+    leg_owners: dict[str, set[str]],
     default_owner: str | None,
 ) -> None:
-    ws_agg: dict[str, dict[str, Any]] = {}
-    for s in sessions:
-        if (ws := s.workspace) is None:
-            continue
-        if (cur := ws_agg.get(ws["id"])) is None:
-            ws_agg[ws["id"]] = dict(ws)
-        else:
-            cur["first_seen_at"], cur["last_seen_at"], cur["git_remote"] = (
-                min(cur["first_seen_at"], ws["first_seen_at"]),
-                max(cur["last_seen_at"], ws["last_seen_at"]),
-                cur["git_remote"] or ws["git_remote"],
-            )
-    primary_parents, all_links = _resolve_lineage(sessions)
-    sess_rows = [
-        {**s.catalog, "parent_id": primary_parents[s.session_id][0], "parent_kind": primary_parents[s.session_id][1]}
-        for s in sessions
-    ]
-    for table, rows, rep in (
-        ("workspaces", [ws_agg[k] for k in sorted(ws_agg)], False),
-        ("sessions", sess_rows, False),
-        ("session_links", all_links, False),
-        ("session_economy", [s.economy for s in sessions], False),
-        ("session_model_usage", [r for s in sessions for r in s.model_usage], False),
-        ("session_tools", [r for s in sessions for r in s.tools], False),
-        ("session_tool_tags", [r for s in sessions for r in s.tool_tags], False),
-        ("session_attributes", [r for s in sessions for r in s.attributes], True),
-        ("session_files", [r for s in sessions for r in s.files], False),
-        ("turn_metrics", [r for s in sessions for r in s.turn_metrics], False),
-        ("events", [r for s in sessions for r in s.events], False),
-        ("event_content", [r for s in sessions for r in s.event_content], False),
-    ):
-        _insert_many(conn, table, rows, or_replace=rep)
-    valid_ids = {s.session_id for s in sessions}
-    if alias_rows := [(a, sid) for a, sid in sorted(aliases.items()) if sid in valid_ids]:
-        conn.executemany("INSERT OR IGNORE INTO session_aliases (alias, session_id) VALUES (?, ?)", alias_rows)
-    if owner_rows := [
-        (s.session_id, ow)
-        for s in sessions
-        for ow in sorted(owners_by_session.get(s.session_id) or ({default_owner} if default_owner else set()))
-    ]:
-        conn.executemany("INSERT OR IGNORE INTO session_owners (session_id, owner) VALUES (?, ?)", owner_rows)
-    for s in sessions:
-        search_idx.put(s.session_id, s.search_units, s.search_chunks)
+    if leg_aliases or leg_owners:
+        valid_ids = {r.session_id for r in rank_by_ref.values()}
+        if alias_rows := [(a, sid) for a, sid in sorted(leg_aliases.items()) if sid in valid_ids]:
+            conn.executemany("INSERT OR IGNORE INTO session_aliases (alias, session_id) VALUES (?, ?)", alias_rows)
+        if owner_rows := [
+            (sid, ow) for sid in sorted(leg_owners) if sid in valid_ids for ow in sorted(leg_owners[sid])
+        ]:
+            conn.executemany("INSERT OR IGNORE INTO session_owners (session_id, owner) VALUES (?, ?)", owner_rows)
+    if default_owner:
+        conn.execute(
+            "INSERT OR IGNORE INTO session_owners (session_id, owner) "
+            "SELECT s.id, ? FROM sessions s "
+            "WHERE NOT EXISTS (SELECT 1 FROM session_owners o WHERE o.session_id = s.id) "
+            "ORDER BY s.id",
+            (default_owner,),
+        )
+
+
+def _populate_search_index(conn: sqlite3.Connection, search_idx: SearchIndex) -> None:
+    cur = conn.execute("SELECT session_id, units_json, chunks_json FROM temp._stage_search ORDER BY session_id")
+    try:
+        while (row := cur.fetchone()) is not None:
+            sid, units_raw, chunks_raw = str(row[0]), str(row[1]), str(row[2])
+            units = [Unit(anchor=a, text=t) for a, t in json.loads(units_raw)]
+            chunks = [Chunk(text=t, anchors=tuple(ancs), kind=k) for t, ancs, k in json.loads(chunks_raw)]
+            search_idx.put(sid, units, chunks)
+            del units, chunks, units_raw, chunks_raw
+    finally:
+        cur.close()
+    conn.execute("DROP TABLE temp._stage_search")
+    conn.commit()
 
 
 def rebuild_index(
@@ -289,17 +478,6 @@ def rebuild_index(
 ) -> RebuildResult:
     """Rebuild the disposable SQLite index from durable inputs and swap it atomically."""
     pricing = PricingTable(load_pricing_reference())
-    vault_sessions, erased_refs = _load_vault_sessions(vault_dir, pricing) if vault_dir is not None else ({}, set())
-    leg_sessions, leg_aliases, leg_owners, leg_user_tags, leg_derived = (
-        _load_legacy_sessions(legacy_db, pricing, set(vault_sessions) | erased_refs)
-        if legacy_db is not None
-        else ({}, {}, {}, [], {})
-    )
-    ordered = sorted({**leg_sessions, **vault_sessions}.values(), key=lambda s: s.session_id)
-    ref_to_session = {s.canonical_ref: s for s in ordered}
-    built_at = max(
-        (str(s.catalog["ended_at"] or s.catalog["started_at"]) for s in ordered), default="1970-01-01T00:00:00Z"
-    )
     db_id = hashlib.sha256(str(index_path.resolve()).encode("utf-8")).hexdigest()
 
     prior_sheet = prior_nb = prior_surveyed_at = None
@@ -314,14 +492,50 @@ def rebuild_index(
     staged_path = index_path.with_name(f".{index_path.name}.{os.getpid()}.{threading.get_ident()}.staging")
     staged_conn = open_staging_index(staged_path)
     embedded_chunks, atlas_status, annotations_applied = 0, "no_index", 0
+    sessions_indexed = from_vault = from_legacy = 0
     try:
+        staged_conn.executescript(_STAGE_TABLES_DDL)
+        rank_by_ref: dict[str, _SessionRank] = {}
+        derived_by_sid: dict[str, set[str]] = {}
+        erased_refs = (
+            _stream_vault_sessions(staged_conn, vault_dir, pricing, rank_by_ref, derived_by_sid)
+            if vault_dir is not None
+            else set()
+        )
+        leg_aliases, leg_owners, leg_user_tags, leg_derived = (
+            _stream_legacy_sessions(staged_conn, legacy_db, pricing, rank_by_ref, erased_refs, derived_by_sid)
+            if legacy_db is not None
+            else ({}, {}, [], {})
+        )
+        _finalize_workspaces(staged_conn)
+        _resolve_lineage_sql(staged_conn)
+        _insert_aliases_and_owners(staged_conn, rank_by_ref, leg_aliases, leg_owners, default_owner)
+        rank_by_ref.clear()
+        erased_refs.clear()
+        leg_aliases.clear()
+        leg_owners.clear()
+
         search_idx = SearchIndex(staged_conn)
-        _insert_folded_data(staged_conn, search_idx, ordered, leg_aliases, leg_owners, default_owner)
+        _populate_search_index(staged_conn, search_idx)
+
+        summary = staged_conn.execute(
+            "SELECT COUNT(*), "
+            "COALESCE(SUM(CASE WHEN source_kind = 'vault' THEN 1 ELSE 0 END), 0), "
+            "COALESCE(SUM(CASE WHEN source_kind = 'legacy' THEN 1 ELSE 0 END), 0), "
+            "COALESCE(MAX(COALESCE(NULLIF(ended_at, ''), started_at)), '1970-01-01T00:00:00Z') "
+            "FROM sessions"
+        ).fetchone()
+        sessions_indexed, from_vault, from_legacy, built_at = (
+            int(summary[0]),
+            int(summary[1]),
+            int(summary[2]),
+            str(summary[3]),
+        )
         meta_rows = [
             ("built_at", built_at),
             ("db_id", db_id),
-            ("from_vault", str(len(vault_sessions))),
-            ("from_legacy", str(len(leg_sessions))),
+            ("from_vault", str(from_vault)),
+            ("from_legacy", str(from_legacy)),
         ]
         if vectors_dir is not None and embedder is not None:
             store = VectorStore(vectors_dir, embedder)
@@ -350,30 +564,51 @@ def rebuild_index(
             conn.execute("DELETE FROM session_tags")
             events = list(leg_user_tags) + (read_annotations(annotations_dir) if annotations_dir is not None else [])
             folded_all = fold_annotations(events)
+            eff = effective_tags_by_session(events)
             user_rows: list[tuple[str, str, str, str, str]] = []
-            for c, tm in sorted(effective_tags_by_session(events).items()):
-                if (sess := ref_to_session.get(c)) is not None:
-                    user_rows.extend((sess.session_id, t, "user", ev.at, ev.by) for t, ev in sorted(tm.items()))
+            if eff:
+                ref_to_sid = {
+                    str(r["canonical_ref"]): str(r["id"])
+                    for r in conn.execute(
+                        "SELECT canonical_ref, id FROM sessions "
+                        "WHERE canonical_ref IN (SELECT value FROM json_each(?))",
+                        (json.dumps(sorted(eff)),),
+                    )
+                }
+                for c, tm in sorted(eff.items()):
+                    if (sid := ref_to_sid.get(c)) is not None:
+                        user_rows.extend((sid, t, "user", ev.at, ev.by) for t, ev in sorted(tm.items()))
             if user_rows:
                 conn.executemany(
                     "INSERT INTO session_tags (session_id, tag, source, applied_at, applied_by) VALUES (?, ?, ?, ?, ?)",
                     user_rows,
                 )
             annotations_applied = len(user_rows)
-            derived_rows = [
-                (s.session_id, dt, "derived", s.catalog["started_at"], "siftd")
-                for s in ordered
-                for dt in sorted(set(s.derived_tags) | leg_derived.get(s.session_id, set()))
-                if not ((ex := folded_all.get((s.canonical_ref, dt))) is not None and ex.state == "absent")
-            ]
-            if derived_rows:
-                conn.executemany(
-                    (
-                        "INSERT OR IGNORE INTO session_tags (session_id, tag, source, applied_at, applied_by) VALUES "
-                        "(?, ?, ?, ?, ?)"
-                    ),
-                    derived_rows,
-                )
+            if derived_sids := sorted(derived_by_sid.keys() | leg_derived.keys()):
+                sess_info = {
+                    str(r["id"]): (str(r["canonical_ref"]), str(r["started_at"]))
+                    for r in conn.execute(
+                        "SELECT id, canonical_ref, started_at FROM sessions "
+                        "WHERE id IN (SELECT value FROM json_each(?))",
+                        (json.dumps(derived_sids),),
+                    )
+                }
+                derived_rows = [
+                    (sid, dt, "derived", started_at, "siftd")
+                    for sid in derived_sids
+                    if (info := sess_info.get(sid)) is not None
+                    for cref, started_at in (info,)
+                    for dt in sorted(derived_by_sid.get(sid, set()) | leg_derived.get(sid, set()))
+                    if not ((ex := folded_all.get((cref, dt))) is not None and ex.state == "absent")
+                ]
+                if derived_rows:
+                    conn.executemany(
+                        (
+                            "INSERT OR IGNORE INTO session_tags (session_id, tag, source, applied_at, applied_by) "
+                            "VALUES (?, ?, ?, ?, ?)"
+                        ),
+                        derived_rows,
+                    )
 
         finalize_and_swap_index(staged_conn, staged_path, index_path, on_before_swap=_replay_annotations)
     except BaseException:
@@ -385,9 +620,9 @@ def rebuild_index(
         raise
     return RebuildResult(
         index_path,
-        len(ordered),
-        len(vault_sessions),
-        len(leg_sessions),
+        sessions_indexed,
+        from_vault,
+        from_legacy,
         annotations_applied,
         embedded_chunks,
         atlas_status,

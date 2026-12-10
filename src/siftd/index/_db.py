@@ -106,7 +106,8 @@ def resolve_session_row(conn: sqlite3.Connection, ref_or_id: str, *, owner: str 
     own_and = f" AND {own_c}" if own_c else ""
     for sql, args in (
         (
-            f"SELECT s.* FROM sessions s WHERE (s.id = ? OR s.canonical_ref = ? OR s.external_id = ?){own_and} LIMIT 1",
+            f"SELECT s.* FROM sessions s WHERE (s.id = ? OR s.canonical_ref = ? OR s.external_id = ?){own_and} "
+            "ORDER BY s.id LIMIT 1",
             (raw, raw, raw, *own_p),
         ),
         (
