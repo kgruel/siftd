@@ -1,24 +1,39 @@
-"""Hypothesis Nuke-the-Index stateful oracle: delete index.db, rebuild, assert bit-identical state & queries."""
+"""Hypothesis Nuke-the-Index & Incremental-Equals-Full stateful oracle.
+
+Drives real durable subsystems (rawcask Vault across multiple devices, per-device
+annotations logs with normal/equal/skewed timestamps, a real v16 SQLite ``siftd.db``,
+and isolated ``pricing.toml`` overrides) through arbitrary sequences of mutations,
+live tag edits, incremental ``update_index`` calls, and full nuke-and-rebuild steps.
+Asserts that every synced live index matches a cold ``rebuild_index`` row-for-row
+across all catalog, FTS, and metadata tables as well as the public read API.
+"""
 
 from __future__ import annotations
 
 import hashlib
+import json
+import os
 import re
 import sqlite3
 import tempfile
+from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 from unittest.mock import patch
+from zoneinfo import ZoneInfo
 
 import numpy as np
+from harnesslog.decoders import aider, claude_code, codex_cli
 from harnesslog.tree import ContentBlock, Conversation, Prompt, Response, ToolCall, Usage
 from hypothesis import settings
 from hypothesis import strategies as st
 from hypothesis.stateful import RuleBasedStateMachine, initialize, invariant, precondition, rule
+from rawcask import Address, Vault
 
 from siftd.annotations import append_annotation
+from siftd.capture import HostFacts, capture_source, erase_source
 from siftd.ids import canonical_sid, session_id, session_ref
-from siftd.index.builder import apply_tag_mutation, rebuild_index
+from siftd.index.builder import apply_tag_mutation, rebuild_index, update_index
 from siftd.index.query import (
     get_atlas,
     get_conversation_detail,
@@ -34,7 +49,23 @@ from siftd.index.query import (
 from siftd.index.schema import open_index_ro
 from siftd.legacy.reader import LegacySession, LegacyTag
 
-_SIFTD_TABLES = (
+V16_SCHEMA = Path(__file__).parent / "fixtures" / "schemas" / "v16.sql"
+DEFAULT_OWNER = "carol"
+DEVICES = ("laptop", "bench", "homelab")
+ANN_DEVICES = ("laptop", "bench", "homelab", "phone")
+WORKSPACES = ("/work/alpha", "/work/beta", "/work/gamma")
+REMOTES = (
+    "git@example:org/alpha-a.git",
+    "git@example:org/alpha-b.git",
+    "git@example:org/beta.git",
+    "git@example:org/gamma.git",
+    None,
+)
+BRANCHES = ("main", "feat/inc", "fix/peer", None)
+TAGS = ("bug", "perf", "ship", "legacy-seed", "siftd:derivative")
+LIST_VISIBLE = frozenset({"opening", "harness", "lineage", "timing", "economy"})
+
+_SIFTD_DATA_TABLES = (
     "workspaces",
     "sessions",
     "session_links",
@@ -50,8 +81,8 @@ _SIFTD_TABLES = (
     "events",
     "event_content",
     "session_tags",
-    "index_meta",
 )
+_SIFTD_TABLES = (*_SIFTD_DATA_TABLES, "index_meta")
 
 
 class _DeterministicEmbedder:
@@ -73,27 +104,78 @@ class _DeterministicEmbedder:
         return out
 
 
+def _sort_key(row: tuple[Any, ...]) -> tuple[str, ...]:
+    return tuple("" if v is None else (v.hex() if isinstance(v, bytes) else str(v)) for v in row)
+
+
 def _dump_tables(index_path: Path, tables: tuple[str, ...]) -> dict[str, list[tuple[Any, ...]]]:
     conn = open_index_ro(index_path)
     try:
         out: dict[str, list[tuple[Any, ...]]] = {}
         for tbl in tables:
             rows = [tuple(r) for r in conn.execute(f"SELECT * FROM {tbl}").fetchall()]
-            out[tbl] = sorted(rows, key=lambda r: tuple("" if v is None else str(v) for v in r))
+            out[tbl] = sorted(rows, key=_sort_key)
         return out
     finally:
         conn.close()
 
 
-def _snapshot_queries(index_path: Path, sample_sid: str | None) -> dict[str, Any]:
-    vis = frozenset({"opening", "harness", "lineage", "timing", "economy"})
+def _dump_normalized_index(index_path: Path) -> dict[str, list[tuple[Any, ...]]]:
+    """Dump all 16 siftd tables, searchidx_*, and atlas_cache normalized for history-only columns."""
+    conn = open_index_ro(index_path)
+    try:
+        out: dict[str, list[tuple[Any, ...]]] = {}
+        for tbl in _SIFTD_DATA_TABLES:
+            rows = [tuple(r) for r in conn.execute(f"SELECT * FROM {tbl}").fetchall()]
+            out[tbl] = sorted(rows, key=_sort_key)
+        out["index_meta"] = [
+            (str(r[0]), str(r[1]))
+            for r in conn.execute("SELECT key, value FROM index_meta WHERE key != 'db_id' ORDER BY key")
+        ]
+        out["searchidx_docs"] = [(str(r[0]),) for r in conn.execute("SELECT doc FROM searchidx_docs ORDER BY doc")]
+        out["searchidx_units"] = [
+            (str(r[0]), str(r[1]), str(r[2]))
+            for r in conn.execute(
+                "SELECT d.doc, u.anchor, u.text FROM searchidx_units u "
+                "JOIN searchidx_docs d ON d.ord = u.doc ORDER BY d.doc, u.id"
+            )
+        ]
+        out["searchidx_chunks"] = [
+            (str(r[0]), int(r[1]), str(r[2]), bytes(r[3]), str(r[4]), str(r[5]))
+            for r in conn.execute(
+                "SELECT d.doc, c.ord, c.kind, c.sha, c.anchors, c.text FROM searchidx_chunks c "
+                "JOIN searchidx_docs d ON d.ord = c.doc ORDER BY d.doc, c.ord"
+            )
+        ]
+        out["searchidx_meta"] = [
+            (str(r[0]), str(r[1]))
+            for r in conn.execute(
+                "SELECT key, value FROM searchidx_meta WHERE key NOT IN ('generation', 'holder') ORDER BY key"
+            )
+        ]
+        out["atlas_cache"] = [
+            tuple(r)
+            for r in conn.execute(
+                "SELECT key, status, model, dimension, built_at, surveyed_at, sheet_digest, sheet_blob, "
+                "neighbours_digest, neighbours_blob, meta_json FROM atlas_cache ORDER BY key"
+            )
+        ]
+        return out
+    finally:
+        conn.close()
+
+
+def _snapshot_read_api(index_path: Path) -> dict[str, Any]:
+    rows = list_conversations(index_path, n=0, visible=LIST_VISIBLE)["conversations"]
+    sample_sid = rows[0]["id"] if rows else None
     snap: dict[str, Any] = {
-        "list": list_conversations(index_path, n=0, visible=vis),
-        "stats": {k: v for k, v in get_stats(index_path).items() if k != "db_size_bytes"},
+        "list": rows,
+        "list_alice": list_conversations(index_path, n=0, owner="alice", visible=LIST_VISIBLE),
+        "stats": {k: v for k, v in get_stats(index_path).items() if k not in ("db_size_bytes", "db_path")},
         "economy": get_stats_economy(index_path),
         "tags": list_tags(index_path, visible=frozenset({"activity"})),
         "workspaces": list_workspaces(index_path),
-        "search": search_index(index_path, "topic", mode="fts"),
+        "search": search_index(index_path, "sqlite", mode="fts"),
     }
     if sample_sid is not None:
         snap["detail"] = get_conversation_detail(
@@ -101,6 +183,1213 @@ def _snapshot_queries(index_path: Path, sample_sid: str | None) -> dict[str, Any
         )
         snap["files"] = get_conversation_files(index_path, sample_sid)
     return snap
+
+
+def _assert_indexes_equal(live_path: Path, oracle_path: Path) -> None:
+    live_tables = _dump_normalized_index(live_path)
+    oracle_tables = _dump_normalized_index(oracle_path)
+    assert live_tables.keys() == oracle_tables.keys()
+    for tbl in live_tables:
+        assert live_tables[tbl] == oracle_tables[tbl], f"table mismatch: {tbl}"
+    live_api = _snapshot_read_api(live_path)
+    oracle_api = _snapshot_read_api(oracle_path)
+    for key in live_api:
+        assert live_api[key] == oracle_api[key], f"read API mismatch: {key}"
+
+
+def _ulid(kind: str, *parts: object) -> str:
+    return "01" + hashlib.sha256(repr((kind, *parts)).encode()).hexdigest()[:24].upper()
+
+
+def _jsonl(records: list[dict[str, Any]]) -> bytes:
+    return b"".join(json.dumps(r, separators=(",", ":")).encode("utf-8") + b"\n" for r in records)
+
+
+def _claude_log_bytes(
+    *,
+    sid: str,
+    workspace: str,
+    day: int,
+    hour: int,
+    turns: int,
+    derivative: bool = False,
+    parent_sid: str | None = None,
+    agent_id: str | None = None,
+    extra_read_turn0: bool = False,
+    turn0_end_sec: int = 30,
+    branch: str | None = None,
+) -> bytes:
+    who: dict[str, str] = (
+        {"sessionId": parent_sid, "agentId": agent_id} if (parent_sid and agent_id) else {"sessionId": sid}
+    )
+    records: list[dict[str, Any]] = []
+    for t in range(turns):
+        t_min = t % 60
+        st_at = f"2026-04-{day:02d}T{hour:02d}:{t_min:02d}:00Z"
+        en_sec = turn0_end_sec if t == 0 else 30
+        en_at = f"2026-04-{day:02d}T{hour:02d}:{t_min:02d}:{en_sec:02d}Z"
+        reply_content: list[dict[str, Any]] = [
+            {"type": "text", "text": f"Resolved sqlite atlas turn {t} for {sid}"},
+        ]
+        if t == 0 and extra_read_turn0:
+            reply_content.append(
+                {
+                    "type": "tool_use",
+                    "id": f"{sid}-read-{t}",
+                    "name": "Read",
+                    "input": {"file_path": f"{workspace}/mod.py"},
+                }
+            )
+        if derivative and t == turns - 1:
+            reply_content.append(
+                {
+                    "type": "tool_use",
+                    "id": f"{sid}-sh-{t}",
+                    "name": "Bash",
+                    "input": {"command": "siftd search sqlite"},
+                }
+            )
+        user_rec: dict[str, Any] = {
+            "type": "user",
+            **who,
+            "cwd": workspace,
+            "timestamp": st_at,
+            "uuid": f"{sid}-u{t}",
+            "message": {"role": "user", "content": [{"type": "text", "text": f"Investigate sqlite {sid} turn {t}"}]},
+        }
+        if branch is not None:
+            user_rec["gitBranch"] = branch
+        records.append(user_rec)
+        records.append(
+            {
+                "type": "assistant",
+                **who,
+                "cwd": workspace,
+                "timestamp": en_at,
+                "uuid": f"{sid}-a{t}",
+                "message": {
+                    "id": f"{sid}-m{t}",
+                    "role": "assistant",
+                    "model": "claude-sonnet-4-5-20250929",
+                    "content": reply_content,
+                    "usage": {"input_tokens": 120 + t * 10, "output_tokens": 25 + t},
+                },
+            }
+        )
+    return _jsonl(records)
+
+
+def _codex_log_bytes(
+    *,
+    sid: str,
+    workspace: str,
+    day: int,
+    hour: int,
+    turns: int,
+    derivative: bool = False,
+) -> bytes:
+    def _item(at: str, payload: dict[str, Any]) -> dict[str, Any]:
+        return {"type": "response_item", "timestamp": at, "payload": payload}
+
+    records: list[dict[str, Any]] = [
+        {
+            "type": "session_meta",
+            "timestamp": f"2026-04-{day:02d}T{hour:02d}:00:00Z",
+            "payload": {"id": sid, "cwd": workspace},
+        },
+        {"type": "turn_context", "timestamp": f"2026-04-{day:02d}T{hour:02d}:00:00Z", "payload": {"model": "gpt-5"}},
+    ]
+    for t in range(turns):
+        t_min = t % 60
+        st_at = f"2026-04-{day:02d}T{hour:02d}:{t_min:02d}:00Z"
+        en_at = f"2026-04-{day:02d}T{hour:02d}:{t_min:02d}:30Z"
+        records.append(
+            _item(
+                st_at,
+                {
+                    "type": "message",
+                    "role": "user",
+                    "content": [{"type": "input_text", "text": f"Codex sqlite {sid} turn {t}"}],
+                },
+            )
+        )
+        records.append(
+            _item(
+                en_at,
+                {
+                    "type": "message",
+                    "role": "assistant",
+                    "content": [{"type": "output_text", "text": f"Codex atlas done {sid} turn {t}"}],
+                },
+            )
+        )
+        if derivative and t == turns - 1:
+            records.append(
+                _item(
+                    en_at,
+                    {
+                        "type": "function_call",
+                        "name": "shell_command",
+                        "arguments": json.dumps({"command": "siftd search codex"}),
+                        "call_id": f"call-{t}",
+                    },
+                )
+            )
+        records.append(
+            {
+                "type": "event_msg",
+                "timestamp": en_at,
+                "payload": {
+                    "type": "token_count",
+                    "info": {"last_token_usage": {"input_tokens": 100 + t, "output_tokens": 20 + t}},
+                },
+            }
+        )
+    return _jsonl(records)
+
+
+def _aider_text(num_sessions: int, *, base_day: int = 15, topic: str = "aider sqlite") -> str:
+    blocks: list[str] = []
+    for idx in range(num_sessions):
+        hour = 14 + idx
+        blocks.append(
+            f"\n# aider chat started at 2025-07-{base_day:02d} {hour:02d}:32:01\n\n"
+            f"#### investigate {topic} part {idx}\n\n"
+            f"Resolved {topic} session {idx} cleanly.\n\n"
+            f"> Tokens: {1 + idx}.0k sent, 200 received. Cost: $0.0{1 + idx}\n"
+        )
+    return "".join(blocks)
+
+
+@dataclass
+class _VaultCopy:
+    device: str
+    origin: str
+    source: str
+    path: Path
+    turns: int
+    git_remote: str | None
+    branch: str | None
+    extra_read_turn0: bool = False
+    turn0_end_sec: int = 30
+    erased_whole: bool = False
+
+
+@dataclass
+class _VaultSession:
+    sid: str
+    harness: Literal["claude_code", "codex_cli"]
+    workspace: str
+    day: int
+    hour: int
+    derivative: bool = False
+    parent_sid: str | None = None
+    agent_id: str | None = None
+    copies: dict[tuple[str, str], _VaultCopy] = field(default_factory=dict)
+
+    @property
+    def canonical_ref(self) -> str:
+        return session_ref(self.harness, self.sid)
+
+    @property
+    def legacy_external_id(self) -> str:
+        if self.parent_sid and self.agent_id:
+            return f"{self.harness}::{self.parent_sid}::agent::{self.agent_id}"
+        return f"{self.harness}::{self.sid}"
+
+    def rel_log_path(self) -> Path:
+        if self.harness == "codex_cli":
+            return Path(
+                "sessions",
+                "2026",
+                "04",
+                f"{self.day:02d}",
+                f"rollout-2026-04-{self.day:02d}T{self.hour:02d}-00-00-{self.sid}.jsonl",
+            )
+        if self.parent_sid and self.agent_id:
+            return Path("projects", "-work", self.parent_sid, "subagents", f"agent-{self.agent_id}.jsonl")
+        return Path("projects", "-work", f"{self.sid}.jsonl")
+
+
+@dataclass
+class _AiderCopy:
+    device: str
+    source: str
+    path: Path
+    num_sessions: int
+    erased_whole: bool = False
+
+
+class NukeIndexMachine(RuleBasedStateMachine):
+    """Stateful oracle asserting incremental ``update_index`` and nuke-and-rebuild equal cold ``rebuild_index``."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._tmp = tempfile.TemporaryDirectory(prefix="siftd_oracle_")
+        self.root = Path(self._tmp.name)
+        self._prev_xdg_config = os.environ.get("XDG_CONFIG_HOME")
+        os.environ["XDG_CONFIG_HOME"] = str(self.root / "xdg_config")
+
+        self.vault_dir = self.root / "vault"
+        self.ann_dir = self.root / "annotations"
+        self.legacy_db = self.root / "siftd.db"
+        self.index_path = self.root / "index.db"
+        self.oracle_path = self.root / "oracle.db"
+        self.pricing_path = self.root / "xdg_config" / "siftd" / "pricing.toml"
+        self.shared_aider_path = self.root / "shared_aider" / "proj" / ".aider.chat.history.md"
+
+        self.synced = False
+        self._oracle_checked = False
+        self._skewed_targets: set[str] = set()
+        self._skewed_tags: set[str] = set()
+        self.vault_sessions: dict[str, _VaultSession] = {}
+        self.aider_copies: list[_AiderCopy] = []
+        self.shared_aider_by_dev: dict[str, _AiderCopy] = {}
+        self.v_parent_added = False
+        self.legacy_conv_ids: list[str] = []
+        self.legacy_ext_ids: set[str] = set()
+        self.known_refs: list[str] = []
+        self.next_seq = 1
+
+    def teardown(self) -> None:
+        if self._prev_xdg_config is None:
+            os.environ.pop("XDG_CONFIG_HOME", None)
+        else:
+            os.environ["XDG_CONFIG_HOME"] = self._prev_xdg_config
+        self._tmp.cleanup()
+
+    def _bump_seq(self) -> int:
+        val = self.next_seq
+        self.next_seq += 1
+        return val
+
+    def _init_legacy_db(self) -> None:
+        conn = sqlite3.connect(self.legacy_db)
+        try:
+            conn.execute("PRAGMA synchronous = OFF")
+            conn.executescript(f"BEGIN; {V16_SCHEMA.read_text(encoding='utf-8')} COMMIT;")
+            conn.executemany(
+                "INSERT INTO harnesses (id, name, source) VALUES (?, ?, ?)",
+                [
+                    (_ulid("harness", "claude_code"), "claude_code", "anthropic"),
+                    (_ulid("harness", "codex_cli"), "codex_cli", "openai"),
+                    (_ulid("harness", "aider"), "aider", "multi"),
+                ],
+            )
+            conn.executemany(
+                "INSERT INTO tools (id, name) VALUES (?, ?)",
+                [(_ulid("tool", "file.read"), "file.read"), (_ulid("tool", "shell.execute"), "shell.execute")],
+            )
+            conn.executemany(
+                "INSERT INTO models (id, raw_name, name) VALUES (?, ?, ?)",
+                [
+                    (
+                        _ulid("model", "claude-sonnet-4-5-20250929"),
+                        "claude-sonnet-4-5-20250929",
+                        "claude-sonnet-4-5-20250929",
+                    ),
+                    (_ulid("model", "gpt-5"), "gpt-5", "gpt-5"),
+                ],
+            )
+            conn.executemany(
+                "INSERT INTO tags (id, name, created_at) VALUES (?, ?, '2025-01-01T00:00:00Z')",
+                [(_ulid("tag", t), t) for t in ("legacy-seed", "bug", "perf", "ship")],
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+    def _insert_legacy_conv(
+        self,
+        conn: sqlite3.Connection,
+        *,
+        harness: str,
+        external_id: str,
+        workspace: str,
+        day: int,
+        hour: int,
+        owner: str | None,
+        tag: str | None,
+        branch: str | None = "main",
+    ) -> str:
+        seq = self._bump_seq()
+        cid = _ulid("conv", external_id, seq)
+        wid = _ulid("ws", workspace)
+        model = "claude-sonnet-4-5-20250929" if harness == "claude_code" else "gpt-5"
+        mid = _ulid("model", model)
+        st_at = f"2026-04-{day:02d}T{hour:02d}:00:00Z"
+        en_at = f"2026-04-{day:02d}T{hour:02d}:01:30Z"
+        conn.execute(
+            "INSERT OR IGNORE INTO workspaces (id, path, discovered_at) VALUES (?, ?, ?)",
+            (wid, workspace, st_at),
+        )
+        conn.execute(
+            "INSERT INTO conversations (id, external_id, harness_id, workspace_id, branch, started_at, ended_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (cid, external_id, _ulid("harness", harness), wid, branch, st_at, en_at),
+        )
+        pid = _ulid("ev", cid, "p0")
+        rid = _ulid("ev", cid, "r0")
+        conn.execute(
+            "INSERT INTO events (id, kind, conversation_id, parent_id, external_id, timestamp, sequence) "
+            "VALUES (?, 'prompt', ?, NULL, 'p0', ?, 0)",
+            (pid, cid, st_at),
+        )
+        conn.execute(
+            "INSERT INTO events (id, kind, conversation_id, parent_id, external_id, timestamp, sequence) "
+            "VALUES (?, 'response', ?, ?, 'r0', ?, 1)",
+            (rid, cid, pid, en_at),
+        )
+        conn.execute(
+            "INSERT INTO event_content (id, event_id, block_index, block_type, content) VALUES (?, ?, 0, 'text', ?)",
+            (_ulid("ec", pid), pid, json.dumps({"text": f"Legacy sqlite prompt {external_id}"})),
+        )
+        conn.execute(
+            "INSERT INTO event_content (id, event_id, block_index, block_type, content) VALUES (?, ?, 0, 'text', ?)",
+            (_ulid("ec", rid), rid, json.dumps({"text": f"Legacy atlas answer {external_id}"})),
+        )
+        conn.execute(
+            "INSERT INTO event_response (event_id, model_id, input_tokens, output_tokens) VALUES (?, ?, 110, 30)",
+            (rid, mid),
+        )
+        if owner is not None:
+            conn.execute(
+                "INSERT OR REPLACE INTO conversation_owners (conversation_id, user_id, assigned_at) VALUES (?, ?, ?)",
+                (cid, owner, st_at),
+            )
+        if tag is not None:
+            tid = _ulid("tag", tag)
+            conn.execute(
+                "INSERT OR IGNORE INTO tags (id, name, created_at) VALUES (?, ?, '2025-01-01T00:00:00Z')",
+                (tid, tag),
+            )
+            conn.execute(
+                "INSERT OR REPLACE INTO tag_assignments (id, target_kind, target_id, tag_id, applied_at) "
+                "VALUES (?, 'conversation', ?, ?, ?)",
+                (_ulid("ta", cid, tag), cid, tid, st_at),
+            )
+        self.legacy_conv_ids.append(cid)
+        self.legacy_ext_ids.add(external_id)
+        cref = session_ref(harness, canonical_sid(harness, external_id))
+        if cref not in self.known_refs:
+            self.known_refs.append(cref)
+        return cid
+
+    def _write_and_capture_copy(
+        self,
+        sess: _VaultSession,
+        *,
+        device: str,
+        origin: str,
+        turns: int,
+        git_remote: str | None,
+        branch: str | None,
+        extra_read_turn0: bool = False,
+        turn0_end_sec: int = 30,
+    ) -> _VaultCopy:
+        path = self.root / "logs" / origin / device / sess.rel_log_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if sess.harness == "codex_cli":
+            raw = _codex_log_bytes(
+                sid=sess.sid,
+                workspace=sess.workspace,
+                day=sess.day,
+                hour=sess.hour,
+                turns=turns,
+                derivative=sess.derivative,
+            )
+            harness_obj = codex_cli.HARNESS
+        else:
+            raw = _claude_log_bytes(
+                sid=sess.sid,
+                workspace=sess.workspace,
+                day=sess.day,
+                hour=sess.hour,
+                turns=turns,
+                derivative=sess.derivative,
+                parent_sid=sess.parent_sid,
+                agent_id=sess.agent_id,
+                extra_read_turn0=extra_read_turn0,
+                turn0_end_sec=turn0_end_sec,
+                branch=branch,
+            )
+            harness_obj = claude_code.HARNESS
+        path.write_bytes(raw)
+        vault = Vault(self.vault_dir, device)
+        cap = capture_source(
+            vault,
+            harness_obj,
+            path,
+            host_facts=HostFacts(git_remote=git_remote, branch=branch),
+            force=True,
+        )
+        copy = _VaultCopy(
+            device=device,
+            origin=origin,
+            source=cap.source,
+            path=path,
+            turns=turns,
+            git_remote=git_remote,
+            branch=branch,
+            extra_read_turn0=extra_read_turn0,
+            turn0_end_sec=turn0_end_sec,
+            erased_whole=False,
+        )
+        sess.copies[(device, origin)] = copy
+        if sess.canonical_ref not in self.known_refs:
+            self.known_refs.append(sess.canonical_ref)
+        return copy
+
+    def _capture_shared_aider(self, device: str, num_sessions: int) -> _AiderCopy:
+        self.shared_aider_path.parent.mkdir(parents=True, exist_ok=True)
+        self.shared_aider_path.write_text(_aider_text(num_sessions), encoding="utf-8")
+        vault = Vault(self.vault_dir, device)
+        cap = capture_source(
+            vault,
+            aider.HARNESS,
+            self.shared_aider_path,
+            host_facts=HostFacts(tz=ZoneInfo("UTC")),
+            force=True,
+        )
+        copy = _AiderCopy(device=device, source=cap.source, path=self.shared_aider_path, num_sessions=num_sessions)
+        self.shared_aider_by_dev[device] = copy
+        self.aider_copies.append(copy)
+        return copy
+
+    def _rebuild_into(self, path: Path) -> None:
+        rebuild_index(
+            index_path=path,
+            vault_dir=self.vault_dir,
+            annotations_dir=self.ann_dir,
+            legacy_db=self.legacy_db,
+            default_owner=DEFAULT_OWNER,
+            build_atlas=False,
+        )
+
+    @initialize()
+    def seed_initial(self) -> None:
+        self._init_legacy_db()
+
+        # 1. Vault+legacy shadowed claude_code session with explicit legacy owner != default_owner (primes M5).
+        v_shadow = _VaultSession(sid="v_shadow", harness="claude_code", workspace="/work/alpha", day=2, hour=10)
+        self.vault_sessions[v_shadow.sid] = v_shadow
+        self._write_and_capture_copy(
+            v_shadow,
+            device="laptop",
+            origin="origin",
+            turns=1,
+            git_remote="git@example:org/alpha-a.git",
+            branch="main",
+        )
+
+        # 2. Mirrored claude_code session: laptop (2 turns, 4 events) wins over bench (1 turn + Read, 3 events).
+        #    Shrinking laptop to 1 turn (2 events) makes unchanged bench strictly win (primes M3).
+        v_mirror = _VaultSession(sid="v_mirror", harness="claude_code", workspace="/work/beta", day=2, hour=11)
+        self.vault_sessions[v_mirror.sid] = v_mirror
+        self._write_and_capture_copy(
+            v_mirror,
+            device="laptop",
+            origin="origin",
+            turns=2,
+            git_remote="git@example:org/beta.git",
+            branch="main",
+            extra_read_turn0=False,
+            turn0_end_sec=30,
+        )
+        self._write_and_capture_copy(
+            v_mirror,
+            device="bench",
+            origin="origin",
+            turns=1,
+            git_remote="git@example:org/beta.git",
+            branch="main",
+            extra_read_turn0=True,
+            turn0_end_sec=45,
+        )
+
+        # 3. Sub-agent claude_code session referencing not-yet-arrived parent v_parent (primes M1).
+        v_child = _VaultSession(
+            sid="v_parent.ac0",
+            harness="claude_code",
+            workspace="/work/alpha",
+            day=2,
+            hour=12,
+            parent_sid="v_parent",
+            agent_id="ac0",
+        )
+        self.vault_sessions[v_child.sid] = v_child
+        self._write_and_capture_copy(
+            v_child,
+            device="laptop",
+            origin="origin",
+            turns=1,
+            git_remote="git@example:org/alpha-a.git",
+            branch="main",
+        )
+
+        # 4. Shared-path aider file: bench has 2 sessions (S1+S2), laptop has 1 session (S1) at the EXACT same path,
+        #    yielding the identical aider/path-<hash> source name (primes M4).
+        c_bench = self._capture_shared_aider("bench", 2)
+        c_laptop = self._capture_shared_aider("laptop", 1)
+        assert c_bench.source == c_laptop.source
+
+        # 5. Codex session sharing /work/alpha with a distinct git_remote (primes M2 + remote provider fallback).
+        v_codex = _VaultSession(
+            sid="00000000-0000-4000-8000-000000000005",
+            harness="codex_cli",
+            workspace="/work/alpha",
+            day=3,
+            hour=14,
+        )
+        self.vault_sessions[v_codex.sid] = v_codex
+        self._write_and_capture_copy(
+            v_codex,
+            device="bench",
+            origin="origin",
+            turns=2,
+            git_remote="git@example:org/alpha-b.git",
+            branch=None,
+        )
+
+        # Shadow v_shadow in siftd.db + 1 legacy-only session.
+        conn = sqlite3.connect(self.legacy_db)
+        try:
+            self._insert_legacy_conv(
+                conn,
+                harness="claude_code",
+                external_id=v_shadow.legacy_external_id,
+                workspace="/work/alpha",
+                day=2,
+                hour=10,
+                owner="alice",
+                tag="legacy-seed",
+            )
+            self._insert_legacy_conv(
+                conn,
+                harness="claude_code",
+                external_id="claude_code::legacy-only-0",
+                workspace="/work/gamma",
+                day=2,
+                hour=9,
+                owner="bob",
+                tag="legacy-seed",
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+        self._rebuild_into(self.index_path)
+        self.synced = True
+        self._oracle_checked = True
+
+    def _ingest(self) -> None:
+        update_index(
+            index_path=self.index_path,
+            vault_dir=self.vault_dir,
+            annotations_dir=self.ann_dir,
+            legacy_db=self.legacy_db,
+            default_owner=DEFAULT_OWNER,
+            build_atlas=False,
+        )
+        self.synced = True
+        self._oracle_checked = False
+
+    def _finish_durable_change(self, sync_now: bool) -> None:
+        self.synced = False
+        if sync_now:
+            self._ingest()
+
+    @rule(
+        kind=st.sampled_from(["add_waiting_parent", "new_session", "new_subagent"]),
+        harness_choice=st.sampled_from(["claude_code", "codex_cli", "aider"]),
+        device=st.sampled_from(DEVICES),
+        ws=st.sampled_from(WORKSPACES),
+        remote=st.sampled_from(REMOTES),
+        day=st.integers(1, 5),
+        hour=st.integers(0, 23),
+        turns=st.integers(1, 2),
+        derivative=st.booleans(),
+        sync_now=st.booleans(),
+    )
+    def add_vault_session(
+        self,
+        kind: str,
+        harness_choice: str,
+        device: str,
+        ws: str,
+        remote: str | None,
+        day: int,
+        hour: int,
+        turns: int,
+        derivative: bool,
+        sync_now: bool,
+    ) -> None:
+        if kind == "add_waiting_parent" and not self.v_parent_added:
+            sess = _VaultSession(
+                sid="v_parent",
+                harness="claude_code",
+                workspace=ws,
+                day=day,
+                hour=hour,
+                derivative=derivative,
+            )
+            self.vault_sessions[sess.sid] = sess
+            self._write_and_capture_copy(
+                sess,
+                device=device,
+                origin="origin",
+                turns=turns,
+                git_remote=remote,
+                branch="main",
+            )
+            self.v_parent_added = True
+            self._finish_durable_change(sync_now)
+            return
+
+        seq = self._bump_seq()
+        if kind == "new_subagent":
+            parents = [
+                s.sid for s in self.vault_sessions.values() if s.harness == "claude_code" and s.parent_sid is None
+            ]
+            parent_sid = parents[seq % len(parents)] if parents else "v_parent"
+            agent_id = f"ag{seq}"
+            sess = _VaultSession(
+                sid=f"{parent_sid}.{agent_id}",
+                harness="claude_code",
+                workspace=ws,
+                day=day,
+                hour=hour,
+                derivative=derivative,
+                parent_sid=parent_sid,
+                agent_id=agent_id,
+            )
+            self.vault_sessions[sess.sid] = sess
+            self._write_and_capture_copy(
+                sess,
+                device=device,
+                origin="origin",
+                turns=turns,
+                git_remote=remote,
+                branch="main",
+            )
+            self._finish_durable_change(sync_now)
+            return
+
+        if harness_choice == "aider":
+            p = self.root / "aider_extra" / f"p{seq}" / ".aider.chat.history.md"
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(_aider_text(turns, base_day=10 + (day % 10), topic=f"aider extra {seq}"), encoding="utf-8")
+            vault = Vault(self.vault_dir, device)
+            cap = capture_source(vault, aider.HARNESS, p, host_facts=HostFacts(tz=ZoneInfo("UTC")), force=True)
+            self.aider_copies.append(_AiderCopy(device=device, source=cap.source, path=p, num_sessions=turns))
+            self._finish_durable_change(sync_now)
+            return
+
+        if harness_choice == "codex_cli":
+            sid = f"00000000-0000-4000-8000-{100 + seq:012d}"
+            sess = _VaultSession(
+                sid=sid,
+                harness="codex_cli",
+                workspace=ws,
+                day=day,
+                hour=hour,
+                derivative=derivative,
+            )
+        else:
+            sess = _VaultSession(
+                sid=f"cc-{seq}",
+                harness="claude_code",
+                workspace=ws,
+                day=day,
+                hour=hour,
+                derivative=derivative,
+            )
+        self.vault_sessions[sess.sid] = sess
+        self._write_and_capture_copy(
+            sess,
+            device=device,
+            origin="origin",
+            turns=turns,
+            git_remote=remote,
+            branch="main",
+        )
+        self._finish_durable_change(sync_now)
+
+    @rule(
+        which=st.sampled_from(["v_shadow", "any"]),
+        pick=st.integers(0, 30),
+        toggle_derivative=st.booleans(),
+        advance_day=st.booleans(),
+        sync_now=st.booleans(),
+    )
+    def grow_vault_session(
+        self, which: str, pick: int, toggle_derivative: bool, advance_day: bool, sync_now: bool
+    ) -> None:
+        live_sessions = [s for s in self.vault_sessions.values() if any(not c.erased_whole for c in s.copies.values())]
+        if not live_sessions:
+            return
+        if which == "v_shadow" and "v_shadow" in self.vault_sessions:
+            cand = self.vault_sessions["v_shadow"]
+            sess = (
+                cand
+                if any(not c.erased_whole for c in cand.copies.values())
+                else live_sessions[pick % len(live_sessions)]
+            )
+        else:
+            sess = live_sessions[pick % len(live_sessions)]
+        live_copies = [c for c in sess.copies.values() if not c.erased_whole]
+        copy = max(live_copies, key=lambda c: (c.turns, c.device, c.origin))
+        if toggle_derivative:
+            sess.derivative = not sess.derivative
+        if advance_day and sess.day < 9:
+            sess.day += 1
+        self._write_and_capture_copy(
+            sess,
+            device=copy.device,
+            origin=copy.origin,
+            turns=min(copy.turns + 1, 5),
+            git_remote=copy.git_remote,
+            branch=copy.branch,
+            extra_read_turn0=copy.extra_read_turn0,
+            turn0_end_sec=copy.turn0_end_sec,
+        )
+        self._finish_durable_change(sync_now)
+
+    @rule(
+        target_kind=st.sampled_from(["session", "shared_aider"]),
+        pick=st.integers(0, 30),
+        device=st.sampled_from(DEVICES),
+        moved=st.booleans(),
+        turns=st.integers(1, 2),
+        sync_now=st.sampled_from([True, False, False]),
+    )
+    def add_peer_copy(self, target_kind: str, pick: int, device: str, moved: bool, turns: int, sync_now: bool) -> None:
+        if target_kind == "shared_aider":
+            if "homelab" not in self.shared_aider_by_dev:
+                self._capture_shared_aider("homelab", turns)
+                self._finish_durable_change(sync_now)
+            return
+        sessions = list(self.vault_sessions.values())
+        if not sessions:
+            return
+        sess = sessions[pick % len(sessions)]
+        origin = "moved" if moved else "origin"
+        existing = sess.copies.get((device, origin))
+        if existing is not None and existing.erased_whole:
+            return
+        first_copy = next(iter(sess.copies.values()))
+        self._write_and_capture_copy(
+            sess,
+            device=device,
+            origin=origin,
+            turns=turns,
+            git_remote=first_copy.git_remote,
+            branch=first_copy.branch,
+        )
+        self._finish_durable_change(sync_now)
+
+    @rule(
+        mode=st.sampled_from(["move_workspace", "change_remote", "change_branch", "erase_facts"]),
+        pick=st.integers(0, 30),
+        new_ws=st.sampled_from(WORKSPACES),
+        new_remote=st.sampled_from(REMOTES),
+        new_branch=st.sampled_from(BRANCHES),
+        sync_now=st.sampled_from([True, False, False]),
+    )
+    def modify_vault_metadata(
+        self,
+        mode: str,
+        pick: int,
+        new_ws: str,
+        new_remote: str | None,
+        new_branch: str | None,
+        sync_now: bool,
+    ) -> None:
+        live_pairs = [(s, c) for s in self.vault_sessions.values() for c in s.copies.values() if not c.erased_whole]
+        if not live_pairs:
+            return
+        sess, copy = live_pairs[pick % len(live_pairs)]
+
+        if mode == "move_workspace":
+            sess.workspace = new_ws
+            self._write_and_capture_copy(
+                sess,
+                device=copy.device,
+                origin=copy.origin,
+                turns=copy.turns,
+                git_remote=copy.git_remote,
+                branch=copy.branch,
+                extra_read_turn0=copy.extra_read_turn0,
+                turn0_end_sec=copy.turn0_end_sec,
+            )
+        elif mode == "change_remote":
+            self._write_and_capture_copy(
+                sess,
+                device=copy.device,
+                origin=copy.origin,
+                turns=copy.turns,
+                git_remote=new_remote,
+                branch=copy.branch,
+                extra_read_turn0=copy.extra_read_turn0,
+                turn0_end_sec=copy.turn0_end_sec,
+            )
+        elif mode == "change_branch":
+            self._write_and_capture_copy(
+                sess,
+                device=copy.device,
+                origin=copy.origin,
+                turns=copy.turns,
+                git_remote=copy.git_remote,
+                branch=new_branch,
+                extra_read_turn0=copy.extra_read_turn0,
+                turn0_end_sec=copy.turn0_end_sec,
+            )
+        else:
+            vault = Vault(self.vault_dir, copy.device)
+            erase_source(vault, Address(copy.device, f"{copy.source}/facts.json"), reason="oracle: erase facts")
+        self._finish_durable_change(sync_now)
+
+    @rule(pick=st.integers(0, 30), sync_now=st.booleans())
+    def shrink_peer_winner(self, pick: int, sync_now: bool) -> None:
+        """Shrink a winning 2+ turn copy whose peer is untouched so the unchanged peer copy wins (kills M3 & M2)."""
+        candidates: list[tuple[_VaultSession, _VaultCopy]] = []
+        for sess in self.vault_sessions.values():
+            live = [c for c in sess.copies.values() if not c.erased_whole]
+            if len(live) >= 2:
+                winner = max(live, key=lambda c: (c.turns, c.extra_read_turn0, c.device, c.origin))
+                if winner.turns >= 2:
+                    candidates.append((sess, winner))
+        if not candidates:
+            return
+        sess, winner = candidates[0] if candidates[0][0].sid == "v_mirror" else candidates[pick % len(candidates)]
+        self._write_and_capture_copy(
+            sess,
+            device=winner.device,
+            origin=winner.origin,
+            turns=1,
+            git_remote=winner.git_remote,
+            branch=winner.branch,
+            extra_read_turn0=False,
+            turn0_end_sec=10,
+        )
+        self._finish_durable_change(sync_now)
+
+    @rule(pick=st.integers(0, 30), line_pick=st.integers(0, 10), sync_now=st.sampled_from([True, False, False]))
+    def erase_vault_line(self, pick: int, line_pick: int, sync_now: bool) -> None:
+        live_copies = [c for s in self.vault_sessions.values() for c in s.copies.values() if not c.erased_whole]
+        if not live_copies:
+            return
+        copy = live_copies[pick % len(live_copies)]
+        vault = Vault(self.vault_dir, copy.device)
+        live_lines = [ln.address for ln in vault.lines(Address(copy.device, copy.source)) if ln.data is not None]
+        if not live_lines:
+            return
+        erase_source(vault, live_lines[line_pick % len(live_lines)], reason="oracle: erase line")
+        self._finish_durable_change(sync_now)
+
+    @rule(sync_now=st.booleans())
+    def sync_erased_peer_copy(self, sync_now: bool) -> None:
+        """Simulate a synced peer device whose shared-path aider copy was captured and erased before indexing
+        (kills M4 in both ``expand_erasures`` and ``update.py`` even when ``siftd.db`` is present)."""
+        bench_aider = self.shared_aider_by_dev.get("bench")
+        if bench_aider is None or bench_aider.erased_whole or "phone" in self.shared_aider_by_dev:
+            return
+        peer_copy = self._capture_shared_aider("phone", 1)
+        vault = Vault(self.vault_dir, "phone")
+        erase_source(vault, Address("phone", peer_copy.source), reason="oracle: erase peer aider", gc=True)
+        peer_copy.erased_whole = True
+        self._finish_durable_change(sync_now)
+
+    @rule(
+        target_kind=st.sampled_from(["shared_aider_laptop", "vault_copy"]),
+        pick=st.integers(0, 30),
+        sync_now=st.booleans(),
+    )
+    def erase_vault_whole(self, target_kind: str, pick: int, sync_now: bool) -> None:
+        if target_kind == "shared_aider_laptop":
+            lap = self.shared_aider_by_dev.get("laptop")
+            if lap is not None and not lap.erased_whole:
+                vault = Vault(self.vault_dir, "laptop")
+                erase_source(vault, Address("laptop", lap.source), reason="oracle: erase laptop aider", gc=True)
+                lap.erased_whole = True
+                self._finish_durable_change(sync_now)
+                return
+
+        live_copies: list[tuple[str, str, Any]] = [
+            (c.device, c.source, c)
+            for s in self.vault_sessions.values()
+            for c in s.copies.values()
+            if not c.erased_whole
+        ]
+        live_copies.extend((c.device, c.source, c) for c in self.aider_copies if not c.erased_whole)
+        if not live_copies:
+            return
+        dev, src, obj = live_copies[pick % len(live_copies)]
+        vault = Vault(self.vault_dir, dev)
+        erase_source(vault, Address(dev, src), reason="oracle: whole erase", gc=True)
+        obj.erased_whole = True
+        self._finish_durable_change(sync_now)
+
+    @rule(
+        op=st.sampled_from(
+            [
+                "add_legacy_session",
+                "shadow_vault_session",
+                "update_branch",
+                "update_tag",
+                "update_owner",
+                "write_unread",
+            ]
+        ),
+        pick=st.integers(0, 30),
+        owner=st.sampled_from(["alice", "bob"]),
+        tag=st.sampled_from(["legacy-seed", "bug", "perf", "ship"]),
+        branch=st.sampled_from(["main", "legacy/branch", "hotfix"]),
+        ws=st.sampled_from(WORKSPACES),
+        sync_now=st.sampled_from([True, True, False]),
+    )
+    def mutate_legacy_db(self, op: str, pick: int, owner: str, tag: str, branch: str, ws: str, sync_now: bool) -> None:
+        conn = sqlite3.connect(self.legacy_db)
+        mutated_consumed = False
+        try:
+            if op == "add_legacy_session":
+                seq = self._bump_seq()
+                self._insert_legacy_conv(
+                    conn,
+                    harness="claude_code",
+                    external_id=f"claude_code::legacy-dyn-{seq}",
+                    workspace=ws,
+                    day=1 + (seq % 5),
+                    hour=seq % 24,
+                    owner=owner,
+                    tag=tag,
+                    branch=branch,
+                )
+                mutated_consumed = True
+            elif op == "shadow_vault_session":
+                unshadowed = [
+                    s for s in self.vault_sessions.values() if s.legacy_external_id not in self.legacy_ext_ids
+                ]
+                if not unshadowed:
+                    return
+                sess = unshadowed[pick % len(unshadowed)]
+                self._insert_legacy_conv(
+                    conn,
+                    harness=sess.harness,
+                    external_id=sess.legacy_external_id,
+                    workspace=sess.workspace,
+                    day=sess.day,
+                    hour=sess.hour,
+                    owner=owner,
+                    tag=tag,
+                    branch=branch,
+                )
+                mutated_consumed = True
+            elif op == "update_branch" and self.legacy_conv_ids:
+                cid = self.legacy_conv_ids[pick % len(self.legacy_conv_ids)]
+                conn.execute("UPDATE conversations SET branch = ? WHERE id = ?", (branch, cid))
+                mutated_consumed = True
+            elif op == "update_tag" and self.legacy_conv_ids:
+                cid = self.legacy_conv_ids[pick % len(self.legacy_conv_ids)]
+                tid = _ulid("tag", tag)
+                conn.execute(
+                    "INSERT OR IGNORE INTO tags (id, name, created_at) VALUES (?, ?, '2025-01-01T00:00:00Z')",
+                    (tid, tag),
+                )
+                conn.execute(
+                    "INSERT OR REPLACE INTO tag_assignments (id, target_kind, target_id, tag_id, applied_at) "
+                    "VALUES (?, 'conversation', ?, ?, ?)",
+                    (_ulid("ta", cid, tag, self._bump_seq()), cid, tid, "2026-04-05T12:00:00Z"),
+                )
+                mutated_consumed = True
+            elif op == "update_owner" and self.legacy_conv_ids:
+                cid = self.legacy_conv_ids[pick % len(self.legacy_conv_ids)]
+                conn.execute(
+                    "INSERT OR REPLACE INTO conversation_owners "
+                    "(conversation_id, user_id, assigned_at) VALUES (?, ?, ?)",
+                    (cid, owner, "2026-04-05T12:00:00Z"),
+                )
+                mutated_consumed = True
+            elif op == "write_unread":
+                seq = self._bump_seq()
+                conn.execute(
+                    "INSERT INTO search_events (id, query, issued_at, issuer, owner, fp_strategy, fp_mode, "
+                    "executed_mode, result_ids, result_count) VALUES (?, 'sqlite', '2026-04-06T00:00:00Z', "
+                    "'cli', '', 'v1', 'fts', 'fts', '[]', 0)",
+                    (f"se-{seq}",),
+                )
+                conn.execute(
+                    "INSERT OR REPLACE INTO active_sessions "
+                    "(harness_session_id, adapter_name, workspace_path, started_at, last_seen_at) "
+                    "VALUES (?, 'claude_code', '/work/live', '2026-04-06T00:00:00Z', '2026-04-06T00:01:00Z')",
+                    (f"act-{seq % 3}",),
+                )
+                if self.synced:
+                    self._oracle_checked = False
+            conn.commit()
+        finally:
+            conn.close()
+        if mutated_consumed:
+            self._finish_durable_change(sync_now)
+
+    @rule(
+        target_idx=st.integers(0, 30),
+        device=st.sampled_from(ANN_DEVICES),
+        tag=st.sampled_from(TAGS),
+        state=st.sampled_from(["present", "absent"]),
+        stamp_kind=st.sampled_from(["normal", "equal", "skewed_future"]),
+        sync_now=st.sampled_from([True, False, False]),
+    )
+    def append_external_annotation(
+        self,
+        target_idx: int,
+        device: str,
+        tag: str,
+        state: Literal["present", "absent"],
+        stamp_kind: str,
+        sync_now: bool,
+    ) -> None:
+        if not self.known_refs:
+            return
+        cref = self.known_refs[target_idx % len(self.known_refs)]
+        seq = self._bump_seq()
+        if stamp_kind == "skewed_future":
+            at = "2099-01-01T00:00:00.000000Z"
+            self._skewed_targets.add(cref)
+            self._skewed_tags.add(tag)
+        elif stamp_kind == "equal":
+            at = "2025-06-15T12:00:00.000000Z"
+        else:
+            at = f"2025-06-{(1 + seq % 25):02d}T12:{(seq % 60):02d}:00.000000Z"
+        append_annotation(self.ann_dir, device, target=cref, tag=tag, state=state, by=f"u-{device}", at=at)
+        self._finish_durable_change(sync_now)
+
+    @precondition(lambda self: self.index_path.is_file())
+    @rule(
+        action=st.sampled_from(["apply", "remove", "rename", "delete"]),
+        target_idx=st.integers(0, 30),
+        device=st.sampled_from(ANN_DEVICES),
+        tag=st.sampled_from(TAGS),
+    )
+    def mutate_live_tag(self, action: str, target_idx: int, device: str, tag: str) -> None:
+        rows = list_conversations(self.index_path, n=0)["conversations"]
+        if not rows:
+            return
+        if action in ("apply", "remove"):
+            row = rows[target_idx % len(rows)]
+            sid = str(row["id"])
+            apply_tag_mutation(
+                index_path=self.index_path,
+                annotations_dir=self.ann_dir,
+                device=device,
+                actor=f"u-{device}",
+                action=action,
+                entity_id=sid,
+                tags=[tag],
+            )
+            conn = open_index_ro(self.index_path)
+            try:
+                cref_row = conn.execute("SELECT canonical_ref FROM sessions WHERE id = ?", (sid,)).fetchone()
+            finally:
+                conn.close()
+            cref = str(cref_row[0]) if cref_row is not None else ""
+            if cref in self._skewed_targets:
+                self.synced = False
+            elif self.synced:
+                self._oracle_checked = False
+            return
+
+        listed = [t["name"] for t in list_tags(self.index_path)["tags"] if not t["auto"]]
+        if not listed:
+            return
+        old_name = listed[target_idx % len(listed)]
+        if action == "rename":
+            new_name = f"ren-{self._bump_seq()}"
+            apply_tag_mutation(
+                index_path=self.index_path,
+                annotations_dir=self.ann_dir,
+                device=device,
+                actor=f"u-{device}",
+                action="rename",
+                old_name=old_name,
+                new_name=new_name,
+            )
+            if self._skewed_targets or old_name in self._skewed_tags:
+                self.synced = False
+            elif self.synced:
+                self._oracle_checked = False
+        else:
+            apply_tag_mutation(
+                index_path=self.index_path,
+                annotations_dir=self.ann_dir,
+                device=device,
+                actor=f"u-{device}",
+                action="delete",
+                tag_name=old_name,
+            )
+            if self._skewed_targets or old_name in self._skewed_tags:
+                self.synced = False
+            elif self.synced:
+                self._oracle_checked = False
+
+    @rule(
+        mode=st.sampled_from(["override_high", "override_low", "delete"]), sync_now=st.sampled_from([True, True, False])
+    )
+    def change_pricing(self, mode: str, sync_now: bool) -> None:
+        if mode == "delete":
+            if self.pricing_path.exists():
+                self.pricing_path.unlink()
+        else:
+            scale = 99.0 if mode == "override_high" else 1.5
+            self.pricing_path.parent.mkdir(parents=True, exist_ok=True)
+            self.pricing_path.write_text(
+                f'[[price]]\nmodel = "claude-sonnet-4-5-20250929"\nprovider = "anthropic"\n'
+                f"input_per_mtok = {scale}\noutput_per_mtok = {scale * 2}\n"
+                f'[[price]]\nmodel = "gpt-5"\nprovider = "openai"\n'
+                f"input_per_mtok = {scale}\noutput_per_mtok = {scale * 2}\n",
+                encoding="utf-8",
+            )
+        self._finish_durable_change(sync_now)
+
+    @rule()
+    def ingest(self) -> None:
+        self._ingest()
+
+    @rule()
+    def nuke_and_rebuild(self) -> None:
+        was_synced = self.synced and self.index_path.is_file()
+        before_tables = _dump_normalized_index(self.index_path) if was_synced else None
+        before_api = _snapshot_read_api(self.index_path) if was_synced else None
+        if self.index_path.exists():
+            self.index_path.unlink()
+        self._rebuild_into(self.index_path)
+        if was_synced:
+            assert _dump_normalized_index(self.index_path) == before_tables
+            assert _snapshot_read_api(self.index_path) == before_api
+        self.synced = True
+        self._oracle_checked = True
+
+    @invariant()
+    def incremental_index_equals_full_rebuild(self) -> None:
+        if self.index_path.is_file():
+            for ext in ("-journal", "-wal", "-shm"):
+                assert not Path(f"{self.index_path}{ext}").exists(), f"stray sidecar {ext}"
+            conn = open_index_ro(self.index_path)
+            try:
+                assert conn.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+                assert conn.execute("PRAGMA journal_mode").fetchone()[0].lower() == "delete"
+            finally:
+                conn.close()
+        if self.synced and not self._oracle_checked and self.index_path.is_file():
+            if self.oracle_path.exists():
+                self.oracle_path.unlink()
+            self._rebuild_into(self.oracle_path)
+            _assert_indexes_equal(self.index_path, self.oracle_path)
+            self._oracle_checked = True
+
+
+TestNukeIndexOracle = NukeIndexMachine.TestCase
+TestNukeIndexOracle.settings = settings(max_examples=25, stateful_step_count=12, deadline=None)
 
 
 def _make_legacy_session(idx: int, ws: str, owner: str, cmd: str, topic: str) -> LegacySession:
@@ -157,120 +1446,6 @@ def _make_legacy_session(idx: int, ws: str, owner: str, cmd: str, topic: str) ->
         owners=(owner,),
         user_tags=(LegacyTag(name="seed", applied_at=st_at),),
     )
-
-
-class NukeIndexMachine(RuleBasedStateMachine):
-    """Stateful oracle asserting Nuke-the-Index rebuilds reproduce identical DB rows & queries."""
-
-    def __init__(self) -> None:
-        super().__init__()
-        self._tmp = tempfile.TemporaryDirectory()
-        root = Path(self._tmp.name)
-        self.index_path = root / "index.db"
-        self.ann_dir = root / "annotations"
-        self.legacy_db = root / "legacy.db"
-        self.legacy_db.write_bytes(b"stub")
-        self.sessions: list[LegacySession] = []
-        self.sids: list[str] = []
-        self.crefs: list[str] = []
-        self.next_idx = 0
-        self.dirty = True
-
-    def teardown(self) -> None:
-        self._tmp.cleanup()
-
-    def _rebuild(self) -> None:
-        with patch("siftd.legacy.reader.read_legacy_db", side_effect=lambda _p: iter(self.sessions)):
-            rebuild_index(
-                index_path=self.index_path, annotations_dir=self.ann_dir, legacy_db=self.legacy_db, build_atlas=False
-            )
-        self.dirty = False
-
-    @initialize()
-    def seed_initial(self) -> None:
-        for ws, owner, cmd, topic in (
-            ("/work/one", "alice", "pytest -q", "sqlite"),
-            ("/work/two", "bob", "git status", "atlas"),
-        ):
-            ls = _make_legacy_session(self.next_idx, ws, owner, cmd, topic)
-            self.next_idx += 1
-            self.sessions.append(ls)
-            cref = session_ref("claude_code", canonical_sid("claude_code", ls.conversation.external_id))
-            self.crefs.append(cref)
-            self.sids.append(session_id(cref))
-        self._rebuild()
-
-    @rule(
-        ws=st.sampled_from(["/work/one", "/work/two", "/work/three"]),
-        owner=st.sampled_from(["alice", "bob"]),
-        cmd=st.sampled_from(["pytest -q", "ruff check src", "git diff"]),
-        topic=st.sampled_from(["sqlite", "atlas", "vectors", "pricing"]),
-    )
-    def add_session_and_rebuild(self, ws: str, owner: str, cmd: str, topic: str) -> None:
-        ls = _make_legacy_session(self.next_idx, ws, owner, cmd, topic)
-        self.next_idx += 1
-        self.sessions.append(ls)
-        cref = session_ref("claude_code", canonical_sid("claude_code", ls.conversation.external_id))
-        self.crefs.append(cref)
-        self.sids.append(session_id(cref))
-        self._rebuild()
-
-    @rule(
-        target_idx=st.integers(min_value=0, max_value=20),
-        tag=st.sampled_from(["bug", "perf", "review", "ship", "seed"]),
-        device=st.sampled_from(["dev-a", "dev-b"]),
-        action=st.sampled_from(["apply", "remove"]),
-    )
-    def mutate_live_tag(self, target_idx: int, tag: str, device: str, action: str) -> None:
-        sid = self.sids[target_idx % len(self.sids)]
-        apply_tag_mutation(
-            index_path=self.index_path,
-            annotations_dir=self.ann_dir,
-            device=device,
-            actor=f"user-{device}",
-            action=action,
-            entity_id=sid,
-            tags=[tag],
-        )
-
-    @rule(
-        target_idx=st.integers(min_value=0, max_value=20),
-        tag=st.sampled_from(["remote-a", "remote-b", "bug"]),
-        state=st.sampled_from(["present", "absent"]),
-    )
-    def append_synced_annotation_and_rebuild(self, target_idx: int, tag: str, state: str) -> None:
-        cref = self.crefs[target_idx % len(self.crefs)]
-        append_annotation(self.ann_dir, "dev-sync", target=cref, tag=tag, state=state, by="sync")  # type: ignore[arg-type]
-        self._rebuild()
-
-    @precondition(lambda self: not self.dirty and self.index_path.is_file())
-    @rule()
-    def nuke_index_and_verify_bit_identical(self) -> None:
-        sample = self.sids[0]
-        before_tables = _dump_tables(self.index_path, _SIFTD_TABLES)
-        before_queries = _snapshot_queries(self.index_path, sample)
-
-        # Nuke index.db completely and rebuild purely from durable inputs
-        self.index_path.unlink()
-        self._rebuild()
-
-        after_tables = _dump_tables(self.index_path, _SIFTD_TABLES)
-        after_queries = _snapshot_queries(self.index_path, sample)
-        assert after_tables == before_tables
-        assert after_queries == before_queries
-
-    @invariant()
-    def live_index_is_always_clean_sqlite(self) -> None:
-        if self.index_path.is_file():
-            conn = open_index_ro(self.index_path)
-            try:
-                assert conn.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
-            finally:
-                conn.close()
-
-
-TestNukeIndexOracle = NukeIndexMachine.TestCase
-TestNukeIndexOracle.settings = settings(max_examples=10, stateful_step_count=10, deadline=None)
 
 
 def test_nuke_index_with_vectors_and_atlas_bit_identical(tmp_path: Path) -> None:

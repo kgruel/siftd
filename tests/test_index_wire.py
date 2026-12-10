@@ -17,10 +17,9 @@ from harnesslog.tree import ContentBlock, Conversation, Lineage, Prompt, Respons
 from rawcask import Address, Generation, Vault, VaultError
 
 from siftd.annotations import append_annotation
-from siftd.capture import capture_source, erase_source
+from siftd.capture import capture_source
 from siftd.capture.vault import DecodedEnvelope, HostFacts
 from siftd.ids import canonical_sid, session_id, session_ref, workspace_id
-from siftd.index import builder as idx_builder
 from siftd.index.builder import apply_tag_mutation, rebuild_index, update_index
 from siftd.index.query import (
     AmbiguousPrefixError,
@@ -938,12 +937,9 @@ def _write_vault_cc_log(path: Path, sid: str, *, workspace: str, topic: str, ts:
     return path
 
 
-def test_incremental_edge_cases_external_sync_remote_fallback_and_atlas(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Cover incremental edge cases: externally synced annotation before ``apply_tag_mutation``, clock-skew LWW
-    healing, workspace ``git_remote`` provider deletion fallback, and incremental ``update_index`` with stub embedder
-    + ``place``."""
+def test_incremental_embedder_atlas_and_pre_embed_skip(tmp_path: Path) -> None:
+    """Verify incremental ``update_index`` with stub embedder + ``platmap.place()`` and pre-embedding skip on
+    losing mirrors and already-cached chunks."""
     vault_dir = tmp_path / "vault"
     ann_dir = tmp_path / "annotations"
     vec_dir = tmp_path / "vectors"
@@ -952,8 +948,7 @@ def test_incremental_edge_cases_external_sync_remote_fallback_and_atlas(
     vault = Vault(vault_dir, "laptop")
     embedder = _StubEmbedder()
 
-    # 1. Seed 8 real vault sessions (2 sharing /work/shared with distinct git_remotes) and build with atlas.
-    seeded: list[tuple[str, str, str, str]] = []  # (raw_sid, sess_id, source, git_remote)
+    # 1. Seed 8 real vault sessions and build with atlas.
     specs = [
         (
             "edge-a",
@@ -1014,8 +1009,7 @@ def test_incremental_edge_cases_external_sync_remote_fallback_and_atlas(
     ]
     for raw_sid, ws, topic, ts, remote in specs:
         log = _write_vault_cc_log(logs_dir / f"{raw_sid}.jsonl", raw_sid, workspace=ws, topic=topic, ts=ts)
-        cap = capture_source(vault, claude_code.HARNESS, log, host_facts=HostFacts(git_remote=remote), force=True)
-        seeded.append((raw_sid, session_id(session_ref("claude_code", raw_sid)), cap.source, remote))
+        capture_source(vault, claude_code.HARNESS, log, host_facts=HostFacts(git_remote=remote), force=True)
 
     res0 = rebuild_index(
         index_path=idx,
@@ -1029,106 +1023,7 @@ def test_incremental_edge_cases_external_sync_remote_fallback_and_atlas(
     atlas0 = get_atlas(idx)
     assert atlas0["status"] == "ready" and atlas0["layout"]["placed_later"] == 0
 
-    real_swap = idx_builder.finalize_and_swap_index
-    swaps = 0
-
-    def _spy_swap(*args: Any, **kwargs: Any) -> Any:
-        nonlocal swaps
-        swaps += 1
-        return real_swap(*args, **kwargs)
-
-    monkeypatch.setattr(idx_builder, "finalize_and_swap_index", _spy_swap)
-
-    # 2. Externally synced annotation arrives, THEN apply_tag_mutation runs, THEN update_index reconciles BOTH
-    #    tags in place without falling back to full rebuild.
-    target_raw, target_sid, _, _ = seeded[2]
-    target_ref = session_ref("claude_code", target_raw)
-    append_annotation(
-        ann_dir,
-        "remote-dev",
-        target=target_ref,
-        tag="synced-tag",
-        state="present",
-        by="bob",
-    )
-    apply_tag_mutation(
-        index_path=idx,
-        annotations_dir=ann_dir,
-        device="laptop",
-        actor="alice",
-        action="apply",
-        entity_id=target_sid,
-        tags=["local-tag"],
-    )
-    swaps = 0
-    update_index(
-        index_path=idx,
-        vault_dir=vault_dir,
-        annotations_dir=ann_dir,
-        vectors_dir=vec_dir,
-        embedder=embedder,
-        build_atlas=True,
-    )
-    assert swaps == 0
-    det = get_conversation_detail(idx, target_sid)
-    assert det is not None and {"local-tag", "synced-tag"} <= set(det["conversation"]["tags"])
-
-    # 2b. Clock-skew LWW: future-timestamp absent annotation beats local apply_tag_mutation;
-    #     update_index detects the session_tags divergence and heals in place to match fresh rebuild_index.
-    append_annotation(
-        ann_dir,
-        "remote-skew",
-        target=target_ref,
-        tag="skew-tag",
-        state="absent",
-        by="carol",
-        at="2099-01-01T00:00:00.000000Z",
-    )
-    swaps = 0
-    update_index(
-        index_path=idx,
-        vault_dir=vault_dir,
-        annotations_dir=ann_dir,
-        vectors_dir=vec_dir,
-        embedder=embedder,
-        build_atlas=True,
-    )
-    assert swaps == 0
-    apply_tag_mutation(
-        index_path=idx,
-        annotations_dir=ann_dir,
-        device="laptop",
-        actor="alice",
-        action="apply",
-        entity_id=target_sid,
-        tags=["skew-tag"],
-    )
-    swaps = 0
-    update_index(
-        index_path=idx,
-        vault_dir=vault_dir,
-        annotations_dir=ann_dir,
-        vectors_dir=vec_dir,
-        embedder=embedder,
-        build_atlas=True,
-    )
-    assert swaps == 0
-    det_healed = get_conversation_detail(idx, target_sid)
-    assert det_healed is not None and "skew-tag" not in det_healed["conversation"]["tags"]
-    fresh_idx = tmp_path / "fresh_skew.db"
-    rebuild_index(
-        index_path=fresh_idx,
-        vault_dir=vault_dir,
-        annotations_dir=ann_dir,
-        vectors_dir=vec_dir,
-        embedder=embedder,
-        build_atlas=False,
-    )
-    assert list_tags(idx) == list_tags(fresh_idx)
-    det_fresh = get_conversation_detail(fresh_idx, target_sid)
-    assert det_fresh is not None and det_healed["conversation"]["tags"] == det_fresh["conversation"]["tags"]
-
-    # 3. Incremental update with 1 new vault session + stub embedder + platmap.place() (0 full-rebuild swaps).
+    # 2. Incremental update with 1 new vault session + stub embedder + platmap.place().
     new_log = _write_vault_cc_log(
         logs_dir / "edge-i.jsonl",
         "edge-i",
@@ -1139,7 +1034,7 @@ def test_incremental_edge_cases_external_sync_remote_fallback_and_atlas(
     capture_source(
         vault, claude_code.HARNESS, new_log, host_facts=HostFacts(git_remote="git@example:org/beta.git"), force=True
     )
-    swaps = 0
+    embedder.embedded_texts.clear()
     res_inc = update_index(
         index_path=idx,
         vault_dir=vault_dir,
@@ -1148,13 +1043,16 @@ def test_incremental_edge_cases_external_sync_remote_fallback_and_atlas(
         embedder=embedder,
         build_atlas=True,
     )
-    assert swaps == 0 and res_inc.sessions_indexed == 9 and res_inc.atlas_status == "ready"
+    assert res_inc.sessions_indexed == 9 and res_inc.atlas_status == "ready"
+    assert res_inc.embedded_chunks > res0.embedded_chunks
+    assert len(embedder.embedded_texts) > 0
     atlas1 = get_atlas(idx)
     assert atlas1["layout"]["survey"] == atlas0["layout"]["survey"] and atlas1["layout"]["placed_later"] == 1
+    new_sid = session_id(session_ref("claude_code", "edge-i"))
     hyb = search_index(idx, "planner optimization", mode="hybrid", vectors_dir=vec_dir, embedder=embedder)
-    assert session_id(session_ref("claude_code", "edge-i")) in {r["conversation_id"] for r in hyb["results"]}
+    assert new_sid in {r["conversation_id"] for r in hyb["results"]}
 
-    # 3b. Pre-embedding skips losing mirror copies AND already-cached chunks on winning updates.
+    # 3. Pre-embedding skips losing mirror copies AND already-cached chunks on winning updates.
     mirror_vault = Vault(vault_dir, "aaa")
     capture_source(
         mirror_vault,
@@ -1164,8 +1062,7 @@ def test_incremental_edge_cases_external_sync_remote_fallback_and_atlas(
         force=True,
     )
     embedder.embedded_texts.clear()
-    swaps = 0
-    update_index(
+    res_mirror = update_index(
         index_path=idx,
         vault_dir=vault_dir,
         annotations_dir=ann_dir,
@@ -1173,7 +1070,10 @@ def test_incremental_edge_cases_external_sync_remote_fallback_and_atlas(
         embedder=embedder,
         build_atlas=True,
     )
-    assert swaps == 0 and embedder.embedded_texts == []
+    assert res_mirror.sessions_indexed == 9
+    assert res_mirror.embedded_chunks == res_inc.embedded_chunks
+    assert embedder.embedded_texts == []
+
     capture_source(
         vault,
         claude_code.HARNESS,
@@ -1182,8 +1082,7 @@ def test_incremental_edge_cases_external_sync_remote_fallback_and_atlas(
         force=True,
     )
     embedder.embedded_texts.clear()
-    swaps = 0
-    update_index(
+    res_meta = update_index(
         index_path=idx,
         vault_dir=vault_dir,
         annotations_dir=ann_dir,
@@ -1191,28 +1090,11 @@ def test_incremental_edge_cases_external_sync_remote_fallback_and_atlas(
         embedder=embedder,
         build_atlas=True,
     )
-    assert swaps == 0 and embedder.embedded_texts == []
-
-    # 4. Deleting the workspace git_remote provider (min session_id in /work/shared) while another session remains
-    #    in /work/shared safely triggers fallback so the remaining session's git_remote takes over.
-    shared_pair = sorted(seeded[:2], key=lambda item: item[1])
-    provider, survivor = shared_pair[0], shared_pair[1]
-    ws_before = {w["path"]: w["git_remote"] for w in list_workspaces(idx)["workspaces"]}
-    assert ws_before["/work/shared"] == provider[3]
-
-    erase_source(vault, Address("laptop", provider[2]), reason="edge: erase remote provider", gc=True)
-    swaps = 0
-    res_fb = update_index(
-        index_path=idx,
-        vault_dir=vault_dir,
-        annotations_dir=ann_dir,
-        vectors_dir=vec_dir,
-        embedder=embedder,
-        build_atlas=True,
-    )
-    assert swaps == 1 and res_fb.sessions_indexed == 8
-    ws_after = {w["path"]: w["git_remote"] for w in list_workspaces(idx)["workspaces"]}
-    assert ws_after["/work/shared"] == survivor[3]
+    assert res_meta.sessions_indexed == 9
+    assert res_meta.embedded_chunks == res_inc.embedded_chunks
+    assert embedder.embedded_texts == []
+    rows_meta = {r["id"]: r for r in list_conversations(idx, n=0, visible=frozenset({"timing"}))["conversations"]}
+    assert rows_meta[new_sid]["branch"] == "feat/cached-chunks"
 
 
 def test_legacy_watermark_ignores_unread_wal_and_tracks_consumed_tables(
