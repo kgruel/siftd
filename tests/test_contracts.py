@@ -2,23 +2,35 @@
 
 from __future__ import annotations
 
+import base64
+import hashlib
+import json
+import math
+import re
 import sqlite3
-from datetime import UTC, datetime, timedelta
-from pathlib import Path
+import stat
+import tempfile
+from collections.abc import Callable
+from datetime import UTC, datetime, timedelta, timezone
+from pathlib import Path, PurePosixPath
+from urllib.parse import unquote
 
 import pytest
 from ftsvec import Index as SearchIndex
 from harnesslog import SessionKey
-from hypothesis import given, settings
+from hypothesis import example, given, settings
 from hypothesis import strategies as st
 
 from siftd.annotations import (
     AnnotationEvent,
     append_annotation,
+    device_log_path,
     effective_tags_by_session,
     fold_annotations,
     format_utc_instant,
+    parse_utc_instant,
     read_annotations,
+    read_device_log,
 )
 from siftd.ids import (
     annotation_edge_ref,
@@ -26,6 +38,7 @@ from siftd.ids import (
     capture_address_ref,
     event_id,
     is_safe_id,
+    normalize_workspace_path,
     parse_session_ref,
     session_id,
     session_ref,
@@ -39,7 +52,16 @@ from siftd.index.schema import (
     open_staging_index,
     read_schema_version,
 )
-from siftd.pricing import PriceEntry, PricingTable, compute_cost, load_pricing_reference
+from siftd.pricing import (
+    DEFAULT_CACHE_CREATION_MULTIPLIER,
+    DEFAULT_CACHE_READ_MULTIPLIER,
+    CostBreakdown,
+    PriceEntry,
+    PricingTable,
+    compute_cost,
+    load_pricing_reference,
+    uncached_input_tokens,
+)
 
 _HARNESS_ST = st.sampled_from(
     [
@@ -104,6 +126,143 @@ def test_event_workspace_and_sln_refs() -> None:
     assert capture_address_ref("laptop", "claude_code/s1", 1, 42) == "cap:laptop/claude_code/s1@1:42"
 
 
+def _built(build: Callable[..., object], *args: object) -> object:
+    """What ``build`` returns, or None when it rejects its input with ValueError."""
+    try:
+        return build(*args)
+    except ValueError:
+        return None
+
+
+def _documented_id(domain: str, prefix: str, *parts: str) -> str:
+    """The ids docstring's derivation: v1 domain-labeled SHA-256, NUL before each part, lowercase base32."""
+    h = hashlib.sha256(f"siftd:{domain}:v1".encode())
+    for part in parts:
+        h.update(b"\x00" + part.encode())
+    return prefix + base64.b32encode(h.digest()[:15]).decode().lower()
+
+
+_FREE_TEXT_ST = st.text(st.characters(codec="utf-8"), min_size=1, max_size=10)
+_PATH_ST = st.sampled_from(["/", "//", "///", "."]) | st.text(alphabet="/aX. \t", max_size=10)
+# Mixes valid characters with the ones a grammar forbids (slash, whitespace, non-printable). Each builder below also
+# draws a known-valid value about half the time, so every rule gets checked with the others satisfied.
+_REF_PART_ST = st.text(alphabet="ab/:.é\x00 \t\u00a0", max_size=4)
+
+
+@given(harness=_HARNESS_ST, sid=_SID_ST, kind=_FREE_TEXT_ST, key=_FREE_TEXT_ST, path=_PATH_ST)
+@settings(max_examples=150)
+def test_ids_are_the_documented_digests(harness: str, sid: str, kind: str, key: str, path: str) -> None:
+    """IDs are a wire format (URLs, Sieve routes): the v1 derivation is pinned, not just the shape."""
+    ref = session_ref(harness, sid)
+    pairs = [
+        (session_id(ref), _documented_id("session-id", "s_", ref)),
+        (event_id(ref, kind, key), _documented_id("event-id", "e_", ref, kind, key)),
+    ]
+    if path.strip():
+        pairs.append((workspace_id(path), _documented_id("workspace-id", "w_", normalize_workspace_path(path))))
+    for got, want in pairs:
+        assert got == want and is_safe_id(got)
+
+
+@given(
+    harness=st.just("codex_cli") | st.text(alphabet="ab_9Z-", max_size=4),
+    sid=st.just("abc-123") | _REF_PART_ST,
+    tag=_REF_PART_ST,
+    kind=st.text(alphabet="k", max_size=1),
+    key=st.text(alphabet="k", max_size=1),
+    device=st.just("laptop") | _REF_PART_ST,
+    source=st.just("claude_code/s1") | _REF_PART_ST,
+    generation=st.integers(-1, 3),
+    line=st.integers(-1, 3),
+)
+@settings(max_examples=300)
+def test_ref_builders_accept_exactly_the_documented_grammar(
+    harness: str, sid: str, tag: str, kind: str, key: str, device: str, source: str, generation: int, line: int
+) -> None:
+    def token(s: str) -> bool:
+        return bool(s) and not any(ch.isspace() for ch in s)
+
+    ref_ok = re.fullmatch(r"[a-z][a-z0-9_]*", harness) is not None and token(sid)
+    ref = f"session:{harness}/{sid}"
+    assert _built(session_ref, harness, sid) == (ref if ref_ok else None)
+    assert _built(parse_session_ref, ref) == ((harness, sid) if ref_ok else None)
+    assert _built(annotation_edge_ref, ref, "pin") == (f"edge:tagged:{ref}:pin" if ref_ok else None)
+    assert (_built(event_id, ref, "k", "k") is not None) == ref_ok
+    valid = session_ref("codex_cli", "abc-123")
+    tag_ok = token(tag) and tag.isprintable()
+    assert _built(annotation_edge_ref, valid, tag) == (f"edge:tagged:{valid}:{tag}" if tag_ok else None)
+    assert (_built(event_id, valid, kind, key) is not None) == bool(kind and key)
+    cap_ok = token(device) and "/" not in device and token(source) and generation >= 1 and line >= 1
+    cap = f"cap:{device}/{source}@{generation}:{line}"
+    assert _built(capture_address_ref, device, source, generation, line) == (cap if cap_ok else None)
+
+
+@given(path=_PATH_ST)
+@settings(max_examples=200)
+def test_normalize_workspace_path_names_the_same_path_without_a_trailing_slash(path: str) -> None:
+    cleaned = path.strip()
+    if not cleaned:
+        assert _built(normalize_workspace_path, path) is None
+        return
+    norm = normalize_workspace_path(path)
+    assert norm == "/" or not norm.endswith("/")
+    assert normalize_workspace_path(cleaned + "/") == norm
+    assert workspace_id(cleaned + "/") == workspace_id(path)
+    # "//" is POSIX's implementation-defined alias of root; it is the one spelling folded into "/"
+    named = PurePosixPath(cleaned)
+    assert PurePosixPath(norm) == named or (norm == "/" and named == PurePosixPath("//"))
+
+
+@pytest.mark.xfail(strict=True, reason="normalize_workspace_path trims whitespace before it strips the trailing slash")
+@given(path=_PATH_ST)
+@example(path="/proj /")
+def test_normalize_workspace_path_is_idempotent(path: str) -> None:
+    norm = _built(normalize_workspace_path, path)
+    assert norm is None or normalize_workspace_path(str(norm)) == norm
+
+
+# No "%" (so percent-decoding is exact) and no letters that spell "agent" or a harness prefix
+_SID_BODY_ST = st.text(alphabet="ab1-.:T \t\u00a0\u3000", min_size=1, max_size=10)
+
+
+@given(harness=_HARNESS_ST, session=_SID_BODY_ST, agent=_SID_BODY_ST, pad=st.sampled_from(["", " ", "\t "]))
+@settings(max_examples=200)
+def test_canonical_sid_escapes_whitespace_and_folds_each_harness_spelling(
+    harness: str, session: str, agent: str, pad: str
+) -> None:
+    lead = f"{harness}::"
+    if not session.strip():
+        assert _built(canonical_sid, harness, f"{pad}{lead}{session}") is None
+        return
+    sid = canonical_sid(harness, f"{pad}{lead}{session}{pad}")
+    assert sid == canonical_sid(harness, session)
+    assert session_ref(harness, sid) and canonical_sid(harness, sid) == sid
+    if harness == "aider":
+        assert sid == canonical_sid(harness, session.strip().replace(" ", "T"))
+    else:
+        assert unquote(sid) == session.strip()
+    # A claude_code sub-agent id and its dotted vault form are one session; no other harness reads "::agent::"
+    s, a = session.strip(), agent.strip() or "x"
+    sub = canonical_sid(harness, f"{s}::agent::{a}")
+    assert ("::agent::" in sub) == (harness != "claude_code")
+    if harness == "claude_code":
+        assert sub == canonical_sid(harness, f"{s}.{a}")
+
+
+@pytest.mark.xfail(strict=True, reason="canonical_sid strips one '<harness>::' and rewrites one '::agent::'")
+@given(
+    harness=_HARNESS_ST,
+    external=st.lists(
+        st.sampled_from(["a", ".", ":", " ", "::agent::", "claude_code::", "codex_cli::"]), min_size=1
+    ).map("".join),
+)
+@example(harness="claude_code", external="s::agent::a::agent::b")
+@example(harness="codex_cli", external="codex_cli::codex_cli::s")
+def test_canonical_sid_is_idempotent(harness: str, external: str) -> None:
+    sid = _built(canonical_sid, harness, external)
+    assert sid is None or canonical_sid(harness, str(sid)) == sid
+
+
 @st.composite
 def _annotation_events(draw) -> list[AnnotationEvent]:
     base = datetime(2026, 12, 9, 12, 0, 0, tzinfo=UTC)
@@ -147,6 +306,158 @@ def test_annotation_tie_break_add_wins_and_per_device_roundtrip(tmp_path: Path) 
     assert effective[target]["pin"] == ev_add
 
 
+_CONTESTED_EVENTS_ST = st.lists(
+    st.builds(
+        AnnotationEvent,
+        target=st.sampled_from([session_ref("claude_code", "s1"), session_ref("codex_cli", "s2")]),
+        tag=st.sampled_from(["pin", "work:review"]),
+        state=st.sampled_from(["present", "absent"]),
+        at=st.sampled_from([format_utc_instant(datetime(2026, 12, 9, 12, 0, s, tzinfo=UTC)) for s in range(3)]),
+        by=st.sampled_from(["ada", "bob", "zoe"]),
+    ),
+    max_size=12,
+)
+
+
+@given(events=_CONTESTED_EVENTS_ST)
+@settings(max_examples=150)
+def test_annotation_fold_keeps_the_latest_then_present_then_greatest_actor(events: list[AnnotationEvent]) -> None:
+    def rank(ev: AnnotationEvent) -> tuple[datetime, bool, str]:
+        return parse_utc_instant(ev.at), ev.state == "present", ev.by
+
+    keys = {(ev.target, ev.tag) for ev in events}
+    winners = {k: max((ev for ev in events if (ev.target, ev.tag) == k), key=rank) for k in keys}
+    assert fold_annotations(events) == winners
+    active: dict[str, dict[str, AnnotationEvent]] = {}
+    for (target, tag), ev in winners.items():
+        if ev.state == "present":
+            active.setdefault(target, {})[tag] = ev
+    assert effective_tags_by_session(events) == active
+
+
+_SPELLINGS = ("%Y-%m-%dT%H:%M:%S.%fZ", "%Y-%m-%dT%H:%M:%SZ", "%Y-%m-%d %H:%M:%S.%fZ")
+
+
+@pytest.mark.xfail(
+    strict=True, reason="two accepted spellings of one instant tie, and the fold keeps whichever came first"
+)
+@given(spellings=st.lists(st.sampled_from(_SPELLINGS), min_size=1, max_size=4))
+@example(spellings=[_SPELLINGS[0], _SPELLINGS[1]])
+def test_annotation_fold_is_order_independent_across_spellings_of_one_instant(spellings: list[str]) -> None:
+    instant = datetime(2026, 12, 9, 12, 0, tzinfo=UTC)
+    target = session_ref("claude_code", "s1")
+    events = [AnnotationEvent(target, "pin", "present", instant.strftime(s), "ada") for s in spellings]
+    assert fold_annotations(events) == fold_annotations(events[::-1])
+
+
+# Letters, numbers, punctuation and symbols: printable, never whitespace, often non-ASCII
+_WORD_ST = st.text(st.characters(categories=["L", "N", "P", "S"]), min_size=1, max_size=8)
+_MOMENT_ST = st.datetimes(min_value=datetime(2000, 1, 1), max_value=datetime(2100, 1, 1), timezones=st.just(UTC))
+_EVENT_ST = st.builds(
+    AnnotationEvent,
+    target=st.builds(session_ref, _HARNESS_ST, _SID_ST | _WORD_ST),
+    tag=_TAG_ST | _WORD_ST,
+    state=st.sampled_from(["present", "absent"]),
+    at=_MOMENT_ST.map(format_utc_instant),
+    by=_ACTOR_ST | _WORD_ST.map(lambda w: f"{w} {w}"),
+)
+_NON_STR_ST = st.none() | st.integers() | st.booleans() | st.lists(st.integers(), min_size=1)
+
+
+@given(ev=_EVENT_ST)
+@settings(max_examples=150)
+def test_annotation_event_round_trips_through_its_canonical_json_line(ev: AnnotationEvent) -> None:
+    record = ev.to_dict()
+    assert record == {
+        "edge": annotation_edge_ref(ev.target, ev.tag),
+        "target": ev.target,
+        "tag": ev.tag,
+        "state": ev.state,
+        "at": ev.at,
+        "by": ev.by,
+    }
+    assert AnnotationEvent.from_dict(record) == ev
+    line = ev.to_json_line()
+    assert json.loads(line) == record
+    # Compact canonical JSON: sorted keys, no spaces, UTF-8 left unescaped, one line
+    canonical = json.dumps(record, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()
+    assert line == canonical + b"\n"
+
+
+_BAD_FIELD_ST = {
+    "target": st.sampled_from(["", "s1", "session:/s1", "session:Claude/s1", "session:claude_code/s 1"]),
+    "tag": st.sampled_from(["", "a b", "a\tb", "a\x00b"]),
+    "state": st.sampled_from(["", "Present", "ABSENT", "deleted"]),
+    "at": st.sampled_from(["", "2026-12-09T12:00:00", "2026-12-09T12:00:00+00:00", "2026-12-09T12:00:00z", "noonZ"]),
+    "by": st.sampled_from(["", "ada\x00", "ada\nzoe", "\u2028"]),
+}
+
+
+@given(ev=_EVENT_ST, field=st.sampled_from(sorted(_BAD_FIELD_ST)), data=st.data())
+@settings(max_examples=150)
+def test_annotation_record_rejects_each_malformed_field(ev: AnnotationEvent, field: str, data: st.DataObject) -> None:
+    record: dict[str, object] = dict(ev.to_dict())
+    missing = {k: v for k, v in record.items() if k != field}
+    for bad in (missing, {**record, field: data.draw(_BAD_FIELD_ST[field])}, {**record, field: data.draw(_NON_STR_ST)}):
+        with pytest.raises(ValueError):
+            AnnotationEvent.from_dict(bad)
+    wrong_edge = data.draw(st.text().filter(lambda e: e != record["edge"]))
+    with pytest.raises(ValueError):
+        AnnotationEvent.from_dict({**record, "edge": wrong_edge})
+    assert AnnotationEvent.from_dict({k: v for k, v in record.items() if k != "edge"}) == ev
+
+
+@given(
+    moment=st.datetimes(
+        min_value=datetime(2000, 1, 1),
+        max_value=datetime(2100, 1, 1),
+        timezones=st.sampled_from([UTC, timezone(timedelta(hours=-6)), timezone(timedelta(hours=5, minutes=45))]),
+    ),
+    suffix=st.sampled_from(["", "z", "+00:00", "Q", " "]),
+    junk=_NON_STR_ST,
+)
+@settings(max_examples=150)
+def test_utc_instants_round_trip_and_only_z_strings_parse(moment: datetime, suffix: str, junk: object) -> None:
+    text = format_utc_instant(moment)
+    parsed = parse_utc_instant(text)
+    assert parsed == moment and parsed.utcoffset() == timedelta(0)
+    assert format_utc_instant(parsed) == text
+    for bad in (text[:-1] + suffix, junk):
+        with pytest.raises(ValueError):
+            parse_utc_instant(bad)  # type: ignore[arg-type]
+    with pytest.raises(ValueError):
+        format_utc_instant(moment.replace(tzinfo=None))
+
+
+@given(device=st.sampled_from(["", ".", "..", "...", "a/b", "a b"]) | st.text(alphabet="a.-/ \t\u00a0", max_size=4))
+@settings(max_examples=150)
+def test_device_log_path_accepts_exactly_the_safe_file_stems(device: str) -> None:
+    ok = bool(device) and "/" not in device and device not in (".", "..") and not any(c.isspace() for c in device)
+    root = Path("/annotations")
+    assert _built(device_log_path, root, device) == (root / f"{device}.jsonl" if ok else None)
+
+
+@given(writes=st.lists(st.tuples(st.sampled_from(["laptop", "bench", "a.b", "a", "Desk-2"]), _EVENT_ST), max_size=6))
+@settings(max_examples=25, deadline=None)
+def test_annotations_round_trip_through_per_device_logs(writes: list[tuple[str, AnnotationEvent]]) -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp) / "data" / "annotations"  # neither exists yet: the first append makes both
+        by_device: dict[str, list[AnnotationEvent]] = {}
+        for device, ev in writes:
+            appended = append_annotation(root, device, target=ev.target, tag=ev.tag, state=ev.state, by=ev.by, at=ev.at)
+            assert appended == ev
+            by_device.setdefault(device, []).append(ev)
+        for device, evs in by_device.items():
+            path = device_log_path(root, device)
+            assert read_device_log(path) == evs
+            assert stat.S_IMODE(path.stat().st_mode) & 0o111 == 0  # a data file, never executable
+            # Blank lines (a hand edit, a concatenation) are skipped wherever they fall
+            path.write_bytes(b"\n" + b"".join(ev.to_json_line() + b"  \n\n" for ev in evs))
+            assert read_device_log(path) == evs
+        in_file_order = sorted(by_device, key=lambda device: f"{device}.jsonl")
+        assert read_annotations(root) == [ev for device in in_file_order for ev in by_device[device]]
+
+
 def test_pricing_reference_and_resolution_rules() -> None:
     entries = load_pricing_reference()
     assert len(entries) > 0
@@ -178,6 +489,187 @@ def test_pricing_reference_and_resolution_rules() -> None:
     assert c_anth.total == pytest.approx(3.0 + 0.3 + 3.75 + 15.0)
     assert c_anth.cache_dividend == pytest.approx(1.95)
     assert c_anth.total + c_anth.cache_dividend == pytest.approx(3 * 3.0 + 15.0)
+
+
+_RATE_ST = st.integers(0, 100_000).map(lambda n: n / 1000)  # $/Mtok, to the tenth of a cent
+_TOKENS_ST = st.integers(-1_000, 10_000_000)
+# (input, output, cache read, cache creation) $/Mtok; a cache rate left out is derived from the input rate
+_RATES_ST = st.tuples(_RATE_ST, _RATE_ST, st.none() | _RATE_ST, st.none() | _RATE_ST)
+_USAGE_ST = st.fixed_dictionaries(
+    {
+        "input_tokens": _TOKENS_ST,
+        "output_tokens": _TOKENS_ST,
+        "cache_read_tokens": _TOKENS_ST,
+        "cache_creation_tokens": _TOKENS_ST,
+        "harness_source": st.sampled_from([None, "anthropic", "openai"]),
+        "harness_name": st.sampled_from([None, "opencode", "codex_cli"]),
+        "inclusive_input": st.booleans(),
+    }
+)
+
+
+@given(rates=_RATES_ST, usage=_USAGE_ST)
+@settings(max_examples=200)
+def test_compute_cost_components_sum_to_total_and_unpriced_stays_none(
+    rates: tuple[float, float, float | None, float | None], usage: dict
+) -> None:
+    rate_in, rate_out, cache_read, cache_creation = rates
+    incomplete = (
+        PriceEntry("m", "p", None, rate_out, cache_read, cache_creation, None, None),
+        PriceEntry("m", "p", rate_in, None, cache_read, cache_creation, None, None),
+    )
+    for unpriced in (None, *incomplete):
+        assert compute_cost(unpriced, **usage) == CostBreakdown(total=None)  # every component None, never $0
+    assert all(entry.effective_rates() is None for entry in incomplete)
+    price = PriceEntry("m", "p", rate_in, rate_out, cache_read, cache_creation, None, None)
+    # Priced but unused costs exactly $0, and a negative count is an absent one
+    nothing = CostBreakdown(0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+    assert compute_cost(price, input_tokens=0, output_tokens=0) == nothing
+    negative = {k: -1 for k in ("input_tokens", "output_tokens", "cache_read_tokens", "cache_creation_tokens")}
+    assert compute_cost(price, **negative) == nothing
+    cost = compute_cost(price, **usage)
+    # An explicit cache rate wins; otherwise it is the documented multiple of the input rate
+    read_rate = rate_in * DEFAULT_CACHE_READ_MULTIPLIER if cache_read is None else cache_read
+    write_rate = rate_in * DEFAULT_CACHE_CREATION_MULTIPLIER if cache_creation is None else cache_creation
+    assert price.effective_rates() == (rate_in, read_rate, write_rate, rate_out)
+
+    def per_mtok(tokens: int, rate: float) -> float:
+        return tokens * rate / 1_000_000
+
+    fresh = uncached_input_tokens(
+        usage["input_tokens"],
+        usage["cache_read_tokens"],
+        harness_source=usage["harness_source"],
+        harness_name=usage["harness_name"],
+        inclusive_input=usage["inclusive_input"],
+        cache_creation_tokens=usage["cache_creation_tokens"],
+    )
+    read, write, out = (max(0, usage[k]) for k in ("cache_read_tokens", "cache_creation_tokens", "output_tokens"))
+    parts = (cost.uncached_input, cost.cache_read, cost.cache_creation, cost.output)
+    priced = (per_mtok(fresh, rate_in), per_mtok(read, read_rate), per_mtok(write, write_rate), per_mtok(out, rate_out))
+    for got, want in zip(parts, priced, strict=True):
+        assert got is not None and math.isclose(got, want, rel_tol=1e-12)
+    assert cost.total is not None and math.isclose(cost.total, math.fsum(priced), rel_tol=1e-12)
+    # The dividend is what the cache saved: total + dividend prices every input token at the uncached rate
+    assert cost.cache_dividend is not None
+    full = per_mtok(fresh + read + write, rate_in) + per_mtok(out, rate_out)
+    assert abs(cost.total + cost.cache_dividend - full) <= 1e-9 * (full + cost.total + abs(cost.cache_dividend))
+
+
+_COUNT_ST = st.integers(0, 10_000_000)
+
+
+@given(
+    fresh=_COUNT_ST,
+    read=_COUNT_ST,
+    write=_COUNT_ST,
+    reported=st.integers(-1_000_000, 10_000_000),
+    negative=st.integers(-1_000_000, -1),
+    source=st.sampled_from([None, "openai", "google", "openrouter"]),
+    name=st.sampled_from([None, "codex_cli", "claude_code", "gemini_cli"]),
+)
+@settings(max_examples=200)
+def test_uncached_input_tokens_agrees_across_reporting_conventions(
+    fresh: int, read: int, write: int, reported: int, negative: int, source: str | None, name: str | None
+) -> None:
+    """``fresh`` uncached tokens, reported under each provider's convention, normalize back to ``fresh``."""
+    # Exclusive reporters (Anthropic, OpenCode) already leave cache tokens out of input_tokens
+    assert uncached_input_tokens(fresh, read, harness_source="anthropic", harness_name=name) == fresh
+    assert uncached_input_tokens(fresh, read, harness_source=source, harness_name="opencode") == fresh
+    # Inclusive reporters (OpenAI and the default) count cache reads inside input_tokens
+    assert uncached_input_tokens(fresh + read, read, harness_source=source, harness_name=name) == fresh
+    assert uncached_input_tokens(read, read, harness_source=source, harness_name=name) == 0  # all of it cached
+    # Whole-session usage counts cache reads and writes inside input_tokens, whoever reported it
+    for src in (source, "anthropic"):
+        session_in = fresh + read + write
+        assert (
+            uncached_input_tokens(
+                session_in,
+                read,
+                harness_source=src,
+                harness_name=name,
+                inclusive_input=True,
+                cache_creation_tokens=write,
+            )
+            == fresh
+        )
+    assert uncached_input_tokens(fresh + read, read, inclusive_input=True) == fresh  # no cache writes unless given
+    # A negative count is an absent one; the result is never negative and never more than was reported
+    for src in (source, "anthropic"):
+        for inclusive in (False, True):
+            assert (
+                uncached_input_tokens(
+                    negative, negative, harness_source=src, inclusive_input=inclusive, cache_creation_tokens=negative
+                )
+                == 0
+            )
+            assert uncached_input_tokens(
+                reported, negative, harness_source=src, inclusive_input=inclusive, cache_creation_tokens=negative
+            ) == max(0, reported)
+            got = uncached_input_tokens(
+                reported,
+                read,
+                harness_source=src,
+                harness_name=name,
+                inclusive_input=inclusive,
+                cache_creation_tokens=write,
+            )
+            assert 0 <= got <= max(0, reported)
+
+
+_TOML_WORD_ST = st.text(alphabet="abc-._é/", min_size=1, max_size=6)
+_PRICE_FIELDS = (
+    "input_per_mtok",
+    "output_per_mtok",
+    "cache_read_per_mtok",
+    "cache_creation_per_mtok",
+    "source",
+    "as_of",
+)
+
+
+@st.composite
+def _override_rows(draw: st.DrawFn, shipped_keys: list[tuple[str, str]]) -> list[dict[str, object]]:
+    rows = []
+    for _ in range(draw(st.integers(0, 5))):
+        model, provider = draw(st.sampled_from(shipped_keys) | st.tuples(_TOML_WORD_ST, _TOML_WORD_ST))
+        row: dict[str, object] = {"model": model, "provider": provider}
+        for field in _PRICE_FIELDS:
+            value = draw(st.none() | (_TOML_WORD_ST if field in ("source", "as_of") else _RATE_ST))
+            if value is not None:
+                row[field] = value
+        # A row without its (model, provider) key is skipped, and the rows after it still load
+        for key in draw(st.sampled_from([(), (), (), ("model",), ("provider",)])):
+            del row[key]
+        rows.append(row)
+    return rows
+
+
+def _toml_table(row: dict[str, object]) -> str:
+    values = (json.dumps(v, ensure_ascii=False) if isinstance(v, str) else repr(v) for v in row.values())
+    return "[[price]]\n" + "".join(f"{key} = {value}\n" for key, value in zip(row, values, strict=True))
+
+
+@given(data=st.data())
+@settings(max_examples=40, deadline=None)
+def test_user_pricing_override_replaces_shipped_entries_field_for_field(data: st.DataObject) -> None:
+    with tempfile.TemporaryDirectory() as tmp, pytest.MonkeyPatch.context() as mp:
+        mp.setenv("XDG_CONFIG_HOME", tmp)
+        shipped = {(e.model, e.provider): e for e in load_pricing_reference()}  # no override file yet
+        rows = data.draw(_override_rows(sorted(shipped)))
+        override = Path(tmp) / "siftd" / "pricing.toml"
+        override.parent.mkdir()
+        override.write_text("".join(_toml_table(row) for row in rows), encoding="utf-8")
+        expected = dict(shipped)
+        for row in rows:
+            if "model" in row and "provider" in row:
+                fields = {f: row.get(f) for f in _PRICE_FIELDS}
+                expected[(str(row["model"]), str(row["provider"]))] = PriceEntry(
+                    model=str(row["model"]), provider=str(row["provider"]), **fields
+                )
+        loaded = load_pricing_reference()
+        assert len(loaded) == len(expected)
+        assert {(e.model, e.provider): e for e in loaded} == expected
 
 
 def test_disposable_index_schema_ftsvec_and_atomic_swap(tmp_path: Path) -> None:

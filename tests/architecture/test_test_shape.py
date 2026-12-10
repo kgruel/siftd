@@ -113,11 +113,12 @@ SHELL = frozenset(
 PROPERTY_FOR: dict[str, tuple[str, ...]] = {
     "siftd.annotations": ("tests/test_contracts.py::test_annotation_fold_is_commutative_and_idempotent",),
     "siftd.ids": ("tests/test_contracts.py::test_session_id_is_deterministic_url_safe_and_slash_free",),
+    "siftd.pricing": ("tests/test_contracts.py::test_compute_cost_components_sum_to_total_and_unpriced_stays_none",),
 }
 
 # PURE modules that owe a property: the next job's to-do list. Each why names the property wanted.
 NO_PROPERTY_YET = Allow(
-    pin=3,
+    pin=2,
     entries={
         "siftd.index._rules": Exempt(
             "wanted: format_utc_z and parse_model_name are idempotent on their own output; cut_line never "
@@ -125,10 +126,6 @@ NO_PROPERTY_YET = Allow(
         ),
         "siftd.index.folds": Exempt(
             "wanted: fold_conversation is deterministic, and every event id it mints is safe and distinct"
-        ),
-        "siftd.pricing": Exempt(
-            "wanted: compute_cost's components sum to total, total + cache_dividend prices all input at the "
-            "uncached rate, and an unpriced model stays None, never $0"
         ),
     },
 )
