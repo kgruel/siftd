@@ -303,8 +303,12 @@ RELATIONS = {
 
 # Relations no property can hold yet: the next job's to-do list. Each why states the relation and what it waits on.
 RELATIONS_WANTED = Allow(
-    pin=1,
+    pin=2,
     entries={
+        "line_erasure_covers_copies": Exempt(
+            "erasing a line on one device hides its text from the index even when another device holds a copy of "
+            "the session; today the unerased copy wins and the text stays searchable (confirmed by probe)"
+        ),
         "incremental_equals_full": Exempt(
             "ingesting A then B gives the same index as rebuilding A and B together; wanted once rebuild reuses "
             "unchanged sessions via cache_key"
