@@ -98,6 +98,7 @@ SHELL = frozenset(
         "siftd.index._query_detail",
         "siftd.index._query_stats",
         "siftd.index.builder",
+        "siftd.index.embedder",
         "siftd.index.query",
         "siftd.index.schema",
         "siftd.legacy",
@@ -443,9 +444,12 @@ KNOWN_FAILURES = Allow(
 # Each test (or file, for a module-level skip) a missing dependency or host resource skips; its why is the skips'
 # reasons, in order, joined by "; ".
 SKIPS = Allow(
-    pin=14,
+    pin=15,
     entries={
         "tests/architecture/test_serve_routes.py": Exempt("needs litestar"),
+        "tests/test_index_lanes.py::test_embeddings_fastembed_real_model_rebuild_search_and_atlas": Exempt(
+            "needs fastembed"
+        ),
         "tests/test_legacy.py::test_differential_harnesslog_fixtures_roundtrip_via_legacy_v16_db": Exempt(
             "~/code/siftd read-only oracle not present"
         ),

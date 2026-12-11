@@ -14,7 +14,7 @@ from pathlib import Path
 
 import pytest
 from _review import blocking, hold
-from archpin import Allow, Door, Exempt, Matcher, Report, Tree, call_to, imports, layers, sites
+from archpin import Allow, Door, Matcher, Report, Tree, call_to, imports, layers, sites
 
 ROOT = Path(__file__).resolve().parents[2]
 TREE = Tree.load(ROOT / "src" / "siftd", repo=ROOT)
@@ -192,20 +192,12 @@ def _without_embedder(node: ast.AST, scope) -> str | None:
 def rule_index_callers_pass_an_embedder(tree: Tree) -> Report:
     """Outside siftd.index, every rebuild_index(...) and search_index(...) passes embedder=: without one, a rebuild
     writes no vectors and a semantic or hybrid search has no query vector."""
-    wanted = "embeddings are dead from here: wanted, siftd resolves the configured embedder and passes it"
     return sites(
         tree,
         Matcher(_without_embedder, descend=True),
         rule="index callers pass an embedder",
         exclude=["siftd.index.*"],
-        allow=Allow(
-            pin=3,
-            entries={
-                "siftd.serve.routes::search_route[search_index]": Exempt(f"server search: {wanted}"),
-                "siftd.surface.ops::_run_rebuild[rebuild_index]": Exempt(f"CLI and MCP rebuild: {wanted}"),
-                "siftd.surface.ops::build_faces.search_op[search_index]": Exempt(f"CLI and MCP search: {wanted}"),
-            },
-        ),
+        allow=Allow(pin=0),
         fix="resolve the embedder siftd is configured with and pass it as embedder=",
     )
 
