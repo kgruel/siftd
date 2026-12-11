@@ -1,4 +1,4 @@
-"""Pure domain rules shared across index folds, builder, and queries."""
+"""Pure domain rules shared across index folds, rebuild, update, and queries."""
 
 from __future__ import annotations
 

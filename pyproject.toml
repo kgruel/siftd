@@ -112,6 +112,11 @@ only_mutate = [
     "src/siftd/pricing.py",
     "src/siftd/index/folds.py",
     "src/siftd/index/_rules.py",
+    "src/siftd/index/changes.py",
+    "src/siftd/index/lineage.py",
+    "src/siftd/index/stamp.py",
+    "src/siftd/index/tags.py",
+    "src/siftd/index/workspaces.py",
 ]
 mutants_dir = "mutants"
 also_copy = ["tests", "src/siftd/data"]

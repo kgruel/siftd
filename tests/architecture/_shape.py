@@ -1,7 +1,7 @@
 """AST readers behind ``test_test_shape.py``: what a test file binds, reaches into, proves, and marks as failing.
 
 Nothing here imports the tests it reads. A name is resolved through the file's own imports only:
-``from siftd.index import builder as b`` makes ``b._x`` reach ``siftd.index.builder._x``.
+``from siftd.index import rebuild as b`` makes ``b._x`` reach ``siftd.index.rebuild._x``.
 """
 
 from __future__ import annotations

@@ -179,19 +179,20 @@ def test_dropped_legacy_deps_never_return() -> None:
     hold(rule_dropped_legacy_deps_never_return(TREE))
 
 
-_INDEX_ENTRIES = call_to("rebuild_index", "search_index")
+_INDEX_ENTRIES = call_to("rebuild_index", "update_index", "search_index")
 
 
 def _without_embedder(node: ast.AST, scope) -> str | None:
-    """A call of rebuild_index or search_index with no ``embedder=`` keyword (or a rename that hides its calls)."""
+    """A call of rebuild_index, update_index or search_index with no ``embedder=`` keyword (or a rename that hides
+    its calls)."""
     if isinstance(node, ast.Call) and any(k.arg == "embedder" for k in node.keywords):
         return None
     return _INDEX_ENTRIES(node, scope)
 
 
 def rule_index_callers_pass_an_embedder(tree: Tree) -> Report:
-    """Outside siftd.index, every rebuild_index(...) and search_index(...) passes embedder=: without one, a rebuild
-    writes no vectors and a semantic or hybrid search has no query vector."""
+    """Outside siftd.index, every rebuild_index(...), update_index(...) and search_index(...) passes embedder=:
+    without one, a rebuild or ingest writes no vectors and a semantic or hybrid search has no query vector."""
     return sites(
         tree,
         Matcher(_without_embedder, descend=True),

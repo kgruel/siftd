@@ -83,7 +83,20 @@ def test_roster() -> None:
 # --- B. Classification and properties ----------------------------------------------------------------------
 
 # Deterministic logic: owes a Hypothesis property.
-PURE = frozenset({"siftd.annotations", "siftd.ids", "siftd.index._rules", "siftd.index.folds", "siftd.pricing"})
+PURE = frozenset(
+    {
+        "siftd.annotations",
+        "siftd.ids",
+        "siftd.index._rules",
+        "siftd.index.changes",
+        "siftd.index.folds",
+        "siftd.index.lineage",
+        "siftd.index.stamp",
+        "siftd.index.tags",
+        "siftd.index.workspaces",
+        "siftd.pricing",
+    }
+)
 # I/O, wiring, rendering: covered by the stateful models, wire tests, and verify gates instead.
 SHELL = frozenset(
     {
@@ -97,10 +110,13 @@ SHELL = frozenset(
         "siftd.index._db",
         "siftd.index._query_detail",
         "siftd.index._query_stats",
-        "siftd.index.builder",
         "siftd.index.embedder",
+        "siftd.index.fingerprints",
         "siftd.index.query",
+        "siftd.index.rebuild",
         "siftd.index.schema",
+        "siftd.index.tagmut",
+        "siftd.index.update",
         "siftd.legacy",
         "siftd.legacy.reader",
         "siftd.paths",
@@ -124,9 +140,35 @@ PROPERTY_FOR: dict[str, tuple[str, ...]] = {
         "tests/test_index_folds.py::test_utc_formatting_round_trips_and_is_idempotent",
         "tests/test_index_folds.py::test_cut_line_fits_and_keeps_a_prefix",
     ),
+    "siftd.index.changes": (
+        "tests/test_index_folds.py::test_diff_source_fingerprints_partitions_keys",
+        "tests/test_index_folds.py::test_effective_owners_and_filter_aliases_laws",
+        "tests/test_index_folds.py::test_erasure_predicates_match_byte_and_line_coverage",
+        "tests/test_index_folds.py::test_session_rank_is_a_strict_preorder_where_vault_beats_legacy",
+        "tests/test_index_folds.py::test_source_key_and_entry_codecs_round_trip",
+    ),
     "siftd.index.folds": (
         "tests/test_index_folds.py::test_fold_is_deterministic_and_blind_to_dict_order",
         "tests/test_index_folds.py::test_fold_emits_one_safe_distinct_event_per_node_in_document_order",
+    ),
+    "siftd.index.lineage": (
+        "tests/test_index_folds.py::test_lineage_lookup_and_resolution_are_order_independent_and_reject_self_links",
+    ),
+    "siftd.index.stamp": (
+        "tests/test_index_folds.py::test_build_stamp_is_order_independent_and_sensitive",
+        "tests/test_index_folds.py::test_legacy_watermark_digest_is_order_independent_and_sensitive",
+        "tests/test_index_folds.py::test_pricing_digest_is_order_independent_and_sensitive",
+        "tests/test_index_folds.py::test_source_fingerprint_is_order_independent_and_sensitive",
+    ),
+    "siftd.index.tags": (
+        "tests/test_index_folds.py::test_compute_desired_tags_satisfies_lww_and_derived_suppression",
+        "tests/test_index_folds.py::test_diff_session_tags_reconciles_minimally_and_is_idempotent",
+        "tests/test_index_folds.py::test_plan_entity_tag_mutation_tracks_sequential_state",
+    ),
+    "siftd.index.workspaces": (
+        "tests/test_index_folds.py::test_aggregate_workspace_is_order_independent_for_unique_sessions",
+        "tests/test_index_folds.py::test_refresh_workspace_remote_matches_full_aggregation_unless_provider_lost",
+        "tests/test_index_folds.py::test_select_remote_provider_picks_minimum_session_id_first_on_ties",
     ),
     "siftd.pricing": ("tests/test_contracts.py::test_compute_cost_components_sum_to_total_and_unpriced_stays_none",),
 }
@@ -271,7 +313,7 @@ def test_private_reach_detector_has_teeth(tmp_path: Path) -> None:
             """
             import siftd.index._db
             from siftd.index._rules import cut_line
-            from siftd.index import _atlas, builder as b
+            from siftd.index import _atlas, rebuild as b
             b._load_vault_sessions
             monkeypatch.setattr(b, "_swap", None)
             getattr(b, "_tag")
@@ -287,10 +329,10 @@ def test_private_reach_detector_has_teeth(tmp_path: Path) -> None:
         "siftd.index._db",  # 1. private module, imported
         "siftd.index._db.open_index_ro",  # 5. dotted string target
         "siftd.index._rules",  # 1. private module, imported from
-        "siftd.index.builder._load_vault_sessions",  # 3. attribute on a module alias
-        "siftd.index.builder._swap",  # 4. monkeypatch.setattr
-        "siftd.index.builder._tag",  # 4. getattr
-        "siftd.index.builder._x",  # 4. setattr
+        "siftd.index.rebuild._load_vault_sessions",  # 3. attribute on a module alias
+        "siftd.index.rebuild._swap",  # 4. monkeypatch.setattr
+        "siftd.index.rebuild._tag",  # 4. getattr
+        "siftd.index.rebuild._x",  # 4. setattr
     ]
     with pytest.raises(AssertionError, match="NEW"):
         _check_reach({**FILES, "tests/test_probe.py": tree})
@@ -315,15 +357,14 @@ RELATIONS = {
 }
 
 # Relations no property can hold yet: the next job's to-do list. Each why states the relation and what it waits on.
-RELATIONS_WANTED = Allow(
-    pin=1,
-    entries={
-        "incremental_equals_full": Exempt(
-            "ingesting A then B gives the same index as rebuilding A and B together; wanted once rebuild reuses "
-            "unchanged sessions via cache_key"
-        ),
-    },
-)
+RELATIONS_WANTED = Allow(pin=0, entries={})
+
+# Relations over a history of ingests, which only a stateful model draws: each is an `@invariant` method of a
+# STATEFUL machine instead of a `@given` function.
+MACHINE_RELATIONS = {
+    # After any history of captures, erasures, tag writes and ingests, the index equals a full rebuild.
+    "incremental_equals_full": f"{STATEFUL['index']}.incremental_index_equals_full_rebuild",
+}
 
 
 def _givens(tree: ast.Module) -> set[str]:
@@ -331,11 +372,16 @@ def _givens(tree: ast.Module) -> set[str]:
     return {f"{RELATIONS_FILE}::{name}" for name, node in properties(tree).items() if isinstance(node, ast.FunctionDef)}
 
 
-def _relation_problems(tree: ast.Module) -> tuple[list[str], list[str]]:
-    """What R finds when RELATIONS_FILE parses to ``tree``: what blocks, and what waits for the owner."""
+def _relation_problems(tree: ast.Module, wanted: frozenset[str] | None = None) -> tuple[list[str], list[str]]:
+    """What R finds when RELATIONS_FILE parses to ``tree``: what blocks, and what waits for the owner. ``wanted``
+    stands in for the RELATIONS_WANTED ledger's names."""
     givens = _givens(tree)
+    wanted = frozenset(RELATIONS_WANTED.entries) if wanted is None else wanted
+    named = [*RELATIONS, *MACHINE_RELATIONS, *wanted]
     problems = [
-        f"{r}: both in RELATIONS and RELATIONS_WANTED" for r in sorted(set(RELATIONS) & set(RELATIONS_WANTED.entries))
+        f"{r}: named more than once across RELATIONS, MACHINE_RELATIONS and RELATIONS_WANTED"
+        for r in sorted(set(named))
+        if named.count(r) > 1
     ]
     problems += [
         f"{relation}: {test} is not {RELATIONS_FILE}::test_{relation}, a module-level @given function"
@@ -345,7 +391,7 @@ def _relation_problems(tree: ast.Module) -> tuple[list[str], list[str]]:
     waiting = []
     for test in sorted(givens - set(RELATIONS.values())):
         relation = test.removeprefix(f"{RELATIONS_FILE}::test_")
-        if relation in RELATIONS_WANTED.entries:
+        if relation in wanted:
             waiting.append(f"RELATIONS: wanted relation {relation} now has a property ({test}): move it to RELATIONS")
         else:
             waiting.append(
@@ -389,16 +435,52 @@ def test_relation_check_has_teeth() -> None:
             def test_some_unnamed_relation(corpus): ...
 
             @given(corpus=corpora())
-            def test_incremental_equals_full(corpus): ...
+            def test_some_wanted_relation(corpus): ...
             """
         )
     )
-    problems, waiting = map("\n".join, _relation_problems(probe))
+    problems, waiting = map("\n".join, _relation_problems(probe, wanted=frozenset({"some_wanted_relation"})))
     failed = {line.split(": ", 1)[0] for line in problems.splitlines()}
     assert "date_partition" in failed
     assert "order_independence" not in failed
     assert f"{RELATIONS_FILE}::test_some_unnamed_relation names no relation" in waiting
-    assert "wanted relation incremental_equals_full now has a property" in waiting
+    assert "wanted relation some_wanted_relation now has a property" in waiting
+
+
+def _machine_relation_problems(files: dict[str, ast.Module]) -> list[str]:
+    """Each MACHINE_RELATIONS target that is not an `@invariant` method of a STATEFUL machine in ``files``."""
+    problems = []
+    for relation, target in sorted(MACHINE_RELATIONS.items()):
+        machine, _, method = target.rpartition(".")
+        rel, _, cls = machine.partition("::")
+        node = machines(files[rel]).get(cls) if rel in files and machine in STATEFUL.values() else None
+        held = node is not None and any(
+            isinstance(item, ast.FunctionDef)
+            and item.name == method
+            and any(
+                isinstance(d, ast.Call) and isinstance(d.func, ast.Name) and d.func.id == "invariant"
+                for d in item.decorator_list
+            )
+            for item in node.body
+        )
+        if not held:
+            problems.append(f"{relation}: {target} is not an @invariant method of a STATEFUL machine")
+    return problems
+
+
+def test_machine_relations_are_invariants() -> None:
+    """R. Each relation in MACHINE_RELATIONS is an `@invariant` method of its STATEFUL machine."""
+    assert not _machine_relation_problems(FILES), "\n".join(_machine_relation_problems(FILES))
+
+
+def test_machine_relation_check_has_teeth() -> None:
+    """R. The check fails once the machine's method is no longer an `@invariant`, and passes while it is."""
+    rel, _, cls = STATEFUL["index"].partition("::")
+    body = "class {cls}(RuleBasedStateMachine):\n    {mark}\n    def incremental_index_equals_full_rebuild(self): ...\n"
+    held = ast.parse(body.format(cls=cls, mark="@invariant()"))
+    lost = ast.parse(body.format(cls=cls, mark="@rule()"))
+    assert not _machine_relation_problems({rel: held})
+    assert "incremental_equals_full: " in "\n".join(_machine_relation_problems({rel: lost}))
 
 
 # --- E. Known failures and skips ---------------------------------------------------------------------------
@@ -406,8 +488,12 @@ def test_relation_check_has_teeth() -> None:
 # Each defect a test has found and the code still has: a strict xfail on that test, keyed by test id, its why the
 # mark's reason. The fix makes the test XPASS, which fails the run until the mark (and its entry) goes.
 KNOWN_FAILURES = Allow(
-    pin=10,
+    pin=11,
     entries={
+        "tests/test_index_wire.py::test_legacy_watermark_detects_in_place_event_content_update": Exempt(
+            "legacy watermark tracks rowid spans on event tables, so in-place UPDATEs to event_content keep "
+            "update_index incremental"
+        ),
         "tests/test_contracts.py::test_annotation_fold_is_order_independent_across_spellings_of_one_instant": Exempt(
             "two accepted spellings of one instant tie, and the fold keeps whichever came first"
         ),

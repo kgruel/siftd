@@ -24,7 +24,6 @@ max_per_session = 2048  # bookkeeping only (under 1 KB a session); a folded sess
 scenario = "ingest_one_new"
 metric = "statements"
 max_k = 0.1
-known_failure = "every ingest is a full rebuild: cache_key is stored but never read"
 
 # Ingesting one new session, or recapturing an unchanged corpus, opens no file per existing session.
 [[budget]]
