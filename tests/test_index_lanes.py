@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import hashlib
+import io
+import json
 import re
 import threading
 from pathlib import Path
@@ -12,8 +14,10 @@ import numpy as np
 import pytest
 from ftsvec import VectorStore
 from harnesslog.tree import ContentBlock, Conversation, Lineage, Prompt, Response, ToolCall, Usage
+from verify.helpers import seed_topic_vault
 
 from siftd.annotations import read_annotations
+from siftd.cli import main as cli_main
 from siftd.ids import canonical_sid, session_id, session_ref
 from siftd.index.builder import apply_tag_mutation, rebuild_index
 from siftd.index.query import (
@@ -215,6 +219,44 @@ def test_embeddings_vector_store_hybrid_search_and_platmap_atlas(tmp_path: Path)
     )
     rel_ex = get_related(idx, child_sid, kin="exclude", n=8)
     assert rel_ex is not None and rel_ex["status"] == "ready" and all(r["kin"] is None for r in rel_ex["related"])
+
+
+@pytest.mark.embeddings
+def test_embeddings_fastembed_real_model_rebuild_search_and_atlas(tmp_path: Path) -> None:
+    """Real fastembed ONNX model E2E through CLI rebuild, semantic/hybrid search, and ready atlas."""
+    pytest.importorskip("fastembed")
+
+    idx_path, cfg_path = tmp_path / "index.db", tmp_path / "config.toml"
+    seed_topic_vault(tmp_path / "vault", tmp_path / "logs", prefix="real", device="embed-real")
+    cfg_path.write_text('[embed]\nbackend = "fastembed"\n', encoding="utf-8")
+    common = [
+        f"--vault={tmp_path / 'vault'}",
+        f"--annotations={tmp_path / 'annotations'}",
+        f"--vectors={tmp_path / 'vectors'}",
+        f"--index={idx_path}",
+        f"--legacy-db={tmp_path / 'no-legacy.db'}",
+        f"--config={cfg_path}",
+        "--device=embed-real",
+    ]
+    out, err = io.StringIO(), io.StringIO()
+    assert cli_main(["rebuild", "--no-include-legacy", "--json", *common], stdout=out, stderr=err) == 0, err.getvalue()
+    reb = json.loads(out.getvalue())
+    assert reb["sessions_indexed"] == 4 and reb["embedded_chunks"] >= 4 and reb["atlas_status"] == "ready"
+
+    for mode, query_text, expected_ws in (
+        ("semantic", "container orchestration platform", "/work/ops"),
+        ("hybrid", "sqlite database index", "/work/db"),
+    ):
+        out, err = io.StringIO(), io.StringIO()
+        assert cli_main(["search", query_text, "--mode", mode, "--json", *common], stdout=out, stderr=err) == 0, (
+            err.getvalue()
+        )
+        payload = json.loads(out.getvalue())
+        assert payload["mode"] == "hybrid" and payload["result_count"] >= 1
+        assert payload["results"][0]["workspace"] == expected_ws
+
+    atlas = get_atlas(idx_path)
+    assert atlas["status"] == "ready" and atlas["index"]["model"].startswith("fastembed:")
 
 
 @pytest.mark.slow

@@ -6,7 +6,10 @@ import io
 import json
 import shutil
 import sys
+import threading
+import time
 import types
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
@@ -14,13 +17,23 @@ import anyio
 import pytest
 from faceplate import Answer, BadInput, Caller, NotFound, Remainder, Unavailable, input_schema, to_json
 from faceplate import call as faceplate_call
+from ftsvec import EmbedderUnavailable
 from rawcask import Address, Erased, Pass, VaultError
+from verify.helpers import ConceptStubEmbedder, seed_topic_vault
 
 from siftd.capture import vault as capture_vault
 from siftd.cli import main as cli_main
-from siftd.index import IndexBusyError, IndexUnavailableError, RebuildResult
+from siftd.index import (
+    EMBEDDER_BACKENDS,
+    EmbedderConfigError,
+    EmbedderExtraMissingError,
+    IndexBusyError,
+    IndexUnavailableError,
+    RebuildResult,
+)
 from siftd.index import builder as idx_builder
 from siftd.index import query as idx_query
+from siftd.index.embedder import EmbedderSettings
 from siftd.peek import FollowTurn, LiveSession
 from siftd.surface import mcp_server, render
 from siftd.surface.ops import CallContext, build_faces, translate_error
@@ -110,6 +123,9 @@ def test_translate_error_domain_mapping() -> None:
     busy = translate_error(IndexBusyError("locked"))
     assert isinstance(busy, Unavailable) and busy.retry_after == 1
     assert isinstance(translate_error(IndexUnavailableError("missing")), Unavailable)
+    assert isinstance(translate_error(EmbedderUnavailable("offline")), Unavailable)
+    assert isinstance(translate_error(EmbedderConfigError("bad embed config")), BadInput)
+    assert isinstance(translate_error(EmbedderExtraMissingError("missing embed-local")), BadInput)
     assert isinstance(translate_error(VaultError("source-unknown", "x")), NotFound)
     assert isinstance(translate_error(VaultError("address-invalid", "x")), BadInput)
     assert isinstance(translate_error(VaultError("chunk-missing", "x")), Unavailable)
@@ -511,12 +527,27 @@ def test_mcp_server_registration_and_tool_execution(tmp_path: Path, monkeypatch:
     monkeypatch.setattr(
         idx_query, "get_conversation_detail", lambda _p, sid, **kw: None if sid == "missing" else SAMPLE_CONV_DETAIL
     )
+    monkeypatch.setattr(
+        idx_query,
+        "search_index",
+        lambda _p, _q, **kw: {"mode": "hybrid" if kw.get("embedder") is not None else "fts", "results": []},
+    )
+
+    mcp_builds: list[bool] = []
+    monkeypatch.setitem(
+        EMBEDDER_BACKENDS,
+        "stub",
+        lambda _s, dl: (mcp_builds.append(dl), ConceptStubEmbedder("stub:mcp"))[1],
+    )
+    mcp_cfg = tmp_path / "mcp-config.toml"
+    mcp_cfg.write_text('[embed]\nbackend = "stub"\n', encoding="utf-8")
 
     server = mcp_server.build_mcp_server(
         index_path=tmp_path / "index.db",
         vault_dir=tmp_path / "vault",
         annotations_dir=tmp_path / "annotations",
         vectors_dir=tmp_path / "vectors",
+        config_path=mcp_cfg,
     )
     tools = server._tool_manager._tools
     assert set(tools) == {
@@ -540,13 +571,21 @@ def test_mcp_server_registration_and_tool_execution(tmp_path: Path, monkeypatch:
     ro_server = mcp_server.build_mcp_server(index_path=tmp_path / "index.db", read_only=True)
     assert set(ro_server._tool_manager._tools) == {"search", "query", "show", "export", "stats"}
 
-    # Execute tools via FastMCP
+    # Execute tools via FastMCP: search resolves lazily once per MCP server (FTS never resolves)
     async def run_calls() -> None:
         res = await server.call_tool("query", {"n": 5})
-        # FastMCP returns (content_blocks, structured_dict) or CallToolResult
         payload = res[1] if isinstance(res, tuple) else res.structuredContent
         assert payload["conversations"][0]["id"] == SAMPLE_CONV_ROW["id"]
         assert payload["remainder"] == []
+
+        res_fts = await server.call_tool("search", {"q": "hit", "mode": "fts"})
+        assert (res_fts[1] if isinstance(res_fts, tuple) else res_fts.structuredContent)["mode"] == "fts"
+        assert mcp_builds == []
+
+        for mode in ("auto", "semantic"):
+            res_s = await server.call_tool("search", {"q": "semantic hit", "mode": mode})
+            assert (res_s[1] if isinstance(res_s, tuple) else res_s.structuredContent)["mode"] == "hybrid"
+        assert mcp_builds == [False]
 
         with pytest.raises(ToolError, match="not-found:"):
             await server.call_tool("show", {"session_id": "missing"})
@@ -556,16 +595,21 @@ def test_mcp_server_registration_and_tool_execution(tmp_path: Path, monkeypatch:
 
     anyio.run(run_calls)
 
-    # run_mcp_stdio invokes server.run(transport="stdio")
+    # run_mcp_stdio forwards config_path and invokes server.run(transport="stdio")
     ran: list[str] = []
+    stdio_kwargs: list[dict[str, Any]] = []
 
     class FakeServer:
         def run(self, *, transport: str) -> None:
             ran.append(transport)
 
-    monkeypatch.setattr(mcp_server, "build_mcp_server", lambda **kw: FakeServer())
-    mcp_server.run_mcp_stdio(index_path=tmp_path / "index.db")
-    assert ran == ["stdio"]
+    def _fake_build(**kw: Any) -> FakeServer:
+        stdio_kwargs.append(kw)
+        return FakeServer()
+
+    monkeypatch.setattr(mcp_server, "build_mcp_server", _fake_build)
+    mcp_server.run_mcp_stdio(index_path=tmp_path / "index.db", config_path=mcp_cfg)
+    assert ran == ["stdio"] and stdio_kwargs[0]["config_path"] == mcp_cfg
 
 
 # --- CLI dispatch ------------------------------------------------------------
@@ -690,10 +734,21 @@ def test_cli_peek_serve_and_mcp_subcommands(tmp_path: Path, monkeypatch: pytest.
     )
     assert rc == 2 and "refusing to bind public address" in err.getvalue()
 
-    # Serve loopback launches uvicorn with app
+    # Serve loopback launches uvicorn with app and forwards --config to create_app
     launched: dict[str, Any] = {}
+    serve_app_kwargs: list[dict[str, Any]] = []
     fake_uvicorn = types.SimpleNamespace(run=lambda app, **kw: launched.update({"app": app, **kw}))
     monkeypatch.setitem(sys.modules, "uvicorn", fake_uvicorn)
+    from siftd.serve import app as serve_app_mod
+
+    real_create_app = serve_app_mod.create_app
+
+    def _spy_create_app(**kw: Any) -> Any:
+        serve_app_kwargs.append(kw)
+        return real_create_app(**kw)
+
+    monkeypatch.setattr(serve_app_mod, "create_app", _spy_create_app)
+    serve_cfg = tmp_path / "empty.toml"
     out, err = io.StringIO(), io.StringIO()
     rc = cli_main(
         [
@@ -704,7 +759,7 @@ def test_cli_peek_serve_and_mcp_subcommands(tmp_path: Path, monkeypatch: pytest.
             "8799",
             "--no-auth",
             "--config",
-            str(tmp_path / "empty.toml"),
+            str(serve_cfg),
             "--index",
             str(tmp_path / "index.db"),
         ],
@@ -712,10 +767,142 @@ def test_cli_peek_serve_and_mcp_subcommands(tmp_path: Path, monkeypatch: pytest.
         stderr=err,
     )
     assert rc == 0 and launched["host"] == "127.0.0.1" and launched["port"] == 8799
+    assert serve_app_kwargs and serve_app_kwargs[0]["config_path"] == serve_cfg
 
-    # MCP subcommand dispatches to run_mcp_stdio
+    # MCP subcommand dispatches to run_mcp_stdio and forwards --config
     mcp_calls: list[dict[str, Any]] = []
     monkeypatch.setattr("siftd.cli.run_mcp_stdio", lambda **kw: mcp_calls.append(kw))
     out, err = io.StringIO(), io.StringIO()
-    assert cli_main(["mcp", "--read-only", "--index", str(tmp_path / "index.db")], stdout=out, stderr=err) == 0
-    assert mcp_calls[0]["read_only"] is True
+    assert (
+        cli_main(
+            ["mcp", "--read-only", "--index", str(tmp_path / "index.db"), "--config", str(serve_cfg)],
+            stdout=out,
+            stderr=err,
+        )
+        == 0
+    )
+    assert mcp_calls[0]["read_only"] is True and mcp_calls[0]["config_path"] == serve_cfg
+
+
+def test_cli_and_faceplate_embedder_wiring_e2e(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """CLI & faceplate E2E: rebuild/ingest/search/atlas, per-Faces single-load lifetime, and config degradation."""
+    idx_path = tmp_path / "index.db"
+    seed_topic_vault(tmp_path / "vault", tmp_path / "logs", prefix="cc", device="dev-embed")
+    base_flags = [
+        f"--vault={tmp_path / 'vault'}",
+        f"--annotations={tmp_path / 'annotations'}",
+        f"--vectors={tmp_path / 'vectors'}",
+        f"--index={idx_path}",
+        f"--legacy-db={tmp_path / 'no-legacy.db'}",
+        "--device=dev-embed",
+    ]
+
+    def _run(*args: str, cfg: Path) -> tuple[int, str, str]:
+        out, err = io.StringIO(), io.StringIO()
+        rc = cli_main([*args, *base_flags, f"--config={cfg}"], stdout=out, stderr=err)
+        return rc, out.getvalue(), err.getvalue()
+
+    # 1. Configured stub: rebuild, ingest remainder, atlas ready, zero-overlap semantic vs fts
+    seen_dl: list[bool] = []
+    build_delay = [0.0]
+
+    def _stub_factory(settings: EmbedderSettings, allow_download: bool) -> ConceptStubEmbedder:
+        if build_delay[0] > 0:
+            time.sleep(build_delay[0])
+        seen_dl.append(allow_download)
+        return ConceptStubEmbedder(identity=f"stub:{settings.model or 'concept'}")
+
+    monkeypatch.setitem(EMBEDDER_BACKENDS, "stub", _stub_factory)
+    stub_cfg = tmp_path / "config.toml"
+    stub_cfg.write_text('[embed]\nbackend = "stub"\n', encoding="utf-8")
+
+    rc, out_s, err_s = _run("rebuild", "--no-include-legacy", "--json", cfg=stub_cfg)
+    assert rc == 0, err_s
+    reb_data = json.loads(out_s)
+    assert reb_data["sessions_indexed"] == 4 and reb_data["embedded_chunks"] >= 4
+    assert reb_data["atlas_status"] == "ready" and reb_data["remainder"] == []
+    assert idx_query.get_atlas(idx_path)["status"] == "ready" and seen_dl == [True]
+
+    rc, out_s, err_s = _run("ingest", "--skip-capture", "--no-include-legacy", "--json", cfg=stub_cfg)
+    assert rc == 0 and json.loads(out_s)["remainder"] == [], err_s
+
+    rc, out_fts, err_fts = _run("search", "containers orchestration", "--mode", "fts", "--json", cfg=stub_cfg)
+    assert rc == 0 and json.loads(out_fts)["result_count"] == 0, err_fts
+
+    rc, out_m, err_m = _run("search", "containers orchestration", "--mode", "semantic", "--json", cfg=stub_cfg)
+    assert rc == 0, err_m
+    payload = json.loads(out_m)
+    assert payload["mode"] == "hybrid" and payload["results"][0]["workspace"] == "/work/ops"
+    assert payload["remainder"] == [] and seen_dl[-1] is False
+
+    # 2. One build_faces resolves lazily once per config_path (even under concurrency); a second Faces is independent
+    seen_dl.clear()
+    faces_ctx = _ctx(tmp_path)
+    caller = Caller("python", faces_ctx)
+    cat, search_op = _op("search", default_ctx=faces_ctx)
+    fts_out = to_json(
+        faceplate_call(cat, search_op, {"q": "containers orchestration", "mode": "fts"}, source="json", caller=caller)
+    )
+    assert fts_out["result_count"] == 0 and seen_dl == []
+
+    build_delay[0] = 0.02
+    barrier = threading.Barrier(6)
+    modes = ("auto", "semantic", "hybrid", "auto", "semantic", "hybrid")
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        futs = [
+            pool.submit(
+                lambda m=m: (
+                    barrier.wait(timeout=5),
+                    to_json(
+                        faceplate_call(
+                            cat, search_op, {"q": "containers orchestration", "mode": m}, source="json", caller=caller
+                        )
+                    ),
+                )[1]
+            )
+            for m in modes
+        ]
+        conc_results = [f.result() for f in futs]
+    build_delay[0] = 0.0
+    assert all(r["mode"] == "hybrid" and r["results"][0]["workspace"] == "/work/ops" for r in conc_results)
+    assert seen_dl == [False]
+
+    cat2, search_op2 = _op("search", default_ctx=faces_ctx)
+    sem2 = to_json(
+        faceplate_call(
+            cat2, search_op2, {"q": "containers orchestration", "mode": "semantic"}, source="json", caller=caller
+        )
+    )
+    assert sem2["mode"] == "hybrid" and seen_dl == [False, False]
+
+    # 3. Unconfigured and degraded config states (missing extra & legacy backend degrade rebuild/ingest/auto cleanly)
+    monkeypatch.setitem(sys.modules, "fastembed", None)
+    unconf = tmp_path / "unconfigured.toml"
+    rc_u, out_u, err_u = _run("rebuild", "--no-include-legacy", "--json", cfg=unconf)
+    assert rc_u == 0 and json.loads(out_u)["remainder"] == [], err_u
+    rc_ua, out_ua, _ = _run("search", "kubernetes", "--mode", "auto", "--json", cfg=unconf)
+    assert rc_ua == 0 and json.loads(out_ua)["mode"] == "fts" and json.loads(out_ua)["remainder"] == []
+    rc_us, _, err_us = _run("search", "kubernetes", "--mode", "semantic", cfg=unconf)
+    assert rc_us == 2 and "siftd config embed.backend --value fastembed" in err_us
+
+    for name, raw_toml, snippet in (
+        ("missing_extra", '[embed]\nbackend = "fastembed"\n', "embed-local"),
+        ("legacy_voyage", '[embed]\nbackend = "voyage"\n', "voyage"),
+    ):
+        cfg = tmp_path / f"{name}.toml"
+        cfg.write_text(raw_toml, encoding="utf-8")
+        rc_rb, out_rb, err_rb = _run("rebuild", "--no-include-legacy", "--json", cfg=cfg)
+        assert rc_rb == 0, err_rb
+        rb_data = json.loads(out_rb)
+        assert rb_data["embedded_chunks"] == 0 and rb_data["atlas_status"] == "no_index"
+        assert rb_data["remainder"][0]["kind"] == "embed-unavailable" and snippet in rb_data["remainder"][0]["note"]
+        rc_ing, out_ing, err_ing = _run("ingest", "--skip-capture", "--no-include-legacy", "--json", cfg=cfg)
+        assert rc_ing == 0 and json.loads(out_ing)["remainder"][0]["kind"] == "embed-unavailable", err_ing
+        rc_auto, out_auto, err_auto = _run("search", "kubernetes", "--mode", "auto", "--json", cfg=cfg)
+        assert rc_auto == 0, err_auto
+        auto_data = json.loads(out_auto)
+        assert auto_data["mode"] == "fts" and auto_data["result_count"] >= 1
+        assert auto_data["remainder"][0]["kind"] == "embed-unavailable" and snippet in auto_data["remainder"][0]["note"]
+        for mode in ("semantic", "hybrid"):
+            rc_m, _, err_m = _run("search", "kubernetes", "--mode", mode, cfg=cfg)
+            assert rc_m == 2 and snippet in err_m

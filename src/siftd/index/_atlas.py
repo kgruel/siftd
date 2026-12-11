@@ -20,7 +20,10 @@ from harnesslog.tree import CONTAINMENT_KINDS
 from siftd.index._db import owner_sql
 from siftd.index._rules import dump_json, person_opening
 
-ATLAS_BASIS, ATLAS_HINT, ATLAS_NN, DUPLICATE_AT = "conversation-mean-centred", "siftd rebuild --embed", 3, 0.99
+ATLAS_BASIS = "conversation-mean-centred"
+ATLAS_HINT = "siftd config embed.backend --value fastembed && siftd rebuild"
+ATLAS_NN = 3
+DUPLICATE_AT = 0.99
 _KIN_RANK = {"parent": 0, "child": 1, "fork": 2, "sibling": 3}
 
 

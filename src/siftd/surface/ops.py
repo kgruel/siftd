@@ -4,11 +4,26 @@ from __future__ import annotations
 
 import json
 import re
+import threading
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Annotated, Any, Literal
 
-from faceplate import Answer, Arg, BadInput, Caller, Faces, Failure, NotFound, Op, Unavailable, command, query
+from faceplate import (
+    Answer,
+    Arg,
+    BadInput,
+    Caller,
+    Faces,
+    Failure,
+    NotFound,
+    Op,
+    Remainder,
+    Unavailable,
+    command,
+    query,
+)
+from ftsvec import Embedder, EmbedderUnavailable
 from harnesslog import Harness
 from harnesslog.decoders import HARNESSES
 from rawcask import Address, Vault, VaultError
@@ -17,7 +32,13 @@ from siftd import paths as siftd_paths
 from siftd.capture import vault as capture_vault
 from siftd.config import device_name as default_device_name
 from siftd.config import get_config, load_config, set_config
-from siftd.index import IndexBusyError, IndexUnavailableError
+from siftd.index import (
+    EmbedderConfigError,
+    IndexBusyError,
+    IndexUnavailableError,
+    SearchEmbedder,
+    resolve_embedder,
+)
 from siftd.index import builder as idx_builder
 from siftd.index import query as idx_query
 from siftd.surface.render import render_markdown
@@ -120,32 +141,44 @@ def _cap_summary(vault: Vault, results: list[capture_vault.CaptureResult]) -> di
     }
 
 
-def _run_rebuild(ctx: CallContext, *, atlas: bool, include_legacy: bool, default_owner: str | None) -> dict[str, Any]:
+def _run_rebuild(
+    ctx: CallContext, *, atlas: bool, include_legacy: bool, default_owner: str | None
+) -> tuple[dict[str, Any], tuple[Remainder, ...]]:
+    remainders: tuple[Remainder, ...] = ()
+    embedder: Embedder | None = None
+    try:
+        embedder = resolve_embedder(ctx.config_path, allow_download=True)
+    except EmbedderConfigError as exc:
+        remainders = (Remainder(kind="embed-unavailable", note=str(exc)),)
     res = idx_builder.rebuild_index(
         index_path=ctx.index_path,
         vault_dir=ctx.vault_dir,
         annotations_dir=ctx.annotations_dir,
         legacy_db=ctx.legacy_db if include_legacy else None,
         vectors_dir=ctx.vectors_dir,
+        embedder=embedder,
         default_owner=default_owner or ctx.owner,
         build_atlas=atlas,
     )
-    return {
-        "index_path": str(res.index_path),
-        "sessions_indexed": res.sessions_indexed,
-        "from_vault": res.from_vault,
-        "from_legacy": res.from_legacy,
-        "annotations_applied": res.annotations_applied,
-        "embedded_chunks": res.embedded_chunks,
-        "atlas_status": res.atlas_status,
-    }
+    return (
+        {
+            "index_path": str(res.index_path),
+            "sessions_indexed": res.sessions_indexed,
+            "from_vault": res.from_vault,
+            "from_legacy": res.from_legacy,
+            "annotations_applied": res.annotations_applied,
+            "embedded_chunks": res.embedded_chunks,
+            "atlas_status": res.atlas_status,
+        },
+        remainders,
+    )
 
 
 def translate_error(exc: Exception) -> Failure | None:
     """Translate domain exceptions into :class:`faceplate.Failure`."""
     if isinstance(exc, IndexBusyError):
         return Unavailable("index is busy; retry shortly", retry_after=1)
-    if isinstance(exc, IndexUnavailableError):
+    if isinstance(exc, (IndexUnavailableError, EmbedderUnavailable)):
         return Unavailable(str(exc))
     if isinstance(exc, VaultError):
         if exc.code in ("source-unknown", "generation-unknown", "line-unknown"):
@@ -161,7 +194,21 @@ def translate_error(exc: Exception) -> Failure | None:
 
 
 def build_faces(default_context: CallContext | None = None) -> Faces:
-    """Construct the siftd :class:`faceplate.Faces` catalog."""
+    """Construct the siftd :class:`faceplate.Faces` catalog.
+
+    Each catalog lazily resolves its search embedder at most once per ``config_path``;
+    long-lived callers (such as ``siftd mcp``) must restart to pick up ``[embed]`` changes.
+    """
+    embedders_lock = threading.Lock()
+    search_embedders: dict[Path | None, SearchEmbedder] = {}
+
+    def _search_embedder(config_path: Path | None) -> SearchEmbedder:
+        with embedders_lock:
+            holder = search_embedders.get(config_path)
+            if holder is None:
+                holder = SearchEmbedder(config_path)
+                search_embedders[config_path] = holder
+            return holder
 
     def _ctx(caller: Caller) -> CallContext:
         if isinstance(caller.context, CallContext):
@@ -220,9 +267,10 @@ def build_faces(default_context: CallContext | None = None) -> Faces:
         caller: Caller = Caller("python"),
     ) -> Answer[dict[str, Any]]:
         """Rebuild the disposable SQLite index from durable vault, legacy DB, and annotations."""
-        return Answer(
-            data=_run_rebuild(_ctx(caller), atlas=atlas, include_legacy=include_legacy, default_owner=default_owner)
+        data, remainders = _run_rebuild(
+            _ctx(caller), atlas=atlas, include_legacy=include_legacy, default_owner=default_owner
         )
+        return Answer(data=data, remainder=remainders)
 
     def ingest_op(
         harness: Annotated[str | None, Arg(help="Restrict capture to one harness name")] = None,
@@ -240,12 +288,10 @@ def build_faces(default_context: CallContext | None = None) -> Faces:
             cap_summary = _cap_summary(
                 vault, capture_vault.capture_all(vault, harnesses=_resolve_harnesses(harness), force=force)
             )
-        return Answer(
-            data={
-                "capture": cap_summary,
-                "index": _run_rebuild(ctx, atlas=atlas, include_legacy=include_legacy, default_owner=default_owner),
-            }
+        index_data, remainders = _run_rebuild(
+            ctx, atlas=atlas, include_legacy=include_legacy, default_owner=default_owner
         )
+        return Answer(data={"capture": cap_summary, "index": index_data}, remainder=remainders)
 
     def query_op(
         workspace: Annotated[str | None, Arg(short="-w", help="Filter by workspace path substring")] = None,
@@ -327,6 +373,8 @@ def build_faces(default_context: CallContext | None = None) -> Faces:
         if n < 0:
             raise BadInput(f"n must be >= 0, got {n}")
         ctx = _ctx(caller)
+        embedder, note = _search_embedder(ctx.config_path).for_mode(mode)
+        remainders = (Remainder(kind="embed-unavailable", note=note),) if note is not None else ()
         return Answer(
             data=idx_query.search_index(
                 ctx.index_path,
@@ -343,7 +391,9 @@ def build_faces(default_context: CallContext | None = None) -> Faces:
                 since=since,
                 before=before,
                 log=True,
-            )
+                embedder=embedder,
+            ),
+            remainder=remainders,
         )
 
     def tag_op(

@@ -5,10 +5,14 @@ from __future__ import annotations
 import datetime
 import functools
 import json
+import sys
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+import anyio
+import httpx
 import pytest
 
 pytest.importorskip("litestar")
@@ -19,10 +23,17 @@ pytestmark = pytest.mark.serve
 import jwt  # noqa: E402
 from cryptography.hazmat.primitives import serialization  # noqa: E402
 from cryptography.hazmat.primitives.asymmetric import rsa  # noqa: E402
+from ftsvec import EmbedderUnavailable  # noqa: E402
 from jwt.algorithms import RSAAlgorithm  # noqa: E402
 from litestar.testing import TestClient  # noqa: E402
+from verify.helpers import ConceptStubEmbedder, seed_topic_vault  # noqa: E402
 
-from siftd.index import IndexBusyError, IndexUnavailableError  # noqa: E402
+from siftd.index import (  # noqa: E402
+    EMBEDDER_BACKENDS,
+    IndexBusyError,
+    IndexUnavailableError,
+    resolve_embedder,
+)
 from siftd.index import builder as idx_builder  # noqa: E402
 from siftd.index import query as idx_query  # noqa: E402
 from siftd.serve.app import create_app  # noqa: E402
@@ -597,3 +608,127 @@ def test_serve_introspection_mode_and_scope_claims(tmp_path: Path, monkeypatch: 
             ).status_code
             == 404
         )
+
+
+def test_serve_embedder_wiring_search_modes_atlas_and_errors(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Serve E2E: lazy per-app SearchEmbedder reuse under concurrency, semantic/hybrid/auto/fts, atlas, 400/503."""
+    vault_dir, ann_dir, vec_dir, idx_path = (
+        tmp_path / "vault",
+        tmp_path / "annotations",
+        tmp_path / "vectors",
+        tmp_path / "index.db",
+    )
+    seed_topic_vault(vault_dir, tmp_path / "logs", prefix="sv", device="serve-dev")
+
+    stub_builds: list[bool] = []
+    build_delay = [0.0]
+
+    def _stub_factory(settings: Any, allow_download: bool) -> ConceptStubEmbedder:
+        if build_delay[0] > 0:
+            time.sleep(build_delay[0])
+        stub_builds.append(allow_download)
+        return ConceptStubEmbedder(identity=f"stub:{settings.model or 'serve-v1'}")
+
+    monkeypatch.setitem(EMBEDDER_BACKENDS, "stub", _stub_factory)
+    monkeypatch.setitem(
+        EMBEDDER_BACKENDS,
+        "stub-fail",
+        lambda settings, _dl: ConceptStubEmbedder(identity=f"stub:{settings.model or 'serve-v1'}", fail=True),
+    )
+
+    monkeypatch.delenv("SIFTD_DEVICE", raising=False)
+    cfg_stub = tmp_path / "stub.toml"
+    cfg_stub.write_text('[device]\nname = "cfg-host"\n\n[embed]\nbackend = "stub"\n', encoding="utf-8")
+    embedder = resolve_embedder(cfg_stub, allow_download=True)
+    assert embedder is not None and stub_builds == [True]
+    stub_builds.clear()
+    rb = idx_builder.rebuild_index(
+        index_path=idx_path,
+        vault_dir=vault_dir,
+        annotations_dir=ann_dir,
+        vectors_dir=vec_dir,
+        embedder=embedder,
+        build_atlas=True,
+    )
+    assert rb.sessions_indexed == 4 and rb.atlas_status == "ready"
+
+    # 1. Configured app: lazy resolve once per app (even under concurrent requests), FTS never resolves, DI safe
+    app_stub = create_app(index_path=idx_path, annotations_dir=ann_dir, vectors_dir=vec_dir, config_path=cfg_stub)
+    assert stub_builds == []
+    with TestClient(app=app_stub) as client:
+        r_schema = client.get("/schema/openapi.json")
+        assert r_schema.status_code == 200
+        search_params = [p["name"] for p in r_schema.json()["paths"]["/api/v1/search"]["get"]["parameters"]]
+        assert "search_embedder" not in search_params
+
+        r_atlas = client.get("/api/v1/atlas")
+        assert r_atlas.status_code == 200 and r_atlas.json()["status"] == "ready"
+        first_sid = r_atlas.json()["points"]["ids"][0]
+        r_tag = client.post("/api/v1/tag", json={"action": "apply", "entity_id": first_sid, "tags": ["wired"]})
+        assert r_tag.status_code == 200 and (ann_dir / "cfg-host.jsonl").is_file()
+
+        r_fts = client.get("/api/v1/search?q=containers+orchestration&mode=fts&search_embedder=ignored")
+        assert r_fts.status_code == 200 and r_fts.json()["mode"] == "fts" and r_fts.json()["result_count"] == 0
+        assert stub_builds == []
+
+    # Concurrent semantic/hybrid/auto requests hit the worker thread pool and construct the backend ONCE
+    build_delay[0] = 0.02
+
+    async def _concurrent_searches() -> list[httpx.Response]:
+        responses: list[httpx.Response] = []
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app_stub), base_url="http://testserver") as ac:
+
+            async def _fetch(mode: str) -> None:
+                responses.append(await ac.get(f"/api/v1/search?q=containers+orchestration&mode={mode}"))
+
+            async with anyio.create_task_group() as tg:
+                for mode in ("auto", "semantic", "hybrid", "auto", "semantic", "hybrid"):
+                    tg.start_soon(_fetch, mode)
+        return responses
+
+    conc_responses = anyio.run(_concurrent_searches)
+    build_delay[0] = 0.0
+    assert len(conc_responses) == 6
+    for resp in conc_responses:
+        assert resp.status_code == 200
+        body = resp.json()
+        assert body["mode"] == "hybrid" and body["result_count"] >= 1
+        assert body["results"][0]["workspace"] == "/work/ops"
+    assert stub_builds == [False]
+
+    # A second app resolves independently (no module-level/process-wide cache)
+    app_stub_2 = create_app(index_path=idx_path, annotations_dir=ann_dir, vectors_dir=vec_dir, config_path=cfg_stub)
+    with TestClient(app=app_stub_2) as client2:
+        assert client2.get("/api/v1/search?q=containers+orchestration&mode=semantic").status_code == 200
+    assert stub_builds == [False, False]
+
+    # 2. Error status mappings: config error -> 400, unbuilt model -> 400, runtime unavailable -> 503
+    monkeypatch.setitem(sys.modules, "fastembed", None)
+    for name, raw_toml, expected_status, expected_snippet in (
+        ("fastembed", '[embed]\nbackend = "fastembed"\n', 400, "embed-local"),
+        ("other-model", '[embed]\nbackend = "stub"\nmodel = "unbuilt-model"\n', 400, "siftd rebuild"),
+        ("fail", '[embed]\nbackend = "stub-fail"\n', 503, "siftd rebuild"),
+    ):
+        cfg = tmp_path / f"{name}.toml"
+        cfg.write_text(raw_toml, encoding="utf-8")
+        app_case = create_app(index_path=idx_path, annotations_dir=ann_dir, vectors_dir=vec_dir, config_path=cfg)
+        with TestClient(app=app_case) as client:
+            r_auto = client.get("/api/v1/search?q=kubernetes&mode=auto")
+            assert r_auto.status_code == 200 and r_auto.json()["mode"] == "fts" and r_auto.json()["result_count"] >= 1
+            for err_mode in ("semantic", "hybrid"):
+                r_err = client.get(f"/api/v1/search?q=kubernetes&mode={err_mode}")
+                assert r_err.status_code == expected_status
+                assert expected_snippet in r_err.json()["error"]
+                assert str(tmp_path) not in r_err.text
+
+    # 3. Direct EmbedderUnavailable exception handler returns 503 and scrubs paths
+    monkeypatch.setattr(
+        idx_query,
+        "search_index",
+        lambda *a, **kw: (_ for _ in ()).throw(EmbedderUnavailable(f"missing {tmp_path}/model.onnx")),
+    )
+    with TestClient(app=app_stub) as client:
+        r_direct = client.get("/api/v1/search?q=kubernetes&mode=semantic")
+        assert r_direct.status_code == 503
+        assert r_direct.json()["error"] == "embedder unavailable"
+        assert str(tmp_path) not in r_direct.text

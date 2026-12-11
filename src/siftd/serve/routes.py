@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 from pathlib import Path
 from typing import Any
 
@@ -17,9 +18,12 @@ from litestar.exceptions import PermissionDeniedException
 from litestar.params import Parameter
 from litestar.response import Response
 
+from siftd.index import SearchEmbedder
 from siftd.index import builder as idx_builder
 from siftd.index import query as idx_query
 from siftd.serve.auth import Access, actor_identity, owner_filter
+
+_log = logging.getLogger("siftd.serve")
 
 _VALID_OMIT = frozenset({"token_coverage"})
 _VALID_FIELDS = frozenset({"id"})
@@ -184,6 +188,7 @@ def search_route(
     request: Request,
     index_path: Path,
     vectors_dir: Path,
+    search_embedder: SearchEmbedder,
     q: str = Parameter(query="q", default=""),
     mode: str = Parameter(query="mode", default="auto"),
     view: str = Parameter(query="view", default="conversations"),
@@ -204,6 +209,9 @@ def search_route(
         return _err(f"unsupported search view: {view!r}")
     if n < 0:
         return _err(f"n must be >= 0, got {n}")
+    embedder, note = search_embedder.for_mode(mode)
+    if note is not None:
+        _log.warning("search embedder unavailable in mode=%s: %s", mode, note)
     return idx_query.search_index(
         index_path,
         q,
@@ -219,6 +227,7 @@ def search_route(
         since=since,
         before=before,
         log=log,
+        embedder=embedder,
     )
 
 

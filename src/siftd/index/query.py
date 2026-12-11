@@ -471,7 +471,13 @@ def search_index(
         if vectors_dir is not None and embedder is not None:
             store, fusion = VectorStore(vectors_dir, embedder), ("rrf" if mode == "hybrid" else "narrow")
         elif mode in ("hybrid", "semantic"):
-            raise ValueError(f"mode {mode!r} requires embeddings")
+            if embedder is None:
+                raise ValueError(
+                    f"mode {mode!r} requires configured embeddings; install 'uv sync --extra embed-local' "
+                    "(or 'pip install siftd[embed-local]'), run 'siftd config embed.backend --value fastembed', "
+                    "then run 'siftd rebuild'"
+                )
+            raise ValueError(f"mode {mode!r} requires a vectors directory")
 
     with ro_connection(index_path) as conn:
         clauses, params = _build_session_filters(
@@ -491,7 +497,21 @@ def search_index(
                 "result_count": 0,
                 "results": [],
             }
-        hits, rem = search(SearchIndex(conn), q, n=n, scope=scope, store=store, fusion=fusion)
+        search_idx = SearchIndex(conn)
+        hits, rem = search(search_idx, q, n=n, scope=scope, store=store, fusion=fusion)
+        if mode in ("semantic", "hybrid") and rem.engine != "hybrid":
+            if rem.reason == "embedder-unavailable":
+                raise IndexUnavailableError(
+                    "embedding model is unavailable; local weights may not be cached, run 'siftd rebuild'"
+                )
+            if rem.reason == "no-vectors":
+                has_chunks = (
+                    search_idx.present and conn.execute("SELECT 1 FROM searchidx_chunks LIMIT 1").fetchone() is not None
+                )
+                if has_chunks:
+                    raise ValueError(
+                        f"mode {mode!r} requires built embeddings for the configured model; run 'siftd rebuild'"
+                    )
         executed = "hybrid" if rem.engine == "hybrid" else "fts"
         if not hits:
             return {

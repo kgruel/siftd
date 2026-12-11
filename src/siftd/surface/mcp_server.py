@@ -28,7 +28,10 @@ def build_mcp_server(
     config_path: Path | None = None,
     read_only: bool = False,
 ) -> Any:
-    """Build a :class:`mcp.server.fastmcp.FastMCP` server with siftd's ``faceplate`` tools registered."""
+    """Build a :class:`mcp.server.fastmcp.FastMCP` server with siftd's ``faceplate`` tools registered.
+
+    Search resolves its configured embedder lazily once per server; ``[embed]`` changes require a restart.
+    """
     try:
         from faceplate.mcp import register
         from mcp.server.fastmcp import FastMCP
@@ -65,6 +68,7 @@ def run_mcp_stdio(
     legacy_db: Path | None = None,
     owner: str | None = None,
     device: str | None = None,
+    config_path: Path | None = None,
     read_only: bool = False,
 ) -> None:
     """Boot the stdio MCP server over :func:`siftd.surface.ops.build_faces`."""
@@ -76,6 +80,7 @@ def run_mcp_stdio(
         legacy_db=legacy_db,
         owner=owner,
         device=device,
+        config_path=config_path,
         read_only=read_only,
     ).run(transport="stdio")
 
