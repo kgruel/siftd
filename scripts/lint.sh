@@ -30,7 +30,7 @@ main() {
     # Type check - show only errors/warnings
     log_info "Running ty..."
     set +e
-    ty_out=$(uv run ty check src/ 2>&1)
+    ty_out=$(uv run --extra dev ty check src/ 2>&1)
     ty_status=$?
     set -e
 
@@ -42,7 +42,7 @@ main() {
     # Lint with autofix
     log_info "Running ruff..."
     set +e
-    ruff_out=$(uv run ruff check src/ tests/ scripts/ --fix 2>&1)
+    ruff_out=$(uv run --extra dev ruff check src/ tests/ scripts/ --fix 2>&1)
     ruff_status=$?
     set -e
 
@@ -54,13 +54,13 @@ main() {
     # Layout is the formatter's, at 120 columns: check only, never rewrite here
     log_info "Running ruff format --check..."
     set +e
-    fmt_out=$(uv run ruff format --check src/ tests/ scripts/ 2>&1)
+    fmt_out=$(uv run --extra dev ruff format --check src/ tests/ scripts/ 2>&1)
     fmt_status=$?
     set -e
 
     if [ $fmt_status -ne 0 ]; then
         echo "$fmt_out" | head -20
-        echo "Run: uv run ruff format src/ tests/ scripts/"
+        echo "Run: uv run --extra dev ruff format src/ tests/ scripts/"
         errors=1
     fi
 

@@ -671,7 +671,7 @@ def test_cli_faceplate_commands_aliases_and_exit_codes(tmp_path: Path, monkeypat
     assert cli_main([], stdout=out, stderr=err) == 0 and "usage: siftd" in out.getvalue()
 
 
-def test_cli_peek_serve_and_mcp_subcommands(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_cli_peek_and_mcp_subcommands(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     # Peek list, detail, --last-response, --last-prompt, --follow
     live_log = tmp_path / "sess-cli.jsonl"
     shutil.copyfile(FIXTURES / "claude_code_minimal.jsonl", live_log)
@@ -716,6 +716,24 @@ def test_cli_peek_serve_and_mcp_subcommands(tmp_path: Path, monkeypatch: pytest.
     out, err = io.StringIO(), io.StringIO()
     assert cli_main(["peek", "--last-prompt", "--last-response"], stdout=out, stderr=err) == 2
 
+    # MCP subcommand dispatches to run_mcp_stdio and forwards --config
+    serve_cfg = tmp_path / "empty.toml"
+    mcp_calls: list[dict[str, Any]] = []
+    monkeypatch.setattr("siftd.cli.run_mcp_stdio", lambda **kw: mcp_calls.append(kw))
+    out, err = io.StringIO(), io.StringIO()
+    assert (
+        cli_main(
+            ["mcp", "--read-only", "--index", str(tmp_path / "index.db"), "--config", str(serve_cfg)],
+            stdout=out,
+            stderr=err,
+        )
+        == 0
+    )
+    assert mcp_calls[0]["read_only"] is True and mcp_calls[0]["config_path"] == serve_cfg
+
+
+@pytest.mark.serve
+def test_cli_serve_subcommand(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     # Serve fail-closed on public host without auth
     out, err = io.StringIO(), io.StringIO()
     rc = cli_main(
@@ -768,20 +786,6 @@ def test_cli_peek_serve_and_mcp_subcommands(tmp_path: Path, monkeypatch: pytest.
     )
     assert rc == 0 and launched["host"] == "127.0.0.1" and launched["port"] == 8799
     assert serve_app_kwargs and serve_app_kwargs[0]["config_path"] == serve_cfg
-
-    # MCP subcommand dispatches to run_mcp_stdio and forwards --config
-    mcp_calls: list[dict[str, Any]] = []
-    monkeypatch.setattr("siftd.cli.run_mcp_stdio", lambda **kw: mcp_calls.append(kw))
-    out, err = io.StringIO(), io.StringIO()
-    assert (
-        cli_main(
-            ["mcp", "--read-only", "--index", str(tmp_path / "index.db"), "--config", str(serve_cfg)],
-            stdout=out,
-            stderr=err,
-        )
-        == 0
-    )
-    assert mcp_calls[0]["read_only"] is True and mcp_calls[0]["config_path"] == serve_cfg
 
 
 def test_cli_and_faceplate_embedder_wiring_e2e(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
