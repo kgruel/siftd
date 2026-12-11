@@ -18,8 +18,7 @@
 scenario = "rebuild"
 metric = "peak_alloc"
 max_k = 0.3
-max_per_session = 2048  # today each session costs about 50 KB: the folded session itself, held until the insert
-known_failure = "rebuild_index folds every session into memory before inserting any"
+max_per_session = 2048  # bookkeeping only (under 1 KB a session); a folded session is inserted, then dropped
 
 [[budget]]
 scenario = "ingest_one_new"

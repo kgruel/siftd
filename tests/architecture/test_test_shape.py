@@ -217,7 +217,7 @@ def test_each_durable_subsystem_has_one_stateful_model() -> None:
 # --- D. No private reach -----------------------------------------------------------------------------------
 
 PRIVATE_REACH = Allow(
-    pin=6,
+    pin=4,
     entries={
         "tests/test_index_concurrency.py -> siftd.index._db.open_index_ro": Exempt(
             "simulates SQLITE_BUSY at the read-only open the query layer calls; no public seam injects a busy index"
@@ -227,9 +227,6 @@ PRIVATE_REACH = Allow(
         ),
         "tests/verify/test_gate4_mutations.py -> siftd.capture.vault._resolve_source_name": Exempt(
             "mutation gate M1 plants its mutant at this private seam"
-        ),
-        "tests/verify/test_gate4_mutations.py -> siftd.index.builder._load_vault_sessions": Exempt(
-            "mutation gate M6 wraps the real loader and drops its erased refs", count=2
         ),
         "tests/verify/test_gate4_mutations.py -> siftd.surface.render._md_narrative_block": Exempt(
             "mutation gate M8 re-injects defect #3 at this private seam"
@@ -313,6 +310,7 @@ RELATIONS = {
     "duplicate_idempotence": f"{RELATIONS_FILE}::test_duplicate_idempotence",
     "rebuild_is_idempotent": f"{RELATIONS_FILE}::test_rebuild_is_idempotent",
     "line_erasure_covers_copies": f"{RELATIONS_FILE}::test_line_erasure_covers_copies",
+    "row_order_independence": f"{RELATIONS_FILE}::test_row_order_independence",
 }
 
 # Relations no property can hold yet: the next job's to-do list. Each why states the relation and what it waits on.
@@ -395,8 +393,9 @@ def test_relation_check_has_teeth() -> None:
         )
     )
     problems, waiting = map("\n".join, _relation_problems(probe))
-    assert "date_partition: " in problems
-    assert "order_independence: " not in problems
+    failed = {line.split(": ", 1)[0] for line in problems.splitlines()}
+    assert "date_partition" in failed
+    assert "order_independence" not in failed
     assert f"{RELATIONS_FILE}::test_some_unnamed_relation names no relation" in waiting
     assert "wanted relation incremental_equals_full now has a property" in waiting
 
