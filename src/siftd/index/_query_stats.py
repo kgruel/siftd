@@ -261,7 +261,7 @@ def build_stats_economy(
             "SELECT s.id, s.input_tokens, s.output_tokens, s.cache_read_tokens, s.cache_write_tokens, "
             "s.cache_write_5m, s.cache_write_1h, s.reasoning_tokens, s.total_tokens, e.cost, e.cost_uncached_input, "
             "e.cost_cache_read, e.cost_cache_write, e.cost_output, e.cache_dividend FROM sessions s LEFT JOIN "
-            f"session_economy e ON e.session_id = s.id{where_s}"
+            f"session_economy e ON e.session_id = s.id{where_s} ORDER BY s.id"
         ),
         params,
     ).fetchall()
@@ -298,7 +298,7 @@ def build_stats_economy(
         (
             "SELECT m.session_id, m.model, m.provider, m.input_tokens, m.output_tokens, m.cache_read_tokens, "
             "m.cache_write_tokens, m.cost, s.harness_source FROM session_model_usage m JOIN sessions s ON s.id = "
-            f"m.session_id{mu_where}"
+            f"m.session_id{mu_where} ORDER BY m.session_id, m.model"
         ),
         mu_params,
     ):

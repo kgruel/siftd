@@ -676,7 +676,7 @@ def _folds(draw: st.DrawFn) -> tuple[Conversation, dict[str, Any]]:
         "source_device": st.sampled_from([None, "laptop"]),
         "source_ref": st.just("ref.jsonl"),
         "cache_key": st.just("ck"),
-        "git_remote": st.just("git@host:proj"),
+        "git_remote": st.sampled_from(["", "git@host:proj"]),
         "fallback_branch": st.just("trunk"),
         "erased_lines": st.integers(0, 3),
         "capture_refs": st.dictionaries(_EVENT_SLOT_ST, st.sampled_from(["cap:lap/s@1:3", "cap:lap/s@1:9"])),
@@ -787,6 +787,10 @@ _SERVED_SNAPSHOT = (  # a session snapshot of a model that only the harness's ow
         session_usage=[SessionModelUsage("local-llm", 1000, 100, 40, 0)],
     ),
     {"harness": "copilot_cli", "harness_source": "github", "pricing": _PRICING},
+)
+_EMPTY_GIT_REMOTE = (  # empty string git_remote folds identically to None
+    Conversation("s", _CODEX, f"{_T}0Z", workspace_path="/work/proj"),
+    {"harness": "codex_cli", "harness_source": "openai", "pricing": _PRICING, "git_remote": ""},
 )
 
 
@@ -1367,6 +1371,7 @@ def _primary_model(conv: Conversation) -> str | None:
 
 @given(case=_FOLD_ST)
 @example(case=_ONE_NAMED_ONE_NOT)
+@example(case=_EMPTY_GIT_REMOTE)
 @settings(max_examples=50, deadline=None)
 def test_fold_catalog_describes_the_conversation(case: tuple[Conversation, dict[str, Any]]) -> None:
     conv, kw = case
@@ -1394,17 +1399,21 @@ def test_fold_catalog_describes_the_conversation(case: tuple[Conversation, dict[
     raw_ws = (conv.workspace_path or "").strip()
     ws = normalize_workspace_path(raw_ws) if raw_ws else None
     assert (cat["workspace_path"], cat["workspace_id"]) == (ws, ws and workspace_id(ws))
+    git_remote = _opt(kw, "git_remote")
     assert folded.workspace == (
         ws
         and {
             "id": workspace_id(ws),
             "path": ws,
             "name": PurePosixPath(ws).name or "/",
-            "git_remote": _opt(kw, "git_remote"),
+            "git_remote": git_remote or None,
             "first_seen_at": cat["started_at"],
             "last_seen_at": cat["ended_at"] or cat["started_at"],
         }
     )
+    if git_remote == "":
+        assert folded.workspace is None or folded.workspace["git_remote"] is None
+        assert folded == fold_conversation(conv, **{**kw, "git_remote": None})
 
     # The opening is the person's words in the first prompt text there is
     first = next(

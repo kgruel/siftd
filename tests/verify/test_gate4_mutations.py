@@ -202,7 +202,7 @@ def test_mutant_05_index_pre_swap_annotation_replay(tmp_path: Path, monkeypatch:
     assert det_mut is not None and "mid-build-tag" not in det_mut["conversation"]["tags"]
 
 
-def test_mutant_06_index_cross_device_erasure_suppression(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_mutant_06_index_cross_device_erasure_suppression(tmp_path: Path) -> None:
     """M6 (index): ignoring vault ``erased_refs`` lets legacy DB resurrect an erased session.
 
     Models ``multi_device_sync.spock``.
@@ -238,10 +238,15 @@ def test_mutant_06_index_cross_device_erasure_suppression(tmp_path: Path, monkey
     )
     assert rb_ok.sessions_indexed == 0
 
-    # Mutant: drop erased_refs -> legacy DB resurrects erased session!
-    real_load = idx_builder._load_vault_sessions
-    monkeypatch.setattr(idx_builder, "_load_vault_sessions", lambda vd, pr: (real_load(vd, pr)[0], set()))
-    rb_mut = idx_builder.rebuild_index(
+    # Mutant (isolated temp copy): drop vault erased_refs before legacy pass -> legacy DB resurrects erased session!
+    mut_builder = _load_mutated_copy(
+        tmp_path,
+        "src/siftd/index/builder.py",
+        "_stream_legacy_sessions(stage, legacy_db, pricing, erased_refs)",
+        "_stream_legacy_sessions(stage, legacy_db, pricing, set())",
+        "mut_builder_erasure",
+    )
+    rb_mut = mut_builder.rebuild_index(
         index_path=tmp_path / "mut.db", vault_dir=vault_dir, legacy_db=leg_db, build_atlas=False
     )
     assert rb_mut.sessions_indexed == 1

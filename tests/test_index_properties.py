@@ -19,6 +19,8 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import json
+import random
+import shutil
 import sqlite3
 import tempfile
 from collections import Counter
@@ -104,6 +106,9 @@ class Session:
     mirror: bool  # vault only: the other home device holds an older copy, turn 0 alone
     legacy_copy: bool  # vault only: siftd.db holds a row for it too (its owner and user tags count, its content not)
     parent: int | None = None  # claude_code only: a sub-agent of the claude_code session with this ordinal
+    content_sid: str | None = None  # vault claude_code only: JSONL sessionId when it differs from the path sid
+    cache_read: int = 0  # vault claude_code only: cache_read_input_tokens per turn
+    cache_write: int = 0  # vault claude_code only: cache_creation_input_tokens per turn
 
     @property
     def sid(self) -> str:
@@ -263,7 +268,11 @@ def _jsonl(records: Iterable[dict[str, Any]]) -> bytes:
 
 def _claude_log(s: Session, turns: int) -> bytes:
     # A sub-agent's records carry its parent's session id and its own agent id, as Claude Code writes them.
-    who = {"sessionId": f"sess-{s.parent}", "agentId": f"a{s.n}"} if s.parent is not None else {"sessionId": s.sid}
+    who = (
+        {"sessionId": f"sess-{s.parent}", "agentId": f"a{s.n}"}
+        if s.parent is not None
+        else {"sessionId": s.content_sid or s.sid}
+    )
     records: list[dict[str, Any]] = []
     for turn in range(turns):
         prompt, reply = s.texts(turn)
@@ -281,6 +290,11 @@ def _claude_log(s: Session, turns: int) -> bytes:
                 "message": {"role": "user", "content": [{"type": "text", "text": prompt}]},
             }
         )
+        usage: dict[str, int] = {"input_tokens": 100 + turn, "output_tokens": 10 + turn}
+        if s.cache_read:
+            usage["cache_read_input_tokens"] = s.cache_read + turn
+        if s.cache_write:
+            usage["cache_creation_input_tokens"] = s.cache_write
         records.append(
             {
                 "type": "assistant",
@@ -292,7 +306,7 @@ def _claude_log(s: Session, turns: int) -> bytes:
                     "role": "assistant",
                     "model": s.model,
                     "content": content,
-                    "usage": {"input_tokens": 100 + turn, "output_tokens": 10 + turn},
+                    "usage": usage,
                 },
             }
         )
@@ -538,17 +552,17 @@ def forget(view: dict[str, Any], gone: set[str]) -> dict[str, Any]:
     }
 
 
-def observe(index: Path, probes: Iterable[str]) -> dict[str, Any]:
+def observe(index: Path, probes: Iterable[str], *, owner: str | None = None) -> dict[str, Any]:
     """Everything the public query API reports about the index, keyed by part."""
-    rows = listing(index)
+    rows = listing(index, owner=owner)
     return {
         "listing": rows,
-        "sessions": {row["id"]: session_view(index, row["id"]) for row in rows},
-        "tags": list_tags(index, visible=frozenset({"activity"}))["tags"],
-        "workspaces": list_workspaces(index)["workspaces"],
-        "stats": {k: v for k, v in get_stats(index).items() if k not in UNSTORED_STATS},
-        "economy": get_stats_economy(index),
-        "search": {q: hits(index, q) for q in probes},
+        "sessions": {row["id"]: session_view(index, row["id"], owner=owner) for row in rows},
+        "tags": list_tags(index, owner=owner, visible=frozenset({"activity"}))["tags"],
+        "workspaces": list_workspaces(index, owner=owner)["workspaces"],
+        "stats": {k: v for k, v in get_stats(index, owner=owner).items() if k not in UNSTORED_STATS},
+        "economy": get_stats_economy(index, owner=owner),
+        "search": {q: hits(index, q, owner=owner) for q in probes},
     }
 
 
@@ -731,6 +745,103 @@ def line_erasures(draw: st.DrawFn) -> tuple[Corpus, int, str, str]:
     corpus = replace(corpus, sessions=tuple(s if o.n == n else o for o in corpus.sessions))
     word = draw(st.sampled_from([text.split()[0] for turn in (0, 1) for text in s.texts(turn)]))
     return corpus, n, word, draw(st.sampled_from((s.home, SPARE_DEVICE)))
+
+
+_SIFTD_TABLES = (
+    "workspaces",
+    "sessions",
+    "session_links",
+    "session_aliases",
+    "session_owners",
+    "session_economy",
+    "session_model_usage",
+    "session_tools",
+    "session_tool_tags",
+    "session_attributes",
+    "session_files",
+    "turn_metrics",
+    "events",
+    "event_content",
+    "session_tags",
+)
+# Small and large cache counts whose per-session costs (3.75/1M write, 0.3/1M read) span magnitudes and land on
+# half-microdollar boundaries when summed across five sessions.
+_SMALL_CACHE_WRITE = (1, 3, 5, 7, 9)
+_LARGE_CACHE_WRITE = (10000, 20000, 50000, 100000, 200000)
+_SMALL_CACHE_READ = (5, 10, 15, 20, 25)
+_LARGE_CACHE_READ = (50000, 100000, 200000, 500000)
+
+
+@st.composite
+def row_order_cases(draw: st.DrawFn) -> tuple[Corpus, int]:
+    """A corpus enriched with duplicate ``external_id``s and varied priced cache counts, plus a shuffle seed."""
+    corpus = draw(corpora())
+    base = len(corpus.sessions)
+    # Add 5 claude_code vault sessions sharing one priced model across small and large cache counts, two sharing one
+    # content sessionId (so two distinct sessions share ``external_id``).
+    writes = draw(
+        st.permutations(
+            [
+                *(draw(st.sampled_from(_SMALL_CACHE_WRITE)) for _ in range(3)),
+                *(draw(st.sampled_from(_LARGE_CACHE_WRITE)) for _ in range(2)),
+            ]
+        )
+    )
+    reads = draw(
+        st.permutations(
+            [
+                *(draw(st.sampled_from(_SMALL_CACHE_READ)) for _ in range(3)),
+                *(draw(st.sampled_from(_LARGE_CACHE_READ)) for _ in range(2)),
+            ]
+        )
+    )
+    extra = [
+        Session(
+            n=base + i,
+            harness="claude_code",
+            home=HOME_DEVICES[i % 2],
+            owner=None,
+            workspace=WORKSPACES[i % len(WORKSPACES)],
+            day=draw(st.integers(1, 4)),
+            hour=draw(st.integers(0, 23)),
+            words=(WORDS[i % len(WORDS)],),
+            model=MODELS["claude_code"][0],
+            command=None,
+            reads=None,
+            legacy_tags=(),
+            mirror=False,
+            legacy_copy=False,
+            content_sid="shared-ext" if i < 2 else None,
+            cache_read=reads[i],
+            cache_write=writes[i],
+        )
+        for i in range(5)
+    ]
+    enriched = replace(corpus, sessions=(*corpus.sessions, *extra))
+    return enriched, draw(st.integers(0, 2**31 - 1))
+
+
+def _shuffle_index(src: Path, dst: Path, seed: int) -> None:
+    """Copy ``src`` to ``dst`` and rewrite every siftd table in a shuffled physical row order."""
+    shutil.copy2(src, dst)
+    rng = random.Random(seed)
+    conn = sqlite3.connect(dst)
+    try:
+        conn.execute("PRAGMA foreign_keys = OFF")
+        for table in _SIFTD_TABLES:
+            cols = [str(r[1]) for r in conn.execute(f"PRAGMA table_info({table})")]
+            col_list = ", ".join(cols)
+            rows = conn.execute(f"SELECT {col_list} FROM {table}").fetchall()
+            if len(rows) > 1:
+                rng.shuffle(rows)
+                conn.execute(f"DELETE FROM {table}")
+                placeholders = ", ".join("?" for _ in cols)
+                conn.executemany(f"INSERT INTO {table} ({col_list}) VALUES ({placeholders})", rows)
+        conn.commit()
+        conn.execute("PRAGMA foreign_keys = ON")
+        assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
+    finally:
+        conn.close()
 
 
 # --- Properties --------------------------------------------------------------------------------------------
@@ -1025,3 +1136,43 @@ def test_rebuild_is_idempotent(corpus: Corpus) -> None:
         first = observe(built.index, corpus.probes())
         built.rebuild()
         assert_same(first, observe(built.index, corpus.probes()))
+
+
+@settings(max_examples=15, deadline=None)
+@given(case=row_order_cases())
+def test_row_order_independence(case: tuple[Corpus, int]) -> None:
+    """Physically rewriting every siftd table of a built index in a shuffled insertion order leaves every public
+    read-API answer unchanged."""
+    corpus, seed = case
+    probes = corpus.probes()
+    with workdir() as root:
+        original = build(root / "orig", corpus).index
+        shuffled = root / "shuffled.db"
+        _shuffle_index(original, shuffled, seed)
+
+        assert_same(observe(original, probes), observe(shuffled, probes))
+        conn = sqlite3.connect(original)
+        try:
+            ext_ids = [
+                str(r[0]) for r in conn.execute("SELECT DISTINCT external_id FROM sessions ORDER BY external_id")
+            ]
+            models = [str(r[0]) for r in conn.execute("SELECT DISTINCT model FROM session_model_usage ORDER BY model")]
+        finally:
+            conn.close()
+        lookup_keys = sorted({*(k for s in corpus.sessions for k in s.lookup_keys), *ext_ids})
+        for owner in (None, *OWNERS_ASKED):
+            if owner is not None:
+                assert_same(observe(original, probes, owner=owner), observe(shuffled, probes, owner=owner))
+            for key in lookup_keys:
+                assert resolve_session_id(original, key, owner=owner) == resolve_session_id(
+                    shuffled, key, owner=owner
+                ), (owner, key)
+            for path in WORKSPACES:
+                wid = workspace_id(path)
+                assert get_workspace_detail(original, wid, owner=owner) == get_workspace_detail(
+                    shuffled, wid, owner=owner
+                ), (owner, path)
+            for model in models:
+                assert get_stats_economy(original, owner=owner, model=model) == get_stats_economy(
+                    shuffled, owner=owner, model=model
+                ), (owner, model)

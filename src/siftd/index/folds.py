@@ -315,7 +315,7 @@ def fold_conversation(
             "id": ws_id,
             "path": ws_path,
             "name": ws_path.rstrip("/").rsplit("/", 1)[-1] or "/",
-            "git_remote": git_remote,
+            "git_remote": git_remote or None,
             "first_seen_at": started_at,
             "last_seen_at": ended_at or started_at,
         }
