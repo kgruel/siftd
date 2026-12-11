@@ -19,7 +19,7 @@ import pytest
 
 from siftd.annotations import read_annotations
 from siftd.index import query as idx_query
-from siftd.index.builder import rebuild_index
+from siftd.index.rebuild import rebuild_index
 from verify.helpers import (
     CHECK_WIRE_SCRIPT,
     REPO_ROOT,

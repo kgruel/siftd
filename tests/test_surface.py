@@ -31,8 +31,10 @@ from siftd.index import (
     IndexUnavailableError,
     RebuildResult,
 )
-from siftd.index import builder as idx_builder
 from siftd.index import query as idx_query
+from siftd.index import rebuild as idx_rebuild
+from siftd.index import tagmut as idx_tagmut
+from siftd.index import update as idx_update
 from siftd.index.embedder import EmbedderSettings
 from siftd.peek import FollowTurn, LiveSession
 from siftd.surface import mcp_server, render
@@ -232,21 +234,19 @@ def test_ops_capture_erase_rebuild_ingest_tag_config(tmp_path: Path, monkeypatch
     monkeypatch.setattr(
         capture_vault, "erase_source", lambda vault, addr, **kw: Erased(removed=("chunk1",), held_by=())
     )
-    monkeypatch.setattr(
-        idx_builder,
-        "rebuild_index",
-        lambda **kw: RebuildResult(
-            index_path=ctx.index_path,
-            sessions_indexed=5,
-            from_vault=4,
-            from_legacy=1,
-            annotations_applied=2,
-            embedded_chunks=10,
-            atlas_status="ready",
-        ),
+    fake_rebuild = lambda **kw: RebuildResult(  # noqa: E731
+        index_path=ctx.index_path,
+        sessions_indexed=5,
+        from_vault=4,
+        from_legacy=1,
+        annotations_applied=2,
+        embedded_chunks=10,
+        atlas_status="ready",
     )
+    monkeypatch.setattr(idx_rebuild, "rebuild_index", fake_rebuild)
+    monkeypatch.setattr(idx_update, "update_index", fake_rebuild)
     monkeypatch.setattr(
-        idx_builder,
+        idx_tagmut,
         "apply_tag_mutation",
         lambda **kw: {
             "action": kw["action"],
@@ -623,7 +623,7 @@ def test_cli_faceplate_commands_aliases_and_exit_codes(tmp_path: Path, monkeypat
     monkeypatch.setattr(idx_query, "search_index", lambda _p, q, **kw: {"q": q, "mode": "fts", "results": []})
     monkeypatch.setattr(idx_query, "get_stats", lambda *a, **kw: {"counts": {"conversations": 1}})
     monkeypatch.setattr(
-        idx_builder,
+        idx_tagmut,
         "apply_tag_mutation",
         lambda **kw: {"action": kw["action"], "results": [{"tag": "pin", "status": "applied", "count": 1}]},
     )

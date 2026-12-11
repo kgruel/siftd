@@ -30,7 +30,7 @@ from hypothesis import strategies as st
 
 from siftd.annotations import parse_utc_instant
 from siftd.ids import canonical_sid, session_id, session_ref
-from siftd.legacy import LegacySession, LegacyTag, read_legacy_db
+from siftd.legacy import LegacySession, LegacyTag, LegacyWatermark, read_legacy_db, read_legacy_watermark
 from siftd.legacy.reader import DERIVATIVE_TAG, open_legacy_ro
 
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -168,6 +168,8 @@ class TestReadOnlyEnforcement:
             sessions = list(read_legacy_db(db))
             assert len(sessions) == 1
             assert sessions[0].legacy_id == "01C00000000000000000000001"
+            wm = read_legacy_watermark(db)
+            assert wm is not None and wm.status == "ok" and wm.has_sequence is True
         finally:
             ro_dir.chmod(stat.S_IRWXU)
             db.chmod(stat.S_IRUSR | stat.S_IWUSR)
@@ -189,11 +191,19 @@ class TestMissingAndEmptyDBs:
     def test_missing_file_and_directory_yield_nothing(self, tmp_path: Path) -> None:
         assert list(read_legacy_db(tmp_path / "does_not_exist.db")) == []
         assert list(read_legacy_db(tmp_path)) == []
+        assert read_legacy_watermark(None) is None
+        assert read_legacy_watermark(tmp_path / "does_not_exist.db") is None
+        assert read_legacy_watermark(tmp_path) is None
 
     def test_zero_byte_and_unrelated_sqlite_db_yield_nothing(self, tmp_path: Path) -> None:
         empty_file = tmp_path / "empty.db"
         empty_file.touch()
         assert list(read_legacy_db(empty_file)) == []
+        assert read_legacy_watermark(empty_file) == LegacyWatermark(status="non_legacy")
+
+        stub = tmp_path / "stub.db"
+        stub.write_bytes(b"stub")
+        assert read_legacy_watermark(stub) == LegacyWatermark(status="unreadable")
 
         unrelated = tmp_path / "other.db"
         conn = sqlite3.connect(str(unrelated))
@@ -201,6 +211,8 @@ class TestMissingAndEmptyDBs:
         conn.commit()
         conn.close()
         assert list(read_legacy_db(unrelated)) == []
+        wm_other = read_legacy_watermark(unrelated)
+        assert wm_other is not None and wm_other.status == "non_legacy" and wm_other.schema_version > 0
 
     def test_empty_v16_schema_yields_nothing(self, tmp_path: Path) -> None:
         db = tmp_path / "empty_v16.db"

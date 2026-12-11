@@ -24,8 +24,9 @@ from rawcask import Vault, VaultError
 from siftd import pricing as real_pricing
 from siftd.annotations import append_annotation
 from siftd.capture import vault as cap_vault
-from siftd.index import builder as idx_builder
 from siftd.index import query as idx_query
+from siftd.index import rebuild as idx_rebuild
+from siftd.index import schema as idx_schema
 from siftd.index.schema import finalize_and_swap_index as real_finalize_and_swap
 from siftd.legacy import reader as real_legacy
 from siftd.surface import render as real_render
@@ -167,7 +168,7 @@ def test_mutant_05_index_pre_swap_annotation_replay(tmp_path: Path, monkeypatch:
 
     # Control: tag appended during rebuild (just before swap) survives!
     idx_ok = tmp_path / "ok.db"
-    original_swap = idx_builder.finalize_and_swap_index
+    original_swap = idx_schema.finalize_and_swap_index
 
     def _inject_mid_build_then_real_swap(conn: Any, staged: Path, live: Path, *, on_before_swap: Any = None) -> None:
         append_annotation(
@@ -181,8 +182,8 @@ def test_mutant_05_index_pre_swap_annotation_replay(tmp_path: Path, monkeypatch:
         )
         original_swap(conn, staged, live, on_before_swap=on_before_swap)
 
-    monkeypatch.setattr(idx_builder, "finalize_and_swap_index", _inject_mid_build_then_real_swap)
-    idx_builder.rebuild_index(index_path=idx_ok, annotations_dir=ann_dir, legacy_db=leg_db, build_atlas=False)
+    monkeypatch.setattr(idx_schema, "finalize_and_swap_index", _inject_mid_build_then_real_swap)
+    idx_rebuild.rebuild_index(index_path=idx_ok, annotations_dir=ann_dir, legacy_db=leg_db, build_atlas=False)
     sid_ok = idx_query.resolve_session_id(idx_ok, meta["alice_legacy_ids"][0])
     assert sid_ok is not None
     det_ok = idx_query.get_conversation_detail(idx_ok, sid_ok)
@@ -191,11 +192,11 @@ def test_mutant_05_index_pre_swap_annotation_replay(tmp_path: Path, monkeypatch:
     # Mutant: swap skips on_before_swap -> mid-build tag is LOST!
     idx_mut = tmp_path / "mut.db"
     monkeypatch.setattr(
-        idx_builder,
+        idx_schema,
         "finalize_and_swap_index",
         lambda conn, staged, live, on_before_swap=None: real_finalize_and_swap(conn, staged, live, on_before_swap=None),
     )
-    idx_builder.rebuild_index(index_path=idx_mut, annotations_dir=ann_dir, legacy_db=leg_db, build_atlas=False)
+    idx_rebuild.rebuild_index(index_path=idx_mut, annotations_dir=ann_dir, legacy_db=leg_db, build_atlas=False)
     sid_mut = idx_query.resolve_session_id(idx_mut, meta["alice_legacy_ids"][0])
     assert sid_mut is not None
     det_mut = idx_query.get_conversation_detail(idx_mut, sid_mut)
@@ -233,7 +234,7 @@ def test_mutant_06_index_cross_device_erasure_suppression(tmp_path: Path) -> Non
     conn.close()
 
     # Control: real builder suppresses legacy resurrection
-    rb_ok = idx_builder.rebuild_index(
+    rb_ok = idx_rebuild.rebuild_index(
         index_path=tmp_path / "ok.db", vault_dir=vault_dir, legacy_db=leg_db, build_atlas=False
     )
     assert rb_ok.sessions_indexed == 0
@@ -241,7 +242,7 @@ def test_mutant_06_index_cross_device_erasure_suppression(tmp_path: Path) -> Non
     # Mutant (isolated temp copy): drop vault erased_refs before legacy pass -> legacy DB resurrects erased session!
     mut_builder = _load_mutated_copy(
         tmp_path,
-        "src/siftd/index/builder.py",
+        "src/siftd/index/rebuild.py",
         "_stream_legacy_sessions(stage, legacy_db, pricing, erased_refs)",
         "_stream_legacy_sessions(stage, legacy_db, pricing, set())",
         "mut_builder_erasure",
@@ -325,7 +326,7 @@ def test_mutant_09_serve_owner_filter_idor(tmp_path: Path, monkeypatch: pytest.M
     leg_db = tmp_path / "v16.db"
     build_rich_v16_db(leg_db)
     idx_path = tmp_path / "index.db"
-    idx_builder.rebuild_index(index_path=idx_path, legacy_db=leg_db, build_atlas=False)
+    idx_rebuild.rebuild_index(index_path=idx_path, legacy_db=leg_db, build_atlas=False)
 
     auth_cfg = {"static_token": "alice-tok", "identity": "alice", "required_scopes": ["siftd:read"]}
     app = create_app(
@@ -355,7 +356,7 @@ def test_mutant_10_serve_scope_policy_annotate_bypass(tmp_path: Path, monkeypatc
     leg_db = tmp_path / "v16.db"
     meta = build_rich_v16_db(leg_db)
     idx_path = tmp_path / "index.db"
-    idx_builder.rebuild_index(index_path=idx_path, legacy_db=leg_db, build_atlas=False)
+    idx_rebuild.rebuild_index(index_path=idx_path, legacy_db=leg_db, build_atlas=False)
     a1 = idx_query.resolve_session_id(idx_path, meta["alice_legacy_ids"][0])
     assert a1 is not None
 

@@ -37,6 +37,9 @@ class AmbiguousPrefixError(ValueError):
         }
 
 
+_SQLITE_READONLY_ROLLBACK = getattr(sqlite3, "SQLITE_READONLY_ROLLBACK", 776)
+
+
 def is_sqlite_busy(exc: BaseException) -> bool:
     if not isinstance(exc, sqlite3.OperationalError):
         return False
@@ -47,15 +50,47 @@ def is_sqlite_busy(exc: BaseException) -> bool:
     return "locked" in msg or "busy" in msg
 
 
+def _open_read_snapshot(index_path: Path) -> sqlite3.Connection:
+    for attempt in range(3):
+        conn = open_index_ro(index_path)
+        try:
+            conn.execute("BEGIN")
+            conn.execute("SELECT 1 FROM sqlite_master LIMIT 1").fetchall()
+            return conn
+        except sqlite3.OperationalError as exc:
+            with contextlib.suppress(sqlite3.Error):
+                conn.close()
+            if getattr(exc, "sqlite_errorcode", None) != _SQLITE_READONLY_ROLLBACK or attempt == 2:
+                raise
+        except BaseException:
+            with contextlib.suppress(sqlite3.Error):
+                conn.close()
+            raise
+    raise AssertionError("unreachable")
+
+
 @contextlib.contextmanager
 def ro_connection(index_path: Path) -> Iterator[sqlite3.Connection]:
-    """Open a read-only index connection via ``schema.open_index_ro`` with domain error mapping."""
+    """Open a read-only index snapshot via ``schema.open_index_ro`` with domain error mapping.
+
+    Holds a ``BEGIN`` read transaction (SQLite ``SHARED`` lock) for the full read call
+    (including Python row building) so each call reads a single consistent snapshot and
+    pre-swap readers never hit ``SQLITE_READONLY_ROLLBACK`` (776) on a post-swap journal.
+
+    Known cost: in SQLite's unix VFS, 4+ back-to-back reader threads in one process (e.g.
+    ``serve`` above ~400 reads/s) keep the in-process ``SHARED`` count continuously non-zero
+    without checking ``PENDING``. A cross-process in-place ``update_index`` can wait its full
+    5 s ``busy_timeout`` while holding ``index.db.lock`` and raise :class:`IndexBusyError`
+    (mapped to ``Unavailable(retry_after=1)``), causing live tag writes to queue behind that
+    wait (3-5 s latency). Nothing is corrupted and the next ingest catches up; pausing ~20 ms
+    between reads or running readers in separate processes eliminates the starvation.
+    """
     if not index_path.is_file():
         raise IndexUnavailableError("index database not found")
     conn: sqlite3.Connection | None = None
     ready = False
     try:
-        conn = open_index_ro(index_path)
+        conn = _open_read_snapshot(index_path)
         if read_schema_version(conn) is None:
             raise IndexUnavailableError("index database is uninitialized")
         ready = True
@@ -72,7 +107,11 @@ def ro_connection(index_path: Path) -> Iterator[sqlite3.Connection]:
         raise
     finally:
         if conn is not None:
-            conn.close()
+            with contextlib.suppress(sqlite3.Error):
+                if conn.in_transaction:
+                    conn.execute("ROLLBACK")
+            with contextlib.suppress(sqlite3.Error):
+                conn.close()
 
 
 def owner_sql(session_col: str, owner: str | None) -> tuple[str, tuple[Any, ...]]:

@@ -1,4 +1,4 @@
-"""Disposable SQLite index schema, single-door openers, and atomic swap protocol.
+"""Disposable SQLite index schema, single-door openers, hot-journal recovery, and swap protocol.
 
 Everything in this database is derived from durable inputs (``rawcask``,
 ``annotations/*.jsonl``, optional read-only legacy v16 ``siftd.db``, and
@@ -13,16 +13,22 @@ Schema combines:
 - ``platmap`` cache (``atlas_cache`` storing ``sheet/v1`` and
   ``neighbours/v1`` bytes plus index-generation provenance).
 
-Live serve read vs rebuild/swap safety (verified in ``specs/index_swap.spock``):
+Concurrency & crash-safety protocols (verified in ``specs/index_swap.spock`` and
+``specs/index_inplace.spock``):
 - The live ``index.db`` stays in ``PRAGMA journal_mode=DELETE`` (zero persistent
   ``-wal``/``-shm`` sidecars), so active ``mode=ro`` readers pin their open
   inode cleanly while ``os.replace(staged, live)`` atomically publishes a
   complete, self-contained new inode.
-- Staging builds may use WAL/MEMORY for bulk speed, then MUST checkpoint and
-  switch to ``journal_mode=DELETE`` + ``fsync`` before swap.
-- Both rebuild-swap and live annotation index writes acquire exclusive ``flock``
-  on ``<live>.lock``; before swapping, the builder replays any annotations
-  appended during the build so zero committed tags are lost.
+- Full rebuilds stage into a temporary WAL DB, acquire exclusive ``flock`` on
+  ``<live>.lock``, replay annotations appended during the build, checkpoint and
+  switch to ``journal_mode=DELETE`` + ``fsync``, recover any hot rollback
+  journal into its owning ``live_path`` inode via :func:`recover_hot_journal`,
+  and only then ``os.replace(staged, live)`` + ``fsync(parent)``.
+- Incremental updates (:func:`siftd.index.update.update_index`) and live tag
+  mutations (:func:`siftd.index.tagmut.apply_tag_mutation`) serialize on
+  ``<live>.lock``, recover any hot rollback journal into its owning inode first,
+  open ``index.db`` in ``DELETE`` mode with ``ensure_schema=False`` (``mode=rw``
+  so missing files are never created as 0-byte stubs), and commit once.
 """
 
 from __future__ import annotations
@@ -292,6 +298,10 @@ def _sqlite_ro_uri(path: Path) -> str:
     return f"file:{quote(str(path.resolve()), safe='/')}?mode=ro"
 
 
+def _sqlite_rw_uri(path: Path) -> str:
+    return f"file:{quote(str(path.resolve()), safe='/')}?mode=rw"
+
+
 def ensure_index_schema(conn: sqlite3.Connection) -> SearchIndex:
     """Create all siftd index tables and ftsvec ``searchidx_*`` tables idempotently."""
     conn.execute("PRAGMA foreign_keys = ON")
@@ -315,21 +325,49 @@ def read_schema_version(conn: sqlite3.Connection) -> int | None:
 def open_index_ro(path: Path) -> sqlite3.Connection:
     """Single door for read-only index connections (serve & read CLI/MCP queries)."""
     conn = sqlite3.connect(_sqlite_ro_uri(path), uri=True, check_same_thread=False)
-    conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA query_only = ON")
-    conn.execute("PRAGMA busy_timeout = 5000")
+    try:
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA query_only = ON")
+        conn.execute("PRAGMA busy_timeout = 5000")
+    except BaseException:
+        conn.close()
+        raise
     return conn
 
 
-def open_index_rw(path: Path) -> sqlite3.Connection:
-    """Open the live index for short locked updates (DELETE journal mode: zero persistent WAL)."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(str(path), check_same_thread=False)
-    conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA journal_mode = DELETE")
-    conn.execute("PRAGMA foreign_keys = ON")
-    conn.execute("PRAGMA busy_timeout = 5000")
-    ensure_index_schema(conn)
+def open_index_rw(path: Path, *, ensure_schema: bool = True) -> sqlite3.Connection:
+    """Open the live index for locked in-place updates, tag mutations, or hot-journal recovery.
+
+    Keeps the live database in ``PRAGMA journal_mode=DELETE`` (zero persistent
+    ``-wal``/``-shm`` sidecars) and installs ``PRAGMA busy_timeout=5000`` before
+    touching the pager so hot-journal recovery waits for active ``SHARED``
+    readers instead of failing immediately with ``SQLITE_BUSY``.
+
+    When ``ensure_schema=False``, opens via URI ``?mode=rw`` so a missing path
+    raises :class:`sqlite3.OperationalError` instead of creating a 0-byte file
+    and an existing schema version is never overwritten.
+    """
+    if ensure_schema:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        orphan_journal = Path(f"{path}-journal")
+        if not path.is_file() and orphan_journal.exists():
+            orphan_journal.unlink(missing_ok=True)
+            _fsync_path(path.parent)
+        target, use_uri = str(path), False
+    else:
+        target, use_uri = _sqlite_rw_uri(path), True
+
+    conn = sqlite3.connect(target, uri=use_uri, check_same_thread=False)
+    try:
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA busy_timeout = 5000")
+        conn.execute("PRAGMA journal_mode = DELETE")
+        conn.execute("PRAGMA foreign_keys = ON")
+        if ensure_schema:
+            ensure_index_schema(conn)
+    except BaseException:
+        conn.close()
+        raise
     return conn
 
 
@@ -345,17 +383,61 @@ def open_staging_index(staged_path: Path) -> sqlite3.Connection:
         with contextlib.suppress(FileNotFoundError):
             sidecar.unlink()
     conn = sqlite3.connect(str(staged_path), check_same_thread=False)
-    conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA journal_mode = WAL")
-    conn.execute("PRAGMA synchronous = NORMAL")
-    conn.execute("PRAGMA foreign_keys = ON")
-    ensure_index_schema(conn)
+    try:
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA journal_mode = WAL")
+        conn.execute("PRAGMA synchronous = NORMAL")
+        conn.execute("PRAGMA foreign_keys = ON")
+        ensure_index_schema(conn)
+    except BaseException:
+        conn.close()
+        raise
     return conn
+
+
+def is_hot_journal_error(exc: BaseException, live_path: Path) -> bool:
+    """Return True when ``exc`` indicates a read-only open hit a hot rollback journal at ``live_path``."""
+    if not isinstance(exc, sqlite3.OperationalError):
+        return False
+    code = getattr(exc, "sqlite_errorcode", None)
+    if code == getattr(sqlite3, "SQLITE_READONLY_ROLLBACK", 776):
+        return True
+    journal_exists = Path(f"{live_path}-journal").exists()
+    if code is not None and (code & 0xFF) == sqlite3.SQLITE_READONLY and journal_exists:
+        return True
+    return journal_exists and "readonly" in str(exc).lower()
+
+
+def recover_hot_journal(live_path: Path) -> bool:
+    """Recover a leftover rollback journal into its owning ``live_path`` inode.
+
+    Caller MUST hold :func:`index_write_lock` on ``live_path``. Returns ``True``
+    if a sibling ``<live_path>-journal`` existed and was recovered (or unlinked
+    as an orphan when ``live_path`` is absent), ``False`` when no journal was
+    present. SQLite errors propagate so callers decide how to handle busy vs
+    corrupt states.
+    """
+    journal_path = Path(f"{live_path}-journal")
+    if not journal_path.exists():
+        return False
+    if not live_path.is_file():
+        journal_path.unlink(missing_ok=True)
+        _fsync_path(live_path.parent)
+        return True
+    conn = open_index_rw(live_path, ensure_schema=False)
+    try:
+        conn.execute("SELECT COUNT(*) FROM sqlite_master").fetchone()
+    finally:
+        conn.close()
+    if journal_path.exists():
+        journal_path.unlink(missing_ok=True)
+    _fsync_path(live_path.parent)
+    return True
 
 
 @contextlib.contextmanager
 def index_write_lock(live_path: Path) -> Iterator[None]:
-    """Exclusive flock serializing live index swaps and live annotation index writes."""
+    """Exclusive flock serializing live index swaps, incremental updates, and live tag mutations."""
     lock_file = index_lock_path(live_path)
     lock_file.parent.mkdir(parents=True, exist_ok=True)
     fd = os.open(lock_file, os.O_RDWR | os.O_CREAT, 0o644)
@@ -384,14 +466,19 @@ def finalize_and_swap_index(
 ) -> None:
     """Finalize a staging index to a self-contained single file and atomically swap it into ``live_path``.
 
-    Protocol (proven in ``specs/index_swap.spock``):
-    1. Acquire exclusive ``index_write_lock(live_path)`` so no live annotation write
-       or competing rebuild races the swap.
+    Protocol (proven in ``specs/index_swap.spock`` and ``specs/index_inplace.spock``):
+    1. Acquire exclusive ``index_write_lock(live_path)`` so no in-place update,
+       live annotation write, or competing rebuild races the swap.
     2. Run ``on_before_swap(staged_conn)`` (replaying any ``annotations/*.jsonl``
        events appended during the build) and commit.
     3. Checkpoint WAL and switch ``staged_conn`` to ``PRAGMA journal_mode=DELETE``,
        eliminating ``-wal``/``-shm`` sidecars completely, then close and ``fsync``.
-    4. Atomically ``os.replace(staged_path, live_path)`` and ``fsync`` the parent dir.
+    4. Call :func:`recover_hot_journal` on ``live_path`` BEFORE ``os.replace`` so
+       any leftover rollback journal is always rolled back into its own inode and
+       never applied to the incoming staged inode. Only if ``live_path`` itself is
+       ``SQLITE_NOTADB`` or ``SQLITE_CORRUPT`` are ``live_path`` and its journal
+       unlinked in durable order (``live_path`` -> fsync -> ``-journal`` -> fsync).
+    5. Atomically ``os.replace(staged_path, live_path)`` and ``fsync`` the parent dir.
     """
     live_path.parent.mkdir(parents=True, exist_ok=True)
     with index_write_lock(live_path):
@@ -403,5 +490,16 @@ def finalize_and_swap_index(
         staged_conn.commit()
         staged_conn.close()
         _fsync_path(staged_path)
+        try:
+            recover_hot_journal(live_path)
+        except sqlite3.DatabaseError as exc:
+            base = (getattr(exc, "sqlite_errorcode", 0) or 0) & 0xFF
+            if base in (sqlite3.SQLITE_NOTADB, sqlite3.SQLITE_CORRUPT):
+                live_path.unlink(missing_ok=True)
+                _fsync_path(live_path.parent)
+                Path(f"{live_path}-journal").unlink(missing_ok=True)
+                _fsync_path(live_path.parent)
+            else:
+                raise
         os.replace(staged_path, live_path)
         _fsync_path(live_path.parent)

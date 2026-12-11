@@ -29,6 +29,7 @@ from rawcask import Address, Vault, VaultError
 from siftd.capture import (
     ENVELOPE_VERSION,
     HostFacts,
+    ScannedSource,
     capture_all,
     capture_source,
     collect_host_facts,
@@ -37,6 +38,7 @@ from siftd.capture import (
     list_primary_sources,
     primary_source_name,
     reconstruct_bundle,
+    scan_vault_sources,
     source_id_for,
     sync_lock,
 )
@@ -1259,3 +1261,105 @@ def test_capture_source_disambiguates_sequential_and_blob_path_collisions(tmp_pa
         for r in vs_res
     }
     assert workspaces == {"/proj/one", "/proj/two"}
+
+
+def test_scan_vault_sources_matches_list_primary_sources_and_generation(tmp_path: Path) -> None:
+    """``scan_vault_sources`` agrees field-for-field with ``list_primary_sources`` + ``vault.generation`` across
+    lines, blobs, side sources, missing facts, shape mismatches, erasures, and multiple devices."""
+    src_root = tmp_path / "origins"
+    corpus = _build_all_8_harness_corpus(src_root)
+    vault_laptop = Vault(tmp_path / "vault", device="laptop")
+    vault_bench = Vault(tmp_path / "vault", device="bench")
+
+    # Capture all 8 harnesses on laptop + a peer claude_code copy on bench.
+    captured: dict[str, Address] = {}
+    for harness in HARNESSES:
+        path, opts = corpus[harness.name]
+        hf = HostFacts(git_remote="git@example.com:org/repo.git", branch="main", tz=opts.get("tz") or ZoneInfo("UTC"))
+        captured[harness.name] = capture_source(vault_laptop, harness, path, host_facts=hf, force=True).address
+    capture_source(vault_bench, claude_code.HARNESS, corpus["claude_code"][0], force=True)
+
+    # Add a primary source with NO facts.json (raw put) and a wrong-shape primary under a lines harness.
+    raw_lines = tmp_path / "no-facts.jsonl"
+    raw_lines.write_bytes(
+        _jsonl_bytes(
+            [
+                {
+                    "type": "user",
+                    "uuid": "nf-1",
+                    "sessionId": "nf-1",
+                    "timestamp": "2026-12-09T12:00:00Z",
+                    "message": {"role": "user", "content": "raw without facts"},
+                }
+            ]
+        )
+    )
+    vault_bench.capture("claude_code/no-facts", raw_lines, force=True)
+    vault_bench.put("claude_code/wrong-shape", b"blob-under-lines-harness")
+    vault_bench.put("unrecognized_harness/ignored", b"not-a-harness")
+
+    # Apply line erasure on claude_code, facts erasure on codex_cli, and whole-source erasure on antigravity_cli.
+    erase_source(vault_laptop, Address("laptop", captured["claude_code"].source, 1, 1), reason="line redact")
+    erase_source(vault_laptop, Address("laptop", f"{captured['codex_cli'].source}/facts.json"), reason="drop facts")
+    erase_source(vault_laptop, Address("laptop", captured["antigravity_cli"].source), reason="wipe ag", gc=True)
+
+    analyzer = Vault(tmp_path / "vault", device="analyzer")
+
+    # Build reference expectation from list_primary_sources + vault.generation.
+    def _expected(dev: str | None) -> list[ScannedSource]:
+        all_sources = list(analyzer.sources(device=dev))
+        expected: list[ScannedSource] = []
+        for harness in HARNESSES:
+            primaries = sorted(
+                list_primary_sources(analyzer, harness, device=dev),
+                key=lambda a: (a.device, a.source, a.generation or 0),
+            )
+            for at in primaries:
+                gen = analyzer.generation(at)
+                facts_src = f"{at.source}/facts.json"
+                facts_gen = (
+                    analyzer.generation(Address(at.device, facts_src))
+                    if any(s.device == at.device and s.source == facts_src for s in all_sources)
+                    else None
+                )
+                side_prefix = f"{at.source}/side/"
+                side_gens = tuple(
+                    (s.source[len(side_prefix) :], analyzer.generation(s))
+                    for s in sorted(
+                        (s for s in all_sources if s.device == at.device and s.source.startswith(side_prefix)),
+                        key=lambda s: s.source[len(side_prefix) :],
+                    )
+                )
+                expected.append(ScannedSource(harness, at, gen, facts_gen, side_gens))
+        return expected
+
+    for dev in (None, "laptop", "bench", "missing-dev"):
+        got = scan_vault_sources(analyzer, harnesses=HARNESSES, device=dev)
+        assert got == _expected(dev)
+
+    # Verify missing facts.json yields facts_generation=None and wrong-shape/unknown harnesses were excluded.
+    all_got = scan_vault_sources(analyzer)
+    no_facts_item = next(s for s in all_got if s.address.source == "claude_code/no-facts")
+    assert no_facts_item.facts_generation is None
+    assert not any(s.address.source in ("claude_code/wrong-shape", "unrecognized_harness/ignored") for s in all_got)
+
+    # Verify reconstruct_bundle(..., generation=item.generation) matches default reconstruct_bundle bit-for-bit.
+    for item in all_got:
+        if item.address.source == captured["antigravity_cli"].source:
+            continue
+        env_default = reconstruct_bundle(analyzer, item.harness, item.address)
+        env_reused = reconstruct_bundle(analyzer, item.harness, item.address, generation=item.generation)
+        assert env_reused.generation == env_default.generation
+        assert env_reused.host_facts == env_default.host_facts
+        assert env_reused.erased_lines == env_default.erased_lines
+        assert env_reused.erased_side_roles == env_default.erased_side_roles
+        assert assemble(env_reused.bundle).conversations == assemble(env_default.bundle).conversations
+
+    # Mismatched generation address raises ValueError cleanly.
+    with pytest.raises(ValueError, match="does not match"):
+        reconstruct_bundle(
+            analyzer,
+            claude_code.HARNESS,
+            no_facts_item.address,
+            generation=all_got[0].generation,
+        )

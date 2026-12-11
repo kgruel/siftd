@@ -1,18 +1,30 @@
-"""Concurrent read vs atomic swap vs tag mutation tests matching specs/index_swap.spock."""
+"""Concurrent read vs atomic swap vs in-place update/tag mutation and SIGKILL crash-safety tests."""
 
 from __future__ import annotations
 
+import json
+import os
+import select
+import signal
 import sqlite3
+import subprocess
+import sys
+import textwrap
 import threading
 from pathlib import Path
+from typing import Any
 from unittest.mock import patch
 
 import pytest
+from faceplate import Unavailable
+from harnesslog.decoders import claude_code
 from harnesslog.tree import ContentBlock, Conversation, Prompt, Response, Usage
+from rawcask import Address, Vault
+from test_index_oracle import assert_indexes_equal
 
 from siftd.annotations import append_annotation, read_annotations
+from siftd.capture import HostFacts, capture_source, erase_source
 from siftd.ids import canonical_sid, session_id, session_ref
-from siftd.index.builder import apply_tag_mutation, rebuild_index
 from siftd.index.query import (
     IndexBusyError,
     IndexUnavailableError,
@@ -22,8 +34,18 @@ from siftd.index.query import (
     list_conversations,
     search_index,
 )
-from siftd.index.schema import finalize_and_swap_index, open_index_ro
+from siftd.index.rebuild import rebuild_index
+from siftd.index.schema import (
+    INDEX_SCHEMA_VERSION,
+    finalize_and_swap_index,
+    open_index_ro,
+    open_index_rw,
+    read_schema_version,
+)
+from siftd.index.tagmut import apply_tag_mutation
+from siftd.index.update import update_index
 from siftd.legacy.reader import LegacySession
+from siftd.surface.ops import translate_error
 
 
 def _make_sessions(count: int) -> list[LegacySession]:
@@ -185,7 +207,7 @@ def test_pre_swap_replay_preserves_mid_rebuild_tag(tmp_path: Path) -> None:
 
     with (
         patch("siftd.legacy.reader.read_legacy_db", side_effect=lambda _p: iter(sessions)),
-        patch("siftd.index.builder.finalize_and_swap_index", side_effect=_injecting_swap),
+        patch("siftd.index.schema.finalize_and_swap_index", side_effect=_injecting_swap),
     ):
         res = rebuild_index(index_path=idx, annotations_dir=ann_dir, legacy_db=legacy_db, build_atlas=False)
 
@@ -230,3 +252,654 @@ def test_error_mapping_unavailable_and_busy(tmp_path: Path, monkeypatch: pytest.
     monkeypatch.setattr("siftd.index._db.open_index_ro", _raise_busy)
     with pytest.raises(IndexBusyError):
         list_conversations(empty_db)
+
+
+def _write_cc_session(path: Path, sid: str, text: str, ts: str) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    records = [
+        {
+            "type": "user",
+            "sessionId": sid,
+            "cwd": "/work/conc",
+            "timestamp": ts,
+            "uuid": f"{sid}-u0",
+            "message": {"role": "user", "content": [{"type": "text", "text": text}]},
+        },
+        {
+            "type": "assistant",
+            "sessionId": sid,
+            "cwd": "/work/conc",
+            "timestamp": ts,
+            "uuid": f"{sid}-a0",
+            "message": {
+                "id": f"{sid}-m0",
+                "role": "assistant",
+                "model": "claude-sonnet-4-5-20250929",
+                "content": [{"type": "text", "text": f"Reply for {text}"}],
+                "usage": {"input_tokens": 120, "output_tokens": 40},
+            },
+        },
+    ]
+    path.write_bytes(b"".join(json.dumps(r).encode("utf-8") + b"\n" for r in records))
+    return path
+
+
+# --- Deterministic SIGKILL crash-safety tests (specs/index_inplace.spock) ----------------------------------
+
+
+def _assert_ro_hits_hot_journal(idx: Path) -> None:
+    journal = Path(f"{idx}-journal")
+    assert journal.exists() and journal.stat().st_size > 0
+    conn = open_index_ro(idx)
+    try:
+        with pytest.raises(sqlite3.OperationalError) as exc_info:
+            conn.execute("SELECT COUNT(*) FROM sqlite_master").fetchone()
+        assert exc_info.value.sqlite_errorcode == getattr(sqlite3, "SQLITE_READONLY_ROLLBACK", 776)
+    finally:
+        conn.close()
+
+
+def _run_until_ready_and_sigkill(script: str, args: list[str], *, timeout: float = 20.0) -> None:
+    proc = subprocess.Popen(
+        [sys.executable, "-c", script, *args],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    assert proc.stdout is not None and proc.stderr is not None
+    try:
+        ready = False
+        while True:
+            rlist, _, _ = select.select([proc.stdout], [], [], timeout)
+            if not rlist:
+                os.kill(proc.pid, signal.SIGKILL)
+                proc.wait(timeout=5)
+                raise AssertionError(f"child timed out waiting for READY; stderr:\n{proc.stderr.read()}")
+            line = proc.stdout.readline()
+            if not line:
+                break
+            if line.strip() == "READY":
+                ready = True
+                break
+        if not ready:
+            rc = proc.wait(timeout=5)
+            raise AssertionError(f"child exited ({rc}) without READY; stderr:\n{proc.stderr.read()}")
+        os.kill(proc.pid, signal.SIGKILL)
+        proc.wait(timeout=10)
+        assert proc.returncode == -signal.SIGKILL
+    finally:
+        if proc.poll() is None:
+            os.kill(proc.pid, signal.SIGKILL)
+            proc.wait(timeout=5)
+        proc.stdout.close()
+        proc.stderr.close()
+
+
+def _seed_kill_corpus(tmp_path: Path, count: int = 30) -> tuple[Path, Path, Path, Path, list[str]]:
+    vault_dir = tmp_path / "vault"
+    ann_dir = tmp_path / "annotations"
+    logs_dir = tmp_path / "logs"
+    idx = tmp_path / "index.db"
+    vault = Vault(vault_dir, "laptop")
+    sources: list[str] = []
+    pad = "detail " * 80
+    for i in range(count):
+        sid_raw = f"kill-seed-{i:02d}"
+        log = _write_cc_session(
+            logs_dir / f"{sid_raw}.jsonl",
+            sid_raw,
+            f"Seed session {i} {pad}",
+            f"2026-06-{1 + (i % 28):02d}T10:{i % 60:02d}:00Z",
+        )
+        cap = capture_source(vault, claude_code.HARNESS, log, host_facts=HostFacts(), force=True)
+        sources.append(cap.source)
+    rebuild_index(index_path=idx, vault_dir=vault_dir, annotations_dir=ann_dir, build_atlas=False)
+    return vault_dir, ann_dir, logs_dir, idx, sources
+
+
+def _mutate_kill_vault(vault_dir: Path, logs_dir: Path, seed_sources: list[str]) -> None:
+    vault = Vault(vault_dir, "laptop")
+    pad = "delta " * 80
+    for i in range(15):
+        sid_raw = f"kill-add-{i:02d}"
+        log = _write_cc_session(
+            logs_dir / f"{sid_raw}.jsonl",
+            sid_raw,
+            f"Added session {i} {pad}",
+            f"2026-07-{1 + (i % 28):02d}T12:{i % 60:02d}:00Z",
+        )
+        capture_source(vault, claude_code.HARNESS, log, host_facts=HostFacts(), force=True)
+    for src in seed_sources[5:8]:
+        erase_source(vault, Address("laptop", src), reason="sigkill-matrix-erase")
+
+
+_CHILD_INPLACE_KILL = textwrap.dedent(
+    """
+    import sys, time
+    from pathlib import Path
+    from siftd.index import schema
+    from siftd.index.tagmut import apply_tag_mutation
+    from siftd.index.update import update_index
+
+    mode, idx_s, vault_s, ann_s, target_sid = sys.argv[1:6]
+    idx, vault_dir, ann_dir = Path(idx_s), Path(vault_s), Path(ann_s)
+    journal = Path(f"{idx}-journal")
+    real_open_rw = schema.open_index_rw
+
+    def wrapped_open_rw(path, *, ensure_schema=True):
+        conn = real_open_rw(path, ensure_schema=ensure_schema)
+        if Path(path) == idx:
+            conn.execute("PRAGMA cache_size = 2")
+            writes = 0
+
+            def trace(sql):
+                nonlocal writes
+                upper = sql.strip().upper()
+                if upper.startswith(("INSERT", "UPDATE", "DELETE")):
+                    writes += 1
+                if mode == "mid_phase2":
+                    if writes >= 25 and journal.is_file() and journal.stat().st_size > 4096:
+                        print("READY", flush=True)
+                        time.sleep(60)
+                elif mode == "before_phase2_commit":
+                    if upper == "COMMIT" and journal.is_file() and journal.stat().st_size > 4096:
+                        print("READY", flush=True)
+                        time.sleep(60)
+                elif mode == "mid_tag_mutation":
+                    if upper == "COMMIT" and journal.is_file() and journal.stat().st_size > 0:
+                        print("READY", flush=True)
+                        time.sleep(60)
+
+            conn.set_trace_callback(trace)
+        return conn
+
+    schema.open_index_rw = wrapped_open_rw
+
+    if mode in ("mid_phase2", "before_phase2_commit"):
+        update_index(index_path=idx, vault_dir=vault_dir, annotations_dir=ann_dir, build_atlas=False)
+    elif mode == "mid_tag_mutation":
+        tags = [f"sigkill-tag-{i:03d}-" + ("x" * 160) for i in range(200)]
+        apply_tag_mutation(
+            index_path=idx,
+            annotations_dir=ann_dir,
+            device="laptop",
+            actor="alice",
+            action="apply",
+            entity_id=target_sid,
+            tags=tags,
+        )
+    """
+)
+
+_CHILD_RECOVERY_SWAP_KILL = textwrap.dedent(
+    """
+    import os, sys, time
+    from pathlib import Path
+    from siftd.index.rebuild import rebuild_index
+
+    idx_s, vault_s, ann_s = sys.argv[1:4]
+    idx, vault_dir, ann_dir = Path(idx_s), Path(vault_s), Path(ann_s)
+    journal = Path(f"{idx}-journal")
+    real_replace = os.replace
+
+    def wrapped_replace(src, dst):
+        if Path(dst) == idx:
+            assert not journal.exists(), "hot journal must be recovered before os.replace"
+            print("READY", flush=True)
+            time.sleep(60)
+        return real_replace(src, dst)
+
+    os.replace = wrapped_replace
+    rebuild_index(index_path=idx, vault_dir=vault_dir, annotations_dir=ann_dir, build_atlas=False)
+    """
+)
+
+
+@pytest.mark.parametrize(
+    "kill_point",
+    ["mid_phase2", "before_phase2_commit", "mid_tag_mutation", "between_recovery_and_swap"],
+)
+@pytest.mark.parametrize("first_op", ["ingest", "rebuild", "tag_mutation", "read"])
+def test_sigkill_hot_journal_crash_recovery_matrix(tmp_path: Path, kill_point: str, first_op: str) -> None:
+    """SIGKILL at any write or swap boundary never leaves an index that opens and answers wrongly."""
+    vault_dir, ann_dir, logs_dir, idx, seed_sources = _seed_kill_corpus(tmp_path, count=30)
+    target_sid = session_id(session_ref("claude_code", "kill-seed-00"))
+    journal = Path(f"{idx}-journal")
+
+    if kill_point in ("mid_phase2", "before_phase2_commit", "between_recovery_and_swap"):
+        _mutate_kill_vault(vault_dir, logs_dir, seed_sources)
+
+    if kill_point == "between_recovery_and_swap":
+        _run_until_ready_and_sigkill(
+            _CHILD_INPLACE_KILL,
+            ["mid_phase2", str(idx), str(vault_dir), str(ann_dir), target_sid],
+        )
+        _assert_ro_hits_hot_journal(idx)
+        _run_until_ready_and_sigkill(
+            _CHILD_RECOVERY_SWAP_KILL,
+            [str(idx), str(vault_dir), str(ann_dir)],
+        )
+        assert not journal.exists()
+    else:
+        _run_until_ready_and_sigkill(
+            _CHILD_INPLACE_KILL,
+            [kill_point, str(idx), str(vault_dir), str(ann_dir), target_sid],
+        )
+        _assert_ro_hits_hot_journal(idx)
+
+    ino_before = idx.stat().st_ino
+    oracle = tmp_path / "oracle.db"
+
+    if first_op == "ingest":
+        update_index(index_path=idx, vault_dir=vault_dir, annotations_dir=ann_dir, build_atlas=False)
+        if kill_point in ("mid_phase2", "before_phase2_commit"):
+            assert idx.stat().st_ino == ino_before
+        rebuild_index(index_path=oracle, vault_dir=vault_dir, annotations_dir=ann_dir, build_atlas=False)
+        assert_indexes_equal(idx, oracle, check_read_api=False)
+    elif first_op == "rebuild":
+        rebuild_index(index_path=idx, vault_dir=vault_dir, annotations_dir=ann_dir, build_atlas=False)
+        rebuild_index(index_path=oracle, vault_dir=vault_dir, annotations_dir=ann_dir, build_atlas=False)
+        assert_indexes_equal(idx, oracle, check_read_api=False)
+    elif first_op == "tag_mutation":
+        res = apply_tag_mutation(
+            index_path=idx,
+            annotations_dir=ann_dir,
+            device="laptop",
+            actor="alice",
+            action="apply",
+            entity_id=target_sid,
+            tags=["post-crash-tag"],
+        )
+        assert res["action"] == "apply"
+        assert not journal.exists()
+        conn = open_index_ro(idx)
+        try:
+            assert conn.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+            assert conn.execute("PRAGMA journal_mode").fetchone()[0].lower() == "delete"
+        finally:
+            conn.close()
+        det = get_conversation_detail(idx, target_sid)
+        assert det is not None and "post-crash-tag" in det["conversation"]["tags"]
+        assert get_stats(idx)["counts"]["conversations"] == 30
+        assert len(list_conversations(idx, n=100)["conversations"]) == 30
+
+        update_index(index_path=idx, vault_dir=vault_dir, annotations_dir=ann_dir, build_atlas=False)
+        rebuild_index(index_path=oracle, vault_dir=vault_dir, annotations_dir=ann_dir, build_atlas=False)
+        assert_indexes_equal(idx, oracle, check_read_api=False)
+    else:
+        assert first_op == "read"
+        if kill_point == "between_recovery_and_swap":
+            assert len(list_conversations(idx, n=100)["conversations"]) == 30
+            assert get_stats(idx)["counts"]["conversations"] == 30
+            conn = open_index_ro(idx)
+            try:
+                assert conn.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+            finally:
+                conn.close()
+        else:
+            with pytest.raises(IndexUnavailableError):
+                list_conversations(idx)
+            with pytest.raises(IndexUnavailableError):
+                get_stats(idx)
+
+        update_index(index_path=idx, vault_dir=vault_dir, annotations_dir=ann_dir, build_atlas=False)
+        rebuild_index(index_path=oracle, vault_dir=vault_dir, annotations_dir=ann_dir, build_atlas=False)
+        assert_indexes_equal(idx, oracle, check_read_api=False)
+
+
+def test_sigkill_hot_journal_on_stale_schema_version_falls_back_cleanly(tmp_path: Path) -> None:
+    """Hot-journal recovery uses ``ensure_schema=False`` so stale ``schema_version`` still triggers full rebuild."""
+    vault_dir, ann_dir, _logs_dir, idx, _sources = _seed_kill_corpus(tmp_path, count=12)
+    target_sid = session_id(session_ref("claude_code", "kill-seed-00"))
+
+    conn = open_index_rw(idx, ensure_schema=False)
+    try:
+        conn.execute("UPDATE index_meta SET value = '0' WHERE key = 'schema_version'")
+        conn.commit()
+    finally:
+        conn.close()
+
+    stale_write_child = textwrap.dedent(
+        """
+        import sys, time
+        from pathlib import Path
+        from siftd.index.schema import open_index_rw
+
+        idx = Path(sys.argv[1])
+        sid = sys.argv[2]
+        journal = Path(f"{idx}-journal")
+        conn = open_index_rw(idx, ensure_schema=False)
+        conn.execute("PRAGMA cache_size = 2")
+
+        def trace(sql):
+            if sql.strip().upper() == "COMMIT" and journal.is_file() and journal.stat().st_size > 4096:
+                print("READY", flush=True)
+                time.sleep(60)
+
+        conn.set_trace_callback(trace)
+        rows = [(sid, f"stale-{i:03d}-" + ("y" * 160), "user", "2026-06-01T00:00:00Z", "alice") for i in range(200)]
+        conn.executemany(
+            "INSERT INTO session_tags (session_id, tag, source, applied_at, applied_by) VALUES (?, ?, ?, ?, ?)",
+            rows,
+        )
+        conn.commit()
+        """
+    )
+    _run_until_ready_and_sigkill(stale_write_child, [str(idx), target_sid])
+    _assert_ro_hits_hot_journal(idx)
+
+    ino_before = idx.stat().st_ino
+    update_index(index_path=idx, vault_dir=vault_dir, annotations_dir=ann_dir, build_atlas=False)
+    assert idx.stat().st_ino != ino_before
+
+    ro = open_index_ro(idx)
+    try:
+        assert read_schema_version(ro) == INDEX_SCHEMA_VERSION
+    finally:
+        ro.close()
+
+    oracle = tmp_path / "oracle.db"
+    rebuild_index(index_path=oracle, vault_dir=vault_dir, annotations_dir=ann_dir, build_atlas=False)
+    assert_indexes_equal(idx, oracle, check_read_api=False)
+
+
+def test_corrupt_and_missing_index_with_leftover_journal(tmp_path: Path) -> None:
+    """Corrupt non-SQLite ``index.db`` + leftover journal and missing ``index.db`` + orphan journal are safe."""
+    vault_dir, ann_dir, _logs_dir, oracle, _sources = _seed_kill_corpus(tmp_path, count=6)
+    target_sid = session_id(session_ref("claude_code", "kill-seed-00"))
+
+    # Case 1: corrupt non-SQLite index.db + leftover index.db-journal
+    corrupt_idx = tmp_path / "corrupt_index.db"
+    corrupt_journal = Path(f"{corrupt_idx}-journal")
+    corrupt_idx.write_bytes(b"not a sqlite database at all")
+    corrupt_journal.write_bytes(b"stale journal bytes" * 64)
+
+    with pytest.raises(IndexUnavailableError):
+        apply_tag_mutation(
+            index_path=corrupt_idx,
+            annotations_dir=ann_dir,
+            device="laptop",
+            actor="alice",
+            action="apply",
+            entity_id=target_sid,
+            tags=["should-fail"],
+        )
+
+    rebuild_index(index_path=corrupt_idx, vault_dir=vault_dir, annotations_dir=ann_dir, build_atlas=False)
+    assert_indexes_equal(corrupt_idx, oracle, check_read_api=False)
+
+    corrupt_idx.write_bytes(b"corrupt again")
+    corrupt_journal.write_bytes(b"stale journal bytes" * 64)
+    update_index(index_path=corrupt_idx, vault_dir=vault_dir, annotations_dir=ann_dir, build_atlas=False)
+    assert_indexes_equal(corrupt_idx, oracle, check_read_api=False)
+
+    # Case 2: missing index.db + orphan index.db-journal (apply_tag_mutation must never create a 0-byte index.db!)
+    missing_idx = tmp_path / "missing_index.db"
+    orphan_journal = Path(f"{missing_idx}-journal")
+    orphan_journal.write_bytes(b"orphan journal bytes" * 64)
+
+    with pytest.raises(IndexUnavailableError):
+        apply_tag_mutation(
+            index_path=missing_idx,
+            annotations_dir=ann_dir,
+            device="laptop",
+            actor="alice",
+            action="apply",
+            entity_id=target_sid,
+            tags=["should-not-create-db"],
+        )
+    assert not missing_idx.exists()
+
+    rebuild_index(index_path=missing_idx, vault_dir=vault_dir, annotations_dir=ann_dir, build_atlas=False)
+    assert_indexes_equal(missing_idx, oracle, check_read_api=False)
+
+    missing_idx.unlink()
+    orphan_journal.write_bytes(b"orphan journal bytes" * 64)
+    update_index(index_path=missing_idx, vault_dir=vault_dir, annotations_dir=ann_dir, build_atlas=False)
+    assert_indexes_equal(missing_idx, oracle, check_read_api=False)
+
+
+def test_update_index_maps_busy_to_index_busy_error(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """``update_index`` maps SQLite busy/locked under a held SHARED read lock to ``IndexBusyError`` (503 retry=1)."""
+    vault_dir = tmp_path / "vault"
+    ann_dir = tmp_path / "annotations"
+    logs_dir = tmp_path / "logs"
+    idx = tmp_path / "index.db"
+
+    vault = Vault(vault_dir, "laptop")
+    for i in range(4):
+        sid_raw = f"busy-seed-{i}"
+        log = _write_cc_session(logs_dir / f"{sid_raw}.jsonl", sid_raw, f"Busy seed {i}", f"2026-06-0{i + 1}T10:00:00Z")
+        capture_source(vault, claude_code.HARNESS, log, host_facts=HostFacts(), force=True)
+    rebuild_index(index_path=idx, vault_dir=vault_dir, annotations_dir=ann_dir, build_atlas=False)
+
+    new_log = _write_cc_session(logs_dir / "busy-new.jsonl", "busy-new", "Busy new session", "2026-06-10T10:00:00Z")
+    capture_source(vault, claude_code.HARNESS, new_log, host_facts=HostFacts(), force=True)
+
+    real_open_rw = open_index_rw
+
+    def _short_timeout_rw(path: Path, *, ensure_schema: bool = True) -> sqlite3.Connection:
+        conn = real_open_rw(path, ensure_schema=ensure_schema)
+        conn.execute("PRAGMA busy_timeout = 50")
+        return conn
+
+    monkeypatch.setattr("siftd.index.schema.open_index_rw", _short_timeout_rw)
+
+    ro = open_index_ro(idx)
+    try:
+        ro.execute("BEGIN")
+        ro.execute("SELECT 1 FROM sessions LIMIT 1").fetchall()
+        with pytest.raises(IndexBusyError) as exc_info:
+            update_index(index_path=idx, vault_dir=vault_dir, annotations_dir=ann_dir, build_atlas=False)
+        failure = translate_error(exc_info.value)
+        assert isinstance(failure, Unavailable)
+        assert failure.retry_after == 1
+        assert not Path(f"{idx}-journal").exists()
+    finally:
+        if ro.in_transaction:
+            ro.execute("ROLLBACK")
+        ro.close()
+
+    res = update_index(index_path=idx, vault_dir=vault_dir, annotations_dir=ann_dir, build_atlas=False)
+    assert res.sessions_indexed == 5
+    oracle = tmp_path / "oracle.db"
+    rebuild_index(index_path=oracle, vault_dir=vault_dir, annotations_dir=ann_dir, build_atlas=False)
+    assert_indexes_equal(idx, oracle, check_read_api=False)
+
+
+def test_ro_connection_snapshot_prevents_torn_reads_and_old_inode_776(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``ro_connection`` holds one snapshot per call (no torn ``get_stats``) and survives old-inode 776 races."""
+    vault_dir = tmp_path / "vault"
+    ann_dir = tmp_path / "annotations"
+    logs_dir = tmp_path / "logs"
+    idx = tmp_path / "index.db"
+
+    vault = Vault(vault_dir, "laptop")
+    for i in range(6):
+        sid_raw = f"snap-{i}"
+        log = _write_cc_session(
+            logs_dir / f"{sid_raw}.jsonl", sid_raw, f"Snapshot seed {i}", f"2026-06-0{i + 1}T10:00:00Z"
+        )
+        capture_source(vault, claude_code.HARNESS, log, host_facts=HostFacts(), force=True)
+    rebuild_index(index_path=idx, vault_dir=vault_dir, annotations_dir=ann_dir, build_atlas=False)
+    target_sid = session_id(session_ref("claude_code", "snap-0"))
+
+    # 1. Torn-read prevention: get_stats holds its SHARED snapshot while update_index waits to commit 3 new sessions.
+    for i in range(3):
+        sid_raw = f"snap-add-{i}"
+        log = _write_cc_session(
+            logs_dir / f"{sid_raw}.jsonl", sid_raw, f"Snapshot added {i}", f"2026-06-1{i + 1}T10:00:00Z"
+        )
+        capture_source(vault, claude_code.HARNESS, log, host_facts=HostFacts(), force=True)
+
+    main_tid = threading.get_ident()
+    real_connect = sqlite3.connect
+    real_open_rw = open_index_rw
+    phase2_entered = threading.Event()
+    update_done = threading.Event()
+    update_errors: list[BaseException] = []
+    update_thread: list[threading.Thread] = []
+    paused_once = False
+
+    def _run_update() -> None:
+        try:
+            update_index(index_path=idx, vault_dir=vault_dir, annotations_dir=ann_dir, build_atlas=False)
+        except BaseException as exc:  # pragma: no cover - surfaced below
+            update_errors.append(exc)
+        finally:
+            update_done.set()
+
+    def _signaling_open_rw(path: Path, *, ensure_schema: bool = True) -> sqlite3.Connection:
+        conn = real_open_rw(path, ensure_schema=ensure_schema)
+        if Path(path) == idx:
+            phase2_entered.set()
+        return conn
+
+    def _torn_probe_connect(target: Any, *args: Any, **kwargs: Any) -> sqlite3.Connection:
+        conn = real_connect(target, *args, **kwargs)
+        if threading.get_ident() == main_tid and kwargs.get("uri") and "mode=ro" in str(target):
+
+            def _trace(sql: str) -> None:
+                nonlocal paused_once
+                if not paused_once and "FROM sessions" in sql:
+                    paused_once = True
+                    t = threading.Thread(target=_run_update)
+                    update_thread.append(t)
+                    t.start()
+                    assert phase2_entered.wait(timeout=10), "update_index never reached Phase 2"
+                    # Give Phase 2 time to hit the reader's SHARED lock; autocommit would commit here and tear stats.
+                    assert not update_done.wait(timeout=0.15), "update_index committed mid-get_stats"
+
+            conn.set_trace_callback(_trace)
+        return conn
+
+    with monkeypatch.context() as mp:
+        mp.setattr(sqlite3, "connect", _torn_probe_connect)
+        mp.setattr("siftd.index.schema.open_index_rw", _signaling_open_rw)
+        st_before = get_stats(idx)
+
+    assert paused_once and update_thread
+    update_thread[0].join(timeout=15)
+    assert update_done.is_set() and not update_errors, f"update errors: {update_errors!r}"
+    assert st_before["counts"]["conversations"] == 6
+    assert sum(h["conversation_count"] for h in st_before["harness_counts"]) == 6
+
+    st_after = get_stats(idx)
+    assert st_after["counts"]["conversations"] == 9
+    assert sum(h["conversation_count"] for h in st_after["harness_counts"]) == 9
+
+    # Helper that spills a live rollback journal on the current (post-swap) inode and holds it until released.
+    def _spill_journal_worker(spilled: threading.Event, release: threading.Event, errs: list[BaseException]) -> None:
+        conn: sqlite3.Connection | None = None
+        try:
+            conn = real_open_rw(idx, ensure_schema=False)
+            conn.execute("PRAGMA cache_size = 2")
+            rows = [
+                (target_sid, f"spill-tag-{i:03d}-" + ("z" * 160), "user", "2026-06-01T00:00:00Z", "alice")
+                for i in range(200)
+            ]
+            conn.executemany(
+                "INSERT INTO session_tags (session_id, tag, source, applied_at, applied_by) VALUES (?, ?, ?, ?, ?)",
+                rows,
+            )
+            journal = Path(f"{idx}-journal")
+            assert journal.is_file() and journal.stat().st_size > 0
+            spilled.set()
+            assert release.wait(timeout=10)
+            conn.rollback()
+        except BaseException as exc:  # pragma: no cover - surfaced below
+            errs.append(exc)
+            spilled.set()
+        finally:
+            if conn is not None:
+                if conn.in_transaction:
+                    conn.rollback()
+                conn.close()
+
+    # 2a. Pre-ready old-inode 776: reader opens old inode before swap + new-inode spill, hits 776 on first read,
+    #     and retries cleanly onto the live inode.
+    spilled_pre = threading.Event()
+    release_pre = threading.Event()
+    errs_pre: list[BaseException] = []
+    spill_t_pre: list[threading.Thread] = []
+    ro_opens = 0
+
+    def _pre_ready_776_connect(target: Any, *args: Any, **kwargs: Any) -> sqlite3.Connection:
+        nonlocal ro_opens
+        conn = real_connect(target, *args, **kwargs)
+        if threading.get_ident() == main_tid and kwargs.get("uri") and "mode=ro" in str(target):
+            ro_opens += 1
+            if ro_opens == 1:
+                swapped = False
+
+                def _trace_pre(sql: str) -> None:
+                    nonlocal swapped
+                    if not swapped and sql.strip().upper() == "BEGIN":
+                        swapped = True
+                        rebuild_index(index_path=idx, vault_dir=vault_dir, annotations_dir=ann_dir, build_atlas=False)
+                        t = threading.Thread(target=_spill_journal_worker, args=(spilled_pre, release_pre, errs_pre))
+                        spill_t_pre.append(t)
+                        t.start()
+                        assert spilled_pre.wait(timeout=10)
+
+                conn.set_trace_callback(_trace_pre)
+            elif ro_opens == 2:
+                release_pre.set()
+        return conn
+
+    try:
+        with monkeypatch.context() as mp:
+            mp.setattr(sqlite3, "connect", _pre_ready_776_connect)
+            st_retry = get_stats(idx)
+    finally:
+        release_pre.set()
+        for t in spill_t_pre:
+            t.join(timeout=10)
+
+    assert not errs_pre, f"pre-ready spill errors: {errs_pre!r}"
+    assert ro_opens >= 2
+    assert st_retry["counts"]["conversations"] == 9
+    assert sum(h["conversation_count"] for h in st_retry["harness_counts"]) == 9
+
+    # 2b. Post-ready old-inode survival: swap + new-inode journal spill mid-get_stats never triggers 776 on the
+    #     already-open snapshot reader.
+    spilled_post = threading.Event()
+    release_post = threading.Event()
+    errs_post: list[BaseException] = []
+    spill_t_post: list[threading.Thread] = []
+    post_swapped = False
+
+    def _post_ready_776_connect(target: Any, *args: Any, **kwargs: Any) -> sqlite3.Connection:
+        conn = real_connect(target, *args, **kwargs)
+        if threading.get_ident() == main_tid and kwargs.get("uri") and "mode=ro" in str(target):
+
+            def _trace_post(sql: str) -> None:
+                nonlocal post_swapped
+                if not post_swapped and "FROM sessions" in sql:
+                    post_swapped = True
+                    rebuild_index(index_path=idx, vault_dir=vault_dir, annotations_dir=ann_dir, build_atlas=False)
+                    t = threading.Thread(target=_spill_journal_worker, args=(spilled_post, release_post, errs_post))
+                    spill_t_post.append(t)
+                    t.start()
+                    assert spilled_post.wait(timeout=10)
+
+            conn.set_trace_callback(_trace_post)
+        return conn
+
+    try:
+        with monkeypatch.context() as mp:
+            mp.setattr(sqlite3, "connect", _post_ready_776_connect)
+            st_post = get_stats(idx)
+        assert post_swapped
+        journal_during = Path(f"{idx}-journal")
+        assert journal_during.is_file() and journal_during.stat().st_size > 0
+    finally:
+        release_post.set()
+        for t in spill_t_post:
+            t.join(timeout=10)
+
+    assert not errs_post, f"post-ready spill errors: {errs_post!r}"
+    assert st_post["counts"]["conversations"] == 9
+    assert sum(h["conversation_count"] for h in st_post["harness_counts"]) == 9

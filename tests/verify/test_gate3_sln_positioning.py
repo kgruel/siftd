@@ -25,7 +25,7 @@ from rawcask import Vault
 from siftd.annotations import append_annotation, fold_annotations, read_annotations
 from siftd.capture.vault import capture_source
 from siftd.ids import annotation_edge_ref, parse_session_ref
-from siftd.index.builder import rebuild_index
+from siftd.index.rebuild import rebuild_index
 from siftd.index.schema import open_index_ro
 from verify.helpers import REPO_ROOT, build_rich_v16_db
 

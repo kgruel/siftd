@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
-from siftd.legacy.reader import LegacySession, LegacyTag, read_legacy_db
+from siftd.legacy.reader import LegacySession, LegacyTag, LegacyWatermark, read_legacy_db, read_legacy_watermark
 
 __all__ = [
     "LegacySession",
     "LegacyTag",
+    "LegacyWatermark",
     "read_legacy_db",
+    "read_legacy_watermark",
 ]

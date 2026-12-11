@@ -1,0 +1,113 @@
+"""Pure build-stamp and source-fingerprint digests for the disposable index."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from collections.abc import Mapping, Sequence
+from typing import Any
+
+from siftd.pricing import PriceEntry
+
+FOLD_VERSION = 1
+
+
+def canonical_json(obj: Any) -> str:
+    """Serialize ``obj`` deterministically with sorted keys and compact separators."""
+    return json.dumps(obj, sort_keys=True, separators=(",", ":"))
+
+
+def pricing_digest(entries: Sequence[PriceEntry]) -> str:
+    """Order-independent SHA-256 hex digest over effective pricing entries."""
+    rows = sorted(
+        ((e.model, e.provider, e.effective_rates()) for e in entries),
+        key=lambda r: (r[0], r[1], r[2] is not None, r[2] or ()),
+    )
+    return hashlib.sha256(canonical_json(rows).encode("utf-8")).hexdigest()
+
+
+def _span_sort_key(
+    span: tuple[str, int, int | None, int | None, float],
+) -> tuple[str, int, bool, int, bool, int, float]:
+    table, count, min_id, max_id, total = span
+    return (table, count, min_id is not None, min_id or 0, max_id is not None, max_id or 0, total)
+
+
+def legacy_watermark_digest(
+    *,
+    status: str,
+    schema_version: int = 0,
+    user_version: int = 0,
+    has_sequence: bool = False,
+    tables: Sequence[str] = (),
+    table_hashes: Sequence[tuple[str, str]] = (),
+    table_spans: Sequence[tuple[str, int, int | None, int | None, float]] = (),
+) -> str:
+    """Order-independent 32-hex digest of a legacy watermark.
+
+    Covers any change in the 13 hashed metadata tables plus ``schema_version``/``user_version``
+    and rowid-span appends/deletes in the 6 event/content tables (not in-place ``UPDATE``s of
+    existing rows in those 6 span tables when no hashed table changes).
+    """
+    payload = {
+        "status": status,
+        "schema_version": schema_version,
+        "user_version": user_version,
+        "has_sequence": has_sequence,
+        "tables": sorted(tables),
+        "table_hashes": [list(pair) for pair in sorted(table_hashes)],
+        "table_spans": [list(span) for span in sorted(table_spans, key=_span_sort_key)],
+    }
+    return hashlib.sha256(canonical_json(payload).encode("utf-8")).hexdigest()[:32]
+
+
+def build_stamp(
+    *,
+    schema_version: int,
+    fold_version: int,
+    pricing_sha: str,
+    ir_version: int | str,
+    harness_versions: Mapping[str, int | str],
+    default_owner: str | None,
+    legacy_digest: str | None,
+    vault_key: str | None,
+    vectors_cfg: Sequence[Any] | None,
+) -> str:
+    """Canonical JSON stamp capturing every global input that invalidates incremental updates."""
+    return canonical_json(
+        {
+            "schema_version": schema_version,
+            "fold_version": fold_version,
+            "pricing_digest": pricing_sha,
+            "harness_versions": {
+                "ir": ir_version,
+                "harnesses": dict(harness_versions),
+            },
+            "default_owner": default_owner,
+            "legacy_watermark": legacy_digest,
+            "vault_key": vault_key,
+            "vectors_cfg": list(vectors_cfg) if vectors_cfg is not None else None,
+        }
+    )
+
+
+def source_fingerprint(
+    *,
+    primary_input_key: str,
+    primary_path: str | None,
+    primary_terminated: bool,
+    primary_generation: int | None,
+    facts_input_key: str | None = None,
+    side_input_keys: Mapping[str, str] | Sequence[tuple[str, str]] = (),
+) -> str:
+    """Order-independent 32-hex fingerprint for one vault primary source and its side inputs."""
+    pairs = sorted(side_input_keys.items()) if isinstance(side_input_keys, Mapping) else sorted(side_input_keys)
+    payload = [
+        primary_input_key,
+        primary_path,
+        primary_terminated,
+        primary_generation,
+        facts_input_key,
+        [[k, v] for k, v in pairs],
+    ]
+    return hashlib.sha256(canonical_json(payload).encode("utf-8")).hexdigest()[:32]

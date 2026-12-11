@@ -19,7 +19,6 @@ from verify.helpers import seed_topic_vault
 from siftd.annotations import read_annotations
 from siftd.cli import main as cli_main
 from siftd.ids import canonical_sid, session_id, session_ref
-from siftd.index.builder import apply_tag_mutation, rebuild_index
 from siftd.index.query import (
     get_atlas,
     get_conversation_detail,
@@ -30,7 +29,9 @@ from siftd.index.query import (
     list_conversations,
     search_index,
 )
+from siftd.index.rebuild import rebuild_index
 from siftd.index.schema import open_index_ro
+from siftd.index.tagmut import apply_tag_mutation
 from siftd.legacy.reader import LegacySession, LegacyTag
 
 _CLUSTER_VOCAB = {

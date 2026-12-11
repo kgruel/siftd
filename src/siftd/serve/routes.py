@@ -2,7 +2,7 @@
 
 Every conversation-data route enters through :func:`siftd.serve.auth.owner_filter`
 (the single authorization door) and delegates to :mod:`siftd.index.query` or
-:mod:`siftd.index.builder` — never touching ``sqlite3`` directly.
+:mod:`siftd.index.tagmut` — never touching ``sqlite3`` directly.
 """
 
 from __future__ import annotations
@@ -19,8 +19,8 @@ from litestar.params import Parameter
 from litestar.response import Response
 
 from siftd.index import SearchEmbedder
-from siftd.index import builder as idx_builder
 from siftd.index import query as idx_query
+from siftd.index import tagmut as idx_tagmut
 from siftd.serve.auth import Access, actor_identity, owner_filter
 
 _log = logging.getLogger("siftd.serve")
@@ -318,7 +318,7 @@ async def tag_write_route(
 
     try:
         return await asyncio.to_thread(
-            idx_builder.apply_tag_mutation,
+            idx_tagmut.apply_tag_mutation,
             index_path=index_path,
             annotations_dir=annotations_dir,
             device=device,

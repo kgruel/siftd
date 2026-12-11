@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import re
+import sqlite3
 import subprocess
 import sys
 import threading
@@ -18,15 +20,15 @@ import harnesslog
 import numpy as np
 import pytest
 from ftsvec import EmbedderUnavailable
-from harnesslog.decoders import HARNESSES
+from harnesslog.decoders import HARNESSES, claude_code
 from harnesslog.tree import ContentBlock, Conversation, Lineage, Prompt, Response, ToolCall, Usage
 from rawcask import Address, Generation, Vault, VaultError
 from verify.helpers import ConceptStubEmbedder
 
 from siftd.annotations import append_annotation
+from siftd.capture import capture_source
 from siftd.capture.vault import DecodedEnvelope, HostFacts
 from siftd.ids import canonical_sid, session_id, session_ref, workspace_id
-from siftd.index.builder import apply_tag_mutation, rebuild_index
 from siftd.index.embedder import (
     DEFAULT_FASTEMBED_MODEL,
     EMBEDDER_BACKENDS,
@@ -56,7 +58,10 @@ from siftd.index.query import (
     resolve_session_id,
     search_index,
 )
-from siftd.legacy.reader import LegacySession, LegacyTag
+from siftd.index.rebuild import rebuild_index
+from siftd.index.tagmut import apply_tag_mutation
+from siftd.index.update import update_index
+from siftd.legacy.reader import LegacySession, LegacyTag, read_legacy_db, read_legacy_watermark
 
 ISO_Z_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z$")
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -68,9 +73,11 @@ class _StubEmbedder:
     def __init__(self, dim: int = 16, identity: str = "stub-embed-v1") -> None:
         self.dim = dim
         self.identity = identity
+        self.embedded_texts: list[str] = []
 
     def embed(self, texts: list[str], purpose: str = "document") -> np.ndarray:
-        del purpose
+        if purpose == "document":
+            self.embedded_texts.extend(texts)
         out = np.zeros((len(texts), self.dim), dtype=np.float32)
         for i, text in enumerate(texts):
             words = re.findall(r"[a-z0-9_]+", text.lower()) or ["empty"]
@@ -1184,3 +1191,398 @@ def test_search_index_semantic_errors_and_atlas_hint(tmp_path: Path, monkeypatch
         empty_idx, "anything", mode="semantic", vectors_dir=tmp_path / "empty_vecs", embedder=_StubEmbedder()
     )
     assert empty_res["result_count"] == 0 and empty_res["results"] == []
+
+
+def _write_vault_cc_log(path: Path, sid: str, *, workspace: str, topic: str, ts: str) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    records = [
+        {
+            "type": "user",
+            "sessionId": sid,
+            "cwd": workspace,
+            "timestamp": ts,
+            "uuid": f"{sid}-u0",
+            "message": {"role": "user", "content": [{"type": "text", "text": f"Investigate {topic} in {workspace}"}]},
+        },
+        {
+            "type": "assistant",
+            "sessionId": sid,
+            "cwd": workspace,
+            "timestamp": ts,
+            "uuid": f"{sid}-a0",
+            "message": {
+                "id": f"{sid}-m0",
+                "role": "assistant",
+                "model": "claude-sonnet-4-5-20250929",
+                "content": [{"type": "text", "text": f"Completed analysis of {topic} successfully."}],
+                "usage": {"input_tokens": 300, "output_tokens": 90},
+            },
+        },
+    ]
+    path.write_bytes(b"".join(json.dumps(r).encode("utf-8") + b"\n" for r in records))
+    return path
+
+
+def test_incremental_embedder_atlas_and_pre_embed_skip(tmp_path: Path) -> None:
+    """Verify incremental ``update_index`` with stub embedder + ``platmap.place()`` and pre-embedding skip on
+    losing mirrors and already-cached chunks."""
+    vault_dir = tmp_path / "vault"
+    ann_dir = tmp_path / "annotations"
+    vec_dir = tmp_path / "vectors"
+    logs_dir = tmp_path / "logs"
+    idx = tmp_path / "index.db"
+    vault = Vault(vault_dir, "laptop")
+    embedder = _StubEmbedder()
+
+    # 1. Seed 8 real vault sessions and build with atlas.
+    specs = [
+        (
+            "edge-a",
+            "/work/shared",
+            "sqlite fts5 fulltext indexing search query btree",
+            "2026-04-01T10:00:00Z",
+            "git@example:org/first.git",
+        ),
+        (
+            "edge-b",
+            "/work/shared",
+            "sqlite fts5 vacuum checkpoint journal schema",
+            "2026-04-02T10:00:00Z",
+            "git@example:org/second.git",
+        ),
+        (
+            "edge-c",
+            "/work/beta",
+            "sqlite fts5 planner pragma transaction table",
+            "2026-04-03T10:00:00Z",
+            "git@example:org/beta.git",
+        ),
+        (
+            "edge-d",
+            "/work/beta",
+            "sqlite fts5 query index trigger cursor",
+            "2026-04-04T10:00:00Z",
+            "git@example:org/beta.git",
+        ),
+        (
+            "edge-e",
+            "/work/gamma",
+            "kubernetes helm deployment ingress cluster pods",
+            "2026-04-05T10:00:00Z",
+            "git@example:org/gamma.git",
+        ),
+        (
+            "edge-f",
+            "/work/gamma",
+            "kubernetes container rollout service namespace",
+            "2026-04-06T10:00:00Z",
+            "git@example:org/gamma.git",
+        ),
+        (
+            "edge-g",
+            "/work/gamma",
+            "kubernetes statefulset configmap secret probe",
+            "2026-04-07T10:00:00Z",
+            "git@example:org/gamma.git",
+        ),
+        (
+            "edge-h",
+            "/work/delta",
+            "kubernetes daemonset replicaset autoscaler node",
+            "2026-04-08T10:00:00Z",
+            "git@example:org/delta.git",
+        ),
+    ]
+    for raw_sid, ws, topic, ts, remote in specs:
+        log = _write_vault_cc_log(logs_dir / f"{raw_sid}.jsonl", raw_sid, workspace=ws, topic=topic, ts=ts)
+        capture_source(vault, claude_code.HARNESS, log, host_facts=HostFacts(git_remote=remote), force=True)
+
+    res0 = rebuild_index(
+        index_path=idx,
+        vault_dir=vault_dir,
+        annotations_dir=ann_dir,
+        vectors_dir=vec_dir,
+        embedder=embedder,
+        build_atlas=True,
+    )
+    assert res0.sessions_indexed == 8 and res0.atlas_status == "ready"
+    atlas0 = get_atlas(idx)
+    assert atlas0["status"] == "ready" and atlas0["layout"]["placed_later"] == 0
+
+    # 2. Incremental update with 1 new vault session + stub embedder + platmap.place().
+    new_log = _write_vault_cc_log(
+        logs_dir / "edge-i.jsonl",
+        "edge-i",
+        workspace="/work/beta",
+        topic="sqlite query planner optimization",
+        ts="2026-04-09T10:00:00Z",
+    )
+    capture_source(
+        vault, claude_code.HARNESS, new_log, host_facts=HostFacts(git_remote="git@example:org/beta.git"), force=True
+    )
+    embedder.embedded_texts.clear()
+    res_inc = update_index(
+        index_path=idx,
+        vault_dir=vault_dir,
+        annotations_dir=ann_dir,
+        vectors_dir=vec_dir,
+        embedder=embedder,
+        build_atlas=True,
+    )
+    assert res_inc.sessions_indexed == 9 and res_inc.atlas_status == "ready"
+    assert res_inc.embedded_chunks > res0.embedded_chunks
+    assert len(embedder.embedded_texts) > 0
+    atlas1 = get_atlas(idx)
+    assert atlas1["layout"]["survey"] == atlas0["layout"]["survey"] and atlas1["layout"]["placed_later"] == 1
+    new_sid = session_id(session_ref("claude_code", "edge-i"))
+    hyb = search_index(idx, "planner optimization", mode="hybrid", vectors_dir=vec_dir, embedder=embedder)
+    assert new_sid in {r["conversation_id"] for r in hyb["results"]}
+
+    # 3. Pre-embedding skips losing mirror copies AND already-cached chunks on winning updates.
+    mirror_vault = Vault(vault_dir, "aaa")
+    capture_source(
+        mirror_vault,
+        claude_code.HARNESS,
+        new_log,
+        host_facts=HostFacts(git_remote="git@example:org/beta.git"),
+        force=True,
+    )
+    embedder.embedded_texts.clear()
+    res_mirror = update_index(
+        index_path=idx,
+        vault_dir=vault_dir,
+        annotations_dir=ann_dir,
+        vectors_dir=vec_dir,
+        embedder=embedder,
+        build_atlas=True,
+    )
+    assert res_mirror.sessions_indexed == 9
+    assert res_mirror.embedded_chunks == res_inc.embedded_chunks
+    assert embedder.embedded_texts == []
+
+    capture_source(
+        vault,
+        claude_code.HARNESS,
+        new_log,
+        host_facts=HostFacts(git_remote="git@example:org/beta.git", branch="feat/cached-chunks"),
+        force=True,
+    )
+    embedder.embedded_texts.clear()
+    res_meta = update_index(
+        index_path=idx,
+        vault_dir=vault_dir,
+        annotations_dir=ann_dir,
+        vectors_dir=vec_dir,
+        embedder=embedder,
+        build_atlas=True,
+    )
+    assert res_meta.sessions_indexed == 9
+    assert res_meta.embedded_chunks == res_inc.embedded_chunks
+    assert embedder.embedded_texts == []
+    rows_meta = {r["id"]: r for r in list_conversations(idx, n=0, visible=frozenset({"timing"}))["conversations"]}
+    assert rows_meta[new_sid]["branch"] == "feat/cached-chunks"
+
+
+def test_legacy_watermark_ignores_unread_wal_and_tracks_hashed_tables_and_event_appends(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Legacy watermark ignores unread WAL writes/checkpoints/close and detects hashed-table edits and event appends."""
+    legacy_wal = tmp_path / "legacy_wal.db"
+    wal_idx = tmp_path / "wal_index.db"
+
+    def _open_rw() -> sqlite3.Connection:
+        c = sqlite3.connect(str(legacy_wal))
+        c.execute("PRAGMA journal_mode = WAL")
+        c.execute("PRAGMA wal_autocheckpoint = 0")
+        return c
+
+    wal_conn = _open_rw()
+    try:
+        wal_conn.executescript((FIXTURES / "schemas" / "v16.sql").read_text(encoding="utf-8"))
+        wal_conn.execute("INSERT INTO harnesses (id, name, source) VALUES ('h1', 'claude_code', 'anthropic')")
+        wal_conn.execute(
+            "INSERT INTO conversations (id, external_id, harness_id, started_at, ended_at) "
+            "VALUES ('01WAL010000000000000000000', 'claude_code::wal-1', 'h1', "
+            "'2026-04-01T10:00:00Z', '2026-04-01T10:01:00Z')"
+        )
+        wal_conn.execute(
+            "INSERT INTO events (id, kind, conversation_id, external_id, timestamp, sequence) "
+            "VALUES ('01WEV01', 'prompt', '01WAL010000000000000000000', 'p1', '2026-04-01T10:00:00Z', 0)"
+        )
+        wal_conn.commit()
+
+        res0 = rebuild_index(index_path=wal_idx, legacy_db=legacy_wal, build_atlas=False)
+        assert res0.sessions_indexed == 1
+        wm0 = read_legacy_watermark(legacy_wal)
+        assert wm0 is not None and wm0.status == "ok"
+
+        res_noop = update_index(index_path=wal_idx, legacy_db=legacy_wal, build_atlas=False)
+        assert res_noop.sessions_indexed == 1
+        assert read_legacy_watermark(legacy_wal) == wm0
+
+        # Unread-table writes (search_events, active_sessions) + PASSIVE/TRUNCATE checkpoints leave watermark identical.
+        wal_conn.execute(
+            "INSERT INTO search_events (id, query, issued_at, issuer, owner, fp_strategy, fp_mode, executed_mode, "
+            "result_ids, result_count) VALUES ('se1', 'sqlite', '2026-04-01T11:00:00Z', 'cli', '', 'v1', 'fts', "
+            "'fts', '[]', 0)"
+        )
+        wal_conn.execute(
+            "INSERT INTO active_sessions (harness_session_id, adapter_name, workspace_path, started_at, last_seen_at) "
+            "VALUES ('act-1', 'claude_code', '/work/live', '2026-04-01T11:00:00Z', '2026-04-01T11:01:00Z')"
+        )
+        wal_conn.commit()
+        assert read_legacy_watermark(legacy_wal) == wm0
+        assert update_index(index_path=wal_idx, legacy_db=legacy_wal, build_atlas=False).sessions_indexed == 1
+
+        wal_conn.execute("PRAGMA wal_checkpoint(PASSIVE)")
+        assert read_legacy_watermark(legacy_wal) == wm0
+        assert update_index(index_path=wal_idx, legacy_db=legacy_wal, build_atlas=False).sessions_indexed == 1
+
+        wal_conn.execute(
+            "UPDATE active_sessions SET last_seen_at = '2026-04-01T11:05:00Z' WHERE harness_session_id = 'act-1'"
+        )
+        wal_conn.commit()
+        wal_conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        assert read_legacy_watermark(legacy_wal) == wm0
+        assert update_index(index_path=wal_idx, legacy_db=legacy_wal, build_atlas=False).sessions_indexed == 1
+
+        # Closing the owning connection removes -wal/-shm sidecars; watermark still stays identical.
+        wal_conn.close()
+        assert not Path(f"{legacy_wal}-wal").exists()
+        assert not Path(f"{legacy_wal}-shm").exists()
+        assert read_legacy_watermark(legacy_wal) == wm0
+        assert update_index(index_path=wal_idx, legacy_db=legacy_wal, build_atlas=False).sessions_indexed == 1
+        assert len(list_conversations(wal_idx, n=20)["conversations"]) == 1
+
+        # Re-open RW connection and mutate consumed tables: each mutation changes the watermark and updates index.
+        wal_conn = _open_rw()
+
+        # 1. New conversation + event
+        wal_conn.execute(
+            "INSERT INTO conversations (id, external_id, harness_id, started_at, ended_at) "
+            "VALUES ('01WAL020000000000000000000', 'claude_code::wal-2', 'h1', "
+            "'2026-04-02T10:00:00Z', '2026-04-02T10:01:00Z')"
+        )
+        wal_conn.execute(
+            "INSERT INTO events (id, kind, conversation_id, external_id, timestamp, sequence) "
+            "VALUES ('01WEV02', 'prompt', '01WAL020000000000000000000', 'p2', '2026-04-02T10:00:00Z', 0)"
+        )
+        wal_conn.commit()
+        wm1 = read_legacy_watermark(legacy_wal)
+        assert wm1 is not None and wm1 != wm0
+        assert update_index(index_path=wal_idx, legacy_db=legacy_wal, build_atlas=False).sessions_indexed == 2
+        assert resolve_session_id(wal_idx, "01WAL020000000000000000000") is not None
+        assert len(list_conversations(wal_idx, n=20)["conversations"]) == 2
+
+        # 2. Tag + conversation tag assignment
+        wal_conn.execute("INSERT INTO tags (id, name, created_at) VALUES ('t_wal', 'wal-tag', '2026-04-02T10:05:00Z')")
+        wal_conn.execute(
+            "INSERT INTO tag_assignments (id, target_kind, target_id, tag_id, applied_at) "
+            "VALUES ('ta_wal', 'conversation', '01WAL020000000000000000000', 't_wal', '2026-04-02T10:05:00Z')"
+        )
+        wal_conn.commit()
+        wm2 = read_legacy_watermark(legacy_wal)
+        assert wm2 is not None and wm2 != wm1
+        update_index(index_path=wal_idx, legacy_db=legacy_wal, build_atlas=False)
+        assert "wal-tag" in {t["name"] for t in list_tags(wal_idx)["tags"]}
+
+        # 3. Conversation owner
+        wal_conn.execute(
+            "INSERT INTO conversation_owners (conversation_id, user_id, assigned_at) "
+            "VALUES ('01WAL020000000000000000000', 'bob', '2026-04-02T10:06:00Z')"
+        )
+        wal_conn.commit()
+        wm3 = read_legacy_watermark(legacy_wal)
+        assert wm3 is not None and wm3 != wm2
+        update_index(index_path=wal_idx, legacy_db=legacy_wal, build_atlas=False)
+        assert resolve_session_id(wal_idx, "01WAL020000000000000000000", owner="bob") is not None
+        assert resolve_session_id(wal_idx, "01WAL020000000000000000000", owner="alice") is None
+
+        # 4. Mid-read movement during rebuild_index: a commit landing while read_legacy_db streams causes
+        #    wm_after != wm_before (omitting inc_state), so the next update_index picks up the new row.
+        real_read_legacy = read_legacy_db
+        mutated_mid_read = False
+
+        def _mutating_read_legacy(path: Path):
+            nonlocal mutated_mid_read
+            for item in real_read_legacy(path):
+                yield item
+                if not mutated_mid_read:
+                    mutated_mid_read = True
+                    wal_conn.execute(
+                        "INSERT INTO conversations (id, external_id, harness_id, started_at, ended_at) "
+                        "VALUES ('01WAL030000000000000000000', 'claude_code::wal-3', 'h1', "
+                        "'2026-04-03T10:00:00Z', '2026-04-03T10:01:00Z')"
+                    )
+                    wal_conn.execute(
+                        "INSERT INTO events (id, kind, conversation_id, external_id, timestamp, sequence) "
+                        "VALUES ('01WEV03', 'prompt', '01WAL030000000000000000000', 'p3', '2026-04-03T10:00:00Z', 0)"
+                    )
+                    wal_conn.commit()
+
+        with monkeypatch.context() as mp:
+            mp.setattr("siftd.legacy.reader.read_legacy_db", _mutating_read_legacy)
+            res_mid = rebuild_index(index_path=wal_idx, legacy_db=legacy_wal, build_atlas=False)
+        assert mutated_mid_read and res_mid.sessions_indexed == 2
+        assert resolve_session_id(wal_idx, "01WAL030000000000000000000") is None
+
+        res_after = update_index(index_path=wal_idx, legacy_db=legacy_wal, build_atlas=False)
+        assert res_after.sessions_indexed == 3
+        assert resolve_session_id(wal_idx, "01WAL030000000000000000000") is not None
+    finally:
+        wal_conn.close()
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason=(
+        "legacy watermark tracks rowid spans on event tables, "
+        "so in-place UPDATEs to event_content keep update_index incremental"
+    ),
+)
+def test_legacy_watermark_detects_in_place_event_content_update(tmp_path: Path) -> None:
+    """Pin the narrowed watermark boundary: in-place ``UPDATE event_content`` is not yet detected."""
+    legacy_wal = tmp_path / "legacy_update_gap.db"
+    live_idx = tmp_path / "live.db"
+    oracle_idx = tmp_path / "oracle.db"
+
+    conn1 = sqlite3.connect(str(legacy_wal))
+    try:
+        conn1.execute("PRAGMA journal_mode = WAL")
+        conn1.execute("PRAGMA wal_autocheckpoint = 0")
+        conn1.executescript((FIXTURES / "schemas" / "v16.sql").read_text(encoding="utf-8"))
+        conn1.execute("INSERT INTO harnesses (id, name, source) VALUES ('h1', 'claude_code', 'anthropic')")
+        conn1.execute(
+            "INSERT INTO conversations (id, external_id, harness_id, started_at, ended_at) "
+            "VALUES ('01UPD010000000000000000000', 'claude_code::upd-1', 'h1', "
+            "'2026-04-01T10:00:00Z', '2026-04-01T10:01:00Z')"
+        )
+        conn1.execute(
+            "INSERT INTO events (id, kind, conversation_id, external_id, timestamp, sequence) "
+            "VALUES ('01UEV01', 'prompt', '01UPD010000000000000000000', 'p1', '2026-04-01T10:00:00Z', 0)"
+        )
+        conn1.execute(
+            "INSERT INTO event_content (id, event_id, block_index, block_type, content) "
+            "VALUES ('01UEC01', '01UEV01', 0, 'text', ?)",
+            (json.dumps({"text": "original text"}),),
+        )
+        conn1.commit()
+    finally:
+        conn1.close()
+
+    rebuild_index(index_path=live_idx, legacy_db=legacy_wal, build_atlas=False)
+
+    conn2 = sqlite3.connect(str(legacy_wal))
+    try:
+        conn2.execute(
+            "UPDATE event_content SET content = ? WHERE id = '01UEC01'", (json.dumps({"text": "edited text"}),)
+        )
+        conn2.commit()
+    finally:
+        conn2.close()
+
+    update_index(index_path=live_idx, legacy_db=legacy_wal, build_atlas=False)
+    rebuild_index(index_path=oracle_idx, legacy_db=legacy_wal, build_atlas=False)
+
+    sid = session_id(session_ref("claude_code", "upd-1"))
+    assert get_conversation_detail(live_idx, sid) == get_conversation_detail(oracle_idx, sid)

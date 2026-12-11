@@ -8,13 +8,15 @@ a permanent read-only input to the disposable index.
 
 from __future__ import annotations
 
+import contextlib
+import hashlib
 import json
 import sqlite3
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 from urllib.parse import quote
 
 from harnesslog.tree import (
@@ -58,6 +60,19 @@ class LegacySession:
     user_tags: tuple[LegacyTag, ...] = ()
     derived_tags: tuple[str, ...] = ()
     event_legacy_ids: dict[tuple[str, int], str] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class LegacyWatermark:
+    """Watermark over hashed metadata tables and rowid spans of event tables consumed by :func:`read_legacy_db`."""
+
+    status: Literal["ok", "non_legacy", "unreadable"]
+    schema_version: int = 0
+    user_version: int = 0
+    has_sequence: bool = False
+    tables: tuple[str, ...] = ()
+    table_hashes: tuple[tuple[str, str], ...] = ()
+    table_spans: tuple[tuple[str, int, int | None, int | None, float], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -383,12 +398,209 @@ def _resolve_lineage(external_id: str, stored_links: tuple[Lineage, ...]) -> tup
     return ()
 
 
+_HASHED_TABLE_SPECS: tuple[tuple[str, str, tuple[str, ...], str | None, tuple[str, ...]], ...] = (
+    ("harnesses", "harnesses", ("id", "name", "source", "log_format", "display_name"), None, ("id",)),
+    (
+        "conversations",
+        "conversations",
+        ("id", "external_id", "harness_id", "workspace_id", "branch", "started_at", "ended_at"),
+        None,
+        ("id",),
+    ),
+    ("workspaces", "workspaces", ("id", "path", "git_remote"), None, ("id",)),
+    ("models", "models", ("id", "raw_name", "name"), None, ("id",)),
+    ("providers", "providers", ("id", "name"), None, ("id",)),
+    ("tools", "tools", ("id", "name"), None, ("id",)),
+    ("tags", "tags", ("id", "name"), None, ("id",)),
+    (
+        "tag_assignments",
+        "tag_assignments",
+        ("target_id", "tag_id", "applied_at"),
+        "target_kind = 'conversation'",
+        ("target_id", "tag_id", "applied_at"),
+    ),
+    (
+        "conversation_owners",
+        "conversation_owners",
+        ("conversation_id", "user_id"),
+        None,
+        ("conversation_id", "user_id"),
+    ),
+    (
+        "conversation_links",
+        "conversation_links",
+        ("conversation_id", "kind", "parent_external_id", "anchor"),
+        None,
+        ("conversation_id", "kind", "parent_external_id", "anchor"),
+    ),
+    (
+        "conversation_model_usage",
+        "conversation_model_usage",
+        ("conversation_id", "model_id", "input_tokens", "output_tokens", "cache_read_tokens", "cache_creation_tokens"),
+        None,
+        ("conversation_id", "model_id"),
+    ),
+    (
+        "attributes_conv",
+        "attributes",
+        ("target_id", "key", "value", "scope", "id"),
+        "target_kind = 'conversation'",
+        ("target_id", "key", "scope", "id"),
+    ),
+    ("ingested_files", "ingested_files", ("path", "file_hash", "ingested_at"), None, ("path",)),
+)
+
+_SPAN_TABLE_SPECS: tuple[tuple[str, str | None], ...] = (
+    ("events", None),
+    ("event_response", None),
+    ("event_tool_call", None),
+    ("event_content", None),
+    ("content_blobs", None),
+    ("attributes", "target_kind IN ('conversation', 'response', 'tool_call')"),
+)
+
+_CONSUMED_TABLES: frozenset[str] = frozenset(
+    {table for _, table, _, _, _ in _HASHED_TABLE_SPECS} | {table for table, _ in _SPAN_TABLE_SPECS}
+)
+
+
+def _table_columns(conn: sqlite3.Connection, table: str) -> frozenset[str]:
+    return frozenset(str(r["name"]) for r in conn.execute(f"PRAGMA table_info({table})"))
+
+
+def _hash_query_rows(
+    conn: sqlite3.Connection,
+    table: str,
+    cols: tuple[str, ...],
+    where_sql: str | None,
+    order_cols: tuple[str, ...],
+) -> str:
+    h = hashlib.sha256()
+    h.update(json.dumps(list(cols), separators=(",", ":")).encode("utf-8"))
+    h.update(b"\n")
+    sql = f"SELECT {', '.join(cols)} FROM {table}"
+    if where_sql:
+        sql += f" WHERE {where_sql}"
+    if order_cols:
+        sql += f" ORDER BY {', '.join(order_cols)}"
+    cur = conn.execute(sql)
+    try:
+        for row in cur:
+            h.update(json.dumps(list(row), separators=(",", ":"), ensure_ascii=False).encode("utf-8"))
+            h.update(b"\n")
+    finally:
+        cur.close()
+    return h.hexdigest()
+
+
+def read_legacy_watermark(db_path: Path | None) -> LegacyWatermark | None:
+    """Read a legacy v16 watermark detecting hashed-table edits and event-table appends/deletes.
+
+    Opens ``db_path`` strictly read-only via :func:`open_legacy_ro` and reads all
+    tracked tables inside one ``BEGIN`` ... ``ROLLBACK`` snapshot — never reading
+    ``-wal``/``-shm`` sidecars, mtime, or inode, and never touching unread tables
+    (``search_events``, ``search_opens``, ``active_sessions``, ``pending_tags``,
+    ``content_fts``, ``sync_inbox``, ``pricing``, ``tool_aliases``, ``tag_pins``,
+    ``workspace_pins``, ``usage_by_conv_model``, ``conversation_stats``).
+
+    What this watermark detects:
+    - **Any change** in the 13 hashed metadata/catalog table specs (SHA-256 over
+      exact consumed columns in deterministic order, JSON-encoded per row so
+      ``None`` and ``""`` never collide) plus ``PRAGMA schema_version`` and
+      ``PRAGMA user_version``.
+    - **Appends and deletes** via covering-index ``(COUNT(*), MIN(rowid),
+      MAX(rowid), TOTAL(rowid))`` spans in the 6 large event/content tables
+      (``events``, ``event_response``, ``event_tool_call``, ``event_content``,
+      ``content_blobs``, and non-conversation ``attributes``).
+
+    What this watermark does **not** detect:
+    - In-place ``UPDATE``s of existing rows in those 6 event/content span tables
+      (or same-rowid delete+insert replacements) when no hashed table changes.
+      Full content hashing of multi-million-row event tables is intentionally
+      avoided to keep incremental ingest watermark checks fast.
+    """
+    if db_path is None or not db_path.is_file():
+        return None
+    conn: sqlite3.Connection | None = None
+    try:
+        conn = open_legacy_ro(db_path)
+        conn.execute("BEGIN")
+        schema_version = int(conn.execute("PRAGMA schema_version").fetchone()[0])
+        user_version = int(conn.execute("PRAGMA user_version").fetchone()[0])
+        inspected = _inspect_schema(conn)
+        if inspected is None:
+            return LegacyWatermark(
+                status="non_legacy",
+                schema_version=schema_version,
+                user_version=user_version,
+            )
+        all_tables, has_seq = inspected
+        present_consumed = tuple(sorted(all_tables & _CONSUMED_TABLES))
+        cols_cache: dict[str, frozenset[str]] = {}
+
+        def _cols(tbl: str) -> frozenset[str]:
+            if tbl not in cols_cache:
+                cols_cache[tbl] = _table_columns(conn, tbl)
+            return cols_cache[tbl]
+
+        table_hashes: list[tuple[str, str]] = []
+        for label, table, wanted_cols, where_sql, order_cols in _HASHED_TABLE_SPECS:
+            if table not in all_tables:
+                continue
+            present_cols = _cols(table)
+            if label == "ingested_files" and not {"path", "file_hash", "ingested_at"}.issubset(present_cols):
+                continue
+            cols = tuple(c for c in wanted_cols if c in present_cols)
+            if not cols:
+                continue
+            eff_where = where_sql if (where_sql and "target_kind" in present_cols) else None
+            eff_order = tuple(c for c in order_cols if c in cols) or cols
+            table_hashes.append((label, _hash_query_rows(conn, table, cols, eff_where, eff_order)))
+
+        table_spans: list[tuple[str, int, int | None, int | None, float]] = []
+        for table, where_sql in _SPAN_TABLE_SPECS:
+            if table not in all_tables:
+                continue
+            eff_where = where_sql if (where_sql and "target_kind" in _cols(table)) else None
+            sql = f"SELECT COUNT(*), MIN(rowid), MAX(rowid), TOTAL(rowid) FROM {table}"
+            if eff_where:
+                sql += f" WHERE {eff_where}"
+            row = conn.execute(sql).fetchone()
+            table_spans.append(
+                (
+                    table,
+                    int(row[0]),
+                    int(row[1]) if row[1] is not None else None,
+                    int(row[2]) if row[2] is not None else None,
+                    float(row[3]),
+                )
+            )
+
+        return LegacyWatermark(
+            status="ok",
+            schema_version=schema_version,
+            user_version=user_version,
+            has_sequence=has_seq,
+            tables=present_consumed,
+            table_hashes=tuple(table_hashes),
+            table_spans=tuple(table_spans),
+        )
+    except (sqlite3.DatabaseError, OSError):
+        return LegacyWatermark(status="unreadable")
+    finally:
+        if conn is not None:
+            with contextlib.suppress(sqlite3.Error):
+                conn.execute("ROLLBACK")
+            conn.close()
+
+
 def read_legacy_db(db_path: Path) -> Iterator[LegacySession]:
     """Stream all conversations from a v16 ``siftd.db`` opened strictly read-only (``mode=ro``)."""
     if not db_path.is_file():
         return
     conn = open_legacy_ro(db_path)
     try:
+        conn.execute("BEGIN")
         inspected = _inspect_schema(conn)
         if inspected is None:
             return
@@ -445,4 +657,6 @@ def read_legacy_db(db_path: Path) -> Iterator[LegacySession]:
                     event_legacy_ids=event_legacy_ids,
                 )
     finally:
+        with contextlib.suppress(sqlite3.Error):
+            conn.execute("ROLLBACK")
         conn.close()

@@ -39,8 +39,10 @@ from siftd.index import (
     SearchEmbedder,
     resolve_embedder,
 )
-from siftd.index import builder as idx_builder
 from siftd.index import query as idx_query
+from siftd.index import rebuild as idx_rebuild
+from siftd.index import tagmut as idx_tagmut
+from siftd.index import update as idx_update
 from siftd.surface.render import render_markdown
 
 _VAULT_DEVICE_BAD_RE = re.compile(r"[^a-z0-9-]+")
@@ -142,7 +144,7 @@ def _cap_summary(vault: Vault, results: list[capture_vault.CaptureResult]) -> di
 
 
 def _run_rebuild(
-    ctx: CallContext, *, atlas: bool, include_legacy: bool, default_owner: str | None
+    ctx: CallContext, *, atlas: bool, include_legacy: bool, default_owner: str | None, incremental: bool = False
 ) -> tuple[dict[str, Any], tuple[Remainder, ...]]:
     remainders: tuple[Remainder, ...] = ()
     embedder: Embedder | None = None
@@ -150,16 +152,28 @@ def _run_rebuild(
         embedder = resolve_embedder(ctx.config_path, allow_download=True)
     except EmbedderConfigError as exc:
         remainders = (Remainder(kind="embed-unavailable", note=str(exc)),)
-    res = idx_builder.rebuild_index(
-        index_path=ctx.index_path,
-        vault_dir=ctx.vault_dir,
-        annotations_dir=ctx.annotations_dir,
-        legacy_db=ctx.legacy_db if include_legacy else None,
-        vectors_dir=ctx.vectors_dir,
-        embedder=embedder,
-        default_owner=default_owner or ctx.owner,
-        build_atlas=atlas,
-    )
+    if incremental:
+        res = idx_update.update_index(
+            index_path=ctx.index_path,
+            vault_dir=ctx.vault_dir,
+            annotations_dir=ctx.annotations_dir,
+            legacy_db=ctx.legacy_db if include_legacy else None,
+            vectors_dir=ctx.vectors_dir,
+            embedder=embedder,
+            default_owner=default_owner or ctx.owner,
+            build_atlas=atlas,
+        )
+    else:
+        res = idx_rebuild.rebuild_index(
+            index_path=ctx.index_path,
+            vault_dir=ctx.vault_dir,
+            annotations_dir=ctx.annotations_dir,
+            legacy_db=ctx.legacy_db if include_legacy else None,
+            vectors_dir=ctx.vectors_dir,
+            embedder=embedder,
+            default_owner=default_owner or ctx.owner,
+            build_atlas=atlas,
+        )
     return (
         {
             "index_path": str(res.index_path),
@@ -289,7 +303,7 @@ def build_faces(default_context: CallContext | None = None) -> Faces:
                 vault, capture_vault.capture_all(vault, harnesses=_resolve_harnesses(harness), force=force)
             )
         index_data, remainders = _run_rebuild(
-            ctx, atlas=atlas, include_legacy=include_legacy, default_owner=default_owner
+            ctx, atlas=atlas, include_legacy=include_legacy, default_owner=default_owner, incremental=True
         )
         return Answer(data={"capture": cap_summary, "index": index_data}, remainder=remainders)
 
@@ -417,7 +431,7 @@ def build_faces(default_context: CallContext | None = None) -> Faces:
         ctx = _ctx(caller)
         return Answer(
             data=dict(
-                idx_builder.apply_tag_mutation(
+                idx_tagmut.apply_tag_mutation(
                     index_path=ctx.index_path,
                     annotations_dir=ctx.annotations_dir,
                     device=ctx.device,

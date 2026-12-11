@@ -14,16 +14,18 @@ from typing import Any
 
 import harnesslog
 import pytest
-from harnesslog.decoders import HARNESSES
+from harnesslog.decoders import HARNESSES, aider
 from harnesslog.tree import ContentBlock, Conversation, Prompt, Response, Usage
 from rawcask import Address, Generation, Vault, VaultError
 
 from siftd.annotations import append_annotation
+from siftd.capture import capture_source, erase_source
 from siftd.capture.vault import DecodedEnvelope, HostFacts
 from siftd.ids import canonical_sid, session_id, session_ref
-from siftd.index.builder import rebuild_index
 from siftd.index.query import get_conversation_detail, list_conversations
+from siftd.index.rebuild import rebuild_index
 from siftd.index.schema import open_index_ro
+from siftd.index.update import update_index
 from siftd.legacy.reader import LegacySession, LegacyTag
 
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -355,3 +357,30 @@ def test_partial_line_erasure_and_unerased_empty_file_still_index(
     finally:
         conn.close()
     assert rows == {"sess-partial": 1, "sess-empty-peer": 0}
+
+
+def test_whole_erased_aider_source_without_facts_tz_succeeds(tmp_path: Path) -> None:
+    """Whole-erased aider source (whose facts.json tz was also erased) does not crash rebuild or update."""
+    vault_dir = tmp_path / "vault"
+    index_path = tmp_path / "index.db"
+    vault = Vault(vault_dir, "laptop")
+    aider_src = tmp_path / ".aider.chat.history.md"
+    aider_src.write_bytes((FIXTURES / ".aider.chat.history.md").read_bytes())
+
+    cap = capture_source(vault, aider.HARNESS, aider_src, force=True)
+    res0 = rebuild_index(index_path=index_path, vault_dir=vault_dir, build_atlas=False)
+    assert res0.sessions_indexed > 0
+
+    erase_source(vault, Address("laptop", cap.source), reason="test: erase aider", gc=True)
+    with pytest.raises(VaultError):
+        vault.read(Address("laptop", f"{cap.source}/facts.json"))
+
+    res_inc = update_index(index_path=index_path, vault_dir=vault_dir, build_atlas=False)
+    assert res_inc.sessions_indexed == 0
+    assert res_inc.from_vault == 0
+    assert list_conversations(index_path)["conversations"] == []
+
+    res_full = rebuild_index(index_path=index_path, vault_dir=vault_dir, build_atlas=False)
+    assert res_full.sessions_indexed == 0
+    assert res_full.from_vault == 0
+    assert list_conversations(index_path)["conversations"] == []
