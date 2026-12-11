@@ -71,7 +71,20 @@ def _open_read_snapshot(index_path: Path) -> sqlite3.Connection:
 
 @contextlib.contextmanager
 def ro_connection(index_path: Path) -> Iterator[sqlite3.Connection]:
-    """Open a read-only index snapshot via ``schema.open_index_ro`` with domain error mapping."""
+    """Open a read-only index snapshot via ``schema.open_index_ro`` with domain error mapping.
+
+    Holds a ``BEGIN`` read transaction (SQLite ``SHARED`` lock) for the full read call
+    (including Python row building) so each call reads a single consistent snapshot and
+    pre-swap readers never hit ``SQLITE_READONLY_ROLLBACK`` (776) on a post-swap journal.
+
+    Known cost: in SQLite's unix VFS, 4+ back-to-back reader threads in one process (e.g.
+    ``serve`` above ~400 reads/s) keep the in-process ``SHARED`` count continuously non-zero
+    without checking ``PENDING``. A cross-process in-place ``update_index`` can wait its full
+    5 s ``busy_timeout`` while holding ``index.db.lock`` and raise :class:`IndexBusyError`
+    (mapped to ``Unavailable(retry_after=1)``), causing live tag writes to queue behind that
+    wait (3-5 s latency). Nothing is corrupted and the next ingest catches up; pausing ~20 ms
+    between reads or running readers in separate processes eliminates the starvation.
+    """
     if not index_path.is_file():
         raise IndexUnavailableError("index database not found")
     conn: sqlite3.Connection | None = None

@@ -20,6 +20,19 @@
 //   never re-checks a post-swap writer's `<live>-journal` (776) and a single
 //   call never reads a torn mixture across an in-place commit.
 //
+// Known cost (snapshot reader):
+//   Because `ro_connection` holds a `BEGIN` read transaction for the full read
+//   call (including Python row building), 4+ back-to-back reader threads in one
+//   process (e.g. `serve` above ~400 reads/s) keep an in-process SQLite `SHARED`
+//   count continuously non-zero: SQLite's unix VFS grants new in-process `SHARED`
+//   locks without checking `PENDING`. A cross-process in-place `update_index` can
+//   therefore wait its full `busy_timeout = 5000` ms (5 s) and raise
+//   `IndexBusyError` (`Unavailable(retry_after=1)`), while holding `index.db.lock`
+//   across that wait so `serve`'s own live tag writes queue behind it (3-5 s
+//   latency). Nothing is corrupted and the next ingest catches up; pausing ~20 ms
+//   between reads or running readers in separate processes eliminates the
+//   starvation.
+//
 // Models:
 //   - safe_inplace_and_swap:                       recover-then-swap + Phase 0/2/tag recovery +
 //                                                  inc_state re-check under lock + lock serialization +

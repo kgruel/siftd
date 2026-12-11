@@ -46,7 +46,7 @@ from siftd.index.query import (
     search_index,
 )
 from siftd.index.rebuild import rebuild_index
-from siftd.index.schema import open_index_ro
+from siftd.index.schema import open_index_ro, open_index_rw
 from siftd.index.tagmut import apply_tag_mutation
 from siftd.index.update import update_index
 from siftd.legacy.reader import LegacySession, LegacyTag
@@ -122,7 +122,7 @@ def _dump_tables(index_path: Path, tables: tuple[str, ...]) -> dict[str, list[tu
         conn.close()
 
 
-def dump_normalized_index(index_path: Path) -> dict[str, list[tuple[Any, ...]]]:
+def dump_normalized_index(index_path: Path, *, ignore_inc_state: bool = False) -> dict[str, list[tuple[Any, ...]]]:
     """Dump all 16 siftd tables, ``searchidx_*`` (incl. vrows/FTS), and ``atlas_cache`` normalized."""
     conn = open_index_ro(index_path)
     try:
@@ -130,9 +130,14 @@ def dump_normalized_index(index_path: Path) -> dict[str, list[tuple[Any, ...]]]:
         for tbl in _SIFTD_DATA_TABLES:
             rows = [tuple(r) for r in conn.execute(f"SELECT * FROM {tbl}").fetchall()]
             out[tbl] = sorted(rows, key=_sort_key)
+        excluded_meta = ("db_id", "inc_state") if ignore_inc_state else ("db_id",)
+        placeholders = ", ".join("?" * len(excluded_meta))
         out["index_meta"] = [
             (str(r[0]), str(r[1]))
-            for r in conn.execute("SELECT key, value FROM index_meta WHERE key != 'db_id' ORDER BY key")
+            for r in conn.execute(
+                f"SELECT key, value FROM index_meta WHERE key NOT IN ({placeholders}) ORDER BY key",
+                excluded_meta,
+            )
         ]
         out["searchidx_docs"] = [(str(r[0]),) for r in conn.execute("SELECT doc FROM searchidx_docs ORDER BY doc")]
         out["searchidx_units"] = [
@@ -202,7 +207,13 @@ def _snapshot_read_api(index_path: Path) -> dict[str, Any]:
     return snap
 
 
-def assert_indexes_equal(live_path: Path, oracle_path: Path, *, check_read_api: bool = True) -> None:
+def assert_indexes_equal(
+    live_path: Path,
+    oracle_path: Path,
+    *,
+    check_read_api: bool = True,
+    ignore_inc_state: bool = False,
+) -> None:
     """Assert ``live_path`` is clean DELETE-mode SQLite matching ``oracle_path`` table-for-table (and read API)."""
     for suffix in ("-journal", "-wal", "-shm"):
         assert not Path(f"{live_path}{suffix}").exists(), f"stale sidecar left: {live_path}{suffix}"
@@ -212,8 +223,8 @@ def assert_indexes_equal(live_path: Path, oracle_path: Path, *, check_read_api: 
         assert conn.execute("PRAGMA journal_mode").fetchone()[0].lower() == "delete"
     finally:
         conn.close()
-    live_tables = dump_normalized_index(live_path)
-    oracle_tables = dump_normalized_index(oracle_path)
+    live_tables = dump_normalized_index(live_path, ignore_inc_state=ignore_inc_state)
+    oracle_tables = dump_normalized_index(oracle_path, ignore_inc_state=ignore_inc_state)
     assert live_tables.keys() == oracle_tables.keys()
     for tbl in live_tables:
         assert live_tables[tbl] == oracle_tables[tbl], f"table mismatch: {tbl}"
@@ -471,6 +482,7 @@ class NukeIndexMachine(RuleBasedStateMachine):
         self.shared_aider_path = self.root / "shared_aider" / "proj" / ".aider.chat.history.md"
 
         self.synced = False
+        self._inc_state_dropped = False
         self._oracle_checked = False
         self.vault_sessions: dict[str, _VaultSession] = {}
         self.aider_copies: list[_AiderCopy] = []
@@ -709,7 +721,7 @@ class NukeIndexMachine(RuleBasedStateMachine):
             build_atlas=False,
         )
 
-    @initialize(mode=st.sampled_from(["vault_only", "vault_only", "vault_and_legacy"]))
+    @initialize(mode=st.sampled_from(["vault_only", "vault_and_legacy"]))
     def seed_initial(self, mode: str) -> None:
         if mode == "vault_and_legacy":
             self.legacy_db = self.root / "siftd.db"
@@ -717,8 +729,10 @@ class NukeIndexMachine(RuleBasedStateMachine):
         else:
             self.legacy_db = None
 
-        # 1. Claude Code session in /work/alpha (shadowed in siftd.db when use_legacy=True).
-        v_shadow = _VaultSession(sid="v_shadow", harness="claude_code", workspace="/work/alpha", day=2, hour=10)
+        # 1. Claude Code session in /work/alpha (shadowed in siftd.db when use_legacy=True; carries derived tag).
+        v_shadow = _VaultSession(
+            sid="v_shadow", harness="claude_code", workspace="/work/alpha", day=2, hour=10, derivative=True
+        )
         self.vault_sessions[v_shadow.sid] = v_shadow
         self._write_and_capture_copy(
             v_shadow,
@@ -828,6 +842,7 @@ class NukeIndexMachine(RuleBasedStateMachine):
 
         self._rebuild_into(self.index_path)
         self.synced = True
+        self._inc_state_dropped = False
         self._oracle_checked = True
 
     def _ingest(self) -> None:
@@ -843,6 +858,7 @@ class NukeIndexMachine(RuleBasedStateMachine):
             if ac.erased_whole:
                 ac.erased_indexed = True
         self.synced = True
+        self._inc_state_dropped = False
         self._oracle_checked = False
 
     def _finish_durable_change(self, sync_now: bool) -> None:
@@ -1502,12 +1518,15 @@ class NukeIndexMachine(RuleBasedStateMachine):
         device=st.sampled_from(ANN_DEVICES),
         tag=st.sampled_from(TAGS),
     )
-    def mutate_live_tag(self, action: str, target_idx: int, device: str, tag: str) -> None:
+    def mutate_live_tag(
+        self, action: str, target_idx: int, device: str, tag: str, *, prefer_tagged: bool = False
+    ) -> None:
         rows = list_conversations(self.index_path, n=0)["conversations"]
         if not rows:
             return
         if action in ("apply", "remove"):
-            row = rows[target_idx % len(rows)]
+            pool = ([r for r in rows if r["tags"]] or rows) if (prefer_tagged or self._inc_state_dropped) else rows
+            row = pool[target_idx % len(pool)]
             sid = str(row["id"])
             apply_tag_mutation(
                 index_path=self.index_path,
@@ -1551,6 +1570,25 @@ class NukeIndexMachine(RuleBasedStateMachine):
             if self.synced:
                 self._oracle_checked = False
 
+    @precondition(lambda self: self.index_path.is_file())
+    @rule(
+        target_idx=st.integers(0, 30),
+        device=st.sampled_from(ANN_DEVICES),
+        tag=st.sampled_from(("bug", "perf", "ship")),
+    )
+    def mutate_live_tag_without_inc_state(self, target_idx: int, device: str, tag: str) -> None:
+        """Drop ``index_meta.inc_state`` before a live tag write to exercise the pre-upgrade fallback."""
+        if not self.synced:
+            self._ingest()
+        conn = open_index_rw(self.index_path, ensure_schema=False)
+        try:
+            conn.execute("DELETE FROM index_meta WHERE key = 'inc_state'")
+            conn.commit()
+        finally:
+            conn.close()
+        self._inc_state_dropped = True
+        self.mutate_live_tag("apply", target_idx, device, tag, prefer_tagged=True)
+
     @rule(mode=st.sampled_from(["override_high", "override_low", "delete"]), sync_now=st.booleans())
     def change_pricing(self, mode: str, sync_now: bool) -> None:
         if mode == "delete":
@@ -1575,15 +1613,17 @@ class NukeIndexMachine(RuleBasedStateMachine):
     @rule()
     def nuke_and_rebuild(self) -> None:
         was_synced = self.synced and self.index_path.is_file()
-        before_tables = dump_normalized_index(self.index_path) if was_synced else None
+        ignore_inc = self._inc_state_dropped
+        before_tables = dump_normalized_index(self.index_path, ignore_inc_state=ignore_inc) if was_synced else None
         before_api = _snapshot_read_api(self.index_path) if was_synced else None
         if self.index_path.exists():
             self.index_path.unlink()
         self._rebuild_into(self.index_path)
         if was_synced:
-            assert dump_normalized_index(self.index_path) == before_tables
+            assert dump_normalized_index(self.index_path, ignore_inc_state=ignore_inc) == before_tables
             assert _snapshot_read_api(self.index_path) == before_api
         self.synced = True
+        self._inc_state_dropped = False
         self._oracle_checked = True
 
     @invariant()
@@ -1610,7 +1650,7 @@ class NukeIndexMachine(RuleBasedStateMachine):
             if self.oracle_path.exists():
                 self.oracle_path.unlink()
             self._rebuild_into(self.oracle_path)
-            assert_indexes_equal(self.index_path, self.oracle_path)
+            assert_indexes_equal(self.index_path, self.oracle_path, ignore_inc_state=self._inc_state_dropped)
             self._oracle_checked = True
 
 
