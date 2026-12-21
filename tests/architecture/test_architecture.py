@@ -79,10 +79,10 @@ def rule_single_door_sqlite_connect(tree: Tree) -> Report:
         call_to("connect"),
         rule="single-door sqlite3.connect",
         doors={
-            "siftd.index.schema::open_index_ro[connect]": Door(),
-            "siftd.index.schema::open_index_rw[connect]": Door(),
-            "siftd.index.schema::open_staging_index[connect]": Door(),
-            "siftd.legacy.reader::open_legacy_ro[connect]": Door(),
+            "siftd.index.schema::open_index_ro[connect]": Door("read-only index connection door"),
+            "siftd.index.schema::open_index_rw[connect]": Door("read-write index connection door"),
+            "siftd.index.schema::open_staging_index[connect]": Door("staging index connection door"),
+            "siftd.legacy.reader::open_legacy_ro[connect]": Door("read-only legacy SQLite connection door"),
         },
         fix="open connections via siftd.index.schema (or declare a read-only legacy door)",
     )
@@ -155,7 +155,7 @@ def rule_painted_print_block_single_door(tree: Tree) -> Report:
         tree,
         call_to("print_block"),
         rule="painted>=0.15.0 explicit no_color door",
-        doors={"siftd.surface.render::print_rendered[print_block]": Door()},
+        doors={"siftd.surface.render::print_rendered[print_block]": Door("explicit no_color rendering door")},
         fix="call siftd.surface.render.print_rendered() so no_color=not use_ansi is always explicit",
     )
 
