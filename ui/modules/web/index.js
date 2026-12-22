@@ -5,7 +5,8 @@
 //    there), and what matched below it carries `data-moment`, `on` or, for the one you are at, `now`. The marks
 //    are CSS highlights: they paint over the text and change no node, so a code block stays a code block, a link
 //    stays a link, and nothing is laid out again. A conversation come back to is stood where it was left:
-//    `data-place` is what was at the top of its room, how far below that it began, and a number for the return.
+//    `data-place` is what was at the top of its room, how far below that it began, the same of its papers in
+//    their box ("-" with none open), and a number for the return.
 // 2. Write the clipboard and say whether it was written: a page served over plain HTTP on a LAN address has no
 //    `navigator.clipboard`, and Exact's `copyText` is silent there.
 // 3. Save a text as a file, under a name.
@@ -96,7 +97,8 @@ function begin(root) {
   // What was at the top when the conversation was left, back where it was. It is held as a match is, while the text over it is laid.
   const stand = () => {
     if (state.place === '') return false;
-    const [id, off] = state.place.split(' '), at = document.getElementById(id);
+    const [id, off, sheet] = state.place.split(' '), at = document.getElementById(id), box = document.getElementById('papers-box');
+    if (box && sheet !== '-') box.scrollTop += box.firstElementChild.getBoundingClientRect().top - box.getBoundingClientRect().top - Number(sheet);
     if (at && root.contains(at)) root.parentElement.scrollTop += at.getBoundingClientRect().top - root.parentElement.getBoundingClientRect().top - Number(off);
     return true;
   };

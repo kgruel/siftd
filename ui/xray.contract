@@ -262,8 +262,13 @@ component Papers
   state order = "time"
   action by(v: string)
     order = v
+  // A swarm is laid sixty rows at a time, as they are scrolled to; those to come hold their room.
+  state laid = 60
+  action layMore(entry: IntersectionObserverEntry)
+    if entry.isIntersecting
+      laid = laid + 60
   view
-    column gap=22 testId="papers-open"
+    column gap=22 id="papers-open" testId="papers-open"
       if papers.split(",").includes("files")
         column gap=0 id="paper-at-files" scroll-margin-top=18 testId="paper-files-open"
           PaperHead(name="files", facts=filesFacts(files.status, files.recorded, files.files.length, files.sharing, files.shared.length), wide=wide)
@@ -324,7 +329,7 @@ component Papers
                 for s in swarm.sent.filter(s => s.stamp) key=s.turn
                   text `${s.count}` class=Stamp color="ink" position="absolute" top=(s.y - 6.5) left=s.x
             column flex=1 min-width=0
-              for s, i in inOrder(swarm.sidetracks, order) key=s.id
+              for s, i in inOrder(swarm.sidetracks, order).slice(0, laid) key=s.id
                 link href=`/c/${s.id}${query}` display="flex" align-items="center" gap=10 height=30 border-bottom="1px solid var(--line.soft)" min-width=0
                   text-decoration="none" color="ink" testId=`sidetrack-${s.id}`
                   :hover
@@ -345,6 +350,9 @@ component Papers
                   if across >= 520
                     text `${s.turns} ${s.turns == 1 ? "turn" : "turns"}` class=Fact font-size=11 color="ink.soft" flex="none"
                   text s.cost class=Fact font-size=11.5 color="ink" flex="none" width=60 text-align="right"
+              if swarm.sidetracks.length > laid
+                for from in [laid] key=from
+                  view intersect=layMore intersect-margin="900px 0px 900px 0px" height=((swarm.sidetracks.length - from) * 31) testId="sidetracks-to-come"
 
 fn inOrder(rows: SidetrackRow[], order: string): SidetrackRow[] =
   order == "cost" ? sortBy(rows, s => s.spent, "desc") : order == "failures" ? sortBy(rows, s => s.failed, "desc") : rows

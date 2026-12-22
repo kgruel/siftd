@@ -125,7 +125,9 @@ shape Place
   foot: bool
   top: string
   off: number
-fn noPlace(): Place = Place(id="", from=0, to=0, turn=0, match="", call="", shut="", foot=false, top="", off=0)
+  // How far down its papers were, in their own box; "-" with none open.
+  sheet: string
+fn noPlace(): Place = Place(id="", from=0, to=0, turn=0, match="", call="", shut="", foot=false, top="", off=0, sheet="-")
 
 fn keptRoom(total: number): number = `${total}`.length * 17.63 + (total > 9999 ? floor((`${total}`.length - 1) / 3) * 5.23 : 0)
 fn ofLabelAlignedWidth(total: number): number = ceil(keptRoom(total) + 7 + `of ${grouped(total)}`.length * 0.65 * 11.5) - keptRoom(total) - 7
@@ -787,7 +789,8 @@ component App
     if reading and id != openId and script.id == openId
       let head = frame("reader-scroll").y
       let top = match range(min(readTo, script.turns.length)).slice(readFrom).filter(i => frame(`turn-${i}`).y <= head + 19).at(-1) { case some(i) => `turn-${i}`, case none => "reader-flow" }
-      places = places.filter(p => p.id != openId).slice(-11).concat([Place(id=openId, from=readFrom, to=readTo, turn=turnAt, match=matchSet, call=callSet, shut=callShut, foot=(footFor == openId), top=top, off=round(frame(top).y - head))])
+      let sheet = papers != "" and papered and not tucked ? `${round(frame("papers-open").y - frame("papers-box").y)}` : "-"
+      places = places.filter(p => p.id != openId).slice(-11).concat([Place(id=openId, from=readFrom, to=readTo, turn=turnAt, match=matchSet, call=callSet, shut=callShut, foot=(footFor == openId), top=top, off=round(frame(top).y - head), sheet=sheet)])
     match was
       case some(p)
         returnTo(p)
@@ -1520,7 +1523,7 @@ component App
                               Nothing()
                       column flex="1 1 0px" min-width=0 min-height=0 background-color="page" role="region" aria-labelledby="reader-title" testId="reader"
                         animation=(still ? "none" : "arrive 220ms cubic-bezier(0.23, 1, 0.32, 1) both")
-                        Reader(script=script, cover=cover, id=openId, missing=failed(script), loading=(not current(script)), call=call, callOpen=callOpen, callPending=(callOpen != "" and not current(call)), turnsShown=turnsShown, turnAt=turnNow, still=still, wide=true, prevId=sieve.prevId, nextId=sieve.nextId, at=sieve.openAt, kept=sieve.kept, labelDraft=labelDraft, labelError=labelError, labelNew=labelNew, labelling=labelling, running=runs, resumable=((lane.known or lane.lost) and not runs), live=lane.open, foot=(footFor == openId), fresh=(footAt < 0 ? 0 : footSize - footAt), footSeen=footSeen, place=(placed.id == openId and placed.id != "" ? `${placed.top} ${placed.off} ${placings}` : ""), flowGrew=flowGrew, toFoot=toFoot, held=sieve.openHeld, show=show, stack=stack, backTo=(fromAtlas ? "the atlas" : "the pan"), xrayOpen=xrayOpen, toggleXray=toggleXray,
+                        Reader(script=script, cover=cover, id=openId, missing=failed(script), loading=(not current(script)), call=call, callOpen=callOpen, callPending=(callOpen != "" and not current(call)), turnsShown=turnsShown, turnAt=turnNow, still=still, wide=true, prevId=sieve.prevId, nextId=sieve.nextId, at=sieve.openAt, kept=sieve.kept, labelDraft=labelDraft, labelError=labelError, labelNew=labelNew, labelling=labelling, running=runs, resumable=((lane.known or lane.lost) and not runs), live=lane.open, foot=(footFor == openId), fresh=(footAt < 0 ? 0 : footSize - footAt), footSeen=footSeen, place=(placed.id == openId and placed.id != "" ? `${placed.top} ${placed.off} ${placed.sheet} ${placings}` : ""), flowGrew=flowGrew, toFoot=toFoot, held=sieve.openHeld, show=show, stack=stack, backTo=(fromAtlas ? "the atlas" : "the pan"), xrayOpen=xrayOpen, toggleXray=toggleXray,
                           leave=leave, words=words, layer=layer, unfold=unfold, openCall=openCall, toTurn=seekTurn, prev=step(sieve.prevId), next=step(sieve.nextId), seek=(script.id == openId and script.matchAt >= 0 ? `${openId} ${matchSet} ${seeks}` : ""), stepMatch=stepMatch, goToMatch=goToMatch, copy=copy, save=save, given=given, editLabel=editLabel, addLabel=addLabel, dropLabel=dropLabel, byLabel=byLabel, sift=toggle, labelOn=labelOn, labelOff=labelOff,
                           from=readFrom, to=readTo, lazy=(not xrayDown), moreTurns=xrayMore, earlier=xrayEarlier,
                           papers=papers, tucked=tucked, across=855, files=files, related=related, swarm=swarm, query=query, togglePaper=togglePaper, onSheet=xrayAtlas)
@@ -1729,7 +1732,7 @@ component App
                     News(n=news, trouble=pour.trouble, w=hopperKeyW(sieve.total), still=still, take=takeThem, ask=listen, enter=signIn)
                 if reading
                   column flex=1 min-height=0 role="region" aria-labelledby="reader-title"
-                    Reader(script=script, cover=cover, id=openId, missing=failed(script), loading=(not current(script)), call=call, callOpen=callOpen, callPending=(callOpen != "" and not current(call)), turnsShown=turnsShown, turnAt=turnNow, still=still, wide=false, prevId=sieve.prevId, nextId=sieve.nextId, at=sieve.openAt, kept=sieve.kept, labelDraft=labelDraft, labelError=labelError, labelNew=labelNew, labelling=labelling, running=runs, resumable=((lane.known or lane.lost) and not runs), live=lane.open, foot=(footFor == openId), fresh=(footAt < 0 ? 0 : footSize - footAt), footSeen=footSeen, place=(placed.id == openId and placed.id != "" ? `${placed.top} ${placed.off} ${placings}` : ""), flowGrew=flowGrew, toFoot=toFoot, held=sieve.openHeld, show=show, stack=stack, backTo=(fromAtlas ? "the atlas" : "the pan"), xrayOpen=xrayOpen, toggleXray=toggleXray,
+                    Reader(script=script, cover=cover, id=openId, missing=failed(script), loading=(not current(script)), call=call, callOpen=callOpen, callPending=(callOpen != "" and not current(call)), turnsShown=turnsShown, turnAt=turnNow, still=still, wide=false, prevId=sieve.prevId, nextId=sieve.nextId, at=sieve.openAt, kept=sieve.kept, labelDraft=labelDraft, labelError=labelError, labelNew=labelNew, labelling=labelling, running=runs, resumable=((lane.known or lane.lost) and not runs), live=lane.open, foot=(footFor == openId), fresh=(footAt < 0 ? 0 : footSize - footAt), footSeen=footSeen, place=(placed.id == openId and placed.id != "" ? `${placed.top} ${placed.off} ${placed.sheet} ${placings}` : ""), flowGrew=flowGrew, toFoot=toFoot, held=sieve.openHeld, show=show, stack=stack, backTo=(fromAtlas ? "the atlas" : "the pan"), xrayOpen=xrayOpen, toggleXray=toggleXray,
                           leave=leave, words=words, layer=layer, unfold=unfold, openCall=openCall, toTurn=seekTurn, prev=step(sieve.prevId), next=step(sieve.nextId), seek=(script.id == openId and script.matchAt >= 0 ? `${openId} ${matchSet} ${seeks}` : ""), stepMatch=stepMatch, goToMatch=goToMatch, copy=copy, save=save, given=given, editLabel=editLabel, addLabel=addLabel, dropLabel=dropLabel, byLabel=byLabel, sift=toggle, labelOn=labelOn, labelOff=labelOff, moreTurns=xrayMore, from=readFrom, to=readTo, lazy=true, earlier=xrayEarlier,
                       papers=papers, tucked=tucked, across=(viewport.width - 58), files=files, related=related, swarm=swarm, query=query, togglePaper=togglePaper, onSheet=xrayAtlas)
                 else if mapping

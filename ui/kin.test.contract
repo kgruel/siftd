@@ -110,6 +110,27 @@ test "a narrow window has the three papers in the reader's head, over the conver
   clock data
   expect tree missing "xray"
 
+test "a swarm of many is laid as it is scrolled to, and put in order whole"
+  request POST "/__kin" {"on": true, "more": 90}
+  reload
+  clock data
+  tap "row-01A"
+  clock data
+  clock settle
+  type "reader-scroll" key "x"
+  clock data
+  tap "paper-swarm"
+  clock data
+  clock settle
+  expect tree has "sidetrack-at-59"
+  expect tree missing "sidetrack-at-60"
+  tap "swarm-by-failures"
+  expect text "sidetrack-at-0" == "find:docs"
+  tap "swarm-by-time"
+  tap "papers-inline" wheel 0 1500
+  clock settle
+  expect tree has "sidetrack-at-60"
+
 test "the stand-in is put back to its own swarm"
   request POST "/__kin" {"on": false}
   reload

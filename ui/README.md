@@ -417,8 +417,9 @@ conversations.
   (`onto`). With two of one, Back is an address that changes nothing, which Exact refuses, and the
   key is dead.
 - **Come back to, a conversation stands as it was left**: the turns laid, the turn, the match, the
-  open call (`Place`), and what was at the top of its room, to the pixel. The page module puts
-  that back and holds it while the text above is set (`data-place`), before any match.
+  open call (`Place`), and what was at the top of its room and of its papers' box, to the pixel.
+  The page module puts that back and holds it while the text above is set (`data-place`), before
+  any match.
 - **A way to an agent is what the log ties, never a guess.** The server says it (`agents_started`,
   `src/siftd/index/lineage.py`): the id the harness gave back, else a task that one call gave and
   one agent has. Claude Code's early logs and Codex's present ones say neither, and a `workflow`
@@ -455,8 +456,9 @@ conversations.
 - **The paper pressed is the one in sight.** The three stand in one box that scrolls, so a key
   opens its paper and goes to it, and goes to one that is open but out of sight; only one in sight
   is put away (`paper`, `reader.contract`). `FILES` has what was changed before what was only read.
-- The `SWARM` paper's head sums the agents alone, without the session that sent them,
-  and counts those with no price.
+- **The `SWARM` paper's head sums the agents alone**, without the session that sent them, and counts
+  those with no price. Its rows are laid sixty at a time as they are scrolled to: a swarm of 230
+  opened at once is 5,000 nodes more.
 - **The axis is turns, not time**, so a night away is drawn as a break: where the next turn
   began 45 minutes or more after the last ended (`AWAY_MS`), with a name, `AWAY 3H`, that `[`
   and `]` step to. Time at work is the union of the turns' spans, so turns that overlap count
@@ -889,7 +891,7 @@ puts it back.
 | have a long conversation | `/__long {"on": true}`: 01A is 30 turns |
 | have no embeddings | `/__index {"on": false}` |
 | have sessions run | `/__live {"step": "working"}`; the steps are in `ui/server-live.ts` |
-| have a swarm, and a call tied to its agent | `/__kin {"on": true}`: 01A has two more sub-agents |
+| have a swarm, and a call tied to its agent | `/__kin {"on": true}`: 01A has two more sub-agents, and `"more": 90` gives it that many again |
 
 **What a journey can and cannot read.** It reads text, the tree and the App's state. It cannot
 read pixels, positions or attributes, and `clock settle` does not move a canvas: use `clock +N`,

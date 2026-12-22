@@ -28,7 +28,9 @@ const KIN: Fixture[] = [
   { id: 'K01', harness: 'claude_code', workspace: '/home/ada/code/siftd', model: 'claude-opus-5-5', started_at: '2026-11-20T10:05:00Z', prompts: 1, tokens: 2_000_000, cost: 3, tags: [], parent: '01A', agent_type: 'workflow-subagent', agent_description: 'find:docs', opening: 'You are one of a survey. Read every page of the docs and say what is stale.', reply: 'Two pages are stale.' },
   { id: 'K02', harness: 'claude_code', workspace: '/home/ada/code/siftd', model: 'claude-opus-5-5', started_at: '2026-11-20T12:10:00Z', prompts: 1, tokens: 1_000_000, cost: 5, tags: [], parent: '01A', agent_type: 'workflow-subagent', agent_description: 'critic', opening: 'You are one of a survey. Read what the others found and say what is wrong with it.', reply: 'One finding does not stand.\n\n| page | what is said of it |\n|---|---|\n| `guide.md` | stale |\n| index.md | **sound**, whatever K01 says |\n\nThe rest does.' },
 ];
-const kin = () => CORPUS.includes(KIN[0]!);
+/** Any number more of them, each begun a second after the last. */
+const more = (n: number): Fixture[] => Array.from({ length: n }, (_, i) => ({ ...KIN[1]!, id: `K${100 + i}`, started_at: new Date(Date.parse(KIN[1]!.started_at) + 1000 * (i + 1)).toISOString(), agent_description: `verify:${i + 1}`, cost: 0.01 }));
+let sent: Fixture[] = [];
 
 let EXTRA: Fixture[] = [];
 const MODELS: [string, string][] = [['claude_code', 'claude-opus-5-5'], ['claude_code', 'claude-opus-5-5'], ['codex_cli', 'gpt-6.2-astra'], ['antigravity_cli', 'gemini-4-neon'], ['codex_cli', 'gpt-6.2-astra']];
@@ -73,7 +75,7 @@ function turnsOf(c: Fixture): Turn[] {
     ];
     else if (c.id === '01A' && t === 2) calls = [
       call(0, 'file.edit', { file_path: 'src/migrate.py', old_string: 'a', new_string: 'b' }, 'edited'),
-      ...(kin() ? [{ ...call(1, 'task.spawn', { description: 'critic' }, 'agentId: K02'), agent: 'K02' }, call(2, 'task.spawn', { description: 'Sweep the attic' }, 'Swept.')] : []),
+      ...(sent.length > 0 ? [{ ...call(1, 'task.spawn', { description: 'critic' }, 'agentId: K02'), agent: 'K02' }, call(2, 'task.spawn', { description: 'Sweep the attic' }, 'Swept.')] : []),
     ];
     else if (c.id === '01C') calls = [
       call(0, 'file.read', { file_path: 'room.svg' }, '<svg/>'),
@@ -369,8 +371,10 @@ Bun.serve({ hostname: '127.0.0.1', port: PORT, idleTimeout: 255, routes: {
     if (req.method !== 'POST') return send({ error: 'method not allowed' }, 405);
     const body: any = await req.json().catch(() => undefined);
     if (typeof body?.on !== 'boolean') return send({ error: 'on must be true or false' }, 400);
-    if (body.on !== kin()) { if (body.on) CORPUS.push(...KIN); else CORPUS.splice(CORPUS.indexOf(KIN[0]!), KIN.length); }
-    return send({ on: kin() });
+    if (sent.length > 0) CORPUS.splice(CORPUS.indexOf(sent[0]!), sent.length);
+    sent = body.on ? [...KIN, ...more(Number(body.more ?? 0))] : [];
+    CORPUS.push(...sent);
+    return send({ sent: sent.length });
   },
   '/api/v1/conversations/:id': async (req) => {
     const c = find(req.params.id), q = new URL(req.url).searchParams;
