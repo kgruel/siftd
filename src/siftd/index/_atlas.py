@@ -376,8 +376,7 @@ def build_atlas_cache(
 ) -> str:
     """Compute and store ``atlas_cache`` from ``ftsvec.doc_vectors`` + ``platmap``: one survey of everything, and one
     for each owner who sees only a part. A survey costs the square of what it holds, so owners who share nothing add at
-    most one more between them; setting a few new conversations down on the sheets that stand costs about a second for
-    each 20,000 conversations an owner sees."""
+    most one more between them; setting a few new conversations down on a sheet that stands takes seconds."""
     dv = doc_vectors(search_idx, store, kinds=("exchange",))
     model, gen = store.identity, search_idx.generation
     if not dv.ids or dv.vectors.size == 0:

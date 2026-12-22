@@ -90,7 +90,8 @@ def _scope_clauses(
 ) -> tuple[list[str], list[Any]]:
     clauses: list[str] = []
     params: list[Any] = []
-    if (own := owner_sql("s.id", owner))[0]:
+    # A workspace's sessions are few, so each is asked whose it is.
+    if (own := (owns_sql if workspace_id else owner_sql)("s.id", owner))[0]:
         clauses.append(own[0])
         params.extend(own[1])
     if workspace_id:
@@ -555,7 +556,7 @@ def build_workspace_detail(
         ws := conn.execute("SELECT id, path, git_remote FROM workspaces WHERE id = ?", (workspace_id,)).fetchone()
     ) is None:
         return None
-    own_c, own_p = owner_sql("s.id", owner)
+    own_c, own_p = owns_sql("s.id", owner)
     own_and = f" AND {own_c}" if own_c else ""
     sessions_count = int(
         conn.execute(
