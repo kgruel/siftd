@@ -2,6 +2,7 @@ import type { Result } from '../app.contract.d.ts';
 import { vendorOf } from './marks';
 import { parseMesh, passes, type MeshSpec } from './mesh';
 import { askAtlas } from './atlas/mesh';
+import { liveIds } from './live';
 import { cleanOpening } from './opening';
 import type { Usage } from './economy';
 import { bearerFor, mend, settled } from './auth';
@@ -410,6 +411,8 @@ export interface Sifted {
   held: number[];
   /** Per mesh: its text search failed (it then passes everything). */
   failed: boolean[];
+  /** Per mesh: the ids it asked for (null: none, or it failed). */
+  found: (Set<string> | null)[];
   /** Per mesh: a committed `~` mesh's answer (rank, scores, whether the server fell back to words); null for any other. */
   near: (Near | null)[];
   /** What passes them all, newest first. */
@@ -426,6 +429,7 @@ export async function sifted(stack: string, draft: string, epoch: number, offset
   const parents = specs.some((spec) => spec.kind === 'has' && spec.value === 'agents') ? agentParents(all) : null;
   const asked = await Promise.all(specs.map(async (spec, m): Promise<{ found: Set<string> | null; failed: boolean; near: Near | null }> => {
     if (spec.kind === 'has') return { found: spec.value === 'agents' ? parents : null, failed: false, near: null };
+    if (spec.kind === 'is' && spec.value === 'live') return { found: await liveIds(), failed: false, near: null };
     if (spec.kind === 'atlas') {
       const a = await askAtlas(spec.token);
       spec.resurveyed = a.resurveyed;
@@ -459,5 +463,5 @@ export async function sifted(stack: string, draft: string, epoch: number, offset
     next[i] = then;
     if (stop === specs.length) kept.push(c); else held[stop]!++;
   }
-  return { all, tokens, committed: committed.length, specs, band, next, held, failed, near, kept };
+  return { all, tokens, committed: committed.length, specs, band, next, held, failed, found, near, kept };
 }

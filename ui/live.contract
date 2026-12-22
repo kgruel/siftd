@@ -1,0 +1,164 @@
+use Lane, LiveLine, LiveOpen from "./shapes.contract"
+use Stamp, Fact, KeyButton, KeySwitch, KeyLink, plural from "./parts.contract"
+use Mark from "./marks.contract"
+
+// What runs now. The lane lies between the stage and the list, a line a session; the foot is the
+// reader's, for a session that is still being written. `lib/live.ts` answers both.
+
+keyframes pulse
+  50% opacity=0.4
+
+// ---- The lane's lengths. Its room is the same whatever runs, so the list below never moves for a
+// session that starts or ends: only for the key that asks for more lines.
+fn laneLine(wide: bool): number = wide ? 30 : 46
+fn laneLines(wide: bool): number = wide ? 3 : 2
+fn laneHeight(wide: bool, lines: number): number = 26 + max(lines, laneLines(wide)) * laneLine(wide) + 10
+
+fn tally(n: number, word: string): string[] = n == 0 ? [] : [`${n} ${word}`]
+fn tallied(lane: Lane): string = tally(lane.turn, "your turn").concat(tally(lane.working, "working")).concat(tally(lane.grew, "grew")).concat(tally(lane.quiet, "quiet")).join(", ")
+fn faceInk(state: string): string = state == "turn" ? "kept.ink" : state == "working" ? "moss" : "ink.soft"
+
+// Yours is a struck disc; what runs is a ring with a grain in it, breathing; what only grew is the
+// bare ring; what fell silent is a broken one.
+component LiveFace
+  props
+    state: string
+    still: bool
+  view
+    view flex="none" width=12 height=12 aria-hidden=true animation=(state == "working" and not still ? "pulse 2.4s ease-in-out infinite" : "none")
+      svg width=12 height=12 viewBox="0 0 12 12" fill="none"
+        if state == "turn"
+          circle cx=6 cy=6 r=4.5 fill="var(--kept)"
+        else
+          circle cx=6 cy=6 r=4.25 stroke=(state == "quiet" ? "var(--ink.mute)" : "var(--moss)") stroke-width=1.5 stroke-dasharray=(state == "quiet" ? "2.4 2.05" : "none")
+          if state == "working"
+            circle cx=6 cy=6 r=1.75 fill="var(--moss)"
+
+component Agents
+  props
+    faces: string[]
+    more: number
+    said: string
+  view
+    row flex="none" align-items="center" gap=3 role="img" aria-label=said title=said
+      svg width=(faces.length * 10) height=10 viewBox=`0 0 ${faces.length * 10} 10` fill="none" aria-hidden=true
+        for f, i in faces key=i
+          path d=`M${i * 10 + 5} 1L${i * 10 + 9} 5L${i * 10 + 5} 9L${i * 10 + 1} 5Z` stroke=(f == "working" ? "var(--moss)" : "var(--ink.mute)") stroke-width=1 stroke-dasharray=(f == "quiet" ? "2 1.4" : "none")
+            fill=(f == "working" ? "var(--moss)" : "transparent")
+      if more > 0
+        text `+${more}` class=Fact font-size=11 aria-hidden=true
+
+component LaneRow
+  props
+    l: LiveLine
+    wide: bool
+    room: number
+    still: bool
+    href: string
+    grip: action
+    slip: action
+    over: action
+  view
+    link href=href display="flex" align-items="center" gap=12 height=laneLine(wide) box-sizing="border-box" flex="none" color="ink.soft" text-decoration="none" min-width=0
+      border-top="1px solid var(--line.soft)" focus=grip blur=slip hover=over aria-label=l.said testId=`live-${l.id}`
+      :hover
+        background-color="raised"
+      row align-items="center" gap=7 flex="none" width=(wide ? 92 : 88) align-self=(wide ? "center" : "flex-start") height=(wide ? 20 : 24)
+        LiveFace(state=l.state, still=still)
+        text l.word class=Stamp color=faceInk(l.state) white-space="nowrap" testId=`live-${l.id}-state`
+      if wide
+        row flex="none" width=16 justify-content="center" title=l.viaName color="ink.soft"
+          Mark(name=l.via, size=14)
+        row align-items="center" gap=9 min-width=0 flex="1 1 0px"
+          if l.child
+            text "◆" font-size=11 flex="none" title="Sub-agent"
+          text l.title font-size=14 line-height=1.3 font-weight=500 color="ink" min-width=0 white-space="nowrap" overflow="hidden" text-overflow="ellipsis" testId=`live-${l.id}-title`
+          if l.agents.length > 0
+            Agents(faces=l.agents, more=l.agentsMore, said=l.agentsSaid)
+        row align-items="baseline" gap=8 min-width=0 flex="1 1 0px"
+          if l.tool != ""
+            text l.tool class=Stamp color="ink.soft" flex="none" max-width="11rem" white-space="nowrap" overflow="hidden" text-overflow="ellipsis" testId=`live-${l.id}-tool`
+            text l.note class=Fact min-width=0 white-space="nowrap" overflow="hidden" text-overflow="ellipsis" testId=`live-${l.id}-note`
+          if l.tool == ""
+            text l.note font-size=13 line-height=1.3 color="ink.soft" min-width=0 white-space="nowrap" overflow="hidden" text-overflow="ellipsis" testId=`live-${l.id}-note`
+        text l.workspace class=Fact font-size=11 flex="0 0 7rem" white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
+        if room >= 1
+          text `${plural(l.turns, "turn", "turns")}` class=Fact font-size=11 flex="0 0 4.5rem" text-align="right" white-space="nowrap"
+          text l.tokens class=Fact font-size=11 flex="0 0 3.25rem" text-align="right"
+        text l.since class=Fact font-size=11 flex="0 0 4.5rem" text-align="right" white-space="nowrap"
+      else
+        column flex="1 1 0px" min-width=0 gap=3
+          row align-items="center" gap=8 min-width=0
+            text l.title font-size=14 line-height=1.3 font-weight=500 color="ink" min-width=0 white-space="nowrap" overflow="hidden" text-overflow="ellipsis" testId=`live-${l.id}-title`
+            if l.agents.length > 0
+              Agents(faces=l.agents, more=l.agentsMore, said=l.agentsSaid)
+            view flex=1 min-width=0
+            text l.since class=Fact font-size=11 flex="none" white-space="nowrap"
+          row align-items="baseline" gap=8 min-width=0
+            if l.tool != ""
+              text l.tool class=Stamp color="ink.soft" flex="none" max-width="9rem" white-space="nowrap" overflow="hidden" text-overflow="ellipsis" testId=`live-${l.id}-tool`
+              text l.note class=Fact font-size=11 min-width=0 white-space="nowrap" overflow="hidden" text-overflow="ellipsis" testId=`live-${l.id}-note`
+            if l.tool == ""
+              text (l.note == "" ? l.workspace : l.note) font-size=12.5 line-height=1.3 color="ink.soft" min-width=0 white-space="nowrap" overflow="hidden" text-overflow="ellipsis" testId=`live-${l.id}-note`
+
+component LiveLane
+  props
+    lane: Lane
+    wide: bool
+    lines: number
+    room: number
+    still: bool
+    query: string
+    hand: action
+    grip: action
+    slip: action
+    over: action
+    toggle: action
+  derive laid = laneLines(wide)
+  derive all = lines > laid
+  view
+    column height="100%" role="region" aria-label=`Running now: ${lane.lines.length == 0 ? "nothing" : tallied(lane)}` hover=hand testId="lane"
+      row height=26 flex="none" align-items="center" gap=12
+        text "running now" class=Stamp color="moss" flex="none"
+        text (lane.lost ? "no answer: as last seen" : lane.lines.length == 0 ? "nothing" : tallied(lane)) class=Stamp color="ink.soft" min-width=0 flex=1 white-space="nowrap" overflow="hidden" text-overflow="ellipsis" testId="lane-tally"
+        if all or lane.lines.length > laid
+          KeySwitch(label=(all ? "fewer" : `${lane.lines.length - laid} more`), said=(all ? `Show ${laid} running sessions` : `Show ${lane.lines.length - laid} more running sessions`), tip="", tid="lane-more", on=all, still=still, press=toggle)
+      scroll flex=1 min-height=0 margin="0 0 10px" overscroll-behavior="contain" opacity=(lane.lost ? 0.5 : 1)
+        for l in (all ? lane.lines : lane.lines.slice(0, laid)) key=l.id
+          LaneRow(l=l, wide=wide, room=room, still=still, href=(path("conv", l.id) + query), grip=grip, slip=slip, over=over(l.id))
+
+// ---- The reader's foot, while the session it shows is still being written. The bar stands at the bottom
+// of the window whatever is above it, and says what the session is in; the page follows new turns only
+// while the foot itself is in sight (`foot`), and otherwise counts what has come since.
+component LiveFoot
+  props
+    live: LiveOpen
+    foot: bool
+    fresh: number
+    under: number
+    still: bool
+    query: string
+    seen: action
+    go: action
+  view
+    column gap=12
+      if live.agents.length > 0 or live.parent != ""
+        row gap=8 align-items="center" flex-wrap="wrap" padding="2px 2px 2px 0" role="group" aria-label="Sessions beside this one" testId="live-kin"
+          if live.parent != ""
+            KeyLink(label="the session that sent it", href=(path("conv", live.parent) + query), tid="live-parent", current=false, still=still)
+          for a in live.agents key=a.id
+            KeyLink(label=`${a.name}: ${a.word}`, href=(path("conv", a.id) + query), tid=`live-agent-${a.id}`, current=false, still=still)
+      view id="reader-foot" intersect=seen height=1 scroll-margin-bottom=100 aria-hidden=true testId="reader-foot"
+    // Stuck to the window's bottom: a sticky box is kept inside its scroller's padding, `under` px of it.
+    row position="sticky" bottom=(0 - under) margin-bottom=(0 - under) align-items="center" gap=10 height=40 box-sizing="border-box" background-color="raised" border-top="1px solid var(--line.strong)" z-index=1 testId="live-bar"
+      LiveFace(state=live.state, still=still)
+      text live.word class=Stamp color=faceInk(live.state) flex="none" white-space="nowrap" role="status" testId="live-word"
+      if live.since != ""
+        text live.since class=Stamp color="ink.soft" flex="none" white-space="nowrap"
+      if live.tool != ""
+        text live.tool class=Stamp color="ink.soft" flex="none" max-width="11rem" white-space="nowrap" overflow="hidden" text-overflow="ellipsis" testId="live-tool"
+        text live.note class=Fact min-width=0 flex=1 white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
+      else
+        view flex=1 min-width=0
+      if not foot and fresh > 0
+        KeyButton(label=`${fresh} new below`, said=`${fresh} new below. Go to the foot.`, tip="", tid="live-new", still=still, press=go)

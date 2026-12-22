@@ -803,6 +803,13 @@ const indexOf = (t: Targets, id: string): number => {
   if (!ids || ids.of !== t.ids) ids = { of: t.ids, map: new Map(t.ids.map((v, i) => [v, i])) };
   return ids.map.get(id) ?? -1;
 };
+/** The grains of what runs now, from its ids (`Lane.marks`, joined by spaces): each wears a moss ring. */
+let running: { of: readonly string[]; marks: string; at: number[] } = { of: [], marks: '', at: [] };
+function liveIn(t: Targets, marks: string): readonly number[] {
+  if (marks === '') return [];
+  if (running.of !== t.ids || running.marks !== marks) running = { of: t.ids, marks, at: marks.split(' ').map((id) => indexOf(t, id)).filter((i) => i >= 0) };
+  return running.at;
+}
 let near = new Int32Array(0);
 
 
@@ -1140,7 +1147,7 @@ function marked(c: C, P: Paint, t: Targets, i: number, style: string, gap: numbe
 }
 
 export function drawFly(c: C, args: any[], frame: Frame): boolean {
-  const [seq, still, px, py, down, bx, selId, hotId, ghost, openId, hovering] = args as [number, boolean, number, number, boolean, number, string, string, number, string, boolean | undefined];
+  const [seq, still, px, py, down, bx, selId, hotId, ghost, openId, hovering, live] = args as [number, boolean, number, number, boolean, number, string, string, number, string, boolean | undefined, string | undefined];
   const fresh = seq !== followedSeq;
   const t = follow(seq, still, frame.time);
   if (fresh && argsOnly(frame)) { flyLast.key = ''; return true; }
@@ -1154,7 +1161,7 @@ export function drawFly(c: C, args: any[], frame: Frame): boolean {
   const hot = moving || down || px < 0 ? -1 : pick(t, px, py);
   const spill = hot >= 0;
   const g = spill ? glassOf(t, still) : NO_GLASS;
-  const key = `${t.seq}|${down}|${down ? `${px}|${py}` : ''}|${bx}|${selId}|${hotId}|${ghost}|${openId}|${hovering === true}|${spill ? `${hot}|${px}|${g.m.toFixed(3)}` : ''}`;
+  const key = `${t.seq}|${down}|${down ? `${px}|${py}` : ''}|${bx}|${selId}|${hotId}|${ghost}|${openId}|${hovering === true}|${live ?? ''}|${spill ? `${hot}|${px}|${g.m.toFixed(3)}` : ''}`;
   if (!moving && !flyLast.motion && key === flyLast.key && !frame.causes.some((k) => k === 'mount' || k === 'size' || k === 'style')) { seen.flyIdle++; return false; }
   flyLast.key = key;
   flyLast.motion = moving;
@@ -1201,6 +1208,7 @@ export function drawFly(c: C, args: any[], frame: Frame): boolean {
   const selStrand = sel >= 0 && sel < t.n ? t.strandOf[sel]! : -1;
   if (selStrand >= 0 && t.beads && t.mode !== 'plate' && S.awakeN === 0) litStrand(c, P, t, selStrand, frame.scale);
   if (spill) { c.save(); if (g.slab) clipOutside(c, g, frame.width, frame.height); paintSwarm(c, P, t, hot, g, frame.scale); c.restore(); }
+  for (const i of liveIn(t, live ?? '')) marked(c, P, t, i, P.t.moss, GAP_KEPT, false, NO_GLASS);
   const rowHot = indexOf(t, hotId);
   if (rowHot >= 0 && !S.isAwake[rowHot]) marked(c, P, t, rowHot, P.t.ink, GAP_HOVER, false, NO_GLASS);
   if (sel >= 0 && t.mode === 'plate' && t.beads && hovering !== true) drawTethers(c, P.combLit, t, 1, sel);
@@ -1412,7 +1420,7 @@ const stripLast = { key: '' };
 let all = new Int32Array(0);
 
 export function drawStrip(c: C, args: any[], frame: Frame): boolean {
-  const [seq, still, px, down, bx, selId] = args as [number, boolean, number, boolean, number, string];
+  const [seq, still, px, down, bx, selId, live] = args as [number, boolean, number, boolean, number, string, string | undefined];
   const fresh = seq !== followedSeq;
   const t = follow(seq, still, frame.time);
   if (fresh && argsOnly(frame)) { stripLast.key = ''; return true; }
@@ -1421,7 +1429,7 @@ export function drawStrip(c: C, args: any[], frame: Frame): boolean {
   const shaping = morphing(frame.time);
   const moving = S.awakeN > 0 || wiresAwake() || shaping;
   if (moving && argsOnly(frame)) return true;
-  const key = `${t.seq}|${px}|${down}|${bx}|${selId}`;
+  const key = `${t.seq}|${px}|${down}|${bx}|${selId}|${live ?? ''}`;
   if (!moving && key === stripLast.key && !frame.causes.some((k) => k === 'mount' || k === 'size' || k === 'style')) return false;
   stripLast.key = key;
   const dark = schemeOf(c);
@@ -1436,6 +1444,7 @@ export function drawStrip(c: C, args: any[], frame: Frame): boolean {
   drawStrands(c, P, t, () => true, P.thread);
   drawGrains(c, P, all, t.n, frame.scale, 0, 1, !moving, t.horizon || S.awakeN > 0 ? fades(t, true) : null);
   c.globalCompositeOperation = 'source-over';
+  for (const i of liveIn(t, live ?? '')) marked(c, P, t, i, P.t.moss, GAP_KEPT, false, NO_GLASS);
   const sel = indexOf(t, selId);
   if (sel >= 0 && sel < t.n) {
     const up = surfaced(t, sel);
