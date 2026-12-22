@@ -1,14 +1,15 @@
 import type { Result, Sources } from '../app.contract.d.ts';
 import { calledOf, loadCorpus, type Conversation } from './corpus';
+import { sentAs } from './columns';
 import { conversationBase } from './reader';
-import { shortWhen, dollars } from './format';
+import { compact, shortWhen, dollars } from './format';
 import { harnessKey } from './table';
 import { itemsOf } from './transcript';
 
 type SwarmView = Result<'swarm'>;
 type Sidetrack = SwarmView['sidetracks'][number];
 
-const NONE: SwarmView = { status: 'none', rootId: '', rootTitle: '', rootTurns: 0, open: false, spawned: 0, sent: [], comb: '', selfLeg: '', sidetracks: [] };
+const NONE: SwarmView = { status: 'none', rootId: '', rootTitle: '', rootTurns: 0, open: false, spawned: 0, tokens: '', cost: '', unpriced: 0, failed: 0, sent: [], comb: '', selfLeg: '', sidetracks: [] };
 
 /** The calls that send an agent out: the canonical spawn, and the harnesses' own names for it where they are not
  *  mapped to it (Codex's `spawn_agent`, Antigravity's `invoke_subagent`). Never a poll, a kill or a message to one
@@ -71,8 +72,8 @@ export function swarmOf(id: string, all: readonly Conversation[], starts: number
   const kids = all.filter((c) => c.parent === rootId && c.kin !== '' && c.id !== rootId).sort((a, b) => a.at - b.at || (a.id < b.id ? -1 : 1));
   if (!root || kids.length === 0) return { ...NONE, status: 'ready', rootId, rootTitle: root ? calledOf(root) : '', rootTurns: Math.max(root?.turns ?? 0, starts.length), open: rootId === id, spawned };
   const sidetracks: Sidetrack[] = kids.map((c) => ({
-    id: c.id, title: calledOf(c), turn: depthOf(starts, c.at), when: shortWhen(c.at, epoch, offset), turns: c.turns,
-    cost: c.cost === null ? '–' : dollars(c.cost), via: harnessKey(c.harness), by: c.vendor, ore: c.ore, agent: c.agent, kin: c.kin, self: c.id === id,
+    id: c.id, ...sentAs(c), turn: depthOf(starts, c.at), when: shortWhen(c.at, epoch, offset), turns: c.turns,
+    cost: c.cost === null ? '–' : dollars(c.cost), spent: c.cost ?? -1, failed: c.errors, via: harnessKey(c.harness), by: c.vendor, ore: c.ore, agent: c.agent, kin: c.kin, self: c.id === id,
   }));
   const at = new Map<number, number>();
   for (const s of sidetracks) at.set(s.turn, (at.get(s.turn) ?? 0) + 1);
@@ -80,7 +81,12 @@ export function swarmOf(id: string, all: readonly Conversation[], starts: number
   const me2 = sidetracks.find((s) => s.self);
   const self = me2 ? { turn: me2.turn, at: sidetracks.filter((s) => s.turn === me2.turn).indexOf(me2) } : null;
   const drawn = combOf([...at.entries()].sort((a, b) => a[0] - b[0]).map(([turn, count]) => ({ turn, count })), rootTurns, self);
-  return { status: 'ready', rootId, rootTitle: calledOf(root), rootTurns, open: rootId === id, spawned, sent: drawn.stamps, comb: drawn.comb, selfLeg: drawn.self, sidetracks };
+  const priced = kids.filter((c) => c.cost !== null);
+  const sums = {
+    tokens: compact(kids.reduce((n, c) => n + c.tokens, 0)), cost: priced.length === 0 ? '' : dollars(priced.reduce((n, c) => n + c.cost!, 0)),
+    unpriced: kids.length - priced.length, failed: kids.filter((c) => c.errors > 0).length,
+  };
+  return { status: 'ready', rootId, rootTitle: calledOf(root), rootTurns, open: rootId === id, spawned, ...sums, sent: drawn.stamps, comb: drawn.comb, selfLeg: drawn.self, sidetracks };
 }
 
 export const swarm: Sources['swarm'] = async ([id, offset, epoch]) => {

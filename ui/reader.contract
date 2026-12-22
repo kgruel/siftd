@@ -1,7 +1,7 @@
-use Transcript, Cover, Given, Turn, Told, Event, Layer, Call, Bed, FilesView, RelatedView, SwarmView, LiveOpen from "./shapes.contract"
+use Transcript, Cover, Given, Turn, Told, Event, Part, PartCell, Layer, Call, Bed, FilesView, RelatedView, SwarmView, LiveOpen from "./shapes.contract"
 use LiveFoot from "./live.contract"
 use Papers, PaperKey from "./xray.contract"
-use Stamp, Fact, Meta, Display, Key, KeySwitch, KeyGlyph, Slab, grouped from "./parts.contract"
+use Stamp, Fact, Meta, Display, Key, KeySwitch, KeyGlyph, KeyLink, Slab, grouped from "./parts.contract"
 use Mark from "./marks.contract"
 
 fn familyWord(family: string): string =
@@ -101,6 +101,9 @@ component Reader
     moreTurns: action
     earlier: action
     papers: string
+    // The papers belong to another conversation and are kept out of sight (App.papersOf); and the width there is for them.
+    tucked: bool
+    across: number
     files: FilesView
     related: RelatedView
     swarm: SwarmView
@@ -113,14 +116,17 @@ component Reader
     footSeen: action
     flowGrew: action
     toFoot: action
+    // Where the reader was in it, when it is come back to (App.returnTo, modules/web): "" when it is opened afresh.
+    place: string
     // On the board of what runs now; or known not to be, so another process may take it up. Neither, until the server says.
     running: bool
     resumable: bool
   slot
   state pendingAt = -1
   derive arriving = script.id != id
-  derive head = arriving ? cover : Cover(id=script.id, title=script.title, workspace=script.workspace, path=script.path, model=script.model, via=script.via, viaName=script.viaName, by=script.by, ore=script.ore, started=script.started, tokens=script.tokens, cost=script.cost, total=script.total)
+  derive head = arriving ? cover : Cover(id=script.id, title=script.title, workspace=script.workspace, path=script.path, model=script.model, via=script.via, viaName=script.viaName, by=script.by, ore=script.ore, started=script.started, tokens=script.tokens, cost=script.cost, total=script.total, parent=sender)
   derive known = head.id == id
+  derive sender = cover.id == id ? cover.parent : ""
   derive done = script.layers.filter(l => l.key != "thought" and (wide or l.key != "failed"))
   // A fold with a match in it opens at the match; any other lets its layer pass.
   action openFold(body: string, key: string)
@@ -134,24 +140,35 @@ component Reader
     toTurn(i)
   state sheet = false
   state sheetH = 0
-  derive sheeted = wide and xrayOpen and papers != "" and sheet
+  derive shown = tucked ? "" : papers
+  derive sheeted = (xrayOpen or not wide) and shown != "" and sheet
+  // The paper pressed is the one in sight: opened, or standing out of sight among the others, it is gone to. One in
+  // sight is put away.
   action paper(p: string)
-    let open = papers == "" ? [] : papers.split(",")
-    if open.includes(p)
-      if open.length == 1
-        sheet = false
-    else
+    let open = shown == "" ? [] : shown.split(",")
+    if not open.includes(p)
       if not sheet
         sheet = frame("reader-flow").y < frame("reader-scroll").y + 17
-    togglePaper(p)
+      togglePaper(p)
+      scrollIntoView(`paper-at-${p}`)
+    else
+      let box = frame("papers-box")
+      let own = frame(`paper-at-${p}`)
+      if own.y > box.y + box.height - 40 or own.y + own.height < box.y + 40
+        scrollIntoView(`paper-at-${p}`)
+      else
+        if open.length == 1
+          sheet = false
+        togglePaper(p)
   action sheetFit(w: number, h: number)
     sheetH = ceil(h) + 39
   state landed = ""
   action land(entry: IntersectionObserverEntry)
     if landed != script.id
       landed = script.id
-      sheet = false
-      if not foot
+      // A paper over a conversation come back to is a sheet again unless its top is what was in sight.
+      sheet = place != "" and not place.startsWith("reader-flow")
+      if not foot and place == ""
         scrollIntoView(turnAt == 0 ? "reader-flow" : `turn-${turnAt}`)
   action arrived(i: number, entry: IntersectionObserverEntry)
     if pendingAt == i
@@ -228,6 +245,8 @@ component Reader
                   view flex="none" width=monoBox(head.started, 12)
                     text head.started
                 row gap=6 align-items="center" flex="none"
+                  if sender != ""
+                    KeyLink(label="the session that sent it", href=(path("conv", sender) + query), tid="reader-sender", current=false, still=still)
                   if not arriving and resumable and script.resume != ""
                     LineKey(label="resume", said=`Copy the command that resumes it in ${script.viaName}`, tip=script.resume, tid="resume", still=still, press=copy(script.resume))
                   LineKey(label="ref", said="Copy the command an agent reads it with", tip=`siftd show ${id}`, tid="ref", still=still, press=copy(`siftd show ${id}`))
@@ -259,15 +278,15 @@ component Reader
                     text l.name
                     view flex="none" width=monoBox(grouped(l.count), 11)
                       text grouped(l.count) class=Fact font-size=11 letter-spacing=0 text-transform="none" line-height="14px" color=(l.on ? "key.on.ink" : "ink.soft")
-              if wide and xrayOpen
-                row position="absolute" top=10 right=16 height=24 gap=4 align-items="center" padding="0 0 0 10px" border-left="1px solid var(--line)"
+              if xrayOpen or not wide
+                row flex="none" position=(wide ? "absolute" : "relative") top=(wide ? 10 : 0) right=(wide ? 16 : 0) height=24 gap=4 align-items="center" padding=(wide ? "0 0 0 10px" : "0") border-left=(wide ? "1px solid var(--line)" : "none")
                   role="group" aria-label="The bore's papers" testId="papers"
                   for p in ["files", "related", "swarm"] key=p
-                    PaperKey(name=`paper-${p}`, said=`${p}: ${paperCount(p, files, related, swarm)}. ${passes(papers, p) ? "Put it away." : "Open it."}`, tid=`paper-${p}`, open=passes(papers, p),
+                    PaperKey(name=`paper-${p}`, said=`${p}: ${paperCount(p, files, related, swarm)}. ${passes(shown, p) ? "Open: go to it, or put it away." : "Open it."}`, tid=`paper-${p}`, open=passes(shown, p),
                       off=paperOff(p, files, related, swarm), still=still, press=paper(p))
                       text p
                       view flex="none" width=monoBox(paperCount(p, files, related, swarm), 11)
-                        text paperCount(p, files, related, swarm) class=Fact font-size=11 letter-spacing=0 text-transform="none" line-height="14px" color=(passes(papers, p) ? "kept.ink" : "ink.soft")
+                        text paperCount(p, files, related, swarm) class=Fact font-size=11 letter-spacing=0 text-transform="none" line-height="14px" color=(passes(shown, p) ? "kept.ink" : "ink.soft")
               row gap=4 align-items="center" flex-wrap="wrap" row-gap=8 min-width=0
                 for k, i in done key=k.key
                   if i < max(1, done.length - 1)
@@ -280,18 +299,18 @@ component Reader
                           view flex="none" width=monoBox(grouped(l.count), 11)
                             text grouped(l.count) class=Fact font-size=11 letter-spacing=0 text-transform="none" line-height="14px" color=(l.on ? "key.on.ink" : "ink.soft")
             column flex=1 min-width=0 min-height=0 position="relative"
-              if wide and xrayOpen and papers != ""
-                scroll flex="none" position=(sheet ? "absolute" : "relative") top=(sheet ? 1 : 0) left=0 right=0 z-index=1 max-height="min(60vh, 60%)"
-                  box-sizing="border-box" padding="18px 24px 20px 24px" background-color="raised" overscroll-behavior="contain"
+              if (xrayOpen or not wide) and papers != ""
+                scroll id="papers-box" flex="none" position=(sheet or tucked ? "absolute" : "relative") top=(sheet ? 1 : 0) left=0 right=0 z-index=1 max-height=(wide ? "min(60vh, 60%)" : "75%") visibility=(tucked ? "hidden" : "visible")
+                  box-sizing="border-box" padding=(wide ? "18px 24px 20px 24px" : "18px 16px 20px 16px") background-color="raised" overscroll-behavior="contain"
                   border-top=(sheet ? "none" : "1px solid var(--line)") border-bottom=(sheet ? "1px solid var(--line.strong)" : "none")
                   tabindex=0 outline="none" role="region" aria-label="The bore's papers" resize=sheetFit testId=(sheet ? "paper-sheet" : "papers-inline")
-                  Papers(papers=papers, files=files, related=related, swarm=swarm, total=script.total, turnAt=turnAt, query=query, stack=stack, sift=sift, still=still, via=script.viaName, ran=ranOf(script.layers), toTurn=toBed, onSheet=onSheet)
+                  Papers(papers=papers, wide=wide, across=across, files=files, related=related, swarm=swarm, total=script.total, turnAt=turnAt, query=query, stack=stack, sift=sift, still=still, via=script.viaName, ran=ranOf(script.layers), toTurn=toBed, onSheet=onSheet)
               scroll id="reader-scroll" tabindex=0 outline="none" role="group" aria-label="The conversation" flex=1 min-width=0 min-height=0
                 border-top="1px solid var(--line)" padding=(wide ? "18px 24px 96px 24px" : "16px 16px 72px") scroll-padding-top=(sheeted ? sheetH : 0) testId="reader-scroll"
                 if arriving
                   text "opening" class=Stamp color="ink.soft" testId="opening" animation=(still ? "none" : "comeLate 300ms linear both")
                 else
-                  column gap=36 opacity=(loading ? 0.45 : 1) id="reader-flow" resize=flowGrew scroll-margin-top=(wide ? 18 : 16) hatch="words" data-words=script.matchWords data-seek=seek
+                  column gap=36 opacity=(loading ? 0.45 : 1) id="reader-flow" resize=flowGrew scroll-margin-top=(wide ? 18 : 16) hatch="words" data-words=script.matchWords data-seek=seek data-place=place
                     if landed != script.id
                       view intersect=land height=0 margin-bottom=-36 aria-hidden=true testId="reader-landing"
                     row align-items="center" column-gap=10 row-gap=8 flex-wrap="wrap" role="group" aria-label="Labels" testId="labels"
@@ -343,10 +362,18 @@ component Reader
                           text "nothing in the log" class=Stamp color="ink.mute" align-self="flex-start" testId=`${t.key}-empty`
                         for e, j in t.events key=e.key
                           if e.kind == "said"
-                            column gap=0 max-width="35rem"
+                            column gap=0 max-width=(e.parts.length == 0 ? "35rem" : "none")
                               if startsSaying(t.events, j)
                                 text "Answered" role="heading" aria-level=3 position="absolute" width="0.1rem" height="0.1rem" overflow="hidden" clip-path="path('M0 0 Z')"
-                              text e.body markup="markdown" data-moment=e.moment font-size=16 line-height=1.6 color="ink" overflow-wrap="anywhere"
+                              if e.parts.length == 0
+                                text e.body markup="markdown" data-moment=e.moment font-size=16 line-height=1.6 color="ink" overflow-wrap="anywhere"
+                              else
+                                column gap=16 min-width=0 data-moment=e.moment
+                                  for p in e.parts key=p.key
+                                    if p.text != ""
+                                      text p.text markup="markdown" max-width="35rem" font-size=16 line-height=1.6 color="ink" overflow-wrap="anywhere"
+                                    else
+                                      Tabled(p=p, tid=`table-${e.key}-${p.key}`)
                           if e.kind == "thought"
                             column gap=6 padding="0 0 0 14px" border-left="2px solid var(--moss)" max-width="35rem" testId=`thought-${e.key}`
                               text "thought" class=Stamp color="moss"
@@ -395,6 +422,9 @@ component Reader
                                       text call.status
                                       if call.took != ""
                                         text call.took
+                                      if call.agent != ""
+                                        view flex=1
+                                        KeyLink(label="the agent it sent", href=(path("conv", call.agent) + query), tid="call-agent", current=false, still=still)
                                       if call.file != ""
                                         view flex=1
                                         KeySwitch(label="who touched it", said=`Who touched this file. ${stack.split("|").includes(call.file) ? "Lift this mesh." : "Sift by it."}`, tip=call.file, tid="call-file", on=stack.split("|").includes(call.file), still=still, press=sift(call.file))
@@ -755,6 +785,38 @@ component LineKey
       box-shadow=(down ? "0px 0px 0 var(--key.edge)" : "2px 2px 0 var(--key.edge)")
       transition=(still ? "none" : "translate 70ms cubic-bezier(0.23, 1, 0.32, 1), box-shadow 70ms cubic-bezier(0.23, 1, 0.32, 1)")
       text label
+
+// A table in a reply. It may be wider than the measure of the words round it, up to the slab; past that it scrolls
+// sideways in a box of its own, so the page does not. A short cell stands on one line, a long one wraps.
+component Tabled
+  props
+    p: Part
+    tid: string
+  view
+    view overflow-x="auto" min-width=0 max-width="100%" padding="0 0 2px" testId=tid
+      table
+        if p.head.length > 0
+          thead
+            tr
+              for c in p.head key=c.key
+                th scope="col" padding="0 18px 7px 0" text-align=(c.align == "right" ? "right" : c.align == "center" ? "center" : "left")
+                  CellText(c=c, head=true)
+        tbody
+          for r in p.rows key=r.key
+            tr
+              for c in r.cells key=c.key
+                td padding="7px 18px 7px 0" border-top="1px solid var(--line.soft)" text-align=(c.align == "right" ? "right" : c.align == "center" ? "center" : "left")
+                  CellText(c=c, head=false)
+
+component CellText
+  props
+    c: PartCell
+    head: bool
+  view
+    if c.marked
+      text c.text markup="markdown" font-size=14 line-height=1.5 font-weight=(head ? 600 : 400) color="ink" white-space=(c.long ? "normal" : "nowrap") min-width=(c.long ? "13rem" : "0") max-width=(c.long ? "35rem" : "none") overflow-wrap="break-word"
+    else
+      text c.text font-size=14 line-height=1.5 font-weight=(head ? 600 : 400) color="ink" white-space=(c.long ? "pre-line" : "pre") min-width=(c.long ? "13rem" : "0") max-width=(c.long ? "35rem" : "none") overflow-wrap="break-word"
 
 // What a harness said where a prompt would be. Long, it is laid folded, but open when the sift's words are in it.
 component ToldLine

@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import contextlib
 import itertools
+import re
+from collections import Counter
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 
-from siftd.ids import canonical_sid
+from siftd.ids import canonical_sid, session_id, session_ref
 
 
 @dataclass(frozen=True, slots=True)
@@ -147,3 +149,58 @@ def match_unresolved_children(
         ):
             matched.add(child_sid)
     return matched
+
+
+#: The calls that send an agent out: the index's name for them, and Codex's and Antigravity's own.
+SPAWNS = frozenset({"task.spawn", "spawn_agent", "invoke_subagent"})
+#: How a harness names the agent, in what such a call gave back: Claude Code, Codex and Antigravity. The text is JSON
+#: as it is stored, so what stands before a name may be an escaped line break.
+_NAMED = re.compile(r"(?:\b|(?<=\\[nrt]))(?:agentId|agent_id|conversationId)\W{1,8}([A-Za-z0-9][\w-]*)")
+
+
+@dataclass(frozen=True, slots=True)
+class SpawnCall:
+    """A call that sent an agent out: its event, the harness's id for it, the task it gave, what it gave back."""
+
+    event_id: str
+    external_id: str | None
+    task: str
+    gave: str
+
+
+@dataclass(frozen=True, slots=True)
+class SentAgent:
+    """A session that was sent out: what its link to its parent is anchored at, if anything, and its task."""
+
+    session_id: str
+    anchor: str | None = None
+    task: str = ""
+
+
+def agents_named(call: SpawnCall, *, harness: str, sid: str) -> set[str]:
+    """The sessions a call of session ``sid`` names in what it gave back, whether or not any of them is in the
+    archive. Claude Code keeps an agent's log with the session at the top, whoever sent the agent out."""
+    top = f"{sid.split('.', 1)[0]}." if harness == "claude_code" else ""
+    return {session_id(session_ref(harness, top + name)) for name in _NAMED.findall(call.gave)}
+
+
+def agents_started(
+    calls: Sequence[SpawnCall], agents: Iterable[SentAgent], *, harness: str, sid: str
+) -> dict[str, str]:
+    """The agent each call started, by the call's event, where the log says which: the one whose link is anchored at
+    the call; else the one the call names in what it gave back; else, of the calls and agents left over, the only
+    one with the task of the only call that gave it. A call it cannot tell the agent of is left out."""
+    known = {a.session_id: a for a in agents}
+    anchored = {a.anchor: a.session_id for a in known.values() if a.anchor}
+    started: dict[str, str] = {}
+    for call in calls:
+        named = agents_named(call, harness=harness, sid=sid) & known.keys()
+        if (agent := anchored.get(call.external_id) or (named.pop() if len(named) == 1 else None)) is not None:
+            started[call.event_id] = agent
+    taken = set(started.values())
+    left = [c for c in calls if c.event_id not in started and c.task]
+    free = [a for a in known.values() if a.session_id not in taken]
+    once = Counter(c.task for c in left), Counter(a.task for a in free)
+    by_task = {a.task: a.session_id for a in free}
+    started.update((c.event_id, by_task[c.task]) for c in left if once[0][c.task] == once[1][c.task] == 1)
+    return started

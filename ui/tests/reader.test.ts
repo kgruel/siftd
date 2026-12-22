@@ -2,6 +2,7 @@ import { expect, test } from 'bun:test';
 import { makeReader, took, inputText, outputText, type Deps } from '../lib/reader';
 import { Refusal } from '../lib/corpus';
 import type { Moment, Sought } from '../lib/search';
+import { conv } from './fixtures';
 
 const NOTHING: Sought = { moments: [], words: [], best: -1, all: true, near: false };
 
@@ -124,9 +125,9 @@ test('callDetail answers from remembered calls, else from the events route', asy
   const n = log.length;
   const mem = await reader.callDetail(['K1', '']);
   expect(log).toHaveLength(n);
-  expect(mem).toEqual({ id: 'K1', name: 'shell.execute', status: 'error', input: 'echo 1', output: 'out 1', took: '', skipped: 0, cut: 0, file: '' });
+  expect(mem).toEqual({ id: 'K1', name: 'shell.execute', status: 'error', input: 'echo 1', output: 'out 1', took: '', skipped: 0, cut: 0, file: '', agent: '' });
   const ev = await reader.callDetail(['E1', '']);
-  expect(ev).toEqual({ id: 'E1', name: 'shell.execute', status: 'success', input: 'ls', output: 'a\nb', took: '2.4 s', skipped: 0, cut: 0, file: '' });
+  expect(ev).toEqual({ id: 'E1', name: 'shell.execute', status: 'success', input: 'ls', output: 'a\nb', took: '2.4 s', skipped: 0, cut: 0, file: '', agent: '' });
   await expect(reader.callDetail(['zzz', ''])).rejects.toThrow('404');
 });
 
@@ -280,6 +281,18 @@ test('the head is known from the listing before any turn is fetched', async () =
   const { reader, log } = setup();
   expect(await reader.cover(['c1', 0])).toMatchObject({ id: 'c1', title: 'siftd', workspace: 'siftd', via: 'claude_code', viaName: 'Claude Code', model: 'claude-fable-5-2', cost: '$1.00', total: 1 });
   expect(log).toEqual([]);
+});
+
+test('a way up or down is offered only to a session the page can open: the one that sent this, the one a call sent', async () => {
+  const all = [conv({ id: 'p1' }), conv({ id: 'a1', parent: 'p1', kin: 'subagent' }), conv({ id: 'a2', parent: 'gone', kin: 'subagent' }), conv({ id: 'f1', parent: 'p1', kin: 'fork' })];
+  const calls = [['K0', 'a1'], ['K1', 'gone'], ['K2', undefined]].map(([id, agent]) => ({ type: 'tool_call', name: 'task.spawn', count: 1, status: 'success', input: '{}', result: '{}', tool_call_id: id, agent_id: agent }));
+  const { reader } = setup(1, {
+    findConversation: async (id) => all.find((c) => c.id === id),
+    getJson: async () => ({ conversation: { id: 'p1', workspace: '/w/siftd', turns: [{ timestamp: '2026-11-20T10:00:00Z', prompt: 'Go.', narrative: calls }] } }) as any,
+  });
+  expect(await Promise.all(all.map(async (c) => (await reader.cover([c.id, 0])).parent))).toEqual(['', 'p1', '', '']);
+  await reader.transcript(['p1', 'calls', 0, 1, 0, '', '', '', 0]);
+  expect(await Promise.all(['K0', 'K1', 'K2'].map(async (id) => (await reader.callDetail([id, ''])).agent))).toEqual(['a1', '', '']);
 });
 
 test('tag applies, removes and updates the caches', async () => {

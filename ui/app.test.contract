@@ -670,6 +670,10 @@ test "the bore's papers: FILES, RELATED and SWARM open their ruled sections; a f
   expect tree has "sidetrack-01B"
   expect tree has "swarm-bore"
   expect state papers == "files,related,swarm"
+  // The one pressed is the one in sight, so FILES, open but above the others, is gone to; pressed again it is put away.
+  tap "paper-files"
+  clock data
+  expect tree has "paper-files-open"
   tap "paper-files"
   clock data
   expect tree missing "paper-files-open"
@@ -985,7 +989,7 @@ test "a swarm folds and unfolds by key and by caret"
   expect tree has "row-01B"
   type "field" key "ArrowDown"
   expect state sel == 1
-  expect text "said" == "Rename the adapter interface.. Codex CLI, siftd, 19 Nov. Sub-agent of Review the sqlite migration before we merge it. Return opens it."
+  expect text "said" == "Survey the adapters. Rename the adapter interface.. Codex CLI, siftd, 19 Nov. Sub-agent of Review the sqlite migration before we merge it. Return opens it."
   type "field" key "ArrowLeft"
   expect state sel == 0
   tap "fold-01A"

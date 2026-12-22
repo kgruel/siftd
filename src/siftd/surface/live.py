@@ -17,6 +17,7 @@ from siftd.index._rules import (
     parse_model_name,
     safe_utc_z,
 )
+from siftd.index.lineage import SentAgent
 from siftd.index.single import SessionIndex
 from siftd.peek.board import WATCH_S, WINDOW_S, LiveBoard, LiveReading, LiveRow
 from siftd.pricing import PricingTable, load_pricing_reference
@@ -97,7 +98,14 @@ class LiveDesk:
             self._folded[session_id] = held
             while len(self._folded) > self._keep:
                 self._drop(next(iter(self._folded)))
-            return held[1].conversation(**asked)
+            return held[1].conversation(**asked, agents=lambda named: self._agents(session_id, named))
+
+    def _agents(self, session_id: str, named: set[str]) -> list[SentAgent]:
+        """The agents a session sent out, as far as the logs being written say; and any its calls name, which may
+        have ended long since and be in the archive alone, or in none."""
+        rows = [r for r in self.board.rows(WATCH_S) if r.parent_id == session_id]
+        on_board = [SentAgent(r.session_id, task=r.attributes.get("agent_description", "")) for r in rows]
+        return on_board + [SentAgent(n) for n in named.difference(r.session_id for r in rows)]
 
     def event(self, event_id: str, *, neighbors: bool = False) -> dict[str, Any] | None:
         """The payload of ``GET /api/v1/events/{id}`` for an event of a session somebody has open, or None."""

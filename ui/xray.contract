@@ -1,8 +1,6 @@
-use Transcript, XRayView, FilesView, RelatedView, SwarmView from "./shapes.contract"
-use Stamp, Fact, Meta, KeyName, KeyButton, KeySwitch, Slab, Key, grouped from "./parts.contract"
+use Transcript, XRayView, FilesView, RelatedView, SidetrackRow, SwarmView from "./shapes.contract"
+use Stamp, Fact, Meta, Tag, KeyName, KeyButton, KeySwitch, Slab, Key, Notched, notchHatch, grouped, plural from "./parts.contract"
 use Mark from "./marks.contract"
-
-fn notchHatch(ink: string): string = `repeating-linear-gradient(45deg, ${ink} 0 1px, transparent 1px 3px), repeating-linear-gradient(-45deg, ${ink} 0 1px, transparent 1px 3px)`
 
 style HeadBox
   position="absolute"
@@ -235,14 +233,18 @@ component PaperHead
   props
     name: string
     facts: string
+    wide: bool
   view
     row align-items="baseline" gap=10 padding="0 0 8px" border-bottom="1px solid var(--line)" min-width=0
       text name class=Stamp color="ink"
-      text facts class=Fact font-size=11.5 color="ink.soft" min-width=0 overflow="hidden" text-overflow="ellipsis" white-space="nowrap"
+      text facts class=Fact font-size=11.5 color="ink.soft" min-width=0 overflow="hidden" text-overflow="ellipsis" white-space=(wide ? "nowrap" : "normal")
 
 component Papers
   props
     papers: string
+    wide: bool
+    // The width they have: under 520 a file's strip and an agent's turns are left out, and in any narrow window the drawn bore.
+    across: number
     files: FilesView
     related: RelatedView
     swarm: SwarmView
@@ -256,28 +258,38 @@ component Papers
     ran: number
     toTurn: action
     onSheet: action
+  // How the swarm's rows are put: by when each was sent, by cost, or by failed calls; those alike stay in time order.
+  state order = "time"
+  action by(v: string)
+    order = v
+  // A swarm is laid sixty rows at a time, as they are scrolled to; those to come hold their room.
+  state laid = 60
+  action layMore(entry: IntersectionObserverEntry)
+    if entry.isIntersecting
+      laid = laid + 60
   view
-    column gap=22 testId="papers-open"
+    column gap=22 id="papers-open" testId="papers-open"
       if papers.split(",").includes("files")
-        column gap=0 testId="paper-files-open"
-          PaperHead(name="files", facts=filesFacts(files.status, files.recorded, files.files.length, files.sharing, files.shared.length))
+        column gap=0 id="paper-at-files" scroll-margin-top=18 testId="paper-files-open"
+          PaperHead(name="files", facts=filesFacts(files.status, files.recorded, files.files.length, files.sharing, files.shared.length), wide=wide)
           if not files.recorded
             text filesNote(files, via, ran) font-size=13 font-style="italic" color="ink.soft" padding="8px 0" border-bottom="1px solid var(--line.soft)" testId="files-note"
           for f in files.files.slice(0, 40) key=f.path
             row align-items="center" gap=12 height=30 border-bottom="1px solid var(--line.soft)" min-width=0
               text f.label class=Fact font-size=12 color="ink" title=f.path flex=1 min-width=0 overflow="hidden" text-overflow="ellipsis" white-space="nowrap"
-              text opsOf(f.reads, f.edits, f.writes) class=Fact font-size=11 color="ink.soft" flex="none" width=96 white-space="nowrap"
-              DepthStrip(turns=f.turns, strip=f.strip, total=total, label=f.label, tid=`strip-${f.basename}`, toTurn=toTurn)
+              text opsOf(f.reads, f.edits, f.writes) class=Fact font-size=11 color="ink.soft" flex="none" width=(across >= 520 ? 96 : "auto") white-space="nowrap"
+              if across >= 520
+                DepthStrip(turns=f.turns, strip=f.strip, total=total, label=f.label, tid=`strip-${f.basename}`, toTurn=toTurn)
               row flex="none" width=104 justify-content="flex-end" padding="0 2px 2px 0"
                 if f.others > 0 and f.token != ""
                   KeySwitch(label=`+${grouped(f.others)} ${f.others == 1 ? "other" : "others"}`, said=`${grouped(f.others)} other ${f.others == 1 ? "conversation" : "conversations"} touched ${f.label}. ${stack.split("|").includes(f.token) ? "Lift this mesh." : "Sift by it."}`, tip=f.token, tid=`others-${f.label}`, on=stack.split("|").includes(f.token), still=still, press=sift(f.token))
           if files.files.length > 40
             text `${files.files.length - 40} more` class=Fact font-size=11 color="ink.soft" padding="8px 0 0"
       if papers.split(",").includes("related")
-        column gap=0 testId="paper-related-open"
+        column gap=0 id="paper-at-related" scroll-margin-top=18 testId="paper-related-open"
           row align-items="center" gap=10 min-width=0
             view flex=1 min-width=0
-              PaperHead(name="related", facts=relatedFacts(related.status, related.related.length))
+              PaperHead(name="related", facts=relatedFacts(related.status, related.related.length), wide=wide)
             if related.x >= 0
               KeyButton(label="atlas", said="This conversation on the atlas", tip="", tid="paper-atlas", still=still, press=onSheet)
           for r in related.related key=r.id
@@ -294,10 +306,18 @@ component Papers
               text r.when class=Fact font-size=11 color="ink.soft" flex="none"
               text r.score.toFixed(2) class=Fact font-size=11.5 color="ink" flex="none" width=36 text-align="right"
       if papers.split(",").includes("swarm")
-        column gap=0 testId="paper-swarm-open"
-          PaperHead(name="swarm", facts=(swarm.sidetracks.length == 0 ? (swarm.spawned > 0 ? `${swarm.spawned} ${swarm.spawned == 1 ? "agent was" : "agents were"} sent from this bore; none of their conversations are linked here` : "no sidetracks: nothing was sent out from this bore") : `${swarm.sidetracks.length} ${swarm.sidetracks.length == 1 ? "sidetrack" : "sidetracks"} from ${swarm.open ? "this bore" : swarm.rootTitle}, over ${swarm.rootTurns} ${swarm.rootTurns == 1 ? "turn" : "turns"}`))
+        column gap=0 id="paper-at-swarm" scroll-margin-top=18 testId="paper-swarm-open"
+          PaperHead(name="swarm", facts=(swarm.sidetracks.length == 0 ? (swarm.spawned > 0 ? `${swarm.spawned} ${swarm.spawned == 1 ? "agent was" : "agents were"} sent from this bore; none of their conversations are linked here` : "no sidetracks: nothing was sent out from this bore") : `${swarm.sidetracks.length} ${swarm.sidetracks.length == 1 ? "sidetrack" : "sidetracks"} from ${swarm.open ? "this bore" : swarm.rootTitle}, over ${swarm.rootTurns} ${swarm.rootTurns == 1 ? "turn" : "turns"}`), wide=wide)
+          if swarm.sidetracks.length > 0
+            row align-items="center" column-gap=14 row-gap=8 flex-wrap="wrap" padding="8px 2px 0 0" min-width=0
+              text swarmSums(swarm) class=Fact font-size=11.5 color="ink" flex="1 1 auto" testId="swarm-sums"
+              if swarm.sidetracks.length > 1
+                row gap=4 align-items="center" flex="none" role="group" aria-label="Order the sidetracks"
+                  KeySwitch(label="time", said="Put them by when they were sent", tip="", tid="swarm-by-time", on=(order == "time"), still=still, press=by("time"))
+                  KeySwitch(label="cost", said="Put the dearest first", tip="", tid="swarm-by-cost", on=(order == "cost"), still=still, press=by("cost"))
+                  KeySwitch(label="failures", said="Put those with the most failed calls first", tip="", tid="swarm-by-failures", on=(order == "failures"), still=still, press=by("failures"))
           row gap=18 align-items="flex-start" min-width=0
-            if swarm.sidetracks.length > 0
+            if wide and swarm.sidetracks.length > 0
               view flex="none" position="relative" width=168 height=168 margin="10px 0 0" aria-hidden=true testId="swarm-bore"
                 svg position="absolute" top=0 left=0 width=168 height=168 viewBox="0 0 168 168"
                   path d="M30.5 10V158" fill="none" stroke="ink" stroke-width=2
@@ -309,7 +329,7 @@ component Papers
                 for s in swarm.sent.filter(s => s.stamp) key=s.turn
                   text `${s.count}` class=Stamp color="ink" position="absolute" top=(s.y - 6.5) left=s.x
             column flex=1 min-width=0
-              for s in swarm.sidetracks key=s.id
+              for s, i in inOrder(swarm.sidetracks, order).slice(0, laid) key=s.id
                 link href=`/c/${s.id}${query}` display="flex" align-items="center" gap=10 height=30 border-bottom="1px solid var(--line.soft)" min-width=0
                   text-decoration="none" color="ink" testId=`sidetrack-${s.id}`
                   :hover
@@ -317,11 +337,28 @@ component Papers
                   text (s.turn >= 0 ? `turn ${s.turn + 1}` : "before") class=Stamp color=(s.self ? "kept.ink" : "ink.soft") flex="none" width=63
                   row flex="none" color=s.ore
                     Mark(name=s.via, size=12)
-                  if s.agent != ""
-                    text s.agent class=Fact font-size=11 color="ink.soft" flex="none"
-                  text s.title font-size=13.5 color=(s.self ? "kept.ink" : "ink") flex=1 min-width=0 overflow="hidden" text-overflow="ellipsis" white-space="nowrap"
-                  text `${s.turns} ${s.turns == 1 ? "turn" : "turns"}` class=Fact font-size=11 color="ink.soft" flex="none"
+                  // Its type gives way to its name: with no room beside it, it wraps to a line out of sight.
+                  row flex=1 min-width=0 height=18 flex-wrap="wrap" align-items="baseline" column-gap=10 overflow="hidden"
+                    text font-size=13.5 line-height="18px" font-weight=500 color=(s.self ? "kept.ink" : "ink") min-width=0 max-width="100%" overflow="hidden" text-overflow="ellipsis" white-space="nowrap"
+                      text (s.task == "" ? s.title : s.task) testId=`sidetrack-at-${i}`
+                      if s.task != "" and s.title != ""
+                        text `\u{2002}${s.title}` color=(s.self ? "kept.ink" : "ink.soft") font-weight=400
+                    if s.agent != ""
+                      text s.agent class=Tag flex="none" padding="0 4px" border="1px solid var(--ink.faint)" border-radius=2 white-space="nowrap"
+                  if s.failed > 0
+                    Notched(n=s.failed)
+                  if across >= 520
+                    text `${s.turns} ${s.turns == 1 ? "turn" : "turns"}` class=Fact font-size=11 color="ink.soft" flex="none"
                   text s.cost class=Fact font-size=11.5 color="ink" flex="none" width=60 text-align="right"
+              if swarm.sidetracks.length > laid
+                for from in [laid] key=from
+                  view intersect=layMore intersect-margin="900px 0px 900px 0px" height=((swarm.sidetracks.length - from) * 31) testId="sidetracks-to-come"
+
+fn inOrder(rows: SidetrackRow[], order: string): SidetrackRow[] =
+  order == "cost" ? sortBy(rows, s => s.spent, "desc") : order == "failures" ? sortBy(rows, s => s.failed, "desc") : rows
+
+fn swarmSums(s: SwarmView): string =
+  [`${s.tokens} tokens`, s.cost == "" ? "unpriced" : `${s.cost}${s.unpriced == 0 ? "" : `, ${grouped(s.unpriced)} unpriced`}`, s.failed == 0 ? "no failed call" : `${grouped(s.failed)} had a failed call`].join(" · ")
 
 fn filesFacts(status: string, recorded: bool, n: number, sharing: string, shared: number): string =
   status != "ready" ? "the server keeps no record of files" : not recorded ? "not recorded" : `${n} touched (r read, e edited, w written) · ${sharedSaid(sharing, shared)}`

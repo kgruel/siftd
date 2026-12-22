@@ -73,7 +73,7 @@ test('thought passes alone, and a family passes only its own calls', () => {
     ['t0-3', 'said', 0, 0, 'Read it.'],
     ['t0-5', 'fold', 2, 0, '2 tool calls · search.grep · file.edit'],
   ]);
-  expect(ran.turns[0]!.events[1]).toEqual({ key: 't0-1', kind: 'call', family: 'ran', name: 'shell.execute', body: '', count: 2, failed: 0, callId: '', moment: '', matches: 0, match: '' });
+  expect(ran.turns[0]!.events[1]).toEqual({ key: 't0-1', kind: 'call', family: 'ran', name: 'shell.execute', body: '', parts: [], count: 2, failed: 0, callId: '', moment: '', matches: 0, match: '' });
 });
 
 test('calls passes every call; failed passes only failures', () => {

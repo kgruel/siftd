@@ -23,6 +23,15 @@ const CORPUS: Fixture[] = [
   { id: '01E', harness: 'codex_cli', workspace: '/home/ada/code/archive', model: 'gpt-6.2-astra', started_at: '2026-11-16T09:00:00Z', prompts: 0, tokens: 90_000, cost: 0.1, tags: [], opening: '', reply: 'Indexed nothing new.' },
 ];
 
+/** 01A as a session of a bigger swarm (`/__kin`): two more agents of its own, one with failed calls; and what its last turn then does and says. */
+const KIN: Fixture[] = [
+  { id: 'K01', harness: 'claude_code', workspace: '/home/ada/code/siftd', model: 'claude-opus-5-5', started_at: '2026-11-20T10:05:00Z', prompts: 1, tokens: 2_000_000, cost: 3, tags: [], parent: '01A', agent_type: 'workflow-subagent', agent_description: 'find:docs', opening: 'You are one of a survey. Read every page of the docs and say what is stale.', reply: 'Two pages are stale.' },
+  { id: 'K02', harness: 'claude_code', workspace: '/home/ada/code/siftd', model: 'claude-opus-5-5', started_at: '2026-11-20T12:10:00Z', prompts: 1, tokens: 1_000_000, cost: 5, tags: [], parent: '01A', agent_type: 'workflow-subagent', agent_description: 'critic', opening: 'You are one of a survey. Read what the others found and say what is wrong with it.', reply: 'One finding does not stand.\n\n| page | what is said of it |\n|---|---|\n| `guide.md` | stale |\n| index.md | **sound**, whatever K01 says |\n\nThe rest does.' },
+];
+/** Any number more of them, each begun a second after the last. */
+const more = (n: number): Fixture[] => Array.from({ length: n }, (_, i) => ({ ...KIN[1]!, id: `K${100 + i}`, started_at: new Date(Date.parse(KIN[1]!.started_at) + 1000 * (i + 1)).toISOString(), agent_description: `verify:${i + 1}`, cost: 0.01 }));
+let sent: Fixture[] = [];
+
 let EXTRA: Fixture[] = [];
 const MODELS: [string, string][] = [['claude_code', 'claude-opus-5-5'], ['claude_code', 'claude-opus-5-5'], ['codex_cli', 'gpt-6.2-astra'], ['antigravity_cli', 'gemini-4-neon'], ['codex_cli', 'gpt-6.2-astra']];
 function extras(n: number): Fixture[] {
@@ -43,7 +52,7 @@ const batch = (n: number): Fixture[] => Array.from({ length: n }, (_, i) => ({
   prompts: 1, tokens: 40_000, cost: 0.2, tags: [], opening: `Read the assignment for this shard and answer it in JSON, one object a line: ${i}`, reply: 'Answered.',
 }));
 
-interface Call { id: string; name: string; status: string; input: object; result: object; stdout?: string }
+interface Call { id: string; name: string; status: string; input: object; result: object; stdout?: string; agent?: string }
 interface Turn { prompt: string | null; thinking: string; calls: Call[]; text: string }
 
 const TURNS: Record<string, number> = { '01A': 3, '01C': 2 };
@@ -64,11 +73,15 @@ function turnsOf(c: Fixture): Turn[] {
       call(0, 'shell.execute', { command: 'pytest tests/test_migration.py' }, 'FAILED tests/test_migration.py::test_backup', 'error'),
       call(1, 'search.grep', { pattern: 'backup_path', path: 'src' }, 'src/migrate.py:12: backup_path'),
     ];
-    else if (c.id === '01A' && t === 2) calls = [call(0, 'file.edit', { file_path: 'src/migrate.py', old_string: 'a', new_string: 'b' }, 'edited')];
+    else if (c.id === '01A' && t === 2) calls = [
+      call(0, 'file.edit', { file_path: 'src/migrate.py', old_string: 'a', new_string: 'b' }, 'edited'),
+      ...(sent.length > 0 ? [{ ...call(1, 'task.spawn', { description: 'critic' }, 'agentId: K02'), agent: 'K02' }, call(2, 'task.spawn', { description: 'Sweep the attic' }, 'Swept.')] : []),
+    ];
     else if (c.id === '01C') calls = [
       call(0, 'file.read', { file_path: 'room.svg' }, '<svg/>'),
       call(1, 'file.read', { file_path: 'lamp.svg' }, '<svg/>'),
     ];
+    if (c.id === 'K01') calls = calls.map((k, i) => (i < 2 ? { ...k, status: 'error' } : k));
     return {
       prompt: t === 0 ? c.first ?? (c.opening || null) : `Follow-up question ${t + 1}.`,
       thinking: c.id === '01A' && t === 0 ? 'The migration touches the backup path; check it first.' : '',
@@ -85,7 +98,7 @@ function narrativeOf(c: Fixture, turn: Turn, t: number, thinking: boolean, conte
   const block = (type: string, body: object) => out.push({ type, ...body, event_id: `${c.id}R${t}`, block_id: `${c.id}B${t}-${out.length}` });
   if (thinking && turn.thinking) block('thinking', { content: turn.thinking });
   if (content) {
-    for (const k of turn.calls) block('tool_call', { name: k.name, count: 1, status: k.status, input: JSON.stringify(k.input), result: JSON.stringify(k.result), tool_call_id: k.id });
+    for (const k of turn.calls) block('tool_call', { name: k.name, count: 1, status: k.status, input: JSON.stringify(k.input), result: JSON.stringify(k.result), tool_call_id: k.id, ...(k.agent ? { agent_id: k.agent } : {}) });
   } else {
     for (let i = 0; i < turn.calls.length;) {
       let j = i;
@@ -353,6 +366,15 @@ Bun.serve({ hostname: '127.0.0.1', port: PORT, idleTimeout: 255, routes: {
     if (typeof body?.on !== 'boolean') return send({ error: 'on must be true or false' }, 400);
     TURNS['01A'] = body.on ? 30 : 3;
     return send({ turns: TURNS['01A'] });
+  },
+  '/__kin': async (req) => {
+    if (req.method !== 'POST') return send({ error: 'method not allowed' }, 405);
+    const body: any = await req.json().catch(() => undefined);
+    if (typeof body?.on !== 'boolean') return send({ error: 'on must be true or false' }, 400);
+    if (sent.length > 0) CORPUS.splice(CORPUS.indexOf(sent[0]!), sent.length);
+    sent = body.on ? [...KIN, ...more(Number(body.more ?? 0))] : [];
+    CORPUS.push(...sent);
+    return send({ sent: sent.length });
   },
   '/api/v1/conversations/:id': async (req) => {
     const c = find(req.params.id), q = new URL(req.url).searchParams;
