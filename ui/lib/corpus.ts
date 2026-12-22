@@ -4,6 +4,7 @@ import { askAtlas } from './atlas/mesh';
 import { liveIds } from './live';
 import { cleanOpening } from './opening';
 import { forgetSearches, ftsQuery, matching, nearTo, typedSoFar, type Near } from './search';
+import { ofFile, touching } from './touched';
 import type { Usage } from './economy';
 import { bearerFor, mend, settled } from './auth';
 
@@ -322,6 +323,9 @@ export async function sifted(stack: string, draft: string, epoch: number, offset
     }
     if (spec.kind === 'near' && m < committed.length) {
       try { const near = await nearTo(spec.value); return { found: new Set(near.ids), failed: false, near }; } catch { return { found: null, failed: true, near: null }; }
+    }
+    if (ofFile(spec)) {
+      try { const { ids } = await touching(spec); spec.unnamed = spec.value === '' || (m >= committed.length && ids.size === 0); return { found: ids, failed: false, near: null }; } catch { return { found: null, failed: true, near: null }; }
     }
     const words = m < committed.length ? spec.value : typedSoFar(spec.value);
     if (spec.kind !== 'text' || ftsQuery(words) === '') return { found: null, failed: false, near: null };

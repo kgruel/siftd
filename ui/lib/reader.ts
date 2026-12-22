@@ -4,6 +4,7 @@ import { toTranscript, wantsCalls, COMMAND_KEYS, normKey, argv } from './transcr
 import { harnessMark, vendorOf } from './marks';
 import { findLively, getLively, liveTitle, onGrown } from './live';
 import { momentKey, passageIn, soughtIn, type Sought } from './search';
+import { fileToken } from './touched';
 import { compact, dollars, longWhen } from './format';
 
 export interface Deps {
@@ -134,6 +135,15 @@ export function outputText(result: string, attributes: any): string {
   if (streams.length > 0) return streams.join('\n');
   if (text !== undefined || value === null) return '';
   return typeof value === 'object' ? keyValueLines(value).join('\n') : result;
+}
+
+/** The mesh of the file a call was given; '' for a call on none, and for a path that is not plainly one (`../x`). siftd records the paths of these tools alone. */
+export function fileOf(name: string, input: string): string {
+  if (!/^(?:file\.(?:read|edit|write)|(?:read|edit|write)_file)$/.test(name)) return '';
+  const given = parse(input) as Record<string, unknown> | null | undefined;
+  const path = ['file_path', 'path', 'Path'].map((k) => given?.[k]).find((v): v is string => typeof v === 'string' && v.trim() !== '');
+  const plain = (path ?? '').trim().replace(/^(?:\.\/)+/, '').replace(/\/+$/, '');
+  return plain.split('/').some((part) => part === '..' || part === '.') ? '' : fileToken(plain);
 }
 
 /** `340 ms`, `2.4 s`, `1 m 12 s`; '' when unknown. */
@@ -269,6 +279,7 @@ export function makeReader(deps: Deps) {
       took: took(r.timestamp, r.completedAt),
       skipped: out.skipped,
       cut: out.cut,
+      file: fileOf(r.name, r.input),
     };
   };
 

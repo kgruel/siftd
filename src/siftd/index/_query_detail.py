@@ -7,6 +7,7 @@ import json
 import re
 import shlex
 import sqlite3
+from collections import Counter
 from collections.abc import Collection, Iterable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -17,12 +18,14 @@ from ftsvec import match_units, parse_query
 from harnesslog.tree import CONTAINMENT_KINDS
 
 from siftd.index._db import owner_sql, owns_sql
+from siftd.index._files import calls_on, files_sql
 from siftd.index._rules import (
     extract_text,
     extract_thinking,
     extract_tool_result,
     extract_tool_use_id,
     injected_line,
+    reading_place,
     unrecorded_file_note,
 )
 from siftd.index.schema import open_staging_index
@@ -426,6 +429,7 @@ class _Moment(NamedTuple):
 
     event_id: str
     turn: int
+    place: int
     kind: str  # prompt | response | thinking | tool_call
     text: str
 
@@ -468,16 +472,18 @@ def _moments(conn: sqlite3.Connection, sess_id: str) -> list[_Moment]:
         thinking.setdefault(str(r["event_id"]), []).append(extract_thinking(r["content"]))
     out: list[_Moment] = []
     for ev in conn.execute(
-        "SELECT id, kind, turn, tool_input, tool_result FROM events WHERE session_id = ? ORDER BY turn, seq", (sess_id,)
+        "SELECT id, kind, turn, seq, tool_input, tool_result FROM events WHERE session_id = ? ORDER BY turn, seq",
+        (sess_id,),
     ):
-        eid, turn, kind = str(ev["id"]), int(ev["turn"]), str(ev["kind"])
+        eid, turn, kind, place = str(ev["id"]), int(ev["turn"]), str(ev["kind"]), reading_place(int(ev["seq"]))
         if eid in thinking:
-            out.append(_Moment(eid, turn, "thinking", "\n".join(thinking[eid])))
+            thought = reading_place(int(ev["seq"]), thinking=True)
+            out.append(_Moment(eid, turn, thought, "thinking", "\n".join(thinking[eid])))
         if eid in spoken:
-            out.append(_Moment(eid, turn, kind, spoken[eid]))
+            out.append(_Moment(eid, turn, place, kind, spoken[eid]))
         if kind == "tool_call":
             said = "\n".join([*_leaves(ev["tool_input"]), *_leaves(ev["tool_result"])])
-            out.append(_Moment(eid, turn, kind, said[:MOMENT_CHARS]))
+            out.append(_Moment(eid, turn, place, kind, said[:MOMENT_CHARS]))
     return out
 
 
@@ -518,14 +524,14 @@ def find_moments(conn: sqlite3.Connection, sess_id: str, q: str) -> tuple[list[d
             "SELECT rowid, highlight(said, 0, ?, ?) AS marked FROM said WHERE said MATCH ? ORDER BY rowid",
             (_MARK, _UNMARK, match),
         ):
-            m = moments[at := int(r["rowid"])]
+            m = moments[int(r["rowid"])]
             rows.append(
                 {
                     "conversation_id": sess_id,
                     "event_id": m.event_id,
                     "turn_index": m.turn,
                     "kind": m.kind,
-                    "ordinal": at,
+                    "ordinal": m.place,
                 }
             )
             words.update(" ".join(_TOKENS.findall(w)).lower() for w in _MARKED.findall(r["marked"]))
@@ -661,9 +667,18 @@ def build_event_detail(conn: sqlite3.Connection, event_row: sqlite3.Row, *, neig
 
 
 def build_conversation_files(
-    conn: sqlite3.Connection, session_row: sqlite3.Row, *, owner: str | None = None
+    conn: sqlite3.Connection,
+    session_row: sqlite3.Row,
+    *,
+    owner: str | None = None,
+    name: str | None = None,
+    wrote: bool = False,
 ) -> dict[str, Any]:
-    """Build the ``GET /api/v1/conversations/{id}/files`` payload."""
+    """Build the ``GET /api/v1/conversations/{id}/files`` payload.
+
+    With ``name`` it is about the files that means (:func:`siftd.index._files.files_sql`), and each of them carries the
+    calls that touched it, for a reader to go to.
+    """
     sess_id, harness = str(session_row["id"]), session_row["harness"]
     if not bool(session_row["files_recorded"]):
         raw = conn.execute(
@@ -690,24 +705,17 @@ def build_conversation_files(
                 "unnamed_file_calls": unnamed_n,
             },
         }
+    named, named_params = files_sql(name, wrote=wrote) if name else ("1", ())
     file_rows = conn.execute(
         (
             "SELECT path, basename, reads, edits, writes, turns_json, first_at, last_at FROM session_files WHERE "
-            "session_id = ? ORDER BY path"
+            f"session_id = ? AND {named} ORDER BY path"
         ),
-        (sess_id,),
+        (sess_id, *named_params),
     ).fetchall()
-    files = [
-        {
-            "path": f["path"],
-            "basename": f["basename"],
-            "ops": {"r": int(f["reads"]), "e": int(f["edits"]), "w": int(f["writes"])},
-            "turns": json.loads(f["turns_json"]),
-            "first_at": f["first_at"],
-            "last_at": f["last_at"],
-        }
-        for f in file_rows
-    ]
+    paths = [str(f["path"]) for f in file_rows]
+    calls = calls_on(conn, session_row, paths, wrote=wrote) if name else {}
+    others: Counter[str] = Counter()
     shared: list[dict[str, Any]] = []
     if file_rows:
         own_c, own_p = owns_sql("sf.session_id", owner)
@@ -718,9 +726,10 @@ def build_conversation_files(
                 f"json_each(?)) AND sf.session_id != ?{f' AND {own_c}' if own_c else ''} ORDER BY sf.session_id, "
                 "sf.path"
             ),
-            (json.dumps([str(f["path"]) for f in file_rows]), sess_id, *own_p),
+            (json.dumps(paths), sess_id, *own_p),
         ):
             oid = str(row["session_id"])
+            others[str(row["path"])] += 1
             acc = agg.setdefault(oid, _SharedAcc(oid, str(row["last_at"])))
             acc.files += 1
             if len(acc.paths) < SHARED_PATHS:
@@ -730,6 +739,19 @@ def build_conversation_files(
         ranked.sort(key=lambda x: x.last_at, reverse=True)
         ranked.sort(key=lambda x: x.files, reverse=True)
         shared = [{"id": x.id, "files": x.files, "paths": x.paths, "last_at": x.last_at} for x in ranked[:SHARED_MAX]]
+    files = [
+        {
+            "path": f["path"],
+            "basename": f["basename"],
+            "ops": {"r": int(f["reads"]), "e": int(f["edits"]), "w": int(f["writes"])},
+            "turns": json.loads(f["turns_json"]),
+            "first_at": f["first_at"],
+            "last_at": f["last_at"],
+            "others": others[str(f["path"])],
+            **({"calls": calls[f["path"]]} if name else {}),
+        }
+        for f in file_rows
+    ]
     return {
         "id": sess_id,
         "files": files,

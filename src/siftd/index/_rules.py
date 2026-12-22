@@ -306,6 +306,12 @@ def extract_file_path(input_data: Mapping[str, Any] | None, *, workspace_path: s
     return cleaned if cleaned.startswith("/") else None
 
 
+def reading_place(seq: int, *, thinking: bool = False) -> int:
+    """Where an event stands in its conversation, on one scale for everything a reader can be taken to: a reply's
+    thinking comes right before the reply, whose event it shares."""
+    return 2 * seq + (0 if thinking else 1)
+
+
 def unrecorded_file_note(harness: str | None, shell: int, unnamed: int) -> str:
     ways = [
         *([f"{shell:,} shell command{'s' if shell != 1 else ''}"] if shell else []),
