@@ -1675,6 +1675,7 @@ def test_an_ask_costs_what_its_answer_depends_on(tmp_path: Path, monkeypatch: py
             "economy": _work(monkeypatch, lambda: get_stats_economy(idx, owner=owner)),
             "tags": _work(monkeypatch, lambda: list_tags(idx, owner=owner, visible=activity)),
             "workspaces": _work(monkeypatch, lambda: list_workspaces(idx, owner=owner)),
+            "no session": _work(monkeypatch, lambda: resolve_session_id(idx, "s_nosuchsession", owner=owner)),
         }
 
     def one(idx: Path, owner: str | None) -> dict[str, tuple[int, int]]:

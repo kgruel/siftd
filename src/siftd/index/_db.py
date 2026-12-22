@@ -202,21 +202,24 @@ def resolve_session_row(conn: sqlite3.Connection, ref_or_id: str, *, owner: str 
     """Resolve a session ID, canonical ref, legacy ULID alias, or unique prefix."""
     if not (raw := (ref_or_id or "").strip()):
         return None
-    own_c, own_p = owns_sql("s.id", owner)
+    has_c, has_p = owns_sql("s.id", owner)
+    has_and = f" AND {has_c}" if has_c else ""
+    # The names without an index are looked for among what the owner owns.
+    own_c, own_p = owner_sql("s.id", owner)
     own_and = f" AND {own_c}" if own_c else ""
     for sql, args in (
         # The two names with an index of their own come first: a full id is found without reading the other sessions.
         (
-            f"SELECT s.* FROM sessions s WHERE (s.id = ? OR s.canonical_ref = ?){own_and} ORDER BY s.id LIMIT 1",
-            (raw, raw, *own_p),
+            f"SELECT s.* FROM sessions s WHERE (s.id = ? OR s.canonical_ref = ?){has_and} ORDER BY s.id LIMIT 1",
+            (raw, raw, *has_p),
         ),
         (f"SELECT s.* FROM sessions s WHERE s.external_id = ?{own_and} ORDER BY s.id LIMIT 1", (raw, *own_p)),
         (
             (
-                f"SELECT s.* FROM session_aliases a JOIN sessions s ON s.id = a.session_id WHERE a.alias = ?{own_and} "
+                f"SELECT s.* FROM session_aliases a JOIN sessions s ON s.id = a.session_id WHERE a.alias = ?{has_and} "
                 "LIMIT 1"
             ),
-            (raw, *own_p),
+            (raw, *has_p),
         ),
     ):
         if row := conn.execute(sql, args).fetchone():
