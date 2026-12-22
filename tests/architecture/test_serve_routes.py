@@ -34,6 +34,8 @@ EXPECTED_ROUTES: dict[tuple[str, str], str] = {
     ("GET", "/api/v1/stats"): READ,
     ("GET", "/api/v1/stats/economy"): READ,
     ("GET", "/api/v1/atlas"): READ,
+    ("GET", "/api/v1/live"): READ,
+    ("GET", "/api/v1/live/{id:str}"): READ,
     ("GET", "/api/v1/tags"): READ,
     ("GET", "/api/v1/workspaces"): READ,
     ("GET", "/api/v1/workspaces/{id:str}"): READ,
