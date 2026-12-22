@@ -88,15 +88,15 @@ export function plateHeight(t: Targets, cost: number): number {
   return p.bottom - ((Math.log10(Math.max(0.01, cost)) - p.lo) / (p.hi - p.lo || 1)) * (p.bottom - p.top);
 }
 
-/**
- * A bay's `$X` readout, as table.ts reserves room for it: over the first 72% of the bay from its
- * left and a little more (78 px on the plate), 14 px tall from `readY`. Arcs keep out of it.
- */
+/** What is kept clear right of a readout: an arc that left the crest nearer to it, so further down, would cut its own mound. */
+const READ_AIR = 35;
+/** A bay's `$X` readout and its labs' marks, 14 px tall from `readY`, and the air beside it. Arcs keep out of it. */
 export function readoutBox(t: Targets, m: number): { x0: number; x1: number; y0: number; y1: number } | null {
   const b = t.bays[m];
   if (!b || b.mode === 'none') return null;
   const w = readoutWidths(t)[m] ?? b.x1 - b.x0;
-  return { x0: b.x0, x1: b.x0 + 2 + w + 2, y0: b.readY - 1, y1: b.readY + 15 };
+  const x1 = b.x0 + 2 + w + 2;
+  return { x0: b.x0, x1: Math.max(x1, Math.min(x1 + READ_AIR, b.x1 - 7)), y0: b.readY - 1, y1: b.readY + 15 };
 }
 
 const widthMemo = new WeakMap<Targets, number[]>();

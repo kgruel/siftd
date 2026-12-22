@@ -288,7 +288,7 @@ group('a filter that did not parse still searches its words, flagged odd', () =>
 test('nameplates', () => {
   expect(describe(parseMesh('ws:siftd'))).toEqual({ kind: 'in', value: 'siftd' });
   expect(describe(parseMesh('-in:siftd'))).toEqual({ kind: 'not in', value: 'siftd' });
-  expect(describe(parseMesh('#review'))).toEqual({ kind: 'label', value: 'review' });
+  expect(describe(parseMesh('#review'))).toEqual({ kind: 'tag', value: 'review' });
   expect(describe(parseMesh('via:claude_code'))).toEqual({ kind: 'via', value: 'claude_code' });
   expect(describe(parseMesh('-by:openai'))).toEqual({ kind: 'not by', value: 'openai' });
   expect(describe(parseMesh('model:fable'))).toEqual({ kind: 'model', value: 'fable' });

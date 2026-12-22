@@ -408,6 +408,8 @@ shape Lane
   seq: number
   // Every running session's id, for the rings in the field and for `is:live`.
   marks: string
+  // Those of them that are tagged as set aside, and are not while they run: the sift is asked again when these change.
+  spared: string
   open: LiveOpen
   // The sessions that wait for the person and were not opened since they began to (lib/live.ts, `counted`), the one that
   // has waited least, and the opened ones, kept for the next visit.

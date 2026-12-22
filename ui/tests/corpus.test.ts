@@ -174,7 +174,7 @@ group('nothing on screen goes away for a question', () => {
     siftd([row('a')]);
     seedCorpus(null);
     const frame = look('sqlite|ws:siftd', 0, 1);
-    expect([frame.ready, frame.waits, frame.rows]).toEqual([false, 'pouring', 0]);
+    expect([frame.ready, frame.waits, frame.rows]).toEqual([false, 'loading', 0]);
     expect(frame.meshes.slice(0, 2).map((m) => [m.value, m.state])).toEqual([['sqlite', 'wait'], ['siftd', 'wait']]);
     await pourNews();
     await land('sqlite|ws:siftd');
@@ -187,7 +187,7 @@ group('nothing on screen goes away for a question', () => {
     seedCorpus(null);
     await pourNews();
     const frame = look('sqlite');
-    expect([frame.ready, frame.waits, frame.total, frame.kept, targetsFor(frame.fieldSeq)!.n]).toEqual([false, 'asking', 2, 0, 0]);
+    expect([frame.ready, frame.waits, frame.total, frame.kept, targetsFor(frame.fieldSeq)!.n]).toEqual([false, 'searching', 2, 0, 0]);
     await land('sqlite');
     expect([look('sqlite').ready, look('sqlite').kept]).toEqual([true, 1]);
   });
@@ -202,7 +202,7 @@ group('nothing on screen goes away for a question', () => {
     const landing = land('sqlite');
     const waiting = look('sqlite');
     expect(targetsFor(waiting.fieldSeq)!.stack).toBe('');
-    expect([waiting.waits, waiting.kept, waiting.sought, waiting.meshes[0]!.state, waiting.meshes[0]!.held]).toEqual(['asking', 3, '', 'wait', 0]);
+    expect([waiting.waits, waiting.kept, waiting.sought, waiting.meshes[0]!.state, waiting.meshes[0]!.held]).toEqual(['searching', 3, '', 'wait', 0]);
     expect(look('sqlite|is:subagent').kept).toBe(0);
     letGo();
     await landing;
@@ -235,7 +235,7 @@ group('whatever a sift asks the server', () => {
       let letGo = () => {};
       server.hold = new Promise((go) => { letGo = go; });
       const landing = land(stack, 0, order), waiting = look(stack, 0, 0, order);
-      expect([waiting.ready, waiting.waits, waiting.meshes[0]!.state]).toEqual([true, 'asking', 'wait']);
+      expect([waiting.ready, waiting.waits, waiting.meshes[0]!.state]).toEqual([true, 'searching', 'wait']);
       expect([waiting.kept, waiting.laneSeq, allRows(waiting.listSeq).map((r) => r.id)]).toEqual([before.kept, before.laneSeq, rows]);
       expect(targetsFor(waiting.fieldSeq)!.stack).toBe(targetsFor(before.fieldSeq)!.stack);
       const told = (await Promise.all([land('', 0), Promise.resolve(letGo()), landing]))[2].landed;

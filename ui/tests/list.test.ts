@@ -126,7 +126,7 @@ group('a run', () => {
     for (const id of ['r2', 'r6', 'r11']) setTags(id, ['x']);
     for (const id of ['r0', 'r11']) setTags(id, [...(id === 'r11' ? ['x'] : []), 'y']);
     const rows = async (stack: string) => allRows((await sieve({ stack })).listSeq).map((r) => [r.id, r.swarm, r.swarmOf, r.said]);
-    expect(await rows('#x')).toEqual([['r2', 3, 12, '3 of 12 conversations begun alike, folded']]);
+    expect(await rows('#x')).toEqual([['r2', 3, 12, '3 of a batch of 12 conversations, folded']]);
     expect(await rows('#y')).toEqual([['r11', 0, 0, ''], ['r0', 0, 0, '']]);
   });
 
@@ -135,10 +135,10 @@ group('a run', () => {
     const s = await sieve(), rows = allRows(s.listSeq);
     expect([s.kept, s.gutter]).toEqual([6, true]);
     expect(rows.map((r) => [r.id, r.fold])).toEqual([['r0', 'closed'], ['P', 'open'], ['K', '']]);
-    expect(rows[0]).toMatchObject({ swarm: 4, sum: true, tokens: '4.0k', cost: '$4.00', said: '4 conversations begun alike, folded' });
+    expect(rows[0]).toMatchObject({ swarm: 4, sum: true, tokens: '4.0k', cost: '$4.00', said: 'a batch of 4 conversations, folded' });
     const open = allRows((await sieve({ folds: '+r0' })).listSeq);
     expect(open.map((r) => [r.id, r.child, r.parentAt])).toEqual([['r0', false, -1], ['r1', true, 0], ['r2', true, 0], ['r3', true, 0], ['P', false, -1], ['K', true, 4]]);
-    expect(open[1]).toMatchObject({ run: true, agent: '', said: '2 of 4 begun alike' });
+    expect(open[1]).toMatchObject({ run: true, agent: '', said: '2 of 4 in this batch' });
   });
 });
 

@@ -42,13 +42,13 @@ export function money(n: number): string {
 /**
  * What a bay's readout says of its catch: what the priced part of it cost
  * and its commonest labs, as many marks as the bay's width holds; a sentence of
- * the same for its nameplate; and, for its lift button, where the catch would go.
+ * the same for its nameplate; and, for the key that removes the filter, where the catch would go.
  * An empty bay has no readout; one whose catch is all unpriced reads `–`
  * (unknown cost is never blank).
  */
 export function readoutOf(held: readonly Conversation[], unit: number, routes: { pan: number; to: [string, number][] }): { readout: string; readLabs: string[]; heldSaid: string; liftNote: string } {
   const { cost, priced, top } = catchOf(held);
-  const parts = [routes.pan > 0 ? `${group(routes.pan)} more in the pan` : '', ...routes.to.map(([k, n]) => `${group(n)} held back by ${k}`)].filter((x) => x !== '');
+  const parts = [routes.pan > 0 ? `${group(routes.pan)} more in the pan` : '', ...routes.to.map(([k, n]) => `${k} holds back ${group(n)}`)].filter((x) => x !== '');
   const liftNote = parts.length === 0 ? 'Remove it' : `Remove it: ${parts.join(', ')}`;
   if (held.length === 0) return { readout: '', readLabs: [], heldSaid: '', liftNote };
   const figure = priced === 0 ? '–' : money(cost), room = unit - SCREEN - 2 * READ_PAD;

@@ -345,7 +345,7 @@ component App
   // The meshes Return would stand, known at the letter: the sift follows the draft a moment later.
   resource typed = typed(draft) as shape Typed else empty()
   resource answered = answered(stack, live, ordered, edition) as shape Answered else empty()
-  resource sieve = sift(stack, live, tray, arrange, openId, readFirst, viewport.width, viewport.height, time.utcOffset, unfolded, ordered, edition, answered.landed, (pour.shown > 0 ? 0 : counted)) with time.epochAtZero, (`${stack}|${live}`.includes("is:live") ? lane.marks : "") as shape Sieve else empty()
+  resource sieve = sift(stack, live, tray, arrange, openId, readFirst, viewport.width, viewport.height, time.utcOffset, unfolded, ordered, edition, answered.landed, (pour.shown > 0 ? 0 : counted)) with time.epochAtZero, (`${stack}|${live}`.includes("is:live") ? lane.marks : lane.spared) as shape Sieve else empty()
   resource lane = lane(openId, time.utcOffset) with time.epochAtZero, page.visibilityState, met as shape Lane else empty()
   resource running = running(sieve.laneSeq, laneRows, lane.seq, (laneOver or laneHeld)) as shape Running else empty()
   // Why the rows near the screen are here: asked for the rows that are laid, kept in the data module.
@@ -2240,7 +2240,7 @@ component PanTally
             if not reading and (room >= 2 or weighing)
               text sieve.span color="ink.mute"
         if asideN > 0
-          view flex="none" align-self=(wide ? "center" : "flex-start") padding="2px 2px 2px 0"
+          view flex="none" align-self="flex-start" padding=(wide ? "6px 2px 0 0" : "2px 2px 2px 0")
             AsideKey(n=asideN, more=asideMore, on=asideOn, w=0, still=still, press=toggleAside)
 
 component ShareLine
@@ -2335,8 +2335,8 @@ component Legend
         Wrote(wide=wide, write="$>5  tokens:>1m  turns:>10", keeps="cost more than that at API prices; used more tokens; ran more turns. < is less")
         Wrote(wide=wide, write="-in:bench", keeps="a leading - keeps the others instead")
       column gap=5 padding="12px 0 0" border-top="1.5px solid var(--line.strong)"
-        Wrote(wide=wide, write="a mark in the picture", keeps="is one conversation. Its size is its tokens, its colour the lab. A diamond is a sub-agent; hollow is unpriced; a notch is a failed call")
-        Wrote(wide=wide, write="\u{25c6}22  \u{00d7}24  \u{03a3}", keeps="its swarm, the 22 sub-agents it sent out; a batch, 24 that a program launched alike; a sum over them")
+        Sign(wide=wide, sign="a mark in the picture", keeps="is one conversation. Its size is its tokens, its colour the lab. A diamond is a sub-agent; hollow is unpriced; a notch is a failed call")
+        Sign(wide=wide, sign="\u{25c6}22  \u{00d7}24  \u{03a3}", keeps="its swarm, the 22 sub-agents it sent out; a batch, 24 that a program launched alike; a sum over them")
       column gap=6 padding="12px 0 0" border-top="1.5px solid var(--line.strong)"
         Pressed(wide=wide, keys="return", does="adds what is written; opens the selected row")
         Pressed(wide=wide, keys="tab", does="picks through the suggestions")
@@ -2366,6 +2366,15 @@ component Wrote
     row column-gap=14 row-gap=1 align-items="baseline" flex-wrap=(wide ? "nowrap" : "wrap")
       text write class=Fact font-size=11 color="ink" flex=(wide ? "0 0 12rem" : "0 0 100%") white-space="pre"
       text keeps font-size=12.5 line-height=1.35 color="ink.soft" flex=1 min-width=0
+
+// What a sign on the page means, set as what is written is.
+component Sign
+  props
+    wide: bool
+    sign: string
+    keeps: string
+  view
+    Wrote(wide=wide, write=sign, keeps=keeps)
 
 component Pressed
   props

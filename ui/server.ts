@@ -52,6 +52,12 @@ const batch = (n: number): Fixture[] => Array.from({ length: n }, (_, i) => ({
   prompts: 1, tokens: 40_000, cost: 0.2, tags: [], opening: `Read the assignment for this shard and answer it in JSON, one object a line: ${i}`, reply: 'Answered.',
 }));
 
+/** `n` conversations siftd tagged as noise (lib/mesh.ts ASIDE_TAGS): a harness's warm-ups, and the last of three or more a prompt that got no reply. */
+const noise = (n: number): Fixture[] => Array.from({ length: n }, (_, i) => ({
+  id: `N${String(i).padStart(2, '0')}`, harness: 'claude_code', workspace: '/home/ada/code/siftd', model: 'claude-haiku-4-5', started_at: new Date(Date.parse('2026-11-24T10:00:00Z') + i * 3_600_000).toISOString().replace('.000Z', 'Z'),
+  prompts: 1, tokens: 900, cost: 0.001, tags: [i > 1 && i === n - 1 ? 'siftd:unanswered' : 'siftd:warmup'], opening: i > 1 && i === n - 1 ? 'Reply with the single word: ok' : 'Warmup', reply: 'Ready to help with sqlite.',
+}));
+
 interface Call { id: string; name: string; status: string; input: object; result: object; stdout?: string; agent?: string }
 interface Turn { prompt: string | null; thinking: string; calls: Call[]; text: string }
 
@@ -357,7 +363,7 @@ Bun.serve({ hostname: '127.0.0.1', port: PORT, idleTimeout: 255, routes: {
     const body: any = await req.json().catch(() => undefined);
     const n = Number(body?.n);
     if (!Number.isInteger(n) || n < 0 || n > 5000) return send({ error: 'n must be a whole number from 0 to 5000' }, 400);
-    EXTRA = [...extras(n), ...batch(Number(body?.run ?? 0))];
+    EXTRA = [...extras(n), ...batch(Number(body?.run ?? 0)), ...noise(Number(body?.aside ?? 0))];
     return send({ extra: EXTRA.length });
   },
   '/__long': async (req) => {

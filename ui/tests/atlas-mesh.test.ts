@@ -20,9 +20,9 @@ test('a place and a claim are one token each, read back as they were written; an
   }
   expect(readAtlasToken(`${Array.from({ length: 2 * (CLAIM_MAX + 1) }, (_, i) => i).join(',')}@5f1c9a`)).toBeNull();
   const place = parseMesh('atlas:c7@5f1c9a');
-  expect([place.kind, place.negate, plateWords(place)]).toEqual(['atlas', false, { kind: 'in', value: 'a place on the sheet' }]);
+  expect([place.kind, place.negate, plateWords(place)]).toEqual(['atlas', false, { kind: 'in', value: 'a place on the map' }]);
   const claim = parseMesh('-atlas:1,2,3,4,5,6@5f1c9a');
-  expect([claim.kind, claim.negate, plateWords(claim)]).toEqual(['atlas', true, { kind: 'outside claim', value: 'a claim on the sheet' }]);
+  expect([claim.kind, claim.negate, plateWords(claim)]).toEqual(['atlas', true, { kind: 'outside area', value: 'on the map' }]);
   const odd = parseMesh('atlas:banana');
   expect([odd.kind, odd.kind === 'text' && odd.odd]).toEqual(['text', true]);
   expect(looksLikeFilter('atlas:')).toBe(true);
@@ -74,23 +74,23 @@ test('end to end: a place stands as a mesh, keeps its members, is named on its p
   expect(s.failed).toEqual([false]);
   expect(plateOf(s.specs[0]!)).toEqual({ kind: 'in', value: 'siftd / sieve' });
   const b1 = s.all.find((c) => c.id === 'b1')!, z9 = s.all.find((c) => c.id === 'z9')!;
-  expect([whyHeld(s.specs[0]!, b1, 0), whyHeld(s.specs[0]!, z9, 0)]).toEqual(['core / assignment', 'not on the sheet']);
+  expect([whyHeld(s.specs[0]!, b1, 0), whyHeld(s.specs[0]!, z9, 0)]).toEqual(['core / assignment', 'not on the map']);
   const over = await sifted('-atlas:c0@5f1c9a', '', EPOCH, 0);
   expect(ids(over.kept)).toEqual(['b1', 'b2', 'b3', 'z9']);
   expect(plateOf(over.specs[0]!)).toEqual({ kind: 'not in', value: 'siftd / sieve' });
   const claim = await sifted('', 'atlas:700,500,1010,500,1010,700,700,700@5f1c9a', EPOCH, 0);
   expect(ids(claim.kept)).toEqual(['b1', 'b2', 'b3']);
-  expect(plateOf(claim.specs[0]!, { draft: true })).toEqual({ kind: 'claim', value: 'G7 to J10' });
+  expect(plateOf(claim.specs[0]!, { draft: true })).toEqual({ kind: 'area', value: 'G7 to J10' });
 });
 
-test('drawn on another survey: it keeps nothing, turned over or not, and its plate says RESURVEYED', async () => {
+test('drawn on another survey: it keeps nothing, turned over or not, and its plate says the map was redrawn', async () => {
   seedCorpus(corpus());
   seedAtlas(ATLAS_WIRE);
   for (const token of ['atlas:c0@0000aa', '-atlas:c0@0000aa']) {
     const s = await sifted(token, '', EPOCH, 0);
     expect([token, s.kept.length, s.held[0]]).toEqual([token, 0, 7]);
-    expect(plateOf(s.specs[0]!)).toEqual({ kind: 'resurveyed', value: 'a place on an earlier sheet' });
-    expect(whyHeld(s.specs[0]!, s.all[0]!, 0)).toBe('an earlier sheet');
+    expect(plateOf(s.specs[0]!)).toEqual({ kind: 'map redrawn', value: 'a place on an earlier map' });
+    expect(whyHeld(s.specs[0]!, s.all[0]!, 0)).toBe('an earlier map');
   }
   const spec = parseMesh('atlas:1,2,3,4,5,6@0000aa');
   if (spec.kind === 'atlas') spec.resurveyed = true;

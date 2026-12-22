@@ -310,7 +310,7 @@ test('tag applies, removes and updates the caches', async () => {
 
 test('tag refusals are replies, never throws; empty names are not asked', async () => {
   const { reader, posts } = setup(8, { postJson: async () => { throw new Error('no matching entities found'); } });
-  expect(await reader.tag(['c1', '   ', 'apply'])).toEqual({ ok: false, error: 'A label needs a name.' });
+  expect(await reader.tag(['c1', '   ', 'apply'])).toEqual({ ok: false, error: 'A tag needs a name.' });
   expect(posts).toHaveLength(0);
   expect(await reader.tag(['zz', 'x', 'apply'])).toEqual({ ok: false, error: 'no matching entities found' });
   const miss = setup(8, { postJson: async () => ({ results: [{ tag: 'x', status: 'not_found', count: 0 }] }) as any });

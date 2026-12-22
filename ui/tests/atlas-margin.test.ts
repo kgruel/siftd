@@ -16,20 +16,20 @@ const wire = (total: number, empty: number | undefined) => ({
 });
 const viewOf = (body: unknown) => sheetView(toAtlas(body, 1), undefined, null, 1000, 700, -1, -1, 1, '', '', '');
 
-test('empty is not unsurveyed: with nothing pending the empty are said as empty, and siftd rebuild is not asked for', () => {
+test('empty is not waiting: with nothing pending the empty are said as empty, and siftd rebuild is not asked for', () => {
   const a = toAtlas(wire(6 + 590, 590), 1);
   expect(a.empty).toBe(590);
-  expect(tallyOf(a)).toEqual({ pending: 0, empty: 590, surveyed: '6 SURVEYED' });
+  expect(tallyOf(a)).toEqual({ pending: 0, empty: 590 });
   const v = viewOf(wire(6 + 590, 590));
-  expect([v.unsurveyed, v.empty, v.surveyed, v.indexed]).toEqual([0, 590, '6 SURVEYED', 6]);
+  expect([v.unsurveyed, v.empty, v.indexed]).toEqual([0, 590, 6]);
 });
 
-test('some pending: N not yet surveyed counts the pending only, and the datum leaves the empty out of the whole', () => {
+test('some pending: those not on the map yet are the pending only', () => {
   const a = toAtlas(wire(6 + 12000 + 9000, 12000), 1);
-  expect(tallyOf(a)).toEqual({ pending: 9000, empty: 12000, surveyed: '6 OF 9006 SURVEYED' });
+  expect(tallyOf(a)).toEqual({ pending: 9000, empty: 12000 });
   const v = viewOf(wire(6 + 12000 + 9000, 12000));
-  expect([v.unsurveyed, v.empty, v.surveyed]).toEqual([9000, 12000, '6 OF 9006 SURVEYED']);
-  expect(tallyOf(toAtlas(wire(7, 0), 1))).toEqual({ pending: 1, empty: 0, surveyed: '6 OF 7 SURVEYED' });
+  expect([v.unsurveyed, v.empty]).toEqual([9000, 12000]);
+  expect(tallyOf(toAtlas(wire(7, 0), 1))).toEqual({ pending: 1, empty: 0 });
 });
 
 test('the gazetteer\'s head breaks anywhere inside its own cell, as the term does; the figures stay on line one', () => {
@@ -181,11 +181,11 @@ test('IN VIEW names the place holding the most kept grains at every view, and ke
   expect(monoLines('a'.repeat(70), 11.5, 219)).toBe(3);
 });
 
-test('a server that does not say what is empty is read as none empty; everything surveyed says nothing', () => {
+test('a server that does not say what is empty is read as none empty', () => {
   expect(toAtlas(WIRE, 1).empty).toBe(0);
-  expect(tallyOf(toAtlas(WIRE, 1))).toEqual({ pending: 1, empty: 0, surveyed: '6 OF 7 SURVEYED' });
-  expect(tallyOf(toAtlas(wire(6, undefined), 1))).toEqual({ pending: 0, empty: 0, surveyed: '' });
-  expect(tallyOf(toAtlas(wire(8, 5), 1))).toEqual({ pending: 0, empty: 2, surveyed: '6 SURVEYED' });
+  expect(tallyOf(toAtlas(WIRE, 1))).toEqual({ pending: 1, empty: 0 });
+  expect(tallyOf(toAtlas(wire(6, undefined), 1))).toEqual({ pending: 0, empty: 0 });
+  expect(tallyOf(toAtlas(wire(8, 5), 1))).toEqual({ pending: 0, empty: 2 });
   const none = viewOf({ status: 'no_index', hint: 'siftd rebuild', index: { conversations_total: 9, conversations_empty: 3 } });
-  expect([none.unsurveyed, none.empty, none.surveyed]).toEqual([0, 0, '']);
+  expect([none.unsurveyed, none.empty]).toEqual([0, 0]);
 });

@@ -109,15 +109,14 @@ group('a bay\'s readout', () => {
     return list;
   };
 
-  test('is what the priced of the catch cost, `–` when none is priced, nothing when nothing is held; one format across a stage, `held` only where every bay has room for it', async () => {
+  test('is what the priced of the catch cost, `–` when none is priced, nothing when nothing is held, and the same in a narrow bay', async () => {
     const list = [...range(0, 3).map(() => conv({ vendor: 'google', cost: null })), conv({ name: 'beta', cost: 12_900 }), conv({ name: 'beta', cost: 0.6 }), conv({ name: 'beta', cost: null }), conv({ name: 'alpha', harness: 'codex_cli', cost: 3 }), conv({ name: 'alpha' })];
     seedCorpus(list);
     const stack = 'by:anthropic|in:alpha|via:claude', said = async (width: number) => (await sieve({ stack, width })).meshes.filter((m) => !m.slot).map((m) => m.readout);
-    expect(await said(1440)).toEqual(['– held', '$13k held', '$3.00 held']);
-    expect(await said(900)).toEqual(['–', '$13k', '$3.00']);
+    for (const width of [1440, 900]) expect([width, await said(width)]).toEqual([width, ['–', '$13k', '$3.00']]);
     expect((await sieve({ stack: 'by:anthropic|by:anthropic' })).meshes[1]!.readout).toBe('');
     seed(30, (i) => (i % 2 ? 0.25 : 1.5));
-    expect((await sieve({ stack: '-in:ws1' })).meshes[0]!.readout).toBe('$3.75 held'); // 1, 8, 15, 22 and 29 are ws1's: three at $0.25 and two at $1.50.
+    expect((await sieve({ stack: '-in:ws1' })).meshes[0]!.readout).toBe('$3.75'); // 1, 8, 15, 22 and 29 are ws1's: three at $0.25 and two at $1.50.
   });
 
   test('keeps inside its bay, under the nameplate, and no grain of the catch crosses it, however wide it is', async () => {

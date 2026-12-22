@@ -16,7 +16,7 @@ import { baseName, calledOf, conversationNow, findConversation, getJson, Refusal
 import { compact } from './format';
 import { S } from './field/sim';
 import { harnessMark } from './marks';
-import { parseMesh, passes } from './mesh';
+import { parseMesh, passes, taggedAside } from './mesh';
 import { plainPassage } from './search';
 import { harnessKey } from './table';
 
@@ -70,7 +70,7 @@ const MET = 40;
 
 const NO_OPEN: Open = { id: '', rev: '', state: '', word: '', tool: '', note: '', since: '', agents: [] };
 const NO_NEXT: Lane['next'] = { id: '', title: '', turns: 0 };
-const UNKNOWN: Lane = { off: false, known: false, lost: false, seq: 0, marks: '', open: NO_OPEN, waiting: 0, next: NO_NEXT, met: '' };
+const UNKNOWN: Lane = { off: false, known: false, lost: false, seq: 0, marks: '', spared: '', open: NO_OPEN, waiting: 0, next: NO_NEXT, met: '' };
 const NOTHING: Running = { lines: [], turn: 0, working: 0, quiet: 0, grew: 0, done: 0, held: 0 };
 /** The place of a line that left, kept until the list is drawn again: it has no state. */
 const BLANK: Line = { id: '', state: '', word: '', since: '', via: '', viaName: '', title: '', workspace: '', tool: '', note: '', child: false, agents: [], agentsMore: 0, agentsSaid: '', turns: 0, tokens: '', said: '' };
@@ -325,12 +325,13 @@ export function makeLive(deps: Deps) {
     // What is open in front of the person is not waiting to be found.
     const open = page === 'hidden' ? undefined : waits.get(openId);
     if (open) open.met = true;
-    const { rows } = board, waiting = off ? [] : counted(waits, epoch), met = metOf(waits);
-    const key = off ? 'off' : JSON.stringify([openId, lost, board.key, waiting.map((w) => w.id), met]);
+    const { rows } = board, spared = rows.filter((r) => { const c = deps.conversationNow(r.id); return c !== undefined && taggedAside(c); }).map((r) => r.id).sort().join(' ');
+    const waiting = off ? [] : counted(waits, epoch), met = metOf(waits);
+    const key = off ? 'off' : JSON.stringify([openId, lost, board.key, spared, waiting.map((w) => w.id), met]);
     if (last?.key !== key) {
       const next = waiting[0] && seen.get(waiting[0].id);
       last = { key, args, page, lane: {
-        off, known: true, lost, seq: (last?.lane.seq ?? 0) + 1, marks: rows.map((r) => r.id).sort().join(' '), open: openOf(openId, rows),
+        off, known: true, lost, seq: (last?.lane.seq ?? 0) + 1, marks: rows.map((r) => r.id).sort().join(' '), spared, open: openOf(openId, rows),
         waiting: waiting.length, next: next ? { id: next.id, title: nameOf(next), turns: next.turns } : NO_NEXT, met,
       } };
     }
