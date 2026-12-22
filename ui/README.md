@@ -391,14 +391,15 @@ conversations.
   browser. `SIFTD_API` is unset in a real build; the journeys set it to their stand-in, which is
   why `./dev ui` unsets it before building.
 - **One conversation has one name.** The server gives it (`conversation_title`,
-  `src/siftd/index/_rules.py`): the name a person gave it, else the harness's, else its opening
-  when that says something, else the task its parent gave it. Everything that names one goes
-  through `calledOf`, which falls back to its agent's type, then its project;
-  `tests/called.test.ts` has every surface that does. One place differs on purpose: beside the
-  session that sent it an agent goes by its task, because a title is often the first words of a
-  long brief. `WAITS FOR` and the keys at the reader's foot say the task alone (`agentName`,
-  `lib/live.ts`); a row under its session, in the list and in the `SWARM` `paper`, says the task,
-  then the title (`sentAs`, `lib/columns.ts`), and its type only where both leave room.
+  `src/siftd/index/_rules.py`): the name a person gave it, else the harness's, else the task its parent gave
+  it, else what its opening is called: its heading when it opens with one, else its first words,
+  without Markdown's marks or a wrapper round them. Everything that names one goes through
+  `calledOf`, which falls back to its agent's type, then its project; `tests/called.test.ts` has
+  every surface that does. Beside the session that sent it an agent goes by its task, which is
+  its title too unless the harness gave it another: `WAITS FOR` and the keys at the reader's foot
+  say the task alone (`agentName`, `lib/live.ts`); a row under its session, in the list and in the
+  `SWARM` `paper`, says the task, then such a title (`sentAs`, `lib/columns.ts`), and its type only
+  where both leave room.
 - **One project has one name, and siftd gives it** (`project` beside every `workspace`,
   `Conversation.name` here). The page names no folder by its path. The full path is in the
   reader's head, on hover, and in a `tray`.

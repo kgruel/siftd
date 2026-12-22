@@ -73,6 +73,7 @@ from siftd.index._rules import (
     format_utc_z,
     heard,
     is_derivative_tool_call,
+    opening_line,
     opening_of,
     parse_date_bound,
     parse_model_name,
@@ -81,7 +82,6 @@ from siftd.index._rules import (
     safe_utc_z,
     shell_tag_for_call,
     to_utc,
-    told,
     unrecorded_file_note,
 )
 from siftd.index.changes import (
@@ -491,21 +491,88 @@ def test_a_conversation_opens_with_the_first_prompt_that_says_what_it_is_about()
         ("<command-name>/review</command-name><command-args>the adapter</command-args>", "/review the adapter"),
         ('<div class="x"> why does this\n wrap?', '<div class="x"> why does this wrap?'),
         ("<ide_opened_file>The user opened a.py</ide_opened_file> Fix it", "Fix it"),
-        ("Implement the following plan:\n\n# The pour\n\n## Context", "The pour ## Context"),
+        ("Implement the following plan:\n\n# The pour\n\n## Context", "The pour\n# The pour ## Context"),
         ('<teammate-message teammate_id="lead" summary="Clear the frictions"> You are', "Clear the frictions"),
+        (
+            '<teammate-message teammate_id="lead">\n{"taskId":"4","subject":"Map the \\"adapters\\""}',
+            'Map the "adapters"',
+        ),
+        ('{\n  "file": "/x/a.md",\n  "frontmatter": {"name": "", "title": "Small\\nqueries"}', "Small queries"),
+        ("<user_action> <action>review</action> <results>\nThe lock holds.", "The lock holds."),
     ]:
         assert (opening_of([text]), opening_of([*_NOBODY[1:], text, "And then this"])) == (said, said), text
-    assert opening_of(_NOBODY) == ""
-    assert opening_of(["Warmup"] * OPENING_TEXTS + ["Fix it"]) == ""
+    assert opening_of([text for text in _NOBODY if text != "Warmup"]) == ""
+    assert opening_of(["/clear"] * OPENING_TEXTS + ["Fix it"]) == ""
     assert opening_of(["word " * 90]) == cut_line("word " * 90, OPENING_CHARS)
-    assert all(told(opening_of([text])) == opening_of([text]) for text in ("Fix it", *_NOBODY))
+
+
+# A prompt, and what a person would call the conversation it opens.
+_CALLED = [
+    ("# Pour the slab\n\nYou are a mason.", "Pour the slab"),
+    ("### Pour **the** `slab`\n- now", "Pour the slab"),
+    ("Pour the slab.\n\n# Why\nBecause", "Pour the slab. # Why Because"),  # Prose has no heading to stop at.
+    ("#hashtags are not headings\nat all", "#hashtags are not headings at all"),
+    ("# Task\nName: fix/slab\nTitle: Pour the slab\nBranch: b\n\n## Description\nTitle: no", "Pour the slab"),
+    ("# Task\nPour it\n\nTitle: no", "Task"),
+    ("## Shared context\nA\n### Notes\n```sh\n## a comment\n```\n## Pour the slab\nB", "Pour the slab"),
+    ("# Eval Context\n\nBe brief.", "Eval Context"),
+    ('<pasted_content id="5b6e">\nPour the slab\n</pasted_content>', "Pour the slab"),
+    ("<objective>\nPour the slab.\n\nPurpose: a floor", "Pour the slab. Purpose: a floor"),
+    ('<experiment vertex="x">\n\n<config>\n  <goal>Pour the slab</goal>\n  <n/>', "Pour the slab"),
+    ('<skill name="slab" location="/x">\nRelative to /x.\n\n# Slab pouring\n\nHow', "Slab pouring"),
+    ("> **Pour** [the slab](https://x.y/z) in `a_b` and __init__.py", "Pour the slab in a_b and __init__.py"),
+    ("Pour src/**/*.py and lib/**", "Pour src/**/*.py and lib/**"),
+    ("Run this:\n```bash\npour --slab\n```", "Run this: pour --slab"),
+    ("```\n```", "``` ```"),  # Nothing but marks: they are what there is.
+    ("You are a mason. Pour the slab.", "You are a mason. Pour the slab."),
+    ("Warmup", "Warmup"),
+    ("Base directory for this skill: /x/skills/slab\n\n# Slab pouring\n\nHow", "Slab pouring"),
+    ("Base directory for this skill: /x/skills/slab", ""),
+]
+
+
+@pytest.mark.parametrize(("text", "name"), _CALLED)
+def test_a_conversation_is_called_by_its_heading_without_marks_or_wrappers(text: str, name: str) -> None:
+    opening = opening_of([text])
+    assert conversation_title(None, None, opening, None) == name
+    # What it is called takes nothing from how it opens, which is one line and stays the words as they were written.
+    ran = text.startswith("Base directory")
+    assert opening_line(opening) == (name if ran else " ".join(text.split()))
+
+
+@pytest.mark.parametrize(
+    ("models", "called"),
+    [(["<synthetic>"], None), (["<synthetic>", "<synthetic>", "gpt-5"], "gpt-5"), (["gpt-5", None, None], None)],
+)
+def test_a_harness_answering_itself_is_no_model(models: list[str | None], called: str | None) -> None:
+    replies = [Response(timestamp="", content=[ContentBlock("text", {"text": "x"})], model=m) for m in models]
+    folded = fold_conversation(
+        Conversation(
+            external_id="claude_code::m",
+            harness=HarnessInfo("claude_code", "anthropic"),
+            started_at="",
+            prompts=[Prompt(timestamp="", content=[ContentBlock("text", {"text": "Fix it"})], responses=replies)],
+        ),
+        harness="claude_code",
+        harness_source="anthropic",
+        pricing=PricingTable([]),
+    )
+    assert folded.catalog["model"] == called
+    assert [e["model"] for e in folded.events if e["kind"] == "response"] == models  # The log's own word stays there.
+
+
+def test_what_a_harness_ran_names_a_conversation_only_where_nobody_said_a_word() -> None:
+    skill = "Base directory for this skill: /x/skills/slab\n\n# Slab pouring"
+    assert opening_of([skill, "Fix it"]) == opening_of(["Warmup", "Fix it"]) == "Fix it"
+    assert opening_of([skill], ["Fix it"]) == "Slab pouring"
 
 
 def test_a_title_is_what_a_person_would_call_it() -> None:
     assert conversation_title("Mine\n now", "Theirs", "Fix it", "Survey the adapters") == "Mine now"
     assert conversation_title(" ", "Theirs", "Fix it", "Survey the adapters") == "Theirs"
-    assert conversation_title(None, None, "Fix it", "Survey the adapters") == "Fix it"
-    assert conversation_title(None, None, "", "Survey the adapters") == "Survey the adapters"
+    assert conversation_title(None, None, "Fix it", "Survey the\n adapters") == "Survey the adapters"
+    assert conversation_title(None, None, "Fix it", " ") == "Fix it"
+    assert conversation_title(None, None, "The pour\n# The pour ## Why", None) == "The pour"
     assert conversation_title(None, None, "", None) == ""
     assert len(conversation_title(None, None, "word " * 90, None)) <= TITLE_CHARS
 
@@ -1803,7 +1870,7 @@ def test_fold_catalog_describes_the_conversation(case: tuple[Conversation, dict[
     desc = " ".join((conv.attributes.get("agent_description") or "").split())
     assert (cat["agent_type"], cat["agent_description"]) == (
         conv.attributes.get("subagent_type"),
-        cut_line(desc, 200) if desc else None,
+        cut_line(desc, TITLE_CHARS) if desc else None,
     )
 
     responses = [*conv.preamble, *(r for p in conv.prompts for r in p.responses)]
@@ -1970,6 +2037,9 @@ def test_cut_line_fits_and_keeps_a_prefix(text: str, limit: int) -> None:
         assert cut == text
     else:
         assert cut.endswith("…") and text.startswith(cut[:-1]) and cut[:-1] == cut[:-1].rstrip()
+        # Between two words, unless the last of them is more than half of what fits.
+        if " " in text[limit // 2 + 1 : limit - 1] and not text[limit - 1].isspace():
+            assert text[len(cut) - 1].isspace()
     assert cut_line(text) == cut_line(text, OPENING_CHARS)
 
 
@@ -2488,7 +2558,7 @@ def test_source_fingerprint_is_order_independent_and_sensitive(
 
 def test_stamp_wire_examples() -> None:
     """Pin stamp wire constants, canonical separators, pricing None-vs-tuple order, and watermark span sort."""
-    assert FOLD_VERSION == 3
+    assert FOLD_VERSION == 4
     assert canonical_json({"b": 1, "a": 2}) == '{"a":2,"b":1}'
 
     pe_none = PriceEntry("m", "p", 1.0, None, None, None, "test", "2026-01-01")

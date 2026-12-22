@@ -43,7 +43,7 @@ from siftd.index._query_stats import (
     build_workspace_detail,
     build_workspaces_list,
 )
-from siftd.index._rules import ASIDE_TAGS, conversation_title, parse_date_bound, told
+from siftd.index._rules import ASIDE_TAGS, conversation_title, opening_line, parse_date_bound
 from siftd.index.schema import INDEX_SCHEMA_VERSION, read_schema_version
 from siftd.index.workspaces import project_names
 from siftd.paths import pricing_override_file
@@ -358,9 +358,8 @@ def _list_conversations_conn(
         if preamble:
             item["preamble"] = True
         if named:
-            opening = told(opening)  # An older fold kept the first prompt, whoever wrote it.
             if opening:
-                item["opening"] = opening
+                item["opening"] = opening_line(opening)
             item["title"] = conversation_title(
                 attrs["custom_title"].get(sid), attrs["title"].get(sid), opening, agent_description
             )

@@ -28,6 +28,7 @@ from siftd.index._rules import (
     DERIVATIVE_TAG,
     FILE_TOOLS,
     SHELL_TOOL,
+    TITLE_CHARS,
     Voice,
     aside_tag,
     canonical_tool_name,
@@ -431,7 +432,8 @@ def fold_conversation(
             turn_later.append(resp_ts)
 
             sel_model, _ = parse_model_name(resp.model)
-            selected_models[sel_model] += 1
+            if resp.model != _NO_MODEL:
+                selected_models[sel_model] += 1
             if sel_model and sel_model not in turn_models:
                 turn_models.append(sel_model)
 
@@ -707,7 +709,7 @@ def fold_conversation(
         "parent_id": None,
         "parent_kind": links[0]["kind"] if links else None,
         "agent_type": conv.attributes.get("subagent_type"),
-        "agent_description": cut_line(" ".join(raw_desc.split()), 200) if raw_desc else None,
+        "agent_description": cut_line(" ".join(raw_desc.split()), TITLE_CHARS) if raw_desc else None,
         "files_recorded": files_recorded,
         "erased_lines": erased_lines,
     }
