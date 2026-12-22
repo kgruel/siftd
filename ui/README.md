@@ -175,6 +175,7 @@ where the conversation opened (`/c/<id>?m=…&t=19`).
 | A conversation | `j`, `k` | the next turn, the one before |
 | | Up, Down | the neighbouring kept conversation |
 | | `n`, `N` | the next match, the one before |
+| | `r`, `c` | copy `RESUME`, copy `REF` |
 | | `x` | the X-Ray's log; with it on, `[` and `]` step to the one before and the next of the turns it names |
 | | Escape | closes the open call, then goes back |
 | The atlas's sheet | `+`, `-`, `0` | zoom in, zoom out, the whole sheet |

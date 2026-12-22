@@ -1297,8 +1297,10 @@ component App
         case none
           walk(0)
 
-  action onKey(k: string)
+  action onKey(k: string, e: KeyboardEvent)
     let at = sel
+    // Ctrl+C is the browser's copy, and Ctrl+R its reload.
+    let alone = not (e.ctrlKey or e.metaKey or e.altKey)
     if k == "g" and not busy
       toWaiting()
     if k == "/" and not busy
@@ -1338,6 +1340,10 @@ component App
           stepMatch(1)
         if k == "N"
           stepMatch(-1)
+        if k == "r" and alone and resumable and script.id == openId and script.resume != ""
+          copy(script.resume)
+        if k == "c" and alone and not failed(script)
+          copy(refLine)
         if k == "x" or k == "[" or k == "]"
           xrayKey(k)
         if k == "j" or k == "k" or k == "n" or k == "N"
@@ -2160,6 +2166,7 @@ component Legend
         Pressed(wide=wide, keys="right left", does="with a row selected and the field empty: unfold and fold its swarm or run; left inside one goes to the row it folds under")
         Pressed(wide=wide, keys="j k", does="in a conversation, step by turn")
         Pressed(wide=wide, keys="n N", does="in a conversation opened from words, a meaning or a file: the next match, the one before")
+        Pressed(wide=wide, keys="r c", does="in a conversation, copy the command that resumes it; the one an agent reads it with, at the turn you are at")
         if wide
           Pressed(wide=wide, keys="x [ ]", does="in a conversation, the x-ray's log; step from one formation top to the next")
         Pressed(wide=wide, keys="g", does="opens the session that has waited for you least; again, the next")

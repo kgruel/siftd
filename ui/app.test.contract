@@ -464,6 +464,15 @@ test "RESUME and REF copy the way back in, and say what they copied; a sub-agent
   tap "ref"
   clock data
   expect state given.line == "siftd show 01A"
+  type "reader-scroll" key "r"
+  clock data
+  expect state given.line == "cd /home/ada/code/siftd && claude --resume 01A"
+  type "reader-scroll" key "Control+c"
+  clock data
+  expect state given.line == "cd /home/ada/code/siftd && claude --resume 01A"
+  type "reader-scroll" key "c"
+  clock data
+  expect state given.line == "siftd show 01A"
   tap "reader-next"
   clock data
   expect text "reader-title" == "Rename the adapter interface."
