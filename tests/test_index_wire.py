@@ -1414,7 +1414,7 @@ def test_incremental_embedder_atlas_and_pre_embed_skip(tmp_path: Path) -> None:
         build_atlas=True,
     )
     assert res_inc.sessions_indexed == 9 and res_inc.atlas_status == "ready"
-    assert res_inc.embedded_chunks > res0.embedded_chunks
+    assert res_inc.chunks_with_vectors > res0.chunks_with_vectors
     assert res_inc.vectors_embedded == len(embedder.embedded_texts) > 0
     atlas1 = get_atlas(idx)
     assert atlas1["layout"]["survey"] == atlas0["layout"]["survey"] and atlas1["layout"]["placed_later"] == 1
@@ -1441,7 +1441,7 @@ def test_incremental_embedder_atlas_and_pre_embed_skip(tmp_path: Path) -> None:
         build_atlas=True,
     )
     assert res_mirror.sessions_indexed == 9
-    assert res_mirror.embedded_chunks == res_inc.embedded_chunks
+    assert res_mirror.chunks_with_vectors == res_inc.chunks_with_vectors
     assert res_mirror.vectors_embedded == 0
     assert embedder.embedded_texts == []
 
@@ -1462,7 +1462,7 @@ def test_incremental_embedder_atlas_and_pre_embed_skip(tmp_path: Path) -> None:
         build_atlas=True,
     )
     assert res_meta.sessions_indexed == 9
-    assert res_meta.embedded_chunks == res_inc.embedded_chunks
+    assert res_meta.chunks_with_vectors == res_inc.chunks_with_vectors
     assert embedder.embedded_texts == []
     rows_meta = {r["id"]: r for r in list_conversations(idx, n=0, visible=frozenset({"timing"}))["conversations"]}
     assert rows_meta[new_sid]["branch"] == "feat/cached-chunks"

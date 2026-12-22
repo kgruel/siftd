@@ -230,10 +230,10 @@ def _fast_noop_result(
             from_vault = int(meta.get("from_vault", "0"))
             from_legacy = int(meta.get("from_legacy", "0"))
             annotations_applied = count_user_tags(existing_tags)
-            embedded_chunks, atlas_status = 0, "no_index"
+            chunks_with_vectors, atlas_status = 0, "no_index"
             if vectors_dir is not None and embedder is not None:
                 store = VectorStore(vectors_dir, embedder)
-                embedded_chunks = sum(
+                chunks_with_vectors = sum(
                     len(r[0]) // 4
                     for r in ro.execute("SELECT rows FROM searchidx_vrows WHERE space = ?", (store.space,))
                 )
@@ -250,7 +250,7 @@ def _fast_noop_result(
         from_vault,
         from_legacy,
         annotations_applied,
-        embedded_chunks,
+        chunks_with_vectors,
         atlas_status,
         not_indexed,
     )
@@ -848,17 +848,19 @@ def _apply_phase2_incremental(
         if (build_atlas and sessions_changed and vectors_dir is not None and embedder is not None)
         else {}
     )
-    sessions_indexed, from_vault, from_legacy, embedded_chunks, embedded_now, atlas_status = finalize_meta_and_vectors(
-        conn,
-        search_idx,
-        db_id=db_id,
-        build_stamp=expected_stamp,
-        vectors_dir=vectors_dir,
-        embedder=embedder,
-        build_atlas=build_atlas,
-        prior_atlas=prior_atlas,
-        update_atlas=sessions_changed,
-        extra_meta=(("inc_state", inc_json),),
+    sessions_indexed, from_vault, from_legacy, chunks_with_vectors, embedded_now, atlas_status = (
+        finalize_meta_and_vectors(
+            conn,
+            search_idx,
+            db_id=db_id,
+            build_stamp=expected_stamp,
+            vectors_dir=vectors_dir,
+            embedder=embedder,
+            build_atlas=build_atlas,
+            prior_atlas=prior_atlas,
+            update_atlas=sessions_changed,
+            extra_meta=(("inc_state", inc_json),),
+        )
     )
     conn.commit()
     return RebuildResult(
@@ -867,7 +869,7 @@ def _apply_phase2_incremental(
         from_vault,
         from_legacy,
         annotations_applied,
-        embedded_chunks,
+        chunks_with_vectors,
         atlas_status,
         not_indexed=count_unsaid(unsaid),
         vectors_embedded=embedded_now,

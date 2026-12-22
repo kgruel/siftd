@@ -190,7 +190,7 @@ def _run_rebuild(
             "not_indexed": sum(res.not_indexed.values()),
             **{f"not_indexed_{why}": count for why, count in res.not_indexed.items()},
             "annotations_applied": res.annotations_applied,
-            "embedded_chunks": res.embedded_chunks,
+            "chunks_with_vectors": res.chunks_with_vectors,
             "vectors_taken_over": res.vectors_taken_over,
             "vectors_embedded": res.vectors_embedded,
             "atlas_status": res.atlas_status,

@@ -247,7 +247,7 @@ def test_ops_capture_erase_rebuild_ingest_tag_config(tmp_path: Path, monkeypatch
         from_vault=4,
         from_legacy=1,
         annotations_applied=2,
-        embedded_chunks=10,
+        chunks_with_vectors=10,
         atlas_status="ready",
         not_indexed={"commands": 2, "empty": 1},
         vectors_taken_over=7,
@@ -868,7 +868,7 @@ def test_cli_and_faceplate_embedder_wiring_e2e(tmp_path: Path, monkeypatch: pyte
     rc, out_s, err_s = _run("rebuild", "--no-include-legacy", "--json", cfg=stub_cfg)
     assert rc == 0, err_s
     reb_data = json.loads(out_s)
-    assert reb_data["sessions_indexed"] == 4 and reb_data["embedded_chunks"] >= 4
+    assert reb_data["sessions_indexed"] == 4 and reb_data["chunks_with_vectors"] >= 4
     assert reb_data["atlas_status"] == "ready" and reb_data["remainder"] == []
     assert idx_query.get_atlas(idx_path)["status"] == "ready" and seen_dl == [True]
 
@@ -943,7 +943,7 @@ def test_cli_and_faceplate_embedder_wiring_e2e(tmp_path: Path, monkeypatch: pyte
         rc_rb, out_rb, err_rb = _run("rebuild", "--no-include-legacy", "--json", cfg=cfg)
         assert rc_rb == 0, err_rb
         rb_data = json.loads(out_rb)
-        assert rb_data["embedded_chunks"] == 0 and rb_data["atlas_status"] == "no_index"
+        assert rb_data["chunks_with_vectors"] == 0 and rb_data["atlas_status"] == "no_index"
         assert rb_data["remainder"][0]["kind"] == "embed-unavailable" and snippet in rb_data["remainder"][0]["note"]
         rc_ing, out_ing, err_ing = _run("ingest", "--skip-capture", "--no-include-legacy", "--json", cfg=cfg)
         assert rc_ing == 0 and json.loads(out_ing)["remainder"][0]["kind"] == "embed-unavailable", err_ing
@@ -1012,7 +1012,7 @@ def test_upgrading_takes_the_old_vectors_over_and_says_so(
         answer = json.loads(_run(command, f"json-{command}", *said))
         counts = answer["index"] if command == "ingest" else answer
         assert (counts["vectors_taken_over"], counts["vectors_embedded"], answer["remainder"]) == (3, 1, [])
-        assert counts["embedded_chunks"] == 4
+        assert counts["chunks_with_vectors"] == 4
     printed = _run("rebuild", "printed")
     assert "vectors_taken_over: 3" in printed and "vectors_embedded: 1" in printed and "old-vectors" not in printed
     declined = json.loads(_run("rebuild", "declined", "--no-include-legacy", "--json"))

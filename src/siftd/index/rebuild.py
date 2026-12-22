@@ -103,7 +103,7 @@ _STAGE_TABLES_DDL = (
 class RebuildResult:
     """Summary returned by :func:`rebuild_index` and :func:`siftd.index.update.update_index`.
 
-    ``embedded_chunks`` counts the index's chunks that have a vector, whoever made it and when. The ``vectors_*``
+    ``chunks_with_vectors`` counts the index's chunks that have a vector, whoever made it and when. The ``vectors_*``
     fields count texts whose vector this run took from the old release, or had the embedder make.
     """
 
@@ -112,7 +112,7 @@ class RebuildResult:
     from_vault: int
     from_legacy: int
     annotations_applied: int
-    embedded_chunks: int = 0
+    chunks_with_vectors: int = 0
     atlas_status: str = "no_index"
     #: Conversations with nothing in them, which are not indexed, by why (`_rules.nothing_said`).
     not_indexed: Mapping[str, int] = field(default_factory=dict)
@@ -685,11 +685,11 @@ def finalize_meta_and_vectors(
         ("build_stamp", build_stamp),
         *extra_meta,
     ]
-    embedded_chunks, embedded_now, atlas_status = 0, 0, "no_index"
+    chunks_with_vectors, embedded_now, atlas_status = 0, 0, "no_index"
     if vectors_dir is not None and embedder is not None:
         store = VectorStore(vectors_dir, embedder)
         embedded_now = search_idx.embed_missing(store).embedded
-        embedded_chunks = sum(
+        chunks_with_vectors = sum(
             len(r[0]) // 4 for r in conn.execute("SELECT rows FROM searchidx_vrows WHERE space = ?", (store.space,))
         )
         meta_rows.extend(
@@ -712,7 +712,7 @@ def finalize_meta_and_vectors(
             else:
                 atlas_status = str(atlas_row[0])
     conn.executemany("INSERT OR REPLACE INTO index_meta (key, value) VALUES (?, ?)", meta_rows)
-    return sessions_indexed, from_vault, from_legacy, embedded_chunks, embedded_now, atlas_status
+    return sessions_indexed, from_vault, from_legacy, chunks_with_vectors, embedded_now, atlas_status
 
 
 def replay_annotations(
@@ -856,7 +856,7 @@ def rebuild_index(
             taken_over, old_vectors_note = take_over_vectors(
                 staged_conn, VectorStore(vectors_dir, embedder), legacy_vectors
             )
-        sessions_indexed, from_vault, from_legacy, embedded_chunks, embedded_now, atlas_status = (
+        sessions_indexed, from_vault, from_legacy, chunks_with_vectors, embedded_now, atlas_status = (
             finalize_meta_and_vectors(
                 staged_conn,
                 search_idx,
@@ -911,7 +911,7 @@ def rebuild_index(
         from_vault,
         from_legacy,
         annotations_applied,
-        embedded_chunks,
+        chunks_with_vectors,
         atlas_status,
         not_indexed=count_unsaid(unsaid),
         vectors_taken_over=taken_over,
