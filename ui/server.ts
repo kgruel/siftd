@@ -28,7 +28,11 @@ function extras(n: number): Fixture[] {
     };
   });
 }
-
+/** `n` conversations a machine launched one after another, five minutes apart, with the same words but for the last. */
+const batch = (n: number): Fixture[] => Array.from({ length: n }, (_, i) => ({
+  id: `R${String(i).padStart(2, '0')}`, harness: 'claude_code', workspace: '/home/ada/code/lab', model: 'claude-opus-5-5', started_at: new Date(Date.parse('2026-11-21T10:00:00Z') + i * 300_000).toISOString().replace('.000Z', 'Z'),
+  prompts: 1, tokens: 40_000, cost: 0.2, tags: [], opening: `Read the assignment for this shard and answer it in JSON, one object a line: ${i}`, reply: 'Answered.',
+}));
 
 interface Call { id: string; name: string; status: string; input: object; result: object; stdout?: string }
 interface Turn { prompt: string | null; thinking: string; calls: Call[]; text: string }
@@ -301,7 +305,7 @@ Bun.serve({ hostname: '127.0.0.1', port: PORT, routes: {
     const body: any = await req.json().catch(() => undefined);
     const n = Number(body?.n);
     if (!Number.isInteger(n) || n < 0 || n > 5000) return send({ error: 'n must be a whole number from 0 to 5000' }, 400);
-    EXTRA = extras(n);
+    EXTRA = [...extras(n), ...batch(Number(body?.run ?? 0))];
     return send({ extra: EXTRA.length });
   },
   '/__long': async (req) => {
