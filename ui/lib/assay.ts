@@ -110,7 +110,7 @@ export function measures(width: number): Measures {
 const ASIDE: readonly { tag: string; one: string; many: string }[] = [
   { tag: 'siftd:warmup', one: 'warm-up', many: 'warm-ups' },
   { tag: 'siftd:suggestion', one: 'guess at your next prompt', many: 'guesses at your next prompt' },
-  { tag: 'siftd:unanswered', one: 'never answered', many: 'never answered' },
+  { tag: 'siftd:unanswered', one: 'prompt no model answered', many: 'prompts no model answered' },
 ];
 
 /** What the filters keep, and what of it is set aside; a filter that asks for one of those tags keeps its conversations in. */

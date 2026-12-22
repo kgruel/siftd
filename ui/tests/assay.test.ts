@@ -162,7 +162,7 @@ const ASIDE = [conv({ at: at(11, 9), tokens: 1000, cost: 0.02, tags: ['siftd:war
 test('what siftd set aside is not counted anywhere, and one line says how many and what they cost', () => {
   const a = run('cost', '', [...kept, ...ASIDE]), without = run();
   expect(a.asideSaid).toBe('4 set aside and not counted, $0.45 at API prices');
-  expect(a.aside).toEqual([{ label: 'warm-ups', value: '2', token: 'tag:siftd:warmup' }, { label: 'guess at your next prompt', value: '1', token: 'tag:siftd:suggestion' }, { label: 'never answered', value: '1', token: 'tag:siftd:unanswered' }]);
+  expect(a.aside).toEqual([{ label: 'warm-ups', value: '2', token: 'tag:siftd:warmup' }, { label: 'guess at your next prompt', value: '1', token: 'tag:siftd:suggestion' }, { label: 'prompt no model answered', value: '1', token: 'tag:siftd:unanswered' }]);
   const { seq: _a, aside: _b, asideSaid: _c, ...rest } = a, { seq: _d, aside: _e, asideSaid: _f, ...same } = without;
   expect(rest).toEqual(same);
   expect([without.asideSaid, without.aside]).toEqual(['', []]);
