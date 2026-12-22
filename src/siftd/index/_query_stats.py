@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import sqlite3
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -12,12 +11,30 @@ from typing import Any
 
 from harnesslog.decoders import HARNESSES
 
-from siftd.index._db import owner_sql
+from siftd.index._db import owner_sql, owns_sql
 from siftd.index._rules import AUTO_TAG_VOCABULARY, parse_date_bound, parse_model_name
 from siftd.pricing import PricingTable, compute_cost, load_pricing_reference
 
 _DOW_LABELS = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
 _HARNESS_META = {h.name: h.info for h in HARNESSES}
+
+
+# The session columns the economy totals, in the order it names them.
+_TOKEN_COLUMNS = ("input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens")
+_COST_COLUMNS = (
+    "cost",
+    "cost_uncached_input",
+    "cost_cache_read",
+    "cost_cache_write",
+    "cost_output",
+    "cache_dividend",
+)
+# Token splits only some harnesses report, and the name each goes by in ``detail_tokens_present``.
+_DETAIL_FLAGS = {
+    "reasoning_tokens": "reasoning",
+    "cache_write_5m": "cache_write_5m",
+    "cache_write_1h": "cache_write_1h",
+}
 
 
 def _pct(part: float, whole: float) -> float:
@@ -36,7 +53,7 @@ def _sum_opt(values: list[float | None]) -> float | None:
 @dataclass
 class _ModelStats:
     model: str
-    sessions: set[str] = field(default_factory=set)
+    sessions: int = 0
     input_tokens: int = 0
     cache_read_tokens: int = 0
     cache_creation_tokens: int = 0
@@ -48,7 +65,7 @@ class _ModelStats:
     def to_dict(self) -> dict[str, Any]:
         return {
             "model": self.model,
-            "conversations": len(self.sessions),
+            "conversations": self.sessions,
             "input_tokens": self.input_tokens,
             "uncached_input_tokens": max(0, self.input_tokens - self.cache_read_tokens - self.cache_creation_tokens),
             "cache_read_tokens": self.cache_read_tokens,
@@ -89,51 +106,54 @@ def _scope_clauses(
     return clauses, params
 
 
+def _in_scope(
+    session_col: str, owner: str | None, workspace_id: str | None, model: str | None
+) -> tuple[str, tuple[Any, ...]]:
+    """``_scope_clauses`` as one `` WHERE`` over a table that only names its session."""
+    if workspace_id is None and model is None:
+        clause, params = owner_sql(session_col, owner)
+        return (f" WHERE {clause}" if clause else ""), params
+    clauses, listed = _scope_clauses(owner, workspace_id, model, exists_model=True)
+    return f" WHERE {session_col} IN (SELECT s.id FROM sessions s WHERE {' AND '.join(clauses)})", tuple(listed)
+
+
+@dataclass
+class _Spend:
+    tokens: int = 0
+    cost: float | None = None
+
+    def add(self, tokens: int, cost: float | None) -> None:
+        self.tokens += tokens
+        if cost is not None:
+            self.cost = (self.cost or 0.0) + cost
+
+    def under(self, label: str) -> dict[str, Any]:
+        return {"label": label, "tokens": self.tokens, "cost": _dollars(self.cost)}
+
+
 def _usage_distributions(
     conn: sqlite3.Connection, *, owner: str | None = None, workspace_id: str | None = None, model: str | None = None
 ) -> dict[str, list[dict[str, Any]]]:
+    """Tokens and cost by day, hour of day and day of week, all three from one reading by the hour."""
     clauses, params = _scope_clauses(owner, workspace_id, model)
     where = f" WHERE {' AND '.join(clauses)}" if clauses else ""
-
-    def _run(grain: str) -> list[sqlite3.Row]:
-        return conn.execute(
-            (
-                f"SELECT {grain} AS k, COALESCE(SUM(m.input_tokens + m.output_tokens), 0) AS tok, SUM(m.cost) AS cost "
-                f"FROM session_model_usage m JOIN sessions s ON s.id = m.session_id{where} GROUP BY k"
-            ),
-            params,
-        ).fetchall()
-
-    present = {str(r["k"]): r for r in _run("substr(s.started_at, 1, 10)") if r["k"]}
-    by_day: list[dict[str, Any]] = []
-    if present:
-        cur, end = date.fromisoformat(min(present)), date.fromisoformat(max(present))
-        while cur <= end:
-            row = present.get(k := cur.isoformat())
-            by_day.append(
-                {"label": k, "tokens": int(row["tok"]) if row else 0, "cost": _dollars(row["cost"]) if row else None}
-            )
-            cur += timedelta(days=1)
-    hour_map = {str(r["k"]): r for r in _run("substr(s.started_at, 12, 2)") if r["k"]}
-    dow_map = {(int(r["k"]) + 6) % 7: r for r in _run("strftime('%w', s.started_at)") if r["k"] is not None}
+    days: dict[date, _Spend] = {}
+    hours, dows = [_Spend() for _ in range(24)], [_Spend() for _ in range(7)]
+    for started, tokens, cost in conn.execute(
+        (
+            "SELECT substr(s.started_at, 1, 13), SUM(m.input_tokens + m.output_tokens), SUM(m.cost) FROM "
+            f"session_model_usage m JOIN sessions s ON s.id = m.session_id{where} GROUP BY 1"
+        ),
+        params,
+    ):
+        day = date.fromisoformat(started[:10])
+        for spend in (days.setdefault(day, _Spend()), hours[int(started[11:13])], dows[day.weekday()]):
+            spend.add(int(tokens), cost)
+    span = [min(days) + timedelta(days=i) for i in range((max(days) - min(days)).days + 1)] if days else []
     return {
-        "by_day": by_day,
-        "by_hour": [
-            {
-                "label": f"{h:02d}",
-                "tokens": int(r["tok"]) if (r := hour_map.get(f"{h:02d}")) else 0,
-                "cost": _dollars(r["cost"]) if r else None,
-            }
-            for h in range(24)
-        ],
-        "by_dow": [
-            {
-                "label": _DOW_LABELS[i],
-                "tokens": int(r["tok"]) if (r := dow_map.get(i)) else 0,
-                "cost": _dollars(r["cost"]) if r else None,
-            }
-            for i in range(7)
-        ],
+        "by_day": [days.get(day, _Spend()).under(day.isoformat()) for day in span],
+        "by_hour": [spend.under(f"{hour:02d}") for hour, spend in enumerate(hours)],
+        "by_dow": [spend.under(label) for label, spend in zip(_DOW_LABELS, dows, strict=True)],
     }
 
 
@@ -158,21 +178,28 @@ def build_stats(conn: sqlite3.Connection, index_path: Path, *, owner: str | None
     ]
     h_rows = conn.execute(
         (
-            f"SELECT s.harness AS name, MAX(s.harness_source) AS source, COUNT(*) AS convs FROM sessions s{where_s} "
-            "GROUP BY s.harness ORDER BY convs DESC, s.harness"
+            "SELECT s.harness AS name, MAX(s.harness_source) AS source, COUNT(*) AS convs, SUM(s.responses) AS "
+            f"responses FROM sessions s{where_s} GROUP BY s.harness ORDER BY convs DESC, s.harness"
         ),
         own_p,
     ).fetchall()
-    tc_rows = conn.execute(
-        (
-            "SELECT s.harness AS harness, COUNT(*) AS responses, SUM(CASE WHEN e.input_tokens IS NOT NULL OR "
-            "e.output_tokens IS NOT NULL THEN 1 ELSE 0 END) AS with_tokens FROM events e JOIN sessions s ON s.id = "
-            f"e.session_id WHERE e.kind = 'response'{f' AND {own_c}' if own_c else ''} GROUP BY s.harness ORDER BY "
-            "responses DESC, s.harness"
-        ),
-        own_p,
-    ).fetchall()
-    tot_resp, tot_wtok = sum(int(r["responses"]) for r in tc_rows), sum(int(r["with_tokens"] or 0) for r in tc_rows)
+    # Nearly every response has token counts, so count the few that have none: idx_events_untokened holds just those.
+    untokened = {
+        r["harness"]: int(r["n"])
+        for r in conn.execute(
+            (
+                "SELECT s.harness, SUM(u.n) AS n FROM (SELECT session_id, COUNT(*) AS n FROM events WHERE kind = "
+                "'response' AND input_tokens IS NULL AND output_tokens IS NULL GROUP BY session_id) u JOIN sessions s "
+                f"ON s.id = u.session_id{where_s} GROUP BY s.harness"
+            ),
+            own_p,
+        )
+    }
+    coverage = sorted(
+        ((r["name"], n, n - untokened.get(r["name"], 0)) for r in h_rows if (n := int(r["responses"]))),
+        key=lambda c: (-c[1], c[0]),
+    )
+    tot_resp, tot_wtok = sum(c[1] for c in coverage), sum(c[2] for c in coverage)
     meta_built = conn.execute("SELECT value FROM index_meta WHERE key = 'built_at'").fetchone()
     return {
         "db_path": str(index_path),
@@ -236,13 +263,8 @@ def build_stats(conn: sqlite3.Connection, index_path: Path, *, owner: str | None
             "with_tokens": tot_wtok,
             "pct_with_tokens": _pct(tot_wtok, tot_resp),
             "by_harness": [
-                {
-                    "name": r["harness"],
-                    "responses": int(r["responses"]),
-                    "with_tokens": int(r["with_tokens"] or 0),
-                    "pct_with_tokens": _pct(int(r["with_tokens"] or 0), int(r["responses"])),
-                }
-                for r in tc_rows
+                {"name": name, "responses": n, "with_tokens": told, "pct_with_tokens": _pct(told, n)}
+                for name, n, told in coverage
             ],
         },
         "activity_window": [agg["min_at"], agg["max_at"]],
@@ -256,72 +278,55 @@ def build_stats_economy(
     """Build ``GET /api/v1/stats/economy`` payload."""
     clauses, params = _scope_clauses(owner, workspace_id, model, exists_model=True)
     where_s = f" WHERE {' AND '.join(clauses)}" if clauses else ""
-    sess_rows = conn.execute(
+
+    def detail(col: str) -> str:
+        """A split some harnesses report: its tokens, over the sessions that have any or whose log names it."""
+        counted = f"s.{col} > 0 OR instr(',' || d.value || ',', ',{_DETAIL_FLAGS[col]},') > 0"
+        return f"SUM(s.{col}) FILTER (WHERE {counted}) AS {col}, COUNT(*) FILTER (WHERE {counted}) AS {col}_sessions"
+
+    totals = conn.execute(
         (
-            "SELECT s.id, s.input_tokens, s.output_tokens, s.cache_read_tokens, s.cache_write_tokens, "
-            "s.cache_write_5m, s.cache_write_1h, s.reasoning_tokens, s.total_tokens, e.cost, e.cost_uncached_input, "
-            "e.cost_cache_read, e.cost_cache_write, e.cost_output, e.cache_dividend FROM sessions s LEFT JOIN "
-            f"session_economy e ON e.session_id = s.id{where_s} ORDER BY s.id"
+            "SELECT COUNT(*) AS conversations, "
+            + ", ".join(f"COALESCE(SUM(s.{c}), 0) AS {c}" for c in _TOKEN_COLUMNS)
+            + ", "
+            + ", ".join(f"SUM(e.{c}) AS {c}" for c in _COST_COLUMNS)
+            + ", COUNT(*) FILTER (WHERE s.total_tokens > 0) AS with_tokens, COUNT(*) FILTER (WHERE e.cost > 0) AS "
+            "with_cost, COUNT(*) FILTER (WHERE s.total_tokens > 0 AND e.cost IS NULL) AS without_cost, "
+            + ", ".join(detail(c) for c in _DETAIL_FLAGS)
+            + " FROM sessions s LEFT JOIN session_economy e ON e.session_id = s.id LEFT JOIN session_attributes d ON "
+            f"d.session_id = s.id AND d.key = 'detail_tokens_present' AND d.scope = 'internal'{where_s}"
         ),
         params,
-    ).fetchall()
-    sess_ids = [str(r["id"]) for r in sess_rows]
-    with_tok, with_pos, with_null = (
-        sum(int(r["total_tokens"]) > 0 for r in sess_rows),
-        sum(r["cost"] is not None and float(r["cost"]) > 0 for r in sess_rows),
-        sum(int(r["total_tokens"]) > 0 and r["cost"] is None for r in sess_rows),
-    )
-    detail_map = (
-        {
-            str(r["session_id"]): set(str(r["value"]).split(","))
-            for r in conn.execute(
-                (
-                    "SELECT session_id, value FROM session_attributes WHERE key = 'detail_tokens_present' AND scope = "
-                    "'internal' AND session_id IN (SELECT value FROM json_each(?))"
-                ),
-                (json.dumps(sess_ids),),
-            )
-        }
-        if sess_ids
-        else {}
-    )
+    ).fetchone()
 
-    def _detail_blk(col: str, flag: str) -> dict[str, int] | None:
-        hits = [int(r[col]) for r in sess_rows if int(r[col]) > 0 or flag in detail_map.get(str(r["id"]), ())]
-        return {"tokens": sum(hits), "conversations": len(hits)} if hits else None
-
+    # A row's input holds its cache tokens, so a cost is linear in the counts and rows that share a price are priced as
+    # one: whole tokens are summed, not thousands of rounded dollars.
     pricing = PricingTable(load_pricing_reference())
     mu_clauses, mu_params = ([*clauses, "m.model = ?"], [*params, model]) if model is not None else (clauses, params)
     mu_where = f" WHERE {' AND '.join(mu_clauses)}" if mu_clauses else ""
     by_model_acc: dict[str, _ModelStats] = {}
     for mr in conn.execute(
         (
-            "SELECT m.session_id, m.model, m.provider, m.input_tokens, m.output_tokens, m.cache_read_tokens, "
-            "m.cache_write_tokens, m.cost, s.harness_source FROM session_model_usage m JOIN sessions s ON s.id = "
-            f"m.session_id{mu_where} ORDER BY m.session_id, m.model"
+            "SELECT m.model, m.provider, s.harness_source, m.cost IS NOT NULL AS priced, COUNT(*) AS sessions, "
+            "SUM(m.input_tokens) AS input_tokens, SUM(m.output_tokens) AS output_tokens, SUM(m.cache_read_tokens) AS "
+            "cache_read_tokens, SUM(m.cache_write_tokens) AS cache_write_tokens, SUM(m.cost) AS cost FROM "
+            f"session_model_usage m JOIN sessions s ON s.id = m.session_id{mu_where} GROUP BY 1, 2, 3, 4 ORDER BY 1, "
+            "2, 3, 4"
         ),
         mu_params,
     ):
         st = by_model_acc.setdefault(mname := str(mr["model"]), _ModelStats(mname))
-        st.sessions.add(str(mr["session_id"]))
         m_in, m_out, m_cr, m_cc = (
-            int(mr["input_tokens"]),
-            int(mr["output_tokens"]),
-            int(mr["cache_read_tokens"]),
-            int(mr["cache_write_tokens"]),
+            int(mr[c]) for c in ("input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens")
         )
-        st.input_tokens, st.output_tokens, st.cache_read_tokens, st.cache_creation_tokens = (
-            st.input_tokens + m_in,
-            st.output_tokens + m_out,
-            st.cache_read_tokens + m_cr,
-            st.cache_creation_tokens + m_cc,
-        )
-        if mr["cost"] is not None:
-            st.priced_input_tokens, st.priced_output_tokens, st.costs[0] = (
-                st.priced_input_tokens + m_in,
-                st.priced_output_tokens + m_out,
-                (st.costs[0] or 0.0) + float(mr["cost"]),
-            )
+        st.sessions += int(mr["sessions"])
+        st.input_tokens += m_in
+        st.output_tokens += m_out
+        st.cache_read_tokens += m_cr
+        st.cache_creation_tokens += m_cc
+        if mr["priced"]:
+            st.priced_input_tokens += m_in
+            st.priced_output_tokens += m_out
             canon, creator = parse_model_name(mname)
             cb = compute_cost(
                 pricing.resolve(canon, provider=mr["provider"], harness_source=mr["harness_source"], creator=creator),
@@ -332,77 +337,55 @@ def build_stats_economy(
                 inclusive_input=True,
             )
             for idx, val in enumerate(
-                (cb.uncached_input, cb.cache_read, cb.cache_creation, cb.output, cb.cache_dividend), start=1
+                (float(mr["cost"]), cb.uncached_input, cb.cache_read, cb.cache_creation, cb.output, cb.cache_dividend)
             ):
                 if val is not None:
                     st.costs[idx] = (st.costs[idx] or 0.0) + val
 
     sorted_models = sorted(by_model_acc.values(), key=lambda x: (-(x.input_tokens + x.output_tokens), x.model))
     if model is None:
-        tot_in, tot_cr, tot_cc, tot_out = (
-            sum(int(r[c]) for r in sess_rows)
-            for c in ("input_tokens", "cache_read_tokens", "cache_write_tokens", "output_tokens")
-        )
-        tot_costs = [
-            _sum_opt([float(r[c]) if r[c] is not None else None for r in sess_rows])
-            for c in (
-                "cost",
-                "cost_uncached_input",
-                "cost_cache_read",
-                "cost_cache_write",
-                "cost_output",
-                "cache_dividend",
-            )
-        ]
+        tot_in, tot_out, tot_cr, tot_cc = (int(totals[c]) for c in _TOKEN_COLUMNS)
+        tot_costs = [_dollars(totals[c]) for c in _COST_COLUMNS]
     else:
-        tot_in, tot_cr, tot_cc, tot_out = (
+        tot_in, tot_out, tot_cr, tot_cc = (
             sum(getattr(m, k) for m in sorted_models)
-            for k in ("input_tokens", "cache_read_tokens", "cache_creation_tokens", "output_tokens")
+            for k in ("input_tokens", "output_tokens", "cache_read_tokens", "cache_creation_tokens")
         )
         tot_costs = [_sum_opt([m.costs[i] for m in sorted_models]) for i in range(6)]
     priced_in, priced_out = (
         sum(m.priced_input_tokens for m in sorted_models),
         sum(m.priced_output_tokens for m in sorted_models),
     )
-    ids_json = json.dumps(sess_ids)
-    by_tool = (
-        [
-            {
-                "tool": r["tool"],
-                "calls": int(r["calls"]),
-                "errors": int(r["errors"]),
-                "error_pct": _pct(int(r["errors"]), int(r["calls"])),
-            }
-            for r in conn.execute(
-                (
-                    "SELECT tool_name AS tool, SUM(call_count) AS calls, SUM(error_count) AS errors FROM "
-                    "session_tools WHERE session_id IN (SELECT value FROM json_each(?)) GROUP BY tool_name ORDER BY "
-                    "calls DESC, tool_name"
-                ),
-                (ids_json,),
-            )
-        ]
-        if sess_ids
-        else []
-    )
-    tool_tags_out = (
-        [
-            {"tag": r["tag"], "calls": int(r["calls"])}
-            for r in conn.execute(
-                (
-                    "SELECT tag, SUM(call_count) AS calls FROM session_tool_tags WHERE session_id IN (SELECT value "
-                    "FROM json_each(?)) GROUP BY tag ORDER BY calls DESC, tag"
-                ),
-                (ids_json,),
-            )
-        ]
-        if sess_ids
-        else []
-    )
+    in_scope, scoped = _in_scope("session_id", owner, workspace_id, model)
+    by_tool = [
+        {
+            "tool": r["tool"],
+            "calls": int(r["calls"]),
+            "errors": int(r["errors"]),
+            "error_pct": _pct(int(r["errors"]), int(r["calls"])),
+        }
+        for r in conn.execute(
+            (
+                "SELECT tool_name AS tool, SUM(call_count) AS calls, SUM(error_count) AS errors FROM "
+                f"session_tools{in_scope} GROUP BY tool_name ORDER BY calls DESC, tool_name"
+            ),
+            scoped,
+        )
+    ]
+    tool_tags_out = [
+        {"tag": r["tag"], "calls": int(r["calls"])}
+        for r in conn.execute(
+            (
+                f"SELECT tag, SUM(call_count) AS calls FROM session_tool_tags{in_scope} GROUP BY tag ORDER BY calls "
+                "DESC, tag"
+            ),
+            scoped,
+        )
+    ]
     total_calls, total_errors = sum(int(t["calls"]) for t in by_tool), sum(int(t["errors"]) for t in by_tool)
     return {
         "scope": {"model": model, "workspace_id": workspace_id},
-        "conversations": len(sess_ids),
+        "conversations": int(totals["conversations"]),
         "tokens": {
             "input": tot_in,
             "uncached_input": max(0, tot_in - tot_cr - tot_cc),
@@ -412,9 +395,14 @@ def build_stats_economy(
         },
         "cache": {"hit_pct": _pct(tot_cr, tot_in), "has_cache": tot_in > 0 and (tot_cr + tot_cc) > 0},
         "detail_tokens": {
-            "reasoning": _detail_blk("reasoning_tokens", "reasoning"),
-            "cache_creation_5m": _detail_blk("cache_write_5m", "cache_write_5m"),
-            "cache_creation_1h": _detail_blk("cache_write_1h", "cache_write_1h"),
+            name: {"tokens": int(totals[col]), "conversations": int(totals[f"{col}_sessions"])}
+            if totals[f"{col}_sessions"]
+            else None
+            for name, col in (
+                ("reasoning", "reasoning_tokens"),
+                ("cache_creation_5m", "cache_write_5m"),
+                ("cache_creation_1h", "cache_write_1h"),
+            )
         },
         "cost": {
             "total": tot_costs[0],
@@ -428,10 +416,10 @@ def build_stats_economy(
             "priced_token_pct": _pct(priced_in + priced_out, tot_in + tot_out),
         },
         "cost_coverage": {
-            "total_with_tokens": with_tok,
-            "with_positive_cost": with_pos,
-            "with_null_cost": with_null,
-            "pct_covered": _pct(with_pos, with_tok),
+            "total_with_tokens": int(totals["with_tokens"]),
+            "with_positive_cost": int(totals["with_cost"]),
+            "with_null_cost": int(totals["without_cost"]),
+            "pct_covered": _pct(int(totals["with_cost"]), int(totals["with_tokens"])),
         },
         "by_model": [m.to_dict() for m in sorted_models],
         "tool_calls": {
@@ -503,22 +491,26 @@ def build_tags_list(
             r["calls"]
         )
     if "activity" in visible and tags_map:
+        has_c, has_p = owns_sql("s.id", owner)
         if ref := conn.execute(
-            f"SELECT MAX(s.started_at) FROM sessions s{f' WHERE {own_c}' if own_c else ''}", own_p
+            f"SELECT MAX(s.started_at) FROM sessions s{f' WHERE {has_c}' if has_c else ''}", has_p
         ).fetchone()[0]:
             series: dict[str, list[int]] = {}
+            # From the sessions of those twelve weeks (everyone's, each asked whose it is) to their tags, not from every
+            # tag to its session.
             for ar in conn.execute(
                 (
-                    "SELECT tc.tag AS name, CAST((julianday(?) - julianday(s.started_at)) / 7 AS INTEGER) AS "
-                    "weeks_ago, COUNT(DISTINCT tc.session_id) AS n FROM (SELECT tag, session_id FROM session_tags "
-                    "UNION SELECT tag, session_id FROM session_tool_tags) tc JOIN sessions s ON s.id = tc.session_id "
-                    f"WHERE julianday(?) - julianday(s.started_at) < 84{f' AND {own_c}' if own_c else ''} GROUP BY "
-                    "tc.tag, weeks_ago"
+                    "WITH recent AS (SELECT s.id, CAST((julianday(?) - julianday(s.started_at)) / 7 AS INTEGER) AS "
+                    "weeks_ago FROM sessions s WHERE s.started_at >= date(?, '-85 days') AND julianday(?) - "
+                    f"julianday(s.started_at) < 84{f' AND {has_c}' if has_c else ''}) SELECT name, weeks_ago, COUNT(*) "
+                    "AS n FROM (SELECT t.tag AS name, r.id, r.weeks_ago FROM recent r CROSS JOIN session_tool_tags t "
+                    "ON t.session_id = r.id UNION SELECT t.tag, r.id, r.weeks_ago FROM recent r CROSS JOIN "
+                    "session_tags t ON t.session_id = r.id) GROUP BY name, weeks_ago"
                 ),
-                (ref, ref, *own_p),
+                (ref, ref, ref, *has_p),
             ):
-                if (wk := ar["weeks_ago"]) is not None and 0 <= int(wk) < 12:
-                    series.setdefault(str(ar["name"]), [0] * 12)[11 - int(wk)] = int(ar["n"])
+                if 0 <= int(ar["weeks_ago"]) < 12:
+                    series.setdefault(str(ar["name"]), [0] * 12)[11 - int(ar["weeks_ago"])] = int(ar["n"])
             for name, entry in tags_map.items():
                 entry["activity"] = series.get(name)
     return {"tags": [tags_map[k] for k in sorted(tags_map)]}
