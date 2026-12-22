@@ -98,7 +98,8 @@ export function wordOf(row: Stated & Pick<Wire, 'minutes'>): { word: string; sin
 /** A tool by the last part of its name (`mcp__github__create_issue` is `create_issue`). */
 const toolName = (name: string): string => name.split('__').pop() || name;
 const nameOf = (row: Wire): string => calledOf({ title: row.title, agent: row.agent_type ?? '', name: baseName(row.workspace ?? '') });
-const agentName = (row: Wire): string => cut(nameOf(row), 56);
+/** An agent beside the session that sent it goes by the task it was given, which says more there than its title: often the first words of a long brief. */
+const agentName = (row: Wire): string => cut((row.agent_description ?? '').replace(/\s+/g, ' ').trim() || nameOf(row), 56);
 const cut = (text: string, most: number): string => (text.length <= most ? text : `${text.slice(0, most - 1).trimEnd()}…`);
 
 /** What it is in, else what it waits for, else the last thing it said. */
