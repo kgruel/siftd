@@ -1,6 +1,6 @@
 size 1440x900
 
-// How the corpus comes, and comes again (README, "Exact"). `/__fault` steers the stand-in: "hold" keeps an
+// How the corpus comes, and comes again (README, "Nothing goes blank"). `/__fault` steers the stand-in: "hold" keeps an
 // answer back until the next call, "fail" refuses it. `/__fixture` puts more conversations in the archive.
 
 test "before the archive answers the page is its frame, and says it is pouring"
