@@ -9,6 +9,8 @@
 // 2. Write the clipboard and say whether it was written: a page served over plain HTTP on a LAN address has no
 //    `navigator.clipboard`, and Exact's `copyText` is silent there.
 // 3. Save a text as a file, under a name.
+// It also says of a table in a reply what Contract has no word for: its rules meet, a row's cells stand level, and a
+// cell's words are in line, so a row copied is one line with a tab between its cells.
 
 import { places } from './list.js';
 import { found } from './words.js';
@@ -22,7 +24,11 @@ export const INK = {
 };
 const STYLE = `
 ::highlight(found) { background-color: ${INK['kept.wash']}; text-decoration: underline 2px ${INK.kept}; }
-::highlight(found-now) { background-color: ${INK['kept.ink']}; color: ${INK.page}; }`;
+::highlight(found-now) { background-color: ${INK['kept.ink']}; color: ${INK.page}; }
+#reader-flow table { border-collapse: collapse; }
+#reader-flow td { vertical-align: top; }
+#reader-flow th { vertical-align: bottom; }
+#reader-flow :is(td, th) > * { display: inline-block; }`;
 /** More marks than this in the turns on the page say nothing more, and each is painted. */
 const MOST = 3000;
 /** How long a match is waited for, and how long after it is there its place is held while the text above it is still being laid out. */
@@ -75,9 +81,13 @@ function begin(root) {
     root.dataset.marks = String(every.length + now.length);
     if (state.until > performance.now() && !stand()) settle(now[0]);
   };
-  // A call's output scrolls in a box of its own: the match comes into that box before the page goes to it.
+  // A call's output scrolls in a box of its own, and a wide table sideways in one: the match comes into that box before the page goes to it.
   const uncover = (range) => {
     for (let e = range.startContainer.parentElement; e && e !== root; e = e.parentElement) {
+      if (e.scrollWidth > e.clientWidth + 1 && getComputedStyle(e).overflowX !== 'visible') {
+        const box = e.getBoundingClientRect(), mark = range.getBoundingClientRect();
+        if (mark.left < box.left || mark.right > box.right) e.scrollLeft += mark.left - box.left - e.clientWidth / 3;
+      }
       if (e.scrollHeight <= e.clientHeight + 1 || getComputedStyle(e).overflowY === 'visible') continue;
       const box = e.getBoundingClientRect(), mark = range.getBoundingClientRect();
       if (mark.top < box.top || mark.bottom > box.bottom) e.scrollTop += mark.top - box.top - e.clientHeight / 3;

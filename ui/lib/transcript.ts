@@ -2,6 +2,7 @@ import { compact, dollars, longWhen, clock } from './format';
 import { baseName } from './columns';
 import { spokenIn, type Spoken } from './opening';
 import { momentKey, type Moment, type Sought } from './search';
+import { partsOf, type Part } from './prose';
 import { found } from '../modules/web/words.js';
 
 export const FAMILIES = ['ran', 'read', 'edited', 'searched', 'fetched', 'delegated', 'other'] as const;
@@ -567,13 +568,13 @@ export function toTranscript(c: any, h: Helpers) {
 
   const turns = all.slice(0, Math.max(0, h.shown)).map((turn, index) => {
     const items = allItems[index]!;
-    const events: { key: string; kind: string; family: string; name: string; body: string; count: number; failed: number; callId: string; moment: string; matches: number; match: string }[] = [];
+    const events: { key: string; kind: string; family: string; name: string; body: string; parts: Part[]; count: number; failed: number; callId: string; moment: string; matches: number; match: string }[] = [];
     let held: Item[] = [];
     const flush = () => {
       if (held.length === 0) return;
       const f = foldSummary(held);
       const within = held.flatMap((it) => momentOf(it.event, it.kind) ?? []);
-      events.push({ key: `t${index}-${placeOf(held[0]!)}`, kind: 'fold', family: '', name: '', body: f.body, count: f.count, failed: f.failed, callId: '', moment: '', matches: within.length, match: within[0] ? momentKey(within[0]) : '' });
+      events.push({ key: `t${index}-${placeOf(held[0]!)}`, kind: 'fold', family: '', name: '', body: f.body, parts: [], count: f.count, failed: f.failed, callId: '', moment: '', matches: within.length, match: within[0] ? momentKey(within[0]) : '' });
       held = [];
     };
     for (const it of items) {
@@ -581,7 +582,7 @@ export function toTranscript(c: any, h: Helpers) {
       const passes = it.kind === 'said' || (it.kind === 'thought' ? show.thought : callPasses(show, it.family, it.failed > 0)) || (moment !== undefined && moment === now);
       if (!passes) { held.push(it); continue; }
       flush();
-      events.push({ key: `t${index}-${placeOf(it)}`, kind: it.kind, family: it.family, name: it.name, body: it.body, count: it.count, failed: it.failed, callId: it.callId, moment: lit(moment), matches: 0, match: '' });
+      events.push({ key: `t${index}-${placeOf(it)}`, kind: it.kind, family: it.family, name: it.name, body: it.body, parts: it.kind === 'said' ? partsOf(it.body) : [], count: it.count, failed: it.failed, callId: it.callId, moment: lit(moment), matches: 0, match: '' });
     }
     flush();
 

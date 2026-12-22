@@ -415,12 +415,34 @@ shape LiveNext
   title: string
   turns: number
 
+// A text cut at its Markdown tables: a stretch of Markdown, or a table (`text` is ''). A table's `head` is empty when
+// its columns have no names.
+shape Part
+  key: string
+  text: string
+  head: PartCell[]
+  rows: PartRow[]
+
+shape PartRow
+  key: string
+  cells: PartCell[]
+
+// `marked` when there is Markdown in it; `long` when its words wrap.
+shape PartCell
+  key: string
+  text: string
+  marked: bool
+  align: string
+  long: bool
+
 shape Event
   key: string
   kind: string
   family: string
   name: string
   body: string
+  // The body in its parts, when there is a table in it; else none.
+  parts: Part[]
   count: number
   failed: number
   callId: string

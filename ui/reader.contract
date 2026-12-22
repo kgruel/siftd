@@ -1,4 +1,4 @@
-use Transcript, Cover, Given, Turn, Told, Event, Layer, Call, Bed, FilesView, RelatedView, SwarmView, LiveOpen from "./shapes.contract"
+use Transcript, Cover, Given, Turn, Told, Event, Part, PartCell, Layer, Call, Bed, FilesView, RelatedView, SwarmView, LiveOpen from "./shapes.contract"
 use LiveFoot from "./live.contract"
 use Papers, PaperKey from "./xray.contract"
 use Stamp, Fact, Meta, Display, Key, KeySwitch, KeyGlyph, KeyLink, Slab, grouped from "./parts.contract"
@@ -349,10 +349,18 @@ component Reader
                           text "nothing in the log" class=Stamp color="ink.mute" align-self="flex-start" testId=`${t.key}-empty`
                         for e, j in t.events key=e.key
                           if e.kind == "said"
-                            column gap=0 max-width="35rem"
+                            column gap=0 max-width=(e.parts.length == 0 ? "35rem" : "none")
                               if startsSaying(t.events, j)
                                 text "Answered" role="heading" aria-level=3 position="absolute" width="0.1rem" height="0.1rem" overflow="hidden" clip-path="path('M0 0 Z')"
-                              text e.body markup="markdown" data-moment=e.moment font-size=16 line-height=1.6 color="ink" overflow-wrap="anywhere"
+                              if e.parts.length == 0
+                                text e.body markup="markdown" data-moment=e.moment font-size=16 line-height=1.6 color="ink" overflow-wrap="anywhere"
+                              else
+                                column gap=16 min-width=0 data-moment=e.moment
+                                  for p in e.parts key=p.key
+                                    if p.text != ""
+                                      text p.text markup="markdown" max-width="35rem" font-size=16 line-height=1.6 color="ink" overflow-wrap="anywhere"
+                                    else
+                                      Tabled(p=p, tid=`table-${e.key}-${p.key}`)
                           if e.kind == "thought"
                             column gap=6 padding="0 0 0 14px" border-left="2px solid var(--moss)" max-width="35rem" testId=`thought-${e.key}`
                               text "thought" class=Stamp color="moss"
@@ -764,6 +772,38 @@ component LineKey
       box-shadow=(down ? "0px 0px 0 var(--key.edge)" : "2px 2px 0 var(--key.edge)")
       transition=(still ? "none" : "translate 70ms cubic-bezier(0.23, 1, 0.32, 1), box-shadow 70ms cubic-bezier(0.23, 1, 0.32, 1)")
       text label
+
+// A table in a reply. It may be wider than the measure of the words round it, up to the slab; past that it scrolls
+// sideways in a box of its own, so the page does not. A short cell stands on one line, a long one wraps.
+component Tabled
+  props
+    p: Part
+    tid: string
+  view
+    view overflow-x="auto" min-width=0 max-width="100%" padding="0 0 2px" testId=tid
+      table
+        if p.head.length > 0
+          thead
+            tr
+              for c in p.head key=c.key
+                th scope="col" padding="0 18px 7px 0" text-align=(c.align == "right" ? "right" : c.align == "center" ? "center" : "left")
+                  CellText(c=c, head=true)
+        tbody
+          for r in p.rows key=r.key
+            tr
+              for c in r.cells key=c.key
+                td padding="7px 18px 7px 0" border-top="1px solid var(--line.soft)" text-align=(c.align == "right" ? "right" : c.align == "center" ? "center" : "left")
+                  CellText(c=c, head=false)
+
+component CellText
+  props
+    c: PartCell
+    head: bool
+  view
+    if c.marked
+      text c.text markup="markdown" font-size=14 line-height=1.5 font-weight=(head ? 600 : 400) color="ink" white-space=(c.long ? "normal" : "nowrap") min-width=(c.long ? "13rem" : "0") max-width=(c.long ? "35rem" : "none") overflow-wrap="break-word"
+    else
+      text c.text font-size=14 line-height=1.5 font-weight=(head ? 600 : 400) color="ink" white-space=(c.long ? "pre-line" : "pre") min-width=(c.long ? "13rem" : "0") max-width=(c.long ? "35rem" : "none") overflow-wrap="break-word"
 
 // What a harness said where a prompt would be. Long, it is laid folded, but open when the sift's words are in it.
 component ToldLine

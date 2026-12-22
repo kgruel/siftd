@@ -26,7 +26,7 @@ const CORPUS: Fixture[] = [
 /** 01A as a session of a bigger swarm (`/__kin`): two more agents of its own, one with failed calls; and what its last turn then does and says. */
 const KIN: Fixture[] = [
   { id: 'K01', harness: 'claude_code', workspace: '/home/ada/code/siftd', model: 'claude-opus-5-5', started_at: '2026-11-20T10:05:00Z', prompts: 1, tokens: 2_000_000, cost: 3, tags: [], parent: '01A', agent_type: 'workflow-subagent', agent_description: 'find:docs', opening: 'You are one of a survey. Read every page of the docs and say what is stale.', reply: 'Two pages are stale.' },
-  { id: 'K02', harness: 'claude_code', workspace: '/home/ada/code/siftd', model: 'claude-opus-5-5', started_at: '2026-11-20T12:10:00Z', prompts: 1, tokens: 1_000_000, cost: 5, tags: [], parent: '01A', agent_type: 'workflow-subagent', agent_description: 'critic', opening: 'You are one of a survey. Read what the others found and say what is wrong with it.', reply: 'Nothing is.' },
+  { id: 'K02', harness: 'claude_code', workspace: '/home/ada/code/siftd', model: 'claude-opus-5-5', started_at: '2026-11-20T12:10:00Z', prompts: 1, tokens: 1_000_000, cost: 5, tags: [], parent: '01A', agent_type: 'workflow-subagent', agent_description: 'critic', opening: 'You are one of a survey. Read what the others found and say what is wrong with it.', reply: 'One finding does not stand.\n\n| page | what is said of it |\n|---|---|\n| `guide.md` | stale |\n| index.md | **sound**, whatever K01 says |\n\nThe rest does.' },
 ];
 const kin = () => CORPUS.includes(KIN[0]!);
 

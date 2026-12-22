@@ -29,6 +29,8 @@ test "the way down to an agent is in the call that sent it, the way up in its he
   expect state turnAt == 0
   expect tree missing "call-detail"
   expect tree has "reader-sender"
+  // Its reply has a table in it (README, "A conversation"): rows and cells, not the lines it is written in.
+  expect text "table-t0-3-p1" == "pagewhat is said of it`guide.md`staleindex.md**sound**, whatever K01 says"
   // The browser's Back asks for the same address by the same way; the grammar has no step for it on this page.
   tap "reader-sender"
   clock data
