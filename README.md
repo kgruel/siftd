@@ -178,7 +178,7 @@ siftd db push homelab
 siftd db pull homelab
 ```
 
-> **Deprecated:** sync over SSH (a `host:path` remote) is removed in 0.18.0.
+> **Deprecated:** sync over SSH (a `host:path` remote) and to a local path is removed in 0.18.0.
 
 See [Sync](docs/concepts/sync.md) and [Serve](docs/concepts/serve.md) for incremental push cursors, OIDC auth, and remote CLI delegation.
 

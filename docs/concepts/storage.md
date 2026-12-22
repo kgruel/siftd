@@ -159,7 +159,7 @@ Database operations are grouped under `siftd db`:
 | `db vacuum` | Reclaim unused space |
 | `db backup <path>` | Online backup (safe during concurrent access) |
 | `db restore <path>` | Restore from a backup file |
-| `db slice` | Export a filtered subset of the database |
+| `db slice` | Export a filtered subset of the database (deprecated, removed in 0.18.0) |
 | `db stats` | Conversation/prompt/response/tool call totals |
 
 ## Backup and restore

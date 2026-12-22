@@ -61,6 +61,7 @@ Everything below works unchanged in 0.17 and is removed in 0.18.0, which moves s
 - **`siftd backfill`** and **`siftd id`**. `siftd show ID` opens a conversation or an event by its id.
 - **`siftd install skill`** and **`siftd install plugin`**, with `siftd register` and `siftd session-id`, which the plugin's hook runs. `siftd mcp` gives an agent search without them. `siftd install` keeps its other targets, and `siftd tag --current` stays.
 - **Sync over SSH:** remotes registered as `host:path`, the `[sync.ssh]` settings, and `siftd db send`, `receive`, `process` and `sync-status`, which run at the far end and print their notice only in a terminal. Run `siftd serve` on that machine and register its URL instead.
+- **Sync to a local path**, **`siftd db merge`** and **`siftd db slice`**. `siftd db backup PATH` copies the database, and a siftd server combines several machines' conversations. `siftd db push` and `siftd db pull` stay for `http(s)://` remotes.
 - **Search tuning options:** `--recall`, `--threshold`, `--no-diversity`, `--lambda`, `--recency`, `--recency-half-life`, `--recency-max-boost` and `--select`. The same parameters of `GET /api/v1/search` and the MCP search tool go with them, and print no notice.
 
 Also deprecated, for 1.0.0:

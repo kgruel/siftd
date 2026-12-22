@@ -67,18 +67,24 @@ def _set_terminal(monkeypatch, value: bool) -> None:
 
 
 @pytest.mark.parametrize("name", sorted(compat.DEPRECATED_DB_COMMANDS))
+def test_merge_and_slice_always_say_so(name, monkeypatch):
+    _set_terminal(monkeypatch, False)
+    assert _surfaces("db", name, "x.db") == [compat.DEPRECATED_DB_COMMANDS[name].surface]
+
+
+@pytest.mark.parametrize("name", sorted(compat.SSH_FAR_END))
 def test_the_far_end_of_ssh_sync_says_so_only_in_a_terminal(name, monkeypatch):
     _set_terminal(monkeypatch, True)
-    assert _surfaces("db", name) == [compat.DEPRECATED_DB_COMMANDS[name].surface]
+    assert _surfaces("db", name) == [compat.SSH_FAR_END[name].surface]
     _set_terminal(monkeypatch, False)
     assert _surfaces("db", name) == []
 
 
 @pytest.mark.parametrize(
     ("target", "noticed"),
-    [("me@box:/data/siftd.db", True), ("https://siftd.example.com", False), ("/mnt/nas/siftd.db", False)],
+    [("me@box:/data/siftd.db", ["ssh"]), ("/mnt/nas/siftd.db", ["local"]), ("https://siftd.example.com", [])],
 )
-def test_only_an_ssh_remote_is_noticed(target, noticed, tmp_path, capsys, monkeypatch):
+def test_every_remote_but_http_is_noticed(target, noticed, tmp_path, capsys, monkeypatch):
     from siftd.api.sync import SyncError
 
     def refuse(**kwargs):
@@ -90,7 +96,8 @@ def test_only_an_ssh_remote_is_noticed(target, noticed, tmp_path, capsys, monkey
     db.touch()
     for argv, code in ((["remote", "add", "box", target], 0), (["push", "box"], 1), (["pull", "box"], 1)):
         assert main(["--db", str(db), "db", *argv]) == code
-        assert (compat.SSH_SYNC.message() in capsys.readouterr().err) == noticed, argv
+        err = capsys.readouterr().err
+        assert [k for k, n in compat.DEPRECATED_REMOTES.items() if n.message() in err] == noticed, argv
 
 
 @pytest.mark.parametrize("option", TUNING, ids=lambda o: o[0].partition("=")[0])
@@ -115,7 +122,9 @@ def test_several_tuning_options_make_one_notice():
         ["doctor"],
         ["embed"],
         ["db", "push", "homelab"],
+        ["db", "pull", "homelab"],
         ["db", "backup", "out.db"],
+        ["db", "restore", "out.db"],
         ["auth", "status"],
         ["ingest", "--import", "export.zip"],
         ["tag", "abc", "keep"],

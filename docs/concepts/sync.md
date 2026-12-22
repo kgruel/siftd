@@ -1,6 +1,6 @@
 # Sync
 
-> **Deprecated:** sync over SSH is removed in 0.18.0: `host:path` remotes, the `[sync.ssh]` settings, and `siftd db send`, `receive`, `process` and `sync-status`. Run [`siftd serve`](serve.md) on the other machine and register its URL as the remote instead.
+> **Deprecated:** sync over SSH is removed in 0.18.0: `host:path` remotes, the `[sync.ssh]` settings, and `siftd db send`, `receive`, `process` and `sync-status`. Run [`siftd serve`](serve.md) on the other machine and register its URL as the remote instead. Local-path remotes, `siftd db merge` and `siftd db slice` are removed too; `siftd db backup PATH` copies the database.
 
 siftd stores conversations in a local SQLite database. Sync moves conversations between databases — your laptop, a server, a NAS. You ingest on each machine where you work, then sync to keep a complete picture.
 
@@ -32,7 +32,7 @@ Register a remote with a name and a target:
 # HTTP — a machine running siftd serve
 siftd db remote add homelab https://siftd.example.com
 
-# Local path — NAS mount, external drive, shared directory
+# Local path — NAS mount, external drive, shared directory (deprecated, removed in 0.18.0)
 siftd db remote add nas /mnt/nas/siftd/team.db
 
 # SSH — host:path (deprecated, removed in 0.18.0)
@@ -222,6 +222,5 @@ siftd db pull alcove --all
 ### Periodic backup to NAS
 
 ```bash
-siftd db remote add nas /mnt/nas/siftd/backup.db
-siftd db push nas    # run this on a cron, or whenever you think of it
+siftd db backup --force /mnt/nas/siftd/backup.db    # run this on a cron, or whenever you think of it
 ```

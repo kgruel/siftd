@@ -112,16 +112,16 @@ examples:
 siftd > search
 Search conversations (auto-selects FTS5 or semantic based on embed.backend)
 
-usage: siftd search [-h] [-w SUBSTR] [-m NAME] [--since DATE] [--before DATE]
-                    [-l NAME] [--all-tags NAME] [--no-tag NAME] [--on KIND]
-                    [-t NAME] [--tool-tag NAME] [--owner USER] [--json]
-                    [-n LIMIT] [-F] [-v] [--format NAME] [--around PHRASE]
-                    [--turns A:B] [--select SELECTOR] [--sort ORDER]
-                    [--view VIEW] [--refs [FILES]] [--mode ENGINE] [--recall N]
-                    [--threshold SCORE] [--raw-fts] [--no-diversity]
-                    [--lambda FLOAT] [--recency] [--recency-half-life DAYS]
-                    [--recency-max-boost MULT] [--no-exclude-active]
-                    [--include-derivative] [--history [N] | query ...]
+usage: siftd search [-h] [--history [N]] [-w SUBSTR] [-m NAME] [--since DATE]
+                    [--before DATE] [-l NAME] [--all-tags NAME] [--no-tag NAME]
+                    [--on KIND] [-t NAME] [--tool-tag NAME] [--owner USER]
+                    [--json] [-n LIMIT] [-F] [-v] [--format NAME]
+                    [--around PHRASE] [--turns A:B] [--select SELECTOR]
+                    [--sort ORDER] [--view VIEW] [--refs [FILES]]
+                    [--mode ENGINE] [--recall N] [--threshold SCORE] [--raw-fts]
+                    [--no-diversity] [--lambda FLOAT] [--recency]
+                    [--recency-half-life DAYS] [--recency-max-boost MULT]
+                    [--no-exclude-active] [--include-derivative] [query ...]
 
 ARGUMENTS
   query  Natural language search query
@@ -639,7 +639,9 @@ COMMANDS
   backup          Create a consistent online backup
   restore         Restore database from a backup file
   slice           Export filtered conversations into a standalone database
+                  (deprecated, removed in 0.18.0)
   merge           Merge an external database (slice) into the main database
+                  (deprecated, removed in 0.18.0)
   receive         Receive a database from stdin and create-or-merge into the
                   local database (deprecated, removed in 0.18.0)
   process         Merge staged inbox payloads into the database (deprecated,

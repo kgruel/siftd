@@ -5,7 +5,7 @@ prints them before the command runs, so a long-running or failing command shows 
 too. They go to stderr: a piped stdout or a ``--json`` payload stays clean.
 Some commands show what only they can see: ``cmd_ingest`` a custom adapter that was
 loaded, ``cmd_serve`` a server started without ``--ui``, and the ``db`` sync commands
-a remote reached over SSH.
+a remote that is not HTTP.
 """
 
 from __future__ import annotations
@@ -63,9 +63,11 @@ def notices(args: argparse.Namespace) -> list[compat.SurfaceDeprecation]:
     found = [compat.DEPRECATED_COMMANDS.get(command or "")]
     if command == "install":
         found.append(compat.DEPRECATED_INSTALLS.get(args.extra or ""))
-    # The far end of an SSH push runs these, and its stderr becomes the client's error text.
-    if command == "db" and sys.stderr.isatty():
+    if command == "db":
         found.append(compat.DEPRECATED_DB_COMMANDS.get(args.db_command or ""))
+        # The stderr of an SSH push's far end becomes the client's error text.
+        if sys.stderr.isatty():
+            found.append(compat.SSH_FAR_END.get(args.db_command or ""))
     if options := dict.fromkeys(getattr(args, "deprecated_options", ())):
         found.append(
             compat.SurfaceDeprecation(f"'siftd {command} {' '.join(options)}'", compat.SEARCH_TUNING_HINT)

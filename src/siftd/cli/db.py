@@ -18,7 +18,7 @@ from pathlib import Path
 from time import perf_counter
 
 from siftd.api import remove_database
-from siftd.api.compat import SSH_SYNC
+from siftd.api.compat import DEPRECATED_REMOTES
 from siftd.cli._common import resolve_db
 from siftd.cli._deprecations import deprecated_help
 from siftd.cli._deprecations import show as show_deprecation
@@ -683,9 +683,9 @@ def cmd_db_send(args) -> int:
             remove_database(tmp_path)
 
 
-def _notice_ssh(kind: str) -> None:
-    if kind == "ssh":
-        show_deprecation(SSH_SYNC)
+def _notice_remote(kind: str) -> None:
+    if notice := DEPRECATED_REMOTES.get(kind):
+        show_deprecation(notice)
 
 
 def cmd_db_pull(args) -> int:
@@ -705,7 +705,7 @@ def cmd_db_pull(args) -> int:
     cli_strategy = getattr(args, "strategy", None)
     if cli_strategy is not None:
         remote.strategy = cli_strategy
-    _notice_ssh(remote.kind)
+    _notice_remote(remote.kind)
 
     db = resolve_db(args)
 
@@ -758,7 +758,7 @@ def cmd_db_remote_add(args) -> int:
     from siftd.config_sync import set_sync_remote
 
     host, path = parse_remote_target(args.target)
-    _notice_ssh(remote_kind(host, path))
+    _notice_remote(remote_kind(host, path))
     set_sync_remote(args.name, host, path)
     status.confirm(f"Added remote '{args.name}': {remote_location(host, path)}")
     return 0
@@ -833,7 +833,7 @@ def cmd_db_push(args) -> int:
     cli_strategy = getattr(args, "strategy", None)
     if cli_strategy is not None:
         remote.strategy = cli_strategy
-    _notice_ssh(remote.kind)
+    _notice_remote(remote.kind)
 
     db = resolve_db(args)
     if not db.exists():
@@ -996,7 +996,7 @@ Sync remotes:
     # slice
     p_slice = db_sub.add_parser(
         "slice",
-        help="Export filtered conversations into a standalone database",
+        help=deprecated_help("Export filtered conversations into a standalone database"),
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""examples:
   siftd db slice out.db                          # copy all conversations
@@ -1016,7 +1016,7 @@ Sync remotes:
     # merge
     p_merge = db_sub.add_parser(
         "merge",
-        help="Merge an external database (slice) into the main database",
+        help=deprecated_help("Merge an external database (slice) into the main database"),
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""examples:
   siftd db merge laptop-slice.db              # merge slice into main DB
@@ -1123,7 +1123,7 @@ examples:
 
     p_remote_add = remote_sub.add_parser("add", help="Register a sync remote")
     p_remote_add.add_argument("name", help="Remote name")
-    p_remote_add.add_argument("target", help="http(s):// URL, /local/path, or host:path over " + deprecated_help("SSH"))
+    p_remote_add.add_argument("target", help="http(s):// URL. " + deprecated_help("Also /local/path, or host:path over SSH"))
     p_remote_add.set_defaults(func=cmd_db_remote_add)
 
     p_remote_list = remote_sub.add_parser("list", help="List sync remotes")
