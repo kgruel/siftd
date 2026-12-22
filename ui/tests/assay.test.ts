@@ -122,7 +122,7 @@ test('a line filters to what it counts: its filter keeps the conversations behin
   let lines = 0;
   for (const weigh of ['cost', 'count']) {
     const a = run(weigh, '', list);
-    for (const rows of [a.projects, a.models, a.harnesses, a.labels, a.labs]) for (const r of rows) {
+    for (const rows of [a.projects, a.models, a.harnesses, a.tags, a.labs]) for (const r of rows) {
       lines++;
       expect([r.token, `${keeps(r.token).length}`]).toEqual([r.token, r.count]);
     }
@@ -142,9 +142,9 @@ test('a line filters to what it counts: its filter keeps the conversations behin
   expect(lines).toBeGreaterThan(20);
 });
 
-test('a label siftd put on is not one of the person’s, and a project says the model with the most of it', () => {
+test('a tag siftd put on is not one of the person’s, and a project says the model with the most of it', () => {
   const a = run();
-  expect(a.labels.map((l) => l.name)).toEqual(['review', 'fix']);
+  expect(a.tags.map((l) => l.name)).toEqual(['review', 'fix']);
   expect(a.projects.map((p) => [p.name, p.with, p.cost, p.failed])).toEqual([['api', FABLE, '$340.00', '1.9%'], ['siftd', 'gpt-6.2-astra', '$105.00', '0%'], ['web', 'gpt-6.2-astra', '$6.20', '–']]);
   expect(run('count').projects.find((p) => p.name === 'siftd')!.with).toBe('claude-opus-5-5');
   expect(a.models.find((m) => m.name === gem.model)).toMatchObject({ cost: '–', of: '0%', share: 0, said: 'Gemini 4 Neon (High): no known price, 1 conversation. Filter by it.' });
@@ -219,7 +219,7 @@ test('what qualifies a figure is said beside it, only when it does', () => {
 });
 
 test('nothing it says uses the old words: a metaphor names a place or a gesture, never a fact', () => {
-  const OLD = /\b(mesh(es)?|floors?|workspaces?|service|certificate|specimen|colophon|hallmark|plate|dividend|basis|weigh(ed|s)?|grains?|beads?|hopper|bay|tray|paid|kept|issued)\b/i;
+  const OLD = /\b(mesh(es)?|floors?|workspaces?|service|certificate|specimen|colophon|hallmark|plate|dividend|basis|weigh(ed|s)?|grains?|beads?|hopper|bay|tray|paid|kept|issued|labels?)\b/i;
   const said = ['cost', 'tokens', 'count'].flatMap((w) => [kept, UNPRICED, BARE, [...kept, ...ASIDE]].flatMap((l) => strings(run(w, '', l))))
     .filter(([where]) => !/token|key|hatch|\.weigh|mark|ore|whenForm|costliest\./i.test(where));
   expect(said.length).toBeGreaterThan(500);

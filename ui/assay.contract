@@ -73,7 +73,7 @@ component AssayPage
     column flex=1 min-height=0 min-width=0
       // In a narrow window the page scrolls under it, so what it is counted by can be changed anywhere on it.
       row position="sticky" top=0 z-index=3 align-items="center" column-gap=14 row-gap=8 flex-wrap="wrap" flex="none" min-height=48 padding=(wide ? "0 4px 0 0" : "10px 4px 10px 0") background-color="page" testId="assay-head"
-        text "the assay" class=Stamp color="kept.ink" flex="none" role="heading" aria-level=1 id="tally" tabindex=-1 outline="none" testId="listing"
+        text "the assay" class=Stamp color="kept.ink" flex="none" role="heading" aria-level=1 id="tally" tabindex=-1 outline="none" testId="tally"
           aria-label=(waits != "" and kept == 0 ? "The assay" : `The assay of ${plural(kept, "conversation", "conversations")}`)
         if waits != "" and kept == 0
           text waits class=Stamp color="ink.soft" testId="pouring"
@@ -253,8 +253,8 @@ component AssayBody
               row column-gap=44 row-gap=26 flex-wrap="wrap" align-items="flex-start" padding="14px 0 0"
                 PartList(title="models", rows=assay.models, weigh=assay.weigh, thin=thin, pick=pick, id="models")
                 PartList(title="harnesses", rows=assay.harnesses, weigh=assay.weigh, thin=thin, pick=pick, id="harnesses")
-                if assay.labels.length > 0
-                  PartList(title="labels", rows=assay.labels, weigh=assay.weigh, thin=thin, pick=pick, id="labels")
+                if assay.tags.length > 0
+                  PartList(title="tags", rows=assay.tags, weigh=assay.weigh, thin=thin, pick=pick, id="tags")
               column gap=0 padding="14px 0 0"
                 text assay.costliestTitle class=Stamp color="ink.soft" padding="0 0 6px" role="heading" aria-level=3 id="costliest-title" testId="costliest-title"
                 column gap=0 role="list" aria-labelledby="costliest-title" testId="costliest"

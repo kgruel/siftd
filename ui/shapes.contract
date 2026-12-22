@@ -737,7 +737,7 @@ shape Assay
   projects: Named[]
   models: Named[]
   harnesses: Named[]
-  labels: Named[]
+  tags: Named[]
   costliestTitle: string
   costliest: Row[]
   // 4. What failed: `usual` is where the rate of all calls stands on the tools' scale.

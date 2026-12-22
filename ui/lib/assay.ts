@@ -299,7 +299,7 @@ function most(list: readonly Conversation[], key: (c: Conversation) => string, m
 /** What a list says of one of its groups beyond its figures. */
 type Dress = (name: string, list: readonly Conversation[]) => Partial<Named> & { token: string };
 
-/** The kept in groups, the one with the most of what the page counts by first. A conversation may be in several (its labels). */
+/** The kept in groups, the one with the most of what the page counts by first. A conversation may be in several (its tags). */
 function namedOf(kept: readonly Conversation[], keys: (c: Conversation) => readonly string[], weigh: Weigh, dress: Dress): Named[] {
   const groups = new Map<string, Conversation[]>();
   for (const c of kept) for (const k of keys(c)) { const g = groups.get(k); if (g) g.push(c); else groups.set(k, [c]); }
@@ -349,8 +349,8 @@ const modelsOf = (kept: readonly Conversation[], weigh: Weigh): Named[] =>
 const harnessesOf = (kept: readonly Conversation[], weigh: Weigh): Named[] =>
   namedOf(kept, (c) => [c.harness], weigh, (h) => ({ token: `via:${h}`, name: Object.hasOwn(HARNESS_MARKS, h) ? harnessMark(h).name : h, mark: known(HARNESS_MARKS, h), ore: 'ink' }));
 
-/** The labels a person put on: siftd's own say how it treats a conversation, not what it is about. */
-const labelsOf = (kept: readonly Conversation[], weigh: Weigh): Named[] =>
+/** The tags a person put on: siftd's own say how it treats a conversation, not what it is about. */
+const tagsOf = (kept: readonly Conversation[], weigh: Weigh): Named[] =>
   namedOf(kept, (c) => c.tags.filter((t) => !t.startsWith('siftd:')), weigh, (tag) => ({ token: safe(`tag:${tag}`, tag) }));
 
 /** The labs, which name the colours of the calendar and the dial; not one with none of what the page counts by, which draws nothing. */
@@ -532,7 +532,7 @@ export function assayOf(kept: readonly Conversation[], opts: Options): Assay {
     projects: projectsOf(kept, weigh, offset),
     models: modelsOf(kept, weigh),
     harnesses: harnessesOf(kept, weigh),
-    labels: labelsOf(kept, weigh),
+    tags: tagsOf(kept, weigh),
     ...costliestOf(kept, weigh, epoch, offset),
 
     ...tools,

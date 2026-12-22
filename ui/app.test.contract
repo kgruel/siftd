@@ -188,7 +188,7 @@ test "the pan and the assay are in the bar on every route, and from a conversati
   tap "face-assay"
   clock data
   clock settle
-  expect text "listing" == "the assay"
+  expect text "tally" == "the assay"
   expect tree has "face-pan"
   expect text "kept" == "2"
   tap "face-pan"
@@ -1029,7 +1029,7 @@ test "the assay leads with the cost, and its names are filters"
   tap "face-assay"
   clock data
   clock settle
-  expect text "listing" == "the assay"
+  expect text "tally" == "the assay"
   expect text "title-cost" == "What it cost"
   expect text "hero-unit" == "at API prices"
   tap "harnesses-claude_code"

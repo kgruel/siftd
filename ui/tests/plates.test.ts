@@ -263,6 +263,8 @@ test('the card is 1200 × 675 at any size, asks for no frame, and leads with wha
   expect(texts).toContain(a.title);
   expect(texts).toContain(a.figure);
   expect(texts).toContain(`${a.unit}. ${a.saved}`);
+  expect(card.figures.length).toBeGreaterThan(5);
+  for (const [label, value] of card.figures) { expect(texts).toContain(label.toUpperCase()); expect(texts).toContain(value); }
   // Its calendar is there, in its own room, and has not wiped what was drawn before it.
   expect(texts.map((t) => t.toLowerCase())).toContain('nov');
   expect(calls.filter((c) => c.op === 'clearRect')).toHaveLength(1);
