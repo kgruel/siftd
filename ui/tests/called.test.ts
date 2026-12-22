@@ -203,7 +203,7 @@ test('an `in:` holds back by name at once, and by remote when siftd has said the
     // It failed: what the names say stands, and the next `in:` asks again.
     expect([await kept('in:spike'), await kept('in:bpile')]).toEqual([['lab'], []]);
     up = true;
-    expect(hintsFor('in:bp', [pile, lab])).toEqual([]);
+    expect(hintsFor('in:bp', corpusNow()!)).toEqual([]);
     const before = await answerStack('', '');
     expect(await kept('in:bpile')).toEqual(['pile']);
     expect(await answerStack('', '')).toBeGreaterThan(before);
@@ -211,6 +211,9 @@ test('an `in:` holds back by name at once, and by remote when siftd has said the
     const times = asked.length;
     expect([await kept('in:ada/bpile'), await kept('-in:bpile')]).toEqual([['pile'], ['lab']]);
     expect(asked).toHaveLength(times);
+    // A newer list may have a folder these do not.
+    seedCorpus([pile, lab]);
+    expect([await kept('in:bpile'), asked.length]).toEqual([['pile'], times + 1]);
   } finally { globalThis.fetch = real; }
 });
 
