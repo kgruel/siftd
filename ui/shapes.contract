@@ -304,10 +304,11 @@ shape Sieve
   // has for it, before the most it may show (-1: the server has not yet said what runs).
   laneSeq: number
   laneLines: number
-  // Set aside (lib/mesh.ts ASIDE_TAGS): those that would be kept were they not, or none while the sift asks for such; and
-  // all there are.
+  // Set aside (lib/mesh.ts ASIDE_TAGS): those that would be kept were they not, or none while the sift asks for such;
+  // all there are; and what kinds of thing they are, in a sentence.
   aside: number
   asideAll: number
+  asideKinds: string
   // How many of the kept are sub-agents.
   subagents: number
   tallyTokens: string

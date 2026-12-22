@@ -10,10 +10,10 @@ const at = (iso: string) => Date.parse(iso);
 const NOW = at('2026-11-28T12:00:00Z');
 
 const raw = [
-  { id: 'p1', workspace: '/w/siftd', model: 'claude-opus-5-5', harness: 'claude_code', started_at: '2026-11-20T10:00:00Z', prompts: 2, tokens: 1000, cost: 1, tags: [], branch: 'main', error_count: 1, tool_calls: { 'file.edit': 2 }, tool_errors: { 'file.edit': 1 }, tool_tags: { 'shell:vcs': 1, 'invalid': '2' } },
-  { id: 'c1', workspace: '/w/siftd', model: 'claude-opus-5-5', harness: 'claude_code', started_at: '2026-11-20T10:05:00Z', ended_at: '2026-11-20T10:09:00Z', prompts: 1, tokens: 500, cost: 0.5, tags: [], parent_id: 'p1', agent_type: 'Explore', agent_description: 'Survey the adapters', links: [{ kind: 'subagent', parent_id: 'p1' }] },
-  { id: 'f1', workspace: '/w/siftd', model: 'gpt-6', harness: 'codex_cli', started_at: '2026-11-21T10:00:00Z', prompts: 1, tokens: 100, cost: null, tags: [], parent_id: 'p1', links: [{ kind: 'fork', parent_id: 'p1' }] },
-  { id: 'r1', workspace: '/w/portal', model: 'gpt-6', harness: 'codex_cli', started_at: '2026-11-22T10:00:00Z', prompts: 1, tokens: 50, cost: 0.1, tags: [] },
+  { id: 'p1', workspace: '/w/siftd', project: 'siftd', model: 'claude-opus-5-5', harness: 'claude_code', started_at: '2026-11-20T10:00:00Z', prompts: 2, tokens: 1000, cost: 1, tags: [], branch: 'main', error_count: 1, tool_calls: { 'file.edit': 2 }, tool_errors: { 'file.edit': 1 }, tool_tags: { 'shell:vcs': 1, 'invalid': '2' } },
+  { id: 'c1', workspace: '/w/siftd', project: 'siftd', model: 'claude-opus-5-5', harness: 'claude_code', started_at: '2026-11-20T10:05:00Z', ended_at: '2026-11-20T10:09:00Z', prompts: 1, tokens: 500, cost: 0.5, tags: [], parent_id: 'p1', agent_type: 'Explore', agent_description: 'Survey the adapters', links: [{ kind: 'subagent', parent_id: 'p1' }] },
+  { id: 'f1', workspace: '/w/siftd', project: 'siftd', model: 'gpt-6', harness: 'codex_cli', started_at: '2026-11-21T10:00:00Z', prompts: 1, tokens: 100, cost: null, tags: [], parent_id: 'p1', links: [{ kind: 'fork', parent_id: 'p1' }] },
+  { id: 'r1', workspace: '/w/portal', project: 'portal', model: 'gpt-6', harness: 'codex_cli', started_at: '2026-11-22T10:00:00Z', prompts: 1, tokens: 50, cost: 0.1, tags: [] },
 ];
 
 const realFetch = globalThis.fetch;
@@ -108,7 +108,7 @@ function siftd(rows: { id: string; title: string }[]) {
   return said;
 }
 const tokens = Object.fromEntries(['input', 'output', 'cache_read', 'cache_creation'].map((k) => [`${k}_tokens`, 0]));
-const full = (r: { id: string; title: string }) => ({ ...tokens, model: 'gpt-6', harness: 'codex_cli', workspace: '/w/siftd', started_at: `2026-11-2${r.id.length}T10:00:00Z`, prompts: 1, tokens: 0, cost: null, tags: [], ...r });
+const full = (r: { id: string; title: string }) => ({ ...tokens, model: 'gpt-6', harness: 'codex_cli', workspace: '/w/siftd', project: 'siftd', started_at: `2026-11-2${r.id.length}T10:00:00Z`, prompts: 1, tokens: 0, cost: null, tags: [], ...r });
 const row = (id: string, title = '') => ({ id, title });
 const shownIds = () => corpusNow()?.map((c) => c.id);
 

@@ -1,20 +1,21 @@
 // Set aside: what siftd tagged as noise is out of the list and the picture until it is asked for, and is always
 // counted. It is the filter `-is:aside`, which stands unwritten (lib/mesh.ts).
+import { readFileSync } from 'node:fs';
 import { afterEach, beforeEach, describe as group, expect, test } from 'bun:test';
 import { configure, seedCorpus, SET_ASIDE, sifted, toConversation, type Conversation } from '../lib/corpus';
 import { allRows } from '../lib/list';
 import { makeLive } from '../lib/live';
-import { ASIDE_TAGS, parseMesh } from '../lib/mesh';
+import { ASIDE_SAID, ASIDE_TAGS, parseMesh, taggedAside } from '../lib/mesh';
 import { hintsFor } from '../lib/sift';
 import { targetsFor } from '../lib/field/store';
 import { conv } from './fixtures';
 import { DAY, NOW, sieve } from './field-kit';
 
-const [WARM, UNANSWERED] = ASIDE_TAGS as [string, string];
-/** Six: two to see, a warm-up in each place, one that got no reply in `lab`, and one that is only tagged by a person. */
+const WARM = 'siftd:warmup', GUESS = 'siftd:suggestion', UNANSWERED = 'siftd:unanswered';
+/** Six: two to see, one of each kind set aside, and one that is only tagged by a person. */
 const six = (): Conversation[] => [
   conv({ id: 'a', name: 'siftd', at: NOW - DAY }), conv({ id: 'w1', name: 'siftd', at: NOW - 2 * DAY, tags: [WARM] }),
-  conv({ id: 'b', name: 'lab', at: NOW - 3 * DAY, tags: ['warmup-notes'] }), conv({ id: 'w2', name: 'lab', at: NOW - 4 * DAY, tags: ['review', WARM] }),
+  conv({ id: 'b', name: 'lab', at: NOW - 3 * DAY, tags: ['warmup-notes'] }), conv({ id: 'w2', name: 'lab', at: NOW - 4 * DAY, tags: ['review', GUESS] }),
   conv({ id: 'u', name: 'lab', at: NOW - 5 * DAY, tags: [UNANSWERED] }), conv({ id: 'c', name: 'lab', at: NOW - 40 * DAY }),
 ];
 const ids = (cs: readonly Conversation[]) => cs.map((c) => c.id).join(' ');
@@ -34,12 +35,12 @@ test('they are out of the list and the picture, and counted: all is what is kept
 });
 
 test('a filter that asks for them has them: is:aside those alone, and no others; a tag of theirs with whoever answers to it', async () => {
-  for (const [stack, kept] of [['is:aside', 'w1 w2 u'], ['is:set aside', 'w1 w2 u'], ['in:lab|is:aside', 'w2 u'], [`tag:${WARM}`, 'w1 w2'], ['#warmup', 'w1 b w2'], ['tag:siftd:', 'w1 w2 u']] as const) {
+  for (const [stack, kept] of [['is:aside', 'w1 w2 u'], ['is:set aside', 'w1 w2 u'], ['in:lab|is:aside', 'w2 u'], [`tag:${WARM}`, 'w1'], [`tag:${GUESS}`, 'w2'], [`tag:${UNANSWERED}`, 'u'], ['#warmup', 'w1 b'], ['tag:siftd:', 'w1 w2 u']] as const) {
     const s = await look(stack);
     expect([stack, s.ids, s.aside, s.asideAll]).toEqual([stack, kept, 0, 3]);
   }
   // Not one that asks for the rest, nor for a tag that is not theirs.
-  for (const [stack, kept, aside] of [['-is:aside', 'a b c', 0], [`-tag:${WARM}`, 'a b c', 1], ['tag:review', '', 1]] as const) {
+  for (const [stack, kept, aside] of [['-is:aside', 'a b c', 0], [`-tag:${WARM}`, 'a b c', 2], ['tag:review', '', 1]] as const) {
     const s = await look(stack);
     expect([stack, s.ids, s.aside]).toEqual([stack, kept, aside]);
   }
@@ -67,7 +68,7 @@ test('a suggestion counts what a press would keep: none set aside, but for one t
   const all = six(), n = (draft: string) => Object.fromEntries(hintsFor(draft, all, undefined, 0, (i) => !all[i]!.tags.some((t) => ASIDE_TAGS.includes(t)), (i) => all[i]!.tags.some((t) => ASIDE_TAGS.includes(t))).map((h) => [h.token, h.count]));
   expect(n('in:')).toEqual({ 'ws:lab': 2, 'ws:siftd': 1 });
   expect(n('is:')).toEqual({ 'is:aside': 3 });
-  expect(n('tag:warm')).toEqual({ [`tag:${WARM}`]: 2, 'tag:warmup-notes': 1 });
+  expect(n('tag:warm')).toEqual({ [`tag:${WARM}`]: 1, 'tag:warmup-notes': 1 });
   expect(n('tag:rev')).toEqual({});
 });
 
@@ -106,7 +107,11 @@ test('a running one is never set aside: the board says which of them are tagged 
   expect([passes(parseMesh('-is:aside'), tagged, NOW, 0, new Set(['w1'])), passes(parseMesh('-is:aside'), tagged, NOW, 0, new Set())]).toEqual([true, false]);
 });
 
-test('the two tags are read as siftd writes them', () => {
+test('they are the kinds of noise siftd tags, every one, and each is named to who asks what is set aside', () => {
+  const rules = readFileSync(new URL('../../src/siftd/index/_rules.py', import.meta.url), 'utf8');
+  const written = new Set([...rules.matchAll(/"(siftd:[a-z-]+)"/g)].map(([, tag]) => tag!));
+  expect([...ASIDE_TAGS, 'siftd:derivative'].sort()).toEqual([...written].sort());
+  expect(ASIDE_SAID.split(/, (?:and )?/)).toHaveLength(ASIDE_TAGS.length);
   const row = (tags: string[]) => toConversation({ id: 'x', workspace: '/w/a', model: 'm', harness: 'h', started_at: '2026-11-20T10:00:00Z', prompts: 1, tokens: 1, cost: null, tags });
-  expect([row(['siftd:warmup']), row(['siftd:unanswered'])].map((c) => ASIDE_TAGS.includes(c.tags[0]!))).toEqual([true, true]);
+  expect(ASIDE_TAGS.map((tag) => taggedAside(row(['review', tag])))).toEqual(ASIDE_TAGS.map(() => true));
 });

@@ -1,6 +1,6 @@
 import { liveRoutes } from './server-live.ts';
 import { wave2 } from './server-wave2.ts';
-import { EVERY_VISIBLE, answerColumns } from './tools/columns.ts';
+import { EVERY_VISIBLE, answerColumns, projectOf } from './tools/columns.ts';
 import { filesFilter, namesLike } from './tools/standin-files.ts';
 import { lookInside, passageOf, placesOf, resumeOf, termsOf } from './tools/standin-search.ts';
 const PORT = Number(process.env.PORT ?? new URL(process.env.SIFTD_API ?? 'http://127.0.0.1:8793').port);
@@ -174,7 +174,7 @@ const titleOf = (c: Fixture) => c.title ?? (c.opening || c.agent_description || 
 const summary = (c: Fixture, visible: string[]) => {
   const tools = visible.includes('timing') ? toolFacts(c) : null;
   return {
-    id: c.id, workspace: c.workspace, model: c.model, started_at: c.started_at, prompts: c.prompts, responses: 1,
+    id: c.id, workspace: c.workspace, project: projectOf(c.workspace), model: c.model, started_at: c.started_at, prompts: c.prompts, responses: 1,
     tokens: c.tokens, cost: c.cost, tags: c.tags,
     ...(visible.includes('opening') ? { ...(c.opening ? { opening: c.opening } : { preamble: true }), title: titleOf(c) } : {}),
     ...(visible.includes('harness') ? { harness: c.harness } : {}),
@@ -203,7 +203,7 @@ function detail(c: Fixture, q: URLSearchParams) {
   }
   const input = Math.round(c.tokens * 0.9);
   return send({ conversation: {
-    id: c.id, title: titleOf(c), workspace: c.workspace, model: c.model, started_at: c.started_at, tags: c.tags, ...resumeOf(c, c.parent !== undefined),
+    id: c.id, title: titleOf(c), workspace: c.workspace, project: projectOf(c.workspace), model: c.model, started_at: c.started_at, tags: c.tags, ...resumeOf(c, c.parent !== undefined),
     total_tokens: c.tokens, total_input_tokens: input, total_output_tokens: c.tokens - input, cost: c.cost,
     token_coverage: { responses: 1, with_input: 1, with_output: 1, with_tokens: 1 },
     turns: turns.map(({ t, turn }) => turnJson(c, turn, t, thinking, content)),
@@ -224,7 +224,7 @@ function event(id: string) {
       const at = Date.parse(stamp(c, t));
       return send({
         id: k.id, kind: 'tool_call', conversation_id: c.id, parent_id: `${c.id}R${t}`, external_id: `toolu_${k.id}`, timestamp: new Date(at).toISOString(), tags: [],
-        conversation: { id: c.id, started_at: c.started_at, workspace: c.workspace, model: c.model },
+        conversation: { id: c.id, started_at: c.started_at, workspace: c.workspace, project: projectOf(c.workspace), model: c.model },
         tool_call: {
           tool_name: k.name, status: k.status, input: JSON.stringify(k.input), result: JSON.stringify(k.result),
           attributes: { completed_at: new Date(at + 340).toISOString(), ...(k.stdout ? { stdout: k.stdout } : {}) },
@@ -276,7 +276,7 @@ function stats() {
     db_path: '/stand-in/siftd.db', db_size_bytes: 1_048_576,
     counts: {
       conversations: CORPUS.length, prompts: CORPUS.reduce((n, c) => n + c.prompts, 0), responses: CORPUS.length, tool_calls: calls.length,
-      harnesses: harnesses.length, workspaces: workspaces.size, tools: tools.length, models: new Set(CORPUS.map((c) => c.model)).size, ingested_files: CORPUS.length,
+      harnesses: harnesses.length, workspaces: workspaces.size, projects: new Set([...workspaces.keys()].map(projectOf)).size, tools: tools.length, models: new Set(CORPUS.map((c) => c.model)).size, ingested_files: CORPUS.length,
     },
     harnesses: harnesses.map(([name]) => ({ name, source: 'stand-in', log_format: 'jsonl' })),
     harness_counts: harnesses.map(([name, conversation_count]) => ({ name, conversation_count })),
@@ -392,7 +392,7 @@ Bun.serve({ hostname: '127.0.0.1', port: PORT, idleTimeout: 255, routes: {
   '/api/v1/tag': (req) => (req.method === 'OPTIONS' ? new Response(null, { status: 204, headers: CORS }) : req.method === 'POST' ? applyTag(req) : send({ error: 'method not allowed' }, 405)),
   '/api/v1/stats': () => stats(),
   '/api/v1/stats/economy': () => send(archiveEconomy()),
-  '/api/v1/workspaces': () => send({ workspaces: [...WORKSPACE_IDS].map(([path, id]) => ({ id, path, git_remote: null, conversations: CORPUS.filter((c) => c.workspace === path).length, last_activity: null })) }),
+  '/api/v1/workspaces': () => send({ workspaces: [...WORKSPACE_IDS].map(([path, id]) => ({ id, path, project: projectOf(path), git_remote: null, conversations: CORPUS.filter((c) => c.workspace === path).length, last_activity: null })) }),
   '/api/v1/workspaces/:id': (req) => workspaceDetail(req.params.id),
   '/api/v1/search': (req) => {
     const q = new URL(req.url).searchParams;
@@ -411,12 +411,12 @@ Bun.serve({ hostname: '127.0.0.1', port: PORT, idleTimeout: 255, routes: {
       .sort((a, b) => b.score - a.score || a.c.id.localeCompare(b.c.id));
     if (q.get('view') === 'conversations') {
       return send({ mode, view: 'conversations', result_count: hits.length, results: hits.map(({ c, score, passage }) => ({
-        conversation_id: c.id, max_score: score, mean_score: score, chunk_count: 1, started_at: c.started_at.slice(0, 10), workspace: c.workspace.split('/').pop(), ...passage,
+        conversation_id: c.id, max_score: score, mean_score: score, chunk_count: 1, started_at: c.started_at.slice(0, 10), workspace: c.workspace, project: projectOf(c.workspace), ...passage,
       })) });
     }
     return send({ mode, view: 'chunks', result_count: hits.length, results: hits.map(({ c, score, passage }) => ({
       conversation_id: c.id, score, chunk_type: 'exchange', display_label: 'EXCHANGE', text: passage!.best_excerpt,
-      conversation: { started_at: c.started_at.slice(0, 10), workspace: c.workspace.split('/').pop() },
+      conversation: { started_at: c.started_at.slice(0, 10), workspace: c.workspace, project: projectOf(c.workspace) },
       ...(mode === 'hybrid' ? { breakdown: { embedding_sim: score, recency_boost: 1, pre_mmr_score: score, mmr_penalty: 0, mmr_rank: 1, final_score: score, fts5_matched: true, fts5_mode: 'and', vector_rank: 1, keyword_rank: null, fused_score: null } } : {}),
     })) });
   },

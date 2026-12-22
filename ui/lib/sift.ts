@@ -1,9 +1,10 @@
 import type { Result, Sources } from '../app.contract.d.ts';
 import { SET_ASIDE, agentParents, answerStack, conversationNow, corpusNow, pourNews, setAside, siftedNow, splitStack, oreOf, takeEdition, tokensOf, unsifted, type Conversation } from './corpus';
-import { alikeIn, projectOf, projectsAmong, type Alike } from './columns';
+import { alikeIn, projectsAmong, type Alike } from './columns';
+import { folderOf, remotesLearned } from './folders';
 import { nearTo, passagesOf, soughtBy, type Near } from './search';
 import { askNames, namesLanded, namesNoFile, namesNow, ofFile, touchLines, whyUntouched } from './touched';
-import { asksAside, describe, dowOf, markOf, parseDays, parseMesh, passes, spanAt, splitDraft, taggedAside, valueSaid, type MeshSpec } from './mesh';
+import { ASIDE_SAID, asksAside, describe, dowOf, markOf, parseDays, parseMesh, passes, spanAt, splitDraft, taggedAside, valueSaid, type MeshSpec } from './mesh';
 import { SCREEN, harnessKey, harnessName, hopperOf, layoutTable, sizer, unitWidth } from './table';
 import { compact, dollars, group, shortWhen } from './format';
 import { drawLane } from './live';
@@ -154,7 +155,7 @@ export function whyHeld(spec: MeshSpec, c: Conversation, offset: number, scores?
   switch (spec.kind) {
     case 'text': return spec.negate ? 'mentions it' : 'no mention';
     // A worktree is shown as its project, so the tray says which one it is.
-    case 'ws': return spec.value.includes('/') || projectOf(c.workspace).trees.length > 0 ? c.workspace : c.name;
+    case 'ws': return spec.value.includes('/') || folderOf(c.workspace, c.name).names.length > 0 ? c.workspace : c.name;
     case 'via': return harnessName(c.harness);
     case 'by': return vendorMark(c.vendor).name;
     case 'model': return c.model;
@@ -296,7 +297,7 @@ interface Facet {
 }
 const keysOf = (counts: Record<string, number>) => Object.keys(counts);
 const FACETS: readonly Facet[] = [
-  { prefix: 'ws', reads: ['workspace'], valuesOf: (c) => [c.name], alsoOf: (c) => projectOf(c.workspace).trees, nameOf: (v) => v, markOf: () => '' },
+  { prefix: 'ws', reads: ['workspace'], valuesOf: (c) => [c.name], alsoOf: (c) => folderOf(c.workspace, c.name).names, nameOf: (v) => v, markOf: () => '' },
   { prefix: 'via', reads: ['harness'], valuesOf: (c) => [c.harness], nameOf: harnessName, markOf: harnessKey },
   { prefix: 'by', reads: ['model'], valuesOf: (c) => [c.vendor], nameOf: (v) => vendorMark(v).name, markOf: (v) => v },
   { prefix: 'model', reads: ['model'], valuesOf: (c) => [c.model], nameOf: (v) => v, markOf: () => '' },
@@ -345,7 +346,7 @@ interface Grouped {
   /** Per value once it is offered: the groups its mesh keeps, by that mesh's own test. */
   keeps: Map<string, readonly number[]>;
 }
-const grouped = new WeakMap<readonly Conversation[], { offset: number; parents: ReadonlySet<string>; by: Map<Facet, Grouped> }>();
+const grouped = new WeakMap<readonly Conversation[], { offset: number; parents: ReadonlySet<string>; remotes: number; by: Map<Facet, Grouped> }>();
 
 /** One number a conversation, the same for those alike in all of these columns; null when the corpus did not come in columns. */
 function likeIn(all: readonly Conversation[], reads: readonly (keyof Alike)[]): Int32Array | null {
@@ -360,7 +361,8 @@ function likeIn(all: readonly Conversation[], reads: readonly (keyof Alike)[]): 
  */
 function groupsOf(f: Facet, all: readonly Conversation[], reading: Reading): Grouped {
   let kept = grouped.get(all);
-  if (!kept || kept.offset !== reading.offset || kept.parents !== reading.parents) grouped.set(all, kept = { ...reading, by: new Map() });
+  const remotes = remotesLearned();
+  if (!kept || kept.offset !== reading.offset || kept.parents !== reading.parents || kept.remotes !== remotes) grouped.set(all, kept = { ...reading, remotes, by: new Map() });
   const known = kept.by.get(f);
   if (known && f.prefix !== 'tag') return known;
   const g: Grouped = { of: new Int32Array(all.length), groups: [], values: [], low: [], aside: new Set(), keeps: new Map() };
@@ -625,6 +627,7 @@ export const sift: Sources['sift'] = ([stack, draft, tray, arrange, openId, bega
     ...drawLane(stack, order, answer === null || waits ? null : s, offset, epoch),
     aside: s.aside.length,
     asideAll: s.asideAll,
+    asideKinds: ASIDE_SAID,
     openAside: opened !== undefined && list.openAt < 0 && setAside(opened),
     subagents: tally.subagents,
     tallyTokens: compact(tally.tokens),

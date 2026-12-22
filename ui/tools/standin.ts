@@ -1,7 +1,7 @@
 import { existsSync, statSync } from 'node:fs';
 import { join, normalize, resolve, sep } from 'node:path';
 import { atlasHandlers } from './standin-atlas.ts';
-import { EVERY_VISIBLE, answerColumns } from './columns.ts';
+import { EVERY_VISIBLE, answerColumns, projectOf } from './columns.ts';
 import { applyTagTo, detailBody, eventBody, filesBodyOf, planOf, touchesOf, type DConv, type DCtx, type FileTouch } from './standin-detail.ts';
 import { filesFilter, namesLike } from './standin-files.ts';
 import { lookInside, passageOf, placesOf, resumeOf } from './standin-search.ts';
@@ -290,7 +290,7 @@ function economyOf(c: Conv) {
 
 function summary(c: Conv, visible: Set<string>) {
   const s: Record<string, unknown> = {
-    id: c.id, workspace: c.workspace, model: c.model, started_at: c.started_at, prompts: c.prompts, responses: Math.max(1, c.prompts),
+    id: c.id, workspace: c.workspace, project: projectOf(c.workspace), model: c.model, started_at: c.started_at, prompts: c.prompts, responses: Math.max(1, c.prompts),
     tokens: c.tokens, cost: c.cost, tags: c.tags,
   };
   if (visible.has('harness')) s.harness = c.harness;
@@ -469,17 +469,17 @@ function api(url: URL, req: Request): Response {
     const passage = (c: Conv) => (first ? passageOf(placesIn(c), [{ words: [first.replace(/[^a-z0-9]/g, '')], prefix: true }]) : null) ?? { best_excerpt: c.reply, event_id: null, turn: null };
     if (q.get('view') === 'conversations') {
       return json({ mode, view: 'conversations', result_count: scored.length, results: scored.map(({ c, score }) => ({
-        conversation_id: c.id, max_score: score, mean_score: score, chunk_count: 1, started_at: c.started_at.slice(0, 10), workspace: c.workspace.split('/').pop(), ...passage(c),
+        conversation_id: c.id, max_score: score, mean_score: score, chunk_count: 1, started_at: c.started_at.slice(0, 10), workspace: c.workspace, project: projectOf(c.workspace), ...passage(c),
       })) });
     }
     return json({ mode, view: 'chunks', result_count: scored.length, results: scored.map(({ c, score }) => ({
       conversation_id: c.id, score, chunk_type: 'exchange', display_label: 'EXCHANGE', text: passage(c).best_excerpt,
-      conversation: { started_at: c.started_at.slice(0, 10), workspace: c.workspace.split('/').pop() },
+      conversation: { started_at: c.started_at.slice(0, 10), workspace: c.workspace, project: projectOf(c.workspace) },
       ...(mode === 'hybrid' ? { breakdown: { embedding_sim: score, recency_boost: 1, pre_mmr_score: score, mmr_penalty: 0, mmr_rank: 1, final_score: score, fts5_matched: true, fts5_mode: 'and', vector_rank: 1, keyword_rank: null, fused_score: null } } : {}),
     })) });
   }
   if (p === '/api/v1/stats/economy') return json(archiveEconomy());
-  if (p === '/api/v1/workspaces') return json({ workspaces: [...WORKSPACE_IDS].map(([path, id]) => ({ id, path, git_remote: null, conversations: CORPUS.filter((c) => c.workspace === path).length, last_activity: null })) });
+  if (p === '/api/v1/workspaces') return json({ workspaces: [...WORKSPACE_IDS].map(([path, id]) => ({ id, path, project: projectOf(path), git_remote: null, conversations: CORPUS.filter((c) => c.workspace === path).length, last_activity: null })) });
   const ws = /^\/api\/v1\/workspaces\/([^/]+)$/.exec(p);
   if (ws) return workspaceDetail(decodeURIComponent(ws[1]!));
   if (p === '/api/v1/tags') return tagsWithActivity((q.get('visible') ?? '').split(',').includes('activity'));

@@ -6,8 +6,9 @@ import type { Result } from '../app.contract.d.ts';
 import { assayOf, detailOfAll } from '../lib/assay';
 import { atlasLens } from '../lib/atlas/sources';
 import { exemplarTitle } from '../lib/atlas/place';
-import { latestAtlas, seedAtlas, toAtlas } from '../lib/atlas/data';
-import { baseName, oreOf, projectOf, seedCorpus, type Conversation, type Sifted } from '../lib/corpus';
+import { latestAtlas, seedAtlas } from '../lib/atlas/data';
+import { answerStack, oreOf, seedCorpus, corpusNow, sifted, type Conversation, type Sifted } from '../lib/corpus';
+import { learnRemotes } from '../lib/folders';
 import { buildGrid } from '../lib/field/grid';
 import { fieldLens } from '../lib/field/sources';
 import { blankTargets, keepTargets, resetTargets } from '../lib/field/store';
@@ -20,7 +21,7 @@ import { relatedTitle } from '../lib/related';
 import { hintsFor, sift } from '../lib/sift';
 import { ATLAS_WIRE, conv } from './fixtures';
 
-afterEach(() => { seedCorpus(null); seedAtlas(null); resetTargets(); });
+afterEach(() => { learnRemotes([]); seedCorpus(null); seedAtlas(null); resetTargets(); });
 
 const none = undefined as never;
 /** What a harness wrote before the person did: the first words of the log name nothing. */
@@ -36,10 +37,10 @@ const CORPUS: { is: string; c: Conversation; called: string }[] = [
 const ALL = CORPUS.map(({ c }) => c);
 
 const wire = (c: Conversation): Wire => ({
-  id: c.id, title: c.title, harness: c.harness, workspace: c.workspace, model: c.model, state: 'working', minutes: 0, since: '2026-11-20T00:00:00Z', started_at: '2026-11-20T00:00:00Z',
+  id: c.id, title: c.title, harness: c.harness, workspace: c.workspace, project: c.name, model: c.model, state: 'working', minutes: 0, since: '2026-11-20T00:00:00Z', started_at: '2026-11-20T00:00:00Z',
   rev: 'a.1', turns: 2, tokens: 1000, running: 0, said: '', ...(c.agent ? { agent_type: c.agent } : {}), ...(c.agentNote ? { agent_description: c.agentNote } : {}), ...(c.parent ? { parent_id: c.parent } : {}),
 });
-const detail = (c: Conversation) => ({ id: c.id, title: c.title, workspace: c.workspace, model: c.model, turns: [{ timestamp: '2026-11-20T00:00:00Z', prompt: FIRST, narrative: [] }] });
+const detail = (c: Conversation) => ({ id: c.id, title: c.title, workspace: c.workspace, project: c.name, model: c.model, turns: [{ timestamp: '2026-11-20T00:00:00Z', prompt: FIRST, narrative: [] }] });
 const nowhere = async () => ({ moments: [], words: [], best: -1, all: true, near: false });
 
 function readerOf(known: readonly Conversation[]) {
@@ -121,35 +122,103 @@ test('a conversation the listing has not heard of yet goes by the title of its o
   expect(await readerOf([{ ...ALL[0]!, title: '' }])('a1')).toBe('Harbor real-model trials');
 });
 
-/** Folders as they are on a machine, what each is called, its project's folder, and what `in:` finds it by besides. */
-const FOLDERS: [folder: string, name: string, project: string, found: string[]][] = [
-  ['/home/ada/code/siftd', 'siftd', '/home/ada/code/siftd', []],
-  ['/home/ada/code/siftd/', 'siftd', '/home/ada/code/siftd', []],
-  ['/home/ada/code/siftd/.claude/worktrees/agent-a6e0', 'siftd', '/home/ada/code/siftd', ['agent-a6e0', 'worktrees/agent-a6e0']],
-  ['/home/ada/code/siftd/.claude/worktrees/agent-a6e0/docs', 'siftd', '/home/ada/code/siftd', ['agent-a6e0']],
-  ['/home/ada/code/.worktrees/siftd/ui-flow', 'siftd', '/home/ada/code/siftd', ['ui-flow', '.worktrees/siftd/ui-flow']],
-  ['/home/ada/code/.worktrees/siftd/ui-flow/.claude/worktrees/wf_1', 'siftd', '/home/ada/code/siftd', ['ui-flow', 'wf_1']],
-  ['/srv/.worktrees/portal/feature/lamp', 'portal', '/srv/portal', ['lamp', 'feature/lamp']],
-  // Not one of the two places: a folder in a project's own `.worktrees` keeps its name.
-  ['/home/ada/code/lab/.worktrees/spike', 'spike', '/home/ada/code/lab/.worktrees/spike', []],
-  ['/home/ada/code/.worktrees/siftd', 'siftd', '/home/ada/code/.worktrees/siftd', []],
-  ['/', '/', '/', []],
+/** Folders as they are on a machine, what siftd calls the project of each, the git remote of some, and what `in:` finds it by besides. */
+const FOLDERS: [folder: string, project: string, remote: string, found: string[]][] = [
+  ['/home/ada/code/siftd', 'siftd', '', ['code/siftd', '/home/ada/code/siftd/']],
+  ['/home/ada/code/siftd/', 'siftd', '', ['code/siftd/']],
+  ['/home/ada/code/siftd/.claude/worktrees/agent-a6e0', 'siftd', '', ['agent-a6e0', 'worktrees/agent-a6e0', 'code/siftd/']],
+  ['/home/ada/code/siftd/.claude/worktrees/agent-a6e0/docs', 'siftd', '', ['agent-a6e0', 'docs']],
+  ['/home/ada/code/.worktrees/siftd/ui-flow', 'siftd', '', ['ui-flow', '.worktrees/siftd/ui-flow', 'code/siftd/']],
+  ['/home/ada/code/.worktrees/siftd/ui-flow/.claude/worktrees/wf_1', 'siftd', '', ['ui-flow', 'wf_1']],
+  ['/srv/.worktrees/portal/feature/lamp', 'portal', '', ['lamp', 'feature/lamp', 'srv/portal']],
+  // A folder in a repository is that repository's, and still goes by its own name; so does one a tool made for it.
+  ['/home/ada/code/lab/.worktrees/spike', 'lab', 'github.com/ada/lab', ['spike', 'ada/lab']],
+  ['/home/ada/code/loops/meta/notes', 'loops', 'github.com/ada/loops', ['meta', 'notes', 'loops/meta']],
+  ['/home/ada/.subtask/workspaces/-home-ada-code-siftd--7', 'siftd', 'github.com/ada/siftd', ['code-siftd--7', 'ada/siftd']],
+  // Nothing but its remote says what it is elsewhere.
+  ['/home/ada/code/pile', 'pile', 'git@github.com:ada/bpile.git', ['bpile', 'ada/bpile']],
+  ['/', '/', '', []],
   ['', 'unknown', '', []],
 ];
+const REMOTES = FOLDERS.map(([path, , remote]) => ({ path, git_remote: remote || null }));
+const placed = ([folder, project]: (typeof FOLDERS)[number], over: Partial<Conversation> = {}) => conv({ workspace: folder, name: project, ...over });
+const keeps = (token: string, c: Conversation) => passes(parseMesh(token), c, 0, 0, null);
 
-test.each(FOLDERS)('%s is called %s', (folder, name, project, found) => {
-  expect([baseName(folder), projectOf(folder).path]).toEqual([name, project]);
-  const c = conv({ workspace: folder, name: baseName(folder) }), kept = (token: string) => passes(parseMesh(token), c, 0, 0, null);
-  const slashed = project.split('/').length > 2 ? [`in:${project.slice(1)}`, `in:${project}/`] : [];
-  for (const token of [`in:${name}`, ...slashed, ...found.map((f) => `in:${f}`)]) expect([token, kept(token)]).toEqual([token, true]);
-  expect([kept('in:worktrees'), kept('in:code'), kept('in:claude')]).toEqual([false, false, false]);
+test.each(FOLDERS)('%s is found as %s, by its own name and by its remote', (folder, project, remote, found) => {
+  learnRemotes(REMOTES);
+  const c = placed([folder, project, remote, found]);
+  for (const token of [`in:${project}`, ...found.map((f) => `in:${f}`)]) expect([token, keeps(token, c)]).toEqual([token, true]);
+  // Not by the shelf it stands on, nor by who keeps the repository.
+  expect(['in:worktrees', 'in:claude', 'in:github', 'in:elsewhere'].filter((token) => keeps(token, c))).toEqual([]);
+});
+
+/** `in:` as it was while the page named projects by itself. */
+function wasFound(value: string, folder: string): boolean {
+  const trees: string[] = [];
+  let path = folder.replace(/(?<=.)\/+$/, '');
+  for (let m: RegExpExecArray | null; ;) {
+    if ((m = /^(.*\/[^/]+)\/\.claude\/worktrees\/(.+)$/.exec(path))) path = m[1]!;
+    else if ((m = /^(.*)\/\.worktrees\/([^/]+)\/(.+)$/.exec(path))) path = `${m[1]}/${m[2]}`;
+    else break;
+    trees.unshift(m.at(-1)!);
+  }
+  const name = path.split('/').pop() || path || 'unknown';
+  if (value === '/') return name === '/';
+  if (!value.includes('/')) return [name, ...trees].some((n) => n.toLowerCase().includes(value));
+  return [folder, path].some((p) => `/${p.toLowerCase().replace(/\/+$/, '')}/`.includes(value.startsWith('/') ? value : `/${value}`));
+}
+
+test('whatever siftd calls a project, `in:` finds what it found by the path alone', () => {
+  let seed = 7, was = 0;
+  const roll = (n: number) => { seed = (seed * 1103515245 + 12345) % 2147483648; return Math.floor((seed / 2147483648) * n); };
+  const parts = ['home', 'ada', 'Code', 'siftd', 'lab', 'docs', 'loops', '.worktrees', '.claude/worktrees', 'a-1', 'src'];
+  for (let k = 0; k < 4000; k++) {
+    const folder = `/${Array.from({ length: 1 + roll(7) }, () => parts[roll(parts.length)]!).join('/')}${roll(9) === 0 ? '/' : ''}`, segments = folder.split('/').filter(Boolean);
+    // What siftd may call it: a folder of its path, or a remote's name that is none of them.
+    const c = conv({ workspace: folder, name: roll(4) === 0 ? 'elsewhere' : segments[roll(segments.length)]! });
+    const from = roll(segments.length), run = segments.slice(from, from + 1 + roll(3)).join('/').toLowerCase();
+    for (const value of [run, `/${run}`, `${run}/`, run.slice(0, 3), segments.at(-1)!.toLowerCase()]) {
+      if (!wasFound(value, folder)) continue;
+      was++;
+      if (!keeps(`in:${value}`, c)) expect([folder, c.name, value]).toBe('found');
+    }
+  }
+  expect(was).toBeGreaterThan(5000);
+});
+
+test('an `in:` holds back by name at once, and by remote when siftd has said them; asked for once', async () => {
+  const pile = placed(FOLDERS[10]!, { id: 'pile', at: AT }), lab = placed(FOLDERS[7]!, { id: 'lab', at: AT - 1 });
+  learnRemotes([]);
+  seedCorpus([pile, lab]);
+  const real = globalThis.fetch, asked: string[] = [];
+  let up = false;
+  globalThis.fetch = (async (input: Request | string) => {
+    asked.push(new URL(input instanceof Request ? input.url : input, 'http://x').pathname);
+    return up ? Response.json({ workspaces: REMOTES }) : new Response('', { status: 503 });
+  }) as typeof fetch;
+  try {
+    const kept = async (stack: string) => (await sifted(stack, '', AT, 0)).kept.map((c) => c.id);
+    expect(await kept('via:claude')).toEqual(['pile', 'lab']);
+    expect(asked).toEqual([]);
+    // It failed: what the names say stands, and the next `in:` asks again.
+    expect([await kept('in:spike'), await kept('in:bpile')]).toEqual([['lab'], []]);
+    up = true;
+    expect(hintsFor('in:bp', [pile, lab])).toEqual([]);
+    const before = await answerStack('', '');
+    expect(await kept('in:bpile')).toEqual(['pile']);
+    expect(await answerStack('', '')).toBeGreaterThan(before);
+    expect(hintsFor('in:bp', corpusNow()!)).toMatchObject([{ token: 'ws:bpile', count: 1 }]);
+    const times = asked.length;
+    expect([await kept('in:ada/bpile'), await kept('-in:bpile')]).toEqual([['pile'], ['lab']]);
+    expect(asked).toHaveLength(times);
+  } finally { globalThis.fetch = real; }
 });
 
 const sieve = (over: { stack?: string; draft?: string; tray?: string; arrange?: string } = {}) =>
   sift([over.stack ?? '', over.draft ?? '', over.tray ?? '', over.arrange ?? 'when', '', '', 1440, 900, 0, '', '', 0, 0, 0, AT] as never, none, none) as Result<'sift'>;
 
 test("a project's conversations are counted alike by its stratum, its floor, its suggestion and the mesh they stand", () => {
-  const all = FOLDERS.flatMap(([folder], i) => Array.from({ length: 1 + (i % 3) }, (_, k) => conv({ id: `f${i}.${k}`, at: AT - i * 1000 - k, workspace: folder, name: baseName(folder) })));
+  const all = FOLDERS.flatMap(([folder, project], i) => Array.from({ length: 1 + (i % 3) }, (_, k) => conv({ id: `f${i}.${k}`, at: AT - i * 1000 - k, workspace: folder, name: project })));
   seedCorpus(all);
   const count = new Map<string, number>();
   for (const c of all) count.set(c.name, (count.get(c.name) ?? 0) + 1);
@@ -161,12 +230,12 @@ test("a project's conversations are counted alike by its stratum, its floor, its
   expect(sorted(hintsFor('in:', all).map((h) => [h.value, h.count]))).toEqual(said);
   for (const [name, n] of said) expect([name, sieve({ stack: `ws:${name}` }).kept]).toEqual([name, n]);
   // How many projects: the pan's tally, the certificate and the archive's own line. Nobody knows where the last one ran.
-  const projects = new Set(FOLDERS.map(([, , project]) => project).filter((p) => p !== '')).size;
+  const projects = new Set(FOLDERS.filter(([folder]) => folder !== '').map(([, project]) => project)).size;
   expect(strata.tallyWorkspaces).toBe(projects);
   for (const part of [assay.certificate, assay.archive]) expect(part.find((f) => f.label === 'workspaces')!.value).toBe(String(projects));
 });
 
-test("a floor of several folders shows what siftd holds of them all; a place most of whose folder is a worktree is its project's", () => {
+test("a floor of several folders shows what siftd holds of them all", () => {
   const main = { git_remote: null, model_mix: [{ name: 'opus', conversations: 2, input_tokens: 5, output_tokens: 1, cost: 1.5 }, { name: 'local', conversations: 1, input_tokens: 1, output_tokens: 0, cost: null }], tags: [{ name: 'review', count: 2 }] };
   const tree = { git_remote: 'git@host:siftd', model_mix: [{ name: 'astra', conversations: 9, input_tokens: 90, output_tokens: 1, cost: 2 }, { name: 'opus', conversations: 3, input_tokens: 5, output_tokens: 1, cost: 0.5 }], tags: [{ name: 'review', count: 1 }, { name: 'kept', count: 5 }] };
   expect(detailOfAll([])).toBeNull();
@@ -175,9 +244,6 @@ test("a floor of several folders shows what siftd holds of them all; a place mos
     git_remote: 'git@host:siftd', tags: [{ name: 'kept', count: 5 }, { name: 'review', count: 3 }],
     model_mix: [{ name: 'astra', conversations: 9, input_tokens: 90, output_tokens: 1, cost: 2 }, { name: 'opus', conversations: 5, input_tokens: 10, output_tokens: 2, cost: 2 }, { name: 'local', conversations: 1, input_tokens: 1, output_tokens: 0, cost: null }],
   });
-  const wire = structuredClone(ATLAS_WIRE) as { clusters: { name: string; workspace: { name: string; path: string } }[] };
-  Object.assign(wire.clusters[0]!, { name: 'agent-a6 / mend the lock', workspace: { name: 'agent-a6', path: '/home/ada/code/siftd/.claude/worktrees/agent-a6', share: 0.7 } });
-  expect(toAtlas(wire, 1).clusters[0]).toMatchObject({ name: 'siftd / mend the lock', workspace: { name: 'siftd' } });
 });
 
 test('a worktree is still found by its own name, and a tray says which one it holds', () => {

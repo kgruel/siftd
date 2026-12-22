@@ -55,44 +55,12 @@ export interface Conversation {
   usage: Usage | null;
 }
 
-/** The two places worktrees are kept: in the project, and under `.worktrees` beside it, a folder a project. */
-const INSIDE = /^(.*\/[^/]+)\/\.claude\/worktrees\/(.+)$/, BESIDE = /^(.*)\/\.worktrees\/([^/]+)\/(.+)$/;
-const projects = new Map<string, Project>();
-
-/**
- * Which project a folder is of. A worktree is its project: `…/siftd/.claude/worktrees/agent-1` and
- * `…/.worktrees/siftd/ui-flow` are siftd, and so is every folder in them.
- */
-export interface Project {
-  /** The project's own folder. For a worktree under `.worktrees`, the one beside that: said to compare and count by, not known to be there. */
-  path: string;
-  /** The worktrees the folder is in, by name, the outermost first; none for the project itself. */
-  trees: readonly string[];
-}
-export function projectOf(folder: string): Project {
-  let known = projects.get(folder);
-  if (!known) {
-    const trees: string[] = [];
-    let path = folder.replace(/(?<=.)\/+$/, '');
-    for (let m: RegExpExecArray | null; ;) {
-      if ((m = INSIDE.exec(path))) path = m[1]!;
-      else if ((m = BESIDE.exec(path))) path = `${m[1]}/${m[2]}`;
-      else break;
-      trees.unshift(m.at(-1)!);
-    }
-    projects.set(folder, known = { path, trees });
-  }
-  return known;
-}
 /** How many projects these are of; where nobody knows is not one. */
-export const projectsAmong = (all: readonly Pick<Conversation, 'workspace'>[]): number => {
-  const out = new Set(all.map((c) => projectOf(c.workspace).path));
-  out.delete('');
-  return out.size;
+export const projectsAmong = (all: readonly Pick<Conversation, 'workspace' | 'name'>[]): number => {
+  const names = new Set<string>();
+  for (const c of all) if (c.workspace !== '') names.add(c.name);
+  return names.size;
 };
-
-/** What a folder is called: its project's last segment. */
-export const baseName = (path: string) => projectOf(path).path.split('/').pop() || path || 'unknown';
 
 /**
  * What a conversation is called wherever one is named: its title, which the server alone makes; one with nothing to
@@ -121,7 +89,7 @@ export const STEM = 60;
 const stemOf = (opening: string) => (opening.length < STEM ? '' : opening.slice(0, STEM));
 
 // What each fact is when a server leaves it out, for both forms.
-const place = (path: unknown, project: unknown) => { const workspace = String(path ?? ''); return { workspace, name: text(project) || baseName(workspace) }; };
+const place = (path: unknown, project: unknown) => ({ workspace: text(path), name: text(project) || 'unknown' });
 const maker = (name: unknown) => { const model = String(name ?? 'unknown'), vendor = vendorOf(model); return { model, vendor, ore: oreOf(vendor) }; };
 const harnessOf = (name: unknown) => (typeof name === 'string' && name !== '' ? name : 'unknown');
 const text = (v: unknown) => (typeof v === 'string' ? v : '');

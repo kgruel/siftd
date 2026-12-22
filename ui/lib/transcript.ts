@@ -1,5 +1,4 @@
 import { compact, dollars, longWhen, clock } from './format';
-import { baseName } from './columns';
 import { spokenIn, type Spoken } from './opening';
 import { momentKey, type Moment, type Sought } from './search';
 import { partsOf, type Part } from './prose';
@@ -635,7 +634,7 @@ export function toTranscript(c: any, h: Helpers) {
   return {
     id: String(c?.id ?? ''),
     title: h.title,
-    workspace: path === '' ? '' : baseName(path),
+    workspace: String(c?.project ?? ''),
     path,
     model: String(c?.model ?? 'unknown'),
     via: h.via,

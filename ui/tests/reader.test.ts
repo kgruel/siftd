@@ -29,7 +29,7 @@ function setup(total = 8, over: Partial<Deps> = {}) {
       if (m) {
         if (m[1] === 'nope') throw new Error('siftd answered 404 for ' + path);
         const q = new URLSearchParams(m[2]);
-        const head = { id: m[1], workspace: '/w/siftd', model: 'claude-fable-5-2', started_at: '2026-11-20T10:00:00Z', tags: ['review'], total_tokens: 1000, cost: 1 };
+        const head = { id: m[1], workspace: '/w/siftd', project: 'siftd', model: 'claude-fable-5-2', started_at: '2026-11-20T10:00:00Z', tags: ['review'], total_tokens: 1000, cost: 1 };
         if (!q.has('anchor')) {
           expect([...q]).toEqual([['include_thinking', 'true'], ['visible', 'metrics']]);
           return { conversation: { ...head, turns: plain(total) } };
@@ -288,7 +288,7 @@ test('a way up or down is offered only to a session the page can open: the one t
   const calls = [['K0', 'a1'], ['K1', 'gone'], ['K2', undefined]].map(([id, agent]) => ({ type: 'tool_call', name: 'task.spawn', count: 1, status: 'success', input: '{}', result: '{}', tool_call_id: id, agent_id: agent }));
   const { reader } = setup(1, {
     findConversation: async (id) => all.find((c) => c.id === id),
-    getJson: async () => ({ conversation: { id: 'p1', workspace: '/w/siftd', turns: [{ timestamp: '2026-11-20T10:00:00Z', prompt: 'Go.', narrative: calls }] } }) as any,
+    getJson: async () => ({ conversation: { id: 'p1', workspace: '/w/siftd', project: 'siftd', turns: [{ timestamp: '2026-11-20T10:00:00Z', prompt: 'Go.', narrative: calls }] } }) as any,
   });
   expect(await Promise.all(all.map(async (c) => (await reader.cover([c.id, 0])).parent))).toEqual(['', 'p1', '', '']);
   await reader.transcript(['p1', 'calls', 0, 1, 0, '', '', '', 0]);

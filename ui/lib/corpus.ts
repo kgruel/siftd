@@ -5,10 +5,11 @@ import { latestAtlas } from './atlas/data';
 import { liveIds, liveIdsNow } from './live';
 import { ofFile, touching } from './touched';
 import { bearerFor, mend, settled } from './auth';
+import { learnRemotes } from './folders';
 import { decodeColumns, Unread, type Columns, type Conversation } from './columns';
 import { bestOf, forgetSearches, ftsQuery, matching, nearTo, typedSoFar, type Near } from './search';
 
-export { baseName, calledOf, projectOf, projectsAmong, oreOf, toConversation, type Conversation } from './columns';
+export { calledOf, projectsAmong, oreOf, toConversation, type Conversation } from './columns';
 
 let API = '';
 
@@ -256,6 +257,7 @@ export function setTags(id: string, tags: string[]): void {
 function forgetAnswers(): void {
   forgetSearches();
   answers.clear();
+  remotesAsked = null;
   sought++;
 }
 
@@ -322,19 +324,25 @@ function readStack(stack: string, draft: string, order = ''): Asked {
   return { ...read, stack, draft, specs, ranks, questions: specs.map((spec, m) => questionOf(spec, tokens[m]!, m === typing, m === ranks)) };
 }
 
+/** The folders' git remotes, asked for once an edition, by the first `in:`. */
+let remotesAsked: Promise<boolean> | null = null;
+/** Whether it told anything new. A failed ask is not kept. */
+const askRemotes = (): Promise<boolean> => remotesAsked ??= getJson<{ workspaces?: { path: string; git_remote: string | null }[] }>('/api/v1/workspaces?n=100000')
+  .then((said) => learnRemotes(said.workspaces ?? []), () => { remotesAsked = null; return false; });
+
 /**
  * Ask the server what this stack needs of it and does not have; one that failed is asked again. Resolves when all of
  * it is here, to a number that changes when any of it came. It never rejects: a search that failed is an answer.
+ * An `in:` waits for nobody: it holds back by name and path at once, and by remote when those are here.
  */
 export async function answerStack(stack: string, draft: string, order = ''): Promise<number> {
-  const of = sought;
-  const open = readStack(stack, draft, order).questions.filter((q): q is Question => q !== null && (hereOf(q)?.failed ?? true));
-  if (open.length === 0) return landed;
-  await Promise.all(open.map(async (q) => {
+  const of = sought, { specs, questions } = readStack(stack, draft, order);
+  const open = questions.filter((q): q is Question => q !== null && (hereOf(q)?.failed ?? true));
+  const [told] = await Promise.all([specs.some((spec) => spec.kind === 'ws') && askRemotes(), ...open.map(async (q) => {
     const answer = await q.ask().catch(() => FAILED);
     if (of === sought) answers.set(q.key, answer);
-  }));
-  return ++landed;
+  })]);
+  return told || open.length > 0 ? ++landed : landed;
 }
 
 export interface Sifted extends Tokens {

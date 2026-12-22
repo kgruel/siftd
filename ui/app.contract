@@ -1558,7 +1558,7 @@ component App
       button press=probeField appearance="none" position="absolute" left=0 top=0 width=2 height=2 opacity=0 tabindex=-1 aria-hidden=true testId="field-probe"
 
       if help
-        Legend(shut=shutHelp, wide=wide, still=still)
+        Legend(shut=shutHelp, wide=wide, still=still, kinds=sieve.asideKinds)
 
       if lost
         main display="flex" flex-direction="column" align-items="flex-start" gap=14 padding=48 flex=1 testId="notfound"
@@ -1598,7 +1598,7 @@ component App
                 pointermove=aim pointerdown=grab pointerup=drop hover=overTable
                 cursor=(down ? "col-resize" : "auto")
                 if reading or weighing or mapping
-                  MeshRibbon(meshes=sieve.meshes, total=sieve.total, known=sieve.ready, waits=waits, stack=stack, tray=tray, h=geo.ribbonH, still=still, asideAll=sieve.asideAll, aside=(asideOn or not filtered ? 0 : sieve.aside), asideOn=asideOn, toggleAside=toggle(asideToken()), liftAll=liftAll, pull=pull, turnOver=turnOver, lift=lift)
+                  MeshRibbon(meshes=sieve.meshes, total=sieve.total, known=sieve.ready, waits=waits, stack=stack, tray=tray, h=geo.ribbonH, still=still, asideAll=sieve.asideAll, aside=(asideOn or not filtered ? 0 : sieve.aside), asideOn=asideOn, kinds=sieve.asideKinds, toggleAside=toggle(asideToken()), liftAll=liftAll, pull=pull, turnOver=turnOver, lift=lift)
                     News(n=news, trouble=pour.trouble, w=hopperKeyW(sieve.total), still=still, take=takeThem, ask=listen, enter=signIn)
                   if reading
                     row position="absolute" top=geo.ribbonH bottom=0 left=0 right=0 testId="pan"
@@ -1609,7 +1609,7 @@ component App
                             if sieve.level == "rail" and sieve.rows > 0
                               RowList(near=near, count=sieve.rows, level="rail", sel=-1, hot=hot, lit=lensId, open=openId, query=query, wide=true, room=room, gutter=sieve.gutter, over=peek, aim=aimAt, fold=setFold)
                             if sieve.rows == 0 and not bare
-                              Nothing(worded=sieve.worded, without=sieve.without, lift=lift, aside=(asideOn ? 0 : sieve.aside), show=toggle(asideToken()))
+                              Nothing(worded=sieve.worded, without=sieve.without, lift=lift, aside=(asideOn ? 0 : sieve.aside), kinds=sieve.asideKinds, show=toggle(asideToken()))
                       column flex="1 1 0px" min-width=0 min-height=0 background-color="page" role="region" aria-labelledby="reader-title" testId="reader"
                         animation=(still ? "none" : "arrive 220ms cubic-bezier(0.23, 1, 0.32, 1) both")
                         Reader(script=script, cover=cover, id=openId, missing=failed(script), loading=(not current(script)), call=call, callOpen=callOpen, callPending=(callOpen != "" and not current(call)), turnsShown=turnsShown, turnAt=turnNow, still=still, wide=true, prevId=sieve.prevId, nextId=sieve.nextId, at=sieve.openAt, kept=sieve.kept, labelDraft=labelDraft, labelError=labelError, labelNew=labelNew, labelling=labelling, running=runs, resumable=resumable, live=lane.open, foot=(footFor == openId), rest=restAt, fresh=(footAt < 0 ? 0 : footSize - footAt), footSeen=footSeen, place=(placed.id == openId and placed.id != "" ? `${placed.top} ${placed.off} ${placed.sheet} ${placings}` : ""), flowGrew=flowGrew, toFoot=toFoot, held=sieve.openHeld, aside=sieve.openAside, show=show, stack=stack, backTo=(fromAtlas ? "the atlas" : "the pan"), xrayOpen=xrayOpen, toggleXray=toggleXray,
@@ -1636,7 +1636,7 @@ component App
                     background-color="sunk" border-right="1px solid var(--line)" gap=8
                     HopperKey(total=sieve.total, known=sieve.ready, live=(stack != ""), still=still, tall=true, press=liftAll)
                     if sieve.asideAll > 0
-                      AsideStack(n=sieve.asideAll, on=asideOn, w=hopperKeyW(sieve.total), press=toggle(asideToken()))
+                      AsideStack(n=sieve.asideAll, on=asideOn, kinds=sieve.asideKinds, w=hopperKeyW(sieve.total), press=toggle(asideToken()))
                     News(n=news, trouble=pour.trouble, w=hopperKeyW(sieve.total), still=still, take=takeThem, ask=listen, enter=signIn)
 
                   for m in sieve.meshes key=(m.slot ? " slot" : m.drafted ? ` draft ${m.n}` : m.key.startsWith("-") ? m.key.slice(1) : m.key)
@@ -1763,7 +1763,7 @@ component App
                     if sieve.level != "rail" and sieve.rows > 0
                       RowList(near=near, count=sieve.rows, level=sieve.level, sel=sel, hot=hot, lit=lensId, open="", query=query, wide=true, room=room, gutter=sieve.gutter, over=peek, aim=aimAt, fold=setFold)
                     if sieve.rows == 0 and not bare
-                      Nothing(worded=sieve.worded, without=sieve.without, lift=lift, aside=(asideOn ? 0 : sieve.aside), show=toggle(asideToken()))
+                      Nothing(worded=sieve.worded, without=sieve.without, lift=lift, aside=(asideOn ? 0 : sieve.aside), kinds=sieve.asideKinds, show=toggle(asideToken()))
 
                   if arrange == "plate" and not reading and not weighing
                     for d in sieve.decades key=d.token
@@ -1868,7 +1868,7 @@ component App
                       if sieve.level != "rail" and sieve.rows > 0
                         RowList(near=near, count=sieve.rows, level=(sieve.level == "rows" ? "tall" : sieve.level), sel=sel, hot="", lit="", open="", query=query, wide=false, room=0, gutter=sieve.gutter, over=peek, aim=aimAt, fold=setFold)
                       if sieve.rows == 0 and not bare
-                        Nothing(worded=sieve.worded, without=sieve.without, lift=lift, aside=(asideOn ? 0 : sieve.aside), show=toggle(asideToken()))
+                        Nothing(worded=sieve.worded, without=sieve.without, lift=lift, aside=(asideOn ? 0 : sieve.aside), kinds=sieve.asideKinds, show=toggle(asideToken()))
 
 component Nothing
   props
@@ -1878,6 +1878,7 @@ component Nothing
     lift: action
     // How many would have, and are set aside.
     aside: number
+    kinds: string
     show: action
   inject
     still: bool
@@ -1891,7 +1892,7 @@ component Nothing
         text "Words are looked for in what was asked and said, not in what tools printed." font-size=13 line-height=1.4 color="ink.soft" testId="nothing-words"
       if aside > 0
         row gap=10 align-items="center" flex-wrap="wrap" padding="2px 2px 2px 0" testId="nothing-aside"
-          text `${plural(aside, "conversation that matches is", "conversations that match are")} set aside: warm-ups, and prompts that got no reply.` font-size=13 line-height=1.4 color="ink.soft"
+          text `${plural(aside, "conversation that matches is", "conversations that match are")} set aside: ${kinds}.` font-size=13 line-height=1.4 color="ink.soft"
           button press=show class=KeyHeavy flex="none" testId="nothing-aside-show"
             text "show them"
       if without.length > 0
@@ -1991,16 +1992,17 @@ component HopperKey
 
 // What siftd tagged as noise and the pan leaves out (lib/mesh.ts ASIDE_TAGS): always counted, and a press shows it. It is
 // latched while those alone are in the pan. `more`: beside a sift's count, how many more would match.
-fn asideSaid(n: number, more: bool, on: bool): string =
-  `${grouped(n)} ${more ? "more " : ""}${n == 1 ? "conversation" : "conversations"} ${more ? "would match and " : ""}${n == 1 ? "is" : "are"} set aside: warm-ups, and prompts that got no reply. ${on ? "Put them back." : "Show them."}`
+fn asideSaid(n: number, more: bool, on: bool, kinds: string): string =
+  `${grouped(n)} ${more ? "more " : ""}${n == 1 ? "conversation" : "conversations"} ${more ? "would match and " : ""}${n == 1 ? "is" : "are"} set aside: ${kinds}. ${on ? "Put them back." : "Show them."}`
 component AsideKey
   props
     n: number
     more: bool
     on: bool
+    kinds: string
     press: action
   view
-    button press=press class=KeyHeavy flex="none" aria-pressed=on testId=(more ? "aside-more" : "aside") title="Warm-ups, and prompts that got no reply" aria-label=asideSaid(n, more, on)
+    button press=press class=KeyHeavy flex="none" aria-pressed=on testId=(more ? "aside-more" : "aside") title=`Set aside: ${kinds}` aria-label=asideSaid(n, more, on, kinds)
       translate=(on ? "2px 2px" : "0px 0px") box-shadow=(on ? "none" : "2px 2px 0 var(--key.edge)")
       text `${more ? "+" : ""}${grouped(n)}` class=Fact font-size=11 line-height="15px" color=(on ? "key.on.ink" : "ink") letter-spacing=0 testId=(more ? "aside-more-count" : "aside-count")
       text "set aside"
@@ -2009,10 +2011,11 @@ component AsideStack
   props
     n: number
     on: bool
+    kinds: string
     w: number
     press: action
   view
-    button press=press class=KeyHeavy flex="none" aria-pressed=on testId="aside" title="Warm-ups, and prompts that got no reply" aria-label=asideSaid(n, false, on)
+    button press=press class=KeyHeavy flex="none" aria-pressed=on testId="aside" title=`Set aside: ${kinds}` aria-label=asideSaid(n, false, on, kinds)
       flex-direction="column" gap=1 width=w height=48 padding=0
       translate=(on ? "2px 2px" : "0px 0px") box-shadow=(on ? "none" : "2px 2px 0 var(--key.edge)")
       text grouped(n) class=Fact font-size=12 line-height="15px" color=(on ? "key.on.ink" : "ink") letter-spacing=0 testId="aside-count"
@@ -2096,6 +2099,7 @@ component MeshRibbon
     asideAll: number
     aside: number
     asideOn: bool
+    kinds: string
     toggleAside: action
     liftAll: action
     pull: action
@@ -2107,7 +2111,7 @@ component MeshRibbon
       column flex="none" width=max(56, hopperKeyW(total) + 12) height=h box-sizing="border-box" align-items="center" justify-content="center" padding="0 2px 2px 0" border-right="1px solid var(--line)"
         HopperKey(total=total, known=known, live=(stack != ""), still=still, tall=false, press=liftAll)
       if asideAll > 0
-        AsideKey(n=asideAll, more=false, on=asideOn, press=toggleAside)
+        AsideKey(n=asideAll, more=false, on=asideOn, kinds=kinds, press=toggleAside)
       if meshes.filter(x => not x.slot or x.key != "").length == 0
         row align-items="center" gap=10 flex="none" height=h testId="ribbon-empty"
           view width=0 height=28 border-left="1.5px dashed var(--ink.faint)" aria-hidden=true
@@ -2115,7 +2119,7 @@ component MeshRibbon
       for m in meshes.filter(x => not x.slot or x.key != "") key=(m.slot ? " slot" : m.drafted ? ` draft ${m.n}` : m.key.startsWith("-") ? m.key.slice(1) : m.key)
         MeshChip(m=m, waits=waits, tray=tray, still=still, pull=pull, turnOver=turnOver, lift=lift)
       if aside > 0
-        AsideKey(n=aside, more=true, on=false, press=toggleAside)
+        AsideKey(n=aside, more=true, on=false, kinds=kinds, press=toggleAside)
       view flex=1 min-width=0
       children
 
@@ -2249,7 +2253,7 @@ component PanTally
               text sieve.span color="ink.mute"
       if asideN > 0
         view flex="none" padding=(wide ? "0" : "0 2px 2px 0")
-          AsideKey(n=asideN, more=asideMore, on=asideOn, press=toggleAside)
+          AsideKey(n=asideN, more=asideMore, on=asideOn, kinds=sieve.asideKinds, press=toggleAside)
 
 component ShareLine
   props
@@ -2312,6 +2316,7 @@ component Legend
     shut: action
     wide: bool
     still: bool
+    kinds: string
   view
     column position="absolute" top=(wide ? 58 : 100) right=(wide ? 28 : 8) left=(wide ? "auto" : 8) width=(wide ? 560 : "auto") max-height=(wide ? "calc(100% - 70px)" : "calc(100% - 112px)") overflow-y="auto" z-index=6 box-sizing="border-box" background-color="raised" border="1.5px solid var(--line.strong)" border-radius=3 class=Slab padding="12px 18px 16px" gap=12 role="region" aria-label="What you can write, and the keys" testId="legend"
       row align-items="center" gap=12
@@ -2332,7 +2337,7 @@ component Legend
         Wrote(wide=wide, write="at:22  at:21-02  dow:mon", keeps="started in that hour, or those (they may wrap midnight); on that day of the week, or on weekday or weekend")
         Wrote(wide=wide, write="is:subagent  is:root", keeps="is a sub-agent; is not one")
         Wrote(wide=wide, write="is:live", keeps="is running now, on the machine siftd runs on")
-        Wrote(wide=wide, write="is:aside", keeps="is set aside: a harness's warm-up, or a prompt that got no reply. Those stay out of the pan until you ask for them")
+        Wrote(wide=wide, write="is:aside", keeps=`is set aside: ${kinds}. Those stay out of the pan until you ask for them`)
         Wrote(wide=wide, write="has:error  has:agents", keeps="had a failed tool call; sent out sub-agents")
         Wrote(wide=wide, write="tool:edit  failed:edit", keeps="used a tool with that in its name; had a call of one fail")
         Wrote(wide=wide, write="shell:vcs  shell:*", keeps="ran shell commands of that kind (git is vcs); of any kind")

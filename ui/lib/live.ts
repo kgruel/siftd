@@ -12,7 +12,7 @@
 // list is being drawn, and says in the same answer how many lines the lane has for it, so the two
 // change place together. `running` is that lane, for that list, and answers at once.
 import type { Result, Sources } from '../app.contract.d.ts';
-import { baseName, calledOf, conversationNow, findConversation, getJson, Refusal, sifted, splitStack, toConversation, type Conversation, type Sifted } from './corpus';
+import { calledOf, conversationNow, findConversation, getJson, Refusal, sifted, splitStack, toConversation, type Conversation, type Sifted } from './corpus';
 import { compact } from './format';
 import { S } from './field/sim';
 import { harnessMark } from './marks';
@@ -31,6 +31,8 @@ export interface Wire {
   title: string;
   harness: string;
   workspace: string | null;
+  /** What its project is called; null when its log names no folder. */
+  project: string | null;
   model: string | null;
   state: 'ended' | 'asked' | 'working' | 'quiet' | 'grew';
   /** Whole minutes it has been so. */
@@ -98,7 +100,8 @@ export function wordOf(row: Stated & Pick<Wire, 'minutes'>): { word: string; sin
 
 /** A tool by the last part of its name (`mcp__github__create_issue` is `create_issue`). */
 const toolName = (name: string): string => name.split('__').pop() || name;
-const nameOf = (row: Wire): string => calledOf({ title: row.title, agent: row.agent_type ?? '', name: baseName(row.workspace ?? '') });
+const projectOf = (row: Wire): string => row.project ?? 'unknown';
+const nameOf = (row: Wire): string => calledOf({ title: row.title, agent: row.agent_type ?? '', name: projectOf(row) });
 /** An agent beside the session that sent it goes by the task it was given, which says more there than its title: often the first words of a long brief. */
 const agentName = (row: Wire): string => cut((row.agent_description ?? '').replace(/\s+/g, ' ').trim() || nameOf(row), 56);
 const cut = (text: string, most: number): string => (text.length <= most ? text : `${text.slice(0, most - 1).trimEnd()}…`);
@@ -118,7 +121,7 @@ function lineOf(row: Wire, out: readonly Wire[]): Line {
   const faces = ['working', 'quiet', 'done'].map((face) => ({ face, n: out.filter((a) => agentFace(a) === face).length }));
   const agents = faces.flatMap(({ face, n }) => new Array<string>(n).fill(face));
   const agentsSaid = agents.length === 0 ? '' : `${agents.length} sub-agent${agents.length === 1 ? '' : 's'}: ${faces.filter(({ n }) => n > 0).map(({ face, n }) => `${n} ${face}`).join(', ')}`;
-  const workspace = baseName(row.workspace ?? ''), via = harnessKey(row.harness), viaName = harnessMark(row.harness).name;
+  const workspace = projectOf(row), via = harnessKey(row.harness), viaName = harnessMark(row.harness).name;
   const title = nameOf(row);
   return {
     id: row.id, state: faceOf(row), word, since, via, viaName, title, workspace, tool, note,
@@ -197,7 +200,7 @@ export const counted = (waits: ReadonlyMap<string, Wait>, opened: number): Wait[
 /** A running session as a conversation, for a mesh to judge and the reader to name: the archive's own facts, brought up to date. */
 export function conversationOf(row: Wire, known?: Conversation): Conversation {
   const now = toConversation({
-    id: row.id, workspace: row.workspace ?? '', model: row.model ?? 'unknown', harness: row.harness, started_at: row.started_at, ended_at: row.since,
+    id: row.id, workspace: row.workspace ?? '', project: row.project, model: row.model ?? 'unknown', harness: row.harness, started_at: row.started_at, ended_at: row.since,
     prompts: row.turns, tokens: row.tokens, title: row.title, branch: row.branch, parent_id: row.parent_id,
     links: row.parent_id === undefined ? [] : [{ kind: 'subagent' }], agent_type: row.agent_type, agent_description: row.agent_description,
   });

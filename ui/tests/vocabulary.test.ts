@@ -68,6 +68,7 @@ const NAMES: Record<string, readonly string[]> = {
     'assets/sounds/grain-b.wav',
     'assets/sounds/grain-c.wav',
   ],
+  'lib/corpus.ts': ['/api/v1/workspaces?n=100000'],
   'lib/live.ts': ['grew'],
   'lib/mesh.ts': [
     'workspace',

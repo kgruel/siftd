@@ -1,4 +1,4 @@
-import { projectOf } from './columns';
+import { folderOf } from './folders';
 import { dayKey } from './format';
 import { readAtlasToken, type AtlasToken } from './atlas/mesh';
 import { HARNESS_MARKS, VENDOR_MARKS, vendorMark } from './marks';
@@ -381,11 +381,18 @@ export function describe(spec: MeshSpec): { kind: string; value: string } {
 
 
 /**
- * What siftd's fold tags as noise (`siftd:derivative` is made the same way): a harness's bare warm-up, and a prompt that
- * got no reply and no tool call. They are set aside: a filter that nobody writes, `-is:aside`, stands before the
- * others. It has no bay, and what it holds back is always counted (lib/corpus.ts `siftBy`).
+ * What siftd tags as noise (`siftd:derivative` is made the same way), each with what it is called: a harness's own
+ * calls, and a prompt left alone. One line here is all that another takes. They are set aside: a filter that nobody writes,
+ * `-is:aside`, stands before the others. It has no bay, and what it holds back is always counted (lib/corpus.ts `siftBy`).
  */
-export const ASIDE_TAGS: readonly string[] = ['siftd:warmup', 'siftd:unanswered'];
+const ASIDE_KINDS = {
+  'siftd:warmup': 'warm-ups',
+  'siftd:suggestion': "a harness's guesses at your next prompt",
+  'siftd:unanswered': 'prompts no model answered',
+};
+export const ASIDE_TAGS: readonly string[] = Object.keys(ASIDE_KINDS);
+/** The kinds in a sentence. */
+export const ASIDE_SAID = Object.values(ASIDE_KINDS).join(', ').replace(/, ([^,]*)$/, ', and $1');
 export const ASIDE = parseMesh('-is:aside');
 /** Whether one is tagged so. One that is running never counts as set aside, so ask `passes(ASIDE, …)` for that. */
 export const taggedAside = (c: { tags: readonly string[] }): boolean => c.tags.some((t) => ASIDE_TAGS.includes(t));
@@ -424,18 +431,18 @@ export const byMatches = (vendor: string, value: string) => vendor === value || 
 
 /**
  * Whether a workspace answers to an `in:` value. A name holds it anywhere, so
- * `in:sift` is siftd, and `in:code` is not every workspace under ~/code. A
- * worktree answers to its project's name and to its own (`projectOf`). A value
- * with a `/` is read against the whole path, the folder's or its project's, and starts
+ * `in:sift` is siftd, and `in:code` is not every workspace under ~/code. The names
+ * are the project's, and all the folder goes by besides (`folderOf`). A value
+ * with a `/` is read against the whole path, the folder's or its project's, or its git remote, and starts
  * at a segment (`code/siftd`, `/home/ada`); a trailing `/` ends one too
  * (`siftd/` is siftd and what is under it, not siftd-old).
  */
 export function inWorkspace(value: string, name: string, workspace: string): boolean {
   if (value === '/') return name === '/';  // The root itself, not every path that has one.
-  const { path: project, trees } = projectOf(workspace);
-  if (!value.includes('/')) return name.toLowerCase().includes(value) || trees.some((tree) => tree.toLowerCase().includes(value));
+  const { names, paths } = folderOf(workspace, name);
+  if (!value.includes('/')) return name.toLowerCase().includes(value) || names.some((other) => other.toLowerCase().includes(value));
   const from = value.startsWith('/') ? value : `/${value}`;
-  return [workspace, project].some((path) => `/${path.toLowerCase().replace(/\/+$/, '')}/`.includes(from));
+  return paths.some((path) => path.includes(from));
 }
 
 function isIt(value: 'subagent' | 'root' | 'live' | 'aside', c: Sample, running: Set<string> | null): boolean {

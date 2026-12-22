@@ -12,11 +12,11 @@ const at = (iso: string) => Date.parse(iso);
 const NOW = at('2026-11-28T12:00:00Z');
 
 const raw = [
-  { id: '01A', workspace: '/home/ada/code/siftd', model: 'claude-fable-5-2', harness: 'claude_code', started_at: '2026-11-20T10:00:00Z', prompts: 3, tokens: 12_000_000, cost: 9.5, tags: ['review'], title: 'Review the sqlite migration before we merge it.' },
-  { id: '01B', workspace: '/home/ada/code/siftd', model: 'gpt-6.2-astra', harness: 'codex_cli', started_at: '2026-11-19T09:00:00Z', prompts: 1, tokens: 800_000, cost: 0.4, tags: [], title: 'Rename the adapter interface.' },
-  { id: '01C', workspace: '/home/ada/code/portal', model: 'claude-opus-5-5', harness: 'claude_code', started_at: '2026-11-18T09:00:00Z', prompts: 5, tokens: 30_000_000, cost: 22, tags: [], title: 'Draw the reading room for the portal.' },
-  { id: '01D', workspace: '/home/ada/code/portal', model: 'gemini-4-neon', harness: 'antigravity_cli', started_at: '2026-11-17T09:00:00Z', prompts: 2, tokens: 400_000, cost: null, tags: [], title: 'Does the sqlite cache survive a restart?' },
-  { id: '01E', workspace: '/home/ada/code/archive', model: 'gpt-6.2-astra', harness: 'codex_cli', started_at: '2026-11-16T09:00:00Z', prompts: 0, preamble: true, tokens: 90_000, cost: 0.1, tags: [] },
+  { id: '01A', workspace: '/home/ada/code/siftd', project: 'siftd', model: 'claude-fable-5-2', harness: 'claude_code', started_at: '2026-11-20T10:00:00Z', prompts: 3, tokens: 12_000_000, cost: 9.5, tags: ['review'], title: 'Review the sqlite migration before we merge it.' },
+  { id: '01B', workspace: '/home/ada/code/siftd', project: 'siftd', model: 'gpt-6.2-astra', harness: 'codex_cli', started_at: '2026-11-19T09:00:00Z', prompts: 1, tokens: 800_000, cost: 0.4, tags: [], title: 'Rename the adapter interface.' },
+  { id: '01C', workspace: '/home/ada/code/portal', project: 'portal', model: 'claude-opus-5-5', harness: 'claude_code', started_at: '2026-11-18T09:00:00Z', prompts: 5, tokens: 30_000_000, cost: 22, tags: [], title: 'Draw the reading room for the portal.' },
+  { id: '01D', workspace: '/home/ada/code/portal', project: 'portal', model: 'gemini-4-neon', harness: 'antigravity_cli', started_at: '2026-11-17T09:00:00Z', prompts: 2, tokens: 400_000, cost: null, tags: [], title: 'Does the sqlite cache survive a restart?' },
+  { id: '01E', workspace: '/home/ada/code/archive', project: 'archive', model: 'gpt-6.2-astra', harness: 'codex_cli', started_at: '2026-11-16T09:00:00Z', prompts: 0, preamble: true, tokens: 90_000, cost: 0.1, tags: [] },
 ];
 const NO_ECONOMY = Object.fromEntries(['input', 'cache_read', 'cache_creation', 'cache_creation_5m', 'cache_creation_1h', 'output', 'reasoning'].map((k) => [`${k}_tokens`, 0]));
 const five = () => raw.map(toConversation);
@@ -188,7 +188,7 @@ group('sifted', () => {
 });
 
 const SHAPES = {
-  Sieve: ['ready', 'waits', 'total', 'kept', 'drawn', 'geo', 'meshes', 'fieldSeq', 'via', 'by', 'arrange', 'bins', 'decades', 'level', 'order', 'sought', 'listSeq', 'rows', 'gutter', 'step', 'page', 'openRow', 'openTop', 'panRow', 'panTop', 'laneSeq', 'laneLines', 'aside', 'asideAll', 'subagents', 'tallyTokens', 'tallyCost', 'tallyWorkspaces', 'span', 'hints', 'worded', 'without', 'trayOf', 'trayKind', 'trayValue', 'trayHeld', 'tray', 'trayMore', 'trayNote', 'openAt', 'openHeld', 'openAside', 'prevId', 'nextId', 'viaShown', 'viaMore', 'byShown', 'byMore', 'shareBar'],
+  Sieve: ['ready', 'waits', 'total', 'kept', 'drawn', 'geo', 'meshes', 'fieldSeq', 'via', 'by', 'arrange', 'bins', 'decades', 'level', 'order', 'sought', 'listSeq', 'rows', 'gutter', 'step', 'page', 'openRow', 'openTop', 'panRow', 'panTop', 'laneSeq', 'laneLines', 'aside', 'asideAll', 'asideKinds', 'subagents', 'tallyTokens', 'tallyCost', 'tallyWorkspaces', 'span', 'hints', 'worded', 'without', 'trayOf', 'trayKind', 'trayValue', 'trayHeld', 'tray', 'trayMore', 'trayNote', 'openAt', 'openHeld', 'openAside', 'prevId', 'nextId', 'viaShown', 'viaMore', 'byShown', 'byMore', 'shareBar'],
   Geo: ['wide', 'width', 'height', 'hopper', 'unit', 'screen', 'panX', 'panW', 'pad', 'head', 'assayY', 'assayH', 'fieldY', 'fieldH', 'axisH', 'listY', 'railW', 'spineX', 'stripH', 'stageH', 'slotW', 'ribbonH'],
   Mesh: ['key', 'n', 'kind', 'value', 'mark', 'held', 'pass', 'grade', 'slot', 'drafted', 'state', 'x', 'readout', 'readLabs', 'readY', 'heldSaid', 'liftNote'],
   Decade: ['token', 'y', 'label'],
@@ -349,7 +349,7 @@ group('the sieve', () => {
   });
 
   test('a long tray lists sixty and counts the rest', async () => {
-    seedCorpus(Array.from({ length: 100 }, (_, i) => toConversation({ id: `t${i}`, workspace: '/w/a', model: 'claude', started_at: new Date(NOW - i * 60_000).toISOString() })));
+    seedCorpus(Array.from({ length: 100 }, (_, i) => toConversation({ id: `t${i}`, workspace: '/w/a', project: 'a', model: 'claude', started_at: new Date(NOW - i * 60_000).toISOString() })));
     const s = await ask({ stack: '-ws:a', tray: '-ws:a' });
     expect(s.tray).toHaveLength(60);
     expect(s.trayMore).toBe(40);
@@ -545,11 +545,11 @@ import { parseMesh } from '../lib/mesh';
 
 const stamp = (m: number) => new Date(at('2026-11-20T10:00:00Z') + m * 60_000).toISOString();
 const sub = (id: string, parent: string, m: number, over: object = {}) => ({
-  id, workspace: '/w/siftd', model: 'claude-opus-5-5', harness: 'claude_code', started_at: stamp(m), prompts: 1, tokens: 1000, cost: 1, tags: [],
+  id, workspace: '/w/siftd', project: 'siftd', model: 'claude-opus-5-5', harness: 'claude_code', started_at: stamp(m), prompts: 1, tokens: 1000, cost: 1, tags: [],
   parent_id: parent, links: [{ kind: 'subagent', parent_id: parent }], agent_type: 'Explore', agent_description: `task ${id}`, title: `open ${id}`, ...over,
 });
 const root = (id: string, m: number, over: object = {}) => ({
-  id, workspace: '/w/siftd', model: 'claude-opus-5-5', harness: 'claude_code', started_at: stamp(m), prompts: 1, tokens: 1000, cost: 1, tags: [], title: `open ${id}`, ...over,
+  id, workspace: '/w/siftd', project: 'siftd', model: 'claude-opus-5-5', harness: 'claude_code', started_at: stamp(m), prompts: 1, tokens: 1000, cost: 1, tags: [], title: `open ${id}`, ...over,
 });
 
 function swarmCorpus(more = 0) {
@@ -665,7 +665,7 @@ group('threads and rows', () => {
 
 group('nameplates and reasons for the new meshes', () => {
   const one = (over: object = {}) => toConversation({
-    id: 'x', workspace: '/w/siftd', model: 'claude-opus-5-5', harness: 'claude_code', started_at: '2026-11-20T22:10:00Z', prompts: 1, tokens: 1, cost: 1,
+    id: 'x', workspace: '/w/siftd', project: 'siftd', model: 'claude-opus-5-5', harness: 'claude_code', started_at: '2026-11-20T22:10:00Z', prompts: 1, tokens: 1, cost: 1,
     branch: 'feat/sieve', error_count: 2, tool_calls: { 'file.edit': 3, 'shell.execute': 2 }, tool_errors: { 'file.edit': 2 }, tool_tags: { 'shell:vcs': 2 },
     parent_id: 'p', links: [{ kind: 'subagent', parent_id: 'p' }], agent_type: 'Explore', ...over,
   });
