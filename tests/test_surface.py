@@ -328,6 +328,37 @@ def test_ops_capture_erase_rebuild_ingest_tag_config(tmp_path: Path, monkeypatch
 # --- renderers & painted no_color discipline ---------------------------------
 
 
+def test_ingest_erases_another_devices_copy_of_an_erased_line(tmp_path: Path) -> None:
+    """An erasure that came in with another device's vault reaches this vault's other copies before they are indexed."""
+    ctx = _ctx(tmp_path)
+    log = tmp_path / "s-two-copies.jsonl"
+    log.write_text(
+        "".join(
+            json.dumps(
+                {
+                    "type": "user",
+                    "uuid": f"u-{n}",
+                    "sessionId": "s-two-copies",
+                    "timestamp": f"2026-12-08T13:00:0{n}Z",
+                    "message": {"role": "user", "content": text},
+                }
+            )
+            + "\n"
+            for n, text in enumerate(("hello", "zanzibar", "goodbye"), 1)
+        )
+    )
+    claude = next(h for h in HARNESSES if h.name == "claude_code")
+    laptop, bench = (Vault(ctx.vault_dir, device) for device in ("laptop", "bench"))
+    source = [capture_vault.capture_source(v, claude, log, force=True).source for v in (laptop, bench)][0]
+    laptop.erase(Address("laptop", source, 1, 2), reason="only this copy, as a device that never saw the other")
+
+    catalog, ingest = _op("ingest", ctx)
+    caller = Caller("python", context=ctx)
+    to_json(faceplate_call(catalog, ingest, {"skip_capture": True, "atlas": False}, source="json", caller=caller))
+    assert idx_query.list_conversations(ctx.index_path, search="hello")["conversations"]
+    assert not idx_query.list_conversations(ctx.index_path, search="zanzibar")["conversations"]
+
+
 def test_resolve_ansi_and_print_rendered_no_color_discipline(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("NO_COLOR", raising=False)
     monkeypatch.delenv("FORCE_COLOR", raising=False)

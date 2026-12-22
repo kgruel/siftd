@@ -24,7 +24,7 @@ from harnesslog.decoders import (
     opencode,
     vscode,
 )
-from rawcask import Address, Vault, VaultError
+from rawcask import Address, Erased, Vault, VaultError
 
 from siftd.capture import (
     ENVELOPE_VERSION,
@@ -40,6 +40,7 @@ from siftd.capture import (
     reconstruct_bundle,
     scan_vault_sources,
     source_id_for,
+    spread_erasures,
     sync_lock,
 )
 
@@ -1022,6 +1023,58 @@ def test_cross_device_erasure_sync_and_shape_mismatches(tmp_path: Path) -> None:
         reconstruct_bundle(homelab, opencode.HARNESS, Address("laptop", cap.source))
     with pytest.raises(ValueError, match="expected 'lines'"):
         reconstruct_bundle(homelab, claude_code.HARNESS, Address("laptop", f"{cap.source}/facts.json"))
+
+
+def test_an_erasure_follows_a_log_to_its_copies_and_no_further(tmp_path: Path) -> None:
+    """A union vault that receives an erasure and another device's copy erases the copy too, whichever is longer;
+    a log that only shares the session id is left alone; and once every copy agrees nothing is written."""
+
+    def turn(n: int, text: str, sid: str) -> dict:
+        at = f"2026-12-08T13:00:{n:02d}Z"
+        return {"type": "user", "uuid": f"{sid}-{n}", "sessionId": sid, "timestamp": at, "message": {"content": text}}
+
+    texts = ["first", "TOP_SECRET_COPY", "third", "fourth"]
+    logs = {
+        "laptop": {"s-copy": texts[:3], "s-other": ["one", "TOP_SECRET_ELSE", "two"]},
+        "bench": {"s-copy": texts, "s-other": ["uno", "something else.", "due"]},
+    }
+    union = tmp_path / "union"
+    homelab = Vault(union, device="homelab")
+    for device, sessions in logs.items():
+        vault = Vault(tmp_path / device / "vault", device=device)
+        for sid, said in sessions.items():
+            path = tmp_path / device / f"{sid}.jsonl"
+            path.write_bytes(_jsonl_bytes([turn(n, text, sid) for n, text in enumerate(said, 1)]))
+            source = capture_source(vault, claude_code.HARNESS, path, force=True).source
+            if device == "laptop":
+                erase_source(vault, Address(device, source, 1, 2), reason="secret")
+        with sync_lock(union):
+            for folder in ("chunks", "devices"):
+                shutil.copytree(tmp_path / device / "vault" / folder, union / folder, dirs_exist_ok=True)
+
+    def erased_lines(device: str, sid: str) -> list[int | None]:
+        at = Address(device, f"claude_code/{sid}")
+        return [line.address.line for line in homelab.lines(at) if line.data is None]
+
+    assert erased_lines("bench", "s-copy") == []
+    spread_erasures(homelab)
+    assert erased_lines("bench", "s-copy") == erased_lines("laptop", "s-copy") == [2]
+    assert (erased_lines("laptop", "s-other"), erased_lines("bench", "s-other")) == ([2], [])
+    for zst in (union / "chunks").glob("*/*.zst"):
+        assert b"TOP_SECRET" not in rawcask_zstd.decompress(zst.read_bytes())
+
+    log = union / "devices" / "homelab" / "erasures.jsonl"
+    written = log.read_bytes()
+    assert spread_erasures(homelab) == Erased((), ())
+    assert log.read_bytes() == written
+
+    # What a device noted of its own capture is no copy, even where two devices noted the same
+    shared = tmp_path / "bench" / "s-copy.jsonl"
+    source = [capture_source(Vault(union, d), claude_code.HARNESS, shared, force=True).source for d in ("a", "b")][0]
+    facts = f"{source}/facts.json"
+    assert homelab.read(Address("a", facts)) == homelab.read(Address("b", facts))
+    erase_source(homelab, Address("a", facts), reason="facts")
+    assert homelab.read(Address("b", facts))
 
 
 def test_capture_all_collects_git_host_facts_and_aider_identity_path_override(tmp_path: Path) -> None:
