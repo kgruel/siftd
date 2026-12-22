@@ -192,7 +192,7 @@ export interface TableInput {
   items: readonly Item[];
   /** The number the hopper is sized for, when it is not the items' own (the frame before they come). */
   total?: number;
-  /** Per item: the index of the mesh that holds it, or the mesh count when it passes them all. */
+  /** Per item: the index of the mesh that holds it, or the mesh count when it passes them all; `SET_ASIDE` (lib/corpus.ts) for one set aside, which is in no bay. */
   band: readonly number[];
   openId: string;
   arrange: string;
@@ -698,6 +698,8 @@ export function layoutTable(input: TableInput): Table {
     if (band[i] === meshCount) keptN++;
   }
   const isKept = (i: number) => band[i] === meshCount;
+  /** Held back in a bay: not kept, and not set aside, which waits out of sight where conversations come in. */
+  const isHeld = (i: number) => band[i]! >= 0 && band[i]! < meshCount;
   const sides = keptN > MANY ? SIDES_MANY : SIDES;
   let baseN = 0;
   for (let i = 0; i < N; i++) baseN += base[i]!;
@@ -705,14 +707,14 @@ export function layoutTable(input: TableInput): Table {
 
   const t = blankTargets(N);
   t.ids = f.ids; t.at = f.at; t.mass = f.mass; t.parentOf = f.parentOf; t.cost = f.cost; t.size = f.size;
-  if (input.route) for (let i = 0; i < N; i++) { const r = input.route[i] ?? meshCount; t.route[i] = r >= meshCount || band[i]! >= meshCount ? -1 : r; }
+  if (input.route) for (let i = 0; i < N; i++) { const r = input.route[i] ?? meshCount; t.route[i] = r >= meshCount || !isHeld(i) ? -1 : r; }
   t.mode = !wide ? 'strip' : reading ? 'spine' : arrange;
   t.stack = input.whole?.stack ?? input.stack ?? ''; t.draft = input.whole?.draft ?? input.draft ?? ''; t.arrange = arrange; t.openId = input.openId;
   t.width = W; t.height = input.height; t.wide = wide; t.kept = keptN; t.beads = beads;
   for (let i = 0; i < N; i++) {
     t.c[i] = f.colour[i]!;
     t.f[i] = f.flags[i]! | (isKept(i) ? 0 : HELD) | (input.drafting && band[i] === input.committed ? DRAFT : 0);
-    t.bay[i] = isKept(i) ? -1 : band[i]!;
+    t.bay[i] = isHeld(i) ? band[i]! : -1;
   }
 
   if (!wide) {
@@ -726,8 +728,8 @@ export function layoutTable(input: TableInput): Table {
     if (dense) horizonOf(t, f, isKept, clock, heap, floorY, 4, JEWEL_SCALE * 0.75);
     for (let i = 0; i < N; i++) {
       if (isKept(i)) continue;
-      t.x[i] = Math.min(sw - 8, STRIP_CHIP_X + band[i]! * STRIP_CHIP_W);
-      t.y[i] = -STRIP_CHIP_UP;
+      t.x[i] = isHeld(i) ? Math.min(sw - 8, STRIP_CHIP_X + band[i]! * STRIP_CHIP_W) : 0;
+      t.y[i] = isHeld(i) ? -STRIP_CHIP_UP : sh / 2;
       t.r[i] = 1;
       t.a[i] = 0;
     }
@@ -781,7 +783,7 @@ export function layoutTable(input: TableInput): Table {
     const present = new Set<string>();
     for (let i = 0; i < N; i++) if (base[i]) present.add(keyOf(items[i]!));
     let opens = false;
-    for (let i = 0; i < N && !opens; i++) if (band[i]! < meshCount && !present.has(keyOf(items[i]!))) opens = true;
+    for (let i = 0; i < N && !opens; i++) if (isHeld(i) && !present.has(keyOf(items[i]!))) opens = true;
     const reserve = (p: number) => (opens && !reading ? freshGap(p) + freshWidth(p) : 0);
     const choice = chooseFacet(groupings, fieldW, bandH, reserve);
     const grouping = groupings[choice.pick]!;
@@ -830,8 +832,8 @@ export function layoutTable(input: TableInput): Table {
       }
     }
     let fresh = 0;
-    for (let i = 0; i < N; i++) if (band[i]! < meshCount && t.facet[i] === -1) fresh++;
-    if (fresh > 0 && !reading) bins.push({ token: FRESH_TOKEN, x: t.freshX, w: t.freshW, label: 'new', mark: '', kept: 0, total: fresh, title: `new: ${fresh} held would start a stratum here` });
+    for (let i = 0; i < N; i++) if (isHeld(i) && t.facet[i] === -1) fresh++;
+    if (fresh > 0 && !reading) bins.push({ token: FRESH_TOKEN, x: t.freshX, w: t.freshW, label: 'new', mark: '', kept: 0, total: fresh, title: `${fresh} held back would start a column here` });
   }
   const fitted = fitLabels(bins, arrange, Math.max(1, pitch));
   bins.forEach((b, i) => { b.label = clipLabel(b.x, fitted[i]!, fieldX, fieldX1); });
@@ -896,6 +898,7 @@ export function layoutTable(input: TableInput): Table {
   solids.push({ x0: 0, y0: floorY, x1: W, y1: big });
   t.solids = solids;
   t.hopperX = HOPPER / 2; t.hopperY = fieldY + bandH / 2;
+  for (let i = 0; i < N; i++) if (band[i]! < 0) { t.x[i] = t.hopperX; t.y[i] = t.hopperY; t.r[i] = 1; }
 
   if (!t.horizon) {
     const priced: number[] = [];
@@ -1706,10 +1709,11 @@ function pileBays(
   const N = band.length;
   const LABS = Math.max(4, f.rankOre.length);
   const startOf = new Int32Array((meshCount + 1) * LABS + 1);
-  for (let i = 0; i < N; i++) if (band[i]! < meshCount) startOf[band[i]! * LABS + f.labRank[i]! + 1]!++;
+  const isHeld = (i: number) => band[i]! >= 0 && band[i]! < meshCount;
+  for (let i = 0; i < N; i++) if (isHeld(i)) startOf[band[i]! * LABS + f.labRank[i]! + 1]!++;
   for (let k = 0; k < startOf.length - 1; k++) startOf[k + 1]! += startOf[k]!;
   const fill = startOf.slice(), order = new Int32Array(startOf[startOf.length - 1]!);
-  for (let i = 0; i < N; i++) if (band[i]! < meshCount) order[fill[band[i]! * LABS + f.labRank[i]!]!++] = i;
+  for (let i = 0; i < N; i++) if (isHeld(i)) order[fill[band[i]! * LABS + f.labRank[i]!]!++] = i;
   const readY: number[] = [];
   t.bays = [];
   for (let b = 0; b < meshCount; b++) {

@@ -113,10 +113,8 @@ function readoutWidths(t: Targets): number[] {
   const room = (m: number) => t.bays[m]!.x1 - t.bays[m]!.x0 + SCREEN + 8 - SCREEN - 2 * READ_PAD;
   const figure = (m: number) => (priced[m] === 0 ? '–' : money(cost[m]!));
   const labs = (m: number) => Math.min(3, ores[m]!.size + (ores[m]!.has(3) ? 1 : 0));
-  const fits = (m: number) => t.bays[m]!.held === 0 || (figure(m).length + 5) * READ_CHAR + 4 + Math.min(1, labs(m)) * READ_MARK <= room(m);
-  const say = t.bays.every((_, m) => fits(m));
   const out = t.bays.map((_, m) => {
-    const textW = (figure(m).length + (say ? 5 : 0)) * READ_CHAR;
+    const textW = figure(m).length * READ_CHAR;
     const marks = Math.max(0, Math.min(labs(m), Math.floor((room(m) - textW - 4) / READ_MARK)));
     return textW + (marks > 0 ? 4 + marks * READ_MARK : 0);
   });

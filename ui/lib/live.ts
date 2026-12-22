@@ -91,7 +91,8 @@ export function wordOf(row: Stated & Pick<Wire, 'minutes'>): { word: string; sin
     case 'ended': case 'asked': return { word: faceOf(row) === 'done' ? 'done' : 'your turn', since: row.minutes === 0 ? 'now' : `${span(row.minutes)} ago` };
     case 'working': return { word: 'working', since: row.minutes === 0 ? '' : `for ${span(row.minutes)}` };
     case 'quiet': return { word: `quiet ${span(row.minutes)}`, since: '' };
-    case 'grew': return { word: row.minutes === 0 ? 'grew now' : `grew ${span(row.minutes)}`, since: '' };
+    // All that is known of a harness that does not record the end of a turn: its log grew then.
+    case 'grew': return { word: 'active', since: row.minutes === 0 ? 'now' : `${span(row.minutes)} ago` };
   }
 }
 

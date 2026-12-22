@@ -308,12 +308,12 @@ export function makeReader(deps: Deps) {
 
   const tag: Sources['tag'] = async ([id, name, action]) => {
     const label = name.trim();
-    if (label === '') return { ok: false, error: 'A label needs a name.' };
+    if (label === '') return { ok: false, error: 'A tag needs a name.' };
     try {
       const reply = await deps.postJson<any>('/api/v1/tag', { action, tags: [label], entity_type: 'conversation', entity_id: id });
       const results: any[] = Array.isArray(reply?.results) ? reply.results : [];
       if (results.length > 0 && results.every((x) => x?.status === 'not_found')) {
-        return { ok: false, error: action === 'remove' ? 'That label is not on this conversation.' : 'That label could not be applied.' };
+        return { ok: false, error: action === 'remove' ? 'That tag is not on this conversation.' : 'That tag could not be put on.' };
       }
       const cached = await bases.get(id)?.catch(() => undefined);
       const current: string[] = cached ? cached.tags : ((await deps.findConversation(id))?.tags ?? []);

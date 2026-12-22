@@ -34,10 +34,10 @@ export function sayOf(status: string, hint: string): { said: string; run: string
   let why: string;
   switch (status) {
     case 'ready': case '': return { said: '', run: '' };
-    case 'building': return { said: 'The survey is being drawn; the sheet asks again every few seconds.', run: '' };
+    case 'building': return { said: 'The map is being drawn; this page asks again every few seconds.', run: '' };
     case 'needs_rebuild': why = 'The index is out of date:'; break;
     case 'empty': why = 'The index holds nothing yet:'; break;
-    default: why = 'Nothing is surveyed:';
+    default: why = 'There is no map yet:';
   }
   return hint.trim() !== '' ? { said: why, run: hint } : { said: `${why} run`, run: 'siftd rebuild' };
 }
@@ -60,7 +60,7 @@ export function placesOf(a: AtlasData, t: Targets | undefined, w = 0, h = 0, on:
     const at = pointsOf(a, t.ids);
     for (let i = 0; i < t.n; i++) {
       const p = at[i]!;
-      if (p < 0 || t.bay[i]! >= 0) continue;
+      if (p < 0 || t.f[i]! & HELD) continue;
       const c = a.cluster[p]!;
       kept.set(c, (kept.get(c) ?? 0) + 1);
       const dollarsOf = t.cost[i]!;
@@ -357,7 +357,7 @@ export function sheetView(a: AtlasData, t: Targets | undefined, corpus: readonly
       const p = keptIn.get(l.place), kept = p ? p.kept : 0, size = p ? p.size : 0;
       return {
         key: l.key, kind: l.kind, place: l.place, id: l.id, text: l.text, token: l.token, x: l.x, y: l.y, dx: l.dx, dy: l.dy, w: l.w, h: l.h, track: l.track, tone: l.tone,
-        height: l.height, figure: l.kind === 'place' ? figureOf(kept, size, sifted) : '', fw: l.fw, space: l.kind === 'place' ? wordSpace(l.termPx) : 0, none: l.kind === 'place' && sifted && kept === 0,
+        height: l.height, figure: l.kind === 'place' ? figureOf(kept, size, sifted || kept !== size) : '', fw: l.fw, space: l.kind === 'place' ? wordSpace(l.termPx) : 0, none: l.kind === 'place' && kept === 0,
         on: l.on, term: l.term, term2: l.term2, px: l.px, termPx: l.termPx, clearing: l.clearing,
       };
     });
@@ -382,7 +382,7 @@ export function sheetView(a: AtlasData, t: Targets | undefined, corpus: readonly
     placedLater: a.placedLater,
     unplaced: a.unplaced.length,
     shown: ready ? shownOf(a, t) : 0,
-    surveyed: ready ? tallyOf(a).surveyed : '',
+    drawnAt: Date.parse(a.surveyedAt) || 0,
     unsurveyed: ready ? tallyOf(a).pending : 0,
     empty: ready ? tallyOf(a).empty : 0,
     labs: ready ? labsOf(a, t, corpus) : [],
@@ -398,9 +398,8 @@ export function sheetView(a: AtlasData, t: Targets | undefined, corpus: readonly
     zoomMax: ready && w > 0 && h > 0 ? zMaxOf(a, w, h) : 64,
     cell: s ? s.relief.cell : 0,
     levels: s ? s.relief.levels.join(' ') : '',
-    index: s && s.relief.levels.length >= 5 ? s.relief.levels[4]! : 0,
-    datum: a.method !== '' ? `${a.method.toUpperCase()} OF ${a.dims} DIMS` : '',
-    kept10: a.neighboursKept >= 0 ? `${pct(a.neighboursKept)} OF 10 NEAREST KEPT` : '',
+    datum: a.dims > 0 ? `A FLAT MAP OF ${a.dims} DIMENSIONS` : '',
+    nearStay: a.neighboursKept >= 0 ? `OF 10 NEAREST BY MEANING, ${pct(a.neighboursKept)} STAY NEAR` : '',
     walk,
     labels,
     hidden,
@@ -434,7 +433,7 @@ export function took(ms: number): string {
   if (h < 48) return m % 60 === 0 ? `${h} h` : `${h} h ${m % 60} min`;
   return `${Math.round(h / 24)} d`;
 }
-const cacheShare = (u: Conversation['usage']): string => (u && u.input > 0 ? `${Math.round((u.cacheRead / u.input) * 100)}% cache` : '');
+const cacheShare = (u: Conversation['usage']): string => (u && u.input > 0 ? `${Math.round((u.cacheRead / u.input) * 100)}% cached` : '');
 
 let card = { seq: -1, p: -1, fresh: 0, lens: NO_LENS };
 
@@ -490,7 +489,7 @@ function lensOf(args: unknown[], all: readonly Conversation[]): Lens {
       cost: c.cost === null ? '–' : dollars(c.cost),
       cache: cacheShare(c.usage),
       agents: kids > 0 ? `◆${kids} sub-agent${kids === 1 ? '' : 's'}` : c.kin === 'subagent' ? `sub-agent${c.agent !== '' ? `: ${c.agent}` : ''}` : '',
-      errors: c.errors > 0 ? `${c.errors}† failed call${c.errors === 1 ? '' : 's'}` : '',
+      errors: c.errors > 0 ? `${c.errors} failed call${c.errors === 1 ? '' : 's'}` : '',
       branch: c.branch,
     }, ATLAS_FACT_PX);
     const pl = placeLineOf(a, p, roomOf(fitted.w) - PLACE_STAMP);

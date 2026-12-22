@@ -187,16 +187,12 @@ export interface Tally {
   pending: number;
   /** Nothing to survey. */
   empty: number;
-  /** The datum note's stamped line: `X OF Y SURVEYED` (Y the total less the empty) while some are pending, else
-   *  `X SURVEYED` when some are empty (the view adds `· N EMPTY`), else ''. */
-  surveyed: string;
 }
 
 export function tallyOf(a: AtlasData): Tally {
   const empty = Math.min(a.empty, Math.max(0, a.total - a.indexed));
   const pending = Math.max(0, a.total - a.indexed - empty);
-  const surveyed = pending > 0 ? `${group(a.indexed)} OF ${group(a.total - empty)} SURVEYED` : empty > 0 ? `${group(a.indexed)} SURVEYED` : '';
-  return { pending, empty, surveyed };
+  return { pending, empty };
 }
 
 
