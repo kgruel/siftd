@@ -7,7 +7,7 @@ import { assayOf, detailOfAll } from '../lib/assay';
 import { atlasLens } from '../lib/atlas/sources';
 import { exemplarTitle } from '../lib/atlas/place';
 import { latestAtlas, seedAtlas } from '../lib/atlas/data';
-import { answerStack, oreOf, seedCorpus, corpusNow, sifted, type Conversation, type Sifted } from '../lib/corpus';
+import { answerStack, configure, oreOf, seedCorpus, corpusNow, sifted, type Conversation, type Sifted } from '../lib/corpus';
 import { learnRemotes } from '../lib/folders';
 import { buildGrid } from '../lib/field/grid';
 import { fieldLens } from '../lib/field/sources';
@@ -189,6 +189,7 @@ test('whatever siftd calls a project, `in:` finds what it found by the path alon
 test('an `in:` holds back by name at once, and by remote when siftd has said them; asked for once', async () => {
   const pile = placed(FOLDERS[10]!, { id: 'pile', at: AT }), lab = placed(FOLDERS[7]!, { id: 'lab', at: AT - 1 });
   learnRemotes([]);
+  configure('http://siftd.test');
   seedCorpus([pile, lab]);
   const real = globalThis.fetch, asked: string[] = [];
   let up = false;
@@ -214,7 +215,7 @@ test('an `in:` holds back by name at once, and by remote when siftd has said the
     // A newer list may have a folder these do not.
     seedCorpus([pile, lab]);
     expect([await kept('in:bpile'), asked.length]).toEqual([['pile'], times + 1]);
-  } finally { globalThis.fetch = real; }
+  } finally { globalThis.fetch = real; configure(''); }
 });
 
 const sieve = (over: { stack?: string; draft?: string; tray?: string; arrange?: string } = {}) =>
