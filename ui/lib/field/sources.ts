@@ -37,8 +37,8 @@ export function took(ms: number): string {
 
 export { CARD, EYEBROW_DROP, FACTS_DROP, META_DROP, fitCard, placeCard, type CardFacts } from './card';
 
-/** The share of a conversation's input read from the cache, as the card says it (`96% cache`), or '' when unknown. */
-export const cacheShare = (u: Conversation['usage']): string => (u && u.input > 0 ? `${Math.round((u.cacheRead / u.input) * 100)}% cache` : '');
+/** The share of a conversation's input read from the cache, as the card says it (`96% cached`), or '' when unknown. */
+export const cacheShare = (u: Conversation['usage']): string => (u && u.input > 0 ? `${Math.round((u.cacheRead / u.input) * 100)}% cached` : '');
 
 // The card is asked on every pointer move: answered at once from the corpus the page shows
 // rather than awaited, it lands in the move's own commit instead of a second one a microtask
@@ -74,7 +74,7 @@ function lensOf([px, py, seq, offset, lx, still]: [number, number, number, numbe
       cost: c.cost === null ? '–' : dollars(c.cost),
       cache: cacheShare(c.usage),
       agents: kids > 0 ? `◆${kids} sub-agent${kids === 1 ? '' : 's'}` : c.kin === 'subagent' ? `sub-agent${c.agent !== '' ? `: ${c.agent}` : ''}` : '',
-      errors: c.errors > 0 ? `${c.errors}† failed call${c.errors === 1 ? '' : 's'}` : '',
+      errors: c.errors > 0 ? `${c.errors} failed call${c.errors === 1 ? '' : 's'}` : '',
       branch: c.branch,
     });
     const x0 = t.clock ? t.clock.x0 : 8, x1 = t.clock ? t.clock.x1 : t.width - 8;

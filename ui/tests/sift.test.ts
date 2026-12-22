@@ -12,11 +12,11 @@ const at = (iso: string) => Date.parse(iso);
 const NOW = at('2026-11-28T12:00:00Z');
 
 const raw = [
-  { id: '01A', workspace: '/home/ada/code/siftd', model: 'claude-fable-5-2', harness: 'claude_code', started_at: '2026-11-20T10:00:00Z', prompts: 3, tokens: 12_000_000, cost: 9.5, tags: ['review'], title: 'Review the sqlite migration before we merge it.' },
-  { id: '01B', workspace: '/home/ada/code/siftd', model: 'gpt-6.2-astra', harness: 'codex_cli', started_at: '2026-11-19T09:00:00Z', prompts: 1, tokens: 800_000, cost: 0.4, tags: [], title: 'Rename the adapter interface.' },
-  { id: '01C', workspace: '/home/ada/code/portal', model: 'claude-opus-5-5', harness: 'claude_code', started_at: '2026-11-18T09:00:00Z', prompts: 5, tokens: 30_000_000, cost: 22, tags: [], title: 'Draw the reading room for the portal.' },
-  { id: '01D', workspace: '/home/ada/code/portal', model: 'gemini-4-neon', harness: 'antigravity_cli', started_at: '2026-11-17T09:00:00Z', prompts: 2, tokens: 400_000, cost: null, tags: [], title: 'Does the sqlite cache survive a restart?' },
-  { id: '01E', workspace: '/home/ada/code/archive', model: 'gpt-6.2-astra', harness: 'codex_cli', started_at: '2026-11-16T09:00:00Z', prompts: 0, preamble: true, tokens: 90_000, cost: 0.1, tags: [] },
+  { id: '01A', workspace: '/home/ada/code/siftd', project: 'siftd', model: 'claude-fable-5-2', harness: 'claude_code', started_at: '2026-11-20T10:00:00Z', prompts: 3, tokens: 12_000_000, cost: 9.5, tags: ['review'], title: 'Review the sqlite migration before we merge it.' },
+  { id: '01B', workspace: '/home/ada/code/siftd', project: 'siftd', model: 'gpt-6.2-astra', harness: 'codex_cli', started_at: '2026-11-19T09:00:00Z', prompts: 1, tokens: 800_000, cost: 0.4, tags: [], title: 'Rename the adapter interface.' },
+  { id: '01C', workspace: '/home/ada/code/portal', project: 'portal', model: 'claude-opus-5-5', harness: 'claude_code', started_at: '2026-11-18T09:00:00Z', prompts: 5, tokens: 30_000_000, cost: 22, tags: [], title: 'Draw the reading room for the portal.' },
+  { id: '01D', workspace: '/home/ada/code/portal', project: 'portal', model: 'gemini-4-neon', harness: 'antigravity_cli', started_at: '2026-11-17T09:00:00Z', prompts: 2, tokens: 400_000, cost: null, tags: [], title: 'Does the sqlite cache survive a restart?' },
+  { id: '01E', workspace: '/home/ada/code/archive', project: 'archive', model: 'gpt-6.2-astra', harness: 'codex_cli', started_at: '2026-11-16T09:00:00Z', prompts: 0, preamble: true, tokens: 90_000, cost: 0.1, tags: [] },
 ];
 const NO_ECONOMY = Object.fromEntries(['input', 'cache_read', 'cache_creation', 'cache_creation_5m', 'cache_creation_1h', 'output', 'reasoning'].map((k) => [`${k}_tokens`, 0]));
 const five = () => raw.map(toConversation);
@@ -124,8 +124,8 @@ group('sifted', () => {
     expect(s.kept.map((c) => c.id)).toEqual(['01B']);
     const sieve = await ask({ stack: 'ws:siftd|by:openai' });
     expect(sieve.meshes.slice(0, 2).map((m) => m.liftNote)).toEqual([
-      'Lift it out: 1 to the pan, 2 to by:openai',
-      'Lift it out: 1 to the pan',
+      'Remove it: 1 more in the pan, by:openai holds back 2',
+      'Remove it: 1 more in the pan',
     ]);
   });
 
@@ -188,7 +188,7 @@ group('sifted', () => {
 });
 
 const SHAPES = {
-  Sieve: ['ready', 'waits', 'total', 'kept', 'drawn', 'geo', 'meshes', 'fieldSeq', 'via', 'by', 'arrange', 'bins', 'decades', 'level', 'order', 'sought', 'listSeq', 'rows', 'gutter', 'step', 'page', 'openRow', 'openTop', 'panRow', 'panTop', 'laneSeq', 'laneLines', 'threads', 'tallyTokens', 'tallyCost', 'tallyWorkspaces', 'span', 'hints', 'worded', 'without', 'trayOf', 'trayKind', 'trayValue', 'trayHeld', 'tray', 'trayMore', 'trayNote', 'openAt', 'openHeld', 'prevId', 'nextId', 'viaShown', 'viaMore', 'byShown', 'byMore', 'shareBar'],
+  Sieve: ['ready', 'waits', 'total', 'kept', 'drawn', 'geo', 'meshes', 'fieldSeq', 'via', 'by', 'arrange', 'bins', 'decades', 'level', 'order', 'sought', 'listSeq', 'rows', 'gutter', 'step', 'page', 'openRow', 'openTop', 'panRow', 'panTop', 'laneSeq', 'laneLines', 'aside', 'asideAll', 'asideKinds', 'subagents', 'tallyTokens', 'tallyCost', 'tallyWorkspaces', 'span', 'hints', 'worded', 'without', 'trayOf', 'trayKind', 'trayValue', 'trayHeld', 'tray', 'trayMore', 'trayNote', 'openAt', 'openHeld', 'openAside', 'prevId', 'nextId', 'viaShown', 'viaMore', 'byShown', 'byMore', 'shareBar'],
   Geo: ['wide', 'width', 'height', 'hopper', 'unit', 'screen', 'panX', 'panW', 'pad', 'head', 'assayY', 'assayH', 'fieldY', 'fieldH', 'axisH', 'listY', 'railW', 'spineX', 'stripH', 'stageH', 'slotW', 'ribbonH'],
   Mesh: ['key', 'n', 'kind', 'value', 'mark', 'held', 'pass', 'grade', 'slot', 'drafted', 'state', 'x', 'readout', 'readLabs', 'readY', 'heldSaid', 'liftNote'],
   Decade: ['token', 'y', 'label'],
@@ -315,7 +315,7 @@ group('the sieve', () => {
     expect(s.rows[0]).toEqual({
       at: 0, id: '01A', workspace: 'siftd', task: '', opening: 'Review the sqlite migration before we merge it.', when: '20 Nov', model: 'claude-fable-5-2',
       via: 'claude_code', viaName: 'Claude Code', by: 'anthropic', ore: 'ore.clay', turns: '3 turns', tokens: '12.0M', cost: '$9.50', tags: ['review'], why: '',
-      fold: '', swarm: 0, swarmOf: 0, run: false, sum: false, child: false, ghost: false, agent: '', failed: 0, parentAt: -1, said: '', before: '', hit: '', after: '',
+      fold: '', swarm: 0, swarmOf: 0, run: false, sum: false, child: false, ghost: '', agent: '', failed: 0, parentAt: -1, said: '', before: '', hit: '', after: '',
     });
     expect(s.tallyTokens).toBe('43.3M');
     expect(s.tallyCost).toBe('$32.00');
@@ -349,7 +349,7 @@ group('the sieve', () => {
   });
 
   test('a long tray lists sixty and counts the rest', async () => {
-    seedCorpus(Array.from({ length: 100 }, (_, i) => toConversation({ id: `t${i}`, workspace: '/w/a', model: 'claude', started_at: new Date(NOW - i * 60_000).toISOString() })));
+    seedCorpus(Array.from({ length: 100 }, (_, i) => toConversation({ id: `t${i}`, workspace: '/w/a', project: 'a', model: 'claude', started_at: new Date(NOW - i * 60_000).toISOString() })));
     const s = await ask({ stack: '-ws:a', tray: '-ws:a' });
     expect(s.tray).toHaveLength(60);
     expect(s.trayMore).toBe(40);
@@ -358,7 +358,7 @@ group('the sieve', () => {
 
   test('the tray says why its mesh holds each one; the list says nothing', async () => {
     const why = async (stack: string, tray = stack) => (await ask({ stack, tray })).tray.map((r) => [r.id, r.why]);
-    expect(await why('$>1')).toEqual([['01B', '$0.40'], ['01D', 'no cost'], ['01E', '$0.10']]);
+    expect(await why('$>1')).toEqual([['01B', '$0.40'], ['01D', 'unpriced'], ['01E', '$0.10']]);
     expect(await why('-$>1')).toEqual([['01A', '$9.50'], ['01C', '$22.00']]);
     expect(await why('tokens:>1m')).toEqual([['01B', '800k tokens'], ['01D', '400k tokens'], ['01E', '90.0k tokens']]);
     expect(await why('turns:>2')).toEqual([['01B', '1 turn'], ['01D', '2 turns'], ['01E', '1 turn']]);
@@ -369,7 +369,7 @@ group('the sieve', () => {
     expect(await why('via:codex')).toEqual([['01A', 'Claude Code'], ['01C', 'Claude Code'], ['01D', 'Antigravity']]);
     expect(await why('by:openai')).toEqual([['01A', 'Anthropic'], ['01C', 'Anthropic'], ['01D', 'Google']]);
     expect(await why('model:gpt')).toEqual([['01A', 'claude-fable-5-2'], ['01C', 'claude-opus-5-5'], ['01D', 'gemini-4-neon']]);
-    expect((await why('#review'))[0]).toEqual(['01B', 'no label']);
+    expect((await why('#review'))[0]).toEqual(['01B', 'no tag']);
     setTags('01A', ['review', 'keep']);
     expect(await why('-#review')).toEqual([['01A', 'review, keep']]);
     expect(await why('sqlite')).toEqual([['01B', 'no mention'], ['01C', 'no mention'], ['01E', 'no mention']]);
@@ -408,7 +408,7 @@ group('the sieve', () => {
     ]);
     expect((await ask({ draft: 'goo' })).hints).toEqual([{ token: 'by:google', kind: 'by', value: 'Google', mark: 'google', count: 1 }]);
     expect((await ask({ draft: 'port' })).hints).toEqual([{ token: 'ws:portal', kind: 'in', value: 'portal', mark: '', count: 2 }]);
-    expect((await ask({ draft: 'rev' })).hints).toEqual([{ token: 'tag:review', kind: 'label', value: 'review', mark: '', count: 1 }]);
+    expect((await ask({ draft: 'rev' })).hints).toEqual([{ token: 'tag:review', kind: 'tag', value: 'review', mark: '', count: 1 }]);
     expect((await ask({ stack: 'ws:siftd', draft: 'port' })).hints).toEqual([]);
   });
 
@@ -424,8 +424,8 @@ group('the sieve', () => {
     expect(await tokens('workspace:SIF')).toEqual([['ws:siftd', 'in', 'siftd', 2]]);
     expect(await tokens('model:gpt')).toEqual([['model:gpt-6.2-astra', 'model', 'gpt-6.2-astra', 2]]);
     expect((await tokens('model:')).map((h) => h[0])).toEqual(['model:gpt-6.2-astra', 'model:claude-fable-5-2', 'model:claude-opus-5-5', 'model:gemini-4-neon']);
-    expect(await tokens('#')).toEqual([['tag:review', 'label', 'review', 1]]);
-    expect(await tokens('tag:re')).toEqual([['tag:review', 'label', 'review', 1]]);
+    expect(await tokens('#')).toEqual([['tag:review', 'tag', 'review', 1]]);
+    expect(await tokens('tag:re')).toEqual([['tag:review', 'tag', 'review', 1]]);
     expect(await tokens('by:co')).toEqual([]);
     expect(await tokens('date:')).toEqual([]);
     expect(readDraft('constructor:x')).toEqual({ negate: false, facet: null, needle: 'constructor:x' });
@@ -438,7 +438,7 @@ group('the sieve', () => {
       ['-via:claude_code', 'not via', 'Claude Code', 3], ['-via:codex_cli', 'not via', 'Codex CLI', 3], ['-via:antigravity_cli', 'not via', 'Antigravity', 4],
     ]);
     expect(await tokens('-co')).toEqual([['-via:claude_code', 'not via', 'Claude Code', 3], ['-via:codex_cli', 'not via', 'Codex CLI', 3]]);
-    expect(await tokens('-#')).toEqual([['-tag:review', 'not label', 'review', 4]]);
+    expect(await tokens('-#')).toEqual([['-tag:review', 'not tag', 'review', 4]]);
   });
 
   test('hints: each count is what its mesh keeps when pressed, a name inside another counted with it', async () => {
@@ -545,11 +545,11 @@ import { parseMesh } from '../lib/mesh';
 
 const stamp = (m: number) => new Date(at('2026-11-20T10:00:00Z') + m * 60_000).toISOString();
 const sub = (id: string, parent: string, m: number, over: object = {}) => ({
-  id, workspace: '/w/siftd', model: 'claude-opus-5-5', harness: 'claude_code', started_at: stamp(m), prompts: 1, tokens: 1000, cost: 1, tags: [],
+  id, workspace: '/w/siftd', project: 'siftd', model: 'claude-opus-5-5', harness: 'claude_code', started_at: stamp(m), prompts: 1, tokens: 1000, cost: 1, tags: [],
   parent_id: parent, links: [{ kind: 'subagent', parent_id: parent }], agent_type: 'Explore', agent_description: `task ${id}`, title: `open ${id}`, ...over,
 });
 const root = (id: string, m: number, over: object = {}) => ({
-  id, workspace: '/w/siftd', model: 'claude-opus-5-5', harness: 'claude_code', started_at: stamp(m), prompts: 1, tokens: 1000, cost: 1, tags: [], title: `open ${id}`, ...over,
+  id, workspace: '/w/siftd', project: 'siftd', model: 'claude-opus-5-5', harness: 'claude_code', started_at: stamp(m), prompts: 1, tokens: 1000, cost: 1, tags: [], title: `open ${id}`, ...over,
 });
 
 function swarmCorpus(more = 0) {
@@ -581,8 +581,7 @@ group('threads and rows', () => {
     expect(open.rows[1]).toMatchObject({ fold: 'open', swarm: 3, swarmOf: 3, sum: false, child: false, tokens: '4.0k', cost: '$4.00', said: '3 sub-agents, unfolded' });
     expect(open.rows[2]).toMatchObject({ child: true, agent: 'Explore', parentAt: 1, fold: '', said: 'Sub-agent of open P' });
     expect(open.rows.slice(1, 5).map((r) => [r.task, r.opening])).toEqual([['', 'open P'], ['task K1', ''], ['task K2', ''], ['task K3', 'open K3']]);
-    expect(open.kept).toBe(6);
-    expect(open.threads).toBe(3);
+    expect([open.kept, open.subagents]).toEqual([6, 3]);
   });
 
   test('a child given no task and with no title goes by its agent type; with no type, by nothing (the view uses the workspace)', async () => {
@@ -595,7 +594,7 @@ group('threads and rows', () => {
     seedCorpus(swarmCorpus(OPEN_BELOW));
     const s = await ask({});
     expect(s.kept).toBe(6 + OPEN_BELOW);
-    expect(s.threads).toBe(3 + OPEN_BELOW);
+    expect(s.subagents).toBe(3);
     expect(s.rows.slice(0, 3).map((r) => r.id)).toEqual(['R', 'P', 'Q']);
     expect(s.rows[1]).toMatchObject({ fold: 'closed', swarm: 3, swarmOf: 3, sum: true, tokens: '10.0k', cost: '$6.00', said: '3 sub-agents, folded' });
   });
@@ -615,10 +614,9 @@ group('threads and rows', () => {
   test('a mesh that holds the parent and keeps the children: a dim header, uncounted, over them', async () => {
     seedCorpus(swarmCorpus());
     const s = await ask({ stack: 'is:subagent' });
-    expect(s.kept).toBe(3);
-    expect(s.threads).toBe(1);
+    expect([s.kept, s.subagents]).toEqual([3, 3]);
     expect(s.rows.map((r) => r.id)).toEqual(['P', 'K1', 'K2', 'K3']);
-    expect(s.rows[0]).toMatchObject({ ghost: true, fold: '', swarm: 3, swarmOf: 3, said: 'Held back by a mesh; 3 sub-agents kept' });
+    expect(s.rows[0]).toMatchObject({ ghost: 'held back', fold: '', swarm: 3, swarmOf: 3, said: 'Held back by a filter; 3 sub-agents kept' });
     expect(s.rows[1]).toMatchObject({ child: true, parentAt: 0 });
     seedCorpus(swarmCorpus());
     const some = await ask({ stack: 'tag:none|-agent:zzz' });
@@ -654,7 +652,7 @@ group('threads and rows', () => {
     seedCorpus([root('R', 1), sub('O', 'gone', 0)].map(toConversation));
     const s = await ask({});
     expect(s.rows.map((r) => [r.id, r.child, r.fold])).toEqual([['R', false, ''], ['O', false, '']]);
-    expect(s.threads).toBe(2);
+    expect(s.subagents).toBe(1);
   });
 
   test('swarms and the tray: a tray lists flat rows', async () => {
@@ -667,7 +665,7 @@ group('threads and rows', () => {
 
 group('nameplates and reasons for the new meshes', () => {
   const one = (over: object = {}) => toConversation({
-    id: 'x', workspace: '/w/siftd', model: 'claude-opus-5-5', harness: 'claude_code', started_at: '2026-11-20T22:10:00Z', prompts: 1, tokens: 1, cost: 1,
+    id: 'x', workspace: '/w/siftd', project: 'siftd', model: 'claude-opus-5-5', harness: 'claude_code', started_at: '2026-11-20T22:10:00Z', prompts: 1, tokens: 1, cost: 1,
     branch: 'feat/sieve', error_count: 2, tool_calls: { 'file.edit': 3, 'shell.execute': 2 }, tool_errors: { 'file.edit': 2 }, tool_tags: { 'shell:vcs': 2 },
     parent_id: 'p', links: [{ kind: 'subagent', parent_id: 'p' }], agent_type: 'Explore', ...over,
   });
@@ -697,7 +695,7 @@ group('nameplates and reasons for the new meshes', () => {
     expect(whyHeld(parseMesh('is:subagent'), one({ parent_id: undefined, links: undefined }), 0)).toBe('no parent');
     expect(whyHeld(parseMesh('has:error'), one({ error_count: 0 }), 0)).toBe('no failure');
     expect(whyHeld(parseMesh('has:agents'), one(), 0)).toBe('no sub-agents');
-    expect(whyHeld(parseMesh('-has:agents'), one(), 0)).toBe('spawned sub-agents');
+    expect(whyHeld(parseMesh('-has:agents'), one(), 0)).toBe('sent out sub-agents');
     expect(why('has:error')).toBe('2 failed');
     expect(why('tool:edit')).toBe('file.edit ×3');
     expect(why('failed:edit')).toBe('file.edit ×2 failed');

@@ -72,7 +72,7 @@ test('the readout\'s figures keep their units, and the row is dropped when all t
   const figures = room.slice(room.indexOf('if r.took != "–"'), room.indexOf('if r.said != ""'));
   expect(figures.split('\n')[0]!.trim()).toBe('if r.took != "–" or r.cost != "$–" or r.ctx != "–"');
   expect(figures).toContain('testId="xray-readout-figures"');
-  expect(figures).toContain('text `${r.ctx} ctx`');
+  expect(figures).toContain('text `${r.ctx} context`');
 });
 
 test('FILES not recorded says so in the paper\'s head too (X18): no counts, no other conversations; the note follows', () => {

@@ -1,9 +1,10 @@
 import type { Result, Sources } from '../app.contract.d.ts';
-import { agentParents, answerStack, conversationNow, corpusNow, pourNews, siftedNow, splitStack, oreOf, takeEdition, tokensOf, unsifted, type Conversation } from './corpus';
-import { alikeIn, projectOf, projectsAmong, type Alike } from './columns';
+import { SET_ASIDE, agentParents, answerStack, conversationNow, corpusNow, pourNews, setAside, siftedNow, splitStack, oreOf, takeEdition, tokensOf, unsifted, type Conversation } from './corpus';
+import { alikeIn, projectsAmong, type Alike } from './columns';
+import { folderOf, remotesLearned } from './folders';
 import { nearTo, passagesOf, soughtBy, type Near } from './search';
 import { askNames, namesLanded, namesNoFile, namesNow, ofFile, touchLines, whyUntouched } from './touched';
-import { describe, dowOf, markOf, parseDays, parseMesh, passes, spanAt, splitDraft, type MeshSpec } from './mesh';
+import { ASIDE_SAID, asksAside, describe, dowOf, markOf, parseDays, parseMesh, passes, spanAt, splitDraft, taggedAside, valueSaid, type MeshSpec } from './mesh';
 import { SCREEN, harnessKey, harnessName, hopperOf, layoutTable, sizer, unitWidth } from './table';
 import { compact, dollars, group, shortWhen } from './format';
 import { drawLane } from './live';
@@ -41,27 +42,23 @@ export function money(n: number): string {
 
 /**
  * What a bay's readout says of its catch: what the priced part of it cost
- * and its commonest labs, fitted to the bay's width (the marks first, then the word
- * "held"); a sentence of the same for its nameplate; and, for its lift button, where
- * the catch would go. An empty bay has no readout; one whose catch is all
- * unpriced reads `–` (unknown cost is never blank). `word` is the stage's
- * choice (one format across its bays, `held` only if every bay has room for
- * it: `wordFits`); left out, this bay decides alone.
+ * and its commonest labs, as many marks as the bay's width holds; a sentence of
+ * the same for its nameplate; and, for the key that removes the filter, where the catch would go.
+ * An empty bay has no readout; one whose catch is all unpriced reads `–`
+ * (unknown cost is never blank).
  */
-export function readoutOf(held: readonly Conversation[], unit: number, routes: { pan: number; to: [string, number][] }, word?: boolean): { readout: string; readLabs: string[]; heldSaid: string; liftNote: string } {
+export function readoutOf(held: readonly Conversation[], unit: number, routes: { pan: number; to: [string, number][] }): { readout: string; readLabs: string[]; heldSaid: string; liftNote: string } {
   const { cost, priced, top } = catchOf(held);
-  const parts = [routes.pan > 0 ? `${routes.pan} to the pan` : '', ...routes.to.map(([k, n]) => `${n} to ${k}`)].filter((x) => x !== '');
-  const liftNote = parts.length === 0 ? 'Lift it out' : `Lift it out: ${parts.join(', ')}`;
+  const parts = [routes.pan > 0 ? `${group(routes.pan)} more in the pan` : '', ...routes.to.map(([k, n]) => `${k} holds back ${group(n)}`)].filter((x) => x !== '');
+  const liftNote = parts.length === 0 ? 'Remove it' : `Remove it: ${parts.join(', ')}`;
   if (held.length === 0) return { readout: '', readLabs: [], heldSaid: '', liftNote };
   const figure = priced === 0 ? '–' : money(cost), room = unit - SCREEN - 2 * READ_PAD;
-  const say = word ?? wordFits(held, unit);
-  const textW = (figure.length + (say ? 5 : 0)) * READ_CHAR;
-  const marks = Math.max(0, Math.min(top.length, Math.floor((room - textW - 4) / READ_MARK)));
+  const marks = Math.max(0, Math.min(top.length, Math.floor((room - figure.length * READ_CHAR - 4) / READ_MARK)));
   const most = `most by ${top.map((k) => vendorMark(k).name).join(', ')}`;
   return {
-    readout: say ? `${figure} held` : figure,
+    readout: figure,
     readLabs: top.slice(0, marks),
-    heldSaid: priced === 0 ? `, none of it priced, ${most}` : `, ${figure} of it priced, ${most}`,
+    heldSaid: priced === 0 ? `, unpriced, ${most}` : `, ${figure} at API prices, ${most}`,
     liftNote,
   };
 }
@@ -78,14 +75,6 @@ function catchOf(held: readonly Conversation[]): { cost: number; priced: number;
 
 /** How far a readout runs from its left, in px: its letters, then each lab mark (10 px) after a 4 px gap, as the view lays them. */
 export const readoutWidth = (r: { readout: string; readLabs: readonly string[] }) => (r.readout === '' ? 0 : r.readout.length * READ_CHAR + r.readLabs.length * 14);
-
-/** Whether a bay's readout has room for `$X held` and a lab mark (an empty bay always has). */
-export function wordFits(held: readonly Conversation[], unit: number): boolean {
-  if (held.length === 0) return true;
-  const { cost, priced, top } = catchOf(held);
-  const figure = priced === 0 ? '–' : money(cost);
-  return (figure.length + 5) * READ_CHAR + 4 + Math.min(1, top.length) * READ_MARK <= unit - SCREEN - 2 * READ_PAD;
-}
 
 const perCorpus = new WeakMap<Conversation[], { sizeOf: (n: number) => 0 | 1 | 2; harnesses: Map<string, number>; vendors: Map<string, number>; parents: Set<string> }>();
 function corpusFacts(all: Conversation[]) {
@@ -166,21 +155,21 @@ export function whyHeld(spec: MeshSpec, c: Conversation, offset: number, scores?
   switch (spec.kind) {
     case 'text': return spec.negate ? 'mentions it' : 'no mention';
     // A worktree is shown as its project, so the tray says which one it is.
-    case 'ws': return spec.value.includes('/') || projectOf(c.workspace).trees.length > 0 ? c.workspace : c.name;
+    case 'ws': return spec.value.includes('/') || folderOf(c.workspace, c.name).names.length > 0 ? c.workspace : c.name;
     case 'via': return harnessName(c.harness);
     case 'by': return vendorMark(c.vendor).name;
     case 'model': return c.model;
-    case 'tag': return c.tags.length === 0 ? 'no label' : c.tags.join(', ');
+    case 'tag': return c.tags.length === 0 ? 'no tag' : c.tags.join(', ');
     case 'when': return c.at === 0 ? 'no date' : spanAt('day', c.at, offset).name;
     case 'on': return c.at === 0 ? 'no date' : spec.key.includes('T') ? `${spanAt('day', c.at, offset).name} ${hhmm(c.at, offset)}` : spanAt('day', c.at, offset).name;
-    case 'cost': return c.cost === null ? 'no cost' : dollars(c.cost);
+    case 'cost': return c.cost === null ? 'unpriced' : dollars(c.cost);
     case 'tokens': return `${compact(c.tokens)} tokens`;
     case 'turns': return plural(c.turns, 'turn');
-    case 'is': return c.kin === 'subagent' ? (c.agent === '' ? 'sub-agent' : `sub-agent, ${c.agent}`) : c.parent === '' ? 'no parent' : 'has a parent';
-    case 'has': return spec.value === 'error' ? (c.errors > 0 ? `${c.errors} failed` : 'no failure') : spec.negate ? 'spawned sub-agents' : 'no sub-agents';
+    case 'is': return spec.value === 'aside' ? (setAside(c) ? 'set aside' : 'not set aside') : c.kin === 'subagent' ? (c.agent === '' ? 'sub-agent' : `sub-agent, ${c.agent}`) : c.parent === '' ? 'no parent' : 'has a parent';
+    case 'has': return spec.value === 'error' ? (c.errors > 0 ? `${c.errors} failed` : 'no failure') : spec.negate ? 'sent out sub-agents' : 'no sub-agents';
     case 'tool': return named(c.tools, (k) => k.toLowerCase().includes(spec.value)) || 'no such tool';
     case 'failed': return spec.value === '*' ? `${c.errors} failed` : named(c.toolErrors, (k) => k.toLowerCase().includes(spec.value), ' failed') || 'no failure';
-    case 'shell': return named(c.toolTags, (k) => k.startsWith('shell:') && (spec.value === '*' || k.slice(6) === spec.value)) || 'no shell tag';
+    case 'shell': return named(c.toolTags, (k) => k.startsWith('shell:') && (spec.value === '*' || k.slice(6) === spec.value)) || 'no such command';
     case 'branch': return c.branch === '' ? 'no branch' : c.branch;
     case 'agent': return c.agent === '' ? 'no agent type' : c.agent;
     case 'at': return c.at === 0 ? 'no date' : hhmm(c.at, offset);
@@ -279,16 +268,17 @@ export function fitShares(via: readonly Share[], by: readonly Share[], width: nu
   return { viaShown: kv, viaMore: more(via, kv, names.via), byShown: kb, byMore: more(by, kb, names.by), shareBar: bar };
 }
 
-/** What the kept come to: how many of each service and lab, and the pan's tally. One reading of them. */
+/** What the kept come to: how many of each harness and lab, and the pan's tally. One reading of them. */
 function tallyOf(kept: readonly Conversation[]) {
   const via = new Map<string, number>(), by = new Map<string, number>();
-  let tokens = 0, cost = 0;
+  let tokens = 0, cost = 0, subagents = 0;
   for (const c of kept) {
     via.set(c.harness, (via.get(c.harness) ?? 0) + 1);
     by.set(c.vendor, (by.get(c.vendor) ?? 0) + 1);
     tokens += c.tokens; cost += c.cost ?? 0;
+    if (c.kin === 'subagent') subagents++;
   }
-  return { via, by, workspaces: projectsAmong(kept), tokens, cost };
+  return { via, by, workspaces: projectsAmong(kept), subagents, tokens, cost };
 }
 
 interface Reading { parents: ReadonlySet<string>; offset: number }
@@ -307,12 +297,12 @@ interface Facet {
 }
 const keysOf = (counts: Record<string, number>) => Object.keys(counts);
 const FACETS: readonly Facet[] = [
-  { prefix: 'ws', reads: ['workspace'], valuesOf: (c) => [c.name], alsoOf: (c) => projectOf(c.workspace).trees, nameOf: (v) => v, markOf: () => '' },
+  { prefix: 'ws', reads: ['workspace'], valuesOf: (c) => [c.name], alsoOf: (c) => folderOf(c.workspace, c.name).names, nameOf: (v) => v, markOf: () => '' },
   { prefix: 'via', reads: ['harness'], valuesOf: (c) => [c.harness], nameOf: harnessName, markOf: harnessKey },
   { prefix: 'by', reads: ['model'], valuesOf: (c) => [c.vendor], nameOf: (v) => vendorMark(v).name, markOf: (v) => v },
   { prefix: 'model', reads: ['model'], valuesOf: (c) => [c.model], nameOf: (v) => v, markOf: () => '' },
   { prefix: 'tag', valuesOf: (c) => c.tags, nameOf: (v) => v, markOf: () => '', alone: (v) => ({ tags: [v] }) },
-  { prefix: 'is', valuesOf: (c) => [...(c.kin === 'subagent' ? ['subagent'] : []), ...(c.parent === '' ? ['root'] : [])], nameOf: (v) => v, markOf: () => '' },
+  { prefix: 'is', valuesOf: (c) => [...(c.kin === 'subagent' ? ['subagent'] : []), ...(c.parent === '' ? ['root'] : []), ...(taggedAside(c) ? ['aside'] : [])], nameOf: (v) => valueSaid('is', v), markOf: () => '' },
   { prefix: 'has', valuesOf: (c, r) => [...(c.errors > 0 ? ['error'] : []), ...(r.parents.has(c.id) ? ['agents'] : [])], nameOf: (v) => v, markOf: () => '' },
   { prefix: 'tool', reads: ['tools'], valuesOf: (c) => keysOf(c.tools), nameOf: (v) => v, markOf: () => '', alone: (v) => ({ tools: { [v]: 1 } }) },
   { prefix: 'failed', reads: ['toolErrors'], valuesOf: (c) => keysOf(c.toolErrors), nameOf: (v) => v, markOf: () => '', alone: (v) => ({ toolErrors: { [v]: 1 } }) },
@@ -356,7 +346,7 @@ interface Grouped {
   /** Per value once it is offered: the groups its mesh keeps, by that mesh's own test. */
   keeps: Map<string, readonly number[]>;
 }
-const grouped = new WeakMap<readonly Conversation[], { offset: number; parents: ReadonlySet<string>; by: Map<Facet, Grouped> }>();
+const grouped = new WeakMap<readonly Conversation[], { offset: number; parents: ReadonlySet<string>; remotes: number; by: Map<Facet, Grouped> }>();
 
 /** One number a conversation, the same for those alike in all of these columns; null when the corpus did not come in columns. */
 function likeIn(all: readonly Conversation[], reads: readonly (keyof Alike)[]): Int32Array | null {
@@ -371,7 +361,8 @@ function likeIn(all: readonly Conversation[], reads: readonly (keyof Alike)[]): 
  */
 function groupsOf(f: Facet, all: readonly Conversation[], reading: Reading): Grouped {
   let kept = grouped.get(all);
-  if (!kept || kept.offset !== reading.offset || kept.parents !== reading.parents) grouped.set(all, kept = { ...reading, by: new Map() });
+  const remotes = remotesLearned();
+  if (!kept || kept.offset !== reading.offset || kept.parents !== reading.parents || kept.remotes !== remotes) grouped.set(all, kept = { ...reading, remotes, by: new Map() });
   const known = kept.by.get(f);
   if (known && f.prefix !== 'tag') return known;
   const g: Grouped = { of: new Int32Array(all.length), groups: [], values: [], low: [], aside: new Set(), keeps: new Map() };
@@ -422,39 +413,39 @@ const NO_PARENTS: ReadonlySet<string> = new Set();
  * each is counted by the mesh's own test (`in:sift` keeps every name holding
  * it), not by its value. `parents` are the conversations that spawned
  * sub-agents (`has:agents`); `offset` places the viewer's weekdays; `reaches`
- * says which of `all` the standing meshes let through to the draft.
+ * says which of `all` the standing meshes let through to the draft, and `asides`
+ * which would come too were they not set aside: a hint that asks for such counts them.
  */
-export function hintsFor(draft: string, all: readonly Conversation[], parents: ReadonlySet<string> = NO_PARENTS, offset = 0, reaches?: (i: number) => boolean): Hint[] {
+export function hintsFor(draft: string, all: readonly Conversation[], parents: ReadonlySet<string> = NO_PARENTS, offset = 0, reaches?: (i: number) => boolean, asides?: (i: number) => boolean): Hint[] {
   const { negate, facet, needle } = readDraft(draft);
   if (facet === null && needle === '') return [];
   const each = facet === null ? HINTS_EACH : HINTS;
   const sign = negate ? '-' : '';
   const reading: Reading = { parents, offset };
+  // Per conversation: 1, it reaches the draft; 2, it would and is set aside.
   const reach = new Uint8Array(all.length);
   let reaching = 0;
-  for (let i = 0; i < all.length; i++) if (!reaches || reaches(i)) { reach[i] = 1; reaching++; }
+  for (let i = 0; i < all.length; i++) if (!reaches || reaches(i)) { reach[i] = 1; reaching++; } else if (asides?.(i)) reach[i] = 2;
 
   const offer = (f: Facet): Hint[] => {
-    const g = groupsOf(f, all, reading), counts = new Int32Array(g.groups.length), seen = new Int32Array(g.values.length);
-    for (let i = 0; i < all.length; i++) counts[g.of[i]!]! += reach[i]!;
-    g.groups.forEach(({ has }, n) => { if (counts[n]! > 0) for (const v of has) seen[v]! += counts[n]!; });
+    const g = groupsOf(f, all, reading), counts = new Int32Array(g.groups.length), aside = new Int32Array(g.groups.length), seen = new Int32Array(g.values.length);
+    for (let i = 0; i < all.length; i++) { if (reach[i] === 1) counts[g.of[i]!]!++; else if (reach[i] === 2) aside[g.of[i]!]!++; }
+    // A tag of theirs keeps them with whoever else has it, and `is:aside` them alone. No other facet asks for them.
+    const asking = f.prefix === 'tag' || f.prefix === 'is' ? g.values.map((v) => asksAside(parseMesh(`${sign}${f.prefix}:${v}`))) : [];
+    const countOf = (v: number, n: number) => (asking[v] ? aside[n]! + (f.prefix === 'tag' ? counts[n]! : 0) : counts[n]!);
+    g.groups.forEach(({ has }, n) => { if (counts[n]! + aside[n]! > 0) for (const v of has) seen[v]! += countOf(v, n); });
     const candidates = g.values
-      .map((value, v) => [value, seen[v]!] as const)
-      .filter(([, n], v) => n > 0 && (needle === '' ? !g.aside.has(v) : g.low[v]!.includes(needle)))
-      .sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0))
+      .map((value, v) => ({ value, v, n: seen[v]! }))
+      .filter(({ v, n }) => n > 0 && (needle === '' ? !g.aside.has(v) : g.low[v]!.includes(needle)))
+      .sort((a, b) => b.n - a.n || (a.value < b.value ? -1 : a.value > b.value ? 1 : 0))
       .slice(0, HINTS_COUNTED);
     return candidates
-      .map(([value]) => ({ value, token: `${sign}${f.prefix}:${value}`, matched: keepsOf(f, g, value, reading).reduce((n, k) => n + counts[k]!, 0) }))
+      .map(({ value, v }) => ({ value, asks: asking[v] === true, token: `${sign}${f.prefix}:${value}`, matched: keepsOf(f, g, value, reading).reduce((n, k) => n + countOf(v, k), 0) }))
       .sort((a, b) => b.matched - a.matched || (a.value < b.value ? -1 : a.value > b.value ? 1 : 0))
-      .map(({ value, token, matched }) => ({
-        token,
-        kind: describe(parseMesh(token)).kind,
-        value: f.nameOf(value),
-        mark: f.markOf(value),
-        count: negate ? reaching - matched : matched,
-      }))
-      .filter((h) => h.count > 0 && h.count < reaching)
-      .slice(0, each);
+      .map((h) => ({ ...h, count: negate ? reaching - h.matched : h.matched }))
+      .filter((h) => h.count > 0 && (h.asks || h.count < reaching))
+      .slice(0, each)
+      .map(({ value, token, count }) => ({ token, kind: describe(parseMesh(token)).kind, value: f.nameOf(value), mark: f.markOf(value), count }));
   };
   return FACETS.filter((f) => facet === null || f.prefix === facet).flatMap(offer).slice(0, HINTS);
 }
@@ -519,17 +510,16 @@ export const sift: Sources['sift'] = ([stack, draft, tray, arrange, openId, bega
   const routes = specs.map(() => ({ pan: 0, to: new Map<number, number>() }));
   for (let i = 0; i < all.length; i++) {
     const b = band[i]!;
-    if (b >= specs.length) continue;
+    if (b === SET_ASIDE || b >= specs.length) continue;
     heldBy[b]!.push(all[i]!);
     const to = s.next[i]!;
     if (to >= specs.length) routes[b]!.pan++; else routes[b]!.to.set(to, (routes[b]!.to.get(to) ?? 0) + 1);
   }
   const unit = unitWidth(width, Math.max(0, specs.length - 1), hopperOf(total));
-  const word = specs.every((_, m) => m >= committed || wordFits(heldBy[m]!, unit));
   const reads = specs.map((_, m) => readoutOf(heldBy[m]!, unit, {
     pan: routes[m]!.pan,
     to: [...routes[m]!.to].sort((a, b) => a[0] - b[0]).map(([k, n]) => [k === typing ? 'the draft' : tokens[k]!, n]),
-  }, word));
+  }));
 
   const trayOut = tray.trim() !== '' && tokens.indexOf(tray.trim()) >= 0 && !reading;
   const table = layoutTable({
@@ -569,7 +559,7 @@ export const sift: Sources['sift'] = ([stack, draft, tray, arrange, openId, bega
     meshes.push({
       key: '', n: committed + 1, kind: '', value: '', mark: '', held: 0, pass: kept.length,
       grade: grade(kept.length, kept.length), slot: true, drafted: false, state: 'ok', x: table.meshX[committed]!,
-      readout: '', readLabs: [], readY: 0, heldSaid: '', liftNote: 'Lift it out',
+      readout: '', readLabs: [], readY: 0, heldSaid: '', liftNote: 'Remove it',
     });
   }
 
@@ -613,11 +603,11 @@ export const sift: Sources['sift'] = ([stack, draft, tray, arrange, openId, bega
   const without = meshes.flatMap(({ key: token, kind, value, mark }, m): Hint[] =>
     (m < committed && routes[m]!.pan > 0 && words.some((w) => w !== m) ? [{ token, kind, value, mark, count: routes[m]!.pan }] : []));
 
-  const tally = tallyOf(kept);
+  const tally = tallyOf(kept), opened = conversationNow(openId);
   const via = sharesFrom(tally.via, kept.length, 'via', inStack), by = sharesFrom(tally.by, kept.length, 'by', inStack);
   return {
     ready: answer !== null,
-    waits: corpus === null ? 'pouring' : waits ? 'asking' : '',
+    waits: corpus === null ? 'loading' : waits ? 'searching' : '',
     total,
     kept: kept.length,
     drawn: table.drawn,
@@ -633,14 +623,18 @@ export const sift: Sources['sift'] = ([stack, draft, tray, arrange, openId, bega
     order: soughtBy(stack).every(ofFile) ? '' : (answer === null ? order === 'best' : s.best !== null) ? 'best' : 'newest',
     sought: quoted,
     ...list,
-    openHeld: conversationNow(openId) !== undefined,
+    openHeld: opened !== undefined,
     ...drawLane(stack, order, answer === null || waits ? null : s, offset, epoch),
-    threads: threads.length,
+    aside: s.aside.length,
+    asideAll: s.asideAll,
+    asideKinds: ASIDE_SAID,
+    openAside: opened !== undefined && list.openAt < 0 && setAside(opened),
+    subagents: tally.subagents,
     tallyTokens: compact(tally.tokens),
     tallyCost: dollars(tally.cost),
     tallyWorkspaces: tally.workspaces,
     span: kept.length === 0 ? '' : `${shortWhen(kept[kept.length - 1]!.at, epoch, offset)} – ${shortWhen(kept[0]!.at, epoch, offset)}`,
-    hints: drafting ? offeredFor(tokens[typing]!, all, facts.parents, offset, (i) => band[i]! >= typing) : [],
+    hints: drafting ? offeredFor(tokens[typing]!, all, facts.parents, offset, (i) => band[i]! >= typing, (i) => band[i] === SET_ASIDE && s.next[i]! >= typing) : [],
     worded: words.length > 0,
     without: without.sort((a, b) => a.count - b.count).slice(0, WITHOUT),
     trayOf: trayAt >= 0 ? tokens[trayAt]! : '',
@@ -655,9 +649,9 @@ export const sift: Sources['sift'] = ([stack, draft, tray, arrange, openId, bega
 };
 
 /** Every suggestion for the mesh the hand is on: files alone after `file:` or `wrote:`, and after the other facets for a bare word written like a file's name. */
-function offeredFor(draft: string, all: readonly Conversation[], parents: ReadonlySet<string>, offset: number, reaches: (i: number) => boolean): Hint[] {
+function offeredFor(draft: string, all: readonly Conversation[], parents: ReadonlySet<string>, offset: number, reaches: (i: number) => boolean, asides: (i: number) => boolean): Hint[] {
   const files = fileHints(draft, all, reaches);
-  return ofFile(parseMesh(draft.trim())) ? files : [...hintsFor(draft, all, parents, offset, reaches), ...files].slice(0, HINTS);
+  return ofFile(parseMesh(draft.trim())) ? files : [...hintsFor(draft, all, parents, offset, reaches, asides), ...files].slice(0, HINTS);
 }
 
 const soughtOf = (spec: MeshSpec | undefined) => (spec === undefined ? '' : `${spec.kind} ${spec.value}`);

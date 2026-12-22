@@ -1,6 +1,6 @@
 import { liveRoutes } from './server-live.ts';
 import { wave2 } from './server-wave2.ts';
-import { EVERY_VISIBLE, answerColumns } from './tools/columns.ts';
+import { EVERY_VISIBLE, answerColumns, projectOf } from './tools/columns.ts';
 import { filesFilter, namesLike } from './tools/standin-files.ts';
 import { lookInside, passageOf, placesOf, resumeOf, termsOf } from './tools/standin-search.ts';
 const PORT = Number(process.env.PORT ?? new URL(process.env.SIFTD_API ?? 'http://127.0.0.1:8793').port);
@@ -50,6 +50,12 @@ function extras(n: number): Fixture[] {
 const batch = (n: number): Fixture[] => Array.from({ length: n }, (_, i) => ({
   id: `R${String(i).padStart(2, '0')}`, harness: 'claude_code', workspace: '/home/ada/code/lab', model: 'claude-opus-5-5', started_at: new Date(Date.parse('2026-11-21T10:00:00Z') + i * 300_000).toISOString().replace('.000Z', 'Z'),
   prompts: 1, tokens: 40_000, cost: 0.2, tags: [], opening: `Read the assignment for this shard and answer it in JSON, one object a line: ${i}`, reply: 'Answered.',
+}));
+
+/** `n` conversations siftd tagged as noise (lib/mesh.ts ASIDE_TAGS): a harness's warm-ups, and the last of three or more a prompt that got no reply. */
+const noise = (n: number): Fixture[] => Array.from({ length: n }, (_, i) => ({
+  id: `N${String(i).padStart(2, '0')}`, harness: 'claude_code', workspace: '/home/ada/code/siftd', model: 'claude-haiku-4-5', started_at: new Date(Date.parse('2026-11-24T10:00:00Z') + i * 3_600_000).toISOString().replace('.000Z', 'Z'),
+  prompts: 1, tokens: 900, cost: 0.001, tags: [i > 1 && i === n - 1 ? 'siftd:unanswered' : 'siftd:warmup'], opening: i > 1 && i === n - 1 ? 'Reply with the single word: ok' : 'Warmup', reply: 'Ready to help with sqlite.',
 }));
 
 interface Call { id: string; name: string; status: string; input: object; result: object; stdout?: string; agent?: string }
@@ -168,7 +174,7 @@ const titleOf = (c: Fixture) => c.title ?? (c.opening || c.agent_description || 
 const summary = (c: Fixture, visible: string[]) => {
   const tools = visible.includes('timing') ? toolFacts(c) : null;
   return {
-    id: c.id, workspace: c.workspace, model: c.model, started_at: c.started_at, prompts: c.prompts, responses: 1,
+    id: c.id, workspace: c.workspace, project: projectOf(c.workspace), model: c.model, started_at: c.started_at, prompts: c.prompts, responses: 1,
     tokens: c.tokens, cost: c.cost, tags: c.tags,
     ...(visible.includes('opening') ? { ...(c.opening ? { opening: c.opening } : { preamble: true }), title: titleOf(c) } : {}),
     ...(visible.includes('harness') ? { harness: c.harness } : {}),
@@ -197,7 +203,7 @@ function detail(c: Fixture, q: URLSearchParams) {
   }
   const input = Math.round(c.tokens * 0.9);
   return send({ conversation: {
-    id: c.id, title: titleOf(c), workspace: c.workspace, model: c.model, started_at: c.started_at, tags: c.tags, ...resumeOf(c, c.parent !== undefined),
+    id: c.id, title: titleOf(c), workspace: c.workspace, project: projectOf(c.workspace), model: c.model, started_at: c.started_at, tags: c.tags, ...resumeOf(c, c.parent !== undefined),
     total_tokens: c.tokens, total_input_tokens: input, total_output_tokens: c.tokens - input, cost: c.cost,
     token_coverage: { responses: 1, with_input: 1, with_output: 1, with_tokens: 1 },
     turns: turns.map(({ t, turn }) => turnJson(c, turn, t, thinking, content)),
@@ -218,7 +224,7 @@ function event(id: string) {
       const at = Date.parse(stamp(c, t));
       return send({
         id: k.id, kind: 'tool_call', conversation_id: c.id, parent_id: `${c.id}R${t}`, external_id: `toolu_${k.id}`, timestamp: new Date(at).toISOString(), tags: [],
-        conversation: { id: c.id, started_at: c.started_at, workspace: c.workspace, model: c.model },
+        conversation: { id: c.id, started_at: c.started_at, workspace: c.workspace, project: projectOf(c.workspace), model: c.model },
         tool_call: {
           tool_name: k.name, status: k.status, input: JSON.stringify(k.input), result: JSON.stringify(k.result),
           attributes: { completed_at: new Date(at + 340).toISOString(), ...(k.stdout ? { stdout: k.stdout } : {}) },
@@ -227,16 +233,6 @@ function event(id: string) {
     }
   }
   return send({ error: `event not found: ${id}` }, 404);
-}
-
-function tags(visible: string[]) {
-  const names = [...new Set(CORPUS.flatMap((c) => c.tags))].sort();
-  return send({ tags: names.map((name) => ({
-    name, description: null, created_at: '2026-11-08T00:10:08.962793+00:00',
-    conversation_count: CORPUS.filter((c) => c.tags.includes(name)).length, workspace_count: 0, tool_call_count: 0,
-    exchange_count: 0, prompt_count: 0, response_count: 0, block_count: 0, pinned: false, auto: false,
-    activity: visible.includes('activity') ? Array.from({ length: 12 }, (_, i) => (i === 11 ? 1 : 0)) : null,
-  })) });
 }
 
 async function applyTag(req: Request) {
@@ -255,67 +251,6 @@ async function applyTag(req: Request) {
     return has ? { tag, status: 'removed', count: 1 } : { tag, status: 'not_found', count: 0 };
   });
   return send({ action: body.action, results });
-}
-
-function stats() {
-  const tally = <T>(xs: T[], key: (x: T) => string) => { const m = new Map<string, number>(); for (const x of xs) m.set(key(x), (m.get(key(x)) ?? 0) + 1); return m; };
-  const calls = CORPUS.flatMap((c) => turnsOf(c).flatMap((t) => t.calls));
-  const starts = CORPUS.map((c) => c.started_at).sort();
-  const ranked = (m: Map<string, number>) => [...m].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
-  const workspaces = new Map<string, { n: number; last: string }>();
-  for (const c of CORPUS) { const w = workspaces.get(c.workspace) ?? { n: 0, last: '' }; w.n++; if (c.started_at > w.last) w.last = c.started_at; workspaces.set(c.workspace, w); }
-  const harnesses = ranked(tally(CORPUS, (c) => c.harness));
-  const tools = ranked(tally(calls, (k) => k.name));
-  return send({
-    db_path: '/stand-in/siftd.db', db_size_bytes: 1_048_576,
-    counts: {
-      conversations: CORPUS.length, prompts: CORPUS.reduce((n, c) => n + c.prompts, 0), responses: CORPUS.length, tool_calls: calls.length,
-      harnesses: harnesses.length, workspaces: workspaces.size, tools: tools.length, models: new Set(CORPUS.map((c) => c.model)).size, ingested_files: CORPUS.length,
-    },
-    harnesses: harnesses.map(([name]) => ({ name, source: 'stand-in', log_format: 'jsonl' })),
-    harness_counts: harnesses.map(([name, conversation_count]) => ({ name, conversation_count })),
-    top_workspaces: [...workspaces].sort((a, b) => b[1].n - a[1].n || a[0].localeCompare(b[0])).map(([path, w]) => ({ path, conversation_count: w.n, last_activity: w.last })),
-    models: [...new Set(CORPUS.map((c) => c.model))].sort(),
-    top_tools: tools.map(([name, usage_count]) => ({ name, usage_count })),
-    top_tags: ranked(tally(CORPUS.flatMap((c) => c.tags), (t) => t)).map(([name, count]) => ({ name, count })),
-    activity_window: [starts[0], starts[starts.length - 1]],
-    last_ingest_at: '2026-11-28T07:40:06.768035+00:00',
-  });
-}
-
-function archiveEconomy() {
-  const es = CORPUS.map((c) => ({ c, e: economyOf(c) }));
-  const sumOf = (f: (x: { c: Fixture; e: ReturnType<typeof economyOf> }) => number) => es.reduce((n, x) => n + f(x), 0);
-  const input = sumOf((x) => x.e.input_tokens), read = sumOf((x) => x.e.cache_read_tokens), written = sumOf((x) => x.e.cache_creation_tokens), output = sumOf((x) => x.e.output_tokens);
-  const priced = es.filter((x) => x.c.cost !== null);
-  const total = priced.reduce((n, x) => n + x.c.cost!, 0);
-  const pricedTokens = priced.reduce((n, x) => n + x.e.input_tokens + x.e.output_tokens, 0);
-  return {
-    scope: { model: null, workspace_id: null }, conversations: CORPUS.length,
-    tokens: { input, uncached_input: input - read - written, cache_read: read, cache_creation: written, output },
-    cache: { hit_pct: Math.round((read / input) * 10000) / 100, has_cache: true },
-    detail_tokens: { reasoning: null, cache_creation_5m: null, cache_creation_1h: null },
-    cost: { total: Math.round(total * 1e4) / 1e4, uncached_input: null, cache_read: null, cache_write: null, output: null, cache_dividend: Math.round(priced.reduce((n, x) => n + (x.e.cache_dividend ?? 0), 0) * 1e6) / 1e6, priced_input_tokens: 0, priced_output_tokens: 0, priced_token_pct: Math.round((pricedTokens / (input + output)) * 10000) / 100 },
-    cost_coverage: { total_with_tokens: CORPUS.length, with_positive_cost: priced.length, with_null_cost: CORPUS.length - priced.length, pct_covered: Math.round((priced.length / CORPUS.length) * 10000) / 100 },
-    by_model: [], tool_calls: { calls: 0, errors: 0, error_pct: 0, by_tool: [] }, tool_tags: [], distributions: { by_day: [], by_hour: [], by_dow: [] },
-  };
-}
-const WORKSPACE_IDS = new Map([...new Set(CORPUS.map((c) => c.workspace))].sort().map((path, i) => [path, `01WS${String(i).padStart(22, '0')}`]));
-function workspaceDetail(id: string) {
-  const path = [...WORKSPACE_IDS].find(([, x]) => x === id)?.[0];
-  if (!path) return send({ error: 'workspace not found' }, 404);
-  const here = CORPUS.filter((c) => c.workspace === path);
-  const models = [...new Set(here.map((c) => c.model))].map((name) => {
-    const of = here.filter((c) => c.model === name), priced = of.filter((c) => c.cost !== null);
-    return { name, conversations: of.length, input_tokens: of.reduce((n, c) => n + economyOf(c).input_tokens, 0), output_tokens: of.reduce((n, c) => n + economyOf(c).output_tokens, 0), cost: priced.length ? priced.reduce((n, c) => n + c.cost!, 0) : null };
-  });
-  return send({
-    id, path, git_remote: null, sessions: here.length,
-    input_tokens: models.reduce((n, m) => n + m.input_tokens, 0), output_tokens: models.reduce((n, m) => n + m.output_tokens, 0),
-    cost: here.some((c) => c.cost !== null) ? here.reduce((n, c) => n + (c.cost ?? 0), 0) : null,
-    model_mix: models, recent: here.map((c) => summary(c, [])), cadence: [],
-    tags: [...new Set(here.flatMap((c) => c.tags))].sort().map((name) => ({ name, count: here.filter((c) => c.tags.includes(name)).length })),
-  });
 }
 
 const FAULTS = { list: '', search: '', file: '' };
@@ -357,7 +292,7 @@ Bun.serve({ hostname: '127.0.0.1', port: PORT, idleTimeout: 255, routes: {
     const body: any = await req.json().catch(() => undefined);
     const n = Number(body?.n);
     if (!Number.isInteger(n) || n < 0 || n > 5000) return send({ error: 'n must be a whole number from 0 to 5000' }, 400);
-    EXTRA = [...extras(n), ...batch(Number(body?.run ?? 0))];
+    EXTRA = [...extras(n), ...batch(Number(body?.run ?? 0)), ...noise(Number(body?.aside ?? 0))];
     return send({ extra: EXTRA.length });
   },
   '/__long': async (req) => {
@@ -382,12 +317,8 @@ Bun.serve({ hostname: '127.0.0.1', port: PORT, idleTimeout: 255, routes: {
     return c ? W2.withMetrics(c, q, detail(c, q)) : send({ error: 'conversation not found' }, 404);
   },
   '/api/v1/events/:id': (req) => event(req.params.id),
-  '/api/v1/tags': (req) => tags((new URL(req.url).searchParams.get('visible') ?? '').split(',')),
   '/api/v1/tag': (req) => (req.method === 'OPTIONS' ? new Response(null, { status: 204, headers: CORS }) : req.method === 'POST' ? applyTag(req) : send({ error: 'method not allowed' }, 405)),
-  '/api/v1/stats': () => stats(),
-  '/api/v1/stats/economy': () => send(archiveEconomy()),
-  '/api/v1/workspaces': () => send({ workspaces: [...WORKSPACE_IDS].map(([path, id]) => ({ id, path, git_remote: null, conversations: CORPUS.filter((c) => c.workspace === path).length, last_activity: null })) }),
-  '/api/v1/workspaces/:id': (req) => workspaceDetail(req.params.id),
+  '/api/v1/workspaces': () => send({ workspaces: [...new Set(CORPUS.map((c) => c.workspace))].sort().map((path, i) => ({ id: `01WS${String(i).padStart(22, '0')}`, path, project: projectOf(path), git_remote: null, conversations: CORPUS.filter((c) => c.workspace === path).length, last_activity: null })) }),
   '/api/v1/search': (req) => {
     const q = new URL(req.url).searchParams;
     const view = q.get('view') ?? 'conversations', ids = q.get('ids');
@@ -405,12 +336,12 @@ Bun.serve({ hostname: '127.0.0.1', port: PORT, idleTimeout: 255, routes: {
       .sort((a, b) => b.score - a.score || a.c.id.localeCompare(b.c.id));
     if (q.get('view') === 'conversations') {
       return send({ mode, view: 'conversations', result_count: hits.length, results: hits.map(({ c, score, passage }) => ({
-        conversation_id: c.id, max_score: score, mean_score: score, chunk_count: 1, started_at: c.started_at.slice(0, 10), workspace: c.workspace.split('/').pop(), ...passage,
+        conversation_id: c.id, max_score: score, mean_score: score, chunk_count: 1, started_at: c.started_at.slice(0, 10), workspace: c.workspace, project: projectOf(c.workspace), ...passage,
       })) });
     }
     return send({ mode, view: 'chunks', result_count: hits.length, results: hits.map(({ c, score, passage }) => ({
       conversation_id: c.id, score, chunk_type: 'exchange', display_label: 'EXCHANGE', text: passage!.best_excerpt,
-      conversation: { started_at: c.started_at.slice(0, 10), workspace: c.workspace.split('/').pop() },
+      conversation: { started_at: c.started_at.slice(0, 10), workspace: c.workspace, project: projectOf(c.workspace) },
       ...(mode === 'hybrid' ? { breakdown: { embedding_sim: score, recency_boost: 1, pre_mmr_score: score, mmr_penalty: 0, mmr_rank: 1, final_score: score, fts5_matched: true, fts5_mode: 'and', vector_rank: 1, keyword_rank: null, fused_score: null } } : {}),
     })) });
   },

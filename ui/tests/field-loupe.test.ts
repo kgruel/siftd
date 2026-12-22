@@ -264,7 +264,7 @@ group('the card', () => {
     const priced = kept.find((i) => corpus[i]!.cost !== null && corpus[i]!.kin === '')!, unpriced = kept.find((i) => corpus[i]!.cost === null)!, parent = kept.find((i) => corpus.some((c) => c.parent === corpus[i]!.id))!, failed = kept.find((i) => corpus[i]!.errors > 0)!;
     expect(await facts(priced)).toMatchObject({ id: `k${priced}`, near: true, workspace: corpus[priced]!.name, by: corpus[priced]!.vendor, took: '10 min', cross: true });
     expect([(await facts(unpriced)).cost, (await facts(priced)).cost.startsWith('$')]).toEqual(['–', true]);
-    expect([(await facts(parent)).agents, (await facts(failed)).errors]).toEqual(['◆1 sub-agent', '3† failed calls']);
+    expect([(await facts(parent)).agents, (await facts(failed)).errors]).toEqual(['◆1 sub-agent', '3 failed calls']);
     expect([0, 40_000, 12 * 60_000, 2 * HOUR, 125 * 60_000, 3 * DAY].map(took)).toEqual(['', '40 s', '12 min', '2 h', '2 h 5 min', '3 d']);
   });
 

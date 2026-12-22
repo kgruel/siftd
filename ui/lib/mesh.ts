@@ -1,4 +1,4 @@
-import { projectOf } from './columns';
+import { folderOf } from './folders';
 import { dayKey } from './format';
 import { readAtlasToken, type AtlasToken } from './atlas/mesh';
 import { HARNESS_MARKS, VENDOR_MARKS, vendorMark } from './marks';
@@ -187,7 +187,7 @@ export type MeshSpec = { negate: boolean } & (
   | { kind: 'when'; value: string; amount: number }
   | { kind: 'on'; value: string; unit: Period; key: string; start: number; end: number }
   | { kind: 'cost' | 'tokens' | 'turns'; value: string; op: '<' | '>'; amount: number }
-  | { kind: 'is'; value: 'subagent' | 'root' | 'live' }
+  | { kind: 'is'; value: 'subagent' | 'root' | 'live' | 'aside' }
   | { kind: 'has'; value: 'error' | 'agents' }
   | { kind: 'tool' | 'failed' | 'shell' | 'branch' | 'agent'; value: string }
   | { kind: 'at'; value: string; from: number; to: number }
@@ -238,12 +238,13 @@ export function parseMesh(token: string): MeshSpec {
   if ((m = t.match(/^~\s*(\S.*)$/))) return { negate, kind: 'near', value: m[1]!.trim() };
   if ((m = t.match(/^atlas:(\S+)$/i))) {
     const token = readAtlasToken(m[1]!);
-    if (token) return { negate, kind: 'atlas', value: token.place >= 0 ? 'a place on the sheet' : 'a claim on the sheet', token, resurveyed: false };
+    if (token) return { negate, kind: 'atlas', value: token.place >= 0 ? 'a place on the map' : 'on the map', token, resurveyed: false };
   }
   if ((m = t.match(/^is:\s*(\S.*)$/i))) {
     const v = m[1]!.trim().toLowerCase();
     if (v === 'subagent' || v === 'agent' || v === 'sub-agent') return { negate, kind: 'is', value: 'subagent' };
     if (v === 'root' || v === 'live') return { negate, kind: 'is', value: v };
+    if (/^(?:set[ -])?aside$/.test(v)) return { negate, kind: 'is', value: 'aside' };
   } else if ((m = t.match(/^has:\s*(\S.*)$/i))) {
     const v = m[1]!.trim().toLowerCase();
     if (v === 'error' || v === 'errors') return { negate, kind: 'has', value: 'error' };
@@ -362,18 +363,42 @@ export function splitDraft(draft: string): string[] {
 }
 
 const NOUN: Record<MeshSpec['kind'], string> = {
-  text: 'mentions', ws: 'in', via: 'via', by: 'by', model: 'model', tag: 'label',
+  text: 'mentions', ws: 'in', via: 'via', by: 'by', model: 'model', tag: 'tag',
   when: 'within', on: 'during', cost: 'cost', tokens: 'tokens', turns: 'turns',
   is: 'is', has: 'has', tool: 'used tool', failed: 'failed', shell: 'shell', branch: 'branch', agent: 'agent',
   at: 'at', dow: 'on', near: 'near', atlas: 'in', file: 'touched', wrote: 'wrote',
 };
 
+/** A filter's value as it reads, where that is not how it is written. */
+export const valueSaid = (kind: MeshSpec['kind'], value: string): string => (kind === 'is' && value === 'aside' ? 'set aside' : value);
+
 /** How a mesh reads on its nameplate. */
 export function describe(spec: MeshSpec): { kind: string; value: string } {
-  if (spec.kind === 'atlas' && spec.token.place < 0) return { kind: spec.negate ? 'outside claim' : 'claim', value: spec.value };
-  return { kind: spec.negate ? `not ${NOUN[spec.kind]}` : NOUN[spec.kind], value: spec.value };
+  if (spec.kind === 'atlas' && spec.token.place < 0) return { kind: spec.negate ? 'outside area' : 'area', value: spec.value };
+  const kind = NOUN[spec.kind];
+  return { kind: !spec.negate ? kind : spec.kind === 'text' ? 'no mention of' : `not ${kind}`, value: valueSaid(spec.kind, spec.value) };
 }
 
+
+/**
+ * What siftd tags as noise (`siftd:derivative` is made the same way), each with what it is called: a harness's own
+ * calls, and a prompt left alone. One line here is all that another takes. They are set aside: a filter that nobody writes,
+ * `-is:aside`, stands before the others. It has no bay, and what it holds back is always counted (lib/corpus.ts `siftBy`).
+ */
+export const ASIDE_KINDS: Readonly<Record<string, { one: string; many: string }>> = {
+  'siftd:warmup': { one: 'warm-up', many: 'warm-ups' },
+  'siftd:suggestion': { one: 'guess at your next prompt', many: 'guesses at your next prompt' },
+  'siftd:unanswered': { one: 'prompt no model answered', many: 'prompts no model answered' },
+};
+export const ASIDE_TAGS: readonly string[] = Object.keys(ASIDE_KINDS);
+/** The kinds in a sentence. */
+export const ASIDE_SAID = Object.values(ASIDE_KINDS).map((kind) => kind.many).join(', ').replace(/, ([^,]*)$/, ', and $1');
+export const ASIDE = parseMesh('-is:aside');
+/** Whether one is tagged so. One that is running never counts as set aside, so ask `passes(ASIDE, …)` for that. */
+export const taggedAside = (c: { tags: readonly string[] }): boolean => c.tags.some((t) => ASIDE_TAGS.includes(t));
+/** Whether a filter asks for some of them, and so for none to be set aside: `is:aside` itself, or a tag that one of theirs answers to. */
+export const asksAside = (spec: MeshSpec): boolean =>
+  !spec.negate && ((spec.kind === 'is' && spec.value === 'aside') || (spec.kind === 'tag' && ASIDE_TAGS.some((t) => t.includes(spec.value))));
 
 /** What a mesh reads of a conversation. */
 export interface Sample {
@@ -406,18 +431,27 @@ export const byMatches = (vendor: string, value: string) => vendor === value || 
 
 /**
  * Whether a workspace answers to an `in:` value. A name holds it anywhere, so
- * `in:sift` is siftd, and `in:code` is not every workspace under ~/code. A
- * worktree answers to its project's name and to its own (`projectOf`). A value
- * with a `/` is read against the whole path, the folder's or its project's, and starts
+ * `in:sift` is siftd, and `in:code` is not every workspace under ~/code. The names
+ * are the project's, and all the folder goes by besides (`folderOf`). A value
+ * with a `/` is read against the whole path, the folder's or its project's, or its git remote, and starts
  * at a segment (`code/siftd`, `/home/ada`); a trailing `/` ends one too
  * (`siftd/` is siftd and what is under it, not siftd-old).
  */
 export function inWorkspace(value: string, name: string, workspace: string): boolean {
   if (value === '/') return name === '/';  // The root itself, not every path that has one.
-  const { path: project, trees } = projectOf(workspace);
-  if (!value.includes('/')) return name.toLowerCase().includes(value) || trees.some((tree) => tree.toLowerCase().includes(value));
+  const { names, paths } = folderOf(workspace, name);
+  if (!value.includes('/')) return name.toLowerCase().includes(value) || names.some((other) => other.toLowerCase().includes(value));
   const from = value.startsWith('/') ? value : `/${value}`;
-  return [workspace, project].some((path) => `/${path.toLowerCase().replace(/\/+$/, '')}/`.includes(from));
+  return paths.some((path) => path.includes(from));
+}
+
+function isIt(value: 'subagent' | 'root' | 'live' | 'aside', c: Sample, running: Set<string> | null): boolean {
+  switch (value) {
+    case 'subagent': return c.kin === 'subagent';
+    case 'root': return (c.parent ?? '') === '';
+    case 'live': return running?.has(c.id) === true;
+    case 'aside': return taggedAside(c) && running?.has(c.id) !== true;
+  }
 }
 
 const compare = (op: '<' | '>', n: number, amount: number) => (op === '<' ? n < amount : n > amount);
@@ -428,8 +462,8 @@ const anyKey = (counts: Record<string, number> | undefined, test: (key: string) 
 /**
  * Whether a conversation passes a mesh. `now` and `offset` (minutes) place the
  * time meshes; `found` is a text, `~` or file mesh's matches, or for `has:agents` the
- * ids that spawned sub-agents and for `is:live` those that run now (null passes everything for a text, `~` or file
- * mesh: no search, a draft, or a failed one). An unknown cost passes no cost test,
+ * ids that sent sub-agents out and for `is:live` and `is:aside` those that run now (null passes everything for a text,
+ * `~` or file mesh: no search, a draft, or a failed one). An unknown cost passes no cost test,
  * either way, so a cost mesh turned over keeps it.
  */
 export function passes(spec: MeshSpec, c: Sample, now: number, offset: number, found: Set<string> | null): boolean {
@@ -449,7 +483,7 @@ export function passes(spec: MeshSpec, c: Sample, now: number, offset: number, f
     case 'cost': ok = c.cost !== null && compare(spec.op, c.cost, spec.amount); break;
     case 'tokens': ok = compare(spec.op, c.tokens, spec.amount); break;
     case 'turns': ok = compare(spec.op, c.turns, spec.amount); break;
-    case 'is': ok = spec.value === 'subagent' ? c.kin === 'subagent' : spec.value === 'live' ? found?.has(c.id) === true : (c.parent ?? '') === ''; break;
+    case 'is': ok = isIt(spec.value, c, found); break;
     case 'has': ok = spec.value === 'error' ? (c.errors ?? 0) > 0 : found?.has(c.id) === true; break;
     case 'tool': ok = anyKey(c.tools, (k) => k.toLowerCase().includes(spec.value)); break;
     case 'failed': ok = spec.value === '*' ? (c.errors ?? 0) > 0 : anyKey(c.toolErrors, (k) => k.toLowerCase().includes(spec.value)); break;

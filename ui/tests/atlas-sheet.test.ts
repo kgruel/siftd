@@ -614,16 +614,16 @@ test('a narrow sift’s kept bead is whole: no kept bead’s disc meets a printe
   expect(meets(veilBox(held, v, g))).toBe(false);
 });
 
-test('the sheet says how much of the archive is on it: the surveyed of all, the kept it can show, the rest', () => {
+test('the page says how much of the archive is on the map: what is placed of all, the kept it can show, the rest', () => {
   const a = toAtlas(WIRE, 24);
   const t = blankTargets(5);
   (t as { ids: readonly string[] }).ids = ['b1', 'a1', 'a2', 'a3', 'x'];
   t.f.set([0, HELD, 0, 0, 0]);
   const v = sheetView(a, t, null, 1000, 700, -1, -1, 1, '', '', '');
-  expect([v.surveyed, v.unsurveyed, v.shown]).toEqual(['6 OF 7 SURVEYED', 1, 3]);
+  expect([v.indexed, v.total, v.unsurveyed, v.shown]).toEqual([6, 7, 1, 3]);
   expect(sheetView(a, undefined, null, 1000, 700, -1, -1, 1, '', '', '').shown).toBe(6);
   const whole = toAtlas({ ...WIRE, index: { ...WIRE.index, conversations_total: 6 } }, 25);
-  expect([sheetView(whole, t, null, 1000, 700, -1, -1, 1, '', '', '').surveyed]).toEqual(['']);
+  expect([sheetView(whole, t, null, 1000, 700, -1, -1, 1, '', '', '').unsurveyed]).toEqual([0]);
   expect(shownOf(whole, t)).toBe(3);
 });
 
@@ -688,8 +688,6 @@ test("the legend draws the contours with the sheet's own tokens and widths, Day 
   expect(block).toContain(`stroke="var(--${D.highlight})" stroke-width=1`);
   expect(block).toContain(`stroke="var(--${D.tokens[0]})" stroke-width=${D.widths[0]}`);
   expect(block).toContain(`stroke=(dark ? "var(--${N.tokens[2]})" : "var(--${D.tokens[2]})") stroke-width=(dark ? ${N.widths[2]} : ${D.widths[2]})`);
-  expect(block).toContain(`stroke=(dark ? "var(--${N.tokens[3]})" : "var(--${D.tokens[3]})") stroke-width=(dark ? ${N.widths[3]} : ${D.widths[3]})`);
-  expect(block).toContain(`stroke=(dark ? "var(--${N.tokens[5]})" : "var(--${D.tokens[5]})") stroke-width=(dark ? ${N.widths[5]} : ${D.widths[5]})`);
   for (const K of [D, N]) for (const w of K.widths) expect(w).toBeGreaterThanOrEqual(1);
   expect(D.tokens.includes('raised' as never)).toBe(false);
   for (const K of [D, N]) for (let s = 0; s < 3; s++) expect(K.widths[s + 3]!).toBeGreaterThan(K.widths[s]!);

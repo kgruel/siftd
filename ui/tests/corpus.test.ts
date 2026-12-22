@@ -10,10 +10,10 @@ const at = (iso: string) => Date.parse(iso);
 const NOW = at('2026-11-28T12:00:00Z');
 
 const raw = [
-  { id: 'p1', workspace: '/w/siftd', model: 'claude-opus-5-5', harness: 'claude_code', started_at: '2026-11-20T10:00:00Z', prompts: 2, tokens: 1000, cost: 1, tags: [], branch: 'main', error_count: 1, tool_calls: { 'file.edit': 2 }, tool_errors: { 'file.edit': 1 }, tool_tags: { 'shell:vcs': 1, 'invalid': '2' } },
-  { id: 'c1', workspace: '/w/siftd', model: 'claude-opus-5-5', harness: 'claude_code', started_at: '2026-11-20T10:05:00Z', ended_at: '2026-11-20T10:09:00Z', prompts: 1, tokens: 500, cost: 0.5, tags: [], parent_id: 'p1', agent_type: 'Explore', agent_description: 'Survey the adapters', links: [{ kind: 'subagent', parent_id: 'p1' }] },
-  { id: 'f1', workspace: '/w/siftd', model: 'gpt-6', harness: 'codex_cli', started_at: '2026-11-21T10:00:00Z', prompts: 1, tokens: 100, cost: null, tags: [], parent_id: 'p1', links: [{ kind: 'fork', parent_id: 'p1' }] },
-  { id: 'r1', workspace: '/w/portal', model: 'gpt-6', harness: 'codex_cli', started_at: '2026-11-22T10:00:00Z', prompts: 1, tokens: 50, cost: 0.1, tags: [] },
+  { id: 'p1', workspace: '/w/siftd', project: 'siftd', model: 'claude-opus-5-5', harness: 'claude_code', started_at: '2026-11-20T10:00:00Z', prompts: 2, tokens: 1000, cost: 1, tags: [], branch: 'main', error_count: 1, tool_calls: { 'file.edit': 2 }, tool_errors: { 'file.edit': 1 }, tool_tags: { 'shell:vcs': 1, 'invalid': '2' } },
+  { id: 'c1', workspace: '/w/siftd', project: 'siftd', model: 'claude-opus-5-5', harness: 'claude_code', started_at: '2026-11-20T10:05:00Z', ended_at: '2026-11-20T10:09:00Z', prompts: 1, tokens: 500, cost: 0.5, tags: [], parent_id: 'p1', agent_type: 'Explore', agent_description: 'Survey the adapters', links: [{ kind: 'subagent', parent_id: 'p1' }] },
+  { id: 'f1', workspace: '/w/siftd', project: 'siftd', model: 'gpt-6', harness: 'codex_cli', started_at: '2026-11-21T10:00:00Z', prompts: 1, tokens: 100, cost: null, tags: [], parent_id: 'p1', links: [{ kind: 'fork', parent_id: 'p1' }] },
+  { id: 'r1', workspace: '/w/portal', project: 'portal', model: 'gpt-6', harness: 'codex_cli', started_at: '2026-11-22T10:00:00Z', prompts: 1, tokens: 50, cost: 0.1, tags: [] },
 ];
 
 const realFetch = globalThis.fetch;
@@ -108,7 +108,7 @@ function siftd(rows: { id: string; title: string }[]) {
   return said;
 }
 const tokens = Object.fromEntries(['input', 'output', 'cache_read', 'cache_creation'].map((k) => [`${k}_tokens`, 0]));
-const full = (r: { id: string; title: string }) => ({ ...tokens, model: 'gpt-6', harness: 'codex_cli', workspace: '/w/siftd', started_at: `2026-11-2${r.id.length}T10:00:00Z`, prompts: 1, tokens: 0, cost: null, tags: [], ...r });
+const full = (r: { id: string; title: string }) => ({ ...tokens, model: 'gpt-6', harness: 'codex_cli', workspace: '/w/siftd', project: 'siftd', started_at: `2026-11-2${r.id.length}T10:00:00Z`, prompts: 1, tokens: 0, cost: null, tags: [], ...r });
 const row = (id: string, title = '') => ({ id, title });
 const shownIds = () => corpusNow()?.map((c) => c.id);
 
@@ -138,6 +138,19 @@ group('one corpus after another', () => {
     await land('sqlite');
     expect(look('sqlite', second.newest).kept).toBe(2);
     expect((await pourNews()).fresh).toBe(0);
+  });
+
+  test('one that comes set aside is not news, though it is there once taken; one that was, and has its reply now, is', async () => {
+    const aside = (id: string, tags: string[]) => Object.assign(row(id), { tags });
+    const server = siftd([row('a'), aside('late', ['siftd:unanswered'])]);
+    seedCorpus(null);
+    const first = await pourNews();
+    server.rows = [aside('warm', ['siftd:warmup']), ...server.rows];
+    const second = await pourNews();
+    expect([second.fresh, second.newest > first.newest]).toEqual([0, true]);
+    expect([look('', second.newest).kept, look('', second.newest).asideAll]).toEqual([1, 2]);
+    server.rows = [aside('warm', ['siftd:warmup']), row('a'), aside('late', []), row('xyz')];
+    expect((await pourNews()).fresh).toBe(2);
   });
 
   test('an ask that fails leaves the last answer up and says why; with nothing up yet it is the page\'s failure', async () => {
@@ -174,7 +187,7 @@ group('nothing on screen goes away for a question', () => {
     siftd([row('a')]);
     seedCorpus(null);
     const frame = look('sqlite|ws:siftd', 0, 1);
-    expect([frame.ready, frame.waits, frame.rows]).toEqual([false, 'pouring', 0]);
+    expect([frame.ready, frame.waits, frame.rows]).toEqual([false, 'loading', 0]);
     expect(frame.meshes.slice(0, 2).map((m) => [m.value, m.state])).toEqual([['sqlite', 'wait'], ['siftd', 'wait']]);
     await pourNews();
     await land('sqlite|ws:siftd');
@@ -187,7 +200,7 @@ group('nothing on screen goes away for a question', () => {
     seedCorpus(null);
     await pourNews();
     const frame = look('sqlite');
-    expect([frame.ready, frame.waits, frame.total, frame.kept, targetsFor(frame.fieldSeq)!.n]).toEqual([false, 'asking', 2, 0, 0]);
+    expect([frame.ready, frame.waits, frame.total, frame.kept, targetsFor(frame.fieldSeq)!.n]).toEqual([false, 'searching', 2, 0, 0]);
     await land('sqlite');
     expect([look('sqlite').ready, look('sqlite').kept]).toEqual([true, 1]);
   });
@@ -202,7 +215,7 @@ group('nothing on screen goes away for a question', () => {
     const landing = land('sqlite');
     const waiting = look('sqlite');
     expect(targetsFor(waiting.fieldSeq)!.stack).toBe('');
-    expect([waiting.waits, waiting.kept, waiting.sought, waiting.meshes[0]!.state, waiting.meshes[0]!.held]).toEqual(['asking', 3, '', 'wait', 0]);
+    expect([waiting.waits, waiting.kept, waiting.sought, waiting.meshes[0]!.state, waiting.meshes[0]!.held]).toEqual(['searching', 3, '', 'wait', 0]);
     expect(look('sqlite|is:subagent').kept).toBe(0);
     letGo();
     await landing;
@@ -235,7 +248,7 @@ group('whatever a sift asks the server', () => {
       let letGo = () => {};
       server.hold = new Promise((go) => { letGo = go; });
       const landing = land(stack, 0, order), waiting = look(stack, 0, 0, order);
-      expect([waiting.ready, waiting.waits, waiting.meshes[0]!.state]).toEqual([true, 'asking', 'wait']);
+      expect([waiting.ready, waiting.waits, waiting.meshes[0]!.state]).toEqual([true, 'searching', 'wait']);
       expect([waiting.kept, waiting.laneSeq, allRows(waiting.listSeq).map((r) => r.id)]).toEqual([before.kept, before.laneSeq, rows]);
       expect(targetsFor(waiting.fieldSeq)!.stack).toBe(targetsFor(before.fieldSeq)!.stack);
       const told = (await Promise.all([land('', 0), Promise.resolve(letGo()), landing]))[2].landed;

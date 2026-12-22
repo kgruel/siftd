@@ -11,7 +11,7 @@ import { element as hatch } from '../modules/web/index.js';
 const NOW = Date.parse('2026-11-28T12:00:00Z'), MIN = 60_000;
 const none = {} as never;
 const one = (id: string, minutes: number, over: object = {}): Conversation => toConversation({
-  id, workspace: '/w/siftd', model: 'claude-opus-5-5', harness: 'claude_code', started_at: new Date(NOW - 86_400_000 + minutes * MIN).toISOString(), prompts: 1, tokens: 1000, cost: 1, tags: [], opening: `Open ${id}`, title: `Open ${id}`, ...over,
+  id, workspace: '/w/siftd', project: 'siftd', model: 'claude-opus-5-5', harness: 'claude_code', started_at: new Date(NOW - 86_400_000 + minutes * MIN).toISOString(), prompts: 1, tokens: 1000, cost: 1, tags: [], opening: `Open ${id}`, title: `Open ${id}`, ...over,
 });
 const seed = (list: Conversation[]) => seedCorpus([...list].sort((a, b) => b.at - a.at));
 const sieve = async (over: { stack?: string; openId?: string; began?: string; width?: number; folds?: string } = {}) =>
@@ -108,11 +108,11 @@ group('a run', () => {
     expect(await folded([...run(3, 10), one('mine', 15)])).toEqual(['mine', 'r0×3']);
   });
 
-  test('not another service, another workspace, words that part sooner, a sub-agent, or one that spawned some', async () => {
+  test('not another service, another project, words that part sooner, a sub-agent, or one that spawned some', async () => {
     const apart = async (over: object) => { const [a, b, c] = run(3, 1); return folded([a!, b!, { ...c!, ...over }]); };
     expect(await apart({})).toEqual(['r0×3']);
     expect(await apart({ harness: 'codex_cli' })).toHaveLength(3);
-    expect(await apart({ workspace: '/w/other' })).toHaveLength(3);
+    expect(await apart({ workspace: '/w/other', name: 'other' })).toHaveLength(3);
     // A machine gives each its own worktree of one project: they were launched together all the same.
     expect(await folded(run(3, 1).map((c, i) => ({ ...c, workspace: `/w/siftd/.claude/worktrees/wf_1-${i}` })))).toEqual(['r0×3']);
     expect(await apart({ stem: `${SAME.slice(0, RUN.alike - 1)}!` })).toHaveLength(3);
@@ -126,7 +126,7 @@ group('a run', () => {
     for (const id of ['r2', 'r6', 'r11']) setTags(id, ['x']);
     for (const id of ['r0', 'r11']) setTags(id, [...(id === 'r11' ? ['x'] : []), 'y']);
     const rows = async (stack: string) => allRows((await sieve({ stack })).listSeq).map((r) => [r.id, r.swarm, r.swarmOf, r.said]);
-    expect(await rows('#x')).toEqual([['r2', 3, 12, '3 of 12 conversations begun alike, folded']]);
+    expect(await rows('#x')).toEqual([['r2', 3, 12, '3 of a batch of 12 conversations, folded']]);
     expect(await rows('#y')).toEqual([['r11', 0, 0, ''], ['r0', 0, 0, '']]);
   });
 
@@ -135,10 +135,10 @@ group('a run', () => {
     const s = await sieve(), rows = allRows(s.listSeq);
     expect([s.kept, s.gutter]).toEqual([6, true]);
     expect(rows.map((r) => [r.id, r.fold])).toEqual([['r0', 'closed'], ['P', 'open'], ['K', '']]);
-    expect(rows[0]).toMatchObject({ swarm: 4, sum: true, tokens: '4.0k', cost: '$4.00', said: '4 conversations begun alike, folded' });
+    expect(rows[0]).toMatchObject({ swarm: 4, sum: true, tokens: '4.0k', cost: '$4.00', said: 'A batch of 4 conversations, folded' });
     const open = allRows((await sieve({ folds: '+r0' })).listSeq);
     expect(open.map((r) => [r.id, r.child, r.parentAt])).toEqual([['r0', false, -1], ['r1', true, 0], ['r2', true, 0], ['r3', true, 0], ['P', false, -1], ['K', true, 4]]);
-    expect(open[1]).toMatchObject({ run: true, agent: '', said: '2 of 4 begun alike' });
+    expect(open[1]).toMatchObject({ run: true, agent: '', said: '2 of 4 in this batch' });
   });
 });
 

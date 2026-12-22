@@ -6,7 +6,7 @@ import { KIND_HATCH, ledger, weigh as weighUsage, type Economy, type Usage } fro
 import { compact, dollars } from './format';
 import { toRow } from './list';
 import { HARNESS_MARKS, VENDOR_MARKS, harnessMark, vendorMark, vendorOf } from './marks';
-import { parseMesh } from './mesh';
+import { ASIDE_KINDS } from './mesh';
 import { plates } from './plates';
 import { CARD_DAYS, CARD_W, type CardData, type Lead } from './plates/card';
 import { CROP, onFigure } from './plates/frame';
@@ -33,7 +33,7 @@ export interface Options {
   offset: number;
   /** The viewport's width in CSS px. */
   width: number;
-  /** What the filters would keep and is set aside (`setAside`). */
+  /** What the filters would keep and is set aside (`Sifted.aside`). */
   aside?: readonly Conversation[];
 }
 
@@ -106,26 +106,10 @@ export function measures(width: number): Measures {
   return { wide, fullW, figW: fullW - 2 * SLAB_BORDER - 2 * CROP };
 }
 
-/** The tags siftd puts on what it sets aside, one a conversation at most: the page counts the rest, and says what these are and cost. */
-const ASIDE: readonly { tag: string; one: string; many: string }[] = [
-  { tag: 'siftd:warmup', one: 'warm-up', many: 'warm-ups' },
-  { tag: 'siftd:suggestion', one: 'guess at your next prompt', many: 'guesses at your next prompt' },
-  { tag: 'siftd:unanswered', one: 'prompt no model answered', many: 'prompts no model answered' },
-];
-
-/** What the filters keep, and what of it is set aside; a filter that asks for one of those tags keeps its conversations in. */
-export function setAside(sift: readonly Conversation[], stack: string): { kept: readonly Conversation[]; aside: readonly Conversation[] } {
-  const wanted = splitStack(stack).map(parseMesh).filter((m) => m.kind === 'tag' && !m.negate).map((m) => (m as { value: string }).value);
-  const tags = ASIDE.map((a) => a.tag).filter((tag) => !wanted.some((w) => tag.includes(w)));
-  const isAside = (c: Conversation) => c.tags.length > 0 && tags.some((tag) => c.tags.includes(tag));
-  const aside = sift.filter(isAside);
-  return { kept: aside.length === 0 ? sift : sift.filter((c) => !isAside(c)), aside };
-}
-
 /** How many are set aside and what they cost, and how many of each kind. */
 function asideOf(aside: readonly Conversation[]): Pick<Assay, 'aside' | 'asideSaid'> {
   const priced = aside.filter((c) => c.cost !== null);
-  const kinds = ASIDE.map((a) => ({ ...a, n: aside.filter((c) => c.tags.includes(a.tag)).length })).filter((k) => k.n > 0);
+  const kinds = Object.entries(ASIDE_KINDS).map(([tag, kind]) => ({ tag, ...kind, n: aside.filter((c) => c.tags.includes(tag)).length })).filter((k) => k.n > 0);
   return {
     asideSaid: aside.length === 0 ? '' : `${thousands(aside.length)} set aside and not counted${priced.length === 0 ? '' : `, ${dollars(sum(priced.map((c) => c.cost!)))} at API prices`}`,
     aside: kinds.map(({ tag, one, many, n }) => ({ label: n === 1 ? one : many, value: thousands(n), token: `tag:${tag}` })),
@@ -502,7 +486,6 @@ export function assayOf(kept: readonly Conversation[], opts: Options): Assay {
     ready: true,
     seq,
     weigh,
-    count: kept.length,
     span: span === null ? '' : spanText(span.first, span.last),
     crop: CROP,
     fullW: m.fullW,
@@ -547,7 +530,7 @@ export function assayOf(kept: readonly Conversation[], opts: Options): Assay {
 }
 
 export const assay: Sources['assay'] = async ([stack, draft, weigh, width, offset, epoch]) => {
-  const { kept, aside } = setAside((await sifted(stack, draft, epoch, offset)).kept, stack);
+  const { kept, aside } = await sifted(stack, draft, epoch, offset);
   return assayOf(kept, { stack, draft, weigh, epoch, offset, width, aside });
 };
 

@@ -14,12 +14,12 @@ test "a word is a mesh: typed, it fills the slot; Return stands it up"
   clock +200
   clock data
   expect text "kept" == "2"
-  expect text "slot-held" == "3"
+  expect text "slot-held" == "−3"
   type "field" key "Enter"
   clock data
   expect state draft == ""
   expect text "kept" == "2"
-  expect text "mesh-1-held" == "3"
+  expect text "mesh-1-held" == "−3"
   expect tree has "slot"
 
 test "what is typed together is shown as the meshes it says, and Return stands them"
@@ -27,15 +27,15 @@ test "what is typed together is shown as the meshes it says, and Return stands t
   clock +200
   clock data
   expect text "kept" == "1"
-  expect text "draft-1-held" == "3"
-  expect text "slot-held" == "1"
+  expect text "draft-1-held" == "−3"
+  expect text "slot-held" == "−1"
   type "field" key "Enter"
   clock data
   expect state draft == ""
   expect text "kept" == "1"
   expect tree missing "draft-1"
-  expect text "mesh-1-held" == "3"
-  expect text "mesh-2-held" == "1"
+  expect text "mesh-1-held" == "−3"
+  expect text "mesh-2-held" == "−1"
 
 test "Return right after the last letter stands all of it, and the opposite of one that stands turns that one over"
   at "/?m=ws%3Aportal"
@@ -96,7 +96,7 @@ test "what the pan is made of is a row of meshes: a service's mark sifts by it"
   clock data
   clock settle
   expect text "kept" == "2"
-  expect text "mesh-1-held" == "3"
+  expect text "mesh-1-held" == "−3"
   tap "share-via:claude_code"
   clock data
   expect text "kept" == "5"
@@ -200,7 +200,7 @@ test "an empty ribbon says no mesh is standing, and a mesh takes its place"
   at "/assay"
   clock data
   clock settle
-  expect text "ribbon-empty" == "no mesh standing"
+  expect text "ribbon-empty" == "no filters"
   type "field" "sqlite"
   type "field" key "Enter"
   clock data
@@ -1135,7 +1135,7 @@ test "a swarm folds and unfolds by key and by caret"
   clock settle
   expect tree has "row-01B"
   expect text "swarm-01A" == "◆1"
-  expect text "threads" == "· 4 threads"
+  expect text "subagents" == "· 1 by a sub-agent"
   expect text "kept" == "5"
   type "field" key "ArrowDown"
   expect state sel == 0
@@ -1173,7 +1173,7 @@ test "is:subagent keeps the sub-agent under a held parent; its opposite keeps th
   expect text "kept" == "4"
   expect tree missing "row-01B"
   expect tree has "row-01A"
-  expect tree missing "threads"
+  expect tree missing "subagents"
 
 test "has:error keeps what had a failed tool call, and is suggested as you type"
   type "field" "has:"
@@ -1185,14 +1185,14 @@ test "has:error keeps what had a failed tool call, and is suggested as you type"
   type "field" key "Enter"
   clock data
   expect text "kept" == "1"
-  expect text "mesh-1-held" == "4"
+  expect text "mesh-1-held" == "−4"
   expect tree has "row-01A"
 
 test "a span of days, typed by hand, keeps those days inclusive"
   type "field" "on:2026-11-17..2026-11-19"
   clock +200
   clock data
-  expect text "slot-held" == "2"
+  expect text "slot-held" == "−2"
   type "field" key "Enter"
   clock data
   expect text "kept" == "3"
@@ -1214,7 +1214,7 @@ test "a meaning mesh waits for Return, then keeps its matches"
   type "field" key "Enter"
   clock data
   expect text "kept" == "2"
-  expect text "mesh-1-held" == "3"
+  expect text "mesh-1-held" == "−3"
   expect tree has "row-01A"
   expect tree has "row-01D"
   expect tree missing "row-01C"
@@ -1257,7 +1257,7 @@ test "a conversation that is not in the archive says so"
   at "/c/nope"
   clock data
   expect tree has "missing"
-  expect text "reader-title" == "Not in the archive"
+  expect text "reader-title" == "Not found"
 
 test "a conversation with no opening is titled by its workspace, and the line beneath begins with the tokens"
   at "/c/01E"
@@ -1706,7 +1706,7 @@ test "conversations a machine launched alike are one row, which opens in place a
   clock data
   clock settle
   expect text "kept" == "49"
-  expect text "threads" == "· 25 threads"
+  expect text "subagents" == "· 1 by a sub-agent"
   expect text "swarm-R00" == "×24"
   expect tree missing "row-R01"
   tap "fold-R00"
@@ -1720,12 +1720,93 @@ test "conversations a machine launched alike are one row, which opens in place a
   clock data
   expect tree has "row-R01"
   type "row-R00" key "ArrowDown"
-  expect text "said" == "Read the assignment for this shard and answer it in JSON, one object a line: 1. Claude Code, lab, 21 Nov. 2 of 24 begun alike. Return opens it."
+  expect text "said" == "Read the assignment for this shard and answer it in JSON, one object a line: 1. Claude Code, lab, 21 Nov. 2 of 24 in this batch. Return opens it."
   type "row-R01" key "ArrowLeft"
-  expect text "said" == "Read the assignment for this shard and answer it in JSON, one object a line: 0. Claude Code, lab, 21 Nov. 24 conversations begun alike, unfolded. Return opens it."
+  expect text "said" == "Read the assignment for this shard and answer it in JSON, one object a line: 0. Claude Code, lab, 21 Nov. A batch of 24 conversations, unfolded. Return opens it."
   type "row-R00" key "ArrowLeft"
   clock data
   expect tree missing "row-R01"
+
+test "what siftd tagged as noise is set aside: counted, out of the list, and one press away; a search that matches some says so"
+  size 1440x900
+  clock data
+  request POST "/__fixture" {"n": 0, "aside": 3}
+  reload
+  clock data
+  clock settle
+  expect text "kept" == "5"
+  expect text "total" == "of 8"
+  expect text "aside-count" == "3"
+  expect tree missing "aside-more"
+  expect tree missing "row-N00"
+  type "field" "#warmup"
+  clock +200
+  clock data
+  expect text "kept" == "2"
+  type "field" ""
+  type "field" "sqlite"
+  type "field" key "Enter"
+  clock data
+  clock settle
+  expect text "kept" == "2"
+  expect text "aside-more-count" == "+3"
+  tap "aside-more"
+  clock data
+  clock settle
+  expect text "kept" == "3"
+  expect tree has "row-N00"
+  expect tree missing "aside-more"
+  tap "aside"
+  clock data
+  clock settle
+  expect text "kept" == "2"
+  tap "hopper"
+  clock data
+  clock settle
+  tap "aside"
+  clock data
+  clock settle
+  expect text "kept" == "3"
+  expect tree has "mesh-1"
+  expect tree missing "mesh-2"
+  tap "row-N00"
+  clock data
+  clock settle
+  expect text "reader-place" == "3 of 3 in the pan"
+  tap "aside"
+  clock data
+  clock settle
+  expect text "reader-place" == "set aside"
+
+test "nothing in the pan but what is set aside: the page says so, and shows it"
+  at "/?m=model%3Ahaiku"
+  size 1440x900
+  request POST "/__fixture" {"n": 0, "aside": 3}
+  reload
+  clock data
+  clock settle
+  expect text "kept" == "0"
+  tap "nothing-aside-show"
+  clock data
+  clock settle
+  expect text "kept" == "3"
+
+test "the assay says how many are set aside and of what kind, and each kind is a key that counts them"
+  at "/assay"
+  size 1440x900
+  request POST "/__fixture" {"n": 0, "aside": 3}
+  reload
+  clock data
+  clock settle
+  expect text "kept" == "5"
+  expect tree has "set-aside"
+  expect text "aside-tag:siftd:unanswered" == "1 prompt no model answered"
+  tap "aside-tag:siftd:warmup"
+  clock data
+  clock settle
+  expect text "kept" == "2"
+  expect tree has "hero-figure"
+  expect tree missing "set-aside"
 
 test "the stand-in is put back to its five conversations"
   clock data
@@ -1746,7 +1827,7 @@ test "the atlas is a third face in the bar: it latches, the sheet stands under t
   expect tree has "ribbon"
   expect tree missing "list"
   expect text "atlas-kept" == "5"
-  expect text "atlas-sift" == "everything"
+  expect text "atlas-sift" == "no filters"
   tap "field-probe"
   clock data
   expect state probed.refused == ""
@@ -1808,8 +1889,8 @@ test "the sheet stands every grain on its ground, names its places in the gazett
   expect tree has "atlas-legend"
   expect tree has "gaz-0"
   expect tree has "gaz-2"
-  expect text "atlas-datum" == "KNN-FORCE OF 384 DIMS"
-  expect text "atlas-clearing" == "a name's clearing: none here"
+  expect text "atlas-flat" == "OF THE 10 NEAREST, 60% STAY NEAR"
+  expect text "atlas-clearing" == "under names: none"
   expect state probed.refused == ""
 
 test "a place has a card over the legend while its gazetteer row has attention, and its exemplars open the Reader"
@@ -2051,6 +2132,6 @@ test "with nothing surveyed the sheet is its neatline and the empty pan, and say
   clock settle
   expect tree has "atlas-empty"
   expect tree missing "atlas-grains"
-  expect text "atlas-said" == "Nothing is surveyed:"
+  expect text "atlas-said" == "There is no map yet:"
   expect text "atlas-hint" == "siftd rebuild"
   request POST "/__index" {"on": true}

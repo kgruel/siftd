@@ -22,14 +22,14 @@ test "a word the server is slow to answer: the last answer stays whole, and the 
   type "field" "sqlite"
   type "field" key "Enter"
   clock +400
-  expect text "mesh-1-waits" == "asking"
+  expect text "mesh-1-waits" == "searching"
   expect tree missing "mesh-1-held"
   expect text "kept" == "5"
   expect tree has "line-01B"
   request POST "/__fault" {"search": ""}
   clock data
   expect tree missing "mesh-1-waits"
-  expect text "mesh-1-held" == "3"
+  expect text "mesh-1-held" == "−3"
   expect text "kept" == "2"
   expect tree missing "line-01B"
 

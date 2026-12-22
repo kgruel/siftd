@@ -88,15 +88,15 @@ export function plateHeight(t: Targets, cost: number): number {
   return p.bottom - ((Math.log10(Math.max(0.01, cost)) - p.lo) / (p.hi - p.lo || 1)) * (p.bottom - p.top);
 }
 
-/**
- * A bay's `$X` readout, as table.ts reserves room for it: over the first 72% of the bay from its
- * left and a little more (78 px on the plate), 14 px tall from `readY`. Arcs keep out of it.
- */
+/** What is kept clear right of a readout: an arc that left the crest nearer to it, so further down, would cut its own mound. */
+const READ_AIR = 35;
+/** A bay's `$X` readout and its labs' marks, 14 px tall from `readY`, and the air beside it. Arcs keep out of it. */
 export function readoutBox(t: Targets, m: number): { x0: number; x1: number; y0: number; y1: number } | null {
   const b = t.bays[m];
   if (!b || b.mode === 'none') return null;
   const w = readoutWidths(t)[m] ?? b.x1 - b.x0;
-  return { x0: b.x0, x1: b.x0 + 2 + w + 2, y0: b.readY - 1, y1: b.readY + 15 };
+  const x1 = b.x0 + 2 + w + 2;
+  return { x0: b.x0, x1: Math.max(x1, Math.min(x1 + READ_AIR, b.x1 - 7)), y0: b.readY - 1, y1: b.readY + 15 };
 }
 
 const widthMemo = new WeakMap<Targets, number[]>();
@@ -113,10 +113,8 @@ function readoutWidths(t: Targets): number[] {
   const room = (m: number) => t.bays[m]!.x1 - t.bays[m]!.x0 + SCREEN + 8 - SCREEN - 2 * READ_PAD;
   const figure = (m: number) => (priced[m] === 0 ? '–' : money(cost[m]!));
   const labs = (m: number) => Math.min(3, ores[m]!.size + (ores[m]!.has(3) ? 1 : 0));
-  const fits = (m: number) => t.bays[m]!.held === 0 || (figure(m).length + 5) * READ_CHAR + 4 + Math.min(1, labs(m)) * READ_MARK <= room(m);
-  const say = t.bays.every((_, m) => fits(m));
   const out = t.bays.map((_, m) => {
-    const textW = (figure(m).length + (say ? 5 : 0)) * READ_CHAR;
+    const textW = figure(m).length * READ_CHAR;
     const marks = Math.max(0, Math.min(labs(m), Math.floor((room(m) - textW - 4) / READ_MARK)));
     return textW + (marks > 0 ? 4 + marks * READ_MARK : 0);
   });

@@ -151,169 +151,164 @@ component AssayBody
       view position="relative" width=assay.fullW max-width="100%" flex="none"
         Ground()
         column position="relative" gap=28 padding="6px 0 0" min-width=0
+          Section(title=assay.title, id="cost", crop=assay.crop, lead=true)
+            row column-gap=44 row-gap=22 flex-wrap="wrap" align-items="flex-end" padding="0 0 18px"
+              column flex="1 1 24rem" min-width=0 testId="hero"
+                text assay.figure class=Display font-size=(wide ? 96 : 60) line-height=1.05 letter-spacing="-0.03em" font-variant-numeric="tabular-nums" color="kept" margin="0 0 0 -4px" testId="hero-figure"
+                text assay.unit font-size=17 line-height="24px" color="ink" testId="hero-unit"
+              row flex=(wide ? "none" : "1 1 100%") testId="beside"
+                for f, i in assay.beside key=f.label
+                  column gap=4 flex=(wide ? "none" : "1 1 0px") min-width=(wide ? 150 : 0) padding=(i == 0 and not wide ? "0 12px 2px 0" : "0 20px 2px 16px") border-left=(i == 0 and not wide ? "none" : "1px solid var(--line)") testId=`beside-${f.label}`
+                    text f.value class=Display font-size=(wide ? 32 : 22) line-height=1.1 font-variant-numeric="tabular-nums" color="ink"
+                    text f.label font-size=13 line-height="18px" color="ink.soft"
+            if assay.why != ""
+              text assay.why class=Say testId="hero-why"
+            if assay.saved != ""
+              row column-gap=12 row-gap=6 flex-wrap="wrap" align-items="center"
+                text assay.saved class=Say testId="hero-saved"
+                KeyButton(label="how", said="How that is worked out", tip="", tid="hero-how", still=still, press=toSaved)
+            if assay.coverage != ""
+              text assay.coverage class=Small testId="hero-coverage"
+            SetAside(assay=assay, pick=pick)
 
-          if assay.count == 0
-            Section(title="Nothing here is counted", id="cost", crop=assay.crop, lead=true)
-              SetAside(assay=assay, pick=pick)
-          else
-            Section(title=assay.title, id="cost", crop=assay.crop, lead=true)
-              row column-gap=44 row-gap=22 flex-wrap="wrap" align-items="flex-end" padding="0 0 18px"
-                column flex="1 1 24rem" min-width=0 testId="hero"
-                  text assay.figure class=Display font-size=(wide ? 96 : 60) line-height=1.05 letter-spacing="-0.03em" font-variant-numeric="tabular-nums" color="kept" margin="0 0 0 -4px" testId="hero-figure"
-                  text assay.unit font-size=17 line-height="24px" color="ink" testId="hero-unit"
-                row flex=(wide ? "none" : "1 1 100%") testId="beside"
-                  for f, i in assay.beside key=f.label
-                    column gap=4 flex=(wide ? "none" : "1 1 0px") min-width=(wide ? 150 : 0) padding=(i == 0 and not wide ? "0 12px 2px 0" : "0 20px 2px 16px") border-left=(i == 0 and not wide ? "none" : "1px solid var(--line)") testId=`beside-${f.label}`
-                      text f.value class=Display font-size=(wide ? 32 : 22) line-height=1.1 font-variant-numeric="tabular-nums" color="ink"
-                      text f.label font-size=13 line-height="18px" color="ink.soft"
-              if assay.why != ""
-                text assay.why class=Say testId="hero-why"
-              if assay.saved != ""
-                row column-gap=12 row-gap=6 flex-wrap="wrap" align-items="center"
-                  text assay.saved class=Say testId="hero-saved"
-                  KeyButton(label="how", said="How that is worked out", tip="", tid="hero-how", still=still, press=toSaved)
-              if assay.coverage != ""
-                text assay.coverage class=Small testId="hero-coverage"
-              SetAside(assay=assay, pick=pick)
+          Section(title="When", id="when", crop=assay.crop, lead=false)
+            text (aimPlate == "days" and at.caption != "" ? at.caption : `Each dot is a day: its size is the ${sized(assay.weigh)}, its colour the lab with two thirds of it or more. Drag across days to filter by them.`) class=Say min-height=22 aria-live="polite" testId="days-caption"
+            row column-gap=16 row-gap=4 flex-wrap="wrap" align-items="center" role="group" aria-label="What the colours are" testId="labs"
+              for l in assay.labs key=l.key
+                row align-items="center" gap=6 flex="none"
+                  view width=9 height=9 border-radius=5 background-color=l.ore aria-hidden=true
+                  Name(name=l.name, said=l.said, title=l.name, tid=`lab-${l.key}`, size=13, weight=400, flex="none", press=pick(l.token))
+              if assay.mixed
+                row align-items="center" gap=6 flex="none"
+                  view width=9 height=9 border-radius=5 background-color="ink.soft" aria-hidden=true
+                  text "several labs" class=Small
+              if assay.hollow
+                row align-items="center" gap=6 flex="none"
+                  view width=9 height=9 box-sizing="border-box" border-radius=5 border="1px dashed var(--ink.mute)" aria-hidden=true
+                  text "no known price" class=Small
+            // The calendar, the dial and the dial's keys. A tall calendar has the other two beside it, a short one has the
+            // keys under it, a page of weeks stands first of three; in a narrow window the dial lies under it.
+            view display="grid" column-gap=(wide ? 44 : 16) row-gap=16 align-items="start" margin=`0 ${0 - assay.crop}px`
+              grid-template-columns=(assay.whenForm == "page" ? `${assay.daysW}px ${assay.dialSize}px minmax(0px, 1fr)` : assay.whenForm == "beside" ? `${assay.dialSize}px minmax(0px, 1fr)` : assay.whenForm == "stack" ? "minmax(0px, 1fr)" : `minmax(0px, 1fr) ${assay.dialSize}px`)
+              grid-template-rows=(assay.whenForm == "tall" or assay.whenForm == "short" ? "auto 1fr" : "none")
+              column gap=8 min-width=0 grid-row=(assay.whenForm == "tall" ? "1 / span 2" : "1") grid-column=(assay.whenForm == "beside" ? "1 / span 2" : "1")
+                view position="relative" width=assay.daysW height=assay.daysH max-width="100%" flex="none"
+                  canvas surface=plateDays(assay.seq, still, shown(inView, "days"), (aimPlate == "days" ? aimX : -1), (aimPlate == "days" ? aimY : -1), aimX0, aimY0, (aimPlate == "days" and aimDown)) width=assay.daysW height=assay.daysH min-height=0 color="ink" color-space="display-p3" role="img" aria-label=assay.daysSentence tabindex=-1 intersect=seen("days") testId="days"
+                    position="absolute" top=0 left=0 touch-action="none"
+                    cursor=(aimPlate == "days" and at.token != "" ? "pointer" : "default")
+                    pointermove=move("days") pointerdown=press("days") pointerup=release("days") hover=leave("days")
+                  for s in assay.daySpots key=s.key
+                    SpotButton(s=s, crop=assay.crop, press=pick(s.token))
+                row column-gap=30 row-gap=8 flex-wrap="wrap" align-items="center" padding=`0 ${assay.crop}px`
+                  Disclose(label=(daysTable ? "close the weeks" : "week by week"), open=daysTable, press=toggleDaysTable, id="days-table", controls="weeks")
+                  for f in assay.whenFacts key=f.label
+                    row gap=8 align-items="baseline" flex="none"
+                      text f.label font-size=13 color="ink.soft"
+                      FactValue(f=f, pick=pick)
+              column gap=6 min-width=0 grid-row=(assay.whenForm == "tall" ? "1" : assay.whenForm == "short" ? "1 / span 2" : assay.whenForm == "page" ? "1" : "2") grid-column=(assay.whenForm == "page" or assay.whenForm == "tall" or assay.whenForm == "short" ? "2" : "1")
+                canvas surface=plateDial(assay.seq, still, shown(inView, "dial"), (aimPlate == "dial" ? aimX : -1), (aimPlate == "dial" ? aimY : -1), (aimPlate == "dial" ? aimFocus : "")) width=assay.dialSize height=assay.dialSize flex="none" min-height=0 color="ink" color-space="display-p3" role="img" aria-label=assay.dialSentence tabindex=-1 intersect=seen("dial") testId="dial"
+                  cursor=(aimPlate == "dial" and at.token != "" ? "pointer" : "default")
+                  pointermove=move("dial") pointerdown=press("dial") pointerup=release("dial") hover=leave("dial")
+                text (aimPlate == "dial" and at.caption != "" ? at.caption : `Outside, the ${sized(assay.weigh)} by hour. Inside, the week, Monday in the middle. Dashed, a typical day’s first and last start.`) class=Small min-height=36 max-width=assay.dialSize box-sizing="border-box" padding=`0 ${assay.crop}px` aria-live="polite" testId="dial-caption"
+              column gap=10 min-width=0 box-sizing="border-box" padding=`${assay.whenForm == "page" or assay.whenForm == "beside" ? assay.crop : 0}px ${assay.crop}px 0`
+                grid-row=(assay.whenForm == "page" ? "1" : assay.whenForm == "stack" ? "3" : "2") grid-column=(assay.whenForm == "page" ? "3" : assay.whenForm == "tall" or assay.whenForm == "beside" ? "2" : "1")
+                row gap=4 row-gap=6 flex-wrap="wrap" max-width=(assay.whenForm == "short" ? 640 : 320) role="group" aria-label="Filter by an hour" testId="hours"
+                  for h in assay.hours key=h.key
+                    button press=pick(h.token) class=Key width=22 min-width=22 height=36 padding="0 0 4px" flex="none" flex-direction="column" justify-content="flex-end" gap=3
+                      aria-pressed=standing(query, h.token) aria-label=h.said focus=aimOn("dial", h.key) blur=aimOff testId=`hour-${h.text}`
+                      translate=(standing(query, h.token) ? "2px 2px" : "0px 0px")
+                      view width=10 height=(2 + h.y * 12) flex="none" background-color=(aimPlate == "dial" and aimFocus == h.key ? "kept" : standing(query, h.token) ? "key.on.ink" : "ink.soft") aria-hidden=true
+                      text h.text
+                row gap=5 row-gap=6 flex-wrap="wrap" role="group" aria-label="Filter by a weekday" testId="weekdays"
+                  for d in assay.weekdays key=d.key
+                    button press=pick(d.token) class=Key flex="none" aria-pressed=standing(query, d.token) aria-label=d.said focus=aimOn("dial", d.key) blur=aimOff testId=`weekday-${d.text}`
+                      translate=(standing(query, d.token) ? "2px 2px" : "0px 0px")
+                      text d.text
+            if daysTable
+              column id="weeks" gap=0 role="list" aria-label="The days, by week" testId="weeks"
+                for w in assay.weeks key=w.key
+                  row column-gap=14 align-items="center" min-height=30 border-top="1px solid var(--line.soft)" role="listitem" flex-wrap="wrap"
+                    button press=pick(w.token) class=Press font-size=13 flex="0 0 8.5rem" aria-label=`${w.label}: ${w.value}. Filter by it.`
+                      text w.label
+                    text w.value class=FactStyle font-size=11.5 flex=(wide ? "0 0 16rem" : "1 1 14rem")
+                    row gap=4 flex-wrap="wrap"
+                      for d in w.days key=d.key
+                        button press=pick(d.token) class=Key width=28 min-width=28 height=22 padding=0 flex="none" aria-label=d.said
+                          text d.text
 
-            Section(title="When", id="when", crop=assay.crop, lead=false)
-              text (aimPlate == "days" and at.caption != "" ? at.caption : `Each dot is a day: its size is the ${sized(assay.weigh)}, its colour the lab with two thirds of it or more. Drag across days to filter by them.`) class=Say min-height=22 aria-live="polite" testId="days-caption"
-              row column-gap=16 row-gap=4 flex-wrap="wrap" align-items="center" role="group" aria-label="What the colours are" testId="labs"
-                for l in assay.labs key=l.key
-                  row align-items="center" gap=6 flex="none"
-                    view width=9 height=9 border-radius=5 background-color=l.ore aria-hidden=true
-                    Name(name=l.name, said=l.said, title=l.name, tid=`lab-${l.key}`, size=13, weight=400, flex="none", press=pick(l.token))
-                if assay.mixed
-                  row align-items="center" gap=6 flex="none"
-                    view width=9 height=9 border-radius=5 background-color="ink.soft" aria-hidden=true
-                    text "several labs" class=Small
-                if assay.hollow
-                  row align-items="center" gap=6 flex="none"
-                    view width=9 height=9 box-sizing="border-box" border-radius=5 border="1px dashed var(--ink.mute)" aria-hidden=true
-                    text "no known price" class=Small
-              // The calendar, the dial and the dial's keys. A tall calendar has the other two beside it, a short one has the
-              // keys under it, a page of weeks stands first of three; in a narrow window the dial lies under it.
-              view display="grid" column-gap=(wide ? 44 : 16) row-gap=16 align-items="start" margin=`0 ${0 - assay.crop}px`
-                grid-template-columns=(assay.whenForm == "page" ? `${assay.daysW}px ${assay.dialSize}px minmax(0px, 1fr)` : assay.whenForm == "beside" ? `${assay.dialSize}px minmax(0px, 1fr)` : assay.whenForm == "stack" ? "minmax(0px, 1fr)" : `minmax(0px, 1fr) ${assay.dialSize}px`)
-                grid-template-rows=(assay.whenForm == "tall" or assay.whenForm == "short" ? "auto 1fr" : "none")
-                column gap=8 min-width=0 grid-row=(assay.whenForm == "tall" ? "1 / span 2" : "1") grid-column=(assay.whenForm == "beside" ? "1 / span 2" : "1")
-                  view position="relative" width=assay.daysW height=assay.daysH max-width="100%" flex="none"
-                    canvas surface=plateDays(assay.seq, still, shown(inView, "days"), (aimPlate == "days" ? aimX : -1), (aimPlate == "days" ? aimY : -1), aimX0, aimY0, (aimPlate == "days" and aimDown)) width=assay.daysW height=assay.daysH min-height=0 color="ink" color-space="display-p3" role="img" aria-label=assay.daysSentence tabindex=-1 intersect=seen("days") testId="days"
-                      position="absolute" top=0 left=0 touch-action="none"
-                      cursor=(aimPlate == "days" and at.token != "" ? "pointer" : "default")
-                      pointermove=move("days") pointerdown=press("days") pointerup=release("days") hover=leave("days")
-                    for s in assay.daySpots key=s.key
-                      SpotButton(s=s, crop=assay.crop, press=pick(s.token))
-                  row column-gap=30 row-gap=8 flex-wrap="wrap" align-items="center" padding=`0 ${assay.crop}px`
-                    Disclose(label=(daysTable ? "close the weeks" : "week by week"), open=daysTable, press=toggleDaysTable, id="days-table", controls="weeks")
-                    for f in assay.whenFacts key=f.label
-                      row gap=8 align-items="baseline" flex="none"
-                        text f.label font-size=13 color="ink.soft"
-                        FactValue(f=f, pick=pick)
-                column gap=6 min-width=0 grid-row=(assay.whenForm == "tall" ? "1" : assay.whenForm == "short" ? "1 / span 2" : assay.whenForm == "page" ? "1" : "2") grid-column=(assay.whenForm == "page" or assay.whenForm == "tall" or assay.whenForm == "short" ? "2" : "1")
-                  canvas surface=plateDial(assay.seq, still, shown(inView, "dial"), (aimPlate == "dial" ? aimX : -1), (aimPlate == "dial" ? aimY : -1), (aimPlate == "dial" ? aimFocus : "")) width=assay.dialSize height=assay.dialSize flex="none" min-height=0 color="ink" color-space="display-p3" role="img" aria-label=assay.dialSentence tabindex=-1 intersect=seen("dial") testId="dial"
-                    cursor=(aimPlate == "dial" and at.token != "" ? "pointer" : "default")
-                    pointermove=move("dial") pointerdown=press("dial") pointerup=release("dial") hover=leave("dial")
-                  text (aimPlate == "dial" and at.caption != "" ? at.caption : `Outside, the ${sized(assay.weigh)} by hour. Inside, the week, Monday in the middle. Dashed, a typical day’s first and last start.`) class=Small min-height=36 max-width=assay.dialSize box-sizing="border-box" padding=`0 ${assay.crop}px` aria-live="polite" testId="dial-caption"
-                column gap=10 min-width=0 box-sizing="border-box" padding=`${assay.whenForm == "page" or assay.whenForm == "beside" ? assay.crop : 0}px ${assay.crop}px 0`
-                  grid-row=(assay.whenForm == "page" ? "1" : assay.whenForm == "stack" ? "3" : "2") grid-column=(assay.whenForm == "page" ? "3" : assay.whenForm == "tall" or assay.whenForm == "beside" ? "2" : "1")
-                  row gap=4 row-gap=6 flex-wrap="wrap" max-width=(assay.whenForm == "short" ? 640 : 320) role="group" aria-label="Filter by an hour" testId="hours"
-                    for h in assay.hours key=h.key
-                      button press=pick(h.token) class=Key width=22 min-width=22 height=36 padding="0 0 4px" flex="none" flex-direction="column" justify-content="flex-end" gap=3
-                        aria-pressed=standing(query, h.token) aria-label=h.said focus=aimOn("dial", h.key) blur=aimOff testId=`hour-${h.text}`
-                        translate=(standing(query, h.token) ? "2px 2px" : "0px 0px")
-                        view width=10 height=(2 + h.y * 12) flex="none" background-color=(aimPlate == "dial" and aimFocus == h.key ? "kept" : standing(query, h.token) ? "key.on.ink" : "ink.soft") aria-hidden=true
-                        text h.text
-                  row gap=5 row-gap=6 flex-wrap="wrap" role="group" aria-label="Filter by a weekday" testId="weekdays"
-                    for d in assay.weekdays key=d.key
-                      button press=pick(d.token) class=Key flex="none" aria-pressed=standing(query, d.token) aria-label=d.said focus=aimOn("dial", d.key) blur=aimOff testId=`weekday-${d.text}`
-                        translate=(standing(query, d.token) ? "2px 2px" : "0px 0px")
-                        text d.text
-              if daysTable
-                column id="weeks" gap=0 role="list" aria-label="The days, by week" testId="weeks"
-                  for w in assay.weeks key=w.key
-                    row column-gap=14 align-items="center" min-height=30 border-top="1px solid var(--line.soft)" role="listitem" flex-wrap="wrap"
-                      button press=pick(w.token) class=Press font-size=13 flex="0 0 8.5rem" aria-label=`${w.label}: ${w.value}. Filter by it.`
-                        text w.label
-                      text w.value class=FactStyle font-size=11.5 flex=(wide ? "0 0 16rem" : "1 1 14rem")
-                      row gap=4 flex-wrap="wrap"
-                        for d in w.days key=d.key
-                          button press=pick(d.token) class=Key width=28 min-width=28 height=22 padding=0 flex="none" aria-label=d.said
-                            text d.text
+          Section(title="On what", id="what", crop=assay.crop, lead=false)
+            text "Press a name to filter by it: the page then counts that alone." class=Say
+            column gap=0 id="projects" testId="projects"
+              ProjectHead(n=assay.projectCount, weigh=assay.weigh, wide=wide, thin=thin)
+              for r in (allProjects ? assay.projects : assay.projects.slice(0, 12)) key=r.key
+                ProjectLine(r=r, weigh=assay.weigh, wide=wide, thin=thin, pick=pick)
+              if not allProjects and assay.projects.length > 12
+                button press=showProjects class=Key align-self="flex-start" margin="12px 0 0" testId="projects-all"
+                  text `all ${assay.projectCount}`
+            row column-gap=44 row-gap=26 flex-wrap="wrap" align-items="flex-start" padding="14px 0 0"
+              PartList(title="models", rows=assay.models, weigh=assay.weigh, thin=thin, pick=pick, id="models")
+              PartList(title="harnesses", rows=assay.harnesses, weigh=assay.weigh, thin=thin, pick=pick, id="harnesses")
+              if assay.tags.length > 0
+                PartList(title="tags", rows=assay.tags, weigh=assay.weigh, thin=thin, pick=pick, id="tags")
+            column gap=0 padding="14px 0 0"
+              text assay.costliestTitle class=Stamp color="ink.soft" padding="0 0 6px" role="heading" aria-level=3 id="costliest-title" testId="costliest-title"
+              column gap=0 role="list" aria-labelledby="costliest-title" testId="costliest"
+                for r, i in assay.costliest key=r.id
+                  RowLine(r=r, i=(2000 + i), level="rows", selected=false, hot=false, current=false, href=(path("conv", r.id) + query), wide=wide, room=(wide ? 2 : 0), over=idle, aim=idle(false))
 
-            Section(title="On what", id="what", crop=assay.crop, lead=false)
-              text "Press a name to filter by it: the page then counts that alone." class=Say
-              column gap=0 id="projects" testId="projects"
-                ProjectHead(n=assay.projectCount, weigh=assay.weigh, wide=wide, thin=thin)
-                for r in (allProjects ? assay.projects : assay.projects.slice(0, 12)) key=r.key
-                  ProjectLine(r=r, weigh=assay.weigh, wide=wide, thin=thin, pick=pick)
-                if not allProjects and assay.projects.length > 12
-                  button press=showProjects class=Key align-self="flex-start" margin="12px 0 0" testId="projects-all"
-                    text `all ${assay.projectCount}`
-              row column-gap=44 row-gap=26 flex-wrap="wrap" align-items="flex-start" padding="14px 0 0"
-                PartList(title="models", rows=assay.models, weigh=assay.weigh, thin=thin, pick=pick, id="models")
-                PartList(title="harnesses", rows=assay.harnesses, weigh=assay.weigh, thin=thin, pick=pick, id="harnesses")
-                if assay.tags.length > 0
-                  PartList(title="tags", rows=assay.tags, weigh=assay.weigh, thin=thin, pick=pick, id="tags")
-              column gap=0 padding="14px 0 0"
-                text assay.costliestTitle class=Stamp color="ink.soft" padding="0 0 6px" role="heading" aria-level=3 id="costliest-title" testId="costliest-title"
-                column gap=0 role="list" aria-labelledby="costliest-title" testId="costliest"
-                  for r, i in assay.costliest key=r.id
-                    RowLine(r=r, i=(2000 + i), level="rows", selected=false, hot=false, current=false, href=(path("conv", r.id) + query), wide=wide, room=(wide ? 2 : 0), over=idle, aim=idle(false))
+          Section(title="What failed", id="failed", crop=assay.crop, lead=false)
+            if assay.calls == "0"
+              text "No tool was called." class=Say testId="failed-line"
+            else if assay.failed == "0"
+              text `None of ${assay.calls} tool calls failed.` class=Say testId="failed-line"
+            else
+              row column-gap=6 align-items="baseline" font-size=15 line-height="22px" color="ink" testId="failed-line"
+                button press=pick("has:error") class=Press flex="none" font-weight=600 text-decoration="underline" aria-label=`${assay.failed} failed calls. Filter by the conversations that have one.` testId="failed-total"
+                  text `${assay.failed} failed`
+                text `of ${assay.calls} tool calls. The usual rate, dashed below, is ${assay.failRate}.`
+            if assay.calls != "0"
+              row column-gap=44 row-gap=26 flex-wrap="wrap" align-items="flex-start"
+                column gap=0 flex="3 1 30rem" min-width=0 testId="tools"
+                  ToolHead(wide=wide, thin=thin)
+                  for t in assay.tools key=t.name
+                    ToolLine(t=t, usual=assay.usual, wide=wide, thin=thin, pick=pick)
+                  if assay.codex != ""
+                    text assay.codex class=Small padding="10px 0 0" testId="failed-note"
+                if assay.shells.length > 0
+                  column gap=0 flex="1 1 18rem" min-width=0 testId="shells"
+                    row align-items="baseline" gap=10 class=Stamp color="ink.soft" padding="0 0 6px" border-bottom="1px solid var(--line)"
+                      text "shell commands, by kind" class=Stamp color="ink.soft" flex=1 role="heading" aria-level=3
+                      text "calls" aria-hidden=true
+                    for s in assay.shells key=s.label
+                      row gap=10 align-items="center" min-height=28 border-bottom="1px solid var(--line.soft)"
+                        button press=pick(s.token) class=Press font-size=13 flex="0 0 5.5rem" aria-label=`${s.label}: ${s.value} shell commands. Filter by them.` testId=`shell-${s.label}`
+                          text s.label
+                        view flex=1 height=8 min-width=0 aria-hidden=true
+                          view height=8 width=`${s.share * 100}%` min-width=2 background-color="ink.soft"
+                        text s.value class=FactStyle font-size=12 flex="0 0 4rem" text-align="right"
 
-            Section(title="What failed", id="failed", crop=assay.crop, lead=false)
-              if assay.calls == "0"
-                text "No tool was called." class=Say testId="failed-line"
-              else if assay.failed == "0"
-                text `None of ${assay.calls} tool calls failed.` class=Say testId="failed-line"
-              else
-                row column-gap=6 align-items="baseline" font-size=15 line-height="22px" color="ink" testId="failed-line"
-                  button press=pick("has:error") class=Press flex="none" font-weight=600 text-decoration="underline" aria-label=`${assay.failed} failed calls. Filter by the conversations that have one.` testId="failed-total"
-                    text `${assay.failed} failed`
-                  text `of ${assay.calls} tool calls. The usual rate, dashed below, is ${assay.failRate}.`
-              if assay.calls != "0"
-                row column-gap=44 row-gap=26 flex-wrap="wrap" align-items="flex-start"
-                  column gap=0 flex="3 1 30rem" min-width=0 testId="tools"
-                    ToolHead(wide=wide, thin=thin)
-                    for t in assay.tools key=t.name
-                      ToolLine(t=t, usual=assay.usual, wide=wide, thin=thin, pick=pick)
-                    if assay.codex != ""
-                      text assay.codex class=Small padding="10px 0 0" testId="failed-note"
-                  if assay.shells.length > 0
-                    column gap=0 flex="1 1 18rem" min-width=0 testId="shells"
-                      row align-items="baseline" gap=10 class=Stamp color="ink.soft" padding="0 0 6px" border-bottom="1px solid var(--line)"
-                        text "shell commands, by kind" class=Stamp color="ink.soft" flex=1 role="heading" aria-level=3
-                        text "calls" aria-hidden=true
-                      for s in assay.shells key=s.label
-                        row gap=10 align-items="center" min-height=28 border-bottom="1px solid var(--line.soft)"
-                          button press=pick(s.token) class=Press font-size=13 flex="0 0 5.5rem" aria-label=`${s.label}: ${s.value} shell commands. Filter by them.` testId=`shell-${s.label}`
-                            text s.label
-                          view flex=1 height=8 min-width=0 aria-hidden=true
-                            view height=8 width=`${s.share * 100}%` min-width=2 background-color="ink.soft"
-                          text s.value class=FactStyle font-size=12 flex="0 0 4rem" text-align="right"
-
-            Section(title="What caching saved", id="saved", crop=assay.crop, lead=false)
-              if assay.kinds.length == 0
-                text "No tokens were recorded." class=Say
-              else
+          Section(title="What caching saved", id="saved", crop=assay.crop, lead=false)
+            if assay.kinds.length == 0
+              text "No tokens were recorded." class=Say
+            else
+              if assay.sum.length > 0
+                row column-gap=14 row-gap=6 flex-wrap="wrap" align-items="baseline" testId="sum"
+                  for f in assay.sum key=f.label
+                    row gap=8 align-items="baseline" flex="none"
+                      if f.token != ""
+                        text f.token class=FactStyle font-size=16 color="ink.soft"
+                      text f.value class=FactStyle font-size=16 font-weight=600 color="ink"
+                      text f.label font-size=14 color="ink.soft"
+              if assay.cached != ""
+                text assay.cached class=Say testId="cached"
+              row column-gap=44 row-gap=12 flex-wrap="wrap" align-items="flex-start" margin=`0 0 0 ${0 - assay.crop}px`
                 if assay.sum.length > 0
-                  row column-gap=14 row-gap=6 flex-wrap="wrap" align-items="baseline" testId="sum"
-                    for f in assay.sum key=f.label
-                      row gap=8 align-items="baseline" flex="none"
-                        if f.token != ""
-                          text f.token class=FactStyle font-size=16 color="ink.soft"
-                        text f.value class=FactStyle font-size=16 font-weight=600 color="ink"
-                        text f.label font-size=14 color="ink.soft"
-                if assay.cached != ""
-                  text assay.cached class=Say testId="cached"
-                row column-gap=44 row-gap=12 flex-wrap="wrap" align-items="flex-start" margin=`0 0 0 ${0 - assay.crop}px`
-                  if assay.sum.length > 0
-                    canvas surface=plateOne(assay.seq, still, shown(inView, "one")) width=assay.oneW height=assay.oneH flex="none" min-height=0 color="ink" color-space="display-p3" aria-hidden=true tabindex=-1 intersect=seen("one") testId="ledger"
-                  column flex="1 1 22rem" min-width=0 max-width=(assay.sum.length > 0 ? "none" : "36rem") margin=`${wide ? assay.crop - 4 : 0}px 0 0 ${assay.sum.length > 0 and wide ? 0 : assay.crop}px`
-                    KindTable(kinds=assay.kinds, priced=assay.priced, thin=thin)
-                column gap=4 max-width=860 role="list" aria-label="Notes" testId="notes"
-                  for n, i in assay.savedNotes key=i
-                    text n class=Small role="listitem"
+                  canvas surface=plateOne(assay.seq, still, shown(inView, "one")) width=assay.oneW height=assay.oneH flex="none" min-height=0 color="ink" color-space="display-p3" aria-hidden=true tabindex=-1 intersect=seen("one") testId="ledger"
+                column flex="1 1 22rem" min-width=0 max-width=(assay.sum.length > 0 ? "none" : "36rem") margin=`${wide ? assay.crop - 4 : 0}px 0 0 ${assay.sum.length > 0 and wide ? 0 : assay.crop}px`
+                  KindTable(kinds=assay.kinds, priced=assay.priced, thin=thin)
+              column gap=4 max-width=860 role="list" aria-label="Notes" testId="notes"
+                for n, i in assay.savedNotes key=i
+                  text n class=Small role="listitem"
 
 // What a section says in a sentence, and what it says more quietly.
 style Say
@@ -611,5 +606,5 @@ component CardPage
             PanMark(size=32, state="empty")
             text "Nothing here to put on a card." class=Display font-size=20 color="ink"
       else if assay.ready
-        canvas surface=card(assay.seq, theme, names) width=w height=(w * 675 / 1200) flex="none" min-height=0 color="ink" color-space="display-p3" role="img" aria-label=`${assay.title}: ${assay.figure} ${assay.unit}. ${plural(assay.count, "conversation", "conversations")}, ${assay.span}.` testId="card"
+        canvas surface=card(assay.seq, theme, names) width=w height=(w * 675 / 1200) flex="none" min-height=0 color="ink" color-space="display-p3" role="img" aria-label=`${assay.title}: ${assay.figure} ${assay.unit}. ${plural(kept, "conversation", "conversations")}, ${assay.span}.` testId="card"
         text "No conversation’s text is on it, and no project’s or model’s name. A filter can name one, so filters show only when you turn them on." class=Small max-width=640 testId="card-note"

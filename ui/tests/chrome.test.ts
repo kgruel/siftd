@@ -72,13 +72,13 @@ group('the boxed keys', () => {
   test('the well\'s placeholder is never cut mid-word (K2): whole examples from the left, as many as fit with 12 px of air', () => {
     expect(block(app, 'Well')).toContain('placeholder=wellHint(fieldW) resize=fieldFit');
     const fn = app.slice(app.indexOf('fn wellHint'), app.indexOf('component Well'));
-    expect(fn).toContain('["a word", "in:name", "via:service", "by:lab", "#label", "7d", "$>5"].slice(0, n).join(", ")');
+    expect(fn).toContain('["a word", "in:project", "via:harness", "by:lab", "#tag", "7d", "$>5"].slice(0, n).join(", ")');
     expect(fn).toContain('.filter(h => w <= 0 or monoW(h, 14) + 12 <= w)');
     expect(fn).not.toContain('…');
-    const EX = ['a word', 'in:name', 'via:service', 'by:lab', '#label', '7d', '$>5'];
+    const EX = ['a word', 'in:project', 'via:harness', 'by:lab', '#tag', '7d', '$>5'];
     const hint = (w: number) => [7, 6, 5, 4, 3, 2, 1].map((n) => EX.slice(0, n).join(', ')).find((h) => Math.ceil(h.length * 0.65 * 14) + 12 <= w) ?? '';
     expect(hint(1200)).toBe(EX.join(', '));
-    expect(hint(486)).toBe('a word, in:name, via:service, by:lab, #label, 7d');
+    expect(hint(486)).toBe('a word, in:project, via:harness, by:lab, #tag, 7d');
   });
 
   test('the hopper\'s count fits its key at any count, and its column holds the key (K1): 21,094 and 1,000,000', async () => {
@@ -134,12 +134,12 @@ group('the director\'s rulings', () => {
     expect(follow).toMatch(/if reading\n\s+findPlace\(\)/);
   });
 
-  test('a caption beside keys is never in the keys\' stamp: the strata bank has none, and via, by, or and the bar\'s hint are telemetry', () => {
+  test('a caption beside keys is never in the keys\' stamp: the keys that arrange have none, and via, by, or and the bar\'s hint are telemetry', () => {
     expect(block(app, 'PanHead')).not.toContain('text "strata"');
-    expect(block(app, 'PanHead')).toContain('role="group" aria-label="Arrange the field" title="Strata: arrange the field"');
+    expect(block(app, 'PanHead')).toContain('role="group" aria-label="Arrange the conversations"');
     expect(block(app, 'ShareLine')).toContain('text label class=Meta');
     expect(block(app, 'Hints')).toContain('text "or" class=Meta');
-    expect(block(app, 'TrayFront')).toContain('text "held by" class=Stamp color="ink.soft"');
+    expect(block(app, 'TrayFront')).toContain('text "held back by" class=Stamp color="ink.soft"');
     expect(block(app, 'TrayFront')).toContain('text of class=Meta color="ink.soft"');
     expect(block(app, 'TrayFront')).not.toContain('kept.ink');
     const hint = contractBlock(block(app, 'Well'), /^\s*if says and /);
@@ -163,7 +163,7 @@ group('the director\'s rulings', () => {
   test('the bar groups five- and six-digit counts, as does the data formatter', () => {
     expect(parts).toContain('fn grouped(n: number): string = n < 10000 ? `${n}` : n < 1000000 ? `${floor(n / 1000)},${n % 1000 < 10 ? "00" : n % 1000 < 100 ? "0" : ""}${n % 1000}` : `${n}`');
     expect(parts).toContain('fn plural(n: number, one: string, many: string): string = `${grouped(n)} ');
-    for (const at of ['`of ${grouped(sieve.total)}`', 'grouped(total) : "") class=Fact', 'text grouped(s.count) class=Fact', 'text grouped(m.held)']) expect(app).toContain(at);
+    for (const at of ['`of ${grouped(sieve.total)}`', 'grouped(total) : "") class=Fact', 'text grouped(s.count) class=Fact', 'text less(m.held)']) expect(app).toContain(at);
     expect(app).not.toMatch(/text `\$\{(total|s\.count|m\.held|sieve\.kept)\}`/);
     expect([9999, 10000, 21094, 999999].map(groupCount)).toEqual(['9999', '10,000', '21,094', '999,999']);
   });
@@ -177,11 +177,11 @@ group('the director\'s rulings', () => {
     expect(app).toMatch(/action ended\n\s+typing = false/);
   });
 
-  test('an empty ribbon shows the slot\'s dashed wire and says no mesh is standing', () => {
+  test('an empty ribbon shows the slot\'s dashed wire and says there are no filters', () => {
     const r = block(app, 'MeshRibbon');
     expect(r).toContain('if meshes.filter(x => not x.slot or x.key != "").length == 0');
     expect(r).toContain('border-left="1.5px dashed var(--ink.faint)"');
-    expect(r).toContain('text "no mesh standing" class=Stamp color="ink.soft"');
+    expect(r).toContain('text "no filters" class=Stamp color="ink.soft"');
   });
 });
 
@@ -203,7 +203,7 @@ group('the chrome\'s material', () => {
   test('a nameplate is a riveted plate, pyrite while its tray is out; a draft\'s is dashed and has no rivets yet; the tray\'s front is under a pyrite rule', () => {
     expect(block(parts, 'Rivets').match(/width=2 height=2/g)?.length).toBe(4);
     expect(app).toContain('Rivets(tone=(tray == m.key ? "kept" : "ink.faint"))');
-    expect(app).toContain('border="1.5px dashed var(--kept.ink)" border-radius=2 aria-label="Add a mesh" testId=(m.slot ? "slot-plate" : `draft-${m.n}-plate`)');
+    expect(app).toContain('border="1.5px dashed var(--kept.ink)" border-radius=2 aria-label="Add a filter" testId=(m.slot ? "slot-plate" : `draft-${m.n}-plate`)');
     expect(block(app, 'TrayFront')).toContain('box-shadow="inset 3px 0 0 var(--kept)"');
     expect(block(app, 'TrayFront')).not.toContain('Rivets(');
   });

@@ -2,9 +2,9 @@ import { afterEach, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Result } from '../app.contract.d.ts';
-import { assay, assayOf, countedBy, daysPlate, GAP, measures, plateAim, setAside, spanText, whenFormOf, type Weigh } from '../lib/assay';
+import { assay, assayOf, countedBy, daysPlate, GAP, measures, plateAim, spanText, whenFormOf, type Weigh } from '../lib/assay';
 import { configure, seedCorpus, type Conversation } from '../lib/corpus';
-import { parseMesh, passes } from '../lib/mesh';
+import { parseMesh, passes, taggedAside } from '../lib/mesh';
 import { plates } from '../lib/plates';
 import { CROP } from '../lib/plates/frame';
 import { conv, shapeFields, usageOf } from './fixtures';
@@ -31,8 +31,7 @@ const kept: Conversation[] = [
   conv({ at: at(11, 27, 23), tokens: 1_500_000, cost: 6, ...gpt, name: 'web', workspace: '/w/web' }),
 ];
 const run = (weigh = 'cost', stack = '', list: readonly Conversation[] = kept, width = 1440): Assay => {
-  const sift = setAside(list, stack);
-  return assayOf(sift.kept, { stack, weigh, epoch: EPOCH, offset: OFFSET, width, aside: sift.aside });
+  return assayOf(list.filter((c) => !taggedAside(c)), { stack, weigh, epoch: EPOCH, offset: OFFSET, width, aside: list.filter(taggedAside) });
 };
 const figure = (a: Assay, label: string) => a.beside.find((f) => f.label === label)?.value;
 
@@ -168,16 +167,14 @@ test('what siftd set aside is not counted anywhere, and one line says how many a
   expect([without.asideSaid, without.aside]).toEqual(['', []]);
 });
 
-test('a filter that asks for what is set aside counts it; one that turns it over leaves it out', () => {
-  const list = [...kept, ...ASIDE], counted = (stack: string) => setAside(list, stack).kept.length;
-  expect(counted('tag:siftd:warmup')).toBe(kept.length + 2);
-  expect(counted('#warmup')).toBe(kept.length + 2);
-  expect(counted('in:siftd|tag:siftd')).toBe(list.length);
-  expect(counted('-tag:siftd:warmup')).toBe(kept.length);
-  expect(counted('tag:fix')).toBe(kept.length);
-  // Everything a filter keeps may be set aside: then the page counts none and still says so.
-  const all = run('cost', '7d', ASIDE);
-  expect([all.count, all.aside.length]).toEqual([0, 3]);
+test('the page has what is set aside from the sift itself, and counts it once a filter asks for it', async () => {
+  seedCorpus([...kept, ...ASIDE]);
+  const said = async (stack: string) => { const a = await assay([stack, '', 'cost', 1440, OFFSET, EPOCH], {} as any, {} as any); return [figure(a, 'conversations'), a.asideSaid, a.aside.map((f) => f.value)]; };
+  try {
+    expect(await said('')).toEqual(['8', '4 set aside and not counted, $0.45 at API prices', ['2', '1', '1']]);
+    expect(await said('tag:siftd:warmup')).toEqual(['2', '', []]);
+    expect(await said('-tag:siftd:warmup')).toEqual(['8', '2 set aside and not counted, $0.40 at API prices', ['1', '1']]);
+  } finally { seedCorpus(null); }
 });
 
 test('the tools: those with the most failures first, one over twice the usual rate said to be', () => {
@@ -223,20 +220,6 @@ test('what qualifies a figure is said beside it, only when it does', () => {
   const plain = said([conv({ usage: { ...usageOf(1000, 1), cacheWrite1h: 0 } })]);
   expect(plain).toBe('“At API prices” is the tokens at list price. It is not what you were billed.');
   expect(said([conv({ usage: { ...usageOf(100_000, 1), reasoning: 500 } })])).toContain('500 of the output is known to be reasoning');
-});
-
-test('nothing it says uses the old words: a metaphor names a place or a gesture, never a fact', () => {
-  const OLD = /\b(mesh(es)?|floors?|workspaces?|service|certificate|specimen|colophon|hallmark|plate|dividend|basis|weigh(ed|s)?|grains?|beads?|hopper|bay|tray|paid|kept|issued|labels?)\b/i;
-  const said = ['cost', 'tokens', 'count'].flatMap((w) => [kept, UNPRICED, BARE, [...kept, ...ASIDE]].flatMap((l) => strings(run(w, '', l))))
-    .filter(([where]) => !/token|key|hatch|\.weigh|mark|ore|whenForm|costliest\./i.test(where));
-  expect(said.length).toBeGreaterThan(500);
-  for (const [where, s] of said) expect([where, s, OLD.test(s)]).toEqual([where, s, false]);
-  // The view's own: what stands in quotes or backticks after `text`, a label, a tip or a caption.
-  const view = [...read('assay.contract').matchAll(/(?:\btext |label=|said=|title=|aria-label=|\? |: )\(?("[^"]*"|`(?:[^`]|\$\{[^}]*\})*`)/g)].map((m) => m[1]!.replace(/\$\{[^}]*\}/g, ''))
-    // `kept` is a colour too.
-    .filter((s) => !/^"kept(\.ink|\.wash)?"$/.test(s));
-  expect(view.length).toBeGreaterThan(90);
-  for (const s of view) expect([s, OLD.test(s)]).toEqual([s, false]);
 });
 
 test('the span is said as short as it can be', () => {

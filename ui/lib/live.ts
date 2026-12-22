@@ -12,11 +12,11 @@
 // list is being drawn, and says in the same answer how many lines the lane has for it, so the two
 // change place together. `running` is that lane, for that list, and answers at once.
 import type { Result, Sources } from '../app.contract.d.ts';
-import { baseName, calledOf, conversationNow, findConversation, getJson, Refusal, sifted, splitStack, toConversation, type Conversation, type Sifted } from './corpus';
+import { calledOf, conversationNow, findConversation, getJson, Refusal, sifted, splitStack, toConversation, type Conversation, type Sifted } from './corpus';
 import { compact } from './format';
 import { S } from './field/sim';
 import { harnessMark } from './marks';
-import { parseMesh, passes } from './mesh';
+import { parseMesh, passes, taggedAside } from './mesh';
 import { plainPassage } from './search';
 import { harnessKey } from './table';
 
@@ -31,6 +31,8 @@ export interface Wire {
   title: string;
   harness: string;
   workspace: string | null;
+  /** What its project is called; null when its log names no folder. */
+  project: string | null;
   model: string | null;
   state: 'ended' | 'asked' | 'working' | 'quiet' | 'grew';
   /** Whole minutes it has been so. */
@@ -70,7 +72,7 @@ const MET = 40;
 
 const NO_OPEN: Open = { id: '', rev: '', state: '', word: '', tool: '', note: '', since: '', agents: [] };
 const NO_NEXT: Lane['next'] = { id: '', title: '', turns: 0 };
-const UNKNOWN: Lane = { off: false, known: false, lost: false, seq: 0, marks: '', open: NO_OPEN, waiting: 0, next: NO_NEXT, met: '' };
+const UNKNOWN: Lane = { off: false, known: false, lost: false, seq: 0, marks: '', spared: '', open: NO_OPEN, waiting: 0, next: NO_NEXT, met: '' };
 const NOTHING: Running = { lines: [], turn: 0, working: 0, quiet: 0, grew: 0, done: 0, held: 0 };
 /** The place of a line that left, kept until the list is drawn again: it has no state. */
 const BLANK: Line = { id: '', state: '', word: '', since: '', via: '', viaName: '', title: '', workspace: '', tool: '', note: '', child: false, agents: [], agentsMore: 0, agentsSaid: '', turns: 0, tokens: '', said: '' };
@@ -91,13 +93,15 @@ export function wordOf(row: Stated & Pick<Wire, 'minutes'>): { word: string; sin
     case 'ended': case 'asked': return { word: faceOf(row) === 'done' ? 'done' : 'your turn', since: row.minutes === 0 ? 'now' : `${span(row.minutes)} ago` };
     case 'working': return { word: 'working', since: row.minutes === 0 ? '' : `for ${span(row.minutes)}` };
     case 'quiet': return { word: `quiet ${span(row.minutes)}`, since: '' };
-    case 'grew': return { word: row.minutes === 0 ? 'grew now' : `grew ${span(row.minutes)}`, since: '' };
+    // All that is known of a harness that does not record the end of a turn: its log grew then.
+    case 'grew': return { word: 'active', since: row.minutes === 0 ? 'now' : `${span(row.minutes)} ago` };
   }
 }
 
 /** A tool by the last part of its name (`mcp__github__create_issue` is `create_issue`). */
 const toolName = (name: string): string => name.split('__').pop() || name;
-const nameOf = (row: Wire): string => calledOf({ title: row.title, agent: row.agent_type ?? '', name: baseName(row.workspace ?? '') });
+const projectOf = (row: Wire): string => row.project ?? 'unknown';
+const nameOf = (row: Wire): string => calledOf({ title: row.title, agent: row.agent_type ?? '', name: projectOf(row) });
 /** An agent beside the session that sent it goes by the task it was given, which says more there than its title: often the first words of a long brief. */
 const agentName = (row: Wire): string => cut((row.agent_description ?? '').replace(/\s+/g, ' ').trim() || nameOf(row), 56);
 const cut = (text: string, most: number): string => (text.length <= most ? text : `${text.slice(0, most - 1).trimEnd()}…`);
@@ -117,7 +121,7 @@ function lineOf(row: Wire, out: readonly Wire[]): Line {
   const faces = ['working', 'quiet', 'done'].map((face) => ({ face, n: out.filter((a) => agentFace(a) === face).length }));
   const agents = faces.flatMap(({ face, n }) => new Array<string>(n).fill(face));
   const agentsSaid = agents.length === 0 ? '' : `${agents.length} sub-agent${agents.length === 1 ? '' : 's'}: ${faces.filter(({ n }) => n > 0).map(({ face, n }) => `${n} ${face}`).join(', ')}`;
-  const workspace = baseName(row.workspace ?? ''), via = harnessKey(row.harness), viaName = harnessMark(row.harness).name;
+  const workspace = projectOf(row), via = harnessKey(row.harness), viaName = harnessMark(row.harness).name;
   const title = nameOf(row);
   return {
     id: row.id, state: faceOf(row), word, since, via, viaName, title, workspace, tool, note,
@@ -196,7 +200,7 @@ export const counted = (waits: ReadonlyMap<string, Wait>, opened: number): Wait[
 /** A running session as a conversation, for a mesh to judge and the reader to name: the archive's own facts, brought up to date. */
 export function conversationOf(row: Wire, known?: Conversation): Conversation {
   const now = toConversation({
-    id: row.id, workspace: row.workspace ?? '', model: row.model ?? 'unknown', harness: row.harness, started_at: row.started_at, ended_at: row.since,
+    id: row.id, workspace: row.workspace ?? '', project: row.project, model: row.model ?? 'unknown', harness: row.harness, started_at: row.started_at, ended_at: row.since,
     prompts: row.turns, tokens: row.tokens, title: row.title, branch: row.branch, parent_id: row.parent_id,
     links: row.parent_id === undefined ? [] : [{ kind: 'subagent' }], agent_type: row.agent_type, agent_description: row.agent_description,
   });
@@ -324,12 +328,13 @@ export function makeLive(deps: Deps) {
     // What is open in front of the person is not waiting to be found.
     const open = page === 'hidden' ? undefined : waits.get(openId);
     if (open) open.met = true;
-    const { rows } = board, waiting = off ? [] : counted(waits, epoch), met = metOf(waits);
-    const key = off ? 'off' : JSON.stringify([openId, lost, board.key, waiting.map((w) => w.id), met]);
+    const { rows } = board, spared = rows.filter((r) => { const c = deps.conversationNow(r.id); return c !== undefined && taggedAside(c); }).map((r) => r.id).sort().join(' ');
+    const waiting = off ? [] : counted(waits, epoch), met = metOf(waits);
+    const key = off ? 'off' : JSON.stringify([openId, lost, board.key, spared, waiting.map((w) => w.id), met]);
     if (last?.key !== key) {
       const next = waiting[0] && seen.get(waiting[0].id);
       last = { key, args, page, lane: {
-        off, known: true, lost, seq: (last?.lane.seq ?? 0) + 1, marks: rows.map((r) => r.id).sort().join(' '), open: openOf(openId, rows),
+        off, known: true, lost, seq: (last?.lane.seq ?? 0) + 1, marks: rows.map((r) => r.id).sort().join(' '), spared, open: openOf(openId, rows),
         waiting: waiting.length, next: next ? { id: next.id, title: nameOf(next), turns: next.turns } : NO_NEXT, met,
       } };
     }

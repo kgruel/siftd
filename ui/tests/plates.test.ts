@@ -394,9 +394,7 @@ test('the calendar drafts a tick for every week, longer where a month begins', a
 test('the page is five sections under headings of one kind, the first the one lifted slab', () => {
   const contract = readFileSync(join(import.meta.dir, '..', 'assay.contract'), 'utf8');
   const sections = [...contract.matchAll(/^\s+Section\(title=("[^"]+"|assay\.title), id="(\w+)", crop=assay\.crop, lead=(true|false)\)/gm)].map((m) => [m[2], m[1], m[3]]);
-  // The first stands twice: it says so when everything the filters keep is set aside.
-  expect(sections.slice(1)).toEqual([['cost', 'assay.title', 'true'], ['when', '"When"', 'false'], ['what', '"On what"', 'false'], ['failed', '"What failed"', 'false'], ['saved', '"What caching saved"', 'false']]);
-  expect(sections[0]![0]).toBe('cost');
+  expect(sections).toEqual([['cost', 'assay.title', 'true'], ['when', '"When"', 'false'], ['what', '"On what"', 'false'], ['failed', '"What failed"', 'false'], ['saved', '"What caching saved"', 'false']]);
   expect(contract.match(/aria-level=2/g)).toHaveLength(1);
   expect(contract.match(/aria-level=1/g)).toHaveLength(1);
 });

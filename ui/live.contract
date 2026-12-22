@@ -19,7 +19,7 @@ fn laneHeight(wide: bool, lines: number): number = 26 + lines * laneLine(wide) +
 fn laneAll(lane: Running): number = lane.turn + lane.working + lane.grew + lane.quiet + lane.done
 
 fn tally(n: number, word: string): string[] = n == 0 ? [] : [`${n} ${word}`]
-fn tallied(lane: Running): string = laneAll(lane) + lane.held == 0 ? "nothing" : tally(lane.turn, "your turn").concat(tally(lane.working, "working")).concat(tally(lane.grew, "grew")).concat(tally(lane.quiet, "quiet")).concat(tally(lane.done, "done")).concat(tally(lane.held, "held by the sift")).join(", ")
+fn tallied(lane: Running): string = laneAll(lane) + lane.held == 0 ? "nothing" : tally(lane.turn, "your turn").concat(tally(lane.working, "working")).concat(tally(lane.grew, "active")).concat(tally(lane.quiet, "quiet")).concat(tally(lane.done, "done")).concat(tally(lane.held, "held back")).join(", ")
 fn faceInk(state: string): string = state == "turn" ? "kept.ink" : state == "working" ? "moss" : "ink.soft"
 
 // Yours is a struck disc; what runs is a ring with a grain in it, breathing; what only grew is the
@@ -130,7 +130,7 @@ component LiveLane
         text "·" class=Fact font-size=11 color="ink.mute" flex="none" aria-hidden=true
         text (lost ? "no answer: as last seen" : known ? tallied(lane) : "") class=Stamp color="ink.soft" min-width=0 flex=1 white-space="nowrap" overflow="hidden" text-overflow="ellipsis" testId="lane-tally"
         if more > 0 or lines > laneLines(wide)
-          KeySwitch(label=(more > 0 ? `${more} more` : "fewer"), said=(more > 0 ? `Show ${more} more running sessions` : `Show ${laneLines(wide)} running sessions`), tip="", tid="lane-more", on=(more == 0), still=still, press=toggle)
+          KeySwitch(label=(more > 0 ? `${more} more` : "fewer"), said=(more > 0 ? `Show ${more} more running conversations` : `Show ${laneLines(wide)} running conversations`), tip="", tid="lane-more", on=(more == 0), still=still, press=toggle)
       if lines > 0
         scroll flex=1 min-height=0 margin="0 0 10px" overscroll-behavior="contain" opacity=(lost ? 0.5 : 1)
           for l in (lines < laneMost() ? lane.lines.slice(0, lines) : lane.lines) key=l.id
@@ -163,7 +163,7 @@ component WaitKey
     row flex="none" width=waitRoom(short) height=24 align-items="center" justify-content="flex-end" padding="0 2px 0 0" box-sizing="border-box" testId="wait-room"
       if count > 0
         button press=press class=Key flex="none" padding=(short ? "0 6px" : "0 8px") pointerdown=sink pointerup=rise hover=leave testId="wait"
-          aria-label=`${plural(count, "session waits", "sessions wait")} for you. Open ${count == 1 ? "it" : "the one that has waited least"}: ${title}` title=`${title} (g)`
+          aria-label=`${plural(count, "conversation waits", "conversations wait")} for you. Open ${count == 1 ? "it" : "the one that has waited least"}: ${title}` title=`${title} (g)`
           border-color="kept" background-color="kept.wash" color="kept.ink"
           translate=(down ? "2px 2px" : "0px 0px")
           box-shadow=(down ? "0px 0px 0 var(--key.edge)" : "2px 2px 0 var(--key.edge)")
@@ -206,4 +206,4 @@ component LiveFoot
       else
         view flex=1 min-width=0
       if not foot
-        KeyButton(label=(fresh > 0 ? `${fresh} new below` : "to the foot"), said=(fresh > 0 ? `${fresh} new below. Go to the foot.` : "Go to the foot"), tip="", tid=(fresh > 0 ? "live-new" : "live-foot"), still=still, press=go)
+        KeyButton(label=(fresh > 0 ? `${fresh} new below` : "to the latest"), said=(fresh > 0 ? `${fresh} new below. Go to the latest.` : "Go to the latest"), tip="", tid=(fresh > 0 ? "live-new" : "live-foot"), still=still, press=go)

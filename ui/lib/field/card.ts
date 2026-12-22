@@ -17,7 +17,7 @@ export const CARD = {
 /** The room inside the card for its lines. */
 export const roomOf = (w: number) => w - 2 * CARD.padX - 2 * CARD.border;
 
-/** The eyebrow's parts, dropped in this order when they do not fit (the model, and `LOUPE`, stay). */
+/** The eyebrow's parts, dropped in this order when they do not fit (the model stays). */
 export const EYEBROW_DROP = ['via'] as const;
 /** The first telemetry row (where and when), dropped in this order (`when` always stays). */
 export const META_DROP = ['took', 'workspace'] as const;
@@ -37,7 +37,7 @@ export const FACT_PX = 10, ATLAS_FACT_PX = 11;
 const mono = (px: number) => (s: string) => [...s].length * MONO_EM * px;
 const dotted = () => CARD.dot + 2 * CARD.gapDot;
 export const eyebrowWidth = (f: CardFacts) =>
-  stampWidth('LOUPE') + (f.via !== '' ? dotted() + stampWidth(f.via) : 0) + (f.model !== '' ? dotted() + CARD.mark + stampWidth(f.model) : 0);
+  (f.via !== '' ? stampWidth(f.via) : 0) + (f.via !== '' && f.model !== '' ? dotted() : 0) + (f.model !== '' ? CARD.mark + stampWidth(f.model) : 0);
 export const metaWidth = (f: CardFacts, px = FACT_PX) => join([f.workspace, f.when, f.took].filter((s) => s !== '').map(mono(px)), CARD.gapFacts);
 export const figuresWidth = (f: CardFacts, px = FACT_PX) => join([f.tokens, f.cost, f.cache].filter((s) => s !== '').map(mono(px)), CARD.gapFacts);
 export const lineageWidth = (f: CardFacts, px = FACT_PX) => join([f.agents, f.errors, f.branch !== '' ? `⑂ ${f.branch}` : ''].filter((s) => s !== '').map(mono(px)), CARD.gapFacts);

@@ -141,7 +141,7 @@ test "the one that waits for you comes first, but no line moves under a pointer;
   clock +2000
   clock data
   expect state laneH == 96
-  expect text "lane-tally" == "1 your turn, 2 working, 1 grew, 1 quiet"
+  expect text "lane-tally" == "1 your turn, 2 working, 1 active, 1 quiet"
   expect tree missing "live-L4"
   expect text "lane-more" == "3 more"
   tap "lane-more"
@@ -166,7 +166,7 @@ test "the lane passes through the sift and says what the sift holds, with no roo
   clock settle
   expect tree has "live-01C"
   expect tree missing "live-L1"
-  expect text "lane-tally" == "1 working, 1 held by the sift"
+  expect text "lane-tally" == "1 working, 1 held back"
   expect state laneH == 66
   type "field" "-in:portal"
   type "field" key "Enter"
@@ -178,7 +178,7 @@ test "the lane passes through the sift and says what the sift holds, with no roo
   type "field" key "Enter"
   clock data
   clock settle
-  expect text "lane-tally" == "2 held by the sift"
+  expect text "lane-tally" == "2 held back"
   expect state laneH == 36
   tap "mesh-2-lift"
   tap "mesh-1-lift"

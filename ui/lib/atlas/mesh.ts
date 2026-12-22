@@ -98,10 +98,10 @@ export function atlasAnswer(t: AtlasToken, a: AtlasData): Asked {
 
 /**
  * A token's nameplate: a place's reads IN and its name, a claim's reads CLAIM; one drawn on another survey
- * reads RESURVEYED. `a` is the atlas as loaded (its names), or one with none.
+ * reads MAP REDRAWN. `a` is the atlas as loaded (its names), or one with none.
  */
 export function atlasPlate(t: AtlasToken, resurveyed: boolean, negate: boolean, a: AtlasData): { kind: string; value: string } {
-  if (resurveyed) return { kind: 'resurveyed', value: t.place >= 0 ? 'a place on an earlier sheet' : 'a claim on an earlier sheet' };
+  if (resurveyed) return { kind: 'map redrawn', value: t.place >= 0 ? 'a place on an earlier map' : 'an area on an earlier map' };
   if (t.place < 0) {
     let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
     for (let k = 0; k < t.poly.length; k += 2) {
@@ -109,16 +109,16 @@ export function atlasPlate(t: AtlasToken, resurveyed: boolean, negate: boolean, 
       y0 = Math.min(y0, t.poly[k + 1]!); y1 = Math.max(y1, t.poly[k + 1]!);
     }
     const from = squareOf(x0, y0, a.status === 'ready' ? a.extent : undefined), to = squareOf(x1, y1, a.status === 'ready' ? a.extent : undefined);
-    return { kind: negate ? 'outside claim' : 'claim', value: from === to ? from : `${from} to ${to}` };
+    return { kind: negate ? 'outside area' : 'area', value: from === to ? from : `${from} to ${to}` };
   }
   const name = a.clusters.find((c) => c.id === t.place)?.name ?? '';
-  return { kind: negate ? 'not in' : 'in', value: name !== '' ? name : 'a place on the sheet' };
+  return { kind: negate ? 'not in' : 'in', value: name !== '' ? name : 'a place on the map' };
 }
 
 /** Why a place or a claim holds a conversation: the place it lies in, or that it is not on the sheet. */
 export function atlasWhy(resurveyed: boolean, id: string, a: AtlasData): string {
-  if (resurveyed) return 'an earlier sheet';
+  if (resurveyed) return 'an earlier map';
   const i = a.index.get(id);
-  if (i === undefined) return 'not on the sheet';
+  if (i === undefined) return 'not on the map';
   return placeOf(a, id)?.name || 'no place';
 }
