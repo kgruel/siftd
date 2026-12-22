@@ -56,6 +56,7 @@ from siftd.index._rules import (
     OPENING_WINDOW,
     SHELL_TAG_PREFIX,
     SHELL_TOOL,
+    SUGGESTION_TAG,
     TITLE_CHARS,
     UNANSWERED_TAG,
     WARMUP_TAG,
@@ -309,6 +310,13 @@ def test_opening_cleaner_and_rules() -> None:
     assert extract_file_path({"path": "relative.py"}, workspace_path=None) is None
 
 
+# How Claude Code asks for a guess at the next prompt, in its two wordings, each cut in the middle.
+_GUESS = "[SUGGESTION MODE: Suggest what the user might type.] FIRST: Look. Reply with ONLY the suggestion, {}."
+_GUESSES = (
+    _GUESS.format("no quotes or explanation"),
+    "[SUGGESTION MODE] TASK: Find a next step, or nothing. Output ONLY the suggestion, or nothing.",
+)
+_OWN = {"Warmup": WARMUP_TAG, **dict.fromkeys(_GUESSES, SUGGESTION_TAG)}
 # One text of a prompt, who speaks in it, and what they say. A harness may wrap any of them.
 _SPOKEN = (
     ("Fix the lock", "words", "Fix the lock"),
@@ -316,6 +324,7 @@ _SPOKEN = (
     ("Warmup", "words", "Warmup"),
     ('{"file": "a.md"}', "words", '{"file": "a.md"}'),
     ("/Users/ada/shots/one.png", "words", "/Users/ada/shots/one.png"),
+    ("Warmup the lock's cache", "words", "Warmup the lock's cache"),
     ("<command-name>/review</command-name><command-args>PR 12</command-args>", "words", "/review PR 12"),
     ("<bash-input>make</bash-input>", "words", "!make"),
     ("This session is being continued from a previous", "words", "This session is being continued from a previous"),
@@ -326,7 +335,17 @@ _SPOKEN = (
     ("<environment_context>\n<cwd>/x</cwd>\n</environment_context>", "harness", ""),
     ("<recommended_plugins> a b", "harness", ""),
     ("[Request interrupted by user for tool use]", "harness", ""),
-    ("[SUGGESTION MODE: Suggest what the user\nmight type]", "harness", ""),
+    *((guess.replace(". ", ".\n\n"), "words", guess) for guess in _GUESSES),
+    # Not the harness's request: more than it, less than it, or another wording.
+    *(
+        (s, "words", s)
+        for s in (
+            f"Fix the lock. {_GUESSES[0]}",
+            f"{_GUESSES[0]} Then fix the lock.",
+            "[SUGGESTION MODE: Suggest",
+            _GUESS.format("loud"),
+        )
+    ),
     ("<local-command-stdout>Set</local-command-stdout>", "harness", ""),
 )
 _WRAPS = (
@@ -348,6 +367,11 @@ _WRAPS = (
 )
 @example(prompts=[[(_SPOKEN[2], "{}", False)]], replies=["text"], call=False, titled=False, erased=0)
 @example(prompts=[[(_SPOKEN[2], "{}", False)]], replies=["text"], call=True, titled=False, erased=0)
+@example(prompts=[[(_SPOKEN[-7], "{}", False)]], replies=["text"], call=True, titled=False, erased=0)
+@example(prompts=[[(_SPOKEN[-7], "{}", False)]], replies=[], call=False, titled=False, erased=0)
+@example(
+    prompts=[[(_SPOKEN[-6], "{}", False)], [(_SPOKEN[2], "{}", False)]], replies=[], call=False, titled=False, erased=0
+)
 @example(
     prompts=[[(_SPOKEN[2], "{}", True)], [(_SPOKEN[0], "{}", False)]], replies=[], call=False, titled=False, erased=0
 )
@@ -359,8 +383,9 @@ def test_only_what_nobody_answered_is_set_aside_and_only_what_says_nothing_is_le
     titled: bool,
     erased: int,
 ) -> None:
-    """A call ends the question; a model's reply answers a prompt, a harness's error does not; a warm-up is one whether
-    or not it was answered, and nothing else is; a conversation is empty when nobody but its harness spoke in it."""
+    """A call ends the question; a model's reply answers a prompt, a harness's error does not; a harness's own call is
+    one whether or not it was answered, and nothing else is; none has two of the tags; a conversation is empty when
+    nobody but its harness spoke in it."""
     blocks = [
         [
             ContentBlock("image", {"type": "image"})
@@ -398,9 +423,11 @@ def test_only_what_nobody_answered_is_set_aside_and_only_what_says_nothing_is_le
     pieces = [piece for prompt in prompts for piece, _, _ in prompt]
     words = [piece[2] if piece else "a picture" for piece in pieces if piece is None or piece[1] == "words"]
     answered = bool({"text", "thinking", "paid"} & set(replies))
-    warmup = bool(words) and set(words) == {"Warmup"}
-    assert (WARMUP_TAG in folded.derived_tags) == (warmup and not call)
-    assert (UNANSWERED_TAG in folded.derived_tags) == bool(words and not warmup and not answered and not call)
+    asked = {_OWN.get(said) for said in words}
+    own = asked.pop() if len(asked) == 1 else None
+    aside = own or (UNANSWERED_TAG if words and not answered else None)
+    set_aside = {WARMUP_TAG, SUGGESTION_TAG, UNANSWERED_TAG} & set(folded.derived_tags)
+    assert set_aside == ({aside} if aside and not call else set())
     voices = {piece[1] for piece in pieces if piece}
     nothing = "commands" if "command" in voices else "harness" if "harness" in voices else "empty"
     # An empty text a harness wrapped is the harness's.
@@ -1337,7 +1364,7 @@ def test_fold_counts_every_call_tool_tag_and_file_once(case: tuple[Conversation,
     assert [(r["tag"], r["call_count"]) for r in folded.tool_tags] == sorted(Counter(tags).items())
     derivative = any(is_derivative_tool_call(t, tc.input) for (tc, _), t in zip(calls, tools, strict=True))
     assert (DERIVATIVE_TAG in folded.derived_tags) == derivative
-    assert not (calls and {WARMUP_TAG, UNANSWERED_TAG} & set(folded.derived_tags))
+    assert not (calls and {WARMUP_TAG, SUGGESTION_TAG, UNANSWERED_TAG} & set(folded.derived_tags))
 
     # A file call that names a path is one read, edit or write of it; the rest leave the files unrecorded
     touches = [

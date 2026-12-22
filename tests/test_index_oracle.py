@@ -68,9 +68,23 @@ REMOTES = (
     None,
 )
 BRANCHES = ("main", "feat/inc", "fix/peer", None)
-TAGS = ("bug", "perf", "ship", "legacy-seed", "siftd:derivative", "siftd:warmup", "siftd:unanswered")
+TAGS = (
+    "bug",
+    "perf",
+    "ship",
+    "legacy-seed",
+    "siftd:derivative",
+    "siftd:warmup",
+    "siftd:suggestion",
+    "siftd:unanswered",
+)
 # What a session opens with before its first full turn: a command alone says nothing, the others are set aside.
-OPENS = ("<command-name>/clear</command-name>", "Warmup", "Which lock does the ingest hold")
+OPENS = (
+    "<command-name>/clear</command-name>",
+    "Warmup",
+    "Which lock does the ingest hold",
+    "[SUGGESTION MODE: Suggest what the user might type.] Reply with ONLY the suggestion, no quotes or explanation.",
+)
 LIST_VISIBLE = frozenset({"opening", "harness", "lineage", "timing", "economy"})
 
 _SIFTD_DATA_TABLES = (

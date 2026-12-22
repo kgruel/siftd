@@ -11,8 +11,8 @@ from siftd.pricing import PriceEntry
 
 # What a rebuild writes, by version; an index of another version is rebuilt in full at the next ingest.
 # 2: each owner's own survey in atlas_cache, and idx_events_untokened.
-# 3: a workspace's name is its project's, siftd:warmup and siftd:unanswered, and nothing for a conversation with
-#    nothing in it.
+# 3: a workspace's name is its project's, siftd:warmup, siftd:suggestion and siftd:unanswered, and nothing for a
+#    conversation with nothing in it.
 FOLD_VERSION = 3
 
 

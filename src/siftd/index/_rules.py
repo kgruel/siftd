@@ -99,8 +99,9 @@ def parse_model_name(raw_name: str | None) -> tuple[str | None, str | None]:
 
 
 SHELL_TAG_PREFIX, DERIVATIVE_TAG = "shell:", "siftd:derivative"
-# Conversations a page sets aside: a harness's own warm-up call, and a prompt no model answered (`aside_tag`).
-WARMUP_TAG, UNANSWERED_TAG = "siftd:warmup", "siftd:unanswered"
+# Conversations a page sets aside: a harness's own calls, to warm up and to guess the next prompt, and a prompt no
+# model answered. A conversation has one of them at most (`aside_tag`).
+WARMUP_TAG, SUGGESTION_TAG, UNANSWERED_TAG = "siftd:warmup", "siftd:suggestion", "siftd:unanswered"
 # (category, first-word commands, regex patterns, pipe commands, substring keywords)
 _SHELL_RULES: tuple[tuple[str, frozenset[str], tuple[str, ...], tuple[str, ...], tuple[str, ...]], ...] = (
     (
@@ -143,6 +144,7 @@ _SHELL_RULES: tuple[tuple[str, frozenset[str], tuple[str, ...], tuple[str, ...],
 AUTO_TAG_VOCABULARY = frozenset(f"{SHELL_TAG_PREFIX}{c}" for c, *_ in _SHELL_RULES) | {
     DERIVATIVE_TAG,
     WARMUP_TAG,
+    SUGGESTION_TAG,
     UNANSWERED_TAG,
 }
 _SIFTD_MCP_READ_TOOLS = frozenset(
@@ -270,7 +272,15 @@ _HARNESS_WROTE_RE = re.compile(
     r"# AGENTS\.md instructions[^<]*<INSTRUCTIONS>.*?(?:</INSTRUCTIONS>|\Z)"
     r"|<(environment_context|recommended_plugins|turn_aborted)\b.*?(?:</\1>|\Z)"
     r"|\[Request interrupted by user[^\]]*\]"
-    r"|\A\[SUGGESTION MODE.*"
+)
+# What a harness asks a model for its own ends, from the first word to the last. A wording not known here is somebody's
+# words: it is not set aside for being a harness's.
+_OWN_CALLS = (
+    (WARMUP_TAG, re.compile(r"Warmup")),
+    (
+        SUGGESTION_TAG,
+        re.compile(r"\[SUGGESTION MODE\b.*\bONLY the suggestion, (?:no quotes or explanation|or nothing)\."),
+    ),
 )
 
 
@@ -322,9 +332,10 @@ def heard(text: str) -> tuple[Voice, str]:
 def aside_tag(words: Sequence[str], *, replied: bool) -> str | None:
     """The tag that sets a conversation without a tool call aside, by the ``words`` its prompts were :func:`heard` to
     say and whether a model ``replied``; None for one that stands."""
-    if words and all(said == "Warmup" for said in words):
-        return WARMUP_TAG
-    return UNANSWERED_TAG if words and not replied else None
+    if not words:
+        return None
+    own = (tag for tag, asks in _OWN_CALLS if all(asks.fullmatch(said) for said in words))
+    return next(own, None if replied else UNANSWERED_TAG)
 
 
 def nothing_said(voices: Iterable[Voice], *, erased: bool) -> str:

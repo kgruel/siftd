@@ -471,7 +471,9 @@ def test_an_empty_session_is_counted_and_comes_in_once_it_says_more(
     assert ingest(in_place=not legacy) == ([""], {})
 
 
-@pytest.mark.parametrize(("opens", "tag"), [(OPENS[1], "siftd:warmup"), (OPENS[2], "siftd:unanswered")])
+@pytest.mark.parametrize(
+    ("opens", "tag"), [(OPENS[1], "siftd:warmup"), (OPENS[2], "siftd:unanswered"), (OPENS[3], "siftd:suggestion")]
+)
 def test_an_automatic_tag_taken_off_by_hand_stays_off(tmp_path: Path, opens: str, tag: str) -> None:
     """And the conversation stays in the index: it says something. An answer takes `siftd:unanswered` off by itself."""
     index, annotations, vault = tmp_path / "index.db", tmp_path / "annotations", Vault(tmp_path / "vault", "laptop")
@@ -502,4 +504,4 @@ def test_an_automatic_tag_taken_off_by_hand_stays_off(tmp_path: Path, opens: str
     assert ingest("a", asked, more) == {"a": [], "b": [tag]}
     assert ingest("a", asked, more, how=rebuild_index) == {"a": [], "b": [tag]}
     answered = ingest("b", asked, _record("assistant", "Yes"))
-    assert answered == {"a": [], "b": [tag] if tag == "siftd:warmup" else []}
+    assert answered == {"a": [], "b": [] if tag == "siftd:unanswered" else [tag]}

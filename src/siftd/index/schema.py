@@ -181,7 +181,7 @@ CREATE TABLE IF NOT EXISTS session_tool_tags (
 );
 
 -- Folded durable user annotations (from annotations/*.jsonl + legacy user tags)
--- plus derived session-level tags ('siftd:derivative', 'siftd:warmup', 'siftd:unanswered').
+-- plus derived session-level tags ('siftd:derivative', 'siftd:warmup', 'siftd:suggestion', 'siftd:unanswered').
 CREATE TABLE IF NOT EXISTS session_tags (
     session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
     tag        TEXT NOT NULL,
