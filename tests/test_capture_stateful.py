@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import shutil
 import tempfile
@@ -24,6 +25,7 @@ from siftd.capture import (
     erase_source,
     list_primary_sources,
     reconstruct_bundle,
+    spread_erasures,
     sync_lock,
 )
 
@@ -170,6 +172,11 @@ class _GenModel:
     def sealed_count(self) -> int:
         return len(self.complete_lines) + (1 if self.partial_tail else 0)
 
+    @property
+    def texts(self) -> list[bytes]:
+        """Every sealed line as it was written, erased ones too."""
+        return [*self.complete_lines, *([self.partial_tail] if self.partial_tail else [])]
+
 
 class CaptureEraseHeadlessMachine(RuleBasedStateMachine):
     """Stateful model exercising live growth, partial tails, forks, sidecars, erasures, and headless decode."""
@@ -208,6 +215,7 @@ class CaptureEraseHeadlessMachine(RuleBasedStateMachine):
         self.cc_meta_manifest_kind: str = "absent"  # "file" | "absent"
         self.cc_meta_bytes: bytes | None = None
         self.cc_meta_erased: bool = False
+        self.cc_metas_erased: set[bytes] = set()
 
         # Vault model for vscode (lines=False)
         self.vs_source: str | None = None
@@ -306,6 +314,10 @@ class CaptureEraseHeadlessMachine(RuleBasedStateMachine):
         line_no = data.draw(st.sampled_from(candidates))
         erase_source(self.vault, Address("laptop", self.cc_source, self.cc_current_gen, line_no), reason="redact")
         gm.erased.add(line_no)
+        # The file's other generations lose the line too where they say the same there, and nothing else
+        for other in self.cc_gens.values():
+            if other.texts[line_no - 1 : line_no] == [gm.texts[line_no - 1]]:
+                other.erased.add(line_no)
 
         # If no other un-erased generation still holds this secret, verify physical chunk removal!
         secret = gm.line_secrets.get(line_no)
@@ -322,11 +334,35 @@ class CaptureEraseHeadlessMachine(RuleBasedStateMachine):
                     assert secret not in rawcask_zstd.decompress(zst.read_bytes())
 
     @rule()
+    @precondition(lambda self: bool(self.cc_metas_erased) or any(gm.erased for gm in self.cc_gens.values()))
+    def pass_erasures_on(self) -> None:
+        """What a later capture brought back is erased again where it is the erased text, and never where it is not."""
+        assert self.cc_source is not None
+        unsure = {at.generation for at in spread_erasures(self.vault).held_by}
+        before = {g: set(gm.erased) for g, gm in self.cc_gens.items()}
+        for g, gm in self.cc_gens.items():
+            at = Address("laptop", self.cc_source, g)
+            gm.erased = {line.address.line or 0 for line in self.vault.lines(at) if line.data is None}
+            said = {n for other, lost in before.items() for n in lost if self.cc_gens[other].texts[:n] == gm.texts[:n]}
+            assert before[g] <= gm.erased
+            assert all(
+                any(n in lost and self.cc_gens[other].texts[n - 1] == gm.texts[n - 1] for other, lost in before.items())
+                for n in gm.erased
+            )
+            assert said <= gm.erased or g in unsure
+        self.cc_meta_erased = self.cc_meta_erased or self.cc_meta_bytes in self.cc_metas_erased
+
+    @rule()
     @precondition(
         lambda self: self.cc_source is not None and self.cc_meta_bytes is not None and not self.cc_meta_erased
     )
     def erase_claude_meta(self) -> None:
         assert self.cc_source is not None
+        assert self.cc_meta_bytes is not None
+        gens = self.vault.generation(Address("laptop", f"{self.cc_source}/side/meta")).address.generation or 0
+        for number in range(1, gens + 1):
+            with contextlib.suppress(VaultError):  # erased before
+                self.cc_metas_erased.add(self.vault.read(Address("laptop", f"{self.cc_source}/side/meta", number)))
         erase_source(self.vault, Address("laptop", f"{self.cc_source}/side/meta"), reason="redact meta")
         self.cc_meta_erased = True
 
@@ -454,4 +490,4 @@ class CaptureEraseHeadlessMachine(RuleBasedStateMachine):
 
 
 TestCaptureEraseHeadlessOracle = CaptureEraseHeadlessMachine.TestCase
-TestCaptureEraseHeadlessOracle.settings = settings(max_examples=25, stateful_step_count=18, deadline=None)
+TestCaptureEraseHeadlessOracle.settings = settings(max_examples=60, stateful_step_count=30, deadline=None)
