@@ -1,4 +1,5 @@
-use Transcript, Cover, Turn, Event, Layer, Call, Bed, FilesView, RelatedView, SwarmView from "./shapes.contract"
+use Transcript, Cover, Turn, Event, Layer, Call, Bed, FilesView, RelatedView, SwarmView, LiveOpen from "./shapes.contract"
+use LiveFoot from "./live.contract"
 use Papers, PaperKey from "./xray.contract"
 use Stamp, Fact, Meta, Display, Key, KeySwitch, KeyGlyph, Slab, grouped from "./parts.contract"
 use Mark from "./marks.contract"
@@ -102,6 +103,14 @@ component Reader
     query: string
     togglePaper: action
     onSheet: action
+    live: LiveOpen
+    foot: bool
+    fresh: number
+    footSeen: action
+    flowGrew: action
+    toFoot: action
+    // Not running, as far as anyone can tell: another process may take it up.
+    resumable: bool
   slot
   state pendingAt = -1
   derive arriving = script.id != id
@@ -137,7 +146,8 @@ component Reader
     if landed != script.id
       landed = script.id
       sheet = false
-      scrollIntoView(turnAt == 0 ? "reader-flow" : `turn-${turnAt}`)
+      if not foot
+        scrollIntoView(turnAt == 0 ? "reader-flow" : `turn-${turnAt}`)
   action arrived(i: number, entry: IntersectionObserverEntry)
     if pendingAt == i
       pendingAt = -1
@@ -212,7 +222,7 @@ component Reader
                   view flex="none" width=monoBox(head.started, 12)
                     text head.started
                 row gap=6 align-items="center" flex="none"
-                  if not arriving and script.resume != ""
+                  if not arriving and resumable and script.resume != ""
                     LineKey(label="resume", said=`Copy the command that resumes it in ${script.viaName}`, tip=script.resume, tid="resume", still=still, press=copy(script.resume))
                   LineKey(label="ref", said="Copy the command an agent reads it with", tip=`siftd show ${id}`, tid="ref", still=still, press=copy(`siftd show ${id}`))
                   ExportKey(href=exportHref, still=still)
@@ -274,7 +284,7 @@ component Reader
                 if arriving
                   text "opening" class=Stamp color="ink.soft" testId="opening" animation=(still ? "none" : "comeLate 300ms linear both")
                 else
-                  column gap=36 opacity=(loading ? 0.45 : 1) id="reader-flow" scroll-margin-top=(wide ? 18 : 16) hatch="words" data-words=script.matchWords data-seek=seek
+                  column gap=36 opacity=(loading ? 0.45 : 1) id="reader-flow" resize=flowGrew scroll-margin-top=(wide ? 18 : 16) hatch="words" data-words=script.matchWords data-seek=seek
                     if landed != script.id
                       view intersect=land height=0 margin-bottom=-36 aria-hidden=true testId="reader-landing"
                     row align-items="center" column-gap=10 row-gap=8 flex-wrap="wrap" role="group" aria-label="Labels" testId="labels"
@@ -382,6 +392,8 @@ component Reader
                     if to < script.total and lazy
                       for boundary in [to] key=boundary
                         view intersect=moreTurns intersect-margin="0px 0px 900px 0px" height=1 testId="more-turns"
+                    if live.id != "" and live.id == script.id
+                      LiveFoot(live=live, foot=foot, fresh=fresh, under=(wide ? 96 : 72), last=(to >= script.total), still=still, query=query, seen=footSeen, go=toFoot)
 
 keyframes labelIn
   from opacity=0 scale=0.95

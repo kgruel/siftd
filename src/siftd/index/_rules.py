@@ -241,6 +241,39 @@ def cut_line(text: str, max_chars: int = OPENING_CHARS) -> str:
     return text if len(text) <= max_chars else text[: max_chars - 1].rstrip() + "…"
 
 
+TITLE_CHARS = 160
+_PLAN_RE = re.compile(r"^Implement the following plan:?\s*#*\s*")
+_TEAMMATE_RE = re.compile(r'^<teammate-message\b[^>]*?\bsummary="([^"]+)"')
+# An opening a harness wrote, or a command typed at one: neither says what the conversation is about.
+_NAMELESS_RE = re.compile(
+    r"\{|Warmup$|\[SUGGESTION MODE|\[Request interrupted|This session is being continued|# AGENTS\.md|# Eval Context"
+    r"|<(?:command-name|environment_context|recommended_plugins|teammate-message|turn_aborted|user_action)\b"
+    r"|/\S*$|/(?:clear|compact|config|context|effort|exit|fast|login|logout|model|plugin|resume|status)\s"
+)
+
+
+def conversation_title(
+    custom: str | None, harness_title: str | None, opening: str | None, agent_description: str | None
+) -> str:
+    """What a person would call a conversation, on one line; ``''`` when nothing here says.
+
+    The name they gave it, else the harness's own, else its opening when that is about something (``_NAMELESS_RE``
+    holds the ones that are not), else the task its parent gave it. The one home of that rule: every surface shows
+    this and none keeps a list of harness phrases of its own.
+    """
+    for given in (custom, harness_title):
+        if given and (line := " ".join(given.split())):
+            return cut_line(line, TITLE_CHARS)
+    said = opening or ""  # One line already: `person_opening` made it so.
+    if said.startswith("<teammate-message") and (told := _TEAMMATE_RE.match(said)) is not None:
+        said = told[1]
+    elif said.startswith("Implement the following plan"):
+        said = _PLAN_RE.sub("", said)
+    if not said or _NAMELESS_RE.match(said):
+        said = agent_description or ""
+    return cut_line(said, TITLE_CHARS)
+
+
 _TOOL_ALIASES = {h.name: h.tool_aliases for h in HARNESSES}
 FILE_TOOLS = {
     "file.read": "r",

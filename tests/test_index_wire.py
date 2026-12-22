@@ -13,7 +13,7 @@ import sys
 import threading
 import time
 import types
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
@@ -1621,3 +1621,113 @@ def test_legacy_watermark_detects_in_place_event_content_update(tmp_path: Path) 
 
     sid = session_id(session_ref("claude_code", "upd-1"))
     assert get_conversation_detail(live_idx, sid) == get_conversation_detail(oracle_idx, sid)
+
+
+class _Looked(str):
+    """An id that counts how often a set, a dict or a comparison looks at it."""
+
+    looks = 0
+
+    def __hash__(self) -> int:
+        _Looked.looks += 1
+        return str.__hash__(self)
+
+    def __eq__(self, other: object) -> bool:
+        _Looked.looks += 1
+        return str.__eq__(self, other)
+
+
+def _looked(value: Any) -> Any:
+    if isinstance(value, dict):
+        return {k: _looked(v) for k, v in value.items()}
+    return [_looked(v) for v in value] if isinstance(value, list) else _Looked(value) if type(value) is str else value
+
+
+def _work(monkeypatch: pytest.MonkeyPatch, ask: Callable[[], Any]) -> tuple[int, int]:
+    """What one ask costs, clock aside: SQLite's steps (in hundreds) and how often an id was looked at."""
+    steps, connect, loads = [0], sqlite3.connect, json.loads
+
+    def step() -> None:
+        steps[0] += 1
+
+    def counted(*args: Any, **kwargs: Any) -> sqlite3.Connection:
+        conn = connect(*args, **kwargs)
+        conn.set_progress_handler(step, 100)
+        conn.text_factory = lambda raw: _Looked(raw.decode())
+        return conn
+
+    with monkeypatch.context() as m:
+        m.setattr(sqlite3, "connect", counted)
+        m.setattr(json, "loads", lambda *a, **k: _looked(loads(*a, **k)))
+        _Looked.looks = 0
+        ask()
+    return steps[0], _Looked.looks
+
+
+def _pairs(a: dict[str, Any], b: dict[str, Any]) -> list[tuple[str, tuple[Any, Any]]]:
+    return [(name, (a[name], b[name])) for name in a]
+
+
+def test_an_ask_costs_what_its_answer_depends_on(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Ten times the archive makes a whole-archive answer cost ten times as much, never a hundred. It adds nothing to
+    finding one session or event (or to finding that there is no such event), and nothing to an owner's answers while
+    their own sessions stay as they were, but for the recent weeks of ``tags``."""
+    small, large = 30, 300
+    legacy_db = tmp_path / "legacy.db"
+    legacy_db.write_bytes(b"stub")
+
+    def session(i: int) -> LegacySession:
+        at = f"2026-05-{1 + i % 27:02d}T{i % 24:02d}"
+        conv = _make_conv(
+            f"claude_code::cost-{i}",
+            started_at=f"{at}:00:00Z",
+            ended_at=f"{at}:30:00Z",
+            workspace=f"/work/cost-{i}",
+            topic=f"topic{i} sqlite",
+        )
+        owners = ("bob",) if i < 5 else ("alice",)
+        tags = (LegacyTag(name=f"tag-{i % 4}", applied_at=f"{at}:00:00Z"),)
+        return LegacySession(f"01COST{i:020d}", "claude_code", "anthropic", conv, owners=owners, user_tags=tags)
+
+    def build(n: int) -> Path:
+        monkeypatch.setattr("siftd.legacy.reader.read_legacy_db", lambda _p: iter([session(i) for i in range(n)]))
+        idx = tmp_path / f"index-{n}.db"
+        rebuild_index(
+            index_path=idx, legacy_db=legacy_db, vectors_dir=tmp_path / f"vectors-{n}", embedder=_StubEmbedder()
+        )
+        return idx
+
+    def sid(i: int) -> str:
+        return session_id(session_ref("claude_code", canonical_sid("claude_code", f"claude_code::cost-{i}")))
+
+    def asks(idx: Path, owner: str | None, i: int) -> dict[str, tuple[int, int]]:
+        activity = frozenset({"activity"})
+        get_related(idx, sid(i), owner=owner)  # a reader's first ask reads everyone's vectors to pick out their own
+        return {
+            "atlas": _work(monkeypatch, lambda: get_atlas(idx, owner=owner)),
+            "related": _work(monkeypatch, lambda: get_related(idx, sid(i), owner=owner)),
+            "stats": _work(monkeypatch, lambda: get_stats(idx, owner=owner)),
+            "economy": _work(monkeypatch, lambda: get_stats_economy(idx, owner=owner)),
+            "tags": _work(monkeypatch, lambda: list_tags(idx, owner=owner, visible=activity)),
+            "workspaces": _work(monkeypatch, lambda: list_workspaces(idx, owner=owner)),
+            "no session": _work(monkeypatch, lambda: resolve_session_id(idx, "s_nosuchsession", owner=owner)),
+        }
+
+    def one(idx: Path, owner: str | None) -> dict[str, tuple[int, int]]:
+        eid = get_conversation_detail(idx, sid(7))["conversation"]["turns"][0]["prompt_id"]  # type: ignore[index]
+        return {
+            "session": _work(monkeypatch, lambda: resolve_session_id(idx, sid(7), owner=owner)),
+            "event": _work(monkeypatch, lambda: get_event_detail(idx, eid, owner=owner)),
+            "no event": _work(monkeypatch, lambda: get_event_detail(idx, "e_nosuchevent", owner=owner)),
+        }
+
+    lesser, greater = build(small), build(large)
+    for owner in (None, "alice"):
+        for name, (a, b) in _pairs(asks(lesser, owner, 7), asks(greater, owner, 7)):
+            assert b[0] <= 14 * a[0] + 5 and b[1] <= 14 * a[1] + 5, f"{name} for {owner}: {a} grew to {b}"
+        for name, (a, b) in _pairs(one(lesser, owner), one(greater, owner)):
+            assert b[0] <= a[0] + 1 and b[1] <= a[1] + 5, f"one {name} for {owner}: {a} grew to {b}"
+    for name, (a, b) in _pairs(asks(lesser, "bob", 2), asks(greater, "bob", 2)):
+        # A tag's last twelve weeks are read from everyone's sessions of those weeks.
+        most = 14 if name == "tags" else 2
+        assert b[0] <= most * a[0] + 5 and b[1] <= most * a[1] + 5, f"{name} for an owner of five: {a} grew to {b}"

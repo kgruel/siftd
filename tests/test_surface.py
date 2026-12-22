@@ -18,7 +18,8 @@ import pytest
 from faceplate import Answer, BadInput, Caller, NotFound, Remainder, Unavailable, input_schema, to_json
 from faceplate import call as faceplate_call
 from ftsvec import EmbedderUnavailable
-from rawcask import Address, Erased, Pass, VaultError
+from harnesslog.decoders import HARNESSES
+from rawcask import Address, Erased, Pass, Vault, VaultError
 from verify.helpers import ConceptStubEmbedder, seed_topic_vault
 
 from siftd.capture import vault as capture_vault
@@ -37,7 +38,9 @@ from siftd.index import tagmut as idx_tagmut
 from siftd.index import update as idx_update
 from siftd.index.embedder import EmbedderSettings
 from siftd.peek import FollowTurn, LiveSession
+from siftd.peek.board import LiveBoard
 from siftd.surface import mcp_server, render
+from siftd.surface.live import LiveDesk
 from siftd.surface.ops import CallContext, build_faces, translate_error
 
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -788,6 +791,35 @@ def test_cli_serve_subcommand(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -
     assert serve_app_kwargs and serve_app_kwargs[0]["config_path"] == serve_cfg
 
 
+@pytest.mark.serve
+@pytest.mark.parametrize(
+    ("argv", "said", "reads"),
+    [
+        (["--host", "127.0.0.1"], "", True),
+        (["--host", "0.0.0.0", "--no-auth", "--unsafe-public-no-auth"], "", True),
+        (["--host", "127.0.0.1", "--no-auth"], "live = false", False),
+        (["--host", "0.0.0.0"], "", False),
+        (["--host", "0.0.0.0"], "live = true", True),
+    ],
+)
+def test_serve_reads_live_logs_only_where_nobody_else_can_ask_or_when_told_to(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, argv: list[str], said: str, reads: bool
+) -> None:
+    from siftd.serve import app as serve_app_mod
+
+    given: list[Any] = []
+    monkeypatch.setitem(sys.modules, "uvicorn", types.SimpleNamespace(run=lambda app, **kw: None))
+    monkeypatch.setattr(serve_app_mod, "create_app", lambda **kw: given.append(kw["live"]))
+    monkeypatch.setenv("SIFTD_TEST_TOKEN", "not-a-real-token")
+    config = tmp_path / "config.toml"
+    auth = "" if "--no-auth" in argv else '[serve.auth]\nstatic_token_env = "SIFTD_TEST_TOKEN"\n'
+    config.write_text(f"[serve]\n{said}\n{auth}", encoding="utf-8")
+    err = io.StringIO()
+    argv = ["serve", *argv, "--config", str(config), "--index", str(tmp_path / "index.db")]
+    assert cli_main(argv, stdout=io.StringIO(), stderr=err) == 0, err.getvalue()
+    assert [live is not None for live in given] == [reads]
+
+
 def test_cli_and_faceplate_embedder_wiring_e2e(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """CLI & faceplate E2E: rebuild/ingest/search/atlas, per-Faces single-load lifetime, and config degradation."""
     idx_path = tmp_path / "index.db"
@@ -910,3 +942,85 @@ def test_cli_and_faceplate_embedder_wiring_e2e(tmp_path: Path, monkeypatch: pyte
         for mode in ("semantic", "hybrid"):
             rc_m, _, err_m = _run("search", "kubernetes", "--mode", mode, cfg=cfg)
             assert rc_m == 2 and snippet in err_m
+
+
+# --- running sessions -----------------------------------------------------------------------------------------
+
+_RUNNING = {
+    "claude_code": ("proj/test-session-1.jsonl", "claude_code_minimal.jsonl"),
+    "codex_cli": (
+        "sessions/rollout-2024-01-15-00000001-0000-0000-0000-000000000001.jsonl",
+        "codex_cli_minimal.jsonl",
+    ),
+    "pi_agent": (
+        ".pi/agent/sessions/p/2024-03-10_00000002-0000-0000-0000-000000000002.jsonl",
+        "pi_agent_minimal.jsonl",
+    ),
+    "copilot_cli": ("cop-sess-1/events.jsonl", "copilot_cli_minimal.jsonl"),
+    "aider": ("proj/.aider.chat.history.md", ".aider.chat.history.md"),
+}
+
+
+def _running(tmp_path: Path, name: str) -> tuple[Path, LiveDesk]:
+    """One harness's fixture as a log that is running now, and a desk that watches it."""
+    where, fixture = _RUNNING[name]
+    log = tmp_path / "session-state" / where
+    log.parent.mkdir(parents=True)
+    shutil.copyfile(FIXTURES / fixture, log)
+    board = LiveBoard(roots={name: [tmp_path / "session-state"]}, look_every=0.0, walk_every=0.0)
+    return log, LiveDesk(board)
+
+
+@pytest.mark.parametrize("name", sorted(_RUNNING))
+def test_live_session_is_answered_exactly_as_the_index_answers_it(tmp_path: Path, name: str) -> None:
+    """The page joins the two by id and reads both with one reader: same id, same payload, same tokens."""
+    log, desk = _running(tmp_path, name)
+    vault = Vault(tmp_path / "vault", "laptop")
+    capture_vault.capture_source(vault, next(h for h in HARNESSES if h.name == name), log, force=True)
+    index = tmp_path / "index.db"
+    idx_rebuild.rebuild_index(index_path=index, vault_dir=tmp_path / "vault", build_atlas=False)
+
+    asked: dict[str, Any] = {"include_thinking": True, "include_tool_content": True, "visible": frozenset({"metrics"})}
+    held = {c["id"]: c for c in idx_query.list_conversations(index)["conversations"]}
+    live = {s["id"]: s for s in desk.sessions()["sessions"]}
+    for sid in held:  # Aider's file holds two sessions; only the later one can be running.
+        assert desk.conversation(sid, **asked) == idx_query.get_conversation_detail(index, sid, **asked)
+    assert len(live) == 1 and live.keys() <= held.keys()
+    for sid, row in live.items():
+        assert (row["tokens"], row["turns"]) == (held[sid]["tokens"], held[sid]["prompts"])
+        assert (row["model"], row["workspace"]) == (held[sid]["model"], held[sid]["workspace"])
+
+
+def test_open_live_session_grows_with_its_log_and_answers_its_calls(tmp_path: Path) -> None:
+    log, desk = _running(tmp_path, "claude_code")
+    (row,) = desk.sessions()["sessions"]
+    assert row["title"] == "Hello, read the README"
+    before = desk.conversation(row["id"], include_tool_content=True)
+    assert before is not None
+    turns = before["conversation"]["turns"]
+
+    more = {
+        "type": "assistant",
+        "sessionId": "test-session-1",
+        "timestamp": "2024-01-15T10:01:00Z",
+        "message": {
+            "role": "assistant",
+            "id": "m9",
+            "model": "claude-3-opus-20240229",
+            "stop_reason": "tool_use",
+            "content": [{"type": "tool_use", "id": "tool-009", "name": "Bash", "input": {"command": "make test"}}],
+        },
+    }
+    with log.open("a", encoding="utf-8") as f:
+        f.write(json.dumps({"type": "custom-title", "customTitle": "Mine", "sessionId": "test-session-1"}) + "\n")
+        f.write(json.dumps(more) + "\n")
+    (grown,) = desk.sessions()["sessions"]
+    assert grown["rev"] != row["rev"] and grown["title"] == "Mine"
+    assert (grown["state"], grown["tool"]) == ("working", {"name": "Bash", "input": "make test"})
+    after = desk.conversation(row["id"], include_tool_content=True)
+    assert after is not None and len(after["conversation"]["turns"]) == len(turns)
+    event = desk.event(after["conversation"]["turns"][-1]["narrative"][-1]["tool_call_id"])
+    assert event is not None and event["external_id"] == "tool-009"
+
+    log.unlink()
+    assert desk.sessions()["sessions"] == [] and desk.conversation(row["id"]) is None

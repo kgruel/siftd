@@ -5,15 +5,21 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import tempfile
 import threading
 import time
+from collections.abc import Iterable, Iterator
+from dataclasses import replace
 from pathlib import Path
+from typing import Any
 
 import pytest
-from harnesslog import Cursor
+from harnesslog import Bundle, Cursor, Harness
 from harnesslog.decoders import HARNESSES
 from harnesslog.records import PromptRec, ResponseRec, ToolCallRec, ToolResultRec, UsageRec
 from harnesslog.tree import ContentBlock, Usage
+from hypothesis import example, given, settings
+from hypothesis import strategies as st
 
 from siftd.ids import is_safe_id, parse_session_ref
 from siftd.peek import (
@@ -25,6 +31,7 @@ from siftd.peek import (
     project_records,
     read_live_session,
 )
+from siftd.peek.board import WINDOW_S, WORKING_S, LiveBoard, LiveRow
 
 FIXTURES = Path(__file__).parent / "fixtures"
 HARNESS_BY_NAME = {h.name: h for h in HARNESSES}
@@ -318,3 +325,328 @@ def test_project_records_merges_chunks_tools_and_usage() -> None:
         output_tokens=10,
     )
     assert turns[2] == FollowTurn(role="assistant", timestamp="2026-01-01T00:00:04Z", text="Done")
+
+
+# --- the live board --------------------------------------------------------------------------------------------
+
+CLAUDE = HARNESS_BY_NAME["claude_code"]
+T0 = 1_700_000_000.0
+
+
+class _Clock:
+    """The board's two clocks, moved by hand: the wall's, and the one that paces its looks."""
+
+    def __init__(self) -> None:
+        self.now = T0
+
+    def __call__(self) -> float:
+        return self.now
+
+
+def _board(roots: dict[str, list[Path]], clock: _Clock) -> LiveBoard:
+    """A board that looks whenever it is asked, and walks for new logs each time."""
+    return LiveBoard(roots=roots, clock=clock, pace=clock, look_every=0.0, walk_every=0.0)
+
+
+def _write(path: Path, lines: Iterable[object], clock: _Clock, *, mode: str = "a", tail: str = "") -> None:
+    """Add whole lines (and an unfinished ``tail``) to a log that grows at the clock's time."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open(mode, encoding="utf-8") as f:
+        f.write("".join(json.dumps(line) + "\n" for line in lines) + tail)
+    os.utime(path, (clock.now, clock.now))
+
+
+def _only(board: LiveBoard) -> LiveRow:
+    (row,) = board.rows()
+    return row
+
+
+_CLAUDE_STAMP = {"timestamp": "2023-11-14T22:13:20Z", "sessionId": "s1", "cwd": "/w/app"}
+
+
+def _asks(text: str, **more: Any) -> dict[str, Any]:
+    return {"type": "user", **_CLAUDE_STAMP, "message": {"role": "user", "content": text}, **more}
+
+
+def _says(text: str, *, stop: str | None, mid: str = "m1") -> dict[str, Any]:
+    content = [{"type": "text", "text": text}]
+    usage = {"input_tokens": 10, "output_tokens": 5}
+    message = {"role": "assistant", "id": mid, "model": "claude-opus-4-5", "stop_reason": stop, "usage": usage}
+    return {"type": "assistant", **_CLAUDE_STAMP, "message": {**message, "content": content}}
+
+
+def _calls(name: str, args: dict[str, Any], *, cid: str = "t1", mid: str = "m1") -> dict[str, Any]:
+    block = {"type": "tool_use", "id": cid, "name": name, "input": args}
+    message = {"role": "assistant", "id": mid, "model": "claude-opus-4-5", "stop_reason": "tool_use"}
+    return {"type": "assistant", **_CLAUDE_STAMP, "message": {**message, "content": [block]}}
+
+
+def _returns(cid: str = "t1") -> dict[str, Any]:
+    block = {"type": "tool_result", "tool_use_id": cid, "content": "ok"}
+    return {"type": "user", **_CLAUDE_STAMP, "message": {"role": "user", "content": [block]}}
+
+
+def _codex(kind: str, **payload: Any) -> dict[str, Any]:
+    return {"type": kind, "timestamp": "2023-11-14T22:13:20Z", "payload": payload}
+
+
+def _pi(role: str, content: object, **more: Any) -> dict[str, Any]:
+    message = {"role": role, "content": content, **more}
+    return {"type": "message", "id": "p1", "timestamp": "2023-11-14T22:13:20Z", "message": message}
+
+
+def _step(n: int, kind: str, **more: Any) -> dict[str, Any]:
+    return {"step_index": n, "type": kind, "created_at": "2023-11-14T22:13:20Z", "status": "DONE", **more}
+
+
+_CODEX_ID = "01a29bfb-3454-7892-b48e-167eef5c703b"
+_RUNS = {"name": "run_command", "args": {"CommandLine": '"make test"'}}
+_BEHIND = "Running as a background task with task id: conv-1/task-2 now"
+_DONE = '<SYSTEM_MESSAGE>\nTask id "conv-1/task-2" finished with result:\nok\n</SYSTEM_MESSAGE>'
+
+# Per harness: its log's place, and lines with what the board says once they are written: (state, the tool it is in).
+SCRIPTS: dict[str, tuple[str, list[tuple[list[dict[str, Any]], str, str]]]] = {
+    "claude_code": (
+        "p/s1.jsonl",
+        [
+            ([_asks("fix it")], "working", ""),
+            ([_says("Looking.", stop="tool_use")], "working", ""),
+            ([_calls("Bash", {"command": "make test"})], "working", "Bash"),
+            ([_returns()], "working", ""),
+            ([_says("Fixed.", stop="end_turn", mid="m2")], "ended", ""),
+            ([{"type": "last-prompt", "lastPrompt": "fix it", "sessionId": "s1"}], "ended", ""),
+            ([_asks("<command-name>/model</command-name>")], "working", ""),
+            ([_asks("<local-command-stdout>Set model</local-command-stdout>")], "ended", ""),
+            ([_asks("which one?")], "working", ""),
+            (
+                [_calls("AskUserQuestion", {"questions": [{"question": "A or B?"}]}, cid="t2")],
+                "asked",
+                "AskUserQuestion",
+            ),
+            ([_returns("t2"), _asks("[Request interrupted by user]")], "ended", ""),
+        ],
+    ),
+    "codex_cli": (
+        f"sessions/2023/11/14/rollout-2023-11-14T22-13-20-{_CODEX_ID}.jsonl",
+        [
+            ([_codex("session_meta", id=_CODEX_ID, cwd="/w/app"), _codex("event_msg", type="task_started")], "", ""),
+            ([_codex("response_item", type="message", role="user", content="fix it")], "working", ""),
+            (
+                [_codex("response_item", type="function_call", name="exec", call_id="c1", arguments='{"cmd":"ls"}')],
+                "working",
+                "exec",
+            ),
+            ([_codex("response_item", type="function_call_output", call_id="c1", output="a")], "working", ""),
+            ([_codex("response_item", type="message", role="assistant", content="Fixed.")], "working", ""),
+            ([_codex("event_msg", type="task_complete", duration_ms=5)], "ended", ""),
+            ([_codex("event_msg", type="task_started")], "working", ""),
+            ([_codex("event_msg", type="turn_aborted")], "ended", ""),
+        ],
+    ),
+    "antigravity_cli": (
+        "brain/conv-1/.system_generated/logs/transcript_full.jsonl",
+        [
+            ([_step(0, "USER_INPUT", content="fix it")], "working", ""),
+            ([_step(1, "PLANNER_RESPONSE", tool_calls=[_RUNS])], "working", "run_command"),
+            ([_step(2, "GENERIC", status="RUNNING", content=_BEHIND)], "working", "run_command"),
+            ([_step(3, "PLANNER_RESPONSE", content="Waiting for the tests.")], "working", "run_command"),
+            ([_step(4, "SYSTEM_MESSAGE", content=_DONE)], "working", ""),
+            ([_step(5, "PLANNER_RESPONSE", content="They pass.")], "ended", ""),
+        ],
+    ),
+    "pi_agent": (
+        ".pi/agent/sessions/p/2023-11-14_00000002-0000-0000-0000-000000000002.jsonl",
+        [
+            ([{"type": "session", "id": "p", "cwd": "/w/app"}, _pi("user", "fix it")], "working", ""),
+            (
+                [
+                    _pi(
+                        "assistant",
+                        [{"type": "toolCall", "id": "c1", "name": "bash", "arguments": {"command": "ls"}}],
+                        stopReason="toolUse",
+                    )
+                ],
+                "working",
+                "bash",
+            ),
+            ([_pi("toolResult", "a", toolCallId="c1")], "working", ""),
+            ([_pi("assistant", [{"type": "text", "text": "Fixed."}], stopReason="stop")], "ended", ""),
+        ],
+    ),
+}
+
+
+@pytest.mark.parametrize("name", sorted(SCRIPTS))
+def test_board_says_what_each_harness_records_of_a_turn(tmp_path: Path, name: str) -> None:
+    """Each state on its own evidence, and an unended turn turns quiet with time alone, never into anything else."""
+    where, script = SCRIPTS[name]
+    clock = _Clock()
+    board = _board({name: [tmp_path]}, clock)
+    for lines, state, tool in script:
+        _write(tmp_path / where, lines, clock)
+        rows = board.rows()
+        assert [(r.state, r.tool) for r in rows] == ([(state, tool)] if state else []), lines
+        clock.now += WORKING_S + 1
+        assert [r.state for r in board.rows()] == ([{"working": "quiet"}.get(state, state)] if state else []), lines
+    assert _only(board).said in ("Fixed.", "They pass.")
+
+
+def test_board_shows_only_growth_where_a_harness_does_not_record_a_turns_end(tmp_path: Path) -> None:
+    """Aider writes a reply and nothing about the turn, so the board never says whose turn it is."""
+    clock = _Clock()
+    log = tmp_path / "proj" / ".aider.chat.history.md"
+    log.parent.mkdir()
+    shutil.copyfile(FIXTURES / ".aider.chat.history.md", log)
+    os.utime(log, (clock.now, clock.now))
+    board = _board({"aider": [tmp_path]}, clock)
+    assert {r.state for r in board.rows()} == {"grew"}
+    clock.now += 7 * 60
+    assert {(r.state, r.minutes) for r in board.rows()} == {("grew", 7)}
+
+
+def test_board_counts_a_running_agent_as_its_parents_open_work(tmp_path: Path) -> None:
+    """A session that ended its turn while its agent works is not waiting for the person; when the agent ends, it is."""
+    clock = _Clock()
+    agent = tmp_path / "p" / "s1" / "subagents" / "agent-a1.jsonl"
+    _write(tmp_path / "p" / "s1.jsonl", [_asks("fix it"), _says("Sent one.", stop="end_turn")], clock)
+    _write(agent, [_asks("look", agentId="a1"), _calls("Bash", {"command": "make"})], clock)
+    agent.with_suffix(".meta.json").write_text(json.dumps({"agentType": "Explore", "description": "Look around"}))
+    board = _board({"claude_code": [tmp_path]}, clock)
+
+    def seen() -> dict[bool, tuple[str, int, int]]:
+        return {r.parent_id is None: (r.state, r.running, r.minutes) for r in board.rows()}
+
+    assert seen() == {True: ("working", 1, 0), False: ("working", 0, 0)}
+    child, parent = sorted(board.rows(), key=lambda r: r.parent_id is None)
+    assert child.parent_id == parent.session_id
+    assert child.attributes == {"subagent_type": "Explore", "agent_description": "Look around"}
+
+    clock.now += 7 * 60
+    assert seen() == {True: ("quiet", 1, 7), False: ("quiet", 0, 7)}
+
+    clock.now += 2 * 60 * 60  # The session has written nothing for hours: it waits for its agent.
+    _write(agent, [_returns(), _calls("Bash", {"command": "make"}, cid="t2")], clock)
+    for _ in range(2):  # A log this old is found by the agent's, and read in the next look.
+        board.rows()
+    assert seen()[True][:2] == ("working", 1)
+    _write(agent, [_returns("t2"), _says("Seen.", stop="end_turn", mid="m2")], clock)
+    assert seen()[True][:2] == ("ended", 0)
+
+
+def _counting(read: list[int]) -> Harness:
+    """Claude Code's harness, noting how many lines each decode was handed."""
+
+    def noted(bundle: Bundle) -> Iterable[Any]:
+        read.append(len(bundle.lines))
+        return CLAUDE.read(bundle)
+
+    return replace(CLAUDE, read=noted)
+
+
+def test_board_look_reads_only_what_changed_and_at_most_once_a_second(tmp_path: Path) -> None:
+    clock, read = _Clock(), []
+    for n in range(4):
+        _write(tmp_path / "p" / f"s{n}.jsonl", [_asks("fix it")] * 50, clock)
+    board = LiveBoard(harnesses=(_counting(read),), roots={"claude_code": [tmp_path]}, clock=clock, pace=clock)
+    assert len(board.rows()) == 4 and read == [50] * 4
+
+    clock.now += 1
+    before = board.rows()
+    assert read == [50] * 4  # Nothing grew: nothing is read, and there is nothing new to show.
+
+    _write(tmp_path / "p" / "s2.jsonl", [_says("Done.", stop="end_turn")], clock)
+    assert board.rows() == before and read == [50] * 4  # Asked again within the second: the same look.
+    clock.now += 1
+    after = board.rows()
+    assert read == [50] * 4 + [1]
+    assert [a.session_id for a, b in zip(after, before, strict=True) if a != b] == [
+        next(r.session_id for r in after if r.said == "Done.")
+    ]
+
+
+def test_board_gives_two_askers_at_once_one_look(tmp_path: Path) -> None:
+    clock, read = _Clock(), []
+    _write(tmp_path / "p" / "s1.jsonl", [_asks("fix it")] * 3, clock)
+    inside, go_on = threading.Event(), threading.Event()
+    counted = _counting(read)
+
+    def slow(bundle: Bundle) -> Iterator[Any]:
+        inside.set()
+        assert go_on.wait(5)
+        yield from counted.read(bundle)
+
+    board = LiveBoard(harnesses=(replace(counted, read=slow),), roots={"claude_code": [tmp_path]}, clock=clock)
+    answers: list[tuple[LiveRow, ...]] = []
+    askers = [threading.Thread(target=lambda: answers.append(board.rows())) for _ in range(2)]
+    askers[0].start()
+    assert inside.wait(5)
+    askers[1].start()
+    askers[1].join(0.2)  # It asks while the first look is still reading, and waits for that one's answer.
+    assert askers[1].is_alive() and answers == []
+    go_on.set()
+    for asker in askers:
+        asker.join(5)
+    assert read == [3] and len(answers) == 2 and answers[0] == answers[1] and len(answers[0]) == 1
+
+
+_LINES = st.sampled_from(
+    [
+        _asks("fix it"),
+        _says("Working on it.", stop="tool_use"),
+        _calls("Bash", {"command": "make"}),
+        _returns(),
+        _says("Done.", stop="end_turn", mid="m2"),
+        {"type": "custom-title", "customTitle": "The one", "sessionId": "s1"},
+    ]
+)
+_CHANGES = st.lists(
+    st.one_of(
+        st.tuples(st.just("grow"), st.lists(_LINES, min_size=1, max_size=4)),
+        st.tuples(st.just("half"), st.lists(_LINES, min_size=1, max_size=2)),  # The last line is still being written.
+        st.tuples(st.just("rest"), st.just([])),  # ... and now it is whole.
+        st.tuples(st.just("cut"), st.integers(0, 3)),  # Truncated in place to its first lines.
+        st.tuples(st.just("swap"), st.lists(_LINES, max_size=6)),  # Another file under the same name.
+        st.tuples(st.just("gone"), st.just([])),
+    ),
+    min_size=1,
+    max_size=8,
+)
+
+
+@settings(max_examples=40, deadline=None)
+@given(_CHANGES)
+@example([("grow", [_asks("fix it"), _calls("Bash", {"command": "make"})]), ("cut", 1)])
+@example([("grow", [_asks("fix it")]), ("half", [_says("Done.", stop="end_turn")]), ("rest", [])])
+@example([("grow", [_asks("fix it")]), ("gone", []), ("grow", [_says("Done.", stop="end_turn")])])
+def test_board_that_followed_a_log_says_what_one_that_just_opened_it_says(changes: list[tuple[str, Any]]) -> None:
+    """However a log grew, was cut short, replaced or deleted, looks along the way leave no trace in the answer.
+
+    A log cut and written past its old end between two looks is out of reach of any tail (the same file, longer).
+    """
+    with tempfile.TemporaryDirectory() as tmp:
+        clock, log = _Clock(), Path(tmp) / "p" / "s1.jsonl"
+        followed, held = _board({"claude_code": [Path(tmp)]}, clock), ""
+        for kind, lines in changes:
+            clock.now += 1
+            whole = "".join(json.dumps(line) + "\n" for line in lines) if kind != "cut" else ""
+            if kind == "gone":
+                log.unlink(missing_ok=True)
+                held = ""
+            elif kind == "cut":
+                kept = log.read_text().splitlines(keepends=True)[:lines] if log.exists() else []
+                _write(log, [], clock, mode="w", tail="".join(line for line in kept if line.endswith("\n")))
+                held = ""
+            elif kind == "swap":
+                other = log.with_name("s1.tmp")
+                _write(other, lines, clock, mode="w")
+                os.replace(other, log)
+                held = ""
+            elif kind == "half":
+                _write(log, [], clock, tail=held + whole[:-9])
+                held = whole[-9:]
+            else:
+                _write(log, [], clock, tail=held + whole)
+                held = ""
+            assert followed.rows() == _board({"claude_code": [Path(tmp)]}, clock).rows()
+        clock.now += WINDOW_S + 1
+        assert followed.rows() == ()

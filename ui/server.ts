@@ -1,3 +1,4 @@
+import { liveRoutes } from './server-live.ts';
 import { wave2 } from './server-wave2.ts';
 import { lookInside, passageOf, placesOf, resumeOf, termsOf } from './tools/standin-search.ts';
 const PORT = Number(process.env.PORT ?? new URL(process.env.SIFTD_API ?? 'http://127.0.0.1:8793').port);
@@ -292,6 +293,7 @@ const W2 = wave2({ all: () => [...CORPUS, ...EXTRA], find: (id) => find(id) ?? E
 
 Bun.serve({ hostname: '127.0.0.1', port: PORT, routes: {
   ...W2.routes,
+  ...liveRoutes(send),
   '/api/v1/health': () => send({ status: 'ok' }),
   '/api/v1/conversations': (req) => {
     const q = new URL(req.url).searchParams;

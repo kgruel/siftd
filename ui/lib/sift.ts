@@ -499,11 +499,11 @@ export const sift: Sources['sift'] = async ([stack, draft, tray, arrange, openId
   if (sought.length > 0 && (order === 'best' || (order !== 'newest' && lastNear !== null))) {
     best = lastNear ?? await bestOf(sought[sought.length - 1]!.value).catch(() => null);
   }
-  const threads = threadsOf(s, best?.rank);
+  const threads = threadsOf(s, best?.rank), quoted = soughtOf(soughtBy(stack, draft).pop());
   const stands = level(reading, kept.length);
   const list = layList(threads, {
     kind: stands === 'rail' ? 'rail' : stands !== 'rows' ? 'whole' : 'pan', wide: table.geo.wide,
-    folds, few: kept.length <= OPEN_BELOW, openId, began, sought: soughtOf(soughtBy(stack, draft).pop()), epoch, offset,
+    folds, few: kept.length <= OPEN_BELOW, openId, began, sought: quoted, epoch, offset,
     width: table.geo.width, port: table.geo.height - (!table.geo.wide ? table.geo.stripH + 8 : table.geo.listY),
     scoreOf: (c) => {
       const score = lastNear?.scores.get(c.id);
@@ -540,6 +540,7 @@ export const sift: Sources['sift'] = async ([stack, draft, tray, arrange, openId
     decades: table.decades,
     level: stands,
     order: sought.length === 0 ? '' : best ? 'best' : 'newest',
+    sought: quoted,
     ...list,
     threads: threads.length,
     tallyTokens: compact(tally.tokens),
