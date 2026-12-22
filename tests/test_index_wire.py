@@ -13,6 +13,7 @@ import sys
 import threading
 import time
 import types
+from collections import Counter
 from collections.abc import Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -304,7 +305,7 @@ def _build_rich_corpus(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, embed
             "claude_code::s03",
             "2026-03-02T11:10:00Z",
             "2026-03-02T11:14:00Z",
-            "/work/alpha",
+            "/work/alpha/.claude/worktrees/agent-1",  # a worktree of the first one's folder
             "claude-sonnet-4-5-20250929",
             "sqlite fts5 sibling indexing helper",
             ("/work/alpha/src/db.py",),
@@ -724,7 +725,8 @@ def test_wire_list_detail_events_files_stats_tags_workspaces(tmp_path: Path, mon
     assert any(w["id"] == alpha_id for w in ws_list)
     assert not any(w["id"] == delta_id for w in ws_list)
     ws_detail = get_workspace_detail(idx, alpha_id, owner="alice")
-    assert ws_detail is not None and ws_detail["sessions"] >= 4 and ws_detail["recent"]
+    assert ws_detail is not None and ws_detail["recent"]
+    assert (ws_detail["project"], ws_detail["sessions"]) == ("alpha", 3)  # the fourth ran in its worktree
     assert get_workspace_detail(idx, delta_id, owner="alice") is None  # IDOR safe!
 
 
@@ -763,6 +765,7 @@ def test_wire_atlas_related_incremental_place_and_search(tmp_path: Path, monkeyp
             assert (P["ids"][i], P["ids"][j]) not in kin_pairs and (P["ids"][j], P["ids"][i]) not in kin_pairs
     # Clusters: centre on real member, exemplars 1..3 in ids
     atlas_set = set(P["ids"])
+    where = {r["id"]: (r["project"], r["workspace"]) for r in list_conversations(idx, n=0)["conversations"]}
     for c in C:
         assert c["size"] == sum(1 for cl in P["cluster"] if cl == c["id"])
         assert any(
@@ -770,6 +773,13 @@ def test_wire_atlas_related_incremental_place_and_search(tmp_path: Path, monkeyp
         )
         assert 1 <= len(c["exemplars"]) <= 3 and all(ex in atlas_set for ex in c["exemplars"])
         assert 0 < c["workspace"]["share"] <= 1 and 0 < c["harness"]["share"] <= 1
+        # A place is in the project most of it is of, whichever of its folders each conversation ran in.
+        mine = [where[i] for i, cl in zip(P["ids"], P["cluster"], strict=True) if cl == c["id"]]
+        most = Counter(project for project, _ in mine)
+        assert most[c["workspace"]["name"]] == max(most.values())
+        assert c["workspace"]["share"] == round(max(most.values()) / len(mine), 2)
+        assert (c["workspace"]["name"], c["workspace"]["path"]) in mine
+    assert sum(path.endswith("agent-1") for _, path in where.values()) == 1
 
     # Owner-scoped private atlas sees ONLY owner's sessions
     alice_atlas = get_atlas(idx, owner="alice")

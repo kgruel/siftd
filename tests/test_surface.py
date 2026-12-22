@@ -248,6 +248,7 @@ def test_ops_capture_erase_rebuild_ingest_tag_config(tmp_path: Path, monkeypatch
         annotations_applied=2,
         embedded_chunks=10,
         atlas_status="ready",
+        not_indexed={"commands": 2, "empty": 1},
     )
     monkeypatch.setattr(idx_rebuild, "rebuild_index", fake_rebuild)
     monkeypatch.setattr(idx_update, "update_index", fake_rebuild)
@@ -295,6 +296,9 @@ def test_ops_capture_erase_rebuild_ingest_tag_config(tmp_path: Path, monkeypatch
     assert reb_out["sessions_indexed"] == 5 and isinstance(reb_out["index_path"], str)
     ing_out = to_json(faceplate_call(cat, ops["ingest"], {"skip_capture": True}, source="json", caller=caller))
     assert ing_out["capture"] is None and ing_out["index"]["from_vault"] == 4
+    left_out = {"not_indexed": 3, "not_indexed_commands": 2, "not_indexed_empty": 1}
+    assert reb_out.items() >= left_out.items() and ing_out["index"].items() >= left_out.items()
+    assert "**not_indexed:** 3" in render.render_markdown(ing_out)
     ing_full = to_json(faceplate_call(cat, ops["ingest"], {}, source="json", caller=caller))
     assert ing_full["capture"]["captured"] == 1
 
@@ -1114,6 +1118,25 @@ def test_open_live_session_grows_with_its_log_and_answers_its_calls(tmp_path: Pa
     assert desk.sessions()["sessions"] == [] and desk.conversation(row["id"]) is None
 
 
+def test_a_script_s_run_is_titled_alike_live_and_archived_and_unanswered_only_once_it_is_over(tmp_path: Path) -> None:
+    """Claude Code marks a prompt given by a program as one nobody typed. It names the run all the same; and while the
+    run goes on, its answer may be on the way."""
+    log = tmp_path / "logs" / "proj" / "run-1.jsonl"
+    log.parent.mkdir(parents=True)
+    prompt = {"type": "user", "sessionId": "run-1", "timestamp": "2024-01-15T10:00:00Z", "promptSource": "sdk"}
+    log.write_text(json.dumps({**prompt, "message": {"role": "user", "content": "Review the diff"}}) + "\n")
+    vault = Vault(tmp_path / "vault", "laptop")
+    capture_vault.capture_source(vault, next(h for h in HARNESSES if h.name == "claude_code"), log, force=True)
+    index = tmp_path / "index.db"
+    idx_rebuild.rebuild_index(index_path=index, vault_dir=tmp_path / "vault", build_atlas=False)
+    desk = LiveDesk(LiveBoard(roots={"claude_code": [tmp_path / "logs"]}))
+    (row,) = desk.sessions()["sessions"]
+    running, archived = desk.conversation(row["id"]), idx_query.get_conversation_detail(index, row["id"])
+    assert running is not None and archived is not None
+    assert {row["title"], *(d["conversation"]["title"] for d in (running, archived))} == {"Review the diff"}
+    assert (running["conversation"]["tags"], archived["conversation"]["tags"]) == ([], ["siftd:unanswered"])
+
+
 def test_a_call_says_which_agent_it_sent_only_where_the_log_does(tmp_path: Path) -> None:
     """The page's key from a call to the agent opens what the log ties to it, and nothing guessed: the agent the call
     names in what it gave back, else the only one with the only such task. The archive and the log say the same."""
@@ -1132,8 +1155,9 @@ def test_a_call_says_which_agent_it_sent_only_where_the_log_does(tmp_path: Path)
         "twin": "Read it",  # No id; a1 is taken, so a3 is the only one left with it.
         "either": "Try it",  # Two agents have it, and nothing says which.
         "gone": "Drop it",  # Names an agent there is no log of.
+        "mute": "Wait",  # Names one with nothing in its log, which the archive leaves out.
     }
-    answers = {"named": "It is\nread.\nagentId: a1 (to go on)", "gone": "agentId: a9"}
+    answers = {"named": "It is\nread.\nagentId: a1 (to go on)", "gone": "agentId: a9", "mute": "agentId: a6"}
     sent = [{"type": "tool_use", "id": c, "name": "Task", "input": {"description": t}} for c, t in tasks.items()]
     given = [{"type": "tool_result", "tool_use_id": c, "content": a} for c, a in answers.items()]
     write(
@@ -1147,14 +1171,22 @@ def test_a_call_says_which_agent_it_sent_only_where_the_log_does(tmp_path: Path)
         log = logs / "S" / "subagents" / f"agent-{agent}.jsonl"
         write(log, {"role": "user", "content": "Go on."}, {**model, "content": "Done."}, agentId=agent)
         log.with_suffix(".meta.json").write_text(json.dumps({"agentType": "Explore", "description": task}))
+    write(
+        logs / "S" / "subagents" / "agent-a6.jsonl",
+        {"role": "user", "content": "<command-name>/clear</command-name>"},
+        agentId="a6",
+    )
 
     vault = Vault(tmp_path / "vault", "laptop")
     claude = next(h for h in HARNESSES if h.name == "claude_code")
     for log in logs.rglob("*.jsonl"):
         capture_vault.capture_source(vault, claude, log, force=True)
     index = tmp_path / "index.db"
-    idx_rebuild.rebuild_index(index_path=index, vault_dir=tmp_path / "vault", build_atlas=False, default_owner="alice")
-    ids = {a: session_id(session_ref("claude_code", f"S.{a}")) for a in (*agents, "a9")}
+    built = idx_rebuild.rebuild_index(
+        index_path=index, vault_dir=tmp_path / "vault", build_atlas=False, default_owner="alice"
+    )
+    assert (built.sessions_indexed, built.not_indexed) == (1 + len(agents), {"commands": 1})
+    ids = {a: session_id(session_ref("claude_code", f"S.{a}")) for a in (*agents, "a6", "a9")}
     parent = session_id(session_ref("claude_code", "S"))
 
     def told(detail: dict[str, Any] | None) -> dict[str, str | None]:
@@ -1162,12 +1194,12 @@ def test_a_call_says_which_agent_it_sent_only_where_the_log_does(tmp_path: Path)
         calls = [b for t in detail["conversation"]["turns"] for b in t["narrative"] if b["type"] == "tool_call"]
         return {c: b.get("agent_id") for c, b in zip(tasks, calls, strict=True)}
 
-    known = {"named": ids["a1"], "told": ids["a2"], "twin": ids["a3"], "either": None, "gone": None}
+    known = {"named": ids["a1"], "told": ids["a2"], "twin": ids["a3"], "either": None, "gone": None, "mute": None}
     asked: dict[str, Any] = {"include_tool_content": True}
     assert told(idx_query.get_conversation_detail(index, parent, **asked)) == known
     desk = LiveDesk(LiveBoard(roots={"claude_code": [tmp_path / "session-state"]}, look_every=0.0, walk_every=0.0))
     # A log says whom its call names, archived or not; the page looks for that one before it offers it.
-    assert told(desk.conversation(parent, **asked)) == {**known, "gone": ids["a9"]}
+    assert told(desk.conversation(parent, **asked)) == {**known, "gone": ids["a9"], "mute": ids["a6"]}
 
     with sqlite3.connect(index) as conn:
         conn.execute("UPDATE session_owners SET owner = 'bob' WHERE session_id = ?", (ids["a2"],))

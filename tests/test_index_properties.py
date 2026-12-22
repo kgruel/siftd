@@ -67,7 +67,8 @@ VAULT_OWNER = "carol"  # rebuild_index(default_owner=...): owns every session no
 LEGACY_OWNERS = ("alice", "bob")
 STRANGER = "mallory"  # owns nothing
 OWNERS_ASKED = (*LEGACY_OWNERS, VAULT_OWNER, STRANGER)
-WORKSPACES = ("/work/alpha", "/work/beta", "/work/gamma")
+# The last is a worktree of the first: two folders, one project.
+WORKSPACES = ("/work/alpha", "/work/beta", "/work/gamma", "/work/alpha/.claude/worktrees/w1")
 # Read and edited from any workspace, so sessions share them; one stands on two machines, one's name ends another's.
 FILES = ("/work/alpha/notes.md", "/Users/ada/Alpha/notes.md", "/work/alpha/old_notes.md", "/work/beta/notes.md.bak")
 # What a person writes for a file: names, folders before them, whole paths, folders, stars, and near misses.
@@ -1032,6 +1033,14 @@ def _assert_aggregates_scoped(index: Path, owner: str, mine: list[dict[str, Any]
     for path in WORKSPACES:
         detail = get_workspace_detail(index, workspace_id(path), owner=owner)
         assert (detail["sessions"] if detail is not None else 0) == per_workspace[path], path
+    projects = Counter(row["project"] for row in mine)
+    assert set(projects) <= {"alpha", "beta", "gamma"}
+    assert (stats["counts"]["projects"], stats["counts"]["workspaces"]) == (len(projects), len(per_workspace))
+    assert {p["name"]: p["conversation_count"] for p in stats["top_projects"]} == projects
+    called = {(row["workspace"], row["project"]) for row in mine}
+    assert {(w["path"], w["project"]) for w in list_workspaces(index, owner=owner)["workspaces"]} == called
+    if len(per_workspace) > len(projects):
+        event("two folders of one project")
     economy = get_stats_economy(index, owner=owner)
     assert economy["conversations"] == len(mine)
     assert {t["tag"] for t in economy["tool_tags"]} == tool_tags
@@ -1227,6 +1236,16 @@ def test_search_consistency(case: tuple[Corpus, str, int, dict[str, str]]) -> No
             assert found == set(ids(index, search=q))
         else:
             assert set(ids(index, search=q)) <= found <= {i for t in terms for i in ids(index, search=t)}
+
+        called = {row["id"]: (row["workspace"], row["project"]) for row in listing(index)}
+        for h in [*every, *(c["conversation"] | c for c in hits(index, q, view="chunks"))]:
+            assert (h["workspace"], h["project"]) == called[h["conversation_id"]]
+        for i, (_, project) in called.items():
+            detail = get_conversation_detail(index, i)
+            assert detail is not None and detail["conversation"]["project"] == project
+            told_by = next(b["event_id"] for b in detail["conversation"]["turns"][0]["narrative"] if b.get("event_id"))
+            event_told = get_event_detail(index, told_by)
+            assert event_told is not None and event_told["conversation"]["project"] == project
 
         listed = ids(index, search=q)
         passages = hits(index, q, view="passages", ids=ids(index))

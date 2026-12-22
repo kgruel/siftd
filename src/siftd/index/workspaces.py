@@ -47,9 +47,9 @@ def project_names(remotes: Mapping[str, str | None]) -> dict[str, str]:
             return name(shelf[1])
         if dashed and len(homes := {name(home) for home in spelled.get(dashed[1], ())}) == 1:
             return homes.pop()
-        folders, remote = path.strip("/").split("/"), _remote_name(remotes.get(path))
+        folders, remote = [f for f in path.split("/") if f] or ["/"], _remote_name(remotes.get(path))
         if remote in folders:
-            return remote or path
+            return remote
         if shelf and "/" in shelf[2]:
             return shelf[2].split("/")[0]
         return remote if remote and (shelf or dashed) else folders[-1]

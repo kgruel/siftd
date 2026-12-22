@@ -773,14 +773,15 @@ def projects_of(index_path: Path, folders: Iterable[str]) -> dict[str, str]:
     """What the project of each folder is called, by all the archive knows of folders; by their paths alone while
     there is no archive to ask. For sessions that are running and may not be in it yet."""
 
-    def known(conn: sqlite3.Connection) -> dict[str, Any]:
-        return {str(r["path"]): r["git_remote"] for r in conn.execute("SELECT path, git_remote FROM workspaces")}
-
     asked = {folder: normalize_workspace_path(folder) for folder in folders}
-    remotes: dict[str, Any] = {}
-    with contextlib.suppress(IndexUnavailableError, IndexBusyError):
-        remotes = _summed(index_path, ("folders",), known)
-    names = project_names({**dict.fromkeys(asked.values()), **remotes})
+
+    def named(conn: sqlite3.Connection) -> dict[str, Any]:
+        known = {str(r["path"]): r["git_remote"] for r in conn.execute("SELECT path, git_remote FROM workspaces")}
+        return project_names({**dict.fromkeys(asked.values()), **known})
+
+    names = project_names(dict.fromkeys(asked.values()))
+    with contextlib.suppress(IndexUnavailableError, IndexBusyError):  # A page asks every few seconds: name them once.
+        names = _summed(index_path, ("projects", *sorted(asked.values())), named)
     return {folder: names[path] for folder, path in asked.items()}
 
 

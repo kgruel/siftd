@@ -630,6 +630,7 @@ def test_board_gives_two_askers_at_once_one_look(tmp_path: Path) -> None:
 _LINES = st.sampled_from(
     [
         _asks("fix it"),
+        _asks("review it", promptSource="sdk"),
         _says("Working on it.", stop="tool_use"),
         _calls("Bash", {"command": "make"}),
         _returns(),
