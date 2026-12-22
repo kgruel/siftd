@@ -1,6 +1,6 @@
 // What a bay shows of its catch: how many, how dear, whose, and what the readout over it says.
 import { afterAll, describe as group, expect, test } from 'bun:test';
-import { BAY_BEADS, BAY_TOP, PLATE_SLIDE, READ_H } from '../lib/table';
+import { BAY_BEADS, BAY_TOP, PLATE_LINE, PLATE_SLIDE, READ_H } from '../lib/table';
 import { DRAFT, targetsFor, type Targets } from '../lib/field/store';
 import { crestAt } from '../lib/field/strata';
 import { monoWidth } from '../lib/type';
@@ -123,11 +123,11 @@ group('a bay\'s readout', () => {
     let read = 0;
     for (const cost of [(i: number) => 400 / (i + 1), (i: number) => 9000 * noise(i), (i: number) => (i % 3 ? null : 0.4 * noise(i))]) {
       seed(900, cost);
-      for (const arrange of ['when', 'plate']) for (const width of [1440, 900]) for (const stack of ['by:openai', 'in:ws1|-in:ws2', '-in:ws1|in:ws2|via:codex', '-on:2026-11-24..2026-11-28|by:google']) {
+      for (const arrange of ['when', 'plate']) for (const width of [1440, 900]) for (const stack of ['by:openai', 'in:ws1|-in:ws2', '-in:ws1|in:ws2|via:codex', '-on:2026-11-24..2026-11-28|by:google', 'in:=ws1|-model:=a-name-of-two-lines']) {
         const s = await sieve({ stack, arrange, width }), t = targetsFor(s.fieldSeq)!;
         s.meshes.filter((m) => m.readout !== '').forEach((m) => {
           const bay = t.bays[m.n - 1]!, x0 = bay.x0 + 2, box = { x0, x1: x0 + monoWidth(m.readout, 10, 0.4) + 14 * m.readLabs.length, y0: m.readY, y1: m.readY + READ_H }, says = [arrange, width, stack, m.n];
-          expect([...says, box.x1 <= bay.x1 + 1, box.y0 >= BAY_TOP + 2, box.y1 <= bay.floor]).toEqual([...says, true, true, true]);
+          expect([...says, box.x1 <= bay.x1 + 1, box.y0 >= BAY_TOP + 2 + (m.plate.includes('\n') ? PLATE_LINE : 0), box.y1 <= bay.floor]).toEqual([...says, true, true, true]);
           // Its letters and marks are 10 px in a line of 14; by WHEN a jewel at the wire may come 1 px over their foot.
           expect([...says, all(t).filter((i) => t.bay[i] === m.n - 1 && !isMerged(t, i) && meet(boxOf(t, i), { ...box, y1: box.y1 - 3 }))]).toEqual([...says, []]);
           read++;

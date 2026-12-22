@@ -4,8 +4,8 @@ import { alikeIn, projectsAmong, type Alike } from './columns';
 import { folderOf } from './folders';
 import { nearTo, passagesOf, soughtBy, type Near } from './search';
 import { askNames, namesLanded, namesNoFile, namesNow, ofFile, touchLines, whyUntouched } from './touched';
-import { ASIDE_SAID, NAMING, answers, asksAside, asksFor, describe, exactly, dowOf, markOf, parseDays, parseMesh, passes, spanAt, splitDraft, taggedAside, valueSaid, type MeshSpec } from './mesh';
-import { SCREEN, harnessKey, harnessName, hopperOf, layoutTable, sizer, unitWidth } from './table';
+import { ASIDE_SAID, NAMING, answers, asksAside, asksFor, describe, exactly, dowOf, markOf, parseDays, parseMesh, passes, spanAt, splitDraft, taggedAside, tagSaid, valueSaid, type MeshSpec } from './mesh';
+import { LIST_HEAD, NOTE_LINE, PLATE_LINE, SCREEN, harnessKey, harnessName, hopperOf, layoutTable, sizer, unitWidth } from './table';
 import { compact, dollars, group, plural, shortWhen } from './format';
 import { drawLane } from './live';
 import { OPEN_BELOW, idsRound, keepPassages, layList, threadsOf, toRow, type Row } from './list';
@@ -97,7 +97,7 @@ export const grade = (pass: number, arriving: number) => {
 };
 
 /** What a `~` mesh's plate says before and after the server has been asked. */
-export const NEAR_DRAFT = 'Return to search by meaning';
+export const NEAR_DRAFT = 'Return to search';
 export const NEAR_WORDS = 'by words: no meaning index here';
 
 /**
@@ -118,13 +118,33 @@ export function plateOf(spec: MeshSpec, note: { draft?: boolean; words?: boolean
   return plate;
 }
 
-/** What a bay's plate has room for, in letters. */
+/** What the widest bay's plate has room for on a line, in letters. */
 const PLATE = 11;
-/** A file's name as a plate says it: whole when it fits, else its last part, which is what tells it apart (`…/corpus.ts`). */
+/** The same for a bay `unit` px wide: its insets, border and padding are 32 (UNIT_MAX), and the name is Martian Mono 12. */
+export const plateRoom = (unit: number): number => Math.floor((unit - 32) / (MONO_EM * 12));
+/** After a separator, and before what follows it: where a name may go to a second line. */
+const JOINTS = /[^\s\-_./:,=]+[\s\-_./:,=]*|[\s\-_./:,=]+/g;
+/**
+ * A name as a plate sets it, on a line of `room` letters or on two. It goes to the second at a separator, and is cut
+ * only when two will not hold it: at its end, or, with no separator in reach, in the middle, since names that begin
+ * alike end apart (`claude-opus-5`, `claude-opus-5-5`).
+ */
+export function plateLines(value: string, room: number): string[] {
+  if (value.length <= room) return [value];
+  const cut = (text: string) => (text.length <= room ? text : `${text.slice(0, Math.max(1, room - 1)).trimEnd()}…`);
+  const parts = value.match(JOINTS) ?? [];
+  let first = '';
+  for (const part of parts) { if ((first + part).trimEnd().length > room) break; first += part; }
+  if (first !== '') return [first.trimEnd(), cut(value.slice(first.length))];
+  let last = '';
+  for (const part of parts.slice(1).reverse()) { if ((part + last).length > room - 1) break; last = part + last; }
+  return last === '' ? [cut(value)] : [cut(value), `…${last}`];
+}
+/** A file's name as a plate says it: whole when it fits its two lines, else its last part, which is what tells it apart (`…/corpus.ts`). */
 export function fileSaid(value: string): string {
   if (value === '') return '…';
   const last = value.replace(/\/$/, '').split('/').pop()!;
-  return value.length <= PLATE || last === value ? value : `…/${last}${value.endsWith('/') ? '/' : ''}`;
+  return last === value || !plateLines(value, PLATE).join('').includes('…') ? value : `…/${last}${value.endsWith('/') ? '/' : ''}`;
 }
 
 /** How tall the list's rows stand: dense among more than twelve, taller among five to twelve, slabs among a handful. */
@@ -158,7 +178,7 @@ export function whyHeld(spec: MeshSpec, c: Conversation, offset: number, scores?
     case 'via': return harnessName(c.harness);
     case 'by': return vendorMark(c.vendor).name;
     case 'model': return c.model;
-    case 'tag': return c.tags.length === 0 ? 'no tag' : c.tags.join(', ');
+    case 'tag': return c.tags.length === 0 ? 'no tag' : c.tags.map(tagSaid).join(', ');
     case 'when': return c.at === 0 ? 'no date' : spanAt('day', c.at, offset).name;
     case 'on': return c.at === 0 ? 'no date' : spec.key.includes('T') ? `${spanAt('day', c.at, offset).name} ${hhmm(c.at, offset)}` : spanAt('day', c.at, offset).name;
     case 'cost': return c.cost === null ? 'unpriced' : dollars(c.cost);
@@ -505,22 +525,34 @@ export const sift: Sources['sift'] = ([stack, draft, tray, arrange, openId, bega
   }));
 
   const trayOut = tray.trim() !== '' && tokens.indexOf(tray.trim()) >= 0 && !reading;
+  const plates = specs.map((spec, m) => plateOf(spec, { draft: m === typing, words: near[m]?.words }));
+  // One that went by words says so under its plate, which has the meaning alone.
+  const byWords = (m: number) => near[m]?.words === true;
+  const plated = plates.map((plate, m) => {
+    const value = byWords(m) ? (specs[m] as { value: string }).value : plate.value;
+    const lines = plateLines(value, plateRoom(unit));
+    // Where a path is cut, its last name is what is wanted of it.
+    return ofFile(specs[m]) && lines.join('').includes('…') ? plateLines(value.slice(value.lastIndexOf('/', value.length - 2) + 1), plateRoom(unit)) : lines;
+  });
+  const stateOf = specs.map((spec, m) => (failed[m] ? 'error' : asking[m] ? 'wait' : spec.kind === 'text' && spec.odd ? 'odd' : spec.kind === 'near' && splitDraft(spec.value).length > 1 ? 'within' : byWords(m) ? 'words' : ofFile(spec) && spec.value !== '' && s.found[m]!.size === 0 ? 'nofile' : 'ok'));
   const table = layoutTable({
     width, height, drafting, items: all, total, band, openId, arrange, offset, epoch, sizeOf: facts.sizeOf,
     specs, ...laidAs({ stack, draft }), whole: laidAs(s.whole), tray: trayOut, route: s.next,
-    readW: reads.slice(0, committed).map(readoutWidth),
+    readW: reads.slice(0, committed).map(readoutWidth), 
+    drops: plated.map((lines, m) => (lines.length - 1) * PLATE_LINE + (stateOf[m] === 'odd' || stateOf[m] === 'within' ? NOTE_LINE : 0)),
   });
 
   let arriving = all.length;
   const meshes: Mesh[] = specs.map((spec, m) => {
     const pass = arriving - held[m]!;
-    const plate = plateOf(spec, { draft: m === typing, words: near[m]?.words });
+    const plate = plates[m]!;
     const read = reads[m]!;
     const mesh: Mesh = {
       key: tokens[m]!,
       n: m + 1,
       kind: plate.kind,
       value: plate.value,
+      plate: plated[m]!.join('\n'),
       mark: markOf(spec, facts.harnesses, facts.vendors),
       asks: asksFor(spec, plate.value, tokens[m]!),
       held: held[m]!,
@@ -528,7 +560,7 @@ export const sift: Sources['sift'] = ([stack, draft, tray, arrange, openId, bega
       grade: grade(pass, arriving),
       slot: m === typing,
       drafted: m >= committed,
-      state: failed[m] ? 'error' : asking[m] ? 'wait' : spec.kind === 'text' && spec.odd ? 'odd' : spec.kind === 'near' && splitDraft(spec.value).length > 1 ? 'within' : ofFile(spec) && spec.value !== '' && s.found[m]!.size === 0 ? 'nofile' : 'ok',
+      state: stateOf[m]!,
       x: table.meshX[m]!,
       readout: m < committed && !asking[m] ? read.readout : '',
       readLabs: m < committed && !asking[m] ? read.readLabs : [],
@@ -541,7 +573,7 @@ export const sift: Sources['sift'] = ([stack, draft, tray, arrange, openId, bega
   });
   if (!drafting) {
     meshes.push({
-      key: '', n: committed + 1, kind: '', value: '', mark: '', asks: '', held: 0, pass: kept.length,
+      key: '', n: committed + 1, kind: '', value: '', plate: '', mark: '', asks: '', held: 0, pass: kept.length,
       grade: grade(kept.length, kept.length), slot: true, drafted: false, state: 'ok', x: table.meshX[committed]!,
       readout: '', readLabs: [], readY: 0, heldSaid: '', liftNote: 'Remove it',
     });
@@ -556,16 +588,17 @@ export const sift: Sources['sift'] = ([stack, draft, tray, arrange, openId, bega
   const last = soughtBy(s.whole.stack, s.whole.draft).pop(), quoted = soughtOf(last);
   // What was done to a file came with the answer, so the rows stand at their height from the first.
   if (ofFile(last)) keepPassages(quoted, touchLines(last, all));
-  const threads = threadsOf(s, s.best?.rank);
+  const threads = threadsOf(s, s.best?.rank), unscored = lastNear === null ? '' : '–';
   const stands = level(reading, kept.length);
   const list = layList(threads, {
     kind: stands === 'rail' ? 'rail' : stands !== 'rows' ? 'whole' : 'pan', wide: table.geo.wide,
     folds, few: kept.length <= OPEN_BELOW, openId, began, sought: quoted, epoch, offset,
-    width: table.geo.width, port: table.geo.height - (!table.geo.wide ? table.geo.stripH + 8 : table.geo.listY),
+    width: table.geo.width, port: table.geo.height - (!table.geo.wide ? table.geo.stripH + 8 : table.geo.listY + (reading ? 0 : LIST_HEAD)),
     scoreOf: (c) => {
       const score = lastNear?.scores.get(c.id);
-      return score === undefined ? '' : `${lastNear!.words ? 'word match' : 'near'}, ${score.toFixed(2)}`;
+      return score === undefined ? unscored : `${lastNear!.words ? 'word match' : 'near'}, ${score.toFixed(2)}`;
     },
+    unscored,
   });
 
   const t = tray.trim();
@@ -582,10 +615,10 @@ export const sift: Sources['sift'] = ([stack, draft, tray, arrange, openId, bega
   const trayPlate = trayAt >= 0 ? plateOf(specs[trayAt]!) : { kind: '', value: '' };
   const trayHeld = trayAt >= 0 ? held[trayAt]! : 0;
 
-  // Nothing got through a word: the meshes beside it that would let something through, were one of them lifted.
-  const words = kept.length > 0 ? [] : specs.flatMap((spec, m) => (spec.kind === 'text' && !spec.negate ? [m] : []));
-  const without = meshes.flatMap(({ key: token, kind, value, mark }, m): Hint[] =>
-    (m < committed && routes[m]!.pan > 0 && words.some((w) => w !== m) ? [{ token, kind, value, mark, count: routes[m]!.pan }] : []));
+  // Nothing got through: the standing meshes that would let something through, were one of them lifted.
+  const worded = kept.length === 0 && specs.some((spec) => spec.kind === 'text' && !spec.negate);
+  const without = kept.length > 0 ? [] : meshes.flatMap(({ key: token, kind, value, mark }, m): Hint[] =>
+    (m < committed && routes[m]!.pan > 0 ? [{ token, kind, value, mark, count: routes[m]!.pan }] : []));
 
   const tally = tallyOf(kept), opened = conversationNow(openId);
   const via = sharesFrom(tally.via, kept.length, 'via', inStack), by = sharesFrom(tally.by, kept.length, 'by', inStack);
@@ -619,7 +652,7 @@ export const sift: Sources['sift'] = ([stack, draft, tray, arrange, openId, bega
     tallyWorkspaces: tally.workspaces,
     span: kept.length === 0 ? '' : `${shortWhen(kept[kept.length - 1]!.at, epoch, offset)} – ${shortWhen(kept[0]!.at, epoch, offset)}`,
     hints: drafting ? offeredFor(tokens[typing]!, all, facts.parents, offset, (i) => band[i]! >= typing, (i) => band[i] === SET_ASIDE && s.next[i]! >= typing) : [],
-    worded: words.length > 0,
+    worded,
     without: without.sort((a, b) => a.count - b.count).slice(0, WITHOUT),
     trayOf: trayAt >= 0 ? tokens[trayAt]! : '',
     trayKind: trayPlate.kind,

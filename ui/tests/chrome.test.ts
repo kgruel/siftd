@@ -3,7 +3,8 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { contractBlock } from './fixtures';
 import { group as groupCount } from '../lib/format';
-import { BAR, BAR_NARROW } from '../lib/table';
+import { NAMING } from '../lib/mesh';
+import { BAR, BAR_NARROW, LIST_HEAD } from '../lib/table';
 
 const UI = join(import.meta.dir, '..');
 const read = (p: string) => readFileSync(join(UI, p), 'utf8');
@@ -200,11 +201,11 @@ group('the chrome\'s material', () => {
     }
   });
 
-  test('a nameplate is a riveted plate, pyrite while its tray is out; a draft\'s is dashed and has no rivets yet; the tray\'s front is under a pyrite rule', () => {
+  test('a nameplate is a riveted plate, latched like any key while its tray is out; a draft\'s is dashed and has no rivets yet', () => {
     expect(block(parts, 'Rivets').match(/width=2 height=2/g)?.length).toBe(4);
-    expect(app).toContain('Rivets(tone=(tray == m.key ? "kept" : "ink.faint"))');
+    expect(app).toContain('Rivets(tone=(tray == m.key ? "key.on.ink" : "ink.faint"))');
+    expect(app).toContain('background-color=(tray == m.key ? "key.on" : "raised")');
     expect(app).toContain('border="1.5px dashed var(--kept.ink)" border-radius=2 aria-label="Add a filter" testId=(m.slot ? "slot-plate" : `draft-${m.n}-plate`)');
-    expect(block(app, 'TrayFront')).toContain('box-shadow="inset 3px 0 0 var(--kept)"');
     expect(block(app, 'TrayFront')).not.toContain('Rivets(');
   });
 
@@ -234,9 +235,68 @@ group('the list\'s edges', () => {
     expect(nothing[0]).toContain('text "Nothing got through." class=Display');
   });
 
+  test('each column\'s name has the box its column has in a dense row, in the same order and with the same room', () => {
+    /** The columns of a block, each as its box, its alignment and the conditions on `room` it stands under. */
+    const columns = (src: string) => {
+      const under: [number, string][] = [], out: string[] = [];
+      for (const line of src.split('\n')) {
+        const depth = line.search(/\S/), said = line.trim();
+        if (said === '') continue;
+        while (under.length > 0 && under.at(-1)![0] >= depth) under.pop();
+        const when = said.match(/^(?:if|else if) .*?(room (?:>=|==) \d)/);
+        if (when) under.push([depth, when[1]!]);
+        const box = said.match(/flex="0 0 ([\d.]+rem)"/);
+        if (box) out.push([box[1], /text-align="right"/.test(said) ? 'right' : 'left', ...under.map(([, w]) => w)].join(' '));
+      }
+      return out;
+    };
+    const row = block(parts, 'RowLine'), dense = row.slice(row.lastIndexOf('\n', row.indexOf('if wide and level == "rows" and room >= 0')), row.indexOf('text r.when class=Fact')).split('\n');
+    // With no head over it (the assay's rows) a count of turns says so itself, in a wider box; and an unpriced cost has the priced one's.
+    const alone = dense.findIndex((line) => line.includes('else if room == 2')), unpriced = dense.findIndex((line) => line.includes('if r.cost == ""'));
+    const cells = columns(dense.filter((_, i) => ![alone, alone + 1, unpriced, unpriced + 1].includes(i)).join('\n'));
+    const names = columns(block(parts, 'ListHead'));
+    expect(names).toEqual([...cells, '5.25rem right']);
+    expect(names).toHaveLength(7);
+    expect([dense[unpriced + 1], dense[unpriced + 3]].map((line) => columns(line!))).toEqual([['4rem right'], ['4rem right']]);
+    expect(row).toContain('flex=(level == "rail" ? "none" : wide ? "0 0 5.25rem" : "none")');
+    expect(parts).toContain(`fn listHead(): number = ${LIST_HEAD}\n`);
+  });
+
+  test('the list\'s head is a caption: of all it says only its keys are boxed, and none of its words is in their stamp', () => {
+    const head = block(parts, 'ListHead');
+    expect(head).not.toMatch(/class=(Stamp|Tag|Key)\b|appearance=|cursor=/);
+    expect([...head.matchAll(/\bKey\w+\(/g)].map(([k]) => k)).toEqual(['KeySwitch(', 'KeySwitch(']);
+    expect(block(app, 'PanHead')).not.toContain('tid="order-');
+  });
+
   test('the pan\'s head takes only what it uses (the faces are the bar\'s)', () => {
     expect(block(app, 'PanHead')).not.toMatch(/panHref|assayHref/);
     expect(app).not.toMatch(/PanHead\([^\n]*Href=/);
+  });
+});
+
+group('the help', () => {
+  const help = app.slice(app.indexOf('\ncomponent Legend\n'), app.indexOf('\ncomponent HelpGroup\n'));
+  test('says every kind of filter there is, once, and every key', () => {
+    const written = [...help.matchAll(/write="((?:[^"\\]|\\.)*)"/g)].map((m) => m[1]!).join('  ');
+    const kinds = new Map<string, string[]>();
+    for (const [name, kind] of Object.entries(NAMING)) kinds.set(kind, [...(kinds.get(kind) ?? []), name]);
+    for (const [kind, names] of [...kinds, ...['is', 'has', 'on', 'at', 'dow', 'file', 'wrote', 'tokens', 'turns'].map((k): [string, string[]] => [k, [k]])]) expect([kind, names.some((name) => written.includes(`${name}:`))]).toEqual([kind, true]);
+    const keys = [...help.matchAll(/keys="([^"]+)"/g)].flatMap((m) => m[1]!.split(' '));
+    for (const key of ['/', '?', 'esc', 'return', 'tab', 'backspace', 'up', 'down', 'left', 'right', 'pgup', 'pgdn', 'g', 'j', 'k', 'n', 'r', 'c', 'x', '[', ']', '+', '-', '0', 'shift', 'space']) expect([key, keys.includes(key)]).toEqual([key, true]);
+  });
+
+  test('has the keys beside what you can write on a wide window, not under it', () => {
+    expect(help).toMatch(/\n      view display="flex" flex-direction=\(wide \? "row" : "column"\)[^\n]*\n        view [^\n]*testId="legend-write"/);
+    expect(help).toMatch(/\n        column gap=18 flex=\(wide \? "0 0 \d+px" : "none"\)[^\n]*testId="legend-keys"/);
+  });
+});
+
+group('gold', () => {
+  test('is for what is kept and what waits: a caption, an open key and a key that is on have none', () => {
+    for (const name of ['PanTally', 'PanHead', 'ListHead', 'ShareLine', 'TrayFront', 'Legend', 'HelpGroup', 'Nothing']) expect([name, /kept\.(ink|wash)|"kept"|--kept/.test(block(name === 'ListHead' ? parts : app, name))]).toEqual([name, false]);
+    for (const name of ['KeyOpen', 'KeySwitch', 'KeyLink']) expect([name, /kept/.test(block(parts, name))]).toEqual([name, false]);
+    expect(block(parts, 'LoupeCard')).not.toContain('color="kept.ink"');
   });
 });
 

@@ -38,14 +38,15 @@ export function clock(ms: number, offsetMinutes: number): string {
   return `${two(d.getUTCHours())}:${two(d.getUTCMinutes())}`;
 }
 
-/** Today "14:32", this week "Fri 14:32", this year "27 Nov", older "27 Nov 25". */
+/** Today "14:32", this week "Fri 14:32"; else "27 Nov" for the last one there was, and "27 Nov 2025" for any before. */
 export function shortWhen(ms: number, now: number, offsetMinutes: number): string {
   if (!ms) return '';
   const d = local(ms, offsetMinutes), today = local(now, offsetMinutes);
   if (dayKey(ms, offsetMinutes) === dayKey(now, offsetMinutes)) return clock(ms, offsetMinutes);
   if (now - ms < 6 * DAY && ms <= now) return `${DAYS[d.getUTCDay()]} ${clock(ms, offsetMinutes)}`;
   const date = `${d.getUTCDate()} ${MONTHS[d.getUTCMonth()]}`;
-  return d.getUTCFullYear() === today.getUTCFullYear() ? date : `${date} ${two(d.getUTCFullYear() % 100)}`;
+  const yearDay = (t: Date) => 100 * t.getUTCMonth() + t.getUTCDate(), years = today.getUTCFullYear() - d.getUTCFullYear();
+  return years === 0 || (years === 1 && yearDay(d) > yearDay(today)) ? date : `${date} ${d.getUTCFullYear()}`;
 }
 
 /** "Fri 27 Nov 2026, 23:48" for a transcript's header. */
