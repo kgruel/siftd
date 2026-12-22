@@ -1061,7 +1061,7 @@ on 21,094 conversations (20,440 since siftd leaves out the empty ones) and in he
 | A letter typed / the sift it settles into | 3.9, 37 ms (the same) | 16 ms |
 | Scrolling at 90 px a frame | 13 ms a frame (the same) | |
 | A look at the board that brings nothing new | 0 DOM changes | 0 |
-| `app.js`, `gzip -9` of `./dev ui`'s | 527,567 B | |
+| `app.js`, `gzip -9` of `./dev ui`'s | 596,460 B | |
 
 The aims missed are the pointer move, the sift behind a letter, and siftd's answer when it has
 kept none. The pointer move is no longer the list's doing: what is left is the loupe's card and
