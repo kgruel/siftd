@@ -735,6 +735,8 @@ shape Assay
   weekdays: Spot[]
   // 3. On what.
   projects: Named[]
+  // How many of them are projects: a conversation in no folder is a line, and not one.
+  projectCount: number
   models: Named[]
   harnesses: Named[]
   tags: Named[]

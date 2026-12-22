@@ -116,7 +116,9 @@ test('counting by another thing changes every list, the calendar, the hours and 
   expect([cost, tokens, count].map((a) => a.whenFacts.find((f) => f.label === 'busiest hour')!.value)).toEqual(['13:00', '14:00', '13:00']);
 });
 
-test('a line filters to what it counts: its filter keeps the conversations behind it, and no other', () => {
+// A filter matches part of a name (lib/mesh.ts), so a name that holds another's keeps that one's too: `model:claude-opus-5`
+// is claude-opus-5-5 as well. No name here is part of another.
+test('a line filters to what it counts, where no name is part of another: its filter keeps the conversations behind it, and no other', () => {
   const list = [...kept, ...BARE.map((c) => ({ ...c, name: 'bench', model: 'local-1', vendor: 'unknown', harness: 'pi_agent' }))];
   const keeps = (token: string) => { const spec = parseMesh(token); return list.filter((c) => passes(spec, c, EPOCH, OFFSET, null)); };
   let lines = 0;
@@ -142,6 +144,11 @@ test('a line filters to what it counts: its filter keeps the conversations behin
   expect(lines).toBeGreaterThan(20);
 });
 
+test('a project goes by the name the server gave it, whatever its folders; one in no folder is a line and not a project', () => {
+  const a = run('count', '', [conv({ name: 'siftd', workspace: '/home/ada/.subtask/workspaces/-home-ada-siftd--7' }), conv({ name: 'siftd', workspace: '/home/ada/code/siftd/ui' }), conv({ name: 'web', workspace: '/w/web' }), conv({ name: 'unknown', workspace: '' })]);
+  expect([a.projectCount, a.projects.map((p) => [p.name, p.count])]).toEqual([2, [['siftd', '2'], ['unknown', '1'], ['web', '1']]]);
+});
+
 test('a tag siftd put on is not one of the person’s, and a project says the model with the most of it', () => {
   const a = run();
   expect(a.tags.map((l) => l.name)).toEqual(['review', 'fix']);
@@ -150,12 +157,12 @@ test('a tag siftd put on is not one of the person’s, and a project says the mo
   expect(a.models.find((m) => m.name === gem.model)).toMatchObject({ cost: '–', of: '0%', share: 0, said: 'Gemini 4 Neon (High): no known price, 1 conversation. Filter by it.' });
 });
 
-const ASIDE = [conv({ at: at(11, 9), tokens: 1000, cost: 0.02, tags: ['siftd:warmup'] }), conv({ at: at(11, 9), tokens: 1000, cost: 0.03, tags: ['siftd:warmup'] }), conv({ at: at(11, 10), tokens: 500, cost: null, usage: usageOf(500, null), tags: ['siftd:unanswered', 'fix'] })];
+const ASIDE = [conv({ at: at(11, 9), tokens: 1000, cost: 0.02, tags: ['siftd:warmup'] }), conv({ at: at(11, 9), tokens: 1000, cost: 0.03, tags: ['siftd:warmup'] }), conv({ at: at(11, 10), tokens: 500, cost: null, usage: usageOf(500, null), tags: ['siftd:unanswered', 'fix'] }), conv({ at: at(11, 10), tokens: 700, cost: 0.4, tags: ['siftd:suggestion'] })];
 
 test('what siftd set aside is not counted anywhere, and one line says how many and what they cost', () => {
   const a = run('cost', '', [...kept, ...ASIDE]), without = run();
-  expect(a.asideSaid).toBe('3 set aside and not counted, $0.05 at API prices');
-  expect(a.aside).toEqual([{ label: 'warm-ups', value: '2', token: 'tag:siftd:warmup' }, { label: 'never answered', value: '1', token: 'tag:siftd:unanswered' }]);
+  expect(a.asideSaid).toBe('4 set aside and not counted, $0.45 at API prices');
+  expect(a.aside).toEqual([{ label: 'warm-ups', value: '2', token: 'tag:siftd:warmup' }, { label: 'guess at your next prompt', value: '1', token: 'tag:siftd:suggestion' }, { label: 'never answered', value: '1', token: 'tag:siftd:unanswered' }]);
   const { seq: _a, aside: _b, asideSaid: _c, ...rest } = a, { seq: _d, aside: _e, asideSaid: _f, ...same } = without;
   expect(rest).toEqual(same);
   expect([without.asideSaid, without.aside]).toEqual(['', []]);
@@ -170,7 +177,7 @@ test('a filter that asks for what is set aside counts it; one that turns it over
   expect(counted('tag:fix')).toBe(kept.length);
   // Everything a filter keeps may be set aside: then the page counts none and still says so.
   const all = run('cost', '7d', ASIDE);
-  expect([all.count, all.aside.length]).toEqual([0, 2]);
+  expect([all.count, all.aside.length]).toEqual([0, 3]);
 });
 
 test('the tools: those with the most failures first, one over twice the usual rate said to be', () => {

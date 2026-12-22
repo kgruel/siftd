@@ -244,12 +244,12 @@ component AssayBody
             Section(title="On what", id="what", crop=assay.crop, lead=false)
               text "Press a name to filter by it: the page then counts that alone." class=Say
               column gap=0 id="projects" testId="projects"
-                ProjectHead(n=assay.projects.length, weigh=assay.weigh, wide=wide, thin=thin)
+                ProjectHead(n=assay.projectCount, weigh=assay.weigh, wide=wide, thin=thin)
                 for r in (allProjects ? assay.projects : assay.projects.slice(0, 12)) key=r.key
                   ProjectLine(r=r, weigh=assay.weigh, wide=wide, thin=thin, pick=pick)
                 if not allProjects and assay.projects.length > 12
                   button press=showProjects class=Key align-self="flex-start" margin="12px 0 0" testId="projects-all"
-                    text `all ${assay.projects.length}`
+                    text `all ${assay.projectCount}`
               row column-gap=44 row-gap=26 flex-wrap="wrap" align-items="flex-start" padding="14px 0 0"
                 PartList(title="models", rows=assay.models, weigh=assay.weigh, thin=thin, pick=pick, id="models")
                 PartList(title="harnesses", rows=assay.harnesses, weigh=assay.weigh, thin=thin, pick=pick, id="harnesses")

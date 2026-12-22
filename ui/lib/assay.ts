@@ -106,9 +106,10 @@ export function measures(width: number): Measures {
   return { wide, fullW, figW: fullW - 2 * SLAB_BORDER - 2 * CROP };
 }
 
-/** The tags siftd puts on what it sets aside: the page counts the rest, and says what these are and cost. */
+/** The tags siftd puts on what it sets aside, one a conversation at most: the page counts the rest, and says what these are and cost. */
 const ASIDE: readonly { tag: string; one: string; many: string }[] = [
   { tag: 'siftd:warmup', one: 'warm-up', many: 'warm-ups' },
+  { tag: 'siftd:suggestion', one: 'guess at your next prompt', many: 'guesses at your next prompt' },
   { tag: 'siftd:unanswered', one: 'never answered', many: 'never answered' },
 ];
 
@@ -121,10 +122,10 @@ export function setAside(sift: readonly Conversation[], stack: string): { kept: 
   return { kept: aside.length === 0 ? sift : sift.filter((c) => !isAside(c)), aside };
 }
 
-/** How many are set aside and what they cost, and how many of each kind: the first of its tags is the kind of one with both. */
+/** How many are set aside and what they cost, and how many of each kind. */
 function asideOf(aside: readonly Conversation[]): Pick<Assay, 'aside' | 'asideSaid'> {
   const priced = aside.filter((c) => c.cost !== null);
-  const kinds = ASIDE.map((a) => ({ ...a, n: aside.filter((c) => ASIDE.find(({ tag }) => c.tags.includes(tag)) === a).length })).filter((k) => k.n > 0);
+  const kinds = ASIDE.map((a) => ({ ...a, n: aside.filter((c) => c.tags.includes(a.tag)).length })).filter((k) => k.n > 0);
   return {
     asideSaid: aside.length === 0 ? '' : `${thousands(aside.length)} set aside and not counted${priced.length === 0 ? '' : `, ${dollars(sum(priced.map((c) => c.cost!)))} at API prices`}`,
     aside: kinds.map(({ tag, one, many, n }) => ({ label: n === 1 ? one : many, value: thousands(n), token: `tag:${tag}` })),
@@ -530,6 +531,7 @@ export function assayOf(kept: readonly Conversation[], opts: Options): Assay {
     ...hourSpots(dial, weigh),
 
     projects: projectsOf(kept, weigh, offset),
+    projectCount: new Set(kept.filter((c) => c.workspace !== '').map((c) => c.name)).size,
     models: modelsOf(kept, weigh),
     harnesses: harnessesOf(kept, weigh),
     tags: tagsOf(kept, weigh),
