@@ -891,7 +891,7 @@ shape AtlasView
   seq: number
   // ready, no_index, empty, needs_rebuild, building (the wire's), missing (no route, or it failed), '' before the answer.
   status: string
-  // When not ready: the line the sheet says, and the command it names (`siftd embed`), or ''.
+  // When not ready: the line the sheet says, and the command it names (`siftd rebuild`), or ''.
   said: string
   run: string
   // The standing survey, what drew it (`knn-force`), over how many dimensions, and the datum: the share of each
@@ -908,7 +908,7 @@ shape AtlasView
   unplaced: number
   // The kept grains the sheet can show; the datum's stamped line (`11,109 OF 20,504 SURVEYED` while some are
   // pending, `20,504 SURVEYED` when only empties are off the sheet, else ''); how many are not yet surveyed
-  // (`siftd embed` would place them), and how many are empty (no exchange: nothing to survey).
+  // (`siftd rebuild` would place them), and how many are empty (no exchange: nothing to survey).
   shown: number
   surveyed: string
   unsurveyed: number

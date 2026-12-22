@@ -72,7 +72,7 @@ function grainAt(s: Island, t: number, g: number) {
   return [p.x + p.nx * off, p.y + p.ny * off] as const;
 }
 
-/** Conversations the index does not place: `empty` have no exchange to embed, `pending` wait for `siftd embed`. */
+/** Conversations the index does not place: `empty` have no exchange to embed, `pending` wait for `siftd rebuild`. */
 export interface Held { empty: number; pending: number }
 
 export function buildAtlas(all: AtlasConv[], seed: number, held: Held = { empty: 0, pending: 0 }): Atlas {
@@ -338,7 +338,7 @@ export function atlasHandlers(host: AtlasHost) {
     if (!kept || kept.sig !== sig) kept = { sig, atlas: buildAtlas(cs, host.seed, held) };
     return kept.atlas;
   };
-  const hint = 'siftd embed';
+  const hint = 'siftd rebuild';
   const notReady = (status: string) => ({
     status, hint, index: null, layout: null, points: { ids: [], x: [], y: [], cluster: [], nn: [] }, clusters: [], unplaced: { count: 0, ids: [] },
   });

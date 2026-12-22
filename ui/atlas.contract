@@ -282,7 +282,7 @@ component AtlasPage
             if atlas.unsurveyed > 0
               row align-items="baseline" column-gap=6 flex-wrap="wrap" testId="atlas-unsurveyed"
                 text `${grouped(atlas.unsurveyed)} not yet surveyed:` class=Stamp color="ink.soft"
-                text "siftd embed" class=Fact font-size=11.5 color="ink"
+                text "siftd rebuild" class=Fact font-size=11.5 color="ink"
             if atlas.empty > 0
               text `${grouped(atlas.empty)} empty: nothing to survey` class=Stamp color="ink.soft" testId="atlas-empties"
             text (sieve.kept > 0 ? `${sieve.tallyCost} priced` : "–") class=Fact font-size=11.5 color="ink.soft"

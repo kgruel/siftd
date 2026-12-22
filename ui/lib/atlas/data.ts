@@ -30,7 +30,7 @@ export interface AtlasData {
   seq: number;
   /** ready, no_index, empty, needs_rebuild, building (the wire's), or missing (no route, or it failed). */
   status: string;
-  /** What the server says to run when it is not ready ("siftd embed"), or ''. */
+  /** What the server says to run when it is not ready ("siftd rebuild"), or ''. */
   hint: string;
   survey: string;
   surveyedAt: string;
@@ -183,7 +183,7 @@ export function placeOf(a: AtlasData, id: string): AtlasCluster | undefined {
 
 
 export interface Tally {
-  /** Not yet surveyed: what `siftd embed` would still place. */
+  /** Not yet surveyed: what `siftd rebuild` would still place. */
   pending: number;
   /** Nothing to survey. */
   empty: number;

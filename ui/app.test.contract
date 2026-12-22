@@ -1856,5 +1856,5 @@ test "with nothing surveyed the sheet is its neatline and the empty pan, and say
   expect tree has "atlas-empty"
   expect tree missing "atlas-grains"
   expect text "atlas-said" == "Nothing is surveyed:"
-  expect text "atlas-hint" == "siftd embed"
+  expect text "atlas-hint" == "siftd rebuild"
   request POST "/__index" {"on": true}
