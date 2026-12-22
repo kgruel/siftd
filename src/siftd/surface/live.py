@@ -45,7 +45,7 @@ def _wire(row: LiveRow) -> dict[str, Any]:
         "workspace": row.workspace_path,
         "model": model,
         "state": row.state,
-        "idle_minutes": row.idle,
+        "minutes": row.minutes,
         "since": _instant(row.since),
         "grew_at": _instant(row.grew_at),
         "started_at": safe_utc_z(row.started_at),
@@ -73,7 +73,7 @@ class LiveDesk:
         if not 0 < minutes <= WATCH_S / 60:
             raise ValueError(f"minutes must be between 1 and {WATCH_S / 60:.0f}, got {minutes:g}")
         rows = sorted(self.board.rows(minutes * 60), key=lambda r: (-r.since, r.session_id))
-        return {"live": True, "minutes": minutes, "sessions": [_wire(r) for r in rows]}
+        return {"live": True, "window_minutes": minutes, "sessions": [_wire(r) for r in rows]}
 
     def conversation(self, session_id: str, **asked: Any) -> dict[str, Any] | None:
         """The payload of ``GET /api/v1/conversations/{id}`` for a session as its log stands, or None."""

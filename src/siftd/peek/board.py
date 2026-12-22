@@ -32,6 +32,7 @@ state (``running`` counts them).
 
 from __future__ import annotations
 
+import contextlib
 import json
 import re
 import threading
@@ -115,12 +116,12 @@ class LiveRow:
     state: str
     #: Changes whenever the log does: what a reader of the session compares.
     rev: str
-    #: Whole minutes since the turn ended (``ended``, ``asked``), else since the log last grew; 0 while working.
-    idle: int
+    #: Whole minutes since ``since``: how long it has been so.
+    minutes: int
     #: When the log last grew, in epoch seconds.
     grew_at: float
-    #: When this state began: the turn's end or the last growth, and for ``working`` the turn's start, so that
-    #: ordering by it does not shuffle sessions that all grow at once.
+    #: When this state began: the turn's end (``ended``, ``asked``), the last growth (``quiet``, ``grew``), and for
+    #: ``working`` the turn's start, so that ordering by it does not shuffle sessions that all grow at once.
     since: float
     parent_id: str | None = None
     workspace_path: str | None = None
@@ -432,7 +433,6 @@ class _Fold:
             state, since = "working", _epoch(self.turn_at) or grew_at
         else:
             state, since = "quiet", grew_at
-        idle = 0 if state == "working" else int(max(0.0, now - since) // 60)
         shown = next((c for c in calls if c.asks), calls[0] if calls else None)
         parent = self.parent
         return LiveRow(
@@ -441,7 +441,7 @@ class _Fold:
             harness=self.harness.name,
             state=state,
             rev=rev,
-            idle=idle,
+            minutes=int(max(0.0, now - since) // 60),
             grew_at=grew_at,
             since=since,
             parent_id=session_id(session_ref(self.harness.name, canonical_sid(self.harness.name, parent)))
@@ -640,6 +640,8 @@ class LiveBoard:
         self._cache = SideCache()
         self._looking, self._opening = threading.Lock(), threading.Lock()
         self._watched: dict[Path, _Watched] = {}
+        #: The logs of sessions that sent out one on the board: watched for as long as that one is.
+        self._awaited: set[Path] = set()
         #: Every source whose path alone names its session, live or not: where a reading finds its log.
         self._named: dict[Path, tuple[str, str] | None] = {}
         self._places: dict[str, _Place] = {}
@@ -648,7 +650,8 @@ class LiveBoard:
         self._readings: dict[str, _Reading] = {}
 
     def rows(self, window: float = WINDOW_S) -> tuple[LiveRow, ...]:
-        """The sessions whose logs grew within ``window`` seconds (at most :data:`WATCH_S`), agents included.
+        """The sessions whose logs grew within ``window`` seconds (at most :data:`WATCH_S`), agents included,
+        and the ones those were sent out by: a session that waits for its agent writes nothing meanwhile.
 
         Two askers at once get one look: the second waits for the first's and takes its answer.
         """
@@ -657,7 +660,12 @@ class LiveBoard:
                 self._look()
                 self._looked = self._pace()
             oldest = self._clock() - window
-            return tuple(r for r in self._rows if r.grew_at >= oldest)
+            by_id = {r.session_id: r for r in self._rows}
+            shown: set[str] = set()
+            for row in self._rows if window > 0 else ():
+                if row.grew_at >= oldest:
+                    shown.update((row.session_id, *_above(row, by_id)))
+            return tuple(r for r in self._rows if r.session_id in shown)
 
     def _look(self) -> None:
         began = self._pace()
@@ -665,7 +673,8 @@ class LiveBoard:
         if began >= self._walk_due:
             self._walk(now - WATCH_S)
             ended = self._pace()
-            self._walk_due = ended + max(self._walk_every, 20 * (ended - began))
+            # Finding new logs is nearly all a look costs (every log on disk is named), so it may take 2% of the time.
+            self._walk_due = ended + max(self._walk_every, 50 * (ended - began))
         rows: list[LiveRow] = []
         for path, seen in sorted(self._watched.items(), key=lambda item: -item[1].grew_at):
             started = self._pace()
@@ -675,13 +684,24 @@ class LiveBoard:
                 self._pull(path, seen)
                 took = self._pace() - started
                 seen.due = started + (10 * took if took > 0.1 else 0.0)
-            if seen.log.gone or now - seen.grew_at > WATCH_S:
+            if seen.log.gone or (now - seen.grew_at > WATCH_S and path not in self._awaited):
                 del self._watched[path]
                 continue
             for row in seen.log.rows(seen.grew_at, now):
                 rows.append(row)
                 self._places[row.session_id] = (seen.log.harness, path, row.canonical_ref)
         self._rows = with_agents(rows)
+        senders = [self._places[r.parent_id] for r in rows if r.parent_id in self._places]
+        self._awaited = {path for _harness, path, _ref in senders}
+        for harness, path, _ref in senders:
+            self._watch(harness, path)  # Read in the next look.
+
+    def _watch(self, harness: Harness, path: Path) -> None:
+        if path in self._watched or (signature := _signature(harness, path)) is None:
+            return
+        with contextlib.suppress(OSError, ValueError, DecodeError):
+            log = (_Tail if followed(harness) else _Whole)(harness, path, self._cache)
+            self._watched[path] = _Watched(log, signature[0] / 1e9)
 
     def _pull(self, path: Path, seen: _Watched) -> None:
         if (signature := _signature(seen.log.harness, path)) is not None:
@@ -707,12 +727,8 @@ class LiveBoard:
                 if (name := self._named[path]) is not None:
                     places[name[0]] = (harness, path, name[1])
                 named[path] = name
-                if signature[0] / 1e9 >= oldest and path not in self._watched:
-                    try:
-                        log = (_Tail if followed(harness) else _Whole)(harness, path, self._cache)
-                    except (OSError, ValueError, DecodeError):
-                        continue
-                    self._watched[path] = _Watched(log, signature[0] / 1e9)
+                if signature[0] / 1e9 >= oldest:
+                    self._watch(harness, path)
         self._places, self._named = places, named
 
     def reading(self, sid: str) -> LiveReading | None:
@@ -741,18 +757,26 @@ class LiveBoard:
             return now
 
 
+def _above(row: LiveRow, by_id: Mapping[str, LiveRow]) -> list[str]:
+    """The sessions ``row`` was sent out by, nearest first, as far as they are on the board."""
+    out: list[str] = []
+    above = row.parent_id
+    while above is not None and above in by_id and above != row.session_id and above not in out:
+        out.append(above)
+        above = by_id[above].parent_id
+    return out
+
+
 def with_agents(rows: Iterable[LiveRow]) -> tuple[LiveRow, ...]:
     """Each row with its running agents counted, and in their state where its own turn only waits for them."""
     by_id = {r.session_id: r for r in rows}
     running: dict[str, list[LiveRow]] = {}
     for row in by_id.values():
-        if row.state in ("ended", "grew") or (row.open_calls == 0 and row.idle >= REPLY_MINUTES):
+        owes = row.state == "quiet" and row.open_calls == 0
+        if row.state in ("ended", "grew") or (owes and row.minutes >= REPLY_MINUTES):
             continue
-        above, seen = row.parent_id, {row.session_id}
-        while above is not None and above in by_id and above not in seen:
-            seen.add(above)
+        for above in _above(row, by_id):
             running.setdefault(above, []).append(row)
-            above = by_id[above].parent_id
     return tuple(_carried(row, running.get(row.session_id, [])) for row in by_id.values())
 
 
@@ -762,10 +786,11 @@ def _carried(row: LiveRow, agents: list[LiveRow]) -> LiveRow:
     row = replace(row, running=len(agents))
     if row.state in ("asked", "working"):
         return row
-    if any(a.state == "working" for a in agents):
-        return replace(row, state="working", idle=0)
-    latest = max((*agents, row) if row.state == "quiet" else agents, key=lambda a: a.grew_at)
-    return replace(row, state="quiet", idle=latest.idle, since=latest.since)
+    if working := [a for a in agents if a.state == "working"]:
+        first = min(working, key=lambda a: a.since)
+        return replace(row, state="working", since=first.since, minutes=first.minutes)
+    latest = max((*agents, row) if row.state == "quiet" else agents, key=lambda a: a.since)
+    return replace(row, state="quiet", since=latest.since, minutes=latest.minutes)
 
 
 __all__ = [

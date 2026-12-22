@@ -501,7 +501,7 @@ def test_board_shows_only_growth_where_a_harness_does_not_record_a_turns_end(tmp
     board = _board({"aider": [tmp_path]}, clock)
     assert {r.state for r in board.rows()} == {"grew"}
     clock.now += 7 * 60
-    assert {(r.state, r.idle) for r in board.rows()} == {("grew", 7)}
+    assert {(r.state, r.minutes) for r in board.rows()} == {("grew", 7)}
 
 
 def test_board_counts_a_running_agent_as_its_parents_open_work(tmp_path: Path) -> None:
@@ -514,7 +514,7 @@ def test_board_counts_a_running_agent_as_its_parents_open_work(tmp_path: Path) -
     board = _board({"claude_code": [tmp_path]}, clock)
 
     def seen() -> dict[bool, tuple[str, int, int]]:
-        return {r.parent_id is None: (r.state, r.running, r.idle) for r in board.rows()}
+        return {r.parent_id is None: (r.state, r.running, r.minutes) for r in board.rows()}
 
     assert seen() == {True: ("working", 1, 0), False: ("working", 0, 0)}
     child, parent = sorted(board.rows(), key=lambda r: r.parent_id is None)
@@ -523,7 +523,13 @@ def test_board_counts_a_running_agent_as_its_parents_open_work(tmp_path: Path) -
 
     clock.now += 7 * 60
     assert seen() == {True: ("quiet", 1, 7), False: ("quiet", 0, 7)}
-    _write(agent, [_returns(), _says("Seen.", stop="end_turn", mid="m2")], clock)
+
+    clock.now += 2 * 60 * 60  # The session has written nothing for hours: it waits for its agent.
+    _write(agent, [_returns(), _calls("Bash", {"command": "make"}, cid="t2")], clock)
+    for _ in range(2):  # A log this old is found by the agent's, and read in the next look.
+        board.rows()
+    assert seen()[True][:2] == ("working", 1)
+    _write(agent, [_returns("t2"), _says("Seen.", stop="end_turn", mid="m2")], clock)
     assert seen()[True][:2] == ("ended", 0)
 
 

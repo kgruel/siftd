@@ -261,14 +261,17 @@ def conversation_title(
     holds the ones that are not), else the task its parent gave it. The one home of that rule: every surface shows
     this and none keeps a list of harness phrases of its own.
     """
-    said = opening or ""
-    if (told := _TEAMMATE_RE.match(said)) is not None:
+    for given in (custom, harness_title):
+        if given and (line := " ".join(given.split())):
+            return cut_line(line, TITLE_CHARS)
+    said = opening or ""  # One line already: `person_opening` made it so.
+    if said.startswith("<teammate-message") and (told := _TEAMMATE_RE.match(said)) is not None:
         said = told[1]
-    said = _PLAN_RE.sub("", said)
-    if _NAMELESS_RE.match(said):
-        said = ""
-    lines = (" ".join(name.split()) for name in (custom, harness_title, said, agent_description) if name)
-    return cut_line(next((line for line in lines if line), ""), TITLE_CHARS)
+    elif said.startswith("Implement the following plan"):
+        said = _PLAN_RE.sub("", said)
+    if not said or _NAMELESS_RE.match(said):
+        said = agent_description or ""
+    return cut_line(said, TITLE_CHARS)
 
 
 _TOOL_ALIASES = {h.name: h.tool_aliases for h in HARNESSES}
