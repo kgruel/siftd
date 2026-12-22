@@ -22,6 +22,7 @@ from siftd.index._rules import (
     extract_thinking,
     extract_tool_result,
     extract_tool_use_id,
+    injected_line,
     unrecorded_file_note,
 )
 from siftd.index.schema import open_staging_index
@@ -328,6 +329,14 @@ def build_conversation_detail(
             if p_row is not None
             else None
         )
+        injected = next(
+            (
+                line
+                for x in (blocks_by_event.get(str(p_row["id"]), []) if p_row is not None and p_text is None else [])
+                if x["block_type"] == "meta_text" and (line := injected_line(x["content"]))
+            ),
+            None,
+        )
         stamp = (
             p_row["timestamp"]
             if p_row is not None
@@ -336,6 +345,7 @@ def build_conversation_detail(
         td: dict[str, Any] = {
             "timestamp": stamp,
             "prompt": p_text,
+            **({"injected": injected} if injected else {}),
             "narrative": _build_turn_narrative(
                 r_rows,
                 blocks_by_event,

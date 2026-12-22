@@ -341,6 +341,23 @@ def extract_text(raw: Any) -> str:
     )
 
 
+_SUMMARY = _xml_block("summary")
+_LEADING_TAG = re.compile(r"\s*<([a-z][\w-]*)[^>]*>", re.IGNORECASE)
+
+
+def injected_line(raw: Any) -> str:
+    """One line of what a harness wrote where a person's prompt would be (a ``meta_text`` block): a task notice's own
+    summary, else what its wrapping calls it (``system reminder``), else its first line; '' when it is empty."""
+    obj = _as_dict(raw) or {}
+    text = str(obj.get("meta_text") or "").strip()
+    if (tag := _LEADING_TAG.match(text)) is not None:
+        told = " ".join(said[1].split()) if (said := _SUMMARY.search(text)) is not None else ""
+        return cut_line(told or re.sub(r"[-_]+", " ", tag[1]), TITLE_CHARS)
+    if text.startswith("# AGENTS.md"):
+        return "AGENTS.md"
+    return cut_line(" ".join(text.partition("\n")[0].split()), TITLE_CHARS)
+
+
 def extract_thinking(raw: Any) -> str:
     if (obj := _as_dict(raw)) is not None:
         for k in ("thinking", "text"):
