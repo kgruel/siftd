@@ -119,7 +119,7 @@ test('counting by another thing changes every list, the calendar, the hours and 
 // A filter matches part of a name (lib/mesh.ts), so a name that holds another's keeps that one's too: `model:claude-opus-5`
 // is claude-opus-5-5 as well. No name here is part of another.
 test('a line filters to what it counts, where no name is part of another: its filter keeps the conversations behind it, and no other', () => {
-  const list = [...kept, ...BARE.map((c) => ({ ...c, name: 'bench', model: 'local-1', vendor: 'unknown', harness: 'pi_agent' }))];
+  const list = [...kept, ...BARE.map((c) => ({ ...c, name: 'bench', workspace: '/w/bench', model: 'local-1', vendor: 'unknown', harness: 'pi_agent' }))];
   const keeps = (token: string) => { const spec = parseMesh(token); return list.filter((c) => passes(spec, c, EPOCH, OFFSET, null)); };
   let lines = 0;
   for (const weigh of ['cost', 'count']) {
