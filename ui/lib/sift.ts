@@ -4,6 +4,7 @@ import { bestOf, nearTo, passagesOf, soughtBy, type Near } from './search';
 import { describe, dowOf, markOf, parseDays, parseMesh, passes, spanAt, type MeshSpec } from './mesh';
 import { SCREEN, harnessKey, harnessName, hopperOf, layoutTable, sizer, unitWidth } from './table';
 import { compact, dollars, group, shortWhen } from './format';
+import { drawLane } from './live';
 import { OPEN_BELOW, idsRound, keepPassages, layList, threadsOf, toRow, type Row } from './list';
 import { HARNESS_MARKS, VENDOR_MARKS, vendorMark } from './marks';
 import { atlasPlate, atlasWhy } from './atlas/mesh';
@@ -542,6 +543,7 @@ export const sift: Sources['sift'] = async ([stack, draft, tray, arrange, openId
     order: sought.length === 0 ? '' : best ? 'best' : 'newest',
     sought: quoted,
     ...list,
+    ...await drawLane(stack, order, s, offset, epoch),
     threads: threads.length,
     tallyTokens: compact(tally.tokens),
     tallyCost: dollars(tally.cost),

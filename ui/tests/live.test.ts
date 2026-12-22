@@ -1,14 +1,17 @@
 import { describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
+import type { Result } from '../app.contract.d.ts';
 import { Refusal, type Conversation, type Sifted } from '../lib/corpus';
 import { drawField } from '../lib/field';
 import { resetDraw } from '../lib/field/draw';
 import { S } from '../lib/field/sim';
 import { blankTargets, keepTargets } from '../lib/field/store';
-import { conversationOf, makeLive, orderOf, rootsOf, type Wire } from '../lib/live';
+import { conversationOf, faceOf, makeLive, orderOf, placesOf, rootsOf, type Deps, type Wire } from '../lib/live';
 import { parseMesh, passes } from '../lib/mesh';
 import { makeReader } from '../lib/reader';
 import { conv, shapeFields } from './fixtures';
+
+type Running = Result<'running'>;
 
 const NOW = Date.parse('2026-12-22T08:00:00Z');
 const row = (over: Partial<Wire> & { id: string }): Wire => ({
@@ -19,8 +22,8 @@ const row = (over: Partial<Wire> & { id: string }): Wire => ({
 /** A server whose answers are set by hand, and what it was asked. */
 function server(corpus: Conversation[] = []) {
   const asked: string[] = [];
-  const at = { sessions: [] as Wire[] | null, gone: false, archive: {} as Record<string, unknown>, logs: {} as Record<string, unknown> };
-  const live = makeLive({
+  const at = { sessions: [] as Wire[] | null, gone: false, all: corpus, archive: {} as Record<string, unknown>, logs: {} as Record<string, unknown> };
+  const deps: Deps = {
     async getJson<T>(path: string): Promise<T> {
       asked.push(path);
       if (at.gone) throw new TypeError('Failed to fetch');
@@ -34,43 +37,68 @@ function server(corpus: Conversation[] = []) {
     // The corpus's own sift, over a corpus of none: what a mesh asks for is what a stack's words say it finds.
     sifted: async (stack) => {
       const specs = stack.split('|').map(parseMesh);
-      return { specs, found: specs.map((s) => (s.kind === 'text' ? new Set<string>() : null)) } as unknown as Sifted;
+      return { all: at.all, specs, found: specs.map((s) => (s.kind === 'text' ? new Set<string>() : null)) } as unknown as Sifted;
     },
-  });
-  const ask = (stack = '', openId = '', hand = false) => live.lane([stack, openId, 0, hand, NOW, 'visible'] as never, undefined as never, undefined as never, undefined as never) as Promise<Awaited<ReturnType<typeof live.lane>>>;
-  return { at, asked, live, ask };
+  };
+  const live = makeLive(deps);
+  const { sifted } = deps;
+  /** The App's three questions: the sift draws a list, the board is asked (a poll asks the same again), and the lane is, for that list. */
+  const now = { seq: 0, room: 3, openId: '', hand: false, page: 'visible', met: '' };
+  const none = undefined as never;
+  const draw = async (stack = '', order = '') => { const drawn = await live.drawLane(stack, order, await sifted(stack, '', NOW, 0), 0, NOW); now.seq = drawn.laneSeq; return drawn.laneLines; };
+  const board = (over: Partial<typeof now> = {}) => { Object.assign(now, over); return live.lane([now.openId, 0, NOW, now.page, now.met], none, none, none); };
+  const lane = (over: Partial<typeof now> = {}) => { Object.assign(now, over); return live.running([now.seq, now.room, 0, now.hand], none, none, none) as Running; };
+  /** The list drawn for a stack, and its lane once the server has been asked. */
+  const ask = async (stack = '', openId = '', hand = false) => { await draw(stack); await board({ openId }); await board(); return lane({ hand }); };
+  return { at, asked, live, ask, draw, board, lane };
 }
 
-/** A seeded sequence, so a failing case is the same case again. */
+/** A seeded sequence, so a failing case is the same case again. (The low bits of one of these only alternate.) */
 function dice(seed: number) {
   let s = seed;
-  return (n: number) => { s = (s * 1103515245 + 12345) & 0x7fffffff; return s % n; };
+  return (n: number) => { s = (s * 1103515245 + 12345) & 0x7fffffff; return (s >>> 12) % n; };
 }
+const RANK = { turn: 0, working: 1, grew: 2, quiet: 3, done: 4 };
 const STATES = ['ended', 'asked', 'working', 'grew', 'quiet'] as const;
-const RANK = { ended: 0, asked: 0, working: 1, grew: 2, quiet: 3 };
-const some = (roll: (n: number) => number, n: number) => Array.from({ length: n }, (_, i) => row({ id: `s${i}`, state: STATES[roll(5)]!, since: `2026-12-22T07:${String(roll(60)).padStart(2, '0')}:00Z` }));
+const some = (roll: (n: number) => number, n: number) => Array.from({ length: n }, (_, i) => row({ id: `s${i}`, state: STATES[roll(5)]!, headless: roll(4) === 0, since: `2026-12-22T07:${String(roll(60)).padStart(2, '0')}:00Z` }));
 
-describe('the order', () => {
-  test('free: yours first, then working, then what only grew, then quiet, and the newest first in each', () => {
-    for (let seed = 1; seed <= 200; seed++) {
-      const roll = dice(seed), rows = some(roll, 1 + roll(9)), byId = new Map(rows.map((r) => [r.id, r]));
-      const out = orderOf(rows, [], false).map((id) => byId.get(id)!);
-      expect(out.length).toBe(rows.length);
-      for (let i = 1; i < out.length; i++) {
-        const a = out[i - 1]!, b = out[i]!;
-        expect([seed, RANK[a.state] < RANK[b.state] || (RANK[a.state] === RANK[b.state] && a.since >= b.since)]).toEqual([seed, true]);
-      }
+test('the order: yours first, then working, then what only grew, then quiet, then what nobody has to answer; the newest first in each', () => {
+  for (let seed = 1; seed <= 200; seed++) {
+    const roll = dice(seed), rows = some(roll, 1 + roll(9)), byId = new Map(rows.map((r) => [r.id, r]));
+    const out = orderOf(rows).map((id) => byId.get(id)!);
+    expect(out.length).toBe(rows.length);
+    for (let i = 1; i < out.length; i++) {
+      const a = out[i - 1]!, b = out[i]!, d = RANK[faceOf(a)] - RANK[faceOf(b)];
+      expect([seed, d < 0 || (d === 0 && a.since >= b.since)]).toEqual([seed, true]);
     }
-  });
+  }
+});
 
-  test('held: whatever begins, changes or ends, no line already there moves', () => {
-    for (let seed = 1; seed <= 200; seed++) {
-      const roll = dice(seed), before = orderOf(some(roll, roll(7)), [], false);
-      const after = orderOf(some(roll, roll(9)).filter(() => roll(4) > 0), before, true);
-      expect([seed, after.slice(0, before.length)]).toEqual([seed, before]);
-      expect(new Set(after).size).toBe(after.length);
+test('whatever begins or ends, the lane keeps its room: each session has one line, no place is blank while another waits for one, and under a hand nothing moves', () => {
+  let alone = 0;
+  for (let seed = 1; seed <= 400; seed++) {
+    const roll = dice(seed), room = roll(9);
+    let places: string[] = [];
+    for (let step = 0; step < 8; step++) {
+      const held = roll(3) === 0, before = places;
+      // Half the time some only leave; else any of nine run, in any order.
+      const now = roll(2) === 0 ? before.filter((id) => id !== '' && roll(3) > 0) : Array.from({ length: 9 }, (_, i) => `s${i}`).filter(() => roll(2) === 0).sort(() => roll(3) - 1);
+      places = placesOf(now, before, room, held);
+      const where = [seed, step, room, held, before, now, places];
+      const shown = places.filter((id) => id !== '');
+      expect([new Set(shown).size, ...where]).toEqual([shown.length, ...where]);
+      expect([now.every((id) => shown.includes(id)), ...where]).toEqual([true, ...where]);
+      // A blank line is inside the room, and there only while every session has a line in it.
+      if (places.slice(0, room).includes('')) expect([places.length <= room, ...where]).toEqual([true, ...where]);
+      expect([places.slice(room).includes(''), ...where]).toEqual([false, ...where]);
+      if (held) expect([before.slice(0, room).every((id, i) => id === '' || places[i] === id), ...where]).toEqual([true, ...where]);
+      else expect([shown, ...where]).toEqual([now, ...where]);
+      // One that left leaves its own line blank, not another's, unless one was waiting for it.
+      const left = before.slice(0, room).flatMap((id, i) => (id !== '' && !now.includes(id) ? [i] : []));
+      if (!held && now.every((id) => before.includes(id)) && before.length <= room) for (const i of left) { alone++; expect([places[i], ...where]).toEqual(['', ...where]); }
     }
-  });
+  }
+  expect(alone).toBeGreaterThan(50);
 });
 
 test('every session is on one line, its topmost sender\'s, whatever the links say', () => {
@@ -92,16 +120,25 @@ describe('the lane', () => {
   test('told the same, it answers the very same, so nothing is drawn; told otherwise, exactly its shape', async () => {
     const s = server();
     s.at.sessions = [row({ id: 'a', tool: { name: 'Bash', input: 'make' } }), row({ id: 'b', parent_id: 'a' })];
-    const first = await s.ask();
-    expect(await s.ask()).toBe(first);
+    await s.draw();
+    const board = await s.board(), first = s.lane();
+    expect(await s.board()).toBe(board);
+    expect(s.lane()).toBe(first);
     s.at.sessions = [row({ id: 'a', state: 'ended', said: 'Done.\n\n**Well.**' })];
-    const second = await s.ask();
+    const later = await s.board(), second = s.lane();
+    expect(later).not.toBe(board);
     expect(second).not.toBe(first);
     const shapes = shapeFields(readFileSync(new URL('../shapes.contract', import.meta.url), 'utf8'));
     const names = (shape: string) => shapes.get(shape)!.map((f) => f.name).sort();
-    for (const lane of [first, second]) {
-      expect(Object.keys(lane).sort()).toEqual(names('Lane'));
-      expect(Object.keys(lane.open).sort()).toEqual(names('LiveOpen'));
+    for (const b of [board, later]) {
+      expect(Object.keys(b).sort()).toEqual(names('Lane'));
+      expect(Object.keys(b.open).sort()).toEqual(names('LiveOpen'));
+      expect(Object.keys(b.next).sort()).toEqual(names('LiveNext'));
+    }
+    s.at.sessions = [];
+    await s.board();
+    for (const lane of [first, second, s.lane()]) {
+      expect(Object.keys(lane).sort()).toEqual(names('Running'));
       for (const l of lane.lines) expect(Object.keys(l).sort()).toEqual(names('LiveLine'));
     }
     expect(second.lines[0]).toMatchObject({ word: 'your turn', tool: '', note: 'Done. Well.' });
@@ -110,24 +147,29 @@ describe('the lane', () => {
   test('a server that does not say is off for good; one out of reach keeps what was seen, and says so', async () => {
     const none = server();
     none.at.sessions = null;
-    expect(await none.ask()).toMatchObject({ off: true, lines: [] });
+    await none.draw();
+    expect(await none.board()).toMatchObject({ off: true, known: true });
+    expect(none.lane()).toMatchObject({ lines: [] });
     const s = server();
     s.at.sessions = [row({ id: 'a' })];
     await s.ask();
     s.at.gone = true;
-    expect(await s.ask()).toMatchObject({ off: false, lost: true, lines: [{ id: 'a' }] });
+    expect(await s.board()).toMatchObject({ off: false, lost: true });
+    expect(s.lane()).toMatchObject({ lines: [{ id: 'a' }] });
   });
 
   test('an answer that lands in a flight waits for the next poll, and never for ever', async () => {
     const s = server(), awake = S.awakeN;
     s.at.sessions = [row({ id: 'a' })];
-    const first = await s.ask();
+    await s.ask();
+    const first = await s.board();
     try {
       S.awakeN = 40;
       s.at.sessions = [row({ id: 'a', state: 'quiet', minutes: 1 })];
-      expect(await s.ask()).toBe(first);
-      expect(await s.ask()).toBe(first);
-      expect((await s.ask()).lines[0]!.state).toBe('quiet');
+      expect(await s.board()).toBe(first);
+      expect(await s.board()).toBe(first);
+      expect(await s.board()).not.toBe(first);
+      expect(s.lane().lines[0]!.state).toBe('quiet');
     } finally { S.awakeN = awake; }
   });
 
@@ -146,6 +188,83 @@ describe('the lane', () => {
     expect(await kept('-is:live')).toEqual([]);
     expect(await kept('in:nowhere')).toEqual([]);
   });
+
+  test('its room is settled with the list, by the same sift, and holds until the list is drawn again', async () => {
+    const s = server();
+    // The list may be there before the server has said anything of what runs.
+    expect(await s.draw()).toBe(-1);
+    s.at.sessions = [row({ id: 'a' }), row({ id: 'b', workspace: '/w/portal' }), row({ id: 'k', parent_id: 'a' })];
+    await s.board();
+    expect(s.lane()).toMatchObject({ working: 2 });
+    // Asked for another list, it answers with the board it has, at once: the lane changes in the list's own frame.
+    expect(await s.draw('in:portal')).toBe(1);
+    const asked = s.asked.length;
+    expect(s.lane()).toMatchObject({ lines: [{ id: 'b' }], working: 1, held: 1 });
+    expect(await s.draw('in:nowhere')).toBe(0);
+    expect(s.lane()).toMatchObject({ lines: [], working: 0, held: 2 });
+    expect(await s.draw()).toBe(2);
+    expect(s.lane()).toMatchObject({ working: 2, held: 0 });
+    expect(s.asked.length).toBe(asked);
+    s.at.sessions.push(row({ id: 'c' }));
+    await s.board();
+    expect(s.lane()).toMatchObject({ working: 3 });
+    // A letter typed, or the window's width, asks the same sift of the same archive again: no new list.
+    expect(await s.draw()).toBe(2);
+    expect(await s.draw('', 'best')).toBe(3);
+    // Conversations poured in are a new archive, so a new list.
+    s.at.sessions.push(row({ id: 'd' }));
+    await s.board();
+    expect(await s.draw('', 'best')).toBe(3);
+    s.at.all = [];
+    expect(await s.draw('', 'best')).toBe(4);
+  });
+
+  test('a turn that ended is yours only where you are: an agent hands back to its sender, and a program\'s run to the program', async () => {
+    const s = server();
+    s.at.sessions = [row({ id: 'a', state: 'ended' }), row({ id: 'h', state: 'ended', headless: true }), row({ id: 'k', state: 'ended', parent_id: 'elsewhere' }), row({ id: 'q', state: 'asked' })];
+    expect(await s.ask()).toMatchObject({ turn: 2, done: 2 });
+    expect(await s.board()).toMatchObject({ waiting: 2 });
+    expect((await s.ask()).lines.map((l) => [l.id, l.word])).toEqual([['a', 'your turn'], ['q', 'your turn'], ['h', 'done'], ['k', 'done']]);
+  });
+});
+
+test('what waits for you: counted from when it came to wait, the least first, until you open it or it goes on; one that waited before you came, for a quarter of an hour', async () => {
+  const ago = (m: number) => new Date(NOW - m * 60_000).toISOString().replace('.000Z', 'Z');
+  const waits = (id: string, m: number, minutes = Math.max(0, m)) => row({ id, state: 'ended', since: ago(m), minutes });
+  const s = server();
+  s.at.sessions = [waits('a', 5), waits('old', 180), row({ id: 'c' }), row({ id: 'sent', running: 1 })];
+  await s.board();
+  expect(await s.board()).toMatchObject({ waiting: 1, next: { id: 'a' } });
+  // `c` ends its turn; `sent` ended its own long ago, but only now is nothing of its own running.
+  s.at.sessions = [waits('a', 5, 6), waits('old', 180), waits('c', -1), waits('sent', 30)];
+  expect(await s.board()).toMatchObject({ waiting: 3, next: { id: 'c' } });
+  // Opened, each leaves the count with the question, and the next is the one that has waited least of the rest.
+  expect(s.board({ openId: 'c' })).toMatchObject({ waiting: 2, next: { id: 'a' } });
+  expect(s.board({ openId: 'a' })).toMatchObject({ waiting: 1, next: { id: 'sent' } });
+  expect(s.board({ openId: '' })).toMatchObject({ waiting: 1 });
+  // It went on and ended again, between two looks: it waits again, but not while it is open in front of you.
+  s.at.sessions = [waits('a', 5, 7), waits('c', -9), waits('sent', 30, 31)];
+  expect(await s.board()).toMatchObject({ waiting: 2, next: { id: 'c' } });
+  s.board({ openId: 'c' });
+  s.at.sessions = [waits('a', 5, 7), waits('c', -12), waits('sent', 30, 31)];
+  expect(await s.board()).toMatchObject({ waiting: 1 });
+  s.board({ page: 'hidden' });
+  s.at.sessions = [waits('a', 5, 7), waits('c', -20), waits('sent', 30, 31)];
+  expect(await s.board()).toMatchObject({ waiting: 2, next: { id: 'c' } });
+  const met = (await s.board({ page: 'visible' })).met;
+  expect(s.board({ openId: '' })).toMatchObject({ waiting: 1 });
+  // One that left the board has said nothing since: it waits still. One that goes on does not.
+  s.at.sessions = [waits('a', 5, 7), waits('c', -20)];
+  expect(await s.board()).toMatchObject({ waiting: 1, next: { id: 'sent', title: 'Title sent' } });
+  s.at.sessions = [waits('a', 5, 7), waits('c', -20), row({ id: 'sent' })];
+  expect(await s.board()).toMatchObject({ waiting: 0, next: { id: '' } });
+  // The next visit knows what was opened on this one.
+  const later = server();
+  later.at.sessions = [waits('a', 5, 7), waits('c', -20), waits('b', 8)];
+  expect(await later.board({ met })).toMatchObject({ waiting: 1, next: { id: 'b' } });
+  // Before you came, a quarter of an hour is as long as it counts.
+  later.at.sessions = [waits('b', 8, 15)];
+  expect(await later.board()).toMatchObject({ waiting: 0 });
 });
 
 describe('the reader of a running session', () => {

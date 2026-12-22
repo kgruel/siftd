@@ -265,6 +265,10 @@ shape Sieve
   openTop: number
   panRow: number
   panTop: number
+  // The lane over the list was settled with it: which drawing this is (`lane` is asked by it) and how many lines the lane
+  // has for it, before the most it may show (-1: the server has not yet said what runs).
+  laneSeq: number
+  laneLines: number
   // Threads among the kept: roots, and a parent's kept children counted once.
   threads: number
   tallyTokens: string
@@ -305,7 +309,7 @@ shape List
 // One session on the lane, its agents on the same line.
 shape LiveLine
   id: string
-  // `turn`, `working`, `grew` or `quiet`; and in words, with how long where the word does not say it.
+  // `turn`, `working`, `grew`, `quiet` or `done`; and in words, with how long where the word does not say it.
   state: string
   word: string
   since: string
@@ -346,20 +350,40 @@ shape LiveOpen
   // The session that sent it out, or ''.
   parent: string
 
+// The board: what this machine's logs say, whatever the sift.
 shape Lane
   // The server does not read this machine's logs: there is no lane, and nothing more is asked.
   off: bool
   // It has answered at least once; and the last ask went unanswered.
   known: bool
   lost: bool
+  // Goes up with every change, for `running` to be asked again.
+  seq: number
+  // Every running session's id, for the rings in the field and for `is:live`.
+  marks: string
+  open: LiveOpen
+  // The sessions that wait for the person and were not opened since they began to (lib/live.ts, `counted`), the one that
+  // has waited least, and the opened ones, kept for the next visit.
+  waiting: number
+  next: LiveNext
+  met: string
+
+// The lane over one list. Line by line, for as many as it has room for, and then the rest; one with no state is a line
+// left blank by a session that left. The counts are of every session the sift lets through, shown or not, and `held`
+// of the rest.
+shape Running
   lines: LiveLine[]
   turn: number
   working: number
   quiet: number
   grew: number
-  // Every running session's id, for the rings in the field and for `is:live`.
-  marks: string
-  open: LiveOpen
+  done: number
+  held: number
+
+shape LiveNext
+  id: string
+  title: string
+  turns: number
 
 shape Page
   visibilityState: string

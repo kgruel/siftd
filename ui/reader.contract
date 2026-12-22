@@ -109,7 +109,8 @@ component Reader
     footSeen: action
     flowGrew: action
     toFoot: action
-    // Not running, as far as anyone can tell: another process may take it up.
+    // On the board of what runs now; or known not to be, so another process may take it up. Neither, until the server says.
+    running: bool
     resumable: bool
   slot
   state pendingAt = -1
@@ -169,7 +170,8 @@ component Reader
           column flex="none" gap=8 padding=(wide ? "14px 16px 14px 24px" : "12px 12px 12px 16px")
             row align-items="flex-start" gap=12 min-width=0
               row flex=1 min-width=0 align-items="center" column-gap=14 row-gap=4 flex-wrap="wrap" padding="5px 0 0"
-                text (at >= 0 ? `${grouped(at + 1)} of ${grouped(kept)} in the pan` : "not in the pan") class=Stamp color="kept.ink" white-space="nowrap" testId="reader-place"
+                text (at >= 0 ? `${grouped(at + 1)} of ${grouped(kept)} in the pan` : running ? "running" : "not in the pan") class=Stamp color=(at < 0 and running ? "moss" : "kept.ink") white-space="nowrap" testId="reader-place"
+                  visibility=(at >= 0 or running or resumable ? "visible" : "hidden")
                 if not missing and known and head.total > 0
                   row flex="none" align-items="center" gap=0 role="img" aria-label=`turn ${turnAt + 1} of ${head.total}` testId="reader-turn"
                     text "turn" class=Stamp color="ink.soft" margin="0 7px 0 0" aria-hidden=true
