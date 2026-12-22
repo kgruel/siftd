@@ -524,6 +524,8 @@ print, their boxes and the figures at every view it lists.
 - **A token inside a gradient is named, not `var()`'d** (`ink.soft`, not `var(--ink.soft)`). The
   build folds a literal's `var()`; in a computed string it stays, the browser refuses it, and
   the background is `none`.
+- **A box that scrolls across says what it does down.** `overflow-x="auto"` alone makes the other
+  way `auto` too, and one pixel of a child is then a scroll bar wherever bars take room.
 - **A computed `clip-path` is refused** unless it is `path()`, `url()` or `none`. The core's
   wash was cut to its bed by an `inset()` and washed every bed instead, so it is a window placed
   by `top` and `height`.

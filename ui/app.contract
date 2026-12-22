@@ -1934,7 +1934,7 @@ component MeshRibbon
     lift: action
   slot
   view
-    row position="absolute" top=0 left=0 right=0 height=h box-sizing="border-box" align-items="center" gap=16 padding="0 28px 0 0" background-color="sunk" border-bottom="1px solid var(--line)" overflow-x="auto" testId="ribbon"
+    row position="absolute" top=0 left=0 right=0 height=h box-sizing="border-box" align-items="center" gap=16 padding="0 28px 0 0" background-color="sunk" border-bottom="1px solid var(--line)" overflow-x="auto" overflow-y="hidden" testId="ribbon"
       column flex="none" width=max(56, hopperKeyW(total) + 12) height=h box-sizing="border-box" align-items="center" justify-content="center" padding="0 2px 2px 0" border-right="1px solid var(--line)"
         HopperKey(total=total, known=known, live=(stack != ""), still=still, tall=false, press=liftAll)
       if meshes.filter(x => not x.slot or x.key != "").length == 0
