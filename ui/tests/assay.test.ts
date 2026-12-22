@@ -30,7 +30,10 @@ const kept: Conversation[] = [
   conv({ at: at(11, 20, 10), tokens: 400_000, cost: 3, harness: 'aider' }),
   conv({ at: at(11, 27, 23), tokens: 1_500_000, cost: 6, ...gpt, name: 'web', workspace: '/w/web' }),
 ];
-const run = (weigh = 'cost', stack = '', list: readonly Conversation[] = kept, width = 1440): Assay => assayOf(list, { stack, weigh, epoch: EPOCH, offset: OFFSET, width });
+const run = (weigh = 'cost', stack = '', list: readonly Conversation[] = kept, width = 1440): Assay => {
+  const sift = setAside(list, stack);
+  return assayOf(sift.kept, { stack, weigh, epoch: EPOCH, offset: OFFSET, width, aside: sift.aside });
+};
 const figure = (a: Assay, label: string) => a.beside.find((f) => f.label === label)?.value;
 
 afterEach(() => plates.clear());
@@ -159,7 +162,7 @@ test('what siftd set aside is not counted anywhere, and one line says how many a
 });
 
 test('a filter that asks for what is set aside counts it; one that turns it over leaves it out', () => {
-  const list = [...kept, ...ASIDE], counted = (stack: string) => setAside(list, stack).counted.length;
+  const list = [...kept, ...ASIDE], counted = (stack: string) => setAside(list, stack).kept.length;
   expect(counted('tag:siftd:warmup')).toBe(kept.length + 2);
   expect(counted('#warmup')).toBe(kept.length + 2);
   expect(counted('in:siftd|tag:siftd')).toBe(list.length);

@@ -45,7 +45,6 @@ component AssayPage
     kept: number
     // The word for what is waited for before there is an answer, or ''.
     waits: string
-    loading: bool
     still: bool
     // What was asked to count by; the answer's own `weigh` is what it could.
     weigh: string
@@ -82,13 +81,16 @@ component AssayPage
           text assay.span class=FactStyle font-size=12 color="ink.soft" flex="none" testId="assay-span"
         view flex=1 aria-hidden=true
         if kept > 0
-          CountKeys(assay=assay, weigh=weigh, still=still, setWeigh=setWeigh)
-          KeyLink(label="share", href=(path("card") + query), tid="card-open", current=false, still=still)
+          // In a narrow window the count's keys take the second line, and this one stays on the first.
+          view flex="none" order=(wide ? 1 : 2)
+            CountKeys(assay=assay, weigh=weigh, still=still, setWeigh=setWeigh)
+          view flex="none" order=(wide ? 2 : 1)
+            KeyLink(label="share", href=(path("card") + query), tid="card-open", current=false, still=still)
       if kept == 0
         if waits == ""
           children
       else if assay.ready
-        AssayBody(assay=assay, loading=loading, still=still, query=query, wide=wide, at=at, aimPlate=aimPlate, aimX=aimX, aimY=aimY, aimX0=aimX0, aimY0=aimY0, aimDown=aimDown, aimFocus=aimFocus,
+        AssayBody(assay=assay, still=still, query=query, wide=wide, at=at, aimPlate=aimPlate, aimX=aimX, aimY=aimY, aimX0=aimX0, aimY0=aimY0, aimDown=aimDown, aimFocus=aimFocus,
           pick=pick, idle=idle, move=move, leave=leave, press=press, release=release, aimOn=aimOn, aimOff=aimOff)
 
 // What the whole page counts by. One of these always stands; the cost cannot when nothing has a price.
@@ -108,7 +110,6 @@ component CountKeys
 component AssayBody
   props
     assay: Assay
-    loading: bool
     still: bool
     query: string
     wide: bool
@@ -176,7 +177,7 @@ component AssayBody
               SetAside(assay=assay, pick=pick)
 
             Section(title="When", id="when", crop=assay.crop, lead=false)
-              text (aimPlate == "days" and at.caption != "" ? at.caption : `Each dot is a day: its size the ${sized(assay.weigh)}, its colour the lab with two thirds of it. Drag across days to filter by them.`) class=Say min-height=22 aria-live="polite" testId="days-caption"
+              text (aimPlate == "days" and at.caption != "" ? at.caption : `Each dot is a day: its size is the ${sized(assay.weigh)}, its colour the lab with two thirds of it or more. Drag across days to filter by them.`) class=Say min-height=22 aria-live="polite" testId="days-caption"
               row column-gap=16 row-gap=4 flex-wrap="wrap" align-items="center" role="group" aria-label="What the colours are" testId="labs"
                 for l in assay.labs key=l.key
                   row align-items="center" gap=6 flex="none"
@@ -250,10 +251,10 @@ component AssayBody
                   button press=showProjects class=Key align-self="flex-start" margin="12px 0 0" testId="projects-all"
                     text `all ${assay.projects.length}`
               row column-gap=44 row-gap=26 flex-wrap="wrap" align-items="flex-start" padding="14px 0 0"
-                PartList(title="models", rows=assay.models, weigh=assay.weigh, pick=pick, id="models")
-                PartList(title="harnesses", rows=assay.harnesses, weigh=assay.weigh, pick=pick, id="harnesses")
+                PartList(title="models", rows=assay.models, weigh=assay.weigh, thin=thin, pick=pick, id="models")
+                PartList(title="harnesses", rows=assay.harnesses, weigh=assay.weigh, thin=thin, pick=pick, id="harnesses")
                 if assay.labels.length > 0
-                  PartList(title="labels", rows=assay.labels, weigh=assay.weigh, pick=pick, id="labels")
+                  PartList(title="labels", rows=assay.labels, weigh=assay.weigh, thin=thin, pick=pick, id="labels")
               column gap=0 padding="14px 0 0"
                 text assay.costliestTitle class=Stamp color="ink.soft" padding="0 0 6px" role="heading" aria-level=3 id="costliest-title" testId="costliest-title"
                 column gap=0 role="list" aria-labelledby="costliest-title" testId="costliest"
@@ -266,16 +267,16 @@ component AssayBody
               else if assay.failed == "0"
                 text `None of ${assay.calls} tool calls failed.` class=Say testId="failed-line"
               else
-                row column-gap=6 flex-wrap="wrap" align-items="baseline" font-size=15 line-height="22px" color="ink" testId="failed-line"
-                  button press=pick("has:error") class=Press font-weight=600 text-decoration="underline" aria-label=`${assay.failed} failed calls. Filter by the conversations that have one.` testId="failed-total"
+                row column-gap=6 align-items="baseline" font-size=15 line-height="22px" color="ink" testId="failed-line"
+                  button press=pick("has:error") class=Press flex="none" font-weight=600 text-decoration="underline" aria-label=`${assay.failed} failed calls. Filter by the conversations that have one.` testId="failed-total"
                     text `${assay.failed} failed`
                   text `of ${assay.calls} tool calls. The usual rate, dashed below, is ${assay.failRate}.`
               if assay.calls != "0"
                 row column-gap=44 row-gap=26 flex-wrap="wrap" align-items="flex-start"
                   column gap=0 flex="3 1 30rem" min-width=0 testId="tools"
-                    ToolHead(wide=wide)
+                    ToolHead(wide=wide, thin=thin)
                     for t in assay.tools key=t.name
-                      ToolLine(t=t, usual=assay.usual, wide=wide, pick=pick)
+                      ToolLine(t=t, usual=assay.usual, wide=wide, thin=thin, pick=pick)
                     if assay.codex != ""
                       text assay.codex class=Small padding="10px 0 0" testId="failed-note"
                   if assay.shells.length > 0
@@ -309,7 +310,7 @@ component AssayBody
                   if assay.sum.length > 0
                     canvas surface=plateOne(assay.seq, still, shown(inView, "one")) width=assay.oneW height=assay.oneH flex="none" min-height=0 color="ink" color-space="display-p3" aria-hidden=true tabindex=-1 intersect=seen("one") testId="ledger"
                   column flex="1 1 22rem" min-width=0 max-width=(assay.sum.length > 0 ? "none" : "36rem") margin=`${wide ? assay.crop - 4 : 0}px 0 0 ${assay.sum.length > 0 and wide ? 0 : assay.crop}px`
-                    KindTable(kinds=assay.kinds, priced=(assay.priced))
+                    KindTable(kinds=assay.kinds, priced=assay.priced, thin=thin)
                 column gap=4 max-width=860 role="list" aria-label="Notes" testId="notes"
                   for n, i in assay.savedNotes key=i
                     text n class=Small role="listitem"
@@ -431,6 +432,7 @@ component PartList
     title: string
     rows: Named[]
     weigh: string
+    thin: bool
     pick: action
     id: string
   state all = false
@@ -446,7 +448,7 @@ component PartList
           if r.mark != ""
             row width=14 flex="none" justify-content="center" color=r.ore aria-hidden=true
               Mark(name=r.mark, size=13)
-          Name(name=r.name, said=r.said, title=r.title, tid=`${id}-${r.key}`, size=13, weight=400, flex="0 0 10.5rem", press=pick(r.token))
+          Name(name=r.name, said=r.said, title=r.title, tid=`${id}-${r.key}`, size=13, weight=400, flex=(thin ? "0 0 7.5rem" : "0 0 10.5rem"), press=pick(r.token))
           view flex="1 1 3rem" height=8 min-width=0 aria-hidden=true
             view height=8 width=`${r.share * 100}%` min-width=(r.share > 0 ? 2 : 0) background-color=(r.ore == "" or r.ore == "ink" ? "ink.soft" : r.ore)
           text (weigh == "cost" ? r.cost : weigh == "tokens" ? r.tokens : r.count) class=FactStyle font-size=12 color="ink" flex="0 0 4.25rem" text-align="right"
@@ -458,13 +460,15 @@ component PartList
 component ToolHead
   props
     wide: bool
+    thin: bool
   view
     row gap=10 class=Stamp color="ink.soft" padding="0 0 6px" border-bottom="1px solid var(--line)" align-items="baseline"
       text "tool" flex=(wide ? "0 0 10rem" : "0 1 9rem") min-width=0
       text "rate" flex="0 0 3rem" text-align="right"
-      text "" flex="1 1 4rem"
+      text "" flex=(thin ? "1 1 2rem" : "1 1 4rem")
       text "failed" flex="0 0 3.5rem" text-align="right"
-      text "of calls" flex="0 0 4.25rem" text-align="right"
+      if not thin
+        text "of calls" flex="0 0 4.25rem" text-align="right"
 
 // A tool and how much of what it was asked failed: the bar is the rate, the dashed line the usual one. One at over
 // twice the usual says so, beside its bar or, in a narrow window, under it.
@@ -473,13 +477,14 @@ component ToolLine
     t: ToolRow
     usual: number
     wide: bool
+    thin: bool
     pick: action
   view
     column border-bottom="1px solid var(--line.soft)" testId=`tool-line-${t.name}`
       row gap=10 align-items="center" height=28 class=FactStyle font-size=12 color="ink.soft"
         Name(name=t.name, said=`${t.name}: ${t.calls} calls, ${t.failed} failed. Filter by the tool.`, title=t.name, tid=`tool-${t.name}`, size=13, weight=(t.loud ? 600 : 400), flex=(wide ? "0 0 10rem" : "0 1 9rem"), press=pick(t.token))
         text t.rate flex="0 0 3rem" text-align="right" color=(t.loud ? "ink" : "ink.soft") font-weight=(t.loud ? 600 : 400)
-        row flex="1 1 4rem" min-width=0 height=28 align-items="center" gap=12 position="relative"
+        row flex=(thin ? "1 1 2rem" : "1 1 4rem") min-width=0 height=28 align-items="center" gap=12 position="relative"
           view height=8 width=(wide ? "9rem" : "100%") flex=(wide ? "none" : "1 1 0px") aria-hidden=true
             view height=8 width=`${t.share * 100}%` min-width=(t.share > 0 ? 2 : 0) background-image="repeating-linear-gradient(45deg, ink 0 1px, transparent 1px 3px), repeating-linear-gradient(-45deg, ink 0 1px, transparent 1px 3px)"
           view position="absolute" top=0 bottom=0 left=(wide ? `calc(9rem * ${usual})` : `${usual * 100}%`) width=1 background-image="repeating-linear-gradient(0deg, ink.mute 0 3px, transparent 3px 6px)" aria-hidden=true
@@ -490,7 +495,8 @@ component ToolLine
             text t.failed class=FactStyle font-size=12 color="ink" font-weight=(t.loud ? 600 : 400)
         else
           text t.failed flex="0 0 3.5rem" text-align="right" color="ink.mute"
-        text t.calls flex="0 0 4.25rem" text-align="right"
+        if not thin
+          text t.calls flex="0 0 4.25rem" text-align="right"
       if t.loud and not wide
         row padding="0 0 7px"
           Loud(t=t, pick=pick)
@@ -518,18 +524,22 @@ component SpotButton
         color="kept.ink"
       text s.text
 
+// On a phone's width the shares go: the bars above say them.
 component KindTable
   props
     kinds: KindRow[]
     priced: bool
+    thin: bool
   view
     column gap=0 role="table" aria-label="Tokens and their cost, by kind" testId="kinds"
       row gap=10 class=Stamp color="ink.soft" padding="0 0 6px" border-bottom="1px solid var(--line)" role="row"
         text "tokens, by kind" flex=1 role="columnheader"
         text "tokens" flex="0 0 3.75rem" text-align="right" role="columnheader"
-        text "share" flex="0 0 3.5rem" text-align="right" role="columnheader"
+        if not (thin and priced)
+          text "share" flex="0 0 3.5rem" text-align="right" role="columnheader"
         if priced
           text "cost" flex="0 0 4.25rem" text-align="right" role="columnheader"
+        if priced and not thin
           text "share" flex="0 0 3.5rem" text-align="right" role="columnheader"
       for k in kinds key=k.key
         row gap=10 align-items="center" min-height=28 border-bottom="1px solid var(--line.soft)" class=FactStyle font-size=12 role="row"
@@ -537,9 +547,11 @@ component KindTable
             view width=20 height=12 flex="none" box-sizing="border-box" background-color=swatchColor(k.hatch) background-image=swatchImage(k.hatch) border="1px solid var(--ink)" aria-hidden=true
             text k.label font-family="Schibsted Grotesk, sans-serif" font-variant-numeric="normal" font-size=13 line-height="17px" color="ink"
           text k.tokens flex="0 0 3.75rem" text-align="right" role="cell"
-          text k.share flex="0 0 3.5rem" text-align="right" color="ink.mute" role="cell"
+          if not (thin and priced)
+            text k.share flex="0 0 3.5rem" text-align="right" color="ink.mute" role="cell"
           if priced
             text k.dollars flex="0 0 4.25rem" text-align="right" role="cell"
+          if priced and not thin
             text k.dollarShare flex="0 0 3.5rem" text-align="right" color="ink.mute" role="cell"
 
 component Ground

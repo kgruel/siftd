@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test';
 import {
-  cellArc, dayToken, dialOf, heatLevels, hhmm, hitDial, hourRangeToken, hourToken, rimBar, HOUR_ANGLE,
+  dayToken, dialOf, heatLevels, hhmm, hitDial, hourToken,
   type DialGeometry, type DialRecord,
 } from '../lib/dial';
 
@@ -95,15 +95,6 @@ test('hhmm', () => {
   expect(hhmm(0)).toBe('00:00');
 });
 
-test('geometry: midnight at the top, clockwise, 15 degrees an hour', () => {
-  expect(cellArc(0, 0, 60, 10, 2)).toEqual({ a0: 0, a1: HOUR_ANGLE, r0: 60, r1: 70 });
-  expect(HOUR_ANGLE).toBeCloseTo((15 * Math.PI) / 180);
-  const c = cellArc(6, 23, 60, 10, 2);
-  expect(c).toMatchObject({ r0: 132, r1: 142 });
-  expect(c.a1).toBeCloseTo(2 * Math.PI);
-  expect(rimBar(6, 150, 30)).toEqual({ a0: 6 * HOUR_ANGLE, a1: 7 * HOUR_ANGLE, r0: 150, r1: 180 });
-});
-
 const g: DialGeometry = { cx: 200, cy: 200, r0: 60, ringWidth: 10, gap: 2, rimInner: 150, rimMax: 38 };
 test('hitDial', () => {
   expect(hitDial(265, 200, g)).toEqual({ kind: 'cell', day: 0, hour: 6 });
@@ -119,8 +110,6 @@ test('hitDial', () => {
 test('mesh tokens', () => {
   expect(hourToken(22)).toBe('at:22');
   expect(hourToken(9)).toBe('at:09');
-  expect(hourRangeToken(21, 2)).toBe('at:21-02');
-  expect(hourRangeToken(9, 17)).toBe('at:09-17');
   expect(dayToken(0)).toBe('dow:mon');
   expect(dayToken(6)).toBe('dow:sun');
 });

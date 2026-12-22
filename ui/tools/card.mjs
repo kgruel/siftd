@@ -1,6 +1,6 @@
-// The struck certificate as a PNG at twice its size (2400 x 1350): this Exact revision cannot save a
+// The assay's card as a PNG at twice its size (2400 x 1350): this Exact revision cannot save a
 // canvas from the page, so a headless Chromium opens the card's own address and photographs it. The
-// card carries no conversation text; names only with --names. `--theme day|night` picks its ground
+// card carries no conversation text, and the filters only with --names. `--theme day|night` picks its ground
 // (`paper` and `obsidian` are the old names); without it the card follows the scheme, Day.
 //   bun ui/tools/card.mjs --url http://127.0.0.1:8791 [--m 'ws:siftd|7d'] [--theme day|night] [--names] --out card.png
 //

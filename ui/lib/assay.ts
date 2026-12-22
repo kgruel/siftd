@@ -33,6 +33,8 @@ export interface Options {
   offset: number;
   /** The viewport's width in CSS px. */
   width: number;
+  /** What the filters would keep and is set aside (`setAside`). */
+  aside?: readonly Conversation[];
 }
 
 const DAY = 86_400_000;
@@ -92,7 +94,8 @@ function reach(list: readonly Conversation[], offset: number): { first: number; 
 }
 
 /** The width between a section's edge line and its content, and between two things side by side in it. */
-export const SLAB_BORDER = 1, GAP = 44;
+const SLAB_BORDER = 1;
+export const GAP = 44;
 
 /** The page's measures: `fullW` a section's width, `figW` what stands inside its edge line and its figures' corner marks. */
 export interface Measures { wide: boolean; fullW: number; figW: number }
@@ -103,37 +106,30 @@ export function measures(width: number): Measures {
   return { wide, fullW, figW: fullW - 2 * SLAB_BORDER - 2 * CROP };
 }
 
-
 /** The tags siftd puts on what it sets aside: the page counts the rest, and says what these are and cost. */
 const ASIDE: readonly { tag: string; one: string; many: string }[] = [
   { tag: 'siftd:warmup', one: 'warm-up', many: 'warm-ups' },
   { tag: 'siftd:unanswered', one: 'never answered', many: 'never answered' },
 ];
 
-/** What the filters keep, without what is set aside; a filter that asks for one of those tags keeps its conversations in. */
-export function setAside(kept: readonly Conversation[], stack: string): { counted: readonly Conversation[]; aside: { tag: string; list: Conversation[] }[] } {
+/** What the filters keep, and what of it is set aside; a filter that asks for one of those tags keeps its conversations in. */
+export function setAside(sift: readonly Conversation[], stack: string): { kept: readonly Conversation[]; aside: readonly Conversation[] } {
   const wanted = splitStack(stack).map(parseMesh).filter((m) => m.kind === 'tag' && !m.negate).map((m) => (m as { value: string }).value);
   const tags = ASIDE.map((a) => a.tag).filter((tag) => !wanted.some((w) => tag.includes(w)));
-  const aside = tags.map((tag) => ({ tag, list: [] as Conversation[] }));
-  const counted = kept.filter((c) => {
-    const i = c.tags.length === 0 ? -1 : tags.findIndex((tag) => c.tags.includes(tag));
-    if (i >= 0) aside[i]!.list.push(c);
-    return i < 0;
-  });
-  return { counted: counted.length === kept.length ? kept : counted, aside: aside.filter((a) => a.list.length > 0) };
+  const isAside = (c: Conversation) => c.tags.length > 0 && tags.some((tag) => c.tags.includes(tag));
+  const aside = sift.filter(isAside);
+  return { kept: aside.length === 0 ? sift : sift.filter((c) => !isAside(c)), aside };
 }
 
-function asideOf(aside: ReturnType<typeof setAside>['aside']): Pick<Assay, 'aside' | 'asideSaid'> {
-  const all = aside.flatMap((a) => a.list), priced = all.filter((c) => c.cost !== null);
+/** How many are set aside and what they cost, and how many of each kind: the first of its tags is the kind of one with both. */
+function asideOf(aside: readonly Conversation[]): Pick<Assay, 'aside' | 'asideSaid'> {
+  const priced = aside.filter((c) => c.cost !== null);
+  const kinds = ASIDE.map((a) => ({ ...a, n: aside.filter((c) => ASIDE.find(({ tag }) => c.tags.includes(tag)) === a).length })).filter((k) => k.n > 0);
   return {
-    asideSaid: all.length === 0 ? '' : `${thousands(all.length)} set aside and not counted${priced.length === 0 ? '' : `, ${dollars(sum(priced.map((c) => c.cost!)))} at API prices`}`,
-    aside: aside.map(({ tag, list }) => {
-      const kind = ASIDE.find((a) => a.tag === tag)!;
-      return { label: list.length === 1 ? kind.one : kind.many, value: thousands(list.length), token: `tag:${tag}` };
-    }),
+    asideSaid: aside.length === 0 ? '' : `${thousands(aside.length)} set aside and not counted${priced.length === 0 ? '' : `, ${dollars(sum(priced.map((c) => c.cost!)))} at API prices`}`,
+    aside: kinds.map(({ tag, one, many, n }) => ({ label: n === 1 ? one : many, value: thousands(n), token: `tag:${tag}` })),
   };
 }
-
 
 /** What the page counts by: what was asked for, or the next thing recorded when none of these conversations has it. */
 export function countedBy(want: Weigh, kept: readonly Conversation[]): Weigh {
@@ -189,7 +185,6 @@ function besideOf(kept: readonly Conversation[], by: Weigh, offset: number): Fig
   ];
   return all.filter(([w, f]) => w !== by && f.value !== '–').map(([, f]) => f);
 }
-
 
 /** The calendar's height: a longer span's rows beside the dial and its keys, and in a window too narrow for the two; a page of weeks. */
 const CALENDAR_H = 600, CALENDAR_H_NARROW = 700, PAGE_H = 400;
@@ -480,11 +475,9 @@ function cardOf(kept: readonly Conversation[], e: Economy, weigh: Weigh, dial: D
   };
 }
 
-
-/** Everything the page shows, and the plates' geometry kept under the answer's `seq`. `sift` is what the filters keep. */
-export function assayOf(sift: readonly Conversation[], opts: Options): Assay {
+/** Everything the page shows, and the plates' geometry kept under the answer's `seq`. `kept` is what the filters keep. */
+export function assayOf(kept: readonly Conversation[], opts: Options): Assay {
   const { offset, epoch, stack } = opts;
-  const { counted: kept, aside } = setAside(sift, stack);
   const want = asked(opts.weigh), weigh = countedBy(want, kept);
   const m = measures(opts.width);
   const e = weighUsage(usagesOf(kept));
@@ -520,7 +513,7 @@ export function assayOf(sift: readonly Conversation[], opts: Options): Assay {
     saved: lead.saved,
     coverage: unpricedSaid(kept, e),
     beside: besideOf(kept, weigh, offset),
-    ...asideOf(aside),
+    ...asideOf(opts.aside ?? []),
 
     whenForm: whenFormOf(m, daysP.days),
     daysW: daysP.width + 2 * CROP,
@@ -551,15 +544,17 @@ export function assayOf(sift: readonly Conversation[], opts: Options): Assay {
   };
 }
 
-export const assay: Sources['assay'] = async ([stack, draft, weigh, width, offset, epoch]) =>
-  assayOf((await sifted(stack, draft, epoch, offset)).kept, { stack, draft, weigh, epoch, offset, width });
+export const assay: Sources['assay'] = async ([stack, draft, weigh, width, offset, epoch]) => {
+  const { kept, aside } = setAside((await sifted(stack, draft, epoch, offset)).kept, stack);
+  return assayOf(kept, { stack, draft, weigh, epoch, offset, width, aside });
+};
 
 type AimResult = Result<'plateAim'>;
 const nothing: AimResult = { key: '', token: '', caption: '' };
 const press = (said: string) => `${said}. Press to filter by it.`;
 
 /** The calendar under the pointer, and a dragged run: the day's filter, or the run's, and what it holds. */
-export function dayAim(px: number, py: number, x0: number, y0: number, down: boolean, seq: number): AimResult {
+function dayAim(px: number, py: number, x0: number, y0: number, down: boolean, seq: number): AimResult {
   const kept = plates.get(seq);
   if (!kept) return nothing;
   const days = kept.data.days;
@@ -580,7 +575,7 @@ export function dayAim(px: number, py: number, x0: number, y0: number, down: boo
 }
 
 /** The dial under the pointer, or its key with the focus: the rim is an hour (`at:22`), a ring is a weekday (`dow:mon`). */
-export function dialAim(px: number, py: number, focus: string, seq: number): AimResult {
+function dialAim(px: number, py: number, focus: string, seq: number): AimResult {
   const kept = plates.get(seq);
   if (!kept) return nothing;
   const dial = kept.data.dial, weigh = asked(kept.basis);

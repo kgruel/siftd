@@ -257,19 +257,19 @@ export function drawCard(c: C2, p: Palette, d: CardData, o: CardOptions): void {
 const labOre = (lab: string) => (lab === 'anthropic' ? 'ore.clay' : lab === 'openai' ? 'ore.jade' : lab === 'google' ? 'ore.lapis' : 'ore.slate');
 
 function figures(c: C2, p: Palette, d: CardData, x: number, y: number, w: number) {
-  const colW = w / 2, rowH = 32;
+  const colW = w / 2, rowH = 32, base = 22;
   c.fillStyle = p.lineStrong;
   c.fillRect(x, y, w, 1.5);
   d.figures.forEach(([label, value], i) => {
     const col = i % 2, row = Math.floor(i / 2);
     const lx = x + col * colW, ly = y + row * rowH;
-    stampText(c, label, lx + (col ? 12 : 0), ly + 13, p.inkSoft);
+    stampText(c, label, lx + (col ? 12 : 0), ly + base, p.inkSoft);
     c.save();
     c.font = mono(15, 500);
     c.fillStyle = p.ink;
     c.textAlign = 'right';
     c.textBaseline = 'alphabetic';
-    c.fillText(value, lx + colW - (col ? 0 : 12), ly + 28);
+    c.fillText(value, lx + colW - (col ? 0 : 12), ly + base);
     c.restore();
     c.fillStyle = p.line;
     c.fillRect(lx, ly + rowH, colW, 1);

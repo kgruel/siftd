@@ -1084,14 +1084,28 @@ test "the assay's keys: the weeks, an hour, and the way to how the saving is wor
   clock data
   expect tree has "mesh-1"
 
-test "an assay with nothing kept says which filter to take away, and one still waiting says nothing of the kind"
-  at "/assay?m=in%3Asiftd%7Cin%3Azzzz"
+test "an assay still waiting for the archive does not say that nothing is kept"
+  at "/assay"
+  clock data
+  request POST "/__fault" {"list": "hold"}
+  reload
+  expect tree has "pouring"
+  expect tree missing "nothing"
+  expect tree missing "hero-figure"
+  request POST "/__fault" {"list": ""}
+  clock data
+  clock settle
+  expect tree missing "pouring"
+  expect tree has "hero-figure"
+
+test "an assay with nothing kept says which filter to take away"
+  at "/assay?m=ws%3Aportal%7Cmigration"
   clock data
   clock settle
   expect tree has "nothing"
   expect tree missing "hero-figure"
   expect tree missing "count-cost"
-  tap "without-ws:zzzz"
+  tap "without-ws:portal"
   clock data
   clock settle
   expect tree has "hero-figure"

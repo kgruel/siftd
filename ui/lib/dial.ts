@@ -164,25 +164,6 @@ export const weekdayName = (d: number) => WEEKDAY_NAMES[d] ?? '';
 /** Radians per hour. */
 export const HOUR_ANGLE = Math.PI / 12;
 
-export interface Arc {
-  /** Radians clockwise from twelve o'clock. For a canvas arc subtract `Math.PI / 2`. */
-  a0: number;
-  a1: number;
-  r0: number;
-  r1: number;
-}
-
-/** The cell of weekday ring `dayIndex` (Monday 0, innermost) at `hour`. */
-export function cellArc(dayIndex: number, hour: number, r0: number, ringWidth: number, gap: number): Arc {
-  const inner = r0 + dayIndex * (ringWidth + gap);
-  return { a0: hour * HOUR_ANGLE, a1: (hour + 1) * HOUR_ANGLE, r0: inner, r1: inner + ringWidth };
-}
-
-/** The rim bar of `hour`, `length` px long from `rInner`. */
-export function rimBar(hour: number, rInner: number, length: number): Arc {
-  return { a0: hour * HOUR_ANGLE, a1: (hour + 1) * HOUR_ANGLE, r0: rInner, r1: rInner + length };
-}
-
 export interface DialGeometry {
   cx: number;
   cy: number;
@@ -244,7 +225,5 @@ const hourText = (h: number) => two((((Math.floor(h) % 24) + 24) % 24));
 
 /** `at:22`. */
 export const hourToken = (h: number) => `at:${hourText(h)}`;
-/** `at:21-02`: from `a` round the dial to `b`, wrapping midnight when `b` is before `a`. */
-export const hourRangeToken = (a: number, b: number) => `at:${hourText(a)}-${hourText(b)}`;
 /** `dow:mon` for Monday 0 .. Sunday 6. */
 export const dayToken = (d: number) => `dow:${WEEKDAY_TOKENS[((d % 7) + 7) % 7]}`;

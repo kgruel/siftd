@@ -1595,7 +1595,7 @@ component App
                   if weighing
                     column position="absolute" top=geo.ribbonH bottom=0 left=0 right=0 min-width=0 padding=`0 ${geo.pad}px` background-color="page" testId="assay"
                       animation=(still ? "none" : "appear 180ms cubic-bezier(0.23, 1, 0.32, 1) both")
-                      AssayPage(assay=assay, kept=sieve.kept, waits=waits, loading=(not current(assay)), still=still, weigh=countBy, query=query, wide=true, at=plateAt, aimPlate=aimPlate, aimX=aimX, aimY=aimY, aimX0=aimX0, aimY0=aimY0, aimDown=aimDown, aimFocus=aimFocus,
+                      AssayPage(assay=assay, kept=sieve.kept, waits=waits, still=still, weigh=countBy, query=query, wide=true, at=plateAt, aimPlate=aimPlate, aimX=aimX, aimY=aimY, aimX0=aimX0, aimY0=aimY0, aimDown=aimDown, aimFocus=aimFocus,
                         pick=toggle, setWeigh=setWeigh, idle=idle, move=aimMove, leave=aimLeave, press=aimPress, release=aimRelease, aimOn=aimOn, aimOff=aimOff)
                         Nothing(worded=sieve.worded, without=sieve.without, lift=lift)
                   if mapping
@@ -1822,7 +1822,7 @@ component App
                   if weighing or sieve.trayOf != ""
                     scroll flex=1 min-height=0 padding="0 16px 48px" role="region" aria-label=(weighing ? "The assay" : "Kept conversations") testId="list"
                       if weighing
-                        AssayPage(assay=assay, kept=sieve.kept, waits=waits, loading=(not current(assay)), still=still, weigh=countBy, query=query, wide=false, at=plateAt, aimPlate=aimPlate, aimX=aimX, aimY=aimY, aimX0=aimX0, aimY0=aimY0, aimDown=aimDown, aimFocus=aimFocus,
+                        AssayPage(assay=assay, kept=sieve.kept, waits=waits, still=still, weigh=countBy, query=query, wide=false, at=plateAt, aimPlate=aimPlate, aimX=aimX, aimY=aimY, aimX0=aimX0, aimY0=aimY0, aimDown=aimDown, aimFocus=aimFocus,
                           pick=toggle, setWeigh=setWeigh, idle=idle, move=aimMove, leave=aimLeave, press=aimPress, release=aimRelease, aimOn=aimOn, aimOff=aimOff)
                           Nothing(worded=sieve.worded, without=sieve.without, lift=lift)
                       else

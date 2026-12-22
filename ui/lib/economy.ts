@@ -74,7 +74,6 @@ export interface Economy {
   tokens: number;
   /** cacheRead / input; 0 with no input. */
   hitShare: number;
-  pricedConversations: number;
   /** Tokens in conversations with a known price. */
   pricedTokens: number;
   pricedReasoning: number;
@@ -161,7 +160,6 @@ export function weigh(usages: readonly Usage[]): Economy {
     reasoning,
     tokens,
     hitShare: input > 0 ? k.cacheRead / input : 0,
-    pricedConversations,
     pricedTokens,
     pricedReasoning,
     pricedShare: tokens > 0 ? pricedTokens / tokens : 0,

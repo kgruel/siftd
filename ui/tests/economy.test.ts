@@ -33,7 +33,6 @@ test('uncached is never negative', () => {
 });
 
 test('a mixed set never prices the unpriced part', () => {
-  expect(mixed.pricedConversations).toBe(1);
   expect(mixed.pricedTokens).toBe(1200);
   expect(mixed.pricedShare).toBeCloseTo(1200 / 1800);
   expect(mixed.unpriced).toEqual({ conversations: 1, tokens: 600 });

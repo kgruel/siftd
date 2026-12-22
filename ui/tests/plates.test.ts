@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { weigh, type Usage } from '../lib/economy';
 import { HARNESS_MARKS, VENDOR_MARKS } from '../lib/marks';
 import { cubicBezier, Morph, OUT } from '../lib/plates/ease';
-import { harnessGlyph, parsePath, vendorGlyph } from '../lib/plates/glyphs';
+import { parsePath, vendorGlyph } from '../lib/plates/glyphs';
 import { fillKind } from '../lib/plates/ink';
 import { drawOne, mixOne, oneGeo } from '../lib/plates/one';
 import { alpha, darkFromInk, palette, TOKENS } from '../lib/plates/palette';
@@ -114,7 +114,7 @@ test('every mark reads into moves, lines and curves, with finite numbers', () =>
   const last = arc[arc.length - 1]!;
   expect(last.slice(-2)).toEqual([20, 0]);
   expect(parsePath('M1 1H5V4h-2v-1z')).toEqual([['M', 1, 1], ['L', 5, 1], ['L', 5, 4], ['L', 3, 4], ['L', 3, 3], ['Z']]);
-  expect(harnessGlyph('codex_cli').evenodd).toBe(true);
+  expect(vendorGlyph('qwen').evenodd).toBe(true);
   expect(vendorGlyph('nobody').ops.length).toBeGreaterThan(0);
 });
 
