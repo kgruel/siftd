@@ -49,7 +49,7 @@ function rowsOf(seed: number): object[] {
     const parent = odds(0.5) ? one([one(ids), one(ids), 's_notintheanswerxxxxxxxxxx']) : null;
     const kinds = parent === null ? [] : one([['subagent'], ['fork'], ['resume'], ['branch'], ['subagent', 'fork'], ['other']]);
     return {
-      id, workspace: one(['/home/ada/code/siftd', '/home/ada/code/portal/', '/', '', null]), model, started_at: stamp(at), prompts: int(9), responses: int(9), tokens: input + output + (oddTokens ? int(2) : 0),
+      id, workspace: one(['/home/ada/code/siftd', '/home/ada/code/siftd/.claude/worktrees/agent-1', '/home/ada/code/portal/', '/', '', null]), model, started_at: stamp(at), prompts: int(9), responses: int(9), tokens: input + output + (oddTokens ? int(2) : 0),
       cost, tags: odds(0.8) ? [] : ['review', 'keep "it"'].slice(int(2)), title, ...(odds(0.9) ? { opening } : {}),
       ...(odds(0.3) ? { preamble: true } : {}), ...(odds(0.9) ? { harness: one(['claude_code', 'codex_cli']) } : {}),
       ...(parent === null ? {} : { parent_id: parent }), ...(kinds.length === 0 ? {} : { links: kinds.map((kind) => ({ kind, parent_id: parent })) }),

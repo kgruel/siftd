@@ -1,6 +1,6 @@
 import type { Result, Sources } from '../app.contract.d.ts';
 import { agentParents, answerStack, corpusNow, pourNews, siftedNow, splitStack, oreOf, takeEdition, unsifted, type Conversation } from './corpus';
-import { alikeIn, type Alike } from './columns';
+import { alikeIn, projectOf, projectsAmong, type Alike } from './columns';
 import { nearTo, passagesOf, soughtBy, type Near } from './search';
 import { askNames, namesLanded, namesNoFile, namesNow, ofFile, touchLines, whyUntouched } from './touched';
 import { describe, dowOf, markOf, parseDays, parseMesh, passes, spanAt, type MeshSpec } from './mesh';
@@ -165,7 +165,8 @@ const named = (counts: Record<string, number>, test: (key: string) => boolean, s
 export function whyHeld(spec: MeshSpec, c: Conversation, offset: number, scores?: ReadonlyMap<string, number>): string {
   switch (spec.kind) {
     case 'text': return spec.negate ? 'mentions it' : 'no mention';
-    case 'ws': return spec.value.includes('/') ? c.workspace : c.name;
+    // A worktree is shown as its project, so the tray says which one it is.
+    case 'ws': return spec.value.includes('/') || projectOf(c.workspace).trees.length > 0 ? c.workspace : c.name;
     case 'via': return harnessName(c.harness);
     case 'by': return vendorMark(c.vendor).name;
     case 'model': return c.model;
@@ -280,15 +281,14 @@ export function fitShares(via: readonly Share[], by: readonly Share[], width: nu
 
 /** What the kept come to: how many of each service and lab, and the pan's tally. One reading of them. */
 function tallyOf(kept: readonly Conversation[]) {
-  const via = new Map<string, number>(), by = new Map<string, number>(), workspaces = new Set<string>();
+  const via = new Map<string, number>(), by = new Map<string, number>();
   let tokens = 0, cost = 0;
   for (const c of kept) {
     via.set(c.harness, (via.get(c.harness) ?? 0) + 1);
     by.set(c.vendor, (by.get(c.vendor) ?? 0) + 1);
-    workspaces.add(c.workspace);
     tokens += c.tokens; cost += c.cost ?? 0;
   }
-  return { via, by, workspaces: workspaces.size, tokens, cost };
+  return { via, by, workspaces: projectsAmong(kept), tokens, cost };
 }
 
 interface Reading { parents: ReadonlySet<string>; offset: number }
@@ -298,6 +298,8 @@ interface Facet {
   valuesOf: (c: Conversation, reading: Reading) => readonly string[];
   nameOf: (value: string) => string;
   markOf: (value: string) => string;
+  /** Values it holds too that are offered only to a draft that names one. */
+  alsoOf?: (c: Conversation) => readonly string[];
   /** The columns that settle its values: conversations alike in all of them (one or two) hold the same. None: it is read of each. */
   reads?: readonly (keyof Alike)[];
   /** A facet a conversation can hold many values of: one that holds this value alone, for a mesh to be tried on. */
@@ -305,7 +307,7 @@ interface Facet {
 }
 const keysOf = (counts: Record<string, number>) => Object.keys(counts);
 const FACETS: readonly Facet[] = [
-  { prefix: 'ws', reads: ['workspace'], valuesOf: (c) => [c.name], nameOf: (v) => v, markOf: () => '' },
+  { prefix: 'ws', reads: ['workspace'], valuesOf: (c) => [c.name], alsoOf: (c) => projectOf(c.workspace).trees, nameOf: (v) => v, markOf: () => '' },
   { prefix: 'via', reads: ['harness'], valuesOf: (c) => [c.harness], nameOf: harnessName, markOf: harnessKey },
   { prefix: 'by', reads: ['model'], valuesOf: (c) => [c.vendor], nameOf: (v) => vendorMark(v).name, markOf: (v) => v },
   { prefix: 'model', reads: ['model'], valuesOf: (c) => [c.model], nameOf: (v) => v, markOf: () => '' },
@@ -347,6 +349,8 @@ interface Grouped {
   values: string[];
   /** Per value: what a draft is looked for in, its own words and its name's. */
   low: string[];
+  /** The values that nothing but `alsoOf` gives. */
+  aside: Set<number>;
   /** Per value once it is offered: the groups its mesh keeps, by that mesh's own test. */
   keeps: Map<string, readonly number[]>;
 }
@@ -368,7 +372,7 @@ function groupsOf(f: Facet, all: readonly Conversation[], reading: Reading): Gro
   if (!kept || kept.offset !== reading.offset || kept.parents !== reading.parents) grouped.set(all, kept = { ...reading, by: new Map() });
   const known = kept.by.get(f);
   if (known && f.prefix !== 'tag') return known;
-  const g: Grouped = { of: new Int32Array(all.length), groups: [], values: [], low: [], keeps: new Map() };
+  const g: Grouped = { of: new Int32Array(all.length), groups: [], values: [], low: [], aside: new Set(), keeps: new Map() };
   const like = f.reads ? likeIn(all, f.reads) : null;
   const seen = new Map<string | number, number>(), at = new Map<string, number>();
   const placeOf = (v: string) => {
@@ -377,9 +381,16 @@ function groupsOf(f: Facet, all: readonly Conversation[], reading: Reading): Gro
     return k;
   };
   for (let i = 0; i < all.length; i++) {
-    const values = like === null ? f.valuesOf(all[i]!, reading) : null, key = values === null ? like![i]! : values.join('\u0000');
+    const c = all[i]!, values = like === null ? f.valuesOf(c, reading) : null;
+    const key = values === null ? like![i]! : f.alsoOf ? [...values, ...f.alsoOf(c)].join('\u0000') : values.join('\u0000');
     let n = seen.get(key);
-    if (n === undefined) { seen.set(key, n = g.groups.length); g.groups.push({ one: all[i]!, has: (values ?? f.valuesOf(all[i]!, reading)).map(placeOf) }); }
+    if (n === undefined) {
+      seen.set(key, n = g.groups.length);
+      const has = (values ?? f.valuesOf(c, reading)).map(placeOf), known = g.values.length, also = f.alsoOf?.(c).map(placeOf) ?? [];
+      for (const v of has) g.aside.delete(v);
+      for (const v of also) if (v >= known) g.aside.add(v);
+      g.groups.push({ one: c, has: [...new Set([...has, ...also])] });
+    }
     g.of[i] = n;
   }
   kept.by.set(f, g);
@@ -427,7 +438,7 @@ export function hintsFor(draft: string, all: readonly Conversation[], parents: R
     g.groups.forEach(({ has }, n) => { if (counts[n]! > 0) for (const v of has) seen[v]! += counts[n]!; });
     const candidates = g.values
       .map((value, v) => [value, seen[v]!] as const)
-      .filter(([, n], v) => n > 0 && (needle === '' || g.low[v]!.includes(needle)))
+      .filter(([, n], v) => n > 0 && (needle === '' ? !g.aside.has(v) : g.low[v]!.includes(needle)))
       .sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0))
       .slice(0, HINTS_COUNTED);
     return candidates

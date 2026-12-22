@@ -202,7 +202,7 @@ component Reader
                 StepKey(glyph="down", said="The kept conversation after this one", tip="After (down)", tid="reader-next", off=(nextId == ""), still=still, press=next)
                 KeyGlyph(glyph="shut", said=`Back to ${backTo}`, tip=`Back to ${backTo} (esc)`, tid="back", still=still, press=leave)
             text (missing ? "Not in the archive" : known ? head.title : "") class=Display min-height=(wide ? 30 : 24) font-size=(wide ? 25 : 20) line-height=1.2 letter-spacing="-0.01em"
-              line-clamp=2 overflow="hidden" overflow-wrap="anywhere" role="heading" aria-level=1 id="reader-title" testId="reader-title"
+              line-clamp=2 overflow="hidden" overflow-wrap="anywhere" role="heading" aria-level=1 id="reader-title" testId="reader-title" title=(known and not missing and head.title == head.workspace ? head.path : "")
             if not missing
               row align-items="baseline" column-gap=10 row-gap=6 flex-wrap="wrap" class=Fact font-size=12 color="ink.soft" min-height=26
                 if known

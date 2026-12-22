@@ -12,7 +12,7 @@
 // a machine launched one after another with the same words. All three are a view of what is kept,
 // derived on every sift and stored nowhere.
 import type { Result, Sources } from '../app.contract.d.ts';
-import { calledOf, STEM } from './columns';
+import { calledOf, projectOf, STEM } from './columns';
 import type { Conversation, Sifted } from './corpus';
 import { compact, dollars, shortWhen } from './format';
 import { PAGE, type Quote } from './search';
@@ -24,7 +24,10 @@ type Laid = Pick<Result<'sift'>, 'listSeq' | 'rows' | 'gutter' | 'step' | 'page'
 
 /** A swarm opens by itself when this few conversations are kept. A run does not: its rows say the same thing. */
 export const OPEN_BELOW = 12;
-/** What makes a run: this many or more, alike for this many characters, each begun this soon after the one before. */
+/**
+ * What makes a run: this many or more, alike for this many characters, each begun this soon after the one before, in one
+ * project. Not in one folder: a machine that launches many at once gives each a worktree of its own, and that is one run.
+ */
 export const RUN = { least: 3, alike: STEM, gap: 30 * 60_000 } as const;
 
 // ---- What folds ------------------------------------------------------------------------------
@@ -74,7 +77,7 @@ function kinshipOf(all: readonly Conversation[]): Kinship {
   for (let i = all.length - 1; i >= 0; i--) {
     const c = all[i]!;
     if (c.parent !== '' || subs[i]! > 0 || c.at === 0 || c.stem === '') continue;
-    const key = `${c.harness}\n${c.workspace}\n${c.stem}`;
+    const key = `${c.harness}\n${projectOf(c.workspace).path}\n${c.stem}`;
     const group = same.get(key);
     if (group) group.push(i); else same.set(key, [i]);
   }

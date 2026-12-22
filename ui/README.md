@@ -141,7 +141,7 @@ below it at the full width of the window.
   title never does. A conversation and the sub-agents it ran that are kept fold
   into one row (a swarm); the row opens and closes in place. Conversations a
   machine launched one after another fold the same way (a run, `×24`): the same
-  service, the same workspace, the same first 60 characters, three or more, each
+  service, the same project, the same first 60 characters, three or more, each
   begun within 30 minutes of the one before, none with a parent or sub-agents
   (`RUN` in `lib/list.ts`). What a run is does not turn on the sift; what folds
   is the kept of it, three or more (`×3/34`), and it stays folded however few are
@@ -177,7 +177,7 @@ below it at the full width of the window.
 |---|---|
 | `sqlite migration` | say every word, in any of its forms, in one prompt or reply. A word you have not finished (`migr`) and one with a star (`sqlite*`) match what begins with them; quote a phrase to match it exactly |
 | `~migration plan` | are near that meaning. It asks the server once, when you press Return, and keeps the server's order. A draft never asks: each search writes a row to the owner's search log |
-| `in:siftd` `ws:siftd` | are in that workspace |
+| `in:siftd` `ws:siftd` | are in that workspace; a worktree (`…/siftd/.claude/worktrees/x`, `…/.worktrees/siftd/x`) is its project, and answers to its own name too |
 | `via:codex` `by:anthropic` `model:fable` | ran in that service, were made by that lab, used that model |
 | `tag:review` `#review` | carry that label |
 | `tool:edit` | called a tool whose name contains that |
@@ -266,7 +266,7 @@ field is a short strip of the grains instead of the stage.
 | `app.tamber` | The palette: concrete and Prussian slate by Day, the cyanotype bath and chalk by Night; pyrite for what is kept, moss the one living accent, a mineral ore per lab ("Identity", below). |
 | `app.ts` | Wiring only: the sources, the grants, and the surfaces handed to `lib/field`, `lib/atlas` and `lib/plates`. |
 | `lib/corpus.ts` | Holds every conversation and answers each sift from memory. The list is asked for as columns (`/api/v1/conversations?shape=columns&n=0`), and asked again when the page is come back to and every 20 s in view: siftd answers 304 while nothing was written, so the browser's own copy stands. An answer is an *edition*: one is shown, whole; a newer one waits until the view takes it (`pourNews`, `takeEdition`). Only a text mesh asks the server; a `~` mesh asks `/api/v1/search?mode=auto`, once, on Return. A sift never waits for either (`siftedNow`, `answerStack`; "Nothing goes blank", below). Every request goes through `send`, the one place a bearer is put on and a 401 is mended; a refusal is a `Refusal` (its `reason` is `signin` for a 401). |
-| `lib/columns.ts` | What a conversation is here (`Conversation`), read from a row (`toConversation`) or from the columns (`decodeColumns`), and what it is called wherever one is named (`calledOf`: the server's title, else its agent's type, else its workspace; `tests/called.test.ts` has every surface that names one). The encoder is the server's, `src/siftd/index/columns.py`; `tools/columns.ts` runs that file for the stand-ins and the tests, so there is one. `tests/columns.test.ts` holds the two readings equal over generated rows. |
+| `lib/columns.ts` | What a conversation is here (`Conversation`), read from a row (`toConversation`) or from the columns (`decodeColumns`), and what it is called wherever one is named (`calledOf`: the server's title, else its agent's type, else its workspace; `tests/called.test.ts` has every surface that names one). Also which project a folder is of (`projectOf`, `baseName`): a worktree is shown and counted as its project; the full path is in the reader's head and in a tray. The encoder is the server's, `src/siftd/index/columns.py`; `tools/columns.ts` runs that file for the stand-ins and the tests, so there is one. `tests/columns.test.ts` holds the two readings equal over generated rows. |
 | `lib/auth.ts` | Sign-in as the data module sees it: the bearer for a same-origin `/api/v1/` path and nothing else (`bearerFor`), one refresh after a 401 (`mend`), and the `signin`, `enter` and `leave` sources. The flow is siftd's `/static/oidc.js`, shared with the htmx UI and loaded by `app.json`'s head; this reads only its page global, `siftdAuth`. |
 | `lib/mesh.ts` | The mesh grammar above. |
 | `lib/table.ts` | The geometry: the only place a length is decided, so the columns and the grains land on the same numbers. Also where every grain rests: the mounds (`placeMounds`, `pour`), the dense horizon and its jewels (`horizonOf`), the bays (`pileBays`: `beadPile`, `mound`, `plateDrift`). |

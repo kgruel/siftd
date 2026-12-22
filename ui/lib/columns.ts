@@ -10,7 +10,7 @@ export interface Conversation {
   id: string;
   /** The full path. */
   workspace: string;
-  /** Its last segment. */
+  /** What it is shown and counted as: its project's name (`baseName`). */
   name: string;
   model: string;
   /** `vendorOf(model)`: a key of VENDOR_MARKS. */
@@ -55,7 +55,44 @@ export interface Conversation {
   usage: Usage | null;
 }
 
-export const baseName = (path: string) => path.replace(/\/+$/, '').split('/').pop() || path || 'unknown';
+/** The two places worktrees are kept: in the project, and under `.worktrees` beside it, a folder a project. */
+const INSIDE = /^(.*\/[^/]+)\/\.claude\/worktrees\/(.+)$/, BESIDE = /^(.*)\/\.worktrees\/([^/]+)\/(.+)$/;
+const projects = new Map<string, Project>();
+
+/**
+ * Which project a folder is of. A worktree is its project: `…/siftd/.claude/worktrees/agent-1` and
+ * `…/.worktrees/siftd/ui-flow` are siftd, and so is every folder in them.
+ */
+export interface Project {
+  /** The project's own folder. For a worktree under `.worktrees`, the one beside that: said to compare and count by, not known to be there. */
+  path: string;
+  /** The worktrees the folder is in, by name, the outermost first; none for the project itself. */
+  trees: readonly string[];
+}
+export function projectOf(folder: string): Project {
+  let known = projects.get(folder);
+  if (!known) {
+    const trees: string[] = [];
+    let path = folder.replace(/(?<=.)\/+$/, '');
+    for (let m: RegExpExecArray | null; ;) {
+      if ((m = INSIDE.exec(path))) path = m[1]!;
+      else if ((m = BESIDE.exec(path))) path = `${m[1]}/${m[2]}`;
+      else break;
+      trees.unshift(m.at(-1)!);
+    }
+    projects.set(folder, known = { path, trees });
+  }
+  return known;
+}
+/** How many projects these are of; where nobody knows is not one. */
+export const projectsAmong = (all: readonly Pick<Conversation, 'workspace'>[]): number => {
+  const out = new Set(all.map((c) => projectOf(c.workspace).path));
+  out.delete('');
+  return out.size;
+};
+
+/** What a folder is called: its project's last segment. */
+export const baseName = (path: string) => projectOf(path).path.split('/').pop() || path || 'unknown';
 
 /**
  * What a conversation is called wherever one is named: its title, which the server alone makes; one with nothing to
