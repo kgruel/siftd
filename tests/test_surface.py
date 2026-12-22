@@ -2,17 +2,24 @@
 
 from __future__ import annotations
 
+import base64
 import io
 import json
+import os
 import shutil
 import sqlite3
 import sys
 import threading
 import time
 import types
+from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, field
+from datetime import datetime
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
+from urllib.parse import parse_qsl
 
 import anyio
 import pytest
@@ -20,7 +27,7 @@ from faceplate import Answer, BadInput, Caller, NotFound, Remainder, Unavailable
 from faceplate import call as faceplate_call
 from ftsvec import EmbedderUnavailable
 from harnesslog.decoders import HARNESSES
-from rawcask import Address, Erased, Pass, Vault, VaultError
+from rawcask import Address, Erased, Pass, Reader, Vault, VaultError
 from verify.helpers import ConceptStubEmbedder, seed_topic_vault
 
 from siftd.capture import vault as capture_vault
@@ -40,9 +47,11 @@ from siftd.index import tagmut as idx_tagmut
 from siftd.index import update as idx_update
 from siftd.index.embedder import EmbedderSettings
 from siftd.index.lineage import SpawnCall, agents_named
+from siftd.paths import credential_file
 from siftd.peek import FollowTurn, LiveSession
 from siftd.peek.board import LiveBoard
 from siftd.surface import mcp_server, render
+from siftd.surface.credentials import Issuer, current
 from siftd.surface.live import LiveDesk
 from siftd.surface.ops import CallContext, build_faces, translate_error
 
@@ -767,6 +776,213 @@ def test_cli_peek_and_mcp_subcommands(tmp_path: Path, monkeypatch: pytest.Monkey
         == 0
     )
     assert mcp_calls[0]["read_only"] is True and mcp_calls[0]["config_path"] == serve_cfg
+
+
+def _jwt(began: float, ends: float) -> str:
+    claims = base64.urlsafe_b64encode(json.dumps({"iat": int(began), "exp": int(ends)}).encode()).decode().rstrip("=")
+    return f"e30.{claims}.c2ln"
+
+
+@dataclass
+class _SignInServer:
+    """An identity provider on this machine: ``answers`` are what its token endpoint says next, in order."""
+
+    url: str
+    answers: list[tuple[int, dict[str, Any]]] = field(default_factory=list)
+    asked: list[dict[str, str]] = field(default_factory=list)
+
+
+@pytest.fixture
+def issuer(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[_SignInServer]:
+    class Handler(BaseHTTPRequestHandler):
+        def _answer(self, status: int, body: dict[str, Any]) -> None:
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(json.dumps(body).encode())
+
+        def do_GET(self) -> None:
+            assert self.path == "/o/siftd/.well-known/openid-configuration"
+            root = server.url.removesuffix("/o/siftd/")
+            self._answer(200, {"device_authorization_endpoint": f"{root}/device", "token_endpoint": f"{root}/token"})
+
+        def do_POST(self) -> None:
+            form = dict(parse_qsl(self.rfile.read(int(self.headers["Content-Length"])).decode()))
+            if self.path == "/device":
+                assert form == {"client_id": "siftd", "scope": "openid offline_access"}
+                code = {"device_code": "SECRET-device", "user_code": "ABCD-EFGH", "interval": 2, "expires_in": 600}
+                return self._answer(200, {**code, "verification_uri": "https://idp.example/device"})
+            server.asked.append(form)
+            self._answer(*server.answers.pop(0))
+
+        def log_message(self, *_args: Any) -> None: ...
+
+    httpd = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    server = _SignInServer(f"http://127.0.0.1:{httpd.server_port}/o/siftd/")
+    threading.Thread(target=httpd.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    (tmp_path / "config.toml").write_text(f'[auth]\nissuer = "{server.url}"\nclient_id = "siftd"\n')
+    yield server
+    httpd.shutdown()
+    httpd.server_close()
+
+
+def _siftd(*argv: str) -> tuple[int, str, str]:
+    out, err = io.StringIO(), io.StringIO()
+    return cli_main(list(argv), stdout=out, stderr=err), out.getvalue(), err.getvalue()
+
+
+def test_auth_login_waits_for_the_person_and_logout_forgets(
+    tmp_path: Path, issuer: _SignInServer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    waits: list[float] = []
+    monkeypatch.setattr(time, "sleep", waits.append)
+    config = ("--config", str(tmp_path / "config.toml"))
+    rc, out, err = _siftd("auth", "status", *config)
+    assert (rc, out) == (1, "") and "run `siftd auth login`" in err
+
+    grant = {"access_token": "SECRET-access", "refresh_token": "SECRET-renewal", "expires_in": 3600}
+    issuer.answers = [(400, {"error": "authorization_pending"}), (400, {"error": "slow_down"}), (200, grant)]
+    rc, out, err = _siftd("auth", "login", *config)
+    assert rc == 0 and out.startswith(f"Signed in to {issuer.url} until ")
+    assert "https://idp.example/device" in err and "ABCD-EFGH" in err and "SECRET" not in out + err
+    assert waits == [2, 2, 7]
+    stored = credential_file(issuer.url)
+    assert (stored.stat().st_mode & 0o777, stored.parent.stat().st_mode & 0o777) == (0o600, 0o700)
+
+    rc, out, err = _siftd("auth", "status", "--json", *config)
+    assert rc == 0 and json.loads(out)["renewable"] is True and "SECRET" not in out + err
+    assert _siftd("auth", "logout", *config)[:2] == (0, f"Signed out of {issuer.url}\n")
+    assert _siftd("auth", "status", *config)[0] == 1
+
+    issuer.answers = [(400, {"error": "access_denied"})]
+    rc, out, err = _siftd("auth", "login", *config)
+    assert (rc, out) == (1, "") and "denied" in err and not stored.exists()
+
+    (tmp_path / "config.toml").write_text("")
+    rc, _out, err = _siftd("auth", "login", *config)
+    assert rc == 1 and "issuer and client_id under [auth]" in err
+
+
+def test_a_sign_in_is_renewed_from_the_middle_of_its_life(tmp_path: Path, issuer: _SignInServer) -> None:
+    """A renewal token may end with the access token, so waiting for the end loses both. 0.17's file, which does not
+    say when the sign-in began, is read too, and every way a renewal can fail says what is left."""
+    day, now = 86400.0, time.time()
+    stored, status = credential_file(issuer.url), ("auth", "status", "--config", str(tmp_path / "config.toml"))
+
+    def store(age: float, left: float) -> None:
+        """What 0.17 writes."""
+        old = {"issuer": issuer.url, "access_token": _jwt(now - age * day, now + left * day), "token_type": "Bearer"}
+        stored.parent.mkdir(parents=True, exist_ok=True)
+        stored.write_text(json.dumps({**old, "refresh_token": "old", "expires_at": now + left * day, "scope": "s"}))
+
+    store(14, 16)
+    assert _siftd(*status)[0] == 0 and not issuer.asked
+
+    store(16, 14)
+    issuer.answers = [(200, {"access_token": "new-access", "refresh_token": "new", "expires_in": 30 * day})]
+    rc, out, err = _siftd(*status)
+    assert (rc, err) == (0, "") and f"{datetime.fromtimestamp(now + 30 * day).astimezone():%Y-%m-%d}" in out
+    assert issuer.asked == [{"grant_type": "refresh_token", "refresh_token": "old", "client_id": "siftd"}]
+    kept = json.loads(stored.read_text())
+    assert (kept["access_token"], kept["refresh_token"], kept["scope"]) == ("new-access", "new", "s")
+    assert _siftd(*status)[0] == 0 and len(issuer.asked) == 1
+
+    # Refused while the token still works: it is used, with a warning. Refused once it has ended: sign in again.
+    refused = (400, {"error": "invalid_grant"})
+    store(16, 14)
+    issuer.answers = [refused]
+    rc, out, err = _siftd(*status)
+    assert rc == 0 and out.startswith("Signed in") and "could not renew" in err and "invalid_grant" in err
+    store(31, -1)
+    issuer.answers = [refused]
+    rc, out, err = _siftd(*status)
+    assert (rc, out) == (1, "") and "has ended" in err and "run `siftd auth login`" in err
+
+
+def test_a_token_the_server_turned_down_is_renewed_once_by_whoever_comes_first(
+    tmp_path: Path, issuer: _SignInServer
+) -> None:
+    """A renewal token works once. Everybody turned down with the same token shares the first one's new token."""
+    settings = Issuer.configured(tmp_path / "config.toml")
+    issuer.answers = [(200, {"access_token": "second", "refresh_token": "r2", "expires_in": 3600})]
+    stored = credential_file(issuer.url)
+    stored.parent.mkdir(parents=True)
+    stored.write_text(json.dumps({"issuer": issuer.url, "access_token": "first", "refresh_token": "r1"}))
+    assert current(settings)[0].access_token == "first"
+    with ThreadPoolExecutor(4) as pool:
+        got = list(pool.map(lambda _: current(settings, rejected="first")[0].access_token, range(4)))
+    assert got == ["second"] * 4 and len(issuer.asked) == 1
+
+
+def test_db_backup_is_read_in_place_and_refuses_folders_that_are_not_its_own(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The timer's and the homelab's commands: a quiet ingest, then a backup that siftd can rebuild from."""
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+    log = tmp_path / "s-backup.jsonl"
+
+    def said(*texts: str) -> None:
+        turns = [
+            {"type": "user", "uuid": f"u{n}", "sessionId": "s-backup", "timestamp": f"2026-12-08T13:00:0{n}Z"}
+            | {"message": {"role": "user", "content": text}}
+            for n, text in enumerate(texts, 1)
+        ]
+        log.write_text("".join(json.dumps(turn) + "\n" for turn in turns))
+
+    def store(root: Path) -> list[str]:
+        flags = {"--index": "index.db", "--vectors": "vectors"} if root == tmp_path / "data" else {}
+        named = {"--vault": "vault", "--annotations": "annotations", "--legacy-db": "siftd.db"}
+        spare = {} if flags else {"--index": str(tmp_path / "again.db"), "--vectors": str(tmp_path / "again")}
+        pairs = {k: str(root / v) for k, v in {**named, **flags}.items()} | spare
+        return [part for pair in pairs.items() for part in pair]
+
+    data, target = store(tmp_path / "data"), tmp_path / "backup"
+    said("hello", "zanzibar")
+    assert _siftd("capture", "--path", str(log), "--force", "--quiet", *data) == (0, "", "")
+    assert _siftd("ingest", "--skip-capture", "--no-atlas", "--quiet", *data) == (0, "", "")
+    listed = json.loads(_siftd("query", "--json", *data)[1])["conversations"]
+    assert _siftd("tag", "-e", listed[0]["id"], "-t", "keep", "--quiet", *data) == (0, "", "")
+
+    # A session captured while the backup runs is whole in the next one, and does not spoil this one
+    late = tmp_path / "s-late.jsonl"
+    late.write_text(log.read_text().replace("s-backup", "s-late").replace("zanzibar", "late words"))
+    flush, captured = os.sync, []
+
+    def capture_meanwhile() -> None:
+        if not captured and list((target / "vault" / "chunks").glob("*/*")):
+            captured.append(_siftd("capture", "--path", str(late), "--force", "--quiet", *data))
+        flush()
+
+    monkeypatch.setattr(os, "sync", capture_meanwhile)
+    rc, out, err = _siftd("db", "backup", str(target), *data)
+    assert (rc, err) == (0, "") and out.startswith(f"Backed up to {target}") and captured == [(0, "", "")]
+    copy = Reader(target / "vault")
+    for at in copy.sources():  # reading what a log names without its chunk raises
+        assert list(copy.lines(at)) if copy.generation(at).shape == "lines" else copy.read(at)
+
+    def restored() -> list[tuple[str, list[str]]]:
+        assert _siftd("rebuild", "--no-atlas", "--quiet", *store(target)) == (0, "", "")
+        rows = json.loads(_siftd("query", "--json", *store(target))[1])["conversations"]
+        return sorted((row["id"], row["tags"]) for row in rows)
+
+    assert [row_id for row_id, _ in restored()] == [listed[0]["id"]] and "keep" in str(restored())
+    assert _siftd("db", "backup", str(target), "--quiet", *data) == (0, "", "") and len(restored()) == 2
+
+    # Records the source has lost stay in the backup, and it says so
+    manifest = next(p for p in (tmp_path / "data" / "vault" / "devices").rglob("*.jsonl") if "s-late" in p.name)
+    manifest.write_bytes(b"")
+    rc, _out, err = _siftd("db", "backup", str(target), "--quiet", *data)
+    assert rc == 0 and str(manifest) in err and len(restored()) == 2
+
+    (tmp_path / "mine").mkdir()
+    (tmp_path / "mine" / "notes.txt").write_text("not a backup")
+    for folder in (tmp_path / "mine", tmp_path / "data", tmp_path / "data" / "vault" / "chunks", log):
+        rc, out, err = _siftd("db", "backup", str(folder), *data)
+        assert (rc, out) == (2, "") and str(folder) in err
+    assert [p.name for p in (tmp_path / "mine").iterdir()] == ["notes.txt"]
+    assert _siftd("db", "backup", str(tmp_path / "new"), *store(tmp_path / "nowhere"))[0] == 1
+    assert not (tmp_path / "new").exists()
 
 
 @pytest.mark.serve

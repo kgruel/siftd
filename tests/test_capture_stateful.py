@@ -17,7 +17,7 @@ from harnesslog.decoders import claude_code, vscode
 from hypothesis import assume, given, settings
 from hypothesis import strategies as st
 from hypothesis.stateful import RuleBasedStateMachine, invariant, precondition, rule
-from rawcask import Address, Vault, VaultError
+from rawcask import Address, Reader, Vault, VaultError
 
 from siftd.capture import (
     capture_source,
@@ -28,6 +28,7 @@ from siftd.capture import (
     spread_erasures,
     sync_lock,
 )
+from siftd.surface.backup import back_up
 
 # ---------------------------------------------------------------------------
 # Property tests
@@ -409,6 +410,27 @@ class CaptureEraseHeadlessMachine(RuleBasedStateMachine):
         assert self.vs_source is not None
         erase_source(self.vault, Address("laptop", self.vs_source), reason="wipe vscode", gc=True)
         self.vs_whole_erased = True
+
+    @rule()
+    @precondition(lambda self: self.cc_source is not None or self.vs_source is not None)
+    def back_up_vault(self) -> None:
+        """A backup, the first or a later one into the same folder, reads as the vault does and holds nothing erased."""
+        target = self.root / "backup"
+        back_up(target, vault_dir=self.vault_root, annotations_dir=self.root / "annotations", legacy_db=None)
+        source, copy = Reader(self.vault_root), Reader(target / "vault")
+        assert list(copy.sources()) == list(source.sources())
+        for at in source.sources():
+            for number in range(1, (source.generation(at).address.generation or 0) + 1):
+                gen = source.generation(Address(at.device, at.source, number))
+                assert copy.generation(gen.address) == gen
+                if gen.shape == "lines":
+                    assert list(copy.lines(gen.address)) == list(source.lines(gen.address))
+                elif not gen.erased:
+                    assert copy.read(gen.address) == source.read(gen.address)
+        texts = [rawcask_zstd.decompress(zst.read_bytes()) for zst in target.glob("vault/chunks/*/*.zst")]
+        lines = [(sec, n in gm.erased) for gm in self.cc_gens.values() for n, sec in gm.line_secrets.items()]
+        for secret in {sec for sec, _ in lines} - {sec for sec, erased in lines if not erased}:
+            assert not any(secret in text for text in texts)
 
     @invariant()
     def primary_listing_excludes_envelope_children(self) -> None:

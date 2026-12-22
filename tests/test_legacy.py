@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import os
@@ -32,6 +33,7 @@ from siftd.annotations import parse_utc_instant
 from siftd.ids import canonical_sid, session_id, session_ref
 from siftd.legacy import LegacySession, LegacyTag, LegacyWatermark, read_legacy_db, read_legacy_watermark
 from siftd.legacy.reader import DERIVATIVE_TAG, open_legacy_ro
+from siftd.legacy.snapshot import copy_legacy
 
 FIXTURES = Path(__file__).parent / "fixtures"
 V16_SCHEMA = FIXTURES / "schemas" / "v16.sql"
@@ -1414,3 +1416,25 @@ def test_hypothesis_event_order_and_legacy_id_bijection(
     [session] = list(read_legacy_db(_hyp_order_db))
     assert [p.external_id for p in session.conversation.prompts] == expected_ids
     assert [session.event_legacy_ids[("prompt", i)] for i in range(len(expected_ids))] == expected_ids
+
+
+def test_copy_legacy_holds_what_is_committed_and_copies_again_only_after_a_change(tmp_path: Path) -> None:
+    """The old release may still be writing: rows only in its write-ahead log are copied, and open ones are not."""
+    db, target = tmp_path / "siftd.db", tmp_path / "backup" / "siftd.db"
+    _seed_basic_v16(db)
+    with contextlib.closing(sqlite3.connect(db, isolation_level=None)) as writer:
+        writer.execute("PRAGMA journal_mode = WAL")
+        writer.execute("CREATE TABLE late (x)")
+        writer.execute("INSERT INTO late VALUES ('committed')")
+        writer.execute("BEGIN IMMEDIATE")
+        writer.execute("INSERT INTO late VALUES ('open')")
+        assert copy_legacy(db, target)
+        with contextlib.closing(open_legacy_ro(target)) as copy:
+            assert [tuple(row) for row in copy.execute("SELECT x FROM late")] == [("committed",)]
+        assert [s.legacy_id for s in read_legacy_db(target)] == [s.legacy_id for s in read_legacy_db(db)]
+        assert not copy_legacy(db, target)
+        writer.execute("COMMIT")
+        assert copy_legacy(db, target)
+        with contextlib.closing(open_legacy_ro(target)) as copy:
+            assert copy.execute("SELECT count(*) FROM late").fetchone()[0] == 2
+    assert [p.name for p in target.parent.iterdir()] == ["siftd.db"]
