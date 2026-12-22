@@ -2,7 +2,7 @@ import type { Result } from '../app.contract.d.ts';
 import { HARNESS_MARKS, vendorMark } from './marks';
 import { PERIODS, spanAt, type MeshSpec, type Period, type Span } from './mesh';
 import { buildGrid } from './field/grid';
-import { DIAMOND, DRAFT, ERRORED, FIELD, HELD, HOLLOW, JEWEL, MARK_NAMED, MARK_SPAN, MARK_YEAR, MERGED, WEAVE, blankTargets, keepTargets, type Bay, type Clock, type Screen, type Sky, type Solid, type Strata, type Targets } from './field/store';
+import { DIAMOND, DRAFT, ERRORED, FIELD, HELD, HOLLOW, JEWEL, MARK_NAMED, MARK_SPAN, MARK_YEAR, MERGED, WEAVE, blankTargets, keepTargets, type Bay, type Clock, type Sky, type Solid, type Strata, type Targets } from './field/store';
 import { crestAt, extentAt, skyOf, smooth } from './field/strata';
 import { minorFor, ticksOf } from './field/clock';
 import { oreIndex } from './field/palette';
@@ -71,8 +71,6 @@ export const RAIL_MIN = 240;
 export const RAIL_MAX = 320;
 /** The heap's pitch, largest first: the first that fits the tallest column into the band. */
 export const PITCHES = [12, 10, 8, 6, 5, 4, 3, 2.5, 2, 1.5] as const;
-/** A bay's pitch, largest first. */
-export const BAY_PITCHES = [6, 5, 4, 3, 2.5, 2, 1.5] as const;
 /** A strand taller than this folds into the next column. */
 export const FOLD = 8;
 /** Past this many kept the stones are a size smaller. */
@@ -82,9 +80,6 @@ export const SIDES = [2, 3, 4, 6] as const;
 export const SIDES_MANY = [1.5, 2, 3, 4] as const;
 /** Held: 60% size, 50% alpha; 35% when the draft holds it. */
 export const HELD_SIZE = 0.6, HELD_ALPHA = 0.5, DRAFT_ALPHA = 0.35;
-/** A bay's floor is this far above the table's bottom; a pile stops this far under `head`. */
-export const FLOOR_GAP = 14;
-export const PILE_GAP = 40;
 /** Workspaces named in the field before the rest are `other`. */
 export const WS_NAMED = 12;
 /** The plate: trails at least this long (12 past MANY), at most this many (the dearest). */
@@ -146,7 +141,7 @@ export const FRESH_GAP = 18, FRESH_TOKEN = '+new';
 /** A bay's beads and jewels against the pan's (smaller: the bay is narrow); a held bead's alpha. */
 export const BAY_BEAD_SCALE = 0.78, BAY_JEWEL_SCALE = 0.72, BEAD_HELD_ALPHA = 0.85;
 /** The strip below 900 px. */
-export const STRIP_H = 96, STRIP_BAY = 14, STRIP_GUTTER = 16, STRIP_AXIS = 14;
+export const STRIP_H = 96, STRIP_GUTTER = 16, STRIP_AXIS = 14;
 export const STRIP_PITCHES = [4, 3, 2.5, 2, 1.5] as const;
 /** Where a narrow window's mesh chips sit, seen from the strip: up and to the left of it. */
 export const STRIP_CHIP_X = 40, STRIP_CHIP_W = 110, STRIP_CHIP_UP = 30;
@@ -428,19 +423,6 @@ function widen(cols: number[], bins: readonly Stratum[], avail: number, pitch: n
 
 const columnsAt = (counts: readonly number[], minw: number, rows: number) =>
   counts.reduce((n, c) => n + Math.max(minw, Math.ceil(c / rows)), 0) + Math.max(0, counts.length - 1);
-
-/** The fewest rows at which a grouping fits `avail` columns, or Infinity. */
-export function rowsToFit(counts: readonly number[], minw: number, avail: number): number {
-  if (counts.length === 0) return 1;
-  let hi = Math.max(1, ...counts);
-  if (columnsAt(counts, minw, hi) > avail) return Infinity;
-  let lo = 1;
-  while (lo < hi) {
-    const mid = (lo + hi) >> 1;
-    if (columnsAt(counts, minw, mid) <= avail) hi = mid; else lo = mid + 1;
-  }
-  return lo;
-}
 
 function chooseFacet(groupings: readonly Grouping[], fieldW: number, band: number, reserve: (p: number) => number = () => 0): { pick: number; pitch: number; rows: number } {
   for (let g = 0; g < groupings.length; g++) {

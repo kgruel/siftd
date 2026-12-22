@@ -236,6 +236,8 @@ group('the arcs', () => {
 
 test('no count is on another, on a readout or on a grain; past 9,999 it is grouped', () => {
   const cases = ['when', 'plate', 'ws'].flatMap((arrange) => [() => three(arrange), () => lifted(2400, (i) => i >= 1800, { arrange }).t, () => lifted(2400, (i) => i < 500 || i > 2100, { arrange }).t, () => lifted(900, (i) => i % 3 === 0, { arrange }).t]);
+  // Many places in a narrow window: compartments stand nearer than their counts are wide, so one count steps aside.
+  cases.push(() => lifted(9000, (i) => i % 3 !== 0, { arrange: 'ws', width: 900 }, { ws: (i) => `ws${Math.floor(40 * noise(i) ** 2)}` }).t);
   for (const make of cases) {
     const t = make(), { text } = hover(t, 0), box = (m: Mark): Box => ({ x0: m.x0 + 1, x1: m.x1 - 1, y0: m.y0, y1: m.y1 }), readouts = t.bays.map((_, m) => readoutBox(t, m)!), says = [t.mode, t.n];
     expect(text.length).toBeGreaterThan(0);
