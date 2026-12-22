@@ -27,6 +27,8 @@ function rowsOf(seed: number): object[] {
   const wire = odds(0.8), n = int(40);
   const ids = Array.from({ length: n }, (_, i) => (wire ? `s_${Array.from({ length: 24 }, () => one([...LETTERS])).join('')}` : `X${i}`));
   const titles = ['', 'Review the migration', 'Naïve "quotes" — and\ttabs', ...Array.from({ length: 4 }, () => `Task ${int(9)}`)];
+  // Around the length at which an opening is told from another, some in characters of two units.
+  const openings = [59, 60, 61, 90].flatMap((long) => [`${int(9)} say what moved `.repeat(9).slice(0, long), '🧭'.repeat(long >> 1) + 'x'.repeat(long % 2), `${'x'.repeat(long - 31)}${'🧭'.repeat(20)}`]);
   let at = Date.UTC(2026, 10, 20) + int(1e9);
   // Every few corpora breaks a sum that holds in all others, which the columns must then say outright.
   const oddTokens = odds(0.2), oddErrors = odds(0.2);
@@ -42,11 +44,13 @@ function rowsOf(seed: number): object[] {
     const [uncached, fromCache, toCache, said] = [Math.max(0, input - read - written), read, written, output].map((t, k) => (priced ? six((t * rate![k]! * drift) / 1e6) : null));
     const cost = priced ? six(uncached! + fromCache! + toCache! + said! + one([0, 0, 1e-6, -1e-6])) : null;
     const failed = tally(TOOLS, 4), failures = Object.values(failed).reduce((a, b) => a + b, 0);
+    // Most go by their opening, some by a name they were given.
+    const opening = one(['', ...openings]), title = odds(0.6) ? opening : one([...titles, ...openings]);
     const parent = odds(0.5) ? one([one(ids), one(ids), 's_notintheanswerxxxxxxxxxx']) : null;
     const kinds = parent === null ? [] : one([['subagent'], ['fork'], ['resume'], ['branch'], ['subagent', 'fork'], ['other']]);
     return {
       id, workspace: one(['/home/ada/code/siftd', '/home/ada/code/portal/', '/', '', null]), model, started_at: stamp(at), prompts: int(9), responses: int(9), tokens: input + output + (oddTokens ? int(2) : 0),
-      cost, tags: odds(0.8) ? [] : ['review', 'keep "it"'].slice(int(2)), title: one(titles),
+      cost, tags: odds(0.8) ? [] : ['review', 'keep "it"'].slice(int(2)), title, ...(odds(0.9) ? { opening } : {}),
       ...(odds(0.3) ? { preamble: true } : {}), ...(odds(0.9) ? { harness: one(['claude_code', 'codex_cli']) } : {}),
       ...(parent === null ? {} : { parent_id: parent }), ...(kinds.length === 0 ? {} : { links: kinds.map((kind) => ({ kind, parent_id: parent })) }),
       ...(odds(0.4) ? { agent_type: one(['Explore', '']) } : {}), ...(odds(0.4) ? { agent_description: one(['Survey the adapters', 'Check the CLI']) } : {}),
@@ -80,6 +84,7 @@ test('columns say what the rows say, over generated lists', () => {
   expect(all.some((c) => c.errors !== null) && all.some((c) => c.errors === null)).toBe(true);
   expect(all.some((c) => typeof c.id === 'string') && all.some((c) => Array.isArray(c.id))).toBe(true);
   expect(all.some((c) => c.parent.some((p) => typeof p === 'number')) && all.some((c) => c.parent.some((p) => typeof p === 'string'))).toBe(true);
+  expect(all.some((c) => c.stem[0].includes(null)) && all.some((c) => c.stem[0].includes('')) && all.some((c) => c.stem[0].some((stem) => stem))).toBe(true);
   expect(all.some((c) => c.paid.some((part) => part.some((over) => over !== null && Math.abs(over) > 1000)))).toBe(true);
 });
 

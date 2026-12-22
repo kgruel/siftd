@@ -140,6 +140,8 @@ let shown: Edition | null = null;
 let waiting: Edition | null = null;
 let editions = 0;
 let asking: Promise<void> | null = null;
+/** What `pourNews` last said. */
+let told: Result<'pour'> | null = null;
 
 const edition = (list: Conversation[], tag: string): Edition => {
   // siftd sends it so, and a list left as it came keeps what its columns said of it (`alikeIn`).
@@ -192,7 +194,8 @@ export async function loadCorpus(): Promise<Conversation[]> {
 /**
  * Ask whether there is anything new. The first answer is shown at once; a later one waits, and is counted, until the
  * view takes it (`takeEdition`), because only the view knows whose hand is on the list. Once something is shown, a
- * failed ask says so in `trouble` and changes nothing else.
+ * failed ask says so in `trouble` and changes nothing else. Told the same, it answers the same object, and nothing is
+ * drawn.
  */
 export async function pourNews(): Promise<Result<'pour'>> {
   let trouble = '';
@@ -202,12 +205,13 @@ export async function pourNews(): Promise<Result<'pour'>> {
   }
   if (shown === null) takeEdition(Infinity);
   const old = shown!.byId;
-  return {
+  const now = {
     shown: shown!.seq,
     newest: (waiting ?? shown!).seq,
     fresh: waiting === null ? 0 : waiting.all.reduce((n, c) => n + (old.has(c.id) ? 0 : 1), 0),
     trouble,
   };
+  return told = told && now.shown === told.shown && now.newest === told.newest && now.trouble === told.trouble ? told : now;
 }
 
 /** For tests: answer from these instead of the network (null forgets them). Either way every kept search is forgotten. */

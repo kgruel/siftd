@@ -3,6 +3,7 @@ import { agentParents, configure, corpusNow, kinOf, loadCorpus, pourNews, seedCo
 import { nearTo } from '../lib/search';
 import { answered, sift } from '../lib/sift';
 import { targetsFor } from '../lib/field/store';
+import { allRows } from '../lib/list';
 import { encodeRows } from '../tools/columns';
 
 const at = (iso: string) => Date.parse(iso);
@@ -89,9 +90,13 @@ group('what lineage, timing and economy add to a conversation', () => {
 function siftd(rows: { id: string; title: string }[]) {
   const said = { rows, status: 200, bodies: 0, cache: [] as string[], fail: false, hold: null as Promise<void> | null };
   globalThis.fetch = (async (request: Request) => {
-    const q = new URL(request.url).searchParams;
+    const { pathname, searchParams: q } = new URL(request.url);
+    if (pathname !== '/api/v1/conversations' || q.has('search') || q.has('file')) await said.hold;
+    if (pathname === '/api/v1/live') return Response.json({ live: true, sessions: [{ id: said.rows[0]!.id, state: 'working', since: '' }] });
+    if (pathname === '/api/v1/atlas') return Response.json({ status: 'missing' });
+    if (pathname === '/api/v1/search') return Response.json({ results: q.has('view') && q.get('view') !== 'conversations' ? [] : said.rows.map((r) => ({ conversation_id: r.id, score: 1 })) });
+    if (q.has('file') || q.has('files_recorded')) return Response.json({ conversations: said.rows.slice(0, 1).map((r) => ({ id: r.id, touched: { r: 1, files: 1, path: '/w/siftd/a.ts' } })) });
     if (q.has('search')) {
-      await said.hold;
       const word = /"([^"]+)"/.exec(q.get('search')!)![1]!;
       return said.fail ? Response.json({ error: 'busy' }, { status: 503 }) : Response.json({ conversations: said.rows.filter((r) => r.title.includes(word)) });
     }
@@ -117,7 +122,7 @@ group('one corpus after another', () => {
     seedCorpus(null);
     const first = await pourNews();
     expect([first.fresh, first.trouble, first.newest]).toEqual([0, '', first.shown]);
-    expect(await pourNews()).toEqual(first);
+    expect(await pourNews()).toBe(first);
     expect([server.bodies, server.cache]).toEqual([1, ['no-cache', 'no-cache']]);
 
     await land('sqlite');
@@ -197,6 +202,42 @@ group('nothing on screen goes away for a question', () => {
     server.fail = false;
     await land('sqlite|tantivy');
     expect(look('sqlite|tantivy').kept).toBe(0);
+  });
+});
+
+group('whatever a sift asks the server', () => {
+  // Every kind of question there is, and how many it keeps of three. A search ranks `a` first, which the list has last.
+  const KINDS: [name: string, stack: string, order: string, kept: number][] = [
+    ['a word', 'sqlite', '', 2], ['a word\'s order', 'sqlite', 'best', 2], ['a meaning', '~moving the tables', '', 3], ['a file', 'file:a.ts', '', 1],
+    ['what runs', 'is:live', '', 1], ['a place of the atlas', 'atlas:c0@abcdef', '', 3],
+  ];
+  for (const [name, stack, order, kept] of KINDS) {
+    test(`${name}: the page keeps its rows, its lane and its grains until the answer, and its plate says it asks`, async () => {
+      const server = siftd([row('a', 'sqlite'), row('bb', 'sqlite'), row('ccc')]);
+      seedCorpus(null);
+      await pourNews();
+      if (order !== '') await land(stack);
+      const before = look(order === '' ? '' : stack), rows = allRows(before.listSeq).map((r) => r.id);
+      let letGo = () => {};
+      server.hold = new Promise((go) => { letGo = go; });
+      const landing = land(stack, 0, order), waiting = look(stack, 0, 0, order);
+      expect([waiting.ready, waiting.waits, waiting.meshes[0]!.state]).toEqual([true, 'asking', 'wait']);
+      expect([waiting.kept, waiting.laneSeq, allRows(waiting.listSeq).map((r) => r.id)]).toEqual([before.kept, before.laneSeq, rows]);
+      expect(targetsFor(waiting.fieldSeq)!.stack).toBe(targetsFor(before.fieldSeq)!.stack);
+      const told = (await Promise.all([land('', 0), Promise.resolve(letGo()), landing]))[2].landed;
+      const whole = look(stack, 0, 0, order);
+      expect([told > 0, whole.waits, whole.kept]).toEqual([true, '', kept]);
+      expect(whole.laneSeq).not.toBe(before.laneSeq);
+      if (order === 'best') expect([rows, allRows(whole.listSeq).map((r) => r.id)]).toEqual([['bb', 'a'], ['a', 'bb']]);
+    });
+  }
+
+  test('the names of files a draft could mean are news too: the number changes when they land', async () => {
+    siftd([row('a')]);
+    seedCorpus(null);
+    await pourNews();
+    const before = (await land('')).landed;
+    expect((await answered(['', 'file:', '', 0], {} as never, {} as never)).landed).toBeGreaterThan(before);
   });
 });
 
