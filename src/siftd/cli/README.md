@@ -31,6 +31,7 @@ exclusive groups, type coercion) actually lives, so CLI tests should drive
 | Module | Summary |
 |--------|---------|
 | [_common.py](_common.py) | Shared CLI utilities. |
+| [_deprecations.py](_deprecations.py) | Where the CLI shows the deprecations ``siftd.api.compat`` records. |
 | [_filters.py](_filters.py) | Shared CLI filter arguments for conversation commands. |
 | [auth.py](auth.py) | CLI for client-side token acquisition: `siftd auth login/status/logout`. |
 | [data.py](data.py) | CLI handlers for data operations (ingest, backfill, migrate, doctor, copy). |

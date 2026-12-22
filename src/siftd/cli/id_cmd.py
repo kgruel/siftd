@@ -7,6 +7,7 @@ import sys
 from siftd.api.conversations import AmbiguousPrefix as _AmbiguousPrefix
 from siftd.cli._common import print_ambiguous_error as _print_ambiguous_error
 from siftd.cli._common import resolve_db
+from siftd.cli._deprecations import deprecated_help
 from siftd.output import fmt_timestamp, fmt_workspace, status
 from siftd.output._id_format import short_id
 
@@ -167,7 +168,7 @@ def build_id_parser(subparsers) -> None:
     """Add 'id' subparser."""
     p_id = subparsers.add_parser(
         "id",
-        help="Classify a ULID and show its type and context",
+        help=deprecated_help("Classify a ULID and show its type and context"),
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""examples:
   siftd id 01HX4G7K9                   # identify a conversation or event

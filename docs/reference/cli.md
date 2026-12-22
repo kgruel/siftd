@@ -15,14 +15,14 @@ EXPLORE
   search    Search conversations (auto-selects FTS5 or semantic based on
             embed.backend)
   show      Read one conversation (or event) in detail
-  report    Run saved SQL reports (parameterized .sql queries)
+  report    Run saved SQL reports (deprecated, removed in 0.18.0)
   peek      Inspect live sessions from disk (bypasses SQLite)
 CURATE
   tag       Manage tags: apply, remove, list, rename, delete
   export    Export conversations as markdown or JSON
 INGEST
   ingest    Ingest logs from all sources
-  adapters  List discovered adapters
+  adapters  List discovered adapters (deprecated, removed in 0.18.0)
 MAINTAIN
   doctor    Run health checks and maintenance
   db        Container-level operations on the siftd database
@@ -112,16 +112,16 @@ examples:
 siftd > search
 Search conversations (auto-selects FTS5 or semantic based on embed.backend)
 
-usage: siftd search [-h] [--history [N]] [-w SUBSTR] [-m NAME] [--since DATE]
-                    [--before DATE] [-l NAME] [--all-tags NAME] [--no-tag NAME]
-                    [--on KIND] [-t NAME] [--tool-tag NAME] [--owner USER]
-                    [--json] [-n LIMIT] [-F] [-v] [--format NAME]
-                    [--around PHRASE] [--turns A:B] [--select SELECTOR]
-                    [--sort ORDER] [--view VIEW] [--refs [FILES]]
-                    [--mode ENGINE] [--recall N] [--threshold SCORE] [--raw-fts]
-                    [--no-diversity] [--lambda FLOAT] [--recency]
-                    [--recency-half-life DAYS] [--recency-max-boost MULT]
-                    [--no-exclude-active] [--include-derivative] [query ...]
+usage: siftd search [-h] [-w SUBSTR] [-m NAME] [--since DATE] [--before DATE]
+                    [-l NAME] [--all-tags NAME] [--no-tag NAME] [--on KIND]
+                    [-t NAME] [--tool-tag NAME] [--owner USER] [--json]
+                    [-n LIMIT] [-F] [-v] [--format NAME] [--around PHRASE]
+                    [--turns A:B] [--select SELECTOR] [--sort ORDER]
+                    [--view VIEW] [--refs [FILES]] [--mode ENGINE] [--recall N]
+                    [--threshold SCORE] [--raw-fts] [--no-diversity]
+                    [--lambda FLOAT] [--recency] [--recency-half-life DAYS]
+                    [--recency-max-boost MULT] [--no-exclude-active]
+                    [--include-derivative] [--history [N] | query ...]
 
 ARGUMENTS
   query  Natural language search query
@@ -151,7 +151,8 @@ OUTPUT
   --json             Output as JSON
   -n, --limit LIMIT  Number of results to show (default: 10)
   -v, --verbose      Show full chunk text
-  --format NAME      Use named formatter (built-in or drop-in plugin)
+  --format NAME      Use named formatter (custom formatters and html are
+                     deprecated)
 
 VIEW
   -F, --full         Full text (no truncation)
@@ -159,7 +160,8 @@ VIEW
   --turns A:B        Turn range relative to anchor, e.g. -2:+2 or 5:10 (requires
                      an anchor flag)
   --select SELECTOR  Result selector: all (default) or first (chronologically
-                     earliest match above threshold)
+                     earliest match above threshold) (deprecated, removed in
+                     0.18.0)
   --sort ORDER       Sort order: score (default, relevance) or time
                      (chronological). Incompatible with
                      --mode=thread/conversations.
@@ -172,21 +174,23 @@ SEARCH
   --mode ENGINE      Search engine: auto (default), fts, semantic, or hybrid.
                      auto picks hybrid when embeddings are installed, else fts.
   --recall N         FTS5 conversation recall limit (default: per-embedder)
-  --threshold SCORE  Filter results below this score (e.g., 0.7)
+                     (deprecated, removed in 0.18.0)
+  --threshold SCORE  Filter results below this score (e.g., 0.7) (deprecated,
+                     removed in 0.18.0)
   --raw-fts          Pass query directly to FTS5 without tokenization (advanced:
                      skips OR fallback)
 
 RANKING
   --no-diversity            Disable MMR reranking for deterministic pure
-                            relevance order
+                            relevance order (deprecated, removed in 0.18.0)
   --lambda FLOAT            MMR lambda: 1.0=relevance, 0.0=diversity (default:
-                            0.7)
+                            0.7) (deprecated, removed in 0.18.0)
   --recency                 Boost recent results (exponential decay, mild 15%
-                            boost)
+                            boost) (deprecated, removed in 0.18.0)
   --recency-half-life DAYS  Days until recency boost decays to half (default:
-                            30)
+                            30) (deprecated, removed in 0.18.0)
   --recency-max-boost MULT  Max boost multiplier for today's results (default:
-                            1.15)
+                            1.15) (deprecated, removed in 0.18.0)
   --no-exclude-active       Include results from active sessions (excluded by
                             default)
   --include-derivative      Include derivative conversations (siftd search/query
@@ -264,7 +268,7 @@ examples:
 
 ```
 siftd > report
-Run saved SQL reports (parameterized .sql queries)
+Run saved SQL reports (deprecated, removed in 0.18.0)
 
 usage: siftd report [-h] [--var KEY=VALUE] [name]
 
@@ -545,7 +549,7 @@ examples:
 
 ```
 siftd > adapters
-List discovered adapters
+List discovered adapters (deprecated, removed in 0.18.0)
 
 usage: siftd adapters [-h] [--json]
 
@@ -759,9 +763,8 @@ usage: siftd install [-h] [--dry-run] [--scope {user,project}] [--harness NAME]
                      [{embed-local,embed,serve,mcp,skill,plugin}]
 
 ARGUMENTS
-  {embed-local,embed,serve,mcp,skill,plugin}  Component to install (skill:
-                                              search workflow, plugin: skill +
-                                              hooks + commands, embed-local:
+  {embed-local,embed,serve,mcp,skill,plugin}  Component to install (skill and
+                                              plugin: deprecated, embed-local:
                                               local CPU embedding runtime
                                               (fastembed); API/Ollama need no
                                               extra, serve: HTTP server, mcp:

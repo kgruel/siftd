@@ -389,6 +389,10 @@ def _run_cli(argv) -> int:
     if not hasattr(args, "func") or args.func is None:
         parser.print_help()
         return 0
+    from siftd.cli._deprecations import notices, show
+
+    for notice in notices(args):
+        show(notice)
     exit_code = args.func(args)
     from siftd.cli.upgrade import maybe_print_notice, maybe_start_check
 

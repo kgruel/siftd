@@ -10,6 +10,80 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+# --- surface the 0.18.0 rebuild does not carry -------------------------------
+# 0.18.0 is built on separate libraries (harnesslog decodes, ftsvec ranks,
+# faceplate serves), and what each entry below names does not move to them. All of
+# it works unchanged until then. The tables are the one list: the notices and the
+# "(deprecated, ...)" help text (cli/_deprecations.py) both read them.
+REBUILD_REMOVAL = "0.18.0"
+
+
+@dataclass(frozen=True)
+class SurfaceDeprecation:
+    """A command, option or extension point that leaves, and what to do about it."""
+
+    surface: str
+    hint: str
+    removed_in: str = REBUILD_REMOVAL
+
+    def message(self) -> str:
+        return f"Deprecated: {self.surface} will be removed in {self.removed_in}"
+
+
+_NO_SESSION_HOOK = (
+    "'siftd tag --current' finds its session through this and goes with it. "
+    "Tag by id: siftd tag ID TAG."
+)
+_NO_AGENT_FILES = "Give agents 'siftd mcp' instead ('siftd install mcp' installs it)."
+
+# Top-level commands, by name.
+DEPRECATED_COMMANDS: dict[str, SurfaceDeprecation] = {
+    "report": SurfaceDeprecation(
+        "'siftd report' (and saved .sql reports)",
+        "It has no replacement. 'siftd db stats' shows the archive's totals.",
+    ),
+    "adapters": SurfaceDeprecation(
+        "'siftd adapters'", "It has no replacement. 'siftd ingest' still finds every supported tool."
+    ),
+    "copy": SurfaceDeprecation(
+        "'siftd copy'", "It copies files for custom adapters, formatters and reports, which go with it."
+    ),
+    "backfill": SurfaceDeprecation(
+        "'siftd backfill'", "It will not be needed: derived data is rebuilt from the captured logs."
+    ),
+    "id": SurfaceDeprecation("'siftd id'", "'siftd show ID' opens a conversation or an event by its id."),
+    "register": SurfaceDeprecation("'siftd register'", _NO_SESSION_HOOK),
+    "session-id": SurfaceDeprecation("'siftd session-id'", _NO_SESSION_HOOK),
+}
+
+# What `siftd install` can no longer be asked for. The command itself stays.
+DEPRECATED_INSTALLS: dict[str, SurfaceDeprecation] = {
+    "skill": SurfaceDeprecation("'siftd install skill'", _NO_AGENT_FILES),
+    "plugin": SurfaceDeprecation("'siftd install plugin'", _NO_AGENT_FILES),
+}
+
+SEARCH_TUNING_HINT = "Ranking will have no settings. Drop the option to get the default order."
+
+HTML_UI = SurfaceDeprecation(
+    "the built-in web UI",
+    "Serve the new one with 'siftd serve --ui DIR'. Without it, only the JSON API will answer.",
+)
+HTML_FORMAT = SurfaceDeprecation("'--format html'", "Use '--format markdown' or '--json'.")
+
+
+def custom_adapters(names: list[str]) -> SurfaceDeprecation:
+    return SurfaceDeprecation(
+        f"support for custom adapters ({', '.join(names)})",
+        "Log formats will come from the harnesslog library; add yours there.",
+    )
+
+
+def custom_formatter(name: str) -> SurfaceDeprecation:
+    return SurfaceDeprecation(
+        f"support for custom formatters ({name})", "Format the output of '--json' instead."
+    )
+
+
 # --- version-1 adapter interface (#93) --------------------------------------
 # One lifetime for everything a version-1 adapter needs: the interface itself
 # (adapters/validation.py, LEGACY_VERSION), the record folds that give such an
@@ -18,7 +92,8 @@ from dataclasses import dataclass
 # only a legacy parse() builds its tree with (sdk.load_jsonl, sdk.ToolCallLinker,
 # sdk.timestamp_bounds). They leave together with V1_INTERFACE_REMOVAL. No
 # built-in is on version 1; the last, gemini_cli, left in 0.13.0.
-V1_INTERFACE_REMOVAL = "1.0.0"
+# Custom adapters leave in the rebuild, so the interface leaves with them.
+V1_INTERFACE_REMOVAL = REBUILD_REMOVAL
 
 
 # --- `<root>::agent::<id>` sub-agent parent (#93) -----------------------------

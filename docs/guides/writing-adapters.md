@@ -1,5 +1,7 @@
 # Writing Adapters
 
+> **Deprecated:** custom adapters, version 1 and version 2 alike, are removed in 0.18.0, when log formats move to the [harnesslog](https://github.com/kgruel/harnesslog) library. They load and work unchanged until then.
+
 Adapters are drop-in modules that read log files from coding assistants and turn them into siftd's `Conversation` domain objects. An adapter only *decodes*: it says how its source is read and what each raw unit means, and siftd does the rest. This guide covers the adapter interface (version 2, which new adapters use) and common patterns; [the legacy `parse()` interface](#legacy-interface-version-1) still loads and is described last.
 
 ## Quick Start
@@ -464,7 +466,7 @@ peek_scan, peek_exchanges, peek_tail = make_peek_hooks(
 
 Moving to version 2 is a rewrite of `parse()` as a decoder, not a flag: delete the
 tree-building, return a record per unit, and let the assembler place them.
-No built-in is on version 1; a drop-in on it keeps loading until 1.0.0.
+No built-in is on version 1; a drop-in on it keeps loading until 0.18.0.
 
 ## Installation Methods
 

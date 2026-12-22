@@ -77,7 +77,7 @@ def run_cli(tmp_path, monkeypatch, capsys):
     def run(adapters, *argv):
         monkeypatch.setattr(
             "siftd.api.ingest.load_all_adapters",
-            lambda **_kw: [SimpleNamespace(name=a.NAME, module=a) for a in adapters],
+            lambda **_kw: [SimpleNamespace(name=a.NAME, origin="builtin", module=a) for a in adapters],
         )
         capsys.readouterr()
         rc = main(["--db", str(db), "ingest", "--json", *argv])
@@ -588,7 +588,7 @@ class TestReparseFlags:
 
         monkeypatch.setattr(
             "siftd.api.ingest.load_all_adapters",
-            lambda **_kw: [SimpleNamespace(name=adapter.NAME, module=adapter)],
+            lambda **_kw: [SimpleNamespace(name=adapter.NAME, origin="builtin", module=adapter)],
         )
         capsys.readouterr()
         rc = main(["--db", str(run_cli.db), "ingest", "--reparse", "--quiet"])
@@ -606,7 +606,7 @@ class TestReparseFlags:
 
         monkeypatch.setattr(
             "siftd.api.ingest.load_all_adapters",
-            lambda **_kw: [SimpleNamespace(name=adapter.NAME, module=adapter)],
+            lambda **_kw: [SimpleNamespace(name=adapter.NAME, origin="builtin", module=adapter)],
         )
         capsys.readouterr()
         rc = main(["--db", str(run_cli.db), "ingest", "--reparse", "--quiet"])

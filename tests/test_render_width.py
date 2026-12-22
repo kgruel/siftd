@@ -46,7 +46,8 @@ def test_listings_fit_terminal_at_and_between_breakpoints(
         assert main(["--db", str(listing_db), *argv]) == 0
         out, err = capsys.readouterr()
         assert landmark in out
-        assert err == ""
+        if argv != ["adapters"]:  # it is deprecated, and its notice is on stderr
+            assert err == ""
         if argv == ["db", "stats"]:
             out = out.split("Workspaces (top 10)", 1)[1].split("\n\n", 1)[0]
             assert landmark in out

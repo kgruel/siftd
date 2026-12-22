@@ -47,7 +47,7 @@ def test_run_ingest_returns_result_without_warming_the_stats_cache(tmp_path, mon
     monkeypatch.setattr(
         ingest_api,
         "load_all_adapters",
-        lambda **_kw: [SimpleNamespace(name="claude_code", module="mod:claude")],
+        lambda **_kw: [SimpleNamespace(name="claude_code", origin="builtin", module="mod:claude")],
     )
     monkeypatch.setattr(
         ingest_api,
@@ -92,7 +92,7 @@ def test_run_ingest_with_scan_paths_wraps_adapters(tmp_path, monkeypatch):
     monkeypatch.setattr(
         ingest_api,
         "load_all_adapters",
-        lambda **_kw: [SimpleNamespace(name="aider", module="mod:aider")],
+        lambda **_kw: [SimpleNamespace(name="aider", origin="builtin", module="mod:aider")],
     )
     monkeypatch.setattr(
         ingest_api,
@@ -123,7 +123,7 @@ def test_run_ingest_unknown_adapter_raises_and_closes_connection(tmp_path, monke
     monkeypatch.setattr(
         ingest_api,
         "load_all_adapters",
-        lambda **_kw: [SimpleNamespace(name="claude_code", module="mod")],
+        lambda **_kw: [SimpleNamespace(name="claude_code", origin="builtin", module="mod")],
     )
 
     with pytest.raises(ingest_api.AdapterSelectionError) as exc:
@@ -152,7 +152,7 @@ def test_run_ingest_skips_disabled_adapter_and_reports_it(tmp_path, monkeypatch)
     monkeypatch.setattr(
         ingest_api,
         "load_all_adapters",
-        _fake_load_with_disabled(["aider"], [SimpleNamespace(name="claude_code", module="mod:claude")]),
+        _fake_load_with_disabled(["aider"], [SimpleNamespace(name="claude_code", origin="builtin", module="mod:claude")]),
     )
     seen = {}
 
@@ -178,7 +178,7 @@ def test_run_ingest_explicit_disabled_adapter_raises_with_hint(tmp_path, monkeyp
     monkeypatch.setattr(
         ingest_api,
         "load_all_adapters",
-        _fake_load_with_disabled(["aider"], [SimpleNamespace(name="claude_code", module="mod:claude")]),
+        _fake_load_with_disabled(["aider"], [SimpleNamespace(name="claude_code", origin="builtin", module="mod:claude")]),
     )
 
     with pytest.raises(ingest_api.AdapterSelectionError) as exc:
@@ -222,7 +222,7 @@ class TestIngestLock:
         monkeypatch.setattr(
             ingest_api,
             "load_all_adapters",
-            lambda **_kw: [SimpleNamespace(name="claude_code", module="mod:claude")],
+            lambda **_kw: [SimpleNamespace(name="claude_code", origin="builtin", module="mod:claude")],
         )
         monkeypatch.setattr(
             ingest_api,
