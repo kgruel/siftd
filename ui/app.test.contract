@@ -235,6 +235,35 @@ test "from words half remembered to where they were said: the reader opens at th
   expect tree missing "reader-match"
   expect state turnAt == 1
 
+test "a command reads as it was typed; what the harness printed is said apart, folded when it is long"
+  at "/c/01C"
+  clock data
+  clock settle
+  expect text "reader-title" == "Draw the reading room for the portal."
+  expect text "turn-0-asked" == "/effort med"
+  expect tree has "turn-0-told-0-fold"
+  expect tree missing "turn-0-told-0"
+  tap "turn-0-told-0-fold"
+  expect tree has "turn-0-told-0"
+  tap "turn-0-told-0-fold"
+  expect tree missing "turn-0-told-0"
+
+test "a word in what the harness printed opens it there"
+  at "/c/01C?m=wick"
+  clock data
+  clock settle
+  expect text "match-said" == "match 1 of 1"
+  expect tree has "turn-0-told-0"
+  expect text "turn-0-asked" == "/effort med"
+
+test "a word that is only in the name of a harness's tag is nowhere on the page, so it is no match"
+  at "/c/01C?m=stdout"
+  clock data
+  clock settle
+  expect text "kept" == "1"
+  expect text "reader-title" == "Draw the reading room for the portal."
+  expect tree missing "match-said"
+
 test "a match inside a folded tool call says so, and going to it opens the call"
   at "/c/01A?m=backup"
   clock data

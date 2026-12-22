@@ -1014,6 +1014,10 @@ def test_a_running_session_goes_by_the_title_the_listing_gives_it(tmp_path: Path
     (held,) = idx_query.list_conversations(index, visible=frozenset({"opening"}))["conversations"]
     (row,) = desk.sessions()["sessions"]
     assert row["title"] == held["title"] == held["opening"] == "Survey the adapters, then report"
+    for opened in (desk.conversation(row["id"]), idx_query.get_conversation_detail(index, held["id"])):
+        assert opened is not None and opened["conversation"]["title"] == row["title"]
+        export = render.render_markdown(opened)
+        assert export.startswith(f"# {row['title']}\n") and f"- **Workspace:** {held['workspace']}\n" in export
 
 
 @pytest.mark.parametrize(

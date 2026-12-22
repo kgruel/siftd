@@ -33,7 +33,7 @@ test "a session runs, waits for its agents, falls silent, and ends its turn: the
   clock data
   expect text "lane-tally" == "1 working"
   expect text "live-L1-tool" == "waits for"
-  expect text "live-L1-note" == "Find the clocks"
+  expect text "live-L1-note" == "Read every place the clock is read"
   expect state running.lines.0.agentsSaid == "2 sub-agents: 1 working, 1 done"
   expect tree missing "live-L2"
   request POST "/__live" {"step": "quiet"}
@@ -296,9 +296,10 @@ test "no turn is missing between two numbers: one nobody typed says what the har
   expect state script.total == 4
   expect tree has "turn-1"
   expect tree has "turn-2"
-  expect text "turn-2-injected" == "Background command \"bun test login 2\" completed (exit code 0)"
+  expect text "turn-2-told-0" == "Background command \"bun test login 2\" completed (exit code 0)"
   expect text "turn-2-empty" == "no reply"
-  expect tree missing "turn-3-unasked"
+  expect tree missing "turn-3-told-0"
+  expect tree missing "turn-3-empty"
   type "reader-scroll" key "k"
   clock data
   expect state turnAt == 2

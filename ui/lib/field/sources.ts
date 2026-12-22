@@ -7,7 +7,7 @@
 //   fieldLandings  when and where the heaviest grains of a flight will land, for the sound
 //   fieldProbe     what the draw knows, as numbers a journey can `expect state`
 import type { Result, Sources } from '../../app.contract.d.ts';
-import { corpusNow, kinOf, loadCorpus, type Conversation } from '../corpus';
+import { calledOf, corpusNow, kinOf, loadCorpus, type Conversation } from '../corpus';
 import { compact, dollars, longWhen } from '../format';
 import { parseRange } from '../mesh';
 import { harnessKey, harnessName } from '../table';
@@ -64,7 +64,7 @@ function lensOf([px, py, seq, offset, lx]: [number, number, number, number, numb
   if (shown.seq !== t.seq || shown.i !== i) {
     shown = { seq: t.seq, i, x: Math.round(x), y: Math.round(y), fresh: shown.fresh + 1 };
     const fitted = fitCard({
-      title: c.title !== '' ? c.title.slice(0, 120) : c.agent !== '' ? `${c.agent} · ${c.name}` : c.name,
+      title: calledOf(c).slice(0, 120),
       via: c.harness === 'unknown' ? '' : harnessName(c.harness),
       model: c.model === 'unknown' ? '' : c.model,
       workspace: c.name,

@@ -5,10 +5,10 @@ import { latestAtlas } from './atlas/data';
 import { liveIds, liveIdsNow } from './live';
 import { ofFile, touching } from './touched';
 import { bearerFor, mend, settled } from './auth';
-import { decodeColumns, type Columns, type Conversation } from './columns';
+import { decodeColumns, Unread, type Columns, type Conversation } from './columns';
 import { bestOf, forgetSearches, ftsQuery, matching, nearTo, typedSoFar, type Near } from './search';
 
-export { baseName, oreOf, toConversation, type Conversation } from './columns';
+export { baseName, calledOf, projectOf, projectsAmong, oreOf, toConversation, type Conversation } from './columns';
 
 let API = '';
 
@@ -156,7 +156,9 @@ async function readList(): Promise<void> {
   // Known by its name: its body need not be read again.
   const known = tag === '' ? null : [shown, waiting].find((e) => e?.tag === tag);
   if (known) { waiting = known === waiting ? waiting : null; void response.body?.cancel(); return; }
-  waiting = edition(decodeColumns(await response.json() as Columns), tag);
+  // A page or a file that something else sent in siftd's place is an answer too, and not columns; a body cut short is none.
+  const answer = await response.json().catch((e: unknown) => { if ((e as Error)?.name === 'SyntaxError') return null; throw e; });
+  waiting = edition(decodeColumns(answer as Columns), tag);
 }
 
 /** Ask for the list, once however many callers want it now. */
@@ -201,7 +203,7 @@ export async function pourNews(): Promise<Result<'pour'>> {
   let trouble = '';
   try { await askList(); } catch (error) {
     if (shown === null) throw error;
-    trouble = error instanceof Refusal && error.reason !== '' ? error.reason : 'silent';
+    trouble = (error instanceof Refusal || error instanceof Unread) && error.reason !== '' ? error.reason : 'silent';
   }
   if (shown === null) takeEdition(Infinity);
   const old = shown!.byId;

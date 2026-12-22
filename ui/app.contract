@@ -99,6 +99,9 @@ fn idIn(url: string): string =
 
 fn keptRoom(total: number): number = `${total}`.length * 17.63 + (total > 9999 ? floor((`${total}`.length - 1) / 3) * 5.23 : 0)
 fn ofLabelAlignedWidth(total: number): number = ceil(keptRoom(total) + 7 + `of ${grouped(total)}`.length * 0.65 * 11.5) - keptRoom(total) - 7
+fn troubleSaid(trouble: string): string =
+  trouble == "older" ? "This siftd is older than its page. What is shown is from before. Update siftd and start it again, then ask again." : trouble == "newer" ? "This page is older than its siftd. What is shown is from before. Load the page again." : "siftd did not answer. What is shown is its last answer. Ask again."
+
 fn noRow(): Row = Row(at=-1, id="", workspace="", opening="", when="", model="", via="", viaName="", by="", ore="", turns="", tokens="", cost="", tags=[], why="", fold="", swarm=0, swarmOf=0, run=false, sum=false, child=false, ghost=false, agent="", parentAt=-1, said="", before="", hit="", after="")
 fn rowSaid(r: Row): string =
   r.id == "" ? "" : `${(r.opening == "" ? r.workspace : r.opening).slice(0, 90)}. ${r.viaName}, ${r.workspace}, ${r.when}.${r.said == "" ? "" : ` ${r.said}${r.said.endsWith(".") ? "" : "."}`} Return opens it.`
@@ -287,10 +290,10 @@ component App
   resource floorSheets = floors(floorsOpen, stack, live, weigh, viewport.width, time.utcOffset) with time.epochAtZero when weighing and floorsOpen != "" as shape FloorSheet[] else empty()
   mutation labelled as shape Reply queue refreshes sieve, script, assay then afterLabel
   // Sign-in (lib/auth.ts): the corpus was refused for want of it, who is signed in, and the two acts.
-  derive signinAsked = match failure(pour) {
-    case some(f) => f.code == "signin",
-    case none => false
-  }
+  derive refusal = match failure(pour) { case some(f) => f.code, case none => pour.trouble }
+  derive signinAsked = failed(pour) and refusal == "signin"
+  // siftd and this page are of two versions: asking again changes nothing until one of them is replaced.
+  derive unread = refusal == "older" or refusal == "newer"
   resource account = signin(signinAsked or pour.trouble == "signin", sieve.ready) as shape Account else empty()
   mutation entering as shape Reply
   mutation leaving as shape Reply
@@ -490,7 +493,7 @@ component App
   // being brushed, a conversation is open): then the hopper says how many wait, and a press takes them.
   derive watched = page.visibilityState != "hidden"
   derive hand = (listY > 0 and not weighing and not mapping) or sel >= 0 or hot != "" or down or reading
-  task listens when watched and (pour.shown > 0 or (failed(pour) and not signinAsked))
+  task listens when watched and not unread and (pour.shown > 0 or (failed(pour) and not signinAsked))
     every(20000, listen)
   task leaves when not left and not (watched and page.hasFocus)
     after(1, goAway)
@@ -1416,8 +1419,8 @@ component App
             column gap=14 padding=48 align-items="flex-start" flex=1 testId="unreachable"
               row align-items="center" gap=14 color="ink.soft"
                 PanMark(size=48, state="dashed")
-                text "siftd isn’t answering." class=Display font-size=26 color="ink" role="heading" aria-level=1
-              text "The page loaded but the archive behind it did not reply." font-size=13.5 color="ink.soft"
+                text (refusal == "older" ? "This siftd is older than its page." : refusal == "newer" ? "This page is older than its siftd." : "siftd isn’t answering.") class=Display font-size=26 color="ink" role="heading" aria-level=1
+              text (refusal == "older" ? "It answered in a form the page does not read. Update siftd where it runs, start it again, then try again." : refusal == "newer" ? "siftd was updated since the page was loaded. Load the page again." : "The page loaded but the archive behind it did not reply.") font-size=13.5 color="ink.soft" testId="unreachable-why"
               KeyButton(label="try again", said="Try again", tip="", tid="retry", still=still, press=listen)
         else
           if geo.width > 0
@@ -1805,10 +1808,10 @@ component News
           text "sign"
           text "in"
       else if trouble != ""
-        button press=ask class=KeyHeavy testId="trouble" title="siftd did not answer. What is shown is its last answer. Ask again." aria-label="siftd did not answer. What is shown is its last answer. Ask again."
+        button press=ask class=KeyHeavy testId="trouble" title=troubleSaid(trouble) aria-label=troubleSaid(trouble)
           flex-direction="column" gap=2 width=w height=34 padding=0 flex="none" border-style="dashed"
-          text "no"
-          text "answer"
+          text (trouble == "silent" ? "no" : "old")
+          text (trouble == "older" ? "siftd" : trouble == "newer" ? "page" : "answer")
 
 // What is waited for, said small where the answer will stand.
 component Waits

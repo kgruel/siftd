@@ -1,3 +1,4 @@
+import { projectOf } from './columns';
 import { dayKey } from './format';
 import { readAtlasToken, type AtlasToken } from './atlas/mesh';
 import { HARNESS_MARKS, VENDOR_MARKS, vendorMark } from './marks';
@@ -335,16 +336,19 @@ const vendorName = (vendor: string) => VENDOR_NAMES.get(vendor) ?? vendorMark(ve
 export const byMatches = (vendor: string, value: string) => vendor === value || vendorName(vendor).startsWith(value);
 
 /**
- * Whether a workspace answers to an `in:` value. A name (the path's last
- * segment) holds it anywhere, so `in:sift` is siftd, and `in:code` is not every
- * workspace under ~/code. A value with a `/` is read against the whole path and starts
+ * Whether a workspace answers to an `in:` value. A name holds it anywhere, so
+ * `in:sift` is siftd, and `in:code` is not every workspace under ~/code. A
+ * worktree answers to its project's name and to its own (`projectOf`). A value
+ * with a `/` is read against the whole path, the folder's or its project's, and starts
  * at a segment (`code/siftd`, `/home/ada`); a trailing `/` ends one too
  * (`siftd/` is siftd and what is under it, not siftd-old).
  */
 export function inWorkspace(value: string, name: string, workspace: string): boolean {
-  if (!value.includes('/')) return name.toLowerCase().includes(value);
-  const path = `/${workspace.toLowerCase().replace(/\/+$/, '')}/`;
-  return path.includes(value.startsWith('/') ? value : `/${value}`);
+  if (value === '/') return name === '/';  // The root itself, not every path that has one.
+  const { path: project, trees } = projectOf(workspace);
+  if (!value.includes('/')) return name.toLowerCase().includes(value) || trees.some((tree) => tree.toLowerCase().includes(value));
+  const from = value.startsWith('/') ? value : `/${value}`;
+  return [workspace, project].some((path) => `/${path.toLowerCase().replace(/\/+$/, '')}/`.includes(from));
 }
 
 const compare = (op: '<' | '>', n: number, amount: number) => (op === '<' ? n < amount : n > amount);

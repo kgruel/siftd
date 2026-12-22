@@ -6,14 +6,19 @@ import { lookInside, passageOf, placesOf, resumeOf, termsOf } from './tools/stan
 const PORT = Number(process.env.PORT ?? new URL(process.env.SIFTD_API ?? 'http://127.0.0.1:8793').port);
 
 interface Fixture {
-  id: string; harness: string; workspace: string; model: string; started_at: string; prompts: number; tokens: number; cost: number | null; tags: string[]; opening: string; reply: string;
+  id: string; harness: string; workspace: string; model: string; started_at: string; prompts: number; tokens: number; cost: number | null; tags: string[]; opening: string; reply: string; title?: string;
+  /** Its first prompt as the log has it, when that is not its opening: a harness's own come first. */
+  first?: string;
   parent?: string; agent_type?: string; agent_description?: string; branch?: string;
 }
+
+/** A command typed at the harness, and what it printed, as Claude Code logs them. */
+const EFFORT = `<command-name>/effort</command-name>\n            <command-message>effort</command-message>\n            <command-args>med</command-args>\n<local-command-stdout>Set the effort to \u001b[1mmedium\u001b[22m\n${['Low', 'Medium', 'High', 'The wick is trimmed at each'].map((l, i) => `  ${i + 1}. ${l}`).join('\n')}</local-command-stdout>`;
 
 const CORPUS: Fixture[] = [
   { id: '01A', harness: 'claude_code', workspace: '/home/ada/code/siftd', model: 'claude-fable-5-2', started_at: '2026-11-20T10:00:00Z', prompts: 3, tokens: 12_000_000, cost: 9.5, tags: ['review'], branch: 'main', opening: 'Review the sqlite migration before we merge it.', reply: 'The **sqlite** migration is safe to merge. I checked `schema.sql` and the backup path.' },
   { id: '01B', harness: 'codex_cli', workspace: '/home/ada/code/siftd', model: 'gpt-6.2-astra', started_at: '2026-11-19T09:00:00Z', prompts: 1, tokens: 800_000, cost: 0.4, tags: [], parent: '01A', agent_type: 'Explore', agent_description: 'Survey the adapters', opening: 'Rename the adapter interface.', reply: 'Renamed across four adapters.' },
-  { id: '01C', harness: 'claude_code', workspace: '/home/ada/code/portal', model: 'claude-opus-5-5', started_at: '2026-11-18T09:00:00Z', prompts: 5, tokens: 30_000_000, cost: 22, tags: [], branch: 'feat/reading-room', opening: 'Draw the reading room for the portal.', reply: 'Here is the reading room, with a lamp.' },
+  { id: '01C', harness: 'claude_code', workspace: '/home/ada/code/portal', model: 'claude-opus-5-5', started_at: '2026-11-18T09:00:00Z', prompts: 5, tokens: 30_000_000, cost: 22, tags: [], branch: 'feat/reading-room', opening: 'Draw the reading room for the portal.', first: EFFORT, reply: 'Here is the reading room, with a lamp.' },
   { id: '01D', harness: 'antigravity_cli', workspace: '/home/ada/code/portal', model: 'gemini-4-neon', started_at: '2026-11-17T09:00:00Z', prompts: 2, tokens: 400_000, cost: null, tags: [], opening: 'Does the sqlite cache survive a restart?', reply: 'Yes: the sqlite cache is on disk.' },
   { id: '01E', harness: 'codex_cli', workspace: '/home/ada/code/archive', model: 'gpt-6.2-astra', started_at: '2026-11-16T09:00:00Z', prompts: 0, tokens: 90_000, cost: 0.1, tags: [], opening: '', reply: 'Indexed nothing new.' },
 ];
@@ -65,7 +70,7 @@ function turnsOf(c: Fixture): Turn[] {
       call(1, 'file.read', { file_path: 'lamp.svg' }, '<svg/>'),
     ];
     return {
-      prompt: t === 0 ? c.opening || null : `Follow-up question ${t + 1}.`,
+      prompt: t === 0 ? c.first ?? (c.opening || null) : `Follow-up question ${t + 1}.`,
       thinking: c.id === '01A' && t === 0 ? 'The migration touches the backup path; check it first.' : '',
       calls,
       text: t === 0 ? c.reply : `Follow-up ${t + 1} answered.`,
@@ -143,12 +148,15 @@ function economyOf(c: Fixture) {
 
 const endedAt = (c: Fixture) => new Date(Date.parse(c.started_at) + (Math.max(1, c.prompts) * 40 + 7) * 60_000).toISOString().replace('.000Z', 'Z');
 
+/** What its harness called it, else how it opens, else the task it was given. */
+const titleOf = (c: Fixture) => c.title ?? (c.opening || c.agent_description || '');
+
 const summary = (c: Fixture, visible: string[]) => {
   const tools = visible.includes('timing') ? toolFacts(c) : null;
   return {
     id: c.id, workspace: c.workspace, model: c.model, started_at: c.started_at, prompts: c.prompts, responses: 1,
     tokens: c.tokens, cost: c.cost, tags: c.tags,
-    ...(visible.includes('opening') ? { ...(c.opening ? { opening: c.opening } : { preamble: true }), title: c.opening || c.agent_description || '' } : {}),
+    ...(visible.includes('opening') ? { ...(c.opening ? { opening: c.opening } : { preamble: true }), title: titleOf(c) } : {}),
     ...(visible.includes('harness') ? { harness: c.harness } : {}),
     ...(visible.includes('lineage') && c.parent ? {
       parent_id: c.parent, links: [{ kind: 'subagent', parent_id: c.parent }],
@@ -175,7 +183,7 @@ function detail(c: Fixture, q: URLSearchParams) {
   }
   const input = Math.round(c.tokens * 0.9);
   return send({ conversation: {
-    id: c.id, workspace: c.workspace, model: c.model, started_at: c.started_at, tags: c.tags, ...resumeOf(c, c.parent !== undefined),
+    id: c.id, title: titleOf(c), workspace: c.workspace, model: c.model, started_at: c.started_at, tags: c.tags, ...resumeOf(c, c.parent !== undefined),
     total_tokens: c.tokens, total_input_tokens: input, total_output_tokens: c.tokens - input, cost: c.cost,
     token_coverage: { responses: 1, with_input: 1, with_output: 1, with_tokens: 1 },
     turns: turns.map(({ t, turn }) => turnJson(c, turn, t, thinking, content)),
@@ -307,6 +315,8 @@ Bun.serve({ hostname: '127.0.0.1', port: PORT, idleTimeout: 255, routes: {
     const fault = q.has('search') || q.has('file') || q.has('wrote') ? FAULTS.search : q.get('shape') === 'columns' ? FAULTS.list : '';
     if (fault === 'fail') return send({ error: 'the stand-in was told to fail' }, 500);
     if (fault === 'hold') await released();
+    // What a siftd from before the columns answers: it knows no `shape`, so it sends rows.
+    if (fault === 'rows') return send({ conversations: CORPUS.map((c) => summary(c, [])) });
     const files = filesFilter(q, (id) => W2.touchesOf(one(id)), (id) => W2.recorded(one(id)));
     if (files) return send({ conversations: all.filter((c) => files.keeps(c.id)).map((c) => files.row(c.id)) });
     const found = all.filter((c) => terms.length === 0 || passageOf(places(c), terms));
@@ -314,7 +324,7 @@ Bun.serve({ hostname: '127.0.0.1', port: PORT, idleTimeout: 255, routes: {
     const rows = found.map((c) => summary(c, EVERY_VISIBLE));
     return answerColumns(req, Bun.hash(JSON.stringify(rows)).toString(36), () => rows, CORS);
   },
-  // The list, or a search (by words, a meaning or a file): held back until told otherwise ("hold"), refused ("fail"), or answered ("").
+  // The list, or a search (by words, a meaning or a file): held back until told otherwise ("hold"), refused ("fail"), answered as an older siftd does ("rows", the list alone), or answered ("").
   '/__fault': async (req) => {
     if (req.method !== 'POST') return send({ error: 'method not allowed' }, 405);
     const body: any = await req.json().catch(() => undefined);

@@ -1,4 +1,4 @@
-use Transcript, Cover, Turn, Event, Layer, Call, Bed, FilesView, RelatedView, SwarmView, LiveOpen from "./shapes.contract"
+use Transcript, Cover, Turn, Told, Event, Layer, Call, Bed, FilesView, RelatedView, SwarmView, LiveOpen from "./shapes.contract"
 use LiveFoot from "./live.contract"
 use Papers, PaperKey from "./xray.contract"
 use Stamp, Fact, Meta, Display, Key, KeySwitch, KeyGlyph, Slab, grouped from "./parts.contract"
@@ -15,6 +15,8 @@ fn afterCall(events: Event[], j: number): bool =
 
 fn startsSaying(events: Event[], j: number): bool =
   j == 0 or (match events.at(j - 1) { case some(p) => p.kind != "said", case none => true })
+
+fn unanswered(t: Turn): bool = t.prompt == "" and t.events.length == 0
 
 fn passes(show: string, key: string): bool = show.split(",").includes(key)
 
@@ -202,7 +204,7 @@ component Reader
                 StepKey(glyph="down", said="The kept conversation after this one", tip="After (down)", tid="reader-next", off=(nextId == ""), still=still, press=next)
                 KeyGlyph(glyph="shut", said=`Back to ${backTo}`, tip=`Back to ${backTo} (esc)`, tid="back", still=still, press=leave)
             text (missing ? "Not in the archive" : known ? head.title : "") class=Display min-height=(wide ? 30 : 24) font-size=(wide ? 25 : 20) line-height=1.2 letter-spacing="-0.01em"
-              line-clamp=2 overflow="hidden" overflow-wrap="anywhere" role="heading" aria-level=1 id="reader-title" testId="reader-title"
+              line-clamp=2 overflow="hidden" overflow-wrap="anywhere" role="heading" aria-level=1 id="reader-title" testId="reader-title" title=(known and not missing and head.title == head.workspace ? head.path : "")
             if not missing
               row align-items="baseline" column-gap=10 row-gap=6 flex-wrap="wrap" class=Fact font-size=12 color="ink.soft" min-height=26
                 if known
@@ -330,14 +332,14 @@ component Reader
                         if t.prompt != ""
                           column gap=0 padding="1px 0 1px 14px" border-left="3px solid var(--ink)" max-width="35rem"
                             text "Asked" role="heading" aria-level=3 position="absolute" width="0.1rem" height="0.1rem" overflow="hidden" clip-path="path('M0 0 Z')"
-                            text t.prompt markup="markdown" data-moment=t.moment font-size=17 font-weight=500 line-height=1.45 color="ink" overflow-wrap="anywhere"
-                        if t.prompt == "" and (t.injected != "" or t.events.length == 0)
-                          row align-items="baseline" gap=8 min-width=0 testId=`${t.key}-unasked`
-                            if t.injected != ""
-                              text "harness" class=Stamp color="ink.soft" flex="none"
-                              text t.injected class=Fact font-size=11.5 color="ink.soft" min-width=0 overflow-wrap="anywhere" testId=`${t.key}-injected`
-                            if t.events.length == 0 and (live.id != script.id or from + j < script.total - 1)
-                              text (t.injected == "" ? "nothing in the log" : "no reply") class=Stamp color="ink.mute" flex="none" testId=`${t.key}-empty`
+                            text t.prompt markup="markdown" data-moment=t.moment font-size=17 font-weight=500 line-height=1.45 color="ink" overflow-wrap="anywhere" testId=`${t.key}-asked`
+                        for p, k in t.told key=p.key
+                          row align-items=(p.more == "" ? "baseline" : "flex-start") gap=8 min-width=0
+                            ToldLine(p=p)
+                            if k == t.told.length - 1 and unanswered(t) and (live.id != script.id or from + j < script.total - 1)
+                              text "no reply" class=Stamp color="ink.mute" flex="none" margin=(p.more == "" ? "0" : "6px 0 0") testId=`${t.key}-empty`
+                        if t.told.length == 0 and unanswered(t) and (live.id != script.id or from + j < script.total - 1)
+                          text "nothing in the log" class=Stamp color="ink.mute" align-self="flex-start" testId=`${t.key}-empty`
                         for e, j in t.events key=e.key
                           if e.kind == "said"
                             column gap=0 max-width="35rem"
@@ -771,6 +773,34 @@ component LineKey
       box-shadow=(down ? "0px 0px 0 var(--key.edge)" : "2px 2px 0 var(--key.edge)")
       transition=(still ? "none" : "translate 70ms cubic-bezier(0.23, 1, 0.32, 1), box-shadow 70ms cubic-bezier(0.23, 1, 0.32, 1)")
       text label
+
+// What a harness said where a prompt would be. Long, it is laid folded, but open when the sift's words are in it.
+component ToldLine
+  props
+    p: Told
+  state set = ""
+  derive open = set == "" ? p.moment != "" : set == "open"
+  action turn
+    set = open ? "shut" : "open"
+  view
+    if p.more == ""
+      row align-items="baseline" gap=8 min-width=0
+        text "harness" class=Stamp color="ink.soft" flex="none"
+        text (p.body == "" ? p.line : p.body) data-moment=p.moment class=Fact font-size=11.5 line-height=1.55 color="ink.soft" min-width=0 white-space="pre-wrap" overflow-wrap="anywhere" testId=p.key
+    else
+      column gap=6 min-width=0 flex=(open ? 1 : "0 1 auto")
+        button press=turn appearance="none" cursor="pointer" display="flex" gap=8 align-items="center" align-self="flex-start" max-width="100%" box-sizing="border-box"
+          padding="4px 8px 4px 4px" border-radius=2 text-align="left" aria-expanded=open aria-label=`The harness: ${p.line}. ${p.more}.` testId=`${p.key}-fold`
+          :hover
+            background-color="sunk"
+          row flex="none" width=12 justify-content="center" color="ink.soft" aria-hidden=true
+            Arrow(name=(open ? "down" : "right"))
+          text "harness" class=Stamp color="ink.soft" flex="none"
+          text p.line class=Fact font-size=11.5 color="ink.soft" min-width=0 white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
+          text p.more class=Stamp color="ink.mute" flex="none"
+        if open
+          scroll max-height=320 padding="8px 10px" background-color="sunk" border="1px solid var(--line)" border-radius=2 tabindex=0 role="group" aria-label="What the harness said"
+            text p.body data-moment=p.moment class=Fact font-size=11.5 line-height=1.55 white-space="pre-wrap" overflow-wrap="anywhere" color="ink.soft" testId=p.key
 
 component Arrow
   props

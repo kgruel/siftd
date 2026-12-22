@@ -1,6 +1,6 @@
 import type { Result, Sources } from '../app.contract.d.ts';
 import { conversationBase } from './reader';
-import { FAMILIES, coreOf, coreScale, itemsOf, parseShow, weighTurn, type Bed, type Item } from './transcript';
+import { FAMILIES, askedIn, coreOf, coreScale, itemsOf, parseShow, weighTurn, type Bed, type Item } from './transcript';
 import { clock, compact } from './format';
 import { loadCorpus, type Conversation } from './corpus';
 import { SPAWNS, depthOf } from './lineage';
@@ -514,7 +514,7 @@ export function xrayOf(conv: any, w = DEFAULT_W, h = DEFAULT_H, offset = 0, link
   const replies = new Map<TurnMetric | undefined, 'model' | 'none' | 'held'>(rows.map((r, i) => [r, replyOf(m.rows[i])]));
   const items = turns.map((t) => itemsOf(Array.isArray(t?.narrative) ? t.narrative : []));
   const show = parseShow('');
-  const beds = coreOf(items.map((it, i) => weighTurn(typeof turns[i]?.prompt === 'string' ? turns[i].prompt : '', it, show)), []);
+  const beds = coreOf(items.map((it, i) => weighTurn(askedIn(turns[i]).typed, it, show)), []);
   const n = Math.max(turns.length, rows.length);
   const { top, span } = bandsOf(beds, n);
   const byTurn = (t: number) => rows.find((r) => r.turn === t) ?? rows[t];

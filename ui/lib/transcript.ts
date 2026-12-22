@@ -1,6 +1,8 @@
 import { compact, dollars, longWhen, clock } from './format';
-import { cleanOpening } from './opening';
+import { baseName } from './columns';
+import { spokenIn, type Spoken } from './opening';
 import { momentKey, type Moment, type Sought } from './search';
+import { found } from '../modules/web/words.js';
 
 export const FAMILIES = ['ran', 'read', 'edited', 'searched', 'fetched', 'delegated', 'other'] as const;
 export type Family = (typeof FAMILIES)[number];
@@ -269,13 +271,13 @@ export interface Helpers {
   sought?: Sought;
   at?: number;
   offset: number;
+  /** What the conversation is called (`calledOf`): it is not made from its turns. */
+  title: string;
   via: string;
   viaName: string;
   by: string;
   ore: string;
 }
-
-const baseName = (path: string) => path.split('/').filter(Boolean).pop() ?? path;
 
 /**
  * A reply often links to a file on the machine it ran on. Followed in a
@@ -491,6 +493,38 @@ export function tickArt(beds: readonly Bed[], moments: readonly Moment[]): strin
   return layers;
 }
 
+/** A turn's prompt, told apart (`spokenIn`). */
+export const askedIn = (turn: any): Spoken => spokenIn(typeof turn?.prompt === 'string' ? turn.prompt : '');
+
+/** What a harness said that is longer than this is laid folded. */
+const TOLD = { lines: 3, chars: CUT_LINE } as const;
+
+interface Told { key: string; line: string; body: string; more: string; moment: string }
+/** What a harness said, as the reader lays it: its first line, or a notice's own summary, for when it is folded; `more` is how much there is, '' when it is shown whole. */
+function toldOf(body: string, key: string, moment: string): Told {
+  const lines = body.split('\n').length, summary = body.match(/<summary>([\s\S]*?)<\/summary>/i)?.[1] ?? '';
+  const more = lines > TOLD.lines ? `${lines} lines` : body.length > TOLD.chars ? `${compact(body.length)} characters` : '';
+  return { key, line: cutLine(summary.trim() || body.trim().split('\n')[0]!) || 'no output', body, more, moment };
+}
+
+/**
+ * The matches that are on the page. siftd reads a prompt as the log has it, tags and all, so a word can match in the
+ * name of a tag (`stdout`), or in a command's message, and be nowhere in what the reader shows.
+ */
+export function inSight(sought: Sought, turns: readonly any[]): Sought {
+  if (sought.words.length === 0) return sought;
+  const hidden = (m: Moment): boolean => {
+    const turn = m.kind === 'asked' || m.kind === 'passage' ? turns[m.turn] : undefined;
+    if (!turn || String(turn.prompt_id ?? '') !== m.event) return false;
+    const { typed, harness } = askedIn(turn);
+    return typed !== turn.prompt && ![typed, ...harness].some((text) => found(text, sought.words).length > 0);
+  };
+  const moments = sought.moments.filter((m) => !hidden(m));
+  if (moments.length === sought.moments.length) return sought;
+  const best = moments.indexOf(sought.moments[sought.best]!);
+  return { ...sought, moments, best: best >= 0 || moments.length === 0 ? best : 0 };
+}
+
 export function toTranscript(c: any, h: Helpers) {
   const show = parseShow(h.show);
   const sought: Sought = h.sought ?? { moments: [], words: [], best: -1, all: true, near: false };
@@ -520,9 +554,9 @@ export function toTranscript(c: any, h: Helpers) {
     layer('failed', 'failed', show.failed),
   ];
 
-  const prompts = all.map((t) => (typeof t?.prompt === 'string' ? t.prompt : ''));
+  const asked = all.map(askedIn);
   const whens = all.map((t) => { const at = Date.parse(String(t?.timestamp ?? '')) || 0; return at ? clock(at, h.offset) : ''; });
-  const weights = allItems.map((items, i) => weighTurn(prompts[i]!, items, show));
+  const weights = allItems.map((items, i) => weighTurn(asked[i]!.typed, items, show));
   const beds = coreOf(weights, whens);
   if (sought.moments.length > 0) {
     for (const b of beds) {
@@ -551,14 +585,21 @@ export function toTranscript(c: any, h: Helpers) {
     }
     flush();
 
+    // The prompt as a match: the words are marked in the part they are in.
+    const { typed, harness } = asked[index]!, hit = lit(momentOf(String(turn?.prompt_id ?? ''), 'asked'));
+    const holds = (text: string) => hit !== '' && sought.words.length > 0 && found(text, sought.words).length > 0;
+    const said = typeof turn?.injected === 'string' && turn.injected !== '' ? [turn.injected] : harness.some((text) => text !== '') || typed !== '' ? harness.filter((text) => text !== '') : harness.slice(0, 1);
+    const marked = holds(typed) || said.some(holds);
+    const told = said.map((text, k) => toldOf(text, `turn-${index}-told-${k}`, holds(text) || (!marked && typed === '' && k === 0) ? hit : ''));
+
     const w = weights[index]!;
     return {
       key: `turn-${index}`,
       n: String(index + 1).padStart(2, '0'),
       when: whens[index]!,
-      prompt: typeof turn?.prompt === 'string' ? unlinkLocal(turn.prompt) : '',
-      injected: typeof turn?.injected === 'string' ? turn.injected : '',
-      moment: lit(momentOf(String(turn?.prompt_id ?? ''), 'asked')),
+      prompt: unlinkLocal(typed),
+      told,
+      moment: holds(typed) || (!marked && typed !== '') ? hit : '',
       events,
       plug: bedOf(w, index, index, '', ''),
       calls: w.calls,
@@ -567,15 +608,10 @@ export function toTranscript(c: any, h: Helpers) {
   });
 
   const path = String(c?.workspace ?? '');
-  const firstPrompt = all.map((t) => (typeof t?.prompt === 'string' ? t.prompt : '')).find((p) => p.trim() !== '');
-  const opening = firstPrompt === undefined ? undefined : cleanOpening(firstPrompt);
-  const cleaned = opening === firstPrompt?.replace(/\s+/g, ' ').trim() ? firstPrompt : opening;
-  const firstLine = cleaned?.split('\n').map((l: string) => l.trim()).find(Boolean) ?? '';
-  const title = firstLine ? (firstLine.length > 140 ? `${firstLine.slice(0, 139)}…` : firstLine) : baseName(path);
   return {
     id: String(c?.id ?? ''),
-    title,
-    workspace: baseName(path),
+    title: h.title,
+    workspace: path === '' ? '' : baseName(path),
     path,
     model: String(c?.model ?? 'unknown'),
     via: h.via,

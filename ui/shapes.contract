@@ -234,7 +234,8 @@ shape Hint
 // Whether siftd has anything new (`pour`, lib/corpus.ts): the edition of the corpus the page
 // shows, the newest it has read (they count from 1), and how many conversations of that are not
 // in the shown one. `trouble`: the last ask failed and what is shown stays: "signin" when it was
-// refused for want of a token, else "silent"; "" when it was answered.
+// refused for want of a token, "older" or "newer" when siftd answered in a form this page does
+// not read (it is older than the page, or newer), else "silent"; "" when it was answered.
 shape Pour
   shown: number
   newest: number
@@ -441,13 +442,23 @@ shape Bed
   tick: string
   label: string
 
+// What a harness said where a prompt would be (a command's output, a reminder, a background task's
+// notice): all of it, one line of it, how much there is when it is long enough to be laid folded
+// ('' when it is not), and whether the sift's words are in it ("on", "now" or '').
+shape Told
+  key: string
+  line: string
+  body: string
+  more: string
+  moment: string
+
 shape Turn
   key: string
   n: string
   when: string
+  // What the person typed, a command as they typed it; '' where nobody did.
   prompt: string
-  // What the harness wrote where nobody typed a prompt (a background task's notice), in one line.
-  injected: string
+  told: Told[]
   // The prompt as a match: "on", "now" or ''.
   moment: string
   events: Event[]

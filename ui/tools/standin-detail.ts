@@ -152,7 +152,7 @@ export function buildFiles(id: string, harness: string, all: FileTouch[], others
 
 export interface DConv {
   seed: number; id: string; workspace: string; harness: string; model: string | null; started_at: string; prompts: number; tokens: number; cost: number | null;
-  tags: string[]; opening: string; reply: string; dur: number;
+  tags: string[]; opening: string; agent_description?: string; reply: string; dur: number;
 }
 export interface DCtx {
   now: number;
@@ -355,7 +355,7 @@ export function detailBody(c: DConv, q: URLSearchParams, ctx: DCtx): { status: n
     status: 200,
     body: {
       conversation: {
-        id: c.id, workspace: c.workspace, model: c.model, started_at: c.started_at, tags: c.tags,
+        id: c.id, title: c.opening || c.agent_description || '', workspace: c.workspace, model: c.model, started_at: c.started_at, tags: c.tags,
         total_tokens: c.tokens, cost: c.cost, turns, token_coverage: { responses, with_input: responses, with_output: responses, with_tokens: responses },
         total_input_tokens: input, total_output_tokens: output,
         ...(o.metrics ? { turn_metrics: plan.metrics } : {}),

@@ -1,6 +1,6 @@
 import type { Result, Sources } from '../app.contract.d.ts';
 import { captionOf, flowOf, stageLists, type Flow, type FlowRecord, type Lookups, type StageName } from './alluvial';
-import { getJson, kinOf, oreOf, sifted, splitStack, type Conversation } from './corpus';
+import { getJson, kinOf, oreOf, projectsAmong, sifted, splitStack, type Conversation } from './corpus';
 import { daysOf, isoWeek, rangeFacts, rangeToken, hitDays, type Days, type Dot } from './days';
 import { dayToken, dialOf, hitDial, hourToken, weekdayName, type Dial } from './dial';
 import { KIND_HATCH, headline, inWords, ledger, percent, tableOfKinds, weigh as weighUsage, type Economy, type KindKey, type Usage } from './economy';
@@ -169,14 +169,13 @@ function tilesOf(kept: readonly Conversation[], e: Economy, offset: number, note
 function certificateOf(kept: readonly Conversation[], e: Economy, offset: number, notes: Notes): Figure[] {
   const turns = sum(kept.map((c) => c.turns));
   const days = new Set(kept.map((c) => localDay(c.at, offset))).size;
-  const workspaces = new Set(kept.map((c) => c.workspace)).size;
   const failed = sum(kept.map((c) => c.errors ?? 0));
   const f = (label: string, value: string, token = '', note = ''): Figure => ({ label, value, token, mark: '', note: notes.of(note) });
   return [
     f('conversations', thousands(kept.length)),
     f('turns', thousands(turns)),
     f('days worked', thousands(days)),
-    f('workspaces', thousands(workspaces)),
+    f('workspaces', thousands(projectsAmong(kept))),
     f('input tokens', compact(e.input)),
     f('from cache', e.input > 0 ? pct1(e.hitShare) : '–'),
     f('output tokens', compact(e.output)),
@@ -489,7 +488,8 @@ function bytesOf(n: number): string {
   return `${Math.round(n)} B`;
 }
 
-function archiveOf(stats: Stats | null, epoch: number, offset: number): Fact[] {
+/** The archive as siftd counts it, but for its workspaces, which are counted as everywhere on the page: a worktree is its project. */
+function archiveOf(stats: Stats | null, all: readonly Conversation[], epoch: number, offset: number): Fact[] {
   if (!stats) return [];
   const counts = stats.counts ?? {};
   const n = (key: string) => thousands(Number(counts[key] ?? 0));
@@ -499,7 +499,7 @@ function archiveOf(stats: Stats | null, epoch: number, offset: number): Fact[] {
     { label: 'prompts', value: n('prompts') },
     { label: 'responses', value: n('responses') },
     { label: 'tool calls', value: n('tool_calls') },
-    { label: 'workspaces', value: n('workspaces') },
+    { label: 'workspaces', value: thousands(projectsAmong(all)) },
     { label: 'models', value: n('models') },
     { label: 'on disk', value: bytesOf(Number(stats.db_size_bytes ?? 0)) },
     { label: 'last poured', value: Number.isNaN(poured) ? '' : shortWhen(poured, epoch, offset) },
@@ -661,7 +661,6 @@ function floorOfStack(stack: string, kept: readonly Conversation[]): string {
  * `seq`. `kept` is what the sift kept; `all` is the whole corpus (for lineage).
  */
 export function assayOf(kept: readonly Conversation[], all: readonly Conversation[], opts: Options): Assay {
-  void all;
   const weigh = normal(opts.weigh);
   const { offset, epoch } = opts;
   const m = measures(opts.width, opts.stack);
@@ -761,7 +760,7 @@ export function assayOf(kept: readonly Conversation[], all: readonly Conversatio
     weekdays,
     ...toolsOf(kept),
     floors: floorsOf(kept, weigh, offset),
-    archive: [...archiveOf(opts.stats, epoch, offset), ...archiveEconomyOf(opts.economy)],
+    archive: [...archiveOf(opts.stats, all, epoch, offset), ...archiveEconomyOf(opts.economy)],
     labels: labelsOf(opts.tags),
     heaviest: heaviestOf(kept, epoch, offset),
     footnotes: notes.list,
@@ -871,6 +870,27 @@ interface WorkspaceDetail {
   tags?: { name: string; count?: number }[];
 }
 
+/** What siftd holds of several folders, as of one: a floor is a project, and siftd keeps each worktree and each machine's checkout apart. */
+export function detailOfAll(details: readonly WorkspaceDetail[]): WorkspaceDetail | null {
+  if (details.length < 2) return details[0] ?? null;
+  type Mix = NonNullable<WorkspaceDetail['model_mix']>[number];
+  const models = new Map<string, Mix>(), tags = new Map<string, number>();
+  for (const d of details) {
+    for (const m of d.model_mix ?? []) {
+      const was = models.get(m.name), add = (k: 'conversations' | 'input_tokens' | 'output_tokens') => Number(was?.[k] ?? 0) + Number(m[k] ?? 0);
+      const costs = [was?.cost, m.cost].filter((c) => typeof c === 'number');
+      models.set(m.name, { name: m.name, conversations: add('conversations'), input_tokens: add('input_tokens'), output_tokens: add('output_tokens'), cost: costs.length > 0 ? sum(costs) : null });
+    }
+    for (const t of d.tags ?? []) bump(tags, t.name, Number(t.count ?? 0));
+  }
+  const tokens = (m: Mix) => Number(m.input_tokens) + Number(m.output_tokens);
+  return {
+    git_remote: details.find((d) => d.git_remote)?.git_remote ?? null,
+    model_mix: [...models.values()].sort((a, b) => tokens(b) - tokens(a) || cmpName(a.name, b.name)),
+    tags: [...tags].map(([name, count]) => ({ name, count })).sort((a, b) => b.count - a.count || cmpName(a.name, b.name)),
+  };
+}
+
 async function detailOf(path: string): Promise<WorkspaceDetail | null> {
   const list = await workspacesOnce.get();
   const id = list?.workspaces?.find((w) => w.path === path)?.id;
@@ -953,15 +973,15 @@ export function floorSheetOf(name: string, path: string, kept: readonly Conversa
 export const floors: Sources['floors'] = async ([open, stack, draft, weigh, width, offset, epoch]) => {
   const names = open === '' ? [] : open.split('|');
   const sift = await sifted(stack, draft, epoch, offset);
-  const pathOf = (name: string) => {
+  /** The folders a name stands for, the one with the most conversations first. */
+  const pathsOf = (name: string, of: readonly Conversation[]) => {
     const paths = new Map<string, number>();
-    for (const c of sift.kept) if (c.name === name) bump(paths, c.workspace, 1);
-    return [...paths.entries()].sort((a, b) => b[1] - a[1] || cmpName(a[0], b[0]))[0]?.[0] ?? '';
+    for (const c of of) if (c.name === name && c.workspace !== '') bump(paths, c.workspace, 1);
+    return [...paths.entries()].sort((a, b) => b[1] - a[1] || cmpName(a[0], b[0])).map(([path]) => path);
   };
   return Promise.all(names.map(async (name) => {
-    const path = pathOf(name);
-    const detail = path === '' ? null : await detailOf(path).catch(() => null);
-    return floorSheetOf(name, path, sift.kept, sift.all, detail, normal(weigh), offset, measures(width, stack).figW);
+    const details = await Promise.all(pathsOf(name, sift.all).map((path) => detailOf(path).catch(() => null)));
+    return floorSheetOf(name, pathsOf(name, sift.kept)[0] ?? '', sift.kept, sift.all, detailOfAll(details.filter((d) => d !== null)), normal(weigh), offset, measures(width, stack).figW);
   }));
 };
 

@@ -10,7 +10,7 @@ export interface Conversation {
   id: string;
   /** The full path. */
   workspace: string;
-  /** Its last segment. */
+  /** What it is shown and counted as: its project's name (`baseName`). */
   name: string;
   model: string;
   /** `vendorOf(model)`: a key of VENDOR_MARKS. */
@@ -55,7 +55,50 @@ export interface Conversation {
   usage: Usage | null;
 }
 
-export const baseName = (path: string) => path.replace(/\/+$/, '').split('/').pop() || path || 'unknown';
+/** The two places worktrees are kept: in the project, and under `.worktrees` beside it, a folder a project. */
+const INSIDE = /^(.*\/[^/]+)\/\.claude\/worktrees\/(.+)$/, BESIDE = /^(.*)\/\.worktrees\/([^/]+)\/(.+)$/;
+const projects = new Map<string, Project>();
+
+/**
+ * Which project a folder is of. A worktree is its project: `…/siftd/.claude/worktrees/agent-1` and
+ * `…/.worktrees/siftd/ui-flow` are siftd, and so is every folder in them.
+ */
+export interface Project {
+  /** The project's own folder. For a worktree under `.worktrees`, the one beside that: said to compare and count by, not known to be there. */
+  path: string;
+  /** The worktrees the folder is in, by name, the outermost first; none for the project itself. */
+  trees: readonly string[];
+}
+export function projectOf(folder: string): Project {
+  let known = projects.get(folder);
+  if (!known) {
+    const trees: string[] = [];
+    let path = folder.replace(/(?<=.)\/+$/, '');
+    for (let m: RegExpExecArray | null; ;) {
+      if ((m = INSIDE.exec(path))) path = m[1]!;
+      else if ((m = BESIDE.exec(path))) path = `${m[1]}/${m[2]}`;
+      else break;
+      trees.unshift(m.at(-1)!);
+    }
+    projects.set(folder, known = { path, trees });
+  }
+  return known;
+}
+/** How many projects these are of; where nobody knows is not one. */
+export const projectsAmong = (all: readonly Pick<Conversation, 'workspace'>[]): number => {
+  const out = new Set(all.map((c) => projectOf(c.workspace).path));
+  out.delete('');
+  return out.size;
+};
+
+/** What a folder is called: its project's last segment. */
+export const baseName = (path: string) => projectOf(path).path.split('/').pop() || path || 'unknown';
+
+/**
+ * What a conversation is called wherever one is named: its title, which the server alone makes; one with nothing to
+ * go by is called by its agent's type, else by its workspace.
+ */
+export const calledOf = (c: Pick<Conversation, 'title' | 'agent' | 'name'>): string => c.title || c.agent || c.name;
 
 /** Which lab a model came from decides its grain's colour. */
 export function oreOf(vendor: string): string {
@@ -235,9 +278,20 @@ const alike = new WeakMap<readonly Conversation[], Alike>();
 /** The columns `all` was read from, while it stands in their order; undefined for a list made any other way. */
 export const alikeIn = (all: readonly Conversation[]): Alike | undefined => alike.get(all);
 
-/** The conversations in a columns answer, in its order: what `toConversation` makes of the same rows. */
+/**
+ * An answer that came and is not columns this page reads. `reason`, which the view reads as `failure(x).code`, says
+ * which of the two is behind: `newer` when the answer names a later version of the columns, so the page was kept from
+ * before; `older` for anything else, since a siftd from before the columns sends rows and says nothing of it.
+ */
+export class Unread extends Error {
+  constructor(readonly reason: 'older' | 'newer') {
+    super('siftd answered in a form this page does not read.');
+  }
+}
+
+/** The conversations in a columns answer, in its order: what `toConversation` makes of the same rows. Anything else is `Unread`. */
 export function decodeColumns(c: Columns): Conversation[] {
-  if (c?.v !== COLUMNS_VERSION) throw new Error('siftd answered in a form this page does not read. Load the page again.');
+  if (c?.v !== COLUMNS_VERSION) throw new Unread(typeof c?.v === 'number' && c.v > COLUMNS_VERSION ? 'newer' : 'older');
   const { n, paid } = c;
   const packed = c.id;
   const ids = typeof packed === 'string' ? Array.from({ length: n }, (_, i) => `s_${packed.slice(i * ID_BODY, (i + 1) * ID_BODY)}`) : packed;
