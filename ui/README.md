@@ -418,12 +418,12 @@ conversations.
   as the text is set, a scroll is its own and says nothing. A turn not yet fetched, or with too
   little laid under it, is gone to again when there is more (`xrayPending`).
 - **`t=` is where a conversation is opened, not where it is.** Until you go anywhere it stands
-  there (`placed`), laid round that turn and at none of the matches; what an action writes after
+  there (`byAddress`), laid round that turn and at none of the matches; what an action writes after
   that (`turnSet`) is what counts, and the address follows it, by `replace`, in the entry the
   conversation has. No `t` is written while it stands where the sift opened it, or at a running
-  one's foot. An action that sets `turnSet` first keeps what `placed` had laid (`leavePlace`).
+  one's foot. An action that sets `turnSet` first keeps what `byAddress` had laid (`leavePlace`).
 - **An action reads the state it began with.** Writes land when it ends, so `leavePlace` and what
-  follows it both see `placed`, and the last write of a name is the one that stays.
+  follows it both see `byAddress`, and the last write of a name is the one that stays.
 - **What passes is one list, `show`**: layers, families of tool, and single folded lines, each by
   the key of its first thing (`t3-5`: turn 3, the fifth thing in it). So `WORDS ONLY` shuts them
   all, and a line opened does not follow you to the next conversation (`isLine`, `app.contract`).
