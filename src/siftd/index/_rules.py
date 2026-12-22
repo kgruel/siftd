@@ -327,7 +327,7 @@ def aside_tag(words: Sequence[str], *, replied: bool) -> str | None:
     return UNANSWERED_TAG if words and not replied else None
 
 
-def nothing_said(voices: Iterable[Voice], *, erased: bool = False) -> str:
+def nothing_said(voices: Iterable[Voice], *, erased: bool) -> str:
     """Why a conversation with no words, no reply and no tool call has nothing in it: what it is counted under."""
     seen = set(voices)
     if erased:

@@ -434,6 +434,8 @@ def test_a_script_s_prompt_names_its_conversation_when_nobody_typed_one() -> Non
     # Another agent's words name nothing, but this agent was spoken to: the harness's aside is not what it is about.
     assert opening(script, ContentBlock("text", {"text": '<teammate-message teammate_id="lead"> Go on'})) == ""
     assert opening(ContentBlock("meta_text", {"meta_text": "<system-reminder>x</system-reminder>"})) == ""
+    # No deeper than a live session's row looks, which keeps only its first few texts: the two are called alike.
+    assert opening(*[ContentBlock("meta_text", {"meta_text": "/clear"})] * 40, script) == ""
 
 
 _NOBODY = (
@@ -3172,7 +3174,7 @@ _FOLDERS = (
     ("/home/ada/code/.worktrees/siftd/ui-flow/.claude/worktrees/wf_1", None, "siftd"),
     ("/home/ada/.subtask/workspaces/-home-ada-code-siftd--7", None, "siftd"),
     # A folder in a repository is the repository; one with a remote of another name keeps its own.
-    ("/home/ada/code/loops/meta/notes", "host/org/loops", "loops"),
+    ("/home/ada/code/loops/meta/notes", "git@host:org/loops.git", "loops"),
     ("/home/ada/code/pile", "host/org/bpile", "pile"),
     ("/home/ada/code/pile/.claude/worktrees/x", "host/org/bpile", "pile"),
     ("/home/ada/.subtask/workspaces/-home-ada-code-pile--2/src", "host/org/bpile", "pile"),
@@ -3185,7 +3187,7 @@ _FOLDERS = (
     # Where the dashes were slashes: the archive knows the folder, or the remote says, or nobody does.
     ("/home/ada/code/mcp/comms", None, "comms"),
     ("/home/ada/.subtask/workspaces/-home-ada-code-mcp-comms--4", None, "comms"),
-    ("/home/ada/.subtask/workspaces/-home-ada-dots--1", "host/org/dotfiles", "dotfiles"),
+    ("/home/ada/.subtask/workspaces/-home-ada-dots--1", "https://host/org/dotfiles/", "dotfiles"),
     ("/home/ada/.subtask/workspaces/-home-ada-code-tbd-v2--4", None, "-home-ada-code-tbd-v2--4"),
     ("/home/ada/code/.worktrees/spike", None, "spike"),
     ("/home/ada/code", None, "code"),
