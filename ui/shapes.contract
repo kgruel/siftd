@@ -48,7 +48,9 @@ shape Mesh
   held: number
   pass: number
   grade: string
+  // It is in the slot: the mesh the hand is on, or the empty place for the next. `drafted`: Return would stand it.
   slot: bool
+  drafted: bool
   state: string
   x: number
   // Its bay's readout: what the priced part of its catch cost ("$2.4k held", or ""
@@ -224,6 +226,10 @@ shape Row
   hit: string
   after: string
 
+// What a draft says (`typed`, lib/sift.ts): the meshes Return would stand, in the order they are written.
+shape Typed
+  tokens: string[]
+
 shape Hint
   token: string
   kind: string
@@ -300,6 +306,10 @@ shape Sieve
   tallyWorkspaces: number
   span: string
   hints: Hint[]
+  // Nothing is kept and a word is among the meshes; and those beside it that would let something through, were one of
+  // them lifted, the fewest first (count: how many).
+  worded: bool
+  without: Hint[]
   trayOf: string
   trayKind: string
   trayValue: string

@@ -1,5 +1,5 @@
 import type { Result } from '../app.contract.d.ts';
-import { parseMesh, passes, type MeshSpec } from './mesh';
+import { parseMesh, passes, splitDraft, type MeshSpec } from './mesh';
 import { askAtlas, atlasAnswer } from './atlas/mesh';
 import { latestAtlas } from './atlas/data';
 import { liveIds, liveIdsNow } from './live';
@@ -272,8 +272,8 @@ const answers = new Map<string, Answered>();
 /** Counts the edition the searches are of, and the answers that have come. */
 let sought = 0, landed = 0;
 
-/** null when the page can answer this mesh alone. `ranks`: the list is to be in this mesh's order. */
-function questionOf(spec: MeshSpec, token: string, committed: boolean, ranks: boolean): Question | null {
+/** null when the page can answer this mesh alone. `typing`: its last word may not be finished. `ranks`: the list is to be in this mesh's order. */
+function questionOf(spec: MeshSpec, token: string, typing: boolean, ranks: boolean): Question | null {
   if (spec.kind === 'is' && spec.value === 'live') {
     const said = (ids: Set<string>): Answered => ({ ...ANSWERED, found: ids });
     return { key: 'live', ask: async () => said(await liveIds()), here: () => { const ids = liveIdsNow(); return ids && said(ids); } };
@@ -282,10 +282,10 @@ function questionOf(spec: MeshSpec, token: string, committed: boolean, ranks: bo
     // A sheet that is here answers at once: a claim is drawn with the hand on it.
     return { key: `atlas ${token}`, ask: async () => ({ ...ANSWERED, ...await askAtlas(spec.token) }), here: () => { const sheet = latestAtlas(); return sheet.status === 'ready' ? { ...ANSWERED, ...atlasAnswer(spec.token, sheet) } : null; } };
   }
-  if (spec.kind === 'near' && committed) return { key: `near ${spec.value}`, ask: async () => { const near = await nearTo(spec.value); return { ...ANSWERED, found: new Set(near.ids), near, best: near }; } };
+  if (spec.kind === 'near' && !typing) return { key: `near ${spec.value}`, ask: async () => { const near = await nearTo(spec.value); return { ...ANSWERED, found: new Set(near.ids), near, best: near }; } };
   // Who touched a file; one with no name yet is nobody's to answer.
   if (ofFile(spec)) return spec.value === '' ? null : { key: `${spec.kind} ${spec.value}`, ask: async () => ({ ...ANSWERED, found: (await touching(spec)).ids }) };
-  const words = committed || spec.kind !== 'text' ? spec.value : typedSoFar(spec.value), query = spec.kind === 'text' ? ftsQuery(words) : '';
+  const words = !typing || spec.kind !== 'text' ? spec.value : typedSoFar(spec.value), query = spec.kind === 'text' ? ftsQuery(words) : '';
   if (query === '') return null;
   // One that cannot be ranked leaves the list newest first.
   if (ranks) return { key: `best ${query}`, ask: async () => { const [found, best] = await Promise.all([matching(words), bestOf(words).catch(() => null)]); return { ...ANSWERED, found, best }; } };
@@ -293,19 +293,28 @@ function questionOf(spec: MeshSpec, token: string, committed: boolean, ranks: bo
 }
 const hereOf = (q: Question): Answered | null => q.here?.() ?? answers.get(q.key) ?? null;
 
-interface Asked { tokens: string[]; committed: number; specs: MeshSpec[]; ranks: number; questions: (Question | null)[] }
+/**
+ * The meshes that stand and those the draft would stand, as tokens. `committed` of them stand. The draft's last, at
+ * `typing` (-1: there is no draft), is the one the hand is on; the ones before it are as they will stand.
+ */
+export interface Tokens { tokens: string[]; committed: number; typing: number }
+export function tokensOf(stack: string, draft: string): Tokens {
+  const stood = splitStack(stack), tokens = [...stood, ...splitDraft(draft)];
+  return { tokens, committed: stood.length, typing: tokens.length > stood.length ? tokens.length - 1 : -1 };
+}
+
+interface Asked extends Tokens { stack: string; draft: string; specs: MeshSpec[]; ranks: number; questions: (Question | null)[] }
 
 /**
  * A stack and a draft, read. `order` is the list's as the address has it: a meaning reads best first unless it says
  * `newest`, a word newest first unless it says `best`. `ranks` is the mesh whose order that is, -1 for none.
  */
 function readStack(stack: string, draft: string, order = ''): Asked {
-  const stood = splitStack(stack), typed = draft.trim();
-  const tokens = typed === '' ? stood : [...stood, typed], committed = stood.length, specs = tokens.map(parseMesh);
+  const read = tokensOf(stack, draft), { tokens, committed, typing } = read, specs = tokens.map(parseMesh);
   const last = (test: (spec: MeshSpec) => boolean) => specs.findLastIndex((spec, m) => m < committed && !spec.negate && test(spec));
   const near = last((spec) => spec.kind === 'near');
   const ranks = order === 'newest' ? -1 : near >= 0 ? near : order === 'best' ? last((spec) => spec.kind === 'text' && ftsQuery(spec.value) !== '') : -1;
-  return { tokens, committed, specs, ranks, questions: specs.map((spec, m) => questionOf(spec, tokens[m]!, m < committed, m === ranks)) };
+  return { ...read, stack, draft, specs, ranks, questions: specs.map((spec, m) => questionOf(spec, tokens[m]!, m === typing, m === ranks)) };
 }
 
 /**
@@ -323,12 +332,8 @@ export async function answerStack(stack: string, draft: string, order = ''): Pro
   return ++landed;
 }
 
-export interface Sifted {
+export interface Sifted extends Tokens {
   all: Conversation[];
-  /** The committed tokens, then the trimmed draft when there is one. */
-  tokens: string[];
-  /** How many of `tokens` are committed. */
-  committed: number;
   specs: MeshSpec[];
   /** Per conversation of `all`: the first mesh that holds it, or `specs.length` when it passes them all. */
   band: number[];
@@ -360,9 +365,9 @@ const NOTHING: Conversation[] = [];
 
 /** The answer before there is one: every mesh stands and waits, and nothing has come. */
 export function unsifted(stack: string, draft: string): Sifted & { whole: Whole } {
-  const { tokens, committed, specs } = readStack(stack, draft);
+  const { tokens, committed, typing, specs } = readStack(stack, draft);
   return {
-    tokens, committed, specs, all: NOTHING, band: [], next: [], kept: [], best: null, held: specs.map(() => 0), failed: specs.map(() => false),
+    tokens, committed, typing, specs, all: NOTHING, band: [], next: [], kept: [], best: null, held: specs.map(() => 0), failed: specs.map(() => false),
     asking: specs.map(() => true), found: specs.map(() => null), near: specs.map(() => null), whole: { stack: '', draft: '', kept: NOTHING, best: null },
   };
 }
@@ -386,11 +391,11 @@ export async function sifted(stack: string, draft: string, epoch: number, offset
 export function siftedNow(stack: string, draft: string, order: string, epoch: number, offset: number): (Sifted & { whole: Whole }) | null {
   const asked = readStack(stack, draft, order), s = siftBy(asked, epoch, offset, whole);
   if (s === null) return null;
-  if (!s.asking.includes(true)) whole = { stack: asked.tokens.slice(0, asked.committed).join('|'), draft: asked.tokens[asked.committed] ?? '', kept: s.kept, best: s.best };
+  if (!s.asking.includes(true)) whole = { stack, draft, kept: s.kept, best: s.best };
   return { ...s, whole: whole! };
 }
 
-function siftBy({ tokens, committed, specs, ranks, questions }: Asked, epoch: number, offset: number, before: Whole | null): Sifted | null {
+function siftBy({ tokens, committed, typing, specs, ranks, questions }: Asked, epoch: number, offset: number, before: Whole | null): Sifted | null {
   const all = corpusNow();
   if (all === null) return null;
   const parents = specs.some((spec) => spec.kind === 'has' && spec.value === 'agents') ? agentParents(all) : null;
@@ -399,7 +404,7 @@ function siftBy({ tokens, committed, specs, ranks, questions }: Asked, epoch: nu
     const answer = q !== null ? hereOf(q) : spec.kind === 'has' && spec.value === 'agents' ? { ...ANSWERED, found: parents } : ANSWERED;
     if (spec.kind === 'atlas') spec.resurveyed = answer?.resurveyed ?? false;
     // A name nobody touched holds nothing back while it is typed.
-    if (ofFile(spec)) spec.unnamed = spec.value === '' || (m >= committed && answer?.found?.size === 0);
+    if (ofFile(spec)) spec.unnamed = spec.value === '' || (m === typing && answer?.found?.size === 0);
     return answer;
   });
   const asking = given.map((a) => a === null), waits = asking.includes(true);
@@ -422,7 +427,7 @@ function siftBy({ tokens, committed, specs, ranks, questions }: Asked, epoch: nu
     if (stop === specs.length) kept.push(c); else held[stop]!++;
   }
   return {
-    all, tokens, committed, specs, band, next, held, asking, kept,
+    all, tokens, committed, typing, specs, band, next, held, asking, kept,
     failed: given.map((a) => a?.failed ?? false), found: given.map((a) => a?.found ?? null), near: given.map((a) => a?.near ?? null),
     best: waits ? before!.best : given[ranks]?.best ?? null,
   };

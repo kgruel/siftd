@@ -22,6 +22,58 @@ test "a word is a mesh: typed, it fills the slot; Return stands it up"
   expect text "mesh-1-held" == "3"
   expect tree has "slot"
 
+test "what is typed together is shown as the meshes it says, and Return stands them"
+  type "field" "in:siftd sqlite"
+  clock +200
+  clock data
+  expect text "kept" == "1"
+  expect text "draft-1-held" == "3"
+  expect text "slot-held" == "1"
+  type "field" key "Enter"
+  clock data
+  expect state draft == ""
+  expect text "kept" == "1"
+  expect tree missing "draft-1"
+  expect text "mesh-1-held" == "3"
+  expect text "mesh-2-held" == "1"
+
+test "Return right after the last letter stands all of it, and the opposite of one that stands turns that one over"
+  at "/?m=ws%3Aportal"
+  clock data
+  type "field" "sqlite -in:Portal by:anthropic"
+  type "field" key "Enter"
+  clock data
+  expect text "kept" == "1"
+  expect tree has "row-01A"
+  expect tree has "mesh-3"
+  expect tree missing "mesh-4"
+
+test "a picked suggestion takes the place of the mesh the hand is on, and what is written before it stands too"
+  type "field" "$>1 port"
+  clock +200
+  clock data
+  type "field" key "Tab"
+  type "field" key "Enter"
+  clock data
+  expect state draft == ""
+  expect text "kept" == "1"
+  expect tree has "row-01C"
+  expect tree has "mesh-2"
+
+test "an empty pan says where words are looked for, and offers the mesh whose lift lets something through"
+  at "/?m=ws%3Aportal%7Cmigration"
+  clock data
+  expect text "kept" == "0"
+  expect tree has "nothing-words"
+  tap "without-ws:portal"
+  clock data
+  expect text "kept" == "1"
+  expect tree missing "nothing"
+  at "/?m=ws%3Aportal%7Ctag%3Areview"
+  clock data
+  expect tree has "nothing"
+  expect tree missing "nothing-words"
+
 test "a bay pulls out as a tray; its mesh turns over and lifts"
   at "/?m=ws%3Asiftd"
   clock data

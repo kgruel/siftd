@@ -136,6 +136,31 @@ group('sifted', () => {
     expect(s.band).toEqual([0, 0, 1, 2, 0]);
   });
 
+  const kept = async (stack: string, draft = '') => (await sifted(stack, draft, NOW, 0)).kept.map((c) => c.id);
+  test('typed together in either order, two meshes keep what they keep typed one at a time', async () => {
+    const each = ['in:siftd', 'in:"portal"', '-in:portal', 'via:codex', 'by:anthropic', '-by:anthropic', 'model:gpt', '#review', '$>1', '$<10', 'tokens:>1m', 'turns:>1', '7d', '2026-11-18', 'on:2026-11-17 .. 2026-11-19', 'at:9', 'sqlite', '"sqlite migration"', '-sqlite'];
+    const alone = new Map<string, string[]>();
+    for (const mesh of each) alone.set(mesh, await kept('', mesh));
+    expect(alone.get('in:"portal"')).toEqual(await kept('ws:portal'));
+    const words = (mesh: string) => /sqlite/.test(mesh);
+    let some = 0;
+    for (const a of each) for (const b of each) {
+      // Two runs of words side by side are one mesh.
+      if (a === b || (words(a) && words(b))) continue;
+      const both = alone.get(a)!.filter((id) => alone.get(b)!.includes(id));
+      expect([a, b, await kept('', `${a} ${b}`)]).toEqual([a, b, both]);
+      if (both.length > 0) some++;
+    }
+    expect(some).toBeGreaterThan(100);
+  });
+
+  test('an address is not read as a draft is: each token is the one mesh it always was', async () => {
+    const s = await sifted('in:siftd migration|sqlite in:siftd|ws:my project|-tag:to do', '', NOW, 0);
+    expect(s.specs.map(({ kind, value, negate }) => [kind, value, negate])).toEqual([
+      ['ws', 'siftd migration', false], ['text', 'sqlite in:siftd', false], ['ws', 'my project', false], ['tag', 'to do', true],
+    ]);
+  });
+
   test('a text mesh asks the server once; a failed one passes everything and says so', async () => {
     const s = await sifted('sqlite', '', NOW, 0);
     expect(s.kept.map((c) => c.id)).toEqual(['01A', '01D']);
@@ -163,9 +188,9 @@ group('sifted', () => {
 });
 
 const SHAPES = {
-  Sieve: ['ready', 'waits', 'total', 'kept', 'drawn', 'geo', 'meshes', 'fieldSeq', 'via', 'by', 'arrange', 'bins', 'decades', 'level', 'order', 'sought', 'listSeq', 'rows', 'gutter', 'step', 'page', 'openRow', 'openTop', 'panRow', 'panTop', 'laneSeq', 'laneLines', 'threads', 'tallyTokens', 'tallyCost', 'tallyWorkspaces', 'span', 'hints', 'trayOf', 'trayKind', 'trayValue', 'trayHeld', 'tray', 'trayMore', 'trayNote', 'openAt', 'openHeld', 'prevId', 'nextId', 'viaShown', 'viaMore', 'byShown', 'byMore', 'shareBar'],
+  Sieve: ['ready', 'waits', 'total', 'kept', 'drawn', 'geo', 'meshes', 'fieldSeq', 'via', 'by', 'arrange', 'bins', 'decades', 'level', 'order', 'sought', 'listSeq', 'rows', 'gutter', 'step', 'page', 'openRow', 'openTop', 'panRow', 'panTop', 'laneSeq', 'laneLines', 'threads', 'tallyTokens', 'tallyCost', 'tallyWorkspaces', 'span', 'hints', 'worded', 'without', 'trayOf', 'trayKind', 'trayValue', 'trayHeld', 'tray', 'trayMore', 'trayNote', 'openAt', 'openHeld', 'prevId', 'nextId', 'viaShown', 'viaMore', 'byShown', 'byMore', 'shareBar'],
   Geo: ['wide', 'width', 'height', 'hopper', 'unit', 'screen', 'panX', 'panW', 'pad', 'head', 'assayY', 'assayH', 'fieldY', 'fieldH', 'axisH', 'listY', 'railW', 'spineX', 'stripH', 'stageH', 'slotW', 'ribbonH'],
-  Mesh: ['key', 'n', 'kind', 'value', 'mark', 'held', 'pass', 'grade', 'slot', 'state', 'x', 'readout', 'readLabs', 'readY', 'heldSaid', 'liftNote'],
+  Mesh: ['key', 'n', 'kind', 'value', 'mark', 'held', 'pass', 'grade', 'slot', 'drafted', 'state', 'x', 'readout', 'readLabs', 'readY', 'heldSaid', 'liftNote'],
   Decade: ['token', 'y', 'label'],
   Share: ['token', 'mark', 'name', 'count', 'pct', 'ore', 'on'],
   Bin: ['token', 'x', 'w', 'label', 'mark', 'kept', 'total', 'title'],
@@ -209,6 +234,36 @@ group('the sieve', () => {
     expect(d.meshes[1]).toMatchObject({ key: '-by:anthropic', n: 2, kind: 'not by', value: 'Anthropic', mark: 'anthropic', held: 1, pass: 1, slot: true });
     expect(d.geo.slotW).toBe(d.geo.unit);
     expect(d.geo.panX).toBe(56 + 2 * d.geo.unit);
+  });
+
+  test('a draft of several shows every mesh it would stand, each in its bay, the last in the slot; then they stand where they were shown', async () => {
+    const s = await ask({ stack: 'ws:siftd', draft: 'sqlite 2026-11 via:cl' }), stood = await ask({ stack: 'ws:siftd|sqlite|2026-11|via:cl' });
+    expect(s.meshes.map((m) => [m.key, m.drafted, m.slot])).toEqual([['ws:siftd', false, false], ['sqlite', true, false], ['2026-11', true, false], ['via:cl', true, true]]);
+    const told = (x: typeof s) => x.meshes.slice(0, 4).map((m) => [m.kind, m.value, m.held, m.pass, m.x]);
+    expect(told(s)).toEqual(told(stood));
+    expect(s.rows.map((r) => r.id)).toEqual(stood.rows.map((r) => r.id));
+    expect(targetsFor(s.fieldSeq)!).toMatchObject({ stack: 'ws:siftd|sqlite|2026-11', draft: 'via:cl' });
+    // Suggestions are for the one in the slot, among what reaches it.
+    expect(s.hints.map((h) => h.token)).toEqual((await ask({ stack: 'ws:siftd|sqlite|2026-11', draft: 'via:cl' })).hints.map((h) => h.token));
+  });
+
+  test('only the mesh the hand is on is unfinished: a short word before a filter is looked for', async () => {
+    await ask({ draft: 'in:siftd go' });
+    expect(asked.filter((p) => p.includes('search='))).toEqual([]);
+    await ask({ draft: 'go in:siftd' });
+    expect(asked.filter((p) => p.includes('search='))).toHaveLength(1);
+  });
+
+  test('an empty pan says where words are looked for, and which one mesh beside them would let something through', async () => {
+    const said = async (stack: string, draft = '') => { const s = await ask({ stack, draft }); return [s.kept, s.worded, s.without.map((h) => [h.token, h.count])]; };
+    expect(await said('ws:portal|7d|migration')).toEqual([0, true, []]);
+    expect(await said('ws:portal|migration')).toEqual([0, true, [['ws:portal', 1]]]);
+    expect(await said('ws:archive|$>1', 'sqlite')).toEqual([0, true, [['ws:archive', 1]]]);
+    expect(await said('ws:archive', 'sqlite')).toEqual([0, true, [['ws:archive', 2]]]);
+    // The word itself is not offered, nor is anything where no word stands or something is kept.
+    expect(await said('ws:portal|#review')).toEqual([0, false, []]);
+    expect(await said('ws:archive|7d|-sqlite')).toEqual([0, false, []]);
+    expect(await said('sqlite')).toEqual([2, false, []]);
   });
 
   test('what the pan is made of', async () => {
@@ -712,6 +767,12 @@ group('the meaning mesh in a sift', () => {
       return inner(input);
     }) as typeof fetch;
   };
+
+  test('it takes all that follows it, and says so when a filter is among that', async () => {
+    const states = async (stack: string, draft = '') => (await ask({ stack, draft })).meshes.filter((m) => m.key !== '').map((m) => [m.key, m.state]);
+    expect(await states('', 'in:siftd ~lease expiry')).toEqual([['ws:siftd', 'ok'], ['~lease expiry', 'ok']]);
+    expect(await states('~lease 7d', '~lease expiry in:siftd')).toEqual([['~lease 7d', 'within'], ['~lease expiry in:siftd', 'within']]);
+  });
 
   test('a draft: the slot says it waits; nothing is asked; everything passes', async () => {
     withSearch('hybrid');

@@ -48,7 +48,8 @@ every part on one floor line. Under it lie the lane of what runs now and the lis
   keep those instead, or lift it out. Point at a bay, or focus its lift key, and arcs show where
   its grains would land were it lifted, with the true count at each place.
 - **The slot** is where the next mesh will stand. A draft fills it as you type, so the grains
-  move before you commit.
+  move before you commit. A draft that says several meshes shows every one it would stand, each
+  in a bay of its own under a dashed plate, and the last, the one your hand is on, in the slot.
 - **The pan's head** says what is kept, its tokens and cost. Under it the assay strip says what
   the pan is made of, by service (`via`) and by lab (`by`): every part that fits is a mesh to
   press, and `+N` stands for the rest.
@@ -123,8 +124,8 @@ the field a short strip of grains, the list the page, and a conversation takes t
 
 | You write | It keeps conversations that |
 |---|---|
-| `sqlite migration` | say every word, in any of its forms, in one prompt or reply. A word you have not finished (`migr`) and one with a star (`sqlite*`) match what begins with them; quote a phrase to match it exactly |
-| `~migration plan` | are near that meaning. It is asked for once, when you press Return, and keeps the server's order |
+| `sqlite migration` | say every word, in any of its forms, in one prompt or reply (not in what a tool printed). A word you have not finished (`migr`) and one with a star (`sqlite*`) match what begins with them; quote a phrase to match it exactly |
+| `~migration plan` | are near that meaning. All that follows the `~` is the meaning, so it is written last; a filter after it is part of it too, and the plate says so. It is asked for once, when you press Return, and keeps the server's order |
 | `in:siftd` `ws:siftd` | are in that project; a worktree (`…/siftd/.claude/worktrees/x`, `…/.worktrees/siftd/x`) is its project, and answers to its own name too |
 | `via:codex` `by:anthropic` `model:fable` | ran in that service, were made by that lab, used that model |
 | `tag:review` `#review` | carry that label |
@@ -139,7 +140,7 @@ the field a short strip of grains, the list the page, and a conversation takes t
 | `is:subagent` `is:root` | are a sub-agent, or are not one |
 | `is:live` | are running now, on the machine siftd serves from (the lane shows the ones not in the archive yet) |
 | `7d` `24h` `2w` | started within that long |
-| `on:2026-11-20` `on:2026-W47` `on:2026-11` `2026` | started on that day, week, month, quarter or year |
+| `on:2026-11-20` `on:2026-W47` `on:2026-11` `on:2026-Q4` `on:2026` | started on that day, week, month, quarter or year. A day, a week and a month need no `on:`; `2026` alone is a word |
 | `on:2026-11-10..2026-11-17` `on:2026-11-27T13:45..18:15` | started in that span of days, or of minutes (both ends inclusive) |
 | `at:22` `at:21-02` | started in that hour of the day, or those hours (a range may wrap midnight) |
 | `dow:mon` `dow:weekend` | started on that day of the week |
@@ -149,6 +150,41 @@ the field a short strip of grains, the list the page, and a conversation takes t
 
 Writing the opposite of a mesh that already stands turns that one over. A mesh that looks like a
 filter but does not parse (`on:banana`) is read as words and says so on its nameplate.
+
+**Typed together.** Each filter is one mesh, and words with no filter between them are one. What
+is typed together keeps what the same meshes keep typed one at a time, and filters can be
+written in any order. `tests/mesh.test.ts` reads this table.
+
+| You write | It stands | Because |
+|---|---|---|
+| `in:siftd migration` | `in:siftd` `migration` | a filter takes one word |
+| `migration in:siftd` | `migration` `in:siftd` | and may come after the words |
+| `sqlite in:siftd lease expiry 7d` | `sqlite` `in:siftd` `lease expiry` `7d` | words on two sides of a filter are two meshes: each may be said in a message of its own |
+| `in:bench 2026` | `in:bench` `2026` | a year alone is a word |
+| `$>5 $<6` | `$>5` `$<6` | |
+| `sqlite -in:bench` | `sqlite` `-in:bench` | a `-` turns the filter it touches over |
+| `in:siftd -lease expiry` | `in:siftd` `-lease expiry` | before words it turns that whole mesh over |
+| `rm -rf target` | `rm -rf target` | after a word a `-` is part of the words |
+| `in:"my project" sqlite` | `in:"my project"` `sqlite` | a value with a space in it goes in quotes |
+| `in:“my project”` | `in:"my project"` | in a phone's quotes too |
+| `in:my project` | `in:my` `project` | |
+| `"fix in:siftd" 7d` | `"fix in:siftd"` `7d` | in quotes nothing is a filter |
+| `in:siftd ~lease expiry 7d` | `in:siftd` `~lease expiry 7d` | `~` takes all that follows it |
+| `file:lib/corpus.ts 2w` | `file:lib/corpus.ts` `2w` | |
+| `on:2026-11-10 .. 2026-11-17 sqlite` | `on:2026-11-10..2026-11-17` `sqlite` | a span or an hour may be written with spaces |
+| `in: siftd sqlite` | `in:siftd` `sqlite` | so may a filter that begins a mesh |
+| `sqlite in:` | `sqlite` `in:` | a filter begun at the end stands apart, so it can be finished, and suggested for |
+| `sqlite on:banana lease` | `sqlite on:banana lease` | one that never became a filter is words |
+| `fix(ui): the list` | `fix(ui): the list` | a colon after any other word is only a colon |
+| `standup at 12:30` | `standup at 12:30` | |
+| `C:\Users\ada\code` | `C:\Users\ada\code` | |
+| `https://example.com/a:b` | `https://example.com/a:b` | |
+| `see file:///tmp/a.log` | `see file:///tmp/a.log` | an address |
+| `use tool::run` | `use tool::run` | code |
+| `fix #123 in ~/code` | `fix #123 in ~/code` | after a word, `#` and `~` need a letter to be a filter |
+
+Only what is typed is read so. A token in an address is one mesh, whatever is in it, so an
+address made before this opens the sift it always did.
 
 The sift lives in the address on every route (`/?m=in:siftd|sqlite`, `/c/<id>?m=…`,
 `/assay?m=…`), and so does the list's order (`&o=best`), so it survives a reload, can be sent,
@@ -162,8 +198,8 @@ and is still there behind a conversation.
 | | `g` | opens the session that waits for you; again, the next |
 | | `?` | shows what you can write, and the keys |
 | | Escape | steps back out, one thing at a time |
-| The field | Return | stands the mesh up, or takes the picked suggestion |
-| | Tab | picks through the suggestions |
+| The field | Return | stands up what is written, or takes the picked suggestion |
+| | Tab | picks through the suggestions, which are for the last mesh written |
 | | Backspace, when empty | lifts the last mesh |
 | The list | Up, Down | walk it, from the field too |
 | | PageUp, PageDown, Home, End | by a screenful, or to its ends (Home and End with the field empty) |
@@ -204,7 +240,7 @@ the **data module**; it has no page, no clock and no layout.
 | `lib/corpus.ts` | Holds every conversation and answers each sift from memory. The list is asked for as columns (`/api/v1/conversations?shape=columns&n=0`), and again when the page is come back to and every 20 s in view: siftd answers 304 while nothing was written. An answer is an *edition*: one is shown, whole; a newer one waits until the view takes it (`pourNews`, `takeEdition`). Every request goes through `send`, the one place a bearer is put on and a 401 is mended; a refusal is a `Refusal` (its `reason` is `signin` for a 401). |
 | `lib/columns.ts` | What a conversation is here (`Conversation`), read from a row (`toConversation`) or from the columns (`decodeColumns`); what it is called (`calledOf`); and which project a folder is of (`projectOf`, `baseName`). The encoder is the server's, `src/siftd/index/columns.py`; `tools/columns.ts` runs that file for the stand-ins and the tests, so there is one. |
 | `lib/auth.ts` | Sign-in as the data module sees it: the bearer for a same-origin `/api/v1/` path and nothing else (`bearerFor`), one refresh after a 401 (`mend`), and the `signin`, `enter` and `leave` sources. The flow is siftd's `/static/oidc.js`, loaded by `app.json`'s head; this reads only its page global, `siftdAuth`. |
-| `lib/mesh.ts` | The grammar of "What you can write". |
+| `lib/mesh.ts` | The grammar of "What you can write": one token as a mesh (`parseMesh`), and what is typed as the tokens it says (`splitDraft`). |
 | `lib/table.ts` | The geometry: the only place a length is decided, so the columns and the grains land on the same numbers. Also where every grain rests: the mounds (`placeMounds`, `pour`), the dense horizon and its jewels (`horizonOf`), the bays (`pileBays`). |
 | `lib/sift.ts` | The `sift` source: meshes, shares and the strip's `+N`, the tray, suggestions, a bay's readout and lift note (`readoutOf`); and `passages`, why the rows near the screen are here. |
 | `lib/list.ts` | The list: which conversations fold under which row (a swarm, a run), how far down each row stands, and the rows round a scroll (`listRows`), which is all the view mounts. |
@@ -284,6 +320,10 @@ conversations.
   `parts.contract` (and `plural`, which uses it) in the view, `group` in `lib/format.ts` for a
   width the data module counts.
 - **An unknown cost is `–`**, never a blank and never a nought.
+- **Return stands what is typed, not what is sifted.** The sift follows the draft 110 ms behind,
+  so `commit` takes the tokens of `typed`, a source that answers at the letter. What is drafted
+  and what stands are then the same tokens (`tokensOf`, `lib/corpus.ts`): only the last, at
+  `typing`, is treated as unfinished.
 - **A meaning is asked for once.** A `~` draft does not search: every ask embeds the text and
   searches the vectors. Return commits it.
 - **Every control leaves the focus somewhere.** An action that removes the thing it was pressed
@@ -370,7 +410,8 @@ conversations.
   added light is kept for the heaviest few in dark mode. No stone carries a glint: the lit ore
   is the fill itself.
 - **The clock is of what the standing meshes keep**, from its first grain to its last, not of
-  the window a mesh asks for. A draft does not move it.
+  the window a mesh asks for. The mesh the hand is on does not move it; those written before it
+  in the same draft do, as if they stood.
 
 ### What runs now
 
@@ -890,7 +931,7 @@ builds another artefact (`target/web-dist`), whose size does not compare.
 
 **Finding**
 
-- **A word said only in a tool call keeps no conversation.** The search index holds prompts and
+- **A word said only in a tool call keeps no conversation**, and an empty pan says so. The search index holds prompts and
   replies: `uvicorn` keeps 150 conversations and is said in the calls of 900. The reader finds
   such words once a conversation is open. Mending it means indexing the text of calls, a rebuild
   and a bigger index.
