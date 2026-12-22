@@ -152,12 +152,15 @@ def _run_rebuild(
         embedder = resolve_embedder(ctx.config_path, allow_download=True)
     except EmbedderConfigError as exc:
         remainders = (Remainder(kind="embed-unavailable", note=str(exc)),)
+    legacy_db = ctx.legacy_db if include_legacy else None
+    legacy_vectors = siftd_paths.legacy_vectors_path(legacy_db) if legacy_db is not None else None
     if incremental:
         res = idx_update.update_index(
             index_path=ctx.index_path,
             vault_dir=ctx.vault_dir,
             annotations_dir=ctx.annotations_dir,
-            legacy_db=ctx.legacy_db if include_legacy else None,
+            legacy_db=legacy_db,
+            legacy_vectors=legacy_vectors,
             vectors_dir=ctx.vectors_dir,
             embedder=embedder,
             default_owner=default_owner or ctx.owner,
@@ -168,12 +171,15 @@ def _run_rebuild(
             index_path=ctx.index_path,
             vault_dir=ctx.vault_dir,
             annotations_dir=ctx.annotations_dir,
-            legacy_db=ctx.legacy_db if include_legacy else None,
+            legacy_db=legacy_db,
+            legacy_vectors=legacy_vectors,
             vectors_dir=ctx.vectors_dir,
             embedder=embedder,
             default_owner=default_owner or ctx.owner,
             build_atlas=atlas,
         )
+    if res.old_vectors_note is not None:
+        remainders = (*remainders, Remainder(kind="old-vectors", note=res.old_vectors_note))
     return (
         {
             "index_path": str(res.index_path),
@@ -185,6 +191,8 @@ def _run_rebuild(
             **{f"not_indexed_{why}": count for why, count in res.not_indexed.items()},
             "annotations_applied": res.annotations_applied,
             "embedded_chunks": res.embedded_chunks,
+            "vectors_taken_over": res.vectors_taken_over,
+            "vectors_embedded": res.vectors_embedded,
             "atlas_status": res.atlas_status,
         },
         remainders,
@@ -279,7 +287,7 @@ def build_faces(default_context: CallContext | None = None) -> Faces:
 
     def rebuild_op(
         atlas: Annotated[bool, Arg(help="Build 2-D atlas projection and neighbour index")] = True,
-        include_legacy: Annotated[bool, Arg(help="Include read-only legacy v16 siftd.db when present")] = True,
+        include_legacy: Annotated[bool, Arg(help="Read an old siftd.db and embeddings.db when present")] = True,
         default_owner: Annotated[str | None, Arg(help="Default owner for unowned sessions")] = None,
         caller: Caller = Caller("python"),
     ) -> Answer[dict[str, Any]]:
@@ -294,7 +302,7 @@ def build_faces(default_context: CallContext | None = None) -> Faces:
         force: Annotated[bool, Arg(help="Force sealing held complete lines immediately")] = False,
         skip_capture: Annotated[bool, Arg(help="Skip raw log capture and only rebuild the index")] = False,
         atlas: Annotated[bool, Arg(help="Build 2-D atlas projection and neighbour index")] = True,
-        include_legacy: Annotated[bool, Arg(help="Include read-only legacy v16 siftd.db when present")] = True,
+        include_legacy: Annotated[bool, Arg(help="Read an old siftd.db and embeddings.db when present")] = True,
         default_owner: Annotated[str | None, Arg(help="Default owner for unowned sessions")] = None,
         caller: Caller = Caller("python"),
     ) -> Answer[dict[str, Any]]:

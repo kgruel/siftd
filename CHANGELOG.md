@@ -12,6 +12,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The next `siftd ingest` rebuilds the index in full, once: projects are named, runs are tagged and empty conversations are left out by the new rules below.
 - `GET /api/v1/conversations?shape=columns` is version 2: it has a `project` column, one name for each folder of `workspace`. A web UI and a siftd of different versions say so and ask for a reload.
 - **Semantic search now requires setting `embed.backend` explicitly.** Installing `fastembed` alone no longer activates embeddings implicitly; if you relied on auto-detection for local CPU embeddings, run `siftd config set embed.backend fastembed`. Local model cache moved from `/tmp/fastembed_cache` to `~/.cache/siftd/fastembed` (`FASTEMBED_CACHE_PATH` still overrides); run `siftd embed` or `siftd install embed-local` once to populate it if offline.
+- **The vectors of the old release come along.** The first `siftd rebuild` or `siftd ingest` takes them from the old `embeddings.db` (read-only) for every text the new index holds, and embeds only the rest; what it prints says how many of each (`vectors_taken_over`, `vectors_embedded`). It takes none when the file was made with another backend or model than `embed.*` names, or when a sample of its vectors embedded afresh comes out different, and says so. Once that has run with `embed.backend` set, `embeddings.db` is no longer needed. See [Upgrading from 0.17](README.md#upgrading-from-017).
 
 ### Added
 

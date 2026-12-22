@@ -8,7 +8,7 @@ import json
 import sqlite3
 from collections.abc import Mapping, Sequence
 from collections.abc import Set as AbstractSet
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Literal
 
@@ -392,9 +392,10 @@ def _existing_row_is_stale(row: sqlite3.Row, plan: _IncPlan) -> bool:
     return existing_key in plan.changed_keys or existing_key in plan.removed_keys
 
 
-def _pre_embed_chunks(index_path: Path, vectors_dir: Path | None, embedder: Embedder | None, plan: _IncPlan) -> None:
+def _pre_embed_chunks(index_path: Path, vectors_dir: Path | None, embedder: Embedder | None, plan: _IncPlan) -> int:
+    """Embed the changed sessions' new texts before the lock is taken; returns how many."""
     if vectors_dir is None or embedder is None or not plan.to_upsert:
-        return
+        return 0
     store = VectorStore(vectors_dir, embedder)
     winning_folded: list[FoldedSession] = [folded for _, folded in plan.to_upsert]
     cached_shas: set[bytes] = set()
@@ -430,7 +431,7 @@ def _pre_embed_chunks(index_path: Path, vectors_dir: Path | None, embedder: Embe
                         continue
                 winning_folded.append(folded)
             if not winning_folded:
-                return
+                return 0
             win_sids = [f.session_id for f in winning_folded]
             cached_shas = {
                 bytes(r[0])
@@ -449,11 +450,10 @@ def _pre_embed_chunks(index_path: Path, vectors_dir: Path | None, embedder: Embe
             ch.text for folded in winning_folded for ch in folded.search_chunks if chunk_key(ch.text) not in cached_shas
         )
     )
-    if not texts:
-        return
     for i in range(0, len(texts), 64):
         batch = texts[i : i + 64]
         store.add(batch, embedder.embed(batch, "document"))
+    return len(texts)
 
 
 def _collect_phase2_ops(
@@ -848,7 +848,7 @@ def _apply_phase2_incremental(
         if (build_atlas and sessions_changed and vectors_dir is not None and embedder is not None)
         else {}
     )
-    sessions_indexed, from_vault, from_legacy, embedded_chunks, atlas_status = finalize_meta_and_vectors(
+    sessions_indexed, from_vault, from_legacy, embedded_chunks, embedded_now, atlas_status = finalize_meta_and_vectors(
         conn,
         search_idx,
         db_id=db_id,
@@ -869,7 +869,8 @@ def _apply_phase2_incremental(
         annotations_applied,
         embedded_chunks,
         atlas_status,
-        count_unsaid(unsaid),
+        not_indexed=count_unsaid(unsaid),
+        vectors_embedded=embedded_now,
     )
 
 
@@ -953,6 +954,7 @@ def update_index(
     vault_dir: Path | None = None,
     annotations_dir: Path | None = None,
     legacy_db: Path | None = None,
+    legacy_vectors: Path | None = None,
     vectors_dir: Path | None = None,
     embedder: Embedder | None = None,
     default_owner: str | None = None,
@@ -966,6 +968,7 @@ def update_index(
             vault_dir=vault_dir,
             annotations_dir=annotations_dir,
             legacy_db=legacy_db,
+            legacy_vectors=legacy_vectors,
             vectors_dir=vectors_dir,
             embedder=embedder,
             default_owner=default_owner,
@@ -1057,7 +1060,7 @@ def update_index(
     )
     if plan is None:
         return _fallback()
-    _pre_embed_chunks(index_path, vectors_dir, embedder, plan)
+    pre_embedded = _pre_embed_chunks(index_path, vectors_dir, embedder, plan)
 
     # Phase 2 (under index_write_lock): re-verify, apply in-place RW transaction, or fall back outside lock.
     result = _commit_phase2_under_lock(
@@ -1073,4 +1076,6 @@ def update_index(
         db_id=db_id,
         expected_stamp=expected_stamp,
     )
-    return result if result is not None else _fallback()
+    if result is None:
+        result = _fallback()
+    return replace(result, vectors_embedded=pre_embedded + result.vectors_embedded)

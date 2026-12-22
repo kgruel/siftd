@@ -36,6 +36,7 @@ from siftd.index import (
 )
 from siftd.index import query as idx_query
 from siftd.index import rebuild as idx_rebuild
+from siftd.index import schema as idx_schema
 from siftd.index import tagmut as idx_tagmut
 from siftd.index import update as idx_update
 from siftd.index.embedder import EmbedderSettings
@@ -249,6 +250,9 @@ def test_ops_capture_erase_rebuild_ingest_tag_config(tmp_path: Path, monkeypatch
         embedded_chunks=10,
         atlas_status="ready",
         not_indexed={"commands": 2, "empty": 1},
+        vectors_taken_over=7,
+        vectors_embedded=2,
+        old_vectors_note="only 7 vectors were taken from /old/embeddings.db: it could not be read (disk I/O error)",
     )
     monkeypatch.setattr(idx_rebuild, "rebuild_index", fake_rebuild)
     monkeypatch.setattr(idx_update, "update_index", fake_rebuild)
@@ -294,6 +298,8 @@ def test_ops_capture_erase_rebuild_ingest_tag_config(tmp_path: Path, monkeypatch
     # rebuild & ingest
     reb_out = to_json(faceplate_call(cat, ops["rebuild"], {"atlas": False}, source="json", caller=caller))
     assert reb_out["sessions_indexed"] == 5 and isinstance(reb_out["index_path"], str)
+    assert (reb_out["vectors_taken_over"], reb_out["vectors_embedded"]) == (7, 2)
+    assert [(r["kind"], "only 7 vectors" in r["note"]) for r in reb_out["remainder"]] == [("old-vectors", True)]
     ing_out = to_json(faceplate_call(cat, ops["ingest"], {"skip_capture": True}, source="json", caller=caller))
     assert ing_out["capture"] is None and ing_out["index"]["from_vault"] == 4
     left_out = {"not_indexed": 3, "not_indexed_commands": 2, "not_indexed_empty": 1}
@@ -949,6 +955,73 @@ def test_cli_and_faceplate_embedder_wiring_e2e(tmp_path: Path, monkeypatch: pyte
         for mode in ("semantic", "hybrid"):
             rc_m, _, err_m = _run("search", "kubernetes", "--mode", mode, cfg=cfg)
             assert rc_m == 2 and snippet in err_m
+
+
+@pytest.mark.parametrize(
+    ("in_embed", "tables", "old_at"),
+    [
+        ("", "", "data/siftd/embeddings.db"),
+        ('db_path = "{root}/elsewhere/vectors.db"', "", "elsewhere/vectors.db"),
+        ("", '[db]\npath = "{root}/moved/siftd.db"', "data/siftd/embeddings.db"),
+        ("", '[db]\npath = "{root}/moved/siftd.db"', "moved/embeddings.db"),
+    ],
+    ids=["beside siftd.db", "embed.db_path", "siftd.db moved away", "both moved"],
+)
+def test_upgrading_takes_the_old_vectors_over_and_says_so(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, in_embed: str, tables: str, old_at: str
+) -> None:
+    """``siftd rebuild`` after an upgrade finds embeddings.db where the old release's settings put it, takes what it
+    holds, embeds the rest, and prints both counts, or why it took none."""
+    for var, name in (("DATA", "data"), ("CONFIG", "config"), ("STATE", "state"), ("CACHE", "cache")):
+        monkeypatch.setenv(f"XDG_{var}_HOME", str(tmp_path / name))
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setitem(EMBEDDER_BACKENDS, "stub", lambda settings, _dl: ConceptStubEmbedder("stub:concept"))
+    config = tmp_path / "config" / "siftd" / "config.toml"
+    config.parent.mkdir(parents=True)
+    config.write_text(f'[embed]\nbackend = "stub"\n{in_embed}\n{tables}\n'.replace("{root}", str(tmp_path)))
+    seed_topic_vault(tmp_path / "data" / "siftd" / "vault", tmp_path / "logs", prefix="up", device="dev-embed")
+
+    def _run(command: str, vectors: str, *args: str) -> str:
+        out, err = io.StringIO(), io.StringIO()
+        index = tmp_path / vectors / "index.db"
+        index.parent.mkdir()
+        flags = [f"--vectors={tmp_path / vectors / 'vectors'}", f"--index={index}", "--device=dev-embed"]
+        assert cli_main([command, "--no-atlas", *args, *flags], stdout=out, stderr=err) == 0, err.getvalue()
+        return out.getvalue()
+
+    new = json.loads(_run("rebuild", "new", "--json"))
+    assert (new["vectors_taken_over"], new["vectors_embedded"], new["remainder"]) == (0, 4, [])
+
+    with idx_schema.open_index_ro(tmp_path / "new" / "index.db") as conn:
+        texts = [str(r[0]) for r in conn.execute("SELECT text FROM searchidx_chunks ORDER BY text")]
+    old = tmp_path / old_at
+    old.parent.mkdir(exist_ok=True)
+    with sqlite3.connect(old) as conn:
+        conn.execute("CREATE TABLE index_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+        conn.execute("CREATE TABLE chunks (id TEXT PRIMARY KEY, text TEXT NOT NULL, embedding BLOB)")
+        conn.executemany(
+            "INSERT INTO index_meta VALUES (?, ?)", [("backend", "stub"), ("model", "concept"), ("dimension", "8")]
+        )
+        made = ConceptStubEmbedder().embed(texts[:3])
+        conn.executemany(
+            "INSERT INTO chunks VALUES (?, ?, ?)", [(t, t, v.tobytes()) for t, v in zip(texts, made, strict=False)]
+        )
+    conn.close()
+
+    for command, said in (("rebuild", ("--json",)), ("ingest", ("--skip-capture", "--json"))):
+        answer = json.loads(_run(command, f"json-{command}", *said))
+        counts = answer["index"] if command == "ingest" else answer
+        assert (counts["vectors_taken_over"], counts["vectors_embedded"], answer["remainder"]) == (3, 1, [])
+        assert counts["embedded_chunks"] == 4
+    printed = _run("rebuild", "printed")
+    assert "vectors_taken_over: 3" in printed and "vectors_embedded: 1" in printed and "old-vectors" not in printed
+    declined = json.loads(_run("rebuild", "declined", "--no-include-legacy", "--json"))
+    assert (declined["vectors_taken_over"], declined["vectors_embedded"], declined["remainder"]) == (0, 4, [])
+
+    old.write_bytes(b"not a database" * 99)
+    printed = _run("rebuild", "broken")
+    assert "vectors_taken_over: 0" in printed and "vectors_embedded: 4" in printed
+    assert f"! [old-vectors] no vectors were taken from {old}: it could not be read (file is not a database)" in printed
 
 
 # --- running sessions -----------------------------------------------------------------------------------------

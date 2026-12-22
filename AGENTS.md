@@ -37,13 +37,22 @@ specs/              # Spock formal protocol specs (`./dev spec`)
 - **Single-door auth:** `siftd.serve.auth` is lifted verbatim; only it reads `request.user`/`caller()`. Every data route in `serve/routes.py` calls `owner_filter(request, Access.READ | Access.ANNOTATE)` and stays in `tests/architecture/test_serve_routes.py`.
 - **Zero decoder internals in `peek`:** use only public `harnesslog` (`Follower`, `Cursor`, `discover`, `open_file`, `assemble`, `harnesslog.decoders.HARNESSES`).
 - **`painted>=0.15.0` color discipline:** print only via `siftd.surface.render.print_rendered()`, which passes explicit `no_color=not use_ansi` to `painted.print_block`.
-- **Dropped permanently in this rebuild:** htmx/HTML UI (`--format html`, `html_*`, `siftd.css`, `auth.js`, `enhance.js`), the SSH sync implementation (`asyncssh`, inbox, merge, slice), drop-in adapters/formatters, v1 `parse()`, web fetch/imports, `install`/`upgrade`/`skill_gen`/`plugin/`/`backfill`/`id`/`register`/`session-id`, legacy search tuning knobs (`--recall`, `--mmr-lambda`, `--recency*`, `--threshold`, `--select first`).
+- **Dropped for good** (`siftd.api.compat` on 0.17 tells users): the HTMX/HTML UI (`--format html`, `html_*`, `siftd.css`, `auth.js`, `enhance.js`); sync over SSH and to a local path (`asyncssh`, inbox, `db send`/`receive`/`process`/`sync-status`); `db merge`/`slice`; drop-in adapters and formatters, v1 `parse()`; `report`, `adapters`, `copy`, `backfill`, `id`, `register`, `session-id`; the skill and plugin generator; search tuning knobs (`--recall`, `--mmr-lambda`, `--recency*`, `--threshold`, `--select first`).
 
 ## Not carried over yet (returning in a new shape)
 
 Cut to get the rebuild small; these come back as thin compositions of the libraries, not as the old subsystems:
 
 - **Device-to-server sync (push/pull):** an additive file copy of `vault/` and `annotations/` under `capture.vault.sync_lock` (modelled in `specs/multi_device_sync.spock`).
+- **`auth login`/`status`** and **`db backup`:** the sync timer and the homelab's backup job run them, so they return before either machine moves to 0.18.
+- **Sieve inside the package:** built into the wheel and served by default. 0.18 does not ship without it, because the HTMX UI is gone.
+- **`install`/`upgrade`:** kept, and better than the 0.17 ones.
+- **Web chat imports**, reading browser cookies through `jarlift`.
+- **`doctor`, smaller:** its main job is to report records `harnesslog` did not recognize (`Assembly.ledger`), which `ingest` reports too. siftd accepts new `harnesslog` releases without one of its own.
+- **`tag --current`:** from the session id the harness gives its shells, with no `register`; it has to work before the session is indexed.
+- **The search log:** which searches ran and which results were opened. With no tuning knobs, it is how the default ranking is judged.
+
+Later, not in 0.18: decoders that users add themselves, through `harnesslog`.
 
 ## Size is advisory
 
