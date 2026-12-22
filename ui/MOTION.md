@@ -219,14 +219,15 @@ a 12 px pitch only threw them apart). Over the dense horizon it is a pane of
 glass instead (pass two): the page over a 180 px window framed as the slab is
 (a structural edge held at its corners by pyrite brackets; the identity slice
 took out the soft highlight), and under it every kept conversation of its
-span as a bead (a diamond for a sub-agent, hollow when unpriced), magnified
+span but the jewels as a bead (a diamond for a sub-agent, hollow when unpriced), magnified
 evenly and stacked from the floor in its own time column on offset rows, at
 the largest pitch the window's tallest column allows. The horizon's crest runs
 on through the pane as a faint hairline, magnified as the beads are, and the
-jewels over its span stay crisp. It eases in on a critically damped spring
+jewels over its span lie on it where they stand at rest. It eases in on a critically damped spring
 (ω 30, K 900); with reduced motion it opens at once and the fisheye does not
 distort. The nearest grain (Euclidean in the loupe's space, held within 4 px;
-under the pane, the nearest revealed bead) is ringed in its own shape (a circle
+over the pane, the jewel or else the bead under the pointer, then the nearest of
+either, a jewel held until the pointer is 1.5 px off its ink) is ringed in its own shape (a circle
 round a bead, a diamond round a diamond, a square only round the dense field's
 squares; 1.5 px clear) inside a pyrite reticle (a light beneath the stone, a
 1.3 px target ring of 15 px, four ticks) with a 1 px leader to the card's

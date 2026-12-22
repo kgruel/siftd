@@ -6,7 +6,7 @@ import type { Ctx2D, Frame } from '../../app.contract.d.ts';
 import { ALPHAS, CAST_ALPHA, COLOURS, darkFromInk, paint, type Paint } from './palette';
 import { DIAMOND, ERRORED, FIELD, HELD, HOLLOW, JEWEL, MARK_NAMED, MARK_SPAN, MARK_YEAR, MERGED, WEAVE, targetsFor, type Strata, type Targets } from './store';
 import { NODES, S, followed, landAll, retarget, step, wires, wiresAwake, type Wire } from './sim';
-import { EDGE, LOUPE_OMEGA, LOUPE_R, LOUPE_W, LOUPE_ZONE, distort, inBand, magnification, pick, reveal, revealing, shownAt } from './lens';
+import { EDGE, LOUPE_OMEGA, LOUPE_R, LOUPE_W, LOUPE_ZONE, distort, inBand, magnification, pick, reveal, revealedAt, revealing, shownAt } from './lens';
 import { readingOf, snapSpan, xOf } from './clock';
 import { cardFor } from './card';
 import { stampWidth } from '../type';
@@ -841,12 +841,6 @@ function ring(c: C, i: number, x: number, style: string, gap = GAP_HOVER, y = S.
   c.stroke();
 }
 
-function revealedAt(t: Targets, i: number, fx: number): [number, number, number] | null {
-  const r = reveal(t, fx);
-  for (let q = 0; q < r.n; q++) if (r.i[q] === i) return [r.x[q]!, r.y[q]!, r.r[q]!];
-  return null;
-}
-
 interface Glass { on: boolean; fx: number; m: number; slab: boolean; x0: number; x1: number; y0: number; y1: number }
 const NO_GLASS: Glass = { on: false, fx: 0, m: 1, slab: false, x0: 0, x1: 0, y0: 0, y1: 0 };
 function glassOf(t: Targets, still: boolean): Glass {
@@ -1333,7 +1327,6 @@ function drawBead(c: C, P: Paint, i: number, x: number, y: number, r: number) {
 }
 
 const REVEAL_SOFT = 18;
-let jewelsIn = new Int32Array(0);
 
 function drawReveal(c: C, P: Paint, t: Targets, fx: number, strength: number, scale: number) {
   const r = reveal(t, fx), m = r.m;
@@ -1387,13 +1380,10 @@ function drawReveal(c: C, P: Paint, t: Targets, fx: number, strength: number, sc
     c.stroke();
   }
   glassFrame(c, P, r.x0, y0, r.x1, y1);
-  if (jewelsIn.length < t.n) jewelsIn = new Int32Array(t.n);
-  let nj = 0;
-  if (t.grid) eachIn(t.grid, r.x0 - 8, t.fieldY - 8, r.x1 + 8, y1, (i) => { if ((S.f[i]! & (JEWEL | FIELD | HELD)) === (JEWEL | FIELD) && !(S.f[i]! & MERGED)) jewelsIn[nj++] = i; });
-  if (nj > 0) {
+  if (r.jewels.length > 0) {
     c.globalAlpha = 1;
-    if (P.dark) for (let k = 0; k < nj; k++) halo(c, P, jewelsIn[k]!);
-    drawGrains(c, P, jewelsIn, nj, scale);
+    if (P.dark) for (const i of r.jewels) halo(c, P, i);
+    drawGrains(c, P, r.jewels, r.jewels.length, scale);
   }
   c.restore();
 }
