@@ -36,7 +36,7 @@ export function sayOf(status: string, hint: string): { said: string; run: string
     case 'ready': case '': return { said: '', run: '' };
     case 'building': return { said: 'The map is being drawn; this page asks again every few seconds.', run: '' };
     case 'needs_rebuild': why = 'The index is out of date:'; break;
-    case 'empty': why = 'The index holds nothing yet:'; break;
+    case 'empty': why = 'The index is empty:'; break;
     default: why = 'There is no map yet:';
   }
   return hint.trim() !== '' ? { said: why, run: hint } : { said: `${why} run`, run: 'siftd rebuild' };

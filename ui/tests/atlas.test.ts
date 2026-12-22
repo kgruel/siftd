@@ -59,7 +59,7 @@ test('the sheet says what to do when there is nothing on it, and nothing when th
   expect(sayOf('needs_rebuild', 'siftd rebuild')).toEqual({ said: 'The index is out of date:', run: 'siftd rebuild' });
   expect(sayOf('missing', '')).toEqual({ said: 'There is no map yet: run', run: 'siftd rebuild' });
   expect(sayOf('needs_rebuild', '')).toEqual({ said: 'The index is out of date: run', run: 'siftd rebuild' });
-  expect(sayOf('empty', ' ')).toEqual({ said: 'The index holds nothing yet: run', run: 'siftd rebuild' });
+  expect(sayOf('empty', ' ')).toEqual({ said: 'The index is empty: run', run: 'siftd rebuild' });
   expect(sayOf('building', '')).toEqual({ said: 'The map is being drawn; this page asks again every few seconds.', run: '' });
 });
 

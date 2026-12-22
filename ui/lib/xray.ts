@@ -28,8 +28,8 @@ export const CALLS_W = FAMILY_CODES.length * LOG.cell + LOG.notch;
  *  every conversation on its scale (the header says which); a turn past it wraps. */
 export const CTX_MAX = 200_000;
 export const CTX_LONG = 1_000_000;
-/** The lane that has room for `CONTEXT` beside `COST`, stamped (px); a narrower one says `CTX`. */
-export const CTX_WHOLE = 90;
+/** The lane that has room for `CONTEXT` and `COST` side by side (px); a narrower one leaves the dollars on its scale to say the second. */
+export const BOTH_W = 90;
 /** Duration's scale: log, 1 s to 1 h, so a minute stands half way. */
 export const TIME_LO = 1_000;
 export const TIME_HI = 3_600_000;
@@ -534,7 +534,7 @@ export function xrayOf(conv: any, w = DEFAULT_W, h = DEFAULT_H, offset = 0, link
   });
   const ctxLine = steppedCurve(ctxPasses, top, span, lanes.ctxW, H);
   const ctx: Curve = {
-    name: lanes.ctxW >= CTX_WHOLE ? 'CONTEXT' : 'CTX', lo: '0', mid: '', hi: compact(ctxMax).replace('.0', '').toUpperCase(), said: said || (ctxPasses.every((p) => p === null) ? 'NOT RECORDED' : ''),
+    name: 'CONTEXT', lo: '0', mid: '', hi: compact(ctxMax).replace('.0', '').toUpperCase(), said: said || (ctxPasses.every((p) => p === null) ? 'NOT RECORDED' : ''),
     ...ctxLine, fill: '', divisions: divisionsOf([0.1, 0.2, 0.3, 0.4, 0.6, 0.7, 0.8, 0.9], lanes.ctxW, H), heavy: divisionsOf([0.5], lanes.ctxW, H),
   };
   const unpriced = hasMetrics && costBasis !== 'session' && metric.every((r) => !r || r.cumulative < 0);
@@ -542,7 +542,7 @@ export function xrayOf(conv: any, w = DEFAULT_W, h = DEFAULT_H, offset = 0, link
   const costMax = niceCeil(Math.max(0, ...metric.map((r) => (r ? r.cumulative : -1))));
   const costLine = costBasis === 'session' || unpriced || !hasMetrics ? { solid: '', wrapped: '', marks: [] } : steppedCurve(metric.map((r) => (r && r.cumulative >= 0 ? linear(r.cumulative, costMax) : null)), top, span, lanes.ctxW, H);
   const cost: Curve = {
-    name: 'COST', lo: '$0', mid: '', hi: money(costMax), said: said || (costBasis === 'session' ? 'SESSION' : partPriced ? 'PART PRICED' : unpriced ? 'UNPRICED' : ''),
+    name: lanes.ctxW >= BOTH_W ? 'COST' : '', lo: '$0', mid: '', hi: money(costMax), said: said || (costBasis === 'session' ? 'SESSION' : partPriced ? 'PART PRICED' : unpriced ? 'UNPRICED' : ''),
     ...costLine, fill: '', divisions: '', heavy: '',
   };
   if (cost.said !== '') { cost.lo = ''; cost.hi = ''; }
