@@ -207,6 +207,83 @@ test "a conversation opens inside the pan: the sift stays, the next kept is one 
   expect text "kept" == "2"
   expect tree missing "reader"
 
+test "from words half remembered to where they were said: the reader opens at the match, and n and N step through the rest"
+  type "field" "follow"
+  type "field" key "Enter"
+  clock data
+  clock settle
+  expect text "kept" == "2"
+  tap "row-01A"
+  clock data
+  clock settle
+  expect text "match-said" == "match 1 of 4"
+  expect state turnAt == 1
+  expect tree has "core-ticks"
+  type "reader-scroll" key "n"
+  type "reader-scroll" key "n"
+  clock data
+  clock settle
+  expect text "match-said" == "match 3 of 4"
+  expect state turnAt == 2
+  tap "match-prev"
+  clock data
+  clock settle
+  expect text "match-said" == "match 2 of 4"
+  expect state turnAt == 1
+  tap "mesh-1-lift"
+  clock data
+  expect tree missing "reader-match"
+  expect state turnAt == 1
+
+test "a match inside a folded tool call says so, and going to it opens the call"
+  at "/c/01A?m=backup"
+  clock data
+  clock settle
+  expect text "match-said" == "match 3 of 5"
+  expect text "fold-match-t1-0" == "2 matches inside"
+  tap "match-next"
+  clock data
+  clock settle
+  expect text "match-said" == "match 4 of 5"
+  expect tree has "call-t1-0"
+  expect tree has "call-detail"
+
+test "words list the newest first; BEST is a key, and the choice goes with the sift"
+  at "/?m=sqlite"
+  clock data
+  expect text "title-0" == "Review the sqlite migration before we merge it."
+  tap "order-best"
+  clock data
+  expect text "title-0" == "Does the sqlite cache survive a restart?"
+  tap "row-01D"
+  clock data
+  expect text "reader-place" == "1 of 2 in the pan"
+
+test "a meaning lists the best first, unless the address says newest"
+  at "/?m=~sqlite&o=newest"
+  clock data
+  expect text "title-0" == "Review the sqlite migration before we merge it."
+  tap "order-best"
+  clock data
+  expect text "title-0" == "Does the sqlite cache survive a restart?"
+
+test "RESUME and REF copy the way back in, and say what they copied; a sub-agent has no RESUME"
+  at "/c/01A"
+  clock data
+  tap "resume"
+  clock data
+  expect state copyLine == "cd /home/ada/code/siftd && claude --resume 01A"
+  expect tree has "copied-line"
+  tap "ref"
+  clock data
+  expect state copyLine == "siftd show 01A"
+  tap "reader-next"
+  clock data
+  expect text "reader-title" == "Rename the adapter interface."
+  expect tree has "ref"
+  expect tree missing "resume"
+  expect tree missing "copied-line"
+
 test "a conversation is a sieve of its own: tools and thinking are folded until their layer passes"
   at "/c/01A"
   clock data

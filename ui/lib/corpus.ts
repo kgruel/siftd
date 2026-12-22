@@ -2,6 +2,7 @@ import { vendorOf } from './marks';
 import { parseMesh, passes, type MeshSpec } from './mesh';
 import { askAtlas } from './atlas/mesh';
 import { cleanOpening } from './opening';
+import { forgetSearches, ftsQuery, matching, nearTo, typedSoFar, type Near } from './search';
 import type { Usage } from './economy';
 import { bearerFor, mend, settled } from './auth';
 
@@ -255,9 +256,7 @@ export function loadCorpus(): Promise<Conversation[]> {
 
 /** For tests: answer from these instead of the network (null forgets them). Either way every kept search is forgotten. */
 export function seedCorpus(conversations: readonly Conversation[] | null): void {
-  matches.clear();
-  quoted.clear();
-  nearby.clear();
+  forgetSearches();
   byId = null;
   corpus = conversations === null ? null : Promise.resolve(keep([...conversations]));
 }
@@ -271,120 +270,6 @@ export async function findConversation(id: string): Promise<Conversation | undef
 export function setTags(id: string, tags: string[]): void {
   const c = byId?.get(id);
   if (c) c.tags = [...tags];
-}
-
-
-const matches = new Map<string, Promise<Set<string>>>();
-
-export function ftsQuery(text: string): string {
-  const terms = text.match(/"[^"]+"|\S+/g) ?? [];
-  return terms
-    .map((t) => ({ word: t.replaceAll('"', '').trim(), phrase: t.startsWith('"') }))
-    .filter((t) => t.word !== '')
-    .map((t) => (t.phrase ? `"${t.word}"` : `"${t.word}"*`))
-    .join(' ');
-}
-
-export function matching(text: string): Promise<Set<string>> {
-  const query = ftsQuery(text);
-  let found = matches.get(query);
-  if (!found) {
-    found = getJson<{ conversations: { id: string }[] }>(
-      `/api/v1/conversations?n=1000000&fields=id&search=${encodeURIComponent(query)}`,
-    ).then((body) => new Set(body.conversations.map((c) => String(c.id))));
-    found.catch(() => matches.delete(query));
-    matches.set(query, found);
-  }
-  return found;
-}
-
-
-export interface Near {
-  /** Conversation ids, best first. */
-  ids: string[];
-  rank: Map<string, number>;
-  scores: Map<string, number>;
-  /** The server fell back to word search: no embeddings index behind it. */
-  words: boolean;
-}
-
-const nearby = new Map<string, Promise<Near>>();
-
-export function nearTo(text: string): Promise<Near> {
-  const key = text.trim();
-  let answer = nearby.get(key);
-  if (!answer) {
-    answer = /[\p{L}\p{N}]/u.test(key)
-      ? getJson<{ mode?: string; results?: { conversation_id?: string; max_score?: number; score?: number }[] }>(
-        `/api/v1/search?q=${encodeURIComponent(key)}&mode=auto&view=conversations&n=200`,
-      ).then((body) => {
-        const near: Near = { ids: [], rank: new Map(), scores: new Map(), words: body?.mode === 'fts' };
-        for (const r of body?.results ?? []) {
-          const id = String(r?.conversation_id ?? '');
-          if (id === '' || near.rank.has(id)) continue;
-          near.rank.set(id, near.ids.length);
-          near.ids.push(id);
-          near.scores.set(id, Number(r.max_score ?? r.score ?? 0));
-        }
-        return near;
-      })
-      : Promise.resolve({ ids: [], rank: new Map(), scores: new Map(), words: false });
-    answer.catch(() => nearby.delete(key));
-    nearby.set(key, answer);
-  }
-  return answer;
-}
-
-/** The passage a word mesh matched in a conversation, round the hit. */
-export interface Quote { id: string; before: string; hit: string; after: string }
-const quoted = new Map<string, Promise<Quote[]>>();
-
-const OPEN = '\u0001', CLOSE = '\u0002';
-
-/**
- * A passage with markdown's punctuation taken off: fences, heading marks, quote
- * marks, list bullets, table rules and pipes, bold, code ticks, and link and
- * image syntax (the label stays; the address too when the hit is in it). The
- * hit's markers (OPEN, CLOSE) come through every rule.
- */
-export function plainPassage(text: string): string {
-  return text
-    .replace(/```[\w+.-]*/g, ' ')
-    .replace(/^[ \t]*#{1,6}[ \t]+/gm, '')
-    .replace(/^[ \t]*>[ \t]?/gm, '')
-    .replace(/^[ \t]*[-*+][ \t]+/gm, '')
-    .replace(/^[ \t]*\|?[ \t]*:?-{3,}:?[ \t]*(?:\|[ \t]*:?-{3,}:?[ \t]*)*\|?[ \t]*$/gm, '')
-    .replace(/(^|\s)\|(?=\s|$)/gm, '$1')
-    .replace(/!?\[([^\]\n]*)\]\(([^)\n]*)\)/g, (_, label: string, url: string) => (url.includes(OPEN) ? `${label} ${url}` : label))
-    .replace(/\*\*/g, '')
-    .replace(/`+/g, '');
-}
-
-const untag = (text: string) => text
-  .replace(/<\/?(?:command-name|command-message|command-args|local-command-stdout|local-command-stderr|bash-input|bash-stdout|bash-stderr|system-reminder)>/g, ' ')
-  .replace(/\s+/g, ' ');
-
-/** The server marks a hit as >>>word<<<; keep a line's worth either side of the first. */
-export function toQuote(id: string, excerpt: string): Quote {
-  const marked = excerpt.replaceAll('>>>', OPEN).replaceAll('<<<', CLOSE);
-  const flat = plainPassage(marked).replace(/\s+/g, ' ').trim();
-  const open = flat.indexOf(OPEN), close = flat.indexOf(CLOSE, open);
-  const unmark = (text: string) => text.replaceAll(OPEN, '').replaceAll(CLOSE, '');
-  if (open < 0 || close < 0) return { id, before: cleanOpening(unmark(flat)).slice(0, 160), hit: '', after: '' };
-  const before = untag(unmark(flat.slice(0, open))), after = untag(unmark(flat.slice(close + 1)));
-  return { id, before: before.length > 18 ? `…${before.slice(-18)}` : before, hit: flat.slice(open + 1, close), after: after.slice(0, 140) };
-}
-
-export function quoting(text: string): Promise<Quote[]> {
-  let answer = quoted.get(text);
-  if (!answer) {
-    answer = getJson<{ results?: { conversation_id: string; best_excerpt?: string }[] }>(
-      `/api/v1/search?q=${encodeURIComponent(text)}&view=conversations&mode=auto&n=200&log=false`,
-    ).then((body) => (body.results ?? []).map((r) => toQuote(String(r.conversation_id), String(r.best_excerpt ?? ''))));
-    answer.catch(() => quoted.delete(text));
-    quoted.set(text, answer);
-  }
-  return answer;
 }
 
 
@@ -434,8 +319,9 @@ export async function sifted(stack: string, draft: string, epoch: number, offset
     if (spec.kind === 'near' && m < committed.length) {
       try { const near = await nearTo(spec.value); return { found: new Set(near.ids), failed: false, near }; } catch { return { found: null, failed: true, near: null }; }
     }
-    if (spec.kind !== 'text' || ftsQuery(spec.value) === '') return { found: null, failed: false, near: null };
-    try { return { found: await matching(spec.value), failed: false, near: null }; } catch { return { found: null, failed: true, near: null }; }
+    const words = m < committed.length ? spec.value : typedSoFar(spec.value);
+    if (spec.kind !== 'text' || ftsQuery(words) === '') return { found: null, failed: false, near: null };
+    try { return { found: await matching(words), failed: false, near: null }; } catch { return { found: null, failed: true, near: null }; }
   }));
   const found = asked.map((a) => a.found);
   const failed = asked.map((a) => a.failed);

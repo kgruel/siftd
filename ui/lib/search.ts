@@ -1,0 +1,279 @@
+import { getJson, splitStack } from './corpus';
+import { parseMesh, type MeshSpec } from './mesh';
+import { cleanOpening } from './opening';
+
+/**
+ * Everything the UI asks siftd to find: which conversations hold some words (`matching`), which are near a
+ * meaning (`nearTo`), why a row is there (`passagesOf`), and where in one conversation the words are
+ * (`soughtIn`). Every one of them sends the same query (`ftsQuery`), so a kept row has its passage and its
+ * passage is one of the matches the reader steps through.
+ */
+
+/** Endings the index's stemmer (Porter's) takes off or changes, so a word that has one is a finished word. */
+const STEMMED = /(?:[^s]s|ness|e|y|ed|ing|al|ance|ence|er|ic|able|ible|ant|ment|ent|ion|ism|iti|ous|ive|ful|ll)$/i;
+const TERMS = /"[^"]+"|\S+/g;
+
+/**
+ * A word mesh's text as siftd's query: every term must be there. A finished word is matched in any of its forms
+ * (`lease` finds `leases`, `leased`), an unfinished one as a prefix (`migr`), `sqlite*` as a prefix because it
+ * says so, a quoted phrase as it is. The index keeps stems, and a prefix is a prefix of the stem: `lease` asked
+ * for as a prefix is `leas…`, and 1,627 of its 1,683 conversations said `least`.
+ */
+export function ftsQuery(text: string): string {
+  return (text.match(TERMS) ?? [])
+    .map((t) => ({ word: t.replace(/["*]/g, '').trim(), phrase: t.startsWith('"'), any: t.endsWith('*') }))
+    .filter((t) => t.word !== '')
+    .map((t) => (t.any || (!t.phrase && t.word.length > 2 && !STEMMED.test(t.word)) ? `"${t.word}"*` : `"${t.word}"`))
+    .join(' ');
+}
+
+/** A draft's words as far as they can be asked for: one or two letters at its end are a word not yet begun, which half the archive would match. */
+export function typedSoFar(draft: string): string {
+  const terms = draft.match(TERMS) ?? [], last = terms[terms.length - 1] ?? '';
+  return /^[a-z\d]{1,2}$/i.test(last) ? terms.slice(0, -1).join(' ') : draft;
+}
+
+const matches = new Map<string, Promise<Set<string>>>();
+
+export function matching(text: string): Promise<Set<string>> {
+  const query = ftsQuery(text);
+  let found = matches.get(query);
+  if (!found) {
+    found = getJson<{ conversations: { id: string }[] }>(
+      `/api/v1/conversations?n=1000000&fields=id&search=${encodeURIComponent(query)}`,
+    ).then((body) => new Set(body.conversations.map((c) => String(c.id))));
+    found.catch(() => matches.delete(query));
+    matches.set(query, found);
+  }
+  return found;
+}
+
+
+/** A line round a match. */
+export interface Quote { id: string; before: string; hit: string; after: string }
+/** Why a conversation is kept: a line around its best match, the event it is in, that event's turn (-1 when the server did not say) and the words marked in it. */
+export interface Passage extends Quote { event: string; turn: number; words: string[] }
+
+export interface Near {
+  /** Conversation ids, best first. */
+  ids: string[];
+  rank: Map<string, number>;
+  scores: Map<string, number>;
+  passages: Map<string, Passage>;
+  /** The server fell back to word search: no embeddings index behind it. */
+  words: boolean;
+}
+
+interface Hit { conversation_id?: string; max_score?: number; score?: number; best_excerpt?: string; event_id?: string | null; turn?: number | null }
+
+function toPassage(r: Hit): Passage {
+  const turn = r.turn, excerpt = String(r.best_excerpt ?? '');
+  return {
+    ...toQuote(String(r.conversation_id ?? ''), excerpt),
+    words: [...new Set([...excerpt.matchAll(/>>>(.*?)<<</gs)].map((m) => m[1]!.toLowerCase()))],
+    event: typeof r.event_id === 'string' ? r.event_id : '',
+    turn: typeof turn === 'number' && Number.isInteger(turn) && turn >= 0 ? turn : -1,
+  };
+}
+
+function ranked(body: { mode?: string; results?: Hit[] }): Near {
+  const near: Near = { ids: [], rank: new Map(), scores: new Map(), passages: new Map(), words: body?.mode === 'fts' };
+  for (const r of body?.results ?? []) {
+    const id = String(r?.conversation_id ?? '');
+    if (id === '' || near.rank.has(id)) continue;
+    near.rank.set(id, near.ids.length);
+    near.ids.push(id);
+    near.scores.set(id, Number(r.max_score ?? r.score ?? 0));
+    near.passages.set(id, toPassage(r));
+  }
+  return near;
+}
+
+const nearby = new Map<string, Promise<Near>>();
+
+/** A `~` mesh's answer. Asked once, on Return: the server keeps a log of what its owner searched for. */
+export function nearTo(text: string): Promise<Near> {
+  const key = text.trim();
+  let answer = nearby.get(key);
+  if (!answer) {
+    answer = /[\p{L}\p{N}]/u.test(key)
+      ? getJson<{ mode?: string; results?: Hit[] }>(`/api/v1/search?q=${encodeURIComponent(key)}&mode=auto&view=conversations&n=200`).then(ranked)
+      : Promise.resolve(ranked({}));
+    answer.catch(() => nearby.delete(key));
+    nearby.set(key, answer);
+  }
+  return answer;
+}
+
+const best = new Map<string, Promise<Near>>();
+
+/** A word mesh's best matches, best first, for a list in `BEST` order: the first 200, the rest keep their dates. */
+export function bestOf(text: string): Promise<Near> {
+  const query = ftsQuery(text);
+  let answer = best.get(query);
+  if (!answer) {
+    answer = getJson<{ mode?: string; results?: Hit[] }>(`/api/v1/search?q=${encodeURIComponent(query)}&mode=fts&view=conversations&n=200&log=false`).then(ranked);
+    answer.catch(() => best.delete(query));
+    best.set(query, answer);
+  }
+  return answer;
+}
+
+/** Passages are asked for this many rows at a time: what a window shows, and an address that stays short. */
+export const PAGE = 40;
+const passages = new Map<string, Map<string, Promise<Passage | null>>>();
+
+/**
+ * The passages of these rows under a word mesh, those siftd has one for, in the rows' order. Each row is asked
+ * about once; a page that fails leaves its rows without one, and they are asked about again the next time.
+ */
+export async function passagesOf(text: string, ids: readonly string[]): Promise<Passage[]> {
+  const query = ftsQuery(text);
+  if (query === '') return [];
+  let known = passages.get(query);
+  if (!known) passages.set(query, known = new Map());
+  const asked = known, wanted = [...new Set(ids)], missing = wanted.filter((id) => !asked.has(id));
+  for (let i = 0; i < missing.length; i += PAGE) {
+    const page = missing.slice(i, i + PAGE);
+    const answer = getJson<{ results?: Hit[] }>(
+      `/api/v1/search?q=${encodeURIComponent(query)}&mode=fts&view=passages&log=false&ids=${page.map(encodeURIComponent).join(',')}`,
+    ).then((body) => new Map((body.results ?? []).map((r) => [String(r.conversation_id), toPassage(r)])));
+    for (const id of page) asked.set(id, answer.then((found) => found.get(id) ?? null, () => { asked.delete(id); return null; }));
+  }
+  return (await Promise.all(wanted.map((id) => asked.get(id)))).filter((p): p is Passage => p != null && p.hit !== '');
+}
+
+const OPEN = '\u0001', CLOSE = '\u0002';
+
+/**
+ * A passage with markdown's punctuation taken off: fences, heading marks, quote
+ * marks, list bullets, table rules and pipes, bold, code ticks, and link and
+ * image syntax (the label stays; the address too when the hit is in it). The
+ * hit's markers (OPEN, CLOSE) come through every rule.
+ */
+export function plainPassage(text: string): string {
+  return text
+    .replace(/```[\w+.-]*/g, ' ')
+    .replace(/^[ \t]*#{1,6}[ \t]+/gm, '')
+    .replace(/^[ \t]*>[ \t]?/gm, '')
+    .replace(/^[ \t]*[-*+][ \t]+/gm, '')
+    .replace(/^[ \t]*\|?[ \t]*:?-{3,}:?[ \t]*(?:\|[ \t]*:?-{3,}:?[ \t]*)*\|?[ \t]*$/gm, '')
+    .replace(/(^|\s)\|(?=\s|$)/gm, '$1')
+    .replace(/!?\[([^\]\n]*)\]\(([^)\n]*)\)/g, (_, label: string, url: string) => (url.includes(OPEN) ? `${label} ${url}` : label))
+    .replace(/\*\*/g, '')
+    .replace(/`+/g, '');
+}
+
+const untag = (text: string) => text
+  .replace(/<\/?(?:command-name|command-message|command-args|local-command-stdout|local-command-stderr|bash-input|bash-stdout|bash-stderr|system-reminder)>/g, ' ')
+  .replace(/\s+/g, ' ');
+
+/** The server marks a hit as >>>word<<<; keep a line's worth either side of the first. */
+export function toQuote(id: string, excerpt: string): Quote {
+  const marked = excerpt.replaceAll('>>>', OPEN).replaceAll('<<<', CLOSE);
+  const flat = plainPassage(marked).replace(/\s+/g, ' ').trim();
+  const open = flat.indexOf(OPEN), close = flat.indexOf(CLOSE, open);
+  const unmark = (text: string) => text.replaceAll(OPEN, '').replaceAll(CLOSE, '');
+  if (open < 0 || close < 0) return { id, before: cleanOpening(unmark(flat)).slice(0, 160), hit: '', after: '' };
+  const before = untag(unmark(flat.slice(0, open))), after = untag(unmark(flat.slice(close + 1)));
+  return { id, before: before.length > 18 ? `…${before.slice(-18)}` : before, hit: flat.slice(open + 1, close), after: after.slice(0, 140) };
+}
+
+
+/** The words and meanings of a sift that a conversation can be opened at, in the stack's order; a draft counts as words, never as a meaning. */
+export function soughtBy(stack: string, draft = ''): MeshSpec[] {
+  const drafted = draft.trim() === '' ? [] : [parseMesh(draft.trim())].filter((spec) => spec.kind === 'text').map((spec) => ({ ...spec, value: typedSoFar(spec.value) }));
+  return [...splitStack(stack).map(parseMesh), ...drafted]
+    .filter((spec) => !spec.negate && (spec.kind === 'near' || (spec.kind === 'text' && ftsQuery(spec.value) !== '')));
+}
+
+/** One place in a conversation the sift was looking for: `asked`, `said`, `thought`, a `call`, or a row's `passage` (asked or said, as its event is). */
+export interface Moment {
+  event: string;
+  turn: number;
+  kind: 'asked' | 'said' | 'thought' | 'call' | 'passage';
+  /** Its place in the conversation: a turn's moments are in this order. */
+  ordinal: number;
+}
+export interface Sought {
+  /** In reading order. */
+  moments: Moment[];
+  /** The words that matched, as they are written there. */
+  words: string[];
+  /** Which moment the row's passage is: where the conversation opens. -1 when there is none. */
+  best: number;
+  /** Every match is here, not the row's passage alone. */
+  all: boolean;
+  /** The passage is the one nearest a meaning, not one that holds the words. */
+  near: boolean;
+}
+
+const KINDS: Record<string, Moment['kind']> = { prompt: 'asked', response: 'said', thinking: 'thought', tool_call: 'call' };
+const inside = new Map<string, Promise<{ moments: Moment[]; words: string[] }>>();
+
+function momentsIn(id: string, text: string): Promise<{ moments: Moment[]; words: string[] }> {
+  const query = ftsQuery(text), key = `${id} ${query}`;
+  let answer = inside.get(key);
+  if (!answer) {
+    answer = getJson<{ results?: { event_id?: string; turn_index?: number; kind?: string; ordinal?: number }[]; words?: string[] }>(
+      `/api/v1/search?q=${encodeURIComponent(query)}&mode=fts&view=hits&log=false&ids=${encodeURIComponent(id)}`,
+    ).then((body) => ({
+      moments: (body.results ?? []).map((r) => ({ event: String(r.event_id ?? ''), turn: Number(r.turn_index ?? 0), kind: KINDS[String(r.kind)] ?? 'said', ordinal: Number(r.ordinal ?? 0) })),
+      words: (body.words ?? []).map(String),
+    }));
+    answer.catch(() => inside.delete(key));
+    inside.set(key, answer);
+  }
+  return answer;
+}
+
+const NOWHERE = { moments: [] as Moment[], words: [] as string[] };
+
+/** The passage a conversation's row shows: the last word or meaning standing. */
+async function shownIn(id: string, specs: readonly MeshSpec[]): Promise<{ passage: Passage; near: boolean } | null> {
+  const last = specs[specs.length - 1];
+  if (!last) return null;
+  const near = last.kind === 'near';
+  const passage = near ? (await nearTo(last.value).catch(() => null))?.passages.get(id) : (await passagesOf(last.value, [id]))[0];
+  return passage && passage.turn >= 0 ? { passage, near } : null;
+}
+
+function opened(shown: { passage: Passage; near: boolean } | null, moments: readonly Moment[], words: readonly string[], whole: boolean): Sought {
+  const isShown = (m: Moment) => shown !== null && m.event === shown.passage.event && m.kind !== 'thought' && m.kind !== 'call';
+  const all = shown && !moments.some(isShown)
+    ? [...moments, { event: shown.passage.event, turn: shown.passage.turn, kind: 'passage' as const, ordinal: -1 }]
+    : [...moments];
+  all.sort((a, b) => a.turn - b.turn || a.ordinal - b.ordinal);
+  const at = all.findIndex(isShown);
+  return {
+    moments: all, words: [...new Set([...words, ...(shown && !shown.near ? shown.passage.words : [])])],
+    best: at >= 0 ? at : all.length > 0 ? 0 : -1, all: whole, near: shown?.near ?? false,
+  };
+}
+
+/**
+ * Where to open a conversation from a sift, before the rest of its matches are known: at the passage its row
+ * shows, which is usually known already. A server that cannot say where leaves the first turn, never an error.
+ */
+export async function passageIn(id: string, stack: string): Promise<Sought> {
+  return opened(await shownIn(id, soughtBy(stack)), [], [], false);
+}
+
+/** Everywhere a sift's words are in one conversation, tool calls and thinking included, and the passage nearest its meaning. */
+export async function soughtIn(id: string, stack: string): Promise<Sought> {
+  const specs = soughtBy(stack);
+  const [shown, ...answers] = await Promise.all([
+    shownIn(id, specs),
+    ...specs.filter((spec) => spec.kind === 'text').map((spec) => momentsIn(id, spec.value).catch(() => NOWHERE)),
+  ]);
+  const merged = new Map(answers.flatMap((a) => a.moments).map((m) => [momentKey(m), m]));
+  return opened(shown, [...merged.values()], answers.flatMap((a) => a.words), true);
+}
+
+/** A moment's name: its event and what kind of thing it is there (a reply's event holds its thinking too). */
+export const momentKey = (m: Moment) => `${m.event} ${m.kind}`;
+
+/** For tests: every kept answer is forgotten. */
+export function forgetSearches(): void {
+  for (const kept of [matches, nearby, best, passages, inside]) kept.clear();
+}

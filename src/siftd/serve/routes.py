@@ -29,7 +29,6 @@ _VALID_OMIT = frozenset({"token_coverage"})
 _VALID_FIELDS = frozenset({"id"})
 _VALID_KIN = frozenset({"include", "flag", "exclude"})
 _VALID_SEARCH_MODES = frozenset({"auto", "fts", "semantic", "hybrid"})
-_VALID_SEARCH_VIEWS = frozenset({"conversations", "chunks"})
 _VALID_TAG_ACTIONS = frozenset({"apply", "remove", "rename", "delete"})
 
 
@@ -200,12 +199,13 @@ def search_route(
     since: str | None = Parameter(query="since", default=None),
     before: str | None = Parameter(query="before", default=None),
     log: bool = Parameter(query="log", default=True),
+    ids: str | None = Parameter(query="ids", default=None),
     requested_owner: str | None = Parameter(query="owner", default=None),
 ) -> dict[str, Any] | Response:
     owner = owner_filter(request, Access.READ, requested_owner)
     if mode not in _VALID_SEARCH_MODES:
         return _err(f"unsupported search mode: {mode!r}")
-    if view not in _VALID_SEARCH_VIEWS:
+    if view not in idx_query.SEARCH_VIEWS:
         return _err(f"unsupported search view: {view!r}")
     if n < 0:
         return _err(f"n must be >= 0, got {n}")
@@ -228,6 +228,7 @@ def search_route(
         before=before,
         log=log,
         embedder=embedder,
+        ids=_csv_set(ids) if ids is not None else None,
     )
 
 

@@ -1,10 +1,11 @@
 // The list as the view asks for it: the rows round a scroll, and what folds into one row.
-import { afterEach, describe as group, expect, test } from 'bun:test';
+import { afterAll, afterEach, beforeAll, describe as group, expect, test } from 'bun:test';
 import type { Result, Sources } from '../app.contract.d.ts';
 import { seedCorpus, setTags, toConversation, type Conversation } from '../lib/corpus';
 import { RUN, allRows, keepPassages, listRowWith, listRows } from '../lib/list';
 import { sift } from '../lib/sift';
 import { ROW } from '../lib/table';
+// @ts-expect-error the page module is plain JavaScript
 import { element as hatch } from '../modules/web/index.js';
 
 const NOW = Date.parse('2026-11-28T12:00:00Z'), MIN = 60_000;
@@ -14,7 +15,7 @@ const one = (id: string, minutes: number, over: object = {}): Conversation => to
 });
 const seed = (list: Conversation[]) => seedCorpus([...list].sort((a, b) => b.at - a.at));
 const sieve = async (over: { stack?: string; openId?: string; began?: string; width?: number; folds?: string } = {}) =>
-  await sift([over.stack ?? '', '', '', 'when', over.openId ?? '', over.began ?? '', over.width ?? 1440, 900, 0, over.folds ?? '', NOW], none, none) as Result<'sift'>;
+  await sift([over.stack ?? '', '', '', 'when', over.openId ?? '', over.began ?? '', over.width ?? 1440, 900, 0, over.folds ?? '', '', NOW], none, none) as Result<'sift'>;
 const near = (...a: Parameters<Sources['listRows']>[0]) => listRows(a, none, none) as Result<'listRows'>;
 
 afterEach(() => seedCorpus(null));
@@ -73,14 +74,18 @@ group('the rows round a scroll', () => {
       corpus();
       const s = await sieve({ stack: 'word' });
       const before = near(s.listSeq, 0, 20_000, -1, -1);
-      const edition = keepPassages('word', ['c0', 'c10', `c${before.from + 2}`, 'c1499', 'gone'].map((id) => ({ id, before: 'a ', hit: 'word', after: '' })));
+      const edition = keepPassages('text word', ['c0', 'c10', `c${before.from + 2}`, 'c1499', 'gone'].map((id) => ({ id, before: 'a ', hit: 'word', after: '' })));
       const after = near(s.listSeq, edition, 20_000, -1, -1);
       expect(after.rows.find((r) => r.at === before.from + 2)?.hit).toBe('word');
       const at = (w: typeof after, i: number) => w.above + w.rows.filter((r) => r.at < i).reduce((h, r) => h + ROW.dense + (r.hit === '' ? 0 : ROW.passage), 0);
       expect(at(after, before.from + 3) - at(before, before.from + 3)).toBe(3 * ROW.passage);
+      // A page of them above the screen moves it further than a screen: the rows that stood there are still answered.
+      const seen = after.rows.map((r) => r.at), many = keepPassages('text word', Array.from({ length: 100 }, (_, i) => ({ id: `c${before.from - 100 + i}`, before: '', hit: 'word', after: '' })));
+      const still = near(s.listSeq, many, 20_000, -1, -1).rows.map((r) => r.at);
+      expect(seen.slice(8, 20).every((at) => still.includes(at))).toBe(true);
       // Passages for other words are not this list's.
-      const other = near(s.listSeq, keepPassages('else', [{ id: 'c0', before: '', hit: 'else', after: '' }]), 0, -1, -1);
-      expect(other.rows[0]!.hit).toBe('');
+      const other = near(s.listSeq, keepPassages('text else', [{ id: 'c1', before: '', hit: 'else', after: '' }]), 0, -1, -1);
+      expect(other.rows.slice(0, 2).map((r) => r.hit)).toEqual(['word', '']);
     } finally { globalThis.fetch = real; }
   });
 });
@@ -161,9 +166,50 @@ group('the reader\'s side list, and the way back', () => {
   });
 });
 
-test('a screen reader hears each mounted row\'s place in the whole list, not among the mounted', () => {
-  const row = (at?: number) => { const said: Record<string, string> = {}; return { said, dataset: at === undefined ? {} : { at: String(at) }, setAttribute: (k: string, v: string) => { said[k] = v; } }; };
-  const children = [row(4), row(1083), row(1084), row()];
-  hatch({ hatch: 'places', data: { rows: '7822' }, element: { children } });
-  expect(children.map((r) => [r.said['aria-posinset'], r.said['aria-setsize']])).toEqual([['5', '7822'], ['1084', '7822'], ['1085', '7822'], [undefined, undefined]]);
+/** The page's module over a list laid as the browser would lay it: each row at its top, in a box scrolled to `scrollTop`. */
+group('the rows on the page', () => {
+  const page = (scrollTop: number) => {
+    const said = new Map<number, Record<string, string>>(), box = { scrollTop, style: {}, getBoundingClientRect: () => ({ top: 300 }) };
+    const element = { children: [] as object[], closest: () => box };
+    let hovered = -1;
+    const lay = (tops: Record<number, number>, over: { seq?: number; hand?: number } = {}) => {
+      const at = Object.keys(tops).map(Number);
+      element.children = at.map((i) => ({
+        dataset: { at: String(i) }, matches: () => i === hovered,
+        getAttribute: (k: string) => said.get(i)?.[k] ?? null, setAttribute: (k: string, v: string) => { said.set(i, { ...said.get(i), [k]: v }); },
+        getBoundingClientRect: () => ({ top: 300 + tops[i]! - box.scrollTop, bottom: 300 + tops[i]! + 37 - box.scrollTop }),
+      }));
+      hatch({ hatch: 'places', element, data: { rows: '7822', hand: String(over.hand ?? -1), laid: [over.seq ?? 1, ...at.map((i) => tops[i])].join(' ') } });
+    };
+    return { box, said, lay, hover: (i: number) => { hovered = i; } };
+  };
+  const before = { 0: 0, 1: 37, 2: 74, 3: 111, 4: 148 }, after = { 0: 0, 1: 54, 2: 108, 3: 162, 4: 216 };
+  const raf = globalThis.requestAnimationFrame;
+  beforeAll(() => { globalThis.requestAnimationFrame = () => 0; });
+  afterAll(() => { globalThis.requestAnimationFrame = raf; });
+
+  test('a screen reader hears each mounted row\'s place in the whole list, not among the mounted', () => {
+    const p = page(0);
+    p.lay({ 4: 148, 1083: 40_071, 1084: 40_108 });
+    expect([4, 1083, 1084].map((i) => [p.said.get(i)!['aria-posinset'], p.said.get(i)!['aria-setsize']])).toEqual([['5', '7822'], ['1084', '7822'], ['1085', '7822']]);
+  });
+
+  test('when passages make rows taller, the row under the hand stays where it is, even at the top of the list', () => {
+    const grown = (scrollTop: number, set: (p: ReturnType<typeof page>) => number | void) => { const p = page(scrollTop); const hand = set(p) ?? -1; p.lay(before, { hand }); p.lay(after, { hand }); return p.box.scrollTop - scrollTop; };
+    expect(grown(0, (p) => p.hover(3))).toBe(after[3] - before[3]);
+    expect(grown(0, () => 2)).toBe(after[2] - before[2]);
+    // Pointed at, before selected; with neither, the first in sight, which at the top is the first there is.
+    expect(grown(0, (p) => { p.hover(3); return 1; })).toBe(after[3] - before[3]);
+    expect(grown(50, () => {})).toBe(after[1] - before[1]);
+    expect(grown(0, () => {})).toBe(0);
+  });
+
+  test('another list, or rows only scrolled in, moves nothing', () => {
+    const p = page(0);
+    p.hover(3);
+    p.lay(before);
+    p.lay(after, { seq: 2 });
+    p.lay({ 3: 162, 4: 216, 5: 253 }, { seq: 2 });
+    expect(p.box.scrollTop).toBe(0);
+  });
 });

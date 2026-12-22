@@ -1001,8 +1001,9 @@ def test_owner_scoping(corpus: Corpus, q: str) -> None:
 @settings(max_examples=15, deadline=None)
 @given(case=search_cases())
 def test_search_consistency(case: tuple[Corpus, str, int, dict[str, str]]) -> None:
-    """A smaller page is a prefix of a larger one; a filter keeps exactly the hits inside its scope, in order; and
-    search and the listing's search agree on which conversations a query matches.
+    """A smaller page is a prefix of a larger one; a filter keeps exactly the hits inside its scope, in order;
+    search and the listing's search agree on which conversations a query matches; and every place a match is said to
+    be (a hit, a row's passage, a moment inside one conversation) is in the turn of the detail it names.
 
     Narrowed from "search finds only what the listing's search lists": the listing matches every term (ftsvec
     ``matches``, strict AND), while search falls back to any term when fewer than ten conversations in the whole
@@ -1023,6 +1024,22 @@ def test_search_consistency(case: tuple[Corpus, str, int, dict[str, str]]) -> No
             assert found == set(ids(index, search=q))
         else:
             assert set(ids(index, search=q)) <= found <= {i for t in terms for i in ids(index, search=t)}
+
+        listed = ids(index, search=q)
+        passages = hits(index, q, view="passages", ids=ids(index))
+        assert {p["conversation_id"] for p in passages} == set(listed)
+        inside = {i: hits(index, q, view="hits", ids=[i]) for i in listed}
+        for p in passages:
+            assert p["event_id"] in {m["event_id"] for m in inside[p["conversation_id"]]}
+        told = [(h["conversation_id"], h["event_id"], h["turn"]) for h in [*every, *passages]]
+        told += [(i, m["event_id"], m["turn_index"]) for i, ms in inside.items() for m in ms]
+        event("a match past the first turn" if any(t for *_, t in told) else "every match in the first turn")
+        for i in {i for i, *_ in told}:
+            detail = get_conversation_detail(index, i, include_thinking=True, include_tool_content=True)
+            assert detail is not None
+            holds = [json.dumps(turn) for turn in detail["conversation"]["turns"]]
+            for conversation, eid, turn in told:
+                assert conversation != i or eid in holds[turn], (i, eid, turn)
 
 
 @settings(max_examples=12, deadline=None)

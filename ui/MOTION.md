@@ -400,8 +400,8 @@ commit of the pointer state with its whole-document scans (each a
 list's 120 rows), measured alone as an action that writes nothing: about
 2.9 ms; the card's update (its text, its restarted fade and the layer update
 that follows): about 1.5 ms; the loupe canvas: about 0.6 ms. A move cannot cost
-less than the first figure while the list keeps its rows mounted, so the aim is
-declined for Wave 1; virtualizing the list is a Wave 2 candidate.
+less than the first figure while the list keeps its rows mounted, so the aim was
+declined for Wave 1.
 
 ## The events
 
@@ -429,8 +429,9 @@ The slot for the next mesh is always there, so the pan does not jump sideways
 under the eyes on a first keystroke. The suggestions for a draft take the
 place of the pan's nameplate while you type, so they push nothing down.
 (Amended: they were a row under the bar, and every first keystroke moved the
-table 37 px.) A word mesh keeps a line in each row for the passage that
-matched, so the list does not move again when the passages arrive.
+table 37 px.) A row under a word mesh is its short form until its passage
+arrives and then stands a line taller; the row under the hand stays where it is
+and what grew above it goes up ("The rules", README.md).
 
 ### 2. Committing a mesh (Return)
 

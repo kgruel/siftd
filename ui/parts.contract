@@ -434,14 +434,13 @@ component Caret
 
 // The list, in the box it scrolls in: the rows the data module answered (lib/list.ts), between two
 // empty boxes as tall as the rows that are not mounted. The rows' boxes are siblings in a column of
-// their own, so a spacer's new height restyles none of them, and the scroller holds what is on the
-// screen where it is when a row above it grows. `places` (modules/web/index.js) numbers the rows for
-// a screen reader, which otherwise counts only what is mounted.
+// their own, so a spacer's new height restyles none of them. `places` (modules/web/list.js) numbers
+// the rows for a screen reader, which otherwise counts only what is mounted, and keeps the row under
+// the hand where it is when passages arrive above it.
 component RowList
   props
     near: List
     count: number
-    seq: number
     level: string
     sel: number
     hot: string
@@ -456,7 +455,7 @@ component RowList
     fold: action
   view
     view height=near.above aria-hidden=true testId="list-above"
-    column role="list" hatch="places" data-rows=`${count}` data-laid=`${seq} ${near.from} ${near.to} ${near.rows.length}`
+    column role="list" hatch="places" data-rows=`${count}` data-laid=near.laid data-hand=`${sel}`
       for r in near.rows key=r.id
         RowLine(r=r, i=r.at, level=level, selected=(sel == r.at), hot=(hot == r.id or lit == r.id), current=(open == r.id), href=(path("conv", r.id) + query), wide=wide, room=room, over=over(r.id, ""), aim=aim(r.at))
           if gutter

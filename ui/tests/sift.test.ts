@@ -1,8 +1,9 @@
 import { afterEach, beforeEach, describe as group, expect, test } from 'bun:test';
 import {
-  configure, findConversation, ftsQuery, loadCorpus, plainPassage, postJson, seedCorpus, setTags, sifted, toConversation, toQuote, type Conversation,
+  configure, findConversation, loadCorpus, postJson, seedCorpus, setTags, sifted, toConversation, type Conversation,
 } from '../lib/corpus';
 import { allRows, foldChoices, listRows, threadsOf, OPEN_BELOW } from '../lib/list';
+import { plainPassage, toQuote } from '../lib/search';
 import { hintsFor, level, passages, pct, readDraft, sift } from '../lib/sift';
 import { targetsFor } from '../lib/field/store';
 
@@ -19,18 +20,19 @@ const raw = [
 const five = () => raw.map(toConversation);
 
 type Args = Parameters<typeof sift>[0];
-type Asked = Partial<{ stack: string; draft: string; tray: string; arrange: string; openId: string; began: string; width: number; height: number; offset: number; folds: string }>;
+type Asked = Partial<{ stack: string; draft: string; tray: string; arrange: string; openId: string; began: string; width: number; height: number; offset: number; folds: string; order: string }>;
 const sieveOf = (over: Asked = {}) => {
-  const a = { stack: '', draft: '', tray: '', arrange: 'when', openId: '', began: '', width: 1440, height: 900, offset: 0, folds: '', ...over };
-  const args: Args = [a.stack, a.draft, a.tray, a.arrange, a.openId, a.began, a.width, a.height, a.offset, a.folds, NOW];
+  const a = { stack: '', draft: '', tray: '', arrange: 'when', openId: '', began: '', width: 1440, height: 900, offset: 0, folds: '', order: '', ...over };
+  const args: Args = [a.stack, a.draft, a.tray, a.arrange, a.openId, a.began, a.width, a.height, a.offset, a.folds, a.order, NOW];
   return sift(args, {} as never, {} as never) as Promise<Awaited<ReturnType<typeof sift>>>;
 };
 /** The sieve, with every row of its list in `rows` (the view is given how many, and asks for those it shows). */
 const ask = async (over: Asked = {}) => { const s = await sieveOf(over); return { ...s, rows: allRows(s.listSeq) }; };
 const passagesOf = async (stack: string, draft: string) => {
-  const s = await sieveOf({ stack, draft }), edition = await passages([stack, draft], {} as never, {} as never);
+  const s = await sieveOf({ stack, draft }), edition = await passages([stack, draft, s.listSeq, 0, -1], {} as never, {} as never);
   return listRows([s.listSeq, edition, 0, -1, -1], {} as never, {} as never) as Awaited<ReturnType<typeof listRows>>;
 };
+
 
 const realFetch = globalThis.fetch;
 let asked: string[] = [];
@@ -48,7 +50,7 @@ function stubFetch() {
     }
     if (url.pathname === '/api/v1/conversations') return Response.json({ conversations: [...raw].reverse() });
     if (url.pathname === '/api/v1/search') {
-      return Response.json({ results: [{ conversation_id: '01A', best_excerpt: 'Review the >>>sqlite<<< migration before we merge it.' }] });
+      return Response.json({ results: [{ conversation_id: '01A', best_excerpt: 'Review the sqlite migration before we merge it.'.replace(/"?(\w+)/.exec(url.searchParams.get('q') ?? '')![1]!, '>>>$&<<<') }] });
     }
     if (url.pathname === '/api/v1/tags') return Response.json({ error: 'that tag is reserved' }, { status: 409 });
     return new Response('', { status: 404 });
@@ -134,7 +136,6 @@ group('sifted', () => {
     expect(s.failed).toEqual([false]);
     await sifted('sqlite|ws:portal', '', NOW, 0);
     expect(asked.filter((p) => p.includes('search='))).toHaveLength(1);
-    expect(ftsQuery('sqlite "reading room"')).toBe('"sqlite"* "reading room"');
 
     searchFails = true;
     const f = await sifted('ws:portal', 'migration', NOW, 0);
@@ -156,14 +157,14 @@ group('sifted', () => {
 });
 
 const SHAPES = {
-  Sieve: ['ready', 'total', 'kept', 'drawn', 'geo', 'meshes', 'fieldSeq', 'via', 'by', 'arrange', 'bins', 'decades', 'level', 'listSeq', 'rows', 'gutter', 'step', 'page', 'openRow', 'openTop', 'panRow', 'panTop', 'threads', 'tallyTokens', 'tallyCost', 'tallyWorkspaces', 'span', 'hints', 'trayOf', 'trayKind', 'trayValue', 'trayHeld', 'tray', 'trayMore', 'openAt', 'prevId', 'nextId', 'viaShown', 'viaMore', 'byShown', 'byMore', 'shareBar'],
+  Sieve: ['ready', 'total', 'kept', 'drawn', 'geo', 'meshes', 'fieldSeq', 'via', 'by', 'arrange', 'bins', 'decades', 'level', 'order', 'listSeq', 'rows', 'gutter', 'step', 'page', 'openRow', 'openTop', 'panRow', 'panTop', 'threads', 'tallyTokens', 'tallyCost', 'tallyWorkspaces', 'span', 'hints', 'trayOf', 'trayKind', 'trayValue', 'trayHeld', 'tray', 'trayMore', 'openAt', 'prevId', 'nextId', 'viaShown', 'viaMore', 'byShown', 'byMore', 'shareBar'],
   Geo: ['wide', 'width', 'height', 'hopper', 'unit', 'screen', 'panX', 'panW', 'pad', 'head', 'assayY', 'assayH', 'fieldY', 'fieldH', 'axisH', 'listY', 'railW', 'spineX', 'stripH', 'stageH', 'slotW', 'ribbonH'],
   Mesh: ['key', 'n', 'kind', 'value', 'mark', 'held', 'pass', 'grade', 'slot', 'state', 'x', 'readout', 'readLabs', 'readY', 'heldSaid', 'liftNote'],
   Decade: ['token', 'y', 'label'],
   Share: ['token', 'mark', 'name', 'count', 'pct', 'ore', 'on'],
   Bin: ['token', 'x', 'w', 'label', 'mark', 'kept', 'total', 'title'],
   Row: ['at', 'id', 'workspace', 'opening', 'when', 'model', 'via', 'viaName', 'by', 'ore', 'turns', 'tokens', 'cost', 'tags', 'why', 'fold', 'swarm', 'swarmOf', 'run', 'sum', 'child', 'ghost', 'agent', 'parentAt', 'said', 'before', 'hit', 'after'],
-  List: ['from', 'to', 'above', 'below', 'rows'],
+  List: ['from', 'to', 'above', 'below', 'laid', 'rows'],
   Hint: ['token', 'kind', 'value', 'mark', 'count'],
 };
 const keys = (o: object) => Object.keys(o).sort();
@@ -317,12 +318,13 @@ group('the sieve', () => {
     expect(s.rows.every((r) => r.why === '')).toBe(true);
   });
 
-  test('passages are asked for while a word mesh stands, in the stack or the draft, and is not turned over', async () => {
-    for (const [stack, draft, wants] of [['', '', false], ['sqlite', '', true], ['ws:siftd', 'sqlite', true], ['ws:siftd|sqlite', 'via:codex', true], ['-sqlite', '', false], ['ws:siftd', 'via:codex', false]] as const) {
-      seedCorpus(five());
-      asked = [];
-      await passages([stack, draft], {} as never, {} as never);
-      expect([stack, draft, asked.some((p) => p.startsWith('/api/v1/search'))]).toEqual([stack, draft, wants]);
+  test('the rows name the word they are here for: the last one standing, or the one being typed, and none turned over', async () => {
+    for (const [stack, draft, hits] of [
+      ['', '', ''], ['sqlite', '', 'sqlite'], ['ws:siftd', 'sqlite', 'sqlite'], ['ws:siftd|sqlite', 'via:claude', 'sqlite'],
+      ['sqlite', 'migration', 'migration'], ['sqlite', 'migration re', 'migration'], ['-sqlite', '', ''], ['ws:siftd', 'via:codex', ''],
+    ] as const) {
+      const { rows } = await passagesOf(stack, draft);
+      expect([stack, draft, [...new Set(rows.map((r) => r.hit).filter((h) => h !== ''))].join()]).toEqual([stack, draft, hits]);
     }
   });
 
@@ -436,7 +438,6 @@ test('the passage around the hit, for the last text mesh, on the row it was foun
   expect((await passagesOf('ws:siftd', '')).rows.every((r) => r.before + r.hit + r.after === '')).toBe(true);
   const { rows } = await passagesOf('ws:siftd|sqlite', '');
   expect(rows.map((r) => [r.id, r.before, r.hit, r.after])).toEqual([['01A', 'Review the ', 'sqlite', ' migration before we merge it.']]);
-  expect(asked.some((p) => p.startsWith('/api/v1/search?q=sqlite'))).toBe(true);
 });
 
 group('a passage without its markdown', () => {
@@ -696,7 +697,7 @@ group('suggestions for the new meshes', () => {
 });
 
 group('the meaning mesh in a sift', () => {
-  const searchBody = (mode: string) => Response.json({ mode, view: 'conversations', results: [{ conversation_id: '01C', max_score: 0.712 }, { conversation_id: '01A', max_score: 0.5 }] });
+  const searchBody = (mode: string) => Response.json({ mode, view: 'conversations', results: [{ conversation_id: '01C', max_score: 0.712, best_excerpt: 'The reading room is drawn.' }, { conversation_id: '01A', max_score: 0.5, best_excerpt: 'Merge the migration.' }] });
   const withSearch = (mode: string) => {
     const inner = globalThis.fetch;
     globalThis.fetch = (async (input: Request | string) => {
@@ -736,11 +737,16 @@ group('the meaning mesh in a sift', () => {
     expect(s.kept).toBe(2);
   });
 
-  test('passages ask for mode=auto without logging (a passage is not a search the owner made), and only for a word mesh', async () => {
-    await passages(['sqlite', ''], {} as never, {} as never);
-    expect(asked.filter((a) => a.startsWith('/api/v1/search'))).toEqual(['/api/v1/search?q=sqlite&view=conversations&mode=auto&n=200&log=false']);
+  test('a row\'s passage is asked for without logging (it is not a search the owner made); a meaning\'s is in the answer already had', async () => {
+    withSearch('hybrid');
+    await passagesOf('sqlite', '');
+    expect(asked.filter((a) => a.startsWith('/api/v1/search') && !a.includes('log=false'))).toEqual([]);
     asked = [];
-    await passages(['~plan', ''], {} as never, {} as never);
+    const { rows } = await passagesOf('~plan', '');
+    expect(rows.map((r) => [r.id, r.before !== '']).sort()).toEqual([['01A', true], ['01C', true]]);
+    expect(asked.filter((a) => a.startsWith('/api/v1/search'))).toHaveLength(1);
+    asked = [];
+    await passagesOf('~plan', '');
     expect(asked).toEqual([]);
   });
 });

@@ -1,4 +1,5 @@
 import { wave2 } from './server-wave2.ts';
+import { lookInside, passageOf, placesOf, resumeOf, termsOf } from './tools/standin-search.ts';
 const PORT = Number(process.env.PORT ?? new URL(process.env.SIFTD_API ?? 'http://127.0.0.1:8793').port);
 
 interface Fixture {
@@ -109,9 +110,7 @@ const CORS = {
   'access-control-allow-methods': 'GET, POST, OPTIONS',
 };
 const send = (body: unknown, status = 200) => Response.json(body, { status, headers: CORS });
-const termsOf = (search: string) => [...search.matchAll(/"([^"]+)"/g)].map((m) => m[1]!.toLowerCase());
-const mentions = (c: Fixture, terms: string[]) =>
-  terms.every((term) => `${c.opening} ${c.reply}`.toLowerCase().split(/[^a-z0-9]+/).some((word) => word.startsWith(term)));
+const places = (c: Fixture) => placesOf(turnsOf(c).map((turn, t) => turnJson(c, turn, t, true, true)));
 const find = (id: string) => CORPUS.find((x) => x.id === id) ?? (id.length >= 2 ? CORPUS.find((x) => x.id.startsWith(id)) : undefined);
 
 const shellTag = (command: string) => (/^(git)\b/.test(command) ? 'shell:vcs' : /^pytest|^bun test/.test(command) ? 'shell:test' : /^sqlite3/.test(command) ? 'shell:db' : /^ls|^cat/.test(command) ? 'shell:file' : 'shell:shell');
@@ -173,7 +172,7 @@ function detail(c: Fixture, q: URLSearchParams) {
   }
   const input = Math.round(c.tokens * 0.9);
   return send({ conversation: {
-    id: c.id, workspace: c.workspace, model: c.model, started_at: c.started_at, tags: c.tags,
+    id: c.id, workspace: c.workspace, model: c.model, started_at: c.started_at, tags: c.tags, ...resumeOf(c, c.parent !== undefined),
     total_tokens: c.tokens, total_input_tokens: input, total_output_tokens: c.tokens - input, cost: c.cost,
     token_coverage: { responses: 1, with_input: 1, with_output: 1, with_tokens: 1 },
     turns: turns.map(({ t, turn }) => turnJson(c, turn, t, thinking, content)),
@@ -297,7 +296,8 @@ Bun.serve({ hostname: '127.0.0.1', port: PORT, routes: {
   '/api/v1/conversations': (req) => {
     const q = new URL(req.url).searchParams;
     const visible = (q.get('visible') ?? '').split(',').map((s) => s.trim());
-    return send({ conversations: [...CORPUS, ...EXTRA].filter((c) => mentions(c, termsOf(q.get('search') ?? ''))).map((c) => summary(c, visible)) });
+    const terms = termsOf(q.get('search') ?? '');
+    return send({ conversations: [...CORPUS, ...EXTRA].filter((c) => terms.length === 0 || passageOf(places(c), terms)).map((c) => summary(c, visible)) });
   },
   '/__fixture': async (req) => {
     if (req.method === 'OPTIONS') return new Response(null, { status: 204, headers: CORS });
@@ -328,22 +328,25 @@ Bun.serve({ hostname: '127.0.0.1', port: PORT, routes: {
   '/api/v1/workspaces/:id': (req) => workspaceDetail(req.params.id),
   '/api/v1/search': (req) => {
     const q = new URL(req.url).searchParams;
-    const terms = (q.get('q') ?? '').toLowerCase().split(/\s+/).filter(Boolean);
+    const view = q.get('view') ?? 'conversations', ids = q.get('ids');
+    if ((ids !== null) !== (view === 'passages' || view === 'hits')) return send({ error: 'ids goes with view passages or hits, and each of them needs it' }, 400);
+    if (ids !== null) return send(lookInside(view, ids.split(',').filter((id) => find(id)?.id === id), q.get('q') ?? '', (id) => places(find(id)!)));
+    const terms = termsOf(q.get('q') ?? '').map((t) => ({ ...t, prefix: true }));
     const mode = q.get('mode') === 'fts' ? 'fts' : 'hybrid';
-    const words = (c: Fixture) => `${c.opening} ${c.reply}`.toLowerCase().split(/[^a-z0-9]+/);
-    const overlap = (c: Fixture) => terms.filter((t) => words(c).some((w) => w.startsWith(t))).length;
-    const hits = CORPUS.map((c) => ({ c, n: mode === 'fts' ? (mentions(c, terms) ? terms.length : 0) : overlap(c) }))
+    const hits = CORPUS.map((c) => {
+      const at = places(c), found = terms.flatMap((t) => passageOf(at, [t]) ?? []), whole = mode === 'fts' ? passageOf(at, terms) : found[0];
+      return { c, n: whole ? found.length : 0, passage: whole };
+    })
       .filter((h) => h.n > 0)
       .map((h) => ({ ...h, score: Math.round((0.2 + 0.1 * h.n + (h.c.id.charCodeAt(2) % 7) / 100) * 100) / 100 }))
       .sort((a, b) => b.score - a.score || a.c.id.localeCompare(b.c.id));
-    const excerpt = (c: Fixture) => c.reply.replace(new RegExp(`\\b(${(terms[0] ?? '').replace(/[^a-z0-9]/g, '')}\\w*)`, 'i'), '>>>$1<<<');
     if (q.get('view') === 'conversations') {
-      return send({ mode, view: 'conversations', result_count: hits.length, results: hits.map(({ c, score }) => ({
-        conversation_id: c.id, max_score: score, mean_score: score, chunk_count: 1, started_at: c.started_at.slice(0, 10), workspace: c.workspace.split('/').pop(), best_excerpt: excerpt(c),
+      return send({ mode, view: 'conversations', result_count: hits.length, results: hits.map(({ c, score, passage }) => ({
+        conversation_id: c.id, max_score: score, mean_score: score, chunk_count: 1, started_at: c.started_at.slice(0, 10), workspace: c.workspace.split('/').pop(), ...passage,
       })) });
     }
-    return send({ mode, view: 'chunks', result_count: hits.length, results: hits.map(({ c, score }) => ({
-      conversation_id: c.id, score, chunk_type: 'exchange', display_label: 'EXCHANGE', text: excerpt(c),
+    return send({ mode, view: 'chunks', result_count: hits.length, results: hits.map(({ c, score, passage }) => ({
+      conversation_id: c.id, score, chunk_type: 'exchange', display_label: 'EXCHANGE', text: passage!.best_excerpt,
       conversation: { started_at: c.started_at.slice(0, 10), workspace: c.workspace.split('/').pop() },
       ...(mode === 'hybrid' ? { breakdown: { embedding_sim: score, recency_boost: 1, pre_mmr_score: score, mmr_penalty: 0, mmr_rank: 1, final_score: score, fts5_matched: true, fts5_mode: 'and', vector_rank: 1, keyword_rank: null, fused_score: null } } : {}),
     })) });

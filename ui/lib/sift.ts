@@ -1,9 +1,10 @@
 import type { Result, Sources } from '../app.contract.d.ts';
-import { agentParents, quoting, sifted, splitStack, oreOf, type Conversation, type Near } from './corpus';
+import { agentParents, sifted, splitStack, oreOf, type Conversation } from './corpus';
+import { bestOf, nearTo, passagesOf, soughtBy, type Near } from './search';
 import { describe, dowOf, markOf, parseDays, parseMesh, passes, spanAt, type MeshSpec } from './mesh';
 import { SCREEN, harnessKey, harnessName, hopperOf, layoutTable, sizer, unitWidth } from './table';
 import { compact, dollars, group, shortWhen } from './format';
-import { OPEN_BELOW, keepPassages, layList, threadsOf, toRow, type Row } from './list';
+import { OPEN_BELOW, idsRound, keepPassages, layList, threadsOf, toRow, type Row } from './list';
 import { HARNESS_MARKS, VENDOR_MARKS, vendorMark } from './marks';
 import { atlasPlate, atlasWhy } from './atlas/mesh';
 import { latestAtlas } from './atlas/data';
@@ -176,11 +177,6 @@ export function whyHeld(spec: MeshSpec, c: Conversation, offset: number, scores?
       return score === undefined ? 'not near' : `near, ${score.toFixed(2)}`;
     }
   }
-}
-
-/** The word mesh whose passages the list shows: the last one in the stack and the draft that is not turned over. */
-export function quotedMesh(tokens: readonly string[]): MeshSpec | undefined {
-  return tokens.filter((t) => t.trim() !== '').map(parseMesh).filter((spec) => spec.kind === 'text' && !spec.negate).pop();
 }
 
 /** What the pan is made of, by harness or by vendor: the largest SHARES, then `other`. */
@@ -427,7 +423,7 @@ export function hintsFor(draft: string, all: readonly Conversation[], parents: R
   return FACETS.filter((f) => facet === null || f.prefix === facet).flatMap(offer).slice(0, HINTS);
 }
 
-export const sift: Sources['sift'] = async ([stack, draft, tray, arrange, openId, began, width, height, offset, folds, epoch]): Promise<Sieve> => {
+export const sift: Sources['sift'] = async ([stack, draft, tray, arrange, openId, began, width, height, offset, folds, order, epoch]): Promise<Sieve> => {
   const s = await sifted(stack, draft, epoch, offset);
   const { all, tokens, specs, band, held, failed, near, kept } = s;
   const committed = s.committed;
@@ -496,12 +492,18 @@ export const sift: Sources['sift'] = async ([stack, draft, tray, arrange, openId
 
   const answered = specs.map((spec, m) => (m < committed && !spec.negate && near[m] ? near[m]! : null));
   const lastNear: Near | null = answered.filter((n): n is Near => n !== null).pop() ?? null;
-  const threads = threadsOf(s, lastNear?.rank);
-  const words = quotedMesh(tokens)?.value ?? '';
+  // The list's order: a meaning reads best first unless asked otherwise, a word newest first. What a search ranked
+  // last or not at all keeps its date, after the rest; one that cannot be ranked is newest first, and says so.
+  const sought = soughtBy(stack);
+  let best: Near | null = null;
+  if (sought.length > 0 && (order === 'best' || (order !== 'newest' && lastNear !== null))) {
+    best = lastNear ?? await bestOf(sought[sought.length - 1]!.value).catch(() => null);
+  }
+  const threads = threadsOf(s, best?.rank);
   const stands = level(reading, kept.length);
   const list = layList(threads, {
     kind: stands === 'rail' ? 'rail' : stands !== 'rows' ? 'whole' : 'pan', wide: table.geo.wide,
-    folds, few: kept.length <= OPEN_BELOW, openId, began, words, epoch, offset,
+    folds, few: kept.length <= OPEN_BELOW, openId, began, sought: soughtOf(soughtBy(stack, draft).pop()), epoch, offset,
     width: table.geo.width, port: table.geo.height - (!table.geo.wide ? table.geo.stripH + 8 : table.geo.listY),
     scoreOf: (c) => {
       const score = lastNear?.scores.get(c.id);
@@ -537,6 +539,7 @@ export const sift: Sources['sift'] = async ([stack, draft, tray, arrange, openId
     bins: table.bins,
     decades: table.decades,
     level: stands,
+    order: sought.length === 0 ? '' : best ? 'best' : 'newest',
     ...list,
     threads: threads.length,
     tallyTokens: compact(tally.tokens),
@@ -554,8 +557,18 @@ export const sift: Sources['sift'] = async ([stack, draft, tray, arrange, openId
   };
 };
 
-/** The passages of the word mesh that stands, kept for the list's rows (lib/list.ts); answers which edition of them is in. */
-export const passages: Sources['passages'] = async ([stack, draft]) => {
-  const last = quotedMesh([...splitStack(stack), draft]);
-  return last ? keepPassages(last.value, await quoting(last.value)) : 0;
+const soughtOf = (spec: MeshSpec | undefined) => (spec === undefined ? '' : `${spec.kind} ${spec.value}`);
+
+/**
+ * Why the rows near the screen are here: the passages of the last word or meaning standing, a drafted word's
+ * as it is typed. They are kept for the list's rows (lib/list.ts); this answers which edition of them is in.
+ */
+export const passages: Sources['passages'] = async ([stack, draft, listSeq, y, seek]) => {
+  const last = soughtBy(stack, draft).pop();
+  const ids = last ? idsRound(listSeq, y, seek) : [];
+  if (!last || ids.length === 0) return keepPassages('', []);
+  const found = last.kind === 'near'
+    ? await nearTo(last.value).then((near) => ids.flatMap((id) => near.passages.get(id) ?? []))
+    : await passagesOf(last.value, ids);
+  return keepPassages(soughtOf(last), found);
 };

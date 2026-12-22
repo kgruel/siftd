@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import sqlite3
+from collections.abc import Collection
 from pathlib import Path
 from typing import Any, Literal
 
@@ -22,7 +23,14 @@ from siftd.index._db import (
     resolve_session_row,
     ro_connection,
 )
-from siftd.index._query_detail import build_conversation_detail, build_conversation_files, build_event_detail
+from siftd.index._query_detail import (
+    best_passages,
+    build_conversation_detail,
+    build_conversation_files,
+    build_event_detail,
+    event_turns,
+    find_moments,
+)
 from siftd.index._query_stats import (
     build_stats,
     build_stats_economy,
@@ -444,6 +452,47 @@ def _apply_marks(text: str, marks: tuple[tuple[int, int], ...]) -> str:
     return "".join([*parts, text[pos:]])
 
 
+SEARCH_VIEWS = frozenset({"conversations", "chunks", "passages", "hits"})
+
+
+def _search_named(index_path: Path, q: str, *, owner: str | None, view: str, ids: Collection[str]) -> dict[str, Any]:
+    """Look inside the conversations ``ids`` names (whole session ids), at a cost that follows them, not the archive.
+
+    ``passages`` gives each its best passage, for a list whose rows are already chosen: every row that holds all the
+    words has one, where a search of the archive ranks only its first ``n`` and falls back to any of the words.
+    ``hits`` gives every moment of one conversation that holds them, in reading order, tool calls and thinking
+    included, and under ``words`` the words as they are written there.
+    """
+    if view == "hits" and len(ids) != 1:
+        raise ValueError("view 'hits' looks inside one conversation: name it, and only it, in ids")
+    with ro_connection(index_path) as conn:
+        clauses, params = _build_session_filters(owner=owner)
+        where = " AND ".join(["s.id IN (SELECT value FROM json_each(?))", *clauses])
+        seen = [
+            str(r["id"])
+            for r in conn.execute(f"SELECT s.id FROM sessions s WHERE {where}", (json.dumps(sorted(ids)), *params))
+        ]
+        words: list[str] = []
+        found: list[dict[str, Any]] = []
+        if view == "hits":
+            for sess_id in seen:
+                found, words = find_moments(conn, sess_id, q)
+        else:
+            found = [
+                {"conversation_id": sess_id, "best_excerpt": excerpt, "event_id": event_id, "turn": turn}
+                for sess_id, (event_id, excerpt, turn) in best_passages(conn, seen, q).items()
+            ]
+    return {
+        "mode": "fts",
+        "view": view,
+        "n_skipped": 0,
+        "empty_reason": None if found else "no matches",
+        "result_count": len(found),
+        "results": found,
+        **({"words": words} if view == "hits" else {}),
+    }
+
+
 def search_index(
     index_path: Path,
     q: str,
@@ -461,10 +510,17 @@ def search_index(
     before: str | None = None,
     log: bool = True,
     embedder: Embedder | None = None,
+    ids: Collection[str] | None = None,
 ) -> dict[str, Any]:
+    """Search the archive: its best ``n`` conversations (or chunks), or with ``view`` ``passages`` or ``hits``, inside
+    the conversations ``ids`` names (see :func:`_search_named`)."""
     del log
-    if mode not in ("auto", "fts", "hybrid", "semantic") or view not in ("conversations", "chunks") or n < 1:
+    if mode not in ("auto", "fts", "hybrid", "semantic") or view not in SEARCH_VIEWS or n < 1:
         raise ValueError(f"invalid search params: mode={mode!r}, view={view!r}, n={n}")
+    if (ids is not None) != (view in ("passages", "hits")):
+        raise ValueError("ids goes with view 'passages' or 'hits', and each of them needs it")
+    if ids is not None:
+        return _search_named(index_path, q, owner=owner, view=view, ids=ids)
     store: VectorStore | None = None
     fusion: Literal["narrow", "rrf"] = "narrow"
     if mode != "fts":
@@ -529,6 +585,7 @@ def search_index(
                 (json.dumps(sorted({h.doc for h in hits})),),
             )
         }
+        turns = event_turns(conn, {h.anchor for h in hits})
         if view == "conversations":
             rows_out = [
                 {
@@ -539,22 +596,12 @@ def search_index(
                     "started_at": sess_meta.get(h.doc, (None, None))[0],
                     "workspace": sess_meta.get(h.doc, (None, None))[1],
                     "best_excerpt": _apply_marks(h.text, h.marks),
+                    "event_id": h.anchor or None,
+                    "turn": turns.get(h.anchor),
                 }
                 for h in hits
             ]
         else:
-            anchors = sorted({h.anchor for h in hits if h.anchor})
-            turns = (
-                {
-                    str(r["id"]): int(r["turn"])
-                    for r in conn.execute(
-                        "SELECT id, turn FROM events WHERE id IN (SELECT value FROM json_each(?))",
-                        (json.dumps(anchors),),
-                    )
-                }
-                if anchors
-                else {}
-            )
             rows_out = [
                 {
                     "conversation_id": h.doc,

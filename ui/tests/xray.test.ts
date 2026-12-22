@@ -7,6 +7,7 @@ import { neighboursOf } from '../lib/related';
 import { makeReader, type Deps } from '../lib/reader';
 import { shapeFields } from './fixtures';
 
+const NOTHING = { moments: [], words: [], best: -1, all: true, near: false };
 const SHAPES = shapeFields(readFileSync(join(import.meta.dir, '..', 'shapes.contract'), 'utf8'));
 
 function exactly(value: unknown, type: string, where: string) {
@@ -61,9 +62,11 @@ test('the Reader\'s base fetch asks for the metrics, and the X-Ray reads that sa
     findConversation: async () => undefined,
     setTags: () => {},
     oreOf: () => 'ore.slate',
+    soughtIn: async () => NOTHING,
+    passageIn: async () => NOTHING,
   };
   const reader = makeReader(deps);
-  await reader.transcript(['c1', '', 6, 0, 0] as never, undefined as never, undefined as never, undefined as never);
+  await reader.transcript(['c1', '', 0, 6, 0, '', '', '', 0], undefined as never, undefined as never, undefined as never);
   expect(xrayOf(await reader.base('c1')).rows.length).toBe(1);
   expect(log).toEqual(['/api/v1/conversations/c1?include_thinking=true&visible=metrics']);
 });

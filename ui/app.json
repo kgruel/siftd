@@ -38,11 +38,18 @@
   },
   "data": [
     "at",
+    "hand",
     "laid",
-    "rows"
+    "moment",
+    "rows",
+    "seek",
+    "words"
   ],
   "hatches": {
     "places": [
+      "web"
+    ],
+    "words": [
       "web"
     ]
   },

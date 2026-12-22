@@ -245,6 +245,8 @@ shape Sieve
   bins: Bin[]
   decades: Decade[]
   level: string
+  // The list's order while a word or a meaning stands: "best" or "newest" first; '' when neither does.
+  order: string
   // The list: the rows are kept in the data module under listSeq and asked for as they are
   // scrolled to (listRows). rows counts them; gutter says one of them folds, so each leaves
   // room for a caret.
@@ -286,12 +288,14 @@ shape Sieve
   shareBar: number
 
 // The list's rows round where it is scrolled to: rows `from` to `to`, the selected one beside
-// them when it is elsewhere, and how tall the rows not mounted stand, above and below.
+// them when it is elsewhere, and how tall the rows not mounted stand, above and below. laid: the
+// list's number and each row's top, for the page's module.
 shape List
   from: number
   to: number
   above: number
   below: number
+  laid: string
   rows: Row[]
 
 shape Event
@@ -303,6 +307,11 @@ shape Event
   count: number
   failed: number
   callId: string
+  // A match of the sift: "on", or "now" for the one the reader is at; ''. A fold counts the matches in it, and
+  // `match` is the first one's key.
+  moment: string
+  matches: number
+  match: string
 
 shape Bed
   key: string
@@ -325,6 +334,8 @@ shape Turn
   n: string
   when: string
   prompt: string
+  // The prompt as a match: "on", "now" or ''.
+  moment: string
   events: Event[]
   plug: Bed
   calls: number
@@ -358,6 +369,43 @@ shape Transcript
   perBed: number
   // The core at rest, painted: up to four lists of gradient stops (lib/transcript.ts `coreArt`).
   art: string[]
+  // The shell command that reopens it in its own harness, from its own folder; '' when there is none.
+  resume: string
+  // Where the sift's words are in it, in reading order; the one it is at (-1: none); what the head says of
+  // them; the words as they are written (JSON, for the page module's marks); and a tick at every bed with one.
+  matches: Match[]
+  matchAt: number
+  matchSaid: string
+  matchWords: string
+  ticks: string[]
+
+shape Match
+  key: string
+  turn: number
+  call: string
+
+shape Looked
+  key: string
+
+// A conversation's head as the listing knows it, before its turns have come.
+shape Cover
+  id: string
+  title: string
+  workspace: string
+  path: string
+  model: string
+  via: string
+  viaName: string
+  by: string
+  ore: string
+  started: string
+  tokens: string
+  cost: string
+  total: number
+
+shape Copied
+  line: string
+  done: bool
 
 shape Call
   id: string
@@ -366,6 +414,8 @@ shape Call
   input: string
   output: string
   took: string
+  // Characters of the output left out before what is shown, and after it.
+  skipped: number
   cut: number
 
 shape Reply

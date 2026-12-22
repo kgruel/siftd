@@ -12,9 +12,10 @@
 // a machine launched one after another with the same words. All three are a view of what is kept,
 // derived on every sift and stored nowhere.
 import type { Result, Sources } from '../app.contract.d.ts';
-import type { Conversation, Quote, Sifted } from './corpus';
+import type { Conversation, Sifted } from './corpus';
 import { compact, dollars, shortWhen } from './format';
 import { isPreamble } from './opening';
+import { PAGE, type Quote } from './search';
 import { ROW, harnessKey, harnessName, narrowRow } from './table';
 
 type List = Result<'listRows'>;
@@ -202,20 +203,28 @@ function kidRow(t: Thread, k: number, parentAt: number, { epoch, offset, scoreOf
 }
 
 // ---- The passages ----------------------------------------------------------------------------
-// A word mesh's passages arrive after its rows are drawn, and a row stands taller by a line once
-// its own is in. They are kept here, by the words they answer, so the rows' heights and the rows
-// themselves read the same ones; `edition` goes up with each arrival and is how the view asks again.
+// Why a row is here (`passages`, lib/sift.ts) is asked about the rows near the screen and arrives
+// after they are drawn; a row stands taller by a line once its own is in. They are kept here, by
+// what they are of, so the rows' heights and the rows themselves read the same ones; `edition`
+// goes up when some arrive and is how the view asks for its rows again.
 
 const NO_PASSAGES: ReadonlyMap<string, Quote> = new Map();
-let kept: { words: string; of: ReadonlyMap<string, Quote> } = { words: '', of: NO_PASSAGES };
+/** The last few words' and meanings', the newest last: a draft's are looked at again when it is stood up. */
+const passages = new Map<string, Map<string, Quote>>();
+const REMEMBERED = 6;
 let edition = 0;
 
-/** Keep the passages found for some words; answers their edition. */
-export function keepPassages(words: string, found: readonly Quote[]): number {
-  kept = { words, of: new Map(found.filter((q) => q.hit !== '' || q.before !== '').map((q) => [q.id, q])) };
+/** Keep the passages found for what is sought; answers the edition of all there are. */
+export function keepPassages(sought: string, found: readonly Quote[]): number {
+  let of = passages.get(sought);
+  const fresh = found.filter((q) => (q.hit !== '' || q.before !== '') && !of?.has(q.id));
+  if (fresh.length === 0) return edition;
+  if (!of) passages.set(sought, of = new Map());
+  for (const q of fresh) of.set(q.id, q);
+  if (passages.size > REMEMBERED) passages.delete(passages.keys().next().value!);
   return ++edition;
 }
-const passagesFor = (words: string) => (words !== '' && kept.words === words ? kept.of : NO_PASSAGES);
+const passagesFor = (sought: string) => passages.get(sought) ?? NO_PASSAGES;
 
 // ---- The list, laid --------------------------------------------------------------------------
 
@@ -231,8 +240,8 @@ export interface Laying {
   /** The conversation being read, or ''; and the one the reading began with. */
   openId: string;
   began: string;
-  /** The words of the word mesh that stands, or ''. */
-  words: string;
+  /** The word or meaning the rows' passages are of, or ''. */
+  sought: string;
   epoch: number;
   offset: number;
   /** The window's width, and the height of the box the list scrolls in. */
@@ -251,6 +260,8 @@ interface Listing extends Laying {
   gutter: boolean;
   /** Every row's top and, last, the list's height; read again when passages arrive. */
   tops: { edition: number; at: Float64Array };
+  /** The last scroll it was asked about, and how far its rows have gone down since that was read. */
+  read: { y: number; since: number };
   /** The rows made so far, for the passages in `tops`. */
   made: Map<number, Row>;
 }
@@ -294,7 +305,7 @@ export function layList(threads: readonly Thread[], laying: Laying): Laid {
     thread[i] = n; kid[i++] = -1;
     if (t.kids.length > 0 && open(t)) for (let k = 0; k < t.kids.length; k++) { thread[i] = n; kid[i++] = k; }
   });
-  const list: Listing = { ...laying, seq: nextSeq++, threads, thread, kid, gutter, tops: { edition: -1, at: new Float64Array(0) }, made: new Map() };
+  const list: Listing = { ...laying, seq: nextSeq++, threads, thread, kid, gutter, tops: { edition: -1, at: new Float64Array(0) }, read: { y: 0, since: 0 }, made: new Map() };
   listings.push(list);
   if (listings.length > KEEP) listings.shift();
 
@@ -320,10 +331,10 @@ const listOf = (seq: number) => listings.find((l) => l.seq === seq);
 const conversationAt = (list: Listing, i: number) => { const t = list.threads[list.thread[i]!]!, k = list.kid[i]!; return k < 0 ? t.head : t.kids[k]!; };
 
 /** How tall a conversation's row stands in the pan, for the passages that are in. */
-function panHeight({ wide, width, epoch, offset, words }: Laying, gutter: boolean): (c: Conversation) => number {
-  const passages = passagesFor(words);
-  if (wide) return (c) => ROW.dense + (passages.has(c.id) ? ROW.passage : 0);
-  return (c) => narrowRow(c, width, gutter, epoch, offset) + (passages.has(c.id) ? ROW.passageNarrow : 0);
+function panHeight({ wide, width, epoch, offset, sought }: Laying, gutter: boolean): (c: Conversation) => number {
+  const of = passagesFor(sought);
+  if (wide) return (c) => ROW.dense + (of.has(c.id) ? ROW.passage : 0);
+  return (c) => narrowRow(c, width, gutter, epoch, offset) + (of.has(c.id) ? ROW.passageNarrow : 0);
 }
 
 /** Every row's top, for the passages that are in. */
@@ -342,7 +353,7 @@ function rowOf(list: Listing, i: number): Row {
     const t = list.threads[list.thread[i]!]!, k = list.kid[i]!;
     row = k < 0 ? headRow(t, list.kid[i + 1] === 0, list) : kidRow(t, k, i - 1 - k, list);
     row.at = i;
-    const quote = list.kind === 'rail' ? undefined : passagesFor(list.words).get(row.id);
+    const quote = list.kind === 'rail' ? undefined : passagesFor(list.sought).get(row.id);
     if (quote) { row.before = quote.before; row.hit = quote.hit; row.after = quote.after; }
     list.made.set(i, row);
   }
@@ -357,6 +368,23 @@ function rowAt(tops: Float64Array, y: number): number {
 }
 
 /**
+ * The rows near the screen, for a list scrolled to `y`, or round row `seek` when a key asked for one (-1: none).
+ * `y` was read before the passages that have come since, and a page of them may be more than a screen: the rows
+ * that stood there are the ones answered, and the page's module scrolls after them.
+ */
+function windowOf(list: Listing, y: number, seek: number): { from: number; to: number } {
+  const was = list.tops.at, tops = topsOf(list), n = list.thread.length, sought = seek >= 0 && seek < n;
+  if (list.kind === 'whole') return { from: 0, to: n };
+  let since = list.read.y === y ? list.read.since : 0;
+  if (was !== tops && was.length > 0) { const r = rowAt(was, y + since); since += tops[r]! - was[r]!; }
+  list.read = { y, since };
+  y += since;
+  const top = sought ? tops[seek]! - list.port : Math.min(y, Math.max(0, tops[n]! - list.port));
+  const foot = sought ? tops[seek + 1]! + list.port : top + ROW.step + list.port;
+  return { from: Math.min(n - 1, rowAt(tops, Math.max(0, top - ROW.over))), to: Math.min(n, rowAt(tops, foot + ROW.over) + 1) };
+}
+
+/**
  * The rows to mount, with the height of what is above and below them. `y` is how far the list is
  * scrolled, to the last ROW.step of it, so a scroll changes the answer a few times a screen and
  * not every frame; ROW.over more are laid each side, so a step's rows are there before they show.
@@ -364,26 +392,35 @@ function rowAt(tops: Float64Array, y: number): number {
  * instead, a screen either way, and the view scrolls to it. `hold` is the selected row, which
  * stays mounted wherever the list is scrolled to, because it may have the focus: when it is out
  * of the answer it is laid beside it, off the screen, and the empty box there is shorter by it.
+ * `laid` says which list this is and how far down it each row stands, for the page's module, which
+ * keeps the row under the hand where it is when passages arrive above it (modules/web/list.js).
  */
 export const listRows: Sources['listRows'] = ([seq, , y, hold, seek]): List => {
   const list = listOf(seq);
-  if (!list || list.thread.length === 0) return { from: 0, to: 0, above: 0, below: 0, rows: [] };
-  const n = list.thread.length, tops = topsOf(list), total = tops[n]!;
-  let from = 0, to = n;
-  if (list.kind !== 'whole') {
-    const sought = seek >= 0 && seek < n;
-    const top = sought ? tops[seek]! - list.port : Math.min(y, Math.max(0, total - list.port));
-    const foot = sought ? tops[seek + 1]! + list.port : top + ROW.step + list.port;
-    from = Math.min(n - 1, rowAt(tops, Math.max(0, top - ROW.over)));
-    to = Math.min(n, rowAt(tops, foot + ROW.over) + 1);
-  }
+  if (!list || list.thread.length === 0) return { from: 0, to: 0, above: 0, below: 0, laid: '', rows: [] };
+  const { from, to } = windowOf(list, y, seek), n = list.thread.length, tops = topsOf(list);
   const rows: Row[] = [];
   for (let i = from; i < to; i++) rows.push(rowOf(list, i));
-  let above = tops[from]!, below = total - tops[to]!;
+  let above = tops[from]!, below = tops[n]! - tops[to]!;
   if (hold >= 0 && hold < from) { rows.unshift(rowOf(list, hold)); above -= tops[hold + 1]! - tops[hold]!; }
   if (hold >= to && hold < n) { rows.push(rowOf(list, hold)); below -= tops[hold + 1]! - tops[hold]!; }
-  return { from, to, above, below, rows };
+  return { from, to, above, below, laid: [seq, ...rows.map((r) => tops[r.at]!)].join(' '), rows };
 };
+
+/**
+ * The conversations whose passages the rows near the screen want, a whole page of them at a time, so
+ * a scroll asks once every PAGE rows. None for the side list, which shows no passage; a parent a mesh
+ * holds back was not found by the words, so it is not asked about.
+ */
+export function idsRound(seq: number, y: number, seek: number): string[] {
+  const list = listOf(seq);
+  if (!list || list.kind === 'rail' || list.thread.length === 0) return [];
+  const { from, to } = windowOf(list, y, seek), ids: string[] = [];
+  for (let i = Math.floor(from / PAGE) * PAGE; i < Math.min(list.thread.length, Math.ceil(to / PAGE) * PAGE); i++) {
+    if (list.kid[i]! >= 0 || !list.threads[list.thread[i]!]!.ghost) ids.push(conversationAt(list, i).id);
+  }
+  return ids;
+}
 
 /** The row a conversation is on (its folded thread's, when it is folded away), or -1: a grain pressed in the field is found in the list by it. */
 export const listRowWith: Sources['listRowWith'] = ([seq, id]) => {

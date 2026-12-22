@@ -1,18 +1,161 @@
-// The page's own module: what Contract cannot write on a node (Exact's hatches, docs/reference.md
-// "A node marked `hatch`"). One word, `places`.
+// The page module: what only the page can do. For a conversation, the two things below; for the list, `list.js`.
 //
-// The list mounts about forty rows of twenty thousand (lib/list.ts), so a screen reader that counted
-// what is mounted would say "3 of 40". ARIA's answer is `aria-posinset` and `aria-setsize` on each
-// row, and Contract carries neither, so they are written here: the list's node says how many rows
-// there are (`data-rows`) and which are laid (`data-laid`, whose change is what calls this), and
-// each row its own place (`data-at`, from 0).
-export const abi = 1;
+// 1. Mark the words a search found, inside rendered Markdown, code and links alike. `reader-flow` carries
+//    `hatch="words"`: `data-words` is the words (JSON), `data-seek` names the match to go to (a new value goes
+//    there), and what matched below it carries `data-moment`, `on` or, for the one you are at, `now`. The marks
+//    are CSS highlights: they paint over the text and change no node, so a code block stays a code block, a link
+//    stays a link, and nothing is laid out again.
+// 2. Write the clipboard and say whether it was written: a page served over plain HTTP on a LAN address has no
+//    `navigator.clipboard`, and Exact's `copyText` is silent there.
+
+import { places } from './list.js';
+import { found } from './words.js';
+
+/** Copied from `app.tamber` (a highlight cannot name a token); `tests/words.test.ts` holds them equal. */
+export const INK = {
+  'kept.wash': 'light-dark(#e8dfc5, #2a2715)',
+  kept: 'light-dark(#ad7408, #f4be42)',
+  'kept.ink': 'light-dark(#7d5402, #f4be42)',
+  page: 'light-dark(#e3e5df, #0b1421)',
+};
+const STYLE = `
+::highlight(found) { background-color: ${INK['kept.wash']}; text-decoration: underline 2px ${INK.kept}; }
+::highlight(found-now) { background-color: ${INK['kept.ink']}; color: ${INK.page}; }`;
+/** More marks than this in the turns on the page say nothing more, and each is painted. */
+const MOST = 3000;
+/** How long a match is waited for, and how long after it is there its place is held while the text above it is still being laid out. */
+const AWAIT = 8000, HOLD = 1200;
+const INLINE = new Set(['SPAN', 'A']);
+
+/** The moment's text, a line break wherever two runs are not side by side, and where each text node starts in it. */
+function textOf(moment) {
+  const walk = document.createTreeWalker(moment, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT);
+  const nodes = [], starts = [];
+  let text = '';
+  for (let n = walk.nextNode(); n; n = walk.nextNode()) {
+    if (n.nodeType === Node.TEXT_NODE) { nodes.push(n); starts.push(text.length); text += n.data; }
+    else if (!INLINE.has(n.tagName) || n.style.display === 'block') text += '\n';
+  }
+  return { text, nodes, starts };
+}
+
+function rangesIn(moment, words) {
+  const { text, nodes, starts } = textOf(moment);
+  let at = 0;
+  const point = (offset, end) => {
+    while (at + 1 < nodes.length && starts[at + 1] < offset + (end ? 0 : 1)) at += 1;
+    return [nodes[at], Math.min(offset - starts[at], nodes[at].length)];
+  };
+  return found(text, words).map(([from, to]) => {
+    const range = new Range();
+    range.setStart(...point(from, false));
+    range.setEnd(...point(to, true));
+    return range;
+  });
+}
+
+let reader = null;
+
+function begin(root) {
+  const state = { root, words: [], said: '', seek: '', left: null, until: 0, due: 0 };
+  const paint = () => {
+    state.due = 0;
+    if (typeof Highlight !== 'function') return;
+    const every = [], now = [];
+    if (state.words.length > 0) {
+      for (const moment of root.querySelectorAll('[data-moment="on"], [data-moment="now"]')) {
+        if (every.length + now.length >= MOST) break;
+        (moment.dataset.moment === 'now' ? now : every).push(...rangesIn(moment, state.words));
+      }
+    }
+    CSS.highlights.set('found', new Highlight(...every));
+    CSS.highlights.set('found-now', new Highlight(...now));
+    root.dataset.marks = String(every.length + now.length);
+    if (state.until > performance.now()) settle(now[0]);
+  };
+  // A call's output scrolls in a box of its own: the match comes into that box before the page goes to it.
+  const uncover = (range) => {
+    for (let e = range.startContainer.parentElement; e && e !== root; e = e.parentElement) {
+      if (e.scrollHeight <= e.clientHeight + 1 || getComputedStyle(e).overflowY === 'visible') continue;
+      const box = e.getBoundingClientRect(), mark = range.getBoundingClientRect();
+      if (mark.top < box.top || mark.bottom > box.bottom) e.scrollTop += mark.top - box.top - e.clientHeight / 3;
+    }
+  };
+  // The turn at the top of the reader; when its match lies further down than the window, the match a third down.
+  const settle = (range) => {
+    const moment = root.querySelector('[data-moment="now"]');
+    const turn = moment?.closest('[id^="turn-"]');
+    const scroller = root.parentElement;
+    if (!turn || !scroller) return;
+    if (moment !== state.left) { state.left = moment; state.until = Math.min(state.until, performance.now() + HOLD); }
+    if (range) uncover(range);
+    const view = scroller.getBoundingClientRect();
+    const mark = (range ?? moment).getBoundingClientRect(), top = turn.getBoundingClientRect().top;
+    const head = 18, foot = 56;
+    const fits = mark.top - top + Math.min(mark.height, 40) < view.height - head - foot;
+    scroller.scrollTop += fits ? top - view.top - head : mark.top - view.top - view.height / 3;
+  };
+  const ask = () => { state.due ||= requestAnimationFrame(paint); };
+  const let_go = () => { state.until = 0; };
+  const watch = new MutationObserver(ask);
+  watch.observe(root, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ['data-moment'] });
+  const acts = ['wheel', 'pointerdown', 'keydown', 'touchstart'];
+  for (const act of acts) window.addEventListener(act, let_go, { capture: true, passive: true });
+  return {
+    root,
+    read(data) {
+      if (data.words !== state.said) { state.said = data.words; state.words = JSON.parse(data.words || '[]'); }
+      if (data.seek !== state.seek) {
+        state.seek = data.seek;
+        // The match left is still the one marked until the next one's turn is here.
+        state.left = root.querySelector('[data-moment="now"]');
+        if (data.seek) state.until = performance.now() + AWAIT;
+      }
+      ask();
+    },
+    end() {
+      watch.disconnect();
+      cancelAnimationFrame(state.due);
+      for (const act of acts) window.removeEventListener(act, let_go, { capture: true });
+      if (typeof Highlight === 'function') { CSS.highlights.delete('found'); CSS.highlights.delete('found-now'); }
+    },
+  };
+}
 
 export function element(e) {
-  if (e.hatch !== 'places') return;
-  for (const row of e.element.children) {
-    if (row.dataset.at === undefined) continue;
-    row.setAttribute('aria-posinset', String(Number(row.dataset.at) + 1));
-    row.setAttribute('aria-setsize', e.data.rows);
+  if (e.hatch === 'places') places(e);
+  if (e.hatch !== 'words') return;
+  if (reader?.root !== e.element) {
+    if (!document.getElementById('found-style')) document.head.append(Object.assign(document.createElement('style'), { id: 'found-style', textContent: STYLE }));
+    reader?.end();
+    reader = begin(e.element);
   }
+  reader.read(e.data);
+}
+
+export function elementEnded(e) {
+  if (reader?.root !== e.element) return;
+  reader.end();
+  reader = null;
+}
+
+async function write(text) {
+  try {
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch { /* no clipboard on this address, or it was refused: the older way */ }
+  const had = document.activeElement;
+  const area = Object.assign(document.createElement('textarea'), { value: text, readOnly: true });
+  area.style.cssText = 'position:fixed;top:0;left:0;opacity:0';
+  document.body.append(area);
+  area.select();
+  let done = false;
+  try { done = document.execCommand('copy'); } catch { /* the view shows the text to copy by hand */ }
+  area.remove();
+  had?.focus?.({ preventScroll: true });
+  return done;
+}
+
+export async function later(request) {
+  return { copied: typeof request?.copy === 'string' && await write(request.copy) };
 }
