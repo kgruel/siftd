@@ -146,6 +146,8 @@ def _cap_summary(vault: Vault, results: list[capture_vault.CaptureResult]) -> di
 def _run_rebuild(
     ctx: CallContext, *, atlas: bool, include_legacy: bool, default_owner: str | None, incremental: bool = False
 ) -> tuple[dict[str, Any], tuple[Remainder, ...]]:
+    if (ctx.vault_dir / "vault.json").is_file():
+        capture_vault.spread_erasures(Vault(ctx.vault_dir, _vault_device(ctx.device)))
     remainders: tuple[Remainder, ...] = ()
     embedder: Embedder | None = None
     try:
