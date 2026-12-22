@@ -22,7 +22,7 @@
 #   UI_MODE=exact (homelab): builds ui/ into /opt/siftd-ui using the pre-warmed
 #                            exact-builder image (enable with serve.ui_dir = "/opt/siftd-ui").
 ARG UI_MODE=none
-ARG EXACT_BUILDER=registry.gruel.network/gruel/gruel.network/exact-builder:bb94e796
+ARG EXACT_BUILDER=registry.gruel.network/infra/gruel.network/exact-builder:bb94e796
 
 # ---- ui-builder (optional) -------------------------------------------------
 FROM python:3.13-slim AS ui-none
