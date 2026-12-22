@@ -58,8 +58,8 @@ group('the ghosts go where the catch would', () => {
           const i = g.i[q]!, to = goes(i), x = g.bx[q]!, at = here.all[i]!.at;
           if (g.to[q] !== to) throw new Error(`${where.join(' ')}: ${i} is drawn to ${g.to[q]}, and would go to ${to}`);
           if (to >= 0) { const b = t.bays[to]!; expect(x >= b.x0 - 1 && x <= b.x1 + 1).toBe(true); continue; }
-          const spot = key ? now.bins.find((b) => x >= b.x && x <= b.x + b.w)?.token : at < t.clock!.t0 ? 'earlier' : at > t.clock!.t1 ? 'later' : 'in';
-          if (key) { const own = `${arrange}:${here.all[i]![key]}`; expect([...where, i, spot]).toEqual([...where, i, now.bins.some((b) => b.token === own) ? own : '+new']); expect(bins.some((b) => b.token === own)).toBe(true); } else expect([...where, i, x < t.clock!.x0 ? 'earlier' : x > t.clock!.x1 ? 'later' : 'in']).toEqual([...where, i, spot]);
+          const spot = key ? now.bins.find((b) => x >= b.x && x <= b.x + b.w)?.token ?? 'none' : at < t.clock!.t0 ? 'earlier' : at > t.clock!.t1 ? 'later' : 'in';
+          if (key) { const own = `${arrange}:${here.all[i]![key]}`; expect([...where, `${i}`, spot]).toEqual([...where, `${i}`, now.bins.some((b) => b.token === own) ? own : '+new']); expect(bins.some((b) => b.token === own)).toBe(true); } else expect([...where, `${i}`, x < t.clock!.x0 ? 'earlier' : x > t.clock!.x1 ? 'later' : 'in']).toEqual([...where, `${i}`, spot]);
         }
         const button = [...now.meshes[m]!.liftNote.matchAll(/(\d+) to /g)].map((x) => Number(x[1]));
         expect([...where, ...ghostCounts(g).map((c) => c.n)]).toEqual([...where, ...button]);

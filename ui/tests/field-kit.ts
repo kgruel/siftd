@@ -66,7 +66,7 @@ export function holding(items: Item[], sizes: readonly number[], over: Partial<T
 
 /** A sift as the page asks for it. */
 export const sieve = async (o: { stack?: string; draft?: string; arrange?: string; width?: number; open?: string } = {}): Promise<Awaited<ReturnType<typeof sift>>> =>
-  sift([o.stack ?? '', o.draft ?? '', '', o.arrange ?? 'when', o.open ?? '', '', o.width ?? 1440, 900, 0, '', '', NOW], {} as never, {} as never);
+  sift([o.stack ?? '', o.draft ?? '', '', o.arrange ?? 'when', o.open ?? '', '', o.width ?? 1440, 900, 0, '', '', NOW, ''], {} as never, {} as never);
 /** What `conv` takes to give a conversation its title. */
 export const titled = (text: string) => ({ opening: text });
 /** A conversation as the table reads it. */
