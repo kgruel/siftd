@@ -8,8 +8,14 @@ Every conversation-data route enters through :func:`siftd.serve.auth.owner_filte
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import logging
+import struct
+import threading
+import zlib
+from collections import OrderedDict
+from datetime import date
 from pathlib import Path
 from typing import Any
 
@@ -17,16 +23,21 @@ from litestar import Request, get, post
 from litestar.exceptions import PermissionDeniedException
 from litestar.params import Parameter
 from litestar.response import Response
+from litestar.serialization import encode_json
 
+from siftd import __version__
 from siftd.index import SearchEmbedder
 from siftd.index import query as idx_query
 from siftd.index import tagmut as idx_tagmut
+from siftd.index.columns import COLUMNS_VERSION, encode_columns
 from siftd.serve.auth import Access, actor_identity, owner_filter
 
 _log = logging.getLogger("siftd.serve")
 
 _VALID_OMIT = frozenset({"token_coverage"})
 _VALID_FIELDS = frozenset({"id"})
+_VALID_SHAPES = frozenset({"rows", "columns"})
+_EVERY_VISIBLE = frozenset({"opening", "harness", "lineage", "timing", "economy"})
 _VALID_KIN = frozenset({"include", "flag", "exclude"})
 _VALID_SEARCH_MODES = frozenset({"auto", "fts", "semantic", "hybrid"})
 _VALID_SEARCH_VIEWS = frozenset({"conversations", "chunks"})
@@ -71,10 +82,77 @@ def health_route(index_path: Path, auth_config: dict[str, Any] | None) -> dict[s
     return body
 
 
+def _gzip(body: bytes, ids: int) -> bytes:
+    """``body`` gzipped, its first ``ids`` bytes only coded and not searched for repeats.
+
+    Ids are random letters, a quarter of the answer. The search finds chance repeats in them, which cost more than
+    they save (17 kB of 1.2 MB, and a sixth of the time).
+    """
+    head = zlib.compressobj(5, zlib.DEFLATED, -zlib.MAX_WBITS, strategy=zlib.Z_HUFFMAN_ONLY)
+    rest = zlib.compressobj(5, zlib.DEFLATED, -zlib.MAX_WBITS)
+    return b"".join(
+        [
+            b"\x1f\x8b\x08\x00\x00\x00\x00\x00\x00\xff",
+            head.compress(body[:ids]),
+            head.flush(zlib.Z_SYNC_FLUSH),
+            rest.compress(body[ids:]),
+            rest.flush(),
+            struct.pack("<LL", zlib.crc32(body), len(body) & 0xFFFFFFFF),
+        ]
+    )
+
+
+class KeptColumns:
+    """The last ``shape=columns`` answer for each query, encoded and gzipped, while the index stands as it did.
+
+    A page asks for the whole archive when it opens and every few seconds after. An answer's tag names everything it
+    is made of (the index file's state, the owner filter and the query, the encoding), so an ask that carries the
+    tag back is answered 304 from the file's ``stat`` alone, and any other ask for the same thing gets the same bytes.
+    """
+
+    def __init__(self, size: int = 8) -> None:
+        self._size = size
+        self._door = threading.Lock()
+        self._kept: OrderedDict[str, tuple[threading.Lock, dict[str, bytes]]] = OrderedDict()
+
+    def answer(self, request: Request, index_path: Path, query: dict[str, Any]) -> Response:
+        name = json.dumps(query, sort_keys=True)
+        # A relative `since` ("7d") is another query tomorrow.
+        today = date.today().isoformat() if query["since"] or query["before"] else ""
+        gzipped = "gzip" in request.headers.get("accept-encoding", "")
+        made_of = [idx_query.index_identity(index_path), name, today, COLUMNS_VERSION, __version__, gzipped]
+        tag = f'"{hashlib.sha256(json.dumps(made_of).encode()).hexdigest()[:32]}"'
+        # `private, no-cache`: a browser may keep it and must ask before each use. The owner is in the tag, so a copy
+        # kept under one sign-in is never confirmed for another; `Vary` keeps the two copies apart as well.
+        headers = {"ETag": tag, "Cache-Control": "private, no-cache", "Vary": "Authorization, Accept-Encoding"}
+        held = (t.strip().removeprefix("W/") for t in request.headers.get("if-none-match", "").split(","))
+        if tag in held:
+            return Response(content=None, status_code=304, headers=headers)
+        with self._door:
+            making, kept = self._kept.setdefault(name, (threading.Lock(), {}))
+            self._kept.move_to_end(name)
+            if len(self._kept) > self._size:
+                self._kept.popitem(last=False)
+        with making:  # Two pages that open together share one reading of the archive.
+            if (body := kept.get(tag)) is None:
+                rows = idx_query.list_conversations(
+                    index_path, visible=_EVERY_VISIBLE, omit=frozenset({"token_coverage"}), **query
+                )["conversations"]
+                body = encode_json(encode_columns(rows))
+                if gzipped:
+                    body = _gzip(body, body.find(b',"title":'))
+                kept.clear()
+                kept[tag] = body
+        if gzipped:
+            headers["Content-Encoding"] = "gzip"
+        return Response(content=body, headers=headers, media_type="application/json")
+
+
 @get("/api/v1/conversations", sync_to_thread=True)
 def conversations_route(
     request: Request,
     index_path: Path,
+    kept_columns: KeptColumns,
     n: int = Parameter(query="n", default=50),
     workspace: str | None = Parameter(query="workspace", default=None),
     model: str | None = Parameter(query="model", default=None),
@@ -86,6 +164,7 @@ def conversations_route(
     visible: str | None = Parameter(query="visible", default=None),
     omit: str | None = Parameter(query="omit", default=None),
     fields: str | None = Parameter(query="fields", default=None),
+    shape: str = Parameter(query="shape", default="rows"),
     requested_owner: str | None = Parameter(query="owner", default=None),
 ) -> dict[str, Any] | Response:
     owner = owner_filter(request, Access.READ, requested_owner)
@@ -96,20 +175,25 @@ def conversations_route(
         return _err(f"omit must be 'token_coverage', got {omit!r}")
     if fields_set - _VALID_FIELDS:
         return _err(f"fields must be 'id', got {fields!r}")
+    if shape not in _VALID_SHAPES:
+        return _err(f"shape must be 'rows' or 'columns', got {shape!r}")
+    query: dict[str, Any] = {
+        "owner": owner,
+        "n": n,
+        "workspace": workspace,
+        "model": model,
+        "harness": harness,
+        "tag": tag,
+        "since": since,
+        "before": before,
+        "search": search,
+    }
+    if shape == "columns":
+        if visible or omit or fields:
+            return _err("shape=columns answers every column: it takes no visible, omit or fields")
+        return kept_columns.answer(request, index_path, query)
     return idx_query.list_conversations(
-        index_path,
-        owner=owner,
-        n=n,
-        workspace=workspace,
-        model=model,
-        harness=harness,
-        tag=tag,
-        since=since,
-        before=before,
-        search=search,
-        visible=_csv_set(visible),
-        omit=omit_set,
-        fields=fields_set,
+        index_path, visible=_csv_set(visible), omit=omit_set, fields=fields_set, **query
     )
 
 

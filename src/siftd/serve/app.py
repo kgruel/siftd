@@ -14,7 +14,8 @@ from litestar.config.compression import CompressionConfig
 from litestar.datastructures import MutableScopeHeaders
 from litestar.di import Provide
 from litestar.enums import ScopeType
-from litestar.middleware import ASGIMiddleware
+from litestar.middleware import ASGIMiddleware, DefineMiddleware
+from litestar.middleware.compression import CompressionMiddleware
 from litestar.response import Response
 from litestar.static_files import create_static_files_router
 
@@ -24,6 +25,7 @@ from siftd.paths import annotations_dir as default_annotations_dir
 from siftd.paths import vectors_dir as default_vectors_dir
 from siftd.serve.auth import create_auth_middleware, validate_auth_config
 from siftd.serve.routes import (
+    KeptColumns,
     atlas_route,
     auth_config_route,
     conversation_detail_route,
@@ -114,6 +116,25 @@ class _SecurityHeadersMiddleware(ASGIMiddleware):
         await next_app(scope, receive, send_with_headers)
 
 
+class _CompressOnce(CompressionMiddleware):
+    """Gzip what goes out plain. An answer that comes with a coding of its own (``KeptColumns``) passes as it is.
+
+    Installed as middleware of the app's own: ``Litestar(compression_config=...)`` ignores ``middleware_class``.
+    """
+
+    def create_compression_send_wrapper(self, send: Any, compression_encoding: Any, scope: Any) -> Any:
+        compress = super().create_compression_send_wrapper(send, compression_encoding, scope)
+        coded = False
+
+        async def send_wrapper(message: Any) -> None:
+            nonlocal coded
+            if message["type"] == "http.response.start":
+                coded = "content-encoding" in MutableScopeHeaders.from_message(message)
+            await (send if coded else compress)(message)
+
+        return send_wrapper
+
+
 def create_app(
     *,
     index_path: Path,
@@ -133,7 +154,10 @@ def create_app(
     resolved_device = device if device is not None else device_name(path=config_path)
     search_embedder = SearchEmbedder(config_path)
 
-    middleware: list[Any] = [_SecurityHeadersMiddleware(csp=_build_csp(auth_config, allow_wasm=ui_dir is not None))]
+    middleware: list[Any] = [
+        _SecurityHeadersMiddleware(csp=_build_csp(auth_config, allow_wasm=ui_dir is not None)),
+        DefineMiddleware(_CompressOnce, config=CompressionConfig(backend="gzip", gzip_compress_level=1)),
+    ]
     if auth_config:
         validate_auth_config(auth_config)
         middleware.append(create_auth_middleware(auth_config))
@@ -170,7 +194,7 @@ def create_app(
             "device": Provide(_const(resolved_device)),
             "auth_config": Provide(_const(auth_config)),
             "search_embedder": Provide(_const(search_embedder)),
+            "kept_columns": Provide(_const(KeptColumns())),
         },
         middleware=middleware,
-        compression_config=CompressionConfig(backend="gzip", gzip_compress_level=1),
     )

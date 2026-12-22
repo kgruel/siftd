@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import sqlite3
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any, Literal
 
@@ -30,7 +31,7 @@ from siftd.index._query_stats import (
     build_workspace_detail,
     build_workspaces_list,
 )
-from siftd.index._rules import parse_date_bound
+from siftd.index._rules import conversation_title, parse_date_bound
 from siftd.index.schema import INDEX_SCHEMA_VERSION, read_schema_version
 
 __all__ = [
@@ -46,6 +47,7 @@ __all__ = [
     "get_stats",
     "get_stats_economy",
     "get_workspace_detail",
+    "index_identity",
     "list_conversations",
     "list_tags",
     "list_workspaces",
@@ -126,6 +128,19 @@ def _build_session_filters(
     return clauses, params
 
 
+# Past this many rows, a side table is read whole and its other sessions' rows dropped here: 21,000 ids through
+# ``json_each`` cost more than the few rows they save.
+_READ_WHOLE = 2000
+
+_CATALOG = (
+    "s.id, s.workspace_path, s.model, s.started_at, s.prompts, s.responses, s.total_tokens, s.preamble, s.opening, "
+    "s.harness, s.agent_type, s.agent_description, s.ended_at, s.branch, s.error_count, s.input_tokens, "
+    "s.output_tokens, s.cache_read_tokens, s.cache_write_tokens, s.cache_write_5m, s.cache_write_1h, "
+    "s.reasoning_tokens, e.cost, e.cost_uncached_input, e.cost_cache_read, e.cost_cache_write, e.cost_output, "
+    "e.cache_dividend"
+)
+
+
 def _list_conversations_conn(
     conn: sqlite3.Connection,
     *,
@@ -164,60 +179,52 @@ def _list_conversations_conn(
         params.append(json.dumps(sorted(matched)))
 
     where, limit_sql = (f" WHERE {' AND '.join(clauses)}" if clauses else ""), (f" LIMIT {int(n)}" if n > 0 else "")
+    # Plain tuples: a list of the whole archive reads half a million values, and ``sqlite3.Row`` finds each by name.
+    cur = conn.cursor()
+    cur.row_factory = None
     if "id" in fields:
         return [
-            {"id": str(r["id"])}
-            for r in conn.execute(
+            {"id": sid}
+            for (sid,) in cur.execute(
                 f"SELECT s.id FROM sessions s{where} ORDER BY s.started_at DESC, s.id ASC{limit_sql}", params
             )
         ]
-    rows = conn.execute(
+    rows = cur.execute(
         (
-            "SELECT s.*, e.cost, e.cost_uncached_input, e.cost_cache_read, e.cost_cache_write, e.cost_output, "
-            f"e.cache_dividend FROM sessions s LEFT JOIN session_economy e ON e.session_id = s.id{where} ORDER BY "
-            f"s.started_at DESC, s.id ASC{limit_sql}"
+            f"SELECT {_CATALOG} FROM sessions s LEFT JOIN session_economy e ON e.session_id = s.id{where} "
+            f"ORDER BY s.started_at DESC, s.id ASC{limit_sql}"
         ),
         params,
     ).fetchall()
     if not rows:
         return []
 
-    ids_json = json.dumps([str(r["id"]) for r in rows])
-    tags_by_sid: dict[str, list[str]] = {}
-    for tr in conn.execute(
-        (
-            "SELECT session_id, tag FROM session_tags WHERE session_id IN (SELECT value FROM json_each(?)) ORDER BY "
-            "session_id, tag"
-        ),
-        (ids_json,),
-    ):
-        tags_by_sid.setdefault(str(tr["session_id"]), []).append(str(tr["tag"]))
-    owner_by_sid = {
-        str(r["session_id"]): str(r["owner"])
-        for r in conn.execute(
-            (
-                "SELECT session_id, MIN(owner) AS owner FROM session_owners WHERE session_id IN (SELECT value FROM "
-                "json_each(?)) GROUP BY session_id"
-            ),
-            (ids_json,),
+    everything = not clauses and not limit_sql
+    ids = {r[0] for r in rows}
+    ids_json = "" if len(ids) > _READ_WHOLE else json.dumps(sorted(ids))
+
+    def beside(select: str, table: str, *, where: str = "", tail: str = "") -> Iterator[tuple[Any, ...]]:
+        """``table``'s rows for the listed sessions; the first column of ``select`` is the session's id."""
+        tests = [t for t in (where, "" if not ids_json else "session_id IN (SELECT value FROM json_each(?))") if t]
+        found = cur.execute(
+            f"SELECT {select} FROM {table}{' WHERE ' + ' AND '.join(tests) if tests else ''}{tail}",
+            (ids_json,) if ids_json else (),
         )
-    }
+        return found if ids_json or everything else (r for r in found if r[0] in ids)
+
+    tags_by_sid: dict[str, list[str]] = {}
+    for sid, name in beside("session_id, tag", "session_tags", tail=" ORDER BY tag"):
+        tags_by_sid.setdefault(sid, []).append(name)
+    owner_by_sid = dict(beside("session_id, MIN(owner)", "session_owners", tail=" GROUP BY session_id"))
     cov_by_sid = (
         {
-            str(r["session_id"]): {
-                "responses": int(r["responses"]),
-                "with_input": int(r["with_input"]),
-                "with_output": int(r["with_output"]),
-                "with_tokens": int(r["with_tokens"]),
-            }
-            for r in conn.execute(
-                (
-                    "SELECT session_id, COUNT(*) AS responses, COUNT(input_tokens) AS with_input, "
-                    "COUNT(output_tokens) AS with_output, COUNT(COALESCE(input_tokens, output_tokens)) AS with_tokens "
-                    "FROM events WHERE kind = 'response' AND session_id IN (SELECT value FROM json_each(?)) GROUP BY "
-                    "session_id"
-                ),
-                (ids_json,),
+            sid: {"responses": resp, "with_input": w_in, "with_output": w_out, "with_tokens": w_any}
+            for sid, resp, w_in, w_out, w_any in beside(
+                "session_id, COUNT(*), COUNT(input_tokens), COUNT(output_tokens), "
+                "COUNT(COALESCE(input_tokens, output_tokens))",
+                "events",
+                where="kind = 'response'",
+                tail=" GROUP BY session_id",
             )
         }
         if "token_coverage" not in omit
@@ -228,128 +235,117 @@ def _list_conversations_conn(
     sub_parent: dict[str, str | None] = {}
     if "lineage" in visible:
         vis_set = (
-            {str(r[0]) for r in conn.execute("SELECT session_id FROM session_owners WHERE owner = ?", (owner,))}
+            {str(r[0]) for r in cur.execute("SELECT session_id FROM session_owners WHERE owner = ?", (owner,))}
             if owner is not None
             else None
         )
-        for lr in conn.execute(
-            (
-                "SELECT session_id, kind, parent_session_id FROM session_links WHERE session_id IN (SELECT value FROM "
-                "json_each(?)) ORDER BY session_id, (CASE WHEN kind = 'subagent' THEN 0 ELSE 1 END), kind"
-            ),
-            (ids_json,),
+        for sid, kind, pid in beside(
+            "session_id, kind, parent_session_id",
+            "session_links",
+            tail=" ORDER BY (CASE WHEN kind = 'subagent' THEN 0 ELSE 1 END), kind",
         ):
-            sid, pid = str(lr["session_id"]), lr["parent_session_id"]
             pid = None if (pid is not None and vis_set is not None and pid not in vis_set) else pid
-            links_by_sid.setdefault(sid, []).append({"kind": lr["kind"], "parent_id": pid})
-            if lr["kind"] in CONTAINMENT_KINDS and sid not in sub_parent:
+            links_by_sid.setdefault(sid, []).append({"kind": kind, "parent_id": pid})
+            if kind in CONTAINMENT_KINDS and sid not in sub_parent:
                 sub_parent[sid] = pid
 
-    tools_by_sid, errors_by_sid, tool_tags_by_sid = {}, {}, {}
+    tools_by_sid: dict[str, dict[str, int]] = {}
+    errors_by_sid: dict[str, dict[str, int]] = {}
+    tool_tags_by_sid: dict[str, dict[str, int]] = {}
     if "timing" in visible:
-        for tr in conn.execute(
-            (
-                "SELECT session_id, tool_name, call_count, error_count FROM session_tools WHERE session_id IN (SELECT "
-                "value FROM json_each(?)) ORDER BY session_id, call_count DESC, tool_name"
-            ),
-            (ids_json,),
+        for sid, name, calls, errors in beside(
+            "session_id, tool_name, call_count, error_count",
+            "session_tools",
+            tail=" ORDER BY call_count DESC, tool_name",
         ):
-            sid = str(tr["session_id"])
-            tools_by_sid.setdefault(sid, {})[str(tr["tool_name"])] = int(tr["call_count"])
-            if int(tr["error_count"]) > 0:
-                errors_by_sid.setdefault(sid, {})[str(tr["tool_name"])] = int(tr["error_count"])
-        for ttr in conn.execute(
-            (
-                "SELECT session_id, tag, call_count FROM session_tool_tags WHERE session_id IN (SELECT value FROM "
-                "json_each(?)) ORDER BY session_id, call_count DESC, tag"
-            ),
-            (ids_json,),
+            tools_by_sid.setdefault(sid, {})[name] = calls
+            if errors > 0:
+                errors_by_sid.setdefault(sid, {})[name] = errors
+        for sid, name, calls in beside(
+            "session_id, tag, call_count", "session_tool_tags", tail=" ORDER BY call_count DESC, tag"
         ):
-            tool_tags_by_sid.setdefault(str(ttr["session_id"]), {})[str(ttr["tag"])] = int(ttr["call_count"])
+            tool_tags_by_sid.setdefault(sid, {})[name] = calls
 
-    detail_present = (
-        {
-            str(r["session_id"]): set(str(r["value"]).split(","))
-            for r in conn.execute(
-                (
-                    "SELECT session_id, value FROM session_attributes WHERE key = 'detail_tokens_present' AND scope = "
-                    "'internal' AND session_id IN (SELECT value FROM json_each(?))"
-                ),
-                (ids_json,),
-            )
-        }
-        if "economy" in visible
-        else {}
-    )
+    attrs: dict[str, dict[str, str]] = {"custom_title": {}, "title": {}, "detail_tokens_present": {}}
+    if visible & {"opening", "economy"}:
+        for sid, key, value in beside(
+            "session_id, key, value",
+            "session_attributes",
+            where="((key IN ('custom_title', 'title') AND scope = '') OR (key = 'detail_tokens_present' AND scope = "
+            "'internal'))",
+        ):
+            attrs[key][sid] = value
+
+    counted = "token_coverage" not in omit
+    named, lineage, timing, economy = (v in visible for v in ("opening", "lineage", "timing", "economy"))
+    with_harness = "harness" in visible
     out: list[dict[str, Any]] = []
-    for r in rows:
-        sid = str(r["id"])
+    for (
+        sid, workspace_path, model_name, started, prompts, responses, total, preamble, opening,
+        harness_name, agent_type, agent_description, ended, branch, errors, tokens_in,
+        tokens_out, read, written, written_5m, written_1h,
+        reasoning, cost, cost_uncached, cost_read, cost_write, cost_output,
+        dividend,
+    ) in rows:  # fmt: skip
         item: dict[str, Any] = {
             "id": sid,
-            "workspace": r["workspace_path"],
-            "model": r["model"],
-            "started_at": r["started_at"],
-            "prompts": int(r["prompts"]),
-            "responses": int(r["responses"]),
-            "tokens": int(r["total_tokens"]),
-            "cost": r["cost"],
+            "workspace": workspace_path,
+            "model": model_name,
+            "started_at": started,
+            "prompts": prompts,
+            "responses": responses,
+            "tokens": total,
+            "cost": cost,
             "tags": tags_by_sid.get(sid, []),
-            **(
-                {
-                    "token_coverage": cov_by_sid.get(
-                        sid, {"responses": 0, "with_input": 0, "with_output": 0, "with_tokens": 0}
-                    )
-                }
-                if "token_coverage" not in omit
-                else {}
-            ),
-            **({"owner": owner_by_sid[sid]} if sid in owner_by_sid else {}),
-            **({"preamble": True} if r["preamble"] else {}),
-            **({"opening": r["opening"]} if ("opening" in visible and r["opening"]) else {}),
-            **({"harness": r["harness"]} if ("harness" in visible and r["harness"]) else {}),
         }
-        if "lineage" in visible:
-            item.update(
-                {
-                    k: v
-                    for k, v in (
-                        ("parent_id", sub_parent.get(sid)),
-                        ("agent_type", r["agent_type"]),
-                        ("agent_description", r["agent_description"]),
-                        ("links", links_by_sid.get(sid)),
-                    )
-                    if v is not None
-                }
+        if counted:
+            item["token_coverage"] = cov_by_sid.get(
+                sid, {"responses": 0, "with_input": 0, "with_output": 0, "with_tokens": 0}
             )
-        if "timing" in visible:
-            item.update(
-                {
-                    **{k: r[k] for k in ("ended_at", "branch") if r[k] is not None},
-                    "error_count": int(r["error_count"]),
-                    "tool_calls": tools_by_sid.get(sid, {}),
-                    "tool_errors": dict(sorted(errors_by_sid.get(sid, {}).items())),
-                    "tool_tags": tool_tags_by_sid.get(sid, {}),
-                }
+        if sid in owner_by_sid:
+            item["owner"] = owner_by_sid[sid]
+        if preamble:
+            item["preamble"] = True
+        if named:
+            if opening:
+                item["opening"] = opening
+            item["title"] = conversation_title(
+                attrs["custom_title"].get(sid), attrs["title"].get(sid), opening, agent_description
             )
-        if "economy" in visible:
-            pres = detail_present.get(sid, set())
-            c5, c1, reas = int(r["cache_write_5m"]), int(r["cache_write_1h"]), int(r["reasoning_tokens"])
-            item.update(
-                {
-                    "input_tokens": int(r["input_tokens"]),
-                    "cache_read_tokens": int(r["cache_read_tokens"]),
-                    "cache_creation_tokens": int(r["cache_write_tokens"]),
-                    "cache_creation_5m_tokens": c5 if (c5 > 0 or "cache_write_5m" in pres) else None,
-                    "cache_creation_1h_tokens": c1 if (c1 > 0 or "cache_write_1h" in pres) else None,
-                    "output_tokens": int(r["output_tokens"]),
-                    "reasoning_tokens": reas if (reas > 0 or "reasoning" in pres) else None,
-                    "cost_uncached_input": r["cost_uncached_input"],
-                    "cost_cache_read": r["cost_cache_read"],
-                    "cost_cache_write": r["cost_cache_write"],
-                    "cost_output": r["cost_output"],
-                    "cache_dividend": r["cache_dividend"],
-                }
-            )
+        if with_harness and harness_name:
+            item["harness"] = harness_name
+        if lineage:
+            if (parent := sub_parent.get(sid)) is not None:
+                item["parent_id"] = parent
+            if agent_type is not None:
+                item["agent_type"] = agent_type
+            if agent_description is not None:
+                item["agent_description"] = agent_description
+            if sid in links_by_sid:
+                item["links"] = links_by_sid[sid]
+        if timing:
+            if ended is not None:
+                item["ended_at"] = ended
+            if branch is not None:
+                item["branch"] = branch
+            item["error_count"] = errors
+            item["tool_calls"] = tools_by_sid.get(sid, {})
+            item["tool_errors"] = dict(sorted(errors_by_sid[sid].items())) if sid in errors_by_sid else {}
+            item["tool_tags"] = tool_tags_by_sid.get(sid, {})
+        if economy:
+            present = attrs["detail_tokens_present"].get(sid, "").split(",")
+            item["input_tokens"] = tokens_in
+            item["cache_read_tokens"] = read
+            item["cache_creation_tokens"] = written
+            item["cache_creation_5m_tokens"] = written_5m if written_5m > 0 or "cache_write_5m" in present else None
+            item["cache_creation_1h_tokens"] = written_1h if written_1h > 0 or "cache_write_1h" in present else None
+            item["output_tokens"] = tokens_out
+            item["reasoning_tokens"] = reasoning if reasoning > 0 or "reasoning" in present else None
+            item["cost_uncached_input"] = cost_uncached
+            item["cost_cache_read"] = cost_read
+            item["cost_cache_write"] = cost_write
+            item["cost_output"] = cost_output
+            item["cache_dividend"] = dividend
         out.append(item)
     return out
 
@@ -390,6 +386,20 @@ def list_conversations(
                 fields=fields,
             )
         }
+
+
+def index_identity(index_path: Path) -> tuple[int, int, int, int]:
+    """Which index file stands at ``index_path``, and in which state, without opening it.
+
+    Every commit rewrites the file in place (``journal_mode=DELETE``) and every rebuild swaps in a new one, so these
+    four numbers change whenever an answer could. Take it before the read it names: a commit between the two then
+    leaves newer rows under an older name, which costs one more ask and never hides them.
+    """
+    try:
+        st = index_path.stat()
+    except FileNotFoundError as exc:
+        raise IndexUnavailableError("index database not found") from exc
+    return st.st_dev, st.st_ino, st.st_mtime_ns, st.st_size
 
 
 def get_conversation_detail(

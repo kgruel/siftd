@@ -26,7 +26,7 @@ from cryptography.hazmat.primitives.asymmetric import rsa  # noqa: E402
 from ftsvec import EmbedderUnavailable  # noqa: E402
 from jwt.algorithms import RSAAlgorithm  # noqa: E402
 from litestar.testing import TestClient  # noqa: E402
-from verify.helpers import ConceptStubEmbedder, seed_topic_vault  # noqa: E402
+from verify.helpers import ConceptStubEmbedder, build_rich_v16_db, seed_topic_vault  # noqa: E402
 
 from siftd.index import (  # noqa: E402
     EMBEDDER_BACKENDS,
@@ -37,6 +37,7 @@ from siftd.index import (  # noqa: E402
 from siftd.index import query as idx_query  # noqa: E402
 from siftd.index import rebuild as idx_rebuild  # noqa: E402
 from siftd.index import tagmut as idx_tagmut  # noqa: E402
+from siftd.index.columns import encode_columns  # noqa: E402
 from siftd.serve.app import create_app  # noqa: E402
 
 ISSUER = "https://idp.example.test/oauth/siftd"
@@ -510,6 +511,82 @@ def test_serve_oidc_scope_policy_scope_claims_and_idor(tmp_path: Path, monkeypat
         )
         tag_call = next(c[1] for c in stub.calls if c[0] == "tag")
         assert tag_call["actor"] == "carol" and tag_call["owner"] is None
+
+
+def test_columns_say_what_the_rows_say_and_are_confirmed_by_name(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``shape=columns``: the rows' facts, read once while the index stands, 304 to its name, never across owners."""
+    legacy, idx, ann = tmp_path / "legacy.db", tmp_path / "index.db", tmp_path / "ann"
+    build_rich_v16_db(legacy)
+    idx_rebuild.rebuild_index(index_path=idx, vault_dir=tmp_path / "vault", annotations_dir=ann, legacy_db=legacy)
+    reads: list[Any] = []
+    real = idx_query.list_conversations
+    monkeypatch.setattr(idx_query, "list_conversations", lambda *a, **kw: reads.append(kw["owner"]) or real(*a, **kw))
+    app = create_app(
+        index_path=idx,
+        annotations_dir=ann,
+        auth_config={"issuer": ISSUER, "audience": "siftd", "read_all_scopes": ["siftd:read-all"]},
+    )
+    app.middleware[-1]._jwks_cache, app.middleware[-1]._jwks_fetched_at = _rsa_keypair()[1], 10**12
+    who = {
+        name: {"Authorization": f"Bearer {_mint_jwt(name, scopes=scopes)}"}
+        for name, scopes in [("alice", "openid"), ("bob", "openid"), ("carol", "openid siftd:read-all")]
+    }
+    rows_url = "/api/v1/conversations?n=0&visible=opening,harness,lineage,timing,economy&omit=token_coverage"
+    url = "/api/v1/conversations?shape=columns&n=0"
+
+    with TestClient(app=app) as client:
+        first = {name: client.get(url, headers=h) for name, h in who.items()}
+        for name, h in who.items():
+            rows = client.get(rows_url, headers=h).json()["conversations"]
+            assert first[name].json() == json.loads(json.dumps(encode_columns(rows))), name
+        assert 0 < first["alice"].json()["n"] < first["carol"].json()["n"]
+        tags = {name: r.headers["etag"] for name, r in first.items()}
+        assert len(set(tags.values())) == 3
+
+        # Kept: the same bytes without a read; and to its own name, nothing but the name.
+        reads.clear()
+        for name, h in who.items():
+            again = client.get(url, headers=h)
+            assert (again.status_code, again.headers["etag"], again.content) == (200, tags[name], first[name].content)
+            for held in (tags[name], f'"other", W/{tags[name]}'):
+                same = client.get(url, headers={**h, "If-None-Match": held})
+                assert (same.status_code, same.content, same.headers["etag"]) == (304, b"", tags[name])
+                assert same.headers["cache-control"] == "private, no-cache"
+                assert "Authorization" in same.headers["vary"]
+        assert reads == []
+
+        # A name is confirmed only to whom it was given.
+        for name, h in who.items():
+            for other in tags.keys() - {name}:
+                crossed = client.get(url, headers={**h, "If-None-Match": tags[other]})
+                assert (crossed.status_code, crossed.content) == (200, first[name].content)
+        assert client.get(url, headers={"If-None-Match": tags["alice"]}).status_code == 401
+
+        # The two encodings of one answer are two answers.
+        plain = client.get(url, headers={**who["alice"], "Accept-Encoding": "identity"})
+        assert "content-encoding" not in plain.headers and first["alice"].headers["content-encoding"] == "gzip"
+        assert plain.json() == first["alice"].json() and plain.headers["etag"] != tags["alice"]
+
+        # What is written to the index is seen by the next ask.
+        sid = client.get(rows_url, headers=who["alice"]).json()["conversations"][0]["id"]
+        idx_tagmut.apply_tag_mutation(
+            index_path=idx,
+            annotations_dir=ann,
+            action="apply",
+            entity_id=sid,
+            tags=["fresh"],
+            actor="alice",
+            device="dev",
+        )
+        after = client.get(url, headers={**who["alice"], "If-None-Match": tags["alice"]})
+        assert (
+            after.status_code == 200 and "fresh" in str(after.json()["tags"]) and after.headers["etag"] != tags["alice"]
+        )
+
+        for bad in ("shape=rowwise", "shape=columns&visible=opening", "shape=columns&fields=id"):
+            assert client.get(f"/api/v1/conversations?{bad}", headers=who["carol"]).status_code == 400
 
 
 def test_serve_static_token_and_config_validation(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
