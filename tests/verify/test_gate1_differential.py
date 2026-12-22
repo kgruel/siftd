@@ -12,6 +12,7 @@ import shutil
 import sqlite3
 import subprocess
 import time
+from collections import Counter
 from pathlib import Path
 
 import pytest
@@ -49,6 +50,28 @@ def _conv_sig(c: dict) -> tuple:
         c.get("cache_creation_tokens") or 0,
         c.get("error_count") or 0,
     )
+
+
+def _no_model_spoke(c: dict) -> bool:
+    """Whether a conversation of the old release's list holds no model's words: what the rebuild may leave out."""
+    return not c.get("tokens") and (not c.get("responses") or c.get("model") == "<synthetic>")
+
+
+# How a prompt starts that a harness wrote, or that is a command to it. Anything else may be somebody's words.
+_NOT_WORDS = ("/", "<", "[Request interrupted", "# AGENTS.md instructions", "Caveat: ")
+
+
+def _prompt_texts(db: Path, conversation_id: str) -> list[str]:
+    conn = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
+    try:
+        rows = conn.execute(
+            "SELECT c.content FROM events e JOIN event_content c ON c.event_id = e.id "
+            "WHERE e.conversation_id = ? AND e.kind = 'prompt' AND c.block_type = 'text'",
+            (conversation_id,),
+        ).fetchall()
+    finally:
+        conn.close()
+    return [str(json.loads(raw).get("text") or "").strip() for (raw,) in rows]
 
 
 def test_gate1a_fixture_headless_parity_and_colliding_journals(tmp_path: Path) -> None:
@@ -207,13 +230,17 @@ print(json.dumps(serialize_conversation_list(list_conversations(fidelity=fid, db
     # DELETE all frozen origin files before rebuilding the disposable index!
     shutil.rmtree(raw_dir)
     idx = tmp_path / "rebuilt_index.db"
-    rebuild_index(index_path=idx, vault_dir=vault_dir, build_atlas=False)
+    rb = rebuild_index(index_path=idx, vault_dir=vault_dir, build_atlas=False)
     new_convs = idx_query.list_conversations(
         idx, n=0, visible=frozenset({"opening", "harness", "lineage", "timing", "economy"})
     )["conversations"]
 
-    assert len(new_convs) == len(leg_convs) >= 4
-    assert sorted(_conv_sig(c) for c in new_convs) == sorted(_conv_sig(c) for c in leg_convs)
+    # Every conversation is there as the old release has it, but for those with nothing in them, which are counted
+    left_out = Counter(map(_conv_sig, leg_convs)) - Counter(map(_conv_sig, new_convs))
+    assert not Counter(map(_conv_sig, new_convs)) - Counter(map(_conv_sig, leg_convs))
+    assert left_out.total() == sum(rb.not_indexed.values())
+    assert all(_no_model_spoke(c) for c in leg_convs if _conv_sig(c) in left_out)
+    assert len(new_convs) >= 4
 
 
 def test_gate1b_synthetic_v16_pre_v13_and_gemini_ro(tmp_path: Path) -> None:
@@ -317,14 +344,26 @@ print(json.dumps({
     before_sha = file_sha256(frozen_db)
     idx = tmp_path / "index.db"
     rb = rebuild_index(index_path=idx, legacy_db=frozen_db, build_atlas=False)
-    assert rb.from_legacy == len(leg["conversations"])
+    # What the rebuild leaves out has nothing in it (no words, no reply), and is counted
+    left_out = [c for c in leg["conversations"] if idx_query.resolve_session_id(idx, c["id"]) is None]
+    assert len(left_out) == sum(rb.not_indexed.values())
+    assert all(_no_model_spoke(c) for c in left_out)
+    assert [t for c in left_out for t in _prompt_texts(frozen_db, c["id"]) if t and not t.startswith(_NOT_WORDS)] == []
+    kept = [c for c in leg["conversations"] if c not in left_out]
+    assert rb.from_legacy == len(kept)
     assert file_sha256(frozen_db) == before_sha
     assert not Path(f"{frozen_db}-wal").exists() and not Path(f"{frozen_db}-shm").exists()
 
     new_stats = idx_query.get_stats(idx)
     new_econ = idx_query.get_stats_economy(idx)
+    gone = {
+        "conversations": len(left_out),
+        "prompts": sum(c["prompts"] for c in left_out),
+        "responses": sum(c["responses"] for c in left_out),
+        "workspaces": len({c["workspace"] for c in left_out} - {c["workspace"] for c in kept}),
+    }
     for k in ("conversations", "prompts", "responses", "tool_calls", "harnesses", "workspaces", "models"):
-        assert new_stats["counts"][k] == leg["stats"]["counts"][k], k
+        assert new_stats["counts"][k] == leg["stats"]["counts"][k] - gone.get(k, 0), k
 
     # Single-token parity across the entire corpus + cost & cache_dividend parity!
     assert new_econ["tokens"] == leg["economy"]["tokens"]
@@ -344,7 +383,7 @@ print(json.dumps({
             idx, n=0, visible=frozenset({"opening", "harness", "lineage", "timing", "economy"})
         )["conversations"]
     }
-    for lc in leg["conversations"]:
+    for lc in kept:
         nid = idx_query.resolve_session_id(idx, lc["id"])
         assert nid is not None and nid in new_by_id
         nc = new_by_id[nid]
