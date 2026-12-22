@@ -121,15 +121,13 @@ function p3Of(c: C): boolean {
   try { return (c as any).createImageData(1, 1)?.colorSpace === 'display-p3'; } catch { return false; }
 }
 
-
 let dear: Uint8Array | null = null;
 let dearFor: { seq: number; dear: Uint8Array | null } = { seq: -1, dear: null };
 /**
  * The costliest of the kept, 60 to 120 of them (`jewelCount`): over a dense horizon they float, and in every other
  * arrangement they are these. They wear all of their ore; the rest are the quiet mass. Null where nothing is quiet:
- * so few kept that these are all of them, the plate, which stands the cost itself up, or a narrow
- * window's strip of dots, too small to be thinned. Of two that cost the same
- * the newer is one.
+ * so few kept that these are all of them; the plate, which stands the cost itself up; a narrow window's strip of
+ * dots, too small to be thinned. Of two that cost the same the newer is one.
  */
 function dearOf(t: Targets): Uint8Array | null {
   if (dearFor.seq === t.seq) return dearFor.dear;

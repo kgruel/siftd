@@ -1851,6 +1851,7 @@ test "an atlas still waiting for the archive says so, and no figure of what is k
   expect tree has "atlas-page"
   expect tree has "atlas-waits"
   expect tree missing "atlas-cost"
+  expect text "atlas-figure-2" == "1"
   request POST "/__fault" {"list": ""}
   clock data
   clock settle

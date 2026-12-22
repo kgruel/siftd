@@ -418,9 +418,12 @@ export const atlasView: Sources['atlasView'] = (args) => {
   const [fieldSeq, w, h, vx, vy, vz, claim, stack, draft, attend, ahead] = args as unknown as [number, number, number, number, number, number, string, string, string, number | undefined, number | undefined];
   const known = corpusNow();
   if (!known) void loadCorpus().catch(() => {});
+  // Until the list has come the sift keeps nothing because it has nothing: a place then says its size, not `0/821`.
+  const view = (a: AtlasData, corpus: readonly Conversation[] | null) =>
+    sheetView(a, corpus ? targetsFor(fieldSeq) : undefined, corpus, w, h, vx, vy, vz, claim, stack, draft, attend ?? -1, ahead ?? attend ?? -1);
   const a = latestAtlas();
-  if (a.seq > 0 && a.status !== 'building') return sheetView(a, targetsFor(fieldSeq), known, w, h, vx, vy, vz, claim, stack, draft, attend ?? -1, ahead ?? attend ?? -1);
-  return loadAtlas().then((b) => sheetView(b, targetsFor(fieldSeq), corpusNow(), w, h, vx, vy, vz, claim, stack, draft, attend ?? -1, ahead ?? attend ?? -1));
+  if (a.seq > 0 && a.status !== 'building') return view(a, known);
+  return loadAtlas().then((b) => view(b, corpusNow()));
 };
 
 
