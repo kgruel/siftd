@@ -85,7 +85,8 @@ the lane. What you opened is kept in the browser and nowhere else.
 **A conversation** (`/c/<id>`) opens at the full width. The stage folds to a ribbon of the
 standing meshes, and the list becomes a rail beside it. The conversation is a sieve of its own:
 what was asked and said always passes; thinking and tool calls are folded to one line until
-their layer is let through (`THOUGHT`, `TOOLS`, one family of tool, `FAILED`). Beside it stands
+their layer is let through (`THOUGHT`, `TOOLS`, one family of tool, `FAILED`). Press a line and
+that one alone opens; press it again and it shuts. Beside it stands
 its **drill core**: the whole conversation edge on, a bed a turn, as thick as the turn is heavy.
 Press a bed to go there. In the head, `RESUME` copies the command that reopens the session in
 its own harness, `REF` the one an agent reads it with (past the first turn, the one that shows
@@ -422,6 +423,12 @@ conversations.
   one's foot. An action that sets `turnSet` first keeps what `placed` had laid (`leavePlace`).
 - **An action reads the state it began with.** Writes land when it ends, so `leavePlace` and what
   follows it both see `placed`, and the last write of a name is the one that stays.
+- **What passes is one list, `show`**: layers, families of tool, and single folded lines, each by
+  the key of its first thing (`t3-5`: turn 3, the fifth thing in it). So `WORDS ONLY` shuts them
+  all, and a line opened does not follow you to the next conversation (`isLine`, `app.contract`).
+  A thing's key counts every call before it (`Item.at`, `lib/transcript.ts`), because a turn comes
+  first with a run of calls as one block and again, once something in it is open, with each apart:
+  a key that changed between the two would open another line and lose the focus.
 - **A match is a place on the page.** siftd finds words in a prompt as the log has it; one in
   nothing but a harness's tag is on no page and is dropped (`inSight`, `lib/transcript.ts`).
 - **Every turn is laid**, also one nobody typed: it says `HARNESS`, a line of what was written

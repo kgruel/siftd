@@ -213,8 +213,8 @@ export function summarizeInput(input: unknown): string {
 const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 
 export interface Item {
-  index: number;
-  part: number;
+  /** Its place in the turn, each call counted: one name for a thing, whether the turn came with its calls or a run of them as one line. */
+  at: number;
   kind: 'said' | 'thought' | 'call';
   name: string;
   family: string;
@@ -249,12 +249,16 @@ export function foldSummary(items: Item[]): { body: string; count: number; faile
   return { body: parts.join(' · '), count: calls + thoughts, failed, open };
 }
 
-export interface Show { thought: boolean; calls: boolean; failed: boolean; families: Set<string> }
+export interface Show { thought: boolean; calls: boolean; failed: boolean; families: Set<string>; /** The folded lines opened by themselves, each by its first thing's key (`t3-5`). */ lines: Set<string> }
 
 export function parseShow(show: string): Show {
   const keys = new Set(show.split(',').map((k) => k.trim()).filter(Boolean));
-  return { thought: keys.has('thought'), calls: keys.has('calls'), failed: keys.has('failed'), families: new Set(FAMILIES.filter((f) => keys.has(f))) };
+  return { thought: keys.has('thought'), calls: keys.has('calls'), failed: keys.has('failed'), families: new Set(FAMILIES.filter((f) => keys.has(f))), lines: new Set([...keys].filter((k) => LINE.test(k))) };
 }
+
+const LINE = /^t(\d+)-\d+$/;
+/** The turns that have a line opened in them. */
+export const turnsOpened = (show: string): number[] => [...parseShow(show).lines].map((k) => Number(k.match(LINE)![1]));
 
 /** Whether a call (of this family, failed or not) passes the layers that are on. */
 export function callPasses(s: Show, family: string, failed: boolean): boolean {
@@ -294,32 +298,36 @@ export function unlinkLocal(markdown: string): string {
   return markdown.replace(/\[([^\]\n]+)\]\((?!https?:|mailto:|tel:|#)[^)\s]*\)/g, (_, label: string) => (label.includes('`') ? label : `\`${label}\``));
 }
 
-const placeOf = (it: Item) => (it.part === 0 ? `${it.index}` : `${it.index}.${it.part}`);
-
 export function itemsOf(narrative: any[]): Item[] {
   const items: Item[] = [];
-  narrative.forEach((block, index) => {
+  let at = 0;
+  for (const block of narrative) {
+    const here = at;
     if (block?.type === 'text' && String(block.content ?? '').trim() !== '') {
-      items.push({ index, part: 0, kind: 'said', name: '', family: '', body: unlinkLocal(String(block.content)), count: 0, failed: 0, open: 0, callId: '', event: String(block.event_id ?? '') });
+      items.push({ at: here, kind: 'said', name: '', family: '', body: unlinkLocal(String(block.content)), count: 0, failed: 0, open: 0, callId: '', event: String(block.event_id ?? '') });
     } else if (block?.type === 'thinking' && String(block.content ?? '').trim() !== '') {
-      items.push({ index, part: 0, kind: 'thought', name: '', family: '', body: String(block.content), count: 0, failed: 0, open: 0, callId: '', event: String(block.event_id ?? '') });
+      items.push({ at: here, kind: 'thought', name: '', family: '', body: String(block.content), count: 0, failed: 0, open: 0, callId: '', event: String(block.event_id ?? '') });
     } else if (block?.type === 'tool_call') {
       const name = String(block.name ?? 'tool');
       const count = Math.max(1, Number(block.count ?? 1) || 1);
+      at += count - 1;
       items.push({
-        index, part: 0, kind: 'call', name, family: familyOf(name), body: summarizeInput(block.input), count,
+        at: here, kind: 'call', name, family: familyOf(name), body: summarizeInput(block.input), count,
         failed: isFailure(block.status) ? count : 0, open: isOpen(block.status) ? count : 0,
         callId: count === 1 && block.tool_call_id ? String(block.tool_call_id) : '',
         event: count === 1 && block.tool_call_id ? String(block.tool_call_id) : '',
       });
     } else if (block?.type === 'tool_calls' && Array.isArray(block.tools)) {
-      block.tools.forEach((tool: any, part: number) => {
+      for (const tool of block.tools) {
         const name = String(tool?.name ?? 'tool');
         const count = Math.max(1, Number(tool?.count ?? 1) || 1);
-        items.push({ index, part, kind: 'call', name, family: familyOf(name), body: '', count, failed: isFailure(tool?.status) ? 1 : 0, open: isOpen(tool?.status) ? 1 : 0, callId: '', event: '' });
-      });
+        items.push({ at, kind: 'call', name, family: familyOf(name), body: '', count, failed: isFailure(tool?.status) ? 1 : 0, open: isOpen(tool?.status) ? 1 : 0, callId: '', event: '' });
+        at += count;
+      }
+      continue;
     }
-  });
+    at += 1;
+  }
   return items;
 }
 
@@ -573,21 +581,30 @@ export function toTranscript(c: any, h: Helpers) {
 
   const turns = all.slice(0, Math.max(0, h.shown)).map((turn, index) => {
     const items = allItems[index]!;
-    const events: { key: string; kind: string; family: string; name: string; body: string; count: number; failed: number; open: number; callId: string; moment: string; matches: number; match: string }[] = [];
-    let held: Item[] = [];
+    const events: { key: string; kind: string; family: string; name: string; body: string; count: number; failed: number; open: number; callId: string; moment: string; matches: number; match: string; laid: boolean }[] = [];
+    // What the layers hold back is one line, with a match cut out of it. A line opened by itself has what it holds laid
+    // under it, from its first thing to the end of its run.
+    let held: Item[] = [], laid = false;
+    const lay = (it: Item, under = '') => events.push({ key: `${under}t${index}-${it.at}`, kind: it.kind, family: it.family, name: it.name, body: it.body, count: it.count, failed: it.failed, open: it.open, callId: it.callId, moment: lit(momentOf(it.event, it.kind)), matches: 0, match: '', laid: false });
     const flush = () => {
       if (held.length === 0) return;
       const f = foldSummary(held);
       const within = held.flatMap((it) => momentOf(it.event, it.kind) ?? []);
-      events.push({ key: `t${index}-${placeOf(held[0]!)}`, kind: 'fold', family: '', name: '', body: f.body, count: f.count, failed: f.failed, open: f.open, callId: '', moment: '', matches: within.length, match: within[0] ? momentKey(within[0]) : '' });
+      events.push({ key: `t${index}-${held[0]!.at}`, kind: 'fold', family: '', name: '', body: f.body, count: f.count, failed: f.failed, open: f.open, callId: '', moment: '', matches: within.length, match: within[0] ? momentKey(within[0]) : '', laid });
+      if (laid) for (const it of held) lay(it, 'in-');
       held = [];
+      laid = false;
     };
     for (const it of items) {
       const moment = momentOf(it.event, it.kind);
-      const passes = it.kind === 'said' || (it.kind === 'thought' ? show.thought : callPasses(show, it.family, it.failed > 0)) || (moment !== undefined && moment === now);
-      if (!passes) { held.push(it); continue; }
+      const passes = it.kind === 'said' || (it.kind === 'thought' ? show.thought : callPasses(show, it.family, it.failed > 0)) || (moment !== undefined && moment === now && !laid);
+      if (!passes) {
+        if (!laid && show.lines.has(`t${index}-${it.at}`)) { flush(); laid = true; }
+        held.push(it);
+        continue;
+      }
       flush();
-      events.push({ key: `t${index}-${placeOf(it)}`, kind: it.kind, family: it.family, name: it.name, body: it.body, count: it.count, failed: it.failed, open: it.open, callId: it.callId, moment: lit(moment), matches: 0, match: '' });
+      lay(it);
     }
     flush();
 

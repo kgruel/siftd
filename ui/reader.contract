@@ -80,7 +80,6 @@ component Reader
     leave: action
     words: action
     layer: action
-    unfold: action
     openCall: action
     toTurn: action
     prev: action
@@ -129,12 +128,12 @@ component Reader
   derive head = arriving ? cover : Cover(id=script.id, title=script.title, workspace=script.workspace, path=script.path, model=script.model, via=script.via, viaName=script.viaName, by=script.by, ore=script.ore, started=script.started, tokens=script.tokens, cost=script.cost, total=script.total)
   derive known = head.id == id
   derive done = script.layers.filter(l => l.key != "thought" and (wide or l.key != "failed"))
-  // A fold with a match in it opens at the match; any other lets its layer pass.
-  action openFold(body: string, key: string)
-    if key == ""
-      unfold(body)
+  // A folded line opens itself, and shuts; one with a match in it goes to the match. The keys above open all of a kind.
+  action openFold(e: Event)
+    if e.match == "" or e.laid
+      layer(e.key)
     else
-      goToMatch(key)
+      goToMatch(e.match)
   action toBed(i: number)
     if i >= script.turns.length
       pendingAt = i
@@ -364,13 +363,13 @@ component Reader
                               text "thought" class=Stamp color="moss"
                               text e.body data-moment=e.moment font-style="italic" font-size=15 line-height=1.55 color="ink.soft" white-space="pre-wrap" overflow-wrap="anywhere"
                           if e.kind == "fold"
-                            button press=openFold(e.body, e.match) appearance="none" cursor="pointer" display="flex" gap=8 align-items="center" align-self="flex-start" max-width="100%" box-sizing="border-box"
-                              padding="4px 8px 4px 4px" border-radius=2 text-align="left" testId=`fold-${e.key}`
-                              aria-label=(e.match == "" ? `Held back: ${e.body}. Show them.` : `Held back: ${e.body}. ${e.matches} ${e.matches == 1 ? "match" : "matches"} inside: open the first.`)
+                            button press=openFold(e) appearance="none" cursor="pointer" display="flex" gap=8 align-items="center" align-self="flex-start" max-width="100%" box-sizing="border-box"
+                              padding="4px 8px 4px 4px" border-radius=2 text-align="left" testId=`fold-${e.key}` aria-expanded=e.laid
+                              aria-label=(e.laid ? `Held back: ${e.body}. Fold them again.` : e.match == "" ? `Held back: ${e.body}. Show them.` : `Held back: ${e.body}. ${e.matches} ${e.matches == 1 ? "match" : "matches"} inside: open the first.`)
                               :hover
                                 background-color="sunk"
                               row flex="none" width=12 justify-content="center" color="ink.soft" aria-hidden=true
-                                Arrow(name="right")
+                                Arrow(name=(e.laid ? "down" : "right"))
                               text "held" class=Stamp color="ink.soft" flex="none"
                               text e.body class=Fact font-size=11.5 color="ink.soft" min-width=0 overflow-wrap="anywhere"
                               if e.failed > 0

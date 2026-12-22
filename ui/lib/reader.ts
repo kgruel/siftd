@@ -1,6 +1,6 @@
 import type { Sources } from '../app.contract.d.ts';
 import { calledOf, getFile, postJson, setTags, oreOf, Refusal, toConversation, type Conversation } from './corpus';
-import { inSight, toTranscript, wantsCalls, COMMAND_KEYS, normKey, argv } from './transcript';
+import { inSight, toTranscript, turnsOpened, wantsCalls, COMMAND_KEYS, normKey, argv } from './transcript';
 import { harnessMark, vendorOf } from './marks';
 import { findLively, getLively, onGrown } from './live';
 import { momentKey, passageIn, soughtIn, type Sought } from './search';
@@ -213,6 +213,7 @@ export function makeReader(deps: Deps) {
     // A fold is told of the matches in it by its calls' ids, which only a turn fetched with its calls has.
     const wanted = new Set<number>();
     if (wantsCalls(show)) for (let t = laid; t < shown; t++) wanted.add(t - (t % BLOCK));
+    for (const t of turnsOpened(show)) if (t >= laid && t < shown) wanted.add(t - (t % BLOCK));
     for (const [i, m] of sought.moments.entries()) {
       if (m.kind === 'call' && m.turn < plain.length && (i === now || (looked !== '' && m.turn >= laid && m.turn < shown))) wanted.add(m.turn - (m.turn % BLOCK));
     }

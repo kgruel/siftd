@@ -59,8 +59,8 @@ const shape = (t: ReturnType<typeof run>, n = 0) => t.turns[n]!.events.map((e) =
 test('with nothing on, prose passes and every run held back is one fold', () => {
   expect(shape(run(conv([TURN])))).toEqual([
     ['t0-0', 'fold', 4, 1, '3 tool calls · shell.execute ×2 · file.read · 1 thought'],
-    ['t0-3', 'said', 0, 0, 'Read it.'],
-    ['t0-5', 'fold', 2, 0, '2 tool calls · search.grep · file.edit'],
+    ['t0-4', 'said', 0, 0, 'Read it.'],
+    ['t0-6', 'fold', 2, 0, '2 tool calls · search.grep · file.edit'],
   ]);
 });
 
@@ -70,11 +70,11 @@ test('thought passes alone, and a family passes only its own calls', () => {
   expect(shape(ran)).toEqual([
     ['t0-0', 'fold', 1, 0, '1 thought'],
     ['t0-1', 'call', 2, 0, ''],
-    ['t0-2', 'fold', 1, 1, '1 tool call · file.read'],
-    ['t0-3', 'said', 0, 0, 'Read it.'],
-    ['t0-5', 'fold', 2, 0, '2 tool calls · search.grep · file.edit'],
+    ['t0-3', 'fold', 1, 1, '1 tool call · file.read'],
+    ['t0-4', 'said', 0, 0, 'Read it.'],
+    ['t0-6', 'fold', 2, 0, '2 tool calls · search.grep · file.edit'],
   ]);
-  expect(ran.turns[0]!.events[1]).toEqual({ key: 't0-1', kind: 'call', family: 'ran', name: 'shell.execute', body: '', count: 2, failed: 0, open: 0, callId: '', moment: '', matches: 0, match: '' });
+  expect(ran.turns[0]!.events[1]).toEqual({ key: 't0-1', kind: 'call', family: 'ran', name: 'shell.execute', body: '', count: 2, failed: 0, open: 0, callId: '', moment: '', matches: 0, match: '', laid: false });
 });
 
 test('calls passes every call; failed passes only failures', () => {
@@ -108,15 +108,15 @@ test('a tool_calls summary counts as the calls it stands for: the layers, the fo
   expect([sum.turns[0]!.calls, sum.turns[0]!.failed]).toEqual([5, 1]);
   expect(shape(run(conv([SUMMARY])))).toEqual([
     ['t0-0', 'fold', 4, 1, '3 tool calls · shell.execute ×2 · file.read · 1 thought'],
-    ['t0-2', 'said', 0, 0, 'Read it.'],
-    ['t0-4', 'fold', 2, 0, '2 tool calls · search.grep · file.edit'],
+    ['t0-4', 'said', 0, 0, 'Read it.'],
+    ['t0-6', 'fold', 2, 0, '2 tool calls · search.grep · file.edit'],
   ]);
   const lit = run(conv([SUMMARY]), 'calls').turns[0]!.events;
   expect(lit.filter((e) => e.kind === 'call').map((e) => [e.key, e.family, e.name, e.body, e.count, e.failed, e.callId])).toEqual([
     ['t0-1', 'ran', 'shell.execute', '', 2, 0, ''],
-    ['t0-1.1', 'read', 'file.read', '', 1, 1, ''],
-    ['t0-4', 'searched', 'search.grep', '', 1, 0, ''],
-    ['t0-4.1', 'edited', 'file.edit', '', 1, 0, ''],
+    ['t0-3', 'read', 'file.read', '', 1, 1, ''],
+    ['t0-6', 'searched', 'search.grep', '', 1, 0, ''],
+    ['t0-7', 'edited', 'file.edit', '', 1, 0, ''],
   ]);
   for (const l of ['ran', 'read', 'searched', 'edited', 'calls']) expect(run(conv([SUMMARY])).layers.find((x) => x.key === l)!.count).toBeGreaterThan(0);
 });
@@ -129,8 +129,8 @@ test('the detail route\'s base: a run of one name and status is one call line, i
   ])]), 'calls');
   expect(t.turns[0]!.events.map((e) => [e.key, e.family, e.body, e.count, e.failed, e.callId])).toEqual([
     ['t0-0', 'ran', '', 3, 0, ''],
-    ['t0-1', 'ran', '', 1, 1, 'K4'],
-    ['t0-2', 'read', '', 1, 0, 'K5'],
+    ['t0-3', 'ran', '', 1, 1, 'K4'],
+    ['t0-4', 'read', '', 1, 0, 'K5'],
   ]);
   expect(t.layers.map((l) => [l.key, l.count])).toEqual([['thought', 0], ['calls', 5], ['ran', 4], ['read', 1], ['failed', 1]]);
 });
@@ -157,6 +157,33 @@ test('only an error is a failure: a call nothing came back from is said as that,
   const open = run(conv(turns), 'calls');
   expect(open.turns[0]!.events.map((e) => [e.callId, e.failed, e.open])).toEqual([['K1', 1, 0], ['K2', 0, 1], ['K3', 0, 0], ['K4', 0, 0]]);
   expect(open.unanswered).toEqual(['K2']);
+});
+
+// A turn comes as a run of calls to a line, and once a line in it is opened with every call apart: a line keeps its name through both,
+// so the one that was pressed is the one that opens.
+test('a folded line opens itself, and only itself: what it holds is laid under it, and every other line stays as it was', () => {
+  const apart = [TURN, turnOf('And then?', [
+    call('shell.execute', { event_id: 'R1', tool_call_id: 'K1' }), call('shell.execute', { event_id: 'R1', tool_call_id: 'K2' }), call('file.read', { event_id: 'R1', tool_call_id: 'K3' }),
+    { type: 'text', content: 'Half way.' }, { type: 'thinking', content: 'hm' }, call('file.edit', { tool_call_id: 'K4' }), { type: 'text', content: 'Done.' }, call('task.spawn', { tool_call_id: 'K5' }),
+  ])];
+  const inRuns = [TURN, { ...apart[1]!, narrative: [call('shell.execute', { count: 2 }), ...(apart[1] as typeof TURN).narrative.slice(2)] }];
+  const folds = (t: ReturnType<typeof run>) => t.turns.flatMap((turn) => turn.events.filter((e) => e.kind === 'fold'));
+  const closed = folds(run(conv(inRuns)));
+  expect(closed.map((e) => [e.key, e.laid])).toEqual([['t0-0', false], ['t0-6', false], ['t1-0', false], ['t1-4', false], ['t1-7', false]]);
+  for (const line of closed) {
+    const open = run(conv(apart), line.key), events = open.turns.flatMap((turn) => turn.events), at = events.findIndex((e) => e.key === line.key);
+    expect(folds(open)).toEqual(closed.map((e) => (e.key === line.key ? { ...e, laid: true } : e)));
+    const under = events.filter((e) => e.key.startsWith('in-'));
+    expect(under.reduce((n, e) => n + Math.max(1, e.count), 0)).toBe(line.count);
+    expect(events.slice(at + 1, at + 1 + under.length)).toEqual(under);
+    expect(new Set(events.map((e) => e.key)).size).toBe(events.length);
+    expect(open.layers.every((l) => !l.on)).toBe(true);
+  }
+  // Going to a match cuts a closed line in two, and leaves an open one whole.
+  const sought: Sought = { moments: [{ event: 'K2', turn: 1, kind: 'call', ordinal: 1 }], words: [], best: 0, all: true, near: false };
+  const kinds = (show: string) => toTranscript(conv(apart), { ...base, show, sought, at: 0 }).turns[1]!.events.slice(0, 4).map((e) => [e.kind, e.laid, e.moment]);
+  expect(kinds('')).toEqual([['fold', false, ''], ['call', false, 'now'], ['fold', false, ''], ['said', false, '']]);
+  expect(kinds('t1-0')).toEqual([['fold', true, ''], ['call', false, ''], ['call', false, 'now'], ['call', false, '']]);
 });
 
 test('a summary says a name failed, not how often: it counts as one failure, the least it can be', () => {

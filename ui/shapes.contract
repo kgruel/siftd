@@ -429,6 +429,8 @@ shape Event
   moment: string
   matches: number
   match: string
+  // A fold opened by itself: what it holds is laid under it.
+  laid: bool
 
 shape Bed
   key: string

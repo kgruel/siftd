@@ -503,6 +503,40 @@ test "a conversation is a sieve of its own: tools and thinking are folded until 
   expect tree has "fold-t0-0"
   expect tree missing "call-t0-1"
 
+test "a folded line opens itself and shuts again; WORDS ONLY shuts them all, and the next conversation opens with none"
+  at "/c/01A"
+  clock data
+  clock settle
+  tap "fold-t0-0"
+  clock data
+  expect tree has "call-in-t0-1"
+  expect tree has "thought-in-t0-0"
+  expect tree has "fold-t1-0"
+  expect tree missing "call-in-t1-0"
+  expect tree missing "call-t1-0"
+  tap "call-in-t0-1"
+  clock data
+  expect tree has "call-detail"
+  tap "fold-t1-0"
+  clock data
+  expect tree has "call-in-t1-0"
+  expect tree has "call-detail"
+  tap "fold-t0-0"
+  clock data
+  expect tree missing "call-in-t0-1"
+  expect tree missing "call-detail"
+  expect tree has "call-in-t1-0"
+  tap "layer-words"
+  clock data
+  expect tree missing "call-in-t1-0"
+  tap "fold-t0-0"
+  clock data
+  tap "layer-calls"
+  clock data
+  tap "reader-next"
+  clock data
+  expect state show == "calls"
+
 test "a conversation's core is the whole of it, a bed a turn, and a press on a bed goes to its turn"
   at "/c/01A"
   clock data
