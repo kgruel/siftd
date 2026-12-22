@@ -121,7 +121,8 @@ function begin(root) {
     const turn = (k) => Number(turns[k].id.slice(5)), on = Number(seat.data.at);
     if (on < turn(at) || on > turn(last)) seat.input(String(turn(at)));
   };
-  const over = (e) => { if (e.target === root.parentElement) { state.rest?.(); state.rest = exact.hatches.after(REST, look); } };
+  const wait = () => { state.rest?.(); state.rest = exact.hatches.after(REST, look); };
+  const over = (e) => { if (e.target === root.parentElement) wait(); };
   const ended = 'onscrollend' in window ? 'scrollend' : 'scroll';
   window.addEventListener(ended, over, { capture: true, passive: true });
   const let_go = (e) => {
@@ -129,7 +130,8 @@ function begin(root) {
     // A key goes on from where the scroll before it ended.
     if (state.rest && e.type === 'keydown') look();
   };
-  const watch = new MutationObserver(ask);
+  // Turns still being laid under a scroll are not its end.
+  const watch = new MutationObserver(() => { ask(); if (state.rest) wait(); });
   watch.observe(root, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ['data-moment'] });
   const acts = ['wheel', 'pointerdown', 'keydown', 'touchstart'];
   for (const act of acts) window.addEventListener(act, let_go, { capture: true, passive: true });

@@ -408,7 +408,7 @@ conversations.
   whose turn is not over, and `NO ANSWER` anywhere else (`openWord`, `reader.contract`).
 - **The turn you are at is the one on the screen**, and the head, the core's line, the X-Ray's
   cursor, `j`, `k`, `REF` and the address go by it. No frame of a scroll pays for that. The page
-  module hears a scroll end, waits 120 ms (a wheel ends one a notch), asks the browser which turn
+  module hears a scroll end, waits 120 ms (a wheel ends one a notch), and again while turns are being laid, asks the browser which turn
   is at the reading line, and says it only when it is another (`look`, `modules/web/index.js`);
   then the turn and the address change in one commit. Asked at every `scrollend`, through an
   action, it cost 20 ms a notch in a conversation of 257 turns.
