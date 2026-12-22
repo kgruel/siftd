@@ -9,7 +9,9 @@ from typing import Any
 
 from siftd.pricing import PriceEntry
 
-FOLD_VERSION = 1
+# What a rebuild writes, by version; an index of another version is rebuilt in full at the next ingest.
+# 2: each owner's own survey in atlas_cache, and idx_events_untokened.
+FOLD_VERSION = 2
 
 
 def canonical_json(obj: Any) -> str:

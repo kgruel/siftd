@@ -267,6 +267,9 @@ CREATE TABLE IF NOT EXISTS events (
 CREATE INDEX IF NOT EXISTS idx_events_session_seq ON events(session_id, seq);
 CREATE INDEX IF NOT EXISTS idx_events_session_turn ON events(session_id, turn, seq);
 CREATE INDEX IF NOT EXISTS idx_events_legacy ON events(legacy_id) WHERE legacy_id IS NOT NULL;
+-- The few responses with no token counts: what GET /api/v1/stats needs of the events, without reading them all.
+CREATE INDEX IF NOT EXISTS idx_events_untokened ON events(session_id)
+    WHERE kind = 'response' AND input_tokens IS NULL AND output_tokens IS NULL;
 
 CREATE TABLE IF NOT EXISTS event_content (
     event_id    TEXT NOT NULL REFERENCES events(id) ON DELETE CASCADE,
@@ -278,7 +281,7 @@ CREATE TABLE IF NOT EXISTS event_content (
 
 -- Cached platmap artifacts (sheet/v1 + neighbours/v1) paired with this index.
 CREATE TABLE IF NOT EXISTS atlas_cache (
-    key                TEXT PRIMARY KEY,          -- 'default' (or owner-scoped key if ever needed)
+    key                TEXT PRIMARY KEY,          -- 'default', 'owner:<owner>' or 'doc_vectors' (siftd.index._atlas)
     status             TEXT NOT NULL,             -- ready | empty | needs_rebuild
     index_generation   INTEGER NOT NULL,
     model              TEXT NOT NULL,
@@ -289,7 +292,7 @@ CREATE TABLE IF NOT EXISTS atlas_cache (
     sheet_blob         BLOB NOT NULL,             -- platmap.dumps() (sheet/v1)
     neighbours_digest  TEXT,
     neighbours_blob    BLOB,                      -- platmap.dumps_neighbours() (neighbours/v1)
-    meta_json          TEXT NOT NULL DEFAULT '{}' -- clusters labels/exemplars/layout metadata
+    meta_json          TEXT NOT NULL DEFAULT '{}' -- the survey as an atlas answer shows it
 );
 """
 

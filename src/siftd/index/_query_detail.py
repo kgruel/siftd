@@ -16,7 +16,7 @@ from ftsvec import Index as SearchIndex
 from ftsvec import match_units, parse_query
 from harnesslog.tree import CONTAINMENT_KINDS
 
-from siftd.index._db import owner_sql
+from siftd.index._db import owner_sql, owns_sql
 from siftd.index._rules import (
     extract_text,
     extract_thinking,
@@ -700,7 +700,7 @@ def build_conversation_files(
     ]
     shared: list[dict[str, Any]] = []
     if file_rows:
-        own_c, own_p = owner_sql("sf.session_id", owner)
+        own_c, own_p = owns_sql("sf.session_id", owner)
         agg: dict[str, _SharedAcc] = {}
         for row in conn.execute(
             (
