@@ -832,6 +832,17 @@ class NukeIndexMachine(RuleBasedStateMachine):
             branch=None,
         )
 
+        # 6. Three sessions with nothing in them: one free, one a person tagged, one siftd.db has a fuller copy of.
+        for name in ("free", "kept", "older"):
+            quiet = _VaultSession(
+                sid=f"v_quiet_{name}", harness="claude_code", workspace="/work/beta", day=4, hour=9, opens=OPENS[0]
+            )
+            self.vault_sessions[quiet.sid] = quiet
+            self._write_and_capture_copy(
+                quiet, device="laptop", origin="origin", turns=0, git_remote="git@example:org/beta.git", branch="main"
+            )
+        self._tag_quiet("v_quiet_kept", "present")
+
         if self.legacy_db is not None:
             # Shadow v_shadow in siftd.db + 1 legacy-only session.
             conn = sqlite3.connect(self.legacy_db)
@@ -855,6 +866,16 @@ class NukeIndexMachine(RuleBasedStateMachine):
                     hour=9,
                     owner="bob",
                     tag="legacy-seed",
+                )
+                self._insert_legacy_conv(
+                    conn,
+                    harness="claude_code",
+                    external_id=self.vault_sessions["v_quiet_older"].legacy_external_id,
+                    workspace="/work/beta",
+                    day=4,
+                    hour=9,
+                    owner="alice",
+                    tag=None,
                 )
                 conn.commit()
             finally:
@@ -885,6 +906,44 @@ class NukeIndexMachine(RuleBasedStateMachine):
         self.synced = False
         if sync_now:
             self._ingest()
+
+    def _tag_quiet(self, sid: str, state: Literal["present", "absent"]) -> None:
+        append_annotation(
+            self.ann_dir,
+            "phone",
+            target=self.vault_sessions[sid].canonical_ref,
+            tag="quiet",
+            state=state,
+            by="u-phone",
+            at=f"2025-07-01T{self._bump_seq() % 24:02d}:{self.next_seq % 60:02d}:00.000000Z",
+        )
+
+    @rule(
+        name=st.sampled_from(["free", "kept", "older"]),
+        how=st.sampled_from(["tag", "untag", "answer", "silence", "erase"]),
+        sync_now=st.sampled_from([True, True, True, False]),
+    )
+    def turn_quiet_session(self, name: str, how: str, sync_now: bool) -> None:
+        """What moves a session with nothing in it into the index and out: a person's tag, an answer, and their loss."""
+        sess = self.vault_sessions[f"v_quiet_{name}"]
+        copy = sess.copies[("laptop", "origin")]
+        if how in ("tag", "untag"):
+            self._tag_quiet(sess.sid, "present" if how == "tag" else "absent")
+        elif how == "erase":
+            vault = Vault(self.vault_dir, copy.device)
+            lines = [ln.address for ln in vault.lines(Address(copy.device, copy.source)) if ln.data is not None]
+            for line in lines[1:]:
+                erase_source(vault, line, reason="oracle: erase what was said")
+        else:
+            self._write_and_capture_copy(
+                sess,
+                device=copy.device,
+                origin=copy.origin,
+                turns=copy.turns + 1 if how == "answer" else 0,
+                git_remote=copy.git_remote,
+                branch=copy.branch,
+            )
+        self._finish_durable_change(sync_now)
 
     def _erased_sources(self) -> list[tuple[Literal["session", "aider"], Any]]:
         out: list[tuple[Literal["session", "aider"], Any]] = [

@@ -648,9 +648,9 @@ def fold_conversation(
         if isinstance(av, str)
     )
 
-    # A script's prompt is text its harness did not say anybody typed: it names a conversation nobody typed anything in.
-    opening = opening_of(t for t in _prompt_texts(conv, "text", extract_text) if t.strip()) or opening_of(
-        _prompt_texts(conv, "meta_text", injected_text)
+    opening = opening_of(
+        (t for t in _prompt_texts(conv, "text", extract_text) if t.strip()),
+        _prompt_texts(conv, "meta_text", injected_text),
     )
     nothing_in = ""
     if not tc_idx:  # A model that was paid for output replied, whether or not the log kept what it said.

@@ -430,6 +430,9 @@ def test_a_script_s_prompt_names_its_conversation_when_nobody_typed_one() -> Non
     script = ContentBlock("meta_text", {"meta_text": "Review the diff"})
     assert opening(script) == "Review the diff"
     assert opening(script, ContentBlock("text", {"text": "Fix the lock"})) == "Fix the lock"
+    assert opening(script, ContentBlock("text", {"text": "/clear"})) == "Review the diff"
+    # Another agent's words name nothing, but this agent was spoken to: the harness's aside is not what it is about.
+    assert opening(script, ContentBlock("text", {"text": '<teammate-message teammate_id="lead"> Go on'})) == ""
     assert opening(ContentBlock("meta_text", {"meta_text": "<system-reminder>x</system-reminder>"})) == ""
 
 

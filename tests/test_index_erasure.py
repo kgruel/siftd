@@ -5,10 +5,13 @@ Covers ``specs/multi_device_sync.spock`` (``erased_session_never_indexed``):
 - Whole-source erasure in the vault blocks resurrection from ``legacy_db``.
 - Partial-line erasure (and non-erased VaultErrors / un-erased empty sources)
   still index normally.
+- A session with nothing left in it, or nothing yet, is counted and not indexed.
 """
 
 from __future__ import annotations
 
+import json
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -17,6 +20,7 @@ import pytest
 from harnesslog.decoders import HARNESSES, aider
 from harnesslog.tree import ContentBlock, Conversation, Prompt, Response, Usage
 from rawcask import Address, Generation, Vault, VaultError
+from test_index_oracle import OPENS, assert_indexes_equal
 
 from siftd.annotations import append_annotation
 from siftd.capture import capture_source, erase_source
@@ -25,6 +29,7 @@ from siftd.ids import canonical_sid, session_id, session_ref
 from siftd.index.query import get_conversation_detail, list_conversations
 from siftd.index.rebuild import rebuild_index
 from siftd.index.schema import open_index_ro
+from siftd.index.tagmut import apply_tag_mutation
 from siftd.index.update import update_index
 from siftd.legacy.reader import LegacySession, LegacyTag
 
@@ -384,3 +389,117 @@ def test_whole_erased_aider_source_without_facts_tz_succeeds(tmp_path: Path) -> 
     assert res_full.sessions_indexed == 0
     assert res_full.from_vault == 0
     assert list_conversations(index_path)["conversations"] == []
+
+
+def _record(kind: str, said: str) -> dict[str, Any]:
+    message = {"role": kind, "content": said, **({"id": said, "model": "claude-opus-4-5"} if kind != "user" else {})}
+    return {"type": kind, "timestamp": "2026-04-02T10:00:00Z", "cwd": "/w/siftd", "uuid": said, "message": message}
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+def test_an_empty_session_is_counted_and_comes_in_once_it_says_more(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, legacy: bool
+) -> None:
+    """In by a person's tag, out with it; in with a reply, out when that is erased: each at the next ingest, in place,
+    and never by a fuller copy siftd.db holds, whose aliases and owner come back with the session."""
+    index, vault = tmp_path / "index.db", Vault(tmp_path / "vault", "laptop")
+    log, legacy_db = tmp_path / "logs" / "q1.jsonl", tmp_path / "siftd.db"
+    claude = next(h for h in HARNESSES if h.name == "claude_code")
+    cref = session_ref("claude_code", "q1")
+    where: dict[str, Any] = {
+        "vault_dir": vault.root,
+        "annotations_dir": tmp_path / "annotations",
+        "legacy_db": legacy_db if legacy else None,
+        "build_atlas": False,
+    }
+    if legacy:
+        legacy_db.touch()
+        older = LegacySession(
+            legacy_id="01OLDERCOPY000000000000000",
+            harness="claude_code",
+            harness_source="anthropic",
+            conversation=_make_legacy_conv("claude_code::q1"),
+            owners=("alice",),
+        )
+        monkeypatch.setattr("siftd.legacy.reader.read_legacy_db", lambda _p: iter([older]))
+
+    def write(*records: dict[str, Any]) -> str:
+        log.parent.mkdir(exist_ok=True)
+        log.write_text("".join(json.dumps(r) + "\n" for r in records))
+        return capture_source(vault, claude, log, force=True).source
+
+    def ingest(*, in_place: bool = True) -> tuple[list[str], dict[str, int]]:
+        with monkeypatch.context() as only:
+            if in_place:
+                only.setattr("siftd.index.rebuild.rebuild_index", lambda **_: pytest.fail("rebuilt in full"))
+            made = update_index(index_path=index, **where)
+        rebuild_index(index_path=tmp_path / "full.db", **where)
+        assert_indexes_equal(index, tmp_path / "full.db")
+        assert update_index(index_path=index, **where) == made  # Nothing changed: the same said again.
+        rows = list_conversations(index, visible=frozenset({"opening"}))["conversations"]
+        return [r["title"] for r in rows], dict(made.not_indexed)
+
+    def tag(state: Any, at: str) -> None:
+        append_annotation(where["annotations_dir"], "phone", target=cref, tag="look", state=state, by="ada", at=at)
+
+    write(_record("user", OPENS[0]))
+    capture_source(Vault(vault.root, "bench"), claude, log, force=True)  # Another device never hears the rest.
+    assert ingest(in_place=False) == ([], {"commands": 1})
+    tag("present", "2026-04-03T10:00:00Z")
+    assert ingest(in_place=not legacy) == ([""], {})
+    assert list_conversations(index)["conversations"][0]["tags"] == ["look"]
+    apply_tag_mutation(
+        index_path=index,
+        annotations_dir=where["annotations_dir"],
+        device="phone",
+        actor="ada",
+        action="remove",
+        entity_id=session_id(cref),
+        tags=["look"],
+    )
+    assert ingest() == ([], {"commands": 1})
+
+    said = (_record("user", OPENS[0]), _record("user", "Hold the lock"), _record("assistant", "Held"))
+    source = write(*said)
+    assert ingest(in_place=not legacy) == (["Hold the lock"], {})
+    if legacy:
+        assert get_conversation_detail(index, "01OLDERCOPY000000000000000", owner="alice") is not None
+    for line in [ln.address for ln in vault.lines(Address("laptop", source))][1:]:
+        erase_source(vault, line, reason="test: what was said")
+    assert ingest() == ([], {"erased": 1})
+    tag("present", "2099-01-01T00:00:00Z")
+    assert ingest(in_place=not legacy) == ([""], {})
+
+
+@pytest.mark.parametrize(("opens", "tag"), [(OPENS[1], "siftd:warmup"), (OPENS[2], "siftd:unanswered")])
+def test_an_automatic_tag_taken_off_by_hand_stays_off(tmp_path: Path, opens: str, tag: str) -> None:
+    """And the conversation stays in the index: it says something. An answer takes `siftd:unanswered` off by itself."""
+    index, annotations, vault = tmp_path / "index.db", tmp_path / "annotations", Vault(tmp_path / "vault", "laptop")
+    claude = next(h for h in HARNESSES if h.name == "claude_code")
+
+    def ingest(name: str, *records: dict[str, Any], how: Callable[..., Any] = update_index) -> dict[str, list[str]]:
+        log = tmp_path / f"{name}.jsonl"
+        log.write_text("".join(json.dumps(r) + "\n" for r in records))
+        capture_source(vault, claude, log, force=True)
+        made = how(index_path=index, vault_dir=vault.root, annotations_dir=annotations, build_atlas=False)
+        assert made.not_indexed == {}
+        listed = list_conversations(index)["conversations"]
+        return {name: row["tags"] for name in ("a", "b") for row in listed if row["id"] == ids[name]}
+
+    ids = {name: session_id(session_ref("claude_code", name)) for name in ("a", "b")}
+    asked, more = _record("user", opens), _record("system", "x")
+    ingest("a", asked)
+    assert ingest("b", asked) == {"a": [tag], "b": [tag]}
+    apply_tag_mutation(
+        index_path=index,
+        annotations_dir=annotations,
+        device="laptop",
+        actor="ada",
+        action="remove",
+        entity_id=ids["a"],
+        tags=[tag],
+    )
+    assert ingest("a", asked, more) == {"a": [], "b": [tag]}
+    assert ingest("a", asked, more, how=rebuild_index) == {"a": [], "b": [tag]}
+    answered = ingest("b", asked, _record("assistant", "Yes"))
+    assert answered == {"a": [], "b": [tag] if tag == "siftd:warmup" else []}

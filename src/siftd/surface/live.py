@@ -43,7 +43,7 @@ def _wire(row: LiveRow) -> dict[str, Any]:
         "title": conversation_title(
             row.attributes.get("custom_title"),
             row.attributes.get("title"),
-            opening_of(row.texts) or opening_of(row.asides),
+            opening_of(row.texts, row.asides),
             task,
         ),
         "harness": row.harness,

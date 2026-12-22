@@ -29,7 +29,7 @@ from rawcask import Address, Generation, Vault, VaultError
 from verify.helpers import ConceptStubEmbedder
 
 from siftd.annotations import append_annotation
-from siftd.capture import capture_source
+from siftd.capture import capture_source, erase_source
 from siftd.capture.vault import DecodedEnvelope, HostFacts
 from siftd.ids import canonical_sid, session_id, session_ref, workspace_id
 from siftd.index.embedder import (
@@ -1789,3 +1789,34 @@ def test_an_ask_costs_what_its_answer_depends_on(tmp_path: Path, monkeypatch: py
         # A tag's last twelve weeks are read from everyone's sessions of those weeks.
         most = 14 if name == "tags" else 2
         assert b[0] <= most * a[0] + 5 and b[1] <= most * a[1] + 5, f"{name} for an owner of five: {a} grew to {b}"
+
+
+def test_a_worktree_takes_its_project_s_name_once_the_archive_knows_the_project(tmp_path: Path) -> None:
+    """In place: the folder that explains a worktree's dashed name may come after it, and go before it."""
+    index, vault = tmp_path / "index.db", Vault(tmp_path / "vault", "laptop")
+    where: dict[str, Any] = {"index_path": index, "vault_dir": vault.root, "build_atlas": False}
+    place, project = "/h/.subtask/workspaces/-w-mcp-comms--4", "/w/mcp/comms"
+
+    def capture(name: str, cwd: str) -> str:
+        log = tmp_path / f"{name}.jsonl"
+        said = {"role": "user", "content": "Hold the lock"}
+        asked = {"type": "user", "timestamp": "2026-04-02T10:00:00Z", "cwd": cwd, "message": said}
+        log.write_text(json.dumps(asked) + "\n")
+        return capture_source(vault, claude_code.HARNESS, log, host_facts=HostFacts(), force=True).source
+
+    def projects() -> dict[str, str]:
+        update_index(**where)
+        named = {w["path"]: w["project"] for w in list_workspaces(index)["workspaces"]}
+        assert {r["workspace"]: r["project"] for r in list_conversations(index)["conversations"]} == named
+        return named
+
+    capture("a", place)
+    rebuild_index(**where)
+    assert projects() == {place: "-w-mcp-comms--4"}
+    source = capture("b", project)
+    assert projects() == {place: "comms", project: "comms"}
+    stats = get_stats(index)
+    assert (stats["counts"]["workspaces"], stats["counts"]["projects"]) == (2, 1)
+    assert [(p["name"], p["conversation_count"]) for p in stats["top_projects"]] == [("comms", 2)]
+    erase_source(vault, Address("laptop", source), reason="test")
+    assert projects() == {place: "-w-mcp-comms--4"}

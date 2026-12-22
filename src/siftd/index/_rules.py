@@ -286,13 +286,21 @@ def told(said: str) -> str:
     return "" if _NAMELESS_RE.match(said) else said
 
 
-def opening_of(texts: Iterable[str]) -> str:
+def opening_of(texts: Iterable[str], asides: Iterable[str] = ()) -> str:
     """How a conversation opens: the first of its prompts' ``texts`` that says what it is about, on one line.
 
     A harness often speaks first (its context, a ``/clear``), so the person's words may be the third text or the
-    fifth. ``''`` when none of the first :data:`OPENING_TEXTS` says anything.
+    fifth. ``''`` when none of the first :data:`OPENING_TEXTS` says anything. ``asides`` are the texts its harness did
+    not say anybody typed: a script's prompt is one, and opens a conversation in which nobody typed a word.
     """
-    lines = (told(person_opening(text[:OPENING_WINDOW])) for text in islice(texts, OPENING_TEXTS))
+    typed = list(islice(texts, OPENING_TEXTS))
+    if not (opening := _first_told(typed)) and all(heard(text)[0] != "words" for text in typed):
+        return _first_told(islice(asides, OPENING_TEXTS))
+    return opening
+
+
+def _first_told(texts: Iterable[str]) -> str:
+    lines = (told(person_opening(text[:OPENING_WINDOW])) for text in texts)
     return next((cut_line(line) for line in lines if line), "")
 
 
