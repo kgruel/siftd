@@ -33,7 +33,7 @@ test "a session runs, waits for its agents, falls silent, and ends its turn: the
   clock data
   expect text "lane-tally" == "1 working"
   expect text "live-L1-tool" == "waits for"
-  expect text "live-L1-note" == "Find the clocks"
+  expect text "live-L1-note" == "Read every place the clock is read"
   expect state running.lines.0.agentsSaid == "2 sub-agents: 1 working, 1 done"
   expect tree missing "live-L2"
   request POST "/__live" {"step": "quiet"}
