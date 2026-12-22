@@ -98,7 +98,8 @@ group('every conversation', () => {
   });
 
   test('rests where the same sift always puts it, whatever was laid before', () => {
-    for (const [, make] of CORPORA.slice(0, 9)) {
+    for (const [name, make] of CORPORA) {
+      if (name === '20,000') continue; // As the 6,000, for four times as long.
       const items = make(), n = items.length, places = (t: Targets) => [t.x, t.y, t.r, t.a, t.f].map((a) => Bun.hash(a.buffer));
       for (const arrange of ARRANGES) {
         // The ends are kept, so the clock is the same and only what is held between them differs.

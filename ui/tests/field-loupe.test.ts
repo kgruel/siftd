@@ -210,11 +210,14 @@ group('the card', () => {
     const words = (k: number, n: number) => range(0, n).map((q) => 'abcdefghijklmnop'.slice(0, 2 + Math.floor(noise(k * 31 + q) * 9))).join(' ');
     const tight = (w: number, f: CardFacts, px: number) => [eyebrowWidth(f), metaWidth(f, px), figuresWidth(f, px), lineageWidth(f, px)].every((x) => x <= roomOf(w));
     const cards = range(0, 300).map((k): CardFacts => ({ ...FACTS, title: words(k, 1 + (k % 14)), workspace: words(k, 1 + (k % 3)).replaceAll(' ', '-'), via: k % 5 ? FACTS.via : 'Antigravity CLI', model: k % 4 ? FACTS.model : 'gemini-4-hydrogen-medium-preview', took: k % 3 ? FACTS.took : '', agents: k % 2 ? '' : FACTS.agents, errors: k % 3 ? '' : FACTS.errors, branch: k % 7 ? 'main' : words(k, 6).replaceAll(' ', '/') }));
+    const small = [0, 1, 2, 3].map((k): CardFacts => ({ ...FACTS, title: 'Tidy', via: k % 2 ? 'Pi' : '', workspace: 'a'.repeat(1 + 3 * k), took: '', cache: '', agents: '', errors: '', branch: '' }));
     let dropped = 0;
-    for (const px of [10, ATLAS_FACT_PX]) for (const f of [FACTS, ...cards]) {
+    const widths = new Set<number>();
+    for (const px of [10, ATLAS_FACT_PX]) for (const f of [FACTS, ...small, ...cards]) {
       const { facts, w, h, lines, lineage } = fitCard(f, px), gone = (Object.keys(f) as (keyof CardFacts)[]).filter((k) => facts[k] !== f[k]);
       expect([f.title, tight(w, facts, px), CARD.widths.includes(w as never)]).toEqual([f.title, true, true]);
       expect(CARD.widths.filter((x) => x < w && tight(x, f, px) && titleLines(f.title, roomOf(x)) === 1)).toEqual([]);
+      widths.add(w);
       if (gone.length) { dropped++; expect(w).toBe(CARD.max); }
       for (const k of gone) expect(facts[k]).toBe('');
       expect(gone.filter((k) => !['via', 'took', 'workspace', 'branch', 'errors', 'agents'].includes(k))).toEqual([]);
@@ -223,6 +226,7 @@ group('the card', () => {
       expect([lines, h - 2 * (CARD.border + CARD.padY) - CARD.eyebrow - 6 - 5 - 18 * lines, lineage]).toEqual([titleLines(f.title, roomOf(w)), facts.agents + facts.errors + facts.branch !== '' ? 43 : 28, facts.agents + facts.errors + facts.branch !== '']);
     }
     expect(dropped).toBeGreaterThan(20);
+    expect([...widths].sort()).toEqual([...CARD.widths]);
     expect(fitCard({ ...FACTS, title: words(3, 40) }).lines).toBe(2);
   });
 });
