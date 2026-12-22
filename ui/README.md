@@ -278,8 +278,10 @@ conversations.
   when that says something, else the task its parent gave it. Everything that names one goes
   through `calledOf`, which falls back to its agent's type, then its project;
   `tests/called.test.ts` has every surface that does. One place differs on purpose: beside the
-  session that sent it (`WAITS FOR`, and the keys at the reader's foot) an agent goes by its
-  task, because a title is often the first words of a long brief (`agentName`, `lib/live.ts`).
+  session that sent it an agent goes by its task, because a title is often the first words of a
+  long brief. `WAITS FOR` and the keys at the reader's foot say the task alone (`agentName`,
+  `lib/live.ts`); a row under its session, in the list and in the `SWARM` paper, says the task,
+  then the title (`sentAs`, `lib/columns.ts`), and its type only where both leave room.
 - **One project has one name.** A worktree is shown and counted as its project (`projectOf`), in
   the two layouts of "What you can write". Nothing stored changes; the full path is in the
   reader's head, on hover, and in a tray.
@@ -440,7 +442,8 @@ conversations.
   never nought: a turn only the harness answered (`<synthetic>`), a context under 1,000 tokens,
   an unpriced turn. `SWARM 6` counts agents sent: those linked to the turn, else its spawn calls
   (`task.spawn`, Codex's `spawn_agent`, Antigravity's `invoke_subagent`), never a poll or a
-  message.
+  message. The `SWARM` paper's head sums the agents alone, without the session that sent them,
+  and counts those with no price.
 - **The axis is turns, not time**, so a night away is drawn as a break: where the next turn
   began 45 minutes or more after the last ended (`AWAY_MS`), with a name, `AWAY 3H`, that `[`
   and `]` step to. Time at work is the union of the turns' spans, so turns that overlap count

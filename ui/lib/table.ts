@@ -9,7 +9,7 @@ import { oreIndex } from './field/palette';
 import { massOf } from './field/sim';
 import { MONO_EM, monoWidth, sansWidth, stampWidth } from './type';
 import { compact, dollars, group, shortWhen } from './format';
-import { calledOf } from './columns';
+import { calledOf, sentAs } from './columns';
 import type { Conversation } from './corpus';
 
 type Sieve = Result<'sift'>;
@@ -662,8 +662,9 @@ function weaveOf(spec: MeshSpec | undefined): number {
 export function narrowRow(c: Conversation, width: number, gutter: boolean, epoch: number, offset: number): number {
   const when = monoWidth(shortWhen(c.at, epoch, offset), 11.5);
   const room = width - 2 * 16 - (gutter ? 22 : 0) - 16 - 2 * 12 - when;
-  const agent = c.kin === 'subagent' && c.agent !== '' ? Math.min(144, stampWidth(c.agent) + 10) + 10 : 0;
-  const lines = sansWidth(calledOf(c).slice(0, 120), 17, 500, -0.085) > room - agent ? 2 : 1;
+  const sent = c.kin === 'subagent' ? sentAs(c) : { task: '', title: calledOf(c) };
+  const failed = c.kin === 'subagent' && c.errors > 0 ? 22 + monoWidth(`${c.errors}`, 11) : 0;
+  const lines = sansWidth(`${sent.task} ${sent.title}`.trim().slice(0, 120), 17, 500, -0.085) > room - failed ? 2 : 1;
   const facts = [monoWidth(c.name, 10), monoWidth(harnessName(c.harness), 10)];
   if (c.model !== 'unknown') facts.push(16 + monoWidth(c.model, 10));
   facts.push(monoWidth(`${c.turns} ${c.turns === 1 ? 'turn' : 'turns'}`, 10), monoWidth(`${compact(c.tokens)} tokens`, 10), monoWidth(c.cost === null ? '–' : dollars(c.cost), 10));

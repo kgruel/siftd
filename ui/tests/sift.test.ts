@@ -169,7 +169,7 @@ const SHAPES = {
   Decade: ['token', 'y', 'label'],
   Share: ['token', 'mark', 'name', 'count', 'pct', 'ore', 'on'],
   Bin: ['token', 'x', 'w', 'label', 'mark', 'kept', 'total', 'title'],
-  Row: ['at', 'id', 'workspace', 'opening', 'when', 'model', 'via', 'viaName', 'by', 'ore', 'turns', 'tokens', 'cost', 'tags', 'why', 'fold', 'swarm', 'swarmOf', 'run', 'sum', 'child', 'ghost', 'agent', 'parentAt', 'said', 'before', 'hit', 'after'],
+  Row: ['at', 'id', 'workspace', 'task', 'opening', 'when', 'model', 'via', 'viaName', 'by', 'ore', 'turns', 'tokens', 'cost', 'tags', 'why', 'fold', 'swarm', 'swarmOf', 'run', 'sum', 'child', 'ghost', 'agent', 'failed', 'parentAt', 'said', 'before', 'hit', 'after'],
   List: ['from', 'to', 'above', 'below', 'laid', 'rows'],
   Hint: ['token', 'kind', 'value', 'mark', 'count'],
 };
@@ -258,9 +258,9 @@ group('the sieve', () => {
     const s = await ask();
     expect(s.rows.map((r) => r.id)).toEqual(['01A', '01B', '01C', '01D', '01E']);
     expect(s.rows[0]).toEqual({
-      at: 0, id: '01A', workspace: 'siftd', opening: 'Review the sqlite migration before we merge it.', when: '20 Nov', model: 'claude-fable-5-2',
+      at: 0, id: '01A', workspace: 'siftd', task: '', opening: 'Review the sqlite migration before we merge it.', when: '20 Nov', model: 'claude-fable-5-2',
       via: 'claude_code', viaName: 'Claude Code', by: 'anthropic', ore: 'ore.clay', turns: '3 turns', tokens: '12.0M', cost: '$9.50', tags: ['review'], why: '',
-      fold: '', swarm: 0, swarmOf: 0, run: false, sum: false, child: false, ghost: false, agent: '', parentAt: -1, said: '', before: '', hit: '', after: '',
+      fold: '', swarm: 0, swarmOf: 0, run: false, sum: false, child: false, ghost: false, agent: '', failed: 0, parentAt: -1, said: '', before: '', hit: '', after: '',
     });
     expect(s.tallyTokens).toBe('43.3M');
     expect(s.tallyCost).toBe('$32.00');
@@ -524,15 +524,14 @@ group('threads and rows', () => {
     const open = await ask({});
     expect(open.rows.map((r) => r.id)).toEqual(['R', 'P', 'K1', 'K2', 'K3', 'Q']);
     expect(open.rows[1]).toMatchObject({ fold: 'open', swarm: 3, swarmOf: 3, sum: false, child: false, tokens: '4.0k', cost: '$4.00', said: '3 sub-agents, unfolded' });
-    expect(open.rows[2]).toMatchObject({ child: true, agent: 'Explore', parentAt: 1, fold: '', said: 'Sub-agent of open P', opening: 'Explore' });
-    expect(open.rows[3]).toMatchObject({ opening: 'task K2' });
-    expect(open.rows[4]).toMatchObject({ opening: 'open K3' });
+    expect(open.rows[2]).toMatchObject({ child: true, agent: 'Explore', parentAt: 1, fold: '', said: 'Sub-agent of open P' });
+    expect(open.rows.slice(1, 5).map((r) => [r.task, r.opening])).toEqual([['', 'open P'], ['task K1', ''], ['task K2', ''], ['task K3', 'open K3']]);
     expect(open.kept).toBe(6);
     expect(open.threads).toBe(3);
   });
 
-  test('a child with no title goes by its agent type; with no type, by nothing (the view uses the workspace)', async () => {
-    seedCorpus([root('P', 0), sub('K', 'P', 5, { title: '' }), sub('J', 'P', 6, { title: '', agent_type: undefined })].map(toConversation));
+  test('a child given no task and with no title goes by its agent type; with no type, by nothing (the view uses the workspace)', async () => {
+    seedCorpus([root('P', 0), sub('K', 'P', 5, { title: '', agent_description: null }), sub('J', 'P', 6, { title: '', agent_type: undefined, agent_description: null })].map(toConversation));
     const s = await ask({});
     expect(s.rows.map((r) => r.opening)).toEqual(['open P', 'Explore', '']);
   });

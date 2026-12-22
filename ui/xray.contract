@@ -1,8 +1,6 @@
-use Transcript, XRayView, FilesView, RelatedView, SwarmView from "./shapes.contract"
-use Stamp, Fact, Meta, KeyName, KeyButton, KeySwitch, Slab, Key, grouped from "./parts.contract"
+use Transcript, XRayView, FilesView, RelatedView, SidetrackRow, SwarmView from "./shapes.contract"
+use Stamp, Fact, Meta, Tag, KeyName, KeyButton, KeySwitch, Slab, Key, Notched, notchHatch, grouped, plural from "./parts.contract"
 use Mark from "./marks.contract"
-
-fn notchHatch(ink: string): string = `repeating-linear-gradient(45deg, ${ink} 0 1px, transparent 1px 3px), repeating-linear-gradient(-45deg, ${ink} 0 1px, transparent 1px 3px)`
 
 style HeadBox
   position="absolute"
@@ -256,6 +254,10 @@ component Papers
     ran: number
     toTurn: action
     onSheet: action
+  // How the swarm's rows are put: by when each was sent, by cost, or by failed calls; those alike stay in time order.
+  state order = "time"
+  action by(v: string)
+    order = v
   view
     column gap=22 testId="papers-open"
       if papers.split(",").includes("files")
@@ -296,6 +298,14 @@ component Papers
       if papers.split(",").includes("swarm")
         column gap=0 testId="paper-swarm-open"
           PaperHead(name="swarm", facts=(swarm.sidetracks.length == 0 ? (swarm.spawned > 0 ? `${swarm.spawned} ${swarm.spawned == 1 ? "agent was" : "agents were"} sent from this bore; none of their conversations are linked here` : "no sidetracks: nothing was sent out from this bore") : `${swarm.sidetracks.length} ${swarm.sidetracks.length == 1 ? "sidetrack" : "sidetracks"} from ${swarm.open ? "this bore" : swarm.rootTitle}, over ${swarm.rootTurns} ${swarm.rootTurns == 1 ? "turn" : "turns"}`))
+          if swarm.sidetracks.length > 0
+            row align-items="center" column-gap=14 row-gap=8 flex-wrap="wrap" padding="8px 2px 0 0" min-width=0
+              text swarmSums(swarm) class=Fact font-size=11.5 color="ink" flex="1 1 auto" testId="swarm-sums"
+              if swarm.sidetracks.length > 1
+                row gap=4 align-items="center" flex="none" role="group" aria-label="Order the sidetracks"
+                  KeySwitch(label="time", said="Put them by when they were sent", tip="", tid="swarm-by-time", on=(order == "time"), still=still, press=by("time"))
+                  KeySwitch(label="cost", said="Put the dearest first", tip="", tid="swarm-by-cost", on=(order == "cost"), still=still, press=by("cost"))
+                  KeySwitch(label="failures", said="Put those with the most failed calls first", tip="", tid="swarm-by-failures", on=(order == "failures"), still=still, press=by("failures"))
           row gap=18 align-items="flex-start" min-width=0
             if swarm.sidetracks.length > 0
               view flex="none" position="relative" width=168 height=168 margin="10px 0 0" aria-hidden=true testId="swarm-bore"
@@ -309,7 +319,7 @@ component Papers
                 for s in swarm.sent.filter(s => s.stamp) key=s.turn
                   text `${s.count}` class=Stamp color="ink" position="absolute" top=(s.y - 6.5) left=s.x
             column flex=1 min-width=0
-              for s in swarm.sidetracks key=s.id
+              for s, i in inOrder(swarm.sidetracks, order) key=s.id
                 link href=`/c/${s.id}${query}` display="flex" align-items="center" gap=10 height=30 border-bottom="1px solid var(--line.soft)" min-width=0
                   text-decoration="none" color="ink" testId=`sidetrack-${s.id}`
                   :hover
@@ -317,11 +327,24 @@ component Papers
                   text (s.turn >= 0 ? `turn ${s.turn + 1}` : "before") class=Stamp color=(s.self ? "kept.ink" : "ink.soft") flex="none" width=63
                   row flex="none" color=s.ore
                     Mark(name=s.via, size=12)
-                  if s.agent != ""
-                    text s.agent class=Fact font-size=11 color="ink.soft" flex="none"
-                  text s.title font-size=13.5 color=(s.self ? "kept.ink" : "ink") flex=1 min-width=0 overflow="hidden" text-overflow="ellipsis" white-space="nowrap"
+                  // Its type gives way to its name: with no room beside it, it wraps to a line out of sight.
+                  row flex=1 min-width=0 height=18 flex-wrap="wrap" align-items="baseline" column-gap=10 overflow="hidden"
+                    text font-size=13.5 line-height="18px" font-weight=500 color=(s.self ? "kept.ink" : "ink") min-width=0 max-width="100%" overflow="hidden" text-overflow="ellipsis" white-space="nowrap"
+                      text (s.task == "" ? s.title : s.task) testId=`sidetrack-at-${i}`
+                      if s.task != "" and s.title != ""
+                        text `\u{2002}${s.title}` color=(s.self ? "kept.ink" : "ink.soft") font-weight=400
+                    if s.agent != ""
+                      text s.agent class=Tag flex="none" padding="0 4px" border="1px solid var(--ink.faint)" border-radius=2 white-space="nowrap"
+                  if s.failed > 0
+                    Notched(n=s.failed)
                   text `${s.turns} ${s.turns == 1 ? "turn" : "turns"}` class=Fact font-size=11 color="ink.soft" flex="none"
                   text s.cost class=Fact font-size=11.5 color="ink" flex="none" width=60 text-align="right"
+
+fn inOrder(rows: SidetrackRow[], order: string): SidetrackRow[] =
+  order == "cost" ? sortBy(rows, s => s.spent, "desc") : order == "failures" ? sortBy(rows, s => s.failed, "desc") : rows
+
+fn swarmSums(s: SwarmView): string =
+  [`${s.tokens} tokens`, s.cost == "" ? "unpriced" : `${s.cost}${s.unpriced == 0 ? "" : `, ${grouped(s.unpriced)} unpriced`}`, s.failed == 0 ? "no failed call" : `${grouped(s.failed)} had a failed call`].join(" · ")
 
 fn filesFacts(status: string, recorded: bool, n: number, sharing: string, shared: number): string =
   status != "ready" ? "the server keeps no record of files" : not recorded ? "not recorded" : `${n} touched (r read, e edited, w written) · ${sharedSaid(sharing, shared)}`

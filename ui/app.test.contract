@@ -937,7 +937,7 @@ test "a swarm folds and unfolds by key and by caret"
   expect tree has "row-01B"
   type "field" key "ArrowDown"
   expect state sel == 1
-  expect text "said" == "Rename the adapter interface.. Codex CLI, siftd, 19 Nov. Sub-agent of Review the sqlite migration before we merge it. Return opens it."
+  expect text "said" == "Survey the adapters. Rename the adapter interface.. Codex CLI, siftd, 19 Nov. Sub-agent of Review the sqlite migration before we merge it. Return opens it."
   type "field" key "ArrowLeft"
   expect state sel == 0
   tap "fold-01A"

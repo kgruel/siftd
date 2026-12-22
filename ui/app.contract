@@ -1,5 +1,5 @@
 use Time, Viewport, Page, Pour, Answered, Geo, Mesh, Share, Bin, Decade, Row, List, Hint, Sieve, Lens, Brush, FieldProbe, Landings, SoundHit, Transcript, Looked, Cover, Given, Call, Reply, Account, Assay, Aim, FloorSheet, AtlasView, AtlasProbe, XRayView, FilesView, RelatedView, SwarmView, Lane, Running from "./shapes.contract"
-use Stamp, Fact, Meta, Display, Key, Slab, KeyButton, KeySwitch, KeyPick, KeyOpen, KeyLink, KeyGlyph, KeyGlyphSwitch, KeyAim, KeyName, Glyph, Rivets, PanMark, plural, grouped, monoW, RowLine, RowList, KeyHeavy, LoupeCard from "./parts.contract"
+use Stamp, Fact, Meta, Display, Key, Slab, KeyButton, KeySwitch, KeyPick, KeyOpen, KeyLink, KeyGlyph, KeyGlyphSwitch, KeyAim, KeyName, Glyph, Rivets, PanMark, plural, grouped, monoW, RowLine, RowList, rowCalled, KeyHeavy, LoupeCard from "./parts.contract"
 use Mark from "./marks.contract"
 use Reader from "./reader.contract"
 use AssayPage, CardPage from "./assay.contract"
@@ -132,9 +132,9 @@ fn ofLabelAlignedWidth(total: number): number = ceil(keptRoom(total) + 7 + `of $
 fn troubleSaid(trouble: string): string =
   trouble == "older" ? "This siftd is older than its page. What is shown is from before. Update siftd and start it again, then ask again." : trouble == "newer" ? "This page is older than its siftd. What is shown is from before. Load the page again." : "siftd did not answer. What is shown is its last answer. Ask again."
 
-fn noRow(): Row = Row(at=-1, id="", workspace="", opening="", when="", model="", via="", viaName="", by="", ore="", turns="", tokens="", cost="", tags=[], why="", fold="", swarm=0, swarmOf=0, run=false, sum=false, child=false, ghost=false, agent="", parentAt=-1, said="", before="", hit="", after="")
+fn noRow(): Row = Row(at=-1, id="", workspace="", task="", opening="", when="", model="", via="", viaName="", by="", ore="", turns="", tokens="", cost="", tags=[], why="", fold="", swarm=0, swarmOf=0, run=false, sum=false, child=false, ghost=false, agent="", failed=0, parentAt=-1, said="", before="", hit="", after="")
 fn rowSaid(r: Row): string =
-  r.id == "" ? "" : `${(r.opening == "" ? r.workspace : r.opening).slice(0, 90)}. ${r.viaName}, ${r.workspace}, ${r.when}.${r.said == "" ? "" : ` ${r.said}${r.said.endsWith(".") ? "" : "."}`} Return opens it.`
+  r.id == "" ? "" : `${rowCalled(r)}. ${r.viaName}, ${r.workspace}, ${r.when}.${r.said == "" ? "" : ` ${r.said}${r.said.endsWith(".") ? "" : "."}`} Return opens it.`
 
 fn hintSaid(hints: Hint[], at: number): string =
   match hints.at(at) {

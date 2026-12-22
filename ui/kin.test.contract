@@ -51,3 +51,34 @@ test "the way down to an agent is in the call that sent it, the way up in its he
   expect state openId == "01A"
   expect state turnAt == 0
   expect tree missing "call-detail"
+
+test "a swarm's paper sums what it sent, and its rows go by time, by cost or by failed calls"
+  tap "row-01A"
+  clock data
+  clock settle
+  type "reader-scroll" key "x"
+  clock data
+  tap "paper-swarm"
+  clock data
+  expect text "swarm-sums" == "3.8M tokens · $8.40 · 1 had a failed call"
+  expect text "sidetrack-at-0" == "Survey the adapters"
+  tap "swarm-by-cost"
+  expect text "sidetrack-at-0" == "critic"
+  expect text "sidetrack-at-1" == "find:docs"
+  expect text "sidetrack-at-2" == "Survey the adapters"
+  tap "swarm-by-failures"
+  expect text "sidetrack-at-0" == "find:docs"
+  expect text "sidetrack-at-1" == "Survey the adapters"
+  tap "swarm-by-time"
+  expect text "sidetrack-at-0" == "Survey the adapters"
+  tap "sidetrack-K01"
+  clock data
+  clock settle
+  expect state openId == "K01"
+  expect tree has "reader-sender"
+
+test "the stand-in is put back to its own swarm"
+  request POST "/__kin" {"on": false}
+  reload
+  clock data
+  expect tree missing "row-K01"

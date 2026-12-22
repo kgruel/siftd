@@ -100,6 +100,13 @@ export const baseName = (path: string) => projectOf(path).path.split('/').pop() 
  */
 export const calledOf = (c: Pick<Conversation, 'title' | 'agent' | 'name'>): string => c.title || c.agent || c.name;
 
+/**
+ * What an agent is called in a row under the session that sent it: first the task that one gave it, then its own name.
+ * A swarm's titles are often one brief's first words, over and over; its tasks say what each agent was for.
+ */
+export const sentAs = (c: Pick<Conversation, 'title' | 'agent' | 'agentNote'>): { task: string; title: string } =>
+  (c.agentNote === '' ? { task: '', title: c.title || c.agent } : { task: c.agentNote, title: c.title === c.agentNote ? '' : c.title });
+
 /** Which lab a model came from decides its grain's colour. */
 export function oreOf(vendor: string): string {
   switch (vendor) {

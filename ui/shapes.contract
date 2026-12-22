@@ -186,6 +186,8 @@ shape Row
   at: number
   id: string
   workspace: string
+  // In a row under the session that sent it, the task that one gave it, which the row says first; else ''.
+  task: string
   opening: string
   when: string
   model: string
@@ -216,6 +218,8 @@ shape Row
   child: bool
   ghost: bool
   agent: string
+  // A child's failed calls.
+  failed: number
   parentAt: number
   said: string
   // The passage a standing word mesh matched, round the hit, or what was done to a standing file mesh's file; all ''
@@ -1151,11 +1155,16 @@ shape SwarmSent
 
 shape SidetrackRow
   id: string
+  // The task it was given, said first; then what it is called, '' when that is the task.
+  task: string
   title: string
   turn: number
   when: string
   turns: number
   cost: string
+  // Its dollars, to put the rows in order by (-1 when it is unpriced), and its failed calls.
+  spent: number
+  failed: number
   via: string
   by: string
   ore: string
@@ -1172,6 +1181,12 @@ shape SwarmView
   open: bool
   // The agents the hole's narrative sent out (its spawn calls), linked or not: the key's `–` when none is linked.
   spawned: number
+  // Of the sidetracks together: their tokens, their dollars ('' when none is priced) and how many are not priced, and
+  // how many have a failed call.
+  tokens: string
+  cost: string
+  unpriced: number
+  failed: number
   sent: SwarmSent[]
   comb: string
   selfLeg: string
