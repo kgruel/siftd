@@ -1072,5 +1072,11 @@ def test_open_live_session_grows_with_its_log_and_answers_its_calls(tmp_path: Pa
     event = desk.event(after["conversation"]["turns"][-1]["narrative"][-1]["tool_call_id"])
     assert event is not None and event["external_id"] == "tool-009"
 
+    by_program = {"type": "user", "timestamp": "2024-01-15T10:03:00Z", "entrypoint": "sdk-cli"}
+    with log.open("a", encoding="utf-8") as f:
+        f.write(json.dumps({**by_program, "message": {"role": "user", "content": "And this."}}) + "\n")
+    (asked,) = desk.sessions()["sessions"]
+    assert "headless" not in grown and asked["headless"] is True
+
     log.unlink()
     assert desk.sessions()["sessions"] == [] and desk.conversation(row["id"]) is None
