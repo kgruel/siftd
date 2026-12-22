@@ -134,7 +134,7 @@ walls when the bays stood beside the list, and grains climbed its face.)
 | asleep (0.3 px, 6 px/s) | 417 ms | 567 | 683 | 817 |
 
 Measured by stepping the model itself (`lib/field/sim.ts`, unchanged at
-`ea27708a`) at 60 frames a second, as `tests/field.test.ts` does. The test
+`ea27708a`) at 60 frames a second, as `tests/field-flight.test.ts` does. The test
 asserts bounds, not these figures: the free within 290 to 360 ms, the dearest
 by 660, arrivals in order of mass, each asleep within 200 ms of arriving and by
 820. The apexes are sampled at 120 Hz, where they are the direction's to the
