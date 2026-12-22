@@ -21,8 +21,12 @@ export const EDGE = 6;
  */
 export const PANE_CLEAR = 23;
 
-/** How strongly the loupe magnifies at its focus: more where grains are dense. */
-export function magnification(t: Targets): number {
+/**
+ * How strongly the loupe magnifies at its focus: more where grains are dense. With reduced motion (`still`) only the
+ * dense pan's pane does, for it shows beads the field at rest does not; everything else is left where it lies.
+ */
+export function magnification(t: Targets, still: boolean): number {
+  if (still && !revealing(t)) return 1;
   if (t.mode === 'when' || t.mode === 'strip') return Math.max(1, Math.min(LOUPE_MAX, 12 / Math.max(1.5, t.pitch)));
   if (t.mode === 'plate') return Math.max(1, Math.min(LOUPE_MAX, 1 + t.kept / 40));
   return 1;
@@ -110,10 +114,10 @@ function columnsOf(t: Targets) {
 
 let revealMemo: Reveal | null = null;
 
-/** The loupe's beads at focus `fx`, magnification `m` (one layout for the draw and the pick). */
-export function reveal(t: Targets, fx: number, m: number): Reveal {
-  if (revealMemo && revealMemo.seq === t.seq && revealMemo.fx === fx && revealMemo.m === m) return revealMemo;
-  const k = t.clock!, C = columnsOf(t), p = C.p;
+/** The loupe's beads at focus `fx` (one layout for the draw and the pick). */
+export function reveal(t: Targets, fx: number): Reveal {
+  if (revealMemo && revealMemo.seq === t.seq && revealMemo.fx === fx) return revealMemo;
+  const k = t.clock!, m = magnification(t, false), C = columnsOf(t), p = C.p;
   const half = LOUPE_R / m, cw = p * m;
   const c0 = Math.max(0, Math.floor((fx - half - k.x0) / p)), c1 = Math.min(C.count - 1, Math.floor((fx + half - k.x0) / p));
   let tallest = 1;
@@ -165,36 +169,36 @@ export function rowPitch(q: number, slot: number): number {
 }
 
 /** Where the field shows grain i to a pointer at (px, py): through the loupe's reveal, its fisheye, or at rest. */
-export function shownAt(t: Targets, i: number, px: number, py: number): [number, number, number] {
+export function shownAt(t: Targets, i: number, px: number, py: number, still: boolean): [number, number, number] {
   if (px >= 0 && inBand(t, px, py)) {
     if (revealing(t)) {
-      const r = reveal(t, px, magnification(t));
+      const r = reveal(t, px);
       for (let q = 0; q < r.n; q++) if (r.i[q] === i) return [r.x[q]!, r.y[q]!, r.r[q]!];
     }
-    return [distort(t.x[i]!, px, magnification(t)), t.y[i]!, t.r[i]!];
+    return [distort(t.x[i]!, px, magnification(t, still)), t.y[i]!, t.r[i]!];
   }
   return [t.x[i]!, t.y[i]!, t.r[i]!];
 }
 
 const underSolid = (t: Targets, x: number, y: number) => t.solids.some((s) => x > s.x0 && x < s.x1 && y > s.y0 && y < s.y1);
 
-let memo = { seq: -1, x: NaN, y: NaN, hot: -1 };
+let memo = { seq: -1, x: NaN, y: NaN, still: false, hot: -1 };
 let held = { seq: -1, i: -1 };
 
 /** The grain the pointer picks, or -1. Cached per (answer, point), so the draw and the card agree. */
-export function pick(t: Targets, x: number, y: number): number {
-  if (memo.seq === t.seq && memo.x === x && memo.y === y) return memo.hot;
-  const hot = find(t, x, y);
-  memo = { seq: t.seq, x, y, hot };
+export function pick(t: Targets, x: number, y: number, still: boolean): number {
+  if (memo.seq === t.seq && memo.x === x && memo.y === y && memo.still === still) return memo.hot;
+  const hot = find(t, x, y, still);
+  memo = { seq: t.seq, x, y, still, hot };
   held = { seq: t.seq, i: hot };
   return hot;
 }
 
-function find(t: Targets, x: number, y: number): number {
+function find(t: Targets, x: number, y: number, still: boolean): number {
   const g = t.grid;
   if (!g || x < 0 || y < 0 || underSolid(t, x, y)) return -1;
   if (inBand(t, x, y) && revealing(t)) {
-    const r = reveal(t, x, magnification(t));
+    const r = reveal(t, x);
     let best = -1, bestD = LOUPE_R * LOUPE_R;
     const in0 = r.x0 + PANE_CLEAR, in1 = r.x1 - PANE_CLEAR;
     for (let q = 0; q < r.n; q++) {
@@ -206,7 +210,7 @@ function find(t: Targets, x: number, y: number): number {
     return best;
   }
   if (inBand(t, x, y)) {
-    const m = magnification(t);
+    const m = magnification(t, still);
     if (held.seq === t.seq && held.i >= 0 && held.i < t.n && t.f[held.i]! & FIELD) {
       const dx = distort(t.x[held.i]!, x, m) - x, dy = t.y[held.i]! - y;
       if (dx * dx + dy * dy <= HOLD * HOLD) return held.i;
@@ -225,6 +229,6 @@ function find(t: Targets, x: number, y: number): number {
 /** For tests. */
 export function resetLens() {
   cols = null; revealMemo = null;
-  memo = { seq: -1, x: NaN, y: NaN, hot: -1 };
+  memo = { seq: -1, x: NaN, y: NaN, still: false, hot: -1 };
   held = { seq: -1, i: -1 };
 }

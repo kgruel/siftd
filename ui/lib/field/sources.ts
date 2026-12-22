@@ -52,15 +52,15 @@ export const fieldLens: Sources['fieldLens'] = (args) => {
   return all ? lensOf(args, all) : loadCorpus().then((all) => lensOf(args, all));
 };
 
-function lensOf([px, py, seq, offset, lx]: [number, number, number, number, number], all: readonly Conversation[]): Lens {
+function lensOf([px, py, seq, offset, lx, still]: [number, number, number, number, number, boolean], all: readonly Conversation[]): Lens {
   const t = targetsFor(seq);
   if (!t || px < 0 || S.awakeN > 0) return NONE;
-  const i = pick(t, px, py);
+  const i = pick(t, px, py, still);
   if (i < 0) return NONE;
   const c = all[i];
   if (!c || c.id !== t.ids[i]) return NONE;
   const kids = kinOf(all).get(c.id)?.length ?? 0;
-  const [x, y, r] = shownAt(t, i, px, py);
+  const [x, y, r] = shownAt(t, i, px, py, still);
   if (shown.seq !== t.seq || shown.i !== i) {
     shown = { seq: t.seq, i, x: Math.round(x), y: Math.round(y), fresh: shown.fresh + 1 };
     const fitted = fitCard({

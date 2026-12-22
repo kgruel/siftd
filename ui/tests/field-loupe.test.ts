@@ -25,10 +25,10 @@ const corpus = range(0, 3000).map((i) => conv({
 beforeAll(() => { seedCorpus(corpus); });
 beforeEach(forget);
 
-const lensAt = (t: Targets, px: number, py: number, lx: number) => fieldLens([px, py, t.seq, 0, lx], {} as never, {} as never);
+const lensAt = (t: Targets, px: number, py: number, lx: number, still = false) => fieldLens([px, py, t.seq, 0, lx, still], {} as never, {} as never);
 /** The page's pointer: the loupe's canvas goes where the view puts it, the card is asked for, and the layers are drawn. */
 async function point(s: Stage, t: Targets, px: number, py: number) {
-  const lx = loupeLeft(at.lx, px, t.width), lens = await lensAt(t, px, py, lx);
+  const lx = loupeLeft(at.lx, px, t.width), lens = await lensAt(t, px, py, lx, s.o.reduced);
   at.lx = lx;
   // A card stays where it was put for as long as its conversation is pointed at: `placed` says it is a new one.
   const placed = lens.id !== '' && lens.fresh !== at.card;
@@ -46,24 +46,24 @@ const answers = async () => Promise.all(([['dense', {}], ['beads', { stack: '-by
 
 group('the grain under the pointer', () => {
   test('is the nearest the loupe shows, ringed where it is shown, and it is the one the card names', async () => {
-    for (const [name, t] of await answers()) {
-      const s = settled(t), c = t.clock ?? { x0: 0, x1: 0 }, seen = { pan: 0, bay: 0 };
+    for (const reduced of [false, true]) for (const [what, t] of await answers()) {
+      const name = `${what}${reduced ? ', reduced motion' : ''}`, s = settled(t, { reduced }), c = t.clock ?? { x0: 0, x1: 0 }, seen = { pan: 0, bay: 0 };
       for (let k = 0; k < 130; k++) {
         // Anywhere, and along the gate, where a bay's own stand as near as the pan's.
         const px = Math.round(k < 90 ? 66 + noise(k, 1) * (t.width - 76) : c.x0 - 6 + (k - 90)), py = Math.round(t.fieldY + 2 + noise(k, 2) * (t.fieldH - 4)), says = [name, px, py];
-        pick(t, px, py > t.fieldY + 70 ? py - 60 : py + 60); // The pointer comes straight down or up to it.
+        pick(t, px, py > t.fieldY + 70 ? py - 60 : py + 60, reduced); // The pointer comes straight down or up to it.
         const { lens, placed, lx, target } = await point(s, t, px, py), over = inBand(t, px, py);
         if (lens.id === '') { expect([...says, target]).toEqual([...says, undefined]); continue; }
         const i = t.ids.indexOf(lens.id), away = Math.hypot(target!.x - px, target!.y - py);
         expect([...says, lens.title, isKept(t, i) || !over]).toEqual([...says, `Conversation ${i}`, true]);
         if (placed) expect([...says, Math.abs(target!.x - lens.x) <= 0.51, Math.abs(target!.y - lens.y) <= 0.51]).toEqual([...says, true, true]);
         // What the loupe shows, or at rest the grains within reach.
-        const beads = (): { x: number; y: number }[] => { const r = reveal(t, px, magnification(t)), lo = Math.max(px - LOUPE_R, c.x0 - 6) + PANE_CLEAR, hi = Math.min(px + LOUPE_R, c.x1 + 6) - PANE_CLEAR; return range(0, r.n).map((q) => ({ x: r.x[q]!, y: r.y[q]! })).filter((o) => o.x >= lo && o.x <= hi); };
-        const shown = !over ? all(t).filter((k) => !isMerged(t, k)).map((k) => ({ x: t.x[k]!, y: t.y[k]! })) : name === 'dense' ? beads() : stones(s.loupe).map((o) => ({ x: o.x + lx, y: o.y }));
+        const beads = (): { x: number; y: number }[] => { const r = reveal(t, px), lo = Math.max(px - LOUPE_R, c.x0 - 6) + PANE_CLEAR, hi = Math.min(px + LOUPE_R, c.x1 + 6) - PANE_CLEAR; return range(0, r.n).map((q) => ({ x: r.x[q]!, y: r.y[q]! })).filter((o) => o.x >= lo && o.x <= hi); };
+        const shown = !over || (reduced && what !== 'dense') ? all(t).filter((k) => !isMerged(t, k) && (isKept(t, k) || !over)).map((k) => ({ x: t.x[k]!, y: t.y[k]! })) : what === 'dense' ? beads() : stones(s.loupe).map((o) => ({ x: o.x + lx, y: o.y }));
         expect([...says, shown.filter((o) => Math.hypot(o.x - px, o.y - py) < away - 0.01).length]).toEqual([...says, 0]);
         if (over) seen.pan++; else { seen.bay++; expect(away).toBeLessThanOrEqual(REACH); }
       }
-      expect([name, seen.pan > (name === 'by where' ? -1 : 25), seen.bay > (name === 'dense' ? -1 : 0)]).toEqual([name, true, true]);
+      expect([name, seen.pan > (what === 'by where' ? -1 : 25), seen.bay > (what === 'dense' ? -1 : 0)]).toEqual([name, true, true]);
     }
   });
 
@@ -71,16 +71,16 @@ group('the grain under the pointer', () => {
   // one of them picks the bead behind it: another conversation, for 59 of these 60.
   test.failing('is the jewel, with the pointer on a jewel of a dense pan', async () => {
     const [, t] = (await answers())[0]!;
-    expect(all(t).filter((i) => isKept(t, i) && isJewel(t, i) && (resetLens(), pick(t, t.x[i]!, t.y[i]!)) !== i)).toEqual([]);
+    expect(all(t).filter((i) => isKept(t, i) && isJewel(t, i) && (resetLens(), pick(t, t.x[i]!, t.y[i]!, false)) !== i)).toEqual([]);
   });
 
   test('keeps its ring until the pointer is 4 px off it, so the ring does not flicker between two', async () => {
     for (const [name, t] of (await answers()).slice(0, 3)) {
       const c = t.clock!, y = floorOf(t) - 30;
       let last = -1, changes = 0;
-      const shown = (i: number, x: number): number => { if (name === 'dense') { const r = reveal(t, x, magnification(t)); for (let q = 0; q < r.n; q++) if (r.i[q] === i) return Math.hypot(r.x[q]! - x, r.y[q]! - y); return Infinity; } const u = (t.x[i]! - x) / LOUPE_R, d = magnification(t) - 1; return Math.hypot(Math.abs(u) >= 1 ? t.x[i]! - x : ((d + 1) * Math.abs(u)) / (d * Math.abs(u) + 1) * LOUPE_R, t.y[i]! - y); };
+      const shown = (i: number, x: number): number => { if (name === 'dense') { const r = reveal(t, x); for (let q = 0; q < r.n; q++) if (r.i[q] === i) return Math.hypot(r.x[q]! - x, r.y[q]! - y); return Infinity; } const u = (t.x[i]! - x) / LOUPE_R, d = magnification(t, false) - 1; return Math.hypot(Math.abs(u) >= 1 ? t.x[i]! - x : ((d + 1) * Math.abs(u)) / (d * Math.abs(u) + 1) * LOUPE_R, t.y[i]! - y); };
       for (let x = c.x0 + 100; x < c.x0 + 400; x += 0.25) {
-        const i = pick(t, x, y);
+        const i = pick(t, x, y, false);
         if (i !== last && last >= 0) { changes++; expect([name, x, shown(last, x) > 4 - 1e-6]).toEqual([name, x, true]); }
         last = i;
       }
@@ -119,13 +119,12 @@ group('the grain under the pointer', () => {
 });
 
 group('the loupe over a dense pan', () => {
-  const m = (t: Targets) => magnification(t);
-  test('shows every kept conversation of its span, once, apart, under its lab, and none a bay holds; moved a step it moves each a step and reorders none', async () => {
+    test('shows every kept conversation of its span, once, apart, under its lab, and none a bay holds; moved a step it moves each a step and reorders none', async () => {
     for (const stack of ['', '-by:google']) {
       const t = targetsFor((await sieve({ stack })).fieldSeq)!, c = t.clock!, met = new Set<number>();
       let was: Map<number, number> | null = null;
-      for (let fx = c.x0; fx <= c.x1; fx += LOUPE_R / m(t) / 2) {
-        const r = reveal(t, fx, m(t)), these = range(0, r.n);
+      for (let fx = c.x0; fx <= c.x1; fx += LOUPE_R / magnification(t, false) / 2) {
+        const r = reveal(t, fx), these = range(0, r.n);
         for (const q of these) {
           met.add(r.i[q]!);
           if (r.x[q]! < r.x0 - 1e-3 || r.x[q]! > r.x1 + 1e-3 || r.y[q]! - r.r[q]! < t.fieldY || r.y[q]! + r.r[q]! > floorOf(t) + 1e-3) throw new Error(`${stack} at ${fx}: ${r.i[q]} is out of the pane`);
@@ -147,7 +146,7 @@ group('the loupe over a dense pan', () => {
 
   test('is the same whatever order the corpus comes in', () => {
     const items = world(3000, { every: DAY / 25 }), shuffled = items.map((c, i) => [noise(i, 7), c] as const).sort((a, b) => a[0] - b[0]).map(([, c]) => c);
-    const seen = (list: typeof items) => { forget(); const { t } = lay(list), r = reveal(t, 900, m(t)); return range(0, r.n).map((q) => t.ids[r.i[q]!]!).sort(); };
+    const seen = (list: typeof items) => { forget(); const { t } = lay(list), r = reveal(t, 900); return range(0, r.n).map((q) => t.ids[r.i[q]!]!).sort(); };
     expect(seen(shuffled)).toEqual(seen(items));
   });
 
@@ -155,7 +154,7 @@ group('the loupe over a dense pan', () => {
     const [, t] = (await answers())[0]!, s = settled(t), c = t.clock!;
     const across = range(0, Math.ceil((c.x1 - c.x0) / 61)).map((k) => Math.ceil(c.x0) + 61 * k), ends = range(0, 12).flatMap((k) => [Math.ceil(c.x0) - 5 + 4 * k, Math.floor(c.x1) + 5 - 4 * k]);
     for (const px of [...across, ...ends]) {
-      const { lx, target, marks } = await point(s, t, px, floorOf(t) - 8), r = reveal(t, px, m(t)), xs = marks.filter((k) => k.how === 'fill' && (k.shape === 'box' || k.shape === 'square') && k.y1 - k.y0 >= t.fieldH).map((k) => [k.x0 + lx, k.x1 + lx]);
+      const { lx, target, marks } = await point(s, t, px, floorOf(t) - 8), r = reveal(t, px), xs = marks.filter((k) => k.how === 'fill' && (k.shape === 'box' || k.shape === 'square') && k.y1 - k.y0 >= t.fieldH).map((k) => [k.x0 + lx, k.x1 + lx]);
       const drawn = new Set(stones(s.loupe).map((o) => `${(o.x + lx).toFixed(1)},${o.y.toFixed(1)},${o.r.toFixed(1)}`));
       expect([px, range(0, r.n).filter((q) => !drawn.has(`${r.x[q]!.toFixed(1)},${r.y[q]!.toFixed(1)},${(r.r[q]! * (t.f[r.i[q]!]! & DIAMOND ? 1.2 : 1)).toFixed(1)}`)).length]).toEqual([px, 0]);
       expect(xs.length).toBeGreaterThan(0);
@@ -186,14 +185,18 @@ group('the card', () => {
     expect(led).toBeGreaterThan(100);
   });
 
-  // A defect (December 22, 2026): the loupe does not magnify then, but the card is placed as if it did, up to 37 px off
-  // its grain, and its corner can lie over the ring.
-  test.failing('stands by its grain with reduced motion too', async () => {
+  // The loupe does not magnify then: a card placed as if it did stands up to 37 px off its grain, and can lie over the ring.
+  test('stands by its grain with reduced motion too', async () => {
     const [, t] = (await answers())[2]!, s = settled(t, { reduced: true }), c = t.clock!;
+    let stood = 0;
     for (let k = 0; k < 40; k++) {
       const { lens, placed, target } = await point(s, t, Math.round(c.x0 + noise(k, 8) * (c.x1 - c.x0)), Math.round(t.fieldY + noise(k, 9) * t.fieldH));
-      if (target && placed) expect(Math.abs(lens.x - target.x)).toBeLessThan(1);
+      if (!target || !placed) continue;
+      const i = t.ids.indexOf(lens.id);
+      expect([lens.id, Math.abs(lens.x - target.x) < 1, Math.hypot(target.x - t.x[i]!, target.y - t.y[i]!) < 0.01]).toEqual([lens.id, true, true]);
+      stood++;
     }
+    expect(stood).toBeGreaterThan(20);
   });
 
   test('says what is known of the conversation, and `–` for a cost that is not', async () => {
