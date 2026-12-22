@@ -8,7 +8,7 @@ import { minorFor, ticksOf } from './field/clock';
 import { oreIndex } from './field/palette';
 import { massOf } from './field/sim';
 import { MONO_EM, monoWidth, sansWidth, stampWidth } from './type';
-import { compact, dollars, shortWhen } from './format';
+import { compact, dollars, group, shortWhen } from './format';
 import type { Conversation } from './corpus';
 
 type Sieve = Result<'sift'>;
