@@ -307,7 +307,7 @@ component App
 
   derive still = viewport.prefersReducedMotion
   derive dark = viewport.prefersColorScheme == "dark"
-  resource lens = fieldLens(px, py, sieve.fieldSeq, time.utcOffset, loupeX) when not down and px >= 0 as shape Lens else empty()
+  resource lens = fieldLens(px, py, sieve.fieldSeq, time.utcOffset, loupeX, still) when not down and px >= 0 as shape Lens else empty()
   // On the narrow window a pressed grain selects its row (its folded thread's).
   resource grainRow = listRowWith(sieve.listSeq, lens.id) when not wide and lens.id != "" as shape number else empty()
   resource brush = fieldBrush(bx, px, sieve.fieldSeq) when down and dragged as shape Brush else empty()

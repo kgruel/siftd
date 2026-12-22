@@ -2,7 +2,7 @@ import type { Result } from '../app.contract.d.ts';
 import { HARNESS_MARKS, vendorMark } from './marks';
 import { PERIODS, spanAt, type MeshSpec, type Period, type Span } from './mesh';
 import { buildGrid } from './field/grid';
-import { DIAMOND, DRAFT, ERRORED, FIELD, HELD, HOLLOW, JEWEL, MARK_NAMED, MARK_SPAN, MARK_YEAR, MERGED, WEAVE, blankTargets, keepTargets, type Bay, type Clock, type Screen, type Sky, type Solid, type Strata, type Targets } from './field/store';
+import { DIAMOND, DRAFT, ERRORED, FIELD, HELD, HOLLOW, JEWEL, MARK_NAMED, MARK_SPAN, MARK_YEAR, MERGED, WEAVE, blankTargets, keepTargets, type Bay, type Clock, type Sky, type Solid, type Strata, type Targets } from './field/store';
 import { crestAt, extentAt, skyOf, smooth } from './field/strata';
 import { minorFor, ticksOf } from './field/clock';
 import { oreIndex } from './field/palette';
@@ -72,8 +72,6 @@ export const RAIL_MIN = 240;
 export const RAIL_MAX = 320;
 /** The heap's pitch, largest first: the first that fits the tallest column into the band. */
 export const PITCHES = [12, 10, 8, 6, 5, 4, 3, 2.5, 2, 1.5] as const;
-/** A bay's pitch, largest first. */
-export const BAY_PITCHES = [6, 5, 4, 3, 2.5, 2, 1.5] as const;
 /** A strand taller than this folds into the next column. */
 export const FOLD = 8;
 /** Past this many kept the stones are a size smaller. */
@@ -83,9 +81,6 @@ export const SIDES = [2, 3, 4, 6] as const;
 export const SIDES_MANY = [1.5, 2, 3, 4] as const;
 /** Held: 60% size, 50% alpha; 35% when the draft holds it. */
 export const HELD_SIZE = 0.6, HELD_ALPHA = 0.5, DRAFT_ALPHA = 0.35;
-/** A bay's floor is this far above the table's bottom; a pile stops this far under `head`. */
-export const FLOOR_GAP = 14;
-export const PILE_GAP = 40;
 /** Workspaces named in the field before the rest are `other`. */
 export const WS_NAMED = 12;
 /** The plate: trails at least this long (12 past MANY), at most this many (the dearest). */
@@ -140,14 +135,14 @@ export const READ_H = 14, MOUND_ROOM = 34;
  * never lower than that. A mound's lab layers waver at most DRAPE_WAVER before normalising (±8% after).
  */
 export const TALUS_FILL = 0.55, TALUS_MIN_SCALE = 0.35, DRAPE_WAVER = 0.035;
-/** On the plate a drift jewel whose seat at its cost height is taken slides along the outline at most this far (px, A4). */
+/** On the plate a drift jewel whose seat at its cost height is taken slides along the outline at most this far (px, A4), and never under the floor. */
 export const PLATE_SLIDE = 14;
 /** The new-strata zone: at least this far right of the last compartment (px), and its label's token (not a mesh: A10). */
 export const FRESH_GAP = 18, FRESH_TOKEN = '+new';
 /** A bay's beads and jewels against the pan's (smaller: the bay is narrow); a held bead's alpha. */
 export const BAY_BEAD_SCALE = 0.78, BAY_JEWEL_SCALE = 0.72, BEAD_HELD_ALPHA = 0.85;
 /** The strip below 900 px. */
-export const STRIP_H = 96, STRIP_BAY = 14, STRIP_GUTTER = 16, STRIP_AXIS = 14;
+export const STRIP_H = 96, STRIP_GUTTER = 16, STRIP_AXIS = 14;
 export const STRIP_PITCHES = [4, 3, 2.5, 2, 1.5] as const;
 /** Where a narrow window's mesh chips sit, seen from the strip: up and to the left of it. */
 export const STRIP_CHIP_X = 40, STRIP_CHIP_W = 110, STRIP_CHIP_UP = 30;
@@ -429,19 +424,6 @@ function widen(cols: number[], bins: readonly Stratum[], avail: number, pitch: n
 
 const columnsAt = (counts: readonly number[], minw: number, rows: number) =>
   counts.reduce((n, c) => n + Math.max(minw, Math.ceil(c / rows)), 0) + Math.max(0, counts.length - 1);
-
-/** The fewest rows at which a grouping fits `avail` columns, or Infinity. */
-export function rowsToFit(counts: readonly number[], minw: number, avail: number): number {
-  if (counts.length === 0) return 1;
-  let hi = Math.max(1, ...counts);
-  if (columnsAt(counts, minw, hi) > avail) return Infinity;
-  let lo = 1;
-  while (lo < hi) {
-    const mid = (lo + hi) >> 1;
-    if (columnsAt(counts, minw, mid) <= avail) hi = mid; else lo = mid + 1;
-  }
-  return lo;
-}
 
 function chooseFacet(groupings: readonly Grouping[], fieldW: number, band: number, reserve: (p: number) => number = () => 0): { pick: number; pitch: number; rows: number } {
   for (let g = 0; g < groupings.length; g++) {
@@ -1463,6 +1445,7 @@ function readAbove(sky: Sky, x0: number, span: number, y0: number, y1: number): 
   return Math.round(clamp(y0 + 2, top - 5 - READ_H, y1 - READ_H - 2));
 }
 
+/** A bay's room in the stage: its foot, `y1`, is 1 px over the floor. */
 interface BayArea { x0: number; x1: number; y0: number; y1: number; key: string; readW?: number }
 interface BayGrains { alpha: number; beadAlpha: number; heldAlpha: number }
 
@@ -1601,37 +1584,39 @@ function seatAtHeights(
   t: Targets, order: readonly number[], a: BayArea, ys: Map<number, number>, r0: Map<number, number>,
   reach: (y: number) => number, rMin: number, sink: number, slide = 0,
 ): void {
-  const box = plateRead(a);
+  const box = plateRead(a), floor = a.y1 + 1;
+  const under = (y: number, r: number) => y + r > box.y - 1 && y - r < box.y + READ_H + 1;
+  const seatAt = (y: number, r: number) => Math.min(a.x1 - r, a.x1 - reach(y) - r + sink * r);
+  /** The free seat within `slide` of height y that is least off it and off the outline, no lower than `foot`. */
+  const slid = (placed: readonly Placed[], y: number, r: number, foot = Infinity): Placed | null => {
+    let best: Placed | null = null, bestCost = Infinity;
+    for (let d = -slide; d <= slide && y + d + r <= foot; d += 0.5) {
+      const yy = y + d, s = seatAt(yy, r);
+      let xx = s;
+      while (xx - r >= a.x0 && !clear(placed, xx, yy, r, 1)) xx -= 0.5;
+      if (xx - r < a.x0 || (under(yy, r) && xx - r < box.x1)) continue;
+      const cost = Math.abs(d) + (s - xx);
+      if (cost < bestCost) { bestCost = cost; best = { x: xx, y: yy, r }; }
+    }
+    return best;
+  };
   for (let k = 1; ; k *= 0.9) {
     const placed: Placed[] = [];
     let fits = true;
     for (const i of order) {
       const r = Math.max(rMin, r0.get(i)! * k);
       let y = ys.get(i)!;
-      const under = (yy: number) => yy + r > box.y - 1 && yy - r < box.y + READ_H + 1;
-      const seatAt = (yy: number) => Math.min(a.x1 - r, a.x1 - reach(yy) - r + sink * r);
-      if (slide > 0 && !clear(placed, seatAt(y), y, r, 1)) {
-        let best = y, bestCost = Infinity;
-        for (let d = -slide; d <= slide; d += 0.5) {
-          const yy = y + d, s = seatAt(yy);
-          let xx = s;
-          while (xx - r >= a.x0 && !clear(placed, xx, yy, r, 1)) xx -= 0.5;
-          if (xx - r < a.x0 || (under(yy) && xx - r < box.x1)) continue;
-          const cost = Math.abs(d) + (s - xx);
-          if (cost < bestCost) { bestCost = cost; best = yy; }
-        }
-        y = best;
-      }
+      if (slide > 0 && !clear(placed, seatAt(y, r), y, r, 1)) y = slid(placed, y, r)?.y ?? y;
       const seatOf = (yy: number) => {
-        const u = under(yy);
-        let x = seatAt(yy);
+        const u = under(yy, r);
+        let x = seatAt(yy, r);
         while (x - r >= a.x0 && (!clear(placed, x, yy, r, 1) || (u && x - r < box.x1))) x -= 0.5;
         return x - r >= a.x0 ? x : NaN;
       };
       let x = seatOf(y);
       const least = k * Math.max(...r0.values()) <= rMin + 1e-6;
       const below = box.y + READ_H + 1 + r + 0.01, lowest = slide > 0 ? ys.get(i)! + slide : Infinity;
-      if (Number.isNaN(x) && least && under(y)) {
+      if (Number.isNaN(x) && least && under(y, r)) {
         for (let yy = below; yy <= Math.min(below + 2 * READ_H, lowest) && yy + r <= a.y1; yy += 0.5) {
           const xx = seatOf(yy);
           if (!Number.isNaN(xx)) { y = yy; x = xx; break; }
@@ -1640,19 +1625,26 @@ function seatAtHeights(
       if (Number.isNaN(x)) {
         fits = false;
         if (!least) break;
-        const freeAt = (yy: number, edge: number) => { for (let X = seatAt(yy); X - r >= edge; X -= 0.5) if (clear(placed, X, yy, r, 0)) return X; return NaN; };
-        const off = under(y) && below <= lowest ? freeAt(below, a.x0) : NaN;
+        const freeAt = (yy: number, edge: number) => { for (let X = seatAt(yy, r); X - r >= edge; X -= 0.5) if (clear(placed, X, yy, r, 0)) return X; return NaN; };
+        const off = under(y, r) && below <= lowest ? freeAt(below, a.x0) : NaN;
         if (!Number.isNaN(off)) { y = below; x = off; } else {
-          const seat = seatAt(y);
+          const seat = seatAt(y, r);
           x = Math.max(a.x0 + r, seat);
-          const X = under(y) ? freeAt(y, Math.max(a.x0, box.x1)) : NaN, Y = Number.isNaN(X) ? freeAt(y, a.x0) : X;
+          const X = under(y, r) ? freeAt(y, Math.max(a.x0, box.x1)) : NaN, Y = Number.isNaN(X) ? freeAt(y, a.x0) : X;
           if (!Number.isNaN(Y)) x = Y;
         }
       }
       placed.push({ x, y, r });
-      t.x[i] = x; t.y[i] = y; t.r[i] = r;
     }
-    if (fits || k * Math.max(...r0.values()) <= rMin + 1e-6) return;
+    if (!fits && k * Math.max(...r0.values()) > rMin + 1e-6) continue;
+    order.forEach((i, q) => {
+      let at = placed[q]!;
+      // A crowded outline can slide a jewel under the floor, a wall it would bounce on for good: that one is seated
+      // again above it, round the others, which keep their seats.
+      if (at.y + at.r > floor) at = placed[q] = slid(placed.filter((_, p) => p !== q), ys.get(i)!, at.r, floor) ?? { ...at, y: floor - at.r };
+      t.x[i] = at.x; t.y[i] = at.y; t.r[i] = at.r;
+    });
+    return;
   }
 }
 

@@ -550,6 +550,10 @@ function clearSpot(t: Targets, g: Ghosts, w: number, cx: number, cy: number, tak
   return [x0, minY];
 }
 
+/**
+ * Counts that would lie over one another step apart, a later one up a line where there is room, else along: with many
+ * places in a narrow window the compartments stand nearer than their counts are wide.
+ */
 function spread(t: Targets, g: Ghosts): void {
   const minY = t.fieldY + CAPTION_PX + 1;
   const boxOf = (l: GhostLabel) => { const w = captionW(l.text), x = l.align === 'left' ? l.x : l.align === 'right' ? l.x - w : l.x - w / 2; return { x0: x - 2, x1: x + w + 2, y0: l.y - CAPTION_PX - 1, y1: l.y + 2 }; };
@@ -610,12 +614,6 @@ function launchOf(t: Targets, i: number, m: number, surf: { x0: number; top: Flo
 }
 
 const cub = (a: number, b: number, c: number, d: number, u: number) => { const v = 1 - u; return v * v * v * a + 3 * v * v * u * b + 3 * v * u * u * c + u * u * u * d; };
-
-/** How high an arc rises above its higher end: with the distance it sails (a hop low, a sail across the pan high), lower for the dear. */
-export function liftFor(dx: number, span: number, room: number, mass: number): number {
-  const reach = Math.min(1, Math.max(0, Math.abs(dx) / Math.max(1, span)));
-  return Math.max(4, room * Math.pow(reach, 0.6) * Math.max(0.5, 1 / Math.sqrt(Math.max(1, mass))));
-}
 
 /** The least an arc rises over its higher end (px): a hop, never a slide; a long flight a little more, never a skim along a flat top. */
 export const MIN_RISE = 2.5;

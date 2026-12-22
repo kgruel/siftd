@@ -1,4 +1,4 @@
-import { DRAFT, FIELD, HELD, type Screen, type Targets } from './store';
+import { DRAFT, HELD, type Screen, type Targets } from './store';
 
 export const KX = 1020, ZX = 0.9, KY = 510, ZY = 0.7;
 export const J = 5880;
@@ -390,5 +390,3 @@ export function resetSim() {
   followedTargets = undefined;
   wires.clear();
 }
-
-export const isField = (i: number) => (S.f[i]! & FIELD) !== 0;

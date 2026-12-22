@@ -1,4 +1,4 @@
-import { FIELD, HELD, JEWEL, MERGED, type Targets } from './store';
+import { DIAMOND, FIELD, HELD, JEWEL, MERGED, type Targets } from './store';
 import { eachIn, nearest } from './grid';
 
 export const LOUPE_R = 90;
@@ -7,8 +7,8 @@ export const LOUPE_W = 480, LOUPE_ZONE = 120;
 export const LOUPE_MAX = 6;
 /** The loupe's ease: a critically damped spring, K 900. */
 export const LOUPE_OMEGA = 30;
-/** Keep the ringed grain while the pointer is this close to it. */
-export const HOLD = 4;
+/** Keep the ringed grain while the pointer is this close to its middle; a jewel over the dense pan's pane, this close to its ink. */
+export const HOLD = 4, HOLD_INK = 1.5;
 /** Outside the loupe (a bay, the spine) a grain is found this close. */
 export const REACH = 10;
 /** The loupe's band, its slab and the dense pan's pane reach this far past the field's ends: the pan's own span, never over its gate. */
@@ -17,12 +17,17 @@ export const EDGE = 6;
  * The dense pan's pane rings a bead only this far in from its edges: the target ring's radius (draw.ts
  * `RETICLE.r`, 15), its ticks' reach past it (`gap` 2.5 and `tick` 4) and 1.5 to spare, so the pane's edge
  * never runs through the reticle (at least the radius and 4, as ruled). A bead nearer an edge is shown, and is
- * ringed once the pointer brings it further in.
+ * ringed once the pointer brings it further in, and so is a jewel, but for one under the pointer: that is ringed where
+ * it stands, and the clock's margin keeps it that far in but on the narrowest pans.
  */
 export const PANE_CLEAR = 23;
 
-/** How strongly the loupe magnifies at its focus: more where grains are dense. */
-export function magnification(t: Targets): number {
+/**
+ * How strongly the loupe magnifies at its focus: more where grains are dense. With reduced motion (`still`) only the
+ * dense pan's pane does, for it shows beads the field at rest does not; everything else is left where it lies.
+ */
+export function magnification(t: Targets, still: boolean): number {
+  if (still && !revealing(t)) return 1;
   if (t.mode === 'when' || t.mode === 'strip') return Math.max(1, Math.min(LOUPE_MAX, 12 / Math.max(1.5, t.pitch)));
   if (t.mode === 'plate') return Math.max(1, Math.min(LOUPE_MAX, 1 + t.kept / 40));
   return 1;
@@ -62,6 +67,8 @@ export interface Reveal {
   x: Float32Array;
   y: Float32Array;
   r: Float32Array;
+  /** The pan's jewels over the window: they stand on the pane as they do at rest, and have no bead in it. */
+  jewels: Int32Array;
 }
 
 /** Whether the loupe reveals beads here: the dense pan arranged by time. */
@@ -87,13 +94,12 @@ function columnsOf(t: Targets) {
   const pan = t.strata.find((s) => s.key === 'pan');
   const rank = new Int32Array(8).fill(7);
   if (pan) for (let l = 0; l < pan.layers; l++) rank[pan.ore[l]!] = l;
-  const n = t.n, F = t.f, X = t.x, AT = t.at, OF = t.c, x0 = k.x0, t0 = k.t0, w = k.x1 - k.x0, span = k.t1 - k.t0 || 1, last = count - 1;
+  const n = t.n, F = t.f, X = t.x, OF = t.c, x0 = k.x0, last = count - 1;
   const bucketOf = new Int32Array(n).fill(-1), start = new Int32Array(count + 1), slot = new Int32Array(count * 8 + 1);
   for (let i = 0; i < n; i++) {
     const f = F[i]!;
-    if (!(f & FIELD) || f & HELD || !(f & (MERGED | JEWEL))) continue;
-    const x = f & JEWEL ? x0 + ((AT[i]! - t0) / span) * w : X[i]!;
-    const c = Math.max(0, Math.min(last, Math.floor((x - x0) / p)));
+    if (!(f & FIELD) || f & HELD || !(f & MERGED)) continue;
+    const c = Math.max(0, Math.min(last, Math.floor((X[i]! - x0) / p)));
     const b = c * 8 + rank[OF[i]!]!;
     bucketOf[i] = b; start[c + 1]!++; slot[b + 1]!++;
   }
@@ -110,10 +116,10 @@ function columnsOf(t: Targets) {
 
 let revealMemo: Reveal | null = null;
 
-/** The loupe's beads at focus `fx`, magnification `m` (one layout for the draw and the pick). */
-export function reveal(t: Targets, fx: number, m: number): Reveal {
-  if (revealMemo && revealMemo.seq === t.seq && revealMemo.fx === fx && revealMemo.m === m) return revealMemo;
-  const k = t.clock!, C = columnsOf(t), p = C.p;
+/** The loupe's beads at focus `fx` (one layout for the draw and the pick). */
+export function reveal(t: Targets, fx: number): Reveal {
+  if (revealMemo && revealMemo.seq === t.seq && revealMemo.fx === fx) return revealMemo;
+  const k = t.clock!, m = magnification(t, false), C = columnsOf(t), p = C.p;
   const half = LOUPE_R / m, cw = p * m;
   const c0 = Math.max(0, Math.floor((fx - half - k.x0) / p)), c1 = Math.min(C.count - 1, Math.floor((fx + half - k.x0) / p));
   let tallest = 1;
@@ -128,7 +134,9 @@ export function reveal(t: Targets, fx: number, m: number): Reveal {
   const floorY = t.fieldY + t.fieldH, gap = bp >= 4 ? 1.2 : 0.5, x0 = Math.max(fx - LOUPE_R, k.x0 - EDGE), x1 = Math.min(fx + LOUPE_R, k.x1 + EDGE);
   let n = 0;
   for (let c = c0; c <= c1; c++) n += C.start[c + 1]! - C.start[c]!;
-  const out: Reveal = { seq: t.seq, fx, m, x0, x1, pitch: bp, n: 0, i: new Int32Array(n), x: new Float32Array(n), y: new Float32Array(n), r: new Float32Array(n) };
+  const jewels: number[] = [];
+  if (t.grid) eachIn(t.grid, x0 - 8, t.fieldY - 8, x1 + 8, floorY, (i) => { if ((t.f[i]! & (JEWEL | FIELD | HELD | MERGED)) === (JEWEL | FIELD)) jewels.push(i); });
+  const out: Reveal = { seq: t.seq, fx, m, x0, x1, pitch: bp, n: 0, i: new Int32Array(n), x: new Float32Array(n), y: new Float32Array(n), r: new Float32Array(n), jewels: Int32Array.from(jewels) };
   const rows = Math.max(1, Math.floor((room - bp) / rp) + 1);
   for (let c = c0; c <= c1; c++) {
     const left = fx + (k.x0 + c * p - fx) * m, slot = cw / per;
@@ -164,49 +172,89 @@ export function rowPitch(q: number, slot: number): number {
   return h >= q ? q / 2 : Math.max(q / 2, Math.sqrt(q * q - h * h));
 }
 
+/** Where the pane at focus `fx` shows grain i: a jewel as it stands, any other as its bead; null when it shows no bead of it. */
+export function revealedAt(t: Targets, i: number, fx: number): [number, number, number] | null {
+  if (t.f[i]! & JEWEL) return [t.x[i]!, t.y[i]!, t.r[i]!];
+  const r = reveal(t, fx);
+  for (let q = 0; q < r.n; q++) if (r.i[q] === i) return [r.x[q]!, r.y[q]!, r.r[q]!];
+  return null;
+}
+
 /** Where the field shows grain i to a pointer at (px, py): through the loupe's reveal, its fisheye, or at rest. */
-export function shownAt(t: Targets, i: number, px: number, py: number): [number, number, number] {
+export function shownAt(t: Targets, i: number, px: number, py: number, still: boolean): [number, number, number] {
   if (px >= 0 && inBand(t, px, py)) {
-    if (revealing(t)) {
-      const r = reveal(t, px, magnification(t));
-      for (let q = 0; q < r.n; q++) if (r.i[q] === i) return [r.x[q]!, r.y[q]!, r.r[q]!];
-    }
-    return [distort(t.x[i]!, px, magnification(t)), t.y[i]!, t.r[i]!];
+    const shown = revealing(t) ? revealedAt(t, i, px) : null;
+    return shown ?? [distort(t.x[i]!, px, magnification(t, still)), t.y[i]!, t.r[i]!];
   }
   return [t.x[i]!, t.y[i]!, t.r[i]!];
 }
 
 const underSolid = (t: Targets, x: number, y: number) => t.solids.some((s) => x > s.x0 && x < s.x1 && y > s.y0 && y < s.y1);
 
-let memo = { seq: -1, x: NaN, y: NaN, hot: -1 };
+let memo = { seq: -1, x: NaN, y: NaN, still: false, hot: -1 };
 let held = { seq: -1, i: -1 };
 
 /** The grain the pointer picks, or -1. Cached per (answer, point), so the draw and the card agree. */
-export function pick(t: Targets, x: number, y: number): number {
-  if (memo.seq === t.seq && memo.x === x && memo.y === y) return memo.hot;
-  const hot = find(t, x, y);
-  memo = { seq: t.seq, x, y, hot };
+export function pick(t: Targets, x: number, y: number, still: boolean): number {
+  if (memo.seq === t.seq && memo.x === x && memo.y === y && memo.still === still) return memo.hot;
+  const hot = find(t, x, y, still);
+  memo = { seq: t.seq, x, y, still, hot };
   held = { seq: t.seq, i: hot };
   return hot;
 }
 
-function find(t: Targets, x: number, y: number): number {
+/** Whether the ink of grain i, drawn at (X, Y) with radius r, lies over (x, y): its rim's outer half with it, and `slack` px more. */
+function inks(t: Targets, i: number, X: number, Y: number, r: number, x: number, y: number, slack = 0): boolean {
+  const dx = Math.abs(X - x), dy = Math.abs(Y - y), rim = 0.5 + slack;
+  return t.f[i]! & DIAMOND ? dx + dy <= r * 1.2 + rim * Math.SQRT2 : dx * dx + dy * dy <= (r + rim) ** 2;
+}
+
+/** Whether the reticle round X stands whole inside the pane (PANE_CLEAR). */
+const ringable = (p: Reveal, X: number) => X >= p.x0 + PANE_CLEAR && X <= p.x1 - PANE_CLEAR;
+const apart2 = (X: number, Y: number, x: number, y: number) => (X - x) * (X - x) + (Y - y) * (Y - y);
+
+/** The ringable bead nearest (x, y) that `seen` admits (null: any), as its place in the reveal; -1 for none. */
+function nearestBead(p: Reveal, x: number, y: number, seen: ((q: number) => boolean) | null): number {
+  let best = -1, bestD = LOUPE_R * LOUPE_R;
+  for (let q = 0; q < p.n; q++) {
+    if (!ringable(p, p.x[q]!)) continue;
+    const d = apart2(p.x[q]!, p.y[q]!, x, y);
+    if ((d < bestD || (d === bestD && p.i[q]! < p.i[best]!)) && (seen === null || seen(q))) { bestD = d; best = q; }
+  }
+  return best;
+}
+
+/**
+ * The grain the dense pan's pane picks: what is drawn on top under the pointer, a jewel before a bead, for the jewels
+ * lie over the beads; else the nearest to be seen, so no bead whose middle a jewel hides.
+ */
+function findRevealed(t: Targets, x: number, y: number): number {
+  const p = reveal(t, x), last = held.seq === t.seq ? held.i : -1;
+  const inked = (i: number, X: number, Y: number, slack = 0) => inks(t, i, t.x[i]!, t.y[i]!, t.r[i]!, X, Y, slack);
+  let top = -1, topD = Infinity, jewel = -1, jewelD = LOUPE_R * LOUPE_R;
+  for (const i of p.jewels) {
+    const d = apart2(t.x[i]!, t.y[i]!, x, y);
+    if (d < topD && inked(i, x, y)) { topD = d; top = i; }
+    if (d < jewelD && ringable(p, t.x[i]!)) { jewelD = d; jewel = i; }
+  }
+  if (top >= 0) return top;
+  if (p.jewels.includes(last) && inked(last, x, y, HOLD_INK)) return last;
+  const was = p.i.subarray(0, p.n).indexOf(last);
+  if (was >= 0 && ringable(p, p.x[was]!) && apart2(p.x[was]!, p.y[was]!, x, y) <= HOLD * HOLD) return last;
+  const under = (q: number) => inks(t, p.i[q]!, p.x[q]!, p.y[q]!, p.r[q]!, x, y);
+  const shows = (q: number) => under(q) || !p.jewels.some((i) => inked(i, p.x[q]!, p.y[q]!));
+  // Few beads are hidden, so only the nearest is asked, and the rest only when it is.
+  let bead = nearestBead(p, x, y, null);
+  if (bead >= 0 && !shows(bead)) bead = nearestBead(p, x, y, shows);
+  return bead >= 0 && (under(bead) || apart2(p.x[bead]!, p.y[bead]!, x, y) < jewelD) ? p.i[bead]! : jewel;
+}
+
+function find(t: Targets, x: number, y: number, still: boolean): number {
   const g = t.grid;
   if (!g || x < 0 || y < 0 || underSolid(t, x, y)) return -1;
-  if (inBand(t, x, y) && revealing(t)) {
-    const r = reveal(t, x, magnification(t));
-    let best = -1, bestD = LOUPE_R * LOUPE_R;
-    const in0 = r.x0 + PANE_CLEAR, in1 = r.x1 - PANE_CLEAR;
-    for (let q = 0; q < r.n; q++) {
-      if (r.x[q]! < in0 || r.x[q]! > in1) continue;
-      const dx = r.x[q]! - x, dy = r.y[q]! - y, d = dx * dx + dy * dy;
-      if (held.seq === t.seq && r.i[q] === held.i && d <= HOLD * HOLD) return held.i;
-      if (d < bestD || (d === bestD && r.i[q]! < best)) { bestD = d; best = r.i[q]!; }
-    }
-    return best;
-  }
+  if (inBand(t, x, y) && revealing(t)) return findRevealed(t, x, y);
   if (inBand(t, x, y)) {
-    const m = magnification(t);
+    const m = magnification(t, still);
     if (held.seq === t.seq && held.i >= 0 && held.i < t.n && t.f[held.i]! & FIELD) {
       const dx = distort(t.x[held.i]!, x, m) - x, dy = t.y[held.i]! - y;
       if (dx * dx + dy * dy <= HOLD * HOLD) return held.i;
@@ -225,6 +273,6 @@ function find(t: Targets, x: number, y: number): number {
 /** For tests. */
 export function resetLens() {
   cols = null; revealMemo = null;
-  memo = { seq: -1, x: NaN, y: NaN, hot: -1 };
+  memo = { seq: -1, x: NaN, y: NaN, still: false, hot: -1 };
   held = { seq: -1, i: -1 };
 }
