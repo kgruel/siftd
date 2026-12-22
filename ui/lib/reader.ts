@@ -1,5 +1,5 @@
 import type { Sources } from '../app.contract.d.ts';
-import { calledOf, postJson, setTags, oreOf, Refusal, toConversation, type Conversation } from './corpus';
+import { calledOf, getFile, postJson, setTags, oreOf, Refusal, toConversation, type Conversation } from './corpus';
 import { inSight, toTranscript, wantsCalls, COMMAND_KEYS, normKey, argv } from './transcript';
 import { harnessMark, vendorOf } from './marks';
 import { findLively, getLively, onGrown } from './live';
@@ -9,6 +9,7 @@ import { compact, dollars, longWhen } from './format';
 
 export interface Deps {
   getJson<T>(path: string): Promise<T>;
+  getFile(path: string): Promise<{ name: string; text: string }>;
   postJson<T>(path: string, body: unknown): Promise<T>;
   findConversation(id: string): Promise<Conversation | undefined>;
   setTags(id: string, tags: string[]): void;
@@ -255,7 +256,22 @@ export function makeReader(deps: Deps) {
   /** Writes a line to the clipboard through the page module, and says whether it was: a page on a plain HTTP address may not. */
   const copied: Sources['copied'] = async ([line], _store, _storage, native) => {
     const reply = native?.available ? await native.later({ copy: line }).catch(() => null) as { copied?: unknown } | null : null;
-    return { line, done: reply?.copied === true };
+    return reply?.copied === true ? { line, said: 'copied', label: 'What was copied' } : { line, said: 'copy this', label: 'Select and copy this' };
+  };
+
+  /**
+   * Saves a conversation as the Markdown `siftd export` writes. It is asked for as everything else is, so it carries
+   * the sign-in, which a link to it could not; the page module then hands the browser the file.
+   */
+  const saved: Sources['saved'] = async ([id], _store, _storage, native) => {
+    const lost = (why: string) => ({ line: why, said: 'not saved', label: 'Why it was not saved' });
+    try {
+      const file = await deps.getFile(`/api/v1/conversations/${encodeURIComponent(id)}?format=md`);
+      const reply = native?.available ? await native.later({ save: file }).catch(() => null) as { saved?: unknown } | null : null;
+      return reply?.saved === true ? { line: file.name, said: 'saved', label: 'The file it was saved as' } : lost('This browser did not take the file.');
+    } catch (e) {
+      return lost(e instanceof Refusal ? e.message : 'siftd did not answer.');
+    }
   };
 
   const callDetail: Sources['callDetail'] = async ([callId, found]) => {
@@ -317,15 +333,16 @@ export function makeReader(deps: Deps) {
     for (const [callId, call] of calls) if (call.status === 'pending') calls.delete(callId);
   };
 
-  return { transcript, sought, cover, copied, callDetail, tag, base, forget };
+  return { transcript, sought, cover, copied, saved, callDetail, tag, base, forget };
 }
 
-const reader = makeReader({ getJson: getLively, postJson, findConversation: findLively, setTags, oreOf, soughtIn, passageIn });
+const reader = makeReader({ getJson: getLively, getFile, postJson, findConversation: findLively, setTags, oreOf, soughtIn, passageIn });
 onGrown(reader.forget);
 export const transcript: Sources['transcript'] = reader.transcript;
 export const sought: Sources['sought'] = reader.sought;
 export const cover: Sources['cover'] = reader.cover;
 export const copied: Sources['copied'] = reader.copied;
+export const saved: Sources['saved'] = reader.saved;
 export const callDetail: Sources['callDetail'] = reader.callDetail;
 export const tag: Sources['tag'] = reader.tag;
 /** A conversation's base fetch (every turn, thinking on, tools collapsed, `turn_metrics`), asked once and kept: the X-Ray reads it too. */

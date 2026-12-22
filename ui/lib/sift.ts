@@ -1,5 +1,5 @@
 import type { Result, Sources } from '../app.contract.d.ts';
-import { agentParents, answerStack, corpusNow, pourNews, siftedNow, splitStack, oreOf, takeEdition, unsifted, type Conversation } from './corpus';
+import { agentParents, answerStack, conversationNow, corpusNow, pourNews, siftedNow, splitStack, oreOf, takeEdition, unsifted, type Conversation } from './corpus';
 import { alikeIn, projectOf, projectsAmong, type Alike } from './columns';
 import { nearTo, passagesOf, soughtBy, type Near } from './search';
 import { askNames, namesLanded, namesNoFile, namesNow, ofFile, touchLines, whyUntouched } from './touched';
@@ -615,6 +615,7 @@ export const sift: Sources['sift'] = ([stack, draft, tray, arrange, openId, bega
     order: soughtBy(stack).every(ofFile) ? '' : (answer === null ? order === 'best' : s.best !== null) ? 'best' : 'newest',
     sought: quoted,
     ...list,
+    openHeld: conversationNow(openId) !== undefined,
     ...drawLane(stack, order, answer === null || waits ? null : s, offset, epoch),
     threads: threads.length,
     tallyTokens: compact(tally.tokens),

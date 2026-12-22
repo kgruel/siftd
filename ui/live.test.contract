@@ -327,6 +327,8 @@ test "one press reads a session the archive does not hold, at its foot; new word
   expect text "live-tool" == "Bash"
   expect tree has "ref"
   expect tree missing "resume"
+  // Its log is read; the archive has nothing of it to save.
+  expect tree missing "export"
   expect state turnAt == 1
   expect state footFor == "L1"
   request POST "/__live" {"say": 3}

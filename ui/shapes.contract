@@ -309,6 +309,8 @@ shape Sieve
   // What a file mesh cannot say of those it holds; '' for any other.
   trayNote: string
   openAt: number
+  // The archive's list has the open conversation, wherever the sift puts it: a session still running may be in none.
+  openHeld: bool
   prevId: string
   nextId: string
   // The assay strip: how many of via's and by's shares fit whole as buttons, how many
@@ -528,9 +530,12 @@ shape Cover
   cost: string
   total: number
 
-shape Copied
+// What a key in the reader's head gave: the line it copied or the name of the file it saved, whether it did
+// (`said`), and what a screen reader calls it.
+shape Given
   line: string
-  done: bool
+  said: string
+  label: string
 
 shape Call
   id: string
