@@ -391,12 +391,12 @@ test "an unanswered server leaves the lane as last seen, and says so"
   clock +2010
   clock data
   expect text "lane-tally" == "1 working"
-  fail fetch "http://127.0.0.1:8793/api/v1/live"
+  fail fetch "http://127.0.0.1"
   clock +2000
   clock data
   expect text "lane-tally" == "no answer: as last seen"
   expect tree has "live-L1"
-  pass fetch "http://127.0.0.1:8793/api/v1/live"
+  pass fetch "http://127.0.0.1"
   clock +2000
   clock data
   expect text "lane-tally" == "1 working"

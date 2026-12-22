@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test';
 import { momentKey, type Moment, type Sought } from '../lib/search';
-import { familyOf, inSight, itemsOf, summarizeInput, toTranscript, unlinkLocal, coreScale, coreArt, BEDS_MAX } from '../lib/transcript';
+import { askedIn, familyOf, inSight, itemsOf, summarizeInput, toTranscript, unlinkLocal, coreScale, coreArt, BEDS_MAX } from '../lib/transcript';
 import { callsOf } from '../lib/xray';
 
 const call = (name: string, extra: object = {}) => ({ type: 'tool_call', name, count: 1, status: 'success', ...extra });
@@ -502,4 +502,60 @@ test('a match lands on the words that are shown: in the command, in what it prin
   expect(at(['local'], 0, 2)).toMatchObject({ moments: [], best: -1 });
   // Near a meaning there are no words: the passage is where it is, whoever said it.
   expect(lit(at([], 2))).toEqual([['', ''], [''], ['', 'now']]);
+});
+
+// ---- What was pasted into a prompt, and the turns nobody said anything in ---------------------------------------
+
+const paste = (id: string, text: string) => `<pasted_content id="${id}">\n${text}\n</pasted_content id="${id}">`;
+
+test('what was pasted is told from what was typed, and its wrapper is on no page', () => {
+  const pieces = (prompt: string) => askedIn({ prompt }).parts.map((p) => [p.pasted ? 'pasted' : 'typed', p.text]);
+  expect(pieces(`\n\n${paste('05d6', 'A plan.\n\n  Step one.')}`)).toEqual([['pasted', 'A plan.\n\n  Step one.']]);
+  expect(pieces(`Look at this:\n\n${paste('a1', 'one')}\n\nand this\n${paste('b2', 'two')}\nWhat do you think?`))
+    .toEqual([['typed', 'Look at this:'], ['pasted', 'one'], ['typed', 'and this'], ['pasted', 'two'], ['typed', 'What do you think?']]);
+  // A paste that holds another's wrapper ends at its own; one that never ends is the person's words, as they are.
+  expect(pieces(paste('out', `before ${'<pasted_content id="in">'} after`))).toEqual([['pasted', 'before <pasted_content id="in"> after']]);
+  expect(pieces('What is <pasted_content id="x"> for?')).toEqual([['typed', 'What is <pasted_content id="x"> for?']]);
+  // The harness's own block before it still comes off, and one inside it does not.
+  expect(askedIn({ prompt: `<system-reminder>Be kind.</system-reminder>\n${paste('c3', '<system-reminder>quoted</system-reminder>')}` }))
+    .toMatchObject({ harness: ['Be kind.'], parts: [{ text: '<system-reminder>quoted</system-reminder>', pasted: true }] });
+  // With nothing pasted a prompt is as it was, to the space.
+  expect(askedIn({ prompt: '  Two\n lines. \n' })).toEqual({ typed: '  Two\n lines. \n', harness: [], parts: [{ text: '  Two\n lines. \n', pasted: false }] });
+});
+
+test('a prompt comes in pieces only where some of it was pasted, and a word is marked in the piece it is in', () => {
+  const sought = (words: string[]): Sought => ({ moments: [{ kind: 'asked', turn: 0, event: 'p0', ordinal: 0 }], words, best: 0, all: true, near: false });
+  const turns = [{ timestamp: TURN.timestamp, prompt_id: 'p0', prompt: `Read this.\n${paste('a1', 'The [wick](notes.md) is trimmed.')}`, narrative: [] }, TURN];
+  const lay = (words: string[]) => toTranscript(conv(turns), { ...base, show: '', sought: sought(words), at: 0 }).turns;
+  expect(lay(['wick'])[0]!.pieces).toEqual([
+    { key: 'turn-0-asked-0', text: 'Read this.', pasted: false, moment: '' }, { key: 'turn-0-asked-1', text: 'The `wick` is trimmed.', pasted: true, moment: 'now' }]);
+  expect(lay(['read'])[0]!.pieces.map((p) => p.moment)).toEqual(['now', '']);
+  expect(lay(['read'])[1]!.pieces).toEqual([]);
+  // The wrapper's name is not on the page, so it is no match.
+  expect(inSight(sought(['pasted_content']), turns).moments).toEqual([]);
+  expect(inSight(sought(['wick']), turns).moments).toHaveLength(1);
+});
+
+test('the turns at the start nobody said anything in are counted, and never one that somebody did', () => {
+  const at = { timestamp: TURN.timestamp, narrative: [] as object[] };
+  const caveat = { ...at, prompt: null, injected: 'local command caveat' };
+  const bare = (name: string, args = '') => ({ ...at, prompt: `<command-name>/${name}</command-name>\n<command-message>${name}</command-message>\n<command-args>${args}</command-args>` });
+  const quiet = (...turns: object[]) => { const t = run(conv(turns)); return [t.quiet, t.quietSaid]; };
+  expect(quiet(caveat, bare('clear'), TURN)).toEqual([2, 'local command caveat · /clear']);
+  expect(quiet(caveat, caveat, TURN)).toEqual([2, 'local command caveat']);
+  expect(quiet(TURN, caveat, TURN)).toEqual([0, '']);
+  // Words after a command are words; so is a command something answered, and a prompt nothing did.
+  expect(quiet(bare('goal', 'finish it'), TURN)).toEqual([0, '']);
+  expect(quiet({ ...bare('review'), narrative: [{ type: 'text', content: 'Reviewed.' }] }, TURN)).toEqual([0, '']);
+  expect(quiet({ ...at, prompt: 'Are you there?' }, TURN)).toEqual([0, '']);
+  // With nobody ever speaking there is nothing they come before: all are laid.
+  expect(quiet(caveat, bare('clear'))).toEqual([0, '']);
+  // They are folded, not gone: every turn is there under its own number, and counted.
+  const t = run(conv([caveat, bare('clear'), TURN]));
+  expect([t.total, t.beds.length, ...t.turns.map((x) => x.n)]).toEqual([3, 3, '01', '02', '03']);
+});
+
+test('siftd\'s own tags are called what they mean; what a filter writes is the tag itself', () => {
+  const worn = run(conv([TURN], { tags: ['siftd:derivative', 'siftd:unanswered', 'review'] })).tags;
+  expect(worn).toEqual([{ name: 'siftd:derivative', said: 'searched siftd' }, { name: 'siftd:unanswered', said: 'prompt no model answered' }, { name: 'review', said: 'review' }]);
 });

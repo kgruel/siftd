@@ -1043,6 +1043,7 @@ puts it back.
 | have a long conversation | `/__long {"on": true}`: 01A is 30 turns |
 | have no embeddings | `/__index {"on": false}` |
 | have sessions run | `/__live {"step": "working"}`; the steps are in `ui/server-live.ts` |
+| have a conversation begun after `/clear`, its prompt pasted | `/__quiet {"on": true}`: 01D has two turns more at its start |
 | have a swarm, and a call tied to its agent | `/__kin {"on": true}`: 01A has two more sub-agents, and `"more": 90` gives it that many again |
 
 **What a journey can and cannot read.** It reads text, the tree and the App's state. It cannot

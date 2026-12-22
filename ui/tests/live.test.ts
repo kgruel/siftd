@@ -285,7 +285,7 @@ describe('the reader of a running session', () => {
     s.at.archive.a = turns(1);
     s.at.logs.a = turns(2);
     await s.ask('', 'a');
-    expect(await read()).toMatchObject({ total: 2, via: 'codex_cli', tags: ['siftd:derivative', 'release'] });
+    expect(await read()).toMatchObject({ total: 2, via: 'codex_cli', tags: [{ name: 'siftd:derivative', said: 'searched siftd' }, { name: 'release', said: 'release' }] });
     await s.ask('', 'a');
     await read();
     expect(cost(s)).toBe(1);

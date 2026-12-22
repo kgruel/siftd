@@ -504,12 +504,21 @@ shape Told
   more: string
   moment: string
 
+// A piece of a prompt: typed, or pasted into it. `moment` as a turn's.
+shape Piece
+  key: string
+  text: string
+  pasted: bool
+  moment: string
+
 shape Turn
   key: string
   n: string
   when: string
-  // What the person typed, a command as they typed it; '' where nobody did.
+  // What the person typed, a command as they typed it; '' where nobody did. In its pieces, when some of it was
+  // pasted; else none.
   prompt: string
+  pieces: Piece[]
   told: Told[]
   // The prompt as a match: "on", "now" or ''.
   moment: string
@@ -524,6 +533,11 @@ shape Layer
   count: number
   on: bool
 
+// A tag a conversation has, and what the page calls it: siftd's own in words.
+shape Worn
+  name: string
+  said: string
+
 shape Transcript
   id: string
   title: string
@@ -537,8 +551,11 @@ shape Transcript
   started: string
   tokens: string
   cost: string
-  tags: string[]
+  tags: Worn[]
   turns: Turn[]
+  // How many turns at the start nobody said anything in, and what is in them, on one line.
+  quiet: number
+  quietSaid: string
   layers: Layer[]
   total: number
   // The core: every turn of the conversation, a bed each (or `perBed` to a bed).

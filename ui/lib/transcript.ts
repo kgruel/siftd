@@ -1,5 +1,6 @@
 import { compact, dollars, group, longWhen, clock, plural } from './format';
 import { spokenIn, type Spoken } from './opening';
+import { ASIDE_KINDS } from './mesh';
 import { momentKey, type Moment, type Sought } from './search';
 import { partsOf, type Part } from './prose';
 import { found } from '../modules/web/words.js';
@@ -506,8 +507,39 @@ export function tickArt(beds: readonly Bed[], moments: readonly Moment[]): strin
   return layers;
 }
 
-/** A turn's prompt, told apart (`spokenIn`). */
-export const askedIn = (turn: any): Spoken => spokenIn(typeof turn?.prompt === 'string' ? turn.prompt : '');
+/** What a person pasted into a prompt, as Claude Code wraps it: the wrapper ends with the name it began with. */
+const PASTED = /<pasted_content([^>]*)>([\s\S]*?)<\/pasted_content\1>/g;
+/** Stand for a wrapper's two ends while the harness's own tags come off, so neither is read as the other's. */
+const OPENS = '\uE000', ENDS = '\uE001';
+
+/** A turn's prompt, told apart (`spokenIn`), and what was typed cut where something was pasted. */
+export interface Asked extends Spoken { parts: { text: string; pasted: boolean }[] }
+export function askedIn(turn: any): Asked {
+  const prompt = typeof turn?.prompt === 'string' ? turn.prompt : '';
+  const { typed, harness } = spokenIn(prompt.replace(PASTED, (_: string, _name: string, inside: string) => `${OPENS}${inside}${ENDS}`));
+  const parts = typed.split(ENDS).flatMap((run) => {
+    const [own, pasted = ''] = run.split(OPENS);
+    return [{ text: own!, pasted: false }, { text: pasted, pasted: true }];
+  });
+  // One piece is as it was written; round a paste the blank lines go.
+  if (parts.length === 2) return { typed, harness, parts: typed === '' ? [] : [parts[0]!] };
+  const kept = parts.map((part) => ({ ...part, text: part.text.replace(/^(?:[ \t]*\n)+|\s+$/g, '') })).filter((part) => part.text !== '');
+  return { typed: kept.map((part) => part.text).join('\n\n'), harness, parts: kept };
+}
+
+/** A command to the harness and nothing after it: nobody said anything to anyone. */
+const COMMAND = /^\/[\w:-]+$/;
+/**
+ * How many turns at the start nobody said anything in: a harness's note, a bare command, and no answer. The last turn
+ * is never one of them, so there is always a turn they come before.
+ */
+export function quietIn(asked: readonly Asked[], items: readonly (readonly Item[])[]): number {
+  const spoke = items.findIndex((all, i) => all.length > 0 || (asked[i]!.typed !== '' && !COMMAND.test(asked[i]!.typed.trim())));
+  return Math.max(0, spoke);
+}
+
+/** What a tag is called: siftd's own in words, a person's as it is. What a filter writes is the tag itself. */
+const tagWords = (tag: string): string => (tag === 'siftd:derivative' ? 'searched siftd' : ASIDE_KINDS[tag]?.one ?? tag);
 
 /** What a harness said that is longer than this is laid folded. */
 const TOLD = { lines: 3, chars: CUT_LINE } as const;
@@ -568,6 +600,13 @@ export function toTranscript(c: any, h: Helpers) {
   ];
 
   const asked = all.map(askedIn);
+  const noted = (i: number): string[] => {
+    const { typed, harness } = asked[i]!, injected = all[i]?.injected;
+    if (typeof injected === 'string' && injected !== '') return [injected];
+    return harness.some((text) => text !== '') || typed !== '' ? harness.filter((text) => text !== '') : harness.slice(0, 1);
+  };
+  const quiet = quietIn(asked, allItems);
+  const inQuiet = asked.slice(0, quiet).flatMap(({ typed }, i) => (typed !== '' ? [typed.trim()] : noted(i).slice(0, 1).map((text) => toldOf(text, '', '').line)));
   const whens = all.map((t) => { const at = Date.parse(String(t?.timestamp ?? '')) || 0; return at ? clock(at, h.offset) : ''; });
   const weights = allItems.map((items, i) => weighTurn(asked[i]!.typed, items, show));
   const beds = coreOf(weights, whens);
@@ -608,10 +647,12 @@ export function toTranscript(c: any, h: Helpers) {
     flush();
 
     // The prompt as a match: the words are marked in the part they are in.
-    const { typed, harness } = asked[index]!, hit = lit(momentOf(String(turn?.prompt_id ?? ''), 'asked'));
+    const { typed, parts } = asked[index]!, hit = lit(momentOf(String(turn?.prompt_id ?? ''), 'asked'));
     const holds = (text: string) => hit !== '' && sought.words.length > 0 && found(text, sought.words).length > 0;
-    const said = typeof turn?.injected === 'string' && turn.injected !== '' ? [turn.injected] : harness.some((text) => text !== '') || typed !== '' ? harness.filter((text) => text !== '') : harness.slice(0, 1);
+    const said = noted(index);
     const marked = holds(typed) || said.some(holds);
+    const typedLit = holds(typed) || (!marked && typed !== '') ? hit : '';
+    const apart = parts.some((part) => holds(part.text));
     const told = said.map((text, k) => toldOf(text, `turn-${index}-told-${k}`, holds(text) || (!marked && typed === '' && k === 0) ? hit : ''));
 
     const w = weights[index]!;
@@ -620,8 +661,9 @@ export function toTranscript(c: any, h: Helpers) {
       n: group(index + 1).padStart(2, '0'),
       when: whens[index]!,
       prompt: unlinkLocal(typed),
+      pieces: parts.some((part) => part.pasted) ? parts.map((part, k) => ({ key: `turn-${index}-asked-${k}`, text: unlinkLocal(part.text), pasted: part.pasted, moment: (apart ? holds(part.text) : k === 0) ? typedLit : '' })) : [],
       told,
-      moment: holds(typed) || (!marked && typed !== '') ? hit : '',
+      moment: typedLit,
       events,
       plug: bedOf(w, index, index, '', ''),
       calls: w.calls,
@@ -643,8 +685,10 @@ export function toTranscript(c: any, h: Helpers) {
     started: longWhen(Date.parse(String(c?.started_at ?? '')) || 0, h.offset),
     tokens: compact(Number(c?.total_tokens ?? 0)),
     cost: typeof c?.cost === 'number' ? dollars(c.cost) : '',
-    tags: Array.isArray(c?.tags) ? c.tags.map(String) : [],
+    tags: Array.isArray(c?.tags) ? c.tags.map(String).map((name: string) => ({ name, said: tagWords(name) })) : [],
     turns,
+    quiet,
+    quietSaid: cutLine([...new Set(inQuiet)].join(' · ')),
     layers,
     total: all.length,
     beds,

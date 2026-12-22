@@ -59,7 +59,7 @@ group('the slab and its keys', () => {
       expect([name, /box-shadow=\(down[^)]*\? "0px 0px 0 var\(--key\.edge\)" : "2px 2px 0 var\(--key\.edge\)"\)/.test(b)]).toEqual([name, true]);
       expect([name, b.includes('transition=(still ? "none" : "translate 70ms')]).toEqual([name, true]);
     }
-    expect(block(reader, 'component', 'LayerKey')).toContain('translate=(down or on or off ? "2px 2px" : "0px 0px")');
+    expect(block(reader, 'component', 'LayerKey')).toContain('translate=(down or on ? "2px 2px" : "0px 0px")');
     expect(block(reader, 'component', 'StepKey')).toContain('translate=(down or off ? "2px 2px" : "0px 0px")');
   });
 
@@ -67,11 +67,11 @@ group('the slab and its keys', () => {
     expect(reader).not.toContain('image "symbol:');
     expect(reader).not.toMatch(/button [^\n]*class=Stamp/);
     expect(reader).not.toMatch(/link [^\n]*class=Stamp/);
-    for (const use of ['tid="reader-prev"', 'tid="reader-next"', 'tid="back"', 'tid="layer-words"', 'tid=`layer-${l.key}`', 'tid=`sift-${tag}`', 'tid=`unlabel-${tag}`', 'tid="export"'])
+    for (const use of ['tid="reader-prev"', 'tid="reader-next"', 'tid="back"', 'tid="layer-words"', 'tid=`layer-${l.key}`', 'tid=`sift-${tag.name}`', 'tid=`unlabel-${tag.name}`', 'tid="export"'])
       expect([use, reader.includes(use)]).toEqual([use, true]);
     expect(reader).toMatch(/StepKey\(glyph="up"[^\n]*tid="reader-prev"/);
     expect(reader).toMatch(/KeyGlyph\(glyph="shut"[^\n]*tid="back"[^\n]*press=leave\)/);
-    expect(reader).toMatch(/KeySwitch\(label=tag[^\n]*tid=`sift-\$\{tag\}`/);
+    expect(reader).toMatch(/KeySwitch\(label=tag\.said[^\n]*tid=`sift-\$\{tag\.name\}`/);
   });
 
   test('no lab\'s ore is chrome in the Reader, and nothing is red for failure: a lab\'s colour comes from the data alone', () => {
@@ -90,31 +90,43 @@ group('the slab and its keys', () => {
   test('a stamp after Martian Mono starts on a whole pixel: every run of it that sets a stamp\'s x is in a box of whole pixels', () => {
     expect(reader).toContain('fn monoBox(s: string, px: number): number = ceil(s.length * 0.65 * px)');
     expect(MONO_EM).toBe(0.65);
-    expect(reader.match(/view flex="none" width=monoBox\(grouped\(l\.count\), 11\)\n\s*text grouped\(l\.count\) class=Fact font-size=11 /g)).toHaveLength(2);
+    expect(reader.match(/view flex="none" width=monoBox\(grouped\(l\.count\), 11\)\n\s*text grouped\(l\.count\) class=Fact font-size=11 /g)).toHaveLength(1);
     expect(reader).not.toMatch(/\n\s*text l\.name\n\s*text grouped\(l\.count\)/);
     expect(reader).toMatch(/view flex="none" width=monoBox\(grouped\(total\), 12\)\n\s*text grouped\(total\) class=Fact[^\n]*testId="core-total"\n\s*text \(total == 1 \? "turn" : "turns"\) class=Stamp/);
     const head = block(reader, 'component', 'Reader');
-    const facts = head.slice(head.indexOf('class=Fact font-size=12 color="ink.soft" min-height=26'), head.indexOf('LineKey(label="resume"'));
-    const texts = facts.split('\n').filter((l) => /^\s*text /.test(l));
-    expect(texts.length).toBe(7);
-    for (const t of texts) {
-      const lines = facts.split('\n'), at = lines.indexOf(t);
-      expect([t.trim(), /^\s*view flex="none" width=monoBox\(/.test(lines[at - 1]!)]).toEqual([t.trim(), true]);
-    }
+    // A turn's time stands before a stamp when its prompt was pasted.
+    expect(head).toMatch(/view flex="none" width=monoBox\(t\.when, 11\) aria-hidden=true\n\s*text t\.when class=Meta font-size=11[^\n]*\n\s*if opensPasted\(t\.pieces\)\n\s*text "pasted" class=Stamp/);
+    // The head's facts are one run of Martian Mono, with no stamp in it to be set soft.
+    const facts = contractBlock(head, /^\s*row .*testId="reader-facts"/);
+    expect(facts.length).toBeGreaterThan(500);
+    expect(facts).not.toMatch(/class=Stamp|Key\(/);
     expect(reader).toContain('left=(wide ? "auto" : `round(nearest, calc(${b.top * 100}% - ${b.tick.length * 3.5}px), 1px)`)');
     expect(stampWidth('10') / 2).toBe(2 * 3.5);
   });
 
-  test('no layer key stands alone on a row: what was done wraps with its last two keys together, and on a narrow window the failures close what is read', () => {
+  test('a key with nothing to show is not drawn, and what is on is never out of sight: a kind that passes keeps the second row open', () => {
     const head = block(reader, 'component', 'Reader');
-    expect(head).toContain('derive done = script.layers.filter(l => l.key != "thought" and (wide or l.key != "failed"))');
-    expect(head).toContain('for l in script.layers.filter(l => l.key == "thought" or (not wide and l.key == "failed")) key=l.key');
-    expect(head).toMatch(/for k, i in done key=k\.key\n\s*if i < max\(1, done\.length - 1\)\n\s*row gap=4 align-items="center" flex="none"\n\s*for l in done\.slice\(i, i == done\.length - 2 \? done\.length : i \+ 1\) key=l\.key/);
-    for (const n of [1, 2, 3, 8]) {
-      const done = Array.from({ length: n }, (_, k) => k), seen: number[] = [];
-      done.forEach((_, i) => { if (i < Math.max(1, n - 1)) seen.push(...done.slice(i, i === n - 2 ? n : i + 1)); });
-      expect(seen).toEqual(done);
-    }
+    expect(head).toContain('for l in script.layers.filter(l => not oneKind(l.key) and l.count > 0) key=l.key');
+    expect(head).toContain('derive kinds = script.layers.filter(l => oneKind(l.key) and l.count > 0)');
+    expect(head).toContain('derive kindOn = kinds.filter(l => l.on).length > 0');
+    expect(head).toContain('derive moreOn = xrayOpen or kindOn or (not wide and shown != "")');
+    expect(head).toMatch(/if moreOn or \(more and [^\n]*\n\s*row [^\n]*testId="head-more"/);
+    // Every layer is in one of the two rows.
+    expect(block(reader, 'fn', 'oneKind').trim()).toBe('fn oneKind(key: string): bool = key != "thought" and key != "calls" and key != "failed"');
+    expect(block(reader, 'component', 'LayerKey')).not.toContain('disabled');
+  });
+
+  test('one key leads: RESUME, and in the ink; it stays raised, so it is not read as a key that is on', () => {
+    expect([...reader.matchAll(/LineKey\(label="([^"]+)"[^\n]*lead=(true|false)/g)].filter((m) => m[2] === 'true').map((m) => m[1])).toEqual(['resume']);
+    const key = block(reader, 'component', 'LineKey');
+    expect(key).toContain('background-color=(lead ? "key.on" : "raised") color=(lead ? "key.on.ink" : "ink.soft")');
+    expect(key).toContain('translate=(down ? "2px 2px" : "0px 0px")');
+  });
+
+  test('pyrite in the Reader is the turn you are at in the column, a word that was found, the open call and the tag field in use: no caption, no turn\'s number, no place in the pan', () => {
+    const inked = reader.split('\n').filter((line) => /"kept\.ink"/.test(line)).map((line) => line.match(/testId=["`]([\w-]+)/)?.[1] ?? line.trim().slice(0, 40));
+    expect(inked).toEqual(['match-said', 'fold-match-']);
+    expect(reader).toContain('color=(turnAt == start + j ? "ink" : "ink.soft") white-space="nowrap" role="heading"');
   });
 });
 
@@ -130,7 +142,7 @@ group('the core', () => {
     expect(styleImage('OverThought')).toBe(hatch('thoughtHatch', 'moss'));
     expect(styleImage('OverTools')).toBe(hatch('toolsHatch', 'ink.soft'));
     const swatch = fnBody('swatchOf');
-    expect(swatch).toContain('saidHatch(on ? "key.on.ink" : "ink.faint")');
+    expect(reader).toContain('border-top="2px solid var(--ink)" background-image=saidHatch("ink.faint") aria-hidden=true\n');
     expect(swatch).toContain('thoughtHatch(on ? "key.on.ink" : "moss")');
     expect(swatch).toContain('toolsHatch(on ? "key.on.ink" : "ink.soft")');
     expect(swatch).toContain('failHatch(on ? "key.on.ink" : "ink")');
@@ -184,29 +196,27 @@ group('the core', () => {
       expect([f, tray.includes(`for b in ${f} key=b.key`)]).toEqual([f, true]);
   });
 
-  test('the turn readout counts on figure wheels a stamp\'s width apart: a step shows another figure and lays nothing out', () => {
-    expect(stampWidth('0')).toBe(7);
-    const head = block(reader, 'component', 'Reader');
-    const readout = head.slice(head.indexOf('testId="reader-turn"') - 200, head.indexOf('text `of ${grouped(head.total)}`'));
-    expect(readout).toContain('view flex="none" position="relative" width=7 height=12');
-    expect(readout).toContain('for f in [0, 1, 2, 3, 4, 5, 6, 7, 8, 9] key=f');
-    expect(readout).toMatch(/text `\$\{f\}` class=Stamp[^\n]*position="absolute" top=0 left=0\n\s*visibility=\(turnAt/);
-    expect(readout).toContain('aria-label=`turn ${grouped(turnAt + 1)} of ${grouped(head.total)}`');
+  test('the column of turns says which one you are at, since the head does not', () => {
+    const tray = block(reader, 'component', 'CoreTray');
+    expect(tray).toContain('`. You are at turn ${grouped(turnAt + 1)}`');
+    expect(block(reader, 'component', 'Reader')).not.toContain('"turn" class=Stamp');
   });
 });
 
 group('the text', () => {
   test('nothing in a turn is animated: only a new label arrives, a wait worth saying is said, and a key travels', () => {
     const head = block(reader, 'component', 'Reader');
-    const turns = head.slice(head.indexOf('for t, j in script.turns.slice(from, to)'));
+    const turns = head.slice(head.indexOf('for t, j in script.turns.slice(start, to)'));
     expect(turns).not.toMatch(/\b(animation|transition)=/);
     const anims = [...head.matchAll(/\banimation=\(([^\n]*)\)/g)].map((m) => m[1]);
-    expect(anims).toEqual(['still ? "none" : "comeLate 300ms linear both"', 'still or tag != labelNew ? "none" : "labelIn 120ms cubic-bezier(0.23, 1, 0.32, 1) both"']);
+    expect(anims).toEqual(['still or tag.name != labelNew ? "none" : "labelIn 120ms cubic-bezier(0.23, 1, 0.32, 1) both"', 'still ? "none" : "comeLate 300ms linear both"']);
   });
 
   test('asked and said are told apart without a card: asked heavier, under the core\'s solid ink rule; thought italic in moss; code and tool I/O telemetry on sunk', () => {
     const head = block(reader, 'component', 'Reader');
-    expect(head).toMatch(/border-left="3px solid var\(--ink\)" max-width="35rem"\n[^\n]*\n\s*text t\.prompt markup="markdown" data-moment=t\.moment font-size=17 font-weight=500/);
+    expect(head).toMatch(/border-left="3px solid var\(--ink\)" max-width="35rem"\n[^\n]*\n\s*if t\.pieces\.length == 0\n\s*text t\.prompt markup="markdown" data-moment=t\.moment font-size=17 font-weight=500/);
+    // What was pasted has a caption, and is no louder than a reply: it is not what the person said.
+    expect(head).toMatch(/text "pasted" class=Stamp color="ink\.soft"\n\s*text p\.text markup="markdown" data-moment=p\.moment font-size=16 line-height/);
     expect(head).toMatch(/text e\.body markup="markdown" data-moment=e\.moment font-size=16 line-height=1\.6/);
     expect(head).toMatch(/border-left="2px solid var\(--moss\)"[^\n]*\n\s*text "thought" class=Stamp color="moss"\n\s*text e\.body data-moment=e\.moment font-style="italic" font-size=15/);
     expect(head).toMatch(/text call\.input class=Fact[^\n]*\n\s*padding="8px 10px" background-color="sunk" border="1px solid var\(--line\)" border-radius=2/);

@@ -244,12 +244,12 @@ test "a conversation opens inside the pan: the sift stays, the next kept is one 
   clock data
   clock settle
   expect text "reader-title" == "Draw the reading room for the portal."
-  expect text "reader-place" == "1 of 2 in the pan"
+  expect text "reader-place" == "1 of 2"
   expect tree has "mesh-1"
   expect tree has "turn-0"
   tap "reader-next"
   clock data
-  expect text "reader-place" == "2 of 2 in the pan"
+  expect text "reader-place" == "2 of 2"
   tap "back"
   clock data
   clock settle
@@ -493,7 +493,7 @@ test "words list the newest first; BEST is a key, and the choice goes with the s
   expect text "title-0" == "Does the sqlite cache survive a restart?"
   tap "row-01D"
   clock data
-  expect text "reader-place" == "1 of 2 in the pan"
+  expect text "reader-place" == "1 of 2"
 
 test "a meaning lists the best first, unless the address says newest"
   at "/?m=~sqlite&o=newest"
@@ -615,13 +615,13 @@ test "a conversation's core is the whole of it, a bed a turn, and a press on a b
   clock data
   expect state turnAt == 1
 
-test "a layer key latches while its layer passes, and one with nothing to pass sits flush"
+test "a layer key latches while its layer passes, and one with nothing to pass is not there"
   at "/c/01C"
   clock data
   clock settle
-  expect disabled "layer-failed"
-  expect disabled "layer-thought"
-  expect enabled "layer-calls"
+  expect tree missing "layer-failed"
+  expect tree missing "layer-thought"
+  expect tree missing "layer-words"
   tap "layer-calls"
   clock data
   expect state show == "calls"
@@ -631,6 +631,67 @@ test "a layer key latches while its layer passes, and one with nothing to pass s
   expect state show == ""
   expect tree missing "call-t0-0"
 
+test "the calls by kind are a row of their own, opened by a key; it stays open while a kind passes"
+  at "/c/01A"
+  clock data
+  clock settle
+  expect tree missing "layer-ran"
+  tap "more"
+  expect tree has "layer-ran"
+  expect tree has "layer-edited"
+  tap "more"
+  expect tree missing "layer-ran"
+  tap "more"
+  tap "layer-read"
+  clock data
+  expect state show == "read"
+  expect tree missing "more"
+  expect tree has "call-t0-3"
+  tap "layer-words"
+  clock data
+  expect state show == ""
+  expect tree has "layer-ran"
+  tap "more"
+  expect tree missing "layer-ran"
+
+test "what nobody said at the start is one line, which opens; j and k count every turn; and what was pasted is said to be"
+  at "/c/01D"
+  clock data
+  request POST "/__quiet" {"on": true}
+  reload
+  clock data
+  clock settle
+  expect text "core-total" == "3"
+  expect tree missing "turn-0"
+  expect tree missing "turn-1"
+  expect text "turn-2-asked-0" == "Does the sqlite cache survive a restart?"
+  expect text "turn-2-asked-1" == "Answer in a line."
+  tap "quiet"
+  expect tree has "turn-0"
+  expect text "turn-1-asked" == "/clear"
+  tap "quiet"
+  expect tree missing "turn-0"
+  type "reader-scroll" key "j"
+  clock data
+  clock settle
+  expect state turnAt == 1
+  expect tree has "turn-1"
+  type "reader-scroll" key "j"
+  clock data
+  clock settle
+  expect state turnAt == 2
+  expect tree has "turn-1"
+  tap "quiet"
+  clock data
+  clock settle
+  expect tree missing "turn-1"
+  type "reader-scroll" key "k"
+  clock data
+  clock settle
+  expect state turnAt == 1
+  expect tree has "turn-1"
+  request POST "/__quiet" {"on": false}
+
 test "a label sifts by itself"
   at "/c/01A"
   clock data
@@ -639,12 +700,14 @@ test "a label sifts by itself"
   clock data
   expect state stack == "tag:=review"
   expect tree has "mesh-1"
-  expect text "reader-place" == "1 of 1 in the pan"
+  expect text "reader-place" == "1 of 1"
 
 test "a label goes on and comes off"
   at "/c/01B"
   clock data
   clock settle
+  expect tree missing "label-field"
+  tap "label-open"
   type "label-field" "keep"
   type "label-field" key "Enter"
   clock data
@@ -1253,7 +1316,7 @@ test "with reduced motion the same places are reached at once"
   tap "tray-shut"
   tap "row-01A"
   clock data
-  expect text "reader-place" == "1 of 2 in the pan"
+  expect text "reader-place" == "1 of 2"
 
 test "a conversation that is not in the archive says so"
   at "/c/nope"
@@ -1774,7 +1837,7 @@ test "what siftd tagged as noise is set aside: counted, out of the list, and one
   tap "row-N00"
   clock data
   clock settle
-  expect text "reader-place" == "3 of 3 in the pan"
+  expect text "reader-place" == "3 of 3"
   tap "aside"
   clock data
   clock settle
