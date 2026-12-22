@@ -298,7 +298,7 @@ _MARKS = (
     (re.compile(r"^(?:(?:>|[-*+]|#{1,6})\s+)+"), ""),
 )
 # What a harness sets down where a prompt would be, end to end, in text cleaned by `person_opening`. Narrower than
-# `_NAMELESS_RE`: a summary or a JSON brief names nothing, but somebody's words are in it.
+# `_NAMELESS_RE`: a summary of what went before names nothing, but somebody's words are in it.
 _HARNESS_WROTE_RE = re.compile(
     r"# AGENTS\.md instructions[^<]*<INSTRUCTIONS>.*?(?:</INSTRUCTIONS>|\Z)"
     r"|<(environment_context|recommended_plugins|turn_aborted)\b.*?(?:</\1>|\Z)"

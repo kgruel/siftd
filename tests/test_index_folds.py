@@ -293,6 +293,12 @@ def test_opening_cleaner_and_rules() -> None:
     assert person_opening("[Workflow harness — v1] context\nTask text follows: Ship it") == "Ship it"
     assert person_opening("[Workflow harness — v1] no handover") == ""
     assert len(cut_line("a" * 300, 240)) == 240 and cut_line("a" * 300, 240).endswith("…")
+    # Between two words, unless that would lose half of what fits.
+    assert [cut_line(t, 14) for t in ("Pour the slab today", "Pour the slabs today", "Read /a/very/long/path")] == [
+        "Pour the slab…",
+        "Pour the…",
+        "Read /a/very/…",
+    ]
 
     assert parse_model_name("claude-sonnet-4-5-20250929") == ("claude-sonnet-4-5", "anthropic")
     assert parse_model_name("gpt-5") == ("gpt-5", "openai")
