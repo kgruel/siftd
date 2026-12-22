@@ -429,8 +429,8 @@ conversations.
   each as rows and cells (`Tabled`). It may be wider than the words' measure; wider than the slab,
   it scrolls sideways in its own box and the page does not, and a match in it is brought into that
   box. What Contract has no word for (rules that meet, cells that stand level, a row copied as one
-  line with tabs) is three lines of CSS in the page module. Prompts are not cut: a brief with a
-  table in it still shows its source.
+  line with tabs) is four lines of CSS in the page module. Prompts are not cut: a table in one
+  still shows its source.
 - **The drill core opens painted.** Every bed's solid and flat bands are the stops of at most
   four gradients on one element (`coreArt`, `lib/transcript.ts`), and its beds are laid when a
   pointer first comes to it. Each Exact button brings its button machinery (inline custom
