@@ -85,7 +85,7 @@ OPENS = (
     "Which lock does the ingest hold",
     "[SUGGESTION MODE: Suggest what the user might type.] Reply with ONLY the suggestion, no quotes or explanation.",
 )
-LIST_VISIBLE = frozenset({"opening", "harness", "lineage", "timing", "economy"})
+LIST_VISIBLE = frozenset({"opening", "harness", "remote", "lineage", "timing", "economy"})
 
 _SIFTD_DATA_TABLES = (
     "workspaces",

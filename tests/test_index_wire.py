@@ -58,6 +58,7 @@ from siftd.index.query import (
     list_conversations,
     list_tags,
     list_workspaces,
+    projects_of,
     resolve_session_id,
     search_index,
 )
@@ -543,7 +544,7 @@ def test_wire_list_detail_events_files_stats_tags_workspaces(tmp_path: Path, mon
     assert exc_info.value.to_dict()["kind"] == "ambiguous_prefix"
 
     # ---- /api/v1/conversations (filters, visible, omit, fields, FTS5 prefix syntax, economy totals parity)
-    all_vis = frozenset({"opening", "harness", "lineage", "timing", "economy"})
+    all_vis = frozenset({"opening", "harness", "remote", "lineage", "timing", "economy"})
     listing = list_conversations(idx, n=0, visible=all_vis)["conversations"]
     assert len(listing) == 11
     by_id = {c["id"]: c for c in listing}
@@ -1798,12 +1799,13 @@ def test_a_worktree_takes_its_project_s_name_once_the_archive_knows_the_project(
     where: dict[str, Any] = {"index_path": index, "vault_dir": vault.root, "build_atlas": False}
     place, project = "/h/.subtask/workspaces/-w-mcp-comms--4", "/w/mcp/comms"
 
-    def capture(name: str, cwd: str) -> str:
+    def capture(name: str, cwd: str, remote: str | None = None) -> str:
         log = tmp_path / f"{name}.jsonl"
         said = {"role": "user", "content": "Hold the lock"}
         asked = {"type": "user", "timestamp": "2026-04-02T10:00:00Z", "cwd": cwd, "message": said}
         log.write_text(json.dumps(asked) + "\n")
-        return capture_source(vault, claude_code.HARNESS, log, host_facts=HostFacts(), force=True).source
+        facts = HostFacts(git_remote=remote)
+        return capture_source(vault, claude_code.HARNESS, log, host_facts=facts, force=True).source
 
     def projects() -> dict[str, str]:
         update_index(**where)
@@ -1821,3 +1823,16 @@ def test_a_worktree_takes_its_project_s_name_once_the_archive_knows_the_project(
     assert [(p["name"], p["conversation_count"]) for p in stats["top_projects"]] == [("comms", 2)]
     erase_source(vault, Address("laptop", source), reason="test")
     assert projects() == {place: "-w-mcp-comms--4"}
+
+    # The remote is the folder's own, in the list and beside a running session, and only where it is asked for.
+    capture("c", "/w/pile", "github.com/org/bpile")
+    projects()
+    remotes = {w["path"]: w["git_remote"] for w in list_workspaces(index)["workspaces"]}
+    assert remotes == {place: None, "/w/pile": "github.com/org/bpile"}
+    rows = list_conversations(index, visible=frozenset({"remote"}))["conversations"]
+    assert {r["workspace"]: r.get("git_remote") for r in rows} == remotes
+    assert not any("git_remote" in r for r in list_conversations(index)["conversations"])
+    assert projects_of(index, ["/w/pile/", "/w/new"]) == {
+        "/w/pile/": {"project": "pile", "git_remote": "github.com/org/bpile"},
+        "/w/new": {"project": "new", "git_remote": None},
+    }

@@ -17,8 +17,11 @@ export function compact(n: number): string {
   return `${n}`;
 }
 
-/** A count as the page writes it: whole to 9,999, grouped by thousands above (parts.contract `grouped`). */
-export const group = (n: number): string => (n < 10000 ? `${n}` : `${n}`.replace(/\B(?=(\d{3})+$)/g, ','));
+/** A count as the page writes it, grouped by thousands (parts.contract `grouped`). */
+export const group = (n: number): string => (n < 1000 ? `${n}` : `${n}`.replace(/\B(?=(\d{3})+$)/g, ','));
+
+/** So many of a thing: `1 turn`, `1,204 turns`. */
+export const plural = (n: number, one: string, many = `${one}s`): string => `${group(n)} ${n === 1 ? one : many}`;
 
 export function dollars(n: number): string {
   if (n >= 1000) return `$${Math.round(n).toLocaleString('en-US')}`;

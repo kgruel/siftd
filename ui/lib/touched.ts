@@ -7,6 +7,7 @@
 // One answer holds all the list needs of a mesh: which conversations, and what each did to the file. So the
 // rows say why they are here in the frame they are drawn, where a word's passages come after.
 import { getJson, type Conversation } from './corpus';
+import { group } from './format';
 import type { MeshSpec } from './mesh';
 import type { Moment, Quote } from './search';
 
@@ -60,7 +61,7 @@ export function touching(spec: FileSpec): Promise<Touched> {
 
 /** `edited 3×, wrote 1×` and `read 5×`: what changed it, then what did not. */
 function deeds(t: Touch): { changed: string; read: string } {
-  const times = (n: number, did: string) => (n > 0 ? [`${did} ${n}×`] : []);
+  const times = (n: number, did: string) => (n > 0 ? [`${did} ${group(n)}×`] : []);
   return { changed: [...times(t.edits, 'edited'), ...times(t.writes, 'wrote')].join(', '), read: times(t.reads, 'read').join('') };
 }
 const didTo = (t: Touch) => { const { changed, read } = deeds(t); return [changed, read].filter((x) => x !== '').join(', '); };

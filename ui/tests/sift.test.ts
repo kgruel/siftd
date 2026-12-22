@@ -190,7 +190,7 @@ group('sifted', () => {
 const SHAPES = {
   Sieve: ['ready', 'waits', 'total', 'kept', 'drawn', 'geo', 'meshes', 'fieldSeq', 'via', 'by', 'arrange', 'bins', 'decades', 'level', 'order', 'sought', 'listSeq', 'rows', 'gutter', 'step', 'page', 'openRow', 'openTop', 'panRow', 'panTop', 'laneSeq', 'laneLines', 'aside', 'asideAll', 'asideKinds', 'subagents', 'tallyTokens', 'tallyCost', 'tallyWorkspaces', 'span', 'hints', 'worded', 'without', 'trayOf', 'trayKind', 'trayValue', 'trayHeld', 'tray', 'trayMore', 'trayNote', 'openAt', 'openHeld', 'openAside', 'prevId', 'nextId', 'viaShown', 'viaMore', 'byShown', 'byMore', 'shareBar'],
   Geo: ['wide', 'width', 'height', 'hopper', 'unit', 'screen', 'panX', 'panW', 'pad', 'head', 'assayY', 'assayH', 'fieldY', 'fieldH', 'axisH', 'listY', 'railW', 'spineX', 'stripH', 'stageH', 'slotW', 'ribbonH'],
-  Mesh: ['key', 'n', 'kind', 'value', 'mark', 'held', 'pass', 'grade', 'slot', 'drafted', 'state', 'x', 'readout', 'readLabs', 'readY', 'heldSaid', 'liftNote'],
+  Mesh: ['key', 'n', 'kind', 'value', 'mark', 'asks', 'held', 'pass', 'grade', 'slot', 'drafted', 'state', 'x', 'readout', 'readLabs', 'readY', 'heldSaid', 'liftNote'],
   Decade: ['token', 'y', 'label'],
   Share: ['token', 'mark', 'name', 'count', 'pct', 'ore', 'on'],
   Bin: ['token', 'x', 'w', 'label', 'mark', 'kept', 'total', 'title'],
@@ -267,14 +267,14 @@ group('the sieve', () => {
   });
 
   test('what the pan is made of', async () => {
-    const s = await ask({ stack: 'via:codex_cli' });
-    expect(s.via).toEqual([{ token: 'via:codex_cli', mark: 'codex_cli', name: 'Codex CLI', count: 2, pct: '100%', ore: 'ink', on: true }]);
+    const s = await ask({ stack: 'via:=codex_cli' });
+    expect(s.via).toEqual([{ token: 'via:=codex_cli', mark: 'codex_cli', name: 'Codex CLI', count: 2, pct: '100%', ore: 'ink', on: true }]);
     const all = await ask();
     expect(all.via.map((x) => [x.token, x.count, x.pct, x.ore])).toEqual([
-      ['via:claude_code', 2, '40%', 'ink'], ['via:codex_cli', 2, '40%', 'ink.soft'], ['via:antigravity_cli', 1, '20%', 'ink.mute'],
+      ['via:=claude_code', 2, '40%', 'ink'], ['via:=codex_cli', 2, '40%', 'ink.soft'], ['via:=antigravity_cli', 1, '20%', 'ink.mute'],
     ]);
     expect(all.by.map((x) => [x.token, x.mark, x.name, x.ore, x.on])).toEqual([
-      ['by:anthropic', 'anthropic', 'Anthropic', 'ore.clay', false], ['by:openai', 'openai', 'OpenAI', 'ore.jade', false], ['by:google', 'google', 'Google', 'ore.lapis', false],
+      ['by:=anthropic', 'anthropic', 'Anthropic', 'ore.clay', false], ['by:=openai', 'openai', 'OpenAI', 'ore.jade', false], ['by:=google', 'google', 'Google', 'ore.lapis', false],
     ]);
   });
 
@@ -286,12 +286,12 @@ group('the sieve', () => {
     seedCorpus(many);
     const s = await ask();
     expect(s.by).toHaveLength(6);
-    expect(s.by[0]).toMatchObject({ token: 'by:anthropic', pct: '97%' });
+    expect(s.by[0]).toMatchObject({ token: 'by:=anthropic', pct: '97%' });
     expect(s.by.slice(1, 5).every((x) => x.pct === '<1%')).toBe(true);
     expect(s.by[5]).toEqual({ token: '', mark: 'unknown', name: 'other', count: s.by[5]!.count, pct: s.by[5]!.pct, ore: 'ore.slate', on: false });
     expect(s.via).toHaveLength(6);
     expect(s.via.map((x) => x.ore)).toEqual(['ink', 'ink.soft', 'ink.mute', 'ink.faint', 'ink', 'ink.soft']);
-    expect(s.via[0]).toMatchObject({ token: 'via:h0', mark: 'unknown', name: 'h0' });
+    expect(s.via[0]).toMatchObject({ token: 'via:=h0', mark: 'unknown', name: 'h0' });
     expect(pct(0, 10)).toBe('0%');
     expect(pct(1, 3)).toBe('33%');
   });
@@ -403,29 +403,29 @@ group('the sieve', () => {
   test('hints: none for an empty draft; a value\'s kind and name as its nameplate reads them', async () => {
     expect((await ask()).hints).toEqual([]);
     expect((await ask({ draft: 'co' })).hints).toEqual([
-      { token: 'via:claude_code', kind: 'via', value: 'Claude Code', mark: 'claude_code', count: 2 },
-      { token: 'via:codex_cli', kind: 'via', value: 'Codex CLI', mark: 'codex_cli', count: 2 },
+      { token: 'via:=claude_code', kind: 'via', value: 'Claude Code', mark: 'claude_code', count: 2 },
+      { token: 'via:=codex_cli', kind: 'via', value: 'Codex CLI', mark: 'codex_cli', count: 2 },
     ]);
-    expect((await ask({ draft: 'goo' })).hints).toEqual([{ token: 'by:google', kind: 'by', value: 'Google', mark: 'google', count: 1 }]);
-    expect((await ask({ draft: 'port' })).hints).toEqual([{ token: 'ws:portal', kind: 'in', value: 'portal', mark: '', count: 2 }]);
-    expect((await ask({ draft: 'rev' })).hints).toEqual([{ token: 'tag:review', kind: 'tag', value: 'review', mark: '', count: 1 }]);
+    expect((await ask({ draft: 'goo' })).hints).toEqual([{ token: 'by:=google', kind: 'by', value: 'Google', mark: 'google', count: 1 }]);
+    expect((await ask({ draft: 'port' })).hints).toEqual([{ token: 'ws:=portal', kind: 'in', value: 'portal', mark: '', count: 2 }]);
+    expect((await ask({ draft: 'rev' })).hints).toEqual([{ token: 'tag:=review', kind: 'tag', value: 'review', mark: '', count: 1 }]);
     expect((await ask({ stack: 'ws:siftd', draft: 'port' })).hints).toEqual([]);
   });
 
   test('hints: a prefix narrows them to its facet; with nothing after it, every value', async () => {
     const tokens = async (draft: string) => (await ask({ draft })).hints.map((h) => [h.token, h.kind, h.value, h.count]);
     expect(await tokens('via:')).toEqual([
-      ['via:claude_code', 'via', 'Claude Code', 2], ['via:codex_cli', 'via', 'Codex CLI', 2], ['via:antigravity_cli', 'via', 'Antigravity', 1],
+      ['via:=claude_code', 'via', 'Claude Code', 2], ['via:=codex_cli', 'via', 'Codex CLI', 2], ['via:=antigravity_cli', 'via', 'Antigravity', 1],
     ]);
-    expect(await tokens('via:cod')).toEqual([['via:claude_code', 'via', 'Claude Code', 2], ['via:codex_cli', 'via', 'Codex CLI', 2]]);
-    expect(await tokens('harness:anti')).toEqual([['via:antigravity_cli', 'via', 'Antigravity', 1]]);
-    expect(await tokens('by:')).toEqual([['by:anthropic', 'by', 'Anthropic', 2], ['by:openai', 'by', 'OpenAI', 2], ['by:google', 'by', 'Google', 1]]);
-    expect(await tokens('in:')).toEqual([['ws:portal', 'in', 'portal', 2], ['ws:siftd', 'in', 'siftd', 2], ['ws:archive', 'in', 'archive', 1]]);
-    expect(await tokens('workspace:SIF')).toEqual([['ws:siftd', 'in', 'siftd', 2]]);
-    expect(await tokens('model:gpt')).toEqual([['model:gpt-6.2-astra', 'model', 'gpt-6.2-astra', 2]]);
-    expect((await tokens('model:')).map((h) => h[0])).toEqual(['model:gpt-6.2-astra', 'model:claude-fable-5-2', 'model:claude-opus-5-5', 'model:gemini-4-neon']);
-    expect(await tokens('#')).toEqual([['tag:review', 'tag', 'review', 1]]);
-    expect(await tokens('tag:re')).toEqual([['tag:review', 'tag', 'review', 1]]);
+    expect(await tokens('via:cod')).toEqual([['via:=claude_code', 'via', 'Claude Code', 2], ['via:=codex_cli', 'via', 'Codex CLI', 2]]);
+    expect(await tokens('harness:anti')).toEqual([['via:=antigravity_cli', 'via', 'Antigravity', 1]]);
+    expect(await tokens('by:')).toEqual([['by:=anthropic', 'by', 'Anthropic', 2], ['by:=openai', 'by', 'OpenAI', 2], ['by:=google', 'by', 'Google', 1]]);
+    expect(await tokens('in:')).toEqual([['ws:=portal', 'in', 'portal', 2], ['ws:=siftd', 'in', 'siftd', 2], ['ws:=archive', 'in', 'archive', 1]]);
+    expect(await tokens('workspace:SIF')).toEqual([['ws:=siftd', 'in', 'siftd', 2]]);
+    expect(await tokens('model:gpt')).toEqual([['model:=gpt-6.2-astra', 'model', 'gpt-6.2-astra', 2]]);
+    expect((await tokens('model:')).map((h) => h[0])).toEqual(['model:=gpt-6.2-astra', 'model:=claude-fable-5-2', 'model:=claude-opus-5-5', 'model:=gemini-4-neon']);
+    expect(await tokens('#')).toEqual([['tag:=review', 'tag', 'review', 1]]);
+    expect(await tokens('tag:re')).toEqual([['tag:=review', 'tag', 'review', 1]]);
     expect(await tokens('by:co')).toEqual([]);
     expect(await tokens('date:')).toEqual([]);
     expect(readDraft('constructor:x')).toEqual({ negate: false, facet: null, needle: 'constructor:x' });
@@ -435,20 +435,20 @@ group('the sieve', () => {
   test('hints: a leading - is carried onto the token, and the count is what it keeps', async () => {
     const tokens = async (draft: string) => (await ask({ draft })).hints.map((h) => [h.token, h.kind, h.value, h.count]);
     expect(await tokens('-via:')).toEqual([
-      ['-via:claude_code', 'not via', 'Claude Code', 3], ['-via:codex_cli', 'not via', 'Codex CLI', 3], ['-via:antigravity_cli', 'not via', 'Antigravity', 4],
+      ['-via:=claude_code', 'not via', 'Claude Code', 3], ['-via:=codex_cli', 'not via', 'Codex CLI', 3], ['-via:=antigravity_cli', 'not via', 'Antigravity', 4],
     ]);
-    expect(await tokens('-co')).toEqual([['-via:claude_code', 'not via', 'Claude Code', 3], ['-via:codex_cli', 'not via', 'Codex CLI', 3]]);
-    expect(await tokens('-#')).toEqual([['-tag:review', 'not tag', 'review', 4]]);
+    expect(await tokens('-co')).toEqual([['-via:=claude_code', 'not via', 'Claude Code', 3], ['-via:=codex_cli', 'not via', 'Codex CLI', 3]]);
+    expect(await tokens('-#')).toEqual([['-tag:=review', 'not tag', 'review', 4]]);
   });
 
-  test('hints: each count is what its mesh keeps when pressed, a name inside another counted with it', async () => {
-    const at = (id: string, workspace: string, model: string, tags: string[] = []) => toConversation({ id, workspace, model, harness: 'claude_code', started_at: '2026-11-20T10:00:00Z', tags });
+  test('hints: each count is what its mesh keeps when pressed, and no name inside another with it', async () => {
+    const at = (id: string, workspace: string, model: string, tags: string[] = []) => toConversation({ id, workspace, project: workspace.split('/').pop(), model, harness: 'claude_code', started_at: '2026-11-20T10:00:00Z', tags });
     seedCorpus([
       at('u1', '/w/ui', 'gpt-6', ['review']), at('u2', '/x/ui', 'gpt-6-mini', ['review-later']), at('u3', '/w/build', 'gpt-6'),
       at('u4', '/w/guide', 'claude-opus', ['review', 'review-later']), at('u5', '/w/api', 'claude-opus'),
     ]);
     const ui = (await ask({ draft: 'in:ui' })).hints;
-    expect(ui.map((h) => [h.token, h.count])).toEqual([['ws:ui', 4], ['ws:build', 1], ['ws:guide', 1]]);
+    expect(ui.map((h) => [h.token, h.count])).toEqual([['ws:=ui', 2], ['ws:=build', 1], ['ws:=guide', 1]]);
     for (const stack of ['', 'model:gpt']) {
       for (const draft of ['in:', 'in:ui', '-in:ui', 'model:', 'model:gpt', '#', '#review', '-#', 'u', 'gpt']) {
         for (const h of (await ask({ stack, draft })).hints) {
@@ -460,7 +460,7 @@ group('the sieve', () => {
   });
 
   test('hints: at most eight; none that keeps everything or nothing', async () => {
-    seedCorpus(Array.from({ length: 30 }, (_, i) => toConversation({ id: `h${i}`, workspace: `/w/space${i % 12}`, model: 'claude', started_at: new Date(NOW - i * 60_000).toISOString() })));
+    seedCorpus(Array.from({ length: 30 }, (_, i) => toConversation({ id: `h${i}`, workspace: `/w/space${i % 12}`, project: `space${i % 12}`, model: 'claude', started_at: new Date(NOW - i * 60_000).toISOString() })));
     const s = await ask({ draft: 'in:space' });
     expect(s.hints).toHaveLength(8);
     expect(s.hints.every((h) => h.kind === 'in' && h.count > 0 && h.count < 30)).toBe(true);
@@ -475,7 +475,7 @@ group('the sieve', () => {
     expect(s.bins.reduce((n, b) => n + b.kept, 0)).toBe(2);
     const v = await ask({ stack: 'by:openai', arrange: 'via' });
     expect(v.arrange).toBe('via');
-    expect(v.bins.map((b) => b.token)).toEqual(['via:codex_cli', '+new']);
+    expect(v.bins.map((b) => b.token)).toEqual(['via:=codex_cli', '+new']);
     const narrow = await ask({ width: 700 });
     expect(narrow.geo.wide).toBe(false);
     expect(targetsFor(narrow.fieldSeq)!.mode).toBe('strip');
@@ -726,18 +726,18 @@ group('suggestions for the new meshes', () => {
   test('a prefix lists the values it takes, with what each would keep', () => {
     expect(counts('is:')).toEqual({ 'is:root': 3, 'is:subagent': 2 });
     expect(counts('has:')).toEqual({ 'has:error': 1, 'has:agents': 1 });
-    expect(counts('tool:')).toEqual({ 'tool:file.edit': 1, 'tool:shell.execute': 1, 'tool:edit_file': 1 });
-    expect(counts('failed:')).toEqual({ 'failed:shell.execute': 1 });
-    expect(counts('shell:')).toEqual({ 'shell:vcs': 1 });
-    expect(counts('branch:')).toEqual({ 'branch:main': 1, 'branch:feat/sieve': 1 });
-    expect(counts('agent:')).toEqual({ 'agent:Explore': 1, 'agent:general-purpose': 1 });
+    expect(counts('tool:')).toEqual({ 'tool:=file.edit': 1, 'tool:=shell.execute': 1, 'tool:=edit_file': 1 });
+    expect(counts('failed:')).toEqual({ 'failed:=shell.execute': 1 });
+    expect(counts('shell:')).toEqual({ 'shell:=vcs': 1 });
+    expect(counts('branch:')).toEqual({ 'branch:=main': 1, 'branch:=feat/sieve': 1 });
+    expect(counts('agent:')).toEqual({ 'agent:=Explore': 1, 'agent:=general-purpose': 1 });
     expect(counts('dow:')).toEqual({});
   });
 
   test('a needle narrows; a leading - turns each over and counts what it would keep', () => {
-    expect(counts('tool:edit')).toEqual({ 'tool:file.edit': 1, 'tool:edit_file': 1 });
+    expect(counts('tool:edit')).toEqual({ 'tool:=file.edit': 1, 'tool:=edit_file': 1 });
     expect(counts('-is:')).toEqual({ '-is:root': 2, '-is:subagent': 3 });
-    expect(counts('agent:exp')).toEqual({ 'agent:Explore': 1 });
+    expect(counts('agent:exp')).toEqual({ 'agent:=Explore': 1 });
   });
 
   test('weekdays are the viewer\'s', () => {
@@ -749,7 +749,7 @@ group('suggestions for the new meshes', () => {
 
   test('a bare word offers them too, after the older facets', () => {
     const errors = list.map((c, i) => i === 0 ? { ...c, name: 'errors', workspace: '/w/errors' } : c);
-    expect(hintsFor('err', errors, parents).map((h) => h.token)).toEqual(['ws:errors', 'has:error']);
+    expect(hintsFor('err', errors, parents).map((h) => h.token)).toEqual(['ws:=errors', 'has:error']);
     expect(hintsFor('port', list, parents).map((h) => h.token)).toEqual([]);
   });
 });

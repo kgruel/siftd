@@ -41,7 +41,7 @@ _VALID_OMIT = frozenset({"token_coverage"})
 _VALID_FIELDS = frozenset({"id", "touched"})
 _VALID_SHAPES = frozenset({"rows", "columns"})
 _VALID_FORMATS = frozenset({"json", "md"})
-_EVERY_VISIBLE = frozenset({"opening", "harness", "lineage", "timing", "economy"})
+_EVERY_VISIBLE = frozenset({"opening", "harness", "remote", "lineage", "timing", "economy"})
 _VALID_KIN = frozenset({"include", "flag", "exclude"})
 _VALID_SEARCH_MODES = frozenset({"auto", "fts", "semantic", "hybrid"})
 _VALID_TAG_ACTIONS = frozenset({"apply", "remove", "rename", "delete"})
@@ -295,9 +295,9 @@ def event_detail_route(
 
 
 def _with_projects(index_path: Path, sessions: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Running ``sessions``, each with the name of its project as the archive has it, or would."""
-    called = idx_query.projects_of(index_path, {s["workspace"] for s in sessions if s["workspace"]})
-    return [{**s, "project": called.get(s["workspace"])} for s in sessions]
+    """Running ``sessions``, each with the name of its project as the archive has it, or would, and its git remote."""
+    places = idx_query.projects_of(index_path, {s["workspace"] for s in sessions if s["workspace"]})
+    return [{**s, **places.get(s["workspace"], {"project": None, "git_remote": None})} for s in sessions]
 
 
 # A running session is read from its log, and a log does not say whose it is. So a caller held to their own

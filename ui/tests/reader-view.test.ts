@@ -77,7 +77,7 @@ group('the slab and its keys', () => {
   test('no lab\'s ore is chrome in the Reader, and nothing is red for failure: a lab\'s colour comes from the data alone', () => {
     expect(reader).not.toMatch(/"ore\.(clay|jade|lapis|slate)"/);
     expect(reader).toContain('color=head.ore');
-    const badges = [...reader.matchAll(/^\s*text (?:`\$\{[te]\.failed\} failed`|"failed") class=Stamp[^\n]*\bcolor="([^"]+)"/gm)];
+    const badges = [...reader.matchAll(/^\s*text (?:`\$\{grouped\([te]\.failed\)\} failed`|"failed") class=Stamp[^\n]*\bcolor="([^"]+)"/gm)];
     expect(badges.map((badge) => badge[1])).toEqual(['ink.soft', 'ink.soft', 'ink']);
   });
 
@@ -92,7 +92,7 @@ group('the slab and its keys', () => {
     expect(MONO_EM).toBe(0.65);
     expect(reader.match(/view flex="none" width=monoBox\(grouped\(l\.count\), 11\)\n\s*text grouped\(l\.count\) class=Fact font-size=11 /g)).toHaveLength(2);
     expect(reader).not.toMatch(/\n\s*text l\.name\n\s*text grouped\(l\.count\)/);
-    expect(reader).toMatch(/view flex="none" width=monoBox\(`\$\{total\}`, 12\)\n\s*text `\$\{total\}` class=Fact[^\n]*testId="core-total"\n\s*text \(total == 1 \? "turn" : "turns"\) class=Stamp/);
+    expect(reader).toMatch(/view flex="none" width=monoBox\(grouped\(total\), 12\)\n\s*text grouped\(total\) class=Fact[^\n]*testId="core-total"\n\s*text \(total == 1 \? "turn" : "turns"\) class=Stamp/);
     const head = block(reader, 'component', 'Reader');
     const facts = head.slice(head.indexOf('class=Fact font-size=12 color="ink.soft" min-height=26'), head.indexOf('LineKey(label="resume"'));
     const texts = facts.split('\n').filter((l) => /^\s*text /.test(l));
@@ -187,11 +187,11 @@ group('the core', () => {
   test('the turn readout counts on figure wheels a stamp\'s width apart: a step shows another figure and lays nothing out', () => {
     expect(stampWidth('0')).toBe(7);
     const head = block(reader, 'component', 'Reader');
-    const readout = head.slice(head.indexOf('testId="reader-turn"') - 200, head.indexOf('text `of ${head.total}`'));
+    const readout = head.slice(head.indexOf('testId="reader-turn"') - 200, head.indexOf('text `of ${grouped(head.total)}`'));
     expect(readout).toContain('view flex="none" position="relative" width=7 height=12');
     expect(readout).toContain('for f in [0, 1, 2, 3, 4, 5, 6, 7, 8, 9] key=f');
     expect(readout).toMatch(/text `\$\{f\}` class=Stamp[^\n]*position="absolute" top=0 left=0\n\s*visibility=\(turnAt/);
-    expect(readout).toContain('aria-label=`turn ${turnAt + 1} of ${head.total}`');
+    expect(readout).toContain('aria-label=`turn ${grouped(turnAt + 1)} of ${grouped(head.total)}`');
   });
 });
 

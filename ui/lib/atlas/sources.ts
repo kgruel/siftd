@@ -1,6 +1,6 @@
 import type { Result, Sources } from '../../app.contract.d.ts';
 import { calledOf, corpusNow, kinOf, loadCorpus, type Conversation } from '../corpus';
-import { compact, dollars, longWhen } from '../format';
+import { compact, dollars, group, longWhen, plural } from '../format';
 import { ATLAS_FACT_PX, CARD, fitCard, roomOf } from '../field/card';
 import { monoWidth } from '../type';
 import { HELD, targetsFor, type Targets } from '../field/store';
@@ -448,7 +448,7 @@ export function placeLineOf(a: AtlasData, p: number, room: number): { text: stri
   const id = a.cluster[p] ?? -1, c = id >= 0 ? a.clusters.find((q) => q.id === id) : undefined;
   if (!c) return { text: '', lines: 0 };
   const top = surveyOf(a).relief.summits.get(c.id);
-  const words = `${c.name.replace(/\s+/g, ' ').trim()} · ${squareOf(top ? top.x : c.cx, top ? top.y : c.cy, a.extent)} · ${c.size}`.split(' ');
+  const words = `${c.name.replace(/\s+/g, ' ').trim()} · ${squareOf(top ? top.x : c.cx, top ? top.y : c.cy, a.extent)} · ${group(c.size)}`.split(' ');
   const out: string[] = [];
   for (const wd of words) {
     const last = out.length - 1;
@@ -488,7 +488,7 @@ function lensOf(args: unknown[], all: readonly Conversation[]): Lens {
       cost: c.cost === null ? '–' : dollars(c.cost),
       cache: cacheShare(c.usage),
       agents: kids > 0 ? `◆${kids} sub-agent${kids === 1 ? '' : 's'}` : c.kin === 'subagent' ? `sub-agent${c.agent !== '' ? `: ${c.agent}` : ''}` : '',
-      errors: c.errors > 0 ? `${c.errors} failed call${c.errors === 1 ? '' : 's'}` : '',
+      errors: c.errors > 0 ? plural(c.errors, 'failed call') : '',
       branch: c.branch,
     }, ATLAS_FACT_PX);
     const pl = placeLineOf(a, p, roomOf(fitted.w) - PLACE_STAMP);

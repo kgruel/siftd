@@ -1,7 +1,7 @@
 use Transcript, Cover, Given, Turn, Told, Event, Part, PartCell, Layer, Call, Bed, FilesView, RelatedView, SwarmView, LiveOpen from "./shapes.contract"
 use LiveFoot from "./live.contract"
 use Papers, PaperKey from "./xray.contract"
-use Stamp, Fact, Meta, Display, Key, KeySwitch, KeyGlyph, KeyLink, Slab, grouped from "./parts.contract"
+use Stamp, Fact, Meta, Display, Key, KeySwitch, KeyGlyph, KeyLink, Slab, grouped, tagToken from "./parts.contract"
 use Mark from "./marks.contract"
 
 fn familyWord(family: string): string =
@@ -25,7 +25,7 @@ fn openWord(live: LiveOpen, script: Transcript, t: Turn): string =
 fn passes(show: string, key: string): bool = show.split(",").includes(key)
 
 fn paperCount(p: string, files: FilesView, related: RelatedView, swarm: SwarmView): string =
-  p == "files" ? (files.status == "ready" and not files.recorded and files.files.length == 0 ? "–" : `${files.files.length}`) : p == "related" ? (related.status != "ready" ? "–" : `${related.related.length}`) : (swarm.sidetracks.length == 0 and swarm.spawned > 0 ? "–" : `${swarm.sidetracks.length}`)
+  p == "files" ? (files.status == "ready" and not files.recorded and files.files.length == 0 ? "–" : grouped(files.files.length)) : p == "related" ? (related.status != "ready" ? "–" : grouped(related.related.length)) : (swarm.sidetracks.length == 0 and swarm.spawned > 0 ? "–" : grouped(swarm.sidetracks.length))
 
 fn paperOff(p: string, files: FilesView, related: RelatedView, swarm: SwarmView): bool =
   p == "files" ? files.status != "ready" or (files.recorded and files.files.length == 0) : paperCount(p, files, related, swarm) == "0"
@@ -206,14 +206,16 @@ component Reader
                 text (at >= 0 ? `${grouped(at + 1)} of ${grouped(kept)} in the pan` : running ? "running" : aside ? "set aside" : "not in the pan") class=Stamp color=(at < 0 and running ? "moss" : "kept.ink") white-space="nowrap" testId="reader-place"
                   visibility=(at >= 0 or running or aside or resumable ? "visible" : "hidden")
                 if not missing and known and head.total > 0
-                  row flex="none" align-items="center" gap=0 role="img" aria-label=`turn ${turnAt + 1} of ${head.total}` testId="reader-turn"
+                  row flex="none" align-items="center" gap=0 role="img" aria-label=`turn ${grouped(turnAt + 1)} of ${grouped(head.total)}` testId="reader-turn"
                     text "turn" class=Stamp color="ink.soft" margin="0 7px 0 0" aria-hidden=true
                     for place in [1000, 100, 10, 1].slice(4 - `${head.total}`.length) key=place
                       view flex="none" position="relative" width=7 height=12 aria-hidden=true
                         for f in [0, 1, 2, 3, 4, 5, 6, 7, 8, 9] key=f
                           text `${f}` class=Stamp color="ink.soft" position="absolute" top=0 left=0
                             visibility=(turnAt + 1 >= place or place == 1 ? (floor((turnAt + 1) / place) % 10 == f ? "visible" : "hidden") : "hidden")
-                    text `of ${head.total}` class=Stamp color="ink.soft" white-space="nowrap" margin="0 0 0 7px" aria-hidden=true
+                      if place == 1000
+                        text "," class=Stamp color="ink.soft" aria-hidden=true visibility=(turnAt + 1 >= 1000 ? "visible" : "hidden")
+                    text `of ${grouped(head.total)}` class=Stamp color="ink.soft" white-space="nowrap" margin="0 0 0 7px" aria-hidden=true
                 if not missing and known
                   row align-items="center" gap=5 color=head.ore
                     Mark(name=head.via, size=12)
@@ -284,7 +286,7 @@ component Reader
                   view width=8 height=10 flex="none" box-sizing="border-box" border-top=(show == "" ? "2px solid var(--key.on.ink)" : "2px solid var(--ink)") background-image=swatchOf("words", show == "") aria-hidden=true
                   text "words only"
                 for l in script.layers.filter(l => l.key == "thought" or (not wide and l.key == "failed")) key=l.key
-                  LayerKey(name=`layer-${l.key}`, said=`${l.name}: ${l.count}. ${l.on ? "Hide them." : "Show them."}`, tid=`layer-${l.key}`, on=l.on, off=(l.count == 0), still=still, press=layer(l.key))
+                  LayerKey(name=`layer-${l.key}`, said=`${l.name}: ${grouped(l.count)}. ${l.on ? "Hide them." : "Show them."}`, tid=`layer-${l.key}`, on=l.on, off=(l.count == 0), still=still, press=layer(l.key))
                     if swatchOf(l.key, l.on) != ""
                       view width=8 height=10 flex="none" background-image=swatchOf(l.key, l.on) aria-hidden=true
                     text l.name
@@ -304,7 +306,7 @@ component Reader
                   if i < max(1, done.length - 1)
                     row gap=4 align-items="center" flex="none"
                       for l in done.slice(i, i == done.length - 2 ? done.length : i + 1) key=l.key
-                        LayerKey(name=`layer-${l.key}`, said=`${l.name}: ${l.count}. ${l.on ? "Hide them." : "Show them."}`, tid=`layer-${l.key}`, on=l.on, off=(l.count == 0), still=still, press=layer(l.key))
+                        LayerKey(name=`layer-${l.key}`, said=`${l.name}: ${grouped(l.count)}. ${l.on ? "Hide them." : "Show them."}`, tid=`layer-${l.key}`, on=l.on, off=(l.count == 0), still=still, press=layer(l.key))
                           if swatchOf(l.key, l.on) != ""
                             view width=8 height=10 flex="none" background-image=swatchOf(l.key, l.on) aria-hidden=true
                           text l.name
@@ -330,7 +332,7 @@ component Reader
                       for tag in script.tags key=tag
                         row align-items="center" gap=4 max-width="100%" testId=`label-${tag}`
                           animation=(still or tag != labelNew ? "none" : "labelIn 120ms cubic-bezier(0.23, 1, 0.32, 1) both")
-                          KeySwitch(label=tag, said=`Tag ${tag}. ${stack.split("|").includes(`tag:${tag}`) ? "Remove this filter." : "Filter by it."}`, tip="", tid=`sift-${tag}`, on=stack.split("|").includes(`tag:${tag}`), still=still, press=byLabel(tag))
+                          KeySwitch(label=tag, said=`Tag ${tag}. ${stack.split("|").includes(tagToken(tag)) ? "Remove this filter." : "Filter by it."}`, tip="", tid=`sift-${tag}`, on=stack.split("|").includes(tagToken(tag)), still=still, press=byLabel(tag))
                           KeyGlyph(glyph="shut", said=`Take the tag ${tag} off`, tip="", tid=`unlabel-${tag}`, still=still, press=dropLabel(tag))
                       row align-items="center" gap=6 height=24 box-sizing="border-box" padding="0 8px" border-radius=2 background-color="sunk"
                         border=(labelling ? "1.5px solid var(--kept.ink)" : "1.5px dashed var(--ink.faint)")
@@ -357,11 +359,11 @@ component Reader
                           text t.when class=Meta font-size=11 color="ink.soft" aria-hidden=true
                           view flex=1 min-width=12 height=1 background-color="line" aria-hidden=true
                           if t.calls > 0
-                            text `${t.calls} ${t.calls == 1 ? "call" : "calls"}` class=Stamp color="ink.soft" white-space="nowrap"
+                            text `${grouped(t.calls)} ${t.calls == 1 ? "call" : "calls"}` class=Stamp color="ink.soft" white-space="nowrap"
                           if t.failed > 0
                             row align-items="center" gap=5 flex="none"
                               view width=8 height=8 background-image=failHatch("ink") aria-hidden=true
-                              text `${t.failed} failed` class=Stamp color="ink.soft" white-space="nowrap"
+                              text `${grouped(t.failed)} failed` class=Stamp color="ink.soft" white-space="nowrap"
                         if t.prompt != ""
                           column gap=0 padding="1px 0 1px 14px" border-left="3px solid var(--ink)" max-width="35rem"
                             text "Asked" role="heading" aria-level=3 position="absolute" width="0.1rem" height="0.1rem" overflow="hidden" clip-path="path('M0 0 Z')"
@@ -394,7 +396,7 @@ component Reader
                           if e.kind == "fold"
                             button press=openFold(e) appearance="none" cursor="pointer" display="flex" gap=8 align-items="center" align-self="flex-start" max-width="100%" box-sizing="border-box"
                               padding="4px 8px 4px 4px" border-radius=2 text-align="left" testId=`fold-${e.key}` aria-expanded=e.laid
-                              aria-label=(e.laid ? `${e.body}. Hide them.` : e.match == "" ? `${e.body}. Show them.` : `${e.body}. ${e.matches} ${e.matches == 1 ? "match" : "matches"} inside: open the first.`)
+                              aria-label=(e.laid ? `${e.body}. Hide them.` : e.match == "" ? `${e.body}. Show them.` : `${e.body}. ${grouped(e.matches)} ${e.matches == 1 ? "match" : "matches"} inside: open the first.`)
                               :hover
                                 background-color="sunk"
                               row flex="none" width=12 justify-content="center" color="ink.soft" aria-hidden=true
@@ -402,11 +404,11 @@ component Reader
                               text e.body class=Fact font-size=11.5 color="ink.soft" min-width=0 overflow-wrap="anywhere"
                               if e.failed > 0
                                 view width=8 height=8 flex="none" background-image=failHatch("ink") aria-hidden=true
-                                text `${e.failed} failed` class=Stamp color="ink.soft" flex="none"
+                                text `${grouped(e.failed)} failed` class=Stamp color="ink.soft" flex="none"
                               if e.open > 0
                                 text `${e.open} ${openWord(live, script, t)}` class=Stamp color="ink.soft" flex="none" testId=`fold-open-${e.key}`
                               if e.matches > 0
-                                text `${e.matches} ${e.matches == 1 ? "match" : "matches"} inside` class=Stamp color="kept.ink" flex="none" testId=`fold-match-${e.key}`
+                                text `${grouped(e.matches)} ${e.matches == 1 ? "match" : "matches"} inside` class=Stamp color="kept.ink" flex="none" testId=`fold-match-${e.key}`
                           if e.kind == "call"
                             column gap=0 data-moment=e.moment margin=(afterCall(t.events, j) ? "-14px 0 0" : "0")
                               button press=openCall(e.callId) appearance="none" cursor=(e.callId == "" ? "default" : "pointer") disabled=(e.callId == "") display="flex" gap=10 align-items="center" box-sizing="border-box" min-height=26
@@ -420,7 +422,7 @@ component Reader
                                 text familyWord(e.family) class=Stamp flex="none" width=76 color="ink.soft"
                                 text (e.body == "" ? e.name : e.body) class=Fact font-size=11.5 color="ink" min-width=0 flex=1 white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
                                 if e.count > 1
-                                  text `×${e.count}` class=Fact font-size=11.5 flex="none"
+                                  text `×${grouped(e.count)}` class=Fact font-size=11.5 flex="none"
                                 if e.failed > 0
                                   view width=8 height=8 flex="none" background-image=failHatch("ink") aria-hidden=true
                                   text "failed" class=Stamp color="ink" flex="none"
@@ -636,14 +638,14 @@ component CoreTray
       // Two lines where it is upright: the X-Ray's log stands beside it at that height (LOG.head, lib/xray.ts).
       view display="flex" flex-direction=(wide ? "column" : "row") align-items=(wide ? "flex-start" : "baseline") gap=(wide ? 2 : 5) padding=(wide ? "0 8px 0 10px" : "0")
         if total > 0
-          view flex="none" width=monoBox(`${total}`, 12)
-            text `${total}` class=Fact font-size=12 font-weight=500 color="ink" testId="core-total"
+          view flex="none" width=monoBox(grouped(total), 12)
+            text grouped(total) class=Fact font-size=12 font-weight=500 color="ink" testId="core-total"
         text (total == 1 ? "turn" : "turns") class=Stamp color="ink.soft"
       row flex=1 min-height=0 align-items="stretch" flex-direction=(wide ? "row" : "column") padding=(wide ? "0" : "7px 2px 20px")
         if wide
           column flex="none" width=34 justify-content="flex-end" align-items="flex-end" padding="0 9px 0 0" aria-hidden=true
             if total > 0
-              text `${total}` class=Stamp color="ink.soft" margin="0 0 -6px"
+              text grouped(total) class=Stamp color="ink.soft" margin="0 0 -6px"
         // The core: its beds in a box of their own, and the pyrite line over them in another, so moving
         // the line never touches a bed (Exact's sibling :has() rules would restyle every one).
         // With no turns (loading, or not in the archive) the core's place is an empty slot, a dashed wire.
@@ -690,7 +692,7 @@ component CoreTray
             text b.tick class=Stamp color="ink.soft" position="absolute" white-space="nowrap" aria-hidden=true
               top=(wide ? `calc(${b.top * 100}% - 6px)` : "calc(100% + 6px)") right=(wide ? "calc(100% + 10px)" : "auto") left=(wide ? "auto" : `round(nearest, calc(${b.top * 100}% - ${b.tick.length * 3.5}px), 1px)`)
           view position="absolute" top=0 left=0 right=0 bottom=0 display="flex" flex-direction=(wide ? "column" : "row") hover=arm
-            role="group" aria-label=`${total} ${total == 1 ? "turn" : "turns"}` testId="core"
+            role="group" aria-label=`${grouped(total)} ${total == 1 ? "turn" : "turns"}` testId="core"
             if armedFor == id
               for b in beds key=b.key
                 view press=toTurn(b.first) class=(wide ? Bed : BedAcross) flex-grow=b.weight title=b.label testId=`bed-${b.first}`

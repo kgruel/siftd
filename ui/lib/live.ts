@@ -13,7 +13,7 @@
 // change place together. `running` is that lane, for that list, and answers at once.
 import type { Result, Sources } from '../app.contract.d.ts';
 import { calledOf, conversationNow, findConversation, getJson, Refusal, sifted, splitStack, toConversation, type Conversation, type Sifted } from './corpus';
-import { compact } from './format';
+import { compact, plural } from './format';
 import { S } from './field/sim';
 import { harnessMark } from './marks';
 import { parseMesh, passes, taggedAside } from './mesh';
@@ -33,6 +33,7 @@ export interface Wire {
   workspace: string | null;
   /** What its project is called; null when its log names no folder. */
   project: string | null;
+  git_remote: string | null;
   model: string | null;
   state: 'ended' | 'asked' | 'working' | 'quiet' | 'grew';
   /** Whole minutes it has been so. */
@@ -120,7 +121,7 @@ function lineOf(row: Wire, out: readonly Wire[]): Line {
   const { word, since } = wordOf(row), { tool, note } = doing(row, out);
   const faces = ['working', 'quiet', 'done'].map((face) => ({ face, n: out.filter((a) => agentFace(a) === face).length }));
   const agents = faces.flatMap(({ face, n }) => new Array<string>(n).fill(face));
-  const agentsSaid = agents.length === 0 ? '' : `${agents.length} sub-agent${agents.length === 1 ? '' : 's'}: ${faces.filter(({ n }) => n > 0).map(({ face, n }) => `${n} ${face}`).join(', ')}`;
+  const agentsSaid = agents.length === 0 ? '' : `${plural(agents.length, 'sub-agent')}: ${faces.filter(({ n }) => n > 0).map(({ face, n }) => `${n} ${face}`).join(', ')}`;
   const workspace = projectOf(row), via = harnessKey(row.harness), viaName = harnessMark(row.harness).name;
   const title = nameOf(row);
   return {
@@ -200,7 +201,7 @@ export const counted = (waits: ReadonlyMap<string, Wait>, opened: number): Wait[
 /** A running session as a conversation, for a mesh to judge and the reader to name: the archive's own facts, brought up to date. */
 export function conversationOf(row: Wire, known?: Conversation): Conversation {
   const now = toConversation({
-    id: row.id, workspace: row.workspace ?? '', project: row.project, model: row.model ?? 'unknown', harness: row.harness, started_at: row.started_at, ended_at: row.since,
+    id: row.id, workspace: row.workspace ?? '', project: row.project, git_remote: row.git_remote, model: row.model ?? 'unknown', harness: row.harness, started_at: row.started_at, ended_at: row.since,
     prompts: row.turns, tokens: row.tokens, title: row.title, branch: row.branch, parent_id: row.parent_id,
     links: row.parent_id === undefined ? [] : [{ kind: 'subagent' }], agent_type: row.agent_type, agent_description: row.agent_description,
   });

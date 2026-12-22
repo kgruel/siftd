@@ -115,9 +115,8 @@ test('counting by another thing changes every list, the calendar, the hours and 
   expect([cost, tokens, count].map((a) => a.whenFacts.find((f) => f.label === 'busiest hour')!.value)).toEqual(['13:00', '14:00', '13:00']);
 });
 
-// A filter matches part of a name (lib/mesh.ts), so a name that holds another's keeps that one's too: `model:claude-opus-5`
-// is claude-opus-5-5 as well. No name here is part of another.
-test('a line filters to what it counts, where no name is part of another: its filter keeps the conversations behind it, and no other', () => {
+// Names that are part of one another are in tests/exact.test.ts.
+test('a line filters to what it counts: its filter keeps the conversations behind it, and no other', () => {
   const list = [...kept, ...BARE.map((c) => ({ ...c, name: 'bench', workspace: '/w/bench', model: 'local-1', vendor: 'unknown', harness: 'pi_agent' }))];
   const keeps = (token: string) => { const spec = parseMesh(token); return list.filter((c) => passes(spec, c, EPOCH, OFFSET, null)); };
   let lines = 0;
@@ -161,7 +160,7 @@ const ASIDE = [conv({ at: at(11, 9), tokens: 1000, cost: 0.02, tags: ['siftd:war
 test('what siftd set aside is not counted anywhere, and one line says how many and what they cost', () => {
   const a = run('cost', '', [...kept, ...ASIDE]), without = run();
   expect(a.asideSaid).toBe('4 set aside and not counted, $0.45 at API prices');
-  expect(a.aside).toEqual([{ label: 'warm-ups', value: '2', token: 'tag:siftd:warmup' }, { label: 'guess at your next prompt', value: '1', token: 'tag:siftd:suggestion' }, { label: 'prompt no model answered', value: '1', token: 'tag:siftd:unanswered' }]);
+  expect(a.aside).toEqual([{ label: 'warm-ups', value: '2', token: 'tag:=siftd:warmup' }, { label: 'guess at your next prompt', value: '1', token: 'tag:=siftd:suggestion' }, { label: 'prompt no model answered', value: '1', token: 'tag:=siftd:unanswered' }]);
   const { seq: _a, aside: _b, asideSaid: _c, ...rest } = a, { seq: _d, aside: _e, asideSaid: _f, ...same } = without;
   expect(rest).toEqual(same);
   expect([without.asideSaid, without.aside]).toEqual(['', []]);
@@ -181,11 +180,11 @@ test('the tools: those with the most failures first, one over twice the usual ra
   const a = run();
   expect([a.calls, a.failed, a.failRate]).toEqual(['970', '9', '0.9%']);
   expect(a.tools.map((t) => [t.name, t.failed, t.calls, t.rate, t.loud])).toEqual([['file.edit', '6', '30', '20.0%', true], ['shell.execute', '3', '840', '0.4%', false], ['file.read', '0', '100', '–', false]]);
-  expect([a.tools[0]!.over, a.tools[0]!.most, a.tools[0]!.mostToken]).toEqual(['22 times the usual', 'all with claude-opus-5-5', 'model:claude-opus-5-5']);
-  expect(a.tools.map((t) => t.failToken)).toEqual(['failed:file.edit', 'failed:shell.execute', '']);
+  expect([a.tools[0]!.over, a.tools[0]!.most, a.tools[0]!.mostToken]).toEqual(['22 times the usual', 'all with claude-opus-5-5', 'model:=claude-opus-5-5']);
+  expect(a.tools.map((t) => t.failToken)).toEqual(['failed:=file.edit', 'failed:=shell.execute', '']);
   // The bars and the dashed line share a scale: a loud one ends past twice the line.
   for (const t of a.tools) expect([t.name, t.share > 2 * a.usual]).toEqual([t.name, t.loud]);
-  expect(a.shells.map((s) => [s.token, s.value])).toEqual([['shell:vcs', '12'], ['shell:test', '5']]);
+  expect(a.shells.map((s) => [s.token, s.value])).toEqual([['shell:=vcs', '12'], ['shell:=test', '5']]);
   expect(a.codex).toContain('Codex CLI does not record failed calls');
   expect(run('cost', '', kept.filter((c) => c.harness !== 'codex_cli')).codex).toBe('');
   const split = run('cost', '', [conv({ model: 'm1', tools: { a: 30, b: 900 }, toolErrors: { a: 4 }, errors: 4 }), conv({ model: 'm2', tools: { a: 30 }, toolErrors: { a: 3 }, errors: 3 }), conv({ model: 'm3', tools: { a: 30 }, toolErrors: { a: 3 }, errors: 3 })]);

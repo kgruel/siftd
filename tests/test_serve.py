@@ -562,7 +562,7 @@ def test_columns_say_what_the_rows_say_and_are_confirmed_by_name(
         name: {"Authorization": f"Bearer {_mint_jwt(name, scopes=scopes)}"}
         for name, scopes in [("alice", "openid"), ("bob", "openid"), ("carol", "openid siftd:read-all")]
     }
-    rows_url = "/api/v1/conversations?n=0&visible=opening,harness,lineage,timing,economy&omit=token_coverage"
+    rows_url = "/api/v1/conversations?n=0&visible=opening,harness,remote,lineage,timing,economy&omit=token_coverage"
     url = "/api/v1/conversations?shape=columns&n=0"
 
     with TestClient(app=app) as client:

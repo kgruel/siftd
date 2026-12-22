@@ -278,7 +278,7 @@ test('the card names no conversation, project or model, and a filter only when i
   const drawn = (names: boolean) => { const { ctx, calls } = fakeCtx(); drawCard(ctx, palette(false), card, { names, frame: frame(1200, 675) }); return textsOf(calls).join(' '); };
   for (const name of ['mend the lock', 'atrium', 'siftd ', 'astra', 'opus', 'secret']) expect([name, drawn(false).includes(name)]).toEqual([name, false]);
   expect(drawn(false)).toContain('under 2 filters');
-  expect(drawn(true)).toContain('in:atrium  -via:codex_cli');
+  expect(drawn(true)).toContain('in atrium  ·  not via Codex CLI');
 });
 
 test('the card’s labs stop before its slab does, however large their counts', async () => {

@@ -10,30 +10,14 @@ export interface Folder {
   /** What a value with a `/` is read against, in small letters between slashes: the path, for a worktree the one it is of, the remote. */
   paths: readonly string[];
 }
-const folders = new Map<string, Folder & { project: string }>();
-
-/** By path; a folder without one is not here. The list does not carry them (lib/corpus.ts `answerStack` asks). */
-let remotes: ReadonlyMap<string, string> = new Map();
-let learned = 0;
-/** Counts what was learned of remotes: who has read folders before reads them again. */
-export const remotesLearned = (): number => learned;
-/** Take what siftd says of its folders. Whether any of it is new. */
-export function learnRemotes(rows: readonly { path?: unknown; git_remote?: unknown }[]): boolean {
-  const next = new Map<string, string>();
-  for (const { path, git_remote: remote } of rows) if (typeof path === 'string' && typeof remote === 'string' && remote !== '') next.set(path, remote);
-  if (next.size === remotes.size && [...next].every(([path, remote]) => remotes.get(path) === remote)) return false;
-  remotes = next;
-  folders.clear();
-  learned++;
-  return true;
-}
+const folders = new Map<string, Folder & { project: string; remote: string }>();
 
 const lastOf = (path: string): string => path.slice(path.lastIndexOf('/') + 1);
 
-/** What the folder at `path` goes by, one of the project called `project`. */
-export function folderOf(path: string, project: string): Folder {
+/** What the folder at `workspace` goes by, one of the project called `project`, with its git remote ('': none). */
+export function folderOf({ workspace: path, name: project, remote = '' }: { workspace: string; name: string; remote?: string }): Folder {
   const known = folders.get(path);
-  if (known?.project === project) return known;
+  if (known?.project === project && known.remote === remote) return known;
   const trees: string[] = [];
   let home = path.replace(/(?<=.)\/+$/, '');
   for (let m: RegExpExecArray | null; ;) {
@@ -44,9 +28,9 @@ export function folderOf(path: string, project: string): Folder {
   }
   // Between the project and the folder; under a repository's own `.worktrees`, that one is no name.
   const at = `${home}/`.lastIndexOf(`/${project}/`), between = at < 0 ? lastOf(home) : home.slice(at + project.length + 2).replace(/^\.worktrees\//, '');
-  const remote = (remotes.get(path) ?? '').replace(/:/g, '/').replace(/(\.git)?\/*$/, '');
-  const names = [...between.split('/'), ...trees, lastOf(remote)].filter((name) => name !== '' && name !== project);
-  const folder = { project, names: [...new Set(names)], paths: [path, home, remote].filter((p) => p !== '').map((p) => `/${p.toLowerCase().replace(/^\/+|\/+$/g, '')}/`) };
+  const kept = remote.replace(/:/g, '/').replace(/(\.git)?\/*$/, '');
+  const names = [...between.split('/'), ...trees, lastOf(kept)].filter((name) => name !== '' && name !== project);
+  const folder = { project, remote, names: [...new Set(names)], paths: [path, home, kept].filter((p) => p !== '').map((p) => `/${p.toLowerCase().replace(/^\/+|\/+$/g, '')}/`) };
   folders.set(path, folder);
   return folder;
 }

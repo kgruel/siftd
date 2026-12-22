@@ -181,15 +181,18 @@ export function inHours(ms: number, offset: number, from: number, to: number): b
 export const dowOf = (ms: number, offset: number) => weekday(ms + offset * 60_000);
 
 
+/** The kinds that ask for something by its name. */
+export type Naming = 'ws' | 'via' | 'by' | 'model' | 'tag' | 'tool' | 'failed' | 'shell' | 'branch' | 'agent';
+
 export type MeshSpec = { negate: boolean } & (
   | { kind: 'text'; value: string; odd: boolean }
-  | { kind: 'ws' | 'model' | 'tag' | 'via' | 'by'; value: string }
+  // `exact`: the one thing of that name, to the letter. Without it a value is part of a name, in small letters.
+  | { kind: Naming; value: string; exact?: true }
   | { kind: 'when'; value: string; amount: number }
   | { kind: 'on'; value: string; unit: Period; key: string; start: number; end: number }
   | { kind: 'cost' | 'tokens' | 'turns'; value: string; op: '<' | '>'; amount: number }
   | { kind: 'is'; value: 'subagent' | 'root' | 'live' | 'aside' }
   | { kind: 'has'; value: 'error' | 'agents' }
-  | { kind: 'tool' | 'failed' | 'shell' | 'branch' | 'agent'; value: string }
   | { kind: 'at'; value: string; from: number; to: number }
   | { kind: 'dow'; value: string; days: number[] }
   | { kind: 'near'; value: string }
@@ -229,11 +232,35 @@ export function looksLikeFilter(text: string): boolean {
   return words.some(oddWord);
 }
 
+/** What each of their prefixes asks for. */
+export const NAMING: Readonly<Record<string, Naming>> = {
+  ws: 'ws', in: 'ws', workspace: 'ws', via: 'via', harness: 'via', by: 'by', model: 'model', tag: 'tag', '#': 'tag',
+  tool: 'tool', failed: 'failed', shell: 'shell', branch: 'branch', agent: 'agent',
+};
+const EXACT = new RegExp(`^(#|(?:${Object.keys(NAMING).filter((p) => p !== '#').join('|')}):)=(.*)$`, 'i');
+
+/** What a token cannot carry as it is: the bar between two of them, what `trim` and a line's end would take, and the sign that says so. */
+const UNSAFE = /[%|\p{Cc}\u2028\u2029]|^\s+|\s+$/gu;
+const uncoded = (value: string) => value.replace(/(?:%[\da-f]{2})+/gi, (coded) => { try { return decodeURIComponent(coded); } catch { return coded; } });
+
+/**
+ * The filter that keeps those of exactly this name, and nothing else: `model:=claude-opus-5` is not
+ * `claude-opus-5-5`. Whatever on the page names one thing and counts it writes this, always, and not only where a
+ * part of the name would keep more today: that turns on what the archive holds, so the same line would write two
+ * filters in two weeks, and an address would come to keep what it did not. '' for a name that is none.
+ */
+export const exactly = (kind: Naming, name: string): string => (name === '' ? '' : `${kind}:=${name.replace(UNSAFE, encodeURIComponent)}`);
+
 export function parseMesh(token: string): MeshSpec {
   const raw = token.trim();
   const negate = raw.length > 1 && raw.startsWith('-');
   const t = negate ? raw.slice(1).trim() : raw;
   let m: RegExpMatchArray | null;
+
+  if ((m = t.match(EXACT))) {
+    const kind = NAMING[m[1]!.toLowerCase().replace(/(?<=.):$/, '')]!, value = uncoded(m[2]!);
+    return value === '' ? { negate, kind: 'text', value: t, odd: true } : { negate, kind, value, exact: true };
+  }
 
   if ((m = t.match(/^~\s*(\S.*)$/))) return { negate, kind: 'near', value: m[1]!.trim() };
   if ((m = t.match(/^atlas:(\S+)$/i))) {
@@ -297,7 +324,7 @@ export function parseMesh(token: string): MeshSpec {
 const OPEN: ReadonlySet<MeshSpec['kind']> = new Set(['ws', 'via', 'by', 'model', 'tag', 'tool', 'failed', 'shell', 'branch', 'agent', 'file', 'wrote']);
 /** A piece of a draft: what stands between two spaces, or in quotes. `said` has the quotes round a filter's value off. */
 interface Piece { from: number; to: number; said: string }
-const PIECE = /-?(?:[a-z]+:|#)?"[^"]*"?|\S+/gi;
+const PIECE = /-?(?:(?:[a-z]+:|#)=?)?"[^"]*"?|\S+/gi;
 /** `tool::run`, `file://…`: code and addresses, whatever word they begin with. */
 const CODE = /^[a-z]+:(?::|\/\/)/i;
 /** A filter not finished: one of our keys, a bound, a lone `#` or `~`. */
@@ -305,7 +332,8 @@ const BEGUN = new RegExp(`^-?(?:(?:${[...OURS].join('|')}):|\\$[<>]|[#~]$)`, 'i'
 /** The most pieces a filter with a form is written in: `on: 2026-11-27 13:45 .. 2026-11-27 18:15`. */
 const PIECES = 6;
 
-const written = (spec: MeshSpec) => `${spec.negate ? '-' : ''}${spec.kind}:${spec.value}`;
+const isExact = (spec: MeshSpec) => 'exact' in spec && spec.exact === true;
+const written = (spec: MeshSpec) => `${spec.negate ? '-' : ''}${isExact(spec) ? exactly(spec.kind as Naming, String(spec.value)) : `${spec.kind}:${spec.value}`}`;
 
 /** The filter that begins at piece `i`, as a token, and the piece after it; null when a word does. `fresh`: no word stands before it. */
 function filterAt(text: string, pieces: readonly Piece[], i: number, fresh: boolean): { token: string; next: number } | null {
@@ -341,7 +369,7 @@ function filterAt(text: string, pieces: readonly Piece[], i: number, fresh: bool
 export function splitDraft(draft: string): string[] {
   // A phone writes its quotes curled.
   const text = draft.trim().replace(/[“”„]/g, '"');
-  const pieces = [...text.matchAll(PIECE)].map((m): Piece => ({ from: m.index, to: m.index + m[0].length, said: m[0].replace(/^(-?(?:[a-z]+:|#))"([^"]*)"?$/i, '$1$2') }));
+  const pieces = [...text.matchAll(PIECE)].map((m): Piece => ({ from: m.index, to: m.index + m[0].length, said: m[0].replace(/^(-?(?:[a-z]+:|#)=?)"([^"]*)"?$/i, '$1$2') }));
   const tokens: string[] = [];
   let words = -1;
   const stand = (end: number) => {
@@ -359,7 +387,8 @@ export function splitDraft(draft: string): string[] {
     i = filter.next;
   }
   stand(pieces.length);
-  return tokens.map((token) => token.toLowerCase());
+  // A name asked for to the letter keeps its capitals.
+  return tokens.map((token) => (isExact(parseMesh(token)) ? token : token.toLowerCase()));
 }
 
 const NOUN: Record<MeshSpec['kind'], string> = {
@@ -371,6 +400,16 @@ const NOUN: Record<MeshSpec['kind'], string> = {
 
 /** A filter's value as it reads, where that is not how it is written. */
 export const valueSaid = (kind: MeshSpec['kind'], value: string): string => (kind === 'is' && value === 'aside' ? 'set aside' : value);
+
+const NAMED: Record<Naming, string> = {
+  ws: 'project', via: 'harness', by: 'lab', model: 'model', tag: 'tag', tool: 'tool', failed: 'tool that failed', shell: 'kind of command', branch: 'branch', agent: 'type of agent',
+};
+/** What a filter by a name asks for, in words: its plate says `name`, and this whether others like it answer too. The token itself for any other. */
+export function asksFor(spec: MeshSpec, name: string, token: string): string {
+  const noun = NAMED[spec.kind as Naming];
+  if (noun === undefined || (!isExact(spec) && /[/*]/.test(String(spec.value)))) return token;
+  return isExact(spec) || spec.kind === 'shell' ? `The ${noun} ${name}, and no other` : `Any ${noun} with ${name} in its name`;
+}
 
 /** How a mesh reads on its nameplate. */
 export function describe(spec: MeshSpec): { kind: string; value: string } {
@@ -398,13 +437,14 @@ export const ASIDE = parseMesh('-is:aside');
 export const taggedAside = (c: { tags: readonly string[] }): boolean => c.tags.some((t) => ASIDE_TAGS.includes(t));
 /** Whether a filter asks for some of them, and so for none to be set aside: `is:aside` itself, or a tag that one of theirs answers to. */
 export const asksAside = (spec: MeshSpec): boolean =>
-  !spec.negate && ((spec.kind === 'is' && spec.value === 'aside') || (spec.kind === 'tag' && ASIDE_TAGS.some((t) => t.includes(spec.value))));
+  !spec.negate && ((spec.kind === 'is' && spec.value === 'aside') || (spec.kind === 'tag' && ASIDE_TAGS.some((t) => answers(spec, t))));
 
 /** What a mesh reads of a conversation. */
 export interface Sample {
   id: string;
   name: string;
   workspace: string;
+  remote?: string;
   model: string;
   vendor: string;
   harness: string;
@@ -426,6 +466,9 @@ export interface Sample {
 const VENDOR_NAMES = new Map(Object.keys(VENDOR_MARKS).map((k) => [k, VENDOR_MARKS[k]!.name.toLowerCase()]));
 const vendorName = (vendor: string) => VENDOR_NAMES.get(vendor) ?? vendorMark(vendor).name.toLowerCase();
 
+/** Whether a name is what one of these asks for: that name, or one with the value in it. */
+export const answers = (spec: { value: string; exact?: true }, name: string): boolean => (spec.exact ? name === spec.value : name.toLowerCase().includes(spec.value));
+
 /** Whether `vendor` (a key) answers to a `by:` value. */
 export const byMatches = (vendor: string, value: string) => vendor === value || vendorName(vendor).startsWith(value);
 
@@ -437,9 +480,10 @@ export const byMatches = (vendor: string, value: string) => vendor === value || 
  * at a segment (`code/siftd`, `/home/ada`); a trailing `/` ends one too
  * (`siftd/` is siftd and what is under it, not siftd-old).
  */
-export function inWorkspace(value: string, name: string, workspace: string): boolean {
+export function inWorkspace(value: string, c: Pick<Sample, 'name' | 'workspace' | 'remote'>): boolean {
+  const { name } = c;
   if (value === '/') return name === '/';  // The root itself, not every path that has one.
-  const { names, paths } = folderOf(workspace, name);
+  const { names, paths } = folderOf(c);
   if (!value.includes('/')) return name.toLowerCase().includes(value) || names.some((other) => other.toLowerCase().includes(value));
   const from = value.startsWith('/') ? value : `/${value}`;
   return paths.some((path) => path.includes(from));
@@ -455,6 +499,9 @@ function isIt(value: 'subagent' | 'root' | 'live' | 'aside', c: Sample, running:
 }
 
 const compare = (op: '<' | '>', n: number, amount: number) => (op === '<' ? n < amount : n > amount);
+
+/** `failed:*` and `shell:*`: any at all. */
+const anyOf = (spec: { value: string; exact?: true }) => spec.value === '*' && !spec.exact;
 
 const anyKey = (counts: Record<string, number> | undefined, test: (key: string) => boolean) =>
   counts !== undefined && Object.keys(counts).some(test);
@@ -473,11 +520,11 @@ export function passes(spec: MeshSpec, c: Sample, now: number, offset: number, f
   if (spec.kind === 'atlas' && spec.resurveyed) return false;
   switch (spec.kind) {
     case 'text': ok = found === null || found.has(c.id); break;
-    case 'ws': ok = inWorkspace(spec.value, c.name, c.workspace); break;
-    case 'via': ok = c.harness.toLowerCase().includes(spec.value); break;
-    case 'by': ok = byMatches(c.vendor, spec.value); break;
-    case 'model': ok = c.model.toLowerCase().includes(spec.value); break;
-    case 'tag': ok = c.tags.some((t) => t.toLowerCase().includes(spec.value)); break;
+    case 'ws': ok = spec.exact ? c.name === spec.value : inWorkspace(spec.value, c); break;
+    case 'via': ok = answers(spec, c.harness); break;
+    case 'by': ok = spec.exact ? c.vendor === spec.value : byMatches(c.vendor, spec.value); break;
+    case 'model': ok = answers(spec, c.model); break;
+    case 'tag': ok = c.tags.some((t) => answers(spec, t)); break;
     case 'when': ok = c.at >= now - spec.amount; break;
     case 'on': { const t = c.at + offset * 60_000; ok = c.at !== 0 && t >= spec.start && t < spec.end; break; }
     case 'cost': ok = c.cost !== null && compare(spec.op, c.cost, spec.amount); break;
@@ -485,11 +532,11 @@ export function passes(spec: MeshSpec, c: Sample, now: number, offset: number, f
     case 'turns': ok = compare(spec.op, c.turns, spec.amount); break;
     case 'is': ok = isIt(spec.value, c, found); break;
     case 'has': ok = spec.value === 'error' ? (c.errors ?? 0) > 0 : found?.has(c.id) === true; break;
-    case 'tool': ok = anyKey(c.tools, (k) => k.toLowerCase().includes(spec.value)); break;
-    case 'failed': ok = spec.value === '*' ? (c.errors ?? 0) > 0 : anyKey(c.toolErrors, (k) => k.toLowerCase().includes(spec.value)); break;
-    case 'shell': ok = anyKey(c.toolTags, (k) => k.startsWith('shell:') && (spec.value === '*' || k.slice(6) === spec.value)); break;
-    case 'branch': ok = (c.branch ?? '').toLowerCase().includes(spec.value); break;
-    case 'agent': ok = c.kin === 'subagent' && (c.agent ?? '').toLowerCase().includes(spec.value); break;
+    case 'tool': ok = anyKey(c.tools, (k) => answers(spec, k)); break;
+    case 'failed': ok = anyOf(spec) ? (c.errors ?? 0) > 0 : anyKey(c.toolErrors, (k) => answers(spec, k)); break;
+    case 'shell': ok = anyKey(c.toolTags, (k) => k.startsWith('shell:') && (anyOf(spec) || k.slice(6) === spec.value)); break;
+    case 'branch': ok = answers(spec, c.branch ?? ''); break;
+    case 'agent': ok = c.kin === 'subagent' && answers(spec, c.agent ?? ''); break;
     case 'at': ok = c.at !== 0 && inHours(c.at, offset, spec.from, spec.to); break;
     case 'dow': ok = c.at !== 0 && spec.days.includes(dowOf(c.at, offset)); break;
     case 'near': case 'file': case 'wrote': ok = found!.has(c.id); break;
@@ -525,7 +572,7 @@ export function vendorFor(value: string, counts?: ReadonlyMap<string, number>): 
 
 /** A mesh's mark: the harness for `via`, the vendor for `by`, else ''. */
 export function markOf(spec: MeshSpec, harnesses?: ReadonlyMap<string, number>, vendors?: ReadonlyMap<string, number>): string {
-  if (spec.kind === 'via') return harnessFor(spec.value, harnesses);
-  if (spec.kind === 'by') return vendorFor(spec.value, vendors);
+  if (spec.kind === 'via') return !spec.exact ? harnessFor(spec.value, harnesses) : Object.hasOwn(HARNESS_MARKS, spec.value) ? spec.value : 'unknown';
+  if (spec.kind === 'by') return spec.exact ? spec.value : vendorFor(spec.value, vendors);
   return '';
 }

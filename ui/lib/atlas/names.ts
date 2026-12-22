@@ -1,3 +1,4 @@
+import { group } from '../format';
 import { monoWidth, sansWidth, stampWidth } from '../type';
 import type { Grid as HitGrid } from '../field/grid';
 import { COLLAR, toPxX, toPxY, type View } from './view';
@@ -22,9 +23,9 @@ export const KNOCK = 2, LEAD_FROM = 4, LEAD_MIN = 6;
 /** A term line longer than this (characters, its figure included) wraps to a second line. */
 export const TERM_MAX = 28;
 /** The widest figure a place's name can read: kept of size with all of it kept (`663/663`), the room every name keeps. */
-export const figureRoom = (size: number): string => `${size}/${size}`;
+export const figureRoom = (size: number): string => `${group(size)}/${group(size)}`;
 /** The figure a name reads: its size, or under a standing sift or a draft what it keeps of it (`43/663`). */
-export const figureOf = (kept: number, size: number, sifted: boolean): string => (sifted ? `${kept}/${size}` : String(size));
+export const figureOf = (kept: number, size: number, sifted: boolean): string => (sifted ? `${group(kept)}/${group(size)}` : group(size));
 
 /**
  * A clearing hides at most this many grains: those within the largest a grain is drawn of its box, every grain the

@@ -6,12 +6,13 @@ import { KIND_HATCH, ledger, weigh as weighUsage, type Economy, type Usage } fro
 import { compact, dollars } from './format';
 import { toRow } from './list';
 import { HARNESS_MARKS, VENDOR_MARKS, harnessMark, vendorMark, vendorOf } from './marks';
-import { ASIDE_KINDS } from './mesh';
+import { ASIDE_KINDS, exactly, parseMesh } from './mesh';
 import { plates } from './plates';
 import { CARD_DAYS, CARD_W, type CardData, type Lead } from './plates/card';
 import { CROP, onFigure } from './plates/frame';
 import { ONE_H, oneGeo } from './plates/one';
 import { DIAL_SIZE, dialGeometry } from './plates/time';
+import { plateOf } from './sift';
 import { PAD, WIDE } from './table';
 
 type Assay = Result<'assay'>;
@@ -50,7 +51,6 @@ const two = (n: number) => String(n).padStart(2, '0');
 const sum = (xs: Iterable<number>) => { let n = 0; for (const x of xs) n += x; return n; };
 const bump = <K>(m: Map<K, number>, k: K, n: number) => m.set(k, (m.get(k) ?? 0) + n);
 const cmpName = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
-const safe = (token: string, name: string) => (name.includes('|') ? '' : token);
 const known = (table: Record<string, unknown>, key: string) => (Object.hasOwn(table, key) ? key : 'unknown');
 const callsOf = (c: Conversation) => sum(Object.values(c.tools ?? {}));
 
@@ -112,7 +112,7 @@ function asideOf(aside: readonly Conversation[]): Pick<Assay, 'aside' | 'asideSa
   const kinds = Object.entries(ASIDE_KINDS).map(([tag, kind]) => ({ tag, ...kind, n: aside.filter((c) => c.tags.includes(tag)).length })).filter((k) => k.n > 0);
   return {
     asideSaid: aside.length === 0 ? '' : `${thousands(aside.length)} set aside and not counted${priced.length === 0 ? '' : `, ${dollars(sum(priced.map((c) => c.cost!)))} at API prices`}`,
-    aside: kinds.map(({ tag, one, many, n }) => ({ label: n === 1 ? one : many, value: thousands(n), token: `tag:${tag}` })),
+    aside: kinds.map(({ tag, one, many, n }) => ({ label: n === 1 ? one : many, value: thousands(n), token: exactly('tag', tag) })),
   };
 }
 
@@ -315,12 +315,12 @@ const projectsOf = (kept: readonly Conversation[], weigh: Weigh, offset: number)
   return namedOf(kept, (c) => [c.name], weigh, (name, list) => {
     const model = most(list, (c) => c.model, (c) => measureOf(c, weigh))[0]!;
     return {
-      token: safe(`ws:${name}`, name),
+      token: exactly('ws', name),
       title: most(list, (c) => c.workspace)[0] ?? '',
       marks: most(list, (c) => c.harness).slice(0, 3).map((h) => known(HARNESS_MARKS, h)),
       ore: oreOf(most(list, (c) => c.vendor)[0] ?? 'unknown'),
       dots: strip(list, span!.first, span!.last, 24, weigh, offset),
-      mark: known(VENDOR_MARKS, vendorOf(model)), with: model, withToken: safe(`model:${model.toLowerCase()}`, model),
+      mark: known(VENDOR_MARKS, vendorOf(model)), with: model, withToken: exactly('model', model),
     };
   });
 };
@@ -328,19 +328,19 @@ const projectsOf = (kept: readonly Conversation[], weigh: Weigh, offset: number)
 const modelsOf = (kept: readonly Conversation[], weigh: Weigh): Named[] =>
   namedOf(kept, (c) => [c.model], weigh, (model, list) => {
     const lab = most(list, (c) => c.vendor)[0]!;
-    return { token: safe(`model:${model.toLowerCase()}`, model), mark: known(VENDOR_MARKS, lab), ore: oreOf(lab), title: `${model}, ${vendorMark(lab).name}` };
+    return { token: exactly('model', model), mark: known(VENDOR_MARKS, lab), ore: oreOf(lab), title: `${model}, ${vendorMark(lab).name}` };
   });
 
 const harnessesOf = (kept: readonly Conversation[], weigh: Weigh): Named[] =>
-  namedOf(kept, (c) => [c.harness], weigh, (h) => ({ token: `via:${h}`, name: Object.hasOwn(HARNESS_MARKS, h) ? harnessMark(h).name : h, mark: known(HARNESS_MARKS, h), ore: 'ink' }));
+  namedOf(kept, (c) => [c.harness], weigh, (h) => ({ token: exactly('via', h), name: Object.hasOwn(HARNESS_MARKS, h) ? harnessMark(h).name : h, mark: known(HARNESS_MARKS, h), ore: 'ink' }));
 
 /** The tags a person put on: siftd's own say how it treats a conversation, not what it is about. */
 const tagsOf = (kept: readonly Conversation[], weigh: Weigh): Named[] =>
-  namedOf(kept, (c) => c.tags.filter((t) => !t.startsWith('siftd:')), weigh, (tag) => ({ token: safe(`tag:${tag}`, tag) }));
+  namedOf(kept, (c) => c.tags.filter((t) => !t.startsWith('siftd:')), weigh, (tag) => ({ token: exactly('tag', tag) }));
 
 /** The labs, which name the colours of the calendar and the dial; not one with none of what the page counts by, which draws nothing. */
 const labsOf = (kept: readonly Conversation[], weigh: Weigh): Named[] =>
-  namedOf(kept, (c) => [c.vendor], weigh, (lab) => ({ token: `by:${lab}`, name: vendorMark(lab).name, mark: known(VENDOR_MARKS, lab), ore: oreOf(lab) })).filter((l) => l.share > 0);
+  namedOf(kept, (c) => [c.vendor], weigh, (lab) => ({ token: exactly('by', lab), name: vendorMark(lab).name, mark: known(VENDOR_MARKS, lab), ore: oreOf(lab) })).filter((l) => l.share > 0);
 
 
 /** The conversations with the most of what the page counts by; counting conversations, the longest. */
@@ -392,13 +392,13 @@ function toolsOf(kept: readonly Conversation[]): Pick<Assay, 'calls' | 'failed' 
     const [model, n] = [...t.byModel].sort((a, b) => b[1] - a[1] || cmpName(a[0], b[0]))[0] ?? ['', 0];
     const times = usual > 0 ? rateOf(t) / usual : 0;
     return {
-      name, token: safe(`tool:${name.toLowerCase()}`, name), failToken: t.errors > 0 ? safe(`failed:${name.toLowerCase()}`, name) : '',
+      name, token: exactly('tool', name), failToken: t.errors > 0 ? exactly('failed', name) : '',
       calls: thousands(t.calls), failed: t.errors > 0 ? thousands(t.errors) : '0', rate: t.errors > 0 ? nearly(rateOf(t)) : '–',
       share: scale > 0 ? Math.min(1, rateOf(t) / scale) : 0,
       loud: loud(t),
       over: loud(t) ? `${times >= 10 ? Math.round(times) : times.toFixed(1)} times the usual` : '',
       most: loud(t) && 2 * n >= t.errors ? `${n < t.errors ? thousands(n) : 'all'} with ${model}` : '',
-      mostToken: loud(t) && 2 * n >= t.errors ? safe(`model:${model.toLowerCase()}`, model) : '',
+      mostToken: loud(t) && 2 * n >= t.errors ? exactly('model', model) : '',
     };
   });
   const shellTop = Math.max(0, ...shells.values());
@@ -407,7 +407,7 @@ function toolsOf(kept: readonly Conversation[]): Pick<Assay, 'calls' | 'failed' 
     usual: scale > 0 ? usual / scale : 0,
     tools: rows,
     shells: [...shells].sort((a, b) => b[1] - a[1] || cmpName(a[0], b[0]))
-      .map(([tag, n]) => ({ label: tag.slice('shell:'.length), token: safe(tag, tag), value: thousands(n), share: shellTop > 0 ? n / shellTop : 0 })),
+      .map(([tag, n]) => ({ label: tag.slice('shell:'.length), token: exactly('shell', tag.slice('shell:'.length)), value: thousands(n), share: shellTop > 0 ? n / shellTop : 0 })),
   };
 }
 
@@ -439,7 +439,7 @@ function cardOf(kept: readonly Conversation[], e: Economy, weigh: Weigh, dial: D
   const filters = splitStack(stack), calls = sum(kept.map(callsOf)), facts = dial.facts;
   return {
     scope: filters.length === 0 ? 'every conversation' : filters.length === 1 ? 'under one filter' : `under ${filters.length} filters`,
-    filters: filters.join('  '),
+    filters: filters.map((token) => { const { kind, value } = plateOf(parseMesh(token)); return `${kind} ${value}`.trim(); }).join('  ·  '),
     span: spanText(span.first, span.last),
     issued: `${now.getUTCDate()} ${MONTHS[now.getUTCMonth()]} ${now.getUTCFullYear()}`,
     lead: leadOf(kept, e, weigh),
