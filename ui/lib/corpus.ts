@@ -141,7 +141,8 @@ let editions = 0;
 let asking: Promise<void> | null = null;
 
 const edition = (list: Conversation[], tag: string): Edition => {
-  list.sort((a, b) => b.at - a.at);
+  // siftd sends it so, and a list left as it came keeps what its columns said of it (`alikeIn`).
+  if (list.some((c, i) => i > 0 && c.at > list[i - 1]!.at)) list = [...list].sort((a, b) => b.at - a.at);
   return { seq: ++editions, tag, all: list, byId: new Map(list.map((c) => [c.id, c])) };
 };
 

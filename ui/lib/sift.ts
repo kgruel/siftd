@@ -1,5 +1,6 @@
 import type { Result, Sources } from '../app.contract.d.ts';
 import { agentParents, answerStack, corpusNow, pourNews, siftedNow, splitStack, oreOf, takeEdition, unsifted, type Conversation } from './corpus';
+import { alikeIn, type Alike } from './columns';
 import { nearTo, passagesOf, soughtBy, type Near } from './search';
 import { describe, dowOf, markOf, parseDays, parseMesh, passes, spanAt, type MeshSpec } from './mesh';
 import { SCREEN, harnessKey, harnessName, hopperOf, layoutTable, sizer, unitWidth } from './table';
@@ -284,23 +285,25 @@ interface Facet {
   valuesOf: (c: Conversation, reading: Reading) => readonly string[];
   nameOf: (value: string) => string;
   markOf: (value: string) => string;
+  /** The columns that settle its values: conversations alike in all of them (one or two) hold the same. None: it is read of each. */
+  reads?: readonly (keyof Alike)[];
   /** A facet a conversation can hold many values of: one that holds this value alone, for a mesh to be tried on. */
   alone?: (value: string) => Partial<Conversation>;
 }
 const keysOf = (counts: Record<string, number>) => Object.keys(counts);
 const FACETS: readonly Facet[] = [
-  { prefix: 'ws', valuesOf: (c) => [c.name], nameOf: (v) => v, markOf: () => '' },
-  { prefix: 'via', valuesOf: (c) => [c.harness], nameOf: harnessName, markOf: harnessKey },
-  { prefix: 'by', valuesOf: (c) => [c.vendor], nameOf: (v) => vendorMark(v).name, markOf: (v) => v },
-  { prefix: 'model', valuesOf: (c) => [c.model], nameOf: (v) => v, markOf: () => '' },
+  { prefix: 'ws', reads: ['workspace'], valuesOf: (c) => [c.name], nameOf: (v) => v, markOf: () => '' },
+  { prefix: 'via', reads: ['harness'], valuesOf: (c) => [c.harness], nameOf: harnessName, markOf: harnessKey },
+  { prefix: 'by', reads: ['model'], valuesOf: (c) => [c.vendor], nameOf: (v) => vendorMark(v).name, markOf: (v) => v },
+  { prefix: 'model', reads: ['model'], valuesOf: (c) => [c.model], nameOf: (v) => v, markOf: () => '' },
   { prefix: 'tag', valuesOf: (c) => c.tags, nameOf: (v) => v, markOf: () => '', alone: (v) => ({ tags: [v] }) },
   { prefix: 'is', valuesOf: (c) => [...(c.kin === 'subagent' ? ['subagent'] : []), ...(c.parent === '' ? ['root'] : [])], nameOf: (v) => v, markOf: () => '' },
   { prefix: 'has', valuesOf: (c, r) => [...(c.errors > 0 ? ['error'] : []), ...(r.parents.has(c.id) ? ['agents'] : [])], nameOf: (v) => v, markOf: () => '' },
-  { prefix: 'tool', valuesOf: (c) => keysOf(c.tools), nameOf: (v) => v, markOf: () => '', alone: (v) => ({ tools: { [v]: 1 } }) },
-  { prefix: 'failed', valuesOf: (c) => keysOf(c.toolErrors), nameOf: (v) => v, markOf: () => '', alone: (v) => ({ toolErrors: { [v]: 1 } }) },
-  { prefix: 'shell', valuesOf: (c) => keysOf(c.toolTags).filter((k) => k.startsWith('shell:')).map((k) => k.slice(6)), nameOf: (v) => v, markOf: () => '', alone: (v) => ({ toolTags: { [`shell:${v}`]: 1 } }) },
-  { prefix: 'branch', valuesOf: (c) => (c.branch === '' ? [] : [c.branch]), nameOf: (v) => v, markOf: () => '' },
-  { prefix: 'agent', valuesOf: (c) => (c.kin === 'subagent' && c.agent !== '' ? [c.agent] : []), nameOf: (v) => v, markOf: () => '' },
+  { prefix: 'tool', reads: ['tools'], valuesOf: (c) => keysOf(c.tools), nameOf: (v) => v, markOf: () => '', alone: (v) => ({ tools: { [v]: 1 } }) },
+  { prefix: 'failed', reads: ['toolErrors'], valuesOf: (c) => keysOf(c.toolErrors), nameOf: (v) => v, markOf: () => '', alone: (v) => ({ toolErrors: { [v]: 1 } }) },
+  { prefix: 'shell', reads: ['toolTags'], valuesOf: (c) => keysOf(c.toolTags).filter((k) => k.startsWith('shell:')).map((k) => k.slice(6)), nameOf: (v) => v, markOf: () => '', alone: (v) => ({ toolTags: { [`shell:${v}`]: 1 } }) },
+  { prefix: 'branch', reads: ['branch'], valuesOf: (c) => (c.branch === '' ? [] : [c.branch]), nameOf: (v) => v, markOf: () => '' },
+  { prefix: 'agent', reads: ['agent', 'links'], valuesOf: (c) => (c.kin === 'subagent' && c.agent !== '' ? [c.agent] : []), nameOf: (v) => v, markOf: () => '' },
   { prefix: 'dow', valuesOf: (c, r) => (c.at === 0 ? [] : [DAYS[dowOf(c.at, r.offset)]!.slice(0, 3).toLowerCase()]), nameOf: (v) => parseDays(v)?.name ?? v, markOf: () => '' },
 ];
 const PREFIXES = new Map<string, Facet['prefix']>([
@@ -336,10 +339,16 @@ interface Grouped {
 }
 const grouped = new WeakMap<readonly Conversation[], { offset: number; parents: ReadonlySet<string>; by: Map<Facet, Grouped> }>();
 
+/** One number a conversation, the same for those alike in all of these columns; null when the corpus did not come in columns. */
+function likeIn(all: readonly Conversation[], reads: readonly (keyof Alike)[]): Int32Array | null {
+  const alike = alikeIn(all);
+  return alike === undefined ? null : reads.map((column) => alike[column]).reduce((a, b) => { const span = b.reduce((most, n) => Math.max(most, n), 0) + 1; return a.map((n, i) => n * span + b[i]!); });
+}
+
 /**
  * Who holds which values of a facet. No sift changes that, so it is read once a corpus, the first
  * time a draft could mean the facet, and a keystroke counts groups instead of reading 21,000
- * conversations' tools. Labels are read afresh: a tag write changes them in place.
+ * conversations' tools. Most of it is there already: the columns say which conversations are alike. Labels are read afresh: a tag write changes them in place.
  */
 function groupsOf(f: Facet, all: readonly Conversation[], reading: Reading): Grouped {
   let kept = grouped.get(all);
@@ -347,16 +356,17 @@ function groupsOf(f: Facet, all: readonly Conversation[], reading: Reading): Gro
   const known = kept.by.get(f);
   if (known && f.prefix !== 'tag') return known;
   const g: Grouped = { of: new Int32Array(all.length), groups: [], values: [], low: [], keeps: new Map() };
-  const seen = new Map<string, number>(), at = new Map<string, number>();
+  const like = f.reads ? likeIn(all, f.reads) : null;
+  const seen = new Map<string | number, number>(), at = new Map<string, number>();
   const placeOf = (v: string) => {
     let k = at.get(v);
     if (k === undefined) { at.set(v, k = g.values.length); g.values.push(v); g.low.push(`${v.toLowerCase()}\n${f.nameOf(v).toLowerCase()}`); }
     return k;
   };
   for (let i = 0; i < all.length; i++) {
-    const values = f.valuesOf(all[i]!, reading), key = values.length === 1 ? values[0]! : values.length === 0 ? '' : values.join('\u0000');
+    const values = like === null ? f.valuesOf(all[i]!, reading) : null, key = values === null ? like![i]! : values.join('\u0000');
     let n = seen.get(key);
-    if (n === undefined) { seen.set(key, n = g.groups.length); g.groups.push({ one: all[i]!, has: values.map(placeOf) }); }
+    if (n === undefined) { seen.set(key, n = g.groups.length); g.groups.push({ one: all[i]!, has: (values ?? f.valuesOf(all[i]!, reading)).map(placeOf) }); }
     g.of[i] = n;
   }
   kept.by.set(f, g);

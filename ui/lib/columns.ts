@@ -142,8 +142,8 @@ export function toConversation(c: any): Conversation {
 
 /** Each value once, in order of appearance, and for each row how far back from the newest its own is (0: the next new one). */
 type Words = [vocabulary: (string | null)[], back: number[]];
-/** Names; how many each row has; each one's place in the names; each one's count. */
-type Tallies = [names: string[], sizes: number[], at: number[], counts: number[]];
+/** Names; each set of them once (how many, then their places in the names); which set each row has, counted back as in `Words`; each row's counts. */
+type Tallies = [names: string[], sizes: number[], at: number[], back: number[], counts: number[]];
 
 /** `/api/v1/conversations?shape=columns`, as src/siftd/index/columns.py writes it. */
 export interface Columns {
@@ -198,26 +198,42 @@ export interface Columns {
 const COLUMNS_VERSION = 1;
 const ID_BODY = 24;
 
-function words<T>([vocabulary, back]: Words, read: (value: string | null) => T): T[] {
-  const known = vocabulary.map(read);
-  let seen = 0;
-  return back.map((b) => (b === 0 ? known[seen++]! : known[seen - b]!));
+/** Which entry of a vocabulary each row has: rows of one number hold the same. */
+function placesIn(back: readonly number[]): Int32Array {
+  const at = new Int32Array(back.length);
+  for (let i = 0, seen = 0; i < at.length; i++) at[i] = back[i] === 0 ? seen++ : seen - back[i]!;
+  return at;
 }
+
+/** A column of repeated values: each, read once; and which of them each row has. */
+interface Column<T> { of: T[]; at: Int32Array }
+const words = <T>([vocabulary, back]: Words, read: (value: string | null) => T): Column<T> => ({ of: vocabulary.map(read), at: placesIn(back) });
 
 const NO_COUNTS: Record<string, number> = Object.freeze({});
 
-function tallies([names, sizes, at, n]: Tallies): Record<string, number>[] {
+/** Each row's counters, and which set of names it has. */
+function tallies([names, sizes, places, back, counts]: Tallies): { rows: Record<string, number>[]; at: Int32Array } {
+  let from = 0;
+  const sets = sizes.map((size) => places.slice(from, from += size).map((place) => names[place]!)), at = placesIn(back);
   let k = 0;
-  return sizes.map((size) => {
-    if (size === 0) return NO_COUNTS;
+  const rows = Array.from(at, (n) => {
+    const set = sets[n]!;
+    if (set.length === 0) return NO_COUNTS;
     const out: Record<string, number> = {};
-    for (const end = k + size; k < end; k++) out[names[at[k]!]!] = n[k]!;
+    for (const name of set) out[name] = counts[k++]!;
     return out;
   });
+  return { rows, at };
 }
 
 const total = (tally: Record<string, number>) => { let n = 0; for (const key in tally) n += tally[key]!; return n; };
 const dollars = (micro: number | null) => (micro === null ? null : micro / 1e6);
+
+/** What a list came in columns of: for each, a number a row; two rows with one number hold the same. */
+export type Alike = Readonly<Record<'workspace' | 'harness' | 'model' | 'branch' | 'agent' | 'links' | 'tools' | 'toolErrors' | 'toolTags', Int32Array>>;
+const alike = new WeakMap<readonly Conversation[], Alike>();
+/** The columns `all` was read from, while it stands in their order; undefined for a list made any other way. */
+export const alikeIn = (all: readonly Conversation[]): Alike | undefined => alike.get(all);
 
 /** The conversations in a columns answer, in its order: what `toConversation` makes of the same rows. */
 export function decodeColumns(c: Columns): Conversation[] {
@@ -235,7 +251,7 @@ export function decodeColumns(c: Columns): Conversation[] {
   let at = 0;
   for (let i = 0; i < n; i++) {
     at -= c.began[i]!;
-    const { workspace, name } = places[i]!, { model, vendor, ore, rates } = makers[i]!;
+    const { workspace, name } = places.of[places.at[i]!]!, { model, vendor, ore, rates } = makers.of[makers.at[i]!]!;
     const read = c.read[i]!, t5 = c.written5m[i]!, t1 = c.written1h[i]!, written = c.written[i]! + t5 + t1, output = c.output[i]!;
     const input = c.fresh[i]! + read + written;
     const spent = (part: number, tokens: number) => {
@@ -245,28 +261,28 @@ export function decodeColumns(c: Columns): Conversation[] {
     const uncached = spent(0, Math.max(0, c.fresh[i]!)), fromCache = spent(1, read), toCache = spent(2, written), said = spent(3, output);
     const over = c.cost[i]!, saved = c.dividend[i]!;
     const cost = dollars(over === null ? null : over + (uncached ?? 0) + (fromCache ?? 0) + (toCache ?? 0) + (said ?? 0));
-    const from = c.parent[i]!, took = c.took[i]!;
+    const from = c.parent[i]!, took = c.took[i]!, title = titles.of[titles.at[i]!]!;
     out[i] = {
       id: ids[i]!,
       workspace, name, model, vendor, ore,
-      harness: harnesses[i]!,
-      title: titles[i]!,
-      stem: stemOf(stems[i] ?? titles[i]!),
+      harness: harnesses.of[harnesses.at[i]!]!,
+      title,
+      stem: stemOf(stems.of[stems.at[i]!] ?? title),
       at,
       turns: c.turns[i]!,
       tokens: c.tokens === null ? input + output : c.tokens[i]!,
       cost,
       tags: c.tags[i]!,
       parent: from === null ? '' : typeof from === 'number' ? ids[from]! : from,
-      kin: kins[i]!,
-      agent: agents[i]!,
-      agentNote: tasks[i]!,
+      kin: kins.of[kins.at[i]!]!,
+      agent: agents.of[agents.at[i]!]!,
+      agentNote: tasks.of[tasks.at[i]!]!,
       ended: took === null ? at : at + took,
-      branch: branches[i]!,
-      errors: c.errors === null ? total(failed[i]!) : c.errors[i]!,
-      tools: tools[i]!,
-      toolErrors: failed[i]!,
-      toolTags: shell[i]!,
+      branch: branches.of[branches.at[i]!]!,
+      errors: c.errors === null ? total(failed.rows[i]!) : c.errors[i]!,
+      tools: tools.rows[i]!,
+      toolErrors: failed.rows[i]!,
+      toolTags: shell.rows[i]!,
       usage: {
         input, cacheRead: read, cacheWrite5m: t5, cacheWrite1h: t1, cacheWriteOther: Math.max(0, c.written[i]!),
         output, reasoning: c.reasoning[i]!, cost,
@@ -275,5 +291,6 @@ export function decodeColumns(c: Columns): Conversation[] {
       },
     };
   }
+  alike.set(out, { workspace: places.at, harness: harnesses.at, model: makers.at, branch: branches.at, agent: agents.at, links: kins.at, tools: tools.at, toolErrors: failed.at, toolTags: shell.at });
   return out;
 }

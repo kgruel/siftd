@@ -22,7 +22,7 @@ export const BAR_NARROW = 94;
 /** Below this the table is a strip. */
 export const WIDE = 900;
 export const HOPPER = 56;
-const hopperFigure = (n: number): string => (n < 10_000 || n >= 1_000_000 ? `${n}` : n.toLocaleString('en-US'));
+const hopperFigure = (n: number): string => (n >= 1_000_000 ? `${n}` : group(n));
 /** The hopper's key (ruling K1): its count in Martian Mono 12 (0.65 em a figure, whole px) with 3 px of air inside each
  *  1.5 px border, never under 44; app.contract `hopperKeyW` is the same rule, so it holds 21,094 and 1,000,000 whole. */
 export function hopperKeyW(total: number): number {

@@ -88,20 +88,21 @@ def _words(values: Iterable[Hashable]) -> list[Any]:
 
 
 def _tallies(rows: Iterable[Mapping[str, int]]) -> list[Any]:
-    """A column of small counters: ``[names; how many each row has; each one's place in names; each one's count]``.
+    """A column of small counters: ``[names; each set of them once: how many, then their places in names; which set each
+    row has; each row's counts]``. Which is counted back, as in :func:`_words`.
 
     A row's counters come in the order of their names' places, not of their counts: like rows then read alike.
     """
     places: dict[str, int] = {}
-    sizes: list[int] = []
-    at: list[int] = []
+    sets: dict[tuple[int, ...], int] = {}
+    back: list[int] = []
     counts: list[int] = []
     for tally in rows:
-        sizes.append(len(tally))
-        for place, count in sorted((places.setdefault(name, len(places)), count) for name, count in tally.items()):
-            at.append(place)
-            counts.append(count)
-    return [list(places), sizes, at, counts]
+        held = sorted((places.setdefault(name, len(places)), count) for name, count in tally.items())
+        seen = len(sets)
+        back.append(seen - sets.setdefault(tuple(place for place, _ in held), seen))
+        counts.extend(count for _, count in held)
+    return [list(places), [len(names) for names in sets], [place for names in sets for place in names], back, counts]
 
 
 def _unless(said: list[int], derived: list[int]) -> list[int] | None:
