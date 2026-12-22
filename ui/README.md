@@ -289,7 +289,7 @@ field is a short strip of the grains instead of the stage.
 | `MOTION.md` | The timing sheet: what moves, how long, on which curve, the flight's mass and springs, and what deliberately does not. |
 | `server.ts`, `server-wave2.ts`, `server-live.ts` | A five-conversation stand-in for `siftd serve`, for the tests only. A journey that needs a big pan posts `{"n": N}` to `/__fixture` and reloads: N more deterministic rows until it posts 0; `"run": K` adds K a machine launched alike. `POST /__fault {"list": …, "search": …}` holds an answer back (`"hold"`), refuses it (`"fail"`) or answers (`""`). `server-wave2.ts` answers Wave 2's routes for its five rows; `POST /__index {"on": false}` takes the index away so a journey can reach the empty sheet. `server-live.ts` holds a script of running sessions: `POST /__live {"step": "working"}` puts them in a step of it. |
 | `tools/` | A 20,000-conversation stand-in (`standin.ts`, with `standin-atlas.ts` and `standin-detail.ts` for Wave 2's routes, and `standin-search.ts` and `standin-files.ts`, how both stand-ins search and say who touched a file), `check-wire.ts` (does any server answer Wave 2's wire: GET only, names, types and invariants), a frame sampler, a screenshot tool, the specimen card's PNG saver (`card.mjs`) and the sound generator (`gen-sounds.ts`); see `tools/README.md`. |
-| `app.test.contract`, `live.test.contract`, `pour.test.contract`, `tests/` | Browser journeys (the last: how the corpus comes, and comes again); unit tests (`tests/pass2-*.test.ts` are the independent test writer's, below). |
+| `app.test.contract`, `live.test.contract`, `pour.test.contract`, `tests/` | Browser journeys (the last: how the corpus comes, and comes again); unit tests (the field's are `tests/field-*.test.ts`, each named for what it protects, on one kit of fixtures: `field-kit.ts` and `field-canvas.ts`, a canvas that remembers what is on it). |
 | `assets/fonts/` | Static cuts of the four roles, each with its SIL OFL 1.1 licence beside it ("Identity", below, says where they came from and what was done to them). |
 | `assets/brand/` | The mark: `siftd-mark.svg` (the 64 px master) and `favicon.svg` (the 16 px snap under 24 px, the master from 24 px; follows the scheme). |
 | `assets/sounds/` | The generated one-shots (`tools/gen-sounds.ts` writes them): grains landing, a mesh stood up, lifted or turned, a conversation opened, the brush. `assets/sounds/README.md` lists them. |
@@ -894,7 +894,7 @@ that did not build it: two Opus critics, one of material, light and spectacle
 (19 findings, ids `M`) and one of truth and legibility (20, ids `T`); a Sonnet
 gridlines and accessibility audit (6 major findings, all from before this pass,
 and 18 minor; ids `A`); and a test writer (5 defects, ids `D`, pinned by 10
-skipped tests in `tests/pass2-*.test.ts`). The material verdict: the bays
+tests, skipped until each was fixed). The material verdict: the bays
 "nearly", the ghost arcs "no" (truthful, but a bundle of cables with no counts),
 the pan "nearly". The truth critic found three marks that said something false:
 a bay's height was not monotone in what it held, the dense horizon sank to the
