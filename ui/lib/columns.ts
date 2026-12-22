@@ -10,8 +10,10 @@ export interface Conversation {
   id: string;
   /** The full path. */
   workspace: string;
-  /** What it is shown and counted as: its project's name (`baseName`). */
+  /** What it is shown and counted as: its project's name, which the server alone decides; 'unknown' for no folder. */
   name: string;
+  /** Its folder's git remote (`github.com/ada/siftd`); ''. */
+  remote: string;
   model: string;
   /** `vendorOf(model)`: a key of VENDOR_MARKS. */
   vendor: string;
@@ -55,44 +57,12 @@ export interface Conversation {
   usage: Usage | null;
 }
 
-/** The two places worktrees are kept: in the project, and under `.worktrees` beside it, a folder a project. */
-const INSIDE = /^(.*\/[^/]+)\/\.claude\/worktrees\/(.+)$/, BESIDE = /^(.*)\/\.worktrees\/([^/]+)\/(.+)$/;
-const projects = new Map<string, Project>();
-
-/**
- * Which project a folder is of. A worktree is its project: `…/siftd/.claude/worktrees/agent-1` and
- * `…/.worktrees/siftd/ui-flow` are siftd, and so is every folder in them.
- */
-export interface Project {
-  /** The project's own folder. For a worktree under `.worktrees`, the one beside that: said to compare and count by, not known to be there. */
-  path: string;
-  /** The worktrees the folder is in, by name, the outermost first; none for the project itself. */
-  trees: readonly string[];
-}
-export function projectOf(folder: string): Project {
-  let known = projects.get(folder);
-  if (!known) {
-    const trees: string[] = [];
-    let path = folder.replace(/(?<=.)\/+$/, '');
-    for (let m: RegExpExecArray | null; ;) {
-      if ((m = INSIDE.exec(path))) path = m[1]!;
-      else if ((m = BESIDE.exec(path))) path = `${m[1]}/${m[2]}`;
-      else break;
-      trees.unshift(m.at(-1)!);
-    }
-    projects.set(folder, known = { path, trees });
-  }
-  return known;
-}
 /** How many projects these are of; where nobody knows is not one. */
-export const projectsAmong = (all: readonly Pick<Conversation, 'workspace'>[]): number => {
-  const out = new Set(all.map((c) => projectOf(c.workspace).path));
-  out.delete('');
-  return out.size;
+export const projectsAmong = (all: readonly Pick<Conversation, 'workspace' | 'name'>[]): number => {
+  const names = new Set<string>();
+  for (const c of all) if (c.workspace !== '') names.add(c.name);
+  return names.size;
 };
-
-/** What a folder is called: its project's last segment. */
-export const baseName = (path: string) => projectOf(path).path.split('/').pop() || path || 'unknown';
 
 /**
  * What a conversation is called wherever one is named: its title, which the server alone makes; one with nothing to
@@ -121,7 +91,7 @@ export const STEM = 60;
 const stemOf = (opening: string) => (opening.length < STEM ? '' : opening.slice(0, STEM));
 
 // What each fact is when a server leaves it out, for both forms.
-const place = (path: unknown) => { const workspace = String(path ?? ''); return { workspace, name: baseName(workspace) }; };
+const place = (path: unknown, project: unknown, remote: unknown) => ({ workspace: text(path), name: text(project) || 'unknown', remote: text(remote) });
 const maker = (name: unknown) => { const model = String(name ?? 'unknown'), vendor = vendorOf(model); return { model, vendor, ore: oreOf(vendor) }; };
 const harnessOf = (name: unknown) => (typeof name === 'string' && name !== '' ? name : 'unknown');
 const text = (v: unknown) => (typeof v === 'string' ? v : '');
@@ -165,7 +135,7 @@ export function toConversation(c: any): Conversation {
   const ended = Date.parse(String(c?.ended_at ?? ''));
   return {
     id: String(c?.id ?? ''),
-    ...place(c?.workspace),
+    ...place(c?.workspace, c?.project, c?.git_remote),
     ...maker(c?.model),
     harness: harnessOf(c?.harness),
     title: text(c?.title),
@@ -209,6 +179,9 @@ export interface Columns {
   took: (number | null)[];
   turns: number[];
   workspace: Words;
+  /** For each workspace, what its project is called, and its git remote. */
+  project: (string | null)[];
+  remote: (string | null)[];
   model: Words;
   harness: Words;
   branch: Words;
@@ -245,7 +218,7 @@ export interface Columns {
   dividend: (number | null)[];
 }
 
-const COLUMNS_VERSION = 1;
+const COLUMNS_VERSION = 3;
 const ID_BODY = 24;
 
 /** Which entry of a vocabulary each row has: rows of one number hold the same. */
@@ -302,17 +275,18 @@ export function decodeColumns(c: Columns): Conversation[] {
   const { n, paid } = c;
   const packed = c.id;
   const ids = typeof packed === 'string' ? Array.from({ length: n }, (_, i) => `s_${packed.slice(i * ID_BODY, (i + 1) * ID_BODY)}`) : packed;
-  const titles = words(c.title, text), stems = words(c.stem, (stem) => stem), places = words(c.workspace, place), branches = words(c.branch, text);
+  const titles = words(c.title, text), stems = words(c.stem, (stem) => stem), branches = words(c.branch, text);
   const harnesses = words(c.harness, harnessOf), agents = words(c.agent, text), tasks = words(c.task, text);
   const kins = words(c.links, (kinds) => kinOfLinks((kinds ?? '').split(' ')));
-  let nth = 0;
+  let nth = 0, folder = 0;
+  const places = words(c.workspace, (path) => place(path, c.project[folder], c.remote[folder++]));
   const makers = words(c.model, (model) => ({ ...maker(model), rates: c.rates[nth++]! }));
   const tools = tallies(c.tools), failed = tallies(c.failed), shell = tallies(c.shell);
   const out: Conversation[] = new Array(n);
   let at = 0;
   for (let i = 0; i < n; i++) {
     at -= c.began[i]!;
-    const { workspace, name } = places.of[places.at[i]!]!, { model, vendor, ore, rates } = makers.of[makers.at[i]!]!;
+    const { workspace, name, remote } = places.of[places.at[i]!]!, { model, vendor, ore, rates } = makers.of[makers.at[i]!]!;
     const read = c.read[i]!, t5 = c.written5m[i]!, t1 = c.written1h[i]!, written = c.written[i]! + t5 + t1, output = c.output[i]!;
     const input = c.fresh[i]! + read + written;
     const spent = (part: number, tokens: number) => {
@@ -325,7 +299,7 @@ export function decodeColumns(c: Columns): Conversation[] {
     const from = c.parent[i]!, took = c.took[i]!, title = titles.of[titles.at[i]!]!;
     out[i] = {
       id: ids[i]!,
-      workspace, name, model, vendor, ore,
+      workspace, name, remote, model, vendor, ore,
       harness: harnesses.of[harnesses.at[i]!]!,
       title,
       stem: stemOf(stems.of[stems.at[i]!] ?? title),

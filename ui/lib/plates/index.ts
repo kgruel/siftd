@@ -2,27 +2,24 @@ import type { Ctx2D, Frame } from '../../app.contract.d.ts';
 import type { Days } from '../days';
 import { hitDays } from '../days';
 import type { Dial } from '../dial';
-import { vendorOf } from '../marks';
 import { oreOf } from '../corpus';
-import { drawCard, hallmark, type CardData } from './card';
-import { drawFlow, flowHitAt, flowLighting, flowMorph, FLOW_TOP, type FlowGeo } from './flow';
+import { drawCard, type CardData } from './card';
 import { drawOne, oneMorph, type OneGeo } from './one';
 import { darkFromInk, palette, type Palette } from './palette';
 import { Ring, morphs, type Kept } from './store';
 import { daysMorph, dialGeometry, dialMorph, drawDays, drawDial } from './time';
 import { hitDial } from '../dial';
-import { drawSwarm, swarms } from './swarm';
 import { CROP, cropMarks, onFigure, percentTicks, scale } from './frame';
 import type { Morph } from './ease';
 
 export interface Plates {
   one: OneGeo;
-  flow: FlowGeo;
   days: Days;
   dial: Dial;
   /** The dial's figure, px square (its canvas adds the crop margin). */
   dialSize: number;
-  card: CardData;
+  /** The card, worked out when it is first drawn: the page does not show it. */
+  card: () => CardData;
   /** The basis is cost: unpriced days are hollow. */
   cost: boolean;
 }
@@ -33,12 +30,9 @@ export const plates = new Ring<Plates>();
 /** Surface name to its number of arguments. */
 export const plateSurfaces: Record<string, number> = {
   plateOne: 3,
-  plateFlow: 6,
   plateDays: 8,
   plateDial: 6,
-  card: 4,
-  hallmark: 1,
-  swarm: 2,
+  card: 3,
 };
 
 function paletteOf(c: Ctx2D): Palette {
@@ -80,10 +74,6 @@ export function unchanged(surface: string, sig: string, f: Frame): boolean {
 }
 const sizeOf = (f: Frame, p: Palette) => `${f.width}x${f.height}@${f.scale}${p.dark ? 'n' : 'd'}`;
 
-function stationTicks(g: FlowGeo) {
-  return g.flow.stages.map((s) => ({ at: (g.vertical ? FLOW_TOP : 0) + s.x + g.flow.nodeWidth / 2, len: 6 }));
-}
-
 const labelAlpha = (moving: boolean, t: number) => (moving ? Math.abs(1 - 2 * t) : 1);
 
 /** Draws one plate; true asks for another frame. */
@@ -96,21 +86,8 @@ export function drawPlate(surface: string, args: any[], ctx: Ctx2D, frame: Frame
       if (!follow(surface, seq, still || !seen, frame.time, oneMorph, (d) => d.one)) { c.clearRect(0, 0, frame.width, frame.height); return false; }
       if (!seen) return false;
       const at = oneMorph.at(frame.time)!;
-      specimen(c, p, frame, (f) => drawOne(c, p, at.geo, f, labelAlpha(at.moving, at.t)), () => scale(c, p, percentTicks(at.geo.pricedW), 'top'));
+      specimen(c, p, frame, (f) => drawOne(c, p, at.geo, f, labelAlpha(at.moving, at.t)), () => scale(c, p, percentTicks(at.geo.pricedW)));
       return at.moving;
-    }
-    case 'plateFlow': {
-      const [seq, still, seen, px, py, focus] = args as [number, boolean, boolean, number, number, string];
-      const p = paletteOf(c);
-      if (!follow(surface, seq, still || !seen, frame.time, flowMorph, (d) => d.flow)) { c.clearRect(0, 0, frame.width, frame.height); return false; }
-      if (!seen) return false;
-      const at = flowMorph.at(frame.time)!;
-      const [fx, fy] = [onFigure(px), onFigure(py)];
-      const hit = !at.moving && fx >= 0 ? flowHitAt(at.geo, fx, fy) : null;
-      const d = { geo: at.geo, moving: at.moving, lit: focus !== '' ? focus : hit?.key ?? '', still, labOf: vendorOf };
-      const l = flowLighting(d, frame.time, seq);
-      if (unchanged(surface, `${seq}|${l.key}|${l.dim.toFixed(4)}|${at.moving ? frame.time : ''}|${sizeOf(frame, p)}`, frame)) return l.fading;
-      return specimen(c, p, frame, (f) => drawFlow(c, p, d, f, seq), (f) => scale(c, p, stationTicks(at.geo), at.geo.vertical ? 'left' : 'top', f.height));
     }
     case 'plateDays': {
       const [seq, still, seen, px, py, x0, y0, down] = args as [number, boolean, boolean, number, number, number, number, boolean];
@@ -141,28 +118,12 @@ export function drawPlate(surface: string, args: any[], ctx: Ctx2D, frame: Frame
       return at.moving;
     }
     case 'card': {
-      const [seq, theme, names, seen] = args as [number, string, boolean, boolean];
-      if (!seen) return false;
+      const [seq, theme, names] = args as [number, string, boolean];
       const kept = plates.get(seq);
       const page = paletteOf(c);
       const dark = theme === 'night' || theme === 'obsidian' ? true : theme === 'day' || theme === 'paper' ? false : page.dark;
       if (!kept) { c.clearRect(0, 0, frame.width, frame.height); return false; }
-      drawCard(c, palette(dark, true), kept.data.card, { names, frame });
-      return false;
-    }
-    case 'hallmark': {
-      const [seq] = args as [number];
-      const kept = plates.get(seq);
-      c.clearRect(0, 0, frame.width, frame.height);
-      if (kept) hallmark(c, paletteOf(c), kept.data.card, 0, 0, 8, frame.width);
-      return false;
-    }
-    case 'swarm': {
-      const [key] = args as [number, boolean];
-      const s = swarms.get(key);
-      const p = paletteOf(c);
-      c.clearRect(0, 0, frame.width, frame.height);
-      if (s) drawSwarm(c, p, s, frame);
+      drawCard(c, palette(dark, true), kept.data.card(), { names, frame });
       return false;
     }
   }

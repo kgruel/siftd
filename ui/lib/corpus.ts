@@ -1,5 +1,5 @@
 import type { Result } from '../app.contract.d.ts';
-import { parseMesh, passes, splitDraft, type MeshSpec } from './mesh';
+import { ASIDE, asksAside, parseMesh, passes, splitDraft, taggedAside, type MeshSpec } from './mesh';
 import { askAtlas, atlasAnswer } from './atlas/mesh';
 import { latestAtlas } from './atlas/data';
 import { liveIds, liveIdsNow } from './live';
@@ -8,7 +8,7 @@ import { bearerFor, mend, settled } from './auth';
 import { decodeColumns, Unread, type Columns, type Conversation } from './columns';
 import { bestOf, forgetSearches, ftsQuery, matching, nearTo, typedSoFar, type Near } from './search';
 
-export { baseName, calledOf, projectOf, projectsAmong, oreOf, toConversation, type Conversation } from './columns';
+export { calledOf, projectsAmong, oreOf, toConversation, type Conversation } from './columns';
 
 let API = '';
 
@@ -202,6 +202,11 @@ export async function loadCorpus(): Promise<Conversation[]> {
   return shown!.all;
 }
 
+/** Whether the filter nobody writes holds it back (lib/mesh.ts `ASIDE`). A running session has no reply yet, and is no noise. */
+export const setAside = (c: Conversation): boolean => !passes(ASIDE, c, 0, 0, taggedAside(c) ? liveIdsNow() : null);
+/** In the last edition, and not set aside there: one that was, and has its reply now, is news. */
+const inView = (c: Conversation | undefined): boolean => c !== undefined && !setAside(c);
+
 /**
  * Ask whether there is anything new. The first answer is shown at once; a later one waits, and is counted, until the
  * view takes it (`takeEdition`), because only the view knows whose hand is on the list. Once something is shown, a
@@ -219,7 +224,7 @@ export async function pourNews(): Promise<Result<'pour'>> {
   const now = {
     shown: shown!.seq,
     newest: (waiting ?? shown!).seq,
-    fresh: waiting === null ? 0 : waiting.all.reduce((n, c) => n + (old.has(c.id) ? 0 : 1), 0),
+    fresh: waiting === null ? 0 : waiting.all.reduce((n, c) => n + (setAside(c) || inView(old.get(c.id)) ? 0 : 1), 0),
     trouble,
   };
   return told = told && now.shown === told.shown && now.newest === told.newest && now.trouble === told.trouble ? told : now;
@@ -335,11 +340,12 @@ export async function answerStack(stack: string, draft: string, order = ''): Pro
 export interface Sifted extends Tokens {
   all: Conversation[];
   specs: MeshSpec[];
-  /** Per conversation of `all`: the first mesh that holds it, or `specs.length` when it passes them all. */
+  /** Per conversation of `all`: the first mesh that holds it, or `specs.length` when it passes them all; `SET_ASIDE` for one set aside. */
   band: number[];
   /**
    * Per conversation: were the mesh that holds it lifted, the next mesh that would
-   * hold it too (`specs.length`: none, it would reach the pan). For a kept one, `specs.length`.
+   * hold it too (`specs.length`: none, it would reach the pan). For a kept one, `specs.length`. For one set aside, the
+   * first that would hold it.
    */
   next: number[];
   /** Per mesh: how many it holds. */
@@ -356,10 +362,15 @@ export interface Sifted extends Tokens {
   best: Near | null;
   /** What passes them all, newest first. */
   kept: Conversation[];
+  /** What would too and is set aside, newest first: none while the sift asks for such (`asksAside`, lib/mesh.ts). And how many are, whatever the sift. */
+  aside: Conversation[];
+  asideAll: number;
 }
+/** The band of what the filter nobody writes holds back: before every other, and no bay. */
+export const SET_ASIDE = -1;
 
 /** An answer with no mesh waiting: what was asked, and what the page goes on showing of it while the next one waits. */
-export interface Whole { stack: string; draft: string; kept: readonly Conversation[]; best: Near | null }
+export interface Whole { stack: string; draft: string; kept: readonly Conversation[]; aside: readonly Conversation[]; best: Near | null }
 let whole: Whole | null = null;
 const NOTHING: Conversation[] = [];
 
@@ -367,8 +378,8 @@ const NOTHING: Conversation[] = [];
 export function unsifted(stack: string, draft: string): Sifted & { whole: Whole } {
   const { tokens, committed, typing, specs } = readStack(stack, draft);
   return {
-    tokens, committed, typing, specs, all: NOTHING, band: [], next: [], kept: [], best: null, held: specs.map(() => 0), failed: specs.map(() => false),
-    asking: specs.map(() => true), found: specs.map(() => null), near: specs.map(() => null), whole: { stack: '', draft: '', kept: NOTHING, best: null },
+    tokens, committed, typing, specs, all: NOTHING, band: [], next: [], kept: [], aside: [], asideAll: 0, best: null, held: specs.map(() => 0), failed: specs.map(() => false),
+    asking: specs.map(() => true), found: specs.map(() => null), near: specs.map(() => null), whole: { stack: '', draft: '', kept: NOTHING, aside: NOTHING, best: null },
   };
 }
 
@@ -391,7 +402,7 @@ export async function sifted(stack: string, draft: string, epoch: number, offset
 export function siftedNow(stack: string, draft: string, order: string, epoch: number, offset: number): (Sifted & { whole: Whole }) | null {
   const asked = readStack(stack, draft, order), s = siftBy(asked, epoch, offset, whole);
   if (s === null) return null;
-  if (!s.asking.includes(true)) whole = { stack, draft, kept: s.kept, best: s.best };
+  if (!s.asking.includes(true)) whole = { stack, draft, kept: s.kept, aside: s.aside, best: s.best };
   return { ...s, whole: whole! };
 }
 
@@ -401,25 +412,38 @@ function siftBy({ tokens, committed, typing, specs, ranks, questions }: Asked, e
   const parents = specs.some((spec) => spec.kind === 'has' && spec.value === 'agents') ? agentParents(all) : null;
   const given = questions.map((q, m): Answered | null => {
     const spec = specs[m]!;
-    const answer = q !== null ? hereOf(q) : spec.kind === 'has' && spec.value === 'agents' ? { ...ANSWERED, found: parents } : ANSWERED;
+    const answer = q !== null ? hereOf(q) : spec.kind === 'has' && spec.value === 'agents' ? { ...ANSWERED, found: parents } : spec.kind === 'is' && spec.value === 'aside' ? { ...ANSWERED, found: liveIdsNow() } : ANSWERED;
     if (spec.kind === 'atlas') spec.resurveyed = answer?.resurveyed ?? false;
     // A name nobody touched holds nothing back while it is typed.
     if (ofFile(spec)) spec.unnamed = spec.value === '' || (m === typing && answer?.found?.size === 0);
     return answer;
   });
+  // Nor does a whole name that is nobody's yet.
+  const unmet = specs.map((spec, m) => m === typing && 'exact' in spec && spec.exact === true && !all.some((c) => passes({ ...spec, negate: false }, c, epoch, offset, null)));
   const asking = given.map((a) => a === null), waits = asking.includes(true);
   if (waits && before === null) return null;
-  const last = waits ? new Set(before!.kept.map((c) => c.id)) : null;
-  const lets = (m: number, c: Conversation) => { const a = given[m]!; return a === null ? last!.has(c.id) : passes(specs[m]!, c, epoch, offset, a.found); };
+  const last = waits ? new Set([...before!.kept, ...before!.aside].map((c) => c.id)) : null;
+  const lets = (m: number, c: Conversation) => { if (unmet[m]) return true; const a = given[m]!; return a === null ? last!.has(c.id) : passes(specs[m]!, c, epoch, offset, a.found); };
 
   const band: number[] = new Array(all.length);
   const next: number[] = new Array(all.length);
   const held: number[] = specs.map(() => 0);
-  const kept: Conversation[] = [];
+  const kept: Conversation[] = [], aside: Conversation[] = [];
+  // It stands unless the sift asks for what it holds.
+  const setting = !specs.some(asksAside), running = liveIdsNow();
+  let asideAll = 0;
   for (let i = 0; i < all.length; i++) {
     const c = all[i]!;
     let stop = 0;
     while (stop < specs.length && lets(stop, c)) stop++;
+    const noise = !passes(ASIDE, c, epoch, offset, running);
+    if (noise) asideAll++;
+    if (noise && setting) {
+      band[i] = SET_ASIDE;
+      next[i] = stop;
+      if (stop === specs.length) aside.push(c);
+      continue;
+    }
     band[i] = stop;
     let then = stop + 1;
     while (then < specs.length && lets(then, c)) then++;
@@ -427,7 +451,7 @@ function siftBy({ tokens, committed, typing, specs, ranks, questions }: Asked, e
     if (stop === specs.length) kept.push(c); else held[stop]!++;
   }
   return {
-    all, tokens, committed, typing, specs, band, next, held, asking, kept,
+    all, tokens, committed, typing, specs, band, next, held, asking, kept, aside, asideAll,
     failed: given.map((a) => a?.failed ?? false), found: given.map((a) => a?.found ?? null), near: given.map((a) => a?.near ?? null),
     best: waits ? before!.best : given[ranks]?.best ?? null,
   };

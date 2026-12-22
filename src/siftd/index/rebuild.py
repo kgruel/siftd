@@ -9,13 +9,16 @@ import json
 import os
 import sqlite3
 import threading
-from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from collections.abc import Iterable, Iterator, Mapping, Sequence
+from collections.abc import Set as AbstractSet
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+import numpy as np
 from ftsvec import Chunk, Embedder, Unit, VectorStore
 from ftsvec import Index as SearchIndex
+from ftsvec.keys import chunk_key
 from harnesslog import Harness
 from harnesslog.decoders import HARNESSES
 from rawcask import Address, Generation, Vault, VaultError
@@ -29,6 +32,8 @@ from siftd.index._db import IndexBusyError, is_sqlite_busy
 from siftd.index._rules import safe_utc_z
 from siftd.index.changes import (
     SessionRank,
+    Unsaid,
+    count_unsaid,
     effective_owners,
     encode_inc_state,
     encode_source_entry,
@@ -54,15 +59,24 @@ from siftd.index.tags import (
     count_user_tags,
     events_to_legacy_tags,
     fold_tag_events,
+    person_tagged,
 )
-from siftd.index.workspaces import SessionWorkspaceFact, aggregate_workspace
+from siftd.index.workspaces import SessionWorkspaceFact, aggregate_workspace, project_names
 from siftd.legacy import reader as legacy_reader
 from siftd.pricing import PricingTable, load_pricing_reference
 
 if TYPE_CHECKING:
-    from siftd.legacy.reader import LegacySession
+    from siftd.legacy.reader import LegacySession, LegacyVectors
 
 _COMMIT_EVERY = 256
+# Texts and vectors taken over from an old embeddings.db at a time: about 20 MB in memory.
+TAKE_OVER_BATCH = 4096
+# Old vectors embedded afresh, spread over the file, before any is taken; and the cosine each must reach. On the real
+# archive a stored vector and today's agree to 0.9999996, the same weights pooled another way to at most 0.96.
+_SAMPLE = 64
+_SAME_VECTOR = 0.99
+# How far a whole vector's length may be from 1. Stored ones are off by 1e-7; a damaged one seldom comes this near.
+_UNIT_TOLERANCE = 1e-3
 
 _STAGE_TABLES_DDL = (
     """
@@ -87,15 +101,24 @@ _STAGE_TABLES_DDL = (
 
 @dataclass(frozen=True)
 class RebuildResult:
-    """Summary returned by :func:`rebuild_index` and :func:`siftd.index.update.update_index`."""
+    """Summary returned by :func:`rebuild_index` and :func:`siftd.index.update.update_index`.
+
+    ``chunks_with_vectors`` counts the index's chunks that have a vector, whoever made it and when. The ``vectors_*``
+    fields count texts whose vector this run took from the old release, or had the embedder make.
+    """
 
     index_path: Path
     sessions_indexed: int
     from_vault: int
     from_legacy: int
     annotations_applied: int
-    embedded_chunks: int = 0
+    chunks_with_vectors: int = 0
     atlas_status: str = "no_index"
+    #: Conversations with nothing in them, which are not indexed, by why (`_rules.nothing_said`).
+    not_indexed: Mapping[str, int] = field(default_factory=dict)
+    vectors_taken_over: int = 0  # from the old release's embeddings.db
+    vectors_embedded: int = 0
+    old_vectors_note: str | None = None  # why embeddings.db gave none, or not all it holds
 
 
 def insert_many(
@@ -138,6 +161,16 @@ def unlink_sqlite_files(path: Path) -> None:
             sidecar.unlink()
 
 
+def name_projects(conn: sqlite3.Connection) -> None:
+    """Write what each workspace's project is called. The workspaces are evidence for each other, so all are named anew
+    whenever one of them comes, goes or changes its remote."""
+    rows = conn.execute("SELECT path, git_remote, name FROM workspaces").fetchall()
+    names = project_names({str(r[0]): r[1] for r in rows})
+    conn.executemany(
+        "UPDATE workspaces SET name = ? WHERE path = ?", [(names[str(r[0])], r[0]) for r in rows if names[r[0]] != r[2]]
+    )
+
+
 def load_session_tag_targets(
     conn: sqlite3.Connection,
     *,
@@ -170,6 +203,7 @@ class _StagingIndex:
         self.scratch_path = scratch_path
         self.rank_by_ref: dict[str, SessionRank] = {}
         self.derived_by_sid: dict[str, set[str]] = {}
+        self.nothing_in: dict[str, str] = {}
         self._pending_writes = 0
         self._scratch_attached = False
         unlink_sqlite_files(scratch_path)
@@ -188,6 +222,10 @@ class _StagingIndex:
         self.conn.execute("DELETE FROM stage_scratch._stage_ws WHERE session_id = ?", (session_id_val,))
         self.conn.execute("DELETE FROM stage_scratch._stage_search WHERE session_id = ?", (session_id_val,))
         self.derived_by_sid.pop(session_id_val, None)
+
+    def drop(self, canonical_ref: str) -> None:
+        self.delete(self.rank_by_ref.pop(canonical_ref).session_id)
+        self.nothing_in.pop(canonical_ref, None)
 
     def upsert(self, folded: FoldedSession, *, source_kind: str) -> bool:
         cand = rank_for_folded(folded, source_kind)
@@ -220,6 +258,10 @@ class _StagingIndex:
             (folded.session_id, units_json, chunks_json),
         )
         self.rank_by_ref[folded.canonical_ref] = cand
+        if folded.nothing_in:
+            self.nothing_in[folded.canonical_ref] = folded.nothing_in
+        else:
+            self.nothing_in.pop(folded.canonical_ref, None)
         if folded.derived_tags:
             self.derived_by_sid[folded.session_id] = set(folded.derived_tags)
         self._pending_writes += 1
@@ -312,7 +354,7 @@ def _stream_vault_sessions(
             if cref in expansion.erased_refs or rank.source_ref in expansion.erased_sources
         ]
         for cref in doomed:
-            stage.delete(stage.rank_by_ref.pop(cref).session_id)
+            stage.drop(cref)
     stage.commit()
     return set(expansion.erased_refs), sources_map, inc_state_valid
 
@@ -365,6 +407,23 @@ def _stream_legacy_sessions(
     return aliases, owners, user_tags, derived_tags
 
 
+def _leave_out_unsaid(
+    stage: _StagingIndex, *, tagged: AbstractSet[str], legacy_sids: AbstractSet[str]
+) -> dict[str, Unsaid]:
+    """Take the conversations with nothing in them out of the index, but for those a person tagged.
+
+    Only once every source has been read: the vault speaks for a session it holds, also when it says nothing, so that
+    what was erased from it does not come back out of an older copy in ``siftd.db``.
+    """
+    unsaid: dict[str, Unsaid] = {}
+    for cref, why in sorted(stage.nothing_in.items()):
+        unsaid[cref] = Unsaid(why, stage.rank_by_ref[cref].session_id in legacy_sids, cref in tagged)
+        if cref not in tagged:
+            stage.drop(cref)
+    stage.commit()
+    return unsaid
+
+
 def _finalize_workspaces(conn: sqlite3.Connection) -> dict[str, list[str]]:
     conn.execute(
         "DELETE FROM workspaces WHERE NOT EXISTS (SELECT 1 FROM sessions WHERE sessions.workspace_id = workspaces.id)"
@@ -400,6 +459,7 @@ def _finalize_workspaces(conn: sqlite3.Connection) -> dict[str, list[str]]:
             "UPDATE workspaces SET first_seen_at = ?, last_seen_at = ?, git_remote = ? WHERE id = ?",
             updates,
         )
+    name_projects(conn)
     return ws_remotes
 
 
@@ -498,6 +558,94 @@ def _load_prior_atlas_if_needed(
     return {}
 
 
+def _texts_without_vectors(conn: sqlite3.Connection, store: VectorStore) -> set[bytes]:
+    """The keys of the index's chunk texts that ``store`` has no vector for."""
+    wanted: set[bytes] = set()
+    cur = conn.execute("SELECT text FROM searchidx_chunks")
+    while rows := cur.fetchmany(TAKE_OVER_BATCH):
+        wanted.update(map(chunk_key, store.missing(str(r[0]) for r in rows)))
+    return wanted
+
+
+def _wanted_vectors(
+    old: LegacyVectors, wanted: set[bytes], rowids: range, *, batch: int
+) -> Iterator[tuple[list[str], np.ndarray, int]]:
+    """The wanted texts in ``rowids`` with their old vectors, ``batch`` rows at a time, and how many rows of the batch
+    were left out as damaged: a vector of the wrong size, not finite, or not of unit length."""
+    rows = ((text, raw) for text, raw in old.rows(rowids) if chunk_key(text) in wanted)
+    for part in itertools.batched(rows, batch):
+        sized = [(text, raw) for text, raw in part if isinstance(raw, bytes) and len(raw) == 4 * old.dimension]
+        vectors = np.frombuffer(b"".join(raw for _, raw in sized), dtype="<f4").reshape(len(sized), old.dimension)
+        with np.errstate(over="ignore", invalid="ignore"):
+            whole = np.abs(np.linalg.norm(vectors, axis=1) - 1) <= _UNIT_TOLERANCE  # False for NaN and infinity
+        texts = [text for (text, _), ok in zip(sized, whole, strict=True) if ok]
+        yield texts, vectors[whole], len(part) - len(texts)
+
+
+def _check_old_vectors(old: LegacyVectors, wanted: set[bytes], embedder: Embedder) -> tuple[bool, int]:
+    """Whether ``old`` has a wanted vector at all, and the damaged ones met looking for it.
+
+    Raises LegacyVectorsError unless its vectors are ``embedder``'s. The file says which model made them; that is
+    checked against a sample of wanted texts from all over it, embedded afresh, since other weights or another pooling
+    under the same name give vectors of the same length that mean something else.
+    """
+    if old.identity != embedder.identity:
+        raise legacy_reader.LegacyVectorsError(
+            f"its vectors are from {old.identity}, and siftd embeds with {embedder.identity}"
+        )
+    texts: list[str] = []
+    vectors: list[np.ndarray] = []
+    damaged, rowids = 0, old.rowids()
+    cuts = [len(rowids) * i // _SAMPLE for i in range(_SAMPLE + 1)]
+    for start, stop in itertools.pairwise(cuts):
+        for found, vector, left_out in _wanted_vectors(old, wanted, rowids[start:stop], batch=1):
+            damaged += left_out
+            if found:
+                texts += found
+                vectors.append(vector[0])
+                break
+    if not texts:
+        return False, damaged
+    fresh = np.asarray(embedder.embed(texts, "document"), dtype=np.float32)
+    if fresh.shape[1] != old.dimension:
+        raise legacy_reader.LegacyVectorsError(
+            f"its vectors have {old.dimension} dimensions, and {embedder.identity} gives {fresh.shape[1]}"
+        )
+    cosines = (fresh * np.stack(vectors)).sum(axis=1) / np.linalg.norm(fresh, axis=1)
+    if other := int((~(cosines >= _SAME_VECTOR)).sum()):
+        raise legacy_reader.LegacyVectorsError(
+            f"{other} of the {len(texts)} vectors checked are not what {embedder.identity} gives for the same text"
+        )
+    return True, damaged
+
+
+def take_over_vectors(conn: sqlite3.Connection, store: VectorStore, old_path: Path) -> tuple[int, str | None]:
+    """Copy into ``store`` the vectors the old release's ``embeddings.db`` holds for texts this index needs and the
+    store lacks. Returns how many, and what the person should know when the file gave none or not all it holds.
+
+    Only those texts: the old file also holds conversations since erased and tool summaries no index chunks. Whatever
+    is not taken is left for ``embed_missing``. Each batch is durable once added, so an interrupted run resumes.
+    """
+    new_store = not store.dir.exists()
+    wanted = _texts_without_vectors(conn, store)
+    if not wanted or not (new_store or old_path.is_file()):  # a file deleted after the upgrade is not news
+        return 0, None
+    taken = damaged = 0
+    try:
+        with legacy_reader.open_legacy_vectors(old_path) as old:
+            found, damaged = _check_old_vectors(old, wanted, store.embedder)
+            if found:
+                damaged = 0
+                for texts, vectors, left_out in _wanted_vectors(old, wanted, old.rowids(), batch=TAKE_OVER_BATCH):
+                    damaged += left_out
+                    taken += store.add(texts, vectors) if texts else 0
+    except legacy_reader.LegacyVectorsError as exc:
+        return taken, f"{f'only {taken}' if taken else 'no'} vectors were taken from {old_path}: {exc}"
+    if damaged:
+        return taken, f"{damaged} damaged vectors in {old_path} were left out"
+    return taken, None
+
+
 def finalize_meta_and_vectors(
     conn: sqlite3.Connection,
     search_idx: SearchIndex,
@@ -510,8 +658,11 @@ def finalize_meta_and_vectors(
     prior_atlas: Mapping[str, PriorAtlas],
     update_atlas: bool = True,
     extra_meta: Sequence[tuple[str, str]] = (),
-) -> tuple[int, int, int, int, str]:
-    """Compute index summary counters, embed missing chunks, update atlas cache, and write ``index_meta``."""
+) -> tuple[int, int, int, int, int, str]:
+    """Compute index summary counters, embed missing chunks, update atlas cache, and write ``index_meta``.
+
+    Returns ``(sessions, from vault, from legacy, chunks with a vector, texts embedded now, atlas status)``.
+    """
     summary = conn.execute(
         "SELECT COUNT(*), "
         "COALESCE(SUM(CASE WHEN source_kind = 'vault' THEN 1 ELSE 0 END), 0), "
@@ -534,11 +685,11 @@ def finalize_meta_and_vectors(
         ("build_stamp", build_stamp),
         *extra_meta,
     ]
-    embedded_chunks, atlas_status = 0, "no_index"
+    chunks_with_vectors, embedded_now, atlas_status = 0, 0, "no_index"
     if vectors_dir is not None and embedder is not None:
         store = VectorStore(vectors_dir, embedder)
-        search_idx.embed_missing(store)
-        embedded_chunks = sum(
+        embedded_now = search_idx.embed_missing(store).embedded
+        chunks_with_vectors = sum(
             len(r[0]) // 4 for r in conn.execute("SELECT rows FROM searchidx_vrows WHERE space = ?", (store.space,))
         )
         meta_rows.extend(
@@ -561,7 +712,7 @@ def finalize_meta_and_vectors(
             else:
                 atlas_status = str(atlas_row[0])
     conn.executemany("INSERT OR REPLACE INTO index_meta (key, value) VALUES (?, ?)", meta_rows)
-    return sessions_indexed, from_vault, from_legacy, embedded_chunks, atlas_status
+    return sessions_indexed, from_vault, from_legacy, chunks_with_vectors, embedded_now, atlas_status
 
 
 def replay_annotations(
@@ -604,6 +755,7 @@ def _write_inc_state(
     derived_by_sid: Mapping[str, set[str]],
     legacy_derived: Mapping[str, set[str]],
     legacy_user_tags: Sequence[AnnotationEvent],
+    unsaid: Mapping[str, Unsaid],
 ) -> None:
     inc_json = encode_inc_state(
         sources=sources_map,
@@ -611,6 +763,7 @@ def _write_inc_state(
         derived=derived_by_sid,
         legacy_derived=legacy_derived,
         legacy_tags=events_to_legacy_tags(legacy_user_tags),
+        unsaid=unsaid,
     )
     conn.execute("INSERT OR REPLACE INTO index_meta (key, value) VALUES ('inc_state', ?)", (inc_json,))
     del inc_json
@@ -622,12 +775,17 @@ def rebuild_index(
     vault_dir: Path | None = None,
     annotations_dir: Path | None = None,
     legacy_db: Path | None = None,
+    legacy_vectors: Path | None = None,
     vectors_dir: Path | None = None,
     embedder: Embedder | None = None,
     default_owner: str | None = None,
     build_atlas: bool = True,
 ) -> RebuildResult:
-    """Rebuild the disposable SQLite index from durable inputs and swap it atomically."""
+    """Rebuild the disposable SQLite index from durable inputs and swap it atomically.
+
+    ``legacy_vectors`` is the old release's ``embeddings.db``: what it holds for this index is taken over, not
+    embedded again (:func:`take_over_vectors`).
+    """
     pricing_entries = load_pricing_reference()
     pricing = PricingTable(pricing_entries)
     wm_before = legacy_reader.read_legacy_watermark(legacy_db)
@@ -669,6 +827,12 @@ def rebuild_index(
         elif wm_before is not None:
             inc_state_valid = False
 
+        unsaid = _leave_out_unsaid(
+            stage,
+            tagged=person_tagged([*leg_user_tags, *(read_annotations(annotations_dir) if annotations_dir else ())]),
+            legacy_sids=frozenset(leg_aliases.values()),
+        )
+
         # Phase 2: finalize relational tables and drop per-session streaming bookkeeping.
         ws_remotes = _finalize_workspaces(staged_conn)
         if not inc_state_valid:
@@ -685,16 +849,24 @@ def rebuild_index(
         _populate_search_index(staged_conn, search_idx)
         stage.detach_scratch()
 
-        # Phase 4: embed missing vectors, compute atlas cache, and write index_meta.
-        sessions_indexed, from_vault, from_legacy, embedded_chunks, atlas_status = finalize_meta_and_vectors(
-            staged_conn,
-            search_idx,
-            db_id=db_id,
-            build_stamp=stamp,
-            vectors_dir=vectors_dir,
-            embedder=embedder,
-            build_atlas=build_atlas,
-            prior_atlas=prior_atlas,
+        # Phase 4: take over the old release's vectors, embed the rest, compute atlas cache, and write index_meta.
+        taken_over, old_vectors_note = 0, None
+        old_release = any(p is not None and p.is_file() for p in (legacy_db, legacy_vectors))
+        if old_release and legacy_vectors is not None and vectors_dir is not None and embedder is not None:
+            taken_over, old_vectors_note = take_over_vectors(
+                staged_conn, VectorStore(vectors_dir, embedder), legacy_vectors
+            )
+        sessions_indexed, from_vault, from_legacy, chunks_with_vectors, embedded_now, atlas_status = (
+            finalize_meta_and_vectors(
+                staged_conn,
+                search_idx,
+                db_id=db_id,
+                build_stamp=stamp,
+                vectors_dir=vectors_dir,
+                embedder=embedder,
+                build_atlas=build_atlas,
+                prior_atlas=prior_atlas,
+            )
         )
         if inc_state_valid:
             _write_inc_state(
@@ -704,6 +876,7 @@ def rebuild_index(
                 derived_by_sid=stage.derived_by_sid,
                 legacy_derived=leg_derived,
                 legacy_user_tags=leg_user_tags,
+                unsaid=unsaid,
             )
         sources_map.clear()
         ws_remotes.clear()
@@ -738,6 +911,10 @@ def rebuild_index(
         from_vault,
         from_legacy,
         annotations_applied,
-        embedded_chunks,
+        chunks_with_vectors,
         atlas_status,
+        not_indexed=count_unsaid(unsaid),
+        vectors_taken_over=taken_over,
+        vectors_embedded=embedded_now,
+        old_vectors_note=old_vectors_note,
     )

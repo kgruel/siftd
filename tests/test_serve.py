@@ -562,7 +562,7 @@ def test_columns_say_what_the_rows_say_and_are_confirmed_by_name(
         name: {"Authorization": f"Bearer {_mint_jwt(name, scopes=scopes)}"}
         for name, scopes in [("alice", "openid"), ("bob", "openid"), ("carol", "openid siftd:read-all")]
     }
-    rows_url = "/api/v1/conversations?n=0&visible=opening,harness,lineage,timing,economy&omit=token_coverage"
+    rows_url = "/api/v1/conversations?n=0&visible=opening,harness,remote,lineage,timing,economy&omit=token_coverage"
     url = "/api/v1/conversations?shape=columns&n=0"
 
     with TestClient(app=app) as client:
@@ -666,7 +666,8 @@ def test_a_conversation_is_saved_as_the_file_siftd_export_writes(
             ("", None, "2026-11-20 01X.md"),
             ("so " * 90, "/w/siftd", f"2026-11-20 {('so ' * 90)[:89].rstrip()}.md"),
         ):
-            titles.update(id="01X", title=title, workspace=workspace, started_at="2026-11-20T10:05:00Z")
+            project = Path(workspace).name if workspace else None
+            titles.update(id="01X", title=title, project=project, started_at="2026-11-20T10:05:00Z")
             assert saved(rows[0]["id"])[0] == name
 
 
@@ -688,10 +689,11 @@ def test_live_routes_answer_whoever_may_read_everything_and_nobody_else(
         assert client.get(at).status_code == 404
 
     with TestClient(app=create_app(**where, live=desk)) as client:  # No auth: everybody who can ask may read.
-        assert [s["id"] for s in client.get("/api/v1/live").json()["sessions"]] == [row["id"]]
+        (told,) = client.get("/api/v1/live").json()["sessions"]
+        assert (told["id"], told["project"]) == (row["id"], Path(row["workspace"]).name)
         assert client.get("/api/v1/live?minutes=0").status_code == 400
         opened = client.get(f"{at}?include_tool_content=true").json()["conversation"]
-        assert opened["id"] == row["id"]
+        assert (opened["id"], opened["project"]) == (row["id"], told["project"])
         call = next(b["tool_call_id"] for t in opened["turns"] for b in t["narrative"] if b["type"] == "tool_call")
         assert client.get(f"/api/v1/events/{call}").json()["kind"] == "tool_call"
         assert client.get("/api/v1/live/s_nosuchsession").status_code == 404

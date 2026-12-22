@@ -15,7 +15,7 @@ type Running = Result<'running'>;
 
 const NOW = Date.parse('2026-12-22T08:00:00Z');
 const row = (over: Partial<Wire> & { id: string }): Wire => ({
-  title: `Title ${over.id}`, harness: 'claude_code', workspace: '/w/siftd', model: 'claude-opus-5-6', state: 'working', minutes: 0,
+  title: `Title ${over.id}`, harness: 'claude_code', workspace: '/w/siftd', project: 'siftd', model: 'claude-opus-5-6', state: 'working', minutes: 0,
   since: '2026-12-22T07:00:00Z', started_at: '2026-12-22T06:00:00Z', rev: 'a.1', turns: 2, tokens: 1000, running: 0, said: '', ...over,
 });
 
@@ -176,11 +176,12 @@ describe('the lane', () => {
 
   test('a sift lets a line through for the session or for any agent of it, by the archive\'s own meshes', async () => {
     const s = server([conv({ id: 'a', tags: ['release'], workspace: '/w/siftd', name: 'siftd' })]);
-    s.at.sessions = [row({ id: 'a' }), row({ id: 'k', parent_id: 'a', workspace: '/w/painted', agent_type: 'Explore' }), row({ id: 'b', workspace: '/w/portal', harness: 'codex_cli', said: 'The lamp is lit.' })];
+    s.at.sessions = [row({ id: 'a' }), row({ id: 'k', parent_id: 'a', workspace: '/w/painted', project: 'painted', agent_type: 'Explore' }), row({ id: 'b', workspace: '/w/portal', project: 'portal', git_remote: 'github.com/ada/reading-room', harness: 'codex_cli', said: 'The lamp is lit.' })];
     const kept = async (stack: string) => (await s.ask(stack)).lines.map((l) => l.id).sort();
     expect(await kept('')).toEqual(['a', 'b']);
     expect(await kept('in:siftd')).toEqual(['a']);
     expect(await kept('in:painted')).toEqual(['a']);
+    expect([await kept('in:ada/reading-room'), await kept('in:=portal'), await kept('in:=port')]).toEqual([['b'], ['b'], []]);
     expect(await kept('tag:release')).toEqual(['a']);
     expect(await kept('via:codex')).toEqual(['b']);
     expect(await kept('has:agents')).toEqual(['a']);
@@ -194,7 +195,7 @@ describe('the lane', () => {
     const s = server();
     // The list may be there before the server has said anything of what runs.
     expect(await s.draw()).toBe(-1);
-    s.at.sessions = [row({ id: 'a' }), row({ id: 'b', workspace: '/w/portal' }), row({ id: 'k', parent_id: 'a' })];
+    s.at.sessions = [row({ id: 'a' }), row({ id: 'b', workspace: '/w/portal', project: 'portal' }), row({ id: 'k', parent_id: 'a' })];
     await s.board();
     expect(s.lane()).toMatchObject({ working: 2 });
     // Asked for another list, it answers with the board it has, at once: the lane changes in the list's own frame.
@@ -270,7 +271,7 @@ test('what waits for you: counted from when it came to wait, the least first, un
 
 describe('the reader of a running session', () => {
   const NOWHERE = { moments: [], words: [], best: -1, all: true, near: false };
-  const turns = (n: number) => ({ id: 'a', workspace: '/w/siftd', model: 'm', started_at: '2026-12-22T06:00:00Z', tags: ['siftd:derivative'], turns: Array.from({ length: n }, (_, i) => ({ timestamp: '', prompt: `Prompt ${i}`, narrative: [] })) });
+  const turns = (n: number) => ({ id: 'a', workspace: '/w/siftd', project: 'siftd', model: 'm', started_at: '2026-12-22T06:00:00Z', tags: ['siftd:derivative'], turns: Array.from({ length: n }, (_, i) => ({ timestamp: '', prompt: `Prompt ${i}`, narrative: [] })) });
   const reading = (s: ReturnType<typeof server>) => {
     const reader = makeReader({ getJson: s.live.getLively, postJson: async () => { throw new Error('unused'); }, findConversation: s.live.findLively, setTags: () => {}, oreOf: (v) => `ore.${v}`, soughtIn: async () => NOWHERE, passageIn: async () => NOWHERE });
     s.live.onGrown(reader.forget);

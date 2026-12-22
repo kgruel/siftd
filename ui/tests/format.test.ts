@@ -28,6 +28,6 @@ test('a time reads by how far back it is, in the viewer’s zone', () => {
   expect(longWhen(at('2026-11-27T23:48:00Z'), 0)).toBe('Fri 27 Nov 2026, 23:48');
 });
 
-test('group: whole to 9,999, grouped by thousands above', () => {
-  expect([0, 9999, 10000, 12279, 20000, 100005, 999999].map(group)).toEqual(['0', '9999', '10,000', '12,279', '20,000', '100,005', '999,999']);
+test('group: by thousands, from the first of them', () => {
+  expect([0, 999, 1000, 9999, 12279, 100005, 1000000].map(group)).toEqual(['0', '999', '1,000', '9,999', '12,279', '100,005', '1,000,000']);
 });

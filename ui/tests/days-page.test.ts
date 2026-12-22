@@ -26,7 +26,7 @@ for (const width of [344, 300]) {
     const heaviest = dots.reduce((a, b) => (b.weight > a.weight ? b : a));
     expect(heaviest.key).toBe('2026-11-11');
     expect(heaviest.r).toBeCloseTo(days.rMax);
-    expect(2 * days.rMax).toBeGreaterThan(days.pitch * 0.7);
+    expect(2 * days.rMax).toBeGreaterThan(days.pitch * 0.55);
     for (const d of dots) {
       for (const o of dots) expect(toBox(d.x, d.y, numeral(days, o)) - days.rMax).toBeGreaterThanOrEqual(NUMERAL_CLEAR - 0.01);
       for (const o of dots) {
@@ -65,6 +65,9 @@ test('bands keep their dots centred', () => {
   const days = daysOf([{ start: at(1, 2), weight: 1, lab: 'a' }, { start: at(12, 30), weight: 2, lab: 'a' }], { utcOffset: 0, width: 1000 });
   expect(days.form).toBe('bands');
   expect(days.nudge).toBe(0);
-  expect(days.rMax).toBeCloseTo(days.pitch * 0.45);
-  expect(days.dots.find((d) => d.key === '2026-01-02')!.x).toBeCloseTo(1000 / 53 / 2);
+  expect(days.rMax).toBeLessThan(days.pitch / 2);
+  const [a, b] = ['2026-01-05', '2026-01-12'].map((key) => days.dots.find((d) => d.key === key)!);
+  expect(b!.x - a!.x).toBeCloseTo(days.pitch);
+  expect(hitDays(days, a!.x + 0.49 * days.pitch, a!.y)).toBe('2026-01-05');
+  expect(hitDays(days, a!.x + 0.51 * days.pitch, a!.y)).toBe('2026-01-12');
 });

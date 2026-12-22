@@ -1,6 +1,6 @@
 import type { Result } from '../app.contract.d.ts';
 import { HARNESS_MARKS, vendorMark } from './marks';
-import { PERIODS, spanAt, type MeshSpec, type Period, type Span } from './mesh';
+import { PERIODS, exactly, spanAt, type MeshSpec, type Period, type Span } from './mesh';
 import { buildGrid } from './field/grid';
 import { DIAMOND, DRAFT, ERRORED, FIELD, HELD, HOLLOW, JEWEL, MARK_NAMED, MARK_SPAN, MARK_YEAR, MERGED, WEAVE, blankTargets, keepTargets, type Bay, type Clock, type Sky, type Solid, type Strata, type Targets } from './field/store';
 import { crestAt, extentAt, skyOf, smooth } from './field/strata';
@@ -8,7 +8,7 @@ import { minorFor, ticksOf } from './field/clock';
 import { oreIndex } from './field/palette';
 import { massOf } from './field/sim';
 import { MONO_EM, monoWidth, sansWidth, stampWidth } from './type';
-import { compact, dollars, group, shortWhen } from './format';
+import { compact, dollars, group, plural, shortWhen } from './format';
 import { calledOf, sentAs } from './columns';
 import type { Conversation } from './corpus';
 
@@ -23,11 +23,10 @@ export const BAR_NARROW = 94;
 /** Below this the table is a strip. */
 export const WIDE = 900;
 export const HOPPER = 56;
-const hopperFigure = (n: number): string => (n >= 1_000_000 ? `${n}` : group(n));
 /** The hopper's key (ruling K1): its count in Martian Mono 12 (0.65 em a figure, whole px) with 3 px of air inside each
  *  1.5 px border, never under 44; app.contract `hopperKeyW` is the same rule, so it holds 21,094 and 1,000,000 whole. */
 export function hopperKeyW(total: number): number {
-  return Math.max(44, Math.ceil(hopperFigure(total).length * 0.65 * 12) + 9);
+  return Math.max(44, Math.ceil(group(total).length * 0.65 * 12) + 9);
 }
 /** The hopper's column: `HOPPER`, or its key with 6 px a side once the key outgrows that. */
 export function hopperOf(total: number): number {
@@ -192,7 +191,7 @@ export interface TableInput {
   items: readonly Item[];
   /** The number the hopper is sized for, when it is not the items' own (the frame before they come). */
   total?: number;
-  /** Per item: the index of the mesh that holds it, or the mesh count when it passes them all. */
+  /** Per item: the index of the mesh that holds it, or the mesh count when it passes them all; `SET_ASIDE` (lib/corpus.ts) for one set aside, which is in no bay. */
   band: readonly number[];
   openId: string;
   arrange: string;
@@ -304,6 +303,8 @@ function factsOf(items: readonly Item[]): Facts {
 
 
 interface Stratum {
+  /** What its conversations share, where that is a name. */
+  key?: string;
   token: string;
   name: string;
   label: string;
@@ -339,17 +340,17 @@ function facetGroupings(items: readonly Item[], base: Uint8Array, arrange: 'ws' 
   const rankOf = new Map(ranked.map(([k], r) => [k, r]));
   for (let i = 0; i < n; i++) if (base[i] !== 0) rankOfItem[i] = rankOf.get(keys[i]!)!;
   const describe = (key: string) => arrange === 'ws'
-    ? { token: `ws:${key}`, name: key, mark: '' }
+    ? { token: exactly('ws', key), name: key, mark: '' }
     : arrange === 'via'
-      ? { token: `via:${key}`, name: harnessName(key), mark: harnessKey(key) }
-      : { token: `by:${key}`, name: vendorMark(key).name, mark: key };
+      ? { token: exactly('via', key), name: harnessName(key), mark: harnessKey(key) }
+      : { token: exactly('by', key), name: vendorMark(key).name, mark: key };
   const total = ranked.length;
   const named: number[] = [];
   const first = Math.min(total, arrange === 'ws' ? WS_NAMED : total);
   for (let k = first; k >= 1; k--) if (!(k === total - 1 && first === total)) named.push(k);
   if (total === 0) named.push(0);
   return named.map((k) => {
-    const bins: Stratum[] = ranked.slice(0, k).map(([key, count]) => ({ ...describe(key), label: '', lead: '', month: -1, count }));
+    const bins: Stratum[] = ranked.slice(0, k).map(([key, count]) => ({ key, ...describe(key), label: '', lead: '', month: -1, count }));
     if (k < total) {
       bins.push({ token: '', name: 'other', mark: arrange === 'ws' ? '' : 'unknown', label: '', lead: '', month: -1, count: ranked.slice(k).reduce((m, [, c]) => m + c, 0) });
     }
@@ -645,11 +646,11 @@ export function narrowRow(c: Conversation, width: number, gutter: boolean, epoch
   const when = monoWidth(shortWhen(c.at, epoch, offset), 11.5);
   const room = width - 2 * 16 - (gutter ? 22 : 0) - 16 - 2 * 12 - when;
   const sent = c.kin === 'subagent' ? sentAs(c) : { task: '', title: calledOf(c) };
-  const failed = c.kin === 'subagent' && c.errors > 0 ? 22 + monoWidth(`${c.errors}`, 11) : 0;
+  const failed = c.kin === 'subagent' && c.errors > 0 ? 22 + monoWidth(group(c.errors), 11) : 0;
   const lines = sansWidth(`${sent.task} ${sent.title}`.trim().slice(0, 120), 17, 500, -0.085) > room - failed ? 2 : 1;
   const facts = [monoWidth(c.name, 10), monoWidth(harnessName(c.harness), 10)];
   if (c.model !== 'unknown') facts.push(16 + monoWidth(c.model, 10));
-  facts.push(monoWidth(`${c.turns} ${c.turns === 1 ? 'turn' : 'turns'}`, 10), monoWidth(`${compact(c.tokens)} tokens`, 10), monoWidth(c.cost === null ? '–' : dollars(c.cost), 10));
+  facts.push(monoWidth(plural(c.turns, 'turn'), 10), monoWidth(`${compact(c.tokens)} tokens`, 10), monoWidth(c.cost === null ? '–' : dollars(c.cost), 10));
   let factLines = 1, x = -10;
   for (const w of facts) { if (x + 10 + w > room && x > 0) { factLines++; x = w; } else x += 10 + w; }
   let tall = 0;
@@ -698,6 +699,8 @@ export function layoutTable(input: TableInput): Table {
     if (band[i] === meshCount) keptN++;
   }
   const isKept = (i: number) => band[i] === meshCount;
+  /** Held back in a bay: not kept, and not set aside, which waits out of sight where conversations come in. */
+  const isHeld = (i: number) => band[i]! >= 0 && band[i]! < meshCount;
   const sides = keptN > MANY ? SIDES_MANY : SIDES;
   let baseN = 0;
   for (let i = 0; i < N; i++) baseN += base[i]!;
@@ -705,14 +708,14 @@ export function layoutTable(input: TableInput): Table {
 
   const t = blankTargets(N);
   t.ids = f.ids; t.at = f.at; t.mass = f.mass; t.parentOf = f.parentOf; t.cost = f.cost; t.size = f.size;
-  if (input.route) for (let i = 0; i < N; i++) { const r = input.route[i] ?? meshCount; t.route[i] = r >= meshCount || band[i]! >= meshCount ? -1 : r; }
+  if (input.route) for (let i = 0; i < N; i++) { const r = input.route[i] ?? meshCount; t.route[i] = r >= meshCount || !isHeld(i) ? -1 : r; }
   t.mode = !wide ? 'strip' : reading ? 'spine' : arrange;
   t.stack = input.whole?.stack ?? input.stack ?? ''; t.draft = input.whole?.draft ?? input.draft ?? ''; t.arrange = arrange; t.openId = input.openId;
   t.width = W; t.height = input.height; t.wide = wide; t.kept = keptN; t.beads = beads;
   for (let i = 0; i < N; i++) {
     t.c[i] = f.colour[i]!;
     t.f[i] = f.flags[i]! | (isKept(i) ? 0 : HELD) | (input.drafting && band[i] === input.committed ? DRAFT : 0);
-    t.bay[i] = isKept(i) ? -1 : band[i]!;
+    t.bay[i] = isHeld(i) ? band[i]! : -1;
   }
 
   if (!wide) {
@@ -720,14 +723,14 @@ export function layoutTable(input: TableInput): Table {
     const floorY = sh - STRIP_AXIS;
     const clock = clockOf(items, base, 2, sw - 2, 4, floorY, input.offset);
     const ruler = rulerOf(items, base, isKept, clock);
-    const bins = ruler.bins.map((b, i): Bin => ({ token: b.token, x: 0, w: 0, label: b.label, mark: '', kept: ruler.kept[i]!, total: b.count, title: `${b.name} · ${ruler.kept[i]} of ${b.count} kept` }));
+    const bins = ruler.bins.map((b, i): Bin => ({ token: b.token, x: 0, w: 0, label: b.label, mark: '', kept: ruler.kept[i]!, total: b.count, title: `${b.name} · ${group(ruler.kept[i]!)} of ${group(b.count)} kept` }));
     const dense = baseN > NORMAL;
     const heap = placeHeap(t, items, f, base, isKept, clock, dense ? Math.floor((floorY - 4) * HORIZON_FILL) : floorY - 4, STRIP_PITCHES, keptN > MANY ? SIDES_MANY : SIDES, 1, floorY);
     if (dense) horizonOf(t, f, isKept, clock, heap, floorY, 4, JEWEL_SCALE * 0.75);
     for (let i = 0; i < N; i++) {
       if (isKept(i)) continue;
-      t.x[i] = Math.min(sw - 8, STRIP_CHIP_X + band[i]! * STRIP_CHIP_W);
-      t.y[i] = -STRIP_CHIP_UP;
+      t.x[i] = isHeld(i) ? Math.min(sw - 8, STRIP_CHIP_X + band[i]! * STRIP_CHIP_W) : 0;
+      t.y[i] = isHeld(i) ? -STRIP_CHIP_UP : sh / 2;
       t.r[i] = 1;
       t.a[i] = 0;
     }
@@ -751,7 +754,7 @@ export function layoutTable(input: TableInput): Table {
     const ruler = rulerOf(items, base, isKept, clock);
     bins = ruler.bins.map((b, i): Bin => ({
       token: b.token, x: ruler.x[i]!, w: ruler.w[i]!, label: b.label, mark: '', kept: ruler.kept[i]!, total: b.count,
-      title: `${b.name} · ${ruler.kept[i]} of ${b.count} kept`,
+      title: `${b.name} · ${group(ruler.kept[i]!)} of ${group(b.count)} kept`,
     }));
     if (arrange === 'when' && beads) {
       if (!reading) { const m = placeMounds(t, items, f, isKept, clock, bandH); pitch = m.pitch; rows = m.rows; }
@@ -781,7 +784,7 @@ export function layoutTable(input: TableInput): Table {
     const present = new Set<string>();
     for (let i = 0; i < N; i++) if (base[i]) present.add(keyOf(items[i]!));
     let opens = false;
-    for (let i = 0; i < N && !opens; i++) if (band[i]! < meshCount && !present.has(keyOf(items[i]!))) opens = true;
+    for (let i = 0; i < N && !opens; i++) if (isHeld(i) && !present.has(keyOf(items[i]!))) opens = true;
     const reserve = (p: number) => (opens && !reading ? freshGap(p) + freshWidth(p) : 0);
     const choice = chooseFacet(groupings, fieldW, bandH, reserve);
     const grouping = groupings[choice.pick]!;
@@ -798,7 +801,7 @@ export function layoutTable(input: TableInput): Table {
       binCol.push(col);
       const x = fieldX + col * pitch, w = cols * pitch;
       col += cols + 1;
-      return { token: b.token, x, w, label: b.name, mark: b.mark, kept: kept[index]!, total: b.count, title: `${b.name} · ${kept[index]!} of ${b.count} kept` };
+      return { token: b.token, x, w, label: b.name, mark: b.mark, kept: kept[index]!, total: b.count, title: `${b.name} · ${group(kept[index]!)} of ${group(b.count)} kept` };
     });
     t.boxes = Float32Array.from(bins.flatMap((b) => [b.x, b.w]));
     t.boxFill = Int32Array.from(kept);
@@ -806,9 +809,8 @@ export function layoutTable(input: TableInput): Table {
     const last = bins[bins.length - 1];
     t.freshX = Math.min(opens ? fieldX1 - freshWidth(pitch) : fieldX1 - 24, last ? last.x + last.w + freshGap(pitch) : fieldX);
     t.freshW = opens ? freshWidth(pitch) : 0;
-    const prefix = `${arrange}:`;
     const named = new Map<string, number>();
-    grouping.bins.forEach((b, k) => { if (b.token.startsWith(prefix)) named.set(b.token.slice(prefix.length), k); });
+    grouping.bins.forEach((b, k) => { if (b.key !== undefined) named.set(b.key, k); });
     const otherAt = grouping.bins.findIndex((b) => b.token === '');
     for (let i = 0; i < N; i++) {
       if (grouping.of[i]! >= 0) { t.facet[i] = grouping.of[i]!; continue; }
@@ -830,8 +832,8 @@ export function layoutTable(input: TableInput): Table {
       }
     }
     let fresh = 0;
-    for (let i = 0; i < N; i++) if (band[i]! < meshCount && t.facet[i] === -1) fresh++;
-    if (fresh > 0 && !reading) bins.push({ token: FRESH_TOKEN, x: t.freshX, w: t.freshW, label: 'new', mark: '', kept: 0, total: fresh, title: `new: ${fresh} held would start a stratum here` });
+    for (let i = 0; i < N; i++) if (isHeld(i) && t.facet[i] === -1) fresh++;
+    if (fresh > 0 && !reading) bins.push({ token: FRESH_TOKEN, x: t.freshX, w: t.freshW, label: 'new', mark: '', kept: 0, total: fresh, title: `${group(fresh)} held back would start a column here` });
   }
   const fitted = fitLabels(bins, arrange, Math.max(1, pitch));
   bins.forEach((b, i) => { b.label = clipLabel(b.x, fitted[i]!, fieldX, fieldX1); });
@@ -896,6 +898,7 @@ export function layoutTable(input: TableInput): Table {
   solids.push({ x0: 0, y0: floorY, x1: W, y1: big });
   t.solids = solids;
   t.hopperX = HOPPER / 2; t.hopperY = fieldY + bandH / 2;
+  for (let i = 0; i < N; i++) if (band[i]! < 0) { t.x[i] = t.hopperX; t.y[i] = t.hopperY; t.r[i] = 1; }
 
   if (!t.horizon) {
     const priced: number[] = [];
@@ -1706,10 +1709,11 @@ function pileBays(
   const N = band.length;
   const LABS = Math.max(4, f.rankOre.length);
   const startOf = new Int32Array((meshCount + 1) * LABS + 1);
-  for (let i = 0; i < N; i++) if (band[i]! < meshCount) startOf[band[i]! * LABS + f.labRank[i]! + 1]!++;
+  const isHeld = (i: number) => band[i]! >= 0 && band[i]! < meshCount;
+  for (let i = 0; i < N; i++) if (isHeld(i)) startOf[band[i]! * LABS + f.labRank[i]! + 1]!++;
   for (let k = 0; k < startOf.length - 1; k++) startOf[k + 1]! += startOf[k]!;
   const fill = startOf.slice(), order = new Int32Array(startOf[startOf.length - 1]!);
-  for (let i = 0; i < N; i++) if (band[i]! < meshCount) order[fill[band[i]! * LABS + f.labRank[i]!]!++] = i;
+  for (let i = 0; i < N; i++) if (isHeld(i)) order[fill[band[i]! * LABS + f.labRank[i]!]!++] = i;
   const readY: number[] = [];
   t.bays = [];
   for (let b = 0; b < meshCount; b++) {

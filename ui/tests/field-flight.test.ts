@@ -241,7 +241,7 @@ group('the strata', () => {
     const items = world(3000, { every: DAY / 60 }), a = holding(items, [0]).t, b = holding(items, [1200]).t, bay = b.bays[0]!;
     const bodies = (s: Stage, layer: 'still' | 'fly') => s[layer].marks.filter((m) => m.shape === 'curve' && m.how === 'fill');
     /** How high the strata drawn on a layer stand at x. */
-    const height = (s: Stage, layer: 'still' | 'fly', x: number) => floorOf(b) - Math.min(floorOf(b), ...bodies(s, layer).flatMap((m) => m.points.filter((p) => Math.abs(p[0] - x) < 2).map((p) => p[1])));
+    const height = (s: Stage, layer: 'still' | 'fly', x: number) => floorOf(b) - Math.min(floorOf(b), ...bodies(s, layer).flatMap((m) => m.points.filter((p) => Math.abs(p[0] - x) <= 2).map((p) => p[1])));
     const s = at(a), here = range(0, 60).map((k) => 460 + 15 * k), from = here.map((x) => height(s, 'still', x)), grown: number[] = [], shapes: number[][] = [];
     s.show(b);
     s.rest(() => { if (bodies(s, 'fly').length) { shapes.push(here.map((x) => height(s, 'fly', x))); grown.push(height(s, 'fly', bay.x1 - 8)); } });

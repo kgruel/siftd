@@ -4,7 +4,7 @@ import { BAR, BAY_TOP, BEADS, CREST_AIR, HORIZON_FILL, JEWEL_LIFT, NORMAL, PAD, 
 import { DIAMOND, ERRORED, FIELD, HOLLOW, WEAVE, type Targets } from '../lib/field/store';
 import { crestAt, extentAt } from '../lib/field/strata';
 import { xOf } from '../lib/field/clock';
-import { parseMesh } from '../lib/mesh';
+import { exactly, parseMesh } from '../lib/mesh';
 import { conv } from './fixtures';
 import { Stage, forget } from './field-canvas';
 import { DAY, HOUR, NOW, all, bursts, closer, dearest, floorOf, gap, holding, isJewel, isKept, isMerged, lay, noise, pan, pickable, range, reachOf, titled, withSwarms, world } from './field-kit';
@@ -296,7 +296,7 @@ group('by where, via and lab', () => {
     const items = world(2000, { every: DAY / 20, ws: (i) => `ws${Math.floor(30 * noise(i) ** 2)}` });
     for (const [arrange, of] of [['ws', (c: Item) => c.name], ['via', (c: Item) => c.harness], ['by', (c: Item) => c.vendor]] as const) for (const held of [0, 1200]) {
       const { table, t } = holding(items, [held], { arrange, width: 2560 }), boxes = table.bins.filter((b) => b.token !== '+new'), named = new Set(boxes.map((b) => b.token));
-      const kept = all(t).filter((i) => isKept(t, i)), home = (i: number) => { const token = `${arrange}:${of(items[i]!)}`; return named.has(token) ? token : ''; };
+      const kept = all(t).filter((i) => isKept(t, i)), home = (i: number) => { const token = exactly(arrange, of(items[i]!)); return named.has(token) ? token : ''; };
       const count = new Map<string, number>();
       for (const i of kept) {
         count.set(home(i), (count.get(home(i)) ?? 0) + 1);

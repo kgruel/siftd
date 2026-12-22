@@ -158,7 +158,7 @@ def test_embeddings_vector_store_hybrid_search_and_platmap_atlas(tmp_path: Path)
         )
 
     assert res1.sessions_indexed == 15
-    assert res1.embedded_chunks >= 15
+    assert res1.chunks_with_vectors >= 15
     assert res1.atlas_status == "ready"
     assert embedder.embed_calls >= 1
 
@@ -171,7 +171,7 @@ def test_embeddings_vector_store_hybrid_search_and_platmap_atlas(tmp_path: Path)
         res2 = rebuild_index(
             index_path=idx, annotations_dir=ann_dir, legacy_db=legacy_db, vectors_dir=vec_dir, embedder=embedder
         )
-    assert res2.embedded_chunks == res1.embedded_chunks
+    assert res2.chunks_with_vectors == res1.chunks_with_vectors
     assert embedder.embed_calls == calls_after_first  # 100% CAS hit, zero re-embedding!
 
     # Atlas geometry + kin-free neighbours + owner-scoped private atlas
@@ -242,7 +242,7 @@ def test_embeddings_fastembed_real_model_rebuild_search_and_atlas(tmp_path: Path
     out, err = io.StringIO(), io.StringIO()
     assert cli_main(["rebuild", "--no-include-legacy", "--json", *common], stdout=out, stderr=err) == 0, err.getvalue()
     reb = json.loads(out.getvalue())
-    assert reb["sessions_indexed"] == 4 and reb["embedded_chunks"] >= 4 and reb["atlas_status"] == "ready"
+    assert reb["sessions_indexed"] == 4 and reb["chunks_with_vectors"] >= 4 and reb["atlas_status"] == "ready"
 
     for mode, query_text, expected_ws in (
         ("semantic", "container orchestration platform", "/work/ops"),
@@ -360,7 +360,7 @@ def test_slow_scaled_nuke_and_concurrent_swap_stress(tmp_path: Path) -> None:
 
     econ_before = get_stats_economy(idx)
     list_before = list_conversations(
-        idx, n=0, visible=frozenset({"opening", "harness", "lineage", "timing", "economy"})
+        idx, n=0, visible=frozenset({"opening", "harness", "remote", "lineage", "timing", "economy"})
     )
     idx.unlink()
     with patch("siftd.legacy.reader.read_legacy_db", side_effect=lambda _p: iter(sessions)):
@@ -369,6 +369,8 @@ def test_slow_scaled_nuke_and_concurrent_swap_stress(tmp_path: Path) -> None:
         )
     assert get_stats_economy(idx) == econ_before
     assert (
-        list_conversations(idx, n=0, visible=frozenset({"opening", "harness", "lineage", "timing", "economy"}))
+        list_conversations(
+            idx, n=0, visible=frozenset({"opening", "harness", "remote", "lineage", "timing", "economy"})
+        )
         == list_before
     )

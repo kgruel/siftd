@@ -45,6 +45,8 @@ shape Mesh
   kind: string
   value: string
   mark: string
+  // What it asks for in words, for its tip ("The project siftd, and no other"), or its token.
+  asks: string
   held: number
   pass: number
   grade: string
@@ -53,8 +55,8 @@ shape Mesh
   drafted: bool
   state: string
   x: number
-  // Its bay's readout: what the priced part of its catch cost ("$2.4k held", or ""
-  // when none is priced), its commonest labs' marks, and the row's top in table px.
+  // Its bay's readout: what the priced part of its catch cost ("$2.4k", "–" when
+  // none is priced, "" for an empty bay), its commonest labs' marks, and the row's top in table px.
   readout: string
   readLabs: string[]
   readY: number
@@ -82,7 +84,7 @@ shape Lens
   took: string
   tokens: string
   cost: string
-  // The share of its input read from the cache (`96% cache`), or ''.
+  // The share of its input read from the cache (`96% cached`), or ''.
   cache: string
   agents: string
   errors: string
@@ -207,9 +209,10 @@ shape Row
   // A swarm: a parent whose kept sub-agents fold under it is fold "open" or "closed"
   // ("" for any other row, and for a held parent's header). swarm counts its kept
   // sub-agents and swarmOf all it has. A folded row's tokens and cost are the swarm's
-  // sums (sum). A child row says so, with its agent type; ghost is a held parent's
-  // dim header, not counted. parentAt is the row index of a child's parent, said
-  // is what a screen reader is told of the row beyond its title ("14 sub-agents, folded").
+  // sums (sum). A child row says so, with its agent type; the header of a parent that is not
+  // kept is dim and not counted, and ghost says why ("held back", "set aside"; "" for any other
+  // row). parentAt is the row index of a child's parent, said is what a screen reader is told of
+  // the row beyond its title ("14 sub-agents, folded").
   // A run folds the same way (lib/list.ts RUN): conversations begun one after another with
   // the same words, the first of them the row, swarm how many there are, run on each of them.
   fold: string
@@ -218,7 +221,7 @@ shape Row
   run: bool
   sum: bool
   child: bool
-  ghost: bool
+  ghost: string
   agent: string
   // A child's failed calls.
   failed: number
@@ -263,7 +266,7 @@ shape Page
 shape Sieve
   // There has been a whole answer. Until then this is the frame: every part at its size, nothing in it.
   ready: bool
-  // What it waits for: "pouring" (the corpus), "asking" (the server's part of a mesh: the mesh
+  // What it waits for: "loading" (the corpus), "searching" (the server's part of a mesh: the mesh
   // that waits says so, and the rest is the last whole answer), or "".
   waits: string
   total: number
@@ -303,8 +306,13 @@ shape Sieve
   // has for it, before the most it may show (-1: the server has not yet said what runs).
   laneSeq: number
   laneLines: number
-  // Threads among the kept: roots, and a parent's kept children counted once.
-  threads: number
+  // Set aside (lib/mesh.ts ASIDE_TAGS): those that would be kept were they not, or none while the sift asks for such;
+  // all there are; and what kinds of thing they are, in a sentence.
+  aside: number
+  asideAll: number
+  asideKinds: string
+  // How many of the kept are sub-agents.
+  subagents: number
   tallyTokens: string
   tallyCost: string
   tallyWorkspaces: number
@@ -325,6 +333,8 @@ shape Sieve
   openAt: number
   // The archive's list has the open conversation, wherever the sift puts it: a session still running may be in none.
   openHeld: bool
+  // It is set aside, and not in the pan.
+  openAside: bool
   prevId: string
   nextId: string
   // The assay strip: how many of via's and by's shares fit whole as buttons, how many
@@ -401,6 +411,8 @@ shape Lane
   seq: number
   // Every running session's id, for the rings in the field and for `is:live`.
   marks: string
+  // Those of them that are tagged as set aside, and are not while they run: the sift is asked again when these change.
+  spared: string
   open: LiveOpen
   // The sessions that wait for the person and were not opened since they began to (lib/live.ts, `counted`), the one that
   // has waited least, and the opened ones, kept for the next visit.
@@ -608,28 +620,39 @@ shape Account
   who: string
 
 
-shape Line
-  token: string
-  mark: string
-  name: string
-  count: number
-  share: number
-  tokens: string
-  cost: string
-  ore: string
-  on: bool
-
-shape Fact
-  label: string
-  value: string
-
+// A figure and what it is; `token` is the filter it stands for, '' for none (in the sum of what caching
+// saved, the sign before it).
 shape Figure
   label: string
   value: string
   token: string
+
+// One line of a list on the assay: a project, a model, a harness, a tag, a lab.
+shape Named
+  key: string
+  name: string
+  // The whole of it, on hover: a project's folder, a model's lab.
+  title: string
+  // The filter it stands for, and what a screen reader is told of it.
+  token: string
+  said: string
+  // Its own mark (a project's is its model's lab), and a project's harnesses.
   mark: string
-  // The number of the note that qualifies it, '' for none.
-  note: string
+  marks: string[]
+  ore: string
+  // Of what the page counts by: its length beside the longest (0 to 1), and its part of the whole.
+  share: number
+  of: string
+  // `–` when none of it has a known price.
+  cost: string
+  tokens: string
+  count: string
+  // How much of its tool calls failed.
+  failed: string
+  // A project over the span: 0 to 4 for each part of it; and the model with the most of it.
+  dots: number[]
+  with: string
+  withToken: string
 
 shape KindRow
   key: string
@@ -640,26 +663,9 @@ shape KindRow
   dollars: string
   dollarShare: string
 
-shape FlowItem
-  key: string
-  label: string
-  token: string
-  mark: string
-  ore: string
-  value: string
-  share: string
-  said: string
-  pooled: bool
-
-shape FlowStage
-  stage: string
-  title: string
-  items: FlowItem[]
-
 shape Aim
   key: string
   token: string
-  pooled: bool
   caption: string
 
 shape Spot
@@ -681,138 +687,87 @@ shape WeekRow
 shape ToolRow
   name: string
   token: string
+  // The filter for its failures, '' when it has none.
   failToken: string
   calls: string
   failed: string
   rate: string
-  conv: string
+  // The rate, 0 to 1 of the scale the rows share (`Assay.usual` is on it too).
   share: number
-  failShare: number
+  // Over twice the usual rate: how far over, and the model most of its failures were with.
   loud: bool
+  over: string
+  most: string
+  mostToken: string
 
-shape ToolNote
-  tool: string
+shape ShellRow
+  label: string
   token: string
-  failed: string
-  conv: string
-  model: string
-  modelToken: string
-  rate: string
-
-shape FloorRow
-  n: string
-  name: string
-  path: string
-  token: string
-  marks: string[]
-  ore: string
-  count: string
-  cost: string
-  cache: string
-  fail: string
-  dots: number[]
-
-shape FloorSheet
-  ready: bool
-  name: string
-  path: string
-  sentence: string
-  remote: string
-  days: number[]
-  models: Figure[]
-  tools: Figure[]
-  labels: Figure[]
-  swarm: number
-  swarmH: number
-  swarmNote: string
-
-shape LabelRow
-  name: string
-  token: string
-  count: string
-  weeks: number[]
-
-shape LegendMark
-  mark: string
-  ore: string
-  count: string
+  value: string
+  share: number
 
 shape Assay
   ready: bool
   seq: number
+  // What the page counts by (`cost`, `tokens` or `count`): what was asked for, or the next that is recorded.
   weigh: string
-  // The masthead.
-  title: string
-  number: string
-  weighed: string
   span: string
-  issued: string
-  // The hero, as the card sets it: "Caching kept", the dividend, one line of figures;
-  // and the sentence it stands for, read and not shown.
-  heroLabel: string
-  heroFigure: string
-  heroLine: string
-  heroSaid: string
-  // The part of heroLine that is the cache share (set in moss), '' when the line has none.
-  heroCache: string
-  // The hero's four stamped cells: conversations, tokens, days worked, failed calls (a mesh).
-  tiles: Figure[]
-  // The certificate's hallmark in its foot (the card's own punches), in px: its rows as wide as the
-  // slab holds (lib/plates/card.ts `hallmarkLayout`).
-  hallmarkW: number
-  hallmarkH: number
-  // Beside it (under it on a narrow window), the card's legends: the services, then the labs, each a mark
-  // (in ink, or its lab's ore) and its count, as many as the row holds whole; and what the dollars cover.
-  legendVia: LegendMark[]
-  legendBy: LegendMark[]
-  legendPriced: string
-  // The page's measures, in px: a slab's text in a body column and a margin beside it (twoCols),
-  // or one column; `crop` is how far a plate's figure stands inside its canvas (its crop marks' room).
-  bodyW: number
-  marginW: number
+  // In px: a section's width, and how far a figure stands inside its canvas (its corner marks' room).
   fullW: number
-  twoCols: bool
   crop: number
-  // Plate I, the token ledger: its canvas.
-  oneW: number
-  oneH: number
-  oneCaption: string
-  kinds: KindRow[]
-  certificate: Figure[]
-  // Plate II, the course of the weight.
-  flowW: number
-  flowH: number
-  vertical: bool
-  flowCaption: string
-  flowNote: string
-  stages: FlowStage[]
-  // Plate III, the days.
-  daysForm: string
+  // 1. What it cost: the total and what it is of, why it is not the cost ('' when it is what was asked for),
+  // what caching saved, how much has a known price; the other totals; and what is set aside, by its tags.
+  title: string
+  figure: string
+  unit: string
+  why: string
+  saved: string
+  coverage: string
+  beside: Figure[]
+  asideSaid: string
+  aside: Figure[]
+  // 2. When: how the calendar, the dial and its keys lie together (`whenFormOf`, lib/assay.ts), the calendar, the dial,
+  // and the labs, which name the colours.
+  whenForm: string
   daysW: number
   daysH: number
   daysSentence: string
+  // Whether the calendar has a day no lab holds two thirds of, and one with no known price (a dashed ring).
+  mixed: bool
+  hollow: bool
   daySpots: Spot[]
   weeks: WeekRow[]
-  // Plate IV, the hours.
+  labs: Named[]
   dialSize: number
   dialSentence: string
-  dialFacts: Figure[]
+  whenFacts: Figure[]
   hours: Spot[]
   weekdays: Spot[]
-  // Table V, the tools and where they failed.
-  callsTotal: string
-  failedTotal: string
+  // 3. On what.
+  projects: Named[]
+  // How many of them are projects: a conversation in no folder is a line, and not one.
+  projectCount: number
+  models: Named[]
+  harnesses: Named[]
+  tags: Named[]
+  costliestTitle: string
+  costliest: Row[]
+  // 4. What failed: `usual` is where the rate of all calls stands on the tools' scale.
+  calls: string
+  failed: string
   failRate: string
+  usual: number
   tools: ToolRow[]
-  shells: ToolRow[]
-  toolNotes: ToolNote[]
-  // Section VI, the floors.
-  floors: FloorRow[]
-  // The colophon.
-  archive: Fact[]
-  labels: LabelRow[]
-  heaviest: Row[]
-  footnotes: string[]
+  shells: ShellRow[]
+  codex: string
+  // 5. What caching saved: the sum, the tokens by kind, and what to know of the figures.
+  sum: Figure[]
+  cached: string
+  priced: bool
+  oneW: number
+  oneH: number
+  kinds: KindRow[]
+  savedNotes: string[]
 
 
 shape AtlasPlace
@@ -950,11 +905,10 @@ shape AtlasView
   total: number
   placedLater: number
   unplaced: number
-  // The kept grains the sheet can show; the datum's stamped line (`11,109 OF 20,504 SURVEYED` while some are
-  // pending, `20,504 SURVEYED` when only empties are off the sheet, else ''); how many are not yet surveyed
-  // (`siftd rebuild` would place them), and how many are empty (no exchange: nothing to survey).
+  // The kept grains the sheet can show; when the map was drawn (epoch ms, 0 unknown); how many are not on it yet
+  // (`siftd rebuild` would place them), and how many are empty (no exchange: nothing to place).
   shown: number
-  surveyed: string
+  drawnAt: number
   unsurveyed: number
   empty: number
   // The labs of the grains the sheet shows (kept and surveyed): the largest five, and the rest as one share with no
@@ -976,13 +930,11 @@ shape AtlasView
   spanY: number
   // The deepest zoom in this box: the map's shorter side still spans six of the ground's bandwidths (lib/atlas/relief.ts).
   zoomMax: number
-  // The relief's legend: a cell's side (sheet units), the doubling levels as written (`1 2 4 8 16`), the index level.
+  // The relief's legend: a cell's side (sheet units), and the doubling levels as written (`1 2 4 8 16`).
   cell: number
   levels: string
-  index: number
-  // The datum note, stamped (`KNN-FORCE OF 384 DIMS`, `60% OF NEIGHBOURS KEPT`).
-  datum: string
-  kept10: string
+  // What meaning loses by being drawn flat, stamped (`OF THE 10 NEAREST, 35% STAY NEAR`), or ''.
+  flat: string
   // The kept grains in the settled view, costliest first (at most 200 conversation ids): `j` and `k` walk the loupe through them.
   walk: string[]
   // The names and titles that print at the settled view, and the claim being drawn (its papers).
@@ -1047,8 +999,9 @@ shape XRayLanes
 
 shape XRayCurve
   name: string
-  unit: string
   lo: string
+  // What stands half way along its scale, where that is not half of `hi` (TIME's is a log scale); else ''.
+  mid: string
   hi: string
   said: string
   solid: string

@@ -1,5 +1,3 @@
-import { compact, dollars } from './format';
-
 /** One conversation's usage. `input` is the true total: uncached + cache read + every cache write. */
 export interface Usage {
   input: number;
@@ -27,16 +25,16 @@ export type KindKey = 'cacheRead' | 'uncached' | 'write5m' | 'write1h' | 'writeO
 export const KIND_ORDER: readonly KindKey[] = ['cacheRead', 'uncached', 'write5m', 'write1h', 'writeOther', 'output'];
 
 export const KIND_LABELS: Record<KindKey, string> = {
-  cacheRead: 'Cache read',
-  uncached: 'Uncached',
-  write5m: 'Cache write 5m',
-  write1h: 'Cache write 1h',
-  writeOther: 'Cache write, tier not recorded',
-  output: 'Output',
+  cacheRead: 'read from the cache',
+  uncached: 'input, not cached',
+  write5m: 'cache writes, 5 minutes',
+  write1h: 'cache writes, 1 hour',
+  writeOther: 'cache writes, kind not recorded',
+  output: 'output',
 };
 
 /** How a drawer fills a segment; the drawer never chooses. Kinds are ink and hatch, never ore. */
-export type Hatch = 'solid' | 'diagonal' | 'vertical' | 'cross' | 'horizontal' | 'mute' | 'stipple' | 'dashed' | 'kept';
+export type Hatch = 'solid' | 'diagonal' | 'vertical' | 'cross' | 'horizontal' | 'mute' | 'stipple' | 'dashed' | 'saved';
 
 export const KIND_HATCH: Record<KindKey, Hatch> = {
   cacheRead: 'diagonal',
@@ -76,7 +74,6 @@ export interface Economy {
   tokens: number;
   /** cacheRead / input; 0 with no input. */
   hitShare: number;
-  pricedConversations: number;
   /** Tokens in conversations with a known price. */
   pricedTokens: number;
   pricedReasoning: number;
@@ -163,7 +160,6 @@ export function weigh(usages: readonly Usage[]): Economy {
     reasoning,
     tokens,
     hitShare: input > 0 ? k.cacheRead / input : 0,
-    pricedConversations,
     pricedTokens,
     pricedReasoning,
     pricedShare: tokens > 0 ? pricedTokens / tokens : 0,
@@ -173,75 +169,6 @@ export function weigh(usages: readonly Usage[]): Economy {
     full: anyPriced ? paid + dividend : null,
     kinds,
   };
-}
-
-
-export interface Part {
-  text: string;
-  /** `figure` is a number to set in tabular figures; `kept` is the dividend, in the kept colour. */
-  role: 'plain' | 'figure' | 'kept';
-}
-
-/** "6.31 billion", "36.3 million", "48,210". */
-export function inWords(n: number): string {
-  if (n >= 999_500_000) return `${(n / 1e9).toFixed(2)} billion`;
-  if (n >= 1_000_000) {
-    const m = n / 1e6;
-    return `${m >= 100 ? Math.round(m) : m.toFixed(1)} million`;
-  }
-  return Math.round(n).toLocaleString('en-US');
-}
-
-/** 0.975 -> "97.5%", 0.98 -> "98%", 1 -> "100%". */
-export function percent(share: number): string {
-  const s = (share * 100).toFixed(1);
-  return `${s.endsWith('.0') ? s.slice(0, -2) : s}%`;
-}
-
-const plain = (text: string): Part => ({ text, role: 'plain' });
-const figure = (text: string): Part => ({ text, role: 'figure' });
-const kept = (text: string): Part => ({ text, role: 'kept' });
-
-/** The sentence over Plate I, as parts. Never a dollar for what is not priced. */
-export function headline(e: Economy): Part[] {
-  if (e.conversations === 0 || e.tokens <= 0) return [plain('Nothing in the pan to weigh.')];
-
-  const parts: Part[] = [];
-  const noCache = e.cacheRead === 0 && e.write5m + e.write1h + e.writeOther === 0;
-  if (e.input <= 0) {
-    parts.push(plain('No input tokens were recorded.'));
-  } else if (noCache) {
-    parts.push(plain('Of '), figure(inWords(e.input)), plain(' input tokens, none were served from cache.'));
-  } else {
-    parts.push(
-      plain('Of '), figure(inWords(e.input)), plain(' input tokens, '), figure(percent(e.hitShare)),
-      plain(' were served again from cache.'),
-    );
-  }
-
-  if (e.paid === null || e.dividend === null || e.full === null) {
-    parts.push(plain(' No price is known for any of it, so no dollars are weighed.'));
-    return parts;
-  }
-  if (noCache) {
-    parts.push(plain(' The pan cost '), figure(dollars(e.paid)), plain('.'));
-  } else if (e.dividend < -0.005) {
-    parts.push(
-      plain(' At full price the pan would have cost '), figure(dollars(e.full)),
-      plain('. It cost '), figure(dollars(e.paid)),
-      plain('. Caching cost '), figure(dollars(-e.dividend)), plain(' more than it saved.'),
-    );
-  } else {
-    parts.push(
-      plain(' At full price the pan would have cost '), figure(dollars(e.full)),
-      plain('. It cost '), figure(dollars(e.paid)),
-      plain('. Caching kept '), kept(dollars(Math.max(0, e.dividend))), plain('.'),
-    );
-  }
-  if (e.pricedShare < 0.5) {
-    parts.push(plain(' Dollars cover only '), figure(`${Math.round(e.pricedShare * 100)}%`), plain(' of the tokens.'));
-  }
-  return parts;
 }
 
 
@@ -286,7 +213,7 @@ export interface Rule {
   /** Paid, split by kind. */
   paid: (Segment & { key: KindKey; hatch: Hatch })[];
   paidWidth: number;
-  /** The remainder caching kept, hatched in `kept`. */
+  /** The remainder caching saved, drawn hollow: it was never charged. */
   kept: Segment & { hatch: Hatch };
   /** Caching cost more than it saved: this stretch of the paid part is the premium, ending at the tick. */
   over: Segment;
@@ -354,7 +281,7 @@ export function ledger(e: Economy, width: number): Ledger {
 function ruleOf(e: Economy, W: number): Rule {
   const empty: Rule = {
     present: false, scale: 0, paid: [], paidWidth: 0,
-    kept: { x: 0, w: 0, hatch: 'kept' }, over: { x: 0, w: 0 }, negative: false, tick: 0,
+    kept: { x: 0, w: 0, hatch: 'saved' }, over: { x: 0, w: 0 }, negative: false, tick: 0,
   };
   if (e.paid === null || e.dividend === null || e.full === null) return empty;
   const top = Math.max(e.paid, e.full);
@@ -376,68 +303,9 @@ function ruleOf(e: Economy, W: number): Rule {
     scale,
     paid,
     paidWidth: paidW,
-    kept: { x: paidW, w: negative ? 0 : e.dividend * scale, hatch: 'kept' },
+    kept: { x: paidW, w: negative ? 0 : e.dividend * scale, hatch: 'saved' },
     over: negative ? { x: e.full * scale, w: -e.dividend * scale } : { x: paidW, w: 0 },
     negative,
     tick: e.full * scale,
   };
-}
-
-
-const keyed = (xs: unknown[]): xs is { key: string }[] =>
-  xs.length > 0 && xs.every((x) => typeof x === 'object' && x !== null && 'key' in x);
-
-function mix<T>(a: T, b: T, t: number): T {
-  if (typeof a === 'number' && typeof b === 'number') return (a + (b - a) * t) as T;
-  if (Array.isArray(a) && Array.isArray(b)) {
-    if (keyed(a) && keyed(b)) {
-      const byKey = new Map(a.map((x) => [x.key, x]));
-      return b.map((y) => (byKey.has(y.key) ? mix(byKey.get(y.key), y, t) : y)) as T;
-    }
-    return a.map((x, i) => (i < b.length ? mix(x, b[i], t) : x)) as T;
-  }
-  if (a && b && typeof a === 'object' && typeof b === 'object') {
-    const out: Record<string, unknown> = {};
-    for (const key of Object.keys(b)) {
-      const av = (a as Record<string, unknown>)[key];
-      const bv = (b as Record<string, unknown>)[key];
-      out[key] = av === undefined ? bv : mix(av, bv, t);
-    }
-    return out as T;
-  }
-  return t < 0.5 ? a : b;
-}
-
-/** Linear interpolation for the 460 ms morph; kinds are matched by key. `t` 0 is `a`, 1 is `b`. */
-export function mixLedger(a: Ledger, b: Ledger, t: number): Ledger {
-  if (t <= 0) return a;
-  if (t >= 1) return b;
-  return mix(a, b, t);
-}
-
-
-export interface KindRow {
-  key: KindKey;
-  label: string;
-  tokens: number;
-  tokensText: string;
-  share: number;
-  shareText: string;
-  dollars: number | null;
-  /** "–" when there is no known price. */
-  dollarsText: string;
-}
-
-/** The rows of "read as a table": every kind, tokens over all conversations, dollars over priced ones. */
-export function tableOfKinds(e: Economy): KindRow[] {
-  return e.kinds.map((k) => ({
-    key: k.key,
-    label: k.label,
-    tokens: k.tokens,
-    tokensText: compact(k.tokens),
-    share: k.tokenShare,
-    shareText: k.tokenShare > 0 && k.tokenShare < 0.0005 ? '<0.1%' : percent(k.tokenShare),
-    dollars: k.dollars,
-    dollarsText: k.dollars === null ? '–' : dollars(k.dollars),
-  }));
 }

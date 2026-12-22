@@ -4,6 +4,7 @@ import { xOf } from './clock';
 import { eachIn } from './grid';
 import { BAY_TOP, BEAD_GAP, BEADS, MANY, PAD, SCREEN, SIDES, SIDES_MANY } from '../table';
 import { READ_CHAR, READ_MARK, READ_PAD, money } from '../sift';
+import { group } from '../format';
 import { rgba, type Paint } from './palette';
 import { stampWidth } from '../type';
 import { STAMP, STAMP_PX, STAMP_TRACK, stampText } from '../plates/ink';
@@ -88,15 +89,15 @@ export function plateHeight(t: Targets, cost: number): number {
   return p.bottom - ((Math.log10(Math.max(0.01, cost)) - p.lo) / (p.hi - p.lo || 1)) * (p.bottom - p.top);
 }
 
-/**
- * A bay's `$X` readout, as table.ts reserves room for it: over the first 72% of the bay from its
- * left and a little more (78 px on the plate), 14 px tall from `readY`. Arcs keep out of it.
- */
+/** What is kept clear right of a readout: an arc that left the crest nearer to it, so further down, would cut its own mound. */
+const READ_AIR = 35;
+/** A bay's `$X` readout and its labs' marks, 14 px tall from `readY`, and the air beside it. Arcs keep out of it. */
 export function readoutBox(t: Targets, m: number): { x0: number; x1: number; y0: number; y1: number } | null {
   const b = t.bays[m];
   if (!b || b.mode === 'none') return null;
   const w = readoutWidths(t)[m] ?? b.x1 - b.x0;
-  return { x0: b.x0, x1: b.x0 + 2 + w + 2, y0: b.readY - 1, y1: b.readY + 15 };
+  const x1 = b.x0 + 2 + w + 2;
+  return { x0: b.x0, x1: Math.max(x1, Math.min(x1 + READ_AIR, b.x1 - 7)), y0: b.readY - 1, y1: b.readY + 15 };
 }
 
 const widthMemo = new WeakMap<Targets, number[]>();
@@ -113,10 +114,8 @@ function readoutWidths(t: Targets): number[] {
   const room = (m: number) => t.bays[m]!.x1 - t.bays[m]!.x0 + SCREEN + 8 - SCREEN - 2 * READ_PAD;
   const figure = (m: number) => (priced[m] === 0 ? '–' : money(cost[m]!));
   const labs = (m: number) => Math.min(3, ores[m]!.size + (ores[m]!.has(3) ? 1 : 0));
-  const fits = (m: number) => t.bays[m]!.held === 0 || (figure(m).length + 5) * READ_CHAR + 4 + Math.min(1, labs(m)) * READ_MARK <= room(m);
-  const say = t.bays.every((_, m) => fits(m));
   const out = t.bays.map((_, m) => {
-    const textW = (figure(m).length + (say ? 5 : 0)) * READ_CHAR;
+    const textW = figure(m).length * READ_CHAR;
     const marks = Math.max(0, Math.min(labs(m), Math.floor((room(m) - textW - 4) / READ_MARK)));
     return textW + (marks > 0 ? 4 + marks * READ_MARK : 0);
   });
@@ -273,8 +272,6 @@ function gutterTalus(t: Targets, g: Ghosts, qs: number[], side: number): void {
 /** A compartment's pile keeps this much air under the field's top: room for its count above it, and for the arcs coming in. */
 export const PILE_AIR = CAPTION_PX + 5;
 
-/** A count as the canvas writes it: grouped by thousands past 9,999 (`11,935`). */
-export const countText = (n: number) => (n > 9999 ? n.toLocaleString('en-US') : String(n));
 
 function pileUp(t: Targets, g: Ghosts, box: number, qs: readonly number[], total: number): void {
   const p = t.pitch, rows = Math.max(1, t.rows || Math.floor(t.fieldH / p)), beads = t.beads;
@@ -316,7 +313,7 @@ function pileUp(t: Targets, g: Ghosts, box: number, qs: readonly number[], total
   });
   let top = Infinity, sx = 0;
   for (const q of tops) { top = Math.min(top, g.by[q]! - g.br[q]!); sx += g.bx[q]!; }
-  g.labels.push({ text: `+${countText(total)}`, x: sx / tops.length, y: Math.max(t.fieldY + CAPTION_PX + 1, top - 3), align: 'center', to: box >= 0 ? boxDest(box) : PAN_FRESH });
+  g.labels.push({ text: `+${group(total)}`, x: sx / tops.length, y: Math.max(t.fieldY + CAPTION_PX + 1, top - 3), align: 'center', to: box >= 0 ? boxDest(box) : PAN_FRESH });
 }
 
 /**
@@ -457,7 +454,7 @@ export function ghostsOf(t: Targets, bay: number): Ghosts {
       gutterTalus(t, g, these.map((o) => o.q), side);
       const count = side < 0 ? g.early : g.late;
       if (these.length === 0 || count === 0) continue;
-      const text = `${countText(count)} ${side < 0 ? 'earlier' : 'later'}`.toUpperCase();
+      const text = `${group(count)} ${side < 0 ? 'earlier' : 'later'}`.toUpperCase();
       const w = captionW(text), x = side < 0 ? k.x0 - PAD + CAPTION_INSET + 2 : k.x1 + PAD - CAPTION_INSET - 2, x0 = side < 0 ? x : x - w;
       let top = Infinity;
       for (const o of these) top = Math.min(top, g.by[o.q]! - g.br[o.q]!);
@@ -485,7 +482,7 @@ function countLabels(t: Targets, g: Ghosts): void {
   const k = t.clock;
   const boxesOf = () => g.labels.map((l) => { const w = captionW(l.text), x = l.align === 'left' ? l.x : l.align === 'right' ? l.x - w : l.x - w / 2; return { x0: x - 2, x1: x + w + 2, y0: l.y - CAPTION_PX - 1, y1: l.y + 2 }; });
   for (const { to, n } of ghostCounts(g)) {
-    const text = `+${countText(n)}`, w = captionW(text);
+    const text = `+${group(n)}`, w = captionW(text);
     if (to >= 0) {
       const b = t.bays[to];
       if (!b) continue;

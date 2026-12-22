@@ -6,6 +6,7 @@ import { crestAt, skyAt } from '../lib/field/strata';
 import { xOf } from '../lib/field/clock';
 import { GHOSTS, ghostCounts, ghostsOf, readoutBox } from '../lib/field/ghosts';
 import { seedCorpus, sifted } from '../lib/corpus';
+import { exactly } from '../lib/mesh';
 import { conv } from './fixtures';
 import { Stage, forget, shownAtPoint, type Mark } from './field-canvas';
 import { DAY, HOUR, NOW, all, boxOf, floorOf, input, isJewel, isKept, isMerged, itemOf, lay, meet, noise, pan, range, sieve, world, type Box } from './field-kit';
@@ -41,7 +42,7 @@ group('the ghosts go where the catch would', () => {
   };
   afterAll(() => seedCorpus(null));
 
-  test('each to the bay, the compartment or the side of the clock it is in once the mesh is lifted; the counts drawn are what the lift button says and come to all the bay holds', async () => {
+  test('each to the bay, the compartment or the side of the clock it is in once the mesh is lifted; the counts drawn are what the key that removes it says and come to all the bay holds', async () => {
     seed(400);
     let bays = 0;
     for (const [stack, draft] of [['by:anthropic|in:alpha|via:codex', ''], ['by:anthropic|-in:alpha|via:claude', ''], ['-by:openai|in:gamma', 'via:codex'], ['7d|by:anthropic', ''], ['', 'in:beta']] as const) {
@@ -59,9 +60,9 @@ group('the ghosts go where the catch would', () => {
           if (g.to[q] !== to) throw new Error(`${where.join(' ')}: ${i} is drawn to ${g.to[q]}, and would go to ${to}`);
           if (to >= 0) { const b = t.bays[to]!; expect(x >= b.x0 - 1 && x <= b.x1 + 1).toBe(true); continue; }
           const spot = key ? now.bins.find((b) => x >= b.x && x <= b.x + b.w)?.token ?? 'none' : at < t.clock!.t0 ? 'earlier' : at > t.clock!.t1 ? 'later' : 'in';
-          if (key) { const own = `${arrange}:${here.all[i]![key]}`; expect([...where, `${i}`, spot]).toEqual([...where, `${i}`, now.bins.some((b) => b.token === own) ? own : '+new']); expect(bins.some((b) => b.token === own)).toBe(true); } else expect([...where, `${i}`, x < t.clock!.x0 ? 'earlier' : x > t.clock!.x1 ? 'later' : 'in']).toEqual([...where, `${i}`, spot]);
+          if (key) { const own = exactly(arrange as 'ws', here.all[i]![key]); expect([...where, `${i}`, spot]).toEqual([...where, `${i}`, now.bins.some((b) => b.token === own) ? own : '+new']); expect(bins.some((b) => b.token === own)).toBe(true); } else expect([...where, `${i}`, x < t.clock!.x0 ? 'earlier' : x > t.clock!.x1 ? 'later' : 'in']).toEqual([...where, `${i}`, spot]);
         }
-        const button = [...now.meshes[m]!.liftNote.matchAll(/(\d+) to /g)].map((x) => Number(x[1]));
+        const button = [...now.meshes[m]!.liftNote.matchAll(/(\d+) more|holds back (\d+)/g)].map((x) => Number(x[1] ?? x[2]));
         expect([...where, ...ghostCounts(g).map((c) => c.n)]).toEqual([...where, ...button]);
         // Drawn: one count a bay downstream and one for the pan, or one a compartment; what falls past the clock says so.
         const onBays = [...g.bays.values()], rest = says.map(number).sort((a, b) => a - b);
@@ -105,9 +106,9 @@ group('where a ghost lands', () => {
         landed++;
         expect([...says, Math.abs(x - xOf(c, at)) < 0.01]).toEqual([...says, true]);
         if (arrange === 'plate') { const p = t.plate!; expect(y).toBeCloseTo(items[i]!.cost === null ? p.gutter : p.bottom - ((Math.log10(Math.max(0.01, items[i]!.cost!)) - p.lo) / (p.hi - p.lo)) * (p.bottom - p.top), 1); continue; }
-        // On the ridge of a horizon, or on a jewel that floats over it there; on the topmost bead of a mound.
+        // On the ridge of a horizon (its peak may stand between two samples), or on a jewel that floats over it there; on the topmost bead of a mound.
         const beads = (reach: number) => all(t).filter((k) => isKept(t, k) && !isMerged(t, k) && Math.abs(t.x[k]! - x) < t.r[k]! + reach).map((k) => t.y[k]! - t.r[k]!), ground = (at: number) => t.horizon ? floorOf(t) - crestAt(pan(t), at) : floorOf(t);
-        const low = t.horizon ? Math.max(ground(x - r), ground(x), ground(x + r)) : Math.min(ground(x), ...beads(-1)), high = Math.min(ground(x - r), ground(x), ground(x + r), ...beads(1));
+        const low = t.horizon ? Math.max(ground(x - r), ground(x), ground(x + r)) : Math.min(ground(x), ...beads(-1)), high = Math.min(ground(x - r), ...range(Math.floor(x - r), Math.ceil(x + r) + 1).map(ground), ground(x + r), ...beads(1));
         expect([...says, y + r <= low + 2.1, y + r >= high - 2]).toEqual([...says, true, true]);
       }
       expect(landed).toBeGreaterThan(10);

@@ -10,9 +10,18 @@ import sqlite3
 import stat
 import subprocess
 import sys
+import tempfile
+import tracemalloc
+from collections.abc import Callable, Iterable, Sequence
+from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
+from unittest.mock import patch
 
+import numpy as np
 import pytest
+from ftsvec import EmbedderUnavailable, VectorStore, doc_vectors
+from ftsvec import Index as SearchIndex
 from harnesslog import Bundle, SessionKey, assemble
 from harnesslog.decoders import aider as aider_h
 from harnesslog.decoders import claude_code as claude_h
@@ -26,12 +35,15 @@ from harnesslog.tree import (
     SessionModelUsage,
     Usage,
 )
-from hypothesis import given, settings
+from hypothesis import event, given, settings
 from hypothesis import strategies as st
 
 from siftd.annotations import parse_utc_instant
 from siftd.ids import canonical_sid, session_id, session_ref
+from siftd.index import RebuildResult, open_index_ro, rebuild_index, update_index
+from siftd.index.embedder import FastEmbedder
 from siftd.legacy import LegacySession, LegacyTag, LegacyWatermark, read_legacy_db, read_legacy_watermark
+from siftd.legacy import reader as legacy_reader
 from siftd.legacy.reader import DERIVATIVE_TAG, open_legacy_ro
 from siftd.legacy.snapshot import copy_legacy
 
@@ -1416,6 +1428,428 @@ def test_hypothesis_event_order_and_legacy_id_bijection(
     [session] = list(read_legacy_db(_hyp_order_db))
     assert [p.external_id for p in session.conversation.prompts] == expected_ids
     assert [session.event_legacy_ids[("prompt", i)] for i in range(len(expected_ids))] == expected_ids
+
+
+# --- The old release's vectors -----------------------------------------------------------------------------
+#
+# A rebuild takes from embeddings.db the vectors of texts its index needs and its store lacks, and embeds the rest.
+# The old vectors here stand a little off what the embedder gives (cosine 0.9998), so a stored vector tells which of
+# the two it came from.
+
+OLD_MODEL = {"backend": "fastembed", "model": "BAAI/bge-small-en-v1.5", "dimension": "16", "schema_version": "3"}
+EMBEDDINGS_SCHEMA = """
+    CREATE TABLE chunks (
+        id TEXT PRIMARY KEY, conversation_id TEXT NOT NULL, chunk_type TEXT NOT NULL, text TEXT NOT NULL,
+        embedding BLOB, token_count INTEGER, source_ids TEXT, created_at TEXT NOT NULL
+    );
+    CREATE INDEX idx_chunks_conversation ON chunks(conversation_id);
+    CREATE INDEX idx_chunks_type ON chunks(chunk_type);
+    CREATE TABLE index_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+    CREATE INDEX idx_chunks_identity ON chunks(id, conversation_id, chunk_type) WHERE embedding IS NOT NULL;
+"""
+
+
+def _unit(vector: np.ndarray) -> np.ndarray:
+    return (vector / np.linalg.norm(vector)).astype("<f4")
+
+
+def _fresh(text: str, dim: int = 16) -> np.ndarray:
+    """What the embedder gives for ``text``: a direction drawn from its hash."""
+    seed = int.from_bytes(hashlib.sha256(text.encode()).digest()[:8], "big")
+    return _unit(np.random.default_rng(seed).normal(size=dim))
+
+
+def _kept(text: str) -> np.ndarray:
+    """What the old release stored for ``text``."""
+    return _unit(_fresh(text) + 0.02 * _fresh(f"drift of {text}"))
+
+
+class _TextEmbedder:
+    """Named as siftd's own local embedder is, it keeps the texts it is given, and fails from call ``fails_at`` on."""
+
+    def __init__(self, *, dim: int = 16, fails_at: int | None = None) -> None:
+        self.identity = FastEmbedder().identity
+        self.dim, self.fails_at = dim, fails_at
+        self.calls: list[list[str]] = []
+
+    def embed(self, texts: Sequence[str], role: str = "document") -> np.ndarray:
+        assert role == "document"
+        self.calls.append(list(texts))
+        if self.fails_at is not None and len(self.calls) >= self.fails_at:
+            raise EmbedderUnavailable("the machine went to sleep")
+        return np.stack([_fresh(text, self.dim) for text in texts])
+
+
+def _write_old_vectors(path: Path, rows: Iterable[tuple[str, Any]], meta: dict[str, str] | None = None) -> Path:
+    with contextlib.closing(sqlite3.connect(path)) as conn, conn:
+        conn.execute("PRAGMA synchronous = OFF")
+        conn.executescript(EMBEDDINGS_SCHEMA)
+        conn.executemany("INSERT INTO index_meta VALUES (?, ?)", (OLD_MODEL if meta is None else meta).items())
+        conn.executemany(
+            "INSERT INTO chunks VALUES (?, 'c', 'exchange', ?, ?, 1, NULL, '2026-11-30T00:00:00Z')",
+            ((f"{i:026d}", text, raw) for i, (text, raw) in enumerate(rows)),
+        )
+    return path
+
+
+@dataclass(frozen=True)
+class _Archive:
+    """An old siftd.db of one-exchange conversations, and the one text the index embeds for each."""
+
+    db: Path
+    texts: tuple[str, ...]
+
+    def rebuild(self, root: Path, embedder: _TextEmbedder, old: Path | None = None, **kw: Any) -> RebuildResult:
+        return rebuild_index(
+            index_path=root / "index.db",
+            legacy_db=self.db,
+            legacy_vectors=old,
+            vectors_dir=root / "vectors",
+            embedder=embedder,
+            build_atlas=False,
+            **kw,
+        )
+
+
+def _stored(root: Path) -> dict[str, np.ndarray]:
+    """The vector the store under ``root`` holds for each text of the index there."""
+    with contextlib.closing(open_index_ro(root / "index.db")) as conn:
+        by_doc = doc_vectors(SearchIndex(conn), VectorStore(root / "vectors", _TextEmbedder()))
+        texts = dict(
+            conn.execute(
+                "SELECT d.doc, c.text FROM searchidx_docs d JOIN searchidx_chunks c ON c.doc = d.ord"
+            ).fetchall()
+        )
+    return {texts[doc]: vector for doc, vector in zip(by_doc.ids, by_doc.vectors, strict=True)}
+
+
+def _assert_stored(root: Path, archive: _Archive, kept: Iterable[str]) -> None:
+    """Each text of the index has one vector: the old release's for ``kept``, the embedder's for the others."""
+    stored, kept = _stored(root), set(kept)
+    assert set(stored) == set(archive.texts)
+    for text, vector in stored.items():
+        np.testing.assert_allclose(vector, _kept(text) if text in kept else _fresh(text), atol=1e-6)
+
+
+@pytest.fixture(scope="module")
+def archive(tmp_path_factory: pytest.TempPathFactory) -> _Archive:
+    root = tmp_path_factory.mktemp("old_release")
+    with contextlib.closing(_create_v16_db(root / "siftd.db")) as conn, conn:
+        conn.execute("INSERT INTO harnesses (id, name, source) VALUES ('h1', 'claude_code', 'anthropic')")
+        for i in range(10):
+            conn.execute(
+                "INSERT INTO conversations (id, external_id, harness_id, started_at) VALUES (?, ?, 'h1', ?)",
+                (f"01C{i}", f"claude_code::s{i}", f"2026-01-{i + 1:02d}T00:00:00Z"),
+            )
+            conn.execute(
+                "INSERT INTO events (id, kind, conversation_id, external_id, timestamp, sequence) "
+                "VALUES (?, 'prompt', ?, ?, ?, 0)",
+                (f"01E{i}", f"01C{i}", f"p{i}", f"2026-01-{i + 1:02d}T00:00:00Z"),
+            )
+            conn.execute(
+                "INSERT INTO event_content (id, event_id, block_index, block_type, content) "
+                "VALUES (?, ?, 0, 'text', ?)",
+                (f"01B{i}", f"01E{i}", json.dumps({"text": f"Why does lantern {i} go out at dusk?"})),
+            )
+    bare = _Archive(root / "siftd.db", ())
+    result = bare.rebuild(root, _TextEmbedder())
+    with contextlib.closing(open_index_ro(root / "index.db")) as conn:
+        texts = tuple(r[0] for r in conn.execute("SELECT text FROM searchidx_chunks ORDER BY doc"))
+    assert len(set(texts)) == len(texts) == 10 and result.vectors_embedded == 10
+    assert (result.vectors_taken_over, result.old_vectors_note) == (0, None)
+    return _Archive(bare.db, texts)
+
+
+# What the old file holds for a text: its rows, in order.
+_FATES: dict[str, Callable[[str], list[Any]]] = {
+    "whole": lambda t: [_kept(t).tobytes()],
+    "absent": lambda t: [],
+    "never embedded": lambda t: [None],
+    "cut short": lambda t: [_kept(t).tobytes()[:-4]],
+    "too long": lambda t: [_kept(t).tobytes() + b"\0\0\0\0"],
+    "not a number": lambda t: [np.where(np.arange(16) == 3, np.nan, _kept(t)).astype("<f4").tobytes()],
+    "infinite": lambda t: [np.where(np.arange(16) == 3, np.inf, _kept(t)).astype("<f4").tobytes()],
+    "overflowing": lambda t: [np.full(16, 3e38, dtype="<f4").tobytes()],
+    "zero": lambda t: [bytes(64)],
+    "stretched": lambda t: [(_kept(t) * np.float32(1.01)).tobytes()],
+    "text, not bytes": lambda t: ["x" * 64],
+    "damaged, then whole": lambda t: [bytes(64), _kept(t).tobytes()],
+    "twice": lambda t: [_kept(t).tobytes(), _kept(t).tobytes()],
+}
+_GIVES_A_VECTOR = {"whole", "damaged, then whole", "twice"}
+
+
+@settings(max_examples=60, deadline=None)
+@given(
+    fates=st.lists(st.sampled_from(["whole", *_FATES]), min_size=10, max_size=10),
+    held=st.sets(st.integers(0, 9), max_size=4),
+    foreign=st.none() | st.none() | st.integers(0, 9),
+    order=st.randoms(use_true_random=False),
+    batch=st.integers(1, 5),
+)
+def test_a_rebuild_takes_only_whole_old_vectors_the_index_needs(
+    archive: _Archive, fates: list[str], held: set[int], foreign: int | None, order: Any, batch: int
+) -> None:
+    """Whatever an old embeddings.db holds, every text ends with one vector that means what the embedder's does. A
+    text the store lacks gets the old one when that is whole, and is embedded when it is not; the counts say so. If
+    any needed vector is another model's, none is taken. Nothing the index has no use for is stored or embedded, and
+    the old file keeps its bytes."""
+    needed = [t for i, t in enumerate(archive.texts) if i not in held]
+    erased = ["what an erased conversation said", "a tool summary the index does not chunk"]
+    rows = [(t, raw) for t, fate in zip(archive.texts, fates, strict=True) for raw in _FATES[fate](t)]
+    if foreign is not None:
+        other = archive.texts[foreign]
+        rows = [r for r in rows if r[0] != other] + [(other, _fresh(f"another model reads {other}").tobytes())]
+    rows += [(t, _kept(t).tobytes()) for t in erased] + [(b"\xff\xfe not text", bytes(64)), (7, bytes(64))]
+    order.shuffle(rows)
+
+    refused = foreign is not None and foreign not in held
+    taken = {t for i, t in enumerate(archive.texts) if i not in held and fates[i] in _GIVES_A_VECTOR} - (
+        {archive.texts[foreign]} if foreign is not None else set()
+    )
+    with tempfile.TemporaryDirectory(prefix="siftd_old_vectors_") as tmp:
+        root, embedder = Path(tmp), _TextEmbedder()
+        old = _write_old_vectors(root / "embeddings.db", rows)
+        store = VectorStore(root / "vectors", embedder)
+        if held:
+            already = [archive.texts[i] for i in sorted(held)]
+            store.add(already, np.stack([_fresh(t) for t in already]))
+        before = _sha256(old)
+        with patch("siftd.index.rebuild.TAKE_OVER_BATCH", batch):
+            result = archive.rebuild(root, embedder, old)
+
+        kept = set() if refused else taken
+        assert (result.vectors_taken_over, result.vectors_embedded) == (len(kept), len(needed) - len(kept))
+        _assert_stored(root, archive, kept)
+        assert store.missing([*erased, *archive.texts]) == erased
+        assert not {t for call in embedder.calls for t in call} & set(erased)
+        assert _sha256(old) == before
+        assert {p.name for p in root.iterdir()} - {"index.db.lock"} == {"embeddings.db", "index.db", "vectors"}
+
+        whole = all(fates[i] in {"whole", "twice", "absent"} for i in range(10) if i not in held and i != foreign)
+        note = result.old_vectors_note
+        if refused:
+            assert note is not None and note.startswith(f"no vectors were taken from {old}: 1 of the ")
+        elif whole:
+            assert note is None
+        else:
+            assert note is not None and note.endswith(f"damaged vectors in {old} were left out")
+        event("another model's vector" if refused else "damaged vectors" if not whole else "a whole file")
+
+        embedder.calls.clear()
+        again = archive.rebuild(root, embedder, old)
+        assert (again.vectors_taken_over, again.vectors_embedded, again.old_vectors_note) == (0, 0, None)
+        assert embedder.calls == []
+
+
+def _all_kept(archive: _Archive) -> list[tuple[str, bytes]]:
+    return [(t, _kept(t).tobytes()) for t in archive.texts]
+
+
+def _made_by(**meta: str | None) -> Callable[[Path, _Archive], None]:
+    merged = {k: v for k, v in {**OLD_MODEL, **meta}.items() if v is not None}
+    return lambda path, archive: _write_old_vectors(path, _all_kept(archive), merged) and None
+
+
+def _v1_file(path: Path, archive: _Archive) -> None:
+    with contextlib.closing(sqlite3.connect(path)) as conn, conn:
+        conn.execute("CREATE TABLE chunks (id TEXT, conversation_id TEXT, text TEXT, embedding BLOB)")
+        conn.executemany("INSERT INTO chunks VALUES ('i', 'c', ?, ?)", _all_kept(archive))
+
+
+def _no_chunks(path: Path, archive: _Archive) -> None:
+    _write_old_vectors(path, _all_kept(archive))
+    with contextlib.closing(sqlite3.connect(path)) as conn, conn:
+        conn.execute("DROP TABLE chunks")
+
+
+def _torn(path: Path, archive: _Archive) -> None:
+    _write_old_vectors(path, _all_kept(archive))
+    path.write_bytes(path.read_bytes()[:6000])
+
+
+@pytest.mark.parametrize(
+    ("write", "reason"),
+    [
+        (lambda path, archive: None, "it is not there"),
+        (lambda path, archive: path.mkdir(), "it is not there"),
+        (lambda path, archive: path.touch(), "it could not be read (no such table: index_meta)"),
+        (
+            lambda path, archive: path.write_bytes(b"not a database" * 99),
+            "it could not be read (file is not a database)",
+        ),
+        (_torn, "it could not be read ("),
+        (_v1_file, "it could not be read (no such table: index_meta)"),
+        (_no_chunks, "it could not be read (no such table: chunks)"),
+        (_made_by(model=None), "it does not say which model made its vectors"),
+        (_made_by(dimension=None), "it does not say which model made its vectors"),
+        (_made_by(dimension="many"), "it does not say which model made its vectors"),
+        (_made_by(model="BAAI/bge-base-en-v1.5"), "its vectors are from fastembed:BAAI/bge-base-en-v1.5, and siftd"),
+        (_made_by(backend="remote:ollama"), "its vectors are from remote:ollama:BAAI/bge-small-en-v1.5, and siftd"),
+    ],
+    ids=[
+        *("missing", "a directory", "empty", "garbage", "torn", "v1", "no chunks", "no model", "no dimension"),
+        *("odd dimension", "another model", "another backend"),
+    ],
+)
+def test_an_old_vector_file_of_no_use_means_embed_as_before(
+    archive: _Archive, tmp_path: Path, write: Callable[[Path, _Archive], None], reason: str
+) -> None:
+    old, embedder = tmp_path / "embeddings.db", _TextEmbedder()
+    write(old, archive)
+    before = _sha256(old) if old.is_file() else None
+    result = archive.rebuild(tmp_path, embedder, old)
+    assert (result.vectors_taken_over, result.vectors_embedded) == (0, 10)
+    assert result.old_vectors_note is not None
+    assert result.old_vectors_note.startswith(f"no vectors were taken from {old}: {reason}")
+    _assert_stored(tmp_path, archive, kept=())
+    assert (_sha256(old) if old.is_file() else None) == before
+
+
+def test_old_vectors_of_another_length_than_the_embedders_are_refused(archive: _Archive, tmp_path: Path) -> None:
+    old = _write_old_vectors(tmp_path / "embeddings.db", _all_kept(archive))
+    result = archive.rebuild(tmp_path, _TextEmbedder(dim=24), old)
+    assert (result.vectors_taken_over, result.vectors_embedded) == (0, 10)
+    assert "its vectors have 16 dimensions, and fastembed:BAAI/bge-small-en-v1.5 gives 24" in str(
+        result.old_vectors_note
+    )
+
+
+def test_a_run_of_another_models_vectors_anywhere_in_the_file_refuses_it(archive: _Archive, tmp_path: Path) -> None:
+    """The sample is spread over the file: vectors made after a change of weights stand together, late in it."""
+    rows = _all_kept(archive) * 40
+    rows[300:320] = [(t, _fresh(f"another model reads {t}").tobytes()) for t, _ in rows[300:320]]
+    result = archive.rebuild(tmp_path, _TextEmbedder(), _write_old_vectors(tmp_path / "embeddings.db", rows))
+    assert (result.vectors_taken_over, result.vectors_embedded) == (0, 10)
+    assert "of the 64 vectors checked are not what" in str(result.old_vectors_note)
+
+
+def test_a_locked_old_vector_file_means_embed_as_before(archive: _Archive, tmp_path: Path) -> None:
+    old = _write_old_vectors(tmp_path / "embeddings.db", _all_kept(archive))
+    open_ro = legacy_reader.open_legacy_ro
+
+    def impatient(path: Path) -> sqlite3.Connection:
+        conn = open_ro(path)
+        conn.execute("PRAGMA busy_timeout = 0")
+        return conn
+
+    with contextlib.closing(sqlite3.connect(old, isolation_level=None)) as other:
+        other.execute("BEGIN EXCLUSIVE")
+        with patch("siftd.legacy.reader.open_legacy_ro", impatient):
+            result = archive.rebuild(tmp_path, _TextEmbedder(), old)
+    assert (result.vectors_taken_over, result.vectors_embedded) == (0, 10)
+    assert "it could not be read (database is locked)" in str(result.old_vectors_note)
+
+
+def test_old_vectors_still_in_a_running_releases_wal_are_taken(archive: _Archive, tmp_path: Path) -> None:
+    old = _write_old_vectors(tmp_path / "embeddings.db", _all_kept(archive)[:4])
+    with contextlib.closing(sqlite3.connect(old)) as running:
+        running.execute("PRAGMA journal_mode = WAL")
+        running.executemany(
+            "INSERT INTO chunks VALUES (?, 'c', 'exchange', ?, ?, 1, NULL, '')",
+            [(f"late {t}", t, raw) for t, raw in _all_kept(archive)[4:]],
+        )
+        running.commit()
+        wal = Path(f"{old}-wal")
+        before = _sha256(old), _sha256(wal)
+        result = archive.rebuild(tmp_path, _TextEmbedder(), old)
+        assert (_sha256(old), _sha256(wal)) == before
+    assert (result.vectors_taken_over, result.vectors_embedded, result.old_vectors_note) == (10, 0, None)
+    _assert_stored(tmp_path, archive, kept=archive.texts)
+
+
+def test_a_file_that_breaks_off_gives_what_was_read_before_it(archive: _Archive, tmp_path: Path) -> None:
+    """A page damaged where the sample does not look: what was taken before it stays, the rest is embedded."""
+    filler = "a conversation since erased. " * 100  # a row to a page
+    whole = _all_kept(archive)
+    rows = [whole[i // 10 % 10] if i % 10 == 0 else (f"{i} {filler}", bytes(64)) for i in range(640)]
+    old = _write_old_vectors(tmp_path / "embeddings.db", rows)
+    raw = bytearray(old.read_bytes())
+    page = raw.index(f"46 {filler}".encode()) // 4096 * 4096
+    raw[page : page + 4096] = b"\xff" * 4096
+    old.write_bytes(raw)
+    with patch("siftd.index.rebuild.TAKE_OVER_BATCH", 2):
+        result = archive.rebuild(tmp_path, _TextEmbedder(), old)
+    assert (result.vectors_taken_over, result.vectors_embedded) == (4, 6)
+    assert str(result.old_vectors_note).startswith(f"only 4 vectors were taken from {old}: it could not be read (")
+    _assert_stored(tmp_path, archive, kept=archive.texts[:4])
+
+
+def test_an_interrupted_take_over_is_finished_by_the_next_rebuild(archive: _Archive, tmp_path: Path) -> None:
+    """Stopped after every durable step in turn: what was taken is not taken or embedded again, and the end is that of
+    an uninterrupted run."""
+    old = _write_old_vectors(tmp_path / "embeddings.db", _all_kept(archive)[:7])
+    add = VectorStore.add
+    for stop_after in range(1, 5):  # four batches of two: 2, 2, 2, 1
+        root = tmp_path / f"stopped after {stop_after}"
+        root.mkdir()
+        added = []
+
+        def stopping(self: VectorStore, texts: Sequence[str], vectors: np.ndarray) -> int:
+            if len(added) == stop_after:
+                raise KeyboardInterrupt
+            added.append(list(texts))
+            return add(self, texts, vectors)
+
+        with patch("siftd.index.rebuild.TAKE_OVER_BATCH", 2):
+            with patch.object(VectorStore, "add", stopping), pytest.raises(KeyboardInterrupt):
+                archive.rebuild(root, _TextEmbedder(), old)
+            assert not (root / "index.db").exists()
+            result = archive.rebuild(root, _TextEmbedder(), old)
+        first = sum(map(len, added))
+        assert first == min(2 * stop_after, 7)
+        assert (result.vectors_taken_over, result.vectors_embedded) == (7 - first, 3)
+        _assert_stored(root, archive, kept=archive.texts[:7])
+
+
+def test_an_embedder_that_fails_after_the_take_over_loses_none_of_it(archive: _Archive, tmp_path: Path) -> None:
+    old = _write_old_vectors(tmp_path / "embeddings.db", _all_kept(archive)[:7])
+    with pytest.raises(EmbedderUnavailable):  # call 1 embeds the sample, call 2 the texts the old file lacks
+        archive.rebuild(tmp_path, _TextEmbedder(fails_at=2), old)
+    old.unlink()
+    embedder = _TextEmbedder()
+    result = archive.rebuild(tmp_path, embedder, old)
+    assert (result.vectors_taken_over, result.vectors_embedded, result.old_vectors_note) == (0, 3, None)
+    assert sorted(t for call in embedder.calls for t in call) == sorted(archive.texts[7:])
+
+
+def test_a_first_ingest_takes_old_vectors_over_and_later_ones_leave_the_file_alone(
+    archive: _Archive, tmp_path: Path
+) -> None:
+    old = _write_old_vectors(tmp_path / "embeddings.db", _all_kept(archive)[:7])
+    (tmp_path / "vault").mkdir()
+    ingest = lambda: update_index(  # noqa: E731
+        index_path=tmp_path / "index.db",
+        vault_dir=tmp_path / "vault",
+        legacy_db=archive.db,
+        legacy_vectors=old,
+        vectors_dir=tmp_path / "vectors",
+        embedder=_TextEmbedder(),
+        build_atlas=False,
+    )
+    first = ingest()
+    assert (first.vectors_taken_over, first.vectors_embedded) == (7, 3)
+    with patch("siftd.legacy.reader.open_legacy_vectors", side_effect=AssertionError("opened again")):
+        again = ingest()
+    assert (again.vectors_taken_over, again.vectors_embedded, again.old_vectors_note) == (0, 0, None)
+
+
+def test_the_take_over_holds_a_batch_of_the_old_file_not_the_file(archive: _Archive, tmp_path: Path) -> None:
+    """Peak memory does not follow the size of the old file (here 0.6 and 12 MB of conversations since erased)."""
+    peaks = []
+    for extra in (100, 2000):
+        root = tmp_path / str(extra)
+        root.mkdir()
+        rows = [(f"{i} " + "erased " * 800, bytes(64)) for i in range(extra)]
+        old = _write_old_vectors(root / "embeddings.db", [*rows, *_all_kept(archive)])
+        del rows
+        tracemalloc.start()
+        try:
+            assert archive.rebuild(root, _TextEmbedder(), old).vectors_taken_over == 10
+            peaks.append(tracemalloc.get_traced_memory()[1])
+        finally:
+            tracemalloc.stop()
+    assert peaks[1] - peaks[0] < 1_000_000, peaks
 
 
 def test_copy_legacy_holds_what_is_committed_and_copies_again_only_after_a_change(tmp_path: Path) -> None:

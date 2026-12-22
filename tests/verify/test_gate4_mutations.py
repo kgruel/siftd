@@ -230,6 +230,10 @@ def test_mutant_06_index_cross_device_erasure_suppression(tmp_path: Path) -> Non
         "INSERT INTO events (id, kind, conversation_id, timestamp, sequence) VALUES ('01P99', 'prompt', "
         "'01LEG000000000000000000099', '2026-01-01T00:00:00Z', 0)"
     )
+    conn.execute(
+        "INSERT INTO event_content (id, event_id, block_index, block_type, content) VALUES "
+        "('01C99', '01P99', 0, 'text', '{\"text\": \"Hold the lock\"}')"
+    )
     conn.commit()
     conn.close()
 

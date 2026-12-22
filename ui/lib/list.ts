@@ -12,9 +12,9 @@
 // a machine launched one after another with the same words. All three are a view of what is kept,
 // derived on every sift and stored nowhere.
 import type { Result, Sources } from '../app.contract.d.ts';
-import { calledOf, projectOf, sentAs, STEM } from './columns';
-import type { Conversation, Sifted } from './corpus';
-import { compact, dollars, shortWhen } from './format';
+import { calledOf, sentAs, STEM } from './columns';
+import { SET_ASIDE, type Conversation, type Sifted } from './corpus';
+import { compact, dollars, group, plural, shortWhen } from './format';
 import { PAGE, type Quote } from './search';
 import { ROW, harnessKey, harnessName, narrowRow } from './table';
 
@@ -34,8 +34,9 @@ export const RUN = { least: 3, alike: STEM, gap: 30 * 60_000 } as const;
 
 export interface Thread {
   head: Conversation;
-  /** The head is held by a mesh: it only introduces its kept children. */
+  /** The head is not kept: it only introduces its kept children. And whether that is because it is set aside. */
   ghost: boolean;
+  aside: boolean;
   /** A run: `head` is the first of it, `kids` the rest. Otherwise `kids` are the head's kept sub-agents. */
   run: boolean;
   /** In the order they started. */
@@ -77,7 +78,7 @@ function kinshipOf(all: readonly Conversation[]): Kinship {
   for (let i = all.length - 1; i >= 0; i--) {
     const c = all[i]!;
     if (c.parent !== '' || subs[i]! > 0 || c.at === 0 || c.stem === '') continue;
-    const key = `${c.harness}\n${projectOf(c.workspace).path}\n${c.stem}`;
+    const key = `${c.harness}\n${c.name}\n${c.stem}`;
     const group = same.get(key);
     if (group) group.push(i); else same.set(key, [i]);
   }
@@ -118,7 +119,7 @@ export function threadsOf({ all, band, specs }: Pick<Sifted, 'all' | 'band' | 's
   for (const mine of kids.values()) if (mine.length > 1) mine.sort((a, b) => a.at - b.at || (a.id < b.id ? -1 : 1));
   // The corpus is newest first, so its heads, read in its order, are the list's order.
   const list: Thread[] = [], none: Conversation[] = [];
-  for (let h = 0; h < n; h++) if (heads[h]) list.push({ head: all[h]!, ghost: band[h] !== kept, run: folds(h), kids: kids.get(h) ?? none, of: folds(h) ? runs[run[h]!]! : subs[h]! });
+  for (let h = 0; h < n; h++) if (heads[h]) list.push({ head: all[h]!, ghost: band[h] !== kept, aside: band[h] === SET_ASIDE, run: folds(h), kids: kids.get(h) ?? none, of: folds(h) ? runs[run[h]!]! : subs[h]! });
   if (rank) {
     const of = (c: Conversation) => rank.get(c.id) ?? Infinity;
     const best = new Map(list.map((t) => [t, t.kids.reduce((r, k) => Math.min(r, of(k)), t.ghost ? Infinity : of(t.head))]));
@@ -152,7 +153,7 @@ export function toRow(c: Conversation, epoch: number, offset: number, why = '', 
     viaName: harnessName(c.harness),
     by: c.vendor,
     ore: c.ore,
-    turns: `${c.turns} ${c.turns === 1 ? 'turn' : 'turns'}`,
+    turns: plural(c.turns, 'turn'),
     tokens: compact(c.tokens),
     cost: c.cost === null ? '' : dollars(c.cost),
     tags: [...c.tags],
@@ -163,7 +164,7 @@ export function toRow(c: Conversation, epoch: number, offset: number, why = '', 
     run: false,
     sum: false,
     child: false,
-    ghost: false,
+    ghost: '',
     agent: '',
     failed: 0,
     parentAt: -1,
@@ -175,21 +176,21 @@ export function toRow(c: Conversation, epoch: number, offset: number, why = '', 
   };
 }
 
-const plural = (n: number, one: string) => `${n} ${n === 1 ? one : `${one}s`}`;
 
 /** A thread's own row: its figures are the whole thread's while it is folded. */
 function headRow(t: Thread, open: boolean, list: Listing): Row {
   const { epoch, offset, scoreOf } = list;
   if (t.kids.length === 0) return toRow(t.head, epoch, offset, scoreOf(t.head));
   const swarm = t.run ? t.kids.length + 1 : t.kids.length, of = t.of;
-  const count = `${of === swarm ? '' : `${swarm} of `}${plural(of, t.run ? 'conversation' : 'sub-agent')}${t.run ? ' begun alike' : ''}`;
+  const some = of === swarm ? '' : `${group(swarm)} of `;
+  const count = t.run ? `${some === '' ? 'A' : `${some}a`} batch of ${plural(of, 'conversation')}` : `${some}${plural(of, 'sub-agent')}`;
   const head = toRow(t.head, epoch, offset, t.ghost ? '' : scoreOf(t.head), {
     fold: t.ghost ? '' : open ? 'open' : 'closed',
     swarm,
     swarmOf: of,
     run: t.run,
-    ghost: t.ghost,
-    said: t.ghost ? `Held back by a mesh; ${count} kept` : `${count}, ${open ? 'unfolded' : 'folded'}`,
+    ghost: !t.ghost ? '' : t.aside ? 'set aside' : 'held back',
+    said: t.ghost ? `${t.aside ? 'Set aside' : 'Held back by a filter'}; ${count} kept` : `${count}, ${open ? 'unfolded' : 'folded'}`,
   });
   if (!t.ghost && !open) {
     const group = [t.head, ...t.kids], priced = group.filter((c) => c.cost !== null);
@@ -202,7 +203,7 @@ function headRow(t: Thread, open: boolean, list: Listing): Row {
 
 function kidRow(t: Thread, k: number, parentAt: number, { epoch, offset, scoreOf }: Listing): Row {
   const c = t.kids[k]!;
-  if (t.run) return toRow(c, epoch, offset, scoreOf(c), { child: true, run: true, parentAt, said: `${k + 2} of ${t.kids.length + 1} begun alike` });
+  if (t.run) return toRow(c, epoch, offset, scoreOf(c), { child: true, run: true, parentAt, said: `${group(k + 2)} of ${group(t.kids.length + 1)} in this batch` });
   const { task, title } = sentAs(c);
   return toRow(c, epoch, offset, scoreOf(c), { child: true, task, opening: title, agent: c.agent, failed: c.errors, parentAt, said: `Sub-agent of ${calledOf(t.head).slice(0, 60)}` });
 }

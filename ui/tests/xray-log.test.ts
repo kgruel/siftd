@@ -113,7 +113,7 @@ test('TIME is a log scale from 1 s to 1 h; the cost scale is the conversation\'s
   expect([0.4, 1, 1.2, 3, 7.7, 125.95, 0].map(niceCeil)).toEqual([0.5, 1, 2, 5, 10, 200, 1]);
 });
 
-test('a missing number draws nothing: an unpriced conversation has no cost curve and says so; one billed by session says SESSION', () => {
+test('a missing number draws nothing: an unpriced conversation has no cost curve and says so; one whose harness says only its total says so', () => {
   const priced = xrayOf(conv([{}, {}, {}]), 348, 600);
   expect(priced.cost.said).toBe('');
   expect(priced.cost.solid).not.toBe('');
@@ -121,8 +121,8 @@ test('a missing number draws nothing: an unpriced conversation has no cost curve
   const unpriced = xrayOf(conv([{ cost: null }, { cost: null }]), 348, 600);
   expect([unpriced.cost.said, unpriced.cost.solid, unpriced.cost.lo, unpriced.cost.hi]).toEqual(['UNPRICED', '', '', '']);
   const session = xrayOf(conv([{}, {}], 'session'), 348, 600);
-  expect([session.costBasis, session.cost.said, session.cost.solid]).toEqual(['session', 'SESSION', '']);
-  expect(session.read[0]!.cost).toBe('session');
+  expect([session.costBasis, session.cost.said, session.cost.solid]).toEqual(['session', 'TOTAL ONLY', '']);
+  expect(session.read[0]!.cost).toBe('total only');
   const gap = xrayOf(conv([{}, { cost: null }, {}]), 348, 600);
   expect(gap.cost.solid.match(/M/g)!.length).toBe(2);
   expect(gap.read[1]!.cost).toBe('$–');

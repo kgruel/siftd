@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { emptyAtlas, latestAtlas, loadAtlas, pointsOf, seedAtlas, squareOf, toAtlas, toSheet } from '../lib/atlas/data';
 import { atlasLens, atlasProbe, placesOf, sayOf, sheetView } from '../lib/atlas/sources';
 import { atlasSurfaces, drawAtlas } from '../lib/atlas';
-import { blankTargets } from '../lib/field/store';
+import { blankTargets, HELD } from '../lib/field/store';
 import { configure, seedCorpus } from '../lib/corpus';
 import { ATLAS_WIRE as WIRE, shapeFields } from './fixtures';
 
@@ -54,20 +54,20 @@ test('the sheet says what to do when there is nothing on it, and nothing when th
   expect(sayOf('ready', '')).toEqual({ said: '', run: '' });
   expect(sayOf('', '')).toEqual({ said: '', run: '' });
   // The server's hint is shown as it was sent, a command or a sentence; "run" is the UI's own, for no hint.
-  expect(sayOf('no_index', 'siftd rebuild')).toEqual({ said: 'Nothing is surveyed:', run: 'siftd rebuild' });
-  expect(sayOf('no_index', "configure embed.backend and run 'siftd rebuild'")).toEqual({ said: 'Nothing is surveyed:', run: "configure embed.backend and run 'siftd rebuild'" });
+  expect(sayOf('no_index', 'siftd rebuild')).toEqual({ said: 'There is no map yet:', run: 'siftd rebuild' });
+  expect(sayOf('no_index', "configure embed.backend and run 'siftd rebuild'")).toEqual({ said: 'There is no map yet:', run: "configure embed.backend and run 'siftd rebuild'" });
   expect(sayOf('needs_rebuild', 'siftd rebuild')).toEqual({ said: 'The index is out of date:', run: 'siftd rebuild' });
-  expect(sayOf('missing', '')).toEqual({ said: 'Nothing is surveyed: run', run: 'siftd rebuild' });
+  expect(sayOf('missing', '')).toEqual({ said: 'There is no map yet: run', run: 'siftd rebuild' });
   expect(sayOf('needs_rebuild', '')).toEqual({ said: 'The index is out of date: run', run: 'siftd rebuild' });
-  expect(sayOf('empty', ' ')).toEqual({ said: 'The index holds nothing yet: run', run: 'siftd rebuild' });
-  expect(sayOf('building', '')).toEqual({ said: 'The survey is being drawn; the sheet asks again every few seconds.', run: '' });
+  expect(sayOf('empty', ' ')).toEqual({ said: 'The index is empty: run', run: 'siftd rebuild' });
+  expect(sayOf('building', '')).toEqual({ said: 'The map is being drawn; this page asks again every few seconds.', run: '' });
 });
 
 test('a place counts what the sift keeps there and what that cost, ranked by it; before the field answers, all of it', () => {
   const a = toAtlas(WIRE, 1);
   const t = blankTargets(5);
   (t as { ids: readonly string[] }).ids = ['b1', 'a1', 'a2', 'a3', 'x'];
-  t.bay.set([-1, 0, -1, 0, -1]);
+  t.f.set([0, HELD, 0, HELD, 0]);
   t.cost.set([NaN, 3, 2.5, 1, 9]);
   expect([...pointsOf(a, t.ids)]).toEqual([3, 0, 1, 2, -1]);
   const places = placesOf(a, t);
@@ -87,7 +87,7 @@ test('the view answers exactly its shape, ready or not, with a claim or without'
   exactly(viewOf(toAtlas(WIRE, 3), '0,0,0,1000,1000,1000'), 'AtlasView', 'claimed');
   const v = viewOf(toAtlas(WIRE, 2));
   expect([v.seq, v.status, v.points, v.unplaced, v.places.length, v.neighboursKept]).toEqual([2, 'ready', 6, 1, 2, 0.61]);
-  expect([v.datum, v.kept10]).toEqual(['KNN-FORCE OF 384 DIMS', '61% OF 10 NEAREST KEPT']);
+  expect(v.flat).toBe('OF THE 10 NEAREST, 61% STAY NEAR');
   exactly(await atlasLens([0, 0, 500, 500, 1, 2, 0, 0, 1000, 700, ''] as never, undefined as never, undefined as never, undefined as never), 'Lens', 'lens');
   seedCorpus(null);
   exactly(atlasProbe([0] as never, undefined as never, undefined as never, undefined as never), 'AtlasProbe', 'probe');

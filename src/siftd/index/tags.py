@@ -85,6 +85,11 @@ def fold_tag_events(
     return fold_annotations(events), effective_tags_by_session(events)
 
 
+def person_tagged(events: Sequence[AnnotationEvent]) -> frozenset[str]:
+    """The sessions, by canonical ref, that a person's own tag is on: indexed whatever is in them."""
+    return frozenset(effective_tags_by_session(events))
+
+
 def compute_desired_tags(
     sessions: Mapping[str, SessionTagTarget],
     *,

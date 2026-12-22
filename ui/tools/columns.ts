@@ -13,7 +13,10 @@ export function encodeRows(rows: readonly unknown[]): string {
 }
 
 /** Every `visible` value: what a columns answer holds. */
-export const EVERY_VISIBLE = ['opening', 'harness', 'lineage', 'timing', 'economy'];
+export const EVERY_VISIBLE = ['opening', 'harness', 'remote', 'lineage', 'timing', 'economy'];
+
+/** What siftd calls the project of a stand-in's folder: each is a project's own. */
+export const projectOf = (folder: string): string => folder.slice(folder.lastIndexOf('/') + 1);
 
 const kept = new Map<string, Response>();
 

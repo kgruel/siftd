@@ -117,7 +117,10 @@ component PanMark
 fn fromSlash(tail: string): string = tail.includes("/") ? tail.slice(tail.indexOf("/")) : tail
 fn whySaid(why: string): string = why.startsWith("/") and why.length > 19 ? `…${fromSlash(why.slice(why.length - 18))}` : why
 
-fn grouped(n: number): string = n < 10000 ? `${n}` : n < 1000000 ? `${floor(n / 1000)},${n % 1000 < 10 ? "00" : n % 1000 < 100 ? "0" : ""}${n % 1000}` : `${n}`
+// A count, grouped by thousands (lib/format.ts `group`).
+fn grouped(n: number): string = formatNumber(n, "decimal")
+// The filter that keeps those with this tag and no other: lib/mesh.ts `exactly`, for a tag.
+fn tagToken(name: string): string = `tag:=${name.split("%").join("%25").split("|").join("%7C")}`
 fn monoW(s: string, px: number): number = ceil(s.length * 0.65 * px)
 fn plural(n: number, one: string, many: string): string = `${grouped(n)} ${n == 1 ? one : many}`
 
@@ -387,7 +390,7 @@ component RowLine
                 line-height=(level == "slabs" ? 1.22 : level == "rows" ? "18px" : 1.3)
                 letter-spacing=(level == "slabs" ? "-0.01em" : level == "tall" ? "-0.005em" : "0")
                 font-weight=500
-                font-style=(rowName(r) == "" or r.ghost ? "italic" : "normal") color=(r.ghost ? "ink.mute" : rowName(r) == "" ? "ink.soft" : "ink")
+                font-style=(rowName(r) == "" or r.ghost != "" ? "italic" : "normal") color=(r.ghost != "" ? "ink.mute" : rowName(r) == "" ? "ink.soft" : "ink")
                 overflow="hidden" text-overflow="ellipsis" min-width=0
                 line-clamp=(level == "rows" or level == "rail" ? 1 : level == "slabs" ? 3 : 2)
                 text (rowName(r) == "" ? r.workspace : rowName(r))
@@ -398,9 +401,9 @@ component RowLine
             if r.failed > 0
               Notched(n=r.failed)
             if r.swarm > 0
-              text `${r.run ? "×" : "◆"}${r.swarm}${r.swarmOf != r.swarm ? `/${r.swarmOf}` : ""}` class=Fact flex="none" color=(r.ghost ? "ink.mute" : "ink.soft") title=r.said testId=`swarm-${r.id}`
-            if r.ghost
-              text "held" class=Stamp flex="none" testId=`ghost-${r.id}`
+              text `${r.run ? "×" : "◆"}${r.swarm}${r.swarmOf != r.swarm ? `/${r.swarmOf}` : ""}` class=Fact flex="none" color=(r.ghost != "" ? "ink.mute" : "ink.soft") title=r.said testId=`swarm-${r.id}`
+            if r.ghost != ""
+              text r.ghost class=Stamp flex="none" testId=`ghost-${r.id}`
             if level == "rows"
               for tag in r.tags key=tag
                 text tag class=Tag flex="none" padding="1px 4px" border="1px solid var(--ink.faint)" border-radius=2 max-width="12rem" white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
@@ -503,10 +506,8 @@ component LoupeCard
       class=Slab background-color="raised" border="1.5px solid var(--kept)" border-radius=3 padding="12px 14px" overflow="hidden"
       animation=(still ? "none" : `${lens.fresh % 2 == 0 ? "appear" : "appearAgain"} 120ms cubic-bezier(0.23, 1, 0.32, 1) both`)
       row align-items="center" gap=5 height=lens.eh flex="none" white-space="nowrap" min-width=0
-        text "loupe" class=Stamp color="kept.ink" flex="none"
-        text "·" class=Fact font-size=9 line-height="10px" color="kept.ink" flex="none" width=6 text-align="center" display=(lens.viaName != "" ? "block" : "none")
         text lens.viaName class=Stamp color="kept.ink" flex="none" display=(lens.viaName != "" ? "block" : "none")
-        text "·" class=Fact font-size=9 line-height="10px" color="kept.ink" flex="none" width=6 text-align="center" display=(lens.model != "" ? "block" : "none")
+        text "·" class=Fact font-size=9 line-height="10px" color="kept.ink" flex="none" width=6 text-align="center" display=(lens.viaName != "" and lens.model != "" ? "block" : "none")
         row align-items="center" gap=4 flex="none" display=(lens.model != "" ? "flex" : "none")
           row color=lens.ore flex="none"
             Mark(name=lens.by, size=10)

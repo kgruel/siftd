@@ -48,7 +48,7 @@ from dataclasses import dataclass, field, replace
 from datetime import datetime
 from itertools import islice
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from harnesslog import Assembler, AssemblyError, DecodeError, Follower, Harness, Line, SessionKey, SideCache, discover
 from harnesslog.decoders import HARNESSES
@@ -137,6 +137,8 @@ class LiveRow:
     #: The first :data:`OPENING_TEXTS` texts of its prompts as the log has them, each cut to :data:`OPENING_CHARS`: a
     #: harness often speaks before the person does, and which of them names the session is not for a board to say.
     texts: tuple[str, ...] = ()
+    #: The same of the texts its harness did not say anybody typed: a script's prompt, or the harness's own.
+    asides: tuple[str, ...] = ()
     started_at: str | None = None
     turns: int = 0
     tokens: int = 0
@@ -190,11 +192,11 @@ def _tell(value: Any, depth: int = 0) -> str:
     return ""
 
 
-def _texts(blocks: Iterable[ContentBlock]) -> Iterator[str]:
-    """The visible texts among ``blocks``."""
+def _texts(blocks: Iterable[ContentBlock], kind: Literal["text", "meta_text"] = "text") -> Iterator[str]:
+    """The visible texts among ``blocks``; or those nobody is said to have typed (``meta_text``)."""
     for block in blocks:
-        text = block.content.get("text") if isinstance(block.content, dict) else block.content
-        if block.block_type == "text" and isinstance(text, str) and text.strip():
+        text = block.content.get(kind) if isinstance(block.content, dict) else block.content
+        if block.block_type == kind and isinstance(text, str) and text.strip():
             yield text
 
 
@@ -246,6 +248,7 @@ class _Fold:
         self.models: Counter[str] = Counter()
         self.said = ""
         self.texts: list[str] = []
+        self.asides: list[str] = []
         self.replies = 0
         self.first_at: str | None = None
         self.last_at: str | None = None
@@ -348,13 +351,15 @@ class _Fold:
         ):
             self._end()
 
-    def _opens(self, texts: Iterable[str]) -> None:
-        self.texts.extend(t[:OPENING_CHARS] for t in islice(texts, OPENING_TEXTS - len(self.texts)))
+    def _opens(self, blocks: Iterable[ContentBlock]) -> None:
+        given = list(blocks)
+        for held, texts in ((self.texts, _texts(given)), (self.asides, _texts(given, "meta_text"))):
+            held.extend(t[:OPENING_CHARS] for t in islice(texts, OPENING_TEXTS - len(held)))
 
     def _prompt(self, rec: PromptRec, line: Line | None) -> None:
         text = _text(rec.content)
         self.prompts += 1
-        self._opens(_texts(rec.content))
+        self._opens(rec.content)
         if self.harness.name == "claude_code":
             self.headless = _object(line).get("entrypoint") == "sdk-cli"
         if self.harness.name == "claude_code" and text.startswith(_COMPACTED):
@@ -405,7 +410,8 @@ class _Fold:
                 content = str(_object(line).get("content") or "")
                 if sent := _SENT_BY.search(content[: OPENING_CHARS * 2]):
                     self.parent = f"{self.harness.name}::{sent.group(1)}"
-                    self._opens([content[sent.end() :].removesuffix("</SYSTEM_MESSAGE>").strip()])
+                    text = content[sent.end() :].removesuffix("</SYSTEM_MESSAGE>").strip()
+                    self._opens([ContentBlock("text", {"text": text})])
             self._open()
 
     def _weigh(self, given: int | None, out: int | None, details: Mapping[str, int]) -> int:
@@ -426,7 +432,7 @@ class _Fold:
         fold.first_at, fold.last_at = conv.started_at, conv.ended_at or conv.started_at
         fold.parent = next((ln.parent for ln in conv.lineage if ln.kind in CONTAINMENT_KINDS), None)
         fold.prompts, fold.preamble = len(conv.prompts), bool(conv.preamble)
-        fold._opens(t for p in conv.prompts for t in _texts(p.content))
+        fold._opens(b for p in conv.prompts for b in p.content)
         fold.turn_at = conv.prompts[-1].timestamp if conv.prompts else conv.started_at
         for resp in (*conv.preamble, *(r for p in conv.prompts for r in p.responses)):
             fold.replies += 1
@@ -476,6 +482,7 @@ class _Fold:
             branch=self.branch,
             attributes=dict(self.attributes),
             texts=tuple(self.texts),
+            asides=tuple(self.asides),
             started_at=self.first_at,
             turns=self.turns,
             tokens=self.tokens,

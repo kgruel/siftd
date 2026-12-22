@@ -1,12 +1,11 @@
 import { expect, test } from 'bun:test';
-import { headline, inWords, ledger, lend, mixLedger, percent, tableOfKinds, weigh, type Part, type Usage } from '../lib/economy';
+import { ledger, lend, weigh, type Usage } from '../lib/economy';
 
 const usage = (over: Partial<Usage> = {}): Usage => ({
   input: 0, cacheRead: 0, cacheWrite5m: 0, cacheWrite1h: 0, cacheWriteOther: 0, output: 0, reasoning: 0,
   cost: null, costUncached: null, costCacheRead: null, costCacheWrite: null, costOutput: null, dividend: null,
   ...over,
 });
-const text = (parts: Part[]) => parts.map((p) => p.text).join('');
 
 const priced = usage({
   input: 1000, cacheRead: 800, cacheWrite5m: 100, cacheWrite1h: 50, output: 200, reasoning: 50,
@@ -34,7 +33,6 @@ test('uncached is never negative', () => {
 });
 
 test('a mixed set never prices the unpriced part', () => {
-  expect(mixed.pricedConversations).toBe(1);
   expect(mixed.pricedTokens).toBe(1200);
   expect(mixed.pricedShare).toBeCloseTo(1200 / 1800);
   expect(mixed.unpriced).toEqual({ conversations: 1, tokens: 600 });
@@ -57,7 +55,6 @@ test('nothing priced: every dollar is null, never 0', () => {
   expect(e.full).toBeNull();
   expect(e.pricedShare).toBe(0);
   expect(e.kinds.every((k) => k.dollars === null && k.dollarShare === null)).toBe(true);
-  expect(tableOfKinds(e).every((r) => r.dollarsText === '–')).toBe(true);
 });
 
 test('known dividends add up across priced conversations with a missing dividend', () => {
@@ -69,55 +66,6 @@ test('known dividends add up across priced conversations with a missing dividend
   expect(e.paid).toBe(6);
   expect(e.dividend).toBe(5);
   expect(e.full).toBe(11);
-});
-
-test('tableOfKinds', () => {
-  const rows = tableOfKinds(mixed);
-  expect(rows).toHaveLength(6);
-  expect(rows[0]).toMatchObject({ key: 'cacheRead', label: 'Cache read', tokens: 1200, tokensText: '1.2k', shareText: '66.7%', dollarsText: '$0.80' });
-  expect(rows[5]!.key).toBe('output');
-});
-
-test('number words and percents', () => {
-  expect(inWords(6_310_000_000)).toBe('6.31 billion');
-  expect(inWords(36_318_336)).toBe('36.3 million');
-  expect(inWords(412_000_000)).toBe('412 million');
-  expect(inWords(48_210)).toBe('48,210');
-  expect(inWords(999_600_000)).toBe('1.00 billion');
-  expect(percent(0.975)).toBe('97.5%');
-  expect(percent(0.98)).toBe('98%');
-  expect(percent(1)).toBe('100%');
-});
-
-const headlines: [string, Usage[], string][] = [
-  ['the canonical sentence', [usage({
-    input: 6_310_000_000, cacheRead: 6_152_250_000, output: 88_400_000, cost: 2938, dividend: 24_410.4,
-  })],
-  'Of 6.31 billion input tokens, 97.5% were served again from cache. At full price the pan would have cost $27,348. It cost $2,938. Caching kept $24,410.'],
-  ['nothing priced', [usage({ input: 6_310_000_000, cacheRead: 6_152_250_000, output: 88_400_000 })],
-  'Of 6.31 billion input tokens, 97.5% were served again from cache. No price is known for any of it, so no dollars are weighed.'],
-  ['no cache at all', [usage({ input: 1_200_000, output: 5000, cost: 12.5, dividend: 0 })],
-  'Of 1.2 million input tokens, none were served from cache. The pan cost $12.50.'],
-  ['under half priced', [
-    usage({ input: 40, cacheRead: 30, output: 1, cost: 1, dividend: 0.5 }),
-    usage({ input: 59 }),
-  ],
-  'Of 99 input tokens, 30.3% were served again from cache. At full price the pan would have cost $1.50. It cost $1.00. Caching kept $0.50. Dollars cover only 41% of the tokens.'],
-  ['a negative dividend', [usage({ input: 1000, cacheRead: 100, cacheWrite5m: 800, cost: 10, dividend: -2 })],
-  'Of 1,000 input tokens, 10% were served again from cache. At full price the pan would have cost $8.00. It cost $10.00. Caching cost $2.00 more than it saved.'],
-  ['an empty pan', [], 'Nothing in the pan to weigh.'],
-  ['no input recorded', [usage({ output: 50 })], 'No input tokens were recorded. No price is known for any of it, so no dollars are weighed.'],
-];
-test.each(headlines)('headline: %s', (_name, usages, expected) => {
-  expect(text(headline(weigh(usages)))).toBe(expected);
-});
-
-test('headline roles: the dividend alone is kept', () => {
-  const parts = headline(weigh([headlines[0]![1][0]!]));
-  expect(parts.filter((p) => p.role === 'kept').map((p) => p.text)).toEqual(['$24,410']);
-  expect(parts.filter((p) => p.role === 'figure').map((p) => p.text)).toEqual(['6.31 billion', '97.5%', '$27,348', '$2,938']);
-  const negative = headline(weigh(headlines[4]![1] as Usage[]));
-  expect(negative.some((p) => p.role === 'kept')).toBe(false);
 });
 
 test('lend gives small values the minimum, taken from the largest', () => {
@@ -208,16 +156,4 @@ test('ledger: nothing unpriced has no gap and no stub', () => {
   expect(L.gap).toBe(0);
   expect(L.stub.w).toBe(0);
   expect(sumW(L.kinds.map((k) => k.tokens))).toBeCloseTo(400);
-});
-
-test('mixLedger interpolates and ends where it is told', () => {
-  const a = ledger(mixed, 600);
-  const b = ledger(weigh([priced]), 600);
-  expect(mixLedger(a, b, 0)).toEqual(a);
-  expect(mixLedger(a, b, 1)).toEqual(b);
-  expect(mixLedger(a, a, 0.3)).toEqual(a);
-  const m = mixLedger(a, b, 0.5);
-  expect(m.kinds.map((k) => k.key)).toEqual(a.kinds.map((k) => k.key));
-  expect(m.kinds[0]!.tokens.w).toBeCloseTo((a.kinds[0]!.tokens.w + b.kinds[0]!.tokens.w) / 2);
-  expect(m.stub.w).toBeCloseTo(a.stub.w / 2);
 });

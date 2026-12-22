@@ -9,7 +9,7 @@ write into `ui/`.
 | `check-wire.ts` | asks a running server whether it answers what the UI reads |
 | `sample.mjs` | measures motion, frames and a pointer move |
 | `shot.mjs` | takes a picture of a page, after some actions |
-| `card.mjs` | saves the certificate as a PNG |
+| `card.mjs` | saves the assay's card as a PNG |
 | `gen-sounds.ts`, `gen-marks.ts` | write `assets/sounds/`, and `marks.contract` from `lib/marks.ts` and `assets/marks/` |
 | `columns.ts`, `standin-*.ts` | what the stand-ins and the tests share |
 
@@ -29,7 +29,7 @@ Content-Security-Policy of `siftd serve --ui`. Unknown paths outside the API ans
 `/c/<id>` can be opened. It has no running sessions. `ui/server.ts` is the small one, for the
 journeys.
 
-- `standin-atlas.ts`: `/api/v1/atlas` and `/conversations/:id/related`. One island a workspace,
+- `standin-atlas.ts`: `/api/v1/atlas` and `/conversations/:id/related`. One island a project,
   places named from the conversations' own titles; the same bytes for a seed. `--no-index` makes
   both answer `no_index`.
 - `standin-detail.ts`: a conversation as the real route sends it, its events, `/files`,
@@ -62,7 +62,7 @@ check for a real siftd. Exit 0 all held, 1 a check failed, 2 no answer.
 ```sh
 bun ui/tools/sample.mjs --url http://127.0.0.1:8794/ --watch '[data-testid="tower"] > div' --do 'type:field:sqlite'
 bun ui/tools/sample.mjs --url http://127.0.0.1:8794/ --canvas --do 'type:field:sqlite' --do 'key:Enter'          # a commit
-bun ui/tools/sample.mjs --url 'http://127.0.0.1:8794/?m=sqlite' --canvas --do 'click:mesh-1-lift'                # a lift
+bun ui/tools/sample.mjs --url 'http://127.0.0.1:8794/?m=sqlite' --canvas --do 'click:mesh-1-lift'                # a filter removed
 bun ui/tools/sample.mjs --url http://127.0.0.1:8794/ --canvas --do 'click:arrange-plate'                         # an arrangement
 bun ui/tools/sample.mjs --url http://127.0.0.1:8794/ --canvas --do 'drag:500:262:1000:262:900'                   # a brush
 bun ui/tools/sample.mjs --url http://127.0.0.1:8794/ --pointer-cost [--max-ms 4]                                 # one hover move
@@ -112,13 +112,13 @@ bun ui/tools/shot.mjs --url 'http://127.0.0.1:8794/?m=sqlite' --out pan.png [--d
 
 It takes the actions of `sample.mjs` but `drag`, and prints the page's errors.
 
-## card.mjs: the certificate as a PNG
+## card.mjs: the assay's card as a PNG
 
 ```sh
 bun ui/tools/card.mjs --url http://127.0.0.1:8794 [--m 'ws:siftd|7d'] [--theme night] [--names] --out card.png
 ```
 
-Exact cannot save a canvas from the page, so the certificate has an address of its own,
+Exact cannot save a canvas from the page, so the card has an address of its own,
 `/assay/card?m=…&theme=day|night&names=0|1`, drawn on one 1200 by 675 canvas by the code of the
 assay page, and this photographs it at 2x. A canvas draws with whatever face is loaded when it
 draws, so the script loads every face first and has the card drawn afresh before it saves. It

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import json
+from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
 from collections.abc import Set as AbstractSet
 from dataclasses import dataclass
@@ -14,7 +15,7 @@ from siftd.ids import canonical_sid, session_ref
 from siftd.index.folds import FoldedSession
 from siftd.index.stamp import canonical_json
 
-INC_STATE_KEYS = ("derived", "legacy_derived", "legacy_tags", "sources", "ws_remotes")
+INC_STATE_KEYS = ("derived", "legacy_derived", "legacy_tags", "sources", "unsaid", "ws_remotes")
 
 
 @dataclass(frozen=True, slots=True)
@@ -46,6 +47,25 @@ class ErasureExpansion:
     erased_sources: frozenset[str]
     erased_refs: frozenset[str]
     newly_erased_peer_refs: frozenset[str]
+
+
+@dataclass(frozen=True, slots=True)
+class Unsaid:
+    """A conversation with nothing in it, as ``inc_state`` keeps it by canonical ref for the next ingest."""
+
+    why: str  # _rules.nothing_said
+    legacy: bool  # siftd.db has it too: its aliases and owners come back with it, which only a rebuild reads
+    kept: bool  # a person's tag was on it, so it is indexed
+
+
+def decode_unsaid(raw: Mapping[str, Sequence[Any]]) -> dict[str, Unsaid]:
+    """Decode the ``unsaid`` record of ``inc_state``."""
+    return {str(ref): Unsaid(str(why), bool(legacy), bool(kept)) for ref, (why, legacy, kept) in raw.items()}
+
+
+def count_unsaid(unsaid: Mapping[str, Unsaid]) -> dict[str, int]:
+    """How many conversations are not indexed, by why."""
+    return dict(sorted(Counter(u.why for u in unsaid.values() if not u.kept).items()))
 
 
 def _rank_tuple(rank: SessionRank) -> tuple[int, int, str, str, str]:
@@ -150,6 +170,7 @@ def encode_inc_state(
     derived: Mapping[str, Iterable[str]],
     legacy_derived: Mapping[str, Iterable[str]],
     legacy_tags: Sequence[Sequence[str]],
+    unsaid: Mapping[str, Unsaid],
 ) -> str:
     """Serialize incremental bookkeeping deterministically for ``index_meta.inc_state``."""
     return canonical_json(
@@ -158,6 +179,7 @@ def encode_inc_state(
             "legacy_derived": {str(sid): sorted(set(tags)) for sid, tags in legacy_derived.items() if tags},
             "legacy_tags": sorted([str(x) for x in row] for row in legacy_tags),
             "sources": dict(sources),
+            "unsaid": {ref: [u.why, int(u.legacy), int(u.kept)] for ref, u in unsaid.items()},
             "ws_remotes": {str(wid): [str(v[0]), str(v[1])] for wid, v in ws_remotes.items()},
         }
     )
@@ -177,7 +199,7 @@ def parse_inc_state(raw: str | None) -> dict[str, Any] | None:
         return None
     if not isinstance(obj["derived"], dict) or not isinstance(obj["legacy_derived"], dict):
         return None
-    if not isinstance(obj["legacy_tags"], list):
+    if not isinstance(obj["legacy_tags"], list) or not isinstance(obj["unsaid"], dict):
         return None
     return obj
 

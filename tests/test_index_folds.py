@@ -56,7 +56,10 @@ from siftd.index._rules import (
     OPENING_WINDOW,
     SHELL_TAG_PREFIX,
     SHELL_TOOL,
+    SUGGESTION_TAG,
     TITLE_CHARS,
+    UNANSWERED_TAG,
+    WARMUP_TAG,
     canonical_tool_name,
     categorize_shell_command,
     conversation_title,
@@ -68,6 +71,7 @@ from siftd.index._rules import (
     extract_tool_result,
     extract_tool_use_id,
     format_utc_z,
+    heard,
     is_derivative_tool_call,
     opening_of,
     parse_date_bound,
@@ -84,8 +88,11 @@ from siftd.index.changes import (
     INC_STATE_KEYS,
     SessionRank,
     SourceEntry,
+    Unsaid,
     candidate_beats,
+    count_unsaid,
     decode_source_entry,
+    decode_unsaid,
     diff_source_fingerprints,
     effective_owners,
     encode_inc_state,
@@ -146,6 +153,7 @@ from siftd.index.workspaces import (
     SessionWorkspaceFact,
     aggregate_workspace,
     is_remote_provider_lost,
+    project_names,
     refresh_workspace_remote,
     select_remote_provider,
     session_time_bounds,
@@ -302,6 +310,161 @@ def test_opening_cleaner_and_rules() -> None:
     assert extract_file_path({"path": "relative.py"}, workspace_path=None) is None
 
 
+# How Claude Code asks for a guess at the next prompt, in its two wordings, each cut in the middle.
+_GUESS = "[SUGGESTION MODE: Suggest what the user might type.] FIRST: Look. Reply with ONLY the suggestion, {}."
+_GUESSES = (
+    _GUESS.format("no quotes or explanation"),
+    "[SUGGESTION MODE] TASK: Find a next step, or nothing. Output ONLY the suggestion, or nothing.",
+)
+_OWN = {"Warmup": WARMUP_TAG, **dict.fromkeys(_GUESSES, SUGGESTION_TAG)}
+# One text of a prompt, who speaks in it, and what they say. A harness may wrap any of them.
+_SPOKEN = (
+    ("Fix the lock", "words", "Fix the lock"),
+    ("Mention the warmup, then Warmup", "words", "Mention the warmup, then Warmup"),
+    ("Warmup", "words", "Warmup"),
+    ('{"file": "a.md"}', "words", '{"file": "a.md"}'),
+    ("/Users/ada/shots/one.png", "words", "/Users/ada/shots/one.png"),
+    ("Warmup the lock's cache", "words", "Warmup the lock's cache"),
+    ("<command-name>/review</command-name><command-args>PR 12</command-args>", "words", "/review PR 12"),
+    ("<bash-input>make</bash-input>", "words", "!make"),
+    ("This session is being continued from a previous", "words", "This session is being continued from a previous"),
+    ("<command-name>/clear</command-name>", "command", "/clear"),
+    ("<command-name>/model</command-name><command-args>opus</command-args>", "command", "/model opus"),
+    ("/exit", "command", "/exit"),
+    ("# AGENTS.md instructions for /x <INSTRUCTIONS> Be\nkind </INSTRUCTIONS>", "harness", ""),
+    ("<environment_context>\n<cwd>/x</cwd>\n</environment_context>", "harness", ""),
+    ("<recommended_plugins> a b", "harness", ""),
+    ("[Request interrupted by user for tool use]", "harness", ""),
+    *((guess.replace(". ", ".\n\n"), "words", guess) for guess in _GUESSES),
+    # Not the harness's request: more than it, less than it, or another wording.
+    *(
+        (s, "words", s)
+        for s in (
+            f"Fix the lock. {_GUESSES[0]}",
+            f"{_GUESSES[0]} Then fix the lock.",
+            "[SUGGESTION MODE: Suggest",
+            _GUESS.format("loud"),
+        )
+    ),
+    ("<local-command-stdout>Set</local-command-stdout>", "harness", ""),
+)
+_WRAPS = (
+    "{}",
+    "<system-reminder>Today is Tuesday</system-reminder>\n{}",
+    "{}\n<task-notification>x</task-notification>",
+)
+
+
+@given(
+    prompts=st.lists(
+        st.lists(st.tuples(st.sampled_from([*_SPOKEN, None]), st.sampled_from(_WRAPS), st.booleans()), max_size=2),
+        max_size=3,
+    ),
+    replies=st.lists(st.sampled_from(["error", "nothing", "blank", "text", "thinking", "paid"]), max_size=2),
+    call=st.sampled_from([False, False, False, True]),
+    titled=st.sampled_from([False, False, True]),
+    erased=st.sampled_from([0, 0, 2]),
+)
+@example(prompts=[[(_SPOKEN[2], "{}", False)]], replies=["text"], call=False, titled=False, erased=0)
+@example(prompts=[[(_SPOKEN[2], "{}", False)]], replies=["text"], call=True, titled=False, erased=0)
+@example(prompts=[[(_SPOKEN[-7], "{}", False)]], replies=["text"], call=True, titled=False, erased=0)
+@example(prompts=[[(_SPOKEN[-7], "{}", False)]], replies=[], call=False, titled=False, erased=0)
+@example(
+    prompts=[[(_SPOKEN[-6], "{}", False)], [(_SPOKEN[2], "{}", False)]], replies=[], call=False, titled=False, erased=0
+)
+@example(
+    prompts=[[(_SPOKEN[2], "{}", True)], [(_SPOKEN[0], "{}", False)]], replies=[], call=False, titled=False, erased=0
+)
+@settings(max_examples=200, deadline=None)
+def test_only_what_nobody_answered_is_set_aside_and_only_what_says_nothing_is_left_out(
+    prompts: list[list[tuple[tuple[str, str, str] | None, str, bool]]],
+    replies: list[str],
+    call: bool,
+    titled: bool,
+    erased: int,
+) -> None:
+    """A call ends the question; a model's reply answers a prompt, a harness's error does not; a harness's own call is
+    one whether or not it was answered, and nothing else is; none has two of the tags; a conversation is empty when
+    nobody but its harness spoke in it."""
+    blocks = [
+        [
+            ContentBlock("image", {"type": "image"})
+            if piece is None
+            else ContentBlock("meta_text", {"meta_text": wrap.format(piece[0])})
+            if meta
+            else ContentBlock("text", {"text": wrap.format(piece[0])})
+            for piece, wrap, meta in prompt
+        ]
+        for prompt in prompts
+    ]
+    said = {
+        "error": Response(timestamp="", content=[ContentBlock("text", {"text": "API Error"})], model="<synthetic>"),
+        "nothing": Response(timestamp="", content=[], model="opus"),
+        "blank": Response(timestamp="", content=[ContentBlock("text", {"text": " "})], model="opus"),
+        "text": Response(timestamp="", content=[ContentBlock("text", {"text": "Done"})], model="opus"),
+        "thinking": Response(timestamp="", content=[ContentBlock("thinking", {"thinking": "Hm"})], model="opus"),
+        "paid": Response(timestamp="", content=[], model="opus", usage=Usage(input_tokens=1, output_tokens=3)),
+    }
+    responses = [replace(said[r]) for r in replies]
+    if call:
+        responses.append(Response(timestamp="", content=[], tool_calls=[ToolCall("Read", {}, None, "success")]))
+    conv = Conversation(
+        external_id="claude_code::q",
+        harness=HarnessInfo("claude_code", "anthropic"),
+        started_at="2026-04-01T10:00:00Z",
+        prompts=[Prompt(timestamp="", content=b) for b in blocks],
+        preamble=responses,
+        attributes={"custom_title": "The lock"} if titled else {},
+    )
+    folded = fold_conversation(
+        conv, harness="claude_code", harness_source="anthropic", pricing=PricingTable([]), erased_lines=erased
+    )
+
+    pieces = [piece for prompt in prompts for piece, _, _ in prompt]
+    words = [piece[2] if piece else "a picture" for piece in pieces if piece is None or piece[1] == "words"]
+    answered = bool({"text", "thinking", "paid"} & set(replies))
+    asked = {_OWN.get(said) for said in words}
+    own = asked.pop() if len(asked) == 1 else None
+    aside = own or (UNANSWERED_TAG if words and not answered else None)
+    set_aside = {WARMUP_TAG, SUGGESTION_TAG, UNANSWERED_TAG} & set(folded.derived_tags)
+    assert set_aside == ({aside} if aside and not call else set())
+    voices = {piece[1] for piece in pieces if piece}
+    nothing = "commands" if "command" in voices else "harness" if "harness" in voices else "empty"
+    # An empty text a harness wrapped is the harness's.
+    empty = not (words or answered or call or titled)
+    assert folded.nothing_in == ("" if not empty else "erased" if erased else nothing)
+
+
+@pytest.mark.parametrize(("text", "voice", "said"), _SPOKEN)
+def test_who_speaks_in_a_prompt(text: str, voice: str, said: str) -> None:
+    for wrap in _WRAPS:
+        assert heard(wrap.format(text)) == (voice, said)
+    assert heard(" \n") == ("", "")
+
+
+def test_a_script_s_prompt_names_its_conversation_when_nobody_typed_one() -> None:
+    def opening(*blocks: ContentBlock) -> str:
+        conv = Conversation(
+            external_id="claude_code::q",
+            harness=HarnessInfo("claude_code", "anthropic"),
+            started_at="",
+            prompts=[Prompt(timestamp="", content=list(blocks))],
+        )
+        return fold_conversation(
+            conv, harness="claude_code", harness_source="anthropic", pricing=PricingTable([])
+        ).catalog["opening"]
+
+    script = ContentBlock("meta_text", {"meta_text": "Review the diff"})
+    assert opening(script) == "Review the diff"
+    assert opening(script, ContentBlock("text", {"text": "Fix the lock"})) == "Fix the lock"
+    assert opening(script, ContentBlock("text", {"text": "/clear"})) == "Review the diff"
+    # Another agent's words name nothing, but this agent was spoken to: the harness's aside is not what it is about.
+    assert opening(script, ContentBlock("text", {"text": '<teammate-message teammate_id="lead"> Go on'})) == ""
+    assert opening(ContentBlock("meta_text", {"meta_text": "<system-reminder>x</system-reminder>"})) == ""
+    # No deeper than a live session's row looks, which keeps only its first few texts: the two are called alike.
+    assert opening(*[ContentBlock("meta_text", {"meta_text": "/clear"})] * 40, script) == ""
+
+
 _NOBODY = (
     "",
     "Warmup",
@@ -351,12 +514,15 @@ _NAMES = st.sampled_from(["", "main", "claude-opus-5-5", 'a "b"', "編集"])
 _COUNT = st.integers(0, 5_000_000)
 _DOLLARS = st.none() | st.integers(0, 10**9).map(lambda micro: micro / 1e6)
 _TALLY = st.dictionaries(st.sampled_from(["shell.execute", "file.read", "編集"]), st.integers(1, 300))
+_PROJECT_OF = {"/w/siftd": "siftd", "/w/siftd/.claude/worktrees/a": "siftd", "/": "/"}
+_REMOTE_OF = {"/w/siftd": "git.example/me/siftd"}
 _ROW = st.fixed_dictionaries(
     {
         "started_at": st.integers(0, 2**41).map(
             lambda ms: f"{datetime.fromtimestamp(ms / 1000, UTC):%Y-%m-%dT%H:%M:%S}Z"
         ),
         "prompts": st.integers(0, 40),
+        "workspace": st.sampled_from([None, *_PROJECT_OF]),
         "model": st.none() | _NAMES,
         "title": _NAMES,
         "tags": st.lists(_NAMES, max_size=2),
@@ -381,7 +547,10 @@ _ROW = st.fixed_dictionaries(
 def test_columns_keep_what_the_rows_say(drawn: list[dict[str, Any]], wire: bool) -> None:
     """Read back by the plainest reader, the columns are the rows. (``ui/lib/columns.ts`` is the one that ships.)"""
     ids = [(f"s_{i:024d}" if wire else f"X{i}") for i in range(len(drawn))]
-    rows = [{"id": sid, **row} for sid, row in zip(ids, drawn, strict=True)]
+    rows = [
+        {"id": sid, "project": _PROJECT_OF.get(row["workspace"]), "git_remote": _REMOTE_OF.get(row["workspace"]), **row}
+        for sid, row in zip(ids, drawn, strict=True)
+    ]
     c = json.loads(json.dumps(encode_columns(rows)))
 
     def words(column: list[Any]) -> list[Any]:
@@ -405,6 +574,10 @@ def test_columns_keep_what_the_rows_say(drawn: list[dict[str, Any]], wire: bool)
     ) == ids
     assert words(c["title"]) == [r["title"] for r in rows]
     assert words(c["model"]) == [r["model"] for r in rows]
+    of_folder = dict(zip(c["workspace"][0], zip(c["project"], c["remote"], strict=True), strict=True))
+    assert [(f, *of_folder[f]) for f in words(c["workspace"])] == [
+        (r["workspace"], r["project"], r["git_remote"]) for r in rows
+    ]
     began = [-at for at in accumulate(c["began"])]
     assert [f"{datetime.fromtimestamp(ms / 1000, UTC):%Y-%m-%dT%H:%M:%S}Z" for ms in began] == [
         r["started_at"] for r in rows
@@ -1194,7 +1367,8 @@ def test_fold_counts_every_call_tool_tag_and_file_once(case: tuple[Conversation,
     tags = [tag for (tc, _), t in zip(calls, tools, strict=True) if (tag := shell_tag_for_call(t, tc.input))]
     assert [(r["tag"], r["call_count"]) for r in folded.tool_tags] == sorted(Counter(tags).items())
     derivative = any(is_derivative_tool_call(t, tc.input) for (tc, _), t in zip(calls, tools, strict=True))
-    assert folded.derived_tags == ((DERIVATIVE_TAG,) if derivative else ())
+    assert (DERIVATIVE_TAG in folded.derived_tags) == derivative
+    assert not (calls and {WARMUP_TAG, SUGGESTION_TAG, UNANSWERED_TAG} & set(folded.derived_tags))
 
     # A file call that names a path is one read, edit or write of it; the rest leave the files unrecorded
     touches = [
@@ -2314,7 +2488,7 @@ def test_source_fingerprint_is_order_independent_and_sensitive(
 
 def test_stamp_wire_examples() -> None:
     """Pin stamp wire constants, canonical separators, pricing None-vs-tuple order, and watermark span sort."""
-    assert FOLD_VERSION == 2
+    assert FOLD_VERSION == 3
     assert canonical_json({"b": 1, "a": 2}) == '{"a":2,"b":1}'
 
     pe_none = PriceEntry("m", "p", 1.0, None, None, None, "test", "2026-01-01")
@@ -2407,6 +2581,10 @@ def test_session_rank_is_a_strict_preorder_where_vault_beats_legacy(
     erased_flag=st.booleans(),
     derived_tags=st.lists(st.sampled_from(["a", "b", "c"]), max_size=4),
     leg_derived_tags=st.lists(st.sampled_from(["c", "d"]), max_size=3),
+    unsaid=st.dictionaries(
+        st.sampled_from(["session:claude_code/s1", "session:claude_code/s2", "session:codex_cli/s2"]),
+        st.builds(Unsaid, st.sampled_from(["empty", "commands"]), st.booleans(), st.booleans()),
+    ),
 )
 def test_source_key_and_entry_codecs_round_trip(
     dev: str,
@@ -2416,6 +2594,7 @@ def test_source_key_and_entry_codecs_round_trip(
     erased_flag: bool,
     derived_tags: list[str],
     leg_derived_tags: list[str],
+    unsaid: dict[str, Unsaid],
 ) -> None:
     """``source_key``, source entries, and ``inc_state`` round-trip canonically."""
     skey = source_key(dev, src)
@@ -2441,6 +2620,7 @@ def test_source_key_and_entry_codecs_round_trip(
         derived={"s_1": derived_tags, "s_empty": []},
         legacy_derived={"s_2": leg_derived_tags},
         legacy_tags=leg_tags,
+        unsaid=unsaid,
     )
     parsed = parse_inc_state(raw_state)
     assert parsed is not None and tuple(sorted(parsed)) == INC_STATE_KEYS
@@ -2448,6 +2628,9 @@ def test_source_key_and_entry_codecs_round_trip(
     assert parsed["legacy_derived"] == ({"s_2": sorted(set(leg_derived_tags))} if leg_derived_tags else {})
     assert parsed["ws_remotes"] == {"w_1": ["s_1", "git@host:repo"]}
     assert parsed["legacy_tags"] == sorted(leg_tags)
+    assert decode_unsaid(parsed["unsaid"]) == unsaid
+    left_out = [u.why for u in unsaid.values() if not u.kept]
+    assert count_unsaid(unsaid) == {why: left_out.count(why) for why in sorted(set(left_out))}
 
 
 @given(
@@ -3009,6 +3192,54 @@ _WS_FACT_ST = st.builds(
     started_at=_TS_ST,
     ended_at=st.one_of(st.none(), st.just(""), _TS_ST),
 )
+
+
+# A folder, its remote, and what its project is called in an archive that knows all of these.
+_FOLDERS = (
+    ("/home/ada/code/siftd", "git@host:me/siftd.git", "siftd"),
+    ("/home/ada/code/siftd-rust", "https://host/me/siftd-rust", "siftd-rust"),
+    ("/Users/ada/Code/siftd", "ssh://git.example/org/siftd/", "siftd"),  # a mirror, on another machine
+    ("/home/ada/code/siftd/.claude/worktrees/agent-1", None, "siftd"),
+    ("/home/ada/code/siftd/.claude/worktrees/agent-1/docs", None, "siftd"),
+    ("/home/ada/code/.worktrees/siftd/ui-flow", None, "siftd"),
+    ("/home/ada/code/.worktrees/siftd/ui-flow/.claude/worktrees/wf_1", None, "siftd"),
+    ("/home/ada/.subtask/workspaces/-home-ada-code-siftd--7", None, "siftd"),
+    # A folder in a repository is the repository; one with a remote of another name keeps its own.
+    ("/home/ada/code/loops/meta/notes", "git@host:org/loops.git", "loops"),
+    ("/home/ada/code/pile", "host/org/bpile", "pile"),
+    ("/home/ada/code/pile/.claude/worktrees/x", "host/org/bpile", "pile"),
+    ("/home/ada/.subtask/workspaces/-home-ada-code-pile--2/src", "host/org/bpile", "pile"),
+    # Worktrees a repository keeps in itself, and the same place beside projects.
+    ("/home/ada/code/lab", "host/org/lab", "lab"),
+    ("/home/ada/code/lab/.worktrees/spike", None, "lab"),
+    ("/home/ada/code/lab/.worktrees/fix/lock", None, "lab"),
+    ("/srv/.worktrees/portal/feature/lamp", None, "portal"),
+    ("/srv/own/.worktrees/feature/lamp", "host/org/own", "own"),
+    # Where the dashes were slashes: the archive knows the folder, or the remote says, or nobody does.
+    ("/home/ada/code/mcp/comms", None, "comms"),
+    ("/home/ada/.subtask/workspaces/-home-ada-code-mcp-comms--4", None, "comms"),
+    ("/home/ada/.subtask/workspaces/-home-ada-dots--1", "https://host/org/dotfiles/", "dotfiles"),
+    ("/home/ada/.subtask/workspaces/-home-ada-code-tbd-v2--4", None, "-home-ada-code-tbd-v2--4"),
+    ("/home/ada/code/.worktrees/spike", None, "spike"),
+    ("/home/ada/code", None, "code"),
+    ("/", None, "/"),
+)
+
+
+@given(order=st.permutations(_FOLDERS), others=st.sets(st.sampled_from(["/w/x", "/w/y/siftd", "/tmp"])))
+@settings(max_examples=60, deadline=None)
+def test_a_project_is_called_by_its_own_name(order: list[tuple[str, str | None, str]], others: set[str]) -> None:
+    """Whatever order the folders come in and whatever else the archive holds; and the name can be searched for: it is
+    in the path, or in the remote."""
+    names = project_names({**dict.fromkeys(others), **{path: remote for path, remote, _ in order}})
+    assert {path: names[path] for path, _, _ in order} == {path: name for path, _, name in order}
+    assert all(name in path or name in (remote or "") for path, remote, name in order)
+
+
+def test_a_dashed_name_that_spells_two_folders_is_neither() -> None:
+    place = "/h/.subtask/workspaces/-c-a-b--1"
+    assert project_names({place: None, "/c/a/b": None, "/c/a-b": None})[place] == "-c-a-b--1"
+    assert project_names({place: None, "/c/a-b": None})[place] == "a-b"
 
 
 @given(

@@ -1,7 +1,7 @@
 import type { Result, Sources } from '../app.contract.d.ts';
 import { conversationBase } from './reader';
 import { FAMILIES, askedIn, coreOf, coreScale, itemsOf, parseShow, weighTurn, type Bed, type Item } from './transcript';
-import { clock, compact } from './format';
+import { clock, compact, group } from './format';
 import { loadCorpus, type Conversation } from './corpus';
 import { SPAWNS, depthOf } from './lineage';
 
@@ -28,7 +28,9 @@ export const CALLS_W = FAMILY_CODES.length * LOG.cell + LOG.notch;
  *  every conversation on its scale (the header says which); a turn past it wraps. */
 export const CTX_MAX = 200_000;
 export const CTX_LONG = 1_000_000;
-/** Duration's scale: log, 1 s to 1 h. */
+/** The lane that has room for `CONTEXT` and `COST` side by side (px); a narrower one leaves the dollars on its scale to say the second. */
+export const BOTH_W = 90;
+/** Duration's scale: log, 1 s to 1 h, so a minute stands half way. */
 export const TIME_LO = 1_000;
 export const TIME_HI = 3_600_000;
 const DEFAULT_W = 348, DEFAULT_H = 600;
@@ -371,7 +373,7 @@ export function topsOf(rows: TurnMetric[], calls: TurnCalls[], costBasis: string
     if (fails[t]! <= 0) { t += 1; continue; }
     let z = t, n = 0;
     while (z < fails.length && fails[z]! > 0) { n += fails[z]!; z += 1; }
-    if (n >= 3) out.push({ kind: 'failed', name: n < 1000 ? `FAILED ${n}` : `FAIL ${n}`, turn: t, weight: TOP_WEIGHT.failed! + n / 1000 });
+    if (n >= 3) out.push({ kind: 'failed', name: n < 1000 ? `FAILED ${n}` : `FAIL ${group(n)}`, turn: t, weight: TOP_WEIGHT.failed! + n / 1000 });
     t = z;
   }
   if (costBasis !== 'session') {
@@ -422,17 +424,17 @@ const NB = ' ';
 const SEP = ` ·${NB}`;
 
 export function readOf(r: TurnMetric | undefined, c: TurnCalls | undefined, prevModels: string[], at: number, offset: number, costBasis: string): Read {
-  const families = c ? c.families.map((n, f) => (n > 0 ? `${FAMILY_WORDS[f]}${NB}${n}` : '')).filter(Boolean).join(SEP) : '';
-  const shell = (r?.tags ?? []).filter((g) => g.name.startsWith('shell:')).map((g) => `${g.name.slice(6)}${NB}${g.calls}`).join(SEP);
+  const families = c ? c.families.map((n, f) => (n > 0 ? `${FAMILY_WORDS[f]}${NB}${group(n)}` : '')).filter(Boolean).join(SEP) : '';
+  const shell = (r?.tags ?? []).filter((g) => g.name.startsWith('shell:')).map((g) => `${g.name.slice(6)}${NB}${group(g.calls)}`).join(SEP);
   const models = r?.models ?? [];
   const left = prevModels.filter((m) => !models.includes(m));
   return {
     clock: at > 0 ? clock(at, offset) : '–',
     took: r ? took(r.duration) : '–',
-    cost: costBasis === 'session' ? 'session' : r && r.cost >= 0 ? (r.cost >= 1000 ? money(r.cost) : `$${r.cost.toFixed(2)}`) : '$–',
+    cost: costBasis === 'session' ? 'total only' : r && r.cost >= 0 ? (r.cost >= 1000 ? money(r.cost) : `$${r.cost.toFixed(2)}`) : '$–',
     ctx: r && r.context >= 0 ? compact(r.context) : '–',
     calls: families === '' ? 'no calls' : families,
-    failed: c && c.failed > 0 ? `${c.failed} failed` : '',
+    failed: c && c.failed > 0 ? `${group(c.failed)} failed` : '',
     shell,
     model: models.length > 0 && models.some((m) => !prevModels.includes(m)) ? (left.length > 0 ? `${left.join(', ')} to ${models.join(', ')}` : models.join(', ')) : '',
     top: '',
@@ -440,7 +442,7 @@ export function readOf(r: TurnMetric | undefined, c: TurnCalls | undefined, prev
   };
 }
 
-const NONE_CURVE: Curve = { name: '', unit: '', lo: '', hi: '', said: '', solid: '', fill: '', wrapped: '', divisions: '', heavy: '', marks: [] };
+const NONE_CURVE: Curve = { name: '', lo: '', mid: '', hi: '', said: '', solid: '', fill: '', wrapped: '', divisions: '', heavy: '', marks: [] };
 const NONE: XRayView = {
   status: 'none', costBasis: '', rows: [], w: 0, h: 0, lanes: lanesOf(DEFAULT_W), edge: [], mid: [], fine: '', heavyGrid: '', waves: '', sittings: '', stops: [],
   calls1: '', calls2: '', calls3: '', callRules: '', notches: [], ctx: NONE_CURVE, cost: NONE_CURVE, time: NONE_CURVE, tops: [], read: [],
@@ -532,7 +534,7 @@ export function xrayOf(conv: any, w = DEFAULT_W, h = DEFAULT_H, offset = 0, link
   });
   const ctxLine = steppedCurve(ctxPasses, top, span, lanes.ctxW, H);
   const ctx: Curve = {
-    name: 'CTX', unit: 'TOK', lo: '0', hi: compact(ctxMax).replace('.0', '').toUpperCase(), said: said || (ctxPasses.every((p) => p === null) ? 'NOT RECORDED' : ''),
+    name: 'CONTEXT', lo: '0', mid: '', hi: compact(ctxMax).replace('.0', '').toUpperCase(), said: said || (ctxPasses.every((p) => p === null) ? 'NOT RECORDED' : ''),
     ...ctxLine, fill: '', divisions: divisionsOf([0.1, 0.2, 0.3, 0.4, 0.6, 0.7, 0.8, 0.9], lanes.ctxW, H), heavy: divisionsOf([0.5], lanes.ctxW, H),
   };
   const unpriced = hasMetrics && costBasis !== 'session' && metric.every((r) => !r || r.cumulative < 0);
@@ -540,14 +542,14 @@ export function xrayOf(conv: any, w = DEFAULT_W, h = DEFAULT_H, offset = 0, link
   const costMax = niceCeil(Math.max(0, ...metric.map((r) => (r ? r.cumulative : -1))));
   const costLine = costBasis === 'session' || unpriced || !hasMetrics ? { solid: '', wrapped: '', marks: [] } : steppedCurve(metric.map((r) => (r && r.cumulative >= 0 ? linear(r.cumulative, costMax) : null)), top, span, lanes.ctxW, H);
   const cost: Curve = {
-    name: 'COST', unit: 'USD', lo: '$0', hi: money(costMax), said: said || (costBasis === 'session' ? 'SESSION' : partPriced ? 'PART PRICED' : unpriced ? 'UNPRICED' : ''),
+    name: lanes.ctxW >= BOTH_W ? 'COST' : '', lo: '$0', mid: '', hi: money(costMax), said: said || (costBasis === 'session' ? 'TOTAL ONLY' : partPriced ? 'PART PRICED' : unpriced ? 'UNPRICED' : ''),
     ...costLine, fill: '', divisions: '', heavy: '',
   };
   if (cost.said !== '') { cost.lo = ''; cost.hi = ''; }
   const timeBars = barsTrack(metric.map((r) => (r && r.duration >= 0 ? logScale(r.duration) : null)), top, span, lanes.timeW, H,
     metric.map((r) => (r && r.duration >= 0 ? shortTook(r.duration) : '')));
   const time: Curve = {
-    name: 'TIME', unit: 'LOG', lo: '1S', hi: '1H', said: said || (metric.every((r) => !r || r.duration < 0) ? 'NOT MEASURED' : ''),
+    name: 'TIME', lo: '1S', mid: '1M', hi: '1H', said: said || (metric.every((r) => !r || r.duration < 0) ? 'NOT MEASURED' : ''),
     solid: timeBars.solid, wrapped: timeBars.wrapped, marks: timeBars.marks, fill: timeBars.fill,
     divisions: divisionsOf([logScale(10_000), logScale(600_000)], lanes.timeW, H), heavy: divisionsOf([logScale(60_000)], lanes.timeW, H),
   };

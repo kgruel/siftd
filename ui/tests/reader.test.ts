@@ -29,7 +29,7 @@ function setup(total = 8, over: Partial<Deps> = {}) {
       if (m) {
         if (m[1] === 'nope') throw new Error('siftd answered 404 for ' + path);
         const q = new URLSearchParams(m[2]);
-        const head = { id: m[1], workspace: '/w/siftd', model: 'claude-fable-5-2', started_at: '2026-11-20T10:00:00Z', tags: ['review'], total_tokens: 1000, cost: 1 };
+        const head = { id: m[1], workspace: '/w/siftd', project: 'siftd', model: 'claude-fable-5-2', started_at: '2026-11-20T10:00:00Z', tags: ['review'], total_tokens: 1000, cost: 1 };
         if (!q.has('anchor')) {
           expect([...q]).toEqual([['include_thinking', 'true'], ['visible', 'metrics']]);
           return { conversation: { ...head, turns: plain(total) } };
@@ -288,7 +288,7 @@ test('a way up or down is offered only to a session the page can open: the one t
   const calls = [['K0', 'a1'], ['K1', 'gone'], ['K2', undefined]].map(([id, agent]) => ({ type: 'tool_call', name: 'task.spawn', count: 1, status: 'success', input: '{}', result: '{}', tool_call_id: id, agent_id: agent }));
   const { reader } = setup(1, {
     findConversation: async (id) => all.find((c) => c.id === id),
-    getJson: async () => ({ conversation: { id: 'p1', workspace: '/w/siftd', turns: [{ timestamp: '2026-11-20T10:00:00Z', prompt: 'Go.', narrative: calls }] } }) as any,
+    getJson: async () => ({ conversation: { id: 'p1', workspace: '/w/siftd', project: 'siftd', turns: [{ timestamp: '2026-11-20T10:00:00Z', prompt: 'Go.', narrative: calls }] } }) as any,
   });
   expect(await Promise.all(all.map(async (c) => (await reader.cover([c.id, 0])).parent))).toEqual(['', 'p1', '', '']);
   await reader.transcript(['p1', 'calls', 0, 1, 0, '', '', '', 0]);
@@ -310,7 +310,7 @@ test('tag applies, removes and updates the caches', async () => {
 
 test('tag refusals are replies, never throws; empty names are not asked', async () => {
   const { reader, posts } = setup(8, { postJson: async () => { throw new Error('no matching entities found'); } });
-  expect(await reader.tag(['c1', '   ', 'apply'])).toEqual({ ok: false, error: 'A label needs a name.' });
+  expect(await reader.tag(['c1', '   ', 'apply'])).toEqual({ ok: false, error: 'A tag needs a name.' });
   expect(posts).toHaveLength(0);
   expect(await reader.tag(['zz', 'x', 'apply'])).toEqual({ ok: false, error: 'no matching entities found' });
   const miss = setup(8, { postJson: async () => ({ results: [{ tag: 'x', status: 'not_found', count: 0 }] }) as any });

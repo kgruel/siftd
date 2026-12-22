@@ -1,5 +1,5 @@
-use Time, Viewport, Page, Pour, Answered, Geo, Mesh, Share, Bin, Decade, Row, List, Hint, Typed, Sieve, Lens, Brush, FieldProbe, Landings, SoundHit, Transcript, Looked, Cover, Given, Call, Reply, Account, Assay, Aim, FloorSheet, AtlasView, AtlasProbe, XRayView, FilesView, RelatedView, SwarmView, Lane, Running from "./shapes.contract"
-use Stamp, Fact, Meta, Display, Key, Slab, KeyButton, KeySwitch, KeyPick, KeyOpen, KeyLink, KeyGlyph, KeyGlyphSwitch, KeyAim, KeyName, Glyph, Rivets, PanMark, plural, grouped, monoW, RowLine, RowList, rowCalled, KeyHeavy, LoupeCard from "./parts.contract"
+use Time, Viewport, Page, Pour, Answered, Geo, Mesh, Share, Bin, Decade, Row, List, Hint, Typed, Sieve, Lens, Brush, FieldProbe, Landings, SoundHit, Transcript, Looked, Cover, Given, Call, Reply, Account, Assay, Aim, AtlasView, AtlasProbe, XRayView, FilesView, RelatedView, SwarmView, Lane, Running from "./shapes.contract"
+use Stamp, Fact, Meta, Display, Key, Slab, KeyButton, KeySwitch, KeyPick, KeyOpen, KeyLink, KeyGlyph, KeyGlyphSwitch, KeyAim, KeyName, Glyph, Rivets, PanMark, plural, grouped, tagToken, monoW, RowLine, RowList, rowCalled, KeyHeavy, LoupeCard from "./parts.contract"
 use Mark from "./marks.contract"
 use Reader from "./reader.contract"
 use AssayPage, CardPage from "./assay.contract"
@@ -87,10 +87,11 @@ fn canonBody(b: string): string =
   b.startsWith("in:") ? `ws:${b.slice(3)}` : b.startsWith("workspace:") ? `ws:${b.slice(10)}` : b.startsWith("harness:") ? `via:${b.slice(8)}` : b.startsWith("#") and b.length > 1 ? `tag:${b.slice(1)}` : b
 
 fn aliasOf(b: string): string =
-  b == "is:agent" or b == "is:sub-agent" ? "is:subagent" : b == "has:errors" ? "has:error" : b == "has:agent" or b == "has:subagents" ? "has:agents" : b == "shell:git" ? "shell:vcs" : b
+  b == "is:agent" or b == "is:sub-agent" ? "is:subagent" : b == "has:errors" ? "has:error" : b == "has:agent" or b == "has:subagents" ? "has:agents" : b == "shell:git" ? "shell:vcs" : b == "is:set-aside" or b == "is:set aside" ? "is:aside" : b
 
+// A name asked for to the letter stays as it is.
 fn canon(token: string): string =
-  token.startsWith("-") and token.length > 1 ? `-${aliasOf(canonBody(token.slice(1).trim().toLowerCase()))}` : aliasOf(canonBody(token.trim().toLowerCase()))
+  token.includes(":=") ? token : token.startsWith("-") and token.length > 1 ? `-${aliasOf(canonBody(token.slice(1).trim().toLowerCase()))}` : aliasOf(canonBody(token.trim().toLowerCase()))
 
 fn opposite(token: string): string = token.startsWith("-") ? token.slice(1) : `-${token}`
 
@@ -142,23 +143,26 @@ fn withLines(show: string, lines: string): string = show.split(",").filter(k => 
 fn withPlace(query: string, place: string): string =
   place == "" ? query : `${query == "" ? "?" : `${query}&`}t=${place}`
 
-fn keptRoom(total: number): number = `${total}`.length * 17.63 + (total > 9999 ? floor((`${total}`.length - 1) / 3) * 5.23 : 0)
+fn keptRoom(total: number): number = `${total}`.length * 17.63 + (total > 999 ? floor((`${total}`.length - 1) / 3) * 5.23 : 0)
 fn ofLabelAlignedWidth(total: number): number = ceil(keptRoom(total) + 7 + `of ${grouped(total)}`.length * 0.65 * 11.5) - keptRoom(total) - 7
 fn troubleSaid(trouble: string): string =
   trouble == "older" ? "This siftd is older than its page. What is shown is from before. Update siftd and start it again, then ask again." : trouble == "newer" ? "This page is older than its siftd. What is shown is from before. Load the page again." : "siftd did not answer. What is shown is its last answer. Ask again."
 
-fn noRow(): Row = Row(at=-1, id="", workspace="", task="", opening="", when="", model="", via="", viaName="", by="", ore="", turns="", tokens="", cost="", tags=[], why="", fold="", swarm=0, swarmOf=0, run=false, sum=false, child=false, ghost=false, agent="", failed=0, parentAt=-1, said="", before="", hit="", after="")
+fn noRow(): Row = Row(at=-1, id="", workspace="", task="", opening="", when="", model="", via="", viaName="", by="", ore="", turns="", tokens="", cost="", tags=[], why="", fold="", swarm=0, swarmOf=0, run=false, sum=false, child=false, ghost="", agent="", failed=0, parentAt=-1, said="", before="", hit="", after="")
 fn rowSaid(r: Row): string =
   r.id == "" ? "" : `${rowCalled(r)}. ${r.viaName}, ${r.workspace}, ${r.when}.${r.said == "" ? "" : ` ${r.said}${r.said.endsWith(".") ? "" : "."}`} Return opens it.`
 
 fn hintSaid(hints: Hint[], at: number): string =
   match hints.at(at) {
-    case some(h) => `Picked: ${h.kind} ${h.value}, keeps ${h.count}. Return takes it.`,
+    case some(h) => `Picked: ${h.kind} ${h.value}, keeps ${grouped(h.count)}. Return takes it.`,
     case none => ""
   }
 
-fn said(r: Row, sel: number, kept: number, total: number, hints: number): string =
-  sel >= 0 ? rowSaid(r) : hints > 0 ? `${grouped(kept)} of ${grouped(total)} conversations kept. ${plural(hints, "suggestion", "suggestions")}: Tab picks through them, Return takes the picked one.` : `${grouped(kept)} of ${grouped(total)} conversations kept.`
+fn said(r: Row, sel: number, kept: number, total: number, aside: number, hints: number): string =
+  sel >= 0 ? rowSaid(r) : `${grouped(kept)} of ${grouped(total)} conversations kept${aside > 0 ? `, ${grouped(aside)} set aside` : ""}.${hints > 0 ? ` ${plural(hints, "suggestion", "suggestions")}: Tab picks through them, Return takes the picked one.` : ""}`
+
+// The filter that keeps what is set aside, and those alone (lib/mesh.ts ASIDE).
+fn asideToken(): string = "is:aside"
 
 component App
   resource time = exactTime() as shape Time
@@ -166,6 +170,8 @@ component App
   resource page = exactPage() as shape Page
 
   derive stack = searchParam(top(nav), "m")
+  // What is set aside is asked for: those alone are in the pan.
+  derive asideOn = stack.split("|").includes(asideToken())
   derive ordered = searchParam(top(nav), "o")
   derive query = stack == "" ? "" : `?m=${encodeURIComponent(stack)}${ordered == "" ? "" : `&o=${ordered}`}`
   derive openId = match stack(nav).filter(e => e.name == "conv").at(-1) {
@@ -175,6 +181,8 @@ component App
   derive reading = top(nav).name == "conv"
   derive weighing = top(nav).name == "assay"
   derive carding = top(nav).name == "card"
+  derive cardTheme = carding ? searchParam(top(nav), "theme") : ""
+  derive cardNames = carding and searchParam(top(nav), "names") == "1"
   derive lost = top(nav).name == "notfound"
   derive mapping = top(nav).name == "atlas"
   derive fromAtlas = reading and stack(nav).filter(e => e.name == "atlas").length > 0
@@ -226,16 +234,15 @@ component App
   state givenFor = ""
   state labelDraft = ""
   state labelNew = ""
-  state weigh = "count" persist
+  // What the assay counts by; kept under a name of its own, since `weigh` was kept with another default.
+  state countBy = "cost" persist
   state aimPlate = ""
   state aimX = -1
   state aimY = -1
   state aimX0 = -1
   state aimY0 = -1
   state aimDown = false
-  state aimHeld = ""
   state aimFocus = ""
-  state floorsOpen = ""
   state unfolded = "" persist
   state ax = -1
   state ay = -1
@@ -340,7 +347,7 @@ component App
   // The meshes Return would stand, known at the letter: the sift follows the draft a moment later.
   resource typed = typed(draft) as shape Typed else empty()
   resource answered = answered(stack, live, ordered, edition) as shape Answered else empty()
-  resource sieve = sift(stack, live, tray, arrange, openId, readFirst, viewport.width, viewport.height, time.utcOffset, unfolded, ordered, edition, answered.landed, (pour.shown > 0 ? 0 : counted)) with time.epochAtZero, (`${stack}|${live}`.includes("is:live") ? lane.marks : "") as shape Sieve else empty()
+  resource sieve = sift(stack, live, tray, arrange, openId, readFirst, viewport.width, viewport.height, time.utcOffset, unfolded, ordered, edition, answered.landed, (pour.shown > 0 ? 0 : counted)) with time.epochAtZero, (`${stack}|${live}`.includes("is:live") ? lane.marks : lane.spared) as shape Sieve else empty()
   resource lane = lane(openId, time.utcOffset) with time.epochAtZero, page.visibilityState, met as shape Lane else empty()
   resource running = running(sieve.laneSeq, laneRows, lane.seq, (laneOver or laneHeld)) as shape Running else empty()
   // Why the rows near the screen are here: asked for the rows that are laid, kept in the data module.
@@ -351,9 +358,8 @@ component App
   resource cover = cover(openId, time.utcOffset) when openId != "" as shape Cover else empty()
   mutation giving as shape Given
   resource call = callDetail(callOpen, script.matchWords, script.unanswered.includes(callOpen)) when callOpen != "" as shape Call else empty()
-  resource assay = assay(stack, live, weigh, viewport.width, time.utcOffset) with time.epochAtZero when weighing or carding as shape Assay else empty()
+  resource assay = assay(stack, live, countBy, viewport.width, time.utcOffset) with time.epochAtZero when weighing or carding as shape Assay else empty()
   resource plateAt = plateAim(aimPlate, aimX, aimY, aimX0, aimY0, aimDown, aimFocus, assay.seq) when weighing as shape Aim else empty()
-  resource floorSheets = floors(floorsOpen, stack, live, weigh, viewport.width, time.utcOffset) with time.epochAtZero when weighing and floorsOpen != "" as shape FloorSheet[] else empty()
   mutation labelled as shape Reply queue refreshes sieve, script, assay then afterLabel
   // Sign-in (lib/auth.ts): the corpus was refused for want of it, who is signed in, and the two acts.
   derive refusal = match failure(pour) { case some(f) => f.code, case none => pour.trouble }
@@ -370,7 +376,7 @@ component App
   derive resumable = (lane.known or lane.lost) and not runs
   // The bar's key: where it has its room, and what the title says of it.
   derive waitIn = viewport.width >= (account.on ? 1400 : 1100) ? "words" : wide ? "short" : viewport.width >= (account.on ? 660 : 560) ? "words" : "well"
-  derive tabTitle = `${lane.waiting > 0 ? `(${lane.waiting}) ` : ""}${lost ? "Not here · siftd" : reading and script.id == openId and script.title != "" ? `${script.title} · siftd` : reading and cover.id == openId and cover.title != "" ? `${cover.title} · siftd` : weighing ? "The assay · siftd" : mapping ? "The atlas · siftd" : carding ? "The specimen card · siftd" : "siftd"}`
+  derive tabTitle = `${lane.waiting > 0 ? `(${lane.waiting}) ` : ""}${lost ? "Not here · siftd" : reading and script.id == openId and script.title != "" ? `${script.title} · siftd` : reading and cover.id == openId and cover.title != "" ? `${cover.title} · siftd` : weighing ? "The assay · siftd" : mapping ? "The atlas · siftd" : carding ? "The assay card · siftd" : "siftd"}`
 
   derive still = viewport.prefersReducedMotion
   derive dark = viewport.prefersColorScheme == "dark"
@@ -423,8 +429,13 @@ component App
   derive trayWide = min(460, geo.width - 2 * geo.pad - 340)
   derive trayW = sieve.trayOf != "" and not reading and not weighing and not mapping ? trayWide : 0
   derive room = trayW > 0 ? -1 : geo.width - 2 * geo.pad >= 1100 ? 2 : geo.width - 2 * geo.pad >= 880 ? 1 : 0
-  derive headW = geo.panW - (sieve.order == "" ? 0 : 160)
-  derive headRoom = headW >= 1300 ? 2 : headW >= 1150 ? 1 : headW >= 1020 ? 0 : headW >= 900 ? -1 : -2
+  // A sift stands or is being written: then what is set aside is said again beside the count, if any of it matches.
+  derive filtered = stack != "" or draft != ""
+  derive headBase = geo.panW - (sieve.order == "" ? 0 : 160)
+  // With many filters in a small window the head has no room for that key; the count under "all" is there still.
+  derive asideFits = headBase >= 415
+  derive headW = headBase - (filtered and not asideOn and asideFits and sieve.aside > 0 ? 145 : 0)
+  derive headRoom = headW >= 1300 ? 2 : headW >= 1150 ? 1 : headW >= 1030 ? 0 : headW >= 900 ? -1 : headW >= 500 ? -2 : headW >= 410 ? -3 : -4
   derive nextHint = hintAt + 1 >= sieve.hints.length ? 0 : hintAt + 1
   // What the page waits for, said where the count will stand; and whether there is nothing to show meanwhile.
   derive waits = not sieve.ready and account.signing ? "signing in" : sieve.waits
@@ -1023,7 +1034,13 @@ component App
   action signOut
     send leaving = leave()
   action setWeigh(v: string)
-    weigh = v
+    countBy = v
+  action setCard(theme: string, names: bool)
+    nav = replace(nav, path("card") + `${query}${query == "" ? "?" : "&"}theme=${theme}&names=${names ? "1" : "0"}`)
+  action cardIn(theme: string)
+    setCard(theme, cardNames)
+  action copyCard
+    copyText(path("card") + `${query}${query == "" ? "?" : "&"}theme=${cardTheme}&names=${cardNames ? "1" : "0"}`)
 
   action aimMove(plate: string, e: PointerEvent)
     aimPlate = plate
@@ -1037,19 +1054,14 @@ component App
     aimPlate = plate
     aimX = e.offsetX
     aimY = e.offsetY
-    aimHeld = plateAt.key
     if plate == "days"
       aimDown = true
       aimX0 = e.offsetX
       aimY0 = e.offsetY
   action aimRelease(plate: string, e: PointerEvent)
-    if plateAt.token != "" and (plate != "flow" or plateAt.key == aimHeld)
+    if plateAt.token != ""
       toggle(plateAt.token)
-    else
-      if plate == "flow" and plateAt.pooled and plateAt.key == aimHeld
-        scrollIntoView("floors")
     aimDown = false
-    aimHeld = ""
     aimX0 = -1
     aimY0 = -1
   action aimOn(plate: string, key: string)
@@ -1057,21 +1069,6 @@ component App
     aimFocus = key
   action aimOff
     aimFocus = ""
-  action toggleFloor(name: string)
-    let open = floorsOpen == "" ? [] : floorsOpen.split("|")
-    floorsOpen = (open.includes(name) ? open.filter(n => n != name) : open.concat([name])).join("|")
-  action shutFloor
-    let open = floorsOpen == "" ? [] : floorsOpen.split("|")
-    match open.at(-1)
-      case some(name)
-        floorsOpen = open.slice(0, open.length - 1).join("|")
-        match assay.floors.filter(f => f.name == name).at(0)
-          case some(f)
-            focus(`floor-open-${f.n}`)
-          case none
-            focus("floors-head")
-      case none
-        floorsOpen = ""
 
   // Lets a layer pass, or one folded line by its key (`t3-5`), or holds it again. What is held again takes its open call
   // with it; a line that opens leaves the one open elsewhere.
@@ -1136,7 +1133,7 @@ component App
     if labelError == ""
       labelDraft = ""
   action byLabel(name: string)
-    toggle(`tag:${name}`)
+    toggle(tagToken(name))
 
   action atlasSet(x: number, y: number, z: number, glide: bool)
     let zz = min(atlas.zoomMax > 0 ? atlas.zoomMax : 64, max(1, z))
@@ -1474,29 +1471,26 @@ component App
         if help
           help = false
         else
-          if weighing and floorsOpen != ""
-            shutFloor()
+          if hintAt >= 0
+            hintAt = -1
           else
-            if hintAt >= 0
-              hintAt = -1
+            if draft != ""
+              draft = ""
+              live = ""
             else
-              if draft != ""
-                draft = ""
-                live = ""
+              if tray != ""
+                shut()
               else
-                if tray != ""
-                  shut()
+                if at >= 0
+                  sel = -1
+                  focus("field")
                 else
-                  if at >= 0
-                    sel = -1
-                    focus("field")
+                  if mapping and aheld
+                    focus("atlas-ground")
                   else
-                    if mapping and aheld
-                      focus("atlas-ground")
-                    else
-                      if weighing or mapping
-                        toPan()
-                        focus("field")
+                    if weighing or mapping
+                      toPan()
+                      focus("field")
     if k == "Backspace" and typing and draft == "" and stack != ""
       liftLast()
 
@@ -1508,10 +1502,10 @@ component App
         head title=tabTitle
       header appearance="none" display="flex" flex-direction=(wide ? "row" : "column") align-items=(wide ? "center" : "stretch") padding=(wide ? "0 28px 0 16px" : "0 16px") height=(wide ? 52 : 94) box-sizing="border-box" flex="none" border-bottom="1px solid var(--line)"
         row align-items="center" gap=(wide ? 20 : 10) flex=(wide ? 1 : "none") min-width=0 height=(wide ? 52 : 48)
-          link href=(path("home") + query) display="flex" align-items="center" gap=8 flex="none" color="ink" text-decoration="none" aria-label="siftd: the sieve" testId="wordmark"
+          link href=(path("home") + query) display="flex" align-items="center" gap=8 flex="none" color="ink" text-decoration="none" aria-label="siftd: the pan" testId="wordmark"
             PanMark(size=(wide ? 25 : 24), state=(signinAsked ? "empty" : failed(pour) or pour.trouble != "" ? "dashed" : not bare and sieve.kept == 0 ? "empty" : "kept"))
             text "siftd" class=Display font-size=(wide ? 21 : 19) line-height=1.2 letter-spacing="0.01em"
-          nav appearance="none" display="flex" gap=4 flex="none" align-items="center" padding="2px 2px 2px 0" margin=(wide ? "0 0 0 -6px" : "0") aria-label="Faces of the pan"
+          nav appearance="none" display="flex" gap=4 flex="none" align-items="center" padding="2px 2px 2px 0" margin=(wide ? "0 0 0 -6px" : "0") aria-label="Views"
             KeyLink(label="pan", href=(path("home") + query), tid="face-pan", current=(not weighing and not carding and not lost and not mapping and not fromAtlas), still=still)
             KeyLink(label="assay", href=(path("assay") + query), tid="face-assay", current=(weighing or carding), still=still)
             if wide
@@ -1528,13 +1522,13 @@ component App
                 text account.who class=Meta max-width=200 white-space="nowrap" overflow="hidden" text-overflow="ellipsis" testId="signed-in-as"
               KeyButton(label="sign out", said=(account.who != "" ? `Sign out ${account.who}` : "Sign out"), tip=(account.who != "" ? `Signed in as ${account.who}` : "Signed in"), tid="signout", still=still, press=signOut)
           if viewport.width >= 440
-            KeySwitch(label=(soundOn ? "sound" : "quiet"), said="Sound", tip=(soundOn ? "Sound is on" : "Sound is off"), tid="sound", on=soundOn, still=still, press=toggleSound)
+            KeySwitch(label="sound", said="Sound", tip=(soundOn ? "Sound is on" : "Sound is off"), tid="sound", on=soundOn, still=still, press=toggleSound)
           KeyOpen(name="help", said="What you can write, and the keys", tip="", tid="help", open=help, still=still, press=toggleHelp)
             text "?"
           if not failed(pour)
             view display="flex" flex-direction=(wide ? "row" : "column") align-items=(wide ? "baseline" : "flex-end") gap=(wide ? 7 : 3) flex="none" aria-hidden=true
               text (bare ? "" : grouped(sieve.kept)) class=Display font-size=(wide ? 26 : 21) line-height=1.2 letter-spacing="-0.03em" color="kept" font-variant-numeric="tabular-nums" font-feature-settings="'kern' 0"
-                min-width=(`${sieve.total}`.length * (wide ? 17.63 : 14.24) + (sieve.total > 9999 ? floor((`${sieve.total}`.length - 1) / 3) * (wide ? 5.23 : 4.22) : 0)) text-align="right" testId="kept"
+                min-width=(`${sieve.total}`.length * (wide ? 17.63 : 14.24) + (sieve.total > 999 ? floor((`${sieve.total}`.length - 1) / 3) * (wide ? 5.23 : 4.22) : 0)) text-align="right" testId="kept"
               text (sieve.ready ? `of ${grouped(sieve.total)}` : "") class=Fact font-size=(wide ? 11.5 : 9.5) line-height=(wide ? "normal" : "11px") color="ink.mute" white-space="nowrap" testId="total"
                 width=(wide ? ofLabelAlignedWidth(sieve.total) : "auto")
         if not wide
@@ -1542,21 +1536,22 @@ component App
         if laneStands and waitIn == "well"
           view position="absolute" top=53 right=20
             WaitKey(count=lane.waiting, title=lane.next.title, short=true, still=still, press=toWaiting)
-        text (bare ? "" : hintAt >= 0 ? hintSaid(sieve.hints, hintAt) : said(picked, sel, sieve.kept, sieve.total, draft != "" ? sieve.hints.length : 0)) role="status" aria-live="polite"
+        text (bare ? "" : hintAt >= 0 ? hintSaid(sieve.hints, hintAt) : said(picked, sel, sieve.kept, sieve.total, (asideOn ? 0 : sieve.aside), draft != "" ? sieve.hints.length : 0)) role="status" aria-live="polite"
           position="absolute" width=1 height=1 overflow="hidden" clip-path="path('M0 0 Z')" white-space="nowrap" testId="said"
 
       button press=probeField appearance="none" position="absolute" left=0 top=0 width=2 height=2 opacity=0 tabindex=-1 aria-hidden=true testId="field-probe"
 
       if help
-        Legend(shut=shutHelp, wide=wide, still=still)
+        Legend(shut=shutHelp, wide=wide, still=still, kinds=sieve.asideKinds)
 
       if lost
         main display="flex" flex-direction="column" align-items="flex-start" gap=14 padding=48 flex=1 testId="notfound"
           head title=tabTitle status=404
           text "Nothing at this address." class=Display font-size=24 role="heading" aria-level=1
-          KeyLink(label="back to the sieve", href=path("home"), tid="back-home", current=false, still=still)
+          KeyLink(label="back to the pan", href=path("home"), tid="back-home", current=false, still=still)
       else if carding
-        CardPage(assay=assay, kept=sieve.kept, theme=searchParam(top(nav), "theme"), names=(searchParam(top(nav), "names") == "1"), query=query, back=(path("assay") + query))
+        CardPage(assay=assay, kept=sieve.kept, waits=waits, theme=cardTheme, names=cardNames, back=(path("assay") + query), w=max(280, min(1200, viewport.width - 48)), still=still,
+          setTheme=cardIn, setNames=setCard(cardTheme, not cardNames), copyCard=copyCard)
       else
         if not wide and draft != "" and sieve.hints.length > 0
           row gap=8 align-items="center" padding="0 16px" height=36 flex="none" border-bottom="1px solid var(--line)" background-color="raised" overflow="hidden" testId="hints"
@@ -1569,7 +1564,7 @@ component App
                 PanMark(size=48, state="empty")
                 text "Sign in to siftd." class=Display font-size=26 color="ink" role="heading" aria-level=1
               if not pending(account)
-                text (account.can ? "The archive answers only to someone signed in." : "The archive asks for a token, and this server offers no sign-in in the browser.") font-size=13.5 color="ink.soft"
+                text (account.can ? "This siftd answers only to someone signed in." : "This siftd asks for a token, and offers no sign-in in the browser.") font-size=13.5 color="ink.soft"
                 if account.can
                   KeyButton(label="sign in", said="Sign in", tip="", tid="signin-key", still=still, press=signIn)
               if enterError != ""
@@ -1579,7 +1574,7 @@ component App
               row align-items="center" gap=14 color="ink.soft"
                 PanMark(size=48, state="dashed")
                 text (refusal == "older" ? "This siftd is older than its page." : refusal == "newer" ? "This page is older than its siftd." : "siftd isn’t answering.") class=Display font-size=26 color="ink" role="heading" aria-level=1
-              text (refusal == "older" ? "It answered in a form the page does not read. Update siftd where it runs, start it again, then try again." : refusal == "newer" ? "siftd was updated since the page was loaded. Load the page again." : "The page loaded but the archive behind it did not reply.") font-size=13.5 color="ink.soft" testId="unreachable-why"
+              text (refusal == "older" ? "It answered in a form the page does not read. Update siftd where it runs, start it again, then try again." : refusal == "newer" ? "siftd was updated since the page was loaded. Load the page again." : "The page loaded, but siftd did not reply.") font-size=13.5 color="ink.soft" testId="unreachable-why"
               KeyButton(label="try again", said="Try again", tip="", tid="retry", still=still, press=listen)
         else
           if geo.width > 0
@@ -1588,7 +1583,7 @@ component App
                 pointermove=aim pointerdown=grab pointerup=drop hover=overTable
                 cursor=(down ? "col-resize" : "auto")
                 if reading or weighing or mapping
-                  MeshRibbon(meshes=sieve.meshes, total=sieve.total, known=sieve.ready, waits=waits, stack=stack, tray=tray, h=geo.ribbonH, still=still, liftAll=liftAll, pull=pull, turnOver=turnOver, lift=lift)
+                  MeshRibbon(meshes=sieve.meshes, total=sieve.total, known=sieve.ready, waits=waits, stack=stack, tray=tray, h=geo.ribbonH, still=still, asideAll=sieve.asideAll, aside=(asideOn or not filtered ? 0 : sieve.aside), asideOn=asideOn, kinds=sieve.asideKinds, toggleAside=toggle(asideToken()), liftAll=liftAll, pull=pull, turnOver=turnOver, lift=lift)
                     News(n=news, trouble=pour.trouble, w=hopperKeyW(sieve.total), still=still, take=takeThem, ask=listen, enter=signIn)
                   if reading
                     row position="absolute" top=geo.ribbonH bottom=0 left=0 right=0 testId="pan"
@@ -1599,10 +1594,10 @@ component App
                             if sieve.level == "rail" and sieve.rows > 0
                               RowList(near=near, count=sieve.rows, level="rail", sel=-1, hot=hot, lit=lensId, open=openId, query=query, wide=true, room=room, gutter=sieve.gutter, over=peek, aim=aimAt, fold=setFold)
                             if sieve.rows == 0 and not bare
-                              Nothing(worded=sieve.worded, without=sieve.without, lift=lift)
+                              Nothing(worded=sieve.worded, without=sieve.without, lift=lift, aside=(asideOn ? 0 : sieve.aside), kinds=sieve.asideKinds, show=toggle(asideToken()))
                       column flex="1 1 0px" min-width=0 min-height=0 background-color="page" role="region" aria-labelledby="reader-title" testId="reader"
                         animation=(still ? "none" : "arrive 220ms cubic-bezier(0.23, 1, 0.32, 1) both")
-                        Reader(script=script, cover=cover, id=openId, missing=failed(script), loading=(not current(script)), call=call, callOpen=callOpen, callPending=(callOpen != "" and not current(call)), turnsShown=turnsShown, turnAt=turnNow, still=still, wide=true, prevId=sieve.prevId, nextId=sieve.nextId, at=sieve.openAt, kept=sieve.kept, labelDraft=labelDraft, labelError=labelError, labelNew=labelNew, labelling=labelling, running=runs, resumable=resumable, live=lane.open, foot=(footFor == openId), rest=restAt, fresh=(footAt < 0 ? 0 : footSize - footAt), footSeen=footSeen, place=(placed.id == openId and placed.id != "" ? `${placed.top} ${placed.off} ${placed.sheet} ${placings}` : ""), flowGrew=flowGrew, toFoot=toFoot, held=sieve.openHeld, show=show, stack=stack, backTo=(fromAtlas ? "the atlas" : "the pan"), xrayOpen=xrayOpen, toggleXray=toggleXray,
+                        Reader(script=script, cover=cover, id=openId, missing=failed(script), loading=(not current(script)), call=call, callOpen=callOpen, callPending=(callOpen != "" and not current(call)), turnsShown=turnsShown, turnAt=turnNow, still=still, wide=true, prevId=sieve.prevId, nextId=sieve.nextId, at=sieve.openAt, kept=sieve.kept, labelDraft=labelDraft, labelError=labelError, labelNew=labelNew, labelling=labelling, running=runs, resumable=resumable, live=lane.open, foot=(footFor == openId), rest=restAt, fresh=(footAt < 0 ? 0 : footSize - footAt), footSeen=footSeen, place=(placed.id == openId and placed.id != "" ? `${placed.top} ${placed.off} ${placed.sheet} ${placings}` : ""), flowGrew=flowGrew, toFoot=toFoot, held=sieve.openHeld, aside=sieve.openAside, show=show, stack=stack, backTo=(fromAtlas ? "the atlas" : "the pan"), xrayOpen=xrayOpen, toggleXray=toggleXray,
                           leave=leave, words=words, layer=layer, openCall=openCall, toTurn=seekTurn, prev=step(sieve.prevId), next=step(sieve.nextId), seek=seekAt, stepMatch=stepMatch, goToMatch=goToMatch, copy=copy, refLine=refLine, save=save, given=given, editLabel=editLabel, addLabel=addLabel, dropLabel=dropLabel, byLabel=byLabel, sift=toggle, labelOn=labelOn, labelOff=labelOff,
                           from=readFrom, to=readTo, lazy=(not xrayDown), moreTurns=xrayMore, earlier=xrayEarlier,
                           papers=papers, tucked=tucked, across=855, files=files, related=related, swarm=swarm, query=query, togglePaper=togglePaper, onSheet=xrayAtlas)
@@ -1611,9 +1606,9 @@ component App
                   if weighing
                     column position="absolute" top=geo.ribbonH bottom=0 left=0 right=0 min-width=0 padding=`0 ${geo.pad}px` background-color="page" testId="assay"
                       animation=(still ? "none" : "appear 180ms cubic-bezier(0.23, 1, 0.32, 1) both")
-                      PanTally(sieve=sieve, waits=waits, wide=true, room=room, reading=false, weighing=true, tid="pan-head")
-                      AssayPage(assay=assay, kept=sieve.kept, loading=(not current(assay)), still=still, weigh=weigh, query=query, wide=true, at=plateAt, aimPlate=aimPlate, aimX=aimX, aimY=aimY, aimX0=aimX0, aimY0=aimY0, aimDown=aimDown, aimFocus=aimFocus, sheets=floorSheets, floorsOpen=floorsOpen,
-                        pick=toggle, setWeigh=setWeigh, idle=idle, move=aimMove, leave=aimLeave, press=aimPress, release=aimRelease, aimOn=aimOn, aimOff=aimOff, toggleFloor=toggleFloor)
+                      AssayPage(assay=assay, kept=sieve.kept, waits=waits, still=still, weigh=countBy, query=query, wide=true, at=plateAt, aimPlate=aimPlate, aimX=aimX, aimY=aimY, aimX0=aimX0, aimY0=aimY0, aimDown=aimDown, aimFocus=aimFocus,
+                        pick=toggle, setWeigh=setWeigh, idle=idle, move=aimMove, leave=aimLeave, press=aimPress, release=aimRelease, aimOn=aimOn, aimOff=aimOff)
+                        Nothing(worded=sieve.worded, without=sieve.without, lift=lift, aside=(asideOn ? 0 : sieve.aside), kinds=sieve.asideKinds, show=toggle(asideToken()))
                   if mapping
                     view position="absolute" top=geo.ribbonH bottom=0 left=0 right=0 min-width=0 display="flex" background-color="page" testId="atlas"
                       animation=(still ? "none" : "appear 180ms cubic-bezier(0.23, 1, 0.32, 1) both")
@@ -1625,6 +1620,8 @@ component App
                   column position="absolute" left=0 top=0 height=geo.stageH width=geo.hopper box-sizing="border-box" align-items="center" padding="6px 0 0"
                     background-color="sunk" border-right="1px solid var(--line)" gap=8
                     HopperKey(total=sieve.total, known=sieve.ready, live=(stack != ""), still=still, tall=true, press=liftAll)
+                    if sieve.asideAll > 0
+                      AsideStack(n=sieve.asideAll, on=asideOn, kinds=sieve.asideKinds, w=hopperKeyW(sieve.total), press=toggle(asideToken()))
                     News(n=news, trouble=pour.trouble, w=hopperKeyW(sieve.total), still=still, take=takeThem, ask=listen, enter=signIn)
 
                   for m in sieve.meshes key=(m.slot ? " slot" : m.drafted ? ` draft ${m.n}` : m.key.startsWith("-") ? m.key.slice(1) : m.key)
@@ -1634,20 +1631,17 @@ component App
                       -exact-exit-animation=(still ? "none" : "vanish 140ms ease-out both")
                       background-color=(tray == m.key and not m.slot ? "raised" : "sunk")
                       if m.slot and m.key == ""
-                        button press=focusField appearance="none" width="100%" height=geo.head cursor="text" aria-label="Add a mesh" testId="slot-plate"
+                        button press=focusField appearance="none" width="100%" height=geo.head cursor="text" aria-label="Add a filter" testId="slot-plate"
                       if m.drafted
                         column padding="4px 14px 0 5px" align-items="stretch"
                           button press=focusField appearance="none" display="flex" flex-direction="column" gap=2 align-items="flex-start" box-sizing="border-box" padding="3px 5px 4px" cursor="text" text-align="left"
-                            border="1.5px dashed var(--kept.ink)" border-radius=2 aria-label="Add a mesh" testId=(m.slot ? "slot-plate" : `draft-${m.n}-plate`)
+                            border="1.5px dashed var(--kept.ink)" border-radius=2 aria-label="Add a filter" testId=(m.slot ? "slot-plate" : `draft-${m.n}-plate`)
                             text m.kind class=Stamp color="kept.ink" white-space="nowrap" overflow="hidden" text-overflow="ellipsis" max-width="100%"
-                            text m.value class=Fact font-size=12 line-height=1.3 color="ink" overflow-wrap="anywhere" line-clamp=1 max-width="100%" testId=(m.slot ? "slot-value" : `draft-${m.n}-value`)
+                            text m.value class=Fact font-size=12 line-height=1.3 color="ink" white-space="nowrap" overflow="hidden" text-overflow="ellipsis" max-width="100%" testId=(m.slot ? "slot-value" : `draft-${m.n}-value`)
                             if m.state == "wait"
                               Waits(word=waits, tid=(m.slot ? "slot-waits" : `draft-${m.n}-waits`))
                             else
-                              row gap=5 align-items="baseline"
-                                view flex="none" width=monoW(grouped(m.held), 11)
-                                  text grouped(m.held) class=Fact font-size=11 color="ink" testId=(m.slot ? "slot-held" : `draft-${m.n}-held`)
-                                text "held" class=Stamp color="ink.soft"
+                              text less(m.held) class=Fact font-size=11 color="ink" testId=(m.slot ? "slot-held" : `draft-${m.n}-held`)
                           if m.state == "odd"
                             text "not a filter: read as words" font-size=10.5 line-height=1.25 font-style="italic" color="ink.soft" padding="4px 0 0" testId=(m.slot ? "slot-odd" : `draft-${m.n}-odd`)
                           if m.state == "within"
@@ -1659,21 +1653,18 @@ component App
                           button press=pull(m.key, m.n) id=`mesh-${m.n}-look` appearance="none" position="relative" display="flex" flex-direction="column" gap=2 align-items="flex-start" box-sizing="border-box" padding="3px 5px 4px" cursor="pointer" text-align="left"
                             border=(tray == m.key ? "1.5px solid var(--kept)" : "1.5px solid var(--line.strong)") border-radius=2 background-color=(tray == m.key ? "kept.wash" : "raised")
                             animation=(still or not struck.split("|").includes(m.key) ? "none" : `${strikes % 2 == 0 ? "cool" : "coolAgain"} 900ms cubic-bezier(0.23, 1, 0.32, 1) both`)
-                            aria-label=`${m.kind} ${m.value}: holding ${m.held}${m.heldSaid}. Show them.` aria-expanded=(tray == m.key) testId=`mesh-${m.n}-look`
+                            aria-label=holdsSaid(m) aria-expanded=(tray == m.key) testId=`mesh-${m.n}-look`
                             Rivets(tone=(tray == m.key ? "kept" : "ink.faint"))
                             row align-items="center" gap=4 max-width="100%"
                               if m.mark != ""
                                 row color="ink.soft" flex="none"
                                   Mark(name=m.mark, size=10)
                               text m.kind class=Stamp color=(tray == m.key ? "kept.ink" : "ink.soft") white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
-                            text m.value class=Fact font-size=12 line-height=1.3 color=(m.state == "error" ? "ink.mute" : "ink") text-decoration=(m.state == "error" ? "line-through" : "none") overflow-wrap="anywhere" line-clamp=1 max-width="100%" title=m.key
+                            text m.value class=Fact font-size=12 line-height=1.3 color=(m.state == "error" ? "ink.mute" : "ink") text-decoration=(m.state == "error" ? "line-through" : "none") white-space="nowrap" overflow="hidden" text-overflow="ellipsis" max-width="100%" title=m.asks
                             if m.state == "wait"
                               Waits(word=waits, tid=`mesh-${m.n}-waits`)
                             else
-                              row gap=5 align-items="baseline"
-                                view flex="none" width=monoW(grouped(m.held), 11)
-                                  text grouped(m.held) class=Fact font-size=11 color="ink" testId=`mesh-${m.n}-held`
-                                text "held" class=Stamp color=(tray == m.key ? "kept.ink" : "ink.soft")
+                              text less(m.held) class=Fact font-size=11 color="ink" testId=`mesh-${m.n}-held`
                           if m.state == "odd"
                             text "not a filter: read as words" font-size=10.5 line-height=1.25 font-style="italic" color="ink.soft"
                           if m.state == "within"
@@ -1681,10 +1672,10 @@ component App
                           if m.state == "nofile"
                             text "no record of it" white-space="nowrap" font-size=10.5 line-height=1.25 font-style="italic" color="ink.soft" testId=`mesh-${m.n}-nofile`
                           if m.state == "error"
-                            text "the search failed: it holds nothing" font-size=10.5 line-height=1.25 font-style="italic" color="ink.soft" testId=`mesh-${m.n}-failed`
+                            text "the search failed: nothing held back" font-size=10.5 line-height=1.25 font-style="italic" color="ink.soft" testId=`mesh-${m.n}-failed`
                           row gap=5 padding="0 2px 2px 0"
-                            KeyGlyphSwitch(glyph="turn", said=`Turn mesh ${m.n} over: keep what it holds`, tip="Turn it over", tid=`mesh-${m.n}-flip`, on=m.key.startsWith("-"), still=still, press=turnOver(m.key))
-                            KeyAim(glyph="lift", said=`Lift mesh ${m.n} out`, tip=m.liftNote, tid=`mesh-${m.n}-lift`, still=still, press=lift(m.key), aim=ghostOn(m.n - 1), unaim=ghostOff)
+                            KeyGlyphSwitch(glyph="turn", said=`Keep what ${m.kind} ${m.value} holds back instead`, tip="Keep what it holds back instead", tid=`mesh-${m.n}-flip`, on=m.key.startsWith("-"), still=still, press=turnOver(m.key))
+                            KeyAim(glyph="lift", said=`Remove ${m.kind} ${m.value}`, tip=m.liftNote, tid=`mesh-${m.n}-lift`, still=still, press=lift(m.key), aim=ghostOn(m.n - 1), unaim=ghostOff)
                         if m.readout != ""
                           row position="absolute" left=8 top=m.readY height=14 align-items="center" gap=4 pointer-events="none" aria-hidden=true testId=`mesh-${m.n}-readout`
                             text m.readout class=Meta letter-spacing=0.4 text-transform="uppercase" color=(tray == m.key ? "kept.ink" : "ink.soft") white-space="nowrap"
@@ -1727,7 +1718,7 @@ component App
                       row height=geo.head box-sizing="border-box" align-items="center" gap=8 overflow="hidden" pointer-events="auto" testId="hints"
                         Hints(hints=sieve.hints, at=hintAt, next=nextHint, wide=true, pick=take)
                     else
-                      PanHead(sieve=sieve, waits=waits, wide=true, room=headRoom, reading=false, weighing=false, arrange=arrange, byWhen=setArrange("when"), byPlate=setArrange("plate"), byWhere=setArrange("ws"), byVia=setArrange("via"), byLab=setArrange("by"), byBest=setOrder("best"), byNewest=setOrder("newest"))
+                      PanHead(sieve=sieve, waits=waits, wide=true, room=headRoom, reading=false, filtered=(filtered and asideFits), asideOn=asideOn, toggleAside=toggle(asideToken()), arrange=arrange, byWhen=setArrange("when"), byPlate=setArrange("plate"), byWhere=setArrange("ws"), byVia=setArrange("via"), byLab=setArrange("by"), byBest=setOrder("best"), byNewest=setOrder("newest"))
                   row position="absolute" top=geo.assayY left=(geo.panX + geo.pad) right=geo.pad height=geo.assayH align-items="center" gap=28 overflow="hidden" testId="assay-strip"
                     if sieve.kept > 0
                       ShareLine(label="via", shares=sieve.via, shown=sieve.viaShown, more=sieve.viaMore, bar=sieve.shareBar, still=still, pick=toggle)
@@ -1739,7 +1730,7 @@ component App
                           if b.token != "" and b.token != "+new"
                             button press=toggle(b.token) appearance="none" position="absolute" top=4 left=0 translate=`${b.x}px 0px` display="flex" align-items="center" gap=4 cursor="pointer" pointer-events="auto" tabindex=-1
                               padding-left=(arrange == "when" or arrange == "plate" ? 4 : 0)
-                              title=b.title aria-label=`${b.title}. Sift by it.` color=(b.kept > 0 ? "ink.soft" : "ink.mute") testId=`bin-${b.token}`
+                              title=b.title aria-label=`${b.title}. Filter by it.` color=(b.kept > 0 ? "ink.soft" : "ink.mute") testId=`bin-${b.token}`
                               if b.mark != ""
                                 Mark(name=b.mark, size=11)
                               text b.label class=Meta white-space="nowrap" color=(b.kept > 0 ? "ink.soft" : "ink.mute")
@@ -1757,7 +1748,7 @@ component App
                     if sieve.level != "rail" and sieve.rows > 0
                       RowList(near=near, count=sieve.rows, level=sieve.level, sel=sel, hot=hot, lit=lensId, open="", query=query, wide=true, room=room, gutter=sieve.gutter, over=peek, aim=aimAt, fold=setFold)
                     if sieve.rows == 0 and not bare
-                      Nothing(worded=sieve.worded, without=sieve.without, lift=lift)
+                      Nothing(worded=sieve.worded, without=sieve.without, lift=lift, aside=(asideOn ? 0 : sieve.aside), kinds=sieve.asideKinds, show=toggle(asideToken()))
 
                   if arrange == "plate" and not reading and not weighing
                     for d in sieve.decades key=d.token
@@ -1768,7 +1759,7 @@ component App
                       else
                         button press=toggle(d.token) appearance="none" position="absolute" right=4 top=0 translate=`0px ${d.y - 6}px` cursor="pointer" tabindex=-1 z-index=3
                           visibility=(max(d.y - costAt, costAt - d.y) < 17 ? "hidden" : "visible")
-                          aria-label=`Cost over ${d.label}. Sift by it.` title=`over ${d.label}` testId=`decade-${d.token}`
+                          aria-label=`Cost over ${d.label}. Filter by it.` title=`over ${d.label}` testId=`decade-${d.token}`
                           text d.label class=Meta font-size=9 color="ink.soft"
 
                   // It stays mounted from grain to grain (each new grain restarts its fade), inside a
@@ -1807,7 +1798,7 @@ component App
                       if sieve.trayMore > 0
                         text `and ${grouped(sieve.trayMore)} more` class=Stamp color="ink.soft" padding="14px 0"
                       if sieve.tray.length == 0
-                        text "This mesh holds nothing: everything that reached it passed." font-size=12.5 color="ink.soft" padding="24px 0"
+                        text "This filter holds nothing back: all that reached it passed." font-size=12.5 color="ink.soft" padding="24px 0"
             else
               main flex=1 min-height=0 display="flex" flex-direction="column" position="relative" testId="table"
                 if not reading and (news > 0 or pour.trouble != "")
@@ -1815,18 +1806,18 @@ component App
                     News(n=news, trouble=pour.trouble, w=hopperKeyW(sieve.total), still=still, take=takeThem, ask=listen, enter=signIn)
                 if reading
                   column flex=1 min-height=0 role="region" aria-labelledby="reader-title"
-                    Reader(script=script, cover=cover, id=openId, missing=failed(script), loading=(not current(script)), call=call, callOpen=callOpen, callPending=(callOpen != "" and not current(call)), turnsShown=turnsShown, turnAt=turnNow, still=still, wide=false, prevId=sieve.prevId, nextId=sieve.nextId, at=sieve.openAt, kept=sieve.kept, labelDraft=labelDraft, labelError=labelError, labelNew=labelNew, labelling=labelling, running=runs, resumable=resumable, live=lane.open, foot=(footFor == openId), rest=restAt, fresh=(footAt < 0 ? 0 : footSize - footAt), footSeen=footSeen, place=(placed.id == openId and placed.id != "" ? `${placed.top} ${placed.off} ${placed.sheet} ${placings}` : ""), flowGrew=flowGrew, toFoot=toFoot, held=sieve.openHeld, show=show, stack=stack, backTo=(fromAtlas ? "the atlas" : "the pan"), xrayOpen=xrayOpen, toggleXray=toggleXray,
+                    Reader(script=script, cover=cover, id=openId, missing=failed(script), loading=(not current(script)), call=call, callOpen=callOpen, callPending=(callOpen != "" and not current(call)), turnsShown=turnsShown, turnAt=turnNow, still=still, wide=false, prevId=sieve.prevId, nextId=sieve.nextId, at=sieve.openAt, kept=sieve.kept, labelDraft=labelDraft, labelError=labelError, labelNew=labelNew, labelling=labelling, running=runs, resumable=resumable, live=lane.open, foot=(footFor == openId), rest=restAt, fresh=(footAt < 0 ? 0 : footSize - footAt), footSeen=footSeen, place=(placed.id == openId and placed.id != "" ? `${placed.top} ${placed.off} ${placed.sheet} ${placings}` : ""), flowGrew=flowGrew, toFoot=toFoot, held=sieve.openHeld, aside=sieve.openAside, show=show, stack=stack, backTo=(fromAtlas ? "the atlas" : "the pan"), xrayOpen=xrayOpen, toggleXray=toggleXray,
                           leave=leave, words=words, layer=layer, openCall=openCall, toTurn=seekTurn, prev=step(sieve.prevId), next=step(sieve.nextId), seek=seekAt, stepMatch=stepMatch, goToMatch=goToMatch, copy=copy, refLine=refLine, save=save, given=given, editLabel=editLabel, addLabel=addLabel, dropLabel=dropLabel, byLabel=byLabel, sift=toggle, labelOn=labelOn, labelOff=labelOff, moreTurns=xrayMore, from=readFrom, to=readTo, lazy=true, earlier=xrayEarlier,
                       papers=papers, tucked=tucked, across=(viewport.width - 58), files=files, related=related, swarm=swarm, query=query, togglePaper=togglePaper, onSheet=xrayAtlas)
                 else if mapping
                   column padding="32px 16px" flex=1 testId="atlas-narrow"
-                    text "The atlas is drawn on a window 900 px wide or wider." font-size=13.5 color="ink.soft" id="atlas" tabindex=-1 outline="none"
+                    text "The atlas needs a window at least 900 px wide." font-size=13.5 color="ink.soft" id="atlas" tabindex=-1 outline="none"
                 else
                   if stack != ""
                     column flex="none" border-bottom="1px solid var(--line)" background-color="sunk"
                       row gap=14 padding="10px 16px 9px" overflow-x="auto" testId="strip" mask-image="linear-gradient(to left, transparent, #000 16px)"
                         for m in sieve.meshes.filter(m => not m.slot and not m.drafted) key=(m.key.startsWith("-") ? m.key.slice(1) : m.key)
-                          MeshChip(m=m, waits=waits, tray=tray, still=still, word=true, flipSaid=`Turn mesh ${m.n} over`, pull=pull, turnOver=turnOver, lift=lift)
+                          MeshChip(m=m, waits=waits, tray=tray, still=still, pull=pull, turnOver=turnOver, lift=lift)
                   if not weighing and sieve.trayOf == ""
                     view height=geo.stripH flex="none" margin="8px 16px 0" overflow="hidden" aria-hidden=true
                       canvas surface=fieldStrip(sieve.fieldSeq, still, px, down, bx, selId, lane.marks) testId="field-strip"
@@ -1838,9 +1829,9 @@ component App
                   if weighing or sieve.trayOf != ""
                     scroll flex=1 min-height=0 padding="0 16px 48px" role="region" aria-label=(weighing ? "The assay" : "Kept conversations") testId="list"
                       if weighing
-                        PanTally(sieve=sieve, waits=waits, wide=false, room=2, reading=false, weighing=true, tid="pan-head")
-                        AssayPage(assay=assay, kept=sieve.kept, loading=(not current(assay)), still=still, weigh=weigh, query=query, wide=false, at=plateAt, aimPlate=aimPlate, aimX=aimX, aimY=aimY, aimX0=aimX0, aimY0=aimY0, aimDown=aimDown, aimFocus=aimFocus, sheets=floorSheets, floorsOpen=floorsOpen,
-                          pick=toggle, setWeigh=setWeigh, idle=idle, move=aimMove, leave=aimLeave, press=aimPress, release=aimRelease, aimOn=aimOn, aimOff=aimOff, toggleFloor=toggleFloor)
+                        AssayPage(assay=assay, kept=sieve.kept, waits=waits, still=still, weigh=countBy, query=query, wide=false, at=plateAt, aimPlate=aimPlate, aimX=aimX, aimY=aimY, aimX0=aimX0, aimY0=aimY0, aimDown=aimDown, aimFocus=aimFocus,
+                          pick=toggle, setWeigh=setWeigh, idle=idle, move=aimMove, leave=aimLeave, press=aimPress, release=aimRelease, aimOn=aimOn, aimOff=aimOff)
+                          Nothing(worded=sieve.worded, without=sieve.without, lift=lift, aside=(asideOn ? 0 : sieve.aside), kinds=sieve.asideKinds, show=toggle(asideToken()))
                       else
                         if sieve.trayOf != ""
                           column testId="tray" role="region" aria-labelledby="tray-title"
@@ -1851,18 +1842,18 @@ component App
                             if sieve.trayMore > 0
                               text `and ${grouped(sieve.trayMore)} more` class=Stamp color="ink.soft" padding="14px 0"
                             if sieve.tray.length == 0
-                              text "This mesh holds nothing: everything that reached it passed." font-size=12.5 color="ink.soft" padding="24px 0"
+                              text "This filter holds nothing back: all that reached it passed." font-size=12.5 color="ink.soft" padding="24px 0"
                   else
                     scroll id="list" flex=1 min-height=0 padding="0 16px 48px" role="region" aria-label="Kept conversations" testId="list" scroll=scrolled scrollTop=panAt
                       view id="list-head" height=0 aria-hidden=true
-                      PanTally(sieve=sieve, waits=waits, wide=false, room=2, reading=false, weighing=false, tid="pan-head")
+                      PanTally(sieve=sieve, waits=waits, wide=false, room=2, reading=false, filtered=filtered, asideOn=asideOn, toggleAside=toggle(asideToken()), tid="pan-head")
                       OrderKeys(order=sieve.order, still=still, best=setOrder("best"), newest=setOrder("newest"))
                       if bare
                         Lines(row=91, h=(geo.height - geo.stripH - laneH - 220))
                       if sieve.level != "rail" and sieve.rows > 0
                         RowList(near=near, count=sieve.rows, level=(sieve.level == "rows" ? "tall" : sieve.level), sel=sel, hot="", lit="", open="", query=query, wide=false, room=0, gutter=sieve.gutter, over=peek, aim=aimAt, fold=setFold)
                       if sieve.rows == 0 and not bare
-                        Nothing(worded=sieve.worded, without=sieve.without, lift=lift)
+                        Nothing(worded=sieve.worded, without=sieve.without, lift=lift, aside=(asideOn ? 0 : sieve.aside), kinds=sieve.asideKinds, show=toggle(asideToken()))
 
 component Nothing
   props
@@ -1870,6 +1861,10 @@ component Nothing
     worded: bool
     without: Hint[]
     lift: action
+    // How many would have, and are set aside.
+    aside: number
+    kinds: string
+    show: action
   inject
     still: bool
   view
@@ -1877,14 +1872,19 @@ component Nothing
       row align-items="center" gap=10 color="ink.soft"
         PanMark(size=32, state="empty")
         text "Nothing got through." class=Display font-size=20 color="ink"
-      text "Lift a mesh, or turn one over to keep what it was holding." class=Fact color="ink.mute"
+      text "Remove a filter, or keep what one holds back." class=Fact color="ink.mute"
       if worded
         text "Words are looked for in what was asked and said, not in what tools printed." font-size=13 line-height=1.4 color="ink.soft" testId="nothing-words"
+      if aside > 0
+        row gap=10 align-items="center" flex-wrap="wrap" padding="2px 2px 2px 0" testId="nothing-aside"
+          text `${plural(aside, "conversation that matches is", "conversations that match are")} set aside: ${kinds}.` font-size=13 line-height=1.4 color="ink.soft"
+          button press=show class=KeyHeavy flex="none" testId="nothing-aside-show"
+            text "show them"
       if without.length > 0
-        row gap=6 align-items="center" flex-wrap="wrap" padding="6px 2px 2px 0" role="group" aria-label="Lift one" testId="nothing-without"
+        row gap=6 align-items="center" flex-wrap="wrap" padding="6px 2px 2px 0" role="group" aria-label="Remove one" testId="nothing-without"
           text "without" class=Meta color="ink.soft" flex="none"
           for h, i in without key=h.token
-            KeyPick(name=`without-${i}`, said=`Lift ${h.kind} ${h.value}: keeps ${h.count}`, tid=`without-${h.token}`, on=false, still=still, press=lift(h.token))
+            KeyPick(name=`without-${i}`, said=`Remove ${h.kind} ${h.value}: keeps ${grouped(h.count)}`, tid=`without-${h.token}`, on=false, still=still, press=lift(h.token))
               if h.mark != ""
                 row color="ink.soft" flex="none"
                   Mark(name=h.mark, size=11)
@@ -1892,8 +1892,13 @@ component Nothing
               text h.value class=Fact font-size=11.5 line-height="15px" color="ink" letter-spacing=0 text-transform="none"
               text grouped(h.count) class=Fact font-size=10.5 line-height="15px" color="ink.mute" letter-spacing=0
 
+// What a filter takes away, as the plates write it; and all of that for a screen reader.
+fn less(n: number): string = n == 0 ? "0" : `\u{2212}${grouped(n)}`
+fn holdsSaid(m: Mesh): string =
+  m.state == "error" ? `${m.kind} ${m.value}: the search failed, so it holds nothing back.` : `${m.kind} ${m.value}: holds back ${grouped(m.held)}${m.heldSaid}. Show them.`
+
 fn wellHint(w: number): string =
-  match [7, 6, 5, 4, 3, 2, 1].map(n => ["a word", "in:name", "via:service", "by:lab", "#label", "7d", "$>5"].slice(0, n).join(", ")).filter(h => w <= 0 or monoW(h, 14) + 12 <= w).at(0) { case some(h) => h, case none => "" }
+  match [7, 6, 5, 4, 3, 2, 1].map(n => ["a word", "in:project", "via:harness", "by:lab", "#tag", "7d", "$>5"].slice(0, n).join(", ")).filter(h => w <= 0 or monoW(h, 14) + 12 <= w).at(0) { case some(h) => h, case none => "" }
 
 component Well
   props
@@ -1916,7 +1921,7 @@ component Well
     began: action
     ended: action
   state fieldW = 0
-  derive wellSays = hintAt >= 0 ? "takes it" : draft != "" ? (many ? "stands them up" : "stands it up") : stack != "" and typing ? "lifts the last" : "to sift"
+  derive wellSays = hintAt >= 0 ? "takes it" : draft != "" ? (many ? "adds them" : "adds it") : stack != "" and typing ? "removes the last" : "to sift"
   action fieldFit(w: number, h: number)
     fieldW = w
   view
@@ -1927,7 +1932,7 @@ component Well
       text "sift" class=Stamp aria-hidden=true flex="none" padding="3px 5px 2px" border-radius=1 background-color=(draft != "" ? "kept.ink" : "key.on") color=(draft != "" ? "page" : "key.on.ink") testId="die"
         animation=(still or strikes == 0 ? "none" : `${strikes % 2 == 0 ? "strike" : "strikeAgain"} 170ms cubic-bezier(0.23, 1, 0.32, 1)`)
       input id="field" value=draft input=edit submit=commit focus=began blur=ended autofocus=(not reading)
-        placeholder=wellHint(fieldW) resize=fieldFit aria-label="Add a mesh" testId="field"
+        placeholder=wellHint(fieldW) resize=fieldFit aria-label="Add a filter" testId="field"
         autocomplete="off" autocapitalize="off"
         appearance="none" border="none" outline="none" background-color="transparent" color="ink" caret-color="kept"
         font-family="Martian Mono, Schibsted Grotesk, ui-monospace, monospace" font-size=14 flex=1 min-width=0
@@ -1960,7 +1965,7 @@ component HopperKey
     press: action
   view
     button press=press class=KeyHeavy disabled=(not live) testId="hopper"
-      aria-label=`${known ? `All ${plural(total, "conversation", "conversations")}` : "All conversations"}${live ? ": lift every mesh" : ""}`
+      aria-label=`${known ? `All ${plural(total, "conversation", "conversations")}` : "All conversations"}${live ? ": remove every filter" : ""}`
       flex-direction="column" gap=(tall ? 4 : 2) width=hopperKeyW(total) height=(tall ? 38 : 34) padding=0 flex="none"
       cursor=(live ? "pointer" : "default")
       translate=(not live ? "2px 2px" : "0px 0px")
@@ -1969,6 +1974,38 @@ component HopperKey
       transition=(still ? "none" : "translate 70ms cubic-bezier(0.23, 1, 0.32, 1), box-shadow 70ms cubic-bezier(0.23, 1, 0.32, 1)")
       text "all" color="ink.soft"
       text (known ? grouped(total) : "") class=Fact font-size=12 line-height="15px" min-height=15 color="ink" letter-spacing=0 testId="hopper-total"
+
+// What siftd tagged as noise and the pan leaves out (lib/mesh.ts ASIDE_TAGS): always counted, and a press shows it. It is
+// latched while those alone are in the pan. `more`: beside a sift's count, how many more would match.
+fn asideSaid(n: number, more: bool, on: bool, kinds: string): string =
+  `${grouped(n)} ${more ? "more " : ""}${n == 1 ? "conversation" : "conversations"} ${more ? "would match and " : ""}${n == 1 ? "is" : "are"} set aside: ${kinds}. ${on ? "Put them back." : "Show them."}`
+component AsideKey
+  props
+    n: number
+    more: bool
+    on: bool
+    kinds: string
+    press: action
+  view
+    button press=press class=KeyHeavy flex="none" aria-pressed=on testId=(more ? "aside-more" : "aside") title=`Set aside: ${kinds}` aria-label=asideSaid(n, more, on, kinds)
+      translate=(on ? "2px 2px" : "0px 0px") box-shadow=(on ? "none" : "2px 2px 0 var(--key.edge)")
+      text `${more ? "+" : ""}${grouped(n)}` class=Fact font-size=11 line-height="15px" color=(on ? "key.on.ink" : "ink") letter-spacing=0 testId=(more ? "aside-more-count" : "aside-count")
+      text "set aside"
+// The same under the hopper's key, as wide as that one, on three lines.
+component AsideStack
+  props
+    n: number
+    on: bool
+    kinds: string
+    w: number
+    press: action
+  view
+    button press=press class=KeyHeavy flex="none" aria-pressed=on testId="aside" title=`Set aside: ${kinds}` aria-label=asideSaid(n, false, on, kinds)
+      flex-direction="column" gap=1 width=w height=48 padding=0
+      translate=(on ? "2px 2px" : "0px 0px") box-shadow=(on ? "none" : "2px 2px 0 var(--key.edge)")
+      text grouped(n) class=Fact font-size=12 line-height="15px" color=(on ? "key.on.ink" : "ink") letter-spacing=0 testId="aside-count"
+      text "set"
+      text "aside"
 
 // What stands under the hopper's key, where conversations come in: how many the archive took in since that wait for
 // a press (a hand is on the list, and nothing moves under one), or that the last ask was not answered.
@@ -1984,7 +2021,7 @@ component News
   view
     column align-items="center" flex="none" role="status"
       if n > 0
-        button press=take class=KeyHeavy testId="news" title="Let them into the sieve" aria-label=`${plural(n, "new conversation", "new conversations")}. Let them in.`
+        button press=take class=KeyHeavy testId="news" title="Show them" aria-label=`${plural(n, "new conversation", "new conversations")}. Show them.`
           flex-direction="column" gap=2 width=max(w, hopperKeyW(n)) height=34 padding=0 flex="none" border-color="kept" animation=(still ? "none" : "appear 180ms cubic-bezier(0.23, 1, 0.32, 1) both")
           text grouped(n) class=Fact font-size=12 line-height="15px" color="ink" letter-spacing=0 testId="news-count"
           text "new" color="kept.ink"
@@ -2023,15 +2060,15 @@ component TrayFront
     row box-sizing="border-box" align-items="center" padding=(wide ? "12px 12px 12px 15px" : "14px 0 12px 11px") gap=10 flex="none" box-shadow="inset 3px 0 0 var(--kept)"
       border-bottom=(wide ? "1.5px solid var(--line.strong)" : "none")
       column gap=3 flex=1 min-width=0
-        row align-items="baseline" gap=8 min-width=0 id="tray-title" tabindex=-1 outline="none" role="heading" aria-level=2 aria-label=`held by ${of}` testId="tray-title"
-          text "held by" class=Stamp color="ink.soft" flex="none" aria-hidden=true
+        row align-items="baseline" gap=8 min-width=0 id="tray-title" tabindex=-1 outline="none" role="heading" aria-level=2 aria-label=`held back by ${of}` testId="tray-title"
+          text "held back by" class=Stamp color="ink.soft" flex="none" aria-hidden=true
           text of class=Meta color="ink.soft" min-width=0 white-space="nowrap" overflow="hidden" text-overflow="ellipsis" aria-hidden=true
         row align-items="baseline" column-gap=10 row-gap=2 flex-wrap=(wide ? "nowrap" : "wrap") class=Fact min-width=0
           text plural(held, "conversation", "conversations") color="ink" font-size=13 font-weight=500 white-space="nowrap" flex="none" testId="tray-held"
         if note != ""
           text note font-size=12 line-height=1.3 font-style="italic" color="ink.soft" testId="tray-note"
-      KeyButton(label="keep these instead", said="Keep these instead", tip="Turn the mesh over: keep what it holds", tid="tray-flip", still=still, press=keep)
-      KeyGlyph(glyph="shut", said=(wide ? "Push the tray back" : "Back to what is kept"), tip="", tid="tray-shut", still=still, press=shut)
+      KeyButton(label="keep these instead", said="Keep these instead", tip="Keep what this filter holds back", tid="tray-flip", still=still, press=keep)
+      KeyGlyph(glyph="shut", said="Back to what is kept", tip="", tid="tray-shut", still=still, press=shut)
 
 component MeshRibbon
   props
@@ -2043,6 +2080,12 @@ component MeshRibbon
     tray: string
     h: number
     still: bool
+    // Set aside: all there are, and those that match a standing sift (0 with none, or while they are asked for).
+    asideAll: number
+    aside: number
+    asideOn: bool
+    kinds: string
+    toggleAside: action
     liftAll: action
     pull: action
     turnOver: action
@@ -2052,12 +2095,16 @@ component MeshRibbon
     row position="absolute" top=0 left=0 right=0 height=h box-sizing="border-box" align-items="center" gap=16 padding="0 28px 0 0" background-color="sunk" border-bottom="1px solid var(--line)" overflow-x="auto" overflow-y="hidden" testId="ribbon"
       column flex="none" width=max(56, hopperKeyW(total) + 12) height=h box-sizing="border-box" align-items="center" justify-content="center" padding="0 2px 2px 0" border-right="1px solid var(--line)"
         HopperKey(total=total, known=known, live=(stack != ""), still=still, tall=false, press=liftAll)
+      if asideAll > 0
+        AsideKey(n=asideAll, more=false, on=asideOn, kinds=kinds, press=toggleAside)
       if meshes.filter(x => not x.slot or x.key != "").length == 0
         row align-items="center" gap=10 flex="none" height=h testId="ribbon-empty"
           view width=0 height=28 border-left="1.5px dashed var(--ink.faint)" aria-hidden=true
-          text "no mesh standing" class=Stamp color="ink.soft"
+          text "no filters" class=Stamp color="ink.soft"
       for m in meshes.filter(x => not x.slot or x.key != "") key=(m.slot ? " slot" : m.drafted ? ` draft ${m.n}` : m.key.startsWith("-") ? m.key.slice(1) : m.key)
-        MeshChip(m=m, waits=waits, tray=tray, still=still, word=false, flipSaid=`Turn mesh ${m.n} over`, pull=pull, turnOver=turnOver, lift=lift)
+        MeshChip(m=m, waits=waits, tray=tray, still=still, pull=pull, turnOver=turnOver, lift=lift)
+      if aside > 0
+        AsideKey(n=aside, more=true, on=false, kinds=kinds, press=toggleAside)
       view flex=1 min-width=0
       children
 
@@ -2067,8 +2114,6 @@ component MeshChip
     waits: string
     tray: string
     still: bool
-    word: bool
-    flipSaid: string
     pull: action
     turnOver: action
     lift: action
@@ -2076,20 +2121,19 @@ component MeshChip
     row align-items="center" gap=5 flex="none" padding="0 2px 2px 0" testId=(m.slot ? "slot" : m.drafted ? `draft-${m.n}` : `mesh-${m.n}`)
       if m.drafted
         button press=pull(m.key, m.n) id=`mesh-${m.n}-look` appearance="none" cursor="pointer" display="flex" align-items="center" height=24 box-sizing="border-box" padding="0 8px" border="1.5px dashed var(--kept.ink)" border-radius=2
-          aria-label=`${m.kind} ${m.value}: holding ${m.held}${m.heldSaid}. Show them.` aria-expanded=(tray == m.key) testId=(m.slot ? "slot-plate" : `draft-${m.n}-plate`)
-          ChipFace(m=m, waits=waits, lit=true, word=word, tid=(m.slot ? "slot-held" : `draft-${m.n}-held`))
+          aria-label=holdsSaid(m) aria-expanded=(tray == m.key) testId=(m.slot ? "slot-plate" : `draft-${m.n}-plate`)
+          ChipFace(m=m, waits=waits, lit=true, tid=(m.slot ? "slot-held" : `draft-${m.n}-held`))
       else
-        KeyOpen(name=`mesh-${m.n}-look`, said=(m.state == "error" ? `${m.kind} ${m.value}: the search failed, so it holds nothing.` : `${m.kind} ${m.value}: holding ${m.held}${m.heldSaid}. Show them.`), tip=m.key, tid=`mesh-${m.n}-look`, open=(tray == m.key), still=still, press=pull(m.key, m.n))
-          ChipFace(m=m, waits=waits, lit=(tray == m.key), word=word, tid=`mesh-${m.n}-held`)
-        KeyGlyphSwitch(glyph="turn", said=flipSaid, tip="Turn it over", tid=`mesh-${m.n}-flip`, on=m.key.startsWith("-"), still=still, press=turnOver(m.key))
-        KeyGlyph(glyph="lift", said=`Lift mesh ${m.n} out`, tip=m.liftNote, tid=`mesh-${m.n}-lift`, still=still, press=lift(m.key))
+        KeyOpen(name=`mesh-${m.n}-look`, said=holdsSaid(m), tip=m.asks, tid=`mesh-${m.n}-look`, open=(tray == m.key), still=still, press=pull(m.key, m.n))
+          ChipFace(m=m, waits=waits, lit=(tray == m.key), tid=`mesh-${m.n}-held`)
+        KeyGlyphSwitch(glyph="turn", said=`Keep what ${m.kind} ${m.value} holds back instead`, tip="Keep what it holds back instead", tid=`mesh-${m.n}-flip`, on=m.key.startsWith("-"), still=still, press=turnOver(m.key))
+        KeyGlyph(glyph="lift", said=`Remove ${m.kind} ${m.value}`, tip=m.liftNote, tid=`mesh-${m.n}-lift`, still=still, press=lift(m.key))
 
 component ChipFace
   props
     m: Mesh
     waits: string
     lit: bool
-    word: bool
     tid: string
   view
     row align-items="center" gap=6
@@ -2106,10 +2150,7 @@ component ChipFace
         row width=36 height=4 flex="none" aria-hidden=true
           view height=4 flex-grow=m.held flex-basis=0 background-color="line"
           view height=4 flex-grow=m.pass flex-basis=0 background-color="kept"
-        view flex="none" width=monoW(grouped(m.held), 11)
-          text grouped(m.held) class=Fact font-size=11 line-height="15px" color="ink.soft" letter-spacing=0 testId=tid
-        if word
-          text "held" class=Stamp color="ink.soft"
+        text less(m.held) class=Fact font-size=11 line-height="15px" color="ink.soft" letter-spacing=0 flex="none" testId=tid
 
 component PanHead
   props
@@ -2118,7 +2159,9 @@ component PanHead
     wide: bool
     room: number
     reading: bool
-    weighing: bool
+    filtered: bool
+    asideOn: bool
+    toggleAside: action
     arrange: string
     byWhen: action
     byPlate: action
@@ -2132,16 +2175,16 @@ component PanHead
   view
     row height=40 box-sizing="border-box" align-items="center" gap=18 flex="none" pointer-events="auto" testId="pan-head"
       view display="flex" flex=1 min-width=0
-        PanTally(sieve=sieve, waits=waits, wide=wide, room=room, reading=reading, weighing=weighing, tid="pan-tally")
+        PanTally(sieve=sieve, waits=waits, wide=wide, room=room, reading=reading, filtered=filtered, asideOn=asideOn, toggleAside=toggleAside, tid="pan-tally")
       if not reading
         OrderKeys(order=sieve.order, still=still, best=byBest, newest=byNewest)
       if arrange != "" and not reading
-        row gap=4 align-items="center" flex="none" padding="2px 2px 2px 0" role="group" aria-label="Arrange the field" title="Strata: arrange the field"
-          KeySwitch(label="when", said="Arrange the field by when", tip="", tid="arrange-when", on=(arrange == "when"), still=still, press=byWhen)
-          KeySwitch(label="plate", said="Arrange the field as a plate: start time across, cost up", tip="", tid="arrange-plate", on=(arrange == "plate"), still=still, press=byPlate)
-          KeySwitch(label="where", said="Arrange the field by workspace", tip="", tid="arrange-ws", on=(arrange == "ws"), still=still, press=byWhere)
-          KeySwitch(label="via", said="Arrange the field by service", tip="", tid="arrange-via", on=(arrange == "via"), still=still, press=byVia)
-          KeySwitch(label="by", said="Arrange the field by lab", tip="", tid="arrange-by", on=(arrange == "by"), still=still, press=byLab)
+        row gap=4 align-items="center" flex="none" padding="2px 2px 2px 0" role="group" aria-label="Arrange the conversations"
+          KeySwitch(label="when", said="Arrange by start time", tip="By start time", tid="arrange-when", on=(arrange == "when"), still=still, press=byWhen)
+          KeySwitch(label="plate", said="Arrange by start time across and cost up", tip="Start time across, cost up", tid="arrange-plate", on=(arrange == "plate"), still=still, press=byPlate)
+          KeySwitch(label="where", said="Arrange by project", tip="By project", tid="arrange-ws", on=(arrange == "ws"), still=still, press=byWhere)
+          KeySwitch(label="via", said="Arrange by harness", tip="By harness", tid="arrange-via", on=(arrange == "via"), still=still, press=byVia)
+          KeySwitch(label="by", said="Arrange by lab", tip="By lab", tid="arrange-by", on=(arrange == "by"), still=still, press=byLab)
 
 // What a list found by words or a meaning is in the order of; nothing for any other list.
 component OrderKeys
@@ -2163,27 +2206,37 @@ component PanTally
     wide: bool
     room: number
     reading: bool
-    weighing: bool
+    // A sift stands or is being written, and it asks for what is set aside.
+    filtered: bool
+    asideOn: bool
+    toggleAside: action
     tid: string
+  // A wide window has the whole count of them under "all", and on the assay in the ribbon.
+  derive asideMore = filtered and not asideOn
+  derive asideN = wide ? (asideMore ? sieve.aside : 0) : asideMore ? sieve.aside : sieve.asideAll
   view
-    row height=(wide ? 40 : "auto") box-sizing="border-box" align-items=(wide ? "center" : "flex-start") padding=(wide ? "0" : "14px 0 12px") gap=18 flex="none" width="100%" min-width=0 pointer-events="auto" testId=tid
-      view display="flex" flex-direction=(wide ? "row" : "column") align-items=(wide ? "baseline" : "flex-start") gap=(wide ? 14 : 3) flex=1 min-width=0 overflow="hidden"
-        text (weighing ? "the assay of the pan" : "in the pan") class=Stamp color="kept.ink" white-space="nowrap" flex="none" testId="listing"
+    row height=(wide ? 40 : "auto") box-sizing="border-box" align-items=(wide ? "center" : "flex-start") padding=(wide ? "0" : "14px 0 12px") column-gap=18 row-gap=3 flex-wrap=(wide ? "nowrap" : "wrap") flex="none" width="100%" min-width=0 pointer-events="auto" testId=tid
+      view display="flex" flex-direction=(wide ? "row" : "column") align-items=(wide ? "baseline" : "flex-start") gap=(wide ? 14 : 3) flex=(wide ? "0 1 auto" : "1 0 100%") min-width=0 overflow="hidden"
+        if room > -3
+          text "in the pan" class=Stamp color="kept.ink" white-space="nowrap" flex="none" testId="listing"
         row align-items="baseline" column-gap=14 row-gap=2 class=Fact white-space="nowrap" overflow="hidden" flex-wrap=(wide ? "nowrap" : "wrap") min-height=(wide ? 0 : 35)
           if waits != "" and sieve.kept == 0
             Waits(word=waits, tid="pouring")
           else
-            text plural(sieve.kept, "conversation", "conversations") color="ink" font-size=13 font-weight=500 role="heading" aria-level=(reading ? 2 : 1) id="tally" tabindex=-1 outline="none" testId="tally"
-              aria-label=(weighing ? `The assay of ${plural(sieve.kept, "conversation", "conversations")}` : `${plural(sieve.kept, "conversation", "conversations")} in the pan`)
-            if not reading and not weighing and sieve.kept > 0 and sieve.threads != sieve.kept and room >= -1
-              text `· ${plural(sieve.threads, "thread", "threads")}` testId="threads"
-            if not reading and not weighing and sieve.kept > 0 and room >= 0
+            text (room > -4 ? plural(sieve.kept, "conversation", "conversations") : grouped(sieve.kept)) color="ink" font-size=13 font-weight=500 role="heading" aria-level=(reading ? 2 : 1) id="tally" tabindex=-1 outline="none" testId="tally"
+              aria-label=`${plural(sieve.kept, "conversation", "conversations")} in the pan`
+            if not reading and sieve.kept > 0 and sieve.subagents > 0 and room >= -1
+              text `\u{00b7} ${plural(sieve.subagents, "by a sub-agent", "by sub-agents")}` testId="subagents"
+            if not reading and sieve.kept > 0 and room >= 0
               text `${sieve.tallyTokens} tokens`
-              text sieve.tallyCost
+              text `${sieve.tallyCost} at API prices`
               if room >= 1
-                text plural(sieve.tallyWorkspaces, "workspace", "workspaces")
-            if not reading and (room >= 2 or weighing)
+                text plural(sieve.tallyWorkspaces, "project", "projects")
+            if not reading and room >= 2
               text sieve.span color="ink.mute"
+      if asideN > 0
+        view flex="none" padding=(wide ? "0" : "0 2px 2px 0")
+          AsideKey(n=asideN, more=asideMore, on=asideOn, kinds=sieve.asideKinds, press=toggleAside)
 
 component ShareLine
   props
@@ -2195,7 +2248,7 @@ component ShareLine
     still: bool
     pick: action
   view
-    row align-items="center" gap=12 height=24 min-width=0 flex="none" testId=`share-${label}` role="group" aria-label=(label == "via" ? "By service" : "By lab")
+    row align-items="center" gap=12 height=24 min-width=0 flex="none" testId=`share-${label}` role="group" aria-label=(label == "via" ? "By harness" : "By lab")
       text label class=Meta color="ink.soft" flex="none" width=20 aria-hidden=true
       row flex="none" width=bar height=7 gap=1 aria-hidden=true
         for s in shares key=s.token
@@ -2204,7 +2257,7 @@ component ShareLine
         for s in shares.slice(0, shown) key=s.token
           if s.token != ""
             button press=pick(s.token) appearance="none" display="flex" align-items="center" gap=6 cursor="pointer" flex="none" min-height=24
-              aria-pressed=s.on aria-label=`${s.name}: ${s.count}, ${s.pct}. ${s.on ? "Lift this mesh." : "Sift by it."}` testId=`share-${s.token}`
+              aria-pressed=s.on aria-label=`${s.name}: ${grouped(s.count)}, ${s.pct}. ${s.on ? "Remove this filter." : "Filter by it."}` testId=`share-${s.token}`
               row color=(s.on ? "kept" : s.ore) flex="none"
                 Mark(name=s.mark, size=13)
               text s.name font-size=12 color=(s.on ? "kept.ink" : "ink") white-space="nowrap"
@@ -2215,8 +2268,8 @@ component ShareLine
               text grouped(s.count) class=Fact font-size=11 color="ink.soft"
         if more > 0
           text `+${more}` font-size=12 color="ink.soft" flex="none" white-space="nowrap" aria-hidden=true
-            title=`Also ${shares.slice(shown).map(s => `${s.name} ${s.count}`).join(", ")}` testId=`share-${label}-more`
-          text `Also ${shares.slice(shown).map(s => `${s.name} ${s.count}`).join(", ")}.` position="absolute" width="0.0625rem" height="0.0625rem" overflow="hidden" clip-path="path('M0 0 Z')" white-space="nowrap"
+            title=`Also ${shares.slice(shown).map(s => `${s.name} ${grouped(s.count)}`).join(", ")}` testId=`share-${label}-more`
+          text `Also ${shares.slice(shown).map(s => `${s.name} ${grouped(s.count)}`).join(", ")}.` position="absolute" width="0.0625rem" height="0.0625rem" overflow="hidden" clip-path="path('M0 0 Z')" white-space="nowrap"
 
 component Hints
   props
@@ -2231,7 +2284,7 @@ component Hints
     row gap=6 align-items="center" min-width=0 overflow-x="auto" padding="0 2px 2px 0" role="group" aria-label="Suggestions"
       text "or" class=Meta flex="none" color="ink.soft" aria-hidden=true
       for h, i in hints key=h.token
-        KeyPick(name=`hint-${i}`, said=`${h.kind} ${h.value}: keeps ${h.count}`, tid=`hint-${h.token}`, on=(i == at), still=still, press=pick(h.token))
+        KeyPick(name=`hint-${i}`, said=`${h.kind} ${h.value}: keeps ${grouped(h.count)}`, tid=`hint-${h.token}`, on=(i == at), still=still, press=pick(h.token))
           if h.mark != ""
             row color="ink.soft" flex="none"
               Mark(name=h.mark, size=11)
@@ -2246,52 +2299,60 @@ component Legend
     shut: action
     wide: bool
     still: bool
+    kinds: string
   view
     column position="absolute" top=(wide ? 58 : 100) right=(wide ? 28 : 8) left=(wide ? "auto" : 8) width=(wide ? 560 : "auto") max-height=(wide ? "calc(100% - 70px)" : "calc(100% - 112px)") overflow-y="auto" z-index=6 box-sizing="border-box" background-color="raised" border="1.5px solid var(--line.strong)" border-radius=3 class=Slab padding="12px 18px 16px" gap=12 role="region" aria-label="What you can write, and the keys" testId="legend"
       row align-items="center" gap=12
-        text "a mesh is one test" class=Stamp color="kept.ink" flex=1
+        text "anything you can see, you can filter by" class=Stamp color="kept.ink" flex=1
         KeyButton(label="esc", said="Close", tip="", tid="legend-shut", still=still, press=shut)
+      text "Press it, or write it in the filter box. Each filter holds back what does not match. What passes them all is in the pan." font-size=13 line-height=1.4 color="ink" testId="legend-idea"
       column gap=5
-        Wrote(wide=wide, write="sqlite migration", keeps="mentions every word, in what was asked and said; quote a phrase to match it exactly")
-        Wrote(wide=wide, write="in:siftd sqlite 7d", keeps="several at once: each filter is a mesh, and so are the words between them")
-        Wrote(wide=wide, write="in:siftd", keeps="in that workspace")
+        Wrote(wide=wide, write="sqlite migration", keeps="says every word, in what was asked or said; quote a phrase to match it exactly")
+        Wrote(wide=wide, write="in:siftd sqlite 7d", keeps="several at once: each is a filter, and so are the words between them")
+        Wrote(wide=wide, write="in:siftd", keeps="is in that project, or one with that in its name")
+        Wrote(wide=wide, write="in:=siftd", keeps="is in that one and no other, to the letter: what a press writes. It goes for every name here")
         Wrote(wide=wide, write="in:\"my project\"", keeps="a value with a space in it goes in quotes")
-        Wrote(wide=wide, write="via:codex  by:anthropic", keeps="ran in that service; made by that lab")
+        Wrote(wide=wide, write="via:codex  by:anthropic", keeps="ran in that harness; used that lab's model")
         Wrote(wide=wide, write="model:fable", keeps="used that model")
-        Wrote(wide=wide, write="#review  tag:review", keeps="carries that label")
+        Wrote(wide=wide, write="tag:review  #review", keeps="has that tag")
         Wrote(wide=wide, write="7d  24h  2w", keeps="started within that long")
         Wrote(wide=wide, write="on:2026-11-20  on:2026-W47", keeps="started on that day, week, month or year")
-        Wrote(wide=wide, write="on:2026-11-10..2026-11-17", keeps="started within that span of days; or of minutes: on:2026-11-27T13:45..18:15")
-        Wrote(wide=wide, write="at:22  at:21-02  dow:mon", keeps="started in that hour (a range may wrap midnight); on that weekday, weekday or weekend")
-        Wrote(wide=wide, write="is:subagent  is:root", keeps="was spawned by another conversation; has no parent")
-        Wrote(wide=wide, write="is:live", keeps="is running now, on the machine siftd serves from")
-        Wrote(wide=wide, write="has:error  has:agents", keeps="had a failed tool call; spawned sub-agents")
-        Wrote(wide=wide, write="tool:edit  failed:edit", keeps="used a tool with that in its name; had a failed call of one")
+        Wrote(wide=wide, write="on:2026-11-10..2026-11-17", keeps="started in that span of days; or of minutes: on:2026-11-27T13:45..18:15")
+        Wrote(wide=wide, write="at:22  at:21-02  dow:mon", keeps="started in that hour, or those (they may wrap midnight); on that day of the week, or on weekday or weekend")
+        Wrote(wide=wide, write="is:subagent  is:root", keeps="is a sub-agent; is not one")
+        Wrote(wide=wide, write="is:live", keeps="is running now, on the machine siftd runs on")
+        Wrote(wide=wide, write="is:aside", keeps=`is set aside: ${kinds}. Those stay out of the pan until you ask for them`)
+        Wrote(wide=wide, write="has:error  has:agents", keeps="had a failed tool call; sent out sub-agents")
+        Wrote(wide=wide, write="tool:edit  failed:edit", keeps="used a tool with that in its name; had a call of one fail")
         Wrote(wide=wide, write="shell:vcs  shell:*", keeps="ran shell commands of that kind (git is vcs); of any kind")
         Wrote(wide=wide, write="file:corpus.ts  file:lib/", keeps="touched a file whose path ends so, on any machine; a file in that folder. * stands for part of a name")
         Wrote(wide=wide, write="wrote:corpus.ts", keeps="edited or wrote it, not only read it. Only files that a file tool named are recorded")
         Wrote(wide=wide, write="branch:main  agent:explore", keeps="ran on that git branch; is a sub-agent of that type")
-        Wrote(wide=wide, write="~migration plan", keeps="is near that meaning: all that follows the ~, so write it last. Asks the server when you press Return")
-        Wrote(wide=wide, write="$>5  tokens:>1m  turns:>10", keeps="cost, weighed or ran that much")
-        Wrote(wide=wide, write="-in:bench", keeps="a leading - turns any mesh over")
+        Wrote(wide=wide, write="~migration plan", keeps="is near that meaning. All that follows the ~ is the meaning, so write it last, then press Return")
+        Wrote(wide=wide, write="$>5  tokens:>1m  turns:>10", keeps="cost more than that at API prices; used more tokens; ran more turns. < is less")
+        Wrote(wide=wide, write="-in:bench", keeps="a leading - keeps the others instead")
+      column gap=5 padding="12px 0 0" border-top="1.5px solid var(--line.strong)"
+        Sign(wide=wide, sign="a dot in the picture", keeps="is one conversation. Its size is its tokens, its colour the lab. A diamond is a sub-agent; hollow is unpriced; a notch is a failed call")
+        Sign(wide=wide, sign="\u{25c6}22  \u{00d7}24  \u{03a3}", keeps="its swarm, the 22 sub-agents it sent out; a batch, 24 that a program launched alike; a sum over them")
       column gap=6 padding="12px 0 0" border-top="1.5px solid var(--line.strong)"
-        Pressed(wide=wide, keys="return", does="stands up what is written; opens the selected row")
+        Pressed(wide=wide, keys="return", does="adds what is written; opens the selected row")
         Pressed(wide=wide, keys="tab", does="picks through the suggestions")
-        Pressed(wide=wide, keys="backspace", does="in an empty field, lifts the last mesh")
-        Pressed(wide=wide, keys="up down", does="walk the list; in a conversation, the next kept one")
-        Pressed(wide=wide, keys="pgup pgdn home end", does="walk the list by a screenful; with the field empty, to its ends")
-        Pressed(wide=wide, keys="right left", does="with a row selected and the field empty: unfold and fold its swarm or run; left inside one goes to the row it folds under")
-        Pressed(wide=wide, keys="j k", does="in a conversation, step by turn")
+        Pressed(wide=wide, keys="backspace", does="with nothing written, removes the last filter")
+        Pressed(wide=wide, keys="up down", does="walk the list; in a conversation, the next one in the pan")
+        Pressed(wide=wide, keys="pgup pgdn home end", does="walk the list by a screenful; with nothing written, to its ends")
+        Pressed(wide=wide, keys="right left", does="with a row selected and nothing written: unfold and fold its swarm or batch; left inside one goes to the row it folds under")
+        Pressed(wide=wide, keys="j k", does="in a conversation: the next turn, the one before")
         Pressed(wide=wide, keys="n N", does="in a conversation opened from words, a meaning or a file: the next match, the one before")
-        Pressed(wide=wide, keys="r c", does="in a conversation, copy the command that resumes it; the one an agent reads it with, at the turn you are at")
+        Pressed(wide=wide, keys="r c", does="in a conversation: copy the command that resumes it; copy the one an agent reads it with, at the turn you are at")
         if wide
-          Pressed(wide=wide, keys="x [ ]", does="in a conversation, the x-ray's log; step from one formation top to the next")
-        Pressed(wide=wide, keys="g", does="opens the session that has waited for you least; again, the next")
-        Pressed(wide=wide, keys="/ ? esc", does="the field; this card; step back out")
-        Pressed(wide=wide, keys="+ - 0", does="on the atlas: zoom in, out, all of it; arrows pan")
-        Pressed(wide=wide, keys="shift", does="and drag on the atlas: stake a claim")
-        Pressed(wide=wide, keys="return space", does="in the gazetteer: go there; sift by it")
-        Pressed(wide=wide, keys="j k return", does="on the atlas: walk the loupe through the kept; open one")
+          Pressed(wide=wide, keys="x [ ]", does="in a conversation: the X-Ray; its event before, the next")
+        Pressed(wide=wide, keys="g", does="opens the one that has waited for you least; again, the next")
+        Pressed(wide=wide, keys="/ ? esc", does="the filter box; this help; a step back out")
+        if wide
+          Pressed(wide=wide, keys="+ - 0", does="on the atlas: zoom in, zoom out, the whole map; the arrows pan")
+          Pressed(wide=wide, keys="shift", does="on the atlas: hold it and drag round an area to filter by it")
+          Pressed(wide=wide, keys="j k return", does="on the atlas: step through the kept, the costliest first; open one")
+          Pressed(wide=wide, keys="return space", does="in the atlas's list of places: go there; filter by it")
 
 component Wrote
   props
@@ -2302,6 +2363,15 @@ component Wrote
     row column-gap=14 row-gap=1 align-items="baseline" flex-wrap=(wide ? "nowrap" : "wrap")
       text write class=Fact font-size=11 color="ink" flex=(wide ? "0 0 12rem" : "0 0 100%") white-space="pre"
       text keeps font-size=12.5 line-height=1.35 color="ink.soft" flex=1 min-width=0
+
+// What a sign on the page means, set as what is written is.
+component Sign
+  props
+    wide: bool
+    sign: string
+    keeps: string
+  view
+    Wrote(wide=wide, write=sign, keeps=keeps)
 
 component Pressed
   props

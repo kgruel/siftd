@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test';
 import {
-  cellArc, dayToken, dialOf, heatLevels, hhmm, hitDial, hourRangeToken, hourToken, rimBar, HOUR_ANGLE,
+  dayToken, dialOf, heatLevels, hhmm, hitDial, hourToken,
   type DialGeometry, type DialRecord,
 } from '../lib/dial';
 
@@ -63,7 +63,6 @@ test('an even count takes the middle of the two, and nothing gives null', () => 
   expect(none.rises).toBeNull();
   expect(none.sets).toBeNull();
   expect(none.busiest).toBeNull();
-  expect(none.centre).toBeNull();
   expect(none.nightShare).toBe(0);
   expect(none.sentence).toBe('No hours to read.');
 });
@@ -74,14 +73,7 @@ test('busiest hour and night share', () => {
   const edge = dialOf([r(at(11, 16, 20, 59)), r(at(11, 16, 21)), r(at(11, 17, 3, 59)), r(at(11, 17, 4), 'a', 5)], 0);
   expect(edge.nightShare).toBe(0.25);
   expect(dial.facts.busiest).toBe('09:00');
-  expect(dial.sentence).toBe('Work begins around 09:00 and ends around 20:00; busiest at 09:00; 20% started after 21:00 or before 04:00.');
-});
-
-test('the circular mean wraps midnight', () => {
-  const d = dialOf([r(at(11, 16, 23)), r(at(11, 17, 1))], 0);
-  expect(d.centre!.label).toBe('00:00');
-  expect(dialOf([r(at(11, 16, 10)), r(at(11, 17, 14))], 0).centre!.label).toBe('12:00');
-  expect(dialOf([r(at(11, 16, 0)), r(at(11, 16, 12))], 0).centre).toBeNull();
+  expect(dial.sentence).toBe('A typical day’s first conversation starts around 09:00 and its last around 20:00; busiest at 09:00; 20% after 21:00 or before 04:00.');
 });
 
 test('the rim is a stack by lab, as fractions of the tallest hour', () => {
@@ -103,15 +95,6 @@ test('hhmm', () => {
   expect(hhmm(0)).toBe('00:00');
 });
 
-test('geometry: midnight at the top, clockwise, 15 degrees an hour', () => {
-  expect(cellArc(0, 0, 60, 10, 2)).toEqual({ a0: 0, a1: HOUR_ANGLE, r0: 60, r1: 70 });
-  expect(HOUR_ANGLE).toBeCloseTo((15 * Math.PI) / 180);
-  const c = cellArc(6, 23, 60, 10, 2);
-  expect(c).toMatchObject({ r0: 132, r1: 142 });
-  expect(c.a1).toBeCloseTo(2 * Math.PI);
-  expect(rimBar(6, 150, 30)).toEqual({ a0: 6 * HOUR_ANGLE, a1: 7 * HOUR_ANGLE, r0: 150, r1: 180 });
-});
-
 const g: DialGeometry = { cx: 200, cy: 200, r0: 60, ringWidth: 10, gap: 2, rimInner: 150, rimMax: 38 };
 test('hitDial', () => {
   expect(hitDial(265, 200, g)).toEqual({ kind: 'cell', day: 0, hour: 6 });
@@ -127,8 +110,6 @@ test('hitDial', () => {
 test('mesh tokens', () => {
   expect(hourToken(22)).toBe('at:22');
   expect(hourToken(9)).toBe('at:09');
-  expect(hourRangeToken(21, 2)).toBe('at:21-02');
-  expect(hourRangeToken(9, 17)).toBe('at:09-17');
   expect(dayToken(0)).toBe('dow:mon');
   expect(dayToken(6)).toBe('dow:sun');
 });

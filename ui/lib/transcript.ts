@@ -1,5 +1,4 @@
-import { compact, dollars, longWhen, clock } from './format';
-import { baseName } from './columns';
+import { compact, dollars, group, longWhen, clock, plural } from './format';
 import { spokenIn, type Spoken } from './opening';
 import { momentKey, type Moment, type Sought } from './search';
 import { partsOf, type Part } from './prose';
@@ -211,7 +210,6 @@ export function summarizeInput(input: unknown): string {
   return cutLine(objectSummary(value as Record<string, unknown>));
 }
 
-const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 
 export interface Item {
   /** Its place in the turn, each call counted: one name for a thing, whether the turn came with its calls or a run of them as one line. */
@@ -244,7 +242,7 @@ export function foldSummary(items: Item[]): { body: string; count: number; faile
   const ranked = [...byName].sort((a, b) => b[1] - a[1]);
   const parts: string[] = [];
   if (calls > 0) parts.push(plural(calls, 'tool call', 'tool calls'));
-  for (const [name, n] of ranked.slice(0, 4)) parts.push(n > 1 ? `${name} ×${n}` : name);
+  for (const [name, n] of ranked.slice(0, 4)) parts.push(n > 1 ? `${name} ×${group(n)}` : name);
   if (ranked.length > 4) parts.push(`+${ranked.length - 4} more`);
   if (thoughts > 0) parts.push(plural(thoughts, 'thought', 'thoughts'));
   return { body: parts.join(' · '), count: calls + thoughts, failed, open };
@@ -390,7 +388,7 @@ function bedOf(w: Weights, first: number, last: number, tick: string, label: str
 }
 
 const bedWords = (w: Weights) =>
-  [w.calls > 0 ? plural(w.calls, 'tool call', 'tool calls') : '', w.failed > 0 ? `${w.failed} failed` : '', w.thought > 0 ? 'thought' : '']
+  [w.calls > 0 ? plural(w.calls, 'tool call', 'tool calls') : '', w.failed > 0 ? `${group(w.failed)} failed` : '', w.thought > 0 ? 'thought' : '']
     .filter(Boolean).join(', ');
 
 /** How many turns share a bed, and every how many turns the depth is stamped, for a core of `n` turns. */
@@ -476,7 +474,7 @@ export function matchSaid({ moments, all, near }: Sought, at: number): string {
   if (moments.length === 0) return '';
   if (near && moments.every((m) => m.kind === 'passage')) return 'nearest passage';
   if (!all) return 'match';
-  return at < 0 ? plural(moments.length, 'match', 'matches') : `match ${at + 1} of ${moments.length}`;
+  return at < 0 ? plural(moments.length, 'match', 'matches') : `match ${group(at + 1)} of ${group(moments.length)}`;
 }
 
 /** How thick a match's tick is, as a share of the core. */
@@ -619,7 +617,7 @@ export function toTranscript(c: any, h: Helpers) {
     const w = weights[index]!;
     return {
       key: `turn-${index}`,
-      n: String(index + 1).padStart(2, '0'),
+      n: group(index + 1).padStart(2, '0'),
       when: whens[index]!,
       prompt: unlinkLocal(typed),
       told,
@@ -635,7 +633,7 @@ export function toTranscript(c: any, h: Helpers) {
   return {
     id: String(c?.id ?? ''),
     title: h.title,
-    workspace: path === '' ? '' : baseName(path),
+    workspace: String(c?.project ?? ''),
     path,
     model: String(c?.model ?? 'unknown'),
     via: h.via,

@@ -39,7 +39,7 @@ test('the papers\' keys are keys that open (aria-expanded, the pyrite latch), in
 });
 
 test('RELATED reads – when the server has no neighbours to give, and sits flush only when it is ready with none', () => {
-  expect(reader).toContain('p == "related" ? (related.status != "ready" ? "–" : `${related.related.length}`)');
+  expect(reader).toContain('p == "related" ? (related.status != "ready" ? "–" : grouped(related.related.length))');
   expect(reader).toMatch(/fn paperOff[^\n]*\n[^\n]*paperCount\(p, files, related, swarm\) == "0"/);
 });
 
@@ -72,14 +72,14 @@ test('the readout\'s figures keep their units, and the row is dropped when all t
   const figures = room.slice(room.indexOf('if r.took != "–"'), room.indexOf('if r.said != ""'));
   expect(figures.split('\n')[0]!.trim()).toBe('if r.took != "–" or r.cost != "$–" or r.ctx != "–"');
   expect(figures).toContain('testId="xray-readout-figures"');
-  expect(figures).toContain('text `${r.ctx} ctx`');
+  expect(figures).toContain('text `${r.ctx} context`');
 });
 
 test('FILES not recorded says so in the paper\'s head too (X18): no counts, no other conversations; the note follows', () => {
   const papers = contractBlock(xray, /^component Papers$/);
   expect(lineOf(papers, 'PaperHead(name="files"')).toContain('facts=filesFacts(files.status, files.recorded, files.files.length, files.sharing, files.shared.length)');
   const fn = contractBlock(xray, /^fn filesFacts\(/);
-  expect(fn).toContain('not recorded ? "not recorded" : `${n} touched');
+  expect(fn).toContain('not recorded ? "not recorded" : `${grouped(n)} touched');
   expect(fn.indexOf('not recorded ?')).toBeLessThan(fn.indexOf('touched'));
   const files = papers.slice(papers.indexOf('testId="paper-files-open"'), papers.indexOf('for f in files.files'));
   expect(files.indexOf('PaperHead(name="files"')).toBeLessThan(files.indexOf('if not files.recorded'));
