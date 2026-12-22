@@ -400,8 +400,13 @@ commit of the pointer state with its whole-document scans (each a
 list's 120 rows), measured alone as an action that writes nothing: about
 2.9 ms; the card's update (its text, its restarted fade and the layer update
 that follows): about 1.5 ms; the loupe canvas: about 0.6 ms. A move cannot cost
-less than the first figure while the list keeps its rows mounted, so the aim is
-declined for Wave 1; virtualizing the list is a Wave 2 candidate.
+less than the first figure while the list keeps its rows mounted, so the aim was
+declined for Wave 1.
+
+(Since: the list mounts only the rows near the screen, 761 elements against
+2,402 at 21,000. Interleaved on a loaded machine, in thread CPU time, a move over
+the field went from 13.3 to 9.4 ms and over the list from 11.7 to 6.8. What is
+left is the loupe's card and canvas and the browser's layers, not the list.)
 
 ## The events
 
@@ -429,8 +434,9 @@ The slot for the next mesh is always there, so the pan does not jump sideways
 under the eyes on a first keystroke. The suggestions for a draft take the
 place of the pan's nameplate while you type, so they push nothing down.
 (Amended: they were a row under the bar, and every first keystroke moved the
-table 37 px.) A word mesh keeps a line in each row for the passage that
-matched, so the list does not move again when the passages arrive.
+table 37 px.) A row under a word mesh is its short form until its passage
+arrives and then stands a line taller; the row under the hand stays where it is
+and what grew above it goes up ("The rules", README.md).
 
 ### 2. Committing a mesh (Return)
 
@@ -642,6 +648,21 @@ its readout and the papers' sections declare none and are cut.
 
 The X-Ray's budget is the keyboard's, not the eye's: 17.1 ms for `j`/`k` with the
 log on at 20,000 (`reports/xray.md`, loaded machine), 0 ms of motion.
+
+### 13. What runs now (the lane, and the reader's foot)
+
+`live.contract` declares one animation and no transition.
+
+| Element | Role | Starts | Duration | Motion | Relationship |
+|---|---|---|---|---|---|
+| `WORKING`'s mark | Feedback | while it works | 2400, endless | its opacity breathes to 40% and back; nothing else on the line moves | one mark a line, and the one in the reader's bar |
+| A line that changes, begins or ends | Static | the poll it is in | 0 | redrawn at once. The order holds while a pointer or the focus is in the lane | the rows' rule |
+| The lane's room | Static | 0 | 0 | there or not, at once: when the first session starts and the last one leaves, and only while no row is under a pointer or picked. Between those the list does not move | the list moves only for a key |
+| `N MORE`, `FEWER` | Feedback | 0 | 70 `out` | down its shadow; the room is taller or shorter at once | the boxed key |
+| New words at the reader's foot | Static | 0 | 0 | there at once, and the page with them while the foot is in sight; from anywhere else the page stays and `N NEW BELOW` counts | expand in place |
+| A running grain's ring | Static | 0 | 0 | drawn with the fly layer, carried by its grain in a flight | the kept ring's place, in moss |
+
+A poll that brings nothing new draws nothing: 0 mutations over 10 polls.
 
 ## What does not move, and why
 

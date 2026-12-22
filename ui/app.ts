@@ -1,7 +1,8 @@
 import type { Answer, Ctx2D, Frame, Sources } from './app.contract.d.ts';
 import { askEarly, configure } from './lib/corpus';
-import { answered, pour, quotes, sift } from './lib/sift';
-import { transcript, callDetail, tag } from './lib/reader';
+import { answered, pour, passages, sift } from './lib/sift';
+import { listRows, listRowWith } from './lib/list';
+import { transcript, sought, cover, copied, callDetail, tag } from './lib/reader';
 import { assay, assaySources } from './lib/assay';
 import { fieldSurfaces, drawField, fieldBrush, fieldLandings, fieldLens, fieldProbe } from './lib/field';
 import { plateSurfaces, drawPlate } from './lib/plates';
@@ -11,13 +12,14 @@ import { files } from './lib/files';
 import { related } from './lib/related';
 import { swarm } from './lib/lineage';
 import { signin, enter, leave } from './lib/auth';
+import { lane } from './lib/live';
 
 const API: string = import.meta.env.SIFTD_API ?? '';
 configure(API);
 askEarly();
 export const grants = 'net.fetch http:\nnet.fetch https:';
 
-const sources: Sources = { pour, answered, sift, quotes, transcript, callDetail, tag, assay, ...assaySources, fieldLens, fieldBrush, fieldLandings, fieldProbe, atlasView, atlasLens, atlasProbe, xray, files, related, swarm, signin, enter, leave };
+const sources: Sources = { pour, answered, sift, passages, listRows, listRowWith, transcript, sought, cover, copied, callDetail, tag, assay, ...assaySources, fieldLens, fieldBrush, fieldLandings, fieldProbe, atlasView, atlasLens, atlasProbe, xray, files, related, swarm, signin, enter, leave, lane };
 
 export const answer: Answer = (source, args, store, storage, native) =>
   sources[source](args, store, storage, native);

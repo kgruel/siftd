@@ -1,8 +1,8 @@
-"""HTTP route contracts for the 13 Sieve data routes, ``/api/v1/health``, and ``/auth/config``.
+"""HTTP route contracts for the 15 Sieve data routes, ``/api/v1/health``, and ``/auth/config``.
 
 Every conversation-data route enters through :func:`siftd.serve.auth.owner_filter`
-(the single authorization door) and delegates to :mod:`siftd.index.query` or
-:mod:`siftd.index.tagmut` — never touching ``sqlite3`` directly.
+(the single authorization door) and delegates to :mod:`siftd.index.query`,
+:mod:`siftd.index.tagmut` or :mod:`siftd.surface.live` — never touching ``sqlite3`` directly.
 """
 
 from __future__ import annotations
@@ -12,9 +12,7 @@ import hashlib
 import json
 import logging
 import struct
-import threading
 import zlib
-from collections import OrderedDict
 from datetime import date
 from pathlib import Path
 from typing import Any
@@ -29,8 +27,10 @@ from siftd import __version__
 from siftd.index import SearchEmbedder
 from siftd.index import query as idx_query
 from siftd.index import tagmut as idx_tagmut
+from siftd.index._db import Kept, file_identity
 from siftd.index.columns import COLUMNS_VERSION, encode_columns
 from siftd.serve.auth import Access, actor_identity, owner_filter
+from siftd.surface.live import LiveDesk
 
 _log = logging.getLogger("siftd.serve")
 
@@ -40,7 +40,6 @@ _VALID_SHAPES = frozenset({"rows", "columns"})
 _EVERY_VISIBLE = frozenset({"opening", "harness", "lineage", "timing", "economy"})
 _VALID_KIN = frozenset({"include", "flag", "exclude"})
 _VALID_SEARCH_MODES = frozenset({"auto", "fts", "semantic", "hybrid"})
-_VALID_SEARCH_VIEWS = frozenset({"conversations", "chunks"})
 _VALID_TAG_ACTIONS = frozenset({"apply", "remove", "rename", "delete"})
 
 
@@ -111,16 +110,14 @@ class KeptColumns:
     """
 
     def __init__(self, size: int = 8) -> None:
-        self._size = size
-        self._door = threading.Lock()
-        self._kept: OrderedDict[str, tuple[threading.Lock, dict[str, bytes]]] = OrderedDict()
+        self._answers: Kept[bytes] = Kept(size)
 
     def answer(self, request: Request, index_path: Path, query: dict[str, Any]) -> Response:
-        name = json.dumps(query, sort_keys=True)
+        gzipped = "gzip" in request.headers.get("accept-encoding", "")
+        name = json.dumps([query, gzipped], sort_keys=True)
         # A relative `since` ("7d") is another query tomorrow.
         today = date.today().isoformat() if query["since"] or query["before"] else ""
-        gzipped = "gzip" in request.headers.get("accept-encoding", "")
-        made_of = [idx_query.index_identity(index_path), name, today, COLUMNS_VERSION, __version__, gzipped]
+        made_of = [file_identity(index_path), name, today, COLUMNS_VERSION, __version__]
         tag = f'"{hashlib.sha256(json.dumps(made_of).encode()).hexdigest()[:32]}"'
         # `private, no-cache`: a browser may keep it and must ask before each use. The owner is in the tag, so a copy
         # kept under one sign-in is never confirmed for another; `Vary` keeps the two copies apart as well.
@@ -128,24 +125,17 @@ class KeptColumns:
         held = (t.strip().removeprefix("W/") for t in request.headers.get("if-none-match", "").split(","))
         if tag in held:
             return Response(content=None, status_code=304, headers=headers)
-        with self._door:
-            making, kept = self._kept.setdefault(name, (threading.Lock(), {}))
-            self._kept.move_to_end(name)
-            if len(self._kept) > self._size:
-                self._kept.popitem(last=False)
-        with making:  # Two pages that open together share one reading of the archive.
-            if (body := kept.get(tag)) is None:
-                rows = idx_query.list_conversations(
-                    index_path, visible=_EVERY_VISIBLE, omit=frozenset({"token_coverage"}), **query
-                )["conversations"]
-                body = encode_json(encode_columns(rows))
-                if gzipped:
-                    body = _gzip(body, body.find(b',"title":'))
-                kept.clear()
-                kept[tag] = body
+
+        def make() -> bytes:
+            rows = idx_query.list_conversations(
+                index_path, visible=_EVERY_VISIBLE, omit=frozenset({"token_coverage"}), **query
+            )["conversations"]
+            body = encode_json(encode_columns(rows))
+            return _gzip(body, body.find(b',"title":')) if gzipped else body
+
         if gzipped:
             headers["Content-Encoding"] = "gzip"
-        return Response(content=body, headers=headers, media_type="application/json")
+        return Response(content=self._answers.ask(name, tag, make), headers=headers, media_type="application/json")
 
 
 @get("/api/v1/conversations", sync_to_thread=True)
@@ -260,11 +250,58 @@ def event_detail_route(
     request: Request,
     index_path: Path,
     event_id: str,
+    live: LiveDesk | None,
     neighbors: bool = Parameter(query="neighbors", default=False),
 ) -> dict[str, Any] | Response:
     owner = owner_filter(request, Access.READ)
     result = idx_query.get_event_detail(index_path, event_id, owner=owner, neighbors=neighbors)
+    if result is None and live is not None and owner is None:  # A call of a running session somebody has open.
+        result = live.event(event_id, neighbors=neighbors)
     return _err("event not found", 404) if result is None else result
+
+
+# A running session is read from its log, and a log does not say whose it is. So a caller held to their own
+# conversations (``owner_filter`` names an owner) is told there is nothing live, as they are of any session no
+# owner is recorded for; only a caller who may read everything sees this machine's.
+@get("/api/v1/live", sync_to_thread=True)
+def live_route(
+    request: Request, live: LiveDesk | None, minutes: float = Parameter(query="minutes", default=15.0)
+) -> dict[str, Any] | Response:
+    """This machine's running sessions, or ``{"live": false}`` where the server does not read its logs."""
+    owner = owner_filter(request, Access.READ)
+    return {"live": False} if live is None or owner is not None else live.sessions(minutes)
+
+
+@get("/api/v1/live/{id:str}", sync_to_thread=True)
+def live_detail_route(
+    request: Request,
+    id: str,
+    live: LiveDesk | None,
+    include_thinking: bool = Parameter(query="include_thinking", default=False),
+    include_tool_content: bool = Parameter(query="include_tool_content", default=False),
+    visible: str | None = Parameter(query="visible", default=None),
+    anchor: str | None = Parameter(query="anchor", default=None),
+    anchor_value: str | None = Parameter(query="anchor_value", default=None),
+    window_start: int | None = Parameter(query="window_start", default=None),
+    window_end: int | None = Parameter(query="window_end", default=None),
+) -> dict[str, Any] | Response:
+    """One session as its log stands now, in the shape of ``/api/v1/conversations/{id}``."""
+    owner = owner_filter(request, Access.READ)
+    result = (
+        live.conversation(
+            id,
+            include_thinking=include_thinking,
+            include_tool_content=include_tool_content,
+            visible=_csv_set(visible),
+            anchor=anchor,
+            anchor_value=anchor_value,
+            window_start=window_start,
+            window_end=window_end,
+        )
+        if live is not None and owner is None
+        else None
+    )
+    return _err("no log of that session on this machine", 404) if result is None else result
 
 
 @get("/api/v1/search", sync_to_thread=True)
@@ -284,12 +321,13 @@ def search_route(
     since: str | None = Parameter(query="since", default=None),
     before: str | None = Parameter(query="before", default=None),
     log: bool = Parameter(query="log", default=True),
+    ids: str | None = Parameter(query="ids", default=None),
     requested_owner: str | None = Parameter(query="owner", default=None),
 ) -> dict[str, Any] | Response:
     owner = owner_filter(request, Access.READ, requested_owner)
     if mode not in _VALID_SEARCH_MODES:
         return _err(f"unsupported search mode: {mode!r}")
-    if view not in _VALID_SEARCH_VIEWS:
+    if view not in idx_query.SEARCH_VIEWS:
         return _err(f"unsupported search view: {view!r}")
     if n < 0:
         return _err(f"n must be >= 0, got {n}")
@@ -312,6 +350,7 @@ def search_route(
         before=before,
         log=log,
         embedder=embedder,
+        ids=_csv_set(ids) if ids is not None else None,
     )
 
 

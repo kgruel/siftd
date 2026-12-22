@@ -67,6 +67,18 @@ below it at the full width of the window.
   (`+237`), and so does the pan on `WHEN` and `PLATE`, where those older or newer
   than its clock land in a small talus in the gutter past that edge, under
   `N EARLIER` or `N LATER`. Counts above 9,999 are grouped (`19,691`).
+- **What runs now lies over the list.** While an agent session is running on
+  the machine siftd serves from, a lane between the stage and the list has a line
+  for it: whose turn it is, what it is in, its sub-agents as diamonds. `YOUR TURN`
+  comes first, then `WORKING`, then `QUIET`. A state says what the log shows and
+  no more: `QUIET 6M` is a call that has not come back, not a verdict; `GREW 2M`
+  is all that is known of a tool that does not record the end of a turn. Press a
+  line and the reader opens at the session's foot and stays with it while the foot
+  is in sight; from anywhere else it counts (`3 NEW BELOW`). Opened from words or a
+  meaning it stands at the match instead, with one key to the foot. `RESUME` is not
+  offered while a session is in the lane, waiting or not: a log does not say that
+  its process has ended, and two on one session would write over each other. A running
+  conversation's grain wears a moss ring. A standing sift narrows the lane too.
 - **A bay pulls out as a tray**, below the stage: press a mesh's nameplate to
   see what it is holding and why. Turn the mesh over to keep those instead, or
   lift it out.
@@ -114,9 +126,16 @@ below it at the full width of the window.
   among many, taller ones with the matching passage among a few dozen, slabs
   among a handful. Its columns give way as meshes take the pan's room; the
   title never does. A conversation and the sub-agents it ran that are kept fold
-  into one row (a swarm); the row opens and closes in place. The rows are a
-  `list` of `listitem`s with `aria-level` 1, or 2 for a sub-agent, each one Tab
-  stop. An unknown cost is `–`, never a blank.
+  into one row (a swarm); the row opens and closes in place. Conversations a
+  machine launched one after another fold the same way (a run, `×24`): the same
+  service, the same workspace, the same first 60 characters, three or more, each
+  begun within 30 minutes of the one before, none with a parent or sub-agents
+  (`RUN` in `lib/list.ts`). What a run is does not turn on the sift; what folds
+  is the kept of it, three or more (`×3/34`), and it stays folded however few are
+  kept. Every row is in reach of a scroll and of a key, and only those near the
+  screen are mounted (about 40 of 21,000). The rows are a `list` of `listitem`s with `aria-level` 1,
+  or 2 for one folded under another, each one Tab stop and numbered in the whole
+  list for a screen reader. An unknown cost is `–`, never a blank.
 - **A conversation opens at the full width of the window.** The stage collapses
   to a slim full-width ribbon of the standing meshes (each with its count, its
   weave or mark, a held-versus-kept mini-bar, and flip, lift and press-to-inspect
@@ -143,7 +162,7 @@ below it at the full width of the window.
 
 | You write | It keeps conversations that |
 |---|---|
-| `sqlite migration` | mention every word (each as a prefix); quote a phrase to match it exactly |
+| `sqlite migration` | say every word, in any of its forms, in one prompt or reply. A word you have not finished (`migr`) and one with a star (`sqlite*`) match what begins with them; quote a phrase to match it exactly |
 | `~migration plan` | are near that meaning. It asks the server once, when you press Return, and keeps the server's order. A draft never asks: each search writes a row to the owner's search log |
 | `in:siftd` `ws:siftd` | are in that workspace |
 | `via:codex` `by:anthropic` `model:fable` | ran in that service, were made by that lab, used that model |
@@ -155,6 +174,7 @@ below it at the full width of the window.
 | `agent:explore` | are sub-agents of that type |
 | `has:error` `has:agents` | had a tool error, or ran sub-agents |
 | `is:subagent` `is:root` | are a sub-agent, or are not one |
+| `is:live` | are running now, on the machine siftd serves from (the lane shows the ones not in the archive yet) |
 | `7d` `24h` `2w` | started within that long |
 | `on:2026-11-20` `on:2026-W47` `on:2026-11` `2026` | started on that day, week, month, quarter or year |
 | `on:2026-11-10..2026-11-17` `on:2026-11-27T13:45..18:15` | started in that span of days, or of minutes (both ends inclusive) |
@@ -171,9 +191,11 @@ still there behind a conversation.
 Keys: `/` focuses the field, Return stands the mesh up (a `~` mesh waits for it
 and asks the server then), Tab picks through the suggestions (Return then takes
 the picked one), Backspace on an empty field lifts the last mesh, the arrows
-walk the list, Return opens the selected conversation, Escape steps back out,
-`?` shows all of this. With a row selected and the field empty, Right unfolds
-its swarm, Left folds it, and Left on a sub-agent goes to its parent. In a
+walk the list, PageUp and PageDown by a screenful, Home and End (with the field
+empty) to its ends, Return opens the selected conversation, Escape steps back
+out, `?` shows all of this. With a row selected and the field empty, Right
+unfolds its swarm or run, Left folds it, and Left on a row inside one goes to
+the row it folds under. In a
 conversation `j`/`k` move by turn, the up and down arrows step to the
 neighbouring kept conversation, and Escape closes a tool call, then returns to
 the pan. On the assay Escape closes the floor opened last, then the next, then
@@ -194,6 +216,15 @@ Writing a mesh that is the opposite of one already standing turns that one
 over. A mesh that looks like a filter but does not parse (`on:banana`) is read
 as words and says so on its nameplate.
 
+Under a word or a meaning every row says why it is there: the passage that
+matched. The list is the newest first for a word and the best first for a
+meaning; `BEST` and `NEWEST` change it, and the address keeps the choice
+(`&o=best`). A conversation opened from there opens at that passage, with the
+words marked, a tick beside every bed of the core that has a match, and
+`MATCH 3 OF 7` in the head (`n` and `N` step through them, tool calls and
+thinking included). `RESUME` copies the command that reopens the session in its
+own harness, `REF` the one an agent reads it with.
+
 A window narrower than 900px gets the same sift as a page: the meshes are a
 strip of chips, the pan is the list, a conversation takes the screen, and the
 field is a short strip of the grains instead of the stage.
@@ -208,6 +239,7 @@ field is a short strip of the grains instead of the stage.
 | `assay.contract` | The almanac and the specimen card: the plates' canvases, their tables and notes. |
 | `atlas.contract` | The atlas (`/atlas`, wide only): the survey sheet in its neatline and its margin (Wave 2). |
 | `xray.contract` | The Session X-Ray: the log in the slot only the wide Reader fills (Wave 2). |
+| `live.contract` | What runs now: the lane and its lengths (a constant room of three lines, two when narrow, so the list never moves for a session that starts or ends), and the reader's foot (`LiveFoot`: the sessions beside this one, and the bar that stands at the window's bottom). |
 | `marks.contract` | The service and lab marks as SVG paths. Generated by `tools/gen-marks.ts` from `lib/marks.ts` and `assets/marks/` (sources and licences in `assets/marks/SOURCES.md`). |
 | `shapes.contract` | The seam: every shape a source answers with. |
 | `app.tamber` | The palette: concrete and Prussian slate by Day, the cyanotype bath and chalk by Night; pyrite for what is kept, moss the one living accent, a mineral ore per lab ("Identity", below). |
@@ -217,9 +249,13 @@ field is a short strip of the grains instead of the stage.
 | `lib/auth.ts` | Sign-in as the data module sees it: the bearer for a same-origin `/api/v1/` path and nothing else (`bearerFor`), one refresh after a 401 (`mend`), and the `signin`, `enter` and `leave` sources. The flow is siftd's `/static/oidc.js`, shared with the htmx UI and loaded by `app.json`'s head; this reads only its page global, `siftdAuth`. |
 | `lib/mesh.ts` | The mesh grammar above. |
 | `lib/table.ts` | The geometry: the only place a length is decided, so the columns and the grains land on the same numbers. Also where every grain rests: the mounds (`placeMounds`, `pour`), the dense horizon and its jewels (`horizonOf`), the bays (`pileBays`: `beadPile`, `mound`, `plateDrift`). |
-| `lib/sift.ts` | The `sift` source: meshes, shares and the strip's `+N`, rows (a parent and its kept sub-agents folded into one), the tray, hints, a bay's readout and lift note (`readoutOf`). |
+| `lib/sift.ts` | The `sift` source: meshes, shares and the strip's `+N`, the tray, hints, a bay's readout and lift note (`readoutOf`); and `passages`, why the rows near the screen are here. |
+| `lib/list.ts` | The list: which conversations fold under which row (a swarm, a run), how far down each row stands, and the rows round a scroll (`listRows`), which is all the view mounts. |
 | `lib/field/` | The field: `sim.ts` (the mass-weighted springs), `draw.ts` (the surfaces: still, fly, the loupe's own, the narrow strip), `store.ts` (what a sift writes for the draw, by sequence number), `grid.ts` (hit-testing), `lens.ts` (the loupe, its reveal of the dense pan's real grains, and the nearest-grain rule), `strata.ts` (the one strata renderer: the dense horizon, a bay's sediment, the plate's drift, and their morph), `ghosts.ts` (where a bay's grains would land were its mesh lifted: the sample, the arcs, the counts), `clock.ts` (the time axis, the brush and the crosshair's reading), `palette.ts` (the field's colours, copied from `app.tamber`, one ramp a lab, and by Night the held paper), `card.ts` (the loupe's card: its facts, its counted size, where it stands), `sources.ts` (what the draw cannot say to the view: the card, the brush, the probe), `index.ts`. |
-| `lib/reader.ts`, `lib/transcript.ts` | The `transcript`, `callDetail` and `tag` sources; a conversation as events, layers, folds and strata. |
+| `lib/live.ts` | The `lane` source, from one answer (`/api/v1/live`): the lines, their order and how it holds under a hand, the open conversation's state; the ids for `is:live` and the rings; and `getLively`, through which the reader asks for a conversation, from its log while it runs and from the archive otherwise. |
+| `lib/search.ts` | Everything the UI asks siftd to find: what a word mesh is as a query (`ftsQuery`), which conversations hold it (`matching`) or are near a meaning (`nearTo`), a row's passage (`passagesOf`, asked for the ids of the rows near the screen, 40 at a time), and where the words are in one conversation (`soughtIn`; `passageIn` answers sooner, with the row's passage alone). |
+| `lib/reader.ts`, `lib/transcript.ts` | The Reader's sources: `cover` (its head from the listing, at once), `transcript` (its turns, from where the sift opens it), `sought` (answers when every match is known), `callDetail`, `copied` and `tag`; a conversation as events, layers, folds, matches and strata. |
+| `modules/web/` | The page module, for what only the page can do: `words.js` finds the words in a text, and `index.js` marks them in the transcript with CSS highlights (no node changes, so Markdown, code and links stay as laid), brings the match to the window, and writes the clipboard and says whether it could; `list.js` gives the list's mounted rows their place in the whole list for a screen reader, and keeps the row under the hand still when rows above it grow. |
 | `lib/assay.ts` | The `assay` source. |
 | `lib/atlas/` | The atlas: `place.ts` (the place card's facts, the labs row, the title block's room), `data.ts` (`/api/v1/atlas` loaded once into columns under a `seq`, in sheet units, 0 to 1000 a side; the index grid), `view.ts` (the fit, zoom about a point, the clamp, the 160 ms glide), `relief.ts` (the density, the contours at doubling levels, the sun's side, the summits: each place's own peak), `names.ts` (where each place's name stands at a zoom, on open ground or a clearing, and which print at a view), `sheet.ts` (what the sheet keeps of a survey: the relief, the hit grid, the cost steps, the point-to-corpus map), `draw.ts` and `draw-sizes.ts` (the two canvases and a grain's drawn size), `lens.ts` (the loupe's pick and its threads), `claim.ts` (a drawn claim and its papers), `sources.ts` (`atlasView`, `atlasLens`, `atlasProbe`), `mesh.ts` (the atlas mesh: its token, its found set, its plate), `index.ts` (its canvases). |
 | `lib/xray.ts`, `lib/files.ts`, `lib/related.ts`, `lib/lineage.ts` | The X-Ray's log (`turn_metrics` from the Reader's own base fetch: the tracks, the tops, the sittings, the readout) and the bore's papers: `/files`, `/related`, and the swarm (`lineage.ts`: the corpus's `parent` and `kin`, drawn as a bore). |
@@ -229,19 +265,22 @@ field is a short strip of the grains instead of the stage.
 | `lib/format.ts`, `lib/marks.ts` | Numbers and dates; which mark and name a service or lab goes by. |
 | `lib/type.ts` | The four type roles' font stacks for the canvases, and their advance tables, so the data module can lay out text it cannot measure (`sansWidth`, `monoWidth`, `stampWidth`). |
 | `MOTION.md` | The timing sheet: what moves, how long, on which curve, the flight's mass and springs, and what deliberately does not. |
-| `server.ts`, `server-wave2.ts` | A five-conversation stand-in for `siftd serve`, for the tests only. A journey that needs a big pan posts `{"n": N}` to `/__fixture` and reloads: N more deterministic rows until it posts 0. `server-wave2.ts` answers Wave 2's routes for its five rows; `POST /__index {"on": false}` takes the index away so a journey can reach the empty sheet; `POST /__fault {"list": …, "search": …}` holds an answer back (`"hold"`), refuses it (`"fail"`) or answers (`""`). |
-| `tools/` | A 20,000-conversation stand-in (`standin.ts`, with `standin-atlas.ts` and `standin-detail.ts` for Wave 2's routes), `check-wire.ts` (does any server answer Wave 2's wire: GET only, names, types and invariants), a frame sampler, a screenshot tool, the specimen card's PNG saver (`card.mjs`) and the sound generator (`gen-sounds.ts`); see `tools/README.md`. |
-| `app.test.contract`, `pour.test.contract`, `tests/` | Browser journeys (the second: how the corpus comes, and comes again); unit tests (`tests/pass2-*.test.ts` are the independent test writer's, below). |
+| `server.ts`, `server-wave2.ts`, `server-live.ts` | A five-conversation stand-in for `siftd serve`, for the tests only. A journey that needs a big pan posts `{"n": N}` to `/__fixture` and reloads: N more deterministic rows until it posts 0; `"run": K` adds K a machine launched alike. `POST /__fault {"list": …, "search": …}` holds an answer back (`"hold"`), refuses it (`"fail"`) or answers (`""`). `server-wave2.ts` answers Wave 2's routes for its five rows; `POST /__index {"on": false}` takes the index away so a journey can reach the empty sheet. `server-live.ts` holds a script of running sessions: `POST /__live {"step": "working"}` puts them in a step of it. |
+| `tools/` | A 20,000-conversation stand-in (`standin.ts`, with `standin-atlas.ts` and `standin-detail.ts` for Wave 2's routes, and `standin-search.ts`, how both stand-ins search), `check-wire.ts` (does any server answer Wave 2's wire: GET only, names, types and invariants), a frame sampler, a screenshot tool, the specimen card's PNG saver (`card.mjs`) and the sound generator (`gen-sounds.ts`); see `tools/README.md`. |
+| `app.test.contract`, `live.test.contract`, `pour.test.contract`, `tests/` | Browser journeys (the last: how the corpus comes, and comes again); unit tests (`tests/pass2-*.test.ts` are the independent test writer's, below). |
 | `assets/fonts/` | Static cuts of the four roles, each with its SIL OFL 1.1 licence beside it ("Identity", below, says where they came from and what was done to them). |
 | `assets/brand/` | The mark: `siftd-mark.svg` (the 64 px master) and `favicon.svg` (the 16 px snap under 24 px, the master from 24 px; follows the scheme). |
 | `assets/sounds/` | The generated one-shots (`tools/gen-sounds.ts` writes them): grains landing, a mesh stood up, lifted or turned, a conversation opened, the brush. `assets/sounds/README.md` lists them. |
 
-The server side it relies on: `shape=columns` on the conversation list, `/api/v1/stats/economy`, `/api/v1/workspaces/{id}`,
-`/api/v1/tags?visible=activity` and `/api/v1/search?mode=auto` (and `log=false`
-for a word mesh's passages); for Wave 2, `/api/v1/atlas`,
+The server side it relies on: `shape=columns` on the conversation list,
+`/api/v1/stats/economy`, `/api/v1/workspaces/{id}`,
+`/api/v1/tags?visible=activity` and `/api/v1/search?mode=auto` (and `ids` with
+`view=passages` for the rows' passages and `view=hits` for one conversation's
+matches); for Wave 2, `/api/v1/atlas`,
 `/api/v1/conversations/{id}/related` and `/files`, and `visible=metrics` on a
-conversation. A server without them still answers the rest: the atlas then says
-nothing is surveyed and the X-Ray has no rows.
+conversation; for the lane, `/api/v1/live` and `/api/v1/live/{id}`. A server
+without them still answers the rest: the atlas then says nothing is surveyed, the
+X-Ray has no rows, and there is no lane.
 
 Rules that are easy to break:
 
@@ -292,12 +331,36 @@ Rules that are easy to break:
 - **A row's styles are literals, or turn on its level alone.** Exact writes a
   computed style inline on every row as it mounts, unless every computed row of
   that node turns on one value (the level), which it lowers to a class per value.
-  A lift mounts a hundred rows at once: a colour that followed `selected` on
-  eleven facts, and a title weight that followed the row, were about 1,500
-  inline properties and 14 ms at 20,000 (`target/identity/reports/perf-lift-2.md`).
+  A lift mounts every row near the screen at once: a colour that followed
+  `selected` on eleven facts, and a title weight that followed the row, were
+  about 1,500 inline properties and 14 ms at 20,000 when that was 120 rows (`target/identity/reports/perf-lift-2.md`).
   A conditional class (`class=(c ? A : B)`) is lowered to the same inline rows. A
   tone that follows the selection is set once, on the row's link, and its facts
   take it as `color="currentColor"`.
+- **A row's height is counted, not measured.** `ROW` and `narrowRow` in
+  `lib/table.ts` say how tall a row stands; `lib/list.ts` adds them up to place
+  every row it does not mount, and the boxes above and below the mounted ones
+  are that tall. Change a row's padding, type or line height in `RowLine` and
+  change it there, in the same commit. A narrow window's rows wrap, so theirs is
+  close, not exact; the browser's own scroll anchoring takes up the difference
+  (without it a narrow list may move a few pixels as it scrolls; not checked in
+  Safari).
+- **The list asks for its rows by number.** `sift` answers how many there are and
+  a sequence number (`listSeq`); the view asks `listRows` for those round the
+  scroll, a step (`ROW.step`) at a time, so a scroll is a commit a few times a
+  screen and not every frame. The selected row stays mounted wherever the list
+  is scrolled, because it may hold the focus.
+- **A passage makes its row a line taller when it lands, and the row under the
+  hand does not move.** `passages` asks about the rows near the screen, a page of
+  40 at a time, and keeps what it finds (`keepPassages`); its number is an
+  argument of `listRows`, so the rows are asked for again. What grew above the
+  row pointed at, else the selected one, else the first in sight goes up instead
+  (`modules/web/list.js`), at the top of the list too. With no hand on the list
+  and the list at its top, the first row stays and the ones below it move down.
+- **Exact's virtualized list is not used here.** It re-reads all 21,000 keys
+  whenever anything one row reads changes (the pointer, the selection), and a
+  pointer move cost more with it than with 120 rows mounted; and it puts its own
+  `listitem` round each row, so the row's `aria-level` is lost.
 - **The loupe's column index is linear.** A lift with the pointer at rest over
   the field asks the card (`fieldLens`) of the new answer in the same commit that
   redraws the list, so `lib/field/lens.ts` `columnsOf` counts the columns with a
@@ -347,6 +410,12 @@ Rules that are easy to break:
   `home` for that reason.
 - **Work in progress builds to `ui/dist.next`**, never `ui/dist`: Exact refuses
   an `--out` outside `dist` or `target`, so build to `target/next` and copy.
+- **A poll that is told the same must draw nothing.** The lane is asked every two
+  seconds (`lanePoll`; not while the page is hidden, nor once a server has said it
+  does not read its logs). `lib/live.ts` then answers the same object, and Exact
+  commits nothing. So an answer holds no clock: the server counts whole minutes, and
+  a duration that ticks would redraw the page each time. News that arrives in the
+  middle of a flight waits for the next poll, for the reason below.
 - **No timer may change the App's state just to end a flourish.** A state change
   in the middle of the grains' flight splits the field's step into stalls (and
   the journeys' `clock +N` jump past `MAX_DT` with it), so they land late. The
@@ -1587,8 +1656,12 @@ main thread):
 
 ## Not here yet
 
-- **Live sessions.** The server has no JSON route for them. A ride-along of
-  Wave 2, cut.
+- **More of what runs now.** The lane is on the pan only: in a conversation, on the
+  assay and on the atlas nothing says that another session came to wait for you.
+  No key goes to the lane but Tab. A running session the archive does not hold
+  cannot be labelled, and its `EXPORT .MD` and the bore's papers have nothing to
+  read. The server reads only its own machine, so siftd on one machine does not
+  show another's.
 - **Signing in with a pasted token.** On a server whose `[serve.auth]` offers
   no browser sign-in (a static token, introspection, or an issuer without
   `browser_client_id`), the sign-in panel says so and has no key; the htmx UI
@@ -1605,14 +1678,11 @@ main thread):
   `VIA` and `BY` are still the dense field's small squares; only `WHEN` is a
   horizon with jewels. Arranging 20,000 onto `PLATE` costs the field's frame
   callback 16 to 17 ms a frame (median), over its 8 ms aim. Not done in Wave 2;
-  next, with the virtual list, since about 21,000 is the real case.
+  next, since about 21,000 is the real case.
 - **Dates on the narrow strip and the specimen card's calendar band.** The strip
   has ticks and the band has dots, with no date at either end.
 - **The unpriced in the pan's head.** Its `$` total is of the priced
   conversations and does not say how many are unpriced.
-- **A virtual list.** The list keeps its rows mounted (120, and 240 more a
-  press), which puts a pointer move over its 4 ms aim ("Sanity checks: Wave 1").
-  Not done in Wave 2; next.
 - **The tool-station replay.** The X-Ray is the log beside the core; the
   orbital replay of a conversation's tools was a ride-along and was cut.
 - **Tag rename and delete.** A global rename or delete of a label was a

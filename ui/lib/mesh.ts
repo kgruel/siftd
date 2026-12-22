@@ -186,7 +186,7 @@ export type MeshSpec = { negate: boolean } & (
   | { kind: 'when'; value: string; amount: number }
   | { kind: 'on'; value: string; unit: Period; key: string; start: number; end: number }
   | { kind: 'cost' | 'tokens' | 'turns'; value: string; op: '<' | '>'; amount: number }
-  | { kind: 'is'; value: 'subagent' | 'root' }
+  | { kind: 'is'; value: 'subagent' | 'root' | 'live' }
   | { kind: 'has'; value: 'error' | 'agents' }
   | { kind: 'tool' | 'failed' | 'shell' | 'branch' | 'agent'; value: string }
   | { kind: 'at'; value: string; from: number; to: number }
@@ -240,7 +240,7 @@ export function parseMesh(token: string): MeshSpec {
   if ((m = t.match(/^is:\s*(\S.*)$/i))) {
     const v = m[1]!.trim().toLowerCase();
     if (v === 'subagent' || v === 'agent' || v === 'sub-agent') return { negate, kind: 'is', value: 'subagent' };
-    if (v === 'root') return { negate, kind: 'is', value: 'root' };
+    if (v === 'root' || v === 'live') return { negate, kind: 'is', value: v };
   } else if ((m = t.match(/^has:\s*(\S.*)$/i))) {
     const v = m[1]!.trim().toLowerCase();
     if (v === 'error' || v === 'errors') return { negate, kind: 'has', value: 'error' };
@@ -349,7 +349,7 @@ const anyKey = (counts: Record<string, number> | undefined, test: (key: string) 
 /**
  * Whether a conversation passes a mesh. `now` and `offset` (minutes) place the
  * time meshes; `found` is a text or `~` mesh's matches, or for `has:agents` the
- * ids that spawned sub-agents (null passes everything for a text or `~` mesh:
+ * ids that spawned sub-agents and for `is:live` those that run now (null passes everything for a text or `~` mesh:
  * no search, a draft, or a failed one). An unknown cost passes no cost test,
  * either way, so a cost mesh turned over keeps it.
  */
@@ -369,7 +369,7 @@ export function passes(spec: MeshSpec, c: Sample, now: number, offset: number, f
     case 'cost': ok = c.cost !== null && compare(spec.op, c.cost, spec.amount); break;
     case 'tokens': ok = compare(spec.op, c.tokens, spec.amount); break;
     case 'turns': ok = compare(spec.op, c.turns, spec.amount); break;
-    case 'is': ok = spec.value === 'subagent' ? c.kin === 'subagent' : (c.parent ?? '') === ''; break;
+    case 'is': ok = spec.value === 'subagent' ? c.kin === 'subagent' : spec.value === 'live' ? found?.has(c.id) === true : (c.parent ?? '') === ''; break;
     case 'has': ok = spec.value === 'error' ? (c.errors ?? 0) > 0 : found?.has(c.id) === true; break;
     case 'tool': ok = anyKey(c.tools, (k) => k.toLowerCase().includes(spec.value)); break;
     case 'failed': ok = spec.value === '*' ? (c.errors ?? 0) > 0 : anyKey(c.toolErrors, (k) => k.toLowerCase().includes(spec.value)); break;

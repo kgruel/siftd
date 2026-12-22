@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe as group, expect, test } from 'bun:test';
-import { agentParents, configure, corpusNow, kinOf, loadCorpus, nearTo, pourNews, seedCorpus, sifted, takeEdition, toConversation } from '../lib/corpus';
+import { agentParents, configure, corpusNow, kinOf, loadCorpus, pourNews, seedCorpus, sifted, takeEdition, toConversation } from '../lib/corpus';
+import { nearTo } from '../lib/search';
 import { answered, sift } from '../lib/sift';
 import { targetsFor } from '../lib/field/store';
 import { encodeRows } from '../tools/columns';
@@ -107,8 +108,8 @@ const shownIds = () => corpusNow()?.map((c) => c.id);
 
 /** The view's sift, at `edition`, before or after the server's part has landed. */
 type Args = Parameters<typeof sift>[0];
-const look = (stack: string, edition = 0, counted = 0) => sift([stack, '', '', 120, 'when', '', 1440, 900, 0, '', edition, 0, counted, NOW] as Args, {} as never, {} as never) as Awaited<ReturnType<typeof sift>>;
-const land = (stack: string) => answered([stack, '', 0], {} as never, {} as never);
+const look = (stack: string, edition = 0, counted = 0, order = '') => sift([stack, '', '', 'when', '', '', 1440, 900, 0, '', order, edition, 0, counted, NOW] as Args, {} as never, {} as never) as Awaited<ReturnType<typeof sift>>;
+const land = (stack: string, edition = 0, order = '') => answered([stack, '', order, edition], {} as never, {} as never);
 
 group('one corpus after another', () => {
   test('a newer one waits, counted, until it is taken; one already here is known by its name and not read again', async () => {
@@ -154,7 +155,7 @@ group('nothing on screen goes away for a question', () => {
     siftd([row('a')]);
     seedCorpus(null);
     const frame = look('sqlite|ws:siftd', 0, 1);
-    expect([frame.ready, frame.waits, frame.rows]).toEqual([false, 'pouring', []]);
+    expect([frame.ready, frame.waits, frame.rows]).toEqual([false, 'pouring', 0]);
     expect(frame.meshes.slice(0, 2).map((m) => [m.value, m.state])).toEqual([['sqlite', 'wait'], ['siftd', 'wait']]);
     await pourNews();
     await land('sqlite|ws:siftd');
@@ -182,11 +183,11 @@ group('nothing on screen goes away for a question', () => {
     const landing = land('sqlite');
     const waiting = look('sqlite');
     expect(targetsFor(waiting.fieldSeq)!.stack).toBe('');
-    expect([waiting.waits, waiting.kept, waiting.quoted, waiting.meshes[0]!.state, waiting.meshes[0]!.held]).toEqual(['asking', 3, false, 'wait', 0]);
+    expect([waiting.waits, waiting.kept, waiting.sought, waiting.meshes[0]!.state, waiting.meshes[0]!.held]).toEqual(['asking', 3, '', 'wait', 0]);
     expect(look('sqlite|is:subagent').kept).toBe(0);
     letGo();
     await landing;
-    expect([look('sqlite').waits, look('sqlite').kept, look('sqlite').quoted, targetsFor(look('sqlite').fieldSeq)!.stack]).toEqual(['', 2, true, 'sqlite']);
+    expect([look('sqlite').waits, look('sqlite').kept, look('sqlite').sought, targetsFor(look('sqlite').fieldSeq)!.stack]).toEqual(['', 2, 'text sqlite', 'sqlite']);
 
     // A failed one holds nothing, says so, and is asked again when the stack next is.
     server.fail = true;

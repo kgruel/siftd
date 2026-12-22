@@ -11,16 +11,20 @@ import subprocess
 import sys
 import textwrap
 import threading
+from collections.abc import Callable
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 from unittest.mock import patch
 
+import platmap
 import pytest
 from faceplate import Unavailable
 from harnesslog.decoders import claude_code
 from harnesslog.tree import ContentBlock, Conversation, Prompt, Response, Usage
 from rawcask import Address, Vault
 from test_index_oracle import assert_indexes_equal
+from verify.helpers import DeterministicHashEmbedder
 
 from siftd.annotations import append_annotation, read_annotations
 from siftd.capture import HostFacts, capture_source, erase_source
@@ -28,10 +32,15 @@ from siftd.ids import canonical_sid, session_id, session_ref
 from siftd.index.query import (
     IndexBusyError,
     IndexUnavailableError,
+    get_atlas,
     get_conversation_detail,
     get_health,
+    get_related,
     get_stats,
+    get_stats_economy,
     list_conversations,
+    list_tags,
+    list_workspaces,
     search_index,
 )
 from siftd.index.rebuild import rebuild_index
@@ -849,6 +858,7 @@ def test_ro_connection_snapshot_prevents_torn_reads_and_old_inode_776(
                 release_pre.set()
         return conn
 
+    os.utime(idx)  # as after a commit: the answer kept for the file as it stood does not stand in for a read
     try:
         with monkeypatch.context() as mp:
             mp.setattr(sqlite3, "connect", _pre_ready_776_connect)
@@ -903,3 +913,162 @@ def test_ro_connection_snapshot_prevents_torn_reads_and_old_inode_776(
     assert not errs_post, f"post-ready spill errors: {errs_post!r}"
     assert st_post["counts"]["conversations"] == 9
     assert sum(h["conversation_count"] for h in st_post["harness_counts"]) == 9
+
+
+class _Together:
+    """Stands in for ``real`` and counts its calls. Each call waits a moment for ``n`` of them to be inside at once, so
+    asks that do not share one making are all counted, whatever the scheduler does."""
+
+    def __init__(self, real: Callable[..., Any], n: int) -> None:
+        self.real, self.calls, self._door, self._met = real, 0, threading.Lock(), threading.Barrier(n)
+
+    def __call__(self, *args: Any, **kwargs: Any) -> Any:
+        with self._door:
+            self.calls += 1
+        try:
+            self._met.wait(timeout=0.4)
+        except threading.BrokenBarrierError:
+            pass  # the others wait for this one
+        return self.real(*args, **kwargs)
+
+
+def _ask_together(n: int, ask: Callable[[], dict[str, Any]]) -> list[dict[str, Any]]:
+    start, answers = threading.Barrier(n), []
+
+    def run() -> None:
+        start.wait()
+        answers.append(ask())
+
+    threads = [threading.Thread(target=run) for _ in range(n)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=60)
+    assert len(answers) == n
+    return answers
+
+
+def test_heavy_answers_are_made_once_and_stand_until_what_they_say_changes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Readers who ask for the same whole-archive answer at once share one reading of it, and later ones get it without
+    a reading until a commit changes the index. The vectors behind ``related`` outlive a tag, which does not change
+    them. No ask surveys the archive, for any owner; on an index whose surveys were written before owners had their
+    own, one ask does."""
+    idx, ann_dir, legacy_db = tmp_path / "index.db", tmp_path / "annotations", tmp_path / "legacy.db"
+    legacy_db.write_bytes(b"stub")
+    sessions = _make_sessions(9)
+    sessions[7:] = [replace(s, owners=("bob",)) for s in sessions[7:]]
+    sid = session_id(session_ref("claude_code", canonical_sid("claude_code", sessions[0].conversation.external_id)))
+
+    def rebuild(count: int) -> None:
+        with patch("siftd.legacy.reader.read_legacy_db", side_effect=lambda _p: iter(sessions[:count])):
+            rebuild_index(
+                index_path=idx,
+                annotations_dir=ann_dir,
+                legacy_db=legacy_db,
+                vectors_dir=tmp_path / "vectors",
+                embedder=DeterministicHashEmbedder(),
+            )
+
+    rebuild(8)
+    readers = 4
+    whole: dict[str, Callable[[], dict[str, Any]]] = {
+        "stats": lambda: get_stats(idx, owner="alice"),
+        "economy": lambda: get_stats_economy(idx, owner="alice"),
+        "tags": lambda: list_tags(idx, owner="alice", visible=frozenset({"activity"})),
+        "workspaces": lambda: list_workspaces(idx, owner="alice"),
+    }
+
+    def readings(ask: Callable[[], dict[str, Any]]) -> int:
+        """How many connections ``readers`` asks at once open."""
+        with monkeypatch.context() as m:
+            m.setattr(sqlite3, "connect", opened := _Together(sqlite3.connect, readers))
+            answers = _ask_together(readers, ask)
+        assert all(a == answers[0] for a in answers)
+        return opened.calls
+
+    for name, ask in whole.items():
+        assert readings(ask) == 1, name
+        assert readings(ask) == 0, f"{name}: asked again of the same index"
+
+    with monkeypatch.context() as m:
+        m.setattr(platmap, "Vectors", decoded := _Together(platmap.Vectors, readers))
+        m.setattr(platmap, "survey", surveyed := _Together(platmap.survey, readers))
+        related = _ask_together(readers, lambda: get_related(idx, sid, owner="alice") or {})
+        assert related[0]["status"] == "ready" and decoded.calls == 1
+
+        for ask in whole.values():
+            ask()
+        apply_tag_mutation(
+            index_path=idx, annotations_dir=ann_dir, device="laptop", actor="alice", action="apply", tags=["seen"],
+            entity_id=sid, owner="alice",
+        )  # fmt: skip
+        assert "seen" in {t["name"] for t in whole["tags"]()["tags"]}
+        assert get_related(idx, sid, owner="alice") == related[0] and decoded.calls == 1
+
+        atlases = {who: get_atlas(idx, owner=who) for who in (None, "alice", "bob", "nobody")}
+        assert [a["index"]["conversations_indexed"] for a in atlases.values()] == [8, 7, 1, 0]
+        assert surveyed.calls == 0
+        conn = open_index_rw(idx, ensure_schema=False)
+        conn.execute("DELETE FROM atlas_cache WHERE key LIKE 'owner:%'")
+        conn.commit()
+        conn.close()
+        assert all(a == atlases["alice"] for a in _ask_together(readers, lambda: get_atlas(idx, owner="alice")))
+        assert get_atlas(idx, owner="alice") == atlases["alice"] and surveyed.calls == 1
+
+    rebuild(9)
+    assert get_stats(idx)["counts"]["conversations"] == 9
+    assert get_atlas(idx, owner="bob")["index"]["conversations_indexed"] == 2
+
+
+def test_an_atlas_never_shows_what_an_owner_no_longer_owns(tmp_path: Path) -> None:
+    """The survey stored for an owner is read against what they own now: a conversation taken from them since it was
+    drawn is gone from their atlas and from their related sessions."""
+    idx, legacy_db = tmp_path / "index.db", tmp_path / "legacy.db"
+    legacy_db.write_bytes(b"stub")
+    sessions = _make_sessions(8)
+    sessions[7] = replace(sessions[7], owners=("bob",))
+    sids = [
+        session_id(session_ref("claude_code", canonical_sid("claude_code", s.conversation.external_id)))
+        for s in sessions
+    ]
+    with patch("siftd.legacy.reader.read_legacy_db", side_effect=lambda _p: iter(sessions)):
+        rebuild_index(
+            index_path=idx, legacy_db=legacy_db, vectors_dir=tmp_path / "vectors", embedder=DeterministicHashEmbedder()
+        )
+    before = get_atlas(idx, owner="alice")
+    assert sids[3] in before["points"]["ids"] and sids[3] in json.dumps(get_related(idx, sids[0], owner="alice"))
+
+    conn = open_index_rw(idx, ensure_schema=False)
+    conn.execute("UPDATE session_owners SET owner = 'bob' WHERE session_id = ?", (sids[3],))
+    conn.commit()
+    conn.close()
+    after = get_atlas(idx, owner="alice")
+    assert after["status"] == "ready" and after["index"]["conversations_indexed"] == 6
+    assert sids[3] not in json.dumps([after, get_related(idx, sids[0], owner="alice")])
+
+
+def test_kept_vectors_belong_to_the_conversations_that_have_them_now(tmp_path: Path) -> None:
+    """Two archives whose conversations say the same words under other ids have the same vectors, and one's neighbours
+    are never answered from the other's."""
+    idx, legacy_db = tmp_path / "index.db", tmp_path / "legacy.db"
+    legacy_db.write_bytes(b"stub")
+    one = _make_sessions(1)[0]
+    for archive in ("first", "second"):
+        names = [f"claude_code::{archive}-{i}" for i in range(4)]
+        sessions = [
+            replace(one, legacy_id=f"01{name[-8:]}", conversation=replace(one.conversation, external_id=name))
+            for name in names
+        ]
+        with patch("siftd.legacy.reader.read_legacy_db", side_effect=lambda _p, held=sessions: iter(held)):
+            rebuild_index(
+                index_path=idx,
+                legacy_db=legacy_db,
+                vectors_dir=tmp_path / "vectors",
+                embedder=DeterministicHashEmbedder(),
+            )
+        sids = [session_id(session_ref("claude_code", canonical_sid("claude_code", name))) for name in names]
+        related = get_related(idx, sids[0])
+        assert related is not None and related["status"] == "ready", archive
+        assert {r["id"] for r in related["related"]} == set(sids[1:]), archive

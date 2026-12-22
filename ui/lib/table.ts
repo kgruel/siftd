@@ -7,7 +7,9 @@ import { crestAt, extentAt, skyOf, smooth } from './field/strata';
 import { minorFor, ticksOf } from './field/clock';
 import { oreIndex } from './field/palette';
 import { massOf } from './field/sim';
-import { MONO_EM } from './type';
+import { MONO_EM, monoWidth, sansWidth, stampWidth } from './type';
+import { compact, dollars, shortWhen } from './format';
+import type { Conversation } from './corpus';
 
 type Sieve = Result<'sift'>;
 export type Geo = Sieve['geo'];
@@ -53,6 +55,16 @@ export const SLOT_W = 18;
 export const STAGE_FOOT = 4;
 /** On the assay and in a conversation the stage is a ribbon of chips this tall. */
 export const RIBBON_H = 48;
+/**
+ * The list's rows, as RowLine (parts.contract) sets them, so the list can be laid without being
+ * mounted (lib/list.ts): a dense row, the side list's row, and the line a word mesh's passage adds
+ * under the title once it has arrived (a 16 px line, 3 px under it, less the 2 px the mark's box
+ * stood taller than the title's; 6 px under it in the narrow window's taller row).
+ * `narrow` is about what one of those takes, to say how many make a page; `narrowRow` counts each.
+ * A row's padding or line height changed there is changed here. `step` is how far the list scrolls before other
+ * rows are mounted, `over` how far past the box they are.
+ */
+export const ROW = { dense: 37, rail: 35, narrow: 92, passage: 17, passageNarrow: 22, step: 222, over: 259 } as const;
 /** A bay's pile starts under its nameplate. */
 export const BAY_TOP = 92;
 export const RAIL_MIN = 240;
@@ -639,6 +651,28 @@ function weaveOf(spec: MeshSpec | undefined): number {
   }
 }
 
+
+/**
+ * A row of the narrow window's list: its title wraps to a second line and its facts to as many as
+ * they need, so it is counted from the type's own advances (lib/type.ts). The count places the rows
+ * that are not mounted; one that is mounted takes the height it has, and the browser holds what is
+ * on the screen where it is if the two differ.
+ */
+export function narrowRow(c: Conversation, width: number, gutter: boolean, epoch: number, offset: number): number {
+  const when = monoWidth(shortWhen(c.at, epoch, offset), 11.5);
+  const room = width - 2 * 16 - (gutter ? 22 : 0) - 16 - 2 * 12 - when;
+  const agent = c.kin === 'subagent' && c.agent !== '' ? Math.min(144, stampWidth(c.agent) + 10) + 10 : 0;
+  const title = c.title || c.agent || c.name;
+  const lines = sansWidth(title.slice(0, 120), 17, 500, -0.085) > room - agent ? 2 : 1;
+  const facts = [monoWidth(c.name, 10), monoWidth(harnessName(c.harness), 10)];
+  if (c.model !== 'unknown') facts.push(16 + monoWidth(c.model, 10));
+  facts.push(monoWidth(`${c.turns} ${c.turns === 1 ? 'turn' : 'turns'}`, 10), monoWidth(`${compact(c.tokens)} tokens`, 10), monoWidth(c.cost === null ? '–' : dollars(c.cost), 10));
+  let factLines = 1, x = -10;
+  for (const w of facts) { if (x + 10 + w > room && x > 0) { factLines++; x = w; } else x += 10 + w; }
+  let tall = 0;
+  for (const tag of c.tags) { const w = Math.min(192, stampWidth(tag) + 10); if (x + 10 + w > room && x > 0) { factLines++; x = w; } else x += 10 + w; tall = 4; }
+  return 29 + lines * 22.1 + 6 + factLines * 12 + (factLines - 1) * 10 + tall;
+}
 
 export function layoutTable(input: TableInput): Table {
   const W = input.width, wide = W >= WIDE, tableH = input.height - (wide ? BAR : BAR_NARROW);
@@ -1276,7 +1310,11 @@ const fract = (v: number) => v - Math.floor(v);
 export const hash01 = (i: number, salt: number) => fract(Math.sin((i + 1) * 12.9898 + salt * 78.233) * 43758.5453);
 const hashKey = (k: string) => { let h = 7; for (let q = 0; q < k.length; q++) h = (h * 31 + k.charCodeAt(q)) | 0; return (h >>> 0) / 4294967296; };
 
-/** The `k` costliest of `list`: the priced by cost, then the unpriced by tokens; the dearest first. */
+/**
+ * The `k` costliest of `list`: the priced by cost, then the unpriced by tokens; the dearest first.
+ * A keystroke asks for sixty of 20,000, so a list much longer than `k` is read once, keeping the
+ * best so far in order; almost every grain is turned away by the last of them.
+ */
 export function costliest(list: readonly number[], cost: Float32Array, tokens: Float64Array, k: number): number[] {
   if (k <= 0) return [];
   const order = (a: number, b: number) => {
@@ -1285,15 +1323,14 @@ export function costliest(list: readonly number[], cost: Float32Array, tokens: F
     if (pa === 1 && cost[a] !== cost[b]) return cost[b]! - cost[a]!;
     return tokens[b]! - tokens[a]! || a - b;
   };
-  if (k * 16 > list.length) return [...list].sort(order).slice(0, k);
-  // A few of many (sixty jewels of 21,000): one pass that keeps the best so far, not a sort of them all.
-  const best = list.slice(0, k).sort(order);
-  for (let i = k; i < list.length; i++) {
-    const c = list[i]!;
-    if (order(best[k - 1]!, c) < 0) continue;
-    let at = k - 1;
-    while (at > 0 && order(c, best[at - 1]!) < 0) { best[at] = best[at - 1]!; at--; }
-    best[at] = c;
+  if (list.length < 8 * k) return [...list].sort(order).slice(0, k);
+  const best: number[] = [];
+  for (const i of list) {
+    if (best.length === k && order(i, best[k - 1]!) >= 0) continue;
+    let lo = 0, hi = best.length;
+    while (lo < hi) { const mid = (lo + hi) >> 1; if (order(i, best[mid]!) < 0) hi = mid; else lo = mid + 1; }
+    best.splice(lo, 0, i);
+    if (best.length > k) best.pop();
   }
   return best;
 }

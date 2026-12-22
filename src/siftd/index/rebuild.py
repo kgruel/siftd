@@ -24,7 +24,7 @@ from siftd.annotations import AnnotationEvent, read_annotations
 from siftd.capture import vault as cap_vault
 from siftd.ids import canonical_sid, session_id, session_ref
 from siftd.index import schema as idx_schema
-from siftd.index._atlas import build_atlas_cache, load_prior_atlas
+from siftd.index._atlas import PriorAtlas, build_atlas_cache, load_prior_atlas
 from siftd.index._db import IndexBusyError, is_sqlite_busy
 from siftd.index._rules import safe_utc_z
 from siftd.index.changes import (
@@ -486,16 +486,16 @@ def _populate_search_index(conn: sqlite3.Connection, search_idx: SearchIndex) ->
 
 def _load_prior_atlas_if_needed(
     index_path: Path, *, build_atlas: bool, vectors_dir: Path | None, embedder: Embedder | None
-) -> tuple[Any, Any, str | None]:
+) -> dict[str, PriorAtlas]:
     if not (build_atlas and vectors_dir is not None and embedder is not None and index_path.is_file()):
-        return None, None, None
+        return {}
     with contextlib.suppress(sqlite3.DatabaseError, OSError):
         ro = idx_schema.open_index_ro(index_path)
         try:
             return load_prior_atlas(ro)
         finally:
             ro.close()
-    return None, None, None
+    return {}
 
 
 def finalize_meta_and_vectors(
@@ -507,7 +507,7 @@ def finalize_meta_and_vectors(
     vectors_dir: Path | None,
     embedder: Embedder | None,
     build_atlas: bool,
-    prior_atlas: tuple[Any, Any, str | None],
+    prior_atlas: Mapping[str, PriorAtlas],
     update_atlas: bool = True,
     extra_meta: Sequence[tuple[str, str]] = (),
 ) -> tuple[int, int, int, int, str]:
@@ -536,7 +536,6 @@ def finalize_meta_and_vectors(
     ]
     embedded_chunks, atlas_status = 0, "no_index"
     if vectors_dir is not None and embedder is not None:
-        prior_sheet, prior_nb, prior_surveyed_at = prior_atlas
         store = VectorStore(vectors_dir, embedder)
         search_idx.embed_missing(store)
         embedded_chunks = sum(
@@ -557,9 +556,7 @@ def finalize_meta_and_vectors(
                     search_idx,
                     store,
                     built_at=built_at,
-                    prior_sheet=prior_sheet,
-                    prior_neighbours=prior_nb,
-                    prior_surveyed_at=prior_surveyed_at,
+                    prior=prior_atlas,
                 )
             else:
                 atlas_status = str(atlas_row[0])

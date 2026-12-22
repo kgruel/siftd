@@ -1,10 +1,10 @@
 """A list of conversations as columns: the row form's facts, one array a field, for a page that wants them all.
 
 :func:`encode_columns` takes the rows :func:`siftd.index.query.list_conversations` answers with every ``visible``
-value on, and leaves out only what the page does not keep (``responses``, ``owner``, ``token_coverage``, the whole
-opening). ``ui/lib/columns.ts`` reads it back; the two are held together by one property (``ui/tests/columns.test.ts``,
-which runs this file): ``decodeColumns(encode(rows))`` equals ``rows.map(toConversation)``. A change to the shape
-changes :data:`COLUMNS_VERSION`, here and there, in one commit.
+value on, and leaves out only what the page does not keep (``responses``, ``owner``, ``token_coverage``, an opening
+past the few words that tell a machine's run). ``ui/lib/columns.ts`` reads it back; the two are held together by one
+property (``ui/tests/columns.test.ts``, which runs this file): ``decodeColumns(encode(rows))`` equals
+``rows.map(toConversation)``. A change to the shape changes :data:`COLUMNS_VERSION`, here and there, in one commit.
 
 Most of the row form's bytes are facts its other fields already say, so a column holds what is left:
 
@@ -36,6 +36,7 @@ COLUMNS_VERSION = 1
 _EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 _MS = timedelta(milliseconds=1)
 _ID_CHARS = 26
+_STEM = 60
 
 # What the four parts of a cost are charged on, in the order `rates` and `paid` hold them.
 _RATE_SAMPLE = 200
@@ -57,6 +58,19 @@ def _ids(ids: list[str]) -> list[str] | str:
     if ids and all(len(i) == _ID_CHARS and i.startswith("s_") for i in ids):
         return "".join(i[2:] for i in ids)
     return ids
+
+
+def _stem(text: str) -> str:
+    """How an opening begins, or ``''`` for one shorter than that, counted as the reader counts: in UTF-16 units."""
+    long = len(text) >= _STEM or len(text.encode("utf-16-le", "surrogatepass")) >= 2 * _STEM
+    return text[:_STEM] if long else ""
+
+
+def _stems(rows: Sequence[Mapping[str, Any]]) -> Iterable[str | None]:
+    """Each row's stem; None where its title's is the same, as nearly every one is."""
+    for r in rows:
+        stem = _stem(r.get("opening") or "")
+        yield None if stem == _stem(r.get("title") or "") else stem
 
 
 def _words(values: Iterable[Hashable]) -> list[Any]:
@@ -163,6 +177,7 @@ def encode_columns(rows: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
         "n": len(ids),
         "id": _ids(ids),
         "title": _words(r.get("title") or "" for r in rows),
+        "stem": _words(_stems(rows)),
         "began": [a - b for a, b in zip([0, *began], began, strict=False)],
         "took": [None if e is None else e - a for a, e in zip(began, ended, strict=True)],
         "turns": [r["prompts"] + (1 if r.get("preamble") else 0) for r in rows],

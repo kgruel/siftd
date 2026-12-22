@@ -1,8 +1,10 @@
 import { afterEach, beforeEach, describe as group, expect, test } from 'bun:test';
 import {
-  answerStack, configure, findConversation, ftsQuery, loadCorpus, plainPassage, postJson, seedCorpus, setTags, sifted, toConversation, toQuote, type Conversation,
+  answerStack, configure, findConversation, loadCorpus, postJson, seedCorpus, setTags, sifted, toConversation, type Conversation,
 } from '../lib/corpus';
-import { hintsFor, level, pct, readDraft, sift, quotes } from '../lib/sift';
+import { allRows, foldChoices, listRows, threadsOf, OPEN_BELOW } from '../lib/list';
+import { plainPassage, toQuote } from '../lib/search';
+import { hintsFor, level, passages, pct, readDraft, sift } from '../lib/sift';
 import { targetsFor } from '../lib/field/store';
 import { encodeRows } from '../tools/columns';
 
@@ -21,14 +23,22 @@ const five = () => raw.map(toConversation);
 const COLUMNS = encodeRows([...raw].reverse().map((c) => ({ ...NO_ECONOMY, ...c })));
 
 type Args = Parameters<typeof sift>[0];
+type Asked = Partial<{ stack: string; draft: string; tray: string; arrange: string; openId: string; began: string; width: number; height: number; offset: number; folds: string; order: string }>;
 /** The view's whole answer, once the server has answered its part (as `answered` and `sift` give it between them). */
-const ask = async (over: Partial<{ stack: string; draft: string; tray: string; limit: number; arrange: string; openId: string; width: number; height: number; offset: number; folds: string }> = {}) => {
-  const a = { stack: '', draft: '', tray: '', limit: 120, arrange: 'when', openId: '', width: 1440, height: 900, offset: 0, folds: '', ...over };
+const sieveOf = async (over: Asked = {}) => {
+  const a = { stack: '', draft: '', tray: '', arrange: 'when', openId: '', began: '', width: 1440, height: 900, offset: 0, folds: '', order: '', ...over };
   await loadCorpus();
-  await answerStack(a.stack, a.draft);
-  const args: Args = [a.stack, a.draft, a.tray, a.limit, a.arrange, a.openId, a.width, a.height, a.offset, a.folds, 0, 0, 0, NOW];
+  await answerStack(a.stack, a.draft, a.order);
+  const args: Args = [a.stack, a.draft, a.tray, a.arrange, a.openId, a.began, a.width, a.height, a.offset, a.folds, a.order, 0, 0, 0, NOW];
   return sift(args, {} as never, {} as never) as Awaited<ReturnType<typeof sift>>;
 };
+/** The sieve, with every row of its list in `rows` (the view is given how many, and asks for those it shows). */
+const ask = async (over: Asked = {}) => { const s = await sieveOf(over); return { ...s, rows: allRows(s.listSeq) }; };
+const passagesOf = async (stack: string, draft: string) => {
+  const s = await sieveOf({ stack, draft }), edition = await passages([stack, draft, s.listSeq, 0, -1], {} as never, {} as never);
+  return listRows([s.listSeq, edition, 0, -1, -1], {} as never, {} as never) as Awaited<ReturnType<typeof listRows>>;
+};
+
 
 const realFetch = globalThis.fetch;
 let asked: string[] = [];
@@ -46,7 +56,7 @@ function stubFetch() {
     }
     if (url.pathname === '/api/v1/conversations') return new Response(COLUMNS);
     if (url.pathname === '/api/v1/search') {
-      return Response.json({ results: [{ conversation_id: '01A', best_excerpt: 'Review the >>>sqlite<<< migration before we merge it.' }] });
+      return Response.json({ results: [{ conversation_id: '01A', best_excerpt: 'Review the sqlite migration before we merge it.'.replace(/"?(\w+)/.exec(url.searchParams.get('q') ?? '')![1]!, '>>>$&<<<') }] });
     }
     if (url.pathname === '/api/v1/tags') return Response.json({ error: 'that tag is reserved' }, { status: 409 });
     return new Response('', { status: 404 });
@@ -132,7 +142,6 @@ group('sifted', () => {
     expect(s.failed).toEqual([false]);
     await sifted('sqlite|ws:portal', '', NOW, 0);
     expect(asked.filter((p) => p.includes('search='))).toHaveLength(1);
-    expect(ftsQuery('sqlite "reading room"')).toBe('"sqlite"* "reading room"');
 
     searchFails = true;
     const f = await sifted('ws:portal', 'migration', NOW, 0);
@@ -154,27 +163,31 @@ group('sifted', () => {
 });
 
 const SHAPES = {
-  Sieve: ['ready', 'waits', 'total', 'kept', 'drawn', 'geo', 'meshes', 'fieldSeq', 'via', 'by', 'arrange', 'bins', 'decades', 'level', 'quoted', 'rows', 'more', 'threads', 'tallyTokens', 'tallyCost', 'tallyWorkspaces', 'span', 'hints', 'trayOf', 'trayKind', 'trayValue', 'trayHeld', 'tray', 'trayMore', 'openAt', 'prevId', 'nextId', 'viaShown', 'viaMore', 'byShown', 'byMore', 'shareBar'],
+  Sieve: ['ready', 'waits', 'total', 'kept', 'drawn', 'geo', 'meshes', 'fieldSeq', 'via', 'by', 'arrange', 'bins', 'decades', 'level', 'order', 'sought', 'listSeq', 'rows', 'gutter', 'step', 'page', 'openRow', 'openTop', 'panRow', 'panTop', 'threads', 'tallyTokens', 'tallyCost', 'tallyWorkspaces', 'span', 'hints', 'trayOf', 'trayKind', 'trayValue', 'trayHeld', 'tray', 'trayMore', 'openAt', 'prevId', 'nextId', 'viaShown', 'viaMore', 'byShown', 'byMore', 'shareBar'],
   Geo: ['wide', 'width', 'height', 'hopper', 'unit', 'screen', 'panX', 'panW', 'pad', 'head', 'assayY', 'assayH', 'fieldY', 'fieldH', 'axisH', 'listY', 'railW', 'spineX', 'stripH', 'stageH', 'slotW', 'ribbonH'],
   Mesh: ['key', 'n', 'kind', 'value', 'mark', 'held', 'pass', 'grade', 'slot', 'state', 'x', 'readout', 'readLabs', 'readY', 'heldSaid', 'liftNote'],
   Decade: ['token', 'y', 'label'],
   Share: ['token', 'mark', 'name', 'count', 'pct', 'ore', 'on'],
   Bin: ['token', 'x', 'w', 'label', 'mark', 'kept', 'total', 'title'],
-  Row: ['id', 'workspace', 'opening', 'when', 'model', 'via', 'viaName', 'by', 'ore', 'turns', 'tokens', 'cost', 'tags', 'why', 'fold', 'swarm', 'swarmOf', 'sum', 'child', 'ghost', 'agent', 'parentAt', 'said'],
+  Row: ['at', 'id', 'workspace', 'opening', 'when', 'model', 'via', 'viaName', 'by', 'ore', 'turns', 'tokens', 'cost', 'tags', 'why', 'fold', 'swarm', 'swarmOf', 'run', 'sum', 'child', 'ghost', 'agent', 'parentAt', 'said', 'before', 'hit', 'after'],
+  List: ['from', 'to', 'above', 'below', 'laid', 'rows'],
   Hint: ['token', 'kind', 'value', 'mark', 'count'],
 };
 const keys = (o: object) => Object.keys(o).sort();
 
 group('the sieve', () => {
   test('answers exactly its shape, all the way down', async () => {
-    const s = await ask({ stack: 'ws:siftd', draft: 'o', tray: 'ws:siftd' });
+    const s = await sieveOf({ stack: 'ws:siftd', draft: 'o', tray: 'ws:siftd' });
     expect(keys(s)).toEqual([...SHAPES.Sieve].sort());
     expect(keys(s.geo)).toEqual([...SHAPES.Geo].sort());
     for (const m of s.meshes) expect(keys(m)).toEqual([...SHAPES.Mesh].sort());
     for (const d of (await ask({ arrange: 'plate' })).decades) expect(keys(d)).toEqual([...SHAPES.Decade].sort());
     for (const x of [...s.via, ...s.by]) expect(keys(x)).toEqual([...SHAPES.Share].sort());
     for (const b of s.bins) expect(keys(b)).toEqual([...SHAPES.Bin].sort());
-    for (const r of [...s.rows, ...s.tray]) expect(keys(r)).toEqual([...SHAPES.Row].sort());
+    const near = await passagesOf('ws:siftd', 'o');
+    expect(keys(near)).toEqual([...SHAPES.List].sort());
+    expect(near.rows.length).toBeGreaterThan(0);
+    for (const r of [...near.rows, ...s.tray]) expect(keys(r)).toEqual([...SHAPES.Row].sort());
     expect(s.hints.length).toBeGreaterThan(0);
     for (const h of s.hints) expect(keys(h)).toEqual([...SHAPES.Hint].sort());
     expect(s.tray.length).toBeGreaterThan(0);
@@ -241,14 +254,13 @@ group('the sieve', () => {
     expect((await ask({ openId: '01C' })).level).toBe('rail');
   });
 
-  test('rows: the first `limit` kept, formatted; the rest counted', async () => {
-    const s = await ask({ limit: 2 });
-    expect(s.rows.map((r) => r.id)).toEqual(['01A', '01B']);
-    expect(s.more).toBe(3);
+  test('rows: every one kept, formatted', async () => {
+    const s = await ask();
+    expect(s.rows.map((r) => r.id)).toEqual(['01A', '01B', '01C', '01D', '01E']);
     expect(s.rows[0]).toEqual({
-      id: '01A', workspace: 'siftd', opening: 'Review the sqlite migration before we merge it.', when: '20 Nov', model: 'claude-fable-5-2',
+      at: 0, id: '01A', workspace: 'siftd', opening: 'Review the sqlite migration before we merge it.', when: '20 Nov', model: 'claude-fable-5-2',
       via: 'claude_code', viaName: 'Claude Code', by: 'anthropic', ore: 'ore.clay', turns: '3 turns', tokens: '12.0M', cost: '$9.50', tags: ['review'], why: '',
-      fold: '', swarm: 0, swarmOf: 0, sum: false, child: false, ghost: false, agent: '', parentAt: -1, said: '',
+      fold: '', swarm: 0, swarmOf: 0, run: false, sum: false, child: false, ghost: false, agent: '', parentAt: -1, said: '', before: '', hit: '', after: '',
     });
     expect(s.tallyTokens).toBe('43.3M');
     expect(s.tallyCost).toBe('$32.00');
@@ -257,17 +269,6 @@ group('the sieve', () => {
     expect(s.total).toBe(5);
     expect(s.kept).toBe(5);
     expect(s.drawn).toBe(5);
-  });
-
-  test('reading lists at least through the open one and twenty past it', async () => {
-    const many = Array.from({ length: 200 }, (_, i) => toConversation({ id: `r${i}`, model: 'claude', started_at: new Date(NOW - i * 60_000).toISOString() }));
-    seedCorpus(many);
-    const s = await ask({ limit: 30, openId: 'r50' });
-    expect(s.openAt).toBe(50);
-    expect(s.rows).toHaveLength(71);
-    expect(s.more).toBe(129);
-    expect([s.prevId, s.nextId]).toEqual(['r49', 'r51']);
-    expect((await ask({ limit: 30 })).rows).toHaveLength(30);
   });
 
   test('the open one\'s neighbours among the kept', async () => {
@@ -323,19 +324,13 @@ group('the sieve', () => {
     expect(s.rows.every((r) => r.why === '')).toBe(true);
   });
 
-  test('quoted: a word mesh stands, in the stack or the draft, and is not turned over', async () => {
-    expect((await ask()).quoted).toBe(false);
-    expect((await ask({ stack: 'sqlite' })).quoted).toBe(true);
-    expect((await ask({ stack: 'ws:siftd', draft: 'sqlite' })).quoted).toBe(true);
-    expect((await ask({ stack: 'ws:siftd|sqlite', draft: 'via:codex' })).quoted).toBe(true);
-    expect((await ask({ stack: '-sqlite' })).quoted).toBe(false);
-    expect((await ask({ stack: 'ws:siftd', draft: 'via:codex' })).quoted).toBe(false);
-    for (const [stack, draft] of [['sqlite', ''], ['-sqlite', ''], ['ws:siftd', 'sqlite'], ['ws:siftd', '']]) {
-      seedCorpus(five());
-      asked = [];
-      const s = await ask({ stack, draft });
-      await quotes([stack, draft], {} as never, {} as never);
-      expect(asked.some((p) => p.startsWith('/api/v1/search'))).toBe(s.quoted);
+  test('the rows name the word they are here for: the last one standing, or the one being typed, and none turned over', async () => {
+    for (const [stack, draft, hits] of [
+      ['', '', ''], ['sqlite', '', 'sqlite'], ['ws:siftd', 'sqlite', 'sqlite'], ['ws:siftd|sqlite', 'via:claude', 'sqlite'],
+      ['sqlite', 'migration', 'migration'], ['sqlite', 'migration re', 'migration'], ['-sqlite', '', ''], ['ws:siftd', 'via:codex', ''],
+    ] as const) {
+      const { rows } = await passagesOf(stack, draft);
+      expect([stack, draft, [...new Set(rows.map((r) => r.hit).filter((h) => h !== ''))].join()]).toEqual([stack, draft, hits]);
     }
   });
 
@@ -436,20 +431,19 @@ group('the sieve', () => {
   test('a big corpus draws every grain and counts them all', async () => {
     const N = 20_000;
     seedCorpus(Array.from({ length: N }, (_, i) => toConversation({ id: `b${i}`, model: 'claude', started_at: new Date(NOW - i * 600_000).toISOString() })));
-    const s = await ask({ limit: 50 });
+    const s = await sieveOf();
     expect(s.total).toBe(N);
     expect(s.kept).toBe(N);
     expect(s.drawn).toBe(N);
     expect(targetsFor(s.fieldSeq)!.n).toBe(N);
-    expect(s.more).toBe(N - 50);
+    expect(s.rows).toBe(N);
   });
 });
 
-test('quotes: the passage around the hit, for the last text mesh', async () => {
-  expect(await quotes(['ws:siftd', ''], {} as never, {} as never)).toEqual([]);
-  const q = await quotes(['ws:siftd|sqlite', ''], {} as never, {} as never);
-  expect(q).toEqual([{ id: '01A', before: 'Review the ', hit: 'sqlite', after: ' migration before we merge it.' }]);
-  expect(asked.some((p) => p.startsWith('/api/v1/search?q=sqlite'))).toBe(true);
+test('the passage around the hit, for the last text mesh, on the row it was found in', async () => {
+  expect((await passagesOf('ws:siftd', '')).rows.every((r) => r.before + r.hit + r.after === '')).toBe(true);
+  const { rows } = await passagesOf('ws:siftd|sqlite', '');
+  expect(rows.map((r) => [r.id, r.before, r.hit, r.after])).toEqual([['01A', 'Review the ', 'sqlite', ' migration before we merge it.']]);
 });
 
 group('a passage without its markdown', () => {
@@ -491,7 +485,7 @@ group('a passage without its markdown', () => {
 });
 
 
-import { NEAR_DRAFT, NEAR_WORDS, OPEN_BELOW, foldChoices, plateOf, threadsOf, whyHeld } from '../lib/sift';
+import { NEAR_DRAFT, NEAR_WORDS, plateOf, whyHeld } from '../lib/sift';
 import { parseMesh } from '../lib/mesh';
 
 const stamp = (m: number) => new Date(at('2026-11-20T10:00:00Z') + m * 60_000).toISOString();
@@ -519,7 +513,7 @@ group('threads and rows', () => {
   test('a parent and its kept sub-agents are one thread, by the parent\'s start, children in the order they began', async () => {
     seedCorpus(swarmCorpus());
     const s = await sifted('', '', NOW, 0);
-    const threads = threadsOf(s.kept, new Map(s.all.map((c) => [c.id, c])));
+    const threads = threadsOf(s);
     expect(threads.map((t) => [t.head.id, t.ghost, t.kids.map((k) => k.id)])).toEqual([['R', false, []], ['P', false, ['K1', 'K2', 'K3']], ['Q', false, []]]);
   });
 
@@ -535,7 +529,6 @@ group('threads and rows', () => {
     expect(open.rows[4]).toMatchObject({ opening: 'open K3' });
     expect(open.kept).toBe(6);
     expect(open.threads).toBe(3);
-    expect(open.more).toBe(0);
   });
 
   test('a child with no title goes by its agent type; with no type, by nothing (the view uses the workspace)', async () => {
@@ -551,7 +544,6 @@ group('threads and rows', () => {
     expect(s.threads).toBe(3 + OPEN_BELOW);
     expect(s.rows.slice(0, 3).map((r) => r.id)).toEqual(['R', 'P', 'Q']);
     expect(s.rows[1]).toMatchObject({ fold: 'closed', swarm: 3, swarmOf: 3, sum: true, tokens: '10.0k', cost: '$6.00', said: '3 sub-agents, folded' });
-    expect(s.more).toBe(0);
   });
 
   test('unfolded by a choice, folded by a choice, over the default either way', async () => {
@@ -564,15 +556,6 @@ group('threads and rows', () => {
     expect(foldChoices('+a,-b,+c,junk,,-').size).toBe(3);
     expect(foldChoices('+a,-a').get('a')).toBe(false);
     expect(foldChoices('').size).toBe(0);
-  });
-
-  test('the limit counts visible rows, not conversations, and what is left is counted the same way', async () => {
-    seedCorpus(swarmCorpus());
-    const s = await ask({ limit: 4 });
-    expect(s.rows.map((r) => r.id)).toEqual(['R', 'P', 'K1', 'K2']);
-    expect(s.more).toBe(2);
-    seedCorpus(swarmCorpus(OPEN_BELOW));
-    expect((await ask({ limit: 2 })).more).toBe(3 + OPEN_BELOW - 2);
   });
 
   test('a mesh that holds the parent and keeps the children: a dim header, uncounted, over them', async () => {
@@ -604,7 +587,7 @@ group('threads and rows', () => {
 
   test('reading: the swarm of the open conversation stands open, the order is the list\'s, and the rail shows it', async () => {
     seedCorpus(swarmCorpus(OPEN_BELOW));
-    const s = await ask({ openId: 'K2', limit: 1 });
+    const s = await ask({ openId: 'K2' });
     expect(s.rows.map((r) => r.id).slice(0, 6)).toEqual(['R', 'P', 'K1', 'K2', 'K3', 'Q']);
     expect(s.openAt).toBe(3);
     expect([s.prevId, s.nextId]).toEqual(['K1', 'K3']);
@@ -720,7 +703,7 @@ group('suggestions for the new meshes', () => {
 });
 
 group('the meaning mesh in a sift', () => {
-  const searchBody = (mode: string) => Response.json({ mode, view: 'conversations', results: [{ conversation_id: '01C', max_score: 0.712 }, { conversation_id: '01A', max_score: 0.5 }] });
+  const searchBody = (mode: string) => Response.json({ mode, view: 'conversations', results: [{ conversation_id: '01C', max_score: 0.712, best_excerpt: 'The reading room is drawn.' }, { conversation_id: '01A', max_score: 0.5, best_excerpt: 'Merge the migration.' }] });
   const withSearch = (mode: string) => {
     const inner = globalThis.fetch;
     globalThis.fetch = (async (input: Request | string) => {
@@ -743,7 +726,7 @@ group('the meaning mesh in a sift', () => {
     const s = await ask({ stack: '~plan' });
     expect(s.meshes[0]).toMatchObject({ kind: 'near', value: 'plan', slot: false, held: 3 });
     expect(s.rows.map((r) => [r.id, r.why])).toEqual([['01C', 'near, 0.71'], ['01A', 'near, 0.50']]);
-    await ask({ stack: '~plan', limit: 10 });
+    await ask({ stack: '~plan', width: 1200 });
     await ask({ stack: '~plan|ws:siftd' });
     expect(asked.filter((a) => a.startsWith('/api/v1/search'))).toHaveLength(1);
     const flipped = await ask({ stack: '-~plan', tray: '-~plan' });
@@ -760,11 +743,16 @@ group('the meaning mesh in a sift', () => {
     expect(s.kept).toBe(2);
   });
 
-  test('quotes ask for mode=auto without logging (a passage is not a search the owner made), and only for a word mesh', async () => {
-    await quotes(['sqlite', '', 'x'] as never, {} as never, {} as never);
-    expect(asked.filter((a) => a.startsWith('/api/v1/search'))).toEqual(['/api/v1/search?q=sqlite&view=conversations&mode=auto&n=200&log=false']);
+  test('a row\'s passage is asked for without logging (it is not a search the owner made); a meaning\'s is in the answer already had', async () => {
+    withSearch('hybrid');
+    await passagesOf('sqlite', '');
+    expect(asked.filter((a) => a.startsWith('/api/v1/search') && !a.includes('log=false'))).toEqual([]);
     asked = [];
-    expect(await quotes(['~plan', '', 'x'] as never, {} as never, {} as never)).toEqual([]);
+    const { rows } = await passagesOf('~plan', '');
+    expect(rows.map((r) => [r.id, r.before !== '']).sort()).toEqual([['01A', true], ['01C', true]]);
+    expect(asked.filter((a) => a.startsWith('/api/v1/search'))).toHaveLength(1);
+    asked = [];
+    await passagesOf('~plan', '');
     expect(asked).toEqual([]);
   });
 });

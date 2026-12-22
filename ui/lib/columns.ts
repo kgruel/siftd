@@ -22,6 +22,11 @@ export interface Conversation {
    * (`conversation_title`, src/siftd/index/_rules.py). '' when nothing in it says.
    */
   title: string;
+  /**
+   * How its opening begins, `STEM` characters of it, or '' when the opening is shorter: conversations a machine
+   * launched alike have it in common (lib/list.ts `RUN`). A harness's own words are no opening.
+   */
+  stem: string;
   ore: string;
   at: number;
   turns: number;
@@ -61,6 +66,9 @@ export function oreOf(vendor: string): string {
     default: return 'ore.slate';
   }
 }
+
+export const STEM = 60;
+const stemOf = (opening: string) => (opening.length < STEM ? '' : opening.slice(0, STEM));
 
 // What each fact is when a server leaves it out, for both forms.
 const place = (path: unknown) => { const workspace = String(path ?? ''); return { workspace, name: baseName(workspace) }; };
@@ -111,6 +119,7 @@ export function toConversation(c: any): Conversation {
     ...maker(c?.model),
     harness: harnessOf(c?.harness),
     title: text(c?.title),
+    stem: stemOf(text(c?.opening)),
     at,
     turns: Number(c?.prompts ?? 0) + (c?.preamble === true ? 1 : 0),
     tokens: Number(c?.tokens ?? 0),
@@ -143,6 +152,8 @@ export interface Columns {
   /** The ids; or, when each is `s_` and 24 letters, those letters end to end. */
   id: string[] | string;
   title: Words;
+  /** How its opening begins; null: as its title does; '' when the opening is too short to tell. */
+  stem: Words;
   /** Each row's start before the one above it, in milliseconds (the first: before the epoch). */
   began: number[];
   took: (number | null)[];
@@ -214,7 +225,7 @@ export function decodeColumns(c: Columns): Conversation[] {
   const { n, paid } = c;
   const packed = c.id;
   const ids = typeof packed === 'string' ? Array.from({ length: n }, (_, i) => `s_${packed.slice(i * ID_BODY, (i + 1) * ID_BODY)}`) : packed;
-  const titles = words(c.title, text), places = words(c.workspace, place), branches = words(c.branch, text);
+  const titles = words(c.title, text), stems = words(c.stem, (stem) => stem), places = words(c.workspace, place), branches = words(c.branch, text);
   const harnesses = words(c.harness, harnessOf), agents = words(c.agent, text), tasks = words(c.task, text);
   const kins = words(c.links, (kinds) => kinOfLinks((kinds ?? '').split(' ')));
   let nth = 0;
@@ -240,6 +251,7 @@ export function decodeColumns(c: Columns): Conversation[] {
       workspace, name, model, vendor, ore,
       harness: harnesses[i]!,
       title: titles[i]!,
+      stem: stemOf(stems[i] ?? titles[i]!),
       at,
       turns: c.turns[i]!,
       tokens: c.tokens === null ? input + output : c.tokens[i]!,

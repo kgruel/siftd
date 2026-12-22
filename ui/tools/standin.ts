@@ -3,6 +3,7 @@ import { join, normalize, resolve, sep } from 'node:path';
 import { atlasHandlers } from './standin-atlas.ts';
 import { EVERY_VISIBLE, answerColumns } from './columns.ts';
 import { applyTagTo, detailBody, eventBody, filesBodyOf, planOf, type DConv, type DCtx } from './standin-detail.ts';
+import { lookInside, passageOf, placesOf, resumeOf } from './standin-search.ts';
 
 const args = process.argv.slice(2);
 const flag = (name: string, fallback: string) => {
@@ -79,7 +80,7 @@ const RATE: Record<string, number> = { 'claude-opus-5-5': 6, 'claude-sonnet-5-5'
 
 interface Conv {
   seed: number; id: string; workspace: string; harness: string; model: string | null; started_at: string; prompts: number;
-  tokens: number; cost: number | null; tags: string[]; opening: string; reply: string; hay: string;
+  tokens: number; cost: number | null; tags: string[]; opening: string; reply: string; hay: string; said: string[];
   parent?: Conv; agent_type: string; agent_description: string;
   dur: number; branch: string;
 }
@@ -187,7 +188,7 @@ function buildCorpus(n: number, seed: number): Conv[] {
     const reply = replyFor(c, opening);
     out.push({
       seed: cs, id: '', workspace: `/home/ada/code/${weighted(c, wsWeights)}`, harness, model, started_at: new Date(times[i]!).toISOString().replace('.000Z', 'Z'),
-      prompts, tokens, cost, tags, opening, reply, hay: normalizeText(`${opening} ${reply}`),
+      prompts, tokens, cost, tags, opening, reply, hay: normalizeText(`${opening} ${reply}`), said: [normalizeText(opening), normalizeText(reply)],
       agent_type: '', agent_description: '', dur: 0, branch: '',
     });
   }
@@ -236,6 +237,8 @@ const dctx: DCtx = {
   find: (id) => BY_ID.get(id),
 };
 const asD = (c: Conv) => c as DConv;
+const EVERYTHING = new URLSearchParams('include_thinking=true&include_tool_content=true');
+const placesIn = (c: Conv) => placesOf((detailBody(asD(c), EVERYTHING, dctx).body as { conversation: { turns: unknown[] } }).conversation.turns);
 const atlasConvs = CORPUS.map((c) => ({ id: c.id, workspace: c.workspace, harness: c.harness, title: c.opening, parent: c.parent?.id ?? null }));
 const wave2 = atlasHandlers({ convs: () => atlasConvs, seed: SEED, noIndex: NO_INDEX, held: HELD, json: (b, st) => json(b, st) });
 
@@ -317,7 +320,7 @@ function parseTerms(search: string): Term[] {
   }
   return terms;
 }
-const mentions = (c: Conv, terms: Term[]) => terms.every((t) => c.hay.includes(t.prefix ? ` ${t.text}` : ` ${t.text} `));
+const mentions = (c: Conv, terms: Term[]) => c.said.some((said) => terms.every((t) => said.includes(t.prefix ? ` ${t.text}` : ` ${t.text} `)));
 const cache = new Map<string, Conv[]>();
 function matching(search: string): Conv[] {
   const terms = parseTerms(search);
@@ -426,6 +429,7 @@ function api(url: URL, req: Request): Response {
     const c = BY_ID.get(decodeURIComponent(one[1]!));
     if (!c) return json({ error: 'conversation not found' }, 404);
     const d = detailBody(asD(c), q, dctx);
+    if (d.status === 200) Object.assign((d.body as { conversation: object }).conversation, resumeOf(c, c.parent != null));
     return json(d.body, d.status);
   }
   const rel = /^\/api\/v1\/conversations\/([^/]+)\/(related|files)$/.exec(p);
@@ -439,7 +443,10 @@ function api(url: URL, req: Request): Response {
   const ev = /^\/api\/v1\/events\/([^/]+)$/.exec(p);
   if (ev) { const d = eventBody(decodeURIComponent(ev[1]!), dctx); return json(d.body, d.status); }
   if (p === '/api/v1/search') {
-    const text = q.get('q') ?? '';
+    const text = q.get('q') ?? '', named = q.get('ids');
+    const view = q.get('view') ?? 'conversations';
+    if ((named !== null) !== (view === 'passages' || view === 'hits')) return json({ error: 'ids goes with view passages or hits, and each of them needs it' }, 400);
+    if (named !== null) return json(lookInside(view, named.split(',').filter((id) => BY_ID.has(id)), text, (id) => placesIn(BY_ID.get(id)!)));
     const n = Math.max(0, Math.floor(Number(q.get('n') ?? '10')) || 0);
     const mode = q.get('mode') === 'fts' ? 'fts' : 'hybrid';
     const terms = parseTerms(text).map((t) => ({ ...t, prefix: true }));
@@ -452,14 +459,14 @@ function api(url: URL, req: Request): Response {
       .map((h) => ({ ...h, score: Math.round((0.2 + 0.1 * h.k + (h.c.seed % 7) / 100) * 100) / 100 }))
       .sort((a, b) => b.score - a.score || (a.c.id < b.c.id ? -1 : 1))
       .slice(0, n);
-    const excerpt = (c: Conv) => (first ? c.reply.replace(new RegExp(`\\b(${first.replace(/[^a-z0-9]/g, '')}\\w*)`, 'i'), '>>>$1<<<') : c.reply);
+    const passage = (c: Conv) => (first ? passageOf(placesIn(c), [{ words: [first.replace(/[^a-z0-9]/g, '')], prefix: true }]) : null) ?? { best_excerpt: c.reply, event_id: null, turn: null };
     if (q.get('view') === 'conversations') {
       return json({ mode, view: 'conversations', result_count: scored.length, results: scored.map(({ c, score }) => ({
-        conversation_id: c.id, max_score: score, mean_score: score, chunk_count: 1, started_at: c.started_at.slice(0, 10), workspace: c.workspace.split('/').pop(), best_excerpt: excerpt(c),
+        conversation_id: c.id, max_score: score, mean_score: score, chunk_count: 1, started_at: c.started_at.slice(0, 10), workspace: c.workspace.split('/').pop(), ...passage(c),
       })) });
     }
     return json({ mode, view: 'chunks', result_count: scored.length, results: scored.map(({ c, score }) => ({
-      conversation_id: c.id, score, chunk_type: 'exchange', display_label: 'EXCHANGE', text: excerpt(c),
+      conversation_id: c.id, score, chunk_type: 'exchange', display_label: 'EXCHANGE', text: passage(c).best_excerpt,
       conversation: { started_at: c.started_at.slice(0, 10), workspace: c.workspace.split('/').pop() },
       ...(mode === 'hybrid' ? { breakdown: { embedding_sim: score, recency_boost: 1, pre_mmr_score: score, mmr_penalty: 0, mmr_rank: 1, final_score: score, fts5_matched: true, fts5_mode: 'and', vector_rank: 1, keyword_rank: null, fused_score: null } } : {}),
     })) });

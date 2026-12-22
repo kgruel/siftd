@@ -207,6 +207,83 @@ test "a conversation opens inside the pan: the sift stays, the next kept is one 
   expect text "kept" == "2"
   expect tree missing "reader"
 
+test "from words half remembered to where they were said: the reader opens at the match, and n and N step through the rest"
+  type "field" "follow"
+  type "field" key "Enter"
+  clock data
+  clock settle
+  expect text "kept" == "2"
+  tap "row-01A"
+  clock data
+  clock settle
+  expect text "match-said" == "match 1 of 4"
+  expect state turnAt == 1
+  expect tree has "core-ticks"
+  type "reader-scroll" key "n"
+  type "reader-scroll" key "n"
+  clock data
+  clock settle
+  expect text "match-said" == "match 3 of 4"
+  expect state turnAt == 2
+  tap "match-prev"
+  clock data
+  clock settle
+  expect text "match-said" == "match 2 of 4"
+  expect state turnAt == 1
+  tap "mesh-1-lift"
+  clock data
+  expect tree missing "reader-match"
+  expect state turnAt == 1
+
+test "a match inside a folded tool call says so, and going to it opens the call"
+  at "/c/01A?m=backup"
+  clock data
+  clock settle
+  expect text "match-said" == "match 3 of 5"
+  expect text "fold-match-t1-0" == "2 matches inside"
+  tap "match-next"
+  clock data
+  clock settle
+  expect text "match-said" == "match 4 of 5"
+  expect tree has "call-t1-0"
+  expect tree has "call-detail"
+
+test "words list the newest first; BEST is a key, and the choice goes with the sift"
+  at "/?m=sqlite"
+  clock data
+  expect text "title-0" == "Review the sqlite migration before we merge it."
+  tap "order-best"
+  clock data
+  expect text "title-0" == "Does the sqlite cache survive a restart?"
+  tap "row-01D"
+  clock data
+  expect text "reader-place" == "1 of 2 in the pan"
+
+test "a meaning lists the best first, unless the address says newest"
+  at "/?m=~sqlite&o=newest"
+  clock data
+  expect text "title-0" == "Review the sqlite migration before we merge it."
+  tap "order-best"
+  clock data
+  expect text "title-0" == "Does the sqlite cache survive a restart?"
+
+test "RESUME and REF copy the way back in, and say what they copied; a sub-agent has no RESUME"
+  at "/c/01A"
+  clock data
+  tap "resume"
+  clock data
+  expect state copyLine == "cd /home/ada/code/siftd && claude --resume 01A"
+  expect tree has "copied-line"
+  tap "ref"
+  clock data
+  expect state copyLine == "siftd show 01A"
+  tap "reader-next"
+  clock data
+  expect text "reader-title" == "Rename the adapter interface."
+  expect tree has "ref"
+  expect tree missing "resume"
+  expect tree missing "copied-line"
+
 test "a conversation is a sieve of its own: tools and thinking are folded until their layer passes"
   at "/c/01A"
   clock data
@@ -1238,6 +1315,128 @@ test "the stand-in is put back to its five rows"
   expect state probed.n == 5
   expect state probed.bays == ""
 
+
+test "every row of a big pan is reached by scroll and by key, and only the rows near the screen are in the page"
+  size 1440x900
+  clock data
+  request POST "/__fixture" {"n": 4000}
+  reload
+  clock data
+  clock settle
+  expect tree has "row-X00000"
+  expect tree missing "row-X03121"
+  type "field" key "End"
+  expect state sel == 4003
+  expect tree has "row-X03121"
+  expect tree missing "row-X00000"
+  type "field" key "ArrowUp"
+  expect state sel == 4002
+  type "field" key "Home"
+  expect state sel == 0
+  expect tree has "row-X00000"
+  expect tree missing "row-X03121"
+  type "field" key "PageDown"
+  expect state sel == 15
+  type "field" key "PageUp"
+  expect state sel == 0
+  type "field" key "Escape"
+  tap "list" wheel 0 40000
+  clock settle
+  expect tree has "row-X01901"
+  expect tree missing "row-X00000"
+  tap "list" wheel 0 400000
+  clock settle
+  expect tree has "row-X03121"
+
+test "the row with the focus stays in the page when the list is scrolled away, and the arrows go on from it"
+  size 1440x900
+  clock data
+  request POST "/__fixture" {"n": 4000}
+  reload
+  clock data
+  type "field" key "ArrowDown"
+  type "row-X00000" key "ArrowDown"
+  expect state sel == 1
+  tap "list" wheel 0 40000
+  clock settle
+  expect tree has "row-X01901"
+  expect tree missing "row-X00000"
+  type "row-X00960" key "ArrowDown"
+  expect state sel == 2
+  expect tree missing "row-X01901"
+
+test "a conversation opens with the side list at it, and closing it returns the pan to where it was"
+  size 1440x900
+  clock data
+  request POST "/__fixture" {"n": 4000}
+  reload
+  clock data
+  clock settle
+  tap "list" wheel 0 40000
+  clock settle
+  expect state listY == 39960
+  tap "row-X01660"
+  clock data
+  clock settle
+  expect tree has "reader"
+  expect tree has "row-X01660"
+  expect tree missing "row-X00000"
+  tap "back"
+  clock data
+  clock settle
+  expect tree missing "reader"
+  expect state sel == 1086
+  expect state listY == 39960
+  expect tree has "row-X01660"
+  expect tree missing "row-X00000"
+
+test "on a narrow window the keys reach the last row too"
+  size 390x844
+  clock data
+  request POST "/__fixture" {"n": 4000}
+  reload
+  clock data
+  clock settle
+  type "field" key "End"
+  expect state sel == 4003
+  expect tree has "row-X03121"
+  expect tree missing "row-X00000"
+
+test "conversations a machine launched alike are one row, which opens in place as a swarm does"
+  size 1440x900
+  clock data
+  request POST "/__fixture" {"n": 20, "run": 24}
+  reload
+  clock data
+  clock settle
+  expect text "kept" == "49"
+  expect text "threads" == "· 25 threads"
+  expect text "swarm-R00" == "×24"
+  expect tree missing "row-R01"
+  tap "fold-R00"
+  clock data
+  expect tree has "row-R01"
+  expect tree has "row-R12"
+  tap "fold-R00"
+  clock data
+  expect tree missing "row-R01"
+  type "row-R00" key "ArrowRight"
+  clock data
+  expect tree has "row-R01"
+  type "row-R00" key "ArrowDown"
+  expect text "said" == "Read the assignment for this shard and answer it in JSON, one object a line: 1. Claude Code, lab, 21 Nov. 2 of 24 begun alike. Return opens it."
+  type "row-R01" key "ArrowLeft"
+  expect text "said" == "Read the assignment for this shard and answer it in JSON, one object a line: 0. Claude Code, lab, 21 Nov. 24 conversations begun alike, unfolded. Return opens it."
+  type "row-R00" key "ArrowLeft"
+  clock data
+  expect tree missing "row-R01"
+
+test "the stand-in is put back to its five conversations"
+  clock data
+  request POST "/__fixture" {"n": 0}
+  reload
+  clock data
+  expect text "kept" == "5"
 
 test "the atlas is a third face in the bar: it latches, the sheet stands under the ribbon, and Escape returns to the pan"
   clock data

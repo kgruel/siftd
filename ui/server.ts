@@ -1,5 +1,7 @@
+import { liveRoutes } from './server-live.ts';
 import { wave2 } from './server-wave2.ts';
 import { EVERY_VISIBLE, answerColumns } from './tools/columns.ts';
+import { lookInside, passageOf, placesOf, resumeOf, termsOf } from './tools/standin-search.ts';
 const PORT = Number(process.env.PORT ?? new URL(process.env.SIFTD_API ?? 'http://127.0.0.1:8793').port);
 
 interface Fixture {
@@ -29,7 +31,11 @@ function extras(n: number): Fixture[] {
     };
   });
 }
-
+/** `n` conversations a machine launched one after another, five minutes apart, with the same words but for the last. */
+const batch = (n: number): Fixture[] => Array.from({ length: n }, (_, i) => ({
+  id: `R${String(i).padStart(2, '0')}`, harness: 'claude_code', workspace: '/home/ada/code/lab', model: 'claude-opus-5-5', started_at: new Date(Date.parse('2026-11-21T10:00:00Z') + i * 300_000).toISOString().replace('.000Z', 'Z'),
+  prompts: 1, tokens: 40_000, cost: 0.2, tags: [], opening: `Read the assignment for this shard and answer it in JSON, one object a line: ${i}`, reply: 'Answered.',
+}));
 
 interface Call { id: string; name: string; status: string; input: object; result: object; stdout?: string }
 interface Turn { prompt: string | null; thinking: string; calls: Call[]; text: string }
@@ -106,9 +112,7 @@ const CORS = {
   'access-control-allow-methods': 'GET, POST, OPTIONS',
 };
 const send = (body: unknown, status = 200) => Response.json(body, { status, headers: CORS });
-const termsOf = (search: string) => [...search.matchAll(/"([^"]+)"/g)].map((m) => m[1]!.toLowerCase());
-const mentions = (c: Fixture, terms: string[]) =>
-  terms.every((term) => `${c.opening} ${c.reply}`.toLowerCase().split(/[^a-z0-9]+/).some((word) => word.startsWith(term)));
+const places = (c: Fixture) => placesOf(turnsOf(c).map((turn, t) => turnJson(c, turn, t, true, true)));
 const find = (id: string) => CORPUS.find((x) => x.id === id) ?? (id.length >= 2 ? CORPUS.find((x) => x.id.startsWith(id)) : undefined);
 
 const shellTag = (command: string) => (/^(git)\b/.test(command) ? 'shell:vcs' : /^pytest|^bun test/.test(command) ? 'shell:test' : /^sqlite3/.test(command) ? 'shell:db' : /^ls|^cat/.test(command) ? 'shell:file' : 'shell:shell');
@@ -170,7 +174,7 @@ function detail(c: Fixture, q: URLSearchParams) {
   }
   const input = Math.round(c.tokens * 0.9);
   return send({ conversation: {
-    id: c.id, workspace: c.workspace, model: c.model, started_at: c.started_at, tags: c.tags,
+    id: c.id, workspace: c.workspace, model: c.model, started_at: c.started_at, tags: c.tags, ...resumeOf(c, c.parent !== undefined),
     total_tokens: c.tokens, total_input_tokens: input, total_output_tokens: c.tokens - input, cost: c.cost,
     token_coverage: { responses: 1, with_input: 1, with_output: 1, with_tokens: 1 },
     turns: turns.map(({ t, turn }) => turnJson(c, turn, t, thinking, content)),
@@ -294,13 +298,14 @@ const W2 = wave2({ all: () => [...CORPUS, ...EXTRA], find: (id) => find(id) ?? E
 
 Bun.serve({ hostname: '127.0.0.1', port: PORT, routes: {
   ...W2.routes,
+  ...liveRoutes(send),
   '/api/v1/health': () => send({ status: 'ok' }),
   '/api/v1/conversations': async (req) => {
-    const q = new URL(req.url).searchParams, search = q.get('search') ?? '';
-    const fault = search !== '' ? FAULTS.search : q.get('shape') === 'columns' ? FAULTS.list : '';
+    const q = new URL(req.url).searchParams, terms = termsOf(q.get('search') ?? '');
+    const fault = q.has('search') ? FAULTS.search : q.get('shape') === 'columns' ? FAULTS.list : '';
     if (fault === 'fail') return send({ error: 'the stand-in was told to fail' }, 500);
     if (fault === 'hold') await released();
-    const found = [...CORPUS, ...EXTRA].filter((c) => mentions(c, termsOf(search)));
+    const found = [...CORPUS, ...EXTRA].filter((c) => terms.length === 0 || passageOf(places(c), terms));
     if (q.get('shape') !== 'columns') return send({ conversations: found.map((c) => summary(c, (q.get('visible') ?? '').split(',').map((s) => s.trim()))) });
     const rows = found.map((c) => summary(c, EVERY_VISIBLE));
     return answerColumns(req, Bun.hash(JSON.stringify(rows)).toString(36), () => rows, CORS);
@@ -319,7 +324,7 @@ Bun.serve({ hostname: '127.0.0.1', port: PORT, routes: {
     const body: any = await req.json().catch(() => undefined);
     const n = Number(body?.n);
     if (!Number.isInteger(n) || n < 0 || n > 5000) return send({ error: 'n must be a whole number from 0 to 5000' }, 400);
-    EXTRA = extras(n);
+    EXTRA = [...extras(n), ...batch(Number(body?.run ?? 0))];
     return send({ extra: EXTRA.length });
   },
   '/__long': async (req) => {
@@ -342,22 +347,25 @@ Bun.serve({ hostname: '127.0.0.1', port: PORT, routes: {
   '/api/v1/workspaces/:id': (req) => workspaceDetail(req.params.id),
   '/api/v1/search': (req) => {
     const q = new URL(req.url).searchParams;
-    const terms = (q.get('q') ?? '').toLowerCase().split(/\s+/).filter(Boolean);
+    const view = q.get('view') ?? 'conversations', ids = q.get('ids');
+    if ((ids !== null) !== (view === 'passages' || view === 'hits')) return send({ error: 'ids goes with view passages or hits, and each of them needs it' }, 400);
+    if (ids !== null) return send(lookInside(view, ids.split(',').filter((id) => find(id)?.id === id), q.get('q') ?? '', (id) => places(find(id)!)));
+    const terms = termsOf(q.get('q') ?? '').map((t) => ({ ...t, prefix: true }));
     const mode = q.get('mode') === 'fts' ? 'fts' : 'hybrid';
-    const words = (c: Fixture) => `${c.opening} ${c.reply}`.toLowerCase().split(/[^a-z0-9]+/);
-    const overlap = (c: Fixture) => terms.filter((t) => words(c).some((w) => w.startsWith(t))).length;
-    const hits = CORPUS.map((c) => ({ c, n: mode === 'fts' ? (mentions(c, terms) ? terms.length : 0) : overlap(c) }))
+    const hits = CORPUS.map((c) => {
+      const at = places(c), found = terms.flatMap((t) => passageOf(at, [t]) ?? []), whole = mode === 'fts' ? passageOf(at, terms) : found[0];
+      return { c, n: whole ? found.length : 0, passage: whole };
+    })
       .filter((h) => h.n > 0)
       .map((h) => ({ ...h, score: Math.round((0.2 + 0.1 * h.n + (h.c.id.charCodeAt(2) % 7) / 100) * 100) / 100 }))
       .sort((a, b) => b.score - a.score || a.c.id.localeCompare(b.c.id));
-    const excerpt = (c: Fixture) => c.reply.replace(new RegExp(`\\b(${(terms[0] ?? '').replace(/[^a-z0-9]/g, '')}\\w*)`, 'i'), '>>>$1<<<');
     if (q.get('view') === 'conversations') {
-      return send({ mode, view: 'conversations', result_count: hits.length, results: hits.map(({ c, score }) => ({
-        conversation_id: c.id, max_score: score, mean_score: score, chunk_count: 1, started_at: c.started_at.slice(0, 10), workspace: c.workspace.split('/').pop(), best_excerpt: excerpt(c),
+      return send({ mode, view: 'conversations', result_count: hits.length, results: hits.map(({ c, score, passage }) => ({
+        conversation_id: c.id, max_score: score, mean_score: score, chunk_count: 1, started_at: c.started_at.slice(0, 10), workspace: c.workspace.split('/').pop(), ...passage,
       })) });
     }
-    return send({ mode, view: 'chunks', result_count: hits.length, results: hits.map(({ c, score }) => ({
-      conversation_id: c.id, score, chunk_type: 'exchange', display_label: 'EXCHANGE', text: excerpt(c),
+    return send({ mode, view: 'chunks', result_count: hits.length, results: hits.map(({ c, score, passage }) => ({
+      conversation_id: c.id, score, chunk_type: 'exchange', display_label: 'EXCHANGE', text: passage!.best_excerpt,
       conversation: { started_at: c.started_at.slice(0, 10), workspace: c.workspace.split('/').pop() },
       ...(mode === 'hybrid' ? { breakdown: { embedding_sim: score, recency_boost: 1, pre_mmr_score: score, mmr_penalty: 0, mmr_rank: 1, final_score: score, fts5_matched: true, fts5_mode: 'and', vector_rank: 1, keyword_rank: null, fused_score: null } } : {}),
     })) });
