@@ -6,6 +6,7 @@ import { crestAt, extentAt } from '../lib/field/strata';
 import { xOf } from '../lib/field/clock';
 import { parseMesh } from '../lib/mesh';
 import { conv } from './fixtures';
+import { Stage, forget } from './field-canvas';
 import { DAY, HOUR, NOW, all, bursts, closer, dearest, floorOf, gap, holding, isJewel, isKept, isMerged, lay, noise, pan, pickable, range, reachOf, titled, withSwarms, world } from './field-kit';
 
 /** `n` in two hours, and one three weeks before. */
@@ -50,7 +51,6 @@ group('every conversation', () => {
   test('has one place: what is kept in the pan\'s band, what is held in its own bay left of its wire, none on or under the floor, so none on a row', () => {
     expect(broken(({ items, table, t }) => {
       const { geo } = table, floor = floorOf(t), wrong: unknown[] = [];
-      if (table.arrange === 'plate' && items.every((c) => c.cost === null)) return []; // Not so yet: `test.failing` below.
       if (t.ids.length !== items.length || t.ids.some((id, i) => id !== items[i]!.id)) wrong.push('not the corpus, in its order');
       if (table.drawn !== items.length) wrong.push(`${table.drawn} drawn`);
       if (geo.wide && geo.listY < floor + geo.axisH) wrong.push('the list is on the stage');
@@ -66,10 +66,11 @@ group('every conversation', () => {
 
   test('is drawn apart from every other: no bead or jewel over another, no two squares on one place', () => {
     expect(broken(({ name, items, table, t, dense }) => {
-      // No room to be apart: a thousand at one moment on a strip, a bay of forty at one cost on the plate.
-      if (/bursts|at once|crowd/.test(name) && !table.geo.wide || table.arrange === 'plate' && items.every((c) => c.cost === null)) return [];
+      // No room to be apart: a thousand at one moment on a strip, 35 beads at one cost in a narrow bay on the plate.
+      if (/bursts|at once|crowd/.test(name) && !table.geo.wide) return [];
+      const alike = table.arrange === 'plate' && items.every((c) => c.cost === null);
       const drawn = all(t).filter((i) => !isMerged(t, i) && t.a[i]! > 0), kept = drawn.filter((i) => isKept(t, i));
-      const beads = [...t.bays.map((_, m) => drawn.filter((i) => t.bay[i] === m)), ...(table.geo.wide && table.arrange !== 'plate' && (!dense || table.arrange === 'when') || t.horizon ? [kept] : [])];
+      const beads = [...t.bays.map((b, m) => (alike && b.mode === 'beads' ? [] : drawn.filter((i) => t.bay[i] === m))), ...(table.geo.wide && table.arrange !== 'plate' && (!dense || table.arrange === 'when') || t.horizon ? [kept] : [])];
       const spots = new Set(kept.map((i) => `${t.x[i]},${t.y[i]}`)).size;
       return [...beads.flatMap((these) => closer(t, these, -1e-3)), ...(table.arrange !== 'plate' && spots !== kept.length ? [`${kept.length} on ${spots} places`] : [])];
     })).toEqual([]);
@@ -267,11 +268,16 @@ group('the plate', () => {
     expect(lay(items).table.decades).toEqual([]);
   });
 
-  // A defect (December 22, 2026): the crest jewels of a bay whose catch is mostly unpriced slide past the gutter to 6 px
-  // under the floor, which is a wall: three grains bounce on it and the field draws at 60 frames a second for good.
-  test.failing('a bay of unpriced conversations stands on the floor, so the field comes to rest', () => {
-    const { t } = holding(world(900, { every: DAY / 10, unpriced: 1 }), [200], { arrange: 'plate' });
-    expect(all(t).filter((i) => !isMerged(t, i) && t.y[i]! + t.r[i]! > floorOf(t) + 1e-3)).toEqual([]);
+  // The floor is a wall: a jewel laid under it bounces there, and the field draws at 60 frames a second for good.
+  test('a bay of unpriced conversations stands on the floor, its jewels apart, so the field comes to rest', () => {
+    const items = world(900, { every: DAY / 10, unpriced: 1 }), bay = (held: number, arrange: string) => holding(items, [held], { arrange }).t;
+    for (const held of [36, 60, 200]) {
+      const t = bay(held, 'plate'), drawn = all(t).filter((i) => !isMerged(t, i));
+      expect([held, drawn.filter((i) => t.y[i]! + t.r[i]! > floorOf(t) + 1e-3), closer(t, drawn.filter((i) => !isKept(t, i)), -1e-3)]).toEqual([held, [], []]);
+      forget();
+      const s = new Stage();
+      for (const arrange of ['when', 'plate']) { s.show(bay(held, arrange)); s.rest(); } // It raises when the field still draws after 4 s.
+    }
   });
 
   test('a trail runs to when it ended; one that was resumed leaves a short tail, not a line across the plate', () => {
