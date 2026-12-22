@@ -387,7 +387,7 @@ export function describe(spec: MeshSpec): { kind: string; value: string } {
  */
 const ASIDE_KINDS = {
   'siftd:warmup': 'warm-ups',
-  'siftd:suggestion': "a harness's guesses at your next prompt",
+  'siftd:suggestion': 'guesses at your next prompt',
   'siftd:unanswered': 'prompts no model answered',
 };
 export const ASIDE_TAGS: readonly string[] = Object.keys(ASIDE_KINDS);
