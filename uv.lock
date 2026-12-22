@@ -31,7 +31,7 @@ wheels = [
 
 [[package]]
 name = "archpin"
-version = "0.1.0"
+version = "0.2.0"
 source = { editable = "/home/kaygee/code/archpin" }
 
 [package.metadata]
@@ -538,7 +538,7 @@ wheels = [
 
 [[package]]
 name = "ftsvec"
-version = "0.1.0"
+version = "0.2.0"
 source = { editable = "/home/kaygee/code/ftsvec" }
 dependencies = [
     { name = "numpy" },
@@ -634,7 +634,7 @@ wheels = [
 
 [[package]]
 name = "harnesslog"
-version = "0.1.0"
+version = "0.2.0"
 source = { editable = "/home/kaygee/code/harnesslog" }
 
 [package.metadata]
@@ -1618,7 +1618,7 @@ wheels = [
 
 [[package]]
 name = "platmap"
-version = "0.1.0"
+version = "0.2.0"
 source = { editable = "/home/kaygee/code/platmap" }
 dependencies = [
     { name = "numpy" },
@@ -2049,7 +2049,7 @@ wheels = [
 
 [[package]]
 name = "rawcask"
-version = "0.1.0"
+version = "0.2.0"
 source = { editable = "/home/kaygee/code/rawcask" }
 dependencies = [
     { name = "backports-zstd", marker = "python_full_version < '3.14'" },

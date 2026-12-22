@@ -5,7 +5,7 @@ Personal LLM usage analytics built on durable raw capture (`rawcask`), pure deco
 ## Surface
 
 - `siftd capture` / `siftd erase` — capture harness logs into `rawcask` (with sidecars & host facts) and mark-and-sweep erase lines or sources.
-- `siftd ingest` / `siftd rebuild` — fold durable captures, per-device `annotations/*.jsonl`, and optional read-only legacy v16 `siftd.db` into the disposable `index.db` and swap it atomically.
+- `siftd ingest` / `siftd rebuild` — fold durable captures, per-device `annotations/*.jsonl`, and optional read-only legacy v16 `siftd.db` into the disposable `index.db` and swap it atomically. Conversations with nothing in them are counted, not indexed; `siftd:warmup` and `siftd:unanswered` mark a harness's warm-ups and the prompts no model answered.
 - `siftd query` / `siftd show` / `siftd search` / `siftd stats` / `siftd export` — inspect, search, analyze, and export sessions.
 - `siftd tag` / `siftd annotate` — append conflict-free per-device session annotations (`annotations/<device>.jsonl`).
 - `siftd peek` — inspect and live-tail active harness sessions via `harnesslog.Follower`.
