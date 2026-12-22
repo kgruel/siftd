@@ -274,9 +274,12 @@ test "one that waits for you is said on every page, in a room that is always the
   expect tree has "turn-1"
   expect tree missing "live-bar"
   expect tree missing "wait"
+  request POST "/__live" {"step": "both"}
   reload
   clock data
   clock settle
+  expect tree has "wait-room"
+  expect state lane.known == true
   expect tree missing "wait"
   request POST "/__live" {"step": "off"}
 
