@@ -1,4 +1,3 @@
-import type { Result } from '../app.contract.d.ts';
 import { vendorOf } from './marks';
 import { parseMesh, passes, type MeshSpec } from './mesh';
 import { askAtlas } from './atlas/mesh';
@@ -336,7 +335,8 @@ export function nearTo(text: string): Promise<Near> {
   return answer;
 }
 
-export type Quote = Result<'quotes'>[number];
+/** The passage a word mesh matched in a conversation, round the hit. */
+export interface Quote { id: string; before: string; hit: string; after: string }
 const quoted = new Map<string, Promise<Quote[]>>();
 
 const OPEN = '\u0001', CLOSE = '\u0002';

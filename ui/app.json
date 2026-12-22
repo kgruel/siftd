@@ -36,6 +36,16 @@
       ]
     }
   },
+  "data": [
+    "at",
+    "laid",
+    "rows"
+  ],
+  "hatches": {
+    "places": [
+      "web"
+    ]
+  },
   "deploy": {
     "store": {
       "web": "0"

@@ -131,7 +131,7 @@ group('the director\'s rulings', () => {
     expect(block(app, 'PanTally')).not.toContain('KeyLink');
     expect(block(app, 'PanHead')).not.toContain('KeyLink');
     const follow = app.slice(app.indexOf('  action follow(url: string)'), app.indexOf('  action openSelected'));
-    expect(follow).toMatch(/if reading\n\s+sel = sieve\.openAt/);
+    expect(follow).toMatch(/if reading\n\s+findPlace\(\)/);
   });
 
   test('a caption beside keys is never in the keys\' stamp: the strata bank has none, and via, by, or and the bar\'s hint are telemetry', () => {
@@ -226,16 +226,10 @@ group('the chrome\'s material', () => {
 });
 
 group('the list\'s edges', () => {
-  test('"N more" is read to act, so it is ink.soft wherever the list ends (wide, the rail, a phone)', () => {
-    const more = [...app.matchAll(/button press=more[^\n]*testId="more"/g)].map((m) => m[0]);
-    expect(more.length).toBe(3);
-    for (const m of more) expect(m).toContain('class=Stamp color="ink.soft"');
-  });
-
   test('"Nothing got through." is the empty pan beside Syne wherever the list is empty, one construction', () => {
     const nothing = [...app.matchAll(/testId="nothing"\n(?:[^\n]*\n){4}/g)].map((m) => m[0].replace(/^ +/gm, ''));
-    expect(nothing.length).toBe(3);
-    expect(new Set(nothing).size).toBe(1);
+    expect(nothing.length).toBe(1);
+    expect(app.match(/^\s+Nothing\(\)$/gm)?.length).toBe(3);
     expect(nothing[0]).toContain('PanMark(size=32, state="empty")');
     expect(nothing[0]).toContain('text "Nothing got through." class=Display');
   });

@@ -13,7 +13,7 @@ import { CROP, onFigure } from './plates/frame';
 import { ONE_H, oneGeo } from './plates/one';
 import { keepSwarm, SWARM_FOLD, SWARM_PITCH, SWARM_TOP } from './plates/swarm';
 import { DIAL_SIZE, dialGeometry } from './plates/time';
-import { toRow } from './sift';
+import { toRow } from './list';
 import { HOPPER, PAD, WIDE, unitWidth } from './table';
 import { MONO_EM } from './type';
 

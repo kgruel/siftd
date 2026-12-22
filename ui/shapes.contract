@@ -182,6 +182,8 @@ shape Bin
   title: string
 
 shape Row
+  // Its place in the list, from 0 (0 in a tray, which is short enough to be counted by eye).
+  at: number
   id: string
   workspace: string
   opening: string
@@ -204,15 +206,22 @@ shape Row
   // sums (sum). A child row says so, with its agent type; ghost is a held parent's
   // dim header, not counted. parentAt is the row index of a child's parent, said
   // is what a screen reader is told of the row beyond its title ("14 sub-agents, folded").
+  // A run folds the same way (lib/list.ts RUN): conversations begun one after another with
+  // the same words, the first of them the row, swarm how many there are, run on each of them.
   fold: string
   swarm: number
   swarmOf: number
+  run: bool
   sum: bool
   child: bool
   ghost: bool
   agent: string
   parentAt: number
   said: string
+  // The passage a standing word mesh matched, round the hit; all '' until it has arrived.
+  before: string
+  hit: string
+  after: string
 
 shape Hint
   token: string
@@ -236,10 +245,22 @@ shape Sieve
   bins: Bin[]
   decades: Decade[]
   level: string
-  // A word mesh stands: rows keep a line for the passage that matched, before it arrives.
-  quoted: bool
-  rows: Row[]
-  more: number
+  // The list: the rows are kept in the data module under listSeq and asked for as they are
+  // scrolled to (listRows). rows counts them; gutter says one of them folds, so each leaves
+  // room for a caret.
+  // step: how far it scrolls before it asks for others; page: the rows a screen holds, less one.
+  listSeq: number
+  rows: number
+  gutter: bool
+  step: number
+  page: number
+  // While a conversation is open: its row in the side list and how far down that list opens
+  // (the conversation the reading began with in the middle of it); then its row in the pan's
+  // list and that row's top, for closing it. -1: it is not in the list.
+  openRow: number
+  openTop: number
+  panRow: number
+  panTop: number
   // Threads among the kept: roots, and a parent's kept children counted once.
   threads: number
   tallyTokens: string
@@ -264,11 +285,14 @@ shape Sieve
   byMore: number
   shareBar: number
 
-shape Quote
-  id: string
-  before: string
-  hit: string
-  after: string
+// The list's rows round where it is scrolled to: rows `from` to `to`, the selected one beside
+// them when it is elsewhere, and how tall the rows not mounted stand, above and below.
+shape List
+  from: number
+  to: number
+  above: number
+  below: number
+  rows: Row[]
 
 shape Event
   key: string

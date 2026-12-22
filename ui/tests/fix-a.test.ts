@@ -65,7 +65,7 @@ group('A8: one readout format across a stage\'s bays', () => {
     ]);
     try {
       const args = (width: number): Parameters<typeof sift>[0] =>
-        ['by:anthropic|in:alpha|via:claude', '', '', 120, 'when', '', width, 900, 0, '', Date.UTC(2026, 10, 28)];
+        ['by:anthropic|in:alpha|via:claude', '', '', 'when', '', '', width, 900, 0, '', Date.UTC(2026, 10, 28)];
       const narrow = await sift(args(900), {} as never, {} as never);
       const wide = await sift(args(1440), {} as never, {} as never);
       expect(narrow.meshes.filter((m) => !m.slot).map((m) => m.readout)).toEqual(['–', '$13k', '$3.00']);
