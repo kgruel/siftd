@@ -431,7 +431,7 @@ export function readOf(r: TurnMetric | undefined, c: TurnCalls | undefined, prev
   return {
     clock: at > 0 ? clock(at, offset) : '–',
     took: r ? took(r.duration) : '–',
-    cost: costBasis === 'session' ? 'session' : r && r.cost >= 0 ? (r.cost >= 1000 ? money(r.cost) : `$${r.cost.toFixed(2)}`) : '$–',
+    cost: costBasis === 'session' ? 'total only' : r && r.cost >= 0 ? (r.cost >= 1000 ? money(r.cost) : `$${r.cost.toFixed(2)}`) : '$–',
     ctx: r && r.context >= 0 ? compact(r.context) : '–',
     calls: families === '' ? 'no calls' : families,
     failed: c && c.failed > 0 ? `${c.failed} failed` : '',
@@ -542,7 +542,7 @@ export function xrayOf(conv: any, w = DEFAULT_W, h = DEFAULT_H, offset = 0, link
   const costMax = niceCeil(Math.max(0, ...metric.map((r) => (r ? r.cumulative : -1))));
   const costLine = costBasis === 'session' || unpriced || !hasMetrics ? { solid: '', wrapped: '', marks: [] } : steppedCurve(metric.map((r) => (r && r.cumulative >= 0 ? linear(r.cumulative, costMax) : null)), top, span, lanes.ctxW, H);
   const cost: Curve = {
-    name: lanes.ctxW >= BOTH_W ? 'COST' : '', lo: '$0', mid: '', hi: money(costMax), said: said || (costBasis === 'session' ? 'SESSION' : partPriced ? 'PART PRICED' : unpriced ? 'UNPRICED' : ''),
+    name: lanes.ctxW >= BOTH_W ? 'COST' : '', lo: '$0', mid: '', hi: money(costMax), said: said || (costBasis === 'session' ? 'TOTAL ONLY' : partPriced ? 'PART PRICED' : unpriced ? 'UNPRICED' : ''),
     ...costLine, fill: '', divisions: '', heavy: '',
   };
   if (cost.said !== '') { cost.lo = ''; cost.hi = ''; }

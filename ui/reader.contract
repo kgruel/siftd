@@ -204,7 +204,7 @@ component Reader
             row align-items="flex-start" gap=12 min-width=0
               row flex=1 min-width=0 align-items="center" column-gap=14 row-gap=4 flex-wrap="wrap" padding="5px 0 0"
                 text (at >= 0 ? `${grouped(at + 1)} of ${grouped(kept)} in the pan` : running ? "running" : aside ? "set aside" : "not in the pan") class=Stamp color=(at < 0 and running ? "moss" : "kept.ink") white-space="nowrap" testId="reader-place"
-                  visibility=(at >= 0 or running or resumable ? "visible" : "hidden")
+                  visibility=(at >= 0 or running or aside or resumable ? "visible" : "hidden")
                 if not missing and known and head.total > 0
                   row flex="none" align-items="center" gap=0 role="img" aria-label=`turn ${turnAt + 1} of ${head.total}` testId="reader-turn"
                     text "turn" class=Stamp color="ink.soft" margin="0 7px 0 0" aria-hidden=true
@@ -232,7 +232,7 @@ component Reader
                 StepKey(glyph="up", said="The kept conversation before this one", tip="Before (up)", tid="reader-prev", off=(prevId == ""), still=still, press=prev)
                 StepKey(glyph="down", said="The kept conversation after this one", tip="After (down)", tid="reader-next", off=(nextId == ""), still=still, press=next)
                 KeyGlyph(glyph="shut", said=`Back to ${backTo}`, tip=`Back to ${backTo} (esc)`, tid="back", still=still, press=leave)
-            text (missing ? "Not in the archive" : known ? head.title : "") class=Display min-height=(wide ? 30 : 24) font-size=(wide ? 25 : 20) line-height=1.2 letter-spacing="-0.01em"
+            text (missing ? "Not found" : known ? head.title : "") class=Display min-height=(wide ? 30 : 24) font-size=(wide ? 25 : 20) line-height=1.2 letter-spacing="-0.01em"
               line-clamp=2 overflow="hidden" overflow-wrap="anywhere" role="heading" aria-level=1 id="reader-title" testId="reader-title" title=(known and not missing and head.title == head.workspace ? head.path : "")
             if not missing
               row align-items="baseline" column-gap=10 row-gap=6 flex-wrap="wrap" class=Fact font-size=12 color="ink.soft" min-height=26
@@ -273,7 +273,7 @@ component Reader
 
           if missing
             column gap=10 padding=(wide ? "20px 24px 28px" : "16px") border-top="1px solid var(--line)" testId="missing"
-              text "That conversation isn’t in the archive." class=Display font-size=20
+              text "siftd has no such conversation." class=Display font-size=20
               text "It may have been removed, or the link is from another siftd." class=Fact color="ink.soft"
           else
             row flex="none" column-gap=14 row-gap=8 align-items="center" flex-wrap="wrap" position="relative"

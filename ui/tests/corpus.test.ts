@@ -140,6 +140,19 @@ group('one corpus after another', () => {
     expect((await pourNews()).fresh).toBe(0);
   });
 
+  test('one that comes set aside is not news, though it is there once taken; one that was, and has its reply now, is', async () => {
+    const aside = (id: string, tags: string[]) => Object.assign(row(id), { tags });
+    const server = siftd([row('a'), aside('late', ['siftd:unanswered'])]);
+    seedCorpus(null);
+    const first = await pourNews();
+    server.rows = [aside('warm', ['siftd:warmup']), ...server.rows];
+    const second = await pourNews();
+    expect([second.fresh, second.newest > first.newest]).toEqual([0, true]);
+    expect([look('', second.newest).kept, look('', second.newest).asideAll]).toEqual([1, 2]);
+    server.rows = [aside('warm', ['siftd:warmup']), row('a'), aside('late', []), row('xyz')];
+    expect((await pourNews()).fresh).toBe(2);
+  });
+
   test('an ask that fails leaves the last answer up and says why; with nothing up yet it is the page\'s failure', async () => {
     const server = siftd([row('a')]);
     seedCorpus(null);

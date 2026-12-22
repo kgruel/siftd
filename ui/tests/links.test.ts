@@ -70,7 +70,6 @@ const ASKED: Record<string, string> = {
   'file:corpus.ts': '/api/v1/conversations?n=1000000&fields=id,touched&file=corpus.ts /api/v1/conversations?n=1000000&fields=id&files_recorded=false',
   'file:lib/': '/api/v1/conversations?n=1000000&fields=id,touched&file=lib/ /api/v1/conversations?n=1000000&fields=id&files_recorded=false',
   'wrote:*.sql': '/api/v1/conversations?n=1000000&fields=id,touched&wrote=*.sql /api/v1/conversations?n=1000000&fields=id&files_recorded=false',
-  'is:live': '/api/v1/live',
 };
 
 const realFetch = globalThis.fetch;

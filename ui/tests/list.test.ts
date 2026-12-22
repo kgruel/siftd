@@ -135,7 +135,7 @@ group('a run', () => {
     const s = await sieve(), rows = allRows(s.listSeq);
     expect([s.kept, s.gutter]).toEqual([6, true]);
     expect(rows.map((r) => [r.id, r.fold])).toEqual([['r0', 'closed'], ['P', 'open'], ['K', '']]);
-    expect(rows[0]).toMatchObject({ swarm: 4, sum: true, tokens: '4.0k', cost: '$4.00', said: 'a batch of 4 conversations, folded' });
+    expect(rows[0]).toMatchObject({ swarm: 4, sum: true, tokens: '4.0k', cost: '$4.00', said: 'A batch of 4 conversations, folded' });
     const open = allRows((await sieve({ folds: '+r0' })).listSeq);
     expect(open.map((r) => [r.id, r.child, r.parentAt])).toEqual([['r0', false, -1], ['r1', true, 0], ['r2', true, 0], ['r3', true, 0], ['P', false, -1], ['K', true, 4]]);
     expect(open[1]).toMatchObject({ run: true, agent: '', said: '2 of 4 in this batch' });

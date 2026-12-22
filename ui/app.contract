@@ -1576,7 +1576,7 @@ component App
                 PanMark(size=48, state="empty")
                 text "Sign in to siftd." class=Display font-size=26 color="ink" role="heading" aria-level=1
               if not pending(account)
-                text (account.can ? "The archive answers only to someone signed in." : "The archive asks for a token, and this server offers no sign-in in the browser.") font-size=13.5 color="ink.soft"
+                text (account.can ? "This siftd answers only to someone signed in." : "This siftd asks for a token, and offers no sign-in in the browser.") font-size=13.5 color="ink.soft"
                 if account.can
                   KeyButton(label="sign in", said="Sign in", tip="", tid="signin-key", still=still, press=signIn)
               if enterError != ""
@@ -1586,7 +1586,7 @@ component App
               row align-items="center" gap=14 color="ink.soft"
                 PanMark(size=48, state="dashed")
                 text (refusal == "older" ? "This siftd is older than its page." : refusal == "newer" ? "This page is older than its siftd." : "siftd isn’t answering.") class=Display font-size=26 color="ink" role="heading" aria-level=1
-              text (refusal == "older" ? "It answered in a form the page does not read. Update siftd where it runs, start it again, then try again." : refusal == "newer" ? "siftd was updated since the page was loaded. Load the page again." : "The page loaded but the archive behind it did not reply.") font-size=13.5 color="ink.soft" testId="unreachable-why"
+              text (refusal == "older" ? "It answered in a form the page does not read. Update siftd where it runs, start it again, then try again." : refusal == "newer" ? "siftd was updated since the page was loaded. Load the page again." : "The page loaded, but siftd did not reply.") font-size=13.5 color="ink.soft" testId="unreachable-why"
               KeyButton(label="try again", said="Try again", tip="", tid="retry", still=still, press=listen)
         else
           if geo.width > 0
@@ -2335,7 +2335,7 @@ component Legend
         Wrote(wide=wide, write="$>5  tokens:>1m  turns:>10", keeps="cost more than that at API prices; used more tokens; ran more turns. < is less")
         Wrote(wide=wide, write="-in:bench", keeps="a leading - keeps the others instead")
       column gap=5 padding="12px 0 0" border-top="1.5px solid var(--line.strong)"
-        Sign(wide=wide, sign="a mark in the picture", keeps="is one conversation. Its size is its tokens, its colour the lab. A diamond is a sub-agent; hollow is unpriced; a notch is a failed call")
+        Sign(wide=wide, sign="a dot in the picture", keeps="is one conversation. Its size is its tokens, its colour the lab. A diamond is a sub-agent; hollow is unpriced; a notch is a failed call")
         Sign(wide=wide, sign="\u{25c6}22  \u{00d7}24  \u{03a3}", keeps="its swarm, the 22 sub-agents it sent out; a batch, 24 that a program launched alike; a sum over them")
       column gap=6 padding="12px 0 0" border-top="1.5px solid var(--line.strong)"
         Pressed(wide=wide, keys="return", does="adds what is written; opens the selected row")
@@ -2350,7 +2350,7 @@ component Legend
         if wide
           Pressed(wide=wide, keys="x [ ]", does="in a conversation: the X-Ray; its event before, the next")
         Pressed(wide=wide, keys="g", does="opens the one that has waited for you least; again, the next")
-        Pressed(wide=wide, keys="/ ? esc", does="the filter box; this sheet; a step back out")
+        Pressed(wide=wide, keys="/ ? esc", does="the filter box; this help; a step back out")
         if wide
           Pressed(wide=wide, keys="+ - 0", does="on the atlas: zoom in, zoom out, the whole map; the arrows pan")
           Pressed(wide=wide, keys="shift", does="on the atlas: hold it and drag round an area to filter by it")

@@ -184,7 +184,7 @@ function headRow(t: Thread, open: boolean, list: Listing): Row {
   if (t.kids.length === 0) return toRow(t.head, epoch, offset, scoreOf(t.head));
   const swarm = t.run ? t.kids.length + 1 : t.kids.length, of = t.of;
   const some = of === swarm ? '' : `${swarm} of `;
-  const count = t.run ? `${some}a batch of ${plural(of, 'conversation')}` : `${some}${plural(of, 'sub-agent')}`;
+  const count = t.run ? `${some === '' ? 'A' : `${some}a`} batch of ${plural(of, 'conversation')}` : `${some}${plural(of, 'sub-agent')}`;
   const head = toRow(t.head, epoch, offset, t.ghost ? '' : scoreOf(t.head), {
     fold: t.ghost ? '' : open ? 'open' : 'closed',
     swarm,

@@ -509,7 +509,7 @@ const readsAs = (tokens: readonly string[]) => tokens.map(parseMesh);
 
 group('what is typed together', () => {
   test('the README\'s table: a draft stands what each of its parts stands typed by itself', () => {
-    const rows = tableOf('| You write | It stands |');
+    const rows = tableOf('| You write | It adds |');
     expect(rows.length).toBeGreaterThan(20);
     for (const [[draft], parts] of rows as [[string], string[]][]) {
       const alone = parts.map((part) => splitDraft(part));
