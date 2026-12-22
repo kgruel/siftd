@@ -81,10 +81,10 @@ component AssayPage
           text assay.span class=FactStyle font-size=12 color="ink.soft" flex="none" testId="assay-span"
         view flex=1 aria-hidden=true
         if kept > 0
-          // In a narrow window the count's keys take the second line, and this one stays on the first.
-          view flex="none" order=(wide ? 1 : 2)
+          // On a phone's width the count's keys take a second line, and the other stays on the first.
+          view flex="none" order=(assay.ready and assay.fullW < 560 ? 2 : 1)
             CountKeys(assay=assay, weigh=weigh, still=still, setWeigh=setWeigh)
-          view flex="none" order=(wide ? 2 : 1)
+          view flex="none" order=(assay.ready and assay.fullW < 560 ? 1 : 2)
             KeyLink(label="share", href=(path("card") + query), tid="card-open", current=false, still=still)
       if kept == 0
         if waits == ""
