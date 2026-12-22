@@ -4,7 +4,7 @@ import { drawFly, drawLoupe, drawStill, drawStrip, seen } from './draw';
 export { fieldBrush, fieldLandings, fieldLens, fieldProbe } from './sources';
 
 /** Surface name to its number of arguments. */
-export const fieldSurfaces: Record<string, number> = { fieldStill: 2, fieldFly: 11, fieldLoupe: 8, fieldStrip: 6 };
+export const fieldSurfaces: Record<string, number> = { fieldStill: 2, fieldFly: 12, fieldLoupe: 8, fieldStrip: 7 };
 
 /** Draws one field surface; true asks for another frame. */
 export function drawField(surface: string, args: any[], ctx: Ctx2D, frame: Frame): boolean {

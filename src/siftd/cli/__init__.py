@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import sys
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any, TextIO
 
@@ -241,11 +242,20 @@ def _run_peek(ns: argparse.Namespace, *, stdout: TextIO, stderr: TextIO, use_ans
     return 0
 
 
+def serves_live(cfg: Mapping[str, Any], *, host: str, no_auth: bool) -> bool:
+    """Whether the server reads this machine's running sessions: ``serve.live`` decides, else only a server
+    nobody else can reach, or one told to trust everybody who can.
+    """
+    said = cfg.get("live")
+    return said if isinstance(said, bool) else host in _LOOPBACK_HOSTS or no_auth
+
+
 def _run_serve(ns: argparse.Namespace, ctx: CallContext, *, stderr: TextIO) -> int:
     try:
         import uvicorn
 
         from siftd.serve.app import create_app
+        from siftd.surface.live import LiveDesk
     except ImportError as exc:
         _err(f"serve dependencies not installed ({exc}); install with 'uv sync --extra serve'", stderr=stderr)
         return 1
@@ -274,6 +284,7 @@ def _run_serve(ns: argparse.Namespace, ctx: CallContext, *, stderr: TextIO) -> i
             auth_config=auth_cfg,
             ui_dir=Path(str(ui_raw)).expanduser() if ui_raw else None,
             config_path=ctx.config_path,
+            live=LiveDesk() if serves_live(cfg, host=host, no_auth=bool(ns.no_auth)) else None,
         )
     except ValueError as exc:
         _err(f"invalid serve configuration: {exc}", stderr=stderr)

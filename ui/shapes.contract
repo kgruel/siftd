@@ -266,6 +266,70 @@ shape Sieve
   byMore: number
   shareBar: number
 
+// ---- What runs now (lib/live.ts, live.contract) ----
+
+// One session on the lane, its agents on the same line.
+shape LiveLine
+  id: string
+  // `turn`, `working`, `grew` or `quiet`; and in words, with how long where the word does not say it.
+  state: string
+  word: string
+  since: string
+  via: string
+  viaName: string
+  title: string
+  workspace: string
+  // What it is in (a tool, `asks`, `waits for`; '' when nothing is open) and one line of that, or the last thing it said.
+  tool: string
+  note: string
+  // An agent whose own session is not on the board.
+  child: bool
+  // Its agents, a diamond each: `working`, `quiet` or `done`.
+  agents: string[]
+  agentsMore: number
+  agentsSaid: string
+  turns: number
+  tokens: string
+  said: string
+
+shape LiveAgent
+  id: string
+  state: string
+  name: string
+  word: string
+
+// The open conversation, while it runs; '' everywhere when it does not.
+shape LiveOpen
+  id: string
+  // Changes whenever its log does.
+  rev: string
+  state: string
+  word: string
+  since: string
+  tool: string
+  note: string
+  agents: LiveAgent[]
+  // The session that sent it out, or ''.
+  parent: string
+
+shape Lane
+  // The server does not read this machine's logs: there is no lane, and nothing more is asked.
+  off: bool
+  // It has answered at least once; and the last ask went unanswered.
+  known: bool
+  lost: bool
+  lines: LiveLine[]
+  turn: number
+  working: number
+  quiet: number
+  grew: number
+  // Every running session's id, for the rings in the field and for `is:live`.
+  marks: string
+  open: LiveOpen
+
+shape Page
+  visibilityState: string
+
 shape Quote
   id: string
   before: string

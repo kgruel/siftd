@@ -8,6 +8,8 @@ Durable data (never destroyed by rebuilding the index):
 
 Disposable derived index (safe to delete and rebuild at any time):
 - ``index_db_path()``   — ``~/.local/share/siftd/index.db`` (SQLite catalog + ftsvec + platmap)
+
+``local_tz()`` is here because logs in local time (Aider's) must read the same in capture and in peek.
 """
 
 from __future__ import annotations
@@ -17,7 +19,9 @@ import hashlib
 import os
 import tempfile
 import tomllib
+from datetime import datetime, tzinfo
 from pathlib import Path
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 APP_NAME = "siftd"
 
@@ -149,3 +153,17 @@ def ensure_dirs() -> None:
     """Create standard XDG data/config/cache directories."""
     for d in (data_dir(), config_dir(), cache_dir(), vault_dir(), annotations_dir(), vectors_dir()):
         d.mkdir(parents=True, exist_ok=True)
+
+
+def local_tz() -> tzinfo:
+    """This machine's time zone by name, so that a wall time from another season keeps its own offset."""
+    if tz_env := os.environ.get("TZ", "").strip().lstrip(":"):
+        with contextlib.suppress(ZoneInfoNotFoundError, ValueError, KeyError):
+            return ZoneInfo(tz_env)
+    with contextlib.suppress(OSError, ZoneInfoNotFoundError, ValueError, KeyError):
+        resolved = str(Path("/etc/localtime").resolve())
+        if "/zoneinfo/" in resolved:
+            return ZoneInfo(resolved.split("/zoneinfo/", 1)[1])
+    local = datetime.now().astimezone().tzinfo
+    assert local is not None
+    return local

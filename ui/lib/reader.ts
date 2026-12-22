@@ -1,7 +1,8 @@
 import type { Sources } from '../app.contract.d.ts';
-import { getJson, postJson, findConversation, setTags, oreOf, Refusal, type Conversation } from './corpus';
+import { postJson, setTags, oreOf, Refusal, type Conversation } from './corpus';
 import { toTranscript, wantsCalls, COMMAND_KEYS, normKey, argv } from './transcript';
 import { harnessMark, vendorOf } from './marks';
+import { findLively, getLively, liveTitle, onGrown } from './live';
 import { momentKey, passageIn, soughtIn, type Sought } from './search';
 import { compact, dollars, longWhen } from './format';
 
@@ -216,9 +217,10 @@ export function makeReader(deps: Deps) {
     const model = String(conv?.model ?? 'unknown');
     const via = meta?.harness || 'unknown';
     const by = meta?.vendor || vendorOf(model);
-    return toTranscript({ ...conv, turns }, {
+    const said = toTranscript({ ...conv, turns }, {
       show, shown, sought, at: now, offset, via, viaName: harnessMark(via).name, by, ore: meta?.ore ?? deps.oreOf(by),
     });
+    return { ...said, title: liveTitle(id) || said.title };
   };
 
   /** Answers when everywhere the sift's words are in a conversation is known: a name for that answer. */
@@ -292,10 +294,21 @@ export function makeReader(deps: Deps) {
     }
   };
 
-  return { transcript, sought, cover, copied, callDetail, tag, base };
+  /** Its log has grown: ask again for all of it but the blocks whose turns are over. */
+  const forget = (id: string): void => {
+    void bases.get(id)?.then((conv) => {
+      const open = Math.max(0, (Array.isArray(conv?.turns) ? conv.turns.length : 0) - 1);
+      for (const key of blocks.keys()) if (key.startsWith(`${id}:`) && Number(key.slice(id.length + 1)) + BLOCK > open) blocks.delete(key);
+    }, () => {});
+    bases.delete(id);
+    for (const [callId, call] of calls) if (call.status === 'pending') calls.delete(callId);
+  };
+
+  return { transcript, sought, cover, copied, callDetail, tag, base, forget };
 }
 
-const reader = makeReader({ getJson, postJson, findConversation, setTags, oreOf, soughtIn, passageIn });
+const reader = makeReader({ getJson: getLively, postJson, findConversation: findLively, setTags, oreOf, soughtIn, passageIn });
+onGrown(reader.forget);
 export const transcript: Sources['transcript'] = reader.transcript;
 export const sought: Sources['sought'] = reader.sought;
 export const cover: Sources['cover'] = reader.cover;

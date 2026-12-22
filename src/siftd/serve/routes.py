@@ -1,8 +1,8 @@
-"""HTTP route contracts for the 13 Sieve data routes, ``/api/v1/health``, and ``/auth/config``.
+"""HTTP route contracts for the 15 Sieve data routes, ``/api/v1/health``, and ``/auth/config``.
 
 Every conversation-data route enters through :func:`siftd.serve.auth.owner_filter`
-(the single authorization door) and delegates to :mod:`siftd.index.query` or
-:mod:`siftd.index.tagmut` — never touching ``sqlite3`` directly.
+(the single authorization door) and delegates to :mod:`siftd.index.query`,
+:mod:`siftd.index.tagmut` or :mod:`siftd.surface.live` — never touching ``sqlite3`` directly.
 """
 
 from __future__ import annotations
@@ -22,6 +22,7 @@ from siftd.index import SearchEmbedder
 from siftd.index import query as idx_query
 from siftd.index import tagmut as idx_tagmut
 from siftd.serve.auth import Access, actor_identity, owner_filter
+from siftd.surface.live import LiveDesk
 
 _log = logging.getLogger("siftd.serve")
 
@@ -175,11 +176,58 @@ def event_detail_route(
     request: Request,
     index_path: Path,
     event_id: str,
+    live: LiveDesk | None,
     neighbors: bool = Parameter(query="neighbors", default=False),
 ) -> dict[str, Any] | Response:
     owner = owner_filter(request, Access.READ)
     result = idx_query.get_event_detail(index_path, event_id, owner=owner, neighbors=neighbors)
+    if result is None and live is not None and owner is None:  # A call of a running session somebody has open.
+        result = live.event(event_id, neighbors=neighbors)
     return _err("event not found", 404) if result is None else result
+
+
+# A running session is read from its log, and a log does not say whose it is. So a caller held to their own
+# conversations (``owner_filter`` names an owner) is told there is nothing live, as they are of any session no
+# owner is recorded for; only a caller who may read everything sees this machine's.
+@get("/api/v1/live", sync_to_thread=True)
+def live_route(
+    request: Request, live: LiveDesk | None, minutes: float = Parameter(query="minutes", default=15.0)
+) -> dict[str, Any] | Response:
+    """This machine's running sessions, or ``{"live": false}`` where the server does not read its logs."""
+    owner = owner_filter(request, Access.READ)
+    return {"live": False} if live is None or owner is not None else live.sessions(minutes)
+
+
+@get("/api/v1/live/{id:str}", sync_to_thread=True)
+def live_detail_route(
+    request: Request,
+    id: str,
+    live: LiveDesk | None,
+    include_thinking: bool = Parameter(query="include_thinking", default=False),
+    include_tool_content: bool = Parameter(query="include_tool_content", default=False),
+    visible: str | None = Parameter(query="visible", default=None),
+    anchor: str | None = Parameter(query="anchor", default=None),
+    anchor_value: str | None = Parameter(query="anchor_value", default=None),
+    window_start: int | None = Parameter(query="window_start", default=None),
+    window_end: int | None = Parameter(query="window_end", default=None),
+) -> dict[str, Any] | Response:
+    """One session as its log stands now, in the shape of ``/api/v1/conversations/{id}``."""
+    owner = owner_filter(request, Access.READ)
+    result = (
+        live.conversation(
+            id,
+            include_thinking=include_thinking,
+            include_tool_content=include_tool_content,
+            visible=_csv_set(visible),
+            anchor=anchor,
+            anchor_value=anchor_value,
+            window_start=window_start,
+            window_end=window_end,
+        )
+        if live is not None and owner is None
+        else None
+    )
+    return _err("no log of that session on this machine", 404) if result is None else result
 
 
 @get("/api/v1/search", sync_to_thread=True)
