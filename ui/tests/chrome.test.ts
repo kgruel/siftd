@@ -203,7 +203,7 @@ group('the chrome\'s material', () => {
   test('a nameplate is a riveted plate, pyrite while its tray is out; a draft\'s is dashed and has no rivets yet; the tray\'s front is under a pyrite rule', () => {
     expect(block(parts, 'Rivets').match(/width=2 height=2/g)?.length).toBe(4);
     expect(app).toContain('Rivets(tone=(tray == m.key ? "kept" : "ink.faint"))');
-    expect(app).toContain('border="1.5px dashed var(--kept.ink)" border-radius=2 aria-label="Add a mesh" testId="slot-plate"');
+    expect(app).toContain('border="1.5px dashed var(--kept.ink)" border-radius=2 aria-label="Add a mesh" testId=(m.slot ? "slot-plate" : `draft-${m.n}-plate`)');
     expect(block(app, 'TrayFront')).toContain('box-shadow="inset 3px 0 0 var(--kept)"');
     expect(block(app, 'TrayFront')).not.toContain('Rivets(');
   });
@@ -229,7 +229,7 @@ group('the list\'s edges', () => {
   test('"Nothing got through." is the empty pan beside Syne wherever the list is empty, one construction', () => {
     const nothing = [...app.matchAll(/testId="nothing"\n(?:[^\n]*\n){4}/g)].map((m) => m[0].replace(/^ +/gm, ''));
     expect(nothing.length).toBe(1);
-    expect(app.match(/^\s+Nothing\(\)$/gm)?.length).toBe(3);
+    expect(app.match(/^\s+Nothing\(/gm)?.length).toBe(3);
     expect(nothing[0]).toContain('PanMark(size=32, state="empty")');
     expect(nothing[0]).toContain('text "Nothing got through." class=Display');
   });
@@ -279,8 +279,8 @@ group('the bar', () => {
     expect(app).toContain('animation=(still or strikes == 0 ? "none" : `${strikes % 2 == 0 ? "strike" : "strikeAgain"} 170ms');
     for (const k of ['strike', 'strikeAgain']) expect(app).toMatch(new RegExp(`keyframes ${k}\\n  35% translate="1px 1px" background-color="kept"`));
     for (const k of ['cool', 'coolAgain']) expect(app).toMatch(new RegExp(`keyframes ${k}\\n  from border-color="kept" background-color="kept.wash"`));
-    const stand = app.slice(app.indexOf('  action stand(written: string)'), app.indexOf('  action strike(key: string)'));
-    expect(stand.match(/strike\(token\)\n\s+setStack/g)?.length).toBe(2);
+    const stand = app.slice(app.indexOf('  action stand(tokens: string[])'), app.indexOf('  action strike(key: string)'));
+    expect(stand.match(/strike\(tokens\.join\("\|"\)\)\n\s+setStack/g)?.length).toBe(1);
     expect(app).toMatch(/strike\(key\.startsWith\("-"\) \? key\.slice\(1\) : `-\$\{key\}`\)\n\s+setStack/);
     expect(app).not.toMatch(/task \w+ when struck/);
     const follow = app.slice(app.indexOf('  action follow(url: string)'), app.indexOf('  action openSelected'));

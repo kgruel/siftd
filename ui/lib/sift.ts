@@ -1,9 +1,9 @@
 import type { Result, Sources } from '../app.contract.d.ts';
-import { agentParents, answerStack, conversationNow, corpusNow, pourNews, siftedNow, splitStack, oreOf, takeEdition, unsifted, type Conversation } from './corpus';
+import { agentParents, answerStack, conversationNow, corpusNow, pourNews, siftedNow, splitStack, oreOf, takeEdition, tokensOf, unsifted, type Conversation } from './corpus';
 import { alikeIn, projectOf, projectsAmong, type Alike } from './columns';
 import { nearTo, passagesOf, soughtBy, type Near } from './search';
 import { askNames, namesLanded, namesNoFile, namesNow, ofFile, touchLines, whyUntouched } from './touched';
-import { describe, dowOf, markOf, parseDays, parseMesh, passes, spanAt, type MeshSpec } from './mesh';
+import { describe, dowOf, markOf, parseDays, parseMesh, passes, spanAt, splitDraft, type MeshSpec } from './mesh';
 import { SCREEN, harnessKey, harnessName, hopperOf, layoutTable, sizer, unitWidth } from './table';
 import { compact, dollars, group, shortWhen } from './format';
 import { drawLane } from './live';
@@ -329,6 +329,8 @@ const PREFIXES = new Map<string, Facet['prefix']>([
 const HINTS_EACH = 3;
 export const HINTS = 8;
 const HINTS_COUNTED = 16;
+/** How many meshes an empty pan offers to lift. */
+const WITHOUT = 3;
 
 /** What a draft asks for: turned over or not, the facet its prefix names (none: any), and the text to match. */
 export function readDraft(draft: string): { negate: boolean; facet: Facet['prefix'] | null; needle: string } {
@@ -482,9 +484,19 @@ export const pour: Sources['pour'] = () => pourNews();
  */
 export const answered: Sources['answered'] = async ([stack, draft, order, edition]) => {
   takeEdition(edition);
-  const [landed] = await Promise.all([answerStack(stack, draft, order), askNames(draft)]);
+  const { tokens, typing } = tokensOf(stack, draft);
+  const [landed] = await Promise.all([answerStack(stack, draft, order), askNames(tokens[typing] ?? '')]);
   return { landed: landed + namesLanded() };
 };
+
+/** What Return would stand of a draft (`splitDraft`). It is asked at every letter, so that Return never waits for the sift. */
+export const typed: Sources['typed'] = ([draft]) => ({ tokens: splitDraft(draft) });
+
+/** A sift as the field is told of it: the mesh the hand is on is the draft, in the slot, and all before it have bays of their own. */
+function laidAs({ stack, draft }: { stack: string; draft: string }): { stack: string; draft: string; committed: number } {
+  const { tokens, committed, typing } = tokensOf(stack, draft), bays = typing < 0 ? committed : typing;
+  return { stack: tokens.slice(0, bays).join('|'), draft: tokens[bays] ?? '', committed: bays };
+}
 
 /**
  * The view's whole answer, given at once, always. Before the first it is the frame: every part at its size
@@ -496,10 +508,10 @@ export const sift: Sources['sift'] = ([stack, draft, tray, arrange, openId, bega
   takeEdition(edition);
   const answer = siftedNow(stack, draft, order, epoch, offset), corpus = corpusNow();
   const s = answer ?? unsifted(stack, draft);
-  const { all, tokens, specs, band, held, failed, asking, near, kept } = s, waits = asking.includes(true);
+  const { all, tokens, typing, specs, band, held, failed, asking, near, kept } = s, waits = asking.includes(true);
   const total = corpus?.length ?? counted;
   const committed = s.committed;
-  const drafting = tokens.length > committed;
+  const drafting = typing >= 0;
   const facts = corpusFacts(all);
   const reading = openId !== '';
 
@@ -516,20 +528,20 @@ export const sift: Sources['sift'] = ([stack, draft, tray, arrange, openId, bega
   const word = specs.every((_, m) => m >= committed || wordFits(heldBy[m]!, unit));
   const reads = specs.map((_, m) => readoutOf(heldBy[m]!, unit, {
     pan: routes[m]!.pan,
-    to: [...routes[m]!.to].sort((a, b) => a[0] - b[0]).map(([k, n]) => [k >= committed ? 'the draft' : tokens[k]!, n]),
+    to: [...routes[m]!.to].sort((a, b) => a[0] - b[0]).map(([k, n]) => [k === typing ? 'the draft' : tokens[k]!, n]),
   }, word));
 
   const trayOut = tray.trim() !== '' && tokens.indexOf(tray.trim()) >= 0 && !reading;
   const table = layoutTable({
-    width, height, committed, drafting, items: all, total, band, openId, arrange, offset, epoch, sizeOf: facts.sizeOf,
-    specs, stack: splitStack(stack).join('|'), draft: drafting ? tokens[committed]! : '', whole: s.whole, tray: trayOut, route: s.next,
+    width, height, drafting, items: all, total, band, openId, arrange, offset, epoch, sizeOf: facts.sizeOf,
+    specs, ...laidAs({ stack, draft }), whole: laidAs(s.whole), tray: trayOut, route: s.next,
     readW: reads.slice(0, committed).map(readoutWidth),
   });
 
   let arriving = all.length;
   const meshes: Mesh[] = specs.map((spec, m) => {
     const pass = arriving - held[m]!;
-    const plate = plateOf(spec, { draft: m >= committed, words: near[m]?.words });
+    const plate = plateOf(spec, { draft: m === typing, words: near[m]?.words });
     const read = reads[m]!;
     const mesh: Mesh = {
       key: tokens[m]!,
@@ -540,8 +552,9 @@ export const sift: Sources['sift'] = ([stack, draft, tray, arrange, openId, bega
       held: held[m]!,
       pass,
       grade: grade(pass, arriving),
-      slot: m >= committed,
-      state: failed[m] ? 'error' : asking[m] ? 'wait' : spec.kind === 'text' && spec.odd ? 'odd' : ofFile(spec) && spec.value !== '' && s.found[m]!.size === 0 ? 'nofile' : 'ok',
+      slot: m === typing,
+      drafted: m >= committed,
+      state: failed[m] ? 'error' : asking[m] ? 'wait' : spec.kind === 'text' && spec.odd ? 'odd' : spec.kind === 'near' && splitDraft(spec.value).length > 1 ? 'within' : ofFile(spec) && spec.value !== '' && s.found[m]!.size === 0 ? 'nofile' : 'ok',
       x: table.meshX[m]!,
       readout: m < committed && !asking[m] ? read.readout : '',
       readLabs: m < committed && !asking[m] ? read.readLabs : [],
@@ -555,7 +568,7 @@ export const sift: Sources['sift'] = ([stack, draft, tray, arrange, openId, bega
   if (!drafting) {
     meshes.push({
       key: '', n: committed + 1, kind: '', value: '', mark: '', held: 0, pass: kept.length,
-      grade: grade(kept.length, kept.length), slot: true, state: 'ok', x: table.meshX[committed]!,
+      grade: grade(kept.length, kept.length), slot: true, drafted: false, state: 'ok', x: table.meshX[committed]!,
       readout: '', readLabs: [], readY: 0, heldSaid: '', liftNote: 'Lift it out',
     });
   }
@@ -595,6 +608,11 @@ export const sift: Sources['sift'] = ([stack, draft, tray, arrange, openId, bega
   const trayPlate = trayAt >= 0 ? plateOf(specs[trayAt]!) : { kind: '', value: '' };
   const trayHeld = trayAt >= 0 ? held[trayAt]! : 0;
 
+  // Nothing got through a word: the meshes beside it that would let something through, were one of them lifted.
+  const words = kept.length > 0 ? [] : specs.flatMap((spec, m) => (spec.kind === 'text' && !spec.negate ? [m] : []));
+  const without = meshes.flatMap(({ key: token, kind, value, mark }, m): Hint[] =>
+    (m < committed && routes[m]!.pan > 0 && words.some((w) => w !== m) ? [{ token, kind, value, mark, count: routes[m]!.pan }] : []));
+
   const tally = tallyOf(kept);
   const via = sharesFrom(tally.via, kept.length, 'via', inStack), by = sharesFrom(tally.by, kept.length, 'by', inStack);
   return {
@@ -622,7 +640,9 @@ export const sift: Sources['sift'] = ([stack, draft, tray, arrange, openId, bega
     tallyCost: dollars(tally.cost),
     tallyWorkspaces: tally.workspaces,
     span: kept.length === 0 ? '' : `${shortWhen(kept[kept.length - 1]!.at, epoch, offset)} – ${shortWhen(kept[0]!.at, epoch, offset)}`,
-    hints: drafting ? offeredFor(draft, all, facts.parents, offset, (i) => band[i]! >= committed) : [],
+    hints: drafting ? offeredFor(tokens[typing]!, all, facts.parents, offset, (i) => band[i]! >= typing) : [],
+    worded: words.length > 0,
+    without: without.sort((a, b) => a.count - b.count).slice(0, WITHOUT),
     trayOf: trayAt >= 0 ? tokens[trayAt]! : '',
     trayKind: trayPlate.kind,
     trayValue: trayPlate.value,
@@ -634,7 +654,7 @@ export const sift: Sources['sift'] = ([stack, draft, tray, arrange, openId, bega
   };
 };
 
-/** Every suggestion for a draft: files alone after `file:` or `wrote:`, and after the other facets for a bare word written like a file's name. */
+/** Every suggestion for the mesh the hand is on: files alone after `file:` or `wrote:`, and after the other facets for a bare word written like a file's name. */
 function offeredFor(draft: string, all: readonly Conversation[], parents: ReadonlySet<string>, offset: number, reaches: (i: number) => boolean): Hint[] {
   const files = fileHints(draft, all, reaches);
   return ofFile(parseMesh(draft.trim())) ? files : [...hintsFor(draft, all, parents, offset, reaches), ...files].slice(0, HINTS);

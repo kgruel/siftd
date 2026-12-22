@@ -1,6 +1,6 @@
 import type { Answer, Ctx2D, Frame, Sources } from './app.contract.d.ts';
 import { askEarly, configure } from './lib/corpus';
-import { answered, pour, passages, sift } from './lib/sift';
+import { answered, pour, passages, sift, typed } from './lib/sift';
 import { listRows, listRowWith } from './lib/list';
 import { transcript, sought, cover, copied, saved, callDetail, tag } from './lib/reader';
 import { assay, assaySources } from './lib/assay';
@@ -20,7 +20,7 @@ askEarly();
 lookEarly();
 export const grants = 'net.fetch http:\nnet.fetch https:';
 
-const sources: Sources = { pour, answered, sift, passages, listRows, listRowWith, transcript, sought, cover, copied, saved, callDetail, tag, assay, ...assaySources, fieldLens, fieldBrush, fieldLandings, fieldProbe, atlasView, atlasLens, atlasProbe, xray, files, related, swarm, signin, enter, leave, lane, running };
+const sources: Sources = { pour, answered, typed, sift, passages, listRows, listRowWith, transcript, sought, cover, copied, saved, callDetail, tag, assay, ...assaySources, fieldLens, fieldBrush, fieldLandings, fieldProbe, atlasView, atlasLens, atlasProbe, xray, files, related, swarm, signin, enter, leave, lane, running };
 
 export const answer: Answer = (source, args, store, storage, native) =>
   sources[source](args, store, storage, native);

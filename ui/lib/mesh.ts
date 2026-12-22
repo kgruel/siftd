@@ -112,7 +112,7 @@ interface Stamp { y: number; m: number; d: number; minute: number | null }
 const validDay = (y: number, m: number, d: number) => m >= 0 && m <= 11 && d >= 1 && d <= new Date(Date.UTC(y, m + 1, 0)).getUTCDate();
 
 function parseStamp(text: string): Stamp | null {
-  const m = text.match(/^(\d{4})-(\d{1,2})-(\d{1,2})(?:[T ](\d{1,2}):(\d{2}))?$/);
+  const m = text.match(/^(\d{4})-(\d{1,2})-(\d{1,2})(?:[Tt ](\d{1,2}):(\d{2}))?$/);
   if (!m) return null;
   const y = Number(m[1]), mo = Number(m[2]) - 1, d = Number(m[3]);
   if (!validDay(y, mo, d)) return null;
@@ -290,6 +290,75 @@ export function parseMesh(token: string): MeshSpec {
     return { negate, kind, op, amount, value: `${op === '>' ? 'over' : 'under'} ${m[3]}${m[4]!.toUpperCase()}` };
   }
   return { negate, kind: 'text', value: t, odd: looksLikeFilter(t) };
+}
+
+/** Kinds that take whatever is written as their value: one word of it in a draft, or more in quotes. The other filters have a form of their own. */
+const OPEN: ReadonlySet<MeshSpec['kind']> = new Set(['ws', 'via', 'by', 'model', 'tag', 'tool', 'failed', 'shell', 'branch', 'agent', 'file', 'wrote']);
+/** A piece of a draft: what stands between two spaces, or in quotes. `said` has the quotes round a filter's value off. */
+interface Piece { from: number; to: number; said: string }
+const PIECE = /-?(?:[a-z]+:|#)?"[^"]*"?|\S+/gi;
+/** `tool::run`, `file://…`: code and addresses, whatever word they begin with. */
+const CODE = /^[a-z]+:(?::|\/\/)/i;
+/** A filter not finished: one of our keys, a bound, a lone `#` or `~`. */
+const BEGUN = new RegExp(`^-?(?:(?:${[...OURS].join('|')}):|\\$[<>]|[#~]$)`, 'i');
+/** The most pieces a filter with a form is written in: `on: 2026-11-27 13:45 .. 2026-11-27 18:15`. */
+const PIECES = 6;
+
+const written = (spec: MeshSpec) => `${spec.negate ? '-' : ''}${spec.kind}:${spec.value}`;
+
+/** The filter that begins at piece `i`, as a token, and the piece after it; null when a word does. `fresh`: no word stands before it. */
+function filterAt(text: string, pieces: readonly Piece[], i: number, fresh: boolean): { token: string; next: number } | null {
+  const { from, said } = pieces[i]!, after = pieces[i + 1], bare = said.replace(/^-/, '');
+  if (said === '-') {
+    const turned = fresh && after && !after.said.startsWith('-') ? filterAt(text, pieces, i + 1, true) : null;
+    return turned && { ...turned, token: `-${turned.token}` };
+  }
+  if (CODE.test(bare) && pieces.length > 1) return null;
+  // After a word `#123` is an issue, `~/code` a path and `~5` about five.
+  if (!fresh && /^[~#](?!["\p{L}])/u.test(bare) && (after || bare.length > 1)) return null;
+  if (bare.startsWith('~')) return { token: text.slice(from), next: pieces.length };
+  for (let next = Math.min(pieces.length, i + (/^(?:on|at|dow|is|has):/i.test(bare) ? PIECES : 1)); next > i; next--) {
+    const token = next === i + 1 ? said : text.slice(from, pieces[next - 1]!.to), spec = parseMesh(token);
+    if (spec.kind === 'is' || spec.kind === 'has') return { token: written(spec), next };
+    if (spec.kind !== 'text' && !OPEN.has(spec.kind)) return { token, next };
+  }
+  const spec = parseMesh(said);
+  if (OPEN.has(spec.kind) && spec.value !== '') return { token: written(spec), next: i + 1 };
+  if (fresh && after && said.endsWith(':') && !after.said.startsWith('-"') && !BEGUN.test(after.said) && parseMesh(after.said).kind === 'text') {
+    const taken = parseMesh(`${said} ${after.said.replace(/^"([^"]*)"?$/, '$1')}`);
+    if (OPEN.has(taken.kind)) return { token: written(taken), next: i + 2 };
+  }
+  return !after && BEGUN.test(said) ? { token: said, next: i + 1 } : null;
+}
+
+/**
+ * What is typed together, as the meshes Return would stand, in the order they are written: each filter is one, and
+ * words with no filter between them are one (README.md, "Typed together", has the rules as a table). A token is
+ * written as the address keeps it, in small letters and with no quotes round a filter's value, and `parseMesh` reads
+ * it as it was read here. An address is never split so: its tokens are what they were when they were stood.
+ */
+export function splitDraft(draft: string): string[] {
+  // A phone writes its quotes curled.
+  const text = draft.trim().replace(/[“”„]/g, '"');
+  const pieces = [...text.matchAll(PIECE)].map((m): Piece => ({ from: m.index, to: m.index + m[0].length, said: m[0].replace(/^(-?(?:[a-z]+:|#))"([^"]*)"?$/i, '$1$2') }));
+  const tokens: string[] = [];
+  let words = -1;
+  const stand = (end: number) => {
+    if (words < 0) return;
+    const said = text.slice(pieces[words]!.from, pieces[end - 1]!.to), whole = words === 0 && end === pieces.length;
+    words = -1;
+    // Signs with no word among them ask for nothing, and a word that would be read as a filter in the address is quoted.
+    if (whole || /[\p{L}\p{N}]/u.test(said)) tokens.push(parseMesh(said).kind === 'text' ? said : said.replace(/^(-?\s*)(\S+)/, '$1"$2"'));
+  };
+  for (let i = 0; i < pieces.length;) {
+    const filter = filterAt(text, pieces, i, words < 0);
+    if (filter === null) { if (words < 0) words = i; i++; continue; }
+    stand(i);
+    tokens.push(filter.token);
+    i = filter.next;
+  }
+  stand(pieces.length);
+  return tokens.map((token) => token.toLowerCase());
 }
 
 const NOUN: Record<MeshSpec['kind'], string> = {

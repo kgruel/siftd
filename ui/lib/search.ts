@@ -1,4 +1,4 @@
-import { getJson, splitStack } from './corpus';
+import { getJson, tokensOf } from './corpus';
 import { parseMesh, type MeshSpec } from './mesh';
 import { cleanOpening } from './opening';
 import { callsOn, forgetTouched, ofFile } from './touched';
@@ -183,9 +183,9 @@ export function toQuote(id: string, excerpt: string): Quote {
 
 /** The words, meanings and files of a sift that a conversation can be opened at, in the stack's order; a draft counts as words or a file, never as a meaning. */
 export function soughtBy(stack: string, draft = ''): MeshSpec[] {
-  const typed = parseMesh(draft.trim());
-  const drafted: MeshSpec[] = typed.kind === 'text' ? [{ ...typed, value: typedSoFar(typed.value) }] : ofFile(typed) ? [typed] : [];
-  return [...splitStack(stack).map(parseMesh), ...drafted]
+  const { tokens, typing } = tokensOf(stack, draft);
+  return tokens.map(parseMesh)
+    .flatMap((spec, m) => (m !== typing ? [spec] : spec.kind === 'text' ? [{ ...spec, value: typedSoFar(spec.value) }] : ofFile(spec) ? [spec] : []))
     .filter((spec) => !spec.negate && (spec.kind === 'near' || (ofFile(spec) && spec.value !== '') || (spec.kind === 'text' && ftsQuery(spec.value) !== '')));
 }
 

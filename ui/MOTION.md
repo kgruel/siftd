@@ -206,7 +206,8 @@ move. Where a table says "travel", read "Flight" above.
 |---|---|---|---|
 | Rows, counts, held numbers, the assay strip | Static | 0 | redrawn: the answer |
 | Grains that change pile | Lead | travel, toss 0.5 | fly to the new pile; a draft's bay is drawn at 35% |
-| The slot | Static | 0 | its label is the draft |
+| The slot | Static | 0 | its label is the mesh the hand is on |
+| The next mesh of the same draft | as Return, below | | the slot rides on one unit; the one before has its bay, under a dashed plate |
 | A mesh that waits for the server | Feedback | 1,600, endless | the word `ASKING` on its plate breathes; the last answer stands |
 
 The slot is always there, so the pan does not jump sideways on a first letter. The suggestions
