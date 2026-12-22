@@ -398,6 +398,10 @@ conversations.
 
 ### A conversation
 
+- **Only an error is a failure** (`isFailure`, `lib/transcript.ts`): what siftd counts in
+  `error_count`, so the layer key, the core's notch, the X-Ray and the field's notch are one count.
+  A call nothing has come back from is not one. It is `RUNNING` in the last turn of a session
+  whose turn is not over, and `NO ANSWER` anywhere else (`openWord`, `reader.contract`).
 - **A match is a place on the page.** siftd finds words in a prompt as the log has it; one in
   nothing but a harness's tag is on no page and is dropped (`inSight`, `lib/transcript.ts`).
 - **Every turn is laid**, also one nobody typed: it says `HARNESS`, a line of what was written

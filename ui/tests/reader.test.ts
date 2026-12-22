@@ -122,12 +122,12 @@ test('callDetail answers from remembered calls, else from the events route', asy
   const { reader, log } = setup();
   await reader.transcript(['c1', 'calls', 0, 2, 0, '', '', '', 0]);
   const n = log.length;
-  const mem = await reader.callDetail(['K1', '']);
+  const mem = await reader.callDetail(['K1', '', false]);
   expect(log).toHaveLength(n);
   expect(mem).toEqual({ id: 'K1', name: 'shell.execute', status: 'error', input: 'echo 1', output: 'out 1', took: '', skipped: 0, cut: 0, file: '' });
-  const ev = await reader.callDetail(['E1', '']);
+  const ev = await reader.callDetail(['E1', '', false]);
   expect(ev).toEqual({ id: 'E1', name: 'shell.execute', status: 'success', input: 'ls', output: 'a\nb', took: '2.4 s', skipped: 0, cut: 0, file: '' });
-  await expect(reader.callDetail(['zzz', ''])).rejects.toThrow('404');
+  await expect(reader.callDetail(['zzz', '', false])).rejects.toThrow('404');
 });
 
 test('call text helpers', () => {
@@ -216,7 +216,7 @@ test('callDetail answers codex-shaped calls as text, and counts what it cut', as
   const raw = 'text(await tools.exec_command({cmd:"ls"}))';
   const result = JSON.stringify({ output: [{ type: 'input_text', text: 'y'.repeat(4000) }, { type: 'input_text', text: 'z'.repeat(2500) }] });
   const { reader } = setup(8, { getJson: async () => ({ timestamp: '2026-11-20T10:00:00Z', tool_call: { tool_name: 'shell.execute', status: 'success', input: JSON.stringify({ raw }), result, attributes: { completed_at: '2026-11-20T10:00:00.340Z' } } }) as any });
-  const c = await reader.callDetail(['E', '']);
+  const c = await reader.callDetail(['E', '', false]);
   expect(c.input).toBe(raw);
   expect(c.output).toHaveLength(6000);
   expect(c.output.startsWith('y'.repeat(4000) + '\n')).toBe(true);
@@ -227,7 +227,7 @@ test('callDetail answers codex-shaped calls as text, and counts what it cut', as
 test('long output is cut and counted', async () => {
   const big = JSON.stringify({ content: 'z'.repeat(6500) });
   const { reader } = setup(8, { getJson: async () => ({ timestamp: '', tool_call: { tool_name: 't', status: 'success', input: '{}', result: big, attributes: {} } }) as any });
-  const c = await reader.callDetail(['E', '']);
+  const c = await reader.callDetail(['E', '', false]);
   expect(c.output).toHaveLength(6000);
   expect(c.cut).toBe(500);
   expect(c.input).toBe('');
@@ -236,11 +236,11 @@ test('long output is cut and counted', async () => {
 test('a long output is shown around the word that was found in it, and what is left out on either side is counted', async () => {
   const lines = Array.from({ length: 2000 }, (_, i) => (i === 1500 ? 'the Sluice gate is here' : `line ${i}`)).join('\n');
   const { reader } = setup(8, { getJson: async () => ({ timestamp: '', tool_call: { tool_name: 't', status: 'success', input: '{}', result: JSON.stringify({ content: lines }), attributes: {} } }) as any });
-  const c = await reader.callDetail(['E', '["sluice gate"]']);
+  const c = await reader.callDetail(['E', '["sluice gate"]', false]);
   expect(c.output).toContain('the Sluice gate is here');
   expect(lines.slice(c.skipped, c.skipped + c.output.length)).toBe(c.output);
   expect([c.skipped > 0, c.skipped + c.output.length + c.cut]).toEqual([true, lines.length]);
-  expect((await reader.callDetail(['E', '["absent"]'])).skipped).toBe(0);
+  expect((await reader.callDetail(['E', '["absent"]', false])).skipped).toBe(0);
 });
 
 const moment = (turn: number, kind: Moment['kind'], event = `K${turn}`): Moment => ({ event, turn, kind, ordinal: turn });

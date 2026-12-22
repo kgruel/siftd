@@ -421,6 +421,8 @@ shape Event
   body: string
   count: number
   failed: number
+  // Of its calls, those nothing has come back from.
+  open: number
   callId: string
   // A match of the sift: "on", or "now" for the one the reader is at; ''. A fold counts the matches in it, and
   // `match` is the first one's key.
@@ -505,6 +507,8 @@ shape Transcript
   matchSaid: string
   matchWords: string
   ticks: string[]
+  // Of the calls laid, those nothing has come back from, by id.
+  unanswered: string[]
 
 shape Match
   key: string

@@ -284,7 +284,7 @@ component App
   resource script = transcript(openId, show, (windowFor == openId ? turnsFrom : -1), turnsShown, time.utcOffset, stack, matchSet, looked.key) with time.epochAtZero when openId != "" as shape Transcript else empty()
   resource cover = cover(openId, time.utcOffset) when openId != "" as shape Cover else empty()
   mutation giving as shape Given
-  resource call = callDetail(callOpen, script.matchWords) when callOpen != "" as shape Call else empty()
+  resource call = callDetail(callOpen, script.matchWords, script.unanswered.includes(callOpen)) when callOpen != "" as shape Call else empty()
   resource assay = assay(stack, live, weigh, viewport.width, time.utcOffset) with time.epochAtZero when weighing or carding as shape Assay else empty()
   resource plateAt = plateAim(aimPlate, aimX, aimY, aimX0, aimY0, aimDown, aimFocus, assay.seq) when weighing as shape Aim else empty()
   resource floorSheets = floors(floorsOpen, stack, live, weigh, viewport.width, time.utcOffset) with time.epochAtZero when weighing and floorsOpen != "" as shape FloorSheet[] else empty()

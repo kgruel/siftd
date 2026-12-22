@@ -20,7 +20,10 @@ export function familyOf(name: string): Family {
   return 'other';
 }
 
-export const isFailure = (status: unknown): boolean => status != null && status !== 'success';
+/** A call that came back with an error: what siftd counts as one (`error_count`), so the head, the core and the field say the same. */
+export const isFailure = (status: unknown): boolean => status === 'error';
+/** A call nothing has come back from: it runs still, or nothing ever will. */
+export const isOpen = (status: unknown): boolean => status === 'pending';
 
 const oneLine = (s: string) => s.replace(/\s+/g, ' ').trim();
 const cutLine = (s: string) => {
@@ -218,19 +221,22 @@ export interface Item {
   body: string;
   count: number;
   failed: number;
+  /** Of its calls, those with no answer. */
+  open: number;
   callId: string;
   /** The event it is of: a reply's, or a single call's own. '' for a run of calls. */
   event: string;
 }
 
 /** The text of a fold: `12 tool calls · shell.execute ×5 · file.read ×4 · 2 thoughts`. */
-export function foldSummary(items: Item[]): { body: string; count: number; failed: number } {
+export function foldSummary(items: Item[]): { body: string; count: number; failed: number; open: number } {
   const byName = new Map<string, number>();
-  let calls = 0, thoughts = 0, failed = 0;
+  let calls = 0, thoughts = 0, failed = 0, open = 0;
   for (const it of items) {
     if (it.kind === 'call') {
       calls += it.count;
       failed += it.failed;
+      open += it.open;
       byName.set(it.name, (byName.get(it.name) ?? 0) + it.count);
     } else if (it.kind === 'thought') thoughts += 1;
   }
@@ -240,7 +246,7 @@ export function foldSummary(items: Item[]): { body: string; count: number; faile
   for (const [name, n] of ranked.slice(0, 4)) parts.push(n > 1 ? `${name} ×${n}` : name);
   if (ranked.length > 4) parts.push(`+${ranked.length - 4} more`);
   if (thoughts > 0) parts.push(plural(thoughts, 'thought', 'thoughts'));
-  return { body: parts.join(' · '), count: calls + thoughts, failed };
+  return { body: parts.join(' · '), count: calls + thoughts, failed, open };
 }
 
 export interface Show { thought: boolean; calls: boolean; failed: boolean; families: Set<string> }
@@ -294,15 +300,15 @@ export function itemsOf(narrative: any[]): Item[] {
   const items: Item[] = [];
   narrative.forEach((block, index) => {
     if (block?.type === 'text' && String(block.content ?? '').trim() !== '') {
-      items.push({ index, part: 0, kind: 'said', name: '', family: '', body: unlinkLocal(String(block.content)), count: 0, failed: 0, callId: '', event: String(block.event_id ?? '') });
+      items.push({ index, part: 0, kind: 'said', name: '', family: '', body: unlinkLocal(String(block.content)), count: 0, failed: 0, open: 0, callId: '', event: String(block.event_id ?? '') });
     } else if (block?.type === 'thinking' && String(block.content ?? '').trim() !== '') {
-      items.push({ index, part: 0, kind: 'thought', name: '', family: '', body: String(block.content), count: 0, failed: 0, callId: '', event: String(block.event_id ?? '') });
+      items.push({ index, part: 0, kind: 'thought', name: '', family: '', body: String(block.content), count: 0, failed: 0, open: 0, callId: '', event: String(block.event_id ?? '') });
     } else if (block?.type === 'tool_call') {
       const name = String(block.name ?? 'tool');
       const count = Math.max(1, Number(block.count ?? 1) || 1);
       items.push({
         index, part: 0, kind: 'call', name, family: familyOf(name), body: summarizeInput(block.input), count,
-        failed: isFailure(block.status) ? count : 0,
+        failed: isFailure(block.status) ? count : 0, open: isOpen(block.status) ? count : 0,
         callId: count === 1 && block.tool_call_id ? String(block.tool_call_id) : '',
         event: count === 1 && block.tool_call_id ? String(block.tool_call_id) : '',
       });
@@ -310,7 +316,7 @@ export function itemsOf(narrative: any[]): Item[] {
       block.tools.forEach((tool: any, part: number) => {
         const name = String(tool?.name ?? 'tool');
         const count = Math.max(1, Number(tool?.count ?? 1) || 1);
-        items.push({ index, part, kind: 'call', name, family: familyOf(name), body: '', count, failed: isFailure(tool?.status) ? 1 : 0, callId: '', event: '' });
+        items.push({ index, part, kind: 'call', name, family: familyOf(name), body: '', count, failed: isFailure(tool?.status) ? 1 : 0, open: isOpen(tool?.status) ? 1 : 0, callId: '', event: '' });
       });
     }
   });
@@ -567,13 +573,13 @@ export function toTranscript(c: any, h: Helpers) {
 
   const turns = all.slice(0, Math.max(0, h.shown)).map((turn, index) => {
     const items = allItems[index]!;
-    const events: { key: string; kind: string; family: string; name: string; body: string; count: number; failed: number; callId: string; moment: string; matches: number; match: string }[] = [];
+    const events: { key: string; kind: string; family: string; name: string; body: string; count: number; failed: number; open: number; callId: string; moment: string; matches: number; match: string }[] = [];
     let held: Item[] = [];
     const flush = () => {
       if (held.length === 0) return;
       const f = foldSummary(held);
       const within = held.flatMap((it) => momentOf(it.event, it.kind) ?? []);
-      events.push({ key: `t${index}-${placeOf(held[0]!)}`, kind: 'fold', family: '', name: '', body: f.body, count: f.count, failed: f.failed, callId: '', moment: '', matches: within.length, match: within[0] ? momentKey(within[0]) : '' });
+      events.push({ key: `t${index}-${placeOf(held[0]!)}`, kind: 'fold', family: '', name: '', body: f.body, count: f.count, failed: f.failed, open: f.open, callId: '', moment: '', matches: within.length, match: within[0] ? momentKey(within[0]) : '' });
       held = [];
     };
     for (const it of items) {
@@ -581,7 +587,7 @@ export function toTranscript(c: any, h: Helpers) {
       const passes = it.kind === 'said' || (it.kind === 'thought' ? show.thought : callPasses(show, it.family, it.failed > 0)) || (moment !== undefined && moment === now);
       if (!passes) { held.push(it); continue; }
       flush();
-      events.push({ key: `t${index}-${placeOf(it)}`, kind: it.kind, family: it.family, name: it.name, body: it.body, count: it.count, failed: it.failed, callId: it.callId, moment: lit(moment), matches: 0, match: '' });
+      events.push({ key: `t${index}-${placeOf(it)}`, kind: it.kind, family: it.family, name: it.name, body: it.body, count: it.count, failed: it.failed, open: it.open, callId: it.callId, moment: lit(moment), matches: 0, match: '' });
     }
     flush();
 
@@ -634,5 +640,6 @@ export function toTranscript(c: any, h: Helpers) {
     matchSaid: matchSaid(sought, now ? h.at! : -1),
     matchWords: sought.words.length === 0 ? '' : JSON.stringify(sought.words),
     ticks: tickArt(beds, sought.moments),
+    unanswered: turns.flatMap((t) => t.events.filter((e) => e.open > 0 && e.callId !== '').map((e) => e.callId)),
   };
 }

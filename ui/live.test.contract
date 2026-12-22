@@ -325,6 +325,7 @@ test "one press reads a session the archive does not hold, at its foot; new word
   expect text "reader-title" == "Mend the flaky login test"
   expect text "live-word" == "working"
   expect text "live-tool" == "Bash"
+  expect text "fold-open-t1-1" == "1 running"
   expect tree has "ref"
   expect tree missing "resume"
   // Its log is read; the archive has nothing of it to save.
@@ -366,6 +367,7 @@ test "one press reads a session the archive does not hold, at its foot; new word
   clock +10
   clock settle
   expect text "live-word" == "your turn"
+  expect text "fold-open-t1-1" == "1 no answer"
   expect state footFor == "L1"
   expect tree missing "resume"
   request POST "/__live" {"step": "none"}

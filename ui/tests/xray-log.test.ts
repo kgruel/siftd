@@ -37,7 +37,7 @@ export function conv(specs: Spec[], basis = 'responses') {
       duration_ms: s.ms === undefined ? 30_000 : s.ms, responses: 2, input_tokens: 1000, output_tokens: 100, cache_read_tokens: 0, cache_creation_tokens: 0,
       context_tokens: s.ctx === undefined ? 10_000 * (i + 1) : s.ctx, cost: basis === 'session' ? null : cost, cumulative_cost: basis === 'session' || cost === null ? null : Math.round(cum * 1e6) / 1e6,
       cumulative_tokens: 1100 * (i + 1), models: s.models ?? ['claude-sonnet-5-5'], tool_calls: (s.calls ?? []).reduce((n: number, c: any) => n + (c.count ?? 1), 0),
-      tool_errors: s.errors ?? (s.calls ?? []).filter((c: any) => c.status !== 'success').reduce((n: number, c: any) => n + (c.count ?? 1), 0), tool_tags: s.tags ?? {},
+      tool_errors: s.errors ?? (s.calls ?? []).filter((c: any) => c.status === 'error').reduce((n: number, c: any) => n + (c.count ?? 1), 0), tool_tags: s.tags ?? {},
     };
   });
   return {

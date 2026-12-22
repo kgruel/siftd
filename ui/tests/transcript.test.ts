@@ -1,6 +1,7 @@
 import { expect, test } from 'bun:test';
 import { momentKey, type Moment, type Sought } from '../lib/search';
-import { familyOf, inSight, summarizeInput, toTranscript, unlinkLocal, coreScale, coreArt, BEDS_MAX } from '../lib/transcript';
+import { familyOf, inSight, itemsOf, summarizeInput, toTranscript, unlinkLocal, coreScale, coreArt, BEDS_MAX } from '../lib/transcript';
+import { callsOf } from '../lib/xray';
 
 const call = (name: string, extra: object = {}) => ({ type: 'tool_call', name, count: 1, status: 'success', ...extra });
 const conv = (turns: object[], extra: object = {}) => ({
@@ -73,7 +74,7 @@ test('thought passes alone, and a family passes only its own calls', () => {
     ['t0-3', 'said', 0, 0, 'Read it.'],
     ['t0-5', 'fold', 2, 0, '2 tool calls · search.grep · file.edit'],
   ]);
-  expect(ran.turns[0]!.events[1]).toEqual({ key: 't0-1', kind: 'call', family: 'ran', name: 'shell.execute', body: '', count: 2, failed: 0, callId: '', moment: '', matches: 0, match: '' });
+  expect(ran.turns[0]!.events[1]).toEqual({ key: 't0-1', kind: 'call', family: 'ran', name: 'shell.execute', body: '', count: 2, failed: 0, open: 0, callId: '', moment: '', matches: 0, match: '' });
 });
 
 test('calls passes every call; failed passes only failures', () => {
@@ -132,6 +133,30 @@ test('the detail route\'s base: a run of one name and status is one call line, i
     ['t0-2', 'read', '', 1, 0, 'K5'],
   ]);
   expect(t.layers.map((l) => [l.key, l.count])).toEqual([['thought', 0], ['calls', 5], ['ran', 4], ['read', 1], ['failed', 1]]);
+});
+
+// siftd's `error_count` is the calls that came back with an error, and the field's notch is that count. A call that never came back,
+// or that a person stopped, is neither.
+test('only an error is a failure: a call nothing came back from is said as that, and counted nowhere as failed', () => {
+  const turns = [turnOf('Go.', [
+    call('shell.execute', { status: 'error', tool_call_id: 'K1' }),
+    call('shell.execute', { status: 'pending', tool_call_id: 'K2' }),
+    call('file.read', { status: 'cancelled', tool_call_id: 'K3' }),
+    call('file.read', { status: undefined, tool_call_id: 'K4' }),
+  ]), turnOf('Again.', [call('task.spawn', { status: 'pending', count: 3 })])];
+  const held = run(conv(turns)), told = held.turns.map((t) => t.events.map((e) => [e.kind, e.failed, e.open]));
+  expect(told).toEqual([[['fold', 1, 1]], [['fold', 0, 3]]]);
+  expect(held.layers.find((l) => l.key === 'failed')!.count).toBe(1);
+  expect(held.beds.map((b) => b.failed)).toEqual([1, 0]);
+  expect(held.beds[1]!.label).toBe('Turn 2, 23:48: 3 tool calls');
+  expect(held.turns.map((t) => t.failed)).toEqual([1, 0]);
+  expect(callsOf(turns.map((t) => itemsOf(t.narrative))).map((c) => c.failed)).toEqual([1, 0]);
+
+  const failures = run(conv(turns), 'failed').turns[0]!.events;
+  expect(failures.map((e) => [e.kind, e.callId])).toEqual([['call', 'K1'], ['fold', '']]);
+  const open = run(conv(turns), 'calls');
+  expect(open.turns[0]!.events.map((e) => [e.callId, e.failed, e.open])).toEqual([['K1', 1, 0], ['K2', 0, 1], ['K3', 0, 0], ['K4', 0, 0]]);
+  expect(open.unanswered).toEqual(['K2']);
 });
 
 test('a summary says a name failed, not how often: it counts as one failure, the least it can be', () => {

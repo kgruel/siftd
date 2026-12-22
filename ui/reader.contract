@@ -18,6 +18,10 @@ fn startsSaying(events: Event[], j: number): bool =
 
 fn unanswered(t: Turn): bool = t.prompt == "" and t.events.length == 0
 
+// What a call without an answer is: it runs, in the last turn of a session whose turn is not over; else none will come.
+fn openWord(live: LiveOpen, script: Transcript, t: Turn): string =
+  t.key == `turn-${script.total - 1}` and live.id == script.id and live.state != "done" and (live.state != "turn" or live.tool == "asks") ? "running" : "no answer"
+
 fn passes(show: string, key: string): bool = show.split(",").includes(key)
 
 fn paperCount(p: string, files: FilesView, related: RelatedView, swarm: SwarmView): string =
@@ -364,6 +368,8 @@ component Reader
                               if e.failed > 0
                                 view width=8 height=8 flex="none" background-image=failHatch("ink") aria-hidden=true
                                 text `${e.failed} failed` class=Stamp color="ink.soft" flex="none"
+                              if e.open > 0
+                                text `${e.open} ${openWord(live, script, t)}` class=Stamp color="ink.soft" flex="none" testId=`fold-open-${e.key}`
                               if e.matches > 0
                                 text `${e.matches} ${e.matches == 1 ? "match" : "matches"} inside` class=Stamp color="kept.ink" flex="none" testId=`fold-match-${e.key}`
                           if e.kind == "call"
@@ -383,6 +389,8 @@ component Reader
                                 if e.failed > 0
                                   view width=8 height=8 flex="none" background-image=failHatch("ink") aria-hidden=true
                                   text "failed" class=Stamp color="ink" flex="none"
+                                if e.open > 0
+                                  text openWord(live, script, t) class=Stamp color=(openWord(live, script, t) == "running" ? "moss" : "ink.soft") flex="none" testId=`call-open-${e.key}`
                               if callOpen == e.callId and e.callId != ""
                                 column gap=10 padding="12px 12px 14px 16px" border="1px solid var(--line)" border-top-width=0 box-shadow="inset 3px 0 0 var(--kept)" testId="call-detail"
                                   if callPending
@@ -390,9 +398,9 @@ component Reader
                                   else
                                     row gap=10 align-items="center" class=Meta font-size=11 color="ink.soft"
                                       text call.name color="ink"
-                                      if call.status != "success"
+                                      if call.status == "error"
                                         view width=8 height=8 flex="none" background-image=failHatch("ink") aria-hidden=true
-                                      text call.status
+                                      text (call.status == "pending" ? openWord(live, script, t) : call.status) testId="call-status"
                                       if call.took != ""
                                         text call.took
                                       if call.file != ""
