@@ -14,7 +14,7 @@ import { STAMP, STAMP_PX, STAMP_TRACK } from '../plates/ink';
 import { eachIn } from './grid';
 import { crestAt, drawStrata, lerpStrata } from './strata';
 import { APEX_TICK, ARC_LEVELS, DASH, RING_LEVELS, drawGhostLabels, ghostStrokes, ghostSummary, ghostsOf } from './ghosts';
-import { BAY_JEWEL_SCALE, BEADS } from '../table';
+import { BAY_JEWEL_SCALE, BEADS, costliest, jewelCount } from '../table';
 
 type C = Ctx2D;
 
@@ -31,6 +31,7 @@ function follow(seq: number, still: boolean, now: number): Targets | undefined {
   }
   const f = followed();
   setBeads(!!f?.beads, f?.mode === 'plate');
+  dear = f ? dearOf(f) : null;
   return f;
 }
 
@@ -121,11 +122,37 @@ function p3Of(c: C): boolean {
 }
 
 
+let dear: Uint8Array | null = null;
+let dearFor: { seq: number; dear: Uint8Array | null } = { seq: -1, dear: null };
+/**
+ * The costliest of the kept, 60 to 120 of them (`jewelCount`): over a dense horizon they float, and in every other
+ * arrangement they are these. They wear all of their ore; the rest are the quiet mass. Null where nothing is quiet:
+ * so few kept that these are all of them, the plate, which stands the cost itself up, or a narrow
+ * window's strip of dots, too small to be thinned. Of two that cost the same
+ * the newer is one.
+ */
+function dearOf(t: Targets): Uint8Array | null {
+  if (dearFor.seq === t.seq) return dearFor.dear;
+  let of: Uint8Array | null = null;
+  const k = jewelCount(t.kept);
+  if (t.kept > k && t.mode !== 'plate' && (t.wide || t.horizon)) {
+    of = new Uint8Array(t.n);
+    const kept: number[] = [];
+    for (let i = 0; i < t.n; i++) if ((t.f[i]! & (FIELD | HELD | HOLLOW)) === FIELD) { if (!t.horizon) kept.push(i); else if (t.f[i]! & JEWEL) of[i] = 1; }
+    for (const i of costliest(kept, t.cost, t.at, k)) of[i] = 1;
+  }
+  dearFor = { seq: t.seq, dear: of };
+  return of;
+}
+/** Whether a grain is of the quiet mass. */
+const quieted = (i: number): boolean => dear !== null && dear[i] === 0 && (S.f[i]! & FIELD) !== 0;
+
 const SHAPES = 8;
 const TAU = Math.PI * 2;
 let beadMode = false, plateMode = false;
 export function setBeads(on: boolean, plate: boolean) { beadMode = on; plateMode = plate; }
-const TONES = COLOURS * 2;
+/** All of its ore, what a mesh holds, the quiet mass: a grain's tone is its colour in one of the three. */
+const TONES = COLOURS * 3;
 const KEYS = SHAPES * TONES * ALPHAS;
 let order = new Int32Array(0), keyOf = new Int16Array(0);
 const counts = new Int32Array(KEYS + 1), fillAt = new Int32Array(KEYS);
@@ -202,7 +229,7 @@ function drawGrains(c: C, P: Paint, pick: Int32Array, count: number, scale: numb
     const step = Math.round(ink * (fade ? fade[i]! : 1) * ALPHAS) - 1;
     if (step < 0) { keyOf[k] = -1; continue; }
     const shape = ((beadMode && fl & FIELD) || fl & JEWEL ? 4 : 0) + (fl & HOLLOW ? 2 : 0) + (fl & DIAMOND && !squares ? 1 : 0);
-    const tone = S.c[i]! + (P.dark && fl & HELD ? COLOURS : 0);
+    const tone = S.c[i]! + (fl & HELD ? COLOURS : quieted(i) ? 2 * COLOURS : 0);
     const key = (shape * TONES + tone) * ALPHAS + Math.min(ALPHAS - 1, step);
     keyOf[k] = key; counts[key + 1]!++;
   }
@@ -215,7 +242,7 @@ function drawGrains(c: C, P: Paint, pick: Int32Array, count: number, scale: numb
     if (from === to) continue;
     const shape = Math.floor(key / (TONES * ALPHAS)), toned = key % (TONES * ALPHAS);
     const tone = Math.floor(toned / ALPHAS), style = (tone % COLOURS) * ALPHAS + (toned % ALPHAS);
-    const Q = tone >= COLOURS ? P.held : P;
+    const Q = tone >= 2 * COLOURS ? P.quiet : tone >= COLOURS ? P.held : P;
     if (shape === 0) {
       c.fillStyle = Q.fills[style]!;
       for (let k = from; k < to; k++) {
@@ -250,7 +277,7 @@ function drawGrains(c: C, P: Paint, pick: Int32Array, count: number, scale: numb
       drawBeads(c, Q, shape, style, from, to, fx, m);
     }
   }
-  let ticked = false, notched = false;
+  let ticked = '', notched = false;
   for (let k = 0; k < count; k++) {
     const i = pick[k]!;
     if (!(f[i]! & ERRORED) || a[i]! < 0.3 || f[i]! & (HELD | MERGED)) continue;
@@ -261,7 +288,8 @@ function drawGrains(c: C, P: Paint, pick: Int32Array, count: number, scale: numb
       notch(c, gx, y[i]!, r[i]!, (f[i]! & DIAMOND) !== 0);
       continue;
     }
-    if (!ticked) { c.fillStyle = P.tick; ticked = true; }
+    const tick = quieted(i) ? P.tickQuiet : P.tick;
+    if (ticked !== tick) { c.fillStyle = tick; ticked = tick; }
     c.fillRect(px(gx) - 0.5, px(y[i]! - r[i]!) - 3.5, 1, 3);
   }
   if (notched) { c.strokeStyle = P.t.page; c.lineWidth = NOTCH_W; c.lineCap = 'butt'; c.stroke(); }
@@ -293,7 +321,7 @@ const HALO_STOPS = [[0, 1], [0.3, 0.42], [0.65, 0.12], [1, 0]] as const;
 
 function drawGlow(c: C, P: Paint, t: Targets, only: Uint8Array | null) {
   const lit: number[] = [];
-  for (let k = 0; k < t.glow.length; k++) if (!(t.f[t.glow[k]!]! & HELD)) lit.push(t.glow[k]!);
+  for (let k = 0; k < t.glow.length; k++) if (!(t.f[t.glow[k]!]! & HELD) && !quieted(t.glow[k]!)) lit.push(t.glow[k]!);
   if (lit.length === 0) return;
   for (const i of lit) if (!(S.isAwake[i] || (only && !only[i]) || S.f[i]! & MERGED)) halo(c, P, i);
 }
@@ -946,7 +974,7 @@ export function reticle(c: C, P: Paint, t: Targets, hot: number, x: number, y: n
     c.beginPath(); c.moveTo(x + RETICLE.halo, y); c.arc(x, y, RETICLE.halo, 0, TAU); c.fill();
   }
   if (bead || S.f[hot]! & DIAMOND) drawBead(c, P, hot, x, y, r);
-  else { c.fillStyle = (P.dark && S.f[hot]! & HELD ? P.held : P).fills[S.c[hot]! * ALPHAS + ALPHAS - 1]!; c.fillRect(x - r, y - r, 2 * r, 2 * r); }
+  else { c.fillStyle = (S.f[hot]! & HELD ? P.held : P).fills[S.c[hot]! * ALPHAS + ALPHAS - 1]!; c.fillRect(x - r, y - r, 2 * r, 2 * r); }
   c.strokeStyle = P.t.kept;
   c.lineWidth = RETICLE.width;
   c.beginPath(); c.moveTo(x + R, y); c.arc(x, y, R, 0, TAU); c.stroke();
@@ -1312,7 +1340,7 @@ function surfaced(t: Targets, i: number): [number, number, number] | null {
 }
 
 function drawBead(c: C, P: Paint, i: number, x: number, y: number, r: number) {
-  const col = S.c[i]!, f = S.f[i]!, Q = P.dark && f & HELD ? P.held : P;
+  const col = S.c[i]!, f = S.f[i]!, Q = f & HELD ? P.held : quieted(i) ? P.quiet : P;
   const shape = (o: number) => {
     c.beginPath();
     if (f & DIAMOND) { const d = r * 1.2; c.moveTo(x + o, y + o - d); c.lineTo(x + o + d, y + o); c.lineTo(x + o, y + o + d); c.lineTo(x + o - d, y + o); c.lineTo(x + o, y + o - d); }
@@ -1349,10 +1377,10 @@ function drawReveal(c: C, P: Paint, t: Targets, fx: number, strength: number, sc
         any = true;
       }
       if (!any) continue;
-      if (!hollow) { c.fillStyle = P.fills[col * ALPHAS + ALPHAS - 1]!; c.fill(); }
+      if (!hollow) { c.fillStyle = P.quiet.fills[col * ALPHAS + ALPHAS - 1]!; c.fill(); }
       if (hollow || r.pitch >= 3) {
         c.lineWidth = hollow ? (r.pitch >= 3 ? 1 : 0.6) : 0.6;
-        c.strokeStyle = hollow ? P.ore[col]! : P.rims[col * ALPHAS + ALPHAS - 1]!;
+        c.strokeStyle = P.ore[col]!;
         c.stroke();
       }
     }
