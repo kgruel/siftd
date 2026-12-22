@@ -1,5 +1,6 @@
 import { liveRoutes } from './server-live.ts';
 import { wave2 } from './server-wave2.ts';
+import { filesFilter, namesLike } from './tools/standin-files.ts';
 import { lookInside, passageOf, placesOf, resumeOf, termsOf } from './tools/standin-search.ts';
 const PORT = Number(process.env.PORT ?? new URL(process.env.SIFTD_API ?? 'http://127.0.0.1:8793').port);
 
@@ -298,8 +299,10 @@ Bun.serve({ hostname: '127.0.0.1', port: PORT, routes: {
   '/api/v1/conversations': (req) => {
     const q = new URL(req.url).searchParams;
     const visible = (q.get('visible') ?? '').split(',').map((s) => s.trim());
-    const terms = termsOf(q.get('search') ?? '');
-    return send({ conversations: [...CORPUS, ...EXTRA].filter((c) => terms.length === 0 || passageOf(places(c), terms)).map((c) => summary(c, visible)) });
+    const terms = termsOf(q.get('search') ?? ''), all = [...CORPUS, ...EXTRA], one = (id: string) => all.find((c) => c.id === id)!;
+    const files = filesFilter(q, (id) => W2.touchesOf(one(id)), (id) => W2.recorded(one(id)));
+    if (files) return send({ conversations: all.filter((c) => files.keeps(c.id)).map((c) => files.row(c.id)) });
+    return send({ conversations: all.filter((c) => terms.length === 0 || passageOf(places(c), terms)).map((c) => summary(c, visible)) });
   },
   '/__fixture': async (req) => {
     if (req.method === 'OPTIONS') return new Response(null, { status: 204, headers: CORS });
@@ -333,6 +336,7 @@ Bun.serve({ hostname: '127.0.0.1', port: PORT, routes: {
     const view = q.get('view') ?? 'conversations', ids = q.get('ids');
     if ((ids !== null) !== (view === 'passages' || view === 'hits')) return send({ error: 'ids goes with view passages or hits, and each of them needs it' }, 400);
     if (ids !== null) return send(lookInside(view, ids.split(',').filter((id) => find(id)?.id === id), q.get('q') ?? '', (id) => places(find(id)!)));
+    if (view === 'files' || view === 'wrote') return send(namesLike(view, q.get('q') ?? '', Number(q.get('n') ?? 20), [...CORPUS, ...EXTRA].map((c) => ({ id: c.id, touches: W2.touchesOf(c) }))));
     const terms = termsOf(q.get('q') ?? '').map((t) => ({ ...t, prefix: true }));
     const mode = q.get('mode') === 'fts' ? 'fts' : 'hybrid';
     const hits = CORPUS.map((c) => {

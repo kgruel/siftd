@@ -1,7 +1,8 @@
 import { existsSync, statSync } from 'node:fs';
 import { join, normalize, resolve, sep } from 'node:path';
 import { atlasHandlers } from './standin-atlas.ts';
-import { applyTagTo, detailBody, eventBody, filesBodyOf, planOf, type DConv, type DCtx } from './standin-detail.ts';
+import { applyTagTo, detailBody, eventBody, filesBodyOf, planOf, touchesOf, type DConv, type DCtx, type FileTouch } from './standin-detail.ts';
+import { filesFilter, namesLike } from './standin-files.ts';
 import { lookInside, passageOf, placesOf, resumeOf } from './standin-search.ts';
 
 const args = process.argv.slice(2);
@@ -237,6 +238,9 @@ const dctx: DCtx = {
 };
 const asD = (c: Conv) => c as DConv;
 const EVERYTHING = new URLSearchParams('include_thinking=true&include_tool_content=true');
+let touches: Map<string, FileTouch[]> | null = null;
+/** Every conversation's file touches: read once, the first time a file is asked about. */
+const everyTouch = () => (touches ??= new Map(CORPUS.map((c) => [c.id, c.harness === 'codex_cli' ? [] : touchesOf(asD(c), dctx)])));
 const placesIn = (c: Conv) => placesOf((detailBody(asD(c), EVERYTHING, dctx).body as { conversation: { turns: unknown[] } }).conversation.turns);
 const atlasConvs = CORPUS.map((c) => ({ id: c.id, workspace: c.workspace, harness: c.harness, title: c.opening, parent: c.parent?.id ?? null }));
 const wave2 = atlasHandlers({ convs: () => atlasConvs, seed: SEED, noIndex: NO_INDEX, held: HELD, json: (b, st) => json(b, st) });
@@ -416,6 +420,8 @@ function api(url: URL): Response {
   if (p === '/api/v1/conversations') {
     const n = Math.max(0, Math.floor(Number(q.get('n') ?? '20')) || 0);
     const visible = new Set((q.get('visible') ?? '').split(',').map((s) => s.trim()).filter(Boolean));
+    const files = filesFilter(q, (id) => everyTouch().get(id)!, (id) => BY_ID.get(id)!.harness !== 'codex_cli');
+    if (files) return json({ conversations: NEWEST_FIRST.filter((c) => files.keeps(c.id)).map((c) => files.row(c.id)) });
     return json({ conversations: matching(q.get('search') ?? '').slice(0, n === 0 ? undefined : n).map((c) => summary(c, visible)) });
   }
   const one = /^\/api\/v1\/conversations\/([^/]+)$/.exec(p);
@@ -431,7 +437,7 @@ function api(url: URL): Response {
     const id = decodeURIComponent(rel[1]!);
     if (rel[2] === 'related') return wave2.related(id, q);
     const c = BY_ID.get(id);
-    return c ? json(filesBodyOf(asD(c), dctx)) : json({ error: 'conversation not found' }, 404);
+    return c ? json(filesBodyOf(asD(c), dctx, q)) : json({ error: 'conversation not found' }, 404);
   }
   if (p === '/api/v1/atlas') return wave2.atlas();
   const ev = /^\/api\/v1\/events\/([^/]+)$/.exec(p);
@@ -442,6 +448,7 @@ function api(url: URL): Response {
     if ((named !== null) !== (view === 'passages' || view === 'hits')) return json({ error: 'ids goes with view passages or hits, and each of them needs it' }, 400);
     if (named !== null) return json(lookInside(view, named.split(',').filter((id) => BY_ID.has(id)), text, (id) => placesIn(BY_ID.get(id)!)));
     const n = Math.max(0, Math.floor(Number(q.get('n') ?? '10')) || 0);
+    if (view === 'files' || view === 'wrote') return json(namesLike(view, text, n, [...everyTouch()].map(([id, t]) => ({ id, touches: t }))));
     const mode = q.get('mode') === 'fts' ? 'fts' : 'hybrid';
     const terms = parseTerms(text).map((t) => ({ ...t, prefix: true }));
     const first = terms[0]?.text.split(' ')[0] ?? '';

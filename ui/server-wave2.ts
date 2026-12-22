@@ -60,12 +60,17 @@ export function wave2(host: Host) {
       const raw = (k.input as { file_path?: string }).file_path;
       if (!op || !raw) return;
       const path = raw.startsWith(c.workspace) ? raw : raw.startsWith('/') ? `${c.workspace}/${raw.split('/').pop()}` : `${c.workspace}/${raw}`;
-      out.push({ path, op, turn: t, at: Date.parse(host.stamp(c, t)) + 1000 * (j + 1) });
+      out.push({ path, op, turn: t, at: Date.parse(host.stamp(c, t)) + 1000 * (j + 1), event: k.id });
     }));
     return out;
   }
 
+  const shellCallsOf = (c: Fx) => host.turnsOf(c).reduce((n, turn) => n + turn.calls.filter((call) => call.name === 'shell.execute').length, 0);
+
   return {
+    touchesOf,
+    /** Whether a conversation's files are known: it named one, or did nothing through the shell. */
+    recorded: (c: Fx) => touchesOf(c).length > 0 || shellCallsOf(c) === 0,
     routes: {
       '/api/v1/atlas': () => handlers.atlas(),
       '/api/v1/conversations/:id/related': (req: Request & { params: { id: string } }) => handlers.related(req.params.id, new URL(req.url).searchParams),
@@ -74,10 +79,7 @@ export function wave2(host: Host) {
         if (!c) return host.send({ error: 'conversation not found' }, 404);
         const others = host.all().filter((o) => o.workspace === c.workspace && o.id !== c.id).map((o) => ({ id: o.id, touches: touchesOf(o) }));
         const own = touchesOf(c);
-        const shellCommands = own.length === 0
-          ? host.turnsOf(c).reduce((n, turn) => n + turn.calls.filter((call) => call.name === 'shell.execute').length, 0)
-          : 0;
-        return host.send(buildFiles(c.id, c.harness, own, others, shellCommands));
+        return host.send(buildFiles(c.id, c.harness, own, others, own.length === 0 ? shellCallsOf(c) : 0, new URL(req.url).searchParams));
       },
       '/__index': async (req: Request) => {
         if (req.method !== 'POST') return host.send({ error: 'method not allowed' }, 405);
