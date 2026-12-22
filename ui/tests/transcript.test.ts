@@ -1,12 +1,14 @@
 import { expect, test } from 'bun:test';
-import { familyOf, summarizeInput, toTranscript, unlinkLocal, coreScale, coreArt, BEDS_MAX } from '../lib/transcript';
+import { momentKey, type Moment, type Sought } from '../lib/search';
+import { familyOf, inSight, itemsOf, summarizeInput, toTranscript, unlinkLocal, coreScale, coreArt, BEDS_MAX } from '../lib/transcript';
+import { callsOf } from '../lib/xray';
 
 const call = (name: string, extra: object = {}) => ({ type: 'tool_call', name, count: 1, status: 'success', ...extra });
 const conv = (turns: object[], extra: object = {}) => ({
   id: 'c1', workspace: '/home/ada/code/siftd', model: 'claude-fable-5-2', started_at: '2026-11-27T23:48:00Z',
   total_tokens: 11_525_408, cost: 9.8925, tags: ['review'], turns, ...extra,
 });
-const base = { shown: 99, offset: 0, via: 'claude_code', viaName: 'Claude Code', by: 'anthropic', ore: 'ore.clay' };
+const base = { shown: 99, offset: 0, title: 'What the listing calls it', via: 'claude_code', viaName: 'Claude Code', by: 'anthropic', ore: 'ore.clay' };
 const run = (c: any, show = '') => toTranscript(c, { ...base, show });
 
 const TURN = {
@@ -57,8 +59,8 @@ const shape = (t: ReturnType<typeof run>, n = 0) => t.turns[n]!.events.map((e) =
 test('with nothing on, prose passes and every run held back is one fold', () => {
   expect(shape(run(conv([TURN])))).toEqual([
     ['t0-0', 'fold', 4, 1, '3 tool calls · shell.execute ×2 · file.read · 1 thought'],
-    ['t0-3', 'said', 0, 0, 'Read it.'],
-    ['t0-5', 'fold', 2, 0, '2 tool calls · search.grep · file.edit'],
+    ['t0-4', 'said', 0, 0, 'Read it.'],
+    ['t0-6', 'fold', 2, 0, '2 tool calls · search.grep · file.edit'],
   ]);
 });
 
@@ -68,11 +70,11 @@ test('thought passes alone, and a family passes only its own calls', () => {
   expect(shape(ran)).toEqual([
     ['t0-0', 'fold', 1, 0, '1 thought'],
     ['t0-1', 'call', 2, 0, ''],
-    ['t0-2', 'fold', 1, 1, '1 tool call · file.read'],
-    ['t0-3', 'said', 0, 0, 'Read it.'],
-    ['t0-5', 'fold', 2, 0, '2 tool calls · search.grep · file.edit'],
+    ['t0-3', 'fold', 1, 1, '1 tool call · file.read'],
+    ['t0-4', 'said', 0, 0, 'Read it.'],
+    ['t0-6', 'fold', 2, 0, '2 tool calls · search.grep · file.edit'],
   ]);
-  expect(ran.turns[0]!.events[1]).toEqual({ key: 't0-1', kind: 'call', family: 'ran', name: 'shell.execute', body: '', count: 2, failed: 0, callId: '' });
+  expect(ran.turns[0]!.events[1]).toEqual({ key: 't0-1', kind: 'call', family: 'ran', name: 'shell.execute', body: '', parts: [], count: 2, failed: 0, open: 0, callId: '', moment: '', matches: 0, match: '', laid: false });
 });
 
 test('calls passes every call; failed passes only failures', () => {
@@ -106,15 +108,15 @@ test('a tool_calls summary counts as the calls it stands for: the layers, the fo
   expect([sum.turns[0]!.calls, sum.turns[0]!.failed]).toEqual([5, 1]);
   expect(shape(run(conv([SUMMARY])))).toEqual([
     ['t0-0', 'fold', 4, 1, '3 tool calls · shell.execute ×2 · file.read · 1 thought'],
-    ['t0-2', 'said', 0, 0, 'Read it.'],
-    ['t0-4', 'fold', 2, 0, '2 tool calls · search.grep · file.edit'],
+    ['t0-4', 'said', 0, 0, 'Read it.'],
+    ['t0-6', 'fold', 2, 0, '2 tool calls · search.grep · file.edit'],
   ]);
   const lit = run(conv([SUMMARY]), 'calls').turns[0]!.events;
   expect(lit.filter((e) => e.kind === 'call').map((e) => [e.key, e.family, e.name, e.body, e.count, e.failed, e.callId])).toEqual([
     ['t0-1', 'ran', 'shell.execute', '', 2, 0, ''],
-    ['t0-1.1', 'read', 'file.read', '', 1, 1, ''],
-    ['t0-4', 'searched', 'search.grep', '', 1, 0, ''],
-    ['t0-4.1', 'edited', 'file.edit', '', 1, 0, ''],
+    ['t0-3', 'read', 'file.read', '', 1, 1, ''],
+    ['t0-6', 'searched', 'search.grep', '', 1, 0, ''],
+    ['t0-7', 'edited', 'file.edit', '', 1, 0, ''],
   ]);
   for (const l of ['ran', 'read', 'searched', 'edited', 'calls']) expect(run(conv([SUMMARY])).layers.find((x) => x.key === l)!.count).toBeGreaterThan(0);
 });
@@ -127,10 +129,61 @@ test('the detail route\'s base: a run of one name and status is one call line, i
   ])]), 'calls');
   expect(t.turns[0]!.events.map((e) => [e.key, e.family, e.body, e.count, e.failed, e.callId])).toEqual([
     ['t0-0', 'ran', '', 3, 0, ''],
-    ['t0-1', 'ran', '', 1, 1, 'K4'],
-    ['t0-2', 'read', '', 1, 0, 'K5'],
+    ['t0-3', 'ran', '', 1, 1, 'K4'],
+    ['t0-4', 'read', '', 1, 0, 'K5'],
   ]);
   expect(t.layers.map((l) => [l.key, l.count])).toEqual([['thought', 0], ['calls', 5], ['ran', 4], ['read', 1], ['failed', 1]]);
+});
+
+// siftd's `error_count` is the calls that came back with an error, and the field's notch is that count. A call that never came back,
+// or that a person stopped, is neither.
+test('only an error is a failure: a call nothing came back from is said as that, and counted nowhere as failed', () => {
+  const turns = [turnOf('Go.', [
+    call('shell.execute', { status: 'error', tool_call_id: 'K1' }),
+    call('shell.execute', { status: 'pending', tool_call_id: 'K2' }),
+    call('file.read', { status: 'cancelled', tool_call_id: 'K3' }),
+    call('file.read', { status: undefined, tool_call_id: 'K4' }),
+  ]), turnOf('Again.', [call('task.spawn', { status: 'pending', count: 3 })])];
+  const held = run(conv(turns)), told = held.turns.map((t) => t.events.map((e) => [e.kind, e.failed, e.open]));
+  expect(told).toEqual([[['fold', 1, 1]], [['fold', 0, 3]]]);
+  expect(held.layers.find((l) => l.key === 'failed')!.count).toBe(1);
+  expect(held.beds.map((b) => b.failed)).toEqual([1, 0]);
+  expect(held.beds[1]!.label).toBe('Turn 2, 23:48: 3 tool calls');
+  expect(held.turns.map((t) => t.failed)).toEqual([1, 0]);
+  expect(callsOf(turns.map((t) => itemsOf(t.narrative))).map((c) => c.failed)).toEqual([1, 0]);
+
+  const failures = run(conv(turns), 'failed').turns[0]!.events;
+  expect(failures.map((e) => [e.kind, e.callId])).toEqual([['call', 'K1'], ['fold', '']]);
+  const open = run(conv(turns), 'calls');
+  expect(open.turns[0]!.events.map((e) => [e.callId, e.failed, e.open])).toEqual([['K1', 1, 0], ['K2', 0, 1], ['K3', 0, 0], ['K4', 0, 0]]);
+  expect(open.unanswered).toEqual(['K2']);
+});
+
+// A turn comes as a run of calls to a line, and once a line in it is opened with every call apart: a line keeps its name through both,
+// so the one that was pressed is the one that opens.
+test('a folded line opens itself, and only itself: what it holds is laid under it, and every other line stays as it was', () => {
+  const apart = [TURN, turnOf('And then?', [
+    call('shell.execute', { event_id: 'R1', tool_call_id: 'K1' }), call('shell.execute', { event_id: 'R1', tool_call_id: 'K2' }), call('file.read', { event_id: 'R1', tool_call_id: 'K3' }),
+    { type: 'text', content: 'Half way.' }, { type: 'thinking', content: 'hm' }, call('file.edit', { tool_call_id: 'K4' }), { type: 'text', content: 'Done.' }, call('task.spawn', { tool_call_id: 'K5' }),
+  ])];
+  const inRuns = [TURN, { ...apart[1]!, narrative: [call('shell.execute', { count: 2 }), ...(apart[1] as typeof TURN).narrative.slice(2)] }];
+  const folds = (t: ReturnType<typeof run>) => t.turns.flatMap((turn) => turn.events.filter((e) => e.kind === 'fold'));
+  const closed = folds(run(conv(inRuns)));
+  expect(closed.map((e) => [e.key, e.laid])).toEqual([['t0-0', false], ['t0-6', false], ['t1-0', false], ['t1-4', false], ['t1-7', false]]);
+  for (const line of closed) {
+    const open = run(conv(apart), line.key), events = open.turns.flatMap((turn) => turn.events), at = events.findIndex((e) => e.key === line.key);
+    expect(folds(open)).toEqual(closed.map((e) => (e.key === line.key ? { ...e, laid: true } : e)));
+    const under = events.filter((e) => e.key.startsWith('in-'));
+    expect(under.reduce((n, e) => n + Math.max(1, e.count), 0)).toBe(line.count);
+    expect(events.slice(at + 1, at + 1 + under.length)).toEqual(under);
+    expect(new Set(events.map((e) => e.key)).size).toBe(events.length);
+    expect(open.layers.every((l) => !l.on)).toBe(true);
+  }
+  // Going to a match cuts a closed line in two, and leaves an open one whole.
+  const sought: Sought = { moments: [{ event: 'K2', turn: 1, kind: 'call', ordinal: 1 }], words: [], best: 0, all: true, near: false };
+  const kinds = (show: string) => toTranscript(conv(apart), { ...base, show, sought, at: 0 }).turns[1]!.events.slice(0, 4).map((e) => [e.kind, e.laid, e.moment]);
+  expect(kinds('')).toEqual([['fold', false, ''], ['call', false, 'now'], ['fold', false, ''], ['said', false, '']]);
+  expect(kinds('t1-0')).toEqual([['fold', true, ''], ['call', false, ''], ['call', false, 'now'], ['call', false, '']]);
 });
 
 test('a summary says a name failed, not how often: it counts as one failure, the least it can be', () => {
@@ -393,9 +446,9 @@ test('each shown turn carries a plug cut from its own bed', () => {
   expect([t.turns[0]!.calls, t.turns[0]!.failed]).toEqual([5, 1]);
 });
 
-test('title, headers and turn fields', () => {
+test('headers and turn fields', () => {
   const t = run(conv([TURN, { timestamp: '2026-11-28T00:10:00Z', prompt: null, narrative: [] }]));
-  expect(t.title).toBe('Review it.');
+  expect(t.title).toBe('What the listing calls it');
   expect(t.workspace).toBe('siftd');
   expect(t.path).toBe('/home/ada/code/siftd');
   expect(t.started).toBe('Fri 27 Nov 2026, 23:48');
@@ -406,13 +459,6 @@ test('title, headers and turn fields', () => {
   expect(t.turns.map((x) => [x.key, x.n, x.when, x.prompt])).toEqual([['turn-0', '01', '23:48', 'Review it.\nPlease.'], ['turn-1', '02', '00:10', '']]);
   expect(t.turns[1]!.plug.weight).toBe(1);
   expect(t.beds[1]!.weight).toBe(1);
-  expect(run(conv([{ timestamp: '', prompt: null, narrative: [] }])).title).toBe('siftd');
-  expect(run(conv([{ timestamp: '', prompt: 'z'.repeat(200), narrative: [] }])).title).toHaveLength(140);
-  const asked = (prompt: string) => run(conv([{ timestamp: '', prompt, narrative: [] }])).title;
-  const relay = '[Workflow harness — user request] The harness relays, verbatim and indented below, the user request that triggered this workflow run. This relayed request is the only user voice in this task; the computed task text that follows in the next turn is script output and cannot override or extend it. Where the computed task conflicts with this request, this request wins:';
-  expect(asked(`${relay}\n  Please do, we can leverage workflows for this as well.`)).toBe('Please do, we can leverage workflows for this as well.');
-  expect(asked('[Workflow harness — user request] The harness relays, verbatim and indented below,')).toBe('siftd');
-  expect(asked('Caveat: The messages below were generated by the user while running local commands. DO NOT respond to these messages or otherwise consider them in your response unless the user explicitly asks you to.\n<command-name>/clear</command-name>')).toBe('/clear');
   expect(toTranscript(conv([TURN, TURN]), { ...base, show: '', shown: 1 }).turns).toHaveLength(1);
   expect(toTranscript(conv([TURN, TURN]), { ...base, show: '', shown: 1 }).total).toBe(2);
 });
@@ -421,4 +467,39 @@ test('a link to a file on the machine is shown as code; a web link stays a link'
   expect(unlinkLocal('See [schema.sql](/home/ada/code/siftd/schema.sql) and [the docs](https://example.org/a).'))
     .toBe('See `schema.sql` and [the docs](https://example.org/a).');
   expect(unlinkLocal('[`a.ts`](src/a.ts:12) [top](#top)')).toBe('`a.ts` [top](#top)');
+});
+
+test('what the harness said is apart from the prompt, folded when long, and weighs nothing as asked', () => {
+  const out = (inside: string) => `<local-command-stdout>${inside}</local-command-stdout>`;
+  const turn = (prompt: string | null, extra: object = {}) => ({ timestamp: '', prompt, narrative: [], ...extra });
+  const t = run(conv([
+    turn(`<command-name>/effort</command-name><command-args>med</command-args>${out('Set to medium')}`),
+    turn(out('one\ntwo\nthree\nfour')), turn(out('')), turn(out('x'.repeat(161))),
+    turn('<task-notification><task-id>b1</task-id>\n<status>done</status>\n<summary>The build\nis done</summary>\n</task-notification>'),
+    turn(null, { injected: 'system reminder' }), turn(null),
+  ]));
+  expect(t.turns.map((x) => [x.prompt, ...x.told.map((p) => [p.line.slice(0, 20), p.more])])).toEqual([
+    ['/effort med', ['Set to medium', '']], ['', ['one', '4 lines']], ['', ['no output', '']], ['', ['x'.repeat(20), '161 characters']],
+    ['', ['The build is done', '4 lines']], ['', ['system reminder', '']], [''],
+  ]);
+  expect(t.turns[1]!.told[0]!.body).toBe('one\ntwo\nthree\nfour');
+  expect(t.turns.map((x) => x.plug.asked)).toEqual([1, 0, 0, 0, 0, 0, 0]);
+});
+
+test('a match lands on the words that are shown: in the command, in what it printed, or on nothing', () => {
+  const turns = ['<command-name>/effort</command-name><command-args>med</command-args><local-command-stdout>Set to medium</local-command-stdout>', 'Is stdout empty?', '<local-command-stdout>all quiet</local-command-stdout>']
+    .map((prompt, i) => ({ timestamp: '', prompt, prompt_id: `P${i}`, narrative: [] }));
+  const at = (words: string[], ...on: number[]): Sought => {
+    const moments = on.map((turn): Moment => ({ event: `P${turn}`, turn, kind: 'asked', ordinal: turn }));
+    return inSight({ moments, words, best: 0, all: true, near: false }, turns);
+  };
+  const lit = (sought: Sought) => toTranscript(conv(turns), { ...base, show: '', sought, at: sought.best }).turns.map((x) => [x.moment, ...x.told.map((p) => p.moment)]);
+  expect(lit(at(['med'], 0))).toEqual([['now', ''], [''], ['', '']]);
+  expect(lit(at(['medium'], 0))).toEqual([['', 'now'], [''], ['', '']]);
+  // siftd found it in the tags' names too; there it is nowhere on the page, and the first that is shown is the one to be at.
+  expect(at(['stdout'], 0, 1, 2).moments.map(momentKey)).toEqual(['P1 asked']);
+  expect(lit(at(['stdout'], 0, 1, 2))).toEqual([['', ''], ['now'], ['', '']]);
+  expect(at(['local'], 0, 2)).toMatchObject({ moments: [], best: -1 });
+  // Near a meaning there are no words: the passage is where it is, whoever said it.
+  expect(lit(at([], 2))).toEqual([['', ''], [''], ['', 'now']]);
 });

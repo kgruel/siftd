@@ -1,7 +1,14 @@
-import { getJson } from '../corpus';
+import { baseName, getJson, projectOf } from '../corpus';
 import { group } from '../format';
 import { extentOf, type Extent } from './view';
 import { sigmaOf } from './relief';
+
+/** siftd names a place after the folder most of it is in. A worktree's is its project's here, as everywhere. */
+function placed(name: string, workspace: { name: string; path: string; share: number } | null): { name: string; workspace: { name: string; path: string; share: number } | null } {
+  if (workspace === null || projectOf(workspace.path).trees.length === 0) return { name, workspace };
+  const project = baseName(workspace.path).toLowerCase(), folder = `${workspace.name} / `;
+  return { name: name.startsWith(folder) ? `${project} / ${name.slice(folder.length)}` : name, workspace: { ...workspace, name: project } };
+}
 
 /** One named place (a cluster on the wire). */
 export interface AtlasCluster {
@@ -23,7 +30,7 @@ export interface AtlasData {
   seq: number;
   /** ready, no_index, empty, needs_rebuild, building (the wire's), or missing (no route, or it failed). */
   status: string;
-  /** What the server says to run when it is not ready ("siftd embed"), or ''. */
+  /** What the server says to run when it is not ready ("siftd rebuild"), or ''. */
   hint: string;
   survey: string;
   surveyedAt: string;
@@ -92,9 +99,8 @@ export function toAtlas(body: any, seq: number): AtlasData {
     return {
       id: Math.trunc(num(c?.id, -1)),
       size: Math.trunc(num(c?.size, 0)),
-      name: str(c?.name),
+      ...placed(str(c?.name), c?.workspace && typeof c.workspace === 'object' ? { name: str(c.workspace.name), path: str(c.workspace.path), share: num(c.workspace.share, 0) } : null),
       terms: list(c?.terms).map(String),
-      workspace: c?.workspace && typeof c.workspace === 'object' ? { name: str(c.workspace.name), path: str(c.workspace.path), share: num(c.workspace.share, 0) } : null,
       harness: c?.harness && typeof c.harness === 'object' ? { name: str(c.harness.name), share: num(c.harness.share, 0) } : null,
       cx: toSheet(num(centre[0], 0)),
       cy: toSheet(num(centre[1], 0)),
@@ -177,7 +183,7 @@ export function placeOf(a: AtlasData, id: string): AtlasCluster | undefined {
 
 
 export interface Tally {
-  /** Not yet surveyed: what `siftd embed` would still place. */
+  /** Not yet surveyed: what `siftd rebuild` would still place. */
   pending: number;
   /** Nothing to survey. */
   empty: number;

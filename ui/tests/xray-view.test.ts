@@ -31,8 +31,8 @@ test('the papers\' keys are keys that open (aria-expanded, the pyrite latch), in
   expect(key).not.toContain('aria-pressed');
   expect(key).toContain('border-color=(open ? "kept" : "line.strong") background-color=(open ? "kept.wash" : "raised")');
   const slot = reader.slice(reader.indexOf('testId="papers"') - 400, reader.indexOf('testId="papers"') + 600);
-  expect(slot).toContain('row position="absolute" top=10 right=16 height=24');
-  expect(slot).toContain('border-left="1px solid var(--line)"');
+  expect(slot).toContain('position=(wide ? "absolute" : "relative") top=(wide ? 10 : 0) right=(wide ? 16 : 0) height=24');
+  expect(slot).toContain('border-left=(wide ? "1px solid var(--line)" : "none")');
   expect(slot).toContain('PaperKey(name=`paper-${p}`');
   expect(slot).not.toContain('LayerKey(name=`paper-');
   expect(reader).toContain('padding=(wide ? (xrayOpen ? `10px ${16 + paperSlot()}px 12px 24px` : "10px 16px 12px 24px") : "10px 12px 12px 16px")');
@@ -85,21 +85,9 @@ test('FILES not recorded says so in the paper\'s head too (X18): no counts, no o
   expect(files.indexOf('PaperHead(name="files"')).toBeLessThan(files.indexOf('if not files.recorded'));
 });
 
-test('RELATED\'s titles (X23): a harness preamble gives way to the agent\'s task, then to nothing; never the workspace; a long one wraps, and past two lines ends with … (R5-7)', async () => {
+test('RELATED\'s titles (X23): never the workspace, which has its own column; a long one wraps, and past two lines ends with … (R5-7)', async () => {
   const { relatedTitle } = await import('../lib/related');
-  const c = (opening: string, agentNote = '', name = 'sdk') => ({ opening, agentNote, name });
-  expect(relatedTitle(c('<recommended_plugins> Here is a list of plugins that are available but not installed.'))).toBe('');
-  expect(relatedTitle(c('<environment_context> <cwd>/Users/k/Code/loops</cwd>'))).toBe('');
-  expect(relatedTitle(c('# AGENTS.md instructions for /Users/k/Code/idp-eval'))).toBe('');
-  expect(relatedTitle(c('/clear'))).toBe('');
-  expect(relatedTitle(c('/clear', 'Audit the wrapper scripts'))).toBe('Audit the wrapper scripts');
-  expect(relatedTitle(c('<teammate-message teammate_id="team-lead" summary="Clear cheap-win frictions"> You are clear', 'Clear cheap-win frictions'))).toBe('Clear cheap-win frictions');
-  expect(relatedTitle(c('<teammate-message teammate_id="team-lead"> You are clear'))).toBe('');
-  const ws = '-Users-kaygee-.subtask-anchors-config-architecture--1';
-  expect(relatedTitle(c('', '', ws))).toBe('');
-  expect(relatedTitle(c('', 'Map the config anchors', ws))).toBe('Map the config anchors');
-  expect(relatedTitle(c(ws, '', ws))).toBe('');
-  expect(relatedTitle(c('It has been a bit since I worked here, can we get reoriented?', 'x'))).toBe('It has been a bit since I worked here, can we get reoriented?');
+  expect(['', 'sdk', 'Map the config anchors'].map((title) => relatedTitle({ title, name: 'sdk' }))).toEqual(['', '', 'Map the config anchors']);
   const papers = contractBlock(xray, /^component Papers$/);
   const title = lineOf(papers, 'text r.title');
   expect(title).toContain('line-height="18px"');
@@ -113,8 +101,8 @@ test('a change of conversation lays the transcript where the head says (X24): a 
   const land = reader.slice(reader.indexOf('action land('), reader.indexOf('  view\n', reader.indexOf('action land(')));
   expect(land).toContain('if landed != script.id');
   expect(land).toContain('landed = script.id');
-  expect(land).toContain('sheet = false');
-  expect(land).toContain('scrollIntoView(turnAt == 0 ? "reader-flow" : `turn-${turnAt}`)');
+  expect(land).toContain('sheet = place != "" and not place.startsWith("reader-flow")');
+  expect(land).toContain('if not foot and place == ""\n        scrollIntoView(turnAt == 0 ? "reader-flow" : `turn-${turnAt}`)');
   const flow = contractBlock(reader, /^\s*column .*id="reader-flow"/);
   expect(flow).toContain('scroll-margin-top=(wide ? 18 : 16)');
   expect(flow).toContain('if landed != script.id\n');
@@ -127,8 +115,8 @@ test('a paper opened out of sight is a sheet under the head (X11): over the tran
   expect(reader).toContain('sheet = frame("reader-flow").y < frame("reader-scroll").y + 17');
   expect(lineOf(reader, 'column gap=36 opacity=(loading ? 0.45 : 1)')).toContain('id="reader-flow"');
   expect(reader.match(/Papers\(papers=papers/g)?.length).toBe(1);
-  const box = reader.slice(reader.indexOf('if wide and xrayOpen and papers != ""\n'), reader.indexOf('scroll id="reader-scroll"'));
-  expect(box).toContain('scroll flex="none" position=(sheet ? "absolute" : "relative") top=(sheet ? 1 : 0) left=0 right=0 z-index=1 max-height="min(60vh, 60%)"');
+  const box = reader.slice(reader.indexOf('if (xrayOpen or not wide) and papers != ""\n'), reader.indexOf('scroll id="reader-scroll"'));
+  expect(box).toContain('scroll id="papers-box" flex="none" position=(sheet or tucked ? "absolute" : "relative") top=(sheet ? 1 : 0) left=0 right=0 z-index=1 max-height=(wide ? "min(60vh, 60%)" : "75%")');
   expect(box).toContain('background-color="raised" overscroll-behavior="contain"');
   expect(box).toContain('border-bottom=(sheet ? "1px solid var(--line.strong)" : "none")');
   expect(box).toContain('resize=sheetFit testId=(sheet ? "paper-sheet" : "papers-inline")');

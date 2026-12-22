@@ -224,7 +224,6 @@ export const targetsFor = (seq: number): Targets | undefined => {
   for (let k = ring.length - 1; k >= 0; k--) if (ring[k]!.seq === seq) return ring[k];
   return undefined;
 };
-export const latestTargets = (): Targets | undefined => ring[ring.length - 1];
 /** For tests: forget every answer. */
 export function resetTargets(): void {
   ring.length = 0;

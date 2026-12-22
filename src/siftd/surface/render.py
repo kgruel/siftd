@@ -256,9 +256,11 @@ def _md_narrative_block(blk: Mapping[str, Any], lines: list[str]) -> None:
 
 def _md_conversation(conv: Mapping[str, Any]) -> str:
     cid = conv.get("id", "unknown")
-    lines = [f"# {conv.get('workspace') or conv.get('workspace_path') or cid}", ""]
+    title, workspace = conv.get("title"), conv.get("workspace") or conv.get("workspace_path")
+    lines = [f"# {title or workspace or cid}", ""]
     meta = [
         ("ID", cid),
+        ("Workspace", workspace if title else None),
         ("Harness", conv.get("harness")),
         ("Model", conv.get("model")),
         ("Started", conv.get("started_at")),

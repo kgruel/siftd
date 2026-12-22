@@ -2,25 +2,72 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
+import re
+import shlex
 import sqlite3
+from collections import Counter
+from collections.abc import Callable, Collection, Iterable, Iterator
 from dataclasses import dataclass, field
-from typing import Any
+from pathlib import Path
+from typing import Any, NamedTuple
 
 from ftsvec import Index as SearchIndex
-from ftsvec import match_units
+from ftsvec import match_units, parse_query
 from harnesslog.tree import CONTAINMENT_KINDS
 
-from siftd.index._db import owner_sql
+from siftd.index._db import owner_sql, owns_sql
+from siftd.index._files import calls_on, files_sql
 from siftd.index._rules import (
+    conversation_title,
+    cut_line,
     extract_text,
     extract_thinking,
     extract_tool_result,
     extract_tool_use_id,
+    injected_line,
+    reading_place,
+    told,
     unrecorded_file_note,
 )
+from siftd.index.lineage import SPAWNS, SentAgent, SpawnCall, agents_named, agents_started
+from siftd.index.schema import open_staging_index
 
 SHARED_MAX, SHARED_PATHS = 50, 5
+MOMENT_CHARS = 200_000  # of a tool call's input and result that is searched; one in three thousand is longer
+PASSAGE_CHARS = 1000  # an ordinary reply's length, against which a passage is long or short
+_MARK, _UNMARK = "\x01", "\x02"  # around a matched word inside `find_moments`; dropped from the text first
+_MARKED = re.compile(f"{_MARK}([^{_UNMARK}]*){_UNMARK}")
+_TOKENS = re.compile(r"[^\W_]+")
+
+
+# How each harness reopens a session by its own id, read from its CLI's --help (December 22, 2026): claude 2.1,
+# codex, agy, pi, opencode. A harness not here (copilot, gemini, vscode, aider) was not on the machine to ask.
+RESUMES = {
+    "antigravity_cli": "agy --conversation",
+    "claude_code": "claude --resume",
+    "codex_cli": "codex resume",
+    "opencode": "opencode --session",
+    "pi_agent": "pi --session",
+}
+
+
+def resume_command(conn: sqlite3.Connection, session_row: sqlite3.Row) -> str | None:
+    """The shell command that reopens a session in its own harness, from its own folder; None when none is known.
+
+    A sub-agent has none: its harness resumes the session that ran it, not the sub-agent.
+    """
+    verb, folder = RESUMES.get(str(session_row["harness"])), session_row["workspace_path"]
+    if verb is None or not folder:
+        return None
+    kinds = {
+        str(r["kind"])
+        for r in conn.execute("SELECT kind FROM session_links WHERE session_id = ?", (session_row["id"],))
+    }
+    if kinds & set(CONTAINMENT_KINDS):
+        return None
+    return f"cd {shlex.quote(str(folder))} && {verb} {shlex.quote(str(session_row['sid']))}"
 
 
 @dataclass
@@ -63,6 +110,45 @@ def fetch_lineage_dict(
         )
         if v is not None
     }
+
+
+def session_title(conn: sqlite3.Connection, session_row: sqlite3.Row) -> str:
+    """The title the listing gives this session."""
+    named = dict(
+        conn.execute(
+            "SELECT key, value FROM session_attributes WHERE session_id = ? AND scope = '' AND key IN "
+            "('custom_title', 'title')",
+            (session_row["id"],),
+        ).fetchall()
+    )
+    return conversation_title(
+        named.get("custom_title"), named.get("title"), told(session_row["opening"]), session_row["agent_description"]
+    )
+
+
+def _spawn_call(event: sqlite3.Row) -> SpawnCall:
+    task = ""
+    with contextlib.suppress(ValueError):
+        given = json.loads(event["tool_input"] or "null")
+        task = str(given.get("description") or "") if isinstance(given, dict) else ""
+    # Cut as the fold cuts an agent's own (``agent_description``), so the two compare.
+    task = cut_line(" ".join(task.split()), 200)
+    return SpawnCall(str(event["id"]), event["external_id"], task, event["tool_result"] or "")
+
+
+def _agents_of(conn: sqlite3.Connection, sess_id: str, named: Collection[str], owner: str | None) -> list[SentAgent]:
+    """The agents the archive links to a session, and those of ``named`` it has, that ``owner`` may see."""
+    own_c, own_p = owns_sql("s.id", owner)
+    marks = ",".join("?" * len(named))
+    return [
+        SentAgent(str(r["id"]), r["anchor"], r["agent_description"] or "")
+        for r in conn.execute(
+            "SELECT s.id, s.agent_description, l.anchor FROM sessions s LEFT JOIN session_links l ON l.session_id = "
+            f"s.id AND l.kind = 'subagent' WHERE (s.parent_id = ? AND s.parent_kind = 'subagent' OR s.id IN ({marks}))"
+            f"{' AND ' + own_c if own_c else ''}",
+            (sess_id, *named, *own_p),
+        )
+    ]
 
 
 def _continued_from(conn: sqlite3.Connection, sess_id: str, *, owner: str | None) -> str | None:
@@ -238,8 +324,13 @@ def build_conversation_detail(
     anchor_value: str | int | None = None,
     window_start: int | None = None,
     window_end: int | None = None,
+    agents: Callable[[set[str]], Iterable[SentAgent]] | None = None,
 ) -> dict[str, Any]:
-    """Build the ``GET /api/v1/conversations/{id}`` payload."""
+    """Build the ``GET /api/v1/conversations/{id}`` payload.
+
+    With its content, a call that sent an agent out says which, where the log does (``agent_id``). ``agents`` answers
+    the ones there are, given the ids the calls name: by default the archive's.
+    """
     sess_id, show_metrics = str(session_row["id"]), "metrics" in visible
     econ = conn.execute("SELECT * FROM session_economy WHERE session_id = ?", (sess_id,)).fetchone()
     tags = [
@@ -289,6 +380,14 @@ def build_conversation_detail(
             if p_row is not None
             else None
         )
+        injected = next(
+            (
+                line
+                for x in (blocks_by_event.get(str(p_row["id"]), []) if p_row is not None and p_text is None else [])
+                if x["block_type"] == "meta_text" and (line := injected_line(x["content"]))
+            ),
+            None,
+        )
         stamp = (
             p_row["timestamp"]
             if p_row is not None
@@ -297,6 +396,7 @@ def build_conversation_detail(
         td: dict[str, Any] = {
             "timestamp": stamp,
             "prompt": p_text,
+            **({"injected": injected} if injected else {}),
             "narrative": _build_turn_narrative(
                 r_rows,
                 blocks_by_event,
@@ -332,8 +432,19 @@ def build_conversation_detail(
             + 1
         ]
 
+    calls = (tc for b in turns_by_ord.values() for tc in b["tool_calls"])
+    if include_tool_content and (sent := [_spawn_call(tc) for tc in calls if tc["tool_name"] in SPAWNS]):
+        whose = {"harness": str(session_row["harness"]), "sid": str(session_row["sid"])}
+        named = set().union(*(agents_named(c, **whose) for c in sent))
+        found = agents(named) if agents is not None else _agents_of(conn, sess_id, named, owner)
+        started = agents_started(sent, found, **whose)
+        for block in (b for t in shown_turns for b in t["narrative"]):
+            if (agent := started.get(block.get("tool_call_id"))) is not None:
+                block["agent_id"] = agent
+
     conv_dict: dict[str, Any] = {
         "id": sess_id,
+        "title": session_title(conn, session_row),
         "workspace": session_row["workspace_path"],
         "model": session_row["model"],
         "started_at": session_row["started_at"],
@@ -349,6 +460,7 @@ def build_conversation_detail(
             "with_tokens": resp_tok,
         },
         "turns": shown_turns,
+        **({"resume": command} if (command := resume_command(conn, session_row)) else {}),
     }
     if su := conn.execute(
         (
@@ -369,6 +481,162 @@ def build_conversation_detail(
             ],
         }
     return {"conversation": conv_dict}
+
+
+class _Moment(NamedTuple):
+    """One thing said or done in a conversation, as a search inside that conversation reads it."""
+
+    event_id: str
+    turn: int
+    place: int
+    kind: str  # prompt | response | thinking | tool_call
+    text: str
+
+
+def _leaves(value: Any, sealed: int = 2) -> Iterator[str]:
+    """What a tool call was given or gave back, as text: every scalar in its JSON. ``sealed`` is how deep a string may
+    itself be JSON: the stored column is, and a tool often returns a string of it."""
+    if isinstance(value, str) and sealed and value.lstrip()[:1] in ("{", "[", '"'):
+        with contextlib.suppress(ValueError):
+            yield from _leaves(json.loads(value), sealed - 1)
+            return
+    if isinstance(value, dict | list):
+        for inner in value.values() if isinstance(value, dict) else value:
+            yield from _leaves(inner, sealed)
+    elif value is not None:
+        yield str(value)
+
+
+def _spoken(conn: sqlite3.Connection, ids: Collection[str]) -> list[tuple[str, str, str]]:
+    """What the archive's keyword index holds of these conversations: ``(session, event, text)`` a prompt or reply."""
+    return [
+        (str(r["doc"]), str(r["anchor"]), str(r["text"]))
+        for r in conn.execute(
+            "SELECT d.doc, u.anchor, u.text FROM searchidx_docs d JOIN searchidx_units u ON u.doc = d.ord "
+            "WHERE d.doc IN (SELECT value FROM json_each(?)) ORDER BY u.id",
+            (json.dumps(sorted(ids)),),
+        )
+    ]
+
+
+def _moments(conn: sqlite3.Connection, sess_id: str) -> list[_Moment]:
+    """Everything in a conversation that can hold a word, in reading order."""
+    spoken = {eid: text for _, eid, text in _spoken(conn, [sess_id])}
+    thinking: dict[str, list[str]] = {}
+    for r in conn.execute(
+        "SELECT ec.event_id, ec.content FROM events e JOIN event_content ec ON ec.event_id = e.id "
+        "WHERE e.session_id = ? AND ec.block_type = 'thinking' ORDER BY ec.event_id, ec.block_index",
+        (sess_id,),
+    ):
+        thinking.setdefault(str(r["event_id"]), []).append(extract_thinking(r["content"]))
+    out: list[_Moment] = []
+    for ev in conn.execute(
+        "SELECT id, kind, turn, seq, tool_input, tool_result FROM events WHERE session_id = ? ORDER BY turn, seq",
+        (sess_id,),
+    ):
+        eid, turn, kind, place = str(ev["id"]), int(ev["turn"]), str(ev["kind"]), reading_place(int(ev["seq"]))
+        if eid in thinking:
+            thought = reading_place(int(ev["seq"]), thinking=True)
+            out.append(_Moment(eid, turn, thought, "thinking", "\n".join(thinking[eid])))
+        if eid in spoken:
+            out.append(_Moment(eid, turn, place, kind, spoken[eid]))
+        if kind == "tool_call":
+            said = "\n".join([*_leaves(ev["tool_input"]), *_leaves(ev["tool_result"])])
+            out.append(_Moment(eid, turn, place, kind, said[:MOMENT_CHARS]))
+    return out
+
+
+@contextlib.contextmanager
+def _searchable(conn: sqlite3.Connection, texts: Iterable[str]) -> Iterator[sqlite3.Connection]:
+    """``texts`` in a keyword index of their own, in memory: row ``i`` of ``said`` is the ``i``-th.
+
+    The archive's index answers which conversations hold a word. Asked for a few of them it still reads every match in
+    the archive first (seconds, for a word most of them hold), so a page of rows and one conversation are read here,
+    by the archive's own tokenizer, at a cost that follows what they say.
+    """
+    declared = conn.execute("SELECT sql FROM sqlite_master WHERE name = 'searchidx_fts'").fetchone()
+    tokenizer = re.search(r"tokenize='([^']*)'", str(declared["sql"]) if declared else "")
+    mem = open_staging_index(Path(":memory:"))
+    try:
+        mem.execute(f"CREATE VIRTUAL TABLE said USING fts5(text, tokenize='{tokenizer[1] if tokenizer else 'porter'}')")
+        clean = str.maketrans({_MARK: " ", _UNMARK: " "})
+        mem.executemany(
+            "INSERT INTO said(rowid, text) VALUES (?, ?)", ((i, t.translate(clean)) for i, t in enumerate(texts))
+        )
+        yield mem
+    finally:
+        mem.close()
+
+
+def find_moments(conn: sqlite3.Connection, sess_id: str, q: str) -> tuple[list[dict[str, Any]], list[str]]:
+    """Every moment of one conversation that holds all of ``q``'s terms, and the words there that matched them.
+
+    The archive's index holds prompts and replies only; tool calls and thinking are searched here too. The words are
+    as they are written (``leases`` for ``lease*``), a phrase's separated by one space.
+    """
+    if (match := parse_query(q)) is None:
+        return [], []
+    moments = _moments(conn, sess_id)
+    rows, words = [], set()
+    with _searchable(conn, (m.text for m in moments)) as mem:
+        for r in mem.execute(
+            "SELECT rowid, highlight(said, 0, ?, ?) AS marked FROM said WHERE said MATCH ? ORDER BY rowid",
+            (_MARK, _UNMARK, match),
+        ):
+            m = moments[int(r["rowid"])]
+            rows.append(
+                {
+                    "conversation_id": sess_id,
+                    "event_id": m.event_id,
+                    "turn_index": m.turn,
+                    "kind": m.kind,
+                    "ordinal": m.place,
+                }
+            )
+            words.update(" ".join(_TOKENS.findall(w)).lower() for w in _MARKED.findall(r["marked"]))
+    return rows, sorted(words)
+
+
+def best_passages(conn: sqlite3.Connection, ids: Collection[str], q: str) -> dict[str, tuple[str, str, int]]:
+    """For each of these conversations, the prompt or reply that best holds all of ``q``'s terms: its event id, a
+    marked excerpt and its turn. One that holds them nowhere is left out.
+
+    Best is most of the words for its length (BM25's shape), and depends on that conversation alone: the row, the
+    page it is asked for on and the reader all name the same passage.
+    """
+    if (match := parse_query(q)) is None or not ids:
+        return {}
+    spoken = _spoken(conn, ids)
+    best: dict[str, tuple[float, int]] = {}
+    with _searchable(conn, (text for _, _, text in spoken)) as mem:
+        for r in mem.execute(
+            "SELECT rowid, highlight(said, 0, ?, ?) AS marked FROM said WHERE said MATCH ? ORDER BY rowid",
+            (_MARK, _UNMARK, match),
+        ):
+            sess_id, marks = spoken[r["rowid"]][0], r["marked"].count(_MARK)
+            score = marks / (marks + 0.3 + 0.9 * len(r["marked"]) / PASSAGE_CHARS)
+            if sess_id not in best or score > best[sess_id][0]:
+                best[sess_id] = (score, int(r["rowid"]))
+        excerpts = {
+            int(r["rowid"]): str(r["excerpt"])
+            for r in mem.execute(
+                "SELECT rowid, snippet(said, 0, '>>>', '<<<', '...', 64) AS excerpt FROM said WHERE said MATCH ? AND "
+                "rowid IN (SELECT value FROM json_each(?))",
+                (match, json.dumps([at for _, at in best.values()])),
+            )
+        }
+    turns = event_turns(conn, [spoken[at][1] for _, at in best.values()])
+    return {s: (spoken[at][1], excerpts[at], turns[spoken[at][1]]) for s, (_, at) in best.items()}
+
+
+def event_turns(conn: sqlite3.Connection, event_ids: Collection[str]) -> dict[str, int]:
+    """The 0-based turn of each event: its place in the conversation's ``turns``, a preamble's being turn 0."""
+    return {
+        str(r["id"]): int(r["turn"])
+        for r in conn.execute(
+            "SELECT id, turn FROM events WHERE id IN (SELECT value FROM json_each(?))", (json.dumps(sorted(event_ids)),)
+        )
+    }
 
 
 def build_event_detail(conn: sqlite3.Connection, event_row: sqlite3.Row, *, neighbors: bool = False) -> dict[str, Any]:
@@ -458,9 +726,18 @@ def build_event_detail(conn: sqlite3.Connection, event_row: sqlite3.Row, *, neig
 
 
 def build_conversation_files(
-    conn: sqlite3.Connection, session_row: sqlite3.Row, *, owner: str | None = None
+    conn: sqlite3.Connection,
+    session_row: sqlite3.Row,
+    *,
+    owner: str | None = None,
+    name: str | None = None,
+    wrote: bool = False,
 ) -> dict[str, Any]:
-    """Build the ``GET /api/v1/conversations/{id}/files`` payload."""
+    """Build the ``GET /api/v1/conversations/{id}/files`` payload.
+
+    With ``name`` it is about the files that means (:func:`siftd.index._files.files_sql`), and each of them carries the
+    calls that touched it, for a reader to go to.
+    """
     sess_id, harness = str(session_row["id"]), session_row["harness"]
     if not bool(session_row["files_recorded"]):
         raw = conn.execute(
@@ -487,27 +764,20 @@ def build_conversation_files(
                 "unnamed_file_calls": unnamed_n,
             },
         }
+    named, named_params = files_sql(name, wrote=wrote) if name else ("1", ())
     file_rows = conn.execute(
         (
             "SELECT path, basename, reads, edits, writes, turns_json, first_at, last_at FROM session_files WHERE "
-            "session_id = ? ORDER BY path"
+            f"session_id = ? AND {named} ORDER BY path"
         ),
-        (sess_id,),
+        (sess_id, *named_params),
     ).fetchall()
-    files = [
-        {
-            "path": f["path"],
-            "basename": f["basename"],
-            "ops": {"r": int(f["reads"]), "e": int(f["edits"]), "w": int(f["writes"])},
-            "turns": json.loads(f["turns_json"]),
-            "first_at": f["first_at"],
-            "last_at": f["last_at"],
-        }
-        for f in file_rows
-    ]
+    paths = [str(f["path"]) for f in file_rows]
+    calls = calls_on(conn, session_row, paths, wrote=wrote) if name else {}
+    others: Counter[str] = Counter()
     shared: list[dict[str, Any]] = []
     if file_rows:
-        own_c, own_p = owner_sql("sf.session_id", owner)
+        own_c, own_p = owns_sql("sf.session_id", owner)
         agg: dict[str, _SharedAcc] = {}
         for row in conn.execute(
             (
@@ -515,9 +785,10 @@ def build_conversation_files(
                 f"json_each(?)) AND sf.session_id != ?{f' AND {own_c}' if own_c else ''} ORDER BY sf.session_id, "
                 "sf.path"
             ),
-            (json.dumps([str(f["path"]) for f in file_rows]), sess_id, *own_p),
+            (json.dumps(paths), sess_id, *own_p),
         ):
             oid = str(row["session_id"])
+            others[str(row["path"])] += 1
             acc = agg.setdefault(oid, _SharedAcc(oid, str(row["last_at"])))
             acc.files += 1
             if len(acc.paths) < SHARED_PATHS:
@@ -527,6 +798,19 @@ def build_conversation_files(
         ranked.sort(key=lambda x: x.last_at, reverse=True)
         ranked.sort(key=lambda x: x.files, reverse=True)
         shared = [{"id": x.id, "files": x.files, "paths": x.paths, "last_at": x.last_at} for x in ranked[:SHARED_MAX]]
+    files = [
+        {
+            "path": f["path"],
+            "basename": f["basename"],
+            "ops": {"r": int(f["reads"]), "e": int(f["edits"]), "w": int(f["writes"])},
+            "turns": json.loads(f["turns_json"]),
+            "first_at": f["first_at"],
+            "last_at": f["last_at"],
+            "others": others[str(f["path"])],
+            **({"calls": calls[f["path"]]} if name else {}),
+        }
+        for f in file_rows
+    ]
     return {
         "id": sess_id,
         "files": files,

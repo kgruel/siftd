@@ -1,4 +1,5 @@
 import { gauss, hash32, mulberry32 } from './standin-atlas.ts';
+import { asked } from './standin-files.ts';
 
 type Rng = () => number;
 const pick = <T,>(r: Rng, xs: readonly T[]): T => xs[Math.floor(r() * xs.length)]!;
@@ -113,31 +114,36 @@ export function turnMetrics(c: MetricsConv, turns: TurnSkel[]): { cost_basis: 'r
 }
 
 
-export interface FileTouch { path: string; op: 'r' | 'e' | 'w'; turn: number; at: number }
+export interface FileTouch { path: string; op: 'r' | 'e' | 'w'; turn: number; at: number; event: string }
 
-/** `/conversations/:id/files`: this conversation's touches by path, and the conversations sharing paths with it. */
-export function buildFiles(id: string, harness: string, own: FileTouch[], others: Iterable<{ id: string; touches: FileTouch[] }>, shellCommands: number) {
+/** `/conversations/:id/files`: this conversation's touches by path, and the conversations sharing paths with it; of the files `q` names, with the calls that touched each. */
+export function buildFiles(id: string, harness: string, all: FileTouch[], others: Iterable<{ id: string; touches: FileTouch[] }>, shellCommands: number, q = new URLSearchParams()) {
+  const own = asked(q, all), named = q.has('file') || q.has('wrote');
   const by = new Map<string, { path: string; ops: { r: number; e: number; w: number }; turns: Set<number>; first: number; last: number }>();
   for (const f of own) {
     const e = by.get(f.path) ?? { path: f.path, ops: { r: 0, e: 0, w: 0 }, turns: new Set<number>(), first: f.at, last: f.at };
     e.ops[f.op]++; e.turns.add(f.turn); e.first = Math.min(e.first, f.at); e.last = Math.max(e.last, f.at);
     by.set(f.path, e);
   }
-  const files = [...by.values()].sort((a, b) => a.first - b.first || (a.path < b.path ? -1 : 1)).map((e) => ({
-    path: e.path, basename: e.path.split('/').pop()!, ops: e.ops, turns: [...e.turns].sort((a, b) => a - b), first_at: isoS(e.first), last_at: isoS(e.last),
-  }));
   const shared: { id: string; files: number; paths: string[]; last_at: string }[] = [];
+  const sharing = new Map<string, number>();
   for (const o of others) {
     if (o.id === id) continue;
     const mine = new Set<string>();
     let last = 0;
     for (const f of o.touches) if (by.has(f.path)) { mine.add(f.path); last = Math.max(last, f.at); }
+    for (const path of mine) sharing.set(path, (sharing.get(path) ?? 0) + 1);
     if (mine.size) shared.push({ id: o.id, files: mine.size, paths: [...mine].sort().slice(0, 5), last_at: isoS(last) });
   }
+  const files = [...by.values()].sort((a, b) => a.first - b.first || (a.path < b.path ? -1 : 1)).map((e) => ({
+    path: e.path, basename: e.path.split('/').pop()!, ops: e.ops, turns: [...e.turns].sort((a, b) => a - b), first_at: isoS(e.first), last_at: isoS(e.last),
+    others: sharing.get(e.path) ?? 0,
+    ...(named ? { calls: own.filter((f) => f.path === e.path && (!q.has('wrote') || f.op !== 'r')).map((f, i) => ({ event_id: f.event, turn: f.turn, ordinal: 1000 * f.turn + i, op: f.op })) } : {}),
+  }));
   shared.sort((a, b) => b.files - a.files || (a.last_at < b.last_at ? 1 : a.last_at > b.last_at ? -1 : a.id < b.id ? -1 : 1));
   return {
     id, files, shared: shared.slice(0, 50),
-    coverage: own.length > 0 || shellCommands === 0
+    coverage: all.length > 0 || shellCommands === 0
       ? { harness, recorded: true, note: null }
       : { harness, recorded: false, note: 'The paths for these calls were unavailable.', shell_commands: shellCommands, unnamed_file_calls: 0 },
   };
@@ -146,7 +152,7 @@ export function buildFiles(id: string, harness: string, own: FileTouch[], others
 
 export interface DConv {
   seed: number; id: string; workspace: string; harness: string; model: string | null; started_at: string; prompts: number; tokens: number; cost: number | null;
-  tags: string[]; opening: string; reply: string; dur: number;
+  tags: string[]; opening: string; agent_description?: string; reply: string; dur: number;
 }
 export interface DCtx {
   now: number;
@@ -290,7 +296,7 @@ export function planOf(c: DConv, ctx: DCtx): Plan {
 /** A conversation's file touches, from its own calls. Not kept: the shared index asks for thousands. */
 export function touchesOf(c: DConv, ctx: DCtx): FileTouch[] {
   const out: FileTouch[] = [];
-  for (const t of planOf(c, ctx).turns) for (const k of t.calls) if (k.op) out.push({ path: k.file, op: k.op, turn: k.turn, at: k.at });
+  for (const t of planOf(c, ctx).turns) for (const k of t.calls) if (k.op) out.push({ path: k.file, op: k.op, turn: k.turn, at: k.at, event: idOf(c, 'C', k.ord) });
   return out;
 }
 
@@ -349,7 +355,7 @@ export function detailBody(c: DConv, q: URLSearchParams, ctx: DCtx): { status: n
     status: 200,
     body: {
       conversation: {
-        id: c.id, workspace: c.workspace, model: c.model, started_at: c.started_at, tags: c.tags,
+        id: c.id, title: c.opening || c.agent_description || '', workspace: c.workspace, model: c.model, started_at: c.started_at, tags: c.tags,
         total_tokens: c.tokens, cost: c.cost, turns, token_coverage: { responses, with_input: responses, with_output: responses, with_tokens: responses },
         total_input_tokens: input, total_output_tokens: output,
         ...(o.metrics ? { turn_metrics: plan.metrics } : {}),
@@ -434,7 +440,7 @@ export function eventBody(id: string, ctx: DCtx): { status: number; body: unknow
 }
 
 /** `/conversations/:id/files` for a conversation of the 20,000 stand-in, `shared` from the same workspace. */
-export function filesBodyOf(c: DConv, ctx: DCtx) {
+export function filesBodyOf(c: DConv, ctx: DCtx, q?: URLSearchParams) {
   const idx = sharedIndexOf(c.workspace, ctx);
   const own = touchesOf(c, ctx);
   const ids = new Set<string>();
@@ -442,7 +448,7 @@ export function filesBodyOf(c: DConv, ctx: DCtx) {
   const shellCommands = own.length === 0
     ? planOf(c, ctx).turns.reduce((n, turn) => n + turn.calls.filter((call) => call.name === 'shell.execute').length, 0)
     : 0;
-  return buildFiles(c.id, c.harness, own, [...ids].map((id) => ({ id, touches: idx.touches.get(id)! })), shellCommands);
+  return buildFiles(c.id, c.harness, own, [...ids].map((id) => ({ id, touches: idx.touches.get(id)! })), shellCommands, q);
 }
 const wsIndex = new Map<string, { paths: Map<string, string[]>; touches: Map<string, FileTouch[]> }>();
 function sharedIndexOf(ws: string, ctx: DCtx) {

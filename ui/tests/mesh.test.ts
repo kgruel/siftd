@@ -1,6 +1,7 @@
 import { describe as group, expect, test } from 'bun:test';
+import { readFileSync } from 'node:fs';
 import {
-  describe, harnessFor, inWorkspace, looksLikeFilter, markOf, monthKey, parseMesh, parseSpan, passes, periodKey, quarterKey, spanAt, vendorFor, weekKey, yearKey,
+  describe, harnessFor, inWorkspace, looksLikeFilter, markOf, monthKey, parseMesh, parseSpan, passes, periodKey, quarterKey, spanAt, splitDraft, vendorFor, weekKey, yearKey,
   type Sample,
 } from '../lib/mesh';
 
@@ -272,8 +273,9 @@ group('a filter that did not parse still searches its words, flagged odd', () =>
     'sqlite migration', 'http://localhost:8792', 'https://example.com/a:b', 'foo::bar', 'std::vector', 'key: value', 'a:b', 'note:', 'TODO: fix',
     '$5', '$HOME', '$PATH:/usr/bin', '<div>', '->', '-', '#', '# heading', '2026', '2026-Q4', '2026-3', '"in:siftd"', '"date:2026" migration', 'C:\\Users',
     'mode:dark', 'type: module', 'localhost:3000', '12:30',
-  ])('%s is content', (token) => {
+  ])('%s is content, and typed it is one mesh', (token) => {
     expect(parseMesh(token)).toMatchObject({ kind: 'text', odd: false });
+    expect(splitDraft(token)).toEqual([token.toLowerCase()]);
   });
 
   test('what parses is never odd, and an odd mesh keeps its words and its turn', () => {
@@ -494,5 +496,66 @@ group('describe', () => {
     expect(describe(parseMesh('tool:edit'))).toEqual({ kind: 'used tool', value: 'edit' });
     expect(describe(parseMesh('~plan'))).toEqual({ kind: 'near', value: 'plan' });
     expect(describe(parseMesh('dow:mon'))).toEqual({ kind: 'on', value: 'Monday' });
+  });
+});
+
+const read = (name: string) => readFileSync(new URL(`../${name}`, import.meta.url), 'utf8');
+/** The rows of the README's table under this head, each cell its code spans. */
+const tableOf = (head: string) => {
+  const lines = read('README.md').split('\n'), from = lines.findIndex((l) => l.startsWith(head));
+  return lines.slice(from + 2, lines.findIndex((l, i) => i > from && l === '')).map((l) => l.split(' | ').map((cell) => [...cell.matchAll(/`([^`]+)`/g)].map((m) => m[1]!)));
+};
+const readsAs = (tokens: readonly string[]) => tokens.map(parseMesh);
+
+group('what is typed together', () => {
+  test('the README\'s table: a draft stands what each of its parts stands typed by itself', () => {
+    const rows = tableOf('| You write | It stands |');
+    expect(rows.length).toBeGreaterThan(20);
+    for (const [[draft], parts] of rows as [[string], string[]][]) {
+      const alone = parts.map((part) => splitDraft(part));
+      expect([draft, alone.map((tokens) => tokens.length)]).toEqual([draft, parts.map(() => 1)]);
+      expect([draft, readsAs(splitDraft(draft))]).toEqual([draft, readsAs(alone.flat())]);
+    }
+  });
+
+  test('every filter shown in the README and on the help card is one, typed and as the address keeps it', () => {
+    const shown = tableOf('| You write | It keeps').slice(1).flatMap(([written]) => written!).filter((t) => !t.includes('…'));
+    const card = [...read('app.contract').matchAll(/Wrote\(wide=wide, write="((?:[^"\\]|\\.)*)"/g)].map((m) => m[1]!.replace(/\\"/g, '"'));
+    expect([shown.length, card.length].every((n) => n > 20)).toBe(true);
+    for (const example of [...shown, ...card.slice(1).flatMap((t) => t.split('  '))]) {
+      const words = example === 'in:siftd sqlite 7d' ? 1 : 0;
+      expect([example, readsAs([example].flatMap(splitDraft)).filter((spec) => spec.kind === 'text').length]).toEqual([example, words]);
+    }
+  });
+
+  // Pieces a person types or pastes, joined at random: the generator's seed is fixed, so a failure is the same each time.
+  const PIECES = [
+    'sqlite', 'lease', 'README', '12:30', 'fix(ui):', 'C:\\Users', 'https://a.b/c:d', '#123', '~/code', '~5', '-', '--', '&&', '-rf', 'tool::run', 'file:///tmp/a', 'on:banana', '2026', 'the:', '"', '"in:siftd x"', '-"a b"', 'a"b',
+    'in:siftd', 'IN:Portal', '-in:bench', 'in:"my project"', '-tag:"to do"', '#review', 'via:codex', 'file:lib/corpus.ts', 'file:"my file.ts"', 'wrote:*.sql', 'shell:git', '$>5', '<$1', 'tokens:>1m', '7d', '-7d', '2026-11-20',
+    'on:2026-11-10..2026-11-17', 'on:2026-11-10 .. 2026-11-17', 'at:21 - 02', 'is:root', 'has:errors', 'in:', '-in:', 'file:', 'on:', '#', '~', '~meaning', '$>', 'in: siftd',
+  ];
+  const drafts = (n: number) => {
+    let seed = 7;
+    const pick = (k: number) => (seed = (seed * 48271) % 2147483647) % k;
+    return Array.from({ length: n }, () => Array.from({ length: 1 + pick(6) }, () => PIECES[pick(PIECES.length)]!).join(' '));
+  };
+  /** A token as a person would write it: a filter's value in quotes when it has a space. */
+  const typed = (token: string) => token.replace(/^(-?(?:ws|via|by|model|tag|tool|failed|shell|branch|agent|file|wrote):)(.* .*)$/, '$1"$2"');
+
+  test('what a draft says, written out again, says the same', () => {
+    let several = 0;
+    for (const draft of drafts(20_000)) {
+      const tokens = splitDraft(draft);
+      expect([draft, splitDraft(tokens.map(typed).join(' '))]).toEqual([draft, tokens]);
+      if (tokens.length > 2) several++;
+    }
+    expect(several).toBeGreaterThan(5000);
+  });
+
+  test('nothing typed is lost: every word of a draft is in one of its meshes, in order', () => {
+// A key may be written another way (`#`, `in:`), and so may two values.
+    const other: Record<string, string> = { git: 'vcs', errors: 'error' };
+    const letters = (text: string) => (text.toLowerCase().replace(/(?<![a-z])(?:in|ws|tag):/g, ' ').match(/[\p{L}\p{N}]+/gu) ?? []).map((w) => other[w] ?? w);
+    for (const draft of drafts(5000)) expect([draft, letters(splitDraft(draft).join(' '))]).toEqual([draft, letters(draft)]);
   });
 });

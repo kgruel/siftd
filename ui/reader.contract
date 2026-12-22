@@ -1,6 +1,7 @@
-use Transcript, Turn, Event, Layer, Call, Bed, FilesView, RelatedView, SwarmView from "./shapes.contract"
+use Transcript, Cover, Given, Turn, Told, Event, Part, PartCell, Layer, Call, Bed, FilesView, RelatedView, SwarmView, LiveOpen from "./shapes.contract"
+use LiveFoot from "./live.contract"
 use Papers, PaperKey from "./xray.contract"
-use Stamp, Fact, Meta, Display, Key, KeySwitch, KeyGlyph, Slab, grouped from "./parts.contract"
+use Stamp, Fact, Meta, Display, Key, KeySwitch, KeyGlyph, KeyLink, Slab, grouped from "./parts.contract"
 use Mark from "./marks.contract"
 
 fn familyWord(family: string): string =
@@ -14,6 +15,12 @@ fn afterCall(events: Event[], j: number): bool =
 
 fn startsSaying(events: Event[], j: number): bool =
   j == 0 or (match events.at(j - 1) { case some(p) => p.kind != "said", case none => true })
+
+fn unanswered(t: Turn): bool = t.prompt == "" and t.events.length == 0
+
+// What a call without an answer is: it runs, in the last turn of a session whose turn is not over; else none will come.
+fn openWord(live: LiveOpen, script: Transcript, t: Turn): string =
+  t.key == `turn-${script.total - 1}` and live.id == script.id and live.state != "done" and (live.state != "turn" or live.tool == "asks") ? "running" : "no answer"
 
 fn passes(show: string, key: string): bool = show.split(",").includes(key)
 
@@ -42,6 +49,9 @@ fn lead(b: Bed): number = b.asked > 0 ? min(1, max(b.asked, 0.0025 / b.span)) : 
 component Reader
   props
     script: Transcript
+    // The open conversation's id, and its head as the listing knows it: painted at once, before its turns come.
+    id: string
+    cover: Cover
     missing: bool
     loading: bool
     call: Call
@@ -62,7 +72,6 @@ component Reader
     labelError: string
     labelNew: string
     labelling: bool
-    exportHref: string
     show: string
     stack: string
     backTo: string
@@ -71,53 +80,102 @@ component Reader
     leave: action
     words: action
     layer: action
-    unfold: action
     openCall: action
     toTurn: action
     prev: action
     next: action
+    // The match to go to, for the page module that marks the words and scrolls to them ("" for none).
+    seek: string
+    stepMatch: action
+    goToMatch: action
+    // Copies a line, or saves the conversation as a file (`held`: siftd's archive has one to save); `given` is what came of the last.
+    copy: action
+    refLine: string
+    save: action
+    held: bool
+    given: Given
     editLabel: action
     addLabel: action
     dropLabel: action
     byLabel: action
+    // Stands a mesh, or lifts it when it stands.
+    sift: action
     labelOn: action
     labelOff: action
     moreTurns: action
     earlier: action
     papers: string
+    // The papers belong to another conversation and are kept out of sight (App.papersOf); and the width there is for them.
+    tucked: bool
+    across: number
     files: FilesView
     related: RelatedView
     swarm: SwarmView
     query: string
     togglePaper: action
     onSheet: action
+    live: LiveOpen
+    foot: bool
+    // Told the turn a scroll has come to rest at.
+    rest: action
+    fresh: number
+    footSeen: action
+    flowGrew: action
+    toFoot: action
+    // Where the reader was in it, when it is come back to (App.returnTo, modules/web): "" when it is opened afresh.
+    place: string
+    // On the board of what runs now; or known not to be, so another process may take it up. Neither, until the server says.
+    running: bool
+    resumable: bool
   slot
   state pendingAt = -1
+  derive arriving = script.id != id
+  derive head = arriving ? cover : Cover(id=script.id, title=script.title, workspace=script.workspace, path=script.path, model=script.model, via=script.via, viaName=script.viaName, by=script.by, ore=script.ore, started=script.started, tokens=script.tokens, cost=script.cost, total=script.total, parent=sender)
+  derive known = head.id == id
+  derive sender = cover.id == id ? cover.parent : ""
   derive done = script.layers.filter(l => l.key != "thought" and (wide or l.key != "failed"))
-  action seek(i: number)
+  // A folded line opens itself, and shuts; one with a match in it goes to the match. The keys above open all of a kind.
+  action openFold(e: Event)
+    if e.match == "" or e.laid
+      layer(e.key)
+    else
+      goToMatch(e.match)
+  action toBed(i: number)
     if i >= script.turns.length
       pendingAt = i
     toTurn(i)
   state sheet = false
   state sheetH = 0
-  derive sheeted = wide and xrayOpen and papers != "" and sheet
+  derive shown = tucked ? "" : papers
+  derive sheeted = (xrayOpen or not wide) and shown != "" and sheet
+  // The paper pressed is the one in sight: opened, or standing out of sight among the others, it is gone to. One in
+  // sight is put away.
   action paper(p: string)
-    let open = papers == "" ? [] : papers.split(",")
-    if open.includes(p)
-      if open.length == 1
-        sheet = false
-    else
+    let open = shown == "" ? [] : shown.split(",")
+    if not open.includes(p)
       if not sheet
         sheet = frame("reader-flow").y < frame("reader-scroll").y + 17
-    togglePaper(p)
+      togglePaper(p)
+      scrollIntoView(`paper-at-${p}`)
+    else
+      let box = frame("papers-box")
+      let own = frame(`paper-at-${p}`)
+      if own.y > box.y + box.height - 40 or own.y + own.height < box.y + 40
+        scrollIntoView(`paper-at-${p}`)
+      else
+        if open.length == 1
+          sheet = false
+        togglePaper(p)
   action sheetFit(w: number, h: number)
     sheetH = ceil(h) + 39
   state landed = ""
   action land(entry: IntersectionObserverEntry)
     if landed != script.id
       landed = script.id
-      sheet = false
-      scrollIntoView(turnAt == 0 ? "reader-flow" : `turn-${turnAt}`)
+      // A paper over a conversation come back to is a sheet again unless its top is what was in sight.
+      sheet = place != "" and not place.startsWith("reader-flow")
+      if not foot and place == ""
+        scrollIntoView(turnAt == 0 ? "reader-flow" : `turn-${turnAt}`)
   action arrived(i: number, entry: IntersectionObserverEntry)
     if pendingAt == i
       pendingAt = -1
@@ -126,12 +184,16 @@ component Reader
           scrollIntoView(`turn-${i}`)
         else
           scrollIntoView(`turn-${i}`, behavior="smooth")
+  // The page module says so when a scroll came to rest at another turn than the one you are at (`place`).
+  action rested(turn: string)
+    if not arriving and landed == script.id and pendingAt < 0
+      rest(match parseNumber(turn) { case some(i) => i, case none => turnAt })
   view
     column flex=1 min-height=0 min-width=0
       row flex=1 min-height=0 min-width=0 align-items="stretch" flex-direction=(wide ? "row" : "column") gap=(wide ? 20 : 10)
         padding=(wide ? "16px 28px 20px 28px" : "10px 12px 14px 12px")
         children
-        CoreTray(beds=script.beds, total=script.total, turnAt=turnAt, show=show, wide=wide, per=script.perBed, art=script.art, id=script.id, toTurn=seek,
+        CoreTray(beds=(arriving ? [] : script.beds), total=(arriving ? 0 : script.total), turnAt=turnAt, show=show, wide=wide, per=script.perBed, art=(arriving ? [] : script.art), ticks=(arriving ? [] : script.ticks), id=script.id, toTurn=toBed,
           xray=xrayOpen, still=still, toggleXray=toggleXray)
 
         column flex="1 1 0px" min-width=0 min-height=0 max-width=(wide ? 920 : "none") box-sizing="border-box"
@@ -139,50 +201,73 @@ component Reader
           column flex="none" gap=8 padding=(wide ? "14px 16px 14px 24px" : "12px 12px 12px 16px")
             row align-items="flex-start" gap=12 min-width=0
               row flex=1 min-width=0 align-items="center" column-gap=14 row-gap=4 flex-wrap="wrap" padding="5px 0 0"
-                text (at >= 0 ? `${grouped(at + 1)} of ${grouped(kept)} in the pan` : "not in the pan") class=Stamp color="kept.ink" white-space="nowrap" testId="reader-place"
-                if not missing and script.total > 0
-                  row flex="none" align-items="center" gap=0 role="img" aria-label=`turn ${turnAt + 1} of ${script.total}` testId="reader-turn"
+                text (at >= 0 ? `${grouped(at + 1)} of ${grouped(kept)} in the pan` : running ? "running" : "not in the pan") class=Stamp color=(at < 0 and running ? "moss" : "kept.ink") white-space="nowrap" testId="reader-place"
+                  visibility=(at >= 0 or running or resumable ? "visible" : "hidden")
+                if not missing and known and head.total > 0
+                  row flex="none" align-items="center" gap=0 role="img" aria-label=`turn ${turnAt + 1} of ${head.total}` testId="reader-turn"
                     text "turn" class=Stamp color="ink.soft" margin="0 7px 0 0" aria-hidden=true
-                    for place in [1000, 100, 10, 1].slice(4 - `${script.total}`.length) key=place
+                    for place in [1000, 100, 10, 1].slice(4 - `${head.total}`.length) key=place
                       view flex="none" position="relative" width=7 height=12 aria-hidden=true
                         for f in [0, 1, 2, 3, 4, 5, 6, 7, 8, 9] key=f
                           text `${f}` class=Stamp color="ink.soft" position="absolute" top=0 left=0
                             visibility=(turnAt + 1 >= place or place == 1 ? (floor((turnAt + 1) / place) % 10 == f ? "visible" : "hidden") : "hidden")
-                    text `of ${script.total}` class=Stamp color="ink.soft" white-space="nowrap" margin="0 0 0 7px" aria-hidden=true
-                  row align-items="center" gap=5 color=script.ore
-                    Mark(name=script.via, size=12)
-                    text script.viaName class=Stamp color="ink.soft" white-space="nowrap"
+                    text `of ${head.total}` class=Stamp color="ink.soft" white-space="nowrap" margin="0 0 0 7px" aria-hidden=true
+                if not missing and known
+                  row align-items="center" gap=5 color=head.ore
+                    Mark(name=head.via, size=12)
+                    text head.viaName class=Stamp color="ink.soft" white-space="nowrap"
                   row align-items="center" gap=5 color="ink.soft" min-width=0
-                    Mark(name=script.by, size=11)
-                    text script.model class=Stamp color="ink.soft" white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
+                    Mark(name=head.by, size=11)
+                    text head.model class=Stamp color="ink.soft" white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
+                if not missing and not arriving and script.matchSaid != ""
+                  row flex="none" align-items="center" gap=6 testId="reader-match"
+                    text script.matchSaid class=Stamp color="kept.ink" white-space="nowrap" role="status" aria-live="polite" testId="match-said"
+                    if script.matches.length > 1 or (script.matches.length > 0 and script.matchAt < 0)
+                      row flex="none" align-items="center" gap=4 margin=(wide ? "-6px 0" : "0")
+                        StepKey(glyph="up", said="The match before this one", tip="Match before (N)", tid="match-prev", off=false, still=still, press=stepMatch(-1))
+                        StepKey(glyph="down", said="The next match", tip="Next match (n)", tid="match-next", off=false, still=still, press=stepMatch(1))
               row flex="none" gap=6 align-items="center"
                 StepKey(glyph="up", said="The kept conversation before this one", tip="Before (up)", tid="reader-prev", off=(prevId == ""), still=still, press=prev)
                 StepKey(glyph="down", said="The kept conversation after this one", tip="After (down)", tid="reader-next", off=(nextId == ""), still=still, press=next)
                 KeyGlyph(glyph="shut", said=`Back to ${backTo}`, tip=`Back to ${backTo} (esc)`, tid="back", still=still, press=leave)
-            text (missing ? "Not in the archive" : script.title) class=Display font-size=(wide ? 25 : 20) line-height=1.2 letter-spacing="-0.01em"
-              line-clamp=2 overflow="hidden" overflow-wrap="anywhere" role="heading" aria-level=1 id="reader-title" testId="reader-title"
+            text (missing ? "Not in the archive" : known ? head.title : "") class=Display min-height=(wide ? 30 : 24) font-size=(wide ? 25 : 20) line-height=1.2 letter-spacing="-0.01em"
+              line-clamp=2 overflow="hidden" overflow-wrap="anywhere" role="heading" aria-level=1 id="reader-title" testId="reader-title" title=(known and not missing and head.title == head.workspace ? head.path : "")
             if not missing
-              row align-items="baseline" column-gap=10 row-gap=6 flex-wrap="wrap" class=Fact font-size=12 color="ink.soft" opacity=(loading ? 0.45 : 1)
-                if script.title != script.workspace
-                  view flex="none" width=monoBox(script.workspace, 12) testId="reader-workspace"
-                    text script.workspace color="ink" title=script.path
+              row align-items="baseline" column-gap=10 row-gap=6 flex-wrap="wrap" class=Fact font-size=12 color="ink.soft" min-height=26
+                if known
+                  if head.workspace != "" and head.title != head.workspace
+                    view flex="none" width=monoBox(head.workspace, 12) testId="reader-workspace"
+                      text head.workspace color="ink" title=head.path
+                    if wide
+                      view flex="none" width=monoBox("·", 12) aria-hidden=true
+                        text "·" color="ink.mute"
+                  view flex="none" width=monoBox(`${head.tokens} tokens`, 12)
+                    text `${head.tokens} tokens`
+                  if head.cost != ""
+                    if wide
+                      view flex="none" width=monoBox("·", 12) aria-hidden=true
+                        text "·" color="ink.mute"
+                    view flex="none" width=monoBox(head.cost, 12)
+                      text head.cost color="ink" font-weight=500
                   if wide
                     view flex="none" width=monoBox("·", 12) aria-hidden=true
                       text "·" color="ink.mute"
-                view flex="none" width=monoBox(`${script.tokens} tokens`, 12)
-                  text `${script.tokens} tokens`
-                if script.cost != ""
-                  if wide
-                    view flex="none" width=monoBox("·", 12) aria-hidden=true
-                      text "·" color="ink.mute"
-                  view flex="none" width=monoBox(script.cost, 12)
-                    text script.cost color="ink" font-weight=500
-                if wide
-                  view flex="none" width=monoBox("·", 12) aria-hidden=true
-                    text "·" color="ink.mute"
-                view flex="none" width=monoBox(script.started, 12)
-                  text script.started
-                ExportKey(href=exportHref, still=still)
+                  view flex="none" width=monoBox(head.started, 12)
+                    text head.started
+                row gap=6 align-items="center" flex="none"
+                  if sender != ""
+                    KeyLink(label="the session that sent it", href=(path("conv", sender) + query), tid="reader-sender", current=false, still=still)
+                  if not arriving and resumable and script.resume != ""
+                    LineKey(label="resume", said=`Copy the command that resumes it in ${script.viaName}`, tip=script.resume, tid="resume", still=still, press=copy(script.resume))
+                  LineKey(label="ref", said="Copy the command an agent reads it with", tip=refLine, tid="ref", still=still, press=copy(refLine))
+                  if held
+                    LineKey(label="export .md", said="Save it as a Markdown file", tip=`siftd export ${id}`, tid="export", still=still, press=save)
+              if given.line != ""
+                row gap=8 align-items="center" min-width=0 role="status" aria-live="polite" testId="given"
+                  text given.said class=Stamp color="kept.ink" flex="none" testId="given-said"
+                  input id="given" value=given.line readonly=true aria-label=given.label testId="given-line"
+                    appearance="none" border="none" outline="none" background-color="sunk" color="ink" border-radius=2 padding="3px 7px 4px" height=22 box-sizing="border-box" flex=1 min-width=0
+                    font-family="Martian Mono, Schibsted Grotesk, ui-monospace, monospace" font-size=11.5
 
           if missing
             column gap=10 padding=(wide ? "20px 24px 28px" : "16px") border-top="1px solid var(--line)" testId="missing"
@@ -203,15 +288,15 @@ component Reader
                     text l.name
                     view flex="none" width=monoBox(grouped(l.count), 11)
                       text grouped(l.count) class=Fact font-size=11 letter-spacing=0 text-transform="none" line-height="14px" color=(l.on ? "key.on.ink" : "ink.soft")
-              if wide and xrayOpen
-                row position="absolute" top=10 right=16 height=24 gap=4 align-items="center" padding="0 0 0 10px" border-left="1px solid var(--line)"
+              if xrayOpen or not wide
+                row flex="none" position=(wide ? "absolute" : "relative") top=(wide ? 10 : 0) right=(wide ? 16 : 0) height=24 gap=4 align-items="center" padding=(wide ? "0 0 0 10px" : "0") border-left=(wide ? "1px solid var(--line)" : "none")
                   role="group" aria-label="The bore's papers" testId="papers"
                   for p in ["files", "related", "swarm"] key=p
-                    PaperKey(name=`paper-${p}`, said=`${p}: ${paperCount(p, files, related, swarm)}. ${passes(papers, p) ? "Put it away." : "Open it."}`, tid=`paper-${p}`, open=passes(papers, p),
+                    PaperKey(name=`paper-${p}`, said=`${p}: ${paperCount(p, files, related, swarm)}. ${passes(shown, p) ? "Open: go to it, or put it away." : "Open it."}`, tid=`paper-${p}`, open=passes(shown, p),
                       off=paperOff(p, files, related, swarm), still=still, press=paper(p))
                       text p
                       view flex="none" width=monoBox(paperCount(p, files, related, swarm), 11)
-                        text paperCount(p, files, related, swarm) class=Fact font-size=11 letter-spacing=0 text-transform="none" line-height="14px" color=(passes(papers, p) ? "kept.ink" : "ink.soft")
+                        text paperCount(p, files, related, swarm) class=Fact font-size=11 letter-spacing=0 text-transform="none" line-height="14px" color=(passes(shown, p) ? "kept.ink" : "ink.soft")
               row gap=4 align-items="center" flex-wrap="wrap" row-gap=8 min-width=0
                 for k, i in done key=k.key
                   if i < max(1, done.length - 1)
@@ -224,38 +309,43 @@ component Reader
                           view flex="none" width=monoBox(grouped(l.count), 11)
                             text grouped(l.count) class=Fact font-size=11 letter-spacing=0 text-transform="none" line-height="14px" color=(l.on ? "key.on.ink" : "ink.soft")
             column flex=1 min-width=0 min-height=0 position="relative"
-              if wide and xrayOpen and papers != ""
-                scroll flex="none" position=(sheet ? "absolute" : "relative") top=(sheet ? 1 : 0) left=0 right=0 z-index=1 max-height="min(60vh, 60%)"
-                  box-sizing="border-box" padding="18px 24px 20px 24px" background-color="raised" overscroll-behavior="contain"
+              if (xrayOpen or not wide) and papers != ""
+                scroll id="papers-box" flex="none" position=(sheet or tucked ? "absolute" : "relative") top=(sheet ? 1 : 0) left=0 right=0 z-index=1 max-height=(wide ? "min(60vh, 60%)" : "75%") visibility=(tucked ? "hidden" : "visible")
+                  box-sizing="border-box" padding=(wide ? "18px 24px 20px 24px" : "18px 16px 20px 16px") background-color="raised" overscroll-behavior="contain"
                   border-top=(sheet ? "none" : "1px solid var(--line)") border-bottom=(sheet ? "1px solid var(--line.strong)" : "none")
                   tabindex=0 outline="none" role="region" aria-label="The bore's papers" resize=sheetFit testId=(sheet ? "paper-sheet" : "papers-inline")
-                  Papers(papers=papers, files=files, related=related, swarm=swarm, total=script.total, turnAt=turnAt, query=query, still=still, via=script.viaName, ran=ranOf(script.layers), toTurn=seek, onSheet=onSheet)
+                  Papers(papers=papers, wide=wide, across=across, files=files, related=related, swarm=swarm, total=script.total, turnAt=turnAt, query=query, stack=stack, sift=sift, still=still, via=script.viaName, ran=ranOf(script.layers), toTurn=toBed, onSheet=onSheet)
+              input id="reader-at" hatch="place" data-at=`${turnAt}` input=rested appearance="none" border="none" outline="none" position="absolute" top=0 left=0 width=1 height=1 padding=0 opacity=0 pointer-events="none" tabindex=-1 aria-hidden=true testId="reader-at"
               scroll id="reader-scroll" tabindex=0 outline="none" role="group" aria-label="The conversation" flex=1 min-width=0 min-height=0
                 border-top="1px solid var(--line)" padding=(wide ? "18px 24px 96px 24px" : "16px 16px 72px") scroll-padding-top=(sheeted ? sheetH : 0) testId="reader-scroll"
-                column gap=36 opacity=(loading ? 0.45 : 1) id="reader-flow" scroll-margin-top=(wide ? 18 : 16)
-                  if landed != script.id
-                    view intersect=land height=0 margin-bottom=-36 aria-hidden=true testId="reader-landing"
-                  row align-items="center" column-gap=10 row-gap=8 flex-wrap="wrap" role="group" aria-label="Labels" testId="labels"
-                    for tag in script.tags key=tag
-                      row align-items="center" gap=4 max-width="100%" testId=`label-${tag}`
-                        animation=(still or tag != labelNew ? "none" : "labelIn 120ms cubic-bezier(0.23, 1, 0.32, 1) both")
-                        KeySwitch(label=tag, said=`Label ${tag}. ${stack.split("|").includes(`tag:${tag}`) ? "Lift this mesh." : "Sift by it."}`, tip="", tid=`sift-${tag}`, on=stack.split("|").includes(`tag:${tag}`), still=still, press=byLabel(tag))
-                        KeyGlyph(glyph="shut", said=`Remove the label ${tag}`, tip="", tid=`unlabel-${tag}`, still=still, press=dropLabel(tag))
-                    row align-items="center" gap=6 height=24 box-sizing="border-box" padding="0 8px" border-radius=2 background-color="sunk"
-                      border=(labelling ? "1.5px solid var(--kept.ink)" : "1.5px dashed var(--ink.faint)")
-                      input id="label" value=labelDraft input=editLabel submit=addLabel focus=labelOn blur=labelOff placeholder="label it" aria-label="Add a label" maxlength=48 testId="label-field"
-                        autocomplete="off" autocapitalize="off" appearance="none" border="none" outline="none" background-color="transparent" color="ink" caret-color="kept"
-                        font-family="Martian Mono, Schibsted Grotesk, ui-monospace, monospace" font-size=12 width=112
-                        ::placeholder
-                          color="ink.soft"
-                    if labelError != ""
-                      text labelError font-size=12.5 font-style="italic" color="ink.soft" role="alert" testId="label-error"
+                if arriving
+                  text "opening" class=Stamp color="ink.soft" testId="opening" animation=(still ? "none" : "comeLate 300ms linear both")
+                else
+                  column gap=36 opacity=(loading ? 0.45 : 1) id="reader-flow" resize=flowGrew scroll-margin-top=(wide ? 18 : 16) hatch="words" data-words=script.matchWords data-seek=seek data-place=place
+                    if landed != script.id
+                      view intersect=land height=0 margin-bottom=-36 aria-hidden=true testId="reader-landing"
+                    row align-items="center" column-gap=10 row-gap=8 flex-wrap="wrap" role="group" aria-label="Labels" testId="labels"
+                      for tag in script.tags key=tag
+                        row align-items="center" gap=4 max-width="100%" testId=`label-${tag}`
+                          animation=(still or tag != labelNew ? "none" : "labelIn 120ms cubic-bezier(0.23, 1, 0.32, 1) both")
+                          KeySwitch(label=tag, said=`Label ${tag}. ${stack.split("|").includes(`tag:${tag}`) ? "Lift this mesh." : "Sift by it."}`, tip="", tid=`sift-${tag}`, on=stack.split("|").includes(`tag:${tag}`), still=still, press=byLabel(tag))
+                          KeyGlyph(glyph="shut", said=`Remove the label ${tag}`, tip="", tid=`unlabel-${tag}`, still=still, press=dropLabel(tag))
+                      row align-items="center" gap=6 height=24 box-sizing="border-box" padding="0 8px" border-radius=2 background-color="sunk"
+                        border=(labelling ? "1.5px solid var(--kept.ink)" : "1.5px dashed var(--ink.faint)")
+                        input id="label" value=labelDraft input=editLabel submit=addLabel focus=labelOn blur=labelOff placeholder="label it" aria-label="Add a label" maxlength=48 testId="label-field"
+                          autocomplete="off" autocapitalize="off" appearance="none" border="none" outline="none" background-color="transparent" color="ink" caret-color="kept"
+                          font-family="Martian Mono, Schibsted Grotesk, ui-monospace, monospace" font-size=12 width=112
+                          ::placeholder
+                            color="ink.soft"
+                      if labelError != ""
+                        text labelError font-size=12.5 font-style="italic" color="ink.soft" role="alert" testId="label-error"
 
-                  if from > 0 and lazy
-                    for boundary in [from] key=boundary
-                      view intersect=earlier intersect-margin="900px 0px 0px 0px" height=1 testId="earlier-turns"
-                  for t, j in script.turns.slice(from, to) key=t.key
-                    if t.prompt != "" or t.events.length > 0
+                    if from > 0 and lazy
+                      for boundary in [from] key=boundary
+                        view intersect=earlier intersect-margin="900px 0px 0px 0px" height=1 testId="earlier-turns"
+                    // Every turn is laid, so none is missing between two numbers: one nobody typed says what the harness
+                    // wrote there, and one that got no reply says so.
+                    for t, j in script.turns.slice(from, to) key=t.key
                       column id=`turn-${from + j}` gap=14 scroll-margin-top=18 testId=t.key
                         if pendingAt == from + j
                           view intersect=arrived(from + j) intersect-margin="0px 0px -84% 0px" height=0 aria-hidden=true
@@ -273,32 +363,51 @@ component Reader
                         if t.prompt != ""
                           column gap=0 padding="1px 0 1px 14px" border-left="3px solid var(--ink)" max-width="35rem"
                             text "Asked" role="heading" aria-level=3 position="absolute" width="0.1rem" height="0.1rem" overflow="hidden" clip-path="path('M0 0 Z')"
-                            text t.prompt markup="markdown" font-size=17 font-weight=500 line-height=1.45 color="ink" overflow-wrap="anywhere"
+                            text t.prompt markup="markdown" data-moment=t.moment font-size=17 font-weight=500 line-height=1.45 color="ink" overflow-wrap="anywhere" testId=`${t.key}-asked`
+                        for p, k in t.told key=p.key
+                          row align-items=(p.more == "" ? "baseline" : "flex-start") gap=8 min-width=0
+                            ToldLine(p=p)
+                            if k == t.told.length - 1 and unanswered(t) and (live.id != script.id or from + j < script.total - 1)
+                              text "no reply" class=Stamp color="ink.mute" flex="none" margin=(p.more == "" ? "0" : "6px 0 0") testId=`${t.key}-empty`
+                        if t.told.length == 0 and unanswered(t) and (live.id != script.id or from + j < script.total - 1)
+                          text "nothing in the log" class=Stamp color="ink.mute" align-self="flex-start" testId=`${t.key}-empty`
                         for e, j in t.events key=e.key
                           if e.kind == "said"
-                            column gap=0 max-width="35rem"
+                            column gap=0 max-width=(e.parts.length == 0 ? "35rem" : "none")
                               if startsSaying(t.events, j)
                                 text "Answered" role="heading" aria-level=3 position="absolute" width="0.1rem" height="0.1rem" overflow="hidden" clip-path="path('M0 0 Z')"
-                              text e.body markup="markdown" font-size=16 line-height=1.6 color="ink" overflow-wrap="anywhere"
+                              if e.parts.length == 0
+                                text e.body markup="markdown" data-moment=e.moment font-size=16 line-height=1.6 color="ink" overflow-wrap="anywhere"
+                              else
+                                column gap=16 min-width=0 data-moment=e.moment
+                                  for p in e.parts key=p.key
+                                    if p.text != ""
+                                      text p.text markup="markdown" max-width="35rem" font-size=16 line-height=1.6 color="ink" overflow-wrap="anywhere"
+                                    else
+                                      Tabled(p=p, tid=`table-${e.key}-${p.key}`)
                           if e.kind == "thought"
                             column gap=6 padding="0 0 0 14px" border-left="2px solid var(--moss)" max-width="35rem" testId=`thought-${e.key}`
                               text "thought" class=Stamp color="moss"
-                              text e.body font-style="italic" font-size=15 line-height=1.55 color="ink.soft" white-space="pre-wrap" overflow-wrap="anywhere"
+                              text e.body data-moment=e.moment font-style="italic" font-size=15 line-height=1.55 color="ink.soft" white-space="pre-wrap" overflow-wrap="anywhere"
                           if e.kind == "fold"
-                            button press=unfold(e.body) appearance="none" cursor="pointer" display="flex" gap=8 align-items="center" align-self="flex-start" max-width="100%" box-sizing="border-box"
-                              padding="4px 8px 4px 4px" border-radius=2 text-align="left" testId=`fold-${e.key}`
-                              aria-label=`Held back: ${e.body}. Show them.`
+                            button press=openFold(e) appearance="none" cursor="pointer" display="flex" gap=8 align-items="center" align-self="flex-start" max-width="100%" box-sizing="border-box"
+                              padding="4px 8px 4px 4px" border-radius=2 text-align="left" testId=`fold-${e.key}` aria-expanded=e.laid
+                              aria-label=(e.laid ? `Held back: ${e.body}. Fold them again.` : e.match == "" ? `Held back: ${e.body}. Show them.` : `Held back: ${e.body}. ${e.matches} ${e.matches == 1 ? "match" : "matches"} inside: open the first.`)
                               :hover
                                 background-color="sunk"
                               row flex="none" width=12 justify-content="center" color="ink.soft" aria-hidden=true
-                                Arrow(name="right")
+                                Arrow(name=(e.laid ? "down" : "right"))
                               text "held" class=Stamp color="ink.soft" flex="none"
                               text e.body class=Fact font-size=11.5 color="ink.soft" min-width=0 overflow-wrap="anywhere"
                               if e.failed > 0
                                 view width=8 height=8 flex="none" background-image=failHatch("ink") aria-hidden=true
                                 text `${e.failed} failed` class=Stamp color="ink.soft" flex="none"
+                              if e.open > 0
+                                text `${e.open} ${openWord(live, script, t)}` class=Stamp color="ink.soft" flex="none" testId=`fold-open-${e.key}`
+                              if e.matches > 0
+                                text `${e.matches} ${e.matches == 1 ? "match" : "matches"} inside` class=Stamp color="kept.ink" flex="none" testId=`fold-match-${e.key}`
                           if e.kind == "call"
-                            column gap=0 margin=(afterCall(t.events, j) ? "-14px 0 0" : "0")
+                            column gap=0 data-moment=e.moment margin=(afterCall(t.events, j) ? "-14px 0 0" : "0")
                               button press=openCall(e.callId) appearance="none" cursor=(e.callId == "" ? "default" : "pointer") disabled=(e.callId == "") display="flex" gap=10 align-items="center" box-sizing="border-box" min-height=26
                                 padding="4px 10px 4px 10px" text-align="left" testId=`call-${e.key}` aria-expanded=(callOpen == e.callId and e.callId != "")
                                 border="1px solid var(--line)" border-top-width=(afterCall(t.events, j) ? 0 : 1)
@@ -314,6 +423,8 @@ component Reader
                                 if e.failed > 0
                                   view width=8 height=8 flex="none" background-image=failHatch("ink") aria-hidden=true
                                   text "failed" class=Stamp color="ink" flex="none"
+                                if e.open > 0
+                                  text openWord(live, script, t) class=Stamp color=(openWord(live, script, t) == "running" ? "moss" : "ink.soft") flex="none" testId=`call-open-${e.key}`
                               if callOpen == e.callId and e.callId != ""
                                 column gap=10 padding="12px 12px 14px 16px" border="1px solid var(--line)" border-top-width=0 box-shadow="inset 3px 0 0 var(--kept)" testId="call-detail"
                                   if callPending
@@ -321,24 +432,39 @@ component Reader
                                   else
                                     row gap=10 align-items="center" class=Meta font-size=11 color="ink.soft"
                                       text call.name color="ink"
-                                      if call.status != "success"
+                                      if call.status == "error"
                                         view width=8 height=8 flex="none" background-image=failHatch("ink") aria-hidden=true
-                                      text call.status
+                                      text (call.status == "pending" ? openWord(live, script, t) : call.status) testId="call-status"
                                       if call.took != ""
                                         text call.took
+                                      if call.agent != ""
+                                        view flex=1
+                                        KeyLink(label="the agent it sent", href=(path("conv", call.agent) + query), tid="call-agent", current=false, still=still)
+                                      if call.file != ""
+                                        view flex=1
+                                        KeySwitch(label="who touched it", said=`Who touched this file. ${stack.split("|").includes(call.file) ? "Lift this mesh." : "Sift by it."}`, tip=call.file, tid="call-file", on=stack.split("|").includes(call.file), still=still, press=sift(call.file))
                                     text call.input class=Fact font-size=12 line-height=1.55 white-space="pre-wrap" overflow-wrap="anywhere" color="ink"
                                       padding="8px 10px" background-color="sunk" border="1px solid var(--line)" border-radius=2 testId="call-input"
+                                    if call.skipped > 0
+                                      text `${grouped(call.skipped)} characters before this not shown` class=Meta font-size=11 color="ink.soft"
                                     if call.output != ""
                                       scroll max-height=320 padding="8px 10px" background-color="sunk" border="1px solid var(--line)" border-radius=2 tabindex=0 role="group" aria-label="What came back"
                                         text call.output class=Fact font-size=11.5 line-height=1.55 white-space="pre-wrap" overflow-wrap="anywhere" color="ink.soft" testId="call-output"
                                     if call.cut > 0
-                                      text `${call.cut} more characters not shown` class=Meta font-size=11 color="ink.soft"
-                  if to < script.total and lazy
-                    for boundary in [to] key=boundary
-                      view intersect=moreTurns intersect-margin="0px 0px 900px 0px" height=1 testId="more-turns"
+                                      text `${grouped(call.cut)} more characters not shown` class=Meta font-size=11 color="ink.soft"
+                    if to < script.total and lazy
+                      for boundary in [to] key=boundary
+                        view intersect=moreTurns intersect-margin="0px 0px 900px 0px" height=1 testId="more-turns"
+                    if live.id != "" and live.id == script.id
+                      LiveFoot(live=live, foot=foot, fresh=fresh, under=(wide ? 96 : 72), last=(to >= script.total), still=still, query=query, seen=footSeen, go=toFoot)
 
 keyframes labelIn
   from opacity=0 scale=0.95
+
+// Said only of a wait long enough to notice: most conversations are here before it shows.
+keyframes comeLate
+  from opacity=0
+  60% opacity=0
 
 
 
@@ -489,6 +615,7 @@ component CoreTray
     wide: bool
     per: number
     art: string[]
+    ticks: string[]
     id: string
     toTurn: action
     xray: bool
@@ -537,6 +664,12 @@ component CoreTray
           if art.length > 0
             view position="absolute" top=0 left=0 right=0 bottom=0 pointer-events="none" aria-hidden=true
               background-image=art.map(l => `linear-gradient(${wide ? "180deg" : "90deg"}, ${l})`).join(", ")
+          // Where the sift's words are: a tick beside every bed that holds one, painted in one element, clear of the
+          // depth stamps (which are at the other side) and under the line's own tab.
+          if ticks.length > 0
+            view position="absolute" pointer-events="none" aria-hidden=true testId="core-ticks"
+              top=(wide ? 0 : -8) bottom=(wide ? 0 : "auto") left=(wide ? "calc(100% + 3px)" : 0) right=(wide ? "auto" : 0) width=(wide ? 6 : "auto") height=(wide ? "auto" : 6)
+              background-image=ticks.map(l => `linear-gradient(${wide ? "180deg" : "90deg"}, ${l})`).join(", ")
           for b in beds.filter(x => x.thought > 0 and passes(show, "thought")) key=b.key
             view class=OverThought pointer-events="none"
               top=(wide ? pct(b.top + lead(b) * b.span) : 0) left=(wide ? 0 : pct(b.top + lead(b) * b.span))
@@ -645,10 +778,14 @@ component StepKey
         color="ink.faint"
       Arrow(name=glyph)
 
-component ExportKey
+component LineKey
   props
-    href: string
+    label: string
+    said: string
+    tip: string
+    tid: string
     still: bool
+    press: action
   state down = false
   action sink(e: PointerEvent)
     down = true
@@ -658,11 +795,71 @@ component ExportKey
     if not over
       down = false
   view
-    link href=href target="_blank" class=Key flex="none" text-decoration="none" pointerdown=sink pointerup=rise hover=leave aria-label="Export as Markdown" testId="export"
+    button press=press class=Key flex="none" pointerdown=sink pointerup=rise hover=leave aria-label=said title=tip testId=tid
       translate=(down ? "2px 2px" : "0px 0px")
       box-shadow=(down ? "0px 0px 0 var(--key.edge)" : "2px 2px 0 var(--key.edge)")
       transition=(still ? "none" : "translate 70ms cubic-bezier(0.23, 1, 0.32, 1), box-shadow 70ms cubic-bezier(0.23, 1, 0.32, 1)")
-      text "export .md"
+      text label
+
+// A table in a reply. It may be wider than the measure of the words round it, up to the slab; past that it scrolls
+// sideways in a box of its own, so the page does not. A short cell stands on one line, a long one wraps.
+component Tabled
+  props
+    p: Part
+    tid: string
+  view
+    view overflow-x="auto" min-width=0 max-width="100%" padding="0 0 2px" testId=tid
+      table
+        if p.head.length > 0
+          thead
+            tr
+              for c in p.head key=c.key
+                th scope="col" padding="0 18px 7px 0" text-align=(c.align == "right" ? "right" : c.align == "center" ? "center" : "left")
+                  CellText(c=c, head=true)
+        tbody
+          for r in p.rows key=r.key
+            tr
+              for c in r.cells key=c.key
+                td padding="7px 18px 7px 0" border-top="1px solid var(--line.soft)" text-align=(c.align == "right" ? "right" : c.align == "center" ? "center" : "left")
+                  CellText(c=c, head=false)
+
+component CellText
+  props
+    c: PartCell
+    head: bool
+  view
+    if c.marked
+      text c.text markup="markdown" font-size=14 line-height=1.5 font-weight=(head ? 600 : 400) color="ink" white-space=(c.long ? "normal" : "nowrap") min-width=(c.long ? "13rem" : "0") max-width=(c.long ? "35rem" : "none") overflow-wrap="break-word"
+    else
+      text c.text font-size=14 line-height=1.5 font-weight=(head ? 600 : 400) color="ink" white-space=(c.long ? "pre-line" : "pre") min-width=(c.long ? "13rem" : "0") max-width=(c.long ? "35rem" : "none") overflow-wrap="break-word"
+
+// What a harness said where a prompt would be. Long, it is laid folded, but open when the sift's words are in it.
+component ToldLine
+  props
+    p: Told
+  state set = ""
+  derive open = set == "" ? p.moment != "" : set == "open"
+  action turn
+    set = open ? "shut" : "open"
+  view
+    if p.more == ""
+      row align-items="baseline" gap=8 min-width=0
+        text "harness" class=Stamp color="ink.soft" flex="none"
+        text (p.body == "" ? p.line : p.body) data-moment=p.moment class=Fact font-size=11.5 line-height=1.55 color="ink.soft" min-width=0 white-space="pre-wrap" overflow-wrap="anywhere" testId=p.key
+    else
+      column gap=6 min-width=0 flex=(open ? 1 : "0 1 auto")
+        button press=turn appearance="none" cursor="pointer" display="flex" gap=8 align-items="center" align-self="flex-start" max-width="100%" box-sizing="border-box"
+          padding="4px 8px 4px 4px" border-radius=2 text-align="left" aria-expanded=open aria-label=`The harness: ${p.line}. ${p.more}.` testId=`${p.key}-fold`
+          :hover
+            background-color="sunk"
+          row flex="none" width=12 justify-content="center" color="ink.soft" aria-hidden=true
+            Arrow(name=(open ? "down" : "right"))
+          text "harness" class=Stamp color="ink.soft" flex="none"
+          text p.line class=Fact font-size=11.5 color="ink.soft" min-width=0 white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
+          text p.more class=Stamp color="ink.mute" flex="none"
+        if open
+          scroll max-height=320 padding="8px 10px" background-color="sunk" border="1px solid var(--line)" border-radius=2 tabindex=0 role="group" aria-label="What the harness said"
+            text p.body data-moment=p.moment class=Fact font-size=11.5 line-height=1.55 white-space="pre-wrap" overflow-wrap="anywhere" color="ink.soft" testId=p.key
 
 component Arrow
   props

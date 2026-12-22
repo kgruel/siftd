@@ -26,8 +26,13 @@ test('a file\'s depth strip: a tick at each turn that touched it, depth running 
   exactly(v, 'FilesView', 'files');
 });
 
+test('FILES says what was changed before what was only read, each by path', () => {
+  const files = [['/a', { r: 3 }], ['/b', { e: 1 }], ['/c', { r: 1 }], ['/d', { r: 9, w: 1 }]].map(([path, ops]) => ({ path, ops, turns: [0] }));
+  expect(filesOf({ files }).files.map((f) => f.path)).toEqual(['/b', '/d', '/a', '/c']);
+});
+
 const C = (id: string, over: Partial<Conversation> = {}): Conversation => ({
-  id, workspace: '/h/siftd', name: 'siftd', model: 'claude-sonnet-5-5', vendor: 'anthropic', harness: 'claude_code', opening: `Opening of ${id}`, ore: 'ore.clay',
+  id, workspace: '/h/siftd', name: 'siftd', model: 'claude-sonnet-5-5', vendor: 'anthropic', harness: 'claude_code', title: `Opening of ${id}`, ore: 'ore.clay',
   at: 0, turns: 1, tokens: 0, cost: 0.5, tags: [], parent: '', kin: '', agent: '', agentNote: '', ended: 0, branch: '', errors: 0, tools: {}, toolErrors: {}, toolTags: {}, usage: null, ...over,
 });
 
@@ -48,6 +53,7 @@ test('the swarm as a drafted bore: each sidetrack leaves the hole at the turn th
   expect([v.status, v.rootId, v.open, v.rootTurns]).toEqual(['ready', 'p', true, 3]);
   expect(v.sidetracks.map((s) => [s.id, s.turn, s.kin, s.self, s.cost])).toEqual([['k1', 1, 'subagent', false, '–'], ['k2', 1, 'subagent', false, '$0.50'], ['k3', 2, 'fork', false, '$0.50']]);
   expect(v.sent.map((s) => [s.turn, s.count])).toEqual([[1, 2], [2, 1]]);
+  expect(v.sidetracks.map((s) => s.spent)).toEqual([-1, 0.5, 0.5]);
   expect(v.sent[0]!.y).toBe(84.5);
   expect(v.comb).toBe('M30.5 84.5H39.5M36.5 84.5V92.5M39.5 84.5V92.5M30.5 133.5H36.5M36.5 133.5V141.5');
   expect([0, 1, 2].map((turn) => holeY(turn, 3))).toEqual([35.5, 84.5, 133.5]);
@@ -67,6 +73,12 @@ test('the swarm as a drafted bore: each sidetrack leaves the hole at the turn th
   expect(swarmOf('k3', [C('k3')], [], t0, 0).sidetracks).toEqual([]);
   expect(swarmOf('nope', all, starts, t0, 0).status).toBe('none');
   exactly(swarmOf('nope', all, starts, t0, 0), 'SwarmView', 'none');
+});
+
+test("SWARM's head sums the agents alone, not the session that sent them; what is not priced is counted, never a nought", () => {
+  const head = (...kids: Partial<Conversation>[]) => { const v = swarmOf('p', [C('p', { tokens: 9e6, cost: 90, errors: 4 }), ...kids.map((k, i) => C(`k${i}`, { parent: 'p', kin: 'subagent', ...k }))], [], 0, 0); return [v.tokens, v.cost, v.unpriced, v.failed]; };
+  expect(head({ tokens: 1500, cost: 1.25, errors: 3 }, { tokens: 500, cost: null }, { cost: 2, errors: 1 })).toEqual(['2.0k', '$3.25', 1, 2]);
+  expect(head({ cost: null }, { cost: null })).toEqual(['0', '', 2, 0]);
 });
 
 test('FILES: rows whose basenames collide are named by the nearest directory where they differ; the shared count is a floor at the cap', async () => {

@@ -5,6 +5,7 @@ from __future__ import annotations
 import io
 import json
 import shutil
+import sqlite3
 import sys
 import threading
 import time
@@ -18,11 +19,13 @@ import pytest
 from faceplate import Answer, BadInput, Caller, NotFound, Remainder, Unavailable, input_schema, to_json
 from faceplate import call as faceplate_call
 from ftsvec import EmbedderUnavailable
-from rawcask import Address, Erased, Pass, VaultError
+from harnesslog.decoders import HARNESSES
+from rawcask import Address, Erased, Pass, Vault, VaultError
 from verify.helpers import ConceptStubEmbedder, seed_topic_vault
 
 from siftd.capture import vault as capture_vault
 from siftd.cli import main as cli_main
+from siftd.ids import session_id, session_ref
 from siftd.index import (
     EMBEDDER_BACKENDS,
     EmbedderConfigError,
@@ -36,8 +39,11 @@ from siftd.index import rebuild as idx_rebuild
 from siftd.index import tagmut as idx_tagmut
 from siftd.index import update as idx_update
 from siftd.index.embedder import EmbedderSettings
+from siftd.index.lineage import SpawnCall, agents_named
 from siftd.peek import FollowTurn, LiveSession
+from siftd.peek.board import LiveBoard
 from siftd.surface import mcp_server, render
+from siftd.surface.live import LiveDesk
 from siftd.surface.ops import CallContext, build_faces, translate_error
 
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -788,6 +794,35 @@ def test_cli_serve_subcommand(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -
     assert serve_app_kwargs and serve_app_kwargs[0]["config_path"] == serve_cfg
 
 
+@pytest.mark.serve
+@pytest.mark.parametrize(
+    ("argv", "said", "reads"),
+    [
+        (["--host", "127.0.0.1"], "", True),
+        (["--host", "0.0.0.0", "--no-auth", "--unsafe-public-no-auth"], "", True),
+        (["--host", "127.0.0.1", "--no-auth"], "live = false", False),
+        (["--host", "0.0.0.0"], "", False),
+        (["--host", "0.0.0.0"], "live = true", True),
+    ],
+)
+def test_serve_reads_live_logs_only_where_nobody_else_can_ask_or_when_told_to(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, argv: list[str], said: str, reads: bool
+) -> None:
+    from siftd.serve import app as serve_app_mod
+
+    given: list[Any] = []
+    monkeypatch.setitem(sys.modules, "uvicorn", types.SimpleNamespace(run=lambda app, **kw: None))
+    monkeypatch.setattr(serve_app_mod, "create_app", lambda **kw: given.append(kw["live"]))
+    monkeypatch.setenv("SIFTD_TEST_TOKEN", "not-a-real-token")
+    config = tmp_path / "config.toml"
+    auth = "" if "--no-auth" in argv else '[serve.auth]\nstatic_token_env = "SIFTD_TEST_TOKEN"\n'
+    config.write_text(f"[serve]\n{said}\n{auth}", encoding="utf-8")
+    err = io.StringIO()
+    argv = ["serve", *argv, "--config", str(config), "--index", str(tmp_path / "index.db")]
+    assert cli_main(argv, stdout=io.StringIO(), stderr=err) == 0, err.getvalue()
+    assert [live is not None for live in given] == [reads]
+
+
 def test_cli_and_faceplate_embedder_wiring_e2e(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """CLI & faceplate E2E: rebuild/ingest/search/atlas, per-Faces single-load lifetime, and config degradation."""
     idx_path = tmp_path / "index.db"
@@ -910,3 +945,246 @@ def test_cli_and_faceplate_embedder_wiring_e2e(tmp_path: Path, monkeypatch: pyte
         for mode in ("semantic", "hybrid"):
             rc_m, _, err_m = _run("search", "kubernetes", "--mode", mode, cfg=cfg)
             assert rc_m == 2 and snippet in err_m
+
+
+# --- running sessions -----------------------------------------------------------------------------------------
+
+_RUNNING = {
+    "claude_code": ("proj/test-session-1.jsonl", "claude_code_minimal.jsonl"),
+    "codex_cli": (
+        "sessions/rollout-2024-01-15-00000001-0000-0000-0000-000000000001.jsonl",
+        "codex_cli_minimal.jsonl",
+    ),
+    "pi_agent": (
+        ".pi/agent/sessions/p/2024-03-10_00000002-0000-0000-0000-000000000002.jsonl",
+        "pi_agent_minimal.jsonl",
+    ),
+    "copilot_cli": ("cop-sess-1/events.jsonl", "copilot_cli_minimal.jsonl"),
+    "aider": ("proj/.aider.chat.history.md", ".aider.chat.history.md"),
+}
+
+
+def _running(tmp_path: Path, name: str) -> tuple[Path, LiveDesk]:
+    """One harness's fixture as a log that is running now, and a desk that watches it."""
+    where, fixture = _RUNNING[name]
+    log = tmp_path / "session-state" / where
+    log.parent.mkdir(parents=True)
+    shutil.copyfile(FIXTURES / fixture, log)
+    board = LiveBoard(roots={name: [tmp_path / "session-state"]}, look_every=0.0, walk_every=0.0)
+    return log, LiveDesk(board)
+
+
+@pytest.mark.parametrize("name", sorted(_RUNNING))
+def test_live_session_is_answered_exactly_as_the_index_answers_it(tmp_path: Path, name: str) -> None:
+    """The page joins the two by id and reads both with one reader: same id, same payload, same tokens."""
+    log, desk = _running(tmp_path, name)
+    vault = Vault(tmp_path / "vault", "laptop")
+    capture_vault.capture_source(vault, next(h for h in HARNESSES if h.name == name), log, force=True)
+    index = tmp_path / "index.db"
+    idx_rebuild.rebuild_index(index_path=index, vault_dir=tmp_path / "vault", build_atlas=False)
+
+    asked: dict[str, Any] = {"include_thinking": True, "include_tool_content": True, "visible": frozenset({"metrics"})}
+    held = {c["id"]: c for c in idx_query.list_conversations(index)["conversations"]}
+    live = {s["id"]: s for s in desk.sessions()["sessions"]}
+    for sid in held:  # Aider's file holds two sessions; only the later one can be running.
+        assert desk.conversation(sid, **asked) == idx_query.get_conversation_detail(index, sid, **asked)
+    assert len(live) == 1 and live.keys() <= held.keys()
+    for sid, row in live.items():
+        assert (row["tokens"], row["turns"]) == (held[sid]["tokens"], held[sid]["prompts"])
+        assert (row["model"], row["workspace"]) == (held[sid]["model"], held[sid]["workspace"])
+
+
+def test_a_running_session_goes_by_the_title_the_listing_gives_it(tmp_path: Path) -> None:
+    """Both say what the person asked, whatever the harness wrote before it and however it splits a prompt."""
+    log, desk = _running(tmp_path, "claude_code")
+    first, *rest = log.read_text(encoding="utf-8").splitlines()
+
+    def user(n: int, *texts: str) -> str:
+        line = json.loads(first) | {"uuid": f"before-{n}"}
+        line["message"] = {"role": "user", "content": [{"type": "text", "text": t} for t in texts]}
+        return json.dumps(line)
+
+    spoken = [
+        user(1, "<command-name>/clear</command-name>"),
+        user(2, "<local-command-stdout></local-command-stdout>"),
+        user(3, "<system-reminder>Today is Tuesday</system-reminder>", "Survey the adapters, then report"),
+    ]
+    log.write_text("\n".join([*spoken, first, *rest]) + "\n", encoding="utf-8")
+    vault = Vault(tmp_path / "vault", "laptop")
+    capture_vault.capture_source(vault, next(h for h in HARNESSES if h.name == "claude_code"), log, force=True)
+    index = tmp_path / "index.db"
+    idx_rebuild.rebuild_index(index_path=index, vault_dir=tmp_path / "vault", build_atlas=False)
+    (held,) = idx_query.list_conversations(index, visible=frozenset({"opening"}))["conversations"]
+    (row,) = desk.sessions()["sessions"]
+    assert row["title"] == held["title"] == held["opening"] == "Survey the adapters, then report"
+    for opened in (desk.conversation(row["id"]), idx_query.get_conversation_detail(index, held["id"])):
+        assert opened is not None and opened["conversation"]["title"] == row["title"]
+        export = render.render_markdown(opened)
+        assert export.startswith(f"# {row['title']}\n") and f"- **Workspace:** {held['workspace']}\n" in export
+
+
+@pytest.mark.parametrize(
+    ("name", "written", "said"),
+    [
+        (
+            "claude_code",
+            "<task-notification>\n<task-id>t</task-id>\n<summary>Background command\n'make' done</summary>",
+            "Background command 'make' done",
+        ),
+        ("claude_code", "<system-reminder>\nBe brief.\n</system-reminder>", "system reminder"),
+        ("claude_code", "Your last reply was cut off.\nGo on.", "Your last reply was cut off."),
+        ("codex_cli", "# AGENTS.md instructions for /w\n\nRules.", "AGENTS.md"),
+        ("codex_cli", "<environment_context>\n<cwd>/w</cwd>", "environment context"),
+    ],
+)
+def test_a_turn_nobody_typed_is_counted_and_says_what_the_harness_wrote(
+    tmp_path: Path, name: str, written: str, said: str
+) -> None:
+    """A harness prompts too (a background task's notice), often with no reply: no turn is missing, and it says why
+    nothing was asked. The archive and the log say the same."""
+    log, _desk = _running(tmp_path, name)
+    at = "2024-01-15T10:02:00Z"
+    typed = {"role": "user", "content": "And now?"}
+    if name == "claude_code":
+        lines = [
+            {"type": "user", "timestamp": at, "message": {"role": "user", "content": written}, "isMeta": True},
+            {"type": "user", "timestamp": at, "message": typed},
+        ]
+    else:
+        lines = [
+            {"type": "response_item", "timestamp": at, "payload": {"type": "message", **m}}
+            for m in ({"role": "user", "content": [{"type": "input_text", "text": written}]}, typed)
+        ]
+    with log.open("a", encoding="utf-8") as f:
+        f.writelines(json.dumps(line) + "\n" for line in lines)
+    vault = Vault(tmp_path / "vault", "laptop")
+    capture_vault.capture_source(vault, next(h for h in HARNESSES if h.name == name), log, force=True)
+    index = tmp_path / "index.db"
+    idx_rebuild.rebuild_index(index_path=index, vault_dir=tmp_path / "vault", build_atlas=False)
+    desk = LiveDesk(LiveBoard(roots={name: [tmp_path / "session-state"]}, look_every=0.0, walk_every=0.0))
+    (row,) = desk.sessions()["sessions"]
+    for detail in (desk.conversation(row["id"]), idx_query.get_conversation_detail(index, row["id"])):
+        assert detail is not None
+        turns = detail["conversation"]["turns"]
+        assert len(turns) == row["turns"]
+        assert [(t["prompt"], t.get("injected"), len(t["narrative"])) for t in turns[-2:]] == [
+            (None, said, 0),
+            ("And now?", None, 0),
+        ]
+
+
+def test_open_live_session_grows_with_its_log_and_answers_its_calls(tmp_path: Path) -> None:
+    log, desk = _running(tmp_path, "claude_code")
+    (row,) = desk.sessions()["sessions"]
+    assert row["title"] == "Hello, read the README"
+    before = desk.conversation(row["id"], include_tool_content=True)
+    assert before is not None
+    turns = before["conversation"]["turns"]
+
+    more = {
+        "type": "assistant",
+        "sessionId": "test-session-1",
+        "timestamp": "2024-01-15T10:01:00Z",
+        "message": {
+            "role": "assistant",
+            "id": "m9",
+            "model": "claude-3-opus-20240229",
+            "stop_reason": "tool_use",
+            "content": [{"type": "tool_use", "id": "tool-009", "name": "Bash", "input": {"command": "make test"}}],
+        },
+    }
+    with log.open("a", encoding="utf-8") as f:
+        f.write(json.dumps({"type": "custom-title", "customTitle": "Mine", "sessionId": "test-session-1"}) + "\n")
+        f.write(json.dumps(more) + "\n")
+    (grown,) = desk.sessions()["sessions"]
+    assert grown["rev"] != row["rev"] and grown["title"] == "Mine"
+    assert (grown["state"], grown["tool"]) == ("working", {"name": "Bash", "input": "make test"})
+    after = desk.conversation(row["id"], include_tool_content=True)
+    assert after is not None and len(after["conversation"]["turns"]) == len(turns)
+    event = desk.event(after["conversation"]["turns"][-1]["narrative"][-1]["tool_call_id"])
+    assert event is not None and event["external_id"] == "tool-009"
+
+    by_program = {"type": "user", "timestamp": "2024-01-15T10:03:00Z", "entrypoint": "sdk-cli"}
+    with log.open("a", encoding="utf-8") as f:
+        f.write(json.dumps({**by_program, "message": {"role": "user", "content": "And this."}}) + "\n")
+    (asked,) = desk.sessions()["sessions"]
+    assert "headless" not in grown and asked["headless"] is True
+
+    log.unlink()
+    assert desk.sessions()["sessions"] == [] and desk.conversation(row["id"]) is None
+
+
+def test_a_call_says_which_agent_it_sent_only_where_the_log_does(tmp_path: Path) -> None:
+    """The page's key from a call to the agent opens what the log ties to it, and nothing guessed: the agent the call
+    names in what it gave back, else the only one with the only such task. The archive and the log say the same."""
+    logs = tmp_path / "session-state" / "proj"
+    top = {"sessionId": "S", "timestamp": "2024-01-15T10:00:00Z", "cwd": "/w"}
+    model = {"role": "assistant", "id": "m1", "model": "claude-3-opus-20240229"}
+
+    def write(path: Path, *messages: dict[str, Any], **more: str) -> None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        lines = [json.dumps({**top, **more, "type": m["role"], "message": m}) for m in messages]
+        path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+    tasks = {
+        "named": "Read it",  # Its answer names a1, whose task is another's too.
+        "told": "Mend it",  # No id anywhere: a2 is the only one with this task.
+        "twin": "Read it",  # No id; a1 is taken, so a3 is the only one left with it.
+        "either": "Try it",  # Two agents have it, and nothing says which.
+        "gone": "Drop it",  # Names an agent there is no log of.
+    }
+    answers = {"named": "It is\nread.\nagentId: a1 (to go on)", "gone": "agentId: a9"}
+    sent = [{"type": "tool_use", "id": c, "name": "Task", "input": {"description": t}} for c, t in tasks.items()]
+    given = [{"type": "tool_result", "tool_use_id": c, "content": a} for c, a in answers.items()]
+    write(
+        logs / "S.jsonl",
+        {"role": "user", "content": "Go."},
+        {**model, "content": sent},
+        {"role": "user", "content": given},
+    )
+    agents = {"a1": "Read it", "a2": "Mend it", "a3": "Read it", "a4": "Try it", "a5": "Try it"}
+    for agent, task in agents.items():
+        log = logs / "S" / "subagents" / f"agent-{agent}.jsonl"
+        write(log, {"role": "user", "content": "Go on."}, {**model, "content": "Done."}, agentId=agent)
+        log.with_suffix(".meta.json").write_text(json.dumps({"agentType": "Explore", "description": task}))
+
+    vault = Vault(tmp_path / "vault", "laptop")
+    claude = next(h for h in HARNESSES if h.name == "claude_code")
+    for log in logs.rglob("*.jsonl"):
+        capture_vault.capture_source(vault, claude, log, force=True)
+    index = tmp_path / "index.db"
+    idx_rebuild.rebuild_index(index_path=index, vault_dir=tmp_path / "vault", build_atlas=False, default_owner="alice")
+    ids = {a: session_id(session_ref("claude_code", f"S.{a}")) for a in (*agents, "a9")}
+    parent = session_id(session_ref("claude_code", "S"))
+
+    def told(detail: dict[str, Any] | None) -> dict[str, str | None]:
+        assert detail is not None
+        calls = [b for t in detail["conversation"]["turns"] for b in t["narrative"] if b["type"] == "tool_call"]
+        return {c: b.get("agent_id") for c, b in zip(tasks, calls, strict=True)}
+
+    known = {"named": ids["a1"], "told": ids["a2"], "twin": ids["a3"], "either": None, "gone": None}
+    asked: dict[str, Any] = {"include_tool_content": True}
+    assert told(idx_query.get_conversation_detail(index, parent, **asked)) == known
+    desk = LiveDesk(LiveBoard(roots={"claude_code": [tmp_path / "session-state"]}, look_every=0.0, walk_every=0.0))
+    # A log says whom its call names, archived or not; the page looks for that one before it offers it.
+    assert told(desk.conversation(parent, **asked)) == {**known, "gone": ids["a9"]}
+
+    with sqlite3.connect(index) as conn:
+        conn.execute("UPDATE session_owners SET owner = 'bob' WHERE session_id = ?", (ids["a2"],))
+    assert told(idx_query.get_conversation_detail(index, parent, owner="alice", **asked)) == {**known, "told": None}
+
+
+@pytest.mark.parametrize(
+    ("harness", "stored", "named"),
+    [
+        ("claude_code", {"content": [{"type": "text", "text": "Sent.\nagentId: a88f3 (internal)"}]}, "top.a88f3"),
+        ("codex_cli", {"output": json.dumps({"agent_id": "019e-26d9", "nickname": "Mencius"})}, "019e-26d9"),
+        ("antigravity_cli", {"output": 'Created:\n{\n  "conversationId": "1d5d-0332"'}, "1d5d-0332"),
+        ("codex_cli", {"output": json.dumps({"task_name": "/root/review"})}, None),
+    ],
+)
+def test_an_agent_is_named_as_its_harness_writes_it(harness: str, stored: dict[str, Any], named: str | None) -> None:
+    """An agent's own agents are logged with the session at the top, so that is where Claude Code's is looked for."""
+    call = SpawnCall("e", None, "", json.dumps(stored))
+    ids = {session_id(session_ref(harness, named))} if named else set()
+    assert agents_named(call, harness=harness, sid="top.a1" if harness == "claude_code" else "top") == ids

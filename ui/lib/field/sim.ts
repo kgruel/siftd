@@ -1,4 +1,4 @@
-import { DRAFT, FIELD, HELD, type Screen, type Targets } from './store';
+import { DRAFT, HELD, type Screen, type Targets } from './store';
 
 export const KX = 1020, ZX = 0.9, KY = 510, ZY = 0.7;
 export const J = 5880;
@@ -13,7 +13,7 @@ const NEAR = 0.3, SLOW = 6;
 
 /** The trigger's toss factor (direction, "Flight"). */
 export const TOSS: Record<string, number> = {
-  draft: 0.5, brush: 0.5, commit: 0.25, lift: 1, turn: 1, arrange: 0.35, open: 0, close: 0, pour: 1, same: 0, size: 0, tray: 0,
+  draft: 0.5, brush: 0.5, commit: 0.25, lift: 1, turn: 1, arrange: 0.35, open: 0, close: 0, pour: 1, news: 0, same: 0, size: 0, tray: 0,
 };
 /** The first pour runs over this long, oldest first. */
 export const POUR_MS = 500;
@@ -97,19 +97,42 @@ export function triggerOf(prev: Targets | undefined, t: Targets): string {
   if (!prev || S.n === 0) return 'pour';
   if (prev.wide !== t.wide || prev.width !== t.width || prev.height !== t.height) return 'size';
   if (prev.openId !== t.openId) return t.openId === '' ? 'close' : 'open';
-  if (prev.stack !== t.stack) {
-    const a = split(prev.stack), b = split(t.stack);
+  const a = split(prev.stack), b = split(t.stack);
+  // All but a draft's last mesh are in the stack as well (`laidAs`). A press leaves the draft as it is and Return empties
+  // it, so a stack that moves with a draft still written, or that shrinks as the draft changes, is the hand typing.
+  const typing = prev.draft !== t.draft && (t.draft !== '' || b.length < a.length);
+  if (prev.stack !== t.stack && !typing) {
     if (b.length === a.length + 1 && a.every((k, i) => b[i] === k)) return 'commit';
     if (b.length === a.length) return 'turn';
     return 'lift';
   }
   if (prev.arrange !== t.arrange) return 'arrange';
   if (prev.draft !== t.draft) return /^on:.+\.\./.test(t.draft) || /^on:.+\.\./.test(prev.draft) ? 'brush' : 'draft';
-  return 'same';
+  return prev.ids !== t.ids ? 'news' : 'same';
 }
 
 let followedTargets: Targets | undefined;
 export const followed = () => followedTargets;
+
+/** All that is one body's own, by its place in the corpus. */
+const OWN = ['x', 'y', 'r', 'a', 'vx', 'vy', 'tx', 'ty', 'tr', 'ta', 'x11', 'x12', 'x21', 'x22', 'y11', 'y12', 'y21', 'y22', 'm', 'c', 'f', 'launch', 'tossed', 'isAwake', 'px'] as const;
+
+/**
+ * A newer corpus holds the same conversations at other places: each body goes with its own, so none
+ * moves for the news of another. Answers, per place, whether its conversation is new here.
+ */
+function reseat(from: Targets, t: Targets): Uint8Array {
+  const place = new Map(from.ids.map((id, i) => [id, i]));
+  const was = Int32Array.from(t.ids, (id) => place.get(id) ?? -1);
+  for (const key of OWN) {
+    const old = S[key].slice(0, from.n), to = S[key];
+    for (let i = 0; i < t.n; i++) to[i] = was[i]! < 0 ? 0 : old[was[i]!]!;
+  }
+  S.isAwake.fill(0, t.n);
+  S.awakeN = 0;
+  for (let i = 0; i < t.n; i++) if (S.isAwake[i]) S.awake[S.awakeN++] = i;
+  return Uint8Array.from(was, (j) => (j < 0 ? 1 : 0));
+}
 
 /**
  * Point the bodies at a new answer. `snap`: reduced motion, or a resize: arrive
@@ -120,6 +143,9 @@ export function retarget(t: Targets, snap: boolean, now: number, noToss = false)
   ensure(t.n);
   const trigger = triggerOf(followedTargets, t);
   const was = S.n;
+  const news = followedTargets && was > 0 && followedTargets.ids !== t.ids ? reseat(followedTargets, t) : null;
+  const arriving = news ? news.reduce((n, is) => n + is, 0) : 0;
+  let arrived = 0;
   if (S.awakeN === 0) { S.t = now; S.acc = 0; }
   const land = snap || trigger === 'size';
   const pour = trigger === 'pour' && !snap && !S.poured && t.n > 0;
@@ -133,7 +159,7 @@ export function retarget(t: Targets, snap: boolean, now: number, noToss = false)
   S.solidTop = t.solids.reduce((m, s) => Math.min(m, s.y0), Infinity);
   let moved = 0;
   for (let i = 0; i < t.n; i++) {
-    const fresh = i >= was;
+    const fresh = news ? news[i] === 1 : i >= was;
     if (fresh || S.m[i] !== t.mass[i]) setMass(i, t.mass[i]!);
     if (fresh) S.tossed[i] = -1e12;
     S.c[i] = t.c[i]!; S.f[i] = t.f[i]!;
@@ -155,7 +181,9 @@ export function retarget(t: Targets, snap: boolean, now: number, noToss = false)
       continue;
     }
     if (fresh) {
-      S.x[i] = nx; S.y[i] = ny; S.r[i] = t.r[i]!; S.a[i] = 0; S.vx[i] = 0; S.vy[i] = 0; S.launch[i] = 0;
+      // What the archive took in since falls from the hopper, as the first pour did.
+      S.x[i] = news ? t.hopperX : nx; S.y[i] = news ? t.hopperY : ny; S.r[i] = t.r[i]!; S.a[i] = 0; S.vx[i] = 0; S.vy[i] = 0;
+      S.launch[i] = news && arriving > 1 ? now + (POUR_MS * (arriving - 1 - arrived++)) / (arriving - 1) : 0;
       wake(i); moved++;
       continue;
     }
@@ -365,5 +393,3 @@ export function resetSim() {
   followedTargets = undefined;
   wires.clear();
 }
-
-export const isField = (i: number) => (S.f[i]! & FIELD) !== 0;

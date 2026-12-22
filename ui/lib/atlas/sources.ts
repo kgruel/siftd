@@ -1,5 +1,5 @@
 import type { Result, Sources } from '../../app.contract.d.ts';
-import { kinOf, loadCorpus, type Conversation } from '../corpus';
+import { calledOf, corpusNow, kinOf, loadCorpus, type Conversation } from '../corpus';
 import { compact, dollars, longWhen } from '../format';
 import { ATLAS_FACT_PX, CARD, fitCard, roomOf } from '../field/card';
 import { monoWidth } from '../type';
@@ -9,7 +9,7 @@ import { atlasFor, latestAtlas, loadAtlas, pointsOf, squareOf, tallyOf, type Atl
 import { placeToken, readAtlasToken } from './mesh';
 import { cardsOf, inViewRoom, labsOf, underNames } from './place';
 import { claimOf, closeClaim, papersOf, NO_PAPERS } from './claim';
-import { CLEARING_HIDES, KEYS_BOX, KNOCK, figureOf, labelsAt, ownersOf, placeNames, precede, titled, wordSpace, type GrainIn, type Label, type Pieces, type PlaceIn } from './names';
+import { CLEARING_HIDES, KEYS_BOX, KNOCK, figureOf, labelsAt, ownersOf, placeNames, precede, wordSpace, type GrainIn, type Label, type Pieces, type PlaceIn } from './names';
 import { eachIn } from '../field/grid';
 import { groundsOf } from './relief';
 import { corpusOf, costSteps, keeps, surveyOf, UNPRICED, zMaxOf, type Survey } from './sheet';
@@ -27,7 +27,7 @@ export const seen = { draws: 0, awake: 0, overDraws: 0, inView: 0, painted: 0, k
 /**
  * The line the sheet says when it has nothing to draw, and what to do about it:
  * the server's hint as it sent it (a command or a sentence, such as "configure
- * embed.backend and run 'siftd embed'"), or, when it sent none, `run` and the
+ * embed.backend and run 'siftd rebuild'"), or, when it sent none, `run` and the
  * command.
  */
 export function sayOf(status: string, hint: string): { said: string; run: string } {
@@ -39,7 +39,7 @@ export function sayOf(status: string, hint: string): { said: string; run: string
     case 'empty': why = 'The index holds nothing yet:'; break;
     default: why = 'Nothing is surveyed:';
   }
-  return hint.trim() !== '' ? { said: why, run: hint } : { said: `${why} run`, run: 'siftd embed' };
+  return hint.trim() !== '' ? { said: why, run: hint } : { said: `${why} run`, run: 'siftd rebuild' };
 }
 
 function placesOn(stack: string, draft: string, survey: string): Set<number> {
@@ -137,7 +137,7 @@ function grainsIn(a: AtlasData, t: Targets | undefined, corpus: readonly Convers
     const i = of![p]!, c = corpus?.[i];
     if (!c || c.id !== a.ids[p]) continue;
     const st = steps![i]!, s = st === UNPRICED ? 1 : st;
-    grains.push({ id: c.id, title: sheetTitleOf(c), cost, x: a.x[p]!, y: a.y[p]!, r: SQUARE_HALF[s]! * growOf(z) });
+    grains.push({ id: c.id, title: calledOf(c), cost, x: a.x[p]!, y: a.y[p]!, r: SQUARE_HALF[s]! * growOf(z) });
   }
   const walk = [...cand.map((c) => c.p), ...unpriced].slice(0, 200).map((p) => a.ids[p]!);
   return { grains, inView, most, mostN, walk };
@@ -195,9 +195,6 @@ export function namesFor(a: AtlasData, s: Survey, w: number, h: number, v: View,
   if (namedKept.length > NAMED_KEPT) namedKept.shift();
   return named.names;
 }
-
-const sheetTitleOf = (c: Conversation): string => (c.kin === 'subagent' && c.agentNote !== '' ? c.agentNote : titleOf(c));
-const titleOf = (c: Conversation): string => (c.opening !== '' ? c.opening.slice(0, 160) : c.agent !== '' ? `${c.agent} · ${c.name}` : c.name);
 
 const NO_CLAIM: AtlasView['claim'] = { ...NO_PAPERS, labs: [] };
 
@@ -414,14 +411,13 @@ export function sheetView(a: AtlasData, t: Targets | undefined, corpus: readonly
   };
 }
 
-let known: readonly Conversation[] | null = null;
-
 export const atlasView: Sources['atlasView'] = (args) => {
   const [fieldSeq, w, h, vx, vy, vz, claim, stack, draft, attend, ahead] = args as unknown as [number, number, number, number, number, number, string, string, string, number | undefined, number | undefined];
-  if (!known) void loadCorpus().then((all) => { known = all; });
+  const known = corpusNow();
+  if (!known) void loadCorpus().catch(() => {});
   const a = latestAtlas();
   if (a.seq > 0 && a.status !== 'building') return sheetView(a, targetsFor(fieldSeq), known, w, h, vx, vy, vz, claim, stack, draft, attend ?? -1, ahead ?? attend ?? -1);
-  return loadAtlas().then((b) => sheetView(b, targetsFor(fieldSeq), known, w, h, vx, vy, vz, claim, stack, draft, attend ?? -1, ahead ?? attend ?? -1));
+  return loadAtlas().then((b) => sheetView(b, targetsFor(fieldSeq), corpusNow(), w, h, vx, vy, vz, claim, stack, draft, attend ?? -1, ahead ?? attend ?? -1));
 };
 
 
@@ -483,9 +479,8 @@ function lensOf(args: unknown[], all: readonly Conversation[]): Lens {
   const near = key !== '' || Math.hypot(gx - px!, gy - py!) <= Math.max(ON_GRAIN, drawnHalf(t, of, p, z, false) + 3);
   if (card.seq !== a.seq || card.p !== p || lensCard(a.seq, p) === null) {
     const kids = kinOf(all).get(c.id)?.length ?? 0;
-    const said = titleOf(c);
     const fitted = fitCard({
-      title: (titled(said) ? said : c.name).slice(0, 120),
+      title: calledOf(c).slice(0, 120),
       via: c.harness === 'unknown' ? '' : harnessName(c.harness),
       model: c.model === 'unknown' ? '' : c.model,
       workspace: c.name,
@@ -519,7 +514,8 @@ function lensOf(args: unknown[], all: readonly Conversation[]): Lens {
 
 export const atlasLens: Sources['atlasLens'] = (args) => {
   const list = args as unknown as unknown[];
-  return known ? lensOf(list, known) : loadCorpus().then((all) => { known = all; return lensOf(list, all); });
+  const all = corpusNow();
+  return all ? lensOf(list, all) : loadCorpus().then((all) => lensOf(list, all));
 };
 
 export const atlasProbe: Sources['atlasProbe'] = () => {

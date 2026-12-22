@@ -1,13 +1,13 @@
 """Static host for a prebuilt web UI (``siftd serve --ui DIR``).
 
 DIR is the output of the Exact app under ``ui/`` (``./dev ui`` builds it). It
-is served at ``/`` in place of the built-in htmx shell, by the rule the build
+is served at ``/`` beside the API, by the rule the build
 itself states for any static host: the file at the request path; else, for a
 path one of ``routes.json``'s routes matches, ``shell.html`` with 200; else
 404, with ``shell.html`` as the body for a browser navigation so the client
 draws its own not-found page.
 
-The handlers are ``no_auth`` like the htmx shell: they serve only build
+The handlers are ``no_auth``: they serve only build
 artifacts, never data, so a signed-out browser can still load the page that
 signs it in. Everything they read is confined to DIR.
 """
@@ -41,7 +41,9 @@ _MEDIA_TYPES = {
 
 # The build fingerprints its chunks (``fragment-CCJ2nEXq.js``); those names
 # never change content. Everything else (app.js, style.css, shell.html) keeps
-# its name across builds and must be revalidated.
+# its name across builds and must be revalidated: its ETag is the file's own
+# state, so a reload of an unchanged build reads nothing and the browser keeps
+# what it compiled.
 _FINGERPRINTED = re.compile(r"-[A-Za-z0-9_-]{8}\.[a-z0-9]+$")
 
 
@@ -80,16 +82,20 @@ def create_ui_handlers(ui_dir: Path) -> list[Any]:
     if not shell.is_file():
         raise ValueError(f"--ui {ui_dir} is not a built web UI (no shell.html); build it with ./dev ui")
 
-    def _file_response(path: Path) -> Response:
+    def _file_response(request: Request, path: Path) -> Response:
         media_type = _MEDIA_TYPES.get(path.suffix.lower()) or (
             mimetypes.guess_type(path.name)[0] or "application/octet-stream"
         )
-        cache = "public, max-age=31536000, immutable" if _FINGERPRINTED.search(path.name) else "no-cache"
-        return Response(
-            content=path.read_bytes(),
-            media_type=media_type,
-            headers={"Cache-Control": cache},
-        )
+        if _FINGERPRINTED.search(path.name):
+            headers = {"Cache-Control": "public, max-age=31536000, immutable"}
+        else:
+            state = path.stat()  # Before the read: a build that lands between them is named by the older state.
+            # Weak: the same file goes out plain or gzipped under one name.
+            tag = f'W/"{state.st_mtime_ns:x}-{state.st_size:x}"'
+            headers = {"Cache-Control": "no-cache", "ETag": tag}
+            if tag in (held.strip() for held in request.headers.get("if-none-match", "").split(",")):
+                return Response(content=None, status_code=304, headers=headers)
+        return Response(content=path.read_bytes(), media_type=media_type, headers=headers)
 
     def _serve(request: Request) -> Response:
         url_path = request.url.path
@@ -97,15 +103,18 @@ def create_ui_handlers(ui_dir: Path) -> list[Any]:
         if rel and not any(part.startswith(".") for part in rel.split("/")):
             candidate = (root / rel).resolve()
             if candidate.is_relative_to(root) and candidate.is_file():
-                return _file_response(candidate)
+                return _file_response(request, candidate)
 
         if any(m.match(url_path) for m in _route_matchers(root / "routes.json")):
-            return _file_response(shell)
+            return _file_response(request, shell)
 
         if _wants_html(request) and not url_path.startswith("/api/"):
-            body = _file_response(shell)
-            body.status_code = 404
-            return body
+            return Response(
+                content=shell.read_bytes(),
+                media_type="text/html",
+                status_code=404,
+                headers={"Cache-Control": "no-cache"},
+            )
         return Response(content={"error": "not found"}, status_code=404)
 
     @get("/", opt={"no_auth": True}, sync_to_thread=True, include_in_schema=False)

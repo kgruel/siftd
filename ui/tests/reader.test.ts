@@ -1,6 +1,10 @@
 import { expect, test } from 'bun:test';
 import { makeReader, took, inputText, outputText, type Deps } from '../lib/reader';
 import { Refusal } from '../lib/corpus';
+import type { Moment, Sought } from '../lib/search';
+import { conv } from './fixtures';
+
+const NOTHING: Sought = { moments: [], words: [], best: -1, all: true, near: false };
 
 const rich = (n: number, from: number) => Array.from({ length: n }, (_, i) => ({
   timestamp: '2026-11-20T10:00:00Z', prompt: `Prompt ${from + i}`,
@@ -54,10 +58,12 @@ function setup(total = 8, over: Partial<Deps> = {}) {
       } as any;
     },
     async findConversation(id: string) {
-      return id === 'c1' ? { id, workspace: 'siftd', name: '', model: 'claude-fable-5-2', vendor: 'anthropic', harness: 'claude_code', opening: '', ore: 'ore.clay', at: 0, turns: 1, tokens: 1, cost: 1, tags: ['review'] } : undefined;
+      return id === 'c1' ? { id, workspace: '/w/siftd', name: 'siftd', model: 'claude-fable-5-2', vendor: 'anthropic', harness: 'claude_code', title: '', stem: '', ore: 'ore.clay', at: 0, turns: 1, tokens: 1, cost: 1, tags: ['review'] } : undefined;
     },
     setTags: (id, tags) => { written.push([id, tags]); },
     oreOf: (v) => `ore.${v}`,
+    soughtIn: async () => NOTHING,
+    passageIn: async () => NOTHING,
     ...over,
   };
   return { reader: makeReader(deps), log, written, posts };
@@ -65,8 +71,8 @@ function setup(total = 8, over: Partial<Deps> = {}) {
 
 test('without call layers the plain narrative is fetched once per conversation', async () => {
   const { reader, log } = setup();
-  const a = await reader.transcript(['c1', '', 8, 0, 0]);
-  await reader.transcript(['c1', 'thought', 8, 0, 0]);
+  const a = await reader.transcript(['c1', '', 0, 8, 0, '', '', '', 0]);
+  await reader.transcript(['c1', 'thought', 0, 8, 0, '', '', '', 0]);
   expect(log).toEqual(['/api/v1/conversations/c1?include_thinking=true&visible=metrics']);
   expect(a.via).toBe('claude_code');
   expect(a.viaName).toBe('Claude Code');
@@ -77,7 +83,7 @@ test('without call layers the plain narrative is fetched once per conversation',
 
 test('a call layer fetches rich blocks of six turns that cover what is shown, once each', async () => {
   const { reader, log } = setup(8);
-  const t = await reader.transcript(['c1', 'calls', 2, 0, 0]);
+  const t = await reader.transcript(['c1', 'calls', 0, 2, 0, '', '', '', 0]);
   expect(log).toEqual([
     '/api/v1/conversations/c1?include_thinking=true&visible=metrics',
     '/api/v1/conversations/c1?include_thinking=true&include_tool_content=true&anchor=at_turn&anchor_value=0&window_start=0&window_end=5',
@@ -85,29 +91,29 @@ test('a call layer fetches rich blocks of six turns that cover what is shown, on
   expect(t.turns).toHaveLength(2);
   expect(t.turns[0]!.events[0]).toMatchObject({ kind: 'call', name: 'shell.execute', body: 'echo 0', count: 1, callId: 'K0' });
   expect(t.turns[1]!.events[0]).toMatchObject({ failed: 1 });
-  await reader.transcript(['c1', 'ran', 7, 0, 0]);
+  await reader.transcript(['c1', 'ran', 0, 7, 0, '', '', '', 0]);
   expect(log).toHaveLength(3);
   expect(log[2]).toContain('anchor_value=6&window_start=0&window_end=1');
-  await reader.transcript(['c1', 'failed', 8, 0, 0]);
+  await reader.transcript(['c1', 'failed', 0, 8, 0, '', '', '', 0]);
   expect(log).toHaveLength(3);
 });
 
 test('turns outside the fetched blocks keep the plain narrative', async () => {
   const { reader } = setup(8);
-  const t = await reader.transcript(['c1', 'calls', 3, 0, 0]);
+  const t = await reader.transcript(['c1', 'calls', 0, 3, 0, '', '', '', 0]);
   expect(t.turns.map((turn) => turn.prompt)).toEqual(['Prompt 0', 'Prompt 1', 'Prompt 2']);
   expect(t.total).toBe(8);
   expect(t.beds.map((bed) => bed.calls)).toEqual([1, 1, 1, 1, 1, 1, 2, 2]);
-  const all = await setup(8).reader.transcript(['c1', 'calls', 0, 0, 0]);
+  const all = await setup(8).reader.transcript(['c1', 'calls', 0, 0, 0, '', '', '', 0]);
   expect(all.turns).toHaveLength(0);
 });
 
 test('a failed base fetch throws and is not cached; a corpus miss still answers', async () => {
   const { reader, log } = setup();
-  await expect(reader.transcript(['nope', '', 5, 0, 0])).rejects.toThrow('404');
-  await expect(reader.transcript(['nope', '', 5, 0, 0])).rejects.toThrow('404');
+  await expect(reader.transcript(['nope', '', 0, 5, 0, '', '', '', 0])).rejects.toThrow('404');
+  await expect(reader.transcript(['nope', '', 0, 5, 0, '', '', '', 0])).rejects.toThrow('404');
   expect(log).toHaveLength(2);
-  const t = await reader.transcript(['c9', '', 5, 0, 0]);
+  const t = await reader.transcript(['c9', '', 0, 5, 0, '', '', '', 0]);
   expect(t.via).toBe('unknown');
   expect(t.by).toBe('anthropic');
   expect(t.ore).toBe('ore.anthropic');
@@ -115,14 +121,14 @@ test('a failed base fetch throws and is not cached; a corpus miss still answers'
 
 test('callDetail answers from remembered calls, else from the events route', async () => {
   const { reader, log } = setup();
-  await reader.transcript(['c1', 'calls', 2, 0, 0]);
+  await reader.transcript(['c1', 'calls', 0, 2, 0, '', '', '', 0]);
   const n = log.length;
-  const mem = await reader.callDetail(['K1']);
+  const mem = await reader.callDetail(['K1', '', false]);
   expect(log).toHaveLength(n);
-  expect(mem).toEqual({ id: 'K1', name: 'shell.execute', status: 'error', input: 'echo 1', output: 'out 1', took: '', cut: 0 });
-  const ev = await reader.callDetail(['E1']);
-  expect(ev).toEqual({ id: 'E1', name: 'shell.execute', status: 'success', input: 'ls', output: 'a\nb', took: '2.4 s', cut: 0 });
-  await expect(reader.callDetail(['zzz'])).rejects.toThrow('404');
+  expect(mem).toEqual({ id: 'K1', name: 'shell.execute', status: 'error', input: 'echo 1', output: 'out 1', took: '', skipped: 0, cut: 0, file: '', agent: '' });
+  const ev = await reader.callDetail(['E1', '', false]);
+  expect(ev).toEqual({ id: 'E1', name: 'shell.execute', status: 'success', input: 'ls', output: 'a\nb', took: '2.4 s', skipped: 0, cut: 0, file: '', agent: '' });
+  await expect(reader.callDetail(['zzz', '', false])).rejects.toThrow('404');
 });
 
 test('call text helpers', () => {
@@ -132,7 +138,6 @@ test('call text helpers', () => {
   expect(took('2026-11-20T10:00:00Z', '')).toBe('');
   expect(inputText('{"file_path":"a","n":1}')).toBe('file_path: a\nn: 1');
   expect(inputText('raw words')).toBe('raw words');
-  expect(inputText(JSON.stringify({ command: 'x'.repeat(5000) }))).toHaveLength(4000);
   expect(outputText('{"content":[{"type":"text","text":"a"},{"type":"text","text":"b"}]}', undefined)).toBe('a\nb');
   expect(outputText('{"k":1}', { stdout: 'o', stderr: 'e' })).toBe('o\ne');
   expect(outputText('{"k":1}', undefined)).toBe('k: 1');
@@ -212,7 +217,7 @@ test('callDetail answers codex-shaped calls as text, and counts what it cut', as
   const raw = 'text(await tools.exec_command({cmd:"ls"}))';
   const result = JSON.stringify({ output: [{ type: 'input_text', text: 'y'.repeat(4000) }, { type: 'input_text', text: 'z'.repeat(2500) }] });
   const { reader } = setup(8, { getJson: async () => ({ timestamp: '2026-11-20T10:00:00Z', tool_call: { tool_name: 'shell.execute', status: 'success', input: JSON.stringify({ raw }), result, attributes: { completed_at: '2026-11-20T10:00:00.340Z' } } }) as any });
-  const c = await reader.callDetail(['E']);
+  const c = await reader.callDetail(['E', '', false]);
   expect(c.input).toBe(raw);
   expect(c.output).toHaveLength(6000);
   expect(c.output.startsWith('y'.repeat(4000) + '\n')).toBe(true);
@@ -223,23 +228,84 @@ test('callDetail answers codex-shaped calls as text, and counts what it cut', as
 test('long output is cut and counted', async () => {
   const big = JSON.stringify({ content: 'z'.repeat(6500) });
   const { reader } = setup(8, { getJson: async () => ({ timestamp: '', tool_call: { tool_name: 't', status: 'success', input: '{}', result: big, attributes: {} } }) as any });
-  const c = await reader.callDetail(['E']);
+  const c = await reader.callDetail(['E', '', false]);
   expect(c.output).toHaveLength(6000);
   expect(c.cut).toBe(500);
   expect(c.input).toBe('');
 });
 
+test('a long output is shown around the word that was found in it, and what is left out on either side is counted', async () => {
+  const lines = Array.from({ length: 2000 }, (_, i) => (i === 1500 ? 'the Sluice gate is here' : `line ${i}`)).join('\n');
+  const { reader } = setup(8, { getJson: async () => ({ timestamp: '', tool_call: { tool_name: 't', status: 'success', input: '{}', result: JSON.stringify({ content: lines }), attributes: {} } }) as any });
+  const c = await reader.callDetail(['E', '["sluice gate"]', false]);
+  expect(c.output).toContain('the Sluice gate is here');
+  expect(lines.slice(c.skipped, c.skipped + c.output.length)).toBe(c.output);
+  expect([c.skipped > 0, c.skipped + c.output.length + c.cut]).toEqual([true, lines.length]);
+  expect((await reader.callDetail(['E', '["absent"]', false])).skipped).toBe(0);
+});
+
+const moment = (turn: number, kind: Moment['kind'], event = `K${turn}`): Moment => ({ event, turn, kind, ordinal: turn });
+/** A conversation of twenty turns, opened from a sift whose words are in the calls of turns 3 and 9; the row shows turn 9. */
+const opened = (all: Promise<Sought>) => setup(20, {
+  passageIn: async () => ({ ...NOTHING, moments: [moment(9, 'call')], words: ['echo'], best: 0, all: false }),
+  soughtIn: () => all,
+});
+const EVERY: Sought = { moments: [moment(3, 'call'), moment(9, 'call')], words: ['echo'], best: 1, all: true, near: false };
+
+test('a conversation opens at the match its row shows without waiting for the others, and does not move when they come', async () => {
+  let tell = (_: Sought) => {};
+  const { reader } = opened(new Promise((ok) => { tell = ok; }));
+  const first = await reader.transcript(['c1', '', 0, 6, 0, 'echo', '', '', 0]);
+  expect([first.matches[first.matchAt], first.matchSaid]).toEqual([{ key: 'K9 call', turn: 9, call: 'K9' }, 'match']);
+  tell(EVERY);
+  const { key } = await reader.sought(['c1', 'echo']);
+  const then = await reader.transcript(['c1', '', 0, 6, 0, 'echo', '', key, 0]);
+  expect([then.matches[then.matchAt]!.key, then.matchSaid]).toEqual(['K9 call', 'match 2 of 2']);
+  expect(then.turns.length).toBe(first.turns.length);
+});
+
+test('a match in a held-back call shows that call wherever it is, and the other folds say how many they hold and which is first', async () => {
+  const { reader } = opened(Promise.resolve(EVERY));
+  const at = async (match: string) => {
+    const t = await reader.transcript(['c1', '', 0, match === '-' ? 14 : 6, 0, 'echo', match, 'all', 0]);
+    return [3, 9].filter((i) => i < t.turns.length).map((i) => t.turns[i]!.events.filter((e) => e.kind !== 'said').map((e) => [e.kind, e.callId, e.moment, e.matches, e.match]));
+  };
+  const shown = (turn: number) => [['call', `K${turn}`, 'now', 0, '']], held = (turn: number) => [['fold', '', '', 1, `K${turn} call`]];
+  expect(await at('')).toEqual([held(3), shown(9)]);
+  expect(await at('K3 call')).toEqual([shown(3)]);
+  expect(await at('K9 call')).toEqual([held(3), shown(9)]);
+  expect(await at('-')).toEqual([held(3), held(9)]);
+});
+
+test('the head is known from the listing before any turn is fetched', async () => {
+  const { reader, log } = setup();
+  expect(await reader.cover(['c1', 0])).toMatchObject({ id: 'c1', title: 'siftd', workspace: 'siftd', via: 'claude_code', viaName: 'Claude Code', model: 'claude-fable-5-2', cost: '$1.00', total: 1 });
+  expect(log).toEqual([]);
+});
+
+test('a way up or down is offered only to a session the page can open: the one that sent this, the one a call sent', async () => {
+  const all = [conv({ id: 'p1' }), conv({ id: 'a1', parent: 'p1', kin: 'subagent' }), conv({ id: 'a2', parent: 'gone', kin: 'subagent' }), conv({ id: 'f1', parent: 'p1', kin: 'fork' })];
+  const calls = [['K0', 'a1'], ['K1', 'gone'], ['K2', undefined]].map(([id, agent]) => ({ type: 'tool_call', name: 'task.spawn', count: 1, status: 'success', input: '{}', result: '{}', tool_call_id: id, agent_id: agent }));
+  const { reader } = setup(1, {
+    findConversation: async (id) => all.find((c) => c.id === id),
+    getJson: async () => ({ conversation: { id: 'p1', workspace: '/w/siftd', turns: [{ timestamp: '2026-11-20T10:00:00Z', prompt: 'Go.', narrative: calls }] } }) as any,
+  });
+  expect(await Promise.all(all.map(async (c) => (await reader.cover([c.id, 0])).parent))).toEqual(['', 'p1', '', '']);
+  await reader.transcript(['p1', 'calls', 0, 1, 0, '', '', '', 0]);
+  expect(await Promise.all(['K0', 'K1', 'K2'].map(async (id) => (await reader.callDetail([id, ''])).agent))).toEqual(['a1', '', '']);
+});
+
 test('tag applies, removes and updates the caches', async () => {
   const { reader, written, posts } = setup();
-  await reader.transcript(['c1', '', 2, 0, 0]);
+  await reader.transcript(['c1', '', 0, 2, 0, '', '', '', 0]);
   expect(await reader.tag(['c1', ' keep ', 'apply'])).toEqual({ ok: true, error: '' });
   expect(posts[0]).toEqual(['/api/v1/tag', { action: 'apply', tags: ['keep'], entity_type: 'conversation', entity_id: 'c1' }]);
   expect(written[0]).toEqual(['c1', ['review', 'keep']]);
-  expect((await reader.transcript(['c1', '', 2, 0, 0])).tags).toEqual(['review', 'keep']);
+  expect((await reader.transcript(['c1', '', 0, 2, 0, '', '', '', 0])).tags).toEqual(['review', 'keep']);
   expect(await reader.tag(['c1', 'review', 'remove'])).toEqual({ ok: true, error: '' });
   expect(posts[1]).toEqual(['/api/v1/tag', { action: 'remove', tags: ['review'], entity_type: 'conversation', entity_id: 'c1' }]);
   expect(written[1]).toEqual(['c1', ['keep']]);
-  expect((await reader.transcript(['c1', '', 2, 0, 0])).tags).toEqual(['keep']);
+  expect((await reader.transcript(['c1', '', 0, 2, 0, '', '', '', 0])).tags).toEqual(['keep']);
 });
 
 test('tag refusals are replies, never throws; empty names are not asked', async () => {
@@ -253,7 +319,7 @@ test('tag refusals are replies, never throws; empty names are not asked', async 
 
 test('a 403 on tagging says the sign-in may not tag, and changes no label', async () => {
   const { reader } = setup(8, { postJson: async () => { throw new Refusal('Insufficient scope for write operation', 403); } });
-  const before = (await reader.transcript(['c1', '', 6, 0, 0])).tags;
+  const before = (await reader.transcript(['c1', '', 0, 6, 0, '', '', '', 0])).tags;
   expect(await reader.tag(['c1', 'keep', 'apply'])).toEqual({ ok: false, error: 'This sign-in does not permit tagging.' });
-  expect((await reader.transcript(['c1', '', 6, 0, 0])).tags).toEqual(before);
+  expect((await reader.transcript(['c1', '', 0, 6, 0, '', '', '', 0])).tags).toEqual(before);
 });

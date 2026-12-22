@@ -131,7 +131,7 @@ group('the director\'s rulings', () => {
     expect(block(app, 'PanTally')).not.toContain('KeyLink');
     expect(block(app, 'PanHead')).not.toContain('KeyLink');
     const follow = app.slice(app.indexOf('  action follow(url: string)'), app.indexOf('  action openSelected'));
-    expect(follow).toMatch(/if reading\n\s+sel = sieve\.openAt/);
+    expect(follow).toMatch(/if reading\n\s+findPlace\(\)/);
   });
 
   test('a caption beside keys is never in the keys\' stamp: the strata bank has none, and via, by, or and the bar\'s hint are telemetry', () => {
@@ -142,7 +142,7 @@ group('the director\'s rulings', () => {
     expect(block(app, 'TrayFront')).toContain('text "held by" class=Stamp color="ink.soft"');
     expect(block(app, 'TrayFront')).toContain('text of class=Meta color="ink.soft"');
     expect(block(app, 'TrayFront')).not.toContain('kept.ink');
-    const hint = contractBlock(block(app, 'Well'), /^\s*if wide and /);
+    const hint = contractBlock(block(app, 'Well'), /^\s*if says and /);
     expect(hint).toContain('KeyName(');
     expect(hint).not.toContain('class=Stamp');
   });
@@ -163,7 +163,7 @@ group('the director\'s rulings', () => {
   test('the bar groups five- and six-digit counts, as does the data formatter', () => {
     expect(parts).toContain('fn grouped(n: number): string = n < 10000 ? `${n}` : n < 1000000 ? `${floor(n / 1000)},${n % 1000 < 10 ? "00" : n % 1000 < 100 ? "0" : ""}${n % 1000}` : `${n}`');
     expect(parts).toContain('fn plural(n: number, one: string, many: string): string = `${grouped(n)} ');
-    for (const at of ['text `of ${grouped(sieve.total)}`', 'text grouped(total) class=Fact', 'text grouped(s.count) class=Fact', 'text grouped(m.held)']) expect(app).toContain(at);
+    for (const at of ['`of ${grouped(sieve.total)}`', 'grouped(total) : "") class=Fact', 'text grouped(s.count) class=Fact', 'text grouped(m.held)']) expect(app).toContain(at);
     expect(app).not.toMatch(/text `\$\{(total|s\.count|m\.held|sieve\.kept)\}`/);
     expect([9999, 10000, 21094, 999999].map(groupCount)).toEqual(['9999', '10,000', '21,094', '999,999']);
   });
@@ -203,7 +203,7 @@ group('the chrome\'s material', () => {
   test('a nameplate is a riveted plate, pyrite while its tray is out; a draft\'s is dashed and has no rivets yet; the tray\'s front is under a pyrite rule', () => {
     expect(block(parts, 'Rivets').match(/width=2 height=2/g)?.length).toBe(4);
     expect(app).toContain('Rivets(tone=(tray == m.key ? "kept" : "ink.faint"))');
-    expect(app).toContain('border="1.5px dashed var(--kept.ink)" border-radius=2 aria-label="Add a mesh" testId="slot-plate"');
+    expect(app).toContain('border="1.5px dashed var(--kept.ink)" border-radius=2 aria-label="Add a mesh" testId=(m.slot ? "slot-plate" : `draft-${m.n}-plate`)');
     expect(block(app, 'TrayFront')).toContain('box-shadow="inset 3px 0 0 var(--kept)"');
     expect(block(app, 'TrayFront')).not.toContain('Rivets(');
   });
@@ -226,16 +226,10 @@ group('the chrome\'s material', () => {
 });
 
 group('the list\'s edges', () => {
-  test('"N more" is read to act, so it is ink.soft wherever the list ends (wide, the rail, a phone)', () => {
-    const more = [...app.matchAll(/button press=more[^\n]*testId="more"/g)].map((m) => m[0]);
-    expect(more.length).toBe(3);
-    for (const m of more) expect(m).toContain('class=Stamp color="ink.soft"');
-  });
-
   test('"Nothing got through." is the empty pan beside Syne wherever the list is empty, one construction', () => {
     const nothing = [...app.matchAll(/testId="nothing"\n(?:[^\n]*\n){4}/g)].map((m) => m[0].replace(/^ +/gm, ''));
-    expect(nothing.length).toBe(3);
-    expect(new Set(nothing).size).toBe(1);
+    expect(nothing.length).toBe(1);
+    expect(app.match(/^\s+Nothing\(/gm)?.length).toBe(3);
     expect(nothing[0]).toContain('PanMark(size=32, state="empty")');
     expect(nothing[0]).toContain('text "Nothing got through." class=Display');
   });
@@ -268,7 +262,7 @@ group('the bar', () => {
     expect(new Set(tabular).size).toBe(1);
     const em = tabular[0]! - 0.03;
     const comma = figureAdvances(font, 'tnum', ',')[0]! - 0.03;
-    const count = app.slice(app.indexOf('text grouped(sieve.kept) class=Display'), app.indexOf('testId="kept"'));
+    const count = app.slice(app.indexOf('grouped(sieve.kept)) class=Display'), app.indexOf('testId="kept"'));
     expect(count).toContain(`font-feature-settings="'kern' 0"`);
     expect(count).toContain('font-variant-numeric="tabular-nums"');
     expect(count).toContain('letter-spacing="-0.03em"');
@@ -285,8 +279,8 @@ group('the bar', () => {
     expect(app).toContain('animation=(still or strikes == 0 ? "none" : `${strikes % 2 == 0 ? "strike" : "strikeAgain"} 170ms');
     for (const k of ['strike', 'strikeAgain']) expect(app).toMatch(new RegExp(`keyframes ${k}\\n  35% translate="1px 1px" background-color="kept"`));
     for (const k of ['cool', 'coolAgain']) expect(app).toMatch(new RegExp(`keyframes ${k}\\n  from border-color="kept" background-color="kept.wash"`));
-    const stand = app.slice(app.indexOf('  action stand(written: string)'), app.indexOf('  action strike(key: string)'));
-    expect(stand.match(/strike\(token\)\n\s+setStack/g)?.length).toBe(2);
+    const stand = app.slice(app.indexOf('  action stand(tokens: string[])'), app.indexOf('  action strike(key: string)'));
+    expect(stand.match(/strike\(tokens\.join\("\|"\)\)\n\s+setStack/g)?.length).toBe(1);
     expect(app).toMatch(/strike\(key\.startsWith\("-"\) \? key\.slice\(1\) : `-\$\{key\}`\)\n\s+setStack/);
     expect(app).not.toMatch(/task \w+ when struck/);
     const follow = app.slice(app.indexOf('  action follow(url: string)'), app.indexOf('  action openSelected'));

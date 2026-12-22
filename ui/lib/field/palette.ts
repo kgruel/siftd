@@ -1,6 +1,6 @@
 // The field's colours, Day (concrete) and Night (the cyanotype bath). A draw cannot read a token (a canvas sees
 // only its own `currentColor`), so the tokens the field paints with are copied
-// here from app.tamber, and tests/field.test.ts holds the two equal.
+// here from app.tamber, and tests/field-paint.test.ts holds the two equal.
 
 /** The tokens the field draws with, in this order in LIGHT and DARK. */
 export const TOKENS = [
@@ -211,7 +211,7 @@ export interface Paint {
 
 /**
  * The aggregate the stage's concrete is cast with by Day (app.contract, the `texture` SVG's `fibre`): a slate
- * fibre whose alpha is the turbulence's x `gain` + `bias`, multiplied in at `opacity`. tests/stage.test.ts holds
+ * fibre whose alpha is the turbulence's x `gain` + `bias`, multiplied in at `opacity`. tests/field-paint.test.ts holds
  * these to the contract's filter.
  */
 export const AGGREGATE = { rgb: [0.07, 0.12, 0.18], gain: 1.25, bias: -0.1, opacity: 0.075 } as const;

@@ -1,18 +1,36 @@
+import { liveRoutes } from './server-live.ts';
 import { wave2 } from './server-wave2.ts';
+import { EVERY_VISIBLE, answerColumns } from './tools/columns.ts';
+import { filesFilter, namesLike } from './tools/standin-files.ts';
+import { lookInside, passageOf, placesOf, resumeOf, termsOf } from './tools/standin-search.ts';
 const PORT = Number(process.env.PORT ?? new URL(process.env.SIFTD_API ?? 'http://127.0.0.1:8793').port);
 
 interface Fixture {
-  id: string; harness: string; workspace: string; model: string; started_at: string; prompts: number; tokens: number; cost: number | null; tags: string[]; opening: string; reply: string;
+  id: string; harness: string; workspace: string; model: string; started_at: string; prompts: number; tokens: number; cost: number | null; tags: string[]; opening: string; reply: string; title?: string;
+  /** Its first prompt as the log has it, when that is not its opening: a harness's own come first. */
+  first?: string;
   parent?: string; agent_type?: string; agent_description?: string; branch?: string;
 }
+
+/** A command typed at the harness, and what it printed, as Claude Code logs them. */
+const EFFORT = `<command-name>/effort</command-name>\n            <command-message>effort</command-message>\n            <command-args>med</command-args>\n<local-command-stdout>Set the effort to \u001b[1mmedium\u001b[22m\n${['Low', 'Medium', 'High', 'The wick is trimmed at each'].map((l, i) => `  ${i + 1}. ${l}`).join('\n')}</local-command-stdout>`;
 
 const CORPUS: Fixture[] = [
   { id: '01A', harness: 'claude_code', workspace: '/home/ada/code/siftd', model: 'claude-fable-5-2', started_at: '2026-11-20T10:00:00Z', prompts: 3, tokens: 12_000_000, cost: 9.5, tags: ['review'], branch: 'main', opening: 'Review the sqlite migration before we merge it.', reply: 'The **sqlite** migration is safe to merge. I checked `schema.sql` and the backup path.' },
   { id: '01B', harness: 'codex_cli', workspace: '/home/ada/code/siftd', model: 'gpt-6.2-astra', started_at: '2026-11-19T09:00:00Z', prompts: 1, tokens: 800_000, cost: 0.4, tags: [], parent: '01A', agent_type: 'Explore', agent_description: 'Survey the adapters', opening: 'Rename the adapter interface.', reply: 'Renamed across four adapters.' },
-  { id: '01C', harness: 'claude_code', workspace: '/home/ada/code/portal', model: 'claude-opus-5-5', started_at: '2026-11-18T09:00:00Z', prompts: 5, tokens: 30_000_000, cost: 22, tags: [], branch: 'feat/reading-room', opening: 'Draw the reading room for the portal.', reply: 'Here is the reading room, with a lamp.' },
+  { id: '01C', harness: 'claude_code', workspace: '/home/ada/code/portal', model: 'claude-opus-5-5', started_at: '2026-11-18T09:00:00Z', prompts: 5, tokens: 30_000_000, cost: 22, tags: [], branch: 'feat/reading-room', opening: 'Draw the reading room for the portal.', first: EFFORT, reply: 'Here is the reading room, with a lamp.' },
   { id: '01D', harness: 'antigravity_cli', workspace: '/home/ada/code/portal', model: 'gemini-4-neon', started_at: '2026-11-17T09:00:00Z', prompts: 2, tokens: 400_000, cost: null, tags: [], opening: 'Does the sqlite cache survive a restart?', reply: 'Yes: the sqlite cache is on disk.' },
   { id: '01E', harness: 'codex_cli', workspace: '/home/ada/code/archive', model: 'gpt-6.2-astra', started_at: '2026-11-16T09:00:00Z', prompts: 0, tokens: 90_000, cost: 0.1, tags: [], opening: '', reply: 'Indexed nothing new.' },
 ];
+
+/** 01A as a session of a bigger swarm (`/__kin`): two more agents of its own, one with failed calls; and what its last turn then does and says. */
+const KIN: Fixture[] = [
+  { id: 'K01', harness: 'claude_code', workspace: '/home/ada/code/siftd', model: 'claude-opus-5-5', started_at: '2026-11-20T10:05:00Z', prompts: 1, tokens: 2_000_000, cost: 3, tags: [], parent: '01A', agent_type: 'workflow-subagent', agent_description: 'find:docs', opening: 'You are one of a survey. Read every page of the docs and say what is stale.', reply: 'Two pages are stale.' },
+  { id: 'K02', harness: 'claude_code', workspace: '/home/ada/code/siftd', model: 'claude-opus-5-5', started_at: '2026-11-20T12:10:00Z', prompts: 1, tokens: 1_000_000, cost: 5, tags: [], parent: '01A', agent_type: 'workflow-subagent', agent_description: 'critic', opening: 'You are one of a survey. Read what the others found and say what is wrong with it.', reply: 'One finding does not stand.\n\n| page | what is said of it |\n|---|---|\n| `guide.md` | stale |\n| index.md | **sound**, whatever K01 says |\n\nThe rest does.' },
+];
+/** Any number more of them, each begun a second after the last. */
+const more = (n: number): Fixture[] => Array.from({ length: n }, (_, i) => ({ ...KIN[1]!, id: `K${100 + i}`, started_at: new Date(Date.parse(KIN[1]!.started_at) + 1000 * (i + 1)).toISOString(), agent_description: `verify:${i + 1}`, cost: 0.01 }));
+let sent: Fixture[] = [];
 
 let EXTRA: Fixture[] = [];
 const MODELS: [string, string][] = [['claude_code', 'claude-opus-5-5'], ['claude_code', 'claude-opus-5-5'], ['codex_cli', 'gpt-6.2-astra'], ['antigravity_cli', 'gemini-4-neon'], ['codex_cli', 'gpt-6.2-astra']];
@@ -28,9 +46,13 @@ function extras(n: number): Fixture[] {
     };
   });
 }
+/** `n` conversations a machine launched one after another, five minutes apart, with the same words but for the last. */
+const batch = (n: number): Fixture[] => Array.from({ length: n }, (_, i) => ({
+  id: `R${String(i).padStart(2, '0')}`, harness: 'claude_code', workspace: '/home/ada/code/lab', model: 'claude-opus-5-5', started_at: new Date(Date.parse('2026-11-21T10:00:00Z') + i * 300_000).toISOString().replace('.000Z', 'Z'),
+  prompts: 1, tokens: 40_000, cost: 0.2, tags: [], opening: `Read the assignment for this shard and answer it in JSON, one object a line: ${i}`, reply: 'Answered.',
+}));
 
-
-interface Call { id: string; name: string; status: string; input: object; result: object; stdout?: string }
+interface Call { id: string; name: string; status: string; input: object; result: object; stdout?: string; agent?: string }
 interface Turn { prompt: string | null; thinking: string; calls: Call[]; text: string }
 
 const TURNS: Record<string, number> = { '01A': 3, '01C': 2 };
@@ -51,13 +73,17 @@ function turnsOf(c: Fixture): Turn[] {
       call(0, 'shell.execute', { command: 'pytest tests/test_migration.py' }, 'FAILED tests/test_migration.py::test_backup', 'error'),
       call(1, 'search.grep', { pattern: 'backup_path', path: 'src' }, 'src/migrate.py:12: backup_path'),
     ];
-    else if (c.id === '01A' && t === 2) calls = [call(0, 'file.edit', { file_path: 'src/migrate.py', old_string: 'a', new_string: 'b' }, 'edited')];
+    else if (c.id === '01A' && t === 2) calls = [
+      call(0, 'file.edit', { file_path: 'src/migrate.py', old_string: 'a', new_string: 'b' }, 'edited'),
+      ...(sent.length > 0 ? [{ ...call(1, 'task.spawn', { description: 'critic' }, 'agentId: K02'), agent: 'K02' }, call(2, 'task.spawn', { description: 'Sweep the attic' }, 'Swept.')] : []),
+    ];
     else if (c.id === '01C') calls = [
       call(0, 'file.read', { file_path: 'room.svg' }, '<svg/>'),
       call(1, 'file.read', { file_path: 'lamp.svg' }, '<svg/>'),
     ];
+    if (c.id === 'K01') calls = calls.map((k, i) => (i < 2 ? { ...k, status: 'error' } : k));
     return {
-      prompt: t === 0 ? c.opening || null : `Follow-up question ${t + 1}.`,
+      prompt: t === 0 ? c.first ?? (c.opening || null) : `Follow-up question ${t + 1}.`,
       thinking: c.id === '01A' && t === 0 ? 'The migration touches the backup path; check it first.' : '',
       calls,
       text: t === 0 ? c.reply : `Follow-up ${t + 1} answered.`,
@@ -72,7 +98,7 @@ function narrativeOf(c: Fixture, turn: Turn, t: number, thinking: boolean, conte
   const block = (type: string, body: object) => out.push({ type, ...body, event_id: `${c.id}R${t}`, block_id: `${c.id}B${t}-${out.length}` });
   if (thinking && turn.thinking) block('thinking', { content: turn.thinking });
   if (content) {
-    for (const k of turn.calls) block('tool_call', { name: k.name, count: 1, status: k.status, input: JSON.stringify(k.input), result: JSON.stringify(k.result), tool_call_id: k.id });
+    for (const k of turn.calls) block('tool_call', { name: k.name, count: 1, status: k.status, input: JSON.stringify(k.input), result: JSON.stringify(k.result), tool_call_id: k.id, ...(k.agent ? { agent_id: k.agent } : {}) });
   } else {
     for (let i = 0; i < turn.calls.length;) {
       let j = i;
@@ -103,11 +129,10 @@ const CORS = {
   'access-control-allow-origin': '*',
   'access-control-allow-headers': 'content-type',
   'access-control-allow-methods': 'GET, POST, OPTIONS',
+  'access-control-expose-headers': 'content-disposition',
 };
 const send = (body: unknown, status = 200) => Response.json(body, { status, headers: CORS });
-const termsOf = (search: string) => [...search.matchAll(/"([^"]+)"/g)].map((m) => m[1]!.toLowerCase());
-const mentions = (c: Fixture, terms: string[]) =>
-  terms.every((term) => `${c.opening} ${c.reply}`.toLowerCase().split(/[^a-z0-9]+/).some((word) => word.startsWith(term)));
+const places = (c: Fixture) => placesOf(turnsOf(c).map((turn, t) => turnJson(c, turn, t, true, true)));
 const find = (id: string) => CORPUS.find((x) => x.id === id) ?? (id.length >= 2 ? CORPUS.find((x) => x.id.startsWith(id)) : undefined);
 
 const shellTag = (command: string) => (/^(git)\b/.test(command) ? 'shell:vcs' : /^pytest|^bun test/.test(command) ? 'shell:test' : /^sqlite3/.test(command) ? 'shell:db' : /^ls|^cat/.test(command) ? 'shell:file' : 'shell:shell');
@@ -137,12 +162,15 @@ function economyOf(c: Fixture) {
 
 const endedAt = (c: Fixture) => new Date(Date.parse(c.started_at) + (Math.max(1, c.prompts) * 40 + 7) * 60_000).toISOString().replace('.000Z', 'Z');
 
+/** What its harness called it, else how it opens, else the task it was given. */
+const titleOf = (c: Fixture) => c.title ?? (c.opening || c.agent_description || '');
+
 const summary = (c: Fixture, visible: string[]) => {
   const tools = visible.includes('timing') ? toolFacts(c) : null;
   return {
     id: c.id, workspace: c.workspace, model: c.model, started_at: c.started_at, prompts: c.prompts, responses: 1,
     tokens: c.tokens, cost: c.cost, tags: c.tags,
-    ...(visible.includes('opening') ? (c.opening ? { opening: c.opening } : { preamble: true }) : {}),
+    ...(visible.includes('opening') ? { ...(c.opening ? { opening: c.opening } : { preamble: true }), title: titleOf(c) } : {}),
     ...(visible.includes('harness') ? { harness: c.harness } : {}),
     ...(visible.includes('lineage') && c.parent ? {
       parent_id: c.parent, links: [{ kind: 'subagent', parent_id: c.parent }],
@@ -169,12 +197,17 @@ function detail(c: Fixture, q: URLSearchParams) {
   }
   const input = Math.round(c.tokens * 0.9);
   return send({ conversation: {
-    id: c.id, workspace: c.workspace, model: c.model, started_at: c.started_at, tags: c.tags,
+    id: c.id, title: titleOf(c), workspace: c.workspace, model: c.model, started_at: c.started_at, tags: c.tags, ...resumeOf(c, c.parent !== undefined),
     total_tokens: c.tokens, total_input_tokens: input, total_output_tokens: c.tokens - input, cost: c.cost,
     token_coverage: { responses: 1, with_input: 1, with_output: 1, with_tokens: 1 },
     turns: turns.map(({ t, turn }) => turnJson(c, turn, t, thinking, content)),
   } });
 }
+
+/** A conversation as a file, named as siftd names it. */
+const markdownOf = (c: Fixture) => new Response(`# ${titleOf(c)}\n`, { headers: {
+  ...CORS, 'content-type': 'text/markdown; charset=utf-8', 'content-disposition': `attachment; filename*=UTF-8''${encodeURIComponent(`${c.started_at.slice(0, 10)} ${titleOf(c)}.md`)}`,
+} });
 
 function event(id: string) {
   for (const c of CORPUS) {
@@ -285,15 +318,38 @@ function workspaceDetail(id: string) {
   });
 }
 
+const FAULTS = { list: '', search: '', file: '' };
+const HELD: (() => void)[] = [];
+const released = () => new Promise<void>((go) => { HELD.push(go); });
+
 const W2 = wave2({ all: () => [...CORPUS, ...EXTRA], find: (id) => find(id) ?? EXTRA.find((x) => x.id === id), turnsOf, stamp, send });
 
-Bun.serve({ hostname: '127.0.0.1', port: PORT, routes: {
+// An answer held back (`/__fault`) stays held: Bun drops one after 10 s by default, less than a journey takes on a busy machine.
+Bun.serve({ hostname: '127.0.0.1', port: PORT, idleTimeout: 255, routes: {
   ...W2.routes,
+  ...liveRoutes(send),
   '/api/v1/health': () => send({ status: 'ok' }),
-  '/api/v1/conversations': (req) => {
-    const q = new URL(req.url).searchParams;
-    const visible = (q.get('visible') ?? '').split(',').map((s) => s.trim());
-    return send({ conversations: [...CORPUS, ...EXTRA].filter((c) => mentions(c, termsOf(q.get('search') ?? ''))).map((c) => summary(c, visible)) });
+  '/api/v1/conversations': async (req) => {
+    const q = new URL(req.url).searchParams, terms = termsOf(q.get('search') ?? ''), all = [...CORPUS, ...EXTRA], one = (id: string) => all.find((c) => c.id === id)!;
+    const fault = q.has('search') || q.has('file') || q.has('wrote') ? FAULTS.search : q.get('shape') === 'columns' ? FAULTS.list : '';
+    if (fault === 'fail') return send({ error: 'the stand-in was told to fail' }, 500);
+    if (fault === 'hold') await released();
+    // What a siftd from before the columns answers: it knows no `shape`, so it sends rows.
+    if (fault === 'rows') return send({ conversations: CORPUS.map((c) => summary(c, [])) });
+    const files = filesFilter(q, (id) => W2.touchesOf(one(id)), (id) => W2.recorded(one(id)));
+    if (files) return send({ conversations: all.filter((c) => files.keeps(c.id)).map((c) => files.row(c.id)) });
+    const found = all.filter((c) => terms.length === 0 || passageOf(places(c), terms));
+    if (q.get('shape') !== 'columns') return send({ conversations: found.map((c) => summary(c, (q.get('visible') ?? '').split(',').map((s) => s.trim()))) });
+    const rows = found.map((c) => summary(c, EVERY_VISIBLE));
+    return answerColumns(req, Bun.hash(JSON.stringify(rows)).toString(36), () => rows, CORS);
+  },
+  // The list, or a search (by words, a meaning or a file): held back until told otherwise ("hold"), refused ("fail"), answered as an older siftd does ("rows", the list alone), or answered (""). A conversation as a file ("file"): refused, or answered.
+  '/__fault': async (req) => {
+    if (req.method !== 'POST') return send({ error: 'method not allowed' }, 405);
+    const body: any = await req.json().catch(() => undefined);
+    for (const of of ['list', 'search', 'file'] as const) if (body?.[of] !== undefined) FAULTS[of] = body[of];
+    for (const go of HELD.splice(0)) go();
+    return send(FAULTS);
   },
   '/__fixture': async (req) => {
     if (req.method === 'OPTIONS') return new Response(null, { status: 204, headers: CORS });
@@ -301,7 +357,7 @@ Bun.serve({ hostname: '127.0.0.1', port: PORT, routes: {
     const body: any = await req.json().catch(() => undefined);
     const n = Number(body?.n);
     if (!Number.isInteger(n) || n < 0 || n > 5000) return send({ error: 'n must be a whole number from 0 to 5000' }, 400);
-    EXTRA = extras(n);
+    EXTRA = [...extras(n), ...batch(Number(body?.run ?? 0))];
     return send({ extra: EXTRA.length });
   },
   '/__long': async (req) => {
@@ -311,8 +367,18 @@ Bun.serve({ hostname: '127.0.0.1', port: PORT, routes: {
     TURNS['01A'] = body.on ? 30 : 3;
     return send({ turns: TURNS['01A'] });
   },
+  '/__kin': async (req) => {
+    if (req.method !== 'POST') return send({ error: 'method not allowed' }, 405);
+    const body: any = await req.json().catch(() => undefined);
+    if (typeof body?.on !== 'boolean') return send({ error: 'on must be true or false' }, 400);
+    if (sent.length > 0) CORPUS.splice(CORPUS.indexOf(sent[0]!), sent.length);
+    sent = body.on ? [...KIN, ...more(Number(body.more ?? 0))] : [];
+    CORPUS.push(...sent);
+    return send({ sent: sent.length });
+  },
   '/api/v1/conversations/:id': async (req) => {
     const c = find(req.params.id), q = new URL(req.url).searchParams;
+    if (c && q.get('format') === 'md') return FAULTS.file === 'fail' ? send({ error: 'the stand-in was told to fail' }, 500) : markdownOf(c);
     return c ? W2.withMetrics(c, q, detail(c, q)) : send({ error: 'conversation not found' }, 404);
   },
   '/api/v1/events/:id': (req) => event(req.params.id),
@@ -324,22 +390,26 @@ Bun.serve({ hostname: '127.0.0.1', port: PORT, routes: {
   '/api/v1/workspaces/:id': (req) => workspaceDetail(req.params.id),
   '/api/v1/search': (req) => {
     const q = new URL(req.url).searchParams;
-    const terms = (q.get('q') ?? '').toLowerCase().split(/\s+/).filter(Boolean);
+    const view = q.get('view') ?? 'conversations', ids = q.get('ids');
+    if ((ids !== null) !== (view === 'passages' || view === 'hits')) return send({ error: 'ids goes with view passages or hits, and each of them needs it' }, 400);
+    if (ids !== null) return send(lookInside(view, ids.split(',').filter((id) => find(id)?.id === id), q.get('q') ?? '', (id) => places(find(id)!)));
+    if (view === 'files' || view === 'wrote') return send(namesLike(view, q.get('q') ?? '', Number(q.get('n') ?? 20), [...CORPUS, ...EXTRA].map((c) => ({ id: c.id, touches: W2.touchesOf(c) }))));
+    const terms = termsOf(q.get('q') ?? '').map((t) => ({ ...t, prefix: true }));
     const mode = q.get('mode') === 'fts' ? 'fts' : 'hybrid';
-    const words = (c: Fixture) => `${c.opening} ${c.reply}`.toLowerCase().split(/[^a-z0-9]+/);
-    const overlap = (c: Fixture) => terms.filter((t) => words(c).some((w) => w.startsWith(t))).length;
-    const hits = CORPUS.map((c) => ({ c, n: mode === 'fts' ? (mentions(c, terms) ? terms.length : 0) : overlap(c) }))
+    const hits = CORPUS.map((c) => {
+      const at = places(c), found = terms.flatMap((t) => passageOf(at, [t]) ?? []), whole = mode === 'fts' ? passageOf(at, terms) : found[0];
+      return { c, n: whole ? found.length : 0, passage: whole };
+    })
       .filter((h) => h.n > 0)
       .map((h) => ({ ...h, score: Math.round((0.2 + 0.1 * h.n + (h.c.id.charCodeAt(2) % 7) / 100) * 100) / 100 }))
       .sort((a, b) => b.score - a.score || a.c.id.localeCompare(b.c.id));
-    const excerpt = (c: Fixture) => c.reply.replace(new RegExp(`\\b(${(terms[0] ?? '').replace(/[^a-z0-9]/g, '')}\\w*)`, 'i'), '>>>$1<<<');
     if (q.get('view') === 'conversations') {
-      return send({ mode, view: 'conversations', result_count: hits.length, results: hits.map(({ c, score }) => ({
-        conversation_id: c.id, max_score: score, mean_score: score, chunk_count: 1, started_at: c.started_at.slice(0, 10), workspace: c.workspace.split('/').pop(), best_excerpt: excerpt(c),
+      return send({ mode, view: 'conversations', result_count: hits.length, results: hits.map(({ c, score, passage }) => ({
+        conversation_id: c.id, max_score: score, mean_score: score, chunk_count: 1, started_at: c.started_at.slice(0, 10), workspace: c.workspace.split('/').pop(), ...passage,
       })) });
     }
-    return send({ mode, view: 'chunks', result_count: hits.length, results: hits.map(({ c, score }) => ({
-      conversation_id: c.id, score, chunk_type: 'exchange', display_label: 'EXCHANGE', text: excerpt(c),
+    return send({ mode, view: 'chunks', result_count: hits.length, results: hits.map(({ c, score, passage }) => ({
+      conversation_id: c.id, score, chunk_type: 'exchange', display_label: 'EXCHANGE', text: passage!.best_excerpt,
       conversation: { started_at: c.started_at.slice(0, 10), workspace: c.workspace.split('/').pop() },
       ...(mode === 'hybrid' ? { breakdown: { embedding_sim: score, recency_boost: 1, pre_mmr_score: score, mmr_penalty: 0, mmr_rank: 1, final_score: score, fts5_matched: true, fts5_mode: 'and', vector_rank: 1, keyword_rank: null, fused_score: null } } : {}),
     })) });

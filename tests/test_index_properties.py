@@ -20,6 +20,7 @@ import contextlib
 import hashlib
 import json
 import random
+import re
 import shutil
 import sqlite3
 import tempfile
@@ -35,12 +36,14 @@ from harnesslog.decoders import claude_code, codex_cli
 from hypothesis import Phase, event, given, settings
 from hypothesis import strategies as st
 from rawcask import Address, Vault
+from verify.helpers import DeterministicHashEmbedder
 
 from siftd.annotations import append_annotation
 from siftd.capture import HostFacts, capture_source, erase_source, list_primary_sources
 from siftd.ids import session_id, session_ref, workspace_id
 from siftd.index import rebuild_index, resolve_session_id
 from siftd.index.query import (
+    get_atlas,
     get_conversation_detail,
     get_conversation_files,
     get_event_detail,
@@ -65,7 +68,14 @@ LEGACY_OWNERS = ("alice", "bob")
 STRANGER = "mallory"  # owns nothing
 OWNERS_ASKED = (*LEGACY_OWNERS, VAULT_OWNER, STRANGER)
 WORKSPACES = ("/work/alpha", "/work/beta", "/work/gamma")
-FILES = ("/work/notes.md", "/work/alpha/README.md")  # read from any workspace, so sessions share them
+# Read and edited from any workspace, so sessions share them; one stands on two machines, one's name ends another's.
+FILES = ("/work/alpha/notes.md", "/Users/ada/Alpha/notes.md", "/work/alpha/old_notes.md", "/work/beta/notes.md.bak")
+# What a person writes for a file: names, folders before them, whole paths, folders, stars, and near misses.
+FILE_NAMES = (
+    *("notes.md", "NOTES.md", "alpha/notes.md", "/work/alpha/notes.md", "work/alpha/old_notes.md"),
+    *("alpha/", "work/", "/Users/", "pha/", "notes/", "*.md", "alpha/*notes.md", "work/*.md", "*"),
+    *("otes.md", "pha/notes.md", "old-notes.md", "no_es.md", "%", "work/notes.md", "alpha"),
+)
 WORDS = ("sqlite", "atlas", "vectors", "pricing", "lineage")
 # shell:test, shell:vcs, shell:file, and the derived siftd:derivative tag
 COMMANDS = ("pytest -q", "git status", "ls -la", "siftd search sqlite")
@@ -73,10 +83,11 @@ MODELS = {
     "claude_code": ("claude-sonnet-4-5-20250929", "claude-opus-4-1-20250805"),
     "codex_cli": ("gpt-5", "gpt-5-codex"),
 }
-CLAUDE_TOOLS = {"file.read": "Read", "shell.execute": "Bash"}
+CLAUDE_TOOLS = {"file.read": "Read", "file.edit": "Edit", "shell.execute": "Bash"}
 USER_TAGS = ("bug", "perf", "ship")
-ANNOTATED_TAGS = (*USER_TAGS, "siftd:derivative")  # an absent edge on a derived tag suppresses it
-FILTER_TAGS = (*ANNOTATED_TAGS, "shell:test", "shell:vcs", "shell:")  # "shell:" is a prefix: every shell tag
+# An absent edge on a derived tag suppresses it; a person may name a tag as a command's tag is named.
+ANNOTATED_TAGS = (*USER_TAGS, "siftd:derivative", "shell:test")
+FILTER_TAGS = (*ANNOTATED_TAGS, "shell:vcs", "shell:")  # "shell:" is a prefix: every shell tag
 V16_SCHEMA = Path(__file__).parent / "fixtures" / "schemas" / "v16.sql"
 EXHAUSTIVE = 1000  # a search n no corpus here can fill
 
@@ -102,6 +113,7 @@ class Session:
     model: str
     command: str | None  # shell command run in turn 1
     reads: str | None  # FILES entry read in turn 0 (never on a codex log: codex has no file tool)
+    edits: str | None  # FILES entry edited in turn 1, when it runs no command there (never on a codex log)
     legacy_tags: tuple[str, ...]  # user tags on the legacy row
     mirror: bool  # vault only: the other home device holds an older copy, turn 0 alone
     legacy_copy: bool  # vault only: siftd.db holds a row for it too (its owner and user tags count, its content not)
@@ -109,6 +121,7 @@ class Session:
     content_sid: str | None = None  # vault claude_code only: JSONL sessionId when it differs from the path sid
     cache_read: int = 0  # vault claude_code only: cache_read_input_tokens per turn
     cache_write: int = 0  # vault claude_code only: cache_creation_input_tokens per turn
+    counted: bool = True  # False: the log gives no token counts for turn 0's reply
 
     @property
     def sid(self) -> str:
@@ -172,6 +185,8 @@ class Session:
             return "file.read", {"file_path": self.reads}
         if turn == 1 and self.command:
             return "shell.execute", {"command": self.command}
+        if turn == 1 and self.edits:
+            return "file.edit", {"file_path": self.edits, "old_string": "a", "new_string": "b"}
         return None
 
 
@@ -295,6 +310,7 @@ def _claude_log(s: Session, turns: int) -> bytes:
             usage["cache_read_input_tokens"] = s.cache_read + turn
         if s.cache_write:
             usage["cache_creation_input_tokens"] = s.cache_write
+        told = {"usage": usage} if s.counted or turn else {}
         records.append(
             {
                 "type": "assistant",
@@ -306,7 +322,7 @@ def _claude_log(s: Session, turns: int) -> bytes:
                     "role": "assistant",
                     "model": s.model,
                     "content": content,
-                    "usage": usage,
+                    **told,
                 },
             }
         )
@@ -341,6 +357,8 @@ def _codex_log(s: Session, turns: int) -> bytes:
                 "call_id": f"c{turn}",
             }
             records.append(item(s.at(turn, 30), call))
+        if not (s.counted or turn):
+            continue
         usage = {"input_tokens": 100 + turn, "output_tokens": 10 + turn}
         records.append(
             {
@@ -398,7 +416,7 @@ def _insert_legacy_row(conn: sqlite3.Connection, s: Session) -> None:
         text(rid := event("response", turn, pid, s.at(turn, 30)), reply)
         conn.execute(
             "INSERT INTO event_response (event_id, model_id, input_tokens, output_tokens) VALUES (?, ?, ?, ?)",
-            (rid, model, 100 + turn, 10 + turn),
+            (rid, model, *((100 + turn, 10 + turn) if s.counted or turn else (None, None))),
         )
         if (tool := s.tool(turn)) is not None:
             conn.execute(
@@ -454,15 +472,24 @@ class Built:
     def source(self, device: str, n: int) -> str:
         return next(src for dev, k, src in self.sources if (dev, k) == (device, n))
 
-    def rebuild(self) -> None:
+    def rebuild(self, *, atlas: bool = False) -> None:
         rebuild_index(
             index_path=self.index,
             vault_dir=self.root / "vault",
             annotations_dir=self.root / "annotations",
             legacy_db=self.root / "siftd.db",
+            vectors_dir=self.root / "vectors" if atlas else None,
+            embedder=DeterministicHashEmbedder() if atlas else None,
             default_owner=VAULT_OWNER,
-            build_atlas=False,
+            build_atlas=atlas,
         )
+
+    def hold(self, sessions: Sequence[Session]) -> Path:
+        """Make siftd.db hold exactly ``sessions`` and rebuild the index and its atlas over the one that stands."""
+        (self.root / "siftd.db").unlink(missing_ok=True)
+        _write_legacy(self.root / "siftd.db", sessions)
+        self.rebuild(atlas=True)
+        return self.index
 
 
 def build(root: Path, corpus: Corpus, arrangement: Arrangement | None = None, extra: Sequence[Capture] = ()) -> Built:
@@ -544,11 +571,12 @@ def unlink(conversation: dict[str, Any], gone: set[str]) -> dict[str, Any]:
 def forget(view: dict[str, Any], gone: set[str]) -> dict[str, Any]:
     """A session view as it reads when the sessions in ``gone`` cannot be seen: unlinked from them and sharing no
     files with them, the two places a view names another session."""
-    files = view["files"]
+    shared = [other for other in view["files"]["shared"] if other["id"] not in gone]
+    files = [{**f, "others": sum(f["path"] in other["paths"] for other in shared)} for f in view["files"]["files"]]
     return {
         **view,
         "detail": {"conversation": unlink(view["detail"]["conversation"], gone)},
-        "files": {**files, "shared": [other for other in files["shared"] if other["id"] not in gone]},
+        "files": {**view["files"], "files": files, "shared": shared},
     }
 
 
@@ -584,6 +612,23 @@ def carries(row: dict[str, Any], tag: str) -> bool:
     return any(t.startswith(tag) for t in tags) if tag.endswith(":") else tag in tags
 
 
+def means(name: str, path: str) -> bool:
+    """The file name a person wrote means this path: it ends the path in whole segments, whatever the case; a
+    trailing "/" is a folder it lies under, and "*" any run of characters of its last segment."""
+    said, have = [part for part in name.lower().split("/") if part], path.lower().split("/")[1:]
+    if name.endswith("/"):
+        return any(have[i : i + len(said)] == said for i in range(len(have) - len(said)))
+    *folders, last = said
+    before = have[:-1][len(have) - len(said) :] if len(have) >= len(said) else None
+    return before == folders and re.fullmatch(".*".join(map(re.escape, last.split("*"))), have[-1]) is not None
+
+
+def papers(index: Path, sessions: Iterable[str], **scope: Any) -> dict[str, dict[str, dict[str, int]]]:
+    """Per session: what its FILES paper says it did, by path."""
+    told = {i: get_conversation_files(index, i, **scope) for i in sessions}
+    return {i: {f["path"]: f["ops"] for f in paper["files"]} for i, paper in told.items() if paper is not None}
+
+
 def instant(cut: str) -> datetime:
     """A date filter bound as an instant (a bound without a zone is UTC, as the index reads it)."""
     parsed = datetime.fromisoformat(cut)
@@ -598,24 +643,29 @@ def _session(draw: st.DrawFn, n: int, home: str, owner: str | None, harness: str
     """Session ``n``; a claude_code one may be a sub-agent of one of ``parents`` (top-level claude_code sessions)."""
     in_vault = home != "legacy"
     legacy_copy = in_vault and draw(st.booleans())
+    files = st.none() if (in_vault and harness == "codex_cli") else st.none() | st.sampled_from(FILES)
     return Session(
         n=n,
         harness=harness,
         home=home,
         owner=draw(st.sampled_from((None, *LEGACY_OWNERS))) if legacy_copy else owner,
         workspace=draw(st.sampled_from(WORKSPACES)),
-        day=draw(st.integers(1, 4)),
+        day=draw(st.sampled_from((1, 2, 3, 4, 19))),
         hour=draw(st.integers(0, 23)),
         words=tuple(draw(st.lists(st.sampled_from(WORDS), min_size=1, max_size=3, unique=True))),
         model=draw(st.sampled_from(MODELS[harness])),
         command=draw(st.none() | st.sampled_from(COMMANDS)),
-        reads=None if (in_vault and harness == "codex_cli") else draw(st.none() | st.sampled_from(FILES)),
+        reads=draw(files),
+        edits=draw(files),
         legacy_tags=tuple(draw(st.lists(st.sampled_from(USER_TAGS), max_size=2, unique=True)))
         if (legacy_copy or not in_vault)
         else (),
         mirror=in_vault and draw(st.booleans()),
         legacy_copy=legacy_copy,
         parent=draw(st.none() | st.sampled_from(parents)) if harness == "claude_code" and parents else None,
+        cache_read=draw(st.sampled_from((0, 40))) if in_vault else 0,
+        cache_write=draw(st.sampled_from((0, 20))) if in_vault else 0,
+        counted=draw(st.booleans()),
     )
 
 
@@ -697,6 +747,8 @@ FILTERS: dict[str, st.SearchStrategy[str]] = {
     "workspace": st.sampled_from(("alpha", "beta", "gamma", "/work")),
     "model": st.sampled_from(("sonnet", "opus", "gpt-5", "codex")),
     "owner": st.sampled_from(OWNERS_ASKED),
+    "file": st.sampled_from(FILE_NAMES),
+    "wrote": st.sampled_from(FILE_NAMES),
     "since": CUTS,
     "before": CUTS,
 }
@@ -745,6 +797,29 @@ def line_erasures(draw: st.DrawFn) -> tuple[Corpus, int, str, str]:
     corpus = replace(corpus, sessions=tuple(s if o.n == n else o for o in corpus.sessions))
     word = draw(st.sampled_from([text.split()[0] for turn in (0, 1) for text in s.texts(turn)]))
     return corpus, n, word, draw(st.sampled_from((s.home, SPARE_DEVICE)))
+
+
+@st.composite
+def shared_histories(draw: st.DrawFn) -> list[tuple[tuple[Session, ...], tuple[Session, ...]]]:
+    """What a shared archive holds at each of three or four rebuilds: alice's sessions, which grow by one or stay,
+    and bob's, who may come, go and come back. Bob works in folders named like the words alice writes, and some
+    sub-agents have the other's session for a parent."""
+    sessions: list[Session] = []
+    whose = draw(st.permutations(["alice"] * draw(st.integers(5, 8)) + ["bob"] * draw(st.integers(1, 4))))
+    for n, owner in enumerate(whose):
+        parents = [s.n for s in sessions if s.harness == "claude_code" and s.parent is None]
+        harness = draw(st.sampled_from(sorted(HARNESSES)))
+        s = draw(_session(n, "legacy", owner, harness, parents))
+        if owner == "bob":
+            s = replace(s, workspace=f"/{draw(st.sampled_from(WORDS))}/spot", day=draw(st.integers(1, 9)))
+        sessions.append(s)
+    mine, theirs = ([s for s in sessions if s.owner == who] for who in LEGACY_OWNERS)
+    held = draw(st.integers(4, len(mine)))
+    history = []
+    for bob_is_here in draw(st.lists(st.booleans(), min_size=3, max_size=4)):
+        history.append((tuple(mine[:held]), tuple(theirs) if bob_is_here else ()))
+        held = min(len(mine), held + draw(st.integers(0, 1)))
+    return history
 
 
 _SIFTD_TABLES = (
@@ -808,6 +883,7 @@ def row_order_cases(draw: st.DrawFn) -> tuple[Corpus, int]:
             model=MODELS["claude_code"][0],
             command=None,
             reads=None,
+            edits=None,
             legacy_tags=(),
             mirror=False,
             legacy_copy=False,
@@ -887,8 +963,9 @@ def test_date_partition(corpus: Corpus, cuts: list[str]) -> None:
 @settings(max_examples=15, deadline=None)
 @given(corpus=corpora(), pair=filters(2))
 def test_filter_partition(corpus: Corpus, pair: list[dict[str, str]]) -> None:
-    """Each harness value's sessions partition the listing; a tag filter keeps exactly the rows carrying the tag;
-    two filters together keep the intersection of each alone, in listing order."""
+    """Each harness value's sessions partition the listing; a tag filter keeps exactly the rows carrying the tag, and
+    a file filter those whose FILES paper names a file it means (``wrote``, one they changed), and says of each what
+    that paper says; two filters together keep the intersection of each alone, in listing order."""
     with workdir() as root:
         index = build(root, corpus).index
         rows = listing(index)
@@ -899,6 +976,22 @@ def test_filter_partition(corpus: Corpus, pair: list[dict[str, str]]) -> None:
             assert members == [row["id"] for row in rows if row["harness"] == harness]
         for tag in FILTER_TAGS:
             assert ids(index, tag=tag) == [row["id"] for row in rows if carries(row, tag)], tag
+        touched = papers(index, everything)
+        for name in FILE_NAMES:
+            for how in ("file", "wrote"):
+                done = {
+                    i: [(p, ops) for p, ops in files.items() if means(name, p) and (how == "file" or ops["e"])]
+                    for i, files in touched.items()
+                }
+                told = list_conversations(index, n=0, fields=frozenset({"id", "touched"}), **{how: name})
+                assert [row["id"] for row in told["conversations"]] == [i for i in everything if done[i]], (how, name)
+                for row in told["conversations"]:
+                    mine = done[row["id"]]
+                    ops = {op: sum(o[op] for _, o in mine) for op in ("r", "e", "w")}
+                    where = {"path": mine[0][0]} if len(mine) == 1 else {}
+                    assert row["touched"] == {**ops, "files": len(mine), **where}, (how, name)
+        if any(o["e"] for files in touched.values() for o in files.values()):
+            event("a session changed a file")
 
         first, second = pair
         one, other, both = ids(index, **first), ids(index, **second), ids(index, **first, **second)
@@ -944,6 +1037,75 @@ def _assert_aggregates_scoped(index: Path, owner: str, mine: list[dict[str, Any]
     assert {t["tag"] for t in economy["tool_tags"]} == tool_tags
 
 
+def _assert_sums_are_their_rows(index: Path, owner: str | None, rows: list[dict[str, Any]]) -> None:
+    """Every sum over the archive is the sum of its listing rows, taken here in the plainest way: token coverage by
+    harness, the economy's totals and models, its days, hours and weekdays, and each tag's last twelve weeks."""
+
+    def total(key: str, among: Iterable[dict[str, Any]] = rows) -> Any:
+        return pytest.approx(sum(row[key] or 0 for row in among), abs=2e-6)
+
+    coverage = get_stats(index, owner=owner)["token_coverage"]
+    for told in (coverage, *coverage["by_harness"]):
+        covered = [row["token_coverage"] for row in rows if told.get("name") in (None, row["harness"])]
+        for count in ("responses", "with_tokens"):
+            assert told[count] == sum(c[count] for c in covered), (told.get("name"), count)
+    assert {h["name"] for h in coverage["by_harness"]} == {row["harness"] for row in rows}
+
+    economy = get_stats_economy(index, owner=owner)
+    for part, prefix, key in (("tokens", "", "_tokens"), ("cost", "cost_", "")):
+        for name in ("uncached_input", "cache_read", "cache_creation" if part == "tokens" else "cache_write", "output"):
+            if part == "cost" or name != "uncached_input":
+                assert (economy[part][name] or 0) == total(f"{prefix}{name}{key}"), (part, name)
+    assert {m["model"] for m in economy["by_model"]} == {row["model"] for row in rows}
+    for m in economy["by_model"]:
+        same = [row for row in rows if row["model"] == m["model"]]
+        assert m["conversations"] == len(same)
+        for key in ("input_tokens", "output_tokens", "cost", "cost_uncached_input", "cost_cache_read", "cost_output"):
+            assert (m[key] or 0) == total(key, same), (m["model"], key)
+
+    started = {row["id"]: datetime.fromisoformat(row["started_at"]) for row in rows}
+    labels = {"by_day": "%Y-%m-%d", "by_hour": "%H", "by_dow": "%a"}
+    for name, form in labels.items():
+        for bar in economy["distributions"][name]:
+            within = [row for row in rows if started[row["id"]].strftime(form) == bar["label"]]
+            assert bar["tokens"] == total("tokens", within), (name, bar["label"])
+            assert (bar["cost"] or 0) == total("cost", within), (name, bar["label"])
+
+    newest = max(started.values(), default=None)
+    for tag in list_tags(index, owner=owner, visible=frozenset({"activity"}))["tags"]:
+        weeks = [0] * 12
+        for row in rows:
+            ago = (newest - started[row["id"]]).days // 7
+            if ago < 12 and (tag["name"] in row["tags"] or tag["name"] in row["tool_tags"]):
+                weeks[11 - ago] += 1
+                if tag["name"] in row["tags"] and tag["name"] in row["tool_tags"]:
+                    event("a person's tag is named as one of the session's commands")
+        assert tag["activity"] == weeks, tag["name"]
+    if any(row["token_coverage"]["with_tokens"] < row["responses"] for row in rows):
+        event("a reply without token counts")
+
+
+def _assert_files_scoped(index: Path, owner: str, mine: list[str]) -> None:
+    """Who touched a file, asked as ``owner``: their own sessions among everyone's, the names worth offering are those
+    of their own files with the sessions that touched each, and a file's ``others`` are their own others."""
+    touched = papers(index, mine, owner=owner)
+    for how in ("file", "wrote"):
+        for name in FILE_NAMES:
+            assert ids(index, owner=owner, **{how: name}) == [i for i in ids(index, **{how: name}) if i in mine], name
+        by_name: dict[str, set[str]] = {}
+        for i, files in touched.items():
+            for path, ops in files.items():
+                if how == "file" or ops["e"]:
+                    by_name.setdefault(path.rsplit("/", 1)[-1], set()).add(i)
+        offered = search_index(index, "o", mode="fts", view={"file": "files"}.get(how, how), n=EXHAUSTIVE, owner=owner)
+        assert {row["name"]: set(row["ids"]) for row in offered["results"]} == by_name
+    for i in mine:
+        paper = get_conversation_files(index, i, owner=owner)
+        assert paper is not None
+        for f in paper["files"]:
+            assert f["others"] == sum(f["path"] in files for j, files in touched.items() if j != i), f["path"]
+
+
 def _everything_seen(index: Path, owner: str, mine: list[str], q: str) -> str:
     """Every answer the index gives ``owner`` about the whole index and about ``owner``'s own sessions, as text."""
     return json.dumps(
@@ -956,6 +1118,7 @@ def _everything_seen(index: Path, owner: str, mine: list[str], q: str) -> str:
             get_stats(index, owner=owner),
             get_stats_economy(index, owner=owner),
             hits(index, q, owner=owner),
+            [search_index(index, "", mode="fts", view=view, owner=owner) for view in ("files", "wrote")],
         ]
     )
 
@@ -983,9 +1146,11 @@ def test_owner_scoping(corpus: Corpus, q: str) -> None:
                     assert unscoped is not None
                     assert session_view(index, s.id, owner=owner) == forget(unscoped, hidden), s.id
             _assert_aggregates_scoped(index, owner, [rows[i] for i in mine])
+            _assert_sums_are_their_rows(index, owner, [rows[i] for i in mine])
             found = [h["conversation_id"] for h in hits(index, q, owner=owner)]
             assert found == [h["conversation_id"] for h in hits(index, q) if h["conversation_id"] in mine]
             assert ids(index, search=q, owner=owner) == [i for i in ids(index, search=q) if i in mine]
+            _assert_files_scoped(index, owner, mine)
 
             seen = _everything_seen(index, owner, mine, q)
             for s in corpus.sessions:
@@ -998,11 +1163,50 @@ def test_owner_scoping(corpus: Corpus, q: str) -> None:
                 event("an owned session shares a file with a hidden one")
 
 
+def _meaning(index: Path, mine: Sequence[Session], owner: str | None = None) -> dict[str, Any]:
+    """Every answer drawn from the vectors: the atlas, and each of ``mine``'s neighbours."""
+    related = {s.id: get_related(index, s.id, owner=owner) for s in mine}
+    return {"atlas": get_atlas(index, owner=owner), "related": related}
+
+
+@settings(max_examples=20, deadline=None)
+@given(history=shared_histories())
+def test_owner_atlas_is_their_own_index(history: list[tuple[tuple[Session, ...], tuple[Session, ...]]]) -> None:
+    """Over any history of a shared archive, an owner's atlas (layout, neighbours, place names, counts, dates) and
+    related sessions are, field for field, those of an archive that never held anyone else's sessions: another
+    owner's coming, staying and leaving changes nothing they see. The survey the first rebuild stores for them is
+    the one their vectors give when an older index stores none, and the one a rebuild over such an index gives them."""
+    with workdir() as root:
+        shared, alone = Built(root / "shared"), Built(root / "alone")
+        for built in (shared, alone):
+            built.root.mkdir()
+        for step, (mine, theirs) in enumerate(history):
+            here, there = shared.hold([*mine, *theirs]), alone.hold(mine)
+            seen, whole = _meaning(here, mine, "alice"), _meaning(there, mine)
+            assert seen["atlas"]["status"] == "ready"
+            assert_same(seen, whole)
+            assert_same(_meaning(there, mine, "alice"), whole)
+            if seen["atlas"]["layout"]["placed_later"]:
+                event("a session was set down on the owner's older sheet")
+            if theirs:
+                event("someone else's sessions stand beside them")
+            if step == 0:
+                older = Built(root / "older")
+                older.root.mkdir()
+                shutil.copy2(here, older.index)
+                with contextlib.closing(sqlite3.connect(older.index)) as conn, conn:
+                    conn.execute("DELETE FROM atlas_cache WHERE key LIKE 'owner:%'")
+                assert_same(_meaning(older.index, mine, "alice"), seen)
+                assert_same(_meaning(older.hold([*mine, *theirs]), mine, "alice"), seen)
+
+
 @settings(max_examples=15, deadline=None)
 @given(case=search_cases())
 def test_search_consistency(case: tuple[Corpus, str, int, dict[str, str]]) -> None:
-    """A smaller page is a prefix of a larger one; a filter keeps exactly the hits inside its scope, in order; and
-    search and the listing's search agree on which conversations a query matches.
+    """A smaller page is a prefix of a larger one; a filter keeps exactly the hits inside its scope, in order;
+    search and the listing's search agree on which conversations a query matches; every place a match is said to be
+    (a hit, a row's passage, a moment inside one conversation, a call that touched a file) is in the turn of the detail
+    it names; and a file's calls are as many of each kind as its paper counts.
 
     Narrowed from "search finds only what the listing's search lists": the listing matches every term (ftsvec
     ``matches``, strict AND), while search falls back to any term when fewer than ten conversations in the whole
@@ -1023,6 +1227,29 @@ def test_search_consistency(case: tuple[Corpus, str, int, dict[str, str]]) -> No
             assert found == set(ids(index, search=q))
         else:
             assert set(ids(index, search=q)) <= found <= {i for t in terms for i in ids(index, search=t)}
+
+        listed = ids(index, search=q)
+        passages = hits(index, q, view="passages", ids=ids(index))
+        assert {p["conversation_id"] for p in passages} == set(listed)
+        inside = {i: hits(index, q, view="hits", ids=[i]) for i in listed}
+        for p in passages:
+            assert p["event_id"] in {m["event_id"] for m in inside[p["conversation_id"]]}
+        told = [(h["conversation_id"], h["event_id"], h["turn"]) for h in [*every, *passages]]
+        told += [(i, m["event_id"], m["turn_index"]) for i, ms in inside.items() for m in ms]
+        for i in ids(index, file="*"):
+            for how, ops in (("file", "rew"), ("wrote", "ew")):
+                paper = get_conversation_files(index, i, **{how: "*"})
+                assert paper is not None
+                for f in paper["files"]:
+                    assert Counter(c["op"] for c in f["calls"]) == +Counter({op: f["ops"][op] for op in ops}), f["path"]
+                    told += [(i, c["event_id"], c["turn"]) for c in f["calls"]]
+        event("a match past the first turn" if any(t for *_, t in told) else "every match in the first turn")
+        for i in {i for i, *_ in told}:
+            detail = get_conversation_detail(index, i, include_thinking=True, include_tool_content=True)
+            assert detail is not None
+            holds = [json.dumps(turn) for turn in detail["conversation"]["turns"]]
+            for conversation, eid, turn in told:
+                assert conversation != i or eid in holds[turn], (i, eid, turn)
 
 
 @settings(max_examples=12, deadline=None)

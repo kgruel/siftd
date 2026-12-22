@@ -2,12 +2,15 @@ import type { Result } from '../app.contract.d.ts';
 import { HARNESS_MARKS, vendorMark } from './marks';
 import { PERIODS, spanAt, type MeshSpec, type Period, type Span } from './mesh';
 import { buildGrid } from './field/grid';
-import { DIAMOND, DRAFT, ERRORED, FIELD, HELD, HOLLOW, JEWEL, MARK_NAMED, MARK_SPAN, MARK_YEAR, MERGED, WEAVE, blankTargets, keepTargets, type Bay, type Clock, type Screen, type Sky, type Solid, type Strata, type Targets } from './field/store';
+import { DIAMOND, DRAFT, ERRORED, FIELD, HELD, HOLLOW, JEWEL, MARK_NAMED, MARK_SPAN, MARK_YEAR, MERGED, WEAVE, blankTargets, keepTargets, type Bay, type Clock, type Sky, type Solid, type Strata, type Targets } from './field/store';
 import { crestAt, extentAt, skyOf, smooth } from './field/strata';
 import { minorFor, ticksOf } from './field/clock';
 import { oreIndex } from './field/palette';
 import { massOf } from './field/sim';
-import { MONO_EM } from './type';
+import { MONO_EM, monoWidth, sansWidth, stampWidth } from './type';
+import { compact, dollars, group, shortWhen } from './format';
+import { calledOf, sentAs } from './columns';
+import type { Conversation } from './corpus';
 
 type Sieve = Result<'sift'>;
 export type Geo = Sieve['geo'];
@@ -20,7 +23,7 @@ export const BAR_NARROW = 94;
 /** Below this the table is a strip. */
 export const WIDE = 900;
 export const HOPPER = 56;
-const hopperFigure = (n: number): string => (n < 10_000 || n >= 1_000_000 ? `${n}` : n.toLocaleString('en-US'));
+const hopperFigure = (n: number): string => (n >= 1_000_000 ? `${n}` : group(n));
 /** The hopper's key (ruling K1): its count in Martian Mono 12 (0.65 em a figure, whole px) with 3 px of air inside each
  *  1.5 px border, never under 44; app.contract `hopperKeyW` is the same rule, so it holds 21,094 and 1,000,000 whole. */
 export function hopperKeyW(total: number): number {
@@ -53,14 +56,22 @@ export const SLOT_W = 18;
 export const STAGE_FOOT = 4;
 /** On the assay and in a conversation the stage is a ribbon of chips this tall. */
 export const RIBBON_H = 48;
+/**
+ * The list's rows, as RowLine (parts.contract) sets them, so the list can be laid without being
+ * mounted (lib/list.ts): a dense row, the side list's row, and the line a word mesh's passage adds
+ * under the title once it has arrived (a 16 px line, 3 px under it, less the 2 px the mark's box
+ * stood taller than the title's; 6 px under it in the narrow window's taller row).
+ * `narrow` is about what one of those takes, to say how many make a page; `narrowRow` counts each.
+ * A row's padding or line height changed there is changed here. `step` is how far the list scrolls before other
+ * rows are mounted, `over` how far past the box they are.
+ */
+export const ROW = { dense: 37, rail: 35, narrow: 92, passage: 17, passageNarrow: 22, step: 222, over: 259 } as const;
 /** A bay's pile starts under its nameplate. */
 export const BAY_TOP = 92;
 export const RAIL_MIN = 240;
 export const RAIL_MAX = 320;
 /** The heap's pitch, largest first: the first that fits the tallest column into the band. */
 export const PITCHES = [12, 10, 8, 6, 5, 4, 3, 2.5, 2, 1.5] as const;
-/** A bay's pitch, largest first. */
-export const BAY_PITCHES = [6, 5, 4, 3, 2.5, 2, 1.5] as const;
 /** A strand taller than this folds into the next column. */
 export const FOLD = 8;
 /** Past this many kept the stones are a size smaller. */
@@ -70,9 +81,6 @@ export const SIDES = [2, 3, 4, 6] as const;
 export const SIDES_MANY = [1.5, 2, 3, 4] as const;
 /** Held: 60% size, 50% alpha; 35% when the draft holds it. */
 export const HELD_SIZE = 0.6, HELD_ALPHA = 0.5, DRAFT_ALPHA = 0.35;
-/** A bay's floor is this far above the table's bottom; a pile stops this far under `head`. */
-export const FLOOR_GAP = 14;
-export const PILE_GAP = 40;
 /** Workspaces named in the field before the rest are `other`. */
 export const WS_NAMED = 12;
 /** The plate: trails at least this long (12 past MANY), at most this many (the dearest). */
@@ -127,14 +135,14 @@ export const READ_H = 14, MOUND_ROOM = 34;
  * never lower than that. A mound's lab layers waver at most DRAPE_WAVER before normalising (±8% after).
  */
 export const TALUS_FILL = 0.55, TALUS_MIN_SCALE = 0.35, DRAPE_WAVER = 0.035;
-/** On the plate a drift jewel whose seat at its cost height is taken slides along the outline at most this far (px, A4). */
+/** On the plate a drift jewel whose seat at its cost height is taken slides along the outline at most this far (px, A4), and never under the floor. */
 export const PLATE_SLIDE = 14;
 /** The new-strata zone: at least this far right of the last compartment (px), and its label's token (not a mesh: A10). */
 export const FRESH_GAP = 18, FRESH_TOKEN = '+new';
 /** A bay's beads and jewels against the pan's (smaller: the bay is narrow); a held bead's alpha. */
 export const BAY_BEAD_SCALE = 0.78, BAY_JEWEL_SCALE = 0.72, BEAD_HELD_ALPHA = 0.85;
 /** The strip below 900 px. */
-export const STRIP_H = 96, STRIP_BAY = 14, STRIP_GUTTER = 16, STRIP_AXIS = 14;
+export const STRIP_H = 96, STRIP_GUTTER = 16, STRIP_AXIS = 14;
 export const STRIP_PITCHES = [4, 3, 2.5, 2, 1.5] as const;
 /** Where a narrow window's mesh chips sit, seen from the strip: up and to the left of it. */
 export const STRIP_CHIP_X = 40, STRIP_CHIP_W = 110, STRIP_CHIP_UP = 30;
@@ -182,6 +190,8 @@ export interface TableInput {
   drafting: boolean;
   /** The corpus, newest first: every one is drawn. */
   items: readonly Item[];
+  /** The number the hopper is sized for, when it is not the items' own (the frame before they come). */
+  total?: number;
   /** Per item: the index of the mesh that holds it, or the mesh count when it passes them all. */
   band: readonly number[];
   openId: string;
@@ -195,6 +205,8 @@ export interface TableInput {
   /** The stack and the draft as written, so the field can tell a commit from a keystroke. */
   stack?: string;
   draft?: string;
+  /** The stack and the draft the field is told, when a mesh still waits: the last whole answer's, so the grains fly when the answer lands. */
+  whole?: { stack: string; draft: string };
   /** A tray is out beside the list (a solid wall to the grains), on the assay page (the pan is covered). */
   tray?: boolean;
   weighing?: boolean;
@@ -413,19 +425,6 @@ function widen(cols: number[], bins: readonly Stratum[], avail: number, pitch: n
 const columnsAt = (counts: readonly number[], minw: number, rows: number) =>
   counts.reduce((n, c) => n + Math.max(minw, Math.ceil(c / rows)), 0) + Math.max(0, counts.length - 1);
 
-/** The fewest rows at which a grouping fits `avail` columns, or Infinity. */
-export function rowsToFit(counts: readonly number[], minw: number, avail: number): number {
-  if (counts.length === 0) return 1;
-  let hi = Math.max(1, ...counts);
-  if (columnsAt(counts, minw, hi) > avail) return Infinity;
-  let lo = 1;
-  while (lo < hi) {
-    const mid = (lo + hi) >> 1;
-    if (columnsAt(counts, minw, mid) <= avail) hi = mid; else lo = mid + 1;
-  }
-  return lo;
-}
-
 function chooseFacet(groupings: readonly Grouping[], fieldW: number, band: number, reserve: (p: number) => number = () => 0): { pick: number; pitch: number; rows: number } {
   for (let g = 0; g < groupings.length; g++) {
     const counts = groupings[g]!.bins.map((b) => b.count);
@@ -636,13 +635,35 @@ function weaveOf(spec: MeshSpec | undefined): number {
 }
 
 
+/**
+ * A row of the narrow window's list: its title wraps to a second line and its facts to as many as
+ * they need, so it is counted from the type's own advances (lib/type.ts). The count places the rows
+ * that are not mounted; one that is mounted takes the height it has, and the browser holds what is
+ * on the screen where it is if the two differ.
+ */
+export function narrowRow(c: Conversation, width: number, gutter: boolean, epoch: number, offset: number): number {
+  const when = monoWidth(shortWhen(c.at, epoch, offset), 11.5);
+  const room = width - 2 * 16 - (gutter ? 22 : 0) - 16 - 2 * 12 - when;
+  const sent = c.kin === 'subagent' ? sentAs(c) : { task: '', title: calledOf(c) };
+  const failed = c.kin === 'subagent' && c.errors > 0 ? 22 + monoWidth(`${c.errors}`, 11) : 0;
+  const lines = sansWidth(`${sent.task} ${sent.title}`.trim().slice(0, 120), 17, 500, -0.085) > room - failed ? 2 : 1;
+  const facts = [monoWidth(c.name, 10), monoWidth(harnessName(c.harness), 10)];
+  if (c.model !== 'unknown') facts.push(16 + monoWidth(c.model, 10));
+  facts.push(monoWidth(`${c.turns} ${c.turns === 1 ? 'turn' : 'turns'}`, 10), monoWidth(`${compact(c.tokens)} tokens`, 10), monoWidth(c.cost === null ? '–' : dollars(c.cost), 10));
+  let factLines = 1, x = -10;
+  for (const w of facts) { if (x + 10 + w > room && x > 0) { factLines++; x = w; } else x += 10 + w; }
+  let tall = 0;
+  for (const tag of c.tags) { const w = Math.min(192, stampWidth(tag) + 10); if (x + 10 + w > room && x > 0) { factLines++; x = w; } else x += 10 + w; tall = 4; }
+  return 29 + lines * 22.1 + 6 + factLines * 12 + (factLines - 1) * 10 + tall;
+}
+
 export function layoutTable(input: TableInput): Table {
   const W = input.width, wide = W >= WIDE, tableH = input.height - (wide ? BAR : BAR_NARROW);
   const reading = input.openId !== '';
   const arrange = normaliseArrange(input.arrange);
   const n = input.committed + 1;
   const meshCount = input.committed + (input.drafting ? 1 : 0);
-  const HOPPER = hopperOf(input.items.length);
+  const HOPPER = hopperOf(input.total ?? input.items.length);
   const unit = unitWidth(W, Math.max(0, meshCount - 1), HOPPER);
   const slotW = input.drafting ? unit : SLOT_W;
   const panX = wide ? HOPPER + input.committed * unit + slotW : 0;
@@ -686,7 +707,7 @@ export function layoutTable(input: TableInput): Table {
   t.ids = f.ids; t.at = f.at; t.mass = f.mass; t.parentOf = f.parentOf; t.cost = f.cost; t.size = f.size;
   if (input.route) for (let i = 0; i < N; i++) { const r = input.route[i] ?? meshCount; t.route[i] = r >= meshCount || band[i]! >= meshCount ? -1 : r; }
   t.mode = !wide ? 'strip' : reading ? 'spine' : arrange;
-  t.stack = input.stack ?? ''; t.draft = input.draft ?? ''; t.arrange = arrange; t.openId = input.openId;
+  t.stack = input.whole?.stack ?? input.stack ?? ''; t.draft = input.whole?.draft ?? input.draft ?? ''; t.arrange = arrange; t.openId = input.openId;
   t.width = W; t.height = input.height; t.wide = wide; t.kept = keptN; t.beads = beads;
   for (let i = 0; i < N; i++) {
     t.c[i] = f.colour[i]!;
@@ -1272,15 +1293,29 @@ const fract = (v: number) => v - Math.floor(v);
 export const hash01 = (i: number, salt: number) => fract(Math.sin((i + 1) * 12.9898 + salt * 78.233) * 43758.5453);
 const hashKey = (k: string) => { let h = 7; for (let q = 0; q < k.length; q++) h = (h * 31 + k.charCodeAt(q)) | 0; return (h >>> 0) / 4294967296; };
 
-/** The `k` costliest of `list`: the priced by cost, then the unpriced by tokens; the dearest first. */
+/**
+ * The `k` costliest of `list`: the priced by cost, then the unpriced by tokens; the dearest first.
+ * A keystroke asks for sixty of 20,000, so a list much longer than `k` is read once, keeping the
+ * best so far in order; almost every grain is turned away by the last of them.
+ */
 export function costliest(list: readonly number[], cost: Float32Array, tokens: Float64Array, k: number): number[] {
   if (k <= 0) return [];
-  return [...list].sort((a, b) => {
+  const order = (a: number, b: number) => {
     const pa = Number.isNaN(cost[a]!) ? 0 : 1, pb = Number.isNaN(cost[b]!) ? 0 : 1;
     if (pa !== pb) return pb - pa;
     if (pa === 1 && cost[a] !== cost[b]) return cost[b]! - cost[a]!;
     return tokens[b]! - tokens[a]! || a - b;
-  }).slice(0, k);
+  };
+  if (list.length < 8 * k) return [...list].sort(order).slice(0, k);
+  const best: number[] = [];
+  for (const i of list) {
+    if (best.length === k && order(i, best[k - 1]!) >= 0) continue;
+    let lo = 0, hi = best.length;
+    while (lo < hi) { const mid = (lo + hi) >> 1; if (order(i, best[mid]!) < 0) hi = mid; else lo = mid + 1; }
+    best.splice(lo, 0, i);
+    if (best.length > k) best.pop();
+  }
+  return best;
 }
 
 /** How many jewels a dense pan of `kept` carries. */
@@ -1411,6 +1446,7 @@ function readAbove(sky: Sky, x0: number, span: number, y0: number, y1: number): 
   return Math.round(clamp(y0 + 2, top - 5 - READ_H, y1 - READ_H - 2));
 }
 
+/** A bay's room in the stage: its foot, `y1`, is 1 px over the floor. */
 interface BayArea { x0: number; x1: number; y0: number; y1: number; key: string; readW?: number }
 interface BayGrains { alpha: number; beadAlpha: number; heldAlpha: number }
 
@@ -1549,37 +1585,39 @@ function seatAtHeights(
   t: Targets, order: readonly number[], a: BayArea, ys: Map<number, number>, r0: Map<number, number>,
   reach: (y: number) => number, rMin: number, sink: number, slide = 0,
 ): void {
-  const box = plateRead(a);
+  const box = plateRead(a), floor = a.y1 + 1;
+  const under = (y: number, r: number) => y + r > box.y - 1 && y - r < box.y + READ_H + 1;
+  const seatAt = (y: number, r: number) => Math.min(a.x1 - r, a.x1 - reach(y) - r + sink * r);
+  /** The free seat within `slide` of height y that is least off it and off the outline, no lower than `foot`. */
+  const slid = (placed: readonly Placed[], y: number, r: number, foot = Infinity): Placed | null => {
+    let best: Placed | null = null, bestCost = Infinity;
+    for (let d = -slide; d <= slide && y + d + r <= foot; d += 0.5) {
+      const yy = y + d, s = seatAt(yy, r);
+      let xx = s;
+      while (xx - r >= a.x0 && !clear(placed, xx, yy, r, 1)) xx -= 0.5;
+      if (xx - r < a.x0 || (under(yy, r) && xx - r < box.x1)) continue;
+      const cost = Math.abs(d) + (s - xx);
+      if (cost < bestCost) { bestCost = cost; best = { x: xx, y: yy, r }; }
+    }
+    return best;
+  };
   for (let k = 1; ; k *= 0.9) {
     const placed: Placed[] = [];
     let fits = true;
     for (const i of order) {
       const r = Math.max(rMin, r0.get(i)! * k);
       let y = ys.get(i)!;
-      const under = (yy: number) => yy + r > box.y - 1 && yy - r < box.y + READ_H + 1;
-      const seatAt = (yy: number) => Math.min(a.x1 - r, a.x1 - reach(yy) - r + sink * r);
-      if (slide > 0 && !clear(placed, seatAt(y), y, r, 1)) {
-        let best = y, bestCost = Infinity;
-        for (let d = -slide; d <= slide; d += 0.5) {
-          const yy = y + d, s = seatAt(yy);
-          let xx = s;
-          while (xx - r >= a.x0 && !clear(placed, xx, yy, r, 1)) xx -= 0.5;
-          if (xx - r < a.x0 || (under(yy) && xx - r < box.x1)) continue;
-          const cost = Math.abs(d) + (s - xx);
-          if (cost < bestCost) { bestCost = cost; best = yy; }
-        }
-        y = best;
-      }
+      if (slide > 0 && !clear(placed, seatAt(y, r), y, r, 1)) y = slid(placed, y, r)?.y ?? y;
       const seatOf = (yy: number) => {
-        const u = under(yy);
-        let x = seatAt(yy);
+        const u = under(yy, r);
+        let x = seatAt(yy, r);
         while (x - r >= a.x0 && (!clear(placed, x, yy, r, 1) || (u && x - r < box.x1))) x -= 0.5;
         return x - r >= a.x0 ? x : NaN;
       };
       let x = seatOf(y);
       const least = k * Math.max(...r0.values()) <= rMin + 1e-6;
       const below = box.y + READ_H + 1 + r + 0.01, lowest = slide > 0 ? ys.get(i)! + slide : Infinity;
-      if (Number.isNaN(x) && least && under(y)) {
+      if (Number.isNaN(x) && least && under(y, r)) {
         for (let yy = below; yy <= Math.min(below + 2 * READ_H, lowest) && yy + r <= a.y1; yy += 0.5) {
           const xx = seatOf(yy);
           if (!Number.isNaN(xx)) { y = yy; x = xx; break; }
@@ -1588,19 +1626,26 @@ function seatAtHeights(
       if (Number.isNaN(x)) {
         fits = false;
         if (!least) break;
-        const freeAt = (yy: number, edge: number) => { for (let X = seatAt(yy); X - r >= edge; X -= 0.5) if (clear(placed, X, yy, r, 0)) return X; return NaN; };
-        const off = under(y) && below <= lowest ? freeAt(below, a.x0) : NaN;
+        const freeAt = (yy: number, edge: number) => { for (let X = seatAt(yy, r); X - r >= edge; X -= 0.5) if (clear(placed, X, yy, r, 0)) return X; return NaN; };
+        const off = under(y, r) && below <= lowest ? freeAt(below, a.x0) : NaN;
         if (!Number.isNaN(off)) { y = below; x = off; } else {
-          const seat = seatAt(y);
+          const seat = seatAt(y, r);
           x = Math.max(a.x0 + r, seat);
-          const X = under(y) ? freeAt(y, Math.max(a.x0, box.x1)) : NaN, Y = Number.isNaN(X) ? freeAt(y, a.x0) : X;
+          const X = under(y, r) ? freeAt(y, Math.max(a.x0, box.x1)) : NaN, Y = Number.isNaN(X) ? freeAt(y, a.x0) : X;
           if (!Number.isNaN(Y)) x = Y;
         }
       }
       placed.push({ x, y, r });
-      t.x[i] = x; t.y[i] = y; t.r[i] = r;
     }
-    if (fits || k * Math.max(...r0.values()) <= rMin + 1e-6) return;
+    if (!fits && k * Math.max(...r0.values()) > rMin + 1e-6) continue;
+    order.forEach((i, q) => {
+      let at = placed[q]!;
+      // A crowded outline can slide a jewel under the floor, a wall it would bounce on for good: that one is seated
+      // again above it, round the others, which keep their seats.
+      if (at.y + at.r > floor) at = placed[q] = slid(placed.filter((_, p) => p !== q), ys.get(i)!, at.r, floor) ?? { ...at, y: floor - at.r };
+      t.x[i] = at.x; t.y[i] = at.y; t.r[i] = at.r;
+    });
+    return;
   }
 }
 

@@ -1,6 +1,5 @@
-import { isPreamble } from '../opening';
 import type { Result } from '../../app.contract.d.ts';
-import type { Conversation } from '../corpus';
+import { calledOf, type Conversation } from '../corpus';
 import { HELD, type Targets } from '../field/store';
 import { dollars, group } from '../format';
 import { sharesOf } from '../sift';
@@ -95,8 +94,6 @@ const VALUE = INNER - CARD.label - 2 * CARD.colGap - CARD.share;
 const NAME = INNER - CARD.square - 8;
 const TITLE = CARD.width - 2 * CARD.border - CARD.rowLeft - CARD.rowRight - CARD.rowGap - CARD.cost;
 
-export { isPreamble };
-
 /** The first words of `s`, whole, that fit `fits` ('' when not even the first does): never an ellipsis. */
 export function firstWords(s: string, fits: (t: string) => boolean): string {
   let out = '';
@@ -131,7 +128,7 @@ interface Facts {
   last: number;
   cost: number;
   priced: number;
-  ws: Map<string, { name: string; n: number }>;
+  ws: Map<string, number>;
   hs: Map<string, number>;
 }
 
@@ -151,13 +148,12 @@ export function factsOf(a: AtlasData, corpus: readonly Conversation[]): Map<numb
     let f = facts.get(k);
     if (!f) { f = { n: 0, agents: 0, opens: '', opensN: 0, first: 0, last: 0, cost: 0, priced: 0, ws: new Map(), hs: new Map() }; facts.set(k, f); opens.set(k, new Map()); }
     f.n++;
-    const w = f.ws.get(c.workspace);
-    if (w) w.n++; else f.ws.set(c.workspace, { name: c.name, n: 1 });
+    f.ws.set(c.name, (f.ws.get(c.name) ?? 0) + 1);
     f.hs.set(c.harness, (f.hs.get(c.harness) ?? 0) + 1);
     if (c.parent !== '') f.agents++;
     if (c.at > 0) { f.first = f.first === 0 ? c.at : Math.min(f.first, c.at); f.last = Math.max(f.last, c.at); }
     if (c.cost !== null && Number.isFinite(c.cost)) { f.cost += c.cost; f.priced++; }
-    const key = openingKey(c.opening);
+    const key = openingKey(c.title);
     if (key !== '') { const m = opens.get(k)!; m.set(key, (m.get(key) ?? 0) + 1); }
   }
   for (const [k, f] of facts) {
@@ -168,13 +164,10 @@ export function factsOf(a: AtlasData, corpus: readonly Conversation[]): Map<numb
   return facts;
 }
 
-/** An exemplar's title: its opening (a sub-agent's, the task its parent gave it), or its workspace when that is a
- *  harness's preamble or nothing; its first words, whole, that fit the row's one line. */
+/** What an exemplar is called: the first words of it, whole, that fit the row's one line. */
 export function exemplarTitle(c: Conversation): string {
-  const said = c.kin === 'subagent' && c.agentNote !== '' ? c.agentNote : c.opening;
-  const text = said === '' || isPreamble(said) ? c.name : said;
   const fits = (t: string) => sansWidth(t, CARD.title) <= TITLE - 4;
-  return firstWords(text, fits) || firstWords(c.name, fits) || c.name;
+  return firstWords(calledOf(c), fits) || firstWords(c.name, fits) || c.name;
 }
 
 /** An exemplar's cost: unpriced `–`; above nothing but under a cent `<$0.01`, never `$0.00` (R5-4); else in dollars. */
@@ -208,7 +201,7 @@ export function cardsOf(a: AtlasData, corpus: readonly Conversation[] | null, pl
     const two = (rows: { name: string; n: number }[]): string => rows.sort((x, y) => y.n - x.n || (x.name < y.name ? -1 : 1)).slice(0, 2).map((r) => `${r.name} ${pctOf(r.n, f!.n)}`).join(' · ');
     const wsTwo = !!c.workspace && c.workspace.share < LEADS && !!f && f.ws.size >= 2;
     const hsTwo = !!c.harness && c.harness.share < LEADS && !!f && f.hs.size >= 2;
-    const workspace = wsTwo ? two([...f!.ws.values()].map((r) => ({ ...r }))) : c.workspace?.name ?? '';
+    const workspace = wsTwo ? two([...f!.ws].map(([name, n]) => ({ name, n }))) : c.workspace?.name ?? '';
     const harness = hsTwo ? two([...f!.hs].map(([h, n]) => ({ name: harnessName(h), n }))) : c.harness ? harnessName(c.harness.name) : '';
     const opens = f && f.opens !== '' ? `"${f.opens}"` : '';
     const unpriced = f && f.n > f.priced ? `${group(f.n - f.priced)} unpriced` : '';

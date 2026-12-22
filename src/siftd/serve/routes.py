@@ -1,36 +1,51 @@
-"""HTTP route contracts for the 13 Sieve data routes, ``/api/v1/health``, and ``/auth/config``.
+"""HTTP route contracts for the 15 Sieve data routes, ``/api/v1/health``, and ``/auth/config``.
 
 Every conversation-data route enters through :func:`siftd.serve.auth.owner_filter`
-(the single authorization door) and delegates to :mod:`siftd.index.query` or
-:mod:`siftd.index.tagmut` — never touching ``sqlite3`` directly.
+(the single authorization door) and delegates to :mod:`siftd.index.query`,
+:mod:`siftd.index.tagmut` or :mod:`siftd.surface.live` — never touching ``sqlite3`` directly.
 """
 
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import logging
+import re
+import struct
+import zlib
+from datetime import date
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 from litestar import Request, get, post
 from litestar.exceptions import PermissionDeniedException
 from litestar.params import Parameter
 from litestar.response import Response
+from litestar.serialization import encode_json
 
+from siftd import __version__
 from siftd.index import SearchEmbedder
 from siftd.index import query as idx_query
 from siftd.index import tagmut as idx_tagmut
+from siftd.index._db import Kept, file_identity
+from siftd.index.columns import COLUMNS_VERSION, encode_columns
 from siftd.serve.auth import Access, actor_identity, owner_filter
+from siftd.surface.live import LiveDesk
+from siftd.surface.render import render_markdown
 
 _log = logging.getLogger("siftd.serve")
 
 _VALID_OMIT = frozenset({"token_coverage"})
-_VALID_FIELDS = frozenset({"id"})
+_VALID_FIELDS = frozenset({"id", "touched"})
+_VALID_SHAPES = frozenset({"rows", "columns"})
+_VALID_FORMATS = frozenset({"json", "md"})
+_EVERY_VISIBLE = frozenset({"opening", "harness", "lineage", "timing", "economy"})
 _VALID_KIN = frozenset({"include", "flag", "exclude"})
 _VALID_SEARCH_MODES = frozenset({"auto", "fts", "semantic", "hybrid"})
-_VALID_SEARCH_VIEWS = frozenset({"conversations", "chunks"})
 _VALID_TAG_ACTIONS = frozenset({"apply", "remove", "rename", "delete"})
+_NOT_IN_A_FILE_NAME = re.compile(r'[\x00-\x1f\x7f/\\:*?"<>|]+')
 
 
 def _csv_set(raw: str | None) -> frozenset[str]:
@@ -71,10 +86,68 @@ def health_route(index_path: Path, auth_config: dict[str, Any] | None) -> dict[s
     return body
 
 
+def _gzip(body: bytes, ids: int) -> bytes:
+    """``body`` gzipped, its first ``ids`` bytes only coded and not searched for repeats.
+
+    Ids are random letters, a quarter of the answer. The search finds chance repeats in them, which cost more than
+    they save (17 kB of 1.2 MB, and a sixth of the time).
+    """
+    head = zlib.compressobj(5, zlib.DEFLATED, -zlib.MAX_WBITS, strategy=zlib.Z_HUFFMAN_ONLY)
+    rest = zlib.compressobj(5, zlib.DEFLATED, -zlib.MAX_WBITS)
+    return b"".join(
+        [
+            b"\x1f\x8b\x08\x00\x00\x00\x00\x00\x00\xff",
+            head.compress(body[:ids]),
+            head.flush(zlib.Z_SYNC_FLUSH),
+            rest.compress(body[ids:]),
+            rest.flush(),
+            struct.pack("<LL", zlib.crc32(body), len(body) & 0xFFFFFFFF),
+        ]
+    )
+
+
+class KeptColumns:
+    """The last ``shape=columns`` answer for each query, encoded and gzipped, while the index stands as it did.
+
+    A page asks for the whole archive when it opens and every few seconds after. An answer's tag names everything it
+    is made of (the index file's state, the owner filter and the query, the encoding), so an ask that carries the
+    tag back is answered 304 from the file's ``stat`` alone, and any other ask for the same thing gets the same bytes.
+    """
+
+    def __init__(self, size: int = 8) -> None:
+        self._answers: Kept[bytes] = Kept(size)
+
+    def answer(self, request: Request, index_path: Path, query: dict[str, Any]) -> Response:
+        gzipped = "gzip" in request.headers.get("accept-encoding", "")
+        name = json.dumps([query, gzipped], sort_keys=True)
+        # A relative `since` ("7d") is another query tomorrow.
+        today = date.today().isoformat() if query["since"] or query["before"] else ""
+        made_of = [file_identity(index_path), name, today, COLUMNS_VERSION, __version__]
+        tag = f'"{hashlib.sha256(json.dumps(made_of).encode()).hexdigest()[:32]}"'
+        # `private, no-cache`: a browser may keep it and must ask before each use. The owner is in the tag, so a copy
+        # kept under one sign-in is never confirmed for another; `Vary` keeps the two copies apart as well.
+        headers = {"ETag": tag, "Cache-Control": "private, no-cache", "Vary": "Authorization, Accept-Encoding"}
+        held = (t.strip().removeprefix("W/") for t in request.headers.get("if-none-match", "").split(","))
+        if tag in held:
+            return Response(content=None, status_code=304, headers=headers)
+
+        def make() -> bytes:
+            rows = idx_query.list_conversations(
+                index_path, visible=_EVERY_VISIBLE, omit=frozenset({"token_coverage"}), **query
+            )["conversations"]
+            body = encode_json(encode_columns(rows))
+            return _gzip(body, body.find(b',"title":')) if gzipped else body
+
+        if gzipped:
+            headers["Content-Encoding"] = "gzip"
+        return Response(content=self._answers.ask(name, tag, make), headers=headers, media_type="application/json")
+
+
 @get("/api/v1/conversations", sync_to_thread=True)
 def conversations_route(
     request: Request,
     index_path: Path,
+    kept_columns: KeptColumns,
     n: int = Parameter(query="n", default=50),
     workspace: str | None = Parameter(query="workspace", default=None),
     model: str | None = Parameter(query="model", default=None),
@@ -82,10 +155,14 @@ def conversations_route(
     tag: str | None = Parameter(query="tag", default=None),
     since: str | None = Parameter(query="since", default=None),
     before: str | None = Parameter(query="before", default=None),
+    file: str | None = Parameter(query="file", default=None),
+    wrote: str | None = Parameter(query="wrote", default=None),
+    files_recorded: bool | None = Parameter(query="files_recorded", default=None),
     search: str | None = Parameter(query="search", default=None),
     visible: str | None = Parameter(query="visible", default=None),
     omit: str | None = Parameter(query="omit", default=None),
     fields: str | None = Parameter(query="fields", default=None),
+    shape: str = Parameter(query="shape", default="rows"),
     requested_owner: str | None = Parameter(query="owner", default=None),
 ) -> dict[str, Any] | Response:
     owner = owner_filter(request, Access.READ, requested_owner)
@@ -95,21 +172,41 @@ def conversations_route(
     if omit_set - _VALID_OMIT:
         return _err(f"omit must be 'token_coverage', got {omit!r}")
     if fields_set - _VALID_FIELDS:
-        return _err(f"fields must be 'id', got {fields!r}")
+        return _err(f"fields must be 'id' or 'id,touched', got {fields!r}")
+    if shape not in _VALID_SHAPES:
+        return _err(f"shape must be 'rows' or 'columns', got {shape!r}")
+    query: dict[str, Any] = {
+        "owner": owner,
+        "n": n,
+        "workspace": workspace,
+        "model": model,
+        "harness": harness,
+        "tag": tag,
+        "since": since,
+        "before": before,
+        "file": file,
+        "wrote": wrote,
+        "files_recorded": files_recorded,
+        "search": search,
+    }
+    if shape == "columns":
+        if visible or omit or fields:
+            return _err("shape=columns answers every column: it takes no visible, omit or fields")
+        return kept_columns.answer(request, index_path, query)
     return idx_query.list_conversations(
-        index_path,
-        owner=owner,
-        n=n,
-        workspace=workspace,
-        model=model,
-        harness=harness,
-        tag=tag,
-        since=since,
-        before=before,
-        search=search,
-        visible=_csv_set(visible),
-        omit=omit_set,
-        fields=fields_set,
+        index_path, visible=_csv_set(visible), omit=omit_set, fields=fields_set, **query
+    )
+
+
+def _markdown_file(conversation: dict[str, Any]) -> Response:
+    """What ``siftd export`` writes of a conversation, as a file named by its day and what it is called."""
+    called = str(conversation.get("title") or Path(str(conversation.get("workspace") or "")).name or conversation["id"])
+    words = " ".join(_NOT_IN_A_FILE_NAME.sub(" ", f"{str(conversation.get('started_at') or '')[:10]} {called}").split())
+    name = f"{words[:100].rstrip(' .')}.md"
+    return Response(
+        content=render_markdown({"conversation": conversation}) + "\n",
+        media_type="text/markdown",
+        headers={"Content-Disposition": f"attachment; filename*=UTF-8''{quote(name, safe='')}"},
     )
 
 
@@ -125,8 +222,11 @@ def conversation_detail_route(
     anchor_value: str | None = Parameter(query="anchor_value", default=None),
     window_start: int | None = Parameter(query="window_start", default=None),
     window_end: int | None = Parameter(query="window_end", default=None),
+    format: str = Parameter(query="format", default="json"),
 ) -> dict[str, Any] | Response:
     owner = owner_filter(request, Access.READ)
+    if format not in _VALID_FORMATS:
+        return _err(f"format must be 'json' or 'md', got {format!r}")
     if anchor == "at_turn" and anchor_value is not None:
         try:
             int(anchor_value)
@@ -144,7 +244,9 @@ def conversation_detail_route(
         window_start=window_start,
         window_end=window_end,
     )
-    return _err("conversation not found", 404) if result is None else result
+    if result is None:
+        return _err("conversation not found", 404)
+    return _markdown_file(result["conversation"]) if format == "md" else result
 
 
 @get("/api/v1/conversations/{id:str}/related", sync_to_thread=True)
@@ -165,9 +267,15 @@ def conversation_related_route(
 
 
 @get("/api/v1/conversations/{id:str}/files", sync_to_thread=True)
-def conversation_files_route(request: Request, index_path: Path, id: str) -> dict[str, Any] | Response:
+def conversation_files_route(
+    request: Request,
+    index_path: Path,
+    id: str,
+    file: str | None = Parameter(query="file", default=None),
+    wrote: str | None = Parameter(query="wrote", default=None),
+) -> dict[str, Any] | Response:
     owner = owner_filter(request, Access.READ)
-    result = idx_query.get_conversation_files(index_path, id, owner=owner)
+    result = idx_query.get_conversation_files(index_path, id, owner=owner, file=file, wrote=wrote)
     return _err("conversation not found", 404) if result is None else result
 
 
@@ -176,11 +284,58 @@ def event_detail_route(
     request: Request,
     index_path: Path,
     event_id: str,
+    live: LiveDesk | None,
     neighbors: bool = Parameter(query="neighbors", default=False),
 ) -> dict[str, Any] | Response:
     owner = owner_filter(request, Access.READ)
     result = idx_query.get_event_detail(index_path, event_id, owner=owner, neighbors=neighbors)
+    if result is None and live is not None and owner is None:  # A call of a running session somebody has open.
+        result = live.event(event_id, neighbors=neighbors)
     return _err("event not found", 404) if result is None else result
+
+
+# A running session is read from its log, and a log does not say whose it is. So a caller held to their own
+# conversations (``owner_filter`` names an owner) is told there is nothing live, as they are of any session no
+# owner is recorded for; only a caller who may read everything sees this machine's.
+@get("/api/v1/live", sync_to_thread=True)
+def live_route(
+    request: Request, live: LiveDesk | None, minutes: float = Parameter(query="minutes", default=15.0)
+) -> dict[str, Any] | Response:
+    """This machine's running sessions, or ``{"live": false}`` where the server does not read its logs."""
+    owner = owner_filter(request, Access.READ)
+    return {"live": False} if live is None or owner is not None else live.sessions(minutes)
+
+
+@get("/api/v1/live/{id:str}", sync_to_thread=True)
+def live_detail_route(
+    request: Request,
+    id: str,
+    live: LiveDesk | None,
+    include_thinking: bool = Parameter(query="include_thinking", default=False),
+    include_tool_content: bool = Parameter(query="include_tool_content", default=False),
+    visible: str | None = Parameter(query="visible", default=None),
+    anchor: str | None = Parameter(query="anchor", default=None),
+    anchor_value: str | None = Parameter(query="anchor_value", default=None),
+    window_start: int | None = Parameter(query="window_start", default=None),
+    window_end: int | None = Parameter(query="window_end", default=None),
+) -> dict[str, Any] | Response:
+    """One session as its log stands now, in the shape of ``/api/v1/conversations/{id}``."""
+    owner = owner_filter(request, Access.READ)
+    result = (
+        live.conversation(
+            id,
+            include_thinking=include_thinking,
+            include_tool_content=include_tool_content,
+            visible=_csv_set(visible),
+            anchor=anchor,
+            anchor_value=anchor_value,
+            window_start=window_start,
+            window_end=window_end,
+        )
+        if live is not None and owner is None
+        else None
+    )
+    return _err("no log of that session on this machine", 404) if result is None else result
 
 
 @get("/api/v1/search", sync_to_thread=True)
@@ -199,13 +354,16 @@ def search_route(
     tag: str | None = Parameter(query="tag", default=None),
     since: str | None = Parameter(query="since", default=None),
     before: str | None = Parameter(query="before", default=None),
+    file: str | None = Parameter(query="file", default=None),
+    wrote: str | None = Parameter(query="wrote", default=None),
     log: bool = Parameter(query="log", default=True),
+    ids: str | None = Parameter(query="ids", default=None),
     requested_owner: str | None = Parameter(query="owner", default=None),
 ) -> dict[str, Any] | Response:
     owner = owner_filter(request, Access.READ, requested_owner)
     if mode not in _VALID_SEARCH_MODES:
         return _err(f"unsupported search mode: {mode!r}")
-    if view not in _VALID_SEARCH_VIEWS:
+    if view not in idx_query.SEARCH_VIEWS:
         return _err(f"unsupported search view: {view!r}")
     if n < 0:
         return _err(f"n must be >= 0, got {n}")
@@ -226,8 +384,11 @@ def search_route(
         tag=tag,
         since=since,
         before=before,
+        file=file,
+        wrote=wrote,
         log=log,
         embedder=embedder,
+        ids=_csv_set(ids) if ids is not None else None,
     )
 
 

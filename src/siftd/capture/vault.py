@@ -19,15 +19,16 @@ import weakref
 from collections import Counter
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
-from datetime import datetime, tzinfo
+from datetime import tzinfo
 from pathlib import Path, PurePath
 from typing import Any, Literal
 from urllib.parse import quote, unquote
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from harnesslog import Bundle, Harness, Line, SideCache, discover, parse_zone, read_facts, zone
 from harnesslog.decoders import HARNESSES
 from rawcask import TARGET, Address, Erased, Generation, Pass, Vault, VaultError
+
+from siftd.paths import local_tz
 
 ENVELOPE_VERSION = 1
 ErasedPolicy = Literal["tombstone", "error"]
@@ -142,19 +143,6 @@ def primary_source_name(harness: Harness, path: PurePath | str, source_id: str |
 
 def _canonical_json(obj: Any) -> bytes:
     return json.dumps(obj, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
-
-
-def _local_tz() -> tzinfo:
-    if tz_env := os.environ.get("TZ", "").strip().lstrip(":"):
-        with contextlib.suppress(ZoneInfoNotFoundError, ValueError, KeyError):
-            return ZoneInfo(tz_env)
-    with contextlib.suppress(OSError, ZoneInfoNotFoundError, ValueError, KeyError):
-        resolved = str(Path("/etc/localtime").resolve())
-        if "/zoneinfo/" in resolved:
-            return ZoneInfo(resolved.split("/zoneinfo/", 1)[1])
-    local = datetime.now().astimezone().tzinfo
-    assert local is not None
-    return local
 
 
 def _git(workspace: Path, *args: str) -> str | None:
@@ -304,7 +292,7 @@ def _capture_named(
         return CaptureResult(source, primary_pass.address, primary_pass, {}, facts_pass)
 
     side_passes, side_manifest = _capture_side_inputs(vault, source, _side_inputs_for(harness, path), target=target)
-    hf = host_facts if host_facts is not None else (HostFacts(tz=_local_tz()) if harness.local_time else HostFacts())
+    hf = host_facts if host_facts is not None else (HostFacts(tz=local_tz()) if harness.local_time else HostFacts())
     facts_doc = {
         "v": ENVELOPE_VERSION,
         "harness": harness.name,
@@ -375,7 +363,7 @@ def capture_all(
                 continue
         effective_tz = tz
         if effective_tz is None and harness.local_time:
-            default_local_tz = default_local_tz or _local_tz()
+            default_local_tz = default_local_tz or local_tz()
             effective_tz = default_local_tz
         discovered = sorted(discover(harness, harness_roots))
         base_counts = Counter(primary_source_name(harness, p) for p in discovered)

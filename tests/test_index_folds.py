@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import re
 from collections import Counter
 from dataclasses import asdict, replace
 from datetime import UTC, date, datetime, timedelta, timezone
-from itertools import accumulate
+from itertools import accumulate, islice
 from pathlib import Path, PurePosixPath
 from typing import Any
 
@@ -51,11 +52,14 @@ from siftd.index._rules import (
     DERIVATIVE_TAG,
     FILE_TOOLS,
     OPENING_CHARS,
+    OPENING_TEXTS,
     OPENING_WINDOW,
     SHELL_TAG_PREFIX,
     SHELL_TOOL,
+    TITLE_CHARS,
     canonical_tool_name,
     categorize_shell_command,
+    conversation_title,
     cut_line,
     dump_json,
     extract_file_path,
@@ -65,6 +69,7 @@ from siftd.index._rules import (
     extract_tool_use_id,
     format_utc_z,
     is_derivative_tool_call,
+    opening_of,
     parse_date_bound,
     parse_model_name,
     person_opening,
@@ -72,6 +77,7 @@ from siftd.index._rules import (
     safe_utc_z,
     shell_tag_for_call,
     to_utc,
+    told,
     unrecorded_file_note,
 )
 from siftd.index.changes import (
@@ -100,6 +106,7 @@ from siftd.index.changes import (
     source_key,
     split_source_key,
 )
+from siftd.index.columns import encode_columns
 from siftd.index.folds import FoldedSession, fold_conversation
 from siftd.index.lineage import (
     LinkRow,
@@ -293,6 +300,138 @@ def test_opening_cleaner_and_rules() -> None:
 
     assert extract_file_path({"file_path": "src/a.py"}, workspace_path="/repo") == "/repo/src/a.py"
     assert extract_file_path({"path": "relative.py"}, workspace_path=None) is None
+
+
+_NOBODY = (
+    "",
+    "Warmup",
+    "/clear",
+    "/model opus",
+    "<command-name>/effort</command-name><command-args>high</command-args>",
+    "<local-command-stdout>Set</local-command-stdout>",
+    "<task-notification><task-id>b1</task-id></task-notification>",
+    "[SUGGESTION MODE: Suggest the next",
+    "[Request interrupted by user for tool use]",
+    "<environment_context> <cwd>/x</cwd>",
+    "<recommended_plugins> a b c",
+    "<user_action> <context>User initiated a review task.",
+    '<teammate-message teammate_id="lead"> {"type":"shutdown_request"}',
+    "# AGENTS.md instructions for /x",
+    "Base directory for this skill: /x/skills/ship # Ship",
+    '{ "file": "a.md" }',
+)
+
+
+def test_a_conversation_opens_with_the_first_prompt_that_says_what_it_is_about() -> None:
+    for text, said in [
+        ("Fix the warmup in the scheduler", "Fix the warmup in the scheduler"),
+        ("<command-name>/review</command-name><command-args>the adapter</command-args>", "/review the adapter"),
+        ('<div class="x"> why does this\n wrap?', '<div class="x"> why does this wrap?'),
+        ("<ide_opened_file>The user opened a.py</ide_opened_file> Fix it", "Fix it"),
+        ("Implement the following plan:\n\n# The pour\n\n## Context", "The pour ## Context"),
+        ('<teammate-message teammate_id="lead" summary="Clear the frictions"> You are', "Clear the frictions"),
+    ]:
+        assert (opening_of([text]), opening_of([*_NOBODY[1:], text, "And then this"])) == (said, said), text
+    assert opening_of(_NOBODY) == ""
+    assert opening_of(["Warmup"] * OPENING_TEXTS + ["Fix it"]) == ""
+    assert opening_of(["word " * 90]) == cut_line("word " * 90, OPENING_CHARS)
+    assert all(told(opening_of([text])) == opening_of([text]) for text in ("Fix it", *_NOBODY))
+
+
+def test_a_title_is_what_a_person_would_call_it() -> None:
+    assert conversation_title("Mine\n now", "Theirs", "Fix it", "Survey the adapters") == "Mine now"
+    assert conversation_title(" ", "Theirs", "Fix it", "Survey the adapters") == "Theirs"
+    assert conversation_title(None, None, "Fix it", "Survey the adapters") == "Fix it"
+    assert conversation_title(None, None, "", "Survey the adapters") == "Survey the adapters"
+    assert conversation_title(None, None, "", None) == ""
+    assert len(conversation_title(None, None, "word " * 90, None)) <= TITLE_CHARS
+
+
+_NAMES = st.sampled_from(["", "main", "claude-opus-5-5", 'a "b"', "編集"])
+_COUNT = st.integers(0, 5_000_000)
+_DOLLARS = st.none() | st.integers(0, 10**9).map(lambda micro: micro / 1e6)
+_TALLY = st.dictionaries(st.sampled_from(["shell.execute", "file.read", "編集"]), st.integers(1, 300))
+_ROW = st.fixed_dictionaries(
+    {
+        "started_at": st.integers(0, 2**41).map(
+            lambda ms: f"{datetime.fromtimestamp(ms / 1000, UTC):%Y-%m-%dT%H:%M:%S}Z"
+        ),
+        "prompts": st.integers(0, 40),
+        "model": st.none() | _NAMES,
+        "title": _NAMES,
+        "tags": st.lists(_NAMES, max_size=2),
+        "tool_calls": _TALLY,
+        "tool_errors": _TALLY,
+        **dict.fromkeys(
+            ["input_tokens", "output_tokens", "cache_read_tokens", "cache_creation_tokens", "tokens"], _COUNT
+        ),
+        **dict.fromkeys(
+            ["cost_uncached_input", "cost_cache_read", "cost_cache_write", "cost_output", "cost"], _DOLLARS
+        ),
+    },
+    optional={
+        "parent_id": st.sampled_from(["X0", "X1", "gone"]),
+        "error_count": st.integers(0, 9),
+        "preamble": st.just(True),
+    },
+)
+
+
+@given(st.lists(_ROW, max_size=12), st.booleans())
+def test_columns_keep_what_the_rows_say(drawn: list[dict[str, Any]], wire: bool) -> None:
+    """Read back by the plainest reader, the columns are the rows. (``ui/lib/columns.ts`` is the one that ships.)"""
+    ids = [(f"s_{i:024d}" if wire else f"X{i}") for i in range(len(drawn))]
+    rows = [{"id": sid, **row} for sid, row in zip(ids, drawn, strict=True)]
+    c = json.loads(json.dumps(encode_columns(rows)))
+
+    def words(column: list[Any]) -> list[Any]:
+        seen, out = 0, []
+        for back in column[1]:
+            seen += back == 0
+            out.append(column[0][seen - (back or 1)])
+        return out
+
+    def tallies(column: list[Any]) -> list[dict[str, int]]:
+        names, sizes, places, back, counts = column
+        at, count = iter(places), iter(counts)
+        sets = [[names[a] for a in islice(at, size)] for size in sizes]
+        out = [{name: next(count) for name in held} for held in words([sets, back])]
+        assert (next(at, None), next(count, None)) == (None, None)  # Nothing sent that no row has.
+        return out
+
+    assert c["n"] == len(rows)
+    assert (
+        ["s_" + c["id"][k : k + 24] for k in range(0, len(c["id"]), 24)] if isinstance(c["id"], str) else c["id"]
+    ) == ids
+    assert words(c["title"]) == [r["title"] for r in rows]
+    assert words(c["model"]) == [r["model"] for r in rows]
+    began = [-at for at in accumulate(c["began"])]
+    assert [f"{datetime.fromtimestamp(ms / 1000, UTC):%Y-%m-%dT%H:%M:%S}Z" for ms in began] == [
+        r["started_at"] for r in rows
+    ]
+    assert [ids[p] if isinstance(p, int) else p for p in c["parent"]] == [r.get("parent_id") for r in rows]
+    assert c["tags"] == [r["tags"] for r in rows]
+    assert c["turns"] == [r["prompts"] + r.get("preamble", False) for r in rows]
+    assert tallies(c["tools"]) == [r["tool_calls"] for r in rows]
+    failed = tallies(c["failed"])
+    assert failed == [r["tool_errors"] for r in rows]
+    assert (c["errors"] or [sum(f.values()) for f in failed]) == [r.get("error_count", 0) for r in rows]
+    entered = [f + r + w for f, r, w in zip(c["fresh"], c["read"], c["written"], strict=True)]
+    assert entered == [r["input_tokens"] for r in rows]
+    assert (c["tokens"] or [i + o for i, o in zip(entered, c["output"], strict=True)]) == [r["tokens"] for r in rows]
+
+    # A dollar is its tokens at its model's rate, and what is left over.
+    rates = dict(zip(dict.fromkeys(r["model"] for r in rows), c["rates"], strict=True))
+    for i, r in enumerate(rows):
+        tokens = [max(0, c["fresh"][i]), c["read"][i], c["written"][i], c["output"][i]]
+        spent = [
+            None if (over := part[i]) is None else math.floor(t * rate + 0.5) + over
+            for part, t, rate in zip(c["paid"], tokens, rates[r["model"]], strict=True)
+        ]
+        said = [r[k] for k in ("cost_uncached_input", "cost_cache_read", "cost_cache_write", "cost_output")]
+        assert spent == [None if d is None else round(d * 1e6) for d in said]
+        whole = None if c["cost"][i] is None else c["cost"][i] + sum(m or 0 for m in spent)
+        assert whole == (None if r["cost"] is None else round(r["cost"] * 1e6))
 
 
 def test_fold_pricing_turn_metrics_files_and_legacy_ids(pricing: PricingTable) -> None:
@@ -1485,17 +1624,8 @@ def test_fold_catalog_describes_the_conversation(case: tuple[Conversation, dict[
         assert folded.workspace is None or folded.workspace["git_remote"] is None
         assert folded == fold_conversation(conv, **{**kw, "git_remote": None})
 
-    # The opening is the person's words in the first prompt text there is
-    first = next(
-        (
-            raw
-            for p in conv.prompts
-            for b in p.content
-            if b.block_type == "text" and (raw := extract_text(b.content)).strip()
-        ),
-        None,
-    )
-    assert cat["opening"] == (cut_line(person_opening(first[:OPENING_WINDOW]), OPENING_CHARS) if first else "")
+    texts = [extract_text(b.content) for p in conv.prompts for b in p.content if b.block_type == "text"]
+    assert cat["opening"] == opening_of(t for t in texts if t.strip())
     desc = " ".join((conv.attributes.get("agent_description") or "").split())
     assert (cat["agent_type"], cat["agent_description"]) == (
         conv.attributes.get("subagent_type"),
@@ -1850,6 +1980,9 @@ _INJECTED_TAGS = (
     "bash-stderr",
     "user-prompt-submit-hook",
     "tools-used-before-summary",
+    "task-notification",
+    "ide_opened_file",
+    "ide_selection",
     "command-message",
 )
 _CAVEAT = (
@@ -2181,7 +2314,7 @@ def test_source_fingerprint_is_order_independent_and_sensitive(
 
 def test_stamp_wire_examples() -> None:
     """Pin stamp wire constants, canonical separators, pricing None-vs-tuple order, and watermark span sort."""
-    assert FOLD_VERSION == 1
+    assert FOLD_VERSION == 2
     assert canonical_json({"b": 1, "a": 2}) == '{"a":2,"b":1}'
 
     pe_none = PriceEntry("m", "p", 1.0, None, None, None, "test", "2026-01-01")

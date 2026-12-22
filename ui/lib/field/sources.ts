@@ -7,7 +7,7 @@
 //   fieldLandings  when and where the heaviest grains of a flight will land, for the sound
 //   fieldProbe     what the draw knows, as numbers a journey can `expect state`
 import type { Result, Sources } from '../../app.contract.d.ts';
-import { kinOf, loadCorpus, type Conversation } from '../corpus';
+import { calledOf, corpusNow, kinOf, loadCorpus, type Conversation } from '../corpus';
 import { compact, dollars, longWhen } from '../format';
 import { parseRange } from '../mesh';
 import { harnessKey, harnessName } from '../table';
@@ -40,30 +40,31 @@ export { CARD, EYEBROW_DROP, FACTS_DROP, META_DROP, fitCard, placeCard, type Car
 /** The share of a conversation's input read from the cache, as the card says it (`96% cache`), or '' when unknown. */
 export const cacheShare = (u: Conversation['usage']): string => (u && u.input > 0 ? `${Math.round((u.cacheRead / u.input) * 100)}% cache` : '');
 
-// The corpus once loaded (it is loaded once and kept). The card is asked on every pointer
-// move: answered at once rather than awaited, it lands in the move's own commit instead of a
-// second one a microtask later, and Exact runs its whole-tree hooks after every commit
-// (README, "Exact"). Only the first ask, before the corpus is known here, waits for it.
-let known: readonly Conversation[] | null = null;
+// The card is asked on every pointer move: answered at once from the corpus the page shows
+// rather than awaited, it lands in the move's own commit instead of a second one a microtask
+// later, and Exact runs its whole-tree hooks after every commit (README, "Exact"). Only an ask
+// before there is a corpus waits for it.
 let shown = { seq: -1, i: -1, x: 0, y: 0, fresh: 0 };
 let card: FittedCard & { place: Placed } = { facts: { title: '', via: '', model: '', workspace: '', when: '', took: '', tokens: '', cost: '', cache: '', agents: '', errors: '', branch: '' }, w: CARD.min, h: 0, lines: 1, lineage: false, place: { x: 0, y: 0, w: 0, h: 0, cornerX: 0, cornerY: 0 } };
 
-export const fieldLens: Sources['fieldLens'] = (args) =>
-  known ? lensOf(args, known) : loadCorpus().then((all) => { known = all; return lensOf(args, all); });
+export const fieldLens: Sources['fieldLens'] = (args) => {
+  const all = corpusNow();
+  return all ? lensOf(args, all) : loadCorpus().then((all) => lensOf(args, all));
+};
 
-function lensOf([px, py, seq, offset, lx]: [number, number, number, number, number], all: readonly Conversation[]): Lens {
+function lensOf([px, py, seq, offset, lx, still]: [number, number, number, number, number, boolean], all: readonly Conversation[]): Lens {
   const t = targetsFor(seq);
   if (!t || px < 0 || S.awakeN > 0) return NONE;
-  const i = pick(t, px, py);
+  const i = pick(t, px, py, still);
   if (i < 0) return NONE;
   const c = all[i];
   if (!c || c.id !== t.ids[i]) return NONE;
   const kids = kinOf(all).get(c.id)?.length ?? 0;
-  const [x, y, r] = shownAt(t, i, px, py);
+  const [x, y, r] = shownAt(t, i, px, py, still);
   if (shown.seq !== t.seq || shown.i !== i) {
     shown = { seq: t.seq, i, x: Math.round(x), y: Math.round(y), fresh: shown.fresh + 1 };
     const fitted = fitCard({
-      title: c.opening !== '' ? c.opening.slice(0, 120) : c.agent !== '' ? `${c.agent} · ${c.name}` : c.name,
+      title: calledOf(c).slice(0, 120),
       via: c.harness === 'unknown' ? '' : harnessName(c.harness),
       model: c.model === 'unknown' ? '' : c.model,
       workspace: c.name,

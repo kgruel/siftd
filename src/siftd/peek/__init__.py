@@ -9,7 +9,6 @@ from __future__ import annotations
 import time
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
-from datetime import UTC, datetime, tzinfo
 from pathlib import Path
 
 from harnesslog import AssemblyError, Cursor, DecodeError, Follower, Harness, SideCache, assemble, discover, open_file
@@ -18,6 +17,7 @@ from harnesslog.records import PromptRec, Record, ResponseRec, ToolCallRec, Tool
 from harnesslog.tree import ContentBlock, Conversation, Response
 
 from siftd.ids import canonical_sid, parse_session_ref, session_id, session_ref
+from siftd.paths import local_tz
 
 
 @dataclass(frozen=True)
@@ -74,10 +74,6 @@ class _PendingAssistant:
             input_tokens=self.input_tokens,
             output_tokens=self.output_tokens,
         )
-
-
-def _local_tz() -> tzinfo:
-    return datetime.now().astimezone().tzinfo or UTC
 
 
 def _extract_text(blocks: Iterable[ContentBlock]) -> str | None:
@@ -164,12 +160,13 @@ def project_records(records: Iterable[Record]) -> list[FollowTurn]:
     return out
 
 
-def _decode_file(
+def decode_file(
     harness: Harness, path: Path, *, cache: SideCache | None = None
 ) -> list[tuple[LiveSession, Conversation]]:
+    """Decode one source whole: every session it holds, with its summary (none when it cannot be read)."""
     try:
         mtime = path.stat().st_mtime
-        bundle = open_file(harness, path, tz=_local_tz() if harness.local_time else None, cache=cache)
+        bundle = open_file(harness, path, tz=local_tz() if harness.local_time else None, cache=cache)
         asm = assemble(bundle)
     except (OSError, ValueError, DecodeError, AssemblyError):
         return []
@@ -178,10 +175,8 @@ def _decode_file(
     single = len(asm.conversations) == 1
     for conv in asm.conversations:
         try:
-            ext_id = conv.external_id.replace(" ", "T") if harness.name == "aider" else conv.external_id
-            ref = session_ref(
-                harness.name, canonical_sid(harness.name, ext_id, path_key=bundle.key if single else None)
-            )
+            sid = canonical_sid(harness.name, conv.external_id, path_key=bundle.key if single else None)
+            ref = session_ref(harness.name, sid)
             sid_hash = session_id(ref)
         except ValueError:
             continue
@@ -240,7 +235,7 @@ def list_live_sessions(
         [],
     )
     for _mtime, harness, path in candidates:
-        for sess, _conv in _decode_file(harness, path, cache=cache):
+        for sess, _conv in decode_file(harness, path, cache=cache):
             if ws_needle and (not sess.workspace_path or ws_needle not in sess.workspace_path.lower()):
                 continue
             if br_needle and (not sess.branch or br_needle not in sess.branch.lower()):
@@ -287,7 +282,7 @@ def read_live_session(
     target_session_id: str | None = None,
 ) -> tuple[LiveSession, list[FollowTurn]]:
     """Read a live session file via ``open_file`` + ``assemble`` and project its turns."""
-    decoded = _decode_file(harness, Path(path))
+    decoded = decode_file(harness, Path(path))
     if not decoded:
         raise FileNotFoundError(f"no readable session at {path}")
     chosen = next(
@@ -310,7 +305,7 @@ def follow_live_session(
 ) -> Cursor:
     """Tail ``path`` using :class:`harnesslog.Follower`, stopping cleanly on deletion or timeout."""
     follower = Follower(
-        harness, Path(path), from_end=from_end, cursor=cursor, tz=_local_tz() if harness.local_time else None
+        harness, Path(path), from_end=from_end, cursor=cursor, tz=local_tz() if harness.local_time else None
     )
     deadline, step = (time.monotonic() + timeout if timeout is not None else None), max(poll_interval, 0.001)
     try:
@@ -336,6 +331,7 @@ __all__ = [
     "FollowTurn",
     "LiveSession",
     "conversation_to_turns",
+    "decode_file",
     "find_live_session",
     "follow_live_session",
     "list_live_sessions",

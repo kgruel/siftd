@@ -48,15 +48,17 @@ shape Mesh
   held: number
   pass: number
   grade: string
+  // It is in the slot: the mesh the hand is on, or the empty place for the next. `drafted`: Return would stand it.
   slot: bool
+  drafted: bool
   state: string
   x: number
-  // Its bay's readout (Note 7): what the priced part of its catch cost ("$2.4k held", or ""
+  // Its bay's readout: what the priced part of its catch cost ("$2.4k held", or ""
   // when none is priced), its commonest labs' marks, and the row's top in table px.
   readout: string
   readLabs: string[]
   readY: number
-  // The same fact for the nameplate's label, and where a lift would send the catch (Note 8).
+  // The same fact for the nameplate's label, and where a lift would send the catch.
   heldSaid: string
   liftNote: string
 
@@ -129,7 +131,7 @@ shape FieldProbe
   shed: number
   hot: number
   loupe: number
-  // The strata (pass two): the dense horizon is drawn; how many jewels float over it; each
+  // The strata: the dense horizon is drawn; how many jewels float over it; each
   // bay as "index:mode:held" ("0:strata:379,1:beads:22"); the last ghost set drawn
   // ("pan:142,bay1:237,edge:120"); how many strata morphs have run.
   horizon: bool
@@ -182,8 +184,12 @@ shape Bin
   title: string
 
 shape Row
+  // Its place in the list, from 0 (0 in a tray, which is short enough to be counted by eye).
+  at: number
   id: string
   workspace: string
+  // In a row under the session that sent it, the task that one gave it, which the row says first; else ''.
+  task: string
   opening: string
   when: string
   model: string
@@ -204,15 +210,29 @@ shape Row
   // sums (sum). A child row says so, with its agent type; ghost is a held parent's
   // dim header, not counted. parentAt is the row index of a child's parent, said
   // is what a screen reader is told of the row beyond its title ("14 sub-agents, folded").
+  // A run folds the same way (lib/list.ts RUN): conversations begun one after another with
+  // the same words, the first of them the row, swarm how many there are, run on each of them.
   fold: string
   swarm: number
   swarmOf: number
+  run: bool
   sum: bool
   child: bool
   ghost: bool
   agent: string
+  // A child's failed calls.
+  failed: number
   parentAt: number
   said: string
+  // The passage a standing word mesh matched, round the hit, or what was done to a standing file mesh's file; all ''
+  // until it has arrived.
+  before: string
+  hit: string
+  after: string
+
+// What a draft says (`typed`, lib/sift.ts): the meshes Return would stand, in the order they are written.
+shape Typed
+  tokens: string[]
 
 shape Hint
   token: string
@@ -221,8 +241,31 @@ shape Hint
   mark: string
   count: number
 
+// Whether siftd has anything new (`pour`, lib/corpus.ts): the edition of the corpus the page
+// shows, the newest it has read (they count from 1), and how many conversations of that are not
+// in the shown one. `trouble`: the last ask failed and what is shown stays: "signin" when it was
+// refused for want of a token, "older" or "newer" when siftd answered in a form this page does
+// not read (it is older than the page, or newer), else "silent"; "" when it was answered.
+shape Pour
+  shown: number
+  newest: number
+  fresh: number
+  trouble: string
+
+// Changes when the server has answered something a standing stack asked of it.
+shape Answered
+  landed: number
+
+shape Page
+  visibilityState: string
+  hasFocus: bool
+
 shape Sieve
+  // There has been a whole answer. Until then this is the frame: every part at its size, nothing in it.
   ready: bool
+  // What it waits for: "pouring" (the corpus), "asking" (the server's part of a mesh: the mesh
+  // that waits says so, and the rest is the last whole answer), or "".
+  waits: string
   total: number
   kept: number
   drawn: number
@@ -236,10 +279,30 @@ shape Sieve
   bins: Bin[]
   decades: Decade[]
   level: string
-  // A word mesh stands: rows keep a line for the passage that matched, before it arrives.
-  quoted: bool
-  rows: Row[]
-  more: number
+  // The list's order while a word or a meaning stands: "best" or "newest" first; '' when neither does.
+  order: string
+  // The word, meaning or file the rows' passages are of, the last one standing or being typed; '' for none.
+  sought: string
+  // The list: the rows are kept in the data module under listSeq and asked for as they are
+  // scrolled to (listRows). rows counts them; gutter says one of them folds, so each leaves
+  // room for a caret.
+  // step: how far it scrolls before it asks for others; page: the rows a screen holds, less one.
+  listSeq: number
+  rows: number
+  gutter: bool
+  step: number
+  page: number
+  // While a conversation is open: its row in the side list and how far down that list opens
+  // (the conversation the reading began with in the middle of it); then its row in the pan's
+  // list and that row's top, for closing it. -1: it is not in the list.
+  openRow: number
+  openTop: number
+  panRow: number
+  panTop: number
+  // The lane over the list was settled with it: which drawing this is (`lane` is asked by it) and how many lines the lane
+  // has for it, before the most it may show (-1: the server has not yet said what runs).
+  laneSeq: number
+  laneLines: number
   // Threads among the kept: roots, and a parent's kept children counted once.
   threads: number
   tallyTokens: string
@@ -247,13 +310,21 @@ shape Sieve
   tallyWorkspaces: number
   span: string
   hints: Hint[]
+  // Nothing is kept and a word is among the meshes; and those beside it that would let something through, were one of
+  // them lifted, the fewest first (count: how many).
+  worded: bool
+  without: Hint[]
   trayOf: string
   trayKind: string
   trayValue: string
   trayHeld: number
   tray: Row[]
   trayMore: number
+  // What a file mesh cannot say of those it holds; '' for any other.
+  trayNote: string
   openAt: number
+  // The archive's list has the open conversation, wherever the sift puts it: a session still running may be in none.
+  openHeld: bool
   prevId: string
   nextId: string
   // The assay strip: how many of via's and by's shares fit whole as buttons, how many
@@ -264,11 +335,115 @@ shape Sieve
   byMore: number
   shareBar: number
 
-shape Quote
+// The list's rows round where it is scrolled to: rows `from` to `to`, the selected one beside
+// them when it is elsewhere, and how tall the rows not mounted stand, above and below. laid: the
+// list's number and each row's top, for the page's module.
+shape List
+  from: number
+  to: number
+  above: number
+  below: number
+  laid: string
+  rows: Row[]
+
+// ---- What runs now (lib/live.ts, live.contract) ----
+
+// One session on the lane, its agents on the same line.
+shape LiveLine
   id: string
-  before: string
-  hit: string
-  after: string
+  // `turn`, `working`, `grew`, `quiet` or `done`; and in words, with how long where the word does not say it.
+  state: string
+  word: string
+  since: string
+  via: string
+  viaName: string
+  title: string
+  workspace: string
+  // What it is in (a tool, `asks`, `waits for`; '' when nothing is open) and one line of that, or the last thing it said.
+  tool: string
+  note: string
+  // An agent whose own session is not on the board.
+  child: bool
+  // Its agents, a diamond each: `working`, `quiet` or `done`.
+  agents: string[]
+  agentsMore: number
+  agentsSaid: string
+  turns: number
+  tokens: string
+  said: string
+
+shape LiveAgent
+  id: string
+  state: string
+  name: string
+  word: string
+
+// The open conversation, while it runs; '' everywhere when it does not.
+shape LiveOpen
+  id: string
+  // Changes whenever its log does.
+  rev: string
+  state: string
+  word: string
+  since: string
+  tool: string
+  note: string
+  agents: LiveAgent[]
+
+// The board: what this machine's logs say, whatever the sift.
+shape Lane
+  // The server does not read this machine's logs: there is no lane, and nothing more is asked.
+  off: bool
+  // It has answered at least once; and the last ask went unanswered.
+  known: bool
+  lost: bool
+  // Goes up with every change, for `running` to be asked again.
+  seq: number
+  // Every running session's id, for the rings in the field and for `is:live`.
+  marks: string
+  open: LiveOpen
+  // The sessions that wait for the person and were not opened since they began to (lib/live.ts, `counted`), the one that
+  // has waited least, and the opened ones, kept for the next visit.
+  waiting: number
+  next: LiveNext
+  met: string
+
+// The lane over one list. Line by line, for as many as it has room for, and then the rest; one with no state is a line
+// left blank by a session that left. The counts are of every session the sift lets through, shown or not, and `held`
+// of the rest.
+shape Running
+  lines: LiveLine[]
+  turn: number
+  working: number
+  quiet: number
+  grew: number
+  done: number
+  held: number
+
+shape LiveNext
+  id: string
+  title: string
+  turns: number
+
+// A text cut at its Markdown tables: a stretch of Markdown, or a table (`text` is ''). A table's `head` is empty when
+// its columns have no names.
+shape Part
+  key: string
+  text: string
+  head: PartCell[]
+  rows: PartRow[]
+
+shape PartRow
+  key: string
+  cells: PartCell[]
+
+// `marked` when there is Markdown in it; `long` when its words wrap.
+shape PartCell
+  key: string
+  text: string
+  marked: bool
+  align: string
+  long: bool
 
 shape Event
   key: string
@@ -276,9 +451,20 @@ shape Event
   family: string
   name: string
   body: string
+  // The body in its parts, when there is a table in it; else none.
+  parts: Part[]
   count: number
   failed: number
+  // Of its calls, those nothing has come back from.
+  open: number
   callId: string
+  // A match of the sift: "on", or "now" for the one the reader is at; ''. A fold counts the matches in it, and
+  // `match` is the first one's key.
+  moment: string
+  matches: number
+  match: string
+  // A fold opened by itself: what it holds is laid under it.
+  laid: bool
 
 shape Bed
   key: string
@@ -296,11 +482,25 @@ shape Bed
   tick: string
   label: string
 
+// What a harness said where a prompt would be (a command's output, a reminder, a background task's
+// notice): all of it, one line of it, how much there is when it is long enough to be laid folded
+// ('' when it is not), and whether the sift's words are in it ("on", "now" or '').
+shape Told
+  key: string
+  line: string
+  body: string
+  more: string
+  moment: string
+
 shape Turn
   key: string
   n: string
   when: string
+  // What the person typed, a command as they typed it; '' where nobody did.
   prompt: string
+  told: Told[]
+  // The prompt as a match: "on", "now" or ''.
+  moment: string
   events: Event[]
   plug: Bed
   calls: number
@@ -334,6 +534,50 @@ shape Transcript
   perBed: number
   // The core at rest, painted: up to four lists of gradient stops (lib/transcript.ts `coreArt`).
   art: string[]
+  // The shell command that reopens it in its own harness, from its own folder; '' when there is none.
+  resume: string
+  // Where the sift's words are in it, in reading order; the one it is at (-1: none); what the head says of
+  // them; the words as they are written (JSON, for the page module's marks); and a tick at every bed with one.
+  matches: Match[]
+  matchAt: number
+  matchSaid: string
+  matchWords: string
+  ticks: string[]
+  // Of the calls laid, those nothing has come back from, by id.
+  unanswered: string[]
+
+shape Match
+  key: string
+  turn: number
+  call: string
+
+shape Looked
+  key: string
+
+// A conversation's head as the listing knows it, before its turns have come.
+shape Cover
+  id: string
+  title: string
+  workspace: string
+  path: string
+  model: string
+  via: string
+  viaName: string
+  by: string
+  ore: string
+  started: string
+  tokens: string
+  cost: string
+  total: number
+  // The session that sent it out, when the page can open that one; else ''.
+  parent: string
+
+// What a key in the reader's head gave: the line it copied or the name of the file it saved, whether it did
+// (`said`), and what a screen reader calls it.
+shape Given
+  line: string
+  said: string
+  label: string
 
 shape Call
   id: string
@@ -342,7 +586,13 @@ shape Call
   input: string
   output: string
   took: string
+  // Characters of the output left out before what is shown, and after it.
+  skipped: number
   cut: number
+  // The mesh that keeps who touched the file it was given; '' for a call on no file.
+  file: string
+  // The session of the agent it sent out, when its log says which and the page can open it; else ''.
+  agent: string
 
 shape Reply
   ok: bool
@@ -685,7 +935,7 @@ shape AtlasView
   seq: number
   // ready, no_index, empty, needs_rebuild, building (the wire's), missing (no route, or it failed), '' before the answer.
   status: string
-  // When not ready: the line the sheet says, and the command it names (`siftd embed`), or ''.
+  // When not ready: the line the sheet says, and the command it names (`siftd rebuild`), or ''.
   said: string
   run: string
   // The standing survey, what drew it (`knn-force`), over how many dimensions, and the datum: the share of each
@@ -702,7 +952,7 @@ shape AtlasView
   unplaced: number
   // The kept grains the sheet can show; the datum's stamped line (`11,109 OF 20,504 SURVEYED` while some are
   // pending, `20,504 SURVEYED` when only empties are off the sheet, else ''); how many are not yet surveyed
-  // (`siftd embed` would place them), and how many are empty (no exchange: nothing to survey).
+  // (`siftd rebuild` would place them), and how many are empty (no exchange: nothing to survey).
   shown: number
   surveyed: string
   unsurveyed: number
@@ -883,7 +1133,9 @@ shape FileRow
   edits: number
   writes: number
   turns: number[]
+  // How many other conversations touched it, and the mesh that keeps them ('' when the address cannot carry its path).
   others: number
+  token: string
   // Its depth strip: a tick at each turn that touched it, depth running right (a path in a 160 by 24 drawing).
   strip: string
 
@@ -941,11 +1193,16 @@ shape SwarmSent
 
 shape SidetrackRow
   id: string
+  // The task it was given, said first; then what it is called, '' when that is the task.
+  task: string
   title: string
   turn: number
   when: string
   turns: number
   cost: string
+  // Its dollars, to put the rows in order by (-1 when it is unpriced), and its failed calls.
+  spent: number
+  failed: number
   via: string
   by: string
   ore: string
@@ -962,6 +1219,12 @@ shape SwarmView
   open: bool
   // The agents the hole's narrative sent out (its spawn calls), linked or not: the key's `–` when none is linked.
   spawned: number
+  // Of the sidetracks together: their tokens, their dollars ('' when none is priced) and how many are not priced, and
+  // how many have a failed call.
+  tokens: string
+  cost: string
+  unpriced: number
+  failed: number
   sent: SwarmSent[]
   comb: string
   selfLeg: string

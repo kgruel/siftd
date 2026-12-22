@@ -5,7 +5,6 @@ import { CLEARING_HIDES, TITLE_MAX, figureRoom, labelsAt, leaderOf, nameBlock, n
 import { veilOf } from '../lib/atlas/draw-sizes';
 import { keptPx, placeLineOf, ringsOf, sheetView, shownOf, veilBox } from '../lib/atlas/sources';
 import { underNames } from '../lib/atlas/place';
-import { isPreamble } from '../lib/opening';
 import { buildGrid } from '../lib/field/grid';
 import { claimOf, closeClaim, papersOf } from '../lib/atlas/claim';
 import { CLAIM_MAX, claimToken, inPolygon, readAtlasToken } from '../lib/atlas/mesh';
@@ -811,7 +810,7 @@ test('a closed ring under three strokes across is not drawn; a larger ring and a
   expect([...span]).toEqual([4, 0]);
 });
 
-test('a title is fitted to the room found for it: whole, or its first words whole on two lines or one, never an ellipsis; a harness preamble is no title', () => {
+test('a title is fitted to the room found for it: whole, or its first words whole on two lines or one, never an ellipsis; a bare command or a word or two is no title', () => {
   expect(titleSettings('short').map((t) => t.text)).toEqual(['short']);
   expect(titleSettings('word '.repeat(80))).toEqual([]);
   const two = titleSettings('Excited to try working with the new survey sheet on the whole archive today');
@@ -820,14 +819,7 @@ test('a title is fitted to the room found for it: whole, or its first words whol
   expect(two[0]!.text.replace('\n', ' ')).toBe('Excited to try working with the new survey sheet on the whole archive today');
   for (const line of two[0]!.text.split('\n')) expect(sansWidth(line, 12, 500)).toBeLessThanOrEqual(TITLE_MAX);
   expect(two[0]!.h).toBe(2 * 15 + 4);
-  for (const p of ['Warmup', '/clear', '[SUGGESTION MODE: Suggest the next', '<environment_context> cwd here', '<command-name>/model</command-name> x', '<teammate-message> from a peer', '<recommended_plugins> a b c', '# AGENTS.md for the whole repo', 'This session is being continued from a previous', 'Implement the following plan: # the plan',
-    '[Request interrupted by user for tool use]', '# Eval Context You are working in an Obsidian vault', '{ "file": "a.md" }',
-    '<teammate-message teammate_id="team-lead" color="blue"> the plan is', '  <environment_context cwd="/x">']) {
-    expect(isPreamble(p)).toBe(true);
-    expect(titled(p)).toBe(false);
-  }
-  expect(isPreamble('<teammate-messages> plural')).toBe(false);
-  expect(isPreamble('<div class="x"> hello there friend')).toBe(false);
+  for (const p of ['Warmup', '/clear', 'fix the css', '/review the whole adapter again']) expect(titled(p)).toBe(false);
   expect(titled('Fix the warmup in the scheduler')).toBe(true);
 });
 

@@ -35,7 +35,7 @@ function apcaLc(text: string, background: string): number {
   return s > -0.1 ? 0 : (s + 0.027) * 100;
 }
 
-const OWN_KEYS = ['LayerKey', 'StepKey', 'ExportKey'];
+const OWN_KEYS = ['LayerKey', 'StepKey', 'LineKey'];
 
 group('the slab and its keys', () => {
   test('the conversation is one slab, lifted by the shared recipe, and that is the only offset in the Reader', () => {
@@ -67,7 +67,7 @@ group('the slab and its keys', () => {
     expect(reader).not.toContain('image "symbol:');
     expect(reader).not.toMatch(/button [^\n]*class=Stamp/);
     expect(reader).not.toMatch(/link [^\n]*class=Stamp/);
-    for (const use of ['tid="reader-prev"', 'tid="reader-next"', 'tid="back"', 'tid="layer-words"', 'tid=`layer-${l.key}`', 'tid=`sift-${tag}`', 'tid=`unlabel-${tag}`', 'testId="export"'])
+    for (const use of ['tid="reader-prev"', 'tid="reader-next"', 'tid="back"', 'tid="layer-words"', 'tid=`layer-${l.key}`', 'tid=`sift-${tag}`', 'tid=`unlabel-${tag}`', 'tid="export"'])
       expect([use, reader.includes(use)]).toEqual([use, true]);
     expect(reader).toMatch(/StepKey\(glyph="up"[^\n]*tid="reader-prev"/);
     expect(reader).toMatch(/KeyGlyph\(glyph="shut"[^\n]*tid="back"[^\n]*press=leave\)/);
@@ -76,7 +76,7 @@ group('the slab and its keys', () => {
 
   test('no lab\'s ore is chrome in the Reader, and nothing is red for failure: a lab\'s colour comes from the data alone', () => {
     expect(reader).not.toMatch(/"ore\.(clay|jade|lapis|slate)"/);
-    expect(reader).toContain('color=script.ore');
+    expect(reader).toContain('color=head.ore');
     const badges = [...reader.matchAll(/^\s*text (?:`\$\{[te]\.failed\} failed`|"failed") class=Stamp[^\n]*\bcolor="([^"]+)"/gm)];
     expect(badges.map((badge) => badge[1])).toEqual(['ink.soft', 'ink.soft', 'ink']);
   });
@@ -94,7 +94,7 @@ group('the slab and its keys', () => {
     expect(reader).not.toMatch(/\n\s*text l\.name\n\s*text grouped\(l\.count\)/);
     expect(reader).toMatch(/view flex="none" width=monoBox\(`\$\{total\}`, 12\)\n\s*text `\$\{total\}` class=Fact[^\n]*testId="core-total"\n\s*text \(total == 1 \? "turn" : "turns"\) class=Stamp/);
     const head = block(reader, 'component', 'Reader');
-    const facts = head.slice(head.indexOf('class=Fact font-size=12 color="ink.soft" opacity='), head.indexOf('ExportKey(href=exportHref'));
+    const facts = head.slice(head.indexOf('class=Fact font-size=12 color="ink.soft" min-height=26'), head.indexOf('LineKey(label="resume"'));
     const texts = facts.split('\n').filter((l) => /^\s*text /.test(l));
     expect(texts.length).toBe(7);
     for (const t of texts) {
@@ -187,28 +187,28 @@ group('the core', () => {
   test('the turn readout counts on figure wheels a stamp\'s width apart: a step shows another figure and lays nothing out', () => {
     expect(stampWidth('0')).toBe(7);
     const head = block(reader, 'component', 'Reader');
-    const readout = head.slice(head.indexOf('testId="reader-turn"') - 200, head.indexOf('text `of ${script.total}`'));
+    const readout = head.slice(head.indexOf('testId="reader-turn"') - 200, head.indexOf('text `of ${head.total}`'));
     expect(readout).toContain('view flex="none" position="relative" width=7 height=12');
     expect(readout).toContain('for f in [0, 1, 2, 3, 4, 5, 6, 7, 8, 9] key=f');
     expect(readout).toMatch(/text `\$\{f\}` class=Stamp[^\n]*position="absolute" top=0 left=0\n\s*visibility=\(turnAt/);
-    expect(readout).toContain('aria-label=`turn ${turnAt + 1} of ${script.total}`');
+    expect(readout).toContain('aria-label=`turn ${turnAt + 1} of ${head.total}`');
   });
 });
 
 group('the text', () => {
-  test('nothing in a turn is animated: only a new label arrives, and a key travels', () => {
+  test('nothing in a turn is animated: only a new label arrives, a wait worth saying is said, and a key travels', () => {
     const head = block(reader, 'component', 'Reader');
     const turns = head.slice(head.indexOf('for t, j in script.turns.slice(from, to)'));
     expect(turns).not.toMatch(/\b(animation|transition)=/);
     const anims = [...head.matchAll(/\banimation=\(([^\n]*)\)/g)].map((m) => m[1]);
-    expect(anims).toEqual(['still or tag != labelNew ? "none" : "labelIn 120ms cubic-bezier(0.23, 1, 0.32, 1) both"']);
+    expect(anims).toEqual(['still ? "none" : "comeLate 300ms linear both"', 'still or tag != labelNew ? "none" : "labelIn 120ms cubic-bezier(0.23, 1, 0.32, 1) both"']);
   });
 
   test('asked and said are told apart without a card: asked heavier, under the core\'s solid ink rule; thought italic in moss; code and tool I/O telemetry on sunk', () => {
     const head = block(reader, 'component', 'Reader');
-    expect(head).toMatch(/border-left="3px solid var\(--ink\)" max-width="35rem"\n[^\n]*\n\s*text t\.prompt markup="markdown" font-size=17 font-weight=500/);
-    expect(head).toMatch(/text e\.body markup="markdown" font-size=16 line-height=1\.6/);
-    expect(head).toMatch(/border-left="2px solid var\(--moss\)"[^\n]*\n\s*text "thought" class=Stamp color="moss"\n\s*text e\.body font-style="italic" font-size=15/);
+    expect(head).toMatch(/border-left="3px solid var\(--ink\)" max-width="35rem"\n[^\n]*\n\s*text t\.prompt markup="markdown" data-moment=t\.moment font-size=17 font-weight=500/);
+    expect(head).toMatch(/text e\.body markup="markdown" data-moment=e\.moment font-size=16 line-height=1\.6/);
+    expect(head).toMatch(/border-left="2px solid var\(--moss\)"[^\n]*\n\s*text "thought" class=Stamp color="moss"\n\s*text e\.body data-moment=e\.moment font-style="italic" font-size=15/);
     expect(head).toMatch(/text call\.input class=Fact[^\n]*\n\s*padding="8px 10px" background-color="sunk" border="1px solid var\(--line\)" border-radius=2/);
     expect(head).toMatch(/scroll max-height=320 padding="8px 10px" background-color="sunk" border="1px solid var\(--line\)" border-radius=2/);
   });

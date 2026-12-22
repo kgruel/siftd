@@ -1,11 +1,14 @@
 import type { Result } from '../app.contract.d.ts';
-import { vendorOf } from './marks';
-import { parseMesh, passes, type MeshSpec } from './mesh';
-import { askAtlas } from './atlas/mesh';
-import { cleanOpening } from './opening';
-import type { Usage } from './economy';
+import { parseMesh, passes, splitDraft, type MeshSpec } from './mesh';
+import { askAtlas, atlasAnswer } from './atlas/mesh';
+import { latestAtlas } from './atlas/data';
+import { liveIds, liveIdsNow } from './live';
+import { ofFile, touching } from './touched';
 import { bearerFor, mend, settled } from './auth';
+import { decodeColumns, Unread, type Columns, type Conversation } from './columns';
+import { bestOf, forgetSearches, ftsQuery, matching, nearTo, typedSoFar, type Near } from './search';
 
+export { baseName, calledOf, projectOf, projectsAmong, oreOf, toConversation, type Conversation } from './columns';
 
 let API = '';
 
@@ -27,14 +30,15 @@ export class Refusal extends Error {
   }
 }
 
+/** `no-store` unless `init` says otherwise: only the list is worth a browser's keeping (`LIST`). */
 function request(path: string, init: RequestInit = {}, bearer: string | null = null): Request {
   return new Request(`${API}${path}`, {
+    cache: 'no-store',
     ...init,
     headers: bearer === null ? init.headers : { ...(init.headers as Record<string, string> | undefined), authorization: `Bearer ${bearer}` },
     mode: API === '' ? 'same-origin' : 'cors',
     credentials: API === '' ? 'same-origin' : 'omit',
     redirect: 'error',
-    cache: 'no-store',
   });
 }
 
@@ -64,6 +68,15 @@ export async function getJson<T>(path: string, timeout = 30_000): Promise<T> {
   return await response.json() as T;
 }
 
+/** A file siftd makes: its text, under the name the answer gives it. */
+export async function getFile(path: string): Promise<{ name: string; text: string }> {
+  const response = await send(path, {}, 120_000);
+  if (!response.ok) throw refused(response.status, path);
+  const named = /filename\*=UTF-8''([^;]+)/i.exec(response.headers.get('content-disposition') ?? '');
+  if (!named) throw new Refusal('This siftd is older than its page, and has no file to give.', response.status);
+  return { name: decodeURIComponent(named[1]!), text: await response.text() };
+}
+
 /** A JSON POST. A refusal throws the server's own `{"error": …}` when it sent one. */
 export async function postJson<T>(path: string, body: unknown): Promise<T> {
   const response = await send(path, {
@@ -83,128 +96,6 @@ export async function postJson<T>(path: string, body: unknown): Promise<T> {
   return (text.trim() === '' ? null : JSON.parse(text)) as T;
 }
 
-
-export interface Conversation {
-  id: string;
-  /** The full path. */
-  workspace: string;
-  /** Its last segment. */
-  name: string;
-  model: string;
-  /** `vendorOf(model)`: a key of VENDOR_MARKS. */
-  vendor: string;
-  /** `claude_code`, `codex_cli`, …; 'unknown' from a server that predates `visible=harness`. */
-  harness: string;
-  /** The first prompt, cut to a line, without the harness's wrapping (`cleanOpening`); '' when nothing is left. */
-  opening: string;
-  ore: string;
-  at: number;
-  turns: number;
-  tokens: number;
-  cost: number | null;
-  tags: string[];
-  /** The conversation this one ran inside (`parent_id`); '' for a root or an orphan. */
-  parent: string;
-  /** 'subagent' when its links hold a subagent link, else 'fork' for a fork, resume or branch link, else ''. */
-  kin: '' | 'subagent' | 'fork';
-  /** A sub-agent's type (`Explore`, `general-purpose`); ''. */
-  agent: string;
-  /** The task its parent gave it (`agent_description`); ''. */
-  agentNote: string;
-  /** When it ended, in epoch milliseconds; `at` when the server does not say. */
-  ended: number;
-  /** The git branch it ran on; ''. */
-  branch: string;
-  /** Failed tool calls. */
-  errors: number;
-  /** Calls by tool name, failures by tool name, and calls by tag (`shell:vcs`). */
-  tools: Record<string, number>;
-  toolErrors: Record<string, number>;
-  toolTags: Record<string, number>;
-  /** What it spent, by kind of token and of dollar; null when the server sent none. */
-  usage: Usage | null;
-}
-
-export const baseName = (path: string) => path.replace(/\/+$/, '').split('/').pop() || path || 'unknown';
-
-/** Which lab a model came from decides its grain's colour. */
-export function oreOf(vendor: string): string {
-  switch (vendor) {
-    case 'anthropic': return 'ore.clay';
-    case 'openai': return 'ore.jade';
-    case 'google': return 'ore.lapis';
-    default: return 'ore.slate';
-  }
-}
-
-const counts = (value: unknown): Record<string, number> => {
-  const out: Record<string, number> = {};
-  if (value !== null && typeof value === 'object' && !Array.isArray(value)) {
-    for (const [key, n] of Object.entries(value as Record<string, unknown>)) if (typeof n === 'number') out[key] = n;
-  }
-  return out;
-};
-
-const whole = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) ? v : null);
-const dollar = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) ? v : null);
-
-function usageOf(c: any): Usage | null {
-  if (whole(c?.input_tokens) === null) return null;
-  const t5 = whole(c.cache_creation_5m_tokens), t1 = whole(c.cache_creation_1h_tokens);
-  const written = whole(c.cache_creation_tokens) ?? 0;
-  return {
-    input: whole(c.input_tokens) ?? 0,
-    cacheRead: whole(c.cache_read_tokens) ?? 0,
-    cacheWrite5m: t5 ?? 0,
-    cacheWrite1h: t1 ?? 0,
-    cacheWriteOther: Math.max(0, written - (t5 ?? 0) - (t1 ?? 0)),
-    output: whole(c.output_tokens) ?? 0,
-    reasoning: whole(c.reasoning_tokens) ?? 0,
-    cost: dollar(c.cost),
-    costUncached: dollar(c.cost_uncached_input),
-    costCacheRead: dollar(c.cost_cache_read),
-    costCacheWrite: dollar(c.cost_cache_write),
-    costOutput: dollar(c.cost_output),
-    dividend: dollar(c.cache_dividend),
-  };
-}
-
-/** One entry of `/api/v1/conversations`, as the sieve keeps it. */
-export function toConversation(c: any): Conversation {
-  const model = String(c?.model ?? 'unknown');
-  const vendor = vendorOf(model);
-  const workspace = String(c?.workspace ?? '');
-  const links: { kind?: unknown }[] = Array.isArray(c?.links) ? c.links : [];
-  const kinds = new Set(links.map((l) => String(l?.kind ?? '')));
-  const at = Date.parse(String(c?.started_at ?? '')) || 0;
-  const ended = Date.parse(String(c?.ended_at ?? ''));
-  return {
-    id: String(c?.id ?? ''),
-    workspace,
-    name: baseName(workspace),
-    model,
-    vendor,
-    harness: typeof c?.harness === 'string' && c.harness !== '' ? c.harness : 'unknown',
-    opening: cleanOpening(String(c?.opening ?? '')),
-    ore: oreOf(vendor),
-    at,
-    turns: Number(c?.prompts ?? 0) + (c?.preamble === true ? 1 : 0),
-    tokens: Number(c?.tokens ?? 0),
-    cost: typeof c?.cost === 'number' ? c.cost : null,
-    tags: Array.isArray(c?.tags) ? c.tags.map(String) : [],
-    parent: typeof c?.parent_id === 'string' ? c.parent_id : '',
-    kin: kinds.has('subagent') ? 'subagent' : kinds.has('fork') || kinds.has('resume') || kinds.has('branch') ? 'fork' : '',
-    agent: typeof c?.agent_type === 'string' ? c.agent_type : '',
-    agentNote: typeof c?.agent_description === 'string' ? c.agent_description : '',
-    ended: Number.isFinite(ended) ? ended : at,
-    branch: typeof c?.branch === 'string' ? c.branch : '',
-    errors: Number(c?.error_count ?? 0) || 0,
-    tools: counts(c?.tool_calls),
-    toolErrors: counts(c?.tool_errors),
-    toolTags: counts(c?.tool_tags),
-    usage: usageOf(c),
-  };
-}
 
 const kinned = new WeakMap<readonly Conversation[], Map<string, string[]>>();
 
@@ -236,155 +127,131 @@ export function agentParents(all: readonly Conversation[]): Set<string> {
   return out;
 }
 
-let corpus: Promise<Conversation[]> | null = null;
-let byId: Map<string, Conversation> | null = null;
+/**
+ * Every conversation, as columns. The browser keeps the answer and asks again each time (`no-cache`): when
+ * nothing was written to the index since, siftd says so in a few bytes and the kept answer stands.
+ */
+const LIST = '/api/v1/conversations?shape=columns&n=0';
 
-function keep(list: Conversation[]): Conversation[] {
-  list.sort((a, b) => b.at - a.at);
-  byId = new Map(list.map((c) => [c.id, c]));
-  return list;
+/** The list as siftd answered it once. The page shows one of these, whole, until it takes the next. */
+interface Edition {
+  /** Counts them, from 1. */
+  seq: number;
+  /** The answer's own name for itself (its ETag), '' when it gave none. */
+  tag: string;
+  /** Newest first. */
+  all: Conversation[];
+  byId: Map<string, Conversation>;
 }
 
-/** Every conversation, newest first. Kept once loaded; a failed load is not. */
-export function loadCorpus(): Promise<Conversation[]> {
-  corpus ??= getJson<{ conversations?: unknown[] }>('/api/v1/conversations?n=1000000&visible=opening,harness,lineage,timing,economy&omit=token_coverage', CORPUS_WAIT).then(
-    (body) => keep((Array.isArray(body?.conversations) ? body.conversations : []).map(toConversation)),
-    (error) => { corpus = null; throw error; },
-  );
-  return corpus;
+let shown: Edition | null = null;
+/** One read since, that waits to be taken. */
+let waiting: Edition | null = null;
+let editions = 0;
+let asking: Promise<void> | null = null;
+/** What `pourNews` last said. */
+let told: Result<'pour'> | null = null;
+
+const edition = (list: Conversation[], tag: string): Edition => {
+  // siftd sends it so, and a list left as it came keeps what its columns said of it (`alikeIn`).
+  if (list.some((c, i) => i > 0 && c.at > list[i - 1]!.at)) list = [...list].sort((a, b) => b.at - a.at);
+  return { seq: ++editions, tag, all: list, byId: new Map(list.map((c) => [c.id, c])) };
+};
+
+async function readList(): Promise<void> {
+  const response = await send(LIST, { cache: 'no-cache' }, CORPUS_WAIT);
+  if (!response.ok) throw refused(response.status, LIST);
+  const tag = response.headers.get('etag') ?? '';
+  // Known by its name: its body need not be read again.
+  const known = tag === '' ? null : [shown, waiting].find((e) => e?.tag === tag);
+  if (known) { waiting = known === waiting ? waiting : null; void response.body?.cancel(); return; }
+  // A page or a file that something else sent in siftd's place is an answer too, and not columns; a body cut short is none.
+  const answer = await response.json().catch((e: unknown) => { if ((e as Error)?.name === 'SyntaxError') return null; throw e; });
+  waiting = edition(decodeColumns(answer as Columns), tag);
+}
+
+/** Ask for the list, once however many callers want it now. */
+function askList(): Promise<void> {
+  asking ??= readList().finally(() => { asking = null; });
+  return asking;
+}
+
+/**
+ * Ask before the view does: the page's program takes longer to start than siftd to answer, so the answer is here when
+ * the first `pour` wants it. One that fails is not said: that `pour` asks again and says it.
+ */
+export function askEarly(): void { askList().catch(() => {}); }
+
+/** Show the newest edition read, if it is no later than `seq`. What was searched in the one before is asked again. */
+export function takeEdition(seq: number): void {
+  if (waiting === null || waiting.seq > seq) return;
+  if (shown !== null) forgetAnswers();
+  shown = waiting;
+  waiting = null;
+}
+
+/** The conversations the page shows, newest first, or null before the first answer. */
+export const corpusNow = (): Conversation[] | null => shown?.all ?? null;
+
+/** The same, once there are any. The first answer is asked for once; a failed ask is not kept. */
+export async function loadCorpus(): Promise<Conversation[]> {
+  if (shown === null) {
+    await askList();
+    takeEdition(Infinity);
+  }
+  return shown!.all;
+}
+
+/**
+ * Ask whether there is anything new. The first answer is shown at once; a later one waits, and is counted, until the
+ * view takes it (`takeEdition`), because only the view knows whose hand is on the list. Once something is shown, a
+ * failed ask says so in `trouble` and changes nothing else. Told the same, it answers the same object, and nothing is
+ * drawn.
+ */
+export async function pourNews(): Promise<Result<'pour'>> {
+  let trouble = '';
+  try { await askList(); } catch (error) {
+    if (shown === null) throw error;
+    trouble = (error instanceof Refusal || error instanceof Unread) && error.reason !== '' ? error.reason : 'silent';
+  }
+  if (shown === null) takeEdition(Infinity);
+  const old = shown!.byId;
+  const now = {
+    shown: shown!.seq,
+    newest: (waiting ?? shown!).seq,
+    fresh: waiting === null ? 0 : waiting.all.reduce((n, c) => n + (old.has(c.id) ? 0 : 1), 0),
+    trouble,
+  };
+  return told = told && now.shown === told.shown && now.newest === told.newest && now.trouble === told.trouble ? told : now;
 }
 
 /** For tests: answer from these instead of the network (null forgets them). Either way every kept search is forgotten. */
 export function seedCorpus(conversations: readonly Conversation[] | null): void {
-  matches.clear();
-  quoted.clear();
-  nearby.clear();
-  byId = null;
-  corpus = conversations === null ? null : Promise.resolve(keep([...conversations]));
+  forgetAnswers();
+  waiting = null;
+  whole = null;
+  shown = conversations === null ? null : edition([...conversations], '');
 }
+
+/** One the page shows, without waiting for the corpus. */
+export function conversationNow(id: string): Conversation | undefined { return shown?.byId.get(id); }
 
 export async function findConversation(id: string): Promise<Conversation | undefined> {
   await loadCorpus();
-  return byId?.get(id);
+  return shown?.byId.get(id);
 }
 
 /** After a tag write, so the next sift sees it. Nothing to do before the corpus has loaded. */
 export function setTags(id: string, tags: string[]): void {
-  const c = byId?.get(id);
+  const c = shown?.byId.get(id);
   if (c) c.tags = [...tags];
 }
 
-
-const matches = new Map<string, Promise<Set<string>>>();
-
-export function ftsQuery(text: string): string {
-  const terms = text.match(/"[^"]+"|\S+/g) ?? [];
-  return terms
-    .map((t) => ({ word: t.replaceAll('"', '').trim(), phrase: t.startsWith('"') }))
-    .filter((t) => t.word !== '')
-    .map((t) => (t.phrase ? `"${t.word}"` : `"${t.word}"*`))
-    .join(' ');
-}
-
-export function matching(text: string): Promise<Set<string>> {
-  const query = ftsQuery(text);
-  let found = matches.get(query);
-  if (!found) {
-    found = getJson<{ conversations: { id: string }[] }>(
-      `/api/v1/conversations?n=1000000&fields=id&search=${encodeURIComponent(query)}`,
-    ).then((body) => new Set(body.conversations.map((c) => String(c.id))));
-    found.catch(() => matches.delete(query));
-    matches.set(query, found);
-  }
-  return found;
-}
-
-
-export interface Near {
-  /** Conversation ids, best first. */
-  ids: string[];
-  rank: Map<string, number>;
-  scores: Map<string, number>;
-  /** The server fell back to word search: no embeddings index behind it. */
-  words: boolean;
-}
-
-const nearby = new Map<string, Promise<Near>>();
-
-export function nearTo(text: string): Promise<Near> {
-  const key = text.trim();
-  let answer = nearby.get(key);
-  if (!answer) {
-    answer = /[\p{L}\p{N}]/u.test(key)
-      ? getJson<{ mode?: string; results?: { conversation_id?: string; max_score?: number; score?: number }[] }>(
-        `/api/v1/search?q=${encodeURIComponent(key)}&mode=auto&view=conversations&n=200`,
-      ).then((body) => {
-        const near: Near = { ids: [], rank: new Map(), scores: new Map(), words: body?.mode === 'fts' };
-        for (const r of body?.results ?? []) {
-          const id = String(r?.conversation_id ?? '');
-          if (id === '' || near.rank.has(id)) continue;
-          near.rank.set(id, near.ids.length);
-          near.ids.push(id);
-          near.scores.set(id, Number(r.max_score ?? r.score ?? 0));
-        }
-        return near;
-      })
-      : Promise.resolve({ ids: [], rank: new Map(), scores: new Map(), words: false });
-    answer.catch(() => nearby.delete(key));
-    nearby.set(key, answer);
-  }
-  return answer;
-}
-
-export type Quote = Result<'quotes'>[number];
-const quoted = new Map<string, Promise<Quote[]>>();
-
-const OPEN = '\u0001', CLOSE = '\u0002';
-
-/**
- * A passage with markdown's punctuation taken off: fences, heading marks, quote
- * marks, list bullets, table rules and pipes, bold, code ticks, and link and
- * image syntax (the label stays; the address too when the hit is in it). The
- * hit's markers (OPEN, CLOSE) come through every rule.
- */
-export function plainPassage(text: string): string {
-  return text
-    .replace(/```[\w+.-]*/g, ' ')
-    .replace(/^[ \t]*#{1,6}[ \t]+/gm, '')
-    .replace(/^[ \t]*>[ \t]?/gm, '')
-    .replace(/^[ \t]*[-*+][ \t]+/gm, '')
-    .replace(/^[ \t]*\|?[ \t]*:?-{3,}:?[ \t]*(?:\|[ \t]*:?-{3,}:?[ \t]*)*\|?[ \t]*$/gm, '')
-    .replace(/(^|\s)\|(?=\s|$)/gm, '$1')
-    .replace(/!?\[([^\]\n]*)\]\(([^)\n]*)\)/g, (_, label: string, url: string) => (url.includes(OPEN) ? `${label} ${url}` : label))
-    .replace(/\*\*/g, '')
-    .replace(/`+/g, '');
-}
-
-const untag = (text: string) => text
-  .replace(/<\/?(?:command-name|command-message|command-args|local-command-stdout|local-command-stderr|bash-input|bash-stdout|bash-stderr|system-reminder)>/g, ' ')
-  .replace(/\s+/g, ' ');
-
-/** The server marks a hit as >>>word<<<; keep a line's worth either side of the first. */
-export function toQuote(id: string, excerpt: string): Quote {
-  const marked = excerpt.replaceAll('>>>', OPEN).replaceAll('<<<', CLOSE);
-  const flat = plainPassage(marked).replace(/\s+/g, ' ').trim();
-  const open = flat.indexOf(OPEN), close = flat.indexOf(CLOSE, open);
-  const unmark = (text: string) => text.replaceAll(OPEN, '').replaceAll(CLOSE, '');
-  if (open < 0 || close < 0) return { id, before: cleanOpening(unmark(flat)).slice(0, 160), hit: '', after: '' };
-  const before = untag(unmark(flat.slice(0, open))), after = untag(unmark(flat.slice(close + 1)));
-  return { id, before: before.length > 18 ? `…${before.slice(-18)}` : before, hit: flat.slice(open + 1, close), after: after.slice(0, 140) };
-}
-
-export function quoting(text: string): Promise<Quote[]> {
-  let answer = quoted.get(text);
-  if (!answer) {
-    answer = getJson<{ results?: { conversation_id: string; best_excerpt?: string }[] }>(
-      `/api/v1/search?q=${encodeURIComponent(text)}&view=conversations&mode=auto&n=200&log=false`,
-    ).then((body) => (body.results ?? []).map((r) => toQuote(String(r.conversation_id), String(r.best_excerpt ?? ''))));
-    answer.catch(() => quoted.delete(text));
-    quoted.set(text, answer);
-  }
-  return answer;
+/** What was found in one edition says nothing of the next. */
+function forgetAnswers(): void {
+  forgetSearches();
+  answers.clear();
+  sought++;
 }
 
 
@@ -392,12 +259,81 @@ export function quoting(text: string): Promise<Quote[]> {
 export const splitStack = (stack: string): string[] =>
   stack === '' ? [] : stack.split('|').map((t) => t.trim()).filter((t) => t !== '');
 
-export interface Sifted {
+/** What the server said to one mesh: the ids it found, and for a mesh the list is ranked by, their order. */
+interface Answered { found: Set<string> | null; failed: boolean; near: Near | null; best: Near | null; resurveyed?: boolean }
+const ANSWERED: Answered = { found: null, failed: false, near: null, best: null };
+const FAILED: Answered = { ...ANSWERED, failed: true };
+
+/** What a mesh needs of the server: its name, how to ask, and for one the page may already hold, that answer. */
+interface Question { key: string; ask: () => Promise<Answered>; here?: () => Answered | null }
+
+/** Each answer, by what was asked. It is here or it is not, so a sift never waits for one. */
+const answers = new Map<string, Answered>();
+/** Counts the edition the searches are of, and the answers that have come. */
+let sought = 0, landed = 0;
+
+/** null when the page can answer this mesh alone. `typing`: its last word may not be finished. `ranks`: the list is to be in this mesh's order. */
+function questionOf(spec: MeshSpec, token: string, typing: boolean, ranks: boolean): Question | null {
+  if (spec.kind === 'is' && spec.value === 'live') {
+    const said = (ids: Set<string>): Answered => ({ ...ANSWERED, found: ids });
+    return { key: 'live', ask: async () => said(await liveIds()), here: () => { const ids = liveIdsNow(); return ids && said(ids); } };
+  }
+  if (spec.kind === 'atlas') {
+    // A sheet that is here answers at once: a claim is drawn with the hand on it.
+    return { key: `atlas ${token}`, ask: async () => ({ ...ANSWERED, ...await askAtlas(spec.token) }), here: () => { const sheet = latestAtlas(); return sheet.status === 'ready' ? { ...ANSWERED, ...atlasAnswer(spec.token, sheet) } : null; } };
+  }
+  if (spec.kind === 'near' && !typing) return { key: `near ${spec.value}`, ask: async () => { const near = await nearTo(spec.value); return { ...ANSWERED, found: new Set(near.ids), near, best: near }; } };
+  // Who touched a file; one with no name yet is nobody's to answer.
+  if (ofFile(spec)) return spec.value === '' ? null : { key: `${spec.kind} ${spec.value}`, ask: async () => ({ ...ANSWERED, found: (await touching(spec)).ids }) };
+  const words = !typing || spec.kind !== 'text' ? spec.value : typedSoFar(spec.value), query = spec.kind === 'text' ? ftsQuery(words) : '';
+  if (query === '') return null;
+  // One that cannot be ranked leaves the list newest first.
+  if (ranks) return { key: `best ${query}`, ask: async () => { const [found, best] = await Promise.all([matching(words), bestOf(words).catch(() => null)]); return { ...ANSWERED, found, best }; } };
+  return { key: `text ${query}`, ask: async () => ({ ...ANSWERED, found: await matching(words) }) };
+}
+const hereOf = (q: Question): Answered | null => q.here?.() ?? answers.get(q.key) ?? null;
+
+/**
+ * The meshes that stand and those the draft would stand, as tokens. `committed` of them stand. The draft's last, at
+ * `typing` (-1: there is no draft), is the one the hand is on; the ones before it are as they will stand.
+ */
+export interface Tokens { tokens: string[]; committed: number; typing: number }
+export function tokensOf(stack: string, draft: string): Tokens {
+  const stood = splitStack(stack), tokens = [...stood, ...splitDraft(draft)];
+  return { tokens, committed: stood.length, typing: tokens.length > stood.length ? tokens.length - 1 : -1 };
+}
+
+interface Asked extends Tokens { stack: string; draft: string; specs: MeshSpec[]; ranks: number; questions: (Question | null)[] }
+
+/**
+ * A stack and a draft, read. `order` is the list's as the address has it: a meaning reads best first unless it says
+ * `newest`, a word newest first unless it says `best`. `ranks` is the mesh whose order that is, -1 for none.
+ */
+function readStack(stack: string, draft: string, order = ''): Asked {
+  const read = tokensOf(stack, draft), { tokens, committed, typing } = read, specs = tokens.map(parseMesh);
+  const last = (test: (spec: MeshSpec) => boolean) => specs.findLastIndex((spec, m) => m < committed && !spec.negate && test(spec));
+  const near = last((spec) => spec.kind === 'near');
+  const ranks = order === 'newest' ? -1 : near >= 0 ? near : order === 'best' ? last((spec) => spec.kind === 'text' && ftsQuery(spec.value) !== '') : -1;
+  return { ...read, stack, draft, specs, ranks, questions: specs.map((spec, m) => questionOf(spec, tokens[m]!, m === typing, m === ranks)) };
+}
+
+/**
+ * Ask the server what this stack needs of it and does not have; one that failed is asked again. Resolves when all of
+ * it is here, to a number that changes when any of it came. It never rejects: a search that failed is an answer.
+ */
+export async function answerStack(stack: string, draft: string, order = ''): Promise<number> {
+  const of = sought;
+  const open = readStack(stack, draft, order).questions.filter((q): q is Question => q !== null && (hereOf(q)?.failed ?? true));
+  if (open.length === 0) return landed;
+  await Promise.all(open.map(async (q) => {
+    const answer = await q.ask().catch(() => FAILED);
+    if (of === sought) answers.set(q.key, answer);
+  }));
+  return ++landed;
+}
+
+export interface Sifted extends Tokens {
   all: Conversation[];
-  /** The committed tokens, then the trimmed draft when there is one. */
-  tokens: string[];
-  /** How many of `tokens` are committed. */
-  committed: number;
   specs: MeshSpec[];
   /** Per conversation of `all`: the first mesh that holds it, or `specs.length` when it passes them all. */
   band: number[];
@@ -410,36 +346,71 @@ export interface Sifted {
   held: number[];
   /** Per mesh: its text search failed (it then passes everything). */
   failed: boolean[];
+  /** Per mesh: the server has not answered it yet. It then lets through what the last whole answer kept. */
+  asking: boolean[];
+  /** Per mesh: the ids it asked for (null: none, or it failed, or it waits). */
+  found: (Set<string> | null)[];
   /** Per mesh: a committed `~` mesh's answer (rank, scores, whether the server fell back to words); null for any other. */
   near: (Near | null)[];
+  /** The order the list is to be in, best first; null for newest first. */
+  best: Near | null;
   /** What passes them all, newest first. */
   kept: Conversation[];
 }
 
-export async function sifted(stack: string, draft: string, epoch: number, offset: number): Promise<Sifted> {
-  const all = await loadCorpus();
-  const committed = splitStack(stack);
-  const typed = draft.trim();
-  const tokens = typed === '' ? committed : [...committed, typed];
-  const specs = tokens.map(parseMesh);
+/** An answer with no mesh waiting: what was asked, and what the page goes on showing of it while the next one waits. */
+export interface Whole { stack: string; draft: string; kept: readonly Conversation[]; best: Near | null }
+let whole: Whole | null = null;
+const NOTHING: Conversation[] = [];
 
+/** The answer before there is one: every mesh stands and waits, and nothing has come. */
+export function unsifted(stack: string, draft: string): Sifted & { whole: Whole } {
+  const { tokens, committed, typing, specs } = readStack(stack, draft);
+  return {
+    tokens, committed, typing, specs, all: NOTHING, band: [], next: [], kept: [], best: null, held: specs.map(() => 0), failed: specs.map(() => false),
+    asking: specs.map(() => true), found: specs.map(() => null), near: specs.map(() => null), whole: { stack: '', draft: '', kept: NOTHING, best: null },
+  };
+}
+
+/** The whole answer: every mesh that asks the server is waited for. */
+export async function sifted(stack: string, draft: string, epoch: number, offset: number): Promise<Sifted> {
+  await loadCorpus();
+  // A newer corpus taken meanwhile has forgotten what was asked of this one.
+  for (;;) {
+    await answerStack(stack, draft);
+    const s = siftBy(readStack(stack, draft), epoch, offset, null);
+    if (s) return s;
+  }
+}
+
+/**
+ * What the page shows now, or null before there has been a whole answer. A mesh that waits for the server holds back
+ * only what the last whole answer did not keep, and the list keeps that one's order, so nothing on screen goes away
+ * for a question.
+ */
+export function siftedNow(stack: string, draft: string, order: string, epoch: number, offset: number): (Sifted & { whole: Whole }) | null {
+  const asked = readStack(stack, draft, order), s = siftBy(asked, epoch, offset, whole);
+  if (s === null) return null;
+  if (!s.asking.includes(true)) whole = { stack, draft, kept: s.kept, best: s.best };
+  return { ...s, whole: whole! };
+}
+
+function siftBy({ tokens, committed, typing, specs, ranks, questions }: Asked, epoch: number, offset: number, before: Whole | null): Sifted | null {
+  const all = corpusNow();
+  if (all === null) return null;
   const parents = specs.some((spec) => spec.kind === 'has' && spec.value === 'agents') ? agentParents(all) : null;
-  const asked = await Promise.all(specs.map(async (spec, m): Promise<{ found: Set<string> | null; failed: boolean; near: Near | null }> => {
-    if (spec.kind === 'has') return { found: spec.value === 'agents' ? parents : null, failed: false, near: null };
-    if (spec.kind === 'atlas') {
-      const a = await askAtlas(spec.token);
-      spec.resurveyed = a.resurveyed;
-      return { found: a.found, failed: a.failed, near: null };
-    }
-    if (spec.kind === 'near' && m < committed.length) {
-      try { const near = await nearTo(spec.value); return { found: new Set(near.ids), failed: false, near }; } catch { return { found: null, failed: true, near: null }; }
-    }
-    if (spec.kind !== 'text' || ftsQuery(spec.value) === '') return { found: null, failed: false, near: null };
-    try { return { found: await matching(spec.value), failed: false, near: null }; } catch { return { found: null, failed: true, near: null }; }
-  }));
-  const found = asked.map((a) => a.found);
-  const failed = asked.map((a) => a.failed);
-  const near = asked.map((a) => a.near);
+  const given = questions.map((q, m): Answered | null => {
+    const spec = specs[m]!;
+    const answer = q !== null ? hereOf(q) : spec.kind === 'has' && spec.value === 'agents' ? { ...ANSWERED, found: parents } : ANSWERED;
+    if (spec.kind === 'atlas') spec.resurveyed = answer?.resurveyed ?? false;
+    // A name nobody touched holds nothing back while it is typed.
+    if (ofFile(spec)) spec.unnamed = spec.value === '' || (m === typing && answer?.found?.size === 0);
+    return answer;
+  });
+  const asking = given.map((a) => a === null), waits = asking.includes(true);
+  if (waits && before === null) return null;
+  const last = waits ? new Set(before!.kept.map((c) => c.id)) : null;
+  const lets = (m: number, c: Conversation) => { const a = given[m]!; return a === null ? last!.has(c.id) : passes(specs[m]!, c, epoch, offset, a.found); };
 
   const band: number[] = new Array(all.length);
   const next: number[] = new Array(all.length);
@@ -447,17 +418,17 @@ export async function sifted(stack: string, draft: string, epoch: number, offset
   const kept: Conversation[] = [];
   for (let i = 0; i < all.length; i++) {
     const c = all[i]!;
-    let stop = specs.length;
-    for (let m = 0; m < specs.length; m++) {
-      if (!passes(specs[m]!, c, epoch, offset, found[m]!)) { stop = m; break; }
-    }
+    let stop = 0;
+    while (stop < specs.length && lets(stop, c)) stop++;
     band[i] = stop;
-    let then = specs.length;
-    for (let m = stop + 1; m < specs.length; m++) {
-      if (!passes(specs[m]!, c, epoch, offset, found[m]!)) { then = m; break; }
-    }
-    next[i] = then;
+    let then = stop + 1;
+    while (then < specs.length && lets(then, c)) then++;
+    next[i] = Math.min(then, specs.length);
     if (stop === specs.length) kept.push(c); else held[stop]!++;
   }
-  return { all, tokens, committed: committed.length, specs, band, next, held, failed, near, kept };
+  return {
+    all, tokens, committed, typing, specs, band, next, held, asking, kept,
+    failed: given.map((a) => a?.failed ?? false), found: given.map((a) => a?.found ?? null), near: given.map((a) => a?.near ?? null),
+    best: waits ? before!.best : given[ranks]?.best ?? null,
+  };
 }
