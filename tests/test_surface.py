@@ -1016,6 +1016,56 @@ def test_a_running_session_goes_by_the_title_the_listing_gives_it(tmp_path: Path
     assert row["title"] == held["title"] == held["opening"] == "Survey the adapters, then report"
 
 
+@pytest.mark.parametrize(
+    ("name", "written", "said"),
+    [
+        (
+            "claude_code",
+            "<task-notification>\n<task-id>t</task-id>\n<summary>Background command\n'make' done</summary>",
+            "Background command 'make' done",
+        ),
+        ("claude_code", "<system-reminder>\nBe brief.\n</system-reminder>", "system reminder"),
+        ("claude_code", "Your last reply was cut off.\nGo on.", "Your last reply was cut off."),
+        ("codex_cli", "# AGENTS.md instructions for /w\n\nRules.", "AGENTS.md"),
+        ("codex_cli", "<environment_context>\n<cwd>/w</cwd>", "environment context"),
+    ],
+)
+def test_a_turn_nobody_typed_is_counted_and_says_what_the_harness_wrote(
+    tmp_path: Path, name: str, written: str, said: str
+) -> None:
+    """A harness prompts too (a background task's notice), often with no reply: no turn is missing, and it says why
+    nothing was asked. The archive and the log say the same."""
+    log, _desk = _running(tmp_path, name)
+    at = "2024-01-15T10:02:00Z"
+    typed = {"role": "user", "content": "And now?"}
+    if name == "claude_code":
+        lines = [
+            {"type": "user", "timestamp": at, "message": {"role": "user", "content": written}, "isMeta": True},
+            {"type": "user", "timestamp": at, "message": typed},
+        ]
+    else:
+        lines = [
+            {"type": "response_item", "timestamp": at, "payload": {"type": "message", **m}}
+            for m in ({"role": "user", "content": [{"type": "input_text", "text": written}]}, typed)
+        ]
+    with log.open("a", encoding="utf-8") as f:
+        f.writelines(json.dumps(line) + "\n" for line in lines)
+    vault = Vault(tmp_path / "vault", "laptop")
+    capture_vault.capture_source(vault, next(h for h in HARNESSES if h.name == name), log, force=True)
+    index = tmp_path / "index.db"
+    idx_rebuild.rebuild_index(index_path=index, vault_dir=tmp_path / "vault", build_atlas=False)
+    desk = LiveDesk(LiveBoard(roots={name: [tmp_path / "session-state"]}, look_every=0.0, walk_every=0.0))
+    (row,) = desk.sessions()["sessions"]
+    for detail in (desk.conversation(row["id"]), idx_query.get_conversation_detail(index, row["id"])):
+        assert detail is not None
+        turns = detail["conversation"]["turns"]
+        assert len(turns) == row["turns"]
+        assert [(t["prompt"], t.get("injected"), len(t["narrative"])) for t in turns[-2:]] == [
+            (None, said, 0),
+            ("And now?", None, 0),
+        ]
+
+
 def test_open_live_session_grows_with_its_log_and_answers_its_calls(tmp_path: Path) -> None:
     log, desk = _running(tmp_path, "claude_code")
     (row,) = desk.sessions()["sessions"]
@@ -1046,6 +1096,12 @@ def test_open_live_session_grows_with_its_log_and_answers_its_calls(tmp_path: Pa
     assert after is not None and len(after["conversation"]["turns"]) == len(turns)
     event = desk.event(after["conversation"]["turns"][-1]["narrative"][-1]["tool_call_id"])
     assert event is not None and event["external_id"] == "tool-009"
+
+    by_program = {"type": "user", "timestamp": "2024-01-15T10:03:00Z", "entrypoint": "sdk-cli"}
+    with log.open("a", encoding="utf-8") as f:
+        f.write(json.dumps({**by_program, "message": {"role": "user", "content": "And this."}}) + "\n")
+    (asked,) = desk.sessions()["sessions"]
+    assert "headless" not in grown and asked["headless"] is True
 
     log.unlink()
     assert desk.sessions()["sessions"] == [] and desk.conversation(row["id"]) is None

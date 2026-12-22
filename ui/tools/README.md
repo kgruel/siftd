@@ -36,6 +36,8 @@ Both answer the shapes of "The wire" (`ui/target/wave2/direction.md`), from the 
   capturing (`notable: {...}`: longest, compaction, model change, failed run, swarm parent, session-billed, unpriced).
 - `standin-search.ts`: how both stand-ins search, as siftd does: every term in one prompt or reply, whole or
   (starred) as a prefix; `view=passages` and `view=hits` with `ids`; and a conversation's `resume`. No stemmer.
+- `standin-files.ts`: how both say who touched a file: `file=`, `wrote=`, `files_recorded=` and `fields=id,touched`
+  on the list, `view=files` and `view=wrote` on the search. `/files` narrows by the same names and adds the calls.
 - `server-wave2.ts` (beside `server.ts`): the same routes for the journeys' five rows; `POST /__index {"on": false}`
   takes the index away. `GET /api/v1/search` takes `log=` in both and ignores it.
 

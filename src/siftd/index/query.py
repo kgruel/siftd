@@ -25,6 +25,7 @@ from siftd.index._db import (
     resolve_session_row,
     ro_connection,
 )
+from siftd.index._files import files_sql, names_like, touched_by
 from siftd.index._query_detail import (
     best_passages,
     build_conversation_detail,
@@ -100,6 +101,9 @@ def _build_session_filters(
     tag: str | None = None,
     since: str | None = None,
     before: str | None = None,
+    file: str | None = None,
+    wrote: str | None = None,
+    files_recorded: bool | None = None,
 ) -> tuple[list[str], list[Any]]:
     clauses: list[str] = []
     params: list[Any] = []
@@ -134,6 +138,14 @@ def _build_session_filters(
             f"(SELECT 1 FROM session_tool_tags stt WHERE stt.session_id = s.id AND stt.tag {t_op}))"
         )
         params.extend((t_val, t_val))
+    for name, changed in ((file, False), (wrote, True)):
+        if name:
+            means, m_params = files_sql(name, wrote=changed)
+            clauses.append(f"s.id IN (SELECT session_id FROM session_files WHERE {means})")
+            params.extend(m_params)
+    if files_recorded is not None:
+        clauses.append("s.files_recorded = ?")
+        params.append(int(files_recorded))
     return clauses, params
 
 
@@ -162,6 +174,9 @@ def _list_conversations_conn(
     tag: str | None = None,
     since: str | None = None,
     before: str | None = None,
+    file: str | None = None,
+    wrote: str | None = None,
+    files_recorded: bool | None = None,
     search_q: str | None = None,
     visible: frozenset[str] = frozenset(),
     omit: frozenset[str] = frozenset(),
@@ -169,8 +184,10 @@ def _list_conversations_conn(
 ) -> list[dict[str, Any]]:
     if omit and not (omit <= {"token_coverage"}):
         raise ValueError(f"omit must be 'token_coverage', got {sorted(omit)!r}")
-    if fields and not (fields <= {"id"}):
-        raise ValueError(f"fields must be 'id', got {sorted(fields)!r}")
+    if fields and not ("id" in fields <= {"id", "touched"}):
+        raise ValueError(f"fields must be 'id' or 'id,touched', got {sorted(fields)!r}")
+    if "touched" in fields and not (file or wrote):
+        raise ValueError("fields 'touched' says what was done to a file: name it in 'file' or 'wrote'")
     clauses, params = _build_session_filters(
         owner=owner,
         workspace=workspace,
@@ -180,6 +197,9 @@ def _list_conversations_conn(
         tag=tag,
         since=since,
         before=before,
+        file=file,
+        wrote=wrote,
+        files_recorded=files_recorded,
     )
     if search_q is not None and search_q.strip():
         if parse_query(search_q) is None or not (matched := matches(SearchIndex(conn), search_q)):
@@ -192,12 +212,16 @@ def _list_conversations_conn(
     cur = conn.cursor()
     cur.row_factory = None
     if "id" in fields:
-        return [
-            {"id": sid}
+        ids = [
+            sid
             for (sid,) in cur.execute(
                 f"SELECT s.id FROM sessions s{where} ORDER BY s.started_at DESC, s.id ASC{limit_sql}", params
             )
         ]
+        if "touched" not in fields:
+            return [{"id": sid} for sid in ids]
+        touched = touched_by(conn, ids, str(wrote or file), wrote=bool(wrote))
+        return [{"id": sid, "touched": touched[sid]} for sid in ids]
     rows = cur.execute(
         (
             f"SELECT {_CATALOG} FROM sessions s LEFT JOIN session_economy e ON e.session_id = s.id{where} "
@@ -372,6 +396,9 @@ def list_conversations(
     tag: str | None = None,
     since: str | None = None,
     before: str | None = None,
+    file: str | None = None,
+    wrote: str | None = None,
+    files_recorded: bool | None = None,
     search: str | None = None,
     visible: frozenset[str] = frozenset(),
     omit: frozenset[str] = frozenset(),
@@ -390,6 +417,9 @@ def list_conversations(
                 tag=tag,
                 since=since,
                 before=before,
+                file=file,
+                wrote=wrote,
+                files_recorded=files_recorded,
                 search_q=search,
                 visible=visible,
                 omit=omit,
@@ -450,7 +480,28 @@ def _apply_marks(text: str, marks: tuple[tuple[int, int], ...]) -> str:
     return "".join([*parts, text[pos:]])
 
 
-SEARCH_VIEWS = frozenset({"conversations", "chunks", "passages", "hits"})
+SEARCH_VIEWS = frozenset({"conversations", "chunks", "passages", "hits", "files", "wrote"})
+
+
+def _search_names(index_path: Path, part: str, *, owner: str | None, view: str, n: int) -> dict[str, Any]:
+    """File names that hold ``part`` (``lib/corp``), the most touched first, each with the conversations that touched
+    it; with view ``wrote``, that changed it."""
+
+    def build(conn: sqlite3.Connection) -> dict[str, Any]:
+        found = names_like(conn, part, wrote=view == "wrote", owner=owner, n=n)
+        return {
+            "mode": "fts",
+            "view": view,
+            "n_skipped": 0,
+            "empty_reason": None if found else "no matches",
+            "result_count": len(found),
+            "results": found,
+        }
+
+    if not part.strip():  # everybody's first question, and a sum of the whole table
+        return _summed(index_path, ("names", owner, view, n), build)
+    with ro_connection(index_path) as conn:
+        return build(conn)
 
 
 def _search_named(index_path: Path, q: str, *, owner: str | None, view: str, ids: Collection[str]) -> dict[str, Any]:
@@ -506,12 +557,15 @@ def search_index(
     tag: str | None = None,
     since: str | None = None,
     before: str | None = None,
+    file: str | None = None,
+    wrote: str | None = None,
     log: bool = True,
     embedder: Embedder | None = None,
     ids: Collection[str] | None = None,
 ) -> dict[str, Any]:
-    """Search the archive: its best ``n`` conversations (or chunks), or with ``view`` ``passages`` or ``hits``, inside
-    the conversations ``ids`` names (see :func:`_search_named`)."""
+    """Search the archive: its best ``n`` conversations (or chunks); with ``view`` ``passages`` or ``hits``, inside the
+    conversations ``ids`` names (see :func:`_search_named`); with ``files`` or ``wrote``, the names of the files it
+    touched (see :func:`_search_names`)."""
     del log
     if mode not in ("auto", "fts", "hybrid", "semantic") or view not in SEARCH_VIEWS or n < 1:
         raise ValueError(f"invalid search params: mode={mode!r}, view={view!r}, n={n}")
@@ -519,6 +573,8 @@ def search_index(
         raise ValueError("ids goes with view 'passages' or 'hits', and each of them needs it")
     if ids is not None:
         return _search_named(index_path, q, owner=owner, view=view, ids=ids)
+    if view in ("files", "wrote"):
+        return _search_names(index_path, q, owner=owner, view=view, n=n)
     store: VectorStore | None = None
     fusion: Literal["narrow", "rrf"] = "narrow"
     if mode != "fts":
@@ -535,7 +591,15 @@ def search_index(
 
     with ro_connection(index_path) as conn:
         clauses, params = _build_session_filters(
-            owner=owner, workspace=workspace, model=model, harness=harness, tag=tag, since=since, before=before
+            owner=owner,
+            workspace=workspace,
+            model=model,
+            harness=harness,
+            tag=tag,
+            since=since,
+            before=before,
+            file=file,
+            wrote=wrote,
         )
         scope = (
             {str(r[0]) for r in conn.execute(f"SELECT s.id FROM sessions s WHERE {' AND '.join(clauses)}", params)}
@@ -670,10 +734,14 @@ def get_related(
         return read_related(conn, str(row["id"]), owner=owner, n=n, kin=kin) if row is not None else None
 
 
-def get_conversation_files(index_path: Path, session_id: str, *, owner: str | None = None) -> dict[str, Any] | None:
+def get_conversation_files(
+    index_path: Path, session_id: str, *, owner: str | None = None, file: str | None = None, wrote: str | None = None
+) -> dict[str, Any] | None:
     with ro_connection(index_path) as conn:
         row = resolve_session_row(conn, session_id, owner=owner)
-        return build_conversation_files(conn, row, owner=owner) if row is not None else None
+        if row is None:
+            return None
+        return build_conversation_files(conn, row, owner=owner, name=wrote or file, wrote=bool(wrote))
 
 
 def list_tags(

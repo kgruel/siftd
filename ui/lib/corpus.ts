@@ -3,6 +3,7 @@ import { parseMesh, passes, type MeshSpec } from './mesh';
 import { askAtlas, atlasAnswer } from './atlas/mesh';
 import { latestAtlas } from './atlas/data';
 import { liveIds, liveIdsNow } from './live';
+import { ofFile, touching } from './touched';
 import { bearerFor, mend, settled } from './auth';
 import { decodeColumns, type Columns, type Conversation } from './columns';
 import { bestOf, forgetSearches, ftsQuery, matching, nearTo, typedSoFar, type Near } from './search';
@@ -217,6 +218,9 @@ export function seedCorpus(conversations: readonly Conversation[] | null): void 
   shown = conversations === null ? null : edition([...conversations], '');
 }
 
+/** One the page shows, without waiting for the corpus. */
+export function conversationNow(id: string): Conversation | undefined { return shown?.byId.get(id); }
+
 export async function findConversation(id: string): Promise<Conversation | undefined> {
   await loadCorpus();
   return shown?.byId.get(id);
@@ -264,6 +268,8 @@ function questionOf(spec: MeshSpec, token: string, committed: boolean, ranks: bo
     return { key: `atlas ${token}`, ask: async () => ({ ...ANSWERED, ...await askAtlas(spec.token) }), here: () => { const sheet = latestAtlas(); return sheet.status === 'ready' ? { ...ANSWERED, ...atlasAnswer(spec.token, sheet) } : null; } };
   }
   if (spec.kind === 'near' && committed) return { key: `near ${spec.value}`, ask: async () => { const near = await nearTo(spec.value); return { ...ANSWERED, found: new Set(near.ids), near, best: near }; } };
+  // Who touched a file; one with no name yet is nobody's to answer.
+  if (ofFile(spec)) return spec.value === '' ? null : { key: `${spec.kind} ${spec.value}`, ask: async () => ({ ...ANSWERED, found: (await touching(spec)).ids }) };
   const words = committed || spec.kind !== 'text' ? spec.value : typedSoFar(spec.value), query = spec.kind === 'text' ? ftsQuery(words) : '';
   if (query === '') return null;
   // One that cannot be ranked leaves the list newest first.
@@ -375,9 +381,10 @@ function siftBy({ tokens, committed, specs, ranks, questions }: Asked, epoch: nu
   const parents = specs.some((spec) => spec.kind === 'has' && spec.value === 'agents') ? agentParents(all) : null;
   const given = questions.map((q, m): Answered | null => {
     const spec = specs[m]!;
-    if (q === null) return spec.kind === 'has' && spec.value === 'agents' ? { ...ANSWERED, found: parents } : ANSWERED;
-    const answer = hereOf(q);
+    const answer = q !== null ? hereOf(q) : spec.kind === 'has' && spec.value === 'agents' ? { ...ANSWERED, found: parents } : ANSWERED;
     if (spec.kind === 'atlas') spec.resurveyed = answer?.resurveyed ?? false;
+    // A name nobody touched holds nothing back while it is typed.
+    if (ofFile(spec)) spec.unnamed = spec.value === '' || (m >= committed && answer?.found?.size === 0);
     return answer;
   });
   const asking = given.map((a) => a === null), waits = asking.includes(true);

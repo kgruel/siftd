@@ -1,6 +1,7 @@
 import { liveRoutes } from './server-live.ts';
 import { wave2 } from './server-wave2.ts';
 import { EVERY_VISIBLE, answerColumns } from './tools/columns.ts';
+import { filesFilter, namesLike } from './tools/standin-files.ts';
 import { lookInside, passageOf, placesOf, resumeOf, termsOf } from './tools/standin-search.ts';
 const PORT = Number(process.env.PORT ?? new URL(process.env.SIFTD_API ?? 'http://127.0.0.1:8793').port);
 
@@ -301,16 +302,18 @@ Bun.serve({ hostname: '127.0.0.1', port: PORT, routes: {
   ...liveRoutes(send),
   '/api/v1/health': () => send({ status: 'ok' }),
   '/api/v1/conversations': async (req) => {
-    const q = new URL(req.url).searchParams, terms = termsOf(q.get('search') ?? '');
-    const fault = q.has('search') ? FAULTS.search : q.get('shape') === 'columns' ? FAULTS.list : '';
+    const q = new URL(req.url).searchParams, terms = termsOf(q.get('search') ?? ''), all = [...CORPUS, ...EXTRA], one = (id: string) => all.find((c) => c.id === id)!;
+    const fault = q.has('search') || q.has('file') || q.has('wrote') ? FAULTS.search : q.get('shape') === 'columns' ? FAULTS.list : '';
     if (fault === 'fail') return send({ error: 'the stand-in was told to fail' }, 500);
     if (fault === 'hold') await released();
-    const found = [...CORPUS, ...EXTRA].filter((c) => terms.length === 0 || passageOf(places(c), terms));
+    const files = filesFilter(q, (id) => W2.touchesOf(one(id)), (id) => W2.recorded(one(id)));
+    if (files) return send({ conversations: all.filter((c) => files.keeps(c.id)).map((c) => files.row(c.id)) });
+    const found = all.filter((c) => terms.length === 0 || passageOf(places(c), terms));
     if (q.get('shape') !== 'columns') return send({ conversations: found.map((c) => summary(c, (q.get('visible') ?? '').split(',').map((s) => s.trim()))) });
     const rows = found.map((c) => summary(c, EVERY_VISIBLE));
     return answerColumns(req, Bun.hash(JSON.stringify(rows)).toString(36), () => rows, CORS);
   },
-  // The list, or a search: held back until told otherwise ("hold"), refused ("fail"), or answered ("").
+  // The list, or a search (by words, a meaning or a file): held back until told otherwise ("hold"), refused ("fail"), or answered ("").
   '/__fault': async (req) => {
     if (req.method !== 'POST') return send({ error: 'method not allowed' }, 405);
     const body: any = await req.json().catch(() => undefined);
@@ -350,6 +353,7 @@ Bun.serve({ hostname: '127.0.0.1', port: PORT, routes: {
     const view = q.get('view') ?? 'conversations', ids = q.get('ids');
     if ((ids !== null) !== (view === 'passages' || view === 'hits')) return send({ error: 'ids goes with view passages or hits, and each of them needs it' }, 400);
     if (ids !== null) return send(lookInside(view, ids.split(',').filter((id) => find(id)?.id === id), q.get('q') ?? '', (id) => places(find(id)!)));
+    if (view === 'files' || view === 'wrote') return send(namesLike(view, q.get('q') ?? '', Number(q.get('n') ?? 20), [...CORPUS, ...EXTRA].map((c) => ({ id: c.id, touches: W2.touchesOf(c) }))));
     const terms = termsOf(q.get('q') ?? '').map((t) => ({ ...t, prefix: true }));
     const mode = q.get('mode') === 'fts' ? 'fts' : 'hybrid';
     const hits = CORPUS.map((c) => {

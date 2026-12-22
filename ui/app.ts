@@ -12,14 +12,15 @@ import { files } from './lib/files';
 import { related } from './lib/related';
 import { swarm } from './lib/lineage';
 import { signin, enter, leave } from './lib/auth';
-import { lane } from './lib/live';
+import { lane, lookEarly, running } from './lib/live';
 
 const API: string = import.meta.env.SIFTD_API ?? '';
 configure(API);
 askEarly();
+lookEarly();
 export const grants = 'net.fetch http:\nnet.fetch https:';
 
-const sources: Sources = { pour, answered, sift, passages, listRows, listRowWith, transcript, sought, cover, copied, callDetail, tag, assay, ...assaySources, fieldLens, fieldBrush, fieldLandings, fieldProbe, atlasView, atlasLens, atlasProbe, xray, files, related, swarm, signin, enter, leave, lane };
+const sources: Sources = { pour, answered, sift, passages, listRows, listRowWith, transcript, sought, cover, copied, callDetail, tag, assay, ...assaySources, fieldLens, fieldBrush, fieldLandings, fieldProbe, atlasView, atlasLens, atlasProbe, xray, files, related, swarm, signin, enter, leave, lane, running };
 
 export const answer: Answer = (source, args, store, storage, native) =>
   sources[source](args, store, storage, native);

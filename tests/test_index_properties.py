@@ -20,6 +20,7 @@ import contextlib
 import hashlib
 import json
 import random
+import re
 import shutil
 import sqlite3
 import tempfile
@@ -67,7 +68,14 @@ LEGACY_OWNERS = ("alice", "bob")
 STRANGER = "mallory"  # owns nothing
 OWNERS_ASKED = (*LEGACY_OWNERS, VAULT_OWNER, STRANGER)
 WORKSPACES = ("/work/alpha", "/work/beta", "/work/gamma")
-FILES = ("/work/notes.md", "/work/alpha/README.md")  # read from any workspace, so sessions share them
+# Read and edited from any workspace, so sessions share them; one stands on two machines, one's name ends another's.
+FILES = ("/work/alpha/notes.md", "/Users/ada/Alpha/notes.md", "/work/alpha/old_notes.md", "/work/beta/notes.md.bak")
+# What a person writes for a file: names, folders before them, whole paths, folders, stars, and near misses.
+FILE_NAMES = (
+    *("notes.md", "NOTES.md", "alpha/notes.md", "/work/alpha/notes.md", "work/alpha/old_notes.md"),
+    *("alpha/", "work/", "/Users/", "pha/", "notes/", "*.md", "alpha/*notes.md", "work/*.md", "*"),
+    *("otes.md", "pha/notes.md", "old-notes.md", "no_es.md", "%", "work/notes.md", "alpha"),
+)
 WORDS = ("sqlite", "atlas", "vectors", "pricing", "lineage")
 # shell:test, shell:vcs, shell:file, and the derived siftd:derivative tag
 COMMANDS = ("pytest -q", "git status", "ls -la", "siftd search sqlite")
@@ -75,7 +83,7 @@ MODELS = {
     "claude_code": ("claude-sonnet-4-5-20250929", "claude-opus-4-1-20250805"),
     "codex_cli": ("gpt-5", "gpt-5-codex"),
 }
-CLAUDE_TOOLS = {"file.read": "Read", "shell.execute": "Bash"}
+CLAUDE_TOOLS = {"file.read": "Read", "file.edit": "Edit", "shell.execute": "Bash"}
 USER_TAGS = ("bug", "perf", "ship")
 # An absent edge on a derived tag suppresses it; a person may name a tag as a command's tag is named.
 ANNOTATED_TAGS = (*USER_TAGS, "siftd:derivative", "shell:test")
@@ -105,6 +113,7 @@ class Session:
     model: str
     command: str | None  # shell command run in turn 1
     reads: str | None  # FILES entry read in turn 0 (never on a codex log: codex has no file tool)
+    edits: str | None  # FILES entry edited in turn 1, when it runs no command there (never on a codex log)
     legacy_tags: tuple[str, ...]  # user tags on the legacy row
     mirror: bool  # vault only: the other home device holds an older copy, turn 0 alone
     legacy_copy: bool  # vault only: siftd.db holds a row for it too (its owner and user tags count, its content not)
@@ -176,6 +185,8 @@ class Session:
             return "file.read", {"file_path": self.reads}
         if turn == 1 and self.command:
             return "shell.execute", {"command": self.command}
+        if turn == 1 and self.edits:
+            return "file.edit", {"file_path": self.edits, "old_string": "a", "new_string": "b"}
         return None
 
 
@@ -560,11 +571,12 @@ def unlink(conversation: dict[str, Any], gone: set[str]) -> dict[str, Any]:
 def forget(view: dict[str, Any], gone: set[str]) -> dict[str, Any]:
     """A session view as it reads when the sessions in ``gone`` cannot be seen: unlinked from them and sharing no
     files with them, the two places a view names another session."""
-    files = view["files"]
+    shared = [other for other in view["files"]["shared"] if other["id"] not in gone]
+    files = [{**f, "others": sum(f["path"] in other["paths"] for other in shared)} for f in view["files"]["files"]]
     return {
         **view,
         "detail": {"conversation": unlink(view["detail"]["conversation"], gone)},
-        "files": {**files, "shared": [other for other in files["shared"] if other["id"] not in gone]},
+        "files": {**view["files"], "files": files, "shared": shared},
     }
 
 
@@ -600,6 +612,23 @@ def carries(row: dict[str, Any], tag: str) -> bool:
     return any(t.startswith(tag) for t in tags) if tag.endswith(":") else tag in tags
 
 
+def means(name: str, path: str) -> bool:
+    """The file name a person wrote means this path: it ends the path in whole segments, whatever the case; a
+    trailing "/" is a folder it lies under, and "*" any run of characters of its last segment."""
+    said, have = [part for part in name.lower().split("/") if part], path.lower().split("/")[1:]
+    if name.endswith("/"):
+        return any(have[i : i + len(said)] == said for i in range(len(have) - len(said)))
+    *folders, last = said
+    before = have[:-1][len(have) - len(said) :] if len(have) >= len(said) else None
+    return before == folders and re.fullmatch(".*".join(map(re.escape, last.split("*"))), have[-1]) is not None
+
+
+def papers(index: Path, sessions: Iterable[str], **scope: Any) -> dict[str, dict[str, dict[str, int]]]:
+    """Per session: what its FILES paper says it did, by path."""
+    told = {i: get_conversation_files(index, i, **scope) for i in sessions}
+    return {i: {f["path"]: f["ops"] for f in paper["files"]} for i, paper in told.items() if paper is not None}
+
+
 def instant(cut: str) -> datetime:
     """A date filter bound as an instant (a bound without a zone is UTC, as the index reads it)."""
     parsed = datetime.fromisoformat(cut)
@@ -614,6 +643,7 @@ def _session(draw: st.DrawFn, n: int, home: str, owner: str | None, harness: str
     """Session ``n``; a claude_code one may be a sub-agent of one of ``parents`` (top-level claude_code sessions)."""
     in_vault = home != "legacy"
     legacy_copy = in_vault and draw(st.booleans())
+    files = st.none() if (in_vault and harness == "codex_cli") else st.none() | st.sampled_from(FILES)
     return Session(
         n=n,
         harness=harness,
@@ -625,7 +655,8 @@ def _session(draw: st.DrawFn, n: int, home: str, owner: str | None, harness: str
         words=tuple(draw(st.lists(st.sampled_from(WORDS), min_size=1, max_size=3, unique=True))),
         model=draw(st.sampled_from(MODELS[harness])),
         command=draw(st.none() | st.sampled_from(COMMANDS)),
-        reads=None if (in_vault and harness == "codex_cli") else draw(st.none() | st.sampled_from(FILES)),
+        reads=draw(files),
+        edits=draw(files),
         legacy_tags=tuple(draw(st.lists(st.sampled_from(USER_TAGS), max_size=2, unique=True)))
         if (legacy_copy or not in_vault)
         else (),
@@ -716,6 +747,8 @@ FILTERS: dict[str, st.SearchStrategy[str]] = {
     "workspace": st.sampled_from(("alpha", "beta", "gamma", "/work")),
     "model": st.sampled_from(("sonnet", "opus", "gpt-5", "codex")),
     "owner": st.sampled_from(OWNERS_ASKED),
+    "file": st.sampled_from(FILE_NAMES),
+    "wrote": st.sampled_from(FILE_NAMES),
     "since": CUTS,
     "before": CUTS,
 }
@@ -850,6 +883,7 @@ def row_order_cases(draw: st.DrawFn) -> tuple[Corpus, int]:
             model=MODELS["claude_code"][0],
             command=None,
             reads=None,
+            edits=None,
             legacy_tags=(),
             mirror=False,
             legacy_copy=False,
@@ -929,8 +963,9 @@ def test_date_partition(corpus: Corpus, cuts: list[str]) -> None:
 @settings(max_examples=15, deadline=None)
 @given(corpus=corpora(), pair=filters(2))
 def test_filter_partition(corpus: Corpus, pair: list[dict[str, str]]) -> None:
-    """Each harness value's sessions partition the listing; a tag filter keeps exactly the rows carrying the tag;
-    two filters together keep the intersection of each alone, in listing order."""
+    """Each harness value's sessions partition the listing; a tag filter keeps exactly the rows carrying the tag, and
+    a file filter those whose FILES paper names a file it means (``wrote``, one they changed), and says of each what
+    that paper says; two filters together keep the intersection of each alone, in listing order."""
     with workdir() as root:
         index = build(root, corpus).index
         rows = listing(index)
@@ -941,6 +976,22 @@ def test_filter_partition(corpus: Corpus, pair: list[dict[str, str]]) -> None:
             assert members == [row["id"] for row in rows if row["harness"] == harness]
         for tag in FILTER_TAGS:
             assert ids(index, tag=tag) == [row["id"] for row in rows if carries(row, tag)], tag
+        touched = papers(index, everything)
+        for name in FILE_NAMES:
+            for how in ("file", "wrote"):
+                done = {
+                    i: [(p, ops) for p, ops in files.items() if means(name, p) and (how == "file" or ops["e"])]
+                    for i, files in touched.items()
+                }
+                told = list_conversations(index, n=0, fields=frozenset({"id", "touched"}), **{how: name})
+                assert [row["id"] for row in told["conversations"]] == [i for i in everything if done[i]], (how, name)
+                for row in told["conversations"]:
+                    mine = done[row["id"]]
+                    ops = {op: sum(o[op] for _, o in mine) for op in ("r", "e", "w")}
+                    where = {"path": mine[0][0]} if len(mine) == 1 else {}
+                    assert row["touched"] == {**ops, "files": len(mine), **where}, (how, name)
+        if any(o["e"] for files in touched.values() for o in files.values()):
+            event("a session changed a file")
 
         first, second = pair
         one, other, both = ids(index, **first), ids(index, **second), ids(index, **first, **second)
@@ -1034,6 +1085,27 @@ def _assert_sums_are_their_rows(index: Path, owner: str | None, rows: list[dict[
         event("a reply without token counts")
 
 
+def _assert_files_scoped(index: Path, owner: str, mine: list[str]) -> None:
+    """Who touched a file, asked as ``owner``: their own sessions among everyone's, the names worth offering are those
+    of their own files with the sessions that touched each, and a file's ``others`` are their own others."""
+    touched = papers(index, mine, owner=owner)
+    for how in ("file", "wrote"):
+        for name in FILE_NAMES:
+            assert ids(index, owner=owner, **{how: name}) == [i for i in ids(index, **{how: name}) if i in mine], name
+        by_name: dict[str, set[str]] = {}
+        for i, files in touched.items():
+            for path, ops in files.items():
+                if how == "file" or ops["e"]:
+                    by_name.setdefault(path.rsplit("/", 1)[-1], set()).add(i)
+        offered = search_index(index, "o", mode="fts", view={"file": "files"}.get(how, how), n=EXHAUSTIVE, owner=owner)
+        assert {row["name"]: set(row["ids"]) for row in offered["results"]} == by_name
+    for i in mine:
+        paper = get_conversation_files(index, i, owner=owner)
+        assert paper is not None
+        for f in paper["files"]:
+            assert f["others"] == sum(f["path"] in files for j, files in touched.items() if j != i), f["path"]
+
+
 def _everything_seen(index: Path, owner: str, mine: list[str], q: str) -> str:
     """Every answer the index gives ``owner`` about the whole index and about ``owner``'s own sessions, as text."""
     return json.dumps(
@@ -1046,6 +1118,7 @@ def _everything_seen(index: Path, owner: str, mine: list[str], q: str) -> str:
             get_stats(index, owner=owner),
             get_stats_economy(index, owner=owner),
             hits(index, q, owner=owner),
+            [search_index(index, "", mode="fts", view=view, owner=owner) for view in ("files", "wrote")],
         ]
     )
 
@@ -1077,6 +1150,7 @@ def test_owner_scoping(corpus: Corpus, q: str) -> None:
             found = [h["conversation_id"] for h in hits(index, q, owner=owner)]
             assert found == [h["conversation_id"] for h in hits(index, q) if h["conversation_id"] in mine]
             assert ids(index, search=q, owner=owner) == [i for i in ids(index, search=q) if i in mine]
+            _assert_files_scoped(index, owner, mine)
 
             seen = _everything_seen(index, owner, mine, q)
             for s in corpus.sessions:
@@ -1130,8 +1204,9 @@ def test_owner_atlas_is_their_own_index(history: list[tuple[tuple[Session, ...],
 @given(case=search_cases())
 def test_search_consistency(case: tuple[Corpus, str, int, dict[str, str]]) -> None:
     """A smaller page is a prefix of a larger one; a filter keeps exactly the hits inside its scope, in order;
-    search and the listing's search agree on which conversations a query matches; and every place a match is said to
-    be (a hit, a row's passage, a moment inside one conversation) is in the turn of the detail it names.
+    search and the listing's search agree on which conversations a query matches; every place a match is said to be
+    (a hit, a row's passage, a moment inside one conversation, a call that touched a file) is in the turn of the detail
+    it names; and a file's calls are as many of each kind as its paper counts.
 
     Narrowed from "search finds only what the listing's search lists": the listing matches every term (ftsvec
     ``matches``, strict AND), while search falls back to any term when fewer than ten conversations in the whole
@@ -1161,6 +1236,13 @@ def test_search_consistency(case: tuple[Corpus, str, int, dict[str, str]]) -> No
             assert p["event_id"] in {m["event_id"] for m in inside[p["conversation_id"]]}
         told = [(h["conversation_id"], h["event_id"], h["turn"]) for h in [*every, *passages]]
         told += [(i, m["event_id"], m["turn_index"]) for i, ms in inside.items() for m in ms]
+        for i in ids(index, file="*"):
+            for how, ops in (("file", "rew"), ("wrote", "ew")):
+                paper = get_conversation_files(index, i, **{how: "*"})
+                assert paper is not None
+                for f in paper["files"]:
+                    assert Counter(c["op"] for c in f["calls"]) == +Counter({op: f["ops"][op] for op in ops}), f["path"]
+                    told += [(i, c["event_id"], c["turn"]) for c in f["calls"]]
         event("a match past the first turn" if any(t for *_, t in told) else "every match in the first turn")
         for i in {i for i, *_ in told}:
             detail = get_conversation_detail(index, i, include_thinking=True, include_tool_content=True)

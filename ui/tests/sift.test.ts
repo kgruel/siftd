@@ -163,7 +163,7 @@ group('sifted', () => {
 });
 
 const SHAPES = {
-  Sieve: ['ready', 'waits', 'total', 'kept', 'drawn', 'geo', 'meshes', 'fieldSeq', 'via', 'by', 'arrange', 'bins', 'decades', 'level', 'order', 'sought', 'listSeq', 'rows', 'gutter', 'step', 'page', 'openRow', 'openTop', 'panRow', 'panTop', 'threads', 'tallyTokens', 'tallyCost', 'tallyWorkspaces', 'span', 'hints', 'trayOf', 'trayKind', 'trayValue', 'trayHeld', 'tray', 'trayMore', 'openAt', 'prevId', 'nextId', 'viaShown', 'viaMore', 'byShown', 'byMore', 'shareBar'],
+  Sieve: ['ready', 'waits', 'total', 'kept', 'drawn', 'geo', 'meshes', 'fieldSeq', 'via', 'by', 'arrange', 'bins', 'decades', 'level', 'order', 'sought', 'listSeq', 'rows', 'gutter', 'step', 'page', 'openRow', 'openTop', 'panRow', 'panTop', 'laneSeq', 'laneLines', 'threads', 'tallyTokens', 'tallyCost', 'tallyWorkspaces', 'span', 'hints', 'trayOf', 'trayKind', 'trayValue', 'trayHeld', 'tray', 'trayMore', 'trayNote', 'openAt', 'prevId', 'nextId', 'viaShown', 'viaMore', 'byShown', 'byMore', 'shareBar'],
   Geo: ['wide', 'width', 'height', 'hopper', 'unit', 'screen', 'panX', 'panW', 'pad', 'head', 'assayY', 'assayH', 'fieldY', 'fieldH', 'axisH', 'listY', 'railW', 'spineX', 'stripH', 'stageH', 'slotW', 'ribbonH'],
   Mesh: ['key', 'n', 'kind', 'value', 'mark', 'held', 'pass', 'grade', 'slot', 'state', 'x', 'readout', 'readLabs', 'readY', 'heldSaid', 'liftNote'],
   Decade: ['token', 'y', 'label'],

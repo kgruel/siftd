@@ -142,7 +142,7 @@ group('the director\'s rulings', () => {
     expect(block(app, 'TrayFront')).toContain('text "held by" class=Stamp color="ink.soft"');
     expect(block(app, 'TrayFront')).toContain('text of class=Meta color="ink.soft"');
     expect(block(app, 'TrayFront')).not.toContain('kept.ink');
-    const hint = contractBlock(block(app, 'Well'), /^\s*if wide and /);
+    const hint = contractBlock(block(app, 'Well'), /^\s*if says and /);
     expect(hint).toContain('KeyName(');
     expect(hint).not.toContain('class=Stamp');
   });

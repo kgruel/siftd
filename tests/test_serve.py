@@ -459,6 +459,17 @@ def test_serve_oidc_scope_policy_scope_claims_and_idor(tmp_path: Path, monkeypat
             c["id"] for c in client.get("/api/v1/conversations?owner=bob", headers=h_alice).json()["conversations"]
         ] == ["s_alice1"]
         assert client.get("/api/v1/conversations/s_alice1", headers=h_alice).status_code == 200
+        # Who touched a file: every route that can say so asks as alice, about the file she named
+        for path, call in (
+            ("conversations?fields=id,touched&wrote=db.py", "conversations"),
+            ("conversations/s_alice1/files?wrote=db.py", "files"),
+            ("search?q=db&wrote=db.py&mode=fts&log=false", "search"),
+        ):
+            assert client.get(f"/api/v1/{path}&owner=bob", headers=h_alice).status_code == 200
+            asked = [kw for name, kw in stub.calls if name == call][-1]
+            assert (asked["owner"], asked["wrote"], asked["file"]) == ("alice", "db.py", None)
+        assert client.get("/api/v1/search?q=db&view=files&owner=bob", headers=h_alice).status_code == 200
+        assert stub.calls[-1][0] == "search" and stub.calls[-1][1]["owner"] == "alice"
         assert client.get("/api/v1/conversations/s_bob1", headers=h_alice).status_code == 404
         assert client.get("/api/v1/conversations/s_bob1/related", headers=h_alice).status_code == 404
         assert client.get("/api/v1/conversations/s_bob1/files", headers=h_alice).status_code == 404

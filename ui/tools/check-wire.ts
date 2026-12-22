@@ -181,7 +181,7 @@ async function main() {
     keysOf(F, ['id', 'files', 'shared', 'coverage'], 'the answer');
     ok(F?.id === id && Array.isArray(F?.files) && Array.isArray(F?.shared), 'id, files and shared');
     for (const f of F?.files ?? []) {
-      keysOf(f, ['path', 'basename', 'ops', 'turns', 'first_at', 'last_at'], 'a file');
+      keysOf(f, ['path', 'basename', 'ops', 'turns', 'first_at', 'last_at', 'others'], 'a file');
       ok(isStr(f.path) && f.path.startsWith('/') && f.basename === f.path.split('/').pop(), 'an absolute path and its basename');
       ok(isInt(f.ops?.r) && isInt(f.ops?.e) && isInt(f.ops?.w) && f.ops.r + f.ops.e + f.ops.w >= 1, 'ops count r, e and w');
       ok(Array.isArray(f.turns) && f.turns.length >= 1 && f.turns.every((t: unknown) => isInt(t) && (t as number) >= 0) && f.turns.every((t: number, i: number) => i === 0 || t > f.turns[i - 1]), 'turns are ordinals, ascending');
@@ -199,10 +199,28 @@ async function main() {
     ok(isStr(F.coverage?.harness) && typeof F.coverage?.recorded === 'boolean', 'coverage has a harness and recorded');
     if (F.coverage?.recorded === false) { sawUnrecorded = true; ok(isStr(F.coverage.note) && F.coverage.note.length > 0, 'unrecorded coverage carries a note'); ok(F.files.length === 0, 'no file calls recorded, no files'); }
   }
+  // ---- who touched a file: the mesh of a whole path keeps this conversation and the others its paper counts
+  let sawTouched = false;
+  for (const id of picks) {
+    const f = (await get(`/api/v1/conversations/${id}/files`)).body?.files?.[0];
+    if (!f) continue;
+    sawTouched = true;
+    const name = encodeURIComponent(f.path), said = { ...f.ops, files: 1, path: f.path };
+    scope = `file=${f.path}`;
+    const touched = await get(`/api/v1/conversations?n=1000000&fields=id,touched&file=${name}`);
+    const mine = touched.body?.conversations?.find((c: any) => c.id === id)?.touched;
+    ok(touched.body?.conversations?.length === f.others + 1, 'as many conversations as the file has others, and this one');
+    ok(Object.entries(said).every(([k, v]) => mine?.[k] === v), 'touched says of this one what its paper says');
+    const near = (await get(`/api/v1/conversations/${id}/files?file=${name}`)).body?.files ?? [];
+    ok(near.length === 1 && near[0].path === f.path, 'its paper narrows to the file');
+    ok(near[0]?.calls?.length === f.ops.r + f.ops.e + f.ops.w && near[0].calls.every((c: any) => isStr(c.event_id) && f.turns.includes(c.turn) && isInt(c.ordinal) && 'rew'.includes(c.op)), 'and has the calls it counts, each in one of its turns');
+    const names = (await get(`/api/v1/search?view=files&mode=fts&log=false&n=1&q=${encodeURIComponent(f.basename)}`)).body?.results ?? [];
+    ok(names[0]?.name?.toLowerCase() === f.basename.toLowerCase() && names[0].ids.includes(id), 'its name is offered first for itself, with this conversation');
+  }
   scope = 'related and files';
   const none = await get('/api/v1/conversations/NOSUCHID/related'), none2 = await get('/api/v1/conversations/NOSUCHID/files');
   ok(none.status === 404 && none2.status === 404, 'an unknown id is 404 on both');
-  console.log(`  related/files sample: ${picks.size} conversations; a shared row seen: ${sawShared}; a recorded:false harness seen: ${sawUnrecorded}`);
+  console.log(`  related/files sample: ${picks.size} conversations; a shared row seen: ${sawShared}; a recorded:false harness seen: ${sawUnrecorded}; a file touched: ${sawTouched}`);
 
   // ---- the detail with visible=metrics
   const detailIds = new Set<string>([sorted[0]!.id, ...rows.filter((r) => r.cost === null && r.prompts >= 2).slice(0, 1).map((r) => r.id), ...rows.filter((r) => r.parent_id === undefined && r.prompts >= 3).slice(0, 3).map((r) => r.id), ...[...picks].slice(0, 4), ...['opencode', 'copilot_cli', 'antigravity_cli'].flatMap((h) => rows.filter((r) => r.harness === h && r.prompts >= 2).slice(0, 1).map((r) => r.id))]);

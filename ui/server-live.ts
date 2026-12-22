@@ -1,19 +1,20 @@
 // The stand-in's running sessions (ui/server.ts): `GET /api/v1/live` and `/api/v1/live/:id` as siftd answers them.
 // `POST /__live {"step": …}` puts them in a step of the script; at rest there are none, as from a server that does
-// not read its machine's logs. `{"say": n}` makes the session L1 say n more things.
+// not read its machine's logs. `{"say": n}` makes the session L1 say n more things, and `{"notices": n}` puts n
+// background tasks' notices, which nobody typed and nothing answered, before its last turn.
 type Send = (body: unknown, status?: number) => Response;
 
 interface Session {
   id: string; title: string; harness: string; workspace: string; model: string; state: string; minutes: number; since: string; started_at: string;
   rev: string; turns: number; tokens: number; open_calls: number; running: number; said: string;
-  parent_id?: string; agent_type?: string; agent_description?: string; tool?: { name: string; input: string };
+  headless?: boolean; parent_id?: string; agent_type?: string; agent_description?: string; tool?: { name: string; input: string };
 }
 
-let step = 'off', said = 0;
+let step = 'off', said = 0, notices = 0;
 
 const session = (over: Partial<Session> & { id: string }): Session => ({
   title: '', harness: 'claude_code', workspace: '/home/ada/code/siftd', model: 'claude-opus-5-6', state: 'working', minutes: 0, since: '2026-11-28T07:00:00Z',
-  started_at: '2026-11-28T06:30:00Z', rev: `${step}.${said}`, turns: 2, tokens: 1_200_000, open_calls: 0, running: 0, said: '', ...over,
+  started_at: '2026-11-28T06:30:00Z', rev: `${step}.${said}.${notices}`, turns: 2, tokens: 1_200_000, open_calls: 0, running: 0, said: '', ...over,
 });
 
 const login = (over: Partial<Session> = {}) => session({ id: 'L1', title: 'Mend the flaky login test', ...over });
@@ -34,6 +35,11 @@ const STEPS: Record<string, () => Session[] | null> = {
   two: () => [login({ tool: bash, open_calls: 1 }), lamp({ tool: { name: 'Edit', input: 'room.svg' }, open_calls: 1 })],
   // The one that ran on now waits for you: free, it would come first.
   turned: () => [login({ tool: bash, open_calls: 1 }), lamp({ state: 'ended', minutes: 0, since: '2026-11-28T07:21:00Z', said: 'The lamp is lit.' })],
+  // Both wait for you, L1 since later; with one more at work, and a program's run that ended.
+  both: () => [
+    login({ state: 'ended', minutes: 0, since: '2026-11-28T07:24:00Z', said: 'It waits for the clock now.' }), lamp({ state: 'ended', minutes: 3, since: '2026-11-28T07:21:00Z', said: 'The lamp is lit.' }),
+    session({ id: 'L6', title: 'Name the ores', since: '2026-11-28T06:40:00Z', minutes: 22, tool: { name: 'run_command', input: 'make names' } }), session({ id: 'L7', title: 'Sort the mail', state: 'ended', headless: true, minutes: 1 }),
+  ],
   many: () => [
     lamp({ state: 'ended', minutes: 4, said: 'The lamp is lit.' }), login({ tool: bash, open_calls: 1 }),
     session({ id: 'L4', title: 'Count the grains', harness: 'codex_cli', model: 'gpt-6.2-astra', workspace: '/home/ada/code/archive', state: 'quiet', minutes: 9, tool: { name: 'exec', input: 'cargo test' } }),
@@ -52,6 +58,7 @@ function transcriptOf(s: Session, content: boolean) {
     id: s.id, resume: `cd ${s.workspace} && claude --resume ${s.id}`, workspace: s.workspace, model: s.model, started_at: s.started_at, tags: [], total_tokens: s.tokens, total_input_tokens: s.tokens - 9_000, total_output_tokens: 9_000, cost: null,
     turns: [
       turn(0, 'The login test fails one run in five. Why?', Array.from({ length: 24 }, (_, k) => text(0, k, `It reads the clock in place ${k + 1}, and the two readings can fall in different seconds.`))),
+      ...Array.from({ length: notices }, (_, k) => ({ timestamp: at(1), prompt: null, injected: `Background command "bun test login ${k + 1}" completed (exit code 0)`, prompt_id: `${s.id}N${k}`, tokens: { input: 0, output: 0 }, narrative: [] })),
       turn(1, 'Mend it.', [text(1, 0, 'I will freeze the clock.'), call, ...Array.from({ length: said }, (_, k) => text(1, k + 1, `Place ${k + 1} is mended.`))]),
     ],
   } };
@@ -65,14 +72,16 @@ export function liveRoutes(send: Send) {
       if (body?.step !== undefined && !Object.hasOwn(STEPS, body.step)) return send({ error: `step is one of ${Object.keys(STEPS).join(', ')}` }, 400);
       if (body?.step !== undefined) step = body.step;
       said = Number(body?.say ?? (step === 'off' ? 0 : said));
-      return send({ step, say: said });
+      notices = Number(body?.notices ?? (step === 'off' ? 0 : notices));
+      return send({ step, say: said, notices });
     },
     '/api/v1/live': () => {
       const sessions = STEPS[step]!();
       return send(sessions === null ? { live: false } : { live: true, window_minutes: 15, sessions });
     },
     '/api/v1/live/:id': (req: Request & { params: { id: string } }) => {
-      const s = (STEPS[step]!() ?? []).find((x) => x.id === req.params.id);
+      // A log is read whether or not it grew lately: siftd answers for any it has.
+      const s = [...(STEPS[step]!() ?? []), login({ state: 'ended' })].find((x) => x.id === req.params.id);
       return s && s.id.startsWith('L') ? send(transcriptOf(s, new URL(req.url).searchParams.get('include_tool_content') === 'true')) : send({ error: 'no log of that session on this machine' }, 404);
     },
   };

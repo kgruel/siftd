@@ -1,9 +1,10 @@
 import { getJson, splitStack } from './corpus';
 import { parseMesh, type MeshSpec } from './mesh';
 import { cleanOpening } from './opening';
+import { callsOn, forgetTouched, ofFile } from './touched';
 
 /**
- * Everything the UI asks siftd to find: which conversations hold some words (`matching`), which are near a
+ * Everything the UI asks siftd to find by words or by meaning (by a file: `touched.ts`): which conversations hold some words (`matching`), which are near a
  * meaning (`nearTo`), why a row is there (`passagesOf`), and where in one conversation the words are
  * (`soughtIn`). Every one of them sends the same query (`ftsQuery`), so a kept row has its passage and its
  * passage is one of the matches the reader steps through.
@@ -180,14 +181,15 @@ export function toQuote(id: string, excerpt: string): Quote {
 }
 
 
-/** The words and meanings of a sift that a conversation can be opened at, in the stack's order; a draft counts as words, never as a meaning. */
+/** The words, meanings and files of a sift that a conversation can be opened at, in the stack's order; a draft counts as words or a file, never as a meaning. */
 export function soughtBy(stack: string, draft = ''): MeshSpec[] {
-  const drafted = draft.trim() === '' ? [] : [parseMesh(draft.trim())].filter((spec) => spec.kind === 'text').map((spec) => ({ ...spec, value: typedSoFar(spec.value) }));
+  const typed = parseMesh(draft.trim());
+  const drafted: MeshSpec[] = typed.kind === 'text' ? [{ ...typed, value: typedSoFar(typed.value) }] : ofFile(typed) ? [typed] : [];
   return [...splitStack(stack).map(parseMesh), ...drafted]
-    .filter((spec) => !spec.negate && (spec.kind === 'near' || (spec.kind === 'text' && ftsQuery(spec.value) !== '')));
+    .filter((spec) => !spec.negate && (spec.kind === 'near' || (ofFile(spec) && spec.value !== '') || (spec.kind === 'text' && ftsQuery(spec.value) !== '')));
 }
 
-/** One place in a conversation the sift was looking for: `asked`, `said`, `thought`, a `call`, or a row's `passage` (asked or said, as its event is). */
+/** One place in a conversation the sift was looking for: `asked`, `said`, `thought`, a `call` (one that holds the words, or touched the file), or a row's `passage` (asked or said, as its event is). */
 export interface Moment {
   event: string;
   turn: number;
@@ -229,24 +231,27 @@ function momentsIn(id: string, text: string): Promise<{ moments: Moment[]; words
 
 const NOWHERE = { moments: [] as Moment[], words: [] as string[] };
 
-/** The passage a conversation's row shows: the last word or meaning standing. */
-async function shownIn(id: string, specs: readonly MeshSpec[]): Promise<{ passage: Passage; near: boolean } | null> {
+/** Where a conversation opens: the passage its row shows, of the last word or meaning standing; for a file, the call that first changed it (else read it). */
+interface Shown { at: Moment; words: string[]; near: boolean }
+async function shownIn(id: string, specs: readonly MeshSpec[]): Promise<Shown | null> {
   const last = specs[specs.length - 1];
   if (!last) return null;
+  if (ofFile(last)) {
+    const at = (await callsOn(id, last).catch(() => null))?.opens;
+    return at ? { at, words: [], near: false } : null;
+  }
   const near = last.kind === 'near';
   const passage = near ? (await nearTo(last.value).catch(() => null))?.passages.get(id) : (await passagesOf(last.value, [id]))[0];
-  return passage && passage.turn >= 0 ? { passage, near } : null;
+  return passage && passage.turn >= 0 ? { at: { event: passage.event, turn: passage.turn, kind: 'passage', ordinal: -1 }, words: near ? [] : passage.words, near } : null;
 }
 
-function opened(shown: { passage: Passage; near: boolean } | null, moments: readonly Moment[], words: readonly string[], whole: boolean): Sought {
-  const isShown = (m: Moment) => shown !== null && m.event === shown.passage.event && m.kind !== 'thought' && m.kind !== 'call';
-  const all = shown && !moments.some(isShown)
-    ? [...moments, { event: shown.passage.event, turn: shown.passage.turn, kind: 'passage' as const, ordinal: -1 }]
-    : [...moments];
+function opened(shown: Shown | null, moments: readonly Moment[], words: readonly string[], whole: boolean): Sought {
+  const isShown = (m: Moment) => shown !== null && m.event === shown.at.event && (shown.at.kind === 'call') === (m.kind === 'call') && m.kind !== 'thought';
+  const all = shown && !moments.some(isShown) ? [...moments, shown.at] : [...moments];
   all.sort((a, b) => a.turn - b.turn || a.ordinal - b.ordinal);
   const at = all.findIndex(isShown);
   return {
-    moments: all, words: [...new Set([...words, ...(shown && !shown.near ? shown.passage.words : [])])],
+    moments: all, words: [...new Set([...words, ...(shown?.words ?? [])])],
     best: at >= 0 ? at : all.length > 0 ? 0 : -1, all: whole, near: shown?.near ?? false,
   };
 }
@@ -259,12 +264,15 @@ export async function passageIn(id: string, stack: string): Promise<Sought> {
   return opened(await shownIn(id, soughtBy(stack)), [], [], false);
 }
 
-/** Everywhere a sift's words are in one conversation, tool calls and thinking included, and the passage nearest its meaning. */
+/** Everywhere a sift's words are in one conversation, tool calls and thinking included, every call on a file it names, and the passage nearest its meaning. */
 export async function soughtIn(id: string, stack: string): Promise<Sought> {
   const specs = soughtBy(stack);
   const [shown, ...answers] = await Promise.all([
     shownIn(id, specs),
-    ...specs.filter((spec) => spec.kind === 'text').map((spec) => momentsIn(id, spec.value).catch(() => NOWHERE)),
+    ...specs.flatMap((spec) => {
+      if (ofFile(spec)) return [callsOn(id, spec).then(({ moments }) => ({ moments, words: [] as string[] }), () => NOWHERE)];
+      return spec.kind === 'text' ? [momentsIn(id, spec.value).catch(() => NOWHERE)] : [];
+    }),
   ]);
   const merged = new Map(answers.flatMap((a) => a.moments).map((m) => [momentKey(m), m]));
   return opened(shown, [...merged.values()], answers.flatMap((a) => a.words), true);
@@ -275,5 +283,6 @@ export const momentKey = (m: Moment) => `${m.event} ${m.kind}`;
 
 /** For tests: every kept answer is forgotten. */
 export function forgetSearches(): void {
+  forgetTouched();
   for (const kept of [matches, nearby, best, passages, inside]) kept.clear();
 }

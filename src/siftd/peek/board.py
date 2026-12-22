@@ -22,6 +22,9 @@ Copilot, Aider,     Nothing this module trusts. An open call is still an open ca
 OpenCode, VS Code   only when the log last grew (``grew``).
 ==================  ==========================================================================================
 
+A run with nobody at it (``claude -p``, ``codex exec``) says so itself, on Claude Code's prompts (``entrypoint``) and in
+Codex's ``session_meta`` (``source``): its turn's end hands its answer to the program that asked, not to the person.
+
 A call that waits for a permission is recorded like one that runs, so both are ``quiet`` once the log stops
 growing. ``quiet`` is not "stuck".
 
@@ -143,6 +146,8 @@ class LiveRow:
     said: str = ""
     #: Agents this session sent out, at any depth, whose own turn has not ended.
     running: int = 0
+    #: A program asked for the last turn, by the log's own word: nobody is at it.
+    headless: bool = False
 
 
 @dataclass(frozen=True)
@@ -245,6 +250,7 @@ class _Fold:
         self.turn_at: str | None = None
         self.prompts = 0
         self.preamble = False
+        self.headless = False
         self.calls: dict[str, _Call] = {}
         #: True and False are what the log records; None is a harness that does not record it.
         self._over: bool | None = True
@@ -294,7 +300,7 @@ class _Fold:
             self.first_at = self.first_at or at
         match rec:
             case PromptRec():
-                self._prompt(rec)
+                self._prompt(rec, line)
             case ResponseRec():
                 self._response(rec, line)
             case ToolCallRec():
@@ -311,6 +317,8 @@ class _Fold:
                 self.branch = self.branch or rec.branch
                 self._context_model = rec.model or self._context_model
                 self.attributes.update(rec.attributes)
+                if self.harness.name == "codex_cli" and (unit := _object(line)).get("type") == "session_meta":
+                    self.headless = (unit.get("payload") or {}).get("source") == "exec"
                 return
             case LineageRec():
                 if rec.kind in CONTAINMENT_KINDS and self.parent is None:
@@ -338,10 +346,12 @@ class _Fold:
     def _opens(self, texts: Iterable[str]) -> None:
         self.texts.extend(t[:OPENING_CHARS] for t in islice(texts, OPENING_TEXTS - len(self.texts)))
 
-    def _prompt(self, rec: PromptRec) -> None:
+    def _prompt(self, rec: PromptRec, line: Line | None) -> None:
         text = _text(rec.content)
         self.prompts += 1
         self._opens(_texts(rec.content))
+        if self.harness.name == "claude_code":
+            self.headless = _object(line).get("entrypoint") == "sdk-cli"
         if self.harness.name == "claude_code" and text.startswith(_COMPACTED):
             return
         if text:
@@ -468,6 +478,7 @@ class _Fold:
             tool_input=shown.line if shown else "",
             open_calls=len(calls),
             said=self.said,
+            headless=self.headless,
         )
 
 

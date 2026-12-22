@@ -192,11 +192,13 @@ export type MeshSpec = { negate: boolean } & (
   | { kind: 'at'; value: string; from: number; to: number }
   | { kind: 'dow'; value: string; days: number[] }
   | { kind: 'near'; value: string }
+  // `unnamed`: no recorded file has that name (yet, for a draft). A draft then holds nothing back.
+  | { kind: 'file' | 'wrote'; value: string; unnamed: boolean }
   | { kind: 'atlas'; value: string; token: AtlasToken; resurveyed: boolean }
 );
 
 
-const OURS = new Set(['ws', 'workspace', 'in', 'via', 'harness', 'by', 'model', 'tag', 'on', 'when', 'since', 'last', 'cost', 'tokens', 'turns', 'is', 'has', 'tool', 'failed', 'shell', 'branch', 'agent', 'at', 'dow', 'atlas']);
+const OURS = new Set(['ws', 'workspace', 'in', 'via', 'harness', 'by', 'model', 'tag', 'on', 'when', 'since', 'last', 'cost', 'tokens', 'turns', 'is', 'has', 'tool', 'failed', 'shell', 'branch', 'agent', 'at', 'dow', 'atlas', 'file', 'wrote']);
 /** Words a person may reach for meaning one of ours. */
 export const LOOKALIKE: ReadonlySet<string> = new Set([
   'project', 'proj', 'repo', 'repository', 'dir', 'directory', 'folder', 'path', 'cwd', 'workspaces',
@@ -247,6 +249,10 @@ export function parseMesh(token: string): MeshSpec {
     if (v === 'agents' || v === 'agent' || v === 'subagents') return { negate, kind: 'has', value: 'agents' };
   } else if ((m = t.match(/^(tool|failed|branch|agent):\s*(\S.*)$/i))) {
     return { negate, kind: m[1]!.toLowerCase() as 'tool' | 'failed' | 'branch' | 'agent', value: m[2]!.trim().toLowerCase() };
+  } else if ((m = t.match(/^(file|wrote):(.*)$/i))) {
+    const kind = m[1]!.toLowerCase() as 'file' | 'wrote', value = m[2]!.trim().toLowerCase().replace(/^[./]+$/, '');
+    // `*` stands in the last segment alone (siftd refuses it elsewhere), so this one names nothing it could look for.
+    return value.replace(/[^/]*$/, '').includes('*') ? { negate, kind: 'text', value: t, odd: true } : { negate, kind, value, unnamed: false };
   } else if ((m = t.match(/^shell:\s*(\S.*)$/i))) {
     const v = m[1]!.trim().toLowerCase().replace(/^shell:/, '');
     return { negate, kind: 'shell', value: v === 'git' ? 'vcs' : v };
@@ -289,7 +295,7 @@ const NOUN: Record<MeshSpec['kind'], string> = {
   text: 'mentions', ws: 'in', via: 'via', by: 'by', model: 'model', tag: 'label',
   when: 'within', on: 'during', cost: 'cost', tokens: 'tokens', turns: 'turns',
   is: 'is', has: 'has', tool: 'used tool', failed: 'failed', shell: 'shell', branch: 'branch', agent: 'agent',
-  at: 'at', dow: 'on', near: 'near', atlas: 'in',
+  at: 'at', dow: 'on', near: 'near', atlas: 'in', file: 'touched', wrote: 'wrote',
 };
 
 /** How a mesh reads on its nameplate. */
@@ -348,14 +354,15 @@ const anyKey = (counts: Record<string, number> | undefined, test: (key: string) 
 
 /**
  * Whether a conversation passes a mesh. `now` and `offset` (minutes) place the
- * time meshes; `found` is a text or `~` mesh's matches, or for `has:agents` the
- * ids that spawned sub-agents and for `is:live` those that run now (null passes everything for a text or `~` mesh:
- * no search, a draft, or a failed one). An unknown cost passes no cost test,
+ * time meshes; `found` is a text, `~` or file mesh's matches, or for `has:agents` the
+ * ids that spawned sub-agents and for `is:live` those that run now (null passes everything for a text, `~` or file
+ * mesh: no search, a draft, or a failed one). An unknown cost passes no cost test,
  * either way, so a cost mesh turned over keeps it.
  */
 export function passes(spec: MeshSpec, c: Sample, now: number, offset: number, found: Set<string> | null): boolean {
   let ok: boolean;
   if (spec.kind === 'near' && found === null) return true;
+  if ((spec.kind === 'file' || spec.kind === 'wrote') && (found === null || spec.unnamed)) return true;
   if (spec.kind === 'atlas' && spec.resurveyed) return false;
   switch (spec.kind) {
     case 'text': ok = found === null || found.has(c.id); break;
@@ -378,7 +385,7 @@ export function passes(spec: MeshSpec, c: Sample, now: number, offset: number, f
     case 'agent': ok = c.kin === 'subagent' && (c.agent ?? '').toLowerCase().includes(spec.value); break;
     case 'at': ok = c.at !== 0 && inHours(c.at, offset, spec.from, spec.to); break;
     case 'dow': ok = c.at !== 0 && spec.days.includes(dowOf(c.at, offset)); break;
-    case 'near': ok = found!.has(c.id); break;
+    case 'near': case 'file': case 'wrote': ok = found!.has(c.id); break;
     case 'atlas': ok = found === null || found.has(c.id); break;
   }
   return spec.negate ? !ok : ok;

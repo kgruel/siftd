@@ -35,6 +35,7 @@ def _wire(row: LiveRow) -> dict[str, Any]:
         "agent_type": row.attributes.get("subagent_type"),
         "agent_description": task,
         "tool": {"name": row.tool, "input": row.tool_input} if row.tool else None,
+        "headless": True if row.headless else None,
     }
     return {
         "id": row.session_id,

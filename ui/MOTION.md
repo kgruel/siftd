@@ -649,7 +649,7 @@ its readout and the papers' sections declare none and are cut.
 The X-Ray's budget is the keyboard's, not the eye's: 17.1 ms for `j`/`k` with the
 log on at 20,000 (`reports/xray.md`, loaded machine), 0 ms of motion.
 
-### 13. What runs now (the lane, and the reader's foot)
+### 13. What runs now (the lane, the bar's key, and the reader's foot)
 
 `live.contract` declares one animation and no transition.
 
@@ -657,7 +657,8 @@ log on at 20,000 (`reports/xray.md`, loaded machine), 0 ms of motion.
 |---|---|---|---|---|---|
 | `WORKING`'s mark | Feedback | while it works | 2400, endless | its opacity breathes to 40% and back; nothing else on the line moves | one mark a line, and the one in the reader's bar |
 | A line that changes, begins or ends | Static | the poll it is in | 0 | redrawn at once. The order holds while a pointer or the focus is in the lane | the rows' rule |
-| The lane's room | Static | 0 | 0 | there or not, at once: when the first session starts and the last one leaves, and only while no row is under a pointer or picked. Between those the list does not move | the list moves only for a key |
+| The lane's room | Static | the list's own redraw | 0 | as many lines as it has when the list is drawn, in the same commit; it holds until the list is drawn again, whatever starts or ends | the list moves only for a drawing or a key |
+| `1 YOUR TURN` | Feedback | the poll it is in | 70 `out` under a press | there or not, at once, in a room that is always kept, so nothing in the bar moves; no pulse, no sound | the boxed key |
 | `N MORE`, `FEWER` | Feedback | 0 | 70 `out` | down its shadow; the room is taller or shorter at once | the boxed key |
 | New words at the reader's foot | Static | 0 | 0 | there at once, and the page with them while the foot is in sight; from anywhere else the page stays and `N NEW BELOW` counts | expand in place |
 | A running grain's ring | Static | 0 | 0 | drawn with the fly layer, carried by its grain in a flight | the kept ring's place, in moss |

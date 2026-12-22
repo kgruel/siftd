@@ -35,7 +35,7 @@ from siftd.surface.live import LiveDesk
 _log = logging.getLogger("siftd.serve")
 
 _VALID_OMIT = frozenset({"token_coverage"})
-_VALID_FIELDS = frozenset({"id"})
+_VALID_FIELDS = frozenset({"id", "touched"})
 _VALID_SHAPES = frozenset({"rows", "columns"})
 _EVERY_VISIBLE = frozenset({"opening", "harness", "lineage", "timing", "economy"})
 _VALID_KIN = frozenset({"include", "flag", "exclude"})
@@ -150,6 +150,9 @@ def conversations_route(
     tag: str | None = Parameter(query="tag", default=None),
     since: str | None = Parameter(query="since", default=None),
     before: str | None = Parameter(query="before", default=None),
+    file: str | None = Parameter(query="file", default=None),
+    wrote: str | None = Parameter(query="wrote", default=None),
+    files_recorded: bool | None = Parameter(query="files_recorded", default=None),
     search: str | None = Parameter(query="search", default=None),
     visible: str | None = Parameter(query="visible", default=None),
     omit: str | None = Parameter(query="omit", default=None),
@@ -164,7 +167,7 @@ def conversations_route(
     if omit_set - _VALID_OMIT:
         return _err(f"omit must be 'token_coverage', got {omit!r}")
     if fields_set - _VALID_FIELDS:
-        return _err(f"fields must be 'id', got {fields!r}")
+        return _err(f"fields must be 'id' or 'id,touched', got {fields!r}")
     if shape not in _VALID_SHAPES:
         return _err(f"shape must be 'rows' or 'columns', got {shape!r}")
     query: dict[str, Any] = {
@@ -176,6 +179,9 @@ def conversations_route(
         "tag": tag,
         "since": since,
         "before": before,
+        "file": file,
+        "wrote": wrote,
+        "files_recorded": files_recorded,
         "search": search,
     }
     if shape == "columns":
@@ -239,9 +245,15 @@ def conversation_related_route(
 
 
 @get("/api/v1/conversations/{id:str}/files", sync_to_thread=True)
-def conversation_files_route(request: Request, index_path: Path, id: str) -> dict[str, Any] | Response:
+def conversation_files_route(
+    request: Request,
+    index_path: Path,
+    id: str,
+    file: str | None = Parameter(query="file", default=None),
+    wrote: str | None = Parameter(query="wrote", default=None),
+) -> dict[str, Any] | Response:
     owner = owner_filter(request, Access.READ)
-    result = idx_query.get_conversation_files(index_path, id, owner=owner)
+    result = idx_query.get_conversation_files(index_path, id, owner=owner, file=file, wrote=wrote)
     return _err("conversation not found", 404) if result is None else result
 
 
@@ -320,6 +332,8 @@ def search_route(
     tag: str | None = Parameter(query="tag", default=None),
     since: str | None = Parameter(query="since", default=None),
     before: str | None = Parameter(query="before", default=None),
+    file: str | None = Parameter(query="file", default=None),
+    wrote: str | None = Parameter(query="wrote", default=None),
     log: bool = Parameter(query="log", default=True),
     ids: str | None = Parameter(query="ids", default=None),
     requested_owner: str | None = Parameter(query="owner", default=None),
@@ -348,6 +362,8 @@ def search_route(
         tag=tag,
         since=since,
         before=before,
+        file=file,
+        wrote=wrote,
         log=log,
         embedder=embedder,
         ids=_csv_set(ids) if ids is not None else None,

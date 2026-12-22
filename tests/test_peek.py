@@ -491,6 +491,33 @@ def test_board_says_what_each_harness_records_of_a_turn(tmp_path: Path, name: st
     assert _only(board).said in ("Fixed.", "They pass.")
 
 
+@pytest.mark.parametrize("name", ["claude_code", "codex_cli"])
+def test_board_says_who_asked_a_person_or_a_program(tmp_path: Path, name: str) -> None:
+    """A run nobody is at ends like any other; only the log's own word tells it from one that waits for a person."""
+
+    def lines(by_program: bool) -> list[dict[str, Any]]:
+        if name == "claude_code":
+            return [
+                _asks("fix it", entrypoint="sdk-cli" if by_program else "cli"),
+                _says("Fixed.", stop="end_turn", mid=f"m{by_program}"),
+            ]
+        return [
+            _codex("session_meta", id=_CODEX_ID, cwd="/w/app", source="exec" if by_program else "cli"),
+            _codex("response_item", type="message", role="user", content="fix it"),
+            _codex("response_item", type="message", role="assistant", content="Fixed."),
+            _codex("event_msg", type="task_complete", duration_ms=5),
+        ]
+
+    clock = _Clock()
+    for by_program in (True, False):
+        _write(tmp_path / f"{by_program}" / SCRIPTS[name][0], lines(by_program), clock)
+        row = _only(_board({name: [tmp_path / f"{by_program}"]}, clock))
+        assert (row.state, row.headless) == ("ended", by_program)
+    if name == "claude_code":  # Taken up again at a terminal, it waits for the person like any other.
+        _write(tmp_path / "True" / SCRIPTS[name][0], lines(False), clock)
+        assert not _only(_board({name: [tmp_path / "True"]}, clock)).headless
+
+
 def test_board_shows_only_growth_where_a_harness_does_not_record_a_turns_end(tmp_path: Path) -> None:
     """Aider writes a reply and nothing about the turn, so the board never says whose turn it is."""
     clock = _Clock()

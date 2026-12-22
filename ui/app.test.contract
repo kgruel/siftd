@@ -248,6 +248,66 @@ test "a match inside a folded tool call says so, and going to it opens the call"
   expect tree has "call-t1-0"
   expect tree has "call-detail"
 
+test "from a file's name to where it was changed: it is offered as you type, its row says what was done, and it opens at the edit"
+  type "field" "file:mig"
+  clock +200
+  clock data
+  expect text "kept" == "5"
+  expect tree has "slot-nofile"
+  expect tree has "hint-file:migrate.py"
+  type "field" key "Tab"
+  type "field" key "Enter"
+  clock data
+  clock settle
+  expect text "kept" == "1"
+  expect text "passage-01A" == "edited 1× · src/migrate.py"
+  tap "row-01A"
+  clock data
+  clock settle
+  expect text "match-said" == "match 1 of 1"
+  expect state turnAt == 2
+  expect tree has "call-detail"
+  tap "call-file"
+  clock data
+  expect state stack == "file:migrate.py|file:src/migrate.py"
+  expect text "kept" == "1"
+
+test "from a conversation to who else worked on its file: +n others keeps them, and a press more lets go"
+  at "/c/01C"
+  clock data
+  type "reader-scroll" key "x"
+  clock data
+  tap "paper-files"
+  clock data
+  expect text "others-schema.sql" == "+1 other"
+  expect tree missing "others-room.svg"
+  tap "others-schema.sql"
+  clock data
+  expect text "kept" == "2"
+  tap "field-probe"
+  clock data
+  expect state probed.refused == ""
+  tap "others-schema.sql"
+  clock data
+  expect state stack == ""
+  expect text "kept" == "5"
+
+test "what a file mesh holds is not all known: its tray says how many name no file, and no such file is said on its plate"
+  at "/?m=wrote%3Amigrate.py"
+  clock data
+  clock settle
+  tap "mesh-1-look"
+  clock data
+  clock settle
+  expect text "tray-held" == "4 conversations"
+  expect text "tray-note" == "2 of them worked on files that are not recorded; some may have touched it."
+  type "field" "file:nothing.py"
+  type "field" key "Enter"
+  clock data
+  clock settle
+  expect text "kept" == "0"
+  expect tree has "mesh-2-nofile"
+
 test "words list the newest first; BEST is a key, and the choice goes with the sift"
   at "/?m=sqlite"
   clock data
