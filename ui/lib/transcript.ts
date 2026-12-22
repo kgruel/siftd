@@ -557,6 +557,7 @@ export function toTranscript(c: any, h: Helpers) {
       n: String(index + 1).padStart(2, '0'),
       when: whens[index]!,
       prompt: typeof turn?.prompt === 'string' ? unlinkLocal(turn.prompt) : '',
+      injected: typeof turn?.injected === 'string' ? turn.injected : '',
       moment: lit(momentOf(String(turn?.prompt_id ?? ''), 'asked')),
       events,
       plug: bedOf(w, index, index, '', ''),

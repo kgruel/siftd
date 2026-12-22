@@ -400,6 +400,8 @@ shape Turn
   n: string
   when: string
   prompt: string
+  // What the harness wrote where nobody typed a prompt (a background task's notice), in one line.
+  injected: string
   // The prompt as a match: "on", "now" or ''.
   moment: string
   events: Event[]
