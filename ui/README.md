@@ -170,6 +170,8 @@ below it at the full width of the window.
 | `tool:edit` | called a tool whose name contains that |
 | `failed:edit` `failed:*` | had a tool of that name fail, or any tool fail |
 | `shell:vcs` | ran shell commands of that kind (`git` reads as `vcs`; `*` is any) |
+| `file:corpus.ts` `file:lib/corpus.ts` `file:ui/lib/` | read, edited or wrote a file whose path ends so, in whole segments and on any machine; a trailing `/` is a folder and all under it, and `*` stands for part of the last name (`file:*.sql`). A draft that names no recorded file yet holds nothing back |
+| `wrote:corpus.ts` | edited or wrote it, not only read it |
 | `branch:main` | were on a branch whose name contains that |
 | `agent:explore` | are sub-agents of that type |
 | `has:error` `has:agents` | had a tool error, or ran sub-agents |
@@ -222,7 +224,13 @@ meaning; `BEST` and `NEWEST` change it, and the address keeps the choice
 (`&o=best`). A conversation opened from there opens at that passage, with the
 words marked, a tick beside every bed of the core that has a match, and
 `MATCH 3 OF 7` in the head (`n` and `N` step through them, tool calls and
-thinking included). `RESUME` copies the command that reopens the session in its
+thinking included). Under a file every row says what was done to it (`edited 3×,
+read 5× · lib/corpus.ts`), and a conversation opens at the first call that
+changed it, else the first that read it, with that call open. A file on the page
+stands its own mesh: `+n OTHERS` in the X-Ray's `FILES`, and `WHO TOUCHED IT` in
+an open call. siftd knows the files that file tools named and no others, so the
+tray of a file mesh says how many of those it holds worked on files that are not
+recorded. `RESUME` copies the command that reopens the session in its
 own harness, `REF` the one an agent reads it with.
 
 A window narrower than 900px gets the same sift as a page: the meshes are a
@@ -253,6 +261,7 @@ field is a short strip of the grains instead of the stage.
 | `lib/field/` | The field: `sim.ts` (the mass-weighted springs), `draw.ts` (the surfaces: still, fly, the loupe's own, the narrow strip), `store.ts` (what a sift writes for the draw, by sequence number), `grid.ts` (hit-testing), `lens.ts` (the loupe, its reveal of the dense pan's real grains, and the nearest-grain rule), `strata.ts` (the one strata renderer: the dense horizon, a bay's sediment, the plate's drift, and their morph), `ghosts.ts` (where a bay's grains would land were its mesh lifted: the sample, the arcs, the counts), `clock.ts` (the time axis, the brush and the crosshair's reading), `palette.ts` (the field's colours, copied from `app.tamber`, one ramp a lab, and by Night the held paper), `card.ts` (the loupe's card: its facts, its counted size, where it stands), `sources.ts` (what the draw cannot say to the view: the card, the brush, the probe), `index.ts`. |
 | `lib/live.ts` | The `lane` source, from one answer (`/api/v1/live`): the lines, their order and how it holds under a hand, the open conversation's state; the ids for `is:live` and the rings; and `getLively`, through which the reader asks for a conversation, from its log while it runs and from the archive otherwise. |
 | `lib/search.ts` | Everything the UI asks siftd to find: what a word mesh is as a query (`ftsQuery`), which conversations hold it (`matching`) or are near a meaning (`nearTo`), a row's passage (`passagesOf`, asked for the ids of the rows near the screen, 40 at a time), and where the words are in one conversation (`soughtIn`; `passageIn` answers sooner, with the row's passage alone). |
+| `lib/touched.ts` | Who touched a file: what a `file:` or `wrote:` mesh asks (`touching`: one answer has the ids and what each did, so a row says it in its first frame), the names offered for a draft (`askNames`, once a part), where in one conversation the calls are (`callsOn`), and the mesh a path on the page stands (`fileToken`). |
 | `lib/reader.ts`, `lib/transcript.ts` | The Reader's sources: `cover` (its head from the listing, at once), `transcript` (its turns, from where the sift opens it), `sought` (answers when every match is known), `callDetail`, `copied` and `tag`; a conversation as events, layers, folds, matches and strata. |
 | `modules/web/` | The page module, for what only the page can do: `words.js` finds the words in a text, and `index.js` marks them in the transcript with CSS highlights (no node changes, so Markdown, code and links stay as laid), brings the match to the window, and writes the clipboard and says whether it could; `list.js` gives the list's mounted rows their place in the whole list for a screen reader, and keeps the row under the hand still when rows above it grow. |
 | `lib/assay.ts` | The `assay` source. |
@@ -265,7 +274,7 @@ field is a short strip of the grains instead of the stage.
 | `lib/type.ts` | The four type roles' font stacks for the canvases, and their advance tables, so the data module can lay out text it cannot measure (`sansWidth`, `monoWidth`, `stampWidth`). |
 | `MOTION.md` | The timing sheet: what moves, how long, on which curve, the flight's mass and springs, and what deliberately does not. |
 | `server.ts`, `server-wave2.ts`, `server-live.ts` | A five-conversation stand-in for `siftd serve`, for the tests only. A journey that needs a big pan posts `{"n": N}` to `/__fixture` and reloads: N more deterministic rows until it posts 0; `"run": K` adds K a machine launched alike. `server-wave2.ts` answers Wave 2's routes for its five rows; `POST /__index {"on": false}` takes the index away so a journey can reach the empty sheet. `server-live.ts` holds a script of running sessions: `POST /__live {"step": "working"}` puts them in a step of it. |
-| `tools/` | A 20,000-conversation stand-in (`standin.ts`, with `standin-atlas.ts` and `standin-detail.ts` for Wave 2's routes, and `standin-search.ts`, how both stand-ins search), `check-wire.ts` (does any server answer Wave 2's wire: GET only, names, types and invariants), a frame sampler, a screenshot tool, the specimen card's PNG saver (`card.mjs`) and the sound generator (`gen-sounds.ts`); see `tools/README.md`. |
+| `tools/` | A 20,000-conversation stand-in (`standin.ts`, with `standin-atlas.ts` and `standin-detail.ts` for Wave 2's routes, and `standin-search.ts` and `standin-files.ts`, how both stand-ins search and say who touched a file), `check-wire.ts` (does any server answer Wave 2's wire: GET only, names, types and invariants), a frame sampler, a screenshot tool, the specimen card's PNG saver (`card.mjs`) and the sound generator (`gen-sounds.ts`); see `tools/README.md`. |
 | `app.test.contract`, `live.test.contract`, `tests/` | Browser journeys; unit tests (`tests/pass2-*.test.ts` are the independent test writer's, below). |
 | `assets/fonts/` | Static cuts of the four roles, each with its SIL OFL 1.1 licence beside it ("Identity", below, says where they came from and what was done to them). |
 | `assets/brand/` | The mark: `siftd-mark.svg` (the 64 px master) and `favicon.svg` (the 16 px snap under 24 px, the master from 24 px; follows the scheme). |
@@ -277,7 +286,9 @@ conversation list, `/api/v1/stats/economy`, `/api/v1/workspaces/{id}`,
 `view=passages` for the rows' passages and `view=hits` for one conversation's
 matches); for Wave 2, `/api/v1/atlas`,
 `/api/v1/conversations/{id}/related` and `/files`, and `visible=metrics` on a
-conversation; for the lane, `/api/v1/live` and `/api/v1/live/{id}`. A server
+conversation; for a file, `file=`, `wrote=`, `files_recorded=` and
+`fields=id,touched` on the conversation list, `file=` and `wrote=` on `/files`,
+and `view=files` and `view=wrote` on the search; for the lane, `/api/v1/live` and `/api/v1/live/{id}`. A server
 without them still answers the rest: the atlas then says nothing is surveyed, the
 X-Ray has no rows, and there is no lane.
 
@@ -1734,8 +1745,10 @@ main thread):
   the App's view.
 - **Zoom on the log.** A long conversation is 1.7 px a turn at 1440 wide; the
   scrub and the readout resolve it, the tracks do not.
-- **The `file:` mesh.** The `file=` list filter was not built, so a file's
-  `+n others` in the `FILES` paper is a count, not a key.
+- **One file under many roots.** `+n OTHERS` stands the file's whole path, so
+  it keeps exactly the conversations it counts, and not those that touched the
+  same file in a worktree or on another machine. `file:lib/corpus.ts`, typed,
+  keeps all of them, and with them any other project's file of that name.
 - **The transcript's foot sentinel with XRAY off.** `reader.contract` asks
   `turnsShown < script.turns.length`, which is never true, so a long
   conversation scrolls through its first six turns and stops. With the log on

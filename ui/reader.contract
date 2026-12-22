@@ -92,6 +92,8 @@ component Reader
     addLabel: action
     dropLabel: action
     byLabel: action
+    // Stands a mesh, or lifts it when it stands.
+    sift: action
     labelOn: action
     labelOff: action
     moreTurns: action
@@ -278,7 +280,7 @@ component Reader
                   box-sizing="border-box" padding="18px 24px 20px 24px" background-color="raised" overscroll-behavior="contain"
                   border-top=(sheet ? "none" : "1px solid var(--line)") border-bottom=(sheet ? "1px solid var(--line.strong)" : "none")
                   tabindex=0 outline="none" role="region" aria-label="The bore's papers" resize=sheetFit testId=(sheet ? "paper-sheet" : "papers-inline")
-                  Papers(papers=papers, files=files, related=related, swarm=swarm, total=script.total, turnAt=turnAt, query=query, still=still, via=script.viaName, ran=ranOf(script.layers), toTurn=toBed, onSheet=onSheet)
+                  Papers(papers=papers, files=files, related=related, swarm=swarm, total=script.total, turnAt=turnAt, query=query, stack=stack, sift=sift, still=still, via=script.viaName, ran=ranOf(script.layers), toTurn=toBed, onSheet=onSheet)
               scroll id="reader-scroll" tabindex=0 outline="none" role="group" aria-label="The conversation" flex=1 min-width=0 min-height=0
                 border-top="1px solid var(--line)" padding=(wide ? "18px 24px 96px 24px" : "16px 16px 72px") scroll-padding-top=(sheeted ? sheetH : 0) testId="reader-scroll"
                 if arriving
@@ -380,6 +382,9 @@ component Reader
                                         text call.status
                                         if call.took != ""
                                           text call.took
+                                        if call.file != ""
+                                          view flex=1
+                                          KeySwitch(label="who touched it", said=`Who touched this file. ${stack.split("|").includes(call.file) ? "Lift this mesh." : "Sift by it."}`, tip=call.file, tid="call-file", on=stack.split("|").includes(call.file), still=still, press=sift(call.file))
                                       text call.input class=Fact font-size=12 line-height=1.55 white-space="pre-wrap" overflow-wrap="anywhere" color="ink"
                                         padding="8px 10px" background-color="sunk" border="1px solid var(--line)" border-radius=2 testId="call-input"
                                       if call.skipped > 0

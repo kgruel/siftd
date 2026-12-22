@@ -124,9 +124,9 @@ test('callDetail answers from remembered calls, else from the events route', asy
   const n = log.length;
   const mem = await reader.callDetail(['K1', '']);
   expect(log).toHaveLength(n);
-  expect(mem).toEqual({ id: 'K1', name: 'shell.execute', status: 'error', input: 'echo 1', output: 'out 1', took: '', skipped: 0, cut: 0 });
+  expect(mem).toEqual({ id: 'K1', name: 'shell.execute', status: 'error', input: 'echo 1', output: 'out 1', took: '', skipped: 0, cut: 0, file: '' });
   const ev = await reader.callDetail(['E1', '']);
-  expect(ev).toEqual({ id: 'E1', name: 'shell.execute', status: 'success', input: 'ls', output: 'a\nb', took: '2.4 s', skipped: 0, cut: 0 });
+  expect(ev).toEqual({ id: 'E1', name: 'shell.execute', status: 'success', input: 'ls', output: 'a\nb', took: '2.4 s', skipped: 0, cut: 0, file: '' });
   await expect(reader.callDetail(['zzz', ''])).rejects.toThrow('404');
 });
 

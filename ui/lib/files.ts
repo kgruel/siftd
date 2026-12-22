@@ -1,6 +1,7 @@
 import type { Result, Sources } from '../app.contract.d.ts';
 import { getJson } from './corpus';
 import { conversationBase } from './reader';
+import { fileToken } from './touched';
 
 type FilesView = Result<'files'>;
 
@@ -34,7 +35,7 @@ export function stripOf(turns: number[], total: number): string {
 const whole = (v: unknown): number => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? Math.trunc(v) : 0);
 const list = (v: unknown): any[] => (Array.isArray(v) ? v : []);
 
-/** The route's answer, field by field. `others` counts the shared conversations that name the path (the wire lists at most five paths each). */
+/** The route's answer, field by field. */
 export function filesOf(body: any, total = 0): FilesView {
   const shared = list(body?.shared).map((s) => ({
     id: String(s?.id ?? ''),
@@ -55,7 +56,8 @@ export function filesOf(body: any, total = 0): FilesView {
       edits: whole(f?.ops?.e),
       writes: whole(f?.ops?.w),
       turns,
-      others: shared.filter((s) => s.paths.includes(path)).length,
+      others: whole(f?.others),
+      token: fileToken(path),
       strip: stripOf(turns, Math.max(total, 1 + Math.max(-1, ...turns))),
     };
   });

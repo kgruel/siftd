@@ -218,7 +218,8 @@ shape Row
   agent: string
   parentAt: number
   said: string
-  // The passage a standing word mesh matched, round the hit; all '' until it has arrived.
+  // The passage a standing word mesh matched, round the hit, or what was done to a standing file mesh's file; all ''
+  // until it has arrived.
   before: string
   hit: string
   after: string
@@ -247,7 +248,7 @@ shape Sieve
   level: string
   // The list's order while a word or a meaning stands: "best" or "newest" first; '' when neither does.
   order: string
-  // The word or meaning the rows' passages are of, the last one standing or being typed; '' for none.
+  // The word, meaning or file the rows' passages are of, the last one standing or being typed; '' for none.
   sought: string
   // The list: the rows are kept in the data module under listSeq and asked for as they are
   // scrolled to (listRows). rows counts them; gutter says one of them folds, so each leaves
@@ -278,6 +279,8 @@ shape Sieve
   trayHeld: number
   tray: Row[]
   trayMore: number
+  // What a file mesh cannot say of those it holds; '' for any other.
+  trayNote: string
   openAt: number
   prevId: string
   nextId: string
@@ -483,6 +486,8 @@ shape Call
   // Characters of the output left out before what is shown, and after it.
   skipped: number
   cut: number
+  // The mesh that keeps who touched the file it was given; '' for a call on no file.
+  file: string
 
 shape Reply
   ok: bool
@@ -1023,7 +1028,9 @@ shape FileRow
   edits: number
   writes: number
   turns: number[]
+  // How many other conversations touched it, and the mesh that keeps them ('' when the address cannot carry its path).
   others: number
+  token: string
   // Its depth strip: a tick at each turn that touched it, depth running right (a path in a 160 by 24 drawing).
   strip: string
 

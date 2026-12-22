@@ -1,6 +1,7 @@
 import type { Result, Sources } from '../app.contract.d.ts';
 import { agentParents, sifted, splitStack, oreOf, type Conversation } from './corpus';
 import { bestOf, nearTo, passagesOf, soughtBy, type Near } from './search';
+import { askNames, namesNoFile, namesNow, ofFile, touchLines, whyUntouched } from './touched';
 import { describe, dowOf, markOf, parseDays, parseMesh, passes, spanAt, type MeshSpec } from './mesh';
 import { SCREEN, harnessKey, harnessName, hopperOf, layoutTable, sizer, unitWidth } from './table';
 import { compact, dollars, group, shortWhen } from './format';
@@ -120,9 +121,19 @@ export function plateOf(spec: MeshSpec, note: { draft?: boolean; words?: boolean
     if (note.draft) return { kind: plate.kind, value: NEAR_DRAFT };
     if (note.words) return { kind: plate.kind, value: `${spec.value} (${NEAR_WORDS})` };
   }
+  if (ofFile(spec)) return { kind: plate.kind, value: fileSaid(spec.value) };
   if (spec.kind === 'via' && Object.hasOwn(HARNESS_MARKS, spec.value)) return { kind: plate.kind, value: HARNESS_MARKS[spec.value]!.name };
   if (spec.kind === 'by' && Object.hasOwn(VENDOR_MARKS, spec.value)) return { kind: plate.kind, value: VENDOR_MARKS[spec.value]!.name };
   return plate;
+}
+
+/** What a bay's plate has room for, in letters. */
+const PLATE = 11;
+/** A file's name as a plate says it: whole when it fits, else its last part, which is what tells it apart (`…/corpus.ts`). */
+export function fileSaid(value: string): string {
+  if (value === '') return '…';
+  const last = value.replace(/\/$/, '').split('/').pop()!;
+  return value.length <= PLATE || last === value ? value : `…/${last}${value.endsWith('/') ? '/' : ''}`;
 }
 
 /** How tall the list's rows stand: dense among more than twelve, taller among five to twelve, slabs among a handful. */
@@ -171,6 +182,7 @@ export function whyHeld(spec: MeshSpec, c: Conversation, offset: number, scores?
     case 'agent': return c.agent === '' ? 'no agent type' : c.agent;
     case 'at': return c.at === 0 ? 'no date' : hhmm(c.at, offset);
     case 'dow': return c.at === 0 ? 'no date' : DAYS[dowOf(c.at, offset)]!;
+    case 'file': case 'wrote': return whyUntouched(spec, c.id);
     case 'atlas': return atlasWhy(spec.resurveyed, c.id, latestAtlas());
     case 'near': {
       const score = scores?.get(c.id);
@@ -423,8 +435,23 @@ export function hintsFor(draft: string, all: readonly Conversation[], parents: R
   return FACETS.filter((f) => facet === null || f.prefix === facet).flatMap(offer).slice(0, HINTS);
 }
 
+/** Files worth offering while a draft names one, each counted by whom of those that reach the draft it would keep: the conversations siftd names for it. */
+export function fileHints(draft: string, all: readonly Conversation[], reaches: (i: number) => boolean): Hint[] {
+  const named = namesNow(draft);
+  if (named.length === 0) return [];
+  const reach = new Set<string>();
+  all.forEach((c, i) => { if (reaches(i)) reach.add(c.id); });
+  const { negate } = readDraft(draft), bare = !/^-?\s*(?:file|wrote):/i.test(draft.trim());
+  return named
+    .map(({ token, name, begins, ids }) => ({ token: `${negate ? '-' : ''}${token}`, name, begins, matched: ids.reduce((n, id) => n + (reach.has(id) ? 1 : 0), 0) }))
+    .filter(({ matched }) => matched > 0 && matched < reach.size)
+    .sort((a, b) => Number(b.begins) - Number(a.begins) || b.matched - a.matched)
+    .slice(0, bare ? HINTS_EACH : HINTS)
+    .map(({ token, name, matched }) => ({ token, kind: describe(parseMesh(token)).kind, value: name, mark: '', count: negate ? reach.size - matched : matched }));
+}
+
 export const sift: Sources['sift'] = async ([stack, draft, tray, arrange, openId, began, width, height, offset, folds, order, epoch]): Promise<Sieve> => {
-  const s = await sifted(stack, draft, epoch, offset);
+  const [s] = await Promise.all([sifted(stack, draft, epoch, offset), askNames(draft)]);
   const { all, tokens, specs, band, held, failed, near, kept } = s;
   const committed = s.committed;
   const drafting = tokens.length > committed;
@@ -469,7 +496,7 @@ export const sift: Sources['sift'] = async ([stack, draft, tray, arrange, openId
       pass,
       grade: grade(pass, arriving),
       slot: m >= committed,
-      state: failed[m] ? 'error' : spec.kind === 'text' && spec.odd ? 'odd' : 'ok',
+      state: failed[m] ? 'error' : spec.kind === 'text' && spec.odd ? 'odd' : ofFile(spec) && spec.value !== '' && s.found[m]!.size === 0 ? 'nofile' : 'ok',
       x: table.meshX[m]!,
       readout: m < committed ? read.readout : '',
       readLabs: m < committed ? read.readLabs : [],
@@ -494,12 +521,15 @@ export const sift: Sources['sift'] = async ([stack, draft, tray, arrange, openId
   const lastNear: Near | null = answered.filter((n): n is Near => n !== null).pop() ?? null;
   // The list's order: a meaning reads best first unless asked otherwise, a word newest first. What a search ranked
   // last or not at all keeps its date, after the rest; one that cannot be ranked is newest first, and says so.
-  const sought = soughtBy(stack);
+  const ranked = soughtBy(stack).filter((spec) => !ofFile(spec));
   let best: Near | null = null;
-  if (sought.length > 0 && (order === 'best' || (order !== 'newest' && lastNear !== null))) {
-    best = lastNear ?? await bestOf(sought[sought.length - 1]!.value).catch(() => null);
+  if (ranked.length > 0 && (order === 'best' || (order !== 'newest' && lastNear !== null))) {
+    best = lastNear ?? await bestOf(ranked[ranked.length - 1]!.value).catch(() => null);
   }
-  const threads = threadsOf(s, best?.rank), quoted = soughtOf(soughtBy(stack, draft).pop());
+  const last = soughtBy(stack, draft).pop(), quoted = soughtOf(last);
+  // What was done to a file came with the answer, so the rows stand at their height from the first.
+  if (ofFile(last)) keepPassages(quoted, touchLines(last, all));
+  const threads = threadsOf(s, best?.rank);
   const stands = level(reading, kept.length);
   const list = layList(threads, {
     kind: stands === 'rail' ? 'rail' : stands !== 'rows' ? 'whole' : 'pan', wide: table.geo.wide,
@@ -520,6 +550,8 @@ export const sift: Sources['sift'] = async ([stack, draft, tray, arrange, openId
       if (band[i] === trayAt) trayRows.push(toRow(all[i]!, epoch, offset, whyHeld(holding, all[i]!, offset, near[trayAt]?.scores)));
     }
   }
+  // A file mesh speaks for recorded paths alone, so its tray says how many of what it holds have none.
+  const unnamedHeld = trayAt >= 0 && ofFile(specs[trayAt]) ? heldBy[trayAt]!.reduce((n, c) => n + (namesNoFile(c.id) ? 1 : 0), 0) : 0;
   const trayPlate = trayAt >= 0 ? plateOf(specs[trayAt]!) : { kind: '', value: '' };
   const trayHeld = trayAt >= 0 ? held[trayAt]! : 0;
 
@@ -539,7 +571,7 @@ export const sift: Sources['sift'] = async ([stack, draft, tray, arrange, openId
     bins: table.bins,
     decades: table.decades,
     level: stands,
-    order: sought.length === 0 ? '' : best ? 'best' : 'newest',
+    order: ranked.length === 0 ? '' : best ? 'best' : 'newest',
     sought: quoted,
     ...list,
     threads: threads.length,
@@ -547,16 +579,23 @@ export const sift: Sources['sift'] = async ([stack, draft, tray, arrange, openId
     tallyCost: dollars(tally.cost),
     tallyWorkspaces: tally.workspaces,
     span: kept.length === 0 ? '' : `${shortWhen(kept[kept.length - 1]!.at, epoch, offset)} – ${shortWhen(kept[0]!.at, epoch, offset)}`,
-    hints: drafting ? hintsFor(draft, all, facts.parents, offset, (i) => band[i]! >= committed) : [],
+    hints: drafting ? offeredFor(draft, all, facts.parents, offset, (i) => band[i]! >= committed) : [],
     trayOf: trayAt >= 0 ? tokens[trayAt]! : '',
     trayKind: trayPlate.kind,
     trayValue: trayPlate.value,
     trayHeld,
     tray: trayRows,
     trayMore: trayHeld - trayRows.length,
+    trayNote: unnamedHeld === 0 ? '' : `${group(unnamedHeld)} of them worked on files that are not recorded; some may have touched it.`,
     ...fitShares(via, by, table.geo.panW - 2 * table.geo.pad, { via: tally.via.size, by: tally.by.size }),
   };
 };
+
+/** Every suggestion for a draft: files alone after `file:` or `wrote:`, and after the other facets for a bare word written like a file's name. */
+function offeredFor(draft: string, all: readonly Conversation[], parents: ReadonlySet<string>, offset: number, reaches: (i: number) => boolean): Hint[] {
+  const files = fileHints(draft, all, reaches);
+  return ofFile(parseMesh(draft.trim())) ? files : [...hintsFor(draft, all, parents, offset, reaches), ...files].slice(0, HINTS);
+}
 
 const soughtOf = (spec: MeshSpec | undefined) => (spec === undefined ? '' : `${spec.kind} ${spec.value}`);
 
@@ -568,6 +607,7 @@ export const passages: Sources['passages'] = async ([stack, draft, listSeq, y, s
   const last = soughtBy(stack, draft).pop();
   const ids = last ? idsRound(listSeq, y, seek) : [];
   if (!last || ids.length === 0) return keepPassages('', []);
+  if (ofFile(last)) return keepPassages(soughtOf(last), []);
   const found = last.kind === 'near'
     ? await nearTo(last.value).then((near) => ids.flatMap((id) => near.passages.get(id) ?? []))
     : await passagesOf(last.value, ids);
