@@ -809,10 +809,19 @@ group('the meaning mesh in a sift', () => {
     expect(tray.tray.map((r) => r.why)).toEqual(['not near', 'not near', 'not near']);
   });
 
+  test('a row with no nearness of its own says so, so the column of it holds', async () => {
+    withSearch('hybrid');
+    seedCorpus([root('P', 0), sub('01C', 'P', 10), sub('01A', 'P', 20)].map(toConversation).sort((x, y) => y.at - x.at));
+    const s = await ask({ stack: '~plan' });
+    expect(allRows(s.listSeq).map((r) => [r.id, r.ghost, r.why])).toEqual([['P', 'held back', '–'], ['01C', '', 'near, 0.71'], ['01A', '', 'near, 0.50']]);
+    expect((await ask()).rows.map((r) => r.why)).toEqual(['', '', '']);
+  });
+
   test('answered by words: the plate says so and the mesh still works', async () => {
     withSearch('fts');
     const s = await ask({ stack: '~plan' });
     expect(s.meshes[0]!.value).toContain('by words: no meaning index here');
+    expect(s.meshes[0]).toMatchObject({ plate: 'plan', state: 'words' });
     expect(s.rows.map((r) => r.why)).toEqual(['word match, 0.71', 'word match, 0.50']);
     expect(s.kept).toBe(2);
   });
