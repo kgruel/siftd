@@ -11,14 +11,16 @@ import { floorOf as floorInk } from '../lib/field/palette';
 import { stampWidth } from '../lib/type';
 import { seedCorpus } from '../lib/corpus';
 import { conv } from './fixtures';
-import { Stage, forget, stones } from './field-canvas';
+import { Stage, forget, shownAtPoint, stones } from './field-canvas';
 import { DAY, HOUR, NOW, all, floorOf, isJewel, isKept, isMerged, itemOf, lay, noise, range, sieve, titled, world } from './field-kit';
 
+/** The sub-agents of one conversation, k1401, weeks apart. */
+const FAR = [102, 402, 702, 1002];
 /** One corpus for the file: the source keeps the first it is given. 3,000 kept is a dense pan; two of three held leaves beads. */
 const corpus = range(0, 3000).map((i) => conv({
   id: `k${i}`, ...titled(`Conversation ${i}`), vendor: ['anthropic', 'openai', 'google'][i % 3]!, name: `ws${i % 9}`, at: NOW - Math.round((i * DAY) / 25 / 60_000) * 60_000,
   tokens: 1000 + Math.floor(noise(i) ** 4 * 4e6), cost: i % 7 === 4 ? null : 0.02 + noise(i, 1) ** 6 * 400, errors: i % 17 ? 0 : 3,
-  parent: i % 60 === 7 ? `k${i - 1}` : '', kin: i % 60 === 7 ? 'subagent' : '',
+  parent: FAR.includes(i) ? 'k1401' : i % 60 === 7 ? `k${i - 1}` : '', kin: FAR.includes(i) || i % 60 === 7 ? 'subagent' : '',
 }));
 beforeAll(() => { seedCorpus(corpus); });
 beforeEach(forget);
@@ -31,7 +33,7 @@ async function point(s: Stage, t: Targets, px: number, py: number) {
   // A card stays where it was put for as long as its conversation is pointed at: `placed` says it is a new one.
   const placed = lens.id !== '' && lens.fresh !== at.card;
   if (lens.id !== '') at.card = lens.fresh;
-  s.show(null, { px, py, lx }); s.rest();
+  s.show(null, { px, py, lx, spill: lens.spill }); s.rest();
   const marks = s.loupe.marks, target = marks.find((m) => m.shape === 'circle' && m.r === RETICLE.r && m.how === 'stroke');
   return { lens, placed, lx, marks, target: target && { x: target.x + lx, y: target.y } };
 }
@@ -46,8 +48,10 @@ group('the grain under the pointer', () => {
   test('is the nearest the loupe shows, ringed where it is shown, and it is the one the card names', async () => {
     for (const [name, t] of await answers()) {
       const s = settled(t), c = t.clock ?? { x0: 0, x1: 0 }, seen = { pan: 0, bay: 0 };
-      for (let k = 0; k < 90; k++) {
-        const px = Math.round(66 + noise(k, 1) * (t.width - 76)), py = Math.round(t.fieldY + 2 + noise(k, 2) * (t.fieldH - 4)), says = [name, px, py];
+      for (let k = 0; k < 130; k++) {
+        // Anywhere, and along the gate, where a bay's own stand as near as the pan's.
+        const px = Math.round(k < 90 ? 66 + noise(k, 1) * (t.width - 76) : c.x0 - 6 + (k - 90)), py = Math.round(t.fieldY + 2 + noise(k, 2) * (t.fieldH - 4)), says = [name, px, py];
+        pick(t, px, py > t.fieldY + 70 ? py - 60 : py + 60); // The pointer comes straight down or up to it.
         const { lens, placed, lx, target } = await point(s, t, px, py), over = inBand(t, px, py);
         if (lens.id === '') { expect([...says, target]).toEqual([...says, undefined]); continue; }
         const i = t.ids.indexOf(lens.id), away = Math.hypot(target!.x - px, target!.y - py);
@@ -82,6 +86,17 @@ group('the grain under the pointer', () => {
       }
       expect(changes).toBeGreaterThan(10);
     }
+  });
+
+  test('lights the whole of its swarm, each where it is to be seen: under the loupe as it shows them, past it where they rest', async () => {
+    const [, t] = (await answers())[2]!, s = settled(t), root = 1401;
+    await point(s, t, t.x[root]! + 40, t.y[root]!); // The loupe is open before the pointer comes to it.
+    const { lens, lx } = await point(s, t, t.x[root]!, t.y[root]!);
+    expect([lens.id, lens.spill]).toEqual(['k1401', true]);
+    const ends = (c: Stage['fly'], dx: number) => c.marks.flatMap((m) => (m.how === 'stroke' && m.points.length === 2 && m.x0 === m.x1 ? m.points.filter(([x, y]) => shownAtPoint(m, x, y)).map(([x, y]) => [x + dx, y] as const) : []));
+    const lit = [...ends(s.fly, 0), ...ends(s.loupe, lx)], past = FAR.filter((i) => Math.abs(t.x[i]! - t.x[root]!) > LOUPE_R + 5);
+    expect(past.length).toBeGreaterThan(1);
+    expect(past.filter((i) => !lit.some(([x, y]) => Math.hypot(x - t.x[i]!, y - t.y[i]!) < 0.5))).toEqual([]);
   });
 
   test('is none while the field moves; and the ring is back with the card, though the screens still bow', async () => {
@@ -138,7 +153,8 @@ group('the loupe over a dense pan', () => {
 
   test('is drawn as it is picked from, and its pane keeps to the pan\'s own span and round the ring', async () => {
     const [, t] = (await answers())[0]!, s = settled(t), c = t.clock!;
-    for (let px = Math.ceil(c.x0) - 5; px <= c.x1 + 5; px += 61) {
+    const across = range(0, Math.ceil((c.x1 - c.x0) / 61)).map((k) => Math.ceil(c.x0) + 61 * k), ends = range(0, 12).flatMap((k) => [Math.ceil(c.x0) - 5 + 4 * k, Math.floor(c.x1) + 5 - 4 * k]);
+    for (const px of [...across, ...ends]) {
       const { lx, target, marks } = await point(s, t, px, floorOf(t) - 8), r = reveal(t, px, m(t)), xs = marks.filter((k) => k.how === 'fill' && (k.shape === 'box' || k.shape === 'square') && k.y1 - k.y0 >= t.fieldH).map((k) => [k.x0 + lx, k.x1 + lx]);
       const drawn = new Set(stones(s.loupe).map((o) => `${(o.x + lx).toFixed(1)},${o.y.toFixed(1)},${o.r.toFixed(1)}`));
       expect([px, range(0, r.n).filter((q) => !drawn.has(`${r.x[q]!.toFixed(1)},${r.y[q]!.toFixed(1)},${(r.r[q]! * (t.f[r.i[q]!]! & DIAMOND ? 1.2 : 1)).toFixed(1)}`)).length]).toEqual([px, 0]);

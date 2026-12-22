@@ -298,6 +298,7 @@ group('by where, via and lab', () => {
       }
       expect(boxes.map((b) => [b.token, b.kept])).toEqual(boxes.map((b) => [b.token, count.get(b.token)!]));
       expect(count.size).toBe(boxes.length);
+      if (arrange !== 'ws') expect(boxes.filter((b) => b.mark === '')).toEqual([]);
       const sizes = boxes.filter((b) => b.token !== '').map((b) => b.total);
       expect(sizes).toEqual([...sizes].sort((a, b) => b - a));
       expect(boxes.findIndex((b) => b.token === '')).toBe(arrange === 'ws' ? boxes.length - 1 : -1);

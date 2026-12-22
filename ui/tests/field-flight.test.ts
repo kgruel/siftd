@@ -1,5 +1,6 @@
 // How the grains get from one answer to the next, as they are drawn: MOTION.md, "The field" and "Reduced motion".
 import { beforeEach, describe as group, expect, test } from 'bun:test';
+import { readFileSync } from 'node:fs';
 import { DIAMOND, FIELD, WEAVE, type Screen, type Targets } from '../lib/field/store';
 import { massOf } from '../lib/field/sim';
 import { fieldLandings, fieldProbe } from '../lib/field/sources';
@@ -86,6 +87,16 @@ group('nothing is drawn at rest', () => {
       s.show(null, { px: -1, py: -1 }); s.rest();
       expect([still.ops, fly.ops]).toEqual(before);
     }
+  });
+
+  test('the page asks for it as this stage does: the pointer goes to the fly layer only for a drag or a swarm past the loupe, and each canvas is the stage\'s height, not one of its own', () => {
+    const page = readFileSync(new URL('../app.contract', import.meta.url), 'utf8');
+    for (const [call, box] of [['fieldStill(sieve.fieldSeq, still)', 'width=geo.width'], ['fieldFly(sieve.fieldSeq, still, flyX, flyY, down, bx, selId, hot, ghost, openId, ', 'width=geo.width'], ['fieldLoupe(sieve.fieldSeq, still, px, py, loupeX, selId, hot, down)', 'width=480']]) {
+      const at = page.indexOf(`canvas surface=${call}`), lines = page.slice(at, page.indexOf('pointer-events', at));
+      // Without min-height Exact gives a canvas the height of its own 2:1 bitmap.
+      expect([call, at > 0, lines.includes(`${box} height=geo.stageH min-height=0`)]).toEqual([call, true, true]);
+    }
+    expect(page).toContain('derive flyX = down or lens.spill ? px : -1');
   });
 
   test('only what moved flies: the others stay on the still layer', () => {

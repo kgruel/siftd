@@ -3,7 +3,7 @@
 import { beforeEach, describe as group, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { DIAMOND, ERRORED, FIELD, HELD, HOLLOW, JEWEL, WEAVE, type Screen, type Targets } from '../lib/field/store';
-import { CAST_ALPHA, COLOURS, DARK, LIGHT, ORES, PAPER, TOKENS, darkFromInk, oklchOf, oklchOfP3, paint, rampsOf } from '../lib/field/palette';
+import { AGGREGATE, CAST_ALPHA, COLOURS, DARK, LIGHT, ORES, PAPER, TOKENS, darkFromInk, floorOf as floorInk, oklchOf, oklchOfP3, paint, rampsOf } from '../lib/field/palette';
 import { FIN_W } from '../lib/field/draw';
 import { extentAt } from '../lib/field/strata';
 import { snapSpan } from '../lib/field/clock';
@@ -30,6 +30,14 @@ group('the palette', () => {
     for (const token of TOKENS) expect([token, new RegExp(`^\\s*${token.replace('.', '\\.')} = light-dark\\((#[0-9a-f]{6}), (#[0-9a-f]{6})\\)`, 'm').exec(tamber)?.slice(1)]).toEqual([token, [LIGHT[token], DARK[token]]]);
     const rgb = (h: string) => `rgb(${rgbOf(h).join(', ')})`;
     expect([LIGHT.ink, rgb(LIGHT.ink), DARK.ink, rgb(DARK.ink)].map(darkFromInk)).toEqual([false, false, true, true]);
+  });
+
+  test('has a ground for what stands on the canvas: by Night the page, by Day the page under the concrete\'s grain, as app.contract mixes it', () => {
+    const page = readFileSync(new URL('../app.contract', import.meta.url), 'utf8'), [r, g, b] = AGGREGATE.rgb;
+    expect(page).toContain(`values="0 0 0 0 ${r}  0 0 0 0 ${g}  0 0 0 0 ${b}  0 0 0 ${AGGREGATE.gain} ${AGGREGATE.bias}"`);
+    expect(page).toContain(`filter="url(#fibre)" mix-blend-mode="multiply" opacity=${AGGREGATE.opacity}`);
+    const darker = oklchOf(LIGHT.page)[0] - oklchOf(floorInk(false))[0];
+    expect([floorInk(true), darker > 0.01, darker < 0.03]).toEqual([DARK.page, true, true]);
   });
 
   test('a lab\'s light and shade are its own ore, lighter and deeper; on a P3 canvas the same ore, more vivid', () => {
@@ -189,22 +197,27 @@ group('the strata', () => {
       }
       const bay = t.strata.find((b) => b.bay >= 0)!, x0 = bay.s0, x1 = bay.s0 + bay.ds * (bay.n - 1), lines = s.still.marks.filter((m) => m.how === 'stroke' && m.x0 >= x0 - 2 && m.x1 <= x1 + 4 && m.x1 - m.x0 > 30), of = new Set(lines.map((m) => hexOf(m.ink)));
       for (let l = 0; l < bay.layers; l++) if (dark) expect([l, of.has(T[ORES[bay.ore[l]!]!])]).toEqual([l, true]);
-      if (!dark) expect(lines.filter((m) => labOf(m.ink, false) === -1 || hexOf(m.ink) === LIGHT.shadow).length).toBeGreaterThanOrEqual(bay.layers - 1);
     }
   });
 
-  test('the pan\'s casts by Day; a bay\'s does not; its crest is in the colour of the lab it runs over', () => {
-    const { t } = holding(items, [900]), s = rest(t), bodies = s.still.marks.filter((m) => m.how === 'fill' && m.shape === 'curve' && m.ink === paint(false).cast), body = pan(t);
-    expect(bodies.map((m) => m.x0 > t.bays[0]!.x1)).toEqual([true]);
-    const crest = s.still.marks.filter((m) => m.how === 'stroke' && m.shape !== 'circle' && m.width === 0.75 && m.x0 >= body.s0);
-    let read = 0;
-    for (const m of crest) for (const [x, y] of m.points) {
-      const top = range(0, body.layers).reverse().find((l) => extentAt(body, l, x) - (l ? extentAt(body, l - 1, x) : 0) > 3);
-      if (top === undefined || Math.abs(body.base - extentAt(body, body.layers - 1, x) - y) > 0.8 || top !== body.layers - 1) continue;
-      read++;
-      expect([x, labOf(m.ink, false)]).toEqual([x, body.ore[top]!]);
+  test('the pan\'s casts by Day and a bay\'s does not; its crest is in the colour of the lab that lies under it there', () => {
+    // One lab stops half way across, so the topmost is not the same all along.
+    const { t } = holding(items.map((c, i) => (c.ore === 'ore.lapis' && i < 1500 ? { ...c, vendor: 'openai', ore: 'ore.jade' } : c)), [900]), s = rest(t), body = pan(t), thick = (l: number, x: number) => extentAt(body, l, x) - (l ? extentAt(body, l - 1, x) : 0);
+    expect(s.still.marks.filter((m) => m.how === 'fill' && m.shape === 'curve' && m.ink === paint(false).cast).map((m) => m.x0 > t.bays[0]!.x1)).toEqual([true]);
+    const read = new Set<number>();
+    for (const m of s.still.marks.filter((m) => m.how === 'stroke' && m.shape !== 'circle' && m.width === 0.75 && m.x0 >= body.s0 - 3)) for (const [x, y] of m.points) {
+      if (Math.abs(body.base - extentAt(body, body.layers - 1, x) - y) > 0.8 || !shownAtPoint(m, x, y)) continue;
+      const top = [-6, -3, 0, 3, 6].map((d) => range(0, body.layers).reverse().find((l) => thick(l, x + d) > 1)!);
+      if (top[2] === undefined || top.some((l) => l !== top[2])) continue;
+      read.add(top[2]!);
+      expect([x, labOf(m.ink, false)]).toEqual([x, body.ore[top[2]!]!]);
     }
-    expect(read).toBeGreaterThan(100);
+    expect(read.size).toBeGreaterThan(1);
+  });
+
+  test('of a bay are parted by Day by a dark line along each contact', () => {
+    const { t } = holding(items, [900]), s = rest(t), body = t.strata.find((b) => b.bay >= 0)!, dark = s.still.marks.filter((m) => m.how === 'stroke' && m.width > 1 && m.ink.startsWith(`rgba(${rgbOf(LIGHT.shadow).join(', ')}`));
+    for (let l = 0; l < body.layers - 1; l++) expect([l, dark.some((m) => m.points.filter(([x, y]) => Math.abs(body.base - extentAt(body, l, x) - y) < 1).length > 0.8 * m.points.length)]).toEqual([l, true]);
   });
 
   test('of a draft are lighter than of a mesh that is committed', () => {

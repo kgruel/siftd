@@ -180,9 +180,9 @@ export function stones(c: Canvas): Drawn[] {
 /** Forget everything the field remembers between answers. */
 export function forget(): void { resetSim(); resetTargets(); resetLens(); resetDraw(); resetGhosts(); hideCard(); }
 
-/** What the person's hand is doing, as the view tells the draws. */
-export interface Hand { px: number; py: number; down: boolean; from: number; sel: string; row: string; bay: number; open: string; lx: number; live: string }
-const NO_HAND: Hand = { px: -1, py: -1, down: false, from: -1, sel: '', row: '', bay: -1, open: '', lx: 0, live: '' };
+/** What the person's hand is doing, as the view tells the draws; `spill`: the swarm it is on reaches past the loupe's canvas. */
+export interface Hand { px: number; py: number; down: boolean; from: number; sel: string; row: string; bay: number; open: string; lx: number; live: string; spill: boolean }
+const NO_HAND: Hand = { px: -1, py: -1, down: false, from: -1, sel: '', row: '', bay: -1, open: '', lx: 0, live: '', spill: false };
 type Surface = 'fieldStill' | 'fieldFly' | 'fieldLoupe' | 'fieldStrip';
 
 /**
@@ -205,7 +205,7 @@ export class Stage {
     if (!t.wide) return [['fieldStrip', this.strip, [t.seq, still, h.px, h.down, h.from, h.sel, h.live]]];
     return [
       ['fieldStill', this.still, [t.seq, still]],
-      ['fieldFly', this.fly, [t.seq, still, h.down ? h.px : -1, h.down ? h.py : -1, h.down, h.from, h.sel, h.row, h.bay, h.open, false, h.live]],
+      ['fieldFly', this.fly, [t.seq, still, h.down || h.spill ? h.px : -1, h.down || h.spill ? h.py : -1, h.down, h.from, h.sel, h.row, h.bay, h.open, false, h.live]],
       ['fieldLoupe', this.loupe, [t.seq, still, h.px, h.py, h.lx, h.sel, h.row, h.down]],
     ];
   }

@@ -171,19 +171,48 @@ group('the arcs', () => {
     }
   });
 
-  test('each has one highest point, ticked, its own among those bound for one place; and the farther it sails the higher it goes', () => {
+  test('each has one highest point, ticked, and the farther it sails the higher it goes', () => {
     for (const t of [lifted(2400, (i) => i >= 1800).t, three(), lifted(1000, (i) => i % 5 === 0).t]) {
       const { g, s } = hover(t, 0), ticks = s.fly.marks.filter((m) => m.how === 'stroke' && m.shape === 'line' && m.points.length === 2 && m.x0 === m.x1 && Math.abs(m.y1 - m.y0 - 4) < 1e-3 && m.width === 0.75);
       const y = (q: number, u: number) => { const a = g.arc, o = 8 * q + 1, v = 1 - u; return v ** 3 * a[o]! + 3 * v * v * u * a[o + 2]! + 3 * v * u * u * a[o + 4]! + u ** 3 * a[o + 6]!; };
       const tops = range(0, g.n).map((q) => Math.min(...range(0, 65).map((k) => y(q, k / 64))));
       expect(ticks.length).toBeGreaterThan(g.n / 2);
       expect(ticks.filter((m) => !tops.some((v) => Math.abs(v - m.y) < 0.3))).toEqual([]);
-      const spots = ticks.map((m) => [m.x, m.y] as const).sort((a, b) => a[0] - b[0]);
-      expect(spots.filter(([x, v], k) => k > 0 && Math.hypot(x - spots[k - 1]![0], v - spots[k - 1]![1]) < 0.2).length).toBeLessThan(0.05 * spots.length);
       const sail = range(0, g.n).filter((q) => g.to[q] === -1).map((q) => [Math.abs(g.arc[8 * q + 6]! - g.arc[8 * q]!), Math.min(y(q, 0), y(q, 1)) - tops[q]!] as const).sort((a, b) => a[0] - b[0]), third = Math.floor(sail.length / 3);
       const mean = (of: typeof sail) => of.reduce((sum, [, h]) => sum + h, 0) / of.length;
       if (sail.at(-1)![0] > 3 * sail[0]![0]) expect(mean(sail.slice(-third))).toBeGreaterThan(1.3 * mean(sail.slice(0, third)));
     }
+  });
+
+  test('bound for one place fan out, no two through one highest point, and together burn no brighter than half', () => {
+    for (const t of [three(), three('ws'), lifted(1000, (i) => i % 7 === 0, { arrange: 'via' }).t, lifted(3000, (i) => i % 5 === 0).t]) {
+      const { g, arcs } = hover(t, 0), at = (q: number, k: 0 | 1, u: number) => { const o = 8 * q + k, v = 1 - u; return v ** 3 * g.arc[o]! + 3 * v * v * u * g.arc[o + 2]! + 3 * v * u * u * g.arc[o + 4]! + u ** 3 * g.arc[o + 6]!; };
+      // An arc is a parabola, so its height is a square in u: its top is where that turns.
+      const top = range(0, g.n).map((q) => { const [a, b, c] = [at(q, 1, 0), at(q, 1, 0.5), at(q, 1, 1)], u = Math.min(1, Math.max(0, (3 * a - 4 * b + c) / (4 * (a - 2 * b + c)))); return [at(q, 0, u), at(q, 1, u)] as const; });
+      const rises = range(0, g.n).filter((q) => g.own[q] && Math.hypot(top[q]![0] - at(q, 0, 0), top[q]![1] - at(q, 1, 0)) > 6 && (g.to[q]! >= 0 || t.mode !== 'when')), place = (q: number) => (g.to[q]! >= 0 ? `bay ${g.to[q]}` : `box ${t.facet[g.i[q]!]}`);
+      expect(rises.filter((q) => rises.some((r) => r < q && place(r) === place(q) && Math.hypot(top[q]![0] - top[r]![0], top[q]![1] - top[r]![1]) < 0.5))).toEqual([]);
+      if (t.mode !== 'when') continue;
+      const ink = (m: Mark) => m.alpha * Number(/([\d.]+)\)$/.exec(m.ink)![1]);
+      for (let q = 0; q < g.n; q++) {
+        const here = arcs.filter((m) => { const [x, y] = m.points.at(-1)!; return Math.hypot(x - at(q, 0, 1), y - at(q, 1, 1)) < 3; });
+        expect([t.mode, q, 1 - here.reduce((p, m) => p * (1 - ink(m)), 1) < 0.55]).toEqual([t.mode, q, true]);
+      }
+    }
+  });
+
+  test('are never drawn over a compartment\'s column, and their dashes run on from piece to piece', () => {
+    let seen = 0;
+    for (const [n, width, held, ws] of [[300, 1440, (i: number) => i >= 225, undefined], [300, 900, (i: number) => i >= 225, undefined], [900, 1440, (i: number) => i >= 675 || i % 18 === 0, (i: number) => (i % 18 === 0 ? `fresh${i % 3}` : `ws${i % 30}`)]] as const) {
+      forget();
+      const { t } = lifted(n, held, { arrange: 'ws', width }, ws ? { ws } : {}), { arcs } = hover(t, 0), kept = all(t).filter((i) => isKept(t, i) && !isMerged(t, i));
+      const points = arcs.flatMap((m) => m.points.filter(([x, y]) => shownAtPoint(m, x, y)));
+      expect([n, width, points.filter(([x, y]) => kept.some((i) => Math.abs(t.x[i]! - x) < t.r[i]! - 0.3 && Math.abs(t.y[i]! - y) < t.r[i]! - 0.3)).length]).toEqual([n, width, 0]);
+      seen += points.length;
+    }
+    expect(seen).toBeGreaterThan(1000);
+    // A dash starts afresh with every piece, so a piece is whole dashes long.
+    const off = hover(three(), 0).arcs.map((m) => { const period = m.dash.reduce((a, b) => a + b, 0), long = m.points.slice(1).reduce((l, p, k) => l + Math.hypot(p[0] - m.points[k]![0], p[1] - m.points[k]![1]), 0); return Math.abs(long - period * Math.round(long / period)); });
+    expect(off.reduce((a, b) => a + b, 0) / off.length).toBeLessThan(0.25);
   });
 
   test('are drawn while the hand is on the bay and the field is at rest, another bay\'s for another bay, in few strokes however many they are, none too faint to see', () => {
