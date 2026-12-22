@@ -138,6 +138,8 @@ test "one press reads a session the archive does not hold, at its foot; new word
   clock data
   tap "live-L1"
   clock data
+  expect state script.total == 2
+  expect tree missing "turn-0"
   clock +10
   clock settle
   expect state openId == "L1"
@@ -167,6 +169,13 @@ test "one press reads a session the archive does not hold, at its foot; new word
   tap "live-new"
   clock settle
   expect tree missing "live-new"
+  expect state footFor == "L1"
+  reload
+  clock data
+  clock +10
+  clock settle
+  expect state openId == "L1"
+  expect state turnAt == 1
   expect state footFor == "L1"
   request POST "/__live" {"step": "yours", "say": 6}
   clock +2000
