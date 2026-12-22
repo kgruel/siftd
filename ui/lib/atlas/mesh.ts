@@ -98,7 +98,7 @@ export function atlasAnswer(t: AtlasToken, a: AtlasData): Asked {
 
 /**
  * A token's nameplate: a place's reads IN and its name, a claim's reads CLAIM; one drawn on another survey
- * reads RESURVEYED. `a` is the atlas as loaded (its names), or one with none.
+ * reads MAP REDRAWN. `a` is the atlas as loaded (its names), or one with none.
  */
 export function atlasPlate(t: AtlasToken, resurveyed: boolean, negate: boolean, a: AtlasData): { kind: string; value: string } {
   if (resurveyed) return { kind: 'map redrawn', value: t.place >= 0 ? 'a place on an earlier map' : 'an area on an earlier map' };

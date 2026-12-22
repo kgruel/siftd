@@ -430,8 +430,11 @@ component App
   derive room = trayW > 0 ? -1 : geo.width - 2 * geo.pad >= 1100 ? 2 : geo.width - 2 * geo.pad >= 880 ? 1 : 0
   // A sift stands or is being written: then what is set aside is said again beside the count, if any of it matches.
   derive filtered = stack != "" or draft != ""
-  derive headW = geo.panW - (sieve.order == "" ? 0 : 160) - (filtered and not asideOn and sieve.aside > 0 ? 145 : 0)
-  derive headRoom = headW >= 1300 ? 2 : headW >= 1150 ? 1 : headW >= 1030 ? 0 : headW >= 900 ? -1 : -2
+  derive headBase = geo.panW - (sieve.order == "" ? 0 : 160)
+  // With many filters in a small window the head has no room for that key; the count under "all" is there still.
+  derive asideFits = headBase >= 415
+  derive headW = headBase - (filtered and not asideOn and asideFits and sieve.aside > 0 ? 145 : 0)
+  derive headRoom = headW >= 1300 ? 2 : headW >= 1150 ? 1 : headW >= 1030 ? 0 : headW >= 900 ? -1 : headW >= 500 ? -2 : headW >= 410 ? -3 : -4
   derive nextHint = hintAt + 1 >= sieve.hints.length ? 0 : hintAt + 1
   // What the page waits for, said where the count will stand; and whether there is nothing to show meanwhile.
   derive waits = not sieve.ready and account.signing ? "signing in" : sieve.waits
@@ -1730,7 +1733,7 @@ component App
                       row height=geo.head box-sizing="border-box" align-items="center" gap=8 overflow="hidden" pointer-events="auto" testId="hints"
                         Hints(hints=sieve.hints, at=hintAt, next=nextHint, wide=true, pick=take)
                     else
-                      PanHead(sieve=sieve, waits=waits, wide=true, room=headRoom, reading=false, weighing=false, filtered=filtered, asideOn=asideOn, toggleAside=toggle(asideToken()), arrange=arrange, byWhen=setArrange("when"), byPlate=setArrange("plate"), byWhere=setArrange("ws"), byVia=setArrange("via"), byLab=setArrange("by"), byBest=setOrder("best"), byNewest=setOrder("newest"))
+                      PanHead(sieve=sieve, waits=waits, wide=true, room=headRoom, reading=false, weighing=false, filtered=(filtered and asideFits), asideOn=asideOn, toggleAside=toggle(asideToken()), arrange=arrange, byWhen=setArrange("when"), byPlate=setArrange("plate"), byWhere=setArrange("ws"), byVia=setArrange("via"), byLab=setArrange("by"), byBest=setOrder("best"), byNewest=setOrder("newest"))
                   row position="absolute" top=geo.assayY left=(geo.panX + geo.pad) right=geo.pad height=geo.assayH align-items="center" gap=28 overflow="hidden" testId="assay-strip"
                     if sieve.kept > 0
                       ShareLine(label="via", shares=sieve.via, shown=sieve.viaShown, more=sieve.viaMore, bar=sieve.shareBar, still=still, pick=toggle)
@@ -2227,12 +2230,13 @@ component PanTally
   view
     row height=(wide ? 40 : "auto") box-sizing="border-box" align-items=(wide ? "center" : "flex-start") padding=(wide ? "0" : "14px 0 12px") column-gap=18 row-gap=3 flex-wrap=(wide ? "nowrap" : "wrap") flex="none" width="100%" min-width=0 pointer-events="auto" testId=tid
       view display="flex" flex-direction=(wide ? "row" : "column") align-items=(wide ? "baseline" : "flex-start") gap=(wide ? 14 : 3) flex=(wide ? "0 1 auto" : "1 0 100%") min-width=0 overflow="hidden"
-        text (weighing ? "the assay of the pan" : "in the pan") class=Stamp color="kept.ink" white-space="nowrap" flex="none" testId="listing"
+        if room > -3
+          text (weighing ? "the assay of the pan" : "in the pan") class=Stamp color="kept.ink" white-space="nowrap" flex="none" testId="listing"
         row align-items="baseline" column-gap=14 row-gap=2 class=Fact white-space="nowrap" overflow="hidden" flex-wrap=(wide ? "nowrap" : "wrap") min-height=(wide ? 0 : 35)
           if waits != "" and sieve.kept == 0
             Waits(word=waits, tid="pouring")
           else
-            text plural(sieve.kept, "conversation", "conversations") color="ink" font-size=13 font-weight=500 role="heading" aria-level=(reading ? 2 : 1) id="tally" tabindex=-1 outline="none" testId="tally"
+            text (room > -4 ? plural(sieve.kept, "conversation", "conversations") : grouped(sieve.kept)) color="ink" font-size=13 font-weight=500 role="heading" aria-level=(reading ? 2 : 1) id="tally" tabindex=-1 outline="none" testId="tally"
               aria-label=(weighing ? `The assay of ${plural(sieve.kept, "conversation", "conversations")}` : `${plural(sieve.kept, "conversation", "conversations")} in the pan`)
             if not reading and not weighing and sieve.kept > 0 and sieve.subagents > 0 and room >= -1
               text `\u{00b7} ${plural(sieve.subagents, "by a sub-agent", "by sub-agents")}` testId="subagents"

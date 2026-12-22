@@ -33,10 +33,10 @@ On a wide window the filters and the pan are one full-width **stage** under the 
 tall, with every part on one floor line. Under it lie what runs now and the list.
 
 ```
- bar     siftd  PAN ASSAY ATLAS   [ SIFT  a word, in:project, 7d …  ]   1 YOUR TURN   18,784
+ bar     siftd  PAN ASSAY ATLAS   [ SIFT  a word, in:project, 7d …  ]   1 YOUR TURN     4105
  stage   ALL       │ IN siftd  ║ VIA codex ║ next   ┆ in the pan: how many, what they cost,
          21,094    │ −14,331   ║ −348      ║ filter ┆ what they are made of, and the picture
-         2,310     │  what it  ║           ║        ┆
+         2310      │  what it  ║           ║        ┆
          SET ASIDE │ holds back║           ║        ┆
  now     RUNNING NOW · 1 YOUR TURN, 2 WORKING     (only when siftd reads this machine's logs)
  list    the conversations, at the full width: the real interface
@@ -72,7 +72,7 @@ tall, with every part on one floor line. Under it lie what runs now and the list
 
 **Set aside.** siftd tags two kinds of noise as it reads the logs: a harness's own warm-ups
 (`siftd:warmup`) and a prompt that got no reply (`siftd:unanswered`). They stay out of the list,
-the picture and the assay, and are always counted: `2,310 SET ASIDE` under `ALL`, a key that
+the picture and the assay, and are always counted: `2310 SET ASIDE` under `ALL`, a key that
 shows them. A sift that would keep some of them says how many more (`+3 SET ASIDE`). It is one
 filter nobody has to write, `-is:aside`, over those two tags: it stands before the others, and
 stands down when the sift asks for such ones (`is:aside`, or a `tag:` one of theirs answers to).
