@@ -3,7 +3,7 @@
 // enumerated: one that is new belongs here.
 import { afterEach, expect, test } from 'bun:test';
 import { projectsAmong, seedCorpus, splitStack, type Conversation } from '../lib/corpus';
-import { exactly, NAMING, parseMesh, passes, splitDraft, type Naming } from '../lib/mesh';
+import { ASIDE_TAGS, asksAside, exactly, NAMING, parseMesh, passes, splitDraft, type Naming } from '../lib/mesh';
 import { hintsFor, sharesOf } from '../lib/sift';
 import { conv } from './fixtures';
 import { NOW, sieve } from './field-kit';
@@ -77,6 +77,11 @@ test.each(Object.entries(LINES))('%s keep, each, exactly what it counts', async 
     }
   }
   expect(pressed).toBeGreaterThan(60);
+});
+
+test('a tag asked for to the letter asks for those set aside only where it is one of theirs', () => {
+  const asks = (tag: string) => asksAside(parseMesh(exactly('tag', tag)));
+  expect(ASIDE_TAGS.map((tag) => [asks(tag), asks(tag.slice(6)), asks('siftd:')])).toEqual(ASIDE_TAGS.map(() => [true, false, false]));
 });
 
 test('a project and a folder of one name are two suggestions, and each keeps what it says', () => {
