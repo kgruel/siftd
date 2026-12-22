@@ -239,8 +239,9 @@ component App
   derive readTo = windowed ? min(turnsShown, max(turnsTo, turnAt + 3)) : turnsHeld
 
   resource sieve = sift(stack, live, tray, limit, arrange, openId, viewport.width, viewport.height, time.utcOffset, unfolded, ordered) with time.epochAtZero as shape Sieve else empty()
-  // The rows' passages: asked for the rows that are laid, so a list that lays only what is in view asks only for that.
-  derive quotable = reading or sieve.sought == "" ? "" : sieve.rows.map(r => r.id).join(",")
+  // The rows' passages: asked for the rows that are laid, so a list that lays only what is in view asks only for
+  // that. A word still being typed asks for the first window of them: most of what it finds is not looked at.
+  derive quotable = reading or sieve.sought == "" ? "" : (live == "" ? sieve.rows : sieve.rows.slice(0, 40)).map(r => r.id).join(",")
   resource quotes = quotes(stack, live, quotable) when quotable != "" as shape Quotes else empty()
   derive passages = quotes.of == sieve.sought ? quotes.rows : []
   resource looked = sought(openId, stack) when openId != "" as shape Looked else empty()

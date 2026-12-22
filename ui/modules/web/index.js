@@ -72,6 +72,14 @@ function begin(root) {
     root.dataset.marks = String(every.length + now.length);
     if (state.until > performance.now()) settle(now[0]);
   };
+  // A call's output scrolls in a box of its own: the match comes into that box before the page goes to it.
+  const uncover = (range) => {
+    for (let e = range.startContainer.parentElement; e && e !== root; e = e.parentElement) {
+      if (e.scrollHeight <= e.clientHeight + 1 || getComputedStyle(e).overflowY === 'visible') continue;
+      const box = e.getBoundingClientRect(), mark = range.getBoundingClientRect();
+      if (mark.top < box.top || mark.bottom > box.bottom) e.scrollTop += mark.top - box.top - e.clientHeight / 3;
+    }
+  };
   // The turn at the top of the reader; when its match lies further down than the window, the match a third down.
   const settle = (range) => {
     const moment = root.querySelector('[data-moment="now"]');
@@ -79,6 +87,7 @@ function begin(root) {
     const scroller = root.parentElement;
     if (!turn || !scroller) return;
     if (moment !== state.left) { state.left = moment; state.until = Math.min(state.until, performance.now() + HOLD); }
+    if (range) uncover(range);
     const view = scroller.getBoundingClientRect();
     const mark = (range ?? moment).getBoundingClientRect(), top = turn.getBoundingClientRect().top;
     const head = 18, foot = 56;
