@@ -3,7 +3,7 @@ import { COLLAR, between, clampCentre, ease, extentOf, fitScale, frameBox, toPxX
 import { LIT, PLAIN, SHADE, spansOf, cellFor, chaikin, contours, densityAt, densityGrid, facingOf, isIndex, levelsUpTo, peaksOf, reliefOf, sampleAt, simplify, zoomMaxOf } from '../lib/atlas/relief';
 import { CLEARING_HIDES, TITLE_MAX, figureRoom, labelsAt, leaderOf, nameBlock, nameParts, ownersOf, placeNames, precede, segmentInBox, segmentsCross, termLines, titleSettings, titled, trackOf, wordSpace, type Label, type Pieces, type PlaceIn, type ViewChance } from '../lib/atlas/names';
 import { veilOf } from '../lib/atlas/draw-sizes';
-import { keptPx, placeLineOf, ringsOf, sheetView, shownOf, veilBox } from '../lib/atlas/sources';
+import { keptPx, placeLineOf, ringsOf, sheetView, veilBox } from '../lib/atlas/sources';
 import { underNames } from '../lib/atlas/place';
 import { buildGrid } from '../lib/field/grid';
 import { claimOf, closeClaim, papersOf } from '../lib/atlas/claim';
@@ -614,19 +614,6 @@ test('a narrow sift’s kept bead is whole: no kept bead’s disc meets a printe
   expect(meets(veilBox(held, v, g))).toBe(false);
 });
 
-test('the page says how much of the archive is on the map: what is placed of all, the kept it can show, the rest', () => {
-  const a = toAtlas(WIRE, 24);
-  const t = blankTargets(5);
-  (t as { ids: readonly string[] }).ids = ['b1', 'a1', 'a2', 'a3', 'x'];
-  t.f.set([0, HELD, 0, 0, 0]);
-  const v = sheetView(a, t, null, 1000, 700, -1, -1, 1, '', '', '');
-  expect([v.indexed, v.total, v.unsurveyed, v.shown]).toEqual([6, 7, 1, 3]);
-  expect(sheetView(a, undefined, null, 1000, 700, -1, -1, 1, '', '', '').shown).toBe(6);
-  const whole = toAtlas({ ...WIRE, index: { ...WIRE.index, conversations_total: 6 } }, 25);
-  expect([sheetView(whole, t, null, 1000, 700, -1, -1, 1, '', '', '').unsurveyed]).toEqual([0]);
-  expect(shownOf(whole, t)).toBe(3);
-});
-
 test('a claim is closed and simplified to at most 24 vertices, and its token survives canon() and reads back', () => {
   const raw: number[] = [];
   for (let k = 0; k < 400; k++) { const t = (k / 400) * Math.PI * 2; raw.push(500 + 100 * Math.cos(t) + (k % 3) * 0.01, 400 + 60 * Math.sin(t)); }
@@ -761,7 +748,8 @@ test('the place of attention prints its name, on a clearing if need be, and no g
   const ctx = {
     fillStyle: '', strokeStyle: '', lineWidth: 1,
     arc(x: number, y: number) { centers.push([x, y]); },
-    fillRect(x: number, y: number, w: number, h: number) { centers.push([x + w / 2, y + h / 2]); },
+    // What is as large as a name's box is the page laid over the contours there, and no grain.
+    fillRect(x: number, y: number, w: number, h: number) { if (w < 20) centers.push([x + w / 2, y + h / 2]); },
     beginPath: noop, clearRect: noop, clip: noop, fill: noop, fillText: noop,
     lineTo: noop, moveTo: noop, rect: noop, restore: noop, save: noop, stroke: noop,
   } as Parameters<typeof drawSheet>[0];

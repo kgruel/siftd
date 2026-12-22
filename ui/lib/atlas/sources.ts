@@ -98,13 +98,21 @@ export function placesOf(a: AtlasData, t: Targets | undefined, w = 0, h = 0, on:
 
 const pct = (v: number) => `${Math.round(v * 100)}%`;
 
-/** The kept grains the sheet can show: kept by the sift and surveyed (every grain on it before the sift answers). */
-export function shownOf(a: AtlasData, t: Targets | undefined): number {
-  if (!t) return a.n;
+/**
+ * How many of the kept are not on the map, and why ('' when all are, or before the sift answers). A place is given by
+ * meaning, so by what was said: a conversation with no prompt or reply in words (tool calls alone, or a harness's
+ * note) has none, ever. The rest `siftd rebuild` will set down. The wire counts both and names neither, so with some
+ * of each it says no more than that.
+ */
+export function offOf(a: AtlasData, t: Targets | undefined): string {
+  if (!t) return '';
   const at = pointsOf(a, t.ids);
   let n = 0;
-  for (let i = 0; i < t.n; i++) if (at[i]! >= 0 && !(t.f[i]! & HELD)) n++;
-  return n;
+  for (let i = 0; i < t.n; i++) if (at[i]! < 0 && !(t.f[i]! & HELD)) n++;
+  if (n === 0) return '';
+  const { pending, empty } = tallyOf(a), are = `${group(n)} of the kept ${n === 1 ? 'is' : 'are'} not on the map`;
+  if (pending === 0) return `${are}: nothing was said in ${n === 1 ? 'it' : 'them'}.`;
+  return empty === 0 ? `${are} yet: run siftd rebuild.` : `${are}: nothing was said in them, or they wait for siftd rebuild.`;
 }
 
 function grainsIn(a: AtlasData, t: Targets | undefined, corpus: readonly Conversation[] | null, v: View, z: number): { grains: GrainIn[]; inView: number; most: number; mostN: number; walk: string[] } {
@@ -377,14 +385,11 @@ export function sheetView(a: AtlasData, t: Targets | undefined, corpus: readonly
     dims: a.dims,
     neighboursKept: a.neighboursKept,
     points: a.n,
-    indexed: a.indexed,
     total: a.total,
     placedLater: a.placedLater,
     unplaced: a.unplaced.length,
-    shown: ready ? shownOf(a, t) : 0,
     drawnAt: Date.parse(a.surveyedAt) || 0,
-    unsurveyed: ready ? tallyOf(a).pending : 0,
-    empty: ready ? tallyOf(a).empty : 0,
+    off: ready ? offOf(a, t) : '',
     labs: ready ? labsOf(a, t, corpus) : [],
     inViewKept,
     inViewRoom: ready ? inViewRoom(a) : 0,

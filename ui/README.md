@@ -648,7 +648,14 @@ print, their boxes and the figures at every view it lists.
 - **The relief is one scale at every zoom**: levels double, and count dots per map cell.
   While the hand moves the last cut is drawn; it is cut again 180 ms after the hand rests.
 - **What is not kept is matte, with no lab's hue**, by Day as by Night, or the kept are lost among
-  them.
+  them. For the same reason no contour is drawn in `ink`: the ground lies under the kept.
+- **The ground runs on under a name.** A contour is faded there, not cut (`UNDER_NAME`,
+  `lib/atlas/draw.ts`), as far as leaves the name at Lc 60 over it.
+- **The margin says what the page does not.** How many are kept is in the bar and what filters
+  stand is in the ribbon, so the title block has neither: it has what the kept cost, their labs
+  (which sum to the bar's count), and how many of them are not on the map and why. A place is
+  given by what was said, so a conversation of tool calls alone, or of a harness's own note, has
+  none, and no rebuild gives it one; siftd's `conversations_empty` counts those.
 
 ### The assay
 
@@ -740,7 +747,7 @@ apart in OKLab.
 | `ink.faint` | `#8b949e` | `#415978` | hairlines and marks, never text |
 | `line` / `line.soft` | `#bdc3ba` / `#cdd2ca` | `#213552` / `#17273e` | rules |
 | `line.strong` | `#131f2e` | `#406291` | structural borders: a slab's edge, a key's |
-| `kept` / `kept.ink` / `kept.wash` | `#ad7408` / `#7d5402` / `#e8dfc5` | `#f4be42` / `#f4be42` / `#2a2715` | pyrite: fills and large numerals / small text / the selected row |
+| `kept` / `kept.ink` / `kept.wash` | `#ad7408` / `#7d5402` / `#e8dfc5` | `#f4be42` / `#f4be42` / `#2a2715` | pyrite, for what the sift kept and what waits for you (below): fills and large numerals / small text / the selected row |
 | `moss` | `#4a6718` | `#9edcae` | the one living accent: text and hairlines, never a data fill |
 | `shadow` | `#131f2e` | `#040810` | the one cast colour (a slab's and a key's offsets are `slab.*` and `key.edge`, equal to it by Day) |
 | `key.on` / `key.on.ink` | `#131f2e` / `#e3e5df` | `#406291` / `#eaf0f6` | a latched key: ink and page by Day; the structural blue and chalk by Night, so a latch never outshines the pyrite (no canvas draws it, so it has no mirror) |
@@ -753,11 +760,24 @@ On a P3 canvas Night's ores and pyrite are pushed past sRGB at their own lightne
 (`p3Pushed`). Jade and slate are close for a person with deuteranopia, so a lab's colour is
 never alone: a mark or a name stands beside it.
 
-- **What is held back is a flat body; the lab is in the line.** A `bay`'s band is one flat fill with no tone
-  ramp (only the pan's horizon keeps its ramp): its ore by Day; by Night the unexposed paper of
-  the print (`PAPER`, chalk at 0.16 over the bath, the same for every lab) with its crest, its
-  contacts and the rim of a dot held back 1 px in its Night ore, no light added (`lib/field/strata.ts`,
-  `palette.ts`).
+- **One colour, one meaning.** Hue is the lab, everywhere: a legend's sample that is no lab's is in
+  ink. Pyrite is what the sift kept, and what waits for you: the count in the bar, the pan's edge,
+  the filter box in use, the row or dot you are on, a word that was found, `YOUR TURN`, and on
+  the assay the one figure that sums the kept. A caption is ink, and so is money, a needle, a
+  hover. (A key that holds something open wears pyrite too, as the `tray` it opens does.) Moss is
+  what is alive.
+- **The mass is quiet, its peaks are not** (`QUIET`, `lib/field/palette.ts`). A body keeps a share of
+  its ore, laid over the floor as one opaque colour: 0.54 by Day and 0.46 by Night for the pan's
+  horizon (which keeps its ramp) and for its dots. All of the ore is in the line (the crest, 1.5
+  px by Day, the contact between two labs, the 1 px rim of a dot) and in the 60 to 120 costliest,
+  the same count in every arrangement (`dearOf`, `lib/field/draw.ts`), and only those glow by
+  Night. Nothing is quiet where nothing need stand out: 60 kept or fewer, `PLATE`, which stands the
+  cost itself up, and the narrow strip's 2 px dots. Less ore, and a dot reads as a hollow one and
+  two labs as one; `tests/identity.test.ts` holds the four bodies apart.
+- **What is held back is quieter still, and flat.** A `bay`'s band has no tone ramp: by Day 0.30 of
+  its ore; by Night the unexposed paper of the print (`PAPER`, chalk at 0.16 over the bath, the
+  same for every lab). Its crest, its contacts and the rim of its dots are 1 px in the ore, no
+  light added (`lib/field/strata.ts`).
 - **Two shadow densities, by what casts.** What lies on the floor (a dot, a fin, and the wall
   seen through a fin's openings) casts `shadow` at 0.30 (`CAST_ALPHA`); what stands in the
   chrome (a key, a slab) casts it solid.
@@ -920,8 +940,12 @@ It is a drafting table: a ground of tie holes every 14 px with a small cross at 
 crossing, and on it five flat slabs, one a question, so nothing of the ground lies behind text.
 
 - Every section's heading is `Display` at 22 px. The first section is the page's one lifted slab
-  (`Struck`), in a 2 px ink border, and its figure is the page's one large pyrite. It stands 6 px
+  (`Struck`), in a 2 px ink border, and its figure is the page's one pyrite: what the kept come to. It stands 6 px
   short of the table's edge, where the scroll would clip its offset.
+- A section says its answer before how to read the picture that shows it. How many are
+  kept is in the bar and how many are set aside is in the ribbon, so neither is said again; the
+  card, which stands alone, says the first.
+- An unknown cost has an unknown part of the whole: both are `–`.
 - A figure stands `CROP` (14 px) inside its canvas, and the margin carries corner brackets; the
   token bars have a drafted scale too.
 - The kinds of token are an architect's section: poché (uncached), a grey poché (output),
@@ -929,7 +953,7 @@ crossing, and on it five flat slabs, one a question, so nothing of the ground li
   (reasoning), each bar in a cut line; ink by Day, chalk on the bath by Night. What caching saved
   is hollow in a dashed line, since it was never charged.
 - The calendar runs from the first month that has something to the last, in as many rows as give
-  the largest dots (`bandsOf` in `lib/days.ts`). The dial is a surveyor's, with one pyrite needle
+  the largest dots (`bandsOf` in `lib/days.ts`). The dial is a surveyor's, with one ink needle
   on the busiest hour.
 - The card (`/assay/card`) is one lifted slab with the page's heading and figure, its offset drawn
   into the picture. It names no conversation, project or model, and shows the filters only when

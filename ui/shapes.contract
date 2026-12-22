@@ -640,7 +640,7 @@ shape Named
   mark: string
   marks: string[]
   ore: string
-  // Of what the page counts by: its length beside the longest (0 to 1), and its part of the whole.
+  // Of what the page counts by: its length beside the longest (0 to 1), and its part of the whole (`–` when unknown).
   share: number
   of: string
   // `–` when none of it has a known price.
@@ -899,20 +899,16 @@ shape AtlasView
   method: string
   dims: number
   neighboursKept: number
-  // Grains on the sheet; conversations indexed and in all; set down since the survey; not placed at all.
+  // Grains on the sheet; conversations in all; set down since the survey; not placed at all.
   points: number
-  indexed: number
   total: number
   placedLater: number
   unplaced: number
-  // The kept grains the sheet can show; when the map was drawn (epoch ms, 0 unknown); how many are not on it yet
-  // (`siftd rebuild` would place them), and how many are empty (no exchange: nothing to place).
-  shown: number
+  // When the map was drawn (epoch ms, 0 unknown); and of the kept, how many are not on it and why, in a sentence, or ''.
   drawnAt: number
-  unsurveyed: number
-  empty: number
-  // The labs of the grains the sheet shows (kept and surveyed): the largest five, and the rest as one share with no
-  // token (`+N`), so the title block's row sums to its loud figure (lib/atlas/place.ts `labsOf`).
+  off: string
+  // The labs of the kept: the largest five, and the rest as one share with no token (`+N`), so the title block's row
+  // sums to the bar's count (lib/atlas/place.ts `labsOf`).
   labs: Share[]
   // The place holding the most kept grains in the settled view ('' when none is kept there) and how many it holds;
   // the line's room in px, kept whether or not it says anything: the most lines any place's name and count take.

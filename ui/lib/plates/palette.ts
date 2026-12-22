@@ -1,7 +1,7 @@
 // The plates' colours, Day (concrete) and Night (the cyanotype bath), copied from app.tamber:
 // a draw cannot read a token, only its canvas's `currentColor`. tests/plates.test.ts
 // holds this table equal to app.tamber. Hue is the lab; ink and hatch are kinds;
-// `kept` is the dividend or a selection. Nothing here is red for failure.
+// `kept` is what the sift kept, or a selection. Nothing here is red for failure.
 import { p3Pushed } from '../field/palette';
 
 export interface Palette {
@@ -18,8 +18,6 @@ export interface Palette {
   /** Structural borders: a slab's edge, a boxed key's. */
   lineStrong: string;
   kept: string;
-  /** Pyrite safe for small text on page and raised. */
-  keptInk: string;
   keptWash: string;
   /** The living accent: text and hairlines only, never a data fill. */
   moss: string;
@@ -41,7 +39,6 @@ export const TOKENS = {
   'line.soft': ['#cdd2ca', '#17273e'],
   'line.strong': ['#131f2e', '#406291'],
   kept: ['#ad7408', '#f4be42'],
-  'kept.ink': ['#7d5402', '#f4be42'],
   'kept.wash': ['#e8dfc5', '#2a2715'],
   moss: ['#4a6718', '#9edcae'],
   shadow: ['#131f2e', '#040810'],
@@ -77,7 +74,7 @@ export function palette(dark: boolean, p3 = false): Palette {
     page: t('page'), raised: t('raised'), sunk: t('sunk'),
     ink: t('ink'), inkSoft: t('ink.soft'), inkMute: t('ink.mute'), inkFaint: t('ink.faint'),
     line: t('line'), lineSoft: t('line.soft'), lineStrong: t('line.strong'),
-    kept: wide('kept', t('kept')), keptInk: t('kept.ink'), keptWash: t('kept.wash'),
+    kept: wide('kept', t('kept')), keptWash: t('kept.wash'),
     moss: t('moss'), shadow: t('shadow'),
     ores: Object.fromEntries(ORE_TOKENS.map((o) => [o, wide(o, t(o))])),
   };

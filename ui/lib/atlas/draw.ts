@@ -71,13 +71,14 @@ interface Ground {
 /**
  * Every contour is a whole line, in both schemes, in the bath's and the concrete's own tokens, opaque. By Day the
  * one sun steps it in three: lit `ink.faint` thin (with a `raised` highlight on its sun side, an extra, never the
- * only stroke), plain `ink.mute`, shade `ink` heavier; an index line heavier in each step. By Night no sun:
- * ordinary `ink.faint`, index `ink.mute`. Widths on the device grid (whole px at 1x, but the Night index's 1.5).
+ * only stroke), plain `ink.mute`, shade `ink.soft` heavier; an index line heavier in each step. Never `ink`: the
+ * ground is under the kept, and a contour in full ink is louder than they are. By Night no sun: ordinary
+ * `ink.faint`, index `ink.mute`.
  * The legend's samples (atlas.contract) are these tokens and widths: tests/atlas-sheet.test.ts holds them equal.
  * Order: [lit, plain, shade] ordinary, then [lit, plain, shade] index.
  */
 export const CONTOUR = {
-  day: { tokens: ['ink.faint', 'ink.mute', 'ink', 'ink.faint', 'ink.mute', 'ink'], widths: [1, 1, 2, 2, 2, 3], highlight: 'raised' },
+  day: { tokens: ['ink.faint', 'ink.mute', 'ink.soft', 'ink.faint', 'ink.mute', 'ink.soft'], widths: [1, 1, 1.5, 1.5, 1.5, 2], highlight: 'raised' },
   night: { tokens: ['ink.faint', 'ink.faint', 'ink.faint', 'ink.mute', 'ink.mute', 'ink.mute'], widths: [1, 1, 1, 1.5, 1.5, 1.5], highlight: '' },
 } as const;
 
@@ -210,11 +211,14 @@ function drawRelief(c: C, P: Paint, G: Ground, v: View, lines: Lines, over = fal
 
 
 const KNOCK = 2;
-/** Linework already drawn behind every name's box (and 2 px) cleared away: before the grains are laid, so no grain is touched. */
-export function knockOutDrawn(c: C, v: View, seq: number, names = -1) {
+/** How much of a contour is left under a name: enough to follow the ground through it, too little to read against. */
+export const UNDER_NAME = { light: 0.15, dark: 0.3 } as const;
+/** Linework already drawn behind every name's box (and 2 px) faded into the page: before the grains are laid, so no grain is touched. */
+export function fadeUnderNames(c: C, P: Paint, v: View, seq: number, names = -1) {
+  c.fillStyle = rgba(P.t.page, 1 - (P.dark ? UNDER_NAME.dark : UNDER_NAME.light));
   for (const l of placedNames(seq, names)) {
     const x = Math.round(toPxX(v, l.x)) + l.dx, y = Math.round(toPxY(v, l.y)) + l.dy;
-    c.clearRect(x - KNOCK, y - KNOCK, l.w + 2 * KNOCK, l.h + 2 * KNOCK);
+    c.fillRect(x - KNOCK, y - KNOCK, l.w + 2 * KNOCK, l.h + 2 * KNOCK);
   }
 }
 
@@ -530,7 +534,7 @@ export function drawSheet(c: C, args: any[], frame: Frame): boolean {
   seen.segments = drawRelief(c, P, G, v, lines);
   for (const k of claimsIn(stack, draft, a.survey)) drawClaim(c, G, v, k.poly, k.draft, k.negate, frame.scale);
   c.restore();
-  knockOutDrawn(c, v, a.seq, names);
+  fadeUnderNames(c, P, v, a.seq, names);
   c.save();
   c.beginPath();
   c.rect(r.x0, r.y0, r.x1 - r.x0, r.y1 - r.y0);

@@ -66,11 +66,14 @@ function strings(value: unknown, where = ''): [string, string][] {
   return Object.entries(value).flatMap(([k, v]) => strings(v, Array.isArray(value) ? where : `${where}.${k}`));
 }
 
-test('it leads with the total of what it counts by, and has the others beside it', () => {
+test('it leads with the total of what it counts by, and has the others beside it, but how many there are: the bar says that', () => {
   const lead = (weigh: string) => { const a = run(weigh); return [a.weigh, a.title, a.figure, a.unit, a.why, a.beside.map((f) => `${f.value} ${f.label}`)]; };
-  expect(lead('cost')).toEqual(['cost', 'What it cost', '$451.20', 'at API prices', '', ['263M tokens', '8 conversations', '6 days worked']]);
-  expect(lead('tokens')).toEqual(['tokens', 'What it used', '263M', 'tokens', '', ['$451.20 at API prices', '8 conversations', '6 days worked']]);
+  expect(lead('cost')).toEqual(['cost', 'What it cost', '$451.20', 'at API prices', '', ['263M tokens', '6 days worked']]);
+  expect(lead('tokens')).toEqual(['tokens', 'What it used', '263M', 'tokens', '', ['$451.20 at API prices', '6 days worked']]);
   expect(lead('count')).toEqual(['count', 'How many there were', '8', 'conversations', '', ['$451.20 at API prices', '263M tokens', '6 days worked']]);
+  // An unknown cost has no part in the whole, not none of it; nothing at a known price has.
+  const parts = run('cost', '', [conv({ harness: 'claude_code', cost: 5 }), conv({ harness: 'pi_agent', cost: null }), conv({ harness: 'codex_cli', cost: 0 })]).harnesses;
+  expect(Object.fromEntries(parts.map((h) => [h.key, [h.cost, h.of]]))).toEqual({ claude_code: ['$5.00', '100%'], pi_agent: ['–', '–'], codex_cli: ['$0.00', '0%'] });
   // Anything else kept in a browser is the default.
   expect(run('').weigh).toBe('cost');
 });
@@ -81,7 +84,7 @@ test('with no price it leads with tokens, with neither with conversations, and s
   expect(lead('cost', BARE)).toEqual(['count', '2', 'No tokens and no price were recorded, so the page counts conversations.', '']);
   expect(lead('tokens', BARE)).toEqual(['count', '2', 'No tokens were recorded, so the page counts conversations.', '']);
   expect(lead('cost', [conv({ cost: 0, tokens: 4000, usage: usageOf(4000, 0) })])).toEqual(['tokens', '4.0k', 'All of it is free at API prices, so the page counts tokens.', 'Every token has a known price.']);
-  expect(run('cost', '', UNPRICED).beside.map((f) => f.label)).toEqual(['conversation', 'day worked']);
+  expect(run('cost', '', UNPRICED).beside.map((f) => f.label)).toEqual(['day worked']);
   // Whatever is counted by is there to count: no figure on the page is all noughts for want of a price.
   for (const list of [kept, UNPRICED, BARE]) for (const want of ['cost', 'tokens', 'count'] as Weigh[]) {
     const by = countedBy(want, list), sum = list.reduce((n, c) => n + (by === 'count' ? 1 : by === 'tokens' ? c.tokens : c.cost ?? 0), 0);
@@ -152,14 +155,14 @@ test('a tag siftd put on is not one of the person’s, and a project says the mo
   expect(a.tags.map((l) => l.name)).toEqual(['review', 'fix']);
   expect(a.projects.map((p) => [p.name, p.with, p.cost, p.failed])).toEqual([['api', FABLE, '$340.00', '1.9%'], ['siftd', 'gpt-6.2-astra', '$105.00', '0%'], ['web', 'gpt-6.2-astra', '$6.20', '–']]);
   expect(run('count').projects.find((p) => p.name === 'siftd')!.with).toBe('claude-opus-5-5');
-  expect(a.models.find((m) => m.name === gem.model)).toMatchObject({ cost: '–', of: '0%', share: 0, said: 'Gemini 4 Neon (High): no known price, 1 conversation. Filter by it.' });
+  expect(a.models.find((m) => m.name === gem.model)).toMatchObject({ cost: '–', of: '–', share: 0, said: 'Gemini 4 Neon (High): no known price, 1 conversation. Filter by it.' });
 });
 
 const ASIDE = [conv({ at: at(11, 9), tokens: 1000, cost: 0.02, tags: ['siftd:warmup'] }), conv({ at: at(11, 9), tokens: 1000, cost: 0.03, tags: ['siftd:warmup'] }), conv({ at: at(11, 10), tokens: 500, cost: null, usage: usageOf(500, null), tags: ['siftd:unanswered', 'fix'] }), conv({ at: at(11, 10), tokens: 700, cost: 0.4, tags: ['siftd:suggestion'] })];
 
-test('what siftd set aside is not counted anywhere, and one line says how many and what they cost', () => {
+test('what siftd set aside is not counted anywhere, and one line says what they cost and how many of each kind', () => {
   const a = run('cost', '', [...kept, ...ASIDE]), without = run();
-  expect(a.asideSaid).toBe('4 set aside and not counted, $0.45 at API prices');
+  expect(a.asideSaid).toBe('Set aside and not counted, $0.45 at API prices');
   expect(a.aside).toEqual([{ label: 'warm-ups', value: '2', token: 'tag:=siftd:warmup' }, { label: 'guess at your next prompt', value: '1', token: 'tag:=siftd:suggestion' }, { label: 'prompt no model answered', value: '1', token: 'tag:=siftd:unanswered' }]);
   const { seq: _a, aside: _b, asideSaid: _c, ...rest } = a, { seq: _d, aside: _e, asideSaid: _f, ...same } = without;
   expect(rest).toEqual(same);
@@ -168,11 +171,11 @@ test('what siftd set aside is not counted anywhere, and one line says how many a
 
 test('the page has what is set aside from the sift itself, and counts it once a filter asks for it', async () => {
   seedCorpus([...kept, ...ASIDE]);
-  const said = async (stack: string) => { const a = await assay([stack, '', 'cost', 1440, OFFSET, EPOCH], {} as any, {} as any); return [figure(a, 'conversations'), a.asideSaid, a.aside.map((f) => f.value)]; };
+  const said = async (stack: string) => { const a = await assay([stack, '', 'cost', 1440, OFFSET, EPOCH], {} as any, {} as any); return [figure(a, 'tokens'), a.asideSaid, a.aside.map((f) => f.value)]; };
   try {
-    expect(await said('')).toEqual(['8', '4 set aside and not counted, $0.45 at API prices', ['2', '1', '1']]);
-    expect(await said('tag:siftd:warmup')).toEqual(['2', '', []]);
-    expect(await said('-tag:siftd:warmup')).toEqual(['8', '2 set aside and not counted, $0.40 at API prices', ['1', '1']]);
+    expect(await said('')).toEqual(['263M', 'Set aside and not counted, $0.45 at API prices', ['2', '1', '1']]);
+    expect(await said('tag:siftd:warmup')).toEqual(['2.0k', '', []]);
+    expect(await said('-tag:siftd:warmup')).toEqual(['263M', 'Set aside and not counted, $0.40 at API prices', ['1', '1']]);
   } finally { seedCorpus(null); }
 });
 

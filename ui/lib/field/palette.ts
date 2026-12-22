@@ -173,9 +173,7 @@ export const HELD_RIM = 1, BEAD_RIM = 0.75;
  * is the horizon's bands and every kept bead but the costliest (`dearOf`, draw.ts), `held` what a filter holds back
  * by Day (by Night that is the paper). The crest line, the contacts, a rim and the costliest beads keep all of it.
  */
-export const QUIET = { light: { pan: 0.54, held: 0.3 }, dark: { pan: 0.46, held: PAPER_ALPHA } };
-const tuned = (globalThis as any).__quiet as { light: { pan: number; held: number }; dark: { pan: number; held: number } } | undefined;
-if (tuned) Object.assign(QUIET, tuned);
+export const QUIET = { light: { pan: 0.54, held: 0.3 }, dark: { pan: 0.46, held: PAPER_ALPHA } } as const;
 /** A colour laid over a ground at this share, as one opaque colour of the first one's space. */
 export function mixed(colour: string, ground: string, a: number): string {
   const p3 = !colour.startsWith('#'), g = p3 ? p3OfHex(ground) : channelsOf(ground), o = channelsOf(colour);

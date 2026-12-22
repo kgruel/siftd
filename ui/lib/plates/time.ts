@@ -175,7 +175,7 @@ export function drawDial(c: C2, p: Palette, d: DialDraw, f: Frame, clear = true)
     let a0 = dial.rises.hour * HOUR_ANGLE, a1 = dial.sets.hour * HOUR_ANGLE;
     if (a1 <= a0) a1 += Math.PI * 2;
     sector(c, g, a0, a1, g.r0 - 7, ringOuter + 4);
-    c.fillStyle = p.keptWash;
+    c.fillStyle = p.dark ? p.sunk : p.line;
     c.fill();
   }
   const nudge = 0.012;
@@ -273,7 +273,10 @@ export function drawDial(c: C2, p: Palette, d: DialDraw, f: Frame, clear = true)
     const [tx, ty] = at(hour, g.rimInner - 6), [bx, by] = at(hour + 12, Math.max(10, g.r0 * 0.42));
     const a = hour * HOUR_ANGLE - Math.PI / 2, nx = -Math.sin(a), ny = Math.cos(a);
     c.save();
-    c.fillStyle = p.kept;
+    c.fillStyle = p.ink;
+    c.strokeStyle = p.raised;
+    c.lineWidth = 3;
+    c.lineJoin = 'round';
     const w = 2.2;
     c.beginPath();
     c.moveTo(tx, ty);
@@ -282,6 +285,7 @@ export function drawDial(c: C2, p: Palette, d: DialDraw, f: Frame, clear = true)
     c.lineTo(bx - nx * w * 1.6, by - ny * w * 1.6);
     c.lineTo(g.cx - nx * w, g.cy - ny * w);
     c.closePath();
+    c.stroke();
     c.fill();
     c.beginPath();
     c.arc(g.cx, g.cy, 4.5, 0, Math.PI * 2);

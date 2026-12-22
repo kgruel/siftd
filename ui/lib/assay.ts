@@ -106,12 +106,12 @@ export function measures(width: number): Measures {
   return { wide, fullW, figW: fullW - 2 * SLAB_BORDER - 2 * CROP };
 }
 
-/** How many are set aside and what they cost, and how many of each kind. */
+/** What those set aside cost, and how many of each kind; how many in all is on the key above the page. */
 function asideOf(aside: readonly Conversation[]): Pick<Assay, 'aside' | 'asideSaid'> {
   const priced = aside.filter((c) => c.cost !== null);
   const kinds = Object.entries(ASIDE_KINDS).map(([tag, kind]) => ({ tag, ...kind, n: aside.filter((c) => c.tags.includes(tag)).length })).filter((k) => k.n > 0);
   return {
-    asideSaid: aside.length === 0 ? '' : `${thousands(aside.length)} set aside and not counted${priced.length === 0 ? '' : `, ${dollars(sum(priced.map((c) => c.cost!)))} at API prices`}`,
+    asideSaid: aside.length === 0 ? '' : `Set aside and not counted${priced.length === 0 ? '' : `, ${dollars(sum(priced.map((c) => c.cost!)))} at API prices`}`,
     aside: kinds.map(({ tag, one, many, n }) => ({ label: n === 1 ? one : many, value: thousands(n), token: exactly('tag', tag) })),
   };
 }
@@ -160,7 +160,8 @@ function unpricedSaid(kept: readonly Conversation[], e: Economy): string {
 
 const daysWorked = (kept: readonly Conversation[], offset: number) => new Set(kept.map((c) => localDay(c.at, offset))).size;
 
-function besideOf(kept: readonly Conversation[], by: Weigh, offset: number): Figure[] {
+/** The totals beside the lead. `here`: on the page, where the bar says how many are kept, that one is left out. */
+function besideOf(kept: readonly Conversation[], by: Weigh, offset: number, here = false): Figure[] {
   const days = daysWorked(kept, offset);
   const all: [Weigh | '', Figure][] = [
     ['cost', { label: 'at API prices', value: costOf(kept), token: '' }],
@@ -168,7 +169,7 @@ function besideOf(kept: readonly Conversation[], by: Weigh, offset: number): Fig
     ['count', { label: kept.length === 1 ? 'conversation' : 'conversations', value: thousands(kept.length), token: '' }],
     ['', { label: days === 1 ? 'day worked' : 'days worked', value: thousands(days), token: '' }],
   ];
-  return all.filter(([w, f]) => w !== by && f.value !== '–').map(([, f]) => f);
+  return all.filter(([w, f]) => w !== by && f.value !== '–' && !(here && w === 'count')).map(([, f]) => f);
 }
 
 /** The calendar's height: a longer span's rows beside the dial and its keys, and in a window too narrow for the two; a page of weeks. */
@@ -297,7 +298,7 @@ function namedOf(kept: readonly Conversation[], keys: (c: Conversation) => reado
     const row: Named = {
       key, name: key, title: '', mark: '', marks: [], ore: '', dots: [], said: '', with: '', withToken: '',
       share: top > 0 ? m / top : 0,
-      of: share(total > 0 ? m / total : 0),
+      of: weigh === 'cost' && !list.some((c) => c.cost !== null) ? '–' : share(total > 0 ? m / total : 0),
       cost: costOf(list),
       tokens: compact(sum(list.map((c) => c.tokens))),
       count: thousands(list.length),
@@ -496,7 +497,7 @@ export function assayOf(kept: readonly Conversation[], opts: Options): Assay {
     why: whyNot(kept, want, weigh),
     saved: lead.saved,
     coverage: unpricedSaid(kept, e),
-    beside: besideOf(kept, weigh, offset),
+    beside: besideOf(kept, weigh, offset, true),
     ...asideOf(opts.aside ?? []),
 
     whenForm: whenFormOf(m, daysP.days),
