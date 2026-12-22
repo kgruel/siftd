@@ -37,10 +37,14 @@ from verify.helpers import (
 FIXTURES = REPO_ROOT / "tests" / "fixtures"
 
 
+_SYNTHETIC = "<synthetic>"  # Claude Code answering itself: the old release's word for the model of what no model wrote.
+
+
 def _conv_sig(c: dict) -> tuple:
+    model = c.get("model")
     return (
         c.get("harness") or "",
-        c.get("model") or "",
+        "" if model in (None, _SYNTHETIC) else model,
         c.get("prompts") or 0,
         c.get("responses") or 0,
         c.get("tokens") or 0,
@@ -54,7 +58,7 @@ def _conv_sig(c: dict) -> tuple:
 
 def _no_model_spoke(c: dict) -> bool:
     """Whether a conversation of the old release's list holds no model's words: what the rebuild may leave out."""
-    return not c.get("tokens") and (not c.get("responses") or c.get("model") == "<synthetic>")
+    return not c.get("tokens") and (not c.get("responses") or c.get("model") == _SYNTHETIC)
 
 
 # How a prompt starts that a harness wrote, or that is a command to it. Anything else may be somebody's words.
@@ -387,7 +391,10 @@ print(json.dumps({
         nid = idx_query.resolve_session_id(idx, lc["id"])
         assert nid is not None and nid in new_by_id
         nc = new_by_id[nid]
-        assert _conv_sig(nc) == _conv_sig(lc), (lc["id"], _conv_sig(lc), _conv_sig(nc))
+        # Where the old release named no model, a model that did reply may be named now.
+        named = {**lc, "model": nc.get("model")} if lc.get("model") == _SYNTHETIC else lc
+        assert nc.get("model") != _SYNTHETIC
+        assert _conv_sig(nc) == _conv_sig(named), (lc["id"], _conv_sig(lc), _conv_sig(nc))
         for ck in ("cost", "cache_dividend"):
             lv, nv = lc.get(ck), nc.get(ck)
             assert (lv is None) == (nv is None), (lc["id"], ck, lv, nv)
