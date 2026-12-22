@@ -49,6 +49,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Under `siftd serve` with auth, renaming or deleting a tag needs the caller to hold every use of it: a tag also on another owner's conversation, on a conversation nobody owns (ingested on the server), on a workspace, or queued for a live session answers `404 Tag not found`, as a missing tag does (it was `403 tag is in use by another owner`, and a tag on only unowned conversations could be renamed or deleted by anyone who could tag). Removing from your own conversation a tag you do not use answers `not_found`, as for a missing tag.
 - A `[serve.auth]` scope claim is split on spaces only, as RFC 6749 spells it: a tab, newline or non-breaking space is part of a scope's name, not a separator.
 - Raised the `painted` floor and lock from `0.4.0` to `0.15.0` so CI tests the version production runs, and gated the GitLab homelab image build/deploy pipeline on `v*` release tags (and manual web runs) instead of every `main` push.
+- Pricing synced from models.dev: adds `claude-opus-5-6`, `claude-sonnet-5-6`, `gpt-6.3-astra`, `gpt-6.3-astra-healthcare`, `gpt-6.1-terra-healthcare`, `gpt-6-luna-healthcare` and `gemini-helium`. Gemini Flash and `gemini-2.5-pro` stay pinned at Google's introductory $0.75/$3.75 per Mtok, which runs through December 31, 2026; models.dev already lists the January price.
 
 ### Deprecated
 
