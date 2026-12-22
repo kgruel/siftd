@@ -11,6 +11,8 @@ Personal LLM usage analytics built on durable raw capture (`rawcask`), pure deco
 - `siftd peek` — inspect and live-tail active harness sessions via `harnesslog.Follower`.
 - `siftd serve` — JSON API + Sieve web UI (`--ui ui/dist`) + OIDC/static-token auth.
 - `siftd mcp` — stdio MCP server over the shared `faceplate` catalog.
+- `siftd auth login` / `status` / `logout` — sign in to a remote siftd (OAuth device flow); the sign-in renews itself from the middle of its life.
+- `siftd db backup FOLDER` — copy the vault, the annotations and the old `siftd.db` into a folder while siftd runs; run it again to add what is new.
 - `siftd config` — read and update `~/.config/siftd/config.toml`.
 
 ## Upgrading from 0.17

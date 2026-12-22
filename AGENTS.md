@@ -44,7 +44,6 @@ specs/              # Spock formal protocol specs (`./dev spec`)
 Cut to get the rebuild small; these come back as thin compositions of the libraries, not as the old subsystems:
 
 - **Device-to-server sync (push/pull):** an additive file copy of `vault/` and `annotations/` under `capture.vault.sync_lock` (modelled in `specs/multi_device_sync.spock`).
-- **`auth login`/`status`** and **`db backup`:** the sync timer and the homelab's backup job run them, so they return before either machine moves to 0.18.
 - **Sieve inside the package:** built into the wheel and served by default. 0.18 does not ship without it, because the HTMX UI is gone.
 - **`install`/`upgrade`:** kept, and better than the 0.17 ones.
 - **Web chat imports**, reading browser cookies through `jarlift`.

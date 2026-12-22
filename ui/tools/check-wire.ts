@@ -42,7 +42,7 @@ async function main() {
   // ---- the columns form
   scope = 'shape=columns';
   const asked = await fetch(`${BASE}/api/v1/conversations?shape=columns&n=0`), tag = asked.headers.get('etag') ?? '';
-  const inFull = (await get('/api/v1/conversations?n=0&visible=opening,harness,lineage,timing,economy')).body.conversations.map(toConversation);
+  const inFull = (await get('/api/v1/conversations?n=0&visible=opening,harness,remote,lineage,timing,economy')).body.conversations.map(toConversation);
   ok(Bun.deepEquals(decodeColumns(await asked.json()), inFull), 'says what the rows say');
   ok(tag !== '' && asked.headers.get('cache-control') === 'private, no-cache', 'is named, and asked again each time');
   ok((await fetch(`${BASE}/api/v1/conversations?shape=columns&n=0`, { headers: { 'if-none-match': tag } })).status === 304, 'answers 304 to its own name');

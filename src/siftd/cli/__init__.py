@@ -13,6 +13,8 @@ from faceplate import call as faceplate_call
 from faceplate import cli as faceplate_cli
 from harnesslog.decoders import HARNESSES
 
+from siftd.cli import auth as cli_auth
+from siftd.cli import db as cli_db
 from siftd.config import auth_config as load_auth_config
 from siftd.config import serve_config as load_serve_config
 from siftd.peek import (
@@ -55,6 +57,7 @@ def _add_common_flags(parser: argparse.ArgumentParser, *, suppress_defaults: boo
         g.add_argument(flag, dest=dest, metavar=meta, default=d, help=help_txt)
     g.add_argument("--json", dest="out_json", action="store_true", default=bd, help="Emit JSON output")
     g.add_argument("--md", "--markdown", dest="out_md", action="store_true", default=bd, help="Emit Markdown output")
+    g.add_argument("--quiet", action="store_true", default=bd, help="Print nothing when a command succeeds")
     color = g.add_mutually_exclusive_group()
     color.add_argument("--color", dest="force_color", action="store_true", default=d, help="Force ANSI colors")
     color.add_argument("--no-color", dest="force_color", action="store_false", default=d, help="Disable ANSI colors")
@@ -113,6 +116,9 @@ def _build_parser(catalog: Faces) -> tuple[argparse.ArgumentParser, dict[str, Op
     p_serve.add_argument(
         "--unsafe-public-no-auth", action="store_true", help="Allow binding a public address without auth"
     )
+
+    cli_auth.add_parser(subparsers, shared)
+    cli_db.add_parser(subparsers, shared)
 
     p_mcp = subparsers.add_parser("mcp", help="Run the MCP stdio server", parents=[shared])
     p_mcp.add_argument("--read-only", action="store_true", help="Expose only read-only query tools")
@@ -317,7 +323,8 @@ def _run_mcp(ns: argparse.Namespace, ctx: CallContext, *, stderr: TextIO) -> int
 
 def main(argv: list[str] | None = None, *, stdout: TextIO | None = None, stderr: TextIO | None = None) -> int:
     """Dispatch CLI commands (``capture``, ``erase``, ``ingest``/``rebuild``, ``search``,
-    ``query``, ``show``, ``tag``/``annotate``, ``export``, ``stats``, ``peek``, ``serve``, ``mcp``, ``config``).
+    ``query``, ``show``, ``tag``/``annotate``, ``export``, ``stats``, ``peek``, ``serve``, ``auth``,
+    ``db``, ``mcp``, ``config``).
     """
     out, err = (stdout or sys.stdout), (stderr or sys.stderr)
     args_list = list(sys.argv[1:] if argv is None else argv)
@@ -337,7 +344,11 @@ def main(argv: list[str] | None = None, *, stdout: TextIO | None = None, stderr:
     use_ansi = resolve_ansi(stream=out, force_color=getattr(ns, "force_color", None))
     if ns.command == "peek":
         return _run_peek(ns, stdout=out, stderr=err, use_ansi=use_ansi)
+    if ns.command == "auth":
+        return cli_auth.run(ns, _opt_path(ns, "config_path"), stdout=out, stderr=err)
     ctx = _context_from_args(ns)
+    if ns.command == "db":
+        return cli_db.run(ns, ctx, stdout=out, stderr=err)
     if ns.command == "serve":
         return _run_serve(ns, ctx, stderr=err)
     if ns.command == "mcp":
@@ -352,6 +363,8 @@ def main(argv: list[str] | None = None, *, stdout: TextIO | None = None, stderr:
         _err(exc.message if isinstance(exc, Failure) else str(exc), stderr=err)
         return code
 
+    if ns.quiet and op.kind == "command":
+        return 0
     fmt = _output_format(ns)
     if (
         op.name == "export"

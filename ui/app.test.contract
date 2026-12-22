@@ -1802,8 +1802,8 @@ test "the assay says how many are set aside and of what kind, and each kind is a
   clock settle
   expect text "kept" == "5"
   expect tree has "set-aside"
-  expect text "aside-tag:siftd:unanswered" == "1 prompt no model answered"
-  tap "aside-tag:siftd:warmup"
+  expect text "aside-tag:=siftd:unanswered" == "1 prompt no model answered"
+  tap "aside-tag:=siftd:warmup"
   clock data
   clock settle
   expect text "kept" == "2"
