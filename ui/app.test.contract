@@ -296,34 +296,36 @@ test "the turn on screen is the one you are at: a scroll says it when it rests, 
   clock settle
   expect state turnAt == 0
   clock +200
-  expect state turnAt == 4
-  expect state placeWord == "5"
+  expect state turnAt == 5
+  expect state placeWord == "6"
   type "reader-scroll" key "j"
   clock data
   clock settle
-  expect state turnAt == 5
+  expect state turnAt == 6
   clock +500
-  expect state placeWord == "6"
+  expect state placeWord == "7"
   reload
   clock data
   clock settle
-  expect state turnAt == 5
-  expect tree has "turn-5"
+  expect state turnAt == 6
+  expect tree has "turn-6"
   tap "ref"
   clock data
-  expect state given.line == "siftd show 01A --anchor at_turn --anchor-value 5"
+  expect state given.line == "siftd show 01A --anchor at_turn --anchor-value 6"
   type "reader-scroll" key "k"
   clock data
   clock settle
-  expect state turnAt == 4
+  expect state turnAt == 5
   // A key straight after a scroll goes on from where the scroll ended.
   tap "reader-scroll" wheel 0 700
   type "reader-scroll" key "j"
   clock data
-  expect state turnAt == 10
+  expect state turnAt == 12
   request POST "/__long" {"on": false}
 
 test "a search still opens at its match, and once you have gone from it a reload brings you back to where you were"
+  // Low enough that the three turns do not all fit: what fits is not scrolled, and stays at its match.
+  size 1440x640
   at "/c/01A?m=follow"
   clock data
   clock settle

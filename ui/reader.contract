@@ -248,37 +248,44 @@ component Reader
                 StepKey(glyph="down", said="The kept conversation after this one", tip="After (down)", tid="reader-next", off=(nextId == ""), still=still, press=next)
                 KeyGlyph(glyph="shut", said=`Back to ${backTo}`, tip=`Back to ${backTo} (esc)`, tid="back", still=still, press=leave)
             if not missing
-              row align-items="center" column-gap=(wide ? 9 : 6) row-gap=2 flex-wrap="wrap" class=Fact font-size=(wide ? 11.5 : 11) line-height="16px" color="ink.soft" min-height=16 margin="3px 0 0" testId="reader-facts"
+              row align-items="center" column-gap=(wide ? 9 : 12) row-gap=2 flex-wrap="wrap" class=Fact font-size=(wide ? 11.5 : 11) line-height="16px" color="ink.soft" min-height=16 margin="3px 0 0" testId="reader-facts"
                 if known
                   row align-items="center" gap=6 flex="none"
                     row flex="none" color=head.ore
                       Mark(name=head.via, size=12)
                     text head.viaName white-space="nowrap"
-                  Dot()
+                  if wide
+                    Dot()
                   if head.model != "unknown"
                     row align-items="center" gap=5 min-width=0
                       Mark(name=head.by, size=11)
                       text head.model white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
-                    Dot()
+                    if wide
+                      Dot()
                   if head.workspace != "" and head.title != head.workspace
                     text head.workspace color="ink" title=head.path testId="reader-workspace"
-                    Dot()
+                    if wide
+                      Dot()
                   text `${head.tokens} tokens` white-space="nowrap"
                   if head.cost != ""
-                    Dot()
+                    if wide
+                      Dot()
                     text head.cost color="ink" font-weight=500
-                  Dot()
+                  if wide
+                    Dot()
                   text head.started white-space="nowrap"
               row align-items="center" column-gap=14 row-gap=8 flex-wrap="wrap" min-height=24 margin="8px 0 0" testId="head-keys"
-                row gap=6 align-items="center" flex="none"
-                  if sender != ""
-                    KeyLink(label="the conversation that sent it", href=(path("conv", sender) + query), tid="reader-sender", current=false, still=still)
-                  if not arriving and resumable and script.resume != ""
-                    LineKey(label="resume", said=`Copy the command that resumes it in ${script.viaName}`, tip=`${script.resume} (r)`, tid="resume", lead=true, still=still, press=copy(script.resume))
-                  if wide
-                    LineKey(label="ref", said="Copy the command an agent reads it with", tip=`${refLine} (c)`, tid="ref", lead=false, still=still, press=copy(refLine))
-                    if held
-                      LineKey(label="export .md", said="Save it as a Markdown file", tip=`siftd export ${id}`, tid="export", lead=false, still=still, press=save)
+                // A narrow window has its other two keys in the second row, so a running root has none here.
+                if wide or sender != "" or (not arriving and resumable and script.resume != "")
+                  row gap=6 align-items="center" flex="none"
+                    if sender != ""
+                      KeyLink(label="the conversation that sent it", href=(path("conv", sender) + query), tid="reader-sender", current=false, still=still)
+                    if not arriving and resumable and script.resume != ""
+                      LineKey(label="resume", said=`Copy the command that resumes it in ${script.viaName}`, tip=`${script.resume} (r)`, tid="resume", lead=true, still=still, press=copy(script.resume))
+                    if wide
+                      LineKey(label="ref", said="Copy the command an agent reads it with", tip=`${refLine} (c)`, tid="ref", lead=false, still=still, press=copy(refLine))
+                      if held
+                        LineKey(label="export .md", said="Save it as a Markdown file", tip=`siftd export ${id}`, tid="export", lead=false, still=still, press=save)
                 if show != "" or script.layers.filter(l => l.count > 0).length > 0 or not wide
                   row gap=6 align-items="center" flex="none" role="group" aria-label="What is shown" testId="layers"
                     for l in script.layers.filter(l => not oneKind(l.key) and l.count > 0) key=l.key
