@@ -987,9 +987,8 @@ shape AtlasView
   // The relief's legend: a cell's side (sheet units), and the doubling levels as written (`1 2 4 8 16`).
   cell: number
   levels: string
-  // What the map leaves out, stamped (`A FLAT MAP OF 384 DIMENSIONS`, `OF 10 NEAREST BY MEANING, 35% STAY NEAR`).
-  datum: string
-  nearStay: string
+  // What meaning loses by being drawn flat, stamped (`OF THE 10 NEAREST, 35% STAY NEAR`), or ''.
+  flat: string
   // The kept grains in the settled view, costliest first (at most 200 conversation ids): `j` and `k` walk the loupe through them.
   walk: string[]
   // The names and titles that print at the settled view, and the claim being drawn (its papers).

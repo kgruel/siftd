@@ -2221,8 +2221,8 @@ component PanTally
   derive asideMore = filtered and not asideOn
   derive asideN = wide ? (asideMore and not weighing ? sieve.aside : 0) : asideMore ? sieve.aside : sieve.asideAll
   view
-    row height=(wide ? 40 : "auto") box-sizing="border-box" align-items=(wide ? "center" : "flex-start") padding=(wide ? "0" : "14px 0 12px") gap=18 flex="none" width="100%" min-width=0 pointer-events="auto" testId=tid
-      view display="flex" flex-direction=(wide ? "row" : "column") align-items=(wide ? "baseline" : "flex-start") gap=(wide ? 14 : 3) flex=1 min-width=0 overflow="hidden"
+    row height=(wide ? 40 : "auto") box-sizing="border-box" align-items=(wide ? "center" : "flex-start") padding=(wide ? "0" : "14px 0 12px") column-gap=18 row-gap=3 flex-wrap=(wide ? "nowrap" : "wrap") flex="none" width="100%" min-width=0 pointer-events="auto" testId=tid
+      view display="flex" flex-direction=(wide ? "row" : "column") align-items=(wide ? "baseline" : "flex-start") gap=(wide ? 14 : 3) flex=(wide ? "0 1 auto" : "1 0 100%") min-width=0 overflow="hidden"
         text (weighing ? "the assay of the pan" : "in the pan") class=Stamp color="kept.ink" white-space="nowrap" flex="none" testId="listing"
         row align-items="baseline" column-gap=14 row-gap=2 class=Fact white-space="nowrap" overflow="hidden" flex-wrap=(wide ? "nowrap" : "wrap") min-height=(wide ? 0 : 35)
           if waits != "" and sieve.kept == 0
@@ -2239,9 +2239,9 @@ component PanTally
                 text plural(sieve.tallyWorkspaces, "project", "projects")
             if not reading and (room >= 2 or weighing)
               text sieve.span color="ink.mute"
-        if asideN > 0
-          view flex="none" align-self="flex-start" padding=(wide ? "6px 2px 0 0" : "2px 2px 2px 0")
-            AsideKey(n=asideN, more=asideMore, on=asideOn, w=0, still=still, press=toggleAside)
+      if asideN > 0
+        view flex="none" padding=(wide ? "0" : "0 2px 2px 0")
+          AsideKey(n=asideN, more=asideMore, on=asideOn, w=0, still=still, press=toggleAside)
 
 component ShareLine
   props

@@ -1869,7 +1869,7 @@ test "the sheet stands every grain on its ground, names its places in the gazett
   expect tree has "atlas-legend"
   expect tree has "gaz-0"
   expect tree has "gaz-2"
-  expect text "atlas-datum" == "A FLAT MAP OF 384 DIMENSIONS"
+  expect text "atlas-flat" == "OF THE 10 NEAREST, 61% STAY NEAR"
   expect text "atlas-clearing" == "under names: none"
   expect state probed.refused == ""
 
