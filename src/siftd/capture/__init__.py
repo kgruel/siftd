@@ -21,6 +21,7 @@ from siftd.capture.vault import (
     reconstruct_bundle,
     scan_vault_sources,
     source_id_for,
+    spread_erasures,
     sync_lock,
 )
 
@@ -43,5 +44,6 @@ __all__ = [
     "reconstruct_bundle",
     "scan_vault_sources",
     "source_id_for",
+    "spread_erasures",
     "sync_lock",
 ]

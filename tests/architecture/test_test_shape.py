@@ -494,7 +494,7 @@ def test_machine_relation_check_has_teeth() -> None:
 # Each defect a test has found and the code still has: a strict xfail on that test, keyed by test id, its why the
 # mark's reason. The fix makes the test XPASS, which fails the run until the mark (and its entry) goes.
 KNOWN_FAILURES = Allow(
-    pin=11,
+    pin=10,
     entries={
         "tests/test_index_wire.py::test_legacy_watermark_detects_in_place_event_content_update": Exempt(
             "legacy watermark tracks rowid spans on event tables, so in-place UPDATEs to event_content keep "
@@ -526,9 +526,6 @@ KNOWN_FAILURES = Allow(
         ),
         "tests/test_index_folds.py::test_safe_utc_z_gives_the_one_spelling_of_a_real_instant": Exempt(
             "format_utc_z returns any Z-shaped string unchecked, canonical or not, real or not"
-        ),
-        "tests/test_index_properties.py::test_line_erasure_covers_copies": Exempt(
-            "a line erased on one device stays indexed: the rebuild keeps another device's unerased copy"
         ),
     },
 )
