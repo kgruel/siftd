@@ -26,6 +26,11 @@ test('a file\'s depth strip: a tick at each turn that touched it, depth running 
   exactly(v, 'FilesView', 'files');
 });
 
+test('FILES says what was changed before what was only read, each by path', () => {
+  const files = [['/a', { r: 3 }], ['/b', { e: 1 }], ['/c', { r: 1 }], ['/d', { r: 9, w: 1 }]].map(([path, ops]) => ({ path, ops, turns: [0] }));
+  expect(filesOf({ files }).files.map((f) => f.path)).toEqual(['/b', '/d', '/a', '/c']);
+});
+
 const C = (id: string, over: Partial<Conversation> = {}): Conversation => ({
   id, workspace: '/h/siftd', name: 'siftd', model: 'claude-sonnet-5-5', vendor: 'anthropic', harness: 'claude_code', title: `Opening of ${id}`, ore: 'ore.clay',
   at: 0, turns: 1, tokens: 0, cost: 0.5, tags: [], parent: '', kin: '', agent: '', agentNote: '', ended: 0, branch: '', errors: 0, tools: {}, toolErrors: {}, toolTags: {}, usage: null, ...over,

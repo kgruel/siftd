@@ -450,7 +450,11 @@ conversations.
   never nought: a turn only the harness answered (`<synthetic>`), a context under 1,000 tokens,
   an unpriced turn. `SWARM 6` counts agents sent: those linked to the turn, else its spawn calls
   (`task.spawn`, Codex's `spawn_agent`, Antigravity's `invoke_subagent`), never a poll or a
-  message. The `SWARM` paper's head sums the agents alone, without the session that sent them,
+  message.
+- **The paper pressed is the one in sight.** The three stand in one box that scrolls, so a key
+  opens its paper and goes to it, and goes to one that is open but out of sight; only one in sight
+  is put away (`paper`, `reader.contract`). `FILES` has what was changed before what was only read.
+- The `SWARM` paper's head sums the agents alone, without the session that sent them,
   and counts those with no price.
 - **The axis is turns, not time**, so a night away is drawn as a break: where the next turn
   began 45 minutes or more after the last ended (`AWAY_MS`), with a name, `AWAY 3H`, that `[`

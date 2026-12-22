@@ -138,15 +138,24 @@ component Reader
   state sheet = false
   state sheetH = 0
   derive sheeted = wide and xrayOpen and papers != "" and sheet
+  // The paper pressed is the one in sight: opened, or standing out of sight among the others, it is gone to. One in
+  // sight is put away.
   action paper(p: string)
     let open = papers == "" ? [] : papers.split(",")
-    if open.includes(p)
-      if open.length == 1
-        sheet = false
-    else
+    if not open.includes(p)
       if not sheet
         sheet = frame("reader-flow").y < frame("reader-scroll").y + 17
-    togglePaper(p)
+      togglePaper(p)
+      scrollIntoView(`paper-at-${p}`)
+    else
+      let box = frame("papers-box")
+      let own = frame(`paper-at-${p}`)
+      if own.y > box.y + box.height - 40 or own.y + own.height < box.y + 40
+        scrollIntoView(`paper-at-${p}`)
+      else
+        if open.length == 1
+          sheet = false
+        togglePaper(p)
   action sheetFit(w: number, h: number)
     sheetH = ceil(h) + 39
   state landed = ""
@@ -269,7 +278,7 @@ component Reader
                 row position="absolute" top=10 right=16 height=24 gap=4 align-items="center" padding="0 0 0 10px" border-left="1px solid var(--line)"
                   role="group" aria-label="The bore's papers" testId="papers"
                   for p in ["files", "related", "swarm"] key=p
-                    PaperKey(name=`paper-${p}`, said=`${p}: ${paperCount(p, files, related, swarm)}. ${passes(papers, p) ? "Put it away." : "Open it."}`, tid=`paper-${p}`, open=passes(papers, p),
+                    PaperKey(name=`paper-${p}`, said=`${p}: ${paperCount(p, files, related, swarm)}. ${passes(papers, p) ? "Open: go to it, or put it away." : "Open it."}`, tid=`paper-${p}`, open=passes(papers, p),
                       off=paperOff(p, files, related, swarm), still=still, press=paper(p))
                       text p
                       view flex="none" width=monoBox(paperCount(p, files, related, swarm), 11)
@@ -287,7 +296,7 @@ component Reader
                             text grouped(l.count) class=Fact font-size=11 letter-spacing=0 text-transform="none" line-height="14px" color=(l.on ? "key.on.ink" : "ink.soft")
             column flex=1 min-width=0 min-height=0 position="relative"
               if wide and xrayOpen and papers != ""
-                scroll flex="none" position=(sheet ? "absolute" : "relative") top=(sheet ? 1 : 0) left=0 right=0 z-index=1 max-height="min(60vh, 60%)"
+                scroll id="papers-box" flex="none" position=(sheet ? "absolute" : "relative") top=(sheet ? 1 : 0) left=0 right=0 z-index=1 max-height="min(60vh, 60%)"
                   box-sizing="border-box" padding="18px 24px 20px 24px" background-color="raised" overscroll-behavior="contain"
                   border-top=(sheet ? "none" : "1px solid var(--line)") border-bottom=(sheet ? "1px solid var(--line.strong)" : "none")
                   tabindex=0 outline="none" role="region" aria-label="The bore's papers" resize=sheetFit testId=(sheet ? "paper-sheet" : "papers-inline")

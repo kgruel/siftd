@@ -116,7 +116,7 @@ test('a paper opened out of sight is a sheet under the head (X11): over the tran
   expect(lineOf(reader, 'column gap=36 opacity=(loading ? 0.45 : 1)')).toContain('id="reader-flow"');
   expect(reader.match(/Papers\(papers=papers/g)?.length).toBe(1);
   const box = reader.slice(reader.indexOf('if wide and xrayOpen and papers != ""\n'), reader.indexOf('scroll id="reader-scroll"'));
-  expect(box).toContain('scroll flex="none" position=(sheet ? "absolute" : "relative") top=(sheet ? 1 : 0) left=0 right=0 z-index=1 max-height="min(60vh, 60%)"');
+  expect(box).toContain('scroll id="papers-box" flex="none" position=(sheet ? "absolute" : "relative") top=(sheet ? 1 : 0) left=0 right=0 z-index=1 max-height="min(60vh, 60%)"');
   expect(box).toContain('background-color="raised" overscroll-behavior="contain"');
   expect(box).toContain('border-bottom=(sheet ? "1px solid var(--line.strong)" : "none")');
   expect(box).toContain('resize=sheetFit testId=(sheet ? "paper-sheet" : "papers-inline")');
