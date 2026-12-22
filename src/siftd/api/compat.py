@@ -61,11 +61,20 @@ DEPRECATED_INSTALLS: dict[str, SurfaceDeprecation] = {
 
 _USE_HTTP = "Run 'siftd serve' on the other machine and use its http(s):// address as the remote."
 
-# A remote registered as host:path. HTTP and local-path remotes are not deprecated.
-SSH_SYNC = SurfaceDeprecation("sync over SSH", _USE_HTTP)
+_USE_BACKUP = "'siftd db backup PATH' copies the database. To combine machines, push them to one server."
+
+# How a remote is reached (domain.sync.remote_kind). HTTP is the kind that stays.
+DEPRECATED_REMOTES: dict[str, SurfaceDeprecation] = {
+    "ssh": SurfaceDeprecation("sync over SSH", _USE_HTTP),
+    "local": SurfaceDeprecation("sync to a local path", _USE_BACKUP),
+}
+
+DEPRECATED_DB_COMMANDS: dict[str, SurfaceDeprecation] = {
+    name: SurfaceDeprecation(f"'siftd db {name}'", _USE_BACKUP) for name in ("merge", "slice")
+}
 
 # `siftd db` commands that only the far end of an SSH push or pull runs, by name.
-DEPRECATED_DB_COMMANDS: dict[str, SurfaceDeprecation] = {
+SSH_FAR_END: dict[str, SurfaceDeprecation] = {
     name: SurfaceDeprecation(f"'siftd db {name}'", f"It is part of sync over SSH. {_USE_HTTP}")
     for name in ("send", "receive", "process", "sync-status")
 }

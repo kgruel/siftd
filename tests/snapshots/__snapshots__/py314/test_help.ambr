@@ -239,7 +239,9 @@
     backup          Create a consistent online backup
     restore         Restore database from a backup file
     slice           Export filtered conversations into a standalone database
+                    (deprecated, removed in 0.18.0)
     merge           Merge an external database (slice) into the main database
+                    (deprecated, removed in 0.18.0)
     receive         Receive a database from stdin and create-or-merge into the
                     local database (deprecated, removed in 0.18.0)
     process         Merge staged inbox payloads into the database (deprecated,
