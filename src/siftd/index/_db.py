@@ -144,11 +144,12 @@ def resolve_session_row(conn: sqlite3.Connection, ref_or_id: str, *, owner: str 
     own_c, own_p = owner_sql("s.id", owner)
     own_and = f" AND {own_c}" if own_c else ""
     for sql, args in (
+        # The two unique keys first: ``external_id`` alone has no index, and a session's own id must not pay its scan.
         (
-            f"SELECT s.* FROM sessions s WHERE (s.id = ? OR s.canonical_ref = ? OR s.external_id = ?){own_and} "
-            "ORDER BY s.id LIMIT 1",
-            (raw, raw, raw, *own_p),
+            f"SELECT s.* FROM sessions s WHERE (s.id = ? OR s.canonical_ref = ?){own_and} ORDER BY s.id LIMIT 1",
+            (raw, raw, *own_p),
         ),
+        (f"SELECT s.* FROM sessions s WHERE s.external_id = ?{own_and} ORDER BY s.id LIMIT 1", (raw, *own_p)),
         (
             (
                 f"SELECT s.* FROM session_aliases a JOIN sessions s ON s.id = a.session_id WHERE a.alias = ?{own_and} "
