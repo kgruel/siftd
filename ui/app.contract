@@ -1,4 +1,4 @@
-use Time, Viewport, Page, Pour, Answered, Geo, Mesh, Share, Bin, Decade, Row, List, Hint, Typed, Sieve, Lens, Brush, FieldProbe, Landings, SoundHit, Transcript, Looked, Cover, Given, Call, Reply, Account, Assay, Aim, FloorSheet, AtlasView, AtlasProbe, XRayView, FilesView, RelatedView, SwarmView, Lane, Running from "./shapes.contract"
+use Time, Viewport, Page, Pour, Answered, Geo, Mesh, Share, Bin, Decade, Row, List, Hint, Typed, Sieve, Lens, Brush, FieldProbe, Landings, SoundHit, Transcript, Looked, Cover, Given, Call, Reply, Account, Assay, Aim, AtlasView, AtlasProbe, XRayView, FilesView, RelatedView, SwarmView, Lane, Running from "./shapes.contract"
 use Stamp, Fact, Meta, Display, Key, Slab, KeyButton, KeySwitch, KeyPick, KeyOpen, KeyLink, KeyGlyph, KeyGlyphSwitch, KeyAim, KeyName, Glyph, Rivets, PanMark, plural, grouped, monoW, RowLine, RowList, rowCalled, KeyHeavy, LoupeCard from "./parts.contract"
 use Mark from "./marks.contract"
 use Reader from "./reader.contract"
@@ -175,6 +175,8 @@ component App
   derive reading = top(nav).name == "conv"
   derive weighing = top(nav).name == "assay"
   derive carding = top(nav).name == "card"
+  derive cardTheme = carding ? searchParam(top(nav), "theme") : ""
+  derive cardNames = carding and searchParam(top(nav), "names") == "1"
   derive lost = top(nav).name == "notfound"
   derive mapping = top(nav).name == "atlas"
   derive fromAtlas = reading and stack(nav).filter(e => e.name == "atlas").length > 0
@@ -226,16 +228,15 @@ component App
   state givenFor = ""
   state labelDraft = ""
   state labelNew = ""
-  state weigh = "count" persist
+  // What the assay counts by; kept under a name of its own, since `weigh` was kept with another default.
+  state countBy = "cost" persist
   state aimPlate = ""
   state aimX = -1
   state aimY = -1
   state aimX0 = -1
   state aimY0 = -1
   state aimDown = false
-  state aimHeld = ""
   state aimFocus = ""
-  state floorsOpen = ""
   state unfolded = "" persist
   state ax = -1
   state ay = -1
@@ -351,9 +352,8 @@ component App
   resource cover = cover(openId, time.utcOffset) when openId != "" as shape Cover else empty()
   mutation giving as shape Given
   resource call = callDetail(callOpen, script.matchWords, script.unanswered.includes(callOpen)) when callOpen != "" as shape Call else empty()
-  resource assay = assay(stack, live, weigh, viewport.width, time.utcOffset) with time.epochAtZero when weighing or carding as shape Assay else empty()
+  resource assay = assay(stack, live, countBy, viewport.width, time.utcOffset) with time.epochAtZero when weighing or carding as shape Assay else empty()
   resource plateAt = plateAim(aimPlate, aimX, aimY, aimX0, aimY0, aimDown, aimFocus, assay.seq) when weighing as shape Aim else empty()
-  resource floorSheets = floors(floorsOpen, stack, live, weigh, viewport.width, time.utcOffset) with time.epochAtZero when weighing and floorsOpen != "" as shape FloorSheet[] else empty()
   mutation labelled as shape Reply queue refreshes sieve, script, assay then afterLabel
   // Sign-in (lib/auth.ts): the corpus was refused for want of it, who is signed in, and the two acts.
   derive refusal = match failure(pour) { case some(f) => f.code, case none => pour.trouble }
@@ -370,7 +370,7 @@ component App
   derive resumable = (lane.known or lane.lost) and not runs
   // The bar's key: where it has its room, and what the title says of it.
   derive waitIn = viewport.width >= (account.on ? 1400 : 1100) ? "words" : wide ? "short" : viewport.width >= (account.on ? 660 : 560) ? "words" : "well"
-  derive tabTitle = `${lane.waiting > 0 ? `(${lane.waiting}) ` : ""}${lost ? "Not here · siftd" : reading and script.id == openId and script.title != "" ? `${script.title} · siftd` : reading and cover.id == openId and cover.title != "" ? `${cover.title} · siftd` : weighing ? "The assay · siftd" : mapping ? "The atlas · siftd" : carding ? "The specimen card · siftd" : "siftd"}`
+  derive tabTitle = `${lane.waiting > 0 ? `(${lane.waiting}) ` : ""}${lost ? "Not here · siftd" : reading and script.id == openId and script.title != "" ? `${script.title} · siftd` : reading and cover.id == openId and cover.title != "" ? `${cover.title} · siftd` : weighing ? "The assay · siftd" : mapping ? "The atlas · siftd" : carding ? "The assay’s card · siftd" : "siftd"}`
 
   derive still = viewport.prefersReducedMotion
   derive dark = viewport.prefersColorScheme == "dark"
@@ -1023,7 +1023,13 @@ component App
   action signOut
     send leaving = leave()
   action setWeigh(v: string)
-    weigh = v
+    countBy = v
+  action setCard(theme: string, names: bool)
+    nav = replace(nav, path("card") + `${query}${query == "" ? "?" : "&"}theme=${theme}&names=${names ? "1" : "0"}`)
+  action cardIn(theme: string)
+    setCard(theme, cardNames)
+  action copyCard
+    copyText(path("card") + `${query}${query == "" ? "?" : "&"}theme=${cardTheme}&names=${cardNames ? "1" : "0"}`)
 
   action aimMove(plate: string, e: PointerEvent)
     aimPlate = plate
@@ -1037,19 +1043,14 @@ component App
     aimPlate = plate
     aimX = e.offsetX
     aimY = e.offsetY
-    aimHeld = plateAt.key
     if plate == "days"
       aimDown = true
       aimX0 = e.offsetX
       aimY0 = e.offsetY
   action aimRelease(plate: string, e: PointerEvent)
-    if plateAt.token != "" and (plate != "flow" or plateAt.key == aimHeld)
+    if plateAt.token != ""
       toggle(plateAt.token)
-    else
-      if plate == "flow" and plateAt.pooled and plateAt.key == aimHeld
-        scrollIntoView("floors")
     aimDown = false
-    aimHeld = ""
     aimX0 = -1
     aimY0 = -1
   action aimOn(plate: string, key: string)
@@ -1057,21 +1058,6 @@ component App
     aimFocus = key
   action aimOff
     aimFocus = ""
-  action toggleFloor(name: string)
-    let open = floorsOpen == "" ? [] : floorsOpen.split("|")
-    floorsOpen = (open.includes(name) ? open.filter(n => n != name) : open.concat([name])).join("|")
-  action shutFloor
-    let open = floorsOpen == "" ? [] : floorsOpen.split("|")
-    match open.at(-1)
-      case some(name)
-        floorsOpen = open.slice(0, open.length - 1).join("|")
-        match assay.floors.filter(f => f.name == name).at(0)
-          case some(f)
-            focus(`floor-open-${f.n}`)
-          case none
-            focus("floors-head")
-      case none
-        floorsOpen = ""
 
   // Lets a layer pass, or one folded line by its key (`t3-5`), or holds it again. What is held again takes its open call
   // with it; a line that opens leaves the one open elsewhere.
@@ -1474,29 +1460,26 @@ component App
         if help
           help = false
         else
-          if weighing and floorsOpen != ""
-            shutFloor()
+          if hintAt >= 0
+            hintAt = -1
           else
-            if hintAt >= 0
-              hintAt = -1
+            if draft != ""
+              draft = ""
+              live = ""
             else
-              if draft != ""
-                draft = ""
-                live = ""
+              if tray != ""
+                shut()
               else
-                if tray != ""
-                  shut()
+                if at >= 0
+                  sel = -1
+                  focus("field")
                 else
-                  if at >= 0
-                    sel = -1
-                    focus("field")
+                  if mapping and aheld
+                    focus("atlas-ground")
                   else
-                    if mapping and aheld
-                      focus("atlas-ground")
-                    else
-                      if weighing or mapping
-                        toPan()
-                        focus("field")
+                    if weighing or mapping
+                      toPan()
+                      focus("field")
     if k == "Backspace" and typing and draft == "" and stack != ""
       liftLast()
 
@@ -1556,7 +1539,8 @@ component App
           text "Nothing at this address." class=Display font-size=24 role="heading" aria-level=1
           KeyLink(label="back to the sieve", href=path("home"), tid="back-home", current=false, still=still)
       else if carding
-        CardPage(assay=assay, kept=sieve.kept, theme=searchParam(top(nav), "theme"), names=(searchParam(top(nav), "names") == "1"), query=query, back=(path("assay") + query))
+        CardPage(assay=assay, kept=sieve.kept, waits=waits, theme=cardTheme, names=cardNames, back=(path("assay") + query), w=max(280, min(1200, viewport.width - 48)), still=still,
+          setTheme=cardIn, setNames=setCard(cardTheme, not cardNames), copyCard=copyCard)
       else
         if not wide and draft != "" and sieve.hints.length > 0
           row gap=8 align-items="center" padding="0 16px" height=36 flex="none" border-bottom="1px solid var(--line)" background-color="raised" overflow="hidden" testId="hints"
@@ -1611,9 +1595,9 @@ component App
                   if weighing
                     column position="absolute" top=geo.ribbonH bottom=0 left=0 right=0 min-width=0 padding=`0 ${geo.pad}px` background-color="page" testId="assay"
                       animation=(still ? "none" : "appear 180ms cubic-bezier(0.23, 1, 0.32, 1) both")
-                      PanTally(sieve=sieve, waits=waits, wide=true, room=room, reading=false, weighing=true, tid="pan-head")
-                      AssayPage(assay=assay, kept=sieve.kept, loading=(not current(assay)), still=still, weigh=weigh, query=query, wide=true, at=plateAt, aimPlate=aimPlate, aimX=aimX, aimY=aimY, aimX0=aimX0, aimY0=aimY0, aimDown=aimDown, aimFocus=aimFocus, sheets=floorSheets, floorsOpen=floorsOpen,
-                        pick=toggle, setWeigh=setWeigh, idle=idle, move=aimMove, leave=aimLeave, press=aimPress, release=aimRelease, aimOn=aimOn, aimOff=aimOff, toggleFloor=toggleFloor)
+                      AssayPage(assay=assay, kept=sieve.kept, waits=waits, loading=(not current(assay)), still=still, weigh=countBy, query=query, wide=true, at=plateAt, aimPlate=aimPlate, aimX=aimX, aimY=aimY, aimX0=aimX0, aimY0=aimY0, aimDown=aimDown, aimFocus=aimFocus,
+                        pick=toggle, setWeigh=setWeigh, idle=idle, move=aimMove, leave=aimLeave, press=aimPress, release=aimRelease, aimOn=aimOn, aimOff=aimOff)
+                        Nothing(worded=sieve.worded, without=sieve.without, lift=lift)
                   if mapping
                     view position="absolute" top=geo.ribbonH bottom=0 left=0 right=0 min-width=0 display="flex" background-color="page" testId="atlas"
                       animation=(still ? "none" : "appear 180ms cubic-bezier(0.23, 1, 0.32, 1) both")
@@ -1727,7 +1711,7 @@ component App
                       row height=geo.head box-sizing="border-box" align-items="center" gap=8 overflow="hidden" pointer-events="auto" testId="hints"
                         Hints(hints=sieve.hints, at=hintAt, next=nextHint, wide=true, pick=take)
                     else
-                      PanHead(sieve=sieve, waits=waits, wide=true, room=headRoom, reading=false, weighing=false, arrange=arrange, byWhen=setArrange("when"), byPlate=setArrange("plate"), byWhere=setArrange("ws"), byVia=setArrange("via"), byLab=setArrange("by"), byBest=setOrder("best"), byNewest=setOrder("newest"))
+                      PanHead(sieve=sieve, waits=waits, wide=true, room=headRoom, reading=false, arrange=arrange, byWhen=setArrange("when"), byPlate=setArrange("plate"), byWhere=setArrange("ws"), byVia=setArrange("via"), byLab=setArrange("by"), byBest=setOrder("best"), byNewest=setOrder("newest"))
                   row position="absolute" top=geo.assayY left=(geo.panX + geo.pad) right=geo.pad height=geo.assayH align-items="center" gap=28 overflow="hidden" testId="assay-strip"
                     if sieve.kept > 0
                       ShareLine(label="via", shares=sieve.via, shown=sieve.viaShown, more=sieve.viaMore, bar=sieve.shareBar, still=still, pick=toggle)
@@ -1838,9 +1822,9 @@ component App
                   if weighing or sieve.trayOf != ""
                     scroll flex=1 min-height=0 padding="0 16px 48px" role="region" aria-label=(weighing ? "The assay" : "Kept conversations") testId="list"
                       if weighing
-                        PanTally(sieve=sieve, waits=waits, wide=false, room=2, reading=false, weighing=true, tid="pan-head")
-                        AssayPage(assay=assay, kept=sieve.kept, loading=(not current(assay)), still=still, weigh=weigh, query=query, wide=false, at=plateAt, aimPlate=aimPlate, aimX=aimX, aimY=aimY, aimX0=aimX0, aimY0=aimY0, aimDown=aimDown, aimFocus=aimFocus, sheets=floorSheets, floorsOpen=floorsOpen,
-                          pick=toggle, setWeigh=setWeigh, idle=idle, move=aimMove, leave=aimLeave, press=aimPress, release=aimRelease, aimOn=aimOn, aimOff=aimOff, toggleFloor=toggleFloor)
+                        AssayPage(assay=assay, kept=sieve.kept, waits=waits, loading=(not current(assay)), still=still, weigh=countBy, query=query, wide=false, at=plateAt, aimPlate=aimPlate, aimX=aimX, aimY=aimY, aimX0=aimX0, aimY0=aimY0, aimDown=aimDown, aimFocus=aimFocus,
+                          pick=toggle, setWeigh=setWeigh, idle=idle, move=aimMove, leave=aimLeave, press=aimPress, release=aimRelease, aimOn=aimOn, aimOff=aimOff)
+                          Nothing(worded=sieve.worded, without=sieve.without, lift=lift)
                       else
                         if sieve.trayOf != ""
                           column testId="tray" role="region" aria-labelledby="tray-title"
@@ -1855,7 +1839,7 @@ component App
                   else
                     scroll id="list" flex=1 min-height=0 padding="0 16px 48px" role="region" aria-label="Kept conversations" testId="list" scroll=scrolled scrollTop=panAt
                       view id="list-head" height=0 aria-hidden=true
-                      PanTally(sieve=sieve, waits=waits, wide=false, room=2, reading=false, weighing=false, tid="pan-head")
+                      PanTally(sieve=sieve, waits=waits, wide=false, room=2, reading=false, tid="pan-head")
                       OrderKeys(order=sieve.order, still=still, best=setOrder("best"), newest=setOrder("newest"))
                       if bare
                         Lines(row=91, h=(geo.height - geo.stripH - laneH - 220))
@@ -2118,7 +2102,6 @@ component PanHead
     wide: bool
     room: number
     reading: bool
-    weighing: bool
     arrange: string
     byWhen: action
     byPlate: action
@@ -2132,7 +2115,7 @@ component PanHead
   view
     row height=40 box-sizing="border-box" align-items="center" gap=18 flex="none" pointer-events="auto" testId="pan-head"
       view display="flex" flex=1 min-width=0
-        PanTally(sieve=sieve, waits=waits, wide=wide, room=room, reading=reading, weighing=weighing, tid="pan-tally")
+        PanTally(sieve=sieve, waits=waits, wide=wide, room=room, reading=reading, tid="pan-tally")
       if not reading
         OrderKeys(order=sieve.order, still=still, best=byBest, newest=byNewest)
       if arrange != "" and not reading
@@ -2163,26 +2146,25 @@ component PanTally
     wide: bool
     room: number
     reading: bool
-    weighing: bool
     tid: string
   view
     row height=(wide ? 40 : "auto") box-sizing="border-box" align-items=(wide ? "center" : "flex-start") padding=(wide ? "0" : "14px 0 12px") gap=18 flex="none" width="100%" min-width=0 pointer-events="auto" testId=tid
       view display="flex" flex-direction=(wide ? "row" : "column") align-items=(wide ? "baseline" : "flex-start") gap=(wide ? 14 : 3) flex=1 min-width=0 overflow="hidden"
-        text (weighing ? "the assay of the pan" : "in the pan") class=Stamp color="kept.ink" white-space="nowrap" flex="none" testId="listing"
+        text "in the pan" class=Stamp color="kept.ink" white-space="nowrap" flex="none" testId="listing"
         row align-items="baseline" column-gap=14 row-gap=2 class=Fact white-space="nowrap" overflow="hidden" flex-wrap=(wide ? "nowrap" : "wrap") min-height=(wide ? 0 : 35)
           if waits != "" and sieve.kept == 0
             Waits(word=waits, tid="pouring")
           else
             text plural(sieve.kept, "conversation", "conversations") color="ink" font-size=13 font-weight=500 role="heading" aria-level=(reading ? 2 : 1) id="tally" tabindex=-1 outline="none" testId="tally"
-              aria-label=(weighing ? `The assay of ${plural(sieve.kept, "conversation", "conversations")}` : `${plural(sieve.kept, "conversation", "conversations")} in the pan`)
-            if not reading and not weighing and sieve.kept > 0 and sieve.threads != sieve.kept and room >= -1
+              aria-label=`${plural(sieve.kept, "conversation", "conversations")} in the pan`
+            if not reading and sieve.kept > 0 and sieve.threads != sieve.kept and room >= -1
               text `· ${plural(sieve.threads, "thread", "threads")}` testId="threads"
-            if not reading and not weighing and sieve.kept > 0 and room >= 0
+            if not reading and sieve.kept > 0 and room >= 0
               text `${sieve.tallyTokens} tokens`
               text sieve.tallyCost
               if room >= 1
                 text plural(sieve.tallyWorkspaces, "workspace", "workspaces")
-            if not reading and (room >= 2 or weighing)
+            if not reading and room >= 2
               text sieve.span color="ink.mute"
 
 component ShareLine

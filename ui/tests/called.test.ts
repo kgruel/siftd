@@ -3,7 +3,7 @@
 // enumerated, so a new one that names either belongs here.
 import { afterEach, expect, test } from 'bun:test';
 import type { Result } from '../app.contract.d.ts';
-import { assayOf, detailOfAll } from '../lib/assay';
+import { assayOf } from '../lib/assay';
 import { atlasLens } from '../lib/atlas/sources';
 import { exemplarTitle } from '../lib/atlas/place';
 import { latestAtlas, seedAtlas, toAtlas } from '../lib/atlas/data';
@@ -148,33 +148,24 @@ test.each(FOLDERS)('%s is called %s', (folder, name, project, found) => {
 const sieve = (over: { stack?: string; draft?: string; tray?: string; arrange?: string } = {}) =>
   sift([over.stack ?? '', over.draft ?? '', over.tray ?? '', over.arrange ?? 'when', '', '', 1440, 900, 0, '', '', 0, 0, 0, AT] as never, none, none) as Result<'sift'>;
 
-test("a project's conversations are counted alike by its stratum, its floor, its suggestion and the mesh they stand", () => {
+test("a project's conversations are counted alike by its stratum, its line on the assay, its suggestion and the mesh they stand", () => {
   const all = FOLDERS.flatMap(([folder], i) => Array.from({ length: 1 + (i % 3) }, (_, k) => conv({ id: `f${i}.${k}`, at: AT - i * 1000 - k, workspace: folder, name: baseName(folder) })));
   seedCorpus(all);
   const count = new Map<string, number>();
   for (const c of all) count.set(c.name, (count.get(c.name) ?? 0) + 1);
   const said = [...count].sort(([a], [b]) => (a < b ? -1 : 1)), sorted = (rows: [string, number][]) => rows.sort(([a], [b]) => (a < b ? -1 : 1));
-  const strata = sieve({ arrange: 'ws' }), assay = assayOf(all, all, { stack: '', weigh: 'count', epoch: AT, offset: 0, width: 1440, stats: { counts: { workspaces: 99 } }, economy: null, tags: null } as never);
+  const strata = sieve({ arrange: 'ws' }), assay = assayOf(all, { stack: '', weigh: 'count', epoch: AT, offset: 0, width: 1440 });
   expect(sorted(strata.bins.map((b) => [b.label, b.total]))).toEqual(said);
-  expect(sorted(assay.floors.map((f) => [f.name, Number.parseInt(f.count, 10)]))).toEqual(said);
+  expect(sorted(assay.projects.map((p) => [p.name, Number(p.count)]))).toEqual(said);
   // With nothing after it the prefix offers projects, never a worktree by its own name.
   expect(sorted(hintsFor('in:', all).map((h) => [h.value, h.count]))).toEqual(said);
   for (const [name, n] of said) expect([name, sieve({ stack: `ws:${name}` }).kept]).toEqual([name, n]);
-  // How many projects: the pan's tally, the certificate and the archive's own line. Nobody knows where the last one ran.
+  // How many projects: the pan's tally. Nobody knows where the last one ran.
   const projects = new Set(FOLDERS.map(([, , project]) => project).filter((p) => p !== '')).size;
   expect(strata.tallyWorkspaces).toBe(projects);
-  for (const part of [assay.certificate, assay.archive]) expect(part.find((f) => f.label === 'workspaces')!.value).toBe(String(projects));
 });
 
-test("a floor of several folders shows what siftd holds of them all; a place most of whose folder is a worktree is its project's", () => {
-  const main = { git_remote: null, model_mix: [{ name: 'opus', conversations: 2, input_tokens: 5, output_tokens: 1, cost: 1.5 }, { name: 'local', conversations: 1, input_tokens: 1, output_tokens: 0, cost: null }], tags: [{ name: 'review', count: 2 }] };
-  const tree = { git_remote: 'git@host:siftd', model_mix: [{ name: 'astra', conversations: 9, input_tokens: 90, output_tokens: 1, cost: 2 }, { name: 'opus', conversations: 3, input_tokens: 5, output_tokens: 1, cost: 0.5 }], tags: [{ name: 'review', count: 1 }, { name: 'kept', count: 5 }] };
-  expect(detailOfAll([])).toBeNull();
-  expect(detailOfAll([main])).toBe(main);
-  expect(detailOfAll([main, tree])).toEqual({
-    git_remote: 'git@host:siftd', tags: [{ name: 'kept', count: 5 }, { name: 'review', count: 3 }],
-    model_mix: [{ name: 'astra', conversations: 9, input_tokens: 90, output_tokens: 1, cost: 2 }, { name: 'opus', conversations: 5, input_tokens: 10, output_tokens: 2, cost: 2 }, { name: 'local', conversations: 1, input_tokens: 1, output_tokens: 0, cost: null }],
-  });
+test("a place most of whose folder is a worktree is its project's", () => {
   const wire = structuredClone(ATLAS_WIRE) as { clusters: { name: string; workspace: { name: string; path: string } }[] };
   Object.assign(wire.clusters[0]!, { name: 'agent-a6 / mend the lock', workspace: { name: 'agent-a6', path: '/home/ada/code/siftd/.claude/worktrees/agent-a6', share: 0.7 } });
   expect(toAtlas(wire, 1).clusters[0]).toMatchObject({ name: 'siftd / mend the lock', workspace: { name: 'siftd' } });

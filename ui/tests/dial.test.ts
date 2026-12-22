@@ -63,7 +63,6 @@ test('an even count takes the middle of the two, and nothing gives null', () => 
   expect(none.rises).toBeNull();
   expect(none.sets).toBeNull();
   expect(none.busiest).toBeNull();
-  expect(none.centre).toBeNull();
   expect(none.nightShare).toBe(0);
   expect(none.sentence).toBe('No hours to read.');
 });
@@ -74,14 +73,7 @@ test('busiest hour and night share', () => {
   const edge = dialOf([r(at(11, 16, 20, 59)), r(at(11, 16, 21)), r(at(11, 17, 3, 59)), r(at(11, 17, 4), 'a', 5)], 0);
   expect(edge.nightShare).toBe(0.25);
   expect(dial.facts.busiest).toBe('09:00');
-  expect(dial.sentence).toBe('Work begins around 09:00 and ends around 20:00; busiest at 09:00; 20% started after 21:00 or before 04:00.');
-});
-
-test('the circular mean wraps midnight', () => {
-  const d = dialOf([r(at(11, 16, 23)), r(at(11, 17, 1))], 0);
-  expect(d.centre!.label).toBe('00:00');
-  expect(dialOf([r(at(11, 16, 10)), r(at(11, 17, 14))], 0).centre!.label).toBe('12:00');
-  expect(dialOf([r(at(11, 16, 0)), r(at(11, 16, 12))], 0).centre).toBeNull();
+  expect(dial.sentence).toBe('A typical day’s first conversation starts around 09:00 and its last around 20:00; busiest at 09:00; 20% after 21:00 or before 04:00.');
 });
 
 test('the rim is a stack by lab, as fractions of the tallest hour', () => {

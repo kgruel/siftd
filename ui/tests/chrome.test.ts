@@ -229,7 +229,7 @@ group('the list\'s edges', () => {
   test('"Nothing got through." is the empty pan beside Syne wherever the list is empty, one construction', () => {
     const nothing = [...app.matchAll(/testId="nothing"\n(?:[^\n]*\n){4}/g)].map((m) => m[0].replace(/^ +/gm, ''));
     expect(nothing.length).toBe(1);
-    expect(app.match(/^\s+Nothing\(/gm)?.length).toBe(3);
+    expect(app.match(/^\s+Nothing\(/gm)?.length).toBe(5);
     expect(nothing[0]).toContain('PanMark(size=32, state="empty")');
     expect(nothing[0]).toContain('text "Nothing got through." class=Display');
   });

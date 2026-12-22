@@ -1,5 +1,5 @@
 import type { Frame } from '../../app.contract.d.ts';
-import { mixDays, NUMERAL, type Days, type Dot } from '../days';
+import { BAND_GUTTER, mixDays, NUMERAL, type Days, type Dot } from '../days';
 import { HOUR_ANGLE, hitDial, mixDial, type Dial, type DialGeometry } from '../dial';
 import { Morph } from './ease';
 import { mono, stampText, type C2 } from './ink';
@@ -26,8 +26,8 @@ function disc(c: C2, x: number, y: number, r: number) {
 
 const PAGE_TICK_X = 33;
 
-export function drawDays(c: C2, p: Palette, d: DaysDraw, f: Frame): void {
-  c.clearRect(0, 0, f.width, f.height);
+export function drawDays(c: C2, p: Palette, d: DaysDraw, f: Frame, clear = true): void {
+  if (clear) c.clearRect(0, 0, f.width, f.height);
   const { days } = d;
   const run = d.from !== '' && d.to !== '';
   const [lo, hi] = d.from <= d.to ? [d.from, d.to] : [d.to, d.from];
@@ -48,8 +48,21 @@ export function drawDays(c: C2, p: Palette, d: DaysDraw, f: Frame): void {
     c.fillStyle = p.inkFaint;
     for (const dot of days.dots) c.fillText(String(dot.dom), dot.x - cell + NUMERAL.x, dot.y - cell + NUMERAL.baseline);
   }
+  if (!page) weekdayInitials(c, p, days);
   weekTicks(c, p, days);
   for (const dot of days.dots) drawDot(c, p, dot, d, days);
+}
+
+/** The weekdays beside each band's rows; pressed, they are the keys by the dial. */
+function weekdayInitials(c: C2, p: Palette, days: Days): void {
+  c.font = mono(10);
+  c.textAlign = 'left';
+  c.textBaseline = 'middle';
+  c.fillStyle = p.inkMute;
+  for (const b of days.bands) {
+    const top = days.dots.find((d) => d.day >= b.from && d.row === 0)!.y;
+    for (let row = 0; row < 7; row++) c.fillText('MTWTFSS'[row]!, BAND_GUTTER - 18, top + row * days.pitch + 0.5);
+  }
 }
 
 /**
@@ -239,7 +252,7 @@ export function drawDial(c: C2, p: Palette, d: DialDraw, f: Frame, clear = true)
     }
     c.stroke();
     c.restore();
-    c.font = mono(Math.max(8.5, 9.5 * k));
+    c.font = mono(Math.max(10, 11 * k));
     c.fillStyle = p.inkSoft;
     c.textAlign = 'center';
     c.textBaseline = 'middle';

@@ -116,11 +116,10 @@ export function fillKind(c: C2, p: Palette, hatch: Hatch, x: number, y: number, 
       c.strokeRect(x + 0.5, y + 0.5, Math.max(0, w - 1), Math.max(0, h - 1));
       c.setLineDash([]);
       break;
-    case 'kept':
-      c.fillStyle = p.keptWash; c.fillRect(x, y, w, h);
-      clipRect(c, x, y, w, h);
-      c.strokeStyle = alpha(p.kept, p.dark ? 0.75 : 0.62); c.lineWidth = width;
-      lines(c, x, y, w, h, 1, pitch + 0.4);
+    case 'saved':
+      c.strokeStyle = p.inkMute; c.lineWidth = 1; c.setLineDash([3, 2.5]);
+      c.strokeRect(x + 0.5, y + 0.5, Math.max(0, w - 1), Math.max(0, h - 1));
+      c.setLineDash([]);
       break;
   }
   c.restore();

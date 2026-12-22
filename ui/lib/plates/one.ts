@@ -1,6 +1,6 @@
 import type { Frame } from '../../app.contract.d.ts';
 import { KIND_HATCH, ledger, type Economy, type Hatch, type KindKey, type Rule } from '../economy';
-import { compact, dollars } from '../format';
+import { stampWidth } from '../type';
 import { Morph } from './ease';
 import { fillKind, haloText, mono, raggedEdge, sectionLines, stampText, type C2 } from './ink';
 import { alpha, type Palette } from './palette';
@@ -22,27 +22,23 @@ export interface OneGeo {
   bottomStub: Span;
   topReason: Span;
   bottomReason: Span;
-  /** Basis-free: paid, what caching kept, the tick at full price. */
+  /** Basis-free: the cost, what caching saved, the tick at full price. */
   rule: Rule;
-  priced: boolean;
-  /** Figures for the plate's own labels (set once; they are not interpolated). */
-  paid: number | null;
-  kept: number | null;
-  full: number | null;
-  unpricedShare: number;
 }
 
-export const ONE_H = 200;
-const LABEL_Y = 12;
-const TOP_Y = 20;
+/** Above, the sum the page says in words: the cost and what caching saved, end to end. Below, the tokens against their cost. */
+const RULE_Y = 3;
+const RULE_H = 18;
+const RULE_NAME_Y = 36;
+const LABEL_Y = 70;
+const TOP_Y = 78;
 const TOP_H = 24;
-const BOTTOM_Y = 94;
-const BOTTOM_H = 14;
-const BOTTOM_NAME_Y = 140;
-const RULE_LABEL_Y = 162;
-const RULE_Y = 169;
-const RULE_H = 10;
-const RULE_TEXT_Y = 195;
+const BOTTOM_Y = 150;
+const BOTTOM_H = 16;
+const BOTTOM_NAME_Y = 200;
+export const ONE_H = 202;
+/** The least a figure is set in. */
+const FIGURE_PX = 11;
 
 /** The plate's geometry for a bar `width` px long, stood on `basis`. */
 export function oneGeo(e: Economy, width: number, basis: string): OneGeo {
@@ -73,11 +69,6 @@ export function oneGeo(e: Economy, width: number, basis: string): OneGeo {
     topReason: tokensUp ? tokenReason : dollarReason,
     bottomReason: tokensUp ? dollarReason : tokenReason,
     rule: L.rule,
-    priced: e.paid !== null,
-    paid: e.paid,
-    kept: e.dividend,
-    full: e.full,
-    unpricedShare: e.tokens > 0 ? e.unpriced.tokens / e.tokens : 0,
   };
 }
 
@@ -109,7 +100,7 @@ export function mixOne(a: OneGeo, b: OneGeo, t: number): OneGeo {
 }
 
 const LABELS: Record<KindKey, string> = {
-  cacheRead: 'cache read', uncached: 'uncached', write5m: 'write 5m', write1h: 'write 1h', writeOther: 'write, tier unrecorded', output: 'output',
+  cacheRead: 'cache read', uncached: 'uncached', write5m: 'write 5m', write1h: 'write 1h', writeOther: 'write', output: 'output',
 };
 
 const pct = (s: number) => (s > 0 && s < 0.001 ? '<0.1%' : `${(s * 100).toFixed(s >= 0.1 ? 0 : 1)}%`);
@@ -135,16 +126,9 @@ function bar(c: C2, p: Palette, segs: Seg[], reason: Span, stub: Span, y: number
     fillKind(c, p, 'dashed', stub.x, y, stub.w, h);
     raggedEdge(c, p, stub.x + stub.w, y, h);
   }
-  c.save();
-  c.font = mono(12);
-  c.textBaseline = 'middle';
-  c.textAlign = 'left';
-  c.fillStyle = p.inkMute;
-  c.fillText('–', stub.x + stub.w + 6, y + h / 2 + 0.5);
-  c.restore();
   if (labels <= 0) return;
   c.save();
-  c.font = mono(10);
+  c.font = mono(FIGURE_PX);
   for (const s of segs) {
     const room = s.w - (below ? 10 : 14);
     const text = `${LABELS[s.key]} ${pct(s.share)}`;
@@ -159,7 +143,7 @@ function bar(c: C2, p: Palette, segs: Seg[], reason: Span, stub: Span, y: number
       c.fillStyle = ink;
       c.fillText(text, s.x + 1, y + h + 13);
     } else {
-      haloText(c, p, text, s.x + 7, y + h / 2, p.inkSoft, mono(10), 'left', a);
+      haloText(c, p, text, s.x + 7, y + h / 2, p.inkSoft, mono(FIGURE_PX), 'left', a);
     }
   }
   c.restore();
@@ -197,7 +181,7 @@ export function drawOne(c: C2, p: Palette, g: OneGeo, f: Frame, labels: number):
   bar(c, p, g.top, g.topReason, g.topStub, TOP_Y, TOP_H, labels, false);
   bar(c, p, g.bottom, g.bottomReason, g.bottomStub, BOTTOM_Y, BOTTOM_H, labels, true);
 
-  const name = (up: boolean) => (up ? 'dollars, priced conversations only' : 'tokens, every conversation');
+  const name = (up: boolean) => (up ? 'cost, of what has a price' : 'tokens, all of them');
   const fade = (text: string, x: number, y: number, a: number) => {
     if (a <= 0.01) return;
     c.save();
@@ -212,59 +196,14 @@ export function drawOne(c: C2, p: Palette, g: OneGeo, f: Frame, labels: number):
   fade(name(false), 0, BOTTOM_NAME_Y, into);
 
   const r = g.rule;
-  stampText(c, 'the dividend, on the full-price scale', 0, RULE_LABEL_Y, p.inkMute);
-  if (!r.present) {
-    c.save();
-    c.font = mono(11);
-    c.fillStyle = p.inkMute;
-    c.fillText('– no known price for anything here: no dollars to weigh', 0, RULE_Y + 9);
-    c.restore();
-    return;
-  }
+  if (!r.present) return;
   for (const s of r.paid) fillKind(c, p, s.hatch, s.x, RULE_Y, s.w, RULE_H);
   if (r.paidWidth > 0.5) sectionLines(c, p, [], 0, r.paidWidth, RULE_Y, RULE_H);
-  if (r.kept.w > 0) {
-    fillKind(c, p, 'kept', r.kept.x, RULE_Y, r.kept.w, RULE_H);
-    c.strokeStyle = alpha(p.kept, p.dark ? 0.9 : 0.55);
-    c.lineWidth = 1;
-    c.strokeRect(r.kept.x + 0.5, RULE_Y + 0.5, Math.max(0, r.kept.w - 1), RULE_H - 1);
-  }
-  if (r.negative && r.over.w > 0) {
-    fillKind(c, p, 'cross', r.over.x, RULE_Y - 3, r.over.w, 3);
-  }
-  c.save();
-  c.strokeStyle = p.ink;
-  c.lineWidth = 1;
-  c.setLineDash([2, 2]);
-  c.beginPath();
-  const tx = Math.round(Math.min(g.width - 0.5, r.tick)) + 0.5;
-  c.moveTo(tx - 1, RULE_Y - 6);
-  c.lineTo(tx - 1, RULE_Y + RULE_H + 6);
-  c.stroke();
-  c.setLineDash([]);
-  c.font = mono(10.5);
-  c.textBaseline = 'alphabetic';
-  c.fillStyle = p.inkSoft;
-  c.textAlign = 'left';
-  if (g.paid !== null) c.fillText(`paid ${dollars(g.paid)}`, 0, RULE_TEXT_Y);
-  c.textAlign = 'right';
-  if (g.full !== null) c.fillText(`${dollars(g.full)} at full price`, tx - 1, RULE_TEXT_Y);
-  if (g.kept !== null && r.kept.w > 140 && g.width >= 600) {
-    c.textAlign = 'center';
-    c.fillStyle = p.keptInk;
-    c.font = mono(10.5, 500);
-    c.fillText(`caching kept ${dollars(g.kept)}`, r.kept.x + r.kept.w / 2, RULE_TEXT_Y);
-  } else if (g.kept !== null && g.kept < 0) {
-    c.textAlign = 'center';
-    c.fillStyle = p.inkSoft;
-    c.fillText(`caching cost ${dollars(-g.kept)} more than it saved`, g.width / 2, RULE_TEXT_Y);
-  }
-  c.restore();
+  if (r.kept.w > 0) fillKind(c, p, 'saved', r.kept.x, RULE_Y, r.kept.w, RULE_H);
+  if (r.negative && r.over.w > 0) fillKind(c, p, 'cross', r.over.x, RULE_Y - 3, r.over.w, 3);
+  stampText(c, 'cost', 0, RULE_NAME_Y, p.inkMute);
+  if (r.kept.w > 0) stampText(c, 'saved by caching', Math.min(Math.max(r.kept.x, stampWidth('cost') + 14), g.width - stampWidth('saved by caching')), RULE_NAME_Y, p.inkMute);
 }
 
 /** One morph per Plate I canvas (there is one on the page). */
 export const oneMorph = new Morph<OneGeo>(mixOne);
-
-/** For a sentence or the card: "6.38B tokens" or "$2,938". */
-export const measured = (basis: string, tokens: number, cost: number | null) =>
-  basis === 'cost' ? (cost === null ? '–' : dollars(cost)) : `${compact(tokens)} tokens`;

@@ -608,28 +608,39 @@ shape Account
   who: string
 
 
-shape Line
-  token: string
-  mark: string
-  name: string
-  count: number
-  share: number
-  tokens: string
-  cost: string
-  ore: string
-  on: bool
-
-shape Fact
-  label: string
-  value: string
-
+// A figure and what it is; `token` is the filter it stands for, '' for none (in the sum of what caching
+// saved, the sign before it).
 shape Figure
   label: string
   value: string
   token: string
+
+// One line of a list on the assay: a project, a model, a harness, a label, a lab.
+shape Named
+  key: string
+  name: string
+  // The whole of it, on hover: a project's folder, a model's lab.
+  title: string
+  // The filter it stands for, and what a screen reader is told of it.
+  token: string
+  said: string
+  // Its own mark (a project's is its model's lab), and a project's harnesses.
   mark: string
-  // The number of the note that qualifies it, '' for none.
-  note: string
+  marks: string[]
+  ore: string
+  // Of what the page counts by: its length beside the longest (0 to 1), and its part of the whole.
+  share: number
+  of: string
+  // `–` when none of it has a known price.
+  cost: string
+  tokens: string
+  count: string
+  // How much of its tool calls failed.
+  failed: string
+  // A project over the span: 0 to 4 for each part of it; and the model with the most of it.
+  dots: number[]
+  with: string
+  withToken: string
 
 shape KindRow
   key: string
@@ -640,26 +651,9 @@ shape KindRow
   dollars: string
   dollarShare: string
 
-shape FlowItem
-  key: string
-  label: string
-  token: string
-  mark: string
-  ore: string
-  value: string
-  share: string
-  said: string
-  pooled: bool
-
-shape FlowStage
-  stage: string
-  title: string
-  items: FlowItem[]
-
 shape Aim
   key: string
   token: string
-  pooled: bool
   caption: string
 
 shape Spot
@@ -681,138 +675,87 @@ shape WeekRow
 shape ToolRow
   name: string
   token: string
+  // The filter for its failures, '' when it has none.
   failToken: string
   calls: string
   failed: string
   rate: string
-  conv: string
+  // The rate, 0 to 1 of the scale the rows share (`Assay.usual` is on it too).
   share: number
-  failShare: number
+  // Over twice the usual rate: how far over, and the model most of its failures were with.
   loud: bool
+  over: string
+  most: string
+  mostToken: string
 
-shape ToolNote
-  tool: string
+shape ShellRow
+  label: string
   token: string
-  failed: string
-  conv: string
-  model: string
-  modelToken: string
-  rate: string
-
-shape FloorRow
-  n: string
-  name: string
-  path: string
-  token: string
-  marks: string[]
-  ore: string
-  count: string
-  cost: string
-  cache: string
-  fail: string
-  dots: number[]
-
-shape FloorSheet
-  ready: bool
-  name: string
-  path: string
-  sentence: string
-  remote: string
-  days: number[]
-  models: Figure[]
-  tools: Figure[]
-  labels: Figure[]
-  swarm: number
-  swarmH: number
-  swarmNote: string
-
-shape LabelRow
-  name: string
-  token: string
-  count: string
-  weeks: number[]
-
-shape LegendMark
-  mark: string
-  ore: string
-  count: string
+  value: string
+  share: number
 
 shape Assay
   ready: bool
   seq: number
+  // What the page counts by (`cost`, `tokens` or `count`): what was asked for, or the next that is recorded.
   weigh: string
-  // The masthead.
-  title: string
-  number: string
-  weighed: string
+  // How many conversations it counts: the kept, less what is set aside.
+  count: number
   span: string
-  issued: string
-  // The hero, as the card sets it: "Caching kept", the dividend, one line of figures;
-  // and the sentence it stands for, read and not shown.
-  heroLabel: string
-  heroFigure: string
-  heroLine: string
-  heroSaid: string
-  // The part of heroLine that is the cache share (set in moss), '' when the line has none.
-  heroCache: string
-  // The hero's four stamped cells: conversations, tokens, days worked, failed calls (a mesh).
-  tiles: Figure[]
-  // The certificate's hallmark in its foot (the card's own punches), in px: its rows as wide as the
-  // slab holds (lib/plates/card.ts `hallmarkLayout`).
-  hallmarkW: number
-  hallmarkH: number
-  // Beside it (under it on a narrow window), the card's legends: the services, then the labs, each a mark
-  // (in ink, or its lab's ore) and its count, as many as the row holds whole; and what the dollars cover.
-  legendVia: LegendMark[]
-  legendBy: LegendMark[]
-  legendPriced: string
-  // The page's measures, in px: a slab's text in a body column and a margin beside it (twoCols),
-  // or one column; `crop` is how far a plate's figure stands inside its canvas (its crop marks' room).
-  bodyW: number
-  marginW: number
+  // In px: a section's width, and how far a figure stands inside its canvas (its corner marks' room).
   fullW: number
-  twoCols: bool
   crop: number
-  // Plate I, the token ledger: its canvas.
-  oneW: number
-  oneH: number
-  oneCaption: string
-  kinds: KindRow[]
-  certificate: Figure[]
-  // Plate II, the course of the weight.
-  flowW: number
-  flowH: number
-  vertical: bool
-  flowCaption: string
-  flowNote: string
-  stages: FlowStage[]
-  // Plate III, the days.
-  daysForm: string
+  // 1. What it cost: the total and what it is of, why it is not the cost ('' when it is what was asked for),
+  // what caching saved, how much has a known price; the other totals; and what is set aside, by its tags.
+  title: string
+  figure: string
+  unit: string
+  why: string
+  saved: string
+  coverage: string
+  beside: Figure[]
+  asideSaid: string
+  aside: Figure[]
+  // 2. When: how the calendar, the dial and its keys lie together (`whenFormOf`, lib/assay.ts), the calendar, the dial,
+  // and the labs, which name the colours.
+  whenForm: string
   daysW: number
   daysH: number
   daysSentence: string
+  // Whether the calendar has a day no lab holds two thirds of, and one with no known price (a dashed ring).
+  mixed: bool
+  hollow: bool
   daySpots: Spot[]
   weeks: WeekRow[]
-  // Plate IV, the hours.
+  labs: Named[]
   dialSize: number
   dialSentence: string
-  dialFacts: Figure[]
+  whenFacts: Figure[]
   hours: Spot[]
   weekdays: Spot[]
-  // Table V, the tools and where they failed.
-  callsTotal: string
-  failedTotal: string
+  // 3. On what.
+  projects: Named[]
+  models: Named[]
+  harnesses: Named[]
+  labels: Named[]
+  costliestTitle: string
+  costliest: Row[]
+  // 4. What failed: `usual` is where the rate of all calls stands on the tools' scale.
+  calls: string
+  failed: string
   failRate: string
+  usual: number
   tools: ToolRow[]
-  shells: ToolRow[]
-  toolNotes: ToolNote[]
-  // Section VI, the floors.
-  floors: FloorRow[]
-  // The colophon.
-  archive: Fact[]
-  labels: LabelRow[]
-  heaviest: Row[]
-  footnotes: string[]
+  shells: ShellRow[]
+  codex: string
+  // 5. What caching saved: the sum, the tokens by kind, and what to know of the figures.
+  sum: Figure[]
+  cached: string
+  priced: bool
+  oneW: number
+  oneH: number
+  kinds: KindRow[]
+  savedNotes: string[]
 
 
 shape AtlasPlace

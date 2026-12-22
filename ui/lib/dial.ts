@@ -67,15 +67,12 @@ export interface Dial {
   busiest: number | null;
   /** Share of weight started at or after 21:00 or before 04:00. */
   nightShare: number;
-  /** Circular mean of the start hour, weighted; null with no weight or no direction. */
-  centre: Hand | null;
   facts: {
     activeDays: number;
     rises: string;
     sets: string;
     busiest: string;
     nightShare: number;
-    centre: string;
   };
   /** One sentence for a reader without the chart. */
   sentence: string;
@@ -94,7 +91,7 @@ export function dialOf(records: readonly DialRecord[], utcOffset: number, labs: 
   const seen: string[] = [...labs];
   const firsts = new Map<number, number>();
   const lasts = new Map<number, number>();
-  let total = 0, night = 0, sx = 0, sy = 0;
+  let total = 0, night = 0;
 
   for (const r of records) {
     const ms = r.start * 1000 + utcOffset * 60_000;
@@ -110,9 +107,6 @@ export function dialOf(records: readonly DialRecord[], utcOffset: number, labs: 
       if (!seen.includes(r.lab)) seen.push(r.lab);
       total += w;
       if (hour >= 21 || hour < DAY_STARTS_AT) night += w;
-      const theta = (2 * Math.PI * into) / DAY;
-      sx += w * Math.cos(theta);
-      sy += w * Math.sin(theta);
     }
     const shifted = ms - DAY_STARTS_AT * HOUR;
     const d = Math.floor(shifted / DAY);
@@ -149,13 +143,6 @@ export function dialOf(records: readonly DialRecord[], utcOffset: number, labs: 
   let busiest: number | null = null;
   for (let h = 0; h < 24; h++) if (totals[h]! > 0 && (busiest === null || totals[h]! > totals[busiest]!)) busiest = h;
 
-  let centre: Hand | null = null;
-  if (total > 0 && Math.hypot(sx, sy) > 1e-9 * total) {
-    const angle = Math.atan2(sy, sx);
-    const hour = ((angle / (2 * Math.PI)) * 24 + 24) % 24;
-    centre = { hour, label: hhmm(hour) };
-  }
-
   const nightShare = total > 0 ? night / total : 0;
   const facts = {
     activeDays,
@@ -163,12 +150,11 @@ export function dialOf(records: readonly DialRecord[], utcOffset: number, labs: 
     sets: sets?.label ?? '',
     busiest: busiest === null ? '' : `${two(busiest)}:00`,
     nightShare,
-    centre: centre?.label ?? '',
   };
   const sentence = activeDays === 0 || total <= 0
     ? 'No hours to read.'
-    : `Work begins around ${facts.rises} and ends around ${facts.sets}; busiest at ${facts.busiest}; ${Math.round(nightShare * 100)}% started after 21:00 or before 04:00.`;
-  return { cells, rim, total, rises, sets, activeDays, busiest, nightShare, centre, facts, sentence };
+    : `A typical day’s first conversation starts around ${facts.rises} and its last around ${facts.sets}; busiest at ${facts.busiest}; ${Math.round(nightShare * 100)}% after 21:00 or before 04:00.`;
+  return { cells, rim, total, rises, sets, activeDays, busiest, nightShare, facts, sentence };
 }
 
 /** Weekday name for a ring, Monday 0. */
