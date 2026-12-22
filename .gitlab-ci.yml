@@ -65,7 +65,7 @@ deploy:dev:
   needs:
     - image:build
   trigger:
-    project: gruel/gruel.network
+    project: infra/gruel.network
     branch: main
     strategy: depend
   variables:
