@@ -1,6 +1,6 @@
 import type { Sources } from '../app.contract.d.ts';
 import { calledOf, postJson, setTags, oreOf, Refusal, toConversation, type Conversation } from './corpus';
-import { toTranscript, wantsCalls, COMMAND_KEYS, normKey, argv } from './transcript';
+import { inSight, toTranscript, wantsCalls, COMMAND_KEYS, normKey, argv } from './transcript';
 import { harnessMark, vendorOf } from './marks';
 import { findLively, getLively, onGrown } from './live';
 import { momentKey, passageIn, soughtIn, type Sought } from './search';
@@ -202,8 +202,8 @@ export function makeReader(deps: Deps) {
   const transcript: Sources['transcript'] = async ([id, show, from, turnsShown, offset, stack, at, looked]) => {
     const everywhere = deps.soughtIn(id, stack), first = looked === '' ? deps.passageIn(id, stack) : everywhere;
     const conv = await base(id);
-    const sought = await Promise.race([everywhere, first]);
     const plain: any[] = Array.isArray(conv?.turns) ? conv.turns : [];
+    const sought = inSight(await Promise.race([everywhere, first]), plain);
     const now = at === '-' ? -1 : at === '' ? sought.best : sought.moments.findIndex((m) => momentKey(m) === at);
     const landing = sought.moments[now]?.turn ?? -1;
     const shown = Math.max(0, Math.min(plain.length, Math.max(Math.floor(turnsShown), landing < 0 ? 0 : landing + LAID_PAST)));

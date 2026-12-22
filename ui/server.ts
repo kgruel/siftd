@@ -7,13 +7,18 @@ const PORT = Number(process.env.PORT ?? new URL(process.env.SIFTD_API ?? 'http:/
 
 interface Fixture {
   id: string; harness: string; workspace: string; model: string; started_at: string; prompts: number; tokens: number; cost: number | null; tags: string[]; opening: string; reply: string; title?: string;
+  /** Its first prompt as the log has it, when that is not its opening: a harness's own come first. */
+  first?: string;
   parent?: string; agent_type?: string; agent_description?: string; branch?: string;
 }
+
+/** A command typed at the harness, and what it printed, as Claude Code logs them. */
+const EFFORT = `<command-name>/effort</command-name>\n            <command-message>effort</command-message>\n            <command-args>med</command-args>\n<local-command-stdout>Set the effort to \u001b[1mmedium\u001b[22m\n${['Low', 'Medium', 'High', 'The wick is trimmed at each'].map((l, i) => `  ${i + 1}. ${l}`).join('\n')}</local-command-stdout>`;
 
 const CORPUS: Fixture[] = [
   { id: '01A', harness: 'claude_code', workspace: '/home/ada/code/siftd', model: 'claude-fable-5-2', started_at: '2026-11-20T10:00:00Z', prompts: 3, tokens: 12_000_000, cost: 9.5, tags: ['review'], branch: 'main', opening: 'Review the sqlite migration before we merge it.', reply: 'The **sqlite** migration is safe to merge. I checked `schema.sql` and the backup path.' },
   { id: '01B', harness: 'codex_cli', workspace: '/home/ada/code/siftd', model: 'gpt-6.2-astra', started_at: '2026-11-19T09:00:00Z', prompts: 1, tokens: 800_000, cost: 0.4, tags: [], parent: '01A', agent_type: 'Explore', agent_description: 'Survey the adapters', opening: 'Rename the adapter interface.', reply: 'Renamed across four adapters.' },
-  { id: '01C', harness: 'claude_code', workspace: '/home/ada/code/portal', model: 'claude-opus-5-5', started_at: '2026-11-18T09:00:00Z', prompts: 5, tokens: 30_000_000, cost: 22, tags: [], branch: 'feat/reading-room', opening: 'Draw the reading room for the portal.', reply: 'Here is the reading room, with a lamp.' },
+  { id: '01C', harness: 'claude_code', workspace: '/home/ada/code/portal', model: 'claude-opus-5-5', started_at: '2026-11-18T09:00:00Z', prompts: 5, tokens: 30_000_000, cost: 22, tags: [], branch: 'feat/reading-room', opening: 'Draw the reading room for the portal.', first: EFFORT, reply: 'Here is the reading room, with a lamp.' },
   { id: '01D', harness: 'antigravity_cli', workspace: '/home/ada/code/portal', model: 'gemini-4-neon', started_at: '2026-11-17T09:00:00Z', prompts: 2, tokens: 400_000, cost: null, tags: [], opening: 'Does the sqlite cache survive a restart?', reply: 'Yes: the sqlite cache is on disk.' },
   { id: '01E', harness: 'codex_cli', workspace: '/home/ada/code/archive', model: 'gpt-6.2-astra', started_at: '2026-11-16T09:00:00Z', prompts: 0, tokens: 90_000, cost: 0.1, tags: [], opening: '', reply: 'Indexed nothing new.' },
 ];
@@ -65,7 +70,7 @@ function turnsOf(c: Fixture): Turn[] {
       call(1, 'file.read', { file_path: 'lamp.svg' }, '<svg/>'),
     ];
     return {
-      prompt: t === 0 ? c.opening || null : `Follow-up question ${t + 1}.`,
+      prompt: t === 0 ? c.first ?? (c.opening || null) : `Follow-up question ${t + 1}.`,
       thinking: c.id === '01A' && t === 0 ? 'The migration touches the backup path; check it first.' : '',
       calls,
       text: t === 0 ? c.reply : `Follow-up ${t + 1} answered.`,

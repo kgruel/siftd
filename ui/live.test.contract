@@ -296,9 +296,10 @@ test "no turn is missing between two numbers: one nobody typed says what the har
   expect state script.total == 4
   expect tree has "turn-1"
   expect tree has "turn-2"
-  expect text "turn-2-injected" == "Background command \"bun test login 2\" completed (exit code 0)"
+  expect text "turn-2-told-0" == "Background command \"bun test login 2\" completed (exit code 0)"
   expect text "turn-2-empty" == "no reply"
-  expect tree missing "turn-3-unasked"
+  expect tree missing "turn-3-told-0"
+  expect tree missing "turn-3-empty"
   type "reader-scroll" key "k"
   clock data
   expect state turnAt == 2
