@@ -310,6 +310,29 @@ test "an address that names a turn past the last stands at the last, and the key
   clock data
   expect state turnAt == 1
 
+test "a word looked for in an open conversation: Return gives the keys back to the page, and Escape in the field closes nothing"
+  at "/c/01A"
+  clock data
+  clock settle
+  type "field" "follow"
+  expect state typing == true
+  type "field" key "Enter"
+  clock data
+  clock settle
+  expect state typing == false
+  expect text "match-said" == "4 matches"
+  type "reader-scroll" key "n"
+  clock data
+  clock settle
+  expect text "match-said" == "match 1 of 4"
+  type "field" "lamp"
+  type "field" key "Escape"
+  expect state draft == ""
+  expect state typing == true
+  type "field" key "Escape"
+  expect state typing == false
+  expect state openId == "01A"
+
 test "a command reads as it was typed; what the harness printed is said apart, folded when it is long"
   at "/c/01C"
   clock data

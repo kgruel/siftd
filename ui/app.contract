@@ -583,6 +583,9 @@ component App
       else
         if draft.trim() != ""
           stand(draft.trim())
+    // With a conversation open the keys go back to it: `n` steps to the matches of what was just stood.
+    if reading
+      focusReader()
   action stand(written: string)
     draft = ""
     live = ""
@@ -1307,8 +1310,11 @@ component App
         if help
           help = false
         else
-          if labelling
-            focus("reader-scroll")
+          if typing and draft != ""
+            draft = ""
+            live = ""
+          else if typing or labelling
+            focusReader()
           else
             if callOpen != ""
               shutCall()

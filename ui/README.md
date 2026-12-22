@@ -163,8 +163,9 @@ where the conversation opened (`/c/<id>?m=…&t=19`).
 | | `g` | opens the session that waits for you; again, the next |
 | | `?` | shows what you can write, and the keys |
 | | Escape | steps back out, one thing at a time |
-| The field | Return | stands the mesh up, or takes the picked suggestion |
+| The field | Return | stands the mesh up, or takes the picked suggestion; with a conversation open, gives the keys back to it |
 | | Tab | picks through the suggestions |
+| | Escape, with a conversation open | clears the draft, then gives the keys back |
 | | Backspace, when empty | lifts the last mesh |
 | The list | Up, Down | walk it, from the field too |
 | | PageUp, PageDown, Home, End | by a screenful, or to its ends (Home and End with the field empty) |
