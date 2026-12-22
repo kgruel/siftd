@@ -36,7 +36,7 @@ tall, with every part on one floor line. Under it lie what runs now and the list
  bar     siftd  PAN ASSAY ATLAS   [ SIFT  a word, in:project, 7d …  ]   1 YOUR TURN     2912
  stage   ALL       │ IN siftd  ║ VIA codex ║ next   ┆ in the pan: how many, what they cost,
          20,440    │ −12,953   ║ −348      ║ filter ┆ what they are made of, and the picture
-         4227      │  what it  ║           ║        ┆
+         4,227     │  what it  ║           ║        ┆
          SET ASIDE │ holds back║           ║        ┆
  now     RUNNING NOW · 1 YOUR TURN, 2 WORKING     (only when siftd reads this machine's logs)
  list    the conversations, at the full width: the real interface
@@ -73,7 +73,7 @@ tall, with every part on one floor line. Under it lie what runs now and the list
 **Set aside.** siftd tags three kinds of noise as it reads the logs: a harness's own warm-ups
 (`siftd:warmup`), its guesses at the next prompt (`siftd:suggestion`) and a prompt no model
 answered (`siftd:unanswered`). They stay out of the list, the picture and the assay, and are
-always counted: `4227 SET ASIDE` under `ALL`, a key that shows them. A sift that would keep some
+always counted: `4,227 SET ASIDE` under `ALL`, a key that shows them. A sift that would keep some
 of them says how many more (`+3 SET ASIDE`). It is one filter nobody has to write, `-is:aside`,
 over those tags: it stands before the others, and stands down when the sift asks for such ones
 (`is:aside`, or a `tag:` one of theirs answers to). A fourth kind is one line in `ASIDE_KINDS`
@@ -194,6 +194,7 @@ the `core`, the three lists the `papers`, and an area a `claim`.
 | `sqlite migration` | say every word, in any of its forms, in one prompt or reply (not in what a tool printed). A word you have not finished (`migr`) and one with a star (`sqlite*`) match what begins with them; quote a phrase to match it exactly |
 | `~migration plan` | are near that meaning. All that follows the `~` is the meaning, so it is written last; a filter after it is part of it too, and the plate says so. It is asked for once, when you press Return, and keeps the server's order |
 | `in:siftd` `ws:siftd` | are in that project, as siftd names it; a folder or a worktree in it answers to its own name too (`in:my-branch`), and to its git remote's (`in:kgruel/siftd`) |
+| `in:=siftd` `model:=claude-opus-5` `#=review` | have exactly that name, capitals and all, and no other. It goes for every name here (`in:`, `via:`, `by:`, `model:`, `tag:`, `tool:`, `failed:`, `shell:`, `branch:`, `agent:`), and is what a press writes. A name with a space takes quotes: `model:="Gemini 4 Neon"` |
 | `via:codex` `by:anthropic` `model:fable` | ran in that harness, used that lab's model, used that model |
 | `tag:review` `#review` | have that tag |
 | `tool:edit` | called a tool whose name contains that |
@@ -215,6 +216,15 @@ the `core`, the three lists the `papers`, and an area a `claim`.
 | `$>5` `$<1` `tokens:>1m` `turns:>10` | cost more or less than that at API prices, or used that many tokens or turns |
 | `atlas:c7@5f1c9a` `atlas:412.4,455.3,…@5f1c9a` | lie in that place on the atlas, or inside that area (written by the map, not typed); drawn on another map it keeps nothing and says `map redrawn` |
 | `-in:bench` | do not match: a leading `-` keeps what the filter would hold back |
+
+**A line keeps exactly what it counts.** Whatever on the page names one thing and says how many
+(a share of the strip, a column, a suggestion, a tag's key, a line of the assay) writes the
+filter that asks for that name and no other: `exactly(kind, name)`, `lib/mesh.ts`, is the one
+place it is written. It does so always, not only where the short form would keep more today: that
+depends on what the archive holds, so the same line would write two filters in two weeks, would
+not show as on, and an address would come to keep what it did not. The plate says the name alone;
+its tip says "The project siftd, and no other". A suggested folder inside a project is a segment
+of a path, `in:my-branch/`. What a person types is part of a name, as it always was.
 
 Writing the opposite of a filter that already stands turns that one into it. What looks like a
 filter but does not parse (`on:banana`) is read as words, and its plate says so.
@@ -310,9 +320,9 @@ the **data module**; it has no page, no clock and no layout.
 | `app.ts` | Wiring only: the sources, the grants, and the surfaces handed to `lib/field`, `lib/atlas` and `lib/plates`. |
 | `lib/corpus.ts` | Holds every conversation and answers each sift from memory. The list is asked for as columns (`/api/v1/conversations?shape=columns&n=0`), and again when the page is come back to and every 20 s in view: siftd answers 304 while nothing was written. An answer is an *edition*: one is shown, whole; a newer one waits until the view takes it (`pourNews`, `takeEdition`). Every request goes through `send`, the one place a bearer is put on and a 401 is mended; a refusal is a `Refusal` (its `reason` is `signin` for a 401). |
 | `lib/columns.ts` | What a conversation is here (`Conversation`), read from a row (`toConversation`) or from the columns (`decodeColumns`); what it is called (`calledOf`); and how many projects some are of (`projectsAmong`). The encoder is the server's, `src/siftd/index/columns.py`; `tools/columns.ts` runs that file for the stand-ins and the tests, so there is one. |
-| `lib/folders.ts` | What a folder goes by besides its project's name, for `in:` to find it: its own name, those between it and the project, its git remote (`folderOf`). The remotes are asked for by the first `in:` (`answerStack`, `lib/corpus.ts`), which does not wait for them. |
+| `lib/folders.ts` | What a folder goes by besides its project's name, for `in:` to find it: its own name, those between it and the project, its git remote (`folderOf`). Project and remote come with the list, one of each a folder. |
 | `lib/auth.ts` | Sign-in as the data module sees it: the bearer for a same-origin `/api/v1/` path and nothing else (`bearerFor`), one refresh after a 401 (`mend`), and the `signin`, `enter` and `leave` sources. The flow is siftd's `/static/oidc.js`, loaded by `app.json`'s head; this reads only its page global, `siftdAuth`. |
-| `lib/mesh.ts` | The grammar of "What you can write": one token as a filter (`parseMesh`), what is typed as the tokens it says (`splitDraft`), and what is set aside (`ASIDE`, `ASIDE_TAGS`, `asksAside`). |
+| `lib/mesh.ts` | The grammar of "What you can write": one token as a filter (`parseMesh`), what is typed as the tokens it says (`splitDraft`), the filter that asks for one name (`exactly`), and what is set aside (`ASIDE`, `ASIDE_TAGS`, `asksAside`). |
 | `lib/table.ts` | The geometry: the only place a length is decided, so the columns and the dots land on the same numbers. Also where every dot rests: the mounds (`placeMounds`, `pour`), the dense horizon and its jewels (`horizonOf`), the `bays` (`pileBays`). |
 | `lib/sift.ts` | The `sift` source: filters, shares and the strip's `+N`, the `tray`, suggestions, a `bay`'s readout and remove note (`readoutOf`); and `passages`, why the rows near the screen are here. |
 | `lib/list.ts` | The list: which conversations fold under which row (a swarm, a batch), how far down each row stands, and the rows round a scroll (`listRows`), which is all the view mounts. |
@@ -391,7 +401,7 @@ conversations.
 - **One project has one name, and siftd gives it** (`project` beside every `workspace`,
   `Conversation.name` here). The page names no folder by its path. The full path is in the
   reader's head, on hover, and in a `tray`.
-- **A count is written one way.** Whole to 9,999, grouped by thousands above: `grouped` in
+- **A count is written one way**, grouped by thousands from the first of them: `grouped` in
   `parts.contract` (and `plural`, which uses it) in the view, `group` in `lib/format.ts` for a
   width the data module counts.
 - **An unknown cost is `–`**, never a blank and never a nought.
@@ -664,6 +674,8 @@ print, their boxes and the figures at every view it lists.
   (about 1 KB gzipped), a transition gated on reduced motion about 13 KB. So `PanHead` (the
   stage's, with the keys that arrange) and `PanTally` (the tally and the faces alone) are two
   components, and the assay's keys neither travel nor ease.
+- **So is a `fn`.** A count grouped by hand, two branches and three `floor`s, is 29 KB of
+  `app.js` (gzipped) over the hundred places that say one; `formatNumber(n, "decimal")` is not.
 - **A pointer handler on a key costs at the press.** It forces style reads at pointerup, 3 to 16
   ms on removing a filter. The keys that start a heavy redraw (remove, reverse, the `hopper`, the atlas's
   zoom) are `KeyHeavy`, which shrinks under `:active` and has no handler.
@@ -1050,7 +1062,7 @@ on 21,094 conversations (20,440 since siftd leaves out the empty ones) and in he
 
 | | Now | Aim |
 |---|---|---|
-| The list on the wire, gzipped (20,440) | 1,255,358 B | 1.2 MB |
+| The list on the wire, gzipped (20,440) | 1,255,762 B | 1.2 MB |
 | siftd's answer for it, kept / not kept | 1.6 ms / 0.75 s | 30 / 700 ms |
 | The list on screen: a first visit, a revisit | 594, 567 ms | 900, 600 ms |
 | The same on a busy machine (load 5 to 11) | 973 to 1,089, 925 to 1,023 ms | |
@@ -1061,7 +1073,7 @@ on 21,094 conversations (20,440 since siftd leaves out the empty ones) and in he
 | A letter typed / the sift it settles into | 3.9, 37 ms (the same) | 16 ms |
 | Scrolling at 90 px a frame | 13 ms a frame (the same) | |
 | A look at the board that brings nothing new | 0 DOM changes | 0 |
-| `app.js`, `gzip -9` of `./dev ui`'s | 596,460 B | |
+| `app.js`, `gzip -9` of `./dev ui`'s | 584,720 B | |
 
 The aims missed are the pointer move, the sift behind a letter, and siftd's answer when it has
 kept none. The pointer move is no longer the list's doing: what is left is the loupe's card and
@@ -1096,10 +1108,8 @@ builds another artefact (`target/web-dist`), whose size does not compare.
 
 - **1,120 of the 16,213 real conversations in view have no title** and go by their project: a
   harness's own words, or none, open them.
-- **`in:` matches part of a name**, so a column called `siftd` can count fewer than `in:siftd`
-  keeps.
-- **When siftd does not answer for the git remotes**, `in:` goes by names and paths and does not
-  say so; the next `in:` asks again.
+- **A typed `in:siftd` keeps more than the column called `siftd` counts**, where another name or
+  path has that in it. `in:=siftd` is the column's.
 - **A continued session's summary reads as the person's words**, because Claude Code writes it
   as a prompt without a tag of its own. So does Codex's `AGENTS.md` preamble. Nerd Font glyphs
   print as empty boxes.

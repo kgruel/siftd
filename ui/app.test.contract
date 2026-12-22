@@ -92,12 +92,12 @@ test "a bay pulls out as a tray; its mesh turns over and lifts"
 test "what the pan is made of is a row of meshes: a service's mark sifts by it"
   clock data
   clock settle
-  tap "share-via:claude_code"
+  tap "share-via:=claude_code"
   clock data
   clock settle
   expect text "kept" == "2"
   expect text "mesh-1-held" == "−3"
-  tap "share-via:claude_code"
+  tap "share-via:=claude_code"
   clock data
   expect text "kept" == "5"
 
@@ -105,12 +105,13 @@ test "Tab picks a suggestion and Return stands it up"
   type "field" "port"
   clock +200
   clock data
-  expect tree has "hint-ws:portal"
+  expect tree has "hint-ws:=portal"
   type "field" key "Tab"
   expect state hintAt == 0
   type "field" key "Enter"
   clock data
   expect state draft == ""
+  expect state stack == "ws:=portal"
   expect text "kept" == "2"
   expect tree has "mesh-1"
 
@@ -636,6 +637,7 @@ test "a label sifts by itself"
   clock settle
   tap "sift-review"
   clock data
+  expect state stack == "tag:=review"
   expect tree has "mesh-1"
   expect text "reader-place" == "1 of 1 in the pan"
 
@@ -1382,8 +1384,8 @@ test "Escape closes the floor opened last, then the next, then steps back to the
 
 test "the strip shows every share that fits whole"
   clock data
-  expect tree has "share-via:claude_code"
-  expect tree has "share-by:google"
+  expect tree has "share-via:=claude_code"
+  expect tree has "share-by:=google"
   expect tree missing "share-via-more"
 
 test "the strip's shares that do not fit whole are one +N"
@@ -1391,7 +1393,7 @@ test "the strip's shares that do not fit whole are one +N"
   at "/?m=-in%3Aqq%7C-tag%3Aqq%7C-via%3Aqq%7C-by%3Aqq%7C-model%3Aqq%7C-branch%3Aqq"
   clock data
   expect text "kept" == "5"
-  expect tree missing "share-via:claude_code"
+  expect tree missing "share-via:=claude_code"
   expect text "share-via-more" == "+3"
   expect text "share-by-more" == "+3"
 
