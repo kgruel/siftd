@@ -2,7 +2,8 @@
 
 A running session answers ``GET /api/v1/live/{id}`` in the shape of ``GET /api/v1/conversations/{id}`` because it
 *is* that answer, built by the same code from the same tables. The labels a person put on it are the archive's to
-know, not the log's, so only derived tags are here. Nothing is written to disk.
+know, not the log's, so only derived tags are here, and not the one that says no model answered: the answer may be on
+its way. Nothing is written to disk.
 """
 
 from __future__ import annotations
@@ -16,6 +17,7 @@ from harnesslog.tree import Conversation
 
 from siftd.index._db import resolve_event_row
 from siftd.index._query_detail import build_conversation_detail, build_event_detail
+from siftd.index._rules import UNANSWERED_TAG
 from siftd.index.folds import fold_conversation
 from siftd.index.rebuild import insert_folded_session, insert_many
 from siftd.index.schema import open_staging_index
@@ -51,6 +53,7 @@ class SessionIndex:
                 "applied_by": "siftd",
             }
             for tag in folded.derived_tags
+            if tag != UNANSWERED_TAG
         ]
         insert_many(self._conn, "session_tags", derived)
         self._conn.commit()

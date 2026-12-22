@@ -41,7 +41,10 @@ def _wire(row: LiveRow) -> dict[str, Any]:
     return {
         "id": row.session_id,
         "title": conversation_title(
-            row.attributes.get("custom_title"), row.attributes.get("title"), opening_of(row.texts), task
+            row.attributes.get("custom_title"),
+            row.attributes.get("title"),
+            opening_of(row.texts, row.asides),
+            task,
         ),
         "harness": row.harness,
         "workspace": row.workspace_path,

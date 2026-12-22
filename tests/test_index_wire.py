@@ -13,6 +13,7 @@ import sys
 import threading
 import time
 import types
+from collections import Counter
 from collections.abc import Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -28,7 +29,7 @@ from rawcask import Address, Generation, Vault, VaultError
 from verify.helpers import ConceptStubEmbedder
 
 from siftd.annotations import append_annotation
-from siftd.capture import capture_source
+from siftd.capture import capture_source, erase_source
 from siftd.capture.vault import DecodedEnvelope, HostFacts
 from siftd.ids import canonical_sid, session_id, session_ref, workspace_id
 from siftd.index.embedder import (
@@ -304,7 +305,7 @@ def _build_rich_corpus(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, embed
             "claude_code::s03",
             "2026-03-02T11:10:00Z",
             "2026-03-02T11:14:00Z",
-            "/work/alpha",
+            "/work/alpha/.claude/worktrees/agent-1",  # a worktree of the first one's folder
             "claude-sonnet-4-5-20250929",
             "sqlite fts5 sibling indexing helper",
             ("/work/alpha/src/db.py",),
@@ -724,7 +725,8 @@ def test_wire_list_detail_events_files_stats_tags_workspaces(tmp_path: Path, mon
     assert any(w["id"] == alpha_id for w in ws_list)
     assert not any(w["id"] == delta_id for w in ws_list)
     ws_detail = get_workspace_detail(idx, alpha_id, owner="alice")
-    assert ws_detail is not None and ws_detail["sessions"] >= 4 and ws_detail["recent"]
+    assert ws_detail is not None and ws_detail["recent"]
+    assert (ws_detail["project"], ws_detail["sessions"]) == ("alpha", 3)  # the fourth ran in its worktree
     assert get_workspace_detail(idx, delta_id, owner="alice") is None  # IDOR safe!
 
 
@@ -763,6 +765,7 @@ def test_wire_atlas_related_incremental_place_and_search(tmp_path: Path, monkeyp
             assert (P["ids"][i], P["ids"][j]) not in kin_pairs and (P["ids"][j], P["ids"][i]) not in kin_pairs
     # Clusters: centre on real member, exemplars 1..3 in ids
     atlas_set = set(P["ids"])
+    where = {r["id"]: (r["project"], r["workspace"]) for r in list_conversations(idx, n=0)["conversations"]}
     for c in C:
         assert c["size"] == sum(1 for cl in P["cluster"] if cl == c["id"])
         assert any(
@@ -770,6 +773,13 @@ def test_wire_atlas_related_incremental_place_and_search(tmp_path: Path, monkeyp
         )
         assert 1 <= len(c["exemplars"]) <= 3 and all(ex in atlas_set for ex in c["exemplars"])
         assert 0 < c["workspace"]["share"] <= 1 and 0 < c["harness"]["share"] <= 1
+        # A place is in the project most of it is of, whichever of its folders each conversation ran in.
+        mine = [where[i] for i, cl in zip(P["ids"], P["cluster"], strict=True) if cl == c["id"]]
+        most = Counter(project for project, _ in mine)
+        assert most[c["workspace"]["name"]] == max(most.values())
+        assert c["workspace"]["share"] == round(max(most.values()) / len(mine), 2)
+        assert (c["workspace"]["name"], c["workspace"]["path"]) in mine
+    assert sum(path.endswith("agent-1") for _, path in where.values()) == 1
 
     # Owner-scoped private atlas sees ONLY owner's sessions
     alice_atlas = get_atlas(idx, owner="alice")
@@ -1404,8 +1414,8 @@ def test_incremental_embedder_atlas_and_pre_embed_skip(tmp_path: Path) -> None:
         build_atlas=True,
     )
     assert res_inc.sessions_indexed == 9 and res_inc.atlas_status == "ready"
-    assert res_inc.embedded_chunks > res0.embedded_chunks
-    assert len(embedder.embedded_texts) > 0
+    assert res_inc.chunks_with_vectors > res0.chunks_with_vectors
+    assert res_inc.vectors_embedded == len(embedder.embedded_texts) > 0
     atlas1 = get_atlas(idx)
     assert atlas1["layout"]["survey"] == atlas0["layout"]["survey"] and atlas1["layout"]["placed_later"] == 1
     new_sid = session_id(session_ref("claude_code", "edge-i"))
@@ -1431,7 +1441,8 @@ def test_incremental_embedder_atlas_and_pre_embed_skip(tmp_path: Path) -> None:
         build_atlas=True,
     )
     assert res_mirror.sessions_indexed == 9
-    assert res_mirror.embedded_chunks == res_inc.embedded_chunks
+    assert res_mirror.chunks_with_vectors == res_inc.chunks_with_vectors
+    assert res_mirror.vectors_embedded == 0
     assert embedder.embedded_texts == []
 
     capture_source(
@@ -1451,7 +1462,7 @@ def test_incremental_embedder_atlas_and_pre_embed_skip(tmp_path: Path) -> None:
         build_atlas=True,
     )
     assert res_meta.sessions_indexed == 9
-    assert res_meta.embedded_chunks == res_inc.embedded_chunks
+    assert res_meta.chunks_with_vectors == res_inc.chunks_with_vectors
     assert embedder.embedded_texts == []
     rows_meta = {r["id"]: r for r in list_conversations(idx, n=0, visible=frozenset({"timing"}))["conversations"]}
     assert rows_meta[new_sid]["branch"] == "feat/cached-chunks"
@@ -1470,6 +1481,12 @@ def test_legacy_watermark_ignores_unread_wal_and_tracks_hashed_tables_and_event_
         c.execute("PRAGMA wal_autocheckpoint = 0")
         return c
 
+    def _say(event: str) -> None:
+        wal_conn.execute(
+            "INSERT INTO event_content (id, event_id, block_index, block_type, content) VALUES (?, ?, 0, 'text', ?)",
+            (f"c-{event}", event, json.dumps({"text": "Hold the lock"})),
+        )
+
     wal_conn = _open_rw()
     try:
         wal_conn.executescript((FIXTURES / "schemas" / "v16.sql").read_text(encoding="utf-8"))
@@ -1483,6 +1500,7 @@ def test_legacy_watermark_ignores_unread_wal_and_tracks_hashed_tables_and_event_
             "INSERT INTO events (id, kind, conversation_id, external_id, timestamp, sequence) "
             "VALUES ('01WEV01', 'prompt', '01WAL010000000000000000000', 'p1', '2026-04-01T10:00:00Z', 0)"
         )
+        _say("01WEV01")
         wal_conn.commit()
 
         res0 = rebuild_index(index_path=wal_idx, legacy_db=legacy_wal, build_atlas=False)
@@ -1541,6 +1559,7 @@ def test_legacy_watermark_ignores_unread_wal_and_tracks_hashed_tables_and_event_
             "INSERT INTO events (id, kind, conversation_id, external_id, timestamp, sequence) "
             "VALUES ('01WEV02', 'prompt', '01WAL020000000000000000000', 'p2', '2026-04-02T10:00:00Z', 0)"
         )
+        _say("01WEV02")
         wal_conn.commit()
         wm1 = read_legacy_watermark(legacy_wal)
         assert wm1 is not None and wm1 != wm0
@@ -1592,6 +1611,7 @@ def test_legacy_watermark_ignores_unread_wal_and_tracks_hashed_tables_and_event_
                         "INSERT INTO events (id, kind, conversation_id, external_id, timestamp, sequence) "
                         "VALUES ('01WEV03', 'prompt', '01WAL030000000000000000000', 'p3', '2026-04-03T10:00:00Z', 0)"
                     )
+                    _say("01WEV03")
                     wal_conn.commit()
 
         with monkeypatch.context() as mp:
@@ -1770,3 +1790,34 @@ def test_an_ask_costs_what_its_answer_depends_on(tmp_path: Path, monkeypatch: py
         # A tag's last twelve weeks are read from everyone's sessions of those weeks.
         most = 14 if name == "tags" else 2
         assert b[0] <= most * a[0] + 5 and b[1] <= most * a[1] + 5, f"{name} for an owner of five: {a} grew to {b}"
+
+
+def test_a_worktree_takes_its_project_s_name_once_the_archive_knows_the_project(tmp_path: Path) -> None:
+    """In place: the folder that explains a worktree's dashed name may come after it, and go before it."""
+    index, vault = tmp_path / "index.db", Vault(tmp_path / "vault", "laptop")
+    where: dict[str, Any] = {"index_path": index, "vault_dir": vault.root, "build_atlas": False}
+    place, project = "/h/.subtask/workspaces/-w-mcp-comms--4", "/w/mcp/comms"
+
+    def capture(name: str, cwd: str) -> str:
+        log = tmp_path / f"{name}.jsonl"
+        said = {"role": "user", "content": "Hold the lock"}
+        asked = {"type": "user", "timestamp": "2026-04-02T10:00:00Z", "cwd": cwd, "message": said}
+        log.write_text(json.dumps(asked) + "\n")
+        return capture_source(vault, claude_code.HARNESS, log, host_facts=HostFacts(), force=True).source
+
+    def projects() -> dict[str, str]:
+        update_index(**where)
+        named = {w["path"]: w["project"] for w in list_workspaces(index)["workspaces"]}
+        assert {r["workspace"]: r["project"] for r in list_conversations(index)["conversations"]} == named
+        return named
+
+    capture("a", place)
+    rebuild_index(**where)
+    assert projects() == {place: "-w-mcp-comms--4"}
+    source = capture("b", project)
+    assert projects() == {place: "comms", project: "comms"}
+    stats = get_stats(index)
+    assert (stats["counts"]["workspaces"], stats["counts"]["projects"]) == (2, 1)
+    assert [(p["name"], p["conversation_count"]) for p in stats["top_projects"]] == [("comms", 2)]
+    erase_source(vault, Address("laptop", source), reason="test")
+    assert projects() == {place: "-w-mcp-comms--4"}

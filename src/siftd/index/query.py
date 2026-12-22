@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import sqlite3
-from collections.abc import Callable, Collection, Iterator
+from collections.abc import Callable, Collection, Iterable, Iterator
 from pathlib import Path
 from typing import Any, Literal
 
@@ -13,6 +14,7 @@ from ftsvec import Embedder, VectorStore, matches, parse_query, search
 from ftsvec import Index as SearchIndex
 from harnesslog.tree import CONTAINMENT_KINDS
 
+from siftd.ids import normalize_workspace_path
 from siftd.index._atlas import read_atlas, read_related
 from siftd.index._db import (
     AmbiguousPrefixError,
@@ -43,6 +45,7 @@ from siftd.index._query_stats import (
 )
 from siftd.index._rules import conversation_title, parse_date_bound, told
 from siftd.index.schema import INDEX_SCHEMA_VERSION, read_schema_version
+from siftd.index.workspaces import project_names
 from siftd.paths import pricing_override_file
 
 __all__ = [
@@ -61,6 +64,7 @@ __all__ = [
     "list_conversations",
     "list_tags",
     "list_workspaces",
+    "projects_of",
     "resolve_session_id",
     "search_index",
 ]
@@ -245,6 +249,7 @@ def _list_conversations_conn(
         )
         return found if ids_json or everything else (r for r in found if r[0] in ids)
 
+    projects = dict(cur.execute("SELECT path, name FROM workspaces").fetchall())
     tags_by_sid: dict[str, list[str]] = {}
     for sid, name in beside("session_id, tag", "session_tags", tail=" ORDER BY tag"):
         tags_by_sid.setdefault(sid, []).append(name)
@@ -323,6 +328,7 @@ def _list_conversations_conn(
         item: dict[str, Any] = {
             "id": sid,
             "workspace": workspace_path,
+            "project": projects.get(workspace_path),
             "model": model_name,
             "started_at": started,
             "prompts": prompts,
@@ -641,12 +647,14 @@ def search_index(
                 "results": [],
             }
         sess_meta = {
-            str(r["id"]): (r["started_at"], r["workspace_path"])
+            str(r["id"]): {"started_at": r["started_at"], "workspace": r["workspace_path"], "project": r["name"]}
             for r in conn.execute(
-                "SELECT id, started_at, workspace_path FROM sessions WHERE id IN (SELECT value FROM json_each(?))",
+                "SELECT s.id, s.started_at, s.workspace_path, w.name FROM sessions s LEFT JOIN workspaces w "
+                "ON w.id = s.workspace_id WHERE s.id IN (SELECT value FROM json_each(?))",
                 (json.dumps(sorted({h.doc for h in hits})),),
             )
         }
+        no_meta = dict.fromkeys(("started_at", "workspace", "project"))
         turns = event_turns(conn, {h.anchor for h in hits})
         if view == "conversations":
             rows_out = [
@@ -655,8 +663,7 @@ def search_index(
                     "max_score": round(float(h.score), 4),
                     "mean_score": round(float(h.score), 4),
                     "chunk_count": max(1, len(h.anchors)),
-                    "started_at": sess_meta.get(h.doc, (None, None))[0],
-                    "workspace": sess_meta.get(h.doc, (None, None))[1],
+                    **sess_meta.get(h.doc, no_meta),
                     "best_excerpt": _apply_marks(h.text, h.marks),
                     "event_id": h.anchor or None,
                     "turn": turns.get(h.anchor),
@@ -670,10 +677,7 @@ def search_index(
                     "score": round(float(h.score), 4),
                     "chunk_type": h.kind or "exchange",
                     "text": _apply_marks(h.text, h.marks),
-                    "conversation": {
-                        "started_at": sess_meta.get(h.doc, (None, None))[0],
-                        "workspace": sess_meta.get(h.doc, (None, None))[1],
-                    },
+                    "conversation": sess_meta.get(h.doc, no_meta),
                     "chunk_id": f"{h.doc}:{h.anchor}",
                     "source_ids": list(h.anchors),
                     "turn_index": turns.get(h.anchor),
@@ -763,6 +767,22 @@ def list_tags(
 
 def list_workspaces(index_path: Path, *, owner: str | None = None, n: int = 10000) -> dict[str, Any]:
     return _summed(index_path, ("workspaces", owner, n), lambda conn: build_workspaces_list(conn, owner=owner, n=n))
+
+
+def projects_of(index_path: Path, folders: Iterable[str]) -> dict[str, str]:
+    """What the project of each folder is called, by all the archive knows of folders; by their paths alone while
+    there is no archive to ask. For sessions that are running and may not be in it yet."""
+
+    asked = {folder: normalize_workspace_path(folder) for folder in folders}
+
+    def named(conn: sqlite3.Connection) -> dict[str, Any]:
+        known = {str(r["path"]): r["git_remote"] for r in conn.execute("SELECT path, git_remote FROM workspaces")}
+        return project_names({**dict.fromkeys(asked.values()), **known})
+
+    names = project_names(dict.fromkeys(asked.values()))
+    with contextlib.suppress(IndexUnavailableError, IndexBusyError):  # A page asks every few seconds: name them once.
+        names = _summed(index_path, ("projects", *sorted(asked.values())), named)
+    return {folder: names[path] for folder, path in asked.items()}
 
 
 def get_workspace_detail(index_path: Path, workspace_id: str, *, owner: str | None = None) -> dict[str, Any] | None:

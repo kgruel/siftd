@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections import Counter
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
@@ -27,19 +28,25 @@ from siftd.index._rules import (
     DERIVATIVE_TAG,
     FILE_TOOLS,
     SHELL_TOOL,
+    Voice,
+    aside_tag,
     canonical_tool_name,
     cut_line,
     dump_json,
     extract_file_path,
     extract_text,
     format_utc_z,
+    heard,
+    injected_text,
     is_derivative_tool_call,
+    nothing_said,
     opening_of,
     parse_model_name,
     safe_instant,
     safe_utc_z,
     shell_tag_for_call,
 )
+from siftd.index.workspaces import project_names
 from siftd.pricing import CostBreakdown, PricingTable, compute_cost, uncached_input_tokens
 
 _EVENT_DEFAULTS: dict[str, Any] = {
@@ -88,6 +95,8 @@ class FoldedSession:
     search_chunks: tuple[Chunk, ...]
     attributes: tuple[dict[str, Any], ...] = ()
     workspace: dict[str, Any] | None = None
+    #: Why nothing is in it (`_rules.nothing_said`), or '': such a one is indexed only while a person's tag is on it.
+    nothing_in: str = ""
 
 
 @dataclass
@@ -259,6 +268,36 @@ def _apply_session_usage(
     return sess_models, final_cost
 
 
+# The model Claude Code names where it answers itself: an API error, an expired login. No model wrote that.
+_NO_MODEL = "<synthetic>"
+
+
+def _replied(resp: Response) -> bool:
+    """Whether a model said anything in a response, or thought it."""
+    return resp.model != _NO_MODEL and any(
+        b.block_type != "text" or extract_text(b.content).strip() for b in resp.content
+    )
+
+
+def _prompt_texts(conv: Conversation, block_type: str, read: Callable[[Any], str]) -> Iterator[str]:
+    return (read(b.content) for p in conv.prompts for b in p.content if b.block_type == block_type)
+
+
+def _without_calls(conv: Conversation, *, replied: bool, erased: bool) -> tuple[str | None, str]:
+    """For a conversation without a tool call: the tag that sets it aside, and why nothing is in it, if so."""
+    spoken: list[tuple[Voice, str]] = [
+        heard(t)
+        for texts in (_prompt_texts(conv, "text", extract_text), _prompt_texts(conv, "meta_text", injected_text))
+        for t in texts
+    ]
+    words = [said for voice, said in spoken if voice == "words"]
+    # A picture says something too, and so does the name a person gave the conversation.
+    words += [f"[{b.block_type}]" for p in conv.prompts for b in p.content if b.block_type not in ("text", "meta_text")]
+    if words or replied or conv.attributes.get("custom_title"):
+        return aside_tag(words, replied=replied), ""
+    return None, nothing_said((voice for voice, _ in spoken), erased=erased)
+
+
 def _collect_content(eid: str, blocks: list[ContentBlock], content_out: list[dict[str, Any]]) -> str:
     texts = []
     for bidx, blk in enumerate(blocks):
@@ -312,7 +351,7 @@ def fold_conversation(
         {
             "id": ws_id,
             "path": ws_path,
-            "name": ws_path.rstrip("/").rsplit("/", 1)[-1] or "/",
+            "name": project_names({ws_path: git_remote})[ws_path],
             "git_remote": git_remote or None,
             "first_seen_at": started_at,
             "last_seen_at": ended_at or started_at,
@@ -334,6 +373,7 @@ def fold_conversation(
     detail_sums = {"cache_write_5m": 0, "cache_write_1h": 0, "reasoning": 0}
     seq = prompt_idx = resp_idx = tc_idx = total_tool_errors = shell_commands = unnamed_file_calls = tokens_so_far = 0
     priced_so_far: float | None = None
+    replied = False
 
     def add_attr(key: str, val: str, scope: str = "") -> None:
         attrs_out.append({"session_id": sess_id, "key": key, "value": val, "scope": scope})
@@ -386,6 +426,7 @@ def fold_conversation(
             resp_eid = _mint_event_id(canon_ref, "response", resp.external_id, r_cap, resp_idx, seen_keys)
             resp_idx += 1
             turn_resp_eids.append(resp_eid)
+            replied = replied or _replied(resp)
             resp_ts = safe_utc_z(resp.timestamp) or prompt_ts or started_at
             turn_later.append(resp_ts)
 
@@ -608,11 +649,13 @@ def fold_conversation(
     )
 
     opening = opening_of(
-        raw
-        for p in conv.prompts
-        for b in p.content
-        if b.block_type == "text" and (raw := extract_text(b.content)).strip()
+        (t for t in _prompt_texts(conv, "text", extract_text) if t.strip()),
+        _prompt_texts(conv, "meta_text", injected_text),
     )
+    nothing_in = ""
+    if not tc_idx:  # A model that was paid for output replied, whether or not the log kept what it said.
+        aside, nothing_in = _without_calls(conv, replied=replied or sum_out > 0, erased=erased_lines > 0)
+        derived_tags_set.update({aside} if aside else ())
     raw_desc = (conv.attributes.get("agent_description") or "").strip()
     links = _fold_lineage(conv, sess_id=sess_id, harness=harness, path_key=path_key)
     anchor_map = {k: anc for k, anc, _ in exchanges}
@@ -725,4 +768,5 @@ def fold_conversation(
         chunks,
         tuple(attrs_out),
         ws_row,
+        nothing_in,
     )

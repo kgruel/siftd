@@ -10,7 +10,7 @@ export interface Conversation {
   id: string;
   /** The full path. */
   workspace: string;
-  /** What it is shown and counted as: its project's name (`baseName`). */
+  /** What it is shown and counted as: its project's name, which the server alone decides; 'unknown' for no folder. */
   name: string;
   model: string;
   /** `vendorOf(model)`: a key of VENDOR_MARKS. */
@@ -121,7 +121,7 @@ export const STEM = 60;
 const stemOf = (opening: string) => (opening.length < STEM ? '' : opening.slice(0, STEM));
 
 // What each fact is when a server leaves it out, for both forms.
-const place = (path: unknown) => { const workspace = String(path ?? ''); return { workspace, name: baseName(workspace) }; };
+const place = (path: unknown, project: unknown) => { const workspace = String(path ?? ''); return { workspace, name: text(project) || baseName(workspace) }; };
 const maker = (name: unknown) => { const model = String(name ?? 'unknown'), vendor = vendorOf(model); return { model, vendor, ore: oreOf(vendor) }; };
 const harnessOf = (name: unknown) => (typeof name === 'string' && name !== '' ? name : 'unknown');
 const text = (v: unknown) => (typeof v === 'string' ? v : '');
@@ -165,7 +165,7 @@ export function toConversation(c: any): Conversation {
   const ended = Date.parse(String(c?.ended_at ?? ''));
   return {
     id: String(c?.id ?? ''),
-    ...place(c?.workspace),
+    ...place(c?.workspace, c?.project),
     ...maker(c?.model),
     harness: harnessOf(c?.harness),
     title: text(c?.title),
@@ -209,6 +209,8 @@ export interface Columns {
   took: (number | null)[];
   turns: number[];
   workspace: Words;
+  /** For each workspace, what its project is called. */
+  project: (string | null)[];
   model: Words;
   harness: Words;
   branch: Words;
@@ -245,7 +247,7 @@ export interface Columns {
   dividend: (number | null)[];
 }
 
-const COLUMNS_VERSION = 1;
+const COLUMNS_VERSION = 2;
 const ID_BODY = 24;
 
 /** Which entry of a vocabulary each row has: rows of one number hold the same. */
@@ -302,10 +304,11 @@ export function decodeColumns(c: Columns): Conversation[] {
   const { n, paid } = c;
   const packed = c.id;
   const ids = typeof packed === 'string' ? Array.from({ length: n }, (_, i) => `s_${packed.slice(i * ID_BODY, (i + 1) * ID_BODY)}`) : packed;
-  const titles = words(c.title, text), stems = words(c.stem, (stem) => stem), places = words(c.workspace, place), branches = words(c.branch, text);
+  const titles = words(c.title, text), stems = words(c.stem, (stem) => stem), branches = words(c.branch, text);
   const harnesses = words(c.harness, harnessOf), agents = words(c.agent, text), tasks = words(c.task, text);
   const kins = words(c.links, (kinds) => kinOfLinks((kinds ?? '').split(' ')));
-  let nth = 0;
+  let nth = 0, folder = 0;
+  const places = words(c.workspace, (path) => place(path, c.project[folder++]));
   const makers = words(c.model, (model) => ({ ...maker(model), rates: c.rates[nth++]! }));
   const tools = tallies(c.tools), failed = tallies(c.failed), shell = tallies(c.shell);
   const out: Conversation[] = new Array(n);

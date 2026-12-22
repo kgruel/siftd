@@ -200,7 +200,7 @@ def conversations_route(
 
 def _markdown_file(conversation: dict[str, Any]) -> Response:
     """What ``siftd export`` writes of a conversation, as a file named by its day and what it is called."""
-    called = str(conversation.get("title") or Path(str(conversation.get("workspace") or "")).name or conversation["id"])
+    called = str(conversation.get("title") or conversation.get("project") or conversation["id"])
     words = " ".join(_NOT_IN_A_FILE_NAME.sub(" ", f"{str(conversation.get('started_at') or '')[:10]} {called}").split())
     name = f"{words[:100].rstrip(' .')}.md"
     return Response(
@@ -294,21 +294,34 @@ def event_detail_route(
     return _err("event not found", 404) if result is None else result
 
 
+def _with_projects(index_path: Path, sessions: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Running ``sessions``, each with the name of its project as the archive has it, or would."""
+    called = idx_query.projects_of(index_path, {s["workspace"] for s in sessions if s["workspace"]})
+    return [{**s, "project": called.get(s["workspace"])} for s in sessions]
+
+
 # A running session is read from its log, and a log does not say whose it is. So a caller held to their own
 # conversations (``owner_filter`` names an owner) is told there is nothing live, as they are of any session no
 # owner is recorded for; only a caller who may read everything sees this machine's.
 @get("/api/v1/live", sync_to_thread=True)
 def live_route(
-    request: Request, live: LiveDesk | None, minutes: float = Parameter(query="minutes", default=15.0)
+    request: Request,
+    index_path: Path,
+    live: LiveDesk | None,
+    minutes: float = Parameter(query="minutes", default=15.0),
 ) -> dict[str, Any] | Response:
     """This machine's running sessions, or ``{"live": false}`` where the server does not read its logs."""
     owner = owner_filter(request, Access.READ)
-    return {"live": False} if live is None or owner is not None else live.sessions(minutes)
+    if live is None or owner is not None:
+        return {"live": False}
+    found = live.sessions(minutes)
+    return {**found, "sessions": _with_projects(index_path, found["sessions"])}
 
 
 @get("/api/v1/live/{id:str}", sync_to_thread=True)
 def live_detail_route(
     request: Request,
+    index_path: Path,
     id: str,
     live: LiveDesk | None,
     include_thinking: bool = Parameter(query="include_thinking", default=False),
@@ -335,7 +348,9 @@ def live_detail_route(
         if live is not None and owner is None
         else None
     )
-    return _err("no log of that session on this machine", 404) if result is None else result
+    if result is None:
+        return _err("no log of that session on this machine", 404)
+    return {**result, "conversation": _with_projects(index_path, [result["conversation"]])[0]}
 
 
 @get("/api/v1/search", sync_to_thread=True)
