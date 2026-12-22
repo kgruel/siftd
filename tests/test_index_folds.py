@@ -2181,7 +2181,7 @@ def test_source_fingerprint_is_order_independent_and_sensitive(
 
 def test_stamp_wire_examples() -> None:
     """Pin stamp wire constants, canonical separators, pricing None-vs-tuple order, and watermark span sort."""
-    assert FOLD_VERSION == 1
+    assert FOLD_VERSION == 2
     assert canonical_json({"b": 1, "a": 2}) == '{"a":2,"b":1}'
 
     pe_none = PriceEntry("m", "p", 1.0, None, None, None, "test", "2026-01-01")
