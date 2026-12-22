@@ -35,9 +35,10 @@ sound "assets/sounds/turn.wav"
 sound "assets/sounds/open.wav"
 sound "assets/sounds/brush.wav"
 
-// The pan's other faces are routes under home, so home is always beneath them
-// and one step back. (A second top-level route would be a tab, and the router
-// will not replace one tab's root with another's.)
+// The pan's other faces are routes under home, so home is always beneath them.
+// (A second top-level route would be a tab, and the router will not replace one
+// tab's root with another's.) A conversation opened from another stands over it,
+// so the browser's Back goes there; none is in the stack twice (`onto`).
 routes nav
   home "/"
     conv "/c/:id"
@@ -96,6 +97,35 @@ fn idIn(url: string): string =
     case some(id) => id,
     case none => ""
   }
+
+// The stack with `id`'s conversation on top, when it is in it: whatever was opened since is gone back over.
+fn onto(r: Router, id: string): Router =
+  match stack(r).filter(e => e.name == "conv" and e.params.id == id).at(-1) {
+    case some(e) => go(r, e.url),
+    case none => r
+  }
+fn holds(r: Router, id: string): bool = stack(r).filter(e => e.name == "conv" and e.params.id == id).length > 0
+// The stack down to its `depth`th entry: home, and the face opened from it.
+fn downTo(r: Router, depth: number): Router =
+  match stack(r).at(depth - 1) {
+    case some(e) => go(r, e.url),
+    case none => r
+  }
+
+// Where the reader was in a conversation, when another was opened from it: what was laid, the turn, the match and
+// the call it was at, whether it followed the foot, and what stood at the top of its room and how far above it began.
+shape Place
+  id: string
+  from: number
+  to: number
+  turn: number
+  match: string
+  call: string
+  shut: string
+  foot: bool
+  top: string
+  off: number
+fn noPlace(): Place = Place(id="", from=0, to=0, turn=0, match="", call="", shut="", foot=false, top="", off=0)
 
 fn keptRoom(total: number): number = `${total}`.length * 17.63 + (total > 9999 ? floor((`${total}`.length - 1) / 3) * 5.23 : 0)
 fn ofLabelAlignedWidth(total: number): number = ceil(keptRoom(total) + 7 + `of ${grouped(total)}`.length * 0.65 * 11.5) - keptRoom(total) - 7
@@ -245,6 +275,10 @@ component App
   state laneOver = false
   state laneHeld = false
   state met = "" persist
+  // The conversations others were opened from, as each was left; the one that was come back to, and a number for it.
+  state places: Place[] = []
+  state placed = noPlace()
+  state placings = 0
   // The running conversation read at its foot, and the one that was opened there.
   state footFor = ""
   state footedFor = ""
@@ -724,15 +758,15 @@ component App
     if url.startsWith("/c/") or url.startsWith("/assay") or url.startsWith("/atlas")
       if soundOn and not still and url.startsWith("/c/")
         playSound("assets/sounds/open.wav", gain=0.2)
-      openAfresh()
       tray = ""
       struck = ""
-      let conv = url.startsWith("/c/")
-      layAhead(conv ? idIn(url) : "")
       keepPlace()
-      if conv
-        readFirst = idIn(url)
-      nav = conv and mapping ? go(nav, url) : not conv and depth(nav) > 2 ? replace(back(nav), url) : depth(nav) > 1 ? replace(nav, url) : go(nav, url)
+      if url.startsWith("/c/")
+        visit(idIn(url), url)
+      else
+        openAfresh()
+        layAhead("")
+        nav = depth(nav) > 1 ? replace(downTo(nav, 2), url) : go(nav, url)
     else
       if url == "/" or url.startsWith("/?")
         if reading
@@ -740,6 +774,38 @@ component App
         tray = ""
         toPan()
         focus("field")
+  // A conversation's link pressed, or the browser's Back or Forward to one: a visit, over the one it was opened
+  // from. One that is in the stack is come back to, as it was left; any other opens afresh.
+  action visit(id: string, url: string)
+    let was = places.filter(p => p.id == id and id != openId and holds(nav, id)).at(-1)
+    readFirst = id
+    if reading and id != openId and script.id == openId
+      let head = frame("reader-scroll").y
+      let top = match range(min(readTo, script.turns.length)).slice(readFrom).filter(i => frame(`turn-${i}`).y <= head + 19).at(-1) { case some(i) => `turn-${i}`, case none => "reader-flow" }
+      places = places.filter(p => p.id != openId).slice(-11).concat([Place(id=openId, from=readFrom, to=readTo, turn=turnAt, match=matchSet, call=callSet, shut=callShut, foot=(footFor == openId), top=top, off=round(frame(top).y - head))])
+    match was
+      case some(p)
+        returnTo(p)
+      case none
+        openAfresh()
+        layAhead(id)
+    nav = holds(nav, id) ? replace(onto(nav, id), url) : go(nav, url)
+  action returnTo(p: Place)
+    placed = p.foot ? noPlace() : p
+    placings = placings + 1
+    footFor = ""
+    footedFor = p.id
+    footAt = -1
+    windowFor = p.id
+    turnsFrom = p.from
+    turnsTo = p.to
+    turnsShown = max(6, p.to)
+    turnSet = p.turn
+    matchSet = p.match
+    callSet = p.call
+    callShut = p.shut
+    if p.foot
+      layFootOf(p.id, lane.marks.split(" ").includes(p.id), p.turn + 1)
   // Leaving the pan keeps how far its list was scrolled; closing a conversation goes back there,
   // with its row selected, or to its row when it was stepped to from somewhere else.
   action keepPlace
@@ -766,9 +832,10 @@ component App
         readFirst = openId
       openAfresh()
       layAhead(id)
-      nav = replace(nav, path("conv", id) + query)
+      nav = replace(onto(nav, id), path("conv", id) + query)
   // A conversation opens where the sift's words are, else at its first turn.
   action openAfresh
+    placed = noPlace()
     turnsShown = 6
     turnSet = -1
     windowFor = ""
@@ -870,9 +937,10 @@ component App
     if reading and sieve.openRow >= 0
       bring(sieve.openRow)
   action toPan
-    nav = depth(nav) > 2 ? replace(back(back(nav)), path("home") + query) : depth(nav) > 1 ? replace(back(nav), path("home") + query) : replace(nav, path("home") + query)
+    nav = replace(downTo(nav, 1), path("home") + query)
+  // The sheet is opened from the pan alone, so it stands right over it.
   action toAtlas
-    nav = replace(back(nav), path("atlas") + query)
+    nav = replace(downTo(nav, 2), path("atlas") + query)
   action signIn
     send entering = enter()
   action signOut
@@ -1446,7 +1514,7 @@ component App
                               Nothing()
                       column flex="1 1 0px" min-width=0 min-height=0 background-color="page" role="region" aria-labelledby="reader-title" testId="reader"
                         animation=(still ? "none" : "arrive 220ms cubic-bezier(0.23, 1, 0.32, 1) both")
-                        Reader(script=script, cover=cover, id=openId, missing=failed(script), loading=(not current(script)), call=call, callOpen=callOpen, callPending=(callOpen != "" and not current(call)), turnsShown=turnsShown, turnAt=turnNow, still=still, wide=true, prevId=sieve.prevId, nextId=sieve.nextId, at=sieve.openAt, kept=sieve.kept, labelDraft=labelDraft, labelError=labelError, labelNew=labelNew, labelling=labelling, running=runs, resumable=((lane.known or lane.lost) and not runs), live=lane.open, foot=(footFor == openId), fresh=(footAt < 0 ? 0 : footSize - footAt), footSeen=footSeen, flowGrew=flowGrew, toFoot=toFoot, held=sieve.openHeld, show=show, stack=stack, backTo=(fromAtlas ? "the atlas" : "the pan"), xrayOpen=xrayOpen, toggleXray=toggleXray,
+                        Reader(script=script, cover=cover, id=openId, missing=failed(script), loading=(not current(script)), call=call, callOpen=callOpen, callPending=(callOpen != "" and not current(call)), turnsShown=turnsShown, turnAt=turnNow, still=still, wide=true, prevId=sieve.prevId, nextId=sieve.nextId, at=sieve.openAt, kept=sieve.kept, labelDraft=labelDraft, labelError=labelError, labelNew=labelNew, labelling=labelling, running=runs, resumable=((lane.known or lane.lost) and not runs), live=lane.open, foot=(footFor == openId), fresh=(footAt < 0 ? 0 : footSize - footAt), footSeen=footSeen, place=(placed.id == openId and placed.id != "" ? `${placed.top} ${placed.off} ${placings}` : ""), flowGrew=flowGrew, toFoot=toFoot, held=sieve.openHeld, show=show, stack=stack, backTo=(fromAtlas ? "the atlas" : "the pan"), xrayOpen=xrayOpen, toggleXray=toggleXray,
                           leave=leave, words=words, layer=layer, unfold=unfold, openCall=openCall, toTurn=seekTurn, prev=step(sieve.prevId), next=step(sieve.nextId), seek=(script.id == openId and script.matchAt >= 0 ? `${openId} ${matchSet} ${seeks}` : ""), stepMatch=stepMatch, goToMatch=goToMatch, copy=copy, save=save, given=given, editLabel=editLabel, addLabel=addLabel, dropLabel=dropLabel, byLabel=byLabel, sift=toggle, labelOn=labelOn, labelOff=labelOff,
                           from=readFrom, to=readTo, lazy=(not xrayDown), moreTurns=xrayMore, earlier=xrayEarlier,
                           papers=papers, files=files, related=related, swarm=swarm, query=query, togglePaper=togglePaper, onSheet=xrayAtlas)
@@ -1655,7 +1723,7 @@ component App
                     News(n=news, trouble=pour.trouble, w=hopperKeyW(sieve.total), still=still, take=takeThem, ask=listen, enter=signIn)
                 if reading
                   column flex=1 min-height=0 role="region" aria-labelledby="reader-title"
-                    Reader(script=script, cover=cover, id=openId, missing=failed(script), loading=(not current(script)), call=call, callOpen=callOpen, callPending=(callOpen != "" and not current(call)), turnsShown=turnsShown, turnAt=turnNow, still=still, wide=false, prevId=sieve.prevId, nextId=sieve.nextId, at=sieve.openAt, kept=sieve.kept, labelDraft=labelDraft, labelError=labelError, labelNew=labelNew, labelling=labelling, running=runs, resumable=((lane.known or lane.lost) and not runs), live=lane.open, foot=(footFor == openId), fresh=(footAt < 0 ? 0 : footSize - footAt), footSeen=footSeen, flowGrew=flowGrew, toFoot=toFoot, held=sieve.openHeld, show=show, stack=stack, backTo=(fromAtlas ? "the atlas" : "the pan"), xrayOpen=xrayOpen, toggleXray=toggleXray,
+                    Reader(script=script, cover=cover, id=openId, missing=failed(script), loading=(not current(script)), call=call, callOpen=callOpen, callPending=(callOpen != "" and not current(call)), turnsShown=turnsShown, turnAt=turnNow, still=still, wide=false, prevId=sieve.prevId, nextId=sieve.nextId, at=sieve.openAt, kept=sieve.kept, labelDraft=labelDraft, labelError=labelError, labelNew=labelNew, labelling=labelling, running=runs, resumable=((lane.known or lane.lost) and not runs), live=lane.open, foot=(footFor == openId), fresh=(footAt < 0 ? 0 : footSize - footAt), footSeen=footSeen, place=(placed.id == openId and placed.id != "" ? `${placed.top} ${placed.off} ${placings}` : ""), flowGrew=flowGrew, toFoot=toFoot, held=sieve.openHeld, show=show, stack=stack, backTo=(fromAtlas ? "the atlas" : "the pan"), xrayOpen=xrayOpen, toggleXray=toggleXray,
                           leave=leave, words=words, layer=layer, unfold=unfold, openCall=openCall, toTurn=seekTurn, prev=step(sieve.prevId), next=step(sieve.nextId), seek=(script.id == openId and script.matchAt >= 0 ? `${openId} ${matchSet} ${seeks}` : ""), stepMatch=stepMatch, goToMatch=goToMatch, copy=copy, save=save, given=given, editLabel=editLabel, addLabel=addLabel, dropLabel=dropLabel, byLabel=byLabel, sift=toggle, labelOn=labelOn, labelOff=labelOff, moreTurns=xrayMore, from=readFrom, to=readTo, lazy=true, earlier=xrayEarlier,
                       papers="", files=files, related=related, swarm=swarm, query=query, togglePaper=togglePaper, onSheet=xrayAtlas)
                 else if mapping

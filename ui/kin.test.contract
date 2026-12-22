@@ -1,0 +1,53 @@
+size 1440x900
+
+// A session and the agents it sent: the way down, the way up, and back to where one was (README, "A conversation").
+// `/__kin` gives 01A two more sub-agents, a call that sent one of them, and one whose agent is not recorded.
+
+test "the way down to an agent is in the call that sent it, the way up in its head, and the session stands as it was left"
+  request POST "/__kin" {"on": true}
+  reload
+  clock data
+  tap "row-01A"
+  clock data
+  clock settle
+  expect tree missing "reader-sender"
+  tap "layer-delegated"
+  clock data
+  type "reader-scroll" key "j"
+  type "reader-scroll" key "j"
+  tap "call-t2-2"
+  clock data
+  expect tree has "call-input"
+  expect tree missing "call-agent"
+  tap "call-t2-1"
+  clock data
+  clock settle
+  tap "call-agent"
+  clock data
+  clock settle
+  expect state openId == "K02"
+  expect state turnAt == 0
+  expect tree missing "call-detail"
+  expect tree has "reader-sender"
+  // The browser's Back asks for the same address by the same way; the grammar has no step for it on this page.
+  tap "reader-sender"
+  clock data
+  clock settle
+  expect state openId == "01A"
+  expect state turnAt == 2
+  expect tree has "call-agent"
+  expect tree missing "reader-sender"
+  tap "call-agent"
+  clock data
+  clock settle
+  expect state openId == "K02"
+  type "reader-scroll" key "Escape"
+  clock data
+  clock settle
+  expect state reading == false
+  tap "row-01A"
+  clock data
+  clock settle
+  expect state openId == "01A"
+  expect state turnAt == 0
+  expect tree missing "call-detail"

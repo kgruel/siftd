@@ -1,7 +1,7 @@
 use Transcript, Cover, Given, Turn, Told, Event, Layer, Call, Bed, FilesView, RelatedView, SwarmView, LiveOpen from "./shapes.contract"
 use LiveFoot from "./live.contract"
 use Papers, PaperKey from "./xray.contract"
-use Stamp, Fact, Meta, Display, Key, KeySwitch, KeyGlyph, Slab, grouped from "./parts.contract"
+use Stamp, Fact, Meta, Display, Key, KeySwitch, KeyGlyph, KeyLink, Slab, grouped from "./parts.contract"
 use Mark from "./marks.contract"
 
 fn familyWord(family: string): string =
@@ -113,14 +113,17 @@ component Reader
     footSeen: action
     flowGrew: action
     toFoot: action
+    // Where the reader was in it, when it is come back to (App.returnTo, modules/web): "" when it is opened afresh.
+    place: string
     // On the board of what runs now; or known not to be, so another process may take it up. Neither, until the server says.
     running: bool
     resumable: bool
   slot
   state pendingAt = -1
   derive arriving = script.id != id
-  derive head = arriving ? cover : Cover(id=script.id, title=script.title, workspace=script.workspace, path=script.path, model=script.model, via=script.via, viaName=script.viaName, by=script.by, ore=script.ore, started=script.started, tokens=script.tokens, cost=script.cost, total=script.total)
+  derive head = arriving ? cover : Cover(id=script.id, title=script.title, workspace=script.workspace, path=script.path, model=script.model, via=script.via, viaName=script.viaName, by=script.by, ore=script.ore, started=script.started, tokens=script.tokens, cost=script.cost, total=script.total, parent=sender)
   derive known = head.id == id
+  derive sender = cover.id == id ? cover.parent : ""
   derive done = script.layers.filter(l => l.key != "thought" and (wide or l.key != "failed"))
   // A fold with a match in it opens at the match; any other lets its layer pass.
   action openFold(body: string, key: string)
@@ -150,8 +153,9 @@ component Reader
   action land(entry: IntersectionObserverEntry)
     if landed != script.id
       landed = script.id
-      sheet = false
-      if not foot
+      // A paper over a conversation come back to is a sheet again unless its top is what was in sight.
+      sheet = place != "" and not place.startsWith("reader-flow")
+      if not foot and place == ""
         scrollIntoView(turnAt == 0 ? "reader-flow" : `turn-${turnAt}`)
   action arrived(i: number, entry: IntersectionObserverEntry)
     if pendingAt == i
@@ -228,6 +232,8 @@ component Reader
                   view flex="none" width=monoBox(head.started, 12)
                     text head.started
                 row gap=6 align-items="center" flex="none"
+                  if sender != ""
+                    KeyLink(label="the session that sent it", href=(path("conv", sender) + query), tid="reader-sender", current=false, still=still)
                   if not arriving and resumable and script.resume != ""
                     LineKey(label="resume", said=`Copy the command that resumes it in ${script.viaName}`, tip=script.resume, tid="resume", still=still, press=copy(script.resume))
                   LineKey(label="ref", said="Copy the command an agent reads it with", tip=`siftd show ${id}`, tid="ref", still=still, press=copy(`siftd show ${id}`))
@@ -291,7 +297,7 @@ component Reader
                 if arriving
                   text "opening" class=Stamp color="ink.soft" testId="opening" animation=(still ? "none" : "comeLate 300ms linear both")
                 else
-                  column gap=36 opacity=(loading ? 0.45 : 1) id="reader-flow" resize=flowGrew scroll-margin-top=(wide ? 18 : 16) hatch="words" data-words=script.matchWords data-seek=seek
+                  column gap=36 opacity=(loading ? 0.45 : 1) id="reader-flow" resize=flowGrew scroll-margin-top=(wide ? 18 : 16) hatch="words" data-words=script.matchWords data-seek=seek data-place=place
                     if landed != script.id
                       view intersect=land height=0 margin-bottom=-36 aria-hidden=true testId="reader-landing"
                     row align-items="center" column-gap=10 row-gap=8 flex-wrap="wrap" role="group" aria-label="Labels" testId="labels"
@@ -395,6 +401,9 @@ component Reader
                                       text call.status
                                       if call.took != ""
                                         text call.took
+                                      if call.agent != ""
+                                        view flex=1
+                                        KeyLink(label="the agent it sent", href=(path("conv", call.agent) + query), tid="call-agent", current=false, still=still)
                                       if call.file != ""
                                         view flex=1
                                         KeySwitch(label="who touched it", said=`Who touched this file. ${stack.split("|").includes(call.file) ? "Lift this mesh." : "Sift by it."}`, tip=call.file, tid="call-file", on=stack.split("|").includes(call.file), still=still, press=sift(call.file))

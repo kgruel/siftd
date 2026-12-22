@@ -101,8 +101,8 @@ test('a change of conversation lays the transcript where the head says (X24): a 
   const land = reader.slice(reader.indexOf('action land('), reader.indexOf('  view\n', reader.indexOf('action land(')));
   expect(land).toContain('if landed != script.id');
   expect(land).toContain('landed = script.id');
-  expect(land).toContain('sheet = false');
-  expect(land).toContain('scrollIntoView(turnAt == 0 ? "reader-flow" : `turn-${turnAt}`)');
+  expect(land).toContain('sheet = place != "" and not place.startsWith("reader-flow")');
+  expect(land).toContain('if not foot and place == ""\n        scrollIntoView(turnAt == 0 ? "reader-flow" : `turn-${turnAt}`)');
   const flow = contractBlock(reader, /^\s*column .*id="reader-flow"/);
   expect(flow).toContain('scroll-margin-top=(wide ? 18 : 16)');
   expect(flow).toContain('if landed != script.id\n');

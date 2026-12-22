@@ -4,7 +4,8 @@
 //    `hatch="words"`: `data-words` is the words (JSON), `data-seek` names the match to go to (a new value goes
 //    there), and what matched below it carries `data-moment`, `on` or, for the one you are at, `now`. The marks
 //    are CSS highlights: they paint over the text and change no node, so a code block stays a code block, a link
-//    stays a link, and nothing is laid out again.
+//    stays a link, and nothing is laid out again. A conversation come back to is stood where it was left:
+//    `data-place` is what was at the top of its room, how far below that it began, and a number for the return.
 // 2. Write the clipboard and say whether it was written: a page served over plain HTTP on a LAN address has no
 //    `navigator.clipboard`, and Exact's `copyText` is silent there.
 // 3. Save a text as a file, under a name.
@@ -58,7 +59,7 @@ function rangesIn(moment, words) {
 let reader = null;
 
 function begin(root) {
-  const state = { root, words: [], said: '', seek: '', left: null, until: 0, due: 0 };
+  const state = { root, words: [], said: '', seek: '', asked: '', place: '', left: null, until: 0, due: 0 };
   const paint = () => {
     state.due = 0;
     if (typeof Highlight !== 'function') return;
@@ -72,7 +73,7 @@ function begin(root) {
     CSS.highlights.set('found', new Highlight(...every));
     CSS.highlights.set('found-now', new Highlight(...now));
     root.dataset.marks = String(every.length + now.length);
-    if (state.until > performance.now()) settle(now[0]);
+    if (state.until > performance.now() && !stand()) settle(now[0]);
   };
   // A call's output scrolls in a box of its own: the match comes into that box before the page goes to it.
   const uncover = (range) => {
@@ -81,6 +82,13 @@ function begin(root) {
       const box = e.getBoundingClientRect(), mark = range.getBoundingClientRect();
       if (mark.top < box.top || mark.bottom > box.bottom) e.scrollTop += mark.top - box.top - e.clientHeight / 3;
     }
+  };
+  // What was at the top when the conversation was left, back where it was. It is held as a match is, while the text over it is laid.
+  const stand = () => {
+    if (state.place === '') return false;
+    const [id, off] = state.place.split(' '), at = document.getElementById(id);
+    if (at && root.contains(at)) root.parentElement.scrollTop += at.getBoundingClientRect().top - root.parentElement.getBoundingClientRect().top - Number(off);
+    return true;
   };
   // The turn at the top of the reader; when its match lies further down than the window, the match a third down.
   const settle = (range) => {
@@ -111,6 +119,11 @@ function begin(root) {
         // The match left is still the one marked until the next one's turn is here.
         state.left = root.querySelector('[data-moment="now"]');
         if (data.seek) state.until = performance.now() + AWAIT;
+        state.place = '';
+      }
+      if (data.place !== state.asked) {
+        state.asked = state.place = data.place;
+        if (data.place) state.until = performance.now() + HOLD;
       }
       ask();
     },

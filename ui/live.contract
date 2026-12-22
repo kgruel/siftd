@@ -188,10 +188,8 @@ component LiveFoot
     go: action
   view
     column gap=12
-      if last and (live.agents.length > 0 or live.parent != "")
-        row gap=8 align-items="center" flex-wrap="wrap" padding="2px 2px 2px 0" role="group" aria-label="Sessions beside this one" testId="live-kin"
-          if live.parent != ""
-            KeyLink(label="the session that sent it", href=(path("conv", live.parent) + query), tid="live-parent", current=false, still=still)
+      if last and live.agents.length > 0
+        row gap=8 align-items="center" flex-wrap="wrap" padding="2px 2px 2px 0" role="group" aria-label="Its sub-agents" testId="live-kin"
           for a in live.agents key=a.id
             KeyLink(label=`${a.name}: ${a.word}`, href=(path("conv", a.id) + query), tid=`live-agent-${a.id}`, current=false, still=still)
       if last

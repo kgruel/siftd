@@ -375,8 +375,6 @@ shape LiveOpen
   tool: string
   note: string
   agents: LiveAgent[]
-  // The session that sent it out, or ''.
-  parent: string
 
 // The board: what this machine's logs say, whatever the sift.
 shape Lane
@@ -529,6 +527,8 @@ shape Cover
   tokens: string
   cost: string
   total: number
+  // The session that sent it out, when the page can open that one; else ''.
+  parent: string
 
 // What a key in the reader's head gave: the line it copied or the name of the file it saved, whether it did
 // (`said`), and what a screen reader calls it.
@@ -549,6 +549,8 @@ shape Call
   cut: number
   // The mesh that keeps who touched the file it was given; '' for a call on no file.
   file: string
+  // The session of the agent it sent out, when its log says which and the page can open it; else ''.
+  agent: string
 
 shape Reply
   ok: bool
