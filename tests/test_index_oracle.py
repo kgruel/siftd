@@ -55,7 +55,11 @@ V16_SCHEMA = Path(__file__).parent / "fixtures" / "schemas" / "v16.sql"
 DEFAULT_OWNER = "carol"
 DEVICES = ("laptop", "bench", "homelab")
 ANN_DEVICES = ("laptop", "bench", "homelab", "phone")
-WORKSPACES = ("/work/alpha", "/work/beta", "/work/gamma")
+# The last four are worktrees: each is called by what the others, or its remote, say of it.
+WORKSPACES = (
+    *("/work/alpha", "/work/beta", "/work/gamma", "/work/alpha/.claude/worktrees/w1", "/work/gamma/.worktrees/w2"),
+    *("/home/ada/.subtask/workspaces/-work-beta--1", "/home/ada/.subtask/workspaces/-work-delta--2"),
+)
 REMOTES = (
     "git@example:org/alpha-a.git",
     "git@example:org/alpha-b.git",
@@ -64,7 +68,9 @@ REMOTES = (
     None,
 )
 BRANCHES = ("main", "feat/inc", "fix/peer", None)
-TAGS = ("bug", "perf", "ship", "legacy-seed", "siftd:derivative")
+TAGS = ("bug", "perf", "ship", "legacy-seed", "siftd:derivative", "siftd:warmup", "siftd:unanswered")
+# What a session opens with before its first full turn: a command alone says nothing, the others are set aside.
+OPENS = ("<command-name>/clear</command-name>", "Warmup", "Which lock does the ingest hold")
 LIST_VISIBLE = frozenset({"opening", "harness", "lineage", "timing", "economy"})
 
 _SIFTD_DATA_TABLES = (
@@ -257,6 +263,7 @@ def _claude_log_bytes(
     extra_read_turn0: bool = False,
     turn0_end_sec: int = 30,
     branch: str | None = None,
+    opens: str | None = None,
 ) -> bytes:
     who: dict[str, str] = (
         {"sessionId": content_sid or parent_sid, "agentId": agent_id}
@@ -264,6 +271,17 @@ def _claude_log_bytes(
         else {"sessionId": content_sid or sid}
     )
     records: list[dict[str, Any]] = []
+    if opens is not None:
+        records.append(
+            {
+                "type": "user",
+                **who,
+                "cwd": workspace,
+                "timestamp": f"2026-04-{day:02d}T{hour:02d}:00:00Z",
+                "uuid": f"{sid}-opens",
+                "message": {"role": "user", "content": opens},
+            }
+        )
     for t in range(turns):
         t_min = t % 60
         st_at = f"2026-04-{day:02d}T{hour:02d}:{t_min:02d}:00Z"
@@ -427,6 +445,7 @@ class _VaultSession:
     parent_sid: str | None = None
     agent_id: str | None = None
     content_sid: str | None = None
+    opens: str | None = None
     copies: dict[tuple[str, str], _VaultCopy] = field(default_factory=dict)
 
     @property
@@ -656,6 +675,7 @@ class NukeIndexMachine(RuleBasedStateMachine):
                 extra_read_turn0=extra_read_turn0,
                 turn0_end_sec=turn0_end_sec,
                 branch=branch,
+                opens=sess.opens,
             )
             harness_obj = claude_code.HARNESS
         path.write_bytes(raw)
@@ -1089,6 +1109,73 @@ class NukeIndexMachine(RuleBasedStateMachine):
             git_remote=remote,
             branch="main",
         )
+        self._finish_durable_change(sync_now)
+
+    @rule(
+        device=st.sampled_from(DEVICES),
+        ws=st.sampled_from(WORKSPACES),
+        remote=st.sampled_from(REMOTES),
+        opens=st.sampled_from(OPENS),
+        agent=st.booleans(),
+        tag=st.sampled_from([None, None, "bug"]),
+        shadow=st.booleans(),
+        sync_now=st.sampled_from([True, True, False]),
+    )
+    def add_quiet_session(
+        self,
+        device: str,
+        ws: str,
+        remote: str | None,
+        opens: str,
+        agent: bool,
+        tag: str | None,
+        shadow: bool,
+        sync_now: bool,
+    ) -> None:
+        """A session nobody has answered: a command alone, a warm-up, or a question. ``grow_vault_session`` answers it.
+
+        It may be a sub-agent of a session that stands, carry a person's tag, or have a fuller copy in siftd.db.
+        """
+        seq = self._bump_seq()
+        parent = "v_shadow" if agent else None
+        sess = _VaultSession(
+            sid=f"v_shadow.q{seq}" if agent else f"quiet-{seq}",
+            harness="claude_code",
+            workspace=ws,
+            day=1 + seq % 5,
+            hour=seq % 24,
+            parent_sid=parent,
+            agent_id=f"q{seq}" if agent else None,
+            opens=opens,
+        )
+        self.vault_sessions[sess.sid] = sess
+        self._write_and_capture_copy(sess, device=device, origin="origin", turns=0, git_remote=remote, branch="main")
+        if tag is not None:
+            append_annotation(
+                self.ann_dir,
+                device,
+                target=sess.canonical_ref,
+                tag=tag,
+                state="present",
+                by=f"u-{device}",
+                at=f"2025-06-{(1 + seq % 25):02d}T12:00:00.000000Z",
+            )
+        if shadow and self.legacy_db is not None:
+            conn = sqlite3.connect(self.legacy_db)
+            try:
+                self._insert_legacy_conv(
+                    conn,
+                    harness="claude_code",
+                    external_id=sess.legacy_external_id,
+                    workspace=ws,
+                    day=sess.day,
+                    hour=sess.hour,
+                    owner="alice",
+                    tag=None,
+                )
+                conn.commit()
+            finally:
+                conn.close()
         self._finish_durable_change(sync_now)
 
     @rule(
@@ -1537,8 +1624,7 @@ class NukeIndexMachine(RuleBasedStateMachine):
                 entity_id=sid,
                 tags=[tag],
             )
-            if self.synced:
-                self._oracle_checked = False
+            self._after_live_tag(action)
             return
 
         listed = [t["name"] for t in list_tags(self.index_path)["tags"] if not t["auto"]]
@@ -1556,8 +1642,6 @@ class NukeIndexMachine(RuleBasedStateMachine):
                 old_name=old_name,
                 new_name=new_name,
             )
-            if self.synced:
-                self._oracle_checked = False
         else:
             apply_tag_mutation(
                 index_path=self.index_path,
@@ -1567,8 +1651,29 @@ class NukeIndexMachine(RuleBasedStateMachine):
                 action="delete",
                 tag_name=old_name,
             )
-            if self.synced:
-                self._oracle_checked = False
+        self._after_live_tag(action)
+
+    def _after_live_tag(self, action: str) -> None:
+        """A live tag stands in the index at once, but for what the last tag taken off an empty conversation means:
+        that it goes, which it does at the next ingest."""
+        if not self.synced:
+            return
+        self._oracle_checked = False
+        conn = open_index_ro(self.index_path)
+        try:
+            row = conn.execute("SELECT value FROM index_meta WHERE key = 'inc_state'").fetchone()
+            held = {ref for ref, (_, _, kept) in json.loads(row[0])["unsaid"].items() if kept} if row else set()
+            tagged = {
+                str(r[0])
+                for r in conn.execute(
+                    "SELECT s.canonical_ref FROM session_tags t JOIN sessions s ON s.id = t.session_id "
+                    "WHERE t.source = 'user'"
+                )
+            }
+        finally:
+            conn.close()
+        if held - tagged or (row is None and action != "apply"):
+            self._ingest()
 
     @precondition(lambda self: self.index_path.is_file())
     @rule(

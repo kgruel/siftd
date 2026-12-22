@@ -1470,6 +1470,12 @@ def test_legacy_watermark_ignores_unread_wal_and_tracks_hashed_tables_and_event_
         c.execute("PRAGMA wal_autocheckpoint = 0")
         return c
 
+    def _say(event: str) -> None:
+        wal_conn.execute(
+            "INSERT INTO event_content (id, event_id, block_index, block_type, content) VALUES (?, ?, 0, 'text', ?)",
+            (f"c-{event}", event, json.dumps({"text": "Hold the lock"})),
+        )
+
     wal_conn = _open_rw()
     try:
         wal_conn.executescript((FIXTURES / "schemas" / "v16.sql").read_text(encoding="utf-8"))
@@ -1483,6 +1489,7 @@ def test_legacy_watermark_ignores_unread_wal_and_tracks_hashed_tables_and_event_
             "INSERT INTO events (id, kind, conversation_id, external_id, timestamp, sequence) "
             "VALUES ('01WEV01', 'prompt', '01WAL010000000000000000000', 'p1', '2026-04-01T10:00:00Z', 0)"
         )
+        _say("01WEV01")
         wal_conn.commit()
 
         res0 = rebuild_index(index_path=wal_idx, legacy_db=legacy_wal, build_atlas=False)
@@ -1541,6 +1548,7 @@ def test_legacy_watermark_ignores_unread_wal_and_tracks_hashed_tables_and_event_
             "INSERT INTO events (id, kind, conversation_id, external_id, timestamp, sequence) "
             "VALUES ('01WEV02', 'prompt', '01WAL020000000000000000000', 'p2', '2026-04-02T10:00:00Z', 0)"
         )
+        _say("01WEV02")
         wal_conn.commit()
         wm1 = read_legacy_watermark(legacy_wal)
         assert wm1 is not None and wm1 != wm0
@@ -1592,6 +1600,7 @@ def test_legacy_watermark_ignores_unread_wal_and_tracks_hashed_tables_and_event_
                         "INSERT INTO events (id, kind, conversation_id, external_id, timestamp, sequence) "
                         "VALUES ('01WEV03', 'prompt', '01WAL030000000000000000000', 'p3', '2026-04-03T10:00:00Z', 0)"
                     )
+                    _say("01WEV03")
                     wal_conn.commit()
 
         with monkeypatch.context() as mp:

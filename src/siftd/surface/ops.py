@@ -180,6 +180,9 @@ def _run_rebuild(
             "sessions_indexed": res.sessions_indexed,
             "from_vault": res.from_vault,
             "from_legacy": res.from_legacy,
+            # Conversations with nothing in them: counted, by why, and never dropped in silence.
+            "not_indexed": sum(res.not_indexed.values()),
+            **{f"not_indexed_{why}": count for why, count in res.not_indexed.items()},
             "annotations_applied": res.annotations_applied,
             "embedded_chunks": res.embedded_chunks,
             "atlas_status": res.atlas_status,

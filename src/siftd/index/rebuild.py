@@ -10,7 +10,8 @@ import os
 import sqlite3
 import threading
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from collections.abc import Set as AbstractSet
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -29,6 +30,8 @@ from siftd.index._db import IndexBusyError, is_sqlite_busy
 from siftd.index._rules import safe_utc_z
 from siftd.index.changes import (
     SessionRank,
+    Unsaid,
+    count_unsaid,
     effective_owners,
     encode_inc_state,
     encode_source_entry,
@@ -54,8 +57,9 @@ from siftd.index.tags import (
     count_user_tags,
     events_to_legacy_tags,
     fold_tag_events,
+    person_tagged,
 )
-from siftd.index.workspaces import SessionWorkspaceFact, aggregate_workspace
+from siftd.index.workspaces import SessionWorkspaceFact, aggregate_workspace, project_names
 from siftd.legacy import reader as legacy_reader
 from siftd.pricing import PricingTable, load_pricing_reference
 
@@ -96,6 +100,8 @@ class RebuildResult:
     annotations_applied: int
     embedded_chunks: int = 0
     atlas_status: str = "no_index"
+    #: Conversations with nothing in them, which are not indexed, by why (`_rules.nothing_said`).
+    not_indexed: Mapping[str, int] = field(default_factory=dict)
 
 
 def insert_many(
@@ -138,6 +144,16 @@ def unlink_sqlite_files(path: Path) -> None:
             sidecar.unlink()
 
 
+def name_projects(conn: sqlite3.Connection) -> None:
+    """Write what each workspace's project is called. The workspaces are evidence for each other, so all are named anew
+    whenever one of them comes, goes or changes its remote."""
+    rows = conn.execute("SELECT path, git_remote, name FROM workspaces").fetchall()
+    names = project_names({str(r[0]): r[1] for r in rows})
+    conn.executemany(
+        "UPDATE workspaces SET name = ? WHERE path = ?", [(names[str(r[0])], r[0]) for r in rows if names[r[0]] != r[2]]
+    )
+
+
 def load_session_tag_targets(
     conn: sqlite3.Connection,
     *,
@@ -170,6 +186,7 @@ class _StagingIndex:
         self.scratch_path = scratch_path
         self.rank_by_ref: dict[str, SessionRank] = {}
         self.derived_by_sid: dict[str, set[str]] = {}
+        self.nothing_in: dict[str, str] = {}
         self._pending_writes = 0
         self._scratch_attached = False
         unlink_sqlite_files(scratch_path)
@@ -188,6 +205,10 @@ class _StagingIndex:
         self.conn.execute("DELETE FROM stage_scratch._stage_ws WHERE session_id = ?", (session_id_val,))
         self.conn.execute("DELETE FROM stage_scratch._stage_search WHERE session_id = ?", (session_id_val,))
         self.derived_by_sid.pop(session_id_val, None)
+
+    def drop(self, canonical_ref: str) -> None:
+        self.delete(self.rank_by_ref.pop(canonical_ref).session_id)
+        self.nothing_in.pop(canonical_ref, None)
 
     def upsert(self, folded: FoldedSession, *, source_kind: str) -> bool:
         cand = rank_for_folded(folded, source_kind)
@@ -220,6 +241,10 @@ class _StagingIndex:
             (folded.session_id, units_json, chunks_json),
         )
         self.rank_by_ref[folded.canonical_ref] = cand
+        if folded.nothing_in:
+            self.nothing_in[folded.canonical_ref] = folded.nothing_in
+        else:
+            self.nothing_in.pop(folded.canonical_ref, None)
         if folded.derived_tags:
             self.derived_by_sid[folded.session_id] = set(folded.derived_tags)
         self._pending_writes += 1
@@ -312,7 +337,7 @@ def _stream_vault_sessions(
             if cref in expansion.erased_refs or rank.source_ref in expansion.erased_sources
         ]
         for cref in doomed:
-            stage.delete(stage.rank_by_ref.pop(cref).session_id)
+            stage.drop(cref)
     stage.commit()
     return set(expansion.erased_refs), sources_map, inc_state_valid
 
@@ -365,6 +390,23 @@ def _stream_legacy_sessions(
     return aliases, owners, user_tags, derived_tags
 
 
+def _leave_out_unsaid(
+    stage: _StagingIndex, *, tagged: AbstractSet[str], legacy_sids: AbstractSet[str]
+) -> dict[str, Unsaid]:
+    """Take the conversations with nothing in them out of the index, but for those a person tagged.
+
+    Only once every source has been read: the vault speaks for a session it holds, also when it says nothing, so that
+    what was erased from it does not come back out of an older copy in ``siftd.db``.
+    """
+    unsaid: dict[str, Unsaid] = {}
+    for cref, why in sorted(stage.nothing_in.items()):
+        unsaid[cref] = Unsaid(why, stage.rank_by_ref[cref].session_id in legacy_sids, cref in tagged)
+        if cref not in tagged:
+            stage.drop(cref)
+    stage.commit()
+    return unsaid
+
+
 def _finalize_workspaces(conn: sqlite3.Connection) -> dict[str, list[str]]:
     conn.execute(
         "DELETE FROM workspaces WHERE NOT EXISTS (SELECT 1 FROM sessions WHERE sessions.workspace_id = workspaces.id)"
@@ -400,6 +442,7 @@ def _finalize_workspaces(conn: sqlite3.Connection) -> dict[str, list[str]]:
             "UPDATE workspaces SET first_seen_at = ?, last_seen_at = ?, git_remote = ? WHERE id = ?",
             updates,
         )
+    name_projects(conn)
     return ws_remotes
 
 
@@ -604,6 +647,7 @@ def _write_inc_state(
     derived_by_sid: Mapping[str, set[str]],
     legacy_derived: Mapping[str, set[str]],
     legacy_user_tags: Sequence[AnnotationEvent],
+    unsaid: Mapping[str, Unsaid],
 ) -> None:
     inc_json = encode_inc_state(
         sources=sources_map,
@@ -611,6 +655,7 @@ def _write_inc_state(
         derived=derived_by_sid,
         legacy_derived=legacy_derived,
         legacy_tags=events_to_legacy_tags(legacy_user_tags),
+        unsaid=unsaid,
     )
     conn.execute("INSERT OR REPLACE INTO index_meta (key, value) VALUES ('inc_state', ?)", (inc_json,))
     del inc_json
@@ -669,6 +714,12 @@ def rebuild_index(
         elif wm_before is not None:
             inc_state_valid = False
 
+        unsaid = _leave_out_unsaid(
+            stage,
+            tagged=person_tagged([*leg_user_tags, *(read_annotations(annotations_dir) if annotations_dir else ())]),
+            legacy_sids=frozenset(leg_aliases.values()),
+        )
+
         # Phase 2: finalize relational tables and drop per-session streaming bookkeeping.
         ws_remotes = _finalize_workspaces(staged_conn)
         if not inc_state_valid:
@@ -704,6 +755,7 @@ def rebuild_index(
                 derived_by_sid=stage.derived_by_sid,
                 legacy_derived=leg_derived,
                 legacy_user_tags=leg_user_tags,
+                unsaid=unsaid,
             )
         sources_map.clear()
         ws_remotes.clear()
@@ -740,4 +792,5 @@ def rebuild_index(
         annotations_applied,
         embedded_chunks,
         atlas_status,
+        count_unsaid(unsaid),
     )

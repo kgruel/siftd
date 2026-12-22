@@ -126,6 +126,12 @@ def session_title(conn: sqlite3.Connection, session_row: sqlite3.Row) -> str:
     )
 
 
+def project_of(conn: sqlite3.Connection, session_row: sqlite3.Row) -> str | None:
+    """What the session's project is called; None when its log names no folder."""
+    row = conn.execute("SELECT name FROM workspaces WHERE id = ?", (session_row["workspace_id"],)).fetchone()
+    return None if row is None else str(row["name"])
+
+
 def _spawn_call(event: sqlite3.Row) -> SpawnCall:
     task = ""
     with contextlib.suppress(ValueError):
@@ -446,6 +452,7 @@ def build_conversation_detail(
         "id": sess_id,
         "title": session_title(conn, session_row),
         "workspace": session_row["workspace_path"],
+        "project": project_of(conn, session_row),
         "model": session_row["model"],
         "started_at": session_row["started_at"],
         "tags": tags,
@@ -643,7 +650,7 @@ def build_event_detail(conn: sqlite3.Connection, event_row: sqlite3.Row, *, neig
     """Build the ``GET /api/v1/events/{id}`` payload."""
     eid, sess_id, kind = str(event_row["id"]), str(event_row["session_id"]), str(event_row["kind"])
     sess = conn.execute(
-        "SELECT id, started_at, workspace_path, model FROM sessions WHERE id = ?", (sess_id,)
+        "SELECT id, started_at, workspace_id, workspace_path, model FROM sessions WHERE id = ?", (sess_id,)
     ).fetchone()
     blocks = [
         {"block_type": r["block_type"], "content": r["content"], "block_index": int(r["block_index"])}
@@ -665,6 +672,7 @@ def build_event_detail(conn: sqlite3.Connection, event_row: sqlite3.Row, *, neig
                     "id": sess["id"],
                     "started_at": sess["started_at"],
                     "workspace": sess["workspace_path"],
+                    "project": project_of(conn, sess),
                     "model": sess["model"],
                 }
             }

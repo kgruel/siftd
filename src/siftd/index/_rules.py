@@ -4,11 +4,11 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from datetime import UTC, date, datetime, timedelta
 from itertools import islice
 from pathlib import PurePosixPath
-from typing import Any
+from typing import Any, Literal
 
 from harnesslog.decoders import HARNESSES
 
@@ -99,6 +99,8 @@ def parse_model_name(raw_name: str | None) -> tuple[str | None, str | None]:
 
 
 SHELL_TAG_PREFIX, DERIVATIVE_TAG = "shell:", "siftd:derivative"
+# Conversations a page sets aside: a harness's own warm-up call, and a prompt no model answered (`aside_tag`).
+WARMUP_TAG, UNANSWERED_TAG = "siftd:warmup", "siftd:unanswered"
 # (category, first-word commands, regex patterns, pipe commands, substring keywords)
 _SHELL_RULES: tuple[tuple[str, frozenset[str], tuple[str, ...], tuple[str, ...], tuple[str, ...]], ...] = (
     (
@@ -138,7 +140,11 @@ _SHELL_RULES: tuple[tuple[str, frozenset[str], tuple[str, ...], tuple[str, ...],
         (),
     ),
 )
-AUTO_TAG_VOCABULARY = frozenset(f"{SHELL_TAG_PREFIX}{c}" for c, *_ in _SHELL_RULES) | {DERIVATIVE_TAG}
+AUTO_TAG_VOCABULARY = frozenset(f"{SHELL_TAG_PREFIX}{c}" for c, *_ in _SHELL_RULES) | {
+    DERIVATIVE_TAG,
+    WARMUP_TAG,
+    UNANSWERED_TAG,
+}
 _SIFTD_MCP_READ_TOOLS = frozenset(
     p + t for p in ("mcp__siftd__", "siftd_") for t in ("search", "list_conversations", "show")
 )
@@ -248,12 +254,23 @@ def cut_line(text: str, max_chars: int = OPENING_CHARS) -> str:
 TITLE_CHARS = 160
 _PLAN_RE = re.compile(r"^Implement the following plan:?\s*#*\s*")
 _TEAMMATE_RE = re.compile(r'^<teammate-message\b[^>]*?\bsummary="([^"]+)"')
+# A command of the harness's own, whatever follows it.
+_OWN_COMMAND = r"/(?:clear|compact|config|context|effort|exit|fast|login|logout|model|plugin|resume|status)\s"
 # A prompt a harness wrote, or a command typed at one: neither says what the conversation is about.
 _NAMELESS_RE = re.compile(
     r"\{|Warmup$|\[SUGGESTION MODE|\[Request interrupted|\[Image: source|This session is being continued|# AGENTS\.md"
     r"|# Eval Context|Base directory for this skill:"
     r"|<(?:command-name|environment_context|recommended_plugins|teammate-message|turn_aborted|user_action)\b"
-    r"|/\S*$|/(?:clear|compact|config|context|effort|exit|fast|login|logout|model|plugin|resume|status)\s"
+    rf"|/\S*$|{_OWN_COMMAND}"
+)
+_COMMAND_RE = re.compile(rf"/[\w:-]*$|{_OWN_COMMAND}")  # `/clear`, and not a path somebody pasted
+# What a harness sets down where a prompt would be, end to end, in text cleaned by `person_opening`. Narrower than
+# `_NAMELESS_RE`: a summary or a JSON brief names nothing, but somebody's words are in it.
+_HARNESS_WROTE_RE = re.compile(
+    r"# AGENTS\.md instructions[^<]*<INSTRUCTIONS>.*?(?:</INSTRUCTIONS>|\Z)"
+    r"|<(environment_context|recommended_plugins|turn_aborted)\b.*?(?:</\1>|\Z)"
+    r"|\[Request interrupted by user[^\]]*\]"
+    r"|\A\[SUGGESTION MODE.*"
 )
 
 
@@ -277,6 +294,37 @@ def opening_of(texts: Iterable[str]) -> str:
     """
     lines = (told(person_opening(text[:OPENING_WINDOW])) for text in islice(texts, OPENING_TEXTS))
     return next((cut_line(line) for line in lines if line), "")
+
+
+Voice = Literal["words", "command", "harness", ""]
+
+
+def heard(text: str) -> tuple[Voice, str]:
+    """Who speaks in one text of a prompt, and what they say once the harness's wrapping is off it.
+
+    ``words`` is a person's or a script's own; ``command`` is a bare command to the harness (``/clear``); ``harness`` is
+    what a harness wrote by itself; ``""`` is an empty text.
+    """
+    said = " ".join(_HARNESS_WROTE_RE.sub(" ", person_opening(text)).split())
+    if said:
+        return ("command" if _COMMAND_RE.match(said) else "words"), said
+    return ("harness" if text.strip() else ""), ""
+
+
+def aside_tag(words: Sequence[str], *, replied: bool) -> str | None:
+    """The tag that sets a conversation without a tool call aside, by the ``words`` its prompts were :func:`heard` to
+    say and whether a model ``replied``; None for one that stands."""
+    if words and all(said == "Warmup" for said in words):
+        return WARMUP_TAG
+    return UNANSWERED_TAG if words and not replied else None
+
+
+def nothing_said(voices: Iterable[Voice], *, erased: bool = False) -> str:
+    """Why a conversation with no words, no reply and no tool call has nothing in it: what it is counted under."""
+    seen = set(voices)
+    if erased:
+        return "erased"
+    return "commands" if "command" in seen else "harness" if "harness" in seen else "empty"
 
 
 def conversation_title(custom: str | None, harness_title: str | None, opening: str, task: str | None) -> str:
@@ -362,6 +410,11 @@ def extract_text(raw: Any) -> str:
     )
 
 
+def injected_text(raw: Any) -> str:
+    """What a ``meta_text`` block holds: text its harness did not say a person typed. A script's prompt is one too."""
+    return str((_as_dict(raw) or {}).get("meta_text") or "")
+
+
 _SUMMARY = _xml_block("summary")
 _LEADING_TAG = re.compile(r"\s*<([a-z][\w-]*)[^>]*>", re.IGNORECASE)
 
@@ -369,8 +422,7 @@ _LEADING_TAG = re.compile(r"\s*<([a-z][\w-]*)[^>]*>", re.IGNORECASE)
 def injected_line(raw: Any) -> str:
     """One line of what a harness wrote where a person's prompt would be (a ``meta_text`` block): a task notice's own
     summary, else what its wrapping calls it (``system reminder``), else its first line; '' when it is empty."""
-    obj = _as_dict(raw) or {}
-    text = str(obj.get("meta_text") or "").strip()
+    text = injected_text(raw).strip()
     if (tag := _LEADING_TAG.match(text)) is not None:
         told = " ".join(said[1].split()) if (said := _SUMMARY.search(text)) is not None else ""
         return cut_line(told or re.sub(r"[-_]+", " ", tag[1]), TITLE_CHARS)

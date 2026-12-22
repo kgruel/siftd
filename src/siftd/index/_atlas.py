@@ -149,9 +149,10 @@ def _describe_clusters(
     word common in someone else's workspaces or tools must not decide what a place is called here."""
     pos = {cid: i for i, cid in enumerate(ids)}
     grounds = {
-        r["id"]: (r["workspace_path"], r["harness"])
+        r["id"]: ((r["name"], r["workspace_path"]), r["harness"])
         for r in conn.execute(
-            "SELECT id, workspace_path, harness FROM sessions WHERE id IN (SELECT value FROM json_each(?))",
+            "SELECT s.id, w.name, s.workspace_path, s.harness FROM sessions s LEFT JOIN workspaces w ON "
+            "w.id = s.workspace_id WHERE s.id IN (SELECT value FROM json_each(?))",
             (json.dumps(list(ids)),),
         )
     }
@@ -181,11 +182,14 @@ def _describe_clusters(
         if not len(m_idx := np.flatnonzero(labels == c.id)):
             continue
         size = int(len(m_idx))
-        ws, ws_n = _top_item(Counter(grounds.get(ids[i], (None, None))[0] for i in m_idx))
-        hs, hs_n = _top_item(Counter(grounds.get(ids[i], (None, None))[1] for i in m_idx))
-        leaf = (ws.rstrip("/").rsplit("/", 1)[-1].lower() or None) if ws else None
+        folders = [grounds.get(ids[i], ((None, None), None))[0] for i in m_idx]
+        ws, ws_n = _top_item(Counter(project for project, _ in folders))
+        # The project's folder that most of the place is in, of all the folders and worktrees the project has.
+        path, _ = _top_item(Counter(path for project, path in folders if project == ws))
+        hs, hs_n = _top_item(Counter(grounds.get(ids[i], ((None, None), None))[1] for i in m_idx))
+        leaf = ws.strip("/").lower() or None if ws else None
         ws_info[c.id] = (
-            {"name": leaf or "unknown", "path": ws, "share": max(0.01, round(ws_n / size, 2))} if ws else None
+            {"name": leaf or "unknown", "path": path, "share": max(0.01, round(ws_n / size, 2))} if ws else None
         )
         hs_info[c.id] = {"name": hs, "share": max(0.01, round(hs_n / size, 2))} if hs else None
         leads[c.id] = leaf if ws and (ws_n / size) >= 0.6 and platmap.reads_as_name(leaf or "") else None

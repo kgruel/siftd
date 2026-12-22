@@ -31,7 +31,7 @@ from datetime import UTC, datetime, timedelta
 from itertools import islice
 from typing import Any
 
-COLUMNS_VERSION = 1
+COLUMNS_VERSION = 2
 
 _EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 _MS = timedelta(milliseconds=1)
@@ -183,6 +183,8 @@ def encode_columns(rows: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
         "took": [None if e is None else e - a for a, e in zip(began, ended, strict=True)],
         "turns": [r["prompts"] + (1 if r.get("preamble") else 0) for r in rows],
         "workspace": _words(r.get("workspace") for r in rows),
+        # One name a workspace, in the order the column above names them: a folder is of one project.
+        "project": list({r.get("workspace"): r.get("project") for r in rows}.values()),
         "model": _words(r.get("model") for r in rows),
         "harness": _words(r.get("harness") for r in rows),
         "branch": _words(r.get("branch") for r in rows),

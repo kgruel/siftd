@@ -167,8 +167,9 @@ def build_stats(conn: sqlite3.Connection, index_path: Path, *, owner: str | None
         (
             "SELECT COUNT(*) AS convs, COALESCE(SUM(s.prompts), 0) AS prompts, COALESCE(SUM(s.responses), 0) AS "
             "responses, COALESCE(SUM(s.tool_calls), 0) AS tool_calls, COUNT(DISTINCT s.harness) AS harnesses, "
-            "COUNT(DISTINCT s.workspace_id) AS workspaces, COUNT(DISTINCT s.source_ref) AS sources, "
-            f"MIN(s.started_at) AS min_at, MAX(s.started_at) AS max_at FROM sessions s{where_s}"
+            "COUNT(DISTINCT s.workspace_id) AS workspaces, COUNT(DISTINCT w.name) AS projects, "
+            "COUNT(DISTINCT s.source_ref) AS sources, MIN(s.started_at) AS min_at, MAX(s.started_at) AS max_at "
+            f"FROM sessions s LEFT JOIN workspaces w ON w.id = s.workspace_id{where_s}"
         ),
         own_p,
     ).fetchone()
@@ -212,6 +213,8 @@ def build_stats(conn: sqlite3.Connection, index_path: Path, *, owner: str | None
             "tool_calls": int(agg["tool_calls"]),
             "harnesses": int(agg["harnesses"]),
             "workspaces": int(agg["workspaces"]),
+            # Folders and worktrees of one project count once; a conversation whose log names no folder is in none.
+            "projects": int(agg["projects"]),
             "tools": int(
                 conn.execute(f"SELECT COUNT(DISTINCT tool_name) FROM session_tools{where_sid}", own_ep).fetchone()[0]
             ),
@@ -234,6 +237,17 @@ def build_stats(conn: sqlite3.Connection, index_path: Path, *, owner: str | None
                     "SELECT s.workspace_path AS path, COUNT(*) AS convs, MAX(s.started_at) AS last_activity FROM "
                     f"sessions s WHERE s.workspace_path IS NOT NULL{f' AND {own_c}' if own_c else ''} GROUP BY "
                     "s.workspace_path ORDER BY convs DESC, last_activity DESC, path LIMIT 10"
+                ),
+                own_p,
+            )
+        ],
+        "top_projects": [
+            {"name": r["name"], "conversation_count": int(r["convs"]), "last_activity": r["last_activity"]}
+            for r in conn.execute(
+                (
+                    "SELECT w.name, COUNT(*) AS convs, MAX(s.started_at) AS last_activity FROM sessions s JOIN "
+                    f"workspaces w ON w.id = s.workspace_id{where_s} GROUP BY w.name ORDER BY convs DESC, "
+                    "last_activity DESC, w.name LIMIT 10"
                 ),
                 own_p,
             )
@@ -529,15 +543,16 @@ def build_workspaces_list(conn: sqlite3.Connection, *, owner: str | None = None,
             {
                 "id": r["id"],
                 "path": r["path"],
+                "project": r["name"],
                 "git_remote": r["git_remote"],
                 "conversations": int(r["convs"]),
                 "last_activity": r["last_activity"],
             }
             for r in conn.execute(
                 (
-                    "SELECT w.id, w.path, w.git_remote, COUNT(s.id) AS convs, MAX(s.started_at) AS last_activity "
-                    f"FROM workspaces w {join_sql} GROUP BY w.id ORDER BY convs DESC, last_activity DESC, "
-                    f"w.path{f' LIMIT {int(n)}' if n > 0 else ''}"
+                    "SELECT w.id, w.path, w.name, w.git_remote, COUNT(s.id) AS convs, MAX(s.started_at) AS "
+                    f"last_activity FROM workspaces w {join_sql} GROUP BY w.id ORDER BY convs DESC, last_activity "
+                    f"DESC, w.path{f' LIMIT {int(n)}' if n > 0 else ''}"
                 ),
                 own_p,
             )
@@ -553,7 +568,7 @@ def build_workspace_detail(
     recent_loader: Callable[[sqlite3.Connection, str, str | None], list[dict[str, Any]]],
 ) -> dict[str, Any] | None:
     if (
-        ws := conn.execute("SELECT id, path, git_remote FROM workspaces WHERE id = ?", (workspace_id,)).fetchone()
+        ws := conn.execute("SELECT id, path, name, git_remote FROM workspaces WHERE id = ?", (workspace_id,)).fetchone()
     ) is None:
         return None
     own_c, own_p = owns_sql("s.id", owner)
@@ -577,6 +592,7 @@ def build_workspace_detail(
     return {
         "id": ws["id"],
         "path": ws["path"],
+        "project": ws["name"],
         "git_remote": ws["git_remote"],
         "sessions": sessions_count,
         "input_tokens": sum(int(r["inp"]) for r in m_rows),
