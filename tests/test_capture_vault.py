@@ -24,7 +24,7 @@ from harnesslog.decoders import (
     opencode,
     vscode,
 )
-from rawcask import Address, Erased, Vault, VaultError
+from rawcask import Address, Erased, Span, Vault, VaultError
 
 from siftd.capture import (
     ENVELOPE_VERSION,
@@ -1075,6 +1075,52 @@ def test_an_erasure_follows_a_log_to_its_copies_and_no_further(tmp_path: Path) -
     assert homelab.read(Address("a", facts)) == homelab.read(Address("b", facts))
     erase_source(homelab, Address("a", facts), reason="facts")
     assert homelab.read(Address("b", facts))
+
+
+def test_a_line_is_a_copy_only_if_it_says_the_same(tmp_path: Path) -> None:
+    """Two devices' logs part exactly at the erased line, so only the text tells a copy from another line, and it is
+    gone. The checksums that stay decide; where they cannot, the copy is left alone and named."""
+
+    def log(*texts: str) -> bytes:
+        return _jsonl_bytes([{"type": "user", "uuid": f"u{n}", "message": {"content": t}} for n, t in enumerate(texts)])
+
+    path, first = tmp_path / "s-fork.jsonl", ["one", "two", "three", "four"]
+    cases: list[tuple[str, list[str], list[list[int]], list[int], bool]] = [
+        # the other device's log, what is erased of the first call by call, what the other loses, whether it is unsure
+        ("the same", ["one", "two", "three", "four"], [[2]], [2], False),
+        ("same length", ["one", "TWO", "three", "four"], [[2]], [], False),
+        ("shorter", ["one", "2", "more"], [[2]], [], False),
+        ("cut short after it", ["one", "two"], [[2]], [2], False),
+        ("another log from there on", ["one", "two", "3", "4"], [[2]], [2], False),
+        ("another log before it", ["ONE", "2", "three", "four"], [[2]], [], False),
+        ("two lines, both the same", ["one", "two", "three", "four"], [[2, 3]], [2, 3], False),
+        ("two lines, the later first", ["one", "two"], [[3], [2]], [2], False),
+        ("two lines, one of them the same", ["one", "two", "3", "4"], [[2, 3]], [], True),
+        ("all of it", ["one", "two", "three", "four"], [[1, 2, 3, 4]], [1, 2, 3, 4], False),
+    ]
+    for name, texts, calls, lost, unsure in cases:
+        root = tmp_path / name.replace(" ", "-")
+        laptop, bench = Vault(root, device="laptop"), Vault(root, device="bench")
+        path.write_bytes(log(*first))
+        source = capture_source(laptop, claude_code.HARNESS, path, force=True).source
+        for lines in calls:
+            laptop.erase_many([Span(Address("laptop", source, 1, n)) for n in lines], reason="before the copy came")
+        path.write_bytes(log(*texts))
+        copy = capture_source(bench, claude_code.HARNESS, path, force=True).address
+        result = spread_erasures(bench)
+        assert [line.address.line for line in bench.lines(copy) if line.data is None] == lost, name
+        assert (result.held_by == (copy,)) is unsure, name
+
+        # Erased where the text can still be read, there is no doubt
+        again = Vault(tmp_path / f"{root.name}-seen", device="laptop")
+        path.write_bytes(log(*first))
+        capture_source(again, claude_code.HARNESS, path, force=True)
+        path.write_bytes(log(*texts))
+        capture_source(Vault(again.root, device="bench"), claude_code.HARNESS, path, force=True)
+        for n in sorted({n for lines in calls for n in lines}):
+            erase_source(again, Address("laptop", source, 1, n), reason="seen")
+            held = {line.address.line: line.data for line in again.lines(copy)}
+            assert (held.get(n, b"") is None) is (texts[n - 1 : n] == first[n - 1 : n]), name
 
 
 def test_capture_all_collects_git_host_facts_and_aider_identity_path_override(tmp_path: Path) -> None:
