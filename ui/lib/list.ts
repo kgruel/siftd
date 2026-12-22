@@ -14,7 +14,7 @@
 import type { Result, Sources } from '../app.contract.d.ts';
 import { calledOf, sentAs, STEM } from './columns';
 import { SET_ASIDE, type Conversation, type Sifted } from './corpus';
-import { compact, dollars, shortWhen } from './format';
+import { compact, dollars, group, plural, shortWhen } from './format';
 import { PAGE, type Quote } from './search';
 import { ROW, harnessKey, harnessName, narrowRow } from './table';
 
@@ -153,7 +153,7 @@ export function toRow(c: Conversation, epoch: number, offset: number, why = '', 
     viaName: harnessName(c.harness),
     by: c.vendor,
     ore: c.ore,
-    turns: `${c.turns} ${c.turns === 1 ? 'turn' : 'turns'}`,
+    turns: plural(c.turns, 'turn'),
     tokens: compact(c.tokens),
     cost: c.cost === null ? '' : dollars(c.cost),
     tags: [...c.tags],
@@ -176,14 +176,13 @@ export function toRow(c: Conversation, epoch: number, offset: number, why = '', 
   };
 }
 
-const plural = (n: number, one: string) => `${n} ${n === 1 ? one : `${one}s`}`;
 
 /** A thread's own row: its figures are the whole thread's while it is folded. */
 function headRow(t: Thread, open: boolean, list: Listing): Row {
   const { epoch, offset, scoreOf } = list;
   if (t.kids.length === 0) return toRow(t.head, epoch, offset, scoreOf(t.head));
   const swarm = t.run ? t.kids.length + 1 : t.kids.length, of = t.of;
-  const some = of === swarm ? '' : `${swarm} of `;
+  const some = of === swarm ? '' : `${group(swarm)} of `;
   const count = t.run ? `${some === '' ? 'A' : `${some}a`} batch of ${plural(of, 'conversation')}` : `${some}${plural(of, 'sub-agent')}`;
   const head = toRow(t.head, epoch, offset, t.ghost ? '' : scoreOf(t.head), {
     fold: t.ghost ? '' : open ? 'open' : 'closed',
@@ -204,7 +203,7 @@ function headRow(t: Thread, open: boolean, list: Listing): Row {
 
 function kidRow(t: Thread, k: number, parentAt: number, { epoch, offset, scoreOf }: Listing): Row {
   const c = t.kids[k]!;
-  if (t.run) return toRow(c, epoch, offset, scoreOf(c), { child: true, run: true, parentAt, said: `${k + 2} of ${t.kids.length + 1} in this batch` });
+  if (t.run) return toRow(c, epoch, offset, scoreOf(c), { child: true, run: true, parentAt, said: `${group(k + 2)} of ${group(t.kids.length + 1)} in this batch` });
   const { task, title } = sentAs(c);
   return toRow(c, epoch, offset, scoreOf(c), { child: true, task, opening: title, agent: c.agent, failed: c.errors, parentAt, said: `Sub-agent of ${calledOf(t.head).slice(0, 60)}` });
 }

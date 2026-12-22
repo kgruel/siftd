@@ -176,11 +176,12 @@ describe('the lane', () => {
 
   test('a sift lets a line through for the session or for any agent of it, by the archive\'s own meshes', async () => {
     const s = server([conv({ id: 'a', tags: ['release'], workspace: '/w/siftd', name: 'siftd' })]);
-    s.at.sessions = [row({ id: 'a' }), row({ id: 'k', parent_id: 'a', workspace: '/w/painted', project: 'painted', agent_type: 'Explore' }), row({ id: 'b', workspace: '/w/portal', project: 'portal', harness: 'codex_cli', said: 'The lamp is lit.' })];
+    s.at.sessions = [row({ id: 'a' }), row({ id: 'k', parent_id: 'a', workspace: '/w/painted', project: 'painted', agent_type: 'Explore' }), row({ id: 'b', workspace: '/w/portal', project: 'portal', git_remote: 'github.com/ada/reading-room', harness: 'codex_cli', said: 'The lamp is lit.' })];
     const kept = async (stack: string) => (await s.ask(stack)).lines.map((l) => l.id).sort();
     expect(await kept('')).toEqual(['a', 'b']);
     expect(await kept('in:siftd')).toEqual(['a']);
     expect(await kept('in:painted')).toEqual(['a']);
+    expect([await kept('in:ada/reading-room'), await kept('in:=portal'), await kept('in:=port')]).toEqual([['b'], ['b'], []]);
     expect(await kept('tag:release')).toEqual(['a']);
     expect(await kept('via:codex')).toEqual(['b']);
     expect(await kept('has:agents')).toEqual(['a']);

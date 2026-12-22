@@ -92,7 +92,7 @@ FILTER_TAGS = (*ANNOTATED_TAGS, "shell:vcs", "shell:")  # "shell:" is a prefix: 
 V16_SCHEMA = Path(__file__).parent / "fixtures" / "schemas" / "v16.sql"
 EXHAUSTIVE = 1000  # a search n no corpus here can fill
 
-LIST_VISIBLE = frozenset({"opening", "harness", "lineage", "timing", "economy"})
+LIST_VISIBLE = frozenset({"opening", "harness", "remote", "lineage", "timing", "economy"})
 DETAIL_VISIBLE = frozenset({"metrics", "lineage"})
 UNSTORED_STATS = ("db_path", "db_size_bytes")  # where the index file lives and how SQLite sized it, not what it holds
 

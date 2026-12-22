@@ -86,14 +86,14 @@ group('the boxed keys', () => {
     expect(app).toContain('fn hopperKeyW(total: number): number = max(44, monoW(grouped(total), 12) + 9)');
     expect(block(app, 'MeshRibbon')).toContain('column flex="none" width=max(56, hopperKeyW(total) + 12)');
     expect(app).toContain('width=geo.hopper box-sizing="border-box" align-items="center"');
-    const shown = (n: number) => (n < 10_000 || n >= 1_000_000 ? `${n}` : n.toLocaleString('en-US'));
+    const shown = (n: number) => n.toLocaleString('en-US');
     for (const n of [590, 9_999, 20_000, 21_094, 999_999, 1_000_000]) {
       const figure = shown(n).length * 0.65 * 12;
       expect([n, hopperKeyW(n) - 3 - figure >= 6]).toEqual([n, true]);
       expect([n, hopperOf(n) - hopperKeyW(n) >= 12]).toEqual([n, true]);
     }
-    expect([hopperKeyW(590), hopperOf(590), hopperKeyW(9_999), hopperOf(9_999)]).toEqual([44, HOPPER, 44, HOPPER]);
-    expect([hopperKeyW(21_094), hopperOf(21_094), hopperKeyW(1_000_000), hopperOf(1_000_000)]).toEqual([56, 68, 64, 76]);
+    expect([hopperKeyW(590), hopperOf(590), hopperKeyW(9_999), hopperOf(9_999)]).toEqual([44, HOPPER, 48, 60]);
+    expect([hopperKeyW(21_094), hopperOf(21_094), hopperKeyW(1_000_000), hopperOf(1_000_000)]).toEqual([56, 68, 80, 92]);
   });
 
   test('each pressable in the chrome is one of the keys, so none is a flat stamp or a rounded platform button', () => {
@@ -160,12 +160,12 @@ group('the director\'s rulings', () => {
     expect(app).toContain('column padding="4px 14px 0 5px" gap=4 align-items="stretch"');
   });
 
-  test('the bar groups five- and six-digit counts, as does the data formatter', () => {
-    expect(parts).toContain('fn grouped(n: number): string = n < 10000 ? `${n}` : n < 1000000 ? `${floor(n / 1000)},${n % 1000 < 10 ? "00" : n % 1000 < 100 ? "0" : ""}${n % 1000}` : `${n}`');
+  test('the bar groups a count by thousands, as does the data formatter', () => {
+    expect(parts).toContain('fn grouped(n: number): string = formatNumber(n, "decimal")');
     expect(parts).toContain('fn plural(n: number, one: string, many: string): string = `${grouped(n)} ');
     for (const at of ['`of ${grouped(sieve.total)}`', 'grouped(total) : "") class=Fact', 'text grouped(s.count) class=Fact', 'text less(m.held)']) expect(app).toContain(at);
     expect(app).not.toMatch(/text `\$\{(total|s\.count|m\.held|sieve\.kept)\}`/);
-    expect([9999, 10000, 21094, 999999].map(groupCount)).toEqual(['9999', '10,000', '21,094', '999,999']);
+    expect([999, 1000, 9287, 21094, 1234567].map(groupCount)).toEqual(['999', '1,000', '9,287', '21,094', '1,234,567']);
   });
 
   test('the well\'s rim and its hint tell the same truth: both read `typing`, which the field\'s own focus and blur set', () => {
@@ -267,7 +267,7 @@ group('the bar', () => {
     expect(count).toContain('font-variant-numeric="tabular-nums"');
     expect(count).toContain('letter-spacing="-0.03em"');
     expect(count).toContain('font-size=(wide ? 26 : 21)');
-    expect(count).toContain(`min-width=(\`\${sieve.total}\`.length * (wide ? ${+(26 * em).toFixed(2)} : ${+(21 * em).toFixed(2)}) + (sieve.total > 9999 ? floor((\`\${sieve.total}\`.length - 1) / 3) * (wide ? ${+(26 * comma).toFixed(2)} : ${+(21 * comma).toFixed(2)}) : 0))`);
+    expect(count).toContain(`min-width=(\`\${sieve.total}\`.length * (wide ? ${+(26 * em).toFixed(2)} : ${+(21 * em).toFixed(2)}) + (sieve.total > 999 ? floor((\`\${sieve.total}\`.length - 1) / 3) * (wide ? ${+(26 * comma).toFixed(2)} : ${+(21 * comma).toFixed(2)}) : 0))`);
   });
 
   test('the die is a latched key\'s ground at rest (never chalk-white at Night) and pyrite while a draft is live; a strike drives it 1 px and restarts on the next', () => {

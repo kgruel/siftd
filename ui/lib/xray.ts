@@ -1,7 +1,7 @@
 import type { Result, Sources } from '../app.contract.d.ts';
 import { conversationBase } from './reader';
 import { FAMILIES, askedIn, coreOf, coreScale, itemsOf, parseShow, weighTurn, type Bed, type Item } from './transcript';
-import { clock, compact } from './format';
+import { clock, compact, group } from './format';
 import { loadCorpus, type Conversation } from './corpus';
 import { SPAWNS, depthOf } from './lineage';
 
@@ -373,7 +373,7 @@ export function topsOf(rows: TurnMetric[], calls: TurnCalls[], costBasis: string
     if (fails[t]! <= 0) { t += 1; continue; }
     let z = t, n = 0;
     while (z < fails.length && fails[z]! > 0) { n += fails[z]!; z += 1; }
-    if (n >= 3) out.push({ kind: 'failed', name: n < 1000 ? `FAILED ${n}` : `FAIL ${n}`, turn: t, weight: TOP_WEIGHT.failed! + n / 1000 });
+    if (n >= 3) out.push({ kind: 'failed', name: n < 1000 ? `FAILED ${n}` : `FAIL ${group(n)}`, turn: t, weight: TOP_WEIGHT.failed! + n / 1000 });
     t = z;
   }
   if (costBasis !== 'session') {
@@ -424,8 +424,8 @@ const NB = ' ';
 const SEP = ` ·${NB}`;
 
 export function readOf(r: TurnMetric | undefined, c: TurnCalls | undefined, prevModels: string[], at: number, offset: number, costBasis: string): Read {
-  const families = c ? c.families.map((n, f) => (n > 0 ? `${FAMILY_WORDS[f]}${NB}${n}` : '')).filter(Boolean).join(SEP) : '';
-  const shell = (r?.tags ?? []).filter((g) => g.name.startsWith('shell:')).map((g) => `${g.name.slice(6)}${NB}${g.calls}`).join(SEP);
+  const families = c ? c.families.map((n, f) => (n > 0 ? `${FAMILY_WORDS[f]}${NB}${group(n)}` : '')).filter(Boolean).join(SEP) : '';
+  const shell = (r?.tags ?? []).filter((g) => g.name.startsWith('shell:')).map((g) => `${g.name.slice(6)}${NB}${group(g.calls)}`).join(SEP);
   const models = r?.models ?? [];
   const left = prevModels.filter((m) => !models.includes(m));
   return {
@@ -434,7 +434,7 @@ export function readOf(r: TurnMetric | undefined, c: TurnCalls | undefined, prev
     cost: costBasis === 'session' ? 'total only' : r && r.cost >= 0 ? (r.cost >= 1000 ? money(r.cost) : `$${r.cost.toFixed(2)}`) : '$–',
     ctx: r && r.context >= 0 ? compact(r.context) : '–',
     calls: families === '' ? 'no calls' : families,
-    failed: c && c.failed > 0 ? `${c.failed} failed` : '',
+    failed: c && c.failed > 0 ? `${group(c.failed)} failed` : '',
     shell,
     model: models.length > 0 && models.some((m) => !prevModels.includes(m)) ? (left.length > 0 ? `${left.join(', ')} to ${models.join(', ')}` : models.join(', ')) : '',
     top: '',

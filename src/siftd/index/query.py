@@ -249,7 +249,9 @@ def _list_conversations_conn(
         )
         return found if ids_json or everything else (r for r in found if r[0] in ids)
 
-    projects = dict(cur.execute("SELECT path, name FROM workspaces").fetchall())
+    folders = {
+        path: (name, remote) for path, name, remote in cur.execute("SELECT path, name, git_remote FROM workspaces")
+    }
     tags_by_sid: dict[str, list[str]] = {}
     for sid, name in beside("session_id, tag", "session_tags", tail=" ORDER BY tag"):
         tags_by_sid.setdefault(sid, []).append(name)
@@ -316,7 +318,7 @@ def _list_conversations_conn(
 
     counted = "token_coverage" not in omit
     named, lineage, timing, economy = (v in visible for v in ("opening", "lineage", "timing", "economy"))
-    with_harness = "harness" in visible
+    with_harness, with_remote = "harness" in visible, "remote" in visible
     out: list[dict[str, Any]] = []
     for (
         sid, workspace_path, model_name, started, prompts, responses, total, preamble, opening,
@@ -325,10 +327,11 @@ def _list_conversations_conn(
         reasoning, cost, cost_uncached, cost_read, cost_write, cost_output,
         dividend,
     ) in rows:  # fmt: skip
+        project, remote = folders.get(workspace_path, (None, None))
         item: dict[str, Any] = {
             "id": sid,
             "workspace": workspace_path,
-            "project": projects.get(workspace_path),
+            "project": project,
             "model": model_name,
             "started_at": started,
             "prompts": prompts,
@@ -354,6 +357,8 @@ def _list_conversations_conn(
             )
         if with_harness and harness_name:
             item["harness"] = harness_name
+        if with_remote and remote:
+            item["git_remote"] = remote
         if lineage:
             if (parent := sub_parent.get(sid)) is not None:
                 item["parent_id"] = parent
@@ -769,20 +774,25 @@ def list_workspaces(index_path: Path, *, owner: str | None = None, n: int = 1000
     return _summed(index_path, ("workspaces", owner, n), lambda conn: build_workspaces_list(conn, owner=owner, n=n))
 
 
-def projects_of(index_path: Path, folders: Iterable[str]) -> dict[str, str]:
-    """What the project of each folder is called, by all the archive knows of folders; by their paths alone while
-    there is no archive to ask. For sessions that are running and may not be in it yet."""
+def projects_of(index_path: Path, folders: Iterable[str]) -> dict[str, dict[str, str | None]]:
+    """What the project of each folder is called, by all the archive knows of folders, and the folder's git remote; by
+    their paths alone while there is no archive to ask. For sessions that are running and may not be in it yet."""
 
     asked = {folder: normalize_workspace_path(folder) for folder in folders}
 
-    def named(conn: sqlite3.Connection) -> dict[str, Any]:
-        known = {str(r["path"]): r["git_remote"] for r in conn.execute("SELECT path, git_remote FROM workspaces")}
-        return project_names({**dict.fromkeys(asked.values()), **known})
+    def placed(known: dict[str, str | None]) -> dict[str, Any]:
+        names = project_names({**dict.fromkeys(asked.values()), **known})
+        return {path: {"project": names[path], "git_remote": known.get(path)} for path in asked.values()}
 
-    names = project_names(dict.fromkeys(asked.values()))
+    def named(conn: sqlite3.Connection) -> dict[str, Any]:
+        return placed(
+            {str(r["path"]): r["git_remote"] for r in conn.execute("SELECT path, git_remote FROM workspaces")}
+        )
+
+    places = placed({})
     with contextlib.suppress(IndexUnavailableError, IndexBusyError):  # A page asks every few seconds: name them once.
-        names = _summed(index_path, ("projects", *sorted(asked.values())), named)
-    return {folder: names[path] for folder, path in asked.items()}
+        places = _summed(index_path, ("projects", *sorted(asked.values())), named)
+    return {folder: places[path] for folder, path in asked.items()}
 
 
 def get_workspace_detail(index_path: Path, workspace_id: str, *, owner: str | None = None) -> dict[str, Any] | None:

@@ -360,7 +360,7 @@ def test_slow_scaled_nuke_and_concurrent_swap_stress(tmp_path: Path) -> None:
 
     econ_before = get_stats_economy(idx)
     list_before = list_conversations(
-        idx, n=0, visible=frozenset({"opening", "harness", "lineage", "timing", "economy"})
+        idx, n=0, visible=frozenset({"opening", "harness", "remote", "lineage", "timing", "economy"})
     )
     idx.unlink()
     with patch("siftd.legacy.reader.read_legacy_db", side_effect=lambda _p: iter(sessions)):
@@ -369,6 +369,8 @@ def test_slow_scaled_nuke_and_concurrent_swap_stress(tmp_path: Path) -> None:
         )
     assert get_stats_economy(idx) == econ_before
     assert (
-        list_conversations(idx, n=0, visible=frozenset({"opening", "harness", "lineage", "timing", "economy"}))
+        list_conversations(
+            idx, n=0, visible=frozenset({"opening", "harness", "remote", "lineage", "timing", "economy"})
+        )
         == list_before
     )

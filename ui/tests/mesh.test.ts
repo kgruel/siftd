@@ -221,10 +221,10 @@ group('in: the workspace\'s name, or its path at a segment', () => {
   });
 
   test('a trailing slash ends the segment too', () => {
-    expect(inWorkspace('siftd/', 'siftd', '/home/ada/code/siftd')).toBe(true);
-    expect(inWorkspace('siftd/', 'ui', '/home/ada/code/siftd/ui')).toBe(true);
-    expect(inWorkspace('siftd/', 'siftd-old', '/home/ada/code/siftd-old')).toBe(false);
-    expect(inWorkspace('siftd/', 'siftd', '/home/ada/code/siftd/')).toBe(true);
+    expect(inWorkspace('siftd/', { name: 'siftd', workspace: '/home/ada/code/siftd' })).toBe(true);
+    expect(inWorkspace('siftd/', { name: 'ui', workspace: '/home/ada/code/siftd/ui' })).toBe(true);
+    expect(inWorkspace('siftd/', { name: 'siftd-old', workspace: '/home/ada/code/siftd-old' })).toBe(false);
+    expect(inWorkspace('siftd/', { name: 'siftd', workspace: '/home/ada/code/siftd/' })).toBe(true);
   });
 });
 

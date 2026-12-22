@@ -235,7 +235,8 @@ group('the card', () => {
         expect([...says, lens.cx >= c.x0, lens.cx + lens.w <= c.x1, lens.cy >= 0]).toEqual([...says, true, true, true]);
         expect([...says, target.x > lens.cx - RETICLE.r && target.x < lens.cx + lens.w + RETICLE.r && target.y < lens.cy + lens.h + RETICLE.r]).toEqual([...says, false]);
         const corners = [lens.cx, lens.cx + lens.w].flatMap((x) => [lens.cy, lens.cy + lens.h].map((y) => [x, y] as const));
-        const ends = marks.filter((m) => m.how === 'stroke' && m.shape === 'line').map((m) => m.points.at(-1)!).map(([x, y]) => corners.filter(([a, b]) => Math.hypot(x + lx - a, y - b) < 1)[0]).filter((p) => p !== undefined);
+        // A failed grain's notch is a line too, and may lie at a corner.
+        const ends = marks.filter((m) => m.how === 'stroke' && m.shape === 'line' && Math.hypot(m.points[0]![0] - m.points.at(-1)![0], m.points[0]![1] - m.points.at(-1)![1]) > 3).map((m) => m.points.at(-1)!).map(([x, y]) => corners.filter(([a, b]) => Math.hypot(x + lx - a, y - b) < 1)[0]).filter((p) => p !== undefined);
         const near = Math.min(...corners.map(([x, y]) => Math.hypot(x - target.x, y - target.y)));
         expect([...says, ends.length]).toEqual([...says, 1]);
         expect([...says, Math.hypot(ends[0]![0] - target.x, ends[0]![1] - target.y) - near < 1.5]).toEqual([...says, true]);

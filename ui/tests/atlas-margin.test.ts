@@ -64,7 +64,7 @@ test('the labs row counts the grains the sheet shows: its marks and its +N sum t
   const all = labsOf(a, undefined, corpus);
   expect(sum(all)).toBe(shownOf(a, undefined));
   expect(sum(all)).toBe(6);
-  expect(all.map((s) => s.token)).toEqual(['by:anthropic', 'by:deepseek', 'by:google', 'by:mistral', 'by:openai', '']);
+  expect(all.map((s) => s.token)).toEqual(['by:=anthropic', 'by:=deepseek', 'by:=google', 'by:=mistral', 'by:=openai', '']);
   const t = blankTargets(corpus.length);
   (t as { ids: readonly string[] }).ids = corpus.map((c) => c.id);
   t.f[0] = HELD;

@@ -1,12 +1,12 @@
 import type { Result, Sources } from '../app.contract.d.ts';
 import { SET_ASIDE, agentParents, answerStack, conversationNow, corpusNow, pourNews, setAside, siftedNow, splitStack, oreOf, takeEdition, tokensOf, unsifted, type Conversation } from './corpus';
 import { alikeIn, projectsAmong, type Alike } from './columns';
-import { folderOf, remotesLearned } from './folders';
+import { folderOf } from './folders';
 import { nearTo, passagesOf, soughtBy, type Near } from './search';
 import { askNames, namesLanded, namesNoFile, namesNow, ofFile, touchLines, whyUntouched } from './touched';
-import { ASIDE_SAID, asksAside, describe, dowOf, markOf, parseDays, parseMesh, passes, spanAt, splitDraft, taggedAside, valueSaid, type MeshSpec } from './mesh';
+import { ASIDE_SAID, NAMING, answers, asksAside, asksFor, describe, exactly, dowOf, markOf, parseDays, parseMesh, passes, spanAt, splitDraft, taggedAside, valueSaid, type MeshSpec } from './mesh';
 import { SCREEN, harnessKey, harnessName, hopperOf, layoutTable, sizer, unitWidth } from './table';
-import { compact, dollars, group, shortWhen } from './format';
+import { compact, dollars, group, plural, shortWhen } from './format';
 import { drawLane } from './live';
 import { OPEN_BELOW, idsRound, keepPassages, layList, threadsOf, toRow, type Row } from './list';
 import { HARNESS_MARKS, VENDOR_MARKS, vendorMark } from './marks';
@@ -141,7 +141,6 @@ export function pct(count: number, total: number): string {
   return p < 1 ? '<1%' : `${Math.round(p)}%`;
 }
 
-const plural = (n: number, one: string) => `${n} ${n === 1 ? one : `${one}s`}`;
 
 const DAYS = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
 const hhmm = (ms: number, offset: number) => {
@@ -149,13 +148,13 @@ const hhmm = (ms: number, offset: number) => {
   return `${String(d.getUTCHours()).padStart(2, '0')}:${String(d.getUTCMinutes()).padStart(2, '0')}`;
 };
 const named = (counts: Record<string, number>, test: (key: string) => boolean, suffix = '') =>
-  Object.keys(counts).filter(test).sort((a, b) => counts[b]! - counts[a]!).slice(0, 2).map((k) => `${k} ×${counts[k]}${suffix}`).join(', ');
+  Object.keys(counts).filter(test).sort((a, b) => counts[b]! - counts[a]!).slice(0, 2).map((k) => `${k} ×${group(counts[k]!)}${suffix}`).join(', ');
 
 export function whyHeld(spec: MeshSpec, c: Conversation, offset: number, scores?: ReadonlyMap<string, number>): string {
   switch (spec.kind) {
     case 'text': return spec.negate ? 'mentions it' : 'no mention';
     // A worktree is shown as its project, so the tray says which one it is.
-    case 'ws': return spec.value.includes('/') || folderOf(c.workspace, c.name).names.length > 0 ? c.workspace : c.name;
+    case 'ws': return !spec.exact && (spec.value.includes('/') || folderOf(c).names.length > 0) ? c.workspace : c.name;
     case 'via': return harnessName(c.harness);
     case 'by': return vendorMark(c.vendor).name;
     case 'model': return c.model;
@@ -166,10 +165,10 @@ export function whyHeld(spec: MeshSpec, c: Conversation, offset: number, scores?
     case 'tokens': return `${compact(c.tokens)} tokens`;
     case 'turns': return plural(c.turns, 'turn');
     case 'is': return spec.value === 'aside' ? (setAside(c) ? 'set aside' : 'not set aside') : c.kin === 'subagent' ? (c.agent === '' ? 'sub-agent' : `sub-agent, ${c.agent}`) : c.parent === '' ? 'no parent' : 'has a parent';
-    case 'has': return spec.value === 'error' ? (c.errors > 0 ? `${c.errors} failed` : 'no failure') : spec.negate ? 'sent out sub-agents' : 'no sub-agents';
-    case 'tool': return named(c.tools, (k) => k.toLowerCase().includes(spec.value)) || 'no such tool';
-    case 'failed': return spec.value === '*' ? `${c.errors} failed` : named(c.toolErrors, (k) => k.toLowerCase().includes(spec.value), ' failed') || 'no failure';
-    case 'shell': return named(c.toolTags, (k) => k.startsWith('shell:') && (spec.value === '*' || k.slice(6) === spec.value)) || 'no such command';
+    case 'has': return spec.value === 'error' ? (c.errors > 0 ? `${group(c.errors)} failed` : 'no failure') : spec.negate ? 'sent out sub-agents' : 'no sub-agents';
+    case 'tool': return named(c.tools, (k) => answers(spec, k)) || 'no such tool';
+    case 'failed': return spec.value === '*' && !spec.exact ? `${group(c.errors)} failed` : named(c.toolErrors, (k) => answers(spec, k), ' failed') || 'no failure';
+    case 'shell': return named(c.toolTags, (k) => k.startsWith('shell:') && ((spec.value === '*' && !spec.exact) || k.slice(6) === spec.value)) || 'no such command';
     case 'branch': return c.branch === '' ? 'no branch' : c.branch;
     case 'agent': return c.agent === '' ? 'no agent type' : c.agent;
     case 'at': return c.at === 0 ? 'no date' : hhmm(c.at, offset);
@@ -189,7 +188,7 @@ function sharesFrom(counts: ReadonlyMap<string, number>, total: number, facet: '
   const ranked = [...counts].sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
   const named = ranked.length > SHARES ? ranked.slice(0, SHARES) : ranked;
   const shares: Share[] = named.map(([key, count], i) => {
-    const token = `${facet}:${key}`;
+    const token = exactly(facet, key);
     return {
       token,
       mark: facet === 'via' ? harnessKey(key) : key,
@@ -288,33 +287,28 @@ interface Facet {
   valuesOf: (c: Conversation, reading: Reading) => readonly string[];
   nameOf: (value: string) => string;
   markOf: (value: string) => string;
-  /** Values it holds too that are offered only to a draft that names one. */
+  /** Values it holds too that are offered only to a draft that names one: the folders in a project, each as part of a path. */
   alsoOf?: (c: Conversation) => readonly string[];
   /** The columns that settle its values: conversations alike in all of them (one or two) hold the same. None: it is read of each. */
   reads?: readonly (keyof Alike)[];
-  /** A facet a conversation can hold many values of: one that holds this value alone, for a mesh to be tried on. */
-  alone?: (value: string) => Partial<Conversation>;
 }
 const keysOf = (counts: Record<string, number>) => Object.keys(counts);
 const FACETS: readonly Facet[] = [
-  { prefix: 'ws', reads: ['workspace'], valuesOf: (c) => [c.name], alsoOf: (c) => folderOf(c.workspace, c.name).names, nameOf: (v) => v, markOf: () => '' },
+  { prefix: 'ws', reads: ['workspace'], valuesOf: (c) => [c.name], alsoOf: (c) => folderOf(c).names.filter((name) => !name.includes('|')).map((name) => `${name.toLowerCase()}/`), nameOf: (v) => v, markOf: () => '' },
   { prefix: 'via', reads: ['harness'], valuesOf: (c) => [c.harness], nameOf: harnessName, markOf: harnessKey },
   { prefix: 'by', reads: ['model'], valuesOf: (c) => [c.vendor], nameOf: (v) => vendorMark(v).name, markOf: (v) => v },
   { prefix: 'model', reads: ['model'], valuesOf: (c) => [c.model], nameOf: (v) => v, markOf: () => '' },
-  { prefix: 'tag', valuesOf: (c) => c.tags, nameOf: (v) => v, markOf: () => '', alone: (v) => ({ tags: [v] }) },
+  { prefix: 'tag', valuesOf: (c) => c.tags, nameOf: (v) => v, markOf: () => '' },
   { prefix: 'is', valuesOf: (c) => [...(c.kin === 'subagent' ? ['subagent'] : []), ...(c.parent === '' ? ['root'] : []), ...(taggedAside(c) ? ['aside'] : [])], nameOf: (v) => valueSaid('is', v), markOf: () => '' },
   { prefix: 'has', valuesOf: (c, r) => [...(c.errors > 0 ? ['error'] : []), ...(r.parents.has(c.id) ? ['agents'] : [])], nameOf: (v) => v, markOf: () => '' },
-  { prefix: 'tool', reads: ['tools'], valuesOf: (c) => keysOf(c.tools), nameOf: (v) => v, markOf: () => '', alone: (v) => ({ tools: { [v]: 1 } }) },
-  { prefix: 'failed', reads: ['toolErrors'], valuesOf: (c) => keysOf(c.toolErrors), nameOf: (v) => v, markOf: () => '', alone: (v) => ({ toolErrors: { [v]: 1 } }) },
-  { prefix: 'shell', reads: ['toolTags'], valuesOf: (c) => keysOf(c.toolTags).filter((k) => k.startsWith('shell:')).map((k) => k.slice(6)), nameOf: (v) => v, markOf: () => '', alone: (v) => ({ toolTags: { [`shell:${v}`]: 1 } }) },
+  { prefix: 'tool', reads: ['tools'], valuesOf: (c) => keysOf(c.tools), nameOf: (v) => v, markOf: () => '' },
+  { prefix: 'failed', reads: ['toolErrors'], valuesOf: (c) => keysOf(c.toolErrors), nameOf: (v) => v, markOf: () => '' },
+  { prefix: 'shell', reads: ['toolTags'], valuesOf: (c) => keysOf(c.toolTags).filter((k) => k.startsWith('shell:')).map((k) => k.slice(6)), nameOf: (v) => v, markOf: () => '' },
   { prefix: 'branch', reads: ['branch'], valuesOf: (c) => (c.branch === '' ? [] : [c.branch]), nameOf: (v) => v, markOf: () => '' },
   { prefix: 'agent', reads: ['agent', 'links'], valuesOf: (c) => (c.kin === 'subagent' && c.agent !== '' ? [c.agent] : []), nameOf: (v) => v, markOf: () => '' },
   { prefix: 'dow', valuesOf: (c, r) => (c.at === 0 ? [] : [DAYS[dowOf(c.at, r.offset)]!.slice(0, 3).toLowerCase()]), nameOf: (v) => parseDays(v)?.name ?? v, markOf: () => '' },
 ];
-const PREFIXES = new Map<string, Facet['prefix']>([
-  ['in', 'ws'], ['ws', 'ws'], ['workspace', 'ws'], ['via', 'via'], ['harness', 'via'], ['by', 'by'], ['model', 'model'], ['tag', 'tag'], ['#', 'tag'],
-  ['is', 'is'], ['has', 'has'], ['tool', 'tool'], ['failed', 'failed'], ['shell', 'shell'], ['branch', 'branch'], ['agent', 'agent'], ['dow', 'dow'],
-]);
+const PREFIXES = new Map<string, Facet['prefix']>([...Object.entries(NAMING), ['is', 'is'], ['has', 'has'], ['dow', 'dow']]);
 
 const HINTS_EACH = 3;
 export const HINTS = 8;
@@ -329,7 +323,7 @@ export function readDraft(draft: string): { negate: boolean; facet: Facet['prefi
   if (negate) t = t.slice(1).trim();
   const m = t.match(/^([a-z]+):(.*)$/i) ?? t.match(/^(#)(.*)$/);
   const facet = m ? PREFIXES.get(m[1]!.toLowerCase()) : undefined;
-  if (m && facet) return { negate, facet, needle: m[2]!.trim().toLowerCase() };
+  if (m && facet) return { negate, facet, needle: m[2]!.trim().replace(/^=/, '').toLowerCase() };
   return { negate, facet: null, needle: t.toLowerCase() };
 }
 
@@ -343,10 +337,8 @@ interface Grouped {
   low: string[];
   /** The values that nothing but `alsoOf` gives. */
   aside: Set<number>;
-  /** Per value once it is offered: the groups its mesh keeps, by that mesh's own test. */
-  keeps: Map<string, readonly number[]>;
 }
-const grouped = new WeakMap<readonly Conversation[], { offset: number; parents: ReadonlySet<string>; remotes: number; by: Map<Facet, Grouped> }>();
+const grouped = new WeakMap<readonly Conversation[], { offset: number; parents: ReadonlySet<string>; by: Map<Facet, Grouped> }>();
 
 /** One number a conversation, the same for those alike in all of these columns; null when the corpus did not come in columns. */
 function likeIn(all: readonly Conversation[], reads: readonly (keyof Alike)[]): Int32Array | null {
@@ -361,11 +353,10 @@ function likeIn(all: readonly Conversation[], reads: readonly (keyof Alike)[]): 
  */
 function groupsOf(f: Facet, all: readonly Conversation[], reading: Reading): Grouped {
   let kept = grouped.get(all);
-  const remotes = remotesLearned();
-  if (!kept || kept.offset !== reading.offset || kept.parents !== reading.parents || kept.remotes !== remotes) grouped.set(all, kept = { ...reading, remotes, by: new Map() });
+  if (!kept || kept.offset !== reading.offset || kept.parents !== reading.parents) grouped.set(all, kept = { ...reading, by: new Map() });
   const known = kept.by.get(f);
   if (known && f.prefix !== 'tag') return known;
-  const g: Grouped = { of: new Int32Array(all.length), groups: [], values: [], low: [], aside: new Set(), keeps: new Map() };
+  const g: Grouped = { of: new Int32Array(all.length), groups: [], values: [], low: [], aside: new Set() };
   const like = f.reads ? likeIn(all, f.reads) : null;
   const seen = new Map<string | number, number>(), at = new Map<string, number>();
   const placeOf = (v: string) => {
@@ -390,28 +381,15 @@ function groupsOf(f: Facet, all: readonly Conversation[], reading: Reading): Gro
   return g;
 }
 
-/** The groups a value's mesh keeps. A facet with many values a conversation is tried value by value: its mesh asks for any one of them. */
-function keepsOf(f: Facet, g: Grouped, value: string, { parents, offset }: Reading): readonly number[] {
-  let keeps = g.keeps.get(value);
-  if (!keeps) {
-    const spec = parseMesh(`${f.prefix}:${value}`), found = spec.kind === 'has' ? parents as Set<string> : null;
-    const test = (c: Conversation) => passes(spec, c, 0, offset, found);
-    const held = f.alone && g.values.map((v) => test({ ...g.groups[0]!.one, ...f.alone!(v) }));
-    const out: number[] = [];
-    g.groups.forEach(({ one, has }, n) => { if (held ? has.some((v) => held[v]!) : test(one)) out.push(n); });
-    g.keeps.set(value, keeps = out);
-  }
-  return keeps;
-}
 const NO_PARENTS: ReadonlySet<string> = new Set();
 
 /**
  * Facets worth offering while a draft is typed: what it could mean, and how many
  * each would keep. A prefix (`via:`, `in:`, `tool:`, `#` …) narrows them to its
  * facet, and with nothing after it lists that facet's values. A leading `-` is
- * carried onto each token. A hint's count is what its mesh keeps when pressed:
- * each is counted by the mesh's own test (`in:sift` keeps every name holding
- * it), not by its value. `parents` are the conversations that spawned
+ * carried onto each token. A hint names one thing, asks for it by its whole name
+ * (`exactly`) and counts what that keeps. A folder inside a project is asked for as part of a path
+ * (`in:ui-flow/`), and is counted by that. `parents` are the conversations that spawned
  * sub-agents (`has:agents`); `offset` places the viewer's weekdays; `reaches`
  * says which of `all` the standing meshes let through to the draft, and `asides`
  * which would come too were they not set aside: a hint that asks for such counts them.
@@ -430,22 +408,27 @@ export function hintsFor(draft: string, all: readonly Conversation[], parents: R
   const offer = (f: Facet): Hint[] => {
     const g = groupsOf(f, all, reading), counts = new Int32Array(g.groups.length), aside = new Int32Array(g.groups.length), seen = new Int32Array(g.values.length);
     for (let i = 0; i < all.length; i++) { if (reach[i] === 1) counts[g.of[i]!]!++; else if (reach[i] === 2) aside[g.of[i]!]!++; }
+    const naming = NAMING[f.prefix];
+    const tokenOf = (v: number) => sign + (naming === undefined || g.aside.has(v) ? `${f.prefix}:${g.values[v]!}` : exactly(naming, g.values[v]!));
     // A tag of theirs keeps them with whoever else has it, and `is:aside` them alone. No other facet asks for them.
-    const asking = f.prefix === 'tag' || f.prefix === 'is' ? g.values.map((v) => asksAside(parseMesh(`${sign}${f.prefix}:${v}`))) : [];
+    const asking = f.prefix === 'tag' || f.prefix === 'is' ? g.values.map((_, v) => asksAside(parseMesh(tokenOf(v)))) : [];
     const countOf = (v: number, n: number) => (asking[v] ? aside[n]! + (f.prefix === 'tag' ? counts[n]! : 0) : counts[n]!);
     g.groups.forEach(({ has }, n) => { if (counts[n]! + aside[n]! > 0) for (const v of has) seen[v]! += countOf(v, n); });
-    const candidates = g.values
+    return g.values
       .map((value, v) => ({ value, v, n: seen[v]! }))
       .filter(({ v, n }) => n > 0 && (needle === '' ? !g.aside.has(v) : g.low[v]!.includes(needle)))
       .sort((a, b) => b.n - a.n || (a.value < b.value ? -1 : a.value > b.value ? 1 : 0))
-      .slice(0, HINTS_COUNTED);
-    return candidates
-      .map(({ value, v }) => ({ value, asks: asking[v] === true, token: `${sign}${f.prefix}:${value}`, matched: keepsOf(f, g, value, reading).reduce((n, k) => n + countOf(v, k), 0) }))
-      .sort((a, b) => b.matched - a.matched || (a.value < b.value ? -1 : a.value > b.value ? 1 : 0))
-      .map((h) => ({ ...h, count: negate ? reaching - h.matched : h.matched }))
+      .slice(0, HINTS_COUNTED)
+      .map(({ value, v, n }) => {
+        const token = tokenOf(v), spec = parseMesh(token);
+        // A path may hold a folder of that name higher up: the filter says how many do.
+        if (g.aside.has(v)) n = g.groups.reduce((sum, { one }, i) => sum + (passes({ ...spec, negate: false }, one, 0, offset, null) ? counts[i]! : 0), 0);
+        return { value, token, spec, asks: asking[v] === true, n, count: negate ? reaching - n : n };
+      })
+      .sort((a, b) => b.n - a.n || (a.value < b.value ? -1 : a.value > b.value ? 1 : 0))
       .filter((h) => h.count > 0 && (h.asks || h.count < reaching))
       .slice(0, each)
-      .map(({ value, token, count }) => ({ token, kind: describe(parseMesh(token)).kind, value: f.nameOf(value), mark: f.markOf(value), count }));
+      .map(({ value, token, spec, count }) => ({ token, kind: describe(spec).kind, value: f.nameOf(value), mark: f.markOf(value), count }));
   };
   return FACETS.filter((f) => facet === null || f.prefix === facet).flatMap(offer).slice(0, HINTS);
 }
@@ -539,6 +522,7 @@ export const sift: Sources['sift'] = ([stack, draft, tray, arrange, openId, bega
       kind: plate.kind,
       value: plate.value,
       mark: markOf(spec, facts.harnesses, facts.vendors),
+      asks: asksFor(spec, plate.value, tokens[m]!),
       held: held[m]!,
       pass,
       grade: grade(pass, arriving),
@@ -557,7 +541,7 @@ export const sift: Sources['sift'] = ([stack, draft, tray, arrange, openId, bega
   });
   if (!drafting) {
     meshes.push({
-      key: '', n: committed + 1, kind: '', value: '', mark: '', held: 0, pass: kept.length,
+      key: '', n: committed + 1, kind: '', value: '', mark: '', asks: '', held: 0, pass: kept.length,
       grade: grade(kept.length, kept.length), slot: true, drafted: false, state: 'ok', x: table.meshX[committed]!,
       readout: '', readLabs: [], readY: 0, heldSaid: '', liftNote: 'Remove it',
     });

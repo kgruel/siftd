@@ -50,9 +50,10 @@ function rowsOf(seed: number): object[] {
     // Its project's name is the server's to say: that of its folder, or another, and none where there is no folder.
     const workspace = one(['/home/ada/code/siftd', '/home/ada/code/siftd/.claude/worktrees/agent-1', '/home/ada/.subtask/workspaces/-home-ada-code-siftd--7', '/home/ada/code/portal/', '/', '', null]);
     const project = workspace === '/home/ada/code/portal/' ? 'portal' : workspace === '/' ? '/' : workspace ? 'siftd' : null;
+    const remote = workspace === '/home/ada/code/siftd' ? { git_remote: 'git.example/ada/siftd' } : {};
     const kinds = parent === null ? [] : one([['subagent'], ['fork'], ['resume'], ['branch'], ['subagent', 'fork'], ['other']]);
     return {
-      id, workspace, project, model, started_at: stamp(at), prompts: int(9), responses: int(9), tokens: input + output + (oddTokens ? int(2) : 0),
+      id, workspace, project, ...remote, model, started_at: stamp(at), prompts: int(9), responses: int(9), tokens: input + output + (oddTokens ? int(2) : 0),
       cost, tags: odds(0.8) ? [] : ['review', 'keep "it"'].slice(int(2)), title, ...(odds(0.9) ? { opening } : {}),
       ...(odds(0.3) ? { preamble: true } : {}), ...(odds(0.9) ? { harness: one(['claude_code', 'codex_cli']) } : {}),
       ...(parent === null ? {} : { parent_id: parent }), ...(kinds.length === 0 ? {} : { links: kinds.map((kind) => ({ kind, parent_id: parent })) }),
@@ -95,5 +96,5 @@ test('columns say what the rows say, over generated lists', () => {
 test('an answer in another version of the form is refused, not misread', () => {
   const [one] = encodeEach([rowsOf(1)]);
   const reasonOf = (answer: unknown) => { try { decodeColumns(answer as never); return ''; } catch (e) { return (e as { reason?: string }).reason; } };
-  expect([one, { ...one!, v: 3 }, { conversations: [] }, null, [], 'not here'].map(reasonOf)).toEqual(['', 'newer', 'older', 'older', 'older', 'older']);
+  expect([one, { ...one!, v: 4 }, { conversations: [] }, null, [], 'not here'].map(reasonOf)).toEqual(['', 'newer', 'older', 'older', 'older', 'older']);
 });

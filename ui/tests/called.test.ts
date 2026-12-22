@@ -7,8 +7,7 @@ import { assayOf, detailOfAll } from '../lib/assay';
 import { atlasLens } from '../lib/atlas/sources';
 import { exemplarTitle } from '../lib/atlas/place';
 import { latestAtlas, seedAtlas } from '../lib/atlas/data';
-import { answerStack, configure, oreOf, seedCorpus, corpusNow, sifted, type Conversation, type Sifted } from '../lib/corpus';
-import { learnRemotes } from '../lib/folders';
+import { oreOf, seedCorpus, type Conversation, type Sifted } from '../lib/corpus';
 import { buildGrid } from '../lib/field/grid';
 import { fieldLens } from '../lib/field/sources';
 import { blankTargets, keepTargets, resetTargets } from '../lib/field/store';
@@ -16,12 +15,12 @@ import { swarmOf } from '../lib/lineage';
 import { allRows, toRow } from '../lib/list';
 import { makeLive, type Wire } from '../lib/live';
 import { makeReader } from '../lib/reader';
-import { parseMesh, passes } from '../lib/mesh';
+import { exactly, parseMesh, passes } from '../lib/mesh';
 import { relatedTitle } from '../lib/related';
 import { hintsFor, sift } from '../lib/sift';
 import { ATLAS_WIRE, conv } from './fixtures';
 
-afterEach(() => { learnRemotes([]); seedCorpus(null); seedAtlas(null); resetTargets(); });
+afterEach(() => { seedCorpus(null); seedAtlas(null); resetTargets(); });
 
 const none = undefined as never;
 /** What a harness wrote before the person did: the first words of the log name nothing. */
@@ -140,16 +139,18 @@ const FOLDERS: [folder: string, project: string, remote: string, found: string[]
   ['/', '/', '', []],
   ['', 'unknown', '', []],
 ];
-const REMOTES = FOLDERS.map(([path, , remote]) => ({ path, git_remote: remote || null }));
-const placed = ([folder, project]: (typeof FOLDERS)[number], over: Partial<Conversation> = {}) => conv({ workspace: folder, name: project, ...over });
 const keeps = (token: string, c: Conversation) => passes(parseMesh(token), c, 0, 0, null);
 
 test.each(FOLDERS)('%s is found as %s, by its own name and by its remote', (folder, project, remote, found) => {
-  learnRemotes(REMOTES);
-  const c = placed([folder, project, remote, found]);
+  const c = conv({ workspace: folder, name: project, remote });
   for (const token of [`in:${project}`, ...found.map((f) => `in:${f}`)]) expect([token, keeps(token, c)]).toEqual([token, true]);
   // Not by the shelf it stands on, nor by who keeps the repository.
   expect(['in:worktrees', 'in:claude', 'in:github', 'in:elsewhere'].filter((token) => keeps(token, c))).toEqual([]);
+});
+
+test('a folder is found by the remote it has now, not by the one of an older list', () => {
+  const at = (remote: string) => keeps('in:bpile', conv({ workspace: '/w/pile', name: 'pile', remote }));
+  expect([at(''), at('github.com/ada/bpile'), at('')]).toEqual([false, true, false]);
 });
 
 /** `in:` as it was while the page named projects by itself. */
@@ -186,43 +187,11 @@ test('whatever siftd calls a project, `in:` finds what it found by the path alon
   expect(was).toBeGreaterThan(5000);
 });
 
-test('an `in:` holds back by name at once, and by remote when siftd has said them; asked for once', async () => {
-  const pile = placed(FOLDERS[10]!, { id: 'pile', at: AT }), lab = placed(FOLDERS[7]!, { id: 'lab', at: AT - 1 });
-  learnRemotes([]);
-  configure('http://siftd.test');
-  seedCorpus([pile, lab]);
-  const real = globalThis.fetch, asked: string[] = [];
-  let up = false;
-  globalThis.fetch = (async (input: Request | string) => {
-    asked.push(new URL(input instanceof Request ? input.url : input, 'http://x').pathname);
-    return up ? Response.json({ workspaces: REMOTES }) : new Response('', { status: 503 });
-  }) as typeof fetch;
-  try {
-    const kept = async (stack: string) => (await sifted(stack, '', AT, 0)).kept.map((c) => c.id);
-    expect(await kept('via:claude')).toEqual(['pile', 'lab']);
-    expect(asked).toEqual([]);
-    // It failed: what the names say stands, and the next `in:` asks again.
-    expect([await kept('in:spike'), await kept('in:bpile')]).toEqual([['lab'], []]);
-    up = true;
-    expect(hintsFor('in:bp', corpusNow()!)).toEqual([]);
-    const before = await answerStack('', '');
-    expect(await kept('in:bpile')).toEqual(['pile']);
-    expect(await answerStack('', '')).toBeGreaterThan(before);
-    expect(hintsFor('in:bp', corpusNow()!)).toMatchObject([{ token: 'ws:bpile', count: 1 }]);
-    const times = asked.length;
-    expect([await kept('in:ada/bpile'), await kept('-in:bpile')]).toEqual([['pile'], ['lab']]);
-    expect(asked).toHaveLength(times);
-    // A newer list may have a folder these do not.
-    seedCorpus([pile, lab]);
-    expect([await kept('in:bpile'), asked.length]).toEqual([['pile'], times + 1]);
-  } finally { globalThis.fetch = real; configure(''); }
-});
-
 const sieve = (over: { stack?: string; draft?: string; tray?: string; arrange?: string } = {}) =>
   sift([over.stack ?? '', over.draft ?? '', over.tray ?? '', over.arrange ?? 'when', '', '', 1440, 900, 0, '', '', 0, 0, 0, AT] as never, none, none) as Result<'sift'>;
 
 test("a project's conversations are counted alike by its stratum, its floor, its suggestion and the mesh they stand", () => {
-  const all = FOLDERS.flatMap(([folder, project], i) => Array.from({ length: 1 + (i % 3) }, (_, k) => conv({ id: `f${i}.${k}`, at: AT - i * 1000 - k, workspace: folder, name: project })));
+  const all = FOLDERS.flatMap(([folder, project, remote], i) => Array.from({ length: 1 + (i % 3) }, (_, k) => conv({ id: `f${i}.${k}`, at: AT - i * 1000 - k, workspace: folder, name: project, remote })));
   seedCorpus(all);
   const count = new Map<string, number>();
   for (const c of all) count.set(c.name, (count.get(c.name) ?? 0) + 1);
@@ -232,7 +201,7 @@ test("a project's conversations are counted alike by its stratum, its floor, its
   expect(sorted(assay.floors.map((f) => [f.name, Number.parseInt(f.count, 10)]))).toEqual(said);
   // With nothing after it the prefix offers projects, never a worktree by its own name.
   expect(sorted(hintsFor('in:', all).map((h) => [h.value, h.count]))).toEqual(said);
-  for (const [name, n] of said) expect([name, sieve({ stack: `ws:${name}` }).kept]).toEqual([name, n]);
+  for (const [name, n] of said) expect([name, sieve({ stack: exactly('ws', name) }).kept]).toEqual([name, n]);
   // How many projects: the pan's tally, the certificate and the archive's own line. Nobody knows where the last one ran.
   const projects = new Set(FOLDERS.filter(([folder]) => folder !== '').map(([, project]) => project)).size;
   expect(strata.tallyWorkspaces).toBe(projects);
@@ -253,8 +222,8 @@ test("a floor of several folders shows what siftd holds of them all", () => {
 test('a worktree is still found by its own name, and a tray says which one it holds', () => {
   const all = [conv({ id: 'w1', at: AT, workspace: FOLDERS[4]![0], name: 'siftd' }), conv({ id: 'w2', at: AT - 1, workspace: FOLDERS[2]![0], name: 'siftd' }), conv({ id: 'w3', at: AT - 2, workspace: '/home/ada/code/siftd', name: 'siftd' })];
   seedCorpus(all);
-  expect(hintsFor('in:ui-', all)).toMatchObject([{ token: 'ws:ui-flow', value: 'ui-flow', count: 1 }]);
-  expect(hintsFor('in:sif', [...all, conv({ workspace: '/w/portal', name: 'portal' })])).toMatchObject([{ token: 'ws:siftd', count: 3 }]);
+  expect(hintsFor('in:ui-', all)).toMatchObject([{ token: 'ws:ui-flow/', value: 'ui-flow/', count: 1 }]);
+  expect(hintsFor('in:sif', [...all, conv({ workspace: '/w/portal', name: 'portal' })])).toMatchObject([{ token: 'ws:=siftd', count: 3 }]);
   expect(sieve({ stack: '-in:agent-a6e0', tray: '-in:agent-a6e0' }).tray.map((r) => r.why)).toEqual([FOLDERS[2]![0]]);
   expect(sieve({ stack: 'in:portal', tray: 'in:portal' }).tray.map((r) => r.why)).toEqual([FOLDERS[4]![0], FOLDERS[2]![0], 'siftd']);
 });

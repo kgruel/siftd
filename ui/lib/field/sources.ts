@@ -8,7 +8,7 @@
 //   fieldProbe     what the draw knows, as numbers a journey can `expect state`
 import type { Result, Sources } from '../../app.contract.d.ts';
 import { calledOf, corpusNow, kinOf, loadCorpus, type Conversation } from '../corpus';
-import { compact, dollars, longWhen } from '../format';
+import { compact, dollars, longWhen, plural } from '../format';
 import { parseRange } from '../mesh';
 import { harnessKey, harnessName } from '../table';
 import { DRAFT, FIELD, HELD, JEWEL, targetsFor, type Targets } from './store';
@@ -74,7 +74,7 @@ function lensOf([px, py, seq, offset, lx, still]: [number, number, number, numbe
       cost: c.cost === null ? '–' : dollars(c.cost),
       cache: cacheShare(c.usage),
       agents: kids > 0 ? `◆${kids} sub-agent${kids === 1 ? '' : 's'}` : c.kin === 'subagent' ? `sub-agent${c.agent !== '' ? `: ${c.agent}` : ''}` : '',
-      errors: c.errors > 0 ? `${c.errors} failed call${c.errors === 1 ? '' : 's'}` : '',
+      errors: c.errors > 0 ? plural(c.errors, 'failed call') : '',
       branch: c.branch,
     });
     const x0 = t.clock ? t.clock.x0 : 8, x1 = t.clock ? t.clock.x1 : t.width - 8;

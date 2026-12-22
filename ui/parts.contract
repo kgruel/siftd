@@ -117,7 +117,10 @@ component PanMark
 fn fromSlash(tail: string): string = tail.includes("/") ? tail.slice(tail.indexOf("/")) : tail
 fn whySaid(why: string): string = why.startsWith("/") and why.length > 19 ? `…${fromSlash(why.slice(why.length - 18))}` : why
 
-fn grouped(n: number): string = n < 10000 ? `${n}` : n < 1000000 ? `${floor(n / 1000)},${n % 1000 < 10 ? "00" : n % 1000 < 100 ? "0" : ""}${n % 1000}` : `${n}`
+// A count, grouped by thousands (lib/format.ts `group`).
+fn grouped(n: number): string = formatNumber(n, "decimal")
+// The filter that keeps those with this tag and no other: lib/mesh.ts `exactly`, for a tag.
+fn tagToken(name: string): string = `tag:=${name.split("%").join("%25").split("|").join("%7C")}`
 fn monoW(s: string, px: number): number = ceil(s.length * 0.65 * px)
 fn plural(n: number, one: string, many: string): string = `${grouped(n)} ${n == 1 ? one : many}`
 

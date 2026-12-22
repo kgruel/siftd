@@ -1,5 +1,5 @@
 use Time, Viewport, Page, Pour, Answered, Geo, Mesh, Share, Bin, Decade, Row, List, Hint, Typed, Sieve, Lens, Brush, FieldProbe, Landings, SoundHit, Transcript, Looked, Cover, Given, Call, Reply, Account, Assay, Aim, FloorSheet, AtlasView, AtlasProbe, XRayView, FilesView, RelatedView, SwarmView, Lane, Running from "./shapes.contract"
-use Stamp, Fact, Meta, Display, Key, Slab, KeyButton, KeySwitch, KeyPick, KeyOpen, KeyLink, KeyGlyph, KeyGlyphSwitch, KeyAim, KeyName, Glyph, Rivets, PanMark, plural, grouped, monoW, RowLine, RowList, rowCalled, KeyHeavy, LoupeCard from "./parts.contract"
+use Stamp, Fact, Meta, Display, Key, Slab, KeyButton, KeySwitch, KeyPick, KeyOpen, KeyLink, KeyGlyph, KeyGlyphSwitch, KeyAim, KeyName, Glyph, Rivets, PanMark, plural, grouped, tagToken, monoW, RowLine, RowList, rowCalled, KeyHeavy, LoupeCard from "./parts.contract"
 use Mark from "./marks.contract"
 use Reader from "./reader.contract"
 use AssayPage, CardPage from "./assay.contract"
@@ -89,8 +89,9 @@ fn canonBody(b: string): string =
 fn aliasOf(b: string): string =
   b == "is:agent" or b == "is:sub-agent" ? "is:subagent" : b == "has:errors" ? "has:error" : b == "has:agent" or b == "has:subagents" ? "has:agents" : b == "shell:git" ? "shell:vcs" : b == "is:set-aside" or b == "is:set aside" ? "is:aside" : b
 
+// A name asked for to the letter stays as it is.
 fn canon(token: string): string =
-  token.startsWith("-") and token.length > 1 ? `-${aliasOf(canonBody(token.slice(1).trim().toLowerCase()))}` : aliasOf(canonBody(token.trim().toLowerCase()))
+  token.includes(":=") ? token : token.startsWith("-") and token.length > 1 ? `-${aliasOf(canonBody(token.slice(1).trim().toLowerCase()))}` : aliasOf(canonBody(token.trim().toLowerCase()))
 
 fn opposite(token: string): string = token.startsWith("-") ? token.slice(1) : `-${token}`
 
@@ -142,7 +143,7 @@ fn withLines(show: string, lines: string): string = show.split(",").filter(k => 
 fn withPlace(query: string, place: string): string =
   place == "" ? query : `${query == "" ? "?" : `${query}&`}t=${place}`
 
-fn keptRoom(total: number): number = `${total}`.length * 17.63 + (total > 9999 ? floor((`${total}`.length - 1) / 3) * 5.23 : 0)
+fn keptRoom(total: number): number = `${total}`.length * 17.63 + (total > 999 ? floor((`${total}`.length - 1) / 3) * 5.23 : 0)
 fn ofLabelAlignedWidth(total: number): number = ceil(keptRoom(total) + 7 + `of ${grouped(total)}`.length * 0.65 * 11.5) - keptRoom(total) - 7
 fn troubleSaid(trouble: string): string =
   trouble == "older" ? "This siftd is older than its page. What is shown is from before. Update siftd and start it again, then ask again." : trouble == "newer" ? "This page is older than its siftd. What is shown is from before. Load the page again." : "siftd did not answer. What is shown is its last answer. Ask again."
@@ -153,7 +154,7 @@ fn rowSaid(r: Row): string =
 
 fn hintSaid(hints: Hint[], at: number): string =
   match hints.at(at) {
-    case some(h) => `Picked: ${h.kind} ${h.value}, keeps ${h.count}. Return takes it.`,
+    case some(h) => `Picked: ${h.kind} ${h.value}, keeps ${grouped(h.count)}. Return takes it.`,
     case none => ""
   }
 
@@ -1146,7 +1147,7 @@ component App
     if labelError == ""
       labelDraft = ""
   action byLabel(name: string)
-    toggle(`tag:${name}`)
+    toggle(tagToken(name))
 
   action atlasSet(x: number, y: number, z: number, glide: bool)
     let zz = min(atlas.zoomMax > 0 ? atlas.zoomMax : 64, max(1, z))
@@ -1544,7 +1545,7 @@ component App
           if not failed(pour)
             view display="flex" flex-direction=(wide ? "row" : "column") align-items=(wide ? "baseline" : "flex-end") gap=(wide ? 7 : 3) flex="none" aria-hidden=true
               text (bare ? "" : grouped(sieve.kept)) class=Display font-size=(wide ? 26 : 21) line-height=1.2 letter-spacing="-0.03em" color="kept" font-variant-numeric="tabular-nums" font-feature-settings="'kern' 0"
-                min-width=(`${sieve.total}`.length * (wide ? 17.63 : 14.24) + (sieve.total > 9999 ? floor((`${sieve.total}`.length - 1) / 3) * (wide ? 5.23 : 4.22) : 0)) text-align="right" testId="kept"
+                min-width=(`${sieve.total}`.length * (wide ? 17.63 : 14.24) + (sieve.total > 999 ? floor((`${sieve.total}`.length - 1) / 3) * (wide ? 5.23 : 4.22) : 0)) text-align="right" testId="kept"
               text (sieve.ready ? `of ${grouped(sieve.total)}` : "") class=Fact font-size=(wide ? 11.5 : 9.5) line-height=(wide ? "normal" : "11px") color="ink.mute" white-space="nowrap" testId="total"
                 width=(wide ? ofLabelAlignedWidth(sieve.total) : "auto")
         if not wide
@@ -1675,7 +1676,7 @@ component App
                                 row color="ink.soft" flex="none"
                                   Mark(name=m.mark, size=10)
                               text m.kind class=Stamp color=(tray == m.key ? "kept.ink" : "ink.soft") white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
-                            text m.value class=Fact font-size=12 line-height=1.3 color=(m.state == "error" ? "ink.mute" : "ink") text-decoration=(m.state == "error" ? "line-through" : "none") overflow-wrap="anywhere" line-clamp=1 max-width="100%" title=m.key
+                            text m.value class=Fact font-size=12 line-height=1.3 color=(m.state == "error" ? "ink.mute" : "ink") text-decoration=(m.state == "error" ? "line-through" : "none") overflow-wrap="anywhere" line-clamp=1 max-width="100%" title=m.asks
                             if m.state == "wait"
                               Waits(word=waits, tid=`mesh-${m.n}-waits`)
                             else
@@ -1899,7 +1900,7 @@ component Nothing
         row gap=6 align-items="center" flex-wrap="wrap" padding="6px 2px 2px 0" role="group" aria-label="Remove one" testId="nothing-without"
           text "without" class=Meta color="ink.soft" flex="none"
           for h, i in without key=h.token
-            KeyPick(name=`without-${i}`, said=`Remove ${h.kind} ${h.value}: keeps ${h.count}`, tid=`without-${h.token}`, on=false, still=still, press=lift(h.token))
+            KeyPick(name=`without-${i}`, said=`Remove ${h.kind} ${h.value}: keeps ${grouped(h.count)}`, tid=`without-${h.token}`, on=false, still=still, press=lift(h.token))
               if h.mark != ""
                 row color="ink.soft" flex="none"
                   Mark(name=h.mark, size=11)
@@ -2139,7 +2140,7 @@ component MeshChip
           aria-label=holdsSaid(m) aria-expanded=(tray == m.key) testId=(m.slot ? "slot-plate" : `draft-${m.n}-plate`)
           ChipFace(m=m, waits=waits, lit=true, tid=(m.slot ? "slot-held" : `draft-${m.n}-held`))
       else
-        KeyOpen(name=`mesh-${m.n}-look`, said=holdsSaid(m), tip=m.key, tid=`mesh-${m.n}-look`, open=(tray == m.key), still=still, press=pull(m.key, m.n))
+        KeyOpen(name=`mesh-${m.n}-look`, said=holdsSaid(m), tip=m.asks, tid=`mesh-${m.n}-look`, open=(tray == m.key), still=still, press=pull(m.key, m.n))
           ChipFace(m=m, waits=waits, lit=(tray == m.key), tid=`mesh-${m.n}-held`)
         KeyGlyphSwitch(glyph="turn", said=`Keep what ${m.kind} ${m.value} holds back instead`, tip="Keep what it holds back instead", tid=`mesh-${m.n}-flip`, on=m.key.startsWith("-"), still=still, press=turnOver(m.key))
         KeyGlyph(glyph="lift", said=`Remove ${m.kind} ${m.value}`, tip=m.liftNote, tid=`mesh-${m.n}-lift`, still=still, press=lift(m.key))
@@ -2274,7 +2275,7 @@ component ShareLine
         for s in shares.slice(0, shown) key=s.token
           if s.token != ""
             button press=pick(s.token) appearance="none" display="flex" align-items="center" gap=6 cursor="pointer" flex="none" min-height=24
-              aria-pressed=s.on aria-label=`${s.name}: ${s.count}, ${s.pct}. ${s.on ? "Remove this filter." : "Filter by it."}` testId=`share-${s.token}`
+              aria-pressed=s.on aria-label=`${s.name}: ${grouped(s.count)}, ${s.pct}. ${s.on ? "Remove this filter." : "Filter by it."}` testId=`share-${s.token}`
               row color=(s.on ? "kept" : s.ore) flex="none"
                 Mark(name=s.mark, size=13)
               text s.name font-size=12 color=(s.on ? "kept.ink" : "ink") white-space="nowrap"
@@ -2285,8 +2286,8 @@ component ShareLine
               text grouped(s.count) class=Fact font-size=11 color="ink.soft"
         if more > 0
           text `+${more}` font-size=12 color="ink.soft" flex="none" white-space="nowrap" aria-hidden=true
-            title=`Also ${shares.slice(shown).map(s => `${s.name} ${s.count}`).join(", ")}` testId=`share-${label}-more`
-          text `Also ${shares.slice(shown).map(s => `${s.name} ${s.count}`).join(", ")}.` position="absolute" width="0.0625rem" height="0.0625rem" overflow="hidden" clip-path="path('M0 0 Z')" white-space="nowrap"
+            title=`Also ${shares.slice(shown).map(s => `${s.name} ${grouped(s.count)}`).join(", ")}` testId=`share-${label}-more`
+          text `Also ${shares.slice(shown).map(s => `${s.name} ${grouped(s.count)}`).join(", ")}.` position="absolute" width="0.0625rem" height="0.0625rem" overflow="hidden" clip-path="path('M0 0 Z')" white-space="nowrap"
 
 component Hints
   props
@@ -2301,7 +2302,7 @@ component Hints
     row gap=6 align-items="center" min-width=0 overflow-x="auto" padding="0 2px 2px 0" role="group" aria-label="Suggestions"
       text "or" class=Meta flex="none" color="ink.soft" aria-hidden=true
       for h, i in hints key=h.token
-        KeyPick(name=`hint-${i}`, said=`${h.kind} ${h.value}: keeps ${h.count}`, tid=`hint-${h.token}`, on=(i == at), still=still, press=pick(h.token))
+        KeyPick(name=`hint-${i}`, said=`${h.kind} ${h.value}: keeps ${grouped(h.count)}`, tid=`hint-${h.token}`, on=(i == at), still=still, press=pick(h.token))
           if h.mark != ""
             row color="ink.soft" flex="none"
               Mark(name=h.mark, size=11)
@@ -2326,7 +2327,8 @@ component Legend
       column gap=5
         Wrote(wide=wide, write="sqlite migration", keeps="says every word, in what was asked or said; quote a phrase to match it exactly")
         Wrote(wide=wide, write="in:siftd sqlite 7d", keeps="several at once: each is a filter, and so are the words between them")
-        Wrote(wide=wide, write="in:siftd", keeps="is in that project")
+        Wrote(wide=wide, write="in:siftd", keeps="is in that project, or one with that in its name")
+        Wrote(wide=wide, write="in:=siftd", keeps="is in that one and no other, to the letter: what a press writes. It goes for every name here")
         Wrote(wide=wide, write="in:\"my project\"", keeps="a value with a space in it goes in quotes")
         Wrote(wide=wide, write="via:codex  by:anthropic", keeps="ran in that harness; used that lab's model")
         Wrote(wide=wide, write="model:fable", keeps="used that model")

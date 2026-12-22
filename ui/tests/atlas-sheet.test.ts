@@ -487,7 +487,7 @@ test('a name’s figure follows its term at one word space; the room kept for th
   expect(wordSpace(11)).toBeCloseTo(monoWidth(' ', 11), 9);
   expect(wordSpace(15)).toBeCloseTo(0.65 * 15, 9);
   expect(nameBlock('', 'lean / interop', figureRoom(663), 0).w).toBe(Math.ceil(monoWidth('lean / interop', 11) + wordSpace(11) + monoWidth('663/663', 11)) + 2 * (4 + 1.5));
-  expect(nameBlock('', 'warmup / ready', figureRoom(1056), 0, 11, 15).w).toBe(Math.ceil(monoWidth('warmup / ready', 15) + wordSpace(15) + monoWidth('1056/1056', 11)) + 2 * (4 + 1.5));
+  expect(nameBlock('', 'warmup / ready', figureRoom(1056), 0, 11, 15).w).toBe(Math.ceil(monoWidth('warmup / ready', 15) + wordSpace(15) + monoWidth('1,056/1,056', 11)) + 2 * (4 + 1.5));
   const a = toAtlas(WIRE, 26);
   const labels = sheetView(a, undefined, null, 1000, 700, -1, -1, 1, '', '', '').labels.filter((l) => l.kind === 'place');
   expect(labels.length).toBeGreaterThan(0);

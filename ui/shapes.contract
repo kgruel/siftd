@@ -45,6 +45,8 @@ shape Mesh
   kind: string
   value: string
   mark: string
+  // What it asks for in words, for its tip ("The project siftd, and no other"), or its token.
+  asks: string
   held: number
   pass: number
   grade: string

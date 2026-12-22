@@ -66,9 +66,9 @@ test('one set aside is in no bay, whichever filter would have held it', async ()
 
 test('a suggestion counts what a press would keep: none set aside, but for one that asks for them', () => {
   const all = six(), n = (draft: string) => Object.fromEntries(hintsFor(draft, all, undefined, 0, (i) => !all[i]!.tags.some((t) => ASIDE_TAGS.includes(t)), (i) => all[i]!.tags.some((t) => ASIDE_TAGS.includes(t))).map((h) => [h.token, h.count]));
-  expect(n('in:')).toEqual({ 'ws:lab': 2, 'ws:siftd': 1 });
+  expect(n('in:')).toEqual({ 'ws:=lab': 2, 'ws:=siftd': 1 });
   expect(n('is:')).toEqual({ 'is:aside': 3 });
-  expect(n('tag:warm')).toEqual({ [`tag:${WARM}`]: 1, 'tag:warmup-notes': 1 });
+  expect(n('tag:warm')).toEqual({ [`tag:=${WARM}`]: 1, 'tag:=warmup-notes': 1 });
   expect(n('tag:rev')).toEqual({});
 });
 
