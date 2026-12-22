@@ -4,7 +4,6 @@ import json
 import os
 import signal
 import threading
-import time
 from types import ModuleType
 
 from conftest import FIXTURES_DIR
@@ -101,21 +100,53 @@ class TestEventToJson:
         assert d["role"] == "assistant" and d["input_tokens"] == 10
 
 
-def _follow_with_writer(f, lines, poll=0.02, delay=0.08, **kw):
-    """Run follow_session in main thread, append lines from writer thread, then SIGINT."""
+_END_TEXT = "<end of this write>"
+_END = json.dumps(_user(_END_TEXT)) + "\n"
+
+
+def _follow_writes(f, *writes, on_turn=None, render=None, **kw):
+    """Follow ``f`` here while a thread makes each write, then stop with SIGINT.
+
+    A write appends ``_END`` last, and the next step waits until the follower has reported
+    that record. Nothing depends on how fast either side runs: a fixed sleep lost the
+    lines whenever the follower took longer than it to start. ``_END`` is not passed on.
+    """
+    ready, reported, stopped = threading.Event(), threading.Event(), threading.Event()
+
+    def without_end(callback):
+        def handle(event):
+            if event.text == _END_TEXT:
+                reported.set()
+            elif callback is not None:
+                callback(event)
+        return handle
+
     def writer():
-        time.sleep(delay)
-        with f.open("a") as fh:
-            for line in lines:
-                fh.write(line + "\n")
-            fh.flush()
-        time.sleep(delay)
-        os.kill(os.getpid(), signal.SIGINT)
+        ready.wait(10)
+        for write in writes:
+            reported.clear()
+            write()
+            reported.wait(10)
+        if not stopped.is_set():
+            os.kill(os.getpid(), signal.SIGINT)
 
     t = threading.Thread(target=writer, daemon=True)
     t.start()
-    follow_session(f, poll_interval=poll, **kw)
+    try:
+        follow_session(f, poll_interval=0.02, ready_event=ready, on_turn=without_end(on_turn),
+                       render=without_end(render) if render else None, **kw)
+    finally:
+        stopped.set()
     t.join(timeout=2)
+
+
+def _follow_with_writer(f, lines, **kw):
+    """Follow ``f`` while ``lines`` are appended to it."""
+    def append():
+        with f.open("a") as fh:
+            fh.write("".join(line + "\n" for line in lines) + _END)
+
+    _follow_writes(f, append, **kw)
 
 
 class TestFollowSession:
@@ -171,20 +202,13 @@ class TestFollowSession:
         f.write_text("")
         lines = (FIXTURES_DIR / "adapters" / "claude_code" / "streamed_message" / "input.jsonl").read_text().splitlines()
 
-        def writer():
-            time.sleep(0.08)
-            with f.open("a") as fh:
-                fh.write("\n".join(lines) + "\n")
-            time.sleep(0.15)
-            f.write_text(lines[3] + "\n")  # the final 176-token record alone; smaller than before
-            time.sleep(0.15)
-            os.kill(os.getpid(), signal.SIGINT)
-
         events = []
-        t = threading.Thread(target=writer, daemon=True)
-        t.start()
-        follow_session(f, poll_interval=0.02, on_turn=lambda e: events.append(e))
-        t.join(timeout=2)
+        _follow_writes(
+            f,
+            lambda: f.write_text("\n".join(lines) + "\n" + _END),
+            lambda: f.write_text(lines[3] + "\n" + _END),  # the final 176-token record alone; smaller than before
+            on_turn=events.append,
+        )
         assert sum(e.output_tokens for e in events if not e.is_user) == 176 + 176
 
     def test_render_callback(self, tmp_path, monkeypatch):
