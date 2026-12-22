@@ -20,15 +20,14 @@ from harnesslog.tree import CONTAINMENT_KINDS
 from siftd.index._db import owner_sql, owns_sql
 from siftd.index._files import calls_on, files_sql
 from siftd.index._rules import (
-    TITLE_CHARS,
     conversation_title,
-    cut_line,
     extract_text,
     extract_thinking,
     extract_tool_result,
     extract_tool_use_id,
     injected_line,
     reading_place,
+    task_line,
     unrecorded_file_note,
 )
 from siftd.index.lineage import SPAWNS, SentAgent, SpawnCall, agents_named, agents_started
@@ -137,9 +136,7 @@ def _spawn_call(event: sqlite3.Row) -> SpawnCall:
     with contextlib.suppress(ValueError):
         given = json.loads(event["tool_input"] or "null")
         task = str(given.get("description") or "") if isinstance(given, dict) else ""
-    # Cut as the fold cuts an agent's own (``agent_description``), so the two compare.
-    task = cut_line(" ".join(task.split()), TITLE_CHARS)
-    return SpawnCall(str(event["id"]), event["external_id"], task, event["tool_result"] or "")
+    return SpawnCall(str(event["id"]), event["external_id"], task_line(task), event["tool_result"] or "")
 
 
 def _agents_of(conn: sqlite3.Connection, sess_id: str, named: Collection[str], owner: str | None) -> list[SentAgent]:

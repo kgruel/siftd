@@ -28,11 +28,9 @@ from siftd.index._rules import (
     DERIVATIVE_TAG,
     FILE_TOOLS,
     SHELL_TOOL,
-    TITLE_CHARS,
     Voice,
     aside_tag,
     canonical_tool_name,
-    cut_line,
     dump_json,
     extract_file_path,
     extract_text,
@@ -46,6 +44,7 @@ from siftd.index._rules import (
     safe_instant,
     safe_utc_z,
     shell_tag_for_call,
+    task_line,
 )
 from siftd.index.workspaces import project_names
 from siftd.pricing import CostBreakdown, PricingTable, compute_cost, uncached_input_tokens
@@ -658,7 +657,7 @@ def fold_conversation(
     if not tc_idx:  # A model that was paid for output replied, whether or not the log kept what it said.
         aside, nothing_in = _without_calls(conv, replied=replied or sum_out > 0, erased=erased_lines > 0)
         derived_tags_set.update({aside} if aside else ())
-    raw_desc = (conv.attributes.get("agent_description") or "").strip()
+    raw_desc = conv.attributes.get("agent_description") or ""
     links = _fold_lineage(conv, sess_id=sess_id, harness=harness, path_key=path_key)
     anchor_map = {k: anc for k, anc, _ in exchanges}
     chunks = (
@@ -709,7 +708,7 @@ def fold_conversation(
         "parent_id": None,
         "parent_kind": links[0]["kind"] if links else None,
         "agent_type": conv.attributes.get("subagent_type"),
-        "agent_description": cut_line(" ".join(raw_desc.split()), TITLE_CHARS) if raw_desc else None,
+        "agent_description": task_line(raw_desc) or None,
         "files_recorded": files_recorded,
         "erased_lines": erased_lines,
     }

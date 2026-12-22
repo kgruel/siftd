@@ -429,6 +429,11 @@ def conversation_title(custom: str | None, harness_title: str | None, opening: s
     return cut_line(next((line for line in lines if line), ""), TITLE_CHARS)
 
 
+def task_line(given: str) -> str:
+    """An agent's task as it is kept, on one line: the call that gave it, its log and the archive then compare."""
+    return cut_line(" ".join(given.split()), TITLE_CHARS)
+
+
 def opening_line(opening: str) -> str:
     """How a conversation opens, on one line, whatever it is called."""
     return opening.rpartition("\n")[2]
