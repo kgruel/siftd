@@ -43,6 +43,17 @@ test "a search that fails lifts nothing off the screen, and its plate says so"
   expect tree has "mesh-1-failed"
   request POST "/__fault" {"search": ""}
 
+test "on a narrow window a failed search says so on its chip, where the count would be"
+  size 420x900
+  request POST "/__fault" {"search": "fail"}
+  type "field" "sqlite"
+  type "field" key "Enter"
+  clock data
+  expect text "kept" == "5"
+  expect text "mesh-1-held-failed" == "failed"
+  expect tree missing "mesh-1-held"
+  request POST "/__fault" {"search": ""}
+
 test "what the archive takes in while the page is up pours in by itself"
   clock data
   expect text "kept" == "5"

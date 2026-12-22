@@ -1890,7 +1890,7 @@ component MeshChip
           aria-label=`${m.kind} ${m.value}: holding ${m.held}${m.heldSaid}. Show them.` aria-expanded=(tray == m.key) testId="slot-plate"
           ChipFace(m=m, waits=waits, lit=true, word=word, tid="slot-held")
       else
-        KeyOpen(name=`mesh-${m.n}-look`, said=`${m.kind} ${m.value}: holding ${m.held}${m.heldSaid}. Show them.`, tip=m.key, tid=`mesh-${m.n}-look`, open=(tray == m.key), still=still, press=pull(m.key, m.n))
+        KeyOpen(name=`mesh-${m.n}-look`, said=(m.state == "error" ? `${m.kind} ${m.value}: the search failed, so it holds nothing.` : `${m.kind} ${m.value}: holding ${m.held}${m.heldSaid}. Show them.`), tip=m.key, tid=`mesh-${m.n}-look`, open=(tray == m.key), still=still, press=pull(m.key, m.n))
           ChipFace(m=m, waits=waits, lit=(tray == m.key), word=word, tid=`mesh-${m.n}-held`)
         KeyGlyphSwitch(glyph="turn", said=flipSaid, tip="Turn it over", tid=`mesh-${m.n}-flip`, on=m.key.startsWith("-"), still=still, press=turnOver(m.key))
         KeyGlyph(glyph="lift", said=`Lift mesh ${m.n} out`, tip=m.liftNote, tid=`mesh-${m.n}-lift`, still=still, press=lift(m.key))
@@ -1908,9 +1908,11 @@ component ChipFace
         row color="ink.soft" flex="none"
           Mark(name=m.mark, size=11)
       text m.kind class=Stamp color=(lit ? "kept.ink" : "ink.soft")
-      text m.value class=Fact font-size=11.5 line-height="15px" color="ink" letter-spacing=0 text-transform="none" max-width=180 white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
+      text m.value class=Fact font-size=11.5 line-height="15px" color=(m.state == "error" ? "ink.mute" : "ink") text-decoration=(m.state == "error" ? "line-through" : "none") letter-spacing=0 text-transform="none" max-width=180 white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
       if m.state == "wait"
         Waits(word=waits, tid=`${tid}-waits`)
+      else if m.state == "error"
+        text "failed" class=Stamp color="ink.soft" testId=`${tid}-failed`
       else
         row width=36 height=4 flex="none" aria-hidden=true
           view height=4 flex-grow=m.held flex-basis=0 background-color="line"
