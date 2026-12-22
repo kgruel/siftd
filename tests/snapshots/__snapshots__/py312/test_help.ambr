@@ -90,14 +90,14 @@
     search    Search conversations (auto-selects FTS5 or semantic based on
               embed.backend)
     show      Read one conversation (or event) in detail
-    report    Run saved SQL reports (parameterized .sql queries)
+    report    Run saved SQL reports (deprecated, removed in 0.18.0)
     peek      Inspect live sessions from disk (bypasses SQLite)
   CURATE
     tag       Manage tags: apply, remove, list, rename, delete
     export    Export conversations as markdown or JSON
   INGEST
     ingest    Ingest logs from all sources
-    adapters  List discovered adapters
+    adapters  List discovered adapters (deprecated, removed in 0.18.0)
   MAINTAIN
     doctor    Run health checks and maintenance
     db        Container-level operations on the siftd database
@@ -127,7 +127,7 @@
 # name: TestHelpSnapshots.test_subcommand_help[adapters]
   '''
   siftd > adapters
-  List discovered adapters
+  List discovered adapters (deprecated, removed in 0.18.0)
   
   usage: siftd adapters [-h] [--json]
   
@@ -139,7 +139,7 @@
 # name: TestHelpSnapshots.test_subcommand_help[backfill]
   '''
   siftd > backfill
-  Backfill derived data from existing records
+  Backfill derived data from existing records (deprecated, removed in 0.18.0)
   
   usage: siftd backfill [-h] [--models] [--pricing] [--shell-tags]
                         [--derivative-tags] [--filter-binary] [--git-remote]
@@ -199,7 +199,7 @@
 # name: TestHelpSnapshots.test_subcommand_help[copy]
   '''
   siftd > copy
-  Copy built-in resources for customization
+  Copy built-in resources for customization (deprecated, removed in 0.18.0)
   
   usage: siftd copy [-h] [--all] [--force] {adapter,query,formatter} [name]
   
@@ -432,7 +432,7 @@
 # name: TestHelpSnapshots.test_subcommand_help[id]
   '''
   siftd > id
-  Classify a ULID and show its type and context
+  Classify a ULID and show its type and context (deprecated, removed in 0.18.0)
   
   usage: siftd id [-h] [--json] ulid
   
@@ -501,9 +501,8 @@
                        [{embed-local,embed,serve,mcp,skill,plugin}]
   
   ARGUMENTS
-    {embed-local,embed,serve,mcp,skill,plugin}  Component to install (skill:
-                                                search workflow, plugin: skill +
-                                                hooks + commands, embed-local:
+    {embed-local,embed,serve,mcp,skill,plugin}  Component to install (skill and
+                                                plugin: deprecated, embed-local:
                                                 local CPU embedding runtime
                                                 (fastembed); API/Ollama need no
                                                 extra, serve: HTTP server, mcp:
@@ -653,7 +652,7 @@
 # name: TestHelpSnapshots.test_subcommand_help[register]
   '''
   siftd > register
-  Register an active session for live tagging
+  Register an active session for live tagging (deprecated, removed in 0.18.0)
   
   usage: siftd register [-h] --session ID --adapter NAME [--workspace PATH]
   
@@ -672,7 +671,7 @@
 # name: TestHelpSnapshots.test_subcommand_help[report]
   '''
   siftd > report
-  Run saved SQL reports (parameterized .sql queries)
+  Run saved SQL reports (deprecated, removed in 0.18.0)
   
   usage: siftd report [-h] [--var KEY=VALUE] [name]
   
@@ -741,7 +740,8 @@
     --json             Output as JSON
     -n, --limit LIMIT  Number of results to show (default: 10)
     -v, --verbose      Show full chunk text
-    --format NAME      Use named formatter (built-in or drop-in plugin)
+    --format NAME      Use named formatter (custom formatters and html are
+                       deprecated)
   
   VIEW
     -F, --full         Full text (no truncation)
@@ -749,7 +749,8 @@
     --turns A:B        Turn range relative to anchor, e.g. -2:+2 or 5:10 (requires
                        an anchor flag)
     --select SELECTOR  Result selector: all (default) or first (chronologically
-                       earliest match above threshold)
+                       earliest match above threshold) (deprecated, removed in
+                       0.18.0)
     --sort ORDER       Sort order: score (default, relevance) or time
                        (chronological). Incompatible with
                        --mode=thread/conversations.
@@ -762,21 +763,23 @@
     --mode ENGINE      Search engine: auto (default), fts, semantic, or hybrid.
                        auto picks hybrid when embeddings are installed, else fts.
     --recall N         FTS5 conversation recall limit (default: per-embedder)
-    --threshold SCORE  Filter results below this score (e.g., 0.7)
+                       (deprecated, removed in 0.18.0)
+    --threshold SCORE  Filter results below this score (e.g., 0.7) (deprecated,
+                       removed in 0.18.0)
     --raw-fts          Pass query directly to FTS5 without tokenization (advanced:
                        skips OR fallback)
   
   RANKING
     --no-diversity            Disable MMR reranking for deterministic pure
-                              relevance order
+                              relevance order (deprecated, removed in 0.18.0)
     --lambda FLOAT            MMR lambda: 1.0=relevance, 0.0=diversity (default:
-                              0.7)
+                              0.7) (deprecated, removed in 0.18.0)
     --recency                 Boost recent results (exponential decay, mild 15%
-                              boost)
+                              boost) (deprecated, removed in 0.18.0)
     --recency-half-life DAYS  Days until recency boost decays to half (default:
-                              30)
+                              30) (deprecated, removed in 0.18.0)
     --recency-max-boost MULT  Max boost multiplier for today's results (default:
-                              1.15)
+                              1.15) (deprecated, removed in 0.18.0)
     --no-exclude-active       Include results from active sessions (excluded by
                               default)
     --include-derivative      Include derivative conversations (siftd search/query
@@ -804,7 +807,7 @@
 # name: TestHelpSnapshots.test_subcommand_help[session-id]
   '''
   siftd > session-id
-  Print the session ID for the current workspace
+  Print the session ID for the current workspace (deprecated, removed in 0.18.0)
   
   usage: siftd session-id [-h] [--workspace PATH]
   

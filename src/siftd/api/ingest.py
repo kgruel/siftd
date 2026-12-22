@@ -103,6 +103,7 @@ class IngestRunResult:
     auto_index: AutoIndexReport | None = None
     adapter_tiers: dict[str, str] = field(default_factory=dict)  # name -> SUPPORT_TIER
     disabled_adapters: list[str] = field(default_factory=list)  # skipped via config knob
+    custom_adapters: list[str] = field(default_factory=list)  # drop-in or entry-point, not built in
     # True when another process already holds this database's ingest lock, so
     # this run did nothing. Not an error: an ingest of the same sources is
     # already in flight. ``stats`` is None in that case.
@@ -189,6 +190,7 @@ def _resolve_adapters(
     scan_paths: list[str] | None,
     failures_out: list[tuple[Path, str]] | None = None,
     disabled_out: list[str] | None = None,
+    custom_out: list[str] | None = None,
 ) -> tuple[list, list[str], dict[str, str]]:
     """Resolve discovered adapter modules with optional filtering/overrides."""
     from siftd.adapters.validation import support_tier
@@ -213,6 +215,8 @@ def _resolve_adapters(
     else:
         adapters = [p.module for p in plugins]
 
+    if custom_out is not None:
+        custom_out.extend(p.name for p in plugins if p.origin != "builtin")
     tiers = {p.name: support_tier(p.module) for p in plugins}
     return adapters, [p.name for p in plugins], tiers
 
@@ -341,6 +345,7 @@ def _run_ingest_locked(
 
     dropin_failures: list[tuple[Path, str]] = []
     disabled_adapters: list[str] = []
+    custom_adapters: list[str] = []
     setup.phase("preparing the schema")
     conn = create_database(path)
     try:
@@ -350,6 +355,7 @@ def _run_ingest_locked(
             scan_paths=scan_paths,
             failures_out=dropin_failures,
             disabled_out=disabled_adapters,
+            custom_out=custom_adapters,
         )
         setup.resolved(f"{len(selected_names)} adapter(s)")
         stats = ingest_all(
@@ -383,6 +389,7 @@ def _run_ingest_locked(
         dropin_failures=dropin_failures,
         adapter_tiers=adapter_tiers,
         disabled_adapters=disabled_adapters,
+        custom_adapters=custom_adapters,
     )
 
 

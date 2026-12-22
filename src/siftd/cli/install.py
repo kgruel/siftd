@@ -648,7 +648,7 @@ def build_install_parser(subparsers) -> None:
         nargs="?",
         default=None,
         choices=["embed-local", "embed", "serve", "mcp", "skill", "plugin"],
-        help="Component to install (skill: search workflow, plugin: skill + hooks + commands, embed-local: local CPU embedding runtime (fastembed); API/Ollama need no extra, serve: HTTP server, mcp: agent search tools)",
+        help="Component to install (skill and plugin: deprecated, embed-local: local CPU embedding runtime (fastembed); API/Ollama need no extra, serve: HTTP server, mcp: agent search tools)",
     )
     p_install.add_argument(
         "--dry-run",

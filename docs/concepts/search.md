@@ -144,6 +144,8 @@ This searches all indexed conversations, not just FTS5 matches. Slower but more 
 
 ### Adjusting recall
 
+> **Deprecated:** ranking has no settings from 0.18.0. `--recall`, `--threshold`, `--no-diversity`, `--lambda`, the `--recency` options and `--select` are removed, with the same parameters of `GET /api/v1/search` and the MCP search tool.
+
 The `--recall` flag controls how many conversations FTS5 passes to the embedding stage:
 
 ```bash
@@ -159,6 +161,8 @@ Higher recall means more candidates for embedding search — useful when FTS5 mi
 A remote backend introduces a failure mode a local one doesn't have: the provider can be unreachable, rate-limited, or the key can be revoked. If that happens mid-query, siftd degrades that single search to FTS5 rather than failing it outright. It reports what actually ran: `mode` reflects `fts`, not the `hybrid` you asked for, and a caveat distinguishes "backend unreachable" from "no backend configured." On a terminal, fallback caveats write to stderr; `--json` and explicit `--format markdown` keep them in-band. A misconfigured backend (bad key reference, missing required model) remains a hard error: silent model-switching is never acceptable, while a transient network blip shouldn't take search down.
 
 ## Diversity vs relevance
+
+> **Deprecated:** `--lambda` and `--no-diversity` are removed in 0.18.0.
 
 Search results often cluster — the top 10 might all be from the same conversation or cover the same subtopic. MMR (Maximal Marginal Relevance) reranking balances relevance with diversity.
 
@@ -177,6 +181,8 @@ The lambda parameter (0.0 to 1.0) controls the balance:
 MMR also suppresses multiple chunks from the same conversation, so you see a broader range of sessions.
 
 ## Recency boosting
+
+> **Deprecated:** the `--recency` options are removed in 0.18.0.
 
 By default, old and new conversations are treated equally. Enable recency boosting to favor recent results:
 

@@ -68,6 +68,8 @@ A local Ollama server is a third option that needs no extra: set `embed.backend 
 
 ## Installing the Claude Code plugin
 
+> **Deprecated:** the plugin, `siftd install plugin` and `siftd install skill` are removed in 0.18.0. To give an agent search over past sessions, [connect an MCP client](#connect-an-mcp-client) instead.
+
 The plugin adds hooks, commands, and skills to Claude Code for tagging and searching past sessions.
 
 ### Method 1: Bundled (recommended)

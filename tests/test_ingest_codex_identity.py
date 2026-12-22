@@ -502,7 +502,7 @@ def test_siftd_ingest_names_a_refused_adoption(tmp_path, monkeypatch, capsys, js
     monkeypatch.setattr("siftd.paths.ensure_dirs", lambda: None)
     monkeypatch.setattr(
         "siftd.api.ingest.load_all_adapters",
-        lambda **_kw: [SimpleNamespace(name=codex_cli.NAME, module=_codex_adapter_at(root, [child_a]))],
+        lambda **_kw: [SimpleNamespace(name=codex_cli.NAME, origin="builtin", module=_codex_adapter_at(root, [child_a]))],
     )
 
     rc = main(["--db", str(db), "ingest", *(["--json"] if json_mode else [])])

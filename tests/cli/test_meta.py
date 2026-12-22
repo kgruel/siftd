@@ -164,7 +164,7 @@ def test_adapters_empty_json_is_an_array(monkeypatch, capsys):
     monkeypatch.setattr("siftd.api.list_adapters", lambda: [])
     assert main(["adapters", "--json"]) == 0
     out, err = capsys.readouterr()
-    assert json.loads(out) == [] and err == ""
+    assert json.loads(out) == [] and err.count("Deprecated: ") == 1
 
 
 def test_adapters_reports_mirror_inventory(monkeypatch, capsys):
@@ -186,9 +186,7 @@ def test_adapters_reports_mirror_inventory(monkeypatch, capsys):
     monkeypatch.setenv("COLUMNS", "100")
 
     assert main(["adapters", "--json"]) == 0
-    out, err = capsys.readouterr()
-    assert err == ""
-    payload = json.loads(out)
+    payload = json.loads(capsys.readouterr().out)
     assert {row["name"]: row["mirror"] for row in payload} == {
         "chatgpt_web": {"present": True, "files": 2},
         "claude_web": {"present": False, "files": 0},
@@ -199,8 +197,7 @@ def test_adapters_reports_mirror_inventory(monkeypatch, capsys):
     }
 
     assert main(["adapters"]) == 0
-    out, err = capsys.readouterr()
-    assert err == ""
+    out = capsys.readouterr().out
     lines = [line.split() for line in out.splitlines()]
     assert any(line[-1] == "mirror" and "tier" in line for line in lines if line)
     rendered = {line[0]: line[1:] for line in lines if line}

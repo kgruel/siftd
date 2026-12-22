@@ -104,9 +104,11 @@ def build_report_parser(subparsers) -> None:
     """Add the 'report' subparser."""
     import argparse
 
+    from siftd.cli._deprecations import deprecated_help
+
     p = subparsers.add_parser(
         "report",
-        help="Run saved SQL reports (parameterized .sql queries)",
+        help=deprecated_help("Run saved SQL reports"),
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""Run saved SQL reports. Built-in reports work out of the box;
 .sql files in ~/.config/siftd/queries/ add your own or override a built-in

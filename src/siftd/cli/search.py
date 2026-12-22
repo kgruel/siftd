@@ -12,6 +12,7 @@ import sys
 from pathlib import Path
 
 from siftd.cli._common import _parse_turns_range, add_anchor_window_args, resolve_db
+from siftd.cli._deprecations import DeprecatedStore, DeprecatedStoreTrue
 from siftd.cli._filters import extract_filter_args
 from siftd.errors import UserInputError
 from siftd.output import status
@@ -490,7 +491,7 @@ examples:
 
     search_display = p_search.add_argument_group("output")
     search_display.add_argument("-v", "--verbose", action="store_true", help="Show full chunk text")
-    search_display.add_argument("--format", metavar="NAME", help="Use named formatter (built-in or drop-in plugin)")
+    search_display.add_argument("--format", metavar="NAME", help="Use named formatter (custom formatters and html are deprecated)")
 
     # Navigation: phrase-anchored window (--around + --turns only; query-specific anchors not on search)
     # Note: --context was removed in v0.9.x; use --around PHRASE --turns -N:+N instead.
@@ -500,6 +501,7 @@ examples:
     mode_group = p_search.add_argument_group("view")
     mode_group.add_argument(
         "--select",
+        action=DeprecatedStore,
         choices=["all", "first"],
         default="all",
         metavar="SELECTOR",
@@ -533,20 +535,20 @@ examples:
 
     # Search tuning — join the "search" section
     tuning_group = p_search.add_argument_group("search")
-    tuning_group.add_argument("--recall", type=int, default=None, metavar="N", help="FTS5 conversation recall limit (default: per-embedder)")
-    tuning_group.add_argument("--threshold", type=float, metavar="SCORE", help="Filter results below this score (e.g., 0.7)")
+    tuning_group.add_argument("--recall", action=DeprecatedStore, type=int, default=None, metavar="N", help="FTS5 conversation recall limit (default: per-embedder)")
+    tuning_group.add_argument("--threshold", action=DeprecatedStore, type=float, metavar="SCORE", help="Filter results below this score (e.g., 0.7)")
     tuning_group.add_argument("--raw-fts", action="store_true", help="Pass query directly to FTS5 without tokenization (advanced: skips OR fallback)")
 
     # Diversity (MMR reranking) — join the "ranking" section
     diversity_group = p_search.add_argument_group("ranking")
-    diversity_group.add_argument("--no-diversity", action="store_true", help="Disable MMR reranking for deterministic pure relevance order")
-    diversity_group.add_argument("--lambda", type=float, default=0.7, dest="lambda_", metavar="FLOAT", help="MMR lambda: 1.0=relevance, 0.0=diversity (default: 0.7)")
+    diversity_group.add_argument("--no-diversity", action=DeprecatedStoreTrue, help="Disable MMR reranking for deterministic pure relevance order")
+    diversity_group.add_argument("--lambda", action=DeprecatedStore, type=float, default=0.7, dest="lambda_", metavar="FLOAT", help="MMR lambda: 1.0=relevance, 0.0=diversity (default: 0.7)")
 
     # Recency boost — join the "ranking" section
     recency_group = p_search.add_argument_group("ranking")
-    recency_group.add_argument("--recency", action="store_true", help="Boost recent results (exponential decay, mild 15%% boost)")
-    recency_group.add_argument("--recency-half-life", type=float, default=30.0, metavar="DAYS", help="Days until recency boost decays to half (default: 30)")
-    recency_group.add_argument("--recency-max-boost", type=float, default=1.15, metavar="MULT", help="Max boost multiplier for today's results (default: 1.15)")
+    recency_group.add_argument("--recency", action=DeprecatedStoreTrue, help="Boost recent results (exponential decay, mild 15%% boost)")
+    recency_group.add_argument("--recency-half-life", action=DeprecatedStore, type=float, default=30.0, metavar="DAYS", help="Days until recency boost decays to half (default: 30)")
+    recency_group.add_argument("--recency-max-boost", action=DeprecatedStore, type=float, default=1.15, metavar="MULT", help="Max boost multiplier for today's results (default: 1.15)")
 
     # Scope options — join the "ranking" section
     scope_group = p_search.add_argument_group("ranking")

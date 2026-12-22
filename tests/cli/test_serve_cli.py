@@ -134,6 +134,12 @@ class TestCmdServe:
         assert captured.out == ""
         assert str(build) in captured.err
 
+    @pytest.mark.parametrize("ui", [None, "ui-dist"])
+    def test_the_built_in_ui_is_named_as_deprecated_only_when_served(self, ui, monkeypatch, tmp_path, capsys):
+        self._setup_serve_mocks(monkeypatch, tmp_path, {})
+        cmd_serve(SimpleNamespace(no_auth=True, host=None, port=None, db=str(tmp_path / "t.db"), ui=ui))
+        assert ("the built-in web UI will be removed in" in capsys.readouterr().err) == (ui is None)
+
     def test_removed_fts_rebuild_config_is_tolerated(self, monkeypatch, tmp_path):
         """A leftover `[serve] fts_rebuild` key starts serve and is not forwarded.
 

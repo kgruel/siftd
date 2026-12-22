@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING
 
 from siftd.api import open_database
 from siftd.cli._common import embedding_awaiting_message, resolve_db, usage_error
+from siftd.cli._deprecations import deprecated_help
 from siftd.errors import UserInputError
 from siftd.output import fmt_count, fmt_model, fmt_workspace, pluralize, status
 from siftd.output.live import LiveRegion, chrome_line
@@ -684,7 +685,8 @@ def cmd_ingest(args) -> int:
 
     # Deprecated adapters that contributed sources. Shown even in quiet mode: a
     # deprecation is a standing instruction, not chatter.
-    from siftd.api.compat import adapter_deprecation
+    from siftd.api.compat import adapter_deprecation, custom_adapters
+    from siftd.cli._deprecations import show as show_deprecation
 
     deprecated = [
         (name, d)
@@ -703,6 +705,18 @@ def cmd_ingest(args) -> int:
             })
         else:
             status.warning(d.message(name), hint=d.hint())
+    if result.custom_adapters:
+        notice = custom_adapters(result.custom_adapters)
+        if json_mode:
+            renderer._emit({
+                "type": "adapter_warning",
+                "kind": "custom_adapters_deprecated",
+                "adapters": result.custom_adapters,
+                "removed_in": notice.removed_in,
+                "message": notice.message(),
+            })
+        else:
+            show_deprecation(notice)
 
     _render_auto_index(result.auto_index, json_mode=json_mode, quiet=quiet, renderer=renderer)
     return 0
@@ -1895,7 +1909,7 @@ def build_data_parser(subparsers) -> None:
     # backfill
     p_backfill = subparsers.add_parser(
         "backfill",
-        help="Backfill derived data from existing records",
+        help=deprecated_help("Backfill derived data from existing records"),
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""examples:
   siftd backfill                    # backfill response attributes (cache tokens)
@@ -1943,7 +1957,7 @@ def build_data_parser(subparsers) -> None:
     # copy
     p_copy = subparsers.add_parser(
         "copy",
-        help="Copy built-in resources for customization",
+        help=deprecated_help("Copy built-in resources for customization"),
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""examples:
   siftd copy adapter claude_code    # copy adapter to ~/.config/siftd/adapters/

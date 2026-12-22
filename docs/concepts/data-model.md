@@ -162,7 +162,7 @@ siftd search "how to handle tokens"       # hybrid: FTS5 + embeddings if configu
 ```bash
 siftd db stats                                                   # totals across everything
 siftd tag list --on tool_call --prefix shell: --by-workspace     # tool usage patterns per project
-siftd report cost                                                # custom SQL reports
+siftd report cost                                                # custom SQL reports (deprecated)
 ```
 
 **Tag for retrieval:**

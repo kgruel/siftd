@@ -139,6 +139,11 @@ def cmd_serve(args) -> int:
         ]
     )
     print_block(banner, sys.stderr, use_ansi=should_use_ansi(sys.stderr))
+    if not ui_kwargs:
+        from siftd.api.compat import HTML_UI
+        from siftd.cli._deprecations import show as show_deprecation
+
+        show_deprecation(HTML_UI)
 
     # Runtime discovery for CLI delegation: write serve state for `siftd search`.
     import json

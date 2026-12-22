@@ -222,6 +222,8 @@ stays visible; already-ingested conversations remain in the database.
 
 ## Custom adapters
 
+> **Deprecated:** custom adapters, `siftd adapters` and `siftd copy` are removed in 0.18.0, when log formats move to the [harnesslog](https://github.com/kgruel/harnesslog) library.
+
 If you use a tool siftd doesn't support, you can write an adapter. Copy the template or an existing adapter:
 
 ```bash

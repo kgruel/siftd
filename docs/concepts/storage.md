@@ -139,7 +139,7 @@ JOIN tools t ON t.id = tc.tool_id
 GROUP BY t.id ORDER BY count DESC;
 ```
 
-siftd also supports named SQL reports:
+siftd also supports named SQL reports (deprecated, removed in 0.18.0):
 
 ```bash
 siftd report                 # list available reports
@@ -253,6 +253,8 @@ Common settings:
 - `search.formatter` — default output format for search
 
 ## Custom resources
+
+> **Deprecated:** all three directories and `siftd copy` are removed in 0.18.0.
 
 Drop-in customization directories:
 

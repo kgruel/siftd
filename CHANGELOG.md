@@ -52,6 +52,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Deprecated
 
+Everything below works unchanged in 0.17 and is removed in 0.18.0, which moves siftd onto its own libraries. Each prints a notice on stderr when used, except where its line says otherwise.
+
+- **The built-in web UI**, served at `/` when `siftd serve` runs without `--ui`, and `--format html`. Serve the new UI with `siftd serve --ui DIR`; without it, 0.18.0 answers only the JSON API.
+- **Custom adapters** (`~/.config/siftd/adapters/` and `siftd.adapters` entry points), of both interface versions. Log formats move to the [harnesslog](https://github.com/kgruel/harnesslog) library. Version 1 was due to leave in 1.0.0.
+- **Custom formatters** (`~/.config/siftd/formatters/` and `siftd.formatters` entry points). Format the output of `--json` instead.
+- **`siftd report`** and saved `.sql` reports, **`siftd adapters`**, and **`siftd copy`**, which copies files for the features above.
+- **`siftd backfill`** and **`siftd id`**. `siftd show ID` opens a conversation or an event by its id.
+- **`siftd install skill`** and **`siftd install plugin`**, with `siftd register` and `siftd session-id`, which the plugin's hook runs to tell `siftd tag --current` the session. `siftd mcp` gives an agent search without them. `siftd install` keeps its other targets.
+- **Search tuning options:** `--recall`, `--threshold`, `--no-diversity`, `--lambda`, `--recency`, `--recency-half-life`, `--recency-max-boost` and `--select`. The same parameters of `GET /api/v1/search` and the MCP search tool go with them, and print no notice.
+
+Also deprecated, for 1.0.0:
+
 - `siftd[embed]` and `siftd install embed` are deprecated in favor of `siftd[embed-local]` and `siftd install embed-local` (removed in 1.0.0; API and Ollama embedding backends ship in base `siftd`).
 
 ### Fixed

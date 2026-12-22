@@ -154,7 +154,7 @@ siftd export -n 1
 siftd export -l decision:auth
 ```
 
-Run built-in or custom parameterized SQL reports stored in `~/.config/siftd/queries/`:
+Run built-in or custom parameterized SQL reports stored in `~/.config/siftd/queries/` (deprecated, removed in 0.18.0):
 
 ```bash
 siftd report
@@ -192,6 +192,8 @@ See [Terminal output](docs/reference/config.md#terminal-output) for all terminal
 
 ## Custom adapters
 
+> **Deprecated:** custom adapters, `siftd adapters` and `siftd copy` are removed in 0.18.0, when log formats move to the [harnesslog](https://github.com/kgruel/harnesslog) library.
+
 Each adapter carries a support tier (`core`, `contrib`, or `frozen`) shown by `siftd adapters`. To support another tool or customize a built-in parser, copy the v2 template into `~/.config/siftd/adapters/`:
 
 ```bash
@@ -216,19 +218,19 @@ See [Writing Adapters](docs/guides/writing-adapters.md) for the full v2 contract
 | `query` | List and filter conversations by workspace, date, model, or tag |
 | `search` | Search conversations (FTS5 keyword search, or hybrid with embeddings) |
 | `show` | Read one conversation or event in detail |
-| `report` | Run built-in or custom saved SQL reports |
+| `report` | Run built-in or custom saved SQL reports (deprecated, removed in 0.18.0) |
 | `peek` | Inspect or follow live sessions on disk without ingesting |
 | `tag` | Apply, remove, list, rename, or delete tags |
 | `export` | Export conversations as Markdown or JSON |
 | `ingest` | Ingest logs from all adapters or `--import` web exports |
-| `adapters` | List discovered adapters, tiers, and log locations |
+| `adapters` | List discovered adapters, tiers, and log locations (deprecated, removed in 0.18.0) |
 | `doctor` | Run health checks and apply supported maintenance fixes |
 | `db` | Manage the database (`stats`, `info`, `backup`, `restore`, `vacuum`, `slice`, `push`, `pull`, `remote`, `path`) |
 | `embed` | Build, rebuild, and inspect the semantic search index |
 | `mcp` | Expose search, list, and detail tools to a local [MCP client](docs/guides/install.md#connect-an-mcp-client) |
 | `serve` | Start the HTTP team sync and query server |
 | `auth` | Acquire and manage bearer tokens for a remote `siftd serve` |
-| `install` | Install optional extras (`embed`, `serve`, `mcp`) or the Claude Code plugin |
+| `install` | Install optional extras (`embed-local`, `serve`, `mcp`) |
 | `config` | View and modify configuration keys (`get`, `set`, `append`, `remove`, `path`, `tag-prefixes`) |
 
 Run `siftd <command> --help` for full options.

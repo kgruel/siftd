@@ -206,7 +206,7 @@ class TestIngestTextRenderer:
         )
         monkeypatch.setattr("siftd.api.run_ingest", lambda **kwargs: SimpleNamespace(
             skipped_locked=False, stats=stats, elapsed_ms=None,
-            adapters=["claude_code", "aider"], adapter_tiers={}, disabled_adapters=[],
+            adapters=["claude_code", "aider"], adapter_tiers={}, disabled_adapters=[], custom_adapters=[],
             dropin_failures=[], auto_index=None,
         ))
         monkeypatch.setenv("COLUMNS", "100")
@@ -475,7 +475,7 @@ class TestCmdIngest:
             "siftd.api.run_ingest",
             lambda **kwargs: called_args.append(kwargs) or SimpleNamespace(
                 skipped_locked=False, stats=FakeStats(), elapsed_ms=None,
-                adapters=[], adapter_tiers={}, disabled_adapters=[],
+                adapters=[], adapter_tiers={}, disabled_adapters=[], custom_adapters=[],
                 dropin_failures=[], auto_index=None,
             ),
         )
@@ -1369,7 +1369,7 @@ class TestDataDirectBranches:
         path = tmp_path / "_xdg_config" / "siftd" / relative
         assert main(argv) == 0
         out, err = capsys.readouterr()
-        assert str(path) in out and err == ""
+        assert str(path) in out and err.count("Deprecated: ") == 1
         original = path.read_bytes()
         assert original.strip()
 
@@ -1744,7 +1744,7 @@ class TestDataDirectBranches:
         # ingest stats cache exception branch
         monkeypatch.setattr(
             "siftd.api.ingest.load_all_adapters",
-            lambda **_kw: [SimpleNamespace(name="ok", module="m")],
+            lambda **_kw: [SimpleNamespace(name="ok", origin="builtin", module="m")],
         )
         monkeypatch.setattr("siftd.api.ingest.wrap_adapter_paths", lambda m, p: m)
         monkeypatch.setattr(
