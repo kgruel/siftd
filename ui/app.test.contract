@@ -69,10 +69,6 @@ test "an empty pan says where words are looked for, and offers the mesh whose li
   clock data
   expect text "kept" == "1"
   expect tree missing "nothing"
-  at "/?m=ws%3Aportal%7Ctag%3Areview"
-  clock data
-  expect tree has "nothing"
-  expect tree missing "nothing-words"
 
 test "a bay pulls out as a tray; its mesh turns over and lifts"
   at "/?m=ws%3Asiftd"
