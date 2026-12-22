@@ -1,10 +1,12 @@
-"""Shared index error types, read-only connection wrapper, and ID/prefix resolvers."""
+"""Shared index error types, read-only connection wrapper, kept values, owner filters, and ID/prefix resolvers."""
 
 from __future__ import annotations
 
 import contextlib
 import sqlite3
-from collections.abc import Iterator
+import threading
+from collections import OrderedDict
+from collections.abc import Callable, Hashable, Iterator
 from pathlib import Path
 from typing import Any
 
@@ -114,9 +116,65 @@ def ro_connection(index_path: Path) -> Iterator[sqlite3.Connection]:
                 conn.close()
 
 
+class Kept[T]:
+    """The last value made under each name, kept for as long as the version it was made at stands.
+
+    ``ask`` answers with the value kept under ``name`` when it was made at ``version``, and makes it otherwise. Asks
+    for one name that arrive together share one making; asks for other names do not wait for it. A making that fails
+    is kept by nobody. At most ``size`` names are kept: the one asked for longest ago leaves first.
+
+    A version is whatever the value depends on and nothing else: a digest of the rows it was read from, or, for a value
+    made from the whole index, :func:`file_identity`. Every asker gets the same object, so none may change it.
+    """
+
+    def __init__(self, size: int) -> None:
+        self._size, self._door = size, threading.Lock()
+        self._slots: OrderedDict[Hashable, tuple[threading.Lock, list[tuple[Hashable, T]]]] = OrderedDict()
+
+    def ask(self, name: Hashable, version: Hashable, make: Callable[[], T]) -> T:
+        with self._door:
+            making, held = self._slots.setdefault(name, (threading.Lock(), []))
+            self._slots.move_to_end(name)
+            while len(self._slots) > self._size:
+                self._slots.popitem(last=False)
+        with making:
+            if held and held[0][0] == version:
+                return held[0][1]
+            held.clear()  # the old value goes before the new one is made: the two are never held together
+            value = make()
+            held.append((version, value))
+            return value
+
+
+def file_identity(path: Path) -> tuple[int, int, int, int] | None:
+    """Which file stands at ``path`` and in which state, without opening it; None when there is none.
+
+    For the index: every commit rewrites the file in place (``journal_mode=DELETE``) and every rebuild swaps in a new
+    one, so these four numbers change with either. Take them before the read they name: a commit between the two then
+    leaves a newer answer under an older name, which costs one more making and never hides the commit. The clock behind
+    ``st_mtime_ns`` ticks every few milliseconds, so two commits inside one tick, with a read between them, look alike.
+    """
+    try:
+        st = path.stat()
+    except OSError:
+        return None
+    return st.st_dev, st.st_ino, st.st_mtime_ns, st.st_size
+
+
 def owner_sql(session_col: str, owner: str | None) -> tuple[str, tuple[Any, ...]]:
+    """The owner filter of a statement that reads many sessions: it costs what the owner owns, once a statement."""
     return (
         (f"{session_col} IN (SELECT session_id FROM session_owners WHERE owner = ?)", (owner,))
+        if owner is not None
+        else ("", ())
+    )
+
+
+def owns_sql(session_col: str, owner: str | None) -> tuple[str, tuple[Any, ...]]:
+    """The owner filter of a statement that finds one session or a few: one index probe for each row it finds,
+    however many the owner owns."""
+    return (
+        (f"EXISTS (SELECT 1 FROM session_owners o WHERE o.session_id = {session_col} AND o.owner = ?)", (owner,))
         if owner is not None
         else ("", ())
     )
@@ -133,6 +191,9 @@ def _unique_row(
     return conn.execute(f"SELECT * FROM {table} WHERE id = ?", (matches[0]["id"],)).fetchone()
 
 
+_AFTER_ANY = "\U0010ffff"  # sorts after every character an id may go on with
+
+
 def _like_prefix(prefix: str) -> str:
     return prefix.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
 
@@ -141,14 +202,15 @@ def resolve_session_row(conn: sqlite3.Connection, ref_or_id: str, *, owner: str 
     """Resolve a session ID, canonical ref, legacy ULID alias, or unique prefix."""
     if not (raw := (ref_or_id or "").strip()):
         return None
-    own_c, own_p = owner_sql("s.id", owner)
+    own_c, own_p = owns_sql("s.id", owner)
     own_and = f" AND {own_c}" if own_c else ""
     for sql, args in (
+        # The two names with an index of their own come first: a full id is found without reading the other sessions.
         (
-            f"SELECT s.* FROM sessions s WHERE (s.id = ? OR s.canonical_ref = ? OR s.external_id = ?){own_and} "
-            "ORDER BY s.id LIMIT 1",
-            (raw, raw, raw, *own_p),
+            f"SELECT s.* FROM sessions s WHERE (s.id = ? OR s.canonical_ref = ?){own_and} ORDER BY s.id LIMIT 1",
+            (raw, raw, *own_p),
         ),
+        (f"SELECT s.* FROM sessions s WHERE s.external_id = ?{own_and} ORDER BY s.id LIMIT 1", (raw, *own_p)),
         (
             (
                 f"SELECT s.* FROM session_aliases a JOIN sessions s ON s.id = a.session_id WHERE a.alias = ?{own_and} "
@@ -176,18 +238,18 @@ def resolve_event_row(
     """Resolve a full event ID, legacy event ULID, or unique prefix (owner-scoped)."""
     if not (raw := (event_id_or_prefix or "").strip()):
         return None
-    own_c, own_p = owner_sql("e.session_id", owner)
+    own_c, own_p = owns_sql("e.session_id", owner)
     own_and = f" AND {own_c}" if own_c else ""
     if row := conn.execute(
         f"SELECT e.* FROM events e WHERE (e.id = ? OR e.legacy_id = ?){own_and} LIMIT 1", (raw, raw, *own_p)
     ).fetchone():
         return row
-    pat = _like_prefix(raw)
+    # A prefix is a range of the index that holds the column, so an id nobody has costs two probes, not a read of every
+    # event (which is most of the file). Event ids are lower case and legacy ULIDs upper, whichever way they are typed.
+    low, up = raw.lower(), raw.upper()
     matches = conn.execute(
-        (
-            f"SELECT e.id FROM events e WHERE (e.id LIKE ? ESCAPE '\\' OR e.legacy_id LIKE ? ESCAPE '\\'){own_and} "
-            "ORDER BY e.id"
-        ),
-        (pat, pat, *own_p),
+        "SELECT e.id FROM events e WHERE ((e.id >= ? AND e.id < ?) OR (e.legacy_id >= ? AND e.legacy_id < ?))"
+        f"{own_and} ORDER BY e.id",
+        (low, low + _AFTER_ANY, up, up + _AFTER_ANY, *own_p),
     ).fetchall()
     return _unique_row(conn, "events", raw, matches, "events")
