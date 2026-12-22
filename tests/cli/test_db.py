@@ -342,7 +342,8 @@ class TestDbRemoteSubcommands:
     def test_remote_persists_target_and_labels_local_paths_only(self, capsys, tmp_path, target, local):
         assert main(["db", "remote", "add", "homelab", target]) == 0
         out, err = capsys.readouterr()
-        assert "homelab" in out and target in out and err == ""
+        assert "homelab" in out and target in out
+        assert ("Deprecated: sync to a local path" in err) is local and (err == "") is not local
         assert ("(local)" in out) is local
 
         path = tmp_path / "_xdg_config" / "siftd" / "config.toml"

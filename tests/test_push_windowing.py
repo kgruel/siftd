@@ -604,7 +604,7 @@ class TestCmdDbPushOutput:
         from siftd.config_sync import set_sync_remote
 
         db = _make_push_db(tmp_path, n_convs=2)
-        set_sync_remote("t", None, str(tmp_path / "remote.db"))
+        set_sync_remote("t", None, "https://siftd.example.com")
         result = PushResult(
             conversations=2, size_bytes=1024, remote_name="t",
             remote_existed=True, dry_run=False, last_push_updated=True, windows=1, owned=owned,
