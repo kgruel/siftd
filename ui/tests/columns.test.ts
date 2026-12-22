@@ -90,6 +90,6 @@ test('columns say what the rows say, over generated lists', () => {
 
 test('an answer in another version of the form is refused, not misread', () => {
   const [one] = encodeEach([rowsOf(1)]);
-  expect(() => decodeColumns({ ...one!, v: 2 })).toThrow('Load the page again');
-  expect(() => decodeColumns({ conversations: [] } as never)).toThrow('Load the page again');
+  const reasonOf = (answer: unknown) => { try { decodeColumns(answer as never); return ''; } catch (e) { return (e as { reason?: string }).reason; } };
+  expect([one, { ...one!, v: 2 }, { conversations: [] }, null, [], 'not here'].map(reasonOf)).toEqual(['', 'newer', 'older', 'older', 'older', 'older']);
 });

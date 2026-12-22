@@ -310,6 +310,8 @@ Bun.serve({ hostname: '127.0.0.1', port: PORT, idleTimeout: 255, routes: {
     const fault = q.has('search') || q.has('file') || q.has('wrote') ? FAULTS.search : q.get('shape') === 'columns' ? FAULTS.list : '';
     if (fault === 'fail') return send({ error: 'the stand-in was told to fail' }, 500);
     if (fault === 'hold') await released();
+    // What a siftd from before the columns answers: it knows no `shape`, so it sends rows.
+    if (fault === 'rows') return send({ conversations: CORPUS.map((c) => summary(c, [])) });
     const files = filesFilter(q, (id) => W2.touchesOf(one(id)), (id) => W2.recorded(one(id)));
     if (files) return send({ conversations: all.filter((c) => files.keeps(c.id)).map((c) => files.row(c.id)) });
     const found = all.filter((c) => terms.length === 0 || passageOf(places(c), terms));
@@ -317,7 +319,7 @@ Bun.serve({ hostname: '127.0.0.1', port: PORT, idleTimeout: 255, routes: {
     const rows = found.map((c) => summary(c, EVERY_VISIBLE));
     return answerColumns(req, Bun.hash(JSON.stringify(rows)).toString(36), () => rows, CORS);
   },
-  // The list, or a search (by words, a meaning or a file): held back until told otherwise ("hold"), refused ("fail"), or answered ("").
+  // The list, or a search (by words, a meaning or a file): held back until told otherwise ("hold"), refused ("fail"), answered as an older siftd does ("rows", the list alone), or answered ("").
   '/__fault': async (req) => {
     if (req.method !== 'POST') return send({ error: 'method not allowed' }, 405);
     const body: any = await req.json().catch(() => undefined);

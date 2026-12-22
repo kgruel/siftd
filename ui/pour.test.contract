@@ -97,6 +97,25 @@ test "a later ask that fails leaves the last answer up and says so; a press asks
   expect tree missing "trouble"
   expect text "kept" == "5"
 
+test "served by a siftd from before the columns, the page says which is older, and reads the list once it is updated"
+  request POST "/__fault" {"list": "rows"}
+  reload
+  clock data
+  expect tree missing "pouring"
+  expect tree has "unreachable"
+  expect text "unreachable-why" == "It answered in a form the page does not read. Update siftd where it runs, start it again, then try again."
+  request POST "/__fault" {"list": ""}
+  tap "retry"
+  clock data
+  expect tree missing "unreachable"
+  expect text "kept" == "5"
+  request POST "/__fault" {"list": "rows"}
+  clock +20100
+  clock data
+  expect tree has "trouble"
+  expect text "kept" == "5"
+  request POST "/__fault" {"list": ""}
+
 test "on a narrow window the same is said over the foot of the list"
   size 420x900
   clock data

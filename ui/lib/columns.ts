@@ -241,9 +241,20 @@ const alike = new WeakMap<readonly Conversation[], Alike>();
 /** The columns `all` was read from, while it stands in their order; undefined for a list made any other way. */
 export const alikeIn = (all: readonly Conversation[]): Alike | undefined => alike.get(all);
 
-/** The conversations in a columns answer, in its order: what `toConversation` makes of the same rows. */
+/**
+ * An answer that came and is not columns this page reads. `reason`, which the view reads as `failure(x).code`, says
+ * which of the two is behind: `newer` when the answer names a later version of the columns, so the page was kept from
+ * before; `older` for anything else, since a siftd from before the columns sends rows and says nothing of it.
+ */
+export class Unread extends Error {
+  constructor(readonly reason: 'older' | 'newer') {
+    super('siftd answered in a form this page does not read.');
+  }
+}
+
+/** The conversations in a columns answer, in its order: what `toConversation` makes of the same rows. Anything else is `Unread`. */
 export function decodeColumns(c: Columns): Conversation[] {
-  if (c?.v !== COLUMNS_VERSION) throw new Error('siftd answered in a form this page does not read. Load the page again.');
+  if (c?.v !== COLUMNS_VERSION) throw new Unread(typeof c?.v === 'number' && c.v > COLUMNS_VERSION ? 'newer' : 'older');
   const { n, paid } = c;
   const packed = c.id;
   const ids = typeof packed === 'string' ? Array.from({ length: n }, (_, i) => `s_${packed.slice(i * ID_BODY, (i + 1) * ID_BODY)}`) : packed;

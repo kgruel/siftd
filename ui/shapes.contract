@@ -234,7 +234,8 @@ shape Hint
 // Whether siftd has anything new (`pour`, lib/corpus.ts): the edition of the corpus the page
 // shows, the newest it has read (they count from 1), and how many conversations of that are not
 // in the shown one. `trouble`: the last ask failed and what is shown stays: "signin" when it was
-// refused for want of a token, else "silent"; "" when it was answered.
+// refused for want of a token, "older" or "newer" when siftd answered in a form this page does
+// not read (it is older than the page, or newer), else "silent"; "" when it was answered.
 shape Pour
   shown: number
   newest: number

@@ -287,7 +287,7 @@ field is a short strip of the grains instead of the stage.
 | `lib/format.ts`, `lib/marks.ts` | Numbers and dates; which mark and name a service or lab goes by. |
 | `lib/type.ts` | The four type roles' font stacks for the canvases, and their advance tables, so the data module can lay out text it cannot measure (`sansWidth`, `monoWidth`, `stampWidth`). |
 | `MOTION.md` | The timing sheet: what moves, how long, on which curve, the flight's mass and springs, and what deliberately does not. |
-| `server.ts`, `server-wave2.ts`, `server-live.ts` | A five-conversation stand-in for `siftd serve`, for the tests only. A journey that needs a big pan posts `{"n": N}` to `/__fixture` and reloads: N more deterministic rows until it posts 0; `"run": K` adds K a machine launched alike. `POST /__fault {"list": …, "search": …}` holds an answer back (`"hold"`), refuses it (`"fail"`) or answers (`""`). `server-wave2.ts` answers Wave 2's routes for its five rows; `POST /__index {"on": false}` takes the index away so a journey can reach the empty sheet. `server-live.ts` holds a script of running sessions: `POST /__live {"step": "working"}` puts them in a step of it. |
+| `server.ts`, `server-wave2.ts`, `server-live.ts` | A five-conversation stand-in for `siftd serve`, for the tests only. A journey that needs a big pan posts `{"n": N}` to `/__fixture` and reloads: N more deterministic rows until it posts 0; `"run": K` adds K a machine launched alike. `POST /__fault {"list": …, "search": …}` holds an answer back (`"hold"`), refuses it (`"fail"`), answers the list as an older siftd does (`"rows"`) or answers (`""`). `server-wave2.ts` answers Wave 2's routes for its five rows; `POST /__index {"on": false}` takes the index away so a journey can reach the empty sheet. `server-live.ts` holds a script of running sessions: `POST /__live {"step": "working"}` puts them in a step of it. |
 | `tools/` | A 20,000-conversation stand-in (`standin.ts`, with `standin-atlas.ts` and `standin-detail.ts` for Wave 2's routes, and `standin-search.ts` and `standin-files.ts`, how both stand-ins search and say who touched a file), `check-wire.ts` (does any server answer Wave 2's wire: GET only, names, types and invariants), a frame sampler, a screenshot tool, the specimen card's PNG saver (`card.mjs`) and the sound generator (`gen-sounds.ts`); see `tools/README.md`. |
 | `app.test.contract`, `live.test.contract`, `pour.test.contract`, `tests/` | Browser journeys (the last: how the corpus comes, and comes again); unit tests (`tests/pass2-*.test.ts` are the independent test writer's, below). |
 | `assets/fonts/` | Static cuts of the four roles, each with its SIL OFL 1.1 licence beside it ("Identity", below, says where they came from and what was done to them). |
@@ -316,6 +316,9 @@ Rules that are easy to break:
   when the server has answered, `answered` changes and `sift` is asked again.
   An `await` in `sift`, or a gate on a resource around the page, breaks this.
   A later ask that fails says so under the hopper's key and changes nothing.
+  An answer that is not columns this page reads is a failure too (`Unread`,
+  `lib/columns.ts`): the page says whether siftd or the page is the older, and
+  does not ask again by itself.
 - **Rows never move under a hand.** A newer corpus is taken at once only when the
   list is at its top and no row is selected, pointed at or open; otherwise the
   hopper says how many wait and a press takes them. In the field a body
