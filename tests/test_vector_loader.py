@@ -351,7 +351,8 @@ class TestIdentityScanPlans:
             ).fetchone()
             for sql in self._QUERIES:
                 plan = _plan(conn, sql)
-                assert any(f"USING INDEX {estore.IDENTITY_INDEX}" in line for line in plan), plan
+                # "USING INDEX" or "USING COVERING INDEX": the wording varies by SQLite version.
+                assert any(f"INDEX {estore.IDENTITY_INDEX}" in line for line in plan), plan
                 assert not any("TEMP B-TREE" in line for line in plan), plan
                 assert not any(line == "SCAN chunks" for line in plan), plan
         finally:
