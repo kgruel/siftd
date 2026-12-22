@@ -392,9 +392,12 @@ def test_columns_keep_what_the_rows_say(drawn: list[dict[str, Any]], wire: bool)
         return out
 
     def tallies(column: list[Any]) -> list[dict[str, int]]:
-        names, sizes, at, counts = column
-        each = iter(zip(at, counts, strict=True))
-        return [{names[a]: n for a, n in islice(each, size)} for size in sizes]
+        names, sizes, places, back, counts = column
+        at, count = iter(places), iter(counts)
+        sets = [[names[a] for a in islice(at, size)] for size in sizes]
+        out = [{name: next(count) for name in held} for held in words([sets, back])]
+        assert (next(at, None), next(count, None)) == (None, None)  # Nothing sent that no row has.
+        return out
 
     assert c["n"] == len(rows)
     assert (
