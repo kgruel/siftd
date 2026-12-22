@@ -56,7 +56,7 @@ CREATE TABLE IF NOT EXISTS index_meta (
 CREATE TABLE IF NOT EXISTS workspaces (
     id            TEXT PRIMARY KEY,          -- deterministic w_<24 base32>
     path          TEXT NOT NULL UNIQUE,      -- normalized absolute path
-    name          TEXT NOT NULL,             -- basename
+    name          TEXT NOT NULL,             -- what its project is called (index/workspaces.py project_names)
     git_remote    TEXT,
     first_seen_at TEXT NOT NULL,             -- UTC Z
     last_seen_at  TEXT NOT NULL              -- UTC Z
@@ -181,7 +181,7 @@ CREATE TABLE IF NOT EXISTS session_tool_tags (
 );
 
 -- Folded durable user annotations (from annotations/*.jsonl + legacy user tags)
--- plus derived session-level tags (e.g. 'siftd:derivative').
+-- plus derived session-level tags ('siftd:derivative', 'siftd:warmup', 'siftd:suggestion', 'siftd:unanswered').
 CREATE TABLE IF NOT EXISTS session_tags (
     session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
     tag        TEXT NOT NULL,

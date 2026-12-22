@@ -36,6 +36,7 @@ from siftd.index import (
 )
 from siftd.index import query as idx_query
 from siftd.index import rebuild as idx_rebuild
+from siftd.index import schema as idx_schema
 from siftd.index import tagmut as idx_tagmut
 from siftd.index import update as idx_update
 from siftd.index.embedder import EmbedderSettings
@@ -246,8 +247,12 @@ def test_ops_capture_erase_rebuild_ingest_tag_config(tmp_path: Path, monkeypatch
         from_vault=4,
         from_legacy=1,
         annotations_applied=2,
-        embedded_chunks=10,
+        chunks_with_vectors=10,
         atlas_status="ready",
+        not_indexed={"commands": 2, "empty": 1},
+        vectors_taken_over=7,
+        vectors_embedded=2,
+        old_vectors_note="only 7 vectors were taken from /old/embeddings.db: it could not be read (disk I/O error)",
     )
     monkeypatch.setattr(idx_rebuild, "rebuild_index", fake_rebuild)
     monkeypatch.setattr(idx_update, "update_index", fake_rebuild)
@@ -293,8 +298,13 @@ def test_ops_capture_erase_rebuild_ingest_tag_config(tmp_path: Path, monkeypatch
     # rebuild & ingest
     reb_out = to_json(faceplate_call(cat, ops["rebuild"], {"atlas": False}, source="json", caller=caller))
     assert reb_out["sessions_indexed"] == 5 and isinstance(reb_out["index_path"], str)
+    assert (reb_out["vectors_taken_over"], reb_out["vectors_embedded"]) == (7, 2)
+    assert [(r["kind"], "only 7 vectors" in r["note"]) for r in reb_out["remainder"]] == [("old-vectors", True)]
     ing_out = to_json(faceplate_call(cat, ops["ingest"], {"skip_capture": True}, source="json", caller=caller))
     assert ing_out["capture"] is None and ing_out["index"]["from_vault"] == 4
+    left_out = {"not_indexed": 3, "not_indexed_commands": 2, "not_indexed_empty": 1}
+    assert reb_out.items() >= left_out.items() and ing_out["index"].items() >= left_out.items()
+    assert "**not_indexed:** 3" in render.render_markdown(ing_out)
     ing_full = to_json(faceplate_call(cat, ops["ingest"], {}, source="json", caller=caller))
     assert ing_full["capture"]["captured"] == 1
 
@@ -858,7 +868,7 @@ def test_cli_and_faceplate_embedder_wiring_e2e(tmp_path: Path, monkeypatch: pyte
     rc, out_s, err_s = _run("rebuild", "--no-include-legacy", "--json", cfg=stub_cfg)
     assert rc == 0, err_s
     reb_data = json.loads(out_s)
-    assert reb_data["sessions_indexed"] == 4 and reb_data["embedded_chunks"] >= 4
+    assert reb_data["sessions_indexed"] == 4 and reb_data["chunks_with_vectors"] >= 4
     assert reb_data["atlas_status"] == "ready" and reb_data["remainder"] == []
     assert idx_query.get_atlas(idx_path)["status"] == "ready" and seen_dl == [True]
 
@@ -933,7 +943,7 @@ def test_cli_and_faceplate_embedder_wiring_e2e(tmp_path: Path, monkeypatch: pyte
         rc_rb, out_rb, err_rb = _run("rebuild", "--no-include-legacy", "--json", cfg=cfg)
         assert rc_rb == 0, err_rb
         rb_data = json.loads(out_rb)
-        assert rb_data["embedded_chunks"] == 0 and rb_data["atlas_status"] == "no_index"
+        assert rb_data["chunks_with_vectors"] == 0 and rb_data["atlas_status"] == "no_index"
         assert rb_data["remainder"][0]["kind"] == "embed-unavailable" and snippet in rb_data["remainder"][0]["note"]
         rc_ing, out_ing, err_ing = _run("ingest", "--skip-capture", "--no-include-legacy", "--json", cfg=cfg)
         assert rc_ing == 0 and json.loads(out_ing)["remainder"][0]["kind"] == "embed-unavailable", err_ing
@@ -945,6 +955,73 @@ def test_cli_and_faceplate_embedder_wiring_e2e(tmp_path: Path, monkeypatch: pyte
         for mode in ("semantic", "hybrid"):
             rc_m, _, err_m = _run("search", "kubernetes", "--mode", mode, cfg=cfg)
             assert rc_m == 2 and snippet in err_m
+
+
+@pytest.mark.parametrize(
+    ("in_embed", "tables", "old_at"),
+    [
+        ("", "", "data/siftd/embeddings.db"),
+        ('db_path = "{root}/elsewhere/vectors.db"', "", "elsewhere/vectors.db"),
+        ("", '[db]\npath = "{root}/moved/siftd.db"', "data/siftd/embeddings.db"),
+        ("", '[db]\npath = "{root}/moved/siftd.db"', "moved/embeddings.db"),
+    ],
+    ids=["beside siftd.db", "embed.db_path", "siftd.db moved away", "both moved"],
+)
+def test_upgrading_takes_the_old_vectors_over_and_says_so(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, in_embed: str, tables: str, old_at: str
+) -> None:
+    """``siftd rebuild`` after an upgrade finds embeddings.db where the old release's settings put it, takes what it
+    holds, embeds the rest, and prints both counts, or why it took none."""
+    for var, name in (("DATA", "data"), ("CONFIG", "config"), ("STATE", "state"), ("CACHE", "cache")):
+        monkeypatch.setenv(f"XDG_{var}_HOME", str(tmp_path / name))
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setitem(EMBEDDER_BACKENDS, "stub", lambda settings, _dl: ConceptStubEmbedder("stub:concept"))
+    config = tmp_path / "config" / "siftd" / "config.toml"
+    config.parent.mkdir(parents=True)
+    config.write_text(f'[embed]\nbackend = "stub"\n{in_embed}\n{tables}\n'.replace("{root}", str(tmp_path)))
+    seed_topic_vault(tmp_path / "data" / "siftd" / "vault", tmp_path / "logs", prefix="up", device="dev-embed")
+
+    def _run(command: str, vectors: str, *args: str) -> str:
+        out, err = io.StringIO(), io.StringIO()
+        index = tmp_path / vectors / "index.db"
+        index.parent.mkdir()
+        flags = [f"--vectors={tmp_path / vectors / 'vectors'}", f"--index={index}", "--device=dev-embed"]
+        assert cli_main([command, "--no-atlas", *args, *flags], stdout=out, stderr=err) == 0, err.getvalue()
+        return out.getvalue()
+
+    new = json.loads(_run("rebuild", "new", "--json"))
+    assert (new["vectors_taken_over"], new["vectors_embedded"], new["remainder"]) == (0, 4, [])
+
+    with idx_schema.open_index_ro(tmp_path / "new" / "index.db") as conn:
+        texts = [str(r[0]) for r in conn.execute("SELECT text FROM searchidx_chunks ORDER BY text")]
+    old = tmp_path / old_at
+    old.parent.mkdir(exist_ok=True)
+    with sqlite3.connect(old) as conn:
+        conn.execute("CREATE TABLE index_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+        conn.execute("CREATE TABLE chunks (id TEXT PRIMARY KEY, text TEXT NOT NULL, embedding BLOB)")
+        conn.executemany(
+            "INSERT INTO index_meta VALUES (?, ?)", [("backend", "stub"), ("model", "concept"), ("dimension", "8")]
+        )
+        made = ConceptStubEmbedder().embed(texts[:3])
+        conn.executemany(
+            "INSERT INTO chunks VALUES (?, ?, ?)", [(t, t, v.tobytes()) for t, v in zip(texts, made, strict=False)]
+        )
+    conn.close()
+
+    for command, said in (("rebuild", ("--json",)), ("ingest", ("--skip-capture", "--json"))):
+        answer = json.loads(_run(command, f"json-{command}", *said))
+        counts = answer["index"] if command == "ingest" else answer
+        assert (counts["vectors_taken_over"], counts["vectors_embedded"], answer["remainder"]) == (3, 1, [])
+        assert counts["chunks_with_vectors"] == 4
+    printed = _run("rebuild", "printed")
+    assert "vectors_taken_over: 3" in printed and "vectors_embedded: 1" in printed and "old-vectors" not in printed
+    declined = json.loads(_run("rebuild", "declined", "--no-include-legacy", "--json"))
+    assert (declined["vectors_taken_over"], declined["vectors_embedded"], declined["remainder"]) == (0, 4, [])
+
+    old.write_bytes(b"not a database" * 99)
+    printed = _run("rebuild", "broken")
+    assert "vectors_taken_over: 0" in printed and "vectors_embedded: 4" in printed
+    assert f"! [old-vectors] no vectors were taken from {old}: it could not be read (file is not a database)" in printed
 
 
 # --- running sessions -----------------------------------------------------------------------------------------
@@ -1114,6 +1191,25 @@ def test_open_live_session_grows_with_its_log_and_answers_its_calls(tmp_path: Pa
     assert desk.sessions()["sessions"] == [] and desk.conversation(row["id"]) is None
 
 
+def test_a_script_s_run_is_titled_alike_live_and_archived_and_unanswered_only_once_it_is_over(tmp_path: Path) -> None:
+    """Claude Code marks a prompt given by a program as one nobody typed. It names the run all the same; and while the
+    run goes on, its answer may be on the way."""
+    log = tmp_path / "logs" / "proj" / "run-1.jsonl"
+    log.parent.mkdir(parents=True)
+    prompt = {"type": "user", "sessionId": "run-1", "timestamp": "2024-01-15T10:00:00Z", "promptSource": "sdk"}
+    log.write_text(json.dumps({**prompt, "message": {"role": "user", "content": "Review the diff"}}) + "\n")
+    vault = Vault(tmp_path / "vault", "laptop")
+    capture_vault.capture_source(vault, next(h for h in HARNESSES if h.name == "claude_code"), log, force=True)
+    index = tmp_path / "index.db"
+    idx_rebuild.rebuild_index(index_path=index, vault_dir=tmp_path / "vault", build_atlas=False)
+    desk = LiveDesk(LiveBoard(roots={"claude_code": [tmp_path / "logs"]}))
+    (row,) = desk.sessions()["sessions"]
+    running, archived = desk.conversation(row["id"]), idx_query.get_conversation_detail(index, row["id"])
+    assert running is not None and archived is not None
+    assert {row["title"], *(d["conversation"]["title"] for d in (running, archived))} == {"Review the diff"}
+    assert (running["conversation"]["tags"], archived["conversation"]["tags"]) == ([], ["siftd:unanswered"])
+
+
 def test_a_call_says_which_agent_it_sent_only_where_the_log_does(tmp_path: Path) -> None:
     """The page's key from a call to the agent opens what the log ties to it, and nothing guessed: the agent the call
     names in what it gave back, else the only one with the only such task. The archive and the log say the same."""
@@ -1132,8 +1228,9 @@ def test_a_call_says_which_agent_it_sent_only_where_the_log_does(tmp_path: Path)
         "twin": "Read it",  # No id; a1 is taken, so a3 is the only one left with it.
         "either": "Try it",  # Two agents have it, and nothing says which.
         "gone": "Drop it",  # Names an agent there is no log of.
+        "mute": "Wait",  # Names one with nothing in its log, which the archive leaves out.
     }
-    answers = {"named": "It is\nread.\nagentId: a1 (to go on)", "gone": "agentId: a9"}
+    answers = {"named": "It is\nread.\nagentId: a1 (to go on)", "gone": "agentId: a9", "mute": "agentId: a6"}
     sent = [{"type": "tool_use", "id": c, "name": "Task", "input": {"description": t}} for c, t in tasks.items()]
     given = [{"type": "tool_result", "tool_use_id": c, "content": a} for c, a in answers.items()]
     write(
@@ -1147,14 +1244,22 @@ def test_a_call_says_which_agent_it_sent_only_where_the_log_does(tmp_path: Path)
         log = logs / "S" / "subagents" / f"agent-{agent}.jsonl"
         write(log, {"role": "user", "content": "Go on."}, {**model, "content": "Done."}, agentId=agent)
         log.with_suffix(".meta.json").write_text(json.dumps({"agentType": "Explore", "description": task}))
+    write(
+        logs / "S" / "subagents" / "agent-a6.jsonl",
+        {"role": "user", "content": "<command-name>/clear</command-name>"},
+        agentId="a6",
+    )
 
     vault = Vault(tmp_path / "vault", "laptop")
     claude = next(h for h in HARNESSES if h.name == "claude_code")
     for log in logs.rglob("*.jsonl"):
         capture_vault.capture_source(vault, claude, log, force=True)
     index = tmp_path / "index.db"
-    idx_rebuild.rebuild_index(index_path=index, vault_dir=tmp_path / "vault", build_atlas=False, default_owner="alice")
-    ids = {a: session_id(session_ref("claude_code", f"S.{a}")) for a in (*agents, "a9")}
+    built = idx_rebuild.rebuild_index(
+        index_path=index, vault_dir=tmp_path / "vault", build_atlas=False, default_owner="alice"
+    )
+    assert (built.sessions_indexed, built.not_indexed) == (1 + len(agents), {"commands": 1})
+    ids = {a: session_id(session_ref("claude_code", f"S.{a}")) for a in (*agents, "a6", "a9")}
     parent = session_id(session_ref("claude_code", "S"))
 
     def told(detail: dict[str, Any] | None) -> dict[str, str | None]:
@@ -1162,12 +1267,12 @@ def test_a_call_says_which_agent_it_sent_only_where_the_log_does(tmp_path: Path)
         calls = [b for t in detail["conversation"]["turns"] for b in t["narrative"] if b["type"] == "tool_call"]
         return {c: b.get("agent_id") for c, b in zip(tasks, calls, strict=True)}
 
-    known = {"named": ids["a1"], "told": ids["a2"], "twin": ids["a3"], "either": None, "gone": None}
+    known = {"named": ids["a1"], "told": ids["a2"], "twin": ids["a3"], "either": None, "gone": None, "mute": None}
     asked: dict[str, Any] = {"include_tool_content": True}
     assert told(idx_query.get_conversation_detail(index, parent, **asked)) == known
     desk = LiveDesk(LiveBoard(roots={"claude_code": [tmp_path / "session-state"]}, look_every=0.0, walk_every=0.0))
     # A log says whom its call names, archived or not; the page looks for that one before it offers it.
-    assert told(desk.conversation(parent, **asked)) == {**known, "gone": ids["a9"]}
+    assert told(desk.conversation(parent, **asked)) == {**known, "gone": ids["a9"], "mute": ids["a6"]}
 
     with sqlite3.connect(index) as conn:
         conn.execute("UPDATE session_owners SET owner = 'bob' WHERE session_id = ?", (ids["a2"],))

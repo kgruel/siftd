@@ -5,6 +5,7 @@ Durable data (never destroyed by rebuilding the index):
 - ``annotations_dir()`` — ``~/.local/share/siftd/annotations`` (per-device ``<device>.jsonl``)
 - ``vectors_dir()``     — ``~/.local/share/siftd/vectors`` (ftsvec CAS VectorStore)
 - ``legacy_db_path()``  — ``~/.local/share/siftd/siftd.db`` (permanent read-only v16 archive)
+- ``legacy_vectors_path()`` — ``~/.local/share/siftd/embeddings.db`` (that release's vectors, read-only)
 
 Disposable derived index (safe to delete and rebuild at any time):
 - ``index_db_path()``   — ``~/.local/share/siftd/index.db`` (SQLite catalog + ftsvec + platmap)
@@ -120,6 +121,20 @@ def index_lock_path(db: Path) -> Path:
 def legacy_db_path() -> Path:
     """Return the read-only legacy v16 database path (``~/.local/share/siftd/siftd.db``)."""
     return _config_path_override("legacy", "path") or _config_path_override("db", "path") or (data_dir() / "siftd.db")
+
+
+def legacy_vectors_path(legacy_db: Path) -> Path:
+    """Return the ``embeddings.db`` that belongs to the old archive ``legacy_db``: the file beside it.
+
+    For siftd's own archive (:func:`legacy_db_path`) the old release's rule comes first: ``[embed] db_path`` when it is
+    set, and the data directory when ``siftd.db`` was moved away from it by ``[db] path``.
+    """
+    beside = legacy_db.with_name("embeddings.db")
+    if legacy_db != legacy_db_path():
+        return beside
+    if configured := _config_path_override("embed", "db_path"):
+        return configured
+    return beside if beside.is_file() else data_dir() / "embeddings.db"
 
 
 def atomic_write_secure(

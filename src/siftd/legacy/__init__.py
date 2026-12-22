@@ -1,13 +1,25 @@
-"""Legacy v16 ``siftd.db`` read-only decoder contract."""
+"""Read-only contract of the old release's files: the v16 ``siftd.db`` and its ``embeddings.db``."""
 
 from __future__ import annotations
 
-from siftd.legacy.reader import LegacySession, LegacyTag, LegacyWatermark, read_legacy_db, read_legacy_watermark
+from siftd.legacy.reader import (
+    LegacySession,
+    LegacyTag,
+    LegacyVectors,
+    LegacyVectorsError,
+    LegacyWatermark,
+    open_legacy_vectors,
+    read_legacy_db,
+    read_legacy_watermark,
+)
 
 __all__ = [
     "LegacySession",
     "LegacyTag",
+    "LegacyVectors",
+    "LegacyVectorsError",
     "LegacyWatermark",
+    "open_legacy_vectors",
     "read_legacy_db",
     "read_legacy_watermark",
 ]

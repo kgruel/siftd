@@ -256,11 +256,12 @@ def _md_narrative_block(blk: Mapping[str, Any], lines: list[str]) -> None:
 
 def _md_conversation(conv: Mapping[str, Any]) -> str:
     cid = conv.get("id", "unknown")
-    title, workspace = conv.get("title"), conv.get("workspace") or conv.get("workspace_path")
-    lines = [f"# {title or workspace or cid}", ""]
+    title, project, workspace = conv.get("title"), conv.get("project"), conv.get("workspace")
+    lines = [f"# {title or project or workspace or cid}", ""]
     meta = [
         ("ID", cid),
-        ("Workspace", workspace if title else None),
+        ("Project", project if title else None),
+        ("Workspace", workspace),
         ("Harness", conv.get("harness")),
         ("Model", conv.get("model")),
         ("Started", conv.get("started_at")),
@@ -293,12 +294,11 @@ def _md_table(headers: Sequence[str], align: Sequence[str], rows: Sequence[Seque
     return "\n".join(out)
 
 
-def _hit_workspace(hit: Mapping[str, Any]) -> str:
-    ws = hit.get("workspace")
-    if ws:
-        return str(ws)
-    conv = hit.get("conversation")
-    return str(conv.get("workspace") or "") if isinstance(conv, Mapping) else ""
+def _where(row: Mapping[str, Any]) -> str:
+    """Where a listed conversation ran: its project, by the one name every surface gives it."""
+    conv = row.get("conversation")
+    said = conv if isinstance(conv, Mapping) else row
+    return str(said.get("project") or said.get("workspace") or "")
 
 
 def _md_search(payload: Mapping[str, Any]) -> str:
@@ -309,7 +309,7 @@ def _md_search(payload: Mapping[str, Any]) -> str:
     for idx, hit in enumerate(results, start=1):
         cid = hit.get("conversation_id") or hit.get("id") or ""
         score = hit.get("max_score", hit.get("score"))
-        ws = _hit_workspace(hit)
+        ws = _where(hit)
         meta = (f" ({float(score):.3f})" if isinstance(score, (int, float)) else "") + (f" — {ws}" if ws else "")
         lines.append(f"{idx}. `{cid}`{meta}")
         if ex := str(hit.get("best_excerpt") or hit.get("excerpt") or hit.get("text") or "").strip():
@@ -375,7 +375,7 @@ def render_markdown(data: Any) -> str:
                 (
                     f"`{str(c.get('id', ''))[:12]}`",
                     str(c.get("started_at") or "")[:19],
-                    str(c.get("workspace") or "-"),
+                    _where(c) or "-",
                     str(c.get("model") or "-"),
                     str(c.get("prompts", c.get("turns", 0))),
                     _fmt_num(c.get("tokens"), "tok"),
@@ -384,7 +384,7 @@ def render_markdown(data: Any) -> str:
                 for c in convs
             ]
             body = _md_table(
-                ("ID", "Started", "Workspace", "Model", "Turns", "Tokens", "Cost"),
+                ("ID", "Started", "Project", "Model", "Turns", "Tokens", "Cost"),
                 ("---", "---", "---", "---", "---:", "---:", "---:"),
                 rows,
                 "_No conversations found._",
@@ -443,13 +443,13 @@ def _terminal_conversations(convs: Sequence[Mapping[str, Any]], *, width: int | 
     if any("turns" in c for c in convs):
         return markdown_to_block("\n\n---\n\n".join(_md_conversation(c) for c in convs), width=width)
     lines = [
-        _line(("ID           STARTED              MODEL                TURNS  TOKENS    COST      WORKSPACE", _HEADING))
+        _line(("ID           STARTED              MODEL                TURNS  TOKENS    COST      PROJECT", _HEADING))
     ]
     for c in convs:
         row = (
             f"{str(c.get('started_at') or '')[:19].ljust(19)}  {str(c.get('model') or '-')[:20].ljust(20)} "
             f"{str(c.get('prompts', c.get('turns', 0))).rjust(5)}  {_fmt_num(c.get('tokens'), 'tok').rjust(8)}  "
-            f"{_fmt_num(c.get('cost'), 'cost').rjust(9)}  {c.get('workspace') or '-'}"
+            f"{_fmt_num(c.get('cost'), 'cost').rjust(9)}  {_where(c) or '-'}"
         )
         lines.append(_line((f"{str(c.get('id', ''))[:12].ljust(12)} ", _LABEL), (row, _PLAIN)))
     return _lines_to_block(lines)
@@ -464,7 +464,7 @@ def _terminal_search(payload: Mapping[str, Any]) -> Block:
     for hit in results:
         cid = str(hit.get("conversation_id") or hit.get("id") or "")[:12]
         score = hit.get("max_score", hit.get("score"))
-        ws = _hit_workspace(hit)
+        ws = _where(hit)
         meta = (f" {float(score):.3f}" if isinstance(score, (int, float)) else "") + (f"  {ws}" if ws else "")
         lines.append(_line((cid, _LABEL), (meta, _DIM)))
         if ex := str(hit.get("best_excerpt") or hit.get("excerpt") or hit.get("text") or "").strip():

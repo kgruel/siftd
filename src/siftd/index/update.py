@@ -7,7 +7,8 @@ import hashlib
 import json
 import sqlite3
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from collections.abc import Set as AbstractSet
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Literal
 
@@ -25,7 +26,10 @@ from siftd.index._atlas import load_prior_atlas
 from siftd.index._db import IndexBusyError, is_sqlite_busy
 from siftd.index.changes import (
     SessionRank,
+    Unsaid,
+    count_unsaid,
     decode_source_entry,
+    decode_unsaid,
     diff_source_fingerprints,
     effective_owners,
     encode_inc_state,
@@ -56,6 +60,7 @@ from siftd.index.rebuild import (
     finalize_meta_and_vectors,
     insert_folded_session,
     load_session_tag_targets,
+    name_projects,
 )
 from siftd.index.stamp import FOLD_VERSION
 from siftd.index.tags import (
@@ -65,6 +70,7 @@ from siftd.index.tags import (
     diff_session_tags,
     fold_tag_events,
     legacy_tags_to_events,
+    person_tagged,
 )
 from siftd.index.workspaces import (
     RemoteProvider,
@@ -83,6 +89,8 @@ class _IncPlan:
     removed_keys: frozenset[str]
     new_sources: dict[str, Any]
     to_delete: tuple[str, ...]
+    #: Conversations with nothing in them and no person's tag on them, each with why: not in the index, or no longer.
+    to_leave_out: tuple[tuple[str, str], ...]
     to_upsert: tuple[tuple[SessionRank, FoldedSession], ...]
 
 
@@ -203,6 +211,7 @@ def _fast_noop_result(
     vectors_dir: Path | None,
     embedder: Embedder | None,
     build_atlas: bool,
+    not_indexed: Mapping[str, int],
 ) -> RebuildResult | None:
     try:
         ro = idx_schema.open_index_ro(index_path)
@@ -221,10 +230,10 @@ def _fast_noop_result(
             from_vault = int(meta.get("from_vault", "0"))
             from_legacy = int(meta.get("from_legacy", "0"))
             annotations_applied = count_user_tags(existing_tags)
-            embedded_chunks, atlas_status = 0, "no_index"
+            chunks_with_vectors, atlas_status = 0, "no_index"
             if vectors_dir is not None and embedder is not None:
                 store = VectorStore(vectors_dir, embedder)
-                embedded_chunks = sum(
+                chunks_with_vectors = sum(
                     len(r[0]) // 4
                     for r in ro.execute("SELECT rows FROM searchidx_vrows WHERE space = ?", (store.space,))
                 )
@@ -241,8 +250,9 @@ def _fast_noop_result(
         from_vault,
         from_legacy,
         annotations_applied,
-        embedded_chunks,
+        chunks_with_vectors,
         atlas_status,
+        not_indexed,
     )
 
 
@@ -271,6 +281,8 @@ def _plan_incremental_vault(
     pricing: PricingTable,
     *,
     has_legacy: bool,
+    unsaid: Mapping[str, Unsaid],
+    tagged: AbstractSet[str],
 ) -> _IncPlan | None:
     prev_info = {k: decode_source_entry(split_source_key(k)[1], v) for k, v in prev_sources.items()}
     added, modified, removed = diff_source_fingerprints(prev_info, current_fps)
@@ -325,6 +337,11 @@ def _plan_incremental_vault(
             if not info.erased and split_source_key(key)[1] in unerased_src_names:
                 affected_refs.update(info.refs)
 
+    # A conversation with nothing in it comes in when a person's tag is put on it, and goes when the last one is taken
+    # off. To go, it need not be read again: nothing else about it changed.
+    untagged = {ref for ref, u in unsaid.items() if u.kept and ref not in tagged} - affected_refs
+    affected_refs.update(ref for ref, u in unsaid.items() if not u.kept and ref in tagged)
+
     ordered_keys = list(current_addrs)
     live_affected = affected_refs - expansion.erased_refs
     if vault is not None:
@@ -348,17 +365,24 @@ def _plan_incremental_vault(
     )
 
     to_delete: list[str] = []
+    to_leave_out = [(ref, unsaid[ref].why) for ref in untagged]
     to_upsert: list[tuple[SessionRank, FoldedSession]] = []
     for cref in sorted(affected_refs):
         if cref in expansion.erased_refs or cref not in winners:
             to_delete.append(cref)
+        elif (why := winners[cref][1].nothing_in) and cref not in tagged:
+            to_leave_out.append((cref, why))
         else:
             to_upsert.append(winners[cref])
 
     if has_legacy and (prev_erased_cleared or any(cref not in expansion.erased_refs for cref in to_delete)):
         return None
+    if any((was := unsaid.get(f.canonical_ref)) and was.legacy and not was.kept for _, f in to_upsert):
+        return None  # It comes back with the aliases and owners siftd.db has for it.
     to_upsert.sort(key=lambda item: item[1].session_id)
-    return _IncPlan(changed_keys, removed_keys, new_sources, tuple(to_delete), tuple(to_upsert))
+    return _IncPlan(
+        changed_keys, removed_keys, new_sources, tuple(to_delete), tuple(sorted(to_leave_out)), tuple(to_upsert)
+    )
 
 
 def _existing_row_is_stale(row: sqlite3.Row, plan: _IncPlan) -> bool:
@@ -368,9 +392,10 @@ def _existing_row_is_stale(row: sqlite3.Row, plan: _IncPlan) -> bool:
     return existing_key in plan.changed_keys or existing_key in plan.removed_keys
 
 
-def _pre_embed_chunks(index_path: Path, vectors_dir: Path | None, embedder: Embedder | None, plan: _IncPlan) -> None:
+def _pre_embed_chunks(index_path: Path, vectors_dir: Path | None, embedder: Embedder | None, plan: _IncPlan) -> int:
+    """Embed the changed sessions' new texts before the lock is taken; returns how many."""
     if vectors_dir is None or embedder is None or not plan.to_upsert:
-        return
+        return 0
     store = VectorStore(vectors_dir, embedder)
     winning_folded: list[FoldedSession] = [folded for _, folded in plan.to_upsert]
     cached_shas: set[bytes] = set()
@@ -406,7 +431,7 @@ def _pre_embed_chunks(index_path: Path, vectors_dir: Path | None, embedder: Embe
                         continue
                 winning_folded.append(folded)
             if not winning_folded:
-                return
+                return 0
             win_sids = [f.session_id for f in winning_folded]
             cached_shas = {
                 bytes(r[0])
@@ -425,11 +450,10 @@ def _pre_embed_chunks(index_path: Path, vectors_dir: Path | None, embedder: Embe
             ch.text for folded in winning_folded for ch in folded.search_chunks if chunk_key(ch.text) not in cached_shas
         )
     )
-    if not texts:
-        return
     for i in range(0, len(texts), 64):
         batch = texts[i : i + 64]
         store.add(batch, embedder.embed(batch, "document"))
+    return len(texts)
 
 
 def _collect_phase2_ops(
@@ -441,7 +465,7 @@ def _collect_phase2_ops(
     ws_affected_sids: dict[str, set[str]] = {}
     ws_upserted_remotes: dict[str, list[RemoteProvider]] = {}
 
-    for cref in plan.to_delete:
+    for cref in (*plan.to_delete, *(ref for ref, _ in plan.to_leave_out)):
         row = conn.execute(
             "SELECT id, workspace_id, harness, external_id, sid FROM sessions WHERE canonical_ref = ?", (cref,)
         ).fetchone()
@@ -550,6 +574,26 @@ def _ws_remote_provider_lost(
     return False
 
 
+def _unsaid_after(
+    conn: sqlite3.Connection, plan: _IncPlan, upserts: Sequence[_UpsertOp], unsaid: Mapping[str, Unsaid]
+) -> dict[str, Unsaid]:
+    """The conversations with nothing in them once ``plan`` is carried out; read before it is."""
+    after = {ref: u for ref, u in unsaid.items() if ref not in plan.to_delete}
+    for u in upserts:
+        if u.folded.nothing_in:
+            after[u.folded.canonical_ref] = Unsaid(u.folded.nothing_in, bool(u.old_aliases), True)
+        else:
+            after.pop(u.folded.canonical_ref, None)
+    for ref, why in plan.to_leave_out:
+        # Only siftd.db gives a session an alias.
+        aliased = conn.execute(
+            "SELECT 1 FROM session_aliases a JOIN sessions s ON s.id = a.session_id WHERE s.canonical_ref = ?", (ref,)
+        ).fetchone()
+        was = unsaid.get(ref)
+        after[ref] = Unsaid(why, aliased is not None or (was is not None and was.legacy), False)
+    return after
+
+
 def _refresh_touched_workspaces(
     conn: sqlite3.Connection,
     touched_ws: set[str],
@@ -592,6 +636,8 @@ def _refresh_touched_workspaces(
             "UPDATE workspaces SET first_seen_at = ?, last_seen_at = ?, git_remote = ? WHERE id = ?",
             (span.first_seen_at, span.last_seen_at, new_remote, wid),
         )
+    if touched_ws:
+        name_projects(conn)
 
 
 def _resolve_affected_lineage(
@@ -748,6 +794,7 @@ def _apply_phase2_incremental(
     ):
         return None
 
+    unsaid = _unsaid_after(conn, plan, upserts, decode_unsaid(inc_state["unsaid"]))
     search_idx = SearchIndex(conn)
     derived: dict[str, list[str]] = {str(k): [str(t) for t in v] for k, v in inc_state["derived"].items()}
     for d in deletes:
@@ -793,6 +840,7 @@ def _apply_phase2_incremental(
         derived=derived,
         legacy_derived=inc_state["legacy_derived"],
         legacy_tags=inc_state["legacy_tags"],
+        unsaid=unsaid,
     )
     sessions_changed = bool(deletes or upserts)
     prior_atlas = (
@@ -800,17 +848,19 @@ def _apply_phase2_incremental(
         if (build_atlas and sessions_changed and vectors_dir is not None and embedder is not None)
         else {}
     )
-    sessions_indexed, from_vault, from_legacy, embedded_chunks, atlas_status = finalize_meta_and_vectors(
-        conn,
-        search_idx,
-        db_id=db_id,
-        build_stamp=expected_stamp,
-        vectors_dir=vectors_dir,
-        embedder=embedder,
-        build_atlas=build_atlas,
-        prior_atlas=prior_atlas,
-        update_atlas=sessions_changed,
-        extra_meta=(("inc_state", inc_json),),
+    sessions_indexed, from_vault, from_legacy, chunks_with_vectors, embedded_now, atlas_status = (
+        finalize_meta_and_vectors(
+            conn,
+            search_idx,
+            db_id=db_id,
+            build_stamp=expected_stamp,
+            vectors_dir=vectors_dir,
+            embedder=embedder,
+            build_atlas=build_atlas,
+            prior_atlas=prior_atlas,
+            update_atlas=sessions_changed,
+            extra_meta=(("inc_state", inc_json),),
+        )
     )
     conn.commit()
     return RebuildResult(
@@ -819,8 +869,10 @@ def _apply_phase2_incremental(
         from_vault,
         from_legacy,
         annotations_applied,
-        embedded_chunks,
+        chunks_with_vectors,
         atlas_status,
+        not_indexed=count_unsaid(unsaid),
+        vectors_embedded=embedded_now,
     )
 
 
@@ -904,6 +956,7 @@ def update_index(
     vault_dir: Path | None = None,
     annotations_dir: Path | None = None,
     legacy_db: Path | None = None,
+    legacy_vectors: Path | None = None,
     vectors_dir: Path | None = None,
     embedder: Embedder | None = None,
     default_owner: str | None = None,
@@ -917,6 +970,7 @@ def update_index(
             vault_dir=vault_dir,
             annotations_dir=annotations_dir,
             legacy_db=legacy_db,
+            legacy_vectors=legacy_vectors,
             vectors_dir=vectors_dir,
             embedder=embedder,
             default_owner=default_owner,
@@ -969,7 +1023,18 @@ def update_index(
     vault, current_addrs, current_fps = scanned
     db_id = hashlib.sha256(str(index_path.resolve()).encode("utf-8")).hexdigest()
     prev_sources: dict[str, Any] = inc_state["sources"]
-    if current_fps == source_fingerprints_from_state(prev_sources) and meta0.get("db_id") == db_id:
+    unsaid = decode_unsaid(inc_state["unsaid"])
+    tagged = person_tagged(
+        [
+            *legacy_tags_to_events(inc_state["legacy_tags"]),
+            *(read_annotations(annotations_dir) if annotations_dir is not None else ()),
+        ]
+    )
+    if (
+        current_fps == source_fingerprints_from_state(prev_sources)
+        and meta0.get("db_id") == db_id
+        and all(u.kept == (ref in tagged) for ref, u in unsaid.items())
+    ):
         noop = _fast_noop_result(
             index_path,
             meta0,
@@ -978,6 +1043,7 @@ def update_index(
             vectors_dir=vectors_dir,
             embedder=embedder,
             build_atlas=build_atlas,
+            not_indexed=count_unsaid(unsaid),
         )
         if noop is not None:
             return noop
@@ -991,10 +1057,12 @@ def update_index(
         prev_sources,
         pricing,
         has_legacy=legacy_db is not None and legacy_db.is_file(),
+        unsaid=unsaid,
+        tagged=tagged,
     )
     if plan is None:
         return _fallback()
-    _pre_embed_chunks(index_path, vectors_dir, embedder, plan)
+    pre_embedded = _pre_embed_chunks(index_path, vectors_dir, embedder, plan)
 
     # Phase 2 (under index_write_lock): re-verify, apply in-place RW transaction, or fall back outside lock.
     result = _commit_phase2_under_lock(
@@ -1010,4 +1078,6 @@ def update_index(
         db_id=db_id,
         expected_stamp=expected_stamp,
     )
-    return result if result is not None else _fallback()
+    if result is None:
+        result = _fallback()
+    return replace(result, vectors_embedded=pre_embedded + result.vectors_embedded)
