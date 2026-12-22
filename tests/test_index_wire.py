@@ -1405,7 +1405,7 @@ def test_incremental_embedder_atlas_and_pre_embed_skip(tmp_path: Path) -> None:
     )
     assert res_inc.sessions_indexed == 9 and res_inc.atlas_status == "ready"
     assert res_inc.embedded_chunks > res0.embedded_chunks
-    assert len(embedder.embedded_texts) > 0
+    assert res_inc.vectors_embedded == len(embedder.embedded_texts) > 0
     atlas1 = get_atlas(idx)
     assert atlas1["layout"]["survey"] == atlas0["layout"]["survey"] and atlas1["layout"]["placed_later"] == 1
     new_sid = session_id(session_ref("claude_code", "edge-i"))
@@ -1432,6 +1432,7 @@ def test_incremental_embedder_atlas_and_pre_embed_skip(tmp_path: Path) -> None:
     )
     assert res_mirror.sessions_indexed == 9
     assert res_mirror.embedded_chunks == res_inc.embedded_chunks
+    assert res_mirror.vectors_embedded == 0
     assert embedder.embedded_texts == []
 
     capture_source(

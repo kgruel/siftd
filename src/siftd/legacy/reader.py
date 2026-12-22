@@ -4,6 +4,9 @@ Reproduces exact pre-v13 NULL-``sequence`` fallback order (``ORDER BY sequence, 
 preserves retired harnesses (``gemini_cli``), carries ``conversation_owners``, legacy ULIDs,
 ``conversation_links``, ``conversation_model_usage``, and user tags so the legacy DB remains
 a permanent read-only input to the disposable index.
+
+``open_legacy_vectors`` reads the ``embeddings.db`` that release kept its vectors in, so an upgrade need not embed
+the archive again (``siftd.index.rebuild`` decides which of them to take).
 """
 
 from __future__ import annotations
@@ -92,6 +95,69 @@ def open_legacy_ro(db_path: Path) -> sqlite3.Connection:
     conn.execute("PRAGMA query_only = ON")
     conn.execute("PRAGMA busy_timeout = 5000")
     return conn
+
+
+class LegacyVectorsError(Exception):
+    """Why an old ``embeddings.db`` gives no (more) vectors, in words for the person upgrading."""
+
+
+@contextlib.contextmanager
+def _said_as_vectors_error() -> Iterator[None]:
+    try:
+        yield
+    except (sqlite3.Error, OSError) as exc:
+        raise LegacyVectorsError(f"it could not be read ({exc})") from exc
+
+
+@dataclass(frozen=True)
+class LegacyVectors:
+    """An old ``embeddings.db`` open read-only: which model filled it, and its rows.
+
+    Any failure to read it, at whatever row, is a :class:`LegacyVectorsError`.
+    """
+
+    conn: sqlite3.Connection
+    identity: str  # "<backend>:<model>", as siftd's embedders spell their ftsvec identity
+    dimension: int
+
+    def rowids(self) -> range:
+        """The rowids its chunks lie in."""
+        with _said_as_vectors_error():
+            first, last = self.conn.execute("SELECT MIN(rowid), MAX(rowid) FROM chunks").fetchone()
+        return range(0) if first is None else range(first, last + 1)
+
+    def rows(self, rowids: range) -> Iterator[tuple[str, Any]]:
+        """``(text, stored vector)`` of the chunks in ``rowids``, in file order, one at a time.
+
+        The vector is as stored: little-endian float32 bytes when whole, anything when not.
+        """
+        with _said_as_vectors_error():
+            yield from self.conn.execute(
+                "SELECT CAST(text AS TEXT), embedding FROM chunks "
+                "WHERE rowid >= ? AND rowid < ? AND text IS NOT NULL ORDER BY rowid",
+                (rowids.start, rowids.stop),
+            )
+
+
+@contextlib.contextmanager
+def open_legacy_vectors(db_path: Path) -> Iterator[LegacyVectors]:
+    """Open the old release's ``embeddings.db`` strictly read-only, in one snapshot, or raise LegacyVectorsError."""
+    if not db_path.is_file():
+        raise LegacyVectorsError("it is not there")
+    with _said_as_vectors_error():
+        conn = open_legacy_ro(db_path)
+    try:
+        # A text that is not UTF-8 then matches no text of the index, and costs that one row, not the whole file.
+        conn.text_factory = lambda raw: raw.decode("utf-8", "replace")
+        with _said_as_vectors_error():
+            conn.execute("BEGIN")
+            meta = {str(key): str(value) for key, value in conn.execute("SELECT key, value FROM index_meta")}
+        backend, model, dimension = (meta.get(key, "") for key in ("backend", "model", "dimension"))
+        if not (backend and model and dimension.isdecimal() and int(dimension)):
+            raise LegacyVectorsError("it does not say which model made its vectors, or how long they are")
+        yield LegacyVectors(conn, f"{backend}:{model}", int(dimension))
+    finally:
+        conn.close()
 
 
 def _normalize_utc_z(value: str) -> str:
