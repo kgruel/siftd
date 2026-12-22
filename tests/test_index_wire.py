@@ -669,6 +669,14 @@ def test_wire_list_detail_events_files_stats_tags_workspaces(tmp_path: Path, mon
     assert f_unrec is not None and f_unrec["coverage"]["recorded"] is False
     assert f_unrec["files"] == [] and isinstance(f_unrec["coverage"]["note"], str) and f_unrec["coverage"]["note"]
     assert get_conversation_files(idx, "NOSUCHID") is None
+    recorded = {i: get_conversation_files(idx, i) for i in sids.values()}
+    unnamed = list_conversations(idx, n=0, fields=frozenset({"id"}), files_recorded=False)["conversations"]
+    assert {c["id"] for c in unnamed} == {i for i, f in recorded.items() if f and not f["coverage"]["recorded"]}
+    for name in ("src*/db.py", "*/", "/", "."):
+        with pytest.raises(ValueError, match="file name"):
+            list_conversations(idx, file=name)
+    with pytest.raises(ValueError, match="'touched'"):
+        list_conversations(idx, fields=frozenset({"id", "touched"}))
 
     # ---- /api/v1/stats, /api/v1/tags?visible=activity, /api/v1/workspaces/{id}
     st = get_stats(idx)
