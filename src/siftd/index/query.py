@@ -43,7 +43,7 @@ from siftd.index._query_stats import (
     build_workspace_detail,
     build_workspaces_list,
 )
-from siftd.index._rules import conversation_title, parse_date_bound, told
+from siftd.index._rules import ASIDE_TAGS, conversation_title, parse_date_bound, told
 from siftd.index.schema import INDEX_SCHEMA_VERSION, read_schema_version
 from siftd.index.workspaces import project_names
 from siftd.paths import pricing_override_file
@@ -108,6 +108,7 @@ def _build_session_filters(
     file: str | None = None,
     wrote: str | None = None,
     files_recorded: bool | None = None,
+    aside: bool | None = None,
 ) -> tuple[list[str], list[Any]]:
     clauses: list[str] = []
     params: list[Any] = []
@@ -150,6 +151,12 @@ def _build_session_filters(
     if files_recorded is not None:
         clauses.append("s.files_recorded = ?")
         params.append(int(files_recorded))
+    if aside is not None:  # Only what is set aside, or none of it.
+        clauses.append(
+            f"{'' if aside else 'NOT '}EXISTS (SELECT 1 FROM session_tags st WHERE st.session_id = s.id AND st.tag IN "
+            "(SELECT value FROM json_each(?)))"
+        )
+        params.append(json.dumps(ASIDE_TAGS))
     return clauses, params
 
 
@@ -181,6 +188,7 @@ def _list_conversations_conn(
     file: str | None = None,
     wrote: str | None = None,
     files_recorded: bool | None = None,
+    aside: bool | None = None,
     search_q: str | None = None,
     visible: frozenset[str] = frozenset(),
     omit: frozenset[str] = frozenset(),
@@ -204,6 +212,7 @@ def _list_conversations_conn(
         file=file,
         wrote=wrote,
         files_recorded=files_recorded,
+        aside=aside,
     )
     if search_q is not None and search_q.strip():
         if parse_query(search_q) is None or not (matched := matches(SearchIndex(conn), search_q)):
@@ -410,6 +419,7 @@ def list_conversations(
     file: str | None = None,
     wrote: str | None = None,
     files_recorded: bool | None = None,
+    aside: bool | None = None,
     search: str | None = None,
     visible: frozenset[str] = frozenset(),
     omit: frozenset[str] = frozenset(),
@@ -431,6 +441,7 @@ def list_conversations(
                 file=file,
                 wrote=wrote,
                 files_recorded=files_recorded,
+                aside=aside,
                 search_q=search,
                 visible=visible,
                 omit=omit,

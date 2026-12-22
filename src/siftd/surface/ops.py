@@ -6,6 +6,7 @@ import json
 import re
 import threading
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 from typing import Annotated, Any, Literal
 
@@ -43,6 +44,7 @@ from siftd.index import query as idx_query
 from siftd.index import rebuild as idx_rebuild
 from siftd.index import tagmut as idx_tagmut
 from siftd.index import update as idx_update
+from siftd.index._rules import ASIDE_TAGS
 from siftd.surface.render import render_markdown
 
 _VAULT_DEVICE_BAD_RE = re.compile(r"[^a-z0-9-]+")
@@ -334,26 +336,33 @@ def build_faces(default_context: CallContext | None = None) -> Faces:
         search: Annotated[str | None, Arg(short="-s", help="Filter by FTS query")] = None,
         n: Annotated[int, Arg(short="-n", help="Maximum conversations to return")] = 20,
         visible: Annotated[tuple[str, ...], Arg(help="Extra sections (opening,harness,lineage,timing,economy)")] = (),
+        set_aside: Annotated[bool, Arg(help="List warm-ups, prompt guesses and unanswered prompts too")] = False,
         caller: Caller = Caller("python"),
     ) -> Answer[dict[str, Any]]:
         """List conversations from the index with optional filters."""
         if n < 0:
             raise BadInput(f"n must be >= 0, got {n}")
         ctx = _ctx(caller)
+        listed = partial(
+            idx_query.list_conversations,
+            ctx.index_path,
+            owner=ctx.owner,
+            workspace=workspace,
+            model=model,
+            harness=harness,
+            tag=tag,
+            since=since,
+            before=before,
+            search=search,
+        )
+        # A tag filter that one of theirs answers to asks for them.
+        if set_aside or (tag and any(t.startswith(tag) if tag.endswith(":") else t == tag for t in ASIDE_TAGS)):
+            return Answer(data=listed(n=n, visible=frozenset(visible)))
+        hidden = len(listed(n=0, aside=True, fields=frozenset({"id"}))["conversations"])
+        note = f"{hidden:,} set aside: warm-ups, prompt guesses and unanswered prompts; --set-aside lists them too"
         return Answer(
-            data=idx_query.list_conversations(
-                ctx.index_path,
-                owner=ctx.owner,
-                n=n,
-                workspace=workspace,
-                model=model,
-                harness=harness,
-                tag=tag,
-                since=since,
-                before=before,
-                search=search,
-                visible=frozenset(visible),
-            )
+            data=listed(n=n, visible=frozenset(visible), aside=False),
+            remainder=(Remainder(kind="set-aside", note=note, count=hidden),) if hidden else (),
         )
 
     def show_op(

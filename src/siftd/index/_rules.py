@@ -101,7 +101,7 @@ def parse_model_name(raw_name: str | None) -> tuple[str | None, str | None]:
 SHELL_TAG_PREFIX, DERIVATIVE_TAG = "shell:", "siftd:derivative"
 # Conversations a page sets aside: a harness's own calls, to warm up and to guess the next prompt, and a prompt no
 # model answered. A conversation has one of them at most (`aside_tag`).
-WARMUP_TAG, SUGGESTION_TAG, UNANSWERED_TAG = "siftd:warmup", "siftd:suggestion", "siftd:unanswered"
+ASIDE_TAGS = WARMUP_TAG, SUGGESTION_TAG, UNANSWERED_TAG = "siftd:warmup", "siftd:suggestion", "siftd:unanswered"
 # (category, first-word commands, regex patterns, pipe commands, substring keywords)
 _SHELL_RULES: tuple[tuple[str, frozenset[str], tuple[str, ...], tuple[str, ...], tuple[str, ...]], ...] = (
     (
@@ -143,9 +143,7 @@ _SHELL_RULES: tuple[tuple[str, frozenset[str], tuple[str, ...], tuple[str, ...],
 )
 AUTO_TAG_VOCABULARY = frozenset(f"{SHELL_TAG_PREFIX}{c}" for c, *_ in _SHELL_RULES) | {
     DERIVATIVE_TAG,
-    WARMUP_TAG,
-    SUGGESTION_TAG,
-    UNANSWERED_TAG,
+    *ASIDE_TAGS,
 }
 _SIFTD_MCP_READ_TOOLS = frozenset(
     p + t for p in ("mcp__siftd__", "siftd_") for t in ("search", "list_conversations", "show")

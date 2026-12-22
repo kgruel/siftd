@@ -58,6 +58,14 @@ from siftd.surface.ops import CallContext, build_faces, translate_error
 
 FIXTURES = Path(__file__).parent / "fixtures"
 
+
+@pytest.fixture(autouse=True)
+def _nobody_s_archive(tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A command that a test gives no path falls back to an empty folder, never to the archive of whoever runs it."""
+    for kind in ("DATA", "CONFIG", "STATE", "CACHE"):
+        monkeypatch.setenv(f"XDG_{kind}_HOME", str(tmp_path_factory.mktemp(kind.lower())))
+
+
 SAMPLE_CONV_ROW = {
     "id": "s_abc123456789012345678901",
     "started_at": "2026-12-09T10:00:00Z",
@@ -951,7 +959,7 @@ def test_db_backup_is_read_in_place_and_refuses_folders_that_are_not_its_own(
     said("hello", "zanzibar")
     assert _siftd("capture", "--path", str(log), "--force", "--quiet", *data) == (0, "", "")
     assert _siftd("ingest", "--skip-capture", "--no-atlas", "--quiet", *data) == (0, "", "")
-    listed = json.loads(_siftd("query", "--json", *data)[1])["conversations"]
+    listed = json.loads(_siftd("query", "--set-aside", "--json", *data)[1])["conversations"]
     assert _siftd("tag", "-e", listed[0]["id"], "-t", "keep", "--quiet", *data) == (0, "", "")
 
     # A session captured while the backup runs is whole in the next one, and does not spoil this one
@@ -973,7 +981,7 @@ def test_db_backup_is_read_in_place_and_refuses_folders_that_are_not_its_own(
 
     def restored() -> list[tuple[str, list[str]]]:
         assert _siftd("rebuild", "--no-atlas", "--quiet", *store(target)) == (0, "", "")
-        rows = json.loads(_siftd("query", "--json", *store(target))[1])["conversations"]
+        rows = json.loads(_siftd("query", "--set-aside", "--json", *store(target))[1])["conversations"]
         return sorted((row["id"], row["tags"]) for row in rows)
 
     assert [row_id for row_id, _ in restored()] == [listed[0]["id"]] and "keep" in str(restored())
@@ -1455,6 +1463,43 @@ def test_a_script_s_run_is_titled_alike_live_and_archived_and_unanswered_only_on
     assert running is not None and archived is not None
     assert {row["title"], *(d["conversation"]["title"] for d in (running, archived))} == {"Review the diff"}
     assert (running["conversation"]["tags"], archived["conversation"]["tags"]) == ([], ["siftd:unanswered"])
+
+
+def test_a_list_leaves_out_what_is_set_aside_and_says_how_many(tmp_path: Path) -> None:
+    """Whatever is asked, those listed and those counted are together all that it matches, unless they are asked for."""
+    store = ["--index", str(tmp_path / "index.db"), "--vectors", str(tmp_path / "vectors")]
+    store += [part for name in ("vault", "annotations") for part in (f"--{name}", str(tmp_path / name))]
+    opens = {"asked": "Fix the lock", "warm": "Warmup", "left": "Fix the lock, please"}
+    for name, words in opens.items():
+        log = tmp_path / f"{name}.jsonl"
+        asked = {"type": "user", "uuid": "u", "sessionId": name, "timestamp": "2026-12-08T13:00:00Z", "cwd": "/w/p"}
+        said = {"type": "assistant", "uuid": "a", "sessionId": name, "timestamp": "2026-12-08T13:00:01Z"}
+        turns = [{**asked, "message": {"role": "user", "content": words}}] + [
+            {**said, "message": {"role": "assistant", "content": [{"type": "text", "text": "Done"}]}}
+        ] * (name != "left")
+        log.write_text("".join(json.dumps(turn) + "\n" for turn in turns))
+        assert _siftd("capture", "--path", str(log), "--force", "--quiet", *store)[0] == 0
+    assert _siftd("ingest", "--skip-capture", "--no-atlas", "--quiet", *store) == (0, "", "")
+
+    def listed(*asks: str) -> tuple[set[str], int]:
+        answer = json.loads(_siftd("query", "--json", *asks, *store)[1])
+        return {row["id"] for row in answer["conversations"]}, sum(r["count"] for r in answer["remainder"])
+
+    everything, none = listed("--set-aside")
+    assert (len(everything), none) == (3, 0)
+    for asks, kept, counted in (
+        ((), 1, 2),
+        (("-n", "1"), 1, 2),
+        (("-w", "nowhere"), 0, 0),
+        (("-s", "lock"), 1, 1),
+        (("-t", "siftd:warmup"), 1, 0),
+        (("-t", "siftd:"), 2, 0),
+        (("-t", "shell:"), 0, 0),
+    ):
+        ids, aside = listed(*asks)
+        assert (len(ids), aside) == (kept, counted), asks
+        assert len(listed(*asks, "--set-aside")[0]) == (1 if "-n" in asks else kept + counted), asks
+    assert "2 set aside" in _siftd("query", *store)[1] and "set aside" not in _siftd("query", "--set-aside", *store)[1]
 
 
 def test_a_call_says_which_agent_it_sent_only_where_the_log_does(tmp_path: Path) -> None:
