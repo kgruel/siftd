@@ -30,10 +30,7 @@ class SurfaceDeprecation:
         return f"Deprecated: {self.surface} will be removed in {self.removed_in}"
 
 
-_NO_SESSION_HOOK = (
-    "'siftd tag --current' finds its session through this and goes with it. "
-    "Tag by id: siftd tag ID TAG."
-)
+_NO_SESSION_HOOK = "'siftd tag --current' stays, and will not need it."
 _NO_AGENT_FILES = "Give agents 'siftd mcp' instead ('siftd install mcp' installs it)."
 
 # Top-level commands, by name.
@@ -62,11 +59,22 @@ DEPRECATED_INSTALLS: dict[str, SurfaceDeprecation] = {
     "plugin": SurfaceDeprecation("'siftd install plugin'", _NO_AGENT_FILES),
 }
 
+_USE_HTTP = "Run 'siftd serve' on the other machine and use its http(s):// address as the remote."
+
+# A remote registered as host:path. HTTP and local-path remotes are not deprecated.
+SSH_SYNC = SurfaceDeprecation("sync over SSH", _USE_HTTP)
+
+# `siftd db` commands that only the far end of an SSH push or pull runs, by name.
+DEPRECATED_DB_COMMANDS: dict[str, SurfaceDeprecation] = {
+    name: SurfaceDeprecation(f"'siftd db {name}'", f"It is part of sync over SSH. {_USE_HTTP}")
+    for name in ("send", "receive", "process", "sync-status")
+}
+
 SEARCH_TUNING_HINT = "Ranking will have no settings. Drop the option to get the default order."
 
 HTML_UI = SurfaceDeprecation(
     "the built-in web UI",
-    "Serve the new one with 'siftd serve --ui DIR'. Without it, only the JSON API will answer.",
+    "The new web UI will ship in the package and take its place.",
 )
 HTML_FORMAT = SurfaceDeprecation("'--format html'", "Use '--format markdown' or '--json'.")
 

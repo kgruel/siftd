@@ -18,7 +18,10 @@ from pathlib import Path
 from time import perf_counter
 
 from siftd.api import remove_database
+from siftd.api.compat import SSH_SYNC
 from siftd.cli._common import resolve_db
+from siftd.cli._deprecations import deprecated_help
+from siftd.cli._deprecations import show as show_deprecation
 from siftd.cli._filters import date_arg
 from siftd.dateparse import DATE_VOCABULARY
 from siftd.errors import SiftdError
@@ -680,6 +683,11 @@ def cmd_db_send(args) -> int:
             remove_database(tmp_path)
 
 
+def _notice_ssh(kind: str) -> None:
+    if kind == "ssh":
+        show_deprecation(SSH_SYNC)
+
+
 def cmd_db_pull(args) -> int:
     """Pull conversations from a sync remote."""
     from siftd.api.sync import SyncError, SyncRemote, sync_pull
@@ -697,6 +705,7 @@ def cmd_db_pull(args) -> int:
     cli_strategy = getattr(args, "strategy", None)
     if cli_strategy is not None:
         remote.strategy = cli_strategy
+    _notice_ssh(remote.kind)
 
     db = resolve_db(args)
 
@@ -745,10 +754,11 @@ def cmd_db_pull(args) -> int:
 
 def cmd_db_remote_add(args) -> int:
     """Register a sync remote."""
-    from siftd.api.sync import parse_remote_target, remote_location
+    from siftd.api.sync import parse_remote_target, remote_kind, remote_location
     from siftd.config_sync import set_sync_remote
 
     host, path = parse_remote_target(args.target)
+    _notice_ssh(remote_kind(host, path))
     set_sync_remote(args.name, host, path)
     status.confirm(f"Added remote '{args.name}': {remote_location(host, path)}")
     return 0
@@ -823,6 +833,7 @@ def cmd_db_push(args) -> int:
     cli_strategy = getattr(args, "strategy", None)
     if cli_strategy is not None:
         remote.strategy = cli_strategy
+    _notice_ssh(remote.kind)
 
     db = resolve_db(args)
     if not db.exists():
@@ -1022,7 +1033,7 @@ Sync remotes:
     # receive
     p_receive = db_sub.add_parser(
         "receive",
-        help="Receive a database from stdin and create-or-merge into the local database",
+        help=deprecated_help("Receive a database from stdin and create-or-merge into the local database"),
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""Designed for SSH pipe usage — reads a slice DB from stdin and
 creates or merges it into the target database.
@@ -1045,7 +1056,7 @@ examples:
     # process
     p_process = db_sub.add_parser(
         "process",
-        help="Merge staged inbox payloads into the database",
+        help=deprecated_help("Merge staged inbox payloads into the database"),
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""Process all staged payloads from push operations that used --stage.
 
@@ -1057,7 +1068,7 @@ examples:
     # sync-status
     p_sync_status = db_sub.add_parser(
         "sync-status",
-        help="Report sync capabilities and inbox status (JSON)",
+        help=deprecated_help("Report sync capabilities and inbox status (JSON)"),
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""Returns JSON with receiver capabilities and inbox state.
 Used by push pre-flight to negotiate the protocol.
@@ -1071,7 +1082,7 @@ examples:
     # send
     p_send = db_sub.add_parser(
         "send",
-        help="Slice the database and write binary SQLite to stdout",
+        help=deprecated_help("Slice the database and write binary SQLite to stdout"),
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""Designed for SSH pipe usage — the inverse of ``db receive``.
 Writes a slice DB to stdout and metadata JSON to stderr.
@@ -1102,9 +1113,9 @@ examples:
         help="Manage sync remotes (add, list, remove)",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""examples:
-  siftd db remote add alcove alcove:/data/team.db   # SSH remote
-  siftd db remote add nas /mnt/nas/siftd/team.db    # local path
   siftd db remote add homelab https://siftd.example.com  # HTTP(S) remote
+  siftd db remote add nas /mnt/nas/siftd/team.db    # local path
+  siftd db remote add alcove alcove:/data/team.db   # SSH remote
   siftd db remote list                               # show all remotes
   siftd db remote remove alcove                      # unregister""",
     )
@@ -1112,7 +1123,7 @@ examples:
 
     p_remote_add = remote_sub.add_parser("add", help="Register a sync remote")
     p_remote_add.add_argument("name", help="Remote name")
-    p_remote_add.add_argument("target", help="host:path (SSH), /local/path, or an http(s):// URL")
+    p_remote_add.add_argument("target", help="http(s):// URL, /local/path, or host:path over " + deprecated_help("SSH"))
     p_remote_add.set_defaults(func=cmd_db_remote_add)
 
     p_remote_list = remote_sub.add_parser("list", help="List sync remotes")

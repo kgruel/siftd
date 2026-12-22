@@ -163,20 +163,22 @@ siftd report cost --var ws=myproject
 
 ## Sync across machines and teams
 
-Sync conversations between personal machines over SSH, or push to a shared HTTP server:
-
-```bash
-siftd db remote add homelab deploy@192.168.1.44:/data/siftd/siftd.db
-siftd db push homelab
-siftd db pull homelab
-```
-
-For teams or remote queries without SSH shell access, install the `[serve]` extra and run `siftd serve` with bearer token auth (`siftd auth login` on clients):
+Run a siftd server on one machine. It needs the `[serve]` extra, and takes bearer tokens (`siftd auth login` on clients):
 
 ```bash
 siftd install serve
 siftd serve
 ```
+
+Then push conversations to it from the others, or pull them back:
+
+```bash
+siftd db remote add homelab https://siftd.example.com
+siftd db push homelab
+siftd db pull homelab
+```
+
+> **Deprecated:** sync over SSH (a `host:path` remote) is removed in 0.18.0.
 
 See [Sync](docs/concepts/sync.md) and [Serve](docs/concepts/serve.md) for incremental push cursors, OIDC auth, and remote CLI delegation.
 

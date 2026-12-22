@@ -54,12 +54,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 Everything below works unchanged in 0.17 and is removed in 0.18.0, which moves siftd onto its own libraries. Each prints a notice on stderr when used, except where its line says otherwise.
 
-- **The built-in web UI**, served at `/` when `siftd serve` runs without `--ui`, and `--format html`. Serve the new UI with `siftd serve --ui DIR`; without it, 0.18.0 answers only the JSON API.
+- **The built-in web UI**, served at `/` when `siftd serve` runs without `--ui`, and `--format html`. The new web UI will ship in the package and take its place; the old one stays until it does.
 - **Custom adapters** (`~/.config/siftd/adapters/` and `siftd.adapters` entry points), of both interface versions. Log formats move to the [harnesslog](https://github.com/kgruel/harnesslog) library. Version 1 was due to leave in 1.0.0.
 - **Custom formatters** (`~/.config/siftd/formatters/` and `siftd.formatters` entry points). Format the output of `--json` instead.
 - **`siftd report`** and saved `.sql` reports, **`siftd adapters`**, and **`siftd copy`**, which copies files for the features above.
 - **`siftd backfill`** and **`siftd id`**. `siftd show ID` opens a conversation or an event by its id.
-- **`siftd install skill`** and **`siftd install plugin`**, with `siftd register` and `siftd session-id`, which the plugin's hook runs to tell `siftd tag --current` the session. `siftd mcp` gives an agent search without them. `siftd install` keeps its other targets.
+- **`siftd install skill`** and **`siftd install plugin`**, with `siftd register` and `siftd session-id`, which the plugin's hook runs. `siftd mcp` gives an agent search without them. `siftd install` keeps its other targets, and `siftd tag --current` stays.
+- **Sync over SSH:** remotes registered as `host:path`, the `[sync.ssh]` settings, and `siftd db send`, `receive`, `process` and `sync-status`, which run at the far end and print their notice only in a terminal. Run `siftd serve` on that machine and register its URL instead.
 - **Search tuning options:** `--recall`, `--threshold`, `--no-diversity`, `--lambda`, `--recency`, `--recency-half-life`, `--recency-max-boost` and `--select`. The same parameters of `GET /api/v1/search` and the MCP search tool go with them, and print no notice.
 
 Also deprecated, for 1.0.0:
