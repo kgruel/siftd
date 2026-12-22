@@ -26,8 +26,6 @@ from siftd.ids import canonical_sid, event_id, normalize_workspace_path, session
 from siftd.index._rules import (
     DERIVATIVE_TAG,
     FILE_TOOLS,
-    OPENING_CHARS,
-    OPENING_WINDOW,
     SHELL_TOOL,
     canonical_tool_name,
     cut_line,
@@ -36,8 +34,8 @@ from siftd.index._rules import (
     extract_text,
     format_utc_z,
     is_derivative_tool_call,
+    opening_of,
     parse_model_name,
-    person_opening,
     safe_instant,
     safe_utc_z,
     shell_tag_for_call,
@@ -609,14 +607,11 @@ def fold_conversation(
         if isinstance(av, str)
     )
 
-    opening = next(
-        (
-            cut_line(cl, OPENING_CHARS) if (cl := person_opening(raw[:OPENING_WINDOW])) else ""
-            for p in conv.prompts
-            for b in p.content
-            if b.block_type == "text" and (raw := extract_text(b.content)).strip()
-        ),
-        "",
+    opening = opening_of(
+        raw
+        for p in conv.prompts
+        for b in p.content
+        if b.block_type == "text" and (raw := extract_text(b.content)).strip()
     )
     raw_desc = (conv.attributes.get("agent_description") or "").strip()
     links = _fold_lineage(conv, sess_id=sess_id, harness=harness, path_key=path_key)

@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from datetime import UTC, date, datetime, timedelta
+from itertools import islice
 from pathlib import PurePosixPath
 from typing import Any
 
@@ -177,7 +178,7 @@ def is_derivative_tool_call(tool_name: str, input_data: Mapping[str, Any] | None
     return tool_name == "skill.invoke" and input_data.get("skill") == "siftd"
 
 
-OPENING_WINDOW, OPENING_CHARS = 4000, 240
+OPENING_WINDOW, OPENING_CHARS, OPENING_TEXTS = 4000, 240, 16
 
 
 def _xml_block(tag: str) -> re.Pattern[str]:
@@ -196,6 +197,9 @@ _INJECTED = tuple(
         "bash-stderr",
         "user-prompt-submit-hook",
         "tools-used-before-summary",
+        "task-notification",
+        "ide_opened_file",
+        "ide_selection",
         "command-message",
     )
 )
@@ -244,34 +248,45 @@ def cut_line(text: str, max_chars: int = OPENING_CHARS) -> str:
 TITLE_CHARS = 160
 _PLAN_RE = re.compile(r"^Implement the following plan:?\s*#*\s*")
 _TEAMMATE_RE = re.compile(r'^<teammate-message\b[^>]*?\bsummary="([^"]+)"')
-# An opening a harness wrote, or a command typed at one: neither says what the conversation is about.
+# A prompt a harness wrote, or a command typed at one: neither says what the conversation is about.
 _NAMELESS_RE = re.compile(
-    r"\{|Warmup$|\[SUGGESTION MODE|\[Request interrupted|This session is being continued|# AGENTS\.md|# Eval Context"
+    r"\{|Warmup$|\[SUGGESTION MODE|\[Request interrupted|\[Image: source|This session is being continued|# AGENTS\.md"
+    r"|# Eval Context|Base directory for this skill:"
     r"|<(?:command-name|environment_context|recommended_plugins|teammate-message|turn_aborted|user_action)\b"
     r"|/\S*$|/(?:clear|compact|config|context|effort|exit|fast|login|logout|model|plugin|resume|status)\s"
 )
 
 
-def conversation_title(
-    custom: str | None, harness_title: str | None, opening: str | None, agent_description: str | None
-) -> str:
-    """What a person would call a conversation, on one line; ``''`` when nothing here says.
+def told(said: str) -> str:
+    """What a prompt cleaned by :func:`person_opening` says a conversation is about; ``''`` when it says nothing of it.
 
-    The name they gave it, else the harness's own, else its opening when that is about something (``_NAMELESS_RE``
-    holds the ones that are not), else the task its parent gave it. The one home of that rule: every surface shows
-    this and none keeps a list of harness phrases of its own.
+    The one home of that rule: every surface shows what comes of it, and none keeps harness phrases of its own.
     """
-    for given in (custom, harness_title):
-        if given and (line := " ".join(given.split())):
-            return cut_line(line, TITLE_CHARS)
-    said = opening or ""  # One line already: `person_opening` made it so.
-    if said.startswith("<teammate-message") and (told := _TEAMMATE_RE.match(said)) is not None:
-        said = told[1]
+    if said.startswith("<teammate-message") and (summary := _TEAMMATE_RE.match(said)) is not None:
+        said = summary[1]
     elif said.startswith("Implement the following plan"):
         said = _PLAN_RE.sub("", said)
-    if not said or _NAMELESS_RE.match(said):
-        said = agent_description or ""
-    return cut_line(said, TITLE_CHARS)
+    return "" if _NAMELESS_RE.match(said) else said
+
+
+def opening_of(texts: Iterable[str]) -> str:
+    """How a conversation opens: the first of its prompts' ``texts`` that says what it is about, on one line.
+
+    A harness often speaks first (its context, a ``/clear``), so the person's words may be the third text or the
+    fifth. ``''`` when none of the first :data:`OPENING_TEXTS` says anything.
+    """
+    lines = (told(person_opening(text[:OPENING_WINDOW])) for text in islice(texts, OPENING_TEXTS))
+    return next((cut_line(line) for line in lines if line), "")
+
+
+def conversation_title(custom: str | None, harness_title: str | None, opening: str, task: str | None) -> str:
+    """What a person would call a conversation, on one line; ``''`` when nothing here says.
+
+    The name they gave it, else the harness's own, else its opening (:func:`opening_of`), else the task its parent
+    gave it.
+    """
+    lines = (" ".join(given.split()) for given in (custom, harness_title, opening, task) if given)
+    return cut_line(next((line for line in lines if line), ""), TITLE_CHARS)
 
 
 _TOOL_ALIASES = {h.name: h.tool_aliases for h in HARNESSES}

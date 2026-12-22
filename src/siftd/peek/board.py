@@ -41,6 +41,7 @@ from collections import Counter
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field, replace
 from datetime import datetime
+from itertools import islice
 from pathlib import Path
 from typing import Any
 
@@ -81,7 +82,7 @@ REPLY_MINUTES = 5
 #: ``grew``: the harness does not record a turn's end, and no call is open: only the growth is known.
 STATES = ("ended", "asked", "working", "quiet", "grew")
 
-OPENING_CHARS, LINE_CHARS = 4000, 160
+OPENING_CHARS, OPENING_TEXTS, LINE_CHARS = 4000, 16, 160
 
 # Copilot states its workspace, branch and tokens only when its decoder finishes, which a tail never does.
 _WHOLE = frozenset({"copilot_cli"})
@@ -128,8 +129,9 @@ class LiveRow:
     model: str | None = None
     branch: str | None = None
     attributes: Mapping[str, str] = field(default_factory=dict)
-    #: The first prompt's text as the log has it, cut to :data:`OPENING_CHARS`.
-    opening: str = ""
+    #: The first :data:`OPENING_TEXTS` texts of its prompts as the log has them, each cut to :data:`OPENING_CHARS`: a
+    #: harness often speaks before the person does, and which of them names the session is not for a board to say.
+    texts: tuple[str, ...] = ()
     started_at: str | None = None
     turns: int = 0
     tokens: int = 0
@@ -181,13 +183,17 @@ def _tell(value: Any, depth: int = 0) -> str:
     return ""
 
 
-def _text(blocks: Iterable[ContentBlock]) -> str:
-    """The first visible text among ``blocks`` ('' when a harness wrote them all)."""
+def _texts(blocks: Iterable[ContentBlock]) -> Iterator[str]:
+    """The visible texts among ``blocks``."""
     for block in blocks:
         text = block.content.get("text") if isinstance(block.content, dict) else block.content
         if block.block_type == "text" and isinstance(text, str) and text.strip():
-            return text
-    return ""
+            yield text
+
+
+def _text(blocks: Iterable[ContentBlock]) -> str:
+    """The first visible text among ``blocks`` ('' when a harness wrote them all)."""
+    return next(_texts(blocks), "")
 
 
 def _epoch(stamp: str | None) -> float | None:
@@ -231,7 +237,8 @@ class _Fold:
         self.workspace: str | None = None
         self.branch: str | None = None
         self.models: Counter[str] = Counter()
-        self.opening = self.said = ""
+        self.said = ""
+        self.texts: list[str] = []
         self.replies = 0
         self.first_at: str | None = None
         self.last_at: str | None = None
@@ -328,14 +335,16 @@ class _Fold:
         ):
             self._end()
 
+    def _opens(self, texts: Iterable[str]) -> None:
+        self.texts.extend(t[:OPENING_CHARS] for t in islice(texts, OPENING_TEXTS - len(self.texts)))
+
     def _prompt(self, rec: PromptRec) -> None:
         text = _text(rec.content)
         self.prompts += 1
+        self._opens(_texts(rec.content))
         if self.harness.name == "claude_code" and text.startswith(_COMPACTED):
-            self.opening = self.opening or text[:OPENING_CHARS]
             return
         if text:
-            self.opening = self.opening or text[:OPENING_CHARS]
             self._drop_calls()
         if self.over is not False or self.turn_at is None:
             self.turn_at = rec.at
@@ -381,7 +390,7 @@ class _Fold:
                 content = str(_object(line).get("content") or "")
                 if sent := _SENT_BY.search(content[: OPENING_CHARS * 2]):
                     self.parent = f"{self.harness.name}::{sent.group(1)}"
-                    self.opening = content[sent.end() :].removesuffix("</SYSTEM_MESSAGE>").strip()[:OPENING_CHARS]
+                    self._opens([content[sent.end() :].removesuffix("</SYSTEM_MESSAGE>").strip()])
             self._open()
 
     def _weigh(self, given: int | None, out: int | None, details: Mapping[str, int]) -> int:
@@ -402,7 +411,7 @@ class _Fold:
         fold.first_at, fold.last_at = conv.started_at, conv.ended_at or conv.started_at
         fold.parent = next((ln.parent for ln in conv.lineage if ln.kind in CONTAINMENT_KINDS), None)
         fold.prompts, fold.preamble = len(conv.prompts), bool(conv.preamble)
-        fold.opening = next((t for p in conv.prompts if (t := _text(p.content))), "")[:OPENING_CHARS]
+        fold._opens(t for p in conv.prompts for t in _texts(p.content))
         fold.turn_at = conv.prompts[-1].timestamp if conv.prompts else conv.started_at
         for resp in (*conv.preamble, *(r for p in conv.prompts for r in p.responses)):
             fold.replies += 1
@@ -451,7 +460,7 @@ class _Fold:
             model=self.models.most_common(1)[0][0] if self.models else self._context_model,
             branch=self.branch,
             attributes=dict(self.attributes),
-            opening=self.opening,
+            texts=tuple(self.texts),
             started_at=self.first_at,
             turns=self.turns,
             tokens=self.tokens,

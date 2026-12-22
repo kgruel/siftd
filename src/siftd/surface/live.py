@@ -11,11 +11,10 @@ from datetime import UTC, datetime
 from typing import Any
 
 from siftd.index._rules import (
-    OPENING_WINDOW,
     conversation_title,
     format_utc_z,
+    opening_of,
     parse_model_name,
-    person_opening,
     safe_utc_z,
 )
 from siftd.index.single import SessionIndex
@@ -30,7 +29,6 @@ def _instant(epoch: float) -> str | None:
 def _wire(row: LiveRow) -> dict[str, Any]:
     model, _maker = parse_model_name(row.model)
     task = row.attributes.get("agent_description")
-    opening = person_opening(row.opening[:OPENING_WINDOW])
     optional = {
         "parent_id": row.parent_id,
         "branch": row.branch,
@@ -40,7 +38,9 @@ def _wire(row: LiveRow) -> dict[str, Any]:
     }
     return {
         "id": row.session_id,
-        "title": conversation_title(row.attributes.get("custom_title"), row.attributes.get("title"), opening, task),
+        "title": conversation_title(
+            row.attributes.get("custom_title"), row.attributes.get("title"), opening_of(row.texts), task
+        ),
         "harness": row.harness,
         "workspace": row.workspace_path,
         "model": model,

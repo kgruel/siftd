@@ -52,6 +52,7 @@ from siftd.index._rules import (
     DERIVATIVE_TAG,
     FILE_TOOLS,
     OPENING_CHARS,
+    OPENING_TEXTS,
     OPENING_WINDOW,
     SHELL_TAG_PREFIX,
     SHELL_TOOL,
@@ -68,6 +69,7 @@ from siftd.index._rules import (
     extract_tool_use_id,
     format_utc_z,
     is_derivative_tool_call,
+    opening_of,
     parse_date_bound,
     parse_model_name,
     person_opening,
@@ -75,6 +77,7 @@ from siftd.index._rules import (
     safe_utc_z,
     shell_tag_for_call,
     to_utc,
+    told,
     unrecorded_file_note,
 )
 from siftd.index.changes import (
@@ -299,40 +302,48 @@ def test_opening_cleaner_and_rules() -> None:
     assert extract_file_path({"path": "relative.py"}, workspace_path=None) is None
 
 
-def test_a_title_is_what_a_person_would_call_it() -> None:
-    task = "Survey the adapters"
-    for custom, harness, opening, said in [
-        ("Mine\n now", "Theirs", "Fix it", "Mine now"),
-        (" ", "Theirs", "Fix it", "Theirs"),
-        (None, None, "Fix the warmup in the scheduler", "Fix the warmup in the scheduler"),
-        (None, None, "/review the adapter", "/review the adapter"),
-        (None, None, '<div class="x"> why does this wrap?', '<div class="x"> why does this wrap?'),
-        (None, None, "Implement the following plan: # The pour ## Context", "The pour ## Context"),
-        (
-            None,
-            None,
-            '<teammate-message teammate_id="lead" summary="Clear the frictions"> You are',
-            "Clear the frictions",
-        ),
-        *(
-            (None, None, nobody, task)
-            for nobody in (
-                "",
-                "Warmup",
-                "/clear",
-                "/model opus",
-                "[SUGGESTION MODE: Suggest the next",
-                "[Request interrupted by user for tool use]",
-                "<environment_context> <cwd>/x</cwd>",
-                "<recommended_plugins> a b c",
-                '<teammate-message teammate_id="lead"> You are',
-                "# AGENTS.md instructions for /x",
-                '{ "file": "a.md" }',
-            )
-        ),
+_NOBODY = (
+    "",
+    "Warmup",
+    "/clear",
+    "/model opus",
+    "<command-name>/effort</command-name><command-args>high</command-args>",
+    "<local-command-stdout>Set</local-command-stdout>",
+    "<task-notification><task-id>b1</task-id></task-notification>",
+    "[SUGGESTION MODE: Suggest the next",
+    "[Request interrupted by user for tool use]",
+    "<environment_context> <cwd>/x</cwd>",
+    "<recommended_plugins> a b c",
+    "<user_action> <context>User initiated a review task.",
+    '<teammate-message teammate_id="lead"> {"type":"shutdown_request"}',
+    "# AGENTS.md instructions for /x",
+    "Base directory for this skill: /x/skills/ship # Ship",
+    '{ "file": "a.md" }',
+)
+
+
+def test_a_conversation_opens_with_the_first_prompt_that_says_what_it_is_about() -> None:
+    for text, said in [
+        ("Fix the warmup in the scheduler", "Fix the warmup in the scheduler"),
+        ("<command-name>/review</command-name><command-args>the adapter</command-args>", "/review the adapter"),
+        ('<div class="x"> why does this\n wrap?', '<div class="x"> why does this wrap?'),
+        ("<ide_opened_file>The user opened a.py</ide_opened_file> Fix it", "Fix it"),
+        ("Implement the following plan:\n\n# The pour\n\n## Context", "The pour ## Context"),
+        ('<teammate-message teammate_id="lead" summary="Clear the frictions"> You are', "Clear the frictions"),
     ]:
-        assert conversation_title(custom, harness, opening, task) == said, opening
-    assert conversation_title(None, None, "Warmup", None) == ""
+        assert (opening_of([text]), opening_of([*_NOBODY[1:], text, "And then this"])) == (said, said), text
+    assert opening_of(_NOBODY) == ""
+    assert opening_of(["Warmup"] * OPENING_TEXTS + ["Fix it"]) == ""
+    assert opening_of(["word " * 90]) == cut_line("word " * 90, OPENING_CHARS)
+    assert all(told(opening_of([text])) == opening_of([text]) for text in ("Fix it", *_NOBODY))
+
+
+def test_a_title_is_what_a_person_would_call_it() -> None:
+    assert conversation_title("Mine\n now", "Theirs", "Fix it", "Survey the adapters") == "Mine now"
+    assert conversation_title(" ", "Theirs", "Fix it", "Survey the adapters") == "Theirs"
+    assert conversation_title(None, None, "Fix it", "Survey the adapters") == "Fix it"
+    assert conversation_title(None, None, "", "Survey the adapters") == "Survey the adapters"
+    assert conversation_title(None, None, "", None) == ""
     assert len(conversation_title(None, None, "word " * 90, None)) <= TITLE_CHARS
 
 
@@ -1610,17 +1621,8 @@ def test_fold_catalog_describes_the_conversation(case: tuple[Conversation, dict[
         assert folded.workspace is None or folded.workspace["git_remote"] is None
         assert folded == fold_conversation(conv, **{**kw, "git_remote": None})
 
-    # The opening is the person's words in the first prompt text there is
-    first = next(
-        (
-            raw
-            for p in conv.prompts
-            for b in p.content
-            if b.block_type == "text" and (raw := extract_text(b.content)).strip()
-        ),
-        None,
-    )
-    assert cat["opening"] == (cut_line(person_opening(first[:OPENING_WINDOW]), OPENING_CHARS) if first else "")
+    texts = [extract_text(b.content) for p in conv.prompts for b in p.content if b.block_type == "text"]
+    assert cat["opening"] == opening_of(t for t in texts if t.strip())
     desc = " ".join((conv.attributes.get("agent_description") or "").split())
     assert (cat["agent_type"], cat["agent_description"]) == (
         conv.attributes.get("subagent_type"),
@@ -1975,6 +1977,9 @@ _INJECTED_TAGS = (
     "bash-stderr",
     "user-prompt-submit-hook",
     "tools-used-before-summary",
+    "task-notification",
+    "ide_opened_file",
+    "ide_selection",
     "command-message",
 )
 _CAVEAT = (

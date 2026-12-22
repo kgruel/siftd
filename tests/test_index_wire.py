@@ -562,6 +562,14 @@ def test_wire_list_detail_events_files_stats_tags_workspaces(tmp_path: Path, mon
     assert set(by_id[sids["vault_cc"]]["tags"]) >= {"from-legacy", "starred"}
     assert by_id[sids["vault_cc"]]["branch"] == "feat/vault"
 
+    # An index folded when an opening was the first prompt, whoever wrote it, shows no harness text either
+    was = by_id[sids["s01"]]["opening"]
+    for opening, shown in (("/clear", None), (was, was)):
+        with contextlib.closing(sqlite3.connect(idx)) as conn, conn:
+            conn.execute("UPDATE sessions SET opening = ? WHERE id = ?", (opening, sids["s01"]))
+        row = next(c for c in list_conversations(idx, n=0, visible=all_vis)["conversations"] if c["id"] == sids["s01"])
+        assert (row.get("opening"), row["title"]) == (shown, shown or "")
+
     # Owner scoping
     alice_list = list_conversations(idx, owner="alice", n=0)["conversations"]
     bob_list = list_conversations(idx, owner="bob", n=0)["conversations"]
