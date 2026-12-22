@@ -54,7 +54,7 @@ function setup(total = 8, over: Partial<Deps> = {}) {
       } as any;
     },
     async findConversation(id: string) {
-      return id === 'c1' ? { id, workspace: 'siftd', name: '', model: 'claude-fable-5-2', vendor: 'anthropic', harness: 'claude_code', opening: '', ore: 'ore.clay', at: 0, turns: 1, tokens: 1, cost: 1, tags: ['review'] } : undefined;
+      return id === 'c1' ? { id, workspace: 'siftd', name: '', model: 'claude-fable-5-2', vendor: 'anthropic', harness: 'claude_code', title: '', ore: 'ore.clay', at: 0, turns: 1, tokens: 1, cost: 1, tags: ['review'] } : undefined;
     },
     setTags: (id, tags) => { written.push([id, tags]); },
     oreOf: (v) => `ore.${v}`,

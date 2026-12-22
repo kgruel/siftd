@@ -1,5 +1,8 @@
 import { afterEach, beforeEach, describe as group, expect, test } from 'bun:test';
-import { agentParents, configure, kinOf, loadCorpus, nearTo, seedCorpus, sifted, toConversation } from '../lib/corpus';
+import { agentParents, configure, corpusNow, kinOf, loadCorpus, nearTo, pourNews, seedCorpus, sifted, takeEdition, toConversation } from '../lib/corpus';
+import { answered, sift } from '../lib/sift';
+import { targetsFor } from '../lib/field/store';
+import { encodeRows } from '../tools/columns';
 
 const at = (iso: string) => Date.parse(iso);
 const NOW = at('2026-11-28T12:00:00Z');
@@ -22,7 +25,6 @@ function stubFetch() {
     const url = new URL(request.url);
     if (request.method !== 'GET' || url.origin !== 'http://siftd.test') throw new Error('Unexpected corpus request: ' + request.method + ' ' + url.href);
     asked.push(url.pathname + url.search);
-    if (url.pathname === '/api/v1/conversations') return Response.json({ conversations: raw });
     if (url.pathname === '/api/v1/search') {
       if (searchFails) return Response.json({ error: 'boom' }, { status: 500 });
       return Response.json({ mode, view: 'conversations', results: [
@@ -80,10 +82,120 @@ group('what lineage, timing and economy add to a conversation', () => {
     });
   });
 
-  test('the one corpus request asks for all five', async () => {
+});
+
+/** siftd, answering the list from `rows` by name, and a word search from their titles once let go. */
+function siftd(rows: { id: string; title: string }[]) {
+  const said = { rows, status: 200, bodies: 0, cache: [] as string[], fail: false, hold: null as Promise<void> | null };
+  globalThis.fetch = (async (request: Request) => {
+    const q = new URL(request.url).searchParams;
+    if (q.has('search')) {
+      await said.hold;
+      const word = /"([^"]+)"/.exec(q.get('search')!)![1]!;
+      return said.fail ? Response.json({ error: 'busy' }, { status: 503 }) : Response.json({ conversations: said.rows.filter((r) => r.title.includes(word)) });
+    }
+    said.cache.push(request.cache);
+    const body = new ReadableStream({ pull(to) { said.bodies++; to.enqueue(Buffer.from(encodeRows(said.rows.map(full)))); to.close(); } }, { highWaterMark: 0 });
+    return new Response(said.status === 200 ? body : '{}', { status: said.status, headers: { etag: `"${said.rows.map((r) => r.id)}"` } });
+  }) as unknown as typeof fetch;
+  return said;
+}
+const tokens = Object.fromEntries(['input', 'output', 'cache_read', 'cache_creation'].map((k) => [`${k}_tokens`, 0]));
+const full = (r: { id: string; title: string }) => ({ ...tokens, model: 'gpt-6', harness: 'codex_cli', workspace: '/w/siftd', started_at: `2026-11-2${r.id.length}T10:00:00Z`, prompts: 1, tokens: 0, cost: null, tags: [], ...r });
+const row = (id: string, title = '') => ({ id, title });
+const shownIds = () => corpusNow()?.map((c) => c.id);
+
+/** The view's sift, at `edition`, before or after the server's part has landed. */
+type Args = Parameters<typeof sift>[0];
+const look = (stack: string, edition = 0, counted = 0) => sift([stack, '', '', 120, 'when', '', 1440, 900, 0, '', edition, 0, counted, NOW] as Args, {} as never, {} as never) as Awaited<ReturnType<typeof sift>>;
+const land = (stack: string) => answered([stack, '', 0], {} as never, {} as never);
+
+group('one corpus after another', () => {
+  test('a newer one waits, counted, until it is taken; one already here is known by its name and not read again', async () => {
+    const server = siftd([row('a', 'sqlite'), row('b')]);
     seedCorpus(null);
-    await loadCorpus();
-    expect(asked).toEqual(['/api/v1/conversations?n=1000000&visible=opening,harness,lineage,timing,economy&omit=token_coverage']);
+    const first = await pourNews();
+    expect([first.fresh, first.trouble, first.newest]).toEqual([0, '', first.shown]);
+    expect(await pourNews()).toEqual(first);
+    expect([server.bodies, server.cache]).toEqual([1, ['no-cache', 'no-cache']]);
+
+    await land('sqlite');
+    expect(look('sqlite', first.newest).kept).toBe(1);
+    server.rows = [row('new', 'sqlite'), ...server.rows, row('gone', 'x')];
+    const second = await pourNews();
+    expect([second.shown, second.fresh, second.newest > first.newest]).toEqual([first.shown, 2, true]);
+    expect(look('', first.newest).total).toBe(2);
+
+    // Taken, and what was searched in the old one is asked of the new.
+    expect(look('', second.newest).total).toBe(4);
+    await land('sqlite');
+    expect(look('sqlite', second.newest).kept).toBe(2);
+    expect((await pourNews()).fresh).toBe(0);
+  });
+
+  test('an ask that fails leaves the last answer up and says why; with nothing up yet it is the page\'s failure', async () => {
+    const server = siftd([row('a')]);
+    seedCorpus(null);
+    server.status = 503;
+    await expect(pourNews()).rejects.toThrow('siftd answered 503');
+    server.status = 401;
+    await expect(pourNews()).rejects.toMatchObject({ reason: 'signin' });
+    server.status = 200;
+    await pourNews();
+    for (const [status, trouble] of [[503, 'silent'], [401, 'signin'], [200, '']] as const) {
+      server.status = status;
+      expect([(await pourNews()).trouble, shownIds()]).toEqual([trouble, ['a']]);
+    }
+  });
+});
+
+group('nothing on screen goes away for a question', () => {
+  test('before the corpus: the frame at the sizes it will have, and nothing in it', async () => {
+    siftd([row('a')]);
+    seedCorpus(null);
+    const frame = look('sqlite|ws:siftd', 0, 1);
+    expect([frame.ready, frame.waits, frame.rows]).toEqual([false, 'pouring', []]);
+    expect(frame.meshes.slice(0, 2).map((m) => [m.value, m.state])).toEqual([['sqlite', 'wait'], ['siftd', 'wait']]);
+    await pourNews();
+    await land('sqlite|ws:siftd');
+    const whole = look('sqlite|ws:siftd');
+    expect([whole.ready, whole.waits, whole.geo]).toEqual([true, '', frame.geo]);
+  });
+
+  test('a corpus that comes before the word it is to be sifted by: still the frame, which now asks, and no grain falls', async () => {
+    siftd([row('a', 'sqlite'), row('b')]);
+    seedCorpus(null);
+    await pourNews();
+    const frame = look('sqlite');
+    expect([frame.ready, frame.waits, frame.total, frame.kept, targetsFor(frame.fieldSeq)!.n]).toEqual([false, 'asking', 2, 0, 0]);
+    await land('sqlite');
+    expect([look('sqlite').ready, look('sqlite').kept]).toEqual([true, 1]);
+  });
+
+  test('while a word is searched: the last whole answer, less what the other meshes hold, and the plate says it waits', async () => {
+    const server = siftd([row('a', 'sqlite'), row('bb', 'sqlite'), row('ccc')]);
+    seedCorpus(null);
+    await pourNews();
+    expect(look('').kept).toBe(3);
+    let letGo = () => {};
+    server.hold = new Promise((go) => { letGo = go; });
+    const landing = land('sqlite');
+    const waiting = look('sqlite');
+    expect(targetsFor(waiting.fieldSeq)!.stack).toBe('');
+    expect([waiting.waits, waiting.kept, waiting.quoted, waiting.meshes[0]!.state, waiting.meshes[0]!.held]).toEqual(['asking', 3, false, 'wait', 0]);
+    expect(look('sqlite|is:subagent').kept).toBe(0);
+    letGo();
+    await landing;
+    expect([look('sqlite').waits, look('sqlite').kept, look('sqlite').quoted, targetsFor(look('sqlite').fieldSeq)!.stack]).toEqual(['', 2, true, 'sqlite']);
+
+    // A failed one holds nothing, says so, and is asked again when the stack next is.
+    server.fail = true;
+    await land('sqlite|tantivy');
+    expect(look('sqlite|tantivy').meshes.slice(0, 2).map((m) => m.state)).toEqual(['ok', 'error']);
+    expect(look('sqlite|tantivy').kept).toBe(2);
+    server.fail = false;
+    await land('sqlite|tantivy');
+    expect(look('sqlite|tantivy').kept).toBe(0);
   });
 });
 

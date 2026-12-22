@@ -191,6 +191,33 @@ group('flight', () => {
     expect(S.awakeN).toBe(0);
   });
 
+  test('a newer corpus: every conversation keeps its body, moving or still; the new fall from the hopper; the gone are gone', () => {
+    let seed = 5;
+    const r = () => (seed = (seed * 48271) % 2147483647) / 2147483647;
+    for (let round = 0; round < 40; round++) {
+      resetSim(); resetTargets();
+      const at = new Map(Array.from({ length: 60 }, (_, i) => [`g${i}`, [100 + r() * 900, 150 + r() * 600]] as const));
+      const some = (p: number) => [...at.keys()].filter(() => r() < p);
+      const lay = (ids: string[], over: object) => targets(ids.length, (i) => at.get(ids[i]!)! as [number, number], { ids, hopperX: 28, hopperY: 90, ...over });
+      const bodies = (ids: string[]) => new Map(ids.map((id, i) => [id, [S.x[i], S.y[i], S.vx[i], S.vy[i], S.isAwake[i]]]));
+      const old = some(0.7), now = some(0.7).reverse();
+      retarget(lay(old, { stack: 'a' }), true, 0);
+      // Some are caught in flight.
+      for (const id of some(0.3)) at.set(id, [at.get(id)![0]! + 200, 300]);
+      retarget(lay(old, { stack: '' }), false, 100);
+      for (let ms = 100; ms < 220; ms += 16) step(ms);
+      const prev = bodies(old);
+      expect([...prev.values()].some((b) => b[4] === 1)).toBe(true);
+      expect(retarget(lay(now, { stack: '' }), false, 220)).toBe('news');
+      const after = bodies(now);
+      for (const [id, body] of after) expect([id, body]).toEqual([id, prev.get(id) ?? [28, 90, 0, 0, 1]]);
+      expect([...S.awake.subarray(0, S.awakeN)].sort((a, b) => a - b)).toEqual(now.flatMap((id, i) => (after.get(id)![4] === 1 ? [i] : [])));
+      for (let ms = 220; ms < 5000; ms += 16) step(ms);
+      expect([S.awakeN, S.isAwake.includes(1)]).toEqual([0, false]);
+      now.forEach((id, i) => { expect(S.x[i]!).toBeCloseTo(at.get(id)![0]!, 1); expect(S.y[i]!).toBeCloseTo(at.get(id)![1]!, 1); });
+    }
+  });
+
   test('a screen\'s wire rides with its unit and rings when grains pass it', () => {
     const screen = { key: 'in:x', x: 200, weave: 2, spacing: 6, negate: false, draft: false, empty: false };
     retarget(targets(40, (i) => [100, 200 + i], { screens: [screen], stack: 'in:x' }), true, 0);

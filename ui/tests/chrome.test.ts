@@ -163,7 +163,7 @@ group('the director\'s rulings', () => {
   test('the bar groups five- and six-digit counts, as does the data formatter', () => {
     expect(parts).toContain('fn grouped(n: number): string = n < 10000 ? `${n}` : n < 1000000 ? `${floor(n / 1000)},${n % 1000 < 10 ? "00" : n % 1000 < 100 ? "0" : ""}${n % 1000}` : `${n}`');
     expect(parts).toContain('fn plural(n: number, one: string, many: string): string = `${grouped(n)} ');
-    for (const at of ['text `of ${grouped(sieve.total)}`', 'text grouped(total) class=Fact', 'text grouped(s.count) class=Fact', 'text grouped(m.held)']) expect(app).toContain(at);
+    for (const at of ['`of ${grouped(sieve.total)}`', 'grouped(total) : "") class=Fact', 'text grouped(s.count) class=Fact', 'text grouped(m.held)']) expect(app).toContain(at);
     expect(app).not.toMatch(/text `\$\{(total|s\.count|m\.held|sieve\.kept)\}`/);
     expect([9999, 10000, 21094, 999999].map(groupCount)).toEqual(['9999', '10,000', '21,094', '999,999']);
   });
@@ -268,7 +268,7 @@ group('the bar', () => {
     expect(new Set(tabular).size).toBe(1);
     const em = tabular[0]! - 0.03;
     const comma = figureAdvances(font, 'tnum', ',')[0]! - 0.03;
-    const count = app.slice(app.indexOf('text grouped(sieve.kept) class=Display'), app.indexOf('testId="kept"'));
+    const count = app.slice(app.indexOf('grouped(sieve.kept)) class=Display'), app.indexOf('testId="kept"'));
     expect(count).toContain(`font-feature-settings="'kern' 0"`);
     expect(count).toContain('font-variant-numeric="tabular-nums"');
     expect(count).toContain('letter-spacing="-0.03em"');

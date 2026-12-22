@@ -182,6 +182,8 @@ export interface TableInput {
   drafting: boolean;
   /** The corpus, newest first: every one is drawn. */
   items: readonly Item[];
+  /** The number the hopper is sized for, when it is not the items' own (the frame before they come). */
+  total?: number;
   /** Per item: the index of the mesh that holds it, or the mesh count when it passes them all. */
   band: readonly number[];
   openId: string;
@@ -195,6 +197,8 @@ export interface TableInput {
   /** The stack and the draft as written, so the field can tell a commit from a keystroke. */
   stack?: string;
   draft?: string;
+  /** The stack and the draft the field is told, when a mesh still waits: the last whole answer's, so the grains fly when the answer lands. */
+  whole?: { stack: string; draft: string };
   /** A tray is out beside the list (a solid wall to the grains), on the assay page (the pan is covered). */
   tray?: boolean;
   weighing?: boolean;
@@ -642,7 +646,7 @@ export function layoutTable(input: TableInput): Table {
   const arrange = normaliseArrange(input.arrange);
   const n = input.committed + 1;
   const meshCount = input.committed + (input.drafting ? 1 : 0);
-  const HOPPER = hopperOf(input.items.length);
+  const HOPPER = hopperOf(input.total ?? input.items.length);
   const unit = unitWidth(W, Math.max(0, meshCount - 1), HOPPER);
   const slotW = input.drafting ? unit : SLOT_W;
   const panX = wide ? HOPPER + input.committed * unit + slotW : 0;
@@ -686,7 +690,7 @@ export function layoutTable(input: TableInput): Table {
   t.ids = f.ids; t.at = f.at; t.mass = f.mass; t.parentOf = f.parentOf; t.cost = f.cost; t.size = f.size;
   if (input.route) for (let i = 0; i < N; i++) { const r = input.route[i] ?? meshCount; t.route[i] = r >= meshCount || band[i]! >= meshCount ? -1 : r; }
   t.mode = !wide ? 'strip' : reading ? 'spine' : arrange;
-  t.stack = input.stack ?? ''; t.draft = input.draft ?? ''; t.arrange = arrange; t.openId = input.openId;
+  t.stack = input.whole?.stack ?? input.stack ?? ''; t.draft = input.whole?.draft ?? input.draft ?? ''; t.arrange = arrange; t.openId = input.openId;
   t.width = W; t.height = input.height; t.wide = wide; t.kept = keptN; t.beads = beads;
   for (let i = 0; i < N; i++) {
     t.c[i] = f.colour[i]!;
@@ -1275,12 +1279,23 @@ const hashKey = (k: string) => { let h = 7; for (let q = 0; q < k.length; q++) h
 /** The `k` costliest of `list`: the priced by cost, then the unpriced by tokens; the dearest first. */
 export function costliest(list: readonly number[], cost: Float32Array, tokens: Float64Array, k: number): number[] {
   if (k <= 0) return [];
-  return [...list].sort((a, b) => {
+  const order = (a: number, b: number) => {
     const pa = Number.isNaN(cost[a]!) ? 0 : 1, pb = Number.isNaN(cost[b]!) ? 0 : 1;
     if (pa !== pb) return pb - pa;
     if (pa === 1 && cost[a] !== cost[b]) return cost[b]! - cost[a]!;
     return tokens[b]! - tokens[a]! || a - b;
-  }).slice(0, k);
+  };
+  if (k * 16 > list.length) return [...list].sort(order).slice(0, k);
+  // A few of many (sixty jewels of 21,000): one pass that keeps the best so far, not a sort of them all.
+  const best = list.slice(0, k).sort(order);
+  for (let i = k; i < list.length; i++) {
+    const c = list[i]!;
+    if (order(best[k - 1]!, c) < 0) continue;
+    let at = k - 1;
+    while (at > 0 && order(c, best[at - 1]!) < 0) { best[at] = best[at - 1]!; at--; }
+    best[at] = c;
+  }
+  return best;
 }
 
 /** How many jewels a dense pan of `kept` carries. */

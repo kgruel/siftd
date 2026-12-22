@@ -212,7 +212,8 @@ field is a short strip of the grains instead of the stage.
 | `shapes.contract` | The seam: every shape a source answers with. |
 | `app.tamber` | The palette: concrete and Prussian slate by Day, the cyanotype bath and chalk by Night; pyrite for what is kept, moss the one living accent, a mineral ore per lab ("Identity", below). |
 | `app.ts` | Wiring only: the sources, the grants, and the surfaces handed to `lib/field`, `lib/atlas` and `lib/plates`. |
-| `lib/corpus.ts` | Loads every conversation once (`/api/v1/conversations?visible=opening,harness,lineage,timing,economy`) and answers each sift from memory. Only a text mesh asks the server; a `~` mesh asks `/api/v1/search?mode=auto`, once, on Return. Every request goes through `send`, the one place a bearer is put on and a 401 is mended; a refusal is a `Refusal` (its `reason` is `signin` for a 401). |
+| `lib/corpus.ts` | Holds every conversation and answers each sift from memory. The list is asked for as columns (`/api/v1/conversations?shape=columns&n=0`), and asked again when the page is come back to and every 20 s in view: siftd answers 304 while nothing was written, so the browser's own copy stands. An answer is an *edition*: one is shown, whole; a newer one waits until the view takes it (`pourNews`, `takeEdition`). Only a text mesh asks the server; a `~` mesh asks `/api/v1/search?mode=auto`, once, on Return. A sift never waits for either (`siftedNow`, `answerStack`; "Nothing goes blank", below). Every request goes through `send`, the one place a bearer is put on and a 401 is mended; a refusal is a `Refusal` (its `reason` is `signin` for a 401). |
+| `lib/columns.ts` | What a conversation is here (`Conversation`), read from a row (`toConversation`) or from the columns (`decodeColumns`). The encoder is the server's, `src/siftd/index/columns.py`; `tools/columns.ts` runs that file for the stand-ins and the tests, so there is one. `tests/columns.test.ts` holds the two readings equal over generated rows. |
 | `lib/auth.ts` | Sign-in as the data module sees it: the bearer for a same-origin `/api/v1/` path and nothing else (`bearerFor`), one refresh after a 401 (`mend`), and the `signin`, `enter` and `leave` sources. The flow is siftd's `/static/oidc.js`, shared with the htmx UI and loaded by `app.json`'s head; this reads only its page global, `siftdAuth`. |
 | `lib/mesh.ts` | The mesh grammar above. |
 | `lib/table.ts` | The geometry: the only place a length is decided, so the columns and the grains land on the same numbers. Also where every grain rests: the mounds (`placeMounds`, `pour`), the dense horizon and its jewels (`horizonOf`), the bays (`pileBays`: `beadPile`, `mound`, `plateDrift`). |
@@ -224,19 +225,18 @@ field is a short strip of the grains instead of the stage.
 | `lib/xray.ts`, `lib/files.ts`, `lib/related.ts`, `lib/lineage.ts` | The X-Ray's log (`turn_metrics` from the Reader's own base fetch: the tracks, the tops, the sittings, the readout) and the bore's papers: `/files`, `/related`, and the swarm (`lineage.ts`: the corpus's `parent` and `kin`, drawn as a bore). |
 | `lib/economy.ts`, `lib/alluvial.ts`, `lib/days.ts`, `lib/dial.ts` | The almanac's numbers, with no clock and no drawing: the cache dividend and token ledger, the five-stage flow, the dot calendar, the 24-hour dial. |
 | `lib/plates/` | The assay's canvases: one file a plate (`one.ts` the ledger, `flow.ts`, `time.ts` the calendar and dial, `swarm.ts` the floors), `card.ts` the struck certificate and its hallmark, and what they share (`frame.ts` a plate's crop margin, corner marks and scale; `ink.ts` the section hatches and the type; `glyphs.ts`, `ease.ts`, `palette.ts`, `store.ts`). |
-| `lib/opening.ts` | A conversation's title as a person would give it: a harness's wrapping taken off, and the one list of harness preambles (`isPreamble`, `titled`) the Atlas and RELATED refuse as titles. |
+| `lib/opening.ts` | A prompt as a person wrote it, a harness's wrapping taken off: the reader's turns and a search's passage. A conversation's title is not made here: the server sends it (`conversation_title`, `src/siftd/index/_rules.py`: the name a person gave it, else the harness's, else its opening when that says something, else the task its parent gave it, else nothing). |
 | `lib/format.ts`, `lib/marks.ts` | Numbers and dates; which mark and name a service or lab goes by. |
 | `lib/type.ts` | The four type roles' font stacks for the canvases, and their advance tables, so the data module can lay out text it cannot measure (`sansWidth`, `monoWidth`, `stampWidth`). |
 | `MOTION.md` | The timing sheet: what moves, how long, on which curve, the flight's mass and springs, and what deliberately does not. |
-| `server.ts`, `server-wave2.ts` | A five-conversation stand-in for `siftd serve`, for the tests only. A journey that needs a big pan posts `{"n": N}` to `/__fixture` and reloads: N more deterministic rows until it posts 0. `server-wave2.ts` answers Wave 2's routes for its five rows; `POST /__index {"on": false}` takes the index away so a journey can reach the empty sheet. |
+| `server.ts`, `server-wave2.ts` | A five-conversation stand-in for `siftd serve`, for the tests only. A journey that needs a big pan posts `{"n": N}` to `/__fixture` and reloads: N more deterministic rows until it posts 0. `server-wave2.ts` answers Wave 2's routes for its five rows; `POST /__index {"on": false}` takes the index away so a journey can reach the empty sheet; `POST /__fault {"list": …, "search": …}` holds an answer back (`"hold"`), refuses it (`"fail"`) or answers (`""`). |
 | `tools/` | A 20,000-conversation stand-in (`standin.ts`, with `standin-atlas.ts` and `standin-detail.ts` for Wave 2's routes), `check-wire.ts` (does any server answer Wave 2's wire: GET only, names, types and invariants), a frame sampler, a screenshot tool, the specimen card's PNG saver (`card.mjs`) and the sound generator (`gen-sounds.ts`); see `tools/README.md`. |
-| `app.test.contract`, `tests/` | Browser journeys; unit tests (`tests/pass2-*.test.ts` are the independent test writer's, below). |
+| `app.test.contract`, `pour.test.contract`, `tests/` | Browser journeys (the second: how the corpus comes, and comes again); unit tests (`tests/pass2-*.test.ts` are the independent test writer's, below). |
 | `assets/fonts/` | Static cuts of the four roles, each with its SIL OFL 1.1 licence beside it ("Identity", below, says where they came from and what was done to them). |
 | `assets/brand/` | The mark: `siftd-mark.svg` (the 64 px master) and `favicon.svg` (the 16 px snap under 24 px, the master from 24 px; follows the scheme). |
 | `assets/sounds/` | The generated one-shots (`tools/gen-sounds.ts` writes them): grains landing, a mesh stood up, lifted or turned, a conversation opened, the brush. `assets/sounds/README.md` lists them. |
 
-The server side it relies on: `visible=lineage|timing|economy` on the
-conversation list, `/api/v1/stats/economy`, `/api/v1/workspaces/{id}`,
+The server side it relies on: `shape=columns` on the conversation list, `/api/v1/stats/economy`, `/api/v1/workspaces/{id}`,
 `/api/v1/tags?visible=activity` and `/api/v1/search?mode=auto` (and `log=false`
 for a word mesh's passages); for Wave 2, `/api/v1/atlas`,
 `/api/v1/conversations/{id}/related` and `/files`, and `visible=metrics` on a
@@ -245,6 +245,18 @@ nothing is surveyed and the X-Ray has no rows.
 
 Rules that are easy to break:
 
+- **Nothing goes blank.** The page is its frame from the first commit, every
+  part at its true size (`counted`, the last total this browser saw, sizes the
+  hopper), and `sift` answers at once, always. While a mesh waits for the
+  server the last whole answer stands and the mesh's own plate says `asking`;
+  when the server has answered, `answered` changes and `sift` is asked again.
+  An `await` in `sift`, or a gate on a resource around the page, breaks this.
+  A later ask that fails says so under the hopper's key and changes nothing.
+- **Rows never move under a hand.** A newer corpus is taken at once only when the
+  list is at its top and no row is selected, pointed at or open; otherwise the
+  hopper says how many wait and a press takes them. In the field a body
+  belongs to a conversation, not to a place in the corpus (`reseat`,
+  `lib/field/sim.ts`): the news falls from the hopper and nothing else stirs.
 - **The list never animates.** Rows and counts are redrawn in the frame the
   answer lands. Grains explain; they may trail, they may not block. `MOTION.md`
   has the reasons.
@@ -729,10 +741,6 @@ Tab stop that does nothing. What was declined, and why:
   sheet now says so.
 - *The spine of grains does not line up with the rail's rows.* It is a map of
   everything kept, not of the rows on screen.
-- *About a quarter of conversations have no title of their own.* Slash-command
-  wrappers are now read (`/goal …`), but 113 openings are a harness's preamble
-  that the server cuts at 240 characters before the request begins. Those rows
-  go by their workspace. The fix is in `fetch_opening_prompt_texts`, not here.
 - *Label everything in the pan; rename and delete labels.* Not built: a bulk
   write to the archive wants its own confirmation design.
 - *Lab colours for colour-blind viewers.* Jade and slate are close in
@@ -1593,13 +1601,6 @@ main thread):
 - **Scrubbing a standing brush.** A brush writes a range into the draft; once
   stood up as a mesh it cannot be dragged.
 - **The hopper's finder.** Left for later; the hopper is still only the count.
-- **A lean first request.** The load-path slice took the list from 14.8 to 15.4
-  seconds to about 5 warm for the owner's 21,094 (the same bytes), and
-  `fields=id` answers all the ids in 0.1 s, but the UI still asks for the whole
-  list with every `visible` value on before it draws. Measured at the finish:
-  the whole-corpus first request is 21.5 MB, 3.87 MB gzipped, 3.95 s warm at
-  21,094. The planned cure is rows from the server, columns in the browser.
-  About 21,000 is the real case.
 - **The dense pan's other arrangements.** Above 1,200 kept, `PLATE`, `WHERE`,
   `VIA` and `BY` are still the dense field's small squares; only `WHEN` is a
   horizon with jewels. Arranging 20,000 onto `PLATE` costs the field's frame
@@ -1645,24 +1646,16 @@ main thread):
   no kept bead is hidden (18, 19 and 17 names at 0, 3 and 6 notches, against 22,
   26 and 26 unsifted), and the sparseness grows with depth because beads grow
   with zoom. Still named by `IN VIEW`, the gazetteer and the card.
-- **Titles from harness text.** About 8,300 conversations are titled by
-  harness text, among them `Warmup` 2,444, `<teammate-message` 1,290, `/clear` 1,153,
-  `[SUGGESTION MODE` 1,030, `# AGENTS.md` 412, `<recommended_plugins>` 388, `{`
-  332, `<environment_context>` 306 (`reports/critic-r5.md`, item 1). The Atlas
-  refuses them as titles and the Reader's head and the Pan's rows do not. The
-  cure belongs where the opening is derived (the adapter or the server: the
-  first words the person wrote, else the agent's task), for every surface and
-  the CLI at once, not in the UI.
+- **Conversations with no title.** 7,474 of the owner's 21,094 have none: their
+  opening is a harness's (`Warmup` 2,444, `/clear` 989, `[SUGGESTION MODE`
+  1,030, `# AGENTS.md` 412, `<recommended_plugins>` 388, `<environment_context>`
+  306 …) or empty, and no agent's task was recorded. They go by their workspace.
+  Where a harness's preamble comes before what the person wrote, the index
+  keeps only its first 240 characters: the cure is in the fold.
 - **The Reader's transcript shows raw `<local-command-stdout>` and
   `<command-name>` tags** as the person's words, and Nerd Font glyphs as empty
   boxes.
 - **`exact verify` was not run in this slice.**
-- **The sheet's first draw at 20,000.** About 640 ms after the wire's answer
-  against a 300 ms aim. The sheet itself draws 14 to 17 ms after its page
-  mounts; the page mounts inside the App's "pouring" gate, which holds every
-  page until the sift is ready. Mounting the atlas branch outside the gate
-  (`atlas.status` deciding its own empty state) is one structural change to
-  the App's view.
 - **Zoom on the log.** A long conversation is 1.7 px a turn at 1440 wide; the
   scrub and the readout resolve it, the tracks do not.
 - **The `file:` mesh.** The `file=` list filter was not built, so a file's

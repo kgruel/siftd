@@ -310,7 +310,7 @@ group('how many: a count at each destination', () => {
     seedCorpus(all);
     try {
       for (const [stack, arrange] of [['by:anthropic|in:alpha', 'when'], ['by:anthropic|in:alpha', 'ws'], ['7d|by:anthropic', 'when'], ['7d|by:anthropic', 'plate']] as const) {
-        const sieve = await sift([stack, '', '', 120, arrange, '', 1440, 900, 0, '', NOW], {} as never, {} as never) as Awaited<ReturnType<typeof sift>>;
+        const sieve = sift([stack, '', '', 120, arrange, '', 1440, 900, 0, '', 0, 0, 0, NOW], {} as never, {} as never) as Awaited<ReturnType<typeof sift>>;
         const t = targetsFor(sieve.fieldSeq)!;
         for (const mesh of sieve.meshes.filter((m) => !m.slot)) {
           resetGhosts();

@@ -62,7 +62,7 @@ export function combOf(sent: { turn: number; count: number }[], turns: number, s
   return { comb, self: mine, stamps };
 }
 
-const titleOf = (c: Conversation) => (c.opening !== '' ? c.opening : c.name);
+const titleOf = (c: Conversation) => (c.title !== '' ? c.title : c.name);
 
 /** The swarm of `id` drawn as a bore: its hole, the depths sidetracks left it at (and how many at each), each sidetrack. */
 export function swarmOf(id: string, all: readonly Conversation[], starts: number[], epoch: number, offset: number, spawned = 0): SwarmView {

@@ -82,8 +82,10 @@ export interface Asked {
 const asked = new Map<string, { seq: number; found: Set<string> }>();
 
 /** A token asked of the atlas, loaded once; each answer kept by token and survey. */
-export async function askAtlas(t: AtlasToken): Promise<Asked> {
-  const a = await loadAtlas();
+export const askAtlas = async (t: AtlasToken): Promise<Asked> => atlasAnswer(t, await loadAtlas());
+
+/** The same, of a sheet already here. */
+export function atlasAnswer(t: AtlasToken, a: AtlasData): Asked {
   if (a.status !== 'ready') return { found: null, failed: true, resurveyed: false };
   if (!standing(t, a)) return { found: new Set(), failed: false, resurveyed: true };
   const key = t.place >= 0 ? `c${t.place}@${t.survey}` : `${t.poly.join(',')}@${t.survey}`;

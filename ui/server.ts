@@ -1,4 +1,5 @@
 import { wave2 } from './server-wave2.ts';
+import { EVERY_VISIBLE, answerColumns } from './tools/columns.ts';
 const PORT = Number(process.env.PORT ?? new URL(process.env.SIFTD_API ?? 'http://127.0.0.1:8793').port);
 
 interface Fixture {
@@ -142,7 +143,7 @@ const summary = (c: Fixture, visible: string[]) => {
   return {
     id: c.id, workspace: c.workspace, model: c.model, started_at: c.started_at, prompts: c.prompts, responses: 1,
     tokens: c.tokens, cost: c.cost, tags: c.tags,
-    ...(visible.includes('opening') ? (c.opening ? { opening: c.opening } : { preamble: true }) : {}),
+    ...(visible.includes('opening') ? { ...(c.opening ? { opening: c.opening } : { preamble: true }), title: c.opening || c.agent_description || '' } : {}),
     ...(visible.includes('harness') ? { harness: c.harness } : {}),
     ...(visible.includes('lineage') && c.parent ? {
       parent_id: c.parent, links: [{ kind: 'subagent', parent_id: c.parent }],
@@ -285,15 +286,32 @@ function workspaceDetail(id: string) {
   });
 }
 
+const FAULTS = { list: '', search: '' };
+const HELD: (() => void)[] = [];
+const released = () => new Promise<void>((go) => { HELD.push(go); });
+
 const W2 = wave2({ all: () => [...CORPUS, ...EXTRA], find: (id) => find(id) ?? EXTRA.find((x) => x.id === id), turnsOf, stamp, send });
 
 Bun.serve({ hostname: '127.0.0.1', port: PORT, routes: {
   ...W2.routes,
   '/api/v1/health': () => send({ status: 'ok' }),
-  '/api/v1/conversations': (req) => {
-    const q = new URL(req.url).searchParams;
-    const visible = (q.get('visible') ?? '').split(',').map((s) => s.trim());
-    return send({ conversations: [...CORPUS, ...EXTRA].filter((c) => mentions(c, termsOf(q.get('search') ?? ''))).map((c) => summary(c, visible)) });
+  '/api/v1/conversations': async (req) => {
+    const q = new URL(req.url).searchParams, search = q.get('search') ?? '';
+    const fault = search !== '' ? FAULTS.search : q.get('shape') === 'columns' ? FAULTS.list : '';
+    if (fault === 'fail') return send({ error: 'the stand-in was told to fail' }, 500);
+    if (fault === 'hold') await released();
+    const found = [...CORPUS, ...EXTRA].filter((c) => mentions(c, termsOf(search)));
+    if (q.get('shape') !== 'columns') return send({ conversations: found.map((c) => summary(c, (q.get('visible') ?? '').split(',').map((s) => s.trim()))) });
+    const rows = found.map((c) => summary(c, EVERY_VISIBLE));
+    return answerColumns(req, Bun.hash(JSON.stringify(rows)).toString(36), () => rows, CORS);
+  },
+  // The list, or a search: held back until told otherwise ("hold"), refused ("fail"), or answered ("").
+  '/__fault': async (req) => {
+    if (req.method !== 'POST') return send({ error: 'method not allowed' }, 405);
+    const body: any = await req.json().catch(() => undefined);
+    for (const of of ['list', 'search'] as const) if (body?.[of] !== undefined) FAULTS[of] = body[of];
+    for (const go of HELD.splice(0)) go();
+    return send(FAULTS);
   },
   '/__fixture': async (req) => {
     if (req.method === 'OPTIONS') return new Response(null, { status: 204, headers: CORS });

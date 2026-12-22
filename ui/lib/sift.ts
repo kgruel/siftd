@@ -1,5 +1,5 @@
 import type { Result, Sources } from '../app.contract.d.ts';
-import { agentParents, kinOf, quoting, sifted, splitStack, oreOf, type Conversation, type Near } from './corpus';
+import { agentParents, answerStack, corpusNow, kinOf, pourNews, quoting, siftedNow, splitStack, oreOf, takeEdition, unsifted, type Conversation, type Near } from './corpus';
 import { describe, dowOf, markOf, parseDays, parseMesh, passes, spanAt, type MeshSpec } from './mesh';
 import { SCREEN, harnessKey, harnessName, hopperOf, layoutTable, sizer, unitWidth } from './table';
 import { compact, dollars, group, shortWhen } from './format';
@@ -145,7 +145,7 @@ export function toRow(c: Conversation, epoch: number, offset: number, why = '', 
   return {
     id: c.id,
     workspace: c.name,
-    opening: c.opening,
+    opening: c.title,
     when: shortWhen(c.at, epoch, offset),
     model: c.model,
     via: harnessKey(c.harness),
@@ -178,7 +178,7 @@ const hhmm = (ms: number, offset: number) => {
   return `${String(d.getUTCHours()).padStart(2, '0')}:${String(d.getUTCMinutes()).padStart(2, '0')}`;
 };
 const named = (counts: Record<string, number>, test: (key: string) => boolean, suffix = '') =>
-  Object.keys(counts).filter(test).slice(0, 2).map((k) => `${k} ×${counts[k]}${suffix}`).join(', ');
+  Object.keys(counts).filter(test).sort((a, b) => counts[b]! - counts[a]!).slice(0, 2).map((k) => `${k} ×${counts[k]}${suffix}`).join(', ');
 
 export function whyHeld(spec: MeshSpec, c: Conversation, offset: number, scores?: ReadonlyMap<string, number>): string {
   switch (spec.kind) {
@@ -459,9 +459,24 @@ export function threadsOf(kept: readonly Conversation[], byId: ReadonlyMap<strin
   return list;
 }
 
-export const sift: Sources['sift'] = async ([stack, draft, tray, limit, arrange, openId, width, height, offset, folds, epoch]): Promise<Sieve> => {
-  const s = await sifted(stack, draft, epoch, offset);
-  const { all, tokens, specs, band, held, failed, near, kept } = s;
+/** Whether siftd has anything new (`pourNews`, lib/corpus.ts). */
+export const pour: Sources['pour'] = () => pourNews();
+
+/** The server's part of a stack: asked here, read by `sift` when the number changes. */
+export const answered: Sources['answered'] = async ([stack, draft]) => ({ landed: await answerStack(stack, draft) });
+
+/**
+ * The view's whole answer, given at once, always. Before the first it is the frame: every part at its size
+ * (`counted`, the last total this browser saw, sizes the hopper) and nothing in it. While a mesh waits for the server
+ * it is the last whole answer with that mesh standing in it (`siftedNow`), and `answered` brings the next.
+ * `edition` is the newest corpus the view takes.
+ */
+export const sift: Sources['sift'] = ([stack, draft, tray, limit, arrange, openId, width, height, offset, folds, edition, _landed, counted, epoch]): Sieve => {
+  takeEdition(edition);
+  const answer = siftedNow(stack, draft, epoch, offset), corpus = corpusNow();
+  const s = answer ?? unsifted(stack, draft);
+  const { all, tokens, specs, band, held, failed, asking, near, kept } = s;
+  const total = corpus?.length ?? counted;
   const committed = s.committed;
   const drafting = tokens.length > committed;
   const facts = corpusFacts(all);
@@ -476,7 +491,7 @@ export const sift: Sources['sift'] = async ([stack, draft, tray, limit, arrange,
     const to = s.next[i]!;
     if (to >= specs.length) routes[b]!.pan++; else routes[b]!.to.set(to, (routes[b]!.to.get(to) ?? 0) + 1);
   }
-  const unit = unitWidth(width, Math.max(0, specs.length - 1), hopperOf(all.length));
+  const unit = unitWidth(width, Math.max(0, specs.length - 1), hopperOf(total));
   const word = specs.every((_, m) => m >= committed || wordFits(heldBy[m]!, unit));
   const reads = specs.map((_, m) => readoutOf(heldBy[m]!, unit, {
     pan: routes[m]!.pan,
@@ -485,8 +500,8 @@ export const sift: Sources['sift'] = async ([stack, draft, tray, limit, arrange,
 
   const trayOut = tray.trim() !== '' && tokens.indexOf(tray.trim()) >= 0 && !reading;
   const table = layoutTable({
-    width, height, committed, drafting, items: all, band, openId, arrange, offset, epoch, sizeOf: facts.sizeOf,
-    specs, stack: splitStack(stack).join('|'), draft: drafting ? tokens[committed]! : '', tray: trayOut, route: s.next,
+    width, height, committed, drafting, items: all, total, band, openId, arrange, offset, epoch, sizeOf: facts.sizeOf,
+    specs, stack: splitStack(stack).join('|'), draft: drafting ? tokens[committed]! : '', whole: s.whole, tray: trayOut, route: s.next,
     readW: reads.slice(0, committed).map(readoutWidth),
   });
 
@@ -505,10 +520,10 @@ export const sift: Sources['sift'] = async ([stack, draft, tray, limit, arrange,
       pass,
       grade: grade(pass, arriving),
       slot: m >= committed,
-      state: failed[m] ? 'error' : spec.kind === 'text' && spec.odd ? 'odd' : 'ok',
+      state: failed[m] ? 'error' : asking[m] ? 'wait' : spec.kind === 'text' && spec.odd ? 'odd' : 'ok',
       x: table.meshX[m]!,
-      readout: m < committed ? read.readout : '',
-      readLabs: m < committed ? read.readLabs : [],
+      readout: m < committed && !asking[m] ? read.readout : '',
+      readLabs: m < committed && !asking[m] ? read.readLabs : [],
       readY: table.readY[m] ?? 0,
       heldSaid: read.heldSaid,
       liftNote: read.liftNote,
@@ -563,7 +578,7 @@ export const sift: Sources['sift'] = async ([stack, draft, tray, limit, arrange,
     const open = isOpen(t);
     const swarm = t.kids.length;
     const headAt = rows.length;
-    const title = t.head.opening === '' ? t.head.name : t.head.opening;
+    const title = t.head.title === '' ? t.head.name : t.head.title;
     if (swarm === 0) { rows.push(toRow(t.head, epoch, offset, scoreOf(t.head))); continue; }
     const of = subagentsOf(t.head.id);
     const count = of === swarm ? plural(swarm, 'sub-agent') : `${swarm} of ${of} sub-agents`;
@@ -585,7 +600,7 @@ export const sift: Sources['sift'] = async ([stack, draft, tray, limit, arrange,
     if (!open) continue;
     for (const k of t.kids) {
       if (rows.length >= shown) break;
-      rows.push(toRow({ ...k, opening: k.opening || k.agentNote || k.agent }, epoch, offset, scoreOf(k), {
+      rows.push(toRow({ ...k, title: k.title || k.agent }, epoch, offset, scoreOf(k), {
         child: true,
         agent: k.agent,
         parentAt: headAt,
@@ -608,8 +623,9 @@ export const sift: Sources['sift'] = async ([stack, draft, tray, limit, arrange,
 
   const cost = kept.reduce((sum, c) => sum + (c.cost ?? 0), 0);
   return {
-    ready: true,
-    total: all.length,
+    ready: answer !== null,
+    waits: corpus === null ? 'pouring' : asking.includes(true) ? 'asking' : '',
+    total,
     kept: kept.length,
     drawn: table.drawn,
     geo: table.geo,
@@ -621,7 +637,7 @@ export const sift: Sources['sift'] = async ([stack, draft, tray, limit, arrange,
     bins: table.bins,
     decades: table.decades,
     level: level(reading, kept.length),
-    quoted: quotedMesh(tokens) !== undefined,
+    quoted: quotedMesh(tokens.filter((_, m) => !asking[m])) !== undefined,
     rows,
     more: visible - rows.length,
     threads: threads.length,

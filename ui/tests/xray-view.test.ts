@@ -85,21 +85,9 @@ test('FILES not recorded says so in the paper\'s head too (X18): no counts, no o
   expect(files.indexOf('PaperHead(name="files"')).toBeLessThan(files.indexOf('if not files.recorded'));
 });
 
-test('RELATED\'s titles (X23): a harness preamble gives way to the agent\'s task, then to nothing; never the workspace; a long one wraps, and past two lines ends with … (R5-7)', async () => {
+test('RELATED\'s titles (X23): never the workspace, which has its own column; a long one wraps, and past two lines ends with … (R5-7)', async () => {
   const { relatedTitle } = await import('../lib/related');
-  const c = (opening: string, agentNote = '', name = 'sdk') => ({ opening, agentNote, name });
-  expect(relatedTitle(c('<recommended_plugins> Here is a list of plugins that are available but not installed.'))).toBe('');
-  expect(relatedTitle(c('<environment_context> <cwd>/Users/k/Code/loops</cwd>'))).toBe('');
-  expect(relatedTitle(c('# AGENTS.md instructions for /Users/k/Code/idp-eval'))).toBe('');
-  expect(relatedTitle(c('/clear'))).toBe('');
-  expect(relatedTitle(c('/clear', 'Audit the wrapper scripts'))).toBe('Audit the wrapper scripts');
-  expect(relatedTitle(c('<teammate-message teammate_id="team-lead" summary="Clear cheap-win frictions"> You are clear', 'Clear cheap-win frictions'))).toBe('Clear cheap-win frictions');
-  expect(relatedTitle(c('<teammate-message teammate_id="team-lead"> You are clear'))).toBe('');
-  const ws = '-Users-kaygee-.subtask-anchors-config-architecture--1';
-  expect(relatedTitle(c('', '', ws))).toBe('');
-  expect(relatedTitle(c('', 'Map the config anchors', ws))).toBe('Map the config anchors');
-  expect(relatedTitle(c(ws, '', ws))).toBe('');
-  expect(relatedTitle(c('It has been a bit since I worked here, can we get reoriented?', 'x'))).toBe('It has been a bit since I worked here, can we get reoriented?');
+  expect(['', 'sdk', 'Map the config anchors'].map((title) => relatedTitle({ title, name: 'sdk' }))).toEqual(['', '', 'Map the config anchors']);
   const papers = contractBlock(xray, /^component Papers$/);
   const title = lineOf(papers, 'text r.title');
   expect(title).toContain('line-height="18px"');

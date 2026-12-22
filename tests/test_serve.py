@@ -276,6 +276,15 @@ def test_all_sieve_routes_health_static_ui_and_security_headers(
         assert client.get("/no-such-route", headers={"Accept": "application/json"}).status_code == 404
         assert client.get("/../secret.txt").status_code == 404
 
+        # A build keeps its names, so each is asked for again: 304 while the file stands, the new file when it does not
+        for path in ("/app.js", "/", "/c/s_alice1"):
+            held = {"If-None-Match": client.get(path).headers["etag"]}
+            assert (client.get(path, headers=held).status_code, client.get(path, headers=held).content) == (304, b"")
+        held = {"If-None-Match": client.get("/app.js").headers["etag"]}
+        (ui_dir / "app.js").write_text("console.log('rebuilt');", encoding="utf-8")
+        assert "rebuilt" in client.get("/app.js", headers=held).text
+        assert client.get("/no-such-route", headers={"Accept": "text/html", **held}).status_code == 404
+
         # All 13 Sieve data routes
         assert (
             len(client.get("/api/v1/conversations?visible=opening,harness&omit=token_coverage").json()["conversations"])

@@ -27,7 +27,7 @@ test('a file\'s depth strip: a tick at each turn that touched it, depth running 
 });
 
 const C = (id: string, over: Partial<Conversation> = {}): Conversation => ({
-  id, workspace: '/h/siftd', name: 'siftd', model: 'claude-sonnet-5-5', vendor: 'anthropic', harness: 'claude_code', opening: `Opening of ${id}`, ore: 'ore.clay',
+  id, workspace: '/h/siftd', name: 'siftd', model: 'claude-sonnet-5-5', vendor: 'anthropic', harness: 'claude_code', title: `Opening of ${id}`, ore: 'ore.clay',
   at: 0, turns: 1, tokens: 0, cost: 0.5, tags: [], parent: '', kin: '', agent: '', agentNote: '', ended: 0, branch: '', errors: 0, tools: {}, toolErrors: {}, toolTags: {}, usage: null, ...over,
 });
 

@@ -9,7 +9,8 @@ Serves a build's static files and the JSON API the UI uses (`/api/v1/health`,
 deterministic synthetic archive (seeded PRNG, "now" fixed at 2026-11-28T12:00:00Z).
 Unknown non-API paths fall back to `index.html`, so `/c/<id>` deep-links. HTML carries
 the same Content-Security-Policy as `siftd serve --ui` (with `'wasm-unsafe-eval'`).
-`visible=opening,harness` on the list adds those fields, as the real API will.
+`visible=opening,harness` on the list adds those fields, as the real API does; `shape=columns` answers the
+list as the page asks for it, with an `ETag` and a 304.
 
 ```sh
 bun ui/tools/standin.ts --n 20000 --dist ui/dist.next --port 8794 [--seed 7] [--no-index]
@@ -36,13 +37,20 @@ Both answer the shapes of "The wire" (`ui/target/wave2/direction.md`), from the 
 - `server-wave2.ts` (beside `server.ts`): the same routes for the journeys' five rows; `POST /__index {"on": false}`
   takes the index away. `GET /api/v1/search` takes `log=` in both and ignores it.
 
+### columns.ts: the server's column encoder, for the fakes
+
+`encodeRows(rows)` runs `src/siftd/index/columns.py` by path (any `python3`, 3.12 or later; `PYTHON` names another) and
+`answerColumns` answers it as siftd does, once a version of the rows. Both fakes and the unit tests use it, so there is
+no second encoder to keep in step.
+
 ### check-wire.ts: does a server answer the wire?
 
 ```sh
 bun ui/tools/check-wire.ts http://127.0.0.1:8794 [--sample 8]
 ```
 
-Starts nothing; calls every Wave 2 route (GET only) and checks names, types, array lengths and the invariants the
+Starts nothing; reads the list both ways and holds `shape=columns` to the rows (values too, and its 304), then calls
+every Wave 2 route (GET only) and checks names, types, array lengths and the invariants the
 wire states (`nn` is 3 a point and never kin, `x` and `y` within [-1, 1], cost null and never 0 where unpriced,
 cumulative values never falling, and so on). Shapes, not values, so it is also the check for the real backend.
 Exit 0 all held, 1 a check failed, 2 no answer.

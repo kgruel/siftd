@@ -1,4 +1,3 @@
-import { isPreamble } from '../opening';
 import type { Result } from '../../app.contract.d.ts';
 import type { Conversation } from '../corpus';
 import { HELD, type Targets } from '../field/store';
@@ -95,8 +94,6 @@ const VALUE = INNER - CARD.label - 2 * CARD.colGap - CARD.share;
 const NAME = INNER - CARD.square - 8;
 const TITLE = CARD.width - 2 * CARD.border - CARD.rowLeft - CARD.rowRight - CARD.rowGap - CARD.cost;
 
-export { isPreamble };
-
 /** The first words of `s`, whole, that fit `fits` ('' when not even the first does): never an ellipsis. */
 export function firstWords(s: string, fits: (t: string) => boolean): string {
   let out = '';
@@ -157,7 +154,7 @@ export function factsOf(a: AtlasData, corpus: readonly Conversation[]): Map<numb
     if (c.parent !== '') f.agents++;
     if (c.at > 0) { f.first = f.first === 0 ? c.at : Math.min(f.first, c.at); f.last = Math.max(f.last, c.at); }
     if (c.cost !== null && Number.isFinite(c.cost)) { f.cost += c.cost; f.priced++; }
-    const key = openingKey(c.opening);
+    const key = openingKey(c.title);
     if (key !== '') { const m = opens.get(k)!; m.set(key, (m.get(key) ?? 0) + 1); }
   }
   for (const [k, f] of facts) {
@@ -168,11 +165,10 @@ export function factsOf(a: AtlasData, corpus: readonly Conversation[]): Map<numb
   return facts;
 }
 
-/** An exemplar's title: its opening (a sub-agent's, the task its parent gave it), or its workspace when that is a
- *  harness's preamble or nothing; its first words, whole, that fit the row's one line. */
+/** An exemplar's title: its own (a sub-agent's, the task its parent gave it), or its workspace when it has none; its
+ *  first words, whole, that fit the row's one line. */
 export function exemplarTitle(c: Conversation): string {
-  const said = c.kin === 'subagent' && c.agentNote !== '' ? c.agentNote : c.opening;
-  const text = said === '' || isPreamble(said) ? c.name : said;
+  const text = (c.kin === 'subagent' && c.agentNote) || c.title || c.name;
   const fits = (t: string) => sansWidth(t, CARD.title) <= TITLE - 4;
   return firstWords(text, fits) || firstWords(c.name, fits) || c.name;
 }

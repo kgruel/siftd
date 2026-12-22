@@ -221,8 +221,30 @@ shape Hint
   mark: string
   count: number
 
+// Whether siftd has anything new (`pour`, lib/corpus.ts): the edition of the corpus the page
+// shows, the newest it has read (they count from 1), and how many conversations of that are not
+// in the shown one. `trouble`: the last ask failed and what is shown stays: "signin" when it was
+// refused for want of a token, else "silent"; "" when it was answered.
+shape Pour
+  shown: number
+  newest: number
+  fresh: number
+  trouble: string
+
+// Changes when the server has answered something a standing stack asked of it.
+shape Answered
+  landed: number
+
+shape Page
+  visibilityState: string
+  hasFocus: bool
+
 shape Sieve
+  // There has been a whole answer. Until then this is the frame: every part at its size, nothing in it.
   ready: bool
+  // What it waits for: "pouring" (the corpus), "asking" (the server's part of a mesh: the mesh
+  // that waits says so, and the rest is the last whole answer), or "".
+  waits: string
   total: number
   kept: number
   drawn: number
@@ -236,7 +258,7 @@ shape Sieve
   bins: Bin[]
   decades: Decade[]
   level: string
-  // A word mesh stands: rows keep a line for the passage that matched, before it arrives.
+  // A word mesh stands and is answered: rows keep a line for the passage that matched, before it arrives.
   quoted: bool
   rows: Row[]
   more: number

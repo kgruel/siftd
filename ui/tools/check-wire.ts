@@ -1,3 +1,5 @@
+import { decodeColumns, toConversation } from '../lib/columns';
+
 const args = process.argv.slice(2);
 const BASE = (args.find((a) => /^https?:/.test(a)) ?? 'http://127.0.0.1:8794').replace(/\/$/, '');
 const SAMPLE = Number(args[args.indexOf('--sample') + 1] || 8) || 8;
@@ -36,6 +38,14 @@ async function main() {
   const byId = new Map(rows.map((r) => [r.id, r]));
   const parentOf = (id: string) => byId.get(id)?.parent_id ?? null;
   const kin = (a: string, b: string) => parentOf(a) === b || parentOf(b) === a || (parentOf(a) !== null && parentOf(a) === parentOf(b));
+
+  // ---- the columns form
+  scope = 'shape=columns';
+  const asked = await fetch(`${BASE}/api/v1/conversations?shape=columns&n=0`), tag = asked.headers.get('etag') ?? '';
+  const inFull = (await get('/api/v1/conversations?n=0&visible=opening,harness,lineage,timing,economy')).body.conversations.map(toConversation);
+  ok(Bun.deepEquals(decodeColumns(await asked.json()), inFull), 'says what the rows say');
+  ok(tag !== '' && asked.headers.get('cache-control') === 'private, no-cache', 'is named, and asked again each time');
+  ok((await fetch(`${BASE}/api/v1/conversations?shape=columns&n=0`, { headers: { 'if-none-match': tag } })).status === 304, 'answers 304 to its own name');
 
   // ---- atlas
   scope = '/api/v1/atlas';

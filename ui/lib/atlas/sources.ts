@@ -1,5 +1,5 @@
 import type { Result, Sources } from '../../app.contract.d.ts';
-import { kinOf, loadCorpus, type Conversation } from '../corpus';
+import { corpusNow, kinOf, loadCorpus, type Conversation } from '../corpus';
 import { compact, dollars, longWhen } from '../format';
 import { ATLAS_FACT_PX, CARD, fitCard, roomOf } from '../field/card';
 import { monoWidth } from '../type';
@@ -197,7 +197,7 @@ export function namesFor(a: AtlasData, s: Survey, w: number, h: number, v: View,
 }
 
 const sheetTitleOf = (c: Conversation): string => (c.kin === 'subagent' && c.agentNote !== '' ? c.agentNote : titleOf(c));
-const titleOf = (c: Conversation): string => (c.opening !== '' ? c.opening.slice(0, 160) : c.agent !== '' ? `${c.agent} · ${c.name}` : c.name);
+const titleOf = (c: Conversation): string => (c.title !== '' ? c.title : c.agent !== '' ? `${c.agent} · ${c.name}` : c.name);
 
 const NO_CLAIM: AtlasView['claim'] = { ...NO_PAPERS, labs: [] };
 
@@ -414,14 +414,13 @@ export function sheetView(a: AtlasData, t: Targets | undefined, corpus: readonly
   };
 }
 
-let known: readonly Conversation[] | null = null;
-
 export const atlasView: Sources['atlasView'] = (args) => {
   const [fieldSeq, w, h, vx, vy, vz, claim, stack, draft, attend, ahead] = args as unknown as [number, number, number, number, number, number, string, string, string, number | undefined, number | undefined];
-  if (!known) void loadCorpus().then((all) => { known = all; });
+  const known = corpusNow();
+  if (!known) void loadCorpus().catch(() => {});
   const a = latestAtlas();
   if (a.seq > 0 && a.status !== 'building') return sheetView(a, targetsFor(fieldSeq), known, w, h, vx, vy, vz, claim, stack, draft, attend ?? -1, ahead ?? attend ?? -1);
-  return loadAtlas().then((b) => sheetView(b, targetsFor(fieldSeq), known, w, h, vx, vy, vz, claim, stack, draft, attend ?? -1, ahead ?? attend ?? -1));
+  return loadAtlas().then((b) => sheetView(b, targetsFor(fieldSeq), corpusNow(), w, h, vx, vy, vz, claim, stack, draft, attend ?? -1, ahead ?? attend ?? -1));
 };
 
 
@@ -519,7 +518,8 @@ function lensOf(args: unknown[], all: readonly Conversation[]): Lens {
 
 export const atlasLens: Sources['atlasLens'] = (args) => {
   const list = args as unknown as unknown[];
-  return known ? lensOf(list, known) : loadCorpus().then((all) => { known = all; return lensOf(list, all); });
+  const all = corpusNow();
+  return all ? lensOf(list, all) : loadCorpus().then((all) => lensOf(list, all));
 };
 
 export const atlasProbe: Sources['atlasProbe'] = () => {

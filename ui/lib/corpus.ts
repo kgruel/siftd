@@ -1,11 +1,12 @@
 import type { Result } from '../app.contract.d.ts';
-import { vendorOf } from './marks';
 import { parseMesh, passes, type MeshSpec } from './mesh';
-import { askAtlas } from './atlas/mesh';
+import { askAtlas, atlasAnswer } from './atlas/mesh';
+import { latestAtlas } from './atlas/data';
 import { cleanOpening } from './opening';
-import type { Usage } from './economy';
 import { bearerFor, mend, settled } from './auth';
+import { decodeColumns, type Columns, type Conversation } from './columns';
 
+export { baseName, oreOf, toConversation, type Conversation } from './columns';
 
 let API = '';
 
@@ -27,14 +28,15 @@ export class Refusal extends Error {
   }
 }
 
+/** `no-store` unless `init` says otherwise: only the list is worth a browser's keeping (`LIST`). */
 function request(path: string, init: RequestInit = {}, bearer: string | null = null): Request {
   return new Request(`${API}${path}`, {
+    cache: 'no-store',
     ...init,
     headers: bearer === null ? init.headers : { ...(init.headers as Record<string, string> | undefined), authorization: `Bearer ${bearer}` },
     mode: API === '' ? 'same-origin' : 'cors',
     credentials: API === '' ? 'same-origin' : 'omit',
     redirect: 'error',
-    cache: 'no-store',
   });
 }
 
@@ -84,128 +86,6 @@ export async function postJson<T>(path: string, body: unknown): Promise<T> {
 }
 
 
-export interface Conversation {
-  id: string;
-  /** The full path. */
-  workspace: string;
-  /** Its last segment. */
-  name: string;
-  model: string;
-  /** `vendorOf(model)`: a key of VENDOR_MARKS. */
-  vendor: string;
-  /** `claude_code`, `codex_cli`, …; 'unknown' from a server that predates `visible=harness`. */
-  harness: string;
-  /** The first prompt, cut to a line, without the harness's wrapping (`cleanOpening`); '' when nothing is left. */
-  opening: string;
-  ore: string;
-  at: number;
-  turns: number;
-  tokens: number;
-  cost: number | null;
-  tags: string[];
-  /** The conversation this one ran inside (`parent_id`); '' for a root or an orphan. */
-  parent: string;
-  /** 'subagent' when its links hold a subagent link, else 'fork' for a fork, resume or branch link, else ''. */
-  kin: '' | 'subagent' | 'fork';
-  /** A sub-agent's type (`Explore`, `general-purpose`); ''. */
-  agent: string;
-  /** The task its parent gave it (`agent_description`); ''. */
-  agentNote: string;
-  /** When it ended, in epoch milliseconds; `at` when the server does not say. */
-  ended: number;
-  /** The git branch it ran on; ''. */
-  branch: string;
-  /** Failed tool calls. */
-  errors: number;
-  /** Calls by tool name, failures by tool name, and calls by tag (`shell:vcs`). */
-  tools: Record<string, number>;
-  toolErrors: Record<string, number>;
-  toolTags: Record<string, number>;
-  /** What it spent, by kind of token and of dollar; null when the server sent none. */
-  usage: Usage | null;
-}
-
-export const baseName = (path: string) => path.replace(/\/+$/, '').split('/').pop() || path || 'unknown';
-
-/** Which lab a model came from decides its grain's colour. */
-export function oreOf(vendor: string): string {
-  switch (vendor) {
-    case 'anthropic': return 'ore.clay';
-    case 'openai': return 'ore.jade';
-    case 'google': return 'ore.lapis';
-    default: return 'ore.slate';
-  }
-}
-
-const counts = (value: unknown): Record<string, number> => {
-  const out: Record<string, number> = {};
-  if (value !== null && typeof value === 'object' && !Array.isArray(value)) {
-    for (const [key, n] of Object.entries(value as Record<string, unknown>)) if (typeof n === 'number') out[key] = n;
-  }
-  return out;
-};
-
-const whole = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) ? v : null);
-const dollar = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) ? v : null);
-
-function usageOf(c: any): Usage | null {
-  if (whole(c?.input_tokens) === null) return null;
-  const t5 = whole(c.cache_creation_5m_tokens), t1 = whole(c.cache_creation_1h_tokens);
-  const written = whole(c.cache_creation_tokens) ?? 0;
-  return {
-    input: whole(c.input_tokens) ?? 0,
-    cacheRead: whole(c.cache_read_tokens) ?? 0,
-    cacheWrite5m: t5 ?? 0,
-    cacheWrite1h: t1 ?? 0,
-    cacheWriteOther: Math.max(0, written - (t5 ?? 0) - (t1 ?? 0)),
-    output: whole(c.output_tokens) ?? 0,
-    reasoning: whole(c.reasoning_tokens) ?? 0,
-    cost: dollar(c.cost),
-    costUncached: dollar(c.cost_uncached_input),
-    costCacheRead: dollar(c.cost_cache_read),
-    costCacheWrite: dollar(c.cost_cache_write),
-    costOutput: dollar(c.cost_output),
-    dividend: dollar(c.cache_dividend),
-  };
-}
-
-/** One entry of `/api/v1/conversations`, as the sieve keeps it. */
-export function toConversation(c: any): Conversation {
-  const model = String(c?.model ?? 'unknown');
-  const vendor = vendorOf(model);
-  const workspace = String(c?.workspace ?? '');
-  const links: { kind?: unknown }[] = Array.isArray(c?.links) ? c.links : [];
-  const kinds = new Set(links.map((l) => String(l?.kind ?? '')));
-  const at = Date.parse(String(c?.started_at ?? '')) || 0;
-  const ended = Date.parse(String(c?.ended_at ?? ''));
-  return {
-    id: String(c?.id ?? ''),
-    workspace,
-    name: baseName(workspace),
-    model,
-    vendor,
-    harness: typeof c?.harness === 'string' && c.harness !== '' ? c.harness : 'unknown',
-    opening: cleanOpening(String(c?.opening ?? '')),
-    ore: oreOf(vendor),
-    at,
-    turns: Number(c?.prompts ?? 0) + (c?.preamble === true ? 1 : 0),
-    tokens: Number(c?.tokens ?? 0),
-    cost: typeof c?.cost === 'number' ? c.cost : null,
-    tags: Array.isArray(c?.tags) ? c.tags.map(String) : [],
-    parent: typeof c?.parent_id === 'string' ? c.parent_id : '',
-    kin: kinds.has('subagent') ? 'subagent' : kinds.has('fork') || kinds.has('resume') || kinds.has('branch') ? 'fork' : '',
-    agent: typeof c?.agent_type === 'string' ? c.agent_type : '',
-    agentNote: typeof c?.agent_description === 'string' ? c.agent_description : '',
-    ended: Number.isFinite(ended) ? ended : at,
-    branch: typeof c?.branch === 'string' ? c.branch : '',
-    errors: Number(c?.error_count ?? 0) || 0,
-    tools: counts(c?.tool_calls),
-    toolErrors: counts(c?.tool_errors),
-    toolTags: counts(c?.tool_tags),
-    usage: usageOf(c),
-  };
-}
-
 const kinned = new WeakMap<readonly Conversation[], Map<string, string[]>>();
 
 /**
@@ -236,42 +116,123 @@ export function agentParents(all: readonly Conversation[]): Set<string> {
   return out;
 }
 
-let corpus: Promise<Conversation[]> | null = null;
-let byId: Map<string, Conversation> | null = null;
+/**
+ * Every conversation, as columns. The browser keeps the answer and asks again each time (`no-cache`): when
+ * nothing was written to the index since, siftd says so in a few bytes and the kept answer stands.
+ */
+const LIST = '/api/v1/conversations?shape=columns&n=0';
 
-function keep(list: Conversation[]): Conversation[] {
-  list.sort((a, b) => b.at - a.at);
-  byId = new Map(list.map((c) => [c.id, c]));
-  return list;
+/** The list as siftd answered it once. The page shows one of these, whole, until it takes the next. */
+interface Edition {
+  /** Counts them, from 1. */
+  seq: number;
+  /** The answer's own name for itself (its ETag), '' when it gave none. */
+  tag: string;
+  /** Newest first. */
+  all: Conversation[];
+  byId: Map<string, Conversation>;
 }
 
-/** Every conversation, newest first. Kept once loaded; a failed load is not. */
-export function loadCorpus(): Promise<Conversation[]> {
-  corpus ??= getJson<{ conversations?: unknown[] }>('/api/v1/conversations?n=1000000&visible=opening,harness,lineage,timing,economy&omit=token_coverage', CORPUS_WAIT).then(
-    (body) => keep((Array.isArray(body?.conversations) ? body.conversations : []).map(toConversation)),
-    (error) => { corpus = null; throw error; },
-  );
-  return corpus;
+let shown: Edition | null = null;
+/** One read since, that waits to be taken. */
+let waiting: Edition | null = null;
+let editions = 0;
+let asking: Promise<void> | null = null;
+
+const edition = (list: Conversation[], tag: string): Edition => {
+  list.sort((a, b) => b.at - a.at);
+  return { seq: ++editions, tag, all: list, byId: new Map(list.map((c) => [c.id, c])) };
+};
+
+async function readList(): Promise<void> {
+  const response = await send(LIST, { cache: 'no-cache' }, CORPUS_WAIT);
+  if (!response.ok) throw refused(response.status, LIST);
+  const tag = response.headers.get('etag') ?? '';
+  // Known by its name: its body need not be read again.
+  const known = tag === '' ? null : [shown, waiting].find((e) => e?.tag === tag);
+  if (known) { waiting = known === waiting ? waiting : null; void response.body?.cancel(); return; }
+  waiting = edition(decodeColumns(await response.json() as Columns), tag);
+}
+
+/** Ask for the list, once however many callers want it now. */
+function askList(): Promise<void> {
+  asking ??= readList().finally(() => { asking = null; });
+  return asking;
+}
+
+/**
+ * Ask before the view does: the page's program takes longer to start than siftd to answer, so the answer is here when
+ * the first `pour` wants it. One that fails is not said: that `pour` asks again and says it.
+ */
+export function askEarly(): void { askList().catch(() => {}); }
+
+/** Show the newest edition read, if it is no later than `seq`. What was searched in the one before is asked again. */
+export function takeEdition(seq: number): void {
+  if (waiting === null || waiting.seq > seq) return;
+  if (shown !== null) forgetSearches();
+  shown = waiting;
+  waiting = null;
+}
+
+/** The conversations the page shows, newest first, or null before the first answer. */
+export const corpusNow = (): Conversation[] | null => shown?.all ?? null;
+
+/** The same, once there are any. The first answer is asked for once; a failed ask is not kept. */
+export async function loadCorpus(): Promise<Conversation[]> {
+  if (shown === null) {
+    await askList();
+    takeEdition(Infinity);
+  }
+  return shown!.all;
+}
+
+/**
+ * Ask whether there is anything new. The first answer is shown at once; a later one waits, and is counted, until the
+ * view takes it (`takeEdition`), because only the view knows whose hand is on the list. Once something is shown, a
+ * failed ask says so in `trouble` and changes nothing else.
+ */
+export async function pourNews(): Promise<Result<'pour'>> {
+  let trouble = '';
+  try { await askList(); } catch (error) {
+    if (shown === null) throw error;
+    trouble = error instanceof Refusal && error.reason !== '' ? error.reason : 'silent';
+  }
+  if (shown === null) takeEdition(Infinity);
+  const old = shown!.byId;
+  return {
+    shown: shown!.seq,
+    newest: (waiting ?? shown!).seq,
+    fresh: waiting === null ? 0 : waiting.all.reduce((n, c) => n + (old.has(c.id) ? 0 : 1), 0),
+    trouble,
+  };
 }
 
 /** For tests: answer from these instead of the network (null forgets them). Either way every kept search is forgotten. */
 export function seedCorpus(conversations: readonly Conversation[] | null): void {
-  matches.clear();
-  quoted.clear();
-  nearby.clear();
-  byId = null;
-  corpus = conversations === null ? null : Promise.resolve(keep([...conversations]));
+  forgetSearches();
+  waiting = null;
+  whole = null;
+  shown = conversations === null ? null : edition([...conversations], '');
 }
 
 export async function findConversation(id: string): Promise<Conversation | undefined> {
   await loadCorpus();
-  return byId?.get(id);
+  return shown?.byId.get(id);
 }
 
 /** After a tag write, so the next sift sees it. Nothing to do before the corpus has loaded. */
 export function setTags(id: string, tags: string[]): void {
-  const c = byId?.get(id);
+  const c = shown?.byId.get(id);
   if (c) c.tags = [...tags];
+}
+
+/** What was found in one edition says nothing of the next. */
+function forgetSearches(): void {
+  matches.clear();
+  quoted.clear();
+  nearby.clear();
+  answers.clear();
+  sought++;
 }
 
 
@@ -392,6 +353,45 @@ export function quoting(text: string): Promise<Quote[]> {
 export const splitStack = (stack: string): string[] =>
   stack === '' ? [] : stack.split('|').map((t) => t.trim()).filter((t) => t !== '');
 
+/** What the server said to one mesh. */
+interface Answered { found: Set<string> | null; failed: boolean; near: Near | null; resurveyed?: boolean }
+const ANSWERED: Answered = { found: null, failed: false, near: null };
+const FAILED: Answered = { found: null, failed: true, near: null };
+
+/** Each answer, by what was asked. It is here or it is not, so a sift never waits for one. */
+const answers = new Map<string, Answered>();
+/** Counts the edition the searches are of, and the answers that have come. */
+let sought = 0, landed = 0;
+
+/** What a mesh needs of the server, and its name; null when the page can answer it alone. */
+function questionOf(spec: MeshSpec, token: string, committed: boolean): { key: string; ask: () => Promise<Answered> } | null {
+  if (spec.kind === 'atlas') return { key: `atlas ${token}`, ask: async () => ({ ...ANSWERED, ...await askAtlas(spec.token) }) };
+  if (spec.kind === 'near' && committed) return { key: `near ${spec.value}`, ask: async () => { const near = await nearTo(spec.value); return { found: new Set(near.ids), failed: false, near }; } };
+  if (spec.kind === 'text' && ftsQuery(spec.value) !== '') return { key: `text ${ftsQuery(spec.value)}`, ask: async () => ({ ...ANSWERED, found: await matching(spec.value) }) };
+  return null;
+}
+
+const tokensOf = (stack: string, draft: string): { tokens: string[]; committed: number; specs: MeshSpec[] } => {
+  const stood = splitStack(stack), typed = draft.trim();
+  const tokens = typed === '' ? stood : [...stood, typed];
+  return { tokens, committed: stood.length, specs: tokens.map(parseMesh) };
+};
+
+/**
+ * Ask the server what this stack needs of it and does not have; one that failed is asked again. Resolves when all of
+ * it is here, to a number that changes when any of it came. It never rejects: a search that failed is an answer.
+ */
+export async function answerStack(stack: string, draft: string): Promise<number> {
+  const { tokens, committed, specs } = tokensOf(stack, draft), of = sought;
+  const open = specs.flatMap((spec, m) => questionOf(spec, tokens[m]!, m < committed) ?? []).filter((q) => answers.get(q.key)?.failed ?? true);
+  if (open.length === 0) return landed;
+  await Promise.all(open.map(async (q) => {
+    const answer = await q.ask().catch(() => FAILED);
+    if (of === sought) answers.set(q.key, answer);
+  }));
+  return ++landed;
+}
+
 export interface Sifted {
   all: Conversation[];
   /** The committed tokens, then the trimmed draft when there is one. */
@@ -410,36 +410,55 @@ export interface Sifted {
   held: number[];
   /** Per mesh: its text search failed (it then passes everything). */
   failed: boolean[];
+  /** Per mesh: the server has not answered it yet. It then lets through what the last whole answer kept. */
+  asking: boolean[];
   /** Per mesh: a committed `~` mesh's answer (rank, scores, whether the server fell back to words); null for any other. */
   near: (Near | null)[];
   /** What passes them all, newest first. */
   kept: Conversation[];
+  /** The last whole answer: this one, or while a mesh waits the one before, whose catch stands meanwhile. */
+  whole: Whole;
 }
 
-export async function sifted(stack: string, draft: string, epoch: number, offset: number): Promise<Sifted> {
-  const all = await loadCorpus();
-  const committed = splitStack(stack);
-  const typed = draft.trim();
-  const tokens = typed === '' ? committed : [...committed, typed];
-  const specs = tokens.map(parseMesh);
+/** An answer with no mesh waiting: what was asked, as it is told to the field (lib/field/sim.ts `triggerOf`), and what it kept. */
+interface Whole { stack: string; draft: string; kept: readonly Conversation[] }
+let whole: Whole | null = null;
 
+const NOTHING: Conversation[] = [];
+
+/** The answer before there is one: every mesh stands and waits, and nothing has come. */
+export function unsifted(stack: string, draft: string): Sifted {
+  const t = tokensOf(stack, draft);
+  return { ...t, whole: { stack: '', draft: '', kept: NOTHING }, all: NOTHING, band: [], next: [], held: t.specs.map(() => 0), failed: t.specs.map(() => false), asking: t.specs.map(() => true), near: t.specs.map(() => null), kept: [] };
+}
+
+/** The whole answer: every mesh that asks the server is waited for. */
+export async function sifted(stack: string, draft: string, epoch: number, offset: number): Promise<Sifted> {
+  await loadCorpus();
+  await answerStack(stack, draft);
+  return siftedNow(stack, draft, epoch, offset)!;
+}
+
+/** The answer that can be given now, or null before there has been a whole one. A mesh still waiting for the server holds back only what the last whole answer did not keep, so nothing on screen goes away for a question. */
+export function siftedNow(stack: string, draft: string, epoch: number, offset: number): Sifted | null {
+  const all = corpusNow();
+  if (all === null) return null;
+  const { tokens, committed, specs } = tokensOf(stack, draft);
   const parents = specs.some((spec) => spec.kind === 'has' && spec.value === 'agents') ? agentParents(all) : null;
-  const asked = await Promise.all(specs.map(async (spec, m): Promise<{ found: Set<string> | null; failed: boolean; near: Near | null }> => {
-    if (spec.kind === 'has') return { found: spec.value === 'agents' ? parents : null, failed: false, near: null };
-    if (spec.kind === 'atlas') {
-      const a = await askAtlas(spec.token);
-      spec.resurveyed = a.resurveyed;
-      return { found: a.found, failed: a.failed, near: null };
-    }
-    if (spec.kind === 'near' && m < committed.length) {
-      try { const near = await nearTo(spec.value); return { found: new Set(near.ids), failed: false, near }; } catch { return { found: null, failed: true, near: null }; }
-    }
-    if (spec.kind !== 'text' || ftsQuery(spec.value) === '') return { found: null, failed: false, near: null };
-    try { return { found: await matching(spec.value), failed: false, near: null }; } catch { return { found: null, failed: true, near: null }; }
-  }));
-  const found = asked.map((a) => a.found);
-  const failed = asked.map((a) => a.failed);
-  const near = asked.map((a) => a.near);
+  const given = specs.map((spec, m): Answered | null => {
+    if (spec.kind === 'has') return { ...ANSWERED, found: spec.value === 'agents' ? parents : null };
+    const question = questionOf(spec, tokens[m]!, m < committed);
+    if (question === null) return ANSWERED;
+    if (spec.kind !== 'atlas') return answers.get(question.key) ?? null;
+    // A sheet that is here answers at once: a claim is drawn with the hand on it.
+    const sheet = latestAtlas(), answer = sheet.status === 'ready' ? { ...ANSWERED, ...atlasAnswer(spec.token, sheet) } : answers.get(question.key) ?? null;
+    spec.resurveyed = answer?.resurveyed ?? false;
+    return answer;
+  });
+  const asking = given.map((a) => a === null), waits = asking.includes(true);
+  if (waits && whole === null) return null;
+  const last = waits ? new Set(whole!.kept.map((c) => c.id)) : null;
+  const lets = (m: number, c: Conversation) => { const a = given[m]!; return a === null ? last!.has(c.id) : passes(specs[m]!, c, epoch, offset, a.found); };
 
   const band: number[] = new Array(all.length);
   const next: number[] = new Array(all.length);
@@ -447,17 +466,14 @@ export async function sifted(stack: string, draft: string, epoch: number, offset
   const kept: Conversation[] = [];
   for (let i = 0; i < all.length; i++) {
     const c = all[i]!;
-    let stop = specs.length;
-    for (let m = 0; m < specs.length; m++) {
-      if (!passes(specs[m]!, c, epoch, offset, found[m]!)) { stop = m; break; }
-    }
+    let stop = 0;
+    while (stop < specs.length && lets(stop, c)) stop++;
     band[i] = stop;
-    let then = specs.length;
-    for (let m = stop + 1; m < specs.length; m++) {
-      if (!passes(specs[m]!, c, epoch, offset, found[m]!)) { then = m; break; }
-    }
-    next[i] = then;
+    let then = stop + 1;
+    while (then < specs.length && lets(then, c)) then++;
+    next[i] = Math.min(then, specs.length);
     if (stop === specs.length) kept.push(c); else held[stop]!++;
   }
-  return { all, tokens, committed: committed.length, specs, band, next, held, failed, near, kept };
+  if (!waits) whole = { stack: tokens.slice(0, committed).join('|'), draft: tokens[committed] ?? '', kept };
+  return { whole: whole!, all, tokens, committed, specs, band, next, held, failed: given.map((a) => a?.failed ?? false), asking, near: given.map((a) => a?.near ?? null), kept };
 }

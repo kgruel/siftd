@@ -1,7 +1,6 @@
 import type { Result, Sources } from '../app.contract.d.ts';
 import { findConversation, getJson, type Conversation } from './corpus';
 import { shortWhen } from './format';
-import { isPreamble } from './opening';
 import { harnessKey } from './table';
 import { loadAtlas } from './atlas/data';
 
@@ -47,13 +46,9 @@ export const related: Sources['related'] = async ([id, offset, epoch]) => {
   return { status: answer.status, related: rows, x: x!, y: y!, wsW: workspaceW(rows.map((r) => r.workspace)) };
 };
 
-/** A RELATED row's title (X23): what the person asked, unless the opening is a harness's preamble (lib/opening.ts, one
- *  list for the whole app); then the task its parent gave an agent; then nothing. Never the workspace, which stands in
- *  its own column beside it. */
-export function relatedTitle(c: Pick<Conversation, 'opening' | 'agentNote' | 'name'>): string {
-  const said = c.opening !== '' && !isPreamble(c.opening) ? c.opening : c.agentNote.trim();
-  return said === c.name ? '' : said;
-}
+/** A RELATED row's title (X23): the conversation's own, or nothing. Never the workspace, which stands in its own column
+ *  beside it. */
+export const relatedTitle = (c: Pick<Conversation, 'title' | 'name'>): string => (c.title === c.name ? '' : c.title);
 
 /** RELATED's workspace column (X13): as wide as the longest workspace shown, in Martian Mono 11 (parts.contract
  *  `monoW`: 0.65 em a letter, whole px) and a pixel for rounding, so none is cut; 0 with no rows. */

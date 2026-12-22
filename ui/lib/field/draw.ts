@@ -1399,7 +1399,7 @@ function fades(t: Targets, all = false): Float32Array {
   const one = (i: number) => {
     let v = 1;
     if (S.f[i]! & MERGED) v = Math.min(1, Math.hypot(S.x[i]! - S.tx[i]!, S.y[i]! - S.ty[i]!) / DISSOLVE);
-    if (prev && prev !== t && i < prev.n && prev.f[i]! & MERGED) v *= Math.min(1, Math.hypot(S.x[i]! - prev.x[i]!, S.y[i]! - prev.y[i]!) / DISSOLVE);
+    if (prev && prev !== t && prev.ids === t.ids && prev.f[i]! & MERGED) v *= Math.min(1, Math.hypot(S.x[i]! - prev.x[i]!, S.y[i]! - prev.y[i]!) / DISSOLVE);
     fade[i] = v;
   };
   if (all) for (let i = 0; i < t.n; i++) { if (S.isAwake[i]) one(i); else fade[i] = S.f[i]! & MERGED ? 0 : 1; }

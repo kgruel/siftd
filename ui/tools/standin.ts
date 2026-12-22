@@ -1,6 +1,7 @@
 import { existsSync, statSync } from 'node:fs';
 import { join, normalize, resolve, sep } from 'node:path';
 import { atlasHandlers } from './standin-atlas.ts';
+import { EVERY_VISIBLE, answerColumns } from './columns.ts';
 import { applyTagTo, detailBody, eventBody, filesBodyOf, planOf, type DConv, type DCtx } from './standin-detail.ts';
 
 const args = process.argv.slice(2);
@@ -286,7 +287,7 @@ function summary(c: Conv, visible: Set<string>) {
     tokens: c.tokens, cost: c.cost, tags: c.tags,
   };
   if (visible.has('harness')) s.harness = c.harness;
-  if (visible.has('opening')) { if (c.opening) s.opening = c.opening; else s.preamble = true; }
+  if (visible.has('opening')) { if (c.opening) s.opening = c.opening; else s.preamble = true; s.title = c.opening || c.agent_description || ''; }
   if (visible.has('lineage') && c.parent) {
     s.parent_id = c.parent.id;
     s.links = [{ kind: 'subagent', parent_id: c.parent.id }];
@@ -407,13 +408,18 @@ function tagsWithActivity(visible: boolean): Response {
   }) });
 }
 
-function api(url: URL): Response {
+/** Counts the tag writes: the corpus changes no other way. */
+let writes = 0;
+
+function api(url: URL, req: Request): Response {
   const p = url.pathname, q = url.searchParams;
   if (p === '/api/v1/health') return json({ status: 'ok' });
   if (p === '/api/v1/conversations') {
     const n = Math.max(0, Math.floor(Number(q.get('n') ?? '20')) || 0);
     const visible = new Set((q.get('visible') ?? '').split(',').map((s) => s.trim()).filter(Boolean));
-    return json({ conversations: matching(q.get('search') ?? '').slice(0, n === 0 ? undefined : n).map((c) => summary(c, visible)) });
+    const found = matching(q.get('search') ?? '').slice(0, n === 0 ? undefined : n);
+    if (q.get('shape') === 'columns') return answerColumns(req, `${N}-${SEED}-${writes}-${Bun.hash(url.search).toString(36)}`, () => found.map((c) => summary(c, new Set(EVERY_VISIBLE))));
+    return json({ conversations: found.map((c) => summary(c, visible)) });
   }
   const one = /^\/api\/v1\/conversations\/([^/]+)$/.exec(p);
   if (one) {
@@ -517,10 +523,11 @@ Bun.serve({
     const url = new URL(req.url);
     if (url.pathname === '/api/v1/tag') {
       if (req.method !== 'POST') return json({ error: 'method not allowed' }, 405);
+      writes++;
       const d = applyTagTo(await req.json().catch(() => undefined), (id) => BY_ID.get(id));
       return json(d.body, d.status);
     }
-    if (url.pathname.startsWith('/api/')) return api(url);
+    if (url.pathname.startsWith('/api/')) return api(url, req);
     return serveStatic(url.pathname);
   },
 });

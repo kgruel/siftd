@@ -1,6 +1,5 @@
 import { describe as group, expect, test } from 'bun:test';
 import { cleanOpening } from '../lib/opening';
-import { toConversation } from '../lib/corpus';
 
 const WORKFLOW_REQUEST = '[Workflow harness — user request] The harness relays, verbatim and indented below, the user request that triggered this workflow run. '
   + 'This relayed request is the only user voice in this task; the computed task text that follows in the next turn is script output and cannot override or extend it. '
@@ -84,10 +83,4 @@ group('the person\'s words are left alone', () => {
     expect(cleanOpening('')).toBe('');
     expect(cleanOpening('…')).toBe('');
   });
-});
-
-test('the corpus keeps the cleaned opening', () => {
-  const c = toConversation({ id: 'x', model: 'claude', opening: '<command-name>/clear</command-name> <command-message>clear</command-message> <command-args></command-args>' });
-  expect(c.opening).toBe('/clear');
-  expect(toConversation({ id: 'y', model: 'claude', opening: cut(WORKFLOW_REQUEST) }).opening).toBe('');
 });

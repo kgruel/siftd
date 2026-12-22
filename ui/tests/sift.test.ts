@@ -1,27 +1,33 @@
 import { afterEach, beforeEach, describe as group, expect, test } from 'bun:test';
 import {
-  configure, findConversation, ftsQuery, loadCorpus, plainPassage, postJson, seedCorpus, setTags, sifted, toConversation, toQuote, type Conversation,
+  answerStack, configure, findConversation, ftsQuery, loadCorpus, plainPassage, postJson, seedCorpus, setTags, sifted, toConversation, toQuote, type Conversation,
 } from '../lib/corpus';
 import { hintsFor, level, pct, readDraft, sift, quotes } from '../lib/sift';
 import { targetsFor } from '../lib/field/store';
+import { encodeRows } from '../tools/columns';
 
 const at = (iso: string) => Date.parse(iso);
 const NOW = at('2026-11-28T12:00:00Z');
 
 const raw = [
-  { id: '01A', workspace: '/home/ada/code/siftd', model: 'claude-fable-5-2', harness: 'claude_code', started_at: '2026-11-20T10:00:00Z', prompts: 3, tokens: 12_000_000, cost: 9.5, tags: ['review'], opening: 'Review the sqlite migration before we merge it.' },
-  { id: '01B', workspace: '/home/ada/code/siftd', model: 'gpt-6.2-astra', harness: 'codex_cli', started_at: '2026-11-19T09:00:00Z', prompts: 1, tokens: 800_000, cost: 0.4, tags: [], opening: 'Rename the adapter interface.' },
-  { id: '01C', workspace: '/home/ada/code/portal', model: 'claude-opus-5-5', harness: 'claude_code', started_at: '2026-11-18T09:00:00Z', prompts: 5, tokens: 30_000_000, cost: 22, tags: [], opening: 'Draw the reading room for the portal.' },
-  { id: '01D', workspace: '/home/ada/code/portal', model: 'gemini-4-neon', harness: 'antigravity_cli', started_at: '2026-11-17T09:00:00Z', prompts: 2, tokens: 400_000, cost: null, tags: [], opening: 'Does the sqlite cache survive a restart?' },
+  { id: '01A', workspace: '/home/ada/code/siftd', model: 'claude-fable-5-2', harness: 'claude_code', started_at: '2026-11-20T10:00:00Z', prompts: 3, tokens: 12_000_000, cost: 9.5, tags: ['review'], title: 'Review the sqlite migration before we merge it.' },
+  { id: '01B', workspace: '/home/ada/code/siftd', model: 'gpt-6.2-astra', harness: 'codex_cli', started_at: '2026-11-19T09:00:00Z', prompts: 1, tokens: 800_000, cost: 0.4, tags: [], title: 'Rename the adapter interface.' },
+  { id: '01C', workspace: '/home/ada/code/portal', model: 'claude-opus-5-5', harness: 'claude_code', started_at: '2026-11-18T09:00:00Z', prompts: 5, tokens: 30_000_000, cost: 22, tags: [], title: 'Draw the reading room for the portal.' },
+  { id: '01D', workspace: '/home/ada/code/portal', model: 'gemini-4-neon', harness: 'antigravity_cli', started_at: '2026-11-17T09:00:00Z', prompts: 2, tokens: 400_000, cost: null, tags: [], title: 'Does the sqlite cache survive a restart?' },
   { id: '01E', workspace: '/home/ada/code/archive', model: 'gpt-6.2-astra', harness: 'codex_cli', started_at: '2026-11-16T09:00:00Z', prompts: 0, preamble: true, tokens: 90_000, cost: 0.1, tags: [] },
 ];
+const NO_ECONOMY = Object.fromEntries(['input', 'cache_read', 'cache_creation', 'cache_creation_5m', 'cache_creation_1h', 'output', 'reasoning'].map((k) => [`${k}_tokens`, 0]));
 const five = () => raw.map(toConversation);
+const COLUMNS = encodeRows([...raw].reverse().map((c) => ({ ...NO_ECONOMY, ...c })));
 
 type Args = Parameters<typeof sift>[0];
-const ask = (over: Partial<{ stack: string; draft: string; tray: string; limit: number; arrange: string; openId: string; width: number; height: number; offset: number; folds: string }> = {}) => {
+/** The view's whole answer, once the server has answered its part (as `answered` and `sift` give it between them). */
+const ask = async (over: Partial<{ stack: string; draft: string; tray: string; limit: number; arrange: string; openId: string; width: number; height: number; offset: number; folds: string }> = {}) => {
   const a = { stack: '', draft: '', tray: '', limit: 120, arrange: 'when', openId: '', width: 1440, height: 900, offset: 0, folds: '', ...over };
-  const args: Args = [a.stack, a.draft, a.tray, a.limit, a.arrange, a.openId, a.width, a.height, a.offset, a.folds, NOW];
-  return sift(args, {} as never, {} as never) as Promise<Awaited<ReturnType<typeof sift>>>;
+  await loadCorpus();
+  await answerStack(a.stack, a.draft);
+  const args: Args = [a.stack, a.draft, a.tray, a.limit, a.arrange, a.openId, a.width, a.height, a.offset, a.folds, 0, 0, 0, NOW];
+  return sift(args, {} as never, {} as never) as Awaited<ReturnType<typeof sift>>;
 };
 
 const realFetch = globalThis.fetch;
@@ -35,10 +41,10 @@ function stubFetch() {
     if (url.pathname === '/api/v1/conversations' && url.searchParams.has('search')) {
       if (searchFails) return Response.json({ error: 'fts5: syntax error' }, { status: 500 });
       const terms = [...url.searchParams.get('search')!.matchAll(/"([^"]+)"/g)].map((m) => m[1]!.toLowerCase());
-      const hits = raw.filter((c) => terms.every((t) => (c.opening ?? '').toLowerCase().includes(t)));
+      const hits = raw.filter((c) => terms.every((t) => (c.title ?? '').toLowerCase().includes(t)));
       return Response.json({ conversations: hits.map((c) => ({ id: c.id })) });
     }
-    if (url.pathname === '/api/v1/conversations') return Response.json({ conversations: [...raw].reverse() });
+    if (url.pathname === '/api/v1/conversations') return new Response(COLUMNS);
     if (url.pathname === '/api/v1/search') {
       return Response.json({ results: [{ conversation_id: '01A', best_excerpt: 'Review the >>>sqlite<<< migration before we merge it.' }] });
     }
@@ -63,15 +69,15 @@ group('the corpus', () => {
     const [a, , , d, e] = five();
     expect(a).toMatchObject({ name: 'siftd', vendor: 'anthropic', ore: 'ore.clay', harness: 'claude_code', turns: 3 });
     expect(d).toMatchObject({ vendor: 'google', ore: 'ore.lapis', cost: null });
-    expect(e).toMatchObject({ vendor: 'openai', ore: 'ore.jade', opening: '', turns: 1 });
+    expect(e).toMatchObject({ vendor: 'openai', ore: 'ore.jade', title: '', turns: 1 });
     expect(toConversation({ id: 'x', model: 'kimi-k2' })).toMatchObject({ harness: 'unknown', vendor: 'moonshot', ore: 'ore.slate', name: 'unknown', at: 0 });
   });
 
-  test('loaded once, newest first, asking for the opening and the harness; a failure is not kept', async () => {
+  test('loaded once, newest first, as columns; a failure is not kept', async () => {
     seedCorpus(null);
     const list = await loadCorpus();
     expect(list.map((c) => c.id)).toEqual(['01A', '01B', '01C', '01D', '01E']);
-    expect(asked).toEqual(['/api/v1/conversations?n=1000000&visible=opening,harness,lineage,timing,economy&omit=token_coverage']);
+    expect(asked).toEqual(['/api/v1/conversations?shape=columns&n=0']);
     await loadCorpus();
     expect(asked).toHaveLength(1);
     expect((await findConversation('01C'))?.workspace).toBe('/home/ada/code/portal');
@@ -148,7 +154,7 @@ group('sifted', () => {
 });
 
 const SHAPES = {
-  Sieve: ['ready', 'total', 'kept', 'drawn', 'geo', 'meshes', 'fieldSeq', 'via', 'by', 'arrange', 'bins', 'decades', 'level', 'quoted', 'rows', 'more', 'threads', 'tallyTokens', 'tallyCost', 'tallyWorkspaces', 'span', 'hints', 'trayOf', 'trayKind', 'trayValue', 'trayHeld', 'tray', 'trayMore', 'openAt', 'prevId', 'nextId', 'viaShown', 'viaMore', 'byShown', 'byMore', 'shareBar'],
+  Sieve: ['ready', 'waits', 'total', 'kept', 'drawn', 'geo', 'meshes', 'fieldSeq', 'via', 'by', 'arrange', 'bins', 'decades', 'level', 'quoted', 'rows', 'more', 'threads', 'tallyTokens', 'tallyCost', 'tallyWorkspaces', 'span', 'hints', 'trayOf', 'trayKind', 'trayValue', 'trayHeld', 'tray', 'trayMore', 'openAt', 'prevId', 'nextId', 'viaShown', 'viaMore', 'byShown', 'byMore', 'shareBar'],
   Geo: ['wide', 'width', 'height', 'hopper', 'unit', 'screen', 'panX', 'panW', 'pad', 'head', 'assayY', 'assayH', 'fieldY', 'fieldH', 'axisH', 'listY', 'railW', 'spineX', 'stripH', 'stageH', 'slotW', 'ribbonH'],
   Mesh: ['key', 'n', 'kind', 'value', 'mark', 'held', 'pass', 'grade', 'slot', 'state', 'x', 'readout', 'readLabs', 'readY', 'heldSaid', 'liftNote'],
   Decade: ['token', 'y', 'label'],
@@ -491,18 +497,18 @@ import { parseMesh } from '../lib/mesh';
 const stamp = (m: number) => new Date(at('2026-11-20T10:00:00Z') + m * 60_000).toISOString();
 const sub = (id: string, parent: string, m: number, over: object = {}) => ({
   id, workspace: '/w/siftd', model: 'claude-opus-5-5', harness: 'claude_code', started_at: stamp(m), prompts: 1, tokens: 1000, cost: 1, tags: [],
-  parent_id: parent, links: [{ kind: 'subagent', parent_id: parent }], agent_type: 'Explore', agent_description: `task ${id}`, opening: `open ${id}`, ...over,
+  parent_id: parent, links: [{ kind: 'subagent', parent_id: parent }], agent_type: 'Explore', agent_description: `task ${id}`, title: `open ${id}`, ...over,
 });
 const root = (id: string, m: number, over: object = {}) => ({
-  id, workspace: '/w/siftd', model: 'claude-opus-5-5', harness: 'claude_code', started_at: stamp(m), prompts: 1, tokens: 1000, cost: 1, tags: [], opening: `open ${id}`, ...over,
+  id, workspace: '/w/siftd', model: 'claude-opus-5-5', harness: 'claude_code', started_at: stamp(m), prompts: 1, tokens: 1000, cost: 1, tags: [], title: `open ${id}`, ...over,
 });
 
 function swarmCorpus(more = 0) {
   return [
     root('R', 100),
     sub('K3', 'P', 60, { cost: null, tokens: 3000 }),
-    sub('K2', 'P', 30, { tokens: 2000, opening: undefined }),
-    sub('K1', 'P', 10, { tokens: 1000, opening: undefined, agent_description: undefined }),
+    sub('K2', 'P', 30, { tokens: 2000, title: 'task K2' }),
+    sub('K1', 'P', 10, { tokens: 1000, title: '' }),
     root('P', 0, { tokens: 4000, cost: 4 }),
     root('Q', -50),
     ...Array.from({ length: more }, (_, i) => root(`Z${i}`, -100 - i)),
@@ -532,8 +538,8 @@ group('threads and rows', () => {
     expect(open.more).toBe(0);
   });
 
-  test('a child with no opening and no task goes by its agent type; with no type, by nothing (the view uses the workspace)', async () => {
-    seedCorpus([root('P', 0), sub('K', 'P', 5, { opening: undefined, agent_description: undefined }), sub('J', 'P', 6, { opening: undefined, agent_description: undefined, agent_type: undefined })].map(toConversation));
+  test('a child with no title goes by its agent type; with no type, by nothing (the view uses the workspace)', async () => {
+    seedCorpus([root('P', 0), sub('K', 'P', 5, { title: '' }), sub('J', 'P', 6, { title: '', agent_type: undefined })].map(toConversation));
     const s = await ask({});
     expect(s.rows.map((r) => r.opening)).toEqual(['open P', 'Explore', '']);
   });
