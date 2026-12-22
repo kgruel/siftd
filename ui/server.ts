@@ -297,7 +297,8 @@ const released = () => new Promise<void>((go) => { HELD.push(go); });
 
 const W2 = wave2({ all: () => [...CORPUS, ...EXTRA], find: (id) => find(id) ?? EXTRA.find((x) => x.id === id), turnsOf, stamp, send });
 
-Bun.serve({ hostname: '127.0.0.1', port: PORT, routes: {
+// An answer held back (`/__fault`) stays held: Bun drops one after 10 s by default, less than a journey takes on a busy machine.
+Bun.serve({ hostname: '127.0.0.1', port: PORT, idleTimeout: 255, routes: {
   ...W2.routes,
   ...liveRoutes(send),
   '/api/v1/health': () => send({ status: 'ok' }),
