@@ -22,6 +22,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A Markdown table in a reply is laid as a table in the web UI, with its cells' code and emphasis, where it was drawn as the lines it is written in. A wide one scrolls sideways by itself. A searched word is marked in it, and a row copied from it is one line with tabs.
 - `FILES`, `RELATED` and `SWARM` in the web UI show the paper they name at once, wherever the others stand, and `FILES` lists written and edited files before those only read.
 - Under 900 px the web UI's reader has `FILES`, `RELATED` and `SWARM` in its head; the log itself stays with a wide window.
+- The web UI's reader knows the turn on screen. When a scroll comes to rest, the head, the core's line, the X-Ray's cursor, `j`, `k` and `REF` go by it, and the address keeps it (`&t=19`): a reload, a shared link or Back comes to that turn, with or without a word standing.
+- In the web UI's reader a folded line opens itself and shuts again, and the keys above still open all of a kind. `r` copies `RESUME` and `c` copies `REF`.
 - The web UI in `ui/` answers who touched a file. `file:corpus.ts` keeps the conversations that read, edited or wrote a file whose path ends in that (whole path segments, a trailing `/` for a folder, `*` for part of the last name), and `wrote:corpus.ts` those that changed it. Files are offered as you type, each row says what was done (`edited 3×, read 5×`), and a conversation opens at the first call that changed the file. A file named in the X-Ray's `FILES` paper or in an open tool call is a key that keeps everyone who touched it. A file mesh's tray says how many of the conversations it holds worked on files that were not recorded.
 - `siftd mcp` exposes local search, conversation listing, and conversation or event detail over stdio. Install the optional SDK with `siftd install mcp`.
 - `siftd install embed-local` installs the local CPU ONNX embedding runtime (`fastembed`) and pre-warms `BAAI/bge-small-en-v1.5` into `~/.cache/siftd/fastembed`; `embed.model_path` supports pre-staged offline weights.
@@ -81,6 +83,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The web UI no longer counts a call without an answer as a failed one. It says `RUNNING` in a session that runs and `NO ANSWER` in one that has ended, and `FAILED` counts what the server's `error_count` counts.
+- In the web UI, Return in the field with a conversation open gives the keys back to it, so `n` steps to the matches at once; the ribbon has no scroll bar at its end; and typing a second mesh sounds no landing.
 - `siftd peek` reads an Aider session's times with the offset that was in force when it was written, as capture does. A session from the other half of the year was an hour off.
 - `FastEmbedBackend` now persists cached weights in `~/.cache/siftd/fastembed` instead of `/tmp/fastembed_cache`, honors `embed.model`, dispatches `query_embed()` and `passage_embed()` so asymmetric local models select their retrieval tasks, resolves model dimensions without eager ONNX loads during `doctor`/status checks, and silences `fastembed`'s `loguru` stderr output so live progress bars don't tear.
 - Enforced `embed.api_key` on cloud embedding presets, exempted loopback URLs (`localhost`, `127.0.0.1`, `::1`) from remote egress notices, and re-disclosed egress on provider switches and `siftd embed --rebuild`.
