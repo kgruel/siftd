@@ -36,6 +36,16 @@
       ]
     }
   },
+  "data": [
+    "moment",
+    "seek",
+    "words"
+  ],
+  "hatches": {
+    "words": [
+      "web"
+    ]
+  },
   "deploy": {
     "store": {
       "web": "0"

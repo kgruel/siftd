@@ -364,7 +364,7 @@ component AssayBody
                 text "the heaviest six" class=Stamp color="ink.soft"
                 column gap=4 role="list" aria-label="The heaviest six"
                   for r, i in assay.heaviest key=r.id
-                    RowLine(r=r, i=(2000 + i), level="rows", selected=false, hot=false, current=false, href=(path("conv", r.id) + query), quote=Quote(id="", before="", hit="", after=""), quoted=false, wide=wide, room=(wide ? 2 : 0), over=idle, aim=idle(false))
+                    RowLine(r=r, i=(2000 + i), level="rows", selected=false, hot=false, current=false, href=(path("conv", r.id) + query), quote=Quote(id="", before="", hit="", after=""), wide=wide, room=(wide ? 2 : 0), over=idle, aim=idle(false))
               column gap=6
                 Disclose(label=`notes (${assay.footnotes.length})`, open=notesOpen, press=toggleNotes, id="notes-toggle", controls="notes")
                 if notesOpen

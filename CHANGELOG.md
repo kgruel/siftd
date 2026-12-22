@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- The web UI in `ui/` goes from a word to where it was said. Every row under a word or a meaning shows the passage it was kept for; the list reads `BEST` or `NEWEST` first, and the address keeps the choice. A conversation opened from there opens at that passage with the words marked, a tick beside each match on its core, and `n` and `N` to step through them, tool calls and thinking included. `RESUME` and `REF` copy the commands that reopen the session and show it to an agent. A finished word is matched in its own forms only: `lease` no longer keeps every conversation that says `least`.
 - `siftd mcp` exposes local search, conversation listing, and conversation or event detail over stdio. Install the optional SDK with `siftd install mcp`.
 - `siftd install embed-local` installs the local CPU ONNX embedding runtime (`fastembed`) and pre-warms `BAAI/bge-small-en-v1.5` into `~/.cache/siftd/fastembed`; `embed.model_path` supports pre-staged offline weights.
 - `siftd embed --clear` removes `embeddings.db` along with WAL/SHM and vector sidecar files (after verifying the embeddings schema and rejecting conversation databases or symlink aliases), and `siftd ingest --no-embed` skips post-ingest semantic indexing on a run.

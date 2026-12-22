@@ -1,5 +1,6 @@
 import type { Result, Sources } from '../app.contract.d.ts';
-import { agentParents, kinOf, quoting, sifted, splitStack, oreOf, type Conversation, type Near } from './corpus';
+import { agentParents, kinOf, sifted, splitStack, oreOf, type Conversation } from './corpus';
+import { bestOf, nearTo, passagesOf, soughtBy, type Near } from './search';
 import { describe, dowOf, markOf, parseDays, parseMesh, passes, spanAt, type MeshSpec } from './mesh';
 import { SCREEN, harnessKey, harnessName, hopperOf, layoutTable, sizer, unitWidth } from './table';
 import { compact, dollars, group, shortWhen } from './format';
@@ -208,11 +209,6 @@ export function whyHeld(spec: MeshSpec, c: Conversation, offset: number, scores?
       return score === undefined ? 'not near' : `near, ${score.toFixed(2)}`;
     }
   }
-}
-
-/** The word mesh whose passages the list shows: the last one in the stack and the draft that is not turned over. */
-export function quotedMesh(tokens: readonly string[]): MeshSpec | undefined {
-  return tokens.filter((t) => t.trim() !== '').map(parseMesh).filter((spec) => spec.kind === 'text' && !spec.negate).pop();
 }
 
 /** What the pan is made of, by harness or by vendor: the largest SHARES, then `other`. */
@@ -429,8 +425,8 @@ export function foldChoices(written: string): Map<string, boolean> {
 
 /**
  * The kept conversations as threads, in the order the list reads them: by their
- * head's start, newest first, or by the best rank of any of its members when a
- * `~` mesh stands. A child whose parent is not in the archive stands alone.
+ * head's start, newest first, or by the best rank of any of its members when the
+ * list is in `BEST` order. A child whose parent is not in the archive stands alone.
  */
 export function threadsOf(kept: readonly Conversation[], byId: ReadonlyMap<string, Conversation>, rank?: ReadonlyMap<string, number>): Thread[] {
   const keptIds = new Set(kept.map((c) => c.id));
@@ -459,7 +455,7 @@ export function threadsOf(kept: readonly Conversation[], byId: ReadonlyMap<strin
   return list;
 }
 
-export const sift: Sources['sift'] = async ([stack, draft, tray, limit, arrange, openId, width, height, offset, folds, epoch]): Promise<Sieve> => {
+export const sift: Sources['sift'] = async ([stack, draft, tray, limit, arrange, openId, width, height, offset, folds, order, epoch]): Promise<Sieve> => {
   const s = await sifted(stack, draft, epoch, offset);
   const { all, tokens, specs, band, held, failed, near, kept } = s;
   const committed = s.committed;
@@ -528,7 +524,14 @@ export const sift: Sources['sift'] = async ([stack, draft, tray, limit, arrange,
 
   const answered = specs.map((spec, m) => (m < committed && !spec.negate && near[m] ? near[m]! : null));
   const lastNear: Near | null = answered.filter((n): n is Near => n !== null).pop() ?? null;
-  const threads = threadsOf(kept, facts.byId, lastNear?.rank);
+  // The list's order: a meaning reads best first unless asked otherwise, a word newest first. What a search ranked
+  // last or not at all keeps its date, after the rest; one that cannot be ranked is newest first, and says so.
+  const sought = soughtBy(stack);
+  let best: Near | null = null;
+  if (sought.length > 0 && (order === 'best' || (order !== 'newest' && lastNear !== null))) {
+    best = lastNear ?? await bestOf(sought[sought.length - 1]!.value).catch(() => null);
+  }
+  const threads = threadsOf(kept, facts.byId, best?.rank);
   const choices = foldChoices(folds);
   const kin = kinOf(all);
   const subagentsOf = (id: string) => (kin.get(id) ?? []).filter((k) => facts.byId.get(k)?.kin === 'subagent').length;
@@ -621,7 +624,8 @@ export const sift: Sources['sift'] = async ([stack, draft, tray, limit, arrange,
     bins: table.bins,
     decades: table.decades,
     level: level(reading, kept.length),
-    quoted: quotedMesh(tokens) !== undefined,
+    order: sought.length === 0 ? '' : best ? 'best' : 'newest',
+    sought: soughtOf(soughtBy(stack, draft).pop()),
     rows,
     more: visible - rows.length,
     threads: threads.length,
@@ -643,7 +647,18 @@ export const sift: Sources['sift'] = async ([stack, draft, tray, limit, arrange,
   };
 };
 
-export const quotes: Sources['quotes'] = async ([stack, draft]) => {
-  const last = quotedMesh([...splitStack(stack), draft]);
-  return last ? quoting(last.value) : [];
+const soughtOf = (spec: MeshSpec | undefined) => (spec === undefined ? '' : `${spec.kind} ${spec.value}`);
+
+/** Why these rows (their ids, joined by commas) are here: the passages of the last word or meaning standing, a drafted word's as it is typed. */
+export const quotes: Sources['quotes'] = async ([stack, draft, rows]) => {
+  const last = soughtBy(stack, draft).pop();
+  const ids = rows.split(',').filter((id) => id !== '');
+  if (!last || ids.length === 0) return { of: '', rows: [] };
+  const found = last.kind === 'near'
+    ? await nearTo(last.value).then((near) => ids.map((id) => near.passages.get(id)))
+    : await passagesOf(last.value, ids);
+  return {
+    of: soughtOf(last),
+    rows: found.flatMap((p) => (p && (p.hit !== '' || p.before !== '') ? [{ id: p.id, before: p.before, hit: p.hit, after: p.after }] : [])),
+  };
 };

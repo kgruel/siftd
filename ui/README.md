@@ -143,7 +143,7 @@ below it at the full width of the window.
 
 | You write | It keeps conversations that |
 |---|---|
-| `sqlite migration` | mention every word (each as a prefix); quote a phrase to match it exactly |
+| `sqlite migration` | say every word, in any of its forms, in one prompt or reply. A word you have not finished (`migr`) and one with a star (`sqlite*`) match what begins with them; quote a phrase to match it exactly |
 | `~migration plan` | are near that meaning. It asks the server once, when you press Return, and keeps the server's order. A draft never asks: each search writes a row to the owner's search log |
 | `in:siftd` `ws:siftd` | are in that workspace |
 | `via:codex` `by:anthropic` `model:fable` | ran in that service, were made by that lab, used that model |
@@ -194,6 +194,15 @@ Writing a mesh that is the opposite of one already standing turns that one
 over. A mesh that looks like a filter but does not parse (`on:banana`) is read
 as words and says so on its nameplate.
 
+Under a word or a meaning every row says why it is there: the passage that
+matched. The list is the newest first for a word and the best first for a
+meaning; `BEST` and `NEWEST` change it, and the address keeps the choice
+(`&o=best`). A conversation opened from there opens at that passage, with the
+words marked, a tick beside every bed of the core that has a match, and
+`MATCH 3 OF 7` in the head (`n` and `N` step through them, tool calls and
+thinking included). `RESUME` copies the command that reopens the session in its
+own harness, `REF` the one an agent reads it with.
+
 A window narrower than 900px gets the same sift as a page: the meshes are a
 strip of chips, the pan is the list, a conversation takes the screen, and the
 field is a short strip of the grains instead of the stage.
@@ -218,7 +227,9 @@ field is a short strip of the grains instead of the stage.
 | `lib/table.ts` | The geometry: the only place a length is decided, so the columns and the grains land on the same numbers. Also where every grain rests: the mounds (`placeMounds`, `pour`), the dense horizon and its jewels (`horizonOf`), the bays (`pileBays`: `beadPile`, `mound`, `plateDrift`). |
 | `lib/sift.ts` | The `sift` source: meshes, shares and the strip's `+N`, rows (a parent and its kept sub-agents folded into one), the tray, hints, a bay's readout and lift note (`readoutOf`). |
 | `lib/field/` | The field: `sim.ts` (the mass-weighted springs), `draw.ts` (the surfaces: still, fly, the loupe's own, the narrow strip), `store.ts` (what a sift writes for the draw, by sequence number), `grid.ts` (hit-testing), `lens.ts` (the loupe, its reveal of the dense pan's real grains, and the nearest-grain rule), `strata.ts` (the one strata renderer: the dense horizon, a bay's sediment, the plate's drift, and their morph), `ghosts.ts` (where a bay's grains would land were its mesh lifted: the sample, the arcs, the counts), `clock.ts` (the time axis, the brush and the crosshair's reading), `palette.ts` (the field's colours, copied from `app.tamber`, one ramp a lab, and by Night the held paper), `card.ts` (the loupe's card: its facts, its counted size, where it stands), `sources.ts` (what the draw cannot say to the view: the card, the brush, the probe), `index.ts`. |
-| `lib/reader.ts`, `lib/transcript.ts` | The `transcript`, `callDetail` and `tag` sources; a conversation as events, layers, folds and strata. |
+| `lib/search.ts` | Everything the UI asks siftd to find: what a word mesh is as a query (`ftsQuery`), which conversations hold it (`matching`) or are near a meaning (`nearTo`), a row's passage (`passagesOf`, asked for the ids of the rows that are laid, 40 at a time), and where the words are in one conversation (`soughtIn`; `passageIn` answers sooner, with the row's passage alone). |
+| `lib/reader.ts`, `lib/transcript.ts` | The Reader's sources: `cover` (its head from the listing, at once), `transcript` (its turns, from where the sift opens it), `sought` (answers when every match is known), `callDetail`, `copied` and `tag`; a conversation as events, layers, folds, matches and strata. |
+| `modules/web/` | The page module, for what only the page can do: `words.js` finds the words in a text, and `index.js` marks them in the transcript with CSS highlights (no node changes, so Markdown, code and links stay as laid), brings the match to the window, and writes the clipboard and says whether it could. |
 | `lib/assay.ts` | The `assay` source. |
 | `lib/atlas/` | The atlas: `place.ts` (the place card's facts, the labs row, the title block's room), `data.ts` (`/api/v1/atlas` loaded once into columns under a `seq`, in sheet units, 0 to 1000 a side; the index grid), `view.ts` (the fit, zoom about a point, the clamp, the 160 ms glide), `relief.ts` (the density, the contours at doubling levels, the sun's side, the summits: each place's own peak), `names.ts` (where each place's name stands at a zoom, on open ground or a clearing, and which print at a view), `sheet.ts` (what the sheet keeps of a survey: the relief, the hit grid, the cost steps, the point-to-corpus map), `draw.ts` and `draw-sizes.ts` (the two canvases and a grain's drawn size), `lens.ts` (the loupe's pick and its threads), `claim.ts` (a drawn claim and its papers), `sources.ts` (`atlasView`, `atlasLens`, `atlasProbe`), `mesh.ts` (the atlas mesh: its token, its found set, its plate), `index.ts` (its canvases). |
 | `lib/xray.ts`, `lib/files.ts`, `lib/related.ts`, `lib/lineage.ts` | The X-Ray's log (`turn_metrics` from the Reader's own base fetch: the tracks, the tops, the sittings, the readout) and the bore's papers: `/files`, `/related`, and the swarm (`lineage.ts`: the corpus's `parent` and `kin`, drawn as a bore). |
@@ -229,7 +240,7 @@ field is a short strip of the grains instead of the stage.
 | `lib/type.ts` | The four type roles' font stacks for the canvases, and their advance tables, so the data module can lay out text it cannot measure (`sansWidth`, `monoWidth`, `stampWidth`). |
 | `MOTION.md` | The timing sheet: what moves, how long, on which curve, the flight's mass and springs, and what deliberately does not. |
 | `server.ts`, `server-wave2.ts` | A five-conversation stand-in for `siftd serve`, for the tests only. A journey that needs a big pan posts `{"n": N}` to `/__fixture` and reloads: N more deterministic rows until it posts 0. `server-wave2.ts` answers Wave 2's routes for its five rows; `POST /__index {"on": false}` takes the index away so a journey can reach the empty sheet. |
-| `tools/` | A 20,000-conversation stand-in (`standin.ts`, with `standin-atlas.ts` and `standin-detail.ts` for Wave 2's routes), `check-wire.ts` (does any server answer Wave 2's wire: GET only, names, types and invariants), a frame sampler, a screenshot tool, the specimen card's PNG saver (`card.mjs`) and the sound generator (`gen-sounds.ts`); see `tools/README.md`. |
+| `tools/` | A 20,000-conversation stand-in (`standin.ts`, with `standin-atlas.ts` and `standin-detail.ts` for Wave 2's routes, and `standin-search.ts`, how both stand-ins search), `check-wire.ts` (does any server answer Wave 2's wire: GET only, names, types and invariants), a frame sampler, a screenshot tool, the specimen card's PNG saver (`card.mjs`) and the sound generator (`gen-sounds.ts`); see `tools/README.md`. |
 | `app.test.contract`, `tests/` | Browser journeys; unit tests (`tests/pass2-*.test.ts` are the independent test writer's, below). |
 | `assets/fonts/` | Static cuts of the four roles, each with its SIL OFL 1.1 licence beside it ("Identity", below, says where they came from and what was done to them). |
 | `assets/brand/` | The mark: `siftd-mark.svg` (the 64 px master) and `favicon.svg` (the 16 px snap under 24 px, the master from 24 px; follows the scheme). |
@@ -237,8 +248,9 @@ field is a short strip of the grains instead of the stage.
 
 The server side it relies on: `visible=lineage|timing|economy` on the
 conversation list, `/api/v1/stats/economy`, `/api/v1/workspaces/{id}`,
-`/api/v1/tags?visible=activity` and `/api/v1/search?mode=auto` (and `log=false`
-for a word mesh's passages); for Wave 2, `/api/v1/atlas`,
+`/api/v1/tags?visible=activity` and `/api/v1/search?mode=auto` (and `ids` with
+`view=passages` for the rows' passages and `view=hits` for one conversation's
+matches); for Wave 2, `/api/v1/atlas`,
 `/api/v1/conversations/{id}/related` and `/files`, and `visible=metrics` on a
 conversation. A server without them still answers the rest: the atlas then says
 nothing is surveyed and the X-Ray has no rows.

@@ -1,5 +1,6 @@
 import { compact, dollars, longWhen, clock } from './format';
 import { cleanOpening } from './opening';
+import { momentKey, type Moment, type Sought } from './search';
 
 export const FAMILIES = ['ran', 'read', 'edited', 'searched', 'fetched', 'delegated', 'other'] as const;
 export type Family = (typeof FAMILIES)[number];
@@ -216,6 +217,8 @@ export interface Item {
   count: number;
   failed: number;
   callId: string;
+  /** The event it is of: a reply's, or a single call's own. '' for a run of calls. */
+  event: string;
 }
 
 /** The text of a fold: `12 tool calls · shell.execute ×5 · file.read ×4 · 2 thoughts`. */
@@ -262,6 +265,9 @@ export interface Helpers {
   show: string;
   /** how many turns to include; the rest only count in `total` */
   shown: number;
+  /** Where the sift's words are in it (`lib/search.ts`), and which of them it is at: an index of `sought.moments`, -1 for none. */
+  sought?: Sought;
+  at?: number;
   offset: number;
   via: string;
   viaName: string;
@@ -286,9 +292,9 @@ export function itemsOf(narrative: any[]): Item[] {
   const items: Item[] = [];
   narrative.forEach((block, index) => {
     if (block?.type === 'text' && String(block.content ?? '').trim() !== '') {
-      items.push({ index, part: 0, kind: 'said', name: '', family: '', body: unlinkLocal(String(block.content)), count: 0, failed: 0, callId: '' });
+      items.push({ index, part: 0, kind: 'said', name: '', family: '', body: unlinkLocal(String(block.content)), count: 0, failed: 0, callId: '', event: String(block.event_id ?? '') });
     } else if (block?.type === 'thinking' && String(block.content ?? '').trim() !== '') {
-      items.push({ index, part: 0, kind: 'thought', name: '', family: '', body: String(block.content), count: 0, failed: 0, callId: '' });
+      items.push({ index, part: 0, kind: 'thought', name: '', family: '', body: String(block.content), count: 0, failed: 0, callId: '', event: String(block.event_id ?? '') });
     } else if (block?.type === 'tool_call') {
       const name = String(block.name ?? 'tool');
       const count = Math.max(1, Number(block.count ?? 1) || 1);
@@ -296,12 +302,13 @@ export function itemsOf(narrative: any[]): Item[] {
         index, part: 0, kind: 'call', name, family: familyOf(name), body: summarizeInput(block.input), count,
         failed: isFailure(block.status) ? count : 0,
         callId: count === 1 && block.tool_call_id ? String(block.tool_call_id) : '',
+        event: count === 1 && block.tool_call_id ? String(block.tool_call_id) : '',
       });
     } else if (block?.type === 'tool_calls' && Array.isArray(block.tools)) {
       block.tools.forEach((tool: any, part: number) => {
         const name = String(tool?.name ?? 'tool');
         const count = Math.max(1, Number(tool?.count ?? 1) || 1);
-        items.push({ index, part, kind: 'call', name, family: familyOf(name), body: '', count, failed: isFailure(tool?.status) ? 1 : 0, callId: '' });
+        items.push({ index, part, kind: 'call', name, family: familyOf(name), body: '', count, failed: isFailure(tool?.status) ? 1 : 0, callId: '', event: '' });
       });
     }
   });
@@ -444,8 +451,54 @@ export function coreArt(beds: Bed[], thoughtLit: boolean): string[] {
   return layers;
 }
 
+/**
+ * What the head says of the matches: `match 3 of 7`, `7 matches` when it stands at none of them, `match` while
+ * only the row's own passage is known, `nearest passage` for a meaning's; '' when there are none.
+ */
+export function matchSaid({ moments, all, near }: Sought, at: number): string {
+  if (moments.length === 0) return '';
+  if (near && moments.every((m) => m.kind === 'passage')) return 'nearest passage';
+  if (!all) return 'match';
+  return at < 0 ? plural(moments.length, 'match', 'matches') : `match ${at + 1} of ${moments.length}`;
+}
+
+/** How thick a match's tick is, as a share of the core. */
+const TICK = 0.004;
+
+/**
+ * The ticks beside the core, painted as the core is (`coreArt`): one at the middle of every bed that holds a
+ * match, however many there are, in one element.
+ */
+export function tickArt(beds: readonly Bed[], moments: readonly Moment[]): string[] {
+  const turns = new Set(moments.map((m) => m.turn));
+  const ticks: [number, number][] = [];
+  for (const b of beds) {
+    let hit = false;
+    for (let t = b.first; t <= b.last && !hit; t++) hit = turns.has(t);
+    if (hit) { const from = Math.min(1 - TICK, Math.max(0, b.top + (b.span - TICK) / 2)); ticks.push([from, from + TICK]); }
+  }
+  const layers: string[] = [], each = ART_STOPS / 2;
+  for (let i = 0; i < ticks.length; i += each) {
+    const stops: string[] = [];
+    let at = 0;
+    for (const [from, to] of ticks.slice(i, i + each)) {
+      stops.push(`transparent ${at3(at)} ${at3(from)}`, `kept ${at3(from)} ${at3(to)}`);
+      at = to;
+    }
+    stops.push(`transparent ${at3(at)} 100%`);
+    layers.push(stops.join(', '));
+  }
+  return layers;
+}
+
 export function toTranscript(c: any, h: Helpers) {
   const show = parseShow(h.show);
+  const sought: Sought = h.sought ?? { moments: [], words: [], best: -1, all: true, near: false };
+  const now = sought.moments[h.at ?? -1];
+  const matched = new Map(sought.moments.map((m) => [momentKey(m), m]));
+  const momentOf = (event: string, kind: Moment['kind']): Moment | undefined =>
+    (event === '' ? undefined : matched.get(`${event} ${kind}`) ?? (kind === 'asked' || kind === 'said' ? matched.get(`${event} passage`) : undefined));
+  const lit = (m: Moment | undefined) => (m === undefined ? '' : m === now ? 'now' : 'on');
   const all: any[] = Array.isArray(c?.turns) ? c.turns : [];
   const allItems = all.map((t) => itemsOf(Array.isArray(t?.narrative) ? t.narrative : []));
 
@@ -471,22 +524,30 @@ export function toTranscript(c: any, h: Helpers) {
   const whens = all.map((t) => { const at = Date.parse(String(t?.timestamp ?? '')) || 0; return at ? clock(at, h.offset) : ''; });
   const weights = allItems.map((items, i) => weighTurn(prompts[i]!, items, show));
   const beds = coreOf(weights, whens);
+  if (sought.moments.length > 0) {
+    for (const b of beds) {
+      const n = sought.moments.filter((m) => m.turn >= b.first && m.turn <= b.last).length;
+      if (n > 0) b.label += `${b.label.includes(':') ? ', ' : ': '}${plural(n, 'match', 'matches')}`;
+    }
+  }
 
   const turns = all.slice(0, Math.max(0, h.shown)).map((turn, index) => {
     const items = allItems[index]!;
-    const events: { key: string; kind: string; family: string; name: string; body: string; count: number; failed: number; callId: string }[] = [];
+    const events: { key: string; kind: string; family: string; name: string; body: string; count: number; failed: number; callId: string; moment: string; matches: number; match: string }[] = [];
     let held: Item[] = [];
     const flush = () => {
       if (held.length === 0) return;
       const f = foldSummary(held);
-      events.push({ key: `t${index}-${placeOf(held[0]!)}`, kind: 'fold', family: '', name: '', body: f.body, count: f.count, failed: f.failed, callId: '' });
+      const within = held.flatMap((it) => momentOf(it.event, it.kind) ?? []);
+      events.push({ key: `t${index}-${placeOf(held[0]!)}`, kind: 'fold', family: '', name: '', body: f.body, count: f.count, failed: f.failed, callId: '', moment: '', matches: within.length, match: within[0] ? momentKey(within[0]) : '' });
       held = [];
     };
     for (const it of items) {
-      const passes = it.kind === 'said' || (it.kind === 'thought' ? show.thought : callPasses(show, it.family, it.failed > 0));
+      const moment = momentOf(it.event, it.kind);
+      const passes = it.kind === 'said' || (it.kind === 'thought' ? show.thought : callPasses(show, it.family, it.failed > 0)) || (moment !== undefined && moment === now);
       if (!passes) { held.push(it); continue; }
       flush();
-      events.push({ key: `t${index}-${placeOf(it)}`, kind: it.kind, family: it.family, name: it.name, body: it.body, count: it.count, failed: it.failed, callId: it.callId });
+      events.push({ key: `t${index}-${placeOf(it)}`, kind: it.kind, family: it.family, name: it.name, body: it.body, count: it.count, failed: it.failed, callId: it.callId, moment: lit(moment), matches: 0, match: '' });
     }
     flush();
 
@@ -496,6 +557,7 @@ export function toTranscript(c: any, h: Helpers) {
       n: String(index + 1).padStart(2, '0'),
       when: whens[index]!,
       prompt: typeof turn?.prompt === 'string' ? unlinkLocal(turn.prompt) : '',
+      moment: lit(momentOf(String(turn?.prompt_id ?? ''), 'asked')),
       events,
       plug: bedOf(w, index, index, '', ''),
       calls: w.calls,
@@ -529,5 +591,11 @@ export function toTranscript(c: any, h: Helpers) {
     beds,
     perBed: coreScale(all.length).per,
     art: coreArt(beds, show.thought),
+    resume: typeof c?.resume === 'string' ? c.resume : '',
+    matches: sought.moments.map((m) => ({ key: momentKey(m), turn: m.turn, call: m.kind === 'call' ? m.event : '' })),
+    matchAt: now ? h.at! : -1,
+    matchSaid: matchSaid(sought, now ? h.at! : -1),
+    matchWords: sought.words.length === 0 ? '' : JSON.stringify(sought.words),
+    ticks: tickArt(beds, sought.moments),
   };
 }

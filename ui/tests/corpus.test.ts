@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe as group, expect, test } from 'bun:test';
-import { agentParents, configure, kinOf, loadCorpus, nearTo, seedCorpus, sifted, toConversation } from '../lib/corpus';
+import { agentParents, configure, kinOf, loadCorpus, seedCorpus, sifted, toConversation } from '../lib/corpus';
+import { nearTo } from '../lib/search';
 
 const at = (iso: string) => Date.parse(iso);
 const NOW = at('2026-11-28T12:00:00Z');
