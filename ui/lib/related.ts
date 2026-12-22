@@ -23,8 +23,9 @@ export function neighboursOf(body: any): { status: string; related: Neighbour[] 
 
 const asked = new Map<string, Promise<{ status: string; related: Neighbour[] }>>();
 
-export const related: Sources['related'] = async ([id, offset, epoch]) => {
-  const sheet = loadAtlas().then((a) => { const k = a.index.get(id); return k === undefined ? [-1, -1] : [a.x[k]!, a.y[k]!]; }, () => [-1, -1]);
+export const related: Sources['related'] = async ([id, offset, wide, epoch]) => {
+  // Only a wide window has the atlas to go to.
+  const sheet = !wide ? Promise.resolve([-1, -1]) : loadAtlas().then((a) => { const k = a.index.get(id); return k === undefined ? [-1, -1] : [a.x[k]!, a.y[k]!]; }, () => [-1, -1]);
   let p = asked.get(id);
   if (!p) {
     p = getJson<any>(`/api/v1/conversations/${encodeURIComponent(id)}/related?n=12`).then(neighboursOf);

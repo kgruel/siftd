@@ -258,6 +258,9 @@ component App
   state xrayDown = false
   state xrayAim = -1
   state papers = ""
+  // The conversation a paper was last opened or put away in. A narrow window shows them over that one alone: they would hide the next.
+  state papersOf = ""
+  derive tucked = not wide and papersOf != openId
   state xrayW = 0
   state xrayH = 0
   state xrayPending = -1
@@ -361,9 +364,11 @@ component App
   derive azdeep = azc >= atlas.zoomMax
   derive claimShown = aclaimDrag or (atlas.claim.token != "" and draft == atlas.claim.token) ? claim : ""
   resource xray = xray(openId, time.utcOffset, xrayW, xrayH) when openId != "" and xrayOpen as shape XRayView else empty()
-  resource files = files(openId) when openId != "" and xrayOpen as shape FilesView else empty()
-  resource related = related(openId, time.utcOffset) with time.epochAtZero when openId != "" and xrayOpen as shape RelatedView else empty()
-  resource swarm = swarm(openId, time.utcOffset) with time.epochAtZero when openId != "" and xrayOpen as shape SwarmView else empty()
+  // A narrow window has no log to open, so its papers are asked for with the conversation: their keys say what is there.
+  derive papered = openId != "" and (xrayOpen or not wide)
+  resource files = files(openId) when papered as shape FilesView else empty()
+  resource related = related(openId, time.utcOffset, wide) with time.epochAtZero when papered as shape RelatedView else empty()
+  resource swarm = swarm(openId, time.utcOffset) with time.epochAtZero when papered as shape SwarmView else empty()
   derive lensId = lens.id
   derive costAt = lens.cross and arrange == "plate" ? lens.y : -1000
   derive grainCursor = down ? "col-resize" : lens.near ? "pointer" : "auto"
@@ -1208,7 +1213,8 @@ component App
     xrayKeyedFor = ""
     xrayDown = false
   action togglePaper(name: string)
-    let open = papers == "" ? [] : papers.split(",")
+    let open = papers == "" or tucked ? [] : papers.split(",")
+    papersOf = openId
     papers = (open.includes(name) ? open.filter(n => n != name) : open.concat([name])).join(",")
   action xrayFit(w: number, h: number)
     xrayW = w
@@ -1517,7 +1523,7 @@ component App
                         Reader(script=script, cover=cover, id=openId, missing=failed(script), loading=(not current(script)), call=call, callOpen=callOpen, callPending=(callOpen != "" and not current(call)), turnsShown=turnsShown, turnAt=turnNow, still=still, wide=true, prevId=sieve.prevId, nextId=sieve.nextId, at=sieve.openAt, kept=sieve.kept, labelDraft=labelDraft, labelError=labelError, labelNew=labelNew, labelling=labelling, running=runs, resumable=((lane.known or lane.lost) and not runs), live=lane.open, foot=(footFor == openId), fresh=(footAt < 0 ? 0 : footSize - footAt), footSeen=footSeen, place=(placed.id == openId and placed.id != "" ? `${placed.top} ${placed.off} ${placings}` : ""), flowGrew=flowGrew, toFoot=toFoot, held=sieve.openHeld, show=show, stack=stack, backTo=(fromAtlas ? "the atlas" : "the pan"), xrayOpen=xrayOpen, toggleXray=toggleXray,
                           leave=leave, words=words, layer=layer, unfold=unfold, openCall=openCall, toTurn=seekTurn, prev=step(sieve.prevId), next=step(sieve.nextId), seek=(script.id == openId and script.matchAt >= 0 ? `${openId} ${matchSet} ${seeks}` : ""), stepMatch=stepMatch, goToMatch=goToMatch, copy=copy, save=save, given=given, editLabel=editLabel, addLabel=addLabel, dropLabel=dropLabel, byLabel=byLabel, sift=toggle, labelOn=labelOn, labelOff=labelOff,
                           from=readFrom, to=readTo, lazy=(not xrayDown), moreTurns=xrayMore, earlier=xrayEarlier,
-                          papers=papers, files=files, related=related, swarm=swarm, query=query, togglePaper=togglePaper, onSheet=xrayAtlas)
+                          papers=papers, tucked=tucked, across=855, files=files, related=related, swarm=swarm, query=query, togglePaper=togglePaper, onSheet=xrayAtlas)
                           XRay(open=xrayOpen, script=script, xray=xray, files=files, related=related, turnAt=turnAt, aim=xrayAim, down=xrayDown, papers=papers, still=still, dark=dark,
                             railW=geo.railW, pad=geo.pad, toTurn=xrayScrub, togglePaper=togglePaper, aimAt=xrayAimAt, hold=xrayHold, fit=xrayFit, keyed=(xrayKeyedFor == openId))
                   if weighing
@@ -1725,7 +1731,7 @@ component App
                   column flex=1 min-height=0 role="region" aria-labelledby="reader-title"
                     Reader(script=script, cover=cover, id=openId, missing=failed(script), loading=(not current(script)), call=call, callOpen=callOpen, callPending=(callOpen != "" and not current(call)), turnsShown=turnsShown, turnAt=turnNow, still=still, wide=false, prevId=sieve.prevId, nextId=sieve.nextId, at=sieve.openAt, kept=sieve.kept, labelDraft=labelDraft, labelError=labelError, labelNew=labelNew, labelling=labelling, running=runs, resumable=((lane.known or lane.lost) and not runs), live=lane.open, foot=(footFor == openId), fresh=(footAt < 0 ? 0 : footSize - footAt), footSeen=footSeen, place=(placed.id == openId and placed.id != "" ? `${placed.top} ${placed.off} ${placings}` : ""), flowGrew=flowGrew, toFoot=toFoot, held=sieve.openHeld, show=show, stack=stack, backTo=(fromAtlas ? "the atlas" : "the pan"), xrayOpen=xrayOpen, toggleXray=toggleXray,
                           leave=leave, words=words, layer=layer, unfold=unfold, openCall=openCall, toTurn=seekTurn, prev=step(sieve.prevId), next=step(sieve.nextId), seek=(script.id == openId and script.matchAt >= 0 ? `${openId} ${matchSet} ${seeks}` : ""), stepMatch=stepMatch, goToMatch=goToMatch, copy=copy, save=save, given=given, editLabel=editLabel, addLabel=addLabel, dropLabel=dropLabel, byLabel=byLabel, sift=toggle, labelOn=labelOn, labelOff=labelOff, moreTurns=xrayMore, from=readFrom, to=readTo, lazy=true, earlier=xrayEarlier,
-                      papers="", files=files, related=related, swarm=swarm, query=query, togglePaper=togglePaper, onSheet=xrayAtlas)
+                      papers=papers, tucked=tucked, across=(viewport.width - 58), files=files, related=related, swarm=swarm, query=query, togglePaper=togglePaper, onSheet=xrayAtlas)
                 else if mapping
                   column padding="32px 16px" flex=1 testId="atlas-narrow"
                     text "The atlas is drawn on a window 900 px wide or wider." font-size=13.5 color="ink.soft" id="atlas" tabindex=-1 outline="none"

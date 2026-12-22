@@ -94,7 +94,8 @@ that sent an agent out has `THE AGENT IT SENT`, where the log says which that is
 Back goes to the conversation another was opened from, at the place it was left; Escape goes
 back to the pan. Labels go on and come off here. `XRAY` (wide only) puts a log beside the
 core, the turns down one axis with the context, cost, time and calls of each, and opens three
-papers: `FILES`, `RELATED`, `SWARM`.
+papers: `FILES`, `RELATED`, `SWARM`. A narrow window has no log, and has the three papers' keys in
+the conversation's head.
 
 **From a word to where it was said.** Under a word or a meaning every row shows the passage it
 was kept for. The list is the newest first for a word and the best first for a meaning; `BEST`
@@ -464,7 +465,11 @@ conversations.
   move. A scrub is one action, one commit and no fetch: the transcript is laid as a window round
   the turn.
 - **A paper never moves the transcript.** Opened from deep in a conversation it is a sheet over
-  it, at most 60% of its room, so putting it away leaves you at your turn.
+  it, at most 60% of its room (75% in a narrow window), so putting it away leaves you at your turn.
+- **In a narrow window a paper is over the conversation it was opened in, and no other**
+  (`papersOf`, `app.contract`): it would hide the agent pressed in it. It is kept there out of
+  sight, so Back finds it as it was. What it draws goes by its width: no bore, and under 520 px no
+  file's strip and no agent's turns.
 - **The readout never leaves the log's box**, and the cursor never strikes a name.
 
 ### The atlas

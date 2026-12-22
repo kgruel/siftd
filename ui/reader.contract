@@ -101,6 +101,9 @@ component Reader
     moreTurns: action
     earlier: action
     papers: string
+    // The papers belong to another conversation and are kept out of sight (App.papersOf); and the width there is for them.
+    tucked: bool
+    across: number
     files: FilesView
     related: RelatedView
     swarm: SwarmView
@@ -137,11 +140,12 @@ component Reader
     toTurn(i)
   state sheet = false
   state sheetH = 0
-  derive sheeted = wide and xrayOpen and papers != "" and sheet
+  derive shown = tucked ? "" : papers
+  derive sheeted = (xrayOpen or not wide) and shown != "" and sheet
   // The paper pressed is the one in sight: opened, or standing out of sight among the others, it is gone to. One in
   // sight is put away.
   action paper(p: string)
-    let open = papers == "" ? [] : papers.split(",")
+    let open = shown == "" ? [] : shown.split(",")
     if not open.includes(p)
       if not sheet
         sheet = frame("reader-flow").y < frame("reader-scroll").y + 17
@@ -274,15 +278,15 @@ component Reader
                     text l.name
                     view flex="none" width=monoBox(grouped(l.count), 11)
                       text grouped(l.count) class=Fact font-size=11 letter-spacing=0 text-transform="none" line-height="14px" color=(l.on ? "key.on.ink" : "ink.soft")
-              if wide and xrayOpen
-                row position="absolute" top=10 right=16 height=24 gap=4 align-items="center" padding="0 0 0 10px" border-left="1px solid var(--line)"
+              if xrayOpen or not wide
+                row flex="none" position=(wide ? "absolute" : "relative") top=(wide ? 10 : 0) right=(wide ? 16 : 0) height=24 gap=4 align-items="center" padding=(wide ? "0 0 0 10px" : "0") border-left=(wide ? "1px solid var(--line)" : "none")
                   role="group" aria-label="The bore's papers" testId="papers"
                   for p in ["files", "related", "swarm"] key=p
-                    PaperKey(name=`paper-${p}`, said=`${p}: ${paperCount(p, files, related, swarm)}. ${passes(papers, p) ? "Open: go to it, or put it away." : "Open it."}`, tid=`paper-${p}`, open=passes(papers, p),
+                    PaperKey(name=`paper-${p}`, said=`${p}: ${paperCount(p, files, related, swarm)}. ${passes(shown, p) ? "Open: go to it, or put it away." : "Open it."}`, tid=`paper-${p}`, open=passes(shown, p),
                       off=paperOff(p, files, related, swarm), still=still, press=paper(p))
                       text p
                       view flex="none" width=monoBox(paperCount(p, files, related, swarm), 11)
-                        text paperCount(p, files, related, swarm) class=Fact font-size=11 letter-spacing=0 text-transform="none" line-height="14px" color=(passes(papers, p) ? "kept.ink" : "ink.soft")
+                        text paperCount(p, files, related, swarm) class=Fact font-size=11 letter-spacing=0 text-transform="none" line-height="14px" color=(passes(shown, p) ? "kept.ink" : "ink.soft")
               row gap=4 align-items="center" flex-wrap="wrap" row-gap=8 min-width=0
                 for k, i in done key=k.key
                   if i < max(1, done.length - 1)
@@ -295,12 +299,12 @@ component Reader
                           view flex="none" width=monoBox(grouped(l.count), 11)
                             text grouped(l.count) class=Fact font-size=11 letter-spacing=0 text-transform="none" line-height="14px" color=(l.on ? "key.on.ink" : "ink.soft")
             column flex=1 min-width=0 min-height=0 position="relative"
-              if wide and xrayOpen and papers != ""
-                scroll id="papers-box" flex="none" position=(sheet ? "absolute" : "relative") top=(sheet ? 1 : 0) left=0 right=0 z-index=1 max-height="min(60vh, 60%)"
-                  box-sizing="border-box" padding="18px 24px 20px 24px" background-color="raised" overscroll-behavior="contain"
+              if (xrayOpen or not wide) and papers != ""
+                scroll id="papers-box" flex="none" position=(sheet or tucked ? "absolute" : "relative") top=(sheet ? 1 : 0) left=0 right=0 z-index=1 max-height=(wide ? "min(60vh, 60%)" : "75%") visibility=(tucked ? "hidden" : "visible")
+                  box-sizing="border-box" padding=(wide ? "18px 24px 20px 24px" : "18px 16px 20px 16px") background-color="raised" overscroll-behavior="contain"
                   border-top=(sheet ? "none" : "1px solid var(--line)") border-bottom=(sheet ? "1px solid var(--line.strong)" : "none")
                   tabindex=0 outline="none" role="region" aria-label="The bore's papers" resize=sheetFit testId=(sheet ? "paper-sheet" : "papers-inline")
-                  Papers(papers=papers, files=files, related=related, swarm=swarm, total=script.total, turnAt=turnAt, query=query, stack=stack, sift=sift, still=still, via=script.viaName, ran=ranOf(script.layers), toTurn=toBed, onSheet=onSheet)
+                  Papers(papers=papers, wide=wide, across=across, files=files, related=related, swarm=swarm, total=script.total, turnAt=turnAt, query=query, stack=stack, sift=sift, still=still, via=script.viaName, ran=ranOf(script.layers), toTurn=toBed, onSheet=onSheet)
               scroll id="reader-scroll" tabindex=0 outline="none" role="group" aria-label="The conversation" flex=1 min-width=0 min-height=0
                 border-top="1px solid var(--line)" padding=(wide ? "18px 24px 96px 24px" : "16px 16px 72px") scroll-padding-top=(sheeted ? sheetH : 0) testId="reader-scroll"
                 if arriving

@@ -79,6 +79,37 @@ test "a swarm's paper sums what it sent, and its rows go by time, by cost or by 
   expect state openId == "K01"
   expect tree has "reader-sender"
 
+test "a narrow window has the three papers in the reader's head, over the conversation they were opened in alone"
+  size 700x900
+  at "/c/01A"
+  expect tree missing "xray-key"
+  expect tree has "paper-files"
+  expect tree has "paper-related"
+  tap "paper-swarm"
+  clock data
+  expect tree has "paper-swarm-open"
+  expect tree missing "swarm-bore"
+  tap "swarm-by-cost"
+  expect text "sidetrack-at-0" == "critic"
+  tap "sidetrack-K02"
+  clock data
+  clock settle
+  expect state openId == "K02"
+  expect state tucked == true
+  tap "reader-sender"
+  clock data
+  clock settle
+  expect state openId == "01A"
+  expect state tucked == false
+  expect text "sidetrack-at-0" == "critic"
+  tap "paper-swarm"
+  clock data
+  expect tree missing "paper-swarm-open"
+  // The log itself stays with the wide window.
+  type "reader-scroll" key "x"
+  clock data
+  expect tree missing "xray"
+
 test "the stand-in is put back to its own swarm"
   request POST "/__kin" {"on": false}
   reload
