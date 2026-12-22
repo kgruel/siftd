@@ -62,6 +62,7 @@ from siftd.pricing import (
     load_pricing_reference,
     uncached_input_tokens,
 )
+from siftd.surface.credentials import Credential
 
 _HARNESS_ST = st.sampled_from(
     [
@@ -721,3 +722,23 @@ def test_disposable_index_schema_ftsvec_and_atomic_swap(tmp_path: Path) -> None:
     assert [r["id"] for r in ro_new.execute("SELECT id FROM sessions")] == ["s_new"]
     assert [r["tag"] for r in ro_new.execute("SELECT tag FROM session_tags")] == ["kept"]
     ro_new.close()
+
+
+@given(
+    began=st.floats(1e9, 2e9),
+    life=st.floats(600, 90 * 86400),
+    every=st.floats(0.05, 0.45),
+    first=st.floats(0, 1),
+    says_when=st.booleans(),
+)
+def test_a_client_that_runs_twice_in_a_sign_ins_life_renews_it_before_it_ends(
+    began: float, life: float, every: float, first: float, says_when: bool
+) -> None:
+    """Whenever it runs, one of its runs finds the sign-in due and still good; and once due, it stays due."""
+    claims = base64.urlsafe_b64encode(json.dumps({"iat": began}).encode()).decode()
+    credential = Credential("i", f"h.{claims}.s", "r", began + life, began if says_when else None)
+    step = every * (life - 240)
+    runs = [began + (first + n) * step for n in range(int(life / step) + 2)]
+    due = [credential.due(at) for at in runs]
+    assert due == sorted(due) and any(is_due and not credential.expired(at) for is_due, at in zip(due, runs))
+    assert not credential.due(began) and credential.due(began + life)

@@ -13,6 +13,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `siftd db backup FOLDER` copies the captured logs, the tags and the database of 0.17 and earlier into a folder while siftd keeps running. A second backup into the folder adds only what is new, and text erased since then leaves the backup too. It never shortens a log it holds, and it refuses a folder that is not a siftd backup. 0.17 wrote one SQLite file, so a job that expects a file has to change. `siftd rebuild` makes the index and the embeddings again, so they are not copied.
+- `siftd auth login`, `status` and `logout` are back and read the sign-in 0.17 stored. `auth status` renews the sign-in when it is time, and fails when it has ended; 0.17 said "will refresh on next use" and succeeded.
+- `--quiet` makes a command that changes something print nothing when it succeeds. `siftd ingest --quiet` works as in 0.17.
 - The web UI in `ui/` shows and counts a git worktree as its project: `…/siftd/.claude/worktrees/agent-1` and `…/.worktrees/siftd/my-branch` are `siftd`, `in:siftd` keeps them, and `in:my-branch` still finds the one. The full path stays in the reader's head and in a mesh's tray. A page that is newer than the siftd that serves it, or older, says so.
 - In the web UI's reader a command reads as it was typed, `/effort med`, and what the harness printed or added stands under it as the harness's, folded when it is long. The stored text and the export are as they were.
 - `GET /api/v1/conversations/{id}?format=md` answers what `siftd export` writes of the conversation, as a file named by its day and title. The web UI's `EXPORT .MD` saves it, signed in or not; a session still running that is not in the archive has no such key.
@@ -83,6 +86,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A sign-in to a remote siftd is renewed from the middle of its life. Before, siftd waited for its last two minutes, when the renewal token had often run out with it (Authentik gives both 30 days), so a scheduled push failed every month until somebody signed in again.
 - Erasing a line now erases it in every copy the vault holds: another device's capture of the same log, and an earlier or moved capture of the same file. Before, the text stayed searchable through the other copy. `siftd ingest` and `siftd rebuild` do the same for erasures and copies that came from another device. A line counts as a copy only if it says the same, which the checksums in the vault prove when the text is already gone. `ingest` names a copy it cannot be sure of.
 - The web UI no longer counts a call without an answer as a failed one. It says `RUNNING` in a session that runs and `NO ANSWER` in one that has ended, and `FAILED` counts what the server's `error_count` counts.
 - In the web UI, Return in the field with a conversation open gives the keys back to it, so `n` steps to the matches at once; the ribbon has no scroll bar at its end; and typing a second mesh sounds no landing.
