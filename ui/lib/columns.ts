@@ -57,6 +57,12 @@ export interface Conversation {
 
 export const baseName = (path: string) => path.replace(/\/+$/, '').split('/').pop() || path || 'unknown';
 
+/**
+ * What a conversation is called wherever one is named: its title, which the server alone makes; one with nothing to
+ * go by is called by its agent's type, else by its workspace.
+ */
+export const calledOf = (c: Pick<Conversation, 'title' | 'agent' | 'name'>): string => c.title || c.agent || c.name;
+
 /** Which lab a model came from decides its grain's colour. */
 export function oreOf(vendor: string): string {
   switch (vendor) {

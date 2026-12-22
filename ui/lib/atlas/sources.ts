@@ -1,5 +1,5 @@
 import type { Result, Sources } from '../../app.contract.d.ts';
-import { corpusNow, kinOf, loadCorpus, type Conversation } from '../corpus';
+import { calledOf, corpusNow, kinOf, loadCorpus, type Conversation } from '../corpus';
 import { compact, dollars, longWhen } from '../format';
 import { ATLAS_FACT_PX, CARD, fitCard, roomOf } from '../field/card';
 import { monoWidth } from '../type';
@@ -9,7 +9,7 @@ import { atlasFor, latestAtlas, loadAtlas, pointsOf, squareOf, tallyOf, type Atl
 import { placeToken, readAtlasToken } from './mesh';
 import { cardsOf, inViewRoom, labsOf, underNames } from './place';
 import { claimOf, closeClaim, papersOf, NO_PAPERS } from './claim';
-import { CLEARING_HIDES, KEYS_BOX, KNOCK, figureOf, labelsAt, ownersOf, placeNames, precede, titled, wordSpace, type GrainIn, type Label, type Pieces, type PlaceIn } from './names';
+import { CLEARING_HIDES, KEYS_BOX, KNOCK, figureOf, labelsAt, ownersOf, placeNames, precede, wordSpace, type GrainIn, type Label, type Pieces, type PlaceIn } from './names';
 import { eachIn } from '../field/grid';
 import { groundsOf } from './relief';
 import { corpusOf, costSteps, keeps, surveyOf, UNPRICED, zMaxOf, type Survey } from './sheet';
@@ -137,7 +137,7 @@ function grainsIn(a: AtlasData, t: Targets | undefined, corpus: readonly Convers
     const i = of![p]!, c = corpus?.[i];
     if (!c || c.id !== a.ids[p]) continue;
     const st = steps![i]!, s = st === UNPRICED ? 1 : st;
-    grains.push({ id: c.id, title: sheetTitleOf(c), cost, x: a.x[p]!, y: a.y[p]!, r: SQUARE_HALF[s]! * growOf(z) });
+    grains.push({ id: c.id, title: calledOf(c), cost, x: a.x[p]!, y: a.y[p]!, r: SQUARE_HALF[s]! * growOf(z) });
   }
   const walk = [...cand.map((c) => c.p), ...unpriced].slice(0, 200).map((p) => a.ids[p]!);
   return { grains, inView, most, mostN, walk };
@@ -195,9 +195,6 @@ export function namesFor(a: AtlasData, s: Survey, w: number, h: number, v: View,
   if (namedKept.length > NAMED_KEPT) namedKept.shift();
   return named.names;
 }
-
-const sheetTitleOf = (c: Conversation): string => (c.kin === 'subagent' && c.agentNote !== '' ? c.agentNote : titleOf(c));
-const titleOf = (c: Conversation): string => (c.title !== '' ? c.title : c.agent !== '' ? `${c.agent} · ${c.name}` : c.name);
 
 const NO_CLAIM: AtlasView['claim'] = { ...NO_PAPERS, labs: [] };
 
@@ -482,9 +479,8 @@ function lensOf(args: unknown[], all: readonly Conversation[]): Lens {
   const near = key !== '' || Math.hypot(gx - px!, gy - py!) <= Math.max(ON_GRAIN, drawnHalf(t, of, p, z, false) + 3);
   if (card.seq !== a.seq || card.p !== p || lensCard(a.seq, p) === null) {
     const kids = kinOf(all).get(c.id)?.length ?? 0;
-    const said = titleOf(c);
     const fitted = fitCard({
-      title: (titled(said) ? said : c.name).slice(0, 120),
+      title: calledOf(c).slice(0, 120),
       via: c.harness === 'unknown' ? '' : harnessName(c.harness),
       model: c.model === 'unknown' ? '' : c.model,
       workspace: c.name,

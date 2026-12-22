@@ -8,7 +8,7 @@ import { bearerFor, mend, settled } from './auth';
 import { decodeColumns, type Columns, type Conversation } from './columns';
 import { bestOf, forgetSearches, ftsQuery, matching, nearTo, typedSoFar, type Near } from './search';
 
-export { baseName, oreOf, toConversation, type Conversation } from './columns';
+export { baseName, calledOf, oreOf, toConversation, type Conversation } from './columns';
 
 let API = '';
 

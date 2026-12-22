@@ -1,5 +1,5 @@
 import type { Result } from '../../app.contract.d.ts';
-import type { Conversation } from '../corpus';
+import { calledOf, type Conversation } from '../corpus';
 import { HELD, type Targets } from '../field/store';
 import { dollars, group } from '../format';
 import { sharesOf } from '../sift';
@@ -165,12 +165,10 @@ export function factsOf(a: AtlasData, corpus: readonly Conversation[]): Map<numb
   return facts;
 }
 
-/** An exemplar's title: its own (a sub-agent's, the task its parent gave it), or its workspace when it has none; its
- *  first words, whole, that fit the row's one line. */
+/** What an exemplar is called: the first words of it, whole, that fit the row's one line. */
 export function exemplarTitle(c: Conversation): string {
-  const text = (c.kin === 'subagent' && c.agentNote) || c.title || c.name;
   const fits = (t: string) => sansWidth(t, CARD.title) <= TITLE - 4;
-  return firstWords(text, fits) || firstWords(c.name, fits) || c.name;
+  return firstWords(calledOf(c), fits) || firstWords(c.name, fits) || c.name;
 }
 
 /** An exemplar's cost: unpriced `–`; above nothing but under a cent `<$0.01`, never `$0.00` (R5-4); else in dollars. */

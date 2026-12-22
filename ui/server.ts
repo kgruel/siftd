@@ -6,7 +6,7 @@ import { lookInside, passageOf, placesOf, resumeOf, termsOf } from './tools/stan
 const PORT = Number(process.env.PORT ?? new URL(process.env.SIFTD_API ?? 'http://127.0.0.1:8793').port);
 
 interface Fixture {
-  id: string; harness: string; workspace: string; model: string; started_at: string; prompts: number; tokens: number; cost: number | null; tags: string[]; opening: string; reply: string;
+  id: string; harness: string; workspace: string; model: string; started_at: string; prompts: number; tokens: number; cost: number | null; tags: string[]; opening: string; reply: string; title?: string;
   parent?: string; agent_type?: string; agent_description?: string; branch?: string;
 }
 
@@ -143,12 +143,15 @@ function economyOf(c: Fixture) {
 
 const endedAt = (c: Fixture) => new Date(Date.parse(c.started_at) + (Math.max(1, c.prompts) * 40 + 7) * 60_000).toISOString().replace('.000Z', 'Z');
 
+/** What its harness called it, else how it opens, else the task it was given. */
+const titleOf = (c: Fixture) => c.title ?? (c.opening || c.agent_description || '');
+
 const summary = (c: Fixture, visible: string[]) => {
   const tools = visible.includes('timing') ? toolFacts(c) : null;
   return {
     id: c.id, workspace: c.workspace, model: c.model, started_at: c.started_at, prompts: c.prompts, responses: 1,
     tokens: c.tokens, cost: c.cost, tags: c.tags,
-    ...(visible.includes('opening') ? { ...(c.opening ? { opening: c.opening } : { preamble: true }), title: c.opening || c.agent_description || '' } : {}),
+    ...(visible.includes('opening') ? { ...(c.opening ? { opening: c.opening } : { preamble: true }), title: titleOf(c) } : {}),
     ...(visible.includes('harness') ? { harness: c.harness } : {}),
     ...(visible.includes('lineage') && c.parent ? {
       parent_id: c.parent, links: [{ kind: 'subagent', parent_id: c.parent }],
@@ -175,7 +178,7 @@ function detail(c: Fixture, q: URLSearchParams) {
   }
   const input = Math.round(c.tokens * 0.9);
   return send({ conversation: {
-    id: c.id, workspace: c.workspace, model: c.model, started_at: c.started_at, tags: c.tags, ...resumeOf(c, c.parent !== undefined),
+    id: c.id, title: titleOf(c), workspace: c.workspace, model: c.model, started_at: c.started_at, tags: c.tags, ...resumeOf(c, c.parent !== undefined),
     total_tokens: c.tokens, total_input_tokens: input, total_output_tokens: c.tokens - input, cost: c.cost,
     token_coverage: { responses: 1, with_input: 1, with_output: 1, with_tokens: 1 },
     turns: turns.map(({ t, turn }) => turnJson(c, turn, t, thinking, content)),

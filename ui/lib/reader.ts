@@ -1,8 +1,8 @@
 import type { Sources } from '../app.contract.d.ts';
-import { postJson, setTags, oreOf, Refusal, type Conversation } from './corpus';
+import { calledOf, postJson, setTags, oreOf, Refusal, toConversation, type Conversation } from './corpus';
 import { toTranscript, wantsCalls, COMMAND_KEYS, normKey, argv } from './transcript';
 import { harnessMark, vendorOf } from './marks';
-import { findLively, getLively, liveTitle, onGrown } from './live';
+import { findLively, getLively, onGrown } from './live';
 import { momentKey, passageIn, soughtIn, type Sought } from './search';
 import { fileToken } from './touched';
 import { compact, dollars, longWhen } from './format';
@@ -227,10 +227,12 @@ export function makeReader(deps: Deps) {
     const model = String(conv?.model ?? 'unknown');
     const via = meta?.harness || 'unknown';
     const by = meta?.vendor || vendorOf(model);
-    const said = toTranscript({ ...conv, turns }, {
-      show, shown, sought, at: now, offset, via, viaName: harnessMark(via).name, by, ore: meta?.ore ?? deps.oreOf(by),
+    // The row that was pressed and the head it opens under say one thing: the listing's title, and the answer's own
+    // where the listing has none yet.
+    const known = meta ?? toConversation(conv), title = calledOf({ ...known, title: known.title || String(conv?.title ?? '') });
+    return toTranscript({ ...conv, turns }, {
+      show, shown, sought, at: now, offset, title, via, viaName: harnessMark(via).name, by, ore: meta?.ore ?? deps.oreOf(by),
     });
-    return { ...said, title: liveTitle(id) || said.title };
   };
 
   /** Answers when everywhere the sift's words are in a conversation is known: a name for that answer. */
@@ -244,7 +246,7 @@ export function makeReader(deps: Deps) {
     const c = await deps.findConversation(id);
     if (!c) throw new Error('not in the archive');
     return {
-      id: c.id, title: c.title || c.name, workspace: c.workspace ? c.name : '', path: c.workspace, model: c.model,
+      id: c.id, title: calledOf(c), workspace: c.workspace ? c.name : '', path: c.workspace, model: c.model,
       via: c.harness, viaName: harnessMark(c.harness).name, by: c.vendor, ore: c.ore,
       started: longWhen(c.at, offset), tokens: compact(c.tokens), cost: c.cost === null ? '' : dollars(c.cost), total: c.turns,
     };

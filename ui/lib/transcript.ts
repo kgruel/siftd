@@ -1,5 +1,5 @@
 import { compact, dollars, longWhen, clock } from './format';
-import { cleanOpening } from './opening';
+import { baseName } from './columns';
 import { momentKey, type Moment, type Sought } from './search';
 
 export const FAMILIES = ['ran', 'read', 'edited', 'searched', 'fetched', 'delegated', 'other'] as const;
@@ -269,13 +269,13 @@ export interface Helpers {
   sought?: Sought;
   at?: number;
   offset: number;
+  /** What the conversation is called (`calledOf`): it is not made from its turns. */
+  title: string;
   via: string;
   viaName: string;
   by: string;
   ore: string;
 }
-
-const baseName = (path: string) => path.split('/').filter(Boolean).pop() ?? path;
 
 /**
  * A reply often links to a file on the machine it ran on. Followed in a
@@ -567,15 +567,10 @@ export function toTranscript(c: any, h: Helpers) {
   });
 
   const path = String(c?.workspace ?? '');
-  const firstPrompt = all.map((t) => (typeof t?.prompt === 'string' ? t.prompt : '')).find((p) => p.trim() !== '');
-  const opening = firstPrompt === undefined ? undefined : cleanOpening(firstPrompt);
-  const cleaned = opening === firstPrompt?.replace(/\s+/g, ' ').trim() ? firstPrompt : opening;
-  const firstLine = cleaned?.split('\n').map((l: string) => l.trim()).find(Boolean) ?? '';
-  const title = firstLine ? (firstLine.length > 140 ? `${firstLine.slice(0, 139)}…` : firstLine) : baseName(path);
   return {
     id: String(c?.id ?? ''),
-    title,
-    workspace: baseName(path),
+    title: h.title,
+    workspace: path === '' ? '' : baseName(path),
     path,
     model: String(c?.model ?? 'unknown'),
     via: h.via,

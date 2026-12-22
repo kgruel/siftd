@@ -129,7 +129,7 @@ test('the card does not overstate: a leading workspace or harness under 40% name
   expect(long.exemplars[0]!.bottom - short.exemplars[0]!.bottom).toBe(14 + 3);
 });
 
-test('an exemplar is a row that opens: its title\'s first words whole, its workspace when it has none, a sub-agent by its task', () => {
+test('an exemplar is a row that opens: its title\'s first words whole, its agent\'s type or its workspace when it has none', () => {
   const a = toAtlas(WIRE, 1), corpus = corpusOf();
   const [p0, p1] = cardsOf(a, corpus, placesOf(a, undefined), false);
   expect(p0!.exemplars.map((e) => [e.id, e.title, e.cost])).toEqual([
@@ -137,7 +137,6 @@ test('an exemplar is a row that opens: its title\'s first words whole, its works
     ['a3', 'fix the ranking of the vertex search in', '–'],
   ]);
   expect(p1!.exemplars.map((e) => e.title)).toEqual(['tidy']);
-  expect(exemplarTitle(corpus[5]!)).toBe('Find where the card is drawn');
   expect(exemplarTitle(corpus[3]!)).toBe('core');
   const b = p0!.exemplars.map((e) => e.bottom);
   expect([b[1]! - b[0]!]).toEqual([25]);

@@ -12,7 +12,7 @@
 // list is being drawn, and says in the same answer how many lines the lane has for it, so the two
 // change place together. `running` is that lane, for that list, and answers at once.
 import type { Result, Sources } from '../app.contract.d.ts';
-import { baseName, conversationNow, findConversation, getJson, Refusal, sifted, splitStack, toConversation, type Conversation, type Sifted } from './corpus';
+import { baseName, calledOf, conversationNow, findConversation, getJson, Refusal, sifted, splitStack, toConversation, type Conversation, type Sifted } from './corpus';
 import { compact } from './format';
 import { S } from './field/sim';
 import { harnessMark } from './marks';
@@ -97,8 +97,8 @@ export function wordOf(row: Stated & Pick<Wire, 'minutes'>): { word: string; sin
 
 /** A tool by the last part of its name (`mcp__github__create_issue` is `create_issue`). */
 const toolName = (name: string): string => name.split('__').pop() || name;
-const nameOf = (row: Wire): string => row.title || baseName(row.workspace ?? '');
-const agentName = (row: Wire): string => cut(row.agent_description || row.title || row.agent_type || 'sub-agent', 56);
+const nameOf = (row: Wire): string => calledOf({ title: row.title, agent: row.agent_type ?? '', name: baseName(row.workspace ?? '') });
+const agentName = (row: Wire): string => cut(nameOf(row), 56);
 const cut = (text: string, most: number): string => (text.length <= most ? text : `${text.slice(0, most - 1).trimEnd()}…`);
 
 /** What it is in, else what it waits for, else the last thing it said. */
@@ -404,13 +404,10 @@ export function makeLive(deps: Deps) {
     return row ? conversationOf(row, known) : known;
   }
 
-  /** What the lane calls a session seen running, or ''. */
-  const liveTitle = (id: string): string => seen.get(id)?.title ?? '';
-
   /** Told the id of a session the reader has read, once its log has grown past that. */
   const onGrown = (tell: (id: string) => void): void => { listeners.push(tell); };
 
-  return { lane, lookEarly, drawLane, running, liveIds, liveIdsNow, liveTitle, getLively, findLively, onGrown };
+  return { lane, lookEarly, drawLane, running, liveIds, liveIdsNow, getLively, findLively, onGrown };
 }
 
-export const { lane, lookEarly, drawLane, running, liveIds, liveIdsNow, liveTitle, getLively, findLively, onGrown } = makeLive({ getJson, findConversation, conversationNow, sifted });
+export const { lane, lookEarly, drawLane, running, liveIds, liveIdsNow, getLively, findLively, onGrown } = makeLive({ getJson, findConversation, conversationNow, sifted });

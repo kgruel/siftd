@@ -570,6 +570,29 @@ def test_wire_list_detail_events_files_stats_tags_workspaces(tmp_path: Path, mon
         row = next(c for c in list_conversations(idx, n=0, visible=all_vis)["conversations"] if c["id"] == sids["s01"])
         assert (row.get("opening"), row["title"]) == (shown, shown or "")
 
+    # A conversation opened goes by the title the listing gave it, whichever part of the rule that was
+    with contextlib.closing(sqlite3.connect(idx)) as conn, conn:
+        conn.executemany(
+            "INSERT OR REPLACE INTO session_attributes (session_id, key, value) VALUES (?, ?, ?)",
+            [
+                (sids["s01"], "title", "What the harness called it"),
+                (sids["s02"], "title", "What the harness called it"),
+                (sids["s02"], "custom_title", "What a person called it"),
+            ],
+        )
+        conn.execute(
+            "UPDATE sessions SET opening = '/clear', agent_description = 'Survey' WHERE id = ?", (sids["s03"],)
+        )
+    titles = {c["id"]: c["title"] for c in list_conversations(idx, n=0, visible=all_vis)["conversations"]}
+    assert (titles[sids["s01"]], titles[sids["s02"]], titles[sids["s03"]]) == (
+        "What the harness called it",
+        "What a person called it",
+        "Survey",
+    )
+    for c in listing:
+        opened = get_conversation_detail(idx, c["id"])
+        assert opened is not None and opened["conversation"]["title"] == titles[c["id"]]
+
     # Owner scoping
     alice_list = list_conversations(idx, owner="alice", n=0)["conversations"]
     bob_list = list_conversations(idx, owner="bob", n=0)["conversations"]

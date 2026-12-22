@@ -20,12 +20,14 @@ from harnesslog.tree import CONTAINMENT_KINDS
 from siftd.index._db import owner_sql, owns_sql
 from siftd.index._files import calls_on, files_sql
 from siftd.index._rules import (
+    conversation_title,
     extract_text,
     extract_thinking,
     extract_tool_result,
     extract_tool_use_id,
     injected_line,
     reading_place,
+    told,
     unrecorded_file_note,
 )
 from siftd.index.schema import open_staging_index
@@ -106,6 +108,20 @@ def fetch_lineage_dict(
         )
         if v is not None
     }
+
+
+def session_title(conn: sqlite3.Connection, session_row: sqlite3.Row) -> str:
+    """The title the listing gives this session."""
+    named = dict(
+        conn.execute(
+            "SELECT key, value FROM session_attributes WHERE session_id = ? AND scope = '' AND key IN "
+            "('custom_title', 'title')",
+            (session_row["id"],),
+        ).fetchall()
+    )
+    return conversation_title(
+        named.get("custom_title"), named.get("title"), told(session_row["opening"]), session_row["agent_description"]
+    )
 
 
 def _continued_from(conn: sqlite3.Connection, sess_id: str, *, owner: str | None) -> str | None:
@@ -386,6 +402,7 @@ def build_conversation_detail(
 
     conv_dict: dict[str, Any] = {
         "id": sess_id,
+        "title": session_title(conn, session_row),
         "workspace": session_row["workspace_path"],
         "model": session_row["model"],
         "started_at": session_row["started_at"],
