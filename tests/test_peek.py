@@ -424,6 +424,17 @@ SCRIPTS: dict[str, tuple[str, list[tuple[list[dict[str, Any]], str, str]]]] = {
                 "AskUserQuestion",
             ),
             ([_returns("t2"), _asks("[Request interrupted by user]")], "ended", ""),
+            # A reply that ends the turn closes a call no result came for; no line after it opens the call again.
+            ([_calls("Bash", {}, cid="t3", mid="m3"), _says("Fixed.", stop="end_turn", mid="m4")], "ended", ""),
+            (
+                [
+                    _calls("Bash", {}, cid="t4", mid="m5"),
+                    _says("Fixed.", stop="end_turn", mid="m6"),
+                    _says("Fixed.", stop="tool_use", mid="m5"),
+                ],
+                "working",
+                "",
+            ),
         ],
     ),
     "codex_cli": (
@@ -645,6 +656,12 @@ _CHANGES = st.lists(
 @example([("grow", [_asks("fix it"), _calls("Bash", {"command": "make"})]), ("cut", 1)])
 @example([("grow", [_asks("fix it")]), ("half", [_says("Done.", stop="end_turn")]), ("rest", [])])
 @example([("grow", [_asks("fix it")]), ("gone", []), ("grow", [_says("Done.", stop="end_turn")])])
+@example(
+    [
+        ("grow", [_calls("Bash", {"command": "make"}), _says("Done.", stop="end_turn", mid="m2")]),
+        ("grow", [_says("Working on it.", stop="tool_use")]),
+    ]
+)
 def test_board_that_followed_a_log_says_what_one_that_just_opened_it_says(changes: list[tuple[str, Any]]) -> None:
     """However a log grew, was cut short, replaced or deleted, looks along the way leave no trace in the answer.
 

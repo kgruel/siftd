@@ -12,7 +12,9 @@ ends (measured on real logs, December 22, 2026):
 Claude Code         ``message.stop_reason`` on the reply's lines: ``tool_use`` while a call is still to come,
                     anything else once the turn has ended. An interrupt and a local command's output are user
                     lines after which no reply comes; a compaction's summary changes nothing. An agent also ends
-                    by handing its result to a tool (``StructuredOutput``, ``SubagentHandback``).
+                    by handing its result to a tool (``StructuredOutput``, ``SubagentHandback``). A message's lines
+                    are never split by another message's (in 138,196 lines, 0 times; by the results of its own
+                    calls, 10,514), so once a later reply has ended the turn no call from before it is open.
 Codex CLI           ``task_started``, then ``task_complete`` or ``turn_aborted``: one pair a turn.
 Antigravity CLI     A model step that declares no call, a cancelled step, or the result of ``finish``. A
                     ``SYSTEM_MESSAGE`` after it wakes the agent again. A backgrounded command's result is interim,
@@ -275,7 +277,8 @@ class _Fold:
 
     @property
     def over(self) -> bool | None:
-        """Whether the last turn has ended. The reply's line is read only when somebody asks."""
+        """Whether the last turn has ended. The reply's line is read only when somebody asks, or when its end would
+        close a call (:meth:`feed`)."""
         if self._reply is not None:
             over = _reply_ended(self.harness.name, *self._reply)
             self._reply, self._over = None, over
@@ -295,6 +298,8 @@ class _Fold:
         self.calls = {k: c for k, c in self.calls.items() if c.behind}
 
     def feed(self, rec: Record, line: Line | None) -> None:
+        if self.calls and self._reply is not None:
+            _ = self.over  # Its end closes the calls before it, whether or not somebody looked in between.
         at = getattr(rec, "at", None)
         if isinstance(at, str):
             self.first_at = self.first_at or at
