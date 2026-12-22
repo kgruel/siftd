@@ -136,19 +136,22 @@ component LiveFoot
     foot: bool
     fresh: number
     under: number
+    // The last turn is laid: only then is this the foot, and not the end of a window on an earlier part.
+    last: bool
     still: bool
     query: string
     seen: action
     go: action
   view
     column gap=12
-      if live.agents.length > 0 or live.parent != ""
+      if last and (live.agents.length > 0 or live.parent != "")
         row gap=8 align-items="center" flex-wrap="wrap" padding="2px 2px 2px 0" role="group" aria-label="Sessions beside this one" testId="live-kin"
           if live.parent != ""
             KeyLink(label="the session that sent it", href=(path("conv", live.parent) + query), tid="live-parent", current=false, still=still)
           for a in live.agents key=a.id
             KeyLink(label=`${a.name}: ${a.word}`, href=(path("conv", a.id) + query), tid=`live-agent-${a.id}`, current=false, still=still)
-      view id="reader-foot" intersect=seen height=1 scroll-margin-bottom=100 aria-hidden=true testId="reader-foot"
+      if last
+        view id="reader-foot" intersect=seen height=1 scroll-margin-bottom=100 aria-hidden=true testId="reader-foot"
     // Stuck to the window's bottom: a sticky box is kept inside its scroller's padding, `under` px of it.
     row position="sticky" bottom=(0 - under) margin-bottom=(0 - under) align-items="center" gap=10 height=40 box-sizing="border-box" background-color="raised" border-top="1px solid var(--line.strong)" z-index=1 testId="live-bar"
       LiveFace(state=live.state, still=still)
@@ -160,5 +163,5 @@ component LiveFoot
         text live.note class=Fact min-width=0 flex=1 white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
       else
         view flex=1 min-width=0
-      if not foot and fresh > 0
-        KeyButton(label=`${fresh} new below`, said=`${fresh} new below. Go to the foot.`, tip="", tid="live-new", still=still, press=go)
+      if not foot
+        KeyButton(label=(fresh > 0 ? `${fresh} new below` : "to the foot"), said=(fresh > 0 ? `${fresh} new below. Go to the foot.` : "Go to the foot"), tip="", tid=(fresh > 0 ? "live-new" : "live-foot"), still=still, press=go)

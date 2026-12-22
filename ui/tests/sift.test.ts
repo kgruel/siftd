@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, describe as group, expect, test } from 'bun:test';
 import {
-  configure, findConversation, ftsQuery, loadCorpus, plainPassage, postJson, seedCorpus, setTags, sifted, toConversation, toQuote, type Conversation,
+  configure, findConversation, loadCorpus, postJson, seedCorpus, setTags, sifted, toConversation, type Conversation,
 } from '../lib/corpus';
+import { plainPassage, toQuote } from '../lib/search';
 import { hintsFor, level, pct, readDraft, sift, quotes } from '../lib/sift';
 import { targetsFor } from '../lib/field/store';
 
@@ -18,11 +19,13 @@ const raw = [
 const five = () => raw.map(toConversation);
 
 type Args = Parameters<typeof sift>[0];
-const ask = (over: Partial<{ stack: string; draft: string; tray: string; limit: number; arrange: string; openId: string; width: number; height: number; offset: number; folds: string }> = {}) => {
-  const a = { stack: '', draft: '', tray: '', limit: 120, arrange: 'when', openId: '', width: 1440, height: 900, offset: 0, folds: '', ...over };
-  const args: Args = [a.stack, a.draft, a.tray, a.limit, a.arrange, a.openId, a.width, a.height, a.offset, a.folds, NOW];
+const ask = (over: Partial<{ stack: string; draft: string; tray: string; limit: number; arrange: string; openId: string; width: number; height: number; offset: number; folds: string; order: string }> = {}) => {
+  const a = { stack: '', draft: '', tray: '', limit: 120, arrange: 'when', openId: '', width: 1440, height: 900, offset: 0, folds: '', order: '', ...over };
+  const args: Args = [a.stack, a.draft, a.tray, a.limit, a.arrange, a.openId, a.width, a.height, a.offset, a.folds, a.order, NOW];
   return sift(args, {} as never, {} as never) as Promise<Awaited<ReturnType<typeof sift>>>;
 };
+
+const passages = async (stack: string) => (await quotes([stack, '', raw.map((c) => c.id).join(',')], {} as never, {} as never)).rows;
 
 const realFetch = globalThis.fetch;
 let asked: string[] = [];
@@ -126,7 +129,6 @@ group('sifted', () => {
     expect(s.failed).toEqual([false]);
     await sifted('sqlite|ws:portal', '', NOW, 0);
     expect(asked.filter((p) => p.includes('search='))).toHaveLength(1);
-    expect(ftsQuery('sqlite "reading room"')).toBe('"sqlite"* "reading room"');
 
     searchFails = true;
     const f = await sifted('ws:portal', 'migration', NOW, 0);
@@ -148,7 +150,7 @@ group('sifted', () => {
 });
 
 const SHAPES = {
-  Sieve: ['ready', 'total', 'kept', 'drawn', 'geo', 'meshes', 'fieldSeq', 'via', 'by', 'arrange', 'bins', 'decades', 'level', 'quoted', 'rows', 'more', 'threads', 'tallyTokens', 'tallyCost', 'tallyWorkspaces', 'span', 'hints', 'trayOf', 'trayKind', 'trayValue', 'trayHeld', 'tray', 'trayMore', 'openAt', 'prevId', 'nextId', 'viaShown', 'viaMore', 'byShown', 'byMore', 'shareBar'],
+  Sieve: ['ready', 'total', 'kept', 'drawn', 'geo', 'meshes', 'fieldSeq', 'via', 'by', 'arrange', 'bins', 'decades', 'level', 'order', 'sought', 'rows', 'more', 'threads', 'tallyTokens', 'tallyCost', 'tallyWorkspaces', 'span', 'hints', 'trayOf', 'trayKind', 'trayValue', 'trayHeld', 'tray', 'trayMore', 'openAt', 'prevId', 'nextId', 'viaShown', 'viaMore', 'byShown', 'byMore', 'shareBar'],
   Geo: ['wide', 'width', 'height', 'hopper', 'unit', 'screen', 'panX', 'panW', 'pad', 'head', 'assayY', 'assayH', 'fieldY', 'fieldH', 'axisH', 'listY', 'railW', 'spineX', 'stripH', 'stageH', 'slotW', 'ribbonH'],
   Mesh: ['key', 'n', 'kind', 'value', 'mark', 'held', 'pass', 'grade', 'slot', 'state', 'x', 'readout', 'readLabs', 'readY', 'heldSaid', 'liftNote'],
   Decade: ['token', 'y', 'label'],
@@ -317,19 +319,14 @@ group('the sieve', () => {
     expect(s.rows.every((r) => r.why === '')).toBe(true);
   });
 
-  test('quoted: a word mesh stands, in the stack or the draft, and is not turned over', async () => {
-    expect((await ask()).quoted).toBe(false);
-    expect((await ask({ stack: 'sqlite' })).quoted).toBe(true);
-    expect((await ask({ stack: 'ws:siftd', draft: 'sqlite' })).quoted).toBe(true);
-    expect((await ask({ stack: 'ws:siftd|sqlite', draft: 'via:codex' })).quoted).toBe(true);
-    expect((await ask({ stack: '-sqlite' })).quoted).toBe(false);
-    expect((await ask({ stack: 'ws:siftd', draft: 'via:codex' })).quoted).toBe(false);
-    for (const [stack, draft] of [['sqlite', ''], ['-sqlite', ''], ['ws:siftd', 'sqlite'], ['ws:siftd', '']]) {
-      seedCorpus(five());
-      asked = [];
+  test('the list and its passages name the same word: the last one standing, or the one being typed, and none turned over', async () => {
+    for (const [stack, draft, of] of [
+      ['', '', ''], ['sqlite', '', 'text sqlite'], ['ws:siftd', 'sqlite', 'text sqlite'], ['ws:siftd|sqlite', 'via:codex', 'text sqlite'],
+      ['sqlite', 'migration', 'text migration'], ['sqlite', 'migration re', 'text migration'], ['-sqlite', '', ''], ['ws:siftd', 'via:codex', ''],
+    ] as const) {
       const s = await ask({ stack, draft });
-      await quotes([stack, draft], {} as never, {} as never);
-      expect(asked.some((p) => p.startsWith('/api/v1/search'))).toBe(s.quoted);
+      const q = await quotes([stack, draft, raw.map((c) => c.id).join(',')], {} as never, {} as never);
+      expect([stack, draft, s.sought, q.of]).toEqual([stack, draft, of, of]);
     }
   });
 
@@ -440,10 +437,8 @@ group('the sieve', () => {
 });
 
 test('quotes: the passage around the hit, for the last text mesh', async () => {
-  expect(await quotes(['ws:siftd', ''], {} as never, {} as never)).toEqual([]);
-  const q = await quotes(['ws:siftd|sqlite', ''], {} as never, {} as never);
-  expect(q).toEqual([{ id: '01A', before: 'Review the ', hit: 'sqlite', after: ' migration before we merge it.' }]);
-  expect(asked.some((p) => p.startsWith('/api/v1/search?q=sqlite'))).toBe(true);
+  expect(await passages('ws:siftd')).toEqual([]);
+  expect(await passages('ws:siftd|sqlite')).toEqual([{ id: '01A', before: 'Review the ', hit: 'sqlite', after: ' migration before we merge it.' }]);
 });
 
 group('a passage without its markdown', () => {
@@ -714,7 +709,7 @@ group('suggestions for the new meshes', () => {
 });
 
 group('the meaning mesh in a sift', () => {
-  const searchBody = (mode: string) => Response.json({ mode, view: 'conversations', results: [{ conversation_id: '01C', max_score: 0.712 }, { conversation_id: '01A', max_score: 0.5 }] });
+  const searchBody = (mode: string) => Response.json({ mode, view: 'conversations', results: [{ conversation_id: '01C', max_score: 0.712, best_excerpt: 'The reading room is drawn.' }, { conversation_id: '01A', max_score: 0.5, best_excerpt: 'Merge the migration.' }] });
   const withSearch = (mode: string) => {
     const inner = globalThis.fetch;
     globalThis.fetch = (async (input: Request | string) => {
@@ -754,11 +749,13 @@ group('the meaning mesh in a sift', () => {
     expect(s.kept).toBe(2);
   });
 
-  test('quotes ask for mode=auto without logging (a passage is not a search the owner made), and only for a word mesh', async () => {
-    await quotes(['sqlite', '', 'x'] as never, {} as never, {} as never);
-    expect(asked.filter((a) => a.startsWith('/api/v1/search'))).toEqual(['/api/v1/search?q=sqlite&view=conversations&mode=auto&n=200&log=false']);
+  test('a row\'s passage is asked for without logging (it is not a search the owner made); a meaning\'s is in the answer already had', async () => {
+    withSearch('hybrid');
+    await passages('sqlite');
+    expect(asked.filter((a) => a.startsWith('/api/v1/search') && !a.includes('log=false'))).toEqual([]);
+    await ask({ stack: '~plan' });
     asked = [];
-    expect(await quotes(['~plan', '', 'x'] as never, {} as never, {} as never)).toEqual([]);
+    expect((await passages('~plan')).map((q) => q.id)).toEqual(['01A', '01C']);
     expect(asked).toEqual([]);
   });
 });

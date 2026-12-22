@@ -29,6 +29,8 @@ const STEPS: Record<string, () => Session[] | null> = {
   quiet: () => [login({ state: 'quiet', minutes: 6, tool: bash, open_calls: 1 })],
   yours: () => [login({ state: 'ended', minutes: 2, since: '2026-11-28T07:20:00Z', said: 'It waits for the **clock** now.' })],
   asked: () => [login({ state: 'asked', tool: { name: 'AskUserQuestion', input: 'Freeze the clock, or wait?' }, open_calls: 1 })],
+  // One the archive holds, long (`/__long`) and with words to find in it.
+  long: () => [session({ id: '01A', title: 'Review the sqlite migration before we merge it.', turns: 30, rev: `long.${said}`, tool: bash, open_calls: 1 })],
   two: () => [login({ tool: bash, open_calls: 1 }), lamp({ tool: { name: 'Edit', input: 'room.svg' }, open_calls: 1 })],
   // The one that ran on now waits for you: free, it would come first.
   turned: () => [login({ tool: bash, open_calls: 1 }), lamp({ state: 'ended', minutes: 0, since: '2026-11-28T07:21:00Z', said: 'The lamp is lit.' })],
@@ -47,7 +49,7 @@ function transcriptOf(s: Session, content: boolean) {
   const call = { type: 'tool_call', name: 'shell.execute', count: 1, status: 'pending', tool_call_id: `${s.id}C1`, event_id: `${s.id}R1.0`, ...(content ? { input: JSON.stringify({ command: 'bun test login' }) } : {}) };
   const turn = (t: number, prompt: string, narrative: object[]) => ({ timestamp: at(t), prompt, prompt_id: `${s.id}P${t}`, tokens: { input: 900_000, output: 9_000 }, response_ids: [`${s.id}R${t}.0`], tool_call_ids: t === 1 ? [`${s.id}C1`] : [], narrative });
   return { conversation: {
-    id: s.id, workspace: s.workspace, model: s.model, started_at: s.started_at, tags: [], total_tokens: s.tokens, total_input_tokens: s.tokens - 9_000, total_output_tokens: 9_000, cost: null,
+    id: s.id, resume: `cd ${s.workspace} && claude --resume ${s.id}`, workspace: s.workspace, model: s.model, started_at: s.started_at, tags: [], total_tokens: s.tokens, total_input_tokens: s.tokens - 9_000, total_output_tokens: 9_000, cost: null,
     turns: [
       turn(0, 'The login test fails one run in five. Why?', Array.from({ length: 24 }, (_, k) => text(0, k, `It reads the clock in place ${k + 1}, and the two readings can fall in different seconds.`))),
       turn(1, 'Mend it.', [text(1, 0, 'I will freeze the clock.'), call, ...Array.from({ length: said }, (_, k) => text(1, k + 1, `Place ${k + 1} is mended.`))]),

@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import re
+import shlex
 import sqlite3
 import subprocess
 import sys
@@ -514,6 +516,21 @@ def test_wire_list_detail_events_files_stats_tags_workspaces(tmp_path: Path, mon
     h_min = get_health(idx, include_counts=False)
     assert "conversations" not in h_min and "db_size_bytes" not in h_min
 
+    # ---- how to resume it: from its own folder, by the harness's own id; a sub-agent has no way back in
+    def resume(who: str) -> list[str] | None:
+        found = get_conversation_detail(idx, sids[who])
+        assert found is not None
+        said = found["conversation"].get("resume")
+        return None if said is None else shlex.split(said)
+
+    assert resume("s01") == ["cd", "/work/alpha", "&&", "claude", "--resume", "s01"]
+    assert resume("s02") is None
+    odd = "/work/it's a $HOME; folder"
+    for path, was in ((odd, "/work/delta"), ("/work/delta", odd)):
+        with contextlib.closing(sqlite3.connect(idx)) as conn, conn:
+            conn.execute("UPDATE sessions SET workspace_path = ? WHERE workspace_path = ?", (path, was))
+        assert (resume("s09") or [])[1:3] == [path, "&&"]
+
     # ---- resolve_session_id (exact, canonical_ref, legacy ULID, unique prefix, ambiguous prefix, owner scoping)
     assert resolve_session_id(idx, "01LEGACYVAULTDUP0000000000") == sids["vault_cc"]
     assert resolve_session_id(idx, "01LEG010000000000000000000") == sids["s01"]
@@ -797,6 +814,24 @@ def test_wire_atlas_related_incremental_place_and_search(tmp_path: Path, monkeyp
         search_index(idx, "foo", mode="bogus")
     with pytest.raises(ValueError):
         search_index(idx, "foo", view="bogus")
+
+    # Inside one conversation: a word only a tool call or the thinking holds, with its turn counted from the preamble's.
+    def moments(q: str, *, who: str = "s01", owner: str | None = None) -> tuple[list[tuple[int, str]], list[str]]:
+        found = search_index(idx, q, view="hits", ids=[sids[who]], owner=owner)
+        return [(m["turn_index"], m["kind"]) for m in found["results"]], found["words"]
+
+    detail = get_conversation_detail(idx, sids["s01"], include_thinking=True, include_tool_content=True)
+    assert detail is not None
+    turns = detail["conversation"]["turns"]
+    called = [i for i, t in enumerate(turns) if "pytest tests/" in json.dumps(t)]
+    assert called and called[0] > 0, "the call is after the preamble"
+    assert moments("pytest") == ([(i, "tool_call") for i in called], ["pytest"])
+    assert ("thinking" in {kind for _, kind in moments('"think"*')[0]}) and moments("pytest", owner="bob")[0] == []
+    passage = search_index(idx, "pytest", view="passages", ids=[sids["s01"]])
+    assert passage["results"] == [], "a row's passage is a prompt or a reply"
+    for view, named in (("hits", None), ("hits", list(sids.values())), ("conversations", [sids["s01"]])):
+        with pytest.raises(ValueError, match="ids"):
+            search_index(idx, "foo", view=view, ids=named)
 
 
 def test_no_index_atlas_and_tag_mutations(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

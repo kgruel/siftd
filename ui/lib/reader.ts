@@ -3,6 +3,8 @@ import { postJson, setTags, oreOf, Refusal, type Conversation } from './corpus';
 import { toTranscript, wantsCalls, COMMAND_KEYS, normKey, argv } from './transcript';
 import { harnessMark, vendorOf } from './marks';
 import { findLively, getLively, liveTitle, onGrown } from './live';
+import { momentKey, passageIn, soughtIn, type Sought } from './search';
+import { compact, dollars, longWhen } from './format';
 
 export interface Deps {
   getJson<T>(path: string): Promise<T>;
@@ -10,12 +12,28 @@ export interface Deps {
   findConversation(id: string): Promise<Conversation | undefined>;
   setTags(id: string, tags: string[]): void;
   oreOf(vendor: string): string;
+  /** Where the sift's words are in a conversation: everywhere, and (sooner) the passage its row shows. */
+  soughtIn(id: string, stack: string): Promise<Sought>;
+  passageIn(id: string, stack: string): Promise<Sought>;
 }
 
 /** Turns fetched with their tool inputs and results come in blocks of this many. */
 export const BLOCK = 6;
 const INPUT_LIMIT = 4000;
 const OUTPUT_LIMIT = 6000;
+/** Turns laid past the one a conversation opens at. */
+export const LAID_PAST = 5;
+
+/** At most `limit` characters of a text, around the first of `words` when it lies past them; what is left out before and after. */
+export function windowOn(text: string, words: readonly string[], limit: number): { text: string; skipped: number; cut: number } {
+  let from = 0;
+  if (text.length > limit && words.length > 0) {
+    const lower = text.toLowerCase();
+    const at = Math.min(...words.map((w) => lower.indexOf(w.split(' ')[0]!)).filter((i) => i >= 0));
+    if (Number.isFinite(at) && at > limit - 200) from = text.lastIndexOf('\n', at - Math.floor(limit / 4)) + 1 || at - Math.floor(limit / 4);
+  }
+  return { text: text.slice(from, from + limit), skipped: from, cut: Math.max(0, text.length - from - limit) };
+}
 
 interface Remembered { name: string; status: string; input: string; result: string; timestamp: string; completedAt: string }
 
@@ -60,7 +78,7 @@ function openOnce(s: string): unknown {
   return inner !== null && (typeof inner === 'string' || typeof inner === 'object') ? inner : s;
 }
 
-/** What a call was given, as text: its command verbatim (with its real newlines), else `key: value` lines. */
+/** What a call was given, as text, whole: its command verbatim (with its real newlines), else `key: value` lines. */
 export function inputText(input: string): string {
   let value = parse(input);
   if (typeof value === 'string') value = openOnce(value);
@@ -71,7 +89,7 @@ export function inputText(input: string): string {
     const key = Array.isArray(value) ? undefined : COMMAND_KEYS.map((k) => Object.keys(obj).find((x) => normKey(x) === k && (typeof obj[x] === 'string' || isArgv(obj[x])))).find((k) => k !== undefined);
     text = key === undefined ? keyValueLines(value).join('\n') : typeof obj[key] === 'string' ? (obj[key] as string) : argv(obj[key] as string[]);
   }
-  return text.slice(0, INPUT_LIMIT);
+  return text;
 }
 
 const isArgv = (v: unknown): v is string[] => Array.isArray(v) && v.length > 0 && v.every((x) => typeof x === 'string');
@@ -165,18 +183,34 @@ export function makeReader(deps: Deps) {
     return p;
   };
 
-  const transcript: Sources['transcript'] = async ([id, show, turnsShown, offset]) => {
+  /**
+   * A conversation as the reader lays it: turns up to `turnsShown`, those from `from` (-1: from where it opens) with
+   * their calls when a layer wants them. A sift opens it at the passage its row shows, as soon as that is known; everywhere else its words
+   * are may come later (`looked`, which the `sought` source answers, is '' until then), and never moves the page.
+   * `at` is the match to be at: a match's key, '' for where it opens, '-' for none. Its turn is always laid.
+   */
+  const transcript: Sources['transcript'] = async ([id, show, from, turnsShown, offset, stack, at, looked]) => {
+    const everywhere = deps.soughtIn(id, stack), first = looked === '' ? deps.passageIn(id, stack) : everywhere;
     const conv = await base(id);
+    const sought = await Promise.race([everywhere, first]);
     const plain: any[] = Array.isArray(conv?.turns) ? conv.turns : [];
-    const shown = Math.max(0, Math.min(plain.length, Math.floor(turnsShown)));
+    const now = at === '-' ? -1 : at === '' ? sought.best : sought.moments.findIndex((m) => momentKey(m) === at);
+    const landing = sought.moments[now]?.turn ?? -1;
+    const shown = Math.max(0, Math.min(plain.length, Math.max(Math.floor(turnsShown), landing < 0 ? 0 : landing + LAID_PAST)));
+    const laid = from < 0 ? Math.max(0, landing - 1) : Math.min(from, shown);
+    // A fold is told of the matches in it by its calls' ids, which only a turn fetched with its calls has.
+    const wanted = new Set<number>();
+    if (wantsCalls(show)) for (let t = laid; t < shown; t++) wanted.add(t - (t % BLOCK));
+    for (const [i, m] of sought.moments.entries()) {
+      if (m.kind === 'call' && m.turn < plain.length && (i === now || (looked !== '' && m.turn >= laid && m.turn < shown))) wanted.add(m.turn - (m.turn % BLOCK));
+    }
     let turns = plain;
-    if (wantsCalls(show) && shown > 0) {
+    if (wanted.size > 0) {
       turns = plain.slice();
-      for (let start = 0; start < shown; start += BLOCK) {
-        let rich: any[] = [];
-        try { rich = await block(id, start, plain.length); } catch {   }
+      await Promise.all([...wanted].map(async (start) => {
+        const rich = await block(id, start, plain.length).catch(() => []);
         rich.forEach((turn, i) => { if (start + i < plain.length) turns[start + i] = turn; });
-      }
+      }));
     }
     let meta: Conversation | undefined;
     try { meta = await deps.findConversation(id); } catch { meta = undefined; }
@@ -184,12 +218,35 @@ export function makeReader(deps: Deps) {
     const via = meta?.harness || 'unknown';
     const by = meta?.vendor || vendorOf(model);
     const said = toTranscript({ ...conv, turns }, {
-      show, shown, offset, via, viaName: harnessMark(via).name, by, ore: meta?.ore ?? deps.oreOf(by),
+      show, shown, sought, at: now, offset, via, viaName: harnessMark(via).name, by, ore: meta?.ore ?? deps.oreOf(by),
     });
     return { ...said, title: liveTitle(id) || said.title };
   };
 
-  const callDetail: Sources['callDetail'] = async ([callId]) => {
+  /** Answers when everywhere the sift's words are in a conversation is known: a name for that answer. */
+  const sought: Sources['sought'] = async ([id, stack]) => {
+    const all = await deps.soughtIn(id, stack);
+    return { key: `${id} ${stack} ${all.moments.length}` };
+  };
+
+  /** What the archive's listing already knows of a conversation: its head, before its turns have come. */
+  const cover: Sources['cover'] = async ([id, offset]) => {
+    const c = await deps.findConversation(id);
+    if (!c) throw new Error('not in the archive');
+    return {
+      id: c.id, title: c.opening || c.name, workspace: c.workspace ? c.name : '', path: c.workspace, model: c.model,
+      via: c.harness, viaName: harnessMark(c.harness).name, by: c.vendor, ore: c.ore,
+      started: longWhen(c.at, offset), tokens: compact(c.tokens), cost: c.cost === null ? '' : dollars(c.cost), total: c.turns,
+    };
+  };
+
+  /** Writes a line to the clipboard through the page module, and says whether it was: a page on a plain HTTP address may not. */
+  const copied: Sources['copied'] = async ([line], _store, _storage, native) => {
+    const reply = native?.available ? await native.later({ copy: line }).catch(() => null) as { copied?: unknown } | null : null;
+    return { line, done: reply?.copied === true };
+  };
+
+  const callDetail: Sources['callDetail'] = async ([callId, found]) => {
     let r = calls.get(callId);
     let attributes: any = undefined;
     if (!r) {
@@ -201,15 +258,17 @@ export function makeReader(deps: Deps) {
         timestamp: String(e?.timestamp ?? ''), completedAt: String(attributes?.completed_at ?? ''),
       };
     }
-    const out = outputText(r.result, attributes);
+    const words: string[] = found === '' ? [] : JSON.parse(found);
+    const out = windowOn(outputText(r.result, attributes), words, OUTPUT_LIMIT);
     return {
       id: callId,
       name: r.name,
       status: r.status,
-      input: inputText(r.input),
-      output: out.slice(0, OUTPUT_LIMIT),
+      input: windowOn(inputText(r.input), words, INPUT_LIMIT).text,
+      output: out.text,
       took: took(r.timestamp, r.completedAt),
-      cut: Math.max(0, out.length - OUTPUT_LIMIT),
+      skipped: out.skipped,
+      cut: out.cut,
     };
   };
 
@@ -245,12 +304,15 @@ export function makeReader(deps: Deps) {
     for (const [callId, call] of calls) if (call.status === 'pending') calls.delete(callId);
   };
 
-  return { transcript, callDetail, tag, base, forget };
+  return { transcript, sought, cover, copied, callDetail, tag, base, forget };
 }
 
-const reader = makeReader({ getJson: getLively, postJson, findConversation: findLively, setTags, oreOf });
+const reader = makeReader({ getJson: getLively, postJson, findConversation: findLively, setTags, oreOf, soughtIn, passageIn });
 onGrown(reader.forget);
 export const transcript: Sources['transcript'] = reader.transcript;
+export const sought: Sources['sought'] = reader.sought;
+export const cover: Sources['cover'] = reader.cover;
+export const copied: Sources['copied'] = reader.copied;
 export const callDetail: Sources['callDetail'] = reader.callDetail;
 export const tag: Sources['tag'] = reader.tag;
 /** A conversation's base fetch (every turn, thinking on, tools collapsed, `turn_metrics`), asked once and kept: the X-Ray reads it too. */

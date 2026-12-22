@@ -149,11 +149,12 @@ describe('the lane', () => {
 });
 
 describe('the reader of a running session', () => {
+  const NOWHERE = { moments: [], words: [], best: -1, all: true, near: false };
   const turns = (n: number) => ({ id: 'a', workspace: '/w/siftd', model: 'm', started_at: '2026-12-22T06:00:00Z', tags: ['siftd:derivative'], turns: Array.from({ length: n }, (_, i) => ({ timestamp: '', prompt: `Prompt ${i}`, narrative: [] })) });
   const reading = (s: ReturnType<typeof server>) => {
-    const reader = makeReader({ getJson: s.live.getLively, postJson: async () => { throw new Error('unused'); }, findConversation: s.live.findLively, setTags: () => {}, oreOf: (v) => `ore.${v}` });
+    const reader = makeReader({ getJson: s.live.getLively, postJson: async () => { throw new Error('unused'); }, findConversation: s.live.findLively, setTags: () => {}, oreOf: (v) => `ore.${v}`, soughtIn: async () => NOWHERE, passageIn: async () => NOWHERE });
     s.live.onGrown(reader.forget);
-    return (show = '') => reader.transcript(['a', show, 1_000_000, 0, NOW] as never, undefined as never, undefined as never, undefined as never) as Promise<{ total: number; tags: string[]; via: string }>;
+    return (show = '') => reader.transcript(['a', show, 0, 1_000_000, 0, '', '', '', NOW] as never, undefined as never, undefined as never, undefined as never) as Promise<{ total: number; tags: string[]; via: string }>;
   };
   const cost = (s: ReturnType<typeof server>) => s.asked.filter((p) => p !== '/api/v1/live').length;
 
@@ -185,6 +186,21 @@ describe('the reader of a running session', () => {
     await s.ask('', 'a');
     await read('calls');
     expect(s.asked.map((p) => /anchor_value=(\d+)/.exec(p)?.[1]).filter((x) => x !== undefined)).toEqual(['18']);
+  });
+
+  test('its head is there before its turns: from the board when the listing does not know it, opened from the lane or by its address', async () => {
+    const cover = (s: ReturnType<typeof server>) => makeReader({ getJson: s.live.getLively, postJson: async () => { throw new Error('unused'); }, findConversation: s.live.findLively, setTags: () => {}, oreOf: (v) => `ore.${v}`, soughtIn: async () => NOWHERE, passageIn: async () => NOWHERE })
+      .cover(['a', 0] as never, undefined as never, undefined as never, undefined as never) as Promise<{ title: string; total: number; via: string; workspace: string }>;
+    const cold = server();
+    cold.at.sessions = [row({ id: 'a', title: 'Mend the login test', turns: 7 })];
+    expect(await cover(cold)).toMatchObject({ title: 'Mend the login test', total: 7, via: 'claude_code', workspace: 'siftd' });
+    // One the archive has an older cut of goes by the name the lane gives it, at the length it has now.
+    const known = server([conv({ id: 'a', opening: 'could you look at', turns: 2 })]);
+    known.at.sessions = [row({ id: 'a', title: 'Mend the login test', turns: 7 })];
+    await known.ask('', 'a');
+    expect(await cover(known)).toMatchObject({ title: 'Mend the login test', total: 7 });
+    const ended = server();
+    expect(cover(ended)).rejects.toThrow('not in the archive');
   });
 
   test('one the archive does not hold is read from its log by its address alone; one with no log, from the archive', async () => {

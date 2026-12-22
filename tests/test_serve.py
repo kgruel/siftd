@@ -295,6 +295,8 @@ def test_all_sieve_routes_health_static_ui_and_security_headers(
         assert client.get("/api/v1/conversations/s_alice1/files").status_code == 200
         assert client.get("/api/v1/events/e_alice1?neighbors=true").status_code == 200
         assert client.get("/api/v1/search?q=alpha&mode=fts&view=conversations&log=false").status_code == 200
+        assert client.get("/api/v1/search?q=alpha&mode=fts&view=passages&ids=s_alice1,s_bob1").status_code == 200
+        assert [c[1]["ids"] for c in stub.calls if c[0] == "search"] == [None, {"s_alice1", "s_bob1"}]
         assert client.get("/api/v1/stats").json()["counts"]["conversations"] == 2
         assert client.get("/api/v1/stats/economy?model=sonnet").status_code == 200
         assert client.get("/api/v1/atlas").json()["status"] == "no_index"

@@ -334,7 +334,6 @@ component RowLine
     current: bool
     href: string
     quote: Quote
-    quoted: bool
     wide: bool
     room: number
     over: action
@@ -395,8 +394,8 @@ component RowLine
               if level != "rows"
                 for tag in r.tags key=tag
                   text tag class=Tag flex="none" padding="1px 4px" border="1px solid var(--ink.faint)" border-radius=2 max-width="12rem" white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
-          if (quote.id != "" or quoted) and level != "rail"
-            text font-size=12 line-height="16px" min-height=16 color="ink.mute" white-space="nowrap" overflow="hidden" text-overflow="ellipsis" min-width=0
+          if quote.id != "" and level != "rail"
+            text font-size=12 line-height="16px" color="ink.mute" white-space="nowrap" overflow="hidden" text-overflow="ellipsis" min-width=0
               text quote.before
               text quote.hit color="kept.ink" font-weight=600
               text quote.after

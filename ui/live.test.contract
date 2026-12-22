@@ -146,6 +146,8 @@ test "one press reads a session the archive does not hold, at its foot; new word
   expect text "reader-title" == "Mend the flaky login test"
   expect text "live-word" == "working"
   expect text "live-tool" == "Bash"
+  expect tree has "ref"
+  expect tree missing "resume"
   expect state turnAt == 1
   expect state footFor == "L1"
   request POST "/__live" {"say": 3}
@@ -184,6 +186,13 @@ test "one press reads a session the archive does not hold, at its foot; new word
   clock settle
   expect text "live-word" == "your turn"
   expect state footFor == "L1"
+  expect tree missing "resume"
+  request POST "/__live" {"step": "none"}
+  clock +2000
+  clock data
+  clock settle
+  expect tree missing "live-bar"
+  expect tree has "resume"
   type "reader-scroll" key "Escape"
   clock data
   clock +10
@@ -208,4 +217,43 @@ test "an unanswered server leaves the lane as last seen, and says so"
   clock +2000
   clock data
   expect text "lane-tally" == "1 working"
+  request POST "/__live" {"step": "off"}
+
+test "a match beats the foot: opened from a word, a running session is read where the word is, and one key goes to its foot"
+  clock data
+  request POST "/__long" {"on": true}
+  request POST "/__live" {"step": "long"}
+  reload
+  clock data
+  clock +2010
+  clock data
+  type "field" "follow"
+  type "field" key "Enter"
+  clock data
+  clock settle
+  tap "live-01A"
+  clock data
+  clock +10
+  clock settle
+  expect text "reader-title" == "Review the sqlite migration before we merge it."
+  expect tree has "match-said"
+  expect state turnAt == 1
+  expect state footFor == ""
+  expect tree missing "reader-foot"
+  expect text "live-word" == "working"
+  tap "live-foot"
+  clock data
+  clock +10
+  clock data
+  clock settle
+  expect state footFor == "01A"
+  expect state turnAt == 29
+  expect tree has "reader-foot"
+  expect tree missing "live-foot"
+  type "reader-scroll" key "n"
+  clock data
+  clock +10
+  clock settle
+  expect state footFor == ""
+  request POST "/__long" {"on": false}
   request POST "/__live" {"step": "off"}

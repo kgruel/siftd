@@ -1,7 +1,7 @@
 import type { Answer, Ctx2D, Frame, Sources } from './app.contract.d.ts';
 import { configure } from './lib/corpus';
 import { sift, quotes } from './lib/sift';
-import { transcript, callDetail, tag } from './lib/reader';
+import { transcript, sought, cover, copied, callDetail, tag } from './lib/reader';
 import { assay, assaySources } from './lib/assay';
 import { fieldSurfaces, drawField, fieldBrush, fieldLandings, fieldLens, fieldProbe } from './lib/field';
 import { plateSurfaces, drawPlate } from './lib/plates';
@@ -17,7 +17,7 @@ const API: string = import.meta.env.SIFTD_API ?? '';
 configure(API);
 export const grants = 'net.fetch http:\nnet.fetch https:';
 
-const sources: Sources = { sift, quotes, transcript, callDetail, tag, assay, ...assaySources, fieldLens, fieldBrush, fieldLandings, fieldProbe, atlasView, atlasLens, atlasProbe, xray, files, related, swarm, signin, enter, leave, lane };
+const sources: Sources = { sift, quotes, transcript, sought, cover, copied, callDetail, tag, assay, ...assaySources, fieldLens, fieldBrush, fieldLandings, fieldProbe, atlasView, atlasLens, atlasProbe, xray, files, related, swarm, signin, enter, leave, lane };
 
 export const answer: Answer = (source, args, store, storage, native) =>
   sources[source](args, store, storage, native);

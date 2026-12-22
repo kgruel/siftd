@@ -5,11 +5,12 @@
 // while the page is looked at. Asked again and told the same, it answers the same, so nothing is
 // drawn; every duration in it is the server's, in whole minutes, for the same reason.
 import type { Result, Sources } from '../app.contract.d.ts';
-import { baseName, findConversation, getJson, plainPassage, Refusal, sifted, toConversation, type Conversation } from './corpus';
+import { baseName, findConversation, getJson, Refusal, sifted, toConversation, type Conversation } from './corpus';
 import { compact } from './format';
 import { S } from './field/sim';
 import { harnessMark } from './marks';
 import { parseMesh, passes } from './mesh';
+import { plainPassage } from './search';
 import { harnessKey } from './table';
 
 type Lane = Result<'lane'>;
@@ -135,7 +136,7 @@ export function conversationOf(row: Wire, known?: Conversation): Conversation {
     prompts: row.turns, tokens: row.tokens, opening: row.title, branch: row.branch, parent_id: row.parent_id,
     links: row.parent_id === undefined ? [] : [{ kind: 'subagent' }], agent_type: row.agent_type, agent_description: row.agent_description,
   });
-  return known ? { ...known, turns: now.turns, tokens: now.tokens, branch: now.branch || known.branch } : now;
+  return known ? { ...known, opening: now.opening || known.opening, turns: now.turns, tokens: now.tokens, branch: now.branch || known.branch } : now;
 }
 
 const CONVERSATION = /^\/api\/v1\/conversations\/([^/?]+)(\?.*)?$/;
@@ -254,10 +255,12 @@ export function makeLive(deps: Deps) {
     return fromLog();
   }
 
-  /** A conversation's facts from the archive, else from its row on the board. */
+  /** A conversation's facts from the archive, brought up to date by its row on the board; from the row alone when the archive has none. */
   async function findLively(id: string): Promise<Conversation | undefined> {
-    const known = await deps.findConversation(id), row = seen.get(id);
-    return known ?? (row ? conversationOf(row) : undefined);
+    const known = await deps.findConversation(id);
+    if (known === undefined && !seen.has(id) && !off) await (first ??= look());
+    const row = seen.get(id);
+    return row ? conversationOf(row, known) : known;
   }
 
   /** What the lane calls a session seen running, or ''. */
