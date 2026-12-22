@@ -21,11 +21,11 @@ classifiers = [
     "Topic :: Software Development :: Documentation",
 ]
 dependencies = [
-    "faceplate",
-    "ftsvec",
-    "harnesslog",
-    "platmap",
-    "rawcask",
+    "faceplate>=0.2.0",
+    "ftsvec>=0.2.0",
+    "harnesslog>=0.2.0",
+    "platmap>=0.2.0",
+    "rawcask>=0.2.0",
     "painted>=0.15.0",
     "tomlkit",
     "httpx",
@@ -56,7 +56,7 @@ serve = [
     "PyJWT[crypto]",
 ]
 dev = [
-    "archpin",
+    "archpin>=0.2.0",
     "codehygiene",
     "hypothesis>=6.100",
     "pytest>=8.0",
@@ -71,13 +71,7 @@ browser = [
 ]
 
 [tool.uv.sources]
-archpin = { path = "/home/kaygee/code/archpin", editable = true }
 codehygiene = { git = "https://github.com/brianbell-x/codehygiene.git", rev = "c14c3cd9b120af89f417ba24e91aae960806cedc" }
-faceplate = { path = "/home/kaygee/code/faceplate", editable = true }
-ftsvec = { path = "/home/kaygee/code/ftsvec", editable = true }
-harnesslog = { path = "/home/kaygee/code/harnesslog", editable = true }
-platmap = { path = "/home/kaygee/code/platmap", editable = true }
-rawcask = { path = "/home/kaygee/code/rawcask", editable = true }
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/siftd"]
