@@ -36,7 +36,7 @@ export interface Thread {
   run: boolean;
   /** In the order they started. */
   kids: Conversation[];
-  /** How many sub-agents the head has in the archive, kept or not. */
+  /** How many there are of them in the archive, kept or not: the head's sub-agents, or the whole run. */
   of: number;
 }
 
@@ -45,8 +45,9 @@ interface Kinship {
   parent: Int32Array;
   /** Per conversation: how many sub-agents it has. */
   subs: Int32Array;
-  /** Conversations alike enough to be a run (the same service, workspace and words), oldest first. */
-  alike: number[][];
+  /** Per conversation: which run it is of, or -1; and how many each run is. */
+  run: Int32Array;
+  runs: number[];
 }
 const kinships = new WeakMap<readonly Conversation[], Kinship>();
 
@@ -77,7 +78,16 @@ function kinshipOf(all: readonly Conversation[]): Kinship {
     const group = same.get(key);
     if (group) group.push(i); else same.set(key, [i]);
   }
-  k = { parent, subs, alike: [...same.values()].filter((g) => g.length >= RUN.least) };
+  // Whether two were launched together does not turn on what a sift keeps, so it is settled here.
+  const run = new Int32Array(all.length).fill(-1), runs: number[] = [];
+  for (const group of same.values()) {
+    for (let from = 0, j = 1; j <= group.length; j++) {
+      if (j < group.length && all[group[j]!]!.at - all[group[j - 1]!]!.at <= RUN.gap) continue;
+      if (j - from >= RUN.least) { for (let m = from; m < j; m++) run[group[m]!] = runs.length; runs.push(j - from); }
+      from = j;
+    }
+  }
+  k = { parent, subs, run, runs };
   kinships.set(all, k);
   return k;
 }
@@ -88,25 +98,16 @@ function kinshipOf(all: readonly Conversation[]): Kinship {
  * parent is not in the archive stands alone.
  */
 export function threadsOf({ all, band, specs }: Pick<Sifted, 'all' | 'band' | 'specs'>, rank?: ReadonlyMap<string, number>): Thread[] {
-  const { parent, subs, alike } = kinshipOf(all), n = all.length, kept = specs.length;
-  const under = new Int32Array(n).fill(-1), runs = new Uint8Array(n);
-  for (const group of alike) {
-    let from = 0;
-    const members = group.filter((i) => band[i] === kept);
-    for (let j = 1; j <= members.length; j++) {
-      if (j < members.length && all[members[j]!]!.at - all[members[j - 1]!]!.at <= RUN.gap) continue;
-      if (j - from >= RUN.least) {
-        runs[members[from]!] = 1;
-        for (let m = from + 1; m < j; m++) under[members[m]!] = members[from]!;
-      }
-      from = j;
-    }
-  }
+  const { parent, subs, run, runs } = kinshipOf(all), n = all.length, kept = specs.length;
+  // A run is headed by the first of it that is kept, which the corpus, newest first, reads last.
+  const inRun = new Int32Array(runs.length), first = new Int32Array(runs.length);
+  for (let i = 0; i < n; i++) if (run[i]! >= 0 && band[i] === kept) { inRun[run[i]!]!++; first[run[i]!] = i; }
+  const folds = (i: number) => run[i]! >= 0 && inRun[run[i]!]! >= RUN.least;
   const heads = new Uint8Array(n), kids = new Map<number, Conversation[]>();
   for (let i = 0; i < n; i++) {
     if (band[i] !== kept) continue;
-    const h = parent[i]! >= 0 ? parent[i]! : under[i]!;
-    if (h < 0) { heads[i] = 1; continue; }
+    const h = parent[i]! >= 0 ? parent[i]! : folds(i) ? first[run[i]!]! : i;
+    if (h === i) { heads[i] = 1; continue; }
     heads[h] = 1;
     const mine = kids.get(h);
     if (mine) mine.push(all[i]!); else kids.set(h, [all[i]!]);
@@ -114,7 +115,7 @@ export function threadsOf({ all, band, specs }: Pick<Sifted, 'all' | 'band' | 's
   for (const mine of kids.values()) if (mine.length > 1) mine.sort((a, b) => a.at - b.at || (a.id < b.id ? -1 : 1));
   // The corpus is newest first, so its heads, read in its order, are the list's order.
   const list: Thread[] = [], none: Conversation[] = [];
-  for (let h = 0; h < n; h++) if (heads[h]) list.push({ head: all[h]!, ghost: band[h] !== kept, run: runs[h] === 1, kids: kids.get(h) ?? none, of: subs[h]! });
+  for (let h = 0; h < n; h++) if (heads[h]) list.push({ head: all[h]!, ghost: band[h] !== kept, run: folds(h), kids: kids.get(h) ?? none, of: folds(h) ? runs[run[h]!]! : subs[h]! });
   if (rank) {
     const of = (c: Conversation) => rank.get(c.id) ?? Infinity;
     const best = new Map(list.map((t) => [t, t.kids.reduce((r, k) => Math.min(r, of(k)), t.ghost ? Infinity : of(t.head))]));
@@ -175,8 +176,8 @@ const plural = (n: number, one: string) => `${n} ${n === 1 ? one : `${one}s`}`;
 function headRow(t: Thread, open: boolean, list: Listing): Row {
   const { epoch, offset, scoreOf } = list;
   if (t.kids.length === 0) return toRow(t.head, epoch, offset, scoreOf(t.head));
-  const swarm = t.run ? t.kids.length + 1 : t.kids.length, of = t.run ? swarm : t.of;
-  const count = t.run ? `${plural(swarm, 'conversation')} begun alike` : of === swarm ? plural(swarm, 'sub-agent') : `${swarm} of ${of} sub-agents`;
+  const swarm = t.run ? t.kids.length + 1 : t.kids.length, of = t.of;
+  const count = `${of === swarm ? '' : `${swarm} of `}${plural(of, t.run ? 'conversation' : 'sub-agent')}${t.run ? ' begun alike' : ''}`;
   const head = toRow(t.head, epoch, offset, t.ghost ? '' : scoreOf(t.head), {
     fold: t.ghost ? '' : open ? 'open' : 'closed',
     swarm,

@@ -118,9 +118,10 @@ below it at the full width of the window.
   machine launched one after another fold the same way (a run, `×24`): the same
   service, the same workspace, the same first 60 characters, three or more, each
   begun within 30 minutes of the one before, none with a parent or sub-agents
-  (`RUN` in `lib/list.ts`). A run stays folded however few are kept. Every row is
-  in reach of a scroll and of a key, and only those near the screen are mounted
-  (about 40 of 21,000). The rows are a `list` of `listitem`s with `aria-level` 1,
+  (`RUN` in `lib/list.ts`). What a run is does not turn on the sift; what folds
+  is the kept of it, three or more (`×3/34`), and it stays folded however few are
+  kept. Every row is in reach of a scroll and of a key, and only those near the
+  screen are mounted (about 40 of 21,000). The rows are a `list` of `listitem`s with `aria-level` 1,
   or 2 for one folded under another, each one Tab stop and numbered in the whole
   list for a screen reader. An unknown cost is `–`, never a blank.
 - **A conversation opens at the full width of the window.** The stage collapses

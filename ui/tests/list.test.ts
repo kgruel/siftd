@@ -117,12 +117,13 @@ group('a run', () => {
     }
   });
 
-  test('it is a view of what is kept: a mesh that takes some leaves a run of the rest, or none', async () => {
-    seed(run(6, 10));
-    setTags('r0', ['x']); setTags('r3', ['x']);
-    const ids = async (stack: string) => allRows((await sieve({ stack })).listSeq).map((r) => [r.id, r.swarm]);
-    expect(await ids('-#x')).toEqual([['r1', 4]]);
-    expect(await ids('#x')).toEqual([['r3', 0], ['r0', 0]]);
+  test('it is a view of what is kept: a mesh leaves the kept of it one row, however far apart, and two of it two rows', async () => {
+    seed(run(12, 10));
+    for (const id of ['r2', 'r6', 'r11']) setTags(id, ['x']);
+    for (const id of ['r0', 'r11']) setTags(id, [...(id === 'r11' ? ['x'] : []), 'y']);
+    const rows = async (stack: string) => allRows((await sieve({ stack })).listSeq).map((r) => [r.id, r.swarm, r.swarmOf, r.said]);
+    expect(await rows('#x')).toEqual([['r2', 3, 12, '3 of 12 conversations begun alike, folded']]);
+    expect(await rows('#y')).toEqual([['r11', 0, 0, ''], ['r0', 0, 0, '']]);
   });
 
   test('it folds as a swarm does, says its count and its sums, and stays folded when few are kept', async () => {

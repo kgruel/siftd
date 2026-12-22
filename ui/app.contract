@@ -1691,7 +1691,7 @@ component Legend
         Pressed(wide=wide, keys="tab", does="picks through the suggestions")
         Pressed(wide=wide, keys="backspace", does="in an empty field, lifts the last mesh")
         Pressed(wide=wide, keys="up down", does="walk the list; in a conversation, the next kept one")
-        Pressed(wide=wide, keys="page-up page-down home end", does="walk the list by a screenful; with the field empty, to its ends")
+        Pressed(wide=wide, keys="pgup pgdn home end", does="walk the list by a screenful; with the field empty, to its ends")
         Pressed(wide=wide, keys="right left", does="with a row selected and the field empty: unfold and fold its swarm or run; left inside one goes to the row it folds under")
         Pressed(wide=wide, keys="j k", does="in a conversation, step by turn")
         if wide
