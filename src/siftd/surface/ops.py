@@ -146,14 +146,18 @@ def _cap_summary(vault: Vault, results: list[capture_vault.CaptureResult]) -> di
 def _run_rebuild(
     ctx: CallContext, *, atlas: bool, include_legacy: bool, default_owner: str | None, incremental: bool = False
 ) -> tuple[dict[str, Any], tuple[Remainder, ...]]:
-    if (ctx.vault_dir / "vault.json").is_file():
-        capture_vault.spread_erasures(Vault(ctx.vault_dir, _vault_device(ctx.device)))
     remainders: tuple[Remainder, ...] = ()
+    if (ctx.vault_dir / "vault.json").is_file():
+        spread = capture_vault.spread_erasures(Vault(ctx.vault_dir, _vault_device(ctx.device)))
+        remainders = tuple(
+            Remainder(kind="erasure-unsure", note=f"{at} may still hold text that was erased in another copy")
+            for at in spread.held_by
+        )
     embedder: Embedder | None = None
     try:
         embedder = resolve_embedder(ctx.config_path, allow_download=True)
     except EmbedderConfigError as exc:
-        remainders = (Remainder(kind="embed-unavailable", note=str(exc)),)
+        remainders += (Remainder(kind="embed-unavailable", note=str(exc)),)
     if incremental:
         res = idx_update.update_index(
             index_path=ctx.index_path,
