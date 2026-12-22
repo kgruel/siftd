@@ -37,7 +37,9 @@ from siftd.index import (  # noqa: E402
 from siftd.index import query as idx_query  # noqa: E402
 from siftd.index import rebuild as idx_rebuild  # noqa: E402
 from siftd.index import tagmut as idx_tagmut  # noqa: E402
+from siftd.peek.board import LiveBoard  # noqa: E402
 from siftd.serve.app import create_app  # noqa: E402
+from siftd.surface.live import LiveDesk  # noqa: E402
 
 ISSUER = "https://idp.example.test/oauth/siftd"
 
@@ -82,7 +84,7 @@ def _mint_jwt(
 
 @dataclass
 class _StubBackend:
-    """Owner-aware in-memory backend stub for exercising all 13 Sieve routes + health + tag."""
+    """Owner-aware in-memory backend stub for exercising the archive's 13 Sieve routes + health + tag."""
 
     calls: list[tuple[str, dict[str, Any]]]
 
@@ -275,7 +277,7 @@ def test_all_sieve_routes_health_static_ui_and_security_headers(
         assert client.get("/no-such-route", headers={"Accept": "application/json"}).status_code == 404
         assert client.get("/../secret.txt").status_code == 404
 
-        # All 13 Sieve data routes
+        # The archive's 13 Sieve data routes
         assert (
             len(client.get("/api/v1/conversations?visible=opening,harness&omit=token_coverage").json()["conversations"])
             == 2
@@ -510,6 +512,52 @@ def test_serve_oidc_scope_policy_scope_claims_and_idor(tmp_path: Path, monkeypat
         )
         tag_call = next(c[1] for c in stub.calls if c[0] == "tag")
         assert tag_call["actor"] == "carol" and tag_call["owner"] is None
+
+
+def test_live_routes_answer_whoever_may_read_everything_and_nobody_else(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A log does not say whose it is, so a caller held to their own conversations learns nothing from it."""
+    _StubBackend().install(monkeypatch)
+    log = tmp_path / "logs" / "proj" / "test-session-1.jsonl"
+    log.parent.mkdir(parents=True)
+    log.write_bytes((Path(__file__).parent / "fixtures" / "claude_code_minimal.jsonl").read_bytes())
+    desk = LiveDesk(LiveBoard(roots={"claude_code": [tmp_path / "logs"]}))
+    (row,) = desk.sessions()["sessions"]
+    at = f"/api/v1/live/{row['id']}"
+    where = {"index_path": tmp_path / "index.db", "annotations_dir": tmp_path / "ann"}
+
+    with TestClient(app=create_app(**where)) as client:  # The server was not told to read this machine's logs.
+        assert client.get("/api/v1/live").json() == {"live": False}
+        assert client.get(at).status_code == 404
+
+    with TestClient(app=create_app(**where, live=desk)) as client:  # No auth: everybody who can ask may read.
+        assert [s["id"] for s in client.get("/api/v1/live").json()["sessions"]] == [row["id"]]
+        assert client.get("/api/v1/live?minutes=0").status_code == 400
+        opened = client.get(f"{at}?include_tool_content=true").json()["conversation"]
+        assert opened["id"] == row["id"]
+        call = next(b["tool_call_id"] for t in opened["turns"] for b in t["narrative"] if b["type"] == "tool_call")
+        assert client.get(f"/api/v1/events/{call}").json()["kind"] == "tool_call"
+        assert client.get("/api/v1/live/s_nosuchsession").status_code == 404
+
+    auth_cfg = {
+        "issuer": ISSUER,
+        "audience": "siftd",
+        "required_scopes": ["siftd:access"],
+        "read_all_scopes": ["siftd:read-all"],
+    }
+    app = create_app(**where, live=desk, auth_config=auth_cfg)
+    _pem, jwks = _rsa_keypair()
+    app.middleware[-1]._jwks_cache, app.middleware[-1]._jwks_fetched_at = jwks, 10**12
+    with TestClient(app=app) as client:
+        paths = ("/api/v1/live", at, f"/api/v1/events/{call}")
+        assert [client.get(p).status_code for p in paths] == [401, 401, 401]
+        alice = {"Authorization": f"Bearer {_mint_jwt('alice', scopes='siftd:access')}"}
+        assert client.get("/api/v1/live", headers=alice).json() == {"live": False}
+        assert [client.get(p, headers=alice).status_code for p in paths[1:]] == [404, 404]
+        carol = {"Authorization": f"Bearer {_mint_jwt('carol', scopes='siftd:access siftd:read-all')}"}
+        assert len(client.get("/api/v1/live", headers=carol).json()["sessions"]) == 1
+        assert [client.get(p, headers=carol).status_code for p in paths[1:]] == [200, 200]
 
 
 def test_serve_static_token_and_config_validation(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

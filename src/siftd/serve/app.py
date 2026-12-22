@@ -32,6 +32,8 @@ from siftd.serve.routes import (
     conversations_route,
     event_detail_route,
     health_route,
+    live_detail_route,
+    live_route,
     search_route,
     stats_economy_route,
     stats_route,
@@ -41,6 +43,7 @@ from siftd.serve.routes import (
     workspaces_route,
 )
 from siftd.serve.ui_static import create_ui_handlers
+from siftd.surface.live import LiveDesk
 
 log = logging.getLogger("siftd.serve")
 
@@ -60,6 +63,8 @@ _ROUTES = (
     workspaces_route,
     workspace_detail_route,
     tag_write_route,
+    live_route,
+    live_detail_route,
 )
 
 
@@ -123,10 +128,12 @@ def create_app(
     auth_config: dict[str, Any] | None = None,
     ui_dir: Path | None = None,
     config_path: Path | None = None,
+    live: LiveDesk | None = None,
 ) -> Litestar:
-    """Create the Litestar ASGI application serving the 13 Sieve JSON routes, OIDC, and optional Sieve UI.
+    """Create the Litestar ASGI application serving the 15 Sieve JSON routes, OIDC, and optional Sieve UI.
 
     Search resolves the configured embedder lazily once per app instance; ``[embed]`` changes require a restart.
+    ``live`` reads this machine's session logs; without one the live routes say there is nothing live.
     """
     resolved_annotations = annotations_dir if annotations_dir is not None else default_annotations_dir()
     resolved_vectors = vectors_dir if vectors_dir is not None else default_vectors_dir()
@@ -170,6 +177,7 @@ def create_app(
             "device": Provide(_const(resolved_device)),
             "auth_config": Provide(_const(auth_config)),
             "search_embedder": Provide(_const(search_embedder)),
+            "live": Provide(_const(live)),
         },
         middleware=middleware,
         compression_config=CompressionConfig(backend="gzip", gzip_compress_level=1),
