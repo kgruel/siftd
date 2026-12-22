@@ -83,6 +83,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Erasing a line now erases it in every copy the vault holds: another device's capture of the same log, and an earlier or moved capture of the same file. Before, the text stayed searchable through the other copy. `siftd ingest` and `siftd rebuild` do the same for erasures and copies that came from another device. A log that only shares a session id is left alone.
 - The web UI no longer counts a call without an answer as a failed one. It says `RUNNING` in a session that runs and `NO ANSWER` in one that has ended, and `FAILED` counts what the server's `error_count` counts.
 - In the web UI, Return in the field with a conversation open gives the keys back to it, so `n` steps to the matches at once; the ribbon has no scroll bar at its end; and typing a second mesh sounds no landing.
 - `siftd peek` reads an Aider session's times with the offset that was in force when it was written, as capture does. A session from the other half of the year was an hour off.

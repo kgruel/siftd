@@ -12,6 +12,7 @@ import fcntl
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -26,12 +27,14 @@ from urllib.parse import quote, unquote
 
 from harnesslog import Bundle, Harness, Line, SideCache, discover, parse_zone, read_facts, zone
 from harnesslog.decoders import HARNESSES
-from rawcask import TARGET, Address, Erased, Generation, Pass, Vault, VaultError
+from rawcask import TARGET, Address, Erased, Generation, Pass, Span, Vault, VaultError
 
 from siftd.paths import local_tz
 
 ENVELOPE_VERSION = 1
 ErasedPolicy = Literal["tombstone", "error"]
+_SPREAD_REASON = "erased in another copy"
+_MOVED_SUFFIX = re.compile(r"-[0-9a-f]{12}\Z")  # what _resolve_source_name gives a second file of one name
 
 
 @dataclass(frozen=True)
@@ -697,6 +700,110 @@ def reconstruct_bundle(
     return DecodedEnvelope(bundle, gen, host_facts, tuple(erased_lines), erased_side_roles, peeled_held)
 
 
+def _generation_of(at: Address) -> Address:
+    return Address(at.device, at.source, at.generation)
+
+
+def _copy_names(source: str) -> frozenset[str]:
+    """The names under which captures of one file can meet: its own, and the one without a moved file's suffix."""
+    harness, _, rest = source.partition("/")
+    source_id, slash, tail = rest.partition("/")
+    return frozenset(f"{harness}/{sid}{slash}{tail}" for sid in (source_id, _MOVED_SUFFIX.sub("", source_id)))
+
+
+def _erased_generations(vault: Vault, source: str | None) -> list[Generation]:
+    """Every generation that an erasure log in ``vault`` names, whichever device recorded it.
+
+    Not of ``facts.json``: that is what one device noted of its own capture, not text the log holds.
+    """
+    named: dict[Address, None] = {}
+    for log in sorted(vault.root.glob("devices/*/erasures.jsonl")):
+        for raw in log.read_bytes().split(b"\n")[:-1]:
+            if text := json.loads(raw).get("erase"):
+                at = Address.parse(text)
+                if (cls := classify_vault_source(at.source)) is not None and cls.kind == "facts":
+                    continue
+                if source is None or at.source == source or at.source.startswith(f"{source}/"):
+                    named[_generation_of(at)] = None
+    found = []
+    for at in named:
+        try:
+            found.append(vault.generation(at))
+        except VaultError as exc:
+            if exc.code not in ("source-unknown", "generation-unknown"):  # not copied here yet
+                raise
+    return [gen for gen in found if gen.erased]
+
+
+def _is_covered(erased: Generation, copy: Generation) -> bool:
+    """Whether ``copy`` already has erased every byte range that ``erased`` has, as far as it reaches."""
+    return all(
+        first >= copy.through_byte
+        or any(at <= first and min(first + n, copy.through_byte) <= at + size for at, size in copy.erased)
+        for first, n in erased.erased
+    )
+
+
+def _lines_erased_elsewhere(vault: Vault, erased: Generation, copy: Generation) -> list[Span]:
+    """What ``copy`` still holds of the lines that ``erased`` has erased.
+
+    The erased bytes are gone, so the two are compared where both can be read: up to the first line that
+    differs, and only if a line, or the end of a chunk, shows that they are one log. A line that starts where
+    erased bytes were and runs past them is another line: what an unfinished one became.
+    """
+    if erased.shape == "blob" or copy.shape == "blob":
+        same = [c.sha256 for c in erased.chunks] == [c.sha256 for c in copy.chunks]
+        return [Span(copy.address)] if same and erased.shape == copy.shape and not copy.erased else []
+    chunk_ends = {(c.first_line + c.lines, c.first_byte + c.bytes) for c in erased.chunks}
+    alike, spans = False, []
+    for gone, held in zip(vault.lines(erased.address), vault.lines(copy.address), strict=False):
+        if held.data is None or held.offset is None:
+            continue
+        if gone.data is not None:
+            if (gone.offset, gone.data) != (held.offset, held.data):
+                break
+            alike = True
+        else:
+            end = held.offset + len(held.data)
+            if not any(first <= held.offset and end <= first + n for first, n in erased.erased):
+                break
+            spans.append(Span(held.address, 1))
+            alike = alike or ((held.address.line or 0) + 1, end) in chunk_ends
+    return spans if alike else []
+
+
+def _unspread(vault: Vault, source: str | None = None) -> list[Span]:
+    """What other copies still hold of what is erased in ``source`` and what is under it, or in any source."""
+    erased = _erased_generations(vault, source)
+    if not erased:
+        return []
+    wanted = frozenset().union(*(_copy_names(gen.address.source) for gen in erased))
+    copies: dict[str, list[Address]] = {}
+    for at in vault.sources():
+        for name in _copy_names(at.source) & wanted:
+            copies.setdefault(name, []).append(at)
+    spans: dict[Span, None] = {}
+    for gen in erased:
+        for at in dict.fromkeys(at for name in sorted(_copy_names(gen.address.source)) for at in copies.get(name, ())):
+            for number in range(1, (vault.generation(at).address.generation or 0) + 1):
+                copy = vault.generation(Address(at.device, at.source, number))
+                if copy.address != gen.address and not _is_covered(gen, copy):
+                    spans.update(dict.fromkeys(_lines_erased_elsewhere(vault, gen, copy)))
+    return list(spans)
+
+
+def spread_erasures(vault: Vault) -> Erased:
+    """Erase in every copy of a log what is erased in one of them.
+
+    A log has another copy when a second device captured it, or when its file was rewritten or moved and captured
+    again. ``rawcask`` erases the lines it is told to and leaves finding the copies to its caller; until they are
+    erased too, the text stays in the vault and in the index. The records go in this device's own erasure log.
+    Run it after another device's captures or erasures arrive. It writes nothing when every copy agrees.
+    """
+    spans = _unspread(vault)
+    return vault.erase_many(spans, reason=_SPREAD_REASON) if spans else Erased((), ())
+
+
 def erase_source(
     vault: Vault,
     address: Address,
@@ -705,7 +812,7 @@ def erase_source(
     settle: bool = True,
     gc: bool = False,
 ) -> Erased:
-    """Erase a line, generation, or whole source in ``vault`` and optionally settle chunks."""
+    """Erase a line, generation, or whole source in every copy ``vault`` holds, and optionally settle chunks."""
     res = vault.erase(address, reason=reason)
     removed, held_by = set(res.removed), set(res.held_by)
     if address.generation is None and address.line is None:
@@ -716,6 +823,11 @@ def erase_source(
             removed.update(child_res.removed)
             held_by.update(child_res.held_by)
         held_by = {h for h in held_by if (h.device, h.source) not in erased_sources}
+    if spans := _unspread(vault, address.source):
+        spread = vault.erase_many(spans, reason=reason or _SPREAD_REASON)
+        removed.update(spread.removed)
+        held_by = held_by - {_generation_of(span.at) for span in spans}
+        held_by.update(spread.held_by)
     if settle:
         removed.update(vault.settle(gc=gc))
     return Erased(tuple(sorted(removed)), tuple(sorted(held_by, key=lambda addr: str(addr))))

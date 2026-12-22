@@ -33,13 +33,13 @@ from typing import Any, Literal
 
 import pytest
 from harnesslog.decoders import claude_code, codex_cli
-from hypothesis import Phase, event, given, settings
+from hypothesis import event, given, settings
 from hypothesis import strategies as st
 from rawcask import Address, Vault
 from verify.helpers import DeterministicHashEmbedder
 
 from siftd.annotations import append_annotation
-from siftd.capture import HostFacts, capture_source, erase_source, list_primary_sources
+from siftd.capture import HostFacts, capture_source, erase_source, list_primary_sources, spread_erasures
 from siftd.ids import session_id, session_ref, workspace_id
 from siftd.index import rebuild_index, resolve_session_id
 from siftd.index.query import (
@@ -788,15 +788,16 @@ def duplicate_cases(draw: st.DrawFn) -> tuple[Corpus, int, str]:
 
 
 @st.composite
-def line_erasures(draw: st.DrawFn) -> tuple[Corpus, int, str, str]:
+def line_erasures(draw: st.DrawFn) -> tuple[Corpus, int, str, str, bool]:
     """A corpus, one of its vault sessions (with no mirror, so its only other copy is one the property adds), the
-    word one of its prompts or replies opens with (each opens with its own, so one line of its log holds it), and
-    the device to erase that line on: the session's home or SPARE_DEVICE."""
+    word one of its prompts or replies opens with (each opens with its own, so one line of its log holds it), the
+    device to erase that line on (the session's home or SPARE_DEVICE), and whether the copy arrives only after."""
     corpus, n = draw(vault_picks())
     s = replace(corpus.sessions[n], mirror=False)
     corpus = replace(corpus, sessions=tuple(s if o.n == n else o for o in corpus.sessions))
     word = draw(st.sampled_from([text.split()[0] for turn in (0, 1) for text in s.texts(turn)]))
-    return corpus, n, word, draw(st.sampled_from((s.home, SPARE_DEVICE)))
+    device, late = draw(st.sampled_from([(s.home, False), (s.home, True), (SPARE_DEVICE, False)]))
+    return corpus, n, word, device, late
 
 
 @st.composite
@@ -1280,28 +1281,28 @@ def test_erasure(case: tuple[Corpus, int]) -> None:
         assert after["sessions"] == {i: forget(v, gone) for i, v in before["sessions"].items() if i != victim.id}
 
 
-@pytest.mark.xfail(
-    strict=True, reason="a line erased on one device stays indexed: the rebuild keeps another device's unerased copy"
-)
-# While it is xfail every run fails, and Hypothesis's explain phase would spend a minute on it; restore it with the fix.
-@settings(max_examples=10, deadline=None, phases=tuple(p for p in Phase if p is not Phase.explain))
+@settings(max_examples=10, deadline=None)
 @given(case=line_erasures())
-def test_line_erasure_covers_copies(case: tuple[Corpus, int, str, str]) -> None:
+def test_line_erasure_covers_copies(case: tuple[Corpus, int, str, str, bool]) -> None:
     """Erasing on one device the line of a vault session's log that holds a word, while another device holds a full
     copy of the session, and rebuilding, reads exactly as erasing it with no other copy: the word finds the session
     in no search, its listing row and detail no longer quote it, and every other session reads as before."""
-    corpus, n, word, device = case
-    s = corpus.sessions[n]
+    corpus, n, word, device, late = case
+    s, copy = corpus.sessions[n], Capture(SPARE_DEVICE, corpus.sessions[n], 2)
     event("erased on the session's home device" if device == s.home else "erased on the copy's device")
+    event("the copy arrives after the erasure" if late else "the copy is there")
     probes = (*corpus.probes(), word)
     with workdir() as root:
         alone = build(root / "alone", corpus)
-        copied = build(root / "copied", corpus, extra=[Capture(SPARE_DEVICE, s, 2)])
+        copied = build(root / "copied", corpus, extra=[] if late else [copy])
         before = observe(alone.index, probes)
         for built, on in ((alone, s.home), (copied, device)):
             vault = Vault(built.root / "vault", on)
             (line,) = [ln.address for ln in vault.lines(Address(on, built.source(on, n))) if word.encode() in ln.data]
             erase_source(vault, line, reason="property: erase a line")
+            if late and built is copied:
+                _capture(built.root, copy)
+                spread_erasures(Vault(built.root / "vault", SPARE_DEVICE))
             built.rebuild()
         after = observe(alone.index, probes)
 
