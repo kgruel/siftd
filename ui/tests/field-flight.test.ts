@@ -279,6 +279,14 @@ group('the sound of a landing', () => {
     for (const quiet of [{ stack: 'q', draft: 'x' }, { stack: 'q', openId: 'g3' }]) expect(hitsOf(swarm(900, quiet))).toEqual([]);
     void s;
   });
+
+  test('is not heard while the hand types a draft of several meshes, and is when Return stands them or a press adds one', () => {
+    const swarm = (x: number, over: Partial<Targets>) => place(20, (i) => [x + (i * 7) % 60, 150 + i], over);
+    const heard = (from: Partial<Targets>, to: Partial<Targets>) => { forget(); const s = at(swarm(100, from)), n = hitsOf(swarm(900, to)).length; void s; return n > 0; };
+    const one = { stack: '', draft: 'migration' }, two = { stack: 'migration', draft: 'in:s' };
+    expect([heard(one, two), heard(two, one), heard({ stack: '', draft: 'mig' }, two), heard(two, { stack: '', draft: '' })]).toEqual([false, false, false, false]);
+    expect([heard(two, { stack: 'migration|in:siftd', draft: '' }), heard(one, { stack: 'migration', draft: '' }), heard(one, { stack: 'in:siftd', draft: 'migration' }), heard({ stack: 'a|b' }, { stack: 'a' })]).toEqual([true, true, true, true]);
+  });
 });
 
 test('the probe says what the draw knows, for the journeys', () => {

@@ -97,8 +97,11 @@ export function triggerOf(prev: Targets | undefined, t: Targets): string {
   if (!prev || S.n === 0) return 'pour';
   if (prev.wide !== t.wide || prev.width !== t.width || prev.height !== t.height) return 'size';
   if (prev.openId !== t.openId) return t.openId === '' ? 'close' : 'open';
-  if (prev.stack !== t.stack) {
-    const a = split(prev.stack), b = split(t.stack);
+  const a = split(prev.stack), b = split(t.stack);
+  // All but a draft's last mesh are in the stack as well (`laidAs`). A press leaves the draft as it is and Return empties
+  // it, so a stack that moves with a draft still written, or that shrinks as the draft changes, is the hand typing.
+  const typing = prev.draft !== t.draft && (t.draft !== '' || b.length < a.length);
+  if (prev.stack !== t.stack && !typing) {
     if (b.length === a.length + 1 && a.every((k, i) => b[i] === k)) return 'commit';
     if (b.length === a.length) return 'turn';
     return 'lift';
