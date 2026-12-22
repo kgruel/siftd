@@ -36,6 +36,7 @@ from siftd.domain.sync import (
     SyncStatus,
     parse_remote_target,  # noqa: F401 — re-exported for CLI
     parse_sync_header,
+    remote_kind,  # noqa: F401 — re-exported for CLI
     remote_location,  # noqa: F401 — re-exported for CLI
 )
 from siftd.errors import DriftError, SiftdError

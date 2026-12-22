@@ -3,13 +3,15 @@
 ``notices(args)`` answers which deprecated surface one invocation used, and ``main``
 prints them before the command runs, so a long-running or failing command shows them
 too. They go to stderr: a piped stdout or a ``--json`` payload stays clean.
-``cmd_ingest`` and ``cmd_serve`` add the two only they can see: a custom adapter that
-was loaded, and a server started without ``--ui``.
+Some commands show what only they can see: ``cmd_ingest`` a custom adapter that was
+loaded, ``cmd_serve`` a server started without ``--ui``, and the ``db`` sync commands
+a remote reached over SSH.
 """
 
 from __future__ import annotations
 
 import argparse
+import sys
 from typing import Any
 
 from siftd.api import compat
@@ -61,6 +63,9 @@ def notices(args: argparse.Namespace) -> list[compat.SurfaceDeprecation]:
     found = [compat.DEPRECATED_COMMANDS.get(command or "")]
     if command == "install":
         found.append(compat.DEPRECATED_INSTALLS.get(args.extra or ""))
+    # The far end of an SSH push runs these, and its stderr becomes the client's error text.
+    if command == "db" and sys.stderr.isatty():
+        found.append(compat.DEPRECATED_DB_COMMANDS.get(args.db_command or ""))
     if options := dict.fromkeys(getattr(args, "deprecated_options", ())):
         found.append(
             compat.SurfaceDeprecation(f"'siftd {command} {' '.join(options)}'", compat.SEARCH_TUNING_HINT)

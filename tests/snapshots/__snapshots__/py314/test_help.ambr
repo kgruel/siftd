@@ -46,6 +46,7 @@
   '''
   siftd > db > receive
   Receive a database from stdin and create-or-merge into the local database
+  (deprecated, removed in 0.18.0)
   
   usage: siftd db receive [-h] [--stage] [--no-preflight] [--dry-run]
   
@@ -240,10 +241,13 @@
     slice           Export filtered conversations into a standalone database
     merge           Merge an external database (slice) into the main database
     receive         Receive a database from stdin and create-or-merge into the
-                    local database
-    process         Merge staged inbox payloads into the database
-    sync-status     Report sync capabilities and inbox status (JSON)
+                    local database (deprecated, removed in 0.18.0)
+    process         Merge staged inbox payloads into the database (deprecated,
+                    removed in 0.18.0)
+    sync-status     Report sync capabilities and inbox status (JSON) (deprecated,
+                    removed in 0.18.0)
     send            Slice the database and write binary SQLite to stdout
+                    (deprecated, removed in 0.18.0)
     remote          Manage sync remotes (add, list, remove)
     push            Push conversations to a sync remote
     pull            Pull conversations from a sync remote

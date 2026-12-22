@@ -1,5 +1,7 @@
 # Sync
 
+> **Deprecated:** sync over SSH is removed in 0.18.0: `host:path` remotes, the `[sync.ssh]` settings, and `siftd db send`, `receive`, `process` and `sync-status`. Run [`siftd serve`](serve.md) on the other machine and register its URL as the remote instead.
+
 siftd stores conversations in a local SQLite database. Sync moves conversations between databases — your laptop, a server, a NAS. You ingest on each machine where you work, then sync to keep a complete picture.
 
 ## Why sync
@@ -27,11 +29,14 @@ Push sends your local conversations to the remote. Pull brings the remote's conv
 Register a remote with a name and a target:
 
 ```bash
-# SSH remote — host:path
-siftd db remote add alcove deploy@192.168.1.44:/data/siftd/team.db
+# HTTP — a machine running siftd serve
+siftd db remote add homelab https://siftd.example.com
 
 # Local path — NAS mount, external drive, shared directory
 siftd db remote add nas /mnt/nas/siftd/team.db
+
+# SSH — host:path (deprecated, removed in 0.18.0)
+siftd db remote add alcove deploy@192.168.1.44:/data/siftd/team.db
 ```
 
 List and manage remotes:
@@ -41,7 +46,7 @@ siftd db remote list       # show all remotes with last push/pull times
 siftd db remote remove nas
 ```
 
-The remote name is what you use in push/pull commands. The target tells siftd how to reach the database — over SSH or by direct file access.
+The remote name is what you use in push/pull commands. The target tells siftd how to reach the database — over HTTP, over SSH, or by direct file access.
 
 ## Push
 
@@ -119,9 +124,13 @@ The `--all` flag ignores the timestamp entirely — useful for a full resync.
 
 ## Transport
 
+### HTTP
+
+For a URL, siftd talks to `siftd serve` on the other machine. [Serve](serve.md#client-setup) covers the server and how a client signs in.
+
 ### SSH
 
-For remote hosts, siftd uses a single SSH connection. Push pipes a slice database over stdin to `siftd db receive` on the remote. Pull runs `siftd db send` on the remote and streams the result back.
+For `host:path` remotes, siftd uses a single SSH connection. Push pipes a slice database over stdin to `siftd db receive` on the remote. Pull runs `siftd db send` on the remote and streams the result back.
 
 ```
 Push:  local slice.db ─── stdin ───▶ ssh host "siftd db receive"

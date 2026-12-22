@@ -62,6 +62,37 @@ def test_only_the_agent_files_leave_install(extra):
     assert _surfaces("install", extra) == [compat.DEPRECATED_INSTALLS[extra].surface]
 
 
+def _set_terminal(monkeypatch, value: bool) -> None:
+    monkeypatch.setattr("sys.stderr.isatty", lambda: value, raising=False)
+
+
+@pytest.mark.parametrize("name", sorted(compat.DEPRECATED_DB_COMMANDS))
+def test_the_far_end_of_ssh_sync_says_so_only_in_a_terminal(name, monkeypatch):
+    _set_terminal(monkeypatch, True)
+    assert _surfaces("db", name) == [compat.DEPRECATED_DB_COMMANDS[name].surface]
+    _set_terminal(monkeypatch, False)
+    assert _surfaces("db", name) == []
+
+
+@pytest.mark.parametrize(
+    ("target", "noticed"),
+    [("me@box:/data/siftd.db", True), ("https://siftd.example.com", False), ("/mnt/nas/siftd.db", False)],
+)
+def test_only_an_ssh_remote_is_noticed(target, noticed, tmp_path, capsys, monkeypatch):
+    from siftd.api.sync import SyncError
+
+    def refuse(**kwargs):
+        raise SyncError("stopped before the transfer")
+
+    monkeypatch.setattr("siftd.api.sync.sync_push", refuse)
+    monkeypatch.setattr("siftd.api.sync.sync_pull", refuse)
+    db = tmp_path / "siftd.db"
+    db.touch()
+    for argv, code in ((["remote", "add", "box", target], 0), (["push", "box"], 1), (["pull", "box"], 1)):
+        assert main(["--db", str(db), "db", *argv]) == code
+        assert (compat.SSH_SYNC.message() in capsys.readouterr().err) == noticed, argv
+
+
 @pytest.mark.parametrize("option", TUNING, ids=lambda o: o[0].partition("=")[0])
 def test_a_tuning_option_is_noticed_when_given(option):
     assert _surfaces("search", "q", *option) == [f"'siftd search {option[0].partition('=')[0]}'"]
@@ -88,10 +119,12 @@ def test_several_tuning_options_make_one_notice():
         ["auth", "status"],
         ["ingest", "--import", "export.zip"],
         ["tag", "abc", "keep"],
+        ["tag", "--current", "keep"],
     ],
     ids=" ".join,
 )
-def test_what_stays_is_silent(argv):
+def test_what_stays_is_silent(argv, monkeypatch):
+    _set_terminal(monkeypatch, True)
     assert _surfaces(*argv) == []
 
 
