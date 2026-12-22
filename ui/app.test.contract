@@ -235,6 +235,81 @@ test "from words half remembered to where they were said: the reader opens at th
   expect tree missing "reader-match"
   expect state turnAt == 1
 
+test "the turn on screen is the one you are at: a scroll says it when it rests, j and k go from it, and the address brings it back"
+  at "/c/01A"
+  clock data
+  request POST "/__long" {"on": true}
+  reload
+  clock data
+  clock settle
+  expect state placeWord == ""
+  tap "reader-scroll" wheel 0 700
+  clock settle
+  expect state turnAt == 0
+  clock +200
+  expect state turnAt == 4
+  expect state placeWord == "5"
+  type "reader-scroll" key "j"
+  clock data
+  clock settle
+  expect state turnAt == 5
+  clock +500
+  expect state placeWord == "6"
+  reload
+  clock data
+  clock settle
+  expect state turnAt == 5
+  expect tree has "turn-5"
+  tap "ref"
+  clock data
+  expect state given.line == "siftd show 01A --anchor at_turn --anchor-value 5"
+  type "reader-scroll" key "k"
+  clock data
+  clock settle
+  expect state turnAt == 4
+  // A key straight after a scroll goes on from where the scroll ended.
+  tap "reader-scroll" wheel 0 700
+  type "reader-scroll" key "j"
+  clock data
+  expect state turnAt == 10
+  request POST "/__long" {"on": false}
+
+test "a search still opens at its match, and once you have gone from it a reload brings you back to where you were"
+  at "/c/01A?m=follow"
+  clock data
+  clock settle
+  expect state turnAt == 1
+  expect state placeWord == ""
+  reload
+  clock data
+  clock settle
+  expect text "match-said" == "match 1 of 4"
+  tap "reader-scroll" wheel 0 -3000
+  clock settle
+  clock +200
+  expect state turnAt == 0
+  expect state placeWord == "1"
+  reload
+  clock data
+  clock settle
+  expect state turnAt == 0
+  expect text "match-said" == "4 matches"
+  type "reader-scroll" key "n"
+  clock data
+  clock settle
+  expect text "match-said" == "match 1 of 4"
+  expect state turnAt == 1
+
+test "an address that names a turn past the last stands at the last, and the keys go on from there"
+  at "/c/01A?t=99"
+  clock data
+  clock settle
+  expect state turnAt == 2
+  expect tree has "turn-2"
+  type "reader-scroll" key "k"
+  clock data
+  expect state turnAt == 1
+
 test "a command reads as it was typed; what the harness printed is said apart, folded when it is long"
   at "/c/01C"
   clock data

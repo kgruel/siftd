@@ -208,7 +208,8 @@ export function makeReader(deps: Deps) {
     const now = at === '-' ? -1 : at === '' ? sought.best : sought.moments.findIndex((m) => momentKey(m) === at);
     const landing = sought.moments[now]?.turn ?? -1;
     const shown = Math.max(0, Math.min(plain.length, Math.max(Math.floor(turnsShown), landing < 0 ? 0 : landing + LAID_PAST)));
-    const laid = from < 0 ? Math.max(0, landing - 1) : Math.min(from, shown);
+    // An address, or a running one's foot, can name a turn past the last: that is the last.
+    const laid = from < 0 ? Math.max(0, landing - 1) : Math.min(from, Math.max(0, shown - 3));
     // A fold is told of the matches in it by its calls' ids, which only a turn fetched with its calls has.
     const wanted = new Set<number>();
     if (wantsCalls(show)) for (let t = laid; t < shown; t++) wanted.add(t - (t % BLOCK));

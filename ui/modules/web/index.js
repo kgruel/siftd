@@ -2,9 +2,12 @@
 //
 // 1. Mark the words a search found, inside rendered Markdown, code and links alike. `reader-flow` carries
 //    `hatch="words"`: `data-words` is the words (JSON), `data-seek` names the match to go to (a new value goes
-//    there), and what matched below it carries `data-moment`, `on` or, for the one you are at, `now`. The marks
+//    there; `turn-19` goes to that turn, which an address named), and what matched below it carries `data-moment`, `on` or, for the one you are at, `now`. The marks
 //    are CSS highlights: they paint over the text and change no node, so a code block stays a code block, a link
 //    stays a link, and nothing is laid out again.
+//    Once a scroll is over it says which turn is on the screen, through the one field marked `hatch="place"`, when
+//    that is another than `data-at`: the turn at the reading line, a few lines under the top. It asks the browser then
+//    and not before, so no frame of a scroll pays for it, and says nothing of a scroll of its own.
 // 2. Write the clipboard and say whether it was written: a page served over plain HTTP on a LAN address has no
 //    `navigator.clipboard`, and Exact's `copyText` is silent there.
 // 3. Save a text as a file, under a name.
@@ -26,6 +29,8 @@ const STYLE = `
 const MOST = 3000;
 /** How long a match is waited for, and how long after it is there its place is held while the text above it is still being laid out. */
 const AWAIT = 8000, HOLD = 1200;
+/** How far under the top the reading line is (a turn gone to stands 18 px under it); and how long a scroll is over before it counts as rest: a wheel ends one a notch. */
+const LINE = 66, REST = 120;
 const INLINE = new Set(['SPAN', 'A']);
 
 /** The moment's text, a line break wherever two runs are not side by side, and where each text node starts in it. */
@@ -56,9 +61,11 @@ function rangesIn(moment, words) {
 }
 
 let reader = null;
+/** The field that hears where a scroll came to rest. */
+let seat = null;
 
 function begin(root) {
-  const state = { root, words: [], said: '', seek: '', left: null, until: 0, due: 0 };
+  const state = { root, words: [], said: '', seek: '', turn: '', left: null, until: 0, due: 0, rest: null };
   const paint = () => {
     state.due = 0;
     if (typeof Highlight !== 'function') return;
@@ -84,7 +91,7 @@ function begin(root) {
   };
   // The turn at the top of the reader; when its match lies further down than the window, the match a third down.
   const settle = (range) => {
-    const moment = root.querySelector('[data-moment="now"]');
+    const moment = state.turn ? document.getElementById(state.turn) : root.querySelector('[data-moment="now"]');
     const turn = moment?.closest('[id^="turn-"]');
     const scroller = root.parentElement;
     if (!turn || !scroller) return;
@@ -97,7 +104,31 @@ function begin(root) {
     scroller.scrollTop += fits ? top - view.top - head : mark.top - view.top - view.height / 3;
   };
   const ask = () => { state.due ||= requestAnimationFrame(paint); };
-  const let_go = () => { state.until = 0; };
+  const look = () => {
+    state.rest?.();
+    state.rest = null;
+    const scroller = root.parentElement;
+    if (!seat || !scroller || state.until > performance.now()) return;
+    const view = scroller.getBoundingClientRect(), line = view.top + (parseFloat(getComputedStyle(scroller).scrollPaddingTop) || 0) + LINE;
+    const turns = [...root.children].filter((e) => /^turn-\d+$/.test(e.id));
+    // The last of them that begins at or above `y`; -1 for none.
+    const above = (y) => { let a = -1, z = turns.length - 1; while (a < z) { const m = (a + z + 1) >> 1; if (turns[m].getBoundingClientRect().top <= y) a = m; else z = m - 1; } return a; };
+    if (turns.length === 0) return;
+    let at = Math.max(0, above(line));
+    if (at + 1 < turns.length && turns[at].getBoundingClientRect().bottom <= line) at += 1;
+    // Where the text ends, a turn gone to can stand no higher than it does: in sight, it is still the one.
+    const last = scroller.scrollTop + scroller.clientHeight >= scroller.scrollHeight - 2 ? Math.max(at, above(view.bottom)) : at;
+    const turn = (k) => Number(turns[k].id.slice(5)), on = Number(seat.data.at);
+    if (on < turn(at) || on > turn(last)) seat.input(String(turn(at)));
+  };
+  const over = (e) => { if (e.target === root.parentElement) { state.rest?.(); state.rest = exact.hatches.after(REST, look); } };
+  const ended = 'onscrollend' in window ? 'scrollend' : 'scroll';
+  window.addEventListener(ended, over, { capture: true, passive: true });
+  const let_go = (e) => {
+    state.until = 0;
+    // A key goes on from where the scroll before it ended.
+    if (state.rest && e.type === 'keydown') look();
+  };
   const watch = new MutationObserver(ask);
   watch.observe(root, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ['data-moment'] });
   const acts = ['wheel', 'pointerdown', 'keydown', 'touchstart'];
@@ -110,6 +141,7 @@ function begin(root) {
         state.seek = data.seek;
         // The match left is still the one marked until the next one's turn is here.
         state.left = root.querySelector('[data-moment="now"]');
+        state.turn = /^turn-\d+$/.test(data.seek) ? data.seek : '';
         if (data.seek) state.until = performance.now() + AWAIT;
       }
       ask();
@@ -117,6 +149,8 @@ function begin(root) {
     end() {
       watch.disconnect();
       cancelAnimationFrame(state.due);
+      state.rest?.();
+      window.removeEventListener(ended, over, { capture: true });
       for (const act of acts) window.removeEventListener(act, let_go, { capture: true });
       if (typeof Highlight === 'function') { CSS.highlights.delete('found'); CSS.highlights.delete('found-now'); }
     },
@@ -125,6 +159,7 @@ function begin(root) {
 
 export function element(e) {
   if (e.hatch === 'places') places(e);
+  if (e.hatch === 'place') seat = e;
   if (e.hatch !== 'words') return;
   if (reader?.root !== e.element) {
     if (!document.getElementById('found-style')) document.head.append(Object.assign(document.createElement('style'), { id: 'found-style', textContent: STYLE }));
@@ -135,6 +170,7 @@ export function element(e) {
 }
 
 export function elementEnded(e) {
+  if (seat?.element === e.element) seat = null;
   if (reader?.root !== e.element) return;
   reader.end();
   reader = null;

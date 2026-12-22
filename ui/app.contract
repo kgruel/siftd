@@ -97,6 +97,10 @@ fn idIn(url: string): string =
     case none => ""
   }
 
+// An address's query with the place in it: the turn, counted from 1 as the page counts them.
+fn withPlace(query: string, place: string): string =
+  place == "" ? query : `${query == "" ? "?" : `${query}&`}t=${place}`
+
 fn keptRoom(total: number): number = `${total}`.length * 17.63 + (total > 9999 ? floor((`${total}`.length - 1) / 3) * 5.23 : 0)
 fn ofLabelAlignedWidth(total: number): number = ceil(keptRoom(total) + 7 + `of ${grouped(total)}`.length * 0.65 * 11.5) - keptRoom(total) - 7
 fn troubleSaid(trouble: string): string =
@@ -253,15 +257,27 @@ component App
   derive standing = script.id == openId ? script.matches.at(script.matchAt) : none
   derive matchTurn = match standing { case some(m) => m.turn, case none => -1 }
   derive matchCall = match standing { case some(m) => m.call, case none => "" }
-  derive turnAt = turnSet >= 0 ? turnSet : max(0, matchTurn)
+  // The turn the address names (`t=19`), counted from 0; -1 for none. Until the reader goes anywhere in it, a
+  // conversation stands there, laid round that turn as round a match, and at none of the sift's matches.
+  derive placeWord = searchParam(top(nav), "t")
+  derive addressed = match parseNumber(placeWord) { case some(n) => reading and n >= 1 ? floor(n) - 1 : -1, case none => -1 }
+  derive placed = turnSet < 0 and addressed >= 0
+  derive matchAsked = placed and matchSet == "" ? "-" : matchSet
+  // An address can name a turn past the last: that is the last.
+  derive turnAt = turnSet >= 0 ? turnSet : placed ? (script.id == openId ? max(0, min(addressed, script.total - 1)) : addressed) : max(0, matchTurn)
   derive callOpen = callSet != "" ? callSet : matchCall == callShut ? "" : matchCall
   // Laid at its foot before its turns have come, a running one is at the last of them.
   derive turnNow = min(turnAt, max(0, (script.id == openId ? script.total : cover.total) - 1))
   derive windowed = turnsTo >= 0 and windowFor == openId
   derive landed = not windowed and matchTurn > 0
-  derive turnsHeld = landed ? max(turnsShown, matchTurn + 5) : turnsShown
-  derive readFrom = windowed ? min(turnsFrom, turnAt) : landed ? min(matchTurn - 1, turnAt) : 0
+  derive turnsHeld = landed ? max(turnsShown, matchTurn + 5) : placed ? max(turnsShown, addressed + 5) : turnsShown
+  derive readFrom = windowed ? min(turnsFrom, turnAt) : placed ? max(0, turnNow - 1) : landed ? min(matchTurn - 1, turnAt) : 0
   derive readTo = windowed ? min(turnsShown, max(turnsTo, turnAt + 3)) : turnsHeld
+  // Where the page module holds the page while the text is being set (modules/web): the match, or the address's turn.
+  derive seekAt = script.id != openId ? "" : script.matchAt >= 0 ? `${openId} ${matchSet} ${seeks}` : placed and turnNow > 0 ? `turn-${turnNow}` : ""
+  // What the address should say: nothing while the reader is where the sift opened it, or at a running one's foot, where
+  // it opens again by itself.
+  derive place = turnSet < 0 ? placeWord : footFor == openId and runs ? "" : `${turnNow + 1}`
 
   // The corpus the page shows is one edition of it, whole. `pour` asks whether there is a newer one (lib/corpus.ts);
   // `edition` is the newest this view takes. The last total this browser saw sizes the bar and the hopper until the
@@ -281,7 +297,7 @@ component App
   resource passages = passages(stack, live, sieve.listSeq, listY, seek) as shape number else empty()
   resource near = listRows(sieve.listSeq, passages, listY, (reading ? -1 : sel), seek) as shape List else empty()
   resource looked = sought(openId, stack) when openId != "" as shape Looked else empty()
-  resource script = transcript(openId, show, (windowFor == openId ? turnsFrom : -1), turnsShown, time.utcOffset, stack, matchSet, looked.key) with time.epochAtZero when openId != "" as shape Transcript else empty()
+  resource script = transcript(openId, show, (windowFor == openId ? turnsFrom : placed ? max(0, addressed - 1) : -1), (placed ? max(turnsShown, addressed + 5) : turnsShown), time.utcOffset, stack, matchAsked, looked.key) with time.epochAtZero when openId != "" as shape Transcript else empty()
   resource cover = cover(openId, time.utcOffset) when openId != "" as shape Cover else empty()
   mutation giving as shape Given
   resource call = callDetail(callOpen, script.matchWords, script.unanswered.includes(callOpen)) when callOpen != "" as shape Call else empty()
@@ -422,9 +438,10 @@ component App
     refresh xray
   // A running conversation opens at its foot, where it grows; one opened by its address, once the lane has named it.
   // Not where the sift's words are in it: a match is why it was opened, and beats the foot.
-  task liveFound when reading and lane.open.id == openId and script.id == openId and footedFor != openId and turnSet < 0 and current(looked) and current(script) and script.matches.length == 0 key=openId
+  task liveFound when reading and lane.open.id == openId and script.id == openId and footedFor != openId and turnSet < 0 and not placed and current(looked) and current(script) and script.matches.length == 0 key=openId
     after(1, layFoot)
   action layFoot
+    matchSet = matchAsked
     footAt = -1
     footedFor = openId
     footFor = openId
@@ -469,9 +486,15 @@ component App
       scrollIntoView("reader-foot", block="end")
   action standAtFoot
     footFor = openId
-    if turnsFrom >= script.total
-      turnsFrom = max(0, script.total - 3)
+    matchSet = matchAsked
+    if placed
+      windowTo(readFrom, readTo)
+    else
+      if turnsFrom >= script.total
+        turnsFrom = max(0, script.total - 3)
     turnSet = max(0, script.total - 1)
+    if placeWord != "" and runs
+      nav = replace(nav, path("conv", openId) + query)
   action footSeen(entry: IntersectionObserverEntry)
     if windowFor != openId or turnsFrom < script.total or script.total == 0
       if entry.isIntersecting
@@ -543,9 +566,9 @@ component App
     tray = ""
     sel = -1
     toTop()
-    let q = next == "" ? "" : `?m=${encodeURIComponent(next)}${ordered == "" ? "" : `&o=${ordered}`}`
     if reading
       standStill()
+    let q = withPlace(next == "" ? "" : `?m=${encodeURIComponent(next)}${ordered == "" ? "" : `&o=${ordered}`}`, reading ? place : "")
     nav = replace(nav, (reading ? path("conv", openId) : weighing ? path("assay") : mapping ? path("atlas") : carding ? path("card") : path("home")) + q)
   action commit
     if sel >= 0 and not reading
@@ -771,6 +794,7 @@ component App
   action openAfresh
     turnsShown = 6
     turnSet = -1
+    xrayPending = -1
     windowFor = ""
     matchSet = ""
     callSet = ""
@@ -788,22 +812,45 @@ component App
     turnsTo = to
     if to > turnsShown
       turnsShown = to
+  // Going anywhere from the turn an address named: what is laid round it stays laid. Whoever calls this sets `turnSet`.
+  action leavePlace
+    matchSet = matchAsked
+    if placed
+      windowTo(readFrom, readTo)
+  // A scroll has come to rest with this turn at the top: it is the one you are at.
+  action restAt(i: number)
+    if i != turnAt and footFor != openId and xrayPending < 0 and not xrayDown
+      matchSet = matchAsked
+      if placed or windowed or (landed and readFrom < matchTurn - 1)
+        windowTo(readFrom, readTo)
+      turnSet = i
+      nav = replace(nav, path("conv", openId) + withPlace(query, `${i + 1}`))
+  // The place is in the address, in the entry the conversation has, so Back does not walk through the turns. A scroll
+  // writes it as it comes to rest; a step, once no other has followed it: a browser refuses 200 writes in ten seconds.
+  task placeKept when reading and script.id == openId and place != placeWord key=place
+    after(400, keepPlaceWord)
+  action keepPlaceWord
+    nav = replace(nav, path("conv", openId) + withPlace(query, place))
   // Going to a turn or a match is leaving a running conversation's foot, in sight or not.
   action goToTurn(i: number)
     footFor = ""
+    matchSet = matchAsked
     if i < readFrom or i >= readTo
       windowTo(max(0, i - 1), i + 5)
+    else
+      if placed
+        windowTo(readFrom, readTo)
     turnSet = i
   action goToMatch(key: string)
     match script.matches.filter(m => m.key == key).at(0)
       case some(m)
         // What is laid is kept, so the turn stepped from is still there while the next one's is fetched.
         windowTo(readFrom, readTo)
-        matchSet = key
         seeks = seeks + 1
         callSet = ""
         callShut = ""
         goToTurn(m.turn)
+        matchSet = key
       case none
         matchSet = matchSet
   action stepMatch(d: number)
@@ -822,6 +869,8 @@ component App
   action save
     givenFor = openId
     send giving = saved(openId)
+  // The line an agent reads it with. At a turn past the first, that turn: `siftd show` counts them from 0.
+  derive refLine = turnNow > 0 ? `siftd show ${openId} --anchor at_turn --anchor-value ${turnNow}` : `siftd show ${openId}`
   derive nothingGiven = Given(line="", said="", label="")
   derive given = match giving { case some(g) => givenFor == openId ? g : nothingGiven, case none => nothingGiven }
   action setOrder(v: string)
@@ -954,19 +1003,26 @@ component App
       turnsShown = turnsShown + 6
   action stepTurn(i: number)
     if i >= 0 and i < script.total
-      if i >= turnsHeld
-        turnsShown = i + 3
+      leavePlace()
+      // Not fetched yet, or with too little under it to come to the top: gone to again when there is more (`xrayLand`).
+      if i + 3 > script.turns.length and script.turns.length < script.total
+        turnsShown = max(turnsHeld, i + 6)
+        xrayPending = i
       footFor = ""
       turnSet = i
       scrollIntoView(`turn-${i}`)
       focus(`turn-${i}-n`)
   action seekTurn(i: number)
     if i >= 0 and i < script.total
+      leavePlace()
       if i >= turnsHeld
         turnsShown = i + 3
       footFor = ""
       turnSet = i
-      if still
+      if i < readFrom
+        windowTo(max(0, i - 1), i + 5)
+      // Turns are laid above on the way up to the first of a window, and a glide under way would end short of its turn.
+      if still or (i < turnAt and readFrom > 0)
         scrollIntoView(`turn-${i}`)
       else
         scrollIntoView(`turn-${i}`, behavior="smooth")
@@ -1168,16 +1224,18 @@ component App
       windowTo(max(0, readFrom - 6), readTo)
   action xrayMore(entry: IntersectionObserverEntry)
     if entry.isIntersecting
-      if windowed or landed
+      if windowed or landed or placed
         windowTo(readFrom, readTo + 6)
       else
         moreTurns(entry)
 
-  task xrayLanded when reading and xrayPending >= 0 and script.turns.length > xrayPending key=xrayPending
+  task xrayLanded when reading and xrayPending >= 0 and script.turns.length >= min(script.total, xrayPending + 3) key=xrayPending
     after(1, xrayLand)
   action xrayLand
     if xrayPending >= 0
       scrollIntoView(`turn-${xrayPending}`)
+      if not xrayDown
+        focus(`turn-${xrayPending}-n`)
       xrayPending = -1
   action xrayKey(k: string)
     if k == "x" and wide
@@ -1186,14 +1244,14 @@ component App
       xrayKeyedFor = openId
       match xray.stops.filter(t => t > turnAt).at(0)
         case some(t)
-          xrayStep(t)
+          stepTurn(t)
         case none
           xrayPending = xrayPending
     if k == "[" and xrayOpen and wide
       xrayKeyedFor = openId
       match xray.stops.filter(t => t < turnAt).at(-1)
         case some(t)
-          xrayStep(t)
+          stepTurn(t)
         case none
           xrayPending = xrayPending
   action xrayAtlas
@@ -1202,11 +1260,6 @@ component App
       ay = related.y
       az = 4
       follow(path("atlas") + query)
-  action xrayStep(i: number)
-    if i >= script.turns.length
-      xrayPending = i
-    stepTurn(i)
-
   // The list's hand. A scroll says which rows to mount, a step at a time. `bring` puts row `to` on
   // the screen, mounted first if it was not; `pickRow` selects it too; `walk` moves the focus with it
   // unless a word is being typed.
@@ -1446,8 +1499,8 @@ component App
                               Nothing()
                       column flex="1 1 0px" min-width=0 min-height=0 background-color="page" role="region" aria-labelledby="reader-title" testId="reader"
                         animation=(still ? "none" : "arrive 220ms cubic-bezier(0.23, 1, 0.32, 1) both")
-                        Reader(script=script, cover=cover, id=openId, missing=failed(script), loading=(not current(script)), call=call, callOpen=callOpen, callPending=(callOpen != "" and not current(call)), turnsShown=turnsShown, turnAt=turnNow, still=still, wide=true, prevId=sieve.prevId, nextId=sieve.nextId, at=sieve.openAt, kept=sieve.kept, labelDraft=labelDraft, labelError=labelError, labelNew=labelNew, labelling=labelling, running=runs, resumable=((lane.known or lane.lost) and not runs), live=lane.open, foot=(footFor == openId), fresh=(footAt < 0 ? 0 : footSize - footAt), footSeen=footSeen, flowGrew=flowGrew, toFoot=toFoot, held=sieve.openHeld, show=show, stack=stack, backTo=(fromAtlas ? "the atlas" : "the pan"), xrayOpen=xrayOpen, toggleXray=toggleXray,
-                          leave=leave, words=words, layer=layer, unfold=unfold, openCall=openCall, toTurn=seekTurn, prev=step(sieve.prevId), next=step(sieve.nextId), seek=(script.id == openId and script.matchAt >= 0 ? `${openId} ${matchSet} ${seeks}` : ""), stepMatch=stepMatch, goToMatch=goToMatch, copy=copy, save=save, given=given, editLabel=editLabel, addLabel=addLabel, dropLabel=dropLabel, byLabel=byLabel, sift=toggle, labelOn=labelOn, labelOff=labelOff,
+                        Reader(script=script, cover=cover, id=openId, missing=failed(script), loading=(not current(script)), call=call, callOpen=callOpen, callPending=(callOpen != "" and not current(call)), turnsShown=turnsShown, turnAt=turnNow, still=still, wide=true, prevId=sieve.prevId, nextId=sieve.nextId, at=sieve.openAt, kept=sieve.kept, labelDraft=labelDraft, labelError=labelError, labelNew=labelNew, labelling=labelling, running=runs, resumable=((lane.known or lane.lost) and not runs), live=lane.open, foot=(footFor == openId), rest=restAt, fresh=(footAt < 0 ? 0 : footSize - footAt), footSeen=footSeen, flowGrew=flowGrew, toFoot=toFoot, held=sieve.openHeld, show=show, stack=stack, backTo=(fromAtlas ? "the atlas" : "the pan"), xrayOpen=xrayOpen, toggleXray=toggleXray,
+                          leave=leave, words=words, layer=layer, unfold=unfold, openCall=openCall, toTurn=seekTurn, prev=step(sieve.prevId), next=step(sieve.nextId), seek=seekAt, stepMatch=stepMatch, goToMatch=goToMatch, copy=copy, refLine=refLine, save=save, given=given, editLabel=editLabel, addLabel=addLabel, dropLabel=dropLabel, byLabel=byLabel, sift=toggle, labelOn=labelOn, labelOff=labelOff,
                           from=readFrom, to=readTo, lazy=(not xrayDown), moreTurns=xrayMore, earlier=xrayEarlier,
                           papers=papers, files=files, related=related, swarm=swarm, query=query, togglePaper=togglePaper, onSheet=xrayAtlas)
                           XRay(open=xrayOpen, script=script, xray=xray, files=files, related=related, turnAt=turnAt, aim=xrayAim, down=xrayDown, papers=papers, still=still, dark=dark,
@@ -1655,8 +1708,8 @@ component App
                     News(n=news, trouble=pour.trouble, w=hopperKeyW(sieve.total), still=still, take=takeThem, ask=listen, enter=signIn)
                 if reading
                   column flex=1 min-height=0 role="region" aria-labelledby="reader-title"
-                    Reader(script=script, cover=cover, id=openId, missing=failed(script), loading=(not current(script)), call=call, callOpen=callOpen, callPending=(callOpen != "" and not current(call)), turnsShown=turnsShown, turnAt=turnNow, still=still, wide=false, prevId=sieve.prevId, nextId=sieve.nextId, at=sieve.openAt, kept=sieve.kept, labelDraft=labelDraft, labelError=labelError, labelNew=labelNew, labelling=labelling, running=runs, resumable=((lane.known or lane.lost) and not runs), live=lane.open, foot=(footFor == openId), fresh=(footAt < 0 ? 0 : footSize - footAt), footSeen=footSeen, flowGrew=flowGrew, toFoot=toFoot, held=sieve.openHeld, show=show, stack=stack, backTo=(fromAtlas ? "the atlas" : "the pan"), xrayOpen=xrayOpen, toggleXray=toggleXray,
-                          leave=leave, words=words, layer=layer, unfold=unfold, openCall=openCall, toTurn=seekTurn, prev=step(sieve.prevId), next=step(sieve.nextId), seek=(script.id == openId and script.matchAt >= 0 ? `${openId} ${matchSet} ${seeks}` : ""), stepMatch=stepMatch, goToMatch=goToMatch, copy=copy, save=save, given=given, editLabel=editLabel, addLabel=addLabel, dropLabel=dropLabel, byLabel=byLabel, sift=toggle, labelOn=labelOn, labelOff=labelOff, moreTurns=xrayMore, from=readFrom, to=readTo, lazy=true, earlier=xrayEarlier,
+                    Reader(script=script, cover=cover, id=openId, missing=failed(script), loading=(not current(script)), call=call, callOpen=callOpen, callPending=(callOpen != "" and not current(call)), turnsShown=turnsShown, turnAt=turnNow, still=still, wide=false, prevId=sieve.prevId, nextId=sieve.nextId, at=sieve.openAt, kept=sieve.kept, labelDraft=labelDraft, labelError=labelError, labelNew=labelNew, labelling=labelling, running=runs, resumable=((lane.known or lane.lost) and not runs), live=lane.open, foot=(footFor == openId), rest=restAt, fresh=(footAt < 0 ? 0 : footSize - footAt), footSeen=footSeen, flowGrew=flowGrew, toFoot=toFoot, held=sieve.openHeld, show=show, stack=stack, backTo=(fromAtlas ? "the atlas" : "the pan"), xrayOpen=xrayOpen, toggleXray=toggleXray,
+                          leave=leave, words=words, layer=layer, unfold=unfold, openCall=openCall, toTurn=seekTurn, prev=step(sieve.prevId), next=step(sieve.nextId), seek=seekAt, stepMatch=stepMatch, goToMatch=goToMatch, copy=copy, refLine=refLine, save=save, given=given, editLabel=editLabel, addLabel=addLabel, dropLabel=dropLabel, byLabel=byLabel, sift=toggle, labelOn=labelOn, labelOff=labelOff, moreTurns=xrayMore, from=readFrom, to=readTo, lazy=true, earlier=xrayEarlier,
                       papers="", files=files, related=related, swarm=swarm, query=query, togglePaper=togglePaper, onSheet=xrayAtlas)
                 else if mapping
                   column padding="32px 16px" flex=1 testId="atlas-narrow"

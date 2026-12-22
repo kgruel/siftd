@@ -91,6 +91,7 @@ component Reader
     goToMatch: action
     // Copies a line, or saves the conversation as a file (`held`: siftd's archive has one to save); `given` is what came of the last.
     copy: action
+    refLine: string
     save: action
     held: bool
     given: Given
@@ -113,6 +114,8 @@ component Reader
     onSheet: action
     live: LiveOpen
     foot: bool
+    // Told the turn a scroll has come to rest at.
+    rest: action
     fresh: number
     footSeen: action
     flowGrew: action
@@ -165,6 +168,10 @@ component Reader
           scrollIntoView(`turn-${i}`)
         else
           scrollIntoView(`turn-${i}`, behavior="smooth")
+  // The page module says so when a scroll came to rest at another turn than the one you are at (`place`).
+  action rested(turn: string)
+    if not arriving and landed == script.id and pendingAt < 0
+      rest(match parseNumber(turn) { case some(i) => i, case none => turnAt })
   view
     column flex=1 min-height=0 min-width=0
       row flex=1 min-height=0 min-width=0 align-items="stretch" flex-direction=(wide ? "row" : "column") gap=(wide ? 20 : 10)
@@ -234,7 +241,7 @@ component Reader
                 row gap=6 align-items="center" flex="none"
                   if not arriving and resumable and script.resume != ""
                     LineKey(label="resume", said=`Copy the command that resumes it in ${script.viaName}`, tip=script.resume, tid="resume", still=still, press=copy(script.resume))
-                  LineKey(label="ref", said="Copy the command an agent reads it with", tip=`siftd show ${id}`, tid="ref", still=still, press=copy(`siftd show ${id}`))
+                  LineKey(label="ref", said="Copy the command an agent reads it with", tip=refLine, tid="ref", still=still, press=copy(refLine))
                   if held
                     LineKey(label="export .md", said="Save it as a Markdown file", tip=`siftd export ${id}`, tid="export", still=still, press=save)
               if given.line != ""
@@ -290,6 +297,7 @@ component Reader
                   border-top=(sheet ? "none" : "1px solid var(--line)") border-bottom=(sheet ? "1px solid var(--line.strong)" : "none")
                   tabindex=0 outline="none" role="region" aria-label="The bore's papers" resize=sheetFit testId=(sheet ? "paper-sheet" : "papers-inline")
                   Papers(papers=papers, files=files, related=related, swarm=swarm, total=script.total, turnAt=turnAt, query=query, stack=stack, sift=sift, still=still, via=script.viaName, ran=ranOf(script.layers), toTurn=toBed, onSheet=onSheet)
+              input id="reader-at" hatch="place" data-at=`${turnAt}` input=rested appearance="none" border="none" outline="none" position="absolute" top=0 left=0 width=1 height=1 padding=0 opacity=0 pointer-events="none" tabindex=-1 aria-hidden=true testId="reader-at"
               scroll id="reader-scroll" tabindex=0 outline="none" role="group" aria-label="The conversation" flex=1 min-width=0 min-height=0
                 border-top="1px solid var(--line)" padding=(wide ? "18px 24px 96px 24px" : "16px 16px 72px") scroll-padding-top=(sheeted ? sheetH : 0) testId="reader-scroll"
                 if arriving
