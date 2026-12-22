@@ -12,7 +12,7 @@
 // a machine launched one after another with the same words. All three are a view of what is kept,
 // derived on every sift and stored nowhere.
 import type { Result, Sources } from '../app.contract.d.ts';
-import { calledOf, projectOf, STEM } from './columns';
+import { calledOf, projectOf, sentAs, STEM } from './columns';
 import type { Conversation, Sifted } from './corpus';
 import { compact, dollars, shortWhen } from './format';
 import { PAGE, type Quote } from './search';
@@ -144,6 +144,7 @@ export function toRow(c: Conversation, epoch: number, offset: number, why = '', 
     at: 0,
     id: c.id,
     workspace: c.name,
+    task: '',
     opening: c.title || c.agent,
     when: shortWhen(c.at, epoch, offset),
     model: c.model,
@@ -164,6 +165,7 @@ export function toRow(c: Conversation, epoch: number, offset: number, why = '', 
     child: false,
     ghost: false,
     agent: '',
+    failed: 0,
     parentAt: -1,
     said: '',
     before: '',
@@ -201,7 +203,8 @@ function headRow(t: Thread, open: boolean, list: Listing): Row {
 function kidRow(t: Thread, k: number, parentAt: number, { epoch, offset, scoreOf }: Listing): Row {
   const c = t.kids[k]!;
   if (t.run) return toRow(c, epoch, offset, scoreOf(c), { child: true, run: true, parentAt, said: `${k + 2} of ${t.kids.length + 1} begun alike` });
-  return toRow(c, epoch, offset, scoreOf(c), { child: true, agent: c.agent, parentAt, said: `Sub-agent of ${calledOf(t.head).slice(0, 60)}` });
+  const { task, title } = sentAs(c);
+  return toRow(c, epoch, offset, scoreOf(c), { child: true, task, opening: title, agent: c.agent, failed: c.errors, parentAt, said: `Sub-agent of ${calledOf(t.head).slice(0, 60)}` });
 }
 
 // ---- The passages ----------------------------------------------------------------------------

@@ -37,7 +37,7 @@ export function windowOn(text: string, words: readonly string[], limit: number):
   return { text: text.slice(from, from + limit), skipped: from, cut: Math.max(0, text.length - from - limit) };
 }
 
-interface Remembered { name: string; status: string; input: string; result: string; timestamp: string; completedAt: string }
+interface Remembered { name: string; status: string; input: string; result: string; timestamp: string; completedAt: string; agent: string }
 
 const asText = (v: unknown): string => (typeof v === 'string' ? v : v == null ? '' : JSON.stringify(v));
 
@@ -183,7 +183,7 @@ export function makeReader(deps: Deps) {
         const turns: any[] = Array.isArray(r.conversation?.turns) ? r.conversation.turns : [];
         for (const turn of turns) for (const b of Array.isArray(turn?.narrative) ? turn.narrative : []) {
           if (b?.type === 'tool_call' && b.tool_call_id) {
-            calls.set(String(b.tool_call_id), { name: String(b.name ?? 'tool'), status: String(b.status ?? ''), input: asText(b.input), result: asText(b.result), timestamp: '', completedAt: '' });
+            calls.set(String(b.tool_call_id), { name: String(b.name ?? 'tool'), status: String(b.status ?? ''), input: asText(b.input), result: asText(b.result), timestamp: '', completedAt: '', agent: asText(b.agent_id) });
           }
         }
         return turns;
@@ -248,10 +248,12 @@ export function makeReader(deps: Deps) {
   const cover: Sources['cover'] = async ([id, offset]) => {
     const c = await deps.findConversation(id);
     if (!c) throw new Error('not in the archive');
+    const sender = c.kin === 'subagent' && c.parent !== '' ? await deps.findConversation(c.parent) : undefined;
     return {
       id: c.id, title: calledOf(c), workspace: c.workspace ? c.name : '', path: c.workspace, model: c.model,
       via: c.harness, viaName: harnessMark(c.harness).name, by: c.vendor, ore: c.ore,
       started: longWhen(c.at, offset), tokens: compact(c.tokens), cost: c.cost === null ? '' : dollars(c.cost), total: c.turns,
+      parent: sender?.id ?? '',
     };
   };
 
@@ -285,7 +287,7 @@ export function makeReader(deps: Deps) {
       attributes = tc.attributes;
       r = {
         name: String(tc.tool_name ?? 'tool'), status: String(tc.status ?? ''), input: asText(tc.input), result: asText(tc.result),
-        timestamp: String(e?.timestamp ?? ''), completedAt: String(attributes?.completed_at ?? ''),
+        timestamp: String(e?.timestamp ?? ''), completedAt: String(attributes?.completed_at ?? ''), agent: '',
       };
     }
     const words: string[] = found === '' ? [] : JSON.parse(found);
@@ -300,6 +302,7 @@ export function makeReader(deps: Deps) {
       skipped: out.skipped,
       cut: out.cut,
       file: fileOf(r.name, r.input),
+      agent: r.agent === '' ? '' : (await deps.findConversation(r.agent))?.id ?? '',
     };
   };
 

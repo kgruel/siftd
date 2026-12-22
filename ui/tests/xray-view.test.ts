@@ -31,8 +31,8 @@ test('the papers\' keys are keys that open (aria-expanded, the pyrite latch), in
   expect(key).not.toContain('aria-pressed');
   expect(key).toContain('border-color=(open ? "kept" : "line.strong") background-color=(open ? "kept.wash" : "raised")');
   const slot = reader.slice(reader.indexOf('testId="papers"') - 400, reader.indexOf('testId="papers"') + 600);
-  expect(slot).toContain('row position="absolute" top=10 right=16 height=24');
-  expect(slot).toContain('border-left="1px solid var(--line)"');
+  expect(slot).toContain('position=(wide ? "absolute" : "relative") top=(wide ? 10 : 0) right=(wide ? 16 : 0) height=24');
+  expect(slot).toContain('border-left=(wide ? "1px solid var(--line)" : "none")');
   expect(slot).toContain('PaperKey(name=`paper-${p}`');
   expect(slot).not.toContain('LayerKey(name=`paper-');
   expect(reader).toContain('padding=(wide ? (xrayOpen ? `10px ${16 + paperSlot()}px 12px 24px` : "10px 16px 12px 24px") : "10px 12px 12px 16px")');
@@ -101,8 +101,8 @@ test('a change of conversation lays the transcript where the head says (X24): a 
   const land = reader.slice(reader.indexOf('action land('), reader.indexOf('  view\n', reader.indexOf('action land(')));
   expect(land).toContain('if landed != script.id');
   expect(land).toContain('landed = script.id');
-  expect(land).toContain('sheet = false');
-  expect(land).toContain('scrollIntoView(turnAt == 0 ? "reader-flow" : `turn-${turnAt}`)');
+  expect(land).toContain('sheet = place != "" and not place.startsWith("reader-flow")');
+  expect(land).toContain('if not foot and place == ""\n        scrollIntoView(turnAt == 0 ? "reader-flow" : `turn-${turnAt}`)');
   const flow = contractBlock(reader, /^\s*column .*id="reader-flow"/);
   expect(flow).toContain('scroll-margin-top=(wide ? 18 : 16)');
   expect(flow).toContain('if landed != script.id\n');
@@ -115,8 +115,8 @@ test('a paper opened out of sight is a sheet under the head (X11): over the tran
   expect(reader).toContain('sheet = frame("reader-flow").y < frame("reader-scroll").y + 17');
   expect(lineOf(reader, 'column gap=36 opacity=(loading ? 0.45 : 1)')).toContain('id="reader-flow"');
   expect(reader.match(/Papers\(papers=papers/g)?.length).toBe(1);
-  const box = reader.slice(reader.indexOf('if wide and xrayOpen and papers != ""\n'), reader.indexOf('scroll id="reader-scroll"'));
-  expect(box).toContain('scroll flex="none" position=(sheet ? "absolute" : "relative") top=(sheet ? 1 : 0) left=0 right=0 z-index=1 max-height="min(60vh, 60%)"');
+  const box = reader.slice(reader.indexOf('if (xrayOpen or not wide) and papers != ""\n'), reader.indexOf('scroll id="reader-scroll"'));
+  expect(box).toContain('scroll id="papers-box" flex="none" position=(sheet or tucked ? "absolute" : "relative") top=(sheet ? 1 : 0) left=0 right=0 z-index=1 max-height=(wide ? "min(60vh, 60%)" : "75%")');
   expect(box).toContain('background-color="raised" overscroll-behavior="contain"');
   expect(box).toContain('border-bottom=(sheet ? "1px solid var(--line.strong)" : "none")');
   expect(box).toContain('resize=sheetFit testId=(sheet ? "paper-sheet" : "papers-inline")');

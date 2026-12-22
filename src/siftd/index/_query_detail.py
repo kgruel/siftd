@@ -8,7 +8,7 @@ import re
 import shlex
 import sqlite3
 from collections import Counter
-from collections.abc import Collection, Iterable, Iterator
+from collections.abc import Callable, Collection, Iterable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, NamedTuple
@@ -21,6 +21,7 @@ from siftd.index._db import owner_sql, owns_sql
 from siftd.index._files import calls_on, files_sql
 from siftd.index._rules import (
     conversation_title,
+    cut_line,
     extract_text,
     extract_thinking,
     extract_tool_result,
@@ -30,6 +31,7 @@ from siftd.index._rules import (
     told,
     unrecorded_file_note,
 )
+from siftd.index.lineage import SPAWNS, SentAgent, SpawnCall, agents_named, agents_started
 from siftd.index.schema import open_staging_index
 
 SHARED_MAX, SHARED_PATHS = 50, 5
@@ -122,6 +124,31 @@ def session_title(conn: sqlite3.Connection, session_row: sqlite3.Row) -> str:
     return conversation_title(
         named.get("custom_title"), named.get("title"), told(session_row["opening"]), session_row["agent_description"]
     )
+
+
+def _spawn_call(event: sqlite3.Row) -> SpawnCall:
+    task = ""
+    with contextlib.suppress(ValueError):
+        given = json.loads(event["tool_input"] or "null")
+        task = str(given.get("description") or "") if isinstance(given, dict) else ""
+    # Cut as the fold cuts an agent's own (``agent_description``), so the two compare.
+    task = cut_line(" ".join(task.split()), 200)
+    return SpawnCall(str(event["id"]), event["external_id"], task, event["tool_result"] or "")
+
+
+def _agents_of(conn: sqlite3.Connection, sess_id: str, named: Collection[str], owner: str | None) -> list[SentAgent]:
+    """The agents the archive links to a session, and those of ``named`` it has, that ``owner`` may see."""
+    own_c, own_p = owns_sql("s.id", owner)
+    marks = ",".join("?" * len(named))
+    return [
+        SentAgent(str(r["id"]), r["anchor"], r["agent_description"] or "")
+        for r in conn.execute(
+            "SELECT s.id, s.agent_description, l.anchor FROM sessions s LEFT JOIN session_links l ON l.session_id = "
+            f"s.id AND l.kind = 'subagent' WHERE (s.parent_id = ? AND s.parent_kind = 'subagent' OR s.id IN ({marks}))"
+            f"{' AND ' + own_c if own_c else ''}",
+            (sess_id, *named, *own_p),
+        )
+    ]
 
 
 def _continued_from(conn: sqlite3.Connection, sess_id: str, *, owner: str | None) -> str | None:
@@ -297,8 +324,13 @@ def build_conversation_detail(
     anchor_value: str | int | None = None,
     window_start: int | None = None,
     window_end: int | None = None,
+    agents: Callable[[set[str]], Iterable[SentAgent]] | None = None,
 ) -> dict[str, Any]:
-    """Build the ``GET /api/v1/conversations/{id}`` payload."""
+    """Build the ``GET /api/v1/conversations/{id}`` payload.
+
+    With its content, a call that sent an agent out says which, where the log does (``agent_id``). ``agents`` answers
+    the ones there are, given the ids the calls name: by default the archive's.
+    """
     sess_id, show_metrics = str(session_row["id"]), "metrics" in visible
     econ = conn.execute("SELECT * FROM session_economy WHERE session_id = ?", (sess_id,)).fetchone()
     tags = [
@@ -399,6 +431,16 @@ def build_conversation_detail(
             )
             + 1
         ]
+
+    calls = (tc for b in turns_by_ord.values() for tc in b["tool_calls"])
+    if include_tool_content and (sent := [_spawn_call(tc) for tc in calls if tc["tool_name"] in SPAWNS]):
+        whose = {"harness": str(session_row["harness"]), "sid": str(session_row["sid"])}
+        named = set().union(*(agents_named(c, **whose) for c in sent))
+        found = agents(named) if agents is not None else _agents_of(conn, sess_id, named, owner)
+        started = agents_started(sent, found, **whose)
+        for block in (b for t in shown_turns for b in t["narrative"]):
+            if (agent := started.get(block.get("tool_call_id"))) is not None:
+                block["agent_id"] = agent
 
     conv_dict: dict[str, Any] = {
         "id": sess_id,

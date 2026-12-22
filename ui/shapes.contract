@@ -48,7 +48,9 @@ shape Mesh
   held: number
   pass: number
   grade: string
+  // It is in the slot: the mesh the hand is on, or the empty place for the next. `drafted`: Return would stand it.
   slot: bool
+  drafted: bool
   state: string
   x: number
   // Its bay's readout: what the priced part of its catch cost ("$2.4k held", or ""
@@ -186,6 +188,8 @@ shape Row
   at: number
   id: string
   workspace: string
+  // In a row under the session that sent it, the task that one gave it, which the row says first; else ''.
+  task: string
   opening: string
   when: string
   model: string
@@ -216,6 +220,8 @@ shape Row
   child: bool
   ghost: bool
   agent: string
+  // A child's failed calls.
+  failed: number
   parentAt: number
   said: string
   // The passage a standing word mesh matched, round the hit, or what was done to a standing file mesh's file; all ''
@@ -223,6 +229,10 @@ shape Row
   before: string
   hit: string
   after: string
+
+// What a draft says (`typed`, lib/sift.ts): the meshes Return would stand, in the order they are written.
+shape Typed
+  tokens: string[]
 
 shape Hint
   token: string
@@ -300,6 +310,10 @@ shape Sieve
   tallyWorkspaces: number
   span: string
   hints: Hint[]
+  // Nothing is kept and a word is among the meshes; and those beside it that would let something through, were one of
+  // them lifted, the fewest first (count: how many).
+  worded: bool
+  without: Hint[]
   trayOf: string
   trayKind: string
   trayValue: string
@@ -375,8 +389,6 @@ shape LiveOpen
   tool: string
   note: string
   agents: LiveAgent[]
-  // The session that sent it out, or ''.
-  parent: string
 
 // The board: what this machine's logs say, whatever the sift.
 shape Lane
@@ -413,12 +425,34 @@ shape LiveNext
   title: string
   turns: number
 
+// A text cut at its Markdown tables: a stretch of Markdown, or a table (`text` is ''). A table's `head` is empty when
+// its columns have no names.
+shape Part
+  key: string
+  text: string
+  head: PartCell[]
+  rows: PartRow[]
+
+shape PartRow
+  key: string
+  cells: PartCell[]
+
+// `marked` when there is Markdown in it; `long` when its words wrap.
+shape PartCell
+  key: string
+  text: string
+  marked: bool
+  align: string
+  long: bool
+
 shape Event
   key: string
   kind: string
   family: string
   name: string
   body: string
+  // The body in its parts, when there is a table in it; else none.
+  parts: Part[]
   count: number
   failed: number
   // Of its calls, those nothing has come back from.
@@ -535,6 +569,8 @@ shape Cover
   tokens: string
   cost: string
   total: number
+  // The session that sent it out, when the page can open that one; else ''.
+  parent: string
 
 // What a key in the reader's head gave: the line it copied or the name of the file it saved, whether it did
 // (`said`), and what a screen reader calls it.
@@ -555,6 +591,8 @@ shape Call
   cut: number
   // The mesh that keeps who touched the file it was given; '' for a call on no file.
   file: string
+  // The session of the agent it sent out, when its log says which and the page can open it; else ''.
+  agent: string
 
 shape Reply
   ok: bool
@@ -1155,11 +1193,16 @@ shape SwarmSent
 
 shape SidetrackRow
   id: string
+  // The task it was given, said first; then what it is called, '' when that is the task.
+  task: string
   title: string
   turn: number
   when: string
   turns: number
   cost: string
+  // Its dollars, to put the rows in order by (-1 when it is unpriced), and its failed calls.
+  spent: number
+  failed: number
   via: string
   by: string
   ore: string
@@ -1176,6 +1219,12 @@ shape SwarmView
   open: bool
   // The agents the hole's narrative sent out (its spawn calls), linked or not: the key's `–` when none is linked.
   spawned: number
+  // Of the sidetracks together: their tokens, their dollars ('' when none is priced) and how many are not priced, and
+  // how many have a failed call.
+  tokens: string
+  cost: string
+  unpriced: number
+  failed: number
   sent: SwarmSent[]
   comb: string
   selfLeg: string

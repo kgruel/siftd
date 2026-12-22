@@ -68,7 +68,7 @@ const KEEP = 4;
 /** The waits a person has opened are kept across visits, this many. */
 const MET = 40;
 
-const NO_OPEN: Open = { id: '', rev: '', state: '', word: '', tool: '', note: '', since: '', agents: [], parent: '' };
+const NO_OPEN: Open = { id: '', rev: '', state: '', word: '', tool: '', note: '', since: '', agents: [] };
 const NO_NEXT: Lane['next'] = { id: '', title: '', turns: 0 };
 const UNKNOWN: Lane = { off: false, known: false, lost: false, seq: 0, marks: '', open: NO_OPEN, waiting: 0, next: NO_NEXT, met: '' };
 const NOTHING: Running = { lines: [], turn: 0, working: 0, quiet: 0, grew: 0, done: 0, held: 0 };
@@ -315,7 +315,7 @@ export function makeLive(deps: Deps) {
     const out = rows.filter((r) => r.parent_id === id);
     const agents = [...out].sort((a, b) => RANK[faceOf(a)] - RANK[faceOf(b)] || (a.id < b.id ? -1 : 1)).slice(0, LINKS)
       .map((a) => ({ id: a.id, state: agentFace(a), name: agentName(a), word: wordOf(a).word }));
-    return { id, rev: row.rev, state: faceOf(row), ...wordOf(row), ...doing(row, out), agents, parent: row.parent_id ?? '' };
+    return { id, rev: row.rev, state: faceOf(row), ...wordOf(row), ...doing(row, out), agents };
   }
 
   /** The board as it stands, for the conversation that is open. */

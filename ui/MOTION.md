@@ -140,12 +140,14 @@ critically damped spring of the drawer's 240 ms.
 
 **The loupe** (`lib/field/lens.ts`, on its own canvas). Over `WHEN` and `PLATE` at a normal
 count it is a 180 px slab, a fisheye on x that magnifies up to 6 times. Over the dense horizon
-it is a pane of glass: under it every kept conversation of its span is a bead, magnified evenly
-and stacked from the floor in its own time column. It eases in on a critically damped spring (ω
+it is a pane of glass: under it every kept conversation of its span but the jewels is a bead,
+magnified evenly and stacked from the floor in its own time column. It eases in on a critically damped spring (ω
 30, K 900); nothing else in it eases. The nearest grain, held within 4 px, is ringed in its own
 shape inside a pyrite reticle, with a leader to the card's nearest corner and a crosshair to its
 true start on the ruler, all drawn at once with the move. It rings a bead only where the reticle
-stands whole inside the pane (`PANE_CLEAR`, 23 px in from either edge). The card fades in fresh
+stands whole inside the pane (`PANE_CLEAR`, 23 px in from either edge). The jewels lie on the pane where
+they stand at rest. What is on top under the pointer is ringed, a jewel before a bead, else the
+nearest of either; a jewel is held until the pointer is 1.5 px off its ink. The card fades in fresh
 (120 ms) and never slides. The loupe's canvas moves only when the pointer leaves its middle 240
 px; a hovered swarm that reaches past it is drawn by the fly layer outside the slab (the card's
 source says `spill`).
@@ -204,7 +206,8 @@ move. Where a table says "travel", read "Flight" above.
 |---|---|---|---|
 | Rows, counts, held numbers, the assay strip | Static | 0 | redrawn: the answer |
 | Grains that change pile | Lead | travel, toss 0.5 | fly to the new pile; a draft's bay is drawn at 35% |
-| The slot | Static | 0 | its label is the draft |
+| The slot | Static | 0 | its label is the mesh the hand is on |
+| The next mesh of the same draft | as Return, below | | the slot rides on one unit; the one before has its bay, under a dashed plate |
 | A mesh that waits for the server | Feedback | 1,600, endless | the word `ASKING` on its plate breathes; the last answer stands |
 
 The slot is always there, so the pan does not jump sideways on a first letter. The suggestions

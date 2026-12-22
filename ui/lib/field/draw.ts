@@ -6,7 +6,7 @@ import type { Ctx2D, Frame } from '../../app.contract.d.ts';
 import { ALPHAS, CAST_ALPHA, COLOURS, darkFromInk, paint, type Paint } from './palette';
 import { DIAMOND, ERRORED, FIELD, HELD, HOLLOW, JEWEL, MARK_NAMED, MARK_SPAN, MARK_YEAR, MERGED, WEAVE, targetsFor, type Strata, type Targets } from './store';
 import { NODES, S, followed, landAll, retarget, step, wires, wiresAwake, type Wire } from './sim';
-import { EDGE, LOUPE_OMEGA, LOUPE_R, LOUPE_W, LOUPE_ZONE, distort, inBand, magnification, pick, reveal, revealing, shownAt } from './lens';
+import { EDGE, LOUPE_OMEGA, LOUPE_R, LOUPE_W, LOUPE_ZONE, distort, inBand, magnification, pick, reveal, revealedAt, revealing, shownAt } from './lens';
 import { readingOf, snapSpan, xOf } from './clock';
 import { cardFor } from './card';
 import { stampWidth } from '../type';
@@ -841,20 +841,14 @@ function ring(c: C, i: number, x: number, style: string, gap = GAP_HOVER, y = S.
   c.stroke();
 }
 
-function revealedAt(t: Targets, i: number, fx: number): [number, number, number] | null {
-  const r = reveal(t, fx, magnification(t));
-  for (let q = 0; q < r.n; q++) if (r.i[q] === i) return [r.x[q]!, r.y[q]!, r.r[q]!];
-  return null;
-}
-
 interface Glass { on: boolean; fx: number; m: number; slab: boolean; x0: number; x1: number; y0: number; y1: number }
 const NO_GLASS: Glass = { on: false, fx: 0, m: 1, slab: false, x0: 0, x1: 0, y0: 0, y1: 0 };
 function glassOf(t: Targets, still: boolean): Glass {
   if (!(lens.loupe > 0 && lens.at >= 0) || !t.clock) return NO_GLASS;
-  const fx = lens.at, m = 1 + (magnification(t) - 1) * lens.loupe * (still ? 0 : 1);
+  const fx = lens.at, m = 1 + (magnification(t, still) - 1) * lens.loupe;
   const y0 = t.fieldY - 2, y1 = t.fieldY + t.fieldH + 2;
   if (revealing(t)) {
-    const r = reveal(t, fx, magnification(t));
+    const r = reveal(t, fx);
     return { on: true, fx, m, slab: true, x0: Math.max(t.clock.x0 - EDGE, r.x0 - REVEAL_SOFT), x1: Math.min(t.clock.x1 + EDGE, r.x1 + REVEAL_SOFT), y0, y1: t.fieldY + t.fieldH };
   }
   return { on: true, fx, m, slab: m > 1.02 && !!t.grid, x0: Math.max(t.clock.x0 - EDGE, fx - LOUPE_R), x1: Math.min(t.clock.x1 + EDGE, fx + LOUPE_R), y0, y1 };
@@ -1093,7 +1087,7 @@ export function drawLoupe(c: C, args: any[], frame: Frame): boolean {
   }
   if (lensOn) lens.at = px;
   lens.easing = lens.loupe !== want;
-  const hot = S.awakeN > 0 || down ? -1 : pick(t, px, py);
+  const hot = S.awakeN > 0 || down ? -1 : pick(t, px, py, still);
   seen.hot = hot;
   const key = `${t.seq}|${px}|${py}|${lx}|${down}|${selId}|${hotId}|${hot}|${lens.loupe.toFixed(3)}`;
   if (!lens.easing && key === lens.key && !frame.causes.some((k) => k === 'mount' || k === 'size' || k === 'style')) return settling;
@@ -1117,7 +1111,7 @@ export function drawLoupe(c: C, args: any[], frame: Frame): boolean {
     else if (g.slab) { c.save(); clipTo(c, g.x0, g.y0, g.x1, g.y1); paintSwarm(c, P, t, hot, g, frame.scale); c.restore(); }
     const cross = g.on && !(S.f[hot]! & HELD) && (t.mode === 'when' || t.mode === 'plate');
     if (revealing(t) && g.on) {
-      const [hx, hy, hr] = shownAt(t, hot, px, py);
+      const [hx, hy, hr] = shownAt(t, hot, px, py, still);
       reticle(c, P, t, hot, hx, hy, hr, true, lx, cross);
       ring(c, hot, hx, P.t.ink, GAP_HOVER, hy, hr, true);
     } else {
@@ -1158,7 +1152,7 @@ export function drawFly(c: C, args: any[], frame: Frame): boolean {
   const moving = S.awakeN > 0 || wiresAwake() || shaping;
   if (moving && argsOnly(frame)) return true;
 
-  const hot = moving || down || px < 0 ? -1 : pick(t, px, py);
+  const hot = moving || down || px < 0 ? -1 : pick(t, px, py, still);
   const spill = hot >= 0;
   const g = spill ? glassOf(t, still) : NO_GLASS;
   const key = `${t.seq}|${down}|${down ? `${px}|${py}` : ''}|${bx}|${selId}|${hotId}|${ghost}|${openId}|${hovering === true}|${live ?? ''}|${spill ? `${hot}|${px}|${g.m.toFixed(3)}` : ''}`;
@@ -1333,10 +1327,9 @@ function drawBead(c: C, P: Paint, i: number, x: number, y: number, r: number) {
 }
 
 const REVEAL_SOFT = 18;
-let jewelsIn = new Int32Array(0);
 
 function drawReveal(c: C, P: Paint, t: Targets, fx: number, strength: number, scale: number) {
-  const m = magnification(t), r = reveal(t, fx, m);
+  const r = reveal(t, fx), m = r.m;
   const y0 = t.fieldY - 2, y1 = t.fieldY + t.fieldH, h = y1 - y0;
   c.save();
   c.globalAlpha = Math.min(1, strength * 1.3);
@@ -1387,13 +1380,10 @@ function drawReveal(c: C, P: Paint, t: Targets, fx: number, strength: number, sc
     c.stroke();
   }
   glassFrame(c, P, r.x0, y0, r.x1, y1);
-  if (jewelsIn.length < t.n) jewelsIn = new Int32Array(t.n);
-  let nj = 0;
-  if (t.grid) eachIn(t.grid, r.x0 - 8, t.fieldY - 8, r.x1 + 8, y1, (i) => { if ((S.f[i]! & (JEWEL | FIELD | HELD)) === (JEWEL | FIELD) && !(S.f[i]! & MERGED)) jewelsIn[nj++] = i; });
-  if (nj > 0) {
+  if (r.jewels.length > 0) {
     c.globalAlpha = 1;
-    if (P.dark) for (let k = 0; k < nj; k++) halo(c, P, jewelsIn[k]!);
-    drawGrains(c, P, jewelsIn, nj, scale);
+    if (P.dark) for (const i of r.jewels) halo(c, P, i);
+    drawGrains(c, P, r.jewels, r.jewels.length, scale);
   }
   c.restore();
 }

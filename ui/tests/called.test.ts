@@ -12,7 +12,7 @@ import { buildGrid } from '../lib/field/grid';
 import { fieldLens } from '../lib/field/sources';
 import { blankTargets, keepTargets, resetTargets } from '../lib/field/store';
 import { swarmOf } from '../lib/lineage';
-import { toRow } from '../lib/list';
+import { allRows, toRow } from '../lib/list';
 import { makeLive, type Wire } from '../lib/live';
 import { makeReader } from '../lib/reader';
 import { parseMesh, passes } from '../lib/mesh';
@@ -103,6 +103,16 @@ test('beside the session that sent it, an agent goes by the task it was given; b
   expect(line).toMatchObject(waits);
   expect(open).toMatchObject(waits);
   expect(open.agents.map((a) => a.name)).toEqual(['Survey the adapters', 'Explore']);
+});
+
+test('a row under the session that sent it says the task first, then the title, and that once; the same in the list and the SWARM paper', async () => {
+  const kid = (id: string, at: number, over: Partial<Conversation>) => conv({ id, parent: 'top', kin: 'subagent', agent: 'Explore', at: AT + at, ...over });
+  const all = [conv({ id: 'top', at: AT, title: 'Audit the docs' }), kid('k1', 1, { agentNote: 'find:docs', title: 'You are one of a survey.' }), kid('k2', 2, { agentNote: 'critic', title: 'critic' }), kid('k3', 3, { title: 'Count the pages' }), kid('k4', 4, { title: '' })];
+  const said = [['find:docs', 'You are one of a survey.'], ['critic', ''], ['', 'Count the pages'], ['', 'Explore']];
+  expect(swarmOf('top', all, [], AT, 0).sidetracks.map((s) => [s.task, s.title])).toEqual(said);
+  seedCorpus([...all].reverse());
+  const { listSeq } = await sift(['', '', '', 'when', '', '', 1440, 900, 0, '', '', 0, 0, 0, AT] as never, none, none) as Result<'sift'>;
+  expect(allRows(listSeq).map((r) => [r.task, r.opening])).toEqual([['', 'Audit the docs'], ...said]);
 });
 
 test('a conversation the listing has not heard of yet goes by the title of its own answer', async () => {

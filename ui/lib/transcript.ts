@@ -2,6 +2,7 @@ import { compact, dollars, longWhen, clock } from './format';
 import { baseName } from './columns';
 import { spokenIn, type Spoken } from './opening';
 import { momentKey, type Moment, type Sought } from './search';
+import { partsOf, type Part } from './prose';
 import { found } from '../modules/web/words.js';
 
 export const FAMILIES = ['ran', 'read', 'edited', 'searched', 'fetched', 'delegated', 'other'] as const;
@@ -581,16 +582,16 @@ export function toTranscript(c: any, h: Helpers) {
 
   const turns = all.slice(0, Math.max(0, h.shown)).map((turn, index) => {
     const items = allItems[index]!;
-    const events: { key: string; kind: string; family: string; name: string; body: string; count: number; failed: number; open: number; callId: string; moment: string; matches: number; match: string; laid: boolean }[] = [];
+    const events: { key: string; kind: string; family: string; name: string; body: string; parts: Part[]; count: number; failed: number; open: number; callId: string; moment: string; matches: number; match: string; laid: boolean }[] = [];
     // What the layers hold back is one line, with a match cut out of it. A line opened by itself has what it holds laid
     // under it, from its first thing to the end of its run.
     let held: Item[] = [], laid = false;
-    const lay = (it: Item, under = '') => events.push({ key: `${under}t${index}-${it.at}`, kind: it.kind, family: it.family, name: it.name, body: it.body, count: it.count, failed: it.failed, open: it.open, callId: it.callId, moment: lit(momentOf(it.event, it.kind)), matches: 0, match: '', laid: false });
+    const lay = (it: Item, under = '') => events.push({ key: `${under}t${index}-${it.at}`, kind: it.kind, family: it.family, name: it.name, body: it.body, parts: it.kind === 'said' ? partsOf(it.body) : [], count: it.count, failed: it.failed, open: it.open, callId: it.callId, moment: lit(momentOf(it.event, it.kind)), matches: 0, match: '', laid: false });
     const flush = () => {
       if (held.length === 0) return;
       const f = foldSummary(held);
       const within = held.flatMap((it) => momentOf(it.event, it.kind) ?? []);
-      events.push({ key: `t${index}-${held[0]!.at}`, kind: 'fold', family: '', name: '', body: f.body, count: f.count, failed: f.failed, open: f.open, callId: '', moment: '', matches: within.length, match: within[0] ? momentKey(within[0]) : '', laid });
+      events.push({ key: `t${index}-${held[0]!.at}`, kind: 'fold', family: '', name: '', body: f.body, parts: [], count: f.count, failed: f.failed, open: f.open, callId: '', moment: '', matches: within.length, match: within[0] ? momentKey(within[0]) : '', laid });
       if (laid) for (const it of held) lay(it, 'in-');
       held = [];
       laid = false;
