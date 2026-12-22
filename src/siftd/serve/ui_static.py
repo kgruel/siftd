@@ -1,13 +1,13 @@
 """Static host for a prebuilt web UI (``siftd serve --ui DIR``).
 
 DIR is the output of the Exact app under ``ui/`` (``./dev ui`` builds it). It
-is served at ``/`` in place of the built-in htmx shell, by the rule the build
+is served at ``/`` beside the API, by the rule the build
 itself states for any static host: the file at the request path; else, for a
 path one of ``routes.json``'s routes matches, ``shell.html`` with 200; else
 404, with ``shell.html`` as the body for a browser navigation so the client
 draws its own not-found page.
 
-The handlers are ``no_auth`` like the htmx shell: they serve only build
+The handlers are ``no_auth``: they serve only build
 artifacts, never data, so a signed-out browser can still load the page that
 signs it in. Everything they read is confined to DIR.
 """

@@ -361,17 +361,28 @@ test "RESUME and REF copy the way back in, and say what they copied; a sub-agent
   clock data
   tap "resume"
   clock data
-  expect state copyLine == "cd /home/ada/code/siftd && claude --resume 01A"
-  expect tree has "copied-line"
+  expect state given.line == "cd /home/ada/code/siftd && claude --resume 01A"
+  expect tree has "given-line"
   tap "ref"
   clock data
-  expect state copyLine == "siftd show 01A"
+  expect state given.line == "siftd show 01A"
   tap "reader-next"
   clock data
   expect text "reader-title" == "Rename the adapter interface."
   expect tree has "ref"
   expect tree missing "resume"
-  expect tree missing "copied-line"
+  expect tree missing "given-line"
+
+// Only the refusal: a file that is saved lands in the folder of whoever runs this (`tests/auth.test.ts` saves one).
+test "EXPORT .MD asks siftd for the open conversation as a file, and says why when it was not saved"
+  at "/c/01A"
+  clock data
+  request POST "/__fault" {"file": "fail"}
+  tap "export"
+  clock data
+  expect text "given-said" == "not saved"
+  expect state given.line == "siftd answered 500 for /api/v1/conversations/01A"
+  request POST "/__fault" {"file": ""}
 
 test "a conversation is a sieve of its own: tools and thinking are folded until their layer passes"
   at "/c/01A"
@@ -1845,5 +1856,5 @@ test "with nothing surveyed the sheet is its neatline and the empty pan, and say
   expect tree has "atlas-empty"
   expect tree missing "atlas-grains"
   expect text "atlas-said" == "Nothing is surveyed:"
-  expect text "atlas-hint" == "siftd embed"
+  expect text "atlas-hint" == "siftd rebuild"
   request POST "/__index" {"on": true}

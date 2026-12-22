@@ -1,4 +1,4 @@
-/* siftd browser sign-in, shared by both web UIs.
+/* siftd browser sign-in.
  *
  * The browser is a client like the CLI: it ACQUIRES a bearer token and SENDS it;
  * the server only ever VALIDATES. When the server advertises browser SSO at
@@ -8,12 +8,12 @@
  * the person there, exchanges the code on the way back, and keeps the tokens in
  * sessionStorage. The server never sees the exchange.
  *
- * It draws nothing. Each UI builds its own sign-in on `window.siftdAuth`: the
- * htmx UI in /static/auth.js, and the Sieve (ui/, loaded from its app.json
- * head), whose data module cannot reach sessionStorage or location itself.
+ * It draws nothing. The Sieve (ui/, which loads this from its app.json head)
+ * builds its sign-in on `window.siftdAuth`: its data module cannot reach
+ * sessionStorage or location itself.
  *
  * A callback (`?code=…&state=…`) is taken as this script loads: the state is
- * checked and the address cleaned at once, before either UI reads it, and the
+ * checked and the address cleaned at once, before the page reads it, and the
  * exchange runs on; `callback()` is its promise, null on any other load.
  *
  * No eval / no inline handlers, so this stays valid under a script-src 'self'

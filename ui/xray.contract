@@ -376,4 +376,4 @@ component DepthStrip
         view position="absolute" top=4 width=3 height=16 left=`${floor((t + 0.5) / max(1, total) * 159) - 1}px` background-color="kept" pointer-events="none" aria-hidden=true testId=`${tid}-at`
 
 fn relatedFacts(status: string, n: number): string =
-  status == "" ? "asked of the server; no answer yet" : status == "no_index" ? "nothing is indexed: run siftd embed" : status == "not_indexed" ? "this conversation is not indexed yet" : status != "ready" ? "the server has no neighbours to give" : n == 0 ? "no near neighbours" : `${n} nearest by meaning, best first`
+  status == "" ? "asked of the server; no answer yet" : status == "no_index" ? "nothing is indexed: run siftd rebuild" : status == "not_indexed" ? "this conversation is not indexed yet" : status != "ready" ? "the server has no neighbours to give" : n == 0 ? "no near neighbours" : `${n} nearest by meaning, best first`

@@ -1,4 +1,4 @@
-// The page module: what only the page can do. For a conversation, the two things below; for the list, `list.js`.
+// The page module: what only the page can do. For a conversation, the three things below; for the list, `list.js`.
 //
 // 1. Mark the words a search found, inside rendered Markdown, code and links alike. `reader-flow` carries
 //    `hatch="words"`: `data-words` is the words (JSON), `data-seek` names the match to go to (a new value goes
@@ -7,6 +7,7 @@
 //    stays a link, and nothing is laid out again.
 // 2. Write the clipboard and say whether it was written: a page served over plain HTTP on a LAN address has no
 //    `navigator.clipboard`, and Exact's `copyText` is silent there.
+// 3. Save a text as a file, under a name.
 
 import { places } from './list.js';
 import { found } from './words.js';
@@ -156,6 +157,15 @@ async function write(text) {
   return done;
 }
 
+function save({ name, text }) {
+  const href = URL.createObjectURL(new Blob([text], { type: 'text/markdown;charset=utf-8' }));
+  Object.assign(document.createElement('a'), { href, download: name }).click();
+  // The browser reads it after the click returns.
+  setTimeout(() => URL.revokeObjectURL(href), 60_000);
+  return true;
+}
+
 export async function later(request) {
+  if (request?.save) return { saved: save(request.save) };
   return { copied: typeof request?.copy === 'string' && await write(request.copy) };
 }

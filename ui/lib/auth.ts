@@ -3,7 +3,7 @@ import type { Sources } from '../app.contract.d.ts';
 /**
  * Sign-in, as the data module sees it. The flow itself (OIDC with PKCE, the
  * callback, refresh, the tokens in sessionStorage) is siftd's `/static/oidc.js`,
- * shared with the htmx UI and loaded by this app's head (`app.json`). Exact
+ * loaded by this app's head (`app.json`). Exact
  * hides the page's `location` and `sessionStorage` from a data module, so that
  * script owns them, and this module reads only its one page global,
  * `siftdAuth`: the token for a request, a name to show, and the acts.

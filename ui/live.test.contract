@@ -33,7 +33,7 @@ test "a session runs, waits for its agents, falls silent, and ends its turn: the
   clock data
   expect text "lane-tally" == "1 working"
   expect text "live-L1-tool" == "waits for"
-  expect text "live-L1-note" == "Read every place the clock is read"
+  expect text "live-L1-note" == "Find the clocks"
   expect state running.lines.0.agentsSaid == "2 sub-agents: 1 working, 1 done"
   expect tree missing "live-L2"
   request POST "/__live" {"step": "quiet"}
@@ -327,6 +327,8 @@ test "one press reads a session the archive does not hold, at its foot; new word
   expect text "live-tool" == "Bash"
   expect tree has "ref"
   expect tree missing "resume"
+  // Its log is read; the archive has nothing of it to save.
+  expect tree missing "export"
   expect state turnAt == 1
   expect state footFor == "L1"
   request POST "/__live" {"say": 3}

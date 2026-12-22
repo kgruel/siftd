@@ -1,5 +1,5 @@
 import type { Result, Sources } from '../app.contract.d.ts';
-import { agentParents, answerStack, corpusNow, pourNews, siftedNow, splitStack, oreOf, takeEdition, unsifted, type Conversation } from './corpus';
+import { agentParents, answerStack, conversationNow, corpusNow, pourNews, siftedNow, splitStack, oreOf, takeEdition, unsifted, type Conversation } from './corpus';
 import { alikeIn, projectOf, projectsAmong, type Alike } from './columns';
 import { nearTo, passagesOf, soughtBy, type Near } from './search';
 import { askNames, namesLanded, namesNoFile, namesNow, ofFile, touchLines, whyUntouched } from './touched';
@@ -40,12 +40,12 @@ export function money(n: number): string {
 }
 
 /**
- * What a bay's readout says of its catch (Note 7): what the priced part of it cost
+ * What a bay's readout says of its catch: what the priced part of it cost
  * and its commonest labs, fitted to the bay's width (the marks first, then the word
  * "held"); a sentence of the same for its nameplate; and, for its lift button, where
- * the catch would go (Note 8). An empty bay has no readout; one whose catch is all
- * unpriced reads `–` (unknown cost is never blank, A5). `word` is the stage's
- * choice (A8: one format across its bays, `held` only if every bay has room for
+ * the catch would go. An empty bay has no readout; one whose catch is all
+ * unpriced reads `–` (unknown cost is never blank). `word` is the stage's
+ * choice (one format across its bays, `held` only if every bay has room for
  * it: `wordFits`); left out, this bay decides alone.
  */
 export function readoutOf(held: readonly Conversation[], unit: number, routes: { pan: number; to: [string, number][] }, word?: boolean): { readout: string; readLabs: string[]; heldSaid: string; liftNote: string } {
@@ -615,6 +615,7 @@ export const sift: Sources['sift'] = ([stack, draft, tray, arrange, openId, bega
     order: soughtBy(stack).every(ofFile) ? '' : (answer === null ? order === 'best' : s.best !== null) ? 'best' : 'newest',
     sought: quoted,
     ...list,
+    openHeld: conversationNow(openId) !== undefined,
     ...drawLane(stack, order, answer === null || waits ? null : s, offset, epoch),
     threads: threads.length,
     tallyTokens: compact(tally.tokens),

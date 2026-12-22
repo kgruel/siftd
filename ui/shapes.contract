@@ -51,12 +51,12 @@ shape Mesh
   slot: bool
   state: string
   x: number
-  // Its bay's readout (Note 7): what the priced part of its catch cost ("$2.4k held", or ""
+  // Its bay's readout: what the priced part of its catch cost ("$2.4k held", or ""
   // when none is priced), its commonest labs' marks, and the row's top in table px.
   readout: string
   readLabs: string[]
   readY: number
-  // The same fact for the nameplate's label, and where a lift would send the catch (Note 8).
+  // The same fact for the nameplate's label, and where a lift would send the catch.
   heldSaid: string
   liftNote: string
 
@@ -129,7 +129,7 @@ shape FieldProbe
   shed: number
   hot: number
   loupe: number
-  // The strata (pass two): the dense horizon is drawn; how many jewels float over it; each
+  // The strata: the dense horizon is drawn; how many jewels float over it; each
   // bay as "index:mode:held" ("0:strata:379,1:beads:22"); the last ghost set drawn
   // ("pan:142,bay1:237,edge:120"); how many strata morphs have run.
   horizon: bool
@@ -309,6 +309,8 @@ shape Sieve
   // What a file mesh cannot say of those it holds; '' for any other.
   trayNote: string
   openAt: number
+  // The archive's list has the open conversation, wherever the sift puts it: a session still running may be in none.
+  openHeld: bool
   prevId: string
   nextId: string
   // The assay strip: how many of via's and by's shares fit whole as buttons, how many
@@ -528,9 +530,12 @@ shape Cover
   cost: string
   total: number
 
-shape Copied
+// What a key in the reader's head gave: the line it copied or the name of the file it saved, whether it did
+// (`said`), and what a screen reader calls it.
+shape Given
   line: string
-  done: bool
+  said: string
+  label: string
 
 shape Call
   id: string
@@ -886,7 +891,7 @@ shape AtlasView
   seq: number
   // ready, no_index, empty, needs_rebuild, building (the wire's), missing (no route, or it failed), '' before the answer.
   status: string
-  // When not ready: the line the sheet says, and the command it names (`siftd embed`), or ''.
+  // When not ready: the line the sheet says, and the command it names (`siftd rebuild`), or ''.
   said: string
   run: string
   // The standing survey, what drew it (`knn-force`), over how many dimensions, and the datum: the share of each
@@ -903,7 +908,7 @@ shape AtlasView
   unplaced: number
   // The kept grains the sheet can show; the datum's stamped line (`11,109 OF 20,504 SURVEYED` while some are
   // pending, `20,504 SURVEYED` when only empties are off the sheet, else ''); how many are not yet surveyed
-  // (`siftd embed` would place them), and how many are empty (no exchange: nothing to survey).
+  // (`siftd rebuild` would place them), and how many are empty (no exchange: nothing to survey).
   shown: number
   surveyed: string
   unsurveyed: number

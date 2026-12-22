@@ -27,7 +27,7 @@ export const seen = { draws: 0, awake: 0, overDraws: 0, inView: 0, painted: 0, k
 /**
  * The line the sheet says when it has nothing to draw, and what to do about it:
  * the server's hint as it sent it (a command or a sentence, such as "configure
- * embed.backend and run 'siftd embed'"), or, when it sent none, `run` and the
+ * embed.backend and run 'siftd rebuild'"), or, when it sent none, `run` and the
  * command.
  */
 export function sayOf(status: string, hint: string): { said: string; run: string } {
@@ -39,7 +39,7 @@ export function sayOf(status: string, hint: string): { said: string; run: string
     case 'empty': why = 'The index holds nothing yet:'; break;
     default: why = 'Nothing is surveyed:';
   }
-  return hint.trim() !== '' ? { said: why, run: hint } : { said: `${why} run`, run: 'siftd embed' };
+  return hint.trim() !== '' ? { said: why, run: hint } : { said: `${why} run`, run: 'siftd rebuild' };
 }
 
 function placesOn(stack: string, draft: string, survey: string): Set<number> {

@@ -10,6 +10,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+from urllib.parse import unquote
 
 import anyio
 import httpx
@@ -23,6 +24,7 @@ pytestmark = pytest.mark.serve
 import jwt  # noqa: E402
 from cryptography.hazmat.primitives import serialization  # noqa: E402
 from cryptography.hazmat.primitives.asymmetric import rsa  # noqa: E402
+from faceplate import Caller  # noqa: E402
 from ftsvec import EmbedderUnavailable  # noqa: E402
 from jwt.algorithms import RSAAlgorithm  # noqa: E402
 from litestar.testing import TestClient  # noqa: E402
@@ -41,6 +43,7 @@ from siftd.index.columns import encode_columns  # noqa: E402
 from siftd.peek.board import LiveBoard  # noqa: E402
 from siftd.serve.app import create_app  # noqa: E402
 from siftd.surface.live import LiveDesk  # noqa: E402
+from siftd.surface.ops import CallContext, build_faces  # noqa: E402
 
 ISSUER = "https://idp.example.test/oauth/siftd"
 
@@ -334,6 +337,7 @@ def test_serve_validation_and_error_handling_never_leaks_paths(tmp_path: Path, m
         assert client.get("/api/v1/conversations?fields=secret").status_code == 400
         assert client.get("/api/v1/conversations?n=-1").status_code == 400
         assert client.get("/api/v1/conversations/s_alice1?anchor=at_turn&anchor_value=notint").status_code == 400
+        assert client.get("/api/v1/conversations/s_alice1?format=html").status_code == 400
         assert client.get("/api/v1/conversations/s_alice1/related?kin=invalid").status_code == 400
         assert client.get("/api/v1/search?mode=bogus").status_code == 400
         assert client.get("/api/v1/search?view=bogus").status_code == 400
@@ -471,6 +475,7 @@ def test_serve_oidc_scope_policy_scope_claims_and_idor(tmp_path: Path, monkeypat
         assert client.get("/api/v1/search?q=db&view=files&owner=bob", headers=h_alice).status_code == 200
         assert stub.calls[-1][0] == "search" and stub.calls[-1][1]["owner"] == "alice"
         assert client.get("/api/v1/conversations/s_bob1", headers=h_alice).status_code == 404
+        assert client.get("/api/v1/conversations/s_bob1?format=md", headers=h_alice).status_code == 404
         assert client.get("/api/v1/conversations/s_bob1/related", headers=h_alice).status_code == 404
         assert client.get("/api/v1/conversations/s_bob1/files", headers=h_alice).status_code == 404
         assert client.get("/api/v1/events/e_bob1", headers=h_alice).status_code == 404
@@ -611,6 +616,58 @@ def test_columns_say_what_the_rows_say_and_are_confirmed_by_name(
 
         for bad in ("shape=rowwise", "shape=columns&visible=opening", "shape=columns&fields=id"):
             assert client.get(f"/api/v1/conversations?{bad}", headers=who["carol"]).status_code == 400
+
+
+def test_a_conversation_is_saved_as_the_file_siftd_export_writes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``?format=md``: the words of ``siftd export``, as a file whose name a person and any filesystem can keep."""
+    legacy, idx = tmp_path / "legacy.db", tmp_path / "index.db"
+    build_rich_v16_db(legacy)
+    idx_rebuild.rebuild_index(
+        index_path=idx, vault_dir=tmp_path / "vault", annotations_dir=tmp_path / "ann", legacy_db=legacy
+    )
+    ctx = CallContext(
+        index_path=idx,
+        vault_dir=tmp_path / "vault",
+        annotations_dir=tmp_path / "ann",
+        vectors_dir=tmp_path / "vectors",
+    )
+    export = next(op for op in build_faces().ops if op.name == "export")
+    real, titles = idx_query.get_conversation_detail, {}
+
+    def titled(index_path: Path, sid: str, **kw: Any) -> Any:
+        found = real(index_path, sid, **kw)
+        found["conversation"].update(titles)
+        return found
+
+    monkeypatch.setattr(idx_query, "get_conversation_detail", titled)
+    with TestClient(app=create_app(index_path=idx, annotations_dir=tmp_path / "ann")) as client:
+
+        def saved(sid: str) -> tuple[str, str]:
+            answer = client.get(f"/api/v1/conversations/{sid}?format=md")
+            assert (answer.status_code, answer.headers["content-type"]) == (200, "text/markdown; charset=utf-8")
+            how, name = answer.headers["content-disposition"].split("; filename*=UTF-8''")
+            assert how == "attachment"
+            return unquote(name), answer.text
+
+        rows = client.get("/api/v1/conversations?n=0&visible=opening").json()["conversations"]
+        assert len(rows) > 3 and any(r["title"] for r in rows)
+        for row in rows:
+            name, text = saved(row["id"])
+            assert text == export.fn(ids=(row["id"],), caller=Caller("test", ctx)).data["content"] + "\n"
+            assert "## Turn 1" in text and name.startswith(row["started_at"][:10]) and name.endswith(".md")
+
+        for title, workspace, name in (
+            ("Mend the lock: a/b\n<v2>?", "/w/siftd", "2026-11-20 Mend the lock a b v2.md"),
+            ("Café 東京", "/w/siftd", "2026-11-20 Café 東京.md"),
+            ("../../etc/passwd", "/w/siftd", "2026-11-20 .. .. etc passwd.md"),
+            ("", "/w/siftd", "2026-11-20 siftd.md"),
+            ("", None, "2026-11-20 01X.md"),
+            ("so " * 90, "/w/siftd", f"2026-11-20 {('so ' * 90)[:89].rstrip()}.md"),
+        ):
+            titles.update(id="01X", title=title, workspace=workspace, started_at="2026-11-20T10:05:00Z")
+            assert saved(rows[0]["id"])[0] == name
 
 
 def test_live_routes_answer_whoever_may_read_everything_and_nobody_else(

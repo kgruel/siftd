@@ -68,6 +68,15 @@ export async function getJson<T>(path: string, timeout = 30_000): Promise<T> {
   return await response.json() as T;
 }
 
+/** A file siftd makes: its text, under the name the answer gives it. */
+export async function getFile(path: string): Promise<{ name: string; text: string }> {
+  const response = await send(path, {}, 120_000);
+  if (!response.ok) throw refused(response.status, path);
+  const named = /filename\*=UTF-8''([^;]+)/i.exec(response.headers.get('content-disposition') ?? '');
+  if (!named) throw new Refusal('This siftd is older than its page, and has no file to give.', response.status);
+  return { name: decodeURIComponent(named[1]!), text: await response.text() };
+}
+
 /** A JSON POST. A refusal throws the server's own `{"error": …}` when it sent one. */
 export async function postJson<T>(path: string, body: unknown): Promise<T> {
   const response = await send(path, {

@@ -70,7 +70,7 @@ async function main() {
     keysOf(A.index, ['built_at', 'model', 'dimension', 'conversations_indexed', 'conversations_empty', 'conversations_total', 'chunks'], 'index');
     const I = A.index;
     ok(isIso(I.built_at) && isStr(I.model) && isInt(I.dimension) && isInt(I.conversations_indexed) && isInt(I.conversations_empty) && isInt(I.conversations_total) && isInt(I.chunks), 'index fields have their types');
-    // The empty have no exchange to embed: never placed, so among the unplaced; what is left is what `siftd embed` would place.
+    // The empty have no exchange to embed: never placed, so among the unplaced; what is left is what `siftd rebuild` would place.
     ok(I.conversations_indexed + I.conversations_empty <= I.conversations_total, `indexed + empty <= total (${I.conversations_indexed} + ${I.conversations_empty} of ${I.conversations_total})`);
     ok(I.conversations_empty >= 0 && I.conversations_empty <= A.unplaced?.count, `the empty are among the unplaced (${I.conversations_empty} of ${A.unplaced?.count})`);
     keysOf(A.layout, ['method', 'version', 'k', 'epochs', 'seed', 'survey', 'surveyed_at', 'placed_later', 'neighbours_kept'], 'layout');

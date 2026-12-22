@@ -116,6 +116,7 @@ const CORS = {
   'access-control-allow-origin': '*',
   'access-control-allow-headers': 'content-type',
   'access-control-allow-methods': 'GET, POST, OPTIONS',
+  'access-control-expose-headers': 'content-disposition',
 };
 const send = (body: unknown, status = 200) => Response.json(body, { status, headers: CORS });
 const places = (c: Fixture) => placesOf(turnsOf(c).map((turn, t) => turnJson(c, turn, t, true, true)));
@@ -189,6 +190,11 @@ function detail(c: Fixture, q: URLSearchParams) {
     turns: turns.map(({ t, turn }) => turnJson(c, turn, t, thinking, content)),
   } });
 }
+
+/** A conversation as a file, named as siftd names it. */
+const markdownOf = (c: Fixture) => new Response(`# ${titleOf(c)}\n`, { headers: {
+  ...CORS, 'content-type': 'text/markdown; charset=utf-8', 'content-disposition': `attachment; filename*=UTF-8''${encodeURIComponent(`${c.started_at.slice(0, 10)} ${titleOf(c)}.md`)}`,
+} });
 
 function event(id: string) {
   for (const c of CORPUS) {
@@ -299,7 +305,7 @@ function workspaceDetail(id: string) {
   });
 }
 
-const FAULTS = { list: '', search: '' };
+const FAULTS = { list: '', search: '', file: '' };
 const HELD: (() => void)[] = [];
 const released = () => new Promise<void>((go) => { HELD.push(go); });
 
@@ -324,11 +330,11 @@ Bun.serve({ hostname: '127.0.0.1', port: PORT, idleTimeout: 255, routes: {
     const rows = found.map((c) => summary(c, EVERY_VISIBLE));
     return answerColumns(req, Bun.hash(JSON.stringify(rows)).toString(36), () => rows, CORS);
   },
-  // The list, or a search (by words, a meaning or a file): held back until told otherwise ("hold"), refused ("fail"), answered as an older siftd does ("rows", the list alone), or answered ("").
+  // The list, or a search (by words, a meaning or a file): held back until told otherwise ("hold"), refused ("fail"), answered as an older siftd does ("rows", the list alone), or answered (""). A conversation as a file ("file"): refused, or answered.
   '/__fault': async (req) => {
     if (req.method !== 'POST') return send({ error: 'method not allowed' }, 405);
     const body: any = await req.json().catch(() => undefined);
-    for (const of of ['list', 'search'] as const) if (body?.[of] !== undefined) FAULTS[of] = body[of];
+    for (const of of ['list', 'search', 'file'] as const) if (body?.[of] !== undefined) FAULTS[of] = body[of];
     for (const go of HELD.splice(0)) go();
     return send(FAULTS);
   },
@@ -350,6 +356,7 @@ Bun.serve({ hostname: '127.0.0.1', port: PORT, idleTimeout: 255, routes: {
   },
   '/api/v1/conversations/:id': async (req) => {
     const c = find(req.params.id), q = new URL(req.url).searchParams;
+    if (c && q.get('format') === 'md') return FAULTS.file === 'fail' ? send({ error: 'the stand-in was told to fail' }, 500) : markdownOf(c);
     return c ? W2.withMetrics(c, q, detail(c, q)) : send({ error: 'conversation not found' }, 404);
   },
   '/api/v1/events/:id': (req) => event(req.params.id),

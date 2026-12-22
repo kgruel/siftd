@@ -35,7 +35,7 @@ function apcaLc(text: string, background: string): number {
   return s > -0.1 ? 0 : (s + 0.027) * 100;
 }
 
-const OWN_KEYS = ['LayerKey', 'StepKey', 'ExportKey'];
+const OWN_KEYS = ['LayerKey', 'StepKey', 'LineKey'];
 
 group('the slab and its keys', () => {
   test('the conversation is one slab, lifted by the shared recipe, and that is the only offset in the Reader', () => {
@@ -67,7 +67,7 @@ group('the slab and its keys', () => {
     expect(reader).not.toContain('image "symbol:');
     expect(reader).not.toMatch(/button [^\n]*class=Stamp/);
     expect(reader).not.toMatch(/link [^\n]*class=Stamp/);
-    for (const use of ['tid="reader-prev"', 'tid="reader-next"', 'tid="back"', 'tid="layer-words"', 'tid=`layer-${l.key}`', 'tid=`sift-${tag}`', 'tid=`unlabel-${tag}`', 'testId="export"'])
+    for (const use of ['tid="reader-prev"', 'tid="reader-next"', 'tid="back"', 'tid="layer-words"', 'tid=`layer-${l.key}`', 'tid=`sift-${tag}`', 'tid=`unlabel-${tag}`', 'tid="export"'])
       expect([use, reader.includes(use)]).toEqual([use, true]);
     expect(reader).toMatch(/StepKey\(glyph="up"[^\n]*tid="reader-prev"/);
     expect(reader).toMatch(/KeyGlyph\(glyph="shut"[^\n]*tid="back"[^\n]*press=leave\)/);
@@ -94,7 +94,7 @@ group('the slab and its keys', () => {
     expect(reader).not.toMatch(/\n\s*text l\.name\n\s*text grouped\(l\.count\)/);
     expect(reader).toMatch(/view flex="none" width=monoBox\(`\$\{total\}`, 12\)\n\s*text `\$\{total\}` class=Fact[^\n]*testId="core-total"\n\s*text \(total == 1 \? "turn" : "turns"\) class=Stamp/);
     const head = block(reader, 'component', 'Reader');
-    const facts = head.slice(head.indexOf('class=Fact font-size=12 color="ink.soft" min-height=26'), head.indexOf('ExportKey(href=exportHref'));
+    const facts = head.slice(head.indexOf('class=Fact font-size=12 color="ink.soft" min-height=26'), head.indexOf('LineKey(label="resume"'));
     const texts = facts.split('\n').filter((l) => /^\s*text /.test(l));
     expect(texts.length).toBe(7);
     for (const t of texts) {

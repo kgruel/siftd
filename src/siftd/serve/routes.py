@@ -11,11 +11,13 @@ import asyncio
 import hashlib
 import json
 import logging
+import re
 import struct
 import zlib
 from datetime import date
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 from litestar import Request, get, post
 from litestar.exceptions import PermissionDeniedException
@@ -31,16 +33,19 @@ from siftd.index._db import Kept, file_identity
 from siftd.index.columns import COLUMNS_VERSION, encode_columns
 from siftd.serve.auth import Access, actor_identity, owner_filter
 from siftd.surface.live import LiveDesk
+from siftd.surface.render import render_markdown
 
 _log = logging.getLogger("siftd.serve")
 
 _VALID_OMIT = frozenset({"token_coverage"})
 _VALID_FIELDS = frozenset({"id", "touched"})
 _VALID_SHAPES = frozenset({"rows", "columns"})
+_VALID_FORMATS = frozenset({"json", "md"})
 _EVERY_VISIBLE = frozenset({"opening", "harness", "lineage", "timing", "economy"})
 _VALID_KIN = frozenset({"include", "flag", "exclude"})
 _VALID_SEARCH_MODES = frozenset({"auto", "fts", "semantic", "hybrid"})
 _VALID_TAG_ACTIONS = frozenset({"apply", "remove", "rename", "delete"})
+_NOT_IN_A_FILE_NAME = re.compile(r'[\x00-\x1f\x7f/\\:*?"<>|]+')
 
 
 def _csv_set(raw: str | None) -> frozenset[str]:
@@ -193,6 +198,18 @@ def conversations_route(
     )
 
 
+def _markdown_file(conversation: dict[str, Any]) -> Response:
+    """What ``siftd export`` writes of a conversation, as a file named by its day and what it is called."""
+    called = str(conversation.get("title") or Path(str(conversation.get("workspace") or "")).name or conversation["id"])
+    words = " ".join(_NOT_IN_A_FILE_NAME.sub(" ", f"{str(conversation.get('started_at') or '')[:10]} {called}").split())
+    name = f"{words[:100].rstrip(' .')}.md"
+    return Response(
+        content=render_markdown({"conversation": conversation}) + "\n",
+        media_type="text/markdown",
+        headers={"Content-Disposition": f"attachment; filename*=UTF-8''{quote(name, safe='')}"},
+    )
+
+
 @get("/api/v1/conversations/{id:str}", sync_to_thread=True)
 def conversation_detail_route(
     request: Request,
@@ -205,8 +222,11 @@ def conversation_detail_route(
     anchor_value: str | None = Parameter(query="anchor_value", default=None),
     window_start: int | None = Parameter(query="window_start", default=None),
     window_end: int | None = Parameter(query="window_end", default=None),
+    format: str = Parameter(query="format", default="json"),
 ) -> dict[str, Any] | Response:
     owner = owner_filter(request, Access.READ)
+    if format not in _VALID_FORMATS:
+        return _err(f"format must be 'json' or 'md', got {format!r}")
     if anchor == "at_turn" and anchor_value is not None:
         try:
             int(anchor_value)
@@ -224,7 +244,9 @@ def conversation_detail_route(
         window_start=window_start,
         window_end=window_end,
     )
-    return _err("conversation not found", 404) if result is None else result
+    if result is None:
+        return _err("conversation not found", 404)
+    return _markdown_file(result["conversation"]) if format == "md" else result
 
 
 @get("/api/v1/conversations/{id:str}/related", sync_to_thread=True)

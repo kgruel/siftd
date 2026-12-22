@@ -61,7 +61,7 @@ test('asked of the atlas: kept once a survey stands; another survey keeps nothin
   seedAtlas(ATLAS_WIRE);
   expect([...(await askAtlas({ survey: '5f1c9a', place: 0, poly: [] })).found!].sort()).toEqual(['a1', 'a2', 'a3']);
   expect(await askAtlas({ survey: '0000aa', place: 0, poly: [] })).toEqual({ found: new Set(), failed: false, resurveyed: true });
-  seedAtlas({ status: 'no_index', hint: 'siftd embed', points: { ids: [], x: [], y: [], cluster: [], nn: [] }, clusters: [] });
+  seedAtlas({ status: 'no_index', hint: 'siftd rebuild', points: { ids: [], x: [], y: [], cluster: [], nn: [] }, clusters: [] });
   expect(await askAtlas({ survey: '5f1c9a', place: 0, poly: [] })).toEqual({ found: null, failed: true, resurveyed: false });
 });
 

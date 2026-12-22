@@ -1,4 +1,4 @@
-use Transcript, Cover, Turn, Told, Event, Layer, Call, Bed, FilesView, RelatedView, SwarmView, LiveOpen from "./shapes.contract"
+use Transcript, Cover, Given, Turn, Told, Event, Layer, Call, Bed, FilesView, RelatedView, SwarmView, LiveOpen from "./shapes.contract"
 use LiveFoot from "./live.contract"
 use Papers, PaperKey from "./xray.contract"
 use Stamp, Fact, Meta, Display, Key, KeySwitch, KeyGlyph, Slab, grouped from "./parts.contract"
@@ -68,7 +68,6 @@ component Reader
     labelError: string
     labelNew: string
     labelling: bool
-    exportHref: string
     show: string
     stack: string
     backTo: string
@@ -86,10 +85,11 @@ component Reader
     seek: string
     stepMatch: action
     goToMatch: action
-    // Copies a line; `copyLine` is what was, `copyDone` whether the clipboard has it.
+    // Copies a line, or saves the conversation as a file (`held`: siftd's archive has one to save); `given` is what came of the last.
     copy: action
-    copyLine: string
-    copyDone: bool
+    save: action
+    held: bool
+    given: Given
     editLabel: action
     addLabel: action
     dropLabel: action
@@ -231,11 +231,12 @@ component Reader
                   if not arriving and resumable and script.resume != ""
                     LineKey(label="resume", said=`Copy the command that resumes it in ${script.viaName}`, tip=script.resume, tid="resume", still=still, press=copy(script.resume))
                   LineKey(label="ref", said="Copy the command an agent reads it with", tip=`siftd show ${id}`, tid="ref", still=still, press=copy(`siftd show ${id}`))
-                  ExportKey(href=exportHref, still=still)
-              if copyLine != ""
-                row gap=8 align-items="center" min-width=0 role="status" aria-live="polite" testId="copied"
-                  text (copyDone ? "copied" : "copy this") class=Stamp color="kept.ink" flex="none" testId="copied-said"
-                  input id="copied" value=copyLine readonly=true aria-label=(copyDone ? "What was copied" : "Select and copy this") testId="copied-line"
+                  if held
+                    LineKey(label="export .md", said="Save it as a Markdown file", tip=`siftd export ${id}`, tid="export", still=still, press=save)
+              if given.line != ""
+                row gap=8 align-items="center" min-width=0 role="status" aria-live="polite" testId="given"
+                  text given.said class=Stamp color="kept.ink" flex="none" testId="given-said"
+                  input id="given" value=given.line readonly=true aria-label=given.label testId="given-line"
                     appearance="none" border="none" outline="none" background-color="sunk" color="ink" border-radius=2 padding="3px 7px 4px" height=22 box-sizing="border-box" flex=1 min-width=0
                     font-family="Martian Mono, Schibsted Grotesk, ui-monospace, monospace" font-size=11.5
 
@@ -731,25 +732,6 @@ component StepKey
         border-color="line"
         color="ink.faint"
       Arrow(name=glyph)
-
-component ExportKey
-  props
-    href: string
-    still: bool
-  state down = false
-  action sink(e: PointerEvent)
-    down = true
-  action rise(e: PointerEvent)
-    down = false
-  action leave(over: bool)
-    if not over
-      down = false
-  view
-    link href=href target="_blank" class=Key flex="none" text-decoration="none" pointerdown=sink pointerup=rise hover=leave aria-label="Export as Markdown" testId="export"
-      translate=(down ? "2px 2px" : "0px 0px")
-      box-shadow=(down ? "0px 0px 0 var(--key.edge)" : "2px 2px 0 var(--key.edge)")
-      transition=(still ? "none" : "translate 70ms cubic-bezier(0.23, 1, 0.32, 1), box-shadow 70ms cubic-bezier(0.23, 1, 0.32, 1)")
-      text "export .md"
 
 component LineKey
   props

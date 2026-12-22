@@ -37,7 +37,7 @@ const ALL = CORPUS.map(({ c }) => c);
 
 const wire = (c: Conversation): Wire => ({
   id: c.id, title: c.title, harness: c.harness, workspace: c.workspace, model: c.model, state: 'working', minutes: 0, since: '2026-11-20T00:00:00Z', started_at: '2026-11-20T00:00:00Z',
-  rev: 'a.1', turns: 2, tokens: 1000, running: 0, said: '', ...(c.agent ? { agent_type: c.agent } : {}), ...(c.agentNote ? { agent_description: c.agentNote } : {}),
+  rev: 'a.1', turns: 2, tokens: 1000, running: 0, said: '', ...(c.agent ? { agent_type: c.agent } : {}), ...(c.agentNote ? { agent_description: c.agentNote } : {}), ...(c.parent ? { parent_id: c.parent } : {}),
 });
 const detail = (c: Conversation) => ({ id: c.id, title: c.title, workspace: c.workspace, model: c.model, turns: [{ timestamp: '2026-11-20T00:00:00Z', prompt: FIRST, narrative: [] }] });
 const nowhere = async () => ({ moments: [], words: [], best: -1, all: true, near: false });
@@ -75,22 +75,34 @@ const SURFACES: Record<string, (c: Conversation) => string | Promise<string>> = 
   "a place's exemplar on the atlas": (c) => exemplarTitle(c),
   'a related row (its workspace has its own column)': (c) => relatedTitle(c) || c.name,
   'the swarm it is in': (c) => { const { rootId, rootTitle, sidetracks } = swarmOf(c.id, ALL, [], AT, 0); return rootId === c.id ? rootTitle : sidetracks.find((s) => s.id === c.id)!.title; },
-  'its line in the lane': async (c) => {
-    const live = makeLive({
-      getJson: async () => ({ live: true, sessions: [wire(c)] }) as never, findConversation: async () => c, conversationNow: () => c,
-      sifted: async () => ({ all: ALL, specs: [], found: [] }) as unknown as Sifted,
-    });
-    await live.lane(['', 0, AT, 'visible', ''], none, none, none);
-    const { laneSeq } = live.drawLane('', '', { all: ALL, specs: [], found: [] } as unknown as Sifted, 0, AT);
-    return (live.running([laneSeq, 3, 0, false], none, none, none) as { lines: { title: string }[] }).lines[0]!.title;
-  },
+  'its line in the lane': async (c) => (await laneOf([c])).line.title,
 };
+
+/** The lane while these run and the first is open: its line there, and the reader's own word of it. */
+async function laneOf(running: readonly Conversation[]) {
+  const nothing = { all: ALL, specs: [], found: [] } as unknown as Sifted;
+  const live = makeLive({
+    getJson: async () => ({ live: true, sessions: running.map(wire) }) as never, findConversation: async (id) => ALL.find((c) => c.id === id),
+    conversationNow: (id) => ALL.find((c) => c.id === id), sifted: async () => nothing,
+  });
+  const { open } = await live.lane([running[0]!.id, 0, AT, 'visible', ''], none, none, none);
+  const { laneSeq } = live.drawLane('', '', nothing, 0, AT);
+  return { open, line: (live.running([laneSeq, 3, 0, false], none, none, none) as Result<'running'>).lines[0]! };
+}
 
 test.each(CORPUS)('$is is called the same everywhere', async ({ c, called }) => {
   seedCorpus(ALL);
   const said: Record<string, string> = {};
   for (const [where, name] of Object.entries(SURFACES)) said[where] = await name(c);
   expect(said).toEqual(Object.fromEntries(Object.keys(SURFACES).map((where) => [where, called])));
+});
+
+test('beside the session that sent it, an agent goes by the task it was given; by its name when it was given none', async () => {
+  const { open, line } = await laneOf(CORPUS.slice(0, 3).map(({ c }) => c));
+  const waits = { tool: 'waits for', note: 'Survey the adapters · Explore' };
+  expect(line).toMatchObject(waits);
+  expect(open).toMatchObject(waits);
+  expect(open.agents.map((a) => a.name)).toEqual(['Survey the adapters', 'Explore']);
 });
 
 test('a conversation the listing has not heard of yet goes by the title of its own answer', async () => {

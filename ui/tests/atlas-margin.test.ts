@@ -16,7 +16,7 @@ const wire = (total: number, empty: number | undefined) => ({
 });
 const viewOf = (body: unknown) => sheetView(toAtlas(body, 1), undefined, null, 1000, 700, -1, -1, 1, '', '', '');
 
-test('empty is not unsurveyed: with nothing pending the empty are said as empty, and siftd embed is not asked for', () => {
+test('empty is not unsurveyed: with nothing pending the empty are said as empty, and siftd rebuild is not asked for', () => {
   const a = toAtlas(wire(6 + 590, 590), 1);
   expect(a.empty).toBe(590);
   expect(tallyOf(a)).toEqual({ pending: 0, empty: 590, surveyed: '6 SURVEYED' });
@@ -186,6 +186,6 @@ test('a server that does not say what is empty is read as none empty; everything
   expect(tallyOf(toAtlas(WIRE, 1))).toEqual({ pending: 1, empty: 0, surveyed: '6 OF 7 SURVEYED' });
   expect(tallyOf(toAtlas(wire(6, undefined), 1))).toEqual({ pending: 0, empty: 0, surveyed: '' });
   expect(tallyOf(toAtlas(wire(8, 5), 1))).toEqual({ pending: 0, empty: 2, surveyed: '6 SURVEYED' });
-  const none = viewOf({ status: 'no_index', hint: 'siftd embed', index: { conversations_total: 9, conversations_empty: 3 } });
+  const none = viewOf({ status: 'no_index', hint: 'siftd rebuild', index: { conversations_total: 9, conversations_empty: 3 } });
   expect([none.unsurveyed, none.empty, none.surveyed]).toEqual([0, 0, '']);
 });
