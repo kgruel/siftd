@@ -507,6 +507,8 @@ async def tag_write_route(
         )
     except PermissionError as exc:
         raise PermissionDeniedException(str(exc)) from exc
+    except idx_query.AmbiguousPrefixError:  # Answered by the app, with what the name fits.
+        raise
     except ValueError as exc:
         return _err(str(exc))
     except (FileNotFoundError, LookupError) as exc:

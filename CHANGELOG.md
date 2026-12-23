@@ -86,6 +86,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- An id that fits more than one conversation or event is answered with them: the 400 carries `kind: "ambiguous_prefix"`, `matched_ids` (the first five) and `total` beside `error`, on every route that takes an id.
 - A reference, a harness's own session ID or an old ID that fits several conversations is an error that lists them, where the first of them was taken in silence: a fork that goes on under its parent's session ID, or two people's copies of one session. A conversation's full ID always opens that one.
 - A filter put on or taken off in the web UI is a step in the browser's history: Back undoes it, where it left the site, and Forward brings it back. A press on a place's name on the atlas filters by it at once, as a press does everywhere else.
 - The web UI's picture is quiet in its mass and loud at its peaks. The horizon, the mounds and what a filter holds back keep a share of their lab's colour, and all of it is in the crest line and in the 60 to 120 costliest conversations, in every arrangement but `PLATE`, which is as it was. Gold now means what the sift kept, or what waits for you: the names of the assay and the atlas, the dial's needle and what is pointed at on the assay are in ink.

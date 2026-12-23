@@ -30,6 +30,7 @@ class AmbiguousPrefixError(ValueError):
         super().__init__(f"{prefix!r} matches {total} {noun}: {', '.join(self.matched_ids)}{more}")
 
     def to_dict(self) -> dict[str, Any]:
+        """What a server answers with, so that a page can offer the ones it fits (the first five of ``total``)."""
         return {
             "error": str(self),
             "kind": "ambiguous_prefix",

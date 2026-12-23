@@ -21,6 +21,7 @@ from litestar.static_files import create_static_files_router
 
 from siftd.config import device_name
 from siftd.index import IndexBusyError, IndexUnavailableError, SearchEmbedder
+from siftd.index.query import AmbiguousPrefixError
 from siftd.paths import accounts_dir as default_accounts_dir
 from siftd.paths import annotations_dir as default_annotations_dir
 from siftd.paths import vectors_dir as default_vectors_dir
@@ -193,6 +194,7 @@ def create_app(
             IndexBusyError: _err_handler(503, "index is busy", headers={"Retry-After": "1"}),
             IndexUnavailableError: _err_handler(503, "index unavailable"),
             EmbedderUnavailable: _err_handler(503, "embedder unavailable"),
+            AmbiguousPrefixError: lambda _request, exc: Response(content=exc.to_dict(), status_code=400),
             ValueError: _err_handler(400, "invalid request", scrub=False),
             FileNotFoundError: _err_handler(404, "resource not found"),
             LookupError: _err_handler(404, "resource not found"),

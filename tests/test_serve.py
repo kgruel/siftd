@@ -28,8 +28,10 @@ from cryptography.hazmat.primitives import serialization  # noqa: E402
 from cryptography.hazmat.primitives.asymmetric import rsa  # noqa: E402
 from faceplate import Caller  # noqa: E402
 from ftsvec import EmbedderUnavailable  # noqa: E402
+from harnesslog.decoders import claude_code  # noqa: E402
 from jwt.algorithms import RSAAlgorithm  # noqa: E402
 from litestar.testing import TestClient  # noqa: E402
+from rawcask import Vault  # noqa: E402
 from verify.helpers import (  # noqa: E402
     ConceptStubEmbedder,
     asks_of_every_data_route,
@@ -37,7 +39,8 @@ from verify.helpers import (  # noqa: E402
     seed_topic_vault,
 )
 
-from siftd.ids import workspace_id  # noqa: E402
+from siftd.capture import capture_source  # noqa: E402
+from siftd.ids import session_id, session_ref, workspace_id  # noqa: E402
 from siftd.index import (  # noqa: E402
     EMBEDDER_BACKENDS,
     IndexBusyError,
@@ -49,6 +52,7 @@ from siftd.index import query as idx_query  # noqa: E402
 from siftd.index import rebuild as idx_rebuild  # noqa: E402
 from siftd.index import tagmut as idx_tagmut  # noqa: E402
 from siftd.index.columns import encode_columns  # noqa: E402
+from siftd.paths import account_dirs  # noqa: E402
 from siftd.peek.board import LiveBoard  # noqa: E402
 from siftd.serve.app import create_app  # noqa: E402
 from siftd.surface.live import LiveDesk  # noqa: E402
@@ -325,6 +329,32 @@ def test_all_sieve_routes_health_static_ui_and_security_headers(
             client.post("/api/v1/tag", json={"action": "rename", "old_name": "a", "new_name": "b"}).status_code == 200
         )
         assert client.post("/api/v1/tag", json={"action": "delete", "tag_name": "b"}).status_code == 200
+
+
+def test_a_name_that_fits_several_answers_with_them(tmp_path: Path) -> None:
+    """Two people hold one session: the id it has on their own machines fits both, wherever a route takes an id."""
+    accounts, log = tmp_path / "accounts", tmp_path / "logs" / "both.jsonl"
+    log.parent.mkdir()
+    said = {"type": "user", "uuid": "u1", "timestamp": "2026-12-20T10:00:00Z", "message": {"content": "Mend it"}}
+    log.write_text(json.dumps(said) + "\n")
+    ref = session_ref("claude_code", "both")
+    for name in ("ada", "bob"):
+        vault, _tags = account_dirs(accounts, name)
+        capture_source(Vault(vault, "laptop"), claude_code.HARNESS, log, force=True)
+    idx = tmp_path / "index.db"
+    idx_rebuild.rebuild_index(index_path=idx, accounts_dir=accounts, build_atlas=False)
+    both = sorted(session_id(ref, account=name) for name in ("ada", "bob"))
+    asked = session_id(ref)
+
+    app = create_app(index_path=idx, annotations_dir=tmp_path / "tags", accounts_dir=accounts)
+    with TestClient(app=app) as client:
+        answers = [client.get(f"/api/v1/conversations/{asked}{part}") for part in ("", "/files", "/related")]
+        answers.append(client.post("/api/v1/tag", json={"action": "apply", "entity_id": asked, "tags": ["pin"]}))
+        for answer in answers:
+            told = answer.json()
+            assert (answer.status_code, told["kind"], told["matched_ids"]) == (400, "ambiguous_prefix", both)
+            assert asked in told["error"] and told["total"] == 2
+        assert client.get(f"/api/v1/conversations/{both[0]}").json()["conversation"]["id"] == both[0]
 
 
 def test_serve_validation_and_error_handling_never_leaks_paths(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
