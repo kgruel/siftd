@@ -272,6 +272,32 @@ async function applyTag(req: Request) {
   return send({ action: body.action, results });
 }
 
+/**
+ * Who asks (`/__erase`): nobody by name, as where nobody signs in, or ada, who may erase her `own`, or reads alone (`none`).
+ * And what stands in the way of erasing: `old_database`, `shared_log`, `late` (the index does not follow), `slow`, '' for nothing.
+ */
+const CALLER = { name: null as string | null, tag: true, erase: 'any' }, NOTHING_GONE: Fixture[] = [];
+let way = '', gone = NOTHING_GONE;
+const sentBy = (id: string): Fixture[] => CORPUS.filter((c) => c.parent === id).flatMap((c) => [c, ...sentBy(c.id)]);
+
+async function eraseOne(req: Request, id: string) {
+  const body: any = await req.json().catch(() => undefined), c = find(id);
+  if (body === null || typeof body !== 'object' || (body.agents !== undefined && typeof body.agents !== 'boolean')) return send({ error: 'the body is {"agents"?: true or false, "reason"?: text}' }, 400);
+  if (!c) return send({ error: 'conversation not found' }, 404);
+  if (CALLER.erase === 'none' || (CALLER.erase === 'own' && (ownerOf(c) as { owner?: string }).owner !== CALLER.name)) return send({ status_code: 403, detail: 'only its owner or an admin may erase a conversation' }, 403);
+  const agents = sentBy(c.id);
+  if (agents.length > 0 && body.agents === undefined) return send({ error: `it sent ${agents.length} agents`, kind: 'has_agents', total: agents.length }, 409);
+  if (way === 'old_database') return send({ error: `${c.id} is only in the database of siftd 0.17`, kind: way }, 409);
+  if (way === 'shared_log') return send({ error: 'its harness keeps 40 other conversations in the same file', kind: way, total: 40 }, 409);
+  if (way === 'slow') await released();
+  const erased = body.agents ? [c, ...agents] : [c];
+  if (way !== 'late') {
+    gone = [...gone, ...erased];
+    for (const one of erased) CORPUS.splice(CORPUS.indexOf(one), 1);
+  }
+  return send({ erased: erased.map((one) => one.id), in_old_database: [], indexed: way !== 'late', reason: body.reason ?? '' });
+}
+
 const FAULTS = { list: '', search: '', file: '' };
 const HELD: (() => void)[] = [];
 const released = () => new Promise<void>((go) => { HELD.push(go); });
@@ -330,6 +356,18 @@ Bun.serve({ hostname: '127.0.0.1', port: PORT, idleTimeout: 255, routes: {
     quiet = body.on;
     return send({ quiet });
   },
+  '/__erase': async (req) => {
+    if (req.method !== 'POST') return send({ error: 'method not allowed' }, 405);
+    const body: any = await req.json().catch(() => undefined);
+    CALLER.name = body?.name ?? null;
+    CALLER.erase = body?.erase ?? 'any';
+    CALLER.tag = body?.tag !== false;
+    way = body?.way ?? '';
+    CORPUS.push(...gone);
+    CORPUS.sort((a, b) => (a.id < b.id ? -1 : 1));
+    gone = NOTHING_GONE;
+    return send({ ...CALLER, way });
+  },
   '/__kin': async (req) => {
     if (req.method !== 'POST') return send({ error: 'method not allowed' }, 405);
     const body: any = await req.json().catch(() => undefined);
@@ -345,6 +383,8 @@ Bun.serve({ hostname: '127.0.0.1', port: PORT, idleTimeout: 255, routes: {
     if (c && q.get('format') === 'md') return FAULTS.file === 'fail' ? send({ error: 'the stand-in was told to fail' }, 500) : markdownOf(c);
     return c ? W2.withMetrics(c, q, detail(c, q)) : send({ error: 'conversation not found' }, 404);
   },
+  '/api/v1/me': () => send({ name: CALLER.name, may: { tag: CALLER.tag, erase: CALLER.erase } }),
+  '/api/v1/conversations/:id/erase': (req) => (req.method === 'OPTIONS' ? new Response(null, { status: 204, headers: CORS }) : req.method === 'POST' ? eraseOne(req, req.params.id) : send({ error: 'method not allowed' }, 405)),
   '/api/v1/events/:id': (req) => event(req.params.id),
   '/api/v1/tag': (req) => (req.method === 'OPTIONS' ? new Response(null, { status: 204, headers: CORS }) : req.method === 'POST' ? applyTag(req) : send({ error: 'method not allowed' }, 405)),
   '/api/v1/workspaces': () => send({ workspaces: [...new Set(CORPUS.map((c) => c.workspace))].sort().map((path, i) => ({ id: `01WS${String(i).padStart(22, '0')}`, path, project: projectOf(path), git_remote: null, conversations: CORPUS.filter((c) => c.workspace === path).length, last_activity: null })) }),

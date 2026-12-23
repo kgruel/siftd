@@ -1,0 +1,179 @@
+size 1440x900
+
+// Erasing a conversation (erase.contract, lib/erase.ts): asked for, done, refused, and who may. `/__erase` (server.ts) says who asks
+// and what stands in the way, and puts back what was erased.
+
+test "erasing is asked for first: it says what goes and what stays, and Escape, the key or keeping it takes it back"
+  at "/c/01C"
+  clock data
+  clock settle
+  expect tree missing "erase-ask"
+  tap "erase"
+  expect text "erase-head" == "Erase this conversation?"
+  expect text "erase-goes" == "It goes from this siftd, with every copy of its log that siftd has. This cannot be undone."
+  expect tree missing "erase-record"
+  expect tree missing "erase-with"
+  type "erase-why" "jkx?"
+  type "erase-why" key "Enter"
+  clock data
+  expect tree has "erase-ask"
+  expect tree missing "legend"
+  expect state turnSet == -1
+  type "erase-why" key "Escape"
+  expect tree missing "erase-ask"
+  expect state saying == false
+  tap "erase"
+  expect state why == ""
+  tap "erase-keep"
+  expect tree missing "erase-ask"
+  tap "erase"
+  tap "erase"
+  expect tree missing "erase-ask"
+  expect state openId == "01C"
+
+test "one that sent sub-agents is erased with them or alone, as somebody says, and is out of the list at once"
+  at "/c/01A"
+  clock data
+  clock settle
+  tap "erase"
+  expect text "erase-head" == "Erase this conversation, and its sub-agent?"
+  expect tree missing "erase-it"
+  type "erase-why" "a key was in it"
+  tap "erase-with"
+  clock data
+  clock settle
+  expect text "reader-title" == "Erased"
+  expect text "erase-said" == "siftd has erased it, and its sub-agent."
+  expect tree missing "erase-ask"
+  expect tree missing "head-keys"
+  expect tree missing "core-total"
+  expect tree missing "row-01A"
+  expect tree missing "row-01B"
+  expect state openId == "01A"
+  tap "erase-back"
+  clock data
+  expect text "kept" == "3"
+  expect tree missing "row-01A"
+  request POST "/__erase" {}
+
+test "erased alone, its sub-agent stays"
+  at "/c/01A"
+  clock data
+  clock settle
+  tap "erase"
+  tap "erase-alone"
+  clock data
+  clock settle
+  expect text "erase-said" == "siftd has erased it."
+  tap "erase-back"
+  clock data
+  expect text "kept" == "4"
+  expect tree has "row-01B"
+  request POST "/__erase" {}
+
+test "what cannot be erased stays, and the page says why"
+  at "/c/01D"
+  request POST "/__erase" {"way": "shared_log"}
+  clock data
+  clock settle
+  tap "erase"
+  tap "erase-it"
+  clock data
+  expect text "erase-error" == "Nothing was erased: Antigravity keeps 40 other conversations in the same file, and siftd erases a file whole or not at all."
+  expect text "reader-title" == "Does the sqlite cache survive a restart?"
+  expect tree has "erase-it"
+  tap "erase-keep"
+  tap "reader-next"
+  clock data
+  expect tree missing "erase-error"
+  request POST "/__erase" {}
+
+test "while siftd is at it one may go on, and what came of it waits with the conversation"
+  at "/c/01D"
+  request POST "/__erase" {"way": "slow"}
+  clock data
+  clock settle
+  tap "erase"
+  tap "erase-it"
+  expect tree has "erase-busy"
+  expect tree missing "erase-it"
+  tap "reader-prev"
+  clock data
+  expect state openId == "01C"
+  expect tree missing "erase-ask"
+  tap "erase"
+  expect tree has "erase-it"
+  request POST "/__fault" {}
+  clock data
+  clock settle
+  expect text "reader-title" == "Draw the reading room for the portal."
+  expect tree has "erase-it"
+  expect tree missing "row-01D"
+  tap "erase-keep"
+  request POST "/__erase" {}
+
+test "erased while siftd's list has not followed: the page says so, and hides nothing siftd still answers with"
+  at "/c/01D"
+  request POST "/__erase" {"way": "late"}
+  clock data
+  clock settle
+  tap "erase"
+  tap "erase-it"
+  clock data
+  clock settle
+  expect tree has "erase-late"
+  expect tree has "row-01D"
+  request POST "/__erase" {}
+
+test "where people sign in, one may erase what is their own, and is told whose machines follow"
+  at "/c/01A"
+  request POST "/__fixture" {"n": 0, "people": true}
+  request POST "/__erase" {"name": "ada", "erase": "own"}
+  reload
+  clock data
+  clock settle
+  tap "erase"
+  expect text "erase-goes" == "It goes from this siftd now, and from your machines when they next pull. This cannot be undone."
+  expect text "erase-record" == "Anybody else's copy of it stays. siftd records that you erased it, and why."
+  tap "erase-keep"
+  tap "reader-next"
+  clock data
+  tap "reader-next"
+  clock data
+  expect state openId == "01C"
+  expect tree missing "erase"
+  expect tree has "label-open"
+  request POST "/__fixture" {"n": 0}
+  request POST "/__erase" {}
+
+test "an admin may erase anybody's, and the page goes on saying whose it was"
+  at "/c/01C"
+  request POST "/__fixture" {"n": 0, "people": true}
+  request POST "/__erase" {"name": "ada", "erase": "any"}
+  reload
+  clock data
+  clock settle
+  tap "erase"
+  expect text "erase-goes" == "It goes from this siftd now, and from bob's machines when they next pull. This cannot be undone."
+  expect text "erase-record" == "Anybody else's copy of it stays. siftd records that you erased it, and why, and tells bob."
+  tap "erase-it"
+  clock data
+  clock settle
+  expect text "erase-machines" == "It goes from bob's machines when they next pull."
+  clock +25000
+  clock data
+  expect text "erase-machines" == "It goes from bob's machines when they next pull."
+  request POST "/__fixture" {"n": 0}
+  request POST "/__erase" {}
+
+test "who only reads has no key that would be refused: none to erase, none for tags"
+  at "/c/01A"
+  request POST "/__erase" {"name": "eve", "erase": "none", "tag": false}
+  reload
+  clock data
+  clock settle
+  expect tree has "sift-review"
+  expect tree missing "erase"
+  expect tree missing "label-open"
+  expect tree missing "unlabel-review"
+  request POST "/__erase" {}

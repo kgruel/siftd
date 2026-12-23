@@ -27,9 +27,14 @@ export class Refusal extends Error {
   readonly reason: string;
   /** The first of the conversations an id fits, and how many there are; null for any other refusal. */
   readonly several: { ids: string[]; total: number } | null;
-  constructor(message: string, status: number, several: Refusal['several'] = null) {
+  /** siftd's own name for why, and of how many it speaks; '' and 0 where it gives none. */
+  readonly kind: string;
+  readonly total: number;
+  constructor(message: string, status: number, several: Refusal['several'] = null, kind = '', total = 0) {
     super(message);
     this.status = status;
+    this.kind = kind;
+    this.total = total;
     this.several = several;
     this.reason = status === 401 ? 'signin' : status === 403 ? 'barred' : several ? 'several' : '';
   }
@@ -62,8 +67,8 @@ async function send(path: string, init: RequestInit, timeout: number): Promise<R
 
 const where = (path: string) => path.split('?')[0];
 
-const refused = (status: number, path: string, said = '', several: Refusal['several'] = null) =>
-  new Refusal(status === 401 ? 'siftd asks you to sign in.' : said || `siftd answered ${status} for ${where(path)}`, status, several);
+const refused = (status: number, path: string, said = '', several: Refusal['several'] = null, kind = '', total = 0) =>
+  new Refusal(status === 401 ? 'siftd asks you to sign in.' : said || `siftd answered ${status} for ${where(path)}`, status, several, kind, total);
 
 async function severalIn(response: Response): Promise<Refusal['several']> {
   if (response.status !== 400) return null;
@@ -89,21 +94,23 @@ export async function getFile(path: string): Promise<{ name: string; text: strin
   return { name: decodeURIComponent(named[1]!), text: await response.text() };
 }
 
-/** A JSON POST. A refusal throws the server's own `{"error": …}` when it sent one. */
-export async function postJson<T>(path: string, body: unknown): Promise<T> {
+/** A JSON POST. A refusal throws the server's own `{"error": …}` when it sent one, with its `kind` and `total`. */
+export async function postJson<T>(path: string, body: unknown, timeout = 30_000): Promise<T> {
   const response = await send(path, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify(body),
-  }, 30_000);
+  }, timeout);
   const text = await response.text();
   if (!response.ok) {
-    let said = '';
+    let said = '', kind = '', total = 0;
     try {
-      const reply = JSON.parse(text) as { error?: unknown };
+      const reply = JSON.parse(text) as { error?: unknown; kind?: unknown; total?: unknown };
       if (typeof reply?.error === 'string') said = reply.error;
+      if (typeof reply?.kind === 'string') kind = reply.kind;
+      total = Number(reply?.total) || 0;
     } catch {   }
-    throw refused(response.status, path, said);
+    throw refused(response.status, path, said, null, kind, total);
   }
   return (text.trim() === '' ? null : JSON.parse(text)) as T;
 }
@@ -161,6 +168,8 @@ let shown: Edition | null = null;
 let waiting: Edition | null = null;
 let editions = 0;
 let asking: Promise<void> | null = null;
+/** Counts the erasures: a list asked for before one may still have what it erased. */
+let erasures = 0;
 /** What `pourNews` last said. */
 let told: Result<'pour'> | null = null;
 
@@ -171,6 +180,7 @@ const edition = (list: Conversation[], tag: string): Edition => {
 };
 
 async function readList(): Promise<void> {
+  const since = erasures;
   const response = await send(LIST, { cache: 'no-cache' }, CORPUS_WAIT);
   if (!response.ok) throw refused(response.status, LIST);
   const tag = response.headers.get('etag') ?? '';
@@ -179,6 +189,7 @@ async function readList(): Promise<void> {
   if (known) { waiting = known === waiting ? waiting : null; void response.body?.cancel(); return; }
   // A page or a file that something else sent in siftd's place is an answer too, and not columns; a body cut short is none.
   const answer = await response.json().catch((e: unknown) => { if ((e as Error)?.name === 'SyntaxError') return null; throw e; });
+  if (since !== erasures) return readList();
   waiting = edition(decodeColumns(answer as Columns), tag);
 }
 
@@ -262,6 +273,16 @@ export async function findConversation(id: string): Promise<Conversation | undef
 export function setTags(id: string, tags: string[]): void {
   const c = shown?.byId.get(id);
   if (c) c.tags = [...tags];
+}
+
+/** After an erasure: the list without them, at once. One read before it, waiting or on its way, is not shown. */
+export function dropConversations(ids: readonly string[]): void {
+  erasures++;
+  waiting = null;
+  if (shown === null) return;
+  const gone = new Set(ids);
+  forgetAnswers();
+  shown = edition(shown.all.filter((c) => !gone.has(c.id)), '');
 }
 
 /** What was found in one edition says nothing of the next. */

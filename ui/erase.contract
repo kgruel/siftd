@@ -1,0 +1,83 @@
+use May, Erased from "./shapes.contract"
+use Fact, Display, KeyButton, plural, grouped from "./parts.contract"
+
+// Erasing a conversation for good (lib/erase.ts): what it does and does not do, said before the press that does it, and
+// what came of it. It opens under the conversation's head, so what is to go is still in sight.
+
+// "its 2 sub-agents", "its sub-agent"
+fn itsAgents(n: number): string = n == 1 ? "its sub-agent" : `its ${grouped(n)} sub-agents`
+
+fn goesFrom(may: May): string =
+  may.machines == "" ? "It goes from this siftd, with every copy of its log that siftd has. This cannot be undone." : `It goes from this siftd now, and from ${may.machines} machines when they next pull. This cannot be undone.`
+
+// The harness writes its own log and siftd reads it: erasing is siftd's alone, and what comes after it is read as ever.
+fn staysThere(via: string): string = `${via}'s own log is not touched. If the conversation goes on in it, siftd reads what is added.`
+
+fn onRecord(may: May): string =
+  may.whose == "" ? "Anybody else's copy of it stays. siftd records that you erased it, and why." : `Anybody else's copy of it stays. siftd records that you erased it, and why, and tells ${may.whose}.`
+
+component EraseAsk
+  props
+    may: May
+    via: string
+    // How many sub-agents it sent: as the list has them, or as siftd said when it was asked without a word of them.
+    agents: number
+    why: string
+    busy: bool
+    error: string
+    still: bool
+    wide: bool
+    write: action
+    writing: action
+    written: action
+    keep: action
+    // "with" its sub-agents, "alone", or "" where it sent none.
+    erase: action
+  view
+    column gap=10 min-width=0 margin="12px 0 2px" padding=(wide ? "12px 14px 14px" : "11px 12px 13px") border="1.5px solid var(--line.strong)" border-radius=2 background-color="sunk"
+      role="group" aria-labelledby="erase-ask" testId="erase-ask"
+      text (agents > 0 ? `Erase this conversation, and ${itsAgents(agents)}?` : "Erase this conversation?") class=Display font-size=16 line-height="20px" color="ink" id="erase-ask" tabindex=-1 outline="none" role="heading" aria-level=2 testId="erase-head"
+      column gap=4 min-width=0 font-size=13 line-height="18px" color="ink.soft" testId="erase-what"
+        text goesFrom(may) color="ink" testId="erase-goes"
+        if agents > 0
+          text (agents == 1 ? "Its sub-agent has a log of its own, which repeats what it told it." : "Its sub-agents have logs of their own, which repeat what it told them.") testId="erase-agents"
+        text staysThere(via)
+        if may.signed
+          text onRecord(may) testId="erase-record"
+      if busy
+        text "erasing" class=Fact font-size=12 height=24 line-height="24px" color="ink" role="status" testId="erase-busy"
+      else
+        input id="erase-why" value=why input=write focus=writing blur=written placeholder="why, if you want to say" aria-label="Why, if you want to say" maxlength=500 testId="erase-why"
+          autocomplete="off" appearance="none" outline="none" border="1.5px solid var(--line)" border-radius=2 background-color="raised" color="ink" caret-color="kept" height=24 box-sizing="border-box" padding="0 8px" width="100%" max-width=440
+          font-family="Martian Mono, Schibsted Grotesk, ui-monospace, monospace" font-size=12
+          ::placeholder
+            color="ink.soft"
+          :focus-visible
+            border-color="kept.ink"
+        row align-items="center" gap=8 row-gap=10 flex-wrap="wrap" min-width=0
+          KeyButton(label="keep it", said="Keep it", tip="Keep it (esc)", tid="erase-keep", still=still, press=keep)
+          if agents > 0
+            KeyButton(label=`erase it and ${itsAgents(agents)}`, said=`Erase it and ${itsAgents(agents)} for good`, tip="", tid="erase-with", still=still, press=erase("with"))
+            KeyButton(label="erase it alone", said=`Erase it for good, and keep ${itsAgents(agents)}`, tip="", tid="erase-alone", still=still, press=erase("alone"))
+          else
+            KeyButton(label="erase it", said="Erase it for good", tip="", tid="erase-it", still=still, press=erase(""))
+      if error != ""
+        text error font-size=13 line-height="18px" color="ink" role="alert" testId="erase-error"
+
+component EraseDone
+  props
+    erased: Erased
+    backTo: string
+    still: bool
+    wide: bool
+    leave: action
+  view
+    column gap=10 align-items="flex-start" padding=(wide ? "20px 24px 28px" : "16px") border-top="1px solid var(--line)" testId="erase-done"
+      text (erased.sent > 0 ? `siftd has erased it, and ${itsAgents(erased.sent)}.` : "siftd has erased it.") class=Display font-size=20 id="erase-done" tabindex=-1 outline="none" role="status" testId="erase-said"
+      if erased.machines != ""
+        text `It goes from ${erased.machines} machines when they next pull.` font-size=13.5 color="ink.soft" testId="erase-machines"
+      if erased.late
+        text "Its list has not followed yet: it may be found, and read, until siftd next reads its logs." font-size=13.5 color="ink" testId="erase-late"
+      if erased.old
+        text "The database of siftd 0.17 still has its text. siftd shows none of that, and never changes that file: whoever runs this siftd can delete it." font-size=13.5 color="ink" testId="erase-old"
+      KeyButton(label=`back to ${backTo}`, said=`Back to ${backTo}`, tip="", tid="erase-back", still=still, press=leave)

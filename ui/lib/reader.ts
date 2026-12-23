@@ -361,11 +361,21 @@ export function makeReader(deps: Deps) {
     for (const [callId, call] of calls) if (call.status === 'pending') calls.delete(callId);
   };
 
-  return { transcript, sought, fits, cover, copied, saved, callDetail, tag, base, forget };
+  /** They are erased: nothing that was read of them stays here. Whose a call was is not known, so all of those go. */
+  const drop = (ids: readonly string[]): void => {
+    for (const id of ids) {
+      bases.delete(id);
+      for (const key of blocks.keys()) if (key.startsWith(`${id}:`)) blocks.delete(key);
+    }
+    calls.clear();
+  };
+
+  return { transcript, sought, fits, cover, copied, saved, callDetail, tag, base, forget, drop };
 }
 
 const reader = makeReader({ getJson: getLively, getFile, postJson, findConversation: findLively, setTags, oreOf, soughtIn, passageIn });
 onGrown(reader.forget);
+export const dropReader: (ids: readonly string[]) => void = reader.drop;
 export const transcript: Sources['transcript'] = reader.transcript;
 export const sought: Sources['sought'] = reader.sought;
 export const fits: Sources['fits'] = reader.fits;
