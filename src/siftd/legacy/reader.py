@@ -660,6 +660,26 @@ def read_legacy_watermark(db_path: Path | None) -> LegacyWatermark | None:
             conn.close()
 
 
+def read_legacy_accounts(db_path: Path) -> frozenset[str | None]:
+    """The accounts a server's old database says its conversations are of, and None when one names nobody."""
+    if not db_path.is_file():
+        return frozenset()
+    with contextlib.closing(open_legacy_ro(db_path)) as conn:
+        inspected = _inspect_schema(conn)
+        if inspected is None:
+            return frozenset()
+        if "conversation_owners" not in inspected[0]:
+            return frozenset({None})
+        named = conn.execute(
+            "SELECT DISTINCT o.user_id FROM conversation_owners o JOIN conversations c ON c.id = o.conversation_id"
+        ).fetchall()
+        unnamed = conn.execute(
+            "SELECT 1 FROM conversations c WHERE NOT EXISTS "
+            "(SELECT 1 FROM conversation_owners o WHERE o.conversation_id = c.id AND o.user_id != '') LIMIT 1"
+        ).fetchone()
+        return frozenset({str(r[0]) for r in named if r[0]} | ({None} if unnamed else set()))
+
+
 def read_legacy_db(db_path: Path) -> Iterator[LegacySession]:
     """Stream all conversations from a v16 ``siftd.db`` opened strictly read-only (``mode=ro``)."""
     if not db_path.is_file():

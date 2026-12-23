@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import re
 import threading
+from collections.abc import Iterator
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
@@ -59,6 +60,7 @@ class CallContext:
     annotations_dir: Path
     vectors_dir: Path
     legacy_db: Path | None = None
+    accounts_dir: Path | None = None
     actor: str = "local"
     device: str = "local"
     config_path: Path | None = None
@@ -69,6 +71,7 @@ def default_call_context(
     index_path: Path | None = None,
     vault_dir: Path | None = None,
     annotations_dir: Path | None = None,
+    accounts_dir: Path | None = None,
     vectors_dir: Path | None = None,
     legacy_db: Path | None = None,
     actor: str = "local",
@@ -82,6 +85,7 @@ def default_call_context(
         annotations_dir=annotations_dir if annotations_dir is not None else siftd_paths.annotations_dir(),
         vectors_dir=vectors_dir if vectors_dir is not None else siftd_paths.vectors_dir(),
         legacy_db=legacy_db if legacy_db is not None else siftd_paths.legacy_db_path(),
+        accounts_dir=accounts_dir if accounts_dir is not None else siftd_paths.accounts_dir(),
         actor=actor,
         device=default_device_name(device, path=config_path),
         config_path=config_path,
@@ -142,16 +146,26 @@ def _cap_summary(vault: Vault, results: list[capture_vault.CaptureResult]) -> di
     }
 
 
+def _spread_erasures(ctx: CallContext) -> Iterator[Remainder]:
+    """Let what was erased in one copy of a log be erased in the others: in this machine's vault, and on a server in
+    each account's, by itself. Says which copies it could not be sure of, and which folders are no account's."""
+    vaults, unknown = {"": ctx.vault_dir}, []
+    if ctx.accounts_dir is not None:
+        accounts, unknown = siftd_paths.list_accounts(ctx.accounts_dir)
+        vaults |= {f"{account}: ": siftd_paths.account_dirs(ctx.accounts_dir, account)[0] for account in accounts}
+    for whose, vault_dir in vaults.items():
+        if (vault_dir / "vault.json").is_file():
+            for at in capture_vault.spread_erasures(Vault(vault_dir, _vault_device(ctx.device))).held_by:
+                note = f"{whose}{at} may still hold text that was erased in another copy"
+                yield Remainder(kind="erasure-unsure", note=note)
+    for folder in unknown:
+        yield Remainder(kind="not-an-account", note=f"{folder} is not named as an account's folder is, and is not read")
+
+
 def _run_rebuild(
-    ctx: CallContext, *, atlas: bool, include_legacy: bool, default_owner: str | None, incremental: bool = False
+    ctx: CallContext, *, atlas: bool, include_legacy: bool, incremental: bool = False
 ) -> tuple[dict[str, Any], tuple[Remainder, ...]]:
-    remainders: tuple[Remainder, ...] = ()
-    if (ctx.vault_dir / "vault.json").is_file():
-        spread = capture_vault.spread_erasures(Vault(ctx.vault_dir, _vault_device(ctx.device)))
-        remainders = tuple(
-            Remainder(kind="erasure-unsure", note=f"{at} may still hold text that was erased in another copy")
-            for at in spread.held_by
-        )
+    remainders = tuple(_spread_erasures(ctx))
     embedder: Embedder | None = None
     try:
         embedder = resolve_embedder(ctx.config_path, allow_download=True)
@@ -168,7 +182,8 @@ def _run_rebuild(
             legacy_vectors=legacy_vectors,
             vectors_dir=ctx.vectors_dir,
             embedder=embedder,
-            default_owner=default_owner,
+            accounts_dir=ctx.accounts_dir,
+            device=ctx.device,
             build_atlas=atlas,
         )
     else:
@@ -180,7 +195,8 @@ def _run_rebuild(
             legacy_vectors=legacy_vectors,
             vectors_dir=ctx.vectors_dir,
             embedder=embedder,
-            default_owner=default_owner,
+            accounts_dir=ctx.accounts_dir,
+            device=ctx.device,
             build_atlas=atlas,
         )
     if res.old_vectors_note is not None:
@@ -293,13 +309,10 @@ def build_faces(default_context: CallContext | None = None) -> Faces:
     def rebuild_op(
         atlas: Annotated[bool, Arg(help="Build 2-D atlas projection and neighbour index")] = True,
         include_legacy: Annotated[bool, Arg(help="Read an old siftd.db and embeddings.db when present")] = True,
-        default_owner: Annotated[str | None, Arg(help="Default owner for unowned sessions")] = None,
         caller: Caller = Caller("python"),
     ) -> Answer[dict[str, Any]]:
         """Rebuild the disposable SQLite index from durable vault, legacy DB, and annotations."""
-        data, remainders = _run_rebuild(
-            _ctx(caller), atlas=atlas, include_legacy=include_legacy, default_owner=default_owner
-        )
+        data, remainders = _run_rebuild(_ctx(caller), atlas=atlas, include_legacy=include_legacy)
         return Answer(data=data, remainder=remainders)
 
     def ingest_op(
@@ -308,7 +321,6 @@ def build_faces(default_context: CallContext | None = None) -> Faces:
         skip_capture: Annotated[bool, Arg(help="Skip raw log capture and only rebuild the index")] = False,
         atlas: Annotated[bool, Arg(help="Build 2-D atlas projection and neighbour index")] = True,
         include_legacy: Annotated[bool, Arg(help="Read an old siftd.db and embeddings.db when present")] = True,
-        default_owner: Annotated[str | None, Arg(help="Default owner for unowned sessions")] = None,
         caller: Caller = Caller("python"),
     ) -> Answer[dict[str, Any]]:
         """Capture new harness logs into the vault and rebuild the disposable index."""
@@ -318,9 +330,7 @@ def build_faces(default_context: CallContext | None = None) -> Faces:
             cap_summary = _cap_summary(
                 vault, capture_vault.capture_all(vault, harnesses=_resolve_harnesses(harness), force=force)
             )
-        index_data, remainders = _run_rebuild(
-            ctx, atlas=atlas, include_legacy=include_legacy, default_owner=default_owner, incremental=True
-        )
+        index_data, remainders = _run_rebuild(ctx, atlas=atlas, include_legacy=include_legacy, incremental=True)
         return Answer(data={"capture": cap_summary, "index": index_data}, remainder=remainders)
 
     def query_op(
@@ -458,6 +468,7 @@ def build_faces(default_context: CallContext | None = None) -> Faces:
                 idx_tagmut.apply_tag_mutation(
                     index_path=ctx.index_path,
                     annotations_dir=ctx.annotations_dir,
+                    accounts_dir=ctx.accounts_dir,
                     device=ctx.device,
                     actor=ctx.actor,
                     action=action,

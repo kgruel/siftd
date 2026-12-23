@@ -36,6 +36,11 @@ _DETAIL_FLAGS = {
 }
 
 
+def _owned(account: str | None) -> dict[str, str]:
+    """Whose folder a row is of, where somebody is recorded."""
+    return {} if account is None else {"owner": account}
+
+
 def _pct(part: float, whole: float) -> float:
     return round(part / whole * 100.0, 2) if whole else 0.0
 
@@ -201,11 +206,16 @@ def build_stats(conn: sqlite3.Connection, index_path: Path) -> dict[str, Any]:
         ],
         "harness_counts": [{"name": r["name"], "conversation_count": int(r["convs"])} for r in h_rows],
         "top_workspaces": [
-            {"path": r["path"], "conversation_count": int(r["convs"]), "last_activity": r["last_activity"]}
+            {
+                "path": r["path"],
+                **_owned(r["owner"]),
+                "conversation_count": int(r["convs"]),
+                "last_activity": r["last_activity"],
+            }
             for r in conn.execute(
-                "SELECT s.workspace_path AS path, COUNT(*) AS convs, MAX(s.started_at) AS last_activity FROM "
-                "sessions s WHERE s.workspace_path IS NOT NULL GROUP BY s.workspace_path ORDER BY convs DESC, "
-                "last_activity DESC, path LIMIT 10"
+                "SELECT s.workspace_path AS path, s.owner, COUNT(*) AS convs, MAX(s.started_at) AS last_activity FROM "
+                "sessions s WHERE s.workspace_id IS NOT NULL GROUP BY s.workspace_id ORDER BY convs DESC, "
+                "last_activity DESC, path, s.owner LIMIT 10"
             )
         ],
         "top_projects": [
@@ -486,15 +496,16 @@ def build_workspaces_list(conn: sqlite3.Connection, *, n: int = 10000) -> dict[s
             {
                 "id": r["id"],
                 "path": r["path"],
+                **_owned(r["owner"]),
                 "project": r["name"],
                 "git_remote": r["git_remote"],
                 "conversations": int(r["convs"]),
                 "last_activity": r["last_activity"],
             }
             for r in conn.execute(
-                "SELECT w.id, w.path, w.name, w.git_remote, COUNT(s.id) AS convs, MAX(s.started_at) AS "
+                "SELECT w.id, w.owner, w.path, w.name, w.git_remote, COUNT(s.id) AS convs, MAX(s.started_at) AS "
                 "last_activity FROM workspaces w LEFT JOIN sessions s ON s.workspace_id = w.id GROUP BY w.id "
-                f"ORDER BY convs DESC, last_activity DESC, w.path{f' LIMIT {int(n)}' if n > 0 else ''}"
+                f"ORDER BY convs DESC, last_activity DESC, w.path, w.owner{f' LIMIT {int(n)}' if n > 0 else ''}"
             )
         ]
     }

@@ -16,7 +16,8 @@ from siftd.pricing import PriceEntry
 # 4: an opening is two lines where a conversation is not called by its first words, and `<synthetic>` is no model.
 # 5: a title is a column of its own and an opening one line, and an image's closing tag alone opens nothing.
 # 6: one survey in atlas_cache, everyone's.
-FOLD_VERSION = 6
+# 7: whose a conversation is is a column, and on a server with accounts a part of every id; a record an account.
+FOLD_VERSION = 7
 
 
 def canonical_json(obj: Any) -> str:
@@ -75,12 +76,16 @@ def build_stamp(
     pricing_sha: str,
     ir_version: int | str,
     harness_versions: Mapping[str, int | str],
-    default_owner: str | None,
     legacy_digest: str | None,
     vault_key: str | None,
+    accounts_key: str | None,
     vectors_cfg: Sequence[Any] | None,
 ) -> str:
-    """Canonical JSON stamp capturing every global input that invalidates incremental updates."""
+    """Canonical JSON stamp capturing every global input that invalidates incremental updates.
+
+    ``accounts_key`` is the folder of accounts an index is over, None when it is over none. Which accounts are there
+    and what they hold is no part of it: they come, grow and go in place.
+    """
     return canonical_json(
         {
             "schema_version": schema_version,
@@ -90,9 +95,9 @@ def build_stamp(
                 "ir": ir_version,
                 "harnesses": dict(harness_versions),
             },
-            "default_owner": default_owner,
             "legacy_watermark": legacy_digest,
             "vault_key": vault_key,
+            "accounts_key": accounts_key,
             "vectors_cfg": list(vectors_cfg) if vectors_cfg is not None else None,
         }
     )

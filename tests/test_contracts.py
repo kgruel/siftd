@@ -11,6 +11,7 @@ import sqlite3
 import stat
 import tempfile
 from collections.abc import Callable
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path, PurePosixPath
 from urllib.parse import unquote
@@ -33,6 +34,8 @@ from siftd.annotations import (
     read_device_log,
 )
 from siftd.ids import (
+    account_folder,
+    account_of_folder,
     annotation_edge_ref,
     canonical_sid,
     capture_address_ref,
@@ -52,6 +55,7 @@ from siftd.index.schema import (
     open_staging_index,
     read_schema_version,
 )
+from siftd.paths import list_accounts
 from siftd.pricing import (
     DEFAULT_CACHE_CREATION_MULTIPLIER,
     DEFAULT_CACHE_READ_MULTIPLIER,
@@ -135,10 +139,12 @@ def _built(build: Callable[..., object], *args: object) -> object:
         return None
 
 
-def _documented_id(domain: str, prefix: str, *parts: str) -> str:
-    """The ids docstring's derivation: v1 domain-labeled SHA-256, NUL before each part, lowercase base32."""
-    h = hashlib.sha256(f"siftd:{domain}:v1".encode())
-    for part in parts:
+def _documented_id(domain: str, prefix: str, *parts: str, account: str | None = None) -> str:
+    """The ids docstring's derivation: v1 domain-labeled SHA-256, NUL before each part, lowercase base32. An account's
+    length goes in the label and its name before the parts."""
+    whose = () if account is None else (account,)
+    h = hashlib.sha256(f"siftd:{domain}:v1{''.join(f':{len(name.encode())}' for name in whose)}".encode())
+    for part in (*whose, *parts):
         h.update(b"\x00" + part.encode())
     return prefix + base64.b32encode(h.digest()[:15]).decode().lower()
 
@@ -150,19 +156,91 @@ _PATH_ST = st.sampled_from(["/", "//", "///", "."]) | st.text(alphabet="/aX. \t"
 _REF_PART_ST = st.text(alphabet="ab/:.é\x00 \t\u00a0", max_size=4)
 
 
-@given(harness=_HARNESS_ST, sid=_SID_ST, kind=_FREE_TEXT_ST, key=_FREE_TEXT_ST, path=_PATH_ST)
+@given(
+    harness=_HARNESS_ST,
+    sid=_SID_ST,
+    kind=_FREE_TEXT_ST,
+    key=_FREE_TEXT_ST,
+    path=_PATH_ST,
+    account=st.none() | _FREE_TEXT_ST,
+)
 @settings(max_examples=150)
-def test_ids_are_the_documented_digests(harness: str, sid: str, kind: str, key: str, path: str) -> None:
+def test_ids_are_the_documented_digests(
+    harness: str, sid: str, kind: str, key: str, path: str, account: str | None
+) -> None:
     """IDs are a wire format (URLs, Sieve routes): the v1 derivation is pinned, not just the shape."""
     ref = session_ref(harness, sid)
     pairs = [
-        (session_id(ref), _documented_id("session-id", "s_", ref)),
-        (event_id(ref, kind, key), _documented_id("event-id", "e_", ref, kind, key)),
+        (session_id(ref, account=account), _documented_id("session-id", "s_", ref, account=account)),
+        (event_id(ref, kind, key, account=account), _documented_id("event-id", "e_", ref, kind, key, account=account)),
     ]
     if path.strip():
-        pairs.append((workspace_id(path), _documented_id("workspace-id", "w_", normalize_workspace_path(path))))
+        place = normalize_workspace_path(path)
+        pairs.append(
+            (workspace_id(path, account=account), _documented_id("workspace-id", "w_", place, account=account))
+        )
     for got, want in pairs:
         assert got == want and is_safe_id(got)
+
+
+_NAME_ST = st.text(alphabet="ab\x00", max_size=3)
+
+
+@given(
+    one=st.tuples(st.none() | _NAME_ST, _NAME_ST),
+    other=st.tuples(st.none() | _NAME_ST, _NAME_ST),
+)
+@example(one=("a", "b"), other=(None, "b\x00a"))
+@example(one=("a\x00session:h/b", "c"), other=("a", "b\x00session:h/c"))
+@settings(max_examples=300)
+def test_nobody_s_id_is_another_s(one: tuple[str | None, str], other: tuple[str | None, str]) -> None:
+    """The ids of two copies are one only when account and reference both are, whatever either is made of: no reference
+    spells an account and a reference. An account without a name is none."""
+
+    def made(account: str | None, sid: str) -> object:
+        return _built(lambda: session_id(f"session:h/{sid}", account=account))
+
+    assert (made(*one) is None) == (one[0] == "" or not one[1])
+    if made(*one) is not None:
+        assert (made(*one) == made(*other)) == (one == other)
+
+
+# What a sign-in may call somebody, in the letters a folder's name has to spell another way.
+_ACCOUNT_ST = st.sampled_from(["ada@example.org", "Ada Lovelace", "..", ".ada", "-rf"]) | st.text(
+    st.sampled_from("aAbBzZ09.-_@+ /\\:^%~ßéÉİK編") | st.characters(codec="utf-8"), min_size=1, max_size=12
+)
+
+
+@given(account=_ACCOUNT_ST, folder=st.text(alphabet="aA.^%4e1@-", max_size=6), data=st.data())
+@settings(max_examples=400)
+def test_an_account_has_a_folder_of_its_own(account: str, folder: str, data: st.DataObject) -> None:
+    """An account's folder says whose it is, and no two accounts share one, also where a file system ignores case. It
+    is one plain name in sight. A folder that no account's name is written as is nobody's."""
+    if not account.isprintable():
+        assert _built(account_folder, account) is None
+        return
+    kept = account_folder(account)
+    assert account_of_folder(kept) == account
+    assert re.fullmatch(r"[a-z0-9^%][a-z0-9^%.@+_-]*", kept)
+    other = data.draw(st.sampled_from([account.swapcase(), account.casefold(), f"{account}.", kept]) | _ACCOUNT_ST)
+    if (others := _built(account_folder, other)) is not None:
+        assert (str(others).casefold() == kept.casefold()) == (other == account)
+    whose = account_of_folder(folder)
+    assert whose is None or account_folder(whose) == folder
+
+
+def test_accounts_are_named_readably_and_within_a_file_name(tmp_path: Path) -> None:
+    named = {"ada@example.org": "ada@example.org", "Ada Lovelace": "^ada%20^lovelace", ".ada": "%2eada"}
+    assert {account: account_folder(account) for account in named} == named
+    assert len(account_folder("a" * 255)) == 255
+    for bad in ("", "a" * 256, "é" * 100, "ada\n", "a\x00b", "\ud800"):
+        with pytest.raises(ValueError):
+            account_folder(bad)
+    for name in (*named.values(), "Ada", ".cache", "%41da"):
+        (tmp_path / name).mkdir()
+    (tmp_path / "notes").touch()
+    assert list_accounts(tmp_path) == (sorted(named), [tmp_path / n for n in ("%41da", ".cache", "Ada")])
+    assert list_accounts(tmp_path / "gone") == ([], [])
 
 
 @given(
@@ -438,9 +516,14 @@ def test_device_log_path_accepts_exactly_the_safe_file_stems(device: str) -> Non
     assert _built(device_log_path, root, device) == (root / f"{device}.jsonl" if ok else None)
 
 
-@given(writes=st.lists(st.tuples(st.sampled_from(["laptop", "bench", "a.b", "a", "Desk-2"]), _EVENT_ST), max_size=6))
+_DEVICES = st.sampled_from(["laptop", "bench", "a.b", "a", "Desk-2"])
+
+
+@given(writes=st.lists(st.tuples(_DEVICES, _EVENT_ST), max_size=6), server=_DEVICES)
 @settings(max_examples=25, deadline=None)
-def test_annotations_round_trip_through_per_device_logs(writes: list[tuple[str, AnnotationEvent]]) -> None:
+def test_annotations_round_trip_through_per_device_logs(writes: list[tuple[str, AnnotationEvent]], server: str) -> None:
+    """Every device's log comes back as it was written. In an account's folder on a server, what the account's own
+    machines say is by the account, and only the server's own log says by whom."""
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp) / "data" / "annotations"  # neither exists yet: the first append makes both
         by_device: dict[str, list[AnnotationEvent]] = {}
@@ -457,6 +540,10 @@ def test_annotations_round_trip_through_per_device_logs(writes: list[tuple[str, 
             assert read_device_log(path) == evs
         in_file_order = sorted(by_device, key=lambda device: f"{device}.jsonl")
         assert read_annotations(root) == [ev for device in in_file_order for ev in by_device[device]]
+        whose = [(ev.by if device == server else "Ada L") for device in in_file_order for ev in by_device[device]]
+        said = read_annotations(root, account="Ada L", server=server)
+        assert [ev.by for ev in said] == whose
+        assert [replace(ev, by="-") for ev in said] == [replace(ev, by="-") for ev in read_annotations(root)]
 
 
 def test_pricing_reference_and_resolution_rules() -> None:

@@ -23,7 +23,7 @@ import fcntl
 import json
 import os
 from collections.abc import Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal
@@ -177,14 +177,24 @@ def read_device_log(path: Path) -> list[AnnotationEvent]:
     return events
 
 
-def read_annotations(annotations_dir: Path) -> list[AnnotationEvent]:
-    """Read all per-device ``*.jsonl`` annotation logs in deterministic file order."""
+def read_annotations(
+    annotations_dir: Path, *, account: str | None = None, server: str | None = None
+) -> list[AnnotationEvent]:
+    """Read all per-device ``*.jsonl`` annotation logs in deterministic file order.
+
+    On a server, ``annotations_dir`` may be an ``account``'s. Its own machines say ``by`` in their own words there (a
+    user name, ``cli``), and whoever wrote on them is the account. Only the log of the ``server``, a device too, says
+    whom it was signed in as, and keeps what it says.
+    """
     if not annotations_dir.is_dir():
         return []
     out: list[AnnotationEvent] = []
     for path in sorted(annotations_dir.glob("*.jsonl")):
         if path.is_file():
-            out.extend(read_device_log(path))
+            events = read_device_log(path)
+            if account is not None and path.name != f"{server}.jsonl":
+                events = [replace(ev, by=account) for ev in events]
+            out.extend(events)
     return out
 
 

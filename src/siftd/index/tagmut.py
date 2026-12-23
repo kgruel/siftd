@@ -1,4 +1,8 @@
-"""Locked in-place live tag mutations backed by durable per-device annotations logs."""
+"""Locked in-place live tag mutations backed by durable per-device annotations logs.
+
+What is said about a conversation is kept with the account whose conversation it is, whoever says it: a server writes
+a tag into that account's folder, in a log under its own device name, and ``by`` is whom it was signed in as.
+"""
 
 from __future__ import annotations
 
@@ -6,14 +10,15 @@ import contextlib
 import json
 import sqlite3
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
-from siftd.annotations import AnnotationEvent, AnnotationState, append_annotation, read_annotations
+from siftd.annotations import AnnotationEvent, AnnotationState, append_annotation
 from siftd.index import schema as idx_schema
 from siftd.index._db import IndexBusyError, IndexUnavailableError, is_sqlite_busy, require_index, resolve_session_row
-from siftd.index.changes import parse_inc_state
-from siftd.index.rebuild import load_session_tag_targets
+from siftd.index.changes import inc_state_key, parse_inc_state
+from siftd.index.rebuild import tag_events
 from siftd.index.tags import (
     SessionTagTarget,
     TagRow,
@@ -25,6 +30,29 @@ from siftd.index.tags import (
     plan_global_tag_mutation,
     resolve_tag_action,
 )
+from siftd.paths import account_dirs
+
+
+@dataclass(frozen=True)
+class _Logs:
+    """Where tags are written, and by whom: ``annotations`` is this machine's own folder, and each account's lies
+    under ``accounts``."""
+
+    annotations: Path
+    accounts: Path | None
+    device: str
+    actor: str
+
+    def folder(self, account: str | None) -> Path:
+        if account is None:
+            return self.annotations
+        if self.accounts is None:
+            raise ValueError(f"the index is over accounts, and the folder that keeps {account!r}'s was not named")
+        _vault, annotations = account_dirs(self.accounts, account)
+        return annotations
+
+    def append(self, account: str | None, target: str, tag: str, state: AnnotationState) -> None:
+        append_annotation(self.folder(account), self.device, target=target, tag=tag, state=state, by=self.actor)
 
 
 def _tag_used(conn: sqlite3.Connection, tag: str) -> bool:
@@ -42,26 +70,28 @@ def _tags_used_elsewhere(conn: sqlite3.Connection, tags: Sequence[str], *, exclu
     return {str(r[0]) for r in rows}
 
 
-def _tag_targets(conn: sqlite3.Connection, tag: str) -> list[tuple[str, str]]:
-    """Every conversation that has ``tag``: its id and its canonical ref."""
-    return [
-        (str(r["id"]), str(r["canonical_ref"]))
-        for r in conn.execute(
-            "SELECT s.id, s.canonical_ref FROM session_tags st JOIN sessions s ON s.id = st.session_id "
-            "WHERE st.tag = ? ORDER BY s.id",
-            (tag,),
-        )
-    ]
+def _tagged_sessions(conn: sqlite3.Connection, tag: str) -> list[sqlite3.Row]:
+    """Every conversation that has ``tag``, whoever's it is."""
+    return conn.execute(
+        "SELECT s.id, s.owner, s.canonical_ref, s.started_at FROM session_tags st JOIN sessions s "
+        "ON s.id = st.session_id WHERE st.tag = ? ORDER BY s.id",
+        (tag,),
+    ).fetchall()
+
+
+def _reconcile(conn: sqlite3.Connection, logs: _Logs, touched: Sequence[sqlite3.Row]) -> None:
+    """Make the tags of ``touched`` sessions what is now said of each in its account."""
+    by_account: dict[str | None, dict[str, SessionTagTarget]] = {}
+    for row in touched:
+        target = SessionTagTarget(str(row["canonical_ref"]), str(row["started_at"]))
+        by_account.setdefault(row["owner"], {})[str(row["id"])] = target
+    for account, targets in by_account.items():
+        _reconcile_session_tags(conn, logs, account, targets)
 
 
 def _reconcile_session_tags(
-    conn: sqlite3.Connection,
-    targets: Mapping[str, SessionTagTarget],
-    *,
-    annotations_dir: Path,
+    conn: sqlite3.Connection, logs: _Logs, account: str | None, targets: Mapping[str, SessionTagTarget]
 ) -> None:
-    if not targets:
-        return
     sids = sorted(targets)
     touched_crefs = {t.canonical_ref for t in targets.values()}
     existing: dict[tuple[str, str], TagRow] = {}
@@ -77,7 +107,7 @@ def _reconcile_session_tags(
             applied_by=str(r["applied_by"]),
         )
 
-    meta_row = conn.execute("SELECT value FROM index_meta WHERE key = 'inc_state'").fetchone()
+    meta_row = conn.execute("SELECT value FROM index_meta WHERE key = ?", (inc_state_key(account),)).fetchone()
     inc_state = parse_inc_state(str(meta_row[0]) if meta_row is not None else None)
     if inc_state is not None:
         legacy_events = legacy_tags_to_events(
@@ -108,10 +138,10 @@ def _reconcile_session_tags(
         derived = derived_map
         legacy_derived = {}
 
-    ann_events = [ev for ev in read_annotations(annotations_dir) if ev.target in touched_crefs]
+    events = tag_events(account, logs.folder(account), legacy_events, server=logs.device)
     desired = compute_desired_tags(
         targets,
-        events=[*legacy_events, *ann_events],
+        events=[ev for ev in events if ev.target in touched_crefs],
         derived=derived,
         legacy_derived=legacy_derived,
     )
@@ -128,9 +158,7 @@ def _reconcile_session_tags(
 
 def _mutate_entity_tags(
     conn: sqlite3.Connection,
-    annotations_dir: Path,
-    device: str,
-    actor: str,
+    logs: _Logs,
     action: Literal["apply", "remove"],
     entity_id: str | None,
     tags: Sequence[str],
@@ -153,39 +181,33 @@ def _mutate_entity_tags(
     results: list[dict[str, object]] = []
     for op in ops:
         if op.event_state is not None:
-            append_annotation(annotations_dir, device, target=cref, tag=op.tag, state=op.event_state, by=actor)
+            logs.append(row["owner"], cref, op.tag, op.event_state)
             mutated = True
         results.append({"tag": op.tag, "status": op.status, "count": op.count})
     if mutated:
-        _reconcile_session_tags(
-            conn,
-            {sess_id: SessionTagTarget(cref, str(row["started_at"]))},
-            annotations_dir=annotations_dir,
-        )
+        _reconcile(conn, logs, [row])
     return {"action": action, "results": results}
 
 
 def _mutate_global_tag(
     conn: sqlite3.Connection,
-    annotations_dir: Path,
-    device: str,
-    actor: str,
+    logs: _Logs,
     action: Literal["rename", "delete"],
     old_name: str | None,
     new_name: str | None,
     tag_name: str | None,
 ) -> dict[str, object]:
     src, dst = parse_global_tag_names(action, old_name=old_name, new_name=new_name, tag_name=tag_name)
-    targets = _tag_targets(conn, src)
+    tagged = {str(row["id"]): row for row in _tagged_sessions(conn, src)}
+    targets = [(sid, str(row["canonical_ref"])) for sid, row in tagged.items()]
     dst_used = _tag_used(conn, dst) if (dst is not None and dst != src and targets) else False
     plan = plan_global_tag_mutation(action, src=src, dst=dst, targets=targets, dst_used=dst_used)
     if plan.apply_writes:
-        for _sid_val, cref_val in plan.targets:
-            append_annotation(annotations_dir, device, target=cref_val, tag=plan.src, state="absent", by=actor)
+        for sid, cref in plan.targets:
+            logs.append(tagged[sid]["owner"], cref, plan.src, "absent")
             if plan.dst is not None:
-                append_annotation(annotations_dir, device, target=cref_val, tag=plan.dst, state="present", by=actor)
-        targets_map = load_session_tag_targets(conn, refs=(), sids=[sid for sid, _ in plan.targets])
-        _reconcile_session_tags(conn, targets_map, annotations_dir=annotations_dir)
+                logs.append(tagged[sid]["owner"], cref, plan.dst, "present")
+        _reconcile(conn, logs, [tagged[sid] for sid, _ in plan.targets])
     return dict(plan.response)
 
 
@@ -202,9 +224,16 @@ def apply_tag_mutation(
     new_name: str | None = None,
     tag_name: str | None = None,
     state: AnnotationState | None = None,
+    accounts_dir: Path | None = None,
 ) -> dict[str, object]:
-    """Durably append annotation event(s) to ``<device>.jsonl`` and update live index under lock."""
+    """Durably append annotation event(s) to ``<device>.jsonl`` and update live index under lock.
+
+    The log is in the folder of the account whose conversation it is, under ``accounts_dir``; for a conversation of
+    nobody's, in ``annotations_dir``. A tag that is renamed or deleted is so for everybody's conversations, each in
+    its own account's folder.
+    """
     eff_action = resolve_tag_action(action, state)
+    logs = _Logs(annotations_dir, accounts_dir, device, actor)
     if not index_path.is_file():
         raise IndexUnavailableError("index database not found")
     with idx_schema.index_write_lock(index_path):
@@ -216,11 +245,9 @@ def apply_tag_mutation(
             conn = idx_schema.open_index_rw(index_path, ensure_schema=False)
             require_index(conn)
             if eff_action in ("apply", "remove"):
-                result = _mutate_entity_tags(conn, annotations_dir, device, actor, eff_action, entity_id, tags)
+                result = _mutate_entity_tags(conn, logs, eff_action, entity_id, tags)
             else:
-                result = _mutate_global_tag(
-                    conn, annotations_dir, device, actor, eff_action, old_name, new_name, tag_name
-                )
+                result = _mutate_global_tag(conn, logs, eff_action, old_name, new_name, tag_name)
             conn.commit()
             return result
         except sqlite3.OperationalError as exc:

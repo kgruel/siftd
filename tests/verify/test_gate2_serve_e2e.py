@@ -5,6 +5,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import re
+import shutil
 import subprocess
 import sys
 import threading
@@ -18,6 +19,7 @@ from typing import Any
 import pytest
 
 from siftd.annotations import read_annotations
+from siftd.ids import session_id
 from siftd.index import query as idx_query
 from siftd.index.rebuild import rebuild_index
 from verify.helpers import (
@@ -264,11 +266,14 @@ def test_gate2_every_route_oidc_scope_policy_and_one_pool(tmp_path: Path) -> Non
     leg_db = tmp_path / "rich_v16.db"
     meta = build_rich_v16_db(leg_db)
     idx_path = tmp_path / "index.db"
-    ann_dir = tmp_path / "annotations"
+    ann_dir, accounts = tmp_path / "annotations", tmp_path / "accounts"
+    accounts.mkdir()
     vec_dir = tmp_path / "vectors"
     rb = rebuild_index(
         index_path=idx_path,
         annotations_dir=ann_dir,
+        accounts_dir=accounts,
+        device="serve-host",
         legacy_db=leg_db,
         vectors_dir=vec_dir,
         embedder=DeterministicHashEmbedder(),
@@ -282,7 +287,7 @@ def test_gate2_every_route_oidc_scope_policy_and_one_pool(tmp_path: Path) -> Non
     )
     assert (len(alice_ids), len(bob_ids), len(alice_ids | bob_ids)) == (5, 2, 7)
     b1 = str(idx_query.resolve_session_id(idx_path, meta["bob_legacy_ids"][0]))
-    all_ws = {w["path"]: w["id"] for w in idx_query.list_workspaces(idx_path)["workspaces"]}
+    all_ws = {(w["owner"], w["path"]): w["id"] for w in idx_query.list_workspaces(idx_path)["workspaces"]}
 
     # Spin up local RS256 OIDC discovery + JWKS server
     priv_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
@@ -350,6 +355,7 @@ def test_gate2_every_route_oidc_scope_policy_and_one_pool(tmp_path: Path) -> Non
         app = create_app(
             index_path=idx_path,
             annotations_dir=ann_dir,
+            accounts_dir=accounts,
             vectors_dir=vec_dir,
             device="serve-host",
             auth_config=auth_cfg,
@@ -377,7 +383,8 @@ def test_gate2_every_route_oidc_scope_policy_and_one_pool(tmp_path: Path) -> Non
                 assert client.get("/api/v1/conversations", headers=nobody).status_code == 401
 
             # 2. 403 on every route: signed in without the permission to read, and with the permission to push alone
-            names = {"session": b1, "event": meta["bob_prompt_legacy_id"], "workspace": all_ws["/proj/bob-secret"]}
+            place = all_ws["bob", "/proj/bob-secret"]
+            names = {"session": b1, "event": meta["bob_prompt_legacy_id"], "workspace": place}
             asks = asks_of_every_data_route(app, **names, running="s_nosuch")
             assert len(asks) >= 15
             for roles in (["siftd:access"], ["siftd:access", "siftd:write", "siftd:annotate"]):
@@ -406,7 +413,9 @@ def test_gate2_every_route_oidc_scope_policy_and_one_pool(tmp_path: Path) -> Non
             assert listed("") == alice_ids | bob_ids and read("stats")["counts"]["conversations"] == 7
             assert set(read("atlas")["points"]["ids"]) == alice_ids | bob_ids
             assert {t["name"]: t["conversation_count"] for t in read("tags")["tags"]}["shared-tag"] == 2
-            assert read(f"workspaces/{all_ws['/proj/shared']}")["sessions"] == 4
+            # A path that two people have is two folders
+            shared = [read(f"workspaces/{all_ws[whose, '/proj/shared']}")["sessions"] for whose in ("alice", "bob")]
+            assert shared == [3, 1]
             # Whose they are is a filter
             assert listed("owner=bob") == bob_ids and listed("owner=nobody") == set()
             assert {h["conversation_id"] for h in read("search?q=payroll")["results"]} <= bob_ids
@@ -425,7 +434,14 @@ def test_gate2_every_route_oidc_scope_policy_and_one_pool(tmp_path: Path) -> Non
             assert len(listed("tag=team")) == 2 and listed("tag=shared-tag") == set()
             assert tag(auditor, action="delete", tag_name="bob-secret-tag").status_code == 200
             assert tag(auditor, action="delete", tag_name="bob-secret-tag").status_code == 404
-            assert {e.by for e in read_annotations(ann_dir)} == {"auditor"}
+            # What was said is kept with whoever's conversation it is, in the server's log, and says who said it
+            assert not ann_dir.exists()
+            logs = {whose: accounts / whose / "annotations" for whose in ("alice", "bob")}
+            assert [p.name for log in logs.values() for p in log.iterdir()] == ["serve-host.jsonl"] * 2
+            for (whose, log), theirs in zip(logs.items(), (alice_ids, bob_ids), strict=True):
+                said = read_annotations(log, account=whose, server="serve-host")
+                assert {e.by for e in said} == {"auditor"}
+                assert {session_id(e.target, account=whose) for e in said} <= theirs
     finally:
         idp_server.shutdown()
         idp_server.server_close()
@@ -444,6 +460,8 @@ def test_gate2_cli_e2e_and_defect3_regression(tmp_path: Path) -> None:
         str(vault_dir),
         "--annotations",
         str(ann_dir),
+        "--accounts",
+        str(tmp_path / "accounts"),
         "--vectors",
         str(vec_dir),
         "--index",
@@ -474,9 +492,15 @@ def test_gate2_cli_e2e_and_defect3_regression(tmp_path: Path) -> None:
     assert cap_data["captured"] == 1
     cap_addr = cap_data["results"][0]["address"]
 
-    r_rb = _run("rebuild", "--no-atlas", "--no-include-legacy", "--default-owner", "alice", "--json")
+    # As if alice had pushed it; and beside her folder one that nobody's is called
+    alices = tmp_path / "accounts" / "alice" / "vault"
+    shutil.copytree(vault_dir, tmp_path / "accounts" / "Not An Account" / "vault")
+    shutil.copytree(vault_dir, alices)
+    shutil.rmtree(vault_dir)
+    r_rb = _run("rebuild", "--no-atlas", "--no-include-legacy", "--json")
     assert r_rb.returncode == 0, r_rb.stderr
-    assert json.loads(r_rb.stdout)["sessions_indexed"] == 1
+    told = json.loads(r_rb.stdout)
+    assert told["sessions_indexed"] == 1 and "Not An Account is not named as an" in json.dumps(told["remainder"])
 
     # 2. query + show (--no-color terminal & --md Defect #3 regression) + export --format md
     r_q = _run("query", "--json")
@@ -528,6 +552,8 @@ def test_gate2_cli_e2e_and_defect3_regression(tmp_path: Path) -> None:
     assert r_peek.returncode == 0 and isinstance(json.loads(r_peek.stdout), list)
 
     # 5. erase + rebuild -> session gone
+    shutil.copytree(alices, vault_dir)
+    shutil.rmtree(alices)
     assert _run("erase", cap_addr, "-r", "verify-cleanup", "--json").returncode == 0
     r_rb2 = _run("rebuild", "--no-atlas", "--no-include-legacy", "--json")
     assert r_rb2.returncode == 0 and json.loads(r_rb2.stdout)["sessions_indexed"] == 0

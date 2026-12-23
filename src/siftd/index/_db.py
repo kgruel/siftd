@@ -22,11 +22,12 @@ class IndexUnavailableError(Exception):
 
 
 class AmbiguousPrefixError(ValueError):
-    """Raised when an ID prefix matches more than one entity."""
+    """Raised when what was asked for, a name or the beginning of an ID, matches more than one entity."""
 
     def __init__(self, prefix: str, matched_ids: list[str], total: int, *, noun: str = "conversations") -> None:
         self.prefix, self.matched_ids, self.total, self.noun = prefix, list(matched_ids[:5]), total, noun
-        super().__init__(f"prefix {prefix!r} matches {total} {noun}")
+        more = ", ..." if total > len(self.matched_ids) else ""
+        super().__init__(f"{prefix!r} matches {total} {noun}: {', '.join(self.matched_ids)}{more}")
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -187,45 +188,50 @@ def _unique_row(
 _AFTER_ANY = "\U0010ffff"  # sorts after every character an id may go on with
 
 
-def _like_prefix(prefix: str) -> str:
-    return prefix.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+def _ranges_of(prefix: str) -> tuple[tuple[str, str], tuple[str, str]]:
+    """The two ranges of an index that hold what begins with ``prefix``: a range is found in a probe, where a pattern
+    is held against every id there is. siftd's own ids are in lower case and legacy ULIDs in upper, whichever way
+    they are typed."""
+    low, up = prefix.lower(), prefix.upper()
+    return (low, low + _AFTER_ANY), (up, up + _AFTER_ANY)
 
 
 def resolve_session_row(conn: sqlite3.Connection, ref_or_id: str) -> sqlite3.Row | None:
-    """Resolve a session ID, canonical ref, legacy ULID alias, or unique prefix."""
+    """Resolve a session ID; else its canonical ref, external id or an alias (a legacy ULID, or the ID it has on its
+    account's own machine); else the beginning of an ID or alias. AmbiguousPrefixError when that fits several: a fork
+    has its parent's external id, and two accounts' copies of one session share every name but their IDs."""
     if not (raw := (ref_or_id or "").strip()):
         return None
-    for sql, args in (
-        # The two names with an index of their own come first: a full id is found without reading the other sessions.
-        ("SELECT * FROM sessions WHERE id = ? OR canonical_ref = ? ORDER BY id LIMIT 1", (raw, raw)),
-        ("SELECT * FROM sessions WHERE external_id = ? ORDER BY id LIMIT 1", (raw,)),
-        (
-            "SELECT s.* FROM session_aliases a JOIN sessions s ON s.id = a.session_id WHERE a.alias = ? LIMIT 1",
-            (raw,),
-        ),
-    ):
-        if row := conn.execute(sql, args).fetchone():
-            return row
-    pat = _like_prefix(raw)
-    matches = conn.execute(
-        "SELECT DISTINCT s.id FROM sessions s LEFT JOIN session_aliases a ON a.session_id = s.id WHERE s.id "
-        "LIKE ? ESCAPE '\\' OR a.alias LIKE ? ESCAPE '\\' ORDER BY s.id",
-        (pat, pat),
+    if row := conn.execute("SELECT * FROM sessions WHERE id = ?", (raw,)).fetchone():
+        return row
+    named = conn.execute(
+        "SELECT id FROM sessions WHERE canonical_ref = ? UNION SELECT id FROM sessions WHERE external_id = ? "
+        "UNION SELECT session_id FROM session_aliases WHERE alias = ? ORDER BY 1",
+        (raw, raw, raw),
     ).fetchall()
-    return _unique_row(conn, "sessions", raw, matches, "conversations")
+    if not named:
+        low, up = _ranges_of(raw)
+        named = conn.execute(
+            "SELECT id FROM sessions WHERE id >= ? AND id < ? UNION SELECT session_id FROM session_aliases "
+            "WHERE (alias >= ? AND alias < ?) OR (alias >= ? AND alias < ?) ORDER BY 1",
+            (*low, *low, *up),
+        ).fetchall()
+    return _unique_row(conn, "sessions", raw, named, "conversations")
 
 
 def resolve_event_row(conn: sqlite3.Connection, event_id_or_prefix: str) -> sqlite3.Row | None:
-    """Resolve a full event ID, legacy event ULID, or unique prefix."""
+    """Resolve a full event ID, legacy event ULID, or unique prefix. AmbiguousPrefixError when that fits several: a
+    conversation the old database says is two people's is indexed for each."""
     if not (raw := (event_id_or_prefix or "").strip()):
         return None
-    if row := conn.execute("SELECT * FROM events WHERE id = ? OR legacy_id = ? LIMIT 1", (raw, raw)).fetchone():
+    if row := conn.execute("SELECT * FROM events WHERE id = ?", (raw,)).fetchone():
         return row
-    # A prefix is a range of the index that holds the column, so an id nobody has costs two probes, not a read of every
-    # event (which is most of the file). Event ids are lower case and legacy ULIDs upper, whichever way they are typed.
-    low, up = raw.lower(), raw.upper()
-    matches = conn.execute(
-        "SELECT id FROM events WHERE (id >= ? AND id < ?) OR (legacy_id >= ? AND legacy_id < ?) ORDER BY id",
-        (low, low + _AFTER_ANY, up, up + _AFTER_ANY),
-    ).fetchall()
-    return _unique_row(conn, "events", raw, matches, "events")
+    named = conn.execute("SELECT id FROM events WHERE legacy_id = ? ORDER BY id", (raw,)).fetchall()
+    if not named:
+        # Events are most of the file.
+        low, up = _ranges_of(raw)
+        named = conn.execute(
+            "SELECT id FROM events WHERE (id >= ? AND id < ?) OR (legacy_id >= ? AND legacy_id < ?) ORDER BY id",
+            (*low, *up),
+        ).fetchall()
+    return _unique_row(conn, "events", raw, named, "events")

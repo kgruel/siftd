@@ -52,9 +52,9 @@ def vault_device_name() -> str:
 def compute_build_stamp(
     *,
     pricing_entries: Sequence[PriceEntry],
-    default_owner: str | None,
     legacy_watermark: LegacyWatermark | None,
     vault_dir: Path | None,
+    accounts_dir: Path | None,
     vectors_dir: Path | None,
     embedder: Embedder | None,
     build_atlas: bool,
@@ -83,9 +83,9 @@ def compute_build_stamp(
         pricing_sha=pricing_digest(pricing_entries),
         ir_version=harnesslog.IR_VERSION,
         harness_versions={h.name: h.version for h in HARNESSES},
-        default_owner=default_owner,
         legacy_digest=legacy_digest,
         vault_key=str(vault_dir.resolve()) if vault_dir is not None else None,
+        accounts_key=str(accounts_dir.resolve()) if accounts_dir is not None else None,
         vectors_cfg=vectors_cfg,
     )
 
@@ -163,7 +163,7 @@ def scan_vault_fingerprints(
 
 
 def fold_conversations(
-    env: DecodedEnvelope, harness: Harness, addr: Address, pricing: PricingTable, asm: Any
+    env: DecodedEnvelope, harness: Harness, addr: Address, pricing: PricingTable, asm: Any, *, account: str | None
 ) -> Iterator[FoldedSession]:
     """Lazily fold assembled conversations from one decoded vault envelope."""
     ckey: str | None = None
@@ -184,6 +184,7 @@ def fold_conversations(
             git_remote=env.host_facts.git_remote,
             fallback_branch=env.host_facts.branch,
             erased_lines=len(env.erased_lines),
+            account=account,
         )
 
 
@@ -194,8 +195,9 @@ def decode_vault_source(
     pricing: PricingTable,
     *,
     generation: Generation | None = None,
+    account: str | None = None,
 ) -> DecodedVaultSource:
-    """Reconstruct one primary vault source, classify erasure, and return a lazy session iterator."""
+    """Reconstruct one primary source of ``account``'s vault, classify erasure, and return a lazy session iterator."""
     try:
         env = (
             cap_vault.reconstruct_bundle(vault, harness, addr, tail=False, generation=generation)
@@ -227,5 +229,5 @@ def decode_vault_source(
         "live",
         (),
         env.generation,
-        fold_conversations(env, harness, addr, pricing, asm),
+        fold_conversations(env, harness, addr, pricing, asm, account=account),
     )

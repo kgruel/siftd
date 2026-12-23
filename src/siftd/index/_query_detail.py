@@ -402,7 +402,7 @@ def build_conversation_detail(
 
     calls = (tc for b in turns_by_ord.values() for tc in b["tool_calls"])
     if include_tool_content and (sent := [_spawn_call(tc) for tc in calls if tc["tool_name"] in SPAWNS]):
-        whose = {"harness": str(session_row["harness"]), "sid": str(session_row["sid"])}
+        whose = {"harness": session_row["harness"], "sid": session_row["sid"], "account": session_row["owner"]}
         named = set().union(*(agents_named(c, **whose) for c in sent))
         found = agents(named) if agents is not None else _agents_of(conn, sess_id, named)
         started = agents_started(sent, found, **whose)
@@ -415,6 +415,7 @@ def build_conversation_detail(
         "title": session_row["title"],
         "workspace": session_row["workspace_path"],
         "project": project_of(conn, session_row),
+        **({"owner": session_row["owner"]} if session_row["owner"] is not None else {}),
         "model": session_row["model"],
         "started_at": session_row["started_at"],
         "tags": tags,

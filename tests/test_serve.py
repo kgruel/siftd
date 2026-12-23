@@ -598,9 +598,10 @@ def test_columns_say_what_the_rows_say_and_are_confirmed_by_name(
 ) -> None:
     """``shape=columns``: the rows' facts, read once while the index stands, 304 to its name, and one answer for
     whoever may read."""
-    legacy, idx, ann = tmp_path / "legacy.db", tmp_path / "index.db", tmp_path / "ann"
+    legacy, idx, ann, accounts = (tmp_path / name for name in ("legacy.db", "index.db", "ann", "accounts"))
     build_rich_v16_db(legacy)
-    idx_rebuild.rebuild_index(index_path=idx, vault_dir=tmp_path / "vault", annotations_dir=ann, legacy_db=legacy)
+    accounts.mkdir()
+    idx_rebuild.rebuild_index(index_path=idx, annotations_dir=ann, legacy_db=legacy, accounts_dir=accounts)
     reads: list[Any] = []
     real = idx_query.list_conversations
     monkeypatch.setattr(idx_query, "list_conversations", lambda *a, **kw: reads.append(kw["owner"]) or real(*a, **kw))
@@ -656,6 +657,7 @@ def test_columns_say_what_the_rows_say_and_are_confirmed_by_name(
         idx_tagmut.apply_tag_mutation(
             index_path=idx,
             annotations_dir=ann,
+            accounts_dir=accounts,
             action="apply",
             entity_id=sid,
             tags=["fresh"],

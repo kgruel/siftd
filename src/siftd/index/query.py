@@ -123,7 +123,7 @@ def _build_session_filters(
         )
         params.extend((f"%{model}%", f"%{model}%"))
     for sql, val in (
-        ("s.id IN (SELECT session_id FROM session_owners WHERE owner = ?)", owner),
+        ("s.owner = ?", owner),
         ("s.workspace_id = ?", workspace_id),
         ("s.harness = ?", harness),
         ("s.started_at >= ?", parse_date_bound(since)),
@@ -161,11 +161,11 @@ def _build_session_filters(
 _READ_WHOLE = 2000
 
 _CATALOG = (
-    "s.id, s.workspace_path, s.model, s.started_at, s.prompts, s.responses, s.total_tokens, s.preamble, s.title, "
-    "s.opening, s.harness, s.agent_type, s.agent_description, s.ended_at, s.branch, s.error_count, s.input_tokens, "
-    "s.output_tokens, s.cache_read_tokens, s.cache_write_tokens, s.cache_write_5m, s.cache_write_1h, "
-    "s.reasoning_tokens, e.cost, e.cost_uncached_input, e.cost_cache_read, e.cost_cache_write, e.cost_output, "
-    "e.cache_dividend"
+    "s.id, s.owner, s.workspace_id, s.workspace_path, s.model, s.started_at, s.prompts, s.responses, s.total_tokens, "
+    "s.preamble, s.title, s.opening, s.harness, s.agent_type, s.agent_description, s.ended_at, s.branch, "
+    "s.error_count, s.input_tokens, s.output_tokens, s.cache_read_tokens, s.cache_write_tokens, s.cache_write_5m, "
+    "s.cache_write_1h, s.reasoning_tokens, e.cost, e.cost_uncached_input, e.cost_cache_read, "
+    "e.cost_cache_write, e.cost_output, e.cache_dividend"
 )
 
 
@@ -254,13 +254,10 @@ def _list_conversations_conn(
         )
         return found if ids_json or everything else (r for r in found if r[0] in ids)
 
-    folders = {
-        path: (name, remote) for path, name, remote in cur.execute("SELECT path, name, git_remote FROM workspaces")
-    }
+    folders = {wid: (name, remote) for wid, name, remote in cur.execute("SELECT id, name, git_remote FROM workspaces")}
     tags_by_sid: dict[str, list[str]] = {}
     for sid, name in beside("session_id, tag", "session_tags", tail=" ORDER BY tag"):
         tags_by_sid.setdefault(sid, []).append(name)
-    owner_by_sid = dict(beside("session_id, MIN(owner)", "session_owners", tail=" GROUP BY session_id"))
     cov_by_sid = (
         {
             sid: {"responses": resp, "with_input": w_in, "with_output": w_out, "with_tokens": w_any}
@@ -322,13 +319,13 @@ def _list_conversations_conn(
     with_harness, with_remote = "harness" in visible, "remote" in visible
     out: list[dict[str, Any]] = []
     for (
-        sid, workspace_path, model_name, started, prompts, responses, total, preamble, title, opening,
-        harness_name, agent_type, agent_description, ended, branch, errors, tokens_in,
+        sid, whose, workspace_id, workspace_path, model_name, started, prompts, responses, total,
+        preamble, title, opening, harness_name, agent_type, agent_description, ended, branch, errors, tokens_in,
         tokens_out, read, written, written_5m, written_1h,
         reasoning, cost, cost_uncached, cost_read, cost_write, cost_output,
         dividend,
     ) in rows:  # fmt: skip
-        project, remote = folders.get(workspace_path, (None, None))
+        project, remote = folders.get(workspace_id, (None, None))
         item: dict[str, Any] = {
             "id": sid,
             "workspace": workspace_path,
@@ -345,8 +342,8 @@ def _list_conversations_conn(
             item["token_coverage"] = cov_by_sid.get(
                 sid, {"responses": 0, "with_input": 0, "with_output": 0, "with_tokens": 0}
             )
-        if sid in owner_by_sid:
-            item["owner"] = owner_by_sid[sid]
+        if whose is not None:
+            item["owner"] = whose
         if preamble:
             item["preamble"] = True
         if named:
@@ -766,8 +763,9 @@ def list_workspaces(index_path: Path, *, n: int = 10000) -> dict[str, Any]:
 
 
 def projects_of(index_path: Path, folders: Iterable[str]) -> dict[str, dict[str, str | None]]:
-    """What the project of each folder is called, by all the archive knows of folders, and the folder's git remote; by
-    their paths alone while there is no archive to ask. For sessions that are running and may not be in it yet."""
+    """What the project of each folder of this machine is called, by all the archive knows of its folders, and the
+    folder's git remote; by their paths alone while there is no archive to ask. For sessions that are running and may
+    not be in it yet. An account's folders are on other machines, whatever they are called."""
 
     asked = {folder: normalize_workspace_path(folder) for folder in folders}
 
@@ -777,7 +775,10 @@ def projects_of(index_path: Path, folders: Iterable[str]) -> dict[str, dict[str,
 
     def named(conn: sqlite3.Connection) -> dict[str, Any]:
         return placed(
-            {str(r["path"]): r["git_remote"] for r in conn.execute("SELECT path, git_remote FROM workspaces")}
+            {
+                str(r["path"]): r["git_remote"]
+                for r in conn.execute("SELECT path, git_remote FROM workspaces WHERE owner IS NULL")
+            }
         )
 
     places = placed({})

@@ -21,6 +21,7 @@ from litestar.static_files import create_static_files_router
 
 from siftd.config import device_name
 from siftd.index import IndexBusyError, IndexUnavailableError, SearchEmbedder
+from siftd.paths import accounts_dir as default_accounts_dir
 from siftd.paths import annotations_dir as default_annotations_dir
 from siftd.paths import vectors_dir as default_vectors_dir
 from siftd.serve.auth import create_auth_middleware, validate_auth_config
@@ -144,6 +145,7 @@ def create_app(
     *,
     index_path: Path,
     annotations_dir: Path | None = None,
+    accounts_dir: Path | None = None,
     vectors_dir: Path | None = None,
     device: str | None = None,
     auth_config: dict[str, Any] | None = None,
@@ -154,9 +156,11 @@ def create_app(
     """Create the Litestar ASGI application serving the 15 Sieve JSON routes, OIDC, and optional Sieve UI.
 
     Search resolves the configured embedder lazily once per app instance; ``[embed]`` changes require a restart.
-    ``live`` reads this machine's session logs; without one the live routes say there is nothing live.
+    ``live`` reads this machine's session logs; without one the live routes say there is nothing live. A tag is
+    written to ``accounts_dir``, for a conversation that is an account's, or else to ``annotations_dir``.
     """
     resolved_annotations = annotations_dir if annotations_dir is not None else default_annotations_dir()
+    resolved_accounts = accounts_dir if accounts_dir is not None else default_accounts_dir()
     resolved_vectors = vectors_dir if vectors_dir is not None else default_vectors_dir()
     resolved_device = device if device is not None else device_name(path=config_path)
     search_embedder = SearchEmbedder(config_path)
@@ -197,6 +201,7 @@ def create_app(
         dependencies={
             "index_path": Provide(_const(index_path)),
             "annotations_dir": Provide(_const(resolved_annotations)),
+            "accounts_dir": Provide(_const(resolved_accounts)),
             "vectors_dir": Provide(_const(resolved_vectors)),
             "device": Provide(_const(resolved_device)),
             "auth_config": Provide(_const(auth_config)),

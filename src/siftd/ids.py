@@ -9,15 +9,23 @@ Wire/URL identifiers (``session_id``, ``event_id``, ``workspace_id``) are
 derived deterministically from versioned, domain-labeled SHA-256 preimages
 encoded in lowercase RFC 4648 base32 (no padding, no slashes, no percent
 encoding needed in Litestar paths or Sieve routes).
+
+On a server that several people push to, each of them has an account, and an
+account's ids are made of its name and the reference: two people's copies of one
+session are two sessions. A personal machine has no accounts, and its ids are
+made of the reference alone.
 """
 
 from __future__ import annotations
 
 import base64
+import contextlib
 import hashlib
 import re
+import string
 from pathlib import PurePosixPath
 from typing import TYPE_CHECKING
+from urllib.parse import unquote_to_bytes
 
 if TYPE_CHECKING:
     from harnesslog import SessionKey
@@ -31,13 +39,25 @@ _HASH_BYTES = 15  # 120 bits -> 24 base32 chars -> 26 chars total with 2-char pr
 
 _SAFE_ID_RE = re.compile(r"\A[A-Za-z0-9_-]{1,64}\Z")
 _HARNESS_RE = re.compile(r"\A[a-z][a-z0-9_]*\Z")
+_FOLDER_LETTERS = frozenset(string.ascii_lowercase + string.digits)
+_CAPITAL_RE = re.compile(r"\^([a-z])")
+_FILE_NAME_MAX = 255  # bytes, on every file system siftd runs on
 _SESSION_REF_RE = re.compile(r"\Asession:([a-z][a-z0-9_]*)/([^\s]+)\Z")
 
 
-def _digest_id(domain: str, prefix: str, *parts: str) -> str:
-    """Domain-labeled, versioned deterministic ID (26 chars, lowercase base32)."""
+def _digest_id(domain: str, prefix: str, *parts: str, account: str | None = None) -> str:
+    """Domain-labeled, versioned deterministic ID (26 chars, lowercase base32).
+
+    An account goes first, and its length stands in the label, so that neither a reference nor another account's name
+    can spell the same bytes.
+    """
     h = hashlib.sha256()
     h.update(f"siftd:{domain}:v{ID_VERSION}".encode())
+    if account is not None:
+        if not account:
+            raise ValueError("an account has a name")
+        h.update(f":{len(account.encode('utf-8'))}".encode())
+        parts = (account, *parts)
     for part in parts:
         h.update(b"\x00")
         h.update(part.encode("utf-8"))
@@ -92,13 +112,13 @@ def parse_session_ref(ref: str) -> tuple[str, str]:
     return m.group(1), m.group(2)
 
 
-def session_id(canonical_ref: str) -> str:
-    """URL-safe, slash-free deterministic session ID (``s_<24 base32>``)."""
+def session_id(canonical_ref: str, *, account: str | None = None) -> str:
+    """URL-safe, slash-free deterministic session ID (``s_<24 base32>``), of an account's copy when one is named."""
     parse_session_ref(canonical_ref)
-    return _digest_id("session-id", _SESSION_PREFIX, canonical_ref)
+    return _digest_id("session-id", _SESSION_PREFIX, canonical_ref, account=account)
 
 
-def event_id(canonical_ref: str, kind: str, event_key: str) -> str:
+def event_id(canonical_ref: str, kind: str, event_key: str, *, account: str | None = None) -> str:
     """URL-safe, slash-free deterministic event ID (``e_<24 base32>``).
 
     ``event_key`` is a stable key within ``(canonical_ref, kind)`` — e.g.
@@ -107,7 +127,7 @@ def event_id(canonical_ref: str, kind: str, event_key: str) -> str:
     parse_session_ref(canonical_ref)
     if not kind or not event_key:
         raise ValueError(f"event_id requires non-empty kind and event_key, got {kind!r}, {event_key!r}")
-    return _digest_id("event-id", _EVENT_PREFIX, canonical_ref, kind, event_key)
+    return _digest_id("event-id", _EVENT_PREFIX, canonical_ref, kind, event_key, account=account)
 
 
 def normalize_workspace_path(path: str) -> str:
@@ -120,9 +140,43 @@ def normalize_workspace_path(path: str) -> str:
     return str(PurePosixPath(cleaned)).rstrip("/") or "/"
 
 
-def workspace_id(path: str) -> str:
-    """URL-safe, slash-free deterministic workspace ID (``w_<24 base32>``)."""
-    return _digest_id("workspace-id", _WORKSPACE_PREFIX, normalize_workspace_path(path))
+def workspace_id(path: str, *, account: str | None = None) -> str:
+    """URL-safe, slash-free deterministic workspace ID (``w_<24 base32>``): one path on two people's machines is two
+    folders."""
+    return _digest_id("workspace-id", _WORKSPACE_PREFIX, normalize_workspace_path(path), account=account)
+
+
+def account_folder(account: str) -> str:
+    """The name of the folder that keeps ``account``'s files: ``ada@example.org``, or ``^ada%20^lovelace``.
+
+    An account is called whatever its sign-in says. Small letters, digits and ``-_.@+`` stand for themselves (but for
+    punctuation at the start, so that no folder is hidden or reads as an option), ``^a`` is a capital, and any other
+    character is its UTF-8 bytes as ``%xx``. All of it is ASCII and in small letters, so two accounts have two folders
+    also where a file system ignores case. A name that is empty, unprintable or too long for a file name is a
+    ``ValueError``.
+    """
+    if not account or not account.isprintable():
+        raise ValueError(f"not an account's name: {account!r:.80}")
+
+    def spelled(at: int, ch: str) -> str:
+        if ch in _FOLDER_LETTERS or (at and ch in "-_.@+"):
+            return ch
+        return f"^{ch.lower()}" if ch.isascii() and ch.isupper() else "".join(f"%{b:02x}" for b in ch.encode("utf-8"))
+
+    folder = "".join(spelled(at, ch) for at, ch in enumerate(account))
+    if len(folder) > _FILE_NAME_MAX:
+        raise ValueError(f"an account's name too long for a folder's: {account!r:.80}")
+    return folder
+
+
+def account_of_folder(folder: str) -> str | None:
+    """The account whose folder is called ``folder`` (:func:`account_folder`), or None when no account's is."""
+    unescaped = _CAPITAL_RE.sub(lambda m: m[1].upper(), folder)
+    with contextlib.suppress(ValueError):  # UnicodeDecodeError is one
+        account = unquote_to_bytes(unescaped).decode("utf-8")
+        if account_folder(account) == folder:
+            return account
+    return None
 
 
 def annotation_edge_ref(canonical_session_ref: str, tag: str) -> str:

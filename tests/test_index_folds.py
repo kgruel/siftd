@@ -93,19 +93,22 @@ from siftd.index.changes import (
     decode_source_entry,
     decode_unsaid,
     diff_source_fingerprints,
-    effective_owners,
     encode_inc_state,
     encode_source_entry,
     erased_ref_from_source,
     erased_refs_for,
     expand_erasures,
     filter_aliases,
+    inc_state_key,
     is_byte_whole_erased,
     is_whole_erased,
+    no_inc_state,
     parse_inc_state,
+    parse_inc_states,
     plan_peer_keys,
     rank_for_folded,
     rank_from_catalog,
+    raw_inc_states,
     select_vault_winners,
     should_replace_existing,
     source_fingerprints_from_state,
@@ -1150,6 +1153,7 @@ _FOLD_DEFAULTS: dict[str, Any] = {
     "erased_lines": 0,
     "capture_refs": None,
     "event_legacy_ids": None,
+    "account": None,
 }
 _EVENT_SLOT_ST = st.tuples(st.sampled_from(["prompt", "response", "tool_call"]), st.integers(0, 5))
 
@@ -1213,6 +1217,7 @@ def _folds(draw: st.DrawFn) -> tuple[Conversation, dict[str, Any]]:
         "erased_lines": st.integers(0, 3),
         "capture_refs": st.dictionaries(_EVENT_SLOT_ST, st.sampled_from(["cap:lap/s@1:3", "cap:lap/s@1:9"])),
         "event_legacy_ids": st.dictionaries(_EVENT_SLOT_ST, st.sampled_from(["01LEG_A", "01LEG_B"])),
+        "account": st.sampled_from(["ada", "Ada Lovelace"]),
     }
     kw = draw(st.fixed_dictionaries({}, optional=options))
     return conv, {"harness": harness, "harness_source": source, "pricing": _PRICING, **kw}
@@ -1355,7 +1360,9 @@ def _ordinals(nodes: list[tuple[str, Any, int, int | None]]) -> list[int]:
     return out
 
 
-def _documented_event_ids(nodes: list[tuple[str, Any, int, int | None]], ref: str, caps: dict) -> list[str]:
+def _documented_event_ids(
+    nodes: list[tuple[str, Any, int, int | None]], ref: str, caps: dict, account: str | None
+) -> list[str]:
     """``native:<id>`` (``#<ordinal>`` on a repeat), else ``cap:<ref>#<ordinal>``, else ``seq:<ordinal>``."""
     repeated: set[tuple[str, str]] = set()
     ids = []
@@ -1365,7 +1372,7 @@ def _documented_event_ids(nodes: list[tuple[str, Any, int, int | None]], ref: st
             repeated.add((kind, node.external_id))
         else:
             key = f"cap:{caps[(kind, n)]}#{n}" if caps.get((kind, n)) else f"seq:{n}"
-        ids.append(event_id(ref, kind, key))
+        ids.append(event_id(ref, kind, key, account=account))
     return ids
 
 
@@ -1460,7 +1467,7 @@ def test_fold_emits_one_safe_distinct_event_per_node_in_document_order(
         (seq, kind, turn) for seq, (kind, _, turn, _) in enumerate(nodes)
     ]
     assert len(set(ids)) == len(ids) and all(i.startswith("e_") and is_safe_id(i) for i in ids)
-    assert ids == _documented_event_ids(nodes, folded.canonical_ref, caps)
+    assert ids == _documented_event_ids(nodes, folded.canonical_ref, caps, _opt(kw, "account"))
     for ev, (kind, node, _, parent), n in zip(events, nodes, _ordinals(nodes), strict=True):
         assert ev["parent_event_id"] == (None if parent is None else ids[parent])
         assert (ev["external_id"], ev["capture_ref"], ev["legacy_id"]) == (
@@ -1913,13 +1920,18 @@ def test_fold_catalog_describes_the_conversation(case: tuple[Conversation, dict[
     cat = folded.catalog
     sid = canonical_sid(harness, conv.external_id, path_key=_opt(kw, "path_key"))
     ref = session_ref(harness, sid)
+    account = _opt(kw, "account")
+    mine = session_id(ref, account=account)
     assert (folded.session_id, folded.canonical_ref, cat["id"], cat["canonical_ref"], cat["sid"]) == (
-        session_id(ref),
+        mine,
         ref,
-        session_id(ref),
+        mine,
         ref,
         sid,
     )
+    # An account's copy is found by the id it has on that person's own machine too.
+    assert folded.aliases == (() if account is None else ({"alias": session_id(ref), "session_id": mine},))
+    assert cat["owner"] == account
     assert (cat["harness"], cat["harness_source"], cat["external_id"]) == (
         harness,
         kw["harness_source"],
@@ -1931,12 +1943,13 @@ def test_fold_catalog_describes_the_conversation(case: tuple[Conversation, dict[
 
     raw_ws = (conv.workspace_path or "").strip()
     ws = normalize_workspace_path(raw_ws) if raw_ws else None
-    assert (cat["workspace_path"], cat["workspace_id"]) == (ws, ws and workspace_id(ws))
+    assert (cat["workspace_path"], cat["workspace_id"]) == (ws, ws and workspace_id(ws, account=account))
     git_remote = _opt(kw, "git_remote")
     assert folded.workspace == (
         ws
         and {
-            "id": workspace_id(ws),
+            "id": workspace_id(ws, account=account),
+            "owner": account,
             "path": ws,
             "name": PurePosixPath(ws).name or "/",
             "git_remote": git_remote or None,
@@ -2539,7 +2552,7 @@ def test_legacy_watermark_digest_is_order_independent_and_sensitive(
         min_size=1,
         max_size=4,
     ),
-    default_owner=st.sampled_from([None, "alice", "bob"]),
+    accounts_key=st.sampled_from([None, "/accounts"]),
     legacy_digest=st.sampled_from([None, "00" * 16, "11" * 16]),
     vault_key=st.sampled_from([None, "/vault/a", "/vault/b"]),
     vectors_cfg=st.sampled_from([None, ("id-1", "sp-1", "/vec", True), ("id-1", "sp-1", "/vec", False)]),
@@ -2550,7 +2563,7 @@ def test_build_stamp_is_order_independent_and_sensitive(
     pricing_sha: str,
     ir_ver: int | str,
     harnesses: dict[str, int | str],
-    default_owner: str | None,
+    accounts_key: str | None,
     legacy_digest: str | None,
     vault_key: str | None,
     vectors_cfg: tuple[Any, ...] | None,
@@ -2564,7 +2577,7 @@ def test_build_stamp_is_order_independent_and_sensitive(
         "pricing_sha": pricing_sha,
         "ir_version": ir_ver,
         "harness_versions": harnesses,
-        "default_owner": default_owner,
+        "accounts_key": accounts_key,
         "legacy_digest": legacy_digest,
         "vault_key": vault_key,
         "vectors_cfg": vectors_cfg,
@@ -2576,7 +2589,7 @@ def test_build_stamp_is_order_independent_and_sensitive(
         "fold_version": fold_ver,
         "pricing_digest": pricing_sha,
         "harness_versions": {"ir": ir_ver, "harnesses": harnesses},
-        "default_owner": default_owner,
+        "accounts_key": accounts_key,
         "legacy_watermark": legacy_digest,
         "vault_key": vault_key,
         "vectors_cfg": list(vectors_cfg) if vectors_cfg is not None else None,
@@ -2587,7 +2600,7 @@ def test_build_stamp_is_order_independent_and_sensitive(
         ("pricing_sha", f"{pricing_sha}0"),
         ("ir_version", f"{ir_ver}!"),
         ("harness_versions", {**harnesses, "extra": 9}),
-        ("default_owner", "other" if default_owner != "other" else None),
+        ("accounts_key", "/accounts" if accounts_key is None else None),
         ("legacy_digest", "ff" * 16 if legacy_digest != "ff" * 16 else None),
         ("vault_key", "/vault/other" if vault_key != "/vault/other" else None),
         ("vectors_cfg", None if vectors_cfg is not None else ["id-x"]),
@@ -2646,7 +2659,7 @@ def test_source_fingerprint_is_order_independent_and_sensitive(
 
 def test_stamp_wire_examples() -> None:
     """Pin stamp wire constants, canonical separators, pricing None-vs-tuple order, and watermark span sort."""
-    assert FOLD_VERSION == 6
+    assert FOLD_VERSION == 7
     assert canonical_json({"b": 1, "a": 2}) == '{"a":2,"b":1}'
 
     pe_none = PriceEntry("m", "p", 1.0, None, None, None, "test", "2026-01-01")
@@ -2743,6 +2756,7 @@ def test_session_rank_is_a_strict_preorder_where_vault_beats_legacy(
         st.sampled_from(["session:claude_code/s1", "session:claude_code/s2", "session:codex_cli/s2"]),
         st.builds(Unsaid, st.sampled_from(["empty", "commands"]), st.booleans(), st.booleans()),
     ),
+    accounts=st.sets(st.sampled_from(["ada", "ada:bob", "Ada Lovelace"])),
 )
 def test_source_key_and_entry_codecs_round_trip(
     dev: str,
@@ -2753,6 +2767,7 @@ def test_source_key_and_entry_codecs_round_trip(
     derived_tags: list[str],
     leg_derived_tags: list[str],
     unsaid: dict[str, Unsaid],
+    accounts: set[str],
 ) -> None:
     """``source_key``, source entries, and ``inc_state`` round-trip canonically."""
     skey = source_key(dev, src)
@@ -2787,8 +2802,18 @@ def test_source_key_and_entry_codecs_round_trip(
     assert parsed["ws_remotes"] == {"w_1": ["s_1", "git@host:repo"]}
     assert parsed["legacy_tags"] == sorted(leg_tags)
     assert decode_unsaid(parsed["unsaid"]) == unsaid
+
+    # A record an account, each under a key of its own in ``index_meta``; without the nameless store's there is none.
+    empty = json.dumps(no_inc_state())
+    meta = {"build_stamp": "", inc_state_key(None): empty, **{inc_state_key(name): raw_state for name in accounts}}
+    assert parse_inc_states(meta) == {None: no_inc_state(), **dict.fromkeys(accounts, parsed)}
+    assert raw_inc_states(meta) == {key: raw for key, raw in meta.items() if key != "build_stamp"}
+    for broken in (*map(inc_state_key, accounts), None):
+        held = {k: v for k, v in meta.items() if k != inc_state_key(None)} if broken is None else {**meta, broken: "["}
+        assert parse_inc_states(held) is None
+
     left_out = [u.why for u in unsaid.values() if not u.kept]
-    assert count_unsaid(unsaid) == {why: left_out.count(why) for why in sorted(set(left_out))}
+    assert count_unsaid(unsaid.values()) == {why: left_out.count(why) for why in sorted(set(left_out))}
 
 
 @given(
@@ -2831,31 +2856,14 @@ def test_diff_source_fingerprints_partitions_keys(prev_fps: dict[str, str], curr
 
 
 @given(
-    explicit_owners=st.lists(st.sampled_from(["", "alice", "bob"]), max_size=4),
-    default_owner=st.sampled_from([None, "", "owner-default"]),
     alias_pairs=st.lists(
         st.tuples(st.sampled_from(["a1", "a2", "a3"]), st.sampled_from(["s_1", "s_2", "s_3"])),
         max_size=5,
     ),
     valid_ids=st.sets(st.sampled_from(["s_1", "s_2"]), max_size=2),
 )
-def test_effective_owners_and_filter_aliases_laws(
-    explicit_owners: list[str],
-    default_owner: str | None,
-    alias_pairs: list[tuple[str, str]],
-    valid_ids: set[str],
-) -> None:
-    """``effective_owners`` and ``filter_aliases`` are sorted, deduplicated, and order-independent."""
-    owners = effective_owners(explicit_owners, default_owner)
-    assert list(owners) == sorted(set(owners)) and all(owners)
-    assert effective_owners(list(reversed(explicit_owners)), default_owner) == owners
-    assert effective_owners([*explicit_owners, *explicit_owners], default_owner) == owners
-    if any(explicit_owners):
-        assert effective_owners(explicit_owners, "sentinel") == effective_owners(explicit_owners, None)
-        assert set(owners) == {ow for ow in explicit_owners if ow}
-    else:
-        assert owners == ((default_owner,) if default_owner else ())
-
+def test_filter_aliases_laws(alias_pairs: list[tuple[str, str]], valid_ids: set[str]) -> None:
+    """``filter_aliases`` keeps every alias of the sessions there are: sorted, once each, whatever order they come."""
     aliases = filter_aliases(alias_pairs, valid_ids)
     assert aliases == sorted(set(aliases))
     assert filter_aliases(list(reversed(alias_pairs)), valid_ids) == aliases
