@@ -8,19 +8,19 @@ Personal LLM session capture and analytics built on 6 standalone libraries:
 ## Architecture
 
 Durable state is separated from the disposable SQLite index:
-- **Durable:** `vault/` (`rawcask`), `annotations/<device>.jsonl` (per-device append-only edge log), `vectors/` (`ftsvec.VectorStore`), optional read-only legacy v16 `siftd.db`.
+- **Durable:** `vault/` (`rawcask`), `annotations/<device>.jsonl` (per-device append-only edge log), `vectors/` (`ftsvec.VectorStore`), optional read-only legacy v16 `siftd.db` with its `embeddings.db`.
 - **Disposable:** `index.db` — SQLite catalog + pure folds + `ftsvec` `searchidx_*` + `platmap` `atlas_cache`. A full rebuild goes through a staging DB + atomic swap (`finalize_and_swap_index`, `DELETE` journal mode, `index.db.lock` + pre-swap annotation replay); `siftd ingest` updates it in place for changed sources (`update_index`, same lock, hot-journal recovery, modelled in `specs/index_inplace.spock`) and must equal a full rebuild.
 
 ```
 src/siftd/
 ├── ids.py          # Deterministic URL-safe slash-free IDs (s_/e_/w_) + canonical sln refs
-├── paths.py        # XDG paths (vault, annotations, vectors, index.db, legacy siftd.db)
+├── paths.py        # XDG paths (vault, annotations, vectors, index.db, legacy siftd.db and embeddings.db)
 ├── config.py       # ~/.config/siftd/config.toml loader/writer
 ├── pricing.py      # pricing.toml loader + exact (model, serving) -> (model, creator) -> None rules
 ├── annotations.py  # Per-device append-only annotations.jsonl + commutative LWW fold
 ├── data/           # pricing.toml (lifted verbatim)
 ├── capture/        # rawcask + harnesslog collector envelope, flock -s vault.json sync, erase
-├── legacy/         # Read-only v16 siftd.db -> harnesslog models (exact pre-v13 NULL-sequence order)
+├── legacy/         # Read-only v16 siftd.db -> harnesslog models (exact pre-v13 NULL-sequence order); embeddings.db -> vectors by content
 ├── index/          # schema.py (locked), pure folds and rules, rebuild/swap, in-place update, read-only query API
 ├── peek/           # Live session introspection via public harnesslog.Follower / Cursor ONLY
 ├── surface/        # faceplate.Op / Faces catalog, painted>=0.15.0 renderers, MCP stdio
@@ -43,7 +43,7 @@ specs/              # Spock formal protocol specs (`./dev spec`)
 
 Cut to get the rebuild small; these come back as thin compositions of the libraries, not as the old subsystems:
 
-- **Device-to-server sync (push/pull):** an additive file copy of `vault/` and `annotations/` under `capture.vault.sync_lock` (modelled in `specs/multi_device_sync.spock`).
+- **Device-to-server sync (push/pull):** `capture/exchange.py` compares two copies of each log, sends the end that the other side lacks, and stages the chunks it names first (modelled in `specs/multi_device_sync.spock`). It has no network part yet, and nothing calls it.
 - **Sieve inside the package:** built into the wheel and served by default. 0.18 does not ship without it, because the HTMX UI is gone.
 - **`install`/`upgrade`:** kept, and better than the 0.17 ones.
 - **Web chat imports**, reading browser cookies through `jarlift`.
