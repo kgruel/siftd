@@ -9,7 +9,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from datetime import UTC, date, datetime, timedelta
 from itertools import islice
 from pathlib import PurePosixPath
-from typing import Any, Literal
+from typing import Any, Literal, NamedTuple
 
 from harnesslog.decoders import HARNESSES
 
@@ -210,7 +210,10 @@ _INJECTED = tuple(
         "command-message",
     )
 )
-_IMAGE_TAG = re.compile(r"<image\b[^>]*>(?:\s*</image>)?", re.IGNORECASE)
+# A harness's tags round a picture, the text between them kept. Codex writes the two in texts of their own, so a closing
+# tag with nothing else on its line is the harness's too; one among words, with none opened before it, is somebody's.
+_IMAGE_TAGS = re.compile(r"<image\b[^>]*>(?:((?:(?!<image\b).)*?)</image>)?", re.IGNORECASE | re.DOTALL)
+_IMAGE_END = re.compile(r"^[^\S\n]*(?:</image>[^\S\n]*)+$", re.IGNORECASE | re.MULTILINE)
 _WORKFLOW_RE = re.compile(r"^\s*\[Workflow harness\s*[—–-][^\]]*\]\s*", re.IGNORECASE)
 _WORKFLOW_HANDOVER_RE = re.compile(r"\b(?:this request wins|task text follows)\s*:\s*", re.IGNORECASE)
 _CAVEAT_RE = re.compile(
@@ -248,7 +251,7 @@ def _unwrapped(text: str) -> str:
         t = _BASH_IN.sub(lambda m: f" !{m.group(1).strip()} ", t)
         for blk in _INJECTED:
             t = blk.sub(" ", t)
-        t = _CAVEAT_RE.sub(" ", _IMAGE_TAG.sub(" ", t))
+        t = _CAVEAT_RE.sub(" ", _IMAGE_END.sub(" ", _IMAGE_TAGS.sub(r" \1 ", t)))
     return "" if re.fullmatch(r"[\s…]*", t) else t
 
 
@@ -315,24 +318,37 @@ _OWN_CALLS = (
 )
 
 
-def told(text: str) -> str:
-    """How a prompt opens a conversation; ``''`` when it says nothing of what that is about.
+class Opening(NamedTuple):
+    """How a conversation opens, and what a person would call it by that: each on one line, ``''`` when nothing says.
 
-    One line, or two where a person would not call it by its first words: the first is then what it is called. The one
-    home of that rule: every surface shows what comes of it, and none keeps harness phrases of its own.
+    The ``name`` is whole: :func:`conversation_title` cuts whichever name it takes.
+    """
+
+    name: str
+    line: str
+
+
+def told(text: str) -> Opening | None:
+    """How a prompt opens a conversation; None when it says nothing of what that is about.
+
+    The one home of that rule: every surface shows what comes of it, and none keeps harness phrases of its own.
     """
     said = _unwrapped(text).strip()
     if (summary := _TEAMMATE_RE.match(said)) is not None:
-        return cut_line(" ".join(summary[1].split()))
+        return _opened(cut_line(" ".join(summary[1].split())))
     said = _TEAMMATE_TAG_RE.sub("", _PLAN_RE.sub("", said))
     if said.startswith("{"):  # A script's facts: they open nothing, but one of them may be a name.
-        return cut_line(_json_name(said), TITLE_CHARS)
+        return _opened(cut_line(_json_name(said), TITLE_CHARS))
     said = _REVIEWED_RE.sub("", said)
     line = " ".join(said.split())
     if not line or _NAMELESS_RE.match(line):
-        return ""
-    called = _called(said) or line
-    return cut_line(line) if called == line else f"{cut_line(called, TITLE_CHARS)}\n{cut_line(line)}"
+        return None
+    return Opening(_called(said) or line, cut_line(line))
+
+
+def _opened(line: str) -> Opening | None:
+    """An opening a person would call by the words it opens with; None when there are none."""
+    return Opening(line, line) if line else None
 
 
 def _json_name(brief: str) -> str:
@@ -365,25 +381,27 @@ def _called(said: str) -> str:
     return " ".join(name.split())
 
 
-def opening_of(texts: Iterable[str], asides: Iterable[str] = ()) -> str:
+def opening_of(texts: Iterable[str], asides: Iterable[str] = ()) -> Opening:
     """How a conversation opens: the first of its prompts' ``texts`` that says what it is about, as :func:`told`.
 
     A harness often speaks first (its context, a ``/clear``), so the person's words may be the third text or the
     fifth. ``asides`` are the texts its harness did not say anybody typed: a script's prompt is one, and opens a
     conversation in which nobody typed a word. Where none of the first :data:`OPENING_TEXTS` says anything, a skill or
-    a warm-up that was run is what there was; ``''`` where there was not even that.
+    a warm-up that was run is what there was; both are ``''`` where there was not even that.
     """
     typed = [text[:OPENING_WINDOW] for text in islice(texts, OPENING_TEXTS)]
-    opening = next(filter(None, map(told, typed)), "")
-    if not opening and all(heard(text)[0] != "words" for text in typed):
-        opening = next(filter(None, (told(text[:OPENING_WINDOW]) for text in islice(asides, OPENING_TEXTS))), "")
-    return opening or next(filter(None, map(_ran, typed)), "")
+    opening = next(filter(None, map(told, typed)), None)
+    if opening is None and all(heard(text)[0] != "words" for text in typed):
+        opening = next(filter(None, (told(text[:OPENING_WINDOW]) for text in islice(asides, OPENING_TEXTS))), None)
+    return opening or next(filter(None, map(_ran, typed)), None) or Opening("", "")
 
 
-def _ran(text: str) -> str:
+def _ran(text: str) -> Opening | None:
     """What a harness ran where a prompt would be, by its own name for it."""
     said = _unwrapped(text).strip()
-    return cut_line(_called(said), TITLE_CHARS) if _SKILL_RE.match(said) else said if said == "Warmup" else ""
+    if _SKILL_RE.match(said):
+        return _opened(cut_line(_called(said), TITLE_CHARS))
+    return _opened(said) if said == "Warmup" else None
 
 
 Voice = Literal["words", "command", "harness", ""]
@@ -418,25 +436,21 @@ def nothing_said(voices: Iterable[Voice], *, erased: bool) -> str:
     return "commands" if "command" in seen else "harness" if "harness" in seen else "empty"
 
 
-def conversation_title(custom: str | None, harness_title: str | None, opening: str, task: str | None) -> str:
+def conversation_title(attributes: Mapping[str, Any], opening: Opening) -> str:
     """What a person would call a conversation, on one line; ``''`` when nothing here says.
 
-    The name they gave it, else the harness's own, else the task its parent gave it, else the name its opening
-    (:func:`opening_of`) begins with. An agent's opening is a brief, or its parent's own prompt handed on: many agents
-    share one, and its task is what tells them apart.
+    The name they gave it, else the harness's own, else the task its parent gave it (its log's ``attributes`` hold all
+    three), else what its ``opening`` is called. An agent's opening is a brief, or its parent's own prompt handed on:
+    many agents share one, and its task is what tells them apart.
     """
-    lines = (" ".join(given.split()) for given in (custom, harness_title, task, opening.partition("\n")[0]) if given)
+    given = (*(attributes.get(key) for key in ("custom_title", "title", "agent_description")), opening.name)
+    lines = (" ".join(name.split()) for name in given if isinstance(name, str))
     return cut_line(next((line for line in lines if line), ""), TITLE_CHARS)
 
 
 def task_line(given: str) -> str:
     """An agent's task as it is kept, on one line: the call that gave it, its log and the archive then compare."""
     return cut_line(" ".join(given.split()), TITLE_CHARS)
-
-
-def opening_line(opening: str) -> str:
-    """How a conversation opens, on one line, whatever it is called."""
-    return opening.rpartition("\n")[2]
 
 
 _TOOL_ALIASES = {h.name: h.tool_aliases for h in HARNESSES}

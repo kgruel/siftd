@@ -19,7 +19,6 @@ from harnesslog.tree import CONTAINMENT_KINDS
 
 from siftd.index._files import calls_on, files_sql
 from siftd.index._rules import (
-    conversation_title,
     extract_text,
     extract_thinking,
     extract_tool_result,
@@ -99,20 +98,6 @@ def fetch_lineage_dict(conn: sqlite3.Connection, session_row: sqlite3.Row) -> di
         )
         if v is not None
     }
-
-
-def session_title(conn: sqlite3.Connection, session_row: sqlite3.Row) -> str:
-    """The title the listing gives this session."""
-    named = dict(
-        conn.execute(
-            "SELECT key, value FROM session_attributes WHERE session_id = ? AND scope = '' AND key IN "
-            "('custom_title', 'title')",
-            (session_row["id"],),
-        ).fetchall()
-    )
-    return conversation_title(
-        named.get("custom_title"), named.get("title"), session_row["opening"], session_row["agent_description"]
-    )
 
 
 def project_of(conn: sqlite3.Connection, session_row: sqlite3.Row) -> str | None:
@@ -427,7 +412,7 @@ def build_conversation_detail(
 
     conv_dict: dict[str, Any] = {
         "id": sess_id,
-        "title": session_title(conn, session_row),
+        "title": session_row["title"],
         "workspace": session_row["workspace_path"],
         "project": project_of(conn, session_row),
         "model": session_row["model"],

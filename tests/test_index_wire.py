@@ -562,36 +562,15 @@ def test_wire_list_detail_events_files_stats_tags_workspaces(tmp_path: Path, mon
     assert set(by_id[sids["vault_cc"]]["tags"]) >= {"from-legacy", "starred"}
     assert by_id[sids["vault_cc"]]["branch"] == "feat/vault"
 
-    # An opening kept on two lines is called by the first and opens with the second
-    was = by_id[sids["s01"]]["opening"]
-    for opening, title, shown in (("A plan\n# A plan ## Why", "A plan", "# A plan ## Why"), (was, was, was)):
-        with contextlib.closing(sqlite3.connect(idx)) as conn, conn:
-            conn.execute("UPDATE sessions SET opening = ? WHERE id = ?", (opening, sids["s01"]))
-        row = next(c for c in list_conversations(idx, n=0, visible=all_vis)["conversations"] if c["id"] == sids["s01"])
-        assert (row["title"], row["opening"]) == (title, shown)
-
-    # A conversation opened goes by the title the listing gave it, whichever part of the rule that was
+    # A conversation opened goes by the title the listing gave it, which takes nothing from how it opens
     with contextlib.closing(sqlite3.connect(idx)) as conn, conn:
-        conn.executemany(
-            "INSERT OR REPLACE INTO session_attributes (session_id, key, value) VALUES (?, ?, ?)",
-            [
-                (sids["s01"], "title", "What the harness called it"),
-                (sids["s02"], "title", "What the harness called it"),
-                (sids["s02"], "custom_title", "What a person called it"),
-            ],
-        )
-        conn.execute(
-            "UPDATE sessions SET opening = '/clear', agent_description = 'Survey' WHERE id = ?", (sids["s03"],)
-        )
-    titles = {c["id"]: c["title"] for c in list_conversations(idx, n=0, visible=all_vis)["conversations"]}
-    assert (titles[sids["s01"]], titles[sids["s02"]], titles[sids["s03"]]) == (
-        "What the harness called it",
-        "What a person called it",
-        "Survey",
-    )
+        conn.execute("UPDATE sessions SET title = 'A plan', opening = '# A plan ## Why' WHERE id = ?", (sids["s01"],))
+    listing = list_conversations(idx, n=0, visible=all_vis)["conversations"]
+    row = next(c for c in listing if c["id"] == sids["s01"])
+    assert (row["title"], row["opening"]) == ("A plan", "# A plan ## Why")
     for c in listing:
         opened = get_conversation_detail(idx, c["id"])
-        assert opened is not None and opened["conversation"]["title"] == titles[c["id"]]
+        assert opened is not None and opened["conversation"]["title"] == c["title"]
 
     # Whose they are
     alice_list = list_conversations(idx, owner="alice", n=0)["conversations"]

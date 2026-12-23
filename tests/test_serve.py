@@ -42,6 +42,7 @@ from siftd.index import (  # noqa: E402
     EMBEDDER_BACKENDS,
     IndexBusyError,
     IndexUnavailableError,
+    open_index_rw,
     resolve_embedder,
 )
 from siftd.index import query as idx_query  # noqa: E402
@@ -666,6 +667,27 @@ def test_columns_say_what_the_rows_say_and_are_confirmed_by_name(
 
         for bad in ("shape=rowwise", "shape=columns&visible=opening", "shape=columns&fields=id"):
             assert client.get(f"/api/v1/conversations?{bad}", headers=alice).status_code == 400
+
+
+def test_an_index_of_another_version_is_unavailable_and_the_server_healthy(tmp_path: Path) -> None:
+    """The container stays up on it, and every other route says what to do."""
+    idx = tmp_path / "index.db"
+    idx_rebuild.rebuild_index(index_path=idx, vault_dir=tmp_path / "vault", annotations_dir=tmp_path / "ann")
+    conn = open_index_rw(idx, ensure_schema=False)
+    try:
+        conn.execute("UPDATE index_meta SET value = '1' WHERE key = 'schema_version'")
+        conn.commit()
+    finally:
+        conn.close()
+    with TestClient(app=create_app(index_path=idx, annotations_dir=tmp_path / "ann")) as client:
+        health = client.get("/api/v1/health")
+        assert (health.status_code, health.json()["migration_pending"]) == (200, True)
+        refused = [
+            client.get(f"/api/v1/{route}") for route in ("conversations", "conversations?shape=columns", "stats")
+        ]
+        refused.append(client.post("/api/v1/tag", json={"action": "apply", "entity_id": "s_1", "tags": ["pin"]}))
+        for answer in refused:
+            assert answer.status_code == 503 and "run 'siftd ingest'" in answer.json()["error"]
 
 
 def test_a_conversation_is_saved_as_the_file_siftd_export_writes(

@@ -42,7 +42,7 @@ from siftd.index._query_stats import (
     build_workspace_detail,
     build_workspaces_list,
 )
-from siftd.index._rules import ASIDE_TAGS, conversation_title, opening_line, parse_date_bound
+from siftd.index._rules import ASIDE_TAGS, parse_date_bound
 from siftd.index.schema import INDEX_SCHEMA_VERSION, read_schema_version
 from siftd.index.workspaces import project_names
 from siftd.paths import pricing_override_file
@@ -80,9 +80,8 @@ def get_health(index_path: Path, *, include_counts: bool = True) -> dict[str, An
     size_bytes, conversations, migration_pending = 0, 0, False
     if index_path.is_file():
         size_bytes = index_path.stat().st_size
-        with ro_connection(index_path) as conn:
-            ver = read_schema_version(conn)
-            migration_pending = ver is None or ver < INDEX_SCHEMA_VERSION
+        with ro_connection(index_path, any_version=True) as conn:
+            migration_pending = read_schema_version(conn) != INDEX_SCHEMA_VERSION
             row = conn.execute("SELECT COUNT(*) FROM sessions").fetchone()
             conversations = int(row[0]) if row is not None else 0
     return {
@@ -162,8 +161,8 @@ def _build_session_filters(
 _READ_WHOLE = 2000
 
 _CATALOG = (
-    "s.id, s.workspace_path, s.model, s.started_at, s.prompts, s.responses, s.total_tokens, s.preamble, s.opening, "
-    "s.harness, s.agent_type, s.agent_description, s.ended_at, s.branch, s.error_count, s.input_tokens, "
+    "s.id, s.workspace_path, s.model, s.started_at, s.prompts, s.responses, s.total_tokens, s.preamble, s.title, "
+    "s.opening, s.harness, s.agent_type, s.agent_description, s.ended_at, s.branch, s.error_count, s.input_tokens, "
     "s.output_tokens, s.cache_read_tokens, s.cache_write_tokens, s.cache_write_5m, s.cache_write_1h, "
     "s.reasoning_tokens, e.cost, e.cost_uncached_input, e.cost_cache_read, e.cost_cache_write, e.cost_output, "
     "e.cache_dividend"
@@ -306,22 +305,24 @@ def _list_conversations_conn(
         ):
             tool_tags_by_sid.setdefault(sid, {})[name] = calls
 
-    attrs: dict[str, dict[str, str]] = {"custom_title": {}, "title": {}, "detail_tokens_present": {}}
-    if visible & {"opening", "economy"}:
-        for sid, key, value in beside(
-            "session_id, key, value",
-            "session_attributes",
-            where="((key IN ('custom_title', 'title') AND scope = '') OR (key = 'detail_tokens_present' AND scope = "
-            "'internal'))",
-        ):
-            attrs[key][sid] = value
+    present_by_sid = (
+        dict(
+            beside(
+                "session_id, value",
+                "session_attributes",
+                where="key = 'detail_tokens_present' AND scope = 'internal'",
+            )
+        )
+        if "economy" in visible
+        else {}
+    )
 
     counted = "token_coverage" not in omit
     named, lineage, timing, economy = (v in visible for v in ("opening", "lineage", "timing", "economy"))
     with_harness, with_remote = "harness" in visible, "remote" in visible
     out: list[dict[str, Any]] = []
     for (
-        sid, workspace_path, model_name, started, prompts, responses, total, preamble, opening,
+        sid, workspace_path, model_name, started, prompts, responses, total, preamble, title, opening,
         harness_name, agent_type, agent_description, ended, branch, errors, tokens_in,
         tokens_out, read, written, written_5m, written_1h,
         reasoning, cost, cost_uncached, cost_read, cost_write, cost_output,
@@ -350,10 +351,8 @@ def _list_conversations_conn(
             item["preamble"] = True
         if named:
             if opening:
-                item["opening"] = opening_line(opening)
-            item["title"] = conversation_title(
-                attrs["custom_title"].get(sid), attrs["title"].get(sid), opening, agent_description
-            )
+                item["opening"] = opening
+            item["title"] = title
         if with_harness and harness_name:
             item["harness"] = harness_name
         if with_remote and remote:
@@ -377,7 +376,7 @@ def _list_conversations_conn(
             item["tool_errors"] = dict(sorted(errors_by_sid[sid].items())) if sid in errors_by_sid else {}
             item["tool_tags"] = tool_tags_by_sid.get(sid, {})
         if economy:
-            present = attrs["detail_tokens_present"].get(sid, "").split(",")
+            present = present_by_sid.get(sid, "").split(",")
             item["input_tokens"] = tokens_in
             item["cache_read_tokens"] = read
             item["cache_creation_tokens"] = written
