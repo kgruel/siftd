@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
+import os
 import socket
 import sys
 import tomllib
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, TextIO
 
@@ -87,6 +90,13 @@ def _build_parser(catalog: Faces) -> tuple[argparse.ArgumentParser, dict[str, Op
             parents=[shared],
         )
         faceplate_cli.add_args(op, sub)
+        if op.name == "tag":
+            sub.add_argument(
+                "--current",
+                action="store_true",
+                help="Tag the conversation this command runs in, by what Claude Code, Codex, Pi, Antigravity or "
+                "Copilot CLI says in the environment; for an agent another one sent out, that other one's",
+            )
         ops_by_cmd[op.name] = op
         for alias in aliases:
             ops_by_cmd[alias] = op
@@ -146,6 +156,21 @@ def _context_from_args(ns: argparse.Namespace) -> CallContext:
         device=getattr(ns, "device", None),
         config_path=_opt_path(ns, "config_path"),
     )
+
+
+def _environs() -> Iterator[Mapping[str, str]]:
+    """The environment of this command, then of each process that started it, as far up as Linux shows them;
+    on another system the first alone."""
+    yield os.environ
+    with contextlib.suppress(OSError):
+        if os.readlink("/proc/self") != str(os.getpid()):
+            return  # /proc of another PID namespace: the same numbers are other processes there
+        pid = os.getppid()
+        while pid:
+            entries = (entry.partition(b"=") for entry in Path(f"/proc/{pid}/environ").read_bytes().split(b"\0"))
+            yield {os.fsdecode(name): os.fsdecode(value) for name, _, value in entries}
+            status = Path(f"/proc/{pid}/status").read_text(encoding="utf-8", errors="replace")
+            pid = int(status.partition("\nPPid:")[2].split()[0])
 
 
 def _output_format(ns: argparse.Namespace) -> str:
@@ -414,6 +439,8 @@ def main(argv: list[str] | None = None, *, stdout: TextIO | None = None, stderr:
         return _run_mcp(ns, ctx, stderr=err)
 
     op = ops_by_cmd[ns.command]
+    if getattr(ns, "current", False):
+        ctx = replace(ctx, run_from=_environs())
     raw = {k: v for k, v in vars(ns).items() if k in op.names}
     try:
         answer = faceplate_call(catalog, op, raw, source="text", caller=Caller("cli", ctx))
