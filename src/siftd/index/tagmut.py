@@ -11,7 +11,7 @@ from typing import Literal
 
 from siftd.annotations import AnnotationEvent, AnnotationState, append_annotation, read_annotations
 from siftd.index import schema as idx_schema
-from siftd.index._db import IndexBusyError, IndexUnavailableError, is_sqlite_busy, resolve_session_row
+from siftd.index._db import IndexBusyError, IndexUnavailableError, is_sqlite_busy, require_index, resolve_session_row
 from siftd.index.changes import parse_inc_state
 from siftd.index.rebuild import load_session_tag_targets
 from siftd.index.tags import (
@@ -247,8 +247,7 @@ def apply_tag_mutation(
             if not index_path.is_file():
                 raise IndexUnavailableError(f"index not found: {index_path}")
             conn = idx_schema.open_index_rw(index_path, ensure_schema=False)
-            if idx_schema.read_schema_version(conn) is None:
-                raise IndexUnavailableError("index database is uninitialized")
+            require_index(conn)
             if eff_action in ("apply", "remove"):
                 result = _mutate_entity_tags(conn, annotations_dir, device, actor, eff_action, entity_id, tags, owner)
             else:

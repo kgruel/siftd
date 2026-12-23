@@ -1330,7 +1330,20 @@ def test_live_session_is_answered_exactly_as_the_index_answers_it(tmp_path: Path
         assert (row["model"], row["workspace"]) == (held[sid]["model"], held[sid]["workspace"])
 
 
-def test_a_running_session_goes_by_the_title_the_listing_gives_it(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    ("named", "title"),
+    [
+        ([], "Survey the adapters, then report"),
+        ([{"type": "ai-title", "aiTitle": "Adapter  survey"}], "Adapter survey"),
+        (
+            [{"type": "custom-title", "customTitle": "Mine " * 50}, {"type": "ai-title", "aiTitle": "Adapter survey"}],
+            "Mine " * 31 + "Mine…",
+        ),
+    ],
+)
+def test_a_running_session_goes_by_the_title_the_listing_gives_it(
+    tmp_path: Path, named: list[dict[str, str]], title: str
+) -> None:
     """Both say what the person asked, whatever the harness wrote before it and however it splits a prompt."""
     log, desk = _running(tmp_path, "claude_code")
     first, *rest = log.read_text(encoding="utf-8").splitlines()
@@ -1345,14 +1358,14 @@ def test_a_running_session_goes_by_the_title_the_listing_gives_it(tmp_path: Path
         user(2, "<local-command-stdout></local-command-stdout>"),
         user(3, "<system-reminder>Today is Tuesday</system-reminder>", "Survey the adapters, then report"),
     ]
-    log.write_text("\n".join([*spoken, first, *rest]) + "\n", encoding="utf-8")
+    log.write_text("\n".join([*spoken, *map(json.dumps, named), first, *rest]) + "\n", encoding="utf-8")
     vault = Vault(tmp_path / "vault", "laptop")
     capture_vault.capture_source(vault, next(h for h in HARNESSES if h.name == "claude_code"), log, force=True)
     index = tmp_path / "index.db"
     idx_rebuild.rebuild_index(index_path=index, vault_dir=tmp_path / "vault", build_atlas=False)
     (held,) = idx_query.list_conversations(index, visible=frozenset({"opening"}))["conversations"]
     (row,) = desk.sessions()["sessions"]
-    assert row["title"] == held["title"] == held["opening"] == "Survey the adapters, then report"
+    assert (row["title"], held["title"], held["opening"]) == (title, title, "Survey the adapters, then report")
     for opened in (desk.conversation(row["id"]), idx_query.get_conversation_detail(index, held["id"])):
         assert opened is not None and opened["conversation"]["title"] == row["title"]
         export = render.render_markdown(opened)

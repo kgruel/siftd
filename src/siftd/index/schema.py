@@ -45,7 +45,7 @@ from ftsvec import Index as SearchIndex
 
 from siftd.paths import index_lock_path
 
-INDEX_SCHEMA_VERSION = 1
+INDEX_SCHEMA_VERSION = 2
 
 _DDL = """
 CREATE TABLE IF NOT EXISTS index_meta (
@@ -83,7 +83,8 @@ CREATE TABLE IF NOT EXISTS sessions (
     started_at         TEXT NOT NULL,             -- UTC Z
     ended_at           TEXT,                      -- UTC Z or NULL
     duration_ms        INTEGER,                   -- whole ms or NULL
-    opening            TEXT NOT NULL DEFAULT '',  -- how it opens, its name on a line before that if that is another
+    title              TEXT NOT NULL DEFAULT '',  -- what a person would call it, one line of at most 160 characters
+    opening            TEXT NOT NULL DEFAULT '',  -- how it opens, on one line
     preamble           INTEGER NOT NULL DEFAULT 0 CHECK (preamble IN (0, 1)),
     prompts            INTEGER NOT NULL DEFAULT 0,
     responses          INTEGER NOT NULL DEFAULT 0,

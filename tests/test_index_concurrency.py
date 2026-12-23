@@ -225,6 +225,54 @@ def test_pre_swap_replay_preserves_mid_rebuild_tag(tmp_path: Path) -> None:
     assert det is not None and "mid-rebuild-tag" in det["conversation"]["tags"]
 
 
+@pytest.mark.parametrize("remake", [update_index, rebuild_index])
+@pytest.mark.parametrize("version", [1, INDEX_SCHEMA_VERSION + 1])
+def test_an_index_of_another_version_says_so_until_it_is_made_anew(
+    tmp_path: Path, version: int, remake: Callable[..., Any]
+) -> None:
+    """Every reader and the tag writer refuse it with what to do; only the health check answers, and says it waits."""
+    vault_dir, ann_dir, _logs, idx, _sources = _seed_kill_corpus(tmp_path, count=3)
+    sid = session_id(session_ref("claude_code", "kill-seed-00"))
+    conn = open_index_rw(idx, ensure_schema=False)
+    try:
+        conn.execute("ALTER TABLE sessions DROP COLUMN title")
+        conn.execute("UPDATE index_meta SET value = ? WHERE key = 'schema_version'", (str(version),))
+        conn.commit()
+    finally:
+        conn.close()
+
+    def tag() -> dict[str, object]:
+        return apply_tag_mutation(
+            index_path=idx, annotations_dir=ann_dir, device="d", actor="a", action="apply", entity_id=sid, tags=["t"]
+        )
+
+    readers: list[Callable[[], Any]] = [
+        lambda: list_conversations(idx, visible=frozenset({"opening"})),
+        lambda: get_conversation_detail(idx, sid),
+        lambda: search_index(idx, "seed"),
+        lambda: get_stats(idx),
+        lambda: get_stats_economy(idx),
+        lambda: get_atlas(idx),
+        lambda: get_related(idx, sid),
+        lambda: list_tags(idx),
+        lambda: list_workspaces(idx),
+    ]
+    for ask in (*readers, tag):
+        with pytest.raises(IndexUnavailableError, match="another version of siftd; run 'siftd ingest'"):
+            ask()
+    assert not read_annotations(ann_dir)
+    health = get_health(idx)
+    assert (health["migration_pending"], health["conversations"]) == (True, 3)
+
+    remake(index_path=idx, vault_dir=vault_dir, annotations_dir=ann_dir, build_atlas=False)
+    for ask in (*readers, tag):
+        ask()
+    assert get_health(idx)["migration_pending"] is False
+    oracle = tmp_path / "oracle.db"
+    rebuild_index(index_path=oracle, vault_dir=vault_dir, annotations_dir=ann_dir, build_atlas=False)
+    assert_indexes_equal(idx, oracle, check_read_api=False)
+
+
 def test_error_mapping_unavailable_and_busy(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Missing, corrupt, uninitialized, and busy SQLite states map to IndexUnavailableError / IndexBusyError."""
     missing = tmp_path / "nope.db"

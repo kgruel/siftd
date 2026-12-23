@@ -73,7 +73,6 @@ from siftd.index._rules import (
     format_utc_z,
     heard,
     is_derivative_tool_call,
-    opening_line,
     opening_of,
     parse_date_bound,
     parse_model_name,
@@ -340,6 +339,9 @@ _SPOKEN = (
     ("# AGENTS.md instructions for /x <INSTRUCTIONS> Be\nkind </INSTRUCTIONS>", "harness", ""),
     ("<environment_context>\n<cwd>/x</cwd>\n</environment_context>", "harness", ""),
     ("<recommended_plugins> a b", "harness", ""),
+    ("<image name=[Image #1]>", "harness", ""),
+    ("</image>", "harness", ""),
+    ("Why is </image> left over", "words", "Why is </image> left over"),
     ("[Request interrupted by user for tool use]", "harness", ""),
     *((guess.replace(". ", ".\n\n"), "words", guess) for guess in _GUESSES),
     # Not the harness's request: more than it, less than it, or another wording.
@@ -497,7 +499,7 @@ def test_a_conversation_opens_with_the_first_prompt_that_says_what_it_is_about()
         ("<command-name>/review</command-name><command-args>the adapter</command-args>", "/review the adapter"),
         ('<div class="x"> why does this\n wrap?', '<div class="x"> why does this wrap?'),
         ("<ide_opened_file>The user opened a.py</ide_opened_file> Fix it", "Fix it"),
-        ("Implement the following plan:\n\n# The pour\n\n## Context", "The pour\n# The pour ## Context"),
+        ("Implement the following plan:\n\n# The pour\n\n## Context", ("The pour", "# The pour ## Context")),
         ('<teammate-message teammate_id="lead" summary="Clear the frictions"> You are', "Clear the frictions"),
         (
             '<teammate-message teammate_id="lead">\n{"taskId":"4","subject":"Map the \\"adapters\\""}',
@@ -506,10 +508,10 @@ def test_a_conversation_opens_with_the_first_prompt_that_says_what_it_is_about()
         ('{\n  "file": "/x/a.md",\n  "frontmatter": {"name": "", "title": "Small\\nqueries"}', "Small queries"),
         ("<user_action> <action>review</action> <results>\nThe lock holds.", "The lock holds."),
     ]:
-        assert (opening_of([text]), opening_of([*_NOBODY[1:], text, "And then this"])) == (said, said), text
-    assert opening_of([text for text in _NOBODY if text != "Warmup"]) == ""
-    assert opening_of(["/clear"] * OPENING_TEXTS + ["Fix it"]) == ""
-    assert opening_of(["word " * 90]) == cut_line("word " * 90, OPENING_CHARS)
+        opening = said if isinstance(said, tuple) else (said, said)
+        assert (opening_of([text]), opening_of([*_NOBODY[1:], text, "And then this"])) == (opening, opening), text
+    assert opening_of([text for text in _NOBODY if text != "Warmup"]) == ("", "")
+    assert opening_of(["/clear"] * OPENING_TEXTS + ["Fix it"]) == ("", "")
 
 
 # A prompt, and what a person would call the conversation it opens.
@@ -540,10 +542,10 @@ _CALLED = [
 @pytest.mark.parametrize(("text", "name"), _CALLED)
 def test_a_conversation_is_called_by_its_heading_without_marks_or_wrappers(text: str, name: str) -> None:
     opening = opening_of([text])
-    assert conversation_title(None, None, opening, None) == name
+    assert opening.name == conversation_title({}, opening) == name
     # What it is called takes nothing from how it opens, which is one line and stays the words as they were written.
     ran = text.startswith("Base directory")
-    assert opening_line(opening) == (name if ran else " ".join(text.split()))
+    assert opening.line == (name if ran else " ".join(text.split()))
 
 
 @pytest.mark.parametrize(
@@ -569,18 +571,82 @@ def test_a_harness_answering_itself_is_no_model(models: list[str | None], called
 
 def test_what_a_harness_ran_names_a_conversation_only_where_nobody_said_a_word() -> None:
     skill = "Base directory for this skill: /x/skills/slab\n\n# Slab pouring"
-    assert opening_of([skill, "Fix it"]) == opening_of(["Warmup", "Fix it"]) == "Fix it"
-    assert opening_of([skill], ["Fix it"]) == "Slab pouring"
+    assert opening_of([skill, "Fix it"]) == opening_of(["Warmup", "Fix it"]) == ("Fix it", "Fix it")
+    assert opening_of([skill], ["Fix it"]) == ("Slab pouring", "Slab pouring")
 
 
-def test_a_title_is_what_a_person_would_call_it() -> None:
-    assert conversation_title("Mine\n now", "Theirs", "Fix it", "Survey the adapters") == "Mine now"
-    assert conversation_title(" ", "Theirs", "Fix it", "Survey the adapters") == "Theirs"
-    assert conversation_title(None, None, "Fix it", "Survey the\n adapters") == "Survey the adapters"
-    assert conversation_title(None, None, "Fix it", " ") == "Fix it"
-    assert conversation_title(None, None, "The pour\n# The pour ## Why", None) == "The pour"
-    assert conversation_title(None, None, "", None) == ""
-    assert len(conversation_title(None, None, "word " * 90, None)) <= TITLE_CHARS
+# Words as a prompt has them, and as a person would say them: without Markdown's marks.
+_WRITTEN = [("fix", "fix"), ("`the`", "the"), ("**lock**", "lock"), ("#5", "#5"), ("編集", "編集"), ("so…", "so…")]
+_WRITTEN += [(c * n, c * n) for c, n in (("x", 79), ("y", 81), ("z", 170))]
+
+
+@st.composite
+def _openers(draw: st.DrawFn) -> tuple[str, str]:
+    """A prompt that opens a conversation, and the opening an index of version 1 kept for it: one line, or what it is
+    called and then how it opens, where the two differ."""
+
+    def words(gaps: str) -> tuple[str, str, str]:
+        """Some words as written, with ``gaps`` between them, then the same on one line, then as they are said."""
+        some = draw(st.lists(st.sampled_from(_WRITTEN), min_size=1, max_size=8))
+        first, *rest = [written for written, _ in some]
+        text = first + "".join(draw(st.sampled_from(gaps)) + word for word in rest)
+        return text, " ".join([first, *rest]), " ".join(said for _, said in some)
+
+    kind = draw(st.sampled_from(["words", "heading", "json", "summary"]))
+    text, line, said = words(" \n\t\x85\u2028" if kind == "words" else " \t")
+    if kind == "json":
+        return json.dumps({"id": 7, "title": text}), cut_line(line, 160)
+    if kind == "summary":
+        return f'<teammate-message teammate_id="lead" summary="{text}"> You are', cut_line(line, 240)
+    if kind == "heading":
+        body, below, _ = words(" \n")
+        text, line = f"## {text}\n\n{body}", f"## {line} {below}"
+    return text, cut_line(line, 240) if said == line else f"{cut_line(said, 160)}\n{cut_line(line, 240)}"
+
+
+_GIVEN = st.sampled_from(["", " \n", "Mend\n  the lock ", "word " * 50, "x" * 200, 7])
+
+
+@given(
+    opener=st.none() | _openers(),
+    quiet=st.lists(st.sampled_from(["/clear", "</image>", "<system-reminder>x</system-reminder>"]), max_size=3),
+    script=st.booleans(),
+    given_=st.fixed_dictionaries(
+        {},
+        optional={
+            "custom_title": _GIVEN,
+            "title": _GIVEN,
+            "agent_description": _GIVEN.filter(lambda task: isinstance(task, str)),
+        },
+    ),
+)
+@settings(max_examples=300, deadline=None)
+def test_the_title_kept_is_the_one_an_index_of_version_1_worked_out_when_asked(
+    opener: tuple[str, str] | None, quiet: list[str], script: bool, given_: dict[str, Any]
+) -> None:
+    """Version 1 kept ``title\\nopening`` in one column. A reader split it, and called the conversation by the name a
+    person gave it, else the harness's, else the task as kept, else the line above the opening."""
+    text, kept = opener or ("", "")
+    blocks = [ContentBlock("text", {"text": q}) for q in quiet]
+    if opener:
+        blocks.append(
+            ContentBlock("meta_text", {"meta_text": text}) if script else ContentBlock("text", {"text": text})
+        )
+    conv = Conversation(
+        external_id="claude_code::t",
+        harness=HarnessInfo("claude_code", "anthropic"),
+        started_at="",
+        prompts=[Prompt(timestamp="", content=blocks)],
+        attributes=given_,
+    )
+    cat = fold_conversation(conv, harness="claude_code", harness_source="anthropic", pricing=PricingTable([])).catalog
+
+    custom, harness = (v if isinstance(v := given_.get(key), str) else "" for key in ("custom_title", "title"))
+    task = cut_line(" ".join(given_.get("agent_description", "").split()), 160)
+    names = [" ".join(name.split()) for name in (custom, harness, task, kept.split("\n")[0])]
+    assert cat["title"] == cut_line(next(filter(None, names), ""), 160)
+    assert cat["opening"] == kept.split("\n")[-1]
+    assert len(cat["title"]) <= 160 and len(cat["title"].splitlines()) == bool(cat["title"])
 
 
 _NAMES = st.sampled_from(["", "main", "claude-opus-5-5", 'a "b"', "編集"])
@@ -1872,7 +1938,7 @@ def test_fold_catalog_describes_the_conversation(case: tuple[Conversation, dict[
         assert folded == fold_conversation(conv, **{**kw, "git_remote": None})
 
     texts = [extract_text(b.content) for p in conv.prompts for b in p.content if b.block_type == "text"]
-    assert cat["opening"] == opening_of(t for t in texts if t.strip())
+    assert cat["opening"] == opening_of(t for t in texts if t.strip()).line
     desc = " ".join((conv.attributes.get("agent_description") or "").split())
     assert (cat["agent_type"], cat["agent_description"]) == (
         conv.attributes.get("subagent_type"),
@@ -2257,6 +2323,11 @@ def test_person_opening_strips_harness_wrapping(plain: str, args: str, tag: str,
     assert person_opening(plain) == said(plain)
     out = person_opening(f"<{tag}>{junk}</{tag}>{plain}<IMAGE src='a.png'></image>")
     assert out == said(plain) and out == " ".join(out.split())
+    # A closing image tag is the harness's after an opening one, whatever stands between, and where its line has nothing
+    # else on it. Among words, with none opened before it, it is what somebody said.
+    for text in (f"<image name=[Image #1]>{plain}</image>", f"</image>\n{plain}", f"{plain}\n </IMAGE> </image>\t"):
+        assert person_opening(text) == said(plain)
+    assert person_opening(f"Why </image> {plain}") == " ".join(["Why", "</image>", *plain.split()])
     assert person_opening(f"{plain}<{tag.upper()} id='1'>{junk}") == said(plain)  # an unclosed block runs to the end
     assert person_opening(_CAVEAT + plain) == said(plain)
     assert person_opening(f"[Workflow harness — v1] {junk} Task text follows: {plain}") == said(plain)
@@ -2564,7 +2635,7 @@ def test_source_fingerprint_is_order_independent_and_sensitive(
 
 def test_stamp_wire_examples() -> None:
     """Pin stamp wire constants, canonical separators, pricing None-vs-tuple order, and watermark span sort."""
-    assert FOLD_VERSION == 4
+    assert FOLD_VERSION == 5
     assert canonical_json({"b": 1, "a": 2}) == '{"a":2,"b":1}'
 
     pe_none = PriceEntry("m", "p", 1.0, None, None, None, "test", "2026-01-01")
