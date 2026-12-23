@@ -975,6 +975,30 @@ shape AtlasView
   names: number
   claim: AtlasClaim
 
+// Time on the atlas (lib/atlas/time.ts): the days there are, the span on the strip (`to` before `from`: none) and the
+// filter that says it, `said` in words with how many it keeps. `standing` is that filter where it stands in the sift,
+// '' when it is a draft or none, and `time` its place there. `whole`: it is all the days there are, which no filter
+// need say. `playFrom`, `playTo`: the span Play sets out with, and whether it `fills` from there. `grip` is what a press where the pointer is takes hold of, `tap` the filter a press that drags nothing
+// writes. `done`: Play has come to the last day.
+shape AtlasTime
+  ready: bool
+  first: number
+  last: number
+  from: number
+  to: number
+  token: string
+  said: string
+  count: number
+  standing: string
+  time: number
+  whole: bool
+  grip: string
+  tap: string
+  done: bool
+  playFrom: number
+  playTo: number
+  fills: bool
+
 shape AtlasProbe
   seq: number
   status: string

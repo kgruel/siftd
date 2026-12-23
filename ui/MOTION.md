@@ -335,7 +335,7 @@ layer key travels 70 `out` and stays latched while its layer is shown.
 
 ### 11. The atlas
 
-Two canvases redrawn on every frame the view moves; the names are DOM (`lib/atlas/view.ts`,
+Two canvases redrawn on every frame the view moves, and a third for a span of days that moves; the names are DOM (`lib/atlas/view.ts`,
 `lib/atlas/draw.ts`, `atlas.contract`).
 
 | Element | Duration | Motion |
@@ -345,6 +345,8 @@ Two canvases redrawn on every frame the view moves; the names are DOM (`lib/atla
 | The contours and the names that print | 0, 180 after the view rests | cut again once for the settled view; while the hand moves, the last cut is drawn |
 | A sift, a draft, an area standing | 0 | the dots' ink changes in that frame; no name moves |
 | The loupe's ring, threads and card | 0 | not drawn while a glide runs; then the shared card, which never slides |
+| A span of days in the hand | 0 | 1 to 1: its dots are lit in that frame. The figures, the places and the box follow about every 320 ms, and at once when it is let go |
+| `PLAY` | 16,000 for all the days there are (`PLAY_MS`), linear | the span goes on to the last day, or fills from the first. What came in the last 7 days is drawn 0.9 px larger (`FRESH`); behind a span that goes along, the 21 days it has left fade (`FADE`). With reduced motion it steps every 700 ms, with neither |
 | An area being drawn | 0 | the pyrite line follows the pointer, a vertex each 4 px |
 | A place with attention (its row in the list, its card, a printed name pointed at) | 0 | its card over the legend, its dots ringed in pyrite, its name placed ahead of the others: all of it a cut, on and off. Escape lets it go before it leaves the page |
 
