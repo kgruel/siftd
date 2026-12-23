@@ -563,6 +563,8 @@ shape Transcript
   quiet: number
   quietSaid: string
   layers: Layer[]
+  // The turns a call failed in, laid or not.
+  fails: number[]
   total: number
   // The core: every turn of the conversation, a bed each (or `perBed` to a bed).
   beds: Bed[]

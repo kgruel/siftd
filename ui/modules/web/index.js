@@ -2,7 +2,8 @@
 //
 // 1. Mark the words a search found, inside rendered Markdown, code and links alike. `reader-flow` carries
 //    `hatch="words"`: `data-words` is the words (JSON), `data-seek` names the match to go to (a new value goes
-//    there; `turn-19` goes to that turn, which an address named), and what matched below it carries `data-moment`, `on` or, for the one you are at, `now`. The marks
+//    there; `turn-19` goes to that turn, `end-19` to the end, 19 being the last, and `fail-19` to the first failed call from
+//    turn 19 on, unless one is on the screen), and what matched below it carries `data-moment`, `on` or, for the one you are at, `now`. The marks
 //    are CSS highlights: they paint over the text and change no node, so a code block stays a code block, a link
 //    stays a link, and nothing is laid out again. A conversation come back to is stood where it was left:
 //    `data-place` is what was at the top of its room, how far below that it began, the same of its papers in
@@ -82,7 +83,7 @@ let reader = null;
 let seat = null;
 
 function begin(root) {
-  const state = { root, words: [], said: '', seek: '', turn: '', asked: '', place: '', left: null, until: 0, due: 0, rest: null };
+  const state = { root, words: [], said: '', seek: '', turn: '', goal: '', asked: '', place: '', left: null, until: 0, due: 0, rest: null };
   const paint = () => {
     state.due = 0;
     if (typeof Highlight !== 'function') return;
@@ -118,13 +119,21 @@ function begin(root) {
     if (at && root.contains(at)) root.parentElement.scrollTop += at.getBoundingClientRect().top - root.parentElement.getBoundingClientRect().top - Number(off);
     return true;
   };
+  // The failed call a key goes to: none when one is on the screen as they are let through, and then nothing moves.
+  const failed = () => {
+    const calls = [...root.querySelectorAll('[data-fail="on"]')], view = root.parentElement.getBoundingClientRect();
+    if (calls.some((e) => { const box = e.getBoundingClientRect(); return box.top >= view.top && box.top + 26 <= view.bottom; })) { state.until = 0; return null; }
+    return calls.find((e) => Number(e.closest('[id^="turn-"]')?.id.slice(5)) >= Number(state.turn.slice(5))) ?? null;
+  };
   // The turn at the top of the reader; when its match lies further down than the window, the match a third down.
   const settle = (range) => {
-    const moment = state.turn ? document.getElementById(state.turn) : root.querySelector('[data-moment="now"]');
+    if (state.goal === 'end' || state.goal === 'fail') range = undefined;
+    const moment = state.goal === 'end' ? document.getElementById(state.turn) : state.goal === 'fail' ? state.left?.dataset.fail === 'on' && state.left.isConnected ? state.left : failed() : state.turn ? document.getElementById(state.turn) : root.querySelector('[data-moment="now"]');
     const turn = moment?.closest('[id^="turn-"]');
     const scroller = root.parentElement;
     if (!turn || !scroller) return;
     if (moment !== state.left) { state.left = moment; state.until = Math.min(state.until, performance.now() + HOLD); }
+    if (state.goal === 'end') { scroller.scrollTop = scroller.scrollHeight; return; }
     if (range) uncover(range);
     const view = scroller.getBoundingClientRect();
     const mark = (range ?? moment).getBoundingClientRect(), top = turn.getBoundingClientRect().top;
@@ -137,7 +146,10 @@ function begin(root) {
     state.rest?.();
     state.rest = null;
     const scroller = root.parentElement;
-    if (!seat || !scroller || state.until > performance.now()) return;
+    const held = state.until - performance.now();
+    // Where the end or a failed call was gone to, which turn that is is asked once its place is no longer held.
+    if (held > 0 && state.goal) state.rest = exact.hatches.after(held + REST, look);
+    if (!seat || !scroller || held > 0) return;
     const view = scroller.getBoundingClientRect(), line = view.top + (parseFloat(getComputedStyle(scroller).scrollPaddingTop) || 0) + LINE;
     const turns = [...root.children].filter((e) => /^turn-\d+$/.test(e.id));
     // The last of them that begins at or above `y`; -1 for none.
@@ -154,7 +166,11 @@ function begin(root) {
   const over = (e) => { if (e.target === root.parentElement) wait(); };
   const ended = 'onscrollend' in window ? 'scrollend' : 'scroll';
   window.addEventListener(ended, over, { capture: true, passive: true });
+  // What scrolls, that the focus is in: a call's output, the side list, else the reader itself.
+  const boxOf = (e) => { for (; e && e !== document.body; e = e.parentElement) if (e.scrollHeight > e.clientHeight + 1 && /auto|scroll/.test(getComputedStyle(e).overflowY)) return e; return null; };
   const let_go = (e) => {
+    // End and Home go to the conversation's, and in a box of its own to that box's: then the App never hears of the key.
+    if ((e.key === 'End' || e.key === 'Home') && ![null, root.parentElement].includes(boxOf(e.target))) e.stopImmediatePropagation();
     state.until = 0;
     // A key or a press goes on from where the scroll before it ended.
     if (state.rest && (e.type === 'keydown' || e.type === 'pointerdown')) look();
@@ -172,7 +188,11 @@ function begin(root) {
         state.seek = data.seek;
         // The match left is still the one marked until the next one's turn is here.
         state.left = root.querySelector('[data-moment="now"]');
-        state.turn = /^turn-\d+$/.test(data.seek) ? data.seek : '';
+        // A key's has a number after it, so the same place can be gone to twice.
+        const goal = data.seek.match(/^(turn|end|fail)-(\d+)(?: \d+)?$/);
+        state.goal = goal && goal[1] !== 'turn' ? goal[1] : '';
+        state.turn = goal ? `turn-${goal[2]}` : '';
+        if (state.goal === 'fail') state.left = null;
         if (data.seek) state.until = performance.now() + AWAIT;
         state.place = '';
       }

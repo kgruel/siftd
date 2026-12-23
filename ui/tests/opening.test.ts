@@ -80,6 +80,11 @@ group('the person\'s words are left alone', () => {
     expect(cleanOpening(text)).toBe(text);
   });
 
+  test('a teammate\'s words stay in a passage, and its tag does not, cut or whole', () => {
+    expect(cleanOpening('<teammate-message teammate_id="ada" summary="s">The lamp is lit.</teammate-message>')).toBe('The lamp is lit.');
+    expect(cleanOpening('<teammate-message teammate_id="ada">The lamp is')).toBe('The lamp is');
+  });
+
   test('whitespace collapses', () => {
     expect(cleanOpening('  two\n\nlines \t here ')).toBe('two lines here');
     expect(cleanOpening('')).toBe('');
@@ -104,6 +109,11 @@ group('a whole prompt, told apart', () => {
     ['a shell command and its two streams', '<bash-input>ls -la</bash-input> <bash-stdout>total 0</bash-stdout><bash-stderr>oh</bash-stderr>', '!ls -la', ['total 0', 'oh']],
     ['the caveat before the person', `${CAVEAT}\nRename the module.\n\nThen test it.`, 'Rename the module.\n\nThen test it.', [CAVEAT]],
     ['a reminder after the person', 'Fix it.\n  - all of it\n<system-reminder>Be brief.</system-reminder> <system-reminder>Be kind.</system-reminder>', 'Fix it.\n  - all of it', ['Be brief.', 'Be kind.']],
+    ['a teammate\'s message and its signal, then the person', '<teammate-message teammate_id="ada" color="blue" summary="The lamp is lit">\nIt burns <b>well</b>.\n</teammate-message>\n\n<teammate-message teammate_id="lin">\n{"type":"idle"}\n</teammate-message>\nGood.', 'Good.', ['ada: The lamp is lit\nIt burns <b>well</b>.', 'lin\n{"type":"idle"}']],
+    ['a skill\'s whole text, with the words a model called it with', 'Base directory for this skill: /home/ada/skills/sift\n\n# Sift\n\nShake it.\n\nARGUMENTS: gold', '', ['Base directory for this skill: /home/ada/skills/sift\n\n# Sift\n\nShake it.\n\nARGUMENTS: gold']],
+    ['a skill in a tag, and what was typed after it', '<skill name="sift" location="/s">\nShake it.\n</skill>\nThe black sand too.', 'The black sand too.', ['Shake it.']],
+    ['what Codex says first', '# AGENTS.md instructions for /home/ada\n\n<INSTRUCTIONS>\nBe kind.\n</INSTRUCTIONS>\n<environment_context>\n  <cwd>/home/ada</cwd>\n</environment_context>\nLight the lamp.', 'Light the lamp.', ['# AGENTS.md instructions for /home/ada\n\n<INSTRUCTIONS>\nBe kind.\n</INSTRUCTIONS>', '  <cwd>/home/ada</cwd>']],
+    ['a turn cut short', '[Request interrupted by user for tool use]', '', ['[Request interrupted by user for tool use]']],
     ['a relayed request', `${WORKFLOW_REQUEST}\n  Make the list scroll faster.`, 'Make the list scroll faster.', [WORKFLOW_REQUEST]],
   ])('%s', (_, text, typed, harness) => { expect(spokenIn(text)).toEqual({ typed, harness }); });
 
@@ -114,5 +124,7 @@ group('a whole prompt, told apart', () => {
     '<command-name>/clear with no end',
     '  An indented one.\n',
     'Compare a < b.',
+    'Why does it say Base directory for this skill: twice?',
+    'What is a <teammate-message teammate_id="ada">hello</teammate-message> for?',
   ])('a person may write about the tags: %s', (text) => { expect(spokenIn(text)).toEqual({ typed: text, harness: [] }); });
 });

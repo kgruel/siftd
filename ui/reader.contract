@@ -472,7 +472,7 @@ component Reader
                               if e.matches > 0
                                 text `${grouped(e.matches)} ${e.matches == 1 ? "match" : "matches"} inside` class=Stamp color="kept.ink" flex="none" testId=`fold-match-${e.key}`
                           if e.kind == "call"
-                            column gap=0 data-moment=e.moment margin=(afterCall(t.events, j) ? "-14px 0 0" : "0")
+                            column gap=0 data-moment=e.moment data-fail=(e.failed > 0 ? "on" : "off") margin=(afterCall(t.events, j) ? "-14px 0 0" : "0")
                               button press=openCall(e.callId) appearance="none" cursor=(e.callId == "" ? "default" : "pointer") disabled=(e.callId == "") display="flex" gap=10 align-items="center" box-sizing="border-box" min-height=26
                                 padding="4px 10px 4px 10px" text-align="left" testId=`call-${e.key}` aria-expanded=(callOpen == e.callId and e.callId != "")
                                 border="1px solid var(--line)" border-top-width=(afterCall(t.events, j) ? 0 : 1)

@@ -130,14 +130,14 @@ shape Place
   off: number
   // How far down its papers were, in their own box; "-" with none open.
   sheet: string
-  // The folded lines opened by themselves (`isLine`).
-  lines: string
-fn noPlace(): Place = Place(id="", from=0, to=0, turn=0, match="", call="", shut="", foot=false, top="", off=0, sheet="-", lines="")
+  // What passed in it: its layers, and the folded lines opened by themselves.
+  show: string
+fn noPlace(): Place = Place(id="", from=0, to=0, turn=0, match="", call="", shut="", foot=false, top="", off=0, sheet="-", show="")
 
 // What passes, by one folded line's key (`t3-5`) and not a layer's.
 fn isLine(key: string): bool = key.startsWith("t") and key.includes("-")
-// The layers let through, with these lines and no others.
-fn withLines(show: string, lines: string): string = show.split(",").filter(k => k != "" and not isLine(k)).concat(lines == "" ? [] : lines.split(",")).join(",")
+// The layers let through, and none of the lines.
+fn layersOf(show: string): string = show.split(",").filter(k => k != "" and not isLine(k)).join(",")
 
 // An address's query with the place in it: the turn, counted from 1 as the page counts them.
 fn withPlace(query: string, place: string): string =
@@ -228,6 +228,8 @@ component App
   // The match you stepped to (a match's key): "" where the sift opened it, "-" at none.
   state matchSet = ""
   state seeks = 0
+  // Where a key goes that goes further than what is laid (`goTo`); '' for none.
+  state goal = ""
   state callSet = ""
   // The matched call you closed: it opens by itself, once.
   state callShut = ""
@@ -331,7 +333,8 @@ component App
   derive readFrom = windowed ? min(turnsFrom, turnAt) : byAddress ? max(0, turnNow - 1) : landed ? min(matchTurn - 1, turnAt) : 0
   derive readTo = windowed ? min(turnsShown, max(turnsTo, turnAt + 3)) : turnsHeld
   // Where the page module holds the page while the text is being set (modules/web): the match, or the address's turn.
-  derive seekAt = script.id != openId ? "" : script.matchAt >= 0 ? `${openId} ${matchSet} ${seeks}` : byAddress and turnNow > 0 ? `turn-${turnNow}` : ""
+  // Or, for a key that goes further than what is laid, what it goes to: the end, the start, a failed call.
+  derive seekAt = script.id != openId ? "" : goal != "" ? goal : script.matchAt >= 0 ? `${openId} ${matchSet} ${seeks}` : byAddress and turnNow > 0 ? `turn-${turnNow}` : ""
   // What the address should say: nothing while the reader is where the sift opened it, or at a running one's foot, where
   // it opens again by itself.
   derive place = turnSet < 0 ? placeWord : footFor == openId and runs ? "" : `${turnNow + 1}`
@@ -854,7 +857,7 @@ component App
       let head = frame("reader-scroll").y
       let top = match range(min(readTo, script.turns.length)).slice(readFrom).filter(i => frame(`turn-${i}`).y <= head + 19).at(-1) { case some(i) => `turn-${i}`, case none => "reader-flow" }
       let sheet = papers != "" and papered and not tucked ? `${round(frame("papers-open").y - frame("papers-box").y)}` : "-"
-      places = places.filter(p => p.id != openId).slice(-11).concat([Place(id=openId, from=readFrom, to=readTo, turn=turnSet, match=matchSet, call=callSet, shut=callShut, foot=(footFor == openId), top=top, off=round(frame(top).y - head), sheet=sheet, lines=show.split(",").filter(k => isLine(k)).join(","))])
+      places = places.filter(p => p.id != openId).slice(-11).concat([Place(id=openId, from=readFrom, to=readTo, turn=turnSet, match=matchSet, call=callSet, shut=callShut, foot=(footFor == openId), top=top, off=round(frame(top).y - head), sheet=sheet, show=show)])
     match was
       case some(p)
         returnTo(p)
@@ -863,6 +866,7 @@ component App
         layAhead(id)
     nav = holds(nav, id) ? replace(onto(nav, id), url) : go(nav, url)
   action returnTo(p: Place)
+    goal = ""
     placed = p.foot ? noPlace() : p
     placings = placings + 1
     footFor = ""
@@ -876,7 +880,8 @@ component App
     matchSet = p.match
     callSet = p.call
     callShut = p.shut
-    show = withLines(show, p.lines)
+    // Its layers too: what a layer lays is height, and the place is one of pixels.
+    show = p.show
     if p.foot
       layFootOf(p.id, lane.marks.split(" ").includes(p.id), p.turn + 1)
   // Leaving the pan keeps how far its list was scrolled; closing a conversation goes back there,
@@ -909,8 +914,9 @@ component App
   // A conversation opens where the sift's words are, else at its first turn.
   action openAfresh
     placed = noPlace()
+    goal = ""
     // The layers are the reader's; a line opened by itself was the last conversation's.
-    show = withLines(show, "")
+    show = layersOf(show)
     turnsShown = 6
     turnSet = -1
     xrayPending = -1
@@ -960,9 +966,28 @@ component App
       if byAddress
         windowTo(readFrom, readTo)
     turnSet = i
+  // To the end of the conversation or its start, whatever of it is laid. A running one's end is its foot.
+  action toEnd
+    if script.id == openId and script.total > 0
+      if lane.open.id == openId
+        toFoot()
+      else
+        goToTurn(script.total - 1)
+        if readTo < script.total
+          windowTo(max(0, script.total - 3), script.total)
+        goTo(`end-${script.total - 1}`)
+  action toStart
+    if script.id == openId and script.total > 0
+      goToTurn(0)
+      turnSet = script.quiet
+      goTo("turn-0")
+  action goTo(where: string)
+    seeks = seeks + 1
+    goal = `${where} ${seeks}`
   action goToMatch(key: string)
     match script.matches.filter(m => m.key == key).at(0)
       case some(m)
+        goal = ""
         // What is laid is kept, so the turn stepped from is still there while the next one's is fetched.
         windowTo(readFrom, readTo)
         seeks = seeks + 1
@@ -1090,6 +1115,18 @@ component App
     show = (on.includes(key) ? on.filter(k => k != key) : on.concat([key])).join(",")
     if on.includes(key) or not isLine(key)
       callSet = ""
+    if key == "failed" and not on.includes(key)
+      toFailed()
+  // What failed is let through to be seen: the page goes to the first of it from here on, else to the first of all,
+  // when none is on the screen (`fail`, modules/web/index.js).
+  action toFailed
+    match script.fails.filter(i => i >= turnNow).concat(script.fails).at(0)
+      case some(i)
+        if i < readFrom or i >= readTo
+          goToTurn(i)
+        goTo(`fail-${i}`)
+      case none
+        goal = ""
   action words
     show = ""
     callSet = ""
@@ -1428,6 +1465,13 @@ component App
           stepTurn(turnAt + 1)
         if k == "k"
           stepTurn(turnAt - 1)
+        // One pressed in a box of its own (a call's output, the side list) is that box's: the page module keeps it.
+        if k == "End" and alone
+          preventDefault()
+          toEnd()
+        if k == "Home" and alone
+          preventDefault()
+          toStart()
         if k == "ArrowDown"
           preventDefault()
           step(sieve.nextId)

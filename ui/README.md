@@ -1183,8 +1183,7 @@ builds another artefact (`target/web-dist`), whose size does not compare.
 - **A typed `in:siftd` keeps more than the column called `siftd` counts**, where another name or
   path has that in it. `in:=siftd` is the column's.
 - **A continued session's summary reads as the person's words**, because Claude Code writes it
-  as a prompt without a tag of its own. So does Codex's `AGENTS.md` preamble. Nerd Font glyphs
-  print as empty boxes.
+  as a prompt without a tag of its own. Nerd Font glyphs print as empty boxes.
 - **A batch can be a person's.** One prompt given to three agents at once folds like a machine's.
 
 **What runs now**
@@ -1205,7 +1204,9 @@ builds another artefact (`target/web-dist`), whose size does not compare.
   message's text names it.
 - **A hidden tab learns late.** Chromium slows its timers; after five minutes hidden a change
   took 54 s to reach the title.
-- **On a browser's very first visit** the list moves down once, by the `lane`'s height.
+- **On a browser's very first visit** the list moves down once, by the running rows' height; the
+  `lane`'s head and the bar's `YOUR TURN` have their room from the start. Where siftd reads no logs
+  that room goes once, instead.
 
 **The field**
 
