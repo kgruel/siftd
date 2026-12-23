@@ -589,7 +589,9 @@ TestCaptureEraseHeadlessOracle.settings = settings(max_examples=60, stateful_ste
 # ---------------------------------------------------------------------------
 
 _SPOKES = ("laptop", "bench")
-_OPEN = "claude_code/both"  # the one session that the server called work is meant to hold
+_OPEN = (
+    "claude_code/Both"  # the one session that the server called work is meant to hold; capitals are spelled out on disk
+)
 
 
 def _crossed(value: Any) -> Any:
@@ -681,12 +683,12 @@ class ExchangeMachine(RuleBasedStateMachine):
 
     @rule(
         name=st.sampled_from(_names),
-        sid=st.sampled_from(["both", *_SPOKES]),
+        sid=st.sampled_from(["Both", *_SPOKES]),
         tag=st.sampled_from("ab"),
         state=st.sampled_from(["present", "absent"]),
     )
     def tag_session(self, name: str, sid: str, tag: str, state: Literal["present", "absent"]) -> None:
-        if name == "work" and sid != "both":
+        if name == "work" and sid != "Both":
             return  # nobody there sees another
         at = f"2026-12-22T10:{len(self.tagged) // 60:02d}:{len(self.tagged) % 60:02d}Z"
         args = {"target": f"session:claude_code/{sid}", "tag": tag, "state": state, "by": name, "at": at}
@@ -701,11 +703,8 @@ class ExchangeMachine(RuleBasedStateMachine):
 
     def _exchange(self, name: str, server: str, last: int = 0, *, answered: bool = True) -> None:
         there = cast(Store, _Unreliable(self.stores[server], last, answered=answered))
-        places = self.indexed[name]
-        chosen = Chosen(
-            logs={at for at in places if at[1] == _OPEN},
-            captured={f"session:{source}": (device, source) for device, source in sorted(places)},
-        )
+        chosen = {at for at in self.indexed[name] if at[1] == _OPEN}
+        chosen = Chosen(logs=chosen, refs={f"session:{source}" for _, source in chosen})
         assert not push(self.stores[name], there, chosen if server == "work" else None).left_out
         assert not pull(self.stores[name], there).left_out
 

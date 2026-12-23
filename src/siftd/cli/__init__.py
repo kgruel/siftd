@@ -336,7 +336,7 @@ def _run_serve(ns: argparse.Namespace, ctx: CallContext, *, stderr: TextIO) -> i
             ui_dir=Path(str(ui_raw)).expanduser() if ui_raw else None,
             config_path=ctx.config_path,
             live=LiveDesk() if live else None,
-            refresher=Refresher(_index_update(ctx), at_start=bool(auth_cfg)),
+            refresher=Refresher(_index_update(ctx), at_start=True),
         )
     except ValueError as exc:
         _err(f"invalid serve configuration: {exc}", stderr=stderr)

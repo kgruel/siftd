@@ -2,7 +2,7 @@
 
 Reading sessions into the index keeps a processor busy, for minutes after somebody's first push, and in this process
 every other request would wait. Several pushes at once are taken together. One that comes while an update runs is
-taken by the next; what an update misses for any reason, the next one finds.
+taken by the next. An update that fails, because the index is busy say, is tried again after a while.
 """
 
 from __future__ import annotations
@@ -15,15 +15,24 @@ from typing import Any
 
 _log = logging.getLogger("siftd.serve")
 
+_AGAIN = (5.0, 900.0)  # seconds until a failed update is tried again: at first, and at most, doubling each time
+_TO_STOP = 10.0  # seconds an update has to stop in when the server does
+
 
 class Refresher:
     """Runs ``command`` once pushes have been quiet for ``quiet`` seconds, or have gone on for ``patience``; and
-    ``at_start``, for what came in while the server was down."""
+    ``at_start``, for what came in before."""
 
     def __init__(
-        self, command: Sequence[str], *, at_start: bool = False, quiet: float = 3.0, patience: float = 60.0
+        self,
+        command: Sequence[str],
+        *,
+        at_start: bool = False,
+        quiet: float = 3.0,
+        patience: float = 60.0,
+        again: tuple[float, float] = _AGAIN,
     ) -> None:
-        self._command, self._quiet, self._patience = tuple(command), quiet, patience
+        self._command, self._quiet, self._patience, self._again = tuple(command), quiet, patience, again
         self._pushed, self._hurry = asyncio.Event(), asyncio.Event()
         self._waiting: list[asyncio.Future[bool]] = []
         if at_start:
@@ -57,8 +66,11 @@ class Refresher:
                 done.cancel()
 
     async def _run(self) -> None:
+        soonest, latest = self._again
+        wait: float | None = None  # until the next try, after one that failed
         while True:
-            await self._pushed.wait()
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(self._pushed.wait(), wait)
             await self._until_quiet()
             waiting, self._waiting = self._waiting, []
             went_well = False
@@ -68,6 +80,7 @@ class Refresher:
                 for done in waiting:
                     if not done.done():
                         done.set_result(went_well)
+            wait = None if went_well else min(2 * wait if wait else soonest, latest)
 
     async def _until_quiet(self) -> None:
         with contextlib.suppress(TimeoutError):
@@ -98,8 +111,11 @@ class Refresher:
         try:
             _, said = await process.communicate()
         except asyncio.CancelledError:
-            with contextlib.suppress(ProcessLookupError):
-                process.terminate()
-            await process.wait()
+            for stop in (process.terminate, process.kill):
+                with contextlib.suppress(ProcessLookupError):
+                    stop()
+                with contextlib.suppress(TimeoutError):
+                    await asyncio.wait_for(process.wait(), _TO_STOP)
+                    break
             raise
         return process.returncode or 0, said.decode("utf-8", "replace")

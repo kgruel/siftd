@@ -45,6 +45,7 @@ from siftd.index._query_stats import (
 )
 from siftd.index._rules import ASIDE_TAGS, parse_date_bound
 from siftd.index.changes import decode_source_entry, inc_state_key, parse_inc_state, split_source_key
+from siftd.index.fingerprints import scan_vault_fingerprints
 from siftd.index.schema import INDEX_SCHEMA_VERSION, read_schema_version
 from siftd.index.workspaces import project_names
 from siftd.paths import pricing_override_file
@@ -789,6 +790,9 @@ def projects_of(index_path: Path, folders: Iterable[str]) -> dict[str, dict[str,
     return {folder: places[path] for folder, path in asked.items()}
 
 
+_UNNOTED = "the index does not say where its conversations came from; run 'siftd ingest'"
+
+
 @dataclass(frozen=True)
 class Logged:
     """A conversation, and what is kept of it where."""
@@ -822,7 +826,7 @@ def logs_of_conversation(index_path: Path, ref_or_id: str) -> list[Logged] | Non
             family |= {str(row["id"]): row for row in rows if str(row["id"]) in level}
         record = conn.execute("SELECT value FROM index_meta WHERE key = ?", (inc_state_key(first["owner"]),)).fetchone()
         if (state := parse_inc_state(str(record[0]) if record else None)) is None:
-            raise IndexUnavailableError("the index does not say where its conversations came from; run 'siftd ingest'")
+            raise IndexUnavailableError(_UNNOTED)
         logs: dict[str, list[tuple[str, str]]] = {}
         holds: dict[tuple[str, str], tuple[str, ...]] = {}
         for key, entry in state["sources"].items():
@@ -854,19 +858,51 @@ def logs_of_conversation(index_path: Path, ref_or_id: str) -> list[Logged] | Non
         ]
 
 
-def captures_of(index_path: Path) -> list[dict[str, Any]]:
-    """Every captured session of this machine's own index: the reference tags name it by, where its log is kept (the
-    device and the source in the vault), and its project, folder and git remote where it has them."""
+@dataclass(frozen=True)
+class CapturedLog:
+    """What the index knows of one log that this machine captured."""
+
+    source: str
+    refs: tuple[str, ...]  # the conversations in it that something is said in
+    current: bool  # whether that is what the vault holds of the log now
+
+
+@dataclass(frozen=True)
+class Placed:
+    """The project of a conversation of this machine's own index, and the folder and git remote it goes by."""
+
+    project: str | None
+    folder: str | None
+    remote: str | None
+
+
+def captured_logs(index_path: Path, vault_dir: Path, device: str) -> tuple[list[CapturedLog], dict[str, Placed]]:
+    """The logs that ``device``, this machine, holds in its vault, and where each conversation of the index is placed,
+    by the reference that tags name it by. A log that is erased altogether is left out.
+
+    IndexUnavailableError when the index could not note where its conversations came from: the next ingest does.
+    """
     with ro_connection(index_path) as conn:
-        return [
-            dict(row)
+        record = conn.execute("SELECT value FROM index_meta WHERE key = ?", (inc_state_key(None),)).fetchone()
+        placed = {
+            str(row["canonical_ref"]): Placed(row["name"], row["path"], row["git_remote"])
             for row in conn.execute(
-                "SELECT s.canonical_ref AS ref, s.source_device AS device, s.source_ref AS source, w.name AS project, "
-                "w.path AS folder, w.git_remote AS remote "
-                "FROM sessions s LEFT JOIN workspaces w ON w.id = s.workspace_id "
-                "WHERE s.owner IS NULL AND s.source_kind = 'vault' ORDER BY s.id"
+                "SELECT s.canonical_ref, w.name, w.path, w.git_remote FROM sessions s "
+                "LEFT JOIN workspaces w ON w.id = s.workspace_id WHERE s.owner IS NULL"
             )
-        ]
+        }
+    if (state := parse_inc_state(str(record[0]) if record else None)) is None:
+        raise IndexUnavailableError(_UNNOTED)
+    logs = []
+    for key, now in scan_vault_fingerprints(vault_dir)[2].items():
+        at, source = split_source_key(key)
+        if at != device:
+            continue
+        entry = decode_source_entry(source, state["sources"][key]) if key in state["sources"] else None
+        if entry is None or not entry.erased:
+            refs = tuple(ref for ref in entry.refs if ref not in state["unsaid"]) if entry is not None else ()
+            logs.append(CapturedLog(source, refs, current=entry is not None and entry.fingerprint == now))
+    return logs, placed
 
 
 def get_workspace_detail(index_path: Path, workspace_id: str) -> dict[str, Any] | None:

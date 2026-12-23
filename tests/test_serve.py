@@ -1122,7 +1122,8 @@ def test_each_person_pushes_to_and_pulls_from_their_own_store_only(tmp_path: Pat
         as_ada, as_bob = _as(client, "ada"), _as(client, "bob")
         as_ada.check()
         assert push(ada, as_ada).logs and push(bob, as_bob).logs
-        assert pushes.count == 2 and push(ada, as_ada) == push(bob, as_bob) == Moved() and pushes.count == 2
+        told = pushes.count
+        assert told and push(ada, as_ada) == push(bob, as_bob) == Moved() and pushes.count == told
         for who, side, store in (("ada", as_ada, ada), ("bob", as_bob, bob)):
             kept = Store(*account_dirs(tmp_path / "hub" / "accounts", who), "hub")
             assert _read(kept) == _read(store) and side.held("laptop") == kept.held("laptop") == store.held("laptop")

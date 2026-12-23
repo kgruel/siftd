@@ -69,7 +69,7 @@ def _exchange(ns: argparse.Namespace, ctx: CallContext, *, stdout: TextIO, stder
                 done: Pushed | Pulled = push_to(ctx, remote, side, dry_run=ns.dry_run)
             else:
                 done = pull_from(ctx, remote, side)
-        if isinstance(done, Pulled) and done.size:
+        if isinstance(done, Pulled):  # also with nothing new: the index may have missed what an earlier pull brought
             notes = tuple(remainder.note for remainder in update_index_of(ctx))
     except (RemoteError, ExchangeError, IndexUnavailableError, IndexBusyError, OSError) as exc:
         stderr.write(f"error: {exc}\n")
@@ -93,8 +93,13 @@ def _warnings(done: Pushed | Pulled, choice: Choice | None) -> list[str]:
         said.append(f"no project here is called {' or '.join(map(repr, choice.unknown))}")
     if choice and choice.held_back:
         said.append(
-            f"{choice.held_back:,} log{'' if choice.held_back == 1 else 's'} not sent, as siftd does not know the "
-            "project: `siftd ingest` reads new ones, and some have nothing in them"
+            f"{choice.held_back:,} log{'' if choice.held_back == 1 else 's'} not sent, as the index does not say of "
+            "which project all of it is: `siftd ingest` reads what is new"
+        )
+    if choice and choice.mixed:
+        said.append(
+            f"{choice.mixed:,} log{'' if choice.mixed == 1 else 's'} not sent, with sessions of these projects and "
+            "room for those of others: OpenCode keeps all of a person's in one file, and siftd sends a file whole"
         )
     return said
 
@@ -112,7 +117,7 @@ def _as_json(done: Pushed | Pulled, choice: Choice | None) -> dict[str, object]:
         out["erased"] = [asdict(log) for log in done.erased]
     if choice:
         out["projects"] = [asdict(project) for project in choice.projects]
-        out["unknown_projects"], out["held_back"] = choice.unknown, choice.held_back
+        out["unknown_projects"], out["held_back"], out["mixed"] = choice.unknown, choice.held_back, choice.mixed
     return out
 
 

@@ -25,9 +25,10 @@ def refused(_request: Any, exc: Any) -> Response:
 
 
 async def _json(request: Request) -> Any:
+    """The body, read on another thread: a parcel is megabytes, and everybody else would wait."""
     try:
-        return json.loads(await request.body())
-    except ValueError as exc:
+        return await asyncio.to_thread(json.loads, await request.body())
+    except (ValueError, RecursionError) as exc:
         raise ExchangeError("the request is not JSON") from exc
 
 

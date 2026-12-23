@@ -46,7 +46,7 @@ def run(ns: argparse.Namespace, config_path: Path | None, *, stdout: TextIO, std
     try:
         issuer = Remote.configured(ns.remote, config_path).issuer if ns.remote else Issuer.configured(config_path)
         if ns.auth_command == "logout":
-            existed = forget(issuer.url)
+            existed = forget(issuer.key)
             said = f"Signed out of {issuer.url}" if existed else f"Not signed in to {issuer.url}"
             stdout.write((render_json({"issuer": issuer.url, "signed_out": existed}) if as_json else said) + "\n")
             return 0

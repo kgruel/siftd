@@ -51,7 +51,7 @@ class SyncDesk:
         return {"tails": []}
 
     def receive(self, account: str | None, device: str, raw: Any) -> tuple[dict[str, Any], bool]:
-        """Take a parcel in, or name the chunks that have to come first; and whether anything came in.
+        """Take a parcel in, or name the chunks that have to come first; and whether it was taken in.
 
         No machine writes a log of the server's name: what is said there the server said, whom it was signed in as
         included.

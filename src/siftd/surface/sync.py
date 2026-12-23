@@ -9,16 +9,18 @@ from __future__ import annotations
 from collections import defaultdict
 from collections.abc import Collection, Iterable, Mapping
 from dataclasses import dataclass
-from typing import Any
 
 from rawcask import normalize_device
 
-from siftd.capture.exchange import Chosen, Moved, Side, Store, offered, pull, push
+from siftd.capture.exchange import Chosen, Moved, Side, Store, offered, pull, push, source_of
 from siftd.capture.vault import classify_vault_source
-from siftd.index.query import captures_of
+from siftd.index.query import CapturedLog, Placed, captured_logs
 from siftd.surface.erase import ErasedLog, erased_logs
 from siftd.surface.ops import CallContext
 from siftd.surface.remote import EVERYTHING, Remote, RemoteError
+
+#: Harnesses that keep the sessions of every project in one file, a database.
+_EVERY_PROJECT_IN_ONE = frozenset({"opencode"})
 
 
 @dataclass(frozen=True)
@@ -38,7 +40,8 @@ class Choice:
     chosen: Chosen
     projects: tuple[Project, ...]
     unknown: tuple[str, ...]  # names that no project here goes by
-    held_back: int  # logs of this machine that hold a session of no known project
+    held_back: int  # logs that hold something the index has not read yet, or that is of no known project
+    mixed: int  # logs with sessions of these projects and of others
 
 
 @dataclass(frozen=True)
@@ -60,56 +63,52 @@ class Pulled:
     erased: tuple[ErasedLog, ...] = ()  # conversations erased on the server since the last pull, now gone here too
 
 
-def choose(
-    captures: Iterable[Mapping[str, Any]], names: Collection[str], *, device: str, logs: Collection[str]
-) -> Choice:
-    """The sessions of the projects ``names``, of what the index says this machine has captured.
+def choose(logs: Iterable[CapturedLog], placed: Mapping[str, Placed], names: Collection[str], *, device: str) -> Choice:
+    """The sessions of the projects ``names``, of the logs that ``device``, this machine, has captured.
 
-    ``logs`` are the sources ``device``, this machine, has in its vault. A log goes only if every session in it is
-    known to be of a chosen project. The index lists one copy of a session: another machine's copy of a log of this
-    one speaks for it, where the log is named by the session's own id and not by its place on a disk.
+    A log goes whole or not at all. So it goes only if the index has read all of it, and all that is said in it is of
+    a chosen project. One that keeps every project of a person never goes: what it was told to delete is still in it.
     """
-    captures = list(captures)
-    projects_in: dict[tuple[str, str], list[str | None]] = defaultdict(list)
-    in_copies: dict[str, list[str | None]] = defaultdict(list)
-    for row in captures:
-        projects_in[row["device"], row["source"]].append(row["project"])
-        in_copies[row["source"]].append(row["project"])
-    for source in logs:
-        if (device, source) not in projects_in and source in in_copies and "/path-" not in source:
-            projects_in[device, source] = in_copies[source]
+    goes: set[tuple[str, str]] = set()
+    held_back = mixed = 0
+    for log in logs:
+        projects = {placed[ref].project if ref in placed else None for ref in log.refs}
+        if log.source.partition("/")[0] in _EVERY_PROJECT_IN_ONE:
+            mixed += not projects.isdisjoint(names)
+        elif not log.current or None in projects:
+            held_back += 1
+        elif projects and projects <= set(names):
+            goes.add((device, log.source))
+        else:
+            mixed += not projects.isdisjoint(names)
 
-    of: dict[str, list[Mapping[str, Any]]] = defaultdict(list)
-    for row in captures:
-        if row["project"] in names:
-            of[row["project"]].append(row)
+    of: dict[str, list[Placed]] = defaultdict(list)
+    for place in placed.values():
+        if place.project is not None and place.project in names:
+            of[place.project].append(place)
     return Choice(
         chosen=Chosen(
-            logs=frozenset(at for at, projects in projects_in.items() if all(project in names for project in projects)),
-            captured={row["ref"]: (row["device"], row["source"]) for row in captures},
+            logs=frozenset(goes),
+            refs=frozenset(ref for ref, place in placed.items() if place.project in names),
         ),
         projects=tuple(
             Project(
                 name,
-                len(rows),
-                tuple(sorted({row["folder"] for row in rows})),
-                tuple(sorted({row["remote"] for row in rows if row["remote"]})),
+                len(places),
+                tuple(sorted({place.folder for place in places if place.folder})),
+                tuple(sorted({place.remote for place in places if place.remote})),
             )
-            for name, rows in sorted(of.items())
+            for name, places in sorted(of.items())
         ),
         unknown=tuple(name for name in names if name not in of),
-        held_back=sum(None in projects_in.get((device, source), [None]) for source in logs),
+        held_back=held_back,
+        mixed=mixed,
     )
 
 
-def _session_logs(logs: Iterable[str]) -> set[str]:
-    """The sources that are a session's own log, not a file beside one, of the ``logs`` of a device."""
-    named = (log.removeprefix("sources/").removesuffix(".jsonl") for log in logs)
-    return {source for source in named if (at := classify_vault_source(source)) and at.kind == "primary"}
-
-
 def _sessions(moved: Moved) -> int:
-    return len({(device, source) for device, log in moved.logs for source in _session_logs([log])})
+    logs = {(device, classify_vault_source(source_of(log))) for device, log in moved.logs if log.startswith("sources/")}
+    return sum(layout is not None and layout.kind == "primary" for _, layout in logs)
 
 
 def own_store(ctx: CallContext) -> Store:
@@ -127,8 +126,8 @@ def push_to(ctx: CallContext, remote: Remote, side: Side, *, dry_run: bool = Fal
         )
     ours, choice = own_store(ctx), None
     if remote.push != EVERYTHING:
-        logs = _session_logs(ours.held(ours.device))
-        choice = choose(captures_of(ctx.index_path), remote.push, device=ours.device, logs=logs)
+        logs, placed = captured_logs(ctx.index_path, ctx.vault_dir, ours.device)
+        choice = choose(logs, placed, remote.push, device=ours.device)
     chosen = choice.chosen if choice else None
     if dry_run:
         tails = [(device, tail) for device, parcel in offered(ours, side, chosen) for tail in parcel.tails]

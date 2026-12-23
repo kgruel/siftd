@@ -45,6 +45,12 @@ class Issuer:
     device_endpoint: str = ""
     token_endpoint: str = ""
     login: str = "siftd auth login"  # the command that signs in to it
+    of_client: bool = False  # keep its sign-in apart from another client's of the same issuer
+
+    @property
+    def key(self) -> str:
+        """What the sign-in is stored under: a token is for one client, and 0.17 knew one client an issuer."""
+        return f"{self.url} {self.client_id}" if self.of_client else self.url
 
     @classmethod
     def configured(cls, config_path: Path | None = None) -> Issuer:
@@ -52,7 +58,7 @@ class Issuer:
         return cls.of(table if isinstance(table, dict) else {}, "[auth]")
 
     @classmethod
-    def of(cls, auth: Mapping[str, Any], where: str, *, login: str = login) -> Issuer:
+    def of(cls, auth: Mapping[str, Any], where: str, *, login: str = login, of_client: bool = False) -> Issuer:
         """The issuer a table of config.toml names; ``where`` is what the table is called there."""
         missing = [key for key in ("issuer", "client_id") if not auth.get(key)]
         if missing:
@@ -64,6 +70,7 @@ class Issuer:
             device_endpoint=str(auth.get("device_authorization_endpoint") or ""),
             token_endpoint=str(auth.get("token_endpoint") or ""),
             login=login,
+            of_client=of_client,
         )
 
 
@@ -102,32 +109,32 @@ def _claim(token: str, name: str) -> float | None:
     return None
 
 
-def load(issuer: str) -> Credential | None:
-    """The stored sign-in for ``issuer``, or None when there is none that can be read."""
+def load(key: str) -> Credential | None:
+    """The sign-in stored under an :attr:`Issuer.key`, or None when there is none that can be read."""
     try:
-        raw = json.loads(credential_file(issuer).read_text(encoding="utf-8"))
+        raw = json.loads(credential_file(key).read_text(encoding="utf-8"))
         return Credential(**{f.name: raw[f.name] for f in fields(Credential) if f.name in raw})
     except (OSError, ValueError, TypeError):
         return None
 
 
-def forget(issuer: str) -> bool:
+def forget(key: str) -> bool:
     """Delete the stored sign-in; whether there was one."""
-    with _locked(issuer):
-        path = credential_file(issuer)
+    with _locked(key):
+        path = credential_file(key)
         existed = path.exists()
         path.unlink(missing_ok=True)
         return existed
 
 
-def _save(credential: Credential) -> None:
-    atomic_write_secure(credential_file(credential.issuer), json.dumps(asdict(credential)))
+def _save(key: str, credential: Credential) -> None:
+    atomic_write_secure(credential_file(key), json.dumps(asdict(credential)))
 
 
 @contextmanager
-def _locked(issuer: str) -> Iterator[None]:
+def _locked(key: str) -> Iterator[None]:
     """One renewal at a time: a renewal token works once, and a second use of it can end the whole sign-in."""
-    path = credential_file(issuer).with_suffix(".lock")
+    path = credential_file(key).with_suffix(".lock")
     path.parent.mkdir(parents=True, exist_ok=True)
     path.parent.chmod(0o700)
     with path.open("w") as fh:
@@ -193,8 +200,8 @@ def sign_in(issuer: Issuer, tell: Callable[[str, str, str | None], None]) -> Cre
         status, body = _request("POST", token_url, form)
         if status == 200:
             granted = _granted(issuer, body)
-            with _locked(issuer.url):
-                _save(granted)
+            with _locked(issuer.key):
+                _save(issuer.key, granted)
             return granted
         match error := str(body.get("error") or ""):
             case "authorization_pending":
@@ -228,13 +235,13 @@ def current(issuer: Issuer, *, rejected: str | None = None) -> tuple[Credential,
     ``rejected`` is a token the server just turned down: it is renewed whatever its age, unless another process
     has already replaced it. Raises :class:`SignInError` when there is nothing left to present.
     """
-    credential = load(issuer.url)
+    credential = load(issuer.key)
     if credential is None:
         raise SignInError(f"not signed in to {issuer.url}: run `{issuer.login}`")
     if not credential.due(time.time()) and credential.access_token != rejected:
         return credential, None
-    with _locked(issuer.url):
-        credential = load(issuer.url) or credential
+    with _locked(issuer.key):
+        credential = load(issuer.key) or credential
         if not credential.due(time.time()) and credential.access_token != rejected:
             return credential, None
         try:
@@ -243,5 +250,5 @@ def current(issuer: Issuer, *, rejected: str | None = None) -> tuple[Credential,
             if credential.expired(time.time()) or credential.access_token == rejected:
                 raise SignInError(f"the sign-in to {issuer.url} has ended ({exc}): run `{issuer.login}`") from exc
             return credential, str(exc)
-        _save(credential)
+        _save(issuer.key, credential)
         return credential, None

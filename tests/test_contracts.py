@@ -13,9 +13,7 @@ import tempfile
 from collections.abc import Callable
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta, timezone
-from itertools import product
 from pathlib import Path, PurePosixPath
-from typing import Any
 from urllib.parse import unquote
 
 import pytest
@@ -50,6 +48,7 @@ from siftd.ids import (
     session_ref,
     workspace_id,
 )
+from siftd.index.query import CapturedLog, Placed
 from siftd.index.schema import (
     INDEX_SCHEMA_VERSION,
     finalize_and_swap_index,
@@ -843,43 +842,41 @@ def test_a_client_that_runs_twice_in_a_sign_ins_life_renews_it_before_it_ends(
     assert not credential.due(began) and credential.due(began + life)
 
 
-_SOURCES = st.sampled_from(["claude_code/a", "claude_code/b", "aider/path-c", "opencode/d"])
-_CAPTURED = st.builds(
-    lambda ref, device, source, project: {
-        "ref": f"session:x/{ref}",
-        "device": device,
-        "source": source,
-        "project": project,
-        "folder": f"/code/{project}" if project else None,
-        "remote": None,
-    },
-    st.integers(0, 9),
-    st.sampled_from(["laptop", "bench"]),
-    _SOURCES,
-    st.sampled_from(["api", "notes", None]),
+_PLACED = st.dictionaries(
+    st.sampled_from("abcdef"),
+    st.sampled_from(["api", "notes", None]).map(lambda name: Placed(name, f"/code/{name}" if name else None, None)),
 )
 
 
 @given(
-    rows=st.lists(_CAPTURED, max_size=8, unique_by=lambda row: row["ref"]),
+    logs=st.lists(
+        st.builds(
+            CapturedLog,
+            source=st.sampled_from(["claude_code/a", "claude_code/b", "aider/path-c", "opencode/d"]),
+            refs=st.lists(st.sampled_from("abcdefg"), max_size=3, unique=True).map(tuple),
+            current=st.booleans(),
+        ),
+        max_size=4,
+        unique_by=lambda log: log.source,
+    ),
+    placed=_PLACED,
     names=st.sets(st.sampled_from(["api", "notes", "gone"]), min_size=1).map(sorted),
-    logs=st.sets(_SOURCES),
 )
-def test_a_log_is_sent_only_when_all_in_it_is_of_a_named_project(
-    rows: list[dict[str, Any]], names: list[str], logs: set[str]
+def test_a_log_is_sent_only_when_all_in_it_is_known_to_be_of_a_named_project(
+    logs: list[CapturedLog], placed: dict[str, Placed], names: list[str]
 ) -> None:
-    """The laptop's logs, by what its index says of them, or where it lists the bench's copy instead, of that copy."""
-    choice = choose(rows, names, device="laptop", logs=logs)
-    unknown = 0
-    for device, source in product(("laptop", "bench"), sorted({row["source"] for row in rows} | logs)):
-        projects = [row["project"] for row in rows if (row["device"], row["source"]) == (device, source)]
-        if not projects and device == "laptop" and source in logs and "path-" not in source:
-            projects = [row["project"] for row in rows if row["source"] == source]
-        assert ((device, source) in choice.chosen.logs) is (bool(projects) and set(projects) <= set(names))
-        unknown += device == "laptop" and source in logs and (not projects or None in projects)
-    assert choice.held_back == unknown  # what is not sent for want of knowing is never left behind in silence
-    assert choice.chosen.captured == {row["ref"]: (row["device"], row["source"]) for row in rows}
-    assert {p.name: p.sessions for p in choice.projects} == {
-        name: count for name in names if (count := sum(row["project"] == name for row in rows))
-    }
-    assert set(choice.unknown) == set(names) - {row["project"] for row in rows}
+    choice = choose(logs, placed, names, device="laptop")
+    silent = 0
+    for log in logs:
+        projects = [placed[ref].project if ref in placed else None for ref in log.refs]
+        known = log.current and None not in projects and not log.source.startswith("opencode/")
+        assert (("laptop", log.source) in choice.chosen.logs) is (
+            known and bool(projects) and set(projects) <= set(names)
+        )
+        silent += (known or log.source.startswith("opencode/")) and set(projects).isdisjoint(names)
+    # What is not sent and is not plainly another project's is counted
+    assert len(choice.chosen.logs) + choice.held_back + choice.mixed + silent == len(logs)
+    assert choice.chosen.refs == {ref for ref, place in placed.items() if place.project in names}
+    counts = {name: sum(place.project == name for place in placed.values()) for name in names}
+    assert {p.name: p.sessions for p in choice.projects} == {name: count for name, count in counts.items() if count}
+    assert set(choice.unknown) == {name for name, count in counts.items() if not count}
