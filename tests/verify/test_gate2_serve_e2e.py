@@ -1,10 +1,11 @@
-"""Gate 2: Real booted ``siftd serve --ui ui/dist`` + ``check-wire.ts`` + 13-route HTTP/OIDC/IDOR + CLI + MCP E2E."""
+"""Gate 2: Real booted ``siftd serve --ui ui/dist`` + ``check-wire.ts`` + every route over HTTP/OIDC + CLI + MCP E2E."""
 
 from __future__ import annotations
 
 import importlib.util
 import json
 import re
+import shutil
 import subprocess
 import sys
 import threading
@@ -18,6 +19,7 @@ from typing import Any
 import pytest
 
 from siftd.annotations import read_annotations
+from siftd.ids import session_id
 from siftd.index import query as idx_query
 from siftd.index.rebuild import rebuild_index
 from verify.helpers import (
@@ -26,6 +28,7 @@ from verify.helpers import (
     SIFTD_BIN,
     UI_DIST_DIR,
     DeterministicHashEmbedder,
+    asks_of_every_data_route,
     build_rich_v16_db,
     find_bun,
     free_port,
@@ -252,8 +255,8 @@ def test_gate2_booted_serve_ui_and_check_wire(tmp_path: Path) -> None:
 
 
 @pytest.mark.serve
-def test_gate2_all_13_routes_oidc_scope_policy_and_idor(tmp_path: Path) -> None:
-    """Full 13-route HTTP/OIDC RS256 JWKS + ``scope_claims`` + ``ScopePolicy`` + IDOR + 401/403/404 matrix."""
+def test_gate2_every_route_oidc_scope_policy_and_one_pool(tmp_path: Path) -> None:
+    """Every route over HTTP with real RS256 JWKS sign-ins: who may read gets everybody's, and nobody else anything."""
     import jwt
     from cryptography.hazmat.primitives.asymmetric import rsa
     from litestar.testing import TestClient
@@ -263,11 +266,14 @@ def test_gate2_all_13_routes_oidc_scope_policy_and_idor(tmp_path: Path) -> None:
     leg_db = tmp_path / "rich_v16.db"
     meta = build_rich_v16_db(leg_db)
     idx_path = tmp_path / "index.db"
-    ann_dir = tmp_path / "annotations"
+    ann_dir, accounts = tmp_path / "annotations", tmp_path / "accounts"
+    accounts.mkdir()
     vec_dir = tmp_path / "vectors"
     rb = rebuild_index(
         index_path=idx_path,
         annotations_dir=ann_dir,
+        accounts_dir=accounts,
+        device="serve-host",
         legacy_db=leg_db,
         vectors_dir=vec_dir,
         embedder=DeterministicHashEmbedder(),
@@ -275,23 +281,13 @@ def test_gate2_all_13_routes_oidc_scope_policy_and_idor(tmp_path: Path) -> None:
     )
     assert rb.sessions_indexed == 7 and rb.atlas_status == "ready"
 
-    alice_ids = [idx_query.resolve_session_id(idx_path, lid) for lid in meta["alice_legacy_ids"]]
-    bob_ids = [idx_query.resolve_session_id(idx_path, lid) for lid in meta["bob_legacy_ids"]]
-    assert all(alice_ids) and all(bob_ids)
-    alice_id_set = {str(x) for x in alice_ids}
-    bob_id_set = {str(x) for x in bob_ids}
-    a1, b1, b2 = str(alice_ids[0]), str(bob_ids[0]), str(bob_ids[1])
-
-    # Extract Bob's event ID and Bob-only workspace ID via unfiltered query
-    b1_det = idx_query.get_conversation_detail(idx_path, b1)
-    assert b1_det is not None
-    bob_event_id = str(b1_det["conversation"]["turns"][0]["prompt_id"])
-    all_ws = idx_query.list_workspaces(idx_path)["workspaces"]
-    bob_ws_id = next(w["id"] for w in all_ws if w["path"] == "/proj/bob-secret")
-    shared_ws_id = next(w["id"] for w in all_ws if w["path"] == "/proj/shared")
-    a1_det = idx_query.get_conversation_detail(idx_path, a1)
-    assert a1_det is not None
-    alice_event_id = str(a1_det["conversation"]["turns"][0]["prompt_id"])
+    alice_ids, bob_ids = (
+        {str(idx_query.resolve_session_id(idx_path, lid)) for lid in meta[f"{who}_legacy_ids"]}
+        for who in ("alice", "bob")
+    )
+    assert (len(alice_ids), len(bob_ids), len(alice_ids | bob_ids)) == (5, 2, 7)
+    b1 = str(idx_query.resolve_session_id(idx_path, meta["bob_legacy_ids"][0]))
+    all_ws = {(w["owner"], w["path"]): w["id"] for w in idx_query.list_workspaces(idx_path)["workspaces"]}
 
     # Spin up local RS256 OIDC discovery + JWKS server
     priv_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
@@ -348,10 +344,10 @@ def test_gate2_all_13_routes_oidc_scope_policy_and_idor(tmp_path: Path) -> None:
         "issuer": issuer,
         "audience": "siftd",
         "scope_claims": ["roles"],
-        "required_scopes": ["siftd:read"],
+        "required_scopes": ["siftd:access"],
+        "read_scopes": ["siftd:read"],
         "write_scopes": ["siftd:write"],
         "annotate_scopes": ["siftd:annotate"],
-        "read_all_scopes": ["siftd:read-all"],
         "browser_client_id": "sieve-browser",
     }
 
@@ -359,6 +355,7 @@ def test_gate2_all_13_routes_oidc_scope_policy_and_idor(tmp_path: Path) -> None:
         app = create_app(
             index_path=idx_path,
             annotations_dir=ann_dir,
+            accounts_dir=accounts,
             vectors_dir=vec_dir,
             device="serve-host",
             auth_config=auth_cfg,
@@ -377,165 +374,74 @@ def test_gate2_all_13_routes_oidc_scope_policy_and_idor(tmp_path: Path) -> None:
             # 1. 401 checks: missing token, wrong claim (scope instead of roles), missing required scope,
             # reserved anonymous
             assert client.get("/api/v1/conversations").status_code == 401
-            assert (
-                client.get(
-                    "/api/v1/conversations", headers=_mint("alice", scope="siftd:read siftd:read-all")
-                ).status_code
-                == 401
-            )
-            assert client.get("/api/v1/conversations", headers=_mint("alice", roles=[])).status_code == 401
-            assert (
-                client.get("/api/v1/conversations", headers=_mint("anonymous", roles=["siftd:read"])).status_code == 401
-            )
+            for nobody in (
+                _mint("alice", scope="siftd:access siftd:read"),
+                _mint("alice", roles=[]),
+                _mint("alice", roles=["siftd:read"]),
+                _mint("anonymous", roles=["siftd:access", "siftd:read"]),
+            ):
+                assert client.get("/api/v1/conversations", headers=nobody).status_code == 401
 
-            # 2. 403 check: read-only Alice cannot tag even nonexistent entity (checked before lookup)
-            ro_alice = _mint("alice", roles=["siftd:read"])
-            r_403 = client.post(
-                "/api/v1/tag",
-                headers=ro_alice,
-                json={"action": "apply", "entity_id": "s_nonexistent00000000000000", "tags": ["nope"]},
-            )
-            assert r_403.status_code == 403
-            assert "tagging" in r_403.text.lower()
+            # 2. 403 on every route: signed in without the permission to read, and with the permission to push alone
+            place = all_ws["bob", "/proj/bob-secret"]
+            names = {"session": b1, "event": meta["bob_prompt_legacy_id"], "workspace": place}
+            asks = asks_of_every_data_route(app, **names, running="s_nosuch")
+            assert len(asks) >= 15
+            for roles in (["siftd:access"], ["siftd:access", "siftd:write", "siftd:annotate"]):
+                kept_out = _mint("bob", roles=roles)
+                for ask in asks:
+                    refused = client.request(**ask, headers=kept_out)
+                    assert refused.status_code == 403 and "you may not read" in refused.text, ask
 
-            # 3. Full 13-route IDOR matrix for Alice (read + annotate, NOT read-all)
-            alice = _mint("alice", roles=["siftd:read", "siftd:annotate"])
+            # 3. Two who may read, one with conversations here and one without, get the same bytes: everybody's
+            alice = _mint("alice", roles=["siftd:access", "siftd:read"])
+            auditor = _mint("auditor", roles=["siftd:access", "siftd:read", "siftd:annotate"])
+            for ask in asks:
+                if ask["method"] == "GET":
+                    mine, theirs = (client.request(**ask, headers=who) for who in (alice, auditor))
+                    assert (mine.status_code, mine.content) == (theirs.status_code, theirs.content), ask
+                    assert mine.status_code == (404 if "/live/" in ask["url"] else 200), ask
 
-            # Route 1: GET /api/v1/conversations (query ?owner=bob must be ignored!)
-            r_list = client.get("/api/v1/conversations?owner=bob&n=50", headers=alice)
-            assert r_list.status_code == 200
-            got_ids = {c["id"] for c in r_list.json()["conversations"]}
-            assert got_ids == alice_id_set and got_ids.isdisjoint(bob_id_set)
+            def read(path: str) -> Any:
+                answer = client.get(f"/api/v1/{path}", headers=alice)
+                assert answer.status_code == 200, path
+                return answer.json()
 
-            # Route 2: GET /api/v1/conversations/{id} (Bob canonical + Bob legacy ULID -> 404)
-            assert client.get(f"/api/v1/conversations/{a1}", headers=alice).status_code == 200
-            assert client.get(f"/api/v1/conversations/{b1}", headers=alice).status_code == 404
-            assert client.get(f"/api/v1/conversations/{meta['bob_legacy_ids'][0]}", headers=alice).status_code == 404
+            def listed(query: str) -> set[str]:
+                return {c["id"] for c in read(f"conversations?n=50&{query}")["conversations"]}
 
-            # Route 3: GET /api/v1/conversations/{id}/related (must never surface Bob even on shared file/workspace!)
-            r_rel = client.get(f"/api/v1/conversations/{a1}/related?n=20", headers=alice)
-            assert r_rel.status_code == 200
-            rel_ids = {item["id"] for item in r_rel.json()["related"]}
-            assert rel_ids.isdisjoint(bob_id_set)
-            assert client.get(f"/api/v1/conversations/{b1}/related", headers=alice).status_code == 404
+            assert listed("") == alice_ids | bob_ids and read("stats")["counts"]["conversations"] == 7
+            assert set(read("atlas")["points"]["ids"]) == alice_ids | bob_ids
+            assert {t["name"]: t["conversation_count"] for t in read("tags")["tags"]}["shared-tag"] == 2
+            # A path that two people have is two folders
+            shared = [read(f"workspaces/{all_ws[whose, '/proj/shared']}")["sessions"] for whose in ("alice", "bob")]
+            assert shared == [3, 1]
+            # Whose they are is a filter
+            assert listed("owner=bob") == bob_ids and listed("owner=nobody") == set()
+            assert {h["conversation_id"] for h in read("search?q=payroll")["results"]} <= bob_ids
+            assert read("search?q=payroll&owner=bob")["results"] and not read("search?q=payroll&owner=alice")["results"]
 
-            # Route 4: GET /api/v1/conversations/{id}/files
-            assert client.get(f"/api/v1/conversations/{a1}/files", headers=alice).status_code == 200
-            assert client.get(f"/api/v1/conversations/{b1}/files", headers=alice).status_code == 404
+            # 4. Tagging: a permission of its own, looked at before the target is; it reaches everybody's conversations
+            def tag(who: dict[str, str], **body: Any) -> Any:
+                return client.post("/api/v1/tag", headers=who, json=body)
 
-            # Route 5: GET /api/v1/events/{event_id} (Bob deterministic ID + Bob legacy prompt ID -> 404)
-            assert client.get(f"/api/v1/events/{alice_event_id}", headers=alice).status_code == 200
-            assert client.get(f"/api/v1/events/{bob_event_id}", headers=alice).status_code == 404
-            assert client.get(f"/api/v1/events/{meta['bob_prompt_legacy_id']}", headers=alice).status_code == 404
-
-            # Route 6: GET /api/v1/search (Bob-only terms + ?owner=bob -> 0 results)
-            r_s1 = client.get("/api/v1/search?q=payroll&owner=bob", headers=alice)
-            assert r_s1.status_code == 200 and r_s1.json()["results"] == []
-            r_s2 = client.get("/api/v1/search?q=sqlite", headers=alice)
-            assert r_s2.status_code == 200
-            assert {h["conversation_id"] for h in r_s2.json()["results"]}.issubset(alice_id_set)
-
-            # Route 7: GET /api/v1/stats (Alice-only count = 5, never 7)
-            r_st = client.get("/api/v1/stats", headers=alice)
-            assert r_st.status_code == 200 and r_st.json()["counts"]["conversations"] == 5
-
-            # Route 8: GET /api/v1/stats/economy (excludes Bob's tokens)
-            r_ec_alice = client.get("/api/v1/stats/economy", headers=alice).json()
-            r_ec_all = idx_query.get_stats_economy(idx_path)
-            assert r_ec_alice["tokens"]["input"] < r_ec_all["tokens"]["input"]
-
-            # Route 9: GET /api/v1/atlas (only Alice points)
-            r_at = client.get("/api/v1/atlas", headers=alice)
-            assert r_at.status_code == 200
-            assert set(r_at.json()["points"]["ids"]) == alice_id_set
-
-            # Route 10: GET /api/v1/tags (shared-tag conversation_count=1 for Alice, bob-secret-tag absent)
-            r_tg = client.get("/api/v1/tags", headers=alice)
-            assert r_tg.status_code == 200
-            tags_by_name = {t["name"]: t["conversation_count"] for t in r_tg.json()["tags"]}
-            assert "bob-secret-tag" not in tags_by_name
-            assert tags_by_name.get("shared-tag") == 1 and tags_by_name.get("alice-only") == 1
-
-            # Route 11 & 12: GET /api/v1/workspaces & /api/v1/workspaces/{id}
-            r_ws = client.get("/api/v1/workspaces", headers=alice)
-            assert r_ws.status_code == 200
-            ws_by_path = {w["path"]: w for w in r_ws.json()["workspaces"]}
-            assert "/proj/bob-secret" not in ws_by_path
-            assert ws_by_path["/proj/shared"]["conversations"] == 3  # Alice's 3, not Bob's 4th
-            assert client.get(f"/api/v1/workspaces/{bob_ws_id}", headers=alice).status_code == 404
-            r_wsd = client.get(f"/api/v1/workspaces/{shared_ws_id}", headers=alice)
-            assert r_wsd.status_code == 200 and r_wsd.json()["sessions"] == 3
-
-            # Route 13: POST /api/v1/tag (apply/remove/rename/delete + cross-tenant & shared-tag guards)
-            assert (
-                client.post(
-                    "/api/v1/tag", headers=alice, json={"action": "apply", "entity_id": b1, "tags": ["pwn"]}
-                ).status_code
-                == 404
-            )
-            assert (
-                client.post(
-                    "/api/v1/tag",
-                    headers=alice,
-                    json={"action": "rename", "old_name": "shared-tag", "new_name": "hijacked"},
-                ).status_code
-                == 404
-            )
-            assert (
-                client.post(
-                    "/api/v1/tag", headers=alice, json={"action": "delete", "tag_name": "shared-tag"}
-                ).status_code
-                == 404
-            )
-            assert (
-                client.post(
-                    "/api/v1/tag", headers=alice, json={"action": "delete", "tag_name": "bob-secret-tag"}
-                ).status_code
-                == 404
-            )
-
-            assert (
-                client.post(
-                    "/api/v1/tag", headers=alice, json={"action": "apply", "entity_id": a1, "tags": ["alice-fresh"]}
-                ).status_code
-                == 200
-            )
-            assert (
-                client.post(
-                    "/api/v1/tag", headers=alice, json={"action": "remove", "entity_id": a1, "tags": ["alice-fresh"]}
-                ).status_code
-                == 200
-            )
-            assert (
-                client.post(
-                    "/api/v1/tag",
-                    headers=alice,
-                    json={"action": "rename", "old_name": "alice-only", "new_name": "alice-renamed"},
-                ).status_code
-                == 200
-            )
-            assert (
-                client.post(
-                    "/api/v1/tag", headers=alice, json={"action": "delete", "tag_name": "alice-renamed"}
-                ).status_code
-                == 200
-            )
-
-            # 4. Auditor (read_all + annotate): reads all, filters by ?owner=bob, tags Bob with audit actor="auditor"!
-            auditor = _mint("auditor", roles=["siftd:read", "siftd:annotate", "siftd:read-all"])
-            r_all = client.get("/api/v1/conversations?n=50", headers=auditor)
-            assert r_all.status_code == 200 and len(r_all.json()["conversations"]) == 7
-            r_bob_only = client.get("/api/v1/conversations?owner=bob&n=50", headers=auditor)
-            assert r_bob_only.status_code == 200 and {c["id"] for c in r_bob_only.json()["conversations"]} == bob_id_set
-            assert client.get(f"/api/v1/conversations/{b2}", headers=auditor).status_code == 200
-            r_aud_tag = client.post(
-                "/api/v1/tag", headers=auditor, json={"action": "apply", "entity_id": b2, "tags": ["audit:ok"]}
-            )
-            assert r_aud_tag.status_code == 200
-
-            events = read_annotations(ann_dir)
-            aud_ev = [e for e in events if e.tag == "audit:ok"]
-            assert len(aud_ev) == 1 and aud_ev[0].by == "auditor"
+            for target in (b1, "s_nonexistent00000000000000"):
+                refused = tag(alice, action="apply", entity_id=target, tags=["nope"])
+                assert refused.status_code == 403 and "tagging" in refused.text
+            assert tag(auditor, action="apply", entity_id=b1, tags=["audit:ok"]).status_code == 200
+            assert tag(auditor, action="remove", entity_id=b1, tags=["audit:ok"]).status_code == 200
+            assert tag(auditor, action="rename", old_name="shared-tag", new_name="team").status_code == 200
+            assert len(listed("tag=team")) == 2 and listed("tag=shared-tag") == set()
+            assert tag(auditor, action="delete", tag_name="bob-secret-tag").status_code == 200
+            assert tag(auditor, action="delete", tag_name="bob-secret-tag").status_code == 404
+            # What was said is kept with whoever's conversation it is, in the server's log, and says who said it
+            assert not ann_dir.exists()
+            logs = {whose: accounts / whose / "annotations" for whose in ("alice", "bob")}
+            assert [p.name for log in logs.values() for p in log.iterdir()] == ["serve-host.jsonl"] * 2
+            for (whose, log), theirs in zip(logs.items(), (alice_ids, bob_ids), strict=True):
+                said = read_annotations(log, account=whose, server="serve-host")
+                assert {e.by for e in said} == {"auditor"}
+                assert {session_id(e.target, account=whose) for e in said} <= theirs
     finally:
         idp_server.shutdown()
         idp_server.server_close()
@@ -554,6 +460,8 @@ def test_gate2_cli_e2e_and_defect3_regression(tmp_path: Path) -> None:
         str(vault_dir),
         "--annotations",
         str(ann_dir),
+        "--accounts",
+        str(tmp_path / "accounts"),
         "--vectors",
         str(vec_dir),
         "--index",
@@ -584,9 +492,15 @@ def test_gate2_cli_e2e_and_defect3_regression(tmp_path: Path) -> None:
     assert cap_data["captured"] == 1
     cap_addr = cap_data["results"][0]["address"]
 
+    # As if alice had pushed it; and beside her folder one that nobody's is called
+    alices = tmp_path / "accounts" / "alice" / "vault"
+    shutil.copytree(vault_dir, tmp_path / "accounts" / "Not An Account" / "vault")
+    shutil.copytree(vault_dir, alices)
+    shutil.rmtree(vault_dir)
     r_rb = _run("rebuild", "--no-atlas", "--no-include-legacy", "--json")
     assert r_rb.returncode == 0, r_rb.stderr
-    assert json.loads(r_rb.stdout)["sessions_indexed"] == 1
+    told = json.loads(r_rb.stdout)
+    assert told["sessions_indexed"] == 1 and "Not An Account is not named as an" in json.dumps(told["remainder"])
 
     # 2. query + show (--no-color terminal & --md Defect #3 regression) + export --format md
     r_q = _run("query", "--json")
@@ -621,6 +535,10 @@ def test_gate2_cli_e2e_and_defect3_regression(tmp_path: Path) -> None:
     # 3. search + tag + annotate alias + stats + stats --economy + config
     r_srch = _run("search", "README", "--json")
     assert r_srch.returncode == 0 and len(json.loads(r_srch.stdout)["results"]) == 1
+    for whose, count in (("alice", 1), ("bob", 0)):
+        assert len(json.loads(_run("query", "--owner", whose, "--json").stdout)["conversations"]) == count
+        assert len(json.loads(_run("search", "README", "--owner", whose, "--json").stdout)["results"]) == count
+    assert _run("show", sid, "--owner", "alice").returncode == 2, "whose they are is a filter of the lists alone"
 
     assert _run("tag", "-a", "apply", "-e", sid, "-t", "cli-smoke", "--json").returncode == 0
     assert _run("annotate", "-a", "remove", "-e", sid, "-t", "cli-smoke", "--json").returncode == 0
@@ -634,6 +552,8 @@ def test_gate2_cli_e2e_and_defect3_regression(tmp_path: Path) -> None:
     assert r_peek.returncode == 0 and isinstance(json.loads(r_peek.stdout), list)
 
     # 5. erase + rebuild -> session gone
+    shutil.copytree(alices, vault_dir)
+    shutil.rmtree(alices)
     assert _run("erase", cap_addr, "-r", "verify-cleanup", "--json").returncode == 0
     r_rb2 = _run("rebuild", "--no-atlas", "--no-include-legacy", "--json")
     assert r_rb2.returncode == 0 and json.loads(r_rb2.stdout)["sessions_indexed"] == 0

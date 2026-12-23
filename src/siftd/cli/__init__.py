@@ -48,11 +48,11 @@ def _add_common_flags(parser: argparse.ArgumentParser, *, suppress_defaults: boo
         ("--index", "index_path", "PATH", "Override index.db path"),
         ("--vault", "vault_dir", "PATH", "Override vault directory"),
         ("--annotations", "annotations_dir", "PATH", "Override annotations dir"),
+        ("--accounts", "accounts_dir", "PATH", "Override the folder of accounts on a server"),
         ("--vectors", "vectors_dir", "PATH", "Override vectors directory"),
         ("--legacy-db", "legacy_db", "PATH", "Override legacy siftd.db path"),
         ("--config", "config_path", "PATH", "Override config.toml path"),
         ("--device", "device", "NAME", "Override local device name"),
-        ("--owner", "owner", "NAME", "Override owner filter"),
     ):
         g.add_argument(flag, dest=dest, metavar=meta, default=d, help=help_txt)
     g.add_argument("--json", dest="out_json", action="store_true", default=bd, help="Emit JSON output")
@@ -135,9 +135,9 @@ def _context_from_args(ns: argparse.Namespace) -> CallContext:
         index_path=_opt_path(ns, "index_path"),
         vault_dir=_opt_path(ns, "vault_dir"),
         annotations_dir=_opt_path(ns, "annotations_dir"),
+        accounts_dir=_opt_path(ns, "accounts_dir"),
         vectors_dir=_opt_path(ns, "vectors_dir"),
         legacy_db=_opt_path(ns, "legacy_db"),
-        owner=getattr(ns, "owner", None),
         actor="cli",
         device=getattr(ns, "device", None),
         config_path=_opt_path(ns, "config_path"),
@@ -248,12 +248,16 @@ def _run_peek(ns: argparse.Namespace, *, stdout: TextIO, stderr: TextIO, use_ans
     return 0
 
 
-def serves_live(cfg: Mapping[str, Any], *, host: str, no_auth: bool) -> bool:
-    """Whether the server reads this machine's running sessions: ``serve.live`` decides, else only a server
-    nobody else can reach, or one told to trust everybody who can.
+def serves_live(cfg: Mapping[str, Any], *, host: str, no_auth: bool, sign_in: bool) -> bool:
+    """Whether the server reads this machine's running sessions: ``serve.live`` decides, else only a server without
+    sign-in that nobody else can reach, or that is told to trust everybody who can.
+
+    With sign-in (``[serve.auth]``) it takes ``serve.live = true``, on loopback too, where such a server stands behind
+    a reverse proxy. It shows every session this machine runs, as it runs, to whoever may read: also projects nobody
+    pushed, and a log does not say whose it is.
     """
     said = cfg.get("live")
-    return said if isinstance(said, bool) else host in _LOOPBACK_HOSTS or no_auth
+    return said if isinstance(said, bool) else not sign_in and (host in _LOOPBACK_HOSTS or no_auth)
 
 
 def _run_serve(ns: argparse.Namespace, ctx: CallContext, *, stderr: TextIO) -> int:
@@ -280,17 +284,19 @@ def _run_serve(ns: argparse.Namespace, ctx: CallContext, *, stderr: TextIO) -> i
         )
         return 2
 
+    live = serves_live(cfg, host=host, no_auth=bool(ns.no_auth), sign_in=bool(auth_cfg))
     ui_raw = ns.ui or cfg.get("ui_dir")
     try:
         app = create_app(
             index_path=ctx.index_path,
             annotations_dir=ctx.annotations_dir,
+            accounts_dir=ctx.accounts_dir,
             vectors_dir=ctx.vectors_dir,
             device=ctx.device,
             auth_config=auth_cfg,
             ui_dir=Path(str(ui_raw)).expanduser() if ui_raw else None,
             config_path=ctx.config_path,
-            live=LiveDesk() if serves_live(cfg, host=host, no_auth=bool(ns.no_auth)) else None,
+            live=LiveDesk() if live else None,
         )
     except ValueError as exc:
         _err(f"invalid serve configuration: {exc}", stderr=stderr)
@@ -308,9 +314,9 @@ def _run_mcp(ns: argparse.Namespace, ctx: CallContext, *, stderr: TextIO) -> int
             index_path=ctx.index_path,
             vault_dir=ctx.vault_dir,
             annotations_dir=ctx.annotations_dir,
+            accounts_dir=ctx.accounts_dir,
             vectors_dir=ctx.vectors_dir,
             legacy_db=ctx.legacy_db,
-            owner=ctx.owner,
             device=ctx.device,
             config_path=ctx.config_path,
             read_only=bool(ns.read_only),

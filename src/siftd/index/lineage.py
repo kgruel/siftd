@@ -177,15 +177,16 @@ class SentAgent:
     task: str = ""
 
 
-def agents_named(call: SpawnCall, *, harness: str, sid: str) -> set[str]:
+def agents_named(call: SpawnCall, *, harness: str, sid: str, account: str | None = None) -> set[str]:
     """The sessions a call of session ``sid`` names in what it gave back, whether or not any of them is in the
-    archive. Claude Code keeps an agent's log with the session at the top, whoever sent the agent out."""
+    archive: of ``account``, whose the session is. Claude Code keeps an agent's log with the session at the top,
+    whoever sent the agent out."""
     top = f"{sid.split('.', 1)[0]}." if harness == "claude_code" else ""
-    return {session_id(session_ref(harness, top + name)) for name in _NAMED.findall(call.gave)}
+    return {session_id(session_ref(harness, top + name), account=account) for name in _NAMED.findall(call.gave)}
 
 
 def agents_started(
-    calls: Sequence[SpawnCall], agents: Iterable[SentAgent], *, harness: str, sid: str
+    calls: Sequence[SpawnCall], agents: Iterable[SentAgent], *, harness: str, sid: str, account: str | None = None
 ) -> dict[str, str]:
     """The agent each call started, by the call's event, where the log says which: the one whose link is anchored at
     the call; else the one the call names in what it gave back; else, of the calls and agents left over, the only
@@ -194,7 +195,7 @@ def agents_started(
     anchored = {a.anchor: a.session_id for a in known.values() if a.anchor}
     started: dict[str, str] = {}
     for call in calls:
-        named = agents_named(call, harness=harness, sid=sid) & known.keys()
+        named = agents_named(call, harness=harness, sid=sid, account=account) & known.keys()
         if (agent := anchored.get(call.external_id) or (named.pop() if len(named) == 1 else None)) is not None:
             started[call.event_id] = agent
     taken = set(started.values())

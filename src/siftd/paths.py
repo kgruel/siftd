@@ -3,6 +3,7 @@
 Durable data (never destroyed by rebuilding the index):
 - ``vault_dir()``       — ``~/.local/share/siftd/vault`` (rawcask chunks + device manifests)
 - ``annotations_dir()`` — ``~/.local/share/siftd/annotations`` (per-device ``<device>.jsonl``)
+- ``accounts_dir()``    — ``~/.local/share/siftd/accounts`` (on a server: a folder with both for each person)
 - ``vectors_dir()``     — ``~/.local/share/siftd/vectors`` (ftsvec CAS VectorStore)
 - ``legacy_db_path()``  — ``~/.local/share/siftd/siftd.db`` (permanent read-only v16 archive)
 - ``legacy_vectors_path()`` — ``~/.local/share/siftd/embeddings.db`` (that release's vectors, read-only)
@@ -23,6 +24,8 @@ import tomllib
 from datetime import datetime, tzinfo
 from pathlib import Path
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+from siftd.ids import account_folder, account_of_folder
 
 APP_NAME = "siftd"
 
@@ -101,6 +104,28 @@ def vault_dir() -> Path:
 def annotations_dir() -> Path:
     """Return the durable per-device annotations directory (``~/.local/share/siftd/annotations``)."""
     return _config_path_override("annotations", "path") or (data_dir() / "annotations")
+
+
+def accounts_dir() -> Path:
+    """Return the folder of accounts on a server that several people push to (``~/.local/share/siftd/accounts``).
+
+    A personal machine has none.
+    """
+    return _config_path_override("accounts", "path") or (data_dir() / "accounts")
+
+
+def account_dirs(accounts: Path, account: str) -> tuple[Path, Path]:
+    """The vault and the annotations of ``account`` under ``accounts``, whether or not they are there yet.
+    ``ValueError`` for a name no folder can have (:func:`siftd.ids.account_folder`)."""
+    folder = accounts / account_folder(account)
+    return folder / "vault", folder / "annotations"
+
+
+def list_accounts(accounts: Path) -> tuple[list[str], list[Path]]:
+    """The accounts that have a folder under ``accounts``, and the folders there that are no account's."""
+    folders = sorted(p for p in accounts.iterdir() if p.is_dir()) if accounts.is_dir() else []
+    named = {folder: account_of_folder(folder.name) for folder in folders}
+    return sorted(a for a in named.values() if a is not None), [f for f, a in named.items() if a is None]
 
 
 def vectors_dir() -> Path:

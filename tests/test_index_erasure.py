@@ -32,6 +32,7 @@ from siftd.index.schema import open_index_ro
 from siftd.index.tagmut import apply_tag_mutation
 from siftd.index.update import update_index
 from siftd.legacy.reader import LegacySession, LegacyTag
+from siftd.paths import account_dirs
 
 FIXTURES = Path(__file__).parent / "fixtures"
 
@@ -396,19 +397,25 @@ def _record(kind: str, said: str) -> dict[str, Any]:
     return {"type": kind, "timestamp": "2026-04-02T10:00:00Z", "cwd": "/w/siftd", "uuid": said, "message": message}
 
 
+@pytest.mark.parametrize("account", [None, "ada"])
 @pytest.mark.parametrize("legacy", [False, True])
 def test_an_empty_session_is_counted_and_comes_in_once_it_says_more(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, legacy: bool
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, legacy: bool, account: str | None
 ) -> None:
     """In by a person's tag, out with it; in with a reply, out when that is erased: each at the next ingest, in place,
-    and never by a fuller copy siftd.db holds, whose aliases and owner come back with the session."""
-    index, vault = tmp_path / "index.db", Vault(tmp_path / "vault", "laptop")
+    and never by a fuller copy siftd.db holds, whose aliases come back with the session. In an account of a server as
+    on a machine of one's own."""
+    accounts, own = tmp_path / "accounts", (tmp_path / "vault", tmp_path / "annotations")
+    folder, said_in = account_dirs(accounts, account) if account else own
+    index, vault = tmp_path / "index.db", Vault(folder, "laptop")
     log, legacy_db = tmp_path / "logs" / "q1.jsonl", tmp_path / "siftd.db"
     claude = next(h for h in HARNESSES if h.name == "claude_code")
     cref = session_ref("claude_code", "q1")
     where: dict[str, Any] = {
-        "vault_dir": vault.root,
-        "annotations_dir": tmp_path / "annotations",
+        "vault_dir": own[0],
+        "annotations_dir": own[1],
+        "accounts_dir": accounts,
+        "device": "hub",
         "legacy_db": legacy_db if legacy else None,
         "build_atlas": False,
     }
@@ -419,7 +426,7 @@ def test_an_empty_session_is_counted_and_comes_in_once_it_says_more(
             harness="claude_code",
             harness_source="anthropic",
             conversation=_make_legacy_conv("claude_code::q1"),
-            owners=("alice",),
+            owners=(account,) if account else (),
         )
         monkeypatch.setattr("siftd.legacy.reader.read_legacy_db", lambda _p: iter([older]))
 
@@ -440,7 +447,7 @@ def test_an_empty_session_is_counted_and_comes_in_once_it_says_more(
         return [r["title"] for r in rows], dict(made.not_indexed)
 
     def tag(state: Any, at: str) -> None:
-        append_annotation(where["annotations_dir"], "phone", target=cref, tag="look", state=state, by="ada", at=at)
+        append_annotation(said_in, "phone", target=cref, tag="look", state=state, by="ada", at=at)
 
     write(_record("user", OPENS[0]))
     capture_source(Vault(vault.root, "bench"), claude, log, force=True)  # Another device never hears the rest.
@@ -448,10 +455,13 @@ def test_an_empty_session_is_counted_and_comes_in_once_it_says_more(
     tag("present", "2026-04-03T10:00:00Z")
     assert ingest(in_place=not legacy) == ([""], {})
     assert list_conversations(index)["conversations"][0]["tags"] == ["look"]
+    write(_record("user", OPENS[0]), _record("user", OPENS[0]))
+    assert ingest() == ([""], {})  # It says as little as before.
     apply_tag_mutation(
         index_path=index,
-        annotations_dir=where["annotations_dir"],
-        device="phone",
+        annotations_dir=own[1],
+        accounts_dir=accounts,
+        device="hub",
         actor="ada",
         action="remove",
         entity_id=session_id(cref),
@@ -463,7 +473,7 @@ def test_an_empty_session_is_counted_and_comes_in_once_it_says_more(
     source = write(*said)
     assert ingest(in_place=not legacy) == (["Hold the lock"], {})
     if legacy:
-        assert get_conversation_detail(index, "01OLDERCOPY000000000000000", owner="alice") is not None
+        assert get_conversation_detail(index, "01OLDERCOPY000000000000000") is not None
     for line in [ln.address for ln in vault.lines(Address("laptop", source))][1:]:
         erase_source(vault, line, reason="test: what was said")
     assert ingest() == ([], {"erased": 1})

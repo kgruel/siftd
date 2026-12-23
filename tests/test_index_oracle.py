@@ -3,7 +3,8 @@
 Drives real durable subsystems (rawcask Vault across multiple devices, per-device
 annotations logs with normal/equal/skewed timestamps, a real v16 SQLite ``siftd.db``,
 and isolated ``pricing.toml`` overrides) through arbitrary sequences of mutations,
-live tag edits, incremental ``update_index`` calls, and full nuke-and-rebuild steps.
+live tag edits, incremental ``update_index`` calls, and full nuke-and-rebuild steps,
+on a machine of one's own and on a server whose accounts come and go, break and are mended.
 Asserts that every synced live index matches a cold ``rebuild_index`` row-for-row
 across all catalog, FTS, and metadata tables as well as the public read API.
 """
@@ -14,8 +15,10 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import sqlite3
 import tempfile
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
@@ -29,6 +32,7 @@ from hypothesis import settings
 from hypothesis import strategies as st
 from hypothesis.stateful import RuleBasedStateMachine, initialize, invariant, precondition, rule
 from rawcask import Address, Vault
+from verify.helpers import DAMAGES, damage_account
 
 from siftd.annotations import append_annotation
 from siftd.capture import HostFacts, capture_source, erase_source
@@ -50,9 +54,11 @@ from siftd.index.schema import open_index_ro, open_index_rw
 from siftd.index.tagmut import apply_tag_mutation
 from siftd.index.update import update_index
 from siftd.legacy.reader import LegacySession, LegacyTag
+from siftd.paths import account_dirs
 
 V16_SCHEMA = Path(__file__).parent / "fixtures" / "schemas" / "v16.sql"
-DEFAULT_OWNER = "carol"
+PEOPLE = ("ada@example.org", "Bob B")  # who may have an account; the old database knows zoë too
+SERVER = "hub"  # the device name the server writes its own tags under
 DEVICES = ("laptop", "bench", "homelab")
 ANN_DEVICES = ("laptop", "bench", "homelab", "phone")
 # The last four are worktrees: each is called by what the others, or its remote, say of it.
@@ -92,7 +98,6 @@ _SIFTD_DATA_TABLES = (
     "sessions",
     "session_links",
     "session_aliases",
-    "session_owners",
     "session_economy",
     "session_model_usage",
     "session_tools",
@@ -150,14 +155,10 @@ def dump_normalized_index(index_path: Path, *, ignore_inc_state: bool = False) -
         for tbl in _SIFTD_DATA_TABLES:
             rows = [tuple(r) for r in conn.execute(f"SELECT * FROM {tbl}").fetchall()]
             out[tbl] = sorted(rows, key=_sort_key)
-        excluded_meta = ("db_id", "inc_state") if ignore_inc_state else ("db_id",)
-        placeholders = ", ".join("?" * len(excluded_meta))
         out["index_meta"] = [
-            (str(r[0]), str(r[1]))
-            for r in conn.execute(
-                f"SELECT key, value FROM index_meta WHERE key NOT IN ({placeholders}) ORDER BY key",
-                excluded_meta,
-            )
+            (str(key), str(value))
+            for key, value in conn.execute("SELECT key, value FROM index_meta WHERE key != 'db_id' ORDER BY key")
+            if not (ignore_inc_state and key.startswith("inc_state"))
         ]
         out["searchidx_docs"] = [(str(r[0]),) for r in conn.execute("SELECT doc FROM searchidx_docs ORDER BY doc")]
         out["searchidx_units"] = [
@@ -212,7 +213,7 @@ def _snapshot_read_api(index_path: Path) -> dict[str, Any]:
     sample_sid = rows[0]["id"] if rows else None
     snap: dict[str, Any] = {
         "list": rows,
-        "list_alice": list_conversations(index_path, n=0, owner="alice", visible=LIST_VISIBLE),
+        "list_ada": list_conversations(index_path, n=0, owner=PEOPLE[0], visible=LIST_VISIBLE),
         "stats": {k: v for k, v in get_stats(index_path).items() if k not in ("db_size_bytes", "db_path")},
         "economy": get_stats_economy(index_path),
         "tags": list_tags(index_path, visible=frozenset({"activity"})),
@@ -496,8 +497,38 @@ class _AiderCopy:
     erased_indexed: bool = False
 
 
+@dataclass
+class _Store:
+    """One store of durable files, and what the model knows is in it: this machine's own, or an account's."""
+
+    name: str | None
+    vault_dir: Path
+    ann_dir: Path
+    vault_sessions: dict[str, _VaultSession] = field(default_factory=dict)
+    aider_copies: list[_AiderCopy] = field(default_factory=list)
+    shared_aider_by_dev: dict[str, _AiderCopy] = field(default_factory=dict)
+    v_parent_added: bool = False
+
+
+def in_a_store(**strategies: Any) -> Callable[[Callable[..., None]], Any]:
+    """A rule that acts in a drawn store: an account's when it is there, else this machine's own. The rules with a
+    precondition about what is held act where the last of these did."""
+
+    def acting(act: Callable[..., None]) -> Any:
+        def act_there(self: NukeIndexMachine, whose: str | None, **drawn: Any) -> None:
+            self.here = self.stores.get(whose, self.stores[None])
+            act(self, **drawn)
+
+        act_there.__name__ = act.__name__
+        return rule(whose=st.sampled_from((None, *PEOPLE)), **strategies)(act_there)
+
+    return acting
+
+
 class NukeIndexMachine(RuleBasedStateMachine):
     """Stateful oracle asserting incremental ``update_index`` and nuke-and-rebuild equal cold ``rebuild_index``."""
+
+    here: _Store
 
     def __init__(self) -> None:
         super().__init__()
@@ -506,8 +537,10 @@ class NukeIndexMachine(RuleBasedStateMachine):
         self._prev_xdg_config = os.environ.get("XDG_CONFIG_HOME")
         os.environ["XDG_CONFIG_HOME"] = str(self.root / "xdg_config")
 
-        self.vault_dir = self.root / "vault"
-        self.ann_dir = self.root / "annotations"
+        self.accounts_dir = self.root / "accounts"  # not there on a machine of one's own
+        self.here = _Store(None, self.root / "vault", self.root / "annotations")
+        self.stores: dict[str | None, _Store] = {None: self.here}
+        self.broken: dict[str, tuple[_Store, Callable[[], None]]] = {}  # accounts nobody can read, and what mends each
         self.legacy_db: Path | None = None
         self.index_path = self.root / "index.db"
         self.oracle_path = self.root / "oracle.db"
@@ -517,16 +550,14 @@ class NukeIndexMachine(RuleBasedStateMachine):
         self.synced = False
         self._inc_state_dropped = False
         self._oracle_checked = False
-        self.vault_sessions: dict[str, _VaultSession] = {}
-        self.aider_copies: list[_AiderCopy] = []
-        self.shared_aider_by_dev: dict[str, _AiderCopy] = {}
-        self.v_parent_added = False
         self.legacy_conv_ids: list[str] = []
         self.legacy_ext_ids: set[str] = set()
         self.known_refs: list[str] = []
         self.next_seq = 1
 
     def teardown(self) -> None:
+        for _store, mend in self.broken.values():
+            mend()
         if self._prev_xdg_config is None:
             os.environ.pop("XDG_CONFIG_HOME", None)
         else:
@@ -663,7 +694,7 @@ class NukeIndexMachine(RuleBasedStateMachine):
         extra_read_turn0: bool = False,
         turn0_end_sec: int = 30,
     ) -> _VaultCopy:
-        path = self.root / "logs" / origin / device / sess.rel_log_path()
+        path = self.root / "logs" / (self.here.name or "own") / origin / device / sess.rel_log_path()
         path.parent.mkdir(parents=True, exist_ok=True)
         if sess.harness == "codex_cli":
             raw = _codex_log_bytes(
@@ -693,7 +724,7 @@ class NukeIndexMachine(RuleBasedStateMachine):
             )
             harness_obj = claude_code.HARNESS
         path.write_bytes(raw)
-        vault = Vault(self.vault_dir, device)
+        vault = Vault(self.here.vault_dir, device)
         cap = capture_source(
             vault,
             harness_obj,
@@ -728,7 +759,7 @@ class NukeIndexMachine(RuleBasedStateMachine):
     ) -> _AiderCopy:
         self.shared_aider_path.parent.mkdir(parents=True, exist_ok=True)
         self.shared_aider_path.write_text(_aider_text(num_sessions, topic=topic), encoding="utf-8")
-        vault = Vault(self.vault_dir, device)
+        vault = Vault(self.here.vault_dir, device)
         cap = capture_source(
             vault,
             aider.HARNESS,
@@ -737,37 +768,111 @@ class NukeIndexMachine(RuleBasedStateMachine):
             force=True,
         )
         copy = _AiderCopy(device=device, source=cap.source, path=self.shared_aider_path, num_sessions=num_sessions)
-        prev = self.shared_aider_by_dev.get(device)
-        self.shared_aider_by_dev[device] = copy
-        if prev is not None and prev in self.aider_copies:
-            self.aider_copies[self.aider_copies.index(prev)] = copy
+        prev = self.here.shared_aider_by_dev.get(device)
+        self.here.shared_aider_by_dev[device] = copy
+        if prev is not None and prev in self.here.aider_copies:
+            self.here.aider_copies[self.here.aider_copies.index(prev)] = copy
         else:
-            self.aider_copies.append(copy)
+            self.here.aider_copies.append(copy)
         return copy
 
     def _rebuild_into(self, path: Path) -> None:
         rebuild_index(
             index_path=path,
-            vault_dir=self.vault_dir,
-            annotations_dir=self.ann_dir,
+            vault_dir=self.stores[None].vault_dir,
+            annotations_dir=self.stores[None].ann_dir,
+            accounts_dir=self.accounts_dir,
+            device=SERVER,
             legacy_db=self.legacy_db,
-            default_owner=DEFAULT_OWNER,
             build_atlas=False,
         )
 
-    @initialize(mode=st.sampled_from(["vault_only", "vault_and_legacy"]))
-    def seed_initial(self, mode: str) -> None:
+    @initialize(mode=st.sampled_from(["vault_only", "vault_and_legacy"]), server=st.booleans())
+    def seed_initial(self, mode: str, server: bool) -> None:
+        if server:
+            self.accounts_dir.mkdir()
         if mode == "vault_and_legacy":
             self.legacy_db = self.root / "siftd.db"
             self._init_legacy_db()
         else:
             self.legacy_db = None
 
+        self._seed_store()
+        if self.legacy_db is not None:
+            self._seed_legacy()
+        self._rebuild_into(self.index_path)
+        self.synced = True
+        self._inc_state_dropped = False
+        self._oracle_checked = True
+        if server:
+            self._push_first(PEOPLE[0], "git@example:org/alpha-b.git", sync_now=True)
+
+    @rule(whose=st.sampled_from(PEOPLE), remote=st.sampled_from(REMOTES), sync_now=st.sampled_from([True, True, False]))
+    def account_appears(self, whose: str, remote: str | None, sync_now: bool) -> None:
+        if whose not in self.stores and whose not in self.broken:
+            self._push_first(whose, remote, sync_now=sync_now)
+
+    def _push_first(self, whose: str, remote: str | None, *, sync_now: bool) -> None:
+        """Somebody's first push: copies of sessions this server holds of its own, under the same device names and
+        folders. The first account makes a server of the machine, which is another index; no later one does."""
+        a_server_already = self.accounts_dir.is_dir()
+        self.here = self.stores[whose] = _Store(whose, *account_dirs(self.accounts_dir, whose))
+        for sid, turns in (("v_shadow", 2), ("v_shadow.ac1", 1), ("v_parent.ac0", 1), ("v_quiet_free", 0)):
+            parent, _, agent = sid.partition(".")
+            sess = _VaultSession(
+                sid=sid,
+                harness="claude_code",
+                workspace="/work/alpha",
+                day=3,
+                hour=turns,
+                parent_sid=parent if agent else None,
+                agent_id=agent or None,
+                opens=None if turns else OPENS[0],
+            )
+            self.here.vault_sessions[sid] = sess
+            self._write_and_capture_copy(
+                sess, device="laptop", origin="origin", turns=turns, git_remote=remote, branch="main"
+            )
+        self._capture_shared_aider("laptop", 1)
+        self._finish_durable_change(sync_now, only_new=a_server_already)
+
+    @precondition(lambda self: len(self.stores) + len(self.broken) > 1)
+    @rule(pick=st.integers(0, 30), sync_now=st.sampled_from([True, True, False]))
+    def account_vanishes(self, pick: int, sync_now: bool) -> None:
+        there = [name for name in (*self.stores, *self.broken) if name is not None]
+        gone = there[pick % len(there)]
+        if gone in self.broken:
+            self.broken.pop(gone)[1]()
+        self.stores.pop(gone, None)
+        vault, _annotations = account_dirs(self.accounts_dir, gone)
+        shutil.rmtree(vault.parent)
+        self.here = self.stores[None]
+        self._finish_durable_change(sync_now)
+
+    @precondition(lambda self: len(self.stores) > 1)
+    @rule(pick=st.integers(0, 30), how=st.sampled_from(DAMAGES), sync_now=st.sampled_from([True, True, False]))
+    def account_breaks(self, pick: int, how: str, sync_now: bool) -> None:
+        """Its rows leave the index that stands, and nobody else's are read again."""
+        name = [name for name in self.stores if name is not None][pick % (len(self.stores) - 1)]
+        self.broken[name] = self.stores.pop(name), damage_account(self.accounts_dir, name, how)
+        self.here = self.stores[None]
+        self._finish_durable_change(sync_now, only_new=True)
+
+    @precondition(lambda self: self.broken)
+    @rule(pick=st.integers(0, 30), sync_now=st.sampled_from([True, True, False]))
+    def account_is_mended(self, pick: int, sync_now: bool) -> None:
+        """It comes back as a new account does: in place, but for what an old database has of it."""
+        name = list(self.broken)[pick % len(self.broken)]
+        self.stores[name], mend = self.broken.pop(name)
+        mend()
+        self._finish_durable_change(sync_now, only_new=self.legacy_db is None)
+
+    def _seed_store(self) -> None:
         # 1. Claude Code session in /work/alpha (shadowed in siftd.db when use_legacy=True; carries derived tag).
         v_shadow = _VaultSession(
             sid="v_shadow", harness="claude_code", workspace="/work/alpha", day=2, hour=10, derivative=True
         )
-        self.vault_sessions[v_shadow.sid] = v_shadow
+        self.here.vault_sessions[v_shadow.sid] = v_shadow
         self._write_and_capture_copy(
             v_shadow,
             device="laptop",
@@ -780,7 +885,7 @@ class NukeIndexMachine(RuleBasedStateMachine):
         # 2. Mirrored claude_code session: laptop (2 turns, 4 events) wins over bench (1 turn + Read, 3 events).
         #    Shrinking laptop to 1 turn (2 events) makes unchanged bench strictly win (primes M3).
         v_mirror = _VaultSession(sid="v_mirror", harness="claude_code", workspace="/work/beta", day=2, hour=11)
-        self.vault_sessions[v_mirror.sid] = v_mirror
+        self.here.vault_sessions[v_mirror.sid] = v_mirror
         self._write_and_capture_copy(
             v_mirror,
             device="laptop",
@@ -812,7 +917,7 @@ class NukeIndexMachine(RuleBasedStateMachine):
             parent_sid="v_parent",
             agent_id="ac0",
         )
-        self.vault_sessions[v_child.sid] = v_child
+        self.here.vault_sessions[v_child.sid] = v_child
         self._write_and_capture_copy(
             v_child,
             device="laptop",
@@ -836,7 +941,7 @@ class NukeIndexMachine(RuleBasedStateMachine):
             day=3,
             hour=14,
         )
-        self.vault_sessions[v_codex.sid] = v_codex
+        self.here.vault_sessions[v_codex.sid] = v_codex
         self._write_and_capture_copy(
             v_codex,
             device="bench",
@@ -851,100 +956,88 @@ class NukeIndexMachine(RuleBasedStateMachine):
             quiet = _VaultSession(
                 sid=f"v_quiet_{name}", harness="claude_code", workspace="/work/beta", day=4, hour=9, opens=OPENS[0]
             )
-            self.vault_sessions[quiet.sid] = quiet
+            self.here.vault_sessions[quiet.sid] = quiet
             self._write_and_capture_copy(
                 quiet, device="laptop", origin="origin", turns=0, git_remote="git@example:org/beta.git", branch="main"
             )
         self._tag_quiet("v_quiet_kept", "present")
 
-        if self.legacy_db is not None:
-            # Shadow v_shadow in siftd.db + 1 legacy-only session.
-            conn = sqlite3.connect(self.legacy_db)
-            try:
+    def _seed_legacy(self) -> None:
+        """Shadow v_shadow in siftd.db + 1 legacy-only session, and a fuller copy of one with nothing in it."""
+        assert self.legacy_db is not None
+        shadow, older = (self.here.vault_sessions[sid].legacy_external_id for sid in ("v_shadow", "v_quiet_older"))
+        conn = sqlite3.connect(self.legacy_db)
+        try:
+            for external_id, workspace, day, hour, owner, tag in (
+                (shadow, "/work/alpha", 2, 10, PEOPLE[0], "legacy-seed"),
+                ("claude_code::legacy-only-0", "/work/gamma", 2, 9, PEOPLE[1], "legacy-seed"),
+                (older, "/work/beta", 4, 9, None, None),
+            ):
                 self._insert_legacy_conv(
                     conn,
                     harness="claude_code",
-                    external_id=v_shadow.legacy_external_id,
-                    workspace="/work/alpha",
-                    day=2,
-                    hour=10,
-                    owner="alice",
-                    tag="legacy-seed",
+                    external_id=external_id,
+                    workspace=workspace,
+                    day=day,
+                    hour=hour,
+                    owner=owner,
+                    tag=tag,
                 )
-                self._insert_legacy_conv(
-                    conn,
-                    harness="claude_code",
-                    external_id="claude_code::legacy-only-0",
-                    workspace="/work/gamma",
-                    day=2,
-                    hour=9,
-                    owner="bob",
-                    tag="legacy-seed",
-                )
-                self._insert_legacy_conv(
-                    conn,
-                    harness="claude_code",
-                    external_id=self.vault_sessions["v_quiet_older"].legacy_external_id,
-                    workspace="/work/beta",
-                    day=4,
-                    hour=9,
-                    owner="alice",
-                    tag=None,
-                )
-                conn.commit()
-            finally:
-                conn.close()
-
-        self._rebuild_into(self.index_path)
-        self.synced = True
-        self._inc_state_dropped = False
-        self._oracle_checked = True
+            conn.commit()
+        finally:
+            conn.close()
 
     def _ingest(self) -> None:
-        update_index(
+        made = update_index(
             index_path=self.index_path,
-            vault_dir=self.vault_dir,
-            annotations_dir=self.ann_dir,
+            vault_dir=self.stores[None].vault_dir,
+            annotations_dir=self.stores[None].ann_dir,
+            accounts_dir=self.accounts_dir,
+            device=SERVER,
             legacy_db=self.legacy_db,
-            default_owner=DEFAULT_OWNER,
             build_atlas=False,
         )
-        for ac in self.aider_copies:
+        assert made.accounts_left_out.keys() == self.broken.keys()
+        for ac in (ac for store in self.stores.values() for ac in store.aider_copies):
             if ac.erased_whole:
                 ac.erased_indexed = True
         self.synced = True
         self._inc_state_dropped = False
         self._oracle_checked = False
 
-    def _finish_durable_change(self, sync_now: bool) -> None:
+    def _finish_durable_change(self, sync_now: bool, *, only_new: bool = False) -> None:
+        """``only_new``: what was written is new, or an account went, which never asks for the whole index anew."""
+        in_place = only_new and self.synced and not self._inc_state_dropped and self.index_path.is_file()
+        stood = self.index_path.stat().st_ino if in_place else None
         self.synced = False
         if sync_now:
             self._ingest()
+            assert stood in (None, self.index_path.stat().st_ino), "rebuilt in full for what an update can do"
 
     def _tag_quiet(self, sid: str, state: Literal["present", "absent"]) -> None:
         append_annotation(
-            self.ann_dir,
+            self.here.ann_dir,
             "phone",
-            target=self.vault_sessions[sid].canonical_ref,
+            target=self.here.vault_sessions[sid].canonical_ref,
             tag="quiet",
             state=state,
             by="u-phone",
             at=f"2025-07-01T{self._bump_seq() % 24:02d}:{self.next_seq % 60:02d}:00.000000Z",
         )
 
-    @rule(
+    @in_a_store(
         name=st.sampled_from(["free", "kept", "older"]),
         how=st.sampled_from(["tag", "untag", "answer", "silence", "erase"]),
         sync_now=st.sampled_from([True, True, True, False]),
     )
     def turn_quiet_session(self, name: str, how: str, sync_now: bool) -> None:
         """What moves a session with nothing in it into the index and out: a person's tag, an answer, and their loss."""
-        sess = self.vault_sessions[f"v_quiet_{name}"]
+        sess = self.here.vault_sessions.get(f"v_quiet_{name}") or self.here.vault_sessions["v_quiet_free"]
         copy = sess.copies[("laptop", "origin")]
         if how in ("tag", "untag"):
             self._tag_quiet(sess.sid, "present" if how == "tag" else "absent")
         elif how == "erase":
-            vault = Vault(self.vault_dir, copy.device)
+            vault = Vault(self.here.vault_dir, copy.device)
             lines = [ln.address for ln in vault.lines(Address(copy.device, copy.source)) if ln.data is not None]
             for line in lines[1:]:
                 erase_source(vault, line, reason="oracle: erase what was said")
@@ -962,14 +1055,14 @@ class NukeIndexMachine(RuleBasedStateMachine):
     def _erased_sources(self) -> list[tuple[Literal["session", "aider"], Any]]:
         out: list[tuple[Literal["session", "aider"], Any]] = [
             ("session", (sess, copy))
-            for sess in self.vault_sessions.values()
+            for sess in self.here.vault_sessions.values()
             for copy in sess.copies.values()
             if copy.erased_whole
         ]
-        out.extend(("aider", ac) for ac in self.aider_copies if ac.erased_whole)
+        out.extend(("aider", ac) for ac in self.here.aider_copies if ac.erased_whole)
         return out
 
-    @rule(
+    @in_a_store(
         kind=st.sampled_from(["add_waiting_parent", "new_session"]),
         harness_choice=st.sampled_from(["claude_code", "claude_code", "codex_cli", "aider"]),
         device=st.sampled_from(DEVICES),
@@ -999,7 +1092,7 @@ class NukeIndexMachine(RuleBasedStateMachine):
         sync_now: bool,
     ) -> None:
         seq = self._bump_seq()
-        cc_roots = [s for s in self.vault_sessions.values() if s.harness == "claude_code" and s.parent_sid is None]
+        cc_roots = [s for s in self.here.vault_sessions.values() if s.harness == "claude_code" and s.parent_sid is None]
         if content_sid_mode == "fresh_alias":
             content_sid: str | None = f"ext-{seq}"
         elif content_sid_mode == "share_existing" and cc_roots:
@@ -1008,7 +1101,7 @@ class NukeIndexMachine(RuleBasedStateMachine):
         else:
             content_sid = None
 
-        if kind == "add_waiting_parent" and not self.v_parent_added:
+        if kind == "add_waiting_parent" and not self.here.v_parent_added:
             sess = _VaultSession(
                 sid="v_parent",
                 harness="claude_code",
@@ -1018,7 +1111,7 @@ class NukeIndexMachine(RuleBasedStateMachine):
                 derivative=derivative,
                 content_sid=content_sid,
             )
-            self.vault_sessions[sess.sid] = sess
+            self.here.vault_sessions[sess.sid] = sess
             self._write_and_capture_copy(
                 sess,
                 device=device,
@@ -1027,18 +1120,18 @@ class NukeIndexMachine(RuleBasedStateMachine):
                 git_remote=remote,
                 branch="main",
             )
-            self.v_parent_added = True
-            self._finish_durable_change(sync_now)
+            self.here.v_parent_added = True
+            self._finish_durable_change(sync_now, only_new=True)
             return
 
         if harness_choice == "aider":
             p = self.root / "aider_extra" / f"p{seq}" / ".aider.chat.history.md"
             p.parent.mkdir(parents=True, exist_ok=True)
             p.write_text(_aider_text(turns, base_day=10 + (day % 10), topic=f"aider extra {seq}"), encoding="utf-8")
-            vault = Vault(self.vault_dir, device)
+            vault = Vault(self.here.vault_dir, device)
             cap = capture_source(vault, aider.HARNESS, p, host_facts=HostFacts(tz=ZoneInfo("UTC")), force=True)
-            self.aider_copies.append(_AiderCopy(device=device, source=cap.source, path=p, num_sessions=turns))
-            self._finish_durable_change(sync_now)
+            self.here.aider_copies.append(_AiderCopy(device=device, source=cap.source, path=p, num_sessions=turns))
+            self._finish_durable_change(sync_now, only_new=True)
             return
 
         if harness_choice == "codex_cli":
@@ -1061,7 +1154,7 @@ class NukeIndexMachine(RuleBasedStateMachine):
                 derivative=derivative,
                 content_sid=content_sid,
             )
-        self.vault_sessions[sess.sid] = sess
+        self.here.vault_sessions[sess.sid] = sess
         self._write_and_capture_copy(
             sess,
             device=device,
@@ -1070,9 +1163,9 @@ class NukeIndexMachine(RuleBasedStateMachine):
             git_remote=remote,
             branch="main",
         )
-        self._finish_durable_change(sync_now)
+        self._finish_durable_change(sync_now, only_new=True)
 
-    @rule(
+    @in_a_store(
         device=st.sampled_from(DEVICES),
         ws=st.sampled_from(WORKSPACES),
         remote=st.sampled_from(REMOTES),
@@ -1096,7 +1189,8 @@ class NukeIndexMachine(RuleBasedStateMachine):
         sync_now: bool,
     ) -> None:
         """Model Claude Code ``--resume`` / ``--fork-session``: a new file sharing an existing ``sessionId``."""
-        cc_roots = [s for s in self.vault_sessions.values() if s.harness == "claude_code" and s.parent_sid is None]
+        roots = self.here.vault_sessions.values()
+        cc_roots = [s for s in roots if s.harness == "claude_code" and s.parent_sid is None]
         if not cc_roots:
             return
         base = cc_roots[base_pick % len(cc_roots)]
@@ -1110,7 +1204,7 @@ class NukeIndexMachine(RuleBasedStateMachine):
             derivative=derivative,
             content_sid=base.content_sid or base.sid,
         )
-        self.vault_sessions[sess.sid] = sess
+        self.here.vault_sessions[sess.sid] = sess
         self._write_and_capture_copy(
             sess,
             device=device,
@@ -1121,7 +1215,7 @@ class NukeIndexMachine(RuleBasedStateMachine):
         )
         self._finish_durable_change(sync_now)
 
-    @rule(
+    @in_a_store(
         device=st.sampled_from(DEVICES),
         ws=st.sampled_from(WORKSPACES),
         remote=st.sampled_from(REMOTES),
@@ -1149,7 +1243,7 @@ class NukeIndexMachine(RuleBasedStateMachine):
         sync_now: bool,
     ) -> None:
         seq = self._bump_seq()
-        parents = [s for s in self.vault_sessions.values() if s.harness == "claude_code" and s.parent_sid is None]
+        parents = [s for s in self.here.vault_sessions.values() if s.harness == "claude_code" and s.parent_sid is None]
         if parents:
             aliased = [s for s in parents if s.content_sid is not None]
             pool = list(reversed(aliased)) if (parent_kind == "aliased" and aliased) else list(reversed(parents))
@@ -1173,7 +1267,7 @@ class NukeIndexMachine(RuleBasedStateMachine):
             agent_id=agent_id,
             content_sid=sub_content_sid,
         )
-        self.vault_sessions[sess.sid] = sess
+        self.here.vault_sessions[sess.sid] = sess
         self._write_and_capture_copy(
             sess,
             device=device,
@@ -1184,7 +1278,7 @@ class NukeIndexMachine(RuleBasedStateMachine):
         )
         self._finish_durable_change(sync_now)
 
-    @rule(
+    @in_a_store(
         device=st.sampled_from(DEVICES),
         ws=st.sampled_from(WORKSPACES),
         remote=st.sampled_from(REMOTES),
@@ -1221,11 +1315,11 @@ class NukeIndexMachine(RuleBasedStateMachine):
             agent_id=f"q{seq}" if agent else None,
             opens=opens,
         )
-        self.vault_sessions[sess.sid] = sess
+        self.here.vault_sessions[sess.sid] = sess
         self._write_and_capture_copy(sess, device=device, origin="origin", turns=0, git_remote=remote, branch="main")
         if tag is not None:
             append_annotation(
-                self.ann_dir,
+                self.here.ann_dir,
                 device,
                 target=sess.canonical_ref,
                 tag=tag,
@@ -1243,7 +1337,7 @@ class NukeIndexMachine(RuleBasedStateMachine):
                     workspace=ws,
                     day=sess.day,
                     hour=sess.hour,
-                    owner="alice",
+                    owner=self.here.name,
                     tag=None,
                 )
                 conn.commit()
@@ -1251,7 +1345,7 @@ class NukeIndexMachine(RuleBasedStateMachine):
                 conn.close()
         self._finish_durable_change(sync_now)
 
-    @rule(
+    @in_a_store(
         which=st.sampled_from(["v_shadow", "any"]),
         pick=st.integers(0, 30),
         toggle_derivative=st.booleans(),
@@ -1261,11 +1355,13 @@ class NukeIndexMachine(RuleBasedStateMachine):
     def grow_vault_session(
         self, which: str, pick: int, toggle_derivative: bool, advance_day: bool, sync_now: bool
     ) -> None:
-        live_sessions = [s for s in self.vault_sessions.values() if any(not c.erased_whole for c in s.copies.values())]
+        live_sessions = [
+            s for s in self.here.vault_sessions.values() if any(not c.erased_whole for c in s.copies.values())
+        ]
         if not live_sessions:
             return
-        if which == "v_shadow" and "v_shadow" in self.vault_sessions:
-            cand = self.vault_sessions["v_shadow"]
+        if which == "v_shadow" and "v_shadow" in self.here.vault_sessions:
+            cand = self.here.vault_sessions["v_shadow"]
             sess = (
                 cand
                 if any(not c.erased_whole for c in cand.copies.values())
@@ -1291,7 +1387,7 @@ class NukeIndexMachine(RuleBasedStateMachine):
         )
         self._finish_durable_change(sync_now)
 
-    @rule(
+    @in_a_store(
         target_kind=st.sampled_from(["session", "shared_aider"]),
         pick=st.integers(0, 30),
         device=st.sampled_from(DEVICES),
@@ -1301,10 +1397,10 @@ class NukeIndexMachine(RuleBasedStateMachine):
     )
     def add_peer_copy(self, target_kind: str, pick: int, device: str, moved: bool, turns: int, sync_now: bool) -> None:
         if target_kind == "shared_aider":
-            prev = self.shared_aider_by_dev.get(device)
+            prev = self.here.shared_aider_by_dev.get(device)
             target_dev = device
             if prev is not None and not prev.erased_whole:
-                erased_devs = [d for d, c in self.shared_aider_by_dev.items() if c.erased_whole]
+                erased_devs = [d for d, c in self.here.shared_aider_by_dev.items() if c.erased_whole]
                 if not erased_devs:
                     return
                 target_dev = erased_devs[pick % len(erased_devs)]
@@ -1312,7 +1408,7 @@ class NukeIndexMachine(RuleBasedStateMachine):
             self._capture_shared_aider(target_dev, turns, topic=f"aider sqlite {seq}", branch=f"aider-{seq}")
             self._finish_durable_change(sync_now)
             return
-        sessions = list(self.vault_sessions.values())
+        sessions = list(self.here.vault_sessions.values())
         if not sessions:
             return
         sess = sessions[pick % len(sessions)]
@@ -1336,7 +1432,7 @@ class NukeIndexMachine(RuleBasedStateMachine):
         )
         self._finish_durable_change(sync_now)
 
-    @rule(
+    @in_a_store(
         mode=st.sampled_from(["move_workspace", "change_remote", "change_branch", "erase_facts"]),
         pick=st.integers(0, 30),
         new_ws=st.sampled_from(WORKSPACES),
@@ -1353,7 +1449,9 @@ class NukeIndexMachine(RuleBasedStateMachine):
         new_branch: str | None,
         sync_now: bool,
     ) -> None:
-        live_pairs = [(s, c) for s in self.vault_sessions.values() for c in s.copies.values() if not c.erased_whole]
+        live_pairs = [
+            (s, c) for s in self.here.vault_sessions.values() for c in s.copies.values() if not c.erased_whole
+        ]
         if not live_pairs:
             return
         sess, copy = live_pairs[pick % len(live_pairs)]
@@ -1393,13 +1491,13 @@ class NukeIndexMachine(RuleBasedStateMachine):
                 turn0_end_sec=copy.turn0_end_sec,
             )
         else:
-            vault = Vault(self.vault_dir, copy.device)
+            vault = Vault(self.here.vault_dir, copy.device)
             erase_source(vault, Address(copy.device, f"{copy.source}/facts.json"), reason="oracle: erase facts")
         self._finish_durable_change(sync_now)
 
     def _shrink_candidates(self) -> list[tuple[_VaultSession, _VaultCopy]]:
         candidates: list[tuple[_VaultSession, _VaultCopy]] = []
-        for sess in self.vault_sessions.values():
+        for sess in self.here.vault_sessions.values():
             live = [c for c in sess.copies.values() if not c.erased_whole]
             if len(live) >= 2:
                 winner = max(live, key=lambda c: (c.turns, c.extra_read_turn0, c.device, c.origin))
@@ -1425,13 +1523,13 @@ class NukeIndexMachine(RuleBasedStateMachine):
         )
         self._finish_durable_change(sync_now)
 
-    @rule(pick=st.integers(0, 30), line_pick=st.integers(0, 10), sync_now=st.sampled_from([True, False, False]))
+    @in_a_store(pick=st.integers(0, 30), line_pick=st.integers(0, 10), sync_now=st.sampled_from([True, False, False]))
     def erase_vault_line(self, pick: int, line_pick: int, sync_now: bool) -> None:
-        live_copies = [c for s in self.vault_sessions.values() for c in s.copies.values() if not c.erased_whole]
+        live_copies = [c for s in self.here.vault_sessions.values() for c in s.copies.values() if not c.erased_whole]
         if not live_copies:
             return
         copy = live_copies[pick % len(live_copies)]
-        vault = Vault(self.vault_dir, copy.device)
+        vault = Vault(self.here.vault_dir, copy.device)
         live_lines = [ln.address for ln in vault.lines(Address(copy.device, copy.source)) if ln.data is not None]
         if not live_lines:
             return
@@ -1439,30 +1537,30 @@ class NukeIndexMachine(RuleBasedStateMachine):
         self._finish_durable_change(sync_now)
 
     @precondition(
-        lambda self: "phone" not in self.shared_aider_by_dev
-        and (bench := self.shared_aider_by_dev.get("bench")) is not None
+        lambda self: "phone" not in self.here.shared_aider_by_dev
+        and (bench := self.here.shared_aider_by_dev.get("bench")) is not None
         and not bench.erased_whole
-        and not any(c.erased_whole for c in self.shared_aider_by_dev.values())
+        and not any(c.erased_whole for c in self.here.shared_aider_by_dev.values())
     )
     @rule(sync_now=st.sampled_from([True, True, False]))
     def sync_erased_peer_copy(self, sync_now: bool) -> None:
         """Simulate a synced peer device whose shared-path aider copy was captured and erased before indexing."""
         peer_copy = self._capture_shared_aider("phone", 1)
-        vault = Vault(self.vault_dir, "phone")
+        vault = Vault(self.here.vault_dir, "phone")
         erase_source(vault, Address("phone", peer_copy.source), reason="oracle: erase peer aider", gc=True)
         peer_copy.erased_whole = True
         self._finish_durable_change(sync_now)
 
-    @rule(
+    @in_a_store(
         target_kind=st.sampled_from(["shared_aider_laptop", "vault_copy"]),
         pick=st.integers(0, 30),
         sync_now=st.sampled_from([True, True, False]),
     )
     def erase_vault_whole(self, target_kind: str, pick: int, sync_now: bool) -> None:
         if target_kind == "shared_aider_laptop":
-            lap = self.shared_aider_by_dev.get("laptop")
+            lap = self.here.shared_aider_by_dev.get("laptop")
             if lap is not None and not lap.erased_whole:
-                vault = Vault(self.vault_dir, "laptop")
+                vault = Vault(self.here.vault_dir, "laptop")
                 erase_source(vault, Address("laptop", lap.source), reason="oracle: erase laptop aider", gc=True)
                 lap.erased_whole = True
                 self._finish_durable_change(sync_now)
@@ -1470,15 +1568,15 @@ class NukeIndexMachine(RuleBasedStateMachine):
 
         live_copies: list[tuple[str, str, Any]] = [
             (c.device, c.source, c)
-            for s in self.vault_sessions.values()
+            for s in self.here.vault_sessions.values()
             for c in s.copies.values()
             if not c.erased_whole
         ]
-        live_copies.extend((c.device, c.source, c) for c in self.aider_copies if not c.erased_whole)
+        live_copies.extend((c.device, c.source, c) for c in self.here.aider_copies if not c.erased_whole)
         if not live_copies:
             return
         dev, src, obj = live_copies[pick % len(live_copies)]
-        vault = Vault(self.vault_dir, dev)
+        vault = Vault(self.here.vault_dir, dev)
         erase_source(vault, Address(dev, src), reason="oracle: whole erase", gc=True)
         obj.erased_whole = True
         self._finish_durable_change(sync_now)
@@ -1513,7 +1611,7 @@ class NukeIndexMachine(RuleBasedStateMachine):
                 self._capture_shared_aider(ac.device, turns, topic=f"aider sqlite {seq}", branch=f"aider-{seq}")
             else:
                 ac.path.write_text(_aider_text(turns, topic=f"aider recap {seq}"), encoding="utf-8")
-                vault = Vault(self.vault_dir, ac.device)
+                vault = Vault(self.here.vault_dir, ac.device)
                 capture_source(
                     vault,
                     aider.HARNESS,
@@ -1550,13 +1648,15 @@ class NukeIndexMachine(RuleBasedStateMachine):
             ]
         ),
         pick=st.integers(0, 30),
-        owner=st.sampled_from(["alice", "bob"]),
+        owner=st.sampled_from([*PEOPLE, "zoë", None]),
         tag=st.sampled_from(["legacy-seed", "bug", "perf", "ship"]),
         branch=st.sampled_from(["main", "legacy/branch", "hotfix"]),
         ws=st.sampled_from(WORKSPACES),
         sync_now=st.booleans(),
     )
-    def mutate_legacy_db(self, op: str, pick: int, owner: str, tag: str, branch: str, ws: str, sync_now: bool) -> None:
+    def mutate_legacy_db(
+        self, op: str, pick: int, owner: str | None, tag: str, branch: str, ws: str, sync_now: bool
+    ) -> None:
         assert self.legacy_db is not None
         conn = sqlite3.connect(self.legacy_db)
         mutated_consumed = False
@@ -1577,7 +1677,7 @@ class NukeIndexMachine(RuleBasedStateMachine):
                 mutated_consumed = True
             elif op == "shadow_vault_session":
                 unshadowed = [
-                    s for s in self.vault_sessions.values() if s.legacy_external_id not in self.legacy_ext_ids
+                    s for s in self.here.vault_sessions.values() if s.legacy_external_id not in self.legacy_ext_ids
                 ]
                 if not unshadowed:
                     return
@@ -1613,11 +1713,12 @@ class NukeIndexMachine(RuleBasedStateMachine):
                 mutated_consumed = True
             elif op == "update_owner" and self.legacy_conv_ids:
                 cid = self.legacy_conv_ids[pick % len(self.legacy_conv_ids)]
-                conn.execute(
-                    "INSERT OR REPLACE INTO conversation_owners "
-                    "(conversation_id, user_id, assigned_at) VALUES (?, ?, ?)",
-                    (cid, owner, "2026-04-05T12:00:00Z"),
-                )
+                conn.execute("DELETE FROM conversation_owners WHERE conversation_id = ?", (cid,))
+                if owner is not None:
+                    conn.execute(
+                        "INSERT INTO conversation_owners (conversation_id, user_id, assigned_at) VALUES (?, ?, ?)",
+                        (cid, owner, "2026-04-05T12:00:00Z"),
+                    )
                 mutated_consumed = True
             elif op == "write_unread":
                 seq = self._bump_seq()
@@ -1641,7 +1742,7 @@ class NukeIndexMachine(RuleBasedStateMachine):
         if mutated_consumed:
             self._finish_durable_change(sync_now)
 
-    @rule(
+    @in_a_store(
         target_idx=st.integers(0, 30),
         device=st.sampled_from(ANN_DEVICES),
         tag=st.sampled_from(TAGS),
@@ -1668,7 +1769,7 @@ class NukeIndexMachine(RuleBasedStateMachine):
             at = "2025-06-15T12:00:00.000000Z"
         else:
             at = f"2025-06-{(1 + seq % 25):02d}T12:{(seq % 60):02d}:00.000000Z"
-        append_annotation(self.ann_dir, device, target=cref, tag=tag, state=state, by=f"u-{device}", at=at)
+        append_annotation(self.here.ann_dir, device, target=cref, tag=tag, state=state, by=f"u-{device}", at=at)
         self._finish_durable_change(sync_now)
 
     @precondition(lambda self: self.index_path.is_file())
@@ -1688,16 +1789,7 @@ class NukeIndexMachine(RuleBasedStateMachine):
             pool = ([r for r in rows if r["tags"]] or rows) if (prefer_tagged or self._inc_state_dropped) else rows
             row = pool[target_idx % len(pool)]
             sid = str(row["id"])
-            apply_tag_mutation(
-                index_path=self.index_path,
-                annotations_dir=self.ann_dir,
-                device=device,
-                actor=f"u-{device}",
-                action=action,
-                entity_id=sid,
-                tags=[tag],
-            )
-            self._after_live_tag(action)
+            self._live_tag(device, action, entity_id=sid, tags=[tag])
             return
 
         listed = [t["name"] for t in list_tags(self.index_path)["tags"] if not t["auto"]]
@@ -1705,26 +1797,33 @@ class NukeIndexMachine(RuleBasedStateMachine):
             return
         old_name = listed[target_idx % len(listed)]
         if action == "rename":
-            new_name = f"ren-{self._bump_seq()}"
-            apply_tag_mutation(
-                index_path=self.index_path,
-                annotations_dir=self.ann_dir,
-                device=device,
-                actor=f"u-{device}",
-                action="rename",
-                old_name=old_name,
-                new_name=new_name,
-            )
+            self._live_tag(device, action, old_name=old_name, new_name=f"ren-{self._bump_seq()}")
         else:
+            self._live_tag(device, action, tag_name=old_name)
+
+    def _live_tag(self, device: str, action: str, **what: Any) -> None:
+        """Tag as whoever asks, on a server always by the server, under its one name. It is refused over an account
+        whose tags cannot be read and that no ingest has left out yet, and then nobody's log has a word of it."""
+        before = self._logs()
+        try:
             apply_tag_mutation(
                 index_path=self.index_path,
-                annotations_dir=self.ann_dir,
-                device=device,
+                annotations_dir=self.stores[None].ann_dir,
+                accounts_dir=self.accounts_dir,
+                device=SERVER if self.accounts_dir.is_dir() else device,
                 actor=f"u-{device}",
-                action="delete",
-                tag_name=old_name,
+                action=action,
+                **what,
             )
-        self._after_live_tag(action)
+        except ValueError:
+            assert self.broken and not self.synced
+            assert self._logs() == before
+        else:
+            self._after_live_tag(action)
+
+    def _logs(self) -> dict[Path, bytes]:
+        folders = [self.stores[None].ann_dir, *self.accounts_dir.glob("*/annotations")]
+        return {log: log.read_bytes() for folder in folders for log in folder.glob("*.jsonl")}
 
     def _after_live_tag(self, action: str) -> None:
         """A live tag stands in the index at once, but for what the last tag taken off an empty conversation means:
@@ -1734,18 +1833,23 @@ class NukeIndexMachine(RuleBasedStateMachine):
         self._oracle_checked = False
         conn = open_index_ro(self.index_path)
         try:
-            row = conn.execute("SELECT value FROM index_meta WHERE key = 'inc_state'").fetchone()
-            held = {ref for ref, (_, _, kept) in json.loads(row[0])["unsaid"].items() if kept} if row else set()
+            records = conn.execute("SELECT key, value FROM index_meta WHERE key LIKE 'inc_state%'").fetchall()
+            held = {
+                (key.partition(":")[2] or None, ref)
+                for key, record in records
+                for ref, (_, _, kept) in json.loads(record)["unsaid"].items()
+                if kept
+            }
             tagged = {
-                str(r[0])
+                tuple(r)
                 for r in conn.execute(
-                    "SELECT s.canonical_ref FROM session_tags t JOIN sessions s ON s.id = t.session_id "
+                    "SELECT s.owner, s.canonical_ref FROM session_tags t JOIN sessions s ON s.id = t.session_id "
                     "WHERE t.source = 'user'"
                 )
             }
         finally:
             conn.close()
-        if held - tagged or (row is None and action != "apply"):
+        if held - tagged or (not records and action != "apply"):
             self._ingest()
 
     @precondition(lambda self: self.index_path.is_file())
@@ -1760,7 +1864,7 @@ class NukeIndexMachine(RuleBasedStateMachine):
             self._ingest()
         conn = open_index_rw(self.index_path, ensure_schema=False)
         try:
-            conn.execute("DELETE FROM index_meta WHERE key = 'inc_state'")
+            conn.execute("DELETE FROM index_meta WHERE key LIKE 'inc_state%'")
             conn.commit()
         finally:
             conn.close()
@@ -1786,7 +1890,7 @@ class NukeIndexMachine(RuleBasedStateMachine):
 
     @rule()
     def ingest(self) -> None:
-        self._ingest()
+        self._finish_durable_change(True, only_new=True)
 
     @rule()
     def nuke_and_rebuild(self) -> None:
@@ -1818,6 +1922,7 @@ class NukeIndexMachine(RuleBasedStateMachine):
                     "FROM session_links l "
                     "JOIN sessions c ON c.id = l.session_id "
                     "JOIN sessions p ON p.harness = c.harness AND p.external_id = l.parent_external_id "
+                    "AND p.owner IS c.owner "
                     "GROUP BY l.rowid"
                 ):
                     expected = None if str(row[2]) == str(row[0]) else str(row[2])

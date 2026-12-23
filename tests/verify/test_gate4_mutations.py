@@ -13,6 +13,7 @@ import importlib.util
 import shutil
 import sqlite3
 import sys
+from dataclasses import replace
 from pathlib import Path
 from types import ModuleType
 from typing import Any
@@ -24,13 +25,14 @@ from rawcask import Vault, VaultError
 from siftd import pricing as real_pricing
 from siftd.annotations import append_annotation
 from siftd.capture import vault as cap_vault
+from siftd.ids import workspace_id
 from siftd.index import query as idx_query
 from siftd.index import rebuild as idx_rebuild
 from siftd.index import schema as idx_schema
 from siftd.index.schema import finalize_and_swap_index as real_finalize_and_swap
 from siftd.legacy import reader as real_legacy
 from siftd.surface import render as real_render
-from verify.helpers import REPO_ROOT, build_rich_v16_db
+from verify.helpers import REPO_ROOT, asks_of_every_data_route, build_rich_v16_db
 
 FIXTURES = REPO_ROOT / "tests" / "fixtures"
 
@@ -247,8 +249,8 @@ def test_mutant_06_index_cross_device_erasure_suppression(tmp_path: Path) -> Non
     mut_builder = _load_mutated_copy(
         tmp_path,
         "src/siftd/index/rebuild.py",
-        "_stream_legacy_sessions(stage, legacy_db, pricing, erased_refs)",
-        "_stream_legacy_sessions(stage, legacy_db, pricing, set())",
+        "if cref in account.erased_refs or (existing",
+        "if (existing",
         "mut_builder_erasure",
     )
     rb_mut = mut_builder.rebuild_index(
@@ -320,33 +322,44 @@ def test_mutant_08_surface_markdown_narrative_content_key(monkeypatch: pytest.Mo
 
 
 @pytest.mark.serve
-def test_mutant_09_serve_owner_filter_idor(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """M9 (serve/auth): trusting ``requested`` in ``owner_filter`` exposes cross-tenant IDOR on conversations."""
+def test_mutant_09_serve_door_lets_in_who_may_not_read(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """M9 (serve/auth): an ``owner_filter`` that forgets to ask whether a caller may read opens every read route."""
     from litestar.testing import TestClient
 
-    from siftd.serve import routes as serve_routes
+    from siftd.serve import auth as serve_auth
     from siftd.serve.app import create_app
 
     leg_db = tmp_path / "v16.db"
-    build_rich_v16_db(leg_db)
+    meta = build_rich_v16_db(leg_db)
     idx_path = tmp_path / "index.db"
     idx_rebuild.rebuild_index(index_path=idx_path, legacy_db=leg_db, build_atlas=False)
-
-    auth_cfg = {"static_token": "alice-tok", "identity": "alice", "required_scopes": ["siftd:read"]}
+    session = str(idx_query.resolve_session_id(idx_path, meta["bob_legacy_ids"][0]))
+    detail = idx_query.get_conversation_detail(idx_path, session)
+    assert detail is not None
+    workspace = workspace_id(detail["conversation"]["workspace"])
+    # A static token holds every scope the config names, so take from it the one that lets it read
+    monkeypatch.setattr(serve_auth.ScopePolicy, "every_scope", property(lambda _self: frozenset({"siftd:write"})))
+    auth_cfg = {"static_token": "tok", "read_scopes": ["siftd:read"], "write_scopes": ["siftd:write"]}
     app = create_app(
         index_path=idx_path, annotations_dir=tmp_path / "ann", vectors_dir=tmp_path / "vec", auth_config=auth_cfg
     )
-    hdr = {"Authorization": "Bearer alice-tok"}
+    names = {"session": session, "event": meta["bob_prompt_legacy_id"], "workspace": workspace, "running": "s_nosuch"}
+    asks = asks_of_every_data_route(app, **names)
 
     with TestClient(app=app) as client:
-        # Control: Alice asking ?owner=bob still only sees her own 5 conversations
-        r_ok = client.get("/api/v1/conversations?owner=bob&n=50", headers=hdr)
-        assert r_ok.status_code == 200 and len(r_ok.json()["conversations"]) == 5
 
-        # Mutant: weaken owner_filter in routes to trust requested
-        monkeypatch.setattr(serve_routes, "owner_filter", lambda _req, _acc, requested=None: requested)
-        r_mut = client.get("/api/v1/conversations?owner=bob&n=50", headers=hdr)
-        assert r_mut.status_code == 200 and len(r_mut.json()["conversations"]) == 2  # IDOR breach detected!
+        def assert_nobody_unread_gets_in() -> None:
+            for ask in asks:
+                assert client.request(**ask, headers={"Authorization": "Bearer tok"}).status_code == 403, ask
+
+        # Control: the real door refuses on every route
+        assert_nobody_unread_gets_in()
+
+        # Mutant: the door as it is, asked about a caller it believes may read
+        real_caller = serve_auth.caller
+        monkeypatch.setattr(serve_auth, "caller", lambda request: replace(real_caller(request), may_read=True))
+        with pytest.raises(AssertionError, match="assert 200 == 403"):
+            assert_nobody_unread_gets_in()
 
 
 @pytest.mark.serve
@@ -370,7 +383,7 @@ def test_mutant_10_serve_scope_policy_annotate_bypass(tmp_path: Path, monkeypatc
     auth_cfg = {
         "static_token": "ro-tok",
         "identity": "alice",
-        "required_scopes": ["siftd:read"],
+        "read_scopes": ["siftd:read"],
         "write_scopes": ["siftd:write"],
         "annotate_scopes": ["siftd:annotate"],
     }
@@ -389,7 +402,9 @@ def test_mutant_10_serve_scope_policy_annotate_bypass(tmp_path: Path, monkeypatc
     monkeypatch.setattr(
         serve_auth.ScopePolicy,
         "grant",
-        lambda _self, ident: serve_auth.UserIdentity(sub=ident.sub, scopes=ident.scopes, may_annotate=True),
+        lambda _self, ident: serve_auth.UserIdentity(
+            sub=ident.sub, scopes=ident.scopes, may_read=True, may_annotate=True
+        ),
     )
     app_mut = create_app(
         index_path=idx_path, annotations_dir=tmp_path / "ann_mut", vectors_dir=tmp_path / "vec", auth_config=auth_cfg

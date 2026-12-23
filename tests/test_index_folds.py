@@ -93,19 +93,22 @@ from siftd.index.changes import (
     decode_source_entry,
     decode_unsaid,
     diff_source_fingerprints,
-    effective_owners,
     encode_inc_state,
     encode_source_entry,
     erased_ref_from_source,
     erased_refs_for,
     expand_erasures,
     filter_aliases,
+    inc_state_key,
     is_byte_whole_erased,
     is_whole_erased,
+    no_inc_state,
     parse_inc_state,
+    parse_inc_states,
     plan_peer_keys,
     rank_for_folded,
     rank_from_catalog,
+    raw_inc_states,
     select_vault_winners,
     should_replace_existing,
     source_fingerprints_from_state,
@@ -654,7 +657,10 @@ _COUNT = st.integers(0, 5_000_000)
 _DOLLARS = st.none() | st.integers(0, 10**9).map(lambda micro: micro / 1e6)
 _TALLY = st.dictionaries(st.sampled_from(["shell.execute", "file.read", "編集"]), st.integers(1, 300))
 _PROJECT_OF = {"/w/siftd": "siftd", "/w/siftd/.claude/worktrees/a": "siftd", "/": "/"}
-_REMOTE_OF = {"/w/siftd": "git.example/me/siftd"}
+_TWO_PEOPLE_S = {
+    ("ada", "/w/siftd"): {"git_remote": "git.example/ada/siftd"},
+    ("Bob B", "/w/siftd"): {"git_remote": "git.example/bob/fork", "project": "fork"},
+}
 _ROW = st.fixed_dictionaries(
     {
         "started_at": st.integers(0, 2**41).map(
@@ -662,6 +668,7 @@ _ROW = st.fixed_dictionaries(
         ),
         "prompts": st.integers(0, 40),
         "workspace": st.sampled_from([None, *_PROJECT_OF]),
+        "owner": st.sampled_from([None, "ada", "Bob B"]),
         "model": st.none() | _NAMES,
         "title": _NAMES,
         "tags": st.lists(_NAMES, max_size=2),
@@ -687,8 +694,15 @@ def test_columns_keep_what_the_rows_say(drawn: list[dict[str, Any]], wire: bool)
     """Read back by the plainest reader, the columns are the rows. (``ui/lib/columns.ts`` is the one that ships.)"""
     ids = [(f"s_{i:024d}" if wire else f"X{i}") for i in range(len(drawn))]
     rows = [
-        {"id": sid, "project": _PROJECT_OF.get(row["workspace"]), "git_remote": _REMOTE_OF.get(row["workspace"]), **row}
+        {
+            "id": sid,
+            "project": _PROJECT_OF.get(row["workspace"]),
+            "git_remote": None,
+            **row,
+            **_TWO_PEOPLE_S.get(key, {}),
+        }
         for sid, row in zip(ids, drawn, strict=True)
+        for key in [(row["owner"], row["workspace"])]
     ]
     c = json.loads(json.dumps(encode_columns(rows)))
 
@@ -713,10 +727,10 @@ def test_columns_keep_what_the_rows_say(drawn: list[dict[str, Any]], wire: bool)
     ) == ids
     assert words(c["title"]) == [r["title"] for r in rows]
     assert words(c["model"]) == [r["model"] for r in rows]
-    of_folder = dict(zip(c["workspace"][0], zip(c["project"], c["remote"], strict=True), strict=True))
-    assert [(f, *of_folder[f]) for f in words(c["workspace"])] == [
-        (r["workspace"], r["project"], r["git_remote"]) for r in rows
-    ]
+    folders = zip(c["workspace"][0], c["owner"], c["project"], c["remote"], strict=True)
+    told = [tuple(r[k] for k in ("workspace", "owner", "project", "git_remote")) for r in rows]
+    assert list(map(tuple, words([list(folders), c["workspace"][1]]))) == told
+    assert len(c["owner"]) == len(set(told)), "a folder is written once"
     began = [-at for at in accumulate(c["began"])]
     assert [f"{datetime.fromtimestamp(ms / 1000, UTC):%Y-%m-%dT%H:%M:%S}Z" for ms in began] == [
         r["started_at"] for r in rows
@@ -1139,6 +1153,7 @@ _FOLD_DEFAULTS: dict[str, Any] = {
     "erased_lines": 0,
     "capture_refs": None,
     "event_legacy_ids": None,
+    "account": None,
 }
 _EVENT_SLOT_ST = st.tuples(st.sampled_from(["prompt", "response", "tool_call"]), st.integers(0, 5))
 
@@ -1202,6 +1217,7 @@ def _folds(draw: st.DrawFn) -> tuple[Conversation, dict[str, Any]]:
         "erased_lines": st.integers(0, 3),
         "capture_refs": st.dictionaries(_EVENT_SLOT_ST, st.sampled_from(["cap:lap/s@1:3", "cap:lap/s@1:9"])),
         "event_legacy_ids": st.dictionaries(_EVENT_SLOT_ST, st.sampled_from(["01LEG_A", "01LEG_B"])),
+        "account": st.sampled_from(["ada", "Ada Lovelace"]),
     }
     kw = draw(st.fixed_dictionaries({}, optional=options))
     return conv, {"harness": harness, "harness_source": source, "pricing": _PRICING, **kw}
@@ -1344,7 +1360,9 @@ def _ordinals(nodes: list[tuple[str, Any, int, int | None]]) -> list[int]:
     return out
 
 
-def _documented_event_ids(nodes: list[tuple[str, Any, int, int | None]], ref: str, caps: dict) -> list[str]:
+def _documented_event_ids(
+    nodes: list[tuple[str, Any, int, int | None]], ref: str, caps: dict, account: str | None
+) -> list[str]:
     """``native:<id>`` (``#<ordinal>`` on a repeat), else ``cap:<ref>#<ordinal>``, else ``seq:<ordinal>``."""
     repeated: set[tuple[str, str]] = set()
     ids = []
@@ -1354,7 +1372,7 @@ def _documented_event_ids(nodes: list[tuple[str, Any, int, int | None]], ref: st
             repeated.add((kind, node.external_id))
         else:
             key = f"cap:{caps[(kind, n)]}#{n}" if caps.get((kind, n)) else f"seq:{n}"
-        ids.append(event_id(ref, kind, key))
+        ids.append(event_id(ref, kind, key, account=account))
     return ids
 
 
@@ -1449,7 +1467,7 @@ def test_fold_emits_one_safe_distinct_event_per_node_in_document_order(
         (seq, kind, turn) for seq, (kind, _, turn, _) in enumerate(nodes)
     ]
     assert len(set(ids)) == len(ids) and all(i.startswith("e_") and is_safe_id(i) for i in ids)
-    assert ids == _documented_event_ids(nodes, folded.canonical_ref, caps)
+    assert ids == _documented_event_ids(nodes, folded.canonical_ref, caps, _opt(kw, "account"))
     for ev, (kind, node, _, parent), n in zip(events, nodes, _ordinals(nodes), strict=True):
         assert ev["parent_event_id"] == (None if parent is None else ids[parent])
         assert (ev["external_id"], ev["capture_ref"], ev["legacy_id"]) == (
@@ -1902,13 +1920,18 @@ def test_fold_catalog_describes_the_conversation(case: tuple[Conversation, dict[
     cat = folded.catalog
     sid = canonical_sid(harness, conv.external_id, path_key=_opt(kw, "path_key"))
     ref = session_ref(harness, sid)
+    account = _opt(kw, "account")
+    mine = session_id(ref, account=account)
     assert (folded.session_id, folded.canonical_ref, cat["id"], cat["canonical_ref"], cat["sid"]) == (
-        session_id(ref),
+        mine,
         ref,
-        session_id(ref),
+        mine,
         ref,
         sid,
     )
+    # An account's copy is found by the id it has on that person's own machine too.
+    assert folded.aliases == (() if account is None else ({"alias": session_id(ref), "session_id": mine},))
+    assert cat["owner"] == account
     assert (cat["harness"], cat["harness_source"], cat["external_id"]) == (
         harness,
         kw["harness_source"],
@@ -1920,12 +1943,13 @@ def test_fold_catalog_describes_the_conversation(case: tuple[Conversation, dict[
 
     raw_ws = (conv.workspace_path or "").strip()
     ws = normalize_workspace_path(raw_ws) if raw_ws else None
-    assert (cat["workspace_path"], cat["workspace_id"]) == (ws, ws and workspace_id(ws))
+    assert (cat["workspace_path"], cat["workspace_id"]) == (ws, ws and workspace_id(ws, account=account))
     git_remote = _opt(kw, "git_remote")
     assert folded.workspace == (
         ws
         and {
-            "id": workspace_id(ws),
+            "id": workspace_id(ws, account=account),
+            "owner": account,
             "path": ws,
             "name": PurePosixPath(ws).name or "/",
             "git_remote": git_remote or None,
@@ -2528,7 +2552,7 @@ def test_legacy_watermark_digest_is_order_independent_and_sensitive(
         min_size=1,
         max_size=4,
     ),
-    default_owner=st.sampled_from([None, "alice", "bob"]),
+    accounts_key=st.sampled_from([None, "/accounts"]),
     legacy_digest=st.sampled_from([None, "00" * 16, "11" * 16]),
     vault_key=st.sampled_from([None, "/vault/a", "/vault/b"]),
     vectors_cfg=st.sampled_from([None, ("id-1", "sp-1", "/vec", True), ("id-1", "sp-1", "/vec", False)]),
@@ -2539,7 +2563,7 @@ def test_build_stamp_is_order_independent_and_sensitive(
     pricing_sha: str,
     ir_ver: int | str,
     harnesses: dict[str, int | str],
-    default_owner: str | None,
+    accounts_key: str | None,
     legacy_digest: str | None,
     vault_key: str | None,
     vectors_cfg: tuple[Any, ...] | None,
@@ -2553,7 +2577,7 @@ def test_build_stamp_is_order_independent_and_sensitive(
         "pricing_sha": pricing_sha,
         "ir_version": ir_ver,
         "harness_versions": harnesses,
-        "default_owner": default_owner,
+        "accounts_key": accounts_key,
         "legacy_digest": legacy_digest,
         "vault_key": vault_key,
         "vectors_cfg": vectors_cfg,
@@ -2565,7 +2589,7 @@ def test_build_stamp_is_order_independent_and_sensitive(
         "fold_version": fold_ver,
         "pricing_digest": pricing_sha,
         "harness_versions": {"ir": ir_ver, "harnesses": harnesses},
-        "default_owner": default_owner,
+        "accounts_key": accounts_key,
         "legacy_watermark": legacy_digest,
         "vault_key": vault_key,
         "vectors_cfg": list(vectors_cfg) if vectors_cfg is not None else None,
@@ -2576,7 +2600,7 @@ def test_build_stamp_is_order_independent_and_sensitive(
         ("pricing_sha", f"{pricing_sha}0"),
         ("ir_version", f"{ir_ver}!"),
         ("harness_versions", {**harnesses, "extra": 9}),
-        ("default_owner", "other" if default_owner != "other" else None),
+        ("accounts_key", "/accounts" if accounts_key is None else None),
         ("legacy_digest", "ff" * 16 if legacy_digest != "ff" * 16 else None),
         ("vault_key", "/vault/other" if vault_key != "/vault/other" else None),
         ("vectors_cfg", None if vectors_cfg is not None else ["id-x"]),
@@ -2635,7 +2659,7 @@ def test_source_fingerprint_is_order_independent_and_sensitive(
 
 def test_stamp_wire_examples() -> None:
     """Pin stamp wire constants, canonical separators, pricing None-vs-tuple order, and watermark span sort."""
-    assert FOLD_VERSION == 5
+    assert FOLD_VERSION == 7
     assert canonical_json({"b": 1, "a": 2}) == '{"a":2,"b":1}'
 
     pe_none = PriceEntry("m", "p", 1.0, None, None, None, "test", "2026-01-01")
@@ -2732,6 +2756,7 @@ def test_session_rank_is_a_strict_preorder_where_vault_beats_legacy(
         st.sampled_from(["session:claude_code/s1", "session:claude_code/s2", "session:codex_cli/s2"]),
         st.builds(Unsaid, st.sampled_from(["empty", "commands"]), st.booleans(), st.booleans()),
     ),
+    accounts=st.sets(st.sampled_from(["ada", "ada:bob", "Ada Lovelace"])),
 )
 def test_source_key_and_entry_codecs_round_trip(
     dev: str,
@@ -2742,6 +2767,7 @@ def test_source_key_and_entry_codecs_round_trip(
     derived_tags: list[str],
     leg_derived_tags: list[str],
     unsaid: dict[str, Unsaid],
+    accounts: set[str],
 ) -> None:
     """``source_key``, source entries, and ``inc_state`` round-trip canonically."""
     skey = source_key(dev, src)
@@ -2776,8 +2802,18 @@ def test_source_key_and_entry_codecs_round_trip(
     assert parsed["ws_remotes"] == {"w_1": ["s_1", "git@host:repo"]}
     assert parsed["legacy_tags"] == sorted(leg_tags)
     assert decode_unsaid(parsed["unsaid"]) == unsaid
+
+    # A record an account, each under a key of its own in ``index_meta``; without the nameless store's there is none.
+    empty = json.dumps(no_inc_state())
+    meta = {"build_stamp": "", inc_state_key(None): empty, **{inc_state_key(name): raw_state for name in accounts}}
+    assert parse_inc_states(meta) == {None: no_inc_state(), **dict.fromkeys(accounts, parsed)}
+    assert raw_inc_states(meta) == {key: raw for key, raw in meta.items() if key != "build_stamp"}
+    for broken in (*map(inc_state_key, accounts), None):
+        held = {k: v for k, v in meta.items() if k != inc_state_key(None)} if broken is None else {**meta, broken: "["}
+        assert parse_inc_states(held) is None
+
     left_out = [u.why for u in unsaid.values() if not u.kept]
-    assert count_unsaid(unsaid) == {why: left_out.count(why) for why in sorted(set(left_out))}
+    assert count_unsaid(unsaid.values()) == {why: left_out.count(why) for why in sorted(set(left_out))}
 
 
 @given(
@@ -2820,31 +2856,14 @@ def test_diff_source_fingerprints_partitions_keys(prev_fps: dict[str, str], curr
 
 
 @given(
-    explicit_owners=st.lists(st.sampled_from(["", "alice", "bob"]), max_size=4),
-    default_owner=st.sampled_from([None, "", "owner-default"]),
     alias_pairs=st.lists(
         st.tuples(st.sampled_from(["a1", "a2", "a3"]), st.sampled_from(["s_1", "s_2", "s_3"])),
         max_size=5,
     ),
     valid_ids=st.sets(st.sampled_from(["s_1", "s_2"]), max_size=2),
 )
-def test_effective_owners_and_filter_aliases_laws(
-    explicit_owners: list[str],
-    default_owner: str | None,
-    alias_pairs: list[tuple[str, str]],
-    valid_ids: set[str],
-) -> None:
-    """``effective_owners`` and ``filter_aliases`` are sorted, deduplicated, and order-independent."""
-    owners = effective_owners(explicit_owners, default_owner)
-    assert list(owners) == sorted(set(owners)) and all(owners)
-    assert effective_owners(list(reversed(explicit_owners)), default_owner) == owners
-    assert effective_owners([*explicit_owners, *explicit_owners], default_owner) == owners
-    if any(explicit_owners):
-        assert effective_owners(explicit_owners, "sentinel") == effective_owners(explicit_owners, None)
-        assert set(owners) == {ow for ow in explicit_owners if ow}
-    else:
-        assert owners == ((default_owner,) if default_owner else ())
-
+def test_filter_aliases_laws(alias_pairs: list[tuple[str, str]], valid_ids: set[str]) -> None:
+    """``filter_aliases`` keeps every alias of the sessions there are: sorted, once each, whatever order they come."""
     aliases = filter_aliases(alias_pairs, valid_ids)
     assert aliases == sorted(set(aliases))
     assert filter_aliases(list(reversed(alias_pairs)), valid_ids) == aliases
@@ -3145,7 +3164,7 @@ def test_plan_entity_tag_mutation_tracks_sequential_state(
     elsewhere_set: set[str],
     mut_tags: list[str],
 ) -> None:
-    """``plan_entity_tag_mutation`` tracks sequential presence/visibility across duplicate and blank inputs."""
+    """``plan_entity_tag_mutation`` tracks who has a tag, op by op, across duplicate and blank inputs."""
     cleaned = [t.strip() for t in mut_tags if t.strip()]
     if not cleaned:
         with pytest.raises(ValueError, match=r"^tags must be non-empty$"):
@@ -3159,7 +3178,7 @@ def test_plan_entity_tag_mutation_tracks_sequential_state(
         canonical_ref="session:claude_code/s1",
         tags=mut_tags,
         present_tags=present_set,
-        visible_elsewhere=elsewhere_set,
+        used_elsewhere=elsewhere_set,
     )
     seen = set(present_set)
     assert len(ops_apply) == len(cleaned)
@@ -3173,20 +3192,20 @@ def test_plan_entity_tag_mutation_tracks_sequential_state(
         canonical_ref="session:claude_code/s1",
         tags=mut_tags,
         present_tags=present_set,
-        visible_elsewhere=elsewhere_set,
+        used_elsewhere=elsewhere_set,
     )
     rem_present = set(present_set)
-    rem_visible = set(present_set) | set(elsewhere_set)
+    rem_used = set(present_set) | set(elsewhere_set)
     assert len(ops_remove) == len(cleaned)
     for tag, op in zip(cleaned, ops_remove, strict=True):
         assert op.tag == tag
-        if tag not in rem_visible:
+        if tag not in rem_used:
             assert op.event_state is None and op.db_op == "none" and op.status == "not_found" and op.count == 0
         elif tag in rem_present:
             assert op.event_state == "absent" and op.db_op == "delete" and op.status == "removed" and op.count == 1
             rem_present.discard(tag)
             if tag not in elsewhere_set:
-                rem_visible.discard(tag)
+                rem_used.discard(tag)
         else:
             assert op.event_state is None and op.db_op == "none" and op.status == "removed" and op.count == 0
 
@@ -3215,10 +3234,10 @@ def test_tags_validation_and_global_plan_examples() -> None:
 
     targets = [("s_1", "session:claude_code/s1")]
     with pytest.raises(FileNotFoundError, match=r"^Tag not found: bug$"):
-        plan_global_tag_mutation("delete", src="bug", dst=None, targets=(), dst_visible=False)
+        plan_global_tag_mutation("delete", src="bug", dst=None, targets=(), dst_used=False)
     with pytest.raises(ValueError):
-        plan_global_tag_mutation("rename", src="bug", dst="bad tag", targets=targets, dst_visible=False)
-    same_plan = plan_global_tag_mutation("rename", src="bug", dst="bug", targets=targets, dst_visible=True)
+        plan_global_tag_mutation("rename", src="bug", dst="bad tag", targets=targets, dst_used=False)
+    same_plan = plan_global_tag_mutation("rename", src="bug", dst="bug", targets=targets, dst_used=True)
     assert (same_plan.src, same_plan.dst, same_plan.apply_writes, same_plan.targets, same_plan.response) == (
         "bug",
         "bug",
@@ -3227,8 +3246,8 @@ def test_tags_validation_and_global_plan_examples() -> None:
         {"status": "renamed", "old_name": "bug", "new_name": "bug"},
     )
     with pytest.raises(ValueError, match=r"^Tag already exists: fix$"):
-        plan_global_tag_mutation("rename", src="bug", dst="fix", targets=targets, dst_visible=True)
-    ren_plan = plan_global_tag_mutation("rename", src="bug", dst="fix", targets=targets, dst_visible=False)
+        plan_global_tag_mutation("rename", src="bug", dst="fix", targets=targets, dst_used=True)
+    ren_plan = plan_global_tag_mutation("rename", src="bug", dst="fix", targets=targets, dst_used=False)
     assert (ren_plan.src, ren_plan.dst, ren_plan.apply_writes, ren_plan.targets, ren_plan.response) == (
         "bug",
         "fix",
@@ -3236,7 +3255,7 @@ def test_tags_validation_and_global_plan_examples() -> None:
         tuple(targets),
         {"status": "renamed", "old_name": "bug", "new_name": "fix"},
     )
-    del_plan = plan_global_tag_mutation("delete", src="bug", dst=None, targets=targets, dst_visible=False)
+    del_plan = plan_global_tag_mutation("delete", src="bug", dst=None, targets=targets, dst_used=False)
     assert (del_plan.src, del_plan.dst, del_plan.apply_writes, del_plan.targets, del_plan.response) == (
         "bug",
         None,

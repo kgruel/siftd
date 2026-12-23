@@ -1,4 +1,4 @@
-"""Wire-contract, builder, atlas/related, search, owner-scoping, and tag mutation tests."""
+"""Wire-contract, builder, atlas/related, search, and tag mutation tests."""
 
 from __future__ import annotations
 
@@ -7,6 +7,7 @@ import hashlib
 import json
 import re
 import shlex
+import shutil
 import sqlite3
 import subprocess
 import sys
@@ -28,7 +29,7 @@ from harnesslog.tree import ContentBlock, Conversation, Lineage, Prompt, Respons
 from rawcask import Address, Generation, Vault, VaultError
 from verify.helpers import ConceptStubEmbedder
 
-from siftd.annotations import append_annotation
+from siftd.annotations import append_annotation, read_annotations
 from siftd.capture import capture_source, erase_source
 from siftd.capture.vault import DecodedEnvelope, HostFacts
 from siftd.ids import canonical_sid, session_id, session_ref, workspace_id
@@ -63,9 +64,11 @@ from siftd.index.query import (
     search_index,
 )
 from siftd.index.rebuild import rebuild_index
+from siftd.index.schema import open_index_rw
 from siftd.index.tagmut import apply_tag_mutation
 from siftd.index.update import update_index
 from siftd.legacy.reader import LegacySession, LegacyTag, read_legacy_db, read_legacy_watermark
+from siftd.paths import account_dirs
 
 ISO_Z_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z$")
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -217,7 +220,7 @@ def _assert_iso_z(val: Any) -> None:
 
 
 def _build_rich_corpus(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, embed: bool = True) -> dict[str, Any]:
-    """Build an index combining vault + legacy sessions, owners, kin, files, tags, and embeddings."""
+    """Build an index combining vault + legacy sessions, kin, files, tags, and embeddings."""
     vault_dir = tmp_path / "vault"
     Vault(vault_dir, "laptop")
     ann_dir = tmp_path / "annotations"
@@ -268,8 +271,8 @@ def _build_rich_corpus(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, embed
     monkeypatch.setattr("siftd.capture.vault.list_primary_sources", _fake_list)
     monkeypatch.setattr("siftd.capture.vault.reconstruct_bundle", _fake_reconstruct)
 
-    # Legacy sessions: includes duplicate of vault session (to test vault-wins + legacy alias/owner/tag preservation!),
-    # 10 diverse sessions across 2 owners (alice & bob), parent+child+sibling+fork kin, duplicate text, empty session,
+    # Legacy sessions: includes duplicate of vault session (to test vault-wins + legacy alias/tag preservation!),
+    # 10 diverse sessions, parent+child+sibling+fork kin, duplicate text, empty session,
     # unrecorded-files session.
     topics = [
         (
@@ -425,21 +428,19 @@ def _build_rich_corpus(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, embed
     ]
 
     legacy_list: list[LegacySession] = [
-        # Duplicate of vault session with legacy ULID + owner + tag -> vault body wins, legacy metadata kept!
+        # Duplicate of vault session with legacy ULID + tag -> vault body wins, legacy metadata kept!
         LegacySession(
             legacy_id="01LEGACYVAULTDUP0000000000",
             harness="claude_code",
             harness_source="anthropic",
             conversation=cc_conv,
             git_remote="git@github.com:org/alpha.git",
-            owners=("alice",),
             user_tags=(LegacyTag(name="from-legacy", applied_at="2026-03-01T00:00:00Z"),),
         )
     ]
 
     sid_map: dict[str, str] = {"vault_cc": cc_sid}
     for idx, (ext, st, en, ws, mod, topic, files, sh, par, lkind, open_t, pre, empty_t) in enumerate(topics, start=1):
-        owner = "alice" if idx <= 7 else "bob"
         conv = _make_conv(
             ext,
             started_at=st,
@@ -464,7 +465,7 @@ def _build_rich_corpus(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, embed
                 harness_source="anthropic" if mod.startswith("claude") else "openai",
                 conversation=conv,
                 git_remote=f"git@github.com:org/{ws.rsplit('/', 1)[-1]}.git",
-                owners=(owner,),
+                owners=("alice",),
                 user_tags=(LegacyTag(name=f"topic:group{1 if idx <= 4 else 2}", applied_at=st),),
                 event_legacy_ids={
                     ("prompt", 0): f"01EV_P0_{idx:02d}",
@@ -485,7 +486,6 @@ def _build_rich_corpus(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, embed
         legacy_db=legacy_db,
         vectors_dir=vec_dir if embed else None,
         embedder=embedder,
-        default_owner="alice",
         build_atlas=True,
     )
     return {
@@ -533,12 +533,10 @@ def test_wire_list_detail_events_files_stats_tags_workspaces(tmp_path: Path, mon
             conn.execute("UPDATE sessions SET workspace_path = ? WHERE workspace_path = ?", (path, was))
         assert (resume("s09") or [])[1:3] == [path, "&&"]
 
-    # ---- resolve_session_id (exact, canonical_ref, legacy ULID, unique prefix, ambiguous prefix, owner scoping)
+    # ---- resolve_session_id (exact, canonical_ref, legacy ULID, unique prefix, ambiguous prefix)
     assert resolve_session_id(idx, "01LEGACYVAULTDUP0000000000") == sids["vault_cc"]
     assert resolve_session_id(idx, "01LEG010000000000000000000") == sids["s01"]
     assert resolve_session_id(idx, sids["s01"][:10]) == sids["s01"]
-    assert resolve_session_id(idx, sids["s08"], owner="alice") is None
-    assert resolve_session_id(idx, sids["s08"], owner="bob") == sids["s08"]
     with pytest.raises(AmbiguousPrefixError) as exc_info:
         resolve_session_id(idx, "s_")
     assert exc_info.value.to_dict()["kind"] == "ambiguous_prefix"
@@ -574,11 +572,8 @@ def test_wire_list_detail_events_files_stats_tags_workspaces(tmp_path: Path, mon
         opened = get_conversation_detail(idx, c["id"])
         assert opened is not None and opened["conversation"]["title"] == c["title"]
 
-    # Owner scoping
-    alice_list = list_conversations(idx, owner="alice", n=0)["conversations"]
-    bob_list = list_conversations(idx, owner="bob", n=0)["conversations"]
-    assert len(alice_list) == 8 and len(bob_list) == 3
-    assert set(c["id"] for c in alice_list).isdisjoint({c["id"] for c in bob_list})
+    # Whose they are is a server's to say: without accounts the owners siftd.db names are not read
+    assert not any("owner" in c for c in listing) and not list_conversations(idx, owner="alice", n=0)["conversations"]
 
     # Sieve FTS5 prefix syntax `"sqlite"* "fts5"*` + fields=id + omit=token_coverage + tag prefix `topic:` / `shell:`
     id_only = list_conversations(idx, search='"sqlite"* "fts5"*', fields=frozenset({"id"}))["conversations"]
@@ -650,9 +645,6 @@ def test_wire_list_detail_events_files_stats_tags_workspaces(tmp_path: Path, mon
     with pytest.raises(ValueError):
         get_conversation_detail(idx, sids["s01"], anchor="bogus")
 
-    # Cross-owner detail -> None
-    assert get_conversation_detail(idx, sids["s08"], owner="alice") is None
-
     # ---- /api/v1/events/{id} (incl. legacy event ULID + neighbors + tool_call_id from detail)
     ev_tc = get_event_detail(idx, tcs[0]["tool_call_id"], neighbors=True)
     assert ev_tc is not None and ev_tc["kind"] == "tool_call" and "completed_at" in ev_tc["tool_call"]["attributes"]
@@ -665,7 +657,6 @@ def test_wire_list_detail_events_files_stats_tags_workspaces(tmp_path: Path, mon
     )
     ev_leg_tc = get_event_detail(idx, "01EV_R0_02", neighbors=True)
     assert ev_leg_tc is not None and ev_leg_tc["kind"] == "response" and ev_leg_tc["tool_calls"]
-    assert get_event_detail(idx, "01EV_R0_08", owner="alice") is None
 
     # ---- /api/v1/conversations/{id}/files (recorded, shared, unrecorded)
     f_s01 = get_conversation_files(idx, sids["s01"])
@@ -699,19 +690,17 @@ def test_wire_list_detail_events_files_stats_tags_workspaces(tmp_path: Path, mon
         t["name"] == "topic:group1" and isinstance(t["activity"], list) and len(t["activity"]) == 12 for t in tags_act
     )
 
-    ws_list = list_workspaces(idx, owner="alice")["workspaces"]
+    ws_list = list_workspaces(idx)["workspaces"]
     alpha_id = workspace_id("/work/alpha")
-    delta_id = workspace_id("/work/delta")
-    assert any(w["id"] == alpha_id for w in ws_list)
-    assert not any(w["id"] == delta_id for w in ws_list)
-    ws_detail = get_workspace_detail(idx, alpha_id, owner="alice")
+    assert {alpha_id, workspace_id("/work/delta")} <= {w["id"] for w in ws_list}
+    ws_detail = get_workspace_detail(idx, alpha_id)
     assert ws_detail is not None and ws_detail["recent"]
     assert (ws_detail["project"], ws_detail["sessions"]) == ("alpha", 3)  # the fourth ran in its worktree
-    assert get_workspace_detail(idx, delta_id, owner="alice") is None  # IDOR safe!
+    assert get_workspace_detail(idx, "w_nosuchworkspace") is None
 
 
 def test_wire_atlas_related_incremental_place_and_search(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Verify check-wire.ts atlas/related invariants, owner-scoped atlas, incremental place(), and search modes."""
+    """Verify check-wire.ts atlas/related invariants, incremental place(), and search modes."""
     env = _build_rich_corpus(tmp_path, monkeypatch, embed=True)
     idx, sids = env["index_path"], env["sids"]
 
@@ -761,11 +750,6 @@ def test_wire_atlas_related_incremental_place_and_search(tmp_path: Path, monkeyp
         assert (c["workspace"]["name"], c["workspace"]["path"]) in mine
     assert sum(path.endswith("agent-1") for _, path in where.values()) == 1
 
-    # Owner-scoped private atlas sees ONLY owner's sessions
-    alice_atlas = get_atlas(idx, owner="alice")
-    assert alice_atlas["status"] == "ready"
-    assert sids["s08"] not in alice_atlas["points"]["ids"] and sids["s08"] not in alice_atlas["unplaced"]["ids"]
-
     # ---- /api/v1/conversations/{id}/related (include / flag / exclude / duplicate collapse / not_indexed)
     rel_flag = get_related(idx, sids["s01"], kin="flag", n=12)
     assert rel_flag is not None and rel_flag["status"] == "ready"
@@ -803,7 +787,6 @@ def test_wire_atlas_related_incremental_place_and_search(tmp_path: Path, monkeyp
             harness="claude_code",
             harness_source="anthropic",
             conversation=extra_conv,
-            owners=("alice",),
         )
     )
     res2 = rebuild_index(
@@ -822,7 +805,7 @@ def test_wire_atlas_related_incremental_place_and_search(tmp_path: Path, monkeyp
         and atlas2["layout"]["placed_later"] == 1
     )
 
-    # ---- /api/v1/search (fts, auto, hybrid, semantic, chunks, >>>marks<<<, owner scoping)
+    # ---- /api/v1/search (fts, auto, hybrid, semantic, chunks, >>>marks<<<)
     s_fts = search_index(idx, "kubernetes", mode="fts", log=False)
     assert s_fts["mode"] == "fts" and s_fts["result_count"] >= 1
     assert ">>>" in s_fts["results"][0]["best_excerpt"] and "<<<" in s_fts["results"][0]["best_excerpt"]
@@ -833,8 +816,8 @@ def test_wire_atlas_related_incremental_place_and_search(tmp_path: Path, monkeyp
     assert s_hyb["mode"] == "hybrid" and s_hyb["view"] == "chunks" and s_hyb["result_count"] >= 1
     assert s_hyb["results"][0]["conversation_id"] == sids["s04"] and s_hyb["results"][0]["turn_index"] in (0, 1)
 
-    s_bob = search_index(idx, "kubernetes", mode="fts", owner="bob")
-    assert s_bob["result_count"] == 0 and s_bob["empty_reason"] == "no matches"
+    s_none = search_index(idx, "kubernetes", mode="fts", harness="codex_cli")
+    assert s_none["result_count"] == 0 and s_none["empty_reason"] == "no matches"
     assert search_index(idx, "   ", mode="fts")["empty_reason"] == "empty query"
 
     with pytest.raises(ValueError):
@@ -845,8 +828,8 @@ def test_wire_atlas_related_incremental_place_and_search(tmp_path: Path, monkeyp
         search_index(idx, "foo", view="bogus")
 
     # Inside one conversation: a word only a tool call or the thinking holds, with its turn counted from the preamble's.
-    def moments(q: str, *, who: str = "s01", owner: str | None = None) -> tuple[list[tuple[int, str]], list[str]]:
-        found = search_index(idx, q, view="hits", ids=[sids[who]], owner=owner)
+    def moments(q: str) -> tuple[list[tuple[int, str]], list[str]]:
+        found = search_index(idx, q, view="hits", ids=[sids["s01"]])
         return [(m["turn_index"], m["kind"]) for m in found["results"]], found["words"]
 
     detail = get_conversation_detail(idx, sids["s01"], include_thinking=True, include_tool_content=True)
@@ -855,7 +838,7 @@ def test_wire_atlas_related_incremental_place_and_search(tmp_path: Path, monkeyp
     called = [i for i, t in enumerate(turns) if "pytest tests/" in json.dumps(t)]
     assert called and called[0] > 0, "the call is after the preamble"
     assert moments("pytest") == ([(i, "tool_call") for i in called], ["pytest"])
-    assert ("thinking" in {kind for _, kind in moments('"think"*')[0]}) and moments("pytest", owner="bob")[0] == []
+    assert "thinking" in {kind for _, kind in moments('"think"*')[0]}
     passage = search_index(idx, "pytest", view="passages", ids=[sids["s01"]])
     assert passage["results"] == [], "a row's passage is a prompt or a reply"
     for view, named in (("hits", None), ("hits", list(sids.values())), ("conversations", [sids["s01"]])):
@@ -924,7 +907,7 @@ def test_no_index_atlas_and_tag_mutations(tmp_path: Path, monkeypatch: pytest.Mo
     )
     assert r_state["action"] == "remove" and r_state["results"] == [{"tag": "urgent", "status": "removed", "count": 1}]
 
-    # rename + duplicate rejection + cross-owner rejection
+    # rename + duplicate rejection
     apply_tag_mutation(
         index_path=idx,
         annotations_dir=ann_dir,
@@ -933,7 +916,6 @@ def test_no_index_atlas_and_tag_mutations(tmp_path: Path, monkeypatch: pytest.Mo
         action="apply",
         entity_id=sids["s01"],
         tags=["alpha-tag", "existing-tag"],
-        owner="alice",
     )
     ren = apply_tag_mutation(
         index_path=idx,
@@ -943,7 +925,6 @@ def test_no_index_atlas_and_tag_mutations(tmp_path: Path, monkeypatch: pytest.Mo
         action="rename",
         old_name="alpha-tag",
         new_name="beta-tag",
-        owner="alice",
     )
     assert ren == {"status": "renamed", "old_name": "alpha-tag", "new_name": "beta-tag"}
     with pytest.raises(ValueError):
@@ -955,18 +936,6 @@ def test_no_index_atlas_and_tag_mutations(tmp_path: Path, monkeypatch: pytest.Mo
             action="rename",
             old_name="beta-tag",
             new_name="existing-tag",
-            owner="alice",
-        )
-    with pytest.raises(FileNotFoundError):
-        apply_tag_mutation(
-            index_path=idx,
-            annotations_dir=ann_dir,
-            device="laptop",
-            actor="bob",
-            action="rename",
-            old_name="beta-tag",
-            new_name="stolen",
-            owner="bob",
         )
 
     # delete + rebuild persistence
@@ -977,7 +946,6 @@ def test_no_index_atlas_and_tag_mutations(tmp_path: Path, monkeypatch: pytest.Mo
         actor="alice",
         action="delete",
         tag_name="existing-tag",
-        owner="alice",
     )
     assert dele == {"status": "deleted", "tag_name": "existing-tag"}
     rebuild_index(index_path=idx, vault_dir=env["vault_dir"], annotations_dir=ann_dir, legacy_db=env["legacy_db"])
@@ -1567,9 +1535,11 @@ def test_legacy_watermark_ignores_unread_wal_and_tracks_hashed_tables_and_event_
         wal_conn.commit()
         wm3 = read_legacy_watermark(legacy_wal)
         assert wm3 is not None and wm3 != wm2
-        update_index(index_path=wal_idx, legacy_db=legacy_wal, build_atlas=False)
-        assert resolve_session_id(wal_idx, "01WAL020000000000000000000", owner="bob") is not None
-        assert resolve_session_id(wal_idx, "01WAL020000000000000000000", owner="alice") is None
+        (accounts := tmp_path / "accounts").mkdir()
+        update_index(index_path=wal_idx, legacy_db=legacy_wal, accounts_dir=accounts, build_atlas=False)
+        moved = resolve_session_id(wal_idx, "01WAL020000000000000000000")
+        whose = {row["id"]: row.get("owner") for row in list_conversations(wal_idx, n=0)["conversations"]}
+        assert moved is not None and whose[moved] == "bob"
 
         # 4. Mid-read movement during rebuild_index: a commit landing while read_legacy_db streams causes
         #    wm_after != wm_before (omitting inc_state), so the next update_index picks up the new row.
@@ -1709,8 +1679,7 @@ def _pairs(a: dict[str, Any], b: dict[str, Any]) -> list[tuple[str, tuple[Any, A
 
 def test_an_ask_costs_what_its_answer_depends_on(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Ten times the archive makes a whole-archive answer cost ten times as much, never a hundred. It adds nothing to
-    finding one session or event (or to finding that there is no such event), and nothing to an owner's answers while
-    their own sessions stay as they were, but for the recent weeks of ``tags``."""
+    finding one session or event, or to finding that there is no such one, whatever it is asked for by."""
     small, large = 30, 300
     legacy_db = tmp_path / "legacy.db"
     legacy_db.write_bytes(b"stub")
@@ -1724,9 +1693,8 @@ def test_an_ask_costs_what_its_answer_depends_on(tmp_path: Path, monkeypatch: py
             workspace=f"/work/cost-{i}",
             topic=f"topic{i} sqlite",
         )
-        owners = ("bob",) if i < 5 else ("alice",)
         tags = (LegacyTag(name=f"tag-{i % 4}", applied_at=f"{at}:00:00Z"),)
-        return LegacySession(f"01COST{i:020d}", "claude_code", "anthropic", conv, owners=owners, user_tags=tags)
+        return LegacySession(f"01COST{i:020d}", "claude_code", "anthropic", conv, user_tags=tags)
 
     def build(n: int) -> Path:
         monkeypatch.setattr("siftd.legacy.reader.read_legacy_db", lambda _p: iter([session(i) for i in range(n)]))
@@ -1739,37 +1707,218 @@ def test_an_ask_costs_what_its_answer_depends_on(tmp_path: Path, monkeypatch: py
     def sid(i: int) -> str:
         return session_id(session_ref("claude_code", canonical_sid("claude_code", f"claude_code::cost-{i}")))
 
-    def asks(idx: Path, owner: str | None, i: int) -> dict[str, tuple[int, int]]:
+    def asks(idx: Path) -> dict[str, tuple[int, int]]:
         activity = frozenset({"activity"})
-        get_related(idx, sid(i), owner=owner)  # a reader's first ask reads everyone's vectors to pick out their own
+        get_related(idx, sid(7))  # the first ask of an index decodes its vectors
         return {
-            "atlas": _work(monkeypatch, lambda: get_atlas(idx, owner=owner)),
-            "related": _work(monkeypatch, lambda: get_related(idx, sid(i), owner=owner)),
-            "stats": _work(monkeypatch, lambda: get_stats(idx, owner=owner)),
-            "economy": _work(monkeypatch, lambda: get_stats_economy(idx, owner=owner)),
-            "tags": _work(monkeypatch, lambda: list_tags(idx, owner=owner, visible=activity)),
-            "workspaces": _work(monkeypatch, lambda: list_workspaces(idx, owner=owner)),
-            "no session": _work(monkeypatch, lambda: resolve_session_id(idx, "s_nosuchsession", owner=owner)),
+            "atlas": _work(monkeypatch, lambda: get_atlas(idx)),
+            "related": _work(monkeypatch, lambda: get_related(idx, sid(7))),
+            "stats": _work(monkeypatch, lambda: get_stats(idx)),
+            "economy": _work(monkeypatch, lambda: get_stats_economy(idx)),
+            "tags": _work(monkeypatch, lambda: list_tags(idx, visible=activity)),
+            "workspaces": _work(monkeypatch, lambda: list_workspaces(idx)),
         }
 
-    def one(idx: Path, owner: str | None) -> dict[str, tuple[int, int]]:
+    def one(idx: Path) -> dict[str, tuple[int, int]]:
         eid = get_conversation_detail(idx, sid(7))["conversation"]["turns"][0]["prompt_id"]  # type: ignore[index]
         return {
-            "session": _work(monkeypatch, lambda: resolve_session_id(idx, sid(7), owner=owner)),
-            "event": _work(monkeypatch, lambda: get_event_detail(idx, eid, owner=owner)),
-            "no event": _work(monkeypatch, lambda: get_event_detail(idx, "e_nosuchevent", owner=owner)),
+            "session": _work(monkeypatch, lambda: resolve_session_id(idx, sid(7))),
+            **{
+                f"no session {name}": _work(monkeypatch, lambda name=name: resolve_session_id(idx, name))
+                for name in ("s_nosuchsession", "01NOSUCHULID", "session:claude_code/no-such", "claude_code::no-such")
+            },
+            "event": _work(monkeypatch, lambda: get_event_detail(idx, eid)),
+            "no event": _work(monkeypatch, lambda: get_event_detail(idx, "e_nosuchevent")),
         }
 
     lesser, greater = build(small), build(large)
-    for owner in (None, "alice"):
-        for name, (a, b) in _pairs(asks(lesser, owner, 7), asks(greater, owner, 7)):
-            assert b[0] <= 14 * a[0] + 5 and b[1] <= 14 * a[1] + 5, f"{name} for {owner}: {a} grew to {b}"
-        for name, (a, b) in _pairs(one(lesser, owner), one(greater, owner)):
-            assert b[0] <= a[0] + 1 and b[1] <= a[1] + 5, f"one {name} for {owner}: {a} grew to {b}"
-    for name, (a, b) in _pairs(asks(lesser, "bob", 2), asks(greater, "bob", 2)):
-        # A tag's last twelve weeks are read from everyone's sessions of those weeks.
-        most = 14 if name == "tags" else 2
-        assert b[0] <= most * a[0] + 5 and b[1] <= most * a[1] + 5, f"{name} for an owner of five: {a} grew to {b}"
+    for name, (a, b) in _pairs(asks(lesser), asks(greater)):
+        assert b[0] <= 14 * a[0] + 5 and b[1] <= 14 * a[1] + 5, f"{name}: {a} grew to {b}"
+    for name, (a, b) in _pairs(one(lesser), one(greater)):
+        assert b[0] <= a[0] + 1 and b[1] <= a[1] + 5, f"one {name}: {a} grew to {b}"
+
+
+def test_an_account_costs_what_is_in_it(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """However much somebody has, their newest few cost the same, and so does one conversation that sent out an agent
+    and does not say which. An ingest that has something of each of four times the accounts costs four times as much,
+    though each has conversations whose parent never came, which are looked at when a new one comes."""
+    legacy_db = tmp_path / "legacy.db"
+    legacy_db.write_bytes(b"stub")
+
+    def reads(count: int) -> dict[str, tuple[int, int]]:
+        def session(i: int) -> LegacySession:
+            at = f"2026-05-{1 + i % 27:02d}T{i % 24:02d}:{i % 60:02d}:00Z"
+            conv = _make_conv(f"claude_code::o{i}", started_at=at, ended_at=at)
+            sent = ToolCall("task.spawn", {"description": "Look"}, {"error": "timed out"}, "error", f"spawn-{i}", at)
+            conv.prompts[0].responses[0].tool_calls.append(sent)
+            return LegacySession(f"01{i}", "claude_code", "anthropic", conv, owners=("ada",))
+
+        monkeypatch.setattr("siftd.legacy.reader.read_legacy_db", lambda _p: map(session, range(count)))
+        (accounts := tmp_path / f"reads-{count}").mkdir()
+        idx = tmp_path / f"reads-{count}.db"
+        rebuild_index(index_path=idx, accounts_dir=accounts, legacy_db=legacy_db, build_atlas=False)
+        one = session_id(session_ref("claude_code", "o7"), account="ada")
+        return {
+            "newest": _work(monkeypatch, lambda: list_conversations(idx, owner="ada", n=5)),
+            "sender": _work(monkeypatch, lambda: get_conversation_detail(idx, one, include_tool_content=True)),
+        }
+
+    for name, (a, b) in _pairs(reads(30), reads(300)):
+        assert b[0] <= a[0] + 1 and b[1] <= a[1] + 5, f"{name}: {a} grew to {b}"
+
+    def ingest(people: int) -> int:
+        accounts, idx = tmp_path / f"of-{people}", tmp_path / f"of-{people}.db"
+        names = [f"person{p}" for p in range(people)]
+
+        def capture(said: str) -> None:
+            path = tmp_path / f"{said}.jsonl"
+            log = _write_vault_cc_log(path, said, workspace="/w", topic=said, ts="2026-06-01T10:00:00Z")
+            for name in names:
+                capture_source(Vault(account_dirs(accounts, name)[0], "laptop"), claude_code.HARNESS, log, force=True)
+
+        capture("first")
+        rebuild_index(index_path=idx, accounts_dir=accounts, build_atlas=False)
+        orphans = [(f"s_{name}-{i}", name, f"claude_code::gone-{i}") for name in names for i in range(200)]
+        with contextlib.closing(open_index_rw(idx, ensure_schema=False)) as conn:
+            conn.executemany(
+                "INSERT INTO sessions (id, owner, canonical_ref, harness, sid, external_id, source_kind, started_at) "
+                "VALUES (?1, ?2, ?1, 'claude_code', ?1, ?1, 'vault', '2026-05-01T10:00:00Z')",
+                [(sid, name) for sid, name, _ in orphans],
+            )
+            conn.executemany(
+                "INSERT INTO session_links (session_id, kind, parent_external_id) VALUES (?, 'subagent', ?)",
+                [(sid, parent) for sid, _, parent in orphans],
+            )
+            conn.commit()
+        capture("second")
+        stood = idx.stat().st_ino
+        steps, _looks = _work(
+            monkeypatch, lambda: update_index(index_path=idx, accounts_dir=accounts, build_atlas=False)
+        )
+        assert idx.stat().st_ino == stood, "in place"
+        return steps
+
+    few, many = ingest(3), ingest(12)
+    assert many <= 5 * few, f"{few} grew to {many}"
+
+
+def test_two_people_s_copies_of_one_session_are_two_conversations(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """On a server: whose each is, how it is found by every name it has, and where a tag on it is kept."""
+    index, legacy_db, accounts, own = (tmp_path / name for name in ("index.db", "siftd.db", "accounts", "own"))
+    legacy_db.write_bytes(b"stub")
+    at = "2026-04-02T10:00:00Z"
+    said = {"type": "user", "timestamp": at, "cwd": "/workspaces/api", "message": {"role": "user", "content": "Hold"}}
+    (log := tmp_path / "s1.jsonl").write_text(json.dumps(said) + "\n")
+    for account, remote in (("Ada L", "git.example/ada/api"), ("bob", "git.example/bob/fork")):
+        vault = Vault(account_dirs(accounts, account)[0], "laptop")
+        capture_source(vault, claude_code.HARNESS, log, host_facts=HostFacts(git_remote=remote), force=True)
+    old = LegacySession(
+        "01OLD0000000000000000000000",
+        "claude_code",
+        "anthropic",
+        _make_conv("claude_code::old", started_at=at, ended_at=at, workspace="/w", topic="lease"),
+        owners=("bob", "carol", ""),
+        event_legacy_ids={("prompt", 0): "01EVENT"},
+    )
+    monkeypatch.setattr("siftd.legacy.reader.read_legacy_db", lambda _p: iter([old]))
+    where: dict[str, Any] = {"index_path": index, "annotations_dir": own, "accounts_dir": accounts, "device": "hub"}
+    ref = session_ref("claude_code", "s1")
+    append_annotation(account_dirs(accounts, "bob")[1], "laptop", target=ref, tag="mine", state="present", by="cli")
+    rebuild_index(**where, legacy_db=legacy_db, build_atlas=False)
+
+    copies = {name: session_id(ref, account=name) for name in ("Ada L", "bob")}
+    olds = {name: session_id(session_ref("claude_code", "old"), account=name) for name in ("bob", "carol")}
+    rows = {r["id"]: r for r in list_conversations(index, visible=frozenset({"remote"}))["conversations"]}
+    assert {i: r["owner"] for i, r in rows.items()} == {i: name for held in (copies, olds) for name, i in held.items()}
+    placed = {(r["owner"], r["project"], r["git_remote"]) for r in rows.values() if r["workspace"] == "/workspaces/api"}
+    assert placed == {("Ada L", "api", "git.example/ada/api"), ("bob", "api", "git.example/bob/fork")}
+    listed = {(w["owner"], w["path"], w["git_remote"]) for w in list_workspaces(index)["workspaces"]}
+    assert listed >= {(owner, "/workspaces/api", remote) for owner, _, remote in placed}
+
+    def said_by(tag: str) -> set[tuple[str, str]]:
+        with contextlib.closing(sqlite3.connect(index)) as conn:
+            return set(conn.execute("SELECT session_id, applied_by FROM session_tags WHERE tag = ?", (tag,)))
+
+    # What his own machine calls "cli" is him.
+    assert said_by("mine") == {(copies["bob"], "bob")}
+
+    # Its own id names one; what the two share names both, and says so.
+    assert all(resolve_session_id(index, i) == i for i in rows)
+    for name in (ref, session_id(ref), session_id(ref)[:9], "claude_code::s1"):
+        with pytest.raises(AmbiguousPrefixError) as both:
+            resolve_session_id(index, name)
+        assert (both.value.matched_ids, both.value.total) == (sorted(copies.values()), 2), name
+        assert all(i in str(both.value) for i in copies.values())
+    with pytest.raises(AmbiguousPrefixError):
+        resolve_session_id(index, old.legacy_id)
+    with pytest.raises(AmbiguousPrefixError) as events:
+        get_event_detail(index, "01EVENT")
+    for eid in events.value.matched_ids:
+        detail = get_event_detail(index, eid)
+        assert detail is not None and detail["conversation_id"] in olds.values()
+    shutil.rmtree(accounts / "bob")
+    rebuild_index(**where, legacy_db=legacy_db, build_atlas=False)
+    assert resolve_session_id(index, session_id(ref)) == copies["Ada L"], "an id from her own machine finds hers"
+    opened = get_conversation_detail(index, session_id(ref))
+    assert opened is not None and opened["conversation"]["owner"] == "Ada L"
+
+    # A tag set here is kept with whose conversation it is, though she has no folder yet, and says who set it.
+    tag = {"index_path": index, "annotations_dir": own, "device": "hub", "actor": "dora", "entity_id": olds["carol"]}
+    with pytest.raises(ValueError, match="accounts"):
+        apply_tag_mutation(**tag, action="apply", tags=["seen"])
+    apply_tag_mutation(**tag, action="apply", tags=["seen"], accounts_dir=accounts)
+    (kept,) = read_annotations(account_dirs(accounts, "carol")[1], account="carol", server="hub")
+    assert (kept.by, kept.tag, own.exists()) == ("dora", "seen", False)
+    assert said_by("seen") == {(olds["carol"], "dora")}
+    rebuild_index(**where, legacy_db=legacy_db, build_atlas=False)
+    assert said_by("seen") == {(olds["carol"], "dora")}
+
+
+def test_a_tag_change_that_is_refused_is_written_nowhere(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Whoever's conversations it reaches first: one account has no folder there could be, or a log that cannot be
+    read, or nobody said where the accounts are."""
+    index, legacy_db, accounts, own = (tmp_path / name for name in ("index.db", "siftd.db", "accounts", "own"))
+    legacy_db.write_bytes(b"stub")
+    accounts.mkdir()
+    at = "2026-04-02T10:00:00Z"
+
+    def of(owner: str | None, i: int, tag: str) -> LegacySession:
+        conv = _make_conv(f"claude_code::{tag}-{i}", started_at=at, ended_at=at)
+        owners = (owner,) if owner else ()
+        return LegacySession(f"01{tag}{i}", "claude_code", "", conv, owners=owners, user_tags=(LegacyTag(tag, at),))
+
+    old = [
+        *(of(owner, i, "nowhere") for owner in ("ada", "no\nfolder") for i in range(4)),
+        *(of(owner, i, "damaged") for owner in ("ada", "bob") for i in range(4)),
+        *(of(owner, i, "unsaid") for owner in (None, "ada") for i in range(4)),
+    ]
+    monkeypatch.setattr("siftd.legacy.reader.read_legacy_db", lambda _p: iter(old))
+    rebuild_index(index_path=index, accounts_dir=accounts, legacy_db=legacy_db, device="hub", build_atlas=False)
+    log = account_dirs(accounts, "bob")[1] / "laptop.jsonl"
+    log.parent.mkdir(parents=True)
+    log.write_text("no record\n")
+
+    def everything() -> tuple[set[Path], list[Any]]:
+        with contextlib.closing(sqlite3.connect(index)) as conn:
+            tags = conn.execute("SELECT * FROM session_tags ORDER BY session_id, tag").fetchall()
+        return {path for folder in (accounts, own) for path in folder.rglob("*.jsonl")}, tags
+
+    before = everything()
+    for tag, there in (("nowhere", accounts), ("damaged", accounts), ("unsaid", None)):
+        who: dict[str, Any] = {"index_path": index, "annotations_dir": own, "device": "hub", "actor": "dora"}
+        owner = {"nowhere": "no\nfolder", "damaged": "bob", "unsaid": "ada"}[tag]
+        one = session_id(session_ref("claude_code", f"{tag}-0"), account=owner)
+        for change in (
+            {"action": "rename", "old_name": tag, "new_name": "new"},
+            {"action": "delete", "tag_name": tag},
+            {"action": "apply", "entity_id": one, "tags": ["new", "newer"]},
+            {"action": "remove", "entity_id": one, "tags": [tag]},
+        ):
+            with pytest.raises(ValueError):
+                apply_tag_mutation(**who, **change, accounts_dir=there)
+            assert everything() == before, (tag, change["action"])
 
 
 def test_a_worktree_takes_its_project_s_name_once_the_archive_knows_the_project(tmp_path: Path) -> None:

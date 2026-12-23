@@ -1,4 +1,7 @@
-"""Pure change-detection, winner-ranking, erasure-expansion, and ownership/alias rules."""
+"""Pure change-detection, winner-ranking, erasure-expansion, and alias rules.
+
+Each is asked of one account at a time: what it is given of sources, refs and records is that account's alone.
+"""
 
 from __future__ import annotations
 
@@ -54,7 +57,7 @@ class Unsaid:
     """A conversation with nothing in it, as ``inc_state`` keeps it by canonical ref for the next ingest."""
 
     why: str  # _rules.nothing_said
-    legacy: bool  # siftd.db has it too: its aliases and owners come back with it, which only a rebuild reads
+    legacy: bool  # siftd.db has it too: its aliases come back with it, which only a rebuild reads
     kept: bool  # a person's tag was on it, so it is indexed
 
 
@@ -63,9 +66,9 @@ def decode_unsaid(raw: Mapping[str, Sequence[Any]]) -> dict[str, Unsaid]:
     return {str(ref): Unsaid(str(why), bool(legacy), bool(kept)) for ref, (why, legacy, kept) in raw.items()}
 
 
-def count_unsaid(unsaid: Mapping[str, Unsaid]) -> dict[str, int]:
+def count_unsaid(unsaid: Iterable[Unsaid]) -> dict[str, int]:
     """How many conversations are not indexed, by why."""
-    return dict(sorted(Counter(u.why for u in unsaid.values() if not u.kept).items()))
+    return dict(sorted(Counter(u.why for u in unsaid if not u.kept).items()))
 
 
 def _rank_tuple(rank: SessionRank) -> tuple[int, int, str, str, str]:
@@ -183,6 +186,31 @@ def encode_inc_state(
             "ws_remotes": {str(wid): [str(v[0]), str(v[1])] for wid, v in ws_remotes.items()},
         }
     )
+
+
+def inc_state_key(account: str | None) -> str:
+    """The ``index_meta`` key of an account's record; the store without a name has the plain ``inc_state``."""
+    return "inc_state" if account is None else f"inc_state:{account}"
+
+
+def raw_inc_states(meta: Mapping[str, str]) -> dict[str, str]:
+    """The records in ``index_meta``, unread, by key."""
+    return {key: raw for key, raw in meta.items() if key == "inc_state" or key.startswith("inc_state:")}
+
+
+def parse_inc_states(meta: Mapping[str, str]) -> dict[str | None, dict[str, Any]] | None:
+    """Every account's record. None when one is malformed, or when the store without a name has none: a build that
+    could not note what it read notes nothing, and the next one is in full."""
+    raws = raw_inc_states(meta)
+    states = {(key.partition(":")[2] or None): parse_inc_state(raw) for key, raw in raws.items()}
+    if None not in states or any(state is None for state in states.values()):
+        return None
+    return {account: state for account, state in states.items() if state is not None}
+
+
+def no_inc_state() -> dict[str, Any]:
+    """The record of an account that is new: nothing of it was read yet."""
+    return {key: [] if key == "legacy_tags" else {} for key in INC_STATE_KEYS}
 
 
 def parse_inc_state(raw: str | None) -> dict[str, Any] | None:
@@ -328,14 +356,6 @@ def select_vault_winners(
             if should_replace_existing(rank, prev[0] if prev is not None else None):
                 winners[cref] = (rank, folded)
     return winners
-
-
-def effective_owners(explicit_owners: Iterable[str], default_owner: str | None) -> tuple[str, ...]:
-    """Resolve effective session owners: sorted unique explicit owners, else ``(default_owner,)`` if set."""
-    cleaned = sorted({str(ow) for ow in explicit_owners if ow})
-    if cleaned:
-        return tuple(cleaned)
-    return (default_owner,) if default_owner else ()
 
 
 def filter_aliases(aliases: Iterable[tuple[str, str]], valid_ids: AbstractSet[str]) -> list[tuple[str, str]]:

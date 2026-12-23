@@ -153,14 +153,14 @@ def plan_entity_tag_mutation(
     canonical_ref: str,
     tags: Sequence[str],
     present_tags: AbstractSet[str],
-    visible_elsewhere: AbstractSet[str] = frozenset(),
+    used_elsewhere: AbstractSet[str] = frozenset(),
 ) -> tuple[EntityTagOp, ...]:
     """Validate and plan sequential entity-level ``apply`` / ``remove`` tag operations."""
     cleaned = [str(t).strip() for t in tags if str(t).strip()]
     if not cleaned:
         raise ValueError("tags must be non-empty")
     present = set(present_tags)
-    visible = set(present_tags) | set(visible_elsewhere)
+    used = set(present_tags) | set(used_elsewhere)
     ops: list[EntityTagOp] = []
     for t in cleaned:
         annotation_edge_ref(canonical_ref, t)
@@ -176,12 +176,12 @@ def plan_entity_tag_mutation(
                     count=int(not is_present),
                 )
             )
-        elif t not in visible:
+        elif t not in used:
             ops.append(EntityTagOp(tag=t, event_state=None, db_op="none", status="not_found", count=0))
         elif is_present:
             present.discard(t)
-            if t not in visible_elsewhere:
-                visible.discard(t)
+            if t not in used_elsewhere:
+                used.discard(t)
             ops.append(EntityTagOp(tag=t, event_state="absent", db_op="delete", status="removed", count=1))
         else:
             ops.append(EntityTagOp(tag=t, event_state=None, db_op="none", status="removed", count=0))
@@ -209,7 +209,7 @@ def plan_global_tag_mutation(
     src: str,
     dst: str | None,
     targets: Sequence[tuple[str, str]],
-    dst_visible: bool,
+    dst_used: bool,
 ) -> GlobalTagPlan:
     """Validate targets and collision constraints for a global tag ``rename`` or ``delete``."""
     if not targets:
@@ -224,7 +224,7 @@ def plan_global_tag_mutation(
                 apply_writes=False,
                 response={"status": "renamed", "old_name": src, "new_name": dst},
             )
-        if dst_visible:
+        if dst_used:
             raise ValueError(f"Tag already exists: {dst}")
         return GlobalTagPlan(
             src=src,

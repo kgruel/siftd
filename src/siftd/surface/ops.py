@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import re
 import threading
+from collections.abc import Iterator
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
@@ -45,6 +46,7 @@ from siftd.index import rebuild as idx_rebuild
 from siftd.index import tagmut as idx_tagmut
 from siftd.index import update as idx_update
 from siftd.index._rules import ASIDE_TAGS
+from siftd.index.fingerprints import UnreadableAccount, reading
 from siftd.surface.render import render_markdown
 
 _VAULT_DEVICE_BAD_RE = re.compile(r"[^a-z0-9-]+")
@@ -59,7 +61,7 @@ class CallContext:
     annotations_dir: Path
     vectors_dir: Path
     legacy_db: Path | None = None
-    owner: str | None = None
+    accounts_dir: Path | None = None
     actor: str = "local"
     device: str = "local"
     config_path: Path | None = None
@@ -70,9 +72,9 @@ def default_call_context(
     index_path: Path | None = None,
     vault_dir: Path | None = None,
     annotations_dir: Path | None = None,
+    accounts_dir: Path | None = None,
     vectors_dir: Path | None = None,
     legacy_db: Path | None = None,
-    owner: str | None = None,
     actor: str = "local",
     device: str | None = None,
     config_path: Path | None = None,
@@ -84,7 +86,7 @@ def default_call_context(
         annotations_dir=annotations_dir if annotations_dir is not None else siftd_paths.annotations_dir(),
         vectors_dir=vectors_dir if vectors_dir is not None else siftd_paths.vectors_dir(),
         legacy_db=legacy_db if legacy_db is not None else siftd_paths.legacy_db_path(),
-        owner=owner,
+        accounts_dir=accounts_dir if accounts_dir is not None else siftd_paths.accounts_dir(),
         actor=actor,
         device=default_device_name(device, path=config_path),
         config_path=config_path,
@@ -145,16 +147,36 @@ def _cap_summary(vault: Vault, results: list[capture_vault.CaptureResult]) -> di
     }
 
 
+def _spread_erasures(ctx: CallContext, left_out: dict[str, str]) -> Iterator[Remainder]:
+    """Let what was erased in one copy of a log be erased in the others: in this machine's vault, and on a server in
+    each account's, by itself. Says which copies it could not be sure of, and which folders are no account's. An
+    account it cannot do that for is put with those ``left_out``: its copies may hold what was erased."""
+    vaults: dict[str | None, Path] = {None: ctx.vault_dir}
+    unknown: list[Path] = []
+    if ctx.accounts_dir is not None:
+        accounts, unknown = siftd_paths.list_accounts(ctx.accounts_dir)
+        vaults |= {account: siftd_paths.account_dirs(ctx.accounts_dir, account)[0] for account in accounts}
+    for account, vault_dir in vaults.items():
+        if not (vault_dir / "vault.json").is_file():
+            continue
+        try:
+            with reading(account, vault_dir):
+                unsure = capture_vault.spread_erasures(Vault(vault_dir, _vault_device(ctx.device))).held_by
+        except UnreadableAccount as exc:
+            left_out[exc.account] = exc.why
+            continue
+        for at in unsure:
+            note = f"{f'{account}: ' if account else ''}{at} may still hold text that was erased in another copy"
+            yield Remainder(kind="erasure-unsure", note=note)
+    for folder in unknown:
+        yield Remainder(kind="not-an-account", note=f"{folder} is not named as an account's folder is, and is not read")
+
+
 def _run_rebuild(
-    ctx: CallContext, *, atlas: bool, include_legacy: bool, default_owner: str | None, incremental: bool = False
+    ctx: CallContext, *, atlas: bool, include_legacy: bool, incremental: bool = False
 ) -> tuple[dict[str, Any], tuple[Remainder, ...]]:
-    remainders: tuple[Remainder, ...] = ()
-    if (ctx.vault_dir / "vault.json").is_file():
-        spread = capture_vault.spread_erasures(Vault(ctx.vault_dir, _vault_device(ctx.device)))
-        remainders = tuple(
-            Remainder(kind="erasure-unsure", note=f"{at} may still hold text that was erased in another copy")
-            for at in spread.held_by
-        )
+    left_out: dict[str, str] = {}
+    remainders = tuple(_spread_erasures(ctx, left_out))
     embedder: Embedder | None = None
     try:
         embedder = resolve_embedder(ctx.config_path, allow_download=True)
@@ -171,7 +193,9 @@ def _run_rebuild(
             legacy_vectors=legacy_vectors,
             vectors_dir=ctx.vectors_dir,
             embedder=embedder,
-            default_owner=default_owner or ctx.owner,
+            accounts_dir=ctx.accounts_dir,
+            device=ctx.device,
+            leave_out=left_out,
             build_atlas=atlas,
         )
     else:
@@ -183,9 +207,15 @@ def _run_rebuild(
             legacy_vectors=legacy_vectors,
             vectors_dir=ctx.vectors_dir,
             embedder=embedder,
-            default_owner=default_owner or ctx.owner,
+            accounts_dir=ctx.accounts_dir,
+            device=ctx.device,
+            leave_out=left_out,
             build_atlas=atlas,
         )
+    remainders += tuple(
+        Remainder(kind="account-unreadable", note=f"nothing of {account} is in the index: {why}")
+        for account, why in sorted(res.accounts_left_out.items())
+    )
     if res.old_vectors_note is not None:
         remainders = (*remainders, Remainder(kind="old-vectors", note=res.old_vectors_note))
     return (
@@ -296,13 +326,10 @@ def build_faces(default_context: CallContext | None = None) -> Faces:
     def rebuild_op(
         atlas: Annotated[bool, Arg(help="Build 2-D atlas projection and neighbour index")] = True,
         include_legacy: Annotated[bool, Arg(help="Read an old siftd.db and embeddings.db when present")] = True,
-        default_owner: Annotated[str | None, Arg(help="Default owner for unowned sessions")] = None,
         caller: Caller = Caller("python"),
     ) -> Answer[dict[str, Any]]:
         """Rebuild the disposable SQLite index from durable vault, legacy DB, and annotations."""
-        data, remainders = _run_rebuild(
-            _ctx(caller), atlas=atlas, include_legacy=include_legacy, default_owner=default_owner
-        )
+        data, remainders = _run_rebuild(_ctx(caller), atlas=atlas, include_legacy=include_legacy)
         return Answer(data=data, remainder=remainders)
 
     def ingest_op(
@@ -311,7 +338,6 @@ def build_faces(default_context: CallContext | None = None) -> Faces:
         skip_capture: Annotated[bool, Arg(help="Skip raw log capture and only rebuild the index")] = False,
         atlas: Annotated[bool, Arg(help="Build 2-D atlas projection and neighbour index")] = True,
         include_legacy: Annotated[bool, Arg(help="Read an old siftd.db and embeddings.db when present")] = True,
-        default_owner: Annotated[str | None, Arg(help="Default owner for unowned sessions")] = None,
         caller: Caller = Caller("python"),
     ) -> Answer[dict[str, Any]]:
         """Capture new harness logs into the vault and rebuild the disposable index."""
@@ -321,15 +347,14 @@ def build_faces(default_context: CallContext | None = None) -> Faces:
             cap_summary = _cap_summary(
                 vault, capture_vault.capture_all(vault, harnesses=_resolve_harnesses(harness), force=force)
             )
-        index_data, remainders = _run_rebuild(
-            ctx, atlas=atlas, include_legacy=include_legacy, default_owner=default_owner, incremental=True
-        )
+        index_data, remainders = _run_rebuild(ctx, atlas=atlas, include_legacy=include_legacy, incremental=True)
         return Answer(data={"capture": cap_summary, "index": index_data}, remainder=remainders)
 
     def query_op(
         workspace: Annotated[str | None, Arg(short="-w", help="Filter by workspace path substring")] = None,
         model: Annotated[str | None, Arg(short="-m", help="Filter by model name")] = None,
         harness: Annotated[str | None, Arg(help="Filter by harness name")] = None,
+        owner: Annotated[str | None, Arg(help="Filter by whose conversations they are")] = None,
         tag: Annotated[str | None, Arg(short="-t", help="Filter by tag")] = None,
         since: Annotated[str | None, Arg(help="Include sessions started on or after date")] = None,
         before: Annotated[str | None, Arg(help="Include sessions started before date")] = None,
@@ -346,10 +371,10 @@ def build_faces(default_context: CallContext | None = None) -> Faces:
         listed = partial(
             idx_query.list_conversations,
             ctx.index_path,
-            owner=ctx.owner,
             workspace=workspace,
             model=model,
             harness=harness,
+            owner=owner,
             tag=tag,
             since=since,
             before=before,
@@ -381,7 +406,6 @@ def build_faces(default_context: CallContext | None = None) -> Faces:
         data = idx_query.get_conversation_detail(
             ctx.index_path,
             session_id,
-            owner=ctx.owner,
             include_thinking=thinking,
             include_tool_content=tools,
             visible=frozenset({"metrics"}) if metrics else frozenset(),
@@ -402,6 +426,7 @@ def build_faces(default_context: CallContext | None = None) -> Faces:
         workspace: Annotated[str | None, Arg(short="-w", help="Filter by workspace")] = None,
         model: Annotated[str | None, Arg(short="-m", help="Filter by model")] = None,
         harness: Annotated[str | None, Arg(help="Filter by harness")] = None,
+        owner: Annotated[str | None, Arg(help="Filter by whose conversations they are")] = None,
         tag: Annotated[str | None, Arg(short="-t", help="Filter by tag")] = None,
         since: Annotated[str | None, Arg(help="Include sessions on or after date")] = None,
         before: Annotated[str | None, Arg(help="Include sessions before date")] = None,
@@ -419,7 +444,6 @@ def build_faces(default_context: CallContext | None = None) -> Faces:
             data=idx_query.search_index(
                 ctx.index_path,
                 q,
-                owner=ctx.owner,
                 vectors_dir=ctx.vectors_dir,
                 mode=mode,
                 view=view,
@@ -427,6 +451,7 @@ def build_faces(default_context: CallContext | None = None) -> Faces:
                 workspace=workspace,
                 model=model,
                 harness=harness,
+                owner=owner,
                 tag=tag,
                 since=since,
                 before=before,
@@ -460,6 +485,7 @@ def build_faces(default_context: CallContext | None = None) -> Faces:
                 idx_tagmut.apply_tag_mutation(
                     index_path=ctx.index_path,
                     annotations_dir=ctx.annotations_dir,
+                    accounts_dir=ctx.accounts_dir,
                     device=ctx.device,
                     actor=ctx.actor,
                     action=action,
@@ -468,7 +494,6 @@ def build_faces(default_context: CallContext | None = None) -> Faces:
                     old_name=old_name,
                     new_name=new_name,
                     tag_name=tag_name,
-                    owner=ctx.owner,
                 )
             )
         )
@@ -492,7 +517,6 @@ def build_faces(default_context: CallContext | None = None) -> Faces:
             for r in (
                 idx_query.list_conversations(
                     ctx.index_path,
-                    owner=ctx.owner,
                     n=n,
                     workspace=workspace,
                     tag=tag,
@@ -508,7 +532,6 @@ def build_faces(default_context: CallContext | None = None) -> Faces:
             detail = idx_query.get_conversation_detail(
                 ctx.index_path,
                 sid,
-                owner=ctx.owner,
                 include_thinking=thinking,
                 include_tool_content=tools,
             )
@@ -538,9 +561,9 @@ def build_faces(default_context: CallContext | None = None) -> Faces:
         ctx = _ctx(caller)
         return Answer(
             data=(
-                idx_query.get_stats_economy(ctx.index_path, owner=ctx.owner, model=model, workspace_id=workspace_id)
+                idx_query.get_stats_economy(ctx.index_path, model=model, workspace_id=workspace_id)
                 if (economy or model or workspace_id)
-                else idx_query.get_stats(ctx.index_path, owner=ctx.owner)
+                else idx_query.get_stats(ctx.index_path)
             )
         )
 

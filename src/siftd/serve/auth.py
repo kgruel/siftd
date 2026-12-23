@@ -7,18 +7,20 @@ Authentication supports three modes:
 
 When no auth_config is provided, middleware is not installed.
 
-Authorization is the rest of this module. The middleware turns a token's scopes
-(the names its ``scope_claims`` carry) into what its caller may do
-(:class:`ScopePolicy`, per app), and every route
-that reads or writes conversations asks :func:`owner_filter` — the one door —
-which conversations that is, by the route's :class:`Access` class. Who the
-caller is, for their own state and for the record, is :func:`viewer` and
-:func:`actor_identity`: never the owner filter, which for a caller who reads
-everyone's conversations is not them.
+Authorization is the rest of this module. A server is one pool: whoever may read,
+reads every conversation in it, and a group that needs privacy runs a server of
+its own. The middleware turns a token's scopes (the names its ``scope_claims``
+carry) into the three things a caller may do — read, tag, push —
+(:class:`ScopePolicy`, per app), and every route that reads or writes
+conversations goes through :func:`owner_filter` — the one door — which refuses
+who may not, by the route's :class:`Access` class. Whose a conversation is stands
+on its row, to be read and filtered by. Who the caller is, for their own state
+and for the record, is :func:`viewer` and :func:`actor_identity`.
 """
 
 from __future__ import annotations
 
+import json
 import logging
 import time
 from collections.abc import Mapping
@@ -36,9 +38,18 @@ _JWKS_CACHE_TTL_S = 3600
 _JWKS_FORCE_REFETCH_MIN_S = 60
 
 # The identity the middleware gives a request it let through without a token
-# (``/static/*`` and ``no_auth`` routes). It owns nothing and may do nothing, so
+# (``/static/*`` and ``no_auth`` routes). It is nobody and may do nothing, so
 # no token may carry it (nor the empty identity) as its own.
 ANONYMOUS = "anonymous"
+
+# What a signed-in caller who may not read is told. They cannot mend it, so it says who can.
+_READ_REFUSAL = (
+    "You are signed in, but you may not read this server's conversations: your sign-in carries none of the "
+    "scopes the server lets read. Ask its admin for one ([serve.auth] read_scopes lists them)"
+)
+
+# ``read_scopes`` set to this instead of a list: whoever can sign in reads everything.
+EVERYONE = "everyone"
 
 # The refusal a caller without the tagging permission gets. A server that names
 # no annotate_scopes tags with write, so it refuses in write's words, as it did
@@ -67,8 +78,8 @@ class UserIdentity:
     sub: str  # subject / identity string
     scopes: frozenset[str] = frozenset()  # every name the policy's scope claims carry (ScopePolicy.scopes_in)
     may_write: bool = False  # push (and everything annotate permits)
-    may_annotate: bool = False  # tag conversations the caller can read
-    reads_all: bool = False  # reads (and tags) every owner's conversations; never sync
+    may_annotate: bool = False  # tag conversations, for a caller who may read them
+    may_read: bool = False  # read every conversation on the server
     tag_refusal: str = _WRITE_REFUSAL  # what a refused tag write says (see ScopePolicy.grant)
 
 
@@ -80,25 +91,30 @@ class ScopePolicy:
     pooled (:meth:`scopes_in`), so a role or group named like a scope grants
     it. Every list matches by exact membership in that set: no prefix,
     substring or pattern matching anywhere, and no claim weighs more than
-    another. Each list left unset keeps the behaviour from before it existed:
-    no ``annotate`` means tagging needs write, as before; no ``read_all``
-    means nobody reads past their own; ``claims`` unset reads ``scope`` alone.
+    another. ``read`` has no default: a config says who reads, by scopes or by
+    ``"everyone"`` (:func:`_readers`). Each other list left unset keeps the
+    behaviour from before it existed: no ``annotate`` means tagging needs
+    write; ``claims`` unset reads ``scope`` alone.
     """
 
     required: frozenset[str] = frozenset()  # all-of, for any access
     write: frozenset[str] = frozenset()  # any-of; empty means every caller may write
     annotate: frozenset[str] = frozenset()  # any-of; write satisfies it too
-    read_all: frozenset[str] = frozenset()  # any-of; empty means nobody
+    read: frozenset[str] = frozenset()  # any-of; empty means nobody
+    everyone_reads: bool = False  # whoever can sign in reads, whatever their scopes
     claims: tuple[str, ...] = _SCOPE_CLAIMS  # the token claims the scopes are read from
 
     @classmethod
     def from_config(cls, auth_config: dict) -> ScopePolicy:
-        """The policy the table names; ValueError if a list is not a list of scope (or claim) names."""
+        """The policy the table names; ValueError if a list is not a list of scope (or claim) names, or if the table
+        does not say who reads."""
+        read, everyone_reads = _readers(auth_config)
         return cls(
             required=_scope_names("required_scopes", auth_config.get("required_scopes", [])),
             write=_scope_names("write_scopes", auth_config.get("write_scopes", [])),
             annotate=_scope_names("annotate_scopes", auth_config.get("annotate_scopes", [])),
-            read_all=_scope_names("read_all_scopes", auth_config.get("read_all_scopes", [])),
+            read=read,
+            everyone_reads=everyone_reads,
             claims=_claim_names(auth_config.get("scope_claims", list(_SCOPE_CLAIMS))),
         )
 
@@ -119,10 +135,9 @@ class ScopePolicy:
 
         A static token is one shared secret for one identity, the operator's
         own, so it carries the whole policy: whatever the operator configured,
-        that token may do. With no extra lists set it is exactly the old
-        ``required | write``.
+        that token may do.
         """
-        return self.required | self.write | self.annotate | self.read_all
+        return self.required | self.write | self.annotate | self.read
 
     def grant(self, identity: UserIdentity) -> UserIdentity:
         """``identity`` with the permissions its scopes earn under this policy.
@@ -137,7 +152,7 @@ class ScopePolicy:
             scopes=identity.scopes,
             may_write=may_write,
             may_annotate=may_write or bool(identity.scopes & self.annotate),
-            reads_all=bool(identity.scopes & self.read_all),
+            may_read=self.everyone_reads or bool(identity.scopes & self.read),
             tag_refusal=_TAG_REFUSAL if self.annotate else _WRITE_REFUSAL,
         )
 
@@ -156,6 +171,39 @@ def _scope_names(key: str, value: object) -> frozenset[str]:
             f'[serve.auth] {key} must be a list of scope names, one word each, as in ["siftd:write"]; got {value!r}',
         )
     return frozenset(value)
+
+
+def _readers(auth_config: Mapping[str, object]) -> tuple[frozenset[str], bool]:
+    """The configured ``read_scopes``: the scopes that let a caller read, or that everyone who signs in may.
+
+    A server that upgrades from 0.17 has no such key, and must not start by showing people each other's
+    conversations unannounced, nor by showing them nothing unexplained. So there is no default, and each refusal
+    says what changed and what to write, to an admin who has read no changelog.
+    """
+    if "read_all_scopes" in auth_config:
+        old = auth_config["read_all_scopes"]
+        named = isinstance(old, list) and old and all(isinstance(name, str) for name in old)
+        keep = f"read_scopes = {json.dumps(old if named else ['siftd:read'])}"
+        raise ValueError(
+            "[serve.auth] read_all_scopes is no longer a setting. Up to siftd 0.17 it named who read everyone's "
+            "conversations, and everybody else who signed in read only their own. Now whoever may read reads every "
+            f"conversation on this server, and nobody else reads any. In its place write {keep} to let in callers "
+            f'with one of those scopes, or read_scopes = "{EVERYONE}" to let in whoever can sign in',
+        )
+    value = auth_config.get("read_scopes")
+    if value == EVERYONE:
+        return frozenset(), True
+    if isinstance(value, list) and value:
+        return _scope_names("read_scopes", value), False
+    said = "does not say who may read" if value is None else f"has read_scopes = {value!r}, which names nobody"
+    if isinstance(value, str) and value:
+        said = f"has read_scopes = {value!r}, which is neither a list of scopes nor the word {EVERYONE!r}"
+    raise ValueError(
+        f"[serve.auth] {said}. Up to siftd 0.17 a caller who signed in read only their own conversations. Now whoever "
+        "may read reads every conversation on this server, and siftd does not start until you have said who that is. "
+        'Write read_scopes = ["siftd:read"], with the scopes of your own sign-in service, to let in callers with one '
+        f'of them, or read_scopes = "{EVERYONE}" to let in whoever can sign in',
+    )
 
 
 def _claim_names(value: object) -> tuple[str, ...]:
@@ -181,14 +229,14 @@ def _is_claim_name(name: object) -> bool:
 
 
 class Access(StrEnum):
-    """What a route does with conversations, which decides whose it may touch.
+    """What a route does with conversations, which decides who may use it.
 
     Routes that touch no conversation data are not classed here; the exact
-    route-to-class table is ``tests/architecture/test_serve_route_access.py``.
+    route-to-class table is ``tests/architecture/test_serve_routes.py``.
     """
 
-    READ = "read"  # owner-filtered reads
-    ANNOTATE = "annotate"  # tag writes on conversations the caller can read
+    READ = "read"  # reads of any conversation on the server
+    ANNOTATE = "annotate"  # tag writes on any conversation on the server
     SYNC = "sync"  # push and pull: always the caller's own conversations
 
 
@@ -205,34 +253,34 @@ def caller(request) -> UserIdentity | None:
 
 
 def owner_filter(request, access: Access, requested: str | None = None) -> str | None:
-    """The one door: the owner filter of a route that reads or writes conversations.
+    """The one door: refuses who may not come in, and answers whose conversations the client asked to filter by.
 
-    ``requested`` is the owner the client asked for, when the route takes one.
-
-    - Auth off: ``requested``, which is advisory (a filter, not a boundary).
-    - Auth on: the caller's own identity, for every class, except that a
-      caller who reads all gets ``requested`` (advisory, as with auth off) on
-      ``READ`` and ``ANNOTATE``. ``SYNC`` is always the caller's own.
-    - ``ANNOTATE`` also needs a caller who may tag (403 otherwise), checked
-      before anything is looked up, so the refusal says nothing about whether
-      the target exists. What the caller may tag is what they may read: an
-      unreadable target is the same "not found" as a missing one.
+    - Auth off: everyone may do everything, and ``requested`` comes back as it is.
+    - ``READ`` needs a caller who may read; ``ANNOTATE`` one who may read and
+      tag, since nobody tags what they may not read. Anyone else gets a 403,
+      before anything is looked up, so the refusal says nothing about what
+      exists. Whoever comes in reaches every conversation: ``requested``, the
+      ``owner`` of a route that takes one, is a filter like any other.
+    - ``SYNC`` is always the caller's own identity: a device pushes and pulls
+      as whoever it signed in as.
 
     A caller with no identity of their own (``anonymous``, the identity the
     middleware gives a request it let through without a token, or an empty
-    one) owns nothing and reaches nothing: refused, never shown everything.
-    The validators refuse such tokens; this is the door's own guard.
+    one) is refused, never shown everything. The validators refuse such
+    tokens; this is the door's own guard.
     """
     who = caller(request)
     if who is None:
         return requested
     if _names_nobody(who.sub):
         raise PermissionDeniedException("Authentication required")
+    if access is Access.SYNC:
+        return who.sub
+    if not who.may_read:
+        raise PermissionDeniedException(_READ_REFUSAL)
     if access is Access.ANNOTATE and not who.may_annotate:
         raise PermissionDeniedException(who.tag_refusal)
-    if who.reads_all and access is not Access.SYNC:
-        return requested
-    return who.sub
+    return requested
 
 
 def require_write(request) -> None:
@@ -249,9 +297,9 @@ def require_write(request) -> None:
 def viewer(request, requested: str | None = None) -> str | None:
     """Whose personal state a request reads and writes: pins, the search log, opened signals.
 
-    The caller's own identity, never the owner filter: a caller who reads
-    everyone's conversations, or narrows them with ``owner``, still pins,
-    searches and opens as themselves. With auth off there is one user and the
+    The caller's own identity, never the owner filter: a caller who narrows
+    the conversations with ``owner`` still pins, searches and opens as
+    themselves. With auth off there is one user and the
     ``owner`` parameter is advisory, so personal state follows ``requested``
     as it always has.
     """
@@ -266,8 +314,8 @@ def viewer(request, requested: str | None = None) -> str | None:
 def actor_identity(request) -> str:
     """Who did it, for audit records: the caller's own identity, or ``anonymous``.
 
-    Never the owner filter: a caller allowed beyond their own conversations is
-    still recorded as themselves.
+    Never the owner filter: a caller who tags another's conversation is
+    recorded as themselves.
     """
     who = caller(request)
     return who.sub if who is not None else ANONYMOUS
@@ -371,13 +419,14 @@ def validate_auth_config(auth_config: dict | None) -> None:
     loud, single boot-time error. A common cause is a stale ``delegation_token``
     (now a client-side ``[auth]`` key), so that case gets a targeted hint.
 
-    Also refuses a scope list that is not a list of scope names (see
-    :func:`_scope_names`), a ``scope_claims`` that is not a non-empty list of
-    claim names (:func:`_claim_names`), ``annotate_scopes`` without ``write_scopes`` (with
+    Also refuses a table that does not say who reads (:func:`_readers`), a
+    scope list that is not a list of scope names (:func:`_scope_names`), a
+    ``scope_claims`` that is not a non-empty list of claim names
+    (:func:`_claim_names`), ``annotate_scopes`` without ``write_scopes`` (with
     no write scopes every caller may already push and tag, so the annotate
     list would grant nothing, silently), and a static token whose
-    ``identity`` names nobody: an empty one would own nothing and filter
-    nothing, and ``anonymous`` is the token-less caller's.
+    ``identity`` names nobody: its pushes and tags would be no one's, and
+    ``anonymous`` is the token-less caller's.
     """
     if not auth_config:
         return  # empty/None → no middleware installed → nothing to validate
@@ -398,7 +447,7 @@ def validate_auth_config(auth_config: dict | None) -> None:
             raise ValueError(
                 f"[serve.auth] identity must name the static token's owner (the default is "
                 f"{_STATIC_IDENTITY!r}); {identity!r} names nobody, so its pushes would be owned by "
-                f"no one and its reads filtered by no owner",
+                f"no one and its tags put on by no one",
             )
     if auth_config.get("annotate_scopes") and not auth_config.get("write_scopes"):
         raise ValueError(

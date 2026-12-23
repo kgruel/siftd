@@ -210,7 +210,7 @@ def _select_for_mode(
 
 
 class SearchEmbedder:
-    """Lazy, thread-safe per-owner holder for a query-time :class:`ftsvec.Embedder`.
+    """Lazy, thread-safe holder for a query-time :class:`ftsvec.Embedder`.
 
     Resolves ``[embed]`` from ``config_path`` at most once on the first non-FTS search
     (with ``allow_download=False``) and memoizes either the resolved embedder or the

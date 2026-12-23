@@ -17,7 +17,6 @@ from ftsvec import Index as SearchIndex
 from ftsvec import match_units, parse_query
 from harnesslog.tree import CONTAINMENT_KINDS
 
-from siftd.index._db import owner_sql, owns_sql
 from siftd.index._files import calls_on, files_sql
 from siftd.index._rules import (
     extract_text,
@@ -76,12 +75,8 @@ class _SharedAcc:
     paths: list[str] = field(default_factory=list)
 
 
-def fetch_lineage_dict(
-    conn: sqlite3.Connection, session_row: sqlite3.Row, *, owner: str | None = None
-) -> dict[str, Any]:
-    """Build sparse ``?visible=lineage`` dict with owner-scoped parent resolution."""
-    own_c, own_p = owner_sql("s.id", owner)
-    vis = {str(r[0]) for r in conn.execute(f"SELECT s.id FROM sessions s WHERE {own_c}", own_p)} if own_c else None
+def fetch_lineage_dict(conn: sqlite3.Connection, session_row: sqlite3.Row) -> dict[str, Any]:
+    """Build sparse ``?visible=lineage`` dict."""
     links, sub_parent = [], None
     for lr in conn.execute(
         (
@@ -90,14 +85,9 @@ def fetch_lineage_dict(
         ),
         (session_row["id"],),
     ):
-        pid = (
-            None
-            if (lr["parent_session_id"] is not None and vis is not None and lr["parent_session_id"] not in vis)
-            else lr["parent_session_id"]
-        )
-        links.append({"kind": lr["kind"], "parent_id": pid})
+        links.append({"kind": lr["kind"], "parent_id": lr["parent_session_id"]})
         if lr["kind"] in CONTAINMENT_KINDS and sub_parent is None:
-            sub_parent = pid
+            sub_parent = lr["parent_session_id"]
     return {
         k: v
         for k, v in (
@@ -124,22 +114,21 @@ def _spawn_call(event: sqlite3.Row) -> SpawnCall:
     return SpawnCall(str(event["id"]), event["external_id"], task_line(task), event["tool_result"] or "")
 
 
-def _agents_of(conn: sqlite3.Connection, sess_id: str, named: Collection[str], owner: str | None) -> list[SentAgent]:
-    """The agents the archive links to a session, and those of ``named`` it has, that ``owner`` may see."""
-    own_c, own_p = owns_sql("s.id", owner)
-    marks = ",".join("?" * len(named))
+def _agents_of(conn: sqlite3.Connection, sess_id: str, named: Collection[str]) -> list[SentAgent]:
+    """The agents the archive links to a session, and those of ``named`` it has."""
+    # Not "IN ()" when none is named: with it in the OR, SQLite reads every session there is.
+    or_named = f" OR s.id IN ({','.join('?' * len(named))})" if named else ""
     return [
         SentAgent(str(r["id"]), r["anchor"], r["agent_description"] or "")
         for r in conn.execute(
             "SELECT s.id, s.agent_description, l.anchor FROM sessions s LEFT JOIN session_links l ON l.session_id = "
-            f"s.id AND l.kind = 'subagent' WHERE (s.parent_id = ? AND s.parent_kind = 'subagent' OR s.id IN ({marks}))"
-            f"{' AND ' + own_c if own_c else ''}",
-            (sess_id, *named, *own_p),
+            f"s.id AND l.kind = 'subagent' WHERE s.parent_id = ? AND s.parent_kind = 'subagent'{or_named}",
+            (sess_id, *named),
         )
     ]
 
 
-def _continued_from(conn: sqlite3.Connection, sess_id: str, *, owner: str | None) -> str | None:
+def _continued_from(conn: sqlite3.Connection, sess_id: str) -> str | None:
     if not (
         rows := conn.execute(
             "SELECT kind, parent_session_id, parent_external_id FROM session_links WHERE session_id = ?", (sess_id,)
@@ -148,13 +137,6 @@ def _continued_from(conn: sqlite3.Connection, sess_id: str, *, owner: str | None
         return None
     chosen = next((r for r in rows if r["kind"] not in CONTAINMENT_KINDS), rows[0])
     pid = chosen["parent_session_id"]
-    if (
-        pid is not None
-        and owner is not None
-        and conn.execute("SELECT 1 FROM session_owners WHERE session_id = ? AND owner = ?", (pid, owner)).fetchone()
-        is None
-    ):
-        pid = None
     return f"{pid[:12] if pid else chosen['parent_external_id']} ({chosen['kind']})"
 
 
@@ -304,7 +286,6 @@ def build_conversation_detail(
     conn: sqlite3.Connection,
     session_row: sqlite3.Row,
     *,
-    owner: str | None = None,
     include_thinking: bool = False,
     include_tool_content: bool = False,
     visible: frozenset[str] = frozenset(),
@@ -402,7 +383,7 @@ def build_conversation_detail(
                 if p_row is not None
                 else {
                     "preamble": True,
-                    **({"continued_from": cont} if (cont := _continued_from(conn, sess_id, owner=owner)) else {}),
+                    **({"continued_from": cont} if (cont := _continued_from(conn, sess_id)) else {}),
                 }
             ),
             **({"response_ids": [str(r["id"]) for r in r_rows]} if r_rows else {}),
@@ -422,9 +403,9 @@ def build_conversation_detail(
 
     calls = (tc for b in turns_by_ord.values() for tc in b["tool_calls"])
     if include_tool_content and (sent := [_spawn_call(tc) for tc in calls if tc["tool_name"] in SPAWNS]):
-        whose = {"harness": str(session_row["harness"]), "sid": str(session_row["sid"])}
+        whose = {"harness": session_row["harness"], "sid": session_row["sid"], "account": session_row["owner"]}
         named = set().union(*(agents_named(c, **whose) for c in sent))
-        found = agents(named) if agents is not None else _agents_of(conn, sess_id, named, owner)
+        found = agents(named) if agents is not None else _agents_of(conn, sess_id, named)
         started = agents_started(sent, found, **whose)
         for block in (b for t in shown_turns for b in t["narrative"]):
             if (agent := started.get(block.get("tool_call_id"))) is not None:
@@ -435,6 +416,7 @@ def build_conversation_detail(
         "title": session_row["title"],
         "workspace": session_row["workspace_path"],
         "project": project_of(conn, session_row),
+        **({"owner": session_row["owner"]} if session_row["owner"] is not None else {}),
         "model": session_row["model"],
         "started_at": session_row["started_at"],
         "tags": tags,
@@ -460,7 +442,7 @@ def build_conversation_detail(
     ).fetchone():
         conv_dict["session_usage"] = json.loads(su["value"])
     if "lineage" in visible:
-        conv_dict.update(fetch_lineage_dict(conn, session_row, owner=owner))
+        conv_dict.update(fetch_lineage_dict(conn, session_row))
     if show_metrics:
         conv_dict["turn_metrics"] = {
             "cost_basis": econ["cost_basis"] if econ is not None else "responses",
@@ -719,7 +701,6 @@ def build_conversation_files(
     conn: sqlite3.Connection,
     session_row: sqlite3.Row,
     *,
-    owner: str | None = None,
     name: str | None = None,
     wrote: bool = False,
 ) -> dict[str, Any]:
@@ -767,15 +748,13 @@ def build_conversation_files(
     others: Counter[str] = Counter()
     shared: list[dict[str, Any]] = []
     if file_rows:
-        own_c, own_p = owns_sql("sf.session_id", owner)
         agg: dict[str, _SharedAcc] = {}
         for row in conn.execute(
             (
-                "SELECT sf.session_id, sf.path, sf.last_at FROM session_files sf WHERE sf.path IN (SELECT value FROM "
-                f"json_each(?)) AND sf.session_id != ?{f' AND {own_c}' if own_c else ''} ORDER BY sf.session_id, "
-                "sf.path"
+                "SELECT session_id, path, last_at FROM session_files WHERE path IN (SELECT value FROM json_each(?)) "
+                "AND session_id != ? ORDER BY session_id, path"
             ),
-            (json.dumps(paths), sess_id, *own_p),
+            (json.dumps(paths), sess_id),
         ):
             oid = str(row["session_id"])
             others[str(row["path"])] += 1

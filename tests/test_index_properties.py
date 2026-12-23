@@ -7,9 +7,10 @@ can be passed by hard-coding an answer.
 Every property draws a small durable corpus (``corpora``): sessions in two harnesses, some sub-agents of another,
 captured into a rawcask vault on two devices (some with an older, shorter copy on the other device), or rows of a
 legacy v16 ``siftd.db`` that name owners and user tags (some vault sessions have a legacy row too), plus
-annotation events in per-device logs. ``build`` writes it through the public capture and annotation APIs (the legacy
-rows through plain SQL against the v16 schema fixture), rebuilds the index, and everything is read back through
-``siftd.index.query``.
+annotation events in per-device logs. Or it draws a server's (``pools``): what several people pushed, who hold copies
+of the same few sessions under the same device names and folders, and an old database that says whose each row is.
+``build`` writes a corpus through the public capture and annotation APIs (the legacy rows through plain SQL against
+the v16 schema fixture), rebuilds the index, and everything is read back through ``siftd.index.query``.
 
 R. RELATIONS in tests/architecture/test_test_shape.py names the relation each property here holds.
 """
@@ -36,14 +37,14 @@ from harnesslog.decoders import claude_code, codex_cli
 from hypothesis import event, given, settings
 from hypothesis import strategies as st
 from rawcask import Address, Vault
-from verify.helpers import DeterministicHashEmbedder
+from verify.helpers import DAMAGES, SAID, DeterministicHashEmbedder, damage_account
 
 from siftd.annotations import append_annotation
 from siftd.capture import HostFacts, capture_source, erase_source, list_primary_sources, spread_erasures
-from siftd.ids import session_id, session_ref, workspace_id
-from siftd.index import rebuild_index, resolve_session_id
+from siftd.ids import account_folder, session_id, session_ref, workspace_id
+from siftd.index import RebuildResult, rebuild_index, resolve_session_id
 from siftd.index.query import (
-    get_atlas,
+    AmbiguousPrefixError,
     get_conversation_detail,
     get_conversation_files,
     get_event_detail,
@@ -56,6 +57,8 @@ from siftd.index.query import (
     list_workspaces,
     search_index,
 )
+from siftd.index.workspaces import project_names
+from siftd.paths import account_dirs
 
 # --- Vocabulary --------------------------------------------------------------------------------------------
 
@@ -63,10 +66,10 @@ HARNESSES = {"claude_code": claude_code.HARNESS, "codex_cli": codex_cli.HARNESS}
 HOME_DEVICES = ("laptop", "bench")  # a vault session is captured on one; its mirror on the other
 SPARE_DEVICE = "homelab"  # where duplicate_idempotence presents a second copy
 ANNOTATION_DEVICES = (*HOME_DEVICES, SPARE_DEVICE)
-VAULT_OWNER = "carol"  # rebuild_index(default_owner=...): owns every session no legacy row names an owner for
-LEGACY_OWNERS = ("alice", "bob")
+PEOPLE = ("alice", "Bob B")  # who have an account on a server
+OLD_PERSON = "zoë"  # whom only the old database knows
+SERVER = "hub"  # the device name a server writes under
 STRANGER = "mallory"  # owns nothing
-OWNERS_ASKED = (*LEGACY_OWNERS, VAULT_OWNER, STRANGER)
 # The last is a worktree of the first: two folders, one project.
 WORKSPACES = ("/work/alpha", "/work/beta", "/work/gamma", "/work/alpha/.claude/worktrees/w1")
 # Read and edited from any workspace, so sessions share them; one stands on two machines, one's name ends another's.
@@ -106,7 +109,7 @@ class Session:
     n: int
     harness: str
     home: str  # a HOME_DEVICES name (captured into the vault) or "legacy" (a row in siftd.db)
-    owner: str | None  # named by the session's legacy row; None leaves the session to VAULT_OWNER
+    owners: tuple[str, ...]  # named by the session's legacy row; only a server with accounts reads them
     workspace: str
     day: int
     hour: int
@@ -117,17 +120,19 @@ class Session:
     edits: str | None  # FILES entry edited in turn 1, when it runs no command there (never on a codex log)
     legacy_tags: tuple[str, ...]  # user tags on the legacy row
     mirror: bool  # vault only: the other home device holds an older copy, turn 0 alone
-    legacy_copy: bool  # vault only: siftd.db holds a row for it too (its owner and user tags count, its content not)
+    legacy_copy: bool  # vault only: siftd.db holds a row for it too (its user tags count, its content does not)
     parent: int | None = None  # claude_code only: a sub-agent of the claude_code session with this ordinal
     content_sid: str | None = None  # vault claude_code only: JSONL sessionId when it differs from the path sid
     cache_read: int = 0  # vault claude_code only: cache_read_input_tokens per turn
     cache_write: int = 0  # vault claude_code only: cache_creation_input_tokens per turn
     counted: bool = True  # False: the log gives no token counts for turn 0's reply
+    remote: str | None = None  # vault only: the git remote of its folder, on the machine that captured it
+    forked: int | None = None  # vault codex_cli only: it says it is a fork of the codex_cli session with this ordinal
 
     @property
     def sid(self) -> str:
         if self.harness == "codex_cli":
-            return f"00000000-0000-4000-8000-{self.n:012d}"
+            return _codex_sid(self.n)
         return f"sess-{self.parent}.a{self.n}" if self.parent is not None else f"sess-{self.n}"
 
     @property
@@ -159,10 +164,6 @@ class Session:
     def token(self) -> str:
         """A word only this session's text holds."""
         return f"tok{self.n}q"
-
-    @property
-    def expected_owner(self) -> str:
-        return self.owner or VAULT_OWNER
 
     @property
     def lookup_keys(self) -> tuple[str, ...]:
@@ -273,6 +274,11 @@ class Arrangement:
 # --- Writing durable inputs --------------------------------------------------------------------------------
 
 
+def _codex_sid(n: int) -> str:
+    """No two alike in all but the last group, as Codex makes them: capture may read that one as a moved file's mark."""
+    return f"{n:08d}-0000-4000-8000-{n:012d}"
+
+
 def _ulid(kind: str, *parts: object) -> str:
     """A deterministic 26-character legacy row id."""
     return "01" + hashlib.sha256(repr((kind, *parts)).encode()).hexdigest()[:24].upper()
@@ -334,8 +340,9 @@ def _codex_log(s: Session, turns: int) -> bytes:
     def item(at: str, payload: dict[str, Any]) -> dict[str, Any]:
         return {"type": "response_item", "timestamp": at, "payload": payload}
 
+    fork = {"forked_from_id": _codex_sid(s.forked)} if s.forked is not None else {}
     records = [
-        {"type": "session_meta", "timestamp": s.at(0), "payload": {"id": s.sid, "cwd": s.workspace}},
+        {"type": "session_meta", "timestamp": s.at(0), "payload": {"id": s.sid, "cwd": s.workspace, **fork}},
         {"type": "turn_context", "timestamp": s.at(0), "payload": {"model": s.model}},
     ]
     for turn in range(turns):
@@ -371,14 +378,15 @@ def _codex_log(s: Session, turns: int) -> bytes:
     return _jsonl(records)
 
 
-def _capture(root: Path, job: Capture) -> str:
-    """Write the job's log under ``root/<origin>/<device>`` and capture it; return its vault source name."""
+def _capture(root: Path, job: Capture, vault_dir: Path | None = None) -> str:
+    """Write the job's log under ``root/<origin>/<device>`` and capture it into ``vault_dir`` (``root/vault``); return
+    its vault source name."""
     s = job.session
     path = root / job.origin / job.device / s.log_path
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(_codex_log(s, job.turns) if s.harness == "codex_cli" else _claude_log(s, job.turns))
-    vault = Vault(root / "vault", job.device)
-    return capture_source(vault, HARNESSES[s.harness], path, host_facts=HostFacts(), force=True).source
+    vault, facts = Vault(vault_dir or root / "vault", job.device), HostFacts(git_remote=s.remote)
+    return capture_source(vault, HARNESSES[s.harness], path, host_facts=facts, force=True).source
 
 
 def _insert_legacy_row(conn: sqlite3.Connection, s: Session) -> None:
@@ -424,11 +432,10 @@ def _insert_legacy_row(conn: sqlite3.Connection, s: Session) -> None:
                 "INSERT INTO event_tool_call (event_id, tool_id, input, status) VALUES (?, ?, ?, 'success')",
                 (event("tool_call", turn, rid, s.at(turn, 30)), _ulid("tool", tool[0]), json.dumps(tool[1])),
             )
-    if s.owner is not None:
-        conn.execute(
-            "INSERT INTO conversation_owners (conversation_id, user_id, assigned_at) VALUES (?, ?, ?)",
-            (conv, s.owner, s.at(0)),
-        )
+    conn.executemany(
+        "INSERT INTO conversation_owners (conversation_id, user_id, assigned_at) VALUES (?, ?, ?)",
+        [(conv, owner, s.at(0)) for owner in s.owners],
+    )
     for tag in s.legacy_tags:
         conn.execute(
             "INSERT INTO tag_assignments (id, target_kind, target_id, tag_id, applied_at) "
@@ -443,6 +450,9 @@ def _write_legacy(path: Path, rows: Sequence[Session]) -> None:
     try:
         conn.execute("PRAGMA synchronous = OFF")
         conn.executescript(f"BEGIN; {V16_SCHEMA.read_text(encoding='utf-8')} COMMIT;")
+        # The last v16 has one owner a conversation; what the reader takes, and an index over accounts, is any number.
+        conn.execute("DROP TABLE conversation_owners")
+        conn.execute("CREATE TABLE conversation_owners (conversation_id TEXT, user_id TEXT, assigned_at TEXT)")
         conn.executemany(
             "INSERT INTO harnesses (id, name, source) VALUES (?, ?, ?)",
             [(_ulid("harness", name), name, h.info.source) for name, h in HARNESSES.items()],
@@ -481,7 +491,6 @@ class Built:
             legacy_db=self.root / "siftd.db",
             vectors_dir=self.root / "vectors" if atlas else None,
             embedder=DeterministicHashEmbedder() if atlas else None,
-            default_owner=VAULT_OWNER,
             build_atlas=atlas,
         )
 
@@ -512,6 +521,57 @@ def build(root: Path, corpus: Corpus, arrangement: Arrangement | None = None, ex
     return built
 
 
+def write_pool(root: Path, pool: Pool) -> None:
+    """Write what each store of ``pool`` keeps under ``root``: the server's own there, an account's in its folder."""
+    for name, holding in pool.holdings.items():
+        vault, annotations = account_dirs(root / "accounts", name) if name else (root / "vault", root / "annotations")
+        sources = [(job.device, _capture(root / "logs" / str(name), job, vault)) for job in holding.captures]
+        for device, source in (sources[i] for i in holding.erased):
+            erase_source(Vault(vault, device), Address(device, source), reason="property: erase", gc=True)
+        for said in holding.tagged:
+            t, ref = said.event, CAST_REFS[said.event.target]
+            append_annotation(annotations, said.device, target=ref, tag=t.tag, state=t.state, by=t.by, at=t.at)
+
+
+def index_pool(root: Path, pool: Pool) -> Path:
+    """Index all of it."""
+    return try_pool(root, pool).index_path
+
+
+def try_pool(root: Path, pool: Pool) -> RebuildResult:
+    """Index all of it, and what that says."""
+    return _index_stores(root, "whole", own=root, accounts=root / "accounts", old=pool.old)
+
+
+def index_alone(root: Path, pool: Pool, name: str | None) -> Path:
+    """Index one account as if it were the only one there is; the server's own store as a machine without accounts."""
+    if name is None:
+        nobodys = [s for s in pool.old if not s.owners]
+        return _index_stores(root, "own", own=root, accounts=None, old=nobodys).index_path
+    (alone := root / f"alone-{account_folder(name)}").mkdir()
+    if name in pool.holdings:
+        (alone / account_folder(name)).symlink_to(root / "accounts" / account_folder(name))
+    old = [replace(s, owners=(name,)) for s in pool.old if name in s.owners]
+    return _index_stores(root, alone.name, own=root / "nothing", accounts=alone, old=old).index_path
+
+
+def _index_stores(
+    root: Path, called: str, *, own: Path, accounts: Path | None, old: Sequence[Session]
+) -> RebuildResult:
+    # Always the one path: a legacy row names the file it is from.
+    (root / "siftd.db").unlink(missing_ok=True)
+    _write_legacy(root / "siftd.db", old)
+    return rebuild_index(
+        index_path=root / f"{called}.db",
+        vault_dir=own / "vault",
+        annotations_dir=own / "annotations",
+        legacy_db=root / "siftd.db",
+        accounts_dir=accounts,
+        device=SERVER,
+        build_atlas=False,
+    )
+
+
 @contextlib.contextmanager
 def workdir() -> Iterator[Path]:
     with tempfile.TemporaryDirectory(prefix="siftd_index_props_") as tmp:
@@ -534,6 +594,15 @@ def hits(index: Path, q: str, *, n: int = EXHAUSTIVE, **filters: Any) -> list[di
     return search_index(index, q, mode="fts", n=n, **filters)["results"]
 
 
+def found_by(index: Path, name: str) -> tuple[int, set[str]]:
+    """The sessions a name fits: how many, and the first few of them."""
+    try:
+        found = resolve_session_id(index, name)
+    except AmbiguousPrefixError as several:
+        return several.total, set(several.matched_ids)
+    return (0, set()) if found is None else (1, {found})
+
+
 def event_ids(detail: dict[str, Any]) -> list[str]:
     return [
         eid
@@ -543,23 +612,23 @@ def event_ids(detail: dict[str, Any]) -> list[str]:
     ]
 
 
-def session_view(index: Path, sid: str, owner: str | None = None) -> dict[str, Any] | None:
-    """What every per-session lookup returns for ``sid`` asked as ``owner``; None when the detail is not found."""
+def session_view(index: Path, sid: str) -> dict[str, Any] | None:
+    """What every per-session lookup returns for ``sid``; None when the detail is not found."""
     detail = get_conversation_detail(
-        index, sid, owner=owner, visible=DETAIL_VISIBLE, include_thinking=True, include_tool_content=True
+        index, sid, visible=DETAIL_VISIBLE, include_thinking=True, include_tool_content=True
     )
     if detail is None:
         return None
     return {
         "detail": detail,
-        "files": get_conversation_files(index, sid, owner=owner),
-        "related": get_related(index, sid, owner=owner),
-        "events": {eid: get_event_detail(index, eid, owner=owner, neighbors=True) for eid in event_ids(detail)},
+        "files": get_conversation_files(index, sid),
+        "related": get_related(index, sid),
+        "events": {eid: get_event_detail(index, eid, neighbors=True) for eid in event_ids(detail)},
     }
 
 
 def unlink(conversation: dict[str, Any], gone: set[str]) -> dict[str, Any]:
-    """A listing row or conversation detail as it reads when the sessions in ``gone`` cannot be seen: its parent
+    """A listing row or conversation detail as it reads once the sessions in ``gone`` are gone: its parent
     is not named, and its links keep their kind but lose the parent's id."""
     out = {k: v for k, v in conversation.items() if not (k == "parent_id" and v in gone)}
     if "links" in out:
@@ -570,7 +639,7 @@ def unlink(conversation: dict[str, Any], gone: set[str]) -> dict[str, Any]:
 
 
 def forget(view: dict[str, Any], gone: set[str]) -> dict[str, Any]:
-    """A session view as it reads when the sessions in ``gone`` cannot be seen: unlinked from them and sharing no
+    """A session view as it reads once the sessions in ``gone`` are gone: unlinked from them and sharing no
     files with them, the two places a view names another session."""
     shared = [other for other in view["files"]["shared"] if other["id"] not in gone]
     files = [{**f, "others": sum(f["path"] in other["paths"] for other in shared)} for f in view["files"]["files"]]
@@ -581,17 +650,17 @@ def forget(view: dict[str, Any], gone: set[str]) -> dict[str, Any]:
     }
 
 
-def observe(index: Path, probes: Iterable[str], *, owner: str | None = None) -> dict[str, Any]:
+def observe(index: Path, probes: Iterable[str]) -> dict[str, Any]:
     """Everything the public query API reports about the index, keyed by part."""
-    rows = listing(index, owner=owner)
+    rows = listing(index)
     return {
         "listing": rows,
-        "sessions": {row["id"]: session_view(index, row["id"], owner=owner) for row in rows},
-        "tags": list_tags(index, owner=owner, visible=frozenset({"activity"}))["tags"],
-        "workspaces": list_workspaces(index, owner=owner)["workspaces"],
-        "stats": {k: v for k, v in get_stats(index, owner=owner).items() if k not in UNSTORED_STATS},
-        "economy": get_stats_economy(index, owner=owner),
-        "search": {q: hits(index, q, owner=owner) for q in probes},
+        "sessions": {row["id"]: session_view(index, row["id"]) for row in rows},
+        "tags": list_tags(index, visible=frozenset({"activity"}))["tags"],
+        "workspaces": list_workspaces(index)["workspaces"],
+        "stats": {k: v for k, v in get_stats(index).items() if k not in UNSTORED_STATS},
+        "economy": get_stats_economy(index),
+        "search": {q: hits(index, q) for q in probes},
     }
 
 
@@ -624,9 +693,9 @@ def means(name: str, path: str) -> bool:
     return before == folders and re.fullmatch(".*".join(map(re.escape, last.split("*"))), have[-1]) is not None
 
 
-def papers(index: Path, sessions: Iterable[str], **scope: Any) -> dict[str, dict[str, dict[str, int]]]:
+def papers(index: Path, sessions: Iterable[str]) -> dict[str, dict[str, dict[str, int]]]:
     """Per session: what its FILES paper says it did, by path."""
-    told = {i: get_conversation_files(index, i, **scope) for i in sessions}
+    told = {i: get_conversation_files(index, i) for i in sessions}
     return {i: {f["path"]: f["ops"] for f in paper["files"]} for i, paper in told.items() if paper is not None}
 
 
@@ -640,7 +709,7 @@ def instant(cut: str) -> datetime:
 
 
 @st.composite
-def _session(draw: st.DrawFn, n: int, home: str, owner: str | None, harness: str, parents: list[int]) -> Session:
+def _session(draw: st.DrawFn, n: int, home: str, harness: str, parents: list[int]) -> Session:
     """Session ``n``; a claude_code one may be a sub-agent of one of ``parents`` (top-level claude_code sessions)."""
     in_vault = home != "legacy"
     legacy_copy = in_vault and draw(st.booleans())
@@ -649,7 +718,7 @@ def _session(draw: st.DrawFn, n: int, home: str, owner: str | None, harness: str
         n=n,
         harness=harness,
         home=home,
-        owner=draw(st.sampled_from((None, *LEGACY_OWNERS))) if legacy_copy else owner,
+        owners=draw(st.sampled_from(((), PEOPLE[:1], PEOPLE))) if (legacy_copy or not in_vault) else (),
         workspace=draw(st.sampled_from(WORKSPACES)),
         day=draw(st.sampled_from((1, 2, 3, 4, 19))),
         hour=draw(st.integers(0, 23)),
@@ -678,7 +747,7 @@ def _taggings(draw: st.DrawFn, count: int) -> list[Tagging]:
         st.lists(st.tuples(st.integers(0, count - 1), st.sampled_from(ANNOTATED_TAGS)), max_size=3, unique=True)
     )
     events = st.tuples(
-        st.sampled_from(("present", "absent")), st.integers(1, 4), st.integers(0, 1), st.sampled_from(LEGACY_OWNERS)
+        st.sampled_from(("present", "absent")), st.integers(1, 4), st.integers(0, 1), st.sampled_from(("ada", "cli"))
     )
     return [
         Tagging(target, tag, state, day, minute, by)
@@ -687,23 +756,116 @@ def _taggings(draw: st.DrawFn, count: int) -> list[Tagging]:
     ]
 
 
-# Every corpus holds a session on each home device and a legacy row for each legacy owner; more are drawn.
-_REQUIRED_HOMES = (("laptop", None), ("bench", None), ("legacy", "alice"), ("legacy", "bob"))
-_HOMES = (*_REQUIRED_HOMES, ("legacy", None))
+# Every corpus holds a session on each home device and two legacy rows; more are drawn.
+_REQUIRED_HOMES = (*HOME_DEVICES, "legacy", "legacy")
 
 
 @st.composite
 def corpora(draw: st.DrawFn) -> Corpus:
-    """Four to seven sessions over both harnesses, both home devices and every owner, some of them sub-agents of
-    another, with up to three contested tag edges."""
-    homes = draw(st.permutations([*_REQUIRED_HOMES, *draw(st.lists(st.sampled_from(_HOMES), max_size=3))]))
+    """Four to seven sessions over both harnesses and both home devices, some of them sub-agents of another, with up
+    to three contested tag edges."""
+    homes = draw(st.permutations([*_REQUIRED_HOMES, *draw(st.lists(st.sampled_from(_REQUIRED_HOMES), max_size=3))]))
     more = draw(st.lists(st.sampled_from(sorted(HARNESSES)), min_size=len(homes) - 2, max_size=len(homes) - 2))
     harnesses = draw(st.permutations([*sorted(HARNESSES), *more]))
     sessions: list[Session] = []
-    for n, ((home, owner), harness) in enumerate(zip(homes, harnesses, strict=True)):
+    for n, (home, harness) in enumerate(zip(homes, harnesses, strict=True)):
         parents = [s.n for s in sessions if s.harness == "claude_code" and s.parent is None]
-        sessions.append(draw(_session(n, home, owner, harness, parents)))
+        sessions.append(draw(_session(n, home, harness, parents)))
     return Corpus(tuple(sessions), tuple(draw(_taggings(len(sessions)))))
+
+
+# The sessions that everybody on a server holds copies of, or an old row of: whose is whose parent, and which share an
+# external id (3 is a fork whose log goes on under 0's session id), is the same for all.
+CAST: tuple[dict[str, Any], ...] = (
+    {"harness": "claude_code"},
+    {"harness": "codex_cli"},
+    {"harness": "claude_code", "parent": 0},
+    {"harness": "claude_code", "content_sid": "sess-0"},
+    {"harness": "codex_cli", "forked": 1},
+)
+CAST_REFS = tuple(
+    session_ref(who["harness"], sid)
+    for who, sid in zip(CAST, ("sess-0", _codex_sid(1), "sess-0.a2", "sess-3", _codex_sid(4)), strict=True)
+)
+# A folder is called by what its owner's other folders and its own remote say of it: the last by the first.
+POOL_WORKSPACES = ("/work/alpha", "/work/beta", "/h/.subtask/workspaces/-work-alpha--1")
+POOL_REMOTES = (None, "git.example/me/alpha.git", "git.example/me/fork.git")
+
+
+@dataclass(frozen=True)
+class Tagged:
+    """A tag event in one of a store's logs: about the cast's ``target``-th session, held there or not."""
+
+    device: str
+    event: Tagging
+
+
+@dataclass(frozen=True)
+class Holding:
+    """What one store on a server keeps: its captures, which of them were erased since, and what was said in it."""
+
+    captures: tuple[Capture, ...] = ()
+    erased: tuple[int, ...] = ()
+    tagged: tuple[Tagged, ...] = ()
+
+
+@dataclass(frozen=True)
+class Pool:
+    """A server: the store of each account, its own (None), and an old database of everybody's rows."""
+
+    holdings: dict[str | None, Holding]
+    old: tuple[Session, ...]
+
+    def whose(self) -> dict[str, str | None]:
+        """Every conversation there is, by id, and the account it is of."""
+        out: dict[str, str | None] = {}
+        for name in (None, *PEOPLE, OLD_PERSON):
+            held = self.holdings.get(name, Holding())
+            erased = {held.captures[i].session.ref for i in held.erased}
+            old = [s for s in self.old if name in (s.owners or (None,))]
+            for s in (*(c.session for c in held.captures), *old):
+                if s.ref not in erased:
+                    out[session_id(s.ref, account=name)] = name
+        return out
+
+
+@st.composite
+def _copy(draw: st.DrawFn, n: int) -> Session:
+    """Somebody's own copy of the cast's ``n``-th session: when, where and what of it is theirs."""
+    s = draw(_session(n, "laptop", CAST[n]["harness"], []))
+    place = {"workspace": draw(st.sampled_from(POOL_WORKSPACES)), "remote": draw(st.sampled_from(POOL_REMOTES))}
+    return replace(s, **CAST[n], **place, legacy_copy=False, legacy_tags=(), owners=())
+
+
+@st.composite
+def _holdings(draw: st.DrawFn) -> Holding:
+    """Two to four of the cast, each captured whole on one device and often in part on the other; a capture or none
+    erased; and some tags, set on the machines and on the server."""
+    held = draw(st.lists(st.sampled_from(range(len(CAST))), min_size=2, max_size=4, unique=True))
+    captures: list[Capture] = []
+    for n in held:
+        s, (home, other) = draw(_copy(n)), draw(st.permutations(HOME_DEVICES))
+        captures += [Capture(home, s, 2), *([Capture(other, s, 1)] if s.mirror else [])]
+    event = _taggings(len(CAST)).filter(bool).map(lambda taggings: taggings[0])
+    said = st.lists(st.builds(Tagged, st.sampled_from((*HOME_DEVICES, SERVER)), event), max_size=3)
+    return Holding(
+        tuple(captures),
+        tuple(draw(st.lists(st.sampled_from(range(len(captures))), max_size=1))),
+        tuple(draw(said)),
+    )
+
+
+@st.composite
+def pools(draw: st.DrawFn) -> Pool:
+    """Two accounts and the server's own store, over the one cast, and old rows of nobody, one or several people."""
+    holdings = {name: draw(_holdings()) for name in (None, *PEOPLE)}
+    old = []
+    for n in draw(st.lists(st.sampled_from(range(len(CAST))), max_size=4, unique=True)):
+        s = replace(draw(_copy(n)), content_sid=None, remote=None, forked=None)
+        owners = draw(st.lists(st.sampled_from((*PEOPLE, OLD_PERSON)), max_size=3, unique=True))
+        tags = draw(st.lists(st.sampled_from(USER_TAGS), max_size=2, unique=True))
+        old.append(replace(s, owners=tuple(owners), legacy_tags=tuple(tags)))
+    return Pool(holdings, tuple(old))
 
 
 @st.composite
@@ -747,7 +909,6 @@ FILTERS: dict[str, st.SearchStrategy[str]] = {
     "tag": st.sampled_from(FILTER_TAGS),
     "workspace": st.sampled_from(("alpha", "beta", "gamma", "/work")),
     "model": st.sampled_from(("sonnet", "opus", "gpt-5", "codex")),
-    "owner": st.sampled_from(OWNERS_ASKED),
     "file": st.sampled_from(FILE_NAMES),
     "wrote": st.sampled_from(FILE_NAMES),
     "since": CUTS,
@@ -784,7 +945,7 @@ def duplicate_cases(draw: st.DrawFn) -> tuple[Corpus, int, str]:
     corpus, n = draw(vault_picks())
     places = ["on another device", "from a moved file"]
     if not corpus.sessions[n].legacy_copy:
-        places.append("as an ownerless, untagged legacy row")
+        places.append("as an untagged legacy row")
     return corpus, n, draw(st.sampled_from(places))
 
 
@@ -801,35 +962,11 @@ def line_erasures(draw: st.DrawFn) -> tuple[Corpus, int, str, str, bool]:
     return corpus, n, word, device, late
 
 
-@st.composite
-def shared_histories(draw: st.DrawFn) -> list[tuple[tuple[Session, ...], tuple[Session, ...]]]:
-    """What a shared archive holds at each of three or four rebuilds: alice's sessions, which grow by one or stay,
-    and bob's, who may come, go and come back. Bob works in folders named like the words alice writes, and some
-    sub-agents have the other's session for a parent."""
-    sessions: list[Session] = []
-    whose = draw(st.permutations(["alice"] * draw(st.integers(5, 8)) + ["bob"] * draw(st.integers(1, 4))))
-    for n, owner in enumerate(whose):
-        parents = [s.n for s in sessions if s.harness == "claude_code" and s.parent is None]
-        harness = draw(st.sampled_from(sorted(HARNESSES)))
-        s = draw(_session(n, "legacy", owner, harness, parents))
-        if owner == "bob":
-            s = replace(s, workspace=f"/{draw(st.sampled_from(WORDS))}/spot", day=draw(st.integers(1, 9)))
-        sessions.append(s)
-    mine, theirs = ([s for s in sessions if s.owner == who] for who in LEGACY_OWNERS)
-    held = draw(st.integers(4, len(mine)))
-    history = []
-    for bob_is_here in draw(st.lists(st.booleans(), min_size=3, max_size=4)):
-        history.append((tuple(mine[:held]), tuple(theirs) if bob_is_here else ()))
-        held = min(len(mine), held + draw(st.integers(0, 1)))
-    return history
-
-
 _SIFTD_TABLES = (
     "workspaces",
     "sessions",
     "session_links",
     "session_aliases",
-    "session_owners",
     "session_economy",
     "session_model_usage",
     "session_tools",
@@ -877,7 +1014,7 @@ def row_order_cases(draw: st.DrawFn) -> tuple[Corpus, int]:
             n=base + i,
             harness="claude_code",
             home=HOME_DEVICES[i % 2],
-            owner=None,
+            owners=(),
             workspace=WORKSPACES[i % len(WORKSPACES)],
             day=draw(st.integers(1, 4)),
             hour=draw(st.integers(0, 23)),
@@ -897,6 +1034,36 @@ def row_order_cases(draw: st.DrawFn) -> tuple[Corpus, int]:
     ]
     enriched = replace(corpus, sessions=(*corpus.sessions, *extra))
     return enriched, draw(st.integers(0, 2**31 - 1))
+
+
+_OF_SESSION = "session_id IN (SELECT id FROM sessions WHERE owner IS ?)"
+_OF_DOC = (
+    "FROM searchidx_docs d JOIN searchidx_{0} x ON x.doc = d.ord JOIN sessions s ON s.id = d.doc WHERE s.owner IS ?"
+)
+#: Every row that is an account's, by table: its own, those of its sessions, and what is searched of them.
+_ROWS_OF = {
+    **{table: f"SELECT * FROM {table} WHERE {_OF_SESSION}" for table in _SIFTD_TABLES},
+    **{table: f"SELECT * FROM {table} WHERE owner IS ?" for table in ("workspaces", "sessions")},
+    "event_content": f"SELECT * FROM event_content WHERE event_id IN (SELECT id FROM events WHERE {_OF_SESSION})",
+    "searchidx_units": f"SELECT d.doc, x.anchor, x.text {_OF_DOC.format('units')}",
+    "searchidx_chunks": f"SELECT d.doc, x.ord, x.kind, x.sha, x.anchors, x.text {_OF_DOC.format('chunks')}",
+}
+
+
+def rows_of(index: Path, account: str | None) -> dict[str, list[tuple[Any, ...]]]:
+    """An account's rows, table by table, and what the next ingest knows of it."""
+    with contextlib.closing(sqlite3.connect(index)) as conn:
+        found = {table: sorted(conn.execute(sql, (account,)), key=repr) for table, sql in _ROWS_OF.items()}
+        key = "inc_state" if account is None else f"inc_state:{account}"
+        return {**found, "inc_state": conn.execute("SELECT value FROM index_meta WHERE key = ?", (key,)).fetchall()}
+
+
+def count_rows(index: Path) -> dict[str, int]:
+    with contextlib.closing(sqlite3.connect(index)) as conn:
+        return {
+            **{t: conn.execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0] for t in _ROWS_OF},
+            "inc_state": conn.execute("SELECT COUNT(*) FROM index_meta WHERE key LIKE 'inc_state%'").fetchone()[0],
+        }
 
 
 def _shuffle_index(src: Path, dst: Path, seed: int) -> None:
@@ -1003,65 +1170,57 @@ def test_filter_partition(corpus: Corpus, pair: list[dict[str, str]]) -> None:
         assert [row["id"] for row in projected] == both
 
 
-def _assert_hidden(index: Path, s: Session, owner: str) -> None:
-    """Every lookup of a session ``owner`` does not own answers not-found."""
-    for key in s.lookup_keys:
-        assert resolve_session_id(index, key, owner=owner) is None, key
-        assert get_conversation_detail(index, key, owner=owner) is None, key
-        assert get_conversation_files(index, key, owner=owner) is None, key
-        assert get_related(index, key, owner=owner) is None, key
-    view = session_view(index, s.id)
-    assert view is not None
-    for eid in view["events"]:
-        assert get_event_detail(index, eid, owner=owner) is None, eid
-
-
-def _assert_aggregates_scoped(index: Path, owner: str, mine: list[dict[str, Any]]) -> None:
-    """Stats, tags, workspaces and economy asked as ``owner`` describe exactly the rows ``owner`` owns."""
-    tags = {t for row in mine for t in row["tags"]}
-    tool_tags = {t for row in mine for t in row["tool_tags"]}
-    stats = get_stats(index, owner=owner)
-    assert stats["counts"]["conversations"] == len(mine)
-    assert {h["name"] for h in stats["harness_counts"]} == {row["harness"] for row in mine}
-    assert {w["path"] for w in stats["top_workspaces"]} == {row["workspace"] for row in mine}
+def _assert_aggregates_are_their_rows(index: Path, rows: list[dict[str, Any]]) -> None:
+    """Stats, tags, workspaces and economy describe exactly the rows of the listing."""
+    tags = {t for row in rows for t in row["tags"]}
+    tool_tags = {t for row in rows for t in row["tool_tags"]}
+    stats = get_stats(index)
+    assert stats["counts"]["conversations"] == len(rows)
+    assert {h["name"] for h in stats["harness_counts"]} == {row["harness"] for row in rows}
+    top = {(w.get("owner"), w["path"]): w["conversation_count"] for w in stats["top_workspaces"]}
+    assert sorted(top.values()) == sorted(Counter((r.get("owner"), r["workspace"]) for r in rows).values())[-10:]
     assert {t["name"] for t in stats["top_tags"]} <= tags
-    listed = {t["name"]: t for t in list_tags(index, owner=owner)["tags"]}
+    listed = {t["name"]: t for t in list_tags(index)["tags"]}
     assert set(listed) == tags | tool_tags
     for name, tag in listed.items():
-        assert tag["conversation_count"] == sum(name in row["tags"] for row in mine), name
-    per_workspace = Counter(row["workspace"] for row in mine)
-    assert {w["path"]: w["conversations"] for w in list_workspaces(index, owner=owner)["workspaces"]} == per_workspace
-    for path in WORKSPACES:
-        detail = get_workspace_detail(index, workspace_id(path), owner=owner)
-        assert (detail["sessions"] if detail is not None else 0) == per_workspace[path], path
-    projects = Counter(row["project"] for row in mine)
-    assert set(projects) <= {"alpha", "beta", "gamma"}
+        assert tag["conversation_count"] == sum(name in row["tags"] for row in rows), name
+    per_workspace = Counter((row.get("owner"), row["workspace"]) for row in rows)
+    folders = list_workspaces(index)["workspaces"]
+    assert {(w.get("owner"), w["path"]): w["conversations"] for w in folders} == per_workspace
+    for owner in {row.get("owner") for row in rows}:
+        remotes = {w["path"]: w["git_remote"] for w in folders if w.get("owner") == owner}
+        assert {w["path"]: w["project"] for w in folders if w.get("owner") == owner} == project_names(remotes)
+        for path in POOL_WORKSPACES:
+            detail = get_workspace_detail(index, workspace_id(path, account=owner))
+            assert (detail["sessions"] if detail is not None else 0) == per_workspace[owner, path], (owner, path)
+    projects = Counter(row["project"] for row in rows)
     assert (stats["counts"]["projects"], stats["counts"]["workspaces"]) == (len(projects), len(per_workspace))
     assert {p["name"]: p["conversation_count"] for p in stats["top_projects"]} == projects
-    called = {(row["workspace"], row["project"]) for row in mine}
-    assert {(w["path"], w["project"]) for w in list_workspaces(index, owner=owner)["workspaces"]} == called
+    called = {(row.get("owner"), row["workspace"], row["project"], row.get("git_remote")) for row in rows}
+    assert {(w.get("owner"), w["path"], w["project"], w["git_remote"]) for w in folders} == called
     if len(per_workspace) > len(projects):
         event("two folders of one project")
-    economy = get_stats_economy(index, owner=owner)
-    assert economy["conversations"] == len(mine)
+    economy = get_stats_economy(index)
+    assert economy["conversations"] == len(rows)
     assert {t["tag"] for t in economy["tool_tags"]} == tool_tags
 
 
-def _assert_sums_are_their_rows(index: Path, owner: str | None, rows: list[dict[str, Any]]) -> None:
+def _assert_sums_are_their_rows(index: Path, rows: list[dict[str, Any]]) -> None:
     """Every sum over the archive is the sum of its listing rows, taken here in the plainest way: token coverage by
     harness, the economy's totals and models, its days, hours and weekdays, and each tag's last twelve weeks."""
 
     def total(key: str, among: Iterable[dict[str, Any]] = rows) -> Any:
-        return pytest.approx(sum(row[key] or 0 for row in among), abs=2e-6)
+        said = [row[key] or 0 for row in among]
+        return pytest.approx(sum(said), abs=0.51e-6 * (len(said) + 1))  # a row's dollars are to the nearest micro
 
-    coverage = get_stats(index, owner=owner)["token_coverage"]
+    coverage = get_stats(index)["token_coverage"]
     for told in (coverage, *coverage["by_harness"]):
         covered = [row["token_coverage"] for row in rows if told.get("name") in (None, row["harness"])]
         for count in ("responses", "with_tokens"):
             assert told[count] == sum(c[count] for c in covered), (told.get("name"), count)
     assert {h["name"] for h in coverage["by_harness"]} == {row["harness"] for row in rows}
 
-    economy = get_stats_economy(index, owner=owner)
+    economy = get_stats_economy(index)
     for part, prefix, key in (("tokens", "", "_tokens"), ("cost", "cost_", "")):
         for name in ("uncached_input", "cache_read", "cache_creation" if part == "tokens" else "cache_write", "output"):
             if part == "cost" or name != "uncached_input":
@@ -1082,7 +1241,7 @@ def _assert_sums_are_their_rows(index: Path, owner: str | None, rows: list[dict[
             assert (bar["cost"] or 0) == total("cost", within), (name, bar["label"])
 
     newest = max(started.values(), default=None)
-    for tag in list_tags(index, owner=owner, visible=frozenset({"activity"}))["tags"]:
+    for tag in list_tags(index, visible=frozenset({"activity"}))["tags"]:
         weeks = [0] * 12
         for row in rows:
             ago = (newest - started[row["id"]]).days // 7
@@ -1095,119 +1254,114 @@ def _assert_sums_are_their_rows(index: Path, owner: str | None, rows: list[dict[
         event("a reply without token counts")
 
 
-def _assert_files_scoped(index: Path, owner: str, mine: list[str]) -> None:
-    """Who touched a file, asked as ``owner``: their own sessions among everyone's, the names worth offering are those
-    of their own files with the sessions that touched each, and a file's ``others`` are their own others."""
-    touched = papers(index, mine, owner=owner)
+def _assert_files_are_their_papers(index: Path, everything: list[str]) -> None:
+    """The file names worth offering are those the sessions' FILES papers hold, with the sessions that touched each,
+    and a file's ``others`` are the other sessions whose paper has it."""
+    touched = papers(index, everything)
     for how in ("file", "wrote"):
-        for name in FILE_NAMES:
-            assert ids(index, owner=owner, **{how: name}) == [i for i in ids(index, **{how: name}) if i in mine], name
         by_name: dict[str, set[str]] = {}
         for i, files in touched.items():
             for path, ops in files.items():
                 if how == "file" or ops["e"]:
                     by_name.setdefault(path.rsplit("/", 1)[-1], set()).add(i)
-        offered = search_index(index, "o", mode="fts", view={"file": "files"}.get(how, how), n=EXHAUSTIVE, owner=owner)
+        offered = search_index(index, "o", mode="fts", view={"file": "files"}.get(how, how), n=EXHAUSTIVE)
         assert {row["name"]: set(row["ids"]) for row in offered["results"]} == by_name
-    for i in mine:
-        paper = get_conversation_files(index, i, owner=owner)
+    for i in everything:
+        paper = get_conversation_files(index, i)
         assert paper is not None
         for f in paper["files"]:
             assert f["others"] == sum(f["path"] in files for j, files in touched.items() if j != i), f["path"]
 
 
-def _everything_seen(index: Path, owner: str, mine: list[str], q: str) -> str:
-    """Every answer the index gives ``owner`` about the whole index and about ``owner``'s own sessions, as text."""
-    return json.dumps(
-        [
-            listing(index, owner=owner),
-            [session_view(index, sid, owner=owner) for sid in mine],
-            list_tags(index, owner=owner, visible=frozenset({"activity"})),
-            list_workspaces(index, owner=owner),
-            [get_workspace_detail(index, workspace_id(path), owner=owner) for path in WORKSPACES],
-            get_stats(index, owner=owner),
-            get_stats_economy(index, owner=owner),
-            hits(index, q, owner=owner),
-            [search_index(index, "", mode="fts", view=view, owner=owner) for view in ("files", "wrote")],
-        ]
-    )
+@settings(max_examples=12, deadline=None)
+@given(pool=pools(), damaged=st.dictionaries(st.sampled_from(PEOPLE), st.sampled_from(DAMAGES), min_size=1))
+def test_accounts_are_a_disjoint_union(pool: Pool, damaged: dict[str, str]) -> None:
+    """An index over several accounts holds, of each, the rows of an index over that account alone, table by table,
+    and no others; and says of each what that one says. The server's own store is an account without a name: what is
+    its own is what a machine that never heard of accounts would have. A name everybody shares finds everybody's.
+    Of an account whose folder cannot be read it holds nothing, whatever an old database has of it, and says so; the
+    others' rows are as they were, and so are its own once the folder is mended."""
+    held = {name: {c.session.ref for c in h.captures} for name, h in pool.holdings.items()}
+    if len(held["alice"] & held["Bob B"]) > 1:
+        event("two people hold the same sessions")
+    if any(CAST_REFS[t.event.target] not in held[name] for name, h in pool.holdings.items() for t in h.tagged):
+        event("a tag about a session only others hold")
+    with workdir() as root:
+        write_pool(root, pool)
+        whole = index_pool(root, pool)
+        alone = {name: index_alone(root, pool, name) for name in (None, *PEOPLE, OLD_PERSON)}
+        parts = {name: rows_of(whole, name) for name in alone}
+        for name, index in alone.items():
+            for table, rows in rows_of(index, name).items():
+                assert parts[name][table] == rows, (name, table)
+        assert count_rows(whole) == {t: sum(len(part[t]) for part in parts.values()) for t in parts[None]}
+
+        everything = listing(whole)
+        assert {row["id"]: row.get("owner") for row in everything} == pool.whose()
+        for name, index in alone.items():
+            mine = listing(index)
+            assert [row for row in everything if row.get("owner") == name] == mine
+            assert name is None or listing(whole, owner=name) == mine
+            places = [[w for w in list_workspaces(i)["workspaces"] if w.get("owner") == name] for i in (whole, index)]
+            assert places[0] == places[1]
+            for i in (row["id"] for row in mine):
+                there, here = session_view(whole, i), session_view(index, i)
+                assert there is not None and here is not None
+                assert (there["detail"], there["events"]) == (here["detail"], here["events"])
+                assert there["detail"]["conversation"].get("owner") == name
+                papers = [[{**f, "others": 0} for f in view["files"]["files"]] for view in (there, here)]
+                assert papers[0] == papers[1]
+
+        names = {*CAST_REFS, *(s.external_id for s in pool.old), *(_ulid("conversation", s.n) for s in pool.old)}
+        for key in (*names, "claude_code::sess-0", *(ref[:-1] for ref in CAST_REFS)):
+            each = [found_by(index, key) for index in alone.values()]
+            assert found_by(whole, key)[0] == sum(count for count, _ in each), key
+            assert found_by(whole, key)[1] <= {i for _, found in each for i in found}, key
+        for ref in CAST_REFS:  # The id it has on a machine of one's own: the server's own row, else everybody's.
+            own = found_by(alone[None], session_id(ref))
+            shared = {i for i, row in ((session_id(ref, account=n), n) for n in alone) if i in pool.whose()}
+            assert found_by(whole, session_id(ref)) == (own if own[0] else (len(shared), shared)), ref
+
+        mends = [damage_account(root / "accounts", name, how) for name, how in damaged.items()]
+        rest = try_pool(root, pool)
+        assert rest.accounts_left_out.keys() == damaged.keys()
+        assert not any(SAID in why or "\n" in why for why in rest.accounts_left_out.values())
+        left = {name: part for name, part in parts.items() if name not in damaged}
+        assert {name: rows_of(rest.index_path, name) for name in left} == left
+        assert count_rows(rest.index_path) == {t: sum(len(part[t]) for part in left.values()) for t in parts[None]}
+        for mend in mends:
+            mend()
+        assert not (again := try_pool(root, pool)).accounts_left_out
+        assert {name: rows_of(again.index_path, name) for name in parts} == parts
 
 
 @settings(max_examples=12, deadline=None)
-@given(corpus=corpora(), q=st.sampled_from(WORDS))
-def test_owner_scoping(corpus: Corpus, q: str) -> None:
-    """Asked as an owner, the index lists exactly that owner's sessions, finds none of anyone else's by any key,
-    answers an owned session's lookups as the unscoped index does less what names a hidden session, aggregates
-    over the owned rows alone, and never names a hidden session or quotes its text."""
+@given(pool=pools(), flt=filters(1), q=st.sampled_from(WORDS))
+def test_owner_scoping(pool: Pool, flt: list[dict[str, str]], q: str) -> None:
+    """``owner=`` is a filter and no wall. It keeps exactly that owner's rows, each as it stands in the whole list; it
+    composes with any other filter and with search; an owner nobody has gives none. A conversation nobody is recorded
+    for is in the whole list alone, and every sum over the archive is of everybody's rows."""
+    (other,) = flt
     with workdir() as root:
-        index = build(root, corpus).index
-        rows = {row["id"]: row for row in listing(index)}
-        for owner in OWNERS_ASKED:
-            mine = ids(index, owner=owner)
-            hidden = set(rows) - set(mine)
-            assert mine == [i for i in rows if i in {s.id for s in corpus.sessions if s.expected_owner == owner}]
-            assert listing(index, owner=owner) == [unlink(rows[i], hidden) for i in mine]
-            assert all(rows[i]["owner"] == owner for i in mine)
-            for s in corpus.sessions:
-                if s.id in hidden:
-                    _assert_hidden(index, s, owner)
-                else:
-                    unscoped = session_view(index, s.id)
-                    assert unscoped is not None
-                    assert session_view(index, s.id, owner=owner) == forget(unscoped, hidden), s.id
-            _assert_aggregates_scoped(index, owner, [rows[i] for i in mine])
-            _assert_sums_are_their_rows(index, owner, [rows[i] for i in mine])
-            found = [h["conversation_id"] for h in hits(index, q, owner=owner)]
-            assert found == [h["conversation_id"] for h in hits(index, q) if h["conversation_id"] in mine]
-            assert ids(index, search=q, owner=owner) == [i for i in ids(index, search=q) if i in mine]
-            _assert_files_scoped(index, owner, mine)
-
-            seen = _everything_seen(index, owner, mine, q)
-            for s in corpus.sessions:
-                if s.id in hidden:
-                    assert s.id not in seen and s.token not in seen, (owner, s.n)
-            if {rows[i].get("parent_id") for i in mine} & hidden:
-                event("an owned sub-agent's parent is hidden")
-            shared = {other["id"] for i in mine for other in get_conversation_files(index, i)["shared"]}
-            if shared & hidden:
-                event("an owned session shares a file with a hidden one")
-
-
-def _meaning(index: Path, mine: Sequence[Session], owner: str | None = None) -> dict[str, Any]:
-    """Every answer drawn from the vectors: the atlas, and each of ``mine``'s neighbours."""
-    related = {s.id: get_related(index, s.id, owner=owner) for s in mine}
-    return {"atlas": get_atlas(index, owner=owner), "related": related}
-
-
-@settings(max_examples=20, deadline=None)
-@given(history=shared_histories())
-def test_owner_atlas_is_their_own_index(history: list[tuple[tuple[Session, ...], tuple[Session, ...]]]) -> None:
-    """Over any history of a shared archive, an owner's atlas (layout, neighbours, place names, counts, dates) and
-    related sessions are, field for field, those of an archive that never held anyone else's sessions: another
-    owner's coming, staying and leaving changes nothing they see. The survey the first rebuild stores for them is
-    the one their vectors give when an older index stores none, and the one a rebuild over such an index gives them."""
-    with workdir() as root:
-        shared, alone = Built(root / "shared"), Built(root / "alone")
-        for built in (shared, alone):
-            built.root.mkdir()
-        for step, (mine, theirs) in enumerate(history):
-            here, there = shared.hold([*mine, *theirs]), alone.hold(mine)
-            seen, whole = _meaning(here, mine, "alice"), _meaning(there, mine)
-            assert seen["atlas"]["status"] == "ready"
-            assert_same(seen, whole)
-            assert_same(_meaning(there, mine, "alice"), whole)
-            if seen["atlas"]["layout"]["placed_later"]:
-                event("a session was set down on the owner's older sheet")
-            if theirs:
-                event("someone else's sessions stand beside them")
-            if step == 0:
-                older = Built(root / "older")
-                older.root.mkdir()
-                shutil.copy2(here, older.index)
-                with contextlib.closing(sqlite3.connect(older.index)) as conn, conn:
-                    conn.execute("DELETE FROM atlas_cache WHERE key LIKE 'owner:%'")
-                assert_same(_meaning(older.index, mine, "alice"), seen)
-                assert_same(_meaning(older.hold([*mine, *theirs]), mine, "alice"), seen)
+        write_pool(root, pool)
+        index = index_pool(root, pool)
+        rows = listing(index)
+        whose = pool.whose()
+        assert {row["id"]: row.get("owner") for row in rows} == whose
+        within, holding = set(ids(index, **other)), set(ids(index, search=q))
+        found = {view: hits(index, q, view=view) for view in ("conversations", "chunks")}
+        for owner in (*PEOPLE, OLD_PERSON, STRANGER):
+            mine = [row for row in rows if whose[row["id"]] == owner]
+            assert listing(index, owner=owner) == mine
+            assert owner != STRANGER or mine == []
+            assert listing(index, owner=owner, **other) == [row for row in mine if row["id"] in within]
+            assert listing(index, owner=owner, search=q) == [row for row in mine if row["id"] in holding]
+            for view, every in found.items():
+                kept = [h for h in every if whose[h["conversation_id"]] == owner]
+                assert hits(index, q, view=view, owner=owner) == kept, view
+        _assert_aggregates_are_their_rows(index, rows)
+        _assert_sums_are_their_rows(index, rows)
+        _assert_files_are_their_papers(index, [row["id"] for row in rows])
 
 
 @settings(max_examples=15, deadline=None)
@@ -1343,17 +1497,17 @@ def test_line_erasure_covers_copies(case: tuple[Corpus, int, str, str, bool]) ->
 @given(case=duplicate_cases())
 def test_duplicate_idempotence(case: tuple[Corpus, int, str]) -> None:
     """Presenting a vault session a second time (its log captured again on another device or from a moved file on
-    its own, or a legacy row for it that names no owner or tag) indexes one session that reads exactly as with one
-    copy.
+    its own, or a legacy row for it that names no tag) indexes one session that reads exactly as with one copy.
 
-    A legacy row that names an owner or a tag is not a mere copy: those are durable facts only legacy holds.
+    A legacy row that names a tag is not a mere copy: that is a durable fact only legacy holds. Whom it names as its
+    owner says nothing without accounts.
     """
     corpus, n, where = case
     s = corpus.sessions[n]
     with workdir() as root:
         once = build(root / "once", corpus)
-        if where == "as an ownerless, untagged legacy row":
-            row = replace(s, legacy_copy=True, owner=None, legacy_tags=())
+        if where == "as an untagged legacy row":
+            row = replace(s, legacy_copy=True, owners=PEOPLE, legacy_tags=())
             twice = build(
                 root / "twice", replace(corpus, sessions=tuple(row if o.n == n else o for o in corpus.sessions))
             )
@@ -1407,19 +1561,10 @@ def test_row_order_independence(case: tuple[Corpus, int]) -> None:
         finally:
             conn.close()
         lookup_keys = sorted({*(k for s in corpus.sessions for k in s.lookup_keys), *ext_ids})
-        for owner in (None, *OWNERS_ASKED):
-            if owner is not None:
-                assert_same(observe(original, probes, owner=owner), observe(shuffled, probes, owner=owner))
-            for key in lookup_keys:
-                assert resolve_session_id(original, key, owner=owner) == resolve_session_id(
-                    shuffled, key, owner=owner
-                ), (owner, key)
-            for path in WORKSPACES:
-                wid = workspace_id(path)
-                assert get_workspace_detail(original, wid, owner=owner) == get_workspace_detail(
-                    shuffled, wid, owner=owner
-                ), (owner, path)
-            for model in models:
-                assert get_stats_economy(original, owner=owner, model=model) == get_stats_economy(
-                    shuffled, owner=owner, model=model
-                ), (owner, model)
+        for key in lookup_keys:
+            assert found_by(original, key) == found_by(shuffled, key), key
+        for path in WORKSPACES:
+            wid = workspace_id(path)
+            assert get_workspace_detail(original, wid) == get_workspace_detail(shuffled, wid), path
+        for model in models:
+            assert get_stats_economy(original, model=model) == get_stats_economy(shuffled, model=model), model

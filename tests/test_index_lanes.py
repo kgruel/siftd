@@ -29,7 +29,7 @@ from siftd.index.query import (
     list_conversations,
     search_index,
 )
-from siftd.index.rebuild import rebuild_index
+from siftd.index.rebuild import RebuildResult, rebuild_index
 from siftd.index.schema import open_index_ro
 from siftd.index.tagmut import apply_tag_mutation
 from siftd.legacy.reader import LegacySession, LegacyTag
@@ -152,10 +152,21 @@ def test_embeddings_vector_store_hybrid_search_and_platmap_atlas(tmp_path: Path)
         sessions.append(_make_domain_session(i, dom, owner, parent_ext=parent))
 
     embedder = _SemanticEmbedder()
-    with patch("siftd.legacy.reader.read_legacy_db", side_effect=lambda _p: iter(sessions)):
-        res1 = rebuild_index(
-            index_path=idx, annotations_dir=ann_dir, legacy_db=legacy_db, vectors_dir=vec_dir, embedder=embedder
-        )
+    accounts = tmp_path / "accounts"
+    accounts.mkdir()
+
+    def rebuild() -> RebuildResult:
+        with patch("siftd.legacy.reader.read_legacy_db", side_effect=lambda _p: iter(sessions)):
+            return rebuild_index(
+                index_path=idx,
+                annotations_dir=ann_dir,
+                accounts_dir=accounts,
+                legacy_db=legacy_db,
+                vectors_dir=vec_dir,
+                embedder=embedder,
+            )
+
+    res1 = rebuild()
 
     assert res1.sessions_indexed == 15
     assert res1.chunks_with_vectors >= 15
@@ -167,28 +178,20 @@ def test_embeddings_vector_store_hybrid_search_and_platmap_atlas(tmp_path: Path)
     assert store.identity == embedder.identity and store.space
     calls_after_first = embedder.embed_calls
     idx.unlink()
-    with patch("siftd.legacy.reader.read_legacy_db", side_effect=lambda _p: iter(sessions)):
-        res2 = rebuild_index(
-            index_path=idx, annotations_dir=ann_dir, legacy_db=legacy_db, vectors_dir=vec_dir, embedder=embedder
-        )
+    res2 = rebuild()
     assert res2.chunks_with_vectors == res1.chunks_with_vectors
     assert embedder.embed_calls == calls_after_first  # 100% CAS hit, zero re-embedding!
 
-    # Atlas geometry + kin-free neighbours + owner-scoped private atlas
+    # Atlas geometry + kin-free neighbours
     atlas = get_atlas(idx)
     assert atlas["status"] == "ready"
     pts = atlas["points"]
     assert len(pts["ids"]) == 15 and len(pts["nn"]) == 45
     assert max(abs(v) for v in pts["x"]) <= 1.0 and max(abs(v) for v in pts["y"]) <= 1.0
-    bob_atlas = get_atlas(idx, owner="bob")
-    assert bob_atlas["status"] == "ready" and len(bob_atlas["points"]["ids"]) == 3
 
     # Incremental placement when adding 1 new session (< 25% growth)
     sessions.append(_make_domain_session(15, "db", "alice"))
-    with patch("siftd.legacy.reader.read_legacy_db", side_effect=lambda _p: iter(sessions)):
-        rebuild_index(
-            index_path=idx, annotations_dir=ann_dir, legacy_db=legacy_db, vectors_dir=vec_dir, embedder=embedder
-        )
+    rebuild()
     atlas_placed = get_atlas(idx)
     assert atlas_placed["layout"]["survey"] == atlas["layout"]["survey"]
     assert atlas_placed["layout"]["placed_later"] == 1
@@ -213,10 +216,12 @@ def test_embeddings_vector_store_hybrid_search_and_platmap_atlas(tmp_path: Path)
         n=5,
     )
     assert chunks_s["mode"] == "hybrid" and chunks_s["view"] == "chunks" and chunks_s["result_count"] >= 1
+    whose = {c["id"]: c["owner"] for c in list_conversations(idx, n=0)["conversations"]}
+    assert {whose[r["conversation_id"]] for r in chunks_s["results"]} == {"alice"}
 
     # Related with kin=flag vs kin=exclude
     child_sid = session_id(
-        session_ref("claude_code", canonical_sid("claude_code", sessions[3].conversation.external_id))
+        session_ref("claude_code", canonical_sid("claude_code", sessions[3].conversation.external_id)), account="alice"
     )
     rel_ex = get_related(idx, child_sid, kin="exclude", n=8)
     assert rel_ex is not None and rel_ex["status"] == "ready" and all(r["kin"] is None for r in rel_ex["related"])

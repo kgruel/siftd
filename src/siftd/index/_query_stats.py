@@ -11,7 +11,6 @@ from typing import Any
 
 from harnesslog.decoders import HARNESSES
 
-from siftd.index._db import owner_sql, owns_sql
 from siftd.index._rules import AUTO_TAG_VOCABULARY, parse_date_bound, parse_model_name
 from siftd.pricing import PricingTable, compute_cost, load_pricing_reference
 
@@ -35,6 +34,11 @@ _DETAIL_FLAGS = {
     "cache_write_5m": "cache_write_5m",
     "cache_write_1h": "cache_write_1h",
 }
+
+
+def _owned(account: str | None) -> dict[str, str]:
+    """Whose folder a row is of, where somebody is recorded."""
+    return {} if account is None else {"owner": account}
 
 
 def _pct(part: float, whole: float) -> float:
@@ -86,14 +90,10 @@ class _ModelStats:
 
 
 def _scope_clauses(
-    owner: str | None, workspace_id: str | None, model: str | None, *, exists_model: bool = False
+    workspace_id: str | None, model: str | None, *, exists_model: bool = False
 ) -> tuple[list[str], list[Any]]:
     clauses: list[str] = []
     params: list[Any] = []
-    # A workspace's sessions are few, so each is asked whose it is.
-    if (own := (owns_sql if workspace_id else owner_sql)("s.id", owner))[0]:
-        clauses.append(own[0])
-        params.extend(own[1])
     if workspace_id:
         clauses.append("s.workspace_id = ?")
         params.append(workspace_id)
@@ -105,17 +105,6 @@ def _scope_clauses(
         )
         params.append(model)
     return clauses, params
-
-
-def _in_scope(
-    session_col: str, owner: str | None, workspace_id: str | None, model: str | None
-) -> tuple[str, tuple[Any, ...]]:
-    """``_scope_clauses`` as one `` WHERE`` over a table that only names its session."""
-    if workspace_id is None and model is None:
-        clause, params = owner_sql(session_col, owner)
-        return (f" WHERE {clause}" if clause else ""), params
-    clauses, listed = _scope_clauses(owner, workspace_id, model, exists_model=True)
-    return f" WHERE {session_col} IN (SELECT s.id FROM sessions s WHERE {' AND '.join(clauses)})", tuple(listed)
 
 
 @dataclass
@@ -133,10 +122,10 @@ class _Spend:
 
 
 def _usage_distributions(
-    conn: sqlite3.Connection, *, owner: str | None = None, workspace_id: str | None = None, model: str | None = None
+    conn: sqlite3.Connection, *, workspace_id: str | None = None, model: str | None = None
 ) -> dict[str, list[dict[str, Any]]]:
     """Tokens and cost by day, hour of day and day of week, all three from one reading by the hour."""
-    clauses, params = _scope_clauses(owner, workspace_id, model)
+    clauses, params = _scope_clauses(workspace_id, model)
     where = f" WHERE {' AND '.join(clauses)}" if clauses else ""
     days: dict[date, _Spend] = {}
     hours, dows = [_Spend() for _ in range(24)], [_Spend() for _ in range(7)]
@@ -158,43 +147,31 @@ def _usage_distributions(
     }
 
 
-def build_stats(conn: sqlite3.Connection, index_path: Path, *, owner: str | None = None) -> dict[str, Any]:
+def build_stats(conn: sqlite3.Connection, index_path: Path) -> dict[str, Any]:
     """Build ``GET /api/v1/stats`` payload."""
-    own_c, own_p = owner_sql("s.id", owner)
-    own_e, own_ep = owner_sql("session_id", owner)
-    where_s, where_sid = (f" WHERE {own_c}" if own_c else ""), (f" WHERE {own_e}" if own_e else "")
     agg = conn.execute(
-        (
-            "SELECT COUNT(*) AS convs, COALESCE(SUM(s.prompts), 0) AS prompts, COALESCE(SUM(s.responses), 0) AS "
-            "responses, COALESCE(SUM(s.tool_calls), 0) AS tool_calls, COUNT(DISTINCT s.harness) AS harnesses, "
-            "COUNT(DISTINCT s.workspace_id) AS workspaces, COUNT(DISTINCT w.name) AS projects, "
-            "COUNT(DISTINCT s.source_ref) AS sources, MIN(s.started_at) AS min_at, MAX(s.started_at) AS max_at "
-            f"FROM sessions s LEFT JOIN workspaces w ON w.id = s.workspace_id{where_s}"
-        ),
-        own_p,
+        "SELECT COUNT(*) AS convs, COALESCE(SUM(s.prompts), 0) AS prompts, COALESCE(SUM(s.responses), 0) AS "
+        "responses, COALESCE(SUM(s.tool_calls), 0) AS tool_calls, COUNT(DISTINCT s.harness) AS harnesses, "
+        "COUNT(DISTINCT s.workspace_id) AS workspaces, COUNT(DISTINCT w.name) AS projects, "
+        "COUNT(DISTINCT s.source_ref) AS sources, MIN(s.started_at) AS min_at, MAX(s.started_at) AS max_at "
+        "FROM sessions s LEFT JOIN workspaces w ON w.id = s.workspace_id"
     ).fetchone()
     models = [
         str(r["model"])
-        for r in conn.execute(f"SELECT DISTINCT model FROM session_model_usage{where_sid} ORDER BY model", own_ep)
+        for r in conn.execute("SELECT DISTINCT model FROM session_model_usage ORDER BY model")
         if r["model"] and r["model"] != "unknown"
     ]
     h_rows = conn.execute(
-        (
-            "SELECT s.harness AS name, MAX(s.harness_source) AS source, COUNT(*) AS convs, SUM(s.responses) AS "
-            f"responses FROM sessions s{where_s} GROUP BY s.harness ORDER BY convs DESC, s.harness"
-        ),
-        own_p,
+        "SELECT s.harness AS name, MAX(s.harness_source) AS source, COUNT(*) AS convs, SUM(s.responses) AS "
+        "responses FROM sessions s GROUP BY s.harness ORDER BY convs DESC, s.harness"
     ).fetchall()
     # Nearly every response has token counts, so count the few that have none: idx_events_untokened holds just those.
     untokened = {
         r["harness"]: int(r["n"])
         for r in conn.execute(
-            (
-                "SELECT s.harness, SUM(u.n) AS n FROM (SELECT session_id, COUNT(*) AS n FROM events WHERE kind = "
-                "'response' AND input_tokens IS NULL AND output_tokens IS NULL GROUP BY session_id) u JOIN sessions s "
-                f"ON s.id = u.session_id{where_s} GROUP BY s.harness"
-            ),
-            own_p,
+            "SELECT s.harness, SUM(u.n) AS n FROM (SELECT session_id, COUNT(*) AS n FROM events WHERE kind = "
+            "'response' AND input_tokens IS NULL AND output_tokens IS NULL GROUP BY session_id) u JOIN sessions s "
+            "ON s.id = u.session_id GROUP BY s.harness"
         )
     }
     coverage = sorted(
@@ -215,9 +192,7 @@ def build_stats(conn: sqlite3.Connection, index_path: Path, *, owner: str | None
             "workspaces": int(agg["workspaces"]),
             # Folders and worktrees of one project count once; a conversation whose log names no folder is in none.
             "projects": int(agg["projects"]),
-            "tools": int(
-                conn.execute(f"SELECT COUNT(DISTINCT tool_name) FROM session_tools{where_sid}", own_ep).fetchone()[0]
-            ),
+            "tools": int(conn.execute("SELECT COUNT(DISTINCT tool_name) FROM session_tools").fetchone()[0]),
             "models": len(models),
             "ingested_files": int(agg["sources"]),
         },
@@ -231,46 +206,39 @@ def build_stats(conn: sqlite3.Connection, index_path: Path, *, owner: str | None
         ],
         "harness_counts": [{"name": r["name"], "conversation_count": int(r["convs"])} for r in h_rows],
         "top_workspaces": [
-            {"path": r["path"], "conversation_count": int(r["convs"]), "last_activity": r["last_activity"]}
+            {
+                "path": r["path"],
+                **_owned(r["owner"]),
+                "conversation_count": int(r["convs"]),
+                "last_activity": r["last_activity"],
+            }
             for r in conn.execute(
-                (
-                    "SELECT s.workspace_path AS path, COUNT(*) AS convs, MAX(s.started_at) AS last_activity FROM "
-                    f"sessions s WHERE s.workspace_path IS NOT NULL{f' AND {own_c}' if own_c else ''} GROUP BY "
-                    "s.workspace_path ORDER BY convs DESC, last_activity DESC, path LIMIT 10"
-                ),
-                own_p,
+                "SELECT s.workspace_path AS path, s.owner, COUNT(*) AS convs, MAX(s.started_at) AS last_activity FROM "
+                "sessions s WHERE s.workspace_id IS NOT NULL GROUP BY s.workspace_id ORDER BY convs DESC, "
+                "last_activity DESC, path, s.owner LIMIT 10"
             )
         ],
         "top_projects": [
             {"name": r["name"], "conversation_count": int(r["convs"]), "last_activity": r["last_activity"]}
             for r in conn.execute(
-                (
-                    "SELECT w.name, COUNT(*) AS convs, MAX(s.started_at) AS last_activity FROM sessions s JOIN "
-                    f"workspaces w ON w.id = s.workspace_id{where_s} GROUP BY w.name ORDER BY convs DESC, "
-                    "last_activity DESC, w.name LIMIT 10"
-                ),
-                own_p,
+                "SELECT w.name, COUNT(*) AS convs, MAX(s.started_at) AS last_activity FROM sessions s JOIN "
+                "workspaces w ON w.id = s.workspace_id GROUP BY w.name ORDER BY convs DESC, "
+                "last_activity DESC, w.name LIMIT 10"
             )
         ],
         "models": models,
         "top_tools": [
             {"name": r["name"], "usage_count": int(r["uses"])}
             for r in conn.execute(
-                (
-                    f"SELECT tool_name AS name, SUM(call_count) AS uses FROM session_tools{where_sid} GROUP BY "
-                    "tool_name ORDER BY uses DESC, tool_name LIMIT 10"
-                ),
-                own_ep,
+                "SELECT tool_name AS name, SUM(call_count) AS uses FROM session_tools GROUP BY tool_name "
+                "ORDER BY uses DESC, tool_name LIMIT 10"
             )
         ],
         "top_tags": [
             {"name": r["name"], "count": int(r["cnt"])}
             for r in conn.execute(
-                (
-                    f"SELECT tag AS name, COUNT(DISTINCT session_id) AS cnt FROM session_tags{where_sid} GROUP BY tag "
-                    "ORDER BY cnt DESC, tag LIMIT 5"
-                ),
-                own_ep,
+                "SELECT tag AS name, COUNT(DISTINCT session_id) AS cnt FROM session_tags GROUP BY tag "
+                "ORDER BY cnt DESC, tag LIMIT 5"
             )
         ],
         "token_coverage": {
@@ -288,10 +256,10 @@ def build_stats(conn: sqlite3.Connection, index_path: Path, *, owner: str | None
 
 
 def build_stats_economy(
-    conn: sqlite3.Connection, *, owner: str | None = None, model: str | None = None, workspace_id: str | None = None
+    conn: sqlite3.Connection, *, model: str | None = None, workspace_id: str | None = None
 ) -> dict[str, Any]:
     """Build ``GET /api/v1/stats/economy`` payload."""
-    clauses, params = _scope_clauses(owner, workspace_id, model, exists_model=True)
+    clauses, params = _scope_clauses(workspace_id, model, exists_model=True)
     where_s = f" WHERE {' AND '.join(clauses)}" if clauses else ""
 
     def detail(col: str) -> str:
@@ -371,7 +339,7 @@ def build_stats_economy(
         sum(m.priced_input_tokens for m in sorted_models),
         sum(m.priced_output_tokens for m in sorted_models),
     )
-    in_scope, scoped = _in_scope("session_id", owner, workspace_id, model)
+    in_scope = f" WHERE session_id IN (SELECT s.id FROM sessions s{where_s})" if clauses else ""
     by_tool = [
         {
             "tool": r["tool"],
@@ -384,7 +352,7 @@ def build_stats_economy(
                 "SELECT tool_name AS tool, SUM(call_count) AS calls, SUM(error_count) AS errors FROM "
                 f"session_tools{in_scope} GROUP BY tool_name ORDER BY calls DESC, tool_name"
             ),
-            scoped,
+            params,
         )
     ]
     tool_tags_out = [
@@ -394,7 +362,7 @@ def build_stats_economy(
                 f"SELECT tag, SUM(call_count) AS calls FROM session_tool_tags{in_scope} GROUP BY tag ORDER BY calls "
                 "DESC, tag"
             ),
-            scoped,
+            params,
         )
     ]
     total_calls, total_errors = sum(int(t["calls"]) for t in by_tool), sum(int(t["errors"]) for t in by_tool)
@@ -444,7 +412,7 @@ def build_stats_economy(
             "by_tool": by_tool,
         },
         "tool_tags": tool_tags_out,
-        "distributions": _usage_distributions(conn, owner=owner, workspace_id=workspace_id, model=model),
+        "distributions": _usage_distributions(conn, workspace_id=workspace_id, model=model),
     }
 
 
@@ -469,17 +437,12 @@ def _tag_row(name: str, created_at: str, convs: int = 0) -> dict[str, Any]:
 def build_tags_list(
     conn: sqlite3.Connection,
     *,
-    owner: str | None = None,
     since: str | None = None,
     before: str | None = None,
     visible: frozenset[str] = frozenset(),
 ) -> dict[str, Any]:
     """Build ``GET /api/v1/tags`` payload (supporting ``?visible=activity``)."""
     clauses, params = [], []
-    own_c, own_p = owner_sql("s.id", owner)
-    if own_c:
-        clauses.append(own_c)
-        params.extend(own_p)
     for op, bound in ((">=", parse_date_bound(since)), ("<", parse_date_bound(before))):
         if bound:
             clauses.append(f"s.started_at {op} ?")
@@ -506,23 +469,19 @@ def build_tags_list(
             r["calls"]
         )
     if "activity" in visible and tags_map:
-        has_c, has_p = owns_sql("s.id", owner)
-        if ref := conn.execute(
-            f"SELECT MAX(s.started_at) FROM sessions s{f' WHERE {has_c}' if has_c else ''}", has_p
-        ).fetchone()[0]:
+        if ref := conn.execute("SELECT MAX(started_at) FROM sessions").fetchone()[0]:
             series: dict[str, list[int]] = {}
-            # From the sessions of those twelve weeks (everyone's, each asked whose it is) to their tags, not from every
-            # tag to its session.
+            # From the sessions of those twelve weeks to their tags, not from every tag to its session.
             for ar in conn.execute(
                 (
                     "WITH recent AS (SELECT s.id, CAST((julianday(?) - julianday(s.started_at)) / 7 AS INTEGER) AS "
                     "weeks_ago FROM sessions s WHERE s.started_at >= date(?, '-85 days') AND julianday(?) - "
-                    f"julianday(s.started_at) < 84{f' AND {has_c}' if has_c else ''}) SELECT name, weeks_ago, COUNT(*) "
-                    "AS n FROM (SELECT t.tag AS name, r.id, r.weeks_ago FROM recent r CROSS JOIN session_tool_tags t "
+                    "julianday(s.started_at) < 84) SELECT name, weeks_ago, COUNT(*) AS n FROM (SELECT t.tag AS name, "
+                    "r.id, r.weeks_ago FROM recent r CROSS JOIN session_tool_tags t "
                     "ON t.session_id = r.id UNION SELECT t.tag, r.id, r.weeks_ago FROM recent r CROSS JOIN "
                     "session_tags t ON t.session_id = r.id) GROUP BY name, weeks_ago"
                 ),
-                (ref, ref, ref, *has_p),
+                (ref, ref, ref),
             ):
                 if 0 <= int(ar["weeks_ago"]) < 12:
                     series.setdefault(str(ar["name"]), [0] * 12)[11 - int(ar["weeks_ago"])] = int(ar["n"])
@@ -531,30 +490,22 @@ def build_tags_list(
     return {"tags": [tags_map[k] for k in sorted(tags_map)]}
 
 
-def build_workspaces_list(conn: sqlite3.Connection, *, owner: str | None = None, n: int = 10000) -> dict[str, Any]:
-    own_c, own_p = owner_sql("s.id", owner)
-    join_sql = (
-        f"JOIN sessions s ON s.workspace_id = w.id WHERE {own_c}"
-        if own_c
-        else "LEFT JOIN sessions s ON s.workspace_id = w.id"
-    )
+def build_workspaces_list(conn: sqlite3.Connection, *, n: int = 10000) -> dict[str, Any]:
     return {
         "workspaces": [
             {
                 "id": r["id"],
                 "path": r["path"],
+                **_owned(r["owner"]),
                 "project": r["name"],
                 "git_remote": r["git_remote"],
                 "conversations": int(r["convs"]),
                 "last_activity": r["last_activity"],
             }
             for r in conn.execute(
-                (
-                    "SELECT w.id, w.path, w.name, w.git_remote, COUNT(s.id) AS convs, MAX(s.started_at) AS "
-                    f"last_activity FROM workspaces w {join_sql} GROUP BY w.id ORDER BY convs DESC, last_activity "
-                    f"DESC, w.path{f' LIMIT {int(n)}' if n > 0 else ''}"
-                ),
-                own_p,
+                "SELECT w.id, w.owner, w.path, w.name, w.git_remote, COUNT(s.id) AS convs, MAX(s.started_at) AS "
+                "last_activity FROM workspaces w LEFT JOIN sessions s ON s.workspace_id = w.id GROUP BY w.id "
+                f"ORDER BY convs DESC, last_activity DESC, w.path, w.owner{f' LIMIT {int(n)}' if n > 0 else ''}"
             )
         ]
     }
@@ -564,30 +515,22 @@ def build_workspace_detail(
     conn: sqlite3.Connection,
     workspace_id: str,
     *,
-    owner: str | None = None,
-    recent_loader: Callable[[sqlite3.Connection, str, str | None], list[dict[str, Any]]],
+    recent_loader: Callable[[sqlite3.Connection, str], list[dict[str, Any]]],
 ) -> dict[str, Any] | None:
     if (
         ws := conn.execute("SELECT id, path, name, git_remote FROM workspaces WHERE id = ?", (workspace_id,)).fetchone()
     ) is None:
         return None
-    own_c, own_p = owns_sql("s.id", owner)
-    own_and = f" AND {own_c}" if own_c else ""
     sessions_count = int(
-        conn.execute(
-            f"SELECT COUNT(*) FROM sessions s WHERE s.workspace_id = ?{own_and}", (workspace_id, *own_p)
-        ).fetchone()[0]
+        conn.execute("SELECT COUNT(*) FROM sessions WHERE workspace_id = ?", (workspace_id,)).fetchone()[0]
     )
-    if owner is not None and sessions_count == 0:
-        return None
     m_rows = conn.execute(
         (
             "SELECT m.model AS name, COUNT(DISTINCT m.session_id) AS convs, COALESCE(SUM(m.input_tokens), 0) AS inp, "
             "COALESCE(SUM(m.output_tokens), 0) AS out, SUM(m.cost) AS cost FROM session_model_usage m JOIN sessions "
-            f"s ON s.id = m.session_id WHERE s.workspace_id = ?{own_and} GROUP BY m.model ORDER BY (inp + out) DESC, "
-            "m.model"
+            "s ON s.id = m.session_id WHERE s.workspace_id = ? GROUP BY m.model ORDER BY (inp + out) DESC, m.model"
         ),
-        (workspace_id, *own_p),
+        (workspace_id,),
     ).fetchall()
     return {
         "id": ws["id"],
@@ -608,17 +551,17 @@ def build_workspace_detail(
             }
             for r in m_rows
         ],
-        "recent": recent_loader(conn, workspace_id, owner),
-        "cadence": _usage_distributions(conn, owner=owner, workspace_id=workspace_id)["by_day"],
+        "recent": recent_loader(conn, workspace_id),
+        "cadence": _usage_distributions(conn, workspace_id=workspace_id)["by_day"],
         "tags": [
             {"name": r["name"], "count": int(r["cnt"])}
             for r in conn.execute(
                 (
                     "SELECT st.tag AS name, COUNT(DISTINCT st.session_id) AS cnt FROM session_tags st JOIN sessions "
-                    f"s ON s.id = st.session_id WHERE s.workspace_id = ?{own_and} GROUP BY st.tag ORDER BY cnt DESC, "
-                    "st.tag LIMIT 12"
+                    "s ON s.id = st.session_id WHERE s.workspace_id = ? GROUP BY st.tag ORDER BY cnt DESC, st.tag "
+                    "LIMIT 12"
                 ),
-                (workspace_id, *own_p),
+                (workspace_id,),
             )
         ],
     }

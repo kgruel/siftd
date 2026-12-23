@@ -1,12 +1,14 @@
-"""Tests for ``siftd.serve`` routes, wire/error contracts, UI static hosting, and auth/IDOR."""
+"""Tests for ``siftd.serve`` routes, wire/error contracts, UI static hosting, and auth."""
 
 from __future__ import annotations
 
 import datetime
 import functools
 import json
+import re
 import sys
 import time
+import tomllib
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -26,10 +28,19 @@ from cryptography.hazmat.primitives import serialization  # noqa: E402
 from cryptography.hazmat.primitives.asymmetric import rsa  # noqa: E402
 from faceplate import Caller  # noqa: E402
 from ftsvec import EmbedderUnavailable  # noqa: E402
+from harnesslog.decoders import claude_code  # noqa: E402
 from jwt.algorithms import RSAAlgorithm  # noqa: E402
 from litestar.testing import TestClient  # noqa: E402
-from verify.helpers import ConceptStubEmbedder, build_rich_v16_db, seed_topic_vault  # noqa: E402
+from rawcask import Vault  # noqa: E402
+from verify.helpers import (  # noqa: E402
+    ConceptStubEmbedder,
+    asks_of_every_data_route,
+    build_rich_v16_db,
+    seed_topic_vault,
+)
 
+from siftd.capture import capture_source  # noqa: E402
+from siftd.ids import session_id, session_ref, workspace_id  # noqa: E402
 from siftd.index import (  # noqa: E402
     EMBEDDER_BACKENDS,
     IndexBusyError,
@@ -41,6 +52,7 @@ from siftd.index import query as idx_query  # noqa: E402
 from siftd.index import rebuild as idx_rebuild  # noqa: E402
 from siftd.index import tagmut as idx_tagmut  # noqa: E402
 from siftd.index.columns import encode_columns  # noqa: E402
+from siftd.paths import account_dirs  # noqa: E402
 from siftd.peek.board import LiveBoard  # noqa: E402
 from siftd.serve.app import create_app  # noqa: E402
 from siftd.surface.live import LiveDesk  # noqa: E402
@@ -89,7 +101,7 @@ def _mint_jwt(
 
 @dataclass
 class _StubBackend:
-    """Owner-aware in-memory backend stub for exercising the archive's 13 Sieve routes + health + tag."""
+    """In-memory backend stub for exercising the archive's 13 Sieve routes + health + tag; its lists filter by owner."""
 
     calls: list[tuple[str, dict[str, Any]]]
 
@@ -112,15 +124,15 @@ class _StubBackend:
             },
         }
         self.events: dict[str, dict[str, Any]] = {
-            "e_alice1": {"id": "e_alice1", "owner": "alice", "kind": "tool_call", "tool_call": {"tool_name": "Read"}},
-            "e_bob1": {"id": "e_bob1", "owner": "bob", "kind": "tool_call", "tool_call": {"tool_name": "Bash"}},
+            "e_alice1": {"id": "e_alice1", "kind": "tool_call", "tool_call": {"tool_name": "Read"}},
+            "e_bob1": {"id": "e_bob1", "kind": "tool_call", "tool_call": {"tool_name": "Bash"}},
         }
         self.workspaces: dict[str, dict[str, Any]] = {
-            "w_alpha": {"id": "w_alpha", "owner": "alice", "path": "/code/alpha"},
-            "w_beta": {"id": "w_beta", "owner": "bob", "path": "/code/beta"},
+            "w_alpha": {"id": "w_alpha", "path": "/code/alpha"},
+            "w_beta": {"id": "w_beta", "path": "/code/beta"},
         }
 
-    def _visible_sessions(self, owner: str | None) -> list[dict[str, Any]]:
+    def _sessions_of(self, owner: str | None) -> list[dict[str, Any]]:
         return [s for s in self.sessions.values() if owner is None or s["owner"] == owner]
 
     def install(self, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -134,7 +146,7 @@ class _StubBackend:
 
         def list_conversations(index_path: Path, **kw: Any) -> dict[str, Any]:
             self.calls.append(("conversations", kw))
-            rows = self._visible_sessions(kw.get("owner"))
+            rows = self._sessions_of(kw.get("owner"))
             if kw.get("fields") == frozenset({"id"}):
                 return {"conversations": [{"id": r["id"]} for r in rows]}
             return {"conversations": rows[: kw.get("n", 50)]}
@@ -142,43 +154,40 @@ class _StubBackend:
         def get_conversation_detail(index_path: Path, sid: str, **kw: Any) -> dict[str, Any] | None:
             self.calls.append(("detail", {"id": sid, **kw}))
             s = self.sessions.get(sid)
-            if s is None or (kw.get("owner") is not None and s["owner"] != kw["owner"]):
+            if s is None:
                 return None
             return {"conversation": {**s, "turns": []}}
 
         def get_related(index_path: Path, sid: str, **kw: Any) -> dict[str, Any] | None:
             self.calls.append(("related", {"id": sid, **kw}))
             s = self.sessions.get(sid)
-            if s is None or (kw.get("owner") is not None and s["owner"] != kw["owner"]):
+            if s is None:
                 return None
             return {"id": sid, "status": "no_index", "basis": "vectors", "related": []}
 
         def get_conversation_files(index_path: Path, sid: str, **kw: Any) -> dict[str, Any] | None:
             self.calls.append(("files", {"id": sid, **kw}))
             s = self.sessions.get(sid)
-            if s is None or (kw.get("owner") is not None and s["owner"] != kw["owner"]):
+            if s is None:
                 return None
             return {"id": sid, "files": [], "shared": [], "coverage": {"harness": "claude_code", "recorded": True}}
 
         def get_event_detail(index_path: Path, eid: str, **kw: Any) -> dict[str, Any] | None:
             self.calls.append(("event", {"event_id": eid, **kw}))
-            ev = self.events.get(eid)
-            if ev is None or (kw.get("owner") is not None and ev["owner"] != kw["owner"]):
-                return None
-            return ev
+            return self.events.get(eid)
 
         def search_index(index_path: Path, q: str, **kw: Any) -> dict[str, Any]:
             self.calls.append(("search", {"q": q, **kw}))
-            rows = self._visible_sessions(kw.get("owner"))
+            rows = self._sessions_of(kw.get("owner"))
             return {"q": q, "mode": "fts", "results": [{"conversation_id": r["id"], "score": 1.0} for r in rows]}
 
         def get_stats(index_path: Path, **kw: Any) -> dict[str, Any]:
             self.calls.append(("stats", kw))
-            return {"counts": {"conversations": len(self._visible_sessions(kw.get("owner")))}}
+            return {"counts": {"conversations": len(self.sessions)}}
 
         def get_stats_economy(index_path: Path, **kw: Any) -> dict[str, Any]:
             self.calls.append(("economy", kw))
-            return {"conversations": len(self._visible_sessions(kw.get("owner"))), "cost": {"total": 0.5}}
+            return {"conversations": len(self.sessions), "cost": {"total": 0.5}}
 
         def get_atlas(index_path: Path, **kw: Any) -> dict[str, Any]:
             self.calls.append(("atlas", kw))
@@ -192,22 +201,17 @@ class _StubBackend:
 
         def list_tags(index_path: Path, **kw: Any) -> dict[str, Any]:
             self.calls.append(("tags", kw))
-            rows = self._visible_sessions(kw.get("owner"))
+            rows = self.sessions.values()
             tags = sorted({t for r in rows for t in r["tags"]})
             return {"tags": [{"name": t, "conversation_count": 1} for t in tags]}
 
         def list_workspaces(index_path: Path, **kw: Any) -> dict[str, Any]:
             self.calls.append(("workspaces", kw))
-            owner = kw.get("owner")
-            ws = [w for w in self.workspaces.values() if owner is None or w["owner"] == owner]
-            return {"workspaces": ws}
+            return {"workspaces": list(self.workspaces.values())}
 
         def get_workspace_detail(index_path: Path, wid: str, **kw: Any) -> dict[str, Any] | None:
             self.calls.append(("workspace_detail", {"id": wid, **kw}))
-            w = self.workspaces.get(wid)
-            if w is None or (kw.get("owner") is not None and w["owner"] != kw["owner"]):
-                return None
-            return w
+            return self.workspaces.get(wid)
 
         def apply_tag_mutation(**kw: Any) -> dict[str, Any]:
             self.calls.append(("tag", kw))
@@ -215,7 +219,7 @@ class _StubBackend:
             if action in ("apply", "remove"):
                 eid = kw["entity_id"]
                 s = self.sessions.get(eid)
-                if s is None or (kw.get("owner") is not None and s["owner"] != kw["owner"]):
+                if s is None:
                     raise FileNotFoundError("conversation not found")
                 return {
                     "action": action,
@@ -327,6 +331,32 @@ def test_all_sieve_routes_health_static_ui_and_security_headers(
         assert client.post("/api/v1/tag", json={"action": "delete", "tag_name": "b"}).status_code == 200
 
 
+def test_a_name_that_fits_several_answers_with_them(tmp_path: Path) -> None:
+    """Two people hold one session: the id it has on their own machines fits both, wherever a route takes an id."""
+    accounts, log = tmp_path / "accounts", tmp_path / "logs" / "both.jsonl"
+    log.parent.mkdir()
+    said = {"type": "user", "uuid": "u1", "timestamp": "2026-12-20T10:00:00Z", "message": {"content": "Mend it"}}
+    log.write_text(json.dumps(said) + "\n")
+    ref = session_ref("claude_code", "both")
+    for name in ("ada", "bob"):
+        vault, _tags = account_dirs(accounts, name)
+        capture_source(Vault(vault, "laptop"), claude_code.HARNESS, log, force=True)
+    idx = tmp_path / "index.db"
+    idx_rebuild.rebuild_index(index_path=idx, accounts_dir=accounts, build_atlas=False)
+    both = sorted(session_id(ref, account=name) for name in ("ada", "bob"))
+    asked = session_id(ref)
+
+    app = create_app(index_path=idx, annotations_dir=tmp_path / "tags", accounts_dir=accounts)
+    with TestClient(app=app) as client:
+        answers = [client.get(f"/api/v1/conversations/{asked}{part}") for part in ("", "/files", "/related")]
+        answers.append(client.post("/api/v1/tag", json={"action": "apply", "entity_id": asked, "tags": ["pin"]}))
+        for answer in answers:
+            told = answer.json()
+            assert (answer.status_code, told["kind"], told["matched_ids"]) == (400, "ambiguous_prefix", both)
+            assert asked in told["error"] and told["total"] == 2
+        assert client.get(f"/api/v1/conversations/{both[0]}").json()["conversation"]["id"] == both[0]
+
+
 def test_serve_validation_and_error_handling_never_leaks_paths(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     stub = _StubBackend()
     stub.install(monkeypatch)
@@ -410,7 +440,7 @@ def test_serve_validation_and_error_handling_never_leaks_paths(tmp_path: Path, m
         assert r_unavail.status_code == 503 and "/var/lib/siftd" not in r_unavail.text
 
 
-def test_serve_oidc_scope_policy_scope_claims_and_idor(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_serve_oidc_scope_policy_and_scope_claims(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     stub = _StubBackend()
     stub.install(monkeypatch)
 
@@ -422,7 +452,7 @@ def test_serve_oidc_scope_policy_scope_claims_and_idor(tmp_path: Path, monkeypat
         "required_scopes": ["siftd:access"],
         "write_scopes": ["siftd:write"],
         "annotate_scopes": ["siftd:annotate"],
-        "read_all_scopes": ["siftd:read-all"],
+        "read_scopes": ["siftd:read", "siftd:audit"],
     }
     app = create_app(index_path=tmp_path / "index.db", annotations_dir=tmp_path / "ann", auth_config=auth_cfg)
 
@@ -432,13 +462,9 @@ def test_serve_oidc_scope_policy_scope_claims_and_idor(tmp_path: Path, monkeypat
     auth_mw._jwks_cache = jwks
     auth_mw._jwks_fetched_at = 10**12  # far future so cache hits cleanly
 
-    tok_alice = _mint_jwt("alice", scopes="siftd:access")
-    tok_bob_annotate_via_role = _mint_jwt("bob", scopes="siftd:access", extra_claims={"roles": ["siftd:annotate"]})
-    tok_carol_read_all = _mint_jwt("carol", scopes="siftd:access siftd:read-all")
-    tok_carol_read_all_annotate = _mint_jwt(
-        "carol", scopes="siftd:access", extra_claims={"roles": ["siftd:read-all", "siftd:annotate"]}
-    )
-    tok_near_miss = _mint_jwt("bob", scopes="siftd:access siftd:read-all:x SIFTD:READ-ALL siftd:annotat")
+    def bearer(sub: str, scopes: str = "siftd:access", **claims: Any) -> dict[str, str]:
+        return {"Authorization": f"Bearer {_mint_jwt(sub, scopes=scopes, extra_claims=claims)}"}
+
     tok_no_required = _mint_jwt("alice", scopes="openid")
     tok_wrong_iss = _mint_jwt("alice", scopes="siftd:access", issuer="https://evil.test")
     tok_expired = _mint_jwt("alice", scopes="siftd:access", expired=True)
@@ -458,165 +484,221 @@ def test_serve_oidc_scope_policy_scope_claims_and_idor(tmp_path: Path, monkeypat
         for bad in (tok_no_required, tok_wrong_iss, tok_expired, tok_anon_sub):
             assert client.get("/api/v1/conversations", headers={"Authorization": f"Bearer {bad}"}).status_code == 401
 
-        # Alice (owner-scoped, no annotate): sees ONLY alice's data even with ?owner=bob (IDOR blocked!)
-        h_alice = {"Authorization": f"Bearer {tok_alice}"}
-        assert [
-            c["id"] for c in client.get("/api/v1/conversations?owner=bob", headers=h_alice).json()["conversations"]
-        ] == ["s_alice1"]
-        assert client.get("/api/v1/conversations/s_alice1", headers=h_alice).status_code == 200
-        # Who touched a file: every route that can say so asks as alice, about the file she named
+        def listed(who: dict[str, str], query: str = "") -> list[str]:
+            answer = client.get(f"/api/v1/conversations?{query}", headers=who)
+            assert answer.status_code == 200, answer.text
+            return [c["id"] for c in answer.json()["conversations"]]
+
+        def tags(who: dict[str, str], **body: Any) -> httpx.Response:
+            return client.post("/api/v1/tag", json={"action": "apply", "tags": ["x"], **body}, headers=who)
+
+        # Any one of the listed scopes, in any claim that is read, lets a caller read everybody's; `owner` is a filter
+        for reader in (bearer("alice", "siftd:access siftd:read"), bearer("alice", roles=["siftd:audit"])):
+            assert listed(reader) == ["s_alice1", "s_bob1"]
+            assert listed(reader, "owner=bob") == ["s_bob1"] and listed(reader, "owner=nobody") == []
+            assert client.get("/api/v1/conversations/s_bob1", headers=reader).status_code == 200
         for path, call in (
             ("conversations?fields=id,touched&wrote=db.py", "conversations"),
-            ("conversations/s_alice1/files?wrote=db.py", "files"),
             ("search?q=db&wrote=db.py&mode=fts&log=false", "search"),
         ):
-            assert client.get(f"/api/v1/{path}&owner=bob", headers=h_alice).status_code == 200
-            asked = [kw for name, kw in stub.calls if name == call][-1]
-            assert (asked["owner"], asked["wrote"], asked["file"]) == ("alice", "db.py", None)
-        assert client.get("/api/v1/search?q=db&view=files&owner=bob", headers=h_alice).status_code == 200
-        assert stub.calls[-1][0] == "search" and stub.calls[-1][1]["owner"] == "alice"
-        assert client.get("/api/v1/conversations/s_bob1", headers=h_alice).status_code == 404
-        assert client.get("/api/v1/conversations/s_bob1?format=md", headers=h_alice).status_code == 404
-        assert client.get("/api/v1/conversations/s_bob1/related", headers=h_alice).status_code == 404
-        assert client.get("/api/v1/conversations/s_bob1/files", headers=h_alice).status_code == 404
-        assert client.get("/api/v1/events/e_bob1", headers=h_alice).status_code == 404
-        assert client.get("/api/v1/workspaces/w_beta", headers=h_alice).status_code == 404
-        # Alice lacks annotate -> 403 even on her own conversation (checked before lookup)
-        r_tag_refused = client.post(
-            "/api/v1/tag", json={"action": "apply", "entity_id": "s_alice1", "tags": ["x"]}, headers=h_alice
-        )
-        assert r_tag_refused.status_code == 403 and "tagging" in r_tag_refused.text.lower()
+            assert client.get(f"/api/v1/{path}&owner=bob", headers=reader).status_code == 200
+            name, asked = stub.calls[-1]
+            assert (name, asked["owner"], asked["wrote"], asked["file"]) == (call, "bob", "db.py", None)
 
-        # Bob with siftd:annotate via `roles` claim (scope_claims pooling): tags own (200),
-        # cross-owner -> 404 (never 403!)
-        h_bob = {"Authorization": f"Bearer {tok_bob_annotate_via_role}"}
-        assert (
-            client.post(
-                "/api/v1/tag", json={"action": "apply", "entity_id": "s_bob1", "tags": ["ok"]}, headers=h_bob
-            ).status_code
-            == 200
-        )
-        assert (
-            client.post(
-                "/api/v1/tag", json={"action": "apply", "entity_id": "s_alice1", "tags": ["idor"]}, headers=h_bob
-            ).status_code
-            == 404
-        )
-
-        # Near-miss scopes grant neither read-all nor annotate
-        h_near = {"Authorization": f"Bearer {tok_near_miss}"}
-        assert [c["id"] for c in client.get("/api/v1/conversations", headers=h_near).json()["conversations"]] == [
-            "s_bob1"
-        ]
-        assert (
-            client.post(
-                "/api/v1/tag", json={"action": "apply", "entity_id": "s_bob1", "tags": ["x"]}, headers=h_near
-            ).status_code
-            == 403
-        )
-
-        # Carol with read-all: reads everyone, ?owner=alice advisory filter works, cannot tag without annotate
-        h_carol = {"Authorization": f"Bearer {tok_carol_read_all}"}
-        assert len(client.get("/api/v1/conversations", headers=h_carol).json()["conversations"]) == 2
-        assert [
-            c["id"] for c in client.get("/api/v1/conversations?owner=alice", headers=h_carol).json()["conversations"]
-        ] == ["s_alice1"]
-        assert (
-            client.post(
-                "/api/v1/tag", json={"action": "apply", "entity_id": "s_alice1", "tags": ["x"]}, headers=h_carol
-            ).status_code
-            == 403
-        )
-
-        # Carol with read-all + annotate: can tag alice's conversation, actor recorded as 'carol' (not 'alice')
-        h_carol_ann = {"Authorization": f"Bearer {tok_carol_read_all_annotate}"}
+        # A caller without one, or with something like one, reads nothing, not even their own, and is told so plainly
         stub.calls.clear()
-        assert (
-            client.post(
-                "/api/v1/tag",
-                json={"action": "apply", "entity_id": "s_alice1", "tags": ["reviewed"]},
-                headers=h_carol_ann,
-            ).status_code
-            == 200
-        )
-        tag_call = next(c[1] for c in stub.calls if c[0] == "tag")
-        assert tag_call["actor"] == "carol" and tag_call["owner"] is None
+        near = bearer("alice", "siftd:access siftd:read:x SIFTD:READ siftd:rea", groups=["siftd:read"])
+        for who in (bearer("alice"), near, bearer("alice", "siftd:access siftd:write")):
+            for path in ("conversations", "conversations?owner=alice", "conversations/s_alice1", "search?q=db"):
+                refused = client.get(f"/api/v1/{path}", headers=who)
+                assert refused.status_code == 403 and "you may not read" in refused.text, path
+            # Whoever may push may tag, but nobody tags what they may not read
+            assert "you may not read" in tags(who, entity_id="s_alice1").text
+        assert stub.calls == []
+
+        # Tagging is a permission of its own, checked before anything is looked up
+        reader = bearer("alice", "siftd:access siftd:read")
+        for target in ("s_alice1", "NOSUCH"):
+            refused = tags(reader, entity_id=target)
+            assert refused.status_code == 403 and "tagging" in refused.text
+        assert stub.calls == []
+        for grant in ("siftd:annotate", "siftd:write"):  # push permits tagging too
+            tagger = bearer("carol", "siftd:access siftd:read", roles=[grant])
+            assert tags(tagger, entity_id="s_alice1").status_code == 200
+            assert (stub.calls[-1][0], stub.calls[-1][1]["actor"]) == ("tag", "carol")
+            assert tags(tagger, entity_id="NOSUCH").status_code == 404
+
+
+def _running(root: Path) -> LiveDesk:
+    """A desk over one log that has just grown, whose clock stands."""
+    log = root / "logs" / "proj" / "test-session-1.jsonl"
+    log.parent.mkdir(parents=True)
+    log.write_bytes((Path(__file__).parent / "fixtures" / "claude_code_minimal.jsonl").read_bytes())
+    now = time.time()
+    return LiveDesk(LiveBoard(roots={"claude_code": [root / "logs"]}, clock=lambda: now))
+
+
+def test_every_data_route_answers_whoever_may_read_alike_and_nobody_else(tmp_path: Path) -> None:
+    """One pool: on every route the app serves, two callers who may read get the same bytes, whosever conversations
+    they are; one who is signed in and may not read, or may only push, gets a 403 that says nothing of what is there;
+    and one without a sign-in a 401. With ``"everyone"`` a sign-in is enough."""
+    legacy, idx, ann = tmp_path / "legacy.db", tmp_path / "index.db", tmp_path / "ann"
+    meta = build_rich_v16_db(legacy)
+    idx_rebuild.rebuild_index(index_path=idx, annotations_dir=ann, legacy_db=legacy)
+    desk = _running(tmp_path)
+    sid = idx_query.resolve_session_id(idx, meta["bob_legacy_ids"][0])
+    detail = idx_query.get_conversation_detail(idx, str(sid))
+    assert detail is not None
+    names = {
+        "session": str(sid),
+        "event": detail["conversation"]["turns"][0]["prompt_id"],
+        "workspace": workspace_id(detail["conversation"]["workspace"]),
+        "running": desk.sessions()["sessions"][0]["id"],
+    }
+
+    def served(**auth: Any) -> TestClient:
+        cfg = {"issuer": ISSUER, "audience": "siftd", "write_scopes": ["siftd:write"], **auth}
+        app = create_app(index_path=idx, annotations_dir=ann, live=desk, auth_config=cfg)
+        app.middleware[-1]._jwks_cache, app.middleware[-1]._jwks_fetched_at = _rsa_keypair()[1], 10**12
+        return TestClient(app=app)
+
+    def who(sub: str, scopes: str) -> dict[str, str]:
+        return {"Authorization": f"Bearer {_mint_jwt(sub, scopes=scopes)}"}
+
+    with served(read_scopes=["siftd:read"]) as client:
+        asks = asks_of_every_data_route(client.app, **names)
+        assert {"/api/v1/live", "/api/v1/tag", f"/api/v1/live/{names['running']}"} <= {a["url"] for a in asks}
+        reads = [ask for ask in asks if ask["method"] == "GET"]
+        nowhere = asks_of_every_data_route(client.app, **dict.fromkeys(names, "nosuch"))
+        for ask in asks + nowhere:
+            assert client.request(**ask).status_code == 401, ask
+            told = [client.request(**ask, headers=who("bob", scopes)) for scopes in ("openid", "siftd:write")]
+            assert [r.status_code for r in told] == [403, 403] and told[0].content == told[1].content, ask
+            assert "you may not read" in told[0].json()["detail"], ask
+        for ask in reads:
+            alice, stranger = (client.request(**ask, headers=who(sub, "siftd:read")) for sub in ("alice", "stranger"))
+            assert (alice.status_code, alice.content) == (200, stranger.content), ask
+            assert client.request(**ask, params={"owner": "alice"}, headers=who("bob", "siftd:read")).is_success, ask
+    with served(read_scopes="everyone") as client:
+        for ask in reads:
+            assert client.request(**ask).status_code == 401, ask
+            assert client.request(**ask, headers=who("bob", "openid")).status_code == 200, ask
+
+
+SIGN_INS = {
+    "static": {"static_token": "x"},
+    "oidc": {"issuer": ISSUER},
+    "introspection": {"introspection_url": "https://idp.example.test/introspect"},
+}
+
+
+@pytest.mark.parametrize("mode", SIGN_INS)
+def test_a_server_with_sign_in_starts_only_once_it_says_who_reads(tmp_path: Path, mode: str) -> None:
+    """A config of 0.17, or one that names no reader, stops the start with a message that says what changed and what
+    to write; each line it offers, written, starts the server."""
+
+    def start(**said: Any) -> None:
+        create_app(index_path=tmp_path / "index.db", annotations_dir=tmp_path, auth_config={**SIGN_INS[mode], **said})
+
+    for said, named in (
+        ({}, "does not say who may read"),
+        ({"read_scopes": []}, "names nobody"),
+        ({"read_scopes": ""}, "names nobody"),
+        ({"read_scopes": True}, "names nobody"),
+        ({"read_scopes": "siftd:read"}, "neither a list of scopes nor the word 'everyone'"),
+        ({"read_scopes": "Everyone"}, "neither a list of scopes nor the word 'everyone'"),
+        ({"read_all_scopes": []}, "read_all_scopes is no longer a setting"),
+        ({"read_all_scopes": ["a:all", "b"]}, 'write read_scopes = ["a:all", "b"]'),
+        ({"read_all_scopes": ["a:all"], "read_scopes": ["a:all"]}, "read_all_scopes is no longer a setting"),
+    ):
+        with pytest.raises(ValueError) as refused:
+            start(**said)
+        message = str(refused.value)
+        assert named in message and "only their own" in message and "every conversation on this server" in message
+        offered = re.findall(r'read_scopes = (?:\[".*?"\]|"\w+")', message)
+        assert len({*offered}) == 2 and 'read_scopes = "everyone"' in offered, message
+        for line in offered:
+            start(**tomllib.loads(line))
+    with pytest.raises(ValueError, match="read_scopes must be a list of scope names, one word each"):
+        start(read_scopes=["siftd read"])
 
 
 def test_columns_say_what_the_rows_say_and_are_confirmed_by_name(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """``shape=columns``: the rows' facts, read once while the index stands, 304 to its name, never across owners."""
-    legacy, idx, ann = tmp_path / "legacy.db", tmp_path / "index.db", tmp_path / "ann"
+    """``shape=columns``: the rows' facts, read once while the index stands, 304 to its name, and one answer for
+    whoever may read."""
+    legacy, idx, ann, accounts = (tmp_path / name for name in ("legacy.db", "index.db", "ann", "accounts"))
     build_rich_v16_db(legacy)
-    idx_rebuild.rebuild_index(index_path=idx, vault_dir=tmp_path / "vault", annotations_dir=ann, legacy_db=legacy)
+    accounts.mkdir()
+    idx_rebuild.rebuild_index(index_path=idx, annotations_dir=ann, legacy_db=legacy, accounts_dir=accounts)
     reads: list[Any] = []
     real = idx_query.list_conversations
     monkeypatch.setattr(idx_query, "list_conversations", lambda *a, **kw: reads.append(kw["owner"]) or real(*a, **kw))
     app = create_app(
         index_path=idx,
         annotations_dir=ann,
-        auth_config={"issuer": ISSUER, "audience": "siftd", "read_all_scopes": ["siftd:read-all"]},
+        auth_config={"issuer": ISSUER, "audience": "siftd", "read_scopes": ["siftd:read"]},
     )
     app.middleware[-1]._jwks_cache, app.middleware[-1]._jwks_fetched_at = _rsa_keypair()[1], 10**12
-    who = {
-        name: {"Authorization": f"Bearer {_mint_jwt(name, scopes=scopes)}"}
-        for name, scopes in [("alice", "openid"), ("bob", "openid"), ("carol", "openid siftd:read-all")]
-    }
+    alice, bob, carol = (
+        {"Authorization": f"Bearer {_mint_jwt(name, scopes=scopes)}"}
+        for name, scopes in [("alice", "siftd:read"), ("bob", "siftd:read"), ("carol", "openid")]
+    )
     rows_url = "/api/v1/conversations?n=0&visible=opening,harness,remote,lineage,timing,economy&omit=token_coverage"
     url = "/api/v1/conversations?shape=columns&n=0"
+    urls = {None: url, "alice": f"{url}&owner=alice", "bob": f"{url}&owner=bob"}
 
     with TestClient(app=app) as client:
-        first = {name: client.get(url, headers=h) for name, h in who.items()}
-        for name, h in who.items():
-            rows = client.get(rows_url, headers=h).json()["conversations"]
-            assert first[name].json() == json.loads(json.dumps(encode_columns(rows))), name
-        assert 0 < first["alice"].json()["n"] < first["carol"].json()["n"]
-        tags = {name: r.headers["etag"] for name, r in first.items()}
+        first = {owner: client.get(at, headers=alice) for owner, at in urls.items()}
+        for owner, answer in first.items():
+            rows = client.get(rows_url + (f"&owner={owner}" if owner else ""), headers=alice).json()["conversations"]
+            assert answer.json() == json.loads(json.dumps(encode_columns(rows))), owner
+        assert first[None].json()["n"] == first["alice"].json()["n"] + first["bob"].json()["n"]
+        tags = {owner: r.headers["etag"] for owner, r in first.items()}
         assert len(set(tags.values())) == 3
 
-        # Kept: the same bytes without a read; and to its own name, nothing but the name.
+        # Kept: the same bytes without a read; and to its own name, nothing but the name; whoever asks.
         reads.clear()
-        for name, h in who.items():
-            again = client.get(url, headers=h)
-            assert (again.status_code, again.headers["etag"], again.content) == (200, tags[name], first[name].content)
-            for held in (tags[name], f'"other", W/{tags[name]}'):
-                same = client.get(url, headers={**h, "If-None-Match": held})
-                assert (same.status_code, same.content, same.headers["etag"]) == (304, b"", tags[name])
+        for owner, at in urls.items():
+            again = client.get(at, headers=bob)
+            assert (again.status_code, again.headers["etag"], again.content) == (200, tags[owner], first[owner].content)
+            for held in (tags[owner], f'"other", W/{tags[owner]}'):
+                same = client.get(at, headers={**bob, "If-None-Match": held})
+                assert (same.status_code, same.content, same.headers["etag"]) == (304, b"", tags[owner])
                 assert same.headers["cache-control"] == "private, no-cache"
                 assert "Authorization" in same.headers["vary"]
+            for other in tags.keys() - {owner}:
+                crossed = client.get(at, headers={**bob, "If-None-Match": tags[other]})
+                assert (crossed.status_code, crossed.content) == (200, first[owner].content)
         assert reads == []
 
-        # A name is confirmed only to whom it was given.
-        for name, h in who.items():
-            for other in tags.keys() - {name}:
-                crossed = client.get(url, headers={**h, "If-None-Match": tags[other]})
-                assert (crossed.status_code, crossed.content) == (200, first[name].content)
-        assert client.get(url, headers={"If-None-Match": tags["alice"]}).status_code == 401
+        # The name of an answer lets nobody in.
+        assert client.get(url, headers={**carol, "If-None-Match": tags[None]}).status_code == 403
+        assert client.get(url, headers={"If-None-Match": tags[None]}).status_code == 401
 
         # The two encodings of one answer are two answers.
-        plain = client.get(url, headers={**who["alice"], "Accept-Encoding": "identity"})
-        assert "content-encoding" not in plain.headers and first["alice"].headers["content-encoding"] == "gzip"
-        assert plain.json() == first["alice"].json() and plain.headers["etag"] != tags["alice"]
+        plain = client.get(url, headers={**alice, "Accept-Encoding": "identity"})
+        assert "content-encoding" not in plain.headers and first[None].headers["content-encoding"] == "gzip"
+        assert plain.json() == first[None].json() and plain.headers["etag"] != tags[None]
 
         # What is written to the index is seen by the next ask.
-        sid = client.get(rows_url, headers=who["alice"]).json()["conversations"][0]["id"]
+        sid = client.get(rows_url, headers=alice).json()["conversations"][0]["id"]
         idx_tagmut.apply_tag_mutation(
             index_path=idx,
             annotations_dir=ann,
+            accounts_dir=accounts,
             action="apply",
             entity_id=sid,
             tags=["fresh"],
             actor="alice",
             device="dev",
         )
-        after = client.get(url, headers={**who["alice"], "If-None-Match": tags["alice"]})
-        assert (
-            after.status_code == 200 and "fresh" in str(after.json()["tags"]) and after.headers["etag"] != tags["alice"]
-        )
+        after = client.get(url, headers={**alice, "If-None-Match": tags[None]})
+        assert after.status_code == 200 and "fresh" in str(after.json()["tags"]) and after.headers["etag"] != tags[None]
 
         for bad in ("shape=rowwise", "shape=columns&visible=opening", "shape=columns&fields=id"):
-            assert client.get(f"/api/v1/conversations?{bad}", headers=who["carol"]).status_code == 400
+            assert client.get(f"/api/v1/conversations?{bad}", headers=alice).status_code == 400
 
 
 def test_an_index_of_another_version_is_unavailable_and_the_server_healthy(tmp_path: Path) -> None:
@@ -693,15 +775,12 @@ def test_a_conversation_is_saved_as_the_file_siftd_export_writes(
             assert saved(rows[0]["id"])[0] == name
 
 
-def test_live_routes_answer_whoever_may_read_everything_and_nobody_else(
+def test_live_routes_show_what_runs_where_the_server_reads_its_logs(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A log does not say whose it is, so a caller held to their own conversations learns nothing from it."""
+    """To whoever may read, as every other route. One who may not is refused, and never told that nothing is live."""
     _StubBackend().install(monkeypatch)
-    log = tmp_path / "logs" / "proj" / "test-session-1.jsonl"
-    log.parent.mkdir(parents=True)
-    log.write_bytes((Path(__file__).parent / "fixtures" / "claude_code_minimal.jsonl").read_bytes())
-    desk = LiveDesk(LiveBoard(roots={"claude_code": [tmp_path / "logs"]}))
+    desk = _running(tmp_path)
     (row,) = desk.sessions()["sessions"]
     at = f"/api/v1/live/{row['id']}"
     where = {"index_path": tmp_path / "index.db", "annotations_dir": tmp_path / "ann"}
@@ -720,24 +799,22 @@ def test_live_routes_answer_whoever_may_read_everything_and_nobody_else(
         assert client.get(f"/api/v1/events/{call}").json()["kind"] == "tool_call"
         assert client.get("/api/v1/live/s_nosuchsession").status_code == 404
 
-    auth_cfg = {
-        "issuer": ISSUER,
-        "audience": "siftd",
-        "required_scopes": ["siftd:access"],
-        "read_all_scopes": ["siftd:read-all"],
-    }
-    app = create_app(**where, live=desk, auth_config=auth_cfg)
-    _pem, jwks = _rsa_keypair()
-    app.middleware[-1]._jwks_cache, app.middleware[-1]._jwks_fetched_at = jwks, 10**12
-    with TestClient(app=app) as client:
-        paths = ("/api/v1/live", at, f"/api/v1/events/{call}")
-        assert [client.get(p).status_code for p in paths] == [401, 401, 401]
-        alice = {"Authorization": f"Bearer {_mint_jwt('alice', scopes='siftd:access')}"}
-        assert client.get("/api/v1/live", headers=alice).json() == {"live": False}
-        assert [client.get(p, headers=alice).status_code for p in paths[1:]] == [404, 404]
-        carol = {"Authorization": f"Bearer {_mint_jwt('carol', scopes='siftd:access siftd:read-all')}"}
-        assert len(client.get("/api/v1/live", headers=carol).json()["sessions"]) == 1
-        assert [client.get(p, headers=carol).status_code for p in paths[1:]] == [200, 200]
+    auth_cfg = {"issuer": ISSUER, "audience": "siftd", "read_scopes": ["siftd:read"]}
+    paths = ("/api/v1/live", at, f"/api/v1/events/{call}")
+    for reads_logs, answers in ((desk, [200, 200, 200]), (None, [200, 404, 404])):
+        app = create_app(**where, live=reads_logs, auth_config=auth_cfg)
+        app.middleware[-1]._jwks_cache, app.middleware[-1]._jwks_fetched_at = _rsa_keypair()[1], 10**12
+        with TestClient(app=app) as client:
+            assert [client.get(p).status_code for p in paths] == [401, 401, 401]
+            bob, alice = (
+                {"Authorization": f"Bearer {_mint_jwt(sub, scopes=scopes)}"}
+                for sub, scopes in (("bob", "openid"), ("alice", "siftd:read"))
+            )
+            refused = [client.get(p, headers=bob) for p in paths]
+            assert [r.status_code for r in refused] == [403, 403, 403]
+            assert not any(row["id"] in r.text or '"live"' in r.text for r in refused)
+            assert [client.get(p, headers=alice).status_code for p in paths] == answers
+            assert client.get("/api/v1/live", headers=alice).json()["live"] is (reads_logs is not None)
 
 
 def test_serve_static_token_and_config_validation(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -750,20 +827,26 @@ def test_serve_static_token_and_config_validation(tmp_path: Path, monkeypatch: p
         create_app(index_path=tmp_path / "index.db", auth_config={"required_scopes": ["a"]})
     with pytest.raises(ValueError, match="annotate_scopes is set without write_scopes"):
         create_app(
-            index_path=tmp_path / "index.db", auth_config={"static_token": "x", "annotate_scopes": ["siftd:annotate"]}
+            index_path=tmp_path / "index.db",
+            auth_config={"static_token": "x", "read_scopes": "everyone", "annotate_scopes": ["siftd:annotate"]},
         )
 
     app = create_app(
         index_path=tmp_path / "index.db",
         annotations_dir=tmp_path / "ann",
-        auth_config={"static_token": "env:SIFTD_TEST_SECRET", "identity": "alice", "write_scopes": ["siftd:write"]},
+        auth_config={
+            "static_token": "env:SIFTD_TEST_SECRET",
+            "identity": "alice",
+            "read_scopes": ["siftd:read"],
+            "write_scopes": ["siftd:write"],
+        },
     )
     with TestClient(app=app) as client:
         assert client.get("/api/v1/conversations").status_code == 401
         assert client.get("/api/v1/conversations", headers={"Authorization": "Bearer wrong"}).status_code == 401
         ok = client.get("/api/v1/conversations", headers={"Authorization": "Bearer top-secret-token"})
-        assert ok.status_code == 200
-        assert [c["id"] for c in ok.json()["conversations"]] == ["s_alice1"]
+        assert ok.status_code == 200, "a static token holds every scope the lists name"
+        assert [c["id"] for c in ok.json()["conversations"]] == ["s_alice1", "s_bob1"]
         tag_ok = client.post(
             "/api/v1/tag",
             json={"action": "apply", "entity_id": "s_alice1", "tags": ["pin"]},
@@ -779,7 +862,8 @@ def test_serve_introspection_mode_and_scope_claims(tmp_path: Path, monkeypatch: 
     stub.install(monkeypatch)
 
     responses: dict[str, dict[str, Any]] = {
-        "tok-bob": {"active": True, "username": "bob", "groups": ["siftd:annotate"]},
+        "tok-bob": {"active": True, "username": "bob", "groups": ["siftd:annotate", "siftd:read"]},
+        "tok-eve": {"active": True, "username": "eve", "groups": ["siftd:annotate"], "scope": "siftd:read"},
         "tok-inactive": {"active": False},
         "tok-no-id": {"active": True, "groups": ["siftd:annotate"]},
     }
@@ -812,6 +896,7 @@ def test_serve_introspection_mode_and_scope_claims(tmp_path: Path, monkeypatch: 
         auth_config={
             "introspection_url": "https://idp.example.test/introspect",
             "scope_claims": ["groups"],
+            "read_scopes": ["siftd:read"],
             "write_scopes": ["siftd:write"],
             "annotate_scopes": ["siftd:annotate"],
         },
@@ -822,21 +907,13 @@ def test_serve_introspection_mode_and_scope_claims(tmp_path: Path, monkeypatch: 
         assert client.get("/api/v1/conversations", headers={"Authorization": "Bearer tok-no-id"}).status_code == 401
 
         h_bob = {"Authorization": "Bearer tok-bob"}
-        assert [c["id"] for c in client.get("/api/v1/conversations", headers=h_bob).json()["conversations"]] == [
-            "s_bob1"
-        ]
-        assert (
-            client.post(
-                "/api/v1/tag", json={"action": "apply", "entity_id": "s_bob1", "tags": ["ok"]}, headers=h_bob
-            ).status_code
-            == 200
-        )
-        assert (
-            client.post(
-                "/api/v1/tag", json={"action": "apply", "entity_id": "s_alice1", "tags": ["nope"]}, headers=h_bob
-            ).status_code
-            == 404
-        )
+        rows = client.get("/api/v1/conversations", headers=h_bob).json()["conversations"]
+        assert [c["id"] for c in rows] == ["s_alice1", "s_bob1"]
+        body = {"action": "apply", "entity_id": "s_alice1", "tags": ["ok"]}
+        assert client.post("/api/v1/tag", json=body, headers=h_bob).status_code == 200
+        h_eve = {"Authorization": "Bearer tok-eve"}  # her read scope is in a claim that is not read
+        assert client.get("/api/v1/conversations", headers=h_eve).status_code == 403
+        assert client.post("/api/v1/tag", json=body, headers=h_eve).status_code == 403
 
 
 def test_serve_embedder_wiring_search_modes_atlas_and_errors(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

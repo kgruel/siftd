@@ -1,4 +1,14 @@
-"""Incremental locked in-place index updater (phases 0-2) over shared pure rules."""
+"""Incremental locked in-place index updater (phases 0-2) over shared pure rules.
+
+An index over accounts is updated an account at a time (:class:`_AccountUpdate`), all of them in one transaction. An
+account that is new is one whose sources are all new. One whose folder is gone, or cannot be read whole
+(:mod:`siftd.index.rebuild`), leaves with every row it has, and is new once it can be read again. None of that asks for
+a rebuild. What does ask for one (a git remote whose folder lost the session that gave it, an old copy that may come
+back, an account that is new here and that ``siftd.db`` knows) is judged in the account it happens in.
+
+Whether a conversation with nothing in it is listed goes by the tags as they were first read: one whose tag comes or
+goes while an update or a rebuild is at work is put right by the next ingest.
+"""
 
 from __future__ import annotations
 
@@ -6,9 +16,8 @@ import contextlib
 import hashlib
 import json
 import sqlite3
-from collections.abc import Mapping, Sequence
-from collections.abc import Set as AbstractSet
-from dataclasses import dataclass, replace
+from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Literal
 
@@ -16,10 +25,11 @@ from ftsvec import Embedder, VectorStore
 from ftsvec import Index as SearchIndex
 from ftsvec.keys import chunk_key
 from harnesslog import Harness
-from rawcask import Address, Generation, Vault
+from rawcask import Address, Generation, Vault, VaultError
 
-from siftd.annotations import read_annotations
-from siftd.ids import session_ref
+from siftd.annotations import AnnotationEvent
+from siftd.config import device_name
+from siftd.ids import session_id, session_ref
 from siftd.index import rebuild as idx_rebuild
 from siftd.index import schema as idx_schema
 from siftd.index._atlas import load_prior_atlas
@@ -31,21 +41,30 @@ from siftd.index.changes import (
     decode_source_entry,
     decode_unsaid,
     diff_source_fingerprints,
-    effective_owners,
     encode_inc_state,
     encode_source_entry,
     expand_erasures,
     filter_aliases,
-    parse_inc_state,
+    inc_state_key,
+    no_inc_state,
+    parse_inc_states,
     plan_peer_keys,
     rank_from_catalog,
+    raw_inc_states,
     select_vault_winners,
     should_replace_existing,
     source_fingerprints_from_state,
     source_key,
     split_source_key,
 )
-from siftd.index.fingerprints import compute_build_stamp, decode_vault_source, scan_vault_fingerprints
+from siftd.index.fingerprints import (
+    UnreadableAccount,
+    compute_build_stamp,
+    decode_vault_source,
+    reading,
+    scan_account,
+    scan_vault_fingerprints,
+)
 from siftd.index.folds import FoldedSession
 from siftd.index.lineage import (
     LinkRow,
@@ -57,18 +76,21 @@ from siftd.index.lineage import (
 )
 from siftd.index.rebuild import (
     RebuildResult,
+    StoreDirs,
+    desired_tags,
     finalize_meta_and_vectors,
     insert_folded_session,
-    load_session_tag_targets,
+    insert_workspace,
     name_projects,
+    store_dirs,
+    tag_events,
+    without_unreadable_accounts,
 )
 from siftd.index.stamp import FOLD_VERSION
 from siftd.index.tags import (
     TagRow,
-    compute_desired_tags,
     count_user_tags,
     diff_session_tags,
-    fold_tag_events,
     legacy_tags_to_events,
     person_tagged,
 )
@@ -80,6 +102,7 @@ from siftd.index.workspaces import (
     refresh_workspace_remote,
 )
 from siftd.legacy import reader as legacy_reader
+from siftd.paths import list_accounts
 from siftd.pricing import PricingTable, load_pricing_reference
 
 
@@ -92,6 +115,51 @@ class _IncPlan:
     #: Conversations with nothing in them and no person's tag on them, each with why: not in the index, or no longer.
     to_leave_out: tuple[tuple[str, str], ...]
     to_upsert: tuple[tuple[SessionRank, FoldedSession], ...]
+
+
+@dataclass
+class _AccountUpdate:
+    """One account in an update (or, without a ``name``, this machine's own store): what its record in the index says,
+    what its folder holds now, and what is to be done about the difference."""
+
+    name: str | None
+    dirs: StoreDirs
+    state: Mapping[str, Any]  # its inc_state; an empty one when it is new
+    new: bool  # the index holds nothing of it, and no record
+    has_legacy: bool  # siftd.db holds conversations of it, which only a rebuild reads
+    server: str
+    vault: Vault | None = None
+    addrs: dict[str, tuple[Harness, Address, Generation]] = field(default_factory=dict)
+    fps: dict[str, str] = field(default_factory=dict)
+    plan: _IncPlan | None = None
+    record: str = ""  # its inc_state once the plan is carried out
+
+    def __post_init__(self) -> None:
+        self.unsaid = decode_unsaid(self.state["unsaid"])
+        self.derived: Mapping[str, Sequence[str]] = self.state["derived"]
+        self.tagged = person_tagged(self.events())
+
+    def scan(self) -> None:
+        """Take the fingerprints of what its vault holds now."""
+        self.vault, self.addrs, self.fps = (
+            scan_vault_fingerprints(self.dirs.vault)
+            if self.name is None
+            else scan_account(self.name, self.dirs.vault, self.dirs.annotations)
+        )
+
+    def stands(self) -> bool:
+        """Whether every source, and which conversations with nothing in them are tagged, is as the record says."""
+        return self.fps == source_fingerprints_from_state(self.state["sources"]) and all(
+            u.kept == (ref in self.tagged) for ref, u in self.unsaid.items()
+        )
+
+    def events(self) -> list[AnnotationEvent]:
+        old = legacy_tags_to_events(self.state["legacy_tags"])
+        return tag_events(self.name, self.dirs.annotations, old, server=self.server)
+
+    def desired_tags(self, conn: sqlite3.Connection) -> dict[tuple[str, str], TagRow]:
+        legacy_derived = self.state["legacy_derived"]
+        return desired_tags(conn, self.name, self.events(), derived=self.derived, legacy_derived=legacy_derived)
 
 
 @dataclass(frozen=True, slots=True)
@@ -111,8 +179,7 @@ class _UpsertOp:
     old_harness: str | None
     old_ext: str | None
     old_sid_val: str | None
-    old_aliases: tuple[str, ...]
-    old_owners: tuple[str, ...]
+    old_aliases: tuple[str, ...]  # those siftd.db gave it
 
 
 def _read_index_meta_ro(
@@ -148,49 +215,13 @@ def _read_existing_session_tags(conn: sqlite3.Connection) -> dict[tuple[str, str
     return out
 
 
-def _compute_desired_tags_from_db(
-    conn: sqlite3.Connection,
-    *,
-    annotations_dir: Path | None,
-    legacy_tags_raw: Sequence[Sequence[str]],
-    derived: Mapping[str, Sequence[str]],
-    legacy_derived: Mapping[str, Sequence[str]],
-) -> dict[tuple[str, str], TagRow]:
-    events = legacy_tags_to_events(legacy_tags_raw) + (
-        read_annotations(annotations_dir) if annotations_dir is not None else []
-    )
-    if not events and not derived and not legacy_derived:
-        return {}
-    folded_all, eff = fold_tag_events(events)
-    sess_targets = load_session_tag_targets(conn, refs=eff.keys(), sids=derived.keys() | legacy_derived.keys())
-    if not sess_targets:
-        return {}
-    return compute_desired_tags(
-        sess_targets,
-        derived=derived,
-        legacy_derived=legacy_derived,
-        folded_all=folded_all,
-        effective=eff,
-    )
+def _desired_tags(conn: sqlite3.Connection, accounts: Iterable[_AccountUpdate]) -> dict[tuple[str, str], TagRow]:
+    return {key: row for account in accounts for key, row in account.desired_tags(conn).items()}
 
 
-def _reconcile_all_session_tags(
-    conn: sqlite3.Connection,
-    *,
-    annotations_dir: Path | None,
-    legacy_tags_raw: Sequence[Sequence[str]],
-    derived: Mapping[str, Sequence[str]],
-    legacy_derived: Mapping[str, Sequence[str]],
-) -> int:
-    desired = _compute_desired_tags_from_db(
-        conn,
-        annotations_dir=annotations_dir,
-        legacy_tags_raw=legacy_tags_raw,
-        derived=derived,
-        legacy_derived=legacy_derived,
-    )
-    existing = _read_existing_session_tags(conn)
-    diff = diff_session_tags(existing, desired)
+def _reconcile_all_session_tags(conn: sqlite3.Connection, accounts: Iterable[_AccountUpdate]) -> int:
+    desired = _desired_tags(conn, accounts)
+    diff = diff_session_tags(_read_existing_session_tags(conn), desired)
     if diff.to_delete:
         conn.executemany("DELETE FROM session_tags WHERE session_id = ? AND tag = ?", diff.to_delete)
     if diff.to_upsert:
@@ -202,29 +233,25 @@ def _reconcile_all_session_tags(
     return count_user_tags(desired)
 
 
+def _not_indexed(accounts: Iterable[_AccountUpdate]) -> dict[str, int]:
+    return count_unsaid(u for account in accounts for u in account.unsaid.values())
+
+
 def _fast_noop_result(
     index_path: Path,
     meta: Mapping[str, str],
-    inc_state: Mapping[str, Any],
+    accounts: Sequence[_AccountUpdate],
+    left_out: Mapping[str, str],
     *,
-    annotations_dir: Path | None,
     vectors_dir: Path | None,
     embedder: Embedder | None,
     build_atlas: bool,
-    not_indexed: Mapping[str, int],
 ) -> RebuildResult | None:
     try:
         ro = idx_schema.open_index_ro(index_path)
         try:
             existing_tags = _read_existing_session_tags(ro)
-            desired_tags = _compute_desired_tags_from_db(
-                ro,
-                annotations_dir=annotations_dir,
-                legacy_tags_raw=inc_state["legacy_tags"],
-                derived=inc_state["derived"],
-                legacy_derived=inc_state["legacy_derived"],
-            )
-            if existing_tags != desired_tags:
+            if existing_tags != _desired_tags(ro, accounts):
                 return None
             sessions_indexed = int(ro.execute("SELECT COUNT(*) FROM sessions").fetchone()[0])
             from_vault = int(meta.get("from_vault", "0"))
@@ -252,7 +279,8 @@ def _fast_noop_result(
         annotations_applied,
         chunks_with_vectors,
         atlas_status,
-        not_indexed,
+        not_indexed=_not_indexed(accounts),
+        accounts_left_out=left_out,
     )
 
 
@@ -263,27 +291,23 @@ def _decode_one_source(
     pricing: PricingTable,
     *,
     generation: Generation | None = None,
+    account: str | None = None,
 ) -> tuple[Literal["live", "erased", "skip"], tuple[str, ...], list[FoldedSession]]:
-    dec = decode_vault_source(vault, harness, addr, pricing, generation=generation)
-    if dec.status == "skip":
-        return "skip", (), []
-    if dec.status == "erased":
-        return "erased", dec.erased_refs, []
-    folded_list = list(dec.sessions)
+    with reading(account, addr):
+        dec = decode_vault_source(vault, harness, addr, pricing, generation=generation, account=account)
+        if dec.status == "skip":
+            return "skip", (), []
+        if dec.status == "erased":
+            return "erased", dec.erased_refs, []
+        folded_list = list(dec.sessions)
     return "live", tuple(f.canonical_ref for f in folded_list), folded_list
 
 
-def _plan_incremental_vault(
-    vault: Vault | None,
-    current_addrs: Mapping[str, tuple[Harness, Address, Generation]],
-    current_fps: Mapping[str, str],
-    prev_sources: Mapping[str, Any],
-    pricing: PricingTable,
-    *,
-    has_legacy: bool,
-    unsaid: Mapping[str, Unsaid],
-    tagged: AbstractSet[str],
-) -> _IncPlan | None:
+def _plan_incremental_vault(account: _AccountUpdate, pricing: PricingTable) -> _IncPlan | None:
+    """What an account's changed sources come to, or None when only a full rebuild can tell."""
+    vault, current_addrs, current_fps = account.vault, account.addrs, account.fps
+    prev_sources: Mapping[str, Any] = account.state["sources"]
+    unsaid, tagged = account.unsaid, account.tagged
     prev_info = {k: decode_source_entry(split_source_key(k)[1], v) for k, v in prev_sources.items()}
     added, modified, removed = diff_source_fingerprints(prev_info, current_fps)
     changed_keys = frozenset(added) | frozenset(modified)
@@ -312,7 +336,9 @@ def _plan_incremental_vault(
         prev_erased = prev_entry.erased if prev_entry is not None else False
         if prev_entry is not None:
             affected_refs.update(prev_entry.refs)
-        status, refs, folded_list = _decode_one_source(vault, harness, addr, pricing, generation=gen)
+        status, refs, folded_list = _decode_one_source(
+            vault, harness, addr, pricing, generation=gen, account=account.name
+        )
         if status == "skip":
             if prev_erased:
                 prev_erased_cleared = True
@@ -353,7 +379,9 @@ def _plan_incremental_vault(
             live_affected_refs=live_affected,
         ):
             harness, addr, gen = current_addrs[key]
-            status, _p_refs, folded_list = _decode_one_source(vault, harness, addr, pricing, generation=gen)
+            status, _p_refs, folded_list = _decode_one_source(
+                vault, harness, addr, pricing, generation=gen, account=account.name
+            )
             if status == "live":
                 live_by_key[key] = [f for f in folded_list if f.canonical_ref in live_affected]
 
@@ -375,10 +403,12 @@ def _plan_incremental_vault(
         else:
             to_upsert.append(winners[cref])
 
-    if has_legacy and (prev_erased_cleared or any(cref not in expansion.erased_refs for cref in to_delete)):
+    if account.has_legacy and (
+        account.new or prev_erased_cleared or any(cref not in expansion.erased_refs for cref in to_delete)
+    ):
         return None
     if any((was := unsaid.get(f.canonical_ref)) and was.legacy and not was.kept for _, f in to_upsert):
-        return None  # It comes back with the aliases and owners siftd.db has for it.
+        return None  # It comes back with the aliases siftd.db has for it.
     to_upsert.sort(key=lambda item: item[1].session_id)
     return _IncPlan(
         changed_keys, removed_keys, new_sources, tuple(to_delete), tuple(sorted(to_leave_out)), tuple(to_upsert)
@@ -456,8 +486,15 @@ def _pre_embed_chunks(index_path: Path, vectors_dir: Path | None, embedder: Embe
     return len(texts)
 
 
+def _legacy_aliases_of(conn: sqlite3.Connection, folded: FoldedSession) -> tuple[str, ...]:
+    """The other ids ``siftd.db`` gave a session; its fold brings the one it has on its account's own machines."""
+    own = session_id(folded.canonical_ref)
+    rows = conn.execute("SELECT alias FROM session_aliases WHERE session_id = ?", (folded.session_id,))
+    return tuple(alias for (alias,) in rows if alias != own)
+
+
 def _collect_phase2_ops(
-    conn: sqlite3.Connection, plan: _IncPlan
+    conn: sqlite3.Connection, account: str | None, plan: _IncPlan
 ) -> tuple[list[_DeleteOp], list[_UpsertOp], set[str], dict[str, set[str]], dict[str, list[RemoteProvider]]]:
     deletes: list[_DeleteOp] = []
     upserts: list[_UpsertOp] = []
@@ -467,7 +504,8 @@ def _collect_phase2_ops(
 
     for cref in (*plan.to_delete, *(ref for ref, _ in plan.to_leave_out)):
         row = conn.execute(
-            "SELECT id, workspace_id, harness, external_id, sid FROM sessions WHERE canonical_ref = ?", (cref,)
+            "SELECT id, workspace_id, harness, external_id, sid FROM sessions WHERE id = ?",
+            (session_id(cref, account=account),),
         ).fetchone()
         if row is None:
             continue
@@ -481,8 +519,8 @@ def _collect_phase2_ops(
     for rank, folded in plan.to_upsert:
         row = conn.execute(
             "SELECT id, source_kind, source_device, source_ref, workspace_id, harness, external_id, sid, "
-            "started_at, ended_at FROM sessions WHERE canonical_ref = ?",
-            (folded.canonical_ref,),
+            "started_at, ended_at FROM sessions WHERE id = ?",
+            (folded.session_id,),
         ).fetchone()
         if row is not None and not _existing_row_is_stale(row, plan):
             ev_cnt = (
@@ -502,22 +540,6 @@ def _collect_phase2_ops(
             if not should_replace_existing(rank, existing_rank):
                 continue
         old_ws_id = str(row["workspace_id"]) if (row is not None and row["workspace_id"] is not None) else None
-        old_aliases = (
-            tuple(
-                str(r[0])
-                for r in conn.execute("SELECT alias FROM session_aliases WHERE session_id = ?", (folded.session_id,))
-            )
-            if row is not None
-            else ()
-        )
-        old_owners = (
-            tuple(
-                str(r[0])
-                for r in conn.execute("SELECT owner FROM session_owners WHERE session_id = ?", (folded.session_id,))
-            )
-            if row is not None
-            else ()
-        )
         upserts.append(
             _UpsertOp(
                 folded=folded,
@@ -526,8 +548,7 @@ def _collect_phase2_ops(
                 old_harness=str(row["harness"]) if row is not None else None,
                 old_ext=str(row["external_id"]) if row is not None else None,
                 old_sid_val=str(row["sid"]) if row is not None else None,
-                old_aliases=old_aliases,
-                old_owners=old_owners,
+                old_aliases=_legacy_aliases_of(conn, folded),
             )
         )
         if old_ws_id is not None:
@@ -575,27 +596,29 @@ def _ws_remote_provider_lost(
 
 
 def _unsaid_after(
-    conn: sqlite3.Connection, plan: _IncPlan, upserts: Sequence[_UpsertOp], unsaid: Mapping[str, Unsaid]
+    conn: sqlite3.Connection, account: _AccountUpdate, plan: _IncPlan, upserts: Sequence[_UpsertOp]
 ) -> dict[str, Unsaid]:
-    """The conversations with nothing in them once ``plan`` is carried out; read before it is."""
-    after = {ref: u for ref, u in unsaid.items() if ref not in plan.to_delete}
+    """An account's conversations with nothing in them once ``plan`` is carried out; read before it is."""
+    after = {ref: u for ref, u in account.unsaid.items() if ref not in plan.to_delete}
     for u in upserts:
         if u.folded.nothing_in:
             after[u.folded.canonical_ref] = Unsaid(u.folded.nothing_in, bool(u.old_aliases), True)
         else:
             after.pop(u.folded.canonical_ref, None)
     for ref, why in plan.to_leave_out:
-        # Only siftd.db gives a session an alias.
+        # Only siftd.db gives a session an alias besides the id it has on its account's own machines.
         aliased = conn.execute(
-            "SELECT 1 FROM session_aliases a JOIN sessions s ON s.id = a.session_id WHERE s.canonical_ref = ?", (ref,)
+            "SELECT 1 FROM session_aliases WHERE session_id = ? AND alias != ?",
+            (session_id(ref, account=account.name), session_id(ref)),
         ).fetchone()
-        was = unsaid.get(ref)
+        was = account.unsaid.get(ref)
         after[ref] = Unsaid(why, aliased is not None or (was is not None and was.legacy), False)
     return after
 
 
 def _refresh_touched_workspaces(
     conn: sqlite3.Connection,
+    account: str | None,
     touched_ws: set[str],
     ws_remotes: dict[str, RemoteProvider],
     deleted_sids: set[str],
@@ -637,11 +660,11 @@ def _refresh_touched_workspaces(
             (span.first_seen_at, span.last_seen_at, new_remote, wid),
         )
     if touched_ws:
-        name_projects(conn)
+        name_projects(conn, account)
 
 
 def _resolve_affected_lineage(
-    conn: sqlite3.Connection, deletes: Sequence[_DeleteOp], upserts: Sequence[_UpsertOp]
+    conn: sqlite3.Connection, account: str | None, deletes: Sequence[_DeleteOp], upserts: Sequence[_UpsertOp]
 ) -> None:
     if not deletes and not upserts:
         return
@@ -664,16 +687,23 @@ def _resolve_affected_lineage(
         (json.dumps(sorted(touched_sids)),),
     ):
         affected.add(str(row[0]))
-    for row in conn.execute(
-        "SELECT DISTINCT l.session_id FROM session_links l JOIN sessions s ON s.id = l.session_id "
-        "WHERE s.harness IN (SELECT value FROM json_each(?)) "
-        "AND l.parent_external_id IN (SELECT value FROM json_each(?))",
-        (json.dumps(sorted(touched_harnesses)), json.dumps(sorted(touched_ext_and_sid))),
+    # CROSS JOIN: from the account's own sessions to their links. By itself SQLite would begin at the links without a
+    # parent, which are everybody's.
+    unresolved: list[tuple[str, str, str]] = []
+    for sid, parent_external_id, harness, found in conn.execute(
+        "SELECT l.session_id, l.parent_external_id, s.harness, l.parent_session_id FROM sessions s "
+        "CROSS JOIN session_links l ON l.session_id = s.id "
+        "WHERE s.owner IS ? AND s.harness IN (SELECT value FROM json_each(?)) "
+        "AND (l.parent_session_id IS NULL OR l.parent_external_id IN (SELECT value FROM json_each(?)))",
+        (account, json.dumps(sorted(touched_harnesses)), json.dumps(sorted(touched_ext_and_sid))),
     ):
-        affected.add(str(row[0]))
-    if upserts:
-        up_h = sorted({str(u.folded.catalog["harness"]) for u in upserts})
-        up_idents = [
+        if parent_external_id in touched_ext_and_sid:
+            affected.add(str(sid))
+        elif found is None:
+            unresolved.append((str(sid), str(parent_external_id), str(harness)))
+    affected |= match_unresolved_children(
+        unresolved,
+        [
             SessionIdentity(
                 session_id=u.folded.session_id,
                 harness=str(u.folded.catalog["harness"]),
@@ -681,17 +711,8 @@ def _resolve_affected_lineage(
                 sid=str(u.folded.catalog["sid"]),
             )
             for u in upserts
-        ]
-        unresolved_rows = (
-            (str(r[0]), str(r[1]), str(r[2]))
-            for r in conn.execute(
-                "SELECT l.session_id, l.parent_external_id, s.harness FROM session_links l "
-                "JOIN sessions s ON s.id = l.session_id "
-                "WHERE l.parent_session_id IS NULL AND s.harness IN (SELECT value FROM json_each(?))",
-                (json.dumps(up_h),),
-            )
-        )
-        affected.update(match_unresolved_children(unresolved_rows, up_idents))
+        ],
+    )
 
     affected -= deleted_sids
     if not affected:
@@ -725,8 +746,8 @@ def _resolve_affected_lineage(
     for harness, exts in sorted(exts_by_harness.items()):
         for row in conn.execute(
             "SELECT id, harness, external_id, sid FROM sessions "
-            "WHERE harness = ? AND external_id IN (SELECT value FROM json_each(?))",
-            (harness, json.dumps(sorted(exts))),
+            "WHERE owner IS ? AND harness = ? AND external_id IN (SELECT value FROM json_each(?))",
+            (account, harness, json.dumps(sorted(exts))),
         ):
             candidates.append(
                 SessionIdentity(
@@ -739,8 +760,8 @@ def _resolve_affected_lineage(
     if cand_refs:
         for row in conn.execute(
             "SELECT id, harness, external_id, sid FROM sessions "
-            "WHERE canonical_ref IN (SELECT value FROM json_each(?))",
-            (json.dumps(sorted(cand_refs)),),
+            "WHERE owner IS ? AND canonical_ref IN (SELECT value FROM json_each(?))",
+            (account, json.dumps(sorted(cand_refs))),
         ):
             candidates.append(
                 SessionIdentity(
@@ -761,21 +782,12 @@ def _resolve_affected_lineage(
         )
 
 
-def _apply_phase2_incremental(
-    conn: sqlite3.Connection,
-    *,
-    plan: _IncPlan,
-    inc_state: Mapping[str, Any],
-    index_path: Path,
-    annotations_dir: Path | None,
-    vectors_dir: Path | None,
-    embedder: Embedder | None,
-    default_owner: str | None,
-    build_atlas: bool,
-    db_id: str,
-    expected_stamp: str,
-) -> RebuildResult | None:
-    deletes, upserts, touched_ws, ws_affected_sids, ws_upserted_remotes = _collect_phase2_ops(conn, plan)
+def _apply_account(conn: sqlite3.Connection, search_idx: SearchIndex, account: _AccountUpdate) -> bool | None:
+    """Carry out an account's plan, all but its tags; whether a session changed. None when only a full rebuild can say
+    what a folder's git remote is now."""
+    plan = account.plan
+    assert plan is not None
+    deletes, upserts, touched_ws, ws_affected_sids, ws_upserted_remotes = _collect_phase2_ops(conn, account.name, plan)
     deleted_sids = {d.sid for d in deletes}
     upserted_sids = {u.folded.session_id for u in upserts}
     upserted_ws_by_sid = {
@@ -787,16 +799,16 @@ def _apply_phase2_incremental(
         for u in upserts
     }
     ws_remotes: dict[str, RemoteProvider] = {
-        str(k): RemoteProvider(session_id=str(v[0]), git_remote=str(v[1])) for k, v in inc_state["ws_remotes"].items()
+        str(k): RemoteProvider(session_id=str(v[0]), git_remote=str(v[1]))
+        for k, v in account.state["ws_remotes"].items()
     }
     if _ws_remote_provider_lost(
         conn, ws_remotes, touched_ws, deleted_sids, upserted_ws_by_sid, ws_affected_sids, ws_upserted_remotes
     ):
         return None
 
-    unsaid = _unsaid_after(conn, plan, upserts, decode_unsaid(inc_state["unsaid"]))
-    search_idx = SearchIndex(conn)
-    derived: dict[str, list[str]] = {str(k): [str(t) for t in v] for k, v in inc_state["derived"].items()}
+    unsaid = _unsaid_after(conn, account, plan, upserts)
+    derived: dict[str, list[str]] = {str(k): [str(t) for t in v] for k, v in account.state["derived"].items()}
     for d in deletes:
         conn.execute("DELETE FROM sessions WHERE id = ?", (d.sid,))
         search_idx.delete(d.sid)
@@ -805,48 +817,77 @@ def _apply_phase2_incremental(
     for u in upserts:
         f = u.folded
         if (ws := f.workspace) is not None:
-            conn.execute(
-                "INSERT OR IGNORE INTO workspaces (id, path, name, git_remote, first_seen_at, last_seen_at) "
-                "VALUES (:id, :path, :name, :git_remote, :first_seen_at, :last_seen_at)",
-                ws,
-            )
+            insert_workspace(conn, ws)
         if u.existed:
             conn.execute("DELETE FROM sessions WHERE id = ?", (f.session_id,))
         insert_folded_session(conn, f)
         if alias_rows := filter_aliases(((a, f.session_id) for a in u.old_aliases), {f.session_id}):
             conn.executemany("INSERT OR IGNORE INTO session_aliases (alias, session_id) VALUES (?, ?)", alias_rows)
-        if owner_rows := [(f.session_id, ow) for ow in effective_owners(u.old_owners, default_owner)]:
-            conn.executemany("INSERT OR IGNORE INTO session_owners (session_id, owner) VALUES (?, ?)", owner_rows)
         if f.derived_tags:
             derived[f.session_id] = sorted(f.derived_tags)
         else:
             derived.pop(f.session_id, None)
         search_idx.put(f.session_id, f.search_units, f.search_chunks)
 
-    _refresh_touched_workspaces(conn, touched_ws, ws_remotes, deleted_sids, upserted_sids, ws_upserted_remotes)
-    _resolve_affected_lineage(conn, deletes, upserts)
-
-    annotations_applied = _reconcile_all_session_tags(
-        conn,
-        annotations_dir=annotations_dir,
-        legacy_tags_raw=inc_state["legacy_tags"],
-        derived=derived,
-        legacy_derived=inc_state["legacy_derived"],
+    _refresh_touched_workspaces(
+        conn, account.name, touched_ws, ws_remotes, deleted_sids, upserted_sids, ws_upserted_remotes
     )
+    _resolve_affected_lineage(conn, account.name, deletes, upserts)
 
-    inc_json = encode_inc_state(
+    account.unsaid, account.derived = unsaid, derived
+    account.record = encode_inc_state(
         sources=plan.new_sources,
         ws_remotes={wid: [prov.session_id, prov.git_remote] for wid, prov in ws_remotes.items()},
         derived=derived,
-        legacy_derived=inc_state["legacy_derived"],
-        legacy_tags=inc_state["legacy_tags"],
+        legacy_derived=account.state["legacy_derived"],
+        legacy_tags=account.state["legacy_tags"],
         unsaid=unsaid,
     )
-    sessions_changed = bool(deletes or upserts)
+    return bool(deletes or upserts)
+
+
+def _take_out(conn: sqlite3.Connection, search_idx: SearchIndex, account: str) -> bool:
+    """Take every row of ``account`` out, all but its record; whether it had a session."""
+    sids = [str(sid) for (sid,) in conn.execute("SELECT id FROM sessions WHERE owner = ?", (account,))]
+    for sid in sids:
+        search_idx.delete(sid)
+    conn.execute("DELETE FROM sessions WHERE owner = ?", (account,))
+    conn.execute("DELETE FROM workspaces WHERE owner = ?", (account,))
+    return bool(sids)
+
+
+def _apply_phase2_incremental(
+    conn: sqlite3.Connection,
+    *,
+    accounts: Sequence[_AccountUpdate],
+    leaving: Sequence[str],
+    left_out: Mapping[str, str],
+    raw_states: Mapping[str, str],
+    index_path: Path,
+    vectors_dir: Path | None,
+    embedder: Embedder | None,
+    build_atlas: bool,
+    db_id: str,
+    expected_stamp: str,
+) -> RebuildResult | None:
+    search_idx = SearchIndex(conn)
+    sessions_changed = False
+    for name in leaving:
+        sessions_changed |= _take_out(conn, search_idx, name)
+    for account in accounts:
+        with reading(account.name, account.dirs.vault):  # what a log says may be nothing a table can hold
+            changed = _apply_account(conn, search_idx, account)
+        if changed is None:
+            return None
+        sessions_changed |= changed
+    annotations_applied = _reconcile_all_session_tags(conn, accounts)
+
+    records = {inc_state_key(account.name): account.record for account in accounts}
+    conn.executemany("DELETE FROM index_meta WHERE key = ?", [(key,) for key in raw_states.keys() - records.keys()])
     prior_atlas = (
         load_prior_atlas(conn)
         if (build_atlas and sessions_changed and vectors_dir is not None and embedder is not None)
-        else {}
+        else None
     )
     sessions_indexed, from_vault, from_legacy, chunks_with_vectors, embedded_now, atlas_status = (
         finalize_meta_and_vectors(
@@ -859,7 +900,7 @@ def _apply_phase2_incremental(
             build_atlas=build_atlas,
             prior_atlas=prior_atlas,
             update_atlas=sessions_changed,
-            extra_meta=(("inc_state", inc_json),),
+            extra_meta=[(key, record) for key, record in records.items() if raw_states.get(key) != record],
         )
     )
     conn.commit()
@@ -871,21 +912,21 @@ def _apply_phase2_incremental(
         annotations_applied,
         chunks_with_vectors,
         atlas_status,
-        not_indexed=count_unsaid(unsaid),
+        not_indexed=_not_indexed(accounts),
         vectors_embedded=embedded_now,
+        accounts_left_out=left_out,
     )
 
 
 def _commit_phase2_under_lock(
     *,
     index_path: Path,
-    plan: _IncPlan,
-    inc_state: Mapping[str, Any],
-    meta0: Mapping[str, str],
-    annotations_dir: Path | None,
+    accounts: Sequence[_AccountUpdate],
+    leaving: Sequence[str],
+    left_out: Mapping[str, str],
+    raw_states: Mapping[str, str],
     vectors_dir: Path | None,
     embedder: Embedder | None,
-    default_owner: str | None,
     build_atlas: bool,
     db_id: str,
     expected_stamp: str,
@@ -917,18 +958,18 @@ def _commit_phase2_under_lock(
             if (
                 meta_now.get("fold_version") != str(FOLD_VERSION)
                 or meta_now.get("build_stamp") != expected_stamp
-                or meta_now.get("inc_state") != meta0.get("inc_state")
+                or raw_inc_states(meta_now) != raw_states
             ):
                 return None
             result = _apply_phase2_incremental(
                 conn,
-                plan=plan,
-                inc_state=inc_state,
+                accounts=accounts,
+                leaving=leaving,
+                left_out=left_out,
+                raw_states=raw_states,
                 index_path=index_path,
-                annotations_dir=annotations_dir,
                 vectors_dir=vectors_dir,
                 embedder=embedder,
-                default_owner=default_owner,
                 build_atlas=build_atlas,
                 db_id=db_id,
                 expected_stamp=expected_stamp,
@@ -950,6 +991,45 @@ def _commit_phase2_under_lock(
             conn.close()
 
 
+def _open_accounts(
+    states: Mapping[str | None, Mapping[str, Any]],
+    left_out: dict[str, str],
+    *,
+    own: StoreDirs,
+    accounts_dir: Path | None,
+    legacy_db: Path | None,
+    server: str,
+) -> list[_AccountUpdate]:
+    """This machine's own store, the accounts with a folder, and those only ``siftd.db`` names, each looked over. One
+    that cannot be read is put with those ``left_out``."""
+    folders = set(list_accounts(accounts_dir)[0]) if accounts_dir is not None else set()
+    if legacy_db is None or not legacy_db.is_file():
+        in_legacy: frozenset[str | None] = frozenset()
+    elif accounts_dir is None:
+        in_legacy = frozenset({None})
+    else:
+        in_legacy = legacy_reader.read_legacy_accounts(legacy_db)
+    named = sorted(name for name in folders | in_legacy if name is not None and name not in left_out)
+    accounts: list[_AccountUpdate] = []
+    for name in (None, *named):
+        try:
+            account = _AccountUpdate(
+                name=name,
+                dirs=store_dirs(name, own=own, accounts_dir=accounts_dir),
+                state=states.get(name) or no_inc_state(),
+                new=name not in states,
+                has_legacy=name in in_legacy,
+                server=server,
+            )
+            account.scan()
+        except UnreadableAccount as exc:
+            left_out[exc.account] = exc.why
+        else:
+            accounts.append(account)
+    return accounts
+
+
+@without_unreadable_accounts
 def update_index(
     *,
     index_path: Path,
@@ -959,10 +1039,15 @@ def update_index(
     legacy_vectors: Path | None = None,
     vectors_dir: Path | None = None,
     embedder: Embedder | None = None,
-    default_owner: str | None = None,
+    accounts_dir: Path | None = None,
+    device: str | None = None,
+    leave_out: Mapping[str, str] | None = None,
     build_atlas: bool = True,
 ) -> RebuildResult:
-    """Incrementally update ``index_path`` in place, falling back to full rebuild on global invalidation."""
+    """Incrementally update ``index_path`` in place, falling back to full rebuild on global invalidation.
+
+    It takes what :func:`siftd.index.rebuild.rebuild_index` takes, and what it leaves equals what that would make.
+    """
 
     def _fallback() -> RebuildResult:
         return idx_rebuild.rebuild_index(
@@ -973,16 +1058,21 @@ def update_index(
             legacy_vectors=legacy_vectors,
             vectors_dir=vectors_dir,
             embedder=embedder,
-            default_owner=default_owner,
+            accounts_dir=accounts_dir,
+            device=device,
+            leave_out=left_out,
             build_atlas=build_atlas,
         )
 
+    left_out = dict(leave_out or {})
+    if accounts_dir is not None and not accounts_dir.is_dir():
+        accounts_dir = None
     pricing_entries = load_pricing_reference()
     expected_stamp = compute_build_stamp(
         pricing_entries=pricing_entries,
-        default_owner=default_owner,
         legacy_watermark=legacy_reader.read_legacy_watermark(legacy_db),
         vault_dir=vault_dir,
+        accounts_dir=accounts_dir,
         vectors_dir=vectors_dir,
         embedder=embedder,
         build_atlas=build_atlas,
@@ -1007,73 +1097,61 @@ def update_index(
     if status0 != "ok" or loaded is None:
         return _fallback()
     ver0, meta0 = loaded
-    inc_state = parse_inc_state(meta0.get("inc_state"))
+    states = parse_inc_states(meta0)
     if (
         ver0 != idx_schema.INDEX_SCHEMA_VERSION
         or meta0.get("fold_version") != str(FOLD_VERSION)
         or meta0.get("build_stamp") != expected_stamp
-        or inc_state is None
+        or states is None
     ):
         return _fallback()
 
-    # Phase 1 (no lock, 0 SQL): scan vault fingerprints, check fast no-op, decode changed sources, pre-embed.
-    scanned = scan_vault_fingerprints(vault_dir)
-    if scanned is None:
-        return _fallback()
-    vault, current_addrs, current_fps = scanned
+    # Phase 1 (no lock, no SQL on the index): scan every vault's fingerprints, check fast no-op, decode changed
+    # sources, pre-embed.
+    try:
+        accounts = _open_accounts(
+            states,
+            left_out,
+            own=StoreDirs(vault_dir, annotations_dir),
+            accounts_dir=accounts_dir,
+            legacy_db=legacy_db,
+            server=device if device is not None else device_name(),
+        )
+    except VaultError:
+        return _fallback()  # this machine's own vault: a rebuild says what is wrong with it
+    leaving = sorted(name for name in states.keys() - {account.name for account in accounts} if name is not None)
     db_id = hashlib.sha256(str(index_path.resolve()).encode("utf-8")).hexdigest()
-    prev_sources: dict[str, Any] = inc_state["sources"]
-    unsaid = decode_unsaid(inc_state["unsaid"])
-    tagged = person_tagged(
-        [
-            *legacy_tags_to_events(inc_state["legacy_tags"]),
-            *(read_annotations(annotations_dir) if annotations_dir is not None else ()),
-        ]
-    )
     if (
-        current_fps == source_fingerprints_from_state(prev_sources)
-        and meta0.get("db_id") == db_id
-        and all(u.kept == (ref in tagged) for ref, u in unsaid.items())
+        meta0.get("db_id") == db_id
+        and not leaving
+        and all(account.stands() and not account.new for account in accounts)
     ):
         noop = _fast_noop_result(
-            index_path,
-            meta0,
-            inc_state,
-            annotations_dir=annotations_dir,
-            vectors_dir=vectors_dir,
-            embedder=embedder,
-            build_atlas=build_atlas,
-            not_indexed=count_unsaid(unsaid),
+            index_path, meta0, accounts, left_out, vectors_dir=vectors_dir, embedder=embedder, build_atlas=build_atlas
         )
         if noop is not None:
             return noop
 
     pricing = PricingTable(pricing_entries)
     del pricing_entries
-    plan = _plan_incremental_vault(
-        vault,
-        current_addrs,
-        current_fps,
-        prev_sources,
-        pricing,
-        has_legacy=legacy_db is not None and legacy_db.is_file(),
-        unsaid=unsaid,
-        tagged=tagged,
-    )
-    if plan is None:
-        return _fallback()
-    pre_embedded = _pre_embed_chunks(index_path, vectors_dir, embedder, plan)
+    pre_embedded = 0
+    for account in accounts:
+        account.plan = _plan_incremental_vault(account, pricing)
+        if account.plan is None:
+            return _fallback()
+    for account in accounts:
+        assert account.plan is not None
+        pre_embedded += _pre_embed_chunks(index_path, vectors_dir, embedder, account.plan)
 
     # Phase 2 (under index_write_lock): re-verify, apply in-place RW transaction, or fall back outside lock.
     result = _commit_phase2_under_lock(
         index_path=index_path,
-        plan=plan,
-        inc_state=inc_state,
-        meta0=meta0,
-        annotations_dir=annotations_dir,
+        accounts=accounts,
+        leaving=leaving,
+        left_out=left_out,
+        raw_states=raw_inc_states(meta0),
         vectors_dir=vectors_dir,
         embedder=embedder,
-        default_owner=default_owner,
         build_atlas=build_atlas,
         db_id=db_id,
         expected_stamp=expected_stamp,

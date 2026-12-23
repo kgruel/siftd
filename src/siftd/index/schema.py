@@ -1,17 +1,24 @@
 """Disposable SQLite index schema, single-door openers, hot-journal recovery, and swap protocol.
 
 Everything in this database is derived from durable inputs (``rawcask``,
-``annotations/*.jsonl``, optional read-only legacy v16 ``siftd.db``, and
+``annotations/*.jsonl``, on a server those of every account, optional read-only legacy v16 ``siftd.db``, and
 ``pricing.toml``) and can be deleted and rebuilt identically at any time.
 
 Schema combines:
 - Session catalog (whole numbers + UTC ``Z`` instants, sln-positioned),
-  ownership, lineage, aliases (legacy ULIDs), workspaces, transcript events,
-  pure folds (economy, tools, files, turn_metrics, shell:* tags), and folded
-  user annotations.
+  lineage, aliases (legacy ULIDs), workspaces, transcript events, pure folds
+  (economy, tools, files, turn_metrics, shell:* tags), and folded user
+  annotations.
 - ``ftsvec`` search tables (``searchidx_*`` via :meth:`ftsvec.Index.ensure_schema`).
 - ``platmap`` cache (``atlas_cache`` storing ``sheet/v1`` and
   ``neighbours/v1`` bytes plus index-generation provenance).
+
+On a server that several people push to, the index is the disjoint union of
+what each account's index would be: every session and workspace has an
+``owner``, the account it is of (NULL for the server's own), and an id made of
+the account and the reference, so two people's copies of one session are two
+rows. What the tables below say of a session they say of that copy. Only the
+search tables, the vectors behind them and the atlas are of the whole pool.
 
 Concurrency & crash-safety protocols (verified in ``specs/index_swap.spock`` and
 ``specs/index_inplace.spock``):
@@ -45,7 +52,7 @@ from ftsvec import Index as SearchIndex
 
 from siftd.paths import index_lock_path
 
-INDEX_SCHEMA_VERSION = 2
+INDEX_SCHEMA_VERSION = 3
 
 _DDL = """
 CREATE TABLE IF NOT EXISTS index_meta (
@@ -53,21 +60,25 @@ CREATE TABLE IF NOT EXISTS index_meta (
     value TEXT NOT NULL
 );
 
+-- A folder of one account: the same path on two people's machines is two folders.
 CREATE TABLE IF NOT EXISTS workspaces (
     id            TEXT PRIMARY KEY,          -- deterministic w_<24 base32>
-    path          TEXT NOT NULL UNIQUE,      -- normalized absolute path
+    owner         TEXT,                      -- the account, NULL without one
+    path          TEXT NOT NULL,             -- normalized absolute path
     name          TEXT NOT NULL,             -- what its project is called (index/workspaces.py project_names)
     git_remote    TEXT,
     first_seen_at TEXT NOT NULL,             -- UTC Z
     last_seen_at  TEXT NOT NULL              -- UTC Z
 );
+CREATE INDEX IF NOT EXISTS idx_workspaces_owner ON workspaces(owner, path);
 CREATE INDEX IF NOT EXISTS idx_workspaces_remote ON workspaces(git_remote);
 
 -- Catalog row: whole numbers only (tokens, turns, errors, duration_ms) + UTC Z instants.
 -- Never stores USD cost (cost lives in derived session_economy / session_model_usage).
 CREATE TABLE IF NOT EXISTS sessions (
     id                 TEXT PRIMARY KEY,          -- deterministic s_<24 base32>
-    canonical_ref      TEXT NOT NULL UNIQUE,      -- session:<harness>/<sid>
+    owner              TEXT,                      -- the account whose copy it is, NULL without one
+    canonical_ref      TEXT NOT NULL,             -- session:<harness>/<sid>: one row an owner
     harness            TEXT NOT NULL,             -- claude_code, codex_cli, ...
     harness_source     TEXT,                      -- anthropic, openai, google, multi, ...
     sid                TEXT NOT NULL,             -- per-harness canonical sid
@@ -108,23 +119,19 @@ CREATE TABLE IF NOT EXISTS sessions (
 CREATE INDEX IF NOT EXISTS idx_sessions_started ON sessions(started_at DESC);
 CREATE INDEX IF NOT EXISTS idx_sessions_harness ON sessions(harness);
 CREATE INDEX IF NOT EXISTS idx_sessions_workspace ON sessions(workspace_id);
-CREATE INDEX IF NOT EXISTS idx_sessions_external ON sessions(harness, external_id);
+CREATE INDEX IF NOT EXISTS idx_sessions_ref ON sessions(canonical_ref, owner);
+CREATE INDEX IF NOT EXISTS idx_sessions_external ON sessions(external_id, harness);
+CREATE INDEX IF NOT EXISTS idx_sessions_owner ON sessions(owner, started_at DESC);
 CREATE INDEX IF NOT EXISTS idx_sessions_parent ON sessions(parent_id);
 
--- Legacy ULID and superseded ID resolution aliases.
+-- The other ids a session is found by: a legacy ULID, and for an account's copy the id it has on that person's own
+-- machine. Two accounts' copies of one session share both.
 CREATE TABLE IF NOT EXISTS session_aliases (
-    alias      TEXT PRIMARY KEY,
-    session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE
+    alias      TEXT NOT NULL,
+    session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+    PRIMARY KEY (alias, session_id)
 );
 CREATE INDEX IF NOT EXISTS idx_session_aliases_session ON session_aliases(session_id);
-
--- Multi-owner scoping (populated from legacy conversation_owners or vault owner mapping).
-CREATE TABLE IF NOT EXISTS session_owners (
-    session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
-    owner      TEXT NOT NULL,
-    PRIMARY KEY (session_id, owner)
-);
-CREATE INDEX IF NOT EXISTS idx_session_owners_owner ON session_owners(owner, session_id);
 
 -- Lineage edges (one per kind per session; parent_external_id resolved to parent_session_id).
 CREATE TABLE IF NOT EXISTS session_links (
@@ -282,7 +289,7 @@ CREATE TABLE IF NOT EXISTS event_content (
 
 -- Cached platmap artifacts (sheet/v1 + neighbours/v1) paired with this index.
 CREATE TABLE IF NOT EXISTS atlas_cache (
-    key                TEXT PRIMARY KEY,          -- 'default', 'owner:<owner>' or 'doc_vectors' (siftd.index._atlas)
+    key                TEXT PRIMARY KEY,          -- 'default' or 'doc_vectors' (siftd.index._atlas)
     status             TEXT NOT NULL,             -- ready | empty | needs_rebuild
     index_generation   INTEGER NOT NULL,
     model              TEXT NOT NULL,

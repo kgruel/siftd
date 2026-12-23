@@ -23,7 +23,7 @@ import fcntl
 import json
 import os
 from collections.abc import Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal
@@ -32,6 +32,14 @@ from siftd.ids import annotation_edge_ref, parse_session_ref
 
 AnnotationState = Literal["present", "absent"]
 _VALID_STATES = ("present", "absent")
+
+
+class AnnotationLogError(ValueError):
+    """A line of a tag log that is no record of a tag. ``where`` names the line, and nothing of what stands in it."""
+
+    def __init__(self, path: Path, lineno: int, what: object) -> None:
+        self.where = f"{path}:{lineno}"
+        super().__init__(f"{self.where}: {what}")
 
 
 @dataclass(frozen=True)
@@ -169,22 +177,35 @@ def read_device_log(path: Path) -> list[AnnotationEvent]:
                 continue
             try:
                 obj = json.loads(stripped.decode("utf-8"))
-            except (UnicodeDecodeError, ValueError) as exc:
-                raise ValueError(f"{path}:{lineno}: invalid JSON annotation line") from exc
+            except (ValueError, RecursionError) as exc:
+                raise AnnotationLogError(path, lineno, "invalid JSON annotation line") from exc
             if not isinstance(obj, dict):
-                raise ValueError(f"{path}:{lineno}: expected JSON object")
-            events.append(AnnotationEvent.from_dict(obj))
+                raise AnnotationLogError(path, lineno, "expected JSON object")
+            try:
+                events.append(AnnotationEvent.from_dict(obj))
+            except ValueError as exc:
+                raise AnnotationLogError(path, lineno, exc) from exc
     return events
 
 
-def read_annotations(annotations_dir: Path) -> list[AnnotationEvent]:
-    """Read all per-device ``*.jsonl`` annotation logs in deterministic file order."""
+def read_annotations(
+    annotations_dir: Path, *, account: str | None = None, server: str | None = None
+) -> list[AnnotationEvent]:
+    """Read all per-device ``*.jsonl`` annotation logs in deterministic file order.
+
+    On a server, ``annotations_dir`` may be an ``account``'s. Its own machines say ``by`` in their own words there (a
+    user name, ``cli``), and whoever wrote on them is the account. Only the log of the ``server``, a device too, says
+    whom it was signed in as, and keeps what it says; without one named, no log is a server's.
+    """
     if not annotations_dir.is_dir():
         return []
     out: list[AnnotationEvent] = []
     for path in sorted(annotations_dir.glob("*.jsonl")):
         if path.is_file():
-            out.extend(read_device_log(path))
+            events = read_device_log(path)
+            if account is not None and (server is None or path.name != f"{server}.jsonl"):
+                events = [replace(ev, by=account) for ev in events]
+            out.extend(events)
     return out
 
 

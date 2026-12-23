@@ -8,7 +8,7 @@ Personal LLM session capture and analytics built on 6 standalone libraries:
 ## Architecture
 
 Durable state is separated from the disposable SQLite index:
-- **Durable:** `vault/` (`rawcask`), `annotations/<device>.jsonl` (per-device append-only edge log), `vectors/` (`ftsvec.VectorStore`), optional read-only legacy v16 `siftd.db` with its `embeddings.db`.
+- **Durable:** `vault/` (`rawcask`), `annotations/<device>.jsonl` (per-device append-only edge log), `vectors/` (`ftsvec.VectorStore`), optional read-only legacy v16 `siftd.db` with its `embeddings.db`. On a server, `accounts/<account>/{vault,annotations}`: one folder a person.
 - **Disposable:** `index.db` — SQLite catalog + pure folds + `ftsvec` `searchidx_*` + `platmap` `atlas_cache`. A full rebuild goes through a staging DB + atomic swap (`finalize_and_swap_index`, `DELETE` journal mode, `index.db.lock` + pre-swap annotation replay); `siftd ingest` updates it in place for changed sources (`update_index`, same lock, hot-journal recovery, modelled in `specs/index_inplace.spock`) and must equal a full rebuild.
 
 ```
@@ -34,7 +34,8 @@ specs/              # Spock formal protocol specs (`./dev spec`)
 
 - **Acyclic 8-layer DAG** (`archpin.layers`): `core` <- `capture`/`legacy`/`peek` <- `index` <- `surface` <- `serve`/`cli`.
 - **Single-door SQLite opens:** only `siftd.index.schema` (and read-only `siftd.legacy.reader`) call `sqlite3.connect`. `cli`, `serve`, `surface`, `peek`, and `capture` never import `sqlite3`.
-- **Single-door auth:** `siftd.serve.auth` is lifted verbatim; only it reads `request.user`/`caller()`. Every data route in `serve/routes.py` calls `owner_filter(request, Access.READ | Access.ANNOTATE)` and stays in `tests/architecture/test_serve_routes.py`.
+- **Single-door auth:** only `siftd.serve.auth` reads `request.user`/`caller()`. A server is one pool: `owner_filter(request, Access.READ | Access.ANNOTATE)` refuses who may not read or tag, and hands back the owner the client asked to filter by. Every data route in `serve/routes.py` calls it and stays in `tests/architecture/test_serve_routes.py`.
+- **Accounts never meet:** the index of a server is the disjoint union of what each account's would be (`test_accounts_are_a_disjoint_union`). Every rule about sessions, tags, erasures, folders and lineage is asked within one account.
 - **Zero decoder internals in `peek`:** use only public `harnesslog` (`Follower`, `Cursor`, `discover`, `open_file`, `assemble`, `harnesslog.decoders.HARNESSES`).
 - **`painted>=0.15.0` color discipline:** print only via `siftd.surface.render.print_rendered()`, which passes explicit `no_color=not use_ansi` to `painted.print_block`.
 - **Dropped for good** (`siftd.api.compat` on 0.17 tells users): the HTMX/HTML UI (`--format html`, `html_*`, `siftd.css`, `auth.js`, `enhance.js`); sync over SSH and to a local path (`asyncssh`, inbox, `db send`/`receive`/`process`/`sync-status`); `db merge`/`slice`; drop-in adapters and formatters, v1 `parse()`; `report`, `adapters`, `copy`, `backfill`, `id`, `register`, `session-id`; the skill and plugin generator; search tuning knobs (`--recall`, `--mmr-lambda`, `--recency*`, `--threshold`, `--select first`).

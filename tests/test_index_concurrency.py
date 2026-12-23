@@ -24,11 +24,12 @@ from harnesslog.decoders import claude_code
 from harnesslog.tree import ContentBlock, Conversation, Prompt, Response, Usage
 from rawcask import Address, Vault
 from test_index_oracle import assert_indexes_equal
-from verify.helpers import DeterministicHashEmbedder
+from verify.helpers import DeterministicHashEmbedder, damage_account
 
 from siftd.annotations import append_annotation, read_annotations
 from siftd.capture import HostFacts, capture_source, erase_source
 from siftd.ids import canonical_sid, session_id, session_ref
+from siftd.index import schema as idx_schema
 from siftd.index.query import (
     IndexBusyError,
     IndexUnavailableError,
@@ -54,6 +55,7 @@ from siftd.index.schema import (
 from siftd.index.tagmut import apply_tag_mutation
 from siftd.index.update import update_index
 from siftd.legacy.reader import LegacySession
+from siftd.paths import account_dirs
 from siftd.surface.ops import translate_error
 
 
@@ -223,6 +225,96 @@ def test_pre_swap_replay_preserves_mid_rebuild_tag(tmp_path: Path) -> None:
     assert res.annotations_applied == 1
     det = get_conversation_detail(idx, sid)
     assert det is not None and "mid-rebuild-tag" in det["conversation"]["tags"]
+
+
+#: What makes an index, and what it calls once it has read everything and written nothing that stands.
+_MAKERS = pytest.mark.parametrize(
+    ("make", "seam"),
+    [
+        (rebuild_index, "siftd.index.schema.finalize_and_swap_index"),
+        (update_index, "siftd.index.schema.index_write_lock"),
+    ],
+)
+
+
+@_MAKERS
+def test_a_tag_on_an_empty_conversation_that_changes_meanwhile_counts_at_the_next_ingest(
+    tmp_path: Path, make: Callable[..., Any], seam: str
+) -> None:
+    """Only a tag lists a conversation with nothing in it. The next ingest does that in place."""
+    idx, oracle, tags = tmp_path / "index.db", tmp_path / "oracle.db", tmp_path / "annotations"
+    vault = Vault(tmp_path / "vault", "laptop")
+    where: dict[str, Any] = {"vault_dir": vault.root, "annotations_dir": tags, "build_atlas": False}
+    refs = {sid: session_ref("claude_code", sid) for sid in ("loses", "gains", "says")}
+
+    def capture(sid: str, said: str) -> None:
+        log = _write_cc_session(tmp_path / f"{sid}.jsonl", sid, said, "2026-04-02T10:00:00Z")
+        if sid != "says":
+            log.write_bytes(log.read_bytes().splitlines(keepends=True)[0])
+        capture_source(vault, claude_code.HARNESS, log, force=True)
+
+    for sid in ("loses", "gains"):
+        capture(sid, "<command-name>/clear</command-name>")
+    append_annotation(tags, "laptop", target=refs["loses"], tag="keep", state="present", by="ada")
+    rebuild_index(index_path=idx, **where)
+
+    def listed() -> set[str]:
+        return {row["id"] for row in list_conversations(idx)["conversations"]}
+
+    assert listed() == {session_id(refs["loses"])}
+    capture("says", "Hold the lease")
+    goes_on = getattr(idx_schema, seam.rpartition(".")[2])
+
+    def meanwhile(*args: Any, **kwargs: Any) -> Any:
+        append_annotation(tags, "laptop", target=refs["loses"], tag="keep", state="absent", by="ada")
+        append_annotation(tags, "laptop", target=refs["gains"], tag="keep", state="present", by="ada")
+        return goes_on(*args, **kwargs)
+
+    with patch(seam, side_effect=meanwhile):
+        make(index_path=idx, **where)
+    assert listed() == {session_id(refs["loses"]), session_id(refs["says"])}
+    stood = idx.stat().st_ino
+    update_index(index_path=idx, **where)
+    assert listed() == {session_id(refs["gains"]), session_id(refs["says"])}
+    assert idx.stat().st_ino == stood
+    rebuild_index(index_path=oracle, **where)
+    assert_indexes_equal(idx, oracle)
+
+
+@_MAKERS
+def test_an_account_that_breaks_once_it_was_read_is_left_out_whole(
+    tmp_path: Path, make: Callable[..., Any], seam: str
+) -> None:
+    """The tag logs are read a last time under the lock, when everything else of the account is in place."""
+    accounts, idx, oracle = tmp_path / "accounts", tmp_path / "index.db", tmp_path / "oracle.db"
+    vaults = {name: Vault(account_dirs(accounts, name)[0], "laptop") for name in ("ada", "bob")}
+
+    def capture(sid: str) -> None:
+        log = _write_cc_session(tmp_path / f"{sid}.jsonl", sid, "Hold the lease", "2026-04-02T10:00:00Z")
+        for vault in vaults.values():
+            capture_source(vault, claude_code.HARNESS, log, force=True)
+
+    capture("one")
+    rebuild_index(index_path=idx, accounts_dir=accounts, build_atlas=False)
+    capture("two")
+    goes_on = getattr(idx_schema, seam.rpartition(".")[2])
+    mends: list[Callable[[], None]] = []
+
+    def breaking(*args: Any, **kwargs: Any) -> Any:
+        if not mends:
+            mends.append(damage_account(accounts, "bob", "tag log"))
+        return goes_on(*args, **kwargs)
+
+    with patch(seam, side_effect=breaking):
+        made = make(index_path=idx, accounts_dir=accounts, build_atlas=False)
+    assert made.accounts_left_out.keys() == {"bob"}
+    assert {row["owner"] for row in list_conversations(idx)["conversations"]} == {"ada"}
+    rebuild_index(index_path=oracle, accounts_dir=accounts, build_atlas=False)
+    assert_indexes_equal(idx, oracle)
+    mends[0]()
+    for index, again in ((idx, update_index), (oracle, rebuild_index)):
+        again(index_path=index, accounts_dir=accounts, build_atlas=False)
+    assert_indexes_equal(idx, oracle)
 
 
 @pytest.mark.parametrize("remake", [update_index, rebuild_index])
@@ -1001,12 +1093,10 @@ def test_heavy_answers_are_made_once_and_stand_until_what_they_say_changes(
 ) -> None:
     """Readers who ask for the same whole-archive answer at once share one reading of it, and later ones get it without
     a reading until a commit changes the index. The vectors behind ``related`` outlive a tag, which does not change
-    them. No ask surveys the archive, for any owner; on an index whose surveys were written before owners had their
-    own, one ask does."""
+    them. No ask surveys the archive."""
     idx, ann_dir, legacy_db = tmp_path / "index.db", tmp_path / "annotations", tmp_path / "legacy.db"
     legacy_db.write_bytes(b"stub")
     sessions = _make_sessions(9)
-    sessions[7:] = [replace(s, owners=("bob",)) for s in sessions[7:]]
     sid = session_id(session_ref("claude_code", canonical_sid("claude_code", sessions[0].conversation.external_id)))
 
     def rebuild(count: int) -> None:
@@ -1022,10 +1112,10 @@ def test_heavy_answers_are_made_once_and_stand_until_what_they_say_changes(
     rebuild(8)
     readers = 4
     whole: dict[str, Callable[[], dict[str, Any]]] = {
-        "stats": lambda: get_stats(idx, owner="alice"),
-        "economy": lambda: get_stats_economy(idx, owner="alice"),
-        "tags": lambda: list_tags(idx, owner="alice", visible=frozenset({"activity"})),
-        "workspaces": lambda: list_workspaces(idx, owner="alice"),
+        "stats": lambda: get_stats(idx),
+        "economy": lambda: get_stats_economy(idx),
+        "tags": lambda: list_tags(idx, visible=frozenset({"activity"})),
+        "workspaces": lambda: list_workspaces(idx),
     }
 
     def readings(ask: Callable[[], dict[str, Any]]) -> int:
@@ -1043,58 +1133,23 @@ def test_heavy_answers_are_made_once_and_stand_until_what_they_say_changes(
     with monkeypatch.context() as m:
         m.setattr(platmap, "Vectors", decoded := _Together(platmap.Vectors, readers))
         m.setattr(platmap, "survey", surveyed := _Together(platmap.survey, readers))
-        related = _ask_together(readers, lambda: get_related(idx, sid, owner="alice") or {})
+        related = _ask_together(readers, lambda: get_related(idx, sid) or {})
         assert related[0]["status"] == "ready" and decoded.calls == 1
 
         for ask in whole.values():
             ask()
         apply_tag_mutation(
             index_path=idx, annotations_dir=ann_dir, device="laptop", actor="alice", action="apply", tags=["seen"],
-            entity_id=sid, owner="alice",
+            entity_id=sid,
         )  # fmt: skip
         assert "seen" in {t["name"] for t in whole["tags"]()["tags"]}
-        assert get_related(idx, sid, owner="alice") == related[0] and decoded.calls == 1
+        assert get_related(idx, sid) == related[0] and decoded.calls == 1
 
-        atlases = {who: get_atlas(idx, owner=who) for who in (None, "alice", "bob", "nobody")}
-        assert [a["index"]["conversations_indexed"] for a in atlases.values()] == [8, 7, 1, 0]
-        assert surveyed.calls == 0
-        conn = open_index_rw(idx, ensure_schema=False)
-        conn.execute("DELETE FROM atlas_cache WHERE key LIKE 'owner:%'")
-        conn.commit()
-        conn.close()
-        assert all(a == atlases["alice"] for a in _ask_together(readers, lambda: get_atlas(idx, owner="alice")))
-        assert get_atlas(idx, owner="alice") == atlases["alice"] and surveyed.calls == 1
+        assert get_atlas(idx)["index"]["conversations_indexed"] == 8 and surveyed.calls == 0
 
     rebuild(9)
     assert get_stats(idx)["counts"]["conversations"] == 9
-    assert get_atlas(idx, owner="bob")["index"]["conversations_indexed"] == 2
-
-
-def test_an_atlas_never_shows_what_an_owner_no_longer_owns(tmp_path: Path) -> None:
-    """The survey stored for an owner is read against what they own now: a conversation taken from them since it was
-    drawn is gone from their atlas and from their related sessions."""
-    idx, legacy_db = tmp_path / "index.db", tmp_path / "legacy.db"
-    legacy_db.write_bytes(b"stub")
-    sessions = _make_sessions(8)
-    sessions[7] = replace(sessions[7], owners=("bob",))
-    sids = [
-        session_id(session_ref("claude_code", canonical_sid("claude_code", s.conversation.external_id)))
-        for s in sessions
-    ]
-    with patch("siftd.legacy.reader.read_legacy_db", side_effect=lambda _p: iter(sessions)):
-        rebuild_index(
-            index_path=idx, legacy_db=legacy_db, vectors_dir=tmp_path / "vectors", embedder=DeterministicHashEmbedder()
-        )
-    before = get_atlas(idx, owner="alice")
-    assert sids[3] in before["points"]["ids"] and sids[3] in json.dumps(get_related(idx, sids[0], owner="alice"))
-
-    conn = open_index_rw(idx, ensure_schema=False)
-    conn.execute("UPDATE session_owners SET owner = 'bob' WHERE session_id = ?", (sids[3],))
-    conn.commit()
-    conn.close()
-    after = get_atlas(idx, owner="alice")
-    assert after["status"] == "ready" and after["index"]["conversations_indexed"] == 6
-    assert sids[3] not in json.dumps([after, get_related(idx, sids[0], owner="alice")])
+    assert get_atlas(idx)["index"]["conversations_indexed"] == 9
 
 
 def test_kept_vectors_belong_to_the_conversations_that_have_them_now(tmp_path: Path) -> None:

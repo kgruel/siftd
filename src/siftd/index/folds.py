@@ -98,6 +98,8 @@ class FoldedSession:
     workspace: dict[str, Any] | None = None
     #: Why nothing is in it (`_rules.nothing_said`), or '': such a one is indexed only while a person's tag is on it.
     nothing_in: str = ""
+    #: The other ids it is found by: of an account's copy, the one it has on that person's own machine.
+    aliases: tuple[dict[str, Any], ...] = ()
 
 
 @dataclass
@@ -134,7 +136,13 @@ def _attr_int(attrs: dict[str, str], key: str) -> int | None:
 
 
 def _mint_event_id(
-    canon_ref: str, kind: str, ext_id: str | None, cap_ref: str | None, idx: int, seen: set[tuple[str, str]]
+    canon_ref: str,
+    kind: str,
+    ext_id: str | None,
+    cap_ref: str | None,
+    idx: int,
+    seen: set[tuple[str, str]],
+    account: str | None,
 ) -> str:
     key = (
         (f"native:{ext_id}#{idx}" if (kind, f"native:{ext_id}") in seen else f"native:{ext_id}")
@@ -142,7 +150,7 @@ def _mint_event_id(
         else (f"cap:{cap_ref}#{idx}" if cap_ref else f"seq:{idx}")
     )
     seen.add((kind, key))
-    return event_id(canon_ref, kind, key)
+    return event_id(canon_ref, kind, key, account=account)
 
 
 def _add_cost(acc: list[float | None], cb: CostBreakdown) -> None:
@@ -334,15 +342,19 @@ def fold_conversation(
     erased_lines: int = 0,
     capture_refs: dict[tuple[str, int], str] | None = None,
     event_legacy_ids: dict[tuple[str, int], str] | None = None,
+    account: str | None = None,
 ) -> FoldedSession:
-    """Fold one decoded :class:`Conversation` into all index tables + ftsvec inputs."""
+    """Fold one decoded :class:`Conversation` into all index tables + ftsvec inputs.
+
+    ``account`` is whose copy it is, on a server that several people push to: a part of every id, and the ``owner``.
+    """
     sid = canonical_sid(harness, conv.external_id, path_key=path_key)
     canon_ref = session_ref(harness, sid)
-    sess_id = session_id(canon_ref)
+    sess_id = session_id(canon_ref, account=account)
 
     raw_ws = (conv.workspace_path or "").strip()
     ws_path = normalize_workspace_path(raw_ws) if raw_ws else None
-    ws_id = workspace_id(ws_path) if ws_path else None
+    ws_id = workspace_id(ws_path, account=account) if ws_path else None
     started_at, ended_at = safe_utc_z(conv.started_at) or "1970-01-01T00:00:00Z", safe_utc_z(conv.ended_at)
     start_dt, end_dt = safe_instant(started_at), safe_instant(ended_at)
     duration_ms = None
@@ -351,6 +363,7 @@ def fold_conversation(
     ws_row = (
         {
             "id": ws_id,
+            "owner": account,
             "path": ws_path,
             "name": project_names({ws_path: git_remote})[ws_path],
             "git_remote": git_remote or None,
@@ -402,7 +415,7 @@ def fold_conversation(
         prompt_eid, prompt_ts, joined_prompt = None, None, ""
         if prompt is not None:
             p_cap, p_leg = cap_refs.get(("prompt", prompt_idx)), leg_ids.get(("prompt", prompt_idx))
-            prompt_eid = _mint_event_id(canon_ref, "prompt", prompt.external_id, p_cap, prompt_idx, seen_keys)
+            prompt_eid = _mint_event_id(canon_ref, "prompt", prompt.external_id, p_cap, prompt_idx, seen_keys, account)
             prompt_idx += 1
             prompt_ts = safe_utc_z(prompt.timestamp) or started_at
             add_event(
@@ -424,7 +437,7 @@ def fold_conversation(
 
         for resp in responses:
             r_cap, r_leg = cap_refs.get(("response", resp_idx)), leg_ids.get(("response", resp_idx))
-            resp_eid = _mint_event_id(canon_ref, "response", resp.external_id, r_cap, resp_idx, seen_keys)
+            resp_eid = _mint_event_id(canon_ref, "response", resp.external_id, r_cap, resp_idx, seen_keys, account)
             resp_idx += 1
             turn_resp_eids.append(resp_eid)
             replied = replied or _replied(resp)
@@ -517,7 +530,7 @@ def fold_conversation(
 
             for tc in resp.tool_calls:
                 tc_cap, tc_leg = cap_refs.get(("tool_call", tc_idx)), leg_ids.get(("tool_call", tc_idx))
-                tc_eid = _mint_event_id(canon_ref, "tool_call", tc.external_id, tc_cap, tc_idx, seen_keys)
+                tc_eid = _mint_event_id(canon_ref, "tool_call", tc.external_id, tc_cap, tc_idx, seen_keys, account)
                 tc_idx += 1
                 tc_ts = safe_utc_z(tc.timestamp) or resp_ts
                 turn_later.append(tc_ts)
@@ -676,6 +689,7 @@ def fold_conversation(
 
     catalog = {
         "id": sess_id,
+        "owner": account,
         "canonical_ref": canon_ref,
         "harness": harness,
         "harness_source": harness_source,
@@ -772,4 +786,5 @@ def fold_conversation(
         tuple(attrs_out),
         ws_row,
         nothing_in,
+        ({"alias": session_id(canon_ref), "session_id": sess_id},) if account is not None else (),
     )

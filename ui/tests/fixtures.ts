@@ -26,7 +26,7 @@ export function conv(over: Partial<Conversation> & { at?: number } = {}): Conver
   const cost = over.cost === undefined ? 1 : over.cost;
   const at = over.at ?? Date.UTC(2026, 10, 20, 10);
   return {
-    id: `c${n}`, workspace: `/w/${over.name ?? 'siftd'}`, name: 'siftd', remote: '', model, vendor, harness: 'claude_code', title: `open ${n}`, stem: '',
+    id: `c${n}`, owner: '', workspace: `/w/${over.name ?? 'siftd'}`, name: 'siftd', remote: '', model, vendor, harness: 'claude_code', title: `open ${n}`, stem: '',
     ore: vendor === 'anthropic' ? 'ore.clay' : vendor === 'openai' ? 'ore.jade' : vendor === 'google' ? 'ore.lapis' : 'ore.slate',
     at, turns: 2, tokens, cost, tags: [],
     parent: '', kin: '', agent: '', agentNote: '', ended: at + 600_000, branch: '',

@@ -4,12 +4,13 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 import shutil
 import socket
 import sqlite3
 import sys
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -19,6 +20,7 @@ from harnesslog.decoders import HARNESSES
 from rawcask import Vault
 
 from siftd.capture.vault import capture_source
+from siftd.paths import account_dirs
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 LEGACY_REPO = Path.home() / "code" / "siftd"
@@ -154,6 +156,60 @@ def seed_topic_vault(vault_dir: Path, logs_dir: Path, *, prefix: str = "cc", dev
         log_path.write_text("\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8")
         capture_source(vault, cc_harness, log_path, force=True)
     return vault
+
+
+#: What a damaged line says. No report of the damage may repeat it.
+SAID = "what-somebody-said"
+#: The ways an account's folder can be one that its readers cannot read whole.
+DAMAGES = (
+    *("tag log", "tag of nothing", "vault.json", "manifest", "erasures", "facts", "log", "no folder"),
+    *(() if os.geteuid() == 0 else ("locked",)),
+)
+
+
+def damage_account(accounts: Path, name: str, how: str) -> Callable[[], None]:
+    """Damage what an account with a captured log keeps, one of ``DAMAGES``; returns what mends it and nothing else."""
+    vault, annotations = account_dirs(accounts, name)
+    device = next(iter(sorted((vault / "devices").iterdir())))
+    manifest = min(p for p in device.glob("sources/*/*.jsonl"))
+
+    def rewrite(path: Path, *, add: bytes = b"", now: bytes | None = None) -> Callable[[], None]:
+        was = path.read_bytes() if path.exists() else None
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes((was or b"") + add if now is None else now)
+        return path.unlink if was is None else lambda: path.write_bytes(was) and None
+
+    if how == "tag log":
+        return rewrite(annotations / "laptop.jsonl", add=f"{{{SAID}\n".encode())
+    if how == "tag of nothing":
+        return rewrite(annotations / "laptop.jsonl", add=json.dumps({"tag": SAID}).encode() + b"\n")
+    if how == "vault.json":
+        return rewrite(vault / "vault.json", now=SAID.encode())
+    if how == "manifest":
+        return rewrite(manifest, add=f"{SAID}\n".encode())
+    if how == "erasures":
+        return rewrite(device / "erasures.jsonl", add=f"{SAID}\n".encode())
+    if how == "facts":
+        source = f"{manifest.parent.name}/{manifest.stem}/facts.json"
+        mend = rewrite(manifest.with_suffix("") / "facts.json.jsonl")
+        Vault(vault, device.name).put(source, json.dumps([SAID]).encode())
+        return mend
+    if how == "log":  # half of a surrogate pair, which JSON can say and no table can hold
+        said = {"type": "user", "timestamp": "2026-04-02T10:00:00Z", "message": {"role": "user", "content": "\ud800"}}
+        log = vault.parent / "half.jsonl"
+        log.write_text(json.dumps({**said, "cwd": f"/{SAID}"}) + "\n")
+        harness = next(h for h in HARNESSES if h.name == "claude_code")
+        capture_source(Vault(vault, device.name), harness, log, force=True)
+        log.unlink()
+        shown = device / "sources" / "claude_code"
+        return lambda: ((shown / "half.jsonl").unlink(), shutil.rmtree(shown / "half")) and None
+    if how == "no folder":
+        aside = vault.rename(vault.with_name("aside"))
+        vault.write_text(SAID)
+        return lambda: (vault.unlink(), aside.rename(vault)) and None
+    assert how == "locked", how
+    device.chmod(0)
+    return lambda: device.chmod(0o755)
 
 
 def build_rich_v16_db(db_path: Path) -> dict[str, Any]:
@@ -758,3 +814,34 @@ def build_rich_v16_db(db_path: Path) -> dict[str, Any]:
         "unpriced_legacy_id": a5,
         "codex_legacy_id": a3,
     }
+
+
+def asks_of_every_data_route(
+    app: Any, *, session: str, event: str, workspace: str, running: str
+) -> list[dict[str, Any]]:
+    """One ask of each route siftd serves that needs a sign-in, as ``httpx`` takes it, from the app's own route table.
+
+    A path parameter this does not know how to fill fails here, so a new route cannot go unasked.
+    """
+    known = {
+        "/api/v1/conversations/{id:str}": session,
+        "/api/v1/events/{event_id:str}": event,
+        "/api/v1/workspaces/{id:str}": workspace,
+        "/api/v1/live/{id:str}": running,
+    }
+    asks = []
+    for route in app.routes:
+        for handler in getattr(route, "route_handlers", ()):
+            fn = getattr(handler.fn, "func", handler.fn)
+            if handler.opt.get("no_auth") or not fn.__module__.startswith("siftd."):
+                continue
+            url = route.path
+            for pattern, value in known.items():
+                url = url.replace(pattern, f"{pattern.partition('{')[0]}{value}")
+            assert "{" not in url, f"say what to ask {route.path} for"
+            body = {"json": {"action": "apply", "entity_id": session, "tags": ["asked"]}}
+            asks += [
+                {"method": method, "url": url, **(body if method == "POST" else {})}
+                for method in sorted(handler.http_methods - {"OPTIONS"})
+            ]
+    return asks

@@ -22,7 +22,6 @@ from siftd.index._db import (
     IndexUnavailableError,
     Kept,
     file_identity,
-    owner_sql,
     resolve_event_row,
     resolve_session_row,
     ro_connection,
@@ -70,9 +69,9 @@ __all__ = [
 ]
 
 
-def resolve_session_id(index_path: Path, ref_or_id: str, *, owner: str | None = None) -> str | None:
+def resolve_session_id(index_path: Path, ref_or_id: str) -> str | None:
     with ro_connection(index_path) as conn:
-        row = resolve_session_row(conn, ref_or_id, owner=owner)
+        row = resolve_session_row(conn, ref_or_id)
         return str(row["id"]) if row is not None else None
 
 
@@ -111,9 +110,6 @@ def _build_session_filters(
 ) -> tuple[list[str], list[Any]]:
     clauses: list[str] = []
     params: list[Any] = []
-    if (own := owner_sql("s.id", owner))[0]:
-        clauses.append(own[0])
-        params.extend(own[1])
     if workspace:
         clauses.append(
             "(s.workspace_path LIKE ? OR EXISTS (SELECT 1 FROM workspaces w WHERE w.id = s.workspace_id AND "
@@ -127,6 +123,7 @@ def _build_session_filters(
         )
         params.extend((f"%{model}%", f"%{model}%"))
     for sql, val in (
+        ("s.owner = ?", owner),
         ("s.workspace_id = ?", workspace_id),
         ("s.harness = ?", harness),
         ("s.started_at >= ?", parse_date_bound(since)),
@@ -164,11 +161,11 @@ def _build_session_filters(
 _READ_WHOLE = 2000
 
 _CATALOG = (
-    "s.id, s.workspace_path, s.model, s.started_at, s.prompts, s.responses, s.total_tokens, s.preamble, s.title, "
-    "s.opening, s.harness, s.agent_type, s.agent_description, s.ended_at, s.branch, s.error_count, s.input_tokens, "
-    "s.output_tokens, s.cache_read_tokens, s.cache_write_tokens, s.cache_write_5m, s.cache_write_1h, "
-    "s.reasoning_tokens, e.cost, e.cost_uncached_input, e.cost_cache_read, e.cost_cache_write, e.cost_output, "
-    "e.cache_dividend"
+    "s.id, s.owner, s.workspace_id, s.workspace_path, s.model, s.started_at, s.prompts, s.responses, s.total_tokens, "
+    "s.preamble, s.title, s.opening, s.harness, s.agent_type, s.agent_description, s.ended_at, s.branch, "
+    "s.error_count, s.input_tokens, s.output_tokens, s.cache_read_tokens, s.cache_write_tokens, s.cache_write_5m, "
+    "s.cache_write_1h, s.reasoning_tokens, e.cost, e.cost_uncached_input, e.cost_cache_read, "
+    "e.cost_cache_write, e.cost_output, e.cache_dividend"
 )
 
 
@@ -257,13 +254,10 @@ def _list_conversations_conn(
         )
         return found if ids_json or everything else (r for r in found if r[0] in ids)
 
-    folders = {
-        path: (name, remote) for path, name, remote in cur.execute("SELECT path, name, git_remote FROM workspaces")
-    }
+    folders = {wid: (name, remote) for wid, name, remote in cur.execute("SELECT id, name, git_remote FROM workspaces")}
     tags_by_sid: dict[str, list[str]] = {}
     for sid, name in beside("session_id, tag", "session_tags", tail=" ORDER BY tag"):
         tags_by_sid.setdefault(sid, []).append(name)
-    owner_by_sid = dict(beside("session_id, MIN(owner)", "session_owners", tail=" GROUP BY session_id"))
     cov_by_sid = (
         {
             sid: {"responses": resp, "with_input": w_in, "with_output": w_out, "with_tokens": w_any}
@@ -282,17 +276,11 @@ def _list_conversations_conn(
     links_by_sid: dict[str, list[dict[str, Any]]] = {}
     sub_parent: dict[str, str | None] = {}
     if "lineage" in visible:
-        vis_set = (
-            {str(r[0]) for r in cur.execute("SELECT session_id FROM session_owners WHERE owner = ?", (owner,))}
-            if owner is not None
-            else None
-        )
         for sid, kind, pid in beside(
             "session_id, kind, parent_session_id",
             "session_links",
             tail=" ORDER BY (CASE WHEN kind = 'subagent' THEN 0 ELSE 1 END), kind",
         ):
-            pid = None if (pid is not None and vis_set is not None and pid not in vis_set) else pid
             links_by_sid.setdefault(sid, []).append({"kind": kind, "parent_id": pid})
             if kind in CONTAINMENT_KINDS and sid not in sub_parent:
                 sub_parent[sid] = pid
@@ -331,13 +319,13 @@ def _list_conversations_conn(
     with_harness, with_remote = "harness" in visible, "remote" in visible
     out: list[dict[str, Any]] = []
     for (
-        sid, workspace_path, model_name, started, prompts, responses, total, preamble, title, opening,
-        harness_name, agent_type, agent_description, ended, branch, errors, tokens_in,
+        sid, whose, workspace_id, workspace_path, model_name, started, prompts, responses, total,
+        preamble, title, opening, harness_name, agent_type, agent_description, ended, branch, errors, tokens_in,
         tokens_out, read, written, written_5m, written_1h,
         reasoning, cost, cost_uncached, cost_read, cost_write, cost_output,
         dividend,
     ) in rows:  # fmt: skip
-        project, remote = folders.get(workspace_path, (None, None))
+        project, remote = folders.get(workspace_id, (None, None))
         item: dict[str, Any] = {
             "id": sid,
             "workspace": workspace_path,
@@ -354,8 +342,8 @@ def _list_conversations_conn(
             item["token_coverage"] = cov_by_sid.get(
                 sid, {"responses": 0, "with_input": 0, "with_output": 0, "with_tokens": 0}
             )
-        if sid in owner_by_sid:
-            item["owner"] = owner_by_sid[sid]
+        if whose is not None:
+            item["owner"] = whose
         if preamble:
             item["preamble"] = True
         if named:
@@ -452,7 +440,6 @@ def get_conversation_detail(
     index_path: Path,
     session_id: str,
     *,
-    owner: str | None = None,
     include_thinking: bool = False,
     include_tool_content: bool = False,
     visible: frozenset[str] = frozenset(),
@@ -462,12 +449,11 @@ def get_conversation_detail(
     window_end: int | None = None,
 ) -> dict[str, Any] | None:
     with ro_connection(index_path) as conn:
-        row = resolve_session_row(conn, session_id, owner=owner)
+        row = resolve_session_row(conn, session_id)
         return (
             build_conversation_detail(
                 conn,
                 row,
-                owner=owner,
                 include_thinking=include_thinking,
                 include_tool_content=include_tool_content,
                 visible=visible,
@@ -481,11 +467,9 @@ def get_conversation_detail(
         )
 
 
-def get_event_detail(
-    index_path: Path, event_id: str, *, owner: str | None = None, neighbors: bool = False
-) -> dict[str, Any] | None:
+def get_event_detail(index_path: Path, event_id: str, *, neighbors: bool = False) -> dict[str, Any] | None:
     with ro_connection(index_path) as conn:
-        row = resolve_event_row(conn, event_id, owner=owner)
+        row = resolve_event_row(conn, event_id)
         return build_event_detail(conn, row, neighbors=neighbors) if row is not None else None
 
 
@@ -503,12 +487,12 @@ def _apply_marks(text: str, marks: tuple[tuple[int, int], ...]) -> str:
 SEARCH_VIEWS = frozenset({"conversations", "chunks", "passages", "hits", "files", "wrote"})
 
 
-def _search_names(index_path: Path, part: str, *, owner: str | None, view: str, n: int) -> dict[str, Any]:
+def _search_names(index_path: Path, part: str, *, view: str, n: int) -> dict[str, Any]:
     """File names that hold ``part`` (``lib/corp``), the most touched first, each with the conversations that touched
     it; with view ``wrote``, that changed it."""
 
     def build(conn: sqlite3.Connection) -> dict[str, Any]:
-        found = names_like(conn, part, wrote=view == "wrote", owner=owner, n=n)
+        found = names_like(conn, part, wrote=view == "wrote", n=n)
         return {
             "mode": "fts",
             "view": view,
@@ -519,12 +503,12 @@ def _search_names(index_path: Path, part: str, *, owner: str | None, view: str, 
         }
 
     if not part.strip():  # everybody's first question, and a sum of the whole table
-        return _summed(index_path, ("names", owner, view, n), build)
+        return _summed(index_path, ("names", view, n), build)
     with ro_connection(index_path) as conn:
         return build(conn)
 
 
-def _search_named(index_path: Path, q: str, *, owner: str | None, view: str, ids: Collection[str]) -> dict[str, Any]:
+def _search_named(index_path: Path, q: str, *, view: str, ids: Collection[str]) -> dict[str, Any]:
     """Look inside the conversations ``ids`` names (whole session ids), at a cost that follows them, not the archive.
 
     ``passages`` gives each its best passage, for a list whose rows are already chosen: every row that holds all the
@@ -535,21 +519,21 @@ def _search_named(index_path: Path, q: str, *, owner: str | None, view: str, ids
     if view == "hits" and len(ids) != 1:
         raise ValueError("view 'hits' looks inside one conversation: name it, and only it, in ids")
     with ro_connection(index_path) as conn:
-        clauses, params = _build_session_filters(owner=owner)
-        where = " AND ".join(["s.id IN (SELECT value FROM json_each(?))", *clauses])
-        seen = [
+        known = [
             str(r["id"])
-            for r in conn.execute(f"SELECT s.id FROM sessions s WHERE {where}", (json.dumps(sorted(ids)), *params))
+            for r in conn.execute(
+                "SELECT id FROM sessions WHERE id IN (SELECT value FROM json_each(?))", (json.dumps(sorted(ids)),)
+            )
         ]
         words: list[str] = []
         found: list[dict[str, Any]] = []
         if view == "hits":
-            for sess_id in seen:
+            for sess_id in known:
                 found, words = find_moments(conn, sess_id, q)
         else:
             found = [
                 {"conversation_id": sess_id, "best_excerpt": excerpt, "event_id": event_id, "turn": turn}
-                for sess_id, (event_id, excerpt, turn) in best_passages(conn, seen, q).items()
+                for sess_id, (event_id, excerpt, turn) in best_passages(conn, known, q).items()
             ]
     return {
         "mode": "fts",
@@ -583,18 +567,18 @@ def search_index(
     embedder: Embedder | None = None,
     ids: Collection[str] | None = None,
 ) -> dict[str, Any]:
-    """Search the archive: its best ``n`` conversations (or chunks); with ``view`` ``passages`` or ``hits``, inside the
-    conversations ``ids`` names (see :func:`_search_named`); with ``files`` or ``wrote``, the names of the files it
-    touched (see :func:`_search_names`)."""
+    """Search the archive: its best ``n`` conversations (or chunks) that pass the filters; with ``view`` ``passages`` or
+    ``hits``, inside the conversations ``ids`` names (see :func:`_search_named`); with ``files`` or ``wrote``, the names
+    of the files it touched (see :func:`_search_names`)."""
     del log
     if mode not in ("auto", "fts", "hybrid", "semantic") or view not in SEARCH_VIEWS or n < 1:
         raise ValueError(f"invalid search params: mode={mode!r}, view={view!r}, n={n}")
     if (ids is not None) != (view in ("passages", "hits")):
         raise ValueError("ids goes with view 'passages' or 'hits', and each of them needs it")
     if ids is not None:
-        return _search_named(index_path, q, owner=owner, view=view, ids=ids)
+        return _search_named(index_path, q, view=view, ids=ids)
     if view in ("files", "wrote"):
-        return _search_names(index_path, q, owner=owner, view=view, n=n)
+        return _search_names(index_path, q, view=view, n=n)
     store: VectorStore | None = None
     fusion: Literal["narrow", "rrf"] = "narrow"
     if mode != "fts":
@@ -710,7 +694,7 @@ def search_index(
         }
 
 
-# Answers that sum the whole archive (up to 0.1 MB each): made once for each state of the index, reader and question.
+# Answers that sum the whole archive (up to 0.1 MB each): made once for each state of the index and question.
 _SUMS: Kept[dict[str, Any]] = Kept(16)
 
 
@@ -725,67 +709,63 @@ def _summed(
     return _SUMS.ask((str(index_path), *question), made_from, make)
 
 
-def get_stats(index_path: Path, *, owner: str | None = None) -> dict[str, Any]:
-    return _summed(index_path, ("stats", owner), lambda conn: build_stats(conn, index_path, owner=owner))
+def get_stats(index_path: Path) -> dict[str, Any]:
+    return _summed(index_path, ("stats",), lambda conn: build_stats(conn, index_path))
 
 
-def get_stats_economy(
-    index_path: Path, *, owner: str | None = None, model: str | None = None, workspace_id: str | None = None
-) -> dict[str, Any]:
+def get_stats_economy(index_path: Path, *, model: str | None = None, workspace_id: str | None = None) -> dict[str, Any]:
     return _summed(
         index_path,
-        ("economy", owner, model, workspace_id),
-        lambda conn: build_stats_economy(conn, owner=owner, model=model, workspace_id=workspace_id),
+        ("economy", model, workspace_id),
+        lambda conn: build_stats_economy(conn, model=model, workspace_id=workspace_id),
     )
 
 
-def get_atlas(index_path: Path, *, owner: str | None = None) -> dict[str, Any]:
+def get_atlas(index_path: Path) -> dict[str, Any]:
     with ro_connection(index_path) as conn:
-        return read_atlas(conn, owner=owner)
+        return read_atlas(conn)
 
 
-def get_related(
-    index_path: Path, session_id: str, *, owner: str | None = None, n: int = 12, kin: str = "include"
-) -> dict[str, Any] | None:
+def get_related(index_path: Path, session_id: str, *, n: int = 12, kin: str = "include") -> dict[str, Any] | None:
     with ro_connection(index_path) as conn:
-        row = resolve_session_row(conn, session_id, owner=owner)
-        return read_related(conn, str(row["id"]), owner=owner, n=n, kin=kin) if row is not None else None
+        row = resolve_session_row(conn, session_id)
+        return read_related(conn, str(row["id"]), n=n, kin=kin) if row is not None else None
 
 
 def get_conversation_files(
-    index_path: Path, session_id: str, *, owner: str | None = None, file: str | None = None, wrote: str | None = None
+    index_path: Path, session_id: str, *, file: str | None = None, wrote: str | None = None
 ) -> dict[str, Any] | None:
     with ro_connection(index_path) as conn:
-        row = resolve_session_row(conn, session_id, owner=owner)
+        row = resolve_session_row(conn, session_id)
         if row is None:
             return None
-        return build_conversation_files(conn, row, owner=owner, name=wrote or file, wrote=bool(wrote))
+        return build_conversation_files(conn, row, name=wrote or file, wrote=bool(wrote))
 
 
 def list_tags(
     index_path: Path,
     *,
-    owner: str | None = None,
     since: str | None = None,
     before: str | None = None,
     visible: frozenset[str] = frozenset(),
 ) -> dict[str, Any]:
     def build(conn: sqlite3.Connection) -> dict[str, Any]:
-        return build_tags_list(conn, owner=owner, since=since, before=before, visible=visible)
+        return build_tags_list(conn, since=since, before=before, visible=visible)
 
     if since or before:  # a bound such as "7d" is another question tomorrow
         with ro_connection(index_path) as conn:
             return build(conn)
-    return _summed(index_path, ("tags", owner, visible), build)
+    return _summed(index_path, ("tags", visible), build)
 
 
-def list_workspaces(index_path: Path, *, owner: str | None = None, n: int = 10000) -> dict[str, Any]:
-    return _summed(index_path, ("workspaces", owner, n), lambda conn: build_workspaces_list(conn, owner=owner, n=n))
+def list_workspaces(index_path: Path, *, n: int = 10000) -> dict[str, Any]:
+    return _summed(index_path, ("workspaces", n), lambda conn: build_workspaces_list(conn, n=n))
 
 
 def projects_of(index_path: Path, folders: Iterable[str]) -> dict[str, dict[str, str | None]]:
-    """What the project of each folder is called, by all the archive knows of folders, and the folder's git remote; by
-    their paths alone while there is no archive to ask. For sessions that are running and may not be in it yet."""
+    """What the project of each folder of this machine is called, by all the archive knows of its folders, and the
+    folder's git remote; by their paths alone while there is no archive to ask. For sessions that are running and may
+    not be in it yet. An account's folders are on other machines, whatever they are called."""
 
     asked = {folder: normalize_workspace_path(folder) for folder in folders}
 
@@ -795,7 +775,10 @@ def projects_of(index_path: Path, folders: Iterable[str]) -> dict[str, dict[str,
 
     def named(conn: sqlite3.Connection) -> dict[str, Any]:
         return placed(
-            {str(r["path"]): r["git_remote"] for r in conn.execute("SELECT path, git_remote FROM workspaces")}
+            {
+                str(r["path"]): r["git_remote"]
+                for r in conn.execute("SELECT path, git_remote FROM workspaces WHERE owner IS NULL")
+            }
         )
 
     places = placed({})
@@ -804,11 +787,10 @@ def projects_of(index_path: Path, folders: Iterable[str]) -> dict[str, dict[str,
     return {folder: places[path] for folder, path in asked.items()}
 
 
-def get_workspace_detail(index_path: Path, workspace_id: str, *, owner: str | None = None) -> dict[str, Any] | None:
+def get_workspace_detail(index_path: Path, workspace_id: str) -> dict[str, Any] | None:
     with ro_connection(index_path) as conn:
         return build_workspace_detail(
             conn,
             workspace_id,
-            owner=owner,
-            recent_loader=lambda c, wid, ow: _list_conversations_conn(c, owner=ow, workspace_id=wid, n=10),
+            recent_loader=lambda c, wid: _list_conversations_conn(c, workspace_id=wid, n=10),
         )

@@ -26,6 +26,26 @@ Run `siftd rebuild` (the first `siftd ingest` does the same). It reads the old `
 
 Both old files are opened read-only and never changed. `siftd.db` stays an input of every rebuild. Once a rebuild has run through with `embed.backend` set, `embeddings.db` is no longer needed. `--no-include-legacy` reads neither.
 
+## Who reads a shared server
+
+A siftd server is one pool: everyone who may read it reads, searches and reviews every conversation in it. Whose a conversation is stands on its row, and `owner` filters by it like any other filter. A group that needs to keep its conversations to itself runs its own server.
+
+What each person has there is kept apart, in a folder of their account's under `~/.local/share/siftd/accounts` (`[accounts] path`): a `vault/` and an `annotations/`, as a machine of one's own has. The index is made of all of them, each read as if it were alone. So two people's copies of one conversation are two conversations, and nothing one of them captures, tags or erases on their own machine changes the other's. An account whose files cannot be read whole is left out whole, and `siftd ingest` says which and what is damaged (`account-unreadable`); it is back at the first ingest after that is mended. A conversation of the old `siftd.db` is whose that file says it is; one that names nobody, like the server's own, has no owner. Without an `accounts` folder there are no accounts: a personal machine has none, and siftd does not make one.
+
+What a caller may do comes from the scopes of their sign-in, under `[serve.auth]` in `config.toml`:
+
+```toml
+[serve.auth]
+issuer = "https://id.example.com/application/o/siftd/"
+read_scopes = ["siftd:read"]        # any of these reads everything; or "everyone": whoever can sign in
+annotate_scopes = ["siftd:tag"]     # any of these tags, for a caller who may also read
+write_scopes = ["siftd:push"]       # any of these pushes, and may tag what they may read
+```
+
+With a `[serve.auth]`, `siftd serve` does not start until `read_scopes` says who reads: 0.17 showed a caller only their own conversations, and nobody's should be shown to others unannounced. `read_all_scopes`, the 0.17 key, is gone.
+
+The sessions running on the server's own machine are a pool of their own. A server with sign-in shows them only when `[serve]` says `live = true`, and then all of them, as they run, to whoever may read.
+
 ## Development
 
 ```bash
