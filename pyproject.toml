@@ -111,6 +111,7 @@ only_mutate = [
     "src/siftd/index/stamp.py",
     "src/siftd/index/tags.py",
     "src/siftd/index/workspaces.py",
+    "src/siftd/surface/current.py",
 ]
 mutants_dir = "mutants"
 also_copy = ["tests", "src/siftd/data"]
