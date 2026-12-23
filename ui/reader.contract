@@ -1,4 +1,4 @@
-use Transcript, Cover, Given, Turn, Told, Piece, Event, Part, PartCell, Layer, Call, Bed, FilesView, RelatedView, SwarmView, LiveOpen, Fits, May, Erased from "./shapes.contract"
+use Transcript, Cover, Given, Turn, Told, Piece, Event, Part, PartCell, Layer, Call, Bed, FilesView, RelatedView, SwarmView, LiveOpen, Fits, May, Erasure, Erased from "./shapes.contract"
 use EraseAsk, EraseDone from "./erase.contract"
 use LiveFoot from "./live.contract"
 use Papers from "./xray.contract"
@@ -119,7 +119,12 @@ component Reader
     // once siftd has erased it, and stays so for as long as its address is open.
     may: May
     asking: bool
+    // What siftd says erasing it would meet, once it answers this asking.
+    erasure: Erasure
+    asks: number
     erasing: bool
+    // `erased` answers this asking.
+    told: bool
     erased: Erased
     gone: bool
     why: string
@@ -376,7 +381,7 @@ component Reader
                     font-family="Martian Mono, Schibsted Grotesk, ui-monospace, monospace" font-size=11.5
 
               if asking
-                EraseAsk(may=may, via=head.viaName, agents=max(may.agents, erased.id == id ? erased.agents : 0), why=why, busy=erasing, error=(erased.id == id ? erased.error : ""), still=still, wide=wide, write=editWhy, writing=whyOn, written=whyOff, keep=keepIt, erase=eraseIt)
+                EraseAsk(may=may, via=head.viaName, erasure=erasure, answered=(erasure.id == id and erasure.ask == asks), agents=max(erasure.id == id ? erasure.agents : 0, told ? erased.agents : 0), why=why, busy=erasing, error=(told ? erased.error : ""), still=still, wide=wide, write=editWhy, writing=whyOn, written=whyOff, keep=keepIt, erase=eraseIt)
 
           if gone
             EraseDone(erased=erased, backTo=backTo, still=still, wide=wide, leave=leave)

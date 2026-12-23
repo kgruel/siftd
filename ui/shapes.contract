@@ -657,7 +657,7 @@ shape Reply
   ok: bool
   error: string
 
-// What whoever asks may do to a conversation (`may`, lib/erase.ts), and what erasing it would take along.
+// What whoever asks may do to a conversation (`may`, lib/erase.ts).
 shape May
   id: string
   // Put tags on it and take them off.
@@ -665,12 +665,25 @@ shape May
   erase: bool
   // siftd knows who asks, and keeps a record of who erased what.
   signed: bool
-  // The sub-agents it sent, and those that they sent.
-  agents: number
   // Somebody else's, and who that is; '' for one's own, and where nobody signs in or nobody is recorded.
   whose: string
   // Whose machines erase it as well, when they next pull: "your", "ada's", '' where siftd knows of none.
   machines: string
+
+// What erasing one would meet (`erasure`, lib/erase.ts), as siftd says before anything is done.
+shape Erasure
+  id: string
+  // Which time of asking this answers (`eraseAsks`, app.contract).
+  ask: number
+  // siftd said it. One that cannot say still erases.
+  known: bool
+  // The sub-agents it sent, and those that they sent.
+  agents: number
+  // How many others keep a copy, and their names.
+  copies: number
+  keptBy: string
+  // Why it cannot be erased, whoever asks; '' when it can.
+  refused: string
 
 // What came of erasing one (`erase`, lib/erase.ts).
 shape Erased
@@ -680,6 +693,9 @@ shape Erased
   sent: number
   // As in `May`, from before it was erased: nothing says it after.
   machines: string
+  // Who else keeps a copy, of it or of a sub-agent that went with it.
+  copies: number
+  keptBy: string
   // The read-only database of siftd 0.17 has its text still.
   old: bool
   // Erased, but siftd's list has not followed yet.

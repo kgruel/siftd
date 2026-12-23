@@ -274,11 +274,20 @@ async function applyTag(req: Request) {
 
 /**
  * Who asks (`/__erase`): nobody by name, as where nobody signs in, or ada, who may erase her `own`, or reads alone (`none`).
- * And what stands in the way of erasing: `old_database`, `shared_log`, `late` (the index does not follow), `slow`, '' for nothing.
+ * And what stands in the way of erasing: `old_database`, `shared_log`, `late` (the index does not follow), `slow`, `mute` (it cannot say so before), '' for nothing.
  */
-const CALLER = { name: null as string | null, tag: true, erase: 'any' }, NOTHING_GONE: Fixture[] = [];
+const CALLER = { name: null as string | null, tag: true, erase: 'any', keptBy: [] as string[] }, NOTHING_GONE: Fixture[] = [];
 let way = '', gone = NOTHING_GONE;
 const sentBy = (id: string): Fixture[] => CORPUS.filter((c) => c.parent === id).flatMap((c) => [c, ...sentBy(c.id)]);
+
+const inTheWay = () => (way === 'old_database' ? { error: 'it is only in the database of siftd 0.17', kind: way } : way === 'shared_log' ? { error: 'its harness keeps 40 other conversations in the same file', kind: way, total: 40 } : null);
+/** What erasing it would meet. A siftd that cannot say (`mute`) has no such route. */
+function erasureOf(id: string) {
+  const c = find(id);
+  if (!c || way === 'mute') return send({ error: 'conversation not found' }, 404);
+  const agents = sentBy(c.id).length;
+  return send({ agents, also_kept_by: CALLER.keptBy, refused: inTheWay() ?? (agents > 0 ? { error: `it sent ${agents} agents`, kind: 'has_agents', total: agents } : null) });
+}
 
 async function eraseOne(req: Request, id: string) {
   const body: any = await req.json().catch(() => undefined), c = find(id);
@@ -287,15 +296,14 @@ async function eraseOne(req: Request, id: string) {
   if (CALLER.erase === 'none' || (CALLER.erase === 'own' && (ownerOf(c) as { owner?: string }).owner !== CALLER.name)) return send({ status_code: 403, detail: 'only its owner or an admin may erase a conversation' }, 403);
   const agents = sentBy(c.id);
   if (agents.length > 0 && body.agents === undefined) return send({ error: `it sent ${agents.length} agents`, kind: 'has_agents', total: agents.length }, 409);
-  if (way === 'old_database') return send({ error: `${c.id} is only in the database of siftd 0.17`, kind: way }, 409);
-  if (way === 'shared_log') return send({ error: 'its harness keeps 40 other conversations in the same file', kind: way, total: 40 }, 409);
+  if (inTheWay()) return send(inTheWay(), 409);
   if (way === 'slow') await released();
   const erased = body.agents ? [c, ...agents] : [c];
   if (way !== 'late') {
     gone = [...gone, ...erased];
     for (const one of erased) CORPUS.splice(CORPUS.indexOf(one), 1);
   }
-  return send({ erased: erased.map((one) => one.id), in_old_database: [], indexed: way !== 'late', reason: body.reason ?? '' });
+  return send({ erased: erased.map((one) => one.id), in_old_database: [], also_kept_by: CALLER.keptBy, indexed: way !== 'late', reason: body.reason ?? '' });
 }
 
 const FAULTS = { list: '', search: '', file: '' };
@@ -362,6 +370,7 @@ Bun.serve({ hostname: '127.0.0.1', port: PORT, idleTimeout: 255, routes: {
     CALLER.name = body?.name ?? null;
     CALLER.erase = body?.erase ?? 'any';
     CALLER.tag = body?.tag !== false;
+    CALLER.keptBy = body?.keptBy ?? [];
     way = body?.way ?? '';
     CORPUS.push(...gone);
     CORPUS.sort((a, b) => (a.id < b.id ? -1 : 1));
@@ -384,7 +393,7 @@ Bun.serve({ hostname: '127.0.0.1', port: PORT, idleTimeout: 255, routes: {
     return c ? W2.withMetrics(c, q, detail(c, q)) : send({ error: 'conversation not found' }, 404);
   },
   '/api/v1/me': () => send({ name: CALLER.name, may: { tag: CALLER.tag, erase: CALLER.erase } }),
-  '/api/v1/conversations/:id/erase': (req) => (req.method === 'OPTIONS' ? new Response(null, { status: 204, headers: CORS }) : req.method === 'POST' ? eraseOne(req, req.params.id) : send({ error: 'method not allowed' }, 405)),
+  '/api/v1/conversations/:id/erase': (req) => (req.method === 'OPTIONS' ? new Response(null, { status: 204, headers: CORS }) : req.method === 'POST' ? eraseOne(req, req.params.id) : req.method === 'GET' ? erasureOf(req.params.id) : send({ error: 'method not allowed' }, 405)),
   '/api/v1/events/:id': (req) => event(req.params.id),
   '/api/v1/tag': (req) => (req.method === 'OPTIONS' ? new Response(null, { status: 204, headers: CORS }) : req.method === 'POST' ? applyTag(req) : send({ error: 'method not allowed' }, 405)),
   '/api/v1/workspaces': () => send({ workspaces: [...new Set(CORPUS.map((c) => c.workspace))].sort().map((path, i) => ({ id: `01WS${String(i).padStart(22, '0')}`, path, project: projectOf(path), git_remote: null, conversations: CORPUS.filter((c) => c.workspace === path).length, last_activity: null })) }),

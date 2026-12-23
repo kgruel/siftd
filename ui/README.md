@@ -129,8 +129,9 @@ off here; siftd's own are said in words (`SEARCHED SIFTD`).
 `ERASE`, the last key of the head, is there for who may: anybody where nobody signs in, else the
 conversation's owner and an admin. It asks first, and says what goes and what stays: siftd's copy
 goes, and the owner's machines follow at their next pull; the harness's own log stays, and so does
-another person's copy. One that sent sub-agents is erased with them or alone, as you say. Who may
-not tag has no keys for tags either.
+another person's copy, whose name it says. What cannot be erased is said there too, before anybody
+is asked to be sure. One that sent sub-agents is erased with them or alone, as you say. Who may not
+tag has no keys for tags either.
 `X-RAY` (wide only) puts a log beside the turns, with the context, cost, time and calls of each,
 and opens three lists: `FILES`, `RELATED`, `SWARM`. A narrow window has no log: `MORE` in the
 conversation's head has the three lists' keys, the kinds of call, `REF` and `EXPORT .MD`.
@@ -354,7 +355,7 @@ the **data module**; it has no page, no clock and no layout.
 | `lib/columns.ts` | What a conversation is here (`Conversation`), read from a row (`toConversation`) or from the columns (`decodeColumns`); what it is called (`calledOf`); and how many projects some are of (`projectsAmong`). The encoder is the server's, `src/siftd/index/columns.py`; `tools/columns.ts` runs that file for the stand-ins and the tests, so there is one. |
 | `lib/folders.ts` | What a folder goes by besides its project's name, for `in:` to find it: its own name, those between it and the project, its git remote (`folderOf`). Project and remote come with the list, one of each for a folder and whose it is: two people may have one path, and two projects there. |
 | `lib/auth.ts` | Sign-in as the data module sees it: the bearer for a same-origin `/api/v1/` path and nothing else (`bearerFor`), one refresh after a 401 (`mend`), and the `signin`, `enter` and `leave` sources. The flow is siftd's `/static/oidc.js`, loaded by `app.json`'s head; this reads only its page global, `siftdAuth`. |
-| `lib/erase.ts` | Who asks (`/api/v1/me`, once a page) and what they may do to a conversation (`may`), and erasing it (`erase`): what went, or why nothing did. |
+| `lib/erase.ts` | Who asks (`/api/v1/me`, once a page) and what they may do to a conversation (`may`); what erasing it would meet (`erasure`); and erasing it (`erase`): what went, or why nothing did. |
 | `lib/filter.ts` | The grammar of "What you can write": one token as a filter (`parseFilter`), what is typed as the tokens it says (`splitDraft`), the filter that asks for one name (`exactly`), and what is set aside (`ASIDE`, `ASIDE_TAGS`, `asksAside`). |
 | `lib/table.ts` | The geometry: the only place a length is decided, so the columns and the dots land on the same numbers. Also where every dot rests: the mounds (`placeMounds`, `pour`), the dense horizon and its jewels (`horizonOf`), the `bays` (`pileBays`). |
 | `lib/sift.ts` | The `sift` source: filters, shares and the strip's `+N`, the `tray`, suggestions, a `bay`'s readout and remove note (`readoutOf`); and `passages`, why the rows near the screen are here. |
@@ -396,7 +397,8 @@ the **data module**; it has no page, no clock and no layout.
 | `GET /api/v1/workspaces` | the folders' git remotes, for `in:` |
 | `POST /api/v1/tag` | a tag put on or taken off |
 | `GET /api/v1/me` | who asks, and whether they may tag and erase |
-| `POST /api/v1/conversations/{id}/erase` | a conversation erased, with its sub-agents or without |
+| `GET /api/v1/conversations/{id}/erase` | what erasing it would meet: its sub-agents, who else keeps it, what stands in the way |
+| `POST` to the same | a conversation erased, with its sub-agents or without |
 | `GET /auth/config`, `/static/oidc.js` | sign-in |
 
 A server without embeddings still answers the rest: the atlas then says there is no map yet, and
@@ -1198,7 +1200,7 @@ puts it back.
 | have sessions run | `/__live {"step": "working"}`; the steps are in `ui/server-live.ts` |
 | have a conversation begun after `/clear`, its prompt pasted | `/__quiet {"on": true}`: 01D has two turns more at its start |
 | have a swarm, and a call tied to its agent | `/__kin {"on": true}`: 01A has two more sub-agents, and `"more": 90` gives it that many again |
-| have somebody ask, and something in the way of erasing | `/__erase {"name": "ada", "erase": "own"}` (or `"any"`, `"none"`; `"tag": false`), then reload; `"way"` is `shared_log`, `old_database`, `late` or `slow` (`/__fault {}` lets it go on). `{}` is nobody by name, and puts back what was erased |
+| have somebody ask, and something in the way of erasing | `/__erase {"name": "ada", "erase": "own"}` (or `"any"`, `"none"`; `"tag": false`), then reload; `"way"` is `shared_log`, `old_database`, `late`, `mute` or `slow` (`/__fault {}` lets it go on), and `"keptBy": ["bob"]` who else has a copy. `{}` is nobody by name, and puts back what was erased |
 
 **What a journey can and cannot read.** It reads text, the tree and the App's state. It cannot
 read pixels, positions or attributes, and `clock settle` does not move a canvas: use `clock +N`,

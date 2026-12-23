@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from 'bun:test';
-import { agentsOf, makeErase, type Deps } from '../lib/erase';
+import { makeErase, namesOf, type Deps } from '../lib/erase';
 import { configure, corpusNow, dropConversations, postJson, pourNews, Refusal, seedCorpus } from '../lib/corpus';
 import { encodeRows } from '../tools/columns';
 import { useAuth, type PageAuth } from '../lib/auth';
@@ -8,12 +8,9 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 const A = conv({ id: 'a', owner: 'ada', harness: 'claude_code' });
-const SENT = conv({ id: 'a1', owner: 'ada', parent: 'a', kin: 'subagent' });
-const DEEPER = conv({ id: 'a2', owner: 'ada', parent: 'a1', kin: 'subagent' });
-const FORK = conv({ id: 'f', owner: 'ada', parent: 'a', kin: 'fork' });
 const BOBS = conv({ id: 'b', owner: 'bob' });
 const NOBODYS = conv({ id: 'n', owner: '' });
-const ALL = [A, SENT, DEEPER, FORK, BOBS, NOBODYS];
+const ALL = [A, BOBS, NOBODYS];
 
 function setup(me: unknown, over: Partial<Deps> = {}) {
   const posts: [string, unknown][] = [], dropped: string[][] = [], asked: string[] = [];
@@ -21,22 +18,34 @@ function setup(me: unknown, over: Partial<Deps> = {}) {
     getJson: async <T>(path: string) => { asked.push(path); if (me instanceof Error) throw me; return me as T; },
     postJson: async <T>(path: string, body: unknown) => { posts.push([path, body]); return { erased: ['a'], in_old_database: [], indexed: true } as T; },
     findConversation: async (id) => ALL.find((c) => c.id === id),
-    loadCorpus: async () => ALL,
     drop: (ids) => { dropped.push([...ids]); },
     ...over,
   });
   const may = async (id: string) => made.may([id, 0]);
   const erase = async (id: string, agents = '', why = '') => made.erase([id, agents, why]);
-  return { may, erase, posts, dropped, asked };
+  const erasure = async (id: string, ask = 1) => made.erasure([id, ask]);
+  return { may, erase, erasure, posts, dropped, asked };
 }
 const signed = (name: string, erase: string, tag = true) => ({ name, may: { tag, erase } });
 
 afterEach(() => seedCorpus(null));
 
-test('what is erased with a conversation is every sub-agent under it, however deep, and no fork', () => {
-  expect(agentsOf('a', ALL).sort()).toEqual(['a1', 'a2']);
-  expect(agentsOf('a1', ALL)).toEqual(['a2']);
-  expect(agentsOf('b', ALL)).toEqual([]);
+test('what erasing would meet is asked first: the sub-agents, who else keeps it, by name, and what stands in the way', async () => {
+  const over = async (said: unknown) => { const { erasure, asked } = setup(said); const plan = await erasure('a', 3); expect(asked).toEqual(['/api/v1/conversations/a/erase']); return plan; };
+  expect(await over({ agents: 0, also_kept_by: [], refused: null })).toEqual({ id: 'a', ask: 3, known: true, agents: 0, copies: 0, keptBy: '', refused: '' });
+  // That it sent sub-agents is a question to the person, not a refusal.
+  expect(await over({ agents: 2, also_kept_by: ['bob', 'eve'], refused: { kind: 'has_agents', error: 'say whether', total: 2 } })).toMatchObject({ agents: 2, copies: 2, keptBy: 'bob and eve', refused: '' });
+  expect((await over({ agents: 0, also_kept_by: [], refused: { kind: 'old_database', error: 'x' } })).refused).toBe('It cannot be erased: only the database of siftd 0.17 has it, which siftd reads and never changes.');
+  expect((await over({ agents: 0, also_kept_by: [], refused: { kind: 'shared_log', error: 'x', total: 1 } })).refused).toBe('It cannot be erased: Claude Code keeps 1 other conversation in the same file, and siftd erases a file whole or not at all.');
+  expect((await over({ agents: 0, also_kept_by: [], refused: { kind: 'something_new', error: "the server's words" } })).refused).toBe("It cannot be erased: the server's words");
+});
+
+test('a siftd that cannot say what erasing would meet is not in the way of it', async () => {
+  for (const me of [new Refusal('siftd answered 404', 404), new Error('offline')]) expect(await setup(me).erasure('a')).toEqual({ id: 'a', ask: 1, known: false, agents: 0, copies: 0, keptBy: '', refused: '' });
+});
+
+test('who else keeps it is named, a few by name and the rest counted, and the server\'s own archive in words', () => {
+  expect([[], ['bob'], ['bob', 'eve'], [null, 'bob'], ['a', 'b', 'c', 'd'], ['a', 'b', 'c', 'd', 'e']].map(namesOf)).toEqual(['', 'bob', 'bob and eve', 'this siftd itself and bob', 'a, b, c and d', 'a, b, c and 2 others']);
 });
 
 test('who may erase what: one\'s own, anybody\'s, nothing; and where nobody signs in, everything', async () => {
@@ -52,7 +61,7 @@ test('who may erase what: one\'s own, anybody\'s, nothing; and where nobody sign
 
 test('whose it is said of somebody else\'s alone, and only where siftd knows who asks', async () => {
   const admin = setup(signed('bob', 'any'));
-  expect(await admin.may('a')).toEqual({ id: 'a', tag: true, erase: true, signed: true, agents: 2, whose: 'ada', machines: "ada's" });
+  expect(await admin.may('a')).toEqual({ id: 'a', tag: true, erase: true, signed: true, whose: 'ada', machines: "ada's" });
   expect(await admin.may('b')).toMatchObject({ whose: '', machines: 'your' });
   // Nobody is recorded: no machine of anybody's pulls it.
   expect(await admin.may('n')).toMatchObject({ whose: '', machines: '' });
@@ -61,7 +70,7 @@ test('whose it is said of somebody else\'s alone, and only where siftd knows who
 });
 
 test('one that only runs, and is not in the archive, has nothing to erase', async () => {
-  expect(await setup(signed('bob', 'any')).may('running')).toMatchObject({ erase: false, agents: 0 });
+  expect(await setup(signed('bob', 'any')).may('running')).toMatchObject({ erase: false });
 });
 
 test('who asks is asked once; a siftd that cannot say erases nothing and still takes tags, and one that did not answer is asked again', async () => {
@@ -79,9 +88,9 @@ test('who asks is asked once; a siftd that cannot say erases nothing and still t
 
 test('it is asked for by its id, with what was said of its sub-agents and why, and nothing where nothing was said', async () => {
   const { erase, posts, dropped } = setup(signed('ada', 'own'), {
-    postJson: async <T>(path: string, body: unknown) => { posts.push([path, body]); return { erased: ['a', 'a1', 'a2'], in_old_database: ['a1'], indexed: true } as T; },
+    postJson: async <T>(path: string, body: unknown) => { posts.push([path, body]); return { erased: ['a', 'a1', 'a2'], in_old_database: ['a1'], also_kept_by: ['bob'], indexed: true } as T; },
   });
-  expect(await erase('a', 'with', '  a key was in it ')).toEqual({ id: 'a', ok: true, sent: 2, machines: 'your', old: true, late: false, agents: 0, error: '' });
+  expect(await erase('a', 'with', '  a key was in it ')).toEqual({ id: 'a', ok: true, sent: 2, machines: 'your', copies: 1, keptBy: 'bob', old: true, late: false, agents: 0, error: '' });
   await erase('a', 'alone'); await erase('a/b');
   expect(posts).toEqual([
     ['/api/v1/conversations/a/erase', { agents: true, reason: 'a key was in it' }], ['/api/v1/conversations/a/erase', { agents: false }], ['/api/v1/conversations/a%2Fb/erase', {}],
@@ -122,8 +131,8 @@ test('refused, it stays, and the page says why in words', async () => {
 
 test('erased, they are out of the list at once, and what is left stands in its order', () => {
   seedCorpus(ALL);
-  dropConversations(['a', 'a1', 'a2']);
-  expect(corpusNow()!.map((c) => c.id)).toEqual(['f', 'b', 'n']);
+  dropConversations(['a', 'not listed']);
+  expect(corpusNow()!.map((c) => c.id)).toEqual(['b', 'n']);
 });
 
 test('a list that was asked for before an erasure is not shown after it: it is asked for again', async () => {
