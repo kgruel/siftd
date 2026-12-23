@@ -1151,7 +1151,7 @@ def test_each_person_pushes_to_and_pulls_from_their_own_store_only(tmp_path: Pat
 
 
 def test_logs_a_machine_has_more_of_are_asked_about_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr("siftd.surface.remote._ASK", 8)
+    monkeypatch.setattr("siftd.surface.remote.ASKED_AT_ONCE", 8)
     app, _pushes = _sync_server(tmp_path / "hub", audience="siftd")
     laptop, log = _machine(tmp_path / "laptop", "laptop"), tmp_path / "s.jsonl"
 
@@ -1445,10 +1445,7 @@ def test_what_siftd_cannot_erase_it_leaves_whole_and_says_why(tmp_path: Path) ->
     assert (refused.value.kind, refused.value.total) == ("shared_log", 2) and _files(vault.root) == before
 
 
-def test_the_index_is_updated_once_for_pushes_that_come_together(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr("siftd.serve.refresh._TO_STOP", 0.2)
+def test_the_index_is_updated_once_for_pushes_that_come_together(tmp_path: Path) -> None:
     ran = tmp_path / "ran"
     write = f"import time; open({str(ran)!r}, 'a').write('x'); time.sleep(0.3)"
 
@@ -1496,7 +1493,8 @@ def test_the_index_is_updated_once_for_pushes_that_come_together(
         ran.unlink()
         deaf = "import os, signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN)"
         slow = Refresher(
-            [sys.executable, "-c", f"{deaf}; open({str(ran)!r}, 'w').write(str(os.getpid())); time.sleep(60)"]
+            [sys.executable, "-c", f"{deaf}; open({str(ran)!r}, 'w').write(str(os.getpid())); time.sleep(60)"],
+            to_stop=0.2,
         )
         async with anyio.create_task_group() as asking:
             async with slow.running(None):

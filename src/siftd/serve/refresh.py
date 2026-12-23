@@ -15,13 +15,11 @@ from typing import Any
 
 _log = logging.getLogger("siftd.serve")
 
-_AGAIN = (5.0, 900.0)  # seconds until a failed update is tried again: at first, and at most, doubling each time
-_TO_STOP = 10.0  # seconds an update has to stop in when the server does
-
 
 class Refresher:
     """Runs ``command`` once pushes have been quiet for ``quiet`` seconds, or have gone on for ``patience``; and
-    ``at_start``, for what came in before."""
+    ``at_start``, for what came in before. One that fails is tried ``again`` after so many seconds at first, twice as
+    many each time, and so many at most. When the server stops, a run has ``to_stop`` seconds to do so itself."""
 
     def __init__(
         self,
@@ -30,9 +28,11 @@ class Refresher:
         at_start: bool = False,
         quiet: float = 3.0,
         patience: float = 60.0,
-        again: tuple[float, float] = _AGAIN,
+        again: tuple[float, float] = (5.0, 900.0),
+        to_stop: float = 10.0,
     ) -> None:
-        self._command, self._quiet, self._patience, self._again = tuple(command), quiet, patience, again
+        self._command, self._quiet, self._patience = tuple(command), quiet, patience
+        self._again, self._to_stop = again, to_stop
         self._pushed, self._hurry = asyncio.Event(), asyncio.Event()
         self._waiting: list[asyncio.Future[bool]] = []
         if at_start:
@@ -115,7 +115,7 @@ class Refresher:
                 with contextlib.suppress(ProcessLookupError):
                     stop()
                 with contextlib.suppress(TimeoutError):
-                    await asyncio.wait_for(process.wait(), _TO_STOP)
+                    await asyncio.wait_for(process.wait(), self._to_stop)
                     break
             raise
         return process.returncode or 0, said.decode("utf-8", "replace")

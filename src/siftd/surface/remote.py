@@ -35,7 +35,7 @@ from siftd.surface.credentials import Issuer, SignInError, current
 EVERYTHING = "everything"  # ``push`` set to this instead of a list: every session on this machine
 
 _AT_ONCE = 8  # chunks on their way at a time: one after the other, a first push waits for the network all day
-_ASK = 256  # logs asked about at a time
+ASKED_AT_ONCE = 256  # logs in one question
 _TRIES = (1.0, 4.0)  # seconds to wait before trying again: every step may be made twice
 _NOT_NOW = frozenset({502, 503, 504})  # what a proxy says for a server that is starting again, and a busy one itself
 _TOKEN_ENV = "SIFTD_SERVE_TOKEN"
@@ -271,7 +271,7 @@ class HttpSide:
         ask = [(log, theirs.get(log, nothing)) for log, there in self.held(device).items() if theirs.get(log) != there]
         path = f"devices/{quote(device, safe='')}/lacking"
         while ask:
-            batch = ask[:_ASK]
+            batch = ask[:ASKED_AT_ONCE]
             parcel = parcel_from_json(_json_of(self._ask("POST", path, json=held_to_json(dict(batch)))))
             if parcel.tails:
                 yield parcel
