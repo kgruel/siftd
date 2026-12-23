@@ -110,8 +110,8 @@ class KeptColumns:
     """The last ``shape=columns`` answer for each query, encoded and gzipped, while the index stands as it did.
 
     A page asks for the whole archive when it opens and every few seconds after. An answer's tag names everything it
-    is made of (the index file's state, the query, the encoding), so an ask that carries the
-    tag back is answered 304 from the file's ``stat`` alone, and any other ask for the same thing gets the same bytes.
+    is made of (the index file's state, the query, the encoding), so an ask that carries the tag back is answered 304
+    from the file's ``stat`` alone, and any other ask for the same thing gets the same bytes, whoever asks.
     """
 
     def __init__(self, size: int = 8) -> None:
