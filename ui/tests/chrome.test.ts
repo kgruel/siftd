@@ -305,10 +305,10 @@ group('the list\'s edges', () => {
     const side = boxes.filter(({ box }) => box.includes('scrollTop=railAt')), pan = boxes.filter((b) => !side.includes(b));
     expect([side.length, pan.length]).toEqual([1, 3]);
     for (const { box, child } of pan) {
-      expect(child).toBe('column width=listW');
+      expect(child).toBe('view width=listW');
       expect(box).toMatch(/padding=(`0 0 64px |"0 0 48px 16px")/);
     }
-    expect(app).toContain('derive pageW = max(0, geo.width - (wide ? 2 * geo.pad : 32))\n  derive listW = pageW - (trayW > 0 ? trayW + 18 : 0)');
+    expect(app).toContain('derive pageW = max(0, geo.width - (wide ? 2 * geo.pad : 32))\n  derive listW = pageW - (wide and trayW > 0 ? trayW + 18 : 0)');
     // The running rows scroll too, once they are all shown: their box takes the margin in, and they keep the list's width.
     const lanes = [...app.matchAll(/LiveLane\([^\n]*wide=(true|false)[^\n]* w=(\w+), edge=([\w.]+),/g)].map((m) => m.slice(1));
     expect(lanes).toEqual([['true', 'pageW', 'geo.pad'], ['false', 'pageW', '16']]);

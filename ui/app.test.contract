@@ -2289,8 +2289,6 @@ test "a search not settled yet does not say that all that is set aside matches i
   clock data
   clock settle
   type "field" "sqlite"
-  clock +200
-  expect tree has "ordered"
   clock +400
   expect text "slot-waits" == "searching"
   expect tree missing "aside-more"

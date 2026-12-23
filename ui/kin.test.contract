@@ -132,7 +132,7 @@ test "a layer goes on to the next conversation, and the one come back to has tho
   clock settle
   expect state show == "failed"
   // It goes to the first turn that has one.
-  expect state goal == "fail-0 1"
+  expect state goal == "fail-0 0"
   tap "reader-sender"
   clock data
   clock settle

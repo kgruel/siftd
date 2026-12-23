@@ -437,7 +437,7 @@ component App
   // A row's width, set from the window's: the bar the list scrolls by, where the browser gives it room, lies in the page's
   // margin, so the columns end where the count and the picture over them do, with a bar or without.
   derive pageW = max(0, geo.width - (wide ? 2 * geo.pad : 32))
-  derive listW = pageW - (trayW > 0 ? trayW + 18 : 0)
+  derive listW = pageW - (wide and trayW > 0 ? trayW + 18 : 0)
   derive room = trayW > 0 ? -1 : geo.width - 2 * geo.pad >= 1100 ? 2 : geo.width - 2 * geo.pad >= 880 ? 1 : 0
   // A sift stands or is being written: then the list's head says how many more match and are set aside, if any do.
   derive filtered = stack != "" or draft != ""
@@ -1819,7 +1819,7 @@ component App
                     if laneStands
                       LiveLane(lane=running, known=lane.known, lost=lane.lost, wide=true, lines=laneRows, room=room, scored=(scoredBy != "" and sieve.level == "rows"), w=pageW, edge=geo.pad, still=still, query=query, hand=laneHand, grip=laneGrip, slip=laneSlip, over=laneHot, toggle=laneMore)
                   scroll id="list" position="absolute" top=(geo.listY + laneH) bottom=0 left=0 right=0 padding=`0 0 64px ${geo.pad + (trayW > 0 ? trayW + 18 : 0)}px` background-color="page" role="region" aria-label="Kept conversations" testId="list" scroll=scrolled scrollTop=panAt scroll-padding-top=(listHead() + 1)
-                    column width=listW
+                    view width=listW
                       view id="list-head" height=0 aria-hidden=true
                       if sieve.level != "rail" and (bare or sieve.rows > 0)
                         ListHead(columns=(sieve.level == "rows"), scored=scoredBy, room=columnRoom, wide=true, gutter=(sieve.gutter or bare), order=sieve.order, best=setOrder("best"), newest=setOrder("newest"))
@@ -1911,7 +1911,7 @@ component App
                       LiveLane(lane=running, known=lane.known, lost=lane.lost, wide=false, lines=laneRows, room=0, scored=false, w=pageW, edge=16, still=still, query=query, hand=laneHand, grip=laneGrip, slip=laneSlip, over=laneHot, toggle=laneMore)
                   if weighing or sieve.trayOf != ""
                     scroll flex=1 min-height=0 padding="0 0 48px 16px" role="region" aria-label=(weighing ? "The assay" : "Kept conversations") testId="list"
-                      column width=listW
+                      view width=listW
                         if weighing
                           AssayPage(assay=assay, kept=sieve.kept, waits=waits, still=still, weigh=countBy, query=query, wide=false, at=plateAt, aimPlate=aimPlate, aimX=aimX, aimY=aimY, aimX0=aimX0, aimY0=aimY0, aimDown=aimDown, aimFocus=aimFocus,
                             pick=toggle, setWeigh=setWeigh, hot=hot, peek=peek, idle=idle, move=aimMove, leave=aimLeave, press=aimPress, release=aimRelease, aimOn=aimOn, aimOff=aimOff)
@@ -1929,7 +1929,7 @@ component App
                                 text "This filter holds nothing back: all that reached it passed." font-size=12.5 color="ink.soft" padding="24px 0"
                   else
                     scroll id="list" flex=1 min-height=0 padding="0 0 48px 16px" role="region" aria-label="Kept conversations" testId="list" scroll=scrolled scrollTop=panAt
-                      column width=listW
+                      view width=listW
                         view id="list-head" height=0 aria-hidden=true
                         PanTally(sieve=sieve, waits=waits, wide=false, room=2, reading=false, tid="pan-head")
                         if bare or sieve.rows > 0
