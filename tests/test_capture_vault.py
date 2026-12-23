@@ -1296,14 +1296,14 @@ def test_exchange_refuses_what_is_damaged_or_misnamed_and_takes_nothing_in(tmp_p
     ]
     for device, log, data in bad:
         with pytest.raises(ExchangeError):
-            hub.receive(device, Parcel((Tail(log, Held.of(b""), data),), ()))
+            hub.receive(device, Parcel((Tail(log, Held.of(b""), data),)))
     assert _files(hub) == untouched
 
     # A chunk whose log never comes is dropped after a day, and the same parcel twice is taken in once
     hub.stage(sha, packed)
     (staged,) = (p for p in hub.vault.parent.rglob("*.zst"))
     os.utime(staged, (0, 0))
-    assert hub.receive("laptop", Parcel((), ())) == () and not staged.exists()
+    assert hub.receive("laptop", Parcel(())) == () and not staged.exists()
     assert hub.receive("laptop", good) == (sha,)
     hub.stage(sha, packed)
     assert hub.receive("laptop", good) == hub.receive("laptop", good) == ()

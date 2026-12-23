@@ -24,7 +24,7 @@ import sys
 import tempfile
 import time
 from collections.abc import Callable, Container, Iterator, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import cache
 from pathlib import Path
 from typing import Protocol
@@ -86,15 +86,19 @@ class Tail:
     log: str  # ERASURES, ANNOTATIONS, or the path of a manifest in the device's folder
     after: Held
     data: bytes
+    #: The chunks it is read with: those it names, and for one that text was erased from, what stands in for it.
+    chunks: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
 class Parcel:
-    """What is sent at once: ends of logs, the chunks they name, and those of them that the sender has no more."""
+    """What is sent at once: ends of logs, each with its chunks."""
 
     tails: tuple[Tail, ...]
-    chunks: tuple[str, ...]
-    absent: tuple[str, ...] = ()
+
+    @property
+    def chunks(self) -> tuple[str, ...]:
+        return tuple(dict.fromkeys(sha for tail in self.tails for sha in tail.chunks))
 
 
 @dataclass(frozen=True)
@@ -164,14 +168,9 @@ def _erased(record: dict) -> Address:
 
 
 def _named_chunks(tail: Tail) -> Iterator[str]:
-    if tail.log == ANNOTATIONS:
-        return
-    for record in _records(tail.log, tail.data):
-        if tail.log == ERASURES:
-            named = [record["replacement"]] if "replace" in record else []
-        else:
-            named = [chunk["sha256"] for chunk in record.get("chunks", ())]
-        yield from named
+    """The chunks a session's log names. A log about every session needs none."""
+    for record in _records(tail.log, tail.data) if tail.log not in _ABOUT_ALL else ():
+        yield from (chunk["sha256"] for chunk in record.get("chunks", ()))
 
 
 @dataclass(frozen=True)
@@ -257,17 +256,34 @@ class Store:
                 if len(data) > after.size:
                     tails.append(Tail(log, after, data[after.size :]))
         batch: list[Tail] = []
-        named: dict[str, None] = {}
+        named: set[str] = set()
         for i, tail in enumerate(tails):
             batch.append(tail)
-            named.update(dict.fromkeys(_named_chunks(tail)))
+            named.update(_named_chunks(tail))
             size = sum(len(t.data) for t in batch)
             if i + 1 == len(tails) or size >= _PARCEL_LOG_BYTES or len(named) >= _PARCEL_CHUNKS:
                 with sync_lock(self.vault) if named else contextlib.nullcontext():
-                    here = {sha for sha in named if self._chunk_path(sha).is_file()}
-                    chunks, absent = (tuple(sha for sha in named if (sha in here) is has) for has in (True, False))
-                    yield Parcel(tuple(batch), chunks, absent)
-                batch, named = [], {}
+                    stand_ins = self._stand_ins(device) if not all(map(self._has, named)) else {}
+                    yield Parcel(tuple(replace(t, chunks=tuple(self._read_with(t, stand_ins))) for t in batch))
+                batch, named = [], set()
+
+    def _has(self, sha256: str) -> bool:
+        return self._chunk_path(sha256).is_file()
+
+    def _stand_ins(self, device: str) -> dict[tuple[str, str], list[str]]:
+        """What erasures put in the place of a chunk of ``device``'s, by the manifest and the chunk it names."""
+        found: dict[tuple[str, str], list[str]] = {}
+        for by in self.erased_by():
+            path = self.vault / "devices" / by / ERASURES
+            for record in _records(ERASURES, _whole_lines(path.read_bytes())):
+                if "replace" in record and (at := _erased(record)).device == device:
+                    key = (f"sources/{at.source}.jsonl", record["original"])
+                    found.setdefault(key, []).append(record["replacement"])
+        return found
+
+    def _read_with(self, tail: Tail, stand_ins: Mapping[tuple[str, str], list[str]]) -> Iterator[str]:
+        for sha in dict.fromkeys(_named_chunks(tail)):
+            yield from [sha] if self._has(sha) else filter(self._has, stand_ins.get((tail.log, sha), ()))
 
     def chunk(self, sha256: str) -> bytes:
         """A chunk as it is kept, packed."""
@@ -301,7 +317,7 @@ class Store:
         self._check(device, parcel)
         vault = Vault(self.vault, self.device)
         with sync_lock(self.vault):
-            absent = [sha for sha in parcel.chunks if not self._chunk_path(sha).is_file()]
+            absent = [sha for sha in parcel.chunks if not self._has(sha)]
             if lacking := tuple(sha for sha in absent if not (self._staging / f"{sha}.zst").is_file()):
                 return lacking
             for sha in absent:
@@ -309,7 +325,7 @@ class Store:
                 try:
                     os.replace(self._staging / f"{sha}.zst", self._chunk_path(sha))
                 except FileNotFoundError:
-                    if not self._chunk_path(sha).is_file():  # else another exchange has just moved it in
+                    if not self._has(sha):  # else another exchange has just moved it in
                         raise
             os.sync()  # a log must not outlive, in a power cut, the chunks it names
             unread = self._unreadable(device, parcel)
@@ -353,7 +369,7 @@ class Store:
 
     def _unreadable(self, device: str, parcel: Parcel) -> str | None:
         """The first log in ``parcel`` that would lack a chunk here, by reading it as it would stand."""
-        doubtful = [t for t in parcel.tails if t.log != ERASURES and not {*parcel.absent}.isdisjoint(_named_chunks(t))]
+        doubtful = [t for t in parcel.tails if not all(map(self._has, _named_chunks(t)))]
         if not doubtful:
             return None
         with tempfile.TemporaryDirectory(prefix="siftd-parcel-") as tmp:
@@ -438,12 +454,7 @@ def _deliver(device: str, parcel: Parcel, chunk: Callable[[str], bytes], to: Sid
     except Unexplained:
         if len(parcel.tails) == 1:
             return Moved(left_out=((device, parcel.tails[0].log),))
-        moved = Moved()
-        for tail in parcel.tails:
-            named = set(_named_chunks(tail))
-            chunks, absent = (tuple(s for s in shas if s in named) for shas in (parcel.chunks, parcel.absent))
-            moved += _deliver(device, Parcel((tail,), chunks, absent), chunk, to)
-        return moved
+        return sum((_deliver(device, Parcel((tail,)), chunk, to) for tail in parcel.tails), Moved())
     return Moved(sent)
 
 
