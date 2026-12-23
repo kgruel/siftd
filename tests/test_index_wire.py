@@ -1811,6 +1811,51 @@ def test_two_people_s_copies_of_one_session_are_two_conversations(
     assert said_by("seen") == {(olds["carol"], "dora")}
 
 
+def test_a_tag_change_that_is_refused_is_written_nowhere(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Whoever's conversations it reaches first: one account has no folder there could be, or a log that cannot be
+    read, or nobody said where the accounts are."""
+    index, legacy_db, accounts, own = (tmp_path / name for name in ("index.db", "siftd.db", "accounts", "own"))
+    legacy_db.write_bytes(b"stub")
+    accounts.mkdir()
+    at = "2026-04-02T10:00:00Z"
+
+    def of(owner: str | None, i: int, tag: str) -> LegacySession:
+        conv = _make_conv(f"claude_code::{tag}-{i}", started_at=at, ended_at=at)
+        owners = (owner,) if owner else ()
+        return LegacySession(f"01{tag}{i}", "claude_code", "", conv, owners=owners, user_tags=(LegacyTag(tag, at),))
+
+    old = [
+        *(of(owner, i, "nowhere") for owner in ("ada", "no\nfolder") for i in range(4)),
+        *(of(owner, i, "damaged") for owner in ("ada", "bob") for i in range(4)),
+        *(of(owner, i, "unsaid") for owner in (None, "ada") for i in range(4)),
+    ]
+    monkeypatch.setattr("siftd.legacy.reader.read_legacy_db", lambda _p: iter(old))
+    rebuild_index(index_path=index, accounts_dir=accounts, legacy_db=legacy_db, device="hub", build_atlas=False)
+    log = account_dirs(accounts, "bob")[1] / "laptop.jsonl"
+    log.parent.mkdir(parents=True)
+    log.write_text("no record\n")
+
+    def everything() -> tuple[set[Path], list[Any]]:
+        with contextlib.closing(sqlite3.connect(index)) as conn:
+            tags = conn.execute("SELECT * FROM session_tags ORDER BY session_id, tag").fetchall()
+        return {path for folder in (accounts, own) for path in folder.rglob("*.jsonl")}, tags
+
+    before = everything()
+    for tag, there in (("nowhere", accounts), ("damaged", accounts), ("unsaid", None)):
+        who: dict[str, Any] = {"index_path": index, "annotations_dir": own, "device": "hub", "actor": "dora"}
+        owner = {"nowhere": "no\nfolder", "damaged": "bob", "unsaid": "ada"}[tag]
+        one = session_id(session_ref("claude_code", f"{tag}-0"), account=owner)
+        for change in (
+            {"action": "rename", "old_name": tag, "new_name": "new"},
+            {"action": "delete", "tag_name": tag},
+            {"action": "apply", "entity_id": one, "tags": ["new", "newer"]},
+            {"action": "remove", "entity_id": one, "tags": [tag]},
+        ):
+            with pytest.raises(ValueError):
+                apply_tag_mutation(**who, **change, accounts_dir=there)
+            assert everything() == before, (tag, change["action"])
+
+
 def test_a_worktree_takes_its_project_s_name_once_the_archive_knows_the_project(tmp_path: Path) -> None:
     """In place: the folder that explains a worktree's dashed name may come after it, and go before it."""
     index, vault = tmp_path / "index.db", Vault(tmp_path / "vault", "laptop")

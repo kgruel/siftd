@@ -2,6 +2,9 @@
 
 What is said about a conversation is kept with the account whose conversation it is, whoever says it: a server writes
 a tag into that account's folder, in a log under its own device name, and ``by`` is whom it was signed in as.
+
+One change may be for several accounts. The index takes back what it did when one of them refuses it, a log does not:
+so every log is found and read, and every record made, before the first is written.
 """
 
 from __future__ import annotations
@@ -9,12 +12,18 @@ from __future__ import annotations
 import contextlib
 import json
 import sqlite3
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
-from siftd.annotations import AnnotationEvent, AnnotationState, append_annotation
+from siftd.annotations import (
+    AnnotationEvent,
+    AnnotationState,
+    append_annotation,
+    device_log_path,
+    format_utc_instant,
+)
 from siftd.index import schema as idx_schema
 from siftd.index._db import IndexBusyError, IndexUnavailableError, is_sqlite_busy, require_index, resolve_session_row
 from siftd.index.changes import inc_state_key, parse_inc_state
@@ -31,6 +40,8 @@ from siftd.index.tags import (
     resolve_tag_action,
 )
 from siftd.paths import account_dirs
+
+_Said = tuple[str | None, str, str, AnnotationState]  # of whose conversation, its ref, the tag, and what of it
 
 
 @dataclass(frozen=True)
@@ -51,8 +62,20 @@ class _Logs:
         _vault, annotations = account_dirs(self.accounts, account)
         return annotations
 
-    def append(self, account: str | None, target: str, tag: str, state: AnnotationState) -> None:
-        append_annotation(self.folder(account), self.device, target=target, tag=tag, state=state, by=self.actor)
+    def append(self, said: Iterable[_Said]) -> None:
+        """Write each in its account's log, or refuse before any is written."""
+        records = [
+            (account, AnnotationEvent(target=target, tag=tag, state=state, at=format_utc_instant(), by=self.actor))
+            for account, target, tag, state in said
+        ]
+        folders = {account: self.folder(account) for account, _ in records}
+        for account, folder in folders.items():
+            device_log_path(folder, self.device)
+            tag_events(account, folder, (), server=self.device)
+        for account, ev in records:
+            append_annotation(
+                folders[account], self.device, target=ev.target, tag=ev.tag, state=ev.state, by=ev.by, at=ev.at
+            )
 
 
 def _tag_used(conn: sqlite3.Connection, tag: str) -> bool:
@@ -177,16 +200,11 @@ def _mutate_entity_tags(
         present_tags=present_tags,
         used_elsewhere=used_elsewhere,
     )
-    mutated = False
-    results: list[dict[str, object]] = []
-    for op in ops:
-        if op.event_state is not None:
-            logs.append(row["owner"], cref, op.tag, op.event_state)
-            mutated = True
-        results.append({"tag": op.tag, "status": op.status, "count": op.count})
-    if mutated:
+    said: list[_Said] = [(row["owner"], cref, op.tag, op.event_state) for op in ops if op.event_state is not None]
+    if said:
+        logs.append(said)
         _reconcile(conn, logs, [row])
-    return {"action": action, "results": results}
+    return {"action": action, "results": [{"tag": op.tag, "status": op.status, "count": op.count} for op in ops]}
 
 
 def _mutate_global_tag(
@@ -203,10 +221,10 @@ def _mutate_global_tag(
     dst_used = _tag_used(conn, dst) if (dst is not None and dst != src and targets) else False
     plan = plan_global_tag_mutation(action, src=src, dst=dst, targets=targets, dst_used=dst_used)
     if plan.apply_writes:
-        for sid, cref in plan.targets:
-            logs.append(tagged[sid]["owner"], cref, plan.src, "absent")
-            if plan.dst is not None:
-                logs.append(tagged[sid]["owner"], cref, plan.dst, "present")
+        now: list[tuple[str, AnnotationState]] = [(plan.src, "absent")]
+        if plan.dst is not None:
+            now.append((plan.dst, "present"))
+        logs.append((tagged[sid]["owner"], cref, tag, state) for sid, cref in plan.targets for tag, state in now)
         _reconcile(conn, logs, [tagged[sid] for sid, _ in plan.targets])
     return dict(plan.response)
 
