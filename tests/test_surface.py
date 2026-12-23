@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import base64
+import errno
 import io
 import json
 import os
 import shutil
 import socket
 import sqlite3
+import subprocess
 import sys
 import threading
 import time
@@ -29,6 +31,8 @@ from faceplate import Answer, BadInput, Caller, NotFound, Remainder, Unavailable
 from faceplate import call as faceplate_call
 from ftsvec import EmbedderUnavailable
 from harnesslog.decoders import HARNESSES, claude_code
+from hypothesis import assume, given
+from hypothesis import strategies as st
 from rawcask import Address, Erased, Pass, Reader, Vault, VaultError
 from verify.helpers import SAID, ConceptStubEmbedder, damage_account, seed_topic_vault
 
@@ -56,6 +60,7 @@ from siftd.peek import FollowTurn, LiveSession
 from siftd.peek.board import LiveBoard
 from siftd.surface import mcp_server, render
 from siftd.surface.credentials import Issuer, current
+from siftd.surface.current import RUNNERS, current_session
 from siftd.surface.erase import erased_logs
 from siftd.surface.live import LiveDesk
 from siftd.surface.ops import CallContext, build_faces, translate_error
@@ -161,6 +166,8 @@ def test_translate_error_domain_mapping() -> None:
     assert isinstance(translate_error(VaultError("chunk-missing", "x")), Unavailable)
     assert isinstance(translate_error(FileNotFoundError("no such session")), NotFound)
     assert isinstance(translate_error(ValueError("bad query")), BadInput)
+    boxed = translate_error(OSError(errno.EROFS, "Read-only file system", "/data/index.db.lock"))
+    assert isinstance(boxed, Unavailable) and "/data/index.db.lock (Read-only file system)" in boxed.message
     assert translate_error(RuntimeError("unexpected")) is None
 
 
@@ -1179,6 +1186,111 @@ def test_what_the_index_knows_of_a_log_goes_stale_and_never_speaks_for_a_copy(tm
     assert known()["claude_code/Capital"] == (("api",), False) and known()["claude_code/new"] == ((), False)
     idx_update.update_index(index_path=index, vault_dir=vault_dir, build_atlas=False)
     assert known()["claude_code/Capital"] == known()["claude_code/new"] == (("api",), True)
+
+
+@st.composite
+def _started(draw: st.DrawFn) -> tuple[list[dict[str, str]], str | None]:
+    """Harnesses started one from another's shell: the environments from a command of the last up to the first shell,
+    and the conversation that command is in, None when the last harness names none.
+
+    A harness gives its variables to what it starts, over what its own process was started with. One that says the
+    same each time is not started inside itself, which its variables cannot show.
+    """
+    environ: dict[str, str] = {"PATH": "/bin"}
+    chain, ref = [environ], None
+    for n, runner in enumerate(draw(st.lists(st.sampled_from(RUNNERS), min_size=1, max_size=4))):
+        again = any(name in environ for name in runner.variables)
+        named = runner.names_it is not None and (again or draw(st.booleans()))
+        assume(named or not again or runner.harness == "opencode")  # which says its process id
+        sid = f"{n:08d}-0000-4000-8000-000000000000"
+        said = {name: sid if "ID" in name else "1" for name in runner.marks}
+        if named and runner.names_it:
+            said[runner.names_it] = f"/logs/2026-12-23T00-00-00-000Z_{sid}.jsonl" if runner.by_log else sid
+        environ, ref = environ | said, f"session:{runner.harness}/{sid}" if named else None
+        chain += [environ] * draw(st.integers(1, 3))
+    return chain[::-1], ref
+
+
+@given(case=_started())
+def test_the_current_conversation_is_the_inner_harness_s_or_nobody_s(
+    case: tuple[list[dict[str, str]], str | None],
+) -> None:
+    """However few of the processes that started a command are seen, it is said to be in its own conversation or in
+    none that can be told, never in another. Its own is told when all of them are seen, and from its environment alone
+    when one harness is all there is in it."""
+    chain, ref = case
+    alone = sum(any(name in chain[0] for name in runner.variables) for runner in RUNNERS) == 1
+    for seen in range(1, len(chain) + 1):
+        try:
+            assert current_session(chain[:seen]) == ref
+        except ValueError:
+            assert seen < len(chain) and not alone
+        except LookupError:
+            assert ref is None
+
+
+def test_tag_current_from_a_shell_inside_a_harness(tmp_path: Path) -> None:
+    """``siftd tag --current`` as a process of its own, which sees the processes that started it: the tag is there
+    before siftd has seen anything of the conversation, on the conversation once it is indexed, and it says on which."""
+    sid, outer = "s-current", {"CODEX_SESSION_ID": "c-outer", "CODEX_THREAD_ID": "c-outer"}
+    paths = {"--index": "index.db", "--vault": "vault", "--annotations": "tags", "--accounts": "accounts"}
+    data = [f"{flag}={tmp_path / name}" for flag, name in (paths | {"--legacy-db": "old.db"}).items()]
+    clean = {name: value for name, value in os.environ.items() if not any(name in r.variables for r in RUNNERS)}
+    inner = {"CLAUDE_CODE_SESSION_ID": sid, "CLAUDECODE": "1"}
+
+    def tag(*argv: str, said: dict[str, str], inside: dict[str, str] | None = None) -> tuple[int, str, str]:
+        """In a shell with ``said`` in its environment, started from one with ``inside``."""
+        command = [
+            sys.executable,
+            "-c",
+            "import sys; from siftd.cli import main; sys.exit(main())",
+            "tag",
+            *argv,
+            *data,
+        ]
+        given = [f"{name}={value}" for name, value in said.items()]
+        # The shell stays, as the harness's process does, for as long as its command runs.
+        shell = ["/bin/sh", "-c", '"$@"; exit $?', "sh", "env", *given, *command]
+        ran = subprocess.run(shell, env=clean | (inside or {}), capture_output=True, text=True, timeout=60)
+        return ran.returncode, ran.stdout, ran.stderr
+
+    code, out, _ = tag("--current", "-t", "review", "--json", said=inner)
+    answer = json.loads(out)
+    assert code == 0 and answer["conversation"] == f"session:claude_code/{sid}" and not answer["indexed"]
+    assert [left["kind"] for left in answer["remainder"]] == ["not-indexed"]
+
+    code, out, err = tag("--current", "-t", "nested", "--json", said=inner, inside=outer)
+    if sys.platform == "linux":
+        assert code == 0 and json.loads(out)["conversation"] == f"session:claude_code/{sid}"
+    else:
+        assert code == 2 and f"claude_code/{sid}" in err and "codex_cli/c-outer" in err
+
+    log = tmp_path / f"{sid}.jsonl"
+    asked = {"type": "user", "uuid": "u1", "sessionId": sid, "timestamp": "2026-12-08T13:00:01Z"}
+    log.write_text(json.dumps(asked | {"message": {"role": "user", "content": "hello"}}) + "\n")
+    assert _siftd("capture", "--path", str(log), "--force", "--quiet", *data) == (0, "", "")
+    assert _siftd("ingest", "--skip-capture", "--no-atlas", "--quiet", *data) == (0, "", "")
+
+    def tags() -> list[str]:
+        return json.loads(_siftd("show", f"session:claude_code/{sid}", "--json", *data)[1])["conversation"]["tags"]
+
+    assert "review" in tags()
+    code, out, _ = tag("--current", "-a", "remove", "-t", "review", "--json", said=inner)
+    assert code == 0 and json.loads(out)["indexed"] and "review" not in tags()
+
+    logged = (tmp_path / "tags").glob("*.jsonl")
+    before = {path: path.read_bytes() for path in logged}
+    for argv, said, status, says in (
+        (("--current", "-t", "x"), {}, 1, "CLAUDE_CODE_SESSION_ID (Claude Code), CODEX_SESSION_ID (Codex)"),
+        (("--current", "-t", "x"), {"OPENCODE": "1"}, 1, "OpenCode"),
+        (("--current", "-t", "x"), inner | outer, 2, "session:codex_cli/c-outer"),
+        (("--current", "-t", "x", "-e", "s_1"), inner, 2, "not both"),
+        (("--current", "-a", "delete", "--tag-name", "review"), inner, 2, "all of them"),
+        (("--current",), inner, 2, "at least one tag"),
+    ):
+        code, out, err = tag(*argv, said=said)
+        assert (code, out) == (status, "") and says in err and err.count("\n") == 1, err
+    assert {path: path.read_bytes() for path in before} == before
 
 
 def test_db_backup_is_read_in_place_and_refuses_folders_that_are_not_its_own(

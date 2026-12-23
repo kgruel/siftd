@@ -31,6 +31,7 @@ from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal
+from unittest.mock import patch
 
 import pytest
 from harnesslog.decoders import claude_code, codex_cli
@@ -57,6 +58,7 @@ from siftd.index.query import (
     list_workspaces,
     search_index,
 )
+from siftd.index.tagmut import apply_tag_mutation
 from siftd.index.workspaces import project_names
 from siftd.paths import account_dirs
 from siftd.surface.backup import BackupResult, back_up
@@ -1563,6 +1565,46 @@ def test_duplicate_idempotence(case: tuple[Corpus, int, str]) -> None:
             counted = [len(list_primary_sources(vault, HARNESSES[s.harness])) for vault in vaults]
             assert counted[1] == counted[0] + 1, "the second copy is its own vault source"
         assert_same(observe(once.index, corpus.probes()), observe(twice.index, corpus.probes()))
+
+
+@settings(max_examples=12, deadline=None)
+@given(
+    corpus=corpora(),
+    said=st.lists(
+        st.tuples(st.integers(0, 3), st.sampled_from(["apply", "remove"]), st.sampled_from(ANNOTATED_TAGS)),
+        min_size=1,
+        max_size=6,
+    ),
+)
+def test_tagged_before_it_is_indexed(corpus: Corpus, said: list[tuple[int, str, str]]) -> None:
+    """Conversations tagged by their references while there is no index, no captured log and no folder read, once they
+    are indexed, exactly as when they are tagged after that: with the tags put on, and without those taken off, also
+    where siftd or another machine puts them on."""
+    with workdir() as root:
+
+        def say(where: Path) -> set[bool]:
+            clock = (f"2026-12-01T00:00:{second:02d}.000000Z" for second in range(60))
+            with patch("siftd.index.tagmut.format_utc_instant", side_effect=clock):
+                answers = [
+                    apply_tag_mutation(
+                        index_path=where / "index.db",
+                        annotations_dir=where / "annotations",
+                        device=SPARE_DEVICE,
+                        actor="cli",
+                        action=action,
+                        tags=[tag],
+                        own_ref=corpus.sessions[n].ref,
+                    )
+                    for n, action, tag in said
+                ]
+            return {bool(answer["indexed"]) for answer in answers}
+
+        assert say(root / "before") == {False}
+        assert not (root / "before" / "index.db").exists(), "a tag makes no index"
+        before = build(root / "before", corpus)
+        after = build(root / "after", corpus)
+        assert say(root / "after") == {True}
+        assert_same(observe(before.index, corpus.probes()), observe(after.index, corpus.probes()))
 
 
 @settings(max_examples=8, deadline=None)

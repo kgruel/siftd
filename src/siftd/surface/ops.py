@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+import errno
 import json
 import re
 import threading
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
@@ -47,6 +48,7 @@ from siftd.index import tagmut as idx_tagmut
 from siftd.index import update as idx_update
 from siftd.index._rules import ASIDE_TAGS
 from siftd.index.fingerprints import UnreadableAccount, reading
+from siftd.surface.current import Environ, current_session
 from siftd.surface.erase import CannotErase, erase_conversation
 from siftd.surface.render import render_markdown
 
@@ -55,7 +57,12 @@ _VAULT_DEVICE_BAD_RE = re.compile(r"[^a-z0-9-]+")
 
 @dataclass(frozen=True)
 class CallContext:
-    """Host context injected via :class:`faceplate.Caller` (never exposed on any wire)."""
+    """Host context injected via :class:`faceplate.Caller` (never exposed on any wire).
+
+    ``run_from`` is there when the command is for the conversation it runs in: its environment, and that of each
+    process that started it. Only a command line has that: an MCP server keeps the environment it was started with,
+    also when the harness has gone on to another conversation.
+    """
 
     index_path: Path
     vault_dir: Path
@@ -66,6 +73,7 @@ class CallContext:
     actor: str = "local"
     device: str = "local"
     config_path: Path | None = None
+    run_from: Iterable[Environ] | None = None
 
 
 def default_call_context(
@@ -249,6 +257,29 @@ def update_index_of(ctx: CallContext) -> tuple[Remainder, ...]:
     return _run_rebuild(ctx, atlas=True, include_legacy=True, incremental=True)[1]
 
 
+def _tag_current(
+    ctx: CallContext, run_from: Iterable[Environ], action: str, entity_id: str | None, tags: tuple[str, ...]
+) -> Answer[dict[str, Any]]:
+    if entity_id is not None:
+        raise BadInput("--current is the conversation this command runs in; give it or an ID, not both")
+    if action not in ("apply", "remove"):
+        raise BadInput(f"--current is for tagging one conversation, and {action!r} changes a tag on all of them")
+    if not tags:
+        raise BadInput("--current requires at least one tag (-t)")
+    data = idx_tagmut.apply_tag_mutation(
+        index_path=ctx.index_path,
+        annotations_dir=ctx.annotations_dir,
+        accounts_dir=ctx.accounts_dir,
+        device=ctx.device,
+        actor=ctx.actor,
+        action=action,
+        tags=tags,
+        own_ref=current_session(run_from),
+    )
+    note = "the conversation is not in the index yet; the next 'siftd ingest' that finds it shows it with its tags"
+    return Answer(data=data, remainder=() if data["indexed"] else (Remainder(kind="not-indexed", note=note),))
+
+
 def translate_error(exc: Exception) -> Failure | None:
     """Translate domain exceptions into :class:`faceplate.Failure`."""
     if isinstance(exc, IndexBusyError):
@@ -261,6 +292,8 @@ def translate_error(exc: Exception) -> Failure | None:
         if exc.code in ("address-invalid", "shape-mismatch", "path-conflict", "erased"):
             return BadInput(str(exc))
         return Unavailable(str(exc))
+    if isinstance(exc, OSError) and exc.errno in (errno.EACCES, errno.EPERM, errno.EROFS):
+        return Unavailable(f"siftd may not open {exc.filename} ({exc.strerror}); a sandbox has to allow it that folder")
     if isinstance(exc, (FileNotFoundError, LookupError)):
         return NotFound(str(exc))
     if isinstance(exc, ValueError):
@@ -513,13 +546,15 @@ def build_faces(default_context: CallContext | None = None) -> Faces:
         caller: Caller = Caller("python"),
     ) -> Answer[dict[str, Any]]:
         """Apply, remove, rename, or delete durable session annotations."""
+        ctx = _ctx(caller)
+        if ctx.run_from is not None:
+            return _tag_current(ctx, ctx.run_from, action, entity_id, tags)
         if action in ("apply", "remove") and (not entity_id or not tags):
             raise BadInput(f"action {action!r} requires entity_id and at least one tag")
         if action == "rename" and (not old_name or not new_name):
             raise BadInput("action 'rename' requires old_name and new_name")
         if action == "delete" and not tag_name:
             raise BadInput("action 'delete' requires tag_name")
-        ctx = _ctx(caller)
         return Answer(
             data=dict(
                 idx_tagmut.apply_tag_mutation(
