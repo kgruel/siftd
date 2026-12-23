@@ -10,8 +10,9 @@ fn itsAgents(n: number): string = n == 1 ? "its sub-agent" : `its ${grouped(n)} 
 fn goesFrom(may: May): string =
   may.machines == "" ? "It goes from this siftd, with every copy of its log that siftd has. This cannot be undone." : `It goes from this siftd now, and from ${may.machines} machines when they next pull. This cannot be undone.`
 
-// The harness writes its own log and siftd reads it: erasing is siftd's alone, and what comes after it is read as ever.
-fn staysThere(via: string): string = `${via}'s own log is not touched. If the conversation goes on in it, siftd reads what is added.`
+// The harness writes its own log and siftd reads it. An erasure is of what siftd has read by then: what it reads later is kept,
+// also what was said before and not read yet.
+fn staysThere(via: string): string = `${via}'s own log is not touched, and what siftd reads of it later is kept.`
 
 // On a server everybody who may read reads everybody's: a copy that stays is as readable as this one was.
 fn copiesStay(copies: number, keptBy: string): string = `${keptBy} ${copies == 1 ? "keeps a copy" : "keep copies"} of it, which everybody here can read.`
@@ -53,7 +54,7 @@ component EraseAsk
             text (answered and erasure.known ? "Nobody else here has a copy of it." : "Anybody else's copy of it stays.") testId="erase-copies"
           if agents > 0
             text (agents == 1 ? "It sent a sub-agent, which has a log of its own that repeats what it was told." : `It sent ${grouped(agents)} sub-agents, which have logs of their own that repeat what they were told.`) testId="erase-agents"
-          text staysThere(via)
+          text staysThere(via) testId="erase-stays"
           if may.signed
             text `siftd records that you erased it, and why${may.whose == "" ? "" : `, and tells ${may.whose}`}.` testId="erase-record"
         if busy

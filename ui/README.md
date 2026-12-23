@@ -440,7 +440,7 @@ conversations.
   `reader.contract`), its bands' tooltips among them. The list loses it at once, and one that was asked for before the
   erasure is not shown after it (`dropConversations`, `lib/corpus.ts`). Where siftd says that its index has not
   followed, the page says that, and hides nothing siftd would still answer with. Do not keep a list of erased ids:
-  a conversation that goes on in its harness's log is captured again, under the same id.
+  what siftd reads of a conversation after its erasure is kept, and lists it again under the same id.
 - **One conversation has one name.** The server gives it (`conversation_title`,
   `src/siftd/index/_rules.py`): the name a person gave it, else the harness's, else the task its parent gave
   it, else what its opening is called: its heading when it opens with one, else its first words,

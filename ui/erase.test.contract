@@ -11,6 +11,7 @@ test "erasing is asked for first: it says what goes and what stays, and Escape, 
   tap "erase"
   expect text "erase-head" == "Erase this conversation?"
   expect text "erase-goes" == "It goes from this siftd, with every copy of its log that siftd has. This cannot be undone."
+  expect text "erase-stays" == "Claude Code's own log is not touched, and what siftd reads of it later is kept."
   expect tree missing "erase-record"
   expect tree missing "erase-with"
   type "erase-why" "jkx?"
