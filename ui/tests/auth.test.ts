@@ -147,14 +147,14 @@ test('a token another request renewed meanwhile is tried as it is, without refre
   expect(calls.refresh).toBe(0);
 });
 
-test('other refusals keep their words and carry no reason', async () => {
+test('other refusals keep their words; the one that says who may not read has a reason of its own', async () => {
   useAuth(stand().auth);
   reply = () => Response.json({ error: 'no matching entities found' }, { status: 404 });
   const posted = await postJson('/api/v1/tag', {}).catch((e) => e);
   expect([posted.status, posted.reason, posted.message]).toEqual([404, '', 'no matching entities found']);
   reply = () => Response.json({ status_code: 403, detail: 'Insufficient scope for write operation' }, { status: 403 });
   const read = await getJson('/api/v1/stats').catch((e) => e);
-  expect([read.status, read.reason, read.message]).toEqual([403, '', 'siftd answered 403 for /api/v1/stats']);
+  expect([read.status, read.reason, read.message]).toEqual([403, 'barred', 'siftd answered 403 for /api/v1/stats']);
 });
 
 test('the first request waits out a callback, and carries the token it brought', async () => {

@@ -76,7 +76,7 @@ export async function mend(sent: string | null): Promise<boolean> {
  * `signin(asked, ready)`: whether this page can sign in (`/auth/config` is
  * asked only once a request was refused: `asked`), whether a callback's code
  * exchange is still running, and who holds the token. `ready` is there to ask
- * again once the sift has answered, when any exchange is over.
+ * again once siftd has answered, with a list or a refusal: any exchange is over then.
  */
 export const signin: Sources['signin'] = async ([asked]) => {
   const auth = page();

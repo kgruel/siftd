@@ -157,8 +157,13 @@ fn withPlace(query: string, place: string): string =
 
 fn keptRoom(total: number): number = `${total}`.length * 17.63 + (total > 999 ? floor((`${total}`.length - 1) / 3) * 5.23 : 0)
 fn ofLabelAlignedWidth(total: number): number = ceil(keptRoom(total) + 7 + `of ${grouped(total)}`.length * 0.65 * 11.5) - keptRoom(total) - 7
+// Why there is nothing to show: what the page says large, and the line under it. `who` is signed in; "" is nobody by name.
+fn refusedHead(refusal: string): string =
+  refusal == "older" ? "This siftd is older than its page." : refusal == "newer" ? "This page is older than its siftd." : refusal == "barred" ? "You may not read this siftd." : "siftd isn’t answering."
+fn refusedWhy(refusal: string, on: bool, who: string): string =
+  refusal == "older" ? "It answered in a form the page does not read. Update siftd where it runs, start it again, then try again." : refusal == "newer" ? "siftd was updated since the page was loaded. Load the page again." : refusal == "barred" and on ? `You are signed in${who != "" ? ` as ${who}` : ""}, and that account may not read here. Ask whoever runs this siftd for access, then sign out and sign in again.` : refusal == "barred" ? "It answered, and refused to show its conversations. Ask whoever runs it for access." : "The page loaded, but siftd did not reply."
 fn troubleSaid(trouble: string): string =
-  trouble == "older" ? "This siftd is older than its page. What is shown is from before. Update siftd and start it again, then ask again." : trouble == "newer" ? "This page is older than its siftd. What is shown is from before. Load the page again." : "siftd did not answer. What is shown is its last answer. Ask again."
+  trouble == "barred" ? "You may no longer read this siftd. What is shown is from before. Ask again." : trouble == "older" ? "This siftd is older than its page. What is shown is from before. Update siftd and start it again, then ask again." : trouble == "newer" ? "This page is older than its siftd. What is shown is from before. Load the page again." : "siftd did not answer. What is shown is its last answer. Ask again."
 
 fn noRow(): Row = Row(at=-1, id="", workspace="", task="", opening="", when="", model="", via="", viaName="", by="", ore="", turns="", tokens="", cost="", tags=[], own="", why="", fold="", swarm=0, swarmOf=0, run=false, sum=false, child=false, ghost="", agent="", failed=0, parentAt=-1, said="", before="", hit="", after="")
 fn rowSaid(r: Row): string =
@@ -381,9 +386,11 @@ component App
   // Sign-in (lib/auth.ts): the corpus was refused for want of it, who is signed in, and the two acts.
   derive refusal = match failure(pour) { case some(f) => f.code, case none => pour.trouble }
   derive signinAsked = failed(pour) and refusal == "signin"
+  // siftd answers, and shows nothing until its reader signs in, or may read.
+  derive turnedAway = failed(pour) and (refusal == "signin" or refusal == "barred")
   // siftd and this page are of two versions: asking again changes nothing until one of them is replaced.
   derive unread = refusal == "older" or refusal == "newer"
-  resource account = signin(signinAsked or pour.trouble == "signin", sieve.ready) as shape Account else empty()
+  resource account = signin(signinAsked or pour.trouble == "signin", sieve.ready or turnedAway) as shape Account else empty()
   mutation entering as shape Reply
   mutation leaving as shape Reply
   derive enterError = match entering { case some(r) => r.error, case none => "" }
@@ -1619,7 +1626,7 @@ component App
       header appearance="none" display="flex" flex-direction=(wide ? "row" : "column") align-items=(wide ? "center" : "stretch") padding=(wide ? "0 28px 0 16px" : "0 16px") height=(wide ? 52 : 94) box-sizing="border-box" flex="none" border-bottom="1px solid var(--line)"
         row align-items="center" gap=(wide ? 20 : 10) flex=(wide ? 1 : "none") min-width=0 height=(wide ? 52 : 48)
           link href=(path("home") + query) display="flex" align-items="center" gap=8 flex="none" color="ink" text-decoration="none" aria-label="siftd: the pan" testId="wordmark"
-            PanMark(size=(wide ? 25 : 24), state=(signinAsked ? "empty" : failed(pour) or pour.trouble != "" ? "dashed" : not bare and sieve.kept == 0 ? "empty" : "kept"))
+            PanMark(size=(wide ? 25 : 24), state=(turnedAway ? "empty" : failed(pour) or pour.trouble != "" ? "dashed" : not bare and sieve.kept == 0 ? "empty" : "kept"))
             text "siftd" class=Display font-size=(wide ? 21 : 19) line-height=1.2 letter-spacing="0.01em"
           nav appearance="none" display="flex" gap=4 flex="none" align-items="center" padding="2px 2px 2px 0" margin=(wide ? "0 0 0 -6px" : "0") aria-label="Views"
             KeyLink(label="pan", href=(path("home") + query), tid="face-pan", current=(not weighing and not carding and not lost and not mapping and not fromAtlas), still=still)
@@ -1688,9 +1695,9 @@ component App
           else
             column gap=14 padding=48 align-items="flex-start" flex=1 testId="unreachable"
               row align-items="center" gap=14 color="ink.soft"
-                PanMark(size=48, state="dashed")
-                text (refusal == "older" ? "This siftd is older than its page." : refusal == "newer" ? "This page is older than its siftd." : "siftd isn’t answering.") class=Display font-size=26 color="ink" role="heading" aria-level=1
-              text (refusal == "older" ? "It answered in a form the page does not read. Update siftd where it runs, start it again, then try again." : refusal == "newer" ? "siftd was updated since the page was loaded. Load the page again." : "The page loaded, but siftd did not reply.") font-size=13.5 color="ink.soft" testId="unreachable-why"
+                PanMark(size=48, state=(turnedAway ? "empty" : "dashed"))
+                text refusedHead(refusal) class=Display font-size=26 color="ink" role="heading" aria-level=1 testId="unreachable-head"
+              text refusedWhy(refusal, account.on, account.who) font-size=13.5 color="ink.soft" testId="unreachable-why"
               KeyButton(label="try again", said="Try again", tip="", tid="retry", still=still, press=listen)
         else
           if geo.width > 0
@@ -2177,8 +2184,8 @@ component News
       else if trouble != ""
         button press=ask class=KeyHeavy testId="trouble" title=troubleSaid(trouble) aria-label=troubleSaid(trouble)
           flex-direction="column" gap=2 width=w height=34 padding=0 flex="none" border-style="dashed"
-          text (trouble == "silent" ? "no" : "old")
-          text (trouble == "older" ? "siftd" : trouble == "newer" ? "page" : "answer")
+          text (trouble == "silent" or trouble == "barred" ? "no" : "old")
+          text (trouble == "older" ? "siftd" : trouble == "newer" ? "page" : trouble == "barred" ? "access" : "answer")
 
 // What is waited for, said small where the answer will stand.
 component Waits

@@ -160,9 +160,11 @@ group('one corpus after another', () => {
     await expect(pourNews()).rejects.toThrow('siftd answered 503');
     server.status = 401;
     await expect(pourNews()).rejects.toMatchObject({ reason: 'signin' });
+    server.status = 403;
+    await expect(pourNews()).rejects.toMatchObject({ reason: 'barred' });
     server.status = 200;
     await pourNews();
-    for (const [status, trouble] of [[503, 'silent'], [401, 'signin'], [200, '']] as const) {
+    for (const [status, trouble] of [[503, 'silent'], [401, 'signin'], [403, 'barred'], [200, '']] as const) {
       server.status = status;
       expect([(await pourNews()).trouble, shownIds()]).toEqual([trouble, ['a']]);
     }
