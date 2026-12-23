@@ -91,6 +91,7 @@ PURE = frozenset(
         "siftd.index._rules",
         "siftd.index.changes",
         "siftd.index.folds",
+        "siftd.index.ledger",
         "siftd.index.lineage",
         "siftd.index.stamp",
         "siftd.index.tags",
@@ -143,6 +144,7 @@ SHELL = frozenset(
         "siftd.surface",
         "siftd.surface.backup",
         "siftd.surface.credentials",
+        "siftd.surface.doctor",
         "siftd.surface.erase",
         "siftd.surface.live",
         "siftd.surface.mcp_server",
@@ -175,6 +177,11 @@ PROPERTY_FOR: dict[str, tuple[str, ...]] = {
     "siftd.index.folds": (
         "tests/test_index_folds.py::test_fold_is_deterministic_and_blind_to_dict_order",
         "tests/test_index_folds.py::test_fold_emits_one_safe_distinct_event_per_node_in_document_order",
+    ),
+    "siftd.index.ledger": (
+        "tests/test_index_folds.py::test_a_log_s_ledger_says_how_many_since_when_and_where",
+        "tests/test_index_folds.py::test_a_reason_is_told_whole_and_only_when_it_is_a_name",
+        "tests/test_index_folds.py::test_no_ledger_tells_what_a_record_says",
     ),
     "siftd.index.lineage": (
         "tests/test_index_folds.py::test_lineage_lookup_and_resolution_are_order_independent_and_reject_self_links",
