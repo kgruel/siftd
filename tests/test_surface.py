@@ -48,7 +48,7 @@ from siftd.index import tagmut as idx_tagmut
 from siftd.index import update as idx_update
 from siftd.index.embedder import EmbedderSettings
 from siftd.index.lineage import SpawnCall, agents_named
-from siftd.paths import credential_file
+from siftd.paths import account_dirs, credential_file
 from siftd.peek import FollowTurn, LiveSession
 from siftd.peek.board import LiveBoard
 from siftd.surface import mcp_server, render
@@ -1600,6 +1600,16 @@ def test_a_call_says_which_agent_it_sent_only_where_the_log_does(tmp_path: Path)
     desk = LiveDesk(LiveBoard(roots={"claude_code": [tmp_path / "session-state"]}, look_every=0.0, walk_every=0.0))
     # A log says whom its call names, archived or not; the page looks for that one before it offers it.
     assert told(desk.conversation(parent, **asked)) == {**known, "gone": ids["a9"], "mute": ids["a6"]}
+    # On a server ada's call sent ada's agent, though the server ran the same session.
+    accounts = tmp_path / "accounts"
+    shutil.copytree(tmp_path / "vault", account_dirs(accounts, "ada")[0])
+    pool = tmp_path / "pool.db"
+    idx_rebuild.rebuild_index(index_path=pool, vault_dir=tmp_path / "vault", accounts_dir=accounts, build_atlas=False)
+    refs = {i: session_ref("claude_code", f"S.{a}") for a, i in ids.items()}
+    hers = {c: i and session_id(refs[i], account="ada") for c, i in known.items()}
+    assert told(idx_query.get_conversation_detail(pool, parent, **asked)) == known
+    asked_for = session_id(session_ref("claude_code", "S"), account="ada")
+    assert told(idx_query.get_conversation_detail(pool, asked_for, **asked)) == hers
     # Each agent goes by its task, running and archived, and not by the words it was sent out with.
     running = {row["id"]: row["title"] for row in desk.sessions()["sessions"] if row["id"] != ids["a6"]}
     listed = idx_query.list_conversations(index, visible=frozenset({"opening"}))["conversations"]
@@ -1619,5 +1629,7 @@ def test_a_call_says_which_agent_it_sent_only_where_the_log_does(tmp_path: Path)
 def test_an_agent_is_named_as_its_harness_writes_it(harness: str, stored: dict[str, Any], named: str | None) -> None:
     """An agent's own agents are logged with the session at the top, so that is where Claude Code's is looked for."""
     call = SpawnCall("e", None, "", json.dumps(stored))
-    ids = {session_id(session_ref(harness, named))} if named else set()
-    assert agents_named(call, harness=harness, sid="top.a1" if harness == "claude_code" else "top") == ids
+    for account in (None, "ada"):
+        ids = {session_id(session_ref(harness, named), account=account)} if named else set()
+        sid = "top.a1" if harness == "claude_code" else "top"
+        assert agents_named(call, harness=harness, sid=sid, account=account) == ids

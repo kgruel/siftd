@@ -33,6 +33,7 @@ from siftd.annotations import (
     read_annotations,
     read_device_log,
 )
+from siftd.config import set_config
 from siftd.ids import (
     account_folder,
     account_of_folder,
@@ -55,7 +56,7 @@ from siftd.index.schema import (
     open_staging_index,
     read_schema_version,
 )
-from siftd.paths import list_accounts
+from siftd.paths import accounts_dir, list_accounts
 from siftd.pricing import (
     DEFAULT_CACHE_CREATION_MULTIPLIER,
     DEFAULT_CACHE_READ_MULTIPLIER,
@@ -229,18 +230,24 @@ def test_an_account_has_a_folder_of_its_own(account: str, folder: str, data: st.
     assert whose is None or account_folder(whose) == folder
 
 
-def test_accounts_are_named_readably_and_within_a_file_name(tmp_path: Path) -> None:
+def test_accounts_are_named_readably_and_within_a_file_name(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     named = {"ada@example.org": "ada@example.org", "Ada Lovelace": "^ada%20^lovelace", ".ada": "%2eada"}
     assert {account: account_folder(account) for account in named} == named
     assert len(account_folder("a" * 255)) == 255
     for bad in ("", "a" * 256, "é" * 100, "ada\n", "a\x00b", "\ud800"):
         with pytest.raises(ValueError):
             account_folder(bad)
+    kept = tmp_path / "kept"
     for name in (*named.values(), "Ada", ".cache", "%41da"):
-        (tmp_path / name).mkdir()
-    (tmp_path / "notes").touch()
-    assert list_accounts(tmp_path) == (sorted(named), [tmp_path / n for n in ("%41da", ".cache", "Ada")])
+        (kept / name).mkdir(parents=True)
+    (kept / "notes").touch()
+    assert list_accounts(kept) == (sorted(named), [kept / n for n in ("%41da", ".cache", "Ada")])
     assert list_accounts(tmp_path / "gone") == ([], [])
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+    assert accounts_dir() == tmp_path / "data" / "siftd" / "accounts"
+    set_config("accounts.path", str(kept))
+    assert accounts_dir() == kept
 
 
 @given(
