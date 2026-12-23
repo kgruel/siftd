@@ -75,9 +75,9 @@ def credentials_dir() -> Path:
     return state_dir() / "credentials"
 
 
-def credential_file(issuer: str) -> Path:
-    """Stored OAuth credential file keyed by issuer URL hash."""
-    return credentials_dir() / f"{hashlib.sha256(issuer.encode()).hexdigest()[:12]}.json"
+def credential_file(key: str) -> Path:
+    """Where the sign-in to an issuer is stored: ``key`` is its URL, with the client's name where that says more."""
+    return credentials_dir() / f"{hashlib.sha256(key.encode()).hexdigest()[:12]}.json"
 
 
 def _config_path_override(section: str, key: str) -> Path | None:

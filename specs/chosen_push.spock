@@ -1,0 +1,269 @@
+// What a person's machines send to each of several servers, when one of them is meant to hold some projects only.
+//
+// One person has a laptop, where two sessions are captured, and a bench. `home` is sent everything. `work` is sent one
+// project, so of the two sessions it may only ever hold `open`, and may hear nothing about `secret`: no text, no tag,
+// no erasure. Which project a session is of is known once it is indexed, and an erased session is in no index.
+//
+// A log of captures is one session's, so it goes whole or not at all. The log of tags and the log of erasures are about
+// all sessions: of these a server is sent some lines. So one machine's log differs from server to server, by more than
+// its length, and a copy of it takes in lines it lacks instead of the end of the log.
+//
+// Models:
+//   - safe_two_servers:            lines about what a server holds or is now sent; copies take in lines -> SAFE
+//   - bug_unindexed_goes_up:       a log that is not indexed yet is sent -> FAILS nothing_unchosen_goes_up
+//   - bug_all_erasures_go_up:      the erasure log is sent whole -> FAILS nothing_unchosen_goes_up
+//   - bug_erasures_by_project:     erasures go by project, as tags do, and an erased session has none any more
+//                                  -> FAILS erased_is_not_shown
+//   - bug_own_erasures_only:       a machine sends only the erasures it made -> FAILS erased_is_not_shown
+//   - bug_copy_replaced:           a copy of a log is replaced by another's -> FAILS nothing_is_unsaid
+//
+// Machines of several people, and what an index makes of all this: specs/multi_device_sync.spock.
+
+type Place;   // {laptop, bench, home, work}
+type Session; // {open, secret}
+
+const MACHINES: Set<Place>;
+const SERVERS: Set<Place>;
+const CAPTURES: Place;                  // the machine the sessions run on
+const MAY_HOLD: Map<Place, Set<Session>>; // what each server is meant to hold
+const EVERYTHING: Set<Place>;           // the servers that are sent all there is, indexed or not
+const MAX_SAID: Int;
+
+const WAIT_FOR_INDEX: Bool;      // true: a session of an unknown project is held back
+const ERASURES_CHOSEN: Bool;     // true: a server is sent only the erasures of what it holds or gets
+const ERASURES_BY_HOLDING: Bool; // true: that is asked of the server, not of the index
+const FORWARD_ERASURES: Bool;    // true: a machine sends every erasure it knows of, whoever made it
+const TAKE_IN_LINES: Bool;       // true: a copy of a log takes in lines; false: it is replaced
+
+// A line of a tag log or an erasure log: whose log it is in, and which session it is about.
+struct Said {
+    by: Place,
+    about: Session,
+}
+
+struct Copy {
+    logs: Set<Session>,
+    tags: Set<Said>,
+    erased: Set<Said>,
+}
+
+struct State {
+    at: Map<Place, Copy>,
+    indexed: Map<Place, Set<Session>>,
+    ever: Map<Place, Set<Said>>, // every tag a place ever held
+    said: Int,
+}
+
+fn wiped(c: Copy) -> Set<Session> {
+    { e.about for e in c.erased }
+}
+
+fn shown(c: Copy) -> Set<Session> {
+    { s for s in c.logs if !(s in wiped(c)) }
+}
+
+// The lines of `new` join `old`. The other rule: what each log in `new` says is all the copy says from then on.
+fn taken(old: Set<Said>, new: Set<Said>) -> Set<Said> {
+    if TAKE_IN_LINES { old | new } else { { r for r in old if all n in new { n.by != r.by } } | new }
+}
+
+impl State {
+    action init() -> State {
+        let nothing: Set<Said> = {};
+        let none: Set<Session> = {};
+        State {
+            at: { p -> Copy { logs: none, tags: nothing, erased: nothing } for p: Place },
+            indexed: { p -> none for p: Place },
+            ever: { p -> nothing for p: Place },
+            said: 0,
+        }
+    }
+
+    // The sessions whose project a machine can tell: its index has them, and they are not erased here.
+    fn known(self, m: Place) -> Set<Session> {
+        { s for s in self.indexed[m] if s in shown(self.at[m]) }
+    }
+
+    fn chosen(self, m: Place, v: Place) -> Set<Session> {
+        if v in EVERYTHING {
+            self.at[m].logs
+        } else {
+            let unknown = if WAIT_FOR_INDEX { {} } else { self.at[m].logs - self.indexed[m] };
+            { s for s in self.known(m) if s in MAY_HOLD[v] } | unknown
+        }
+    }
+
+    // What `v` holds once `m` has pushed to it.
+    fn given(self, m: Place, v: Place) -> Copy {
+        let mine = self.at[m];
+        let theirs = self.at[v];
+        let goes = self.chosen(m, v);
+        let sent: Set<Session> = if m == CAPTURES { goes } else { {} };
+        let there = theirs.logs | sent;
+        let erased = {
+            e for e in mine.erased
+            if (FORWARD_ERASURES || e.by == m)
+                && (v in EVERYTHING || !ERASURES_CHOSEN || e.about in (if ERASURES_BY_HOLDING { there } else { goes }))
+        };
+        let tags = { t for t in mine.tags if t.by == m && (v in EVERYTHING || t.about in (goes | theirs.logs)) };
+        Copy { logs: there, tags: taken(theirs.tags, tags), erased: taken(theirs.erased, erased) }
+    }
+
+    fn with(self, p: Place, c: Copy) -> State {
+        Self { ..self, at: self.at.update(p, c), ever: self.ever.update(p, self.ever[p] | c.tags) }
+    }
+
+    action capture(self, s: Session) -> State {
+        let c = self.at[CAPTURES];
+        require !(s in c.logs);
+        self.with(CAPTURES, Copy { ..c, logs: c.logs | {s} })
+    }
+
+    action index(self, m: Place) -> State {
+        require m in MACHINES;
+        require self.indexed[m] != self.at[m].logs;
+        Self { ..self, indexed: self.indexed.update(m, self.at[m].logs) }
+    }
+
+    // Somebody tags a session they see, on a machine or on a server.
+    action tag(self, p: Place, s: Session) -> State {
+        require self.said < MAX_SAID;
+        let c = self.at[p];
+        require s in shown(c);
+        require !(Said { by: p, about: s } in c.tags);
+        let next = self.with(p, Copy { ..c, tags: c.tags | {Said { by: p, about: s }} });
+        Self { ..next, said: self.said + 1 }
+    }
+
+    action erase(self, p: Place, s: Session) -> State {
+        require self.said < MAX_SAID;
+        let c = self.at[p];
+        require s in shown(c);
+        let next = self.with(p, Copy { ..c, erased: c.erased | {Said { by: p, about: s }} });
+        Self { ..next, said: self.said + 1 }
+    }
+
+    action push(self, m: Place, v: Place) -> State {
+        require m in MACHINES && v in SERVERS;
+        let next = self.given(m, v);
+        require next != self.at[v];
+        self.with(v, next)
+    }
+
+    // Everything the server holds comes down, the machine's own logs too: a new disk gets them back this way.
+    action pull(self, m: Place, v: Place) -> State {
+        require m in MACHINES && v in SERVERS;
+        let mine = self.at[m];
+        let theirs = self.at[v];
+        let next = Copy {
+            logs: mine.logs | theirs.logs,
+            tags: taken(mine.tags, theirs.tags),
+            erased: taken(mine.erased, theirs.erased),
+        };
+        require next != mine;
+        self.with(m, next)
+    }
+
+    action next(self) -> State {
+        any {
+            any s: Session { self.capture(s) },
+            any m: Place { self.index(m) },
+            any p: Place, s: Session { any { self.tag(p, s), self.erase(p, s) } },
+            any m: Place, v: Place { any { self.push(m, v), self.pull(m, v) } },
+        }
+    }
+
+    // --- Safety Invariants ---
+
+    // 1. A server holds, and hears of, nothing but what it is meant to hold: at any time.
+    fn nothing_unchosen_goes_up(self) -> Bool {
+        all v in SERVERS {
+            let c = self.at[v];
+            all s in c.logs { s in MAY_HOLD[v] }
+                && all t in c.tags { t.about in MAY_HOLD[v] }
+                && all e in c.erased { e.about in MAY_HOLD[v] }
+        }
+    }
+
+    // 2. A server that a machine has nothing more to send shows nothing that this machine knows to be erased.
+    fn erased_is_not_shown(self) -> Bool {
+        all m in MACHINES {
+            all v in SERVERS {
+                self.given(m, v) == self.at[v] ==> all s in shown(self.at[v]) { !(s in wiped(self.at[m])) }
+            }
+        }
+    }
+
+    // 3. A tag that a place holds stays there, whichever servers its machines exchange with, in whatever order.
+    fn nothing_is_unsaid(self) -> Bool {
+        all p: Place { all t in self.ever[p] { t in self.at[p].tags } }
+    }
+
+    // 4. A server that a machine has nothing more to send holds every session of its projects that the machine
+    //    captured and can tell the project of.
+    fn chosen_is_there(self) -> Bool {
+        all v in SERVERS {
+            self.given(CAPTURES, v) == self.at[v]
+                ==> all s in self.known(CAPTURES) { s in MAY_HOLD[v] ==> s in self.at[v].logs }
+        }
+    }
+}
+
+model safe_two_servers {
+    type Place = {laptop, bench, home, work};
+    type Session = {open, secret};
+    const MACHINES = {laptop, bench};
+    const SERVERS = {home, work};
+    const CAPTURES = laptop;
+    const MAY_HOLD = { laptop -> {}, bench -> {}, home -> {open, secret}, work -> {open} };
+    const EVERYTHING = {home};
+    const MAX_SAID = 2;
+    const WAIT_FOR_INDEX = true;
+    const ERASURES_CHOSEN = true;
+    const ERASURES_BY_HOLDING = true;
+    const FORWARD_ERASURES = true;
+    const TAKE_IN_LINES = true;
+    init = State::init;
+    next = State::next;
+    invariants = [
+        State::nothing_unchosen_goes_up,
+        State::erased_is_not_shown,
+        State::nothing_is_unsaid,
+        State::chosen_is_there,
+    ];
+    deadlock = false;
+    expect = ok;
+}
+
+model bug_unindexed_goes_up {
+    ..safe_two_servers;
+    const WAIT_FOR_INDEX = false;
+    expect = invariant(State::nothing_unchosen_goes_up);
+}
+
+model bug_all_erasures_go_up {
+    ..safe_two_servers;
+    const ERASURES_CHOSEN = false;
+    expect = invariant(State::nothing_unchosen_goes_up);
+}
+
+model bug_erasures_by_project {
+    ..safe_two_servers;
+    const ERASURES_BY_HOLDING = false;
+    invariants = [State::erased_is_not_shown];
+    expect = invariant(State::erased_is_not_shown);
+}
+
+model bug_own_erasures_only {
+    ..safe_two_servers;
+    const FORWARD_ERASURES = false;
+    invariants = [State::erased_is_not_shown];
+    expect = invariant(State::erased_is_not_shown);
+}
+
+model bug_copy_replaced {
+    ..safe_two_servers;
+    const TAKE_IN_LINES = false;
+    invariants = [State::nothing_is_unsaid];
+    expect = invariant(State::nothing_is_unsaid);
+}

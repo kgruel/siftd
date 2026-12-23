@@ -7,6 +7,7 @@ import hashlib
 import json
 import sqlite3
 from collections.abc import Callable, Collection, Iterable, Iterator
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
 
@@ -43,6 +44,8 @@ from siftd.index._query_stats import (
     build_workspaces_list,
 )
 from siftd.index._rules import ASIDE_TAGS, parse_date_bound
+from siftd.index.changes import decode_source_entry, inc_state_key, parse_inc_state, split_source_key
+from siftd.index.fingerprints import scan_vault_fingerprints
 from siftd.index.schema import INDEX_SCHEMA_VERSION, read_schema_version
 from siftd.index.workspaces import project_names
 from siftd.paths import pricing_override_file
@@ -785,6 +788,132 @@ def projects_of(index_path: Path, folders: Iterable[str]) -> dict[str, dict[str,
     with contextlib.suppress(IndexUnavailableError, IndexBusyError):  # A page asks every few seconds: name them once.
         places = _summed(index_path, ("projects", *sorted(asked.values())), named)
     return {folder: places[path] for folder, path in asked.items()}
+
+
+_UNNOTED = "the index does not say where its conversations came from; run 'siftd ingest'"
+
+
+@dataclass(frozen=True)
+class Logged:
+    """A conversation, and what is kept of it where."""
+
+    id: str
+    owner: str | None
+    logs: tuple[tuple[str, str], ...]  # every copy of its log in its owner's vault, by device and source
+    shares: frozenset[str]  # the other conversations that these logs hold
+    in_old_database: bool
+    kept_by: frozenset[str | None]  # who else has the conversation; None is the server's own store
+
+
+def logs_of_conversation(index_path: Path, ref_or_id: str) -> list[Logged] | None:
+    """A conversation, then every agent it sent and that they sent, each with its logs. None when there is no such one.
+
+    A log that was captured by several devices is there for each. IndexUnavailableError when the index could not note
+    where its conversations came from: the next ingest does.
+    """
+    with ro_connection(index_path) as conn:
+        if (first := resolve_session_row(conn, ref_or_id)) is None:
+            return None
+        family = {str(first["id"]): first}
+        level = list(family)
+        while level:
+            rows = conn.execute(
+                "SELECT s.* FROM sessions s JOIN session_links l ON l.session_id = s.id "
+                "WHERE l.parent_session_id IN (SELECT value FROM json_each(?)) "
+                "AND l.kind IN (SELECT value FROM json_each(?)) ORDER BY s.id",
+                (json.dumps(level), json.dumps(sorted(CONTAINMENT_KINDS))),
+            ).fetchall()
+            level = [str(row["id"]) for row in rows if str(row["id"]) not in family]
+            family |= {str(row["id"]): row for row in rows if str(row["id"]) in level}
+        record = conn.execute("SELECT value FROM index_meta WHERE key = ?", (inc_state_key(first["owner"]),)).fetchone()
+        if (state := parse_inc_state(str(record[0]) if record else None)) is None:
+            raise IndexUnavailableError(_UNNOTED)
+        logs: dict[str, list[tuple[str, str]]] = {}
+        holds: dict[tuple[str, str], tuple[str, ...]] = {}
+        for key, entry in state["sources"].items():
+            at = split_source_key(key)
+            holds[at] = decode_source_entry(at[1], entry).refs
+            for ref in holds[at]:
+                logs.setdefault(ref, []).append(at)
+        old = {
+            str(row[0])
+            for row in conn.execute(
+                "SELECT session_id FROM session_aliases WHERE session_id IN (SELECT value FROM json_each(?)) "
+                "AND alias NOT LIKE 's\\_%' ESCAPE '\\'",
+                (json.dumps(sorted(family)),),
+            )
+        }
+        ids = {str(row["canonical_ref"]): sid for sid, row in family.items()}
+        kept_by: dict[str, set[str | None]] = {}
+        for row in conn.execute(
+            "SELECT canonical_ref, owner FROM sessions "
+            "WHERE canonical_ref IN (SELECT value FROM json_each(?)) AND owner IS NOT ?",
+            (json.dumps(sorted(ids)), first["owner"]),
+        ):
+            kept_by.setdefault(str(row["canonical_ref"]), set()).add(row["owner"])
+        return [
+            Logged(
+                id=sid,
+                owner=row["owner"],
+                logs=tuple(sorted(logs.get(str(row["canonical_ref"]), ()))),
+                shares=frozenset(
+                    ids.get(ref, ref) for at in logs.get(str(row["canonical_ref"]), ()) for ref in holds[at]
+                )
+                - {sid},
+                in_old_database=sid in old or row["source_kind"] == "legacy",
+                kept_by=frozenset(kept_by.get(str(row["canonical_ref"]), ())),
+            )
+            for sid, row in family.items()
+        ]
+
+
+@dataclass(frozen=True)
+class CapturedLog:
+    """What the index knows of one log that this machine captured."""
+
+    source: str
+    #: The project of each conversation in it that something is said in. None where the index does not know, or knows it
+    #: from another copy of the log: that one may have been written in another folder.
+    projects: tuple[str | None, ...]
+    current: bool  # whether that is what the vault holds of the log now
+
+
+@dataclass(frozen=True)
+class Placed:
+    """The project of a conversation of this machine's own index, and the folder and git remote it goes by."""
+
+    project: str | None
+    folder: str | None
+    remote: str | None
+
+
+def captured_logs(index_path: Path, vault_dir: Path, device: str) -> tuple[list[CapturedLog], dict[str, Placed]]:
+    """The logs that ``device``, this machine, holds in its vault, and where each conversation of the index is placed,
+    by the reference that tags name it by. A log that is erased altogether is left out.
+
+    IndexUnavailableError when the index could not note where its conversations came from: the next ingest does.
+    """
+    with ro_connection(index_path) as conn:
+        record = conn.execute("SELECT value FROM index_meta WHERE key = ?", (inc_state_key(None),)).fetchone()
+        rows = conn.execute(
+            "SELECT s.canonical_ref AS ref, s.source_device, s.source_ref, w.name, w.path, w.git_remote "
+            "FROM sessions s LEFT JOIN workspaces w ON w.id = s.workspace_id WHERE s.owner IS NULL"
+        ).fetchall()
+    placed = {str(row["ref"]): Placed(row["name"], row["path"], row["git_remote"]) for row in rows}
+    read_from = {(row["source_device"], row["source_ref"], str(row["ref"])): row["name"] for row in rows}
+    if (state := parse_inc_state(str(record[0]) if record else None)) is None:
+        raise IndexUnavailableError(_UNNOTED)
+    logs = []
+    for key, now in scan_vault_fingerprints(vault_dir)[2].items():
+        at, source = split_source_key(key)
+        if at != device:
+            continue
+        entry = decode_source_entry(source, state["sources"][key]) if key in state["sources"] else None
+        if entry is None or not entry.erased:
+            refs = [ref for ref in entry.refs if ref not in state["unsaid"]] if entry is not None else []
+            projects = tuple(read_from.get((device, source, ref)) for ref in refs)
+            logs.append(CapturedLog(source, projects, current=entry is not None and entry.fingerprint == now))
+    return logs, placed
 
 
 def get_workspace_detail(index_path: Path, workspace_id: str) -> dict[str, Any] | None:

@@ -322,7 +322,8 @@ def test_an_account_that_breaks_once_it_was_read_is_left_out_whole(
 def test_an_index_of_another_version_says_so_until_it_is_made_anew(
     tmp_path: Path, version: int, remake: Callable[..., Any]
 ) -> None:
-    """Every reader and the tag writer refuse it with what to do; only the health check answers, and says it waits."""
+    """Every reader and the tag writer refuse it with what to do; only the health check answers, and says it waits. A
+    tag by reference needs no index: it is kept, and stands in the one made anew."""
     vault_dir, ann_dir, _logs, idx, _sources = _seed_kill_corpus(tmp_path, count=3)
     sid = session_id(session_ref("claude_code", "kill-seed-00"))
     conn = open_index_rw(idx, ensure_schema=False)
@@ -353,12 +354,18 @@ def test_an_index_of_another_version_says_so_until_it_is_made_anew(
         with pytest.raises(IndexUnavailableError, match="another version of siftd; run 'siftd ingest'"):
             ask()
     assert not read_annotations(ann_dir)
+    ref = session_ref("claude_code", "kill-seed-00")
+    kept = apply_tag_mutation(
+        index_path=idx, annotations_dir=ann_dir, device="d", actor="a", action="apply", own_ref=ref, tags=["kept"]
+    )
+    assert kept["indexed"] is False
     health = get_health(idx)
     assert (health["migration_pending"], health["conversations"]) == (True, 3)
 
     remake(index_path=idx, vault_dir=vault_dir, annotations_dir=ann_dir, build_atlas=False)
     for ask in (*readers, tag):
         ask()
+    assert {"kept", "t"} <= {t["name"] for t in list_tags(idx)["tags"]}
     assert get_health(idx)["migration_pending"] is False
     oracle = tmp_path / "oracle.db"
     rebuild_index(index_path=oracle, vault_dir=vault_dir, annotations_dir=ann_dir, build_atlas=False)

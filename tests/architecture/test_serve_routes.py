@@ -1,6 +1,7 @@
 """Route-table authorization ratchet for rebuilt ``siftd serve``.
 
-Locks the exact 14 ``/api/v1/*`` routes (13 Sieve data routes + health),
+Locks the exact ``/api/v1/*`` routes (the Sieve data routes, health, erasing, push
+and pull),
 ``/auth/config``, ``/static/*``, and Sieve ``ui_static`` routes, verifying
 every data route calls ``owner_filter`` with the expected ``Access`` class.
 """
@@ -20,7 +21,8 @@ from litestar.utils.sync import AsyncCallable  # noqa: E402
 
 from siftd.serve.app import create_app  # noqa: E402
 
-READ, ANNOTATE, NO_AUTH, NO_DATA = "read", "annotate", "no-auth", "no-data"
+READ, ANNOTATE, ERASE, SYNC = "read", "annotate", "erase", "sync"
+NO_AUTH, NO_DATA = "no-auth", "no-data"
 
 EXPECTED_ROUTES: dict[tuple[str, str], str] = {
     ("GET", "/auth/config"): NO_AUTH,
@@ -40,6 +42,19 @@ EXPECTED_ROUTES: dict[tuple[str, str], str] = {
     ("GET", "/api/v1/workspaces"): READ,
     ("GET", "/api/v1/workspaces/{id:str}"): READ,
     ("POST", "/api/v1/tag"): ANNOTATE,
+    # Its owner may, and an admin
+    ("GET", "/api/v1/conversations/{id:str}/erase"): ERASE,
+    ("POST", "/api/v1/conversations/{id:str}/erase"): ERASE,
+    # Who one is here and what one may do, also for who may not read
+    ("GET", "/api/v1/me"): SYNC,
+    # Push and pull: the caller's own store, and no other
+    ("GET", "/api/v1/sync/status"): NO_AUTH,
+    ("GET", "/api/v1/sync/devices"): SYNC,
+    ("GET", "/api/v1/sync/devices/{name:str}"): SYNC,
+    ("POST", "/api/v1/sync/devices/{name:str}"): SYNC,
+    ("POST", "/api/v1/sync/devices/{name:str}/lacking"): SYNC,
+    ("GET", "/api/v1/sync/chunks/{sha256:str}"): SYNC,
+    ("PUT", "/api/v1/sync/chunks/{sha256:str}"): SYNC,
     # Static assets (oidc.js) and prebuilt Sieve UI
     ("GET", "/static/{file_path:path}"): NO_AUTH,
     ("HEAD", "/static/{file_path:path}"): NO_AUTH,

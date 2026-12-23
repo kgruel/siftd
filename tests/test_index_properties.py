@@ -31,13 +31,14 @@ from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal
+from unittest.mock import patch
 
 import pytest
 from harnesslog.decoders import claude_code, codex_cli
 from hypothesis import event, given, settings
 from hypothesis import strategies as st
 from rawcask import Address, Vault
-from verify.helpers import DAMAGES, SAID, DeterministicHashEmbedder, damage_account
+from verify.helpers import DAMAGES, SAID, DeterministicHashEmbedder, damage_account, damage_store
 
 from siftd.annotations import append_annotation
 from siftd.capture import HostFacts, capture_source, erase_source, list_primary_sources, spread_erasures
@@ -57,8 +58,11 @@ from siftd.index.query import (
     list_workspaces,
     search_index,
 )
+from siftd.index.tagmut import apply_tag_mutation
 from siftd.index.workspaces import project_names
 from siftd.paths import account_dirs
+from siftd.surface.backup import BackupResult, back_up
+from siftd.surface.ops import CallContext, update_index_of
 
 # --- Vocabulary --------------------------------------------------------------------------------------------
 
@@ -93,6 +97,7 @@ USER_TAGS = ("bug", "perf", "ship")
 ANNOTATED_TAGS = (*USER_TAGS, "siftd:derivative", "shell:test")
 FILTER_TAGS = (*ANNOTATED_TAGS, "shell:vcs", "shell:")  # "shell:" is a prefix: every shell tag
 V16_SCHEMA = Path(__file__).parent / "fixtures" / "schemas" / "v16.sql"
+ONLY_DECODERS_NOTICE = ("facts", "log")  # of the ways to damage a store: what a log says, not how it is kept
 EXHAUSTIVE = 1000  # a search n no corpus here can fill
 
 LIST_VISIBLE = frozenset({"opening", "harness", "remote", "lineage", "timing", "economy"})
@@ -553,6 +558,40 @@ def index_alone(root: Path, pool: Pool, name: str | None) -> Path:
         (alone / account_folder(name)).symlink_to(root / "accounts" / account_folder(name))
     old = [replace(s, owners=(name,)) for s in pool.old if name in s.owners]
     return _index_stores(root, alone.name, own=root / "nothing", accounts=alone, old=old).index_path
+
+
+def back_up_pool(root: Path) -> BackupResult:
+    """Back up what every store under ``root`` keeps."""
+    return back_up(
+        root / "backup",
+        vault_dir=root / "vault",
+        annotations_dir=root / "annotations",
+        legacy_db=root / "siftd.db",
+        accounts_dir=root / "accounts",
+    )
+
+
+def index_backup(root: Path, pool: Pool) -> RebuildResult:
+    """Index the backup in place, over the same old database: a row of it names the file it is from."""
+    return _index_stores(root, "kept", own=root / "backup", accounts=root / "backup" / "accounts", old=pool.old)
+
+
+def ingest_backup(root: Path) -> Path:
+    """``siftd ingest`` over the backup of a machine's own store, in place, on the device that made it."""
+    index, backup = root / "in-place.db", root / "backup"
+    update_index_of(
+        CallContext(
+            index_path=index,
+            vault_dir=backup / "vault",
+            annotations_dir=backup / "annotations",
+            vectors_dir=root / "vectors",
+            legacy_db=root / "siftd.db",
+            accounts_dir=backup / "accounts",
+            device=SPARE_DEVICE,
+            config_path=root / "no-config.toml",
+        )
+    )
+    return index
 
 
 def _index_stores(
@@ -1274,13 +1313,19 @@ def _assert_files_are_their_papers(index: Path, everything: list[str]) -> None:
 
 
 @settings(max_examples=12, deadline=None)
-@given(pool=pools(), damaged=st.dictionaries(st.sampled_from(PEOPLE), st.sampled_from(DAMAGES), min_size=1))
-def test_accounts_are_a_disjoint_union(pool: Pool, damaged: dict[str, str]) -> None:
+@given(
+    pool=pools(),
+    damaged=st.dictionaries(st.sampled_from(PEOPLE), st.sampled_from(DAMAGES), min_size=1),
+    own_damage=st.sampled_from([how for how in DAMAGES if how not in ONLY_DECODERS_NOTICE]),
+)
+def test_accounts_are_a_disjoint_union(pool: Pool, damaged: dict[str, str], own_damage: str) -> None:
     """An index over several accounts holds, of each, the rows of an index over that account alone, table by table,
     and no others; and says of each what that one says. The server's own store is an account without a name: what is
     its own is what a machine that never heard of accounts would have. A name everybody shares finds everybody's.
     Of an account whose folder cannot be read it holds nothing, whatever an old database has of it, and says so; the
-    others' rows are as they were, and so are its own once the folder is mended."""
+    others' rows are as they were, and so are its own once the folder is mended. An index over a backup of it all is
+    the same index, and stays that when an account breaks or goes, or the server's own store does, for the backup
+    keeps what it had of it."""
     held = {name: {c.session.ref for c in h.captures} for name, h in pool.holdings.items()}
     if len(held["alice"] & held["Bob B"]) > 1:
         event("two people hold the same sessions")
@@ -1322,6 +1367,13 @@ def test_accounts_are_a_disjoint_union(pool: Pool, damaged: dict[str, str]) -> N
             shared = {i for i, row in ((session_id(ref, account=n), n) for n in alone) if i in pool.whose()}
             assert found_by(whole, session_id(ref)) == (own if own[0] else (len(shared), shared)), ref
 
+        def kept() -> dict[str | None, Any]:
+            index = index_backup(root, pool).index_path
+            return {name: rows_of(index, name) for name in parts}
+
+        assert not back_up_pool(root).accounts_left_out
+        assert kept() == parts
+
         mends = [damage_account(root / "accounts", name, how) for name, how in damaged.items()]
         rest = try_pool(root, pool)
         assert rest.accounts_left_out.keys() == damaged.keys()
@@ -1329,10 +1381,34 @@ def test_accounts_are_a_disjoint_union(pool: Pool, damaged: dict[str, str]) -> N
         left = {name: part for name, part in parts.items() if name not in damaged}
         assert {name: rows_of(rest.index_path, name) for name in left} == left
         assert count_rows(rest.index_path) == {t: sum(len(part[t]) for part in left.values()) for t in parts[None]}
+        # A backup takes in whatever its logs keep whole, also what no decoder can make sense of: that is what was said.
+        taken = {name for name, how in damaged.items() if how in ONLY_DECODERS_NOTICE}
+        done = back_up_pool(root)
+        assert done.accounts_left_out.keys() == damaged.keys() - taken
+        assert not any(SAID in why or "\n" in why for why in done.accounts_left_out.values())
+        assert index_backup(root, pool).accounts_left_out.keys() == taken
+        sound = {name: part for name, part in parts.items() if name not in taken}
+        assert {name: part for name, part in kept().items() if name in sound} == sound
+
         for mend in mends:
             mend()
+        mend = damage_store(root / "vault", root / "annotations", own_damage)
+        (root / "backup" / "siftd.db").unlink()
+        done = back_up_pool(root)
+        assert done.own_left_out and SAID not in done.own_left_out and "\n" not in done.own_left_out
+        assert set(done.accounts) == set(PEOPLE) and done.legacy_copied
+        assert {name: part for name, part in kept().items() if name in sound} == sound
+        mend()
+        done = back_up_pool(root)
+        assert not done.accounts_left_out and done.own_left_out is None
+        assert {name: part for name, part in kept().items() if name in sound} == sound
         assert not (again := try_pool(root, pool)).accounts_left_out
         assert {name: rows_of(again.index_path, name) for name in parts} == parts
+
+        for name in PEOPLE:
+            shutil.rmtree(root / "accounts" / account_folder(name))
+        assert not back_up_pool(root).accounts
+        assert {name: part for name, part in kept().items() if name in sound} == sound
 
 
 @settings(max_examples=12, deadline=None)
@@ -1459,7 +1535,8 @@ def test_erasure(case: tuple[Corpus, int]) -> None:
 def test_line_erasure_covers_copies(case: tuple[Corpus, int, str, str, bool]) -> None:
     """Erasing on one device the line of a vault session's log that holds a word, while another device holds a full
     copy of the session, and rebuilding, reads exactly as erasing it with no other copy: the word finds the session
-    in no search, its listing row and detail no longer quote it, and every other session reads as before."""
+    in no search, its listing row and detail no longer quote it, and every other session reads as before. So does
+    ingesting a backup that was made before the erasure reached the copy; and the next backup goes on from it."""
     corpus, n, word, device, late = case
     s, copy = corpus.sessions[n], Capture(SPARE_DEVICE, corpus.sessions[n], 2)
     event("erased on the session's home device" if device == s.home else "erased on the copy's device")
@@ -1475,9 +1552,14 @@ def test_line_erasure_covers_copies(case: tuple[Corpus, int, str, str, bool]) ->
             erase_source(vault, line, reason="property: erase a line")
             if late and built is copied:
                 _capture(built.root, copy)
+                assert not back_up_pool(built.root).own_left_out
+                in_place = ingest_backup(built.root)
                 spread_erasures(Vault(built.root / "vault", SPARE_DEVICE))
+                assert not back_up_pool(built.root).ahead
             built.rebuild()
         after = observe(alone.index, probes)
+        if late:
+            assert_same(observe(in_place, probes), after)
 
         assert s.id in {h["conversation_id"] for h in before["search"][word]}
         assert s.id not in {h["conversation_id"] for h in after["search"][word]}
@@ -1522,6 +1604,46 @@ def test_duplicate_idempotence(case: tuple[Corpus, int, str]) -> None:
             counted = [len(list_primary_sources(vault, HARNESSES[s.harness])) for vault in vaults]
             assert counted[1] == counted[0] + 1, "the second copy is its own vault source"
         assert_same(observe(once.index, corpus.probes()), observe(twice.index, corpus.probes()))
+
+
+@settings(max_examples=12, deadline=None)
+@given(
+    corpus=corpora(),
+    said=st.lists(
+        st.tuples(st.integers(0, 3), st.sampled_from(["apply", "remove"]), st.sampled_from(ANNOTATED_TAGS)),
+        min_size=1,
+        max_size=6,
+    ),
+)
+def test_tagged_before_it_is_indexed(corpus: Corpus, said: list[tuple[int, str, str]]) -> None:
+    """Conversations tagged by their references while there is no index, no captured log and no folder read, once they
+    are indexed, exactly as when they are tagged after that: with the tags put on, and without those taken off, also
+    where siftd or another machine puts them on."""
+    with workdir() as root:
+
+        def say(where: Path) -> set[bool]:
+            clock = (f"2026-12-01T00:00:{second:02d}.000000Z" for second in range(60))
+            with patch("siftd.index.tagmut.format_utc_instant", side_effect=clock):
+                answers = [
+                    apply_tag_mutation(
+                        index_path=where / "index.db",
+                        annotations_dir=where / "annotations",
+                        device=SPARE_DEVICE,
+                        actor="cli",
+                        action=action,
+                        tags=[tag],
+                        own_ref=corpus.sessions[n].ref,
+                    )
+                    for n, action, tag in said
+                ]
+            return {bool(answer["indexed"]) for answer in answers}
+
+        assert say(root / "before") == {False}
+        assert not (root / "before" / "index.db").exists(), "a tag makes no index"
+        before = build(root / "before", corpus)
+        after = build(root / "after", corpus)
+        assert say(root / "after") == {True}
+        assert_same(observe(before.index, corpus.probes()), observe(after.index, corpus.probes()))
 
 
 @settings(max_examples=8, deadline=None)

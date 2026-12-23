@@ -3,16 +3,19 @@
 from __future__ import annotations
 
 import base64
+import errno
 import io
 import json
 import os
 import shutil
+import socket
 import sqlite3
+import subprocess
 import sys
 import threading
 import time
 import types
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field, replace
 from datetime import datetime
@@ -22,16 +25,20 @@ from typing import Any
 from urllib.parse import parse_qsl
 
 import anyio
+import httpx
 import pytest
 from faceplate import Answer, BadInput, Caller, NotFound, Remainder, Unavailable, input_schema, to_json
 from faceplate import call as faceplate_call
 from ftsvec import EmbedderUnavailable
-from harnesslog.decoders import HARNESSES
+from harnesslog.decoders import HARNESSES, claude_code
+from hypothesis import assume, given
+from hypothesis import strategies as st
 from rawcask import Address, Erased, Pass, Reader, Vault, VaultError
 from verify.helpers import SAID, ConceptStubEmbedder, damage_account, seed_topic_vault
 
 from siftd.capture import vault as capture_vault
 from siftd.cli import main as cli_main
+from siftd.config import device_name
 from siftd.ids import session_id, session_ref
 from siftd.index import (
     EMBEDDER_BACKENDS,
@@ -53,8 +60,11 @@ from siftd.peek import FollowTurn, LiveSession
 from siftd.peek.board import LiveBoard
 from siftd.surface import mcp_server, render
 from siftd.surface.credentials import Issuer, current
+from siftd.surface.current import RUNNERS, current_session
+from siftd.surface.erase import erased_logs
 from siftd.surface.live import LiveDesk
 from siftd.surface.ops import CallContext, build_faces, translate_error
+from siftd.surface.remote import HttpSide, Remote, RemoteError
 
 FIXTURES = Path(__file__).parent / "fixtures"
 
@@ -156,6 +166,8 @@ def test_translate_error_domain_mapping() -> None:
     assert isinstance(translate_error(VaultError("chunk-missing", "x")), Unavailable)
     assert isinstance(translate_error(FileNotFoundError("no such session")), NotFound)
     assert isinstance(translate_error(ValueError("bad query")), BadInput)
+    boxed = translate_error(OSError(errno.EROFS, "Read-only file system", "/data/index.db.lock"))
+    assert isinstance(boxed, Unavailable) and "/data/index.db.lock (Read-only file system)" in boxed.message
     assert translate_error(RuntimeError("unexpected")) is None
 
 
@@ -309,7 +321,7 @@ def test_ops_capture_erase_rebuild_ingest_tag_config(tmp_path: Path, monkeypatch
     )
     assert er_out["removed_chunks"] == ["chunk1"]
     with pytest.raises(BadInput):
-        faceplate_call(cat, ops["erase"], {"address": "not-a-cap-address"}, source="json", caller=caller)
+        faceplate_call(cat, ops["erase"], {"address": "cap:not-an-address"}, source="json", caller=caller)
 
     # rebuild & ingest
     reb_out = to_json(faceplate_call(cat, ops["rebuild"], {"atlas": False}, source="json", caller=caller))
@@ -973,6 +985,324 @@ def test_a_token_the_server_turned_down_is_renewed_once_by_whoever_comes_first(
     assert got == ["second"] * 4 and len(issuer.asked) == 1
 
 
+def test_siftd_erase_takes_a_conversation_out_for_good(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+    named = {"--index": "index.db", "--vault": "vault", "--annotations": "tags", "--accounts": "accounts"}
+    paths = [f"{flag}={tmp_path / name}" for flag, name in {**named, "--vectors": "v", "--legacy-db": "old"}.items()]
+    for sid, agent in (("s-one", None), ("s-one", "a1"), ("s-two", None)):
+        log = tmp_path / "logs" / (f"{sid}/subagents/agent-{agent}.jsonl" if agent else f"{sid}.jsonl")
+        log.parent.mkdir(parents=True, exist_ok=True)
+        said = {"type": "user", "uuid": f"u{agent}", "sessionId": sid, "timestamp": "2026-12-08T13:00:00Z"}
+        said |= {"agentId": agent, "isSidechain": True} if agent else {}
+        log.write_text(json.dumps({**said, "message": {"role": "user", "content": f"words of {sid}"}}) + "\n")
+        assert _siftd(*paths, "capture", "--path", str(log), "--force", "--quiet") == (0, "", "")
+    assert _siftd(*paths, "ingest", "--skip-capture", "--no-atlas", "--quiet") == (0, "", "")
+
+    def listed() -> set[str]:
+        rows = json.loads(_siftd(*paths, "query", "--set-aside", "--json")[1])["conversations"]
+        return {row["id"] for row in rows}
+
+    one, agent, two = (session_id(session_ref("claude_code", sid)) for sid in ("s-one", "s-one.a1", "s-two"))
+    assert listed() == {one, agent, two}
+    rc, out, err = _siftd(*paths, "erase", one)
+    assert (rc, out) == (2, "") and "it sent 1 agent" in err and "--agents or --no-agents" in err
+    assert _siftd(*paths, "erase", "s_nosuch")[0] != 0 and listed() == {one, agent, two}
+    rc, out, _err = _siftd(*paths, "erase", one, "--agents", "-r", "a key", "--json")
+    assert rc == 0 and json.loads(out)["erased"] == [one, agent] and listed() == {two}
+    assert [e.reason for e in erased_logs(tmp_path / "vault", device_name())] == ["a key", "a key"]
+    assert _siftd(*paths, "rebuild", "--no-atlas", "--quiet") == (0, "", "") and listed() == {two}
+
+    # It goes on: what is new is kept, and what was erased stays so
+    log = tmp_path / "logs" / "s-one.jsonl"
+    later = {**json.loads(log.read_text()), "uuid": "later", "message": {"role": "user", "content": "a new day"}}
+    log.write_text(log.read_text() + json.dumps(later) + "\n")
+    assert _siftd(*paths, "capture", "--path", str(log), "--force", "--quiet") == (0, "", "")
+    assert _siftd(*paths, "ingest", "--skip-capture", "--no-atlas", "--quiet") == (0, "", "")
+    assert listed() == {one, two}
+    shown = _siftd(*paths, "show", one, "--md")[1]
+    assert "a new day" in shown and "words of s-one" not in shown
+
+
+_HOME = '[sync.remotes.home]\npath = "https://home.example"\n'
+_WORK = '[sync.remotes.work]\npath = "https://work.example"\n'
+
+
+@pytest.mark.parametrize(
+    ("config", "said"),
+    [
+        ("", "no server is called 'home'"),
+        (_WORK, "there is work"),
+        ('[sync.remotes.home]\nhost = "box"\npath = "/data/siftd.db"\n', "no longer goes over SSH"),
+        ('[sync.remotes.home]\npath = "/data/siftd.db"\n', "the address of a siftd server"),
+        (_HOME + 'push = "everything"\n[sync.remotes.home.filters]\nworkspace = "x"\n', "has filters"),
+        (_HOME + 'push = "siftd"\n', "a list of project names"),
+        (_HOME + "push = []\n", "a list of project names"),
+        (_HOME + 'push = "everything"\n' + _WORK + '[auth]\ntoken = "t"\n', "[sync.remotes.work.auth]"),
+        ('[sync.remotes.home]\npath = "https://[::1"\n', "the address of a siftd server"),
+    ],
+)
+@pytest.mark.parametrize("command", ["push", "pull"])
+def test_a_server_that_is_not_set_up_whole_is_asked_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, command: str, config: str, said: str
+) -> None:
+    """Each says what to write, and no request goes out: least of all one server's token to another."""
+    monkeypatch.setattr(httpx.Client, "request", lambda *_args, **_kwargs: pytest.fail("a request went out"))
+    (tmp_path / "config.toml").write_text(config)
+    rc, out, err = _siftd("db", command, "home", "--config", str(tmp_path / "config.toml"))
+    assert (rc, out) == (1, "") and said in err
+
+
+@pytest.mark.parametrize("command", [("stats",), ("search", "x"), ("db", "push", "home"), ("serve",)])
+def test_a_config_that_cannot_be_read_is_said_in_a_line(tmp_path: Path, command: tuple[str, ...]) -> None:
+    (tmp_path / "config.toml").write_text("[sync.remotes.home\n")
+    rc, out, err = _siftd(*command, "--config", str(tmp_path / "config.toml"))
+    assert (rc, out) == (2, "") and err.startswith("error: config.toml cannot be read: ") and err.count("\n") == 1
+
+
+@pytest.mark.parametrize(
+    ("config", "shown"),
+    [
+        (_HOME, "from-env"),
+        (_HOME + '[auth]\ntoken = "shared"\n', "from-env"),
+        (_HOME + '[sync.remotes.home.auth]\ntoken = "own"\n[auth]\ntoken = "shared"\n', "own"),
+        (_HOME + '[sync.remotes.home.auth]\ntoken = "env:HOME_TOKEN"\n', "from-home-env"),
+        (_HOME + '[sync.remotes.home.auth]\ntoken_command = "echo made"\n', "made"),
+        (_HOME + '[sync.remotes.home.auth]\ntoken = "file:/nowhere"\n', None),
+        (_HOME + '[sync.remotes.home.auth]\nissuer = "https://idp.example"\nclient_id = "siftd"\n', None),
+        (_HOME + "[sync.remotes.home.auth]\ntoken_command = 'exit 3'\n", None),
+    ],
+)
+def test_a_server_is_shown_its_own_token_and_no_other(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, config: str, shown: str | None
+) -> None:
+    monkeypatch.setenv("SIFTD_SERVE_TOKEN", "from-env")
+    monkeypatch.setenv("HOME_TOKEN", "from-home-env")
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    (tmp_path / "config.toml").write_text(config)
+    seen: list[str | None] = []
+
+    def server(request: httpx.Request) -> httpx.Response:
+        seen.append(request.headers.get("authorization"))
+        return httpx.Response(401, json={"detail": "who are you"})
+
+    remote = Remote.configured("home", tmp_path / "config.toml")
+    with HttpSide(remote, client=httpx.Client(transport=httpx.MockTransport(server))) as side:
+        with pytest.raises(RemoteError, match="wants a sign-in") as refused:
+            side.devices()
+    assert seen == [f"Bearer {shown}" if shown else None]
+    if "issuer" in config:
+        assert "run `siftd auth login home`" in str(refused.value)
+    assert not any(token in str(refused.value) for token in ("from-env", "own", "made"))
+
+
+def _side(remote: Remote, server: Callable[[httpx.Request], httpx.Response]) -> HttpSide:
+    return HttpSide(remote, client=httpx.Client(transport=httpx.MockTransport(server)))
+
+
+def test_two_servers_of_one_issuer_are_shown_each_its_own_sign_in(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A token is for one client. ``[auth]`` keeps the place where 0.17 stored its sign-in."""
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    monkeypatch.delenv("SIFTD_SERVE_TOKEN", raising=False)
+    issuer = 'issuer = "https://idp.example"\nclient_id = '
+    config = tmp_path / "config.toml"
+    config.write_text(f'{_HOME}{_WORK}[sync.remotes.work.auth]\n{issuer}"work"\n[auth]\n{issuer}"home"\n')
+    home, work = (Remote.configured(name, config) for name in ("home", "work"))
+    assert credential_file(home.issuer.key) == credential_file("https://idp.example")
+    seen: dict[str, str | None] = {}
+    for remote in (home, work):
+        path = credential_file(remote.issuer.key)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({"issuer": "https://idp.example", "access_token": f"for-{remote.name}"}))
+    for remote in (home, work):
+
+        def server(request: httpx.Request) -> httpx.Response:
+            seen[request.url.host] = request.headers.get("authorization")
+            return httpx.Response(200, json={"device": "x", "devices": []})
+
+        _side(remote, server).devices()
+    assert seen == {"home.example": "Bearer for-home", "work.example": "Bearer for-work"}
+
+
+@pytest.mark.parametrize("token", ["SECRET\nx", "SECRET x", "SE\u2028CRET", "S\u00c9CRET"])
+def test_a_token_that_is_none_is_neither_sent_nor_shown(tmp_path: Path, token: str) -> None:
+    remote = Remote("home", "https://home.example", "everything", {"token": token}, "[sync.remotes.home.auth]")
+    seen: list[str | None] = []
+
+    def server(request: httpx.Request) -> httpx.Response:
+        seen.append(request.headers.get("authorization"))
+        return httpx.Response(401, json={"detail": "who are you"})
+
+    with pytest.raises(RemoteError, match="the token has") as refused:
+        _side(remote, server).devices()
+    assert seen == [None] and "CRET" not in str(refused.value)
+
+
+def test_a_server_that_is_starting_again_is_asked_again(monkeypatch: pytest.MonkeyPatch) -> None:
+    waits: list[float] = []
+    monkeypatch.setattr(time, "sleep", waits.append)
+    remote = Remote("home", "https://home.example", "everything", {"token": "t"}, "[sync.remotes.home.auth]")
+    answers: list[Any] = [httpx.ConnectError("refused"), 502, 200]
+
+    def server(request: httpx.Request) -> httpx.Response:
+        answer = answers.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return httpx.Response(answer, json={"device": "x", "devices": ["laptop"]} if answer == 200 else None)
+
+    assert _side(remote, server).devices() == ["laptop"] and len(waits) == 2
+    answers[:] = [httpx.ConnectError("Bearer t")] * 3
+    with pytest.raises(RemoteError) as gone:
+        _side(remote, server).devices()
+    assert str(gone.value) == "cannot reach home: ConnectError"
+    answers[:] = [503, 503, 503]
+    with pytest.raises(RemoteError, match="HTTP 503"):
+        _side(remote, server).devices()
+    with pytest.raises(RemoteError, match="not a siftd server"):  # the page of a hotel's wifi
+        _side(remote, lambda _request: httpx.Response(200, html="<html>")).devices()
+
+
+def test_what_the_index_knows_of_a_log_goes_stale_and_never_speaks_for_a_copy(tmp_path: Path) -> None:
+    """What decides whether a log is sent: only what the index read of this very copy, as it is now."""
+    vault_dir, index = tmp_path / "vault", tmp_path / "index.db"
+
+    def capture(device: str, sid: str, folder: str, *texts: str) -> None:
+        log = tmp_path / device / f"{sid}.jsonl"
+        log.parent.mkdir(exist_ok=True)
+        said = {"type": "user", "sessionId": sid, "cwd": folder}
+        log.write_text(
+            "".join(
+                json.dumps({**said, "uuid": f"u{n}", "timestamp": f"2026-12-08T13:00:0{n}Z", "message": {"content": t}})
+                + "\n"
+                for n, t in enumerate(texts)
+            )
+        )
+        capture_vault.capture_source(Vault(vault_dir, device), HARNESSES[0], log, force=True)
+
+    def known() -> dict[str, tuple[tuple[str | None, ...], bool]]:
+        logs, placed = idx_query.captured_logs(index, vault_dir, "laptop")
+        assert {place.project for place in placed.values()} >= {"api"}
+        return {log.source: (log.projects, log.current) for log in logs}
+
+    assert HARNESSES[0].name == "claude_code"
+    capture("laptop", "Capital", "/code/api", "one")
+    capture("laptop", "both", "/code/diary", "one")
+    capture("bench", "both", "/code/api", "one", "two", "three")  # says more, so the index lists this one
+    idx_rebuild.rebuild_index(index_path=index, vault_dir=vault_dir, build_atlas=False)
+    assert known() == {"claude_code/Capital": (("api",), True), "claude_code/both": ((None,), True)}
+    capture("laptop", "Capital", "/code/api", "one", "two")
+    capture("laptop", "new", "/code/api", "one")
+    assert known()["claude_code/Capital"] == (("api",), False) and known()["claude_code/new"] == ((), False)
+    idx_update.update_index(index_path=index, vault_dir=vault_dir, build_atlas=False)
+    assert known()["claude_code/Capital"] == known()["claude_code/new"] == (("api",), True)
+
+
+@st.composite
+def _started(draw: st.DrawFn) -> tuple[list[dict[str, str]], str | None]:
+    """Harnesses started one from another's shell: the environments from a command of the last up to the first shell,
+    and the conversation that command is in, None when the last harness names none.
+
+    A harness gives its variables to what it starts, over what its own process was started with. One that says the
+    same each time is not started inside itself, which its variables cannot show.
+    """
+    environ: dict[str, str] = {"PATH": "/bin"}
+    chain, ref = [environ], None
+    for n, runner in enumerate(draw(st.lists(st.sampled_from(RUNNERS), min_size=1, max_size=4))):
+        again = any(name in environ for name in runner.variables)
+        named = runner.names_it is not None and (again or draw(st.booleans()))
+        assume(named or not again or runner.harness == "opencode")  # which says its process id
+        sid = f"{n:08d}-0000-4000-8000-000000000000"
+        said = {name: sid if "ID" in name else "1" for name in runner.marks}
+        if named and runner.names_it:
+            said[runner.names_it] = f"/logs/2026-12-23T00-00-00-000Z_{sid}.jsonl" if runner.by_log else sid
+        environ, ref = environ | said, f"session:{runner.harness}/{sid}" if named else None
+        chain += [environ] * draw(st.integers(1, 3))
+    return chain[::-1], ref
+
+
+@given(case=_started())
+def test_the_current_conversation_is_the_inner_harness_s_or_nobody_s(
+    case: tuple[list[dict[str, str]], str | None],
+) -> None:
+    """However few of the processes that started a command are seen, it is said to be in its own conversation or in
+    none that can be told, never in another. Its own is told when all of them are seen, and from its environment alone
+    when one harness is all there is in it."""
+    chain, ref = case
+    alone = sum(any(name in chain[0] for name in runner.variables) for runner in RUNNERS) == 1
+    for seen in range(1, len(chain) + 1):
+        try:
+            assert current_session(chain[:seen]) == ref
+        except ValueError:
+            assert seen < len(chain) and not alone
+        except LookupError:
+            assert ref is None
+
+
+def test_tag_current_from_a_shell_inside_a_harness(tmp_path: Path) -> None:
+    """``siftd tag --current`` as a process of its own, which sees the processes that started it: the tag is there
+    before siftd has seen anything of the conversation, on the conversation once it is indexed, and it says on which."""
+    sid, outer = "s-current", {"CODEX_SESSION_ID": "c-outer", "CODEX_THREAD_ID": "c-outer"}
+    paths = {"--index": "index.db", "--vault": "vault", "--annotations": "tags", "--accounts": "accounts"}
+    data = [f"{flag}={tmp_path / name}" for flag, name in (paths | {"--legacy-db": "old.db"}).items()]
+    clean = {name: value for name, value in os.environ.items() if not any(name in r.variables for r in RUNNERS)}
+    inner = {"CLAUDE_CODE_SESSION_ID": sid, "CLAUDECODE": "1"}
+
+    def tag(*argv: str, said: dict[str, str], inside: dict[str, str] | None = None) -> tuple[int, str, str]:
+        """In a shell with ``said`` in its environment, started from one with ``inside``."""
+        command = [
+            sys.executable,
+            "-c",
+            "import sys; from siftd.cli import main; sys.exit(main())",
+            "tag",
+            *argv,
+            *data,
+        ]
+        given = [f"{name}={value}" for name, value in said.items()]
+        # The shell stays, as the harness's process does, for as long as its command runs.
+        shell = ["/bin/sh", "-c", '"$@"; exit $?', "sh", "env", *given, *command]
+        ran = subprocess.run(shell, env=clean | (inside or {}), capture_output=True, text=True, timeout=60)
+        return ran.returncode, ran.stdout, ran.stderr
+
+    code, out, _ = tag("--current", "-t", "review", "--json", said=inner)
+    answer = json.loads(out)
+    assert code == 0 and answer["conversation"] == f"session:claude_code/{sid}" and not answer["indexed"]
+    assert [left["kind"] for left in answer["remainder"]] == ["not-indexed"]
+
+    code, out, err = tag("--current", "-t", "nested", "--json", said=inner, inside=outer)
+    if sys.platform == "linux":
+        assert code == 0 and json.loads(out)["conversation"] == f"session:claude_code/{sid}"
+    else:
+        assert code == 2 and f"claude_code/{sid}" in err and "codex_cli/c-outer" in err
+
+    log = tmp_path / f"{sid}.jsonl"
+    asked = {"type": "user", "uuid": "u1", "sessionId": sid, "timestamp": "2026-12-08T13:00:01Z"}
+    log.write_text(json.dumps(asked | {"message": {"role": "user", "content": "hello"}}) + "\n")
+    assert _siftd("capture", "--path", str(log), "--force", "--quiet", *data) == (0, "", "")
+    assert _siftd("ingest", "--skip-capture", "--no-atlas", "--quiet", *data) == (0, "", "")
+
+    def tags() -> list[str]:
+        return json.loads(_siftd("show", f"session:claude_code/{sid}", "--json", *data)[1])["conversation"]["tags"]
+
+    assert "review" in tags()
+    code, out, _ = tag("--current", "-a", "remove", "-t", "review", "--json", said=inner)
+    assert code == 0 and json.loads(out)["indexed"] and "review" not in tags()
+
+    logged = (tmp_path / "tags").glob("*.jsonl")
+    before = {path: path.read_bytes() for path in logged}
+    for argv, said, status, says in (
+        (("--current", "-t", "x"), {}, 1, "CLAUDE_CODE_SESSION_ID (Claude Code), CODEX_SESSION_ID (Codex)"),
+        (("--current", "-t", "x"), {"OPENCODE": "1"}, 1, "OpenCode"),
+        (("--current", "-t", "x"), inner | outer, 2, "session:codex_cli/c-outer"),
+        (("--current", "-t", "x", "-e", "s_1"), inner, 2, "not both"),
+        (("--current", "-a", "delete", "--tag-name", "review"), inner, 2, "all of them"),
+        (("--current",), inner, 2, "at least one tag"),
+    ):
+        code, out, err = tag(*argv, said=said)
+        assert (code, out) == (status, "") and says in err and err.count("\n") == 1, err
+    assert {path: path.read_bytes() for path in before} == before
+
+
 def test_db_backup_is_read_in_place_and_refuses_folders_that_are_not_its_own(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -990,7 +1320,12 @@ def test_db_backup_is_read_in_place_and_refuses_folders_that_are_not_its_own(
 
     def store(root: Path) -> list[str]:
         flags = {"--index": "index.db", "--vectors": "vectors"} if root == tmp_path / "data" else {}
-        named = {"--vault": "vault", "--annotations": "annotations", "--legacy-db": "siftd.db"}
+        named = {
+            "--vault": "vault",
+            "--annotations": "annotations",
+            "--legacy-db": "siftd.db",
+            "--accounts": "accounts",
+        }
         spare = {} if flags else {"--index": str(tmp_path / "again.db"), "--vectors": str(tmp_path / "again")}
         pairs = {k: str(root / v) for k, v in {**named, **flags}.items()} | spare
         return [part for pair in pairs.items() for part in pair]
@@ -1026,12 +1361,34 @@ def test_db_backup_is_read_in_place_and_refuses_folders_that_are_not_its_own(
 
     assert [row_id for row_id, _ in restored()] == [listed[0]["id"]] and "keep" in str(restored())
     assert _siftd("db", "backup", str(target), "--quiet", *data) == (0, "", "") and len(restored()) == 2
+    assert not (target / "accounts").exists()
 
     # Records the source has lost stay in the backup, and it says so
     manifest = next(p for p in (tmp_path / "data" / "vault" / "devices").rglob("*.jsonl") if "s-late" in p.name)
     manifest.write_bytes(b"")
     rc, _out, err = _siftd("db", "backup", str(target), "--quiet", *data)
     assert rc == 0 and str(manifest) in err and len(restored()) == 2
+
+    # What is damaged does not get in, also not where nobody else's could be backed up; and it is named, not quoted
+    manifest = next(p for p in (tmp_path / "data" / "vault" / "devices").rglob("*.jsonl") if "s-backup" in p.name)
+    was = manifest.read_bytes()
+    manifest.write_bytes(was + b"secret words\n")
+    rc, out, err = _siftd("db", "backup", str(target), *data)
+    assert rc == 1 and "but not what this machine itself captured" in out
+    assert err.startswith("error: what this machine itself") and str(manifest) in err and "secret" not in err
+    assert len(restored()) == 2
+    manifest.write_bytes(was)
+
+    # Another store's backup is left alone, and a backup captures nothing by itself
+    other = store(tmp_path / "other")
+    assert _siftd("capture", "--path", str(log), "--force", "--quiet", *other) == (0, "", "")
+    log.write_text(log.read_text().replace("hello", "bye"))
+    for wrong in (("db", "backup", str(target), *other), ("capture", "--path", str(log), *store(target))):
+        held = {p: p.read_bytes() for p in target.rglob("*.*") if p.is_file()}
+        rc, out, err = _siftd(*wrong)
+        assert (rc, out) == (2, "") and str(target) in err
+        assert {p: p.read_bytes() for p in target.rglob("*.*") if p.is_file()} == held
+    assert _siftd("ingest", "--no-atlas", *store(target))[0] == 2
 
     (tmp_path / "mine").mkdir()
     (tmp_path / "mine" / "notes.txt").write_text("not a backup")
@@ -1043,8 +1400,69 @@ def test_db_backup_is_read_in_place_and_refuses_folders_that_are_not_its_own(
     assert not (tmp_path / "new").exists()
 
 
+def test_db_backup_of_a_server_says_whose_folder_it_could_not_read_and_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A server with accounts and nothing of its own is backed up, and its backup read in place. A damaged account
+    is named and fails the command, also a quiet one, and the others are backed up all the same."""
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+    accounts, target, log = tmp_path / "accounts", tmp_path / "backup", tmp_path / "s-both.jsonl"
+
+    def at(folder: Path) -> list[str]:
+        places = {"--vault": "own", "--annotations": "tags", "--legacy-db": "old.db", "--index": "index.db"}
+        named = {flag: str(tmp_path / name) for flag, name in places.items()} | {"--vectors": str(tmp_path / "vectors")}
+        return [part for pair in {**named, "--accounts": str(folder)}.items() for part in pair]
+
+    def said_by_all(*texts: str) -> None:
+        turn = {"type": "user", "sessionId": "s-both", "timestamp": "2026-12-08T13:00:00Z"}
+        lines = [{**turn, "uuid": t, "message": {"role": "user", "content": t}} for t in texts]
+        log.write_text("".join(json.dumps(line) + "\n" for line in lines))
+        for name in ("Ada", "bob"):
+            vault = Vault(account_dirs(accounts, name)[0], "laptop")
+            capture_vault.capture_source(vault, claude_code.HARNESS, log, force=True)
+
+    def kept() -> dict[str, int]:
+        assert _siftd("rebuild", "--no-atlas", "--quiet", *at(target / "accounts")) == (0, "", "")
+        rows = json.loads(_siftd("query", "--set-aside", "--json", *at(target / "accounts"))[1])["conversations"]
+        return {row["owner"]: row["prompts"] for row in rows}
+
+    said_by_all("one")
+    (accounts / "^ada" / "vault-incoming").mkdir()
+    (accounts / "^ada" / "vault-incoming" / f"{'0' * 64}.zst").write_text("not accepted yet")
+    (accounts / "Lost and found").mkdir()
+    rc, out, err = _siftd("db", "backup", str(target), *at(accounts))
+    assert (rc, out.partition(":")[0]) == (0, f"Backed up to {target}, with 2 of 2 accounts")
+    assert err.startswith("warning: ") and str(accounts / "Lost and found") in err and err.count("\n") == 1
+    assert sorted(p.name for p in target.iterdir()) == ["accounts", "siftd-backup.json"]
+    assert sorted(p.name for p in (target / "accounts").iterdir()) == ["^ada", "bob"]
+    assert [p.name for p in (target / "accounts" / "^ada").iterdir()] == ["vault"]
+    assert kept() == {"Ada": 1, "bob": 1}
+
+    said_by_all("one", "two")
+    (accounts / "Lost and found").rmdir()
+    ada, had = accounts / "^ada" / "vault", target / "accounts" / "^ada" / "vault"
+    new_chunk = next(p for p in ada.glob("chunks/*/*") if not (had / p.relative_to(ada)).exists())
+    for damaged in (new_chunk, ada / "devices" / "laptop" / "erasures.jsonl"):
+        was = damaged.read_bytes() if damaged.exists() else b""
+        damaged.write_bytes(b"secret words\n")
+        rc, out, err = _siftd("db", "backup", str(target), "--quiet", *at(accounts))
+        assert (rc, out) == (1, "") and err.startswith("error: Ada was not backed up") and err.count("\n") == 1
+        assert str(damaged) in err and "secret" not in err
+        assert kept() == {"Ada": 1, "bob": 2}
+        done = json.loads(_siftd("db", "backup", str(target), "--json", *at(accounts))[1])
+        assert done["accounts"] == ["bob"] and str(damaged) in done["accounts_left_out"]["Ada"]
+        damaged.write_bytes(was)
+    assert _siftd("db", "backup", str(target), "--quiet", *at(accounts)) == (0, "", "")
+    assert kept() == {"Ada": 2, "bob": 2}
+
+    for folder in (accounts, accounts / "bob", tmp_path):
+        rc, out, err = _siftd("db", "backup", str(folder), *at(accounts))
+        assert (rc, out) == (2, "") and "overlaps" in err
+
+
 @pytest.mark.serve
 def test_cli_serve_subcommand(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
     # Serve fail-closed on public host without auth
     out, err = io.StringIO(), io.StringIO()
     rc = cli_main(
@@ -1098,12 +1516,35 @@ def test_cli_serve_subcommand(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -
     assert rc == 0 and launched["host"] == "127.0.0.1" and launched["port"] == 8799
     assert serve_app_kwargs and serve_app_kwargs[0]["config_path"] == serve_cfg
 
+    # Without sign-in it answers to its own names only: another may be a site's, made to lead here
+    from litestar.testing import TestClient
+
+    def answers(name: str) -> int:
+        client = TestClient(app=launched["app"])
+        return client.get("/api/v1/health", headers={"host": f"{name}:8799"}).status_code
+
+    named = ("127.0.0.1", "localhost", socket.gethostname(), "siftd.lan", "evil.example")
+    assert [answers(name) for name in named] == [200, 200, 200, 403, 403]
+    plain = ["serve", "--no-auth", "--config", str(serve_cfg), "--index", str(tmp_path / "index.db")]
+    serve_cfg.write_text('[serve]\nhosts = ["siftd.lan"]\n', encoding="utf-8")
+    assert cli_main(plain, stdout=out, stderr=err) == 0
+    assert [answers(name) for name in named] == [200, 200, 200, 200, 403]
+    serve_cfg.write_text('[serve]\nhosts = "siftd.lan"\n', encoding="utf-8")
+    assert cli_main(plain, stdout=out, stderr=err) == 2 and 'hosts = ["siftd.lan"]' in err.getvalue()
+
     # A 0.17 config with a sign-in does not start until it says who reads
     launched.clear()
     serve_cfg.write_text('[serve.auth]\nstatic_token = "x"\nread_all_scopes = ["siftd:all"]\n', encoding="utf-8")
     argv = ["serve", "--config", str(serve_cfg), "--index", str(tmp_path / "index.db")]
     assert cli_main(argv, stdout=io.StringIO(), stderr=err) == 2 and not launched
     assert 'read_scopes = ["siftd:all"]' in err.getvalue()
+    # nor until it has a name that a new container keeps; both are said at once
+    named = f'name = "{device_name()}" under [device]'
+    assert named in err.getvalue()
+    serve_cfg.write_text('[serve.auth]\nstatic_token = "x"\nread_scopes = "everyone"\n', encoding="utf-8")
+    err = io.StringIO()
+    assert cli_main(argv, stdout=io.StringIO(), stderr=err) == 2 and not launched and named in err.getvalue()
+    assert cli_main([*argv, "--device", "homelab"], stdout=io.StringIO(), stderr=err) == 0 and launched
 
 
 # How a server is told to stand.
@@ -1140,7 +1581,7 @@ def test_serve_reads_live_logs_only_without_sign_in_or_when_told_to(
     config = tmp_path / "config.toml"
     live = "" if said is None else f"live = {str(said).lower()}\n"
     auth = '[serve.auth]\nstatic_token = "not-a-real-token"\nread_scopes = "everyone"\n' if sign_in else ""
-    config.write_text(f"[serve]\n{live}{auth}", encoding="utf-8")
+    config.write_text(f"[device]\nname = 'hub'\n[serve]\n{live}{auth}", encoding="utf-8")
     err = io.StringIO()
     argv = ["serve", *STANDS[stands], "--config", str(config), "--index", str(tmp_path / "index.db")]
     assert cli_main(argv, stdout=io.StringIO(), stderr=err) == 0, err.getvalue()

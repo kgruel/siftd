@@ -1,0 +1,94 @@
+"""How an exchange (:mod:`siftd.capture.exchange`) is written in JSON, for the server and its client alike.
+
+What comes in is checked for its shape here, and for what it says by the store that takes it in. A chunk is not JSON:
+it goes over as it is kept.
+"""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Mapping
+from typing import Any
+
+from siftd.capture.exchange import Diverged, ExchangeError, Held, Parcel, Tail, Unexplained
+
+#: What a server and a client must have in common. Up to siftd 0.17 it was 1, and that client goes no further when it
+#: is told a higher number: it says to upgrade.
+PROTOCOL = 2
+
+_SHA256 = re.compile(r"[0-9a-f]{64}\Z")
+_REFUSALS: dict[str, type[ExchangeError]] = {
+    "diverged": Diverged,
+    "unexplained": Unexplained,
+    "exchange": ExchangeError,
+}
+
+
+def _shaped(ok: object, what: str) -> None:
+    if not ok:
+        raise ExchangeError(f"{what} is not in the form this siftd reads")
+
+
+def _held(raw: Any) -> Held:
+    _shaped(isinstance(raw, list) and len(raw) == 2, "what is held of a log")
+    size, sha256 = raw
+    _shaped(type(size) is int and size >= 0 and _is_sha256(sha256), "what is held of a log")
+    return Held(size, sha256)
+
+
+def _is_sha256(raw: object) -> bool:
+    return isinstance(raw, str) and _SHA256.match(raw) is not None
+
+
+def held_to_json(held: Mapping[str, Held]) -> dict[str, Any]:
+    return {log: [there.size, there.sha256] for log, there in held.items()}
+
+
+def held_from_json(raw: Any) -> dict[str, Held]:
+    _shaped(isinstance(raw, dict), "what is held of a device")
+    return {log: _held(there) for log, there in raw.items()}
+
+
+def parcel_to_json(parcel: Parcel) -> dict[str, Any]:
+    """The logs go over as text: they are lines of JSON, and come back as the same bytes."""
+    try:
+        return {
+            "tails": [
+                {
+                    "log": tail.log,
+                    "after": [tail.after.size, tail.after.sha256],
+                    "data": tail.data.decode("utf-8"),
+                    "chunks": list(tail.chunks),
+                }
+                for tail in parcel.tails
+            ]
+        }
+    except UnicodeDecodeError as exc:
+        raise ExchangeError("a log is not written in UTF-8") from exc
+
+
+def parcel_from_json(raw: Any) -> Parcel:
+    _shaped(isinstance(raw, dict) and isinstance(raw.get("tails"), list), "a parcel")
+    return Parcel(tuple(_tail(tail) for tail in raw["tails"]))
+
+
+def _tail(raw: Any) -> Tail:
+    _shaped(isinstance(raw, dict), "the end of a log")
+    log, data, chunks = raw.get("log"), raw.get("data"), raw.get("chunks")
+    _shaped(isinstance(log, str) and isinstance(data, str), "the end of a log")
+    _shaped(isinstance(chunks, list) and all(map(_is_sha256, chunks)), "the chunks of a log")
+    try:
+        return Tail(log, _held(raw.get("after")), data.encode("utf-8"), tuple(chunks))
+    except UnicodeEncodeError as exc:  # half a surrogate pair, which JSON can spell and no file holds
+        raise ExchangeError("a log is not written in UTF-8") from exc
+
+
+def refusal_to_json(exc: ExchangeError) -> dict[str, str]:
+    return {"error": str(exc), "kind": next(kind for kind, cls in _REFUSALS.items() if isinstance(exc, cls))}
+
+
+def refusal_from_json(raw: Any) -> ExchangeError | None:
+    """The refusal a side answered with, to be raised here as that side raised it; None for any other answer."""
+    if isinstance(raw, dict) and isinstance(raw.get("error"), str) and raw.get("kind") in _REFUSALS:
+        return _REFUSALS[raw["kind"]](raw["error"])
+    return None
