@@ -1,6 +1,6 @@
 import { compact, dollars, group, longWhen, clock, plural } from './format';
 import { spokenIn, type Spoken } from './opening';
-import { ASIDE_KINDS } from './mesh';
+import { tagSaid } from './mesh';
 import { momentKey, type Moment, type Sought } from './search';
 import { partsOf, type Part } from './prose';
 import { found } from '../modules/web/words.js';
@@ -538,9 +538,6 @@ export function quietIn(asked: readonly Asked[], items: readonly (readonly Item[
   return Math.max(0, spoke);
 }
 
-/** What a tag is called: siftd's own in words, a person's as it is. What a filter writes is the tag itself. */
-const tagWords = (tag: string): string => (tag === 'siftd:derivative' ? 'searched siftd' : ASIDE_KINDS[tag]?.one ?? tag);
-
 /** What a harness said that is longer than this is laid folded. */
 const TOLD = { lines: 3, chars: CUT_LINE } as const;
 
@@ -685,7 +682,7 @@ export function toTranscript(c: any, h: Helpers) {
     started: longWhen(Date.parse(String(c?.started_at ?? '')) || 0, h.offset),
     tokens: compact(Number(c?.total_tokens ?? 0)),
     cost: typeof c?.cost === 'number' ? dollars(c.cost) : '',
-    tags: Array.isArray(c?.tags) ? c.tags.map(String).map((name: string) => ({ name, said: tagWords(name) })) : [],
+    tags: Array.isArray(c?.tags) ? c.tags.map(String).map((name: string) => ({ name, said: tagSaid(name) })) : [],
     turns,
     quiet,
     quietSaid: cutLine([...new Set(inQuiet)].join(' · ')),

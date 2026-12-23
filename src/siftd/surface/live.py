@@ -16,6 +16,7 @@ from siftd.index._rules import (
     opening_of,
     parse_model_name,
     safe_utc_z,
+    task_line,
 )
 from siftd.index.lineage import SentAgent
 from siftd.index.single import SessionIndex
@@ -107,7 +108,7 @@ class LiveDesk:
         """The agents a session sent out, as far as the logs being written say; and any its calls name, which may
         have ended long since and be in the archive alone, or in none."""
         rows = [r for r in self.board.rows(WATCH_S) if r.parent_id == session_id]
-        on_board = [SentAgent(r.session_id, task=r.attributes.get("agent_description", "")) for r in rows]
+        on_board = [SentAgent(r.session_id, task=task_line(r.attributes.get("agent_description", ""))) for r in rows]
         return on_board + [SentAgent(n) for n in named.difference(r.session_id for r in rows)]
 
     def event(self, event_id: str, *, neighbors: bool = False) -> dict[str, Any] | None:

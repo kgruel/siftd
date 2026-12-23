@@ -198,7 +198,7 @@ group('the core', () => {
 
   test('the column of turns says which one you are at, since the head does not', () => {
     const tray = block(reader, 'component', 'CoreTray');
-    expect(tray).toContain('`. You are at turn ${grouped(turnAt + 1)}`');
+    expect(tray).toContain('aria-label=(total == 0 ? "Turns" : `${grouped(total)} ${total == 1 ? "turn" : "turns"}. You are at turn ${grouped(turnAt + 1)}`) testId="core"');
     expect(block(reader, 'component', 'Reader')).not.toContain('"turn" class=Stamp');
   });
 });

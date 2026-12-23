@@ -243,7 +243,7 @@ component Reader
                 line-clamp=2 overflow="hidden" overflow-wrap="anywhere" role="heading" aria-level=1 id="reader-title" testId="reader-title" title=(known and not missing ? (head.title == head.workspace ? head.path : long ? head.title : "") : "")
               row flex="none" gap=6 align-items="center" margin=(wide ? "3px 0 0" : "0")
                 text (at >= 0 ? `${grouped(at + 1)} of ${grouped(kept)}` : running ? "running" : aside ? "set aside" : "not in the pan") class=Stamp color=(at < 0 and running ? "moss" : "ink.soft") white-space="nowrap" margin="0 4px 0 0" testId="reader-place"
-                  visibility=(at >= 0 or running or aside or resumable ? "visible" : "hidden")
+                  visibility=(at >= 0 or running or aside or held ? "visible" : "hidden")
                 StepKey(glyph="up", said="The kept conversation before this one", tip="Before (up)", tid="reader-prev", off=(prevId == ""), still=still, press=prev)
                 StepKey(glyph="down", said="The kept conversation after this one", tip="After (down)", tid="reader-next", off=(nextId == ""), still=still, press=next)
                 KeyGlyph(glyph="shut", said=`Back to ${backTo}`, tip=`Back to ${backTo} (esc)`, tid="back", still=still, press=leave)
@@ -756,7 +756,7 @@ component CoreTray
             text b.tick class=Stamp color="ink.soft" position="absolute" white-space="nowrap" aria-hidden=true
               top=(wide ? `calc(${b.top * 100}% - 6px)` : "calc(100% + 6px)") right=(wide ? "calc(100% + 10px)" : "auto") left=(wide ? "auto" : `round(nearest, calc(${b.top * 100}% - ${b.tick.length * 3.5}px), 1px)`)
           view position="absolute" top=0 left=0 right=0 bottom=0 display="flex" flex-direction=(wide ? "column" : "row") hover=arm
-            role="group" aria-label=`${grouped(total)} ${total == 1 ? "turn" : "turns"}${total > 0 ? `. You are at turn ${grouped(turnAt + 1)}` : ""}` testId="core"
+            role="group" aria-label=(total == 0 ? "Turns" : `${grouped(total)} ${total == 1 ? "turn" : "turns"}. You are at turn ${grouped(turnAt + 1)}`) testId="core"
             if armedFor == id
               for b in beds key=b.key
                 view press=toTurn(b.first) class=(wide ? Bed : BedAcross) flex-grow=b.weight title=b.label testId=`bed-${b.first}`

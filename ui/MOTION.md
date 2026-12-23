@@ -303,7 +303,7 @@ sift is not a performance.
 | A row, chip or legend pointed at | the host's | a wash; nothing moves |
 | A press on a boxed key | 70 `out` | down its shadow, 2 px and 2 px, and back up on release. The travel is the key's own pointer state, so nothing else redraws |
 | A press on a key that starts a heavy redraw (`KeyHeavy`) | the host's | it shrinks under the pointer |
-| A switch latched | 70 `out` | stays down and inverted (pyrite for a pick or an open one) until released |
+| A switch latched | 70 `out` | stays down and inverted (pyrite for a pick) until released |
 | An assay key latched (the weeks, an hour, a weekday) | 0 | down and inverted at once |
 | The `hopper`'s key rising or settling flush | 70 `out` | the same travel: it gains its shadow when there is a filter to remove |
 | A filter struck (added, reversed) | die 170 `out`; plate 900 `out` | "The strike" |

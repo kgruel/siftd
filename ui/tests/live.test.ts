@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import type { Result } from '../app.contract.d.ts';
 import { Refusal, type Conversation, type Sifted } from '../lib/corpus';
 import { drawField } from '../lib/field';
@@ -364,4 +365,26 @@ test('in the field, each running grain wears a moss ring and no other does', () 
   };
   expect(rings('')).toEqual([]);
   expect(rings('c a zz')).toEqual([300, 100]);
+});
+
+test('a running row\'s project, model, turns, tokens and cost are the list\'s columns: the same widths, under the same room, in the same order', () => {
+  const read = (file: string) => readFileSync(join(import.meta.dir, '..', file), 'utf8');
+  const columns = (src: string, from: RegExp, to: string) => {
+    const at = src.search(from), lines = src.slice(at, src.indexOf(to, at)).split('\n');
+    // The room each is asked under: the nearest `if` it is indented in.
+    const asked: [number, number][] = [];
+    return lines.flatMap((line): [number, string][] => {
+      const indent = line.search(/\S/), room = line.match(/^\s*if .*\broom >= (\d)/)?.[1], width = line.match(/flex="0 0 ([\d.]+rem)"/)?.[1];
+      while (asked.length > 0 && asked.at(-1)![0] >= indent) asked.pop();
+      if (room !== undefined) asked.push([indent, Number(room)]);
+      return width === undefined ? [] : [[asked.at(-1)?.[1] ?? -1, width]];
+    });
+  };
+  const list = columns(read('parts.contract'), /if columns and room >= 0/, 'if columns and scored');
+  // The list's head counts its room one further, to say "turns" over a bare figure (`columnRoom`, app.contract).
+  expect(list).toEqual([[0, '7rem'], [1, '10.5rem'], [3, '3rem'], [2, '3.25rem'], [0, '4rem']]);
+  expect(read('app.contract')).toContain('derive columnRoom = room == 2 ? 3 : room');
+  const lane = columns(read('live.contract'), /text l\.workspace class=Meta flex/, 'text l.since');
+  expect(lane.map(([, width]) => width)).toEqual(list.map(([, width]) => width));
+  expect(lane.map(([room]) => room)).toEqual([-1, 1, 2, 2, 0]);
 });

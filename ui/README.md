@@ -39,7 +39,8 @@ tall, with every part on one floor line. Under it lie what runs now and the list
          4,227     │  what it  ║           ║        ┆
          SET ASIDE │ holds back║           ║        ┆
  now     RUNNING NOW · 1 YOUR TURN, 2 WORKING     (only when siftd reads this machine's logs)
- list    the conversations, at the full width: the real interface
+ list    newest first            project  model  turns  tokens  cost  started
+         the conversations, at the full width: the real interface
 ```
 
 - **`ALL`** is the count of everything, and the key that removes every filter. Under it is the
@@ -63,7 +64,8 @@ tall, with every part on one floor line. Under it lie what runs now and the list
   `WHERE`, `VIA` and `BY` stand them in a column a project, a harness, a lab. Point at it for a
   magnifier and a card; drag across it to write a span of days or minutes (`on:A..B`); press a
   dot to open it.
-- **The list** is the interface; the picture explains it. Its rows grow as the count falls. A
+- **The list** is the interface; the picture explains it. Its head says how it is ordered and names
+  the columns; the keys that arrange the picture stand over the picture. Its rows grow as the count falls. A
   conversation and the sub-agents it sent out fold into one row (a **swarm**, `◆22`). So does a
   **batch** (`×24`), conversations a program launched one after another: same harness, same
   project, same first 60 characters, three or more, each begun within 30 minutes of the one
@@ -74,14 +76,14 @@ tall, with every part on one floor line. Under it lie what runs now and the list
 (`siftd:warmup`), its guesses at the next prompt (`siftd:suggestion`) and a prompt no model
 answered (`siftd:unanswered`). They stay out of the list, the picture and the assay, and are
 always counted: `4,227 SET ASIDE` under `ALL`, a key that shows them. A sift that would keep some
-of them says how many more (`+3 SET ASIDE`). It is one filter nobody has to write, `-is:aside`,
+of them says how many more in the list's head (`+3 SET ASIDE`). It is one filter nobody has to write, `-is:aside`,
 over those tags: it stands before the others, and stands down when the sift asks for such ones
 (`is:aside`, or a `tag:` one of theirs answers to). A fourth kind is one line in `ASIDE_KINDS`
 (`lib/mesh.ts`), and a test fails when siftd writes a tag that is not there.
 So `ALL` is always what is kept, held back and set aside, and there is no setting. A few cases:
 
 - A swarm counts a sub-agent that is set aside (`◆2/3`). A parent that is set aside still heads
-  its kept sub-agents, dim, and says `SET ASIDE`.
+  its kept sub-agents, dim, and says `set aside`.
 - One that is running is never set aside: it has no reply yet, and may have one.
 - Opened by its address, one that is set aside opens as any other, and its head says so.
 - Suggestions and `N NEW` leave them out. On the atlas they are grey, and a place's name says how
@@ -124,7 +126,7 @@ conversation's head has the three lists' keys, the kinds of call, `REF` and `EXP
 
 **From a word to where it was said.** Under a word or a meaning every row shows the passage it
 was kept for. The list is the newest first for a word and the best first for a meaning; `BEST`
-and `NEWEST` change it. A conversation opened from there opens at that passage, with the words
+and `NEWEST`, in the list's head, change it. A conversation opened from there opens at that passage, with the words
 marked, a tick beside every turn that has a match, and `MATCH 3 OF 7` in the head (`n` and `N`
 step through them, tool calls and thinking included).
 
@@ -394,21 +396,28 @@ conversations.
   browser. `SIFTD_API` is unset in a real build; the journeys set it to their stand-in, which is
   why `./dev ui` unsets it before building.
 - **One conversation has one name.** The server gives it (`conversation_title`,
-  `src/siftd/index/_rules.py`): the name a person gave it, else the harness's, else its opening
-  when that says something, else the task its parent gave it. Everything that names one goes
-  through `calledOf`, which falls back to its agent's type, then its project;
-  `tests/called.test.ts` has every surface that does. One place differs on purpose: beside the
-  session that sent it an agent goes by its task, because a title is often the first words of a
-  long brief. `WAITS FOR` and the keys at the reader's foot say the task alone (`agentName`,
-  `lib/live.ts`); a row under its session, in the list and in the `SWARM` `paper`, says the task,
-  then the title (`sentAs`, `lib/columns.ts`), and its type only where both leave room.
+  `src/siftd/index/_rules.py`): the name a person gave it, else the harness's, else the task its parent gave
+  it, else what its opening is called: its heading when it opens with one, else its first words,
+  without Markdown's marks or a wrapper round them. Everything that names one goes through
+  `calledOf`, which falls back to its agent's type, then its project; `tests/called.test.ts` has
+  every surface that does. Beside the session that sent it an agent goes by its task, which is
+  its title too unless the harness gave it another: `WAITS FOR` and the keys at the reader's foot
+  say the task alone (`agentName`, `lib/live.ts`); a row under its session, in the list and in the
+  `SWARM` `paper`, says the task, then such a title (`sentAs`, `lib/columns.ts`), and its type only
+  where both leave room.
 - **One project has one name, and siftd gives it** (`project` beside every `workspace`,
   `Conversation.name` here). The page names no folder by its path. The full path is in the
   reader's head, on hover, and in a `tray`.
 - **A count is written one way**, grouped by thousands from the first of them: `grouped` in
   `parts.contract` (and `plural`, which uses it) in the view, `group` in `lib/format.ts` for a
   width the data module counts.
-- **An unknown cost is `–`**, never a blank and never a nought.
+- **An unknown cost is `–`** in a column or a sum, and `unpriced` in a line of facts, where nothing
+  names it; never a blank and never a nought.
+- **Siftd's own tags are said in words** (`tagSaid`, `lib/mesh.ts`), after the title in the quiet
+  type: `searched siftd`. A person's tags keep their box. The tag and what a filter writes stay
+  as they are.
+- **A date has no year while it is the last of its name** (`shortWhen`, `lib/format.ts`): `29 Nov`
+  is the last there was, `9 Nov 2025` one before it.
 - **Return stands what is typed, not what is sifted.** The sift follows the draft 110 ms behind,
   so `commit` takes the tokens of `typed`, a source that answers at the letter. What is drafted
   and what stands are then the same tokens (`tokensOf`, `lib/corpus.ts`): only the last, at
@@ -456,12 +465,20 @@ conversations.
   were about 1,500 inline properties and 14 ms when 120 rows were mounted. A conditional class
   (`class=(c ? A : B)`) is lowered to the same inline rows. A tone that follows the selection is
   set once, on the row's link, and its facts take it as `color="currentColor"`.
+- **The list's head lies in the box the rows scroll in** (`ListHead`, stuck to its top), so a
+  scroll bar narrows both alike. Each name has the box its column has in `RowLine`, under the
+  same condition on `room`: change one, change both (`tests/chrome.test.ts` compares them). Its
+  height is `LIST_HEAD` and `listHead()`. With names over them the rows leave out the word
+  `turns`; the assay's rows have no head and keep it.
 - **Rows are dense among more than 12 kept**, taller among five to twelve, slabs among fewer
   (`level`, `lib/sift.ts`). At 12 or fewer a swarm opens by itself (`OPEN_BELOW`); a batch never
   does, since its rows say the same thing.
 
 ### The field
 
+- **A nameplate is one line or two** (`plateLines`, `lib/sift.ts`): a name goes to the second at a
+  separator before it is cut, and the `bay` under it starts `PLATE_LINE` lower. The stage is as tall
+  either way.
 - **`lib/table.ts` decides every length.** A padding changed in a contract and not there puts
   the dots beside their columns.
 - **Dots are drawn only in the stage.** The list sits below it, so no dot crosses a row.
@@ -761,6 +778,10 @@ apart in OKLab.
 | `slab.fill` / `slab.edge` | `#131f2e` ×2 | `#0b1421` / `#406291` | a lifted slab's 4 px offset (`Slab`, the pyrite-edged loupe's too): solid shadow by Day; by Night the displaced slab's 1 px outline in blueprint line with the bath inside |
 | `ore.clay` / `ore.jade` / `ore.lapis` / `ore.slate` | `#bc533b` / `#1d716b` / `#2658a8` / `#6f7e8d` | `#e6836b` / `#54c6bd` / `#61a2ea` / `#77889b` | a lab, everywhere; never chrome |
 
+**Pyrite is what the sift kept, and what waits for you**: the count in the bar, the pan's edge, the
+filter being written, the selected row, a word that was found, `YOUR TURN`. A caption is ink, money
+is ink, and a key that is on or open is `key.on`.
+
 Small text in pyrite is `kept.ink`; `kept` is for fills, borders and numerals of 18 px and more.
 On a P3 canvas Night's ores and pyrite are pushed past sRGB at their own lightness and hue
 (`p3Pushed`). Jade and slate are close for a person with deuteranopia, so a lab's colour is
@@ -855,12 +876,12 @@ conditionally, so there is one key a semantics:
 | `KeyButton(label, said, tip, tid, still, press)` | a key that presses | keep these instead, esc, try again |
 | `KeySwitch(label, said, tip, tid, on, still, press)` | a switch, latched down and inverted while on | sound, the keys that arrange |
 | `KeyPick(name, said, tid, on, still, press)` + face | one of a bank, latched down in pyrite while picked (`name` is its id) | the suggestions: Tab moves the latch, Return takes it |
-| `KeyOpen(name, said, tip, tid, open, still, press)` + face | opens something; down in pyrite while open; `name` is its id, so the focus can come back | the help, a ribbon or strip chip's `tray`, the `papers`' keys, `BY KIND` and `MORE`, `+ TAG` |
+| `KeyOpen(name, said, tip, tid, open, still, press)` + face | opens something; latched as `KeySwitch` is while open; `name` is its id, so the focus can come back | the help, a ribbon or strip chip's `tray`, the `papers`' keys, `BY KIND` and `MORE`, `+ TAG` |
 | `KeyLink(label, href, tid, current, still)` | a link in a box, latched while it is the page you are on | `PAN`, `ASSAY` and `ATLAS` in the bar, a running conversation's agents, back to the pan |
 | `KeyGlyph(glyph, …)`, `KeyGlyphSwitch(glyph, …, on, …)`, `KeyAim(glyph, …, aim, unaim)` | 24 square, a pixel glyph for a face; the switch latches; `KeyAim` says when it has the focus | remove, shut; keep what it holds back (latched while it does); a `bay`'s remove, whose focus shows its arcs |
 | `Glyph(name)` | `turn` (two opposed arrows), `lift`/`shut` (an X): whole-pixel rects in an 8 by 8 box (a capital's height), the stamp face's own grid | inside a glyph key |
 | `KeyName(name)` | a key drawn, never pressed: a stamp in a 1 px box with a 2 px skirt, no shadow | the bar's hint, the help's keys, `tab` on a suggestion |
-| `Rivets(tone)` | four 2 px squares 2 px in from a plate's corners | a `bay`'s nameplate, a `tray`'s front |
+| `Rivets(tone)` | four 2 px squares 2 px in from a plate's corners | a `bay`'s nameplate |
 | `LayerKey`, `StepKey`, `LineKey` (`reader.contract`) | the same box, travel and latch: a switch with a face and an id; a glyph key that sits flush when there is nowhere to step; a key whose tip is the line it stands for | the Reader's layer keys; before and after; `RESUME`, `REF`, `EXPORT .MD` |
 
 The keys that start a heavy redraw are `KeyHeavy` and do not travel: they shrink under the
@@ -873,8 +894,8 @@ KeyButton(label="esc", said="Close", tip="", tid="legend-shut", still=still, pre
 KeySwitch(label="sound", said="Sound", tip="", tid="sound", on=soundOn, still=still, press=toggleSound)
 // A segmented row: one switch a choice, latched while it is the one.
 row gap=6 role="group" aria-label="Arrange the conversations"
-  KeySwitch(label="when", said="Arrange by start time", tip="By start time", tid="arrange-when", on=(arrange == "when"), still=still, press=byWhen)
-  KeySwitch(label="plate", said="Arrange by start time across and cost up", tip="Start time across, cost up", tid="arrange-plate", on=(arrange == "plate"), still=still, press=byPlate)
+  KeySwitch(label="when", said="Arrange by start time", tip="The picture by start time, from left to right", tid="arrange-when", on=(arrange == "when"), still=still, press=byWhen)
+  KeySwitch(label="plate", said="Arrange by start time across and cost up", tip="The picture by start time across and by cost up: the higher, the costlier", tid="arrange-plate", on=(arrange == "plate"), still=still, press=byPlate)
 ```
 
 ### The bar and the stage
@@ -892,8 +913,7 @@ row gap=6 role="group" aria-label="Arrange the conversations"
 - `1 YOUR TURN` has a room that is always kept (`waitRoom`), so nothing in the bar moves when it
   comes or goes; where there is little room it shows the count alone.
 - A `bay`'s nameplate is a riveted plate; a draft's is a dashed outline, not bolted yet; while its
-  `tray` is out it is the pyrite one, and the `tray`, one lifted slab, has a pyrite rule down its
-  front. The `hopper`'s key sits flush until there is a filter to remove.
+  `tray` is out it is latched like any key, and the `tray` is one lifted slab. The `hopper`'s key sits flush until there is a filter to remove.
 - A filter added or reversed is **struck**: the die is driven 1 px into the plate and the
   nameplate comes off it hot and cools (`MOTION.md`, "The strike").
 - A note that a filter is odd or failed is italic `ink.soft`. Words beside keys (`via`, `by`,

@@ -1514,9 +1514,10 @@ def test_a_call_says_which_agent_it_sent_only_where_the_log_does(tmp_path: Path)
         lines = [json.dumps({**top, **more, "type": m["role"], "message": m}) for m in messages]
         path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
+    mend = "Mend it, " + "whatever it takes, " * 12  # Longer than is kept of a task.
     tasks = {
         "named": "Read it",  # Its answer names a1, whose task is another's too.
-        "told": "Mend it",  # No id anywhere: a2 is the only one with this task.
+        "told": mend,  # No id anywhere: a2 is the only one with this task.
         "twin": "Read it",  # No id; a1 is taken, so a3 is the only one left with it.
         "either": "Try it",  # Two agents have it, and nothing says which.
         "gone": "Drop it",  # Names an agent there is no log of.
@@ -1531,7 +1532,7 @@ def test_a_call_says_which_agent_it_sent_only_where_the_log_does(tmp_path: Path)
         {**model, "content": sent},
         {"role": "user", "content": given},
     )
-    agents = {"a1": "Read it", "a2": "Mend it", "a3": "Read it", "a4": "Try it", "a5": "Try it"}
+    agents = {"a1": "Read it", "a2": mend, "a3": "Read it", "a4": "Try it", "a5": "Try it"}
     for agent, task in agents.items():
         log = logs / "S" / "subagents" / f"agent-{agent}.jsonl"
         write(log, {"role": "user", "content": "Go on."}, {**model, "content": "Done."}, agentId=agent)
@@ -1565,6 +1566,11 @@ def test_a_call_says_which_agent_it_sent_only_where_the_log_does(tmp_path: Path)
     desk = LiveDesk(LiveBoard(roots={"claude_code": [tmp_path / "session-state"]}, look_every=0.0, walk_every=0.0))
     # A log says whom its call names, archived or not; the page looks for that one before it offers it.
     assert told(desk.conversation(parent, **asked)) == {**known, "gone": ids["a9"], "mute": ids["a6"]}
+    # Each agent goes by its task, running and archived, and not by the words it was sent out with.
+    running = {row["id"]: row["title"] for row in desk.sessions()["sessions"] if row["id"] != ids["a6"]}
+    listed = idx_query.list_conversations(index, visible=frozenset({"opening"}))["conversations"]
+    assert running == {row["id"]: row["title"] for row in listed}
+    assert running[ids["a1"]] == "Read it" and running[ids["a2"]].startswith("Mend it, whatever")
 
     with sqlite3.connect(index) as conn:
         conn.execute("UPDATE session_owners SET owner = 'bob' WHERE session_id = ?", (ids["a2"],))

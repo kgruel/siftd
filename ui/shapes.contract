@@ -44,6 +44,8 @@ shape Mesh
   n: number
   kind: string
   value: string
+  // The value as its nameplate sets it: whole, or on two lines (a line break between), and cut only past those.
+  plate: string
   mark: string
   // What it asks for in words, for its tip ("The project siftd, and no other"), or its token.
   asks: string
@@ -202,9 +204,11 @@ shape Row
   turns: string
   tokens: string
   cost: string
+  // The tags a person put on it; and siftd's own, in words ("searched siftd"), or ''.
   tags: string[]
+  own: string
   // In a tray: why its mesh holds this one (its cost, its day, "no mention"). In the list,
-  // a standing `~` mesh's score ("near, 0.71"); otherwise ''.
+  // a standing `~` mesh's score ("near, 0.71"; "–" for a row it has none of); otherwise ''.
   why: string
   // A swarm: a parent whose kept sub-agents fold under it is fold "open" or "closed"
   // ("" for any other row, and for a held parent's header). swarm counts its kept
@@ -318,8 +322,8 @@ shape Sieve
   tallyWorkspaces: number
   span: string
   hints: Hint[]
-  // Nothing is kept and a word is among the meshes; and those beside it that would let something through, were one of
-  // them lifted, the fewest first (count: how many).
+  // Nothing is kept: whether a word is among the meshes; and the standing ones that would let something through, were
+  // one of them lifted, the fewest first (count: how many).
   worded: bool
   without: Hint[]
   trayOf: string
@@ -378,6 +382,8 @@ shape LiveLine
   agents: string[]
   agentsMore: number
   agentsSaid: string
+  model: string
+  by: string
   turns: number
   tokens: string
   said: string

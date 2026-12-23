@@ -190,11 +190,11 @@ group('sifted', () => {
 const SHAPES = {
   Sieve: ['ready', 'waits', 'total', 'kept', 'drawn', 'geo', 'meshes', 'fieldSeq', 'via', 'by', 'arrange', 'bins', 'decades', 'level', 'order', 'sought', 'listSeq', 'rows', 'gutter', 'step', 'page', 'openRow', 'openTop', 'panRow', 'panTop', 'laneSeq', 'laneLines', 'aside', 'asideAll', 'asideKinds', 'subagents', 'tallyTokens', 'tallyCost', 'tallyWorkspaces', 'span', 'hints', 'worded', 'without', 'trayOf', 'trayKind', 'trayValue', 'trayHeld', 'tray', 'trayMore', 'trayNote', 'openAt', 'openHeld', 'openAside', 'prevId', 'nextId', 'viaShown', 'viaMore', 'byShown', 'byMore', 'shareBar'],
   Geo: ['wide', 'width', 'height', 'hopper', 'unit', 'screen', 'panX', 'panW', 'pad', 'head', 'assayY', 'assayH', 'fieldY', 'fieldH', 'axisH', 'listY', 'railW', 'spineX', 'stripH', 'stageH', 'slotW', 'ribbonH'],
-  Mesh: ['key', 'n', 'kind', 'value', 'mark', 'asks', 'held', 'pass', 'grade', 'slot', 'drafted', 'state', 'x', 'readout', 'readLabs', 'readY', 'heldSaid', 'liftNote'],
+  Mesh: ['key', 'n', 'kind', 'value', 'plate', 'mark', 'asks', 'held', 'pass', 'grade', 'slot', 'drafted', 'state', 'x', 'readout', 'readLabs', 'readY', 'heldSaid', 'liftNote'],
   Decade: ['token', 'y', 'label'],
   Share: ['token', 'mark', 'name', 'count', 'pct', 'ore', 'on'],
   Bin: ['token', 'x', 'w', 'label', 'mark', 'kept', 'total', 'title'],
-  Row: ['at', 'id', 'workspace', 'task', 'opening', 'when', 'model', 'via', 'viaName', 'by', 'ore', 'turns', 'tokens', 'cost', 'tags', 'why', 'fold', 'swarm', 'swarmOf', 'run', 'sum', 'child', 'ghost', 'agent', 'failed', 'parentAt', 'said', 'before', 'hit', 'after'],
+  Row: ['at', 'id', 'workspace', 'task', 'opening', 'when', 'model', 'via', 'viaName', 'by', 'ore', 'turns', 'tokens', 'cost', 'tags', 'own', 'why', 'fold', 'swarm', 'swarmOf', 'run', 'sum', 'child', 'ghost', 'agent', 'failed', 'parentAt', 'said', 'before', 'hit', 'after'],
   List: ['from', 'to', 'above', 'below', 'laid', 'rows'],
   Hint: ['token', 'kind', 'value', 'mark', 'count'],
 };
@@ -254,15 +254,15 @@ group('the sieve', () => {
     expect(asked.filter((p) => p.includes('search='))).toHaveLength(1);
   });
 
-  test('an empty pan says where words are looked for, and which one mesh beside them would let something through', async () => {
+  test('an empty pan says where words are looked for, and which standing filters would each let something through, the fewest first', async () => {
     const said = async (stack: string, draft = '') => { const s = await ask({ stack, draft }); return [s.kept, s.worded, s.without.map((h) => [h.token, h.count])]; };
     expect(await said('ws:portal|7d|migration')).toEqual([0, true, []]);
-    expect(await said('ws:portal|migration')).toEqual([0, true, [['ws:portal', 1]]]);
+    expect(await said('ws:portal|migration')).toEqual([0, true, [['ws:portal', 1], ['migration', 2]]]);
+    // What is being written is not one of them: it is cleared, not removed.
     expect(await said('ws:archive|$>1', 'sqlite')).toEqual([0, true, [['ws:archive', 1]]]);
     expect(await said('ws:archive', 'sqlite')).toEqual([0, true, [['ws:archive', 2]]]);
-    // The word itself is not offered, nor is anything where no word stands or something is kept.
-    expect(await said('ws:portal|#review')).toEqual([0, false, []]);
-    expect(await said('ws:archive|7d|-sqlite')).toEqual([0, false, []]);
+    expect(await said('ws:portal|#review')).toEqual([0, false, [['ws:portal', 1], ['#review', 2]]]);
+    expect(await said('zzzxqv')).toEqual([0, true, [['zzzxqv', 5]]]);
     expect(await said('sqlite')).toEqual([2, false, []]);
   });
 
@@ -314,7 +314,7 @@ group('the sieve', () => {
     expect(s.rows.map((r) => r.id)).toEqual(['01A', '01B', '01C', '01D', '01E']);
     expect(s.rows[0]).toEqual({
       at: 0, id: '01A', workspace: 'siftd', task: '', opening: 'Review the sqlite migration before we merge it.', when: '20 Nov', model: 'claude-fable-5-2',
-      via: 'claude_code', viaName: 'Claude Code', by: 'anthropic', ore: 'ore.clay', turns: '3 turns', tokens: '12.0M', cost: '$9.50', tags: ['review'], why: '',
+      via: 'claude_code', viaName: 'Claude Code', by: 'anthropic', ore: 'ore.clay', turns: '3 turns', tokens: '12.0M', cost: '$9.50', tags: ['review'], own: '', why: '',
       fold: '', swarm: 0, swarmOf: 0, run: false, sum: false, child: false, ghost: '', agent: '', failed: 0, parentAt: -1, said: '', before: '', hit: '', after: '',
     });
     expect(s.tallyTokens).toBe('43.3M');
@@ -540,7 +540,7 @@ group('a passage without its markdown', () => {
 });
 
 
-import { NEAR_DRAFT, NEAR_WORDS, plateOf, whyHeld } from '../lib/sift';
+import { NEAR_DRAFT, NEAR_WORDS, fileSaid, plateLines, plateOf, whyHeld } from '../lib/sift';
 import { parseMesh } from '../lib/mesh';
 
 const stamp = (m: number) => new Date(at('2026-11-20T10:00:00Z') + m * 60_000).toISOString();
@@ -680,10 +680,26 @@ group('nameplates and reasons for the new meshes', () => {
     expect(plateOf(parseMesh('at:21-02'))).toEqual({ kind: 'at', value: '21:00 – 02:59' });
   });
 
+  test('a plate takes a second line, at a separator, before it cuts a name', () => {
+    expect([plateLines('claude-opus-5', 11), plateLines('claude-opus-5-5', 11)]).toEqual([['claude-', 'opus-5'], ['claude-', 'opus-5-5']]);
+    expect([plateLines('siftd', 11), plateLines('sqlite lock', 11), plateLines('sqlite lock expiry', 11), plateLines('shell:test', 6)]).toEqual([['siftd'], ['sqlite lock'], ['sqlite lock', 'expiry'], ['shell:', 'test']]);
+    // Two lines do not hold it: cut at the end. No separator in reach: both ends, since names that begin alike end apart.
+    expect(plateLines('claude-haiku-4-5-20251001', 11)).toEqual(['claude-', 'haiku-4-5-…']);
+    expect([plateLines('claude-opus-5-5', 5), plateLines('consolidation', 11)]).toEqual([['clau…', '…5-5'], ['consolidat…']]);
+    const names = ['a', 'claude-opus-5-5', 'ui/lib/field/strata.ts', 'the last words of a long search', 'gemini_4_neon_high', '2026-11-10..2026-11-17', '-', '---------------', 'averyveryverylongwordindeed'];
+    for (const name of names) for (let room = 3; room < 24; room++) {
+      const lines = plateLines(name, room), whole = !lines.join('').includes('…');
+      expect([name, room, lines.length <= 2, lines.every((line) => line !== '' && line.length <= room)]).toEqual([name, room, true, true]);
+      if (whole) expect([name, room, lines.join('').replaceAll(' ', '')]).toEqual([name, room, name.replaceAll(' ', '')]);
+      if (name.length <= room) expect([name, room, lines]).toEqual([name, room, [name]]);
+    }
+    expect([fileSaid('ui/lib/corpus.ts'), fileSaid('src/siftd/index/columns.py')]).toEqual(['ui/lib/corpus.ts', '…/columns.py']);
+  });
+
   test('a ~ draft waits for Return; a committed one is its text, or says it went by words', () => {
     const near = parseMesh('~migration plan');
     expect(plateOf(near, { draft: true })).toEqual({ kind: 'near', value: NEAR_DRAFT });
-    expect(NEAR_DRAFT).toBe('Return to search by meaning');
+    expect(NEAR_DRAFT).toBe('Return to search');
     expect(plateOf(near)).toEqual({ kind: 'near', value: 'migration plan' });
     expect(plateOf(near, { words: true }).value).toContain(NEAR_WORDS);
     expect(NEAR_WORDS).toBe('by words: no meaning index here');
@@ -774,7 +790,7 @@ group('the meaning mesh in a sift', () => {
   test('a draft: the slot says it waits; nothing is asked; everything passes', async () => {
     withSearch('hybrid');
     const s = await ask({ draft: '~plan' });
-    expect(s.meshes[0]).toMatchObject({ kind: 'near', value: 'Return to search by meaning', slot: true, state: 'ok' });
+    expect(s.meshes[0]).toMatchObject({ kind: 'near', value: 'Return to search', slot: true, state: 'ok' });
     expect(s.kept).toBe(5);
     expect(asked.filter((a) => a.startsWith('/api/v1/search'))).toEqual([]);
   });
@@ -793,10 +809,19 @@ group('the meaning mesh in a sift', () => {
     expect(tray.tray.map((r) => r.why)).toEqual(['not near', 'not near', 'not near']);
   });
 
+  test('a row with no nearness of its own says so, so the column of it holds', async () => {
+    withSearch('hybrid');
+    seedCorpus([root('P', 0), sub('01C', 'P', 10), sub('01A', 'P', 20)].map(toConversation).sort((x, y) => y.at - x.at));
+    const s = await ask({ stack: '~plan' });
+    expect(allRows(s.listSeq).map((r) => [r.id, r.ghost, r.why])).toEqual([['P', 'held back', '–'], ['01C', '', 'near, 0.71'], ['01A', '', 'near, 0.50']]);
+    expect((await ask()).rows.map((r) => r.why)).toEqual(['', '', '']);
+  });
+
   test('answered by words: the plate says so and the mesh still works', async () => {
     withSearch('fts');
     const s = await ask({ stack: '~plan' });
     expect(s.meshes[0]!.value).toContain('by words: no meaning index here');
+    expect(s.meshes[0]).toMatchObject({ plate: 'plan', state: 'words' });
     expect(s.rows.map((r) => r.why)).toEqual(['word match, 0.71', 'word match, 0.50']);
     expect(s.kept).toBe(2);
   });
