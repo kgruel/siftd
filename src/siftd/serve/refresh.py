@@ -1,0 +1,121 @@
+"""Bringing the index up to date after a push, in a process of its own.
+
+Reading sessions into the index keeps a processor busy, for minutes after somebody's first push, and in this process
+every other request would wait. Several pushes at once are taken together. One that comes while an update runs is
+taken by the next. An update that fails, because the index is busy say, is tried again after a while.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import logging
+from collections.abc import AsyncIterator, Sequence
+from typing import Any
+
+_log = logging.getLogger("siftd.serve")
+
+
+class Refresher:
+    """Runs ``command`` once pushes have been quiet for ``quiet`` seconds, or have gone on for ``patience``; and
+    ``at_start``, for what came in before. One that fails is tried ``again`` after so many seconds at first, twice as
+    many each time, and so many at most. When the server stops, a run has ``to_stop`` seconds to do so itself."""
+
+    def __init__(
+        self,
+        command: Sequence[str],
+        *,
+        at_start: bool = False,
+        quiet: float = 3.0,
+        patience: float = 60.0,
+        again: tuple[float, float] = (5.0, 900.0),
+        to_stop: float = 10.0,
+    ) -> None:
+        self._command, self._quiet, self._patience = tuple(command), quiet, patience
+        self._again, self._to_stop = again, to_stop
+        self._pushed, self._hurry = asyncio.Event(), asyncio.Event()
+        self._waiting: list[asyncio.Future[bool]] = []
+        if at_start:
+            self._pushed.set()
+
+    def pushed(self) -> None:
+        """Something came in. To be called on the server's event loop."""
+        self._pushed.set()
+
+    async def updated(self) -> bool:
+        """Have the index updated now, and wait for it: for an erasure, which must not be found any more once somebody
+        was told that it is done. Whether it went well."""
+        done = asyncio.get_running_loop().create_future()
+        self._waiting.append(done)
+        self._hurry.set()
+        self._pushed.set()
+        return await done
+
+    @contextlib.asynccontextmanager
+    async def running(self, _app: Any) -> AsyncIterator[None]:
+        """While the server runs, so does this. An update that is under way when the server stops is stopped too, and
+        leaves the index as it was."""
+        task = asyncio.create_task(self._run())
+        try:
+            yield
+        finally:
+            task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await task
+            for done in self._waiting:
+                done.cancel()
+
+    async def _run(self) -> None:
+        soonest, latest = self._again
+        wait: float | None = None  # until the next try, after one that failed
+        while True:
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(self._pushed.wait(), wait)
+            await self._until_quiet()
+            waiting, self._waiting = self._waiting, []
+            went_well = False
+            try:
+                went_well = await self._update()
+            finally:
+                for done in waiting:
+                    if not done.done():
+                        done.set_result(went_well)
+            wait = None if went_well else min(2 * wait if wait else soonest, latest)
+
+    async def _until_quiet(self) -> None:
+        with contextlib.suppress(TimeoutError):
+            async with asyncio.timeout(self._patience):
+                while self._pushed.is_set() and not self._hurry.is_set():
+                    self._pushed.clear()
+                    with contextlib.suppress(TimeoutError):
+                        await asyncio.wait_for(self._hurry.wait(), self._quiet)
+        self._pushed.clear()
+        self._hurry.clear()
+
+    async def _update(self) -> bool:
+        try:
+            returned, said = await self._run_command()
+        except OSError as exc:
+            returned, said = 1, str(exc)
+        if returned:
+            _log.error("the index was not updated: %s", said.strip()[-500:])
+        return not returned
+
+    async def _run_command(self) -> tuple[int, str]:
+        process = await asyncio.create_subprocess_exec(
+            *self._command,
+            stdin=asyncio.subprocess.DEVNULL,
+            stdout=asyncio.subprocess.DEVNULL,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        try:
+            _, said = await process.communicate()
+        except asyncio.CancelledError:
+            for stop in (process.terminate, process.kill):
+                with contextlib.suppress(ProcessLookupError):
+                    stop()
+                with contextlib.suppress(TimeoutError):
+                    await asyncio.wait_for(process.wait(), self._to_stop)
+                    break
+            raise
+        return process.returncode or 0, said.decode("utf-8", "replace")

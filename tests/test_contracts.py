@@ -48,6 +48,7 @@ from siftd.ids import (
     session_ref,
     workspace_id,
 )
+from siftd.index.query import CapturedLog, Placed
 from siftd.index.schema import (
     INDEX_SCHEMA_VERSION,
     finalize_and_swap_index,
@@ -68,6 +69,7 @@ from siftd.pricing import (
     uncached_input_tokens,
 )
 from siftd.surface.credentials import Credential
+from siftd.surface.sync import choose
 
 _HARNESS_ST = st.sampled_from(
     [
@@ -838,3 +840,43 @@ def test_a_client_that_runs_twice_in_a_sign_ins_life_renews_it_before_it_ends(
     due = [credential.due(at) for at in runs]
     assert due == sorted(due) and any(is_due and not credential.expired(at) for is_due, at in zip(due, runs))
     assert not credential.due(began) and credential.due(began + life)
+
+
+_PLACED = st.dictionaries(
+    st.sampled_from("abcdef"),
+    st.sampled_from(["api", "notes", None]).map(lambda name: Placed(name, f"/code/{name}" if name else None, None)),
+)
+
+
+@given(
+    logs=st.lists(
+        st.builds(
+            CapturedLog,
+            source=st.sampled_from(["claude_code/a", "claude_code/b", "aider/path-c", "opencode/d"]),
+            projects=st.lists(st.sampled_from(["api", "notes", None]), max_size=3).map(tuple),
+            current=st.booleans(),
+        ),
+        max_size=4,
+        unique_by=lambda log: log.source,
+    ),
+    placed=_PLACED,
+    names=st.sets(st.sampled_from(["api", "notes", "gone"]), min_size=1).map(sorted),
+)
+def test_a_log_is_sent_only_when_all_in_it_is_known_to_be_of_a_named_project(
+    logs: list[CapturedLog], placed: dict[str, Placed], names: list[str]
+) -> None:
+    choice = choose(logs, placed, names, device="laptop")
+    silent = 0
+    for log in logs:
+        projects = log.projects
+        known = log.current and None not in projects and not log.source.startswith("opencode/")
+        assert (("laptop", log.source) in choice.chosen.logs) is (
+            known and bool(projects) and set(projects) <= set(names)
+        )
+        silent += (known or log.source.startswith("opencode/")) and set(projects).isdisjoint(names)
+    # What is not sent and is not plainly another project's is counted
+    assert len(choice.chosen.logs) + choice.held_back + choice.mixed + silent == len(logs)
+    assert choice.chosen.refs == {ref for ref, place in placed.items() if place.project in names}
+    counts = {name: sum(place.project == name for place in placed.values()) for name in names}
+    assert {p.name: p.sessions for p in choice.projects} == {name: count for name, count in counts.items() if count}
+    assert set(choice.unknown) == {name for name, count in counts.items() if not count}

@@ -3,6 +3,9 @@
 What is said about a conversation is kept with the account whose conversation it is, whoever says it: a server writes
 a tag into that account's folder, in a log under its own device name, and ``by`` is whom it was signed in as.
 
+A conversation of this machine's own can be tagged by its reference before the index, or siftd, has seen it: the log is
+all that keeps a tag, and it stands on the conversation as soon as that is indexed.
+
 One change may be for several accounts. The index takes back what it did when one of them refuses it, a log does not:
 so every log is found and read, and every record made, before the first is written.
 """
@@ -12,7 +15,7 @@ from __future__ import annotations
 import contextlib
 import json
 import sqlite3
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
@@ -22,6 +25,7 @@ from siftd.annotations import (
     AnnotationState,
     append_annotation,
     device_log_path,
+    effective_tags_by_session,
     format_utc_instant,
 )
 from siftd.index import schema as idx_schema
@@ -29,6 +33,7 @@ from siftd.index._db import IndexBusyError, IndexUnavailableError, is_sqlite_bus
 from siftd.index.changes import inc_state_key, parse_inc_state
 from siftd.index.rebuild import tag_events
 from siftd.index.tags import (
+    EntityTagOp,
     SessionTagTarget,
     TagRow,
     compute_desired_tags,
@@ -190,21 +195,56 @@ def _mutate_entity_tags(
         raise ValueError("entity_id is required")
     if (row := resolve_session_row(conn, entity_id)) is None:
         raise FileNotFoundError("no matching entities found")
-    sess_id, cref = str(row["id"]), str(row["canonical_ref"])
-    present_tags = {str(r[0]) for r in conn.execute("SELECT tag FROM session_tags WHERE session_id = ?", (sess_id,))}
-    used_elsewhere = _tags_used_elsewhere(conn, tags, exclude_session_id=sess_id) if action == "remove" else frozenset()
-    ops = plan_entity_tag_mutation(
-        action,
-        canonical_ref=cref,
-        tags=tags,
-        present_tags=present_tags,
-        used_elsewhere=used_elsewhere,
-    )
-    said: list[_Said] = [(row["owner"], cref, op.tag, op.event_state) for op in ops if op.event_state is not None]
+    ops = _plan_for(conn, row, action, tags)
+    said: list[_Said] = [
+        (row["owner"], str(row["canonical_ref"]), op.tag, op.event_state) for op in ops if op.event_state is not None
+    ]
     if said:
         logs.append(said)
         _reconcile(conn, logs, [row])
-    return {"action": action, "results": [{"tag": op.tag, "status": op.status, "count": op.count} for op in ops]}
+    return {"action": action, "results": _results(ops)}
+
+
+def _plan_for(
+    conn: sqlite3.Connection, row: sqlite3.Row, action: Literal["apply", "remove"], tags: Sequence[str]
+) -> tuple[EntityTagOp, ...]:
+    sess_id = str(row["id"])
+    return plan_entity_tag_mutation(
+        action,
+        canonical_ref=str(row["canonical_ref"]),
+        tags=tags,
+        present_tags={str(r[0]) for r in conn.execute("SELECT tag FROM session_tags WHERE session_id = ?", (sess_id,))},
+        used_elsewhere=_tags_used_elsewhere(conn, tags, exclude_session_id=sess_id) if action == "remove" else set(),
+    )
+
+
+def _results(ops: Iterable[EntityTagOp]) -> list[dict[str, object]]:
+    return [{"tag": op.tag, "status": op.status, "count": op.count} for op in ops]
+
+
+def _mutate_own_tags(
+    conn: sqlite3.Connection | None, logs: _Logs, action: Literal["apply", "remove"], ref: str, tags: Sequence[str]
+) -> dict[str, object]:
+    """Tag this machine's own conversation ``ref``, whether or not it is in the index.
+
+    A tag taken off is written down also where nothing shows it: the index may be about to put it on, as one of
+    siftd's own or from another machine's log, and it stays off all the same.
+    """
+    row = None
+    if conn is not None:
+        row = conn.execute("SELECT * FROM sessions WHERE canonical_ref = ? AND owner IS NULL", (ref,)).fetchone()
+    if conn is not None and row is not None:
+        ops = _plan_for(conn, row, action, tags)
+    else:
+        logged = tag_events(None, logs.annotations, (), server=logs.device)
+        present = effective_tags_by_session(logged).get(ref, {}).keys()
+        ops = plan_entity_tag_mutation(
+            action, canonical_ref=ref, tags=tags, present_tags=present, used_elsewhere=set(tags)
+        )
+    logs.append((None, ref, op.tag, "present" if action == "apply" else "absent") for op in ops)
+    if conn is not None and row is not None:
+        _reconcile(conn, logs, [row])
+    return {"action": action, "conversation": ref, "indexed": row is not None, "results": _results(ops)}
 
 
 def _mutate_global_tag(
@@ -229,6 +269,39 @@ def _mutate_global_tag(
     return dict(plan.response)
 
 
+@contextlib.contextmanager
+def _index_to_change(index_path: Path, *, may_lack: bool) -> Iterator[sqlite3.Connection | None]:
+    """The index, locked: committed at the end, and as it was when anything is refused. ``may_lack``: None where there
+    is none that this siftd can read, which the next ingest makes anew from the logs."""
+    with idx_schema.index_write_lock(index_path):
+        conn: sqlite3.Connection | None = None
+        try:
+            idx_schema.recover_hot_journal(index_path)
+            if index_path.is_file():
+                conn = idx_schema.open_index_rw(index_path, ensure_schema=False)
+                try:
+                    require_index(conn)
+                except IndexUnavailableError:
+                    if not may_lack:
+                        raise
+                    conn.close()
+                    conn = None
+            elif not may_lack:
+                raise IndexUnavailableError(f"index not found: {index_path}")
+            yield conn
+            if conn is not None:
+                conn.commit()
+        except sqlite3.DatabaseError as exc:
+            if is_sqlite_busy(exc):
+                raise IndexBusyError("index database is busy") from exc
+            raise IndexUnavailableError("index database is unreadable") from exc
+        finally:
+            if conn is not None:
+                with contextlib.suppress(sqlite3.Error):
+                    conn.rollback()
+                conn.close()
+
+
 def apply_tag_mutation(
     *,
     index_path: Path,
@@ -238,6 +311,7 @@ def apply_tag_mutation(
     action: str,
     tags: Sequence[str] = (),
     entity_id: str | None = None,
+    own_ref: str | None = None,
     old_name: str | None = None,
     new_name: str | None = None,
     tag_name: str | None = None,
@@ -249,42 +323,20 @@ def apply_tag_mutation(
     The log is in the folder of the account whose conversation it is, under ``accounts_dir``; for a conversation of
     nobody's, in ``annotations_dir``. A tag that is renamed or deleted is so for everybody's conversations, each in
     its own account's folder.
+
+    A conversation is found in the index by ``entity_id``. ``own_ref`` is the whole reference of one of this machine's
+    own instead, and it need not be in the index, nor the index be there: what is said of it is the same either way.
     """
     eff_action = resolve_tag_action(action, state)
     logs = _Logs(annotations_dir, accounts_dir, device, actor)
-    if not index_path.is_file():
+    if own_ref is None and not index_path.is_file():
         raise IndexUnavailableError("index database not found")
-    with idx_schema.index_write_lock(index_path):
-        conn: sqlite3.Connection | None = None
-        try:
-            idx_schema.recover_hot_journal(index_path)
-            if not index_path.is_file():
-                raise IndexUnavailableError(f"index not found: {index_path}")
-            conn = idx_schema.open_index_rw(index_path, ensure_schema=False)
-            require_index(conn)
-            if eff_action in ("apply", "remove"):
-                result = _mutate_entity_tags(conn, logs, eff_action, entity_id, tags)
-            else:
-                result = _mutate_global_tag(conn, logs, eff_action, old_name, new_name, tag_name)
-            conn.commit()
-            return result
-        except sqlite3.OperationalError as exc:
-            if conn is not None:
-                with contextlib.suppress(sqlite3.Error):
-                    conn.rollback()
-            if is_sqlite_busy(exc):
-                raise IndexBusyError("index database is busy") from exc
-            raise IndexUnavailableError("index database is unreadable") from exc
-        except sqlite3.DatabaseError as exc:
-            if conn is not None:
-                with contextlib.suppress(sqlite3.Error):
-                    conn.rollback()
-            raise IndexUnavailableError("index database is unreadable") from exc
-        except BaseException:
-            if conn is not None:
-                with contextlib.suppress(sqlite3.Error):
-                    conn.rollback()
-            raise
-        finally:
-            if conn is not None:
-                conn.close()
+    with _index_to_change(index_path, may_lack=own_ref is not None) as conn:
+        if own_ref is not None:
+            if entity_id is not None or eff_action not in ("apply", "remove"):
+                raise ValueError("own_ref names one conversation, to put tags on or take them off")
+            return _mutate_own_tags(conn, logs, eff_action, own_ref, tags)
+        assert conn is not None
+        if eff_action in ("apply", "remove"):
+            return _mutate_entity_tags(conn, logs, eff_action, entity_id, tags)
+        return _mutate_global_tag(conn, logs, eff_action, old_name, new_name, tag_name)

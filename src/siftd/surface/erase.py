@@ -1,0 +1,166 @@
+"""Erasing whole conversations: from the store of whoever's they are, for good, with who did it and why.
+
+A conversation is erased with every copy of its log that the store holds. The record stays, in the erasure log of the
+machine or server it was erased on: that is how the other machines hear of it, and how a copy that arrives later is
+erased as well. What is captured of the conversation after that is new, and is kept as anything else is.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from collections.abc import Iterator
+from dataclasses import dataclass
+from pathlib import Path
+
+from rawcask import Address, Vault, normalize_device
+
+from siftd.capture.vault import classify_vault_source, erase_source
+from siftd.index.query import Logged, logs_of_conversation
+from siftd.paths import account_dirs
+
+_BY = re.compile(r'by ("(?:[^"\\]|\\.)*")(?:: (.*))?\Z', re.DOTALL)
+_MAX_REASON = 500
+
+
+class CannotErase(ValueError):
+    """Why a conversation was left as it is, whole: ``kind`` for a program, the message for a person."""
+
+    def __init__(self, kind: str, message: str, *, total: int | None = None) -> None:
+        super().__init__(message)
+        self.kind, self.total = kind, total
+
+    def to_dict(self) -> dict[str, object]:
+        return {"error": str(self), "kind": self.kind, **({"total": self.total} if self.total is not None else {})}
+
+
+@dataclass(frozen=True)
+class Erasure:
+    """What erasing a conversation meets."""
+
+    erasing: tuple[Logged, ...]
+    agents: int  # how many it sent, and they sent, whether or not they are to be erased
+    refused: CannotErase | None
+
+    @property
+    def ids(self) -> tuple[str, ...]:
+        return tuple(one.id for one in self.erasing)
+
+    @property
+    def in_old_database(self) -> tuple[str, ...]:
+        """Those of them whose text the read-only database of 0.17 still holds."""
+        return tuple(one.id for one in self.erasing if one.in_old_database)
+
+    @property
+    def also_kept_by(self) -> tuple[str | None, ...]:
+        """Whoever else has one of them, and keeps it: what is in another's account is theirs. None is the server's
+        own store."""
+        return tuple(sorted({who for one in self.erasing for who in one.kept_by}, key=lambda who: who or ""))
+
+
+@dataclass(frozen=True)
+class ErasedLog:
+    """What the record of an erased conversation says: which log of which device, who erased it, and why."""
+
+    device: str
+    source: str
+    by: str
+    reason: str
+
+
+def plan_erasure(
+    ref_or_id: str, *, index_path: Path, agents: bool | None = None, only_of: str | None = None
+) -> Erasure:
+    """What :func:`erase_conversation` would do, and whether it would. Nothing is changed.
+
+    ``only_of`` is the account of a caller who may erase nobody else's: another's raises PermissionError. ``agents``
+    left open is refused where there are any, since their logs hold what the conversation told them; where neither
+    answer would help, it is refused for that.
+    """
+    family = tuple(logs_of_conversation(index_path, ref_or_id) or ())
+    if not family:
+        raise FileNotFoundError("conversation not found")
+    if only_of is not None and family[0].owner != only_of:
+        raise PermissionError("only its owner or an admin may erase a conversation")
+    erasing, count = family if agents else family[:1], len(family) - 1
+    refused = _why_not(erasing)
+    if count and agents is None and not (refused and _why_not(family)):
+        refused = CannotErase(
+            "has_agents",
+            f"it sent {count:,} agent{'' if count == 1 else 's'}, whose logs hold what it told them: say whether they "
+            "are to be erased too",
+            total=count,
+        )
+    return Erasure(erasing, count, refused)
+
+
+def erase_conversation(
+    ref_or_id: str,
+    *,
+    index_path: Path,
+    vault_dir: Path,
+    accounts_dir: Path | None,
+    device: str,
+    agents: bool | None = None,
+    by: str | None = None,
+    reason: str = "",
+    only_of: str | None = None,
+) -> Erasure:
+    """Erase a conversation, and with ``agents`` those of the agents it sent, all of them or none.
+
+    Raises what :func:`plan_erasure` raises, and :class:`CannotErase` where that refuses. The index is not touched: it
+    follows at its next update.
+    """
+    plan = plan_erasure(ref_or_id, index_path=index_path, agents=agents, only_of=only_of)
+    if plan.refused:
+        raise plan.refused
+    owner = plan.erasing[0].owner
+    if owner is not None and accounts_dir is None:
+        raise ValueError(f"the index is over accounts, and the folder that keeps {owner!r}'s was not named")
+    vault = Vault(
+        account_dirs(accounts_dir, owner)[0] if owner and accounts_dir else vault_dir, normalize_device(device)
+    )
+    for log in dict.fromkeys(log for one in plan.erasing for log in one.logs):
+        erase_source(vault, Address(*log), reason=_said(by, reason))
+    return plan
+
+
+def _why_not(erasing: tuple[Logged, ...]) -> CannotErase | None:
+    """What keeps these from being erased, all of them and nothing else."""
+    names = {one.id for one in erasing}
+    if old := [one for one in erasing if not one.logs]:
+        return CannotErase(
+            "old_database",
+            f"{old[0].id} is only in the database of siftd 0.17 and earlier, which siftd reads and never changes",
+        )
+    if others := {other for one in erasing for other in one.shares} - names:
+        return CannotErase(
+            "shared_log",
+            f"its harness keeps {len(others):,} other conversations in the same file, and siftd erases a log whole",
+            total=len(others),
+        )
+    return None
+
+
+def _said(by: str | None, reason: str) -> str:
+    """The reason as it is recorded. ``rawcask`` has no field for who erased, so it stands at the reason's head."""
+    reason = " ".join(reason.split())[:_MAX_REASON]
+    if by is None:
+        return reason
+    return f"by {json.dumps(by, ensure_ascii=False)}{f': {reason}' if reason else ''}"
+
+
+def erased_logs(vault_dir: Path, device: str) -> Iterator[ErasedLog]:
+    """The conversations erased on ``device`` by somebody it names, in the order they were."""
+    log = vault_dir / "devices" / normalize_device(device) / "erasures.jsonl"
+    seen: set[ErasedLog] = set()
+    for raw in log.read_bytes().split(b"\n")[:-1] if log.is_file() else ():
+        record = json.loads(raw)
+        if "erase" not in record or not (said := _BY.match(str(record.get("reason") or ""))):
+            continue
+        at = Address.parse(record["erase"])
+        layout = classify_vault_source(at.source)
+        found = ErasedLog(at.device, at.source, json.loads(said[1]), said[2] or "")
+        if layout is not None and layout.kind == "primary" and found not in seen:
+            seen.add(found)
+            yield found

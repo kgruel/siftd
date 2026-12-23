@@ -7,12 +7,12 @@ Personal LLM usage analytics built on durable raw capture (`rawcask`), pure deco
 - `siftd capture` / `siftd erase` — capture harness logs into `rawcask` (with sidecars & host facts) and mark-and-sweep erase lines or sources.
 - `siftd ingest` / `siftd rebuild` — fold durable captures, per-device `annotations/*.jsonl`, and optional read-only legacy v16 `siftd.db` into the disposable `index.db` and swap it atomically. Conversations with nothing in them are counted, not indexed; `siftd:warmup` and `siftd:suggestion` mark a harness's own calls, `siftd:unanswered` the prompts no model answered. `vectors_taken_over` and `vectors_embedded` in what they print say how many texts got their vector from the old release and how many were embedded.
 - `siftd query` / `siftd show` / `siftd search` / `siftd stats` / `siftd export` — inspect, search, analyze, and export sessions.
-- `siftd tag` / `siftd annotate` — append conflict-free per-device session annotations (`annotations/<device>.jsonl`).
+- `siftd tag` / `siftd annotate` — append conflict-free per-device session annotations (`annotations/<device>.jsonl`). An agent tags the conversation it is in with `siftd tag --current -t review`, also before siftd has seen anything of it. It works in the shells of Claude Code, Codex, Pi, Antigravity and Copilot CLI.
 - `siftd peek` — inspect and live-tail active harness sessions via `harnesslog.Follower`.
 - `siftd serve` — JSON API + Sieve web UI (`--ui ui/dist`) + OIDC/static-token auth.
 - `siftd mcp` — stdio MCP server over the shared `faceplate` catalog.
 - `siftd auth login` / `status` / `logout` — sign in to a remote siftd (OAuth device flow); the sign-in renews itself from the middle of its life.
-- `siftd db backup FOLDER` — copy the vault, the annotations and the old `siftd.db` into a folder while siftd runs; run it again to add what is new.
+- `siftd db backup FOLDER` — copy the vault, the annotations, on a server everybody's `accounts/`, and the old `siftd.db` into a folder while siftd runs; run it again to add what is new. `siftd db backup --help` says how to restore.
 - `siftd config` — read and update `~/.config/siftd/config.toml`.
 
 ## Upgrading from 0.17
@@ -39,12 +39,53 @@ What a caller may do comes from the scopes of their sign-in, under `[serve.auth]
 issuer = "https://id.example.com/application/o/siftd/"
 read_scopes = ["siftd:read"]        # any of these reads everything; or "everyone": whoever can sign in
 annotate_scopes = ["siftd:tag"]     # any of these tags, for a caller who may also read
-write_scopes = ["siftd:push"]       # any of these pushes, and may tag what they may read
+write_scopes = ["siftd:push"]       # any of these pushes, tags what they may read, and erases their own
+admin_scopes = ["siftd:admin"]      # any of these erases anybody's; left out, nobody does
 ```
 
 With a `[serve.auth]`, `siftd serve` does not start until `read_scopes` says who reads: 0.17 showed a caller only their own conversations, and nobody's should be shown to others unannounced. `read_all_scopes`, the 0.17 key, is gone.
 
+It also needs a name that stays, `name = "homelab"` under `[device]`: what is tagged and erased on a server is kept under its name, and the host name of a container changes.
+
 The sessions running on the server's own machine are a pool of their own. A server with sign-in shows them only when `[serve]` says `live = true`, and then all of them, as they run, to whoever may read.
+
+A server without sign-in is for one person's machine. It answers to `localhost`, to addresses, and to the machine's own host name, and it lets no page of another site change anything, because a browser lets every site send requests there. Name what else it is reached by:
+
+```toml
+[serve]
+hosts = ["siftd.lan"]
+```
+
+## Sending sessions to a server
+
+In the `config.toml` of each machine, say where a server is and what it gets. Without `push` nothing is sent.
+
+```toml
+[sync.remotes.homelab]
+path = "https://siftd.example.com"
+push = "everything"
+
+[sync.remotes.homelab.auth]         # or token = "env:NAME" or "file:PATH", or a token_command
+issuer = "https://id.example.com/application/o/siftd/"
+client_id = "siftd"
+
+[sync.remotes.work]
+path = "https://siftd.work.example"
+push = ["siftd", "notes"]           # projects, by the names siftd gives them
+```
+
+```bash
+siftd auth login homelab
+siftd db push work --dry-run        # what would go, with the folders and git remotes each name stands for
+siftd db push homelab               # captures, tags and erasures that the server lacks
+siftd db pull homelab               # what the server holds of yours, from all your machines
+```
+
+A server that gets named projects hears of nothing else, not by name either. A session goes whole or not at all, and only once the index has read it as it is now and knows its project: one it is unsure of is held back and counted. OpenCode keeps all its projects in one database, so its sessions go only to a server that gets everything. What is in the `siftd.db` of 0.17 and nowhere else is not sent. The server updates its index by itself a few seconds after a push.
+
+## Erasing
+
+`siftd erase ID` does away with a conversation as siftd has it, in every copy of its log, for good. What siftd captures of it after that is new, and is kept: a conversation that goes on, or is resumed, is listed again with that alone. So run `siftd ingest` before you erase one that is still running. The next push takes the erasure to each server that has the conversation, and the next pull to your other machines. On a server, `POST /api/v1/conversations/ID/erase` does the same: whoever may push may erase their own, and whoever has one of the `admin_scopes` under `[serve.auth]` may erase anybody's. Who did it, and the reason they gave, stays on record, and the owner hears of it at their next pull. Somebody else who has the same conversation keeps theirs, and siftd says who; `GET` on the same address says it before anything is erased, and whether it can be.
 
 ## Development
 

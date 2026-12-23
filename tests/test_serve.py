@@ -2,21 +2,28 @@
 
 from __future__ import annotations
 
+import contextlib
 import datetime
 import functools
+import io
 import json
+import os
 import re
+import shutil
 import sys
 import time
 import tomllib
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 from urllib.parse import unquote
 
 import anyio
 import httpx
 import pytest
+from hypothesis import given
+from hypothesis import strategies as st
 
 pytest.importorskip("litestar")
 pytest.importorskip("jwt")
@@ -28,18 +35,23 @@ from cryptography.hazmat.primitives import serialization  # noqa: E402
 from cryptography.hazmat.primitives.asymmetric import rsa  # noqa: E402
 from faceplate import Caller  # noqa: E402
 from ftsvec import EmbedderUnavailable  # noqa: E402
-from harnesslog.decoders import claude_code  # noqa: E402
+from harnesslog.decoders import aider, claude_code  # noqa: E402
 from jwt.algorithms import RSAAlgorithm  # noqa: E402
 from litestar.testing import TestClient  # noqa: E402
-from rawcask import Vault  # noqa: E402
+from rawcask import Address, Reader, Vault  # noqa: E402
+from rawcask._zstd import decompress as zstd_unpacked  # noqa: E402
 from verify.helpers import (  # noqa: E402
     ConceptStubEmbedder,
     asks_of_every_data_route,
     build_rich_v16_db,
+    is_read,
     seed_topic_vault,
 )
 
-from siftd.capture import capture_source  # noqa: E402
+from siftd.annotations import append_annotation  # noqa: E402
+from siftd.capture import capture_source, erase_source  # noqa: E402
+from siftd.capture.exchange import Diverged, ExchangeError, Moved, Store, pull, push  # noqa: E402
+from siftd.cli import main  # noqa: E402
 from siftd.ids import session_id, session_ref, workspace_id  # noqa: E402
 from siftd.index import (  # noqa: E402
     EMBEDDER_BACKENDS,
@@ -51,12 +63,18 @@ from siftd.index import (  # noqa: E402
 from siftd.index import query as idx_query  # noqa: E402
 from siftd.index import rebuild as idx_rebuild  # noqa: E402
 from siftd.index import tagmut as idx_tagmut  # noqa: E402
+from siftd.index import update as idx_update  # noqa: E402
 from siftd.index.columns import encode_columns  # noqa: E402
 from siftd.paths import account_dirs  # noqa: E402
 from siftd.peek.board import LiveBoard  # noqa: E402
 from siftd.serve.app import create_app  # noqa: E402
+from siftd.serve.origin import refusal  # noqa: E402
+from siftd.serve.refresh import Refresher  # noqa: E402
+from siftd.surface.erase import CannotErase, erase_conversation  # noqa: E402
 from siftd.surface.live import LiveDesk  # noqa: E402
 from siftd.surface.ops import CallContext, build_faces  # noqa: E402
+from siftd.surface.remote import HttpSide, Remote, RemoteError  # noqa: E402
+from siftd.surface.sync import pull_from  # noqa: E402
 
 ISSUER = "https://idp.example.test/oauth/siftd"
 
@@ -271,7 +289,7 @@ def test_all_sieve_routes_health_static_ui_and_security_headers(
         assert "'wasm-unsafe-eval'" in r.headers["content-security-policy"]
         assert r.headers["x-content-type-options"] == "nosniff"
         assert r.headers["x-frame-options"] == "DENY"
-        assert r.headers["referrer-policy"] == "no-referrer"
+        assert r.headers["referrer-policy"] == "same-origin"
 
         # /auth/config (disabled) & /static/oidc.js
         assert client.get("/auth/config").json() == {"enabled": False}
@@ -568,7 +586,7 @@ def test_every_data_route_answers_whoever_may_read_alike_and_nobody_else(tmp_pat
     with served(read_scopes=["siftd:read"]) as client:
         asks = asks_of_every_data_route(client.app, **names)
         assert {"/api/v1/live", "/api/v1/tag", f"/api/v1/live/{names['running']}"} <= {a["url"] for a in asks}
-        reads = [ask for ask in asks if ask["method"] == "GET"]
+        reads = [ask for ask in asks if is_read(ask)]
         nowhere = asks_of_every_data_route(client.app, **dict.fromkeys(names, "nosuch"))
         for ask in asks + nowhere:
             assert client.request(**ask).status_code == 401, ask
@@ -1038,3 +1056,522 @@ def test_serve_embedder_wiring_search_modes_atlas_and_errors(tmp_path: Path, mon
         assert r_direct.status_code == 503
         assert r_direct.json()["error"] == "embedder unavailable"
         assert str(tmp_path) not in r_direct.text
+
+
+# ---------------------------------------------------------------------------
+# Push and pull
+# ---------------------------------------------------------------------------
+
+
+class _Pushes:
+    """Stands where the refresher does, and counts what it is told."""
+
+    def __init__(self) -> None:
+        self.count = 0
+
+    def pushed(self) -> None:
+        self.count += 1
+
+    async def updated(self) -> bool:
+        return False
+
+    @contextlib.asynccontextmanager
+    async def running(self, _app: Any) -> AsyncIterator[None]:
+        yield
+
+
+def _machine(root: Path, device: str, *lines: str) -> Store:
+    """A machine's own store, with one session captured that holds ``lines``."""
+    store = Store(root / "vault", root / "tags", device)
+    if lines:
+        log = root / "logs" / "both.jsonl"
+        log.parent.mkdir(parents=True, exist_ok=True)
+        said = [
+            {"type": "user", "uuid": f"u{n}", "timestamp": f"2026-12-20T10:00:0{n}Z", "message": {"content": line}}
+            for n, line in enumerate(lines)
+        ]
+        log.write_text("".join(json.dumps(record) + "\n" for record in said))
+        capture_source(Vault(store.vault, device), claude_code.HARNESS, log, force=True)
+    return store
+
+
+def _sync_server(root: Path, *, updates: bool = False, **auth: Any) -> tuple[Any, _Pushes]:
+    pushes = _Updates(root) if updates else _Pushes()
+    where = {"vault_dir": root / "vault", "annotations_dir": root / "tags", "accounts_dir": root / "accounts"}
+    cfg = {"issuer": ISSUER, "read_scopes": ["siftd:read"], "write_scopes": ["siftd:write"], **auth} if auth else None
+    app = create_app(
+        index_path=root / "index.db", device="Hub", auth_config=cfg, refresher=cast(Refresher, pushes), **where
+    )
+    if cfg:
+        app.middleware[-1]._jwks_cache, app.middleware[-1]._jwks_fetched_at = _rsa_keypair()[1], 10**12
+    return app, pushes
+
+
+def _as(client: TestClient, sub: str, scopes: str = "siftd:write") -> HttpSide:
+    auth = {"token": _mint_jwt(sub, scopes=scopes)} if sub else {}
+    remote = Remote("hub", str(client.base_url).rstrip("/"), "everything", auth, "[sync.remotes.hub.auth]")
+    return HttpSide(remote, client=client)
+
+
+def _read(store: Store) -> dict[str, list[bytes | None]]:
+    vault = Reader(store.vault)
+    return {str(at): [line.data for line in vault.lines(at)] for at in vault.sources() if "facts" not in at.source}
+
+
+def test_each_person_pushes_to_and_pulls_from_their_own_store_only(tmp_path: Path) -> None:
+    """Two people hold a session of one name, on machines of one name. What either does leaves the other's as it was."""
+    app, pushes = _sync_server(tmp_path / "hub", audience="siftd")
+    ada, bob = (_machine(tmp_path / who, "laptop", f"{who} asks", f"{who} adds") for who in ("ada", "bob"))
+    tag = {"target": "session:claude_code/both", "tag": "mine", "state": "present", "by": "x"}
+    append_annotation(ada.annotations, "laptop", **tag)
+    with TestClient(app=app) as client:
+        as_ada, as_bob = _as(client, "ada"), _as(client, "bob")
+        as_ada.check()
+        assert push(ada, as_ada).logs and push(bob, as_bob).logs
+        told = pushes.count
+        assert told and push(ada, as_ada) == push(bob, as_bob) == Moved() and pushes.count == told
+        for who, side, store in (("ada", as_ada, ada), ("bob", as_bob, bob)):
+            kept = Store(*account_dirs(tmp_path / "hub" / "accounts", who), "hub")
+            assert _read(kept) == _read(store) and side.held("laptop") == kept.held("laptop") == store.held("laptop")
+            again = _machine(tmp_path / f"{who}-new", "bench")
+            assert pull(again, side).logs and _read(again) == _read(store)
+            assert again.held("laptop") == store.held("laptop") and pull(again, side) == Moved()
+
+        # A chunk is asked for by its name alone: another person's is as if there were none
+        (theirs,) = {sha for sha, _ in _chunks(bob)} - {sha for sha, _ in _chunks(ada)}
+        assert [sha for sha, _ in as_bob.chunks([theirs])] == [theirs]
+        with pytest.raises(ExchangeError, match=theirs):
+            list(as_ada.chunks([theirs]))
+
+        # Erased by one, on the server and at the next pull on their machines; the other's stays
+        line = Address("laptop", "claude_code/both", 1, 1)
+        bench = _machine(tmp_path / "ada-new", "bench")
+        erase_source(Vault(bench.vault, "bench"), line, reason="mine")
+        assert push(bench, as_ada).logs == {("bench", "erasures.jsonl")}
+        pull(ada, as_ada)
+        for store in (ada, Store(*account_dirs(tmp_path / "hub" / "accounts", "ada"), "hub")):
+            assert next(iter(_read(store).values()))[0] is None
+        assert _read(Store(*account_dirs(tmp_path / "hub" / "accounts", "bob"), "hub")) == _read(bob)
+
+
+def test_logs_a_machine_has_more_of_are_asked_about_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("siftd.surface.remote.ASKED_AT_ONCE", 8)
+    app, _pushes = _sync_server(tmp_path / "hub", audience="siftd")
+    laptop, log = _machine(tmp_path / "laptop", "laptop"), tmp_path / "s.jsonl"
+
+    def capture(names: Iterable[str], text: bytes) -> None:
+        log.write_bytes(text)
+        for name in names:
+            Vault(laptop.vault, "laptop").capture(f"claude_code/{name}", log, force=True)
+
+    capture((f"s{n:02}" for n in range(30)), b"one\n")
+    with TestClient(app=app) as client:
+        side, asked = _as(client, "ada"), list[str]()
+        push(laptop, side)
+        new = Store(tmp_path / "new" / "vault", tmp_path / "new" / "tags", "new")
+        pull(new, side)
+        capture((f"s{n:02}" for n in range(30)), b"one\ntwo\n")
+        capture(("a", "z"), b"one\n")
+        bench = _machine(tmp_path / "bench", "bench")
+        shutil.copytree(new.vault, bench.vault)
+        push(laptop, side)
+        ask = client.request
+        monkeypatch.setattr(client, "request", lambda how, url, **kw: (asked.append(url), ask(how, url, **kw))[1])
+        capture((f"s{n:02}" for n in range(30)), b"one\ntwo\nthree\n")
+        assert pull(laptop, side) == Moved() and sum(url.endswith("/lacking") for url in asked) == 4
+        asked.clear()
+        assert len(pull(bench, side).logs) == 32
+        assert bench.held("laptop") == Store(*account_dirs(tmp_path / "hub" / "accounts", "ada"), "hub").held("laptop")
+        assert sum(url.endswith("/lacking") for url in asked) <= 5
+
+
+_OURS = ["localhost", "LocalHost.", "siftd.localhost", "127.0.0.1", "192.168.1.5", "[::1]", "[fe80::1]", "siftd.lan"]
+_THEIRS = ["evil.example", "localhost.evil.example", "127.0.0.1.evil.example", "siftd.lan.evil.example", "lan", "1"]
+_THEIRS += ["", "[::1", "::1", "me@localhost", "evil.example/localhost", "localhost evil.example", "127.0.0.1:80:80"]
+
+
+@given(
+    at=st.sampled_from(_OURS + _THEIRS),
+    page=st.none() | st.sampled_from(_OURS + _THEIRS),
+    ports=st.tuples(st.sampled_from(["", ":80", ":8484"]), st.sampled_from(["", ":80", ":8484"])),
+    method=st.sampled_from(["GET", "HEAD", "POST", "PUT", "DELETE", "PATCH"]),
+    says_site=st.booleans(),
+)
+def test_a_page_of_another_site_neither_reads_nor_changes_anything(
+    at: str, page: str | None, ports: tuple[str, str], method: str, says_site: bool
+) -> None:
+    """``page`` is where a browser has a page open, and None a program; ``at`` is the name the request goes to, which
+    whoever owns the name may have pointed at this server. The headers are as browsers send them, newer and older. A
+    page is kept from reading another origin's answers by the browser itself, so there the request may come in."""
+    here, there = (f"{name}{port}" for name, port in zip((at, page), ports, strict=True))
+    own = page is not None and here.lower() == there.lower()
+    headers = {"host": here}
+    if page is not None:
+        headers |= {"origin": f"http://{there}"} if method not in ("GET", "HEAD") else {}
+        headers |= {"sec-fetch-site": "same-origin" if own else "cross-site"} if says_site else {}
+    comes_in = refusal(method, headers, {"SIFTD.lan"}) is None
+    assert comes_in is (at in _OURS and (page is None or own or method in ("GET", "HEAD")))
+    assert at in _THEIRS or refusal(method, headers, None) == refusal(method, headers, {"siftd.lan"})
+
+
+def test_a_page_of_another_site_changes_nothing_on_a_server_without_sign_in(tmp_path: Path) -> None:
+    """Whatever route changes something, also one of push and pull: an erasure needs only to arrive."""
+    app, pushes = _sync_server(tmp_path / "hub")
+    laptop = _machine(tmp_path / "laptop", "laptop", "asks", "adds")
+    before = laptop.held("laptop")
+    routes = {(how, route.path) for route in app.routes for how in getattr(route, "methods", ())}
+    changing = {(how, path) for how, path in routes if how not in ("GET", "HEAD", "OPTIONS")}
+    assert {("POST", "/api/v1/tag"), ("POST", "/api/v1/sync/devices/{name:str}")} < changing
+    with TestClient(app=app) as client:
+        push(laptop, _as(client, ""))
+        hub, told = Store(tmp_path / "hub" / "vault", tmp_path / "hub" / "tags", "hub"), pushes.count
+        for how, path in sorted(changing):
+            for said in ({"Origin": "http://localhost:8862"}, {"Origin": "null"}, {"Sec-Fetch-Site": "same-site"}):
+                sent = client.request(how, re.sub(r"\{.*?\}", "s_1", path), headers=said, content=b'{"agents":true}')
+                assert sent.status_code == 403 and "another site" in sent.json()["detail"], (how, path, said)
+        assert hub.held("laptop") == before and pushes.count == told
+
+        # Over plain http only Origin tells siftd's own page from those, and a page that may send no referrer sends null
+        assert client.get("/api/v1/health").headers["referrer-policy"] == "same-origin"
+        own = {"Origin": str(client.base_url).rstrip("/")}
+        assert client.post("/api/v1/tag", headers=own, content=b"{}").status_code == 400
+
+
+def _chunks(store: Store) -> Iterator[tuple[str, bytes]]:
+    for path in store.vault.glob("chunks/*/*.zst"):
+        if b"asks" in zstd_unpacked(path.read_bytes()):
+            yield path.name.removesuffix(".zst"), path.read_bytes()
+
+
+def test_who_may_push_and_what_a_server_refuses(tmp_path: Path) -> None:
+    app, pushes = _sync_server(tmp_path / "hub", audience="siftd")
+    ada = _machine(tmp_path / "ada", "laptop", "one")
+    with TestClient(app=app) as client:
+        assert client.get("/api/v1/sync/status").json()["protocol_version"] > 1  # what stops a siftd 0.17
+        for path in ("devices", "devices/laptop", "chunks/" + "0" * 64):
+            assert client.get(f"/api/v1/sync/{path}").status_code == 401
+        with pytest.raises(RemoteError, match="wants a sign-in"):
+            push(ada, _as(client, "", ""))
+        with pytest.raises(RemoteError, match="HTTP 403"):  # may read everybody's, and push nothing
+            push(ada, _as(client, "ada", "siftd:read"))
+        assert not (tmp_path / "hub" / "accounts").exists() and pushes.count == 0
+
+        push(ada, _as(client, "ada"))
+        assert pull(_machine(tmp_path / "new", "bench"), _as(client, "ada", "openid")).logs  # one's own, always
+
+        # The server's log says who was signed in, so nobody else writes one of its name
+        for name in ("hub", "HUB"):
+            with pytest.raises(ExchangeError, match="writes under"):
+                push(Store(ada.vault, ada.annotations, name.lower()), _as(client, "ada"))
+            sent = client.post(
+                f"/api/v1/sync/devices/{name}",
+                json={"tails": []},
+                headers={"Authorization": f"Bearer {_mint_jwt('ada', scopes='siftd:write')}"},
+            )
+            assert sent.status_code == 400 and "writes under the name" in sent.json()["error"]
+
+        # A machine that started again under the name of an old one is told at the other end what it would be told here
+        again = _machine(tmp_path / "again", "laptop", "something else")
+        with pytest.raises(Diverged):
+            push(again, _as(client, "ada"))
+        with pytest.raises(ExchangeError, match="damaged"):
+            _as(client, "ada").stage([("0" * 64, b"junk")])
+
+
+def test_a_server_without_sign_in_takes_a_push_into_its_own_store(tmp_path: Path) -> None:
+    app, pushes = _sync_server(tmp_path / "hub")
+    ada = _machine(tmp_path / "ada", "laptop", "one")
+    with TestClient(app=app) as client:
+        push(ada, _as(client, ""))
+        assert pushes.count == 1 and not (tmp_path / "hub" / "accounts").exists()
+        assert _read(Store(tmp_path / "hub" / "vault", tmp_path / "hub" / "tags", "hub")) == _read(ada)
+
+
+@pytest.mark.parametrize(
+    ("answer", "said"),
+    [
+        ((200, {"protocol_version": 1, "capabilities": []}), "runs siftd 0.17 or older: upgrade it first"),
+        ((200, {"protocol_version": 99}), "runs a newer siftd"),
+        ((404, {"error": "not found"}), "no siftd server answers"),
+        ((200, "<html>"), "no siftd server answers"),
+    ],
+)
+def test_a_machine_asks_what_answers_before_it_sends_anything(answer: tuple[int, Any], said: str) -> None:
+    asked = []
+
+    def server(request: httpx.Request) -> httpx.Response:
+        asked.append(request.url.path)
+        return httpx.Response(answer[0], json=answer[1])
+
+    client = httpx.Client(transport=httpx.MockTransport(server))
+    remote = Remote("hub", "https://hub.example", "everything", {}, "[auth]")
+    with pytest.raises(RemoteError, match=said):
+        HttpSide(remote, client=client).check()
+    assert asked == ["/api/v1/sync/status"]
+
+
+def test_db_push_sends_what_config_says_and_db_pull_brings_it_back(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The commands: a server meant to hold one project gets that, and nothing says there is another."""
+    config = tmp_path / "config.toml"
+    app, _pushes = _sync_server(tmp_path / "hub", audience="siftd")
+
+    def siftd(machine: str, *argv: str) -> tuple[int, str, str]:
+        out, err, root = io.StringIO(), io.StringIO(), tmp_path / machine
+        named = {"index": "index.db", "vault": "vault", "annotations": "tags", "accounts": "accounts"}
+        paths = [
+            f"--{flag}={root / name}" for flag, name in {**named, "vectors": "vectors", "legacy-db": "old"}.items()
+        ]
+        args = [*paths, f"--config={config}", f"--device={machine}", *argv]
+        return main(args, stdout=out, stderr=err), out.getvalue(), err.getvalue()
+
+    for project in ("api", "diary"):
+        log = tmp_path / "logs" / f"{project}-1.jsonl"
+        log.parent.mkdir(exist_ok=True)
+        said = {"type": "user", "uuid": "u1", "cwd": f"/code/{project}", "timestamp": "2026-12-20T10:00:00Z"}
+        log.write_text(json.dumps({**said, "message": {"content": f"about the {project}"}}) + "\n")
+        assert siftd("laptop", "capture", "--path", str(log), "--force")[0] == 0
+
+    with TestClient(app=app) as client:
+        monkeypatch.setattr("siftd.cli.db.HttpSide", lambda remote: HttpSide(remote, client=_Kept(client)))
+        token = _mint_jwt("ada", scopes="siftd:write")
+        remote = f'[sync.remotes.hub]\npath = "{client.base_url}"\n{{push}}\n[auth]\ntoken = "{token}"\n'
+        config.write_text(remote.format(push=""))
+        rc, out, err = siftd("laptop", "db", "push", "hub")
+        assert (rc, out) == (1, "") and 'push = "everything"' in err and "nothing was sent" in err
+
+        config.write_text(remote.format(push='push = ["api", "apu"]'))
+        assert siftd("laptop", "db", "push", "hub")[0] == 1  # nothing is indexed yet, so no project is known
+        assert siftd("laptop", "ingest", "--skip-capture", "--no-atlas")[0] == 0
+        rc, out, err = siftd("laptop", "db", "push", "hub", "--dry-run")
+        assert rc == 0 and "Would send 1 session" in out and "/code/api" in out and "diary" not in out
+        assert "no project here is called 'apu'" in err
+        assert not (tmp_path / "hub" / "accounts").exists()
+
+        rc, out, _err = siftd("laptop", "db", "push", "hub", "--json")
+        assert rc == 0 and (json.loads(out)["sessions"], json.loads(out)["held_back"]) == (1, 0)
+        assert siftd("laptop", "db", "push", "hub")[1] == "Nothing new for hub\n"
+        assert not any(b"diary" in path.read_bytes() for path in (tmp_path / "hub").rglob("*") if path.is_file())
+
+        assert siftd("bench", "db", "pull", "hub")[1].startswith("Pulled 1 session from hub")
+        (tmp_path / "bench" / "index.db").unlink()  # as if it had been busy: what is in the vault is read next time
+        assert siftd("bench", "db", "pull", "hub")[1] == "Nothing new on hub\n"
+        listed = json.loads(siftd("bench", "query", "--set-aside", "--json")[1])["conversations"]
+        assert [row["project"] for row in listed] == ["api"]
+
+
+class _Kept:
+    """A client that outlives whoever closes it."""
+
+    def __init__(self, client: httpx.Client) -> None:
+        self.request = client.request
+
+    def close(self) -> None: ...
+
+
+async def _within(seconds: float, scenario: Callable[[], Awaitable[None]]) -> None:
+    with anyio.fail_after(seconds):
+        await scenario()
+
+
+class _Updates(_Pushes):
+    """Stands where the refresher does, and updates the index in this process."""
+
+    def __init__(self, root: Path) -> None:
+        super().__init__()
+        self.root = root
+
+    async def updated(self) -> bool:
+        idx_update.update_index(
+            index_path=self.root / "index.db", accounts_dir=self.root / "accounts", device="Hub", build_atlas=False
+        )
+        return True
+
+
+def _agent_of_both(root: Path, device: str) -> None:
+    """In the store of ``_machine``, the log of an agent that its session sent."""
+    log = root / "logs" / "both" / "subagents" / "agent-a1.jsonl"
+    log.parent.mkdir(parents=True)
+    said = {"type": "user", "uuid": "a1", "sessionId": "both", "agentId": "a1", "isSidechain": True}
+    said |= {"timestamp": "2026-12-20T10:00:05Z", "message": {"content": "zanzibar, said to an agent"}}
+    log.write_text(json.dumps(said) + "\n")
+    capture_source(Vault(root / "vault", device), claude_code.HARNESS, log, force=True)
+
+
+def test_a_conversation_is_erased_by_its_owner_or_an_admin_and_everybody_hears_of_it(tmp_path: Path) -> None:
+    """Two people hold a session of one name. One's is erased with its agent, on every machine of theirs, for good, and
+    the other's stays; whoever may not erase it changes nothing."""
+    hub = tmp_path / "hub"
+    app, updates = _sync_server(hub, audience="siftd", admin_scopes=["siftd:admin"], updates=True)
+    ada, bob = (_machine(tmp_path / who, "laptop", "zanzibar", "more") for who in ("ada", "bob"))
+    _agent_of_both(tmp_path / "ada", "laptop")
+    user = "siftd:read siftd:write"
+
+    def by(sub: str, scopes: str) -> dict[str, str]:
+        return {"Authorization": f"Bearer {_mint_jwt(sub, scopes=scopes)}"}
+
+    def zanzibar(root: Path) -> list[Path]:
+        return [p for p in root.rglob("*.zst") if b"zanzibar" in zstd_unpacked(p.read_bytes())]
+
+    with TestClient(app=app) as client:
+        for who, store in (("ada", ada), ("bob", bob)):
+            push(store, _as(client, who))
+        anyio.run(updates.updated)
+        main, agent, other = (
+            session_id(session_ref("claude_code", sid), account=who)
+            for sid, who in (("both", "ada"), ("both.a1", "ada"), ("both", "bob"))
+        )
+
+        may = {who: client.get("/api/v1/me", headers=by(*who)).json() for who in _CALLERS}
+        assert {who: told["may"]["erase"] for who, told in may.items()} == _CALLERS
+        assert all(told["name"] == sub for (sub, _), told in may.items())
+
+        def erase(name: str, who: dict[str, str], **body: Any) -> httpx.Response:
+            return client.post(f"/api/v1/conversations/{name}/erase", json=body, headers=who)
+
+        def meets(name: str, who: dict[str, str], **asked: Any) -> httpx.Response:
+            return client.get(f"/api/v1/conversations/{name}/erase", params=asked, headers=who)
+
+        before = _files(hub / "accounts")
+        for sub, scopes in (("bob", user), ("ada", "siftd:read"), ("ada", "siftd:write"), ("eve", "siftd:read")):
+            assert erase(main, by(sub, scopes), agents=True).status_code == 403, (sub, scopes)
+            assert meets(main, by(sub, scopes)).status_code == 403, (sub, scopes)
+        assert client.post(f"/api/v1/conversations/{main}/erase", json={}).status_code == 401
+        assert erase("s_nosuch", by("bob", user + " siftd:admin")).status_code == 404
+        assert erase(main, by("ada", user), agents="yes").status_code == 400
+        asked = erase(main, by("ada", user))
+        assert (asked.status_code, asked.json()["kind"], asked.json()["total"]) == (409, "has_agents", 1)
+        known = {"agents": 1, "also_kept_by": ["bob"], "refused": asked.json()}
+        assert meets(main, by("ada", user)).json() == known
+        assert meets(main, by("ada", user), agents=True).json() == {**known, "refused": None}
+        assert meets(other, by("bob", user)).json() == {"agents": 0, "also_kept_by": ["ada"], "refused": None}
+        assert meets("s_nosuch", by("bob", user)).status_code == 404
+        assert _files(hub / "accounts") == before
+
+        done = erase(main, by("bob", user + " siftd:admin"), agents=True, reason="a  key: leaked")
+        assert (done.status_code, done.json()) == (
+            200,
+            {"erased": [main, agent], "in_old_database": [], "also_kept_by": ["bob"], "indexed": True},
+        )
+        assert [row["id"] for row in idx_query.list_conversations(hub / "index.db", n=0)["conversations"]] == [other]
+        assert not zanzibar(hub / "accounts" / "ada") and zanzibar(hub / "accounts" / "bob")
+
+        ctx = CallContext(tmp_path / "i.db", ada.vault, ada.annotations, tmp_path / "v", device="laptop")
+        remote = Remote("hub", "", "everything", {}, "")
+        told = pull_from(ctx, remote, _as(client, "ada")).erased
+        assert {(log.source, log.by, log.reason) for log in told} == {
+            (source, "bob", "a key: leaked") for source in ("claude_code/both", "claude_code/both.a1")
+        }
+        assert not zanzibar(tmp_path / "ada") and not pull_from(ctx, remote, _as(client, "ada")).erased
+        push(ada, _as(client, "ada"))
+        assert not zanzibar(hub / "accounts" / "ada")
+
+
+#: Who asks, with which scopes, and whose conversations they may erase.
+_CALLERS = {
+    ("ada", "siftd:read siftd:write"): "own",
+    ("ada", "siftd:read"): "none",
+    ("ada", "siftd:write"): "none",
+    ("bob", "siftd:read siftd:admin"): "any",
+    ("bob", "siftd:admin"): "none",
+}
+
+
+def _files(root: Path) -> dict[str, bytes]:
+    return {str(p.relative_to(root)): p.read_bytes() for p in sorted(root.rglob("*")) if p.is_file()}
+
+
+def test_what_siftd_cannot_erase_it_leaves_whole_and_says_why(tmp_path: Path) -> None:
+    legacy, idx = tmp_path / "legacy.db", tmp_path / "index.db"
+    meta = build_rich_v16_db(legacy)
+    idx_rebuild.rebuild_index(index_path=idx, vault_dir=tmp_path / "vault", legacy_db=legacy, build_atlas=False)
+    app = create_app(index_path=idx, vault_dir=tmp_path / "vault", accounts_dir=tmp_path / "accounts")
+    with TestClient(app=app) as client:
+        assert client.get("/api/v1/me").json() == {"name": None, "may": {"tag": True, "erase": "any"}}
+        told = client.post(f"/api/v1/conversations/{meta['codex_legacy_id']}/erase", json={"agents": False})
+        assert (told.status_code, told.json()["kind"]) == (409, "old_database")
+        met = client.get(f"/api/v1/conversations/{meta['codex_legacy_id']}/erase").json()
+        assert met == {"agents": 0, "also_kept_by": [], "refused": told.json()}
+        assert idx_query.resolve_session_id(idx, meta["codex_legacy_id"])
+
+    # Aider keeps every conversation of a folder in one file
+    log = tmp_path / "repo" / ".aider.chat.history.md"
+    log.parent.mkdir()
+    log.write_text(
+        "".join(f"\n# aider chat started at 2026-12-20 1{n}:00:00\n\n#### ask {n}\n\nanswer {n}\n" for n in range(3))
+    )
+    vault = Vault(tmp_path / "vault", "laptop")
+    capture_source(vault, aider.HARNESS, log, force=True)
+    idx_rebuild.rebuild_index(index_path=idx, vault_dir=vault.root, build_atlas=False)
+    rows = idx_query.list_conversations(idx, n=0)["conversations"]
+    before = _files(vault.root)
+    assert len(rows) == 3
+    with pytest.raises(CannotErase) as refused:
+        erase_conversation(rows[0]["id"], index_path=idx, vault_dir=vault.root, accounts_dir=None, device="laptop")
+    assert (refused.value.kind, refused.value.total) == ("shared_log", 2) and _files(vault.root) == before
+
+
+def test_the_index_is_updated_once_for_pushes_that_come_together(tmp_path: Path) -> None:
+    ran = tmp_path / "ran"
+    write = f"import time; open({str(ran)!r}, 'a').write('x'); time.sleep(0.3)"
+
+    async def until(runs: int) -> None:
+        with anyio.fail_after(20):
+            while not ran.exists() or len(ran.read_text()) < runs:
+                await anyio.sleep(0.02)
+
+    async def scenario() -> None:
+        refresher = Refresher([sys.executable, "-c", write], quiet=0.15)
+        async with refresher.running(None):
+            for _ in range(5):
+                refresher.pushed()
+                await anyio.sleep(0.03)
+            await until(1)
+            refresher.pushed()  # while the first one runs
+            await until(2)
+            await anyio.sleep(0.8)
+        assert ran.read_text() == "xx"
+
+        # Pushes that never pause are not waited for for ever
+        ran.unlink()
+        refresher = Refresher([sys.executable, "-c", write], quiet=5, patience=0.1)
+        async with refresher.running(None):
+            refresher.pushed()
+            await until(1)
+
+        # One that failed is tried again by itself, and later each time
+        ran.unlink()
+        failing = [sys.executable, "-c", write + "; raise SystemExit(3)"]
+        async with Refresher(failing, at_start=True, quiet=0.01, again=(0.05, 0.1)).running(None):
+            await until(3)
+
+        # Whoever asks to be told waits for an update that began after they asked, however long pushes are waited for
+        ran.unlink()
+        async with (refresher := Refresher([sys.executable, "-c", write], quiet=60, patience=60)).running(None):
+            refresher.pushed()
+            await until_asleep()
+            assert await refresher.updated() and ran.read_text() == "x"
+            assert await refresher.updated() and ran.read_text() == "xx"
+        async with (refresher := Refresher(["/nowhere/siftd"])).running(None):
+            assert not await refresher.updated()
+
+        # A server that stops does not leave them waiting, nor an update running that will not hear of it
+        ran.unlink()
+        deaf = "import os, signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN)"
+        slow = Refresher(
+            [sys.executable, "-c", f"{deaf}; open({str(ran)!r}, 'w').write(str(os.getpid())); time.sleep(60)"],
+            to_stop=0.2,
+        )
+        async with anyio.create_task_group() as asking:
+            async with slow.running(None):
+                asking.start_soon(slow.updated)
+                await until(1)
+        with pytest.raises(ProcessLookupError):
+            os.kill(int(ran.read_text()), 0)
+
+    async def until_asleep() -> None:
+        await anyio.sleep(0.05)
+
+    with anyio.from_thread.start_blocking_portal() as portal:
+        portal.call(_within, 30, scenario)

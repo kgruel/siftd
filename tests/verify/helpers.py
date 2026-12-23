@@ -10,7 +10,7 @@ import shutil
 import socket
 import sqlite3
 import sys
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -169,7 +169,11 @@ DAMAGES = (
 
 def damage_account(accounts: Path, name: str, how: str) -> Callable[[], None]:
     """Damage what an account with a captured log keeps, one of ``DAMAGES``; returns what mends it and nothing else."""
-    vault, annotations = account_dirs(accounts, name)
+    return damage_store(*account_dirs(accounts, name), how)
+
+
+def damage_store(vault: Path, annotations: Path, how: str) -> Callable[[], None]:
+    """:func:`damage_account` of any store: a machine's own is damaged in the same ways."""
     device = next(iter(sorted((vault / "devices").iterdir())))
     manifest = min(p for p in device.glob("sources/*/*.jsonl"))
 
@@ -819,7 +823,7 @@ def build_rich_v16_db(db_path: Path) -> dict[str, Any]:
 def asks_of_every_data_route(
     app: Any, *, session: str, event: str, workspace: str, running: str
 ) -> list[dict[str, Any]]:
-    """One ask of each route siftd serves that needs a sign-in, as ``httpx`` takes it, from the app's own route table.
+    """One ask of each route siftd serves that shows the pool, as ``httpx`` takes it, from the app's own route table.
 
     A path parameter this does not know how to fill fails here, so a new route cannot go unasked.
     """
@@ -835,6 +839,8 @@ def asks_of_every_data_route(
             fn = getattr(handler.fn, "func", handler.fn)
             if handler.opt.get("no_auth") or not fn.__module__.startswith("siftd."):
                 continue
+            if route.path.startswith("/api/v1/sync/") or route.path == "/api/v1/me":
+                continue  # These are about the caller, not the pool: they answer whoever signed in, reader or not.
             url = route.path
             for pattern, value in known.items():
                 url = url.replace(pattern, f"{pattern.partition('{')[0]}{value}")
@@ -845,3 +851,8 @@ def asks_of_every_data_route(
                 for method in sorted(handler.http_methods - {"OPTIONS"})
             ]
     return asks
+
+
+def is_read(ask: Mapping[str, Any]) -> bool:
+    """Whether everybody who may read gets the same answer. What an erasure would meet is told to who may erase."""
+    return ask["method"] == "GET" and not ask["url"].endswith("/erase")

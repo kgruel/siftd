@@ -1801,12 +1801,12 @@ class NukeIndexMachine(RuleBasedStateMachine):
         else:
             self._live_tag(device, action, tag_name=old_name)
 
-    def _live_tag(self, device: str, action: str, **what: Any) -> None:
+    def _live_tag(self, device: str, action: str, **what: Any) -> dict[str, Any]:
         """Tag as whoever asks, on a server always by the server, under its one name. It is refused over an account
         whose tags cannot be read and that no ingest has left out yet, and then nobody's log has a word of it."""
         before = self._logs()
         try:
-            apply_tag_mutation(
+            answer = apply_tag_mutation(
                 index_path=self.index_path,
                 annotations_dir=self.stores[None].ann_dir,
                 accounts_dir=self.accounts_dir,
@@ -1818,8 +1818,23 @@ class NukeIndexMachine(RuleBasedStateMachine):
         except ValueError:
             assert self.broken and not self.synced
             assert self._logs() == before
-        else:
-            self._after_live_tag(action)
+            return {}
+        self._after_live_tag(action)
+        return answer
+
+    @rule(
+        action=st.sampled_from(["apply", "remove"]),
+        target_idx=st.integers(0, 30),
+        device=st.sampled_from(ANN_DEVICES),
+        tag=st.sampled_from(TAGS),
+        sync_now=st.booleans(),
+    )
+    def tag_by_reference(self, action: str, target_idx: int, device: str, tag: str, sync_now: bool) -> None:
+        """Tag one of this machine's own conversations by its reference, which the index may not have (yet, or any
+        more)."""
+        refs = sorted({sess.canonical_ref for sess in self.stores[None].vault_sessions.values()})
+        if not self._live_tag(device, action, own_ref=refs[target_idx % len(refs)], tags=[tag]).get("indexed"):
+            self._finish_durable_change(sync_now)
 
     def _logs(self) -> dict[Path, bytes]:
         folders = [self.stores[None].ann_dir, *self.accounts_dir.glob("*/annotations")]
