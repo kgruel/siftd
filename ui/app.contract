@@ -165,9 +165,9 @@ fn refusedWhy(refusal: string, on: bool, who: string): string =
 fn troubleSaid(trouble: string): string =
   trouble == "barred" ? "You may no longer read this siftd. What is shown is from before. Ask again." : trouble == "older" ? "This siftd is older than its page. What is shown is from before. Update siftd and start it again, then ask again." : trouble == "newer" ? "This page is older than its siftd. What is shown is from before. Load the page again." : "siftd did not answer. What is shown is its last answer. Ask again."
 
-fn noRow(): Row = Row(at=-1, id="", workspace="", task="", opening="", when="", model="", via="", viaName="", by="", ore="", turns="", tokens="", cost="", tags=[], own="", why="", fold="", swarm=0, swarmOf=0, run=false, sum=false, child=false, ghost="", agent="", failed=0, parentAt=-1, said="", before="", hit="", after="")
+fn noRow(): Row = Row(at=-1, id="", workspace="", who="", owner="", task="", opening="", when="", model="", via="", viaName="", by="", ore="", turns="", tokens="", cost="", tags=[], own="", why="", fold="", swarm=0, swarmOf=0, run=false, sum=false, child=false, ghost="", agent="", failed=0, parentAt=-1, said="", before="", hit="", after="")
 fn rowSaid(r: Row): string =
-  r.id == "" ? "" : `${rowCalled(r)}. ${r.viaName}, ${r.workspace}, ${r.when}.${r.said == "" ? "" : ` ${r.said}${r.said.endsWith(".") ? "" : "."}`} Return opens it.`
+  r.id == "" ? "" : `${rowCalled(r)}. ${r.who == "" ? "" : `${r.who}, `}${r.viaName}, ${r.workspace}, ${r.when}.${r.said == "" ? "" : ` ${r.said}${r.said.endsWith(".") ? "" : "."}`} Return opens it.`
 
 fn hintSaid(hints: Hint[], at: number): string =
   match hints.at(at) {
@@ -524,9 +524,12 @@ component App
     after(1, unsayStale)
   action unsayStale
     staleSaid = false
+  // Whose each is stands on the rows, in a column of its own, where the archive is of more than one person.
+  derive shared = sieve.people > 1
   provide
     still
     stale
+    shared
 
   // An answer that says what the last one said changes nothing, so this tick redraws nothing. A page out of sight
   // has only its title to keep true, and asks a seventh as often.

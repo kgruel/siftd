@@ -1,4 +1,5 @@
 import type { Result } from '../app.contract.d.ts';
+import { whoSaid } from './people';
 import { HARNESS_MARKS, vendorMark } from './marks';
 import { PERIODS, exactly, isOwnTag, spanAt, spanOn, tagSaid, type FilterSpec, type Period, type Span } from './filter';
 import { buildGrid } from './field/grid';
@@ -690,7 +691,8 @@ export function narrowRow(c: Conversation, width: number, gutter: boolean, epoch
   const sent = c.kin === 'subagent' ? sentAs(c) : { task: '', title: calledOf(c) };
   const failed = c.kin === 'subagent' && c.errors > 0 ? 22 + monoWidth(group(c.errors), 11) : 0;
   const lines = sansWidth(`${sent.task} ${sent.title}`.trim().slice(0, 120), 17, 500, -0.085) > room - failed ? 2 : 1;
-  const facts = [monoWidth(c.name, 10), monoWidth(harnessName(c.harness), 10)];
+  const facts = [monoWidth(c.name, 10), monoWidth(harnessName(c.harness), 10)], who = c.kin === 'subagent' ? '' : whoSaid(c);
+  if (who !== '') facts.unshift(monoWidth(who, 10));
   if (c.model !== 'unknown') facts.push(16 + monoWidth(c.model, 10));
   facts.push(monoWidth(plural(c.turns, 'turn'), 10), monoWidth(`${compact(c.tokens)} tokens`, 10), monoWidth(c.cost === null ? 'unpriced' : dollars(c.cost), 10));
   let factLines = 1, x = -10;

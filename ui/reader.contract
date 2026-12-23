@@ -165,7 +165,7 @@ component Reader
   derive arriving = script.id != id or gone
   // Until siftd has said who asks, the keys for tags are there, as they were: it refuses a tag it does not take.
   derive tags = may.id != id or may.tag
-  derive head = arriving ? cover : Cover(id=script.id, title=script.title, workspace=script.workspace, path=script.path, model=script.model, via=script.via, viaName=script.viaName, by=script.by, ore=script.ore, started=script.started, tokens=script.tokens, cost=script.cost, total=script.total, parent=sender)
+  derive head = arriving ? cover : Cover(id=script.id, title=script.title, who=(cover.id == script.id ? cover.who : ""), owner=(cover.id == script.id ? cover.owner : ""), workspace=script.workspace, path=script.path, model=script.model, via=script.via, viaName=script.viaName, by=script.by, ore=script.ore, started=script.started, tokens=script.tokens, cost=script.cost, total=script.total, parent=sender)
   derive known = head.id == id
   // A title past one line of the large size is set smaller, so it takes two lines and no more room.
   derive long = head.title.length > (wide ? 46 : 38)
@@ -284,6 +284,9 @@ component Reader
                         row align-items="center" gap=5 min-width=0
                           Mark(name=head.by, size=11)
                           text head.model white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
+                    if head.who != ""
+                      HeadFact(dotted=wide)
+                        text head.who color="ink" white-space="nowrap" max-width="12rem" overflow="hidden" text-overflow="ellipsis" title=(head.owner == head.who ? "" : head.owner) testId="reader-who"
                     if head.workspace != "" and head.title != head.workspace
                       HeadFact(dotted=wide)
                         text head.workspace color="ink" title=head.path testId="reader-workspace"

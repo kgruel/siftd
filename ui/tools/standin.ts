@@ -16,6 +16,10 @@ const PORT = Number(flag('port', '8794'));
 const SEED = Number(flag('seed', '7'));
 const DIST = resolve(flag('dist', 'ui/dist'));
 const NO_INDEX = args.includes('--no-index');
+/** Whose the archive is: this many people's, each named as another sort of sign-in names them. 0: nobody is recorded. */
+const PEOPLE = ['ada', 'bob@example.com', 'f3a9c1'.padEnd(64, '7'), 'Evelyn Marchetti-Oduya'].slice(0, Number(flag('people', '0')));
+/** A conversation's sub-agents are whose it is. */
+const ownerOf = (c: { seed: number; parent?: { seed: number } | null }): object => (PEOPLE.length === 0 ? {} : { owner: PEOPLE[(c.parent ?? c).seed % PEOPLE.length] });
 const HELD = { empty: Math.max(0, Math.floor(Number(flag('empty', '0')))), pending: Math.max(0, Math.floor(Number(flag('pending', '0')))) };
 const NOW = Date.parse('2026-11-28T12:00:00Z');
 
@@ -290,7 +294,7 @@ function economyOf(c: Conv) {
 
 function summary(c: Conv, visible: Set<string>) {
   const s: Record<string, unknown> = {
-    id: c.id, workspace: c.workspace, project: projectOf(c.workspace), model: c.model, started_at: c.started_at, prompts: c.prompts, responses: Math.max(1, c.prompts),
+    id: c.id, workspace: c.workspace, project: projectOf(c.workspace), ...ownerOf(c), model: c.model, started_at: c.started_at, prompts: c.prompts, responses: Math.max(1, c.prompts),
     tokens: c.tokens, cost: c.cost, tags: c.tags,
   };
   if (visible.has('harness')) s.harness = c.harness;

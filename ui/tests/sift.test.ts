@@ -194,7 +194,7 @@ const SHAPES = {
   Decade: ['token', 'y', 'label'],
   Share: ['token', 'mark', 'name', 'count', 'pct', 'ore', 'on'],
   Bin: ['token', 'x', 'w', 'label', 'mark', 'kept', 'total', 'title'],
-  Row: ['at', 'id', 'workspace', 'task', 'opening', 'when', 'model', 'via', 'viaName', 'by', 'ore', 'turns', 'tokens', 'cost', 'tags', 'own', 'why', 'fold', 'swarm', 'swarmOf', 'run', 'sum', 'child', 'ghost', 'agent', 'failed', 'parentAt', 'said', 'before', 'hit', 'after'],
+  Row: ['at', 'id', 'workspace', 'who', 'owner', 'task', 'opening', 'when', 'model', 'via', 'viaName', 'by', 'ore', 'turns', 'tokens', 'cost', 'tags', 'own', 'why', 'fold', 'swarm', 'swarmOf', 'run', 'sum', 'child', 'ghost', 'agent', 'failed', 'parentAt', 'said', 'before', 'hit', 'after'],
   List: ['from', 'to', 'above', 'below', 'laid', 'rows'],
   Hint: ['token', 'kind', 'value', 'mark', 'count'],
 };
@@ -313,7 +313,7 @@ group('the sieve', () => {
     const s = await ask();
     expect(s.rows.map((r) => r.id)).toEqual(['01A', '01B', '01C', '01D', '01E']);
     expect(s.rows[0]).toEqual({
-      at: 0, id: '01A', workspace: 'siftd', task: '', opening: 'Review the sqlite migration before we merge it.', when: '20 Nov', model: 'claude-fable-5-2',
+      at: 0, id: '01A', workspace: 'siftd', who: '', owner: '', task: '', opening: 'Review the sqlite migration before we merge it.', when: '20 Nov', model: 'claude-fable-5-2',
       via: 'claude_code', viaName: 'Claude Code', by: 'anthropic', ore: 'ore.clay', turns: '3 turns', tokens: '12.0M', cost: '$9.50', tags: ['review'], own: '', why: '',
       fold: '', swarm: 0, swarmOf: 0, run: false, sum: false, child: false, ghost: '', agent: '', failed: 0, parentAt: -1, said: '', before: '', hit: '', after: '',
     });
