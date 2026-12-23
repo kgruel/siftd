@@ -50,10 +50,12 @@ function rowsOf(seed: number): object[] {
     // Its project's name is the server's to say: that of its folder, or another, and none where there is no folder.
     const workspace = one(['/home/ada/code/siftd', '/home/ada/code/siftd/.claude/worktrees/agent-1', '/home/ada/.subtask/workspaces/-home-ada-code-siftd--7', '/home/ada/code/portal/', '/', '', null]);
     const project = workspace === '/home/ada/code/portal/' ? 'portal' : workspace === '/' ? '/' : workspace ? 'siftd' : null;
-    const remote = workspace === '/home/ada/code/siftd' ? { git_remote: 'git.example/ada/siftd' } : {};
+    // Of two people who have a folder of one path, each has their own project and remote there; some rows are nobody's.
+    const owner = one(['ada@example.org', 'Bob B', null]), bobs = owner === 'Bob B' && workspace === '/home/ada/code/siftd';
+    const remote = bobs ? { git_remote: 'git.example/bob/fork' } : workspace === '/home/ada/code/siftd' ? { git_remote: 'git.example/ada/siftd' } : {};
     const kinds = parent === null ? [] : one([['subagent'], ['fork'], ['resume'], ['branch'], ['subagent', 'fork'], ['other']]);
     return {
-      id, workspace, project, ...remote, model, started_at: stamp(at), prompts: int(9), responses: int(9), tokens: input + output + (oddTokens ? int(2) : 0),
+      id, workspace, project: bobs ? 'fork' : project, ...remote, ...(owner === null ? {} : { owner }), model, started_at: stamp(at), prompts: int(9), responses: int(9), tokens: input + output + (oddTokens ? int(2) : 0),
       cost, tags: odds(0.8) ? [] : ['review', 'keep "it"'].slice(int(2)), title, ...(odds(0.9) ? { opening } : {}),
       ...(odds(0.3) ? { preamble: true } : {}), ...(odds(0.9) ? { harness: one(['claude_code', 'codex_cli']) } : {}),
       ...(parent === null ? {} : { parent_id: parent }), ...(kinds.length === 0 ? {} : { links: kinds.map((kind) => ({ kind, parent_id: parent })) }),
@@ -85,6 +87,8 @@ test('columns say what the rows say, over generated lists', () => {
   // The odd cases were there to be got wrong.
   const all = encoded.flatMap((c, k) => (lists[k]!.length > 0 ? [c] : []));
   expect(lists.flat().some((row) => toConversation(row).workspace.endsWith('--7') && toConversation(row).name === 'siftd')).toBe(true);
+  expect(all.some((c) => c.workspace[0].some((path, i) => c.workspace[0].indexOf(path) < i && c.project.length === c.workspace[0].length))).toBe(true);
+  expect(all.some((c) => c.owner.includes(null)) && all.some((c) => c.owner.includes('Bob B'))).toBe(true);
   expect(all.some((c) => c.tokens !== null) && all.some((c) => c.tokens === null)).toBe(true);
   expect(all.some((c) => c.errors !== null) && all.some((c) => c.errors === null)).toBe(true);
   expect(all.some((c) => typeof c.id === 'string') && all.some((c) => Array.isArray(c.id))).toBe(true);
@@ -96,5 +100,5 @@ test('columns say what the rows say, over generated lists', () => {
 test('an answer in another version of the form is refused, not misread', () => {
   const [one] = encodeEach([rowsOf(1)]);
   const reasonOf = (answer: unknown) => { try { decodeColumns(answer as never); return ''; } catch (e) { return (e as { reason?: string }).reason; } };
-  expect([one, { ...one!, v: 4 }, { conversations: [] }, null, [], 'not here'].map(reasonOf)).toEqual(['', 'newer', 'older', 'older', 'older', 'older']);
+  expect([one, { ...one!, v: 5 }, { conversations: [] }, null, [], 'not here'].map(reasonOf)).toEqual(['', 'newer', 'older', 'older', 'older', 'older']);
 });

@@ -654,7 +654,10 @@ _COUNT = st.integers(0, 5_000_000)
 _DOLLARS = st.none() | st.integers(0, 10**9).map(lambda micro: micro / 1e6)
 _TALLY = st.dictionaries(st.sampled_from(["shell.execute", "file.read", "編集"]), st.integers(1, 300))
 _PROJECT_OF = {"/w/siftd": "siftd", "/w/siftd/.claude/worktrees/a": "siftd", "/": "/"}
-_REMOTE_OF = {"/w/siftd": "git.example/me/siftd"}
+_TWO_PEOPLE_S = {
+    ("ada", "/w/siftd"): {"git_remote": "git.example/ada/siftd"},
+    ("Bob B", "/w/siftd"): {"git_remote": "git.example/bob/fork", "project": "fork"},
+}
 _ROW = st.fixed_dictionaries(
     {
         "started_at": st.integers(0, 2**41).map(
@@ -662,6 +665,7 @@ _ROW = st.fixed_dictionaries(
         ),
         "prompts": st.integers(0, 40),
         "workspace": st.sampled_from([None, *_PROJECT_OF]),
+        "owner": st.sampled_from([None, "ada", "Bob B"]),
         "model": st.none() | _NAMES,
         "title": _NAMES,
         "tags": st.lists(_NAMES, max_size=2),
@@ -687,8 +691,15 @@ def test_columns_keep_what_the_rows_say(drawn: list[dict[str, Any]], wire: bool)
     """Read back by the plainest reader, the columns are the rows. (``ui/lib/columns.ts`` is the one that ships.)"""
     ids = [(f"s_{i:024d}" if wire else f"X{i}") for i in range(len(drawn))]
     rows = [
-        {"id": sid, "project": _PROJECT_OF.get(row["workspace"]), "git_remote": _REMOTE_OF.get(row["workspace"]), **row}
+        {
+            "id": sid,
+            "project": _PROJECT_OF.get(row["workspace"]),
+            "git_remote": None,
+            **row,
+            **_TWO_PEOPLE_S.get(key, {}),
+        }
         for sid, row in zip(ids, drawn, strict=True)
+        for key in [(row["owner"], row["workspace"])]
     ]
     c = json.loads(json.dumps(encode_columns(rows)))
 
@@ -713,10 +724,10 @@ def test_columns_keep_what_the_rows_say(drawn: list[dict[str, Any]], wire: bool)
     ) == ids
     assert words(c["title"]) == [r["title"] for r in rows]
     assert words(c["model"]) == [r["model"] for r in rows]
-    of_folder = dict(zip(c["workspace"][0], zip(c["project"], c["remote"], strict=True), strict=True))
-    assert [(f, *of_folder[f]) for f in words(c["workspace"])] == [
-        (r["workspace"], r["project"], r["git_remote"]) for r in rows
-    ]
+    folders = zip(c["workspace"][0], c["owner"], c["project"], c["remote"], strict=True)
+    told = [tuple(r[k] for k in ("workspace", "owner", "project", "git_remote")) for r in rows]
+    assert list(map(tuple, words([list(folders), c["workspace"][1]]))) == told
+    assert len(c["owner"]) == len(set(told)), "a folder is written once"
     began = [-at for at in accumulate(c["began"])]
     assert [f"{datetime.fromtimestamp(ms / 1000, UTC):%Y-%m-%dT%H:%M:%S}Z" for ms in began] == [
         r["started_at"] for r in rows
