@@ -142,14 +142,14 @@ shape Place
   off: number
   // How far down its papers were, in their own box; "-" with none open.
   sheet: string
-  // The folded lines opened by themselves (`isLine`).
-  lines: string
-fn noPlace(): Place = Place(id="", from=0, to=0, turn=0, match="", call="", shut="", foot=false, top="", off=0, sheet="-", lines="")
+  // What passed in it: its layers, and the folded lines opened by themselves.
+  show: string
+fn noPlace(): Place = Place(id="", from=0, to=0, turn=0, match="", call="", shut="", foot=false, top="", off=0, sheet="-", show="")
 
 // What passes, by one folded line's key (`t3-5`) and not a layer's.
 fn isLine(key: string): bool = key.startsWith("t") and key.includes("-")
-// The layers let through, with these lines and no others.
-fn withLines(show: string, lines: string): string = show.split(",").filter(k => k != "" and not isLine(k)).concat(lines == "" ? [] : lines.split(",")).join(",")
+// The layers let through, and none of the lines.
+fn layersOf(show: string): string = show.split(",").filter(k => k != "" and not isLine(k)).join(",")
 
 // An address's query with the place in it: the turn, counted from 1 as the page counts them.
 fn withPlace(query: string, place: string): string =
@@ -239,6 +239,9 @@ component App
   // The match you stepped to (a match's key): "" where the sift opened it, "-" at none.
   state matchSet = ""
   state seeks = 0
+  state staleSaid = false
+  // Where a key goes that goes further than what is laid (`goTo`); '' for none.
+  state goal = ""
   state callSet = ""
   // The matched call you closed: it opens by itself, once.
   state callShut = ""
@@ -304,7 +307,7 @@ component App
   // What runs now (live.contract). The lane's room is settled with the list (sieve.laneLines): the server reads its
   // logs, so there is a lane; it was opened past its three lines; the lines it had when it was settled since, by its
   // key or out of sight, and for which list; a pointer, the focus in it. And the waits that were opened (lib/live.ts).
-  state laneOn = false persist
+  state laneOn = true persist
   state laneOpen = false persist
   state laneSet = 0
   state laneSetAt = -1
@@ -342,7 +345,8 @@ component App
   derive readFrom = windowed ? min(turnsFrom, turnAt) : byAddress ? max(0, turnNow - 1) : landed ? min(matchTurn - 1, turnAt) : 0
   derive readTo = windowed ? min(turnsShown, max(turnsTo, turnAt + 3)) : turnsHeld
   // Where the page module holds the page while the text is being set (modules/web): the match, or the address's turn.
-  derive seekAt = script.id != openId ? "" : script.matchAt >= 0 ? `${openId} ${matchSet} ${seeks}` : byAddress and turnNow > 0 ? `turn-${turnNow}` : ""
+  // Or, for a key that goes further than what is laid, what it goes to: the end, the start, a failed call.
+  derive seekAt = script.id != openId ? "" : goal != "" ? goal : script.matchAt >= 0 ? `${openId} ${matchSet} ${seeks}` : byAddress and turnNow > 0 ? `turn-${turnNow}` : ""
   // What the address should say: nothing while the reader is where the sift opened it, or at a running one's foot, where
   // it opens again by itself.
   derive place = turnSet < 0 ? placeWord : footFor == openId and runs ? "" : `${turnNow + 1}`
@@ -441,6 +445,10 @@ component App
   derive busy = typing or labelling
   derive trayWide = min(460, geo.width - 2 * geo.pad - 340)
   derive trayW = sieve.trayOf != "" and not reading and not weighing and not mapping ? trayWide : 0
+  // A row's width, set from the window's: the bar the list scrolls by, where the browser gives it room, lies in the page's
+  // margin, so the columns end where the count and the picture over them do, with a bar or without.
+  derive pageW = max(0, geo.width - (wide ? 2 * geo.pad : 32))
+  derive listW = pageW - (wide and trayW > 0 ? trayW + 18 : 0)
   derive room = trayW > 0 ? -1 : geo.width - 2 * geo.pad >= 1100 ? 2 : geo.width - 2 * geo.pad >= 880 ? 1 : 0
   // A sift stands or is being written: then the list's head says how many more match and are set aside, if any do.
   derive filtered = stack != "" or draft != ""
@@ -457,8 +465,21 @@ component App
   // What the page waits for, said where the count will stand; and whether there is nothing to show meanwhile.
   derive waits = not sieve.ready and account.signing ? "signing in" : sieve.waits
   derive bare = sieve.waits != "" and sieve.kept == 0
+  // While the server is asked for a filter's part, the rows and their count are the last answer's: past a moment they say
+  // so and go quiet, from the first letter that waits to the answer, and nothing moves.
+  derive asking = sieve.waits == "searching" and sieve.kept > 0
+  derive stale = asking and staleSaid
+  task staleSays when asking and not staleSaid
+    after(250, sayStale)
+  action sayStale
+    staleSaid = true
+  task staleOver when staleSaid and not asking
+    after(1, unsayStale)
+  action unsayStale
+    staleSaid = false
   provide
     still
+    stale
 
   // An answer that says what the last one said changes nothing, so this tick redraws nothing. A page out of sight
   // has only its title to keep true, and asks a seventh as often.
@@ -900,7 +921,7 @@ component App
       let head = frame("reader-scroll").y
       let top = match range(min(readTo, script.turns.length)).slice(readFrom).filter(i => frame(`turn-${i}`).y <= head + 19).at(-1) { case some(i) => `turn-${i}`, case none => "reader-flow" }
       let sheet = papers != "" and papered and not tucked ? `${round(frame("papers-open").y - frame("papers-box").y)}` : "-"
-      places = places.filter(p => p.id != openId).slice(-11).concat([Place(id=openId, from=readFrom, to=readTo, turn=turnSet, match=matchSet, call=callSet, shut=callShut, foot=(footFor == openId), top=top, off=round(frame(top).y - head), sheet=sheet, lines=show.split(",").filter(k => isLine(k)).join(","))])
+      places = places.filter(p => p.id != openId).slice(-11).concat([Place(id=openId, from=readFrom, to=readTo, turn=turnSet, match=matchSet, call=callSet, shut=callShut, foot=(footFor == openId), top=top, off=round(frame(top).y - head), sheet=sheet, show=show)])
     match was
       case some(p)
         returnTo(p)
@@ -909,6 +930,7 @@ component App
         layAhead(id)
     nav = searchParam(top(go(nav, url)), "m") != stack ? go(nav, url) : holds(nav, id) ? replace(onto(nav, id), url) : push(nav, url)
   action returnTo(p: Place)
+    goal = ""
     placed = p.foot ? noPlace() : p
     placings = placings + 1
     footFor = ""
@@ -922,7 +944,8 @@ component App
     matchSet = p.match
     callSet = p.call
     callShut = p.shut
-    show = withLines(show, p.lines)
+    // Its layers too: what a layer lays is height, and the place is one of pixels.
+    show = p.show
     if p.foot
       layFootOf(p.id, lane.marks.split(" ").includes(p.id), p.turn + 1)
   // Leaving the pan keeps how far its list was scrolled; closing a conversation goes back there,
@@ -955,8 +978,9 @@ component App
   // A conversation opens where the sift's words are, else at its first turn.
   action openAfresh
     placed = noPlace()
+    goal = ""
     // The layers are the reader's; a line opened by itself was the last conversation's.
-    show = withLines(show, "")
+    show = layersOf(show)
     turnsShown = 6
     turnSet = -1
     xrayPending = -1
@@ -1006,9 +1030,28 @@ component App
       if byAddress
         windowTo(readFrom, readTo)
     turnSet = i
+  // To the end of the conversation or its start, whatever of it is laid. A running one's end is its foot.
+  action toEnd
+    if script.id == openId and script.total > 0
+      if lane.open.id == openId
+        toFoot()
+      else
+        goToTurn(script.total - 1)
+        if readTo < script.total
+          windowTo(max(0, script.total - 3), script.total)
+        goTo(`end-${script.total - 1}`)
+  action toStart
+    if script.id == openId and script.total > 0
+      goToTurn(0)
+      turnSet = script.quiet
+      goTo("turn-0")
+  action goTo(where: string)
+    seeks = seeks + 1
+    goal = `${where} ${seeks}`
   action goToMatch(key: string)
     match script.matches.filter(m => m.key == key).at(0)
       case some(m)
+        goal = ""
         // What is laid is kept, so the turn stepped from is still there while the next one's is fetched.
         windowTo(readFrom, readTo)
         seeks = seeks + 1
@@ -1135,6 +1178,18 @@ component App
     show = (on.includes(key) ? on.filter(k => k != key) : on.concat([key])).join(",")
     if on.includes(key) or not isLine(key)
       callSet = ""
+    if key == "failed" and not on.includes(key)
+      toFailed()
+  // What failed is let through to be seen: the page goes to the first of it from here on, else to the first of all,
+  // when none is on the screen (`fail`, modules/web/index.js).
+  action toFailed
+    match script.fails.filter(i => i >= turnNow).concat(script.fails).at(0)
+      case some(i)
+        if i < readFrom or i >= readTo
+          goToTurn(i)
+        goTo(`fail-${i}`)
+      case none
+        goal = ""
   action words
     show = ""
     callSet = ""
@@ -1469,6 +1524,13 @@ component App
           stepTurn(turnAt + 1)
         if k == "k"
           stepTurn(turnAt - 1)
+        // One pressed in a box of its own (a call's output, the side list) is that box's: the page module keeps it.
+        if k == "End" and alone
+          preventDefault()
+          toEnd()
+        if k == "Home" and alone
+          preventDefault()
+          toStart()
         if k == "ArrowDown"
           preventDefault()
           step(sieve.nextId)
@@ -1661,7 +1723,7 @@ component App
                     column position="absolute" top=geo.ribbonH bottom=0 left=0 right=0 min-width=0 padding=`0 ${geo.pad}px` background-color="page" testId="assay"
                       animation=(still ? "none" : "appear 180ms cubic-bezier(0.23, 1, 0.32, 1) both")
                       AssayPage(assay=assay, kept=sieve.kept, waits=waits, still=still, weigh=countBy, query=query, wide=true, at=plateAt, aimPlate=aimPlate, aimX=aimX, aimY=aimY, aimX0=aimX0, aimY0=aimY0, aimDown=aimDown, aimFocus=aimFocus,
-                        pick=toggle, setWeigh=setWeigh, idle=idle, move=aimMove, leave=aimLeave, press=aimPress, release=aimRelease, aimOn=aimOn, aimOff=aimOff)
+                        pick=toggle, setWeigh=setWeigh, hot=hot, peek=peek, idle=idle, move=aimMove, leave=aimLeave, press=aimPress, release=aimRelease, aimOn=aimOn, aimOff=aimOff)
                         Nothing(worded=sieve.worded, without=sieve.without, lift=lift, several=stack.includes("|"), written=(draft != ""), clear=clearDraft, liftAll=liftAll, aside=(asideOn ? 0 : sieve.aside), kinds=sieve.asideKinds, show=toggle(asideToken()))
                   if mapping
                     view position="absolute" top=geo.ribbonH bottom=0 left=0 right=0 min-width=0 display="flex" background-color="page" testId="atlas"
@@ -1690,6 +1752,8 @@ component App
                         column padding="4px 14px 0 5px" align-items="stretch"
                           button press=focusField appearance="none" display="flex" flex-direction="column" gap=2 align-items="flex-start" box-sizing="border-box" padding="3px 5px 4px" cursor="text" text-align="left"
                             border="1.5px dashed var(--kept.ink)" border-radius=2 aria-label="Add a filter" testId=(m.slot ? "slot-plate" : `draft-${m.n}-plate`)
+                            :active
+                              background-color="sunk"
                             text m.kind class=Stamp color="kept.ink" white-space="nowrap" overflow="hidden" text-overflow="ellipsis" max-width="100%"
                             text m.plate class=Fact font-size=12 line-height="16px" color="ink" white-space="pre" overflow="hidden" max-width="100%" testId=(m.slot ? "slot-value" : `draft-${m.n}-value`)
                             if m.state == "wait"
@@ -1707,7 +1771,9 @@ component App
                           button press=pull(m.key, m.n) id=`mesh-${m.n}-look` appearance="none" position="relative" display="flex" flex-direction="column" gap=2 align-items="flex-start" box-sizing="border-box" padding="3px 5px 4px" cursor="pointer" text-align="left"
                             border=(tray == m.key ? "1.5px solid var(--key.on)" : "1.5px solid var(--line.strong)") border-radius=2 background-color=(tray == m.key ? "key.on" : "raised")
                             animation=(still or not struck.split("|").includes(m.key) ? "none" : `${strikes % 2 == 0 ? "cool" : "coolAgain"} 900ms cubic-bezier(0.23, 1, 0.32, 1) both`)
-                            aria-label=holdsSaid(m) aria-expanded=(tray == m.key) testId=`mesh-${m.n}-look`
+                            aria-label=holdsSaid(m) aria-expanded=(tray == m.key) data-lit=(tray == m.key ? "on" : "off") testId=`mesh-${m.n}-look`
+                            :active
+                              background-color=(tray == m.key ? "key.on" : "sunk")
                             Rivets(tone=(tray == m.key ? "key.on.ink" : "ink.faint"))
                             row align-items="center" gap=4 max-width="100%"
                               if m.mark != ""
@@ -1791,25 +1857,26 @@ component App
                                 Mark(name=b.mark, size=11)
                               text b.label class=Meta white-space="nowrap" color=(b.kept > 0 ? "ink.soft" : "ink.mute")
                           else
-                            row position="absolute" top=4 left=0 translate=`${b.x}px 0px` align-items="center" gap=4 color="ink.mute" title=b.title
+                            row position="absolute" top=4 left=0 translate=`${b.x}px 0px` align-items="center" gap=4 color="ink.mute" title=b.title pointer-events="auto"
                               text b.label class=Meta white-space="nowrap" color="ink.mute"
 
                   view position="absolute" top=geo.listY left=geo.pad right=geo.pad height=laneH testId="lane-room"
                     if laneStands
-                      LiveLane(lane=running, known=lane.known, lost=lane.lost, wide=true, lines=laneRows, room=room, scored=(scoredBy != "" and sieve.level == "rows"), still=still, query=query, hand=laneHand, grip=laneGrip, slip=laneSlip, over=laneHot, toggle=laneMore)
-                  scroll id="list" position="absolute" top=(geo.listY + laneH) bottom=0 left=0 right=0 padding=`0 ${geo.pad}px 64px ${geo.pad + (trayW > 0 ? trayW + 18 : 0)}px` background-color="page" role="region" aria-label="Kept conversations" testId="list" scroll=scrolled scrollTop=panAt scroll-padding-top=(listHead() + 1)
-                    view id="list-head" height=0 aria-hidden=true
-                    if sieve.level != "rail" and (bare or sieve.rows > 0)
-                      ListHead(columns=(sieve.level == "rows"), scored=scoredBy, room=columnRoom, wide=true, gutter=(sieve.gutter or bare), order=sieve.order, best=setOrder("best"), newest=setOrder("newest"))
-                        if asideMore > 0
-                          view width=4
-                          AsideKey(n=asideMore, more=true, on=false, kinds=sieve.asideKinds, press=toggle(asideToken()))
-                    if bare
-                      Lines(row=37, h=(geo.height - geo.listY - laneH - listHead() - 64))
-                    if sieve.level != "rail" and sieve.rows > 0
-                      RowList(near=near, count=sieve.rows, level=sieve.level, sel=sel, hot=hot, lit=lensId, open="", query=query, wide=true, room=columnRoom, gutter=sieve.gutter, over=peek, aim=aimAt, fold=setFold)
-                    if sieve.rows == 0 and not bare
-                      Nothing(worded=sieve.worded, without=sieve.without, lift=lift, several=stack.includes("|"), written=(draft != ""), clear=clearDraft, liftAll=liftAll, aside=(asideOn ? 0 : sieve.aside), kinds=sieve.asideKinds, show=toggle(asideToken()))
+                      LiveLane(lane=running, known=lane.known, lost=lane.lost, wide=true, lines=laneRows, room=room, scored=(scoredBy != "" and sieve.level == "rows"), w=pageW, edge=geo.pad, still=still, query=query, hand=laneHand, grip=laneGrip, slip=laneSlip, over=laneHot, toggle=laneMore)
+                  scroll id="list" position="absolute" top=(geo.listY + laneH) bottom=0 left=0 right=0 padding=`0 0 64px ${geo.pad + (trayW > 0 ? trayW + 18 : 0)}px` background-color="page" role="region" aria-label="Kept conversations" testId="list" scroll=scrolled scrollTop=panAt scroll-padding-top=(listHead() + 1)
+                    view width=listW
+                      view id="list-head" height=0 aria-hidden=true
+                      if sieve.level != "rail" and (bare or sieve.rows > 0)
+                        ListHead(columns=(sieve.level == "rows"), scored=scoredBy, room=columnRoom, wide=true, gutter=(sieve.gutter or bare), order=sieve.order, best=setOrder("best"), newest=setOrder("newest"))
+                          if asideMore > 0
+                            view width=4
+                            AsideKey(n=asideMore, more=true, on=false, kinds=sieve.asideKinds, press=toggle(asideToken()))
+                      if bare
+                        Lines(row=37, h=(geo.height - geo.listY - laneH - listHead() - 64))
+                      if sieve.level != "rail" and sieve.rows > 0
+                        RowList(near=near, count=sieve.rows, level=sieve.level, sel=sel, hot=hot, lit=lensId, open="", query=query, wide=true, room=columnRoom, gutter=sieve.gutter, over=peek, aim=aimAt, fold=setFold)
+                      if sieve.rows == 0 and not bare
+                        Nothing(worded=sieve.worded, without=sieve.without, lift=lift, several=stack.includes("|"), written=(draft != ""), clear=clearDraft, liftAll=liftAll, aside=(asideOn ? 0 : sieve.aside), kinds=sieve.asideKinds, show=toggle(asideToken()))
 
                   if arrange == "plate" and not reading and not weighing
                     for d in sieve.decades key=d.token
@@ -1886,41 +1953,43 @@ component App
                         pointermove=aim pointerdown=grab pointerup=drop
                   if not weighing and sieve.trayOf == "" and laneStands
                     view height=laneH flex="none" margin="0 16px" testId="lane-room"
-                      LiveLane(lane=running, known=lane.known, lost=lane.lost, wide=false, lines=laneRows, room=0, scored=false, still=still, query=query, hand=laneHand, grip=laneGrip, slip=laneSlip, over=laneHot, toggle=laneMore)
+                      LiveLane(lane=running, known=lane.known, lost=lane.lost, wide=false, lines=laneRows, room=0, scored=false, w=pageW, edge=16, still=still, query=query, hand=laneHand, grip=laneGrip, slip=laneSlip, over=laneHot, toggle=laneMore)
                   if weighing or sieve.trayOf != ""
-                    scroll flex=1 min-height=0 padding="0 16px 48px" role="region" aria-label=(weighing ? "The assay" : "Kept conversations") testId="list"
-                      if weighing
-                        AssayPage(assay=assay, kept=sieve.kept, waits=waits, still=still, weigh=countBy, query=query, wide=false, at=plateAt, aimPlate=aimPlate, aimX=aimX, aimY=aimY, aimX0=aimX0, aimY0=aimY0, aimDown=aimDown, aimFocus=aimFocus,
-                          pick=toggle, setWeigh=setWeigh, idle=idle, move=aimMove, leave=aimLeave, press=aimPress, release=aimRelease, aimOn=aimOn, aimOff=aimOff)
-                          Nothing(worded=sieve.worded, without=sieve.without, lift=lift, several=stack.includes("|"), written=(draft != ""), clear=clearDraft, liftAll=liftAll, aside=(asideOn ? 0 : sieve.aside), kinds=sieve.asideKinds, show=toggle(asideToken()))
-                      else
-                        if sieve.trayOf != ""
-                          column testId="tray" role="region" aria-labelledby="tray-title"
-                            TrayFront(of=sieve.trayOf, held=sieve.trayHeld, note=sieve.trayNote, still=still, wide=false, keep=keepThese, shut=shut)
-                            column role="list"
-                              for r, i in sieve.tray key=r.id
-                                RowLine(r=r, i=(1000 + i), level="rail", selected=false, hot=false, current=false, href=(path("conv", r.id) + query), wide=false, room=0, over=peek(r.id, ""), aim=idle(false))
-                            if sieve.trayMore > 0
-                              text `and ${grouped(sieve.trayMore)} more` class=Stamp color="ink.soft" padding="14px 0"
-                            if sieve.tray.length == 0
-                              text "This filter holds nothing back: all that reached it passed." font-size=12.5 color="ink.soft" padding="24px 0"
+                    scroll flex=1 min-height=0 padding="0 0 48px 16px" role="region" aria-label=(weighing ? "The assay" : "Kept conversations") testId="list"
+                      view width=listW
+                        if weighing
+                          AssayPage(assay=assay, kept=sieve.kept, waits=waits, still=still, weigh=countBy, query=query, wide=false, at=plateAt, aimPlate=aimPlate, aimX=aimX, aimY=aimY, aimX0=aimX0, aimY0=aimY0, aimDown=aimDown, aimFocus=aimFocus,
+                            pick=toggle, setWeigh=setWeigh, hot=hot, peek=peek, idle=idle, move=aimMove, leave=aimLeave, press=aimPress, release=aimRelease, aimOn=aimOn, aimOff=aimOff)
+                            Nothing(worded=sieve.worded, without=sieve.without, lift=lift, several=stack.includes("|"), written=(draft != ""), clear=clearDraft, liftAll=liftAll, aside=(asideOn ? 0 : sieve.aside), kinds=sieve.asideKinds, show=toggle(asideToken()))
+                        else
+                          if sieve.trayOf != ""
+                            column testId="tray" role="region" aria-labelledby="tray-title"
+                              TrayFront(of=sieve.trayOf, held=sieve.trayHeld, note=sieve.trayNote, still=still, wide=false, keep=keepThese, shut=shut)
+                              column role="list"
+                                for r, i in sieve.tray key=r.id
+                                  RowLine(r=r, i=(1000 + i), level="rail", selected=false, hot=(hot == r.id), current=false, href=(path("conv", r.id) + query), wide=false, room=0, over=peek(r.id, ""), aim=idle(false))
+                              if sieve.trayMore > 0
+                                text `and ${grouped(sieve.trayMore)} more` class=Stamp color="ink.soft" padding="14px 0"
+                              if sieve.tray.length == 0
+                                text "This filter holds nothing back: all that reached it passed." font-size=12.5 color="ink.soft" padding="24px 0"
                   else
-                    scroll id="list" flex=1 min-height=0 padding="0 16px 48px" role="region" aria-label="Kept conversations" testId="list" scroll=scrolled scrollTop=panAt
-                      view id="list-head" height=0 aria-hidden=true
-                      PanTally(sieve=sieve, waits=waits, wide=false, room=2, reading=false, tid="pan-head")
-                      if bare or sieve.rows > 0
-                        ListHead(columns=false, scored="", room=0, wide=false, gutter=false, order=sieve.order, best=setOrder("best"), newest=setOrder("newest"))
-                          view flex=1 min-width=0
-                          // A wide window has the whole count of them under "all".
-                          if (filtered and not asideOn ? asideMore : sieve.asideAll) > 0
-                            view flex="none" padding="0 2px 2px 0"
-                              AsideKey(n=(filtered and not asideOn ? asideMore : sieve.asideAll), more=(filtered and not asideOn), on=asideOn, kinds=sieve.asideKinds, press=toggle(asideToken()))
-                      if bare
-                        Lines(row=91, h=(geo.height - geo.stripH - laneH - 220))
-                      if sieve.level != "rail" and sieve.rows > 0
-                        RowList(near=near, count=sieve.rows, level=(sieve.level == "rows" ? "tall" : sieve.level), sel=sel, hot="", lit="", open="", query=query, wide=false, room=0, gutter=sieve.gutter, over=peek, aim=aimAt, fold=setFold)
-                      if sieve.rows == 0 and not bare
-                        Nothing(worded=sieve.worded, without=sieve.without, lift=lift, several=stack.includes("|"), written=(draft != ""), clear=clearDraft, liftAll=liftAll, aside=(asideOn ? 0 : sieve.aside), kinds=sieve.asideKinds, show=toggle(asideToken()))
+                    scroll id="list" flex=1 min-height=0 padding="0 0 48px 16px" role="region" aria-label="Kept conversations" testId="list" scroll=scrolled scrollTop=panAt
+                      view width=listW
+                        view id="list-head" height=0 aria-hidden=true
+                        PanTally(sieve=sieve, waits=waits, wide=false, room=2, reading=false, tid="pan-head")
+                        if bare or sieve.rows > 0
+                          ListHead(columns=false, scored="", room=0, wide=false, gutter=false, order=sieve.order, best=setOrder("best"), newest=setOrder("newest"))
+                            view flex=1 min-width=0
+                            // A wide window has the whole count of them under "all".
+                            if (filtered and not asideOn ? asideMore : sieve.asideAll) > 0
+                              view flex="none" padding="0 2px 2px 0"
+                                AsideKey(n=(filtered and not asideOn ? asideMore : sieve.asideAll), more=(filtered and not asideOn), on=asideOn, kinds=sieve.asideKinds, press=toggle(asideToken()))
+                        if bare
+                          Lines(row=91, h=(geo.height - geo.stripH - laneH - 220))
+                        if sieve.level != "rail" and sieve.rows > 0
+                          RowList(near=near, count=sieve.rows, level=(sieve.level == "rows" ? "tall" : sieve.level), sel=sel, hot=hot, lit="", open="", query=query, wide=false, room=0, gutter=sieve.gutter, over=peek, aim=aimAt, fold=setFold)
+                        if sieve.rows == 0 and not bare
+                          Nothing(worded=sieve.worded, without=sieve.without, lift=lift, several=stack.includes("|"), written=(draft != ""), clear=clearDraft, liftAll=liftAll, aside=(asideOn ? 0 : sieve.aside), kinds=sieve.asideKinds, show=toggle(asideToken()))
 
 component Nothing
   props
@@ -2197,6 +2266,8 @@ component MeshChip
       if m.drafted
         button press=pull(m.key, m.n) id=`mesh-${m.n}-look` appearance="none" cursor="pointer" display="flex" align-items="center" height=24 box-sizing="border-box" padding="0 8px" border="1.5px dashed var(--kept.ink)" border-radius=2
           aria-label=holdsSaid(m) aria-expanded=(tray == m.key) testId=(m.slot ? "slot-plate" : `draft-${m.n}-plate`)
+          :active
+            background-color="sunk"
           ChipFace(m=m, waits=waits, lit=false, drafted=true, tid=(m.slot ? "slot-held" : `draft-${m.n}-held`))
       else
         KeyOpen(name=`mesh-${m.n}-look`, said=holdsSaid(m), tip=m.asks, tid=`mesh-${m.n}-look`, open=(tray == m.key), still=still, press=pull(m.key, m.n))
@@ -2268,12 +2339,15 @@ component PanTally
     room: number
     reading: bool
     tid: string
+  inject
+    still: bool
+    stale: bool
   view
     row height=(wide ? 40 : "auto") box-sizing="border-box" align-items=(wide ? "center" : "flex-start") padding=(wide ? "0" : "12px 0 6px") flex="none" width="100%" min-width=0 pointer-events="auto" testId=tid
       view display="flex" align-items="baseline" gap=14 flex=(wide ? "0 1 auto" : "1 0 100%") min-width=0 overflow="hidden"
         if wide and room > -3
           text "in the pan" class=Stamp color="ink.soft" white-space="nowrap" flex="none" testId="listing"
-        row align-items="baseline" column-gap=14 row-gap=2 class=Fact white-space="nowrap" overflow="hidden" flex-wrap=(wide ? "nowrap" : "wrap") min-height=(wide ? 0 : 35)
+        row opacity=(stale ? 0.45 : 1) transition=(still ? "none" : "opacity 160ms ease-out") align-items="baseline" column-gap=14 row-gap=2 class=Fact white-space="nowrap" overflow="hidden" flex-wrap=(wide ? "nowrap" : "wrap") min-height=(wide ? 0 : 35)
           if waits != "" and sieve.kept == 0
             Waits(word=waits, tid="pouring")
           else
@@ -2412,6 +2486,7 @@ component Legend
           HelpGroup(name="In a conversation")
             Pressed(wide=wide, keys="up down", does="the one before in the pan, the next")
             Pressed(wide=wide, keys="j k", does="the next turn, the one before")
+            Pressed(wide=wide, keys="end home", does="its end; its start")
             Pressed(wide=wide, keys="n", does="the next match; with shift, the one before")
             Pressed(wide=wide, keys="r c", does="copy the command that resumes it; the one an agent reads it with, at this turn")
             if wide

@@ -687,6 +687,7 @@ export function toTranscript(c: any, h: Helpers) {
     quiet,
     quietSaid: cutLine([...new Set(inQuiet)].join(' · ')),
     layers,
+    fails: allItems.flatMap((items, i) => (items.some((it) => it.kind === 'call' && it.failed > 0) ? [i] : [])),
     total: all.length,
     beds,
     perBed: coreScale(all.length).per,

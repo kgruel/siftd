@@ -634,7 +634,9 @@ group('threads and rows', () => {
     seedCorpus(swarmCorpus());
     expect((await ask({ stack: 'is:root' })).rows.map((r) => r.id)).toEqual(['R', 'P', 'Q']);
     expect((await ask({ stack: '-is:subagent' })).rows.map((r) => r.id)).toEqual(['R', 'P', 'Q']);
-    expect((await ask({ stack: 'has:agents' })).rows.map((r) => r.id)).toEqual(['P']);
+    // It keeps none of the agents, and its row still says how many were sent, as with no filter, with nothing to unfold.
+    const [sent, whole] = [(await ask({ stack: 'has:agents' })).rows, (await ask({})).rows.find((r) => r.id === 'P')!];
+    expect(sent.map((r) => [r.id, r.swarm, r.swarmOf, r.fold, r.sum, r.said])).toEqual([['P', whole.swarm, 3, '', false, '3 sub-agents, none kept']]);
   });
 
   test('reading: the swarm of the open conversation stands open, the order is the list\'s, and the rail shows it', async () => {

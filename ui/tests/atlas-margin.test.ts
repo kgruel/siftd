@@ -55,14 +55,13 @@ test('the gazetteer\'s head breaks anywhere inside its own cell, as the term doe
   for (const needle of ['text p.square class=Stamp', '`${grouped(p.kept)}/${grouped(p.size)}`) class=Fact', 'p.cost) class=Fact']) expect(line(needle)).toContain('flex="none"');
 });
 
-test('a name breaks only at its ` / `, never at its own hyphen: the card\'s WORKSPACE and HARNESS rows and the gazetteer bind them (R5-6)', () => {
+test('a name among others on the card never breaks at its own hyphen (R5-6); in the list of places, where only one longer than its line breaks, it does so there and not inside a word', () => {
   const contract = readFileSync(join(import.meta.dir, '..', 'atlas.contract'), 'utf8');
   const bind = contract.match(/^fn (\w+)\((\w+): string\): string = \2\.replaceAll\("-", "-\\u\{2060\}"\)$/m)?.[1];
   expect(bind).toBeDefined();
   const lines = contract.split('\n');
-  for (const value of ['c.workspace', 'c.harness', 'p.head', 'p.head != "" ? `/ ${p.term}` : p.term']) {
-    expect(lines.filter((l) => l.trimStart().startsWith(`text ${bind}(${value}) `))).toHaveLength(1);
-  }
+  for (const value of ['c.workspace', 'c.harness']) expect(lines.filter((l) => l.trimStart().startsWith(`text ${bind}(${value}) `))).toHaveLength(1);
+  for (const value of ['p.head', '(p.head != "" ? `/ ${p.term}` : p.term)']) expect(lines.filter((l) => l.trimStart().startsWith(`text ${value} `))).toHaveLength(1);
   expect(monoLines('agent-auth 17% · meta-discussion 17%', 11, 10 * 0.65 * 11)).toBe(4);
 });
 
@@ -138,12 +137,12 @@ test('the card does not overstate: a leading workspace or harness under 40% name
   expect(long.exemplars[0]!.bottom - short.exemplars[0]!.bottom).toBe(14 + 3);
 });
 
-test('an exemplar is a row that opens: its title\'s first words whole, its agent\'s type or its workspace when it has none', () => {
+test('an exemplar is a row that opens: its title\'s first words whole, and that there are more, its agent\'s type or its workspace when it has none', () => {
   const a = toAtlas(WIRE, 1), corpus = corpusOf();
   const [p0, p1] = cardsOf(a, corpus, placesOf(a, undefined), false);
   expect(p0!.exemplars.map((e) => [e.id, e.title, e.cost])).toEqual([
     ['a2', 'Tidy it', '$2.00'],
-    ['a3', 'fix the ranking of the vertex search in', '–'],
+    ['a3', 'fix the ranking of the vertex search…', '–'],
   ]);
   expect(p1!.exemplars.map((e) => e.title)).toEqual(['tidy']);
   expect(exemplarTitle(corpus[3]!)).toBe('core');

@@ -4,7 +4,7 @@ import { HARNESS_MARKS, VENDOR_MARKS, harnessMark, vendorMark, vendorOf } from '
 
 const HARNESSES = [
   'claude_code', 'codex_cli', 'antigravity_cli', 'pi_agent', 'vscode', 'copilot_cli',
-  'opencode', 'aider', 'chatgpt_web', 'claude_web', 'unknown',
+  'gemini_cli', 'opencode', 'aider', 'chatgpt_web', 'claude_web', 'unknown',
 ];
 const VENDORS = [
   'anthropic', 'openai', 'google', 'deepseek', 'xai', 'mistral', 'meta', 'qwen',
@@ -61,4 +61,9 @@ test('fallbacks', () => {
   expect(harnessMark('constructor')).toBe(HARNESS_MARKS.unknown!);
   expect(harnessMark('claude_code').name).toBe('Claude Code');
   expect(vendorMark('openai').name).toBe('OpenAI');
+});
+
+test('no harness siftd has read is shown by its code name', () => {
+  for (const h of HARNESSES) expect([h, HARNESS_MARKS[h]!.name.includes('_')]).toEqual([h, false]);
+  expect(harnessMark('gemini_cli').name).toBe('Gemini CLI');
 });

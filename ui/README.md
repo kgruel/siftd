@@ -61,12 +61,15 @@ tall, with every part on one floor line. Under it lie what runs now and the list
   and its colour its lab; a diamond is a sub-agent, a hollow one is unpriced, a notch in the rim
   is a failure. `WHEN` puts them on a true clock; past 1,200 kept it is a horizon stacked by lab,
   with the 60 to 120 costliest floating over it. `PLATE` puts the start across and the cost up.
-  `WHERE`, `VIA` and `BY` stand them in a column a project, a harness, a lab. Point at it for a
+  `WHERE`, `VIA` and `BY` stand them in a column a project, a harness, a lab; a name longer than its
+  column is cut so that no two read the same (`…docs`, `cutApart`, `lib/table.ts`), and `+new` is what
+  is held back and would stand in columns of its own. Point at it for a
   magnifier and a card; drag across it to write a span of days or minutes (`on:A..B`); press a
   dot to open it.
 - **The list** is the interface; the picture explains it. Its head says how it is ordered and names
   the columns; the keys that arrange the picture stand over the picture. Its rows grow as the count falls. A
-  conversation and the sub-agents it sent out fold into one row (a **swarm**, `◆22`). So does a
+  conversation and the sub-agents it sent out fold into one row (a **swarm**, `◆22`; where the filters keep none of
+  the agents the row still says how many it sent, with nothing to unfold). So does a
   **batch** (`×24`), conversations a program launched one after another: same harness, same
   project, same first 60 characters, three or more, each begun within 30 minutes of the one
   before, none with a parent or sub-agents. Whether they are one batch is settled over the whole
@@ -302,6 +305,7 @@ being written, the list's order and the turn you are at are no steps.
 | | Right, Left | unfold and fold a swarm or a batch; Left on a row inside one goes to the row it folds under |
 | A conversation | `j`, `k` | the next turn, the one before |
 | | Up, Down | the neighbouring kept conversation |
+| | End, Home | the end of the conversation, its start |
 | | `n`, `N` | the next match, the one before |
 | | `r`, `c` | copy `RESUME`, copy `REF` |
 | | `x` | the X-Ray; with it on, `[` and `]` step to the event before and the next |
@@ -395,7 +399,10 @@ conversations.
   size (`counted`, the last total this browser saw, sizes the `hopper`; `laneRoom`, the `lane`'s
   lines in the last list, its room), and `sift` answers at once, always. While a filter waits for
   the server the last whole answer stands and that filter's plate says `SEARCHING`; when the server
-  has answered, `answered` changes and `sift` is asked again. An `await` in `sift`, or a gate on
+  has answered, `answered` changes and `sift` is asked again. The rows that stand meanwhile are
+  not the answer, and past a quarter of a second they say so: the list's head reads
+  `searching: these are the rows from before`, and the rows and the pan's count go to 0.45
+  (`stale`, `app.contract`), from the first letter that waits to the answer. An `await` in `sift`, or a gate on
   a resource around the page, breaks this. A later ask that fails says so under the `hopper`'s key
   and changes nothing. An answer that is not columns this page reads is a failure too (`Unread`,
   `lib/columns.ts`): the page says whether siftd or the page is the older, and does not ask
@@ -484,8 +491,13 @@ conversations.
   were about 1,500 inline properties and 14 ms when 120 rows were mounted. A conditional class
   (`class=(c ? A : B)`) is lowered to the same inline rows. A tone that follows the selection is
   set once, on the row's link, and its facts take it as `color="currentColor"`.
-- **The list's head lies in the box the rows scroll in** (`ListHead`, stuck to its top), so a
-  scroll bar narrows both alike. Each name has the box its column has in `RowLine`, under the
+- **A scroll bar lies in the page's margin.** A browser may give it 15 px of the box it scrolls or
+  none. So the list's box and the running rows' run to the window's edge, and what is in them is
+  as wide as the window makes it (`pageW`, `listW`): the columns end on the pixel the count and
+  the picture end on, whatever the bar takes. Do not pad such a box on its right, and do not
+  reserve the bar's room (`scrollbar-gutter`): that takes 15 px where nothing scrolls too.
+- **A row says that it is under the pointer, not its link** (`hot`), so its fold is the same colour.
+- **The list's head lies in the box the rows scroll in** (`ListHead`, stuck to its top). Each name has the box its column has in `RowLine`, under the
   same condition on `room`: change one, change both (`tests/chrome.test.ts` compares them). Its
   height is `LIST_HEAD` and `listHead()`. With names over them the rows leave out the word
   `turns`; the assay's rows have no head and keep it.
@@ -590,6 +602,11 @@ conversations.
   one's foot. An action that sets `turnSet` first keeps what `byAddress` had laid (`leavePlace`).
 - **An action reads the state it began with.** Writes land when it ends, so `leavePlace` and what
   follows it both see `byAddress`, and the last write of a name is the one that stays.
+- **A key that goes past what is laid says where to, and the page module goes** (`goal`, `goTo`):
+  `End` to the last turn's last line, `Home` to the first word, `FAILED` to the first failed call from
+  the turn you are at on (else the first of all), and not at all when one is on the screen. It is held there
+  while the text is set, as a match is. A key pressed in a box that scrolls by itself (a call's
+  output, the side list) is that box's.
 - **What passes is one list, `show`**: layers, families of tool, and single folded lines, each by
   the key of its first thing (`t3-5`: turn 3, the fifth thing in it). So `WORDS ONLY` shuts them
   all, and a line opened does not follow you to the next conversation (`isLine`, `app.contract`).
@@ -607,6 +624,10 @@ conversations.
   figure together.
 - **A paste is taken out before the harness's tags are read** (`askedIn`), so a tag inside what was
   pasted is not taken for the harness's own, and a wrapper's name is on no page and is no match.
+- **Nobody's words but the person's stand as theirs.** A teammate's message (under who sent it), a
+  skill's text with the words it was called with (a model's: the `skill.invoke` before it is), Codex's `AGENTS.md` and its
+  context, and `[Request interrupted by user]` are the harness's (`spokenIn`, `lib/opening.ts`), as
+  they are to the titles (`src/siftd/index/_rules.py`).
 - **Every turn is there**, also one nobody typed: it says `HARNESS`, a line of what was written
   there, and `NO REPLY` when nothing answered. Leaving it out made the numbers skip.
 - **A conversation's link is a visit, a step is not.** A link pressed in the reader or its side
@@ -621,7 +642,7 @@ conversations.
   step (`resift`). Whatever stands in for what is open (a face for a face, the pan for all) does so among
   the visits since the last such step (`over`), or it would take the step with it.
 - **Come back to, a conversation stands as it was left**: the turns laid, the turn, the match, the
-  open call, the lines opened (`Place`), and what was at the top of its room and of its `papers`' box,
+  open call, what passed (`Place`), and what was at the top of its room and of its `papers`' box,
   to the pixel. What had not been chosen stays so: one left at the turn its address names comes back
   under the same address. After a reload the page has no places, and `t` puts it at its turn.
   The page module puts that back and holds it while the text above is set (`data-place`), before
@@ -664,7 +685,8 @@ conversations.
   is put away (`paper`, `reader.contract`). `FILES` has what was changed before what was only read.
 - **The `SWARM` `paper`'s head sums the agents alone**, without the session that sent them, and counts
   those with no price. Its rows are laid sixty at a time as they are scrolled to: a swarm of 230
-  opened at once is 5,000 nodes more.
+  opened at once is 5,000 nodes more. Its drawing counts every group sent: where they left close
+  together their combs are spread and lead back to their turns (`combOf`, `lib/lineage.ts`).
 - **The axis is turns, not time**, so a night away is drawn as a break: where the next turn
   began 45 minutes or more after the last ended (`AWAY_MS`), with a name, `AWAY 3H`, that `[`
   and `]` step to. Time at work is the union of the turns' spans, so turns that overlap count
@@ -926,6 +948,12 @@ conditionally, so there is one key a semantics:
 | `Rivets(tone)` | four 2 px squares 2 px in from a plate's corners | a `bay`'s nameplate |
 | `LayerKey`, `StepKey`, `LineKey` (`reader.contract`) | the same box, travel and latch: a switch with a face and an id; a glyph key that sits flush when there is nowhere to step; a key whose tip is the line it stands for | the Reader's layer keys; before and after; `RESUME`, `REF`, `EXPORT .MD` |
 
+A pressed key darkens its face and keeps its words. One that is latched or leads has a dark face
+already, and one that waits for you a gold one: where its face carries its own ink it says its pressed
+face itself (`:active`), and it is marked `data-lit` (or `aria-pressed`), so that the pointer moves its
+face away from its ink (`OVER`, `modules/web/index.js`) and not toward it, as Exact's own hover does. A
+boxed button that says no `:active` fades to 0.65, words and all (`tests/chrome.test.ts`).
+
 The keys that start a heavy redraw are `KeyHeavy` and do not travel: they shrink under the
 pointer ("Writing contracts", above). Used like this:
 
@@ -1007,6 +1035,8 @@ crossing, and on it five flat slabs, one a question, so nothing of the ground li
   kept is in the bar and how many are set aside is in the ribbon, so neither is said again; the
   card, which stands alone, says the first.
 - An unknown cost has an unknown part of the whole: both are `–`.
+- The bars of failures share one scale. A rate past its end is drawn broken near the end, and the
+  sentence over the bars says what that means: a scale that held `100%` would leave the rest stubs.
 - A figure stands `CROP` (14 px) inside its canvas, and the margin carries corner brackets; the
   token bars have a drafted scale too.
 - The kinds of token are an architect's section: poché (uncached), a grey poché (output),
@@ -1195,8 +1225,7 @@ builds another artefact (`target/web-dist`), whose size does not compare.
 - **A typed `in:siftd` keeps more than the column called `siftd` counts**, where another name or
   path has that in it. `in:=siftd` is the column's.
 - **A continued session's summary reads as the person's words**, because Claude Code writes it
-  as a prompt without a tag of its own. So does Codex's `AGENTS.md` preamble. Nerd Font glyphs
-  print as empty boxes.
+  as a prompt without a tag of its own. Nerd Font glyphs print as empty boxes.
 - **A batch can be a person's.** One prompt given to three agents at once folds like a machine's.
 
 **What runs now**
@@ -1217,7 +1246,9 @@ builds another artefact (`target/web-dist`), whose size does not compare.
   message's text names it.
 - **A hidden tab learns late.** Chromium slows its timers; after five minutes hidden a change
   took 54 s to reach the title.
-- **On a browser's very first visit** the list moves down once, by the `lane`'s height.
+- **On a browser's very first visit** the list moves down once, by the running rows' height; the
+  `lane`'s head and the bar's `YOUR TURN` have their room from the start. Where siftd reads no logs
+  that room goes once, instead.
 
 **The field**
 
@@ -1233,6 +1264,9 @@ builds another artefact (`target/web-dist`), whose size does not compare.
 
 - **The address keeps the turn, not the line**: after a reload a long turn stands at its first
   line.
+- **A quotation's second line stands outside it** where its first is too long for the measure: Exact's
+  Markdown draws a quotation's bar as a letter (`▎`) at the head of each line that was written, and
+  the browser wraps after it.
 - **Asked for one turn, `siftd show` heads it `Turn 1`**, whichever it is: what `REF` gives an
   agent has the right words under the wrong number.
 - **The first tap on the `core` lays its beds; the second goes to a turn.**

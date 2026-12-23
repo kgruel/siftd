@@ -162,8 +162,10 @@ export function factsOf(a: AtlasData, corpus: readonly Conversation[]): Map<numb
 
 /** What an exemplar is called: the first words of it, whole, that fit the row's one line. */
 export function exemplarTitle(c: Conversation): string {
-  const fits = (t: string) => sansWidth(t, CARD.title) <= TITLE - 4;
-  return firstWords(calledOf(c), fits) || firstWords(c.name, fits) || c.name;
+  const fits = (t: string) => sansWidth(t, CARD.title) <= TITLE - 4, name = calledOf(c);
+  if (fits(name)) return name;
+  const cut = firstWords(name.replace(/…$/, ''), (t) => fits(`${t}…`));
+  return cut === '' ? firstWords(c.name, fits) || c.name : `${cut}…`;
 }
 
 /** An exemplar's cost: unpriced `–`; above nothing but under a cent `<$0.01`, never `$0.00` (R5-4); else in dollars. */

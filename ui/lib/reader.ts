@@ -49,6 +49,16 @@ const isScalar = (v: unknown) => v === null || typeof v !== 'object';
 const scalarText = (v: unknown) => (v === null ? 'null' : String(v));
 const isEmpty = (v: unknown) => v !== null && typeof v === 'object' && Object.keys(v as object).length === 0;
 
+/** An edit reads from what was there to what is: a log may have its keys the other way round (`new_string`, `old_string`). */
+function oldFirst(entries: [string, unknown][]): [string, unknown][] {
+  const at = (key: string) => entries.findIndex(([k]) => k === key);
+  for (const [was, is] of [['old_string', 'new_string'], ['old_str', 'new_str'], ['oldText', 'newText'], ['oldString', 'newString']] as const) {
+    const a = at(was), b = at(is);
+    if (b >= 0 && a > b) [entries[a], entries[b]] = [entries[b]!, entries[a]!];
+  }
+  return entries;
+}
+
 /**
  * A value as `key: value` lines, the way it reads: strings as themselves with
  * their real newlines, a multi-line string or anything nested indented under its
@@ -63,7 +73,7 @@ export function keyValueLines(value: unknown, pad = ''): string[] {
       return inner.map((l, j) => (j === 0 ? `${pad}- ${l.slice(pad.length + 2)}` : l));
     });
   }
-  return Object.entries(value as Record<string, unknown>).flatMap(([k, v]) => {
+  return oldFirst(Object.entries(value as Record<string, unknown>)).flatMap(([k, v]) => {
     if (isScalar(v)) {
       const s = scalarText(v);
       return s.includes('\n') ? [`${pad}${k}:`, ...block(s, `${pad}  `)] : [`${pad}${k}: ${s}`];

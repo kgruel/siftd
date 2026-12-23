@@ -200,7 +200,8 @@ function bestSaid(list: Laying, t: Thread): string {
 /** A thread's own row: its figures are the whole thread's while it is folded. */
 function headRow(t: Thread, open: boolean, list: Listing): Row {
   const { epoch, zone } = list;
-  if (t.kids.length === 0) return toRow(t.head, epoch, zone, scoreSaid(list, t.head));
+  // None of the agents it sent out is kept (`has:agents` keeps none): it still sent them, and there is nothing to unfold.
+  if (t.kids.length === 0) return toRow(t.head, epoch, zone, scoreSaid(list, t.head), t.of > 0 && !t.run ? { swarm: t.of, swarmOf: t.of, said: `${plural(t.of, 'sub-agent')}, none kept` } : {});
   const swarm = t.run ? t.kids.length + 1 : t.kids.length, of = t.of;
   const some = of === swarm ? '' : `${group(swarm)} of `;
   const count = t.run ? `${some === '' ? 'A' : `${some}a`} batch of ${plural(of, 'conversation')}` : `${some}${plural(of, 'sub-agent')}`;

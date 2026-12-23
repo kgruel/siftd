@@ -387,7 +387,8 @@ function toolsOf(kept: readonly Conversation[]): Pick<Assay, 'calls' | 'failed' 
   const loud = (t: ToolTally) => t.calls >= LOUD.calls && t.errors >= LOUD.failed && usual > 0 && rateOf(t) > LOUD.times * usual;
   const ranked = [...tools].sort((a, b) => b[1].errors - a[1].errors || b[1].calls - a[1].calls || cmpName(a[0], b[0]));
   const shown = ranked.filter(([, t], i) => i < TOOLS.first || loud(t)).slice(0, TOOLS.most);
-  // The bars' length is the rate; the scale runs to the highest that is worth the name.
+  // The bars' length is the rate; the scale runs to the highest that is worth the name. One past it, a tool that failed the
+  // few times it was called, is drawn with a break in it (`past`), or it would leave every other a stub.
   const scale = Math.max(4 * usual, ...shown.filter(([, t]) => loud(t)).map(([, t]) => rateOf(t)), 0);
   const rows: ToolRow[] = shown.map(([name, t]) => {
     const [model, n] = [...t.byModel].sort((a, b) => b[1] - a[1] || cmpName(a[0], b[0]))[0] ?? ['', 0];
@@ -395,7 +396,7 @@ function toolsOf(kept: readonly Conversation[]): Pick<Assay, 'calls' | 'failed' 
     return {
       name, token: exactly('tool', name), failToken: t.errors > 0 ? exactly('failed', name) : '',
       calls: thousands(t.calls), failed: t.errors > 0 ? thousands(t.errors) : '0', rate: t.errors > 0 ? nearly(rateOf(t)) : '–',
-      share: scale > 0 ? Math.min(1, rateOf(t) / scale) : 0,
+      share: scale > 0 ? Math.min(1, rateOf(t) / scale) : 0, past: rateOf(t) > scale,
       loud: loud(t),
       over: loud(t) ? `${times >= 10 ? Math.round(times) : times.toFixed(1)} times the usual` : '',
       most: loud(t) && 2 * n >= t.errors ? `${n < t.errors ? thousands(n) : 'all'} with ${model}` : '',

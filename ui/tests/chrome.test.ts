@@ -1,10 +1,10 @@
 import { describe as group, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { contractBlock } from './fixtures';
+import { contractBlock, drawnWhen } from './fixtures';
 import { group as groupCount } from '../lib/format';
 import { NAMING } from '../lib/mesh';
-import { BAR, BAR_NARROW, LIST_HEAD } from '../lib/table';
+import { BAR, BAR_NARROW, LIST_HEAD, RAIL_MAX, RAIL_WIDE, railWidth } from '../lib/table';
 
 const UI = join(import.meta.dir, '..');
 const read = (p: string) => readFileSync(join(UI, p), 'utf8');
@@ -161,6 +161,29 @@ group('the director\'s rulings', () => {
     expect(app).toContain('column padding="4px 14px 0 5px" gap=4 align-items="stretch"');
   });
 
+  test('no key fades under a press, and none that is dark under its words goes pale with them: each says its pressed face, and says it is lit', () => {
+    const files = ['app.contract', 'parts.contract', 'live.contract', 'reader.contract', 'assay.contract', 'atlas.contract', 'xray.contract'];
+    /** Every button with a box, and what stands under it. */
+    const buttons = files.flatMap((file) => read(file).split('\n').flatMap((line, at, lines) => {
+      if (!/^\s*button /.test(line)) return [];
+      const depth = line.search(/\S/), end = lines.findIndex((l, i) => i > at && l.trim() !== '' && l.search(/\S/) <= depth);
+      // Its own attributes and state parts: the lines after it, to its first child.
+      const own = lines.slice(at, end < 0 ? undefined : end), child = own.findIndex((l, i) => i > 0 && l.search(/\S/) === depth + 2 && /^\s*(text|row|column|view|svg|if|for|children|[A-Z]\w*\()/.test(l));
+      return [{ at: `${file}:${at + 1}`, said: own.slice(0, child < 0 ? undefined : child).join('\n') }];
+    }));
+    const boxed = buttons.filter(({ said }) => /class=Key|border=/.test(said));
+    expect(boxed.length).toBeGreaterThan(30);
+    for (const { at, said } of boxed) expect([at, /class=Key/.test(said) || /:active\n\s+background-color=/.test(said)]).toEqual([at, true]);
+    const dark = boxed.filter(({ said }) => /background-color=\([^)]* \? "key\.on"/.test(said));
+    expect(dark.length).toBeGreaterThanOrEqual(4);
+    for (const { at, said } of dark) expect([at, /data-lit=/.test(said) || /aria-pressed=/.test(said)]).toEqual([at, true]);
+    // A key whose face has its own ink on it (a count, a filter's name) stays dark while it is pressed.
+    for (const [src, name] of [[parts, 'KeyOpen'], [read('reader.contract'), 'LayerKey'], [read('reader.contract'), 'LineKey']] as const) expect([name, /:active\n\s+background-color=\(\w+ \? "key\.on" : "sunk"\)\n\s+color=\(\w+ \? "key\.on\.ink" : "ink\.soft"\)/.test(block(src, name))]).toEqual([name, true]);
+    expect(app).toMatch(/testId=`mesh-\$\{m\.n\}-look`\n\s+:active\n\s+background-color=\(tray == m\.key \? "key\.on" : "sunk"\)/);
+    expect(parts).toMatch(/style Key\n[\s\S]*?:active\n    background-color="sunk"\n    color="ink\.soft"/);
+    expect(read('modules/web/index.js')).toContain('button:is([aria-pressed="true"], [data-lit="on"]):not(:disabled):hover { background-image: linear-gradient(${OVER} 0 0) !important; }');
+  });
+
   test('the bar groups a count by thousands, as does the data formatter', () => {
     expect(parts).toContain('fn grouped(n: number): string = formatNumber(n, "decimal")');
     expect(parts).toContain('fn plural(n: number, one: string, many: string): string = `${grouped(n)} ');
@@ -192,6 +215,7 @@ group('the director\'s rulings', () => {
     for (const [token, both] of [['r.withToken', 'filter by the project and the model'], ['t.mostToken', 'filter by ${t.name} failing and the model']]) expect(assay.split('\n').find((line) => line.includes(`pick(${token})`))).toContain(both);
     // The help says what the keys do that do less than they are taken to.
     const legend = block(app, 'Legend');
+    expect(legend).toContain('keys="end home", does="its end; its start"');
     expect(legend).toMatch(/keys="g", does="[^"]*In the filter box it is a letter"/);
     expect(legend).toMatch(/keys="esc", does="[^"]*No filter goes: the browser's Back undoes one"/);
   });
@@ -278,6 +302,50 @@ group('the list\'s edges', () => {
     expect([dense[unpriced + 1], dense[unpriced + 3]].map((line) => columns(line!))).toEqual([['4rem right'], ['4rem right']]);
     expect(row).toContain('flex=(level == "rail" ? "none" : wide ? "0 0 5.25rem" : "none")');
     expect(parts).toContain(`fn listHead(): number = ${LIST_HEAD}\n`);
+  });
+
+  test('a row says siftd\'s own word for it once at every size, and in the side list leaves what it is held back by to its tip', () => {
+    const row = block(parts, 'RowLine'), r = { own: 'searched siftd', ghost: 'held back' };
+    const drawn = (node: string, level: string, wide: boolean) => drawnWhen(row, node).filter((when) => when({ r, level, wide })).length;
+    for (const level of ['rows', 'tall', 'slabs']) for (const wide of [true, false]) expect([level, wide, drawn('testId=`own-', level, wide), drawn('testId=`ghost-', level, wide)]).toEqual([level, wide, 1, 1]);
+    for (const wide of [true, false]) expect([drawn('testId=`own-', 'rail', wide), drawn('testId=`ghost-', 'rail', wide)]).toEqual([0, 0]);
+    expect(row).toContain('title=(level == "rail" and r.ghost != "" ? r.said : "")');
+  });
+
+  test('a row under the pointer is one colour: the row says so, its link has no ground of its own, and every list tells its rows', () => {
+    expect(contractBlock(block(parts, 'RowLine'), /^\s*link id=/)).toMatch(/:hover\n\s+background-color="transparent"/);
+    const lists = [app, read('assay.contract')].flatMap((src) => [...src.matchAll(/(?:RowLine|RowList)\([^\n]*?\bhot=((?:\([^)]*\))|[^,]+),/g)].map((m) => m[1]!));
+    expect(lists).toHaveLength(6);
+    for (const hot of lists) expect(hot).toMatch(/^(hot|\(hot == r\.id\))$/);
+  });
+
+  test('a scroll bar lies in the page\'s margin: what scrolls is as wide as the window makes it, so the columns end where the picture does', () => {
+    const boxes = [...app.matchAll(/^( *)scroll ([^\n]*testId="list"[^\n]*)\n(?: *\/\/[^\n]*\n)* *([^\n]*)/gm)].map((m) => ({ box: m[2]!, child: m[3]! }));
+    const side = boxes.filter(({ box }) => box.includes('scrollTop=railAt')), pan = boxes.filter((b) => !side.includes(b));
+    expect([side.length, pan.length]).toEqual([1, 3]);
+    for (const { box, child } of pan) {
+      expect(child).toBe('view width=listW');
+      expect(box).toMatch(/padding=(`0 0 64px |"0 0 48px 16px")/);
+    }
+    expect(app).toContain('derive pageW = max(0, geo.width - (wide ? 2 * geo.pad : 32))\n  derive listW = pageW - (wide and trayW > 0 ? trayW + 18 : 0)');
+    // The running rows scroll too, once they are all shown: their box takes the margin in, and they keep the list's width.
+    const lanes = [...app.matchAll(/LiveLane\([^\n]*wide=(true|false)[^\n]* w=(\w+), edge=([\w.]+),/g)].map((m) => m.slice(1));
+    expect(lanes).toEqual([['true', 'pageW', 'geo.pad'], ['false', 'pageW', '16']]);
+    const live = read('live.contract');
+    expect(block(live, 'LiveLane')).toMatch(/scroll [^\n]*margin=`0 \$\{0 - edge\}px 10px 0`[^\n]*testId="running-rows"/);
+    expect(block(live, 'LaneRow')).toMatch(/link href=href [^\n]*\bwidth=w\b/);
+    expect(read('modules/web/index.js')).not.toContain('scrollbar-gutter');
+  });
+
+  test('on a very wide window the side list takes what a conversation leaves, and never from the page a conversation reads best at', () => {
+    // Beside the side list: its rule, the turns, the slab's margins; 920 px is the slab's widest.
+    const beside = 28 + 28 + 1 + 131 + 28;
+    expect(block(read('reader.contract'), 'Reader')).toContain('max-width=(wide ? 920 : "none")');
+    for (let w = 900; w <= 3000; w += 20) {
+      expect([w, railWidth(w + 20) >= railWidth(w)]).toEqual([w, true]);
+      if (railWidth(w) > RAIL_MAX) expect([w, w - railWidth(w) - beside >= 920]).toEqual([w, true]);
+    }
+    expect([railWidth(1024), railWidth(1440), railWidth(1600), railWidth(1920)]).toEqual([246, RAIL_MAX, RAIL_MAX, RAIL_WIDE]);
   });
 
   test('the list\'s head is a caption: of all it says only its keys are boxed, and none of its words is in their stamp', () => {

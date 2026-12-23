@@ -176,15 +176,22 @@ const untag = (text: string) => text
   .replace(/<\/?(?:command-name|command-message|command-args|local-command-stdout|local-command-stderr|bash-input|bash-stdout|bash-stderr|system-reminder)>/g, ' ')
   .replace(/\s+/g, ' ');
 
+/** A line's worth of a text, cut between two words where it goes on, and saying so. */
+function lineOf(text: string, most: number): string {
+  if (text.length <= most) return text;
+  const cut = text.slice(0, most), word = cut.lastIndexOf(' ');
+  return `${(word > most / 2 ? cut.slice(0, word) : cut).trimEnd()}…`;
+}
+
 /** The server marks a hit as >>>word<<<; keep a line's worth either side of the first. */
 export function toQuote(id: string, excerpt: string): Quote {
   const marked = excerpt.replaceAll('>>>', OPEN).replaceAll('<<<', CLOSE);
   const flat = plainPassage(marked).replace(/\s+/g, ' ').trim();
   const open = flat.indexOf(OPEN), close = flat.indexOf(CLOSE, open);
   const unmark = (text: string) => text.replaceAll(OPEN, '').replaceAll(CLOSE, '');
-  if (open < 0 || close < 0) return { id, before: cleanOpening(unmark(flat)).slice(0, 160), hit: '', after: '' };
+  if (open < 0 || close < 0) return { id, before: lineOf(cleanOpening(unmark(flat)), 160), hit: '', after: '' };
   const before = untag(unmark(flat.slice(0, open))), after = untag(unmark(flat.slice(close + 1)));
-  return { id, before: before.length > 18 ? `…${before.slice(-18)}` : before, hit: flat.slice(open + 1, close), after: after.slice(0, 140) };
+  return { id, before: before.length > 18 ? `…${before.slice(-18)}` : before, hit: flat.slice(open + 1, close), after: lineOf(after, 140) };
 }
 
 
