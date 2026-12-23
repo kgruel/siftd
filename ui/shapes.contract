@@ -319,6 +319,8 @@ shape Sieve
   aside: number
   asideAll: number
   asideKinds: string
+  // How many people the archive is of: 0 where nobody is recorded, as on a machine of one's own.
+  people: number
   // How many of the kept are sub-agents.
   subagents: number
   tallyTokens: string

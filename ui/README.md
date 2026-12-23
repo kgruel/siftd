@@ -70,8 +70,8 @@ tall, with every part on one floor line. Under it lie what runs now and the list
   the columns; the keys that arrange the picture stand over the picture. Its rows grow as the count falls. A
   conversation and the sub-agents it sent out fold into one row (a **swarm**, `◆22`; where the filters keep none of
   the agents the row still says how many it sent, with nothing to unfold). So does a
-  **batch** (`×24`), conversations a program launched one after another: same harness, same
-  project, same first 60 characters, three or more, each begun within 30 minutes of the one
+  **batch** (`×24`), conversations a program launched one after another: same person, same
+  harness, same project, same first 60 characters, three or more, each begun within 30 minutes of the one
   before, none with a parent or sub-agents. Whether they are one batch is settled over the whole
   archive; what folds is the kept of it, three or more (`×3/34`). A swarm's kept sub-agents stand in
   the order the list's head states, as the rows do; a batch's in the order they were launched.
@@ -208,7 +208,8 @@ column of turns the `core`, the three lists the `papers`, and an area a `claim`.
 | `sqlite migration` | say every word, in any of its forms, in one prompt or reply (not in what a tool printed). A word you have not finished (`migr`) and one with a star (`sqlite*`) match what begins with them; quote a phrase to match it exactly |
 | `~migration plan` | are near that meaning. All that follows the `~` is the meaning, so it is written last; a filter after it is part of it too, and the plate says so. It is asked for once, when you press Return, and keeps the server's order |
 | `in:siftd` `ws:siftd` | are in that project, as siftd names it; a folder or a worktree in it answers to its own name too (`in:my-branch`), and to its git remote's (`in:kgruel/siftd`) |
-| `in:=siftd` `model:=claude-opus-5` `#=review` | have exactly that name, capitals and all, and no other. It goes for every name here (`in:`, `via:`, `by:`, `model:`, `tag:`, `tool:`, `failed:`, `shell:`, `branch:`, `agent:`), and is what a press writes. A name with a space takes quotes: `model:="Gemini 4 Neon"` |
+| `in:=siftd` `model:=claude-opus-5` `#=review` | have exactly that name, capitals and all, and no other. It goes for every name here (`in:`, `who:`, `via:`, `by:`, `model:`, `tag:`, `tool:`, `failed:`, `shell:`, `branch:`, `agent:`), and is what a press writes. A name with a space takes quotes: `model:="Gemini 4 Neon"` |
+| `who:ada` | are that person's, on a server that several people push to: part of the name their sign-in gives. Where nobody is recorded, as on a machine of your own, it keeps none |
 | `via:codex` `by:anthropic` `model:fable` | ran in that harness, used that lab's model, used that model |
 | `tag:review` `#review` | have that tag |
 | `tool:edit` | called a tool whose name contains that |
@@ -339,7 +340,7 @@ the **data module**; it has no page, no clock and no layout.
 | `app.ts` | Wiring only: the sources, the grants, and the surfaces handed to `lib/field`, `lib/atlas` and `lib/plates`. |
 | `lib/corpus.ts` | Holds every conversation and answers each sift from memory. The list is asked for as columns (`/api/v1/conversations?shape=columns&n=0`), and again when the page is come back to and every 20 s in view: siftd answers 304 while nothing was written. An answer is an *edition*: one is shown, whole; a newer one waits until the view takes it (`pourNews`, `takeEdition`). Every request goes through `send`, the one place a bearer is put on and a 401 is mended; a refusal is a `Refusal` (its `reason` is `signin` for a 401). |
 | `lib/columns.ts` | What a conversation is here (`Conversation`), read from a row (`toConversation`) or from the columns (`decodeColumns`); what it is called (`calledOf`); and how many projects some are of (`projectsAmong`). The encoder is the server's, `src/siftd/index/columns.py`; `tools/columns.ts` runs that file for the stand-ins and the tests, so there is one. |
-| `lib/folders.ts` | What a folder goes by besides its project's name, for `in:` to find it: its own name, those between it and the project, its git remote (`folderOf`). Project and remote come with the list, one of each a folder. |
+| `lib/folders.ts` | What a folder goes by besides its project's name, for `in:` to find it: its own name, those between it and the project, its git remote (`folderOf`). Project and remote come with the list, one of each for a folder and whose it is: two people may have one path, and two projects there. |
 | `lib/auth.ts` | Sign-in as the data module sees it: the bearer for a same-origin `/api/v1/` path and nothing else (`bearerFor`), one refresh after a 401 (`mend`), and the `signin`, `enter` and `leave` sources. The flow is siftd's `/static/oidc.js`, loaded by `app.json`'s head; this reads only its page global, `siftdAuth`. |
 | `lib/filter.ts` | The grammar of "What you can write": one token as a filter (`parseFilter`), what is typed as the tokens it says (`splitDraft`), the filter that asks for one name (`exactly`), and what is set aside (`ASIDE`, `ASIDE_TAGS`, `asksAside`). |
 | `lib/table.ts` | The geometry: the only place a length is decided, so the columns and the dots land on the same numbers. Also where every dot rests: the mounds (`placeMounds`, `pour`), the dense horizon and its jewels (`horizonOf`), the `bays` (`pileBays`). |
@@ -1154,7 +1155,7 @@ puts it back.
 
 | To | Post |
 |---|---|
-| have a big pan | `/__fixture {"n": 1201}`, then reload; `"run": K` adds a batch of K, `"aside": K` K that are set aside |
+| have a big pan | `/__fixture {"n": 1201}`, then reload; `"run": K` adds a batch of K, `"aside": K` K that are set aside, `"people": true` makes them two people's |
 | hold an answer back, refuse it, or answer as an older siftd | `/__fault {"list": …, "search": …}` with `"hold"`, `"fail"`, or (the list) `"rows"` or `"barred"`, a 403; `{"file": "fail"}` refuses the export; `""` answers |
 | have a long conversation | `/__long {"on": true}`: 01A is 30 turns |
 | have no embeddings | `/__index {"on": false}` |
