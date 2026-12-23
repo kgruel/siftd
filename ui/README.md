@@ -1217,11 +1217,14 @@ builds another artefact (`target/web-dist`), whose size does not compare.
   file's chip does not say `no record of it`.
 - **Under a file filter a running session is judged by what siftd has ingested of it**, and a word
   is looked for in the archive's cut of it (the `lane` also looks at its title and last words).
+- **The first search after a start is slow on a large index.** With none of its 7.9 GB (20,440
+  conversations) in the disk's cache, a word took 1.2 to 1.7 s, against 30 to 45 ms after; the page
+  says it is searching.
 
 **What things are called**
 
-- **1,120 of the 16,213 real conversations in view have no title** and go by their project: a
-  harness's own words, or none, open them.
+- **105 of the 16,213 real conversations in view have no title** and go by their project: nothing
+  in their logs says what they were.
 - **A typed `in:siftd` keeps more than the column called `siftd` counts**, where another name or
   path has that in it. `in:=siftd` is the column's.
 - **A continued session's summary reads as the person's words**, because Claude Code writes it
