@@ -61,12 +61,15 @@ tall, with every part on one floor line. Under it lie what runs now and the list
   and its colour its lab; a diamond is a sub-agent, a hollow one is unpriced, a notch in the rim
   is a failure. `WHEN` puts them on a true clock; past 1,200 kept it is a horizon stacked by lab,
   with the 60 to 120 costliest floating over it. `PLATE` puts the start across and the cost up.
-  `WHERE`, `VIA` and `BY` stand them in a column a project, a harness, a lab. Point at it for a
+  `WHERE`, `VIA` and `BY` stand them in a column a project, a harness, a lab; a name longer than its
+  column is cut so that no two read the same (`…docs`, `cutApart`, `lib/table.ts`), and `+new` is what
+  is held back and would stand in columns of its own. Point at it for a
   magnifier and a card; drag across it to write a span of days or minutes (`on:A..B`); press a
   dot to open it.
 - **The list** is the interface; the picture explains it. Its head says how it is ordered and names
   the columns; the keys that arrange the picture stand over the picture. Its rows grow as the count falls. A
-  conversation and the sub-agents it sent out fold into one row (a **swarm**, `◆22`). So does a
+  conversation and the sub-agents it sent out fold into one row (a **swarm**, `◆22`; where the filters keep none of
+  the agents the row still says how many it sent, with nothing to unfold). So does a
   **batch** (`×24`), conversations a program launched one after another: same harness, same
   project, same first 60 characters, three or more, each begun within 30 minutes of the one
   before, none with a parent or sub-agents. Whether they are one batch is settled over the whole
@@ -293,6 +296,7 @@ where the conversation opened (`/c/<id>?m=…&t=19`).
 | | Right, Left | unfold and fold a swarm or a batch; Left on a row inside one goes to the row it folds under |
 | A conversation | `j`, `k` | the next turn, the one before |
 | | Up, Down | the neighbouring kept conversation |
+| | End, Home | the end of the conversation, its start |
 | | `n`, `N` | the next match, the one before |
 | | `r`, `c` | copy `RESUME`, copy `REF` |
 | | `x` | the X-Ray; with it on, `[` and `]` step to the event before and the next |
@@ -658,7 +662,8 @@ conversations.
   is put away (`paper`, `reader.contract`). `FILES` has what was changed before what was only read.
 - **The `SWARM` `paper`'s head sums the agents alone**, without the session that sent them, and counts
   those with no price. Its rows are laid sixty at a time as they are scrolled to: a swarm of 230
-  opened at once is 5,000 nodes more.
+  opened at once is 5,000 nodes more. Its drawing counts every group sent: where they left close
+  together their combs are spread and lead back to their turns (`combOf`, `lib/lineage.ts`).
 - **The axis is turns, not time**, so a night away is drawn as a break: where the next turn
   began 45 minutes or more after the last ended (`AWAY_MS`), with a name, `AWAY 3H`, that `[`
   and `]` step to. Time at work is the union of the turns' spans, so turns that overlap count
@@ -1007,6 +1012,8 @@ crossing, and on it five flat slabs, one a question, so nothing of the ground li
   kept is in the bar and how many are set aside is in the ribbon, so neither is said again; the
   card, which stands alone, says the first.
 - An unknown cost has an unknown part of the whole: both are `–`.
+- The bars of failures share one scale. A rate past its end is drawn broken near the end, and the
+  sentence over the bars says what that means: a scale that held `100%` would leave the rest stubs.
 - A figure stands `CROP` (14 px) inside its canvas, and the margin carries corner brackets; the
   token bars have a drafted scale too.
 - The kinds of token are an architect's section: poché (uncached), a grey poché (output),
