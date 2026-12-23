@@ -289,7 +289,7 @@ def test_all_sieve_routes_health_static_ui_and_security_headers(
         assert "'wasm-unsafe-eval'" in r.headers["content-security-policy"]
         assert r.headers["x-content-type-options"] == "nosniff"
         assert r.headers["x-frame-options"] == "DENY"
-        assert r.headers["referrer-policy"] == "no-referrer"
+        assert r.headers["referrer-policy"] == "same-origin"
 
         # /auth/config (disabled) & /static/oidc.js
         assert client.get("/auth/config").json() == {"enabled": False}
@@ -1230,6 +1230,11 @@ def test_a_page_of_another_site_changes_nothing_on_a_server_without_sign_in(tmp_
                 sent = client.request(how, re.sub(r"\{.*?\}", "s_1", path), headers=said, content=b'{"agents":true}')
                 assert sent.status_code == 403 and "another site" in sent.json()["detail"], (how, path, said)
         assert hub.held("laptop") == before and pushes.count == told
+
+        # Over plain http only Origin tells siftd's own page from those, and a page that may send no referrer sends null
+        assert client.get("/api/v1/health").headers["referrer-policy"] == "same-origin"
+        own = {"Origin": str(client.base_url).rstrip("/")}
+        assert client.post("/api/v1/tag", headers=own, content=b"{}").status_code == 400
 
 
 def _chunks(store: Store) -> Iterator[tuple[str, bytes]]:

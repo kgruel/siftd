@@ -213,7 +213,7 @@ def test_gate2_booted_serve_ui_and_check_wire(tmp_path: Path) -> None:
         assert b"<html" in body.lower()
         assert hdrs.get("x-content-type-options") == "nosniff"
         assert hdrs.get("x-frame-options") == "DENY"
-        assert hdrs.get("referrer-policy") == "no-referrer"
+        assert hdrs.get("referrer-policy") == "same-origin"
         assert "'wasm-unsafe-eval'" in hdrs.get("content-security-policy", "")
 
         st_spa, _, body_spa = _http_get(f"{base}/c/{alice_sid}")

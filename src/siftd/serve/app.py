@@ -133,7 +133,8 @@ class _SecurityHeadersMiddleware(ASGIMiddleware):
                 headers.setdefault("Content-Security-Policy", self.csp)
                 headers.setdefault("X-Content-Type-Options", "nosniff")
                 headers.setdefault("X-Frame-Options", "DENY")
-                headers.setdefault("Referrer-Policy", "no-referrer")
+                # Not "no-referrer": under that Firefox sends "Origin: null" from siftd's own page, as from a stranger's
+                headers.setdefault("Referrer-Policy", "same-origin")
             await send(message)
 
         await next_app(scope, receive, send_with_headers)
