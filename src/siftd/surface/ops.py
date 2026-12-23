@@ -46,6 +46,7 @@ from siftd.index import rebuild as idx_rebuild
 from siftd.index import tagmut as idx_tagmut
 from siftd.index import update as idx_update
 from siftd.index._rules import ASIDE_TAGS
+from siftd.index.fingerprints import UnreadableAccount, reading
 from siftd.surface.render import render_markdown
 
 _VAULT_DEVICE_BAD_RE = re.compile(r"[^a-z0-9-]+")
@@ -146,18 +147,27 @@ def _cap_summary(vault: Vault, results: list[capture_vault.CaptureResult]) -> di
     }
 
 
-def _spread_erasures(ctx: CallContext) -> Iterator[Remainder]:
+def _spread_erasures(ctx: CallContext, left_out: dict[str, str]) -> Iterator[Remainder]:
     """Let what was erased in one copy of a log be erased in the others: in this machine's vault, and on a server in
-    each account's, by itself. Says which copies it could not be sure of, and which folders are no account's."""
-    vaults, unknown = {"": ctx.vault_dir}, []
+    each account's, by itself. Says which copies it could not be sure of, and which folders are no account's. An
+    account it cannot do that for is put with those ``left_out``: its copies may hold what was erased."""
+    vaults: dict[str | None, Path] = {None: ctx.vault_dir}
+    unknown: list[Path] = []
     if ctx.accounts_dir is not None:
         accounts, unknown = siftd_paths.list_accounts(ctx.accounts_dir)
-        vaults |= {f"{account}: ": siftd_paths.account_dirs(ctx.accounts_dir, account)[0] for account in accounts}
-    for whose, vault_dir in vaults.items():
-        if (vault_dir / "vault.json").is_file():
-            for at in capture_vault.spread_erasures(Vault(vault_dir, _vault_device(ctx.device))).held_by:
-                note = f"{whose}{at} may still hold text that was erased in another copy"
-                yield Remainder(kind="erasure-unsure", note=note)
+        vaults |= {account: siftd_paths.account_dirs(ctx.accounts_dir, account)[0] for account in accounts}
+    for account, vault_dir in vaults.items():
+        if not (vault_dir / "vault.json").is_file():
+            continue
+        try:
+            with reading(account, vault_dir):
+                unsure = capture_vault.spread_erasures(Vault(vault_dir, _vault_device(ctx.device))).held_by
+        except UnreadableAccount as exc:
+            left_out[exc.account] = exc.why
+            continue
+        for at in unsure:
+            note = f"{f'{account}: ' if account else ''}{at} may still hold text that was erased in another copy"
+            yield Remainder(kind="erasure-unsure", note=note)
     for folder in unknown:
         yield Remainder(kind="not-an-account", note=f"{folder} is not named as an account's folder is, and is not read")
 
@@ -165,7 +175,8 @@ def _spread_erasures(ctx: CallContext) -> Iterator[Remainder]:
 def _run_rebuild(
     ctx: CallContext, *, atlas: bool, include_legacy: bool, incremental: bool = False
 ) -> tuple[dict[str, Any], tuple[Remainder, ...]]:
-    remainders = tuple(_spread_erasures(ctx))
+    left_out: dict[str, str] = {}
+    remainders = tuple(_spread_erasures(ctx, left_out))
     embedder: Embedder | None = None
     try:
         embedder = resolve_embedder(ctx.config_path, allow_download=True)
@@ -184,6 +195,7 @@ def _run_rebuild(
             embedder=embedder,
             accounts_dir=ctx.accounts_dir,
             device=ctx.device,
+            leave_out=left_out,
             build_atlas=atlas,
         )
     else:
@@ -197,8 +209,13 @@ def _run_rebuild(
             embedder=embedder,
             accounts_dir=ctx.accounts_dir,
             device=ctx.device,
+            leave_out=left_out,
             build_atlas=atlas,
         )
+    remainders += tuple(
+        Remainder(kind="account-unreadable", note=f"nothing of {account} is in the index: {why}")
+        for account, why in sorted(res.accounts_left_out.items())
+    )
     if res.old_vectors_note is not None:
         remainders = (*remainders, Remainder(kind="old-vectors", note=res.old_vectors_note))
     return (

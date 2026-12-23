@@ -5,21 +5,27 @@ that and every account's. Each account is read, judged and written by itself (:c
 copies of a session wins, what an erasure reaches, which tag event is last, what a folder's project is called and who
 a session's parent is are asked among that account's files and rows alone. Two accounts meet in the search tables, the
 vectors and the atlas, and nowhere else.
+
+An account that cannot be read whole is left out whole, also what ``siftd.db`` holds of it: half of one would look like
+all there is. Everybody else's rows are as if its folder were not there, and :class:`RebuildResult` says which were left
+out and why. The files alone decide it, so the index stays a function of them, and the account is back at the first
+ingest after its folder is mended. This machine's own store has nobody beside it to spare, and raises.
 """
 
 from __future__ import annotations
 
 import contextlib
+import functools
 import hashlib
 import itertools
 import json
 import os
 import sqlite3
 import threading
-from collections.abc import Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, NamedTuple
+from typing import TYPE_CHECKING, Any, NamedTuple, cast
 
 import numpy as np
 from ftsvec import Chunk, Embedder, Unit, VectorStore
@@ -51,10 +57,13 @@ from siftd.index.changes import (
     source_key,
 )
 from siftd.index.fingerprints import (
+    UnreadableAccount,
     collect_side_sources,
     compute_build_stamp,
     compute_source_fingerprint,
     decode_vault_source,
+    reading,
+    scan_account,
     vault_device_name,
 )
 from siftd.index.folds import FoldedSession, fold_conversation
@@ -128,6 +137,29 @@ class RebuildResult:
     vectors_taken_over: int = 0  # from the old release's embeddings.db
     vectors_embedded: int = 0
     old_vectors_note: str | None = None  # why embeddings.db gave none, or not all it holds
+    #: The accounts that could not be read whole, each with one line of why. Nothing of theirs is in the index.
+    accounts_left_out: Mapping[str, str] = field(default_factory=dict)
+
+
+def without_unreadable_accounts[Make: Callable[..., RebuildResult]](make: Make) -> Make:
+    """Have ``make``, which takes a ``leave_out``, begin again without an account that turns out unreadable on the way.
+
+    Most damage shows when the accounts are looked over, before anything is made. The rest, in what a log says or in a
+    file that changed meanwhile, is rare, and beginning again leaves nothing behind of what was read of the account.
+    """
+
+    @functools.wraps(make)
+    def whole(*, leave_out: Mapping[str, str] | None = None, **inputs: Any) -> RebuildResult:
+        left_out = dict(leave_out or {})
+        while True:
+            try:
+                return make(**inputs, leave_out=left_out)
+            except UnreadableAccount as exc:
+                if exc.account in left_out:
+                    raise
+                left_out[exc.account] = exc.why
+
+    return cast("Make", whole)
 
 
 def insert_many(
@@ -215,7 +247,8 @@ def tag_events(
     """Everything said about ``account``'s conversations: what ``siftd.db`` holds, and the logs in its folder."""
     if annotations_dir is None:
         return list(legacy_tags)
-    return [*legacy_tags, *read_annotations(annotations_dir, account=account, server=server)]
+    with reading(account, annotations_dir):
+        return [*legacy_tags, *read_annotations(annotations_dir, account=account, server=server)]
 
 
 def load_session_tag_targets(
@@ -427,7 +460,8 @@ def _read_vault(stage: _StagingIndex, account: AccountBuild, pricing: PricingTab
             key=lambda a: (a.device, a.source, a.generation or 0),
         )
         for addr in addrs:
-            _ingest_source(harness, addr)
+            with reading(account.name, addr):
+                _ingest_source(harness, addr)
             stage.maybe_commit()
         del addrs
 
@@ -805,6 +839,7 @@ def _write_inc_state(conn: sqlite3.Connection, account: AccountBuild) -> None:
     conn.execute("INSERT OR REPLACE INTO index_meta (key, value) VALUES (?, ?)", (inc_state_key(account.name), record))
 
 
+@without_unreadable_accounts
 def rebuild_index(
     *,
     index_path: Path,
@@ -816,6 +851,7 @@ def rebuild_index(
     embedder: Embedder | None = None,
     accounts_dir: Path | None = None,
     device: str | None = None,
+    leave_out: Mapping[str, str] | None = None,
     build_atlas: bool = True,
 ) -> RebuildResult:
     """Rebuild the disposable SQLite index from durable inputs and swap it atomically.
@@ -826,6 +862,7 @@ def rebuild_index(
     When ``accounts_dir`` is there, the index is over the accounts with a folder in it and those ``legacy_db`` says a
     conversation is of; ``vault_dir`` and ``annotations_dir`` are then one store more, without a name. ``device`` is
     this machine's name, which the server's own annotation logs go by (:func:`siftd.annotations.read_annotations`).
+    ``leave_out`` are accounts the caller found unreadable, each with why: they are left out as those found here are.
     """
     pricing_entries = load_pricing_reference()
     pricing = PricingTable(pricing_entries)
@@ -860,18 +897,31 @@ def rebuild_index(
             accounts[name] = AccountBuild(name, store_dirs(name, own=own, accounts_dir=accounts_dir))
         return accounts[name]
 
+    left_out = dict(leave_out or {})
+    named = list_accounts(accounts_dir)[0] if accounts_dir is not None else []
+    for name in named:
+        if name not in left_out:
+            dirs = store_dirs(name, own=own, accounts_dir=accounts_dir)
+            try:
+                tag_events(name, dirs.annotations, (), server=server)
+                scan_account(name, dirs.vault, dirs.annotations)
+            except UnreadableAccount as exc:
+                left_out[name] = exc.why
+
     try:
         stage = _StagingIndex(staged_conn, scratch_path)
 
         # Phase 1: stream every vault, then the legacy sessions, into staging.
         inc_state_valid = True
-        for name in (None, *(list_accounts(accounts_dir)[0] if accounts_dir is not None else ())):
-            inc_state_valid &= _read_vault(stage, account_of(name), pricing)
+        for name in (None, *(name for name in named if name not in left_out)):
+            store = account_of(name)
+            with reading(name, store.dirs.vault):
+                inc_state_valid &= _read_vault(stage, store, pricing)
         if legacy_db is not None:
             for ls in legacy_reader.read_legacy_db(legacy_db):
                 # Whose a conversation is matters only to a server with accounts; one of nobody's is the server's own.
                 whose = sorted({owner for owner in ls.owners if owner}) if accounts_dir is not None else []
-                for name in whose or [None]:
+                for name in (name for name in whose or [None] if name not in left_out):
                     _read_legacy_session(stage, account_of(name), ls, pricing, legacy_db=legacy_db)
                 stage.maybe_commit()
             stage.commit()
@@ -950,4 +1000,5 @@ def rebuild_index(
         vectors_taken_over=taken_over,
         vectors_embedded=embedded_now,
         old_vectors_note=old_vectors_note,
+        accounts_left_out=left_out,
     )

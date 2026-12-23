@@ -1,9 +1,10 @@
 """Incremental locked in-place index updater (phases 0-2) over shared pure rules.
 
 An index over accounts is updated an account at a time (:class:`_AccountUpdate`), all of them in one transaction. An
-account that is new is one whose sources are all new, and one whose folder is gone has lost all of its own: neither
-asks for a rebuild. What does ask for one (a git remote whose folder lost the session that gave it, an old copy that
-may come back) is judged in the account it happens in.
+account that is new is one whose sources are all new. One whose folder is gone, or cannot be read whole
+(:mod:`siftd.index.rebuild`), leaves with every row it has, and is new once it can be read again. None of that asks for
+a rebuild. What does ask for one (a git remote whose folder lost the session that gave it, an old copy that may come
+back, an account that is new here and that ``siftd.db`` knows) is judged in the account it happens in.
 """
 
 from __future__ import annotations
@@ -21,7 +22,7 @@ from ftsvec import Embedder, VectorStore
 from ftsvec import Index as SearchIndex
 from ftsvec.keys import chunk_key
 from harnesslog import Harness
-from rawcask import Address, Generation, Vault
+from rawcask import Address, Generation, Vault, VaultError
 
 from siftd.annotations import AnnotationEvent
 from siftd.config import device_name
@@ -53,7 +54,14 @@ from siftd.index.changes import (
     source_key,
     split_source_key,
 )
-from siftd.index.fingerprints import compute_build_stamp, decode_vault_source, scan_vault_fingerprints
+from siftd.index.fingerprints import (
+    UnreadableAccount,
+    compute_build_stamp,
+    decode_vault_source,
+    reading,
+    scan_account,
+    scan_vault_fingerprints,
+)
 from siftd.index.folds import FoldedSession
 from siftd.index.lineage import (
     LinkRow,
@@ -73,6 +81,7 @@ from siftd.index.rebuild import (
     name_projects,
     store_dirs,
     tag_events,
+    without_unreadable_accounts,
 )
 from siftd.index.stamp import FOLD_VERSION
 from siftd.index.tags import (
@@ -113,8 +122,8 @@ class _AccountUpdate:
     name: str | None
     dirs: StoreDirs
     state: Mapping[str, Any]  # its inc_state; an empty one when it is new
+    new: bool  # the index holds nothing of it, and no record
     has_legacy: bool  # siftd.db holds conversations of it, which only a rebuild reads
-    gone: bool  # it has no folder any more, and siftd.db does not name it: its rows leave, and its record
     server: str
     vault: Vault | None = None
     addrs: dict[str, tuple[Harness, Address, Generation]] = field(default_factory=dict)
@@ -127,13 +136,13 @@ class _AccountUpdate:
         self.derived: Mapping[str, Sequence[str]] = self.state["derived"]
         self.tagged = person_tagged(self.events())
 
-    def scan(self) -> bool:
-        """Take the fingerprints of what its vault holds now; False when it cannot be read whole."""
-        scanned = scan_vault_fingerprints(self.dirs.vault)
-        if scanned is None:
-            return False
-        self.vault, self.addrs, self.fps = scanned
-        return True
+    def scan(self) -> None:
+        """Take the fingerprints of what its vault holds now."""
+        self.vault, self.addrs, self.fps = (
+            scan_vault_fingerprints(self.dirs.vault)
+            if self.name is None
+            else scan_account(self.name, self.dirs.vault, self.dirs.annotations)
+        )
 
     def stands(self) -> bool:
         """Whether every source, and which conversations with nothing in them are tagged, is as the record says."""
@@ -229,6 +238,7 @@ def _fast_noop_result(
     index_path: Path,
     meta: Mapping[str, str],
     accounts: Sequence[_AccountUpdate],
+    left_out: Mapping[str, str],
     *,
     vectors_dir: Path | None,
     embedder: Embedder | None,
@@ -267,6 +277,7 @@ def _fast_noop_result(
         chunks_with_vectors,
         atlas_status,
         not_indexed=_not_indexed(accounts),
+        accounts_left_out=left_out,
     )
 
 
@@ -279,12 +290,13 @@ def _decode_one_source(
     generation: Generation | None = None,
     account: str | None = None,
 ) -> tuple[Literal["live", "erased", "skip"], tuple[str, ...], list[FoldedSession]]:
-    dec = decode_vault_source(vault, harness, addr, pricing, generation=generation, account=account)
-    if dec.status == "skip":
-        return "skip", (), []
-    if dec.status == "erased":
-        return "erased", dec.erased_refs, []
-    folded_list = list(dec.sessions)
+    with reading(account, addr):
+        dec = decode_vault_source(vault, harness, addr, pricing, generation=generation, account=account)
+        if dec.status == "skip":
+            return "skip", (), []
+        if dec.status == "erased":
+            return "erased", dec.erased_refs, []
+        folded_list = list(dec.sessions)
     return "live", tuple(f.canonical_ref for f in folded_list), folded_list
 
 
@@ -388,7 +400,9 @@ def _plan_incremental_vault(account: _AccountUpdate, pricing: PricingTable) -> _
         else:
             to_upsert.append(winners[cref])
 
-    if account.has_legacy and (prev_erased_cleared or any(cref not in expansion.erased_refs for cref in to_delete)):
+    if account.has_legacy and (
+        account.new or prev_erased_cleared or any(cref not in expansion.erased_refs for cref in to_delete)
+    ):
         return None
     if any((was := unsaid.get(f.canonical_ref)) and was.legacy and not was.kept for _, f in to_upsert):
         return None  # It comes back with the aliases siftd.db has for it.
@@ -832,10 +846,22 @@ def _apply_account(conn: sqlite3.Connection, search_idx: SearchIndex, account: _
     return bool(deletes or upserts)
 
 
+def _take_out(conn: sqlite3.Connection, search_idx: SearchIndex, account: str) -> bool:
+    """Take every row of ``account`` out, all but its record; whether it had a session."""
+    sids = [str(sid) for (sid,) in conn.execute("SELECT id FROM sessions WHERE owner = ?", (account,))]
+    for sid in sids:
+        search_idx.delete(sid)
+    conn.execute("DELETE FROM sessions WHERE owner = ?", (account,))
+    conn.execute("DELETE FROM workspaces WHERE owner = ?", (account,))
+    return bool(sids)
+
+
 def _apply_phase2_incremental(
     conn: sqlite3.Connection,
     *,
     accounts: Sequence[_AccountUpdate],
+    leaving: Sequence[str],
+    left_out: Mapping[str, str],
     raw_states: Mapping[str, str],
     index_path: Path,
     vectors_dir: Path | None,
@@ -846,14 +872,17 @@ def _apply_phase2_incremental(
 ) -> RebuildResult | None:
     search_idx = SearchIndex(conn)
     sessions_changed = False
+    for name in leaving:
+        sessions_changed |= _take_out(conn, search_idx, name)
     for account in accounts:
-        changed = _apply_account(conn, search_idx, account)
+        with reading(account.name, account.dirs.vault):  # what a log says may be nothing a table can hold
+            changed = _apply_account(conn, search_idx, account)
         if changed is None:
             return None
         sessions_changed |= changed
     annotations_applied = _reconcile_all_session_tags(conn, accounts)
 
-    records = {inc_state_key(account.name): account.record for account in accounts if not account.gone}
+    records = {inc_state_key(account.name): account.record for account in accounts}
     conn.executemany("DELETE FROM index_meta WHERE key = ?", [(key,) for key in raw_states.keys() - records.keys()])
     prior_atlas = (
         load_prior_atlas(conn)
@@ -885,6 +914,7 @@ def _apply_phase2_incremental(
         atlas_status,
         not_indexed=_not_indexed(accounts),
         vectors_embedded=embedded_now,
+        accounts_left_out=left_out,
     )
 
 
@@ -892,6 +922,8 @@ def _commit_phase2_under_lock(
     *,
     index_path: Path,
     accounts: Sequence[_AccountUpdate],
+    leaving: Sequence[str],
+    left_out: Mapping[str, str],
     raw_states: Mapping[str, str],
     vectors_dir: Path | None,
     embedder: Embedder | None,
@@ -932,6 +964,8 @@ def _commit_phase2_under_lock(
             result = _apply_phase2_incremental(
                 conn,
                 accounts=accounts,
+                leaving=leaving,
+                left_out=left_out,
                 raw_states=raw_states,
                 index_path=index_path,
                 vectors_dir=vectors_dir,
@@ -959,13 +993,15 @@ def _commit_phase2_under_lock(
 
 def _open_accounts(
     states: Mapping[str | None, Mapping[str, Any]],
+    left_out: dict[str, str],
     *,
     own: StoreDirs,
     accounts_dir: Path | None,
     legacy_db: Path | None,
     server: str,
 ) -> list[_AccountUpdate]:
-    """The accounts an update is about: this machine's own store, those with a folder, and those with a record."""
+    """This machine's own store, the accounts with a folder, and those only ``siftd.db`` names, each looked over. One
+    that cannot be read is put with those ``left_out``."""
     folders = set(list_accounts(accounts_dir)[0]) if accounts_dir is not None else set()
     if legacy_db is None or not legacy_db.is_file():
         in_legacy: frozenset[str | None] = frozenset()
@@ -973,20 +1009,27 @@ def _open_accounts(
         in_legacy = frozenset({None})
     else:
         in_legacy = legacy_reader.read_legacy_accounts(legacy_db)
-    named = sorted(folders | {name for name in states if name is not None})
-    return [
-        _AccountUpdate(
-            name=name,
-            dirs=store_dirs(name, own=own, accounts_dir=accounts_dir),
-            state=states.get(name) or no_inc_state(),
-            has_legacy=name in in_legacy,
-            gone=name is not None and name not in folders and name not in in_legacy,
-            server=server,
-        )
-        for name in (None, *named)
-    ]
+    named = sorted(name for name in folders | in_legacy if name is not None and name not in left_out)
+    accounts: list[_AccountUpdate] = []
+    for name in (None, *named):
+        try:
+            account = _AccountUpdate(
+                name=name,
+                dirs=store_dirs(name, own=own, accounts_dir=accounts_dir),
+                state=states.get(name) or no_inc_state(),
+                new=name not in states,
+                has_legacy=name in in_legacy,
+                server=server,
+            )
+            account.scan()
+        except UnreadableAccount as exc:
+            left_out[exc.account] = exc.why
+        else:
+            accounts.append(account)
+    return accounts
 
 
+@without_unreadable_accounts
 def update_index(
     *,
     index_path: Path,
@@ -998,6 +1041,7 @@ def update_index(
     embedder: Embedder | None = None,
     accounts_dir: Path | None = None,
     device: str | None = None,
+    leave_out: Mapping[str, str] | None = None,
     build_atlas: bool = True,
 ) -> RebuildResult:
     """Incrementally update ``index_path`` in place, falling back to full rebuild on global invalidation.
@@ -1016,9 +1060,11 @@ def update_index(
             embedder=embedder,
             accounts_dir=accounts_dir,
             device=device,
+            leave_out=left_out,
             build_atlas=build_atlas,
         )
 
+    left_out = dict(leave_out or {})
     if accounts_dir is not None and not accounts_dir.is_dir():
         accounts_dir = None
     pricing_entries = load_pricing_reference()
@@ -1062,23 +1108,26 @@ def update_index(
 
     # Phase 1 (no lock, no SQL on the index): scan every vault's fingerprints, check fast no-op, decode changed
     # sources, pre-embed.
-    accounts = _open_accounts(
-        states,
-        own=StoreDirs(vault_dir, annotations_dir),
-        accounts_dir=accounts_dir,
-        legacy_db=legacy_db,
-        server=device if device is not None else device_name(),
-    )
-    if not all([account.scan() for account in accounts]):
-        return _fallback()
+    try:
+        accounts = _open_accounts(
+            states,
+            left_out,
+            own=StoreDirs(vault_dir, annotations_dir),
+            accounts_dir=accounts_dir,
+            legacy_db=legacy_db,
+            server=device if device is not None else device_name(),
+        )
+    except VaultError:
+        return _fallback()  # this machine's own vault: a rebuild says what is wrong with it
+    leaving = sorted(name for name in states.keys() - {account.name for account in accounts} if name is not None)
     db_id = hashlib.sha256(str(index_path.resolve()).encode("utf-8")).hexdigest()
     if (
         meta0.get("db_id") == db_id
-        and {account.name for account in accounts if not account.gone} == states.keys()
-        and all(account.stands() for account in accounts)
+        and not leaving
+        and all(account.stands() and not account.new for account in accounts)
     ):
         noop = _fast_noop_result(
-            index_path, meta0, accounts, vectors_dir=vectors_dir, embedder=embedder, build_atlas=build_atlas
+            index_path, meta0, accounts, left_out, vectors_dir=vectors_dir, embedder=embedder, build_atlas=build_atlas
         )
         if noop is not None:
             return noop
@@ -1098,6 +1147,8 @@ def update_index(
     result = _commit_phase2_under_lock(
         index_path=index_path,
         accounts=accounts,
+        leaving=leaving,
+        left_out=left_out,
         raw_states=raw_inc_states(meta0),
         vectors_dir=vectors_dir,
         embedder=embedder,

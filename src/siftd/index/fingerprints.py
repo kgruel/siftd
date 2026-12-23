@@ -1,8 +1,10 @@
-"""Shell helpers for build stamps, vault fingerprinting, and lazy vault source decoding."""
+"""Shell helpers for build stamps, vault fingerprints, lazy vault source decoding, and accounts that cannot be read."""
 
 from __future__ import annotations
 
 import contextlib
+import errno
+import os
 import re
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
@@ -11,10 +13,11 @@ from typing import TYPE_CHECKING, Any, Literal
 
 import harnesslog
 from ftsvec import Embedder, VectorStore
-from harnesslog import Harness
+from harnesslog import DecodeError, Harness
 from harnesslog.decoders import HARNESSES
 from rawcask import Address, Generation, Vault, VaultError
 
+from siftd.annotations import AnnotationLogError
 from siftd.capture import vault as cap_vault
 from siftd.config import device_name as default_device_name
 from siftd.index import schema as idx_schema
@@ -32,6 +35,60 @@ from siftd.pricing import PriceEntry, PricingTable
 if TYPE_CHECKING:
     from siftd.capture.vault import DecodedEnvelope
     from siftd.legacy.reader import LegacyWatermark
+
+
+#: What the readers of a store raise over a file that is not what was written there. JSON of another shape than its
+#: reader takes for granted (a facts.json that is a list, a log whose ``cwd`` is a number) is an error of its type.
+_DAMAGE = (
+    VaultError,
+    DecodeError,
+    OSError,
+    ValueError,
+    TypeError,
+    AttributeError,
+    LookupError,
+    RecursionError,
+)
+#: When this machine has run out of something, no account is at fault.
+_RAN_OUT = frozenset({errno.EMFILE, errno.ENFILE, errno.ENOMEM, errno.ENOSPC, errno.EDQUOT})
+
+
+class UnreadableAccount(ValueError):
+    """An account whose files cannot be read whole. ``why`` names what is damaged, and says nothing of what is in it."""
+
+    def __init__(self, account: str, why: str) -> None:
+        super().__init__(f"what is kept of {account!r} cannot be read: {why}")
+        self.account, self.why = account, why
+
+
+@contextlib.contextmanager
+def reading(account: str | None, where: object) -> Iterator[None]:
+    """What reading ``account``'s files at ``where`` raises is an :class:`UnreadableAccount`, so that it stops nobody
+    else's. This machine's own store has nobody beside it: what its readers raise stays as it is."""
+    try:
+        yield
+    except UnreadableAccount:
+        raise
+    except _DAMAGE as exc:
+        if account is None or (isinstance(exc, OSError) and exc.errno in _RAN_OUT):
+            raise
+        raise UnreadableAccount(account, _what_is_damaged(exc, where)) from exc
+
+
+def _what_is_damaged(exc: BaseException, where: object) -> str:
+    """One line for a person. The readers' own messages quote what they could not read, so they are not passed on."""
+    if isinstance(exc, AnnotationLogError):
+        return f"{exc.where} is no record of a tag"
+    if isinstance(exc, OSError):
+        return f"{exc.filename or where}: {exc.strerror or type(exc).__name__}"
+    if not isinstance(exc, VaultError):
+        return f"{where} is damaged ({type(exc).__name__})"
+    # rawcask names the manifest or erasure log before it quotes it.
+    named = re.search(rf"{re.escape(str(where))}/.*?\.jsonl", str(exc))
+    return f"{named[0] if named else where} is damaged ({exc.code})"
+
+
+VaultScan = tuple[Vault | None, dict[str, tuple[Harness, Address, Generation]], dict[str, str]]
 
 
 @dataclass(frozen=True, slots=True)
@@ -136,17 +193,31 @@ def compute_source_fingerprint(
     return _fingerprint_from_generations(primary_gen, facts_gen, side_gens)
 
 
-def scan_vault_fingerprints(
-    vault_dir: Path | None,
-) -> tuple[Vault | None, dict[str, tuple[Harness, Address, Generation]], dict[str, str]] | None:
+def _raise_unless_absent(exc: OSError) -> None:
+    if not isinstance(exc, FileNotFoundError):
+        raise exc
+
+
+def scan_account(account: str, vault_dir: Path | None, annotations_dir: Path | None) -> VaultScan:
+    """:func:`scan_vault_fingerprints` of an account's vault. A folder that may not be opened looks to the readers
+    like one that is not there, so each is opened first."""
+    for top in (vault_dir, annotations_dir):
+        if top is None:
+            continue
+        with reading(account, top):
+            for at, folders, _files in os.walk(top, onerror=_raise_unless_absent):
+                if at == str(vault_dir) and "chunks" in folders:
+                    folders.remove("chunks")  # Each is opened by its name, which fails where it may not be.
+    with reading(account, vault_dir):
+        return scan_vault_fingerprints(vault_dir)
+
+
+def scan_vault_fingerprints(vault_dir: Path | None) -> VaultScan:
     """Scan every primary vault source once and return ``(vault, sources_by_key, fingerprints_by_key)``."""
     if vault_dir is None or not (vault_dir / "vault.json").is_file():
         return None, {}, {}
     vault = Vault(vault_dir, vault_device_name())
-    try:
-        scanned_sources = cap_vault.scan_vault_sources(vault, harnesses=HARNESSES)
-    except VaultError:
-        return None
+    scanned_sources = cap_vault.scan_vault_sources(vault, harnesses=HARNESSES)
     current_sources: dict[str, tuple[Harness, Address, Generation]] = {}
     current_fps: dict[str, str] = {}
     for item in scanned_sources:
@@ -171,7 +242,7 @@ def fold_conversations(
         ckey = harnesslog.cache_key(env.bundle)
     use_key = asm.key if len(asm.conversations) == 1 else None
     for conv in asm.conversations:
-        yield fold_conversation(
+        folded = fold_conversation(
             conv,
             harness=harness.name,
             harness_source=harness.info.source,
@@ -186,6 +257,12 @@ def fold_conversations(
             erased_lines=len(env.erased_lines),
             account=account,
         )
+        if account is not None:
+            # No table can hold half a surrogate pair: that fails here, where it is known whose it is.
+            for text in (part.text for part in (*folded.search_units, *folded.search_chunks)):
+                text.encode()
+        yield folded
+        del folded  # before the next is folded, as the caller does
 
 
 def decode_vault_source(

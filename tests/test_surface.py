@@ -14,7 +14,7 @@ import time
 import types
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -28,7 +28,7 @@ from faceplate import call as faceplate_call
 from ftsvec import EmbedderUnavailable
 from harnesslog.decoders import HARNESSES
 from rawcask import Address, Erased, Pass, Reader, Vault, VaultError
-from verify.helpers import ConceptStubEmbedder, seed_topic_vault
+from verify.helpers import SAID, ConceptStubEmbedder, damage_account, seed_topic_vault
 
 from siftd.capture import vault as capture_vault
 from siftd.cli import main as cli_main
@@ -383,6 +383,43 @@ def test_ingest_erases_another_devices_copy_of_an_erased_line(tmp_path: Path) ->
     to_json(faceplate_call(catalog, ingest, {"skip_capture": True, "atlas": False}, source="json", caller=caller))
     assert idx_query.list_conversations(ctx.index_path, search="hello")["conversations"]
     assert not idx_query.list_conversations(ctx.index_path, search="zanzibar")["conversations"]
+
+
+@pytest.mark.parametrize("how", ["erasures", "tag log", "facts", "chunks"])
+def test_an_account_that_cannot_be_read_is_named_and_stops_nobody_else(tmp_path: Path, how: str) -> None:
+    """Whichever step finds it: letting erasures reach every copy, looking the accounts over, or reading a log."""
+    ctx = replace(_ctx(tmp_path), accounts_dir=tmp_path / "accounts", device="hub")
+    assert ctx.accounts_dir is not None
+    for name in ("ada", "bob"):
+        vault = seed_topic_vault(account_dirs(ctx.accounts_dir, name)[0], tmp_path / "logs", device="laptop")
+        seed_topic_vault(vault.root, tmp_path / "logs", device="bench")
+    vault.erase(Address("laptop", "claude_code/cc-db", 1, 2), reason="a copy of it is on the other device")
+    caller = Caller("python", context=ctx)
+
+    def run(name: str) -> tuple[set[str], list[dict[str, Any]]]:
+        catalog, op = _op(name, ctx)
+        asked = {"atlas": False, **({"skip_capture": True} if name == "ingest" else {})}
+        said = to_json(faceplate_call(catalog, op, asked, source="json", caller=caller))
+        rows = idx_query.list_conversations(ctx.index_path)["conversations"]
+        return {row["owner"] for row in rows}, said["remainder"]
+
+    if how == "chunks":
+        aside = (vault.root / "chunks").rename(tmp_path / "aside")
+        mend = lambda: aside.rename(vault.root / "chunks")  # noqa: E731
+    else:
+        mend = damage_account(ctx.accounts_dir, "bob", how)
+    for op in ("ingest", "rebuild", "ingest"):
+        owners, (told,) = run(op)
+        assert (owners, told["kind"]) == ({"ada"}, "account-unreadable")
+        assert "bob" in told["note"] and SAID not in told["note"] and "\n" not in told["note"]
+    mend()
+    assert run("ingest") == ({"ada", "bob"}, [])
+
+    # This machine's own store has nobody beside it to spare.
+    own = seed_topic_vault(ctx.vault_dir, tmp_path / "logs", device="hub")
+    (own.root / "vault.json").write_text(SAID)
+    with pytest.raises(Unavailable):
+        run("ingest")
 
 
 def test_resolve_ansi_and_print_rendered_no_color_discipline(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -671,7 +671,8 @@ def read_legacy_accounts(db_path: Path) -> frozenset[str | None]:
         if "conversation_owners" not in inspected[0]:
             return frozenset({None})
         named = conn.execute(
-            "SELECT DISTINCT o.user_id FROM conversation_owners o JOIN conversations c ON c.id = o.conversation_id"
+            "SELECT DISTINCT o.user_id FROM conversation_owners o JOIN conversations c ON c.id = o.conversation_id "
+            "JOIN harnesses h ON h.id = c.harness_id"  # read_legacy_db passes over those of no harness
         ).fetchall()
         unnamed = conn.execute(
             "SELECT 1 FROM conversations c WHERE NOT EXISTS "

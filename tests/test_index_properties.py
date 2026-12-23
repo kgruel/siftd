@@ -37,12 +37,12 @@ from harnesslog.decoders import claude_code, codex_cli
 from hypothesis import event, given, settings
 from hypothesis import strategies as st
 from rawcask import Address, Vault
-from verify.helpers import DeterministicHashEmbedder
+from verify.helpers import DAMAGES, SAID, DeterministicHashEmbedder, damage_account
 
 from siftd.annotations import append_annotation
 from siftd.capture import HostFacts, capture_source, erase_source, list_primary_sources, spread_erasures
 from siftd.ids import account_folder, session_id, session_ref, workspace_id
-from siftd.index import rebuild_index, resolve_session_id
+from siftd.index import RebuildResult, rebuild_index, resolve_session_id
 from siftd.index.query import (
     AmbiguousPrefixError,
     get_conversation_detail,
@@ -535,27 +535,34 @@ def write_pool(root: Path, pool: Pool) -> None:
 
 def index_pool(root: Path, pool: Pool) -> Path:
     """Index all of it."""
+    return try_pool(root, pool).index_path
+
+
+def try_pool(root: Path, pool: Pool) -> RebuildResult:
+    """Index all of it, and what that says."""
     return _index_stores(root, "whole", own=root, accounts=root / "accounts", old=pool.old)
 
 
 def index_alone(root: Path, pool: Pool, name: str | None) -> Path:
     """Index one account as if it were the only one there is; the server's own store as a machine without accounts."""
     if name is None:
-        return _index_stores(root, "own", own=root, accounts=None, old=[s for s in pool.old if not s.owners])
+        nobodys = [s for s in pool.old if not s.owners]
+        return _index_stores(root, "own", own=root, accounts=None, old=nobodys).index_path
     (alone := root / f"alone-{account_folder(name)}").mkdir()
     if name in pool.holdings:
         (alone / account_folder(name)).symlink_to(root / "accounts" / account_folder(name))
     old = [replace(s, owners=(name,)) for s in pool.old if name in s.owners]
-    return _index_stores(root, alone.name, own=root / "nothing", accounts=alone, old=old)
+    return _index_stores(root, alone.name, own=root / "nothing", accounts=alone, old=old).index_path
 
 
-def _index_stores(root: Path, called: str, *, own: Path, accounts: Path | None, old: Sequence[Session]) -> Path:
+def _index_stores(
+    root: Path, called: str, *, own: Path, accounts: Path | None, old: Sequence[Session]
+) -> RebuildResult:
     # Always the one path: a legacy row names the file it is from.
     (root / "siftd.db").unlink(missing_ok=True)
     _write_legacy(root / "siftd.db", old)
-    index = root / f"{called}.db"
-    rebuild_index(
-        index_path=index,
+    return rebuild_index(
+        index_path=root / f"{called}.db",
         vault_dir=own / "vault",
         annotations_dir=own / "annotations",
         legacy_db=root / "siftd.db",
@@ -563,7 +570,6 @@ def _index_stores(root: Path, called: str, *, own: Path, accounts: Path | None, 
         device=SERVER,
         build_atlas=False,
     )
-    return index
 
 
 @contextlib.contextmanager
@@ -1268,11 +1274,13 @@ def _assert_files_are_their_papers(index: Path, everything: list[str]) -> None:
 
 
 @settings(max_examples=12, deadline=None)
-@given(pool=pools())
-def test_accounts_are_a_disjoint_union(pool: Pool) -> None:
+@given(pool=pools(), damaged=st.dictionaries(st.sampled_from(PEOPLE), st.sampled_from(DAMAGES), min_size=1))
+def test_accounts_are_a_disjoint_union(pool: Pool, damaged: dict[str, str]) -> None:
     """An index over several accounts holds, of each, the rows of an index over that account alone, table by table,
     and no others; and says of each what that one says. The server's own store is an account without a name: what is
-    its own is what a machine that never heard of accounts would have. A name everybody shares finds everybody's."""
+    its own is what a machine that never heard of accounts would have. A name everybody shares finds everybody's.
+    Of an account whose folder cannot be read it holds nothing, whatever an old database has of it, and says so; the
+    others' rows are as they were, and so are its own once the folder is mended."""
     held = {name: {c.session.ref for c in h.captures} for name, h in pool.holdings.items()}
     if len(held["alice"] & held["Bob B"]) > 1:
         event("two people hold the same sessions")
@@ -1313,6 +1321,18 @@ def test_accounts_are_a_disjoint_union(pool: Pool) -> None:
             own = found_by(alone[None], session_id(ref))
             shared = {i for i, row in ((session_id(ref, account=n), n) for n in alone) if i in pool.whose()}
             assert found_by(whole, session_id(ref)) == (own if own[0] else (len(shared), shared)), ref
+
+        mends = [damage_account(root / "accounts", name, how) for name, how in damaged.items()]
+        rest = try_pool(root, pool)
+        assert rest.accounts_left_out.keys() == damaged.keys()
+        assert not any(SAID in why or "\n" in why for why in rest.accounts_left_out.values())
+        left = {name: part for name, part in parts.items() if name not in damaged}
+        assert {name: rows_of(rest.index_path, name) for name in left} == left
+        assert count_rows(rest.index_path) == {t: sum(len(part[t]) for part in left.values()) for t in parts[None]}
+        for mend in mends:
+            mend()
+        assert not (again := try_pool(root, pool)).accounts_left_out
+        assert {name: rows_of(again.index_path, name) for name in parts} == parts
 
 
 @settings(max_examples=12, deadline=None)

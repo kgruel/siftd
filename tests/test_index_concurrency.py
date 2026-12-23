@@ -24,11 +24,12 @@ from harnesslog.decoders import claude_code
 from harnesslog.tree import ContentBlock, Conversation, Prompt, Response, Usage
 from rawcask import Address, Vault
 from test_index_oracle import assert_indexes_equal
-from verify.helpers import DeterministicHashEmbedder
+from verify.helpers import DeterministicHashEmbedder, damage_account
 
 from siftd.annotations import append_annotation, read_annotations
 from siftd.capture import HostFacts, capture_source, erase_source
 from siftd.ids import canonical_sid, session_id, session_ref
+from siftd.index import schema as idx_schema
 from siftd.index.query import (
     IndexBusyError,
     IndexUnavailableError,
@@ -54,6 +55,7 @@ from siftd.index.schema import (
 from siftd.index.tagmut import apply_tag_mutation
 from siftd.index.update import update_index
 from siftd.legacy.reader import LegacySession
+from siftd.paths import account_dirs
 from siftd.surface.ops import translate_error
 
 
@@ -223,6 +225,48 @@ def test_pre_swap_replay_preserves_mid_rebuild_tag(tmp_path: Path) -> None:
     assert res.annotations_applied == 1
     det = get_conversation_detail(idx, sid)
     assert det is not None and "mid-rebuild-tag" in det["conversation"]["tags"]
+
+
+@pytest.mark.parametrize(
+    ("make", "seam"),
+    [
+        (rebuild_index, "siftd.index.schema.finalize_and_swap_index"),
+        (update_index, "siftd.index.schema.index_write_lock"),
+    ],
+)
+def test_an_account_that_breaks_once_it_was_read_is_left_out_whole(
+    tmp_path: Path, make: Callable[..., Any], seam: str
+) -> None:
+    """The tag logs are read a last time under the lock, when everything else of the account is in place."""
+    accounts, idx, oracle = tmp_path / "accounts", tmp_path / "index.db", tmp_path / "oracle.db"
+    vaults = {name: Vault(account_dirs(accounts, name)[0], "laptop") for name in ("ada", "bob")}
+
+    def capture(sid: str) -> None:
+        log = _write_cc_session(tmp_path / f"{sid}.jsonl", sid, "Hold the lease", "2026-04-02T10:00:00Z")
+        for vault in vaults.values():
+            capture_source(vault, claude_code.HARNESS, log, force=True)
+
+    capture("one")
+    rebuild_index(index_path=idx, accounts_dir=accounts, build_atlas=False)
+    capture("two")
+    goes_on = getattr(idx_schema, seam.rpartition(".")[2])
+    mends: list[Callable[[], None]] = []
+
+    def breaking(*args: Any, **kwargs: Any) -> Any:
+        if not mends:
+            mends.append(damage_account(accounts, "bob", "tag log"))
+        return goes_on(*args, **kwargs)
+
+    with patch(seam, side_effect=breaking):
+        made = make(index_path=idx, accounts_dir=accounts, build_atlas=False)
+    assert made.accounts_left_out.keys() == {"bob"}
+    assert {row["owner"] for row in list_conversations(idx)["conversations"]} == {"ada"}
+    rebuild_index(index_path=oracle, accounts_dir=accounts, build_atlas=False)
+    assert_indexes_equal(idx, oracle)
+    mends[0]()
+    for index, again in ((idx, update_index), (oracle, rebuild_index)):
+        again(index_path=index, accounts_dir=accounts, build_atlas=False)
+    assert_indexes_equal(idx, oracle)
 
 
 @pytest.mark.parametrize("remake", [update_index, rebuild_index])

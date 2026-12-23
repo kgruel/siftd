@@ -4,7 +4,7 @@ Drives real durable subsystems (rawcask Vault across multiple devices, per-devic
 annotations logs with normal/equal/skewed timestamps, a real v16 SQLite ``siftd.db``,
 and isolated ``pricing.toml`` overrides) through arbitrary sequences of mutations,
 live tag edits, incremental ``update_index`` calls, and full nuke-and-rebuild steps,
-on a machine of one's own and on a server whose accounts come and go.
+on a machine of one's own and on a server whose accounts come and go, break and are mended.
 Asserts that every synced live index matches a cold ``rebuild_index`` row-for-row
 across all catalog, FTS, and metadata tables as well as the public read API.
 """
@@ -32,6 +32,7 @@ from hypothesis import settings
 from hypothesis import strategies as st
 from hypothesis.stateful import RuleBasedStateMachine, initialize, invariant, precondition, rule
 from rawcask import Address, Vault
+from verify.helpers import DAMAGES, damage_account
 
 from siftd.annotations import append_annotation
 from siftd.capture import HostFacts, capture_source, erase_source
@@ -539,6 +540,7 @@ class NukeIndexMachine(RuleBasedStateMachine):
         self.accounts_dir = self.root / "accounts"  # not there on a machine of one's own
         self.here = _Store(None, self.root / "vault", self.root / "annotations")
         self.stores: dict[str | None, _Store] = {None: self.here}
+        self.broken: dict[str, tuple[_Store, Callable[[], None]]] = {}  # accounts nobody can read, and what mends each
         self.legacy_db: Path | None = None
         self.index_path = self.root / "index.db"
         self.oracle_path = self.root / "oracle.db"
@@ -554,6 +556,8 @@ class NukeIndexMachine(RuleBasedStateMachine):
         self.next_seq = 1
 
     def teardown(self) -> None:
+        for _store, mend in self.broken.values():
+            mend()
         if self._prev_xdg_config is None:
             os.environ.pop("XDG_CONFIG_HOME", None)
         else:
@@ -805,7 +809,7 @@ class NukeIndexMachine(RuleBasedStateMachine):
 
     @rule(whose=st.sampled_from(PEOPLE), remote=st.sampled_from(REMOTES), sync_now=st.sampled_from([True, True, False]))
     def account_appears(self, whose: str, remote: str | None, sync_now: bool) -> None:
-        if whose not in self.stores:
+        if whose not in self.stores and whose not in self.broken:
             self._push_first(whose, remote, sync_now=sync_now)
 
     def _push_first(self, whose: str, remote: str | None, *, sync_now: bool) -> None:
@@ -832,15 +836,36 @@ class NukeIndexMachine(RuleBasedStateMachine):
         self._capture_shared_aider("laptop", 1)
         self._finish_durable_change(sync_now, only_new=a_server_already)
 
-    @precondition(lambda self: len(self.stores) > 1)
+    @precondition(lambda self: len(self.stores) + len(self.broken) > 1)
     @rule(pick=st.integers(0, 30), sync_now=st.sampled_from([True, True, False]))
     def account_vanishes(self, pick: int, sync_now: bool) -> None:
-        gone = [name for name in self.stores if name is not None][pick % (len(self.stores) - 1)]
-        vault, _annotations = account_dirs(self.accounts_dir, str(gone))
+        there = [name for name in (*self.stores, *self.broken) if name is not None]
+        gone = there[pick % len(there)]
+        if gone in self.broken:
+            self.broken.pop(gone)[1]()
+        self.stores.pop(gone, None)
+        vault, _annotations = account_dirs(self.accounts_dir, gone)
         shutil.rmtree(vault.parent)
-        del self.stores[gone]
         self.here = self.stores[None]
         self._finish_durable_change(sync_now)
+
+    @precondition(lambda self: len(self.stores) > 1)
+    @rule(pick=st.integers(0, 30), how=st.sampled_from(DAMAGES), sync_now=st.sampled_from([True, True, False]))
+    def account_breaks(self, pick: int, how: str, sync_now: bool) -> None:
+        """Its rows leave the index that stands, and nobody else's are read again."""
+        name = [name for name in self.stores if name is not None][pick % (len(self.stores) - 1)]
+        self.broken[name] = self.stores.pop(name), damage_account(self.accounts_dir, name, how)
+        self.here = self.stores[None]
+        self._finish_durable_change(sync_now, only_new=True)
+
+    @precondition(lambda self: self.broken)
+    @rule(pick=st.integers(0, 30), sync_now=st.sampled_from([True, True, False]))
+    def account_is_mended(self, pick: int, sync_now: bool) -> None:
+        """It comes back as a new account does: in place, but for what an old database has of it."""
+        name = list(self.broken)[pick % len(self.broken)]
+        self.stores[name], mend = self.broken.pop(name)
+        mend()
+        self._finish_durable_change(sync_now, only_new=self.legacy_db is None)
 
     def _seed_store(self) -> None:
         # 1. Claude Code session in /work/alpha (shadowed in siftd.db when use_legacy=True; carries derived tag).
@@ -963,7 +988,7 @@ class NukeIndexMachine(RuleBasedStateMachine):
             conn.close()
 
     def _ingest(self) -> None:
-        update_index(
+        made = update_index(
             index_path=self.index_path,
             vault_dir=self.stores[None].vault_dir,
             annotations_dir=self.stores[None].ann_dir,
@@ -972,6 +997,7 @@ class NukeIndexMachine(RuleBasedStateMachine):
             legacy_db=self.legacy_db,
             build_atlas=False,
         )
+        assert made.accounts_left_out.keys() == self.broken.keys()
         for ac in (ac for store in self.stores.values() for ac in store.aider_copies):
             if ac.erased_whole:
                 ac.erased_indexed = True
@@ -980,13 +1006,13 @@ class NukeIndexMachine(RuleBasedStateMachine):
         self._oracle_checked = False
 
     def _finish_durable_change(self, sync_now: bool, *, only_new: bool = False) -> None:
-        """``only_new``: what was written is new and nothing went, which never asks for the whole index anew."""
+        """``only_new``: what was written is new, or an account went, which never asks for the whole index anew."""
         in_place = only_new and self.synced and not self._inc_state_dropped and self.index_path.is_file()
         stood = self.index_path.stat().st_ino if in_place else None
         self.synced = False
         if sync_now:
             self._ingest()
-            assert stood in (None, self.index_path.stat().st_ino), "rebuilt in full for what is only new"
+            assert stood in (None, self.index_path.stat().st_ino), "rebuilt in full for what an update can do"
 
     def _tag_quiet(self, sid: str, state: Literal["present", "absent"]) -> None:
         append_annotation(
@@ -1763,13 +1789,7 @@ class NukeIndexMachine(RuleBasedStateMachine):
             pool = ([r for r in rows if r["tags"]] or rows) if (prefer_tagged or self._inc_state_dropped) else rows
             row = pool[target_idx % len(pool)]
             sid = str(row["id"])
-            apply_tag_mutation(
-                **self._tagging(device),
-                action=action,
-                entity_id=sid,
-                tags=[tag],
-            )
-            self._after_live_tag(action)
+            self._live_tag(device, action, entity_id=sid, tags=[tag])
             return
 
         listed = [t["name"] for t in list_tags(self.index_path)["tags"] if not t["auto"]]
@@ -1777,30 +1797,33 @@ class NukeIndexMachine(RuleBasedStateMachine):
             return
         old_name = listed[target_idx % len(listed)]
         if action == "rename":
-            new_name = f"ren-{self._bump_seq()}"
-            apply_tag_mutation(
-                **self._tagging(device),
-                action="rename",
-                old_name=old_name,
-                new_name=new_name,
-            )
+            self._live_tag(device, action, old_name=old_name, new_name=f"ren-{self._bump_seq()}")
         else:
-            apply_tag_mutation(
-                **self._tagging(device),
-                action="delete",
-                tag_name=old_name,
-            )
-        self._after_live_tag(action)
+            self._live_tag(device, action, tag_name=old_name)
 
-    def _tagging(self, device: str) -> dict[str, Any]:
-        """Who tags, and where: on a server always the server, under its one name."""
-        return {
-            "index_path": self.index_path,
-            "annotations_dir": self.stores[None].ann_dir,
-            "accounts_dir": self.accounts_dir,
-            "device": SERVER if self.accounts_dir.is_dir() else device,
-            "actor": f"u-{device}",
-        }
+    def _live_tag(self, device: str, action: str, **what: Any) -> None:
+        """Tag as whoever asks, on a server always by the server, under its one name. It is refused over an account
+        whose tags cannot be read and that no ingest has left out yet, and then nobody's log has a word of it."""
+        before = self._logs()
+        try:
+            apply_tag_mutation(
+                index_path=self.index_path,
+                annotations_dir=self.stores[None].ann_dir,
+                accounts_dir=self.accounts_dir,
+                device=SERVER if self.accounts_dir.is_dir() else device,
+                actor=f"u-{device}",
+                action=action,
+                **what,
+            )
+        except ValueError:
+            assert self.broken and not self.synced
+            assert self._logs() == before
+        else:
+            self._after_live_tag(action)
+
+    def _logs(self) -> dict[Path, bytes]:
+        folders = [self.stores[None].ann_dir, *self.accounts_dir.glob("*/annotations")]
+        return {log: log.read_bytes() for folder in folders for log in folder.glob("*.jsonl")}
 
     def _after_live_tag(self, action: str) -> None:
         """A live tag stands in the index at once, but for what the last tag taken off an empty conversation means:
@@ -1867,7 +1890,7 @@ class NukeIndexMachine(RuleBasedStateMachine):
 
     @rule()
     def ingest(self) -> None:
-        self._ingest()
+        self._finish_durable_change(True, only_new=True)
 
     @rule()
     def nuke_and_rebuild(self) -> None:

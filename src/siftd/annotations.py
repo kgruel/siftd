@@ -34,6 +34,14 @@ AnnotationState = Literal["present", "absent"]
 _VALID_STATES = ("present", "absent")
 
 
+class AnnotationLogError(ValueError):
+    """A line of a tag log that is no record of a tag. ``where`` names the line, and nothing of what stands in it."""
+
+    def __init__(self, path: Path, lineno: int, what: object) -> None:
+        self.where = f"{path}:{lineno}"
+        super().__init__(f"{self.where}: {what}")
+
+
 @dataclass(frozen=True)
 class AnnotationEvent:
     """One append-only annotation edge event."""
@@ -169,11 +177,14 @@ def read_device_log(path: Path) -> list[AnnotationEvent]:
                 continue
             try:
                 obj = json.loads(stripped.decode("utf-8"))
-            except (UnicodeDecodeError, ValueError) as exc:
-                raise ValueError(f"{path}:{lineno}: invalid JSON annotation line") from exc
+            except (ValueError, RecursionError) as exc:
+                raise AnnotationLogError(path, lineno, "invalid JSON annotation line") from exc
             if not isinstance(obj, dict):
-                raise ValueError(f"{path}:{lineno}: expected JSON object")
-            events.append(AnnotationEvent.from_dict(obj))
+                raise AnnotationLogError(path, lineno, "expected JSON object")
+            try:
+                events.append(AnnotationEvent.from_dict(obj))
+            except ValueError as exc:
+                raise AnnotationLogError(path, lineno, exc) from exc
     return events
 
 
