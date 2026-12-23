@@ -467,20 +467,37 @@ class Store:
     def _try(self, trial: Vault, device: str, tail: Tail) -> None:
         path = trial.root / "devices" / device / tail.log
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(self._read(device, tail.log)[: tail.after.size] + tail.data)
-        fresh: dict[int, int] = {}
-        for record in _records(tail.log, tail.data):
-            lines = [chunk["first_line"] for chunk in record["chunks"] if chunk.get("first_line")]
-            fresh[record["generation"]] = min(
-                [*lines, *([fresh[record["generation"]]] if record["generation"] in fresh else [])], default=1
-            )
-        for number, line in fresh.items():
+        before = self._read(device, tail.log)[: tail.after.size]
+        path.write_bytes(before + tail.data)
+        for number, line in _new_from(_records(tail.log, before + tail.data), after=before.count(b"\n")).items():
             gen = trial.generation(Address(device, source_of(tail.log), number))
-            if gen.shape == "lines" and gen.through_line >= line:
+            if gen.shape == "lines":
                 for _ in trial.lines(replace(gen.address, line=line)):
                     pass
-            elif gen.shape == "blob" and not gen.erased:
+            elif not gen.erased:
                 trial.read(gen.address)
+
+
+def _new_from(records: Iterable[dict], after: int) -> dict[int, int]:
+    """The generations that the records of a manifest ``after`` so many say something of, and the line each goes on
+    at. Raises ValueError unless every record goes on where the one before it ended, as ``rawcask`` writes them: what
+    is erased is counted by these numbers, so with others the text of older records could be missed."""
+    fresh: dict[int, int] = {}
+    number, line, byte = 0, 1, 0
+    for i, record in enumerate(records):
+        if record["generation"] != number:
+            if record["generation"] < number:
+                raise ValueError(f"generation {record['generation']} after {number}")
+            number, line, byte = record["generation"], 1, 0
+        if i >= after:
+            fresh.setdefault(number, line)
+        for chunk in record["chunks"]:
+            if (chunk.get("first_line") or line, chunk["first_byte"]) != (line, byte):
+                raise ValueError(f"a chunk of generation {number} is out of place")
+            line, byte = line + chunk.get("lines", 0), byte + chunk["bytes"]
+        if (record.get("through_line", 0), record["through_byte"]) != (line - 1, byte):
+            raise ValueError(f"generation {number} ends elsewhere")
+    return fresh
 
 
 #: What a reader of these logs runs into where a record has another shape than siftd gives it.

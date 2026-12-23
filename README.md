@@ -39,12 +39,46 @@ What a caller may do comes from the scopes of their sign-in, under `[serve.auth]
 issuer = "https://id.example.com/application/o/siftd/"
 read_scopes = ["siftd:read"]        # any of these reads everything; or "everyone": whoever can sign in
 annotate_scopes = ["siftd:tag"]     # any of these tags, for a caller who may also read
-write_scopes = ["siftd:push"]       # any of these pushes, and may tag what they may read
+write_scopes = ["siftd:push"]       # any of these pushes, tags what they may read, and erases their own
+admin_scopes = ["siftd:admin"]      # any of these erases anybody's; left out, nobody does
 ```
 
 With a `[serve.auth]`, `siftd serve` does not start until `read_scopes` says who reads: 0.17 showed a caller only their own conversations, and nobody's should be shown to others unannounced. `read_all_scopes`, the 0.17 key, is gone.
 
+It also needs a name that stays, `name = "homelab"` under `[device]`: what is tagged and erased on a server is kept under its name, and the host name of a container changes.
+
 The sessions running on the server's own machine are a pool of their own. A server with sign-in shows them only when `[serve]` says `live = true`, and then all of them, as they run, to whoever may read.
+
+## Sending sessions to a server
+
+In the `config.toml` of each machine, say where a server is and what it gets. Without `push` nothing is sent.
+
+```toml
+[sync.remotes.homelab]
+path = "https://siftd.example.com"
+push = "everything"
+
+[sync.remotes.homelab.auth]         # or token = "env:NAME" or "file:PATH", or a token_command
+issuer = "https://id.example.com/application/o/siftd/"
+client_id = "siftd"
+
+[sync.remotes.work]
+path = "https://siftd.work.example"
+push = ["siftd", "notes"]           # projects, by the names siftd gives them
+```
+
+```bash
+siftd auth login homelab
+siftd db push work --dry-run        # what would go, with the folders and git remotes each name stands for
+siftd db push homelab               # captures, tags and erasures that the server lacks
+siftd db pull homelab               # what the server holds of yours, from all your machines
+```
+
+A server that gets named projects hears of nothing else, not by name either. A session goes whole or not at all, and only once the index has read it as it is now and knows its project: one it is unsure of is held back and counted. OpenCode keeps all its projects in one database, so its sessions go only to a server that gets everything. What is in the `siftd.db` of 0.17 and nowhere else is not sent. The server updates its index by itself a few seconds after a push.
+
+## Erasing
+
+`siftd erase ID` does away with what a conversation says, in every copy of its log, for good. The next push takes the erasure to each server that has the conversation, and the next pull to your other machines. On a server, `POST /api/v1/conversations/ID/erase` does the same: whoever may push may erase their own, and whoever has one of the `admin_scopes` under `[serve.auth]` may erase anybody's. Who did it, and the reason they gave, stays on record, and the owner hears of it at their next pull.
 
 ## Development
 
