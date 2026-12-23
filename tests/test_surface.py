@@ -1069,33 +1069,46 @@ def test_cli_serve_subcommand(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -
     assert 'read_scopes = ["siftd:all"]' in err.getvalue()
 
 
+# How a server is told to stand.
+STANDS = {
+    "loopback": ("--host", "127.0.0.1"),
+    "elsewhere": ("--host", "0.0.0.0", "--unsafe-public-no-auth"),
+    "loopback, --no-auth": ("--host", "127.0.0.1", "--no-auth"),
+    "elsewhere, --no-auth": ("--host", "0.0.0.0", "--no-auth", "--unsafe-public-no-auth"),
+}
+# The servers that read this machine's logs when serve.live says nothing: (a [serve.auth] in the config, how it stands).
+READS_UNTOLD = {
+    (False, "loopback"),
+    (False, "loopback, --no-auth"),
+    (False, "elsewhere, --no-auth"),
+    (True, "loopback, --no-auth"),  # --no-auth turns the sign-in off
+    (True, "elsewhere, --no-auth"),
+}
+
+
 @pytest.mark.serve
-@pytest.mark.parametrize(
-    ("argv", "said", "reads"),
-    [
-        (["--host", "127.0.0.1"], "", True),
-        (["--host", "0.0.0.0", "--no-auth", "--unsafe-public-no-auth"], "", True),
-        (["--host", "127.0.0.1", "--no-auth"], "live = false", False),
-        (["--host", "0.0.0.0"], "", False),
-        (["--host", "0.0.0.0"], "live = true", True),
-    ],
-)
-def test_serve_reads_live_logs_only_where_nobody_else_can_ask_or_when_told_to(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, argv: list[str], said: str, reads: bool
+@pytest.mark.parametrize("said", [None, True, False])
+@pytest.mark.parametrize("stands", STANDS)
+@pytest.mark.parametrize("sign_in", [False, True])
+def test_serve_reads_live_logs_only_without_sign_in_or_when_told_to(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, sign_in: bool, stands: str, said: bool | None
 ) -> None:
+    """``serve.live`` decides; unsaid, a server people sign in to reads nothing, on loopback (behind a proxy) too."""
     from siftd.serve import app as serve_app_mod
 
     given: list[Any] = []
+    real = serve_app_mod.create_app
     monkeypatch.setitem(sys.modules, "uvicorn", types.SimpleNamespace(run=lambda app, **kw: None))
-    monkeypatch.setattr(serve_app_mod, "create_app", lambda **kw: given.append(kw["live"]))
-    monkeypatch.setenv("SIFTD_TEST_TOKEN", "not-a-real-token")
+    monkeypatch.setattr(serve_app_mod, "create_app", lambda **kw: given.append(kw["live"]) or real(**kw))
     config = tmp_path / "config.toml"
-    auth = "" if "--no-auth" in argv else '[serve.auth]\nstatic_token_env = "SIFTD_TEST_TOKEN"\n'
-    config.write_text(f"[serve]\n{said}\n{auth}", encoding="utf-8")
+    live = "" if said is None else f"live = {str(said).lower()}\n"
+    auth = '[serve.auth]\nstatic_token = "not-a-real-token"\nread_scopes = "everyone"\n' if sign_in else ""
+    config.write_text(f"[serve]\n{live}{auth}", encoding="utf-8")
     err = io.StringIO()
-    argv = ["serve", *argv, "--config", str(config), "--index", str(tmp_path / "index.db")]
+    argv = ["serve", *STANDS[stands], "--config", str(config), "--index", str(tmp_path / "index.db")]
     assert cli_main(argv, stdout=io.StringIO(), stderr=err) == 0, err.getvalue()
-    assert [live is not None for live in given] == [reads]
+    reads = said if said is not None else (sign_in, stands) in READS_UNTOLD
+    assert [desk is not None for desk in given] == [reads]
 
 
 def test_cli_and_faceplate_embedder_wiring_e2e(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

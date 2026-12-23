@@ -297,6 +297,9 @@ def _with_projects(index_path: Path, sessions: list[dict[str, Any]]) -> list[dic
     return [{**s, **places.get(s["workspace"], {"project": None, "git_remote": None})} for s in sessions]
 
 
+# The live routes show the sessions running on the server's own machine, all of them, to whoever may read; a log does
+# not say whose it is. With sign-in on, the server reads those logs only when its admin says so (``serve.live = true``,
+# see ``siftd.cli.serves_live``); a caller who may not read gets the 403 of every other route, not a "nothing live".
 @get("/api/v1/live", sync_to_thread=True)
 def live_route(
     request: Request,
