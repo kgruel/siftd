@@ -166,9 +166,8 @@ def _check(store: str, vault_dir: Path, annotations_dir: Path, logs: _Logs) -> N
             (trial / at).write_bytes(data)
         try:
             with reading(store, trial / "vault"):
-                Vault(
-                    trial / "vault", BACKUP_DEVICE
-                ).settle()  # it goes through every record; there is no chunk to sweep
+                # It goes through every record; there is no chunk to sweep
+                Vault(trial / "vault", BACKUP_DEVICE).settle()
                 read_annotations(trial / "annotations")
         except UnreadableAccount as exc:
             why = exc.why.replace(str(trial / "vault"), str(vault_dir))
