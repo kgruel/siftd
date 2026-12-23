@@ -784,7 +784,7 @@ On a P3 canvas Night's ores and pyrite are pushed past sRGB at their own lightne
 never alone: a mark or a name stands beside it.
 
 - **The mass is quiet, its peaks are not** (`QUIET`, `lib/field/palette.ts`). A body keeps a share of
-  its ore, laid over the floor as one opaque colour: 0.54 by Day and 0.46 by Night for the pan's
+  its ore, laid over the floor as one opaque colour: 0.62 by Day and 0.46 by Night for the pan's
   horizon (which keeps its ramp) and for its dots. All of the ore is in the line (the crest, 1.5
   px by Day, the contact between two labs, the 1 px rim of a dot) and in the 60 to 120 costliest,
   the same count in every arrangement (`dearOf`, `lib/field/draw.ts`), and only those glow by
