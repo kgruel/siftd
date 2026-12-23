@@ -27,7 +27,7 @@ import pytest
 from faceplate import Answer, BadInput, Caller, NotFound, Remainder, Unavailable, input_schema, to_json
 from faceplate import call as faceplate_call
 from ftsvec import EmbedderUnavailable
-from harnesslog.decoders import HARNESSES
+from harnesslog.decoders import HARNESSES, claude_code
 from rawcask import Address, Erased, Pass, Reader, Vault, VaultError
 from verify.helpers import SAID, ConceptStubEmbedder, damage_account, seed_topic_vault
 
@@ -1197,7 +1197,12 @@ def test_db_backup_is_read_in_place_and_refuses_folders_that_are_not_its_own(
 
     def store(root: Path) -> list[str]:
         flags = {"--index": "index.db", "--vectors": "vectors"} if root == tmp_path / "data" else {}
-        named = {"--vault": "vault", "--annotations": "annotations", "--legacy-db": "siftd.db"}
+        named = {
+            "--vault": "vault",
+            "--annotations": "annotations",
+            "--legacy-db": "siftd.db",
+            "--accounts": "accounts",
+        }
         spare = {} if flags else {"--index": str(tmp_path / "again.db"), "--vectors": str(tmp_path / "again")}
         pairs = {k: str(root / v) for k, v in {**named, **flags}.items()} | spare
         return [part for pair in pairs.items() for part in pair]
@@ -1233,6 +1238,7 @@ def test_db_backup_is_read_in_place_and_refuses_folders_that_are_not_its_own(
 
     assert [row_id for row_id, _ in restored()] == [listed[0]["id"]] and "keep" in str(restored())
     assert _siftd("db", "backup", str(target), "--quiet", *data) == (0, "", "") and len(restored()) == 2
+    assert not (target / "accounts").exists()
 
     # Records the source has lost stay in the backup, and it says so
     manifest = next(p for p in (tmp_path / "data" / "vault" / "devices").rglob("*.jsonl") if "s-late" in p.name)
@@ -1248,6 +1254,66 @@ def test_db_backup_is_read_in_place_and_refuses_folders_that_are_not_its_own(
     assert [p.name for p in (tmp_path / "mine").iterdir()] == ["notes.txt"]
     assert _siftd("db", "backup", str(tmp_path / "new"), *store(tmp_path / "nowhere"))[0] == 1
     assert not (tmp_path / "new").exists()
+
+
+def test_db_backup_of_a_server_says_whose_folder_it_could_not_read_and_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A server with accounts and nothing of its own is backed up, and its backup read in place. A damaged account
+    is named and fails the command, also a quiet one, and the others are backed up all the same."""
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+    accounts, target, log = tmp_path / "accounts", tmp_path / "backup", tmp_path / "s-both.jsonl"
+
+    def at(folder: Path) -> list[str]:
+        places = {"--vault": "own", "--annotations": "tags", "--legacy-db": "old.db", "--index": "index.db"}
+        named = {flag: str(tmp_path / name) for flag, name in places.items()} | {"--vectors": str(tmp_path / "vectors")}
+        return [part for pair in {**named, "--accounts": str(folder)}.items() for part in pair]
+
+    def said_by_all(*texts: str) -> None:
+        turn = {"type": "user", "sessionId": "s-both", "timestamp": "2026-12-08T13:00:00Z"}
+        lines = [{**turn, "uuid": t, "message": {"role": "user", "content": t}} for t in texts]
+        log.write_text("".join(json.dumps(line) + "\n" for line in lines))
+        for name in ("Ada", "bob"):
+            vault = Vault(account_dirs(accounts, name)[0], "laptop")
+            capture_vault.capture_source(vault, claude_code.HARNESS, log, force=True)
+
+    def kept() -> dict[str, int]:
+        assert _siftd("rebuild", "--no-atlas", "--quiet", *at(target / "accounts")) == (0, "", "")
+        rows = json.loads(_siftd("query", "--set-aside", "--json", *at(target / "accounts"))[1])["conversations"]
+        return {row["owner"]: row["prompts"] for row in rows}
+
+    said_by_all("one")
+    (accounts / "^ada" / "vault-incoming").mkdir()
+    (accounts / "^ada" / "vault-incoming" / f"{'0' * 64}.zst").write_text("not accepted yet")
+    (accounts / "Lost and found").mkdir()
+    rc, out, err = _siftd("db", "backup", str(target), *at(accounts))
+    assert (rc, out.partition(":")[0]) == (0, f"Backed up to {target}, with 2 of 2 accounts")
+    assert err.startswith("warning: ") and str(accounts / "Lost and found") in err and err.count("\n") == 1
+    assert sorted(p.name for p in target.iterdir()) == ["accounts", "siftd-backup.json"]
+    assert sorted(p.name for p in (target / "accounts").iterdir()) == ["^ada", "bob"]
+    assert [p.name for p in (target / "accounts" / "^ada").iterdir()] == ["vault"]
+    assert kept() == {"Ada": 1, "bob": 1}
+
+    said_by_all("one", "two")
+    (accounts / "Lost and found").rmdir()
+    ada, had = accounts / "^ada" / "vault", target / "accounts" / "^ada" / "vault"
+    new_chunk = next(p for p in ada.glob("chunks/*/*") if not (had / p.relative_to(ada)).exists())
+    for damaged in (new_chunk, ada / "devices" / "laptop" / "erasures.jsonl"):
+        was = damaged.read_bytes() if damaged.exists() else b""
+        damaged.write_bytes(b"secret words\n")
+        rc, out, err = _siftd("db", "backup", str(target), "--quiet", *at(accounts))
+        assert (rc, out) == (1, "") and err.startswith("error: Ada was not backed up") and err.count("\n") == 1
+        assert str(damaged) in err and "secret" not in err
+        assert kept() == {"Ada": 1, "bob": 2}
+        done = json.loads(_siftd("db", "backup", str(target), "--json", *at(accounts))[1])
+        assert done["accounts"] == ["bob"] and str(damaged) in done["accounts_left_out"]["Ada"]
+        damaged.write_bytes(was)
+    assert _siftd("db", "backup", str(target), "--quiet", *at(accounts)) == (0, "", "")
+    assert kept() == {"Ada": 2, "bob": 2}
+
+    for folder in (accounts, accounts / "bob", tmp_path):
+        rc, out, err = _siftd("db", "backup", str(folder), *at(accounts))
+        assert (rc, out) == (2, "") and "overlaps" in err
 
 
 @pytest.mark.serve

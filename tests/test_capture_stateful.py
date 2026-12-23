@@ -3,13 +3,18 @@
 from __future__ import annotations
 
 import contextlib
+import itertools
 import json
+import os
 import shutil
 import tempfile
+import threading
+import time
+from collections.abc import Iterator
 from dataclasses import dataclass, field
-from itertools import product
 from pathlib import Path
 from typing import Any, Literal, cast
+from unittest.mock import patch
 from urllib.parse import unquote
 
 import pytest
@@ -19,7 +24,7 @@ from harnesslog.decoders import claude_code, vscode
 from hypothesis import assume, given, settings
 from hypothesis import strategies as st
 from hypothesis.stateful import RuleBasedStateMachine, invariant, precondition, rule
-from rawcask import Address, Reader, Vault, VaultError
+from rawcask import Address, Generation, Reader, Vault, VaultError
 
 from siftd.annotations import AnnotationEvent, append_annotation, fold_annotations, read_annotations
 from siftd.capture import (
@@ -54,7 +59,10 @@ from siftd.capture.wire import (
     refusal_from_json,
     refusal_to_json,
 )
-from siftd.surface.backup import back_up
+from siftd.paths import account_dirs
+from siftd.surface.backup import MARKER, BackupResult, back_up
+
+PEOPLE = ("ada", "Bob B")  # who have an account on a server
 
 # ---------------------------------------------------------------------------
 # Property tests
@@ -311,6 +319,61 @@ class _GenModel:
         return [*self.complete_lines, *([self.partial_tail] if self.partial_tail else [])]
 
 
+def _said(vault: Reader) -> dict[Address, tuple[Generation, list[Line] | bytes | None]]:
+    """Every generation of every source and all it says; what a log names and nothing explains the lack of raises."""
+    said = {}
+    for at in vault.sources():
+        for number in range(1, (vault.generation(at).address.generation or 0) + 1):
+            gen = vault.generation(Address(at.device, at.source, number))
+            whole = None if gen.erased else vault.read(gen.address)
+            said[gen.address] = gen, list(vault.lines(gen.address)) if gen.shape == "lines" else whole
+    return said
+
+
+def _read_all(backup: Path) -> None:
+    for marker in backup.rglob("vault.json"):
+        _said(Reader(marker.parent))
+
+
+@contextlib.contextmanager
+def _cut_off_after_one_file() -> Iterator[None]:
+    """Stop whoever puts files in place at the second of them."""
+    real, places = os.replace, itertools.count(1)
+
+    def replace(*args: Any) -> None:
+        if next(places) > 1:
+            raise KeyboardInterrupt
+        real(*args)
+
+    with patch("os.replace", replace), patch("os.sync"):
+        yield
+
+
+@contextlib.contextmanager
+def _pushed_meanwhile(ours: Store, theirs: Store, reads: int) -> Iterator[None]:
+    """Have ``ours`` pushed to ``theirs`` right after the ``reads``-th of its logs is read, and read on once the logs
+    are there, or as much of them as goes while the reader holds the vault: a push that erases waits for it."""
+    real, counted, me = Path.read_bytes, itertools.count(1), threading.current_thread()
+    pushing = threading.Thread(target=push, args=(ours, theirs))
+
+    def read_bytes(path: Path) -> bytes:
+        data = real(path)
+        if threading.current_thread() is me and path.suffix == ".jsonl" and path.is_relative_to(theirs.vault):
+            if next(counted) == reads:
+                pushing.start()
+                until = time.monotonic() + 0.1
+                while time.monotonic() < until and theirs.held(ours.device) != ours.held(ours.device):
+                    pushing.join(0.001)
+        return data
+
+    with patch.object(Path, "read_bytes", read_bytes):
+        yield
+    if pushing.ident is None:
+        pushing.start()
+    pushing.join(60)
+    assert not pushing.is_alive()
+
+
 class CaptureEraseHeadlessMachine(RuleBasedStateMachine):
     """Stateful model exercising live growth, partial tails, forks, sidecars, erasures, and headless decode."""
 
@@ -332,6 +395,9 @@ class CaptureEraseHeadlessMachine(RuleBasedStateMachine):
         self.vault_root = self.root / "vault"
         self.vault = Vault(self.vault_root, device="laptop")
         self.analyzer = Vault(self.vault_root, device="analyzer")
+        self.own = Store(self.vault_root, self.root / "annotations", "laptop")
+        self.accounts = self.root / "accounts"
+        self.erased_in: dict[str, set[bytes]] = {}  # what is erased in an account, by who has pushed
 
         # Live file model for claude_code
         self.seq = 0
@@ -444,7 +510,11 @@ class CaptureEraseHeadlessMachine(RuleBasedStateMachine):
         assert self.cc_source is not None and self.cc_current_gen is not None
         gm = self.cc_gens[self.cc_current_gen]
         candidates = [n for n in range(1, gm.sealed_count + 1) if n not in gm.erased]
-        line_no = data.draw(st.sampled_from(candidates))
+        self._erase_claude_line(data.draw(st.sampled_from(candidates)))
+
+    def _erase_claude_line(self, line_no: int) -> None:
+        assert self.cc_source is not None and self.cc_current_gen is not None
+        gm = self.cc_gens[self.cc_current_gen]
         erase_source(self.vault, Address("laptop", self.cc_source, self.cc_current_gen, line_no), reason="redact")
         gm.erased.add(line_no)
         # The file's other generations lose the line too where they say the same there, and nothing else
@@ -543,26 +613,79 @@ class CaptureEraseHeadlessMachine(RuleBasedStateMachine):
         erase_source(self.vault, Address("laptop", self.vs_source), reason="wipe vscode", gc=True)
         self.vs_whole_erased = True
 
-    @rule()
-    @precondition(lambda self: self.cc_source is not None or self.vs_source is not None)
-    def back_up_vault(self) -> None:
-        """A backup, the first or a later one into the same folder, reads as the vault does and holds nothing erased."""
-        target = self.root / "backup"
-        back_up(target, vault_dir=self.vault_root, annotations_dir=self.root / "annotations", legacy_db=None)
-        source, copy = Reader(self.vault_root), Reader(target / "vault")
-        assert list(copy.sources()) == list(source.sources())
-        for at in source.sources():
-            for number in range(1, (source.generation(at).address.generation or 0) + 1):
-                gen = source.generation(Address(at.device, at.source, number))
-                assert copy.generation(gen.address) == gen
-                if gen.shape == "lines":
-                    assert list(copy.lines(gen.address)) == list(source.lines(gen.address))
-                elif not gen.erased:
-                    assert copy.read(gen.address) == source.read(gen.address)
-        texts = [rawcask_zstd.decompress(zst.read_bytes()) for zst in target.glob("vault/chunks/*/*.zst")]
+    def _erased_texts(self) -> set[bytes]:
+        """What was said in lines that are erased in every generation that has them."""
         lines = [(sec, n in gm.erased) for gm in self.cc_gens.values() for n, sec in gm.line_secrets.items()]
-        for secret in {sec for sec, _ in lines} - {sec for sec, erased in lines if not erased}:
-            assert not any(secret in text for text in texts)
+        return {sec for sec, _ in lines} - {sec for sec, erased in lines if not erased}
+
+    @rule(name=st.sampled_from(PEOPLE))
+    @precondition(lambda self: self.cc_source is not None or self.vs_source is not None)
+    def push_to_an_account(self, name: str) -> None:
+        """This machine is a server too, and somebody pushes what the vault holds by now to their account on it: two
+        people come to hold one session, each as far as they pushed it, with the erasures that were made by then."""
+        push(self.own, Store(*account_dirs(self.accounts, name), "hub"))
+        self.erased_in[name] = self._erased_texts()
+
+    @rule(
+        taken_back=st.booleans(),
+        cut_off=st.booleans(),
+        pushing=st.none() | st.tuples(st.sampled_from(PEOPLE), st.integers(1, 6)),
+    )
+    @precondition(lambda self: self.cc_source is not None or self.vs_source is not None)
+    def back_up_everything(self, taken_back: bool, cut_off: bool, pushing: tuple[str, int] | None) -> None:
+        """A backup, the first or a later one into the same folder, holds every store as it reads, and nothing that was
+        erased there. One that was cut off, at any point, or during which somebody pushed, holds no log that names what
+        is neither there nor said to be erased: least of all for a line ``taken_back`` as soon as it was captured."""
+        if taken_back:
+            self.append_complete_line()
+            self.capture_claude()
+            self._erase_claude_line(len(self.live_lines))
+        target = self.root / "backup"
+
+        def run() -> BackupResult:
+            done = back_up(
+                target,
+                vault_dir=self.own.vault,
+                annotations_dir=self.own.annotations,
+                legacy_db=None,
+                accounts_dir=self.accounts,
+            )
+            assert not done.accounts_left_out and set(done.accounts) == self.erased_in.keys()
+            return done
+
+        stood = None
+        while cut_off:  # each run puts one more file in place, until the last has nothing left to do
+            with _cut_off_after_one_file(), contextlib.suppress(KeyboardInterrupt):
+                run()
+                cut_off = False
+            _read_all(target)
+            stands = {(path, path.stat().st_size) for path in target.rglob("*.*")}
+            assert not cut_off or stands != stood, "a run that was cut off got no further than the one before it"
+            stood = stands
+        if pushing is not None and pushing[0] in self.erased_in:
+            name, reads = pushing
+            theirs = Store(*account_dirs(self.accounts, name), "hub")
+            with _pushed_meanwhile(self.own, theirs, reads):
+                run()
+            self.erased_in[name] = self._erased_texts()
+            _read_all(target)
+        run()
+
+        folders = {None: (self.vault_root, target / "vault")}
+        for name in self.erased_in:
+            folders[name] = account_dirs(self.accounts, name)[0], account_dirs(target / "accounts", name)[0]
+        assert (target / "accounts").exists() is bool(self.erased_in)
+        for name, (vault, kept) in folders.items():
+            source, copy = Reader(vault), Reader(kept)
+            assert list(copy.sources()) == list(source.sources())
+            assert _said(copy) == _said(source)
+            texts = [rawcask_zstd.decompress(zst.read_bytes()) for zst in kept.glob("chunks/*/*.zst")]
+            for secret in self._erased_texts() if name is None else self.erased_in[name]:
+                assert not any(secret in text for text in texts)
+
+        held = {path: path.stat().st_ino for path in target.rglob("*.*") if path.name != MARKER}
+        assert run().files_written == 1
+        assert {path: path.stat().st_ino for path in target.rglob("*.*") if path.name != MARKER} == held
 
     @invariant()
     def primary_listing_excludes_envelope_children(self) -> None:
@@ -787,12 +910,12 @@ class ExchangeMachine(RuleBasedStateMachine):
         the one of a single project to the same state for that."""
         unsure: set[Address] = set()
         for _ in range(3):
-            for name, server in product(_SPOKES, ("hub", "work")):
+            for name, server in itertools.product(_SPOKES, ("hub", "work")):
                 self.index(name)
                 self._exchange(name, server)
                 for store in (self.stores[name], self.stores[server]):
                     unsure.update(spread_erasures(Vault(store.vault, store.device)).held_by)
-        for name, server in product((*_SPOKES, "laptop"), ("hub", "work")):
+        for name, server in itertools.product((*_SPOKES, "laptop"), ("hub", "work")):
             self._exchange(name, server)
 
         work, hub = self.stores["work"], self.stores["hub"]

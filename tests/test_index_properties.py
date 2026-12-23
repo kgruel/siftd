@@ -59,6 +59,7 @@ from siftd.index.query import (
 )
 from siftd.index.workspaces import project_names
 from siftd.paths import account_dirs
+from siftd.surface.backup import BackupResult, back_up
 
 # --- Vocabulary --------------------------------------------------------------------------------------------
 
@@ -553,6 +554,22 @@ def index_alone(root: Path, pool: Pool, name: str | None) -> Path:
         (alone / account_folder(name)).symlink_to(root / "accounts" / account_folder(name))
     old = [replace(s, owners=(name,)) for s in pool.old if name in s.owners]
     return _index_stores(root, alone.name, own=root / "nothing", accounts=alone, old=old).index_path
+
+
+def back_up_pool(root: Path) -> BackupResult:
+    """Back up what every store under ``root`` keeps."""
+    return back_up(
+        root / "backup",
+        vault_dir=root / "vault",
+        annotations_dir=root / "annotations",
+        legacy_db=root / "siftd.db",
+        accounts_dir=root / "accounts",
+    )
+
+
+def index_backup(root: Path, pool: Pool) -> RebuildResult:
+    """Index the backup in place, over the same old database: a row of it names the file it is from."""
+    return _index_stores(root, "kept", own=root / "backup", accounts=root / "backup" / "accounts", old=pool.old)
 
 
 def _index_stores(
@@ -1280,7 +1297,8 @@ def test_accounts_are_a_disjoint_union(pool: Pool, damaged: dict[str, str]) -> N
     and no others; and says of each what that one says. The server's own store is an account without a name: what is
     its own is what a machine that never heard of accounts would have. A name everybody shares finds everybody's.
     Of an account whose folder cannot be read it holds nothing, whatever an old database has of it, and says so; the
-    others' rows are as they were, and so are its own once the folder is mended."""
+    others' rows are as they were, and so are its own once the folder is mended. An index over a backup of it all is
+    the same index, and stays that when an account breaks or goes, for the backup keeps what it had of it."""
     held = {name: {c.session.ref for c in h.captures} for name, h in pool.holdings.items()}
     if len(held["alice"] & held["Bob B"]) > 1:
         event("two people hold the same sessions")
@@ -1322,6 +1340,13 @@ def test_accounts_are_a_disjoint_union(pool: Pool, damaged: dict[str, str]) -> N
             shared = {i for i, row in ((session_id(ref, account=n), n) for n in alone) if i in pool.whose()}
             assert found_by(whole, session_id(ref)) == (own if own[0] else (len(shared), shared)), ref
 
+        def kept() -> dict[str | None, Any]:
+            index = index_backup(root, pool).index_path
+            return {name: rows_of(index, name) for name in parts}
+
+        assert not back_up_pool(root).accounts_left_out
+        assert kept() == parts
+
         mends = [damage_account(root / "accounts", name, how) for name, how in damaged.items()]
         rest = try_pool(root, pool)
         assert rest.accounts_left_out.keys() == damaged.keys()
@@ -1329,10 +1354,26 @@ def test_accounts_are_a_disjoint_union(pool: Pool, damaged: dict[str, str]) -> N
         left = {name: part for name, part in parts.items() if name not in damaged}
         assert {name: rows_of(rest.index_path, name) for name in left} == left
         assert count_rows(rest.index_path) == {t: sum(len(part[t]) for part in left.values()) for t in parts[None]}
+        # A backup takes in whatever its logs keep whole, also what no decoder can make sense of: that is what was said.
+        taken = {name for name, how in damaged.items() if how in ("facts", "log")}
+        done = back_up_pool(root)
+        assert done.accounts_left_out.keys() == damaged.keys() - taken
+        assert not any(SAID in why or "\n" in why for why in done.accounts_left_out.values())
+        assert index_backup(root, pool).accounts_left_out.keys() == taken
+        sound = {name: part for name, part in parts.items() if name not in taken}
+        assert {name: part for name, part in kept().items() if name in sound} == sound
+
         for mend in mends:
             mend()
+        assert not back_up_pool(root).accounts_left_out
+        assert {name: part for name, part in kept().items() if name in sound} == sound
         assert not (again := try_pool(root, pool)).accounts_left_out
         assert {name: rows_of(again.index_path, name) for name in parts} == parts
+
+        for name in PEOPLE:
+            shutil.rmtree(root / "accounts" / account_folder(name))
+        assert not back_up_pool(root).accounts
+        assert {name: part for name, part in kept().items() if name in sound} == sound
 
 
 @settings(max_examples=12, deadline=None)
