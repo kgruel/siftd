@@ -604,6 +604,15 @@ def _friendly_remote_error(host: str, path: str, stderr: str) -> str:
     return f"Remote error on {host}: {first_line}"
 
 
+def _http_error_body(resp) -> dict:
+    """What a server's refusal says, ``{error, error_type}``; empty when it says nothing siftd can read."""
+    try:
+        body = resp.json()
+    except Exception:
+        return {}
+    return body if isinstance(body, dict) else {}
+
+
 def _friendly_http_push_error(resp) -> str:
     """Map a failed HTTP push response to a user-friendly message.
 
@@ -613,11 +622,8 @@ def _friendly_http_push_error(resp) -> str:
     used to fail every push with an opaque "HTTP 500".
     """
     status = resp.status_code
-    try:
-        body = resp.json()
-    except Exception:
-        body = None
-    if isinstance(body, dict) and body.get("error"):
+    body = _http_error_body(resp)
+    if body.get("error"):
         error_type = body.get("error_type", "")
         msg = body["error"]
         if error_type == "database_locked":
@@ -1336,7 +1342,11 @@ def _pull_http(
         ) as client:
             progress.phase(f"connecting to {remote.path}", terminal=True)
             with client.stream("GET", url, params=params, headers=headers) as resp:
-                resp.raise_for_status()
+                try:
+                    resp.raise_for_status()
+                except httpx.HTTPStatusError:
+                    resp.read()  # what the server says about it is gone once the stream is closed
+                    raise
                 conversations = int(resp.headers.get("X-Siftd-Conversations", 0))
                 if conversations == 0:
                     return 0, 0
@@ -1364,7 +1374,10 @@ def _pull_http(
                     if tmp_path:
                         remove_database(tmp_path)
     except httpx.HTTPStatusError as e:
-        raise SyncError(f"Pull from {remote.path} failed: HTTP {e.response.status_code}") from e
+        why = _http_error_body(e.response).get("error")
+        raise SyncError(
+            f"Pull from {remote.path} failed: HTTP {e.response.status_code}" + (f": {why}" if why else "")
+        ) from e
     except httpx.ConnectError as e:
         raise SyncError(f"Cannot connect to {remote.path}: {e}") from e
 

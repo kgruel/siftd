@@ -2,18 +2,21 @@
 
 from __future__ import annotations
 
+import json
 import sqlite3
+from collections.abc import Collection
 from pathlib import Path
 from typing import Any
 
 from litestar import Litestar
 from litestar.config.compression import CompressionConfig
-from litestar.datastructures import MutableScopeHeaders
+from litestar.datastructures import Headers, MutableScopeHeaders
 from litestar.di import Provide
 from litestar.enums import ScopeType
 from litestar.exceptions.responses import create_exception_response
 from litestar.middleware import ASGIMiddleware
 from litestar.response import Response
+from litestar.response.base import ASGIResponse
 from litestar.static_files import create_static_files_router
 
 from siftd.api.conversations import AmbiguousPrefix
@@ -40,6 +43,7 @@ from siftd.serve.html_routes import (
     ui_workspace_pin,
     ui_workspaces,
 )
+from siftd.serve.origin import refusal
 from siftd.serve.routes import (
     _database_busy,
     _database_busy_response,
@@ -142,6 +146,12 @@ class _SecurityHeadersMiddleware(ASGIMiddleware):
     middleware stack, so no list position can intercept them. Verified
     empirically; acceptable because those are bare JSON error bodies with no
     scriptable content.
+
+    ``Referrer-Policy`` is ``same-origin``, not ``no-referrer``: under the
+    latter Firefox sends ``Origin: null`` with a ``fetch`` whose mode is
+    ``same-origin``, which is how the web UI in ``ui/`` tags. Over plain http
+    nothing else tells that from a stranger's page (:mod:`siftd.serve.origin`).
+    Other sites get no referrer under either.
     """
 
     scopes = (ScopeType.HTTP,)
@@ -156,10 +166,30 @@ class _SecurityHeadersMiddleware(ASGIMiddleware):
                 headers.setdefault("Content-Security-Policy", self.csp)
                 headers.setdefault("X-Content-Type-Options", "nosniff")
                 headers.setdefault("X-Frame-Options", "DENY")
-                headers.setdefault("Referrer-Policy", "no-referrer")
+                headers.setdefault("Referrer-Policy", "same-origin")
             await send(message)
 
         await next_app(scope, receive, send_with_headers)
+
+
+class _OwnPagesOnlyMiddleware(ASGIMiddleware):
+    """In front of every route of a server without sign-in: the rule in :mod:`siftd.serve.origin`.
+
+    It answers a refusal itself, under ``error`` as the routes do, because that
+    is the key a released client reads: ``siftd db push`` prints it, where of an
+    exception's ``detail`` it would print only the status.
+    """
+
+    scopes = (ScopeType.HTTP,)
+
+    def __init__(self, hosts: Collection[str] | None) -> None:
+        self.hosts = hosts
+
+    async def handle(self, scope: Any, receive: Any, send: Any, next_app: Any) -> None:
+        if why := refusal(scope["method"], Headers.from_scope(scope), self.hosts):
+            await ASGIResponse(body=json.dumps({"error": why}), status_code=403)(scope, receive, send)
+        else:
+            await next_app(scope, receive, send)
 
 
 def create_app(
@@ -170,6 +200,7 @@ def create_app(
     rate_limit_per_minute: int | None = 600,
     allow_live_endpoints: bool = True,
     ui_dir: Path | None = None,
+    hosts: Collection[str] | None = None,
 ) -> Litestar:
     """Create the Litestar application.
 
@@ -193,6 +224,11 @@ def create_app(
             ``/`` in place of the htmx shell. The htmx fragment routes stay
             registered; only the shell at ``/`` gives way. ``None`` (the
             default) leaves the built-in UI exactly as it was.
+        hosts: The names this server is reached by, besides loopback and IP
+            addresses. Without auth it answers to no other. Whoever puts the
+            app on a socket knows them and gives them; ``None`` (an app that is
+            on no socket, as in tests) does not look at the name. With auth
+            they are not used.
     """
 
     async def provide_db_path() -> Path:
@@ -215,6 +251,8 @@ def create_app(
 
         validate_auth_config(auth_config)  # fail loudly at boot, not per-request
         middleware.append(create_auth_middleware(auth_config))
+    else:
+        middleware.append(_OwnPagesOnlyMiddleware(hosts))
 
     if rate_limit_per_minute:
         from litestar.middleware.rate_limit import RateLimitConfig

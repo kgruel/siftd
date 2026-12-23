@@ -119,7 +119,7 @@ class TestCmdServe:
         responses = []
 
         def serve_once(app, *, host, port, log_level):
-            with TestClient(app) as client:
+            with TestClient(app, base_url=f"http://{host}") as client:
                 responses.append(client.get("/"))
 
         monkeypatch.setattr(uvicorn, "run", serve_once)

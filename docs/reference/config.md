@@ -63,6 +63,7 @@ All keys can be managed via `siftd config set <key> <value>`.
 | `timeout` | int | `60` | Seconds a delegated request to an explicit serve.url may take, once /health has answered |
 | `db` | string | — | Database path for serve (overrides db.path) |
 | `host` | string | `127.0.0.1` | Bind address |
+| `hosts` | list[string] | — | Names a server without sign-in is reached by, such as ["siftd.lan"], without http:// or a port. It always answers to localhost, to any IP address, to its machine's host name and to serve.host, and to any other name with 403. Not used with [serve.auth]. |
 | `port` | int | `8484` | Listen port |
 | `ui_dir` | string | — | Prebuilt web UI directory to serve at / in place of the built-in one (--ui overrides it; experimental) |
 | `request_max_body_size` | int or size string | `500MB` | Maximum request body size (e.g. '500MB', '1GB', bytes as int). Uses SI prefixes (1 MB = 1 000 000 bytes) matching Caddy. Must be changed in lockstep with Caddyfile request_body max_size. |
@@ -193,6 +194,9 @@ siftd config set serve.auth.identity kaygee
 
 # Configure OIDC
 siftd config set serve.auth.issuer https://your-idp.example.com
+
+# Name a server without sign-in is reached by
+siftd config append serve.hosts siftd.lan
 
 # Override adapter discovery paths
 siftd config append adapters.claude_code.locations ~/.claude/projects

@@ -197,6 +197,9 @@ class _Resp:
     def json(self):
         return self._body
 
+    def read(self):
+        return self.content
+
     def iter_bytes(self, *, chunk_size=None):
         data = self.content
         if not data:

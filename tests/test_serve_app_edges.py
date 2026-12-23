@@ -12,12 +12,15 @@ from siftd.serve import app as serve_app
 def test_create_app_without_auth_has_no_auth_middleware(tmp_path):
     # rate_limit_per_minute=0 isolates the auth-middleware wiring under test;
     # the rate limiter (F4, on by default) would otherwise add its own entry.
-    # The security-headers middleware (F3) is unconditional.
+    # The security-headers middleware (F3) is unconditional; what stands in
+    # auth's place keeps other sites' pages out (siftd.serve.origin).
     app = serve_app.create_app(
         db_path=tmp_path / "db.db", auth_config=None,
         rate_limit_per_minute=0,
     )
-    assert [type(m) for m in app.middleware] == [serve_app._SecurityHeadersMiddleware]
+    assert [type(m) for m in app.middleware] == [
+        serve_app._SecurityHeadersMiddleware, serve_app._OwnPagesOnlyMiddleware,
+    ]
 
 
 def test_create_app_with_auth_adds_middleware_and_dependencies(monkeypatch, tmp_path):

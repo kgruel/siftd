@@ -27,6 +27,16 @@ PKCE flow both web UIs load (the htmx shell before its `static/auth.js`, the
 Sieve from its `app.json` head). Keep it the only one: no second flow in either
 UI (`test_one_flow_for_both_uis`).
 
+Without auth, [`origin.py`](origin.py) stands where the auth middleware would,
+in front of every route: a browser lets a page of any site send requests here,
+and only a token would tell those from the person's own. It refuses a request
+that found the server by a name that is not its own (`serve.hosts` adds names)
+and a change asked for by another site's page. A route that changes something
+must therefore not be a `GET`: the rule lets every read in, because the browser
+itself keeps the answer from the page that asked. (What a read leaves in the
+search log, with `search.log` on, is the one thing such a page can still cause.)
+`test_serve_origin.py` checks every route the app serves.
+
 Authorization also lives in [`auth.py`](auth.py), behind one door. Every route
 that reads or writes conversations gets its owner filter from
 `owner_filter(request, Access.X, requested)`, where `X` is the route's class:
@@ -67,6 +77,7 @@ the wire shape.
 | [client.py](client.py) | Stdlib-only HTTP client for talking to a running siftd-serve. |
 | [delegation.py](delegation.py) | Serve delegation policy — transparently delegate CLI commands to siftd-serve. |
 | [html_routes.py](html_routes.py) | HTML route handlers for htmx-driven web UI. |
+| [origin.py](origin.py) | Which requests a server without sign-in answers. |
 | [routes.py](routes.py) | Route handlers for siftd serve. |
 | [ui_static.py](ui_static.py) | Static host for a prebuilt web UI (``siftd serve --ui DIR``). |
 <!-- gen:end -->

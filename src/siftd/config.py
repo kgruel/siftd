@@ -171,6 +171,10 @@ _CONFIG_SCHEMA: list[_SchemaEntry] = [
                  "Database path for serve (overrides db.path)", ""),
     _SchemaEntry("serve.host", "string", _is_str,
                  "Bind address", "127.0.0.1"),
+    _SchemaEntry("serve.hosts", "list[string]", _is_str_list,
+                 "Names a server without sign-in is reached by, such as [\"siftd.lan\"], without http:// or a port. "
+                 "It always answers to localhost, to any IP address, to its machine's host name and to serve.host, "
+                 "and to any other name with 403. Not used with [serve.auth].", ""),
     _SchemaEntry("serve.port", "int", _is_int_like,
                  "Listen port", "8484"),
     _SchemaEntry("serve.ui_dir", "string", _is_str,

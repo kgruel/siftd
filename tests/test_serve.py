@@ -710,7 +710,7 @@ class TestSecurityHeaders:
             assert "unpkg.com" not in csp              # no external script origin
             assert r.headers.get("x-content-type-options") == "nosniff"
             assert r.headers.get("x-frame-options") == "DENY"
-            assert r.headers.get("referrer-policy") == "no-referrer"
+            assert r.headers.get("referrer-policy") == "same-origin"
 
     def test_csp_widens_connect_src_to_oidc_issuer(self, tmp_path):
         # auth.js does the code->token exchange via fetch() to the issuer's token

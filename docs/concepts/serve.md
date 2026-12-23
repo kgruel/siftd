@@ -79,6 +79,33 @@ identity_claim = "username"
 
 `--no-auth` disables token validation entirely. The health endpoint always bypasses auth.
 
+### Without sign-in: which requests are answered
+
+A server with no `[serve.auth]`, or with `--no-auth`, answers anybody who can reach it. On `127.0.0.1` that is every program on the machine, and it would also be every web page open in a browser there: a page of any site can send requests to `localhost`. Such a server therefore refuses two kinds of request with 403.
+
+**A name it does not know.** Whoever owns a name can point it at your machine, and the browser then treats your siftd as part of their site, which may read all of it. So the server answers only when it was asked by one of these:
+
+- `localhost`, or a name ending in `.localhost`
+- any IP address
+- the host name of the machine it runs on, exactly as `hostname` prints it
+- the address given with `--host` (or `serve.host`)
+- a name listed in `serve.hosts`
+
+If you reach the server by any other name, list it, without `http://` or a port, on the machine the server runs on, and start the server again:
+
+```toml
+[serve]
+hosts = ["siftd.lan", "box.tailnet.example"]
+```
+
+`siftd config append serve.hosts siftd.lan` adds one from the command line. `siftd db push`, `siftd db pull` and commands sent to `serve.url` get the same 403 when they ask by an unknown name; the push prints what to write.
+
+**A change asked for by a page of another site.** Tagging, pinning and pushing are done only for siftd's own pages and for programs that are not browsers. The browser says which site a request comes from (`Sec-Fetch-Site`, or `Origin`), and a page cannot change what it says. A page on another port of `localhost` counts as another site.
+
+Behind a reverse proxy, list the name people use in `serve.hosts`, and have the proxy pass on the `Host` it was asked for. Caddy and Traefik do; nginx needs `proxy_set_header Host $http_host;`. A proxy that puts its own address there also hides from siftd which name was asked for, so neither rule can do its work.
+
+This is no substitute for sign-in: a program on the network can say anything, and is answered. With `[serve.auth]` neither rule applies and `serve.hosts` is not used, because a page of another site has no token.
+
 ### Scopes: who reads, tags and pushes what
 
 A conversation belongs to whoever pushed it: the push stamps it with the pusher's identity (the token's `identity_claim`). Conversations ingested on the server itself belong to nobody. By default every caller reads, searches, exports and tags only their own conversations, and pushes and pulls only their own.
@@ -253,7 +280,7 @@ WantedBy=multi-user.target
 
 ### TLS
 
-Run behind a reverse proxy (Caddy, nginx, Traefik) for TLS termination. The server speaks plain HTTP.
+Run behind a reverse proxy (Caddy, nginx, Traefik) for TLS termination. The server speaks plain HTTP. A server without sign-in needs the proxy's name in `serve.hosts` ([above](#without-sign-in-which-requests-are-answered)).
 
 ## HTTP vs. SSH
 

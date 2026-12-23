@@ -54,7 +54,7 @@ HEADER_PATHS = ["/", "/static/vendor/htmx.min.js", "/query", "/api/v1/health"]
 EXPECT_HEADERS = {
     "x-content-type-options": "nosniff",
     "x-frame-options": "DENY",
-    "referrer-policy": "no-referrer",
+    "referrer-policy": "same-origin",
 }
 
 

@@ -5,6 +5,33 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Upgrading
+
+- **A `siftd serve` without sign-in now refuses names it does not know.** It answers to `localhost`, to any IP address, to its machine's host name (as `hostname` prints it) and to the address given with `--host`. If you reach it by another name (`http://box.lan:8484`, a Tailscale or proxy name), list the name on the server's machine, without `http://` or a port, and start the server again:
+
+  ```toml
+  [serve]
+  hosts = ["box.lan"]
+  ```
+
+  Only the server needs the upgrade, but a client is where you will notice. `siftd db push` from any version then ends with `Push failed: Push rejected by server (HTTP 403): this siftd serve has no sign-in, so it answers only to names it knows, and 'box.lan' is not one. ...`, followed by the line to write. `siftd db pull` says the same from this version on; 0.17.0 and older print only `HTTP 403`. Nothing is lost: once the name is listed, the same push sends what was refused. A server with `[serve.auth]` is not affected.
+- **Behind a reverse proxy, without sign-in,** list the name the proxy is reached by, and have the proxy pass on the `Host` it was asked for (nginx: `proxy_set_header Host $http_host;`). Otherwise tagging and pinning in the web UI can be refused.
+
+### Added
+
+- `serve.hosts`: the names a server without sign-in is reached by. `siftd config append serve.hosts box.lan` adds one. `siftd serve` does not start if it is not a list of plain names.
+
+### Security
+
+- **A web page could change and read a `siftd serve` that has no sign-in.** Any page open in a browser on a machine that reaches the server, also one that listens only on `127.0.0.1`, could tag and pin conversations and push made-up ones into the archive, without seeing the answer. A site that pointed its own name at the server's address could read everything. A server without sign-in now refuses, with 403, a change that comes from a page of another site, and any request under a name that is not its own. Programs that are not browsers, and siftd's own pages, work as before. A server with `[serve.auth]` was not open to this, since a page has no token. See [docs/concepts/serve.md](docs/concepts/serve.md#without-sign-in-which-requests-are-answered).
+- `siftd serve` sends `Referrer-Policy: same-origin` instead of `no-referrer`. Other sites still get no referrer; under the old value Firefox does not say, over plain HTTP, that a tag comes from the page of the web UI in `ui/`.
+
+### Changed
+
+- `siftd db pull` prints why the server refused, not only the status.
+
 ## [0.17.0] - 2026-12-22
 
 ### Upgrading

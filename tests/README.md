@@ -121,7 +121,7 @@ docstring so its row is meaningful.
 
 | Directory | Test files | Test functions |
 |-----------|------------|----------------|
-| `tests/` | 244 | 4223 |
+| `tests/` | 245 | 4233 |
 | `tests/adapters/` | 24 | 509 |
 | `tests/architecture/` | 28 | 128 |
 | `tests/cli/` | 32 | 716 |
@@ -319,6 +319,7 @@ docstring so its row is meaningful.
 | [test_serve_html_routes_edges.py](test_serve_html_routes_edges.py) | 8 | — |
 | [test_serve_html_routes_stepup.py](test_serve_html_routes_stepup.py) | 9 | — |
 | [test_serve_list_fields.py](test_serve_list_fields.py) | 8 | ``fields=id`` answers the conversation list with ids alone; ``omit=token_coverage`` drops that field and its read. |
+| [test_serve_origin.py](test_serve_origin.py) | 10 | A server without sign-in answers its own pages and programs, not the page of another site. |
 | [test_serve_push_concurrency.py](test_serve_push_concurrency.py) | 6 | A push must not own the server's event loop, and must not queue behind itself. |
 | [test_serve_routes_edges.py](test_serve_routes_edges.py) | 24 | — |
 | [test_serve_routes_stepup.py](test_serve_routes_stepup.py) | 8 | — |

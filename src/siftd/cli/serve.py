@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import socket
 import sys
 
 from siftd.output import status
@@ -21,8 +22,9 @@ def cmd_serve(args) -> int:
 
     from pathlib import Path
 
-    from siftd.config import get_config, parse_size_bytes
+    from siftd.config import get_config, get_config_table, parse_size_bytes
     from siftd.serve.app import create_app
+    from siftd.serve.origin import configured_hosts
 
     # Resolve DB path: CLI arg > config > default
     db_path = getattr(args, "db", None)
@@ -55,8 +57,6 @@ def cmd_serve(args) -> int:
     # Auth config
     auth_config = None
     if not args.no_auth:
-        from siftd.config import get_config_table
-
         auth_config = get_config_table("serve.auth")
 
     # Fail closed: refuse to bind a non-loopback address with auth disabled.
@@ -103,6 +103,7 @@ def cmd_serve(args) -> int:
             request_max_body_size=request_max_body_size,
             rate_limit_per_minute=rate_limit_per_minute,
             allow_live_endpoints=allow_live_endpoints,
+            hosts=(host, socket.gethostname(), *configured_hosts((get_config_table("serve") or {}).get("hosts"))),
             **ui_kwargs,
         )
     except ValueError as e:
