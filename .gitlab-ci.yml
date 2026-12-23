@@ -4,7 +4,7 @@
 # GitHub Actions (.github/workflows/). This pipeline exists only on the
 # gruel.network GitLab mirror (git.gruel.network/gruel/siftd): build the
 # production `siftd serve` image, push it to the homelab registry, and have
-# the `dev` stack roll it (deploy:dev, below).
+# the `dev` host run it (deploy:dev, below).
 #
 # Mirrors the garden-house:build pattern in the gruel.network repo: docker:27
 # + dind, login to the project registry, build the root Dockerfile, push
@@ -56,19 +56,26 @@ image:build:
     # Manual / scheduled trigger from the GitLab UI.
     - if: $CI_PIPELINE_SOURCE == "web"
 
-# Roll the image just pushed onto the dev stack: gruel.network's
-# dev-service:deploy pulls and recreates only the siftd service. `depend`
-# makes this pipeline's status the deploy's, so a green release pipeline means
-# the new image is running.
+# Run the image just pushed on dev. dev's app-refresh.sh pulls it and recreates only this app
+# (gruel.network, docs/architecture/deployment-system.md, "App-owned images on dev").
 deploy:dev:
   stage: deploy
-  needs:
-    - image:build
-  trigger:
-    project: infra/gruel.network
-    branch: main
-    strategy: depend
-  variables:
-    DEPLOY_DEV_SERVICE: siftd
-    DEPLOY_SOURCE_SHA: $CI_COMMIT_SHA
+  tags: [homelab]
+  image: alpine:3.20
+  needs: ["image:build"]
+  interruptible: false
+  resource_group: dev
+  environment: {name: dev}
   rules: *image-rules
+  variables:
+    DEV_HOST: 192.168.1.41
+    DEV_HOST_KEY: ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIINSE4F6NadE8xmfkHxr5tB3VNIlS2x3fFkoYLfbP2Vg
+  script:
+    - apk add --no-cache openssh-client
+    # The gruel group's protected file variable: present only on a protected branch or tag.
+    - install -m 600 "$DEPLOY_SSH_PRIVATE_KEY" /tmp/key
+    - echo "$DEV_HOST $DEV_HOST_KEY" > /tmp/known_hosts
+    - >-
+      ssh -i /tmp/key -o IdentitiesOnly=yes -o BatchMode=yes -o ServerAliveInterval=30
+      -o StrictHostKeyChecking=yes -o UserKnownHostsFile=/tmp/known_hosts
+      "deploy@$DEV_HOST" /opt/dev/app-refresh.sh siftd
