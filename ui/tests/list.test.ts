@@ -4,7 +4,7 @@ import type { Result, Sources } from '../app.contract.d.ts';
 import { answerStack, seedCorpus, setTags, toConversation, type Conversation } from '../lib/corpus';
 import { RUN, allRows, keepPassages, listRowWith, listRows } from '../lib/list';
 import { sift } from '../lib/sift';
-import { ROW } from '../lib/table';
+import { LIST_HEAD, ROW } from '../lib/table';
 // @ts-expect-error the page module is plain JavaScript
 import { element as hatch } from '../modules/web/index.js';
 
@@ -167,8 +167,10 @@ group('the reader\'s side list, and the way back', () => {
 
 /** The page's module over a list laid as the browser would lay it: each row at its top, in a box scrolled to `scrollTop`. */
 group('the rows on the page', () => {
-  const page = (scrollTop: number) => {
-    const said = new Map<number, Record<string, string>>(), box = { scrollTop, style: {}, getBoundingClientRect: () => ({ top: 300 }) };
+  /** With `head`, the list's head: its height with its line, stuck to the top of the box or gone up with the rows. */
+  const page = (scrollTop: number, head: 'sticky' | 'static' | '' = '') => {
+    const names = { getBoundingClientRect: () => ({ bottom: 300 + LIST_HEAD + 1 - (head === 'static' ? box.scrollTop : 0) }) };
+    const said = new Map<number, Record<string, string>>(), box = { scrollTop, style: {}, getBoundingClientRect: () => ({ top: 300 }), querySelector: (what: string) => (head !== '' && what === '[data-testid="list-names"]' ? names : null) };
     const element = { children: [] as object[], closest: () => box };
     let hovered = -1;
     const lay = (tops: Record<number, number>, over: { seq?: number; hand?: number } = {}) => {
@@ -176,7 +178,8 @@ group('the rows on the page', () => {
       element.children = at.map((i) => ({
         dataset: { at: String(i) }, matches: () => i === hovered,
         getAttribute: (k: string) => said.get(i)?.[k] ?? null, setAttribute: (k: string, v: string) => { said.set(i, { ...said.get(i), [k]: v }); },
-        getBoundingClientRect: () => ({ top: 300 + tops[i]! - box.scrollTop, bottom: 300 + tops[i]! + 37 - box.scrollTop }),
+        // A row is as tall as the way to the next: one that has its passage is a line taller itself.
+        getBoundingClientRect: () => ({ top: 300 + tops[i]! - box.scrollTop, bottom: 300 + (tops[i + 1] ?? tops[i]! + 37) - box.scrollTop }),
       }));
       hatch({ hatch: 'places', element, data: { rows: '7822', hand: String(over.hand ?? -1), laid: [over.seq ?? 1, ...at.map((i) => tops[i])].join(' ') } });
     };
@@ -201,6 +204,19 @@ group('the rows on the page', () => {
     expect(grown(0, (p) => { p.hover(3); return 1; })).toBe(after[3] - before[3]);
     expect(grown(50, () => {})).toBe(after[1] - before[1]);
     expect(grown(0, () => {})).toBe(0);
+  });
+
+  test('a row under the list\'s head is not in sight: the first below it is the one that stays', () => {
+    // The rows begin under the head, so each stands 28 px lower than its own top.
+    const below = (tops: Record<number, number>) => Object.fromEntries(Object.entries(tops).map(([i, y]) => [i, y + LIST_HEAD]));
+    const moved = (scrollTop: number, head: 'sticky' | 'static') => { const p = page(scrollTop, head); p.lay(below(before)); p.lay(below(after)); return p.box.scrollTop - scrollTop; };
+    // Scrolled by two rows and all but a px of the third, the head covers the third; its own passage does not put it in sight.
+    expect(moved(74 + 36, 'sticky')).toBe(after[3] - before[3]);
+    expect(moved(74, 'sticky')).toBe(after[2] - before[2]);
+    expect(moved(55, 'sticky')).toBe(after[1] - before[1]);
+    expect(moved(0, 'sticky')).toBe(0);
+    // In a narrow window the head goes up with the rows and covers none.
+    expect(moved(74 + 36, 'static')).toBe(after[2] - before[2]);
   });
 
   test('another list, or rows only scrolled in, moves nothing', () => {

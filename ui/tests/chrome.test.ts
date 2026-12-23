@@ -298,6 +298,13 @@ group('gold', () => {
     for (const name of ['KeyOpen', 'KeySwitch', 'KeyLink']) expect([name, /kept/.test(block(parts, name))]).toEqual([name, false]);
     expect(block(parts, 'LoupeCard')).not.toContain('color="kept.ink"');
   });
+
+  test('is on the assay in the one figure that sums the kept, and in no caption or figure of the atlas\'s margin', () => {
+    const gold = /"kept(\.ink|\.wash)?"|--kept/, wearing = (p: string) => read(p).split('\n').filter((l) => gold.test(l));
+    expect(wearing('assay.contract').map((l) => /testId="([\w-]+)"/.exec(l)?.[1])).toEqual(['hero-figure']);
+    const atlas = read('atlas.contract').split('\n');
+    for (const said of ['text "the atlas"', 'text "the area"', 'testId="atlas-cost"', 'testId="atlas-off"', 'testId="atlas-waits"']) expect([said, atlas.some((l) => l.includes(said)), atlas.filter((l) => l.includes(said) && gold.test(l))]).toEqual([said, true, []]);
+  });
 });
 
 group('the bar', () => {

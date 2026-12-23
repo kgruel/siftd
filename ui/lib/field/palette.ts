@@ -168,9 +168,24 @@ export const PAPER = `#${[1, 3, 5].map((k) => Math.round(parseInt(DARK.ink.slice
 /** A held bead's rim by Night (the lab in the line), and the width of a bead's rim otherwise. */
 export const HELD_RIM = 1, BEAD_RIM = 0.75;
 
+/**
+ * The mass is quiet and its peaks are not: how much of its ore a body keeps, the rest the ground it lies on. `pan`
+ * is the horizon's bands and every kept bead but the costliest (`dearOf`, draw.ts), `held` what a filter holds back
+ * by Day (by Night that is the paper). The crest line, the contacts, a rim and the costliest beads keep all of it.
+ */
+export const QUIET = { light: { pan: 0.54, held: 0.3 }, dark: { pan: 0.46, held: PAPER_ALPHA } } as const;
+/** A colour laid over a ground at this share, as one opaque colour of the first one's space. */
+export function mixed(colour: string, ground: string, a: number): string {
+  const p3 = !colour.startsWith('#'), g = p3 ? p3OfHex(ground) : channelsOf(ground), o = channelsOf(colour);
+  const m = [0, 1, 2].map((c) => g[c]! + (o[c]! - g[c]!) * a);
+  return p3 ? p3String(m) : `#${m.map((x) => Math.round(x * 255).toString(16).padStart(2, '0')).join('')}`;
+}
+
 /** By Day a kept grain stands 1 px proud of the floor: its hard shadow, down-right, in `shadow` at this alpha. */
 export const CAST_ALPHA = 0.3;
 
+/** How a set of beads is drawn: by colour * ALPHAS + alpha step their fills and rims, by colour their ore. */
+export interface Beads { fills: string[]; rims: string[]; ore: string[]; rimW: number }
 export interface Paint {
   dark: boolean;
   p3: boolean;
@@ -195,14 +210,18 @@ export interface Paint {
   wash: string;
   /** A bead's thin darker rim in light mode. */
   rim: string;
+  /** A failure's tick over a small grain, and over one of the quiet mass. */
   tick: string;
+  tickQuiet: string;
   /** Plate trails by colour and weight step (3 steps): `trail[c * 3 + w]`. */
   trail: string[];
   /**
-   * What a mesh holds, drawn as `fills`, `rims` and `ore` are: their ores by Day; by Night the paper's
-   * body (the same for every lab) with its lab in the line, a 1 px rim in its ore.
+   * What a mesh holds, drawn as `fills`, `rims` and `ore` are: a quiet body (by Day its ore thinned, by Night the
+   * paper, the same for every lab) with its lab in the line, a 1 px rim in its ore.
    */
-  held: { fills: string[]; rims: string[]; ore: string[]; rimW: number };
+  held: Beads;
+  /** A kept bead that is not among the costliest: its ore thinned, and a 1 px rim in all of it. */
+  quiet: Beads;
   /** By Day, a kept grain's 1 px cast shadow (Night casts nothing: ''). */
   cast: string;
   /** The stage's floor as it reads: the bath by Night; by Day the concrete at its aggregate's mean (`floorOf`). */
@@ -248,6 +267,9 @@ export function paint(dark: boolean, p3 = false): Paint {
     ore.push(h);
     for (const a of [0.35, 0.6, 0.85]) trail.push(withAlpha(h, a));
   });
+  const Q = dark ? QUIET.dark : QUIET.light;
+  const steps = (body: (c: number) => string) => ORES.flatMap((_, c) => { const h = body(c); return Array.from({ length: ALPHAS }, (_, s) => withAlpha(h, (s + 1) / ALPHAS)); });
+  const lined = (body: (c: number) => string): Beads => ({ fills: steps(body), rims: fills, ore, rimW: HELD_RIM });
   const p: Paint = {
     dark, p3, fills, streak, ore, t, trail, rims, rimW: BEAD_RIM,
     tint: ramps.map((r) => r.tint), shade: ramps.map((r) => r.shade),
@@ -257,9 +279,9 @@ export function paint(dark: boolean, p3 = false): Paint {
     wash: rgba(t.kept, dark ? 0.16 : 0.12),
     rim: rgba(LIGHT.ink, 0.28),
     tick: rgba(t['ink.soft'], 1),
-    held: dark
-      ? { fills: ORES.flatMap(() => Array.from({ length: ALPHAS }, (_, s) => withAlpha(PAPER, (s + 1) / ALPHAS))), rims: fills, ore, rimW: HELD_RIM }
-      : { fills, rims, ore, rimW: BEAD_RIM },
+    tickQuiet: rgba(t['ink.soft'], Q.pan),
+    held: lined((c) => (dark ? PAPER : mixed(ore[c]!, t.sunk, Q.held))),
+    quiet: lined((c) => mixed(ore[c]!, floorOf(dark), Q.pan)),
     cast: dark ? '' : rgba(t.shadow, CAST_ALPHA),
     floor: floorOf(dark),
   };

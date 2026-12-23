@@ -347,7 +347,7 @@ test('the hatches are a section: the stipple is aggregate fixed to the canvas, a
 });
 
 
-test('the dial is a surveyor’s: a graduated ring, stamped quarters, one pyrite needle on the busiest hour', async () => {
+test('the dial is a surveyor’s: a graduated ring, stamped quarters, one needle on the busiest hour, in ink: gold is for what is kept', async () => {
   const { dialOf, HOUR_ANGLE } = await import('../lib/dial');
   const { drawDial, dialGeometry } = await import('../lib/plates/time');
   const hr = (h: number) => ({ start: Date.UTC(2026, 10, 16, h, 10) / 1000, weight: 1, lab: 'anthropic' });
@@ -363,9 +363,10 @@ test('the dial is a surveyor’s: a graduated ring, stamped quarters, one pyrite
   const texts = calls.filter((c) => c.op === 'fillText').map((c) => String(c.args[0]));
   for (const q of ['00', '06', '12', '18']) expect(texts).toContain(q);
   const g = dialGeometry(380);
-  const kept = calls.findIndex((c) => c.op === '=fillStyle' && c.args[0] === p.kept);
-  expect(kept).toBeGreaterThan(-1);
-  const tip = calls.slice(kept).find((c) => c.op === 'moveTo')!.args as number[];
+  expect(calls.some((c) => [p.kept, p.keptWash].includes(String(c.args[0])))).toBe(false);
+  const needle = calls.findLastIndex((c) => c.op === '=fillStyle' && c.args[0] === p.ink);
+  expect(needle).toBeGreaterThan(-1);
+  const tip = calls.slice(needle).find((c) => c.op === 'moveTo')!.args as number[];
   const angle = (Math.atan2(tip[0]! - g.cx, -(tip[1]! - g.cy)) + 2 * Math.PI) % (2 * Math.PI);
   expect(angle / HOUR_ANGLE).toBeCloseTo(14.5, 3);
   expect(Math.hypot(tip[0]! - g.cx, tip[1]! - g.cy)).toBeLessThan(g.rimInner);
