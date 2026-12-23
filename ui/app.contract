@@ -1,4 +1,4 @@
-use Time, Viewport, Page, Pour, Answered, Geo, Filter, Share, Bin, Decade, Row, List, Hint, Typed, Sieve, Lens, Brush, FieldProbe, Landings, SoundHit, Transcript, Looked, Cover, Given, Call, Reply, Account, Assay, Aim, AtlasView, AtlasProbe, XRayView, FilesView, RelatedView, SwarmView, Lane, Running from "./shapes.contract"
+use Time, Viewport, Page, Pour, Answered, Geo, Filter, Share, Bin, Decade, Row, List, Hint, Typed, Sieve, Lens, Brush, FieldProbe, Landings, SoundHit, Transcript, Looked, Cover, Given, Call, Reply, Account, Assay, Aim, AtlasView, AtlasProbe, XRayView, FilesView, RelatedView, SwarmView, Lane, Running, Fits, AtlasTime, Erased, May, Erasure from "./shapes.contract"
 use Stamp, Fact, Meta, Display, Key, Slab, KeyButton, KeySwitch, KeyPick, KeyOpen, KeyLink, KeyGlyph, KeyGlyphSwitch, KeyAim, KeyName, Glyph, Rivets, PanMark, plural, grouped, tagToken, monoW, RowLine, RowList, ListHead, listHead, rowCalled, KeyHeavy, LoupeCard from "./parts.contract"
 use Mark from "./marks.contract"
 use Reader from "./reader.contract"
@@ -207,6 +207,7 @@ component App
   // The box has the focus because the page gave it, and nobody has asked for it or written in it since.
   state lent = true
   state labelling = false
+  state tagging = false
   state tray = ""
   state trayN = 0
   state sel = -1
@@ -252,6 +253,16 @@ component App
   state callShut = ""
   state givenFor = ""
   state labelDraft = ""
+  // Erasing a conversation: the one it is asked for in, the one siftd was last told to erase, why, and the hand is in the
+  // box for that. The question stays with its conversation: whoever goes on while siftd is at it, and comes back, finds
+  // what came of it there.
+  state eraseFor = ""
+  state eraseSent = ""
+  // Counts the times it was asked for, and the one that siftd was last told in: a refusal is of that one, not of the next.
+  state eraseAsks = 0
+  state eraseSentAt = 0
+  state why = ""
+  state saying = false
   state labelNew = ""
   // What the assay counts by; kept under a name of its own, since `weigh` was kept with another default.
   state countBy = "cost" persist
@@ -295,6 +306,20 @@ component App
   state aly = 0
   state placeAt = -1
   state akey = ""
+  // Time on the atlas (lib/atlas/time.ts). `tmode` is what has the strip: "hand" from a press to its release, "play", a
+  // key's name until its span is written; "" is nothing. It moves the span `tfrom`..`tto`: by what `tx0` is on, to `tx`,
+  // or as Play number `tplay` does. `tlift` is a filter that stands and is being moved: out of the sift until it is put back.
+  state tw = 0
+  state tmode = ""
+  state tdrag = false
+  state tx0 = -1
+  state tx = -1
+  state tfrom = 0
+  state tto = -1
+  state tfills = false
+  state tplay = 0
+  state ttick = 0
+  state tlift = ""
   state xrayOpen = false
   state xrayDown = false
   state xrayAim = -1
@@ -368,21 +393,35 @@ component App
   derive news = pour.newest > edition ? pour.fresh : 0
   // The filters Return would stand, known at the letter: the sift follows the draft a moment later.
   resource typed = typed(draft) as shape Typed else empty()
-  resource answered = answered(stack, live, ordered, edition) as shape Answered else empty()
-  resource sieve = sift(stack, live, tray, arrange, openId, readFirst, viewport.width, viewport.height, time.timeZone, unfolded, ordered, edition, answered.landed, (pour.shown > 0 ? 0 : counted)) with time.epochAtZero, (`${stack}|${live}`.includes("is:live") ? lane.marks : lane.spared) as shape Sieve else empty()
+  derive tmoves = mapping and (tmode == "hand" ? tdrag : tmode != "")
+  derive sifts = tmoves and tlift != "" ? stack.split("|").filter(t => t != tlift).join("|") : stack
+  resource answered = answered(sifts, live, ordered, edition) as shape Answered else empty()
+  resource sieve = sift(sifts, live, tray, arrange, openId, readFirst, viewport.width, viewport.height, time.timeZone, unfolded, ordered, edition, answered.landed, (pour.shown > 0 ? 0 : counted)) with time.epochAtZero, (`${sifts}|${live}`.includes("is:live") ? lane.marks : lane.spared) as shape Sieve else empty()
   resource lane = lane(openId, time.timeZone) with time.epochAtZero, page.visibilityState, met as shape Lane else empty()
   resource running = running(sieve.laneSeq, laneRows, lane.seq, (laneOver or laneHeld)) as shape Running else empty()
   // Why the rows near the screen are here: asked for the rows that are laid, kept in the data module.
-  resource passages = passages(stack, live, sieve.listSeq, listY, seek) as shape number else empty()
+  resource passages = passages(sifts, live, sieve.listSeq, listY, seek) as shape number else empty()
   resource near = listRows(sieve.listSeq, passages, listY, (reading ? -1 : sel), seek) as shape List else empty()
-  resource looked = sought(openId, stack) when openId != "" as shape Looked else empty()
-  resource script = transcript(openId, show, (windowFor == openId ? turnsFrom : byAddress ? max(0, addressed - 1) : -1), (byAddress ? max(turnsShown, addressed + 5) : turnsShown), time.timeZone, stack, matchAsked, looked.key) with time.epochAtZero when openId != "" as shape Transcript else empty()
-  resource cover = cover(openId, time.timeZone) when openId != "" as shape Cover else empty()
+  // Nothing more is asked of a conversation once siftd has erased it, so nothing that was read of it stays on the page.
+  resource may = may(openId, edition) when openId != "" as shape May else empty()
+  mutation erasing as shape Erased queue refreshes sieve, assay then afterErase
+  derive erased = match erasing { case some(e) => e, case none => Erased(id="", ok=false, sent=0, machines="", copies=0, keptBy="", old=false, late=false, agents=0, error="") }
+  derive gone = openId != "" and erased.ok and erased.id == openId
+  derive readable = openId != "" and not gone
+  resource looked = sought(openId, stack) when readable as shape Looked else empty()
+  resource script = transcript(openId, show, (windowFor == openId ? turnsFrom : byAddress ? max(0, addressed - 1) : -1), (byAddress ? max(turnsShown, addressed + 5) : turnsShown), time.timeZone, stack, matchAsked, looked.key) with time.epochAtZero when readable as shape Transcript else empty()
+  // The id is not one conversation's alone: which it fits.
+  derive several = match failure(script) { case some(f) => f.code == "several", case none => false }
+  resource fits = fits(openId, time.timeZone) when openId != "" and several as shape Fits else empty()
+  resource cover = cover(openId, time.timeZone) when readable as shape Cover else empty()
   mutation giving as shape Given
-  resource call = callDetail(callOpen, script.matchWords, script.unanswered.includes(callOpen)) when callOpen != "" as shape Call else empty()
+  resource call = callDetail(callOpen, script.matchWords, script.unanswered.includes(callOpen)) when callOpen != "" and readable as shape Call else empty()
   resource assay = assay(stack, live, countBy, viewport.width, time.timeZone) with time.epochAtZero when weighing or carding as shape Assay else empty()
   resource plateAt = plateAim(aimPlate, aimX, aimY, aimX0, aimY0, aimDown, aimFocus, assay.seq) when weighing as shape Aim else empty()
   mutation labelled as shape Reply queue refreshes sieve, script, assay then afterLabel
+  derive eraseAsked = openId != "" and eraseFor == openId and not gone
+  resource erasure = erasure(openId, eraseAsks) when eraseAsked as shape Erasure else empty()
+  derive eraseRuns = pending(erasing) and eraseSent == openId
   // Sign-in (lib/auth.ts): the corpus was refused for want of it, who is signed in, and the two acts.
   derive refusal = match failure(pour) { case some(f) => f.code, case none => pour.trouble }
   derive signinAsked = failed(pour) and refusal == "signin"
@@ -400,7 +439,7 @@ component App
   derive resumable = (lane.known or lane.lost) and not runs
   // The bar's key: where it has its room, and what the title says of it.
   derive waitIn = viewport.width >= (account.on ? 1400 : 1100) ? "words" : wide ? "short" : viewport.width >= (account.on ? 660 : 560) ? "words" : "well"
-  derive tabTitle = `${lane.waiting > 0 ? `(${lane.waiting}) ` : ""}${lost ? "Not here · siftd" : reading and script.id == openId and script.title != "" ? `${script.title} · siftd` : reading and cover.id == openId and cover.title != "" ? `${cover.title} · siftd` : weighing ? "The assay · siftd" : mapping ? "The atlas · siftd" : carding ? "The assay card · siftd" : "siftd"}`
+  derive tabTitle = `${lane.waiting > 0 ? `(${lane.waiting}) ` : ""}${lost ? "Not here · siftd" : gone ? "Erased · siftd" : reading and script.id == openId and script.title != "" ? `${script.title} · siftd` : reading and cover.id == openId and cover.title != "" ? `${cover.title} · siftd` : weighing ? "The assay · siftd" : mapping ? "The atlas · siftd" : carding ? "The assay card · siftd" : "siftd"}`
 
   derive still = viewport.prefersReducedMotion
   derive dark = viewport.prefersColorScheme == "dark"
@@ -410,8 +449,9 @@ component App
   resource brush = fieldBrush(bx, px, sieve.fieldSeq) when down and dragged as shape Brush else empty()
   resource landing = fieldLandings(sieve.fieldSeq) when soundOn and not still as shape Landings else empty()
   resource probed = fieldProbe(probeTick) as shape FieldProbe else empty()
-  resource atlas = atlasView(sieve.fieldSeq, aw, ah, avx, avy, avz, claim, stack, draft, aheed, (anamed ? arest : aheed), time.timeZone) when mapping as shape AtlasView else empty()
+  resource atlas = atlasView(sieve.fieldSeq, aw, ah, avx, avy, avz, claim, sifts, draft, aheed, (anamed ? arest : aheed), time.timeZone) when mapping as shape AtlasView else empty()
   resource atlasAt = atlasLens(apx, apy, acx, acy, azc, atlas.seq, sieve.fieldSeq, time.timeZone, aw, ah, akey) when mapping and (apx >= 0 or akey != "") and not aname as shape Lens else empty()
+  resource atime = atlasTime(atlas.seq, sieve.fieldSeq, sifts, live, tw, (tmode == "hand" and not tdrag ? "" : tmode), tx0, tx, tfrom, tto, tplay, ttick, time.timeZone) when mapping as shape AtlasTime else empty()
   resource atlasProbed = atlasProbe(probeTick) when mapping as shape AtlasProbe else empty()
   derive ak0 = aw > 36 and ah > 36 and atlas.spanX > 0 and atlas.spanY > 0 ? min((aw - 36) / atlas.spanX, (ah - 36) / atlas.spanY) : 1
   derive azc = min(max(az, 1), atlas.zoomMax > 0 ? atlas.zoomMax : 64)
@@ -423,9 +463,9 @@ component App
   derive azoomed = az > 1
   derive azdeep = azc >= atlas.zoomMax
   derive claimShown = aclaimDrag or (atlas.claim.token != "" and draft == atlas.claim.token) ? claim : ""
-  resource xray = xray(openId, time.timeZone, xrayW, xrayH) when openId != "" and xrayOpen as shape XRayView else empty()
+  resource xray = xray(openId, time.timeZone, xrayW, xrayH) when readable and xrayOpen as shape XRayView else empty()
   // A narrow window has no log to open, so its papers are asked for with the conversation: their keys say what is there.
-  derive papered = openId != "" and (xrayOpen or not wide)
+  derive papered = readable and (xrayOpen or not wide)
   resource files = files(openId) when papered as shape FilesView else empty()
   resource related = related(openId, time.timeZone, wide) with time.epochAtZero when papered as shape RelatedView else empty()
   resource swarm = swarm(openId, time.timeZone) with time.epochAtZero when papered as shape SwarmView else empty()
@@ -449,7 +489,7 @@ component App
   derive wide = viewport.width >= 900
   derive geo = sieve.geo
   derive labelError = match labelled { case some(r) => r.error, case none => "" }
-  derive busy = typing or labelling
+  derive busy = typing or labelling or saying
   derive trayWide = min(460, geo.width - 2 * geo.pad - 340)
   derive trayW = sieve.trayOf != "" and not reading and not weighing and not mapping ? trayWide : 0
   // A row's width, set from the window's: the bar the list scrolls by, where the browser gives it room, lies in the page's
@@ -624,7 +664,7 @@ component App
   // It is taken at once unless a hand is on the list (it is scrolled, a row is selected or pointed at, the field is
   // being brushed, a conversation is open): then the hopper says how many wait, and a press takes them.
   derive watched = page.visibilityState != "hidden"
-  derive hand = (listY > 0 and not weighing and not mapping) or sel >= 0 or hot != "" or down or reading
+  derive hand = (listY > 0 and not weighing and not mapping) or sel >= 0 or hot != "" or down or reading or tmoves
   task listens when watched and not unread and (pour.shown > 0 or (failed(pour) and not signinAsked))
     every(20000, listen)
   task leaves when not left and not (watched and page.hasFocus)
@@ -654,6 +694,7 @@ component App
     laneRoom = laneHad
 
   action edit(v: string)
+    timeDrop()
     lent = false
     draft = v.replaceAll("|", " ")
     sel = -1
@@ -689,7 +730,9 @@ component App
     let q = withPlace(next == "" ? "" : `?m=${encodeURIComponent(next)}${ordered == "" ? "" : `&o=${ordered}`}`, reading ? place : "")
     nav = push(nav, (reading ? path("conv", openId) : weighing ? path("assay") : mapping ? path("atlas") : carding ? path("card") : path("home")) + q)
   action commit
-    if sel >= 0 and not reading
+    if tmode == "play"
+      timeStop()
+    else if sel >= 0 and not reading
       openSelected()
     else
       if hintAt >= 0
@@ -995,6 +1038,7 @@ component App
     matchSet = ""
     callSet = ""
     callShut = ""
+    saying = false
   // The sift changed under an open conversation: what is on screen stays, at no match until one is stepped to.
   action standStill
     if script.id == openId
@@ -1021,6 +1065,17 @@ component App
         windowTo(readFrom, readTo)
       turnSet = i
       nav = replace(nav, path("conv", openId) + withPlace(query, `${i + 1}`))
+  // A link may name a conversation otherwise than siftd does. Once it has answered, the address says its own id, in the
+  // same entry and at the same place; all else here goes by that one.
+  task named when reading and script.asked == openId and script.id != openId key=script.asked
+    after(1, takeName)
+  action takeName
+    if reading and script.asked == openId and script.id != openId
+      if readFirst == openId
+        readFirst = script.id
+      if windowFor == openId
+        windowFor = script.id
+      nav = replace(nav, path("conv", script.id) + withPlace(query, placeWord))
   // The place is in the address, in the entry the conversation has, so Back does not walk through the turns. A scroll
   // writes it as it comes to rest; a step, once no other has followed it: a browser refuses 200 writes in ten seconds.
   task placeKept when reading and script.id == openId and place != placeWord key=place
@@ -1238,10 +1293,18 @@ component App
         scrollIntoView(`turn-${i}`, behavior="smooth")
   action editLabel(v: string)
     labelDraft = v
+  action openTag
+    tagging = true
   action labelOn
     labelling = true
   action labelOff
     labelling = false
+  // Left, the tag field stays as wide as it is for as long as a press takes. The keys after it would slide from under the
+  // pointer that took the focus from it, between its going down and its coming up, and the press would be nobody's.
+  task tagShuts when tagging and not labelling
+    after(250, shutTag)
+  action shutTag
+    tagging = false
   action addLabel
     if labelDraft.trim() != "" and not pending(labelled)
       labelNew = labelDraft.trim()
@@ -1254,6 +1317,40 @@ component App
       labelDraft = ""
   action byLabel(name: string)
     toggle(tagToken(name))
+  action askErase
+    if eraseAsked
+      keepIt()
+    else
+      eraseFor = openId
+      eraseAsks = eraseAsks + 1
+      why = ""
+      focus("erase-ask")
+  // While siftd is at it there is nothing to take back.
+  action keepIt
+    if not eraseRuns
+      eraseFor = ""
+      saying = false
+      focus("erase")
+  action editWhy(v: string)
+    why = v
+  action whyOn
+    saying = true
+  action whyOff
+    saying = false
+  action eraseIt(agents: string)
+    if not eraseRuns
+      focus("erase-ask")
+      saying = false
+      eraseSent = openId
+      eraseSentAt = eraseAsks
+      send erasing = erase(openId, agents, why)
+  action afterErase
+    if erased.ok
+      if eraseFor == erased.id
+        eraseFor = ""
+        why = ""
+      if gone
+        focus("erase-done")
 
   action atlasSet(x: number, y: number, z: number, glide: bool)
     let zz = min(atlas.zoomMax > 0 ? atlas.zoomMax : 64, max(1, z))
@@ -1395,6 +1492,88 @@ component App
         atlasSet(p.gx, p.gy, p.gz, true)
       case none
         placeAt = -1
+  action timeSize(w: number, h: number)
+    tw = floor(w)
+  // A press on the strip takes the span as it is: Play stops where it was read last.
+  action timePress(e: PointerEvent)
+    if e.button == 0 and atime.ready
+      tmode = "hand"
+      tdrag = false
+      tx0 = e.offsetX
+      tx = e.offsetX
+      tfrom = atime.from
+      tto = atime.to
+      tlift = atime.standing != "" ? atime.standing : tlift
+  action timeMove(e: PointerEvent)
+    tx = e.offsetX
+    if tmode == "hand" and not tdrag and max(e.offsetX - tx0, tx0 - e.offsetX) > 2
+      tdrag = true
+  action timeRelease(e: PointerEvent)
+    if tmode == "hand"
+      timeWrite(tdrag ? (atime.whole ? "" : atime.token) : atime.tap)
+  action timeLeave(on: bool)
+    if not on and tmode != "hand"
+      tx = -1
+  // The span as a filter: in the place of the one that was moved, else written in the box, to be drawn again or added.
+  action timeWrite(token: string)
+    let lifted = tlift
+    tmode = ""
+    tdrag = false
+    tlift = ""
+    sel = -1
+    hintAt = -1
+    draft = lifted != "" ? "" : token
+    live = lifted != "" ? "" : token
+    if soundOn and not still
+      playSound("assets/sounds/brush.wav", gain=0.18, group="brush", playbackRate=1.2)
+    if lifted != "" and lifted != token
+      setStack(stack.split("|").map(t => t == lifted ? token : t).filter(t => t != "").join("|"))
+  action timePlay
+    if tmode == "play"
+      timeStop()
+    else
+      if atime.ready
+        tlift = atime.standing
+        tfrom = atime.playFrom
+        tto = atime.playTo
+        tfills = atime.fills
+        tplay = tplay + 1
+        tmode = "play"
+  action timeStop
+    timeWrite(atime.whole ? "" : atime.token)
+  // The canvases go by their own frames; the page reads where they are a few times a second, and the sift follows.
+  task timeTicks when mapping and tmode == "play" key=tplay
+    every(120, timeTick)
+  action timeTick
+    ttick = ttick + 1
+  task timeSifts when tmoves and (tmode == "play" or tmode == "hand") and atime.token != live
+    every(320, timeSift)
+  action timeSift
+    draft = atime.token
+    live = atime.token
+  task timeArrives when mapping and tmode == "play" and atime.done key=tplay
+    after(1, timeStop)
+  task timeQuits when not mapping and tmode != ""
+    after(1, timeDrop)
+  action timeDrop
+    tmode = ""
+    tdrag = false
+    tlift = ""
+  action timeKey(k: string)
+    if k == "ArrowLeft" or k == "ArrowRight" or k == "ArrowUp" or k == "ArrowDown" or k == "PageUp" or k == "PageDown" or k == "Home" or k == "End"
+      preventDefault()
+      stopPropagation()
+      if atime.ready and tmode != "hand"
+        tlift = tmode == "" ? atime.standing : tlift
+        tfrom = atime.from
+        tto = atime.to
+        tmode = k
+    if k == "Enter" and draft != ""
+      preventDefault()
+      stopPropagation()
+      commit()
+  task timePut when tmode != "" and tmode != "hand" and tmode != "play" key=`${tmode}|${tfrom}|${tto}`
+    after(1, timeStop)
   action toggleXray
     xrayOpen = not xrayOpen
     xrayAim = -1
@@ -1521,6 +1700,8 @@ component App
             live = ""
           else if typing or labelling
             focusReader()
+          else if eraseAsked
+            keepIt()
           else
             if callOpen != ""
               shutCall()
@@ -1594,7 +1775,9 @@ component App
         if help
           help = false
         else
-          if hintAt >= 0
+          if tmode == "play"
+            timeStop()
+          else if hintAt >= 0
             hintAt = -1
           else
             if draft != ""
@@ -1665,7 +1848,7 @@ component App
       button press=probeField appearance="none" position="absolute" left=0 top=0 width=2 height=2 opacity=0 tabindex=-1 aria-hidden=true testId="field-probe"
 
       if help
-        Legend(shut=shutHelp, wide=wide, w=viewport.width, still=still, kinds=sieve.asideKinds)
+        Legend(shut=shutHelp, wide=wide, w=viewport.width, still=still, kinds=sieve.asideKinds, people=sieve.people)
 
       if lost
         main display="flex" flex-direction="column" align-items="flex-start" gap=14 padding=48 flex=1 testId="notfound"
@@ -1710,7 +1893,7 @@ component App
                     News(n=news, trouble=pour.trouble, w=hopperKeyW(sieve.total), still=still, take=takeThem, ask=listen, enter=signIn)
                   if reading
                     row position="absolute" top=geo.ribbonH bottom=0 left=0 right=0 testId="pan"
-                      if not xrayOpen
+                      if not xrayOpen or gone
                         column flex="none" width=(geo.railW + geo.pad) min-height=0 padding=`0 0 0 ${geo.pad}px` border-right="1px solid var(--line)"
                           scroll id="list" flex=1 min-height=0 padding="0 0 48px" background-color="page" role="region" aria-label="Kept conversations" testId="list" scroll=scrolled scrollTop=railAt
                             view id="list-head" height=0 aria-hidden=true
@@ -1720,11 +1903,11 @@ component App
                               Nothing(worded=sieve.worded, without=sieve.without, lift=lift, several=stack.includes("|"), written=(draft != ""), clear=clearDraft, liftAll=liftAll, aside=(asideOn ? 0 : sieve.aside), kinds=sieve.asideKinds, show=toggle(asideToken()))
                       column flex="1 1 0px" min-width=0 min-height=0 background-color="page" role="region" aria-labelledby="reader-title" testId="reader"
                         animation=(still ? "none" : "arrive 220ms cubic-bezier(0.23, 1, 0.32, 1) both")
-                        Reader(script=script, cover=cover, id=openId, missing=failed(script), loading=(not current(script)), call=call, callOpen=callOpen, callPending=(callOpen != "" and not current(call)), turnsShown=turnsShown, turnAt=turnNow, still=still, wide=true, prevId=sieve.prevId, nextId=sieve.nextId, at=sieve.openAt, kept=sieve.kept, labelDraft=labelDraft, labelError=labelError, labelNew=labelNew, labelling=labelling, running=runs, resumable=resumable, live=lane.open, foot=(footFor == openId), rest=restAt, fresh=(footAt < 0 ? 0 : footSize - footAt), footSeen=footSeen, place=(placed.id == openId and placed.id != "" ? `${placed.top} ${placed.off} ${placed.sheet} ${placings}` : ""), flowGrew=flowGrew, toFoot=toFoot, held=sieve.openHeld, aside=sieve.openAside, show=show, stack=stack, backTo=(fromAtlas ? "the atlas" : "the pan"), xrayOpen=xrayOpen, toggleXray=toggleXray,
-                          leave=leave, words=words, layer=layer, openCall=openCall, toTurn=seekTurn, prev=step(sieve.prevId), next=step(sieve.nextId), seek=seekAt, stepMatch=stepMatch, goToMatch=goToMatch, copy=copy, refLine=refLine, save=save, given=given, editLabel=editLabel, addLabel=addLabel, dropLabel=dropLabel, byLabel=byLabel, sift=toggle, labelOn=labelOn, labelOff=labelOff,
+                        Reader(script=script, cover=cover, id=openId, missing=(gone or failed(script)), several=several, fits=fits, loading=(not current(script)), call=call, callOpen=callOpen, callPending=(callOpen != "" and not current(call)), turnsShown=turnsShown, turnAt=turnNow, still=still, wide=true, prevId=sieve.prevId, nextId=sieve.nextId, at=sieve.openAt, kept=sieve.kept, labelDraft=labelDraft, labelError=labelError, labelNew=labelNew, labelling=labelling, tagging=tagging, openTag=openTag, running=runs, resumable=resumable, live=lane.open, foot=(footFor == openId), rest=restAt, fresh=(footAt < 0 ? 0 : footSize - footAt), footSeen=footSeen, place=(placed.id == openId and placed.id != "" ? `${placed.top} ${placed.off} ${placed.sheet} ${placings}` : ""), flowGrew=flowGrew, toFoot=toFoot, held=sieve.openHeld, aside=sieve.openAside, show=show, stack=stack, backTo=(fromAtlas ? "the atlas" : "the pan"), xrayOpen=xrayOpen, toggleXray=toggleXray,
+                          leave=leave, words=words, layer=layer, openCall=openCall, toTurn=seekTurn, prev=step(sieve.prevId), next=step(sieve.nextId), seek=seekAt, stepMatch=stepMatch, goToMatch=goToMatch, copy=copy, refLine=refLine, save=save, given=given, editLabel=editLabel, addLabel=addLabel, dropLabel=dropLabel, byLabel=byLabel, sift=toggle, labelOn=labelOn, labelOff=labelOff, may=may, asking=eraseAsked, erasure=erasure, asks=eraseAsks, told=(erased.id == openId and eraseSentAt == eraseAsks), erasing=eraseRuns, erased=erased, gone=gone, why=why, askErase=askErase, keepIt=keepIt, eraseIt=eraseIt, editWhy=editWhy, whyOn=whyOn, whyOff=whyOff,
                           from=readFrom, to=readTo, lazy=(not xrayDown), moreTurns=xrayMore, earlier=xrayEarlier,
                           papers=papers, tucked=tucked, across=855, files=files, related=related, swarm=swarm, query=query, togglePaper=togglePaper, onSheet=xrayAtlas)
-                          XRay(open=xrayOpen, script=script, xray=xray, files=files, related=related, turnAt=turnAt, aim=xrayAim, down=xrayDown, papers=papers, still=still, dark=dark,
+                          XRay(open=(xrayOpen and not gone), script=script, xray=xray, files=files, related=related, turnAt=turnAt, aim=xrayAim, down=xrayDown, papers=papers, still=still, dark=dark,
                             railW=geo.railW, pad=geo.pad, toTurn=xrayScrub, togglePaper=togglePaper, aimAt=xrayAimAt, hold=xrayHold, fit=xrayFit, keyed=(xrayKeyedFor == openId))
                   if weighing
                     column position="absolute" top=geo.ribbonH bottom=0 left=0 right=0 min-width=0 padding=`0 ${geo.pad}px` background-color="page" testId="assay"
@@ -1738,7 +1921,9 @@ component App
                       AtlasPage(atlas=atlas, at=atlasAt, sieve=sieve, stack=stack, query=query, draft=draft, ax=acx, ay=acy, az=azc, k=ak, aw=aw, ah=ah, vx=avx, vy=avy, vz=avz, glideN=aglide, gliding=agliding,
                         apx=apx, apy=apy, adown=adown, overName=aname, claiming=claiming, claim=claimShown, claimDrag=aclaimDrag, placeAt=placeAt, still=still, dark=dark,
                         move=atlasMove, press=atlasPress, release=atlasRelease, leave=atlasLeave, wheel=atlasWheel, zoom=atlasZoom, home=atlasHome, claimKey=atlasClaim, place=atlasPlace, pick=toggle,
-                        size=atlasSize, keyed=atlasKey, nameOver=atlasName, heedTo=atlasHeed, letGo=alet, walked=akey)
+                        size=atlasSize, keyed=atlasKey, nameOver=atlasName, heedTo=atlasHeed, letGo=alet, walked=akey,
+                        days=atime, moves=tmoves, playing=(tmode == "play"), play=(tmode == "play" ? tplay : 0), dfrom=(tmode == "play" ? tfrom : atime.from), dto=(tmode == "play" ? tto : atime.to), fills=tfills, dw=tw, dayHeld=(tmode == "hand"),
+                        daySize=timeSize, dayPress=timePress, dayMove=timeMove, dayRelease=timeRelease, dayLeave=timeLeave, dayKey=timeKey, playDays=timePlay, zone=time.timeZone)
                 else
                   column position="absolute" left=0 top=0 height=geo.stageH width=geo.hopper box-sizing="border-box" align-items="center" padding="6px 0 0"
                     background-color="sunk" border-right="1px solid var(--line)" gap=8
@@ -1941,8 +2126,8 @@ component App
                     News(n=news, trouble=pour.trouble, w=hopperKeyW(sieve.total), still=still, take=takeThem, ask=listen, enter=signIn)
                 if reading
                   column flex=1 min-height=0 role="region" aria-labelledby="reader-title"
-                    Reader(script=script, cover=cover, id=openId, missing=failed(script), loading=(not current(script)), call=call, callOpen=callOpen, callPending=(callOpen != "" and not current(call)), turnsShown=turnsShown, turnAt=turnNow, still=still, wide=false, prevId=sieve.prevId, nextId=sieve.nextId, at=sieve.openAt, kept=sieve.kept, labelDraft=labelDraft, labelError=labelError, labelNew=labelNew, labelling=labelling, running=runs, resumable=resumable, live=lane.open, foot=(footFor == openId), rest=restAt, fresh=(footAt < 0 ? 0 : footSize - footAt), footSeen=footSeen, place=(placed.id == openId and placed.id != "" ? `${placed.top} ${placed.off} ${placed.sheet} ${placings}` : ""), flowGrew=flowGrew, toFoot=toFoot, held=sieve.openHeld, aside=sieve.openAside, show=show, stack=stack, backTo=(fromAtlas ? "the atlas" : "the pan"), xrayOpen=xrayOpen, toggleXray=toggleXray,
-                          leave=leave, words=words, layer=layer, openCall=openCall, toTurn=seekTurn, prev=step(sieve.prevId), next=step(sieve.nextId), seek=seekAt, stepMatch=stepMatch, goToMatch=goToMatch, copy=copy, refLine=refLine, save=save, given=given, editLabel=editLabel, addLabel=addLabel, dropLabel=dropLabel, byLabel=byLabel, sift=toggle, labelOn=labelOn, labelOff=labelOff, moreTurns=xrayMore, from=readFrom, to=readTo, lazy=true, earlier=xrayEarlier,
+                    Reader(script=script, cover=cover, id=openId, missing=(gone or failed(script)), several=several, fits=fits, loading=(not current(script)), call=call, callOpen=callOpen, callPending=(callOpen != "" and not current(call)), turnsShown=turnsShown, turnAt=turnNow, still=still, wide=false, prevId=sieve.prevId, nextId=sieve.nextId, at=sieve.openAt, kept=sieve.kept, labelDraft=labelDraft, labelError=labelError, labelNew=labelNew, labelling=labelling, tagging=tagging, openTag=openTag, running=runs, resumable=resumable, live=lane.open, foot=(footFor == openId), rest=restAt, fresh=(footAt < 0 ? 0 : footSize - footAt), footSeen=footSeen, place=(placed.id == openId and placed.id != "" ? `${placed.top} ${placed.off} ${placed.sheet} ${placings}` : ""), flowGrew=flowGrew, toFoot=toFoot, held=sieve.openHeld, aside=sieve.openAside, show=show, stack=stack, backTo=(fromAtlas ? "the atlas" : "the pan"), xrayOpen=xrayOpen, toggleXray=toggleXray,
+                          leave=leave, words=words, layer=layer, openCall=openCall, toTurn=seekTurn, prev=step(sieve.prevId), next=step(sieve.nextId), seek=seekAt, stepMatch=stepMatch, goToMatch=goToMatch, copy=copy, refLine=refLine, save=save, given=given, editLabel=editLabel, addLabel=addLabel, dropLabel=dropLabel, byLabel=byLabel, sift=toggle, labelOn=labelOn, labelOff=labelOff, may=may, asking=eraseAsked, erasure=erasure, asks=eraseAsks, told=(erased.id == openId and eraseSentAt == eraseAsks), erasing=eraseRuns, erased=erased, gone=gone, why=why, askErase=askErase, keepIt=keepIt, eraseIt=eraseIt, editWhy=editWhy, whyOn=whyOn, whyOff=whyOff, moreTurns=xrayMore, from=readFrom, to=readTo, lazy=true, earlier=xrayEarlier,
                       papers=papers, tucked=tucked, across=(viewport.width - 58), files=files, related=related, swarm=swarm, query=query, togglePaper=togglePaper, onSheet=xrayAtlas)
                 else if mapping
                   column padding="32px 16px" flex=1 testId="atlas-narrow"
@@ -2436,6 +2621,7 @@ component Legend
     w: number
     still: bool
     kinds: string
+    people: number
   view
     column position="absolute" top=(wide ? 58 : 100) right=(wide ? 28 : 8) left=(wide ? "auto" : 8) width=(wide ? min(1300, w - 56) : "auto") max-height=(wide ? "calc(100% - 70px)" : "calc(100% - 112px)") overflow-y="auto" z-index=6 box-sizing="border-box" background-color="raised" border="1.5px solid var(--line.strong)" border-radius=3 class=Slab padding="12px 18px 18px" gap=14 role="region" aria-label="What you can write, and the keys" testId="legend"
       row align-items="flex-start" gap=24
@@ -2451,6 +2637,9 @@ component Legend
               Wrote(wide=wide, write="~migration plan", keeps="near that meaning. Write it last, then press Return")
             HelpGroup(name="Where it ran")
               Wrote(wide=wide, write="in:siftd", keeps="in that project, or one with that in its name")
+              if people > 1
+                column testId="legend-who"
+                  Wrote(wide=wide, write="who:ada", keeps="by that person, or one with that in their name")
               Wrote(wide=wide, write="via:codex", keeps="in that harness, the program")
               Wrote(wide=wide, write="by:anthropic  model:fable", keeps="with that lab's model; with that model")
               Wrote(wide=wide, write="branch:main", keeps="on that git branch")
@@ -2504,6 +2693,7 @@ component Legend
               Pressed(wide=wide, keys="shift", does="hold it and drag round an area to filter by it")
               Pressed(wide=wide, keys="j k return", does="step through the kept, the costliest first; open one")
               Pressed(wide=wide, keys="return space", does="in its list of places: go there; filter by it")
+              Pressed(wide=wide, keys="arrows", does="on the days under it: slide the span by a day; Return adds it")
           HelpGroup(name="In the picture and the list")
             Sign(wide=wide, sign="a dot", keeps="one conversation. Its size is its tokens, its colour the lab. A diamond is a sub-agent; hollow, no known price; a notch, a failed call")
             Sign(wide=wide, sign="\u{25c6}22", keeps="a swarm: the 22 sub-agents it sent out")

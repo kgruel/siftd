@@ -48,6 +48,9 @@ export function bearerFor(api: string, path: string): string | null {
   return page()?.token() ?? null;
 }
 
+/** Why somebody who asked may not: `may`, of the sign-in, where there is one; else what siftd said, which then speaks of the page or its address. */
+export const barredBy = (may: string, said: string): string => (page()?.token() ? may : `siftd refused it: ${said}`);
+
 const exchanged = new WeakSet<Promise<boolean>>();
 
 /** Wait out a callback's code exchange, so the first request carries its token. */

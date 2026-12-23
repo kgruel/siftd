@@ -77,16 +77,17 @@ function catchOf(held: readonly Conversation[]): { cost: number; priced: number;
 /** How far a readout runs from its left, in px: its letters, then each lab mark (10 px) after a 4 px gap, as the view lays them. */
 export const readoutWidth = (r: { readout: string; readLabs: readonly string[] }) => (r.readout === '' ? 0 : r.readout.length * READ_CHAR + r.readLabs.length * 14);
 
-const perCorpus = new WeakMap<Conversation[], { sizeOf: (n: number) => 0 | 1 | 2; harnesses: Map<string, number>; vendors: Map<string, number>; parents: Set<string> }>();
+const perCorpus = new WeakMap<Conversation[], { sizeOf: (n: number) => 0 | 1 | 2; harnesses: Map<string, number>; vendors: Map<string, number>; people: number; parents: Set<string> }>();
 function corpusFacts(all: Conversation[]) {
   let facts = perCorpus.get(all);
   if (!facts) {
-    const harnesses = new Map<string, number>(), vendors = new Map<string, number>();
+    const harnesses = new Map<string, number>(), vendors = new Map<string, number>(), people = new Set<string>();
     for (const c of all) {
+      if (c.owner !== '') people.add(c.owner);
       harnesses.set(c.harness, (harnesses.get(c.harness) ?? 0) + 1);
       vendors.set(c.vendor, (vendors.get(c.vendor) ?? 0) + 1);
     }
-    facts = { sizeOf: sizer(all.map((c) => c.tokens)), harnesses, vendors, parents: agentParents(all) };
+    facts = { sizeOf: sizer(all.map((c) => c.tokens)), harnesses, vendors, people: people.size, parents: agentParents(all) };
     perCorpus.set(all, facts);
   }
   return facts;
@@ -176,6 +177,7 @@ export function whyHeld(spec: FilterSpec, c: Conversation, zone: string, scores?
     case 'text': return spec.negate ? 'mentions it' : 'no mention';
     // A worktree is shown as its project, so the tray says which one it is.
     case 'ws': return !spec.exact && (spec.value.includes('/') || folderOf(c).names.length > 0) ? c.workspace : c.name;
+    case 'who': return c.owner === '' ? 'nobody recorded' : c.owner;
     case 'via': return harnessName(c.harness);
     case 'by': return vendorMark(c.vendor).name;
     case 'model': return c.model;
@@ -304,7 +306,7 @@ function tallyOf(kept: readonly Conversation[]) {
 interface Reading { parents: ReadonlySet<string>; zone: string }
 
 interface Facet {
-  prefix: 'ws' | 'via' | 'by' | 'model' | 'tag' | 'is' | 'has' | 'tool' | 'failed' | 'shell' | 'branch' | 'agent' | 'dow';
+  prefix: 'ws' | 'who' | 'via' | 'by' | 'model' | 'tag' | 'is' | 'has' | 'tool' | 'failed' | 'shell' | 'branch' | 'agent' | 'dow';
   valuesOf: (c: Conversation, reading: Reading) => readonly string[];
   nameOf: (value: string) => string;
   markOf: (value: string) => string;
@@ -316,6 +318,8 @@ interface Facet {
 const keysOf = (counts: Record<string, number>) => Object.keys(counts);
 const FACETS: readonly Facet[] = [
   { prefix: 'ws', reads: ['workspace'], valuesOf: (c) => [c.name], alsoOf: (c) => folderOf(c).names.filter((name) => !name.includes('|')).map((name) => `${name.toLowerCase()}/`), nameOf: (v) => v, markOf: () => '' },
+  // A folder's place in the columns is one person's.
+  { prefix: 'who', reads: ['workspace'], valuesOf: (c) => (c.owner === '' ? [] : [c.owner]), nameOf: (v) => v, markOf: () => '' },
   { prefix: 'via', reads: ['harness'], valuesOf: (c) => [c.harness], nameOf: harnessName, markOf: harnessKey },
   { prefix: 'by', reads: ['model'], valuesOf: (c) => [c.vendor], nameOf: (v) => vendorMark(v).name, markOf: (v) => v },
   { prefix: 'model', reads: ['model'], valuesOf: (c) => [c.model], nameOf: (v) => v, markOf: () => '' },
@@ -642,6 +646,7 @@ export const sift: Sources['sift'] = ([stack, draft, tray, arrange, openId, bega
     aside: s.aside.length,
     asideAll: s.asideAll,
     asideKinds: ASIDE_SAID,
+    people: facts.people,
     openAside: opened !== undefined && list.openAt < 0 && setAside(opened),
     subagents: tally.subagents,
     tallyTokens: compact(tally.tokens),

@@ -70,8 +70,8 @@ tall, with every part on one floor line. Under it lie what runs now and the list
   the columns; the keys that arrange the picture stand over the picture. Its rows grow as the count falls. A
   conversation and the sub-agents it sent out fold into one row (a **swarm**, `◆22`; where the filters keep none of
   the agents the row still says how many it sent, with nothing to unfold). So does a
-  **batch** (`×24`), conversations a program launched one after another: same harness, same
-  project, same first 60 characters, three or more, each begun within 30 minutes of the one
+  **batch** (`×24`), conversations a program launched one after another: same person, same
+  harness, same project, same first 60 characters, three or more, each begun within 30 minutes of the one
   before, none with a parent or sub-agents. Whether they are one batch is settled over the whole
   archive; what folds is the kept of it, three or more (`×3/34`). A swarm's kept sub-agents stand in
   the order the list's head states, as the rows do; a batch's in the order they were launched.
@@ -126,6 +126,12 @@ you are at), and `EXPORT .MD` saves it as the file `siftd export` writes. A sub-
 SENT`, where the log says which that is. The browser's Back goes to the conversation another was
 opened from, at the place it was left; Escape goes back to the pan. Tags go on (`+ TAG`) and come
 off here; siftd's own are said in words (`SEARCHED SIFTD`).
+`ERASE`, the last key of the head, is there for who may: anybody where nobody signs in, else the
+conversation's owner and an admin. It asks first, and says what goes and what stays: siftd's copy
+goes, and the owner's machines follow at their next pull; the harness's own log stays, and so does
+another person's copy, whose name it says. What cannot be erased is said there too, before anybody
+is asked to be sure. One that sent sub-agents is erased with them or alone, as you say. Who may not
+tag has no keys for tags either.
 `X-RAY` (wide only) puts a log beside the turns, with the context, cost, time and calls of each,
 and opens three lists: `FILES`, `RELATED`, `SWARM`. A narrow window has no log: `MORE` in the
 conversation's head has the three lists' keys, the kinds of call, `REF` and `EXPORT .MD`.
@@ -154,7 +160,11 @@ saves that as a PNG.
 places named, the density as contours, and the list of places beside it. It needs siftd's
 embeddings. A sift lights the kept on it. A place, or an area drawn round some ground, is a
 filter: a press on a place's name puts it on, as a press does everywhere; an area is written into
-the box first, to be drawn again or added.
+the box first, to be drawn again or added. Under the map lie the **days**: a bar a week of what the
+other filters keep. Drag across them and only the conversations of that span are lit; drag the span
+to slide it, or an end of it to make it longer. It is written into the box as `on:A..B`, so it works on
+every page once it is added; one that stands is moved where it stands. A press where nothing is drawn
+keeps that month. `PLAY` moves a span on to the last day; with none, the map fills from the first.
 
 **A window narrower than 900 px** gets the same sift as a page: the filters are a strip of chips,
 the picture a short strip of dots, the list the page, and a conversation takes the screen.
@@ -208,7 +218,8 @@ column of turns the `core`, the three lists the `papers`, and an area a `claim`.
 | `sqlite migration` | say every word, in any of its forms, in one prompt or reply (not in what a tool printed). A word you have not finished (`migr`) and one with a star (`sqlite*`) match what begins with them; quote a phrase to match it exactly |
 | `~migration plan` | are near that meaning. All that follows the `~` is the meaning, so it is written last; a filter after it is part of it too, and the plate says so. It is asked for once, when you press Return, and keeps the server's order |
 | `in:siftd` `ws:siftd` | are in that project, as siftd names it; a folder or a worktree in it answers to its own name too (`in:my-branch`), and to its git remote's (`in:kgruel/siftd`) |
-| `in:=siftd` `model:=claude-opus-5` `#=review` | have exactly that name, capitals and all, and no other. It goes for every name here (`in:`, `via:`, `by:`, `model:`, `tag:`, `tool:`, `failed:`, `shell:`, `branch:`, `agent:`), and is what a press writes. A name with a space takes quotes: `model:="Gemini 4 Neon"` |
+| `in:=siftd` `model:=claude-opus-5` `#=review` | have exactly that name, capitals and all, and no other. It goes for every name here (`in:`, `who:`, `via:`, `by:`, `model:`, `tag:`, `tool:`, `failed:`, `shell:`, `branch:`, `agent:`), and is what a press writes. A name with a space takes quotes: `model:="Gemini 4 Neon"` |
+| `who:ada` | are that person's, on a server that several people push to: part of the name their sign-in gives. Where nobody is recorded, as on a machine of your own, it keeps none |
 | `via:codex` `by:anthropic` `model:fable` | ran in that harness, used that lab's model, used that model |
 | `tag:review` `#review` | have that tag |
 | `tool:edit` | called a tool whose name contains that |
@@ -309,12 +320,14 @@ being written, the list's order and the turn you are at are no steps.
 | | `n`, `N` | the next match, the one before |
 | | `r`, `c` | copy `RESUME`, copy `REF` |
 | | `x` | the X-Ray; with it on, `[` and `]` step to the event before and the next |
-| | Escape | closes the open call, then goes back |
+| | Escape | takes back the question whether to erase it, closes the open call, then goes back |
 | The atlas | `+`, `-`, `0` | zoom in, zoom out, the whole map |
 | | the arrows | pan |
 | | `j`, `k`, Return | step through the kept in view, the costliest first; open the one you are on |
 | | Shift and drag, or `AREA` and drag | filters by the area drawn |
 | Its list of places | the arrows, Return, Space | walk it; go to the place; filter by it |
+| Its days | the arrows, PageUp and PageDown, Home and End | slide the span by a day, by 30, to the first or the last (with none, the last 30 days) |
+| | Return, Escape | adds it as a filter; stops `PLAY`, then clears the span |
 
 ## How it is put together
 
@@ -329,6 +342,7 @@ the **data module**; it has no page, no clock and no layout.
 | `app.contract` | The table: the bar, the `hopper`, the `bays` and their screens, the `slot`, the pan, the field's canvases and the hover card, the `tray`, the list, the help, the keyboard, and the routes. |
 | `parts.contract` | What the views share: the type roles, the boxed keys, the pixel glyphs, a plate's rivets, the mark, the loupe's card, and a conversation as one row at each size, with the swarm's gutter. |
 | `reader.contract` | A conversation: its slab and head, its `core`, its layer keys, a tool call opened, its tags, and the Reader's own keys (`LayerKey`, `StepKey`, `LineKey`). |
+| `erase.contract` | Erasing a conversation: the question under its head (`EraseAsk`), and what is said once it is done (`EraseDone`). |
 | `live.contract` | What runs now: the `lane` and its lengths, the bar's key to what waits for you (`WaitKey`, and the room it is always given, `waitRoom`), and the reader's foot (`LiveFoot`). |
 | `assay.contract` | The assay's five sections, and the card's page. |
 | `atlas.contract` | The atlas: the sheet in its neatline, and its margin. |
@@ -339,8 +353,9 @@ the **data module**; it has no page, no clock and no layout.
 | `app.ts` | Wiring only: the sources, the grants, and the surfaces handed to `lib/field`, `lib/atlas` and `lib/plates`. |
 | `lib/corpus.ts` | Holds every conversation and answers each sift from memory. The list is asked for as columns (`/api/v1/conversations?shape=columns&n=0`), and again when the page is come back to and every 20 s in view: siftd answers 304 while nothing was written. An answer is an *edition*: one is shown, whole; a newer one waits until the view takes it (`pourNews`, `takeEdition`). Every request goes through `send`, the one place a bearer is put on and a 401 is mended; a refusal is a `Refusal` (its `reason` is `signin` for a 401). |
 | `lib/columns.ts` | What a conversation is here (`Conversation`), read from a row (`toConversation`) or from the columns (`decodeColumns`); what it is called (`calledOf`); and how many projects some are of (`projectsAmong`). The encoder is the server's, `src/siftd/index/columns.py`; `tools/columns.ts` runs that file for the stand-ins and the tests, so there is one. |
-| `lib/folders.ts` | What a folder goes by besides its project's name, for `in:` to find it: its own name, those between it and the project, its git remote (`folderOf`). Project and remote come with the list, one of each a folder. |
+| `lib/folders.ts` | What a folder goes by besides its project's name, for `in:` to find it: its own name, those between it and the project, its git remote (`folderOf`). Project and remote come with the list, one of each for a folder and whose it is: two people may have one path, and two projects there. |
 | `lib/auth.ts` | Sign-in as the data module sees it: the bearer for a same-origin `/api/v1/` path and nothing else (`bearerFor`), one refresh after a 401 (`mend`), and the `signin`, `enter` and `leave` sources. The flow is siftd's `/static/oidc.js`, loaded by `app.json`'s head; this reads only its page global, `siftdAuth`. |
+| `lib/erase.ts` | Who asks (`/api/v1/me`, once a page) and what they may do to a conversation (`may`); what erasing it would meet (`erasure`); and erasing it (`erase`): what went, or why nothing did. |
 | `lib/filter.ts` | The grammar of "What you can write": one token as a filter (`parseFilter`), what is typed as the tokens it says (`splitDraft`), the filter that asks for one name (`exactly`), and what is set aside (`ASIDE`, `ASIDE_TAGS`, `asksAside`). |
 | `lib/table.ts` | The geometry: the only place a length is decided, so the columns and the dots land on the same numbers. Also where every dot rests: the mounds (`placeMounds`, `pour`), the dense horizon and its jewels (`horizonOf`), the `bays` (`pileBays`). |
 | `lib/sift.ts` | The `sift` source: filters, shares and the strip's `+N`, the `tray`, suggestions, a `bay`'s readout and remove note (`readoutOf`); and `passages`, why the rows near the screen are here. |
@@ -349,19 +364,19 @@ the **data module**; it has no page, no clock and no layout.
 | `lib/touched.ts` | Who touched a file: what a `file:` or `wrote:` filter asks (`touching`: one answer has the ids and what each did), the names offered for a draft (`askNames`), where in one conversation the calls are (`callsOn`), and the filter a path on the page stands (`fileToken`). |
 | `lib/live.ts` | What runs now, from one answer (`/api/v1/live`). `lane` is the board, whatever the sift: the ids for `is:live` and the rings, the open conversation's state, and what waits for you (`waitsAfter`, `counted`). `drawLane` is called by the sift as it draws a list and says how many lines the `lane` has for it. `running` is that `lane`: the lines at their places (`placesOf`). `getLively` is how the reader asks for a conversation: from its log while it runs, else from the archive. |
 | `lib/prose.ts` | A text cut at its Markdown tables, into words and rows of cells. |
-| `lib/reader.ts`, `lib/transcript.ts` | The Reader's sources: `cover` (its head from the listing, at once), `transcript` (its turns, from where the sift opens it), `sought` (answers when every match is known), `callDetail`, `copied`, `saved` and `tag`; and a conversation as events, layers, folds, matches and beds. |
+| `lib/reader.ts`, `lib/transcript.ts` | The Reader's sources: `cover` (its head from the listing, at once), `transcript` (its turns, from where the sift opens it), `fits` (which conversations an id fits, when it is not one's alone), `sought` (answers when every match is known), `callDetail`, `copied`, `saved` and `tag`; and a conversation as events, layers, folds, matches and beds. |
 | `lib/opening.ts` | A prompt, a harness's wrapping taken off: the person's words, a command as it was typed (`/effort med`), and apart from them what the harness said (`spokenIn`); and a search's passage as one line (`cleanOpening`). |
 | `lib/field/` | The field: `sim.ts` (the springs), `draw.ts` (the surfaces: still, fly, the loupe's own, the narrow strip), `store.ts` (what a sift writes for the draw, by sequence number), `grid.ts` (hit-testing), `lens.ts` (the loupe and the nearest-dot rule), `strata.ts` (the dense horizon, a `bay`'s sediment, the plate's drift), `ghosts.ts` (where a `bay`'s dots would land), `clock.ts` (the time axis, the brush), `palette.ts` (the field's colours), `card.ts` (the loupe's card), `sources.ts` (what the draw cannot say to the view), `index.ts`. |
 | `lib/assay.ts`, `lib/economy.ts`, `lib/days.ts`, `lib/dial.ts` | The `assay` source, and its numbers with no clock and no drawing: the cost and the token ledger, the calendar, the dial. |
 | `lib/plates/` | The assay's canvases: `one.ts` the ledger, `time.ts` the calendar and dial, `card.ts` the card, and what they share (`frame.ts`, `ink.ts`, `glyphs.ts`, `ease.ts`, `palette.ts`, `store.ts`, `index.ts`). |
-| `lib/atlas/` | The atlas: `data.ts` (`/api/v1/atlas` loaded once, in sheet units, 0 to 1000 a side), `view.ts` (the fit, the zoom, the glide), `relief.ts` (the density, the contours, each place's peak), `names.ts` (where each name stands and which print), `sheet.ts` (what the sheet keeps of a map), `draw.ts` and `draw-sizes.ts` (the two canvases), `lens.ts` (the loupe's pick), `claim.ts`, `place.ts` (a place's card), `filter.ts` (the atlas filter), `sources.ts`, `index.ts`. |
+| `lib/atlas/` | The atlas: `data.ts` (`/api/v1/atlas` loaded once, in sheet units, 0 to 1000 a side), `view.ts` (the fit, the zoom, the glide), `relief.ts` (the density, the contours, each place's peak), `names.ts` (where each name stands and which print), `sheet.ts` (what the sheet keeps of a map), `draw.ts` and `draw-sizes.ts` (the two canvases), `lens.ts` (the loupe's pick), `claim.ts`, `place.ts` (a place's card), `filter.ts` (the atlas filter), `time.ts` (the days under the map: a span, what a hand or a key makes of it, where `PLAY` is), `source-time.ts` and `draw-time.ts` (what the view and the canvases have of it), `sources.ts`, `index.ts`. |
 | `lib/xray.ts`, `lib/files.ts`, `lib/related.ts`, `lib/lineage.ts` | The X-Ray's log, from the `turn_metrics` of the Reader's own base fetch, and the `papers`: `/files`, `/related`, and the swarm (from the corpus's `parent` and `kin`). |
 | `lib/zone.ts` | The viewer's clock: what it read at a moment (`toLocal`), and the moment it read so (`toMoment`). |
 | `lib/format.ts`, `lib/marks.ts`, `lib/type.ts` | Numbers and dates; which mark and name a harness or lab goes by; the four type roles' font stacks for the canvases, and their advances, so the data module can lay out text it cannot measure. |
 | `modules/web/` | The page module, for what only the page can do. `index.js` marks the words found in the transcript with CSS highlights (no node changes, so Markdown, code, tables and links stay as laid), brings the match, or the place a conversation was left at, to the window, writes the clipboard and says whether it could, saves a file, and says which turn a scroll came to rest at. `words.js` finds the words in a text. `list.js` tells a screen reader each mounted row's place in the whole list, and keeps the row under the hand still when rows above it grow. |
 | `assets/` | `fonts/` (the four roles' cuts, each with its SIL OFL 1.1 licence), `brand/` (the mark and the favicon), `marks/`, `sounds/` (generated by `tools/gen-sounds.ts`; its `README.md` lists them). |
 | `server.ts`, `server-wave2.ts`, `server-live.ts` | A small stand-in for `siftd serve`, for the journeys only ("Testing and measuring"). |
-| `tests/`, `*.test.contract` | Unit tests; browser journeys: `app` (the table, the reader, the assay, the atlas), `pour` (how the corpus comes, and comes again), `live` (what runs now), `kin` (a session and the agents it sent). The field's unit tests are `tests/field-*.test.ts`, on one kit of fixtures (`field-kit.ts`, and `field-canvas.ts`, a canvas that remembers what is on it). |
+| `tests/`, `*.test.contract` | Unit tests; browser journeys: `app` (the table, the reader, the assay, the atlas), `pour` (how the corpus comes, and comes again), `live` (what runs now), `kin` (a session and the agents it sent), `erase` (erasing one, and who may). The field's unit tests are `tests/field-*.test.ts`, on one kit of fixtures (`field-kit.ts`, and `field-canvas.ts`, a canvas that remembers what is on it). |
 | `tools/` | A 20,000-conversation stand-in, a check of the wire, a frame sampler, a screenshot tool, and the generators; see `tools/README.md`. |
 | `MOTION.md` | The timing sheet: what moves, how long, on which curve, and what deliberately does not. |
 
@@ -381,6 +396,9 @@ the **data module**; it has no page, no clock and no layout.
 | `GET /api/v1/atlas` | the atlas |
 | `GET /api/v1/workspaces` | the folders' git remotes, for `in:` |
 | `POST /api/v1/tag` | a tag put on or taken off |
+| `GET /api/v1/me` | who asks, and whether they may tag and erase |
+| `GET /api/v1/conversations/{id}/erase` | what erasing it would meet: its sub-agents, who else keeps it, what stands in the way |
+| `POST` to the same | a conversation erased, with its sub-agents or without |
 | `GET /auth/config`, `/static/oidc.js` | sign-in |
 
 A server without embeddings still answers the rest: the atlas then says there is no map yet, and
@@ -413,6 +431,16 @@ conversations.
   has to give is asked for as `saved` asks for the export, and the page module hands it to the
   browser. `SIFTD_API` is unset in a real build; the journeys set it to their stand-in, which is
   why `./dev ui` unsets it before building.
+- **A link may name a conversation by another id than siftd does**: the beginning of it, one from before 0.18, or the
+  one it has on its owner's machine. siftd answers with its own, `transcript` says which it was asked by (`asked`), and
+  the address takes siftd's (`named`, `app.contract`); everything else goes by that. An id that fits several is refused
+  with which they are, and the page lists them (`fits`, `lib/reader.ts`).
+- **What is erased is gone from the page too.** Exact keeps a source's last value when it is no longer asked for, so an
+  erased conversation's transcript is still there: `gone` empties every place that draws from it (`arriving`,
+  `reader.contract`), its bands' tooltips among them. The list loses it at once, and one that was asked for before the
+  erasure is not shown after it (`dropConversations`, `lib/corpus.ts`). Where siftd says that its index has not
+  followed, the page says that, and hides nothing siftd would still answer with. Do not keep a list of erased ids:
+  what siftd reads of a conversation after its erasure is kept, and lists it again under the same id.
 - **One conversation has one name.** The server gives it (`conversation_title`,
   `src/siftd/index/_rules.py`): the name a person gave it, else the harness's, else the task its parent gave
   it, else what its opening is called: its heading when it opens with one, else its first words,
@@ -451,6 +479,8 @@ conversations.
 - **A meaning's figure is not a distance.** siftd ranks by how near a passage is, less how like it is to
   those it ranked above, and answers that one figure (`max_score`); the column's tip says so. A folded
   swarm stands where the nearest of its sub-agents does, so its row has that one's figure, with a `◆`.
+- **What a press takes the focus from must not move what is pressed.** The tag field closes a moment after it is left
+  (`tagShuts`, `app.contract`): closed at once it drew the keys after it from under the pointer, and `ERASE` was not pressed.
 - **Every control leaves the focus somewhere.** An action that removes the thing it was pressed
   on says where the focus goes next: into a `tray` and back to its `bay`, to a conversation's text
   when it opens and to the field when it closes.
@@ -730,6 +760,15 @@ print, their boxes and the figures at every view it lists.
   them. For the same reason no contour is drawn in `ink`: the ground lies under the kept.
 - **The ground runs on under a name.** A contour is faded there, not cut (`UNDER_NAME`,
   `lib/atlas/draw.ts`), as far as leaves the name at Lc 60 over it.
+- **The days keep no filter of their own.** The span on the strip is the `on:` of whole days in the draft,
+  else the last one that stands; what moves it writes that token and nothing else (`daysToken`). The strip
+  runs over all the archive in view, whatever is filtered, so that nothing slides under the hand; its bars
+  count what the filters other than the span keep.
+- **What moves is drawn apart.** While a span is in the hand or `PLAY` runs, `atlasDays` has the span's dots,
+  sixty times a second and with no commit, and the sheet lies still under it with every dot held (`moves`).
+  The figures, the places and the box follow about three times a second, since a sift costs some 45 ms at
+  20,000. At rest the sheet has the dots itself and `atlasDays` is empty. While a span that stands is moved it
+  is out of the sift (`tlift`, `sifts` in `app.contract`), and it goes back as one step that Back undoes.
 - **The margin says what the page does not.** How many are kept is in the bar and what filters
   stand is in the ribbon, so the title block has neither: it has what the kept cost, their labs
   (which sum to the bar's count), and how many of them are not on the map and why. A place is
@@ -1154,13 +1193,14 @@ puts it back.
 
 | To | Post |
 |---|---|
-| have a big pan | `/__fixture {"n": 1201}`, then reload; `"run": K` adds a batch of K, `"aside": K` K that are set aside |
+| have a big pan | `/__fixture {"n": 1201}`, then reload; `"run": K` adds a batch of K, `"aside": K` K that are set aside, `"people": true` makes them two people's |
 | hold an answer back, refuse it, or answer as an older siftd | `/__fault {"list": …, "search": …}` with `"hold"`, `"fail"`, or (the list) `"rows"` or `"barred"`, a 403; `{"file": "fail"}` refuses the export; `""` answers |
 | have a long conversation | `/__long {"on": true}`: 01A is 30 turns |
 | have no embeddings | `/__index {"on": false}` |
 | have sessions run | `/__live {"step": "working"}`; the steps are in `ui/server-live.ts` |
 | have a conversation begun after `/clear`, its prompt pasted | `/__quiet {"on": true}`: 01D has two turns more at its start |
 | have a swarm, and a call tied to its agent | `/__kin {"on": true}`: 01A has two more sub-agents, and `"more": 90` gives it that many again |
+| have somebody ask, and something in the way of erasing | `/__erase {"name": "ada", "erase": "own"}` (or `"any"`, `"none"`; `"tag": false`), then reload; `"way"` is `shared_log`, `old_database`, `late`, `mute` or `slow` (`/__fault {}` lets it go on), and `"keptBy": ["bob"]` who else has a copy. `{}` is nobody by name, and puts back what was erased |
 
 **What a journey can and cannot read.** It reads text, the tree and the App's state. It cannot
 read pixels, positions or attributes, and `clock settle` does not move a canvas: use `clock +N`,
@@ -1296,6 +1336,10 @@ builds another artefact (`target/web-dist`), whose size does not compare.
 - **With a place held, a zoom drops a few frames** (5 of about 115 on a wheel run): the stroke
   of about 1,100 rings. Left on purpose, since every cure tried draws something else while the
   hand moves.
+- **The map is today's, whatever the days say.** A span lights its conversations where they lie now; the map as it
+  was drawn then is not kept, and nothing in it moves.
+- **The days are whole days.** A span of minutes (`on:…T10:15..12:30`) and `7d` are filters like any other: the
+  bars show what they leave, and the strip does not take hold of them.
 - **It has no pinch on a touch screen**: Exact's web input gives a handler one pointer at a
   time. The levels are in the legend and not along the lines.
 - **It needs siftd's embeddings** on the machine that serves it.

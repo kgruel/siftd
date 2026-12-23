@@ -319,6 +319,8 @@ shape Sieve
   aside: number
   asideAll: number
   asideKinds: string
+  // How many people the archive is of: 0 where nobody is recorded, as on a machine of one's own.
+  people: number
   // How many of the kept are sub-agents.
   subagents: number
   tallyTokens: string
@@ -548,7 +550,23 @@ shape Worn
   name: string
   said: string
 
+// The conversations an id fits when it is not one's alone, the first of them, and how many there are.
+shape Fits
+  total: number
+  list: Fit[]
+
+shape Fit
+  id: string
+  title: string
+  workspace: string
+  // Whose it is; '' when nobody is recorded.
+  who: string
+  when: string
+
 shape Transcript
+  // What it was asked for by, which may be another of its names than `id`: the beginning of that, an older id, or the
+  // one it has on its owner's machine.
+  asked: string
   id: string
   title: string
   workspace: string
@@ -637,6 +655,53 @@ shape Call
 
 shape Reply
   ok: bool
+  error: string
+
+// What whoever asks may do to a conversation (`may`, lib/erase.ts).
+shape May
+  id: string
+  // Put tags on it and take them off.
+  tag: bool
+  erase: bool
+  // siftd knows who asks, and keeps a record of who erased what.
+  signed: bool
+  // Somebody else's, and who that is; '' for one's own, and where nobody signs in or nobody is recorded.
+  whose: string
+  // Whose machines erase it as well, when they next pull: "your", "ada's", '' where siftd knows of none.
+  machines: string
+
+// What erasing one would meet (`erasure`, lib/erase.ts), as siftd says before anything is done.
+shape Erasure
+  id: string
+  // Which time of asking this answers (`eraseAsks`, app.contract).
+  ask: number
+  // siftd said it. One that cannot say still erases.
+  known: bool
+  // The sub-agents it sent, and those that they sent.
+  agents: number
+  // How many others keep a copy, and their names.
+  copies: number
+  keptBy: string
+  // Why it cannot be erased, whoever asks; '' when it can.
+  refused: string
+
+// What came of erasing one (`erase`, lib/erase.ts).
+shape Erased
+  id: string
+  ok: bool
+  // How many sub-agents went with it.
+  sent: number
+  // As in `May`, from before it was erased: nothing says it after.
+  machines: string
+  // Who else keeps a copy, of it or of a sub-agent that went with it.
+  copies: number
+  keptBy: string
+  // The read-only database of siftd 0.17 has its text still.
+  old: bool
+  // Erased, but siftd's list has not followed yet.
+  late: bool
+  // Nothing was erased: it sent so many sub-agents, and nobody said whether they go too.
+  agents: number
   error: string
 
 // Who is signed in (`signin`, lib/auth.ts): whether this page can send someone to sign in,
@@ -974,6 +1039,30 @@ shape AtlasView
   // so each draw lays exactly these names.
   names: number
   claim: AtlasClaim
+
+// Time on the atlas (lib/atlas/time.ts): the days there are, the span on the strip (`to` before `from`: none) and the
+// filter that says it, `said` in words with how many it keeps. `standing` is that filter where it stands in the sift,
+// '' when it is a draft or none, and `time` its place there. `whole`: it is all the days there are, which no filter
+// need say. `playFrom`, `playTo`: the span Play sets out with, and whether it `fills` from there. `grip` is what a press where the pointer is takes hold of, `tap` the filter a press that drags nothing
+// writes. `done`: Play has come to the last day.
+shape AtlasTime
+  ready: bool
+  first: number
+  last: number
+  from: number
+  to: number
+  token: string
+  said: string
+  count: number
+  standing: string
+  time: number
+  whole: bool
+  grip: string
+  tap: string
+  done: bool
+  playFrom: number
+  playTo: number
+  fills: bool
 
 shape AtlasProbe
   seq: number

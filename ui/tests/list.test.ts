@@ -108,11 +108,12 @@ group('a run', () => {
     expect(await folded([...run(3, 10), one('mine', 15)])).toEqual(['mine', 'r0×3']);
   });
 
-  test('not another service, another project, words that part sooner, a sub-agent, or one that spawned some', async () => {
+  test('not another person\'s, another service, another project, words that part sooner, a sub-agent, or one that spawned some', async () => {
     const apart = async (over: object) => { const [a, b, c] = run(3, 1); return folded([a!, b!, { ...c!, ...over }]); };
     expect(await apart({})).toEqual(['r0×3']);
     expect(await apart({ harness: 'codex_cli' })).toHaveLength(3);
     expect(await apart({ workspace: '/w/other', name: 'other' })).toHaveLength(3);
+    expect(await apart({ owner: 'bob' })).toHaveLength(3);
     // A machine gives each its own worktree of one project: they were launched together all the same.
     expect(await folded(run(3, 1).map((c, i) => ({ ...c, workspace: `/w/siftd/.claude/worktrees/wf_1-${i}` })))).toEqual(['r0×3']);
     expect(await apart({ stem: `${SAME.slice(0, RUN.alike - 1)}!` })).toHaveLength(3);

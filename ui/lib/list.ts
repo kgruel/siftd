@@ -79,7 +79,7 @@ function kinshipOf(all: readonly Conversation[]): Kinship {
   for (let i = all.length - 1; i >= 0; i--) {
     const c = all[i]!;
     if (c.parent !== '' || subs[i]! > 0 || c.at === 0 || c.stem === '') continue;
-    const key = `${c.harness}\n${c.name}\n${c.stem}`;
+    const key = `${c.owner}\n${c.harness}\n${c.name}\n${c.stem}`;
     const group = same.get(key);
     if (group) group.push(i); else same.set(key, [i]);
   }
