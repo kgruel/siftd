@@ -24,6 +24,7 @@ from siftd.cli import db as cli_db
 from siftd.config import auth_config as load_auth_config
 from siftd.config import given_device_name
 from siftd.config import serve_config as load_serve_config
+from siftd.index import IndexBusyError, StoresGoneError, require_stores
 from siftd.peek import (
     AmbiguousSessionError,
     FollowTurn,
@@ -351,6 +352,18 @@ def _run_serve(ns: argparse.Namespace, ctx: CallContext, *, stderr: TextIO) -> i
         for problem in problems:
             _err(f"invalid serve configuration: {problem}", stderr=stderr)
         return 2
+    try:  # before anybody can push to a server whose disk is not there
+        with contextlib.suppress(IndexBusyError):
+            require_stores(
+                ctx.index_path,
+                vault_dir=ctx.vault_dir,
+                annotations_dir=ctx.annotations_dir,
+                accounts_dir=ctx.accounts_dir,
+                legacy_db=ctx.legacy_db,
+            )
+    except StoresGoneError as exc:
+        _err(f"siftd serve does not start: {exc}", stderr=stderr)
+        return 1
 
     live = serves_live(cfg, host=host, no_auth=bool(ns.no_auth), sign_in=bool(auth_cfg))
     ui_raw = ns.ui or cfg.get("ui_dir")
@@ -402,7 +415,7 @@ def _run_mcp(ns: argparse.Namespace, ctx: CallContext, *, stderr: TextIO) -> int
 
 
 def main(argv: list[str] | None = None, *, stdout: TextIO | None = None, stderr: TextIO | None = None) -> int:
-    """Dispatch CLI commands (``capture``, ``erase``, ``ingest``/``rebuild``, ``search``,
+    """Dispatch CLI commands (``capture``, ``erase``, ``ingest``/``rebuild``, ``doctor``, ``search``,
     ``query``, ``show``, ``tag``/``annotate``, ``export``, ``stats``, ``peek``, ``serve``, ``auth``,
     ``db``, ``mcp``, ``config``).
     """

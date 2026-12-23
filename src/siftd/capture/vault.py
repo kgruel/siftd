@@ -28,7 +28,7 @@ from urllib.parse import quote, unquote
 
 from harnesslog import Bundle, Harness, Line, SideCache, discover, parse_zone, read_facts, zone
 from harnesslog.decoders import HARNESSES
-from rawcask import TARGET, Address, Erased, Generation, Pass, Span, Vault, VaultError
+from rawcask import TARGET, Address, Erased, Generation, Pass, Reader, Span, Vault, VaultError
 from rawcask import Line as VaultLine
 
 from siftd.paths import local_tz
@@ -721,7 +721,7 @@ def _is_facts(at: Address) -> bool:
     return cls is not None and cls.kind == "facts"
 
 
-def _generations(vault: Vault, at: Address) -> list[Generation]:
+def _generations(vault: Reader, at: Address) -> list[Generation]:
     """The generation ``at`` names, or every generation of its source."""
     last = vault.generation(at)
     if at.generation is not None:
@@ -730,7 +730,7 @@ def _generations(vault: Vault, at: Address) -> list[Generation]:
     return [vault.generation(Address(at.device, at.source, number)) for number in numbers]
 
 
-def _copies_of(vault: Vault, gens: Iterable[Generation]) -> Iterator[tuple[Generation, Generation]]:
+def _copies_of(vault: Reader, gens: Iterable[Generation]) -> Iterator[tuple[Generation, Generation]]:
     """Each of ``gens`` with every other generation that may hold the same log, whichever device captured it."""
     gens = list(gens)
     wanted = frozenset().union(*(_copy_names(gen.address.source) for gen in gens))
@@ -764,7 +764,7 @@ def _spans(lines: Iterable[VaultLine]) -> list[Span]:
     return [Span(replace(at, line=first), count) for first, count in runs] if at is not None else []
 
 
-def _same_lines(vault: Vault, gen: Generation, line: int | None, copy: Generation) -> list[Span]:
+def _same_lines(vault: Reader, gen: Generation, line: int | None, copy: Generation) -> list[Span]:
     """The lines of ``copy`` that say what ``gen`` says at the same line: at ``line``, or anywhere."""
     if gen.shape == "blob":
         return _same_blob(gen, copy)
@@ -782,7 +782,7 @@ class _Erasures:
     stand_ins: dict[Address, set[str]]  # chunks that stood in for the one starting at a line, by their sha256
 
 
-def _read_erasures(vault: Vault) -> _Erasures:
+def _read_erasures(vault: Reader) -> _Erasures:
     named: dict[Address, None] = {}
     stand_ins: dict[Address, set[str]] = {}
     for log in sorted(vault.root.glob("devices/*/erasures.jsonl")):
@@ -814,7 +814,7 @@ def _is_covered(erased: Generation, copy: Generation) -> bool:
 
 
 def _erased_lines_in(
-    vault: Vault, erased: Generation, copy: Generation, stand_ins: Mapping[Address, set[str]]
+    vault: Reader, erased: Generation, copy: Generation, stand_ins: Mapping[Address, set[str]]
 ) -> tuple[list[Span], bool]:
     """The lines of ``copy`` proven to be lines erased in ``erased``, and whether it may hold others.
 
@@ -857,6 +857,21 @@ def _erased_lines_in(
     return spans, unsure
 
 
+def find_erased_copies(vault: Reader) -> tuple[list[Span], list[Address]]:
+    """The lines that are proven to be a copy of what was erased elsewhere in ``vault``, which are still to be erased,
+    and the copies that may hold more of it. It writes nothing."""
+    erasures = _read_erasures(vault)
+    spans: dict[Span, None] = {}
+    unsure: set[Address] = set()
+    for gen, copy in _copies_of(vault, erasures.generations):
+        if not _is_covered(gen, copy):
+            found, more = _erased_lines_in(vault, gen, copy, erasures.stand_ins)
+            spans.update(dict.fromkeys(found))
+            if more:
+                unsure.add(copy.address)
+    return list(spans), sorted(unsure, key=lambda at: str(at))
+
+
 def spread_erasures(vault: Vault) -> Erased:
     """Erase in every copy of a log what is erased in one of them.
 
@@ -867,15 +882,7 @@ def spread_erasures(vault: Vault) -> Erased:
 
     Only text proven to be the erased text is erased. ``held_by`` names the copies that may hold more of it.
     """
-    erasures = _read_erasures(vault)
-    spans: dict[Span, None] = {}
-    unsure: set[Address] = set()
-    for gen, copy in _copies_of(vault, erasures.generations):
-        if not _is_covered(gen, copy):
-            found, more = _erased_lines_in(vault, gen, copy, erasures.stand_ins)
-            spans.update(dict.fromkeys(found))
-            if more:
-                unsure.add(copy.address)
+    spans, unsure = find_erased_copies(vault)
     done = vault.erase_many(spans, reason=_SPREAD_REASON) if spans else Erased((), ())
     return Erased(done.removed, tuple(sorted({*done.held_by, *unsure}, key=lambda at: str(at))))
 

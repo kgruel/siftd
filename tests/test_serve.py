@@ -1360,6 +1360,12 @@ def test_db_push_sends_what_config_says_and_db_pull_brings_it_back(
         listed = json.loads(siftd("bench", "query", "--set-aside", "--json")[1])["conversations"]
         assert [row["project"] for row in listed] == ["api"]
 
+        # Where the disk with the vault is not mounted, what is pulled begins no other one
+        vault = (tmp_path / "bench" / "vault").rename(tmp_path / "away")
+        rc, out, err = siftd("bench", "db", "pull", "hub")
+        assert (rc, out) == (1, "") and str(tmp_path / "bench" / "vault") in err
+        assert not (tmp_path / "bench" / "vault").exists() and vault.is_dir()
+
 
 class _Kept:
     """A client that outlives whoever closes it."""
@@ -1542,9 +1548,19 @@ def test_the_index_is_updated_once_for_pushes_that_come_together(tmp_path: Path)
 
         # One that failed is tried again by itself, and later each time
         ran.unlink()
-        failing = [sys.executable, "-c", write + "; raise SystemExit(3)"]
-        async with Refresher(failing, at_start=True, quiet=0.01, again=(0.05, 0.1)).running(None):
+        mended = tmp_path / "mended"
+        failing = [sys.executable, "-c", f"{write}; import os; raise SystemExit(not os.path.exists({str(mended)!r}))"]
+        refresher = Refresher(failing, at_start=True, quiet=0.01, again=(0.05, 0.1))
+        app = create_app(index_path=tmp_path / "index.db", refresher=refresher)
+        health = functools.partial(TestClient(app=app).get, "/api/v1/health")
+        assert "update_failed" not in health().json()
+        async with refresher.running(None):
             await until(3)
+            assert (told := health().json())["update_failed"] is True and told["status"] == "ok"
+            mended.touch()
+            while refresher.failed:
+                await anyio.sleep(0.02)
+        assert "update_failed" not in health().json()
 
         # Whoever asks to be told waits for an update that began after they asked, however long pushes are waited for
         ran.unlink()

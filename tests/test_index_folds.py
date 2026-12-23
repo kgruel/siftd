@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 import hashlib
 import json
 import math
@@ -11,13 +12,14 @@ from dataclasses import asdict, replace
 from datetime import UTC, date, datetime, timedelta, timezone
 from itertools import accumulate, islice
 from pathlib import Path, PurePosixPath
-from typing import Any
+from typing import Any, cast
 
 import harnesslog
 import pytest
 from ftsvec import Unit, window
-from harnesslog import SessionKey
+from harnesslog import At, Bundle, Ledger, SessionKey, assemble, records
 from harnesslog.decoders import HARNESSES
+from harnesslog.records import Disposition, Meta, Session, Unknown
 from harnesslog.tree import (
     BILLED_MODEL_ATTRIBUTE,
     CONTAINMENT_KINDS,
@@ -34,7 +36,7 @@ from harnesslog.tree import (
     ToolCall,
     Usage,
 )
-from hypothesis import assume, example, given, settings
+from hypothesis import assume, event, example, given, reject, settings
 from hypothesis import strategies as st
 
 from siftd.annotations import AnnotationEvent
@@ -117,6 +119,7 @@ from siftd.index.changes import (
 )
 from siftd.index.columns import encode_columns
 from siftd.index.folds import FoldedSession, fold_conversation
+from siftd.index.ledger import UNNAMED, LedgerEntry, is_news, ledger_entries, reason_name
 from siftd.index.lineage import (
     LinkRow,
     SessionIdentity,
@@ -2659,7 +2662,7 @@ def test_source_fingerprint_is_order_independent_and_sensitive(
 
 def test_stamp_wire_examples() -> None:
     """Pin stamp wire constants, canonical separators, pricing None-vs-tuple order, and watermark span sort."""
-    assert FOLD_VERSION == 7
+    assert FOLD_VERSION == 8
     assert canonical_json({"b": 1, "a": 2}) == '{"a":2,"b":1}'
 
     pe_none = PriceEntry("m", "p", 1.0, None, None, None, "test", "2026-01-01")
@@ -3524,3 +3527,154 @@ def test_workspaces_boundary_examples() -> None:
         )
         is None
     )
+
+
+# --- what harnesslog could not take in (index/ledger.py) ---------------------------------------------------
+
+_LINE_HARNESSES = {h.name: h for h in HARNESSES if h.lines and not h.local_time}
+_LOG_AT = {
+    "claude_code": "projects/-w/s1.jsonl",
+    "codex_cli": "sessions/2026/04/01/rollout-2026-04-01T00-00-00-00000000-0000-4000-8000-000000000001.jsonl",
+}
+_SAID = "zanzibar quokka, marzipan"  # what somebody said, wherever a log may have it
+_KIND = st.from_regex(r"[a-z]{1,8}([-_.][a-zA-Z]{1,8}){0,2}", fullmatch=True)
+
+
+def _entries(harness: str, log: bytes, *, whole: bool = True) -> tuple[LedgerEntry, ...]:
+    bundle = Bundle.of(_LINE_HARNESSES[harness], _LOG_AT.get(harness, f"{harness}/s1.jsonl"), log)
+    return ledger_entries(assemble(bundle).ledger, lambda: records(bundle), whole=whole)
+
+
+@settings(max_examples=150)
+@given(
+    lines=st.lists(
+        st.one_of(
+            st.tuples(st.just("said"), st.integers(0, 59)),
+            st.tuples(st.just("odd"), _KIND.map(lambda kind: f"new-{kind}") | st.sampled_from([_SAID, f"{_SAID}!"])),
+            st.tuples(st.just("odd"), st.sampled_from([None, 7, {"text": _SAID}, [_SAID]])),
+            st.tuples(st.just("cut"), st.just(None)),
+            st.tuples(st.just("result"), st.integers(0, 3)),
+        ),
+        max_size=12,
+    )
+)
+def test_a_log_s_ledger_says_how_many_since_when_and_where(lines: list[tuple[str, Any]]) -> None:
+    """Of a log of messages, records of new types, lines cut short and results nobody asked for, every one that was not
+    taken in is counted once under its reason, with the line of the first and when that was written: by the nearest
+    record before it that says when, else the nearest after. An orphan names no line, and is not told of a log that
+    lost some. Nothing of what a record says is told."""
+    raw: list[bytes] = []
+    want: dict[tuple[str, str], tuple[int, int | None, str | None]] = {}
+    times = [f"2026-04-01T10:00:{at:02d}Z" if what == "said" else None for what, at in lines]
+    begins = next((at for at in times if at), None)
+
+    def count(disposition: str, reason: str, line: int | None, at: str | None) -> None:
+        records, *first = want.get((disposition, reason), (0, line, at))
+        want[disposition, reason] = (records + 1, *first)
+
+    for n, (what, value) in enumerate(lines, 1):
+        at = next((t for t in reversed(times[:n]) if t), begins)
+        record: dict[str, Any] = {"type": "user", "sessionId": "s1"}
+        if what == "said":
+            record |= {"timestamp": at, "message": {"role": "user", "content": _SAID}}
+        elif what == "odd":
+            record |= {"type": value, "content": _SAID}
+            named = UNNAMED if value in (_SAID, f"{_SAID}!") else f"type:{value}"
+            count("unknown", named if isinstance(value, str) else "no type", n, at)
+        elif what == "result":
+            block = {"type": "tool_result", "tool_use_id": f"gone-{value}", "content": _SAID}
+            record["message"] = {"role": "user", "content": [block]}
+            count("orphan", "tool result with no call", None, begins)
+        else:
+            count("unknown", "malformed", n, at)
+        raw.append(json.dumps(record).encode()[: 30 if what == "cut" else None] + b"\n")
+
+    found = _entries("claude_code", b"".join(raw))
+    assert {(e.disposition, e.reason): (e.records, e.line, e.first_at) for e in found} == want
+    assert len(found) == len(want) and list(found) == sorted(found, key=lambda e: (e.disposition, e.reason))
+    news = {(e.disposition, e.reason) for e in found if is_news(e.disposition, e.reason)}
+    assert news == {(d, r) for d, r in want if d == "unknown" and r != "malformed"}
+    assert _entries("claude_code", b"".join(raw), whole=False) == tuple(e for e in found if e.disposition == "unknown")
+
+
+@pytest.mark.parametrize(
+    ("dated", "since"),
+    [
+        ([Session(external_id="x::1", started_at="2026-04-01T12:00:00+02:00")], "2026-04-01T10:00:00Z"),
+        ([Meta(at="2026-04-01T10:00:00Z"), Meta(at=_SAID)], "2026-04-01T10:00:00Z"),
+        ([Meta(at="9999-12-31T23:00:00-05:00")], None),
+        ([Meta(at=cast(Any, 1775037600))], None),
+        ([], None),
+    ],
+)
+def test_since_when_is_an_instant_or_nothing(dated: list[Any], since: str | None) -> None:
+    """A log in which only the session says when it began has a time (Aider's, OpenCode's), and what stands in the
+    place of a time and is none is not told, and stops nothing."""
+    at = At("unit", 0, 1, 0, 0)
+    ledger = Ledger()
+    ledger.record(Unknown(reason="type:odd"), Disposition.UNKNOWN, "type:odd")
+    log = [(at, record, None) for record in (*dated, Unknown(reason="type:odd"))]
+    assert ledger_entries(ledger, lambda: log, whole=True) == (LedgerEntry("unknown", "type:odd", 1, since, 1),)
+
+
+@settings(max_examples=300)
+@given(text=st.text(max_size=100) | st.from_regex(r"[A-Za-z0-9_.:/ @{}'-]{1,90}", fullmatch=True), before=_KIND)
+@example(text="ada@example.org", before="type")
+@example(text="/home/ada/plan.md", before="type")
+@example(text="550e8400-e29b-41d4-a716-446655440000", before="type")
+@example(text="sk-ant-api03-Zm9vYmFy", before="type")
+@example(text="2026-04-01", before="type")
+@example(text="one\n", before="type")
+def test_a_reason_is_told_whole_and_only_when_it_is_a_name(text: str, before: str) -> None:
+    """What a log has in the place of a kind is told when it is formed as a name: words of letters, a few digits at
+    most at their end, joined by one mark. Anything else is not told, and no part of it is either."""
+    told = reason_name(f"{before}:{text}")
+    assert told in (f"{before}:{text}", UNNAMED)
+    assert reason_name(told) in (told, UNNAMED)
+    if told != UNNAMED:
+        assert len(told) <= 80 and re.fullmatch(r"[A-Za-z0-9_.:/-]+", told)
+        assert not re.search(r"[0-9]{4}|[0-9][A-Za-z]|[-_.:/]{3}", told)
+
+
+def test_harnesslog_s_own_reasons_are_told() -> None:
+    """Each reason that harnesslog has in words of its own, and not from a log, is told as it stands. One that a new
+    release adds and that is no name is to be listed in ``siftd.index.ledger``."""
+    own: set[str] = set()
+    for path in Path(harnesslog.__file__).parent.rglob("*.py"):
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            if not isinstance(node, ast.Call):
+                continue
+            called = getattr(node.func, "id", getattr(node.func, "attr", None))
+            given_as = [k.value for k in node.keywords if k.arg == "reason"] if called == "Unknown" else []
+            orphan = called == "record" and any(getattr(a, "attr", None) == "ORPHAN" for a in node.args)
+            for arg in (*given_as, *(node.args[2:] if orphan else ())):
+                if isinstance(arg, ast.Constant):
+                    own.add(str(arg.value))
+    assert {"no type", "tool result with no call", "part:tool:state"} <= own
+    assert {reason for reason in own if reason_name(reason) != reason} == set()
+
+
+@settings(max_examples=200)
+@given(harness=st.sampled_from(sorted(_LINE_HARNESSES)), data=st.data())
+def test_no_ledger_tells_what_a_record_says(harness: str, data: st.DataObject) -> None:
+    """Whatever stands in the places a decoder makes its reasons of, in any harness: a sentence, an object with one in
+    it, a list. Only names come out, and instants."""
+    said = st.sampled_from([_SAID, {"text": _SAID}, [_SAID], f"{_SAID}:odd", f"odd:{_SAID}"])
+    known = st.sampled_from(["system", "message", "response_item", "event_msg", "usage", "user", "assistant", "text"])
+    places = st.sampled_from(["type", "role", "subtype", "kind", "timestamp", "id", "customType"])
+    inner = st.dictionaries(places, said | known, min_size=1, max_size=4)
+    holds = st.sampled_from(["message", "payload", "data"])
+    record = st.builds(
+        lambda kind, outer, within: {**outer, "type": kind, **within},
+        said | known,
+        inner,
+        st.dictionaries(holds, inner | said, max_size=3),
+    )
+    log = b"".join(json.dumps(r).encode() + b"\n" for r in data.draw(st.lists(record, min_size=1, max_size=5)))
+    try:
+        found = _entries(harness, log)
+    except (harnesslog.DecodeError, TypeError, AttributeError):
+        reject()  # no conversation can be made of it, and the index never hears of its ledger
+    event("a reason was not told" if any(entry.reason == UNNAMED for entry in found) else "all were told")
+    for entry in found:
+        assert not re.search("zanzibar|quokka|marzipan", f"{entry.reason} {entry.first_at}")

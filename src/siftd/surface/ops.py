@@ -50,6 +50,7 @@ from siftd.index._rules import ASIDE_TAGS
 from siftd.index.fingerprints import UnreadableAccount, reading
 from siftd.surface.backup import BACKUP_DEVICE, MARKER, in_backup
 from siftd.surface.current import Environ, current_session
+from siftd.surface.doctor import examine, left_out, no_account, not_recognized, unsure_copy
 from siftd.surface.erase import CannotErase, erase_conversation
 from siftd.surface.render import render_markdown
 
@@ -118,6 +119,16 @@ def _vault_to_capture_into(ctx: CallContext) -> Vault:
     return Vault(ctx.vault_dir, _vault_device(ctx.device))
 
 
+def _require_stores(ctx: CallContext, *, include_legacy: bool = True) -> None:
+    idx_update.require_stores(
+        ctx.index_path,
+        vault_dir=ctx.vault_dir,
+        annotations_dir=ctx.annotations_dir,
+        accounts_dir=ctx.accounts_dir,
+        legacy_db=ctx.legacy_db if include_legacy else None,
+    )
+
+
 def _resolve_harnesses(name: str | None) -> tuple[Harness, ...]:
     if not name:
         return HARNESSES
@@ -168,10 +179,10 @@ def _cap_summary(vault: Vault, results: list[capture_vault.CaptureResult]) -> di
     }
 
 
-def _spread_erasures(ctx: CallContext, left_out: dict[str, str]) -> Iterator[Remainder]:
+def _spread_erasures(ctx: CallContext, unreadable: dict[str, str]) -> Iterator[Remainder]:
     """Let what was erased in one copy of a log be erased in the others: in this machine's vault, and on a server in
     each account's, by itself. Says which copies it could not be sure of, and which folders are no account's. An
-    account it cannot do that for is put with those ``left_out``: its copies may hold what was erased."""
+    account it cannot do that for is put with those ``unreadable``: its copies may hold what was erased."""
     vaults: dict[str | None, Path] = {None: ctx.vault_dir}
     unknown: list[Path] = []
     if ctx.accounts_dir is not None:
@@ -185,20 +196,18 @@ def _spread_erasures(ctx: CallContext, left_out: dict[str, str]) -> Iterator[Rem
             with reading(account, vault_dir):
                 unsure = capture_vault.spread_erasures(Vault(vault_dir, device)).held_by
         except UnreadableAccount as exc:
-            left_out[exc.account] = exc.why
+            unreadable[exc.account] = exc.why
             continue
         for at in unsure:
-            note = f"{f'{account}: ' if account else ''}{at} may still hold text that was erased in another copy"
-            yield Remainder(kind="erasure-unsure", note=note)
-    for folder in unknown:
-        yield Remainder(kind="not-an-account", note=f"{folder} is not named as an account's folder is, and is not read")
+            yield unsure_copy(account, at)
+    yield from map(no_account, unknown)
 
 
 def _run_rebuild(
     ctx: CallContext, *, atlas: bool, include_legacy: bool, incremental: bool = False
 ) -> tuple[dict[str, Any], tuple[Remainder, ...]]:
-    left_out: dict[str, str] = {}
-    remainders = tuple(_spread_erasures(ctx, left_out))
+    unreadable: dict[str, str] = {}
+    remainders = tuple(_spread_erasures(ctx, unreadable))
     embedder: Embedder | None = None
     try:
         embedder = resolve_embedder(ctx.config_path, allow_download=True)
@@ -217,7 +226,7 @@ def _run_rebuild(
             embedder=embedder,
             accounts_dir=ctx.accounts_dir,
             device=ctx.device,
-            leave_out=left_out,
+            leave_out=unreadable,
             build_atlas=atlas,
         )
     else:
@@ -231,13 +240,10 @@ def _run_rebuild(
             embedder=embedder,
             accounts_dir=ctx.accounts_dir,
             device=ctx.device,
-            leave_out=left_out,
+            leave_out=unreadable,
             build_atlas=atlas,
         )
-    remainders += tuple(
-        Remainder(kind="account-unreadable", note=f"nothing of {account} is in the index: {why}")
-        for account, why in sorted(res.accounts_left_out.items())
-    )
+    remainders += tuple(left_out(account, why) for account, why in sorted(res.accounts_left_out.items()))
     if res.old_vectors_note is not None:
         remainders = (*remainders, Remainder(kind="old-vectors", note=res.old_vectors_note))
     return (
@@ -249,6 +255,7 @@ def _run_rebuild(
             # Conversations with nothing in them: counted, by why, and never dropped in silence.
             "not_indexed": sum(res.not_indexed.values()),
             **{f"not_indexed_{why}": count for why, count in res.not_indexed.items()},
+            "not_recognized": res.not_recognized,  # records in the logs, of kinds harnesslog does not know
             "annotations_applied": res.annotations_applied,
             "chunks_with_vectors": res.chunks_with_vectors,
             "vectors_taken_over": res.vectors_taken_over,
@@ -257,6 +264,11 @@ def _run_rebuild(
         },
         remainders,
     )
+
+
+def _with_not_recognized(index: dict[str, Any], remainders: tuple[Remainder, ...]) -> tuple[Remainder, ...]:
+    """Only an ingest and a rebuild say it: to who erases or pulls something it is beside the point."""
+    return (*remainders, not_recognized(count)) if (count := index["not_recognized"]) else remainders
 
 
 _IN_OLD_DATABASE = (
@@ -345,6 +357,7 @@ def build_faces(default_context: CallContext | None = None) -> Faces:
     ) -> Answer[dict[str, Any]]:
         """Capture raw harness session logs into the durable vault."""
         ctx = _ctx(caller)
+        idx_update.require_stores(ctx.index_path, vault_dir=ctx.vault_dir, same_place=True)
         vault = _vault_to_capture_into(ctx)
         if path is not None:
             target = Path(path).expanduser()
@@ -425,7 +438,7 @@ def build_faces(default_context: CallContext | None = None) -> Faces:
     ) -> Answer[dict[str, Any]]:
         """Rebuild the disposable SQLite index from durable vault, legacy DB, and annotations."""
         data, remainders = _run_rebuild(_ctx(caller), atlas=atlas, include_legacy=include_legacy)
-        return Answer(data=data, remainder=remainders)
+        return Answer(data=data, remainder=_with_not_recognized(data, remainders))
 
     def ingest_op(
         harness: Annotated[str | None, Arg(help="Restrict capture to one harness name")] = None,
@@ -437,13 +450,30 @@ def build_faces(default_context: CallContext | None = None) -> Faces:
     ) -> Answer[dict[str, Any]]:
         """Capture new harness logs into the vault and rebuild the disposable index."""
         ctx, cap_summary = _ctx(caller), None
-        if not skip_capture:
+        if not skip_capture:  # and begin no other vault where the disk with this one is not mounted
+            _require_stores(ctx, include_legacy=include_legacy)
             vault = _vault_to_capture_into(ctx)
             cap_summary = _cap_summary(
                 vault, capture_vault.capture_all(vault, harnesses=_resolve_harnesses(harness), force=force)
             )
         index_data, remainders = _run_rebuild(ctx, atlas=atlas, include_legacy=include_legacy, incremental=True)
-        return Answer(data={"capture": cap_summary, "index": index_data}, remainder=remainders)
+        return Answer(
+            data={"capture": cap_summary, "index": index_data}, remainder=_with_not_recognized(index_data, remainders)
+        )
+
+    def doctor_op(caller: Caller = Caller("python")) -> Answer[dict[str, Any]]:
+        """Say what siftd could not read, and what else is worth knowing of the archive. It changes nothing."""
+        ctx = _ctx(caller)
+        return Answer(
+            data=examine(
+                index_path=ctx.index_path,
+                vault_dir=ctx.vault_dir,
+                annotations_dir=ctx.annotations_dir,
+                accounts_dir=ctx.accounts_dir,
+                legacy_db=ctx.legacy_db,
+                device=ctx.device,
+            )
+        )
 
     def query_op(
         workspace: Annotated[str | None, Arg(short="-w", help="Filter by workspace path substring")] = None,
@@ -691,6 +721,7 @@ def build_faces(default_context: CallContext | None = None) -> Faces:
         command(erase_op, name="erase", idempotent=True, destructive=True),
         command(ingest_op, name="ingest", idempotent=True, destructive=False),
         command(rebuild_op, name="rebuild", idempotent=True, destructive=False),
+        query(doctor_op, name="doctor"),
         query(search_op, name="search"),
         query(query_op, name="query"),
         query(show_op, name="show"),

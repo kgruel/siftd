@@ -17,7 +17,8 @@ from siftd.pricing import PriceEntry
 # 5: a title is a column of its own and an opening one line, and an image's closing tag alone opens nothing.
 # 6: one survey in atlas_cache, everyone's.
 # 7: whose a conversation is is a column, and on a server with accounts a part of every id; a record an account.
-FOLD_VERSION = 7
+# 8: what harnesslog could not take in of each log, in source_ledger.
+FOLD_VERSION = 8
 
 
 def canonical_json(obj: Any) -> str:

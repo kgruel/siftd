@@ -60,7 +60,6 @@ Cut to get the rebuild small; these come back as thin compositions of the librar
 - **Sieve inside the package:** built into the wheel and served by default. 0.18 does not ship without it, because the HTMX UI is gone.
 - **`install`/`upgrade`:** kept, and better than the 0.17 ones.
 - **Web chat imports**, reading browser cookies through `jarlift`.
-- **`doctor`, smaller:** its main job is to report records `harnesslog` did not recognize (`Assembly.ledger`), which `ingest` reports too. siftd accepts new `harnesslog` releases without one of its own.
 - **The search log:** which searches ran and which results were opened. With no tuning knobs, it is how the default ranking is judged.
 
 Later, not in 0.18: decoders that users add themselves, through `harnesslog`.

@@ -33,7 +33,13 @@ from siftd.ids import session_id, session_ref
 from siftd.index import rebuild as idx_rebuild
 from siftd.index import schema as idx_schema
 from siftd.index._atlas import load_prior_atlas
-from siftd.index._db import IndexBusyError, is_sqlite_busy
+from siftd.index._db import (
+    IndexBusyError,
+    IndexUnavailableError,
+    StoresGoneError,
+    is_sqlite_busy,
+    ro_connection,
+)
 from siftd.index.changes import (
     SessionRank,
     Unsaid,
@@ -47,6 +53,7 @@ from siftd.index.changes import (
     filter_aliases,
     inc_state_key,
     no_inc_state,
+    parse_inc_state,
     parse_inc_states,
     plan_peer_keys,
     rank_from_catalog,
@@ -77,9 +84,11 @@ from siftd.index.lineage import (
 from siftd.index.rebuild import (
     RebuildResult,
     StoreDirs,
+    count_not_recognized,
     desired_tags,
     finalize_meta_and_vectors,
     insert_folded_session,
+    insert_many,
     insert_workspace,
     name_projects,
     store_dirs,
@@ -115,6 +124,7 @@ class _IncPlan:
     #: Conversations with nothing in them and no person's tag on them, each with why: not in the index, or no longer.
     to_leave_out: tuple[tuple[str, str], ...]
     to_upsert: tuple[tuple[SessionRank, FoldedSession], ...]
+    ledger: tuple[Mapping[str, Any], ...]  # the rows of source_ledger of the changed sources
 
 
 @dataclass
@@ -207,6 +217,67 @@ def _read_index_meta_ro(
         return "unavailable", None
 
 
+def require_stores(
+    index_path: Path,
+    *,
+    vault_dir: Path | None = None,
+    annotations_dir: Path | None = None,
+    accounts_dir: Path | None = None,
+    legacy_db: Path | None = None,
+    same_place: bool = False,
+) -> None:
+    """Raise :class:`StoresGoneError` when what the index was made from is not where it is to be now, or that place is
+    empty.
+
+    That is a disk that is not mounted yet, or a wrong path, and nobody's wish: what is erased leaves its record in
+    the store, and a person who leaves a server does not take the others along. To take it for an empty store would
+    empty the index, and to write there would begin another store under the disk that is to be mounted. ``siftd
+    rebuild``, which a person types, goes by what it finds. Of a store that is not given nothing is asked, and with
+    ``same_place`` neither of one that the index was made from elsewhere: whoever only captures may begin another.
+    """
+    if not index_path.is_file():
+        return
+    try:
+        with ro_connection(index_path, any_version=True) as conn:
+            meta = {str(r["key"]): str(r["value"]) for r in conn.execute("SELECT key, value FROM index_meta")}
+            tags = conn.execute(
+                "SELECT COUNT(*) FROM session_tags t JOIN sessions s ON s.id = t.session_id "
+                "WHERE t.source = 'user' AND t.applied_by <> 'legacy' AND s.owner IS NULL"
+            ).fetchone()[0]
+        made_from = json.loads(meta["build_stamp"])
+        states = {key.partition(":")[2]: parse_inc_state(raw) for key, raw in raw_inc_states(meta).items()}
+        logs = {name: len(state["sources"]) for name, state in states.items() if state is not None}
+        old = int(meta["from_legacy"])
+    except (IndexUnavailableError, sqlite3.DatabaseError, LookupError, ValueError):
+        return  # It does not say where it is from. The update makes such an index anew.
+    own = logs.pop("", 0)
+    accounts = sum(map(bool, logs.values()))  # An old database names some that never had a folder.
+    gone = [
+        f"{count:,} {what}{'' if count == 1 else 's'} from {was or place}, and there is nothing at {place}"
+        for count, what, was, place, is_there in (
+            (own, "log", made_from.get("vault_key"), vault_dir, _has_logs),
+            (tags, "tag", None, annotations_dir, _has_anything),
+            (accounts, "account", made_from.get("accounts_key"), accounts_dir, _has_anything),
+            (old, "conversation", None, legacy_db, Path.is_file),
+        )
+        if count and place is not None and not is_there(place)
+        if not (same_place and was and was != str(place.resolve()))
+    ]
+    if gone:
+        raise StoresGoneError(
+            f"the index has {'; '.join(gone)}. Is a disk not mounted, or a path wrong? The index was left as it is. If "
+            "that is gone for good, `siftd rebuild` makes the index of what is left"
+        )
+
+
+def _has_logs(vault_dir: Path) -> bool:
+    return (vault_dir / "vault.json").is_file() and any(vault_dir.glob("devices/*/sources/*"))
+
+
+def _has_anything(folder: Path) -> bool:
+    return folder.is_dir() and any(folder.iterdir())
+
+
 def _read_existing_session_tags(conn: sqlite3.Connection) -> dict[tuple[str, str], TagRow]:
     out: dict[tuple[str, str], TagRow] = {}
     for r in conn.execute("SELECT session_id, tag, source, applied_at, applied_by FROM session_tags"):
@@ -257,6 +328,7 @@ def _fast_noop_result(
             from_vault = int(meta.get("from_vault", "0"))
             from_legacy = int(meta.get("from_legacy", "0"))
             annotations_applied = count_user_tags(existing_tags)
+            not_recognized = count_not_recognized(ro)
             chunks_with_vectors, atlas_status = 0, "no_index"
             if vectors_dir is not None and embedder is not None:
                 store = VectorStore(vectors_dir, embedder)
@@ -281,6 +353,7 @@ def _fast_noop_result(
         atlas_status,
         not_indexed=_not_indexed(accounts),
         accounts_left_out=left_out,
+        not_recognized=not_recognized,
     )
 
 
@@ -292,15 +365,15 @@ def _decode_one_source(
     *,
     generation: Generation | None = None,
     account: str | None = None,
-) -> tuple[Literal["live", "erased", "skip"], tuple[str, ...], list[FoldedSession]]:
+) -> tuple[Literal["live", "erased", "skip"], tuple[str, ...], list[FoldedSession], tuple[Mapping[str, Any], ...]]:
     with reading(account, addr):
         dec = decode_vault_source(vault, harness, addr, pricing, generation=generation, account=account)
         if dec.status == "skip":
-            return "skip", (), []
+            return "skip", (), [], ()
         if dec.status == "erased":
-            return "erased", dec.erased_refs, []
+            return "erased", dec.erased_refs, [], ()
         folded_list = list(dec.sessions)
-    return "live", tuple(f.canonical_ref for f in folded_list), folded_list
+    return "live", tuple(f.canonical_ref for f in folded_list), folded_list, dec.ledger
 
 
 def _plan_incremental_vault(account: _AccountUpdate, pricing: PricingTable) -> _IncPlan | None:
@@ -320,6 +393,7 @@ def _plan_incremental_vault(account: _AccountUpdate, pricing: PricingTable) -> _
     newly_erased_src_names: set[str] = set()
     prev_erased_cleared = False
     live_by_key: dict[str, list[FoldedSession]] = {}
+    ledger: list[Mapping[str, Any]] = []
 
     for key in removed_keys:
         prev_entry = prev_info[key]
@@ -336,9 +410,10 @@ def _plan_incremental_vault(account: _AccountUpdate, pricing: PricingTable) -> _
         prev_erased = prev_entry.erased if prev_entry is not None else False
         if prev_entry is not None:
             affected_refs.update(prev_entry.refs)
-        status, refs, folded_list = _decode_one_source(
+        status, refs, folded_list, not_taken_in = _decode_one_source(
             vault, harness, addr, pricing, generation=gen, account=account.name
         )
+        ledger.extend(not_taken_in)
         if status == "skip":
             if prev_erased:
                 prev_erased_cleared = True
@@ -379,7 +454,7 @@ def _plan_incremental_vault(account: _AccountUpdate, pricing: PricingTable) -> _
             live_affected_refs=live_affected,
         ):
             harness, addr, gen = current_addrs[key]
-            status, _p_refs, folded_list = _decode_one_source(
+            status, _p_refs, folded_list, _as_it_was = _decode_one_source(
                 vault, harness, addr, pricing, generation=gen, account=account.name
             )
             if status == "live":
@@ -411,7 +486,13 @@ def _plan_incremental_vault(account: _AccountUpdate, pricing: PricingTable) -> _
         return None  # It comes back with the aliases siftd.db has for it.
     to_upsert.sort(key=lambda item: item[1].session_id)
     return _IncPlan(
-        changed_keys, removed_keys, new_sources, tuple(to_delete), tuple(sorted(to_leave_out)), tuple(to_upsert)
+        changed_keys,
+        removed_keys,
+        new_sources,
+        tuple(to_delete),
+        tuple(sorted(to_leave_out)),
+        tuple(to_upsert),
+        tuple(ledger),
     )
 
 
@@ -807,6 +888,12 @@ def _apply_account(conn: sqlite3.Connection, search_idx: SearchIndex, account: _
     ):
         return None
 
+    conn.executemany(
+        "DELETE FROM source_ledger WHERE owner IS ? AND device = ? AND source = ?",
+        [(account.name, *split_source_key(key)) for key in sorted(plan.changed_keys | plan.removed_keys)],
+    )
+    insert_many(conn, "source_ledger", plan.ledger)
+
     unsaid = _unsaid_after(conn, account, plan, upserts)
     derived: dict[str, list[str]] = {str(k): [str(t) for t in v] for k, v in account.state["derived"].items()}
     for d in deletes:
@@ -853,6 +940,7 @@ def _take_out(conn: sqlite3.Connection, search_idx: SearchIndex, account: str) -
         search_idx.delete(sid)
     conn.execute("DELETE FROM sessions WHERE owner = ?", (account,))
     conn.execute("DELETE FROM workspaces WHERE owner = ?", (account,))
+    conn.execute("DELETE FROM source_ledger WHERE owner = ?", (account,))
     return bool(sids)
 
 
@@ -915,6 +1003,7 @@ def _apply_phase2_incremental(
         not_indexed=_not_indexed(accounts),
         vectors_embedded=embedded_now,
         accounts_left_out=left_out,
+        not_recognized=count_not_recognized(conn),
     )
 
 
@@ -1047,6 +1136,7 @@ def update_index(
     """Incrementally update ``index_path`` in place, falling back to full rebuild on global invalidation.
 
     It takes what :func:`siftd.index.rebuild.rebuild_index` takes, and what it leaves equals what that would make.
+    Where a store is gone that the index was made from, it changes nothing: see :func:`require_stores`.
     """
 
     def _fallback() -> RebuildResult:
@@ -1065,6 +1155,7 @@ def update_index(
         )
 
     left_out = dict(leave_out or {})
+    accounts_as_named = accounts_dir
     if accounts_dir is not None and not accounts_dir.is_dir():
         accounts_dir = None
     pricing_entries = load_pricing_reference()
@@ -1094,6 +1185,13 @@ def update_index(
                 status0, loaded = "unavailable", None
             else:
                 status0, loaded = _read_index_meta_ro(index_path)
+    require_stores(
+        index_path,
+        vault_dir=vault_dir,
+        annotations_dir=annotations_dir,
+        accounts_dir=accounts_as_named,
+        legacy_db=legacy_db,
+    )
     if status0 != "ok" or loaded is None:
         return _fallback()
     ver0, meta0 = loaded

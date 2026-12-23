@@ -107,6 +107,7 @@ only_mutate = [
     "src/siftd/index/folds.py",
     "src/siftd/index/_rules.py",
     "src/siftd/index/changes.py",
+    "src/siftd/index/ledger.py",
     "src/siftd/index/lineage.py",
     "src/siftd/index/stamp.py",
     "src/siftd/index/tags.py",
