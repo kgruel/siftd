@@ -67,6 +67,7 @@ from siftd.index.fingerprints import (
     vault_device_name,
 )
 from siftd.index.folds import FoldedSession, fold_conversation
+from siftd.index.ledger import is_news
 from siftd.index.lineage import LinkRow, SessionIdentity, build_identity_lookup, resolve_session_links
 from siftd.index.stamp import FOLD_VERSION
 from siftd.index.tags import (
@@ -139,6 +140,8 @@ class RebuildResult:
     old_vectors_note: str | None = None  # why embeddings.db gave none, or not all it holds
     #: The accounts that could not be read whole, each with one line of why. Nothing of theirs is in the index.
     accounts_left_out: Mapping[str, str] = field(default_factory=dict)
+    #: Records in the index's logs that are of a kind harnesslog does not know (:func:`siftd.index.ledger.is_news`).
+    not_recognized: int = 0
 
 
 def without_unreadable_accounts[Make: Callable[..., RebuildResult]](make: Make) -> Make:
@@ -205,6 +208,12 @@ def insert_workspace(conn: sqlite3.Connection, workspace: Mapping[str, Any]) -> 
     )
 
 
+def count_not_recognized(conn: sqlite3.Connection) -> int:
+    """How many records the index's logs hold that are of a kind harnesslog does not know."""
+    counts = conn.execute("SELECT disposition, reason, SUM(records) FROM source_ledger GROUP BY disposition, reason")
+    return sum(int(records) for disposition, reason, records in counts if is_news(disposition, reason))
+
+
 def unlink_sqlite_files(path: Path) -> None:
     """Remove a SQLite database file and any ``-wal``/``-shm``/``-journal`` sidecars."""
     for sidecar in (path, *(Path(f"{path}{ext}") for ext in ("-wal", "-shm", "-journal"))):
@@ -249,6 +258,12 @@ def tag_events(
         return list(legacy_tags)
     with reading(account, annotations_dir):
         return [*legacy_tags, *read_annotations(annotations_dir, account=account, server=server)]
+
+
+def look_over(account: str, dirs: StoreDirs, *, server: str) -> None:
+    """Read all that ``account`` keeps but what its logs say; UnreadableAccount when some of it is damaged."""
+    tag_events(account, dirs.annotations, (), server=server)
+    scan_account(account, dirs.vault, dirs.annotations)
 
 
 def load_session_tag_targets(
@@ -453,6 +468,7 @@ def _read_vault(stage: _StagingIndex, account: AccountBuild, pricing: PricingTab
         account.sources[source_key(addr.device, addr.source)] = encode_source_entry(
             addr.source, fp or "", conv_refs, erased=False
         )
+        insert_many(stage.conn, "source_ledger", dec.ledger)
 
     for harness in HARNESSES:
         addrs = sorted(
@@ -901,10 +917,8 @@ def rebuild_index(
     named = list_accounts(accounts_dir)[0] if accounts_dir is not None else []
     for name in named:
         if name not in left_out:
-            dirs = store_dirs(name, own=own, accounts_dir=accounts_dir)
             try:
-                tag_events(name, dirs.annotations, (), server=server)
-                scan_account(name, dirs.vault, dirs.annotations)
+                look_over(name, store_dirs(name, own=own, accounts_dir=accounts_dir), server=server)
             except UnreadableAccount as exc:
                 left_out[name] = exc.why
 
@@ -964,6 +978,7 @@ def rebuild_index(
                 prior_atlas=prior_atlas,
             )
         )
+        not_recognized = count_not_recognized(staged_conn)
         for account in accounts.values():
             if inc_state_valid:
                 _write_inc_state(staged_conn, account)
@@ -1001,4 +1016,5 @@ def rebuild_index(
         vectors_embedded=embedded_now,
         old_vectors_note=old_vectors_note,
         accounts_left_out=left_out,
+        not_recognized=not_recognized,
     )
