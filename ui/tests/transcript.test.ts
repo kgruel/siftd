@@ -514,7 +514,7 @@ test('what was pasted is told from what was typed, and its wrapper is on no page
   expect(pieces(`Look at this:\n\n${paste('a1', 'one')}\n\nand this\n${paste('b2', 'two')}\nWhat do you think?`))
     .toEqual([['typed', 'Look at this:'], ['pasted', 'one'], ['typed', 'and this'], ['pasted', 'two'], ['typed', 'What do you think?']]);
   // A paste that holds another's wrapper ends at its own; one that never ends is the person's words, as they are.
-  expect(pieces(paste('out', `before ${'<pasted_content id="in">'} after`))).toEqual([['pasted', 'before <pasted_content id="in"> after']]);
+  expect(pieces(paste('out', `before ${paste('in', 'x')} after`))).toEqual([['pasted', `before ${paste('in', 'x')} after`]]);
   expect(pieces('What is <pasted_content id="x"> for?')).toEqual([['typed', 'What is <pasted_content id="x"> for?']]);
   // The harness's own block before it still comes off, and one inside it does not.
   expect(askedIn({ prompt: `<system-reminder>Be kind.</system-reminder>\n${paste('c3', '<system-reminder>quoted</system-reminder>')}` }))
