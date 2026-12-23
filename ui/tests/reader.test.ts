@@ -1,6 +1,7 @@
 import { expect, test } from 'bun:test';
 import { makeReader, took, inputText, outputText, type Deps } from '../lib/reader';
 import { Refusal } from '../lib/corpus';
+import { longWhen } from '../lib/format';
 import type { Moment, Sought } from '../lib/search';
 import { conv } from './fixtures';
 
@@ -106,6 +107,29 @@ test('turns outside the fetched blocks keep the plain narrative', async () => {
   expect(t.beds.map((bed) => bed.calls)).toEqual([1, 1, 1, 1, 1, 1, 2, 2]);
   const all = await setup(8).reader.transcript(['c1', 'calls', 0, 0, 0, '', '', '', 0]);
   expect(all.turns).toHaveLength(0);
+});
+
+test('asked for by another of its names it says which, and by its own it is not fetched again', async () => {
+  const own = setup(2).reader, log: string[] = [];
+  const { reader } = setup(2, { getJson: async (path: string) => { log.push(path); return { conversation: { ...(await own.base('c1')) } } as any; } });
+  const t = await reader.transcript(['own-c1', '', 0, 5, 0, '', '', '', 0]);
+  expect([t.asked, t.id, t.turns.length]).toEqual(['own-c1', 'c1', 2]);
+  const again = await reader.transcript(['c1', '', 0, 5, 0, '', '', '', 0]);
+  expect([again.asked, again.id, log.length]).toEqual(['c1', 'c1', 1]);
+});
+
+test('an id that fits several is none of them: which they are, as the listing has them; nothing for any other id', async () => {
+  const { reader } = setup(2, {
+    getJson: async (path: string) => { throw path.includes('/c?') ? new Refusal('several', 400, { ids: ['c1', 'c0'], total: 7 }) : new Refusal('siftd answered 404', 404); },
+    findConversation: async (id: string) => (id === 'c1' ? conv({ id, title: 'The migration', owner: 'ada', at: Date.UTC(2026, 10, 20, 10) }) : undefined),
+  });
+  await expect(reader.transcript(['c', '', 0, 5, 0, '', '', '', 0])).rejects.toMatchObject({ reason: 'several' });
+  // One the page's list has not got yet goes by its id.
+  expect(await reader.fits(['c', 'UTC'])).toEqual({ total: 7, list: [
+    { id: 'c1', title: 'The migration', workspace: 'siftd', who: 'ada', when: longWhen(Date.UTC(2026, 10, 20, 10), 'UTC') },
+    { id: 'c0', title: 'c0', workspace: '', who: '', when: '' },
+  ] });
+  expect(await reader.fits(['nope', 'UTC'])).toEqual({ total: 0, list: [] });
 });
 
 test('a failed base fetch throws and is not cached; a corpus miss still answers', async () => {

@@ -1,4 +1,4 @@
-use Time, Viewport, Page, Pour, Answered, Geo, Filter, Share, Bin, Decade, Row, List, Hint, Typed, Sieve, Lens, Brush, FieldProbe, Landings, SoundHit, Transcript, Looked, Cover, Given, Call, Reply, Account, Assay, Aim, AtlasView, AtlasProbe, XRayView, FilesView, RelatedView, SwarmView, Lane, Running from "./shapes.contract"
+use Time, Viewport, Page, Pour, Answered, Geo, Filter, Share, Bin, Decade, Row, List, Hint, Typed, Sieve, Lens, Brush, FieldProbe, Landings, SoundHit, Transcript, Looked, Cover, Given, Call, Reply, Account, Assay, Aim, AtlasView, AtlasProbe, XRayView, FilesView, RelatedView, SwarmView, Lane, Running, Fits from "./shapes.contract"
 use Stamp, Fact, Meta, Display, Key, Slab, KeyButton, KeySwitch, KeyPick, KeyOpen, KeyLink, KeyGlyph, KeyGlyphSwitch, KeyAim, KeyName, Glyph, Rivets, PanMark, plural, grouped, tagToken, monoW, RowLine, RowList, ListHead, listHead, rowCalled, KeyHeavy, LoupeCard from "./parts.contract"
 use Mark from "./marks.contract"
 use Reader from "./reader.contract"
@@ -377,6 +377,9 @@ component App
   resource near = listRows(sieve.listSeq, passages, listY, (reading ? -1 : sel), seek) as shape List else empty()
   resource looked = sought(openId, stack) when openId != "" as shape Looked else empty()
   resource script = transcript(openId, show, (windowFor == openId ? turnsFrom : byAddress ? max(0, addressed - 1) : -1), (byAddress ? max(turnsShown, addressed + 5) : turnsShown), time.timeZone, stack, matchAsked, looked.key) with time.epochAtZero when openId != "" as shape Transcript else empty()
+  // The id is not one conversation's alone: which it fits.
+  derive several = match failure(script) { case some(f) => f.code == "several", case none => false }
+  resource fits = fits(openId, time.timeZone) when openId != "" and several as shape Fits else empty()
   resource cover = cover(openId, time.timeZone) when openId != "" as shape Cover else empty()
   mutation giving as shape Given
   resource call = callDetail(callOpen, script.matchWords, script.unanswered.includes(callOpen)) when callOpen != "" as shape Call else empty()
@@ -1021,6 +1024,17 @@ component App
         windowTo(readFrom, readTo)
       turnSet = i
       nav = replace(nav, path("conv", openId) + withPlace(query, `${i + 1}`))
+  // A link may name a conversation otherwise than siftd does. Once it has answered, the address says its own id, in the
+  // same entry and at the same place; all else here goes by that one.
+  task named when reading and script.asked == openId and script.id != openId key=script.asked
+    after(1, takeName)
+  action takeName
+    if reading and script.asked == openId and script.id != openId
+      if readFirst == openId
+        readFirst = script.id
+      if windowFor == openId
+        windowFor = script.id
+      nav = replace(nav, path("conv", script.id) + withPlace(query, placeWord))
   // The place is in the address, in the entry the conversation has, so Back does not walk through the turns. A scroll
   // writes it as it comes to rest; a step, once no other has followed it: a browser refuses 200 writes in ten seconds.
   task placeKept when reading and script.id == openId and place != placeWord key=place
@@ -1720,7 +1734,7 @@ component App
                               Nothing(worded=sieve.worded, without=sieve.without, lift=lift, several=stack.includes("|"), written=(draft != ""), clear=clearDraft, liftAll=liftAll, aside=(asideOn ? 0 : sieve.aside), kinds=sieve.asideKinds, show=toggle(asideToken()))
                       column flex="1 1 0px" min-width=0 min-height=0 background-color="page" role="region" aria-labelledby="reader-title" testId="reader"
                         animation=(still ? "none" : "arrive 220ms cubic-bezier(0.23, 1, 0.32, 1) both")
-                        Reader(script=script, cover=cover, id=openId, missing=failed(script), loading=(not current(script)), call=call, callOpen=callOpen, callPending=(callOpen != "" and not current(call)), turnsShown=turnsShown, turnAt=turnNow, still=still, wide=true, prevId=sieve.prevId, nextId=sieve.nextId, at=sieve.openAt, kept=sieve.kept, labelDraft=labelDraft, labelError=labelError, labelNew=labelNew, labelling=labelling, running=runs, resumable=resumable, live=lane.open, foot=(footFor == openId), rest=restAt, fresh=(footAt < 0 ? 0 : footSize - footAt), footSeen=footSeen, place=(placed.id == openId and placed.id != "" ? `${placed.top} ${placed.off} ${placed.sheet} ${placings}` : ""), flowGrew=flowGrew, toFoot=toFoot, held=sieve.openHeld, aside=sieve.openAside, show=show, stack=stack, backTo=(fromAtlas ? "the atlas" : "the pan"), xrayOpen=xrayOpen, toggleXray=toggleXray,
+                        Reader(script=script, cover=cover, id=openId, missing=failed(script), several=several, fits=fits, loading=(not current(script)), call=call, callOpen=callOpen, callPending=(callOpen != "" and not current(call)), turnsShown=turnsShown, turnAt=turnNow, still=still, wide=true, prevId=sieve.prevId, nextId=sieve.nextId, at=sieve.openAt, kept=sieve.kept, labelDraft=labelDraft, labelError=labelError, labelNew=labelNew, labelling=labelling, running=runs, resumable=resumable, live=lane.open, foot=(footFor == openId), rest=restAt, fresh=(footAt < 0 ? 0 : footSize - footAt), footSeen=footSeen, place=(placed.id == openId and placed.id != "" ? `${placed.top} ${placed.off} ${placed.sheet} ${placings}` : ""), flowGrew=flowGrew, toFoot=toFoot, held=sieve.openHeld, aside=sieve.openAside, show=show, stack=stack, backTo=(fromAtlas ? "the atlas" : "the pan"), xrayOpen=xrayOpen, toggleXray=toggleXray,
                           leave=leave, words=words, layer=layer, openCall=openCall, toTurn=seekTurn, prev=step(sieve.prevId), next=step(sieve.nextId), seek=seekAt, stepMatch=stepMatch, goToMatch=goToMatch, copy=copy, refLine=refLine, save=save, given=given, editLabel=editLabel, addLabel=addLabel, dropLabel=dropLabel, byLabel=byLabel, sift=toggle, labelOn=labelOn, labelOff=labelOff,
                           from=readFrom, to=readTo, lazy=(not xrayDown), moreTurns=xrayMore, earlier=xrayEarlier,
                           papers=papers, tucked=tucked, across=855, files=files, related=related, swarm=swarm, query=query, togglePaper=togglePaper, onSheet=xrayAtlas)
@@ -1941,7 +1955,7 @@ component App
                     News(n=news, trouble=pour.trouble, w=hopperKeyW(sieve.total), still=still, take=takeThem, ask=listen, enter=signIn)
                 if reading
                   column flex=1 min-height=0 role="region" aria-labelledby="reader-title"
-                    Reader(script=script, cover=cover, id=openId, missing=failed(script), loading=(not current(script)), call=call, callOpen=callOpen, callPending=(callOpen != "" and not current(call)), turnsShown=turnsShown, turnAt=turnNow, still=still, wide=false, prevId=sieve.prevId, nextId=sieve.nextId, at=sieve.openAt, kept=sieve.kept, labelDraft=labelDraft, labelError=labelError, labelNew=labelNew, labelling=labelling, running=runs, resumable=resumable, live=lane.open, foot=(footFor == openId), rest=restAt, fresh=(footAt < 0 ? 0 : footSize - footAt), footSeen=footSeen, place=(placed.id == openId and placed.id != "" ? `${placed.top} ${placed.off} ${placed.sheet} ${placings}` : ""), flowGrew=flowGrew, toFoot=toFoot, held=sieve.openHeld, aside=sieve.openAside, show=show, stack=stack, backTo=(fromAtlas ? "the atlas" : "the pan"), xrayOpen=xrayOpen, toggleXray=toggleXray,
+                    Reader(script=script, cover=cover, id=openId, missing=failed(script), several=several, fits=fits, loading=(not current(script)), call=call, callOpen=callOpen, callPending=(callOpen != "" and not current(call)), turnsShown=turnsShown, turnAt=turnNow, still=still, wide=false, prevId=sieve.prevId, nextId=sieve.nextId, at=sieve.openAt, kept=sieve.kept, labelDraft=labelDraft, labelError=labelError, labelNew=labelNew, labelling=labelling, running=runs, resumable=resumable, live=lane.open, foot=(footFor == openId), rest=restAt, fresh=(footAt < 0 ? 0 : footSize - footAt), footSeen=footSeen, place=(placed.id == openId and placed.id != "" ? `${placed.top} ${placed.off} ${placed.sheet} ${placings}` : ""), flowGrew=flowGrew, toFoot=toFoot, held=sieve.openHeld, aside=sieve.openAside, show=show, stack=stack, backTo=(fromAtlas ? "the atlas" : "the pan"), xrayOpen=xrayOpen, toggleXray=toggleXray,
                           leave=leave, words=words, layer=layer, openCall=openCall, toTurn=seekTurn, prev=step(sieve.prevId), next=step(sieve.nextId), seek=seekAt, stepMatch=stepMatch, goToMatch=goToMatch, copy=copy, refLine=refLine, save=save, given=given, editLabel=editLabel, addLabel=addLabel, dropLabel=dropLabel, byLabel=byLabel, sift=toggle, labelOn=labelOn, labelOff=labelOff, moreTurns=xrayMore, from=readFrom, to=readTo, lazy=true, earlier=xrayEarlier,
                       papers=papers, tucked=tucked, across=(viewport.width - 58), files=files, related=related, swarm=swarm, query=query, togglePaper=togglePaper, onSheet=xrayAtlas)
                 else if mapping

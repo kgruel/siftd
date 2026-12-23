@@ -548,7 +548,23 @@ shape Worn
   name: string
   said: string
 
+// The conversations an id fits when it is not one's alone, the first of them, and how many there are.
+shape Fits
+  total: number
+  list: Fit[]
+
+shape Fit
+  id: string
+  title: string
+  workspace: string
+  // Whose it is; '' when nobody is recorded.
+  who: string
+  when: string
+
 shape Transcript
+  // What it was asked for by, which may be another of its names than `id`: the beginning of that, an older id, or the
+  // one it has on its owner's machine.
+  asked: string
   id: string
   title: string
   workspace: string

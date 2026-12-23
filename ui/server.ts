@@ -150,7 +150,12 @@ const CORS = {
 };
 const send = (body: unknown, status = 200) => Response.json(body, { status, headers: CORS });
 const places = (c: Fixture) => placesOf(turnsOf(c).map((turn, t) => turnJson(c, turn, t, true, true)));
-const find = (id: string) => CORPUS.find((x) => x.id === id) ?? (id.length >= 2 ? CORPUS.find((x) => x.id.startsWith(id)) : undefined);
+/** All that an id fits: the one of that id, or of the id it has on its owner's machine (`own-01A`); else those it is the beginning of. */
+function fitting(id: string): Fixture[] {
+  const one = CORPUS.find((x) => x.id === id || `own-${x.id}` === id);
+  return one ? [one] : id.length >= 2 ? CORPUS.filter((x) => x.id.startsWith(id)) : [];
+}
+const find = (id: string) => fitting(id)[0];
 
 const shellTag = (command: string) => (/^(git)\b/.test(command) ? 'shell:vcs' : /^pytest|^bun test/.test(command) ? 'shell:test' : /^sqlite3/.test(command) ? 'shell:db' : /^ls|^cat/.test(command) ? 'shell:file' : 'shell:shell');
 
@@ -331,7 +336,8 @@ Bun.serve({ hostname: '127.0.0.1', port: PORT, idleTimeout: 255, routes: {
     return send({ sent: sent.length });
   },
   '/api/v1/conversations/:id': async (req) => {
-    const c = find(req.params.id), q = new URL(req.url).searchParams;
+    const some = fitting(req.params.id), c = some[0], q = new URL(req.url).searchParams;
+    if (some.length > 1) return send({ error: `'${req.params.id}' matches ${some.length} conversations`, kind: 'ambiguous_prefix', matched_ids: some.slice(0, 5).map((x) => x.id), total: some.length }, 400);
     if (c && q.get('format') === 'md') return FAULTS.file === 'fail' ? send({ error: 'the stand-in was told to fail' }, 500) : markdownOf(c);
     return c ? W2.withMetrics(c, q, detail(c, q)) : send({ error: 'conversation not found' }, 404);
   },

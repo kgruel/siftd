@@ -19,15 +19,19 @@ export function configure(api: string): void {
 /**
  * A refusal from siftd, with its status. A 401 that a refresh could not mend
  * carries `reason` `signin`, and a 403 `barred`: siftd knows who asks, and they
- * may not. The view reads it as `failure(x).code`.
+ * may not. An id that fits several conversations carries `several`, and which
+ * they are. The view reads it as `failure(x).code`.
  */
 export class Refusal extends Error {
   readonly status: number;
   readonly reason: string;
-  constructor(message: string, status: number) {
+  /** The first of the conversations an id fits, and how many there are; null for any other refusal. */
+  readonly several: { ids: string[]; total: number } | null;
+  constructor(message: string, status: number, several: Refusal['several'] = null) {
     super(message);
     this.status = status;
-    this.reason = status === 401 ? 'signin' : status === 403 ? 'barred' : '';
+    this.several = several;
+    this.reason = status === 401 ? 'signin' : status === 403 ? 'barred' : several ? 'several' : '';
   }
 }
 
@@ -58,14 +62,21 @@ async function send(path: string, init: RequestInit, timeout: number): Promise<R
 
 const where = (path: string) => path.split('?')[0];
 
-const refused = (status: number, path: string, said = '') =>
-  new Refusal(status === 401 ? 'siftd asks you to sign in.' : said || `siftd answered ${status} for ${where(path)}`, status);
+const refused = (status: number, path: string, said = '', several: Refusal['several'] = null) =>
+  new Refusal(status === 401 ? 'siftd asks you to sign in.' : said || `siftd answered ${status} for ${where(path)}`, status, several);
+
+async function severalIn(response: Response): Promise<Refusal['several']> {
+  if (response.status !== 400) return null;
+  const said: any = await response.json().catch(() => null);
+  if (said?.kind !== 'ambiguous_prefix' || !Array.isArray(said.matched_ids) || said.matched_ids.length === 0) return null;
+  return { ids: said.matched_ids.map(String), total: Math.max(said.matched_ids.length, Number(said.total) || 0) };
+}
 
 const CORPUS_WAIT = 180_000;
 
 export async function getJson<T>(path: string, timeout = 30_000): Promise<T> {
   const response = await send(path, {}, timeout);
-  if (!response.ok) throw refused(response.status, path);
+  if (!response.ok) throw refused(response.status, path, '', await severalIn(response));
   return await response.json() as T;
 }
 

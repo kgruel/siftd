@@ -176,8 +176,10 @@ export function makeReader(deps: Deps) {
     let p = bases.get(id);
     if (!p) {
       p = deps.getJson<{ conversation: any }>(`/api/v1/conversations/${encodeURIComponent(id)}?include_thinking=true&visible=metrics`).then((r) => r.conversation);
-      bases.set(id, p);
-      p.catch(() => { if (bases.get(id) === p) bases.delete(id); });
+      const asked = p;
+      bases.set(id, asked);
+      // Asked by another of its names, it is known by its own from here on, which the address is about to say.
+      asked.then((c) => { const own = String(c?.id ?? ''); if (own !== '' && !bases.has(own)) bases.set(own, asked); }, () => { if (bases.get(id) === asked) bases.delete(id); });
     }
     return p;
   };
@@ -243,9 +245,20 @@ export function makeReader(deps: Deps) {
     // The row that was pressed and the head it opens under say one thing: the listing's title, and the answer's own
     // where the listing has none yet.
     const known = meta ?? toConversation(conv), title = calledOf({ ...known, title: known.title || String(conv?.title ?? '') });
-    return toTranscript({ ...conv, turns }, {
+    const laidOut = toTranscript({ ...conv, turns }, {
       show, shown, sought, at: now, zone, title, via, viaName: harnessMark(via).name, by, ore: meta?.ore ?? deps.oreOf(by),
     });
+    return { asked: id, ...laidOut };
+  };
+
+  /** The conversations an id fits when it is not one's alone: the beginning of several, or a session that two people have. */
+  const fits: Sources['fits'] = async ([id, zone]) => {
+    const several = await base(id).then(() => null, (e) => (e instanceof Refusal ? e.several : null));
+    const list = await Promise.all((several?.ids ?? []).map(async (one) => {
+      const c = await deps.findConversation(one);
+      return { id: one, title: c ? calledOf(c) : one, workspace: c?.workspace ? c.name : '', who: c?.owner ?? '', when: c ? longWhen(c.at, zone) : '' };
+    }));
+    return { total: several?.total ?? 0, list };
   };
 
   /** Answers when everywhere the sift's words are in a conversation is known: a name for that answer. */
@@ -348,13 +361,14 @@ export function makeReader(deps: Deps) {
     for (const [callId, call] of calls) if (call.status === 'pending') calls.delete(callId);
   };
 
-  return { transcript, sought, cover, copied, saved, callDetail, tag, base, forget };
+  return { transcript, sought, fits, cover, copied, saved, callDetail, tag, base, forget };
 }
 
 const reader = makeReader({ getJson: getLively, getFile, postJson, findConversation: findLively, setTags, oreOf, soughtIn, passageIn });
 onGrown(reader.forget);
 export const transcript: Sources['transcript'] = reader.transcript;
 export const sought: Sources['sought'] = reader.sought;
+export const fits: Sources['fits'] = reader.fits;
 export const cover: Sources['cover'] = reader.cover;
 export const copied: Sources['copied'] = reader.copied;
 export const saved: Sources['saved'] = reader.saved;

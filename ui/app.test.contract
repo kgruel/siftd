@@ -1347,6 +1347,32 @@ test "a conversation that is not in the archive says so"
   expect tree has "missing"
   expect text "reader-title" == "Not found"
 
+test "a link that names a conversation by another of its ids opens it, at its turn, and the address says its own"
+  at "/c/own-01A?t=2"
+  clock data
+  clock settle
+  expect tree missing "missing"
+  expect tree missing "opening"
+  expect text "reader-title" == "Review the sqlite migration before we merge it."
+  expect state openId == "01A"
+  expect state placeWord == "2"
+  expect state turnAt == 1
+
+test "a link that fits several conversations lists them, and a press opens the one that was meant"
+  at "/c/01"
+  clock data
+  expect tree has "several"
+  expect tree missing "missing"
+  expect text "reader-title" == "Which one?"
+  expect tree has "fit-01A"
+  expect tree has "fit-01E"
+  tap "fit-01C"
+  clock data
+  expect tree missing "several"
+  expect tree missing "opening"
+  expect state openId == "01C"
+  expect text "reader-title" == "Draw the reading room for the portal."
+
 test "a conversation with no opening is titled by its workspace, and the line beneath begins with the tokens"
   at "/c/01E"
   clock data

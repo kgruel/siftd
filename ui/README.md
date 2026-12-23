@@ -349,7 +349,7 @@ the **data module**; it has no page, no clock and no layout.
 | `lib/touched.ts` | Who touched a file: what a `file:` or `wrote:` filter asks (`touching`: one answer has the ids and what each did), the names offered for a draft (`askNames`), where in one conversation the calls are (`callsOn`), and the filter a path on the page stands (`fileToken`). |
 | `lib/live.ts` | What runs now, from one answer (`/api/v1/live`). `lane` is the board, whatever the sift: the ids for `is:live` and the rings, the open conversation's state, and what waits for you (`waitsAfter`, `counted`). `drawLane` is called by the sift as it draws a list and says how many lines the `lane` has for it. `running` is that `lane`: the lines at their places (`placesOf`). `getLively` is how the reader asks for a conversation: from its log while it runs, else from the archive. |
 | `lib/prose.ts` | A text cut at its Markdown tables, into words and rows of cells. |
-| `lib/reader.ts`, `lib/transcript.ts` | The Reader's sources: `cover` (its head from the listing, at once), `transcript` (its turns, from where the sift opens it), `sought` (answers when every match is known), `callDetail`, `copied`, `saved` and `tag`; and a conversation as events, layers, folds, matches and beds. |
+| `lib/reader.ts`, `lib/transcript.ts` | The Reader's sources: `cover` (its head from the listing, at once), `transcript` (its turns, from where the sift opens it), `fits` (which conversations an id fits, when it is not one's alone), `sought` (answers when every match is known), `callDetail`, `copied`, `saved` and `tag`; and a conversation as events, layers, folds, matches and beds. |
 | `lib/opening.ts` | A prompt, a harness's wrapping taken off: the person's words, a command as it was typed (`/effort med`), and apart from them what the harness said (`spokenIn`); and a search's passage as one line (`cleanOpening`). |
 | `lib/field/` | The field: `sim.ts` (the springs), `draw.ts` (the surfaces: still, fly, the loupe's own, the narrow strip), `store.ts` (what a sift writes for the draw, by sequence number), `grid.ts` (hit-testing), `lens.ts` (the loupe and the nearest-dot rule), `strata.ts` (the dense horizon, a `bay`'s sediment, the plate's drift), `ghosts.ts` (where a `bay`'s dots would land), `clock.ts` (the time axis, the brush), `palette.ts` (the field's colours), `card.ts` (the loupe's card), `sources.ts` (what the draw cannot say to the view), `index.ts`. |
 | `lib/assay.ts`, `lib/economy.ts`, `lib/days.ts`, `lib/dial.ts` | The `assay` source, and its numbers with no clock and no drawing: the cost and the token ledger, the calendar, the dial. |
@@ -413,6 +413,10 @@ conversations.
   has to give is asked for as `saved` asks for the export, and the page module hands it to the
   browser. `SIFTD_API` is unset in a real build; the journeys set it to their stand-in, which is
   why `./dev ui` unsets it before building.
+- **A link may name a conversation by another id than siftd does**: the beginning of it, one from before 0.18, or the
+  one it has on its owner's machine. siftd answers with its own, `transcript` says which it was asked by (`asked`), and
+  the address takes siftd's (`named`, `app.contract`); everything else goes by that. An id that fits several is refused
+  with which they are, and the page lists them (`fits`, `lib/reader.ts`).
 - **One conversation has one name.** The server gives it (`conversation_title`,
   `src/siftd/index/_rules.py`): the name a person gave it, else the harness's, else the task its parent gave
   it, else what its opening is called: its heading when it opens with one, else its first words,
