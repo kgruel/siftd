@@ -38,7 +38,8 @@ sound "assets/sounds/brush.wav"
 // The pan's other faces are routes under home, so home is always beneath them.
 // (A second top-level route would be a tab, and the router will not replace one
 // tab's root with another's.) A conversation opened from another stands over it,
-// so the browser's Back goes there; none is in the stack twice (`onto`).
+// so the browser's Back goes there. A filter put on or taken off is a visit too, to the same page under another
+// sift (`setStack`), so that Back undoes it: only the visits under one sift stand in for each other (`over`).
 routes nav
   home "/"
     conv "/c/:id"
@@ -101,18 +102,29 @@ fn idIn(url: string): string =
     case none => ""
   }
 
-// The stack with `id`'s conversation on top, when it is in it: whatever was opened since is gone back over.
+// The last visit that nothing opened since stands in for: the pan's, or one under another sift.
+fn under(r: Router): number =
+  match stack(r).map((e, i) => e.name == "home" or searchParam(e, "m") != searchParam(top(r), "m") ? i : -1).filter(i => i >= 0).at(-1) { case some(i) => i, case none => 0 }
+// What was opened over it under this sift: an assay or an atlas, then conversations, none of them twice (`onto`).
+fn over(r: Router): Entry[] = stack(r).slice(under(r) + 1)
+// The stack with `id`'s conversation on top, when it is among those: whatever was opened since is gone back over.
 fn onto(r: Router, id: string): Router =
-  match stack(r).filter(e => e.name == "conv" and e.params.id == id).at(-1) {
+  match over(r).filter(e => e.name == "conv" and e.params.id == id).at(-1) {
     case some(e) => go(r, e.url),
     case none => r
   }
-fn holds(r: Router, id: string): bool = stack(r).filter(e => e.name == "conv" and e.params.id == id).length > 0
-// The stack down to its `depth`th entry: home, and the face opened from it.
-fn downTo(r: Router, depth: number): Router =
-  match stack(r).at(depth - 1) {
-    case some(e) => go(r, e.url),
-    case none => r
+fn holds(r: Router, id: string): bool = over(r).filter(e => e.name == "conv" and e.params.id == id).length > 0
+// The pan at `url`: the one all that was opened from, else one more visit.
+fn onPan(r: Router, url: string): Router =
+  match stack(r).slice(under(r)).filter(e => e.name == "home" and searchParam(e, "m") == searchParam(top(r), "m")).at(0) {
+    case some(e) => replace(go(r, e.url), url),
+    case none => push(r, url)
+  }
+// The assay, its card or the atlas at `url`, in the place of whatever was opened from the pan.
+fn onFace(r: Router, url: string): Router =
+  match over(r).at(0) {
+    case some(e) => replace(go(r, e.url), url),
+    case none => push(r, url)
   }
 
 // Where the reader was in a conversation, when another was opened from it: what was laid, the turn, the match and
@@ -174,18 +186,15 @@ component App
   derive asideOn = stack.split("|").includes(asideToken())
   derive ordered = searchParam(top(nav), "o")
   derive query = stack == "" ? "" : `?m=${encodeURIComponent(stack)}${ordered == "" ? "" : `&o=${ordered}`}`
-  derive openId = match stack(nav).filter(e => e.name == "conv").at(-1) {
-    case some(e) => e.params.id,
-    case none => ""
-  }
   derive reading = top(nav).name == "conv"
+  derive openId = reading ? top(nav).params.id : ""
   derive weighing = top(nav).name == "assay"
   derive carding = top(nav).name == "card"
   derive cardTheme = carding ? searchParam(top(nav), "theme") : ""
   derive cardNames = carding and searchParam(top(nav), "names") == "1"
   derive lost = top(nav).name == "notfound"
   derive mapping = top(nav).name == "atlas"
-  derive fromAtlas = reading and stack(nav).filter(e => e.name == "atlas").length > 0
+  derive fromAtlas = reading and match stack(nav).filter(e => e.name != "conv").at(-1) { case some(e) => e.name == "atlas", case none => false }
 
   state draft = ""
   state live = ""
@@ -638,7 +647,7 @@ component App
     if reading
       standStill()
     let q = withPlace(next == "" ? "" : `?m=${encodeURIComponent(next)}${ordered == "" ? "" : `&o=${ordered}`}`, reading ? place : "")
-    nav = replace(nav, (reading ? path("conv", openId) : weighing ? path("assay") : mapping ? path("atlas") : carding ? path("card") : path("home")) + q)
+    nav = push(nav, (reading ? path("conv", openId) : weighing ? path("assay") : mapping ? path("atlas") : carding ? path("card") : path("home")) + q)
   action commit
     if sel >= 0 and not reading
       openSelected()
@@ -821,8 +830,13 @@ component App
     help = false
     focus("help")
 
+  // A link pressed, or the browser's Back or Forward: both come as an address. One under another sift is a step over a
+  // filter put on or taken off, since every link here is under the sift that stands.
   action follow(url: string)
-    if url.startsWith("/c/") or url.startsWith("/assay") or url.startsWith("/atlas")
+    let to = top(go(nav, url))
+    if searchParam(to, "m") != stack
+      resift(to, url)
+    else if url.startsWith("/c/") or url.startsWith("/assay") or url.startsWith("/atlas")
       if soundOn and not still and url.startsWith("/c/")
         playSound("assets/sounds/open.wav", gain=0.2)
       tray = ""
@@ -833,14 +847,36 @@ component App
       else
         openAfresh()
         layAhead("")
-        nav = depth(nav) > 1 ? replace(downTo(nav, 2), url) : go(nav, url)
+        nav = onFace(nav, url)
     else
       if url == "/" or url.startsWith("/?")
         if reading
           findPlace()
         tray = ""
-        toPan()
+        nav = onPan(nav, url)
         focus("field")
+  // Back or Forward over a change of the sift: the page it was made on, under the sift it had. What is open stays as it
+  // stands, as when the filter was put on; the list is another, read from its first row.
+  action resift(to: Entry, url: string)
+    tray = ""
+    struck = ""
+    sel = -1
+    if to.name == "conv" and to.params.id != openId
+      keepPlace()
+      visit(to.params.id, url)
+    else
+      toTop()
+      if reading
+        if to.name == "conv"
+          standStill()
+        else
+          listY = 0
+          seek = -1
+          openAfresh()
+          layAhead("")
+      if to.name == "home" and top(nav).name != "home"
+        focus("field")
+      nav = go(nav, url)
   // A conversation's link pressed, or the browser's Back or Forward to one: a visit, over the one it was opened
   // from. One that is in the stack is come back to, as it was left; any other opens afresh.
   action visit(id: string, url: string)
@@ -857,7 +893,7 @@ component App
       case none
         openAfresh()
         layAhead(id)
-    nav = holds(nav, id) ? replace(onto(nav, id), url) : go(nav, url)
+    nav = searchParam(top(go(nav, url)), "m") != stack ? go(nav, url) : holds(nav, id) ? replace(onto(nav, id), url) : push(nav, url)
   action returnTo(p: Place)
     placed = p.foot ? noPlace() : p
     placings = placings + 1
@@ -1034,10 +1070,9 @@ component App
     if reading and sieve.openRow >= 0
       bring(sieve.openRow)
   action toPan
-    nav = replace(downTo(nav, 1), path("home") + query)
-  // The sheet is opened from the pan alone, so it stands right over it.
+    nav = onPan(nav, path("home") + query)
   action toAtlas
-    nav = replace(downTo(nav, 2), path("atlas") + query)
+    nav = onFace(nav, path("atlas") + query)
   action signIn
     send entering = enter()
   action signOut
