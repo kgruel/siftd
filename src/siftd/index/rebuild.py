@@ -31,12 +31,11 @@ import numpy as np
 from ftsvec import Chunk, Embedder, Unit, VectorStore
 from ftsvec import Index as SearchIndex
 from ftsvec.keys import chunk_key
-from harnesslog import Harness
-from harnesslog.decoders import HARNESSES
 from rawcask import Address, Generation, Vault, VaultError
 
 from siftd.annotations import AnnotationEvent, read_annotations
 from siftd.capture import vault as cap_vault
+from siftd.capture.vault import Format
 from siftd.config import device_name
 from siftd.ids import canonical_sid, session_id, session_ref
 from siftd.index import schema as idx_schema
@@ -44,6 +43,7 @@ from siftd.index._atlas import PriorAtlas, build_atlas_cache, load_prior_atlas
 from siftd.index._db import IndexBusyError, is_sqlite_busy
 from siftd.index._rules import safe_utc_z
 from siftd.index.changes import (
+    OldNames,
     SessionRank,
     Unsaid,
     count_unsaid,
@@ -52,21 +52,24 @@ from siftd.index.changes import (
     expand_erasures,
     filter_aliases,
     inc_state_key,
+    join_old_names,
     rank_for_folded,
     should_replace_existing,
     source_key,
 )
 from siftd.index.fingerprints import (
+    FORMATS,
     UnreadableAccount,
     collect_side_sources,
     compute_build_stamp,
     compute_source_fingerprint,
     decode_vault_source,
+    fold_old_conversation,
     reading,
     scan_account,
     vault_device_name,
 )
-from siftd.index.folds import FoldedSession, fold_conversation
+from siftd.index.folds import FoldedSession
 from siftd.index.ledger import is_news
 from siftd.index.lineage import LinkRow, SessionIdentity, build_identity_lookup, resolve_session_links
 from siftd.index.stamp import FOLD_VERSION
@@ -128,8 +131,8 @@ class RebuildResult:
 
     index_path: Path
     sessions_indexed: int
-    from_vault: int
-    from_legacy: int
+    from_vault: int  # from a harness's log, or rows of siftd.db that `siftd db import` put there
+    from_legacy: int  # from siftd.db itself
     annotations_applied: int
     chunks_with_vectors: int = 0
     atlas_status: str = "no_index"
@@ -329,13 +332,14 @@ class AccountBuild:
     legacy_derived: dict[str, set[str]] = field(default_factory=dict)
     legacy_tags: list[AnnotationEvent] = field(default_factory=list)
     legacy_aliases: dict[str, str] = field(default_factory=dict)
+    old_names: list[OldNames] = field(default_factory=list)  # what its vault has of siftd.db's
 
     def events(self, *, server: str) -> list[AnnotationEvent]:
         return tag_events(self.name, self.dirs.annotations, self.legacy_tags, server=server)
 
     def let_go(self) -> None:
         """Drop what only the reading of its sources needed."""
-        for held in (self.erased_refs, self.ranks, self.nothing_in, self.legacy_aliases):
+        for held in (self.erased_refs, self.ranks, self.nothing_in, self.legacy_aliases, self.old_names):
             held.clear()
 
 
@@ -368,8 +372,8 @@ class _StagingIndex:
         self._delete(account, account.ranks.pop(canonical_ref).session_id)
         account.nothing_in.pop(canonical_ref, None)
 
-    def upsert(self, account: AccountBuild, folded: FoldedSession, *, source_kind: str) -> bool:
-        cand = rank_for_folded(folded, source_kind)
+    def upsert(self, account: AccountBuild, folded: FoldedSession) -> bool:
+        cand = rank_for_folded(folded)
         prev = account.ranks.get(folded.canonical_ref)
         if not should_replace_existing(cand, prev):
             return False
@@ -447,7 +451,7 @@ def _read_vault(stage: _StagingIndex, account: AccountBuild, pricing: PricingTab
             addr.source, fp or "", erefs, erased=True
         )
 
-    def _ingest_source(harness: Harness, addr: Address) -> None:
+    def _ingest_source(harness: Format, addr: Address) -> None:
         nonlocal all_noted
         dec = decode_vault_source(vault, harness, addr, pricing, account=account.name)
         if dec.status == "skip":
@@ -459,10 +463,11 @@ def _read_vault(stage: _StagingIndex, account: AccountBuild, pricing: PricingTab
         fp = compute_source_fingerprint(vault, addr, dec.generation, side_by_parent.get((addr.device, addr.source), ()))
         if fp is None:
             all_noted = False
-        conv_refs: list[str] = []
+        conv_refs = [said.ref for said in dec.old_names]
+        account.old_names += dec.old_names
         for folded in dec.sessions:
             conv_refs.append(folded.canonical_ref)
-            stage.upsert(account, folded, source_kind="vault")
+            stage.upsert(account, folded)
             # Free before folding the next conversation to halve per-session peak memory.
             del folded
         account.sources[source_key(addr.device, addr.source)] = encode_source_entry(
@@ -470,7 +475,7 @@ def _read_vault(stage: _StagingIndex, account: AccountBuild, pricing: PricingTab
         )
         insert_many(stage.conn, "source_ledger", dec.ledger)
 
-    for harness in HARNESSES:
+    for harness in FORMATS:
         addrs = sorted(
             cap_vault.list_primary_sources(vault, harness),
             key=lambda a: (a.device, a.source, a.generation or 0),
@@ -499,7 +504,7 @@ def _read_legacy_session(
     stage: _StagingIndex, account: AccountBuild, ls: LegacySession, pricing: PricingTable, *, legacy_db: Path
 ) -> None:
     """Take what the old database holds of one conversation for ``account``: its aliases and tags always, itself
-    unless the account's vault holds a copy or says it was erased."""
+    unless the account's vault holds a copy, a log of it or these very rows, or says it was erased."""
     cref = session_ref(ls.harness, canonical_sid(ls.harness, ls.conversation.external_id))
     sess_id = session_id(cref, account=account.name)
     if ls.legacy_id and ls.legacy_id != sess_id:
@@ -514,21 +519,12 @@ def _read_legacy_session(
                     AnnotationEvent(target=cref, tag=tag_name, state="present", at=ts, by="legacy")
                 )
     existing = account.ranks.get(cref)
-    if cref in account.erased_refs or (existing is not None and existing.source_kind == "vault"):
+    if cref in account.erased_refs or (existing is not None and existing.source_kind != "legacy"):
         return
-    folded = fold_conversation(
-        ls.conversation,
-        harness=ls.harness,
-        harness_source=ls.harness_source,
-        pricing=pricing,
-        source_kind="legacy",
-        source_device=None,
-        source_ref=str(legacy_db),
-        git_remote=ls.git_remote,
-        event_legacy_ids=ls.event_legacy_ids,
-        account=account.name,
+    stage.upsert(
+        account,
+        fold_old_conversation(ls, pricing, ref=cref, kind="legacy", at=(None, str(legacy_db)), account=account.name),
     )
-    stage.upsert(account, folded, source_kind="legacy")
 
 
 def _leave_out_unsaid(stage: _StagingIndex, account: AccountBuild, *, server: str) -> None:
@@ -538,9 +534,10 @@ def _leave_out_unsaid(stage: _StagingIndex, account: AccountBuild, *, server: st
     what was erased from it does not come back out of an older copy in ``siftd.db``.
     """
     tagged = person_tagged(account.events(server=server))
-    legacy_sids = frozenset(account.legacy_aliases.values())
+    legacy_sids, named = frozenset(account.legacy_aliases.values()), {said.ref for said in account.old_names}
     for cref, why in sorted(account.nothing_in.items()):
-        account.unsaid[cref] = Unsaid(why, account.ranks[cref].session_id in legacy_sids, cref in tagged)
+        has_old_id = account.ranks[cref].session_id in legacy_sids or cref in named
+        account.unsaid[cref] = Unsaid(why, has_old_id, cref in tagged)
         if cref not in tagged:
             stage.drop(account, cref)
     stage.commit()
@@ -628,13 +625,18 @@ def _resolve_lineage(conn: sqlite3.Connection, account: AccountBuild) -> None:
         )
 
 
-def _insert_legacy_aliases(conn: sqlite3.Connection, account: AccountBuild) -> None:
-    if account.legacy_aliases:
-        valid_ids = {r.session_id for r in account.ranks.values()}
-        conn.executemany(
-            "INSERT OR IGNORE INTO session_aliases (alias, session_id) VALUES (?, ?)",
-            filter_aliases(account.legacy_aliases.items(), valid_ids),
-        )
+def _put_old_names(conn: sqlite3.Connection, account: AccountBuild) -> None:
+    """Have each conversation found by the ids it had in ``siftd.db``, and tagged as 0.17 tagged it by itself."""
+    aliases = list(account.legacy_aliases.items())
+    for ref, said in join_old_names(account.old_names).items():
+        if (rank := account.ranks.get(ref)) is not None:
+            aliases += [(alias, rank.session_id) for alias in said.ids]
+            if said.tags:
+                account.derived.setdefault(rank.session_id, set()).update(said.tags)
+    conn.executemany(
+        "INSERT OR IGNORE INTO session_aliases (alias, session_id) VALUES (?, ?)",
+        filter_aliases(aliases, {rank.session_id for rank in account.ranks.values()}),
+    )
 
 
 def _populate_search_index(conn: sqlite3.Connection, search_idx: SearchIndex) -> None:
@@ -773,7 +775,7 @@ def finalize_meta_and_vectors(
     """
     summary = conn.execute(
         "SELECT COUNT(*), "
-        "COALESCE(SUM(CASE WHEN source_kind = 'vault' THEN 1 ELSE 0 END), 0), "
+        "COALESCE(SUM(CASE WHEN source_kind != 'legacy' THEN 1 ELSE 0 END), 0), "
         "COALESCE(SUM(CASE WHEN source_kind = 'legacy' THEN 1 ELSE 0 END), 0), "
         "COALESCE(MAX(COALESCE(NULLIF(ended_at, ''), started_at)), '1970-01-01T00:00:00Z') "
         "FROM sessions"
@@ -951,7 +953,7 @@ def rebuild_index(
             _leave_out_unsaid(stage, account, server=server)
             _finalize_workspaces(staged_conn, account)
             _resolve_lineage(staged_conn, account)
-            _insert_legacy_aliases(staged_conn, account)
+            _put_old_names(staged_conn, account)
             account.let_go()
 
         # Phase 3: build FTS search index from scratch, then detach and unlink the scratch DB.

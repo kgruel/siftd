@@ -84,10 +84,10 @@ CREATE TABLE IF NOT EXISTS sessions (
     harness_source     TEXT,                      -- anthropic, openai, google, multi, ...
     sid                TEXT NOT NULL,             -- per-harness canonical sid
     external_id        TEXT NOT NULL,             -- harnesslog Conversation.external_id
-    source_kind        TEXT NOT NULL,             -- 'vault' | 'legacy'
-    source_device      TEXT,                      -- capturing device (vault) or NULL (legacy)
+    source_kind        TEXT NOT NULL,             -- 'vault' | 'imported' (rows of siftd.db in it) | 'legacy'
+    source_device      TEXT,                      -- capturing or importing device, NULL (legacy)
     source_ref         TEXT,                      -- vault source name or legacy file/db path
-    cache_key          TEXT,                      -- harnesslog cache_key (NULL for legacy/uncacheable)
+    cache_key          TEXT,                      -- harnesslog cache_key (NULL for imported/legacy/uncacheable)
     workspace_id       TEXT REFERENCES workspaces(id) ON DELETE SET NULL,
     workspace_path     TEXT,
     branch             TEXT,

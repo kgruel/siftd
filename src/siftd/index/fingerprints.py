@@ -6,22 +6,32 @@ import contextlib
 import errno
 import os
 import re
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
 import harnesslog
 from ftsvec import Embedder, VectorStore
-from harnesslog import DecodeError, Harness
+from harnesslog import DecodeError, Harness, SessionKey
 from harnesslog.decoders import HARNESSES
 from rawcask import Address, Generation, Vault, VaultError
 
 from siftd.annotations import AnnotationLogError
 from siftd.capture import vault as cap_vault
+from siftd.capture.vault import IMPORTS, Format
 from siftd.config import device_name as default_device_name
+from siftd.ids import imported_ref, parse_session_ref
 from siftd.index import schema as idx_schema
-from siftd.index.changes import erased_refs_for, is_byte_whole_erased, is_whole_erased, source_key
+from siftd.index.changes import (
+    OldNames,
+    erased_refs_for,
+    is_byte_whole_erased,
+    is_whole_erased,
+    join_old_names,
+    only_names,
+    source_key,
+)
 from siftd.index.folds import FoldedSession, fold_conversation
 from siftd.index.ledger import ledger_entries
 from siftd.index.stamp import (
@@ -31,11 +41,15 @@ from siftd.index.stamp import (
     pricing_digest,
     source_fingerprint,
 )
+from siftd.legacy.rows import RowsError, read_rows
 from siftd.pricing import PriceEntry, PricingTable
 
 if TYPE_CHECKING:
     from siftd.capture.vault import DecodedEnvelope
-    from siftd.legacy.reader import LegacyWatermark
+    from siftd.legacy.reader import LegacySession, LegacyWatermark
+
+#: Every format a vault keeps sessions in: the harnesses' logs, then what ``siftd db import`` took from ``siftd.db``.
+FORMATS: tuple[Format, ...] = (*HARNESSES, *IMPORTS)
 
 
 #: What the readers of a store raise over a file that is not what was written there. JSON of another shape than its
@@ -80,6 +94,8 @@ def _what_is_damaged(exc: BaseException, where: object) -> str:
     """One line for a person. The readers' own messages quote what they could not read, so they are not passed on."""
     if isinstance(exc, AnnotationLogError):
         return f"{exc.where} is no record of a tag"
+    if isinstance(exc, RowsError):
+        return str(exc)
     if isinstance(exc, OSError):
         return f"{exc.filename or where}: {exc.strerror or type(exc).__name__}"
     if not isinstance(exc, VaultError):
@@ -89,7 +105,7 @@ def _what_is_damaged(exc: BaseException, where: object) -> str:
     return f"{named[0] if named else where} is damaged ({exc.code})"
 
 
-VaultScan = tuple[Vault | None, dict[str, tuple[Harness, Address, Generation]], dict[str, str]]
+VaultScan = tuple[Vault | None, dict[str, tuple[Format, Address, Generation]], dict[str, str]]
 
 
 @dataclass(frozen=True, slots=True)
@@ -101,6 +117,12 @@ class DecodedVaultSource:
     generation: Generation | None
     sessions: Iterator[FoldedSession]
     ledger: tuple[Mapping[str, Any], ...] = ()  # its rows of source_ledger
+    #: What ``siftd.db`` called the conversation whose rows it holds.
+    old_names: tuple[OldNames, ...] = ()
+
+    def refs_of(self, sessions: Iterable[FoldedSession]) -> tuple[str, ...]:
+        """The conversations it says anything of: ``sessions``, which are its own, and those it only has names for."""
+        return tuple(dict.fromkeys([*(f.canonical_ref for f in sessions), *(said.ref for said in self.old_names)]))
 
 
 def vault_device_name() -> str:
@@ -112,6 +134,21 @@ def harness_versions() -> dict[str, Any]:
     """What decides how the installed harnesslog reads a log, as a build stamp has it: two releases that agree in it
     read every log alike, and leave the same out."""
     return {"ir": harnesslog.IR_VERSION, "harnesses": {h.name: h.version for h in HARNESSES}}
+
+
+def legacy_digest(watermark: LegacyWatermark | None) -> str | None:
+    """What a build stamp says of ``siftd.db``, None where there is none."""
+    if watermark is None:
+        return None
+    return legacy_watermark_digest(
+        status=watermark.status,
+        schema_version=watermark.schema_version,
+        user_version=watermark.user_version,
+        has_sequence=watermark.has_sequence,
+        tables=watermark.tables,
+        table_hashes=watermark.table_hashes,
+        table_spans=watermark.table_spans,
+    )
 
 
 def compute_build_stamp(
@@ -129,26 +166,13 @@ def compute_build_stamp(
     if vectors_dir is not None and embedder is not None:
         store = VectorStore(vectors_dir, embedder)
         vectors_cfg = [store.identity, store.space, str(vectors_dir.resolve()), bool(build_atlas)]
-    legacy_digest = (
-        legacy_watermark_digest(
-            status=legacy_watermark.status,
-            schema_version=legacy_watermark.schema_version,
-            user_version=legacy_watermark.user_version,
-            has_sequence=legacy_watermark.has_sequence,
-            tables=legacy_watermark.tables,
-            table_hashes=legacy_watermark.table_hashes,
-            table_spans=legacy_watermark.table_spans,
-        )
-        if legacy_watermark is not None
-        else None
-    )
     return build_stamp(
         schema_version=idx_schema.INDEX_SCHEMA_VERSION,
         fold_version=FOLD_VERSION,
         pricing_sha=pricing_digest(pricing_entries),
         ir_version=harnesslog.IR_VERSION,
         harness_versions=harness_versions()["harnesses"],
-        legacy_digest=legacy_digest,
+        legacy_digest=legacy_digest(legacy_watermark),
         vault_key=str(vault_dir.resolve()) if vault_dir is not None else None,
         accounts_key=str(accounts_dir.resolve()) if accounts_dir is not None else None,
         vectors_cfg=vectors_cfg,
@@ -225,8 +249,8 @@ def scan_vault_fingerprints(vault_dir: Path | None) -> VaultScan:
     if vault_dir is None or not (vault_dir / "vault.json").is_file():
         return None, {}, {}
     vault = Vault(vault_dir, vault_device_name())
-    scanned_sources = cap_vault.scan_vault_sources(vault, harnesses=HARNESSES)
-    current_sources: dict[str, tuple[Harness, Address, Generation]] = {}
+    scanned_sources = cap_vault.scan_vault_sources(vault, harnesses=FORMATS)
+    current_sources: dict[str, tuple[Format, Address, Generation]] = {}
     current_fps: dict[str, str] = {}
     for item in scanned_sources:
         gen = item.generation
@@ -265,12 +289,70 @@ def fold_conversations(
             erased_lines=len(env.erased_lines),
             account=account,
         )
-        if account is not None:
-            # No table can hold half a surrogate pair: that fails here, where it is known whose it is.
-            for text in (part.text for part in (*folded.search_units, *folded.search_chunks)):
-                text.encode()
-        yield folded
+        yield _storable(folded)
         del folded  # before the next is folded, as the caller does
+
+
+def _storable(folded: FoldedSession) -> FoldedSession:
+    """``folded``, if a table can hold it. None can hold half a surrogate pair: for an account's that fails here, where
+    it is known whose it is."""
+    if folded.catalog["owner"] is not None:
+        for text in (part.text for part in (*folded.search_units, *folded.search_chunks)):
+            text.encode()
+    return folded
+
+
+def fold_old_conversation(
+    old: LegacySession, pricing: PricingTable, *, ref: str, kind: str, at: tuple[str | None, str], account: str | None
+) -> FoldedSession:
+    """Fold a conversation of ``siftd.db``, whether it was read there or from its rows in a vault: the two come out
+    alike but for where they are from, ``kind`` and ``at``."""
+    harness, sid = parse_session_ref(ref)
+    return _storable(
+        fold_conversation(
+            old.conversation,
+            harness=harness,
+            harness_source=old.harness_source,
+            pricing=pricing,
+            path_key=SessionKey(harness, sid),
+            source_kind=kind,
+            source_device=at[0],
+            source_ref=at[1],
+            git_remote=old.git_remote,
+            event_legacy_ids=old.event_legacy_ids,
+            account=account,
+        )
+    )
+
+
+def _decode_imported(
+    vault: Vault, addr: Address, pricing: PricingTable, *, generation: Generation, account: str | None
+) -> DecodedVaultSource:
+    """Read the rows of one conversation of ``siftd.db`` that ``siftd db import`` put in the vault. It is the one that
+    the source is named after, as a log is the session its path names."""
+    if is_byte_whole_erased(generation.through_byte, generation.erased):
+        kind, _, _ = addr.source.partition("/")
+        return DecodedVaultSource("erased", erased_refs_for(kind, addr.source), generation, iter(()))
+    if (ref := imported_ref(addr.source)) is None:
+        raise RowsError(f"{addr} is not named as what siftd db import keeps is")
+    try:
+        found = read_rows(vault.read(generation.address))
+    except VaultError:
+        return DecodedVaultSource("skip", (), None, iter(()))
+    except RowsError as exc:
+        raise RowsError(f"{addr}: {exc}") from exc
+    said = [OldNames(ref, (old.legacy_id,), old.derived_tags) for old in found]
+    sessions = (
+        fold_old_conversation(old, pricing, ref=ref, kind="imported", at=(addr.device, addr.source), account=account)
+        for old in found
+    )
+    return DecodedVaultSource(
+        "live",
+        (),
+        generation,
+        sessions if not only_names(addr.source) else iter(()),
+        old_names=tuple(join_old_names(said).values()),
+    )
 
 
 def _ledger_rows(
@@ -289,7 +371,7 @@ def _ledger_rows(
 
 def decode_vault_source(
     vault: Vault,
-    harness: Harness,
+    harness: Format,
     addr: Address,
     pricing: PricingTable,
     *,
@@ -297,6 +379,8 @@ def decode_vault_source(
     account: str | None = None,
 ) -> DecodedVaultSource:
     """Reconstruct one primary source of ``account``'s vault, classify erasure, and return a lazy session iterator."""
+    if not isinstance(harness, Harness):
+        return _decode_imported(vault, addr, pricing, generation=generation or vault.generation(addr), account=account)
     try:
         env = (
             cap_vault.reconstruct_bundle(vault, harness, addr, tail=False, generation=generation)

@@ -21,6 +21,8 @@ from ftsvec import Index as SearchIndex
 from harnesslog import SessionKey
 from hypothesis import example, given, settings
 from hypothesis import strategies as st
+from rawcask import Address
+from rawcask.address import disk_name
 
 from siftd.annotations import (
     AnnotationEvent,
@@ -35,12 +37,16 @@ from siftd.annotations import (
 )
 from siftd.config import set_config
 from siftd.ids import (
+    OLD_NAMES,
+    OLD_ROWS,
     account_folder,
     account_of_folder,
     annotation_edge_ref,
     canonical_sid,
     capture_address_ref,
     event_id,
+    imported_ref,
+    imported_source,
     is_safe_id,
     normalize_workspace_path,
     parse_session_ref,
@@ -206,6 +212,34 @@ def test_nobody_s_id_is_another_s(one: tuple[str | None, str], other: tuple[str 
     assert (made(*one) is None) == (one[0] == "" or not one[1])
     if made(*one) is not None:
         assert (made(*one) == made(*other)) == (one == other)
+
+
+_ODD_SID_ST = st.text(st.sampled_from("aAbZ09-_.:/%~é編") | st.characters(codec="utf-8"), min_size=1, max_size=12)
+
+
+@given(
+    harness=_HARNESS_ST,
+    sid=_ODD_SID_ST.filter(lambda sid: not any(map(str.isspace, sid))),
+    kinds=st.permutations([OLD_ROWS, OLD_NAMES]),
+    junk=st.text(alphabet="aA/%2F.", max_size=8),
+)
+@settings(max_examples=300)
+def test_rows_of_siftd_db_are_kept_under_the_name_of_their_conversation(
+    harness: str, sid: str, kinds: list[str], junk: str
+) -> None:
+    """A source of either kind says whose rows it holds by its name alone, in one spelling, and no two are one on a disk
+    that knows no capitals. No harness has a source of that name, and no other source is taken for one."""
+    ref, (kind, other) = session_ref(harness, sid), kinds
+    source = imported_source(ref, kind)
+    assert Address("laptop", source).source == source and source.count("/") == 1
+    assert imported_ref(source) == ref
+    for another in (imported_source(ref, other), imported_source(session_ref(harness, sid.swapcase()), kind)):
+        assert (disk_name(another).casefold() == disk_name(source).casefold()) == (another == source)
+    with pytest.raises(ValueError):
+        session_ref(kind, sid)
+    for name in (f"{harness}/{source.partition('/')[2]}", f"{source}/{junk}", f"{kind}/{junk}", kind, junk):
+        found = imported_ref(name)
+        assert found is None or imported_source(found, kind) == name
 
 
 # What a sign-in may call somebody, in the letters a folder's name has to spell another way.

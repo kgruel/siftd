@@ -374,6 +374,7 @@ def _run_serve(ns: argparse.Namespace, ctx: CallContext, *, stderr: TextIO) -> i
             annotations_dir=ctx.annotations_dir,
             accounts_dir=ctx.accounts_dir,
             vectors_dir=ctx.vectors_dir,
+            legacy_db=ctx.legacy_db,
             device=ctx.device,
             auth_config=auth_cfg,
             ui_dir=Path(str(ui_raw)).expanduser() if ui_raw else None,

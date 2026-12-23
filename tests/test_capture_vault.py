@@ -59,6 +59,7 @@ from siftd.capture.exchange import (
     pull,
     push,
 )
+from siftd.ids import OLD_NAMES, OLD_ROWS, imported_source
 
 FIXTURES = Path(__file__).parent / "fixtures"
 
@@ -1091,6 +1092,50 @@ def test_an_erasure_follows_a_log_to_its_copies_and_no_further(tmp_path: Path) -
     assert homelab.read(Address("a", facts)) == homelab.read(Address("b", facts))
     erase_source(homelab, Address("a", facts), reason="facts")
     assert homelab.read(Address("b", facts))
+
+
+@pytest.mark.parametrize(
+    ("erased", "gone", "unsure"),
+    [
+        (["log"], ["log", "names", "rows"], []),
+        (["line"], ["line"], ["rows"]),
+        (["log", "goes on"], ["log"], ["rows"]),
+        (["rows"], ["names", "rows"], ["log"]),
+        (["rows", "line"], ["line", "names", "rows"], ["log"]),
+        (["rows", "log", "goes on"], ["log", "names", "rows"], []),
+        (["names"], ["names"], []),
+        (["agent's log"], ["agent's log"], []),
+    ],
+    ids=" and ".join,
+)
+def test_what_was_imported_goes_with_the_whole_conversation_only(
+    tmp_path: Path, erased: list[str], gone: list[str], unsure: list[str]
+) -> None:
+    """Rows of siftd.db are not the lines of a log, so nobody can say which of them hold a line that was erased. Where
+    a conversation is erased whole, what another machine imported of it goes too. Where it is not, or went on since,
+    that stays and is told of; and so is a log of one whose rows were erased."""
+    vault, bench = (Vault(tmp_path / "vault", device=device) for device in ("laptop", "bench"))
+    ref, log = "session:claude_code/s1", tmp_path / "s1.jsonl"
+    log.write_bytes(b"".join(b'{"type":"user","message":{"content":"line %d"}}\n' % n for n in range(3)))
+    at = {"log": Address("laptop", capture_source(vault, claude_code.HARNESS, log, force=True).source)}
+    at["line"] = Address("laptop", at["log"].source, 1, 2)
+    at["agent's log"] = Address("laptop", "claude_code/s1.a1")
+    vault.capture(at["agent's log"].source, log, force=True)
+    for name, kind in (("rows", OLD_ROWS), ("names", OLD_NAMES)):
+        at[name] = Address("bench", imported_source(ref, kind))
+        bench.put(at[name].source, name.encode())
+    for name in erased:
+        if name in at:
+            vault.erase(at[name], reason="here alone")
+        else:
+            log.write_bytes(log.read_bytes() + b'{"type":"user","message":{"content":"a new day"}}\n')
+            capture_source(vault, claude_code.HARNESS, log, force=True)
+
+    told = spread_erasures(Vault(vault.root, device="homelab")).held_by
+    assert sorted(name for name, one in at.items() if vault.generation(one).erased and name != "line") == sorted(
+        {"log" if name == "line" else name for name in gone}
+    )
+    assert [(one.device, one.source) for one in told] == [(at[name].device, at[name].source) for name in unsure]
 
 
 def test_a_moved_log_is_a_copy_and_a_session_with_nearly_the_same_uuid_is_none(tmp_path: Path) -> None:
