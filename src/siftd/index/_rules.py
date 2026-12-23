@@ -319,7 +319,10 @@ _OWN_CALLS = (
 
 
 class Opening(NamedTuple):
-    """How a conversation opens, and what a person would call it by that: each on one line, ``''`` when nothing says."""
+    """How a conversation opens, and what a person would call it by that: each on one line, ``''`` when nothing says.
+
+    The ``name`` is whole: :func:`conversation_title` cuts whichever name it takes.
+    """
 
     name: str
     line: str
@@ -340,12 +343,12 @@ def told(text: str) -> Opening | None:
     line = " ".join(said.split())
     if not line or _NAMELESS_RE.match(line):
         return None
-    return Opening(cut_line(_called(said) or line, TITLE_CHARS), cut_line(line))
+    return Opening(_called(said) or line, cut_line(line))
 
 
 def _opened(line: str) -> Opening | None:
     """An opening a person would call by the words it opens with; None when there are none."""
-    return Opening(cut_line(line, TITLE_CHARS), line) if line else None
+    return Opening(line, line) if line else None
 
 
 def _json_name(brief: str) -> str:
