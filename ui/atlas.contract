@@ -53,7 +53,8 @@ style CardRow
 
 // A name broken only where it is two (R5-6): a word joiner (U+2060) after each hyphen forbids the break the browser
 // takes there (`meta-` / `discussion`). It is default-ignorable: no face draws it and it adds no width, so the hyphen
-// is the face's own and place.ts counts the name as it reads.
+// is the face's own and place.ts counts the name as it reads. Not for the list of places: a name there has a line to
+// itself before it is broken at all, so one that is, is longer than the line, and its hyphen beats the middle of a word.
 fn bindHyphens(s: string): string = s.replaceAll("-", "-\u{2060}")
 
 // `29 Nov 2026`, from the one spelling `formatDate` has for a day (`Nov 29, 2026`): its parts turned round.
@@ -424,9 +425,9 @@ component AtlasPage
                       border-bottom="1px solid var(--line.soft)" testId=`gaz-${p.id}`
                       row flex=1 min-width=0 align-items="baseline" flex-wrap="wrap" column-gap=4
                         if p.head != ""
-                          text bindHyphens(p.head) font-size=12.5 line-height="16px" color=(p.on ? "kept.ink" : p.kept > 0 ? "ink.soft" : "ink.mute") min-width=0 overflow-wrap="anywhere" testId=`gaz-head-${p.id}`
+                          text p.head font-size=12.5 line-height="16px" color=(p.on ? "kept.ink" : p.kept > 0 ? "ink.soft" : "ink.mute") min-width=0 overflow-wrap="anywhere" testId=`gaz-head-${p.id}`
                         if p.term != ""
-                          text bindHyphens(p.head != "" ? `/ ${p.term}` : p.term) font-size=12.5 line-height="16px" color=(p.on ? "kept.ink" : p.kept > 0 ? "ink" : "ink.mute") min-width=0 overflow-wrap="anywhere"
+                          text (p.head != "" ? `/ ${p.term}` : p.term) font-size=12.5 line-height="16px" color=(p.on ? "kept.ink" : p.kept > 0 ? "ink" : "ink.mute") min-width=0 overflow-wrap="anywhere"
                       text p.square class=Stamp color="ink.soft" flex="none" width=21 line-height="16px" testId=`gaz-square-${p.id}`
                       text (bare ? "" : `${grouped(p.kept)}/${grouped(p.size)}`) class=Fact font-size=11 line-height="16px" color=(p.kept > 0 ? "ink.soft" : "ink.mute") flex="none" text-align="right" width=66
                       text (bare ? "" : p.cost) class=Fact font-size=11 line-height="16px" color="ink.soft" flex="none" text-align="right" width=46

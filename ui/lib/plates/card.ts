@@ -197,7 +197,7 @@ export function drawCard(c: C2, p: Palette, d: CardData, o: CardOptions): void {
   c.save();
   c.textBaseline = 'alphabetic';
   c.textAlign = 'left';
-  c.font = sans(38, true);
+  c.font = display(36);
   c.fillStyle = p.ink;
   c.fillText(d.lead.title, L - 2, T + 116);
   (c as { fontVariantNumeric?: string }).fontVariantNumeric = 'tabular-nums';

@@ -286,15 +286,15 @@ component Papers
                   KeySwitch(label="failures", said="Put those with the most failed calls first", tip="", tid="swarm-by-failures", on=(order == "failures"), still=still, press=by("failures"))
           row gap=18 align-items="flex-start" min-width=0
             if wide and swarm.sidetracks.length > 0
-              view flex="none" position="relative" width=168 height=168 margin="10px 0 0" aria-hidden=true testId="swarm-bore"
-                svg position="absolute" top=0 left=0 width=168 height=168 viewBox="0 0 168 168"
-                  path d="M30.5 10V158" fill="none" stroke="ink" stroke-width=2
+              view flex="none" position="relative" width=168 height=swarm.tall margin="10px 0 0" aria-hidden=true testId="swarm-bore"
+                svg position="absolute" top=0 left=0 width=168 height=swarm.tall viewBox=`0 0 168 ${swarm.tall}`
+                  path d=`M30.5 10V${swarm.tall - 10}` fill="none" stroke="ink" stroke-width=2
                   path d=swarm.comb fill="none" stroke="ink.soft" stroke-width=1
                   path d=swarm.selfLeg fill="none" stroke="kept" stroke-width=1
                 text "1" class=Stamp color="ink.mute" position="absolute" top=4 left=0 width=24 text-align="right"
                 if swarm.rootTurns > 1
-                  text grouped(swarm.rootTurns) class=Stamp color="ink.mute" position="absolute" top=152 left=0 width=24 text-align="right"
-                for s in swarm.sent.filter(s => s.stamp) key=s.turn
+                  text grouped(swarm.rootTurns) class=Stamp color="ink.mute" position="absolute" top=(swarm.tall - 16) left=0 width=24 text-align="right"
+                for s in swarm.sent key=s.turn
                   text grouped(s.count) class=Stamp color="ink" position="absolute" top=(s.y - 6.5) left=s.x
             column flex=1 min-width=0
               for s, i in inOrder(swarm.sidetracks, order).slice(0, laid) key=s.id

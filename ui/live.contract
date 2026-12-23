@@ -60,12 +60,14 @@ component LaneRow
     // The list has a column more, of how near each is to what is written.
     scored: bool
     still: bool
+    // As wide as the list's rows, whatever a scroll bar takes of the box it lies in.
+    w: number
     href: string
     grip: action
     slip: action
     over: action
   view
-    link href=href display="flex" align-items="center" gap=12 height=laneLine(wide) box-sizing="border-box" flex="none" color="ink.soft" text-decoration="none" min-width=0
+    link href=href display="flex" align-items="center" gap=12 width=w height=laneLine(wide) box-sizing="border-box" flex="none" color="ink.soft" text-decoration="none" min-width=0
       border-top="1px solid var(--line.soft)" focus=grip blur=slip hover=over aria-label=l.said testId=`live-${l.id}`
       :hover
         background-color="raised"
@@ -75,18 +77,22 @@ component LaneRow
       if wide
         row flex="none" width=16 justify-content="center" title=l.viaName color="ink.soft"
           Mark(name=l.via, size=14)
-        row align-items="center" gap=9 min-width=0 flex="1 1 0px"
-          if l.child
-            text "◆" font-size=11 flex="none" title="Sub-agent"
-          text l.title font-size=14 line-height=1.3 font-weight=500 color="ink" min-width=0 white-space="nowrap" overflow="hidden" text-overflow="ellipsis" testId=`live-${l.id}-title`
-          if l.agents.length > 0
-            Agents(faces=l.agents, more=l.agentsMore, said=l.agentsSaid)
-        row align-items="baseline" gap=8 min-width=0 flex="1 1 0px"
-          if l.tool != ""
-            text l.tool class=Stamp color="ink.soft" flex="none" max-width="11rem" white-space="nowrap" overflow="hidden" text-overflow="ellipsis" testId=`live-${l.id}-tool`
-            text l.note class=Fact min-width=0 white-space="nowrap" overflow="hidden" text-overflow="ellipsis" testId=`live-${l.id}-note`
-          if l.tool == ""
-            text l.note font-size=13 line-height=1.3 color="ink.soft" min-width=0 white-space="nowrap" overflow="hidden" text-overflow="ellipsis" testId=`live-${l.id}-note`
+        // Its title takes the room it needs, and what it is doing the rest: the note gives way first, and then only to its
+        // tool's name or, with room for every column, to a third of what the two have.
+        row align-items="center" gap=12 min-width=0 flex="1 1 0px"
+          row align-items="center" gap=9 min-width=0 flex="0 1 auto"
+            if l.child
+              text "◆" font-size=11 flex="none" title="Sub-agent"
+            text l.title font-size=14 line-height=1.3 font-weight=500 color="ink" min-width=0 white-space="nowrap" overflow="hidden" text-overflow="ellipsis" testId=`live-${l.id}-title`
+            if l.agents.length > 0
+              Agents(faces=l.agents, more=l.agentsMore, said=l.agentsSaid)
+          if l.tool != "" or l.note != ""
+            row align-items="baseline" gap=8 flex="1 1 0px" min-width=(room >= 2 ? "36%" : "25%") overflow="hidden"
+              if l.tool != ""
+                text l.tool class=Stamp color="ink.soft" flex="none" max-width="11rem" white-space="nowrap" overflow="hidden" text-overflow="ellipsis" testId=`live-${l.id}-tool`
+                text l.note class=Fact min-width=0 white-space="nowrap" overflow="hidden" text-overflow="ellipsis" testId=`live-${l.id}-note`
+              if l.tool == ""
+                text l.note font-size=13 line-height=1.3 color="ink.soft" min-width=0 white-space="nowrap" overflow="hidden" text-overflow="ellipsis" testId=`live-${l.id}-note`
         // The list's columns (RowLine, parts.contract), each under the same room, so the names over the list are true of
         // these rows too. What it costs so far is not known here.
         text l.workspace class=Meta flex="0 0 7rem" color="ink.soft" white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
@@ -129,6 +135,9 @@ component LiveLane
     lines: number
     room: number
     scored: bool
+    // How wide a row is, and the page's margin past it, which the box they scroll in takes in: a scroll bar lies there.
+    w: number
+    edge: number
     still: bool
     query: string
     hand: action
@@ -146,12 +155,12 @@ component LiveLane
         if more > 0 or lines > laneLines(wide)
           KeySwitch(label=(more > 0 ? `${more} more` : "fewer"), said=(more > 0 ? `Show ${more} more running conversations` : `Show ${laneLines(wide)} running conversations`), tip="", tid="lane-more", on=(more == 0), still=still, press=toggle)
       if lines > 0
-        scroll flex=1 min-height=0 margin="0 0 10px" overscroll-behavior="contain" opacity=(lost ? 0.5 : 1) testId="running-rows"
+        scroll flex=1 min-height=0 margin=`0 ${0 - edge}px 10px 0` overscroll-behavior="contain" opacity=(lost ? 0.5 : 1) testId="running-rows"
           for l in (lines < laneMost() ? lane.lines.slice(0, lines) : lane.lines) key=l.id
             if l.state == ""
-              view height=laneLine(wide) flex="none" box-sizing="border-box" border-top="1px solid var(--line.soft)" aria-hidden=true testId=`lane-${l.id}`
+              view width=w height=laneLine(wide) flex="none" box-sizing="border-box" border-top="1px solid var(--line.soft)" aria-hidden=true testId=`lane-${l.id}`
             else
-              LaneRow(l=l, wide=wide, room=room, scored=scored, still=still, href=(path("conv", l.id) + query), grip=grip, slip=slip, over=over(l.id))
+              LaneRow(l=l, wide=wide, room=room, scored=scored, still=still, w=w, href=(path("conv", l.id) + query), grip=grip, slip=slip, over=over(l.id))
 
 // ---- The bar's key, on every page: how many sessions wait for you and were not opened since. Its room is
 // kept while there is none, for two figures, so nothing beside it ever moves; `short` is for a bar with no
@@ -178,10 +187,13 @@ component WaitKey
       if count > 0
         button press=press class=Key flex="none" padding=(short ? "0 6px" : "0 8px") pointerdown=sink pointerup=rise hover=leave testId="wait"
           aria-label=`${plural(count, "conversation waits", "conversations wait")} for you. Open ${count == 1 ? "it" : "the one that has waited least"}: ${title}` title=`${title} (g)`
-          border-color="kept" background-color="kept.wash" color="kept.ink"
+          border-color="kept" background-color="kept.wash" color="kept.ink" data-lit="on"
           translate=(down ? "2px 2px" : "0px 0px")
           box-shadow=(down ? "0px 0px 0 var(--key.edge)" : "2px 2px 0 var(--key.edge)")
           transition=(still ? "none" : "translate 70ms cubic-bezier(0.23, 1, 0.32, 1), box-shadow 70ms cubic-bezier(0.23, 1, 0.32, 1)")
+          :active
+            background-color="sunk"
+            color="kept.ink"
           LiveFace(state="turn", still=true)
           text (short ? `${min(count, 99)}` : `${min(count, 99)} your turn`)
 

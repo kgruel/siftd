@@ -5,7 +5,7 @@ import { weigh, type Usage } from '../lib/economy';
 import { HARNESS_MARKS, VENDOR_MARKS } from '../lib/marks';
 import { cubicBezier, Morph, OUT } from '../lib/plates/ease';
 import { parsePath, vendorGlyph } from '../lib/plates/glyphs';
-import { fillKind } from '../lib/plates/ink';
+import { display, fillKind } from '../lib/plates/ink';
 import { drawOne, mixOne, oneGeo } from '../lib/plates/one';
 import { alpha, darkFromInk, palette, TOKENS } from '../lib/plates/palette';
 import { Ring, morphs } from '../lib/plates/store';
@@ -249,6 +249,8 @@ async function cardFor(list: Parameters<typeof import('../lib/assay').assayOf>[0
   const a = assayOf(list, { stack, weigh, epoch: NOW, offset: 0, width: 1440 });
   return { a, card: plates.get(a.seq)!.data.card() };
 }
+/** The font a text is drawn in: the last one set before it. */
+const fontOf = (calls: Call[], text: string) => calls.slice(0, calls.findIndex((c) => c.op === 'fillText' && c.args[0] === text)).findLast((c) => c.op === '=font')?.args[0];
 const textsOf = (calls: Call[]) => calls.filter((c) => c.op === 'fillText').map((c) => String(c.args[0]));
 
 test('the card is 1200 × 675 at any size, asks for no frame, and leads with what the page leads with', async () => {
@@ -263,6 +265,8 @@ test('the card is 1200 × 675 at any size, asks for no frame, and leads with wha
   expect(texts).toContain(a.title);
   expect(texts).toContain(a.figure);
   expect(texts).toContain(`${a.unit}. ${a.saved}`);
+  // Its heading is the page's, in the page's face for one.
+  expect(fontOf(calls, a.title)).toBe(display(36));
   expect(card.figures.length).toBeGreaterThan(5);
   for (const [label, value] of card.figures) { expect(texts).toContain(label.toUpperCase()); expect(texts).toContain(value); }
   // Its calendar is there, in its own room, and has not wiped what was drawn before it.

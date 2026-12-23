@@ -48,6 +48,8 @@ test('layers count the whole conversation and leave out empty families', () => {
   ]);
   const hidden = toTranscript(conv([turnOf('Visible.', []), TURN]), { ...base, show: 'ran,thought', shown: 1 });
   expect(hidden.turns.map((turn) => turn.prompt)).toEqual(['Visible.']);
+  // The key that lets the failed calls through goes to the first of them, in a turn that may not be laid yet.
+  expect([hidden.fails, t.fails]).toEqual([[1], [0]]);
   expect(hidden.layers).toEqual(t.layers);
 
   const empty = run(conv([{ timestamp: '', prompt: 'x', narrative: [] }]));

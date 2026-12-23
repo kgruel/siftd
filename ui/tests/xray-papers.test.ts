@@ -63,7 +63,6 @@ test('the swarm as a drafted bore: each sidetrack leaves the hole at the turn th
   expect([fromKid.rootId, fromKid.open, fromKid.sidetracks.filter((s) => s.self).map((s) => s.id)]).toEqual(['p', false, ['k2']]);
   expect(fromKid.selfLeg).toBe('M39.5 84.5V92.5');
   const many = combOf([{ turn: 0, count: 38 }, { turn: 1, count: 2 }], 60, null);
-  expect(many.stamps.map((s) => s.stamp)).toEqual([true, false]);
   expect((many.comb.match(/V/g) ?? []).length).toBe(37);
   const turns = [{ narrative: [{ type: 'tool_call', name: 'spawn_agent', count: 2, status: 'success' }, { type: 'tool_call', name: 'send_message', count: 9, status: 'success' }] }];
   expect(spawnedIn(turns)).toBe(2);
@@ -73,6 +72,22 @@ test('the swarm as a drafted bore: each sidetrack leaves the hole at the turn th
   expect(swarmOf('k3', [C('k3')], [], t0, 0).sidetracks).toEqual([]);
   expect(swarmOf('nope', all, starts, t0, 0).status).toBe('none');
   exactly(swarmOf('nope', all, starts, t0, 0), 'SwarmView', 'none');
+});
+
+test('every group of a swarm has its count, and none of a comb lies on another or on a count, however close they left', () => {
+  for (const turns of [1, 3, 43, 400]) for (const n of [1, 2, 11, 12, 30]) for (const from of [0, turns - n]) {
+    if (n > turns) continue;
+    const sent = Array.from({ length: n }, (_, i) => ({ turn: Math.max(0, from) + i, count: 1 + ((i * 7) % 40) })), { stamps, tall, comb } = combOf(sent, turns, null);
+    expect(stamps.map((s) => s.count)).toEqual(sent.map((s) => s.count));
+    for (let i = 0; i < n; i++) {
+      const y = stamps[i]!.y, next = stamps[i + 1]?.y ?? tall;
+      // A comb's legs are 8 px, its count's capitals 4 px either side of its spine.
+      expect([turns, n, i, y >= 4 && y + 8 <= tall && next - y >= (i + 1 < n ? 13 : 8), Number.isInteger(y - 0.5)]).toEqual([turns, n, i, true, true]);
+    }
+    // Each still leaves the hole at its own depth.
+    expect(comb.match(/M30\.5 [\d.]+/g)).toEqual(sent.map((s) => `M30.5 ${holeY(s.turn, turns, tall)}`));
+  }
+  expect(combOf([{ turn: 0, count: 1 }, { turn: 42, count: 3 }], 43, null).tall).toBe(168);
 });
 
 test("SWARM's head sums the agents alone, not the session that sent them; what is not priced is counted, never a nought", () => {

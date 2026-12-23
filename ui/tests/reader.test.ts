@@ -138,6 +138,9 @@ test('call text helpers', () => {
   expect(took('2026-11-20T10:00:00Z', '')).toBe('');
   expect(inputText('{"file_path":"a","n":1}')).toBe('file_path: a\nn: 1');
   expect(inputText('raw words')).toBe('raw words');
+  // An edit reads from what was there to what is, whichever way round its log has them.
+  expect(inputText('{"file_path":"a","new_string":"y","old_string":"x","replace_all":false}')).toBe('file_path: a\nold_string: x\nnew_string: y\nreplace_all: false');
+  expect(inputText('{"old_string":"x","new_string":"y"}')).toBe('old_string: x\nnew_string: y');
   expect(outputText('{"content":[{"type":"text","text":"a"},{"type":"text","text":"b"}]}', undefined)).toBe('a\nb');
   expect(outputText('{"k":1}', { stdout: 'o', stderr: 'e' })).toBe('o\ne');
   expect(outputText('{"k":1}', undefined)).toBe('k: 1');

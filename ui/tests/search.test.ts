@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, test } from 'bun:test';
 import { answerStack, configure, seedCorpus, sifted, toConversation } from '../lib/corpus';
-import { ftsQuery, passagesOf, soughtIn, PAGE } from '../lib/search';
+import { ftsQuery, passagesOf, soughtIn, toQuote, PAGE } from '../lib/search';
 import { allRows } from '../lib/list';
 import { sift } from '../lib/sift';
 
@@ -41,6 +41,10 @@ test('each row is asked about once, a page at a time; a row without a passage ha
   const found = await passagesOf('sluice', ids);
   expect(found.map((p) => p.id)).toEqual(ids.filter(has));
   expect(found[0]).toEqual({ id: 'r0', before: 'a ', hit: 'Sluice', after: ' in r0', event: 'e-r0', turn: 2, words: ['sluice'] });
+  // A passage that goes on says so, and is cut between two words.
+  const long = toQuote('l', `a >>>sluice<<< ${'gravel and sand '.repeat(20)}`);
+  expect(long.after).toMatch(/ (gravel|and|sand)…$/);
+  expect([long.after.length <= 141, toQuote('l', '>>>sluice<<< and sand').after]).toEqual([true, ' and sand']);
   await passagesOf('sluice', [...ids, 'late']);
   expect(asked.map((q) => q.get('ids')!.split(',').length)).toEqual([PAGE, 5, 1]);
 

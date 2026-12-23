@@ -97,9 +97,14 @@ group('the slab and its keys', () => {
     // A turn's time stands before a stamp when its prompt was pasted.
     expect(head).toMatch(/view flex="none" width=monoBox\(t\.when, 11\) aria-hidden=true\n\s*text t\.when class=Meta font-size=11[^\n]*\n\s*if opensPasted\(t\.pieces\)\n\s*text "pasted" class=Stamp/);
     // The head's facts are one run of Martian Mono, with no stamp in it to be set soft.
-    const facts = contractBlock(head, /^\s*row .*testId="reader-facts"/);
+    const facts = contractBlock(head, /^\s*view .*testId="reader-facts"/);
     expect(facts.length).toBeGreaterThan(500);
     expect(facts).not.toMatch(/class=Stamp|Key\(/);
+    // Each brings its dot, and the box cuts the one that would begin a line: the row starts one dot's width before it.
+    expect(facts).toMatch(/^\s*view overflow="hidden"[^\n]*\n\s*row [^\n]*margin=\(wide \? `0 0 0 \$\{0 - factDot\(\)\}px` : "0"\)/);
+    expect(facts.match(/HeadFact\(dotted=wide\)/g)).toHaveLength(6);
+    expect(facts).not.toContain('"·"');
+    expect(block(reader, 'component', 'HeadFact')).toContain('text "·" color="ink.mute" flex="none" width=factDot()');
     expect(reader).toContain('left=(wide ? "auto" : `round(nearest, calc(${b.top * 100}% - ${b.tick.length * 3.5}px), 1px)`)');
     expect(stampWidth('10') / 2).toBe(2 * 3.5);
   });

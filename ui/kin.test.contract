@@ -115,6 +115,30 @@ test "a swarm's paper sums what it sent, and its rows go by time, by cost or by 
   expect state openId == "K01"
   expect tree has "reader-sender"
 
+test "a layer goes on to the next conversation, and the one come back to has those it was left with, so it stands where it was"
+  at "/c/01A"
+  clock data
+  clock settle
+  type "reader-scroll" key "x"
+  clock data
+  tap "paper-swarm"
+  clock data
+  tap "sidetrack-K01"
+  clock data
+  clock settle
+  expect state show == ""
+  tap "layer-failed"
+  clock data
+  clock settle
+  expect state show == "failed"
+  // It goes to the first turn that has one.
+  expect state goal == "fail-0 0"
+  tap "reader-sender"
+  clock data
+  clock settle
+  expect state openId == "01A"
+  expect state show == ""
+
 test "a narrow window has the three papers behind one key in the reader's head, over the conversation they were opened in alone"
   size 700x900
   at "/c/01A"
