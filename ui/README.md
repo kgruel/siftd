@@ -385,8 +385,8 @@ the **data module**; it has no page, no clock and no layout.
 
 A server without embeddings still answers the rest: the atlas then says there is no map yet, and
 a meaning goes by its words and says so. The live routes answer only where siftd may read its
-machine's logs: on loopback, under `--no-auth`, or with `serve.live = true`, and with sign-in on
-only to a caller who may read everything; elsewhere there is no `lane`.
+machine's logs: on loopback, under `--no-auth`, or with `serve.live = true`, the only way with sign-in
+on, and then everyone who may read sees all that runs there; elsewhere there is no `lane`.
 
 ## Rules that are easy to break
 
@@ -1235,8 +1235,8 @@ builds another artefact (`target/web-dist`), whose size does not compare.
 **What runs now**
 
 - **The `lane` is on the pan only**, no key goes to it but Tab, and siftd reads only its own
-  machine's logs. With sign-in on, only a caller who may read everything sees it, because a log
-  does not say whose it is.
+  machine's logs. With sign-in on it is shown only where `serve.live` says so, and then to
+  everyone who may read, because a log does not say whose it is.
 - **A call that waits for a permission looks like one that runs**: both turn `QUIET`. Copilot,
   Aider, OpenCode and VS Code do not record the end of a turn, so they only say `ACTIVE`.
 - **A session you left for good waits in the bar** until you open it, because a log does not say
