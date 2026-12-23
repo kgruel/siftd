@@ -44,6 +44,7 @@ class Issuer:
     scope: str = "openid offline_access"
     device_endpoint: str = ""
     token_endpoint: str = ""
+    login: str = "siftd auth login"  # the command that signs in to it
 
     @classmethod
     def configured(cls, config_path: Path | None = None) -> Issuer:
@@ -51,7 +52,7 @@ class Issuer:
         return cls.of(table if isinstance(table, dict) else {}, "[auth]")
 
     @classmethod
-    def of(cls, auth: Mapping[str, Any], where: str) -> Issuer:
+    def of(cls, auth: Mapping[str, Any], where: str, *, login: str = login) -> Issuer:
         """The issuer a table of config.toml names; ``where`` is what the table is called there."""
         missing = [key for key in ("issuer", "client_id") if not auth.get(key)]
         if missing:
@@ -62,6 +63,7 @@ class Issuer:
             scope=str(auth.get("scope") or cls.scope),
             device_endpoint=str(auth.get("device_authorization_endpoint") or ""),
             token_endpoint=str(auth.get("token_endpoint") or ""),
+            login=login,
         )
 
 
@@ -228,7 +230,7 @@ def current(issuer: Issuer, *, rejected: str | None = None) -> tuple[Credential,
     """
     credential = load(issuer.url)
     if credential is None:
-        raise SignInError(f"not signed in to {issuer.url}: run `siftd auth login`")
+        raise SignInError(f"not signed in to {issuer.url}: run `{issuer.login}`")
     if not credential.due(time.time()) and credential.access_token != rejected:
         return credential, None
     with _locked(issuer.url):
@@ -239,7 +241,7 @@ def current(issuer: Issuer, *, rejected: str | None = None) -> tuple[Credential,
             credential = _renew(issuer, credential)
         except SignInError as exc:
             if credential.expired(time.time()) or credential.access_token == rejected:
-                raise SignInError(f"the sign-in to {issuer.url} has ended ({exc}): run `siftd auth login`") from exc
+                raise SignInError(f"the sign-in to {issuer.url} has ended ({exc}): run `{issuer.login}`") from exc
             return credential, str(exc)
         _save(credential)
         return credential, None

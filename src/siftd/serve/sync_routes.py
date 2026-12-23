@@ -1,55 +1,21 @@
-"""The server's end of a push or a pull: the store of whoever signed in, spoken to over HTTP.
-
-Each route is one step of :class:`siftd.capture.exchange.Side`, and the machine that pushes or pulls makes them. A
-caller reaches the store of their own account and no other; without sign-in there is one, the machine's own.
-"""
+"""Push and pull over HTTP: each route is one step of an exchange with the store of whoever signed in
+(:mod:`siftd.surface.sync_desk`)."""
 
 from __future__ import annotations
 
 import asyncio
 import json
 from collections.abc import Callable
-from pathlib import Path
 from typing import Any
 
 from litestar import Request, get, post, put
 from litestar.response import Response
-from rawcask import normalize_device
 
-from siftd.capture.exchange import ExchangeError, Store
-from siftd.capture.wire import (
-    PROTOCOL,
-    held_from_json,
-    held_to_json,
-    parcel_from_json,
-    parcel_to_json,
-    refusal_to_json,
-)
-from siftd.paths import account_dirs
 from siftd.serve.auth import Access, owner_filter, require_write
+from siftd.surface.sync_desk import PROTOCOL, ExchangeError, SyncDesk, refusal_to_json
 
 #: One line of a session's log is never split, and it may hold a picture.
 _MAX_BODY = 1 << 29
-
-
-class Stores:
-    """The stores this server keeps: an account's, or without sign-in the machine's own."""
-
-    def __init__(self, *, vault_dir: Path, annotations_dir: Path, accounts_dir: Path, device: str) -> None:
-        self._own = vault_dir, annotations_dir
-        self._accounts_dir, self._device = accounts_dir, normalize_device(device)
-
-    def of(self, account: str | None) -> Store:
-        vault, annotations = self._own if account is None else account_dirs(self._accounts_dir, account)
-        return Store(vault, annotations, self._device)
-
-    def refuse_own_name(self, device: str) -> None:
-        """What a log under the server's name says, the server said, whom it was signed in as included."""
-        if normalize_device(device) == self._device:
-            raise ExchangeError(
-                f"this server writes under the name {self._device!r} itself: give your machine another ([device] name "
-                "in its config.toml)"
-            )
 
 
 def refused(_request: Any, exc: Any) -> Response:
@@ -72,58 +38,45 @@ def sync_status_route() -> dict[str, Any]:
 
 
 @get("/api/v1/sync/devices")
-async def sync_devices_route(request: Request, stores: Stores) -> dict[str, Any]:
-    store = stores.of(owner_filter(request, Access.SYNC))
-    return {"device": store.device, "devices": await asyncio.to_thread(store.devices)}
+async def sync_devices_route(request: Request, sync_desk: SyncDesk) -> dict[str, Any]:
+    return await asyncio.to_thread(sync_desk.devices, owner_filter(request, Access.SYNC))
 
 
 @get("/api/v1/sync/devices/{name:str}")
-async def sync_held_route(request: Request, stores: Stores, name: str) -> dict[str, Any]:
-    """What is held of each log of the device called ``name``."""
-    store = stores.of(owner_filter(request, Access.SYNC))
-    return held_to_json(await asyncio.to_thread(store.held, name))
+async def sync_held_route(request: Request, sync_desk: SyncDesk, name: str) -> dict[str, Any]:
+    return await asyncio.to_thread(sync_desk.held, owner_filter(request, Access.SYNC), name)
 
 
 @post("/api/v1/sync/devices/{name:str}/lacking", status_code=200, request_max_body_size=_MAX_BODY)
-async def sync_lacking_route(request: Request, stores: Stores, name: str) -> dict[str, Any]:
-    """Of the logs asked for, by what the caller holds of each: what they lack, as much as goes into one parcel."""
-    store = stores.of(owner_filter(request, Access.SYNC))
-    theirs = held_from_json(await _json(request))
-
-    def first() -> dict[str, Any]:
-        for parcel in store.parcels(name, theirs, list(theirs)):
-            return parcel_to_json(parcel)
-        return {"tails": []}
-
-    return await asyncio.to_thread(first)
+async def sync_lacking_route(request: Request, sync_desk: SyncDesk, name: str) -> dict[str, Any]:
+    account = owner_filter(request, Access.SYNC)
+    return await asyncio.to_thread(sync_desk.lacking, account, name, await _json(request))
 
 
 @post("/api/v1/sync/devices/{name:str}", status_code=200, request_max_body_size=_MAX_BODY)
-async def sync_receive_route(request: Request, stores: Stores, name: str, pushed: Callable[[], None]) -> dict[str, Any]:
-    """Take a parcel in, or name the chunks that have to come first."""
-    store = stores.of(owner_filter(request, Access.SYNC))
+async def sync_receive_route(
+    request: Request, sync_desk: SyncDesk, name: str, pushed: Callable[[], None]
+) -> dict[str, Any]:
+    account = owner_filter(request, Access.SYNC)
     require_write(request)
-    stores.refuse_own_name(name)
-    parcel = parcel_from_json(await _json(request))
-    lacking = await asyncio.to_thread(store.receive, name, parcel)
-    if not lacking and parcel.tails:
+    answer, came_in = await asyncio.to_thread(sync_desk.receive, account, name, await _json(request))
+    if came_in:
         pushed()
-    return {"lacking": list(lacking)}
+    return answer
 
 
 @get("/api/v1/sync/chunks/{sha256:str}")
-async def sync_chunk_route(request: Request, stores: Stores, sha256: str) -> Response:
-    store = stores.of(owner_filter(request, Access.SYNC))
-    ((_, packed),) = await asyncio.to_thread(lambda: list(store.chunks([sha256])))
+async def sync_chunk_route(request: Request, sync_desk: SyncDesk, sha256: str) -> Response:
+    packed = await asyncio.to_thread(sync_desk.chunk, owner_filter(request, Access.SYNC), sha256)
     # It is packed already: said here, so that nothing packs it once more on the way out.
     return Response(content=packed, media_type="application/zstd", headers={"Content-Encoding": "identity"})
 
 
 @put("/api/v1/sync/chunks/{sha256:str}", status_code=204, request_max_body_size=_MAX_BODY)
-async def sync_stage_route(request: Request, stores: Stores, sha256: str) -> None:
-    store = stores.of(owner_filter(request, Access.SYNC))
+async def sync_stage_route(request: Request, sync_desk: SyncDesk, sha256: str) -> None:
+    account = owner_filter(request, Access.SYNC)
     require_write(request)
-    await asyncio.to_thread(store.stage, [(sha256, await request.body())])
+    await asyncio.to_thread(sync_desk.stage, account, sha256, await request.body())
 
 
 SYNC_ROUTES = (

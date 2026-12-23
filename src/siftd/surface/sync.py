@@ -37,7 +37,7 @@ class Choice:
     chosen: Chosen
     projects: tuple[Project, ...]
     unknown: tuple[str, ...]  # names that no project here goes by
-    held_back: int  # sessions of this machine that no project is known of
+    held_back: int  # logs of this machine that hold a session of no known project
 
 
 @dataclass(frozen=True)
@@ -68,14 +68,14 @@ def choose(
     one speaks for it, where the log is named by the session's own id and not by its place on a disk.
     """
     captures = list(captures)
-    verdicts: dict[tuple[str, str], bool] = defaultdict(lambda: True)
+    projects_in: dict[tuple[str, str], list[str | None]] = defaultdict(list)
+    in_copies: dict[str, list[str | None]] = defaultdict(list)
     for row in captures:
-        verdicts[row["device"], row["source"]] &= row["project"] in names
-    copies: dict[str, bool] = defaultdict(lambda: True)
-    for (_, source), goes in verdicts.items():
-        copies[source] &= goes
-    ours = {(device, source): copies[source] for source in logs if source in copies and "/path-" not in source}
-    told = {**ours, **verdicts}
+        projects_in[row["device"], row["source"]].append(row["project"])
+        in_copies[row["source"]].append(row["project"])
+    for source in logs:
+        if (device, source) not in projects_in and source in in_copies and "/path-" not in source:
+            projects_in[device, source] = in_copies[source]
 
     of: dict[str, list[Mapping[str, Any]]] = defaultdict(list)
     for row in captures:
@@ -83,7 +83,7 @@ def choose(
             of[row["project"]].append(row)
     return Choice(
         chosen=Chosen(
-            logs=frozenset(at for at, goes in told.items() if goes),
+            logs=frozenset(at for at, projects in projects_in.items() if all(project in names for project in projects)),
             captured={row["ref"]: (row["device"], row["source"]) for row in captures},
         ),
         projects=tuple(
@@ -96,8 +96,7 @@ def choose(
             for name, rows in sorted(of.items())
         ),
         unknown=tuple(name for name in names if name not in of),
-        held_back=sum((device, source) not in told for source in logs)
-        + sum(row["project"] is None and row["device"] == device for row in captures),
+        held_back=sum(None in projects_in.get((device, source), [None]) for source in logs),
     )
 
 

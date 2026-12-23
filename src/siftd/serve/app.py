@@ -19,7 +19,6 @@ from litestar.middleware.compression import CompressionMiddleware
 from litestar.response import Response
 from litestar.static_files import create_static_files_router
 
-from siftd.capture.exchange import ExchangeError
 from siftd.config import device_name
 from siftd.index import IndexBusyError, IndexUnavailableError, SearchEmbedder
 from siftd.index.query import AmbiguousPrefixError
@@ -49,9 +48,10 @@ from siftd.serve.routes import (
     workspace_detail_route,
     workspaces_route,
 )
-from siftd.serve.sync_routes import SYNC_ROUTES, Stores, refused
+from siftd.serve.sync_routes import SYNC_ROUTES, refused
 from siftd.serve.ui_static import create_ui_handlers
 from siftd.surface.live import LiveDesk
+from siftd.surface.sync_desk import ExchangeError, SyncDesk
 
 log = logging.getLogger("siftd.serve")
 
@@ -221,9 +221,9 @@ def create_app(
             "search_embedder": Provide(_const(search_embedder)),
             "live": Provide(_const(live)),
             "kept_columns": Provide(_const(KeptColumns())),
-            "stores": Provide(
+            "sync_desk": Provide(
                 _const(
-                    Stores(
+                    SyncDesk(
                         vault_dir=resolved_vault,
                         annotations_dir=resolved_annotations,
                         accounts_dir=resolved_accounts,

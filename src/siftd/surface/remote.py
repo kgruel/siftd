@@ -53,6 +53,12 @@ class Remote:
     auth: Mapping[str, Any]
     auth_table: str  # what the table with ``auth`` is called
 
+    @property
+    def issuer(self) -> Issuer:
+        """Whom to sign in to for this server."""
+        own = "" if self.auth_table == "[auth]" else f" {self.name}"
+        return Issuer.of(self.auth, self.auth_table, login=f"siftd auth login{own}")
+
     @classmethod
     def configured(cls, name: str, config_path: Path | None = None) -> Remote:
         config = load_config(config_path)
@@ -116,7 +122,7 @@ class _Token:
             elif command := auth.get("token_command"):
                 token = self._from_command(str(command))
             elif auth.get("issuer"):
-                token = current(Issuer.of(auth, self._remote.auth_table), rejected=rejected)[0].access_token
+                token = current(self._remote.issuer, rejected=rejected)[0].access_token
             else:
                 token = _referred(str(auth.get("token") or ""))
         except SignInError as exc:
@@ -213,15 +219,11 @@ class HttpSide:
         raise RemoteError(behind if spoken < PROTOCOL else f"{self._remote.name} runs a newer siftd: upgrade this one")
 
     @cached_property
-    def _about(self) -> dict[str, Any]:
-        return self._ask("GET", "devices").json()
-
-    @property
     def device(self) -> str:
-        return str(self._about["device"])
+        return str(self._ask("GET", "devices").json()["device"])
 
     def devices(self) -> list[str]:
-        return list(self._about["devices"])
+        return list(self._ask("GET", "devices").json()["devices"])
 
     def held(self, device: str) -> dict[str, Held]:
         return held_from_json(self._ask("GET", f"devices/{quote(device, safe='')}").json())

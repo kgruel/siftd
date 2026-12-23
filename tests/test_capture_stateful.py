@@ -31,7 +31,28 @@ from siftd.capture import (
     spread_erasures,
     sync_lock,
 )
-from siftd.capture.exchange import ANNOTATIONS, ERASURES, Chosen, Store, pull, push
+from siftd.capture.exchange import (
+    ANNOTATIONS,
+    ERASURES,
+    Chosen,
+    Diverged,
+    ExchangeError,
+    Held,
+    Parcel,
+    Store,
+    Tail,
+    Unexplained,
+    pull,
+    push,
+)
+from siftd.capture.wire import (
+    held_from_json,
+    held_to_json,
+    parcel_from_json,
+    parcel_to_json,
+    refusal_from_json,
+    refusal_to_json,
+)
 from siftd.surface.backup import back_up
 
 # ---------------------------------------------------------------------------
@@ -46,6 +67,50 @@ def test_encode_segment_roundtrip_and_rawcask_validity(seg: str) -> None:
     assert "/" not in encoded
     assert Address("dev", encoded).source == encoded
     assert unquote(encoded) == seg
+
+
+_HELD = st.builds(lambda data: Held.of(data), st.binary(max_size=8))
+_SHA = st.sampled_from(["0" * 64, "f" * 64, "0" * 63, "F" * 64, "../etc"])
+_JSON = st.recursive(
+    st.none() | st.booleans() | st.integers(-1, 3) | st.text(max_size=3) | _SHA,
+    lambda inner: st.lists(inner, max_size=3)
+    | st.dictionaries(st.sampled_from(["tails", "log", "after", "data", "chunks", "x"]), inner, max_size=5),
+    max_leaves=12,
+)
+
+
+@given(
+    tails=st.lists(
+        st.builds(
+            Tail,
+            log=st.text(max_size=8),
+            after=_HELD,
+            data=st.text(st.characters(codec="utf-8"), max_size=20).map(str.encode),
+            chunks=st.lists(_SHA.filter(lambda sha: sha in ("0" * 64, "f" * 64)), max_size=3).map(tuple),
+        ),
+        max_size=3,
+    ),
+    held=st.dictionaries(st.text(max_size=8), _HELD, max_size=3),
+)
+def test_an_exchange_crosses_the_wire_as_it_was(tails: list[Tail], held: dict[str, Held]) -> None:
+    parcel = Parcel(tuple(tails))
+    assert parcel_from_json(json.loads(json.dumps(parcel_to_json(parcel)))) == parcel
+    assert held_from_json(json.loads(json.dumps(held_to_json(held)))) == held
+    for refusal in (ExchangeError("a"), Diverged("b"), Unexplained("c")):
+        back = refusal_from_json(json.loads(json.dumps(refusal_to_json(refusal))))
+        assert (type(back), str(back)) == (type(refusal), str(refusal))
+
+
+@given(raw=_JSON | st.fixed_dictionaries({"tails": st.lists(_JSON, max_size=2)}))
+def test_what_is_no_exchange_is_refused_as_one(raw: Any) -> None:
+    """Whatever a stranger sends is read as an exchange or refused in its words, never anything else."""
+    for read, write in ((parcel_from_json, parcel_to_json), (held_from_json, held_to_json)):
+        try:
+            taken = cast(Any, read)(raw)
+        except ExchangeError:
+            continue
+        assert cast(Any, read)(cast(Any, write)(taken)) == taken
+    assert refusal_from_json(raw) is None
 
 
 def _claude_line(idx: int, secret: str) -> bytes:
@@ -527,8 +592,19 @@ _SPOKES = ("laptop", "bench")
 _OPEN = "claude_code/both"  # the one session that the server called work is meant to hold
 
 
+def _crossed(value: Any) -> Any:
+    """A value of an exchange as it is at the other end of a wire."""
+    match value:
+        case Parcel():
+            return parcel_from_json(json.loads(json.dumps(parcel_to_json(value))))
+        case dict():
+            return held_from_json(json.loads(json.dumps(held_to_json(value))))
+    return value
+
+
 class _Unreliable:
-    """A side that is cut off at the ``last`` call: before it does anything, or after, so that its answer is lost."""
+    """A side at the other end of a wire, which is cut off at the ``last`` call: before it does anything, or after, so
+    that its answer is lost."""
 
     def __init__(self, side: Store, last: int, *, answered: bool) -> None:
         self._side, self._left, self._answered = side, last, answered
@@ -542,7 +618,9 @@ class _Unreliable:
             self._left -= 1
             if self._left == 0 and not self._answered:
                 raise ConnectionError(name)
-            answer = call(*args)
+            answer = _crossed(call(*map(_crossed, args)))
+            if name == "parcels":
+                answer = map(_crossed, answer)
             if self._left == 0:
                 raise ConnectionError(name)
             return answer

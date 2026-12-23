@@ -22,6 +22,7 @@ from typing import Any
 from urllib.parse import parse_qsl
 
 import anyio
+import httpx
 import pytest
 from faceplate import Answer, BadInput, Caller, NotFound, Remainder, Unavailable, input_schema, to_json
 from faceplate import call as faceplate_call
@@ -55,6 +56,7 @@ from siftd.surface import mcp_server, render
 from siftd.surface.credentials import Issuer, current
 from siftd.surface.live import LiveDesk
 from siftd.surface.ops import CallContext, build_faces, translate_error
+from siftd.surface.remote import HttpSide, Remote, RemoteError
 
 FIXTURES = Path(__file__).parent / "fixtures"
 
@@ -971,6 +973,70 @@ def test_a_token_the_server_turned_down_is_renewed_once_by_whoever_comes_first(
     with ThreadPoolExecutor(4) as pool:
         got = list(pool.map(lambda _: current(settings, rejected="first")[0].access_token, range(4)))
     assert got == ["second"] * 4 and len(issuer.asked) == 1
+
+
+_HOME = '[sync.remotes.home]\npath = "https://home.example"\n'
+_WORK = '[sync.remotes.work]\npath = "https://work.example"\n'
+
+
+@pytest.mark.parametrize(
+    ("config", "said"),
+    [
+        ("", "no server is called 'home'"),
+        (_WORK, "there is work"),
+        ('[sync.remotes.home]\nhost = "box"\npath = "/data/siftd.db"\n', "no longer goes over SSH"),
+        ('[sync.remotes.home]\npath = "/data/siftd.db"\n', "the address of a siftd server"),
+        (_HOME + 'push = "everything"\n[sync.remotes.home.filters]\nworkspace = "x"\n', "has filters"),
+        (_HOME + 'push = "siftd"\n', "a list of project names"),
+        (_HOME + "push = []\n", "a list of project names"),
+        (_HOME + 'push = "everything"\n' + _WORK + '[auth]\ntoken = "t"\n', "[sync.remotes.work.auth]"),
+    ],
+)
+@pytest.mark.parametrize("command", ["push", "pull"])
+def test_a_server_that_is_not_set_up_whole_is_asked_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, command: str, config: str, said: str
+) -> None:
+    """Each says what to write, and no request goes out: least of all one server's token to another."""
+    monkeypatch.setattr(httpx.Client, "request", lambda *_args, **_kwargs: pytest.fail("a request went out"))
+    (tmp_path / "config.toml").write_text(config)
+    rc, out, err = _siftd("db", command, "home", "--config", str(tmp_path / "config.toml"))
+    assert (rc, out) == (1, "") and said in err
+
+
+@pytest.mark.parametrize(
+    ("config", "shown"),
+    [
+        (_HOME, "from-env"),
+        (_HOME + '[auth]\ntoken = "shared"\n', "from-env"),
+        (_HOME + '[sync.remotes.home.auth]\ntoken = "own"\n[auth]\ntoken = "shared"\n', "own"),
+        (_HOME + '[sync.remotes.home.auth]\ntoken = "env:HOME_TOKEN"\n', "from-home-env"),
+        (_HOME + '[sync.remotes.home.auth]\ntoken_command = "echo made"\n', "made"),
+        (_HOME + '[sync.remotes.home.auth]\ntoken = "file:/nowhere"\n', None),
+        (_HOME + '[sync.remotes.home.auth]\nissuer = "https://idp.example"\nclient_id = "siftd"\n', None),
+        (_HOME + "[sync.remotes.home.auth]\ntoken_command = 'exit 3'\n", None),
+    ],
+)
+def test_a_server_is_shown_its_own_token_and_no_other(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, config: str, shown: str | None
+) -> None:
+    monkeypatch.setenv("SIFTD_SERVE_TOKEN", "from-env")
+    monkeypatch.setenv("HOME_TOKEN", "from-home-env")
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    (tmp_path / "config.toml").write_text(config)
+    seen: list[str | None] = []
+
+    def server(request: httpx.Request) -> httpx.Response:
+        seen.append(request.headers.get("authorization"))
+        return httpx.Response(401, json={"detail": "who are you"})
+
+    remote = Remote.configured("home", tmp_path / "config.toml")
+    with HttpSide(remote, client=httpx.Client(transport=httpx.MockTransport(server))) as side:
+        with pytest.raises(RemoteError, match="wants a sign-in") as refused:
+            side.devices()
+    assert seen == [f"Bearer {shown}" if shown else None]
+    if "issuer" in config:
+        assert "run `siftd auth login home`" in str(refused.value)
+    assert not any(token in str(refused.value) for token in ("from-env", "own", "made"))
 
 
 def test_db_backup_is_read_in_place_and_refuses_folders_that_are_not_its_own(

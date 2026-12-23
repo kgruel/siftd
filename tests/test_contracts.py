@@ -13,7 +13,9 @@ import tempfile
 from collections.abc import Callable
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta, timezone
+from itertools import product
 from pathlib import Path, PurePosixPath
+from typing import Any
 from urllib.parse import unquote
 
 import pytest
@@ -68,6 +70,7 @@ from siftd.pricing import (
     uncached_input_tokens,
 )
 from siftd.surface.credentials import Credential
+from siftd.surface.sync import choose
 
 _HARNESS_ST = st.sampled_from(
     [
@@ -838,3 +841,45 @@ def test_a_client_that_runs_twice_in_a_sign_ins_life_renews_it_before_it_ends(
     due = [credential.due(at) for at in runs]
     assert due == sorted(due) and any(is_due and not credential.expired(at) for is_due, at in zip(due, runs))
     assert not credential.due(began) and credential.due(began + life)
+
+
+_SOURCES = st.sampled_from(["claude_code/a", "claude_code/b", "aider/path-c", "opencode/d"])
+_CAPTURED = st.builds(
+    lambda ref, device, source, project: {
+        "ref": f"session:x/{ref}",
+        "device": device,
+        "source": source,
+        "project": project,
+        "folder": f"/code/{project}" if project else None,
+        "remote": None,
+    },
+    st.integers(0, 9),
+    st.sampled_from(["laptop", "bench"]),
+    _SOURCES,
+    st.sampled_from(["api", "notes", None]),
+)
+
+
+@given(
+    rows=st.lists(_CAPTURED, max_size=8, unique_by=lambda row: row["ref"]),
+    names=st.sets(st.sampled_from(["api", "notes", "gone"]), min_size=1).map(sorted),
+    logs=st.sets(_SOURCES),
+)
+def test_a_log_is_sent_only_when_all_in_it_is_of_a_named_project(
+    rows: list[dict[str, Any]], names: list[str], logs: set[str]
+) -> None:
+    """The laptop's logs, by what its index says of them, or where it lists the bench's copy instead, of that copy."""
+    choice = choose(rows, names, device="laptop", logs=logs)
+    unknown = 0
+    for device, source in product(("laptop", "bench"), sorted({row["source"] for row in rows} | logs)):
+        projects = [row["project"] for row in rows if (row["device"], row["source"]) == (device, source)]
+        if not projects and device == "laptop" and source in logs and "path-" not in source:
+            projects = [row["project"] for row in rows if row["source"] == source]
+        assert ((device, source) in choice.chosen.logs) is (bool(projects) and set(projects) <= set(names))
+        unknown += device == "laptop" and source in logs and (not projects or None in projects)
+    assert choice.held_back == unknown  # what is not sent for want of knowing is never left behind in silence
+    assert choice.chosen.captured == {row["ref"]: (row["device"], row["source"]) for row in rows}
+    assert {p.name: p.sessions for p in choice.projects} == {
+        name: count for name in names if (count := sum(row["project"] == name for row in rows))
+    }
+    assert set(choice.unknown) == set(names) - {row["project"] for row in rows}
