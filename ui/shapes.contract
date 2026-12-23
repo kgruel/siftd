@@ -195,6 +195,9 @@ shape Row
   at: number
   id: string
   workspace: string
+  // Whose it is, where the archive is of more than one person, else ''; and as siftd has it.
+  who: string
+  owner: string
   // In a row under the session that sent it, the task that one gave it, which the row says first; else ''.
   task: string
   opening: string
@@ -617,6 +620,9 @@ shape Looked
 shape Cover
   id: string
   title: string
+  // Whose it is, as a row says it, and as siftd has it.
+  who: string
+  owner: string
   workspace: string
   path: string
   model: string

@@ -66,6 +66,8 @@ component LaneRow
     grip: action
     slip: action
     over: action
+  inject
+    shared: bool
   view
     link href=href display="flex" align-items="center" gap=12 width=w height=laneLine(wide) box-sizing="border-box" flex="none" color="ink.soft" text-decoration="none" min-width=0
       border-top="1px solid var(--line.soft)" focus=grip blur=slip hover=over aria-label=l.said testId=`live-${l.id}`
@@ -95,6 +97,9 @@ component LaneRow
                 text l.note font-size=13 line-height=1.3 color="ink.soft" min-width=0 white-space="nowrap" overflow="hidden" text-overflow="ellipsis" testId=`live-${l.id}-note`
         // The list's columns (RowLine, parts.contract), each under the same room, so the names over the list are true of
         // these rows too. What it costs so far its own page says.
+        // Whose it is siftd has not recorded while it runs: it is one of the machine siftd serves from.
+        if shared
+          view flex="0 0 5rem"
         text l.workspace class=Meta flex="0 0 7rem" color="ink.soft" white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
         if room >= 1
           row align-items="center" gap=5 flex="0 0 10.5rem" min-width=0

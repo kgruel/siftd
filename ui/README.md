@@ -76,6 +76,13 @@ tall, with every part on one floor line. Under it lie what runs now and the list
   archive; what folds is the kept of it, three or more (`×3/34`). A swarm's kept sub-agents stand in
   the order the list's head states, as the rows do; a batch's in the order they were launched.
 
+**Whose it is.** Where the archive is of more than one person, on a server that several push to, every
+row says whose it is: in a column of its own among many, first among the facts in a taller row, and in the
+head of the conversation. Two people may have the same session, and their rows would read the same. The
+name is what their sign-in gives siftd: an address goes without its domain, one that no person would write
+(a hash, a number) by its first six, two that would read the same whole, and a tip has it as siftd does. On
+a machine of one's own there is no such column.
+
 **Set aside.** siftd tags three kinds of noise as it reads the logs: a harness's own warm-ups
 (`siftd:warmup`), its guesses at the next prompt (`siftd:suggestion`) and a prompt no model
 answered (`siftd:unanswered`). They stay out of the list, the picture and the assay, and are
@@ -353,6 +360,7 @@ the **data module**; it has no page, no clock and no layout.
 | `app.ts` | Wiring only: the sources, the grants, and the surfaces handed to `lib/field`, `lib/atlas` and `lib/plates`. |
 | `lib/corpus.ts` | Holds every conversation and answers each sift from memory. The list is asked for as columns (`/api/v1/conversations?shape=columns&n=0`), and again when the page is come back to and every 20 s in view: siftd answers 304 while nothing was written. An answer is an *edition*: one is shown, whole; a newer one waits until the view takes it (`pourNews`, `takeEdition`). Every request goes through `send`, the one place a bearer is put on and a 401 is mended; a refusal is a `Refusal` (its `reason` is `signin` for a 401). |
 | `lib/columns.ts` | What a conversation is here (`Conversation`), read from a row (`toConversation`) or from the columns (`decodeColumns`); what it is called (`calledOf`); and how many projects some are of (`projectsAmong`). The encoder is the server's, `src/siftd/index/columns.py`; `tools/columns.ts` runs that file for the stand-ins and the tests, so there is one. |
+| `lib/people.ts` | What a person is called: `owner` is what their sign-in gives, which may be an address or a long string that says nothing. One place, so a better name has one place to come in. |
 | `lib/folders.ts` | What a folder goes by besides its project's name, for `in:` to find it: its own name, those between it and the project, its git remote (`folderOf`). Project and remote come with the list, one of each for a folder and whose it is: two people may have one path, and two projects there. |
 | `lib/auth.ts` | Sign-in as the data module sees it: the bearer for a same-origin `/api/v1/` path and nothing else (`bearerFor`), one refresh after a 401 (`mend`), and the `signin`, `enter` and `leave` sources. The flow is siftd's `/static/oidc.js`, loaded by `app.json`'s head; this reads only its page global, `siftdAuth`. |
 | `lib/erase.ts` | Who asks (`/api/v1/me`, once a page) and what they may do to a conversation (`may`); what erasing it would meet (`erasure`); and erasing it (`erase`): what went, or why nothing did. |

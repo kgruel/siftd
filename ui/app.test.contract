@@ -1818,6 +1818,7 @@ test "on a server that several people push to, who: keeps one person's, and the 
   expect tree has "legend"
   expect tree missing "legend-who"
   tap "legend-shut"
+  expect tree missing "who-01A"
   request POST "/__fixture" {"n": 0, "people": true}
   reload
   clock data
@@ -1840,6 +1841,20 @@ test "on a server that several people push to, who: keeps one person's, and the 
   tap "filter-1-look"
   clock data
   expect text "tray-held" == "3 conversations"
+  request POST "/__fixture" {"n": 0}
+
+test "a row says whose it is where the archive is of more than one person, and so does the conversation"
+  size 1440x900
+  request POST "/__fixture" {"n": 0, "people": true}
+  reload
+  clock data
+  clock settle
+  expect text "who-01A" == "ada"
+  expect text "who-01C" == "bob"
+  expect tree missing "who-01E"
+  tap "row-01C"
+  clock data
+  expect text "reader-who" == "bob"
   request POST "/__fixture" {"n": 0}
 
 test "conversations a machine launched alike are one row, which opens in place as a swarm does"

@@ -2,6 +2,7 @@ import type { Result, Sources } from '../app.contract.d.ts';
 import { dropConversations, findConversation, getJson, postJson, Refusal, type Conversation } from './corpus';
 import { dropReader } from './reader';
 import { barredBy } from './auth';
+import { personSaid } from './people';
 import { plural } from './format';
 import { harnessMark } from './marks';
 
@@ -23,7 +24,7 @@ const ERASE_WAIT = 180_000;
 
 /** Who else keeps it, by name: a server's own archive is nobody's (null). Past four, the first three and how many more. */
 export function namesOf(kept: readonly unknown[]): string {
-  const names = kept.map((who) => (typeof who === 'string' && who !== '' ? who : 'this siftd itself')), n = names.length;
+  const names = kept.map((who) => (typeof who === 'string' && who !== '' ? personSaid(who) : 'this siftd itself')), n = names.length;
   if (n < 2) return names[0] ?? '';
   return n <= 4 ? `${names.slice(0, -1).join(', ')} and ${names[n - 1]}` : `${names.slice(0, 3).join(', ')} and ${n - 3} others`;
 }
@@ -44,7 +45,7 @@ export function makeErase(deps: Deps): Pick<Sources, 'may' | 'erasure' | 'erase'
 
   /** What whoever asks may do to a conversation. One that only runs is not in the archive yet. */
   const standing = async (id: string): Promise<Result<'may'>> => {
-    const c = await deps.findConversation(id), who = await whoAsks(), owner = c?.owner ?? '', whose = who.name !== null && owner !== who.name ? owner : '';
+    const c = await deps.findConversation(id), who = await whoAsks(), owner = c?.owner ?? '', whose = who.name !== null && owner !== who.name ? personSaid(owner) : '';
     return {
       id, tag: who.tag, signed: who.name !== null,
       erase: c !== undefined && (who.erase === 'any' || (who.erase === 'own' && owner !== '' && owner === who.name)),

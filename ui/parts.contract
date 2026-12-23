@@ -366,6 +366,8 @@ component RowLine
     room: number
     over: action
     aim: action
+  inject
+    shared: bool
   slot
   view
     row align-items="stretch" role="listitem" aria-level=(r.child ? 2 : 1) data-at=`${r.at}` testId=`line-${r.id}` position="relative"
@@ -377,10 +379,10 @@ component RowLine
         view flex="none" width=22 margin="0 0 0 0" aria-hidden=true
           view width=1 height="100%" margin="0 0 0 8px" background-color="ink.faint"
       link id=`row-${i}` href=href display="flex" gap=12 color=(current or selected ? "ink.soft" : "ink.mute") text-decoration="none" hover=over focus=aim flex="1 1 0px" min-width=0 testId=`row-${r.id}`
-        aria-label=`${r.child and not r.run ? "Sub-agent. " : ""}${rowCalled(r)}. ${r.viaName}, ${r.workspace}, ${r.when}${r.failed == 0 ? "" : `. ${plural(r.failed, "failed call", "failed calls")}`}${r.own == "" ? "" : `. ${r.own}`}${r.why == "" or r.why == "–" ? "" : `. ${r.why.replaceAll(", ◆", ", its nearest sub-agent, ").replaceAll(", ×", ", the nearest of the batch, ")}`}${r.said == "" ? "" : `. ${r.said}`}`
+        aria-label=`${r.child and not r.run ? "Sub-agent. " : ""}${rowCalled(r)}. ${r.who == "" ? "" : `${r.who}, `}${r.viaName}, ${r.workspace}, ${r.when}${r.failed == 0 ? "" : `. ${plural(r.failed, "failed call", "failed calls")}`}${r.own == "" ? "" : `. ${r.own}`}${r.why == "" or r.why == "–" ? "" : `. ${r.why.replaceAll(", ◆", ", its nearest sub-agent, ").replaceAll(", ×", ", the nearest of the batch, ")}`}${r.said == "" ? "" : `. ${r.said}`}`
         align-items=(level == "rows" or level == "rail" ? "center" : "flex-start")
         padding=(level == "rail" ? "7px 12px 7px 0" : level == "rows" ? "8px 0" : level == "tall" ? "14px 0" : "22px 0")
-        aria-current=(current ? "true" : "false") title=(level == "rail" and r.ghost != "" ? r.said : "")
+        aria-current=(current ? "true" : "false") title=(level != "rail" ? "" : r.ghost != "" ? r.said : r.who)
         // The row says it is under the pointer (`hot`), its fold and all; a ground of the link's own would be a second one, from the fold on.
         :hover
           background-color="transparent"
@@ -422,6 +424,9 @@ component RowLine
                 text tag class=Tag flex="none" padding="1px 4px" border="1px solid var(--ink.faint)" border-radius=2 max-width="12rem" white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
           if level == "tall" or level == "slabs" or (level == "rows" and not wide)
             row align-items="center" gap=10 min-width=0 flex-wrap="wrap"
+              // A sub-agent is whose the conversation that sent it is, and says so nowhere but in its column.
+              if r.who != "" and (not r.child or r.run)
+                text r.who class=Meta flex="none" max-width="12rem" color="ink" white-space="nowrap" overflow="hidden" text-overflow="ellipsis" title=(r.owner == r.who ? "" : r.owner) testId=`who-${r.id}`
               text r.workspace class=Meta flex="none" color="ink.soft"
               if r.agent != "" and wide
                 text r.agent class=Meta flex="none" color="ink.soft" testId=`agent-${r.id}`
@@ -447,6 +452,8 @@ component RowLine
               text r.hit color="kept.ink" font-weight=600
               text r.after
         if wide and level == "rows" and room >= 0
+          if shared
+            text r.who class=Meta flex="0 0 5rem" color="ink" white-space="nowrap" overflow="hidden" text-overflow="ellipsis" title=(r.owner == r.who and monoW(r.who, 10) <= 80 ? "" : r.owner) testId=`who-${r.id}`
           text r.workspace class=Meta flex="0 0 7rem" color="ink.soft" white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
           if room >= 1
             row align-items="center" gap=5 flex="0 0 10.5rem" min-width=0 color="currentColor"
@@ -491,6 +498,7 @@ component ListHead
   inject
     still: bool
     stale: bool
+    shared: bool
   // What it leaves out: the caller's key.
   slot
   view
@@ -515,6 +523,8 @@ component ListHead
           children
         if wide
           if columns and room >= 0
+            if shared
+              text "who" class=Meta flex="0 0 5rem" title="Whose it is, by the name their sign-in gives" aria-hidden=true
             text "project" class=Meta flex="0 0 7rem" aria-hidden=true
             if room >= 1
               text "model" class=Meta flex="0 0 10.5rem" aria-hidden=true

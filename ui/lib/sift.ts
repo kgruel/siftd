@@ -1,4 +1,5 @@
 import type { Result, Sources } from '../app.contract.d.ts';
+import { personSaid } from './people';
 import { SET_ASIDE, agentParents, answerStack, conversationNow, corpusNow, pourNews, setAside, siftedNow, splitStack, oreOf, takeEdition, tokensOf, unsifted, type Conversation } from './corpus';
 import { alikeIn, projectsAmong, type Alike } from './columns';
 import { folderOf } from './folders';
@@ -319,7 +320,7 @@ const keysOf = (counts: Record<string, number>) => Object.keys(counts);
 const FACETS: readonly Facet[] = [
   { prefix: 'ws', reads: ['workspace'], valuesOf: (c) => [c.name], alsoOf: (c) => folderOf(c).names.filter((name) => !name.includes('|')).map((name) => `${name.toLowerCase()}/`), nameOf: (v) => v, markOf: () => '' },
   // A folder's place in the columns is one person's.
-  { prefix: 'who', reads: ['workspace'], valuesOf: (c) => (c.owner === '' ? [] : [c.owner]), nameOf: (v) => v, markOf: () => '' },
+  { prefix: 'who', reads: ['workspace'], valuesOf: (c) => (c.owner === '' ? [] : [c.owner]), nameOf: personSaid, markOf: () => '' },
   { prefix: 'via', reads: ['harness'], valuesOf: (c) => [c.harness], nameOf: harnessName, markOf: harnessKey },
   { prefix: 'by', reads: ['model'], valuesOf: (c) => [c.vendor], nameOf: (v) => vendorMark(v).name, markOf: (v) => v },
   { prefix: 'model', reads: ['model'], valuesOf: (c) => [c.model], nameOf: (v) => v, markOf: () => '' },
