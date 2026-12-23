@@ -119,7 +119,7 @@ group('a bay\'s readout', () => {
     expect((await sieve({ stack: '-in:ws1' })).meshes[0]!.readout).toBe('$3.75'); // 1, 8, 15, 22 and 29 are ws1's: three at $0.25 and two at $1.50.
   });
 
-  test('keeps inside its bay, under the nameplate, and no grain of the catch crosses it, however wide it is', async () => {
+  test('keeps inside its bay, under the nameplate, and no grain of the catch crosses it, however wide it is, nor the keys over it', async () => {
     let read = 0;
     for (const cost of [(i: number) => 400 / (i + 1), (i: number) => 9000 * noise(i), (i: number) => (i % 3 ? null : 0.4 * noise(i))]) {
       seed(900, cost);
@@ -130,6 +130,9 @@ group('a bay\'s readout', () => {
           expect([...says, box.x1 <= bay.x1 + 1, box.y0 >= BAY_TOP + 2 + (m.plate.includes('\n') ? PLATE_LINE : 0), box.y1 <= bay.floor]).toEqual([...says, true, true, true]);
           // Its letters and marks are 10 px in a line of 14; by WHEN a jewel at the wire may come 1 px over their foot.
           expect([...says, all(t).filter((i) => t.bay[i] === m.n - 1 && !isMerged(t, i) && meet(boxOf(t, i), { ...box, y1: box.y1 - 3 }))]).toEqual([...says, []]);
+          // The two keys under the nameplate: 24 px each and 5 between, the last with its offset, the pile's room under them.
+          const keys = { x0: bay.x0 - 1, x1: bay.x0 + 55, y0: bay.top - 30, y1: bay.top - 4 };
+          expect([...says, 'keys', all(t).filter((i) => t.bay[i] === m.n - 1 && !isMerged(t, i) && meet(boxOf(t, i), keys))]).toEqual([...says, 'keys', []]);
           read++;
         });
       }

@@ -323,6 +323,37 @@ test "the turn on screen is the one you are at: a scroll says it when it rests, 
   expect state turnAt == 12
   request POST "/__long" {"on": false}
 
+test "End goes to the end of a conversation, whatever of it is laid, and Home to its start"
+  at "/c/01A"
+  request POST "/__long" {"on": true}
+  reload
+  clock data
+  clock settle
+  expect tree missing "turn-29"
+  type "reader-scroll" key "End"
+  clock data
+  clock settle
+  expect state turnAt == 29
+  expect tree has "turn-29"
+  expect tree missing "turn-0"
+  clock +500
+  expect state placeWord == "30"
+  type "reader-scroll" key "Home"
+  clock data
+  clock settle
+  expect state turnAt == 0
+  expect tree has "turn-0"
+  expect tree missing "turn-29"
+  // From the end too, j and k go from where it is.
+  type "reader-scroll" key "End"
+  clock data
+  clock settle
+  type "reader-scroll" key "k"
+  clock data
+  clock settle
+  expect state turnAt == 28
+  request POST "/__long" {"on": false}
+
 test "a search still opens at its match, and once you have gone from it a reload brings you back to where you were"
   // Low enough that the three turns do not all fit: what fits is not scrolled, and stays at its match.
   size 1440x640
@@ -1807,6 +1838,7 @@ test "what siftd tagged as noise is set aside: counted, out of the list, and one
   clock settle
   expect text "kept" == "2"
   expect text "aside-more-count" == "+3"
+  expect tree missing "list-stale"
   tap "aside-more"
   clock data
   clock settle
@@ -2257,9 +2289,15 @@ test "a search not settled yet does not say that all that is set aside matches i
   clock data
   clock settle
   type "field" "sqlite"
+  clock +200
+  expect tree has "ordered"
   clock +400
   expect text "slot-waits" == "searching"
   expect tree missing "aside-more"
+  // The rows are the last answer's, and say so.
+  expect tree has "row-01A"
+  expect text "list-stale" == "searching: these are the rows from before"
+  expect tree missing "ordered"
   request POST "/__fault" {"search": ""}
   clock data
   clock settle

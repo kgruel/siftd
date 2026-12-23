@@ -256,7 +256,7 @@ export const moreWidth = (n: number) => sansWidth(`+${n}`, STRIP.name);
 /**
  * How many of each line's shares fit whole on a strip `width` px wide, and the `+N` for the
  * rest (`names` is how many each facet has). The lines take turns, so each keeps its largest;
- * the bars keep their 168 px unless two bars and two `+N` alone do not fit.
+ * the bars keep their 168 px unless a name of each does not fit beside them: a bar with no name says nothing.
  */
 export function fitShares(via: readonly Share[], by: readonly Share[], width: number, names: { via: number; by: number }): StripFit {
   const named = (shares: readonly Share[], k: number) => shares.slice(0, k).filter((s) => s.token !== '').length;
@@ -270,8 +270,8 @@ export function fitShares(via: readonly Share[], by: readonly Share[], width: nu
   };
   const total = (kv: number, kb: number, bar: number) => line(via, kv, names.via, bar) + STRIP.lineGap + line(by, kb, names.by, bar);
   let bar: number = STRIP.bar;
-  const bare = total(0, 0, bar);
-  if (bare > width) bar = Math.max(STRIP.barMin, Math.floor(bar - (bare - width) / 2));
+  const least = total(Math.min(1, via.length), Math.min(1, by.length), bar);
+  if (least > width) bar = Math.max(STRIP.barMin, Math.floor(bar - (least - width) / 2));
   let kv = 0, kb = 0, doneV = via.length === 0, doneB = by.length === 0;
   while (!doneV || !doneB) {
     if (!doneV && (doneB || kv <= kb)) {

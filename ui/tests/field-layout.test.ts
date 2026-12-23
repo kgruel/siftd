@@ -318,7 +318,7 @@ group('by where, via and lab', () => {
       const last = table.bins.filter((b) => b.token !== '+new').at(-1)!, fresh = table.bins.find((b) => b.token === '+new')!;
       expect(fresh.x).toBeGreaterThanOrEqual(last.x + last.w + 18 - 1e-3);
       expect(fresh.x + fresh.w).toBeLessThanOrEqual(width - PAD + 1e-3);
-      expect([fresh.label, fresh.total, t.freshX]).toEqual(['new', 60, fresh.x]);
+      expect([fresh.label, fresh.total, t.freshX]).toEqual(['+new', 60, fresh.x]);
       const none = holding(world(n, { ws: (i) => `ws${i % 16}` }), [60], { arrange: 'ws', width });
       expect([none.t.freshW, none.table.bins.some((b) => b.token === '+new')]).toEqual([0, false]);
     }

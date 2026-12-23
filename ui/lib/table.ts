@@ -379,9 +379,43 @@ const MARK_W = 15;
 
 const roomFor = (w: number, mark: string, pitch: number) => Math.floor((w + pitch - LABEL_GAP - (mark === '' ? 0 : MARK_W)) / LABEL_CHAR);
 
+/** Where a name parts from those that begin as it does, at a separator; 0 for one that shares its first word with none. */
+function partsAt(name: string, others: readonly string[]): number {
+  let from = 0;
+  for (const other of others) {
+    if (other === name) continue;
+    let d = 0;
+    while (d < name.length && name[d] === other[d]) d++;
+    if (d === name.length) continue;
+    while (d > 0 && !/[\s\-_./:]/.test(name[d]!) && !/[\s\-_./:]/.test(name[d - 1]!)) d--;
+    if (d > 0 && /[\s\-_./:]/.test(name[d]!)) d++;
+    from = Math.max(from, d);
+  }
+  return from;
+}
+
+/**
+ * Names side by side, each cut to its room, no two alike where any cut tells them apart. With room for both ends a name
+ * is cut in the middle, as a plate cuts one; with less, one that begins as another does is said from where they part
+ * (`siftd-docs` and `siftd-wt`: `…docs`, `…wt`), and any other by how it begins.
+ */
+export function cutApart(names: readonly string[], rooms: readonly number[]): string[] {
+  const taken = new Set(names.filter((name, i) => name.length <= rooms[i]!));
+  return names.map((name, i) => {
+    const room = rooms[i]!, from = partsAt(name, names), rest = name.slice(from), half = (room - 1) >> 1;
+    if (name.length <= room) return name;
+    if (room < 4) return '';
+    const end = `${name.slice(0, room - 1)}…`, middle = `${name.slice(0, room - 1 - half)}…${name.slice(-half)}`;
+    const parted = from === 0 ? end : rest.length < room || room < 7 ? `…${rest.slice(0, room - 1)}` : `…${rest.slice(0, room - 2)}…`;
+    const said = [...(room >= 12 ? [middle] : []), parted, middle, end].find((text) => !taken.has(text)) ?? end;
+    taken.add(said);
+    return said;
+  });
+}
+
 /**
  * Which strata are named, so no name runs into the next. A facet's name is cut
- * to the room its stratum has. Dates keep their text and give way to each
+ * to the room its stratum has (`cutApart`). Dates keep their text and give way to each
  * other: the ones that say a month go first, then every other one by its
  * number; within each, the stratum that keeps the most goes first, then the
  * one with the most in it, then the later. So a stratum that keeps anything
@@ -391,11 +425,7 @@ export function fitLabels(
   bins: readonly { x: number; w: number; label: string; mark: string; kept: number; total: number }[], arrange: Arrange, pitch: number,
 ): string[] {
   if (arrange !== 'when' && arrange !== 'plate') {
-    return bins.map((b) => {
-      const room = roomFor(b.w, b.mark, pitch);
-      if (b.label.length <= room) return b.label;
-      return room >= 4 ? `${b.label.slice(0, room - 1)}…` : '';
-    });
+    return cutApart(bins.map((b) => b.label), bins.map((b) => roomFor(b.w, b.mark, pitch)));
   }
   const out = bins.map(() => '');
   const taken: [number, number][] = [];
@@ -452,10 +482,10 @@ function chooseFacet(groupings: readonly Grouping[], fieldW: number, band: numbe
 
 /**
  * The new-strata zone at a pitch: its gap from the last compartment (A10) and its own width, room
- * for its label `new` and two columns of the pile a lifted mesh would start there (R2).
+ * for its label `+new` and two columns of the pile a lifted mesh would start there (R2).
  */
 export const freshGap = (pitch: number) => Math.max(3 * pitch, FRESH_GAP);
-export const freshWidth = (pitch: number) => Math.ceil(Math.max(2 * pitch, 3 * LABEL_CHAR + LABEL_GAP) / pitch) * pitch;
+export const freshWidth = (pitch: number) => Math.ceil(Math.max(2 * pitch, 4 * LABEL_CHAR + LABEL_GAP) / pitch) * pitch;
 
 
 interface Heap {
@@ -846,7 +876,7 @@ export function layoutTable(input: TableInput): Table {
     }
     let fresh = 0;
     for (let i = 0; i < N; i++) if (isHeld(i) && t.facet[i] === -1) fresh++;
-    if (fresh > 0 && !reading) bins.push({ token: FRESH_TOKEN, x: t.freshX, w: t.freshW, label: 'new', mark: '', kept: 0, total: fresh, title: `${group(fresh)} held back would start a column here` });
+    if (fresh > 0 && !reading) bins.push({ token: FRESH_TOKEN, x: t.freshX, w: t.freshW, label: '+new', mark: '', kept: 0, total: fresh, title: `Not a ${arrange === 'ws' ? 'project' : arrange === 'via' ? 'harness' : 'lab'}: ${group(fresh)} held back, which would stand in columns of their own` });
   }
   const fitted = fitLabels(bins, arrange, Math.max(1, pitch));
   bins.forEach((b, i) => { b.label = clipLabel(b.x, fitted[i]!, fieldX, fieldX1); });
@@ -1595,6 +1625,8 @@ function mound(t: Targets, f: Facts, list: readonly number[], a: BayArea, g: Bay
   return { body, sky, jewels: isJewel.size };
 }
 
+/** The two keys under a bay's nameplate end here, their offset too, from the bay's first dot; its pile starts under them (BAY_TOP). */
+const KEYS_W = 56;
 const plateRead = (a: BayArea) => ({ y: a.y0 + 2, x1: a.readW !== undefined ? Math.min(a.x1, a.x0 + 2 + a.readW + 2) : a.x0 + Math.min(a.x1 - a.x0, 78) });
 
 function seatAtHeights(
@@ -1602,7 +1634,10 @@ function seatAtHeights(
   reach: (y: number) => number, rMin: number, sink: number, slide = 0,
 ): void {
   const box = plateRead(a), floor = a.y1 + 1;
-  const under = (y: number, r: number) => y + r > box.y - 1 && y - r < box.y + READ_H + 1;
+  /** How far left a dot at `y` may reach: not over the readout, nor over the keys above it. */
+  const edge = (y: number, r: number) =>
+    (y + r > box.y - 1 && y - r < box.y + READ_H + 1 ? Math.max(box.x1, a.x0 + KEYS_W) : y - r < a.y0 ? Math.min(a.x1, a.x0 + KEYS_W) : a.x0);
+  const under = (y: number, r: number) => edge(y, r) > a.x0;
   const seatAt = (y: number, r: number) => Math.min(a.x1 - r, a.x1 - reach(y) - r + sink * r);
   /** The free seat within `slide` of height y that is least off it and off the outline, no lower than `foot`. */
   const slid = (placed: readonly Placed[], y: number, r: number, foot = Infinity): Placed | null => {
@@ -1611,7 +1646,7 @@ function seatAtHeights(
       const yy = y + d, s = seatAt(yy, r);
       let xx = s;
       while (xx - r >= a.x0 && !clear(placed, xx, yy, r, 1)) xx -= 0.5;
-      if (xx - r < a.x0 || (under(yy, r) && xx - r < box.x1)) continue;
+      if (xx - r < edge(yy, r)) continue;
       const cost = Math.abs(d) + (s - xx);
       if (cost < bestCost) { bestCost = cost; best = { x: xx, y: yy, r }; }
     }
@@ -1625,10 +1660,10 @@ function seatAtHeights(
       let y = ys.get(i)!;
       if (slide > 0 && !clear(placed, seatAt(y, r), y, r, 1)) y = slid(placed, y, r)?.y ?? y;
       const seatOf = (yy: number) => {
-        const u = under(yy, r);
+        const left = edge(yy, r);
         let x = seatAt(yy, r);
-        while (x - r >= a.x0 && (!clear(placed, x, yy, r, 1) || (u && x - r < box.x1))) x -= 0.5;
-        return x - r >= a.x0 ? x : NaN;
+        while (x - r >= left && !clear(placed, x, yy, r, 1)) x -= 0.5;
+        return x - r >= left ? x : NaN;
       };
       let x = seatOf(y);
       const least = k * Math.max(...r0.values()) <= rMin + 1e-6;
@@ -1643,11 +1678,14 @@ function seatAtHeights(
         fits = false;
         if (!least) break;
         const freeAt = (yy: number, edge: number) => { for (let X = seatAt(yy, r); X - r >= edge; X -= 0.5) if (clear(placed, X, yy, r, 0)) return X; return NaN; };
+        // Beside the keys there may be no room at all: then the nearest height with some, so that none lies on a key.
+        for (let d = 0.5; y - r < a.y0 && d <= 3 * READ_H && Number.isNaN(x); d += 0.5) for (const yy of [y - d, y + d]) if (Number.isNaN(x) && yy + r <= a.y1) { x = seatOf(yy); if (!Number.isNaN(x)) y = yy; }
+        if (!Number.isNaN(x)) { placed.push({ x, y, r }); continue; }
         const off = under(y, r) && below <= lowest ? freeAt(below, a.x0) : NaN;
         if (!Number.isNaN(off)) { y = below; x = off; } else {
           const seat = seatAt(y, r);
           x = Math.max(a.x0 + r, seat);
-          const X = under(y, r) ? freeAt(y, Math.max(a.x0, box.x1)) : NaN, Y = Number.isNaN(X) ? freeAt(y, a.x0) : X;
+          const X = under(y, r) ? freeAt(y, edge(y, r)) : NaN, Y = Number.isNaN(X) ? freeAt(y, a.x0) : X;
           if (!Number.isNaN(Y)) x = Y;
         }
       }

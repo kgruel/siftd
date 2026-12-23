@@ -228,6 +228,7 @@ component App
   // The match you stepped to (a match's key): "" where the sift opened it, "-" at none.
   state matchSet = ""
   state seeks = 0
+  state staleSaid = false
   // Where a key goes that goes further than what is laid (`goTo`); '' for none.
   state goal = ""
   state callSet = ""
@@ -452,8 +453,21 @@ component App
   // What the page waits for, said where the count will stand; and whether there is nothing to show meanwhile.
   derive waits = not sieve.ready and account.signing ? "signing in" : sieve.waits
   derive bare = sieve.waits != "" and sieve.kept == 0
+  // While the server is asked for a filter's part, the rows and their count are the last answer's: past a moment they say
+  // so and go quiet, from the first letter that waits to the answer, and nothing moves.
+  derive asking = sieve.waits == "searching" and sieve.kept > 0
+  derive stale = asking and staleSaid
+  task staleSays when asking and not staleSaid
+    after(250, sayStale)
+  action sayStale
+    staleSaid = true
+  task staleOver when staleSaid and not asking
+    after(1, unsayStale)
+  action unsayStale
+    staleSaid = false
   provide
     still
+    stale
 
   // An answer that says what the last one said changes nothing, so this tick redraws nothing. A page out of sight
   // has only its title to keep true, and asks a seventh as often.
@@ -1798,7 +1812,7 @@ component App
                                 Mark(name=b.mark, size=11)
                               text b.label class=Meta white-space="nowrap" color=(b.kept > 0 ? "ink.soft" : "ink.mute")
                           else
-                            row position="absolute" top=4 left=0 translate=`${b.x}px 0px` align-items="center" gap=4 color="ink.mute" title=b.title
+                            row position="absolute" top=4 left=0 translate=`${b.x}px 0px` align-items="center" gap=4 color="ink.mute" title=b.title pointer-events="auto"
                               text b.label class=Meta white-space="nowrap" color="ink.mute"
 
                   view position="absolute" top=geo.listY left=geo.pad right=geo.pad height=laneH testId="lane-room"
@@ -2277,12 +2291,15 @@ component PanTally
     room: number
     reading: bool
     tid: string
+  inject
+    still: bool
+    stale: bool
   view
     row height=(wide ? 40 : "auto") box-sizing="border-box" align-items=(wide ? "center" : "flex-start") padding=(wide ? "0" : "12px 0 6px") flex="none" width="100%" min-width=0 pointer-events="auto" testId=tid
       view display="flex" align-items="baseline" gap=14 flex=(wide ? "0 1 auto" : "1 0 100%") min-width=0 overflow="hidden"
         if wide and room > -3
           text "in the pan" class=Stamp color="ink.soft" white-space="nowrap" flex="none" testId="listing"
-        row align-items="baseline" column-gap=14 row-gap=2 class=Fact white-space="nowrap" overflow="hidden" flex-wrap=(wide ? "nowrap" : "wrap") min-height=(wide ? 0 : 35)
+        row opacity=(stale ? 0.45 : 1) transition=(still ? "none" : "opacity 160ms ease-out") align-items="baseline" column-gap=14 row-gap=2 class=Fact white-space="nowrap" overflow="hidden" flex-wrap=(wide ? "nowrap" : "wrap") min-height=(wide ? 0 : 35)
           if waits != "" and sieve.kept == 0
             Waits(word=waits, tid="pouring")
           else

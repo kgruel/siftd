@@ -490,6 +490,7 @@ component ListHead
     newest: action
   inject
     still: bool
+    stale: bool
   // What it leaves out: the caller's key.
   slot
   view
@@ -504,9 +505,13 @@ component ListHead
             row gap=4 align-items="center" flex="none" padding="0 2px 2px 0" role="group" aria-label="Order the list" testId="order"
               KeySwitch(label="best", said="Order the list by the best match", tip="The best match first", tid="order-best", on=(order == "best"), still=still, press=best)
               KeySwitch(label="newest", said="Order the list by date", tip="The last one begun first", tid="order-newest", on=(order == "newest"), still=still, press=newest)
-            text "first" class=Meta flex="none" aria-hidden=true
-          else
+            if not stale
+              text "first" class=Meta flex="none" aria-hidden=true
+          else if not stale
             text "newest first" class=Meta flex="none" white-space="nowrap" testId="ordered"
+          // Until the answer is here the rows are not it (`stale`, app.contract).
+          if stale
+            text "searching: these are the rows from before" class=Meta color="ink" min-width=0 white-space="nowrap" overflow="hidden" text-overflow="ellipsis" role="status" testId="list-stale"
           children
         if wide
           if columns and room >= 0
@@ -557,9 +562,12 @@ component RowList
     over: action
     aim: action
     fold: action
+  inject
+    still: bool
+    stale: bool
   view
     view height=near.above aria-hidden=true testId="list-above"
-    column role="list" hatch="places" data-rows=`${count}` data-laid=near.laid data-hand=`${sel}`
+    column role="list" opacity=(stale ? 0.45 : 1) transition=(still ? "none" : "opacity 160ms ease-out") hatch="places" data-rows=`${count}` data-laid=near.laid data-hand=`${sel}`
       for r in near.rows key=r.id
         RowLine(r=r, i=r.at, level=level, selected=(sel == r.at), hot=(hot == r.id or lit == r.id), current=(open == r.id), href=(path("conv", r.id) + query), wide=wide, room=room, over=over(r.id, ""), aim=aim(r.at))
           if gutter

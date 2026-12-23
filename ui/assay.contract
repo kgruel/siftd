@@ -272,7 +272,7 @@ component AssayBody
               row column-gap=6 align-items="baseline" font-size=15 line-height="22px" color="ink" testId="failed-line"
                 button press=pick("has:error") class=Press flex="none" font-weight=600 text-decoration="underline" aria-label=`${assay.failed} failed calls. Filter by the conversations that have one.` testId="failed-total"
                   text `${assay.failed} failed`
-                text `of ${assay.calls} tool calls. The usual rate, dashed below, is ${assay.failRate}.`
+                text `of ${assay.calls} tool calls. The usual rate, dashed below, is ${assay.failRate}.${assay.tools.filter(t => t.past).length > 0 ? " A broken bar is longer than its room." : ""}`
             if assay.calls != "0"
               row column-gap=44 row-gap=26 flex-wrap="wrap" align-items="flex-start"
                 column gap=0 flex="3 1 30rem" min-width=0 testId="tools"
@@ -488,7 +488,10 @@ component ToolLine
         text t.rate flex="0 0 3rem" text-align="right" color=(t.loud ? "ink" : "ink.soft") font-weight=(t.loud ? 600 : 400)
         row flex=(thin ? "1 1 2rem" : "1 1 4rem") min-width=0 height=28 align-items="center" gap=12 position="relative"
           view height=8 width=(wide ? "9rem" : "100%") flex=(wide ? "none" : "1 1 0px") aria-hidden=true
-            view height=8 width=`${t.share * 100}%` min-width=(t.share > 0 ? 2 : 0) background-image="repeating-linear-gradient(45deg, ink 0 1px, transparent 1px 3px), repeating-linear-gradient(-45deg, ink 0 1px, transparent 1px 3px)"
+            row height=8 gap=3 width=`${t.share * 100}%` min-width=(t.share > 0 ? 2 : 0)
+              view height=8 flex="1 1 0px" background-image="repeating-linear-gradient(45deg, ink 0 1px, transparent 1px 3px), repeating-linear-gradient(-45deg, ink 0 1px, transparent 1px 3px)"
+              if t.past
+                view height=8 width=9 flex="none" background-image="repeating-linear-gradient(45deg, ink 0 1px, transparent 1px 3px), repeating-linear-gradient(-45deg, ink 0 1px, transparent 1px 3px)" testId=`past-${t.name}`
           view position="absolute" top=0 bottom=0 left=(wide ? `calc(9rem * ${usual})` : `${usual * 100}%`) width=1 background-image="repeating-linear-gradient(0deg, ink.mute 0 3px, transparent 3px 6px)" aria-hidden=true
           if wide and t.loud
             Loud(t=t, pick=pick)

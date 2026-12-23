@@ -9,7 +9,7 @@ import { itemsOf } from './transcript';
 type SwarmView = Result<'swarm'>;
 type Sidetrack = SwarmView['sidetracks'][number];
 
-const NONE: SwarmView = { status: 'none', rootId: '', rootTitle: '', rootTurns: 0, open: false, spawned: 0, tokens: '', cost: '', unpriced: 0, failed: 0, sent: [], comb: '', selfLeg: '', sidetracks: [] };
+const NONE: SwarmView = { status: 'none', rootId: '', rootTitle: '', rootTurns: 0, open: false, spawned: 0, tokens: '', cost: '', unpriced: 0, failed: 0, sent: [], tall: 0, comb: '', selfLeg: '', sidetracks: [] };
 
 /** The calls that send an agent out: the canonical spawn, and the harnesses' own names for it where they are not
  *  mapped to it (Codex's `spawn_agent`, Antigravity's `invoke_subagent`). Never a poll, a kill or a message to one
@@ -30,37 +30,40 @@ export function depthOf(starts: number[], at: number): number {
   return t;
 }
 
-/** The drafted bore, drawn down as everywhere on this instrument: a `BORE` px square, the hole down its left (from
- *  `HOLE_TOP` to `BORE - HOLE_TOP`, at `HOLE_X`), and each depth the swarm left it a comb running right: one 8 px leg
- *  a sidetrack, 3 px apart, the count stamped once at its end. */
-export const BORE = 168, HOLE_X = 30.5, HOLE_TOP = 10, LEG = 8, PITCH = 3;
+/** The drafted bore, drawn down as everywhere on this instrument: the hole down its left (from `HOLE_TOP` to as much
+ *  short of its foot, at `HOLE_X`), and for each depth the swarm left it at a comb running right: one 8 px leg a
+ *  sidetrack, 3 px apart, the count stamped once at its end. It is `BORE` px wide, and as tall unless the combs need more. */
+export const BORE = 168, HOLE_X = 30.5, HOLE_TOP = 10, LEG = 8, PITCH = 3, SPINE = 6;
+/** The least from one comb to the next: its legs and a stamp's height keep clear of the next one's spine and stamp. */
+export const COMB_GAP = 13;
 /** The most legs a comb draws (its count is stamped whole). */
-export const LEGS_MAX = Math.floor((BORE - HOLE_X - 6 - 26) / PITCH);
+export const LEGS_MAX = Math.floor((BORE - HOLE_X - SPINE - 26) / PITCH);
 
 /** A turn's depth down the hole, on a pixel's middle (a sidetrack sent before the first turn leaves at its top). */
-export function holeY(turn: number, turns: number): number {
-  return Math.round(HOLE_TOP + ((Math.max(0, turn) + 0.5) / Math.max(1, turns)) * (BORE - 2 * HOLE_TOP)) + 0.5;
+export function holeY(turn: number, turns: number, tall = BORE): number {
+  return Math.round(HOLE_TOP + ((Math.max(0, turn) + 0.5) / Math.max(1, turns)) * (tall - 2 * HOLE_TOP)) + 0.5;
 }
 
-/** Each depth's comb: its spine from the hole, its legs, and where its count is stamped (`x`, the spine's `y`); a stamp
- *  is left out within a stamp's height of the last one kept. `self` is the leg of the conversation open now. */
-export function combOf(sent: { turn: number; count: number }[], turns: number, self: { turn: number; at: number } | null): { comb: string; self: string; stamps: { turn: number; count: number; y: number; x: number; stamp: boolean }[] } {
+/** Each depth's comb: its spine from the hole, its legs, and where its count is stamped (`x`, and the comb's `y`). One
+ *  that would lie on another stands clear of it, and its spine slants from the depth it left at. `self` is the leg of
+ *  the conversation open now; `tall` is how tall it all is. */
+export function combOf(sent: { turn: number; count: number }[], turns: number, self: { turn: number; at: number } | null): { comb: string; self: string; tall: number; stamps: { turn: number; count: number; y: number; x: number }[] } {
+  const tall = Math.max(BORE, 2 * HOLE_TOP + 1 + (sent.length - 1) * COMB_GAP + LEG);
+  const left = sent.map((s) => holeY(s.turn, turns, tall)), rows = left.slice();
+  for (let i = 1; i < rows.length; i++) rows[i] = Math.max(rows[i]!, rows[i - 1]! + COMB_GAP);
+  for (let i = rows.length - 1, foot = tall - LEG - 0.5; i >= 0; i--, foot = rows[i + 1]! - COMB_GAP) rows[i] = Math.min(rows[i]!, foot);
   let comb = '', mine = '';
-  let lastStamp = -Infinity;
-  const stamps = sent.map((s) => {
-    const y = holeY(s.turn, turns), legs = Math.min(LEGS_MAX, s.count);
-    const end = HOLE_X + 6 + (legs - 1) * PITCH;
-    comb += `M${HOLE_X} ${y}H${end}`;
+  const stamps = sent.map((s, i) => {
+    const y = rows[i]!, legs = Math.min(LEGS_MAX, s.count), end = HOLE_X + SPINE + (legs - 1) * PITCH;
+    comb += `M${HOLE_X} ${left[i]}${y === left[i] ? '' : `L${HOLE_X + SPINE} ${y}`}H${end}`;
     for (let k = 0; k < legs; k += 1) {
-      const leg = `M${HOLE_X + 6 + k * PITCH} ${y}V${y + LEG}`;
+      const leg = `M${HOLE_X + SPINE + k * PITCH} ${y}V${y + LEG}`;
       if (self && self.turn === s.turn && k === Math.min(self.at, legs - 1)) mine += leg;
       else comb += leg;
     }
-    const stamp = y - lastStamp >= 13;
-    if (stamp) lastStamp = y;
-    return { turn: s.turn, count: s.count, y, x: Math.ceil(end + 5), stamp };
+    return { turn: s.turn, count: s.count, y, x: Math.ceil(end + 5) };
   });
-  return { comb, self: mine, stamps };
+  return { comb, self: mine, tall, stamps };
 }
 
 /** The swarm of `id` drawn as a bore: its hole, the depths sidetracks left it at (and how many at each), each sidetrack. */
@@ -86,7 +89,7 @@ export function swarmOf(id: string, all: readonly Conversation[], starts: number
     tokens: compact(kids.reduce((n, c) => n + c.tokens, 0)), cost: priced.length === 0 ? '' : dollars(priced.reduce((n, c) => n + c.cost!, 0)),
     unpriced: kids.length - priced.length, failed: kids.filter((c) => c.errors > 0).length,
   };
-  return { status: 'ready', rootId, rootTitle: calledOf(root), rootTurns, open: rootId === id, spawned, ...sums, sent: drawn.stamps, comb: drawn.comb, selfLeg: drawn.self, sidetracks };
+  return { status: 'ready', rootId, rootTitle: calledOf(root), rootTurns, open: rootId === id, spawned, ...sums, sent: drawn.stamps, comb: drawn.comb, tall: drawn.tall, selfLeg: drawn.self, sidetracks };
 }
 
 export const swarm: Sources['swarm'] = async ([id, offset, epoch]) => {

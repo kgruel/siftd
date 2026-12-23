@@ -719,6 +719,8 @@ shape ToolRow
   rate: string
   // The rate, 0 to 1 of the scale the rows share (`Assay.usual` is on it too).
   share: number
+  // Past the end of that scale, so drawn broken.
+  past: bool
   // Over twice the usual rate: how far over, and the model most of its failures were with.
   loud: bool
   over: string
@@ -1159,11 +1161,9 @@ shape RelatedView
 shape SwarmSent
   turn: number
   count: number
-  // Its comb's depth down the drafted bore (px), where its count is stamped across, and whether it is (a stamp is
-  // left out within a stamp's height of the last).
+  // Its comb's depth down the drafted bore (px), and where its count is stamped across.
   y: number
   x: number
-  stamp: bool
 
 shape SidetrackRow
   id: string
@@ -1200,6 +1200,8 @@ shape SwarmView
   unpriced: number
   failed: number
   sent: SwarmSent[]
+  // How tall the drafted bore is, px, and its combs.
+  tall: number
   comb: string
   selfLeg: string
   sidetracks: SidetrackRow[]

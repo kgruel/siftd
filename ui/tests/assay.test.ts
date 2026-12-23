@@ -187,6 +187,9 @@ test('the tools: those with the most failures first, one over twice the usual ra
   expect(a.tools.map((t) => t.failToken)).toEqual(['failed:=file.edit', 'failed:=shell.execute', '']);
   // The bars and the dashed line share a scale: a loud one ends past twice the line.
   for (const t of a.tools) expect([t.name, t.share > 2 * a.usual]).toEqual([t.name, t.loud]);
+  // One past the end of it is drawn broken, and no other: 3 of 4 is not the length of 1 of 6.
+  const past = run('cost', '', [conv({ tools: { good: 1000, odd: 4, some: 6, edit: 200 }, toolErrors: { good: 10, odd: 3, some: 1, edit: 40 }, errors: 54 })]);
+  expect(past.tools.map((t) => [t.name, t.rate, t.past, t.share === 1])).toEqual([['edit', '20.0%', false, true], ['good', '1.0%', false, false], ['odd', '75.0%', true, true], ['some', '16.7%', false, false]]);
   expect(a.shells.map((s) => [s.token, s.value])).toEqual([['shell:=vcs', '12'], ['shell:=test', '5']]);
   expect(a.codex).toContain('Codex CLI does not record failed calls');
   expect(run('cost', '', kept.filter((c) => c.harness !== 'codex_cli')).codex).toBe('');

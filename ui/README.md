@@ -385,7 +385,10 @@ conversations.
   size (`counted`, the last total this browser saw, sizes the `hopper`; `laneRoom`, the `lane`'s
   lines in the last list, its room), and `sift` answers at once, always. While a filter waits for
   the server the last whole answer stands and that filter's plate says `SEARCHING`; when the server
-  has answered, `answered` changes and `sift` is asked again. An `await` in `sift`, or a gate on
+  has answered, `answered` changes and `sift` is asked again. The rows that stand meanwhile are
+  not the answer, and past a quarter of a second they say so: the list's head reads
+  `searching: these are the rows from before`, and the rows and the pan's count go to 0.45
+  (`stale`, `app.contract`), from the first letter that waits to the answer. An `await` in `sift`, or a gate on
   a resource around the page, breaks this. A later ask that fails says so under the `hopper`'s key
   and changes nothing. An answer that is not columns this page reads is a failure too (`Unread`,
   `lib/columns.ts`): the page says whether siftd or the page is the older, and does not ask
@@ -576,6 +579,11 @@ conversations.
   one's foot. An action that sets `turnSet` first keeps what `byAddress` had laid (`leavePlace`).
 - **An action reads the state it began with.** Writes land when it ends, so `leavePlace` and what
   follows it both see `byAddress`, and the last write of a name is the one that stays.
+- **A key that goes past what is laid says where to, and the page module goes** (`goal`, `goTo`):
+  `End` to the last turn's last line, `Home` to the first word, `FAILED` to the first failed call from
+  the turn you are at on (else the first of all), and not at all when one is on the screen. It is held there
+  while the text is set, as a match is. A key pressed in a box that scrolls by itself (a call's
+  output, the side list) is that box's.
 - **What passes is one list, `show`**: layers, families of tool, and single folded lines, each by
   the key of its first thing (`t3-5`: turn 3, the fifth thing in it). So `WORDS ONLY` shuts them
   all, and a line opened does not follow you to the next conversation (`isLine`, `app.contract`).
@@ -593,6 +601,10 @@ conversations.
   figure together.
 - **A paste is taken out before the harness's tags are read** (`askedIn`), so a tag inside what was
   pasted is not taken for the harness's own, and a wrapper's name is on no page and is no match.
+- **Nobody's words but the person's stand as theirs.** A teammate's message (under who sent it), a
+  skill's text with the words it was called with (a model's: the `skill.invoke` before it is), Codex's `AGENTS.md` and its
+  context, and `[Request interrupted by user]` are the harness's (`spokenIn`, `lib/opening.ts`), as
+  they are to the titles (`src/siftd/index/_rules.py`).
 - **Every turn is there**, also one nobody typed: it says `HARNESS`, a line of what was written
   there, and `NO REPLY` when nothing answered. Leaving it out made the numbers skip.
 - **A conversation's link is a visit, a step is not.** A link pressed in the reader or its side
@@ -603,7 +615,7 @@ conversations.
   (`onto`). With two of one, Back is an address that changes nothing, which Exact refuses, and the
   key is dead.
 - **Come back to, a conversation stands as it was left**: the turns laid, the turn, the match, the
-  open call, the lines opened (`Place`), and what was at the top of its room and of its `papers`' box,
+  open call, what passed (`Place`), and what was at the top of its room and of its `papers`' box,
   to the pixel. What had not been chosen stays so: one left at the turn its address names comes back
   under the same address. After a reload the page has no places, and `t` puts it at its turn.
   The page module puts that back and holds it while the text above is set (`data-place`), before
@@ -1222,6 +1234,9 @@ builds another artefact (`target/web-dist`), whose size does not compare.
 
 - **The address keeps the turn, not the line**: after a reload a long turn stands at its first
   line.
+- **A quotation's second line stands outside it** where its first is too long for the measure: Exact's
+  Markdown draws a quotation's bar as a letter (`▎`) at the head of each line that was written, and
+  the browser wraps after it.
 - **Asked for one turn, `siftd show` heads it `Turn 1`**, whichever it is: what `REF` gives an
   agent has the right words under the wrong number.
 - **The first tap on the `core` lays its beds; the second goes to a turn.**
