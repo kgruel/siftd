@@ -587,7 +587,11 @@ def test_mcp_server_registration_and_tool_execution(tmp_path: Path, monkeypatch:
     pytest.importorskip("mcp")
     from mcp.server.fastmcp.exceptions import ToolError
 
-    monkeypatch.setattr(idx_query, "list_conversations", lambda *a, **kw: {"conversations": [SAMPLE_CONV_ROW]})
+    monkeypatch.setattr(  # One conversation, and it is not one that is set aside.
+        idx_query,
+        "list_conversations",
+        lambda *a, aside=None, **kw: {"conversations": [] if aside else [SAMPLE_CONV_ROW]},
+    )
     monkeypatch.setattr(
         idx_query, "get_conversation_detail", lambda _p, sid, **kw: None if sid == "missing" else SAMPLE_CONV_DETAIL
     )
