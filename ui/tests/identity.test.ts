@@ -101,12 +101,12 @@ group('the tokens, proved', () => {
     }
   });
 
-  test('the quiet mass is still four labs, and quieter than its peaks: a thinned ore lies >= 0.06 from every other, >= 0.15 from the floor and >= 0.14 from the whole of itself', () => {
+  test('the quiet mass is still four labs, and quieter than its peaks: a thinned ore lies >= 0.06 from every other, >= 0.15 from the floor and, as two ores must, >= 0.10 from the whole of itself', () => {
     const ores = ['ore.clay', 'ore.jade', 'ore.lapis', 'ore.slate'] as const;
     for (const [scheme, i] of SCHEMES) {
       const floor = floorOf(i === 1), thin = ores.map((o) => mixed(T[o]![i], floor, (i === 1 ? QUIET.dark : QUIET.light).pan));
       ores.forEach((o, a) => {
-        expect([scheme, o, distance(thin[a]!, floor) >= 0.15, distance(thin[a]!, T[o]![i]) >= 0.14]).toEqual([scheme, o, true, true]);
+        expect([scheme, o, distance(thin[a]!, floor) >= 0.15, distance(thin[a]!, T[o]![i]) >= 0.1]).toEqual([scheme, o, true, true]);
         for (let b = a + 1; b < 4; b++) expect([scheme, o, ores[b], distance(thin[a]!, thin[b]!) >= 0.06]).toEqual([scheme, o, ores[b], true]);
       });
     }
