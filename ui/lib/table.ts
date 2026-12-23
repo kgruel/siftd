@@ -71,6 +71,14 @@ export const LIST_HEAD = 28;
 export const BAY_TOP = 92, PLATE_LINE = 16, NOTE_LINE = 12;
 export const RAIL_MIN = 240;
 export const RAIL_MAX = 320;
+/**
+ * Past this wide a conversation has the page it reads best at (920 px, reader.contract) and room over, so the side list,
+ * which cuts most names at RAIL_MAX, takes most of what more there is, up to RAIL_WIDE.
+ */
+const RAIL_GROWS = 1640;
+export const RAIL_WIDE = 500;
+export const railWidth = (W: number): number =>
+  Math.min(RAIL_WIDE, clamp(RAIL_MIN, Math.round(W * 0.24), RAIL_MAX) + Math.max(0, Math.round((W - RAIL_GROWS) * 0.7)));
 /** The heap's pitch, largest first: the first that fits the tallest column into the band. */
 export const PITCHES = [12, 10, 8, 6, 5, 4, 3, 2.5, 2, 1.5] as const;
 /** A strand taller than this folds into the next column. */
@@ -690,7 +698,7 @@ export function layoutTable(input: TableInput): Table {
   const geo: Geo = {
     wide, width: W, height: tableH, hopper: HOPPER, unit, screen: SCREEN, panX, panW, pad: PAD, head: HEAD,
     assayY, assayH, fieldY, fieldH, axisH, listY,
-    railW: clamp(RAIL_MIN, Math.round(W * 0.24), RAIL_MAX),
+    railW: railWidth(W),
     spineX: panX + 9,
     stripH: STRIP_H,
     stageH, slotW, ribbonH: RIBBON_H,

@@ -59,6 +59,9 @@ component AssayPage
     aimFocus: string
     pick: action
     setWeigh: action
+    // The row under the pointer.
+    hot: string
+    peek: action
     idle: action
     move: action
     leave: action
@@ -90,7 +93,7 @@ component AssayPage
           children
       else if assay.ready
         AssayBody(assay=assay, still=still, query=query, wide=wide, at=at, aimPlate=aimPlate, aimX=aimX, aimY=aimY, aimX0=aimX0, aimY0=aimY0, aimDown=aimDown, aimFocus=aimFocus,
-          pick=pick, idle=idle, move=move, leave=leave, press=press, release=release, aimOn=aimOn, aimOff=aimOff)
+          pick=pick, hot=hot, peek=peek, idle=idle, move=move, leave=leave, press=press, release=release, aimOn=aimOn, aimOff=aimOff)
 
 // What the whole page counts by. One of these always stands; the cost cannot when nothing has a price.
 component CountKeys
@@ -121,6 +124,9 @@ component AssayBody
     aimDown: bool
     aimFocus: string
     pick: action
+    // The row under the pointer.
+    hot: string
+    peek: action
     idle: action
     move: action
     leave: action
@@ -255,7 +261,7 @@ component AssayBody
               text assay.costliestTitle class=Stamp color="ink.soft" padding="0 0 6px" role="heading" aria-level=3 id="costliest-title" testId="costliest-title"
               column gap=0 role="list" aria-labelledby="costliest-title" testId="costliest"
                 for r, i in assay.costliest key=r.id
-                  RowLine(r=r, i=(2000 + i), level="rows", selected=false, hot=false, current=false, href=(path("conv", r.id) + query), wide=wide, room=(wide ? 2 : 0), over=idle, aim=idle(false))
+                  RowLine(r=r, i=(2000 + i), level="rows", selected=false, hot=(hot == r.id), current=false, href=(path("conv", r.id) + query), wide=wide, room=(wide ? 2 : 0), over=peek(r.id, ""), aim=idle(false))
 
           Section(title="What failed", id="failed", crop=assay.crop, lead=false)
             if assay.calls == "0"
@@ -571,7 +577,7 @@ component Disclose
     id: string
     controls: string
   view
-    button press=press class=Key align-self="flex-start" aria-expanded=open aria-controls=controls testId=id
+    button press=press class=Key align-self="flex-start" aria-expanded=open aria-controls=controls data-lit=(open ? "on" : "off") testId=id
       translate=(open ? "2px 2px" : "0px 0px")
       box-shadow=(open ? "0px 0px 0 var(--key.edge)" : "2px 2px 0 var(--key.edge)")
       border-color=(open ? "key.on" : "line.strong") background-color=(open ? "key.on" : "raised") color=(open ? "key.on.ink" : "ink.soft")

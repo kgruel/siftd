@@ -83,3 +83,23 @@ export function contractBlock(source: string, opening: RegExp): string {
   }
   return lines.slice(start, end).join('\n');
 }
+
+/** The conditions a node of a contract is drawn under: every `if` it stands in, as a function of the names they read. */
+export function drawnWhen(source: string, node: string): ((names: Record<string, unknown>) => boolean)[] {
+  const lines = source.split('\n').filter((line) => line.trim() !== '' && !line.trimStart().startsWith('//'));
+  const depth = (line: string) => line.search(/\S/);
+  return lines.flatMap((line, at) => {
+    if (!line.includes(node)) return [];
+    const under: string[] = [];
+    let edge = depth(line);
+    for (let i = at - 1; i >= 0 && edge > 0; i--) {
+      if (depth(lines[i]!) >= edge) continue;
+      edge = depth(lines[i]!);
+      const said = lines[i]!.match(/^\s*(?:else )?if (.+)$/)?.[1];
+      if (/^\s*else/.test(lines[i]!)) throw new Error(`an else over ${node}: say what it is the other side of`);
+      if (said) under.push(`(${said.replace(/\band\b/g, '&&').replace(/\bor\b/g, '||').replace(/\bnot\b/g, '!')})`);
+    }
+    const reads = under.join(' && ') || 'true';
+    return [(names) => Boolean(new Function(...Object.keys(names), `return ${reads}`)(...Object.values(names)))];
+  });
+}

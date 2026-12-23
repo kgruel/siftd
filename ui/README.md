@@ -465,8 +465,13 @@ conversations.
   were about 1,500 inline properties and 14 ms when 120 rows were mounted. A conditional class
   (`class=(c ? A : B)`) is lowered to the same inline rows. A tone that follows the selection is
   set once, on the row's link, and its facts take it as `color="currentColor"`.
-- **The list's head lies in the box the rows scroll in** (`ListHead`, stuck to its top), so a
-  scroll bar narrows both alike. Each name has the box its column has in `RowLine`, under the
+- **A scroll bar lies in the page's margin.** A browser may give it 15 px of the box it scrolls or
+  none. So the list's box and the running rows' run to the window's edge, and what is in them is
+  as wide as the window makes it (`pageW`, `listW`): the columns end on the pixel the count and
+  the picture end on, whatever the bar takes. Do not pad such a box on its right, and do not
+  reserve the bar's room (`scrollbar-gutter`): that takes 15 px where nothing scrolls too.
+- **A row says that it is under the pointer, not its link** (`hot`), so its fold is the same colour.
+- **The list's head lies in the box the rows scroll in** (`ListHead`, stuck to its top). Each name has the box its column has in `RowLine`, under the
   same condition on `room`: change one, change both (`tests/chrome.test.ts` compares them). Its
   height is `LIST_HEAD` and `listHead()`. With names over them the rows leave out the word
   `turns`; the assay's rows have no head and keep it.
@@ -902,6 +907,12 @@ conditionally, so there is one key a semantics:
 | `KeyName(name)` | a key drawn, never pressed: a stamp in a 1 px box with a 2 px skirt, no shadow | the bar's hint, the help's keys, `tab` on a suggestion |
 | `Rivets(tone)` | four 2 px squares 2 px in from a plate's corners | a `bay`'s nameplate |
 | `LayerKey`, `StepKey`, `LineKey` (`reader.contract`) | the same box, travel and latch: a switch with a face and an id; a glyph key that sits flush when there is nowhere to step; a key whose tip is the line it stands for | the Reader's layer keys; before and after; `RESUME`, `REF`, `EXPORT .MD` |
+
+A pressed key darkens its face and keeps its words. One that is latched or leads has a dark face
+already, and one that waits for you a gold one: where its face carries its own ink it says its pressed
+face itself (`:active`), and it is marked `data-lit` (or `aria-pressed`), so that the pointer moves its
+face away from its ink (`OVER`, `modules/web/index.js`) and not toward it, as Exact's own hover does. A
+boxed button that says no `:active` fades to 0.65, words and all (`tests/chrome.test.ts`).
 
 The keys that start a heavy redraw are `KeyHeavy` and do not travel: they shrink under the
 pointer ("Writing contracts", above). Used like this:

@@ -55,14 +55,13 @@ test('the gazetteer\'s head breaks anywhere inside its own cell, as the term doe
   for (const needle of ['text p.square class=Stamp', '`${grouped(p.kept)}/${grouped(p.size)}`) class=Fact', 'p.cost) class=Fact']) expect(line(needle)).toContain('flex="none"');
 });
 
-test('a name breaks only at its ` / `, never at its own hyphen: the card\'s WORKSPACE and HARNESS rows and the gazetteer bind them (R5-6)', () => {
+test('a name among others on the card never breaks at its own hyphen (R5-6); in the list of places, where only one longer than its line breaks, it does so there and not inside a word', () => {
   const contract = readFileSync(join(import.meta.dir, '..', 'atlas.contract'), 'utf8');
   const bind = contract.match(/^fn (\w+)\((\w+): string\): string = \2\.replaceAll\("-", "-\\u\{2060\}"\)$/m)?.[1];
   expect(bind).toBeDefined();
   const lines = contract.split('\n');
-  for (const value of ['c.workspace', 'c.harness', 'p.head', 'p.head != "" ? `/ ${p.term}` : p.term']) {
-    expect(lines.filter((l) => l.trimStart().startsWith(`text ${bind}(${value}) `))).toHaveLength(1);
-  }
+  for (const value of ['c.workspace', 'c.harness']) expect(lines.filter((l) => l.trimStart().startsWith(`text ${bind}(${value}) `))).toHaveLength(1);
+  for (const value of ['p.head', '(p.head != "" ? `/ ${p.term}` : p.term)']) expect(lines.filter((l) => l.trimStart().startsWith(`text ${value} `))).toHaveLength(1);
   expect(monoLines('agent-auth 17% · meta-discussion 17%', 11, 10 * 0.65 * 11)).toBe(4);
 });
 

@@ -15,7 +15,8 @@
 // 3. Save a text as a file, under a name.
 // It also says of a table in a reply what Contract has no word for: its rules meet, a row's cells stand level, and a
 // cell's words are in line, so a row copied is one line with a tab between its cells. A link in the text is the text's
-// colour, underlined; and the list and the running rows above it keep a scroll bar's room alike, so their columns meet.
+// colour, underlined. And of a dark or a gold key under the pointer, how its face moves (a `:hover` in Contract is a literal, and
+// cannot turn on whether the key is latched).
 
 import { places } from './list.js';
 import { found } from './words.js';
@@ -27,6 +28,11 @@ export const INK = {
   'kept.ink': 'light-dark(#7d5402, #f4be42)',
   page: 'light-dark(#e3e5df, #0b1421)',
 };
+/**
+ * What the pointer lays over a key that is latched, leads or waits for you. Exact's own is a tenth of the key's ink over
+ * its face, which brings the two together: 4.2:1 on a latched key by Night. This one takes the face away from its ink.
+ */
+export const OVER = 'light-dark(rgb(227 229 223 / 0.12), rgb(7 14 24 / 0.3))';
 const STYLE = `
 ::highlight(found) { background-color: ${INK['kept.wash']}; text-decoration: underline 2px ${INK.kept}; }
 ::highlight(found-now) { background-color: ${INK['kept.ink']}; color: ${INK.page}; }
@@ -35,7 +41,7 @@ const STYLE = `
 #reader-flow th { vertical-align: bottom; }
 #reader-flow :is(td, th) > * { display: inline-block; }
 #reader-flow [data-moment] a { color: inherit; text-underline-offset: 2px; }
-[data-testid="list"], [data-testid="running-rows"] { scrollbar-gutter: stable; }`;
+@media (any-hover: hover) { button:is([aria-pressed="true"], [data-lit="on"]):not(:disabled):hover { background-image: linear-gradient(${OVER} 0 0) !important; } }`;
 /** More marks than this in the turns on the page say nothing more, and each is painted. */
 const MOST = 3000;
 /** How long a match is waited for, and how long after it is there its place is held while the text above it is still being laid out. */

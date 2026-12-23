@@ -248,32 +248,30 @@ component Reader
                 StepKey(glyph="down", said="The kept conversation after this one", tip="After (down)", tid="reader-next", off=(nextId == ""), still=still, press=next)
                 KeyGlyph(glyph="shut", said=`Back to ${backTo}`, tip=`Back to ${backTo} (esc)`, tid="back", still=still, press=leave)
             if not missing
-              row align-items="center" column-gap=(wide ? 9 : 12) row-gap=2 flex-wrap="wrap" class=Fact font-size=(wide ? 11.5 : 11) line-height="16px" color="ink.soft" min-height=16 margin="3px 0 0" testId="reader-facts"
-                if known
-                  row align-items="center" gap=6 flex="none"
-                    row flex="none" color=head.ore
-                      Mark(name=head.via, size=12)
-                    text head.viaName white-space="nowrap"
-                  if wide
-                    Dot()
-                  if head.model != "unknown"
-                    row align-items="center" gap=5 min-width=0
-                      Mark(name=head.by, size=11)
-                      text head.model white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
-                    if wide
-                      Dot()
-                  if head.workspace != "" and head.title != head.workspace
-                    text head.workspace color="ink" title=head.path testId="reader-workspace"
-                    if wide
-                      Dot()
-                  text `${head.tokens} tokens` white-space="nowrap"
-                  if head.cost != ""
-                    if wide
-                      Dot()
-                    text head.cost color="ink" font-weight=500
-                  if wide
-                    Dot()
-                  text head.started white-space="nowrap"
+              // Each fact brings the dot before it, and the box cuts the one a line would begin with, the first line's and the next's.
+              view overflow="hidden" min-height=16 margin="3px 0 0" class=Fact font-size=(wide ? 11.5 : 11) line-height="16px" color="ink.soft" testId="reader-facts"
+                row align-items="center" column-gap=(wide ? 0 : 12) row-gap=2 flex-wrap="wrap" margin=(wide ? `0 0 0 ${0 - factDot()}px` : "0")
+                  if known
+                    HeadFact(dotted=wide)
+                      row align-items="center" gap=6 flex="none"
+                        row flex="none" color=head.ore
+                          Mark(name=head.via, size=12)
+                        text head.viaName white-space="nowrap"
+                    if head.model != "unknown"
+                      HeadFact(dotted=wide)
+                        row align-items="center" gap=5 min-width=0
+                          Mark(name=head.by, size=11)
+                          text head.model white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
+                    if head.workspace != "" and head.title != head.workspace
+                      HeadFact(dotted=wide)
+                        text head.workspace color="ink" title=head.path testId="reader-workspace"
+                    HeadFact(dotted=wide)
+                      text `${head.tokens} tokens` white-space="nowrap"
+                    if head.cost != ""
+                      HeadFact(dotted=wide)
+                        text head.cost color="ink" font-weight=500
+                    HeadFact(dotted=wide)
+                      text head.started white-space="nowrap"
               row align-items="center" column-gap=14 row-gap=8 flex-wrap="wrap" min-height=24 margin="8px 0 0" testId="head-keys"
                 // A narrow window has its other two keys in the second row, so a running root has none here.
                 if wide or sender != "" or (not arriving and resumable and script.resume != "")
@@ -482,6 +480,8 @@ component Reader
                                 box-shadow=(callOpen == e.callId and e.callId != "" ? "inset 3px 0 0 var(--kept)" : "none")
                                 :hover
                                   background-color="line.soft"
+                                :active
+                                  background-color="line"
                                 view width=4 height=12 flex="none" background-image=toolsHatch("ink.soft") aria-hidden=true
                                 text familyWord(e.family) class=Stamp flex="none" width=76 color="ink.soft"
                                 text (e.body == "" ? e.name : e.body) class=Fact font-size=11.5 color="ink" min-width=0 flex=1 white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
@@ -809,6 +809,10 @@ component LayerKey
       translate=(down or on ? "2px 2px" : "0px 0px")
       box-shadow=(down or on ? "0px 0px 0 var(--key.edge)" : "2px 2px 0 var(--key.edge)")
       transition=(still ? "none" : "translate 70ms cubic-bezier(0.23, 1, 0.32, 1), box-shadow 70ms cubic-bezier(0.23, 1, 0.32, 1)")
+      // Its count and its swatch have the latched face's own ink, so the face stays dark under a press.
+      :active
+        background-color=(on ? "key.on" : "sunk")
+        color=(on ? "key.on.ink" : "ink.soft")
       children
 
 // A layer's name and how many it lets through.
@@ -820,9 +824,16 @@ component LayerFace
     view flex="none" width=monoBox(grouped(l.count), 11)
       text grouped(l.count) class=Fact font-size=11 letter-spacing=0 text-transform="none" line-height="14px" color=(l.on ? "key.on.ink" : "ink.soft")
 
-component Dot
+fn factDot(): number = 25
+component HeadFact
+  props
+    dotted: bool
+  slot
   view
-    text "·" color="ink.mute" flex="none" aria-hidden=true
+    row align-items="center" min-width=0 max-width="100%"
+      if dotted
+        text "·" color="ink.mute" flex="none" width=factDot() text-align="center" aria-hidden=true
+      children
 
 component StepKey
   props
@@ -872,10 +883,13 @@ component LineKey
       down = false
   view
     button press=press class=Key flex="none" pointerdown=sink pointerup=rise hover=leave aria-label=said title=tip testId=tid
-      background-color=(lead ? "key.on" : "raised") color=(lead ? "key.on.ink" : "ink.soft") border-color=(lead ? "key.on" : "line.strong")
+      background-color=(lead ? "key.on" : "raised") color=(lead ? "key.on.ink" : "ink.soft") border-color=(lead ? "key.on" : "line.strong") data-lit=(lead ? "on" : "off")
       translate=(down ? "2px 2px" : "0px 0px")
       box-shadow=(down ? "0px 0px 0 var(--key.edge)" : "2px 2px 0 var(--key.edge)")
       transition=(still ? "none" : "translate 70ms cubic-bezier(0.23, 1, 0.32, 1), box-shadow 70ms cubic-bezier(0.23, 1, 0.32, 1)")
+      :active
+        background-color=(lead ? "key.on" : "sunk")
+        color=(lead ? "key.on.ink" : "ink.soft")
       if lead
         Arrow(name="go")
       text label
