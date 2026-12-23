@@ -18,6 +18,8 @@ style HeadIn
 fn turnAtDepth(edge: number[], y: number): number = max(0, min(edge.length - 1, edge.filter(e => e <= y).length - 1))
 
 fn familyCodes(): string[] = ["rn", "rd", "ed", "sr", "fe", "dl", "ot"]
+// The same in full, as the kinds' own keys have them, for each column's tip.
+fn familyNames(): string[] = ["ran", "read", "edited", "searched", "fetched", "delegated", "other"]
 
 component XRay
   props
@@ -72,13 +74,13 @@ component XRay
             row position="absolute" top=14 left=0 gap=3
               KeyName(name="[")
               KeyName(name="]")
-          view class=HeadBox left=(xray.lanes.callsX - 1) width=(xray.lanes.callsW + 2) title="rn ran, rd read, ed edited, sr searched, fe fetched, dl delegated, ot other"
+          view class=HeadBox left=(xray.lanes.callsX - 1) width=(xray.lanes.callsW + 2) title="The tool calls of each turn, a column a kind: ran, read, edited, searched, fetched, delegated, other. Closer lines are more calls; the hatch at the right is calls that failed."
             view class=HeadIn left=0 right=0
               text "calls" class=Stamp color="ink.soft" position="absolute" top=0 left=4
               svg position="absolute" top=2 right=4 width=33 height=8 viewBox="0 0 33 8"
                 path d="M5.5 0V8M13.5 0V8M16.5 0V8M19.5 0V8M23.5 0V8M25.5 0V8M27.5 0V8M29.5 0V8M31.5 0V8" fill="none" stroke="ink.soft" stroke-width=1
               for c, f in familyCodes() key=c
-                text c class=Stamp color="ink.mute" position="absolute" top=(f % 2 == 0 ? 14 : 26) left=max(4, f * 11)
+                text c title=(match familyNames().at(f) { case some(n) => `Calls that ${n == "other" ? "did something else" : n}`, case none => "" }) class=Stamp color="ink.mute" position="absolute" top=(f % 2 == 0 ? 14 : 26) left=max(4, f * 11)
               view position="absolute" top=28 right=4 width=7 height=8 background-image=notchHatch("ink.soft")
           view class=HeadBox left=(xray.lanes.ctxX - 1) width=(xray.lanes.ctxW + 2)
             view class=HeadIn left=4 right=4
@@ -155,7 +157,7 @@ component XRay
                   row flex-wrap="wrap" align-items="baseline" column-gap=8 row-gap=2
                     if r.top != ""
                       text r.top class=Stamp color="ink" testId="xray-readout-top"
-                    text `turn ${shown + 1}` class=Stamp color="kept.ink" white-space="nowrap"
+                    text `turn ${shown + 1}` class=Stamp color="ink" white-space="nowrap"
                     text r.clock class=Fact font-size=11.5 color="ink.soft" white-space="nowrap"
                   if r.took != "–" or r.cost != "$–" or r.ctx != "–"
                     row flex-wrap="wrap" align-items="baseline" column-gap=10 row-gap=2 class=Fact font-size=12 color="ink" white-space="nowrap" testId="xray-readout-figures"
@@ -194,36 +196,6 @@ component ScaleHead
         view position="absolute" top=6 left=(lo.length * 7 + 4) right=(hi.length * 7 + 4) height=1
           background-image=(dash == 0 ? "linear-gradient(ink, ink)" : `repeating-linear-gradient(90deg, ${ink} 0 ${dash}px, transparent ${dash}px ${dash + 3}px)`)
 
-
-component PaperKey
-  props
-    name: string
-    said: string
-    tid: string
-    open: bool
-    off: bool
-    still: bool
-    press: action
-  state down = false
-  action sink(e: PointerEvent)
-    down = true
-  action rise(e: PointerEvent)
-    down = false
-  action leave(over: bool)
-    if not over
-      down = false
-  slot
-  view
-    button id=name press=press class=Key flex="none" padding="0 6px" gap=4 disabled=off pointerdown=sink pointerup=rise hover=leave aria-expanded=open aria-label=said testId=tid
-      translate=(down or open or off ? "2px 2px" : "0px 0px")
-      box-shadow=(down or open or off ? "0px 0px 0 var(--key.edge)" : "2px 2px 0 var(--key.edge)")
-      border-color=(open ? "kept" : "line.strong") background-color=(open ? "kept.wash" : "raised") color=(open ? "kept.ink" : "ink.soft")
-      transition=(still ? "none" : "translate 70ms cubic-bezier(0.23, 1, 0.32, 1), box-shadow 70ms cubic-bezier(0.23, 1, 0.32, 1)")
-      :disabled
-        background-color="page"
-        border-color="line"
-        color="ink.mute"
-      children
 
 component PaperHead
   props

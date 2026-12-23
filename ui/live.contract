@@ -1,5 +1,5 @@
 use Running, LiveLine, LiveOpen from "./shapes.contract"
-use Stamp, Fact, Key, KeyButton, KeySwitch, KeyLink, plural, grouped from "./parts.contract"
+use Stamp, Fact, Meta, Key, KeyButton, KeySwitch, KeyLink, plural, grouped from "./parts.contract"
 use Mark from "./marks.contract"
 
 // What runs now. The lane lies between the stage and the list, a line a session; the foot is the
@@ -85,11 +85,20 @@ component LaneRow
             text l.note class=Fact min-width=0 white-space="nowrap" overflow="hidden" text-overflow="ellipsis" testId=`live-${l.id}-note`
           if l.tool == ""
             text l.note font-size=13 line-height=1.3 color="ink.soft" min-width=0 white-space="nowrap" overflow="hidden" text-overflow="ellipsis" testId=`live-${l.id}-note`
-        text l.workspace class=Fact font-size=11 flex="0 0 7rem" white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
+        // The list's columns (RowLine, parts.contract), each under the same room, so the names over the list are true of
+        // these rows too. What it costs so far is not known here.
+        text l.workspace class=Meta flex="0 0 7rem" color="ink.soft" white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
         if room >= 1
-          text `${plural(l.turns, "turn", "turns")}` class=Fact font-size=11 flex="0 0 4.5rem" text-align="right" white-space="nowrap"
-          text l.tokens class=Fact font-size=11 flex="0 0 3.25rem" text-align="right"
-        text l.since class=Fact font-size=11 flex="0 0 4.5rem" text-align="right" white-space="nowrap"
+          row align-items="center" gap=5 flex="0 0 10.5rem" min-width=0
+            if l.model != "unknown"
+              Mark(name=l.by, size=11)
+              text l.model class=Meta color="ink.soft" white-space="nowrap" overflow="hidden" text-overflow="ellipsis" min-width=0
+        if room >= 2
+          text grouped(l.turns) class=Fact flex="0 0 3rem" text-align="right" title=plural(l.turns, "turn", "turns")
+          text l.tokens class=Fact flex="0 0 3.25rem" text-align="right"
+        if room >= 0
+          text "–" class=Fact flex="0 0 4rem" text-align="right" title="Not known while it runs"
+        text l.since class=Fact font-size=11 flex="0 0 5.25rem" text-align="right" white-space="nowrap"
       else
         column flex="1 1 0px" min-width=0 gap=3
           row align-items="center" gap=8 min-width=0

@@ -11,6 +11,7 @@ test "the way down to an agent is in the call that sent it, the way up in its he
   clock data
   clock settle
   expect tree missing "reader-sender"
+  tap "more"
   tap "layer-delegated"
   clock data
   type "reader-scroll" key "j"
@@ -114,10 +115,13 @@ test "a swarm's paper sums what it sent, and its rows go by time, by cost or by 
   expect state openId == "K01"
   expect tree has "reader-sender"
 
-test "a narrow window has the three papers in the reader's head, over the conversation they were opened in alone"
+test "a narrow window has the three papers behind one key in the reader's head, over the conversation they were opened in alone"
   size 700x900
   at "/c/01A"
   expect tree missing "xray-key"
+  expect tree missing "paper-files"
+  tap "more"
+  expect tree has "ref"
   expect tree has "paper-files"
   expect tree has "paper-related"
   tap "paper-swarm"

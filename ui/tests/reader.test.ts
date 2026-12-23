@@ -301,11 +301,11 @@ test('tag applies, removes and updates the caches', async () => {
   expect(await reader.tag(['c1', ' keep ', 'apply'])).toEqual({ ok: true, error: '' });
   expect(posts[0]).toEqual(['/api/v1/tag', { action: 'apply', tags: ['keep'], entity_type: 'conversation', entity_id: 'c1' }]);
   expect(written[0]).toEqual(['c1', ['review', 'keep']]);
-  expect((await reader.transcript(['c1', '', 0, 2, 0, '', '', '', 0])).tags).toEqual(['review', 'keep']);
+  expect((await reader.transcript(['c1', '', 0, 2, 0, '', '', '', 0])).tags.map((t) => t.name)).toEqual(['review', 'keep']);
   expect(await reader.tag(['c1', 'review', 'remove'])).toEqual({ ok: true, error: '' });
   expect(posts[1]).toEqual(['/api/v1/tag', { action: 'remove', tags: ['review'], entity_type: 'conversation', entity_id: 'c1' }]);
   expect(written[1]).toEqual(['c1', ['keep']]);
-  expect((await reader.transcript(['c1', '', 0, 2, 0, '', '', '', 0])).tags).toEqual(['keep']);
+  expect((await reader.transcript(['c1', '', 0, 2, 0, '', '', '', 0])).tags.map((t) => t.name)).toEqual(['keep']);
 });
 
 test('tag refusals are replies, never throws; empty names are not asked', async () => {

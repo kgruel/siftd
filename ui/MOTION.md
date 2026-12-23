@@ -275,8 +275,8 @@ Closing is a cut: the reader is gone and the list is back in one frame, and the 
 home. A width cannot be eased in Exact, and easing the height of the stage slid the rows and
 cost a layout a frame. Opening and closing are keyboard actions: cuts, with one entrance.
 
-Stepping by turn (`j`, `k`) is instant; the pyrite line on the `core` and the turn counted on the
-head's drums move in the frame of the key, and nothing rolls. A press on the `core` may glide
+Stepping by turn (`j`, `k`) is instant; the pyrite line on the `core` moves in the frame of the
+key, and nothing rolls. A press on the `core` may glide
 there. Stepping to the next kept conversation is repeated quickly: its content is replaced with
 no transition.
 

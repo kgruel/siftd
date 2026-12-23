@@ -109,17 +109,20 @@ What you opened is kept in the browser and nowhere else.
 **A conversation** (`/c/<id>`) opens at the full width. The stage folds to a ribbon of the
 filters, and the list becomes a rail beside it. What was asked and said is always shown; thinking
 and tool calls are folded to one line until they are asked for (`THOUGHT`, `TOOLS`, one family of
-tool, `FAILED`). Press a line and that one alone opens; press it again and it shuts. Beside it
+tool under `BY KIND`, `FAILED`). A key with nothing to show is not there. The turns at the start in
+which nobody said anything (a harness's note, a bare `/clear`) are one line that opens, and what was
+pasted into a prompt is headed `PASTED`. Press a line and that one alone opens; press it again and it shuts. Beside it
 stand its **turns**, one band each from the first to the last, as thick as the turn is long.
-Press a band to go there. In the head, `RESUME` copies the command that reopens it in its own
+Press a band to go there. In the head, `RESUME`, the one dark key, copies the command that reopens it in its own
 harness, `REF` the one an agent reads it with (past the first turn, the one that shows the turn
 you are at), and `EXPORT .MD` saves it as the file `siftd export` writes. A sub-agent's head has
 `THE CONVERSATION THAT SENT IT` too, and an opened call that sent an agent out has `THE AGENT IT
 SENT`, where the log says which that is. The browser's Back goes to the conversation another was
-opened from, at the place it was left; Escape goes back to the pan. Tags go on and come off here.
+opened from, at the place it was left; Escape goes back to the pan. Tags go on (`+ TAG`) and come
+off here; siftd's own are said in words (`SEARCHED SIFTD`).
 `X-RAY` (wide only) puts a log beside the turns, with the context, cost, time and calls of each,
-and opens three lists: `FILES`, `RELATED`, `SWARM`. A narrow window has no log, and has the three
-lists' keys in the conversation's head.
+and opens three lists: `FILES`, `RELATED`, `SWARM`. A narrow window has no log: `MORE` in the
+conversation's head has the three lists' keys, the kinds of call, `REF` and `EXPORT .MD`.
 
 **From a word to where it was said.** Under a word or a meaning every row shows the passage it
 was kept for. The list is the newest first for a word and the best first for a meaning; `BEST`
@@ -535,6 +538,9 @@ conversations.
   `laneGlance`; never once a server has said it does not read its logs). `lib/live.ts` then
   answers the same object, and Exact commits nothing. So an answer holds no clock: the server
   counts whole minutes.
+- **A running row's project, model, turns, tokens and cost stand in the list's columns**, under the
+  same room (`LaneRow`, `live.contract`), because the names over the list are read as theirs. Change
+  a width in `RowLine` and change it there; `tests/live.test.ts` holds the two together.
 - **`RESUME` is not offered while a session is on the board**, waiting or not: a log does not
   say that its process has ended, and two on one session would write over each other.
 - **What the archive does not hold cannot be saved.** `EXPORT .MD` stands only for a
@@ -546,14 +552,15 @@ conversations.
   `error_count`, so the layer key, the `core`'s notch, the X-Ray and the field's notch are one count.
   A call nothing has come back from is not one. It is `RUNNING` in the last turn of a session
   whose turn is not over, and `NO ANSWER` anywhere else (`openWord`, `reader.contract`).
-- **The turn you are at is the one on the screen**, and the head, the `core`'s line, the X-Ray's
+- **The turn you are at is the one on the screen**, and the `core`'s line, the X-Ray's
   cursor, `j`, `k`, `REF` and the address go by it. No frame of a scroll pays for that. The page
   module hears a scroll end, waits 120 ms (a wheel ends one a notch), and again while turns are being laid, asks the browser which turn
   is at the reading line, and says it only when it is another (`look`, `modules/web/index.js`);
   then the turn and the address change in one commit. Asked at every `scrollend`, through an
   action, it cost 20 ms a notch in a conversation of 257 turns.
 - **A jump and that rule do not argue.** A turn gone to stands 18 px under the top and the
-  reading line is 66 px under it. Where the text ends a turn can stand no higher than it does: in
+  reading line 66 px under it, so no turn is lower than 50 px, or `k` to a short one would
+  land on the one after it. Where the text ends a turn can stand no higher than it does: in
   sight, it is still the one. While the module holds a match, or the address's turn, in its place
   as the text is set, a scroll is its own and says nothing. A turn not yet fetched, or with too
   little laid under it, is gone to again when there is more (`xrayPending`).
@@ -572,7 +579,16 @@ conversations.
   a key that changed between the two would open another line and lose the focus.
 - **A match is a place on the page.** siftd finds words in a prompt as the log has it; one in
   nothing but a harness's tag is on no page and is dropped (`inSight`, `lib/transcript.ts`).
-- **Every turn is laid**, also one nobody typed: it says `HARNESS`, a line of what was written
+- **A folded turn has its place.** The turns nobody said anything in at the start (`quietIn`,
+  `lib/transcript.ts`) are one line, and an empty box for each (`turn-0`, `turn-1`) stands in it: the
+  App and the page module ask where a turn is by that name. To go to one by `k`, by `j`, by the
+  column or by its address opens the line, and it stays open, so going on moves nothing.
+- **`reader-flow`'s first line is as far down as `reader-scroll`'s padding.** `paper` reads from it
+  whether the text was scrolled (12 px, 10 when narrow): change the padding, the scroll margin and that
+  figure together.
+- **A paste is taken out before the harness's tags are read** (`askedIn`), so a tag inside what was
+  pasted is not taken for the harness's own, and a wrapper's name is on no page and is no match.
+- **Every turn is there**, also one nobody typed: it says `HARNESS`, a line of what was written
   there, and `NO REPLY` when nothing answered. Leaving it out made the numbers skip.
 - **A conversation's link is a visit, a step is not.** A link pressed in the reader or its side
   list stands the conversation over the one it was opened from (`visit`, `app.contract`), so Back
@@ -879,13 +895,13 @@ conditionally, so there is one key a semantics:
 | `KeyButton(label, said, tip, tid, still, press)` | a key that presses | keep these instead, esc, try again |
 | `KeySwitch(label, said, tip, tid, on, still, press)` | a switch, latched down and inverted while on | sound, the keys that arrange |
 | `KeyPick(name, said, tid, on, still, press)` + face | one of a bank, latched down in pyrite while picked (`name` is its id) | the suggestions: Tab moves the latch, Return takes it |
-| `KeyOpen(name, said, tip, tid, open, still, press)` + face | opens something; latched as `KeySwitch` is while open; `name` is its id, so the focus can come back | the help, a ribbon or strip chip's `tray` |
+| `KeyOpen(name, said, tip, tid, open, still, press)` + face | opens something; latched as `KeySwitch` is while open; `name` is its id, so the focus can come back | the help, a ribbon or strip chip's `tray`, the `papers`' keys, `BY KIND` and `MORE`, `+ TAG` |
 | `KeyLink(label, href, tid, current, still)` | a link in a box, latched while it is the page you are on | `PAN`, `ASSAY` and `ATLAS` in the bar, a running conversation's agents, back to the pan |
 | `KeyGlyph(glyph, …)`, `KeyGlyphSwitch(glyph, …, on, …)`, `KeyAim(glyph, …, aim, unaim)` | 24 square, a pixel glyph for a face; the switch latches; `KeyAim` says when it has the focus | remove, shut; keep what it holds back (latched while it does); a `bay`'s remove, whose focus shows its arcs |
 | `Glyph(name)` | `turn` (two opposed arrows), `lift`/`shut` (an X): whole-pixel rects in an 8 by 8 box (a capital's height), the stamp face's own grid | inside a glyph key |
 | `KeyName(name)` | a key drawn, never pressed: a stamp in a 1 px box with a 2 px skirt, no shadow | the bar's hint, the help's keys, `tab` on a suggestion |
 | `Rivets(tone)` | four 2 px squares 2 px in from a plate's corners | a `bay`'s nameplate |
-| `LayerKey`, `StepKey`, `LineKey` (`reader.contract`) | the same box, travel and latch: a switch with a face and an id that sits flush when it has nothing to pass; a glyph key that sits flush when there is nowhere to step; a key whose tip is the line it stands for | the Reader's layer keys; before and after; `RESUME`, `REF`, `EXPORT .MD` |
+| `LayerKey`, `StepKey`, `LineKey` (`reader.contract`) | the same box, travel and latch: a switch with a face and an id; a glyph key that sits flush when there is nowhere to step; a key whose tip is the line it stands for | the Reader's layer keys; before and after; `RESUME`, `REF`, `EXPORT .MD` |
 
 The keys that start a heavy redraw are `KeyHeavy` and do not travel: they shrink under the
 pointer ("Writing contracts", above). Used like this:
@@ -929,13 +945,19 @@ row gap=6 role="group" aria-label="Arrange the conversations"
 It is laid as a geologist lays a core: one lifted slab on the floor, the Reader's only offset, and nothing
 inside it is a card.
 
-- The head stamps where you are (`242 OF 600 IN THE PAN`, the turn you are on counted on drums,
-  the harness and the model with their marks), then the title in Syne and the facts as one
-  Martian Mono line, then `RESUME`, `REF` and `EXPORT .MD`. What one of them gave stands under
-  it, in a field that can be selected.
+- **The head is three lines, so what was said begins near the top**: by 300 px in a window 1440 by
+  900, by 340 at 700 wide, two lines of title or not. The title in Syne (19 px past one line's
+  length, 25 under it), with `242 OF 600` beside the keys that step through the kept; one quiet
+  line of facts in Martian Mono, no stamp in it; one row of keys. The head does not say what the
+  column of turns says. Tags, or a match in a narrow window, may take a row more.
+- **One key leads.** `RESUME` is on the ink (`key.on`) with a pixel arrow, and raised, where a latched
+  key is flush. A sub-agent has the way to its sender in that place.
+- **The second row of keys** (`BY KIND`, `MORE` when narrow) opens by its key, and by itself with the
+  X-Ray on or while something in it is on, so nothing that is on is out of sight; its key is gone
+  then. `REF`'s and the others' answer stands under the keys, in a field that can be selected.
 - The layer keys are latched down while their layer passes. They are also the `core`'s legend,
-  each carrying the hatch it lights.
-- A turn's heading is a section line: a plug cut from its own bed, `TURN 07` (pyrite for the
+  each carrying the hatch it lights. `WORDS ONLY` is there once something passes, to shut it all.
+- A turn's heading is a section line: a plug cut from its own bed, `TURN 07` (ink for the
   turn you are on), its time, then its calls and failures.
 - What was asked is Schibsted 500 under a 3 px ink rule; what was said is plain 16 px prose,
   about 72 characters a line; thought is true italic under a moss rule; a call is a line of
@@ -1083,6 +1105,7 @@ puts it back.
 | have a long conversation | `/__long {"on": true}`: 01A is 30 turns |
 | have no embeddings | `/__index {"on": false}` |
 | have sessions run | `/__live {"step": "working"}`; the steps are in `ui/server-live.ts` |
+| have a conversation begun after `/clear`, its prompt pasted | `/__quiet {"on": true}`: 01D has two turns more at its start |
 | have a swarm, and a call tied to its agent | `/__kin {"on": true}`: 01A has two more sub-agents, and `"more": 90` gives it that many again |
 
 **What a journey can and cannot read.** It reads text, the tree and the App's state. It cannot

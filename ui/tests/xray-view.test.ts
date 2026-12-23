@@ -2,6 +2,7 @@ import { expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { contractBlock } from './fixtures';
+import { FAMILIES } from '../lib/transcript';
 
 const xray = readFileSync(join(import.meta.dir, '..', 'xray.contract'), 'utf8');
 const lineOf = (src: string, needle: string) => src.split('\n').find((l) => l.includes(needle)) ?? '';
@@ -25,17 +26,13 @@ test('the readout never leaves the log\'s box (X9): 8 px in from its left, on it
 
 const reader = readFileSync(join(import.meta.dir, '..', 'reader.contract'), 'utf8');
 
-test('the papers\' keys are keys that open (aria-expanded, the pyrite latch), in one fixed place at the bank\'s right end after a rule', () => {
-  const key = xray.slice(xray.indexOf('component PaperKey'), xray.indexOf('component PaperHead'));
-  expect(key).toContain('aria-expanded=open');
-  expect(key).not.toContain('aria-pressed');
-  expect(key).toContain('border-color=(open ? "kept" : "line.strong") background-color=(open ? "kept.wash" : "raised")');
-  const slot = reader.slice(reader.indexOf('testId="papers"') - 400, reader.indexOf('testId="papers"') + 600);
-  expect(slot).toContain('position=(wide ? "absolute" : "relative") top=(wide ? 10 : 0) right=(wide ? 16 : 0) height=24');
-  expect(slot).toContain('border-left=(wide ? "1px solid var(--line)" : "none")');
-  expect(slot).toContain('PaperKey(name=`paper-${p}`');
-  expect(slot).not.toContain('LayerKey(name=`paper-');
-  expect(reader).toContain('padding=(wide ? (xrayOpen ? `10px ${16 + paperSlot()}px 12px 24px` : "10px 16px 12px 24px") : "10px 12px 12px 16px")');
+test('the papers\' keys are keys that open, first in the head\'s second row', () => {
+  const second = contractBlock(reader, /^\s*row .*testId="head-more"/);
+  expect(second.indexOf('testId="papers"')).toBeGreaterThan(0);
+  expect(second.indexOf('testId="papers"')).toBeLessThan(second.indexOf('testId="kinds"'));
+  expect(second).toContain('KeyOpen(name=`paper-${p}`');
+  // One with nothing to show is not drawn, but one that is open is, or it could not be put away.
+  expect(second).toContain('.filter(p => passes(shown, p) or not paperOff(p, files, related, swarm))');
 });
 
 test('RELATED reads – when the server has no neighbours to give, and sits flush only when it is ready with none', () => {
@@ -43,7 +40,7 @@ test('RELATED reads – when the server has no neighbours to give, and sits flus
   expect(reader).toMatch(/fn paperOff[^\n]*\n[^\n]*paperCount\(p, files, related, swarm\) == "0"/);
 });
 
-test('seats and padding: the XRAY key sits in a foot of the tray, in its flow; every log header box holds its text 4 px in', () => {
+test('seats and padding: the XRAY key sits in a foot of the tray, in its flow; every log header box holds its text 4 px in, and every column says its kind in full', () => {
   const tray = reader.slice(reader.indexOf('component CoreTray'), reader.indexOf('component Plug'));
   expect(tray).toContain('row flex="none" justify-content="center" testId="xray-latch"');
   expect(tray).not.toContain('bottom=-15');
@@ -52,7 +49,9 @@ test('seats and padding: the XRAY key sits in a foot of the tray, in its flow; e
   const insets = heads.map((line) => ['left', 'right'].map((edge) => line.match(new RegExp(`\\b${edge}=(\\d+)\\b`))?.[1]));
   expect(insets).toEqual([['0', '0'], ['4', '4'], ['4', '4']]);
   expect(lineOf(xray, 'text "calls" class=Stamp')).toContain('left=4');
-  expect(lineOf(xray, 'text c class=Stamp color="ink.mute"')).toContain('left=max(4, f * 11)');
+  const code = lineOf(xray, 'left=max(4, f * 11)');
+  expect(code).toContain('text c title=(match familyNames().at(f)');
+  expect(xray).toContain(`fn familyNames(): string[] = [${FAMILIES.map((f) => `"${f}"`).join(', ')}]`);
 });
 
 test('a RELATED row\'s workspace is never cut (X13): its column the longest shown, at most a third of the row, a longer one wrapping in its cell', async () => {
@@ -102,17 +101,17 @@ test('a change of conversation lays the transcript where the head says (X24): a 
   expect(land).toContain('if landed != script.id');
   expect(land).toContain('landed = script.id');
   expect(land).toContain('sheet = place != "" and not place.startsWith("reader-flow")');
-  expect(land).toContain('if not foot and place == ""\n        scrollIntoView(turnAt == 0 ? "reader-flow" : `turn-${turnAt}`)');
+  expect(land).toContain('if not foot and place == ""\n        scrollIntoView(turnAt == 0 or (turnAt == script.quiet and not quietOpen) ? "reader-flow" : `turn-${turnAt}`)');
   const flow = contractBlock(reader, /^\s*column .*id="reader-flow"/);
-  expect(flow).toContain('scroll-margin-top=(wide ? 18 : 16)');
+  expect(flow).toContain('scroll-margin-top=(wide ? 12 : 10)');
   expect(flow).toContain('if landed != script.id\n');
   expect(flow).toContain('view intersect=land height=0 margin-bottom=-36 aria-hidden=true testId="reader-landing"');
-  expect(lineOf(reader, 'testId="reader-scroll"')).toContain('padding=(wide ? "18px 24px 96px 24px" : "16px 16px 72px")');
+  expect(lineOf(reader, 'testId="reader-scroll"')).toContain('padding=(wide ? "12px 24px 96px 24px" : "10px 16px 72px")');
 });
 
 test('a paper opened out of sight is a sheet under the head (X11): over the transcript, opaque, its own scroll, at most 60%; the transcript never moves', () => {
   expect(reader).toContain('press=paper(p))');
-  expect(reader).toContain('sheet = frame("reader-flow").y < frame("reader-scroll").y + 17');
+  expect(reader).toContain('sheet = frame("reader-flow").y < frame("reader-scroll").y + (wide ? 12 : 10)');
   expect(lineOf(reader, 'column gap=36 opacity=(loading ? 0.45 : 1)')).toContain('id="reader-flow"');
   expect(reader.match(/Papers\(papers=papers/g)?.length).toBe(1);
   const box = reader.slice(reader.indexOf('if (xrayOpen or not wide) and papers != ""\n'), reader.indexOf('scroll id="reader-scroll"'));
@@ -120,5 +119,5 @@ test('a paper opened out of sight is a sheet under the head (X11): over the tran
   expect(box).toContain('background-color="raised" overscroll-behavior="contain"');
   expect(box).toContain('border-bottom=(sheet ? "1px solid var(--line.strong)" : "none")');
   expect(box).toContain('resize=sheetFit testId=(sheet ? "paper-sheet" : "papers-inline")');
-  expect(lineOf(reader, 'testId="reader-scroll"')).toContain('padding=(wide ? "18px 24px 96px 24px" : "16px 16px 72px") scroll-padding-top=(sheeted ? sheetH : 0)');
+  expect(lineOf(reader, 'testId="reader-scroll"')).toContain('padding=(wide ? "12px 24px 96px 24px" : "10px 16px 72px") scroll-padding-top=(sheeted ? sheetH : 0)');
 });

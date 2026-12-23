@@ -15,7 +15,7 @@ import type { Result, Sources } from '../app.contract.d.ts';
 import { calledOf, conversationNow, findConversation, getJson, Refusal, sifted, splitStack, toConversation, type Conversation, type Sifted } from './corpus';
 import { compact, plural } from './format';
 import { S } from './field/sim';
-import { harnessMark } from './marks';
+import { harnessMark, vendorOf } from './marks';
 import { parseMesh, passes, taggedAside } from './mesh';
 import { plainPassage } from './search';
 import { harnessKey } from './table';
@@ -76,7 +76,7 @@ const NO_NEXT: Lane['next'] = { id: '', title: '', turns: 0 };
 const UNKNOWN: Lane = { off: false, known: false, lost: false, seq: 0, marks: '', spared: '', open: NO_OPEN, waiting: 0, next: NO_NEXT, met: '' };
 const NOTHING: Running = { lines: [], turn: 0, working: 0, quiet: 0, grew: 0, done: 0, held: 0 };
 /** The place of a line that left, kept until the list is drawn again: it has no state. */
-const BLANK: Line = { id: '', state: '', word: '', since: '', via: '', viaName: '', title: '', workspace: '', tool: '', note: '', child: false, agents: [], agentsMore: 0, agentsSaid: '', turns: 0, tokens: '', said: '' };
+const BLANK: Line = { id: '', state: '', word: '', since: '', via: '', viaName: '', title: '', workspace: '', tool: '', note: '', child: false, agents: [], agentsMore: 0, agentsSaid: '', model: '', by: '', turns: 0, tokens: '', said: '' };
 
 type Face = 'turn' | 'working' | 'grew' | 'quiet' | 'done';
 /** Yours to answer first, then what runs, then what only grew or fell silent, then what ended with nobody to answer it. */
@@ -128,7 +128,7 @@ function lineOf(row: Wire, out: readonly Wire[]): Line {
     id: row.id, state: faceOf(row), word, since, via, viaName, title, workspace, tool, note,
     child: row.parent_id !== undefined,
     agents: agents.slice(0, DIAMONDS), agentsMore: Math.max(0, agents.length - DIAMONDS), agentsSaid,
-    turns: row.turns, tokens: compact(row.tokens),
+    model: row.model ?? 'unknown', by: vendorOf(row.model ?? 'unknown'), turns: row.turns, tokens: compact(row.tokens),
     said: [`${word}${since === '' ? '' : `, ${since}`}`, title, `${viaName}, ${workspace}`, tool === '' ? '' : `${tool} ${note}`, agentsSaid].filter((x) => x !== '').join('. '),
   };
 }

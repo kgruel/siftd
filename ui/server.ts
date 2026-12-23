@@ -59,11 +59,22 @@ const noise = (n: number): Fixture[] => Array.from({ length: n }, (_, i) => ({
 }));
 
 interface Call { id: string; name: string; status: string; input: object; result: object; stdout?: string; agent?: string }
-interface Turn { prompt: string | null; thinking: string; calls: Call[]; text: string }
+interface Turn { prompt: string | null; injected?: string; thinking: string; calls: Call[]; text: string }
 
 const TURNS: Record<string, number> = { '01A': 3, '01C': 2 };
 
+/** 01D begun as Claude Code begins one after `/clear` (`/__quiet`): two turns nobody said anything in, then a prompt that was pasted, with a line typed after it. */
+let quiet = false;
+const silent = (turn: Partial<Turn>): Turn => ({ prompt: null, thinking: '', calls: [], text: '', ...turn });
 function turnsOf(c: Fixture): Turn[] {
+  if (!quiet || c.id !== '01D') return spokenOf(c);
+  return [
+    silent({ injected: 'local command caveat' }), silent({ prompt: '<command-name>/clear</command-name>\n<command-message>clear</command-message>\n<command-args></command-args>' }),
+    ...spokenOf(c).map((turn) => ({ ...turn, prompt: `<pasted_content id="q1">\n${turn.prompt}\n</pasted_content id="q1">\n\nAnswer in a line.` })),
+  ];
+}
+
+function spokenOf(c: Fixture): Turn[] {
   const n = TURNS[c.id] ?? 1;
   return Array.from({ length: n }, (_, t) => {
     const id = (k: number) => `${c.id}T${t}C${k}`;
@@ -121,7 +132,7 @@ function narrativeOf(c: Fixture, turn: Turn, t: number, thinking: boolean, conte
 function turnJson(c: Fixture, turn: Turn, t: number, thinking: boolean, content: boolean) {
   return {
     timestamp: stamp(c, t),
-    prompt: turn.prompt,
+    prompt: turn.prompt, ...(turn.injected ? { injected: turn.injected } : {}),
     ...(turn.prompt ? { prompt_id: `${c.id}P${t}`, } : { preamble: true }),
     tokens: { input: Math.round(c.tokens * 0.9 / (TURNS[c.id] ?? 1)), output: Math.round(c.tokens * 0.1 / (TURNS[c.id] ?? 1)) },
     response_ids: [`${c.id}R${t}`],
@@ -301,6 +312,13 @@ Bun.serve({ hostname: '127.0.0.1', port: PORT, idleTimeout: 255, routes: {
     if (typeof body?.on !== 'boolean') return send({ error: 'on must be true or false' }, 400);
     TURNS['01A'] = body.on ? 30 : 3;
     return send({ turns: TURNS['01A'] });
+  },
+  '/__quiet': async (req) => {
+    if (req.method !== 'POST') return send({ error: 'method not allowed' }, 405);
+    const body: any = await req.json().catch(() => undefined);
+    if (typeof body?.on !== 'boolean') return send({ error: 'on must be true or false' }, 400);
+    quiet = body.on;
+    return send({ quiet });
   },
   '/__kin': async (req) => {
     if (req.method !== 'POST') return send({ error: 'method not allowed' }, 405);
