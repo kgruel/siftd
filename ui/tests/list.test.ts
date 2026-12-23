@@ -178,7 +178,8 @@ group('the rows on the page', () => {
       element.children = at.map((i) => ({
         dataset: { at: String(i) }, matches: () => i === hovered,
         getAttribute: (k: string) => said.get(i)?.[k] ?? null, setAttribute: (k: string, v: string) => { said.set(i, { ...said.get(i), [k]: v }); },
-        getBoundingClientRect: () => ({ top: 300 + tops[i]! - box.scrollTop, bottom: 300 + tops[i]! + 37 - box.scrollTop }),
+        // A row is as tall as the way to the next: one that has its passage is a line taller itself.
+        getBoundingClientRect: () => ({ top: 300 + tops[i]! - box.scrollTop, bottom: 300 + (tops[i + 1] ?? tops[i]! + 37) - box.scrollTop }),
       }));
       hatch({ hatch: 'places', element, data: { rows: '7822', hand: String(over.hand ?? -1), laid: [over.seq ?? 1, ...at.map((i) => tops[i])].join(' ') } });
     };
@@ -209,7 +210,7 @@ group('the rows on the page', () => {
     // The rows begin under the head, so each stands 28 px lower than its own top.
     const below = (tops: Record<number, number>) => Object.fromEntries(Object.entries(tops).map(([i, y]) => [i, y + LIST_HEAD]));
     const moved = (scrollTop: number, head: 'sticky' | 'static') => { const p = page(scrollTop, head); p.lay(below(before)); p.lay(below(after)); return p.box.scrollTop - scrollTop; };
-    // Scrolled by two rows, the head covers the third but for its last px; by a row and a half, the second.
+    // Scrolled by two rows and all but a px of the third, the head covers the third; its own passage does not put it in sight.
     expect(moved(74 + 36, 'sticky')).toBe(after[3] - before[3]);
     expect(moved(74, 'sticky')).toBe(after[2] - before[2]);
     expect(moved(55, 'sticky')).toBe(after[1] - before[1]);

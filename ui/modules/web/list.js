@@ -34,7 +34,10 @@ export function places(e) {
   requestAnimationFrame(() => { box.style.overflowAnchor = ''; });
   const head = box.querySelector('[data-testid="list-names"]');
   const edge = Math.max(box.getBoundingClientRect().top, head ? head.getBoundingClientRect().bottom - 1 : 0);
-  const inSight = (row) => row.getBoundingClientRect().bottom - grew(row) > edge + 1;
+  // How much taller a row is itself: the next one moved by that much more than it did.
+  const taller = (row) => { const next = rows[rows.indexOf(row) + 1]; return next === undefined ? 0 : grew(next) - grew(row) || 0; };
+  // Whether it was in sight before any of them grew.
+  const inSight = (row) => row.getBoundingClientRect().bottom - grew(row) - taller(row) > edge + 1;
   const held = rows.find((row) => row.matches(':hover')) ?? rows.find((row) => row.dataset.at === e.data.hand && inSight(row)) ?? rows.find((row) => !Number.isNaN(grew(row)) && inSight(row));
   if (held && !Number.isNaN(grew(held))) box.scrollTop += grew(held);
 }
