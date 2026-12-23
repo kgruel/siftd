@@ -48,10 +48,14 @@ class Issuer:
     @classmethod
     def configured(cls, config_path: Path | None = None) -> Issuer:
         table = load_config(config_path).get("auth")
-        auth: Mapping[str, Any] = table if isinstance(table, dict) else {}
+        return cls.of(table if isinstance(table, dict) else {}, "[auth]")
+
+    @classmethod
+    def of(cls, auth: Mapping[str, Any], where: str) -> Issuer:
+        """The issuer a table of config.toml names; ``where`` is what the table is called there."""
         missing = [key for key in ("issuer", "client_id") if not auth.get(key)]
         if missing:
-            raise SignInError(f"sign-in is not set up: add {' and '.join(missing)} under [auth] in config.toml")
+            raise SignInError(f"sign-in is not set up: add {' and '.join(missing)} under {where} in config.toml")
         return cls(
             url=str(auth["issuer"]),
             client_id=str(auth["client_id"]),

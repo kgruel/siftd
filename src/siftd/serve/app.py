@@ -19,13 +19,16 @@ from litestar.middleware.compression import CompressionMiddleware
 from litestar.response import Response
 from litestar.static_files import create_static_files_router
 
+from siftd.capture.exchange import ExchangeError
 from siftd.config import device_name
 from siftd.index import IndexBusyError, IndexUnavailableError, SearchEmbedder
 from siftd.index.query import AmbiguousPrefixError
 from siftd.paths import accounts_dir as default_accounts_dir
 from siftd.paths import annotations_dir as default_annotations_dir
+from siftd.paths import vault_dir as default_vault_dir
 from siftd.paths import vectors_dir as default_vectors_dir
 from siftd.serve.auth import create_auth_middleware, validate_auth_config
+from siftd.serve.refresh import Refresher
 from siftd.serve.routes import (
     KeptColumns,
     atlas_route,
@@ -46,6 +49,7 @@ from siftd.serve.routes import (
     workspace_detail_route,
     workspaces_route,
 )
+from siftd.serve.sync_routes import SYNC_ROUTES, Stores, refused
 from siftd.serve.ui_static import create_ui_handlers
 from siftd.surface.live import LiveDesk
 
@@ -69,6 +73,7 @@ _ROUTES = (
     tag_write_route,
     live_route,
     live_detail_route,
+    *SYNC_ROUTES,
 )
 
 
@@ -145,6 +150,7 @@ class _CompressOnce(CompressionMiddleware):
 def create_app(
     *,
     index_path: Path,
+    vault_dir: Path | None = None,
     annotations_dir: Path | None = None,
     accounts_dir: Path | None = None,
     vectors_dir: Path | None = None,
@@ -153,13 +159,16 @@ def create_app(
     ui_dir: Path | None = None,
     config_path: Path | None = None,
     live: LiveDesk | None = None,
+    refresher: Refresher | None = None,
 ) -> Litestar:
-    """Create the Litestar ASGI application serving the 15 Sieve JSON routes, OIDC, and optional Sieve UI.
+    """Create the Litestar ASGI application serving the Sieve JSON routes, push and pull, OIDC, and optional Sieve UI.
 
     Search resolves the configured embedder lazily once per app instance; ``[embed]`` changes require a restart.
     ``live`` reads this machine's session logs; without one the live routes say there is nothing live. A tag is
     written to ``accounts_dir``, for a conversation that is an account's, or else to ``annotations_dir``.
+    ``refresher`` brings the index up to date after a push; without one, that is somebody else's to do.
     """
+    resolved_vault = vault_dir if vault_dir is not None else default_vault_dir()
     resolved_annotations = annotations_dir if annotations_dir is not None else default_annotations_dir()
     resolved_accounts = accounts_dir if accounts_dir is not None else default_accounts_dir()
     resolved_vectors = vectors_dir if vectors_dir is not None else default_vectors_dir()
@@ -190,11 +199,13 @@ def create_app(
 
     return Litestar(
         route_handlers=route_handlers,
+        lifespan=[refresher.running] if refresher is not None else [],
         exception_handlers={
             IndexBusyError: _err_handler(503, "index is busy", headers={"Retry-After": "1"}),
             IndexUnavailableError: _err_handler(503, "index unavailable"),
             EmbedderUnavailable: _err_handler(503, "embedder unavailable"),
             AmbiguousPrefixError: lambda _request, exc: Response(content=exc.to_dict(), status_code=400),
+            ExchangeError: refused,
             ValueError: _err_handler(400, "invalid request", scrub=False),
             FileNotFoundError: _err_handler(404, "resource not found"),
             LookupError: _err_handler(404, "resource not found"),
@@ -210,6 +221,17 @@ def create_app(
             "search_embedder": Provide(_const(search_embedder)),
             "live": Provide(_const(live)),
             "kept_columns": Provide(_const(KeptColumns())),
+            "stores": Provide(
+                _const(
+                    Stores(
+                        vault_dir=resolved_vault,
+                        annotations_dir=resolved_annotations,
+                        accounts_dir=resolved_accounts,
+                        device=resolved_device,
+                    )
+                )
+            ),
+            "pushed": Provide(_const(refresher.pushed if refresher is not None else lambda: None)),
         },
         middleware=middleware,
     )

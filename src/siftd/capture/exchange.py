@@ -23,7 +23,7 @@ import re
 import sys
 import tempfile
 import time
-from collections.abc import Callable, Container, Iterator, Mapping
+from collections.abc import Callable, Container, Iterable, Iterator, Mapping
 from dataclasses import dataclass, replace
 from functools import cache
 from pathlib import Path
@@ -103,13 +103,14 @@ class Parcel:
 
 @dataclass(frozen=True)
 class Moved:
-    """What an exchange did: the bytes that went over, and the logs that could not (see :class:`Unexplained`)."""
+    """What an exchange did, each log by its device and its name."""
 
-    size: int = 0
-    left_out: tuple[tuple[str, str], ...] = ()  # (device, log)
+    size: int = 0  # the bytes that went over
+    left_out: tuple[tuple[str, str], ...] = ()  # the logs that could not be taken in (see :class:`Unexplained`)
+    logs: frozenset[tuple[str, str]] = frozenset()  # the logs that there is more of now
 
     def __add__(self, other: Moved) -> Moved:
-        return Moved(self.size + other.size, self.left_out + other.left_out)
+        return Moved(self.size + other.size, self.left_out + other.left_out, self.logs | other.logs)
 
 
 class Side(Protocol):
@@ -120,8 +121,8 @@ class Side(Protocol):
     def devices(self) -> list[str]: ...
     def held(self, device: str) -> dict[str, Held]: ...
     def parcels(self, device: str, theirs: Mapping[str, Held]) -> Iterator[Parcel]: ...
-    def chunk(self, sha256: str) -> bytes: ...
-    def stage(self, sha256: str, packed: bytes) -> None: ...
+    def chunks(self, sha256s: Iterable[str]) -> Iterator[tuple[str, bytes]]: ...
+    def stage(self, chunks: Iterable[tuple[str, bytes]]) -> None: ...
     def receive(self, device: str, parcel: Parcel) -> tuple[str, ...]: ...
 
 
@@ -285,21 +286,26 @@ class Store:
         for sha in dict.fromkeys(_named_chunks(tail)):
             yield from [sha] if self._has(sha) else filter(self._has, stand_ins.get((tail.log, sha), ()))
 
-    def chunk(self, sha256: str) -> bytes:
-        """A chunk as it is kept, packed."""
-        return self._chunk_path(sha256).read_bytes()
+    def chunks(self, sha256s: Iterable[str]) -> Iterator[tuple[str, bytes]]:
+        """Chunks as they are kept, packed. Raises :class:`ExchangeError` for one that is no longer here."""
+        for sha in sha256s:
+            try:
+                yield sha, self._chunk_path(sha).read_bytes()
+            except FileNotFoundError as exc:
+                raise ExchangeError(f"chunk {sha} was swept while it was asked for: exchange again") from exc
 
-    def stage(self, sha256: str, packed: bytes) -> None:
-        """Keep a chunk beside the vault until its log arrives, if it is what its name says."""
-        self._chunk_path(sha256)
-        if not _is_chunk(sha256, packed):
-            raise ExchangeError(f"chunk {sha256} arrived damaged")
-        self._staging.mkdir(parents=True, exist_ok=True, mode=0o700)
+    def stage(self, chunks: Iterable[tuple[str, bytes]]) -> None:
+        """Keep chunks beside the vault until their logs arrive, each if it is what its name says."""
+        for sha, packed in chunks:
+            self._chunk_path(sha)
+            if not _is_chunk(sha, packed):
+                raise ExchangeError(f"chunk {sha} arrived damaged")
+            self._staging.mkdir(parents=True, exist_ok=True, mode=0o700)
+            fd, name = tempfile.mkstemp(dir=self._staging, prefix=".tmp-")
+            with os.fdopen(fd, "wb") as fh:
+                fh.write(packed)
+            os.replace(name, self._staging / f"{sha}.zst")
         self._drop_forgotten()
-        fd, name = tempfile.mkstemp(dir=self._staging, prefix=".tmp-")
-        with os.fdopen(fd, "wb") as fh:
-            fh.write(packed)
-        os.replace(name, self._staging / f"{sha256}.zst")
 
     def _drop_forgotten(self) -> None:
         for path in self._staging.glob("*"):
@@ -438,7 +444,7 @@ def _append(tail: Tail, path: Path) -> None:
         os.fsync(fh.fileno())
 
 
-def _deliver(device: str, parcel: Parcel, chunk: Callable[[str], bytes], to: Side) -> Moved:
+def _deliver(device: str, parcel: Parcel, of: Side, to: Side) -> Moved:
     """Hand ``parcel`` over, chunks first. If a log in it cannot be taken in, the others still are."""
     sent = sum(len(tail.data) for tail in parcel.tails)
     staged: set[str] = set()
@@ -446,21 +452,25 @@ def _deliver(device: str, parcel: Parcel, chunk: Callable[[str], bytes], to: Sid
         while lacking := to.receive(device, parcel):
             if staged >= set(lacking):
                 raise ExchangeError(f"{device}: {len(lacking)} chunks were sent and are still not there")
-            for sha in lacking:
-                packed = chunk(sha)
-                to.stage(sha, packed)
+            for sha, packed in (batch := list(of.chunks(lacking))):
                 staged.add(sha)
                 sent += len(packed)
+            to.stage(batch)
     except Unexplained:
         if len(parcel.tails) == 1:
             return Moved(left_out=((device, parcel.tails[0].log),))
-        return sum((_deliver(device, Parcel((tail,)), chunk, to) for tail in parcel.tails), Moved())
-    return Moved(sent)
+        return sum((_deliver(device, Parcel((tail,)), of, to) for tail in parcel.tails), Moved())
+    return Moved(sent, logs=frozenset((device, tail.log) for tail in parcel.tails))
 
 
 def push(ours: Store, theirs: Side, chosen: Chosen | None = None) -> Moved:
     """Send what ``theirs`` lacks of this machine's own captures and tags, all of them or the ``chosen`` ones, and of
-    every erasure that this machine knows of.
+    every erasure that this machine knows of (:func:`offered`)."""
+    return sum((_deliver(device, p, ours, theirs) for device, p in offered(ours, theirs, chosen)), Moved())
+
+
+def offered(ours: Store, theirs: Side, chosen: Chosen | None = None) -> Iterator[tuple[str, Parcel]]:
+    """What a :func:`push` sends, by the device whose logs they are.
 
     What is said about a session goes where its log goes, and where it already is: a server hears of an erasure when
     no index knows the session any more, and never hears of a session it is not meant to hold.
@@ -498,17 +508,13 @@ def push(ours: Store, theirs: Side, chosen: Chosen | None = None) -> Moved:
     def of_another(log: str) -> bool | Callable[[dict], bool]:
         return log == ERASURES and of_ours(log)
 
-    moved = Moved()
     # The erasures of others come first: this machine may have no more of a log than they left of it.
     for device in [d for d in ours.erased_by() if d not in (ours.device, theirs.device)]:
-        for parcel in ours.parcels(device, held(device), of_another):
-            moved += _deliver(device, parcel, ours.chunk, theirs)
-    for parcel in ours.parcels(ours.device, there, of_ours):
-        moved += _deliver(ours.device, parcel, ours.chunk, theirs)
-    return moved
+        yield from ((device, parcel) for parcel in ours.parcels(device, held(device), of_another))
+    yield from ((ours.device, parcel) for parcel in ours.parcels(ours.device, there, of_ours))
 
 
-def pull(ours: Store, theirs: Side) -> Moved:
+def pull(ours: Side, theirs: Side) -> Moved:
     """Take in what ``theirs`` holds and this machine does not, of every device.
 
     A log may name a chunk that another device's erasure did away with, and is left out until that erasure is here.
@@ -516,10 +522,10 @@ def pull(ours: Store, theirs: Side) -> Moved:
     """
     moved = Moved()
     for _ in range(2):
-        moved = Moved(moved.size)
+        moved = replace(moved, left_out=())
         for device in theirs.devices():
             for parcel in theirs.parcels(device, ours.held(device)):
-                moved += _deliver(device, parcel, theirs.chunk, ours)
+                moved += _deliver(device, parcel, theirs, ours)
         if not moved.left_out:
             break
     return moved

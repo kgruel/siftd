@@ -1241,7 +1241,7 @@ def test_exchange_meets_an_erasure_made_on_the_other_side(tmp_path: Path) -> Non
     # The laptop does not know of it yet, and sends the chunk once more: the text does not stay
     (sha,) = parcel.chunks
     assert hub.receive("laptop", parcel) == (sha,)
-    hub.stage(sha, laptop.chunk(sha))
+    hub.stage(laptop.chunks([sha]))
     assert hub.receive("laptop", parcel) == ()
     assert [got.data for got in Reader(hub.vault).lines(source)] == [b"one\n", None]
     for zst in hub.vault.parent.rglob("*.zst"):
@@ -1263,7 +1263,7 @@ def test_exchange_refuses_what_is_damaged_or_misnamed_and_takes_nothing_in(tmp_p
     Vault(hub.vault, "hub")
     (good,) = laptop.parcels("laptop", {})
     (sha,) = good.chunks
-    packed, untouched = laptop.chunk(sha), _files(hub)
+    ((_, packed),), untouched = laptop.chunks([sha]), _files(hub)
     (tail,) = good.tails
     for name, data in (
         (sha, packed[:-3]),
@@ -1275,7 +1275,7 @@ def test_exchange_refuses_what_is_damaged_or_misnamed_and_takes_nothing_in(tmp_p
         (sha.upper(), packed),
     ):
         with pytest.raises(ExchangeError):
-            hub.stage(name, data)
+            hub.stage([(name, data)])
     record = json.loads(tail.data)
     bad: list[tuple[str, str, bytes]] = [
         ("laptop", "sources/../../../../x.jsonl", tail.data),
@@ -1300,12 +1300,12 @@ def test_exchange_refuses_what_is_damaged_or_misnamed_and_takes_nothing_in(tmp_p
     assert _files(hub) == untouched
 
     # A chunk whose log never comes is dropped after a day, and the same parcel twice is taken in once
-    hub.stage(sha, packed)
+    hub.stage([(sha, packed)])
     (staged,) = (p for p in hub.vault.parent.rglob("*.zst"))
     os.utime(staged, (0, 0))
     assert hub.receive("laptop", Parcel(())) == () and not staged.exists()
     assert hub.receive("laptop", good) == (sha,)
-    hub.stage(sha, packed)
+    hub.stage([(sha, packed)])
     assert hub.receive("laptop", good) == hub.receive("laptop", good) == ()
     assert hub.held("laptop") == laptop.held("laptop") and not list(staged.parent.iterdir())
 

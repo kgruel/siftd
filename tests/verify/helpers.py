@@ -819,7 +819,7 @@ def build_rich_v16_db(db_path: Path) -> dict[str, Any]:
 def asks_of_every_data_route(
     app: Any, *, session: str, event: str, workspace: str, running: str
 ) -> list[dict[str, Any]]:
-    """One ask of each route siftd serves that needs a sign-in, as ``httpx`` takes it, from the app's own route table.
+    """One ask of each route siftd serves that shows the pool, as ``httpx`` takes it, from the app's own route table.
 
     A path parameter this does not know how to fill fails here, so a new route cannot go unasked.
     """
@@ -835,6 +835,8 @@ def asks_of_every_data_route(
             fn = getattr(handler.fn, "func", handler.fn)
             if handler.opt.get("no_auth") or not fn.__module__.startswith("siftd."):
                 continue
+            if route.path.startswith("/api/v1/sync/"):
+                continue  # A push or a pull reaches the caller's own sessions only, whoever may read.
             url = route.path
             for pattern, value in known.items():
                 url = url.replace(pattern, f"{pattern.partition('{')[0]}{value}")

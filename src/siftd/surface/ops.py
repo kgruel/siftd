@@ -237,6 +237,11 @@ def _run_rebuild(
     )
 
 
+def update_index_of(ctx: CallContext) -> tuple[Remainder, ...]:
+    """Bring the index up to date with the stores of ``ctx``, as an ingest without its capture does."""
+    return _run_rebuild(ctx, atlas=True, include_legacy=True, incremental=True)[1]
+
+
 def translate_error(exc: Exception) -> Failure | None:
     """Translate domain exceptions into :class:`faceplate.Failure`."""
     if isinstance(exc, IndexBusyError):

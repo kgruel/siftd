@@ -260,11 +260,29 @@ def serves_live(cfg: Mapping[str, Any], *, host: str, no_auth: bool, sign_in: bo
     return said if isinstance(said, bool) else not sign_in and (host in _LOOPBACK_HOSTS or no_auth)
 
 
+def _index_update(ctx: CallContext) -> list[str]:
+    """The command that updates the index of ``ctx`` from what its stores hold, as another process."""
+    paths = {
+        "--index": ctx.index_path,
+        "--vault": ctx.vault_dir,
+        "--annotations": ctx.annotations_dir,
+        "--accounts": ctx.accounts_dir,
+        "--vectors": ctx.vectors_dir,
+        "--legacy-db": ctx.legacy_db,
+        "--config": ctx.config_path,
+        "--device": ctx.device,
+    }
+    given = [f"{flag}={value}" for flag, value in paths.items() if value is not None]
+    run = "import sys; from siftd.cli import main; sys.exit(main())"
+    return [sys.executable, "-c", run, *given, "--quiet", "ingest", "--skip-capture"]
+
+
 def _run_serve(ns: argparse.Namespace, ctx: CallContext, *, stderr: TextIO) -> int:
     try:
         import uvicorn
 
         from siftd.serve.app import create_app
+        from siftd.serve.refresh import Refresher
         from siftd.surface.live import LiveDesk
     except ImportError as exc:
         _err(f"serve dependencies not installed ({exc}); install with 'uv sync --extra serve'", stderr=stderr)
@@ -289,6 +307,7 @@ def _run_serve(ns: argparse.Namespace, ctx: CallContext, *, stderr: TextIO) -> i
     try:
         app = create_app(
             index_path=ctx.index_path,
+            vault_dir=ctx.vault_dir,
             annotations_dir=ctx.annotations_dir,
             accounts_dir=ctx.accounts_dir,
             vectors_dir=ctx.vectors_dir,
@@ -297,10 +316,14 @@ def _run_serve(ns: argparse.Namespace, ctx: CallContext, *, stderr: TextIO) -> i
             ui_dir=Path(str(ui_raw)).expanduser() if ui_raw else None,
             config_path=ctx.config_path,
             live=LiveDesk() if live else None,
+            refresher=Refresher(_index_update(ctx), at_start=bool(auth_cfg)),
         )
     except ValueError as exc:
         _err(f"invalid serve configuration: {exc}", stderr=stderr)
         return 2
+    if auth_cfg and ctx.accounts_dir is not None:
+        # Before anybody can tag: a tag set while there are no accounts stays behind when its session is somebody's.
+        ctx.accounts_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
 
     stderr.write(f"siftd serve listening on http://{host}:{port}/\n")
     stderr.flush()

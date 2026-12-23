@@ -787,6 +787,21 @@ def projects_of(index_path: Path, folders: Iterable[str]) -> dict[str, dict[str,
     return {folder: places[path] for folder, path in asked.items()}
 
 
+def captures_of(index_path: Path) -> list[dict[str, Any]]:
+    """Every captured session of this machine's own index: the reference tags name it by, where its log is kept (the
+    device and the source in the vault), and its project, folder and git remote where it has them."""
+    with ro_connection(index_path) as conn:
+        return [
+            dict(row)
+            for row in conn.execute(
+                "SELECT s.canonical_ref AS ref, s.source_device AS device, s.source_ref AS source, w.name AS project, "
+                "w.path AS folder, w.git_remote AS remote "
+                "FROM sessions s LEFT JOIN workspaces w ON w.id = s.workspace_id "
+                "WHERE s.owner IS NULL AND s.source_kind = 'vault' ORDER BY s.id"
+            )
+        ]
+
+
 def get_workspace_detail(index_path: Path, workspace_id: str) -> dict[str, Any] | None:
     with ro_connection(index_path) as conn:
         return build_workspace_detail(

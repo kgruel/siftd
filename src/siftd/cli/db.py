@@ -1,4 +1,4 @@
-"""``siftd db``: copy what siftd keeps to somewhere else."""
+"""``siftd db``: back up what siftd keeps, and push it to a server or pull it from one."""
 
 from __future__ import annotations
 
@@ -7,13 +7,17 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import TextIO
 
+from siftd.capture.exchange import ExchangeError
+from siftd.index import IndexBusyError, IndexUnavailableError
 from siftd.surface.backup import back_up
-from siftd.surface.ops import CallContext
+from siftd.surface.ops import CallContext, update_index_of
+from siftd.surface.remote import HttpSide, Remote, RemoteError
 from siftd.surface.render import render_json
+from siftd.surface.sync import Choice, Pulled, Pushed, pull_from, push_to
 
 
 def add_parser(subparsers: argparse._SubParsersAction, shared: argparse.ArgumentParser) -> None:
-    parser = subparsers.add_parser("db", help="Back up what siftd keeps", parents=[shared])
+    parser = subparsers.add_parser("db", help="Back up, push and pull what siftd keeps", parents=[shared])
     commands = parser.add_subparsers(dest="db_command", metavar="COMMAND", required=True)
     backup = commands.add_parser(
         "backup",
@@ -27,9 +31,107 @@ def add_parser(subparsers: argparse._SubParsersAction, shared: argparse.Argument
         parents=[shared],
     )
     backup.add_argument("folder", metavar="FOLDER", help="Where to keep the backup: a new folder, or an earlier backup")
+    push = commands.add_parser(
+        "push",
+        help="Send a siftd server what it is to get and does not have",
+        description=(
+            "Send a siftd server what this machine has captured, tagged and erased since the last push. What the "
+            'server is to get stands in config.toml, under [sync.remotes.NAME]: push = "everything", or a list of '
+            "projects by name. What was erased here is erased there too."
+        ),
+        parents=[shared],
+    )
+    push.add_argument("remote", metavar="NAME", help="The server, as [sync.remotes.NAME] in config.toml calls it")
+    push.add_argument("--dry-run", action="store_true", help="Say what would be sent, and send nothing")
+    pull = commands.add_parser(
+        "pull",
+        help="Bring back from a siftd server what this machine does not have",
+        description=(
+            "Bring back what a siftd server holds of yours and this machine does not have: the sessions of all your "
+            "machines, their tags, and what was erased. It is erased here too."
+        ),
+        parents=[shared],
+    )
+    pull.add_argument("remote", metavar="NAME", help="The server, as [sync.remotes.NAME] in config.toml calls it")
 
 
 def run(ns: argparse.Namespace, ctx: CallContext, *, stdout: TextIO, stderr: TextIO) -> int:
+    return (_back_up if ns.db_command == "backup" else _exchange)(ns, ctx, stdout=stdout, stderr=stderr)
+
+
+def _exchange(ns: argparse.Namespace, ctx: CallContext, *, stdout: TextIO, stderr: TextIO) -> int:
+    notes: tuple[str, ...] = ()
+    try:
+        remote = Remote.configured(ns.remote, ctx.config_path)
+        with HttpSide(remote) as side:
+            side.check()
+            if ns.db_command == "push":
+                done: Pushed | Pulled = push_to(ctx, remote, side, dry_run=ns.dry_run)
+            else:
+                done = pull_from(ctx, remote, side)
+        if isinstance(done, Pulled) and done.size:
+            notes = tuple(remainder.note for remainder in update_index_of(ctx))
+    except (RemoteError, ExchangeError, IndexUnavailableError, IndexBusyError, OSError) as exc:
+        stderr.write(f"error: {exc}\n")
+        return 1
+    choice = done.choice if isinstance(done, Pushed) else None
+    for note in (*notes, *_warnings(done, choice)):
+        stderr.write(f"warning: {note}\n")
+    if ns.out_json:
+        stdout.write(render_json(_as_json(done, choice)) + "\n")
+    elif not ns.quiet:
+        stdout.write("\n".join(_said(done, choice)) + "\n")
+    return 0
+
+
+def _warnings(done: Pushed | Pulled, choice: Choice | None) -> list[str]:
+    said = [
+        f"{device}/{log} was left out: some of its text is gone and nothing says that it was erased"
+        for device, log in done.left_out
+    ]
+    if choice and choice.unknown:
+        said.append(f"no project here is called {' or '.join(map(repr, choice.unknown))}")
+    if choice and choice.held_back:
+        said.append(
+            f"{choice.held_back:,} log{'' if choice.held_back == 1 else 's'} not sent, as siftd does not know the "
+            "project: `siftd ingest` reads new ones, and some have nothing in them"
+        )
+    return said
+
+
+def _as_json(done: Pushed | Pulled, choice: Choice | None) -> dict[str, object]:
+    out: dict[str, object] = {
+        "remote": done.remote,
+        "sessions": done.sessions,
+        "bytes": done.size,
+        "left_out": [f"{device}/{log}" for device, log in done.left_out],
+    }
+    if isinstance(done, Pushed):
+        out["dry_run"] = done.dry_run
+    if choice:
+        out["projects"] = [asdict(project) for project in choice.projects]
+        out["unknown_projects"], out["held_back"] = choice.unknown, choice.held_back
+    return out
+
+
+def _said(done: Pushed | Pulled, choice: Choice | None) -> list[str]:
+    what = f"{done.sessions:,} session{'' if done.sessions == 1 else 's'}" if done.sessions else "tags or erasures"
+    size = f"{done.size / 2**20:,.1f} MiB" if done.size >= 2**20 // 10 else f"{done.size / 2**10:,.1f} KiB"
+    if isinstance(done, Pulled):
+        lines = [f"Pulled {what} from {done.remote}, {size}" if done.size else f"Nothing new on {done.remote}"]
+    elif done.dry_run:
+        lines = [f"Would send {what} to {done.remote}" if done.size else f"Nothing to send to {done.remote}"]
+    else:
+        lines = [f"Pushed {what} to {done.remote}, {size}" if done.size else f"Nothing new for {done.remote}"]
+    if choice and isinstance(done, Pushed) and done.dry_run:
+        lines.append("It is to get the sessions of these projects:")
+        for project in choice.projects:
+            lines.append(f"  {project.name}: {project.sessions:,} here")
+            lines += [f"    {place}" for place in (*project.remotes, *project.folders)]
+    return lines
+
+
+def _back_up(ns: argparse.Namespace, ctx: CallContext, *, stdout: TextIO, stderr: TextIO) -> int:
     try:
         done = back_up(
             Path(ns.folder).expanduser(),
