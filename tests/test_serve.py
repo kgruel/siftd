@@ -7,11 +7,13 @@ import datetime
 import functools
 import io
 import json
+import os
 import re
+import shutil
 import sys
 import time
 import tomllib
-from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, cast
@@ -1148,6 +1150,37 @@ def test_each_person_pushes_to_and_pulls_from_their_own_store_only(tmp_path: Pat
         assert _read(Store(*account_dirs(tmp_path / "hub" / "accounts", "bob"), "hub")) == _read(bob)
 
 
+def test_logs_a_machine_has_more_of_are_asked_about_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("siftd.surface.remote._ASK", 8)
+    app, _pushes = _sync_server(tmp_path / "hub", audience="siftd")
+    laptop, log = _machine(tmp_path / "laptop", "laptop"), tmp_path / "s.jsonl"
+
+    def capture(names: Iterable[str], text: bytes) -> None:
+        log.write_bytes(text)
+        for name in names:
+            Vault(laptop.vault, "laptop").capture(f"claude_code/{name}", log, force=True)
+
+    capture((f"s{n:02}" for n in range(30)), b"one\n")
+    with TestClient(app=app) as client:
+        side, asked = _as(client, "ada"), list[str]()
+        push(laptop, side)
+        new = Store(tmp_path / "new" / "vault", tmp_path / "new" / "tags", "new")
+        pull(new, side)
+        capture((f"s{n:02}" for n in range(30)), b"one\ntwo\n")
+        capture(("a", "z"), b"one\n")
+        bench = _machine(tmp_path / "bench", "bench")
+        shutil.copytree(new.vault, bench.vault)
+        push(laptop, side)
+        ask = client.request
+        monkeypatch.setattr(client, "request", lambda how, url, **kw: (asked.append(url), ask(how, url, **kw))[1])
+        capture((f"s{n:02}" for n in range(30)), b"one\ntwo\nthree\n")
+        assert pull(laptop, side) == Moved() and sum(url.endswith("/lacking") for url in asked) == 4
+        asked.clear()
+        assert len(pull(bench, side).logs) == 32
+        assert bench.held("laptop") == Store(*account_dirs(tmp_path / "hub" / "accounts", "ada"), "hub").held("laptop")
+        assert sum(url.endswith("/lacking") for url in asked) <= 5
+
+
 def _chunks(store: Store) -> Iterator[tuple[str, bytes]]:
     for path in store.vault.glob("chunks/*/*.zst"):
         if b"asks" in zstd_unpacked(path.read_bytes()):
@@ -1266,6 +1299,8 @@ def test_db_push_sends_what_config_says_and_db_pull_brings_it_back(
         assert not any(b"diary" in path.read_bytes() for path in (tmp_path / "hub").rglob("*") if path.is_file())
 
         assert siftd("bench", "db", "pull", "hub")[1].startswith("Pulled 1 session from hub")
+        (tmp_path / "bench" / "index.db").unlink()  # as if it had been busy: what is in the vault is read next time
+        assert siftd("bench", "db", "pull", "hub")[1] == "Nothing new on hub\n"
         listed = json.loads(siftd("bench", "query", "--set-aside", "--json")[1])["conversations"]
         assert [row["project"] for row in listed] == ["api"]
 
@@ -1410,7 +1445,10 @@ def test_what_siftd_cannot_erase_it_leaves_whole_and_says_why(tmp_path: Path) ->
     assert (refused.value.kind, refused.value.total) == ("shared_log", 2) and _files(vault.root) == before
 
 
-def test_the_index_is_updated_once_for_pushes_that_come_together(tmp_path: Path) -> None:
+def test_the_index_is_updated_once_for_pushes_that_come_together(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("siftd.serve.refresh._TO_STOP", 0.2)
     ran = tmp_path / "ran"
     write = f"import time; open({str(ran)!r}, 'a').write('x'); time.sleep(0.3)"
 
@@ -1431,15 +1469,18 @@ def test_the_index_is_updated_once_for_pushes_that_come_together(tmp_path: Path)
             await anyio.sleep(0.8)
         assert ran.read_text() == "xx"
 
-        # Pushes that never pause are not waited for for ever; one that fails says so and the next one runs
+        # Pushes that never pause are not waited for for ever
         ran.unlink()
-        refresher = Refresher([sys.executable, "-c", write + "; raise SystemExit(3)"], quiet=5, patience=0.1)
+        refresher = Refresher([sys.executable, "-c", write], quiet=5, patience=0.1)
         async with refresher.running(None):
             refresher.pushed()
             await until(1)
-            await anyio.sleep(0.5)
-            refresher.pushed()
-            await until(2)
+
+        # One that failed is tried again by itself, and later each time
+        ran.unlink()
+        failing = [sys.executable, "-c", write + "; raise SystemExit(3)"]
+        async with Refresher(failing, at_start=True, quiet=0.01, again=(0.05, 0.1)).running(None):
+            await until(3)
 
         # Whoever asks to be told waits for an update that began after they asked, however long pushes are waited for
         ran.unlink()
@@ -1451,12 +1492,18 @@ def test_the_index_is_updated_once_for_pushes_that_come_together(tmp_path: Path)
         async with (refresher := Refresher(["/nowhere/siftd"])).running(None):
             assert not await refresher.updated()
 
-        # A server that stops does not leave them waiting
-        slow = Refresher([sys.executable, "-c", "import time; time.sleep(60)"])
+        # A server that stops does not leave them waiting, nor an update running that will not hear of it
+        ran.unlink()
+        deaf = "import os, signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN)"
+        slow = Refresher(
+            [sys.executable, "-c", f"{deaf}; open({str(ran)!r}, 'w').write(str(os.getpid())); time.sleep(60)"]
+        )
         async with anyio.create_task_group() as asking:
             async with slow.running(None):
                 asking.start_soon(slow.updated)
-                await anyio.sleep(0.3)
+                await until(1)
+        with pytest.raises(ProcessLookupError):
+            os.kill(int(ran.read_text()), 0)
 
     async def until_asleep() -> None:
         await anyio.sleep(0.05)

@@ -863,7 +863,9 @@ class CapturedLog:
     """What the index knows of one log that this machine captured."""
 
     source: str
-    refs: tuple[str, ...]  # the conversations in it that something is said in
+    #: The project of each conversation in it that something is said in. None where the index does not know, or knows it
+    #: from another copy of the log: that one may have been written in another folder.
+    projects: tuple[str | None, ...]
     current: bool  # whether that is what the vault holds of the log now
 
 
@@ -884,13 +886,12 @@ def captured_logs(index_path: Path, vault_dir: Path, device: str) -> tuple[list[
     """
     with ro_connection(index_path) as conn:
         record = conn.execute("SELECT value FROM index_meta WHERE key = ?", (inc_state_key(None),)).fetchone()
-        placed = {
-            str(row["canonical_ref"]): Placed(row["name"], row["path"], row["git_remote"])
-            for row in conn.execute(
-                "SELECT s.canonical_ref, w.name, w.path, w.git_remote FROM sessions s "
-                "LEFT JOIN workspaces w ON w.id = s.workspace_id WHERE s.owner IS NULL"
-            )
-        }
+        rows = conn.execute(
+            "SELECT s.canonical_ref AS ref, s.source_device, s.source_ref, w.name, w.path, w.git_remote "
+            "FROM sessions s LEFT JOIN workspaces w ON w.id = s.workspace_id WHERE s.owner IS NULL"
+        ).fetchall()
+    placed = {str(row["ref"]): Placed(row["name"], row["path"], row["git_remote"]) for row in rows}
+    read_from = {(row["source_device"], row["source_ref"], str(row["ref"])): row["name"] for row in rows}
     if (state := parse_inc_state(str(record[0]) if record else None)) is None:
         raise IndexUnavailableError(_UNNOTED)
     logs = []
@@ -900,8 +901,9 @@ def captured_logs(index_path: Path, vault_dir: Path, device: str) -> tuple[list[
             continue
         entry = decode_source_entry(source, state["sources"][key]) if key in state["sources"] else None
         if entry is None or not entry.erased:
-            refs = tuple(ref for ref in entry.refs if ref not in state["unsaid"]) if entry is not None else ()
-            logs.append(CapturedLog(source, refs, current=entry is not None and entry.fingerprint == now))
+            refs = [ref for ref in entry.refs if ref not in state["unsaid"]] if entry is not None else []
+            projects = tuple(read_from.get((device, source, ref)) for ref in refs)
+            logs.append(CapturedLog(source, projects, current=entry is not None and entry.fingerprint == now))
     return logs, placed
 
 

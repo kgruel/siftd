@@ -37,7 +37,9 @@ class SyncDesk:
         return Store(vault, annotations, self._device)
 
     def devices(self, account: str | None) -> dict[str, Any]:
-        return {"device": self._device, "devices": self._store(account).devices()}
+        store = self._store(account)
+        store.tidy()  # an exchange begins by asking this
+        return {"device": self._device, "devices": store.devices()}
 
     def held(self, account: str | None, device: str) -> dict[str, Any]:
         """What is held of each log of ``device``."""

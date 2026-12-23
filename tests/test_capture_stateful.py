@@ -42,6 +42,7 @@ from siftd.capture.exchange import (
     Store,
     Tail,
     Unexplained,
+    log_of,
     pull,
     push,
 )
@@ -111,6 +112,68 @@ def test_what_is_no_exchange_is_refused_as_one(raw: Any) -> None:
             continue
         assert cast(Any, read)(cast(Any, write)(taken)) == taken
     assert refusal_from_json(raw) is None
+
+
+_SHAS = ["0" * 64, "f" * 64]
+_VALUES = st.sampled_from(
+    [0, 1, 2, 3, 10**30, -1, None, True, "", "lines", "blob", *_SHAS, [], {}, "cap:laptop/claude_code/s@1:1", "cap:x"]
+)
+_KEYS = ["v", "generation", "shape", "chunks", "through_line", "through_byte", "terminated", "path"]
+_KEYS += ["target", "tag", "state", "at", "by", "edge"]
+_KEYS += ["erase", "replace", "lines", "first_byte", "bytes", "original", "replacement", "reason", "when"]
+
+
+@given(data=st.data())
+@settings(max_examples=150, deadline=None)
+def test_no_parcel_leaves_a_store_that_cannot_be_read(data: st.DataObject) -> None:
+    """Records as siftd writes them, with a value changed, left out or put in anywhere: each is taken in and read, or
+    refused with nothing changed. A log that a vault trips over would lock an account out for good."""
+    with tempfile.TemporaryDirectory(prefix="siftd_fuzz_") as tmp:
+        root = Path(tmp)
+        hub, laptop = (Store(root / name / "vault", root / name / "tags", name) for name in ("hub", "laptop"))
+        vault = Vault(laptop.vault, "laptop")
+        for n in range(3):
+            path = root / "s.jsonl"
+            path.write_bytes(b"".join(b"line %d\n" % i for i in range(2 * n + 2)))
+            vault.capture("claude_code/s", path, target=20, force=True)
+        push(laptop, hub)
+        erase_source(vault, Address("laptop", "claude_code/s", 1, data.draw(st.integers(1, 6))), reason="fuzz")
+        append_annotation(
+            laptop.annotations, "laptop", target="session:claude_code/s", tag="t", state="present", by="me"
+        )
+        tails = [t for p in laptop.parcels("laptop", {}) for t in p.tails]
+        tail = data.draw(st.sampled_from(tails))
+        records = [json.loads(line) for line in tail.data.splitlines()]
+        for _ in range(data.draw(st.integers(1, 3))):
+            record = data.draw(st.sampled_from(records))
+            if (chunks := record.get("chunks")) and isinstance(chunks, list) and data.draw(st.booleans()):
+                record = data.draw(st.sampled_from([c for c in chunks if isinstance(c, dict)] or [record]))
+            if data.draw(st.booleans()):
+                record[data.draw(st.sampled_from([*_KEYS, "sha256", "first_line"]))] = data.draw(_VALUES)
+            elif record:
+                record.pop(data.draw(st.sampled_from(sorted(record))))
+        changed = b"".join(json.dumps(record).encode() + b"\n" for record in records)
+        before = {p: p.read_bytes() for p in hub.vault.rglob("*.jsonl")}
+        target = data.draw(st.sampled_from([hub, Store(root / "new" / "vault", root / "new" / "tags", "new")]))
+        parcel = Parcel((Tail(tail.log, tail.after, changed, tail.chunks),))
+        Vault(target.vault, target.device)
+        try:
+            while lacking := target.receive("laptop", parcel):
+                target.stage(laptop.chunks(lacking))
+        except ExchangeError:
+            assert target is not hub or before == {p: p.read_bytes() for p in hub.vault.rglob("*.jsonl")}
+        reader = Reader(target.vault)
+        for at in reader.sources():
+            for number in sorted({r["generation"] for r in _manifest(target, at)}):
+                list(reader.lines(Address(at.device, at.source, number)))
+        fold_annotations(read_annotations(target.annotations))
+        push(laptop, hub)  # and it goes on as if nothing had been sent
+        assert target is not hub or [*Reader(hub.vault).lines(Address("laptop", "claude_code/s", 1))]
+
+
+def _manifest(store: Store, at: Address) -> list[dict[str, Any]]:
+    log = store.vault / "devices" / at.device / log_of(at.source)
+    return [json.loads(line) for line in log.read_bytes().splitlines()]
 
 
 def _claude_line(idx: int, secret: str) -> bytes:

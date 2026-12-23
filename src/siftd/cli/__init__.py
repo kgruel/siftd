@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+import tomllib
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any, TextIO
@@ -395,7 +396,11 @@ def main(argv: list[str] | None = None, *, stdout: TextIO | None = None, stderr:
         return _run_peek(ns, stdout=out, stderr=err, use_ansi=use_ansi)
     if ns.command == "auth":
         return cli_auth.run(ns, _opt_path(ns, "config_path"), stdout=out, stderr=err)
-    ctx = _context_from_args(ns)
+    try:
+        ctx = _context_from_args(ns)
+    except tomllib.TOMLDecodeError as exc:
+        _err(f"config.toml cannot be read: {exc}", stderr=err)
+        return 2
     if ns.command == "db":
         return cli_db.run(ns, ctx, stdout=out, stderr=err)
     if ns.command == "serve":

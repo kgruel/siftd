@@ -151,7 +151,7 @@ def _records(log: str, data: bytes) -> Iterator[dict]:
     for raw in data.split(b"\n")[:-1]:
         try:
             record = json.loads(raw)
-        except ValueError:
+        except (ValueError, RecursionError):
             record = None
         if not isinstance(record, dict):
             raise ExchangeError(f"{log}: a line is not a JSON object")
@@ -325,7 +325,7 @@ class Store:
             try:
                 yield sha, self._chunk_path(sha).read_bytes()
             except FileNotFoundError as exc:
-                raise ExchangeError(f"chunk {sha} was swept while it was asked for: exchange again") from exc
+                raise ExchangeError(f"chunk {sha} is not here any more: exchange again") from exc
 
     def stage(self, chunks: Iterable[tuple[str, bytes]]) -> None:
         """Keep chunks beside the vault until their logs arrive, each if it is what its name says."""
@@ -343,13 +343,22 @@ class Store:
                 with contextlib.suppress(FileNotFoundError):
                     os.unlink(name)
                 raise
-        self._clear_staging(older_than=_STAGED_FOR)
 
-    def _clear_staging(self, *, older_than: float) -> None:
+    def tidy(self) -> None:
+        """Do away with what exchanges that were cut off left here an hour ago. To be called when one begins."""
+        if self._clear_staging(older_than=_STAGED_FOR):
+            Vault(self.vault, self.device).settle(gc=True)
+
+    def _clear_staging(self, *, older_than: float) -> bool:
+        """Delete the chunks that have waited so long; whether one had been taken in already, for a log that then may
+        never have come."""
+        taken_in = False
         for path in self._staging.glob("*") if self._staging.is_dir() else ():
             with contextlib.suppress(FileNotFoundError):
                 if path.stat().st_mtime <= time.time() - older_than:
                     path.unlink()
+                    taken_in |= _SHA256.match(path.stem) is not None and self._has(path.stem)
+        return taken_in
 
     def receive(self, device: str, parcel: Parcel) -> tuple[str, ...]:
         """Take ``parcel`` in, or name the chunks to :meth:`stage` first and take in nothing.
@@ -369,11 +378,9 @@ class Store:
                 return lacking
             for sha in absent:
                 self._chunk_path(sha).parent.mkdir(parents=True, exist_ok=True)
-                try:
-                    os.replace(self._staging / f"{sha}.zst", self._chunk_path(sha))
-                except FileNotFoundError:
-                    if not self._has(sha):  # else another exchange has just moved it in
-                        raise
+                # It stays here too until its log is in: if this is cut off, tidy() finds it
+                with contextlib.suppress(FileExistsError):  # another exchange has just brought it
+                    os.link(self._staging / f"{sha}.zst", self._chunk_path(sha))
             os.sync()  # a log must not outlive, in a power cut, the chunks it names
             unread = self._unreadable(device, parcel)
             for tail, kept in paths if not unread else ():
@@ -381,6 +388,8 @@ class Store:
                     news.add(tail.log)
             os.sync()  # once: each by itself would wait for the disk as long as all of them
         if unread:
+            for sha in absent:
+                (self._staging / f"{sha}.zst").unlink(missing_ok=True)
             vault.settle(gc=True)  # nothing names the chunks that just came in
             raise unread
         if ERASURES in news:
@@ -388,7 +397,8 @@ class Store:
             vault.settle(gc=True)  # also of chunks that came in for a log which then never did
         elif any((device, source_of(t.log)) in self._erasures() for t in parcel.tails if t.log not in _ABOUT_ALL):
             vault.settle()  # what is erased here may just have come in once more
-        self._clear_staging(older_than=_STAGED_FOR)
+        for sha in absent:
+            (self._staging / f"{sha}.zst").unlink(missing_ok=True)
         return ()
 
     def news(self, device: str, parcel: Parcel) -> Parcel:
@@ -420,7 +430,7 @@ class Store:
                     (scratch.root / "devices" / "check").mkdir(parents=True)
                     (scratch.root / "devices" / "check" / ERASURES).write_bytes(tail.data)
                     scratch.settle()  # reads every record as a vault does
-            except (KeyError, TypeError, ValueError, VaultError) as exc:
+            except (*_MISSHAPEN, VaultError) as exc:
                 raise ExchangeError(f"{tail.log}: a record is not one siftd writes") from exc
 
     def _unreadable(self, device: str, parcel: Parcel) -> ExchangeError | None:
@@ -450,7 +460,7 @@ class Store:
                     if exc.code == "chunk-missing":
                         return Unexplained(f"{device}: {tail.log} names text that is nowhere to be had")
                     return ExchangeError(f"{device}: {tail.log} is not a manifest siftd writes ({exc.code})")
-                except (KeyError, TypeError, ValueError, OSError) as exc:
+                except (*_MISSHAPEN, OSError) as exc:
                     return ExchangeError(f"{device}: {tail.log} is not a manifest siftd writes ({type(exc).__name__})")
         return None
 
@@ -471,6 +481,10 @@ class Store:
                     pass
             elif gen.shape == "blob" and not gen.erased:
                 trial.read(gen.address)
+
+
+#: What a reader of these logs runs into where a record has another shape than siftd gives it.
+_MISSHAPEN = (AttributeError, KeyError, TypeError, ValueError)
 
 
 def _is_chunk(sha256: str, packed: bytes) -> bool:
@@ -605,6 +619,7 @@ def pull(ours: Store, theirs: Side) -> Moved:
     A log may name a chunk that another device's erasure did away with, and is left out until that erasure is here.
     The first round brings every erasure, so the second brings those logs.
     """
+    ours.tidy()
     moved = Moved()
     for _ in range(2):
         moved = replace(moved, left_out=())

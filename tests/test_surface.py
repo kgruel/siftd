@@ -12,7 +12,7 @@ import sys
 import threading
 import time
 import types
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field, replace
 from datetime import datetime
@@ -1020,6 +1020,7 @@ _WORK = '[sync.remotes.work]\npath = "https://work.example"\n'
         (_HOME + 'push = "siftd"\n', "a list of project names"),
         (_HOME + "push = []\n", "a list of project names"),
         (_HOME + 'push = "everything"\n' + _WORK + '[auth]\ntoken = "t"\n', "[sync.remotes.work.auth]"),
+        ('[sync.remotes.home]\npath = "https://[::1"\n', "the address of a siftd server"),
     ],
 )
 @pytest.mark.parametrize("command", ["push", "pull"])
@@ -1031,6 +1032,13 @@ def test_a_server_that_is_not_set_up_whole_is_asked_nothing(
     (tmp_path / "config.toml").write_text(config)
     rc, out, err = _siftd("db", command, "home", "--config", str(tmp_path / "config.toml"))
     assert (rc, out) == (1, "") and said in err
+
+
+@pytest.mark.parametrize("command", [("stats",), ("search", "x"), ("db", "push", "home"), ("serve",)])
+def test_a_config_that_cannot_be_read_is_said_in_a_line(tmp_path: Path, command: tuple[str, ...]) -> None:
+    (tmp_path / "config.toml").write_text("[sync.remotes.home\n")
+    rc, out, err = _siftd(*command, "--config", str(tmp_path / "config.toml"))
+    assert (rc, out) == (2, "") and err.startswith("error: config.toml cannot be read: ") and err.count("\n") == 1
 
 
 @pytest.mark.parametrize(
@@ -1067,6 +1075,109 @@ def test_a_server_is_shown_its_own_token_and_no_other(
     if "issuer" in config:
         assert "run `siftd auth login home`" in str(refused.value)
     assert not any(token in str(refused.value) for token in ("from-env", "own", "made"))
+
+
+def _side(remote: Remote, server: Callable[[httpx.Request], httpx.Response]) -> HttpSide:
+    return HttpSide(remote, client=httpx.Client(transport=httpx.MockTransport(server)))
+
+
+def test_two_servers_of_one_issuer_are_shown_each_its_own_sign_in(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A token is for one client. ``[auth]`` keeps the place where 0.17 stored its sign-in."""
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    monkeypatch.delenv("SIFTD_SERVE_TOKEN", raising=False)
+    issuer = 'issuer = "https://idp.example"\nclient_id = '
+    config = tmp_path / "config.toml"
+    config.write_text(f'{_HOME}{_WORK}[sync.remotes.work.auth]\n{issuer}"work"\n[auth]\n{issuer}"home"\n')
+    home, work = (Remote.configured(name, config) for name in ("home", "work"))
+    assert credential_file(home.issuer.key) == credential_file("https://idp.example")
+    seen: dict[str, str | None] = {}
+    for remote in (home, work):
+        path = credential_file(remote.issuer.key)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({"issuer": "https://idp.example", "access_token": f"for-{remote.name}"}))
+    for remote in (home, work):
+
+        def server(request: httpx.Request) -> httpx.Response:
+            seen[request.url.host] = request.headers.get("authorization")
+            return httpx.Response(200, json={"device": "x", "devices": []})
+
+        _side(remote, server).devices()
+    assert seen == {"home.example": "Bearer for-home", "work.example": "Bearer for-work"}
+
+
+@pytest.mark.parametrize("token", ["SECRET\nx", "SECRET x", "SE\u2028CRET", "S\u00c9CRET"])
+def test_a_token_that_is_none_is_neither_sent_nor_shown(tmp_path: Path, token: str) -> None:
+    remote = Remote("home", "https://home.example", "everything", {"token": token}, "[sync.remotes.home.auth]")
+    seen: list[str | None] = []
+
+    def server(request: httpx.Request) -> httpx.Response:
+        seen.append(request.headers.get("authorization"))
+        return httpx.Response(401, json={"detail": "who are you"})
+
+    with pytest.raises(RemoteError, match="the token has") as refused:
+        _side(remote, server).devices()
+    assert seen == [None] and "CRET" not in str(refused.value)
+
+
+def test_a_server_that_is_starting_again_is_asked_again(monkeypatch: pytest.MonkeyPatch) -> None:
+    waits: list[float] = []
+    monkeypatch.setattr(time, "sleep", waits.append)
+    remote = Remote("home", "https://home.example", "everything", {"token": "t"}, "[sync.remotes.home.auth]")
+    answers: list[Any] = [httpx.ConnectError("refused"), 502, 200]
+
+    def server(request: httpx.Request) -> httpx.Response:
+        answer = answers.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return httpx.Response(answer, json={"device": "x", "devices": ["laptop"]} if answer == 200 else None)
+
+    assert _side(remote, server).devices() == ["laptop"] and len(waits) == 2
+    answers[:] = [httpx.ConnectError("Bearer t")] * 3
+    with pytest.raises(RemoteError) as gone:
+        _side(remote, server).devices()
+    assert str(gone.value) == "cannot reach home: ConnectError"
+    answers[:] = [503, 503, 503]
+    with pytest.raises(RemoteError, match="HTTP 503"):
+        _side(remote, server).devices()
+    with pytest.raises(RemoteError, match="not a siftd server"):  # the page of a hotel's wifi
+        _side(remote, lambda _request: httpx.Response(200, html="<html>")).devices()
+
+
+def test_what_the_index_knows_of_a_log_goes_stale_and_never_speaks_for_a_copy(tmp_path: Path) -> None:
+    """What decides whether a log is sent: only what the index read of this very copy, as it is now."""
+    vault_dir, index = tmp_path / "vault", tmp_path / "index.db"
+
+    def capture(device: str, sid: str, folder: str, *texts: str) -> None:
+        log = tmp_path / device / f"{sid}.jsonl"
+        log.parent.mkdir(exist_ok=True)
+        said = {"type": "user", "sessionId": sid, "cwd": folder}
+        log.write_text(
+            "".join(
+                json.dumps({**said, "uuid": f"u{n}", "timestamp": f"2026-12-08T13:00:0{n}Z", "message": {"content": t}})
+                + "\n"
+                for n, t in enumerate(texts)
+            )
+        )
+        capture_vault.capture_source(Vault(vault_dir, device), HARNESSES[0], log, force=True)
+
+    def known() -> dict[str, tuple[tuple[str | None, ...], bool]]:
+        logs, placed = idx_query.captured_logs(index, vault_dir, "laptop")
+        assert {place.project for place in placed.values()} >= {"api"}
+        return {log.source: (log.projects, log.current) for log in logs}
+
+    assert HARNESSES[0].name == "claude_code"
+    capture("laptop", "Capital", "/code/api", "one")
+    capture("laptop", "both", "/code/diary", "one")
+    capture("bench", "both", "/code/api", "one", "two", "three")  # says more, so the index lists this one
+    idx_rebuild.rebuild_index(index_path=index, vault_dir=vault_dir, build_atlas=False)
+    assert known() == {"claude_code/Capital": (("api",), True), "claude_code/both": ((None,), True)}
+    capture("laptop", "Capital", "/code/api", "one", "two")
+    capture("laptop", "new", "/code/api", "one")
+    assert known()["claude_code/Capital"] == (("api",), False) and known()["claude_code/new"] == ((), False)
+    idx_update.update_index(index_path=index, vault_dir=vault_dir, build_atlas=False)
+    assert known()["claude_code/Capital"] == known()["claude_code/new"] == (("api",), True)
 
 
 def test_db_backup_is_read_in_place_and_refuses_folders_that_are_not_its_own(

@@ -72,7 +72,7 @@ def choose(logs: Iterable[CapturedLog], placed: Mapping[str, Placed], names: Col
     goes: set[tuple[str, str]] = set()
     held_back = mixed = 0
     for log in logs:
-        projects = {placed[ref].project if ref in placed else None for ref in log.refs}
+        projects = set(log.projects)
         if log.source.partition("/")[0] in _EVERY_PROJECT_IN_ONE:
             mixed += not projects.isdisjoint(names)
         elif not log.current or None in projects:

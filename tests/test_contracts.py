@@ -853,7 +853,7 @@ _PLACED = st.dictionaries(
         st.builds(
             CapturedLog,
             source=st.sampled_from(["claude_code/a", "claude_code/b", "aider/path-c", "opencode/d"]),
-            refs=st.lists(st.sampled_from("abcdefg"), max_size=3, unique=True).map(tuple),
+            projects=st.lists(st.sampled_from(["api", "notes", None]), max_size=3).map(tuple),
             current=st.booleans(),
         ),
         max_size=4,
@@ -868,7 +868,7 @@ def test_a_log_is_sent_only_when_all_in_it_is_known_to_be_of_a_named_project(
     choice = choose(logs, placed, names, device="laptop")
     silent = 0
     for log in logs:
-        projects = [placed[ref].project if ref in placed else None for ref in log.refs]
+        projects = log.projects
         known = log.current and None not in projects and not log.source.startswith("opencode/")
         assert (("laptop", log.source) in choice.chosen.logs) is (
             known and bool(projects) and set(projects) <= set(names)

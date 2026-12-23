@@ -9,7 +9,7 @@ import os
 import shutil
 import sqlite3
 import subprocess
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterable, Iterator, Mapping
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -27,7 +27,7 @@ from harnesslog.decoders import (
 )
 from rawcask import Address, Erased, Reader, Span, Vault, VaultError
 
-from siftd.annotations import append_annotation
+from siftd.annotations import append_annotation, read_annotations
 from siftd.capture import (
     ENVELOPE_VERSION,
     HostFacts,
@@ -48,6 +48,7 @@ from siftd.capture import (
 from siftd.capture.exchange import (
     ANNOTATIONS,
     ERASURES,
+    Chosen,
     Diverged,
     ExchangeError,
     Held,
@@ -1288,6 +1289,8 @@ def test_exchange_refuses_what_is_damaged_or_misnamed_and_takes_nothing_in(tmp_p
         ("laptop", tail.log, tail.data[:-1]),
         ("laptop", tail.log, b"[]\n"),
         ("laptop", tail.log, b"not json\n"),
+        ("laptop", tail.log, b'{"v":' + b"[" * 100_000 + b"\n"),
+        ("laptop", tail.log, json.dumps({**record, "chunks": "none"}).encode() + b"\n"),
         ("laptop", tail.log, json.dumps({**record, "v": 2}).encode() + b"\n"),
         ("laptop", tail.log, json.dumps({**record, "chunks": [{"sha256": "../x"}]}).encode() + b"\n"),
         ("laptop", ERASURES, b'{"v":1,"erase":"cap:nowhere"}\n'),
@@ -1299,15 +1302,105 @@ def test_exchange_refuses_what_is_damaged_or_misnamed_and_takes_nothing_in(tmp_p
             hub.receive(device, Parcel((Tail(log, Held.of(b""), data),)))
     assert _files(hub) == untouched
 
-    # A chunk whose log never comes is dropped after a day, and the same parcel twice is taken in once
+    # A chunk whose log never comes is dropped, and the same parcel twice is taken in once
     hub.stage([(sha, packed)])
     (staged,) = (p for p in hub.vault.parent.rglob("*.zst"))
     os.utime(staged, (0, 0))
-    assert hub.receive("laptop", Parcel(())) == () and not staged.exists()
+    hub.tidy()
+    assert not staged.exists()
     assert hub.receive("laptop", good) == (sha,)
     hub.stage([(sha, packed)])
     assert hub.receive("laptop", good) == hub.receive("laptop", good) == ()
     assert hub.held("laptop") == laptop.held("laptop") and not list(staged.parent.iterdir())
+
+
+def test_exchange_takes_pushes_of_one_machine_that_overlap_in_either_order(tmp_path: Path) -> None:
+    """A timer and a person push at once: each saw the server before the other's logs were in."""
+    laptop = _exchange_store(tmp_path, "laptop", b"one\n")
+    early = [*laptop.parcels("laptop", {})]
+    log = tmp_path / "laptop" / "s.jsonl"
+    log.write_bytes(b"one\ntwo\n")
+    Vault(laptop.vault, "laptop").capture("claude_code/s", log, force=True)
+    late = [*laptop.parcels("laptop", {})]
+    assert late[0].tails[0].data.startswith(early[0].tails[0].data)
+    for order in ([*early, *late], [*late, *early]):
+        hub = _exchange_store(tmp_path / str(order is early), "hub")
+        for parcel in order:
+            hub.stage(laptop.chunks(hub.receive("laptop", parcel)))
+            assert hub.receive("laptop", parcel) == ()
+        assert hub.held("laptop") == laptop.held("laptop")
+
+
+def test_exchange_joins_the_tags_of_a_machine_that_is_spelled_two_ways(tmp_path: Path) -> None:
+    """Tags go under the machine's name as it is spelled, captures under its plain form, and what is pulled too."""
+    name, plain = "Kays-MacBook-Pro.local", "kays-macbook-pro-local"
+    mac, hub = _exchange_store(tmp_path, plain, b"one\n"), _exchange_store(tmp_path, "hub")
+
+    def tag(store: Store, tag: str) -> None:
+        append_annotation(store.annotations, name, target="session:claude_code/s", tag=tag, state="present", by="me")
+
+    tag(mac, "a")
+    assert push(mac, hub).logs and hub.devices() == [plain]
+    new = _exchange_store(tmp_path / "again", plain)
+    pull(new, hub)
+    tag(new, "b")
+    assert len(list(new.annotations.iterdir())) == 2
+    push(new, hub)
+    pull(mac, hub)
+    for store in (mac, hub, new):
+        assert {event.tag for event in read_annotations(store.annotations)} == {"a", "b"}
+    assert pull(new, hub) == pull(mac, hub) == push(mac, hub) == Moved()
+
+
+def test_exchange_leaves_nothing_of_one_that_was_killed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A chunk is taken in before the log that names it. Killed between the two, nothing names it, and what it says may
+    be erased before the log ever comes: the first exchange an hour later does away with it."""
+    hub, laptop = _exchange_store(tmp_path, "hub"), _exchange_store(tmp_path, "laptop", b"one\n", b"SECRET\n")
+
+    def killed() -> None:
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(os, "sync", killed)
+    with pytest.raises(KeyboardInterrupt):
+        push(laptop, hub)
+    monkeypatch.undo()
+
+    def left() -> list[Path]:
+        zsts = hub.vault.parent.rglob("*.zst")
+        return [p for p in zsts if b"SECRET" in rawcask_zstd.decompress(p.read_bytes())]
+
+    assert len(left()) == 2 and not hub.held("laptop")
+    hub.tidy()
+    assert len(left()) == 2  # an exchange that is still going on needs them
+    for path in left():
+        os.utime(path, (0, 0))
+    hub.tidy()
+    assert not left()
+    push(laptop, hub)
+    assert hub.held("laptop") == laptop.held("laptop") and len(left()) == 1
+
+
+def test_exchange_sends_no_erased_text_that_another_log_still_holds(tmp_path: Path) -> None:
+    """A fork's log begins as the first one's does, so both name one chunk. Erased in one, it stays for the other."""
+    hub, laptop = _exchange_store(tmp_path, "hub"), _exchange_store(tmp_path, "laptop", b"one\n", b"SECRET\n")
+    vault = Vault(laptop.vault, "laptop")
+    vault.capture("claude_code/Fork", tmp_path / "laptop" / "s.jsonl", force=True)
+    vault.erase(Address("laptop", "claude_code/s", 1, 2), reason="only here")
+    sent: list[bytes] = []
+
+    class Watched(Store):
+        def stage(self, chunks: Iterable[tuple[str, bytes]]) -> None:
+            chunks = list(chunks)
+            sent.extend(rawcask_zstd.decompress(packed) for _, packed in chunks)
+            super().stage(chunks)
+
+    watched = Watched(hub.vault, hub.annotations, "hub")
+    assert push(laptop, watched, Chosen(logs={("laptop", "claude_code/s")}, refs=())).left_out == ()
+    assert [line.data for line in Reader(hub.vault).lines(Address("laptop", "claude_code/s", 1))] == [b"one\n", None]
+    assert sent and not any(b"SECRET" in data for data in sent)
+    vault.erase(Address("laptop", "claude_code/s", 1), reason="all of it")
+    push(laptop, _exchange_store(tmp_path / "other", "other"), Chosen(logs={("laptop", "claude_code/s")}, refs=()))
+    assert not list((tmp_path / "other").rglob("*.zst"))
 
 
 def test_capture_all_collects_git_host_facts_and_aider_identity_path_override(tmp_path: Path) -> None:
