@@ -53,6 +53,8 @@ export interface Bay {
   jewels: number;
   x0: number;
   x1: number;
+  /** Where its pile may begin, under its nameplate: lower by a line where the name takes two. */
+  top: number;
   floor: number;
   sky: Sky;
   /** Its readout's top (table px), above the low side of the pile. */

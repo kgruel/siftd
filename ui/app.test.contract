@@ -1893,8 +1893,10 @@ test "the atlas is a third face in the bar: it latches, the sheet stands under t
   expect tree has "atlas-page"
   expect tree has "ribbon"
   expect tree missing "list"
-  expect text "atlas-kept" == "5"
-  expect text "atlas-sift" == "no filters"
+  expect text "kept" == "5"
+  expect tree has "ribbon-empty"
+  expect tree has "atlas-cost"
+  expect tree missing "atlas-off"
   tap "field-probe"
   clock data
   expect state probed.refused == ""
@@ -1906,11 +1908,26 @@ test "the atlas is a third face in the bar: it latches, the sheet stands under t
   expect tree has "list"
   expect tree missing "atlas-page"
 
+test "an atlas still waiting for the archive says so, and no figure of what is kept"
+  at "/atlas"
+  clock data
+  request POST "/__fault" {"list": "hold"}
+  reload
+  expect tree has "atlas-page"
+  expect tree has "atlas-waits"
+  expect tree missing "atlas-cost"
+  expect text "atlas-figure-2" == "1"
+  request POST "/__fault" {"list": ""}
+  clock data
+  clock settle
+  expect tree missing "atlas-waits"
+  expect tree has "atlas-cost"
+
 test "a conversation opened from the atlas keeps ATLAS latched, and Escape returns to the sheet"
   at "/atlas?m=ws%3Aportal"
   clock data
   clock settle
-  expect text "atlas-kept" == "2"
+  expect text "kept" == "2"
   tap "mesh-1-look"
   clock data
   clock settle
@@ -2133,7 +2150,7 @@ test "a place's name writes its mesh into the draft, and Return stands it: the s
   clock settle
   expect state stack == "atlas:c2@24b0cd"
   expect text "kept" == "1"
-  expect text "atlas-sift" == "in archive"
+  expect tree has "mesh-1"
   tap "field-probe"
   clock data
   expect state probed.refused == ""

@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { seedAtlas, tallyOf, toAtlas } from '../lib/atlas/data';
 import { cardsOf, exemplarCost, exemplarTitle, labsOf, monoLines, openingKey, pctOf } from '../lib/atlas/place';
-import { placesOf, sheetView, shownOf } from '../lib/atlas/sources';
+import { placesOf, sheetView } from '../lib/atlas/sources';
 import { seedCorpus } from '../lib/corpus';
 import { blankTargets, HELD } from '../lib/field/store';
 import { ATLAS_WIRE as WIRE, conv } from './fixtures';
@@ -14,22 +14,32 @@ const wire = (total: number, empty: number | undefined) => ({
   ...WIRE,
   index: { ...WIRE.index, conversations_indexed: 6, conversations_total: total, ...(empty === undefined ? {} : { conversations_empty: empty }) },
 });
-const viewOf = (body: unknown) => sheetView(toAtlas(body, 1), undefined, null, 1000, 700, -1, -1, 1, '', '', '');
 
-test('empty is not waiting: with nothing pending the empty are said as empty, and siftd rebuild is not asked for', () => {
-  const a = toAtlas(wire(6 + 590, 590), 1);
-  expect(a.empty).toBe(590);
-  expect(tallyOf(a)).toEqual({ pending: 0, empty: 590 });
-  const v = viewOf(wire(6 + 590, 590));
-  expect([v.unsurveyed, v.empty, v.indexed]).toEqual([0, 590, 6]);
-});
+/** Those on the map, and `off` that are not; the first `held` of all these are held back. */
+const sifted = (off: number, held = 0) => {
+  const t = blankTargets(6 + off);
+  (t as { ids: readonly string[] }).ids = [...Array.from({ length: off }, (_, i) => `off${i}`), ...WIRE.points.ids];
+  for (let i = 0; i < held; i++) t.f[i] = HELD;
+  return t;
+};
+const offIn = (body: unknown, t: ReturnType<typeof sifted> | undefined) => sheetView(toAtlas(body, 1), t, null, 1000, 700, -1, -1, 1, '', '', '').off;
 
-test('some pending: those not on the map yet are the pending only', () => {
-  const a = toAtlas(wire(6 + 12000 + 9000, 12000), 1);
-  expect(tallyOf(a)).toEqual({ pending: 9000, empty: 12000 });
-  const v = viewOf(wire(6 + 12000 + 9000, 12000));
-  expect([v.unsurveyed, v.empty]).toEqual([9000, 12000]);
-  expect(tallyOf(toAtlas(wire(7, 0), 1))).toEqual({ pending: 1, empty: 0 });
+test('of the kept, those not on the map are counted, and only they; why is said as far as the wire tells', () => {
+  // Nothing was said in any of them: they have no place, and a rebuild gives them none.
+  const wordless = wire(6 + 5, 5);
+  expect(tallyOf(toAtlas(wordless, 1))).toEqual({ pending: 0, empty: 5 });
+  expect(offIn(wordless, sifted(5))).toBe('5 of the kept are not on the map: nothing was said in them.');
+  expect(offIn(wordless, sifted(5, 4))).toBe('1 of the kept is not on the map: nothing was said in it.');
+  expect(offIn(wordless, sifted(5, 5))).toBe('');
+  // They wait to be set down.
+  const waiting = wire(6 + 5, 0);
+  expect(tallyOf(toAtlas(waiting, 1))).toEqual({ pending: 5, empty: 0 });
+  expect(offIn(waiting, sifted(5, 2))).toBe('3 of the kept are not on the map yet: run siftd rebuild.');
+  // Some of each, and the wire does not say which.
+  expect(tallyOf(toAtlas(wire(6 + 5, 2), 1))).toEqual({ pending: 3, empty: 2 });
+  expect(offIn(wire(6 + 5, 2), sifted(5))).toBe('5 of the kept are not on the map: nothing was said in them, or they wait for siftd rebuild.');
+  // Before the sift answers nothing is known to be kept.
+  expect(offIn(wordless, undefined)).toBe('');
 });
 
 test('the gazetteer\'s head breaks anywhere inside its own cell, as the term does; the figures stay on line one', () => {
@@ -42,7 +52,7 @@ test('the gazetteer\'s head breaks anywhere inside its own cell, as the term doe
     expect(l).toContain('overflow-wrap="anywhere"');
     expect(l).not.toContain('flex="none"');
   }
-  for (const needle of ['text p.square class=Stamp', 'text `${grouped(p.kept)}/${grouped(p.size)}`', 'text p.cost class=Fact']) expect(line(needle)).toContain('flex="none"');
+  for (const needle of ['text p.square class=Stamp', '`${grouped(p.kept)}/${grouped(p.size)}`) class=Fact', 'p.cost) class=Fact']) expect(line(needle)).toContain('flex="none"');
 });
 
 test('a name breaks only at its ` / `, never at its own hyphen: the card\'s WORKSPACE and HARNESS rows and the gazetteer bind them (R5-6)', () => {
@@ -56,23 +66,22 @@ test('a name breaks only at its ` / `, never at its own hyphen: the card\'s WORK
   expect(monoLines('agent-auth 17% · meta-discussion 17%', 11, 10 * 0.65 * 11)).toBe(4);
 });
 
-test('the labs row counts the grains the sheet shows: its marks and its +N sum to the loud figure', () => {
+test('the labs row counts the kept, on the map or not: its marks and its +N sum to the count in the bar', () => {
   const a = toAtlas(WIRE, 1);
   const vendors = ['anthropic', 'openai', 'google', 'xai', 'mistral', 'deepseek'];
   const corpus = [...WIRE.points.ids.map((id, i) => conv({ id, vendor: vendors[i]! })), conv({ id: 'z9', vendor: 'unknown' })];
   const sum = (labs: { count: number }[]) => labs.reduce((n, s) => n + s.count, 0);
   const all = labsOf(a, undefined, corpus);
-  expect(sum(all)).toBe(shownOf(a, undefined));
-  expect(sum(all)).toBe(6);
+  expect(sum(all)).toBe(corpus.length);
   expect(all.map((s) => s.token)).toEqual(['by:=anthropic', 'by:=deepseek', 'by:=google', 'by:=mistral', 'by:=openai', '']);
   const t = blankTargets(corpus.length);
   (t as { ids: readonly string[] }).ids = corpus.map((c) => c.id);
   t.f[0] = HELD;
   t.f[4] = HELD;
   const kept = labsOf(a, t, corpus);
-  expect(sum(kept)).toBe(shownOf(a, t));
-  expect(sum(kept)).toBe(4);
-  expect(kept.some((s) => s.token === 'by:unknown' || s.token === 'by:anthropic')).toBe(false);
+  expect(sum(kept)).toBe(corpus.length - 2);
+  expect(kept.map((s) => s.token)).toContain('by:=unknown');
+  expect(kept.map((s) => s.token)).not.toContain('by:=anthropic');
   expect(labsOf(a, t, null)).toEqual([]);
 });
 
@@ -186,6 +195,6 @@ test('a server that does not say what is empty is read as none empty', () => {
   expect(tallyOf(toAtlas(WIRE, 1))).toEqual({ pending: 1, empty: 0 });
   expect(tallyOf(toAtlas(wire(6, undefined), 1))).toEqual({ pending: 0, empty: 0 });
   expect(tallyOf(toAtlas(wire(8, 5), 1))).toEqual({ pending: 0, empty: 2 });
-  const none = viewOf({ status: 'no_index', hint: 'siftd rebuild', index: { conversations_total: 9, conversations_empty: 3 } });
-  expect([none.unsurveyed, none.empty]).toEqual([0, 0]);
+  const none = sheetView(toAtlas({ status: 'no_index', hint: 'siftd rebuild', index: { conversations_total: 9, conversations_empty: 3 } }, 1), sifted(3), null, 1000, 700, -1, -1, 1, '', '', '');
+  expect(none.off).toBe('');
 });

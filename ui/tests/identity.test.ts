@@ -2,7 +2,7 @@ import { describe as group, expect, test } from 'bun:test';
 import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { contractBlock } from './fixtures';
-import { KEPT_P3_DARK, LIGHT, floorOf, oklchOf, oklchOfP3 } from '../lib/field/palette';
+import { DARK, KEPT_P3_DARK, LIGHT, QUIET, floorOf, mixed, oklchOf, oklchOfP3 } from '../lib/field/palette';
 import { P3_DARK } from '../lib/plates/palette';
 import { CHARS, MONO_EM, SANS_ADVANCE, SANS_UNITS, STAMP_ADVANCE, STAMP_PX, STAMP_TRACK, STAMP_UNITS, stampWidth } from '../lib/type';
 
@@ -99,6 +99,21 @@ group('the tokens, proved', () => {
         expect([scheme, ores[a], ores[b], distance(T[ores[a]!]![i], T[ores[b]!]![i]) >= 0.1]).toEqual([scheme, ores[a], ores[b], true]);
       }
     }
+  });
+
+  test('the quiet mass is still four labs, and quieter than its peaks: a thinned ore lies >= 0.06 from every other, >= 0.15 from the floor and, as two ores must, >= 0.10 from the whole of itself', () => {
+    const ores = ['ore.clay', 'ore.jade', 'ore.lapis', 'ore.slate'] as const;
+    for (const [scheme, i] of SCHEMES) {
+      const floor = floorOf(i === 1), thin = ores.map((o) => mixed(T[o]![i], floor, (i === 1 ? QUIET.dark : QUIET.light).pan));
+      ores.forEach((o, a) => {
+        expect([scheme, o, distance(thin[a]!, floor) >= 0.15, distance(thin[a]!, T[o]![i]) >= 0.1]).toEqual([scheme, o, true, true]);
+        for (let b = a + 1; b < 4; b++) expect([scheme, o, ores[b], distance(thin[a]!, thin[b]!) >= 0.06]).toEqual([scheme, o, ores[b], true]);
+      });
+    }
+  });
+
+  test('what a filter holds back is quieter than what is kept', () => {
+    for (const [scheme, Q] of [['Day', QUIET.light], ['Night', QUIET.dark]] as const) expect([scheme, Q.held < 0.6 * Q.pan]).toEqual([scheme, true]);
   });
 
   test('no ore doubles as chrome: each lies >= 0.05 from every ink', () => {
@@ -326,5 +341,16 @@ group('the stamp is ASCII', () => {
     expect(lc(CONTOUR.night.tokens[3], 1)).toBeGreaterThanOrEqual(55);
     expect(CONTOUR.night.tokens[0]).toBe('ink.faint');
     expect(lc(CONTOUR.night.tokens[0], 1)).toBeGreaterThanOrEqual(15);
+    // The ground lies under the kept: no contour is as loud as the ink.
+    for (const K of [CONTOUR.day, CONTOUR.night]) expect(K.tokens as readonly string[]).not.toContain('ink');
+  });
+
+  test('a place\'s name reads over what is left of the contours under it, |Lc| >= 60, and they are still to be seen there', () => {
+    const { CONTOUR, UNDER_NAME } = require('../lib/atlas/draw') as typeof import('../lib/atlas/draw');
+    for (const [scheme, table, K, left] of [['Day', LIGHT, CONTOUR.day, UNDER_NAME.light], ['Night', DARK, CONTOUR.night, UNDER_NAME.dark]] as const) for (const token of K.tokens) {
+      const under = mixed(table[token], table.page, left);
+      expect([scheme, token, distance(under, table.page) >= 0.02]).toEqual([scheme, token, true]);
+      expect([scheme, token, Math.abs(apcaLc(table['ink.soft'], under)) >= 60]).toEqual([scheme, token, true]);
+    }
   });
 });

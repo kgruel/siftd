@@ -36,8 +36,7 @@ style Press
   text-align="left"
   white-space="nowrap"
   :hover
-    color="kept.ink"
-    box-shadow="inset 0 -1px 0 kept.ink"
+    box-shadow="inset 0 -1px 0 ink"
 
 component AssayPage
   props
@@ -73,7 +72,7 @@ component AssayPage
     column flex=1 min-height=0 min-width=0
       // In a narrow window the page scrolls under it, so what it is counted by can be changed anywhere on it.
       row position="sticky" top=0 z-index=3 align-items="center" column-gap=14 row-gap=8 flex-wrap="wrap" flex="none" min-height=48 padding=(wide ? "0 4px 0 0" : "10px 4px 10px 0") background-color="page" testId="assay-head"
-        text "the assay" class=Stamp color="kept.ink" flex="none" role="heading" aria-level=1 id="tally" tabindex=-1 outline="none" testId="tally"
+        text "the assay" class=Stamp color="ink" flex="none" role="heading" aria-level=1 id="tally" tabindex=-1 outline="none" testId="tally"
           aria-label=(waits != "" and kept == 0 ? "The assay" : `The assay of ${plural(kept, "conversation", "conversations")}`)
         if waits != "" and kept == 0
           text waits class=Stamp color="ink.soft" testId="pouring"
@@ -172,6 +171,12 @@ component AssayBody
             SetAside(assay=assay, pick=pick)
 
           Section(title="When", id="when", crop=assay.crop, lead=false)
+            // The answer first, as in every section; then how to read the picture that shows it.
+            row column-gap=26 row-gap=6 flex-wrap="wrap" align-items="baseline" testId="when-facts"
+              for f in assay.whenFacts key=f.label
+                row gap=8 align-items="baseline" flex="none"
+                  text f.label font-size=15 line-height="22px" color="ink.soft"
+                  FactValue(f=f, pick=pick)
             text (aimPlate == "days" and at.caption != "" ? at.caption : `Each dot is a day: its size is the ${sized(assay.weigh)}, its colour the lab with two thirds of it or more. Drag across days to filter by them.`) class=Say min-height=22 aria-live="polite" testId="days-caption"
             row column-gap=16 row-gap=4 flex-wrap="wrap" align-items="center" role="group" aria-label="What the colours are" testId="labs"
               for l in assay.labs key=l.key
@@ -201,10 +206,6 @@ component AssayBody
                     SpotButton(s=s, crop=assay.crop, press=pick(s.token))
                 row column-gap=30 row-gap=8 flex-wrap="wrap" align-items="center" padding=`0 ${assay.crop}px`
                   Disclose(label=(daysTable ? "close the weeks" : "week by week"), open=daysTable, press=toggleDaysTable, id="days-table", controls="weeks")
-                  for f in assay.whenFacts key=f.label
-                    row gap=8 align-items="baseline" flex="none"
-                      text f.label font-size=13 color="ink.soft"
-                      FactValue(f=f, pick=pick)
               column gap=6 min-width=0 grid-row=(assay.whenForm == "tall" ? "1" : assay.whenForm == "short" ? "1 / span 2" : assay.whenForm == "page" ? "1" : "2") grid-column=(assay.whenForm == "page" or assay.whenForm == "tall" or assay.whenForm == "short" ? "2" : "1")
                 canvas surface=plateDial(assay.seq, still, shown(inView, "dial"), (aimPlate == "dial" ? aimX : -1), (aimPlate == "dial" ? aimY : -1), (aimPlate == "dial" ? aimFocus : "")) width=assay.dialSize height=assay.dialSize flex="none" min-height=0 color="ink" color-space="display-p3" role="img" aria-label=assay.dialSentence tabindex=-1 intersect=seen("dial") testId="dial"
                   cursor=(aimPlate == "dial" and at.token != "" ? "pointer" : "default")
@@ -217,7 +218,7 @@ component AssayBody
                     button press=pick(h.token) class=Key width=22 min-width=22 height=36 padding="0 0 4px" flex="none" flex-direction="column" justify-content="flex-end" gap=3
                       aria-pressed=standing(query, h.token) aria-label=h.said focus=aimOn("dial", h.key) blur=aimOff testId=`hour-${h.text}`
                       translate=(standing(query, h.token) ? "2px 2px" : "0px 0px")
-                      view width=10 height=(2 + h.y * 12) flex="none" background-color=(aimPlate == "dial" and aimFocus == h.key ? "kept" : standing(query, h.token) ? "key.on.ink" : "ink.soft") aria-hidden=true
+                      view width=10 height=(2 + h.y * 12) flex="none" background-color=(aimPlate == "dial" and aimFocus == h.key ? "ink" : standing(query, h.token) ? "key.on.ink" : "ink.soft") aria-hidden=true
                       text h.text
                 row gap=5 row-gap=6 flex-wrap="wrap" role="group" aria-label="Filter by a weekday" testId="weekdays"
                   for d in assay.weekdays key=d.key
@@ -354,9 +355,9 @@ component FactValue
   view
     if f.token != ""
       button press=pick(f.token) class=Press flex="none" aria-label=`${f.label}: ${f.value}. Filter by it.` testId=`fact-${f.label}`
-        text f.value class=FactStyle font-size=12.5 color="ink"
+        text f.value class=FactStyle font-size=14 font-weight=600 color="ink"
     else
-      text f.value class=FactStyle font-size=12.5 color="ink" flex="none" testId=`fact-${f.label}`
+      text f.value class=FactStyle font-size=14 font-weight=600 color="ink" flex="none" testId=`fact-${f.label}`
 
 component ProjectHead
   props
@@ -516,7 +517,8 @@ component SpotButton
       left=(crop + (s.kind == "weekday" ? s.x - 13 : s.kind == "week" ? s.x - 20 : s.x)) top=(crop + s.y - 11) width=(s.kind == "weekday" ? 20 : s.kind == "week" ? 34 : "auto") height=18 text-align="center"
       aria-label=s.said testId=`spot-${s.token}`
       :hover
-        color="kept.ink"
+        color="ink"
+        box-shadow="inset 0 -1px 0 ink"
       text s.text
 
 // On a phone's width the shares go: the bars above say them.
@@ -572,7 +574,7 @@ component Disclose
     button press=press class=Key align-self="flex-start" aria-expanded=open aria-controls=controls testId=id
       translate=(open ? "2px 2px" : "0px 0px")
       box-shadow=(open ? "0px 0px 0 var(--key.edge)" : "2px 2px 0 var(--key.edge)")
-      border-color=(open ? "kept" : "line.strong") background-color=(open ? "kept.wash" : "raised") color=(open ? "kept.ink" : "ink.soft")
+      border-color=(open ? "key.on" : "line.strong") background-color=(open ? "key.on" : "raised") color=(open ? "key.on.ink" : "ink.soft")
       text label
 
 // The page as one picture to send, at an address of its own.

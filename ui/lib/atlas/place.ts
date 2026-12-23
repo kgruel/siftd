@@ -5,7 +5,7 @@ import { dollars, group } from '../format';
 import { sharesOf } from '../sift';
 import { harnessName } from '../table';
 import { MONO_EM, monoWidth, sansWidth, stampWidth } from '../type';
-import { pointsOf, type AtlasData } from './data';
+import { type AtlasData } from './data';
 
 type AtlasView = Result<'atlasView'>;
 type Share = AtlasView['labs'][number];
@@ -22,16 +22,12 @@ export function byIdOf(corpus: readonly Conversation[]): Map<string, Conversatio
 }
 
 
-/** The conversations the sheet shows: kept by the sift and surveyed (every surveyed one before the sift answers). */
-export function shownRows(a: AtlasData, t: Targets | undefined, corpus: readonly Conversation[]): Conversation[] {
-  const rows: Conversation[] = [];
-  if (!t) {
-    for (const c of corpus) if (a.index.has(c.id)) rows.push(c);
-    return rows;
-  }
-  const at = pointsOf(a, t.ids), ids = byIdOf(corpus);
+/** The conversations the sift keeps, on the map or not (every one before it answers). */
+function keptRows(t: Targets | undefined, corpus: readonly Conversation[]): readonly Conversation[] {
+  if (!t) return corpus;
+  const rows: Conversation[] = [], ids = byIdOf(corpus);
   for (let i = 0; i < t.n; i++) {
-    if (at[i]! < 0 || t.f[i]! & HELD) continue;
+    if (t.f[i]! & HELD) continue;
     const c = corpus[i]?.id === t.ids[i] ? corpus[i] : ids.get(t.ids[i]!);
     if (c) rows.push(c);
   }
@@ -40,13 +36,13 @@ export function shownRows(a: AtlasData, t: Targets | undefined, corpus: readonly
 
 let labsKept: { seq: number; t: Targets | undefined; corpus: readonly Conversation[] | null; labs: Share[] } = { seq: -1, t: undefined, corpus: null, labs: [] };
 /**
- * The title block's labs row: the labs of the grains the sheet shows, the largest five by their marks and the rest
- * as one `+N` (a share with no token), so the row sums to the loud figure. [] until the corpus is known.
+ * The title block's labs row: the labs of the kept, the largest five by their marks and the rest as one `+N` (a share
+ * with no token), so the row sums to the bar's count. [] until the corpus is known.
  */
 export function labsOf(a: AtlasData, t: Targets | undefined, corpus: readonly Conversation[] | null): Share[] {
   if (a.status !== 'ready' || !corpus) return [];
   if (labsKept.seq === a.seq && labsKept.t === t && labsKept.corpus === corpus) return labsKept.labs;
-  const labs = sharesOf(shownRows(a, t, corpus), 'by', new Set());
+  const labs = sharesOf(keptRows(t, corpus), 'by', new Set());
   labsKept = { seq: a.seq, t, corpus, labs };
   return labs;
 }
@@ -76,7 +72,7 @@ let roomKept: { seq: number; h: number } = { seq: -1, h: IN_VIEW.line };
 export function inViewRoom(a: AtlasData): number {
   if (roomKept.seq === a.seq) return roomKept.h;
   let lines = 1;
-  for (const c of a.clusters) lines = Math.max(lines, monoLines(`${c.name} ${group(c.size)}`, IN_VIEW.px, IN_VIEW.room));
+  for (const c of a.clusters) lines = Math.max(lines, monoLines(`mostly ${c.name}, ${group(c.size)}`, IN_VIEW.px, IN_VIEW.room));
   roomKept = { seq: a.seq, h: lines * IN_VIEW.line };
   return roomKept.h;
 }

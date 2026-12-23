@@ -1727,7 +1727,7 @@ function pileBays(
     const draftBay = drafting && b === committed;
     const g: BayGrains = { alpha: draftBay ? DRAFT_ALPHA : 1, beadAlpha: draftBay ? DRAFT_ALPHA : BEAD_HELD_ALPHA, heldAlpha: draftBay ? DRAFT_ALPHA : HELD_ALPHA };
     const flat: Sky = { x0: a.x0, top: new Float32Array(Math.max(1, Math.ceil(a.x1 - a.x0) + 1)).fill(a.y1) };
-    const bay: Bay = { mode: 'none', held: list.length, jewels: 0, x0: a.x0, x1: a.x1, floor: a.y1, sky: flat, readY: a.y1 - READ_H - 4, drift: null };
+    const bay: Bay = { mode: 'none', held: list.length, jewels: 0, x0: a.x0, x1: a.x1, top: a.y0, floor: a.y1, sky: flat, readY: a.y1 - READ_H - 4, drift: null };
     if (list.length > 0 && plate) {
       if (list.length <= BAY_BEADS) {
         plateBeads(t, f, list, a, g, plate.yOf);

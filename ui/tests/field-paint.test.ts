@@ -3,7 +3,7 @@
 import { beforeEach, describe as group, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { DIAMOND, ERRORED, FIELD, HELD, HOLLOW, JEWEL, WEAVE, type Screen, type Targets } from '../lib/field/store';
-import { AGGREGATE, CAST_ALPHA, COLOURS, DARK, LIGHT, ORES, PAPER, TOKENS, darkFromInk, floorOf as floorInk, oklchOf, oklchOfP3, paint, rampsOf } from '../lib/field/palette';
+import { AGGREGATE, CAST_ALPHA, COLOURS, DARK, LIGHT, ORES, PAPER, QUIET, TOKENS, darkFromInk, floorOf as floorInk, mixed, oklchOf, oklchOfP3, paint, rampsOf } from '../lib/field/palette';
 import { FIN_W } from '../lib/field/draw';
 import { extentAt } from '../lib/field/strata';
 import { snapSpan } from '../lib/field/clock';
@@ -18,6 +18,13 @@ const hexOf = (ink: string) => `#${rgbOf(ink).map((v) => v.toString(16).padStart
 const labOf = (ink: string, dark: boolean) => {
   const [, c, h] = oklchOf(hexOf(ink)), T = dark ? DARK : LIGHT, away = ORES.map((o) => { const [, , at] = oklchOf(T[o]); return Math.abs(((h - at + 540) % 360) - 180); });
   return c < 0.02 ? -1 : away.indexOf(Math.min(...away));
+};
+const oklab = (ink: string) => { const [L, C, H] = oklchOf(ink), a = (H * Math.PI) / 180; return [L, C * Math.cos(a), C * Math.sin(a)]; };
+const apart = (a: string, b: string) => Math.hypot(...oklab(a).map((v, k) => v - oklab(b)[k]!));
+/** Whose body it is, quiet as a body is: the lab whose ore, thinned as the pan's or a bay's is, it is nearest. */
+const bodyOf = (ink: string, dark: boolean, bay: boolean) => {
+  const T = dark ? DARK : LIGHT, Q = dark ? QUIET.dark : QUIET.light, away = ORES.map((o) => apart(hexOf(ink), mixed(T[o], bay ? T.sunk : T.page, bay ? Q.held : Q.pan)));
+  return away.indexOf(Math.min(...away));
 };
 /** A row of grains, one 40 px from the next, at rest. */
 const row = (flags: number[], over: Partial<Targets> = {}) => { const t = place(flags.length, (i) => [400 + 40 * i, 140], over); flags.forEach((f, i) => { t.f[i] = f; t.c[i] = i % COLOURS; }); return t; };
@@ -53,13 +60,40 @@ group('the palette', () => {
 });
 
 group('a grain', () => {
-  test('kept is filled in its lab\'s ore; held is flat, by Day the ore, by Night one paper for every lab with a 1 px rim in its own', () => {
+  test('kept is filled in its lab\'s ore; held is quiet, by Day the ore thinned, by Night one paper for every lab, with a 1 px rim in all of its own', () => {
     expect([PAPER, CAST_ALPHA]).toEqual(['#2b323c', 0.3]);
     for (const dark of SCHEMES) {
       forget();
       const T = dark ? DARK : LIGHT, grains = stones(rest(row([FIELD, FIELD, FIELD, FIELD, FIELD | HELD, FIELD | HELD, FIELD | HELD, FIELD | HELD]), { dark }).still).sort((a, b) => a.x - b.x);
-      expect(grains.map((g) => hexOf(g.ink))).toEqual([...ORES.map((o) => T[o]), ...ORES.map((o) => (dark ? PAPER : T[o]))]);
-      if (dark) expect(grains.slice(4).map((g) => [hexOf(g.rim), g.rimW])).toEqual(ORES.map((o) => [T[o], 1]));
+      expect(grains.map((g) => hexOf(g.ink))).toEqual([...ORES.map((o) => T[o]), ...ORES.map((o) => (dark ? PAPER : mixed(T[o], T.sunk, QUIET.light.held)))]);
+      expect(grains.slice(4).map((g) => [hexOf(g.rim), g.rimW])).toEqual(ORES.map((o) => [T[o], 1]));
+    }
+  });
+
+  test('is all of its ore when it is among the sixty costliest of the kept, however they are arranged, and the rest are thinned: beads with a 1 px rim, squares without', () => {
+    for (const dark of SCHEMES) for (const [n, arrange] of [[700, 'when'], [700, 'by'], [3000, 'ws']] as const) {
+      forget();
+      const T = dark ? DARK : LIGHT, Q = dark ? QUIET.dark : QUIET.light, items = world(n), { t } = lay(items, { arrange }), costs = [...items].sort((a, b) => (b.cost ?? -1) - (a.cost ?? -1)), least = costs[59]!.cost!;
+      const full = new Set<string>(ORES.map((o) => T[o])), thin = new Set(ORES.map((o) => mixed(T[o], floorInk(dark), Q.pan)));
+      const at = new Map(items.map((_, i) => [`${Math.round(t.x[i]!)},${Math.round(t.y[i]!)}`, i])), marks = rest(t, { dark }).still.marks.filter((m) => m.how === 'fill' && ['circle', 'square', 'diamond'].includes(m.shape) && m.blend === 'source-over' && (full.has(hexOf(m.ink)) || thin.has(hexOf(m.ink))));
+      const dear = marks.filter((m) => full.has(hexOf(m.ink)));
+      expect([n, arrange, dear.length]).toEqual([n, arrange, 60]);
+      expect(marks.length).toBeGreaterThan(0.6 * n);
+      if (n === 700) {
+        for (const m of dear) expect(items[at.get(`${Math.round(m.x)},${Math.round(m.y)}`)!]!.cost!).toBeGreaterThanOrEqual(least);
+        const rims = stones(rest(t, { dark }).still).filter((g) => thin.has(hexOf(g.ink)));
+        expect(rims.length).toBeGreaterThan(400);
+        expect(rims.filter((g) => !full.has(hexOf(g.rim)) || g.rimW !== 1)).toEqual([]);
+      }
+    }
+  });
+
+  test('is all of its ore wherever none need stand out: sixty or fewer kept, the plate, a narrow strip of dots', () => {
+    for (const [n, over] of [[60, {}], [700, { arrange: 'plate' }], [700, { width: 390 }]] as const) {
+      forget();
+      const s = rest(lay(world(n), over).t), thin = new Set(ORES.map((o) => mixed(LIGHT[o], floorInk(false), QUIET.light.pan)));
+      const drawn = [...s.still.marks, ...s.strip.marks].filter((m) => m.how === 'fill' && ['circle', 'square', 'diamond'].includes(m.shape));
+      expect([n, drawn.length > 40, drawn.filter((m) => thin.has(hexOf(m.ink))).length]).toEqual([n, true, 0]);
     }
   });
 
@@ -183,7 +217,7 @@ group('the strata', () => {
   const seen = (c: Canvas, x: number, y: number) => c.marks.findLast((m) => (m.shape === 'curve' || m.shape === 'area') && covers(m, x, y) && shownAtPoint(m, x, y))?.ink ?? '';
   const inside = (ink: string) => (ink.startsWith('gradient') ? /(#\w{6}|rgba?\([^)]*\)) > (#\w{6}|rgba?\([^)]*\))/.exec(ink)![2]! : ink);
 
-  test('show every lab where its layer lies: the pan\'s in its ramp, a bay\'s flat, by Night in paper with the lab in its lines', () => {
+  test('show every lab where its layer lies: quiet, the pan\'s in its ramp, a bay\'s flat, by Night in paper; the lab is in its lines, in all of its ore', () => {
     for (const dark of SCHEMES) {
       forget();
       const { t } = holding(items, [900]), s = rest(t, { dark }), T = dark ? DARK : LIGHT;
@@ -193,10 +227,10 @@ group('the strata', () => {
         const ink = seen(s.still, mid, body.base - (lo + hi) / 2);
         expect([...says, ink.startsWith('gradient')]).toEqual([...says, body.bay < 0]);
         if (dark && body.bay >= 0) { expect([...says, hexOf(ink)]).toEqual([...says, PAPER]); continue; }
-        expect([...says, labOf(inside(ink), dark)]).toEqual([...says, body.ore[l]!]);
+        expect([...says, bodyOf(inside(ink), dark, body.bay >= 0)]).toEqual([...says, body.ore[l]!]);
       }
       const bay = t.strata.find((b) => b.bay >= 0)!, x0 = bay.s0, x1 = bay.s0 + bay.ds * (bay.n - 1), lines = s.still.marks.filter((m) => m.how === 'stroke' && m.x0 >= x0 - 2 && m.x1 <= x1 + 4 && m.x1 - m.x0 > 30), of = new Set(lines.map((m) => hexOf(m.ink)));
-      for (let l = 0; l < bay.layers; l++) if (dark) expect([l, of.has(T[ORES[bay.ore[l]!]!])]).toEqual([l, true]);
+      for (let l = 0; l < bay.layers; l++) expect([l, of.has(T[ORES[bay.ore[l]!]!])]).toEqual([l, true]);
     }
   });
 
@@ -205,7 +239,7 @@ group('the strata', () => {
     const { t } = holding(items.map((c, i) => (c.ore === 'ore.lapis' && i < 1500 ? { ...c, vendor: 'openai', ore: 'ore.jade' } : c)), [900]), s = rest(t), body = pan(t), thick = (l: number, x: number) => extentAt(body, l, x) - (l ? extentAt(body, l - 1, x) : 0);
     expect(s.still.marks.filter((m) => m.how === 'fill' && m.shape === 'curve' && m.ink === paint(false).cast).map((m) => m.x0 > t.bays[0]!.x1)).toEqual([true]);
     const read = new Set<number>();
-    for (const m of s.still.marks.filter((m) => m.how === 'stroke' && m.shape !== 'circle' && m.width === 0.75 && m.x0 >= body.s0 - 3)) for (const [x, y] of m.points) {
+    for (const m of s.still.marks.filter((m) => m.how === 'stroke' && m.shape !== 'circle' && m.width === 1.5 && m.x0 >= body.s0 - 3)) for (const [x, y] of m.points) {
       if (Math.abs(body.base - extentAt(body, body.layers - 1, x) - y) > 0.8 || !shownAtPoint(m, x, y)) continue;
       const top = [-6, -3, 0, 3, 6].map((d) => range(0, body.layers).reverse().find((l) => thick(l, x + d) > 1)!);
       if (top[2] === undefined || top.some((l) => l !== top[2])) continue;
@@ -215,14 +249,14 @@ group('the strata', () => {
     expect(read.size).toBeGreaterThan(1);
   });
 
-  test('of a bay are parted by Day by a dark line along each contact', () => {
-    const { t } = holding(items, [900]), s = rest(t), body = t.strata.find((b) => b.bay >= 0)!, dark = s.still.marks.filter((m) => m.how === 'stroke' && m.width > 1 && m.ink.startsWith(`rgba(${rgbOf(LIGHT.shadow).join(', ')}`));
-    for (let l = 0; l < body.layers - 1; l++) expect([l, dark.some((m) => m.points.filter(([x, y]) => Math.abs(body.base - extentAt(body, l, x) - y) < 1).length > 0.8 * m.points.length)]).toEqual([l, true]);
+  test('are parted along each contact by a line in the ore of the band below, the pan\'s as a bay\'s', () => {
+    const { t } = holding(items, [900]), s = rest(t);
+    for (const body of t.strata) for (let l = 0; l < body.layers - 1; l++) expect([body.key, l, s.still.marks.filter((m) => m.how === 'stroke' && m.width > 1 && hexOf(m.ink) === LIGHT[ORES[body.ore[l]!]!]).some((m) => m.points.filter(([x, y]) => Math.abs(body.base - extentAt(body, l, x) - y) < 1).length > 0.8 * m.points.length)]).toEqual([body.key, l, true]);
   });
 
   test('of a draft are lighter than of a mesh that is committed', () => {
     const ground = LIGHT.sunk, ink = (drafting: boolean) => { forget(); const { t } = holding(items, [900], { drafting }), b = t.strata.find((s) => s.bay >= 0)!, x = b.s0 + b.ds * (b.n - 6); return oklchOf(hexOf(seen(rest(t).still, x, b.base - 0.5 * extentAt(b, 0, x))))[0]; };
-    expect(ink(true) - ink(false)).toBeGreaterThan(0.1);
+    expect(ink(true) - ink(false)).toBeGreaterThan(0.05);
     expect(ink(true)).toBeLessThan(oklchOf(ground)[0]);
   });
 });

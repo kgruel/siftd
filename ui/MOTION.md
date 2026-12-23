@@ -67,7 +67,7 @@ not below half, at which the tallest crest stands 8 px under the band's top.
   set down whole where it fits near the parent's time. Everything else keeps 4 px of air from
   it. At rest no thread is drawn: a bunch reads by adjacency and its air. Pointed at or
   selected, its thread lights in short hops behind its dots.
-- On `PLATE` they are translucent discs with a 1 px full-ore rim; trails are thin curves that
+- On `PLATE` they are translucent discs with a 1 px full-ore rim, all alike; trails are thin curves that
   fade to nothing; a session over 12 hours (one that was resumed) has a 24 px tail; a swarm's
   comb shows only when it is pointed at or selected. In `WHERE`, `VIA` and `BY` a compartment's
   dots lie in offset rows.
@@ -115,8 +115,9 @@ dots.
 **One sun on a flight.** By Day a kept dot casts a hard 1 px shadow down-right; one in flight
 is lifted off the plane, so its shadow is 1 px longer for every 36 px it still has to travel (to
 4 px) and settles to 1 px as it lands. By Night nothing casts; a dot bound for a `bay` flies as
-the unexposed paper with its ore as its rim, one bound for the pan in its ore, so a commit shows
-what each filter caught the moment it is caught.
+the unexposed paper with its ore as its rim, one bound for the pan in its lab's own colour, so a commit
+shows what each filter caught the moment it is caught. A dot flies as it will rest: all ore if it
+is one of the costliest, thinned if it is not (README, "Colour").
 
 **The layers' morph.** A new answer's horizon, mounds and drifts grow from the last answer's
 shapes over 460 ms on `out`, drawn on the fly layer meanwhile and laid into the still bitmap
