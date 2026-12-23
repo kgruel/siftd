@@ -80,7 +80,7 @@ test('every kind of filter an address could hold keeps what it kept', async () =
   const kept: Record<string, string> = {};
   for (const address of Object.keys(OLD)) {
     seedCorpus(archive());
-    kept[address] = (await sifted(address, '', NOW, 0)).kept.map((c) => c.id).join(' ');
+    kept[address] = (await sifted(address, '', NOW, 'UTC')).kept.map((c) => c.id).join(' ');
   }
   expect(kept).toEqual(OLD);
 });

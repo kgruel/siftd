@@ -1,4 +1,6 @@
 
+import { dayAt } from './zone';
+
 export interface DayRecord {
   /** Epoch seconds. */
   start: number;
@@ -78,7 +80,8 @@ export interface Days {
 }
 
 export interface DaysOptions {
-  utcOffset: number;
+  /** The viewer's time zone (IANA): a day is one of its days. */
+  zone: string;
   /** The width available. */
   width: number;
   /** The height it may take: a page's weeks are no taller, a longer span is broken into rows to fill it (`bandsOf`). */
@@ -184,7 +187,7 @@ export function daysOf(records: readonly DayRecord[], opts: DaysOptions): Days {
   const tally = new Map<number, Tally>();
   let first = Infinity, last = -Infinity;
   for (const r of records) {
-    const day = Math.floor((r.start * 1000 + opts.utcOffset * 60_000) / DAY);
+    const day = dayAt(opts.zone, r.start * 1000);
     first = Math.min(first, day);
     last = Math.max(last, day);
     let t = tally.get(day);

@@ -42,7 +42,7 @@ afterEach(() => { globalThis.fetch = realFetch; });
 
 const sieve = async (stack: string, draft = '', tray = '') => {
   await answered([stack, draft, '', 0], {} as never, {} as never);
-  return sift([stack, draft, tray, 'when', '', '', 1440, 900, 0, '', '', 0, 0, 0, NOW], {} as never, {} as never) as Awaited<ReturnType<typeof sift>>;
+  return sift([stack, draft, tray, 'when', '', '', 1440, 900, 'UTC', '', '', 0, 0, 0, NOW], {} as never, {} as never) as Awaited<ReturnType<typeof sift>>;
 };
 const says = async (stack: string, draft = '') => allRows((await sieve(stack, draft)).listSeq).map((r) => [r.id, r.hit + r.after]);
 

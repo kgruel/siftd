@@ -1,3 +1,4 @@
+import { toLocal } from './zone';
 
 export interface DialRecord {
   /** Epoch seconds. */
@@ -85,7 +86,7 @@ function median(xs: number[]): number {
 }
 
 /** `labs` is the order of the stack; labs not named in it follow, in order of first appearance. */
-export function dialOf(records: readonly DialRecord[], utcOffset: number, labs: readonly string[] = []): Dial {
+export function dialOf(records: readonly DialRecord[], zone: string, labs: readonly string[] = []): Dial {
   const grid = new Array<number>(168).fill(0);
   const hourLab = Array.from({ length: 24 }, () => new Map<string, number>());
   const seen: string[] = [...labs];
@@ -94,7 +95,7 @@ export function dialOf(records: readonly DialRecord[], utcOffset: number, labs: 
   let total = 0, night = 0;
 
   for (const r of records) {
-    const ms = r.start * 1000 + utcOffset * 60_000;
+    const ms = toLocal(zone, r.start * 1000);
     const day = Math.floor(ms / DAY);
     const dow = (((day + 3) % 7) + 7) % 7;
     const into = ms - day * DAY;

@@ -102,7 +102,7 @@ test('a place card says what a place is, only in measured things: the wire\'s sh
   expect(p0).toMatchObject({
     id: 0, head: 'siftd', term: 'sieve', kept: '3 of 3', cost: '$3.00 · 1 unpriced', unpriced: '',
     workspace: 'siftd', workspaceShare: '83%', harness: 'Claude Code', harnessShare: '60%',
-    agents: '33%', opens: '"Tidy it"', opensShare: '67%', first: T0, last: T0 + 9 * DAY,
+    agents: '33%', opens: '"Tidy it"', opensShare: '67%', days: '2 Mar – 11 Mar 2026',
   });
   expect(p1).toMatchObject({ id: 1, head: '', term: 'core / assignment', workspace: '', harness: '', agents: '33%', opens: '', opensShare: '', cost: '$104.50' });
   const t = blankTargets(corpus.length);

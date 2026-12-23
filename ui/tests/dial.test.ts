@@ -14,7 +14,7 @@ const week: DialRecord[] = [
   r(at(11, 19, 9)), r(at(11, 19, 18)),
   r(at(11, 20, 9, 30)), r(at(11, 20, 20)),
 ];
-const dial = dialOf(week, 0, ['a']);
+const dial = dialOf(week, 'UTC', ['a']);
 
 test('cells: 7 by 24, Monday first, clock hours', () => {
   expect(dial.cells).toHaveLength(168);
@@ -25,11 +25,11 @@ test('cells: 7 by 24, Monday first, clock hours', () => {
   expect(dial.cells[6 * 24 + 6]!.level).toBe(0);
 });
 
-test('a time zone offset moves the cell', () => {
-  const d = dialOf([r(at(11, 15, 22, 30))], 120);
+test('a time zone moves the cell', () => {
+  const d = dialOf([r(at(11, 15, 22, 30))], 'Africa/Maputo');
   expect(d.cells[0]!.weight).toBe(1);
-  expect(dialOf([r(at(11, 15, 22, 30))], 0).cells[6 * 24 + 22]!.weight).toBe(1);
-  expect(dialOf([r(at(11, 16, 1, 0))], -120).cells[6 * 24 + 23]!.weight).toBe(1);
+  expect(dialOf([r(at(11, 15, 22, 30))], 'UTC').cells[6 * 24 + 22]!.weight).toBe(1);
+  expect(dialOf([r(at(11, 16, 1, 0))], 'America/Noronha').cells[6 * 24 + 23]!.weight).toBe(1);
 });
 
 test('heat levels rank the filled cells', () => {
@@ -46,20 +46,20 @@ test('rises and sets are medians over days that run 04:00 to 04:00', () => {
 });
 
 test('the 04:00 boundary: 03:59 belongs to the evening before, 04:00 starts a day', () => {
-  const same = dialOf([r(at(11, 16, 22)), r(at(11, 17, 3, 59))], 0);
+  const same = dialOf([r(at(11, 16, 22)), r(at(11, 17, 3, 59))], 'UTC');
   expect(same.activeDays).toBe(1);
   expect(same.rises!.label).toBe('22:00');
   expect(same.sets!.label).toBe('03:59');
   expect(same.sets!.hour).toBeCloseTo(3 + 59 / 60);
-  const two = dialOf([r(at(11, 16, 22)), r(at(11, 17, 4, 0))], 0);
+  const two = dialOf([r(at(11, 16, 22)), r(at(11, 17, 4, 0))], 'UTC');
   expect(two.activeDays).toBe(2);
   expect(two.rises!.label).toBe('13:00');
 });
 
 test('an even count takes the middle of the two, and nothing gives null', () => {
-  const d = dialOf([r(at(11, 16, 8)), r(at(11, 17, 10))], 0);
+  const d = dialOf([r(at(11, 16, 8)), r(at(11, 17, 10))], 'UTC');
   expect(d.rises!.label).toBe('09:00');
-  const none = dialOf([], 0);
+  const none = dialOf([], 'UTC');
   expect(none.rises).toBeNull();
   expect(none.sets).toBeNull();
   expect(none.busiest).toBeNull();
@@ -70,14 +70,14 @@ test('an even count takes the middle of the two, and nothing gives null', () => 
 test('busiest hour and night share', () => {
   expect(dial.busiest).toBe(9);
   expect(dial.nightShare).toBeCloseTo(0.2);
-  const edge = dialOf([r(at(11, 16, 20, 59)), r(at(11, 16, 21)), r(at(11, 17, 3, 59)), r(at(11, 17, 4), 'a', 5)], 0);
+  const edge = dialOf([r(at(11, 16, 20, 59)), r(at(11, 16, 21)), r(at(11, 17, 3, 59)), r(at(11, 17, 4), 'a', 5)], 'UTC');
   expect(edge.nightShare).toBe(0.25);
   expect(dial.facts.busiest).toBe('09:00');
   expect(dial.sentence).toBe('A typical day’s first conversation starts around 09:00 and its last around 20:00; busiest at 09:00; 20% after 21:00 or before 04:00.');
 });
 
 test('the rim is a stack by lab, as fractions of the tallest hour', () => {
-  const d = dialOf([r(at(11, 16, 9), 'a', 3), r(at(11, 17, 9), 'b', 1), r(at(11, 17, 17), 'b', 2)], 0, ['b', 'a']);
+  const d = dialOf([r(at(11, 16, 9), 'a', 3), r(at(11, 17, 9), 'b', 1), r(at(11, 17, 17), 'b', 2)], 'UTC', ['b', 'a']);
   const nine = d.rim[9]!;
   expect(nine.length).toBe(1);
   expect(nine.stack.map((s) => s.lab)).toEqual(['b', 'a']);

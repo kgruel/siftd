@@ -246,7 +246,7 @@ test('every surface has a draw, and an unknown sequence clears and rests', () =>
 const NOW = Date.UTC(2026, 10, 28, 12);
 async function cardFor(list: Parameters<typeof import('../lib/assay').assayOf>[0], stack = '', weigh = 'cost') {
   const { assayOf } = await import('../lib/assay');
-  const a = assayOf(list, { stack, weigh, epoch: NOW, offset: 0, width: 1440 });
+  const a = assayOf(list, { stack, weigh, epoch: NOW, zone: 'UTC', width: 1440 });
   return { a, card: plates.get(a.seq)!.data.card() };
 }
 const textsOf = (calls: Call[]) => calls.filter((c) => c.op === 'fillText').map((c) => String(c.args[0]));
@@ -351,7 +351,7 @@ test('the dial is a surveyor’s: a graduated ring, stamped quarters, one needle
   const { dialOf, HOUR_ANGLE } = await import('../lib/dial');
   const { drawDial, dialGeometry } = await import('../lib/plates/time');
   const hr = (h: number) => ({ start: Date.UTC(2026, 10, 16, h, 10) / 1000, weight: 1, lab: 'anthropic' });
-  const dial = dialOf([hr(9), hr(14), hr(14), hr(14), hr(20)], 0, ['anthropic']);
+  const dial = dialOf([hr(9), hr(14), hr(14), hr(14), hr(20)], 'UTC', ['anthropic']);
   expect(dial.busiest).toBe(14);
   const { ctx, calls } = fakeCtx();
   const p = palette(false);
@@ -377,7 +377,7 @@ test('the calendar drafts a tick for every week, longer where a month begins', a
   const { daysOf } = await import('../lib/days');
   const { weekTicks } = await import('../lib/plates/time');
   const day = (m: number, d: number) => ({ start: Date.UTC(2026, m, d, 12) / 1000, weight: 1, lab: 'a' });
-  const days = daysOf([day(0, 5), day(5, 10), day(10, 20)], { utcOffset: 0, width: 1100 });
+  const days = daysOf([day(0, 5), day(5, 10), day(10, 20)], { zone: 'UTC', width: 1100 });
   expect(days.form).toBe('bands');
   const { ctx, calls } = fakeCtx();
   weekTicks(ctx, palette(false), days);

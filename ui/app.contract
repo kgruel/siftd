@@ -349,18 +349,18 @@ component App
   // The meshes Return would stand, known at the letter: the sift follows the draft a moment later.
   resource typed = typed(draft) as shape Typed else empty()
   resource answered = answered(stack, live, ordered, edition) as shape Answered else empty()
-  resource sieve = sift(stack, live, tray, arrange, openId, readFirst, viewport.width, viewport.height, time.utcOffset, unfolded, ordered, edition, answered.landed, (pour.shown > 0 ? 0 : counted)) with time.epochAtZero, (`${stack}|${live}`.includes("is:live") ? lane.marks : lane.spared) as shape Sieve else empty()
-  resource lane = lane(openId, time.utcOffset) with time.epochAtZero, page.visibilityState, met as shape Lane else empty()
+  resource sieve = sift(stack, live, tray, arrange, openId, readFirst, viewport.width, viewport.height, time.timeZone, unfolded, ordered, edition, answered.landed, (pour.shown > 0 ? 0 : counted)) with time.epochAtZero, (`${stack}|${live}`.includes("is:live") ? lane.marks : lane.spared) as shape Sieve else empty()
+  resource lane = lane(openId, time.timeZone) with time.epochAtZero, page.visibilityState, met as shape Lane else empty()
   resource running = running(sieve.laneSeq, laneRows, lane.seq, (laneOver or laneHeld)) as shape Running else empty()
   // Why the rows near the screen are here: asked for the rows that are laid, kept in the data module.
   resource passages = passages(stack, live, sieve.listSeq, listY, seek) as shape number else empty()
   resource near = listRows(sieve.listSeq, passages, listY, (reading ? -1 : sel), seek) as shape List else empty()
   resource looked = sought(openId, stack) when openId != "" as shape Looked else empty()
-  resource script = transcript(openId, show, (windowFor == openId ? turnsFrom : byAddress ? max(0, addressed - 1) : -1), (byAddress ? max(turnsShown, addressed + 5) : turnsShown), time.utcOffset, stack, matchAsked, looked.key) with time.epochAtZero when openId != "" as shape Transcript else empty()
-  resource cover = cover(openId, time.utcOffset) when openId != "" as shape Cover else empty()
+  resource script = transcript(openId, show, (windowFor == openId ? turnsFrom : byAddress ? max(0, addressed - 1) : -1), (byAddress ? max(turnsShown, addressed + 5) : turnsShown), time.timeZone, stack, matchAsked, looked.key) with time.epochAtZero when openId != "" as shape Transcript else empty()
+  resource cover = cover(openId, time.timeZone) when openId != "" as shape Cover else empty()
   mutation giving as shape Given
   resource call = callDetail(callOpen, script.matchWords, script.unanswered.includes(callOpen)) when callOpen != "" as shape Call else empty()
-  resource assay = assay(stack, live, countBy, viewport.width, time.utcOffset) with time.epochAtZero when weighing or carding as shape Assay else empty()
+  resource assay = assay(stack, live, countBy, viewport.width, time.timeZone) with time.epochAtZero when weighing or carding as shape Assay else empty()
   resource plateAt = plateAim(aimPlate, aimX, aimY, aimX0, aimY0, aimDown, aimFocus, assay.seq) when weighing as shape Aim else empty()
   mutation labelled as shape Reply queue refreshes sieve, script, assay then afterLabel
   // Sign-in (lib/auth.ts): the corpus was refused for want of it, who is signed in, and the two acts.
@@ -382,14 +382,14 @@ component App
 
   derive still = viewport.prefersReducedMotion
   derive dark = viewport.prefersColorScheme == "dark"
-  resource lens = fieldLens(px, py, sieve.fieldSeq, time.utcOffset, loupeX, still) when not down and px >= 0 as shape Lens else empty()
+  resource lens = fieldLens(px, py, sieve.fieldSeq, time.timeZone, loupeX, still) when not down and px >= 0 as shape Lens else empty()
   // On the narrow window a pressed grain selects its row (its folded thread's).
   resource grainRow = listRowWith(sieve.listSeq, lens.id) when not wide and lens.id != "" as shape number else empty()
   resource brush = fieldBrush(bx, px, sieve.fieldSeq) when down and dragged as shape Brush else empty()
   resource landing = fieldLandings(sieve.fieldSeq) when soundOn and not still as shape Landings else empty()
   resource probed = fieldProbe(probeTick) as shape FieldProbe else empty()
-  resource atlas = atlasView(sieve.fieldSeq, aw, ah, avx, avy, avz, claim, stack, draft, aheed, (anamed ? arest : aheed)) when mapping as shape AtlasView else empty()
-  resource atlasAt = atlasLens(apx, apy, acx, acy, azc, atlas.seq, sieve.fieldSeq, time.utcOffset, aw, ah, akey) when mapping and (apx >= 0 or akey != "") and not aname as shape Lens else empty()
+  resource atlas = atlasView(sieve.fieldSeq, aw, ah, avx, avy, avz, claim, stack, draft, aheed, (anamed ? arest : aheed), time.timeZone) when mapping as shape AtlasView else empty()
+  resource atlasAt = atlasLens(apx, apy, acx, acy, azc, atlas.seq, sieve.fieldSeq, time.timeZone, aw, ah, akey) when mapping and (apx >= 0 or akey != "") and not aname as shape Lens else empty()
   resource atlasProbed = atlasProbe(probeTick) when mapping as shape AtlasProbe else empty()
   derive ak0 = aw > 36 and ah > 36 and atlas.spanX > 0 and atlas.spanY > 0 ? min((aw - 36) / atlas.spanX, (ah - 36) / atlas.spanY) : 1
   derive azc = min(max(az, 1), atlas.zoomMax > 0 ? atlas.zoomMax : 64)
@@ -401,12 +401,12 @@ component App
   derive azoomed = az > 1
   derive azdeep = azc >= atlas.zoomMax
   derive claimShown = aclaimDrag or (atlas.claim.token != "" and draft == atlas.claim.token) ? claim : ""
-  resource xray = xray(openId, time.utcOffset, xrayW, xrayH) when openId != "" and xrayOpen as shape XRayView else empty()
+  resource xray = xray(openId, time.timeZone, xrayW, xrayH) when openId != "" and xrayOpen as shape XRayView else empty()
   // A narrow window has no log to open, so its papers are asked for with the conversation: their keys say what is there.
   derive papered = openId != "" and (xrayOpen or not wide)
   resource files = files(openId) when papered as shape FilesView else empty()
-  resource related = related(openId, time.utcOffset, wide) with time.epochAtZero when papered as shape RelatedView else empty()
-  resource swarm = swarm(openId, time.utcOffset) with time.epochAtZero when papered as shape SwarmView else empty()
+  resource related = related(openId, time.timeZone, wide) with time.epochAtZero when papered as shape RelatedView else empty()
+  resource swarm = swarm(openId, time.timeZone) with time.epochAtZero when papered as shape SwarmView else empty()
   derive lensId = lens.id
   derive costAt = lens.cross and arrange == "plate" ? lens.y : -1000
   derive grainCursor = down ? "col-resize" : lens.near ? "pointer" : "auto"
@@ -1622,7 +1622,7 @@ component App
                     view position="absolute" top=geo.ribbonH bottom=0 left=0 right=0 min-width=0 display="flex" background-color="page" testId="atlas"
                       animation=(still ? "none" : "appear 180ms cubic-bezier(0.23, 1, 0.32, 1) both")
                       AtlasPage(atlas=atlas, at=atlasAt, sieve=sieve, stack=stack, query=query, draft=draft, ax=acx, ay=acy, az=azc, k=ak, aw=aw, ah=ah, vx=avx, vy=avy, vz=avz, glideN=aglide, gliding=agliding,
-                        apx=apx, apy=apy, adown=adown, overName=aname, claiming=claiming, claim=claimShown, claimDrag=aclaimDrag, placeAt=placeAt, still=still, dark=dark, offset=time.utcOffset,
+                        apx=apx, apy=apy, adown=adown, overName=aname, claiming=claiming, claim=claimShown, claimDrag=aclaimDrag, placeAt=placeAt, still=still, dark=dark,
                         move=atlasMove, press=atlasPress, release=atlasRelease, leave=atlasLeave, wheel=atlasWheel, zoom=atlasZoom, home=atlasHome, claimKey=atlasClaim, place=atlasPlace, write=atlasDraft,
                         size=atlasSize, keyed=atlasKey, nameOver=atlasName, heedTo=atlasHeed, letGo=alet, walked=akey)
                 else

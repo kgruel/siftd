@@ -54,7 +54,7 @@ beforeAll(async () => {
   const corpus = convs.map(toConversation).sort((p, q) => q.at - p.at);
   const a = toAtlas(wire, 9001);
   const all = targetsOf(corpus, () => true);
-  const week = parseMesh('7d'), narrow = targetsOf(corpus, (c) => passes(week, c, NOW, 0, null));
+  const week = parseMesh('7d'), narrow = targetsOf(corpus, (c) => passes(week, c, NOW, 'UTC', null));
   const zMax = zMaxOf(a, W, H);
   const out: Record<string, unknown> = {};
   const look = (name: string, t: Targets | undefined, withCorpus: boolean, vx: number, vy: number, z: number, stack: string, attend = -1) => {

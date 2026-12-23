@@ -56,15 +56,6 @@ style CardRow
 // is the face's own and place.ts counts the name as it reads.
 fn bindHyphens(s: string): string = s.replaceAll("-", "-\u{2060}")
 
-// `29 Nov 2026`, from the one spelling `formatDate` has for a day (`Nov 29, 2026`): its parts turned round.
-fn dayMonth(d: string): string = `${d.slice(4, d.length - 6)} ${d.slice(0, 3)}`
-fn yearOf(d: string): string = d.slice(d.length - 4)
-fn dated(ms: number, offset: number): string = `${dayMonth(formatDate(ms, offset, "medium"))} ${yearOf(formatDate(ms, offset, "medium"))}`
-
-// The year once where both days have the same.
-fn daysOf(first: number, last: number, offset: number): string =
-  dated(first, offset) == dated(last, offset) ? dated(first, offset) : `${yearOf(formatDate(first, offset, "medium")) == yearOf(formatDate(last, offset, "medium")) ? dayMonth(formatDate(first, offset, "medium")) : dated(first, offset)} – ${dated(last, offset)}`
-
 component AtlasPage
   props
     atlas: AtlasView
@@ -94,7 +85,6 @@ component AtlasPage
     placeAt: number
     still: bool
     dark: bool
-    offset: number
     move: action
     press: action
     release: action
@@ -266,8 +256,8 @@ component AtlasPage
           row align-items="center" justify-content="space-between" padding="7px 10px 6px" border-bottom="1px solid var(--line.strong)"
             text "the atlas" class=Stamp color="ink" role="heading" aria-level=1 id="atlas" tabindex=-1 outline="none"
               aria-label=(bare ? "The atlas" : `The atlas of ${plural(sieve.kept, "conversation", "conversations")}`)
-            if atlas.drawnAt > 0
-              text `drawn ${dated(atlas.drawnAt, offset)}` class=Stamp color="ink.soft" testId="atlas-drawn"
+            if atlas.drawn != ""
+              text `drawn ${atlas.drawn}` class=Stamp color="ink.soft" testId="atlas-drawn"
           // How many are kept is in the bar and what filters stand is in the ribbon: here is what neither says.
           column gap=4 padding="9px 10px 10px" border-bottom="1px solid var(--line)"
             row align-items="baseline" gap=7 min-height=31
@@ -380,10 +370,10 @@ component AtlasPage
                       text "opens" class=Stamp color="ink.soft" flex="none" width=72 line-height="14px"
                       text c.opens class=Fact font-size=11 line-height="14px" color="ink" flex=1 min-width=0 overflow-wrap="anywhere" testId="atlas-card-opens"
                       text c.opensShare class=Fact font-size=11 line-height="14px" color="ink.soft" flex="none" width=32 text-align="right"
-                  if c.first > 0
+                  if c.days != ""
                     row align-items="flex-start" gap=6
                       text "days" class=Stamp color="ink.soft" flex="none" width=72 line-height="14px"
-                      text daysOf(c.first, c.last, offset) class=Fact font-size=11 line-height="14px" color="ink" flex=1 min-width=0 overflow-wrap="anywhere"
+                      text c.days class=Fact font-size=11 line-height="14px" color="ink" flex=1 min-width=0 overflow-wrap="anywhere"
                 column flex="none"
                   for e in c.exemplars.filter(e => e.bottom <= boxH) key=e.id
                     link href=`/c/${e.id}${query}` class=CardRow id=`card-ex-${e.id}` aria-label=`Open ${e.title}, ${e.cost}` testId=`atlas-card-ex-${e.id}`

@@ -13,7 +13,7 @@ const sample = (over: Partial<Sample> = {}): Sample => ({
   id: 'c1', name: 'siftd', workspace: '/home/ada/code/siftd', model: 'claude-opus-5-5', vendor: 'anthropic',
   harness: 'claude_code', tags: ['review'], at: at('2026-11-20T10:00:00Z'), cost: 2, tokens: 1000, turns: 3, ...over,
 });
-const passesAt = (token: string, c: Sample, offset = 0) => passes(parseMesh(token), c, NOW, offset, null);
+const passesAt = (token: string, c: Sample, zone = 'UTC') => passes(parseMesh(token), c, NOW, zone, null);
 
 group('parseMesh', () => {
   test.each([
@@ -88,18 +88,18 @@ group('on: a span of the calendar', () => {
     expect(describe(parseMesh('2026-W47'))).toEqual({ kind: 'during', value: 'week 47, 2026' });
   });
 
-  test('days are the viewer\'s: the offset moves a late conversation to the next day', () => {
+  test('days are the viewer\'s: the zone moves a late conversation to the next day', () => {
     const late = sample({ at: at('2026-11-20T23:30:00Z') });
-    expect(passesAt('on:2026-11-20', late, 0)).toBe(true);
-    expect(passesAt('on:2026-11-20', late, 60)).toBe(false);
-    expect(passesAt('on:2026-11-21', late, 60)).toBe(true);
+    expect(passesAt('on:2026-11-20', late, 'UTC')).toBe(true);
+    expect(passesAt('on:2026-11-20', late, 'Africa/Lagos')).toBe(false);
+    expect(passesAt('on:2026-11-21', late, 'Africa/Lagos')).toBe(true);
     const early = sample({ at: at('2026-11-21T03:00:00Z') });
-    expect(passesAt('2026-11-20', early, -300)).toBe(true);
-    expect(passesAt('-2026-11-20', early, -300)).toBe(false);
+    expect(passesAt('2026-11-20', early, 'America/Panama')).toBe(true);
+    expect(passesAt('-2026-11-20', early, 'America/Panama')).toBe(false);
     const halloween = sample({ at: at('2026-10-31T22:30:00Z') });
-    expect(passesAt('2026-10', halloween, 0)).toBe(true);
-    expect(passesAt('2026-11', halloween, 120)).toBe(true);
-    expect(passesAt('on:2026-Q4', halloween, 120)).toBe(true);
+    expect(passesAt('2026-10', halloween, 'UTC')).toBe(true);
+    expect(passesAt('2026-11', halloween, 'Africa/Maputo')).toBe(true);
+    expect(passesAt('on:2026-Q4', halloween, 'Africa/Maputo')).toBe(true);
   });
 
   test('an ISO week crosses the year: 2 Jan 2027 is in week 53 of 2026', () => {
@@ -109,10 +109,10 @@ group('on: a span of the calendar', () => {
     expect(passesAt('on:2027', c)).toBe(true);
     expect(passesAt('on:2026', c)).toBe(false);
     const monday = sample({ at: at('2026-12-28T03:00:00Z') });
-    expect(passesAt('2026-W53', monday, 0)).toBe(true);
-    expect(passesAt('2026-W53', monday, -300)).toBe(false);
-    expect(passesAt('2026-W52', monday, -300)).toBe(true);
-    expect(weekKey(at('2024-12-30T12:00:00Z'), 0)).toBe('2025-W01');
+    expect(passesAt('2026-W53', monday, 'UTC')).toBe(true);
+    expect(passesAt('2026-W53', monday, 'America/Panama')).toBe(false);
+    expect(passesAt('2026-W52', monday, 'America/Panama')).toBe(true);
+    expect(weekKey(at('2024-12-30T12:00:00Z'), 'UTC')).toBe('2025-W01');
     expect(passesAt('on:2025-W01', sample({ at: at('2024-12-30T12:00:00Z') }))).toBe(true);
   });
 
@@ -123,20 +123,20 @@ group('on: a span of the calendar', () => {
 
 group('calendar keys', () => {
   const t = at('2026-11-20T23:30:00Z');
-  test('under an offset', () => {
-    expect(weekKey(t, 0)).toBe('2026-W47');
-    expect(monthKey(t, 0)).toBe('2026-11');
-    expect(quarterKey(t, 0)).toBe('2026-Q4');
-    expect(yearKey(t, 0)).toBe('2026');
-    expect(periodKey('day', t, 60)).toBe('2026-11-21');
-    expect(yearKey(at('2026-12-31T23:30:00Z'), 60)).toBe('2027');
-    expect(quarterKey(at('2026-12-31T23:30:00Z'), 60)).toBe('2027-Q1');
-    expect(monthKey(at('2026-03-01T02:00:00Z'), -300)).toBe('2026-02');
+  test('in a zone', () => {
+    expect(weekKey(t, 'UTC')).toBe('2026-W47');
+    expect(monthKey(t, 'UTC')).toBe('2026-11');
+    expect(quarterKey(t, 'UTC')).toBe('2026-Q4');
+    expect(yearKey(t, 'UTC')).toBe('2026');
+    expect(periodKey('day', t, 'Africa/Lagos')).toBe('2026-11-21');
+    expect(yearKey(at('2026-12-31T23:30:00Z'), 'Africa/Lagos')).toBe('2027');
+    expect(quarterKey(at('2026-12-31T23:30:00Z'), 'Africa/Lagos')).toBe('2027-Q1');
+    expect(monthKey(at('2026-03-01T02:00:00Z'), 'America/Panama')).toBe('2026-02');
   });
 
   test('a span written and the span of an instant agree', () => {
     for (const unit of ['day', 'week', 'month', 'quarter', 'year'] as const) {
-      const span = spanAt(unit, t, -480);
+      const span = spanAt(unit, t, 'Pacific/Pitcairn');
       expect(parseSpan(span.key)).toEqual(span);
       expect(span.start).toBeLessThanOrEqual(t - 480 * 60_000);
       expect(span.end).toBeGreaterThan(t - 480 * 60_000);
@@ -178,9 +178,9 @@ group('via and by', () => {
     expect(passesAt('7d', sample({ at: NOW - 6 * 24 * HOUR }))).toBe(true);
     expect(passesAt('7d', sample({ at: NOW - 8 * 24 * HOUR }))).toBe(false);
     expect(passesAt('$>1', sample())).toBe(true);
-    expect(passes(parseMesh('sqlite'), sample(), NOW, 0, new Set(['other']))).toBe(false);
-    expect(passes(parseMesh('-sqlite'), sample(), NOW, 0, new Set(['other']))).toBe(true);
-    expect(passes(parseMesh('sqlite'), sample(), NOW, 0, null)).toBe(true);
+    expect(passes(parseMesh('sqlite'), sample(), NOW, 'UTC', new Set(['other']))).toBe(false);
+    expect(passes(parseMesh('-sqlite'), sample(), NOW, 'UTC', new Set(['other']))).toBe(true);
+    expect(passes(parseMesh('sqlite'), sample(), NOW, 'UTC', null)).toBe(true);
   });
 
   test('a mesh\'s mark is the harness or the lab it most likely means', () => {
@@ -326,9 +326,9 @@ group('is: and has:', () => {
     expect(passesAt('has:error', sample({ errors: 0 }))).toBe(false);
     expect(passesAt('has:error', sample())).toBe(false);
     expect(passesAt('-has:error', sample())).toBe(true);
-    expect(passes(parseMesh('has:agents'), sample({ id: 'p1' }), NOW, 0, new Set(['p1']))).toBe(true);
-    expect(passes(parseMesh('has:agents'), sample({ id: 'c9' }), NOW, 0, new Set(['p1']))).toBe(false);
-    expect(passes(parseMesh('-has:agents'), sample({ id: 'c9' }), NOW, 0, new Set(['p1']))).toBe(true);
+    expect(passes(parseMesh('has:agents'), sample({ id: 'p1' }), NOW, 'UTC', new Set(['p1']))).toBe(true);
+    expect(passes(parseMesh('has:agents'), sample({ id: 'c9' }), NOW, 'UTC', new Set(['p1']))).toBe(false);
+    expect(passes(parseMesh('-has:agents'), sample({ id: 'c9' }), NOW, 'UTC', new Set(['p1']))).toBe(true);
   });
 
   test('a value that is none of ours reads as words and says so', () => {
@@ -404,7 +404,7 @@ group('on: spans of days and of minutes', () => {
     expect(passesAt('on:2026-11-10..2026-11-17', sample({ at: at('2026-11-17T23:59:00Z') }))).toBe(true);
     expect(passesAt('on:2026-11-10..2026-11-17', sample({ at: at('2026-11-18T00:00:00Z') }))).toBe(false);
     expect(passesAt('on:2026-11-10..2026-11-17', sample({ at: at('2026-11-09T23:59:00Z') }))).toBe(false);
-    expect(passesAt('on:2026-11-10..2026-11-17', sample({ at: at('2026-11-17T23:30:00Z') }), 660)).toBe(false);
+    expect(passesAt('on:2026-11-10..2026-11-17', sample({ at: at('2026-11-17T23:30:00Z') }), 'Pacific/Guadalcanal')).toBe(false);
     expect(passesAt('-on:2026-11-10..2026-11-17', sample({ at: at('2026-11-20T10:00:00Z') }))).toBe(true);
   });
 
@@ -425,7 +425,7 @@ group('on: spans of days and of minutes', () => {
     expect(here('18:16')).toBe(false);
     expect(here('13:44')).toBe(false);
     expect(passesAt('on:2026-11-27T22:00..2026-11-28T03:00', sample({ at: at('2026-11-28T02:30:00Z') }))).toBe(true);
-    expect(passesAt('on:2026-11-27T13:45..18:15', sample({ at: at('2026-11-27T13:00:00Z') }), 60)).toBe(true);
+    expect(passesAt('on:2026-11-27T13:45..18:15', sample({ at: at('2026-11-27T13:00:00Z') }), 'Africa/Lagos')).toBe(true);
   });
 
   test.each(['on:2026-11-10..banana', 'on:2026-02-30..2026-03-02', 'on:2026-11-27T25:00..2026-11-27T26:00', 'on:2026-11-10..', 'on:..2026-11-10', 'on:2026-11-27..18:15'])(
@@ -445,8 +445,8 @@ group('at: and dow:', () => {
     for (const h of [3, 12, 20]) expect(passesAt('at:21-02', sample({ at: hour(h) }))).toBe(false);
     expect(passesAt('at:9-17', sample({ at: hour(17, 30) }))).toBe(true);
     expect(passesAt('-at:9-17', sample({ at: hour(18) }))).toBe(true);
-    expect(passesAt('at:9', sample({ at: hour(22) }), 660)).toBe(true);
-    expect(passesAt('at:22', sample({ at: hour(22) }), 660)).toBe(false);
+    expect(passesAt('at:9', sample({ at: hour(22) }), 'Pacific/Guadalcanal')).toBe(true);
+    expect(passesAt('at:22', sample({ at: hour(22) }), 'Pacific/Guadalcanal')).toBe(false);
   });
 
   test('an hour past 23 does not parse', () => {
@@ -464,8 +464,8 @@ group('at: and dow:', () => {
     expect(passesAt('dow:weekday', fri)).toBe(true);
     expect(passesAt('dow:weekend', fri)).toBe(false);
     expect(passesAt('-dow:weekend', fri)).toBe(true);
-    expect(passesAt('dow:sat', fri, 60)).toBe(true);
-    expect(passesAt('dow:weekend', fri, 60)).toBe(true);
+    expect(passesAt('dow:sat', fri, 'Africa/Lagos')).toBe(true);
+    expect(passesAt('dow:weekend', fri, 'Africa/Lagos')).toBe(true);
     expect(parseMesh('dow:someday')).toMatchObject({ kind: 'text', odd: true });
   });
 });
@@ -481,11 +481,11 @@ group('~ meaning', () => {
 
   test('what the server returned passes; a draft, or a failed search, passes everything even turned over', () => {
     const found = new Set(['c1']);
-    expect(passes(parseMesh('~x'), sample({ id: 'c1' }), NOW, 0, found)).toBe(true);
-    expect(passes(parseMesh('~x'), sample({ id: 'c2' }), NOW, 0, found)).toBe(false);
-    expect(passes(parseMesh('-~x'), sample({ id: 'c2' }), NOW, 0, found)).toBe(true);
-    expect(passes(parseMesh('~x'), sample({ id: 'c2' }), NOW, 0, null)).toBe(true);
-    expect(passes(parseMesh('-~x'), sample({ id: 'c2' }), NOW, 0, null)).toBe(true);
+    expect(passes(parseMesh('~x'), sample({ id: 'c1' }), NOW, 'UTC', found)).toBe(true);
+    expect(passes(parseMesh('~x'), sample({ id: 'c2' }), NOW, 'UTC', found)).toBe(false);
+    expect(passes(parseMesh('-~x'), sample({ id: 'c2' }), NOW, 'UTC', found)).toBe(true);
+    expect(passes(parseMesh('~x'), sample({ id: 'c2' }), NOW, 'UTC', null)).toBe(true);
+    expect(passes(parseMesh('-~x'), sample({ id: 'c2' }), NOW, 'UTC', null)).toBe(true);
   });
 });
 

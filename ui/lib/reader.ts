@@ -200,7 +200,7 @@ export function makeReader(deps: Deps) {
    * are may come later (`looked`, which the `sought` source answers, is '' until then), and never moves the page.
    * `at` is the match to be at: a match's key, '' for where it opens, '-' for none. Its turn is always laid.
    */
-  const transcript: Sources['transcript'] = async ([id, show, from, turnsShown, offset, stack, at, looked]) => {
+  const transcript: Sources['transcript'] = async ([id, show, from, turnsShown, zone, stack, at, looked]) => {
     const everywhere = deps.soughtIn(id, stack), first = looked === '' ? deps.passageIn(id, stack) : everywhere;
     const conv = await base(id);
     const plain: any[] = Array.isArray(conv?.turns) ? conv.turns : [];
@@ -234,7 +234,7 @@ export function makeReader(deps: Deps) {
     // where the listing has none yet.
     const known = meta ?? toConversation(conv), title = calledOf({ ...known, title: known.title || String(conv?.title ?? '') });
     return toTranscript({ ...conv, turns }, {
-      show, shown, sought, at: now, offset, title, via, viaName: harnessMark(via).name, by, ore: meta?.ore ?? deps.oreOf(by),
+      show, shown, sought, at: now, zone, title, via, viaName: harnessMark(via).name, by, ore: meta?.ore ?? deps.oreOf(by),
     });
   };
 
@@ -245,14 +245,14 @@ export function makeReader(deps: Deps) {
   };
 
   /** What the archive's listing already knows of a conversation: its head, before its turns have come. */
-  const cover: Sources['cover'] = async ([id, offset]) => {
+  const cover: Sources['cover'] = async ([id, zone]) => {
     const c = await deps.findConversation(id);
     if (!c) throw new Error('not in the archive');
     const sender = c.kin === 'subagent' && c.parent !== '' ? await deps.findConversation(c.parent) : undefined;
     return {
       id: c.id, title: calledOf(c), workspace: c.workspace ? c.name : '', path: c.workspace, model: c.model,
       via: c.harness, viaName: harnessMark(c.harness).name, by: c.vendor, ore: c.ore,
-      started: longWhen(c.at, offset), tokens: compact(c.tokens), cost: c.cost === null ? '' : dollars(c.cost), total: c.turns,
+      started: longWhen(c.at, zone), tokens: compact(c.tokens), cost: c.cost === null ? '' : dollars(c.cost), total: c.turns,
       parent: sender?.id ?? '',
     };
   };

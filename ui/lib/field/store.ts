@@ -95,8 +95,8 @@ export interface Clock {
   x0: number; x1: number; y0: number; y1: number;
   /** Real milliseconds at x0 and x1. */
   t0: number; t1: number;
-  /** The viewer's UTC offset (minutes): the calendar's days are shifted by it. */
-  offset: number;
+  /** The viewer's time zone (IANA): the calendar's days and hours are its own. */
+  zone: string;
   /** The brush snaps to this many milliseconds (15 min to a week); `days` when it writes whole days. */
   minor: number;
   days: boolean;

@@ -8,7 +8,7 @@ const conv = (turns: object[], extra: object = {}) => ({
   id: 'c1', workspace: '/home/ada/code/siftd', project: 'siftd', model: 'claude-fable-5-2', started_at: '2026-11-27T23:48:00Z',
   total_tokens: 11_525_408, cost: 9.8925, tags: ['review'], turns, ...extra,
 });
-const base = { shown: 99, offset: 0, title: 'What the listing calls it', via: 'claude_code', viaName: 'Claude Code', by: 'anthropic', ore: 'ore.clay' };
+const base = { shown: 99, zone: 'UTC', title: 'What the listing calls it', via: 'claude_code', viaName: 'Claude Code', by: 'anthropic', ore: 'ore.clay' };
 const run = (c: any, show = '') => toTranscript(c, { ...base, show });
 
 const TURN = {

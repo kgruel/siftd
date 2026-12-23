@@ -10,7 +10,7 @@ import { CROP } from '../lib/plates/frame';
 import { conv, shapeFields, usageOf } from './fixtures';
 
 type Assay = Result<'assay'>;
-const OFFSET = 120;
+const ZONE = 'Africa/Maputo';
 const EPOCH = Date.UTC(2026, 10, 28, 12, 0);
 const at = (m: number, d: number, h = 12, min = 0) => Date.UTC(2026, m - 1, d, h, min);
 const read = (file: string) => readFileSync(join(import.meta.dir, '..', file), 'utf8');
@@ -31,7 +31,7 @@ const kept: Conversation[] = [
   conv({ at: at(11, 27, 23), tokens: 1_500_000, cost: 6, ...gpt, name: 'web', workspace: '/w/web' }),
 ];
 const run = (weigh = 'cost', stack = '', list: readonly Conversation[] = kept, width = 1440): Assay => {
-  return assayOf(list.filter((c) => !taggedAside(c)), { stack, weigh, epoch: EPOCH, offset: OFFSET, width, aside: list.filter(taggedAside) });
+  return assayOf(list.filter((c) => !taggedAside(c)), { stack, weigh, epoch: EPOCH, zone: ZONE, width, aside: list.filter(taggedAside) });
 };
 const figure = (a: Assay, label: string) => a.beside.find((f) => f.label === label)?.value;
 
@@ -121,7 +121,7 @@ test('counting by another thing changes every list, the calendar, the hours and 
 // Names that are part of one another are in tests/exact.test.ts.
 test('a line filters to what it counts: its filter keeps the conversations behind it, and no other', () => {
   const list = [...kept, ...BARE.map((c) => ({ ...c, name: 'bench', workspace: '/w/bench', model: 'local-1', vendor: 'unknown', harness: 'pi_agent' }))];
-  const keeps = (token: string) => { const spec = parseMesh(token); return list.filter((c) => passes(spec, c, EPOCH, OFFSET, null)); };
+  const keeps = (token: string) => { const spec = parseMesh(token); return list.filter((c) => passes(spec, c, EPOCH, ZONE, null)); };
   let lines = 0;
   for (const weigh of ['cost', 'count']) {
     const a = run(weigh, '', list);
@@ -171,7 +171,7 @@ test('what siftd set aside is not counted anywhere, and one line says what they 
 
 test('the page has what is set aside from the sift itself, and counts it once a filter asks for it', async () => {
   seedCorpus([...kept, ...ASIDE]);
-  const said = async (stack: string) => { const a = await assay([stack, '', 'cost', 1440, OFFSET, EPOCH], {} as any, {} as any); return [figure(a, 'tokens'), a.asideSaid, a.aside.map((f) => f.value)]; };
+  const said = async (stack: string) => { const a = await assay([stack, '', 'cost', 1440, ZONE, EPOCH], {} as any, {} as any); return [figure(a, 'tokens'), a.asideSaid, a.aside.map((f) => f.value)]; };
   try {
     expect(await said('')).toEqual(['263M', 'Set aside and not counted, $0.45 at API prices', ['2', '1', '1']]);
     expect(await said('tag:siftd:warmup')).toEqual(['2.0k', '', []]);
@@ -236,7 +236,7 @@ test('the calendar, the dial and its keys fit the section at every width, whatev
   const forms = new Set<string>();
   for (let width = 360; width <= 2000; width += 41) for (const days of spans) {
     const m = measures(width), list = [conv({ at: at(11, 28) - days * 86_400_000 }), conv({ at: at(11, 28) })];
-    const plate = daysPlate(list, 'cost', 0, m), form = whenFormOf(m, plate.days), a = run('cost', '', list, width);
+    const plate = daysPlate(list, 'cost', 'UTC', m), form = whenFormOf(m, plate.days), a = run('cost', '', list, width);
     forms.add(form);
     const [calendar, dial, room] = [a.daysW, a.dialSize, m.figW + 2 * CROP], at_ = [width, days, form];
     expect([...at_, a.whenForm]).toEqual([...at_, form]);
@@ -274,9 +274,9 @@ test('the source asks siftd for nothing: the page is counted from the list it al
   try {
     configure('http://stand.in');
     seedCorpus(kept);
-    const a = await assay(['', '', 'cost', 1440, OFFSET, EPOCH], {} as any, {} as any);
+    const a = await assay(['', '', 'cost', 1440, ZONE, EPOCH], {} as any, {} as any);
     expect(a.figure).toBe('$451.20');
-    const api = await assay(['ws:api', '', 'cost', 1440, OFFSET, EPOCH], {} as any, {} as any);
+    const api = await assay(['ws:api', '', 'cost', 1440, ZONE, EPOCH], {} as any, {} as any);
     expect([api.figure, api.projects.length]).toEqual(['$340.00', 1]);
   } finally {
     globalThis.fetch = realFetch;

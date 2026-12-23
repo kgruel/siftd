@@ -68,17 +68,17 @@ test('asked of the atlas: kept once a survey stands; another survey keeps nothin
 test('end to end: a place stands as a mesh, keeps its members, is named on its plate, and says why it holds the rest', async () => {
   seedCorpus(corpus());
   seedAtlas(ATLAS_WIRE);
-  const s = await sifted('atlas:c0@5f1c9a', '', EPOCH, 0);
+  const s = await sifted('atlas:c0@5f1c9a', '', EPOCH, 'UTC');
   expect(ids(s.kept)).toEqual(['a1', 'a2', 'a3']);
   expect(s.held).toEqual([4]);
   expect(s.failed).toEqual([false]);
   expect(plateOf(s.specs[0]!)).toEqual({ kind: 'in', value: 'siftd / sieve' });
   const b1 = s.all.find((c) => c.id === 'b1')!, z9 = s.all.find((c) => c.id === 'z9')!;
-  expect([whyHeld(s.specs[0]!, b1, 0), whyHeld(s.specs[0]!, z9, 0)]).toEqual(['core / assignment', 'not on the map']);
-  const over = await sifted('-atlas:c0@5f1c9a', '', EPOCH, 0);
+  expect([whyHeld(s.specs[0]!, b1, 'UTC'), whyHeld(s.specs[0]!, z9, 'UTC')]).toEqual(['core / assignment', 'not on the map']);
+  const over = await sifted('-atlas:c0@5f1c9a', '', EPOCH, 'UTC');
   expect(ids(over.kept)).toEqual(['b1', 'b2', 'b3', 'z9']);
   expect(plateOf(over.specs[0]!)).toEqual({ kind: 'not in', value: 'siftd / sieve' });
-  const claim = await sifted('', 'atlas:700,500,1010,500,1010,700,700,700@5f1c9a', EPOCH, 0);
+  const claim = await sifted('', 'atlas:700,500,1010,500,1010,700,700,700@5f1c9a', EPOCH, 'UTC');
   expect(ids(claim.kept)).toEqual(['b1', 'b2', 'b3']);
   expect(plateOf(claim.specs[0]!, { draft: true })).toEqual({ kind: 'area', value: 'G7 to J10' });
 });
@@ -87,19 +87,19 @@ test('drawn on another survey: it keeps nothing, turned over or not, and its pla
   seedCorpus(corpus());
   seedAtlas(ATLAS_WIRE);
   for (const token of ['atlas:c0@0000aa', '-atlas:c0@0000aa']) {
-    const s = await sifted(token, '', EPOCH, 0);
+    const s = await sifted(token, '', EPOCH, 'UTC');
     expect([token, s.kept.length, s.held[0]]).toEqual([token, 0, 7]);
     expect(plateOf(s.specs[0]!)).toEqual({ kind: 'map redrawn', value: 'a place on an earlier map' });
-    expect(whyHeld(s.specs[0]!, s.all[0]!, 0)).toBe('an earlier map');
+    expect(whyHeld(s.specs[0]!, s.all[0]!, 'UTC')).toBe('an earlier map');
   }
   const spec = parseMesh('atlas:1,2,3,4,5,6@0000aa');
   if (spec.kind === 'atlas') spec.resurveyed = true;
-  expect(passes(spec, conv({ id: 'a1' }), EPOCH, 0, null)).toBe(false);
+  expect(passes(spec, conv({ id: 'a1' }), EPOCH, 'UTC', null)).toBe(false);
 });
 
 test('with no atlas behind it the mesh says the ask failed and holds nothing back, as a failed word search does', async () => {
   seedCorpus(corpus());
   seedAtlas({ status: 'missing' });
-  const s = await sifted('atlas:c0@5f1c9a', '', EPOCH, 0);
+  const s = await sifted('atlas:c0@5f1c9a', '', EPOCH, 'UTC');
   expect([s.kept.length, s.failed[0]]).toEqual([7, true]);
 });

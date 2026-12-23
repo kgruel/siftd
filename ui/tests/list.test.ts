@@ -15,7 +15,7 @@ const one = (id: string, minutes: number, over: object = {}): Conversation => to
 });
 const seed = (list: Conversation[]) => seedCorpus([...list].sort((a, b) => b.at - a.at));
 const sieve = async (over: { stack?: string; openId?: string; began?: string; width?: number; folds?: string } = {}) =>
-  (await answerStack(over.stack ?? '', ''), sift([over.stack ?? '', '', '', 'when', over.openId ?? '', over.began ?? '', over.width ?? 1440, 900, 0, over.folds ?? '', '', 0, 0, 0, NOW], none, none)) as Result<'sift'>;
+  (await answerStack(over.stack ?? '', ''), sift([over.stack ?? '', '', '', 'when', over.openId ?? '', over.began ?? '', over.width ?? 1440, 900, 'UTC', over.folds ?? '', '', 0, 0, 0, NOW], none, none)) as Result<'sift'>;
 const near = (...a: Parameters<Sources['listRows']>[0]) => listRows(a, none, none) as Result<'listRows'>;
 
 afterEach(() => seedCorpus(null));

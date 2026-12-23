@@ -47,8 +47,8 @@ function server(corpus: Conversation[] = []) {
   /** The App's three questions: the sift draws a list, the board is asked (a poll asks the same again), and the lane is, for that list. */
   const now = { seq: 0, room: 3, openId: '', hand: false, page: 'visible', met: '' };
   const none = undefined as never;
-  const draw = async (stack = '', order = '') => { const drawn = await live.drawLane(stack, order, await sifted(stack, '', NOW, 0), 0, NOW); now.seq = drawn.laneSeq; return drawn.laneLines; };
-  const board = (over: Partial<typeof now> = {}) => { Object.assign(now, over); return live.lane([now.openId, 0, NOW, now.page, now.met], none, none, none); };
+  const draw = async (stack = '', order = '') => { const drawn = await live.drawLane(stack, order, await sifted(stack, '', NOW, 'UTC'), 'UTC', NOW); now.seq = drawn.laneSeq; return drawn.laneLines; };
+  const board = (over: Partial<typeof now> = {}) => { Object.assign(now, over); return live.lane([now.openId, 'UTC', NOW, now.page, now.met], none, none, none); };
   const lane = (over: Partial<typeof now> = {}) => { Object.assign(now, over); return live.running([now.seq, now.room, 0, now.hand], none, none, none) as Running; };
   /** The list drawn for a stack, and its lane once the server has been asked. */
   const ask = async (stack = '', openId = '', hand = false) => { await draw(stack); await board({ openId }); await board(); return lane({ hand }); };
@@ -341,7 +341,7 @@ test('is:live keeps what runs now, by the ids the board names', () => {
   expect(parseMesh('-is:live')).toEqual({ kind: 'is', value: 'live', negate: true });
   const c = conversationOf(row({ id: 'a' }));
   for (const [token, ids, ok] of [['is:live', ['a'], true], ['is:live', ['b'], false], ['is:live', [], false], ['-is:live', ['a'], false], ['-is:live', [], true]] as const) {
-    expect([token, ids, passes(parseMesh(token), c, NOW, 0, new Set(ids))]).toEqual([token, ids, ok]);
+    expect([token, ids, passes(parseMesh(token), c, NOW, 'UTC', new Set(ids))]).toEqual([token, ids, ok]);
   }
 });
 

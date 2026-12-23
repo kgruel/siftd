@@ -29,9 +29,9 @@ test('a finished word is asked for whole, an unfinished one as a prefix, a phras
 
 test('one or two letters at the end of a draft are not asked for; standing, they are', async () => {
   answer = () => ({ conversations: [{ id: 'a' }] });
-  for (const draft of ['s', 'sq', 'sluice s', 'sluice sq']) await sifted('', draft, 0, 0);
+  for (const draft of ['s', 'sq', 'sluice s', 'sluice sq']) await sifted('', draft, 0, 'UTC');
   expect(asked.map((q) => q.get('search'))).toEqual(['"sluice"']);
-  expect((await sifted('go', '', 0, 0)).kept.map((c) => c.id)).toEqual(['a']);
+  expect((await sifted('go', '', 0, 'UTC')).kept.map((c) => c.id)).toEqual(['a']);
 });
 
 test('each row is asked about once, a page at a time; a row without a passage has none, and a failed page is asked for again', async () => {
@@ -68,7 +68,7 @@ test('a word\'s list is newest first and a meaning\'s best first, unless the oth
   answer = (q) => (q.has('search') ? { conversations: ['a', 'b', 'c'].map((id) => ({ id })) } : { mode: 'hybrid', results: ['c', 'a', 'b'].map((conversation_id) => ({ conversation_id, score: 1 })) });
   const list = async (stack: string, order: string) => {
     await answerStack(stack, '', order);
-    const s = sift([stack, '', '', 'when', '', '', 1440, 900, 0, '', order, 0, 0, 0, Date.parse('2026-11-28T12:00:00Z')], {} as never, {} as never) as Awaited<ReturnType<typeof sift>>;
+    const s = sift([stack, '', '', 'when', '', '', 1440, 900, 'UTC', '', order, 0, 0, 0, Date.parse('2026-11-28T12:00:00Z')], {} as never, {} as never) as Awaited<ReturnType<typeof sift>>;
     return [s.order, allRows(s.listSeq).map((r) => r.id).join('')];
   };
   expect(await list('', 'best')).toEqual(['', 'abc']);

@@ -23,7 +23,7 @@ export function neighboursOf(body: any): { status: string; related: Neighbour[] 
 
 const asked = new Map<string, Promise<{ status: string; related: Neighbour[] }>>();
 
-export const related: Sources['related'] = async ([id, offset, wide, epoch]) => {
+export const related: Sources['related'] = async ([id, zone, wide, epoch]) => {
   // Only a wide window has the atlas to go to.
   const sheet = !wide ? Promise.resolve([-1, -1]) : loadAtlas().then((a) => { const k = a.index.get(id); return k === undefined ? [-1, -1] : [a.x[k]!, a.y[k]!]; }, () => [-1, -1]);
   let p = asked.get(id);
@@ -41,7 +41,7 @@ export const related: Sources['related'] = async ([id, offset, wide, epoch]) => 
   for (const r of answer.related) {
     const c = await findConversation(r.id).catch(() => undefined);
     if (!c) continue;
-    rows.push({ id: r.id, score: r.score, kin: r.kin, workspace: c.name, title: relatedTitle(c), when: shortWhen(c.at, epoch, offset), via: harnessKey(c.harness), by: c.vendor, ore: c.ore });
+    rows.push({ id: r.id, score: r.score, kin: r.kin, workspace: c.name, title: relatedTitle(c), when: shortWhen(c.at, epoch, zone), via: harnessKey(c.harness), by: c.vendor, ore: c.ore });
   }
   const [x, y] = await sheet;
   return { status: answer.status, related: rows, x: x!, y: y!, wsW: workspaceW(rows.map((r) => r.workspace)) };

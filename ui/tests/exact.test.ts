@@ -24,7 +24,7 @@ const listOf = (n: number): Conversation[] => Array.from({ length: n }, (_, i) =
   tools: tally(), toolErrors: tally(), toolTags: Object.fromEntries(some().map((name) => [`shell:${name}`, 1])), branch: roll(4) === 0 ? '' : one(),
   ...(roll(2) === 0 ? { kin: 'subagent' as const, agent: roll(4) === 0 ? '' : one() } : {}),
 }));
-const keptBy = (token: string, list: readonly Conversation[]) => { const spec = parseMesh(token); return list.filter((c) => passes(spec, c, NOW, 0, null)).map((c) => c.id); };
+const keptBy = (token: string, list: readonly Conversation[]) => { const spec = parseMesh(token); return list.filter((c) => passes(spec, c, NOW, 'UTC', null)).map((c) => c.id); };
 
 /** What each kind of name is counted by, as a line that lists them would. */
 const HELD: Record<Naming, (c: Conversation) => readonly string[]> = {

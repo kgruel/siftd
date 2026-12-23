@@ -46,11 +46,11 @@ group('the ghosts go where the catch would', () => {
     seed(400);
     let bays = 0;
     for (const [stack, draft] of [['by:anthropic|in:alpha|via:codex', ''], ['by:anthropic|-in:alpha|via:claude', ''], ['-by:openai|in:gamma', 'via:codex'], ['7d|by:anthropic', ''], ['', 'in:beta']] as const) {
-      const tokens = [...(stack === '' ? [] : stack.split('|')), ...(draft === '' ? [] : [draft])], here = await sifted(stack, draft, NOW, 0);
+      const tokens = [...(stack === '' ? [] : stack.split('|')), ...(draft === '' ? [] : [draft])], here = await sifted(stack, draft, NOW, 'UTC');
       for (const arrange of ['when', 'plate', 'ws', 'via', 'by']) for (const [m, token] of tokens.entries()) {
         forget();
         const now = await sieve({ stack, draft, arrange }), t = targetsFor(now.fieldSeq)!;
-        const left = tokens.filter((_, k) => k !== m), then = await sifted(left.slice(0, left.length - (draft !== '' && token !== draft ? 1 : 0)).join('|'), token === draft ? '' : draft, NOW, 0);
+        const left = tokens.filter((_, k) => k !== m), then = await sifted(left.slice(0, left.length - (draft !== '' && token !== draft ? 1 : 0)).join('|'), token === draft ? '' : draft, NOW, 'UTC');
         const { bins } = layoutTable(input(then.all.map(itemOf), { arrange, committed: left.length, band: then.band })), key = { ws: 'name', via: 'harness', by: 'vendor' }[arrange as 'ws'] as 'name' | undefined;
         const { g, says } = hover(t, m), where = [stack, draft, arrange, token];
         const mine = range(0, 400).filter((i) => here.band[i] === m), goes = (i: number) => (then.band[i] === left.length ? -1 : then.band[i]! + (then.band[i]! >= m ? 1 : 0));

@@ -4,7 +4,8 @@
 
 shape Time
   epochAtZero: number
-  utcOffset: number
+  // IANA. A moment is read in the offset the zone had then (lib/zone.ts), never in the one it has now.
+  timeZone: string
 
 shape Viewport
   width: number
@@ -879,9 +880,8 @@ shape AtlasCard
   agents: string
   opens: string
   opensShare: string
-  // When its first and its last conversation began (epoch ms; 0 unknown): the view writes the days at its offset.
-  first: number
-  last: number
+  // From the day its first conversation began to its last's (`3 Nov – 29 Nov 2026`); '' unknown.
+  days: string
   // How many of it are unpriced (`356 unpriced`) when that does not fit whole on the figures' line, where `cost`
   // then carries it (`$13.40 · 356 unpriced`); '' when all are priced or it is on that line.
   unpriced: string
@@ -927,8 +927,8 @@ shape AtlasView
   total: number
   placedLater: number
   unplaced: number
-  // When the map was drawn (epoch ms, 0 unknown); and of the kept, how many are not on it and why, in a sentence, or ''.
-  drawnAt: number
+  // The day the map was drawn (`29 Nov 2026`; '' unknown); and of the kept, how many are not on it and why, in a sentence, or ''.
+  drawn: string
   off: string
   // The labs of the kept: the largest five, and the rest as one share with no token (`+N`), so the title block's row
   // sums to the bar's count (lib/atlas/place.ts `labsOf`).

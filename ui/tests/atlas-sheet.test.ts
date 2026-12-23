@@ -520,7 +520,7 @@ test('the place of attention: every one of its grains in view ringed in pyrite, 
   const nb = [Math.round(toPxX(v, name.x)) - 2, Math.round(toPxY(v, name.y)) - 2, Math.round(toPxX(v, name.x)) + 42, Math.round(toPxY(v, name.y)) + 16];
   for (const [x, y, w, h] of rects) expect(x! + w! < nb[0]! || x! > nb[2]! || y! + h! < nb[1]! || y! > nb[3]!).toBe(true);
   expect(ringsOf(a, v, 1, 1, [name]).under).toBe(1);
-  const card = { id: 1, head: '', term: 'x', square: 'A1', kept: '3 of 3', cost: '–', workspace: '', workspaceShare: '', harness: '', harnessShare: '', agents: '', opens: '', opensShare: '', first: 0, last: 0, under: '', exemplars: [{ id: 'b2', title: 't', cost: '–', bottom: 100 }] };
+  const card = { id: 1, head: '', term: 'x', square: 'A1', kept: '3 of 3', cost: '–', workspace: '', workspaceShare: '', harness: '', harnessShare: '', agents: '', opens: '', opensShare: '', days: '', under: '', exemplars: [{ id: 'b2', title: 't', cost: '–', bottom: 100 }] };
   expect(underNames([card], 1, 5)[0]!.under).toBe('5 under names');
   expect(underNames([card], 1, 5)[0]!.exemplars[0]!.bottom).toBe(117);
   expect(underNames([card], 1, 0)).toEqual([card]);

@@ -19,17 +19,17 @@ test('dollars', () => {
 });
 
 test('a time reads by how far back it is, in the viewer’s zone', () => {
-  expect(shortWhen(at('2026-11-28T06:17:00Z'), NOW, 0)).toBe('06:17');
-  expect(shortWhen(at('2026-11-27T23:48:00Z'), NOW, 0)).toBe('Fri 23:48');
-  expect(shortWhen(at('2026-11-07T10:00:00Z'), NOW, 0)).toBe('7 Nov');
+  expect(shortWhen(at('2026-11-28T06:17:00Z'), NOW, 'UTC')).toBe('06:17');
+  expect(shortWhen(at('2026-11-27T23:48:00Z'), NOW, 'UTC')).toBe('Fri 23:48');
+  expect(shortWhen(at('2026-11-07T10:00:00Z'), NOW, 'UTC')).toBe('7 Nov');
   // The last one there was needs no year; one before that has it whole.
-  expect(shortWhen(at('2025-11-07T10:00:00Z'), NOW, 0)).toBe('7 Nov 2025');
-  expect(shortWhen(at('2025-11-28T10:00:00Z'), NOW, 0)).toBe('28 Nov 2025');
-  expect(shortWhen(at('2025-11-29T10:00:00Z'), NOW, 0)).toBe('29 Nov');
-  expect(shortWhen(at('2024-12-29T10:00:00Z'), NOW, 0)).toBe('29 Dec 2024');
-  expect(shortWhen(at('2026-11-28T06:17:00Z'), NOW, -480)).toBe('Fri 22:17');
-  expect(dayKey(at('2026-11-28T06:17:00Z'), -480)).toBe('2026-11-27');
-  expect(longWhen(at('2026-11-27T23:48:00Z'), 0)).toBe('Fri 27 Nov 2026, 23:48');
+  expect(shortWhen(at('2025-11-07T10:00:00Z'), NOW, 'UTC')).toBe('7 Nov 2025');
+  expect(shortWhen(at('2025-11-28T10:00:00Z'), NOW, 'UTC')).toBe('28 Nov 2025');
+  expect(shortWhen(at('2025-11-29T10:00:00Z'), NOW, 'UTC')).toBe('29 Nov');
+  expect(shortWhen(at('2024-12-29T10:00:00Z'), NOW, 'UTC')).toBe('29 Dec 2024');
+  expect(shortWhen(at('2026-11-28T06:17:00Z'), NOW, 'Pacific/Pitcairn')).toBe('Fri 22:17');
+  expect(dayKey(at('2026-11-28T06:17:00Z'), 'Pacific/Pitcairn')).toBe('2026-11-27');
+  expect(longWhen(at('2026-11-27T23:48:00Z'), 'UTC')).toBe('Fri 27 Nov 2026, 23:48');
 });
 
 test('group: by thousands, from the first of them', () => {

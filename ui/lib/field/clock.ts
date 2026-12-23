@@ -1,3 +1,4 @@
+import { readTwice, toLocal, toMoment } from '../zone';
 import type { Clock } from './store';
 
 const MIN = 60_000, HOUR = 60 * MIN, DAY = 24 * HOUR;
@@ -16,12 +17,16 @@ export function minorFor(msPerPx: number): number {
   return MINORS[MINORS.length - 1]!;
 }
 
-const shift = (c: Clock, t: number) => t + c.offset * MIN;
-const unshift = (c: Clock, s: number) => s - c.offset * MIN;
+const shift = (c: Clock, t: number) => toLocal(c.zone, t);
+const unshift = (c: Clock, s: number) => toMoment(c.zone, s);
+
+/** What a clock put back reads twice, where a unit does not hold both: one unit then, as a span of minutes that has one has the other. */
+const twice = (c: Clock, t: number) => { const both = c.minor < DAY ? readTwice(c.zone, t) : null; return both && c.minor <= (both[1] - both[0]) / 2 ? both : null; };
 
 /** The start of the minor unit holding real instant t, as a real instant. */
 export function floorUnit(c: Clock, t: number): number {
-  const s = shift(c, t), m = c.minor;
+  const s = shift(c, t), m = c.minor, both = twice(c, t);
+  if (both) return both[0];
   if (m < DAY) return unshift(c, Math.floor(s / m) * m);
   const d = new Date(Math.floor(s / DAY) * DAY);
   if (m === DAY) return unshift(c, d.getTime());
@@ -31,11 +36,12 @@ export function floorUnit(c: Clock, t: number): number {
 
 /** The start of the unit after the one starting at real instant `start`. */
 export function nextUnit(c: Clock, start: number): number {
-  const m = c.minor;
-  if (m <= 7 * DAY) {
-    return start + m;
-  }
-  const d = new Date(shift(c, start));
+  const m = c.minor, s = shift(c, start), both = twice(c, start);
+  if (both) return both[1];
+  // From a whole unit: a clock put forward can begin one late.
+  if (m < DAY) return unshift(c, (Math.floor(s / m) + 1) * m);
+  const d = new Date(s);
+  if (m <= 7 * DAY) return unshift(c, Math.floor(s / DAY) * DAY + m);
   return unshift(c, Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 1));
 }
 
@@ -71,9 +77,9 @@ const hm = (s: number) => {
 
 /** The mesh a snapped span writes: whole days when the unit is a day or longer, else minutes. */
 export function spanToken(c: Clock, span: Span): string {
-  const a = shift(c, span.a), b = shift(c, span.b);
-  if (c.minor >= DAY) return `on:${dayOf(a)}..${dayOf(b - DAY)}`;
-  const last = b - MIN;
+  // Its last minute, read in the offset that holds there: the clock may change at its end.
+  const a = shift(c, span.a), last = shift(c, span.b - MIN);
+  if (c.minor >= DAY) return `on:${dayOf(a)}..${dayOf(last)}`;
   return dayOf(a) === dayOf(last) ? `on:${dayOf(a)}T${hm(a)}..${hm(last)}` : `on:${dayOf(a)}T${hm(a)}..${dayOf(last)}T${hm(last)}`;
 }
 

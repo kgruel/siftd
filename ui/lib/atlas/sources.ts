@@ -1,6 +1,6 @@
 import type { Result, Sources } from '../../app.contract.d.ts';
 import { calledOf, corpusNow, kinOf, loadCorpus, type Conversation } from '../corpus';
-import { compact, dollars, group, longWhen, plural } from '../format';
+import { compact, dateSaid, dollars, group, longWhen, plural } from '../format';
 import { ATLAS_FACT_PX, CARD, fitCard, roomOf } from '../field/card';
 import { monoWidth } from '../type';
 import { HELD, targetsFor, type Targets } from '../field/store';
@@ -329,7 +329,7 @@ export function keptHiddenIn(labels: readonly Label[], kept: ReturnType<typeof k
   return under;
 }
 
-export function sheetView(a: AtlasData, t: Targets | undefined, corpus: readonly Conversation[] | null, w: number, h: number, vx: number, vy: number, vz: number, claim: string, stack: string, draft: string, attend = -1, ahead = attend): AtlasView {
+export function sheetView(a: AtlasData, t: Targets | undefined, corpus: readonly Conversation[] | null, w: number, h: number, vx: number, vy: number, vz: number, claim: string, stack: string, draft: string, attend = -1, ahead = attend, zone = 'UTC'): AtlasView {
   const say = sayOf(a.status, a.hint);
   const ready = a.status === 'ready' && a.n > 0;
   const s = ready ? surveyOf(a) : null;
@@ -388,12 +388,12 @@ export function sheetView(a: AtlasData, t: Targets | undefined, corpus: readonly
     total: a.total,
     placedLater: a.placedLater,
     unplaced: a.unplaced.length,
-    drawnAt: Date.parse(a.surveyedAt) || 0,
+    drawn: dateSaid(Date.parse(a.surveyedAt) || 0, zone),
     off: ready ? offOf(a, t) : '',
     labs: ready ? labsOf(a, t, corpus) : [],
     inViewKept,
     inViewRoom: ready ? inViewRoom(a) : 0,
-    cards: ready ? underNames(cardsOf(a, corpus, places, stack !== '' || draft !== ''), attend, heedUnder) : [],
+    cards: ready ? underNames(cardsOf(a, corpus, places, stack !== '' || draft !== '', zone), attend, heedUnder) : [],
     inView,
     places,
     homeX: a.extent.cx,
@@ -415,12 +415,12 @@ export function sheetView(a: AtlasData, t: Targets | undefined, corpus: readonly
 }
 
 export const atlasView: Sources['atlasView'] = (args) => {
-  const [fieldSeq, w, h, vx, vy, vz, claim, stack, draft, attend, ahead] = args as unknown as [number, number, number, number, number, number, string, string, string, number | undefined, number | undefined];
+  const [fieldSeq, w, h, vx, vy, vz, claim, stack, draft, attend, ahead, zone] = args;
   const known = corpusNow();
   if (!known) void loadCorpus().catch(() => {});
   // Until the list has come the sift keeps nothing because it has nothing: a place then says its size, not `0/821`.
   const view = (a: AtlasData, corpus: readonly Conversation[] | null) =>
-    sheetView(a, corpus ? targetsFor(fieldSeq) : undefined, corpus, w, h, vx, vy, vz, claim, stack, draft, attend ?? -1, ahead ?? attend ?? -1);
+    sheetView(a, corpus ? targetsFor(fieldSeq) : undefined, corpus, w, h, vx, vy, vz, claim, stack, draft, attend, ahead, zone);
   const a = latestAtlas();
   if (a.seq > 0 && a.status !== 'building') return view(a, known);
   return loadAtlas().then((b) => view(b, corpusNow()));
@@ -467,7 +467,7 @@ export function placeLineOf(a: AtlasData, p: number, room: number): { text: stri
 }
 
 function lensOf(args: unknown[], all: readonly Conversation[]): Lens {
-  const [px, py, ax, ay, az, seq, fieldSeq, offset, w, h] = args as number[];
+  const [px, py, ax, ay, az, seq, fieldSeq, zone, w, h] = args as [number, number, number, number, number, number, number, string, number, number];
   const key = String(args[10] ?? '');
   const a = atlasFor(seq!);
   if (!a || a.status !== 'ready' || (px! < 0 && key === '') || !(w! > 0)) { seen.hot = ''; return NO_LENS; }
@@ -490,7 +490,7 @@ function lensOf(args: unknown[], all: readonly Conversation[]): Lens {
       via: c.harness === 'unknown' ? '' : harnessName(c.harness),
       model: c.model === 'unknown' ? '' : c.model,
       workspace: c.name,
-      when: longWhen(c.at, offset!),
+      when: longWhen(c.at, zone),
       took: took(c.ended - c.at),
       tokens: `${compact(c.tokens)} tokens`,
       cost: c.cost === null ? '–' : dollars(c.cost),

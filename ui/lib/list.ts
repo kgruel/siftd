@@ -144,14 +144,14 @@ export function foldChoices(written: string): Map<string, boolean> {
 export const ownSaid = (tags: readonly string[]): string => tags.filter(isOwnTag).map(tagSaid).join(', ');
 
 /** A conversation as a row. `why` is a tray's reason its mesh holds this one, or a `~` mesh's score in the list. `over` makes it a thread's row. */
-export function toRow(c: Conversation, epoch: number, offset: number, why = '', over: Partial<Row> = {}): Row {
+export function toRow(c: Conversation, epoch: number, zone: string, why = '', over: Partial<Row> = {}): Row {
   return {
     at: 0,
     id: c.id,
     workspace: c.name,
     task: '',
     opening: c.title || c.agent,
-    when: shortWhen(c.at, epoch, offset),
+    when: shortWhen(c.at, epoch, zone),
     model: c.model,
     via: harnessKey(c.harness),
     viaName: harnessName(c.harness),
@@ -184,12 +184,12 @@ export function toRow(c: Conversation, epoch: number, offset: number, why = '', 
 
 /** A thread's own row: its figures are the whole thread's while it is folded. */
 function headRow(t: Thread, open: boolean, list: Listing): Row {
-  const { epoch, offset, scoreOf, unscored } = list;
-  if (t.kids.length === 0) return toRow(t.head, epoch, offset, scoreOf(t.head));
+  const { epoch, zone, scoreOf, unscored } = list;
+  if (t.kids.length === 0) return toRow(t.head, epoch, zone, scoreOf(t.head));
   const swarm = t.run ? t.kids.length + 1 : t.kids.length, of = t.of;
   const some = of === swarm ? '' : `${group(swarm)} of `;
   const count = t.run ? `${some === '' ? 'A' : `${some}a`} batch of ${plural(of, 'conversation')}` : `${some}${plural(of, 'sub-agent')}`;
-  const head = toRow(t.head, epoch, offset, t.ghost ? unscored : scoreOf(t.head), {
+  const head = toRow(t.head, epoch, zone, t.ghost ? unscored : scoreOf(t.head), {
     fold: t.ghost ? '' : open ? 'open' : 'closed',
     swarm,
     swarmOf: of,
@@ -206,11 +206,11 @@ function headRow(t: Thread, open: boolean, list: Listing): Row {
   return head;
 }
 
-function kidRow(t: Thread, k: number, parentAt: number, { epoch, offset, scoreOf }: Listing): Row {
+function kidRow(t: Thread, k: number, parentAt: number, { epoch, zone, scoreOf }: Listing): Row {
   const c = t.kids[k]!;
-  if (t.run) return toRow(c, epoch, offset, scoreOf(c), { child: true, run: true, parentAt, said: `${group(k + 2)} of ${group(t.kids.length + 1)} in this batch` });
+  if (t.run) return toRow(c, epoch, zone, scoreOf(c), { child: true, run: true, parentAt, said: `${group(k + 2)} of ${group(t.kids.length + 1)} in this batch` });
   const { task, title } = sentAs(c);
-  return toRow(c, epoch, offset, scoreOf(c), { child: true, task, opening: title, agent: c.agent, failed: c.errors, parentAt, said: `Sub-agent of ${calledOf(t.head).slice(0, 60)}` });
+  return toRow(c, epoch, zone, scoreOf(c), { child: true, task, opening: title, agent: c.agent, failed: c.errors, parentAt, said: `Sub-agent of ${calledOf(t.head).slice(0, 60)}` });
 }
 
 // ---- The passages ----------------------------------------------------------------------------
@@ -254,7 +254,7 @@ export interface Laying {
   /** The word or meaning the rows' passages are of, or ''. */
   sought: string;
   epoch: number;
-  offset: number;
+  zone: string;
   /** The window's width, and the height of the box the list scrolls in. */
   width: number;
   port: number;
@@ -343,10 +343,10 @@ const listOf = (seq: number) => listings.find((l) => l.seq === seq);
 const conversationAt = (list: Listing, i: number) => { const t = list.threads[list.thread[i]!]!, k = list.kid[i]!; return k < 0 ? t.head : t.kids[k]!; };
 
 /** How tall a conversation's row stands in the pan, for the passages that are in. */
-function panHeight({ wide, width, epoch, offset, sought }: Laying, gutter: boolean): (c: Conversation) => number {
+function panHeight({ wide, width, epoch, zone, sought }: Laying, gutter: boolean): (c: Conversation) => number {
   const of = passagesFor(sought);
   if (wide) return (c) => ROW.dense + (of.has(c.id) ? ROW.passage : 0);
-  return (c) => narrowRow(c, width, gutter, epoch, offset) + (of.has(c.id) ? ROW.passageNarrow : 0);
+  return (c) => narrowRow(c, width, gutter, epoch, zone) + (of.has(c.id) ? ROW.passageNarrow : 0);
 }
 
 /** Every row's top, for the passages that are in. */

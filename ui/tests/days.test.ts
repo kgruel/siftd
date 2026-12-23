@@ -3,7 +3,7 @@ import { daysOf, hitDays, isoOf, isoWeek, dayNumber, mixDays, rangeFacts, rangeT
 
 const at = (y: number, m: number, d: number, h = 12) => Date.UTC(y, m - 1, d, h) / 1000;
 const rec = (y: number, m: number, d: number, weight = 1, lab = 'a', h = 12): DayRecord => ({ start: at(y, m, d, h), weight, lab });
-const opts = { utcOffset: 0, width: 1000 };
+const opts = { zone: 'UTC', width: 1000 };
 const dot = (days: ReturnType<typeof daysOf>, key: string) => days.dots.find((d) => d.key === key)!;
 
 test('a span of up to 62 days is a page, longer is bands', () => {
@@ -33,11 +33,11 @@ test('the page: Monday-first week rows, its cells as large as they may be, or as
 });
 
 test('a narrow page shrinks its pitch', () => {
-  expect(daysOf([rec(2026, 11, 11)], { utcOffset: 0, width: 200 }).pitch).toBeCloseTo((200 - 36) / 7);
+  expect(daysOf([rec(2026, 11, 11)], { zone: 'UTC', width: 200 }).pitch).toBeCloseTo((200 - 36) / 7);
 });
 
 test('bands start at the first month that has something and end with the last, whole months to a row', () => {
-  const d = daysOf([rec(2025, 11, 9), rec(2026, 11, 28)], { utcOffset: 0, width: 900, height: 600 });
+  const d = daysOf([rec(2025, 11, 9), rec(2026, 11, 28)], { zone: 'UTC', width: 900, height: 600 });
   expect(d.form).toBe('bands');
   expect([d.dots[0]!.key, d.dots.at(-1)!.key]).toEqual(['2025-11-01', '2026-11-30']);
   expect(d.dots.filter((x) => x.inSpan)).toHaveLength(d.facts.spanDays);
@@ -55,7 +55,7 @@ test('bands have a cell a day, in the room they are given, as large as any other
   for (const [first, last] of [['2026-01-31', '2026-04-04'], ['2025-11-09', '2026-11-28'], ['2023-02-01', '2026-11-28'], ['2026-06-15', '2026-09-01']] as const) {
     const noon = (key: string): DayRecord => ({ start: Date.parse(`${key}T12:00:00Z`) / 1000, weight: 1, lab: 'a' });
     for (const [width, height] of [[330, 700], [640, 700], [902, 600], [1400, 600], [610, 160]] as const) {
-      const d = daysOf([noon(first), noon(last)], { utcOffset: 0, width, height }), at = [first, last, width];
+      const d = daysOf([noon(first), noon(last)], { zone: 'UTC', width, height }), at = [first, last, width];
       expect([...at, d.width <= width + 1e-6, d.height <= height + 1e-6]).toEqual([...at, true, true]);
       expect(new Set(d.dots.map((x) => `${x.x.toFixed(3)},${x.y.toFixed(3)}`)).size).toBe(d.dots.length);
       expect(d.dots.every((x) => x.x - d.pitch / 2 >= 0 && x.x + d.pitch / 2 <= d.width + 1e-6 && x.row === weekday(x.day))).toBe(true);
@@ -130,10 +130,10 @@ test('priced: only a day of nothing but unpriced records is hollow', () => {
   expect(dot(d, '2026-11-03').priced).toBe(true);
 });
 
-test('local days follow the offset', () => {
+test('local days follow the zone', () => {
   const late = [{ start: at(2026, 11, 1, 23), weight: 1, lab: 'a' }];
   expect(daysOf(late, opts).dots[0]!.key).toBe('2026-11-01');
-  expect(daysOf(late, { ...opts, utcOffset: 120 }).dots[0]!.key).toBe('2026-11-02');
+  expect(daysOf(late, { ...opts, zone: 'Africa/Maputo' }).dots[0]!.key).toBe('2026-11-02');
 });
 
 test('hitDays finds the cell under the point', () => {

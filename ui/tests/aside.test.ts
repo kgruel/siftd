@@ -49,11 +49,11 @@ test('a filter that asks for them has them: is:aside those alone, and no others;
 test('what is written asks too, before it is added', async () => {
   const s = await look('', 'is:aside');
   expect([s.kept, s.aside]).toEqual([3, 0]);
-  expect((await sifted('in:lab', 'is:aside', NOW, 0)).kept.map((c) => c.id)).toEqual(['w2', 'u']);
+  expect((await sifted('in:lab', 'is:aside', NOW, 'UTC')).kept.map((c) => c.id)).toEqual(['w2', 'u']);
 });
 
 test('one set aside is in no bay, whichever filter would have held it', async () => {
-  const s = await sifted('in:lab', '', NOW, 0);
+  const s = await sifted('in:lab', '', NOW, 'UTC');
   expect(s.all.map((c, i) => [c.id, s.band[i]])).toEqual([['a', 0], ['w1', SET_ASIDE], ['b', 1], ['w2', SET_ASIDE], ['u', SET_ASIDE], ['c', 1]]);
   expect(ids(s.aside)).toBe('w2 u');
   // Nor would it land in one, nor start a column, were the filter removed.
@@ -65,7 +65,7 @@ test('one set aside is in no bay, whichever filter would have held it', async ()
 });
 
 test('a suggestion counts what a press would keep: none set aside, but for one that asks for them', () => {
-  const all = six(), n = (draft: string) => Object.fromEntries(hintsFor(draft, all, undefined, 0, (i) => !all[i]!.tags.some((t) => ASIDE_TAGS.includes(t)), (i) => all[i]!.tags.some((t) => ASIDE_TAGS.includes(t))).map((h) => [h.token, h.count]));
+  const all = six(), n = (draft: string) => Object.fromEntries(hintsFor(draft, all, undefined, 'UTC', (i) => !all[i]!.tags.some((t) => ASIDE_TAGS.includes(t)), (i) => all[i]!.tags.some((t) => ASIDE_TAGS.includes(t))).map((h) => [h.token, h.count]));
   expect(n('in:')).toEqual({ 'ws:=lab': 2, 'ws:=siftd': 1 });
   expect(n('is:')).toEqual({ 'is:aside': 3 });
   expect(n('tag:warm')).toEqual({ [`tag:=${WARM}`]: 1, 'tag:=warmup-notes': 1 });
@@ -95,7 +95,7 @@ test('a running one is never set aside: the board says which of them are tagged 
   const tagged = conv({ id: 'w1', tags: [WARM] }), known = new Map([['a', conv({ id: 'a' })], ['w1', conv({ id: 'w1' })]]), wire = (id: string) => ({ id, rev: '1', state: 'working', harness: 'claude_code', turns: 1, updated_at: new Date(NOW).toISOString() });
   let sessions = [wire('w1'), wire('a')];
   const live = makeLive({ getJson: async () => ({ live: true, sessions }), findConversation: async () => undefined, conversationNow: (id: string) => known.get(id), sifted } as never);
-  const board = async () => (await live.lane(['', 0, NOW, 'visible', ''], {} as never, {} as never)) as { marks: string; spared: string };
+  const board = async () => (await live.lane(['', 'UTC', NOW, 'visible', ''], {} as never, {} as never)) as { marks: string; spared: string };
   expect(await board()).toMatchObject({ marks: 'a w1', spared: '' });
   // The archive has it now, and siftd tagged it: the board itself did not change.
   known.set('w1', tagged);
@@ -104,7 +104,7 @@ test('a running one is never set aside: the board says which of them are tagged 
   expect(await board()).toMatchObject({ marks: 'a', spared: '' });
   // And the filter itself: one that runs passes it.
   const { passes } = await import('../lib/mesh');
-  expect([passes(parseMesh('-is:aside'), tagged, NOW, 0, new Set(['w1'])), passes(parseMesh('-is:aside'), tagged, NOW, 0, new Set())]).toEqual([true, false]);
+  expect([passes(parseMesh('-is:aside'), tagged, NOW, 'UTC', new Set(['w1'])), passes(parseMesh('-is:aside'), tagged, NOW, 'UTC', new Set())]).toEqual([true, false]);
 });
 
 test('they are the kinds of noise siftd tags, every one, and each is named to who asks what is set aside', () => {
@@ -119,7 +119,7 @@ test('they are the kinds of noise siftd tags, every one, and each is named to wh
 });
 
 test('a row says siftd\'s own tags in words and a person\'s as they are', () => {
-  const row = (tags: string[]) => toRow(toConversation({ id: 'x', workspace: '/w/a', model: 'm', harness: 'h', started_at: '2026-11-20T10:00:00Z', prompts: 1, tokens: 1, cost: null, tags }), NOW, 0);
+  const row = (tags: string[]) => toRow(toConversation({ id: 'x', workspace: '/w/a', model: 'm', harness: 'h', started_at: '2026-11-20T10:00:00Z', prompts: 1, tokens: 1, cost: null, tags }), NOW, 'UTC');
   const said = ({ tags, own }: ReturnType<typeof row>) => [tags, own];
   expect(said(row(['review', 'siftd:derivative', 'keep']))).toEqual([['review', 'keep'], 'searched siftd']);
   expect(said(row([GUESS, 'siftd:derivative']))).toEqual([[], 'guess at your next prompt, searched siftd']);

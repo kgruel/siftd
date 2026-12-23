@@ -1,7 +1,7 @@
 import type { Result } from '../../app.contract.d.ts';
 import { calledOf, type Conversation } from '../corpus';
 import { HELD, type Targets } from '../field/store';
-import { dollars, group } from '../format';
+import { datesSaid, dollars, group } from '../format';
 import { sharesOf } from '../sift';
 import { harnessName } from '../table';
 import { MONO_EM, monoWidth, sansWidth, stampWidth } from '../type';
@@ -186,7 +186,7 @@ export function nameLines(head: string, term: string): number {
  * Every place's card, in the order of `places` (whose kept and kept cost follow the sift). `sifted`: a sift or a
  * draft stands, so the cost reads kept of all (`$412 of $13,189`).
  */
-export function cardsOf(a: AtlasData, corpus: readonly Conversation[] | null, places: readonly AtlasPlace[], sifted: boolean): AtlasCard[] {
+export function cardsOf(a: AtlasData, corpus: readonly Conversation[] | null, places: readonly AtlasPlace[], sifted: boolean, zone = 'UTC'): AtlasCard[] {
   if (a.status !== 'ready' || !corpus) return [];
   const facts = factsOf(a, corpus), ids = byIdOf(corpus);
   const clusters = new Map(a.clusters.map((c) => [c.id, c]));
@@ -212,14 +212,14 @@ export function cardsOf(a: AtlasData, corpus: readonly Conversation[] | null, pl
       harness, harnessShare: c.harness && !hsTwo ? sharePct(c.harness.share) : '',
       agents: f && f.agents > 0 ? pctOf(f.agents, f.n) : '',
       opens, opensShare: f && opens !== '' ? pctOf(f.opensN, f.n) : '',
-      first: f?.first ?? 0, last: f?.last ?? 0,
+      days: datesSaid(f?.first ?? 0, f?.last ?? 0, zone),
     };
     const lines = [nameLines(p.head, p.term), 1, ...(card.unpriced !== '' ? [1] : []), 0];
     if (workspace !== '') lines.push(monoLines(workspace, CARD.fact, VALUE));
     if (harness !== '') lines.push(monoLines(harness, CARD.fact, VALUE));
     if (card.agents !== '') lines.push(1);
     if (opens !== '') lines.push(monoLines(opens, CARD.fact, VALUE));
-    if (card.first > 0) lines.push(1);
+    if (card.days !== '') lines.push(1);
     const top = CARD.border + CARD.padTop + lines.reduce((h, n) => h + (n === 0 ? CARD.rule : n * CARD.line), 0) + (lines.length - 1) * CARD.gap + CARD.padBottom;
     const row = CARD.rowRule + 2 * CARD.rowPad + CARD.rowLine;
     const said = new Set<string>();

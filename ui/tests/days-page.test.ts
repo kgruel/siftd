@@ -19,7 +19,7 @@ const toBox = (x: number, y: number, b: { x0: number; x1: number; y0: number; y1
 
 for (const width of [344, 300]) {
   test(`a ${width} px page: the widest dot clears every numeral and every other dot`, () => {
-    const days = daysOf(records, { utcOffset: 0, width });
+    const days = daysOf(records, { zone: 'UTC', width });
     expect(days.form).toBe('page');
     const dots = days.dots.filter((d) => d.inSpan);
     expect(dots).toHaveLength(22);
@@ -38,14 +38,14 @@ for (const width of [344, 300]) {
 }
 
 test('the page: a light day is still seen, an empty one is a seed', () => {
-  const days = daysOf(records, { utcOffset: 0, width: 344 });
+  const days = daysOf(records, { zone: 'UTC', width: 344 });
   const light = days.dots.find((d) => d.key === '2026-11-08')!;
   expect(light.r).toBeGreaterThanOrEqual(2);
   expect(days.dots.find((d) => d.key === '2026-11-19')).toMatchObject({ count: 0, r: 1.5 });
 });
 
 test('the page: weekday and week names sit on their dots, and a numeral points at its own day', () => {
-  const days = daysOf(records, { utcOffset: 0, width: 344 });
+  const days = daysOf(records, { zone: 'UTC', width: 344 });
   const dots = days.dots.filter((d) => d.inSpan);
   for (const l of days.labels.filter((x) => x.kind === 'weekday')) {
     const col = dots.find((d) => d.col === days.labels.filter((x) => x.kind === 'weekday').indexOf(l))!;
@@ -62,7 +62,7 @@ test('the page: weekday and week names sit on their dots, and a numeral points a
 });
 
 test('bands keep their dots centred', () => {
-  const days = daysOf([{ start: at(1, 2), weight: 1, lab: 'a' }, { start: at(12, 30), weight: 2, lab: 'a' }], { utcOffset: 0, width: 1000 });
+  const days = daysOf([{ start: at(1, 2), weight: 1, lab: 'a' }, { start: at(12, 30), weight: 2, lab: 'a' }], { zone: 'UTC', width: 1000 });
   expect(days.form).toBe('bands');
   expect(days.nudge).toBe(0);
   expect(days.rMax).toBeLessThan(days.pitch / 2);

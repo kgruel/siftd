@@ -10,6 +10,7 @@ import type { Result, Sources } from '../../app.contract.d.ts';
 import { calledOf, corpusNow, kinOf, loadCorpus, type Conversation } from '../corpus';
 import { compact, dollars, longWhen, plural } from '../format';
 import { parseRange } from '../mesh';
+import { toLocal } from '../zone';
 import { harnessKey, harnessName } from '../table';
 import { DRAFT, FIELD, HELD, JEWEL, targetsFor, type Targets } from './store';
 import { H, J, KX, KY, S, TOSS, ZX, ZY, followed, transition, triggerOf } from './sim';
@@ -52,7 +53,7 @@ export const fieldLens: Sources['fieldLens'] = (args) => {
   return all ? lensOf(args, all) : loadCorpus().then((all) => lensOf(args, all));
 };
 
-function lensOf([px, py, seq, offset, lx, still]: [number, number, number, number, number, boolean], all: readonly Conversation[]): Lens {
+function lensOf([px, py, seq, zone, lx, still]: [number, number, number, string, number, boolean], all: readonly Conversation[]): Lens {
   const t = targetsFor(seq);
   if (!t || px < 0 || S.awakeN > 0) return NONE;
   const i = pick(t, px, py, still);
@@ -68,7 +69,7 @@ function lensOf([px, py, seq, offset, lx, still]: [number, number, number, numbe
       via: c.harness === 'unknown' ? '' : harnessName(c.harness),
       model: c.model === 'unknown' ? '' : c.model,
       workspace: c.name,
-      when: longWhen(c.at, offset),
+      when: longWhen(c.at, zone),
       took: took(c.ended - c.at),
       tokens: `${compact(c.tokens)} tokens`,
       cost: c.cost === null ? '–' : dollars(c.cost),
@@ -122,15 +123,14 @@ export const fieldBrush: Sources['fieldBrush'] = ([bx, px, seq]) => {
   const t = targetsFor(seq);
   if (!t || !t.clock || bx < 0 || px < 0) return { token: '', x0: 0, x1: 0, label: '', count: 0 };
   const span = snapSpan(t.clock, bx, px);
-  const token = spanToken(t.clock, span);
+  const token = spanToken(t.clock, span), range = parseRange(token.slice(3))!;
   let count = 0;
   for (let i = 0; i < t.n; i++) {
     if (t.f[i]! & HELD && !(t.f[i]! & DRAFT)) continue;
-    const at = t.at[i]!;
-    if (at >= span.a && at < span.b) count++;
+    const at = toLocal(t.clock.zone, t.at[i]!);
+    if (t.at[i] !== 0 && at >= range.start && at < range.end) count++;
   }
-  const range = parseRange(token.slice(3));
-  return { token, x0: Math.round(span.x0), x1: Math.round(span.x1), label: range?.name ?? token.slice(3), count };
+  return { token, x0: Math.round(span.x0), x1: Math.round(span.x1), label: range.name, count };
 };
 
 

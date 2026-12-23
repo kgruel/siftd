@@ -49,7 +49,7 @@ test('the swarm as a drafted bore: each sidetrack leaves the hole at the turn th
     C('k3', { parent: 'p', kin: 'fork', at: t0 + 130_000 }),
     C('x', { parent: 'p', kin: '', at: t0 }),
   ];
-  const v = swarmOf('p', all, starts, t0, 0);
+  const v = swarmOf('p', all, starts, t0, 'UTC');
   expect([v.status, v.rootId, v.open, v.rootTurns]).toEqual(['ready', 'p', true, 3]);
   expect(v.sidetracks.map((s) => [s.id, s.turn, s.kin, s.self, s.cost])).toEqual([['k1', 1, 'subagent', false, '–'], ['k2', 1, 'subagent', false, '$0.50'], ['k3', 2, 'fork', false, '$0.50']]);
   expect(v.sent.map((s) => [s.turn, s.count])).toEqual([[1, 2], [2, 1]]);
@@ -59,7 +59,7 @@ test('the swarm as a drafted bore: each sidetrack leaves the hole at the turn th
   expect([0, 1, 2].map((turn) => holeY(turn, 3))).toEqual([35.5, 84.5, 133.5]);
   expect(v.selfLeg).toBe('');
   exactly(v, 'SwarmView', 'swarm');
-  const fromKid = swarmOf('k2', all, starts, t0, 0);
+  const fromKid = swarmOf('k2', all, starts, t0, 'UTC');
   expect([fromKid.rootId, fromKid.open, fromKid.sidetracks.filter((s) => s.self).map((s) => s.id)]).toEqual(['p', false, ['k2']]);
   expect(fromKid.selfLeg).toBe('M39.5 84.5V92.5');
   const many = combOf([{ turn: 0, count: 38 }, { turn: 1, count: 2 }], 60, null);
@@ -67,16 +67,16 @@ test('the swarm as a drafted bore: each sidetrack leaves the hole at the turn th
   expect((many.comb.match(/V/g) ?? []).length).toBe(37);
   const turns = [{ narrative: [{ type: 'tool_call', name: 'spawn_agent', count: 2, status: 'success' }, { type: 'tool_call', name: 'send_message', count: 9, status: 'success' }] }];
   expect(spawnedIn(turns)).toBe(2);
-  const unlinked = swarmOf('k3', [C('k3')], [], t0, 0, spawnedIn(turns));
+  const unlinked = swarmOf('k3', [C('k3')], [], t0, 'UTC', spawnedIn(turns));
   expect([unlinked.spawned, unlinked.sidetracks.length]).toEqual([2, 0]);
   exactly(unlinked, 'SwarmView', 'unlinked');
-  expect(swarmOf('k3', [C('k3')], [], t0, 0).sidetracks).toEqual([]);
-  expect(swarmOf('nope', all, starts, t0, 0).status).toBe('none');
-  exactly(swarmOf('nope', all, starts, t0, 0), 'SwarmView', 'none');
+  expect(swarmOf('k3', [C('k3')], [], t0, 'UTC').sidetracks).toEqual([]);
+  expect(swarmOf('nope', all, starts, t0, 'UTC').status).toBe('none');
+  exactly(swarmOf('nope', all, starts, t0, 'UTC'), 'SwarmView', 'none');
 });
 
 test("SWARM's head sums the agents alone, not the session that sent them; what is not priced is counted, never a nought", () => {
-  const head = (...kids: Partial<Conversation>[]) => { const v = swarmOf('p', [C('p', { tokens: 9e6, cost: 90, errors: 4 }), ...kids.map((k, i) => C(`k${i}`, { parent: 'p', kin: 'subagent', ...k }))], [], 0, 0); return [v.tokens, v.cost, v.unpriced, v.failed]; };
+  const head = (...kids: Partial<Conversation>[]) => { const v = swarmOf('p', [C('p', { tokens: 9e6, cost: 90, errors: 4 }), ...kids.map((k, i) => C(`k${i}`, { parent: 'p', kin: 'subagent', ...k }))], [], 0, 'UTC'); return [v.tokens, v.cost, v.unpriced, v.failed]; };
   expect(head({ tokens: 1500, cost: 1.25, errors: 3 }, { tokens: 500, cost: null }, { cost: 2, errors: 1 })).toEqual(['2.0k', '$3.25', 1, 2]);
   expect(head({ cost: null }, { cost: null })).toEqual(['0', '', 2, 0]);
 });

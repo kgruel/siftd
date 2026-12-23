@@ -261,7 +261,7 @@ export function makeLive(deps: Deps) {
   }
 
   /** The sessions a sift lets through: a line stands for its agents too, so any of them lets it through. */
-  function letThrough(stack: string, s: Pick<Sifted, 'specs' | 'found'>, offset: number, epoch: number, rows: readonly Wire[]): Set<string> {
+  function letThrough(stack: string, s: Pick<Sifted, 'specs' | 'found'>, zone: string, epoch: number, rows: readonly Wire[]): Set<string> {
     const specs = s.specs.slice(0, splitStack(stack).length);
     if (specs.length === 0) return new Set(rows.map((r) => r.id));
     const parents = new Set(rows.map((r) => r.parent_id));
@@ -275,7 +275,7 @@ export function makeLive(deps: Deps) {
         if (spec.kind === 'is' && spec.value === 'live') found = new Set([row.id]);
         else if (spec.kind === 'has' && spec.value === 'agents' && parents.has(row.id)) found = new Set([row.id]);
         else if (spec.kind === 'text' && found && spec.value.toLowerCase().split(/\s+/).every((w) => words.includes(w.replaceAll('"', '')))) found = new Set([row.id]);
-        return passes(spec, c, epoch, offset, found);
+        return passes(spec, c, epoch, zone, found);
       });
       if (all) through.add(row.id);
     }
@@ -293,11 +293,11 @@ export function makeLive(deps: Deps) {
    * letter was typed or the window changed, is the same list: the lane's room is not settled again for that. So is
    * the list that stays while a mesh waits for the server (`s` null): it is the last one drawn.
    */
-  function drawLane(stack: string, order: string, s: Sifted | null, offset: number, epoch: number): { laneSeq: number; laneLines: number } {
+  function drawLane(stack: string, order: string, s: Sifted | null, zone: string, epoch: number): { laneSeq: number; laneLines: number } {
     const key = `${stack}\n${order}`, before = drawings[drawings.length - 1];
     if (s === null) return { laneSeq: before?.seq ?? 0, laneLines: before?.lines ?? -1 };
     if (before?.key === key && before.all === s.all) return { laneSeq: before.seq, laneLines: before.lines };
-    const now = board, on = now && { ...now, through: letThrough(stack, s, offset, epoch, now.rows) };
+    const now = board, on = now && { ...now, through: letThrough(stack, s, zone, epoch, now.rows) };
     const drawing: Drawing = { seq: nextSeq++, key, all: s.all, stack, lines: on ? groupsIn(on).kept.length : -1, on };
     drawings.push(drawing);
     if (drawings.length > KEEP) drawings.shift();
@@ -305,12 +305,12 @@ export function makeLive(deps: Deps) {
   }
 
   /** Judge the lists that may be on the page by the board as it stands. */
-  async function judge(offset: number, epoch: number): Promise<void> {
+  async function judge(zone: string, epoch: number): Promise<void> {
     const now = board;
     for (const d of new Set([drawings.find((x) => x.seq === shown), drawings[drawings.length - 1]])) {
       if (!d || !now || d.on?.key === now.key) continue;
-      const s = splitStack(d.stack).length === 0 ? { specs: [], found: [] } : await deps.sifted(d.stack, '', epoch, offset);
-      d.on = { ...now, through: letThrough(d.stack, s, offset, epoch, now.rows) };
+      const s = splitStack(d.stack).length === 0 ? { specs: [], found: [] } : await deps.sifted(d.stack, '', epoch, zone);
+      d.on = { ...now, through: letThrough(d.stack, s, zone, epoch, now.rows) };
     }
   }
 
@@ -344,7 +344,7 @@ export function makeLive(deps: Deps) {
   }
 
   const lane: Sources['lane'] = (given) => {
-    const [openId, offset, epoch, page, met] = given;
+    const [openId, zone, epoch, page, met] = given;
     metBefore ??= new Map(met.split(' ').filter((x) => x !== '').map((x) => x.split('@') as [string, string]));
     const args = JSON.stringify(given), again = last?.args === args;
     // Another conversation is no news: the board is as it was, and the answer lands with the question. The page come back to is.
@@ -354,7 +354,7 @@ export function makeLive(deps: Deps) {
       // News in the middle of a flight would stall it; the next poll brings it. A flight is on the pan, where nothing is open.
       if (again && last && !off && openId === '' && S.awakeN > 0 && heldFor < HOLDS) { heldFor++; return last.lane; }
       heldFor = 0;
-      await judge(offset, epoch);
+      await judge(zone, epoch);
       return answer(given, args);
     })();
   };

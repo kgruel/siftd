@@ -1,6 +1,7 @@
 import { folderOf } from './folders';
 import { dayKey } from './format';
 import { readAtlasToken, type AtlasToken } from './atlas/mesh';
+import { toLocal } from './zone';
 import { HARNESS_MARKS, VENDOR_MARKS, vendorMark } from './marks';
 
 const HOUR = 3_600_000;
@@ -19,7 +20,7 @@ export interface Span {
   unit: Period;
   /** `2026-11-20`, `2026-W47`, `2026-11`, `2026-Q4`, `2026`: what follows `on:`. */
   key: string;
-  /** Shifted milliseconds: the first instant in it, and the first after it. */
+  /** Local milliseconds (lib/zone.ts): the first instant in it, and the first after it. */
   start: number;
   end: number;
   /** `20 Nov 2026`, `week 47, 2026`, `Nov 2026`, `Q4 2026`, `2026`. */
@@ -27,7 +28,6 @@ export interface Span {
 }
 
 const two = (n: number) => String(n).padStart(2, '0');
-const shifted = (ms: number, offset: number) => new Date(ms + offset * 60_000);
 const weekday = (utc: number) => (new Date(utc).getUTCDay() + 6) % 7;
 
 function isoWeek(year: number, month: number, day: number): { year: number; week: number } {
@@ -62,9 +62,11 @@ function yearSpan(y: number): Span {
   return { unit: 'year', key: `${y}`, start: Date.UTC(y, 0, 1), end: Date.UTC(y + 1, 0, 1), name: `${y}` };
 }
 
-/** The span of `unit` that holds an instant, in the viewer's calendar. */
-export function spanAt(unit: Period, ms: number, offset: number): Span {
-  const d = shifted(ms, offset);
+/** The span of `unit` that holds a moment, in the viewer's calendar. */
+export const spanAt = (unit: Period, ms: number, zone: string): Span => spanOn(unit, toLocal(zone, ms));
+/** The span of `unit` that holds a local time. */
+export function spanOn(unit: Period, local: number): Span {
+  const d = new Date(local);
   const y = d.getUTCFullYear(), m = d.getUTCMonth(), day = d.getUTCDate();
   switch (unit) {
     case 'day': return daySpan(y, m, day);
@@ -75,13 +77,13 @@ export function spanAt(unit: Period, ms: number, offset: number): Span {
   }
 }
 
-export const weekKey = (ms: number, offset: number) => spanAt('week', ms, offset).key;
-export const monthKey = (ms: number, offset: number) => spanAt('month', ms, offset).key;
-export const quarterKey = (ms: number, offset: number) => spanAt('quarter', ms, offset).key;
-export const yearKey = (ms: number, offset: number) => spanAt('year', ms, offset).key;
+export const weekKey = (ms: number, zone: string) => spanAt('week', ms, zone).key;
+export const monthKey = (ms: number, zone: string) => spanAt('month', ms, zone).key;
+export const quarterKey = (ms: number, zone: string) => spanAt('quarter', ms, zone).key;
+export const yearKey = (ms: number, zone: string) => spanAt('year', ms, zone).key;
 /** `periodKey('day', …)` is format.ts's `dayKey`. */
-export const periodKey = (unit: Period, ms: number, offset: number) =>
-  unit === 'day' ? dayKey(ms, offset) : spanAt(unit, ms, offset).key;
+export const periodKey = (unit: Period, ms: number, zone: string) =>
+  unit === 'day' ? dayKey(ms, zone) : spanAt(unit, ms, zone).key;
 
 /** A written span, or null. `bare` admits only the three forms that cannot be anything else. */
 export function parseSpan(text: string, bare = false): Span | null {
@@ -173,12 +175,12 @@ export function parseDays(word: string): { days: number[]; name: string } | null
 }
 
 /** Whether the instant `ms` falls in the hours `from`..`to` (inclusive, wrapping midnight when from > to), in the viewer's day. */
-export function inHours(ms: number, offset: number, from: number, to: number): boolean {
-  const h = shifted(ms, offset).getUTCHours();
+export function inHours(ms: number, zone: string, from: number, to: number): boolean {
+  const h = Math.floor(toLocal(zone, ms) / HOUR) % 24;
   return from <= to ? h >= from && h <= to : h >= from || h <= to;
 }
 
-export const dowOf = (ms: number, offset: number) => weekday(ms + offset * 60_000);
+export const dowOf = (ms: number, zone: string) => weekday(toLocal(zone, ms));
 
 
 /** The kinds that ask for something by its name. */
@@ -512,13 +514,13 @@ const anyKey = (counts: Record<string, number> | undefined, test: (key: string) 
   counts !== undefined && Object.keys(counts).some(test);
 
 /**
- * Whether a conversation passes a mesh. `now` and `offset` (minutes) place the
+ * Whether a conversation passes a mesh. `now` and the viewer's `zone` place the
  * time meshes; `found` is a text, `~` or file mesh's matches, or for `has:agents` the
  * ids that sent sub-agents out and for `is:live` and `is:aside` those that run now (null passes everything for a text,
  * `~` or file mesh: no search, a draft, or a failed one). An unknown cost passes no cost test,
  * either way, so a cost mesh turned over keeps it.
  */
-export function passes(spec: MeshSpec, c: Sample, now: number, offset: number, found: Set<string> | null): boolean {
+export function passes(spec: MeshSpec, c: Sample, now: number, zone: string, found: Set<string> | null): boolean {
   let ok: boolean;
   if (spec.kind === 'near' && found === null) return true;
   if ((spec.kind === 'file' || spec.kind === 'wrote') && (found === null || spec.unnamed)) return true;
@@ -531,7 +533,7 @@ export function passes(spec: MeshSpec, c: Sample, now: number, offset: number, f
     case 'model': ok = answers(spec, c.model); break;
     case 'tag': ok = c.tags.some((t) => answers(spec, t)); break;
     case 'when': ok = c.at >= now - spec.amount; break;
-    case 'on': { const t = c.at + offset * 60_000; ok = c.at !== 0 && t >= spec.start && t < spec.end; break; }
+    case 'on': { const t = toLocal(zone, c.at); ok = c.at !== 0 && t >= spec.start && t < spec.end; break; }
     case 'cost': ok = c.cost !== null && compare(spec.op, c.cost, spec.amount); break;
     case 'tokens': ok = compare(spec.op, c.tokens, spec.amount); break;
     case 'turns': ok = compare(spec.op, c.turns, spec.amount); break;
@@ -542,8 +544,8 @@ export function passes(spec: MeshSpec, c: Sample, now: number, offset: number, f
     case 'shell': ok = anyKey(c.toolTags, (k) => k.startsWith('shell:') && (anyOf(spec) || k.slice(6) === spec.value)); break;
     case 'branch': ok = answers(spec, c.branch ?? ''); break;
     case 'agent': ok = c.kin === 'subagent' && answers(spec, c.agent ?? ''); break;
-    case 'at': ok = c.at !== 0 && inHours(c.at, offset, spec.from, spec.to); break;
-    case 'dow': ok = c.at !== 0 && spec.days.includes(dowOf(c.at, offset)); break;
+    case 'at': ok = c.at !== 0 && inHours(c.at, zone, spec.from, spec.to); break;
+    case 'dow': ok = c.at !== 0 && spec.days.includes(dowOf(c.at, zone)); break;
     case 'near': case 'file': case 'wrote': ok = found!.has(c.id); break;
     case 'atlas': ok = found === null || found.has(c.id); break;
   }

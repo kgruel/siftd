@@ -49,7 +49,7 @@ export function withSwarms(items: Item[], count: number, kids: number): Item[] {
 }
 
 export const input = (items: Item[], over: Partial<TableInput> = {}): TableInput => ({
-  width: 1440, height: 900, committed: 0, drafting: false, items, band: items.map(() => 0), openId: '', arrange: 'when', offset: 0, epoch: NOW, ...over,
+  width: 1440, height: 900, committed: 0, drafting: false, items, band: items.map(() => 0), openId: '', arrange: 'when', zone: 'UTC', epoch: NOW, ...over,
 });
 export function lay(items: Item[], over: Partial<TableInput> = {}): { table: Table; t: Targets } {
   const table = layoutTable(input(items, over));
@@ -66,7 +66,7 @@ export function holding(items: Item[], sizes: readonly number[], over: Partial<T
 
 /** A sift as the page asks for it. */
 export const sieve = async (o: { stack?: string; draft?: string; arrange?: string; width?: number; open?: string } = {}): Promise<Awaited<ReturnType<typeof sift>>> =>
-  sift([o.stack ?? '', o.draft ?? '', '', o.arrange ?? 'when', o.open ?? '', '', o.width ?? 1440, 900, 0, '', '', 0, 0, 0, NOW, ''], {} as never, {} as never);
+  sift([o.stack ?? '', o.draft ?? '', '', o.arrange ?? 'when', o.open ?? '', '', o.width ?? 1440, 900, 'UTC', '', '', 0, 0, 0, NOW, ''], {} as never, {} as never);
 /** What `conv` takes to give a conversation its title. */
 export const titled = (text: string) => ({ title: text });
 /** A conversation as the table reads it. */

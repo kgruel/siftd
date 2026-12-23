@@ -14,6 +14,7 @@ import { ONE_H, oneGeo } from './plates/one';
 import { DIAL_SIZE, dialGeometry } from './plates/time';
 import { plateOf } from './sift';
 import { PAD, WIDE } from './table';
+import { dayAt, toLocal } from './zone';
 
 type Assay = Result<'assay'>;
 type Figure = Assay['beside'][number];
@@ -31,7 +32,7 @@ export interface Options {
   draft?: string;
   weigh: string;
   epoch: number;
-  offset: number;
+  zone: string;
   /** The viewport's width in CSS px. */
   width: number;
   /** What the filters would keep and is set aside (`Sifted.aside`). */
@@ -71,7 +72,6 @@ const share = (s: number) => (s > 0 && s < 0.005 ? '<1%' : `${Math.round(s * 100
 /** A share to a tenth, and never 0% or 100% for what is only near it. */
 const nearly = (s: number) => (s >= 1 ? '100%' : s <= 0 ? '0%' : `${Math.min(99.9, Math.max(0.1, s * 100)).toFixed(1)}%`);
 
-const localDay = (at: number, offset: number) => Math.floor((at + offset * 60_000) / DAY);
 function dayText(day: number, year = true): string {
   const d = new Date(day * DAY);
   return `${d.getUTCDate()} ${MONTHS[d.getUTCMonth()]}${year ? ` ${d.getUTCFullYear()}` : ''}`;
@@ -87,9 +87,9 @@ export function spanText(first: number, last: number): string {
 }
 
 /** The first and the last local day of them, or null of none. */
-function reach(list: readonly Conversation[], offset: number): { first: number; last: number } | null {
+function reach(list: readonly Conversation[], zone: string): { first: number; last: number } | null {
   let first = Infinity, last = -Infinity;
-  for (const c of list) { const d = localDay(c.at, offset); first = Math.min(first, d); last = Math.max(last, d); }
+  for (const c of list) { const d = dayAt(zone, c.at); first = Math.min(first, d); last = Math.max(last, d); }
   return list.length === 0 ? null : { first, last };
 }
 
@@ -158,11 +158,11 @@ function unpricedSaid(kept: readonly Conversation[], e: Economy): string {
   return `${said}. ${conversations(none.length)} ${none.length === 1 ? 'has' : 'have'} none${why}.`;
 }
 
-const daysWorked = (kept: readonly Conversation[], offset: number) => new Set(kept.map((c) => localDay(c.at, offset))).size;
+const daysWorked = (kept: readonly Conversation[], zone: string) => new Set(kept.map((c) => dayAt(zone, c.at))).size;
 
 /** The totals beside the lead. `here`: on the page, where the bar says how many are kept, that one is left out. */
-function besideOf(kept: readonly Conversation[], by: Weigh, offset: number, here = false): Figure[] {
-  const days = daysWorked(kept, offset);
+function besideOf(kept: readonly Conversation[], by: Weigh, zone: string, here = false): Figure[] {
+  const days = daysWorked(kept, zone);
   const all: [Weigh | '', Figure][] = [
     ['cost', { label: 'at API prices', value: costOf(kept), token: '' }],
     ['tokens', { label: 'tokens', value: compact(sum(kept.map((c) => c.tokens))), token: '' }],
@@ -182,11 +182,11 @@ const KEYS_W = 320, MONTH_W = 36;
 const dayRecords = (kept: readonly Conversation[], weigh: Weigh) =>
   kept.map((c) => ({ start: c.at / 1000, weight: measureOf(c, weigh), lab: c.vendor, priced: c.cost !== null }));
 
-export function daysPlate(kept: readonly Conversation[], weigh: Weigh, offset: number, m: Measures): { days: Days; width: number } {
-  const span = reach(kept, offset);
+export function daysPlate(kept: readonly Conversation[], weigh: Weigh, zone: string, m: Measures): { days: Days; width: number } {
+  const span = reach(kept, zone);
   const page = span === null || span.last - span.first + 1 <= PAGE_DAYS;
   const beside = DIAL_SIZE + 2 * CROP + GAP, room = !m.wide ? m.figW : m.figW - beside - (page ? KEYS_W + GAP : 0);
-  const days = daysOf(dayRecords(kept, weigh), { utcOffset: offset, width: page ? room - MONTH_W : room, height: page ? PAGE_H : m.wide ? CALENDAR_H : CALENDAR_H_NARROW, labs: LABS, ore: oreOf });
+  const days = daysOf(dayRecords(kept, weigh), { zone, width: page ? room - MONTH_W : room, height: page ? PAGE_H : m.wide ? CALENDAR_H : CALENDAR_H_NARROW, labs: LABS, ore: oreOf });
   return { days, width: Math.min(room, Math.ceil(days.width + (page ? MONTH_W : 0))) };
 }
 
@@ -235,8 +235,8 @@ function weeksOf(days: Days, weigh: Weigh): Assay['weeks'] {
   });
 }
 
-function dialPlate(kept: readonly Conversation[], weigh: Weigh, offset: number): Dial {
-  return dialOf(kept.map((c) => ({ start: c.at / 1000, weight: measureOf(c, weigh), lab: c.vendor })), offset, LABS);
+function dialPlate(kept: readonly Conversation[], weigh: Weigh, zone: string): Dial {
+  return dialOf(kept.map((c) => ({ start: c.at / 1000, weight: measureOf(c, weigh), lab: c.vendor })), zone, LABS);
 }
 
 const hourSaid = (hour: number, weigh: Weigh, v: number) => `${two(hour)}:00 to ${two((hour + 1) % 24)}:00: ${amountSaid(weigh, v)}`;
@@ -266,11 +266,11 @@ function whenFacts(days: Days, dial: Dial, weigh: Weigh): Figure[] {
 }
 
 
-function strip(list: readonly Conversation[], first: number, last: number, slots: number, weigh: Weigh, offset: number): number[] {
+function strip(list: readonly Conversation[], first: number, last: number, slots: number, weigh: Weigh, zone: string): number[] {
   const span = Math.max(1, last - first + 1);
   const n = Math.max(1, Math.min(slots, span));
   const out = new Array<number>(n).fill(0);
-  for (const c of list) out[Math.min(n - 1, Math.max(0, Math.floor(((localDay(c.at, offset) - first) * n) / span)))]! += measureOf(c, weigh);
+  for (const c of list) out[Math.min(n - 1, Math.max(0, Math.floor(((dayAt(zone, c.at) - first) * n) / span)))]! += measureOf(c, weigh);
   const top = Math.max(0, ...out);
   return out.map((v) => (v <= 0 || top <= 0 ? 0 : Math.max(1, Math.min(4, Math.ceil((4 * v) / top)))));
 }
@@ -311,8 +311,8 @@ function namedOf(kept: readonly Conversation[], keys: (c: Conversation) => reado
   });
 }
 
-const projectsOf = (kept: readonly Conversation[], weigh: Weigh, offset: number): Named[] => {
-  const span = reach(kept, offset);
+const projectsOf = (kept: readonly Conversation[], weigh: Weigh, zone: string): Named[] => {
+  const span = reach(kept, zone);
   return namedOf(kept, (c) => [c.name], weigh, (name, list) => {
     const model = most(list, (c) => c.model, (c) => measureOf(c, weigh))[0]!;
     return {
@@ -320,7 +320,7 @@ const projectsOf = (kept: readonly Conversation[], weigh: Weigh, offset: number)
       title: most(list, (c) => c.workspace)[0] ?? '',
       marks: most(list, (c) => c.harness).slice(0, 3).map((h) => known(HARNESS_MARKS, h)),
       ore: oreOf(most(list, (c) => c.vendor)[0] ?? 'unknown'),
-      dots: strip(list, span!.first, span!.last, 24, weigh, offset),
+      dots: strip(list, span!.first, span!.last, 24, weigh, zone),
       mark: known(VENDOR_MARKS, vendorOf(model)), with: model, withToken: exactly('model', model),
     };
   });
@@ -345,12 +345,12 @@ const labsOf = (kept: readonly Conversation[], weigh: Weigh): Named[] =>
 
 
 /** The conversations with the most of what the page counts by; counting conversations, the longest. */
-function costliestOf(kept: readonly Conversation[], weigh: Weigh, epoch: number, offset: number): Pick<Assay, 'costliest' | 'costliestTitle'> {
+function costliestOf(kept: readonly Conversation[], weigh: Weigh, epoch: number, zone: string): Pick<Assay, 'costliest' | 'costliestTitle'> {
   const m = (c: Conversation) => (weigh === 'count' ? c.turns : measureOf(c, weigh));
   const order = (a: Conversation, b: Conversation) => m(b) - m(a) || b.tokens - a.tokens || cmpName(a.id, b.id);
   return {
     costliestTitle: weigh === 'cost' ? 'costliest conversations' : weigh === 'tokens' ? 'conversations with the most tokens' : 'longest conversations',
-    costliest: [...kept].sort(order).slice(0, 6).map((c) => toRow(c, epoch, offset)),
+    costliest: [...kept].sort(order).slice(0, 6).map((c) => toRow(c, epoch, zone)),
   };
 }
 
@@ -435,8 +435,8 @@ function savedOf(e: Economy): Pick<Assay, 'sum' | 'cached' | 'priced' | 'kinds' 
 }
 
 
-function cardOf(kept: readonly Conversation[], e: Economy, weigh: Weigh, dial: Dial, now: Date, stack: string, offset: number): CardData {
-  const span = reach(kept, offset)!;
+function cardOf(kept: readonly Conversation[], e: Economy, weigh: Weigh, dial: Dial, now: Date, stack: string, zone: string): CardData {
+  const span = reach(kept, zone)!;
   const filters = splitStack(stack), calls = sum(kept.map(callsOf)), facts = dial.facts;
   return {
     scope: filters.length === 0 ? 'every conversation' : filters.length === 1 ? 'under one filter' : `under ${filters.length} filters`,
@@ -446,7 +446,7 @@ function cardOf(kept: readonly Conversation[], e: Economy, weigh: Weigh, dial: D
     lead: leadOf(kept, e, weigh),
     coverage: coverageOf(e),
     figures: [
-      ...besideOf(kept, weigh, offset).map((f): [string, string] => [f.label, f.value]),
+      ...besideOf(kept, weigh, zone).map((f): [string, string] => [f.label, f.value]),
       ['input from cache', e.input > 0 ? nearly(e.hitShare) : '–'],
       ['first start', facts.rises || '–'],
       ['last start', facts.sets || '–'],
@@ -455,7 +455,7 @@ function cardOf(kept: readonly Conversation[], e: Economy, weigh: Weigh, dial: D
     ],
     rule: ledger(e, CARD_W).rule,
     dial,
-    days: daysOf(dayRecords(kept, weigh), { utcOffset: offset, width: CARD_DAYS.w, height: CARD_DAYS.h, form: 'bands', ore: oreOf }),
+    days: daysOf(dayRecords(kept, weigh), { zone, width: CARD_DAYS.w, height: CARD_DAYS.h, form: 'bands', ore: oreOf }),
     cost: weigh === 'cost',
     labs: labsOf(kept, 'count').map((l) => ({ key: l.key, name: l.name, count: Number(l.count.replaceAll(',', '')) })),
   };
@@ -463,24 +463,24 @@ function cardOf(kept: readonly Conversation[], e: Economy, weigh: Weigh, dial: D
 
 /** Everything the page shows, and the plates' geometry kept under the answer's `seq`. `kept` is what the filters keep. */
 export function assayOf(kept: readonly Conversation[], opts: Options): Assay {
-  const { offset, epoch, stack } = opts;
+  const { zone, epoch, stack } = opts;
   const want = asked(opts.weigh), weigh = countedBy(want, kept);
   const m = measures(opts.width);
   const e = weighUsage(usagesOf(kept));
   const lead = leadOf(kept, e, weigh);
-  const span = reach(kept, offset);
-  const now = new Date(epoch + offset * 60_000);
+  const span = reach(kept, zone);
+  const now = new Date(toLocal(zone, epoch));
 
-  const daysP = daysPlate(kept, weigh, offset, m);
+  const daysP = daysPlate(kept, weigh, zone, m);
   const dialSize = m.wide ? DIAL_SIZE : m.figW >= BESIDE ? DIAL_BESIDE : Math.min(DIAL_SIZE, m.figW);
-  const dial = dialPlate(kept, weigh, offset);
+  const dial = dialPlate(kept, weigh, zone);
   const hollow = weigh === 'cost' && daysP.days.dots.some((d) => d.inSpan && d.count > 0 && d.weight <= 0);
 
   const oneW = m.wide ? Math.floor((m.figW - GAP) * 0.6) : m.figW;
   const tools = toolsOf(kept);
   const seq = plates.put(`${stack}\u0000${(opts.draft ?? '').trim()}\u0000${m.fullW}`, weigh, {
     one: oneGeo(e, oneW, weigh), days: daysP.days, dial, dialSize, cost: weigh === 'cost',
-    card: () => cardOf(kept, e, weigh, dial, now, stack, offset),
+    card: () => cardOf(kept, e, weigh, dial, now, stack, zone),
   });
 
   return {
@@ -497,7 +497,7 @@ export function assayOf(kept: readonly Conversation[], opts: Options): Assay {
     why: whyNot(kept, want, weigh),
     saved: lead.saved,
     coverage: unpricedSaid(kept, e),
-    beside: besideOf(kept, weigh, offset, true),
+    beside: besideOf(kept, weigh, zone, true),
     ...asideOf(opts.aside ?? []),
 
     whenForm: whenFormOf(m, daysP.days),
@@ -514,12 +514,12 @@ export function assayOf(kept: readonly Conversation[], opts: Options): Assay {
     whenFacts: whenFacts(daysP.days, dial, weigh),
     ...hourSpots(dial, weigh),
 
-    projects: projectsOf(kept, weigh, offset),
+    projects: projectsOf(kept, weigh, zone),
     projectCount: new Set(kept.filter((c) => c.workspace !== '').map((c) => c.name)).size,
     models: modelsOf(kept, weigh),
     harnesses: harnessesOf(kept, weigh),
     tags: tagsOf(kept, weigh),
-    ...costliestOf(kept, weigh, epoch, offset),
+    ...costliestOf(kept, weigh, epoch, zone),
 
     ...tools,
     codex: kept.some((c) => c.harness === 'codex_cli') ? 'Codex CLI does not record failed calls, so its own are counted as if none did.' : '',
@@ -530,9 +530,9 @@ export function assayOf(kept: readonly Conversation[], opts: Options): Assay {
   };
 }
 
-export const assay: Sources['assay'] = async ([stack, draft, weigh, width, offset, epoch]) => {
-  const { kept, aside } = await sifted(stack, draft, epoch, offset);
-  return assayOf(kept, { stack, draft, weigh, epoch, offset, width, aside });
+export const assay: Sources['assay'] = async ([stack, draft, weigh, width, zone, epoch]) => {
+  const { kept, aside } = await sifted(stack, draft, epoch, zone);
+  return assayOf(kept, { stack, draft, weigh, epoch, zone, width, aside });
 };
 
 type AimResult = Result<'plateAim'>;

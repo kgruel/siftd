@@ -203,7 +203,7 @@ export async function loadCorpus(): Promise<Conversation[]> {
 }
 
 /** Whether the filter nobody writes holds it back (lib/mesh.ts `ASIDE`). A running session has no reply yet, and is no noise. */
-export const setAside = (c: Conversation): boolean => !passes(ASIDE, c, 0, 0, taggedAside(c) ? liveIdsNow() : null);
+export const setAside = (c: Conversation): boolean => !passes(ASIDE, c, 0, 'UTC', taggedAside(c) ? liveIdsNow() : null);
 /** In the last edition, and not set aside there: one that was, and has its reply now, is news. */
 const inView = (c: Conversation | undefined): boolean => c !== undefined && !setAside(c);
 
@@ -384,12 +384,12 @@ export function unsifted(stack: string, draft: string): Sifted & { whole: Whole 
 }
 
 /** The whole answer: every mesh that asks the server is waited for. */
-export async function sifted(stack: string, draft: string, epoch: number, offset: number): Promise<Sifted> {
+export async function sifted(stack: string, draft: string, epoch: number, zone: string): Promise<Sifted> {
   await loadCorpus();
   // A newer corpus taken meanwhile has forgotten what was asked of this one.
   for (;;) {
     await answerStack(stack, draft);
-    const s = siftBy(readStack(stack, draft), epoch, offset, null);
+    const s = siftBy(readStack(stack, draft), epoch, zone, null);
     if (s) return s;
   }
 }
@@ -399,14 +399,14 @@ export async function sifted(stack: string, draft: string, epoch: number, offset
  * only what the last whole answer did not keep, and the list keeps that one's order, so nothing on screen goes away
  * for a question.
  */
-export function siftedNow(stack: string, draft: string, order: string, epoch: number, offset: number): (Sifted & { whole: Whole }) | null {
-  const asked = readStack(stack, draft, order), s = siftBy(asked, epoch, offset, whole);
+export function siftedNow(stack: string, draft: string, order: string, epoch: number, zone: string): (Sifted & { whole: Whole }) | null {
+  const asked = readStack(stack, draft, order), s = siftBy(asked, epoch, zone, whole);
   if (s === null) return null;
   if (!s.asking.includes(true)) whole = { stack, draft, kept: s.kept, aside: s.aside, best: s.best };
   return { ...s, whole: whole! };
 }
 
-function siftBy({ tokens, committed, typing, specs, ranks, questions }: Asked, epoch: number, offset: number, before: Whole | null): Sifted | null {
+function siftBy({ tokens, committed, typing, specs, ranks, questions }: Asked, epoch: number, zone: string, before: Whole | null): Sifted | null {
   const all = corpusNow();
   if (all === null) return null;
   const parents = specs.some((spec) => spec.kind === 'has' && spec.value === 'agents') ? agentParents(all) : null;
@@ -419,11 +419,11 @@ function siftBy({ tokens, committed, typing, specs, ranks, questions }: Asked, e
     return answer;
   });
   // Nor does a whole name that is nobody's yet.
-  const unmet = specs.map((spec, m) => m === typing && 'exact' in spec && spec.exact === true && !all.some((c) => passes({ ...spec, negate: false }, c, epoch, offset, null)));
+  const unmet = specs.map((spec, m) => m === typing && 'exact' in spec && spec.exact === true && !all.some((c) => passes({ ...spec, negate: false }, c, epoch, zone, null)));
   const asking = given.map((a) => a === null), waits = asking.includes(true);
   if (waits && before === null) return null;
   const last = waits ? new Set([...before!.kept, ...before!.aside].map((c) => c.id)) : null;
-  const lets = (m: number, c: Conversation) => { if (unmet[m]) return true; const a = given[m]!; return a === null ? last!.has(c.id) : passes(specs[m]!, c, epoch, offset, a.found); };
+  const lets = (m: number, c: Conversation) => { if (unmet[m]) return true; const a = given[m]!; return a === null ? last!.has(c.id) : passes(specs[m]!, c, epoch, zone, a.found); };
 
   const band: number[] = new Array(all.length);
   const next: number[] = new Array(all.length);
@@ -436,7 +436,7 @@ function siftBy({ tokens, committed, typing, specs, ranks, questions }: Asked, e
     const c = all[i]!;
     let stop = 0;
     while (stop < specs.length && lets(stop, c)) stop++;
-    const noise = !passes(ASIDE, c, epoch, offset, running);
+    const noise = !passes(ASIDE, c, epoch, zone, running);
     if (noise) asideAll++;
     if (noise && setting) {
       band[i] = SET_ASIDE;

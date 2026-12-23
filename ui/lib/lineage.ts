@@ -64,7 +64,7 @@ export function combOf(sent: { turn: number; count: number }[], turns: number, s
 }
 
 /** The swarm of `id` drawn as a bore: its hole, the depths sidetracks left it at (and how many at each), each sidetrack. */
-export function swarmOf(id: string, all: readonly Conversation[], starts: number[], epoch: number, offset: number, spawned = 0): SwarmView {
+export function swarmOf(id: string, all: readonly Conversation[], starts: number[], epoch: number, zone: string, spawned = 0): SwarmView {
   const me = all.find((c) => c.id === id);
   if (!me) return NONE;
   const rootId = me.parent !== '' && me.kin !== '' ? me.parent : id;
@@ -72,7 +72,7 @@ export function swarmOf(id: string, all: readonly Conversation[], starts: number
   const kids = all.filter((c) => c.parent === rootId && c.kin !== '' && c.id !== rootId).sort((a, b) => a.at - b.at || (a.id < b.id ? -1 : 1));
   if (!root || kids.length === 0) return { ...NONE, status: 'ready', rootId, rootTitle: root ? calledOf(root) : '', rootTurns: Math.max(root?.turns ?? 0, starts.length), open: rootId === id, spawned };
   const sidetracks: Sidetrack[] = kids.map((c) => ({
-    id: c.id, ...sentAs(c), turn: depthOf(starts, c.at), when: shortWhen(c.at, epoch, offset), turns: c.turns,
+    id: c.id, ...sentAs(c), turn: depthOf(starts, c.at), when: shortWhen(c.at, epoch, zone), turns: c.turns,
     cost: c.cost === null ? '–' : dollars(c.cost), spent: c.cost ?? -1, failed: c.errors, via: harnessKey(c.harness), by: c.vendor, ore: c.ore, agent: c.agent, kin: c.kin, self: c.id === id,
   }));
   const at = new Map<number, number>();
@@ -89,7 +89,7 @@ export function swarmOf(id: string, all: readonly Conversation[], starts: number
   return { status: 'ready', rootId, rootTitle: calledOf(root), rootTurns, open: rootId === id, spawned, ...sums, sent: drawn.stamps, comb: drawn.comb, selfLeg: drawn.self, sidetracks };
 }
 
-export const swarm: Sources['swarm'] = async ([id, offset, epoch]) => {
+export const swarm: Sources['swarm'] = async ([id, zone, epoch]) => {
   try {
     const all = await loadCorpus();
     const me = all.find((c) => c.id === id);
@@ -101,6 +101,6 @@ export const swarm: Sources['swarm'] = async ([id, offset, epoch]) => {
       starts = turns.map((t: any) => Date.parse(String(t?.timestamp ?? '')) || 0);
       spawned = spawnedIn(turns);
     } catch { starts = []; }
-    return swarmOf(id, all, starts, epoch, offset, spawned);
+    return swarmOf(id, all, starts, epoch, zone, spawned);
   } catch { return NONE; }
 };

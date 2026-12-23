@@ -23,13 +23,13 @@ const five = () => raw.map(toConversation);
 const COLUMNS = encodeRows([...raw].reverse().map((c) => ({ ...NO_ECONOMY, ...c })));
 
 type Args = Parameters<typeof sift>[0];
-type Asked = Partial<{ stack: string; draft: string; tray: string; arrange: string; openId: string; began: string; width: number; height: number; offset: number; folds: string; order: string }>;
+type Asked = Partial<{ stack: string; draft: string; tray: string; arrange: string; openId: string; began: string; width: number; height: number; zone: string; folds: string; order: string }>;
 /** The view's whole answer, once the server has answered its part (as `answered` and `sift` give it between them). */
 const sieveOf = async (over: Asked = {}) => {
-  const a = { stack: '', draft: '', tray: '', arrange: 'when', openId: '', began: '', width: 1440, height: 900, offset: 0, folds: '', order: '', ...over };
+  const a = { stack: '', draft: '', tray: '', arrange: 'when', openId: '', began: '', width: 1440, height: 900, zone: 'UTC', folds: '', order: '', ...over };
   await loadCorpus();
   await answerStack(a.stack, a.draft, a.order);
-  const args: Args = [a.stack, a.draft, a.tray, a.arrange, a.openId, a.began, a.width, a.height, a.offset, a.folds, a.order, 0, 0, 0, NOW];
+  const args: Args = [a.stack, a.draft, a.tray, a.arrange, a.openId, a.began, a.width, a.height, a.zone, a.folds, a.order, 0, 0, 0, NOW];
   return sift(args, {} as never, {} as never) as Awaited<ReturnType<typeof sift>>;
 };
 /** The sieve, with every row of its list in `rows` (the view is given how many, and asks for those it shows). */
@@ -116,7 +116,7 @@ group('the corpus', () => {
 
 group('sifted', () => {
   test('bands: the first mesh that holds each and where its catch goes when lifted', async () => {
-    const s = await sifted('ws:siftd|by:openai', '', NOW, 0);
+    const s = await sifted('ws:siftd|by:openai', '', NOW, 'UTC');
     expect(s.tokens).toEqual(['ws:siftd', 'by:openai']);
     expect(s.committed).toBe(2);
     expect(s.band).toEqual([1, 2, 0, 0, 0]);
@@ -130,13 +130,13 @@ group('sifted', () => {
   });
 
   test('the draft counts as a mesh, after the committed ones', async () => {
-    const s = await sifted('ws:portal', '  via:anti ', NOW, 0);
+    const s = await sifted('ws:portal', '  via:anti ', NOW, 'UTC');
     expect(s.tokens).toEqual(['ws:portal', 'via:anti']);
     expect(s.committed).toBe(1);
     expect(s.band).toEqual([0, 0, 1, 2, 0]);
   });
 
-  const kept = async (stack: string, draft = '') => (await sifted(stack, draft, NOW, 0)).kept.map((c) => c.id);
+  const kept = async (stack: string, draft = '') => (await sifted(stack, draft, NOW, 'UTC')).kept.map((c) => c.id);
   test('typed together in either order, two meshes keep what they keep typed one at a time', async () => {
     const each = ['in:siftd', 'in:"portal"', '-in:portal', 'via:codex', 'by:anthropic', '-by:anthropic', 'model:gpt', '#review', '$>1', '$<10', 'tokens:>1m', 'turns:>1', '7d', '2026-11-18', 'on:2026-11-17 .. 2026-11-19', 'at:9', 'sqlite', '"sqlite migration"', '-sqlite'];
     const alone = new Map<string, string[]>();
@@ -155,35 +155,35 @@ group('sifted', () => {
   });
 
   test('an address is not read as a draft is: each token is the one mesh it always was', async () => {
-    const s = await sifted('in:siftd migration|sqlite in:siftd|ws:my project|-tag:to do', '', NOW, 0);
+    const s = await sifted('in:siftd migration|sqlite in:siftd|ws:my project|-tag:to do', '', NOW, 'UTC');
     expect(s.specs.map(({ kind, value, negate }) => [kind, value, negate])).toEqual([
       ['ws', 'siftd migration', false], ['text', 'sqlite in:siftd', false], ['ws', 'my project', false], ['tag', 'to do', true],
     ]);
   });
 
   test('a text mesh asks the server once; a failed one passes everything and says so', async () => {
-    const s = await sifted('sqlite', '', NOW, 0);
+    const s = await sifted('sqlite', '', NOW, 'UTC');
     expect(s.kept.map((c) => c.id)).toEqual(['01A', '01D']);
     expect(s.failed).toEqual([false]);
-    await sifted('sqlite|ws:portal', '', NOW, 0);
+    await sifted('sqlite|ws:portal', '', NOW, 'UTC');
     expect(asked.filter((p) => p.includes('search='))).toHaveLength(1);
 
     searchFails = true;
-    const f = await sifted('ws:portal', 'migration', NOW, 0);
+    const f = await sifted('ws:portal', 'migration', NOW, 'UTC');
     expect(f.failed).toEqual([false, true]);
     expect(f.kept.map((c) => c.id)).toEqual(['01C', '01D']);
     const sieve = await ask({ stack: 'ws:portal', draft: 'migration' });
     expect(sieve.meshes.map((m) => m.state)).toEqual(['ok', 'error']);
     searchFails = false;
-    const retried = await sifted('ws:siftd', 'migration', NOW, 0);
+    const retried = await sifted('ws:siftd', 'migration', NOW, 'UTC');
     expect(retried.failed).toEqual([false, false]);
     expect(retried.kept.map((c) => c.id)).toEqual(['01A']);
   });
 
-  test('on: under the viewer\'s offset', async () => {
-    expect((await sifted('2026-11-19', '', NOW, 0)).kept.map((c) => c.id)).toEqual(['01B']);
-    expect((await sifted('2026-11-19', '', NOW, -660)).kept.map((c) => c.id)).toEqual(['01A']);
-    expect((await sifted('2026-W47', '', NOW, 0)).kept).toHaveLength(5);
+  test('on: in the viewer\'s zone', async () => {
+    expect((await sifted('2026-11-19', '', NOW, 'UTC')).kept.map((c) => c.id)).toEqual(['01B']);
+    expect((await sifted('2026-11-19', '', NOW, 'Pacific/Pago_Pago')).kept.map((c) => c.id)).toEqual(['01A']);
+    expect((await sifted('2026-W47', '', NOW, 'UTC')).kept).toHaveLength(5);
   });
 });
 
@@ -465,7 +465,7 @@ group('the sieve', () => {
     expect(s.hints).toHaveLength(8);
     expect(s.hints.every((h) => h.kind === 'in' && h.count > 0 && h.count < 30)).toBe(true);
     expect((await ask({ draft: 'by:' })).hints).toEqual([]);
-    expect(hintsFor('-by:', (await sifted('', '', NOW, 0)).all)).toEqual([]);
+    expect(hintsFor('-by:', (await sifted('', '', NOW, 'UTC')).all)).toEqual([]);
   });
 
   test('the field and its grains come from the table, every one, in corpus order', async () => {
@@ -567,7 +567,7 @@ function swarmCorpus(more = 0) {
 group('threads and rows', () => {
   test('a parent and its kept sub-agents are one thread, by the parent\'s start, children in the order they began', async () => {
     seedCorpus(swarmCorpus());
-    const s = await sifted('', '', NOW, 0);
+    const s = await sifted('', '', NOW, 'UTC');
     const threads = threadsOf(s);
     expect(threads.map((t) => [t.head.id, t.ghost, t.kids.map((k) => k.id)])).toEqual([['R', false, []], ['P', false, ['K1', 'K2', 'K3']], ['Q', false, []]]);
   });
@@ -669,7 +669,7 @@ group('nameplates and reasons for the new meshes', () => {
     branch: 'feat/sieve', error_count: 2, tool_calls: { 'file.edit': 3, 'shell.execute': 2 }, tool_errors: { 'file.edit': 2 }, tool_tags: { 'shell:vcs': 2 },
     parent_id: 'p', links: [{ kind: 'subagent', parent_id: 'p' }], agent_type: 'Explore', ...over,
   });
-  const why = (token: string, offset = 0) => whyHeld(parseMesh(token), one(), offset);
+  const why = (token: string, zone = 'UTC') => whyHeld(parseMesh(token), one(), zone);
 
   test('a plate says what the mesh tests', () => {
     expect(plateOf(parseMesh('is:subagent'))).toEqual({ kind: 'is', value: 'subagent' });
@@ -708,10 +708,10 @@ group('nameplates and reasons for the new meshes', () => {
   test('why a mesh holds a conversation, in words', () => {
     expect(why('is:subagent')).toBe('sub-agent, Explore');
     expect(why('is:root')).toBe('sub-agent, Explore');
-    expect(whyHeld(parseMesh('is:subagent'), one({ parent_id: undefined, links: undefined }), 0)).toBe('no parent');
-    expect(whyHeld(parseMesh('has:error'), one({ error_count: 0 }), 0)).toBe('no failure');
-    expect(whyHeld(parseMesh('has:agents'), one(), 0)).toBe('no sub-agents');
-    expect(whyHeld(parseMesh('-has:agents'), one(), 0)).toBe('sent out sub-agents');
+    expect(whyHeld(parseMesh('is:subagent'), one({ parent_id: undefined, links: undefined }), 'UTC')).toBe('no parent');
+    expect(whyHeld(parseMesh('has:error'), one({ error_count: 0 }), 'UTC')).toBe('no failure');
+    expect(whyHeld(parseMesh('has:agents'), one(), 'UTC')).toBe('no sub-agents');
+    expect(whyHeld(parseMesh('-has:agents'), one(), 'UTC')).toBe('sent out sub-agents');
     expect(why('has:error')).toBe('2 failed');
     expect(why('tool:edit')).toBe('file.edit ×3');
     expect(why('failed:edit')).toBe('file.edit ×2 failed');
@@ -719,12 +719,12 @@ group('nameplates and reasons for the new meshes', () => {
     expect(why('branch:feat')).toBe('feat/sieve');
     expect(why('agent:expl')).toBe('Explore');
     expect(why('at:22')).toBe('22:10');
-    expect(why('at:22', 120)).toBe('00:10');
+    expect(why('at:22', 'Africa/Maputo')).toBe('00:10');
     expect(why('dow:fri')).toBe('Friday');
-    expect(why('dow:fri', 120)).toBe('Saturday');
+    expect(why('dow:fri', 'Africa/Maputo')).toBe('Saturday');
     expect(why('on:2026-11-20T22:00..22:30')).toBe('20 Nov 2026 22:10');
-    expect(whyHeld(parseMesh('~x'), one(), 0, new Map([['x', 0.714]]))).toBe('near, 0.71');
-    expect(whyHeld(parseMesh('~x'), one(), 0, new Map())).toBe('not near');
+    expect(whyHeld(parseMesh('~x'), one(), 'UTC', new Map([['x', 0.714]]))).toBe('near, 0.71');
+    expect(whyHeld(parseMesh('~x'), one(), 'UTC', new Map())).toBe('not near');
   });
 });
 
@@ -757,10 +757,10 @@ group('suggestions for the new meshes', () => {
   });
 
   test('weekdays are the viewer\'s', () => {
-    expect(Object.keys(hintsFor('dow:', [list[0]!, list[1]!], parents, 0))).toEqual([]);
+    expect(Object.keys(hintsFor('dow:', [list[0]!, list[1]!], parents, 'UTC'))).toEqual([]);
     const two = [...list, toConversation({ id: 'z', model: 'claude', started_at: '2026-11-21T10:00:00Z' })];
-    expect(hintsFor('dow:', two, parents, 0).map((h) => [h.token, h.count])).toEqual([['dow:fri', 5], ['dow:sat', 1]]);
-    expect(hintsFor('dow:', two, parents, 840).map((h) => [h.token, h.count])).toEqual([['dow:sat', 5], ['dow:sun', 1]]);
+    expect(hintsFor('dow:', two, parents, 'UTC').map((h) => [h.token, h.count])).toEqual([['dow:fri', 5], ['dow:sat', 1]]);
+    expect(hintsFor('dow:', two, parents, 'Pacific/Kiritimati').map((h) => [h.token, h.count])).toEqual([['dow:sat', 5], ['dow:sun', 1]]);
   });
 
   test('a bare word offers them too, after the older facets', () => {

@@ -288,12 +288,12 @@ group('kinOf and agentParents', () => {
 
 group('the mesh of meaning asks the server once, when it is committed', () => {
   test('a draft asks nothing and passes everything; Return asks, mode=auto, and keeps the server\'s order and scores', async () => {
-    const draft = await sifted('', '~migration plan', NOW, 0);
+    const draft = await sifted('', '~migration plan', NOW, 'UTC');
     expect(searches()).toEqual([]);
     expect(draft.kept).toHaveLength(4);
     expect(draft.near).toEqual([null]);
 
-    const stood = await sifted('~migration plan', '', NOW, 0);
+    const stood = await sifted('~migration plan', '', NOW, 'UTC');
     expect(searches()).toEqual(['/api/v1/search?q=migration%20plan&mode=auto&view=conversations&n=200']);
     expect(stood.kept.map((c) => c.id).sort()).toEqual(['c1', 'r1']);
     expect(stood.held).toEqual([2]);
@@ -302,13 +302,13 @@ group('the mesh of meaning asks the server once, when it is committed', () => {
     expect(near.scores.get('r1')).toBe(0.71);
     expect(near.words).toBe(false);
 
-    await sifted('~migration plan|ws:siftd', '', NOW, 0);
-    await sifted('ws:siftd|~migration plan', 'x', NOW, 0);
+    await sifted('~migration plan|ws:siftd', '', NOW, 'UTC');
+    await sifted('ws:siftd|~migration plan', 'x', NOW, 'UTC');
     expect(searches()).toHaveLength(1);
   });
 
   test('a committed mesh and a draft of another: one search, the draft none', async () => {
-    const s = await sifted('~a b', '~c d', NOW, 0);
+    const s = await sifted('~a b', '~c d', NOW, 'UTC');
     expect(searches()).toHaveLength(1);
     expect(s.near[1]).toBeNull();
     expect(s.kept.map((c) => c.id).sort()).toEqual(['c1', 'r1']);
@@ -316,20 +316,20 @@ group('the mesh of meaning asks the server once, when it is committed', () => {
 
   test('a server that fell back to word search says so', async () => {
     mode = 'fts';
-    expect((await sifted('~migration', '', NOW, 0)).near[0]!.words).toBe(true);
+    expect((await sifted('~migration', '', NOW, 'UTC')).near[0]!.words).toBe(true);
   });
 
   test('turned over, it holds what the server returned', async () => {
-    expect((await sifted('-~migration', '', NOW, 0)).kept.map((c) => c.id).sort()).toEqual(['f1', 'p1']);
+    expect((await sifted('-~migration', '', NOW, 'UTC')).kept.map((c) => c.id).sort()).toEqual(['f1', 'p1']);
   });
 
   test('a failed search passes everything and says so; it is not kept', async () => {
     searchFails = true;
-    const s = await sifted('~migration', '', NOW, 0);
+    const s = await sifted('~migration', '', NOW, 'UTC');
     expect(s.failed).toEqual([true]);
     expect(s.kept).toHaveLength(4);
     searchFails = false;
-    expect((await sifted('~migration', '', NOW, 0)).kept).toHaveLength(2);
+    expect((await sifted('~migration', '', NOW, 'UTC')).kept).toHaveLength(2);
   });
 
   test('text with nothing to read in it asks nothing', async () => {
@@ -338,9 +338,9 @@ group('the mesh of meaning asks the server once, when it is committed', () => {
   });
 
   test('has:agents is answered from the corpus', async () => {
-    expect((await sifted('has:agents', '', NOW, 0)).kept.map((c) => c.id)).toEqual(['p1']);
-    expect((await sifted('is:subagent', '', NOW, 0)).kept.map((c) => c.id)).toEqual(['c1']);
-    expect((await sifted('is:root', '', NOW, 0)).kept.map((c) => c.id)).toEqual(['r1', 'p1']);
-    expect((await sifted('has:error', '', NOW, 0)).kept.map((c) => c.id)).toEqual(['p1']);
+    expect((await sifted('has:agents', '', NOW, 'UTC')).kept.map((c) => c.id)).toEqual(['p1']);
+    expect((await sifted('is:subagent', '', NOW, 'UTC')).kept.map((c) => c.id)).toEqual(['c1']);
+    expect((await sifted('is:root', '', NOW, 'UTC')).kept.map((c) => c.id)).toEqual(['r1', 'p1']);
+    expect((await sifted('has:error', '', NOW, 'UTC')).kept.map((c) => c.id)).toEqual(['p1']);
   });
 });

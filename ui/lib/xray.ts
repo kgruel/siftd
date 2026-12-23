@@ -423,13 +423,13 @@ const FAMILY_WORDS = ['ran', 'read', 'edited', 'searched', 'fetched', 'delegated
 const NB = ' ';
 const SEP = ` ·${NB}`;
 
-export function readOf(r: TurnMetric | undefined, c: TurnCalls | undefined, prevModels: string[], at: number, offset: number, costBasis: string): Read {
+export function readOf(r: TurnMetric | undefined, c: TurnCalls | undefined, prevModels: string[], at: number, zone: string, costBasis: string): Read {
   const families = c ? c.families.map((n, f) => (n > 0 ? `${FAMILY_WORDS[f]}${NB}${group(n)}` : '')).filter(Boolean).join(SEP) : '';
   const shell = (r?.tags ?? []).filter((g) => g.name.startsWith('shell:')).map((g) => `${g.name.slice(6)}${NB}${group(g.calls)}`).join(SEP);
   const models = r?.models ?? [];
   const left = prevModels.filter((m) => !models.includes(m));
   return {
-    clock: at > 0 ? clock(at, offset) : '–',
+    clock: at > 0 ? clock(at, zone) : '–',
     took: r ? took(r.duration) : '–',
     cost: costBasis === 'session' ? 'total only' : r && r.cost >= 0 ? (r.cost >= 1000 ? money(r.cost) : `$${r.cost.toFixed(2)}`) : '$–',
     ctx: r && r.context >= 0 ? compact(r.context) : '–',
@@ -505,7 +505,7 @@ function gridOf(n: number, top: number[], lanes: Lanes, h: number): { fine: stri
 }
 
 /** A conversation as the base fetch brought it, drawn for a depth box `w` by `h` px: its log, or `none` without metrics. */
-export function xrayOf(conv: any, w = DEFAULT_W, h = DEFAULT_H, offset = 0, linked: Map<number, number> = new Map()): XRayView {
+export function xrayOf(conv: any, w = DEFAULT_W, h = DEFAULT_H, zone = 'UTC', linked: Map<number, number> = new Map()): XRayView {
   const m = conv?.turn_metrics;
   const turns: any[] = Array.isArray(conv?.turns) ? conv.turns : [];
   const hasMetrics = m !== null && typeof m === 'object' && Array.isArray(m.rows);
@@ -573,7 +573,7 @@ export function xrayOf(conv: any, w = DEFAULT_W, h = DEFAULT_H, offset = 0, link
   const read = Array.from({ length: n }, (_, t) => {
     const r = metric[t];
     const at = r?.at || Date.parse(String(turns[t]?.timestamp ?? '')) || 0;
-    const out = readOf(r, calls[t], t === 0 ? (r?.models ?? []) : prevModels, at, offset, costBasis);
+    const out = readOf(r, calls[t], t === 0 ? (r?.models ?? []) : prevModels, at, zone, costBasis);
     out.top = named.get(t) ?? '';
     const said = replies.get(r) === 'none' ? 'no model reply' : unanswered(r) ? 'no response' : '';
     if (said !== '') {
@@ -605,9 +605,9 @@ export async function linkedOf(id: string, conv: any): Promise<Map<number, numbe
   return out;
 }
 
-export const xray: Sources['xray'] = async ([id, offset, w, h]) => {
+export const xray: Sources['xray'] = async ([id, zone, w, h]) => {
   try {
     const conv = await conversationBase(id);
-    return xrayOf(conv, w, h, offset, await linkedOf(id, conv));
+    return xrayOf(conv, w, h, zone, await linkedOf(id, conv));
   } catch { return NONE; }
 };

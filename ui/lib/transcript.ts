@@ -280,7 +280,7 @@ export interface Helpers {
   /** Where the sift's words are in it (`lib/search.ts`), and which of them it is at: an index of `sought.moments`, -1 for none. */
   sought?: Sought;
   at?: number;
-  offset: number;
+  zone: string;
   /** What the conversation is called (`calledOf`): it is not made from its turns. */
   title: string;
   via: string;
@@ -604,7 +604,7 @@ export function toTranscript(c: any, h: Helpers) {
   };
   const quiet = quietIn(asked, allItems);
   const inQuiet = asked.slice(0, quiet).flatMap(({ typed }, i) => (typed !== '' ? [typed.trim()] : noted(i).slice(0, 1).map((text) => toldOf(text, '', '').line)));
-  const whens = all.map((t) => { const at = Date.parse(String(t?.timestamp ?? '')) || 0; return at ? clock(at, h.offset) : ''; });
+  const whens = all.map((t) => { const at = Date.parse(String(t?.timestamp ?? '')) || 0; return at ? clock(at, h.zone) : ''; });
   const weights = allItems.map((items, i) => weighTurn(asked[i]!.typed, items, show));
   const beds = coreOf(weights, whens);
   if (sought.moments.length > 0) {
@@ -679,7 +679,7 @@ export function toTranscript(c: any, h: Helpers) {
     viaName: h.viaName,
     by: h.by,
     ore: h.ore,
-    started: longWhen(Date.parse(String(c?.started_at ?? '')) || 0, h.offset),
+    started: longWhen(Date.parse(String(c?.started_at ?? '')) || 0, h.zone),
     tokens: compact(Number(c?.total_tokens ?? 0)),
     cost: typeof c?.cost === 'number' ? dollars(c.cost) : '',
     tags: Array.isArray(c?.tags) ? c.tags.map(String).map((name: string) => ({ name, said: tagSaid(name) })) : [],

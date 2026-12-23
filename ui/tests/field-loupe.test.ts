@@ -25,7 +25,7 @@ const corpus = range(0, 3000).map((i) => conv({
 beforeAll(() => { seedCorpus(corpus); });
 beforeEach(forget);
 
-const lensAt = (t: Targets, px: number, py: number, lx: number, still = false) => fieldLens([px, py, t.seq, 0, lx, still], {} as never, {} as never);
+const lensAt = (t: Targets, px: number, py: number, lx: number, still = false) => fieldLens([px, py, t.seq, 'UTC', lx, still], {} as never, {} as never);
 /** The page's pointer: the loupe's canvas goes where the view puts it, the card is asked for, and the layers are drawn. */
 async function point(s: Stage, t: Targets, px: number, py: number) {
   const lx = loupeLeft(at.lx, px, t.width), lens = await lensAt(t, px, py, lx, s.o.reduced);

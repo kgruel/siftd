@@ -1,6 +1,6 @@
 import type { Result } from '../app.contract.d.ts';
 import { HARNESS_MARKS, vendorMark } from './marks';
-import { PERIODS, exactly, isOwnTag, spanAt, tagSaid, type MeshSpec, type Period, type Span } from './mesh';
+import { PERIODS, exactly, isOwnTag, spanAt, spanOn, tagSaid, type MeshSpec, type Period, type Span } from './mesh';
 import { buildGrid } from './field/grid';
 import { DIAMOND, DRAFT, ERRORED, FIELD, HELD, HOLLOW, JEWEL, MARK_NAMED, MARK_SPAN, MARK_YEAR, MERGED, WEAVE, blankTargets, keepTargets, type Bay, type Clock, type Sky, type Solid, type Strata, type Targets } from './field/store';
 import { crestAt, extentAt, skyOf, smooth } from './field/strata';
@@ -9,6 +9,7 @@ import { oreIndex } from './field/palette';
 import { massOf } from './field/sim';
 import { MONO_EM, monoWidth, sansWidth, stampWidth } from './type';
 import { compact, dollars, group, plural, shortWhen } from './format';
+import { toLocal, toMoment } from './zone';
 import { calledOf, sentAs } from './columns';
 import type { Conversation } from './corpus';
 
@@ -197,7 +198,7 @@ export interface TableInput {
   band: readonly number[];
   openId: string;
   arrange: string;
-  offset: number;
+  zone: string;
   epoch: number;
   /** Unused: sizes are classed per corpus here. Kept so callers need not change. */
   sizeOf?: (tokens: number) => number;
@@ -525,13 +526,13 @@ function heapOf(items: readonly Item[], f: Facts, base: Uint8Array, clock: Clock
 }
 
 const sameSet = (a: Uint8Array, b: Uint8Array) => a.length === b.length && a.every((v, i) => v === b[i]);
-let groupMemo: { items: readonly Item[]; base: Uint8Array; arrange: string; offset: number; groupings: Grouping[] } | null = null;
+let groupMemo: { items: readonly Item[]; base: Uint8Array; arrange: string; groupings: Grouping[] } | null = null;
 let heapMemo: { items: readonly Item[]; base: Uint8Array; key: string; heap: Heap } | null = null;
 
-function groupingsFor(items: readonly Item[], base: Uint8Array, arrange: 'ws' | 'via' | 'by', offset: number): Grouping[] {
-  if (groupMemo && groupMemo.items === items && groupMemo.arrange === arrange && groupMemo.offset === offset && sameSet(groupMemo.base, base)) return groupMemo.groupings;
+function groupingsFor(items: readonly Item[], base: Uint8Array, arrange: 'ws' | 'via' | 'by'): Grouping[] {
+  if (groupMemo && groupMemo.items === items && groupMemo.arrange === arrange && sameSet(groupMemo.base, base)) return groupMemo.groupings;
   const groupings = facetGroupings(items, base, arrange);
-  groupMemo = { items, base, arrange, offset, groupings };
+  groupMemo = { items, base, arrange, groupings };
   return groupings;
 }
 
@@ -544,7 +545,7 @@ function heapFor(items: readonly Item[], f: Facts, base: Uint8Array, clock: Cloc
 }
 
 
-function clockOf(items: readonly Item[], base: Uint8Array, x0: number, x1: number, y0: number, y1: number, offset: number): Clock {
+function clockOf(items: readonly Item[], base: Uint8Array, x0: number, x1: number, y0: number, y1: number, zone: string): Clock {
   let lo = Infinity, hi = -Infinity;
   for (let i = 0; i < base.length; i++) {
     if (!base[i]) continue;
@@ -556,26 +557,25 @@ function clockOf(items: readonly Item[], base: Uint8Array, x0: number, x1: numbe
   const pad = (hi - lo) * 0.02;
   const t0 = lo - pad, t1 = hi + pad;
   const minor = minorFor((t1 - t0) / Math.max(1, x1 - x0));
-  const c: Clock = { x0, x1, y0, y1, t0, t1, offset, minor, days: minor >= DAY, ticks: new Float32Array(0) };
+  const c: Clock = { x0, x1, y0, y1, t0, t1, zone, minor, days: minor >= DAY, ticks: new Float32Array(0) };
   c.ticks = ticksOf(c);
   return c;
 }
 
 function rulerOf(items: readonly Item[], base: Uint8Array, kept: (i: number) => boolean, c: Clock): { bins: Stratum[]; x: number[]; w: number[]; kept: number[] } {
-  const off = c.offset * 60_000;
-  const xOf = (s: number) => c.x0 + ((s - off - c.t0) / (c.t1 - c.t0)) * (c.x1 - c.x0);
+  const xOf = (local: number) => c.x0 + ((toMoment(c.zone, local) - c.t0) / (c.t1 - c.t0)) * (c.x1 - c.x0);
   let unit: Period = 'year';
   for (const u of PERIODS) {
-    const s = spanAt(u, c.t0 + (c.t1 - c.t0) / 2, c.offset);
+    const s = spanAt(u, c.t0 + (c.t1 - c.t0) / 2, c.zone);
     if (xOf(s.end) - xOf(s.start) >= 16) { unit = u; break; }
   }
   const spans: Span[] = [];
-  let s = spanAt(unit, c.t0, c.offset);
-  while (s.start - off < c.t1 && spans.length < 400) { spans.push(s); s = spanAt(unit, s.end - off + 1, c.offset); }
+  let s = spanAt(unit, c.t0, c.zone);
+  while (toMoment(c.zone, s.start) < c.t1 && spans.length < 400) { spans.push(s); s = spanOn(unit, s.end); }
   const counts = new Array(spans.length).fill(0), keptN = new Array(spans.length).fill(0);
   for (let i = 0; i < base.length; i++) {
     if (!base[i]) continue;
-    const at = items[i]!.at + off;
+    const at = toLocal(c.zone, items[i]!.at);
     let lo = 0, hi = spans.length - 1;
     while (lo < hi) { const mid = (lo + hi + 1) >> 1; if (spans[mid]!.start <= at) lo = mid; else hi = mid - 1; }
     if (spans[lo] && at >= spans[lo]!.start && at < spans[lo]!.end) { counts[lo]++; if (kept(i)) keptN[lo]++; }
@@ -646,8 +646,8 @@ function weaveOf(spec: MeshSpec | undefined): number {
  * that are not mounted; one that is mounted takes the height it has, and the browser holds what is
  * on the screen where it is if the two differ.
  */
-export function narrowRow(c: Conversation, width: number, gutter: boolean, epoch: number, offset: number): number {
-  const when = monoWidth(shortWhen(c.at, epoch, offset), 11.5);
+export function narrowRow(c: Conversation, width: number, gutter: boolean, epoch: number, zone: string): number {
+  const when = monoWidth(shortWhen(c.at, epoch, zone), 11.5);
   const room = width - 2 * 16 - (gutter ? 22 : 0) - 16 - 2 * 12 - when;
   const sent = c.kin === 'subagent' ? sentAs(c) : { task: '', title: calledOf(c) };
   const failed = c.kin === 'subagent' && c.errors > 0 ? 22 + monoWidth(group(c.errors), 11) : 0;
@@ -726,7 +726,7 @@ export function layoutTable(input: TableInput): Table {
   if (!wide) {
     const sw = Math.max(1, W - 2 * STRIP_GUTTER), sh = STRIP_H;
     const floorY = sh - STRIP_AXIS;
-    const clock = clockOf(items, base, 2, sw - 2, 4, floorY, input.offset);
+    const clock = clockOf(items, base, 2, sw - 2, 4, floorY, input.zone);
     const ruler = rulerOf(items, base, isKept, clock);
     const bins = ruler.bins.map((b, i): Bin => ({ token: b.token, x: 0, w: 0, label: b.label, mark: '', kept: ruler.kept[i]!, total: b.count, title: `${b.name} · ${group(ruler.kept[i]!)} of ${group(b.count)} kept` }));
     const dense = baseN > NORMAL;
@@ -752,7 +752,7 @@ export function layoutTable(input: TableInput): Table {
   let plateY: ((cost: number) => number) | null = null;
   let decades: Decade[] = [];
   let rows = 0, pitch = 12;
-  const clock = clockOf(items, base, fieldX, fieldX1, fieldY, floorY, input.offset);
+  const clock = clockOf(items, base, fieldX, fieldX1, fieldY, floorY, input.zone);
   t.clock = clock; t.fieldY = fieldY; t.fieldH = bandH;
 
   if (arrange === 'when' || arrange === 'plate') {
@@ -783,7 +783,7 @@ export function layoutTable(input: TableInput): Table {
       pitch = 0; rows = 0;
     }
   } else {
-    const groupings = groupingsFor(items, base, arrange, input.offset);
+    const groupings = groupingsFor(items, base, arrange);
     const fieldW = fieldX1 - fieldX;
     const keyOf = arrange === 'ws' ? (c: Item) => c.name : arrange === 'via' ? (c: Item) => c.harness : (c: Item) => c.vendor;
     const present = new Set<string>();

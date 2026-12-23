@@ -47,15 +47,15 @@ function readerOf(known: readonly Conversation[]) {
     getJson: async (path) => ({ conversation: detail(ALL.find((c) => path.includes(`/${c.id}?`))!) }) as never, postJson: async () => ({}) as never,
     findConversation: async (id) => known.find((c) => c.id === id), setTags: () => {}, oreOf, soughtIn: nowhere, passageIn: nowhere,
   });
-  return async (id: string) => (await made.transcript([id, '', 0, 8, 0, '', '', '', 0], none, none, none)).title;
+  return async (id: string) => (await made.transcript([id, '', 0, 8, 'UTC', '', '', '', 0], none, none, none)).title;
 }
 
 /** Everything that names a conversation. */
 const SURFACES: Record<string, (c: Conversation) => string | Promise<string>> = {
-  'its row in the list': (c) => toRow(c, AT, 0).opening || c.name,
+  'its row in the list': (c) => toRow(c, AT, 'UTC').opening || c.name,
   "the reader's head, from the listing": async (c) => {
     const reader = makeReader({ findConversation: async () => c } as never);
-    return (await reader.cover([c.id, 0], none, none, none)).title;
+    return (await reader.cover([c.id, 'UTC'], none, none, none)).title;
   },
   "the reader's head, once its turns are here": (c) => readerOf(ALL)(c.id),
   'its card over the field': async (c) => {
@@ -64,7 +64,7 @@ const SURFACES: Record<string, (c: Conversation) => string | Promise<string>> = 
     ALL.forEach((_, i) => { t.x[i] = 300 + 200 * i; t.y[i] = 150; t.r[i] = 4; });
     t.grid = buildGrid(t.x, t.y, t.r, ALL.length, 1440, 238, () => true);
     const i = ALL.indexOf(c);
-    return (await fieldLens([t.x[i]!, t.y[i]!, keepTargets(t), 0, 0], none, none, none)).title;
+    return (await fieldLens([t.x[i]!, t.y[i]!, keepTargets(t), 'UTC', 0], none, none, none)).title;
   },
   'its card over the atlas': async (c) => {
     seedAtlas(ATLAS_WIRE);
@@ -74,7 +74,7 @@ const SURFACES: Record<string, (c: Conversation) => string | Promise<string>> = 
   },
   "a place's exemplar on the atlas": (c) => exemplarTitle(c),
   'a related row (its workspace has its own column)': (c) => relatedTitle(c) || c.name,
-  'the swarm it is in': (c) => { const { rootId, rootTitle, sidetracks } = swarmOf(c.id, ALL, [], AT, 0); return rootId === c.id ? rootTitle : sidetracks.find((s) => s.id === c.id)!.title; },
+  'the swarm it is in': (c) => { const { rootId, rootTitle, sidetracks } = swarmOf(c.id, ALL, [], AT, 'UTC'); return rootId === c.id ? rootTitle : sidetracks.find((s) => s.id === c.id)!.title; },
   'its line in the lane': async (c) => (await laneOf([c])).line.title,
 };
 
@@ -85,8 +85,8 @@ async function laneOf(running: readonly Conversation[]) {
     getJson: async () => ({ live: true, sessions: running.map(wire) }) as never, findConversation: async (id) => ALL.find((c) => c.id === id),
     conversationNow: (id) => ALL.find((c) => c.id === id), sifted: async () => nothing,
   });
-  const { open } = await live.lane([running[0]!.id, 0, AT, 'visible', ''], none, none, none);
-  const { laneSeq } = live.drawLane('', '', nothing, 0, AT);
+  const { open } = await live.lane([running[0]!.id, 'UTC', AT, 'visible', ''], none, none, none);
+  const { laneSeq } = live.drawLane('', '', nothing, 'UTC', AT);
   return { open, line: (live.running([laneSeq, 3, 0, false], none, none, none) as Result<'running'>).lines[0]! };
 }
 
@@ -109,7 +109,7 @@ test('a row under the session that sent it says the task first, then the title, 
   const kid = (id: string, at: number, over: Partial<Conversation>) => conv({ id, parent: 'top', kin: 'subagent', agent: 'Explore', at: AT + at, ...over });
   const all = [conv({ id: 'top', at: AT, title: 'Audit the docs' }), kid('k1', 1, { agentNote: 'find:docs', title: 'You are one of a survey.' }), kid('k2', 2, { agentNote: 'critic', title: 'critic' }), kid('k3', 3, { title: 'Count the pages' }), kid('k4', 4, { title: '' })];
   const said = [['find:docs', 'You are one of a survey.'], ['critic', ''], ['', 'Count the pages'], ['', 'Explore']];
-  expect(swarmOf('top', all, [], AT, 0).sidetracks.map((s) => [s.task, s.title])).toEqual(said);
+  expect(swarmOf('top', all, [], AT, 'UTC').sidetracks.map((s) => [s.task, s.title])).toEqual(said);
   seedCorpus([...all].reverse());
   const { listSeq } = await sift(['', '', '', 'when', '', '', 1440, 900, 0, '', '', 0, 0, 0, AT] as never, none, none) as Result<'sift'>;
   expect(allRows(listSeq).map((r) => [r.task, r.opening])).toEqual([['', 'Audit the docs'], ...said]);
@@ -139,7 +139,7 @@ const FOLDERS: [folder: string, project: string, remote: string, found: string[]
   ['/', '/', '', []],
   ['', 'unknown', '', []],
 ];
-const keeps = (token: string, c: Conversation) => passes(parseMesh(token), c, 0, 0, null);
+const keeps = (token: string, c: Conversation) => passes(parseMesh(token), c, 0, 'UTC', null);
 
 test.each(FOLDERS)('%s is found as %s, by its own name and by its remote', (folder, project, remote, found) => {
   const c = conv({ workspace: folder, name: project, remote });
@@ -196,7 +196,7 @@ test("a project's conversations are counted alike by its stratum, its line on th
   const count = new Map<string, number>();
   for (const c of all) count.set(c.name, (count.get(c.name) ?? 0) + 1);
   const said = [...count].sort(([a], [b]) => (a < b ? -1 : 1)), sorted = (rows: [string, number][]) => rows.sort(([a], [b]) => (a < b ? -1 : 1));
-  const strata = sieve({ arrange: 'ws' }), assay = assayOf(all, { stack: '', weigh: 'count', epoch: AT, offset: 0, width: 1440 });
+  const strata = sieve({ arrange: 'ws' }), assay = assayOf(all, { stack: '', weigh: 'count', epoch: AT, zone: 'UTC', width: 1440 });
   expect(sorted(strata.bins.map((b) => [b.label, b.total]))).toEqual(said);
   expect(sorted(assay.projects.map((p) => [p.name, Number(p.count)]))).toEqual(said);
   // With nothing after it the prefix offers projects, never a worktree by its own name.
