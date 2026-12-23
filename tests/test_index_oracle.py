@@ -800,24 +800,29 @@ class NukeIndexMachine(RuleBasedStateMachine):
         self.synced = True
         self._inc_state_dropped = False
         self._oracle_checked = True
+        if server:
+            self._push_first(PEOPLE[0], "git@example:org/alpha-b.git", sync_now=True)
 
     @rule(whose=st.sampled_from(PEOPLE), remote=st.sampled_from(REMOTES), sync_now=st.sampled_from([True, True, False]))
     def account_appears(self, whose: str, remote: str | None, sync_now: bool) -> None:
+        if whose not in self.stores:
+            self._push_first(whose, remote, sync_now=sync_now)
+
+    def _push_first(self, whose: str, remote: str | None, *, sync_now: bool) -> None:
         """Somebody's first push: copies of sessions this server holds of its own, under the same device names and
         folders. The first account makes a server of the machine, which is another index; no later one does."""
-        if whose in self.stores:
-            return
         a_server_already = self.accounts_dir.is_dir()
         self.here = self.stores[whose] = _Store(whose, *account_dirs(self.accounts_dir, whose))
-        for sid, parent, turns in (("v_shadow", None, 2), ("v_parent.ac0", "v_parent", 1), ("v_quiet_free", None, 0)):
+        for sid, turns in (("v_shadow", 2), ("v_shadow.ac1", 1), ("v_parent.ac0", 1), ("v_quiet_free", 0)):
+            parent, _, agent = sid.partition(".")
             sess = _VaultSession(
                 sid=sid,
                 harness="claude_code",
                 workspace="/work/alpha",
                 day=3,
                 hour=turns,
-                parent_sid=parent,
-                agent_id="ac0" if parent else None,
+                parent_sid=parent if agent else None,
+                agent_id=agent or None,
                 opens=None if turns else OPENS[0],
             )
             self.here.vault_sessions[sid] = sess
