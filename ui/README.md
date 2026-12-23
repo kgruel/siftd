@@ -385,8 +385,8 @@ the **data module**; it has no page, no clock and no layout.
 
 A server without embeddings still answers the rest: the atlas then says there is no map yet, and
 a meaning goes by its words and says so. The live routes answer only where siftd may read its
-machine's logs: on loopback, under `--no-auth`, or with `serve.live = true`, and with sign-in on
-only to a caller who may read everything; elsewhere there is no `lane`.
+machine's logs: on loopback, under `--no-auth`, or with `serve.live = true`, the only way with sign-in
+on, and then everyone who may read sees all that runs there; elsewhere there is no `lane`.
 
 ## Rules that are easy to break
 
@@ -406,7 +406,8 @@ conversations.
   a resource around the page, breaks this. A later ask that fails says so under the `hopper`'s key
   and changes nothing. An answer that is not columns this page reads is a failure too (`Unread`,
   `lib/columns.ts`): the page says whether siftd or the page is the older, and does not ask
-  again by itself.
+  again by itself. Who may not read (a 403) is told that, with the name they are signed in by, and not
+  that siftd is silent (`refusedHead`, `refusedWhy`, `app.contract`).
 - **Every request goes through `send` (`lib/corpus.ts`)**, on the page's own origin. It puts the
   sign-in's token on and asks once more after a 401. A link carries no token, so whatever siftd
   has to give is asked for as `saved` asks for the export, and the page module hands it to the
@@ -1154,7 +1155,7 @@ puts it back.
 | To | Post |
 |---|---|
 | have a big pan | `/__fixture {"n": 1201}`, then reload; `"run": K` adds a batch of K, `"aside": K` K that are set aside |
-| hold an answer back, refuse it, or answer as an older siftd | `/__fault {"list": …, "search": …}` with `"hold"`, `"fail"`, or (the list) `"rows"`; `{"file": "fail"}` refuses the export; `""` answers |
+| hold an answer back, refuse it, or answer as an older siftd | `/__fault {"list": …, "search": …}` with `"hold"`, `"fail"`, or (the list) `"rows"` or `"barred"`, a 403; `{"file": "fail"}` refuses the export; `""` answers |
 | have a long conversation | `/__long {"on": true}`: 01A is 30 turns |
 | have no embeddings | `/__index {"on": false}` |
 | have sessions run | `/__live {"step": "working"}`; the steps are in `ui/server-live.ts` |
@@ -1234,8 +1235,8 @@ builds another artefact (`target/web-dist`), whose size does not compare.
 **What runs now**
 
 - **The `lane` is on the pan only**, no key goes to it but Tab, and siftd reads only its own
-  machine's logs. With sign-in on, only a caller who may read everything sees it, because a log
-  does not say whose it is.
+  machine's logs. With sign-in on it is shown only where `serve.live` says so, and then to
+  everyone who may read, because a log does not say whose it is.
 - **A call that waits for a permission looks like one that runs**: both turn `QUIET`. Copilot,
   Aider, OpenCode and VS Code do not record the end of a turn, so they only say `ACTIVE`.
 - **A session you left for good waits in the bar** until you open it, because a log does not say
