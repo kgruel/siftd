@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import sys
 from collections.abc import Mapping
 from pathlib import Path
@@ -16,6 +17,7 @@ from harnesslog.decoders import HARNESSES
 from siftd.cli import auth as cli_auth
 from siftd.cli import db as cli_db
 from siftd.config import auth_config as load_auth_config
+from siftd.config import given_device_name
 from siftd.config import serve_config as load_serve_config
 from siftd.peek import (
     AmbiguousSessionError,
@@ -282,6 +284,7 @@ def _run_serve(ns: argparse.Namespace, ctx: CallContext, *, stderr: TextIO) -> i
         import uvicorn
 
         from siftd.serve.app import create_app
+        from siftd.serve.auth import validate_auth_config
         from siftd.serve.refresh import Refresher
         from siftd.surface.live import LiveDesk
     except ImportError as exc:
@@ -300,6 +303,23 @@ def _run_serve(ns: argparse.Namespace, ctx: CallContext, *, stderr: TextIO) -> i
             ),
             stderr=stderr,
         )
+        return 2
+
+    problems = []
+    if auth_cfg:
+        try:
+            validate_auth_config(auth_cfg)
+        except ValueError as exc:
+            problems.append(str(exc))
+        if given_device_name(ns.device, path=ctx.config_path) is None:
+            problems.append(
+                "a server with sign-in needs a name that stays. What is tagged and erased on it is kept under that "
+                f"name, and says who did it only while the server still has it; now it would be the host name, "
+                f"{ctx.device!r}. Write name = {json.dumps(ctx.device)} under [device], or another, and keep it"
+            )
+    if problems:
+        for problem in problems:
+            _err(f"invalid serve configuration: {problem}", stderr=stderr)
         return 2
 
     live = serves_live(cfg, host=host, no_auth=bool(ns.no_auth), sign_in=bool(auth_cfg))

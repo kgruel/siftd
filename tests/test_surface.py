@@ -1200,6 +1200,13 @@ def test_cli_serve_subcommand(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -
     argv = ["serve", "--config", str(serve_cfg), "--index", str(tmp_path / "index.db")]
     assert cli_main(argv, stdout=io.StringIO(), stderr=err) == 2 and not launched
     assert 'read_scopes = ["siftd:all"]' in err.getvalue()
+    # nor until it has a name that a new container keeps; both are said at once
+    named = f'name = "{device_name()}" under [device]'
+    assert named in err.getvalue()
+    serve_cfg.write_text('[serve.auth]\nstatic_token = "x"\nread_scopes = "everyone"\n', encoding="utf-8")
+    err = io.StringIO()
+    assert cli_main(argv, stdout=io.StringIO(), stderr=err) == 2 and not launched and named in err.getvalue()
+    assert cli_main([*argv, "--device", "homelab"], stdout=io.StringIO(), stderr=err) == 0 and launched
 
 
 # How a server is told to stand.
@@ -1236,7 +1243,7 @@ def test_serve_reads_live_logs_only_without_sign_in_or_when_told_to(
     config = tmp_path / "config.toml"
     live = "" if said is None else f"live = {str(said).lower()}\n"
     auth = '[serve.auth]\nstatic_token = "not-a-real-token"\nread_scopes = "everyone"\n' if sign_in else ""
-    config.write_text(f"[serve]\n{live}{auth}", encoding="utf-8")
+    config.write_text(f"[device]\nname = 'hub'\n[serve]\n{live}{auth}", encoding="utf-8")
     err = io.StringIO()
     argv = ["serve", *STANDS[stands], "--config", str(config), "--index", str(tmp_path / "index.db")]
     assert cli_main(argv, stdout=io.StringIO(), stderr=err) == 0, err.getvalue()
