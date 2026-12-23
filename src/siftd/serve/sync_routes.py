@@ -91,7 +91,7 @@ async def sync_lacking_route(request: Request, stores: Stores, name: str) -> dic
     theirs = held_from_json(await _json(request))
 
     def first() -> dict[str, Any]:
-        for parcel in store.parcels(name, theirs, lambda log: log in theirs):
+        for parcel in store.parcels(name, theirs, list(theirs)):
             return parcel_to_json(parcel)
         return {"tails": []}
 

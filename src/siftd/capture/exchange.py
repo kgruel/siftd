@@ -207,15 +207,19 @@ class Store:
             raise ExchangeError(f"not a log of a device: {log!r:.120}")
         return self.vault / "devices" / device / log
 
-    def _logs(self, device: str, part: _Part = lambda log: True) -> dict[str, bytes]:
-        """Every log of ``device``, in the order to send them: a manifest may name a chunk an erasure has replaced."""
+    def _log_names(self, device: str) -> list[str]:
+        """Every log ``device`` may have here, in the order to send them: what an erasure did away with, a manifest
+        names in vain."""
         folder = self.vault / "devices" / device
-        paths = {ERASURES: folder / ERASURES}
-        paths |= {p.relative_to(folder).as_posix(): p for p in sorted(folder.glob("sources/**/*.jsonl"))}
-        paths[ANNOTATIONS] = self._annotation_log(device)
+        manifests = sorted(str(p.relative_to(folder)) for p in folder.glob("sources/**/*.jsonl"))
+        return [ERASURES, *manifests, ANNOTATIONS]
+
+    def _logs(
+        self, device: str, names: Iterable[str] | None = None, part: _Part = lambda log: True
+    ) -> dict[str, bytes]:
         logs = {}
-        for log, path in paths.items():
-            if (goes := part(log)) and path.is_file():
+        for log in names if names is not None else self._log_names(device):
+            if (goes := part(log)) and (path := self._path(device, log)).is_file():
                 data = _whole_lines(path.read_bytes())
                 if callable(goes):
                     data = b"".join(line for line, record in zip(_lines(data), _records(log, data)) if goes(record))
@@ -237,15 +241,22 @@ class Store:
     def held(self, device: str) -> dict[str, Held]:
         return {log: Held.of(data, log) for log, data in self._logs(device).items()}
 
-    def parcels(self, device: str, theirs: Mapping[str, Held], part: _Part = lambda log: True) -> Iterator[Parcel]:
-        """What a store that holds ``theirs`` of ``device`` lacks, of the ``part`` that is for it to have.
+    def parcels(
+        self,
+        device: str,
+        theirs: Mapping[str, Held],
+        names: Iterable[str] | None = None,
+        part: _Part = lambda log: True,
+    ) -> Iterator[Parcel]:
+        """What a store that holds ``theirs`` of ``device`` lacks: of every log or of those in ``names``, and of these
+        the ``part`` that is for it to have.
 
         Of a session's log it has more of, there is nothing to send. Of a log about every session it gets the lines
         after those it holds, or all of them when it holds others. No chunk that a parcel offers is swept from this
         vault before the next parcel is asked for.
         """
         tails = []
-        for log, data in self._logs(device, part).items():
+        for log, data in self._logs(device, names, part).items():
             after = theirs.get(log, _NOTHING)
             if log in _ABOUT_ALL:
                 if Held.of(data, log) != after:
@@ -337,6 +348,7 @@ class Store:
             unread = self._unreadable(device, parcel)
             for tail, path in paths if not unread else ():
                 _append(tail, path)
+            os.sync()  # once: each by itself would wait for the disk as long as all of them
         if unread:
             vault.settle(gc=True)  # nothing names the chunks that just came in
             raise Unexplained(f"{device}: {unread} names text that is nowhere to be had")
@@ -440,8 +452,6 @@ def _append(tail: Tail, path: Path) -> None:
             new = tail.data[len(whole) - tail.after.size :]
         fh.truncate(len(whole))
         fh.write(new)
-        fh.flush()
-        os.fsync(fh.fileno())
 
 
 def _deliver(device: str, parcel: Parcel, of: Side, to: Side) -> Moved:
@@ -505,13 +515,10 @@ def offered(ours: Store, theirs: Side, chosen: Chosen | None = None) -> Iterator
             return chosen is None or (erasure if log == ERASURES else tag)
         return goes(ours.device, log.removeprefix("sources/").removesuffix(".jsonl"))
 
-    def of_another(log: str) -> bool | Callable[[dict], bool]:
-        return log == ERASURES and of_ours(log)
-
     # The erasures of others come first: this machine may have no more of a log than they left of it.
     for device in [d for d in ours.erased_by() if d not in (ours.device, theirs.device)]:
-        yield from ((device, parcel) for parcel in ours.parcels(device, held(device), of_another))
-    yield from ((ours.device, parcel) for parcel in ours.parcels(ours.device, there, of_ours))
+        yield from ((device, parcel) for parcel in ours.parcels(device, held(device), [ERASURES], of_ours))
+    yield from ((ours.device, parcel) for parcel in ours.parcels(ours.device, there, part=of_ours))
 
 
 def pull(ours: Side, theirs: Side) -> Moved:
