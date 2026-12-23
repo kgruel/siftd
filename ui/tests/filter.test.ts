@@ -4,6 +4,7 @@ import {
   describe, harnessFor, inWorkspace, looksLikeFilter, markOf, monthKey, parseFilter, parseSpan, passes, periodKey, quarterKey, spanAt, splitDraft, vendorFor, weekKey, yearKey,
   type Sample,
 } from '../lib/filter';
+import { folderOf } from '../lib/folders';
 
 const HOUR = 3_600_000;
 const at = (iso: string) => Date.parse(iso);
@@ -226,6 +227,13 @@ group('in: the workspace\'s name, or its path at a segment', () => {
     expect(inWorkspace('siftd/', { name: 'siftd-old', workspace: '/home/ada/code/siftd-old' })).toBe(false);
     expect(inWorkspace('siftd/', { name: 'siftd', workspace: '/home/ada/code/siftd/' })).toBe(true);
   });
+
+  test('one path that two people have answers to each one\'s project and remote, and is read once for each', () => {
+    const hers = { name: 'api', workspace: '/workspaces/api', remote: 'git@g.test:ada/api.git' }, his = { ...hers, name: 'fork', remote: 'git@g.test:bob/fork.git' };
+    const first = [folderOf(hers), folderOf(his)];
+    expect([inWorkspace('ada/api', hers), inWorkspace('ada/api', his), inWorkspace('bob/fork', hers), inWorkspace('bob/fork', his)]).toEqual([true, false, false, true]);
+    expect([folderOf(hers) === first[0], folderOf(his) === first[1]]).toEqual([true, true]);
+  });
 });
 
 group('cost, tokens and turns: strict bounds; an unknown cost passes no cost test', () => {
@@ -338,7 +346,7 @@ group('is: and has:', () => {
   });
 });
 
-group('tool:, failed:, shell:, branch:, agent:', () => {
+group('tool:, failed:, shell:, branch:, agent:, who:', () => {
   test.each([
     ['tool:Edit', { kind: 'tool', value: 'edit', negate: false }],
     ['failed:edit', { kind: 'failed', value: 'edit', negate: false }],
@@ -347,6 +355,8 @@ group('tool:, failed:, shell:, branch:, agent:', () => {
     ['shell:*', { kind: 'shell', value: '*', negate: false }],
     ['branch:Main', { kind: 'branch', value: 'main', negate: false }],
     ['agent:Explore', { kind: 'agent', value: 'explore', negate: false }],
+    ['who:Ada', { kind: 'who', value: 'ada', negate: false }],
+    ['who:=Ada', { kind: 'who', value: 'Ada', negate: false, exact: true }],
     ['-tool:edit', { kind: 'tool', value: 'edit', negate: true }],
   ])('%s parses', (token, spec) => expect(parseFilter(token)).toEqual(spec as never));
 
@@ -391,8 +401,21 @@ group('tool:, failed:, shell:, branch:, agent:', () => {
     expect(passesAt('agent:explore', sample({ agent: 'Explore' }))).toBe(false);
   });
 
+  test('a person, by part of the name the sign-in gives; where nobody is recorded nobody answers', () => {
+    const c = sample({ owner: 'Ada@example.org' });
+    expect(passesAt('who:ada', c)).toBe(true);
+    expect(passesAt('who:example.org', c)).toBe(true);
+    expect(passesAt('who:bob', c)).toBe(false);
+    expect(passesAt('-who:bob', c)).toBe(true);
+    expect(passesAt('who:=Ada@example.org', c)).toBe(true);
+    expect(passesAt('who:=Ada', c)).toBe(false);
+    expect([passesAt('who:ada', sample()), passesAt('who:ada', sample({ owner: '' })), passesAt('-who:ada', sample())]).toEqual([false, false, true]);
+    // Other words for it are not ours, and the plate says they were read as words.
+    for (const t of ['owner:ada', 'user:ada', 'person:ada']) expect(parseFilter(t)).toMatchObject({ kind: 'text', odd: true });
+  });
+
   test('without a value they are still being typed: words, odd', () => {
-    for (const t of ['tool:', 'failed:', 'shell:', 'branch:', 'agent:']) expect(parseFilter(t)).toMatchObject({ kind: 'text', odd: true });
+    for (const t of ['tool:', 'failed:', 'shell:', 'branch:', 'agent:', 'who:']) expect(parseFilter(t)).toMatchObject({ kind: 'text', odd: true });
   });
 });
 
@@ -540,7 +563,7 @@ group('what is typed together', () => {
     return Array.from({ length: n }, () => Array.from({ length: 1 + pick(6) }, () => PIECES[pick(PIECES.length)]!).join(' '));
   };
   /** A token as a person would write it: a filter's value in quotes when it has a space. */
-  const typed = (token: string) => token.replace(/^(-?(?:ws|via|by|model|tag|tool|failed|shell|branch|agent|file|wrote):)(.* .*)$/, '$1"$2"');
+  const typed = (token: string) => token.replace(/^(-?(?:ws|via|by|model|tag|tool|failed|shell|branch|agent|who|file|wrote):)(.* .*)$/, '$1"$2"');
 
   test('what a draft says, written out again, says the same', () => {
     let several = 0;

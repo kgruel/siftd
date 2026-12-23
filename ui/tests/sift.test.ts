@@ -188,7 +188,7 @@ group('sifted', () => {
 });
 
 const SHAPES = {
-  Sieve: ['ready', 'waits', 'total', 'kept', 'drawn', 'geo', 'filters', 'fieldSeq', 'via', 'by', 'arrange', 'bins', 'decades', 'level', 'order', 'sought', 'listSeq', 'rows', 'gutter', 'step', 'page', 'openRow', 'openTop', 'panRow', 'panTop', 'laneSeq', 'laneLines', 'aside', 'asideAll', 'asideKinds', 'subagents', 'tallyTokens', 'tallyCost', 'tallyWorkspaces', 'span', 'hints', 'worded', 'without', 'trayOf', 'trayKind', 'trayValue', 'trayHeld', 'tray', 'trayMore', 'trayNote', 'openAt', 'openHeld', 'openAside', 'prevId', 'nextId', 'viaShown', 'viaMore', 'byShown', 'byMore', 'shareBar'],
+  Sieve: ['ready', 'waits', 'total', 'kept', 'drawn', 'geo', 'filters', 'fieldSeq', 'via', 'by', 'arrange', 'bins', 'decades', 'level', 'order', 'sought', 'listSeq', 'rows', 'gutter', 'step', 'page', 'openRow', 'openTop', 'panRow', 'panTop', 'laneSeq', 'laneLines', 'aside', 'asideAll', 'asideKinds', 'people', 'subagents', 'tallyTokens', 'tallyCost', 'tallyWorkspaces', 'span', 'hints', 'worded', 'without', 'trayOf', 'trayKind', 'trayValue', 'trayHeld', 'tray', 'trayMore', 'trayNote', 'openAt', 'openHeld', 'openAside', 'prevId', 'nextId', 'viaShown', 'viaMore', 'byShown', 'byMore', 'shareBar'],
   Geo: ['wide', 'width', 'height', 'hopper', 'unit', 'screen', 'panX', 'panW', 'pad', 'head', 'assayY', 'assayH', 'fieldY', 'fieldH', 'axisH', 'listY', 'railW', 'spineX', 'stripH', 'stageH', 'slotW', 'ribbonH'],
   Filter: ['key', 'n', 'kind', 'value', 'plate', 'mark', 'asks', 'held', 'pass', 'grade', 'slot', 'drafted', 'state', 'x', 'readout', 'readLabs', 'readY', 'heldSaid', 'liftNote'],
   Decade: ['token', 'y', 'label'],
@@ -678,6 +678,7 @@ group('nameplates and reasons for the new filters', () => {
     expect(plateOf(parseFilter('-has:error'))).toEqual({ kind: 'not has', value: 'error' });
     expect(plateOf(parseFilter('tool:edit'))).toEqual({ kind: 'used tool', value: 'edit' });
     expect(plateOf(parseFilter('shell:git'))).toEqual({ kind: 'shell', value: 'vcs' });
+    expect(plateOf(parseFilter('who:ada'))).toEqual({ kind: 'who', value: 'ada' });
     expect(plateOf(parseFilter('on:2026-11-10..2026-11-17'))).toEqual({ kind: 'during', value: '10 Nov – 17 Nov 2026' });
     expect(plateOf(parseFilter('at:21-02'))).toEqual({ kind: 'at', value: '21:00 – 02:59' });
   });
@@ -720,6 +721,8 @@ group('nameplates and reasons for the new filters', () => {
     expect(why('shell:vcs')).toBe('shell:vcs ×2');
     expect(why('branch:feat')).toBe('feat/sieve');
     expect(why('agent:expl')).toBe('Explore');
+    expect(whyHeld(parseFilter('who:bob'), one({ owner: 'ada' }), 'UTC')).toBe('ada');
+    expect(why('who:bob')).toBe('nobody recorded');
     expect(why('at:22')).toBe('22:10');
     expect(why('at:22', 'Africa/Maputo')).toBe('00:10');
     expect(why('dow:fri')).toBe('Friday');
@@ -739,6 +742,8 @@ group('suggestions for the new filters', () => {
     { id: 'e' },
   ].map((c) => toConversation({ model: 'claude', started_at: '2026-11-20T10:00:00Z', ...c }));
   const parents = new Set(['a']);
+  /** The same, where a and c are Ada's and b is Bob's; nobody is recorded for the others. */
+  const ours = list.map((c) => ({ ...c, owner: ({ a: 'ada', b: 'bob', c: 'ada' } as Record<string, string>)[c.id] ?? '' }));
   const counts = (draft: string) => Object.fromEntries(hintsFor(draft, list, parents).map((h) => [h.token, h.count]));
 
   test('a prefix lists the values it takes, with what each would keep', () => {
@@ -749,6 +754,10 @@ group('suggestions for the new filters', () => {
     expect(counts('shell:')).toEqual({ 'shell:=vcs': 1 });
     expect(counts('branch:')).toEqual({ 'branch:=main': 1, 'branch:=feat/sieve': 1 });
     expect(counts('agent:')).toEqual({ 'agent:=Explore': 1, 'agent:=general-purpose': 1 });
+    expect(Object.fromEntries(hintsFor('who:', ours, parents).map((h) => [h.token, h.count]))).toEqual({ 'who:=ada': 2, 'who:=bob': 1 });
+    expect(hintsFor('bob', ours, parents).map((h) => [h.token, h.kind, h.value])).toEqual([['who:=bob', 'who', 'bob']]);
+    // On a machine of one's own nobody is recorded, and there is nobody to offer; nor is the one whose all of it is.
+    expect([counts('who:'), hintsFor('who:', list.map((c) => ({ ...c, owner: 'ada' })), parents)]).toEqual([{}, []]);
     expect(counts('dow:')).toEqual({});
   });
 

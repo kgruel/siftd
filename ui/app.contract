@@ -1679,7 +1679,7 @@ component App
       button press=probeField appearance="none" position="absolute" left=0 top=0 width=2 height=2 opacity=0 tabindex=-1 aria-hidden=true testId="field-probe"
 
       if help
-        Legend(shut=shutHelp, wide=wide, w=viewport.width, still=still, kinds=sieve.asideKinds)
+        Legend(shut=shutHelp, wide=wide, w=viewport.width, still=still, kinds=sieve.asideKinds, people=sieve.people)
 
       if lost
         main display="flex" flex-direction="column" align-items="flex-start" gap=14 padding=48 flex=1 testId="notfound"
@@ -2450,6 +2450,7 @@ component Legend
     w: number
     still: bool
     kinds: string
+    people: number
   view
     column position="absolute" top=(wide ? 58 : 100) right=(wide ? 28 : 8) left=(wide ? "auto" : 8) width=(wide ? min(1300, w - 56) : "auto") max-height=(wide ? "calc(100% - 70px)" : "calc(100% - 112px)") overflow-y="auto" z-index=6 box-sizing="border-box" background-color="raised" border="1.5px solid var(--line.strong)" border-radius=3 class=Slab padding="12px 18px 18px" gap=14 role="region" aria-label="What you can write, and the keys" testId="legend"
       row align-items="flex-start" gap=24
@@ -2465,6 +2466,9 @@ component Legend
               Wrote(wide=wide, write="~migration plan", keeps="near that meaning. Write it last, then press Return")
             HelpGroup(name="Where it ran")
               Wrote(wide=wide, write="in:siftd", keeps="in that project, or one with that in its name")
+              if people > 1
+                column testId="legend-who"
+                  Wrote(wide=wide, write="who:ada", keeps="by that person, or one with that in their name")
               Wrote(wide=wide, write="via:codex", keeps="in that harness, the program")
               Wrote(wide=wide, write="by:anthropic  model:fable", keeps="with that lab's model; with that model")
               Wrote(wide=wide, write="branch:main", keeps="on that git branch")

@@ -184,7 +184,7 @@ export const dowOf = (ms: number, zone: string) => weekday(toLocal(zone, ms));
 
 
 /** The kinds that ask for something by its name. */
-export type Naming = 'ws' | 'via' | 'by' | 'model' | 'tag' | 'tool' | 'failed' | 'shell' | 'branch' | 'agent';
+export type Naming = 'ws' | 'via' | 'by' | 'model' | 'tag' | 'tool' | 'failed' | 'shell' | 'branch' | 'agent' | 'who';
 
 export type FilterSpec = { negate: boolean } & (
   | { kind: 'text'; value: string; odd: boolean }
@@ -204,13 +204,14 @@ export type FilterSpec = { negate: boolean } & (
 );
 
 
-const OURS = new Set(['ws', 'workspace', 'in', 'via', 'harness', 'by', 'model', 'tag', 'on', 'when', 'since', 'last', 'cost', 'tokens', 'turns', 'is', 'has', 'tool', 'failed', 'shell', 'branch', 'agent', 'at', 'dow', 'atlas', 'file', 'wrote']);
+const OURS = new Set(['ws', 'workspace', 'in', 'who', 'via', 'harness', 'by', 'model', 'tag', 'on', 'when', 'since', 'last', 'cost', 'tokens', 'turns', 'is', 'has', 'tool', 'failed', 'shell', 'branch', 'agent', 'at', 'dow', 'atlas', 'file', 'wrote']);
 /** Words a person may reach for meaning one of ours. */
 export const LOOKALIKE: ReadonlySet<string> = new Set([
   'project', 'proj', 'repo', 'repository', 'dir', 'directory', 'folder', 'path', 'cwd', 'workspaces',
   'service', 'tool', 'app', 'client', 'cli', 'agent', 'harnesses', 'source', 'adapter', 'platform',
   'lab', 'labs', 'vendor', 'provider', 'maker', 'company', 'org', 'models', 'llm',
   'label', 'labels', 'tags', 'tagged',
+  'owner', 'person', 'people', 'user', 'author',
   'date', 'day', 'days', 'week', 'month', 'year', 'time', 'during', 'before', 'after', 'until', 'from', 'ago', 'started', 'age',
   'price', 'spend', 'spent', 'dollars', 'usd', 'token', 'size', 'turn', 'prompts', 'messages', 'length',
   'text', 'word', 'words', 'mentions', 'query', 'search', 'has', 'is',
@@ -237,7 +238,7 @@ export function looksLikeFilter(text: string): boolean {
 /** What each of their prefixes asks for. */
 export const NAMING: Readonly<Record<string, Naming>> = {
   ws: 'ws', in: 'ws', workspace: 'ws', via: 'via', harness: 'via', by: 'by', model: 'model', tag: 'tag', '#': 'tag',
-  tool: 'tool', failed: 'failed', shell: 'shell', branch: 'branch', agent: 'agent',
+  tool: 'tool', failed: 'failed', shell: 'shell', branch: 'branch', agent: 'agent', who: 'who',
 };
 const EXACT = new RegExp(`^(#|(?:${Object.keys(NAMING).filter((p) => p !== '#').join('|')}):)=(.*)$`, 'i');
 
@@ -278,8 +279,8 @@ export function parseFilter(token: string): FilterSpec {
     const v = m[1]!.trim().toLowerCase();
     if (v === 'error' || v === 'errors') return { negate, kind: 'has', value: 'error' };
     if (v === 'agents' || v === 'agent' || v === 'subagents') return { negate, kind: 'has', value: 'agents' };
-  } else if ((m = t.match(/^(tool|failed|branch|agent):\s*(\S.*)$/i))) {
-    return { negate, kind: m[1]!.toLowerCase() as 'tool' | 'failed' | 'branch' | 'agent', value: m[2]!.trim().toLowerCase() };
+  } else if ((m = t.match(/^(tool|failed|branch|agent|who):\s*(\S.*)$/i))) {
+    return { negate, kind: m[1]!.toLowerCase() as 'tool' | 'failed' | 'branch' | 'agent' | 'who', value: m[2]!.trim().toLowerCase() };
   } else if ((m = t.match(/^(file|wrote):(.*)$/i))) {
     const kind = m[1]!.toLowerCase() as 'file' | 'wrote', value = m[2]!.trim().toLowerCase().replace(/^[./]+$/, '');
     // `*` stands in the last segment alone (siftd refuses it elsewhere), so this one names nothing it could look for.
@@ -323,7 +324,7 @@ export function parseFilter(token: string): FilterSpec {
 }
 
 /** Kinds that take whatever is written as their value: one word of it in a draft, or more in quotes. The other filters have a form of their own. */
-const OPEN: ReadonlySet<FilterSpec['kind']> = new Set(['ws', 'via', 'by', 'model', 'tag', 'tool', 'failed', 'shell', 'branch', 'agent', 'file', 'wrote']);
+const OPEN: ReadonlySet<FilterSpec['kind']> = new Set(['ws', 'via', 'by', 'model', 'tag', 'tool', 'failed', 'shell', 'branch', 'agent', 'who', 'file', 'wrote']);
 /** A piece of a draft: what stands between two spaces, or in quotes. `said` has the quotes round a filter's value off. */
 interface Piece { from: number; to: number; said: string }
 const PIECE = /-?(?:(?:[a-z]+:|#)=?)?"[^"]*"?|\S+/gi;
@@ -396,7 +397,7 @@ export function splitDraft(draft: string): string[] {
 const NOUN: Record<FilterSpec['kind'], string> = {
   text: 'mentions', ws: 'in', via: 'via', by: 'by', model: 'model', tag: 'tag',
   when: 'within', on: 'during', cost: 'cost', tokens: 'tokens', turns: 'turns',
-  is: 'is', has: 'has', tool: 'used tool', failed: 'failed', shell: 'shell', branch: 'branch', agent: 'agent',
+  is: 'is', has: 'has', tool: 'used tool', failed: 'failed', shell: 'shell', branch: 'branch', agent: 'agent', who: 'who',
   at: 'at', dow: 'on', near: 'near', atlas: 'in', file: 'touched', wrote: 'wrote',
 };
 
@@ -404,7 +405,7 @@ const NOUN: Record<FilterSpec['kind'], string> = {
 export const valueSaid = (kind: FilterSpec['kind'], value: string): string => (kind === 'is' && value === 'aside' ? 'set aside' : value);
 
 const NAMED: Record<Naming, string> = {
-  ws: 'project', via: 'harness', by: 'lab', model: 'model', tag: 'tag', tool: 'tool', failed: 'tool that failed', shell: 'kind of command', branch: 'branch', agent: 'type of agent',
+  ws: 'project', via: 'harness', by: 'lab', model: 'model', tag: 'tag', tool: 'tool', failed: 'tool that failed', shell: 'kind of command', branch: 'branch', agent: 'type of agent', who: 'person',
 };
 /** What a filter by a name asks for, in words: its plate says `name`, and this whether others like it answer too. The token itself for any other. */
 export function asksFor(spec: FilterSpec, name: string, token: string): string {
@@ -452,6 +453,7 @@ export interface Sample {
   name: string;
   workspace: string;
   remote?: string;
+  owner?: string;
   model: string;
   vendor: string;
   harness: string;
@@ -544,6 +546,7 @@ export function passes(spec: FilterSpec, c: Sample, now: number, zone: string, f
     case 'shell': ok = anyKey(c.toolTags, (k) => k.startsWith('shell:') && (anyOf(spec) || k.slice(6) === spec.value)); break;
     case 'branch': ok = answers(spec, c.branch ?? ''); break;
     case 'agent': ok = c.kin === 'subagent' && answers(spec, c.agent ?? ''); break;
+    case 'who': ok = answers(spec, c.owner ?? ''); break;
     case 'at': ok = c.at !== 0 && inHours(c.at, zone, spec.from, spec.to); break;
     case 'dow': ok = c.at !== 0 && spec.days.includes(dowOf(c.at, zone)); break;
     case 'near': case 'file': case 'wrote': ok = found!.has(c.id); break;

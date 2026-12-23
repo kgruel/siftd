@@ -65,6 +65,9 @@ const TURNS: Record<string, number> = { '01A': 3, '01C': 2 };
 
 /** 01D begun as Claude Code begins one after `/clear` (`/__quiet`): two turns nobody said anything in, then a prompt that was pasted, with a line typed after it. */
 let quiet = false;
+/** Whose each is, by its id's last letter, once the archive is two people's (`/__fixture`, `people`); 01E is nobody's. */
+let people = false;
+const ownerOf = (c: Fixture) => (!people || c.id.endsWith('E') ? {} : { owner: c.id.endsWith('C') || c.id.endsWith('D') ? 'bob' : 'ada' });
 const silent = (turn: Partial<Turn>): Turn => ({ prompt: null, thinking: '', calls: [], text: '', ...turn });
 function turnsOf(c: Fixture): Turn[] {
   if (!quiet || c.id !== '01D') return spokenOf(c);
@@ -190,7 +193,7 @@ const titleOf = (c: Fixture) => c.title ?? (c.opening || c.agent_description || 
 const summary = (c: Fixture, visible: string[]) => {
   const tools = visible.includes('timing') ? toolFacts(c) : null;
   return {
-    id: c.id, workspace: c.workspace, project: projectOf(c.workspace), model: c.model, started_at: c.started_at, prompts: c.prompts, responses: 1,
+    id: c.id, workspace: c.workspace, project: projectOf(c.workspace), ...ownerOf(c), model: c.model, started_at: c.started_at, prompts: c.prompts, responses: 1,
     tokens: c.tokens, cost: c.cost, tags: c.tags,
     ...(visible.includes('opening') ? { ...(c.opening ? { opening: c.opening } : { preamble: true }), title: titleOf(c) } : {}),
     ...(visible.includes('harness') ? { harness: c.harness } : {}),
@@ -310,7 +313,8 @@ Bun.serve({ hostname: '127.0.0.1', port: PORT, idleTimeout: 255, routes: {
     const n = Number(body?.n);
     if (!Number.isInteger(n) || n < 0 || n > 5000) return send({ error: 'n must be a whole number from 0 to 5000' }, 400);
     EXTRA = [...extras(n), ...batch(Number(body?.run ?? 0)), ...noise(Number(body?.aside ?? 0))];
-    return send({ extra: EXTRA.length });
+    people = body?.people === true;
+    return send({ extra: EXTRA.length, people });
   },
   '/__long': async (req) => {
     if (req.method !== 'POST') return send({ error: 'method not allowed' }, 405);

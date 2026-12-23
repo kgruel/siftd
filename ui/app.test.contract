@@ -1812,6 +1812,36 @@ test "on a narrow window the keys reach the last row too"
   expect tree has "row-X03121"
   expect tree missing "row-X00000"
 
+test "on a server that several people push to, who: keeps one person's, and the help says so"
+  clock data
+  tap "help"
+  expect tree has "legend"
+  expect tree missing "legend-who"
+  tap "legend-shut"
+  request POST "/__fixture" {"n": 0, "people": true}
+  reload
+  clock data
+  clock settle
+  tap "help"
+  expect tree has "legend-who"
+  tap "legend-shut"
+  type "field" "who:"
+  clock +200
+  clock data
+  expect tree has "hint-who:=ada"
+  expect tree has "hint-who:=bob"
+  type "field" "who:bo"
+  type "field" key "Enter"
+  clock data
+  expect text "kept" == "2"
+  expect tree has "row-01C"
+  expect tree has "row-01D"
+  expect tree missing "row-01A"
+  tap "filter-1-look"
+  clock data
+  expect text "tray-held" == "3 conversations"
+  request POST "/__fixture" {"n": 0}
+
 test "conversations a machine launched alike are one row, which opens in place as a swarm does"
   size 1440x900
   clock data
