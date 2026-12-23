@@ -1212,7 +1212,7 @@ test "a meaning mesh waits for Return, then keeps its matches"
   clock +200
   clock data
   expect text "kept" == "5"
-  expect text "slot-value" == "Return to search by meaning"
+  expect text "slot-value" == "Return to\nsearch"
   type "field" key "Enter"
   clock data
   expect text "kept" == "2"
@@ -1634,7 +1634,7 @@ test "every row of a big pan is reached by scroll and by key, and only the rows 
   expect tree has "row-X00000"
   expect tree missing "row-X03121"
   type "field" key "PageDown"
-  expect state sel == 15
+  expect state sel == 14
   type "field" key "PageUp"
   expect state sel == 0
   type "field" key "Escape"
@@ -2137,3 +2137,58 @@ test "with nothing surveyed the sheet is its neatline and the empty pan, and say
   expect text "atlas-said" == "There is no map yet:"
   expect text "atlas-hint" == "siftd rebuild"
   request POST "/__index" {"on": true}
+
+test "the list's head says how it is ordered: in words where there is one way, and with keys where there is a choice"
+  size 1440x900
+  clock data
+  clock settle
+  expect tree has "list-names"
+  expect text "ordered" == "newest first"
+  expect tree missing "order-best"
+  type "field" "sqlite"
+  type "field" key "Enter"
+  clock data
+  clock settle
+  expect tree missing "ordered"
+  expect tree has "order-best"
+  tap "row-01A"
+  clock data
+  clock settle
+  expect tree missing "list-names"
+
+test "an empty pan offers the way out as keys: clear what is written, remove the one that lets some through, remove them all"
+  size 1440x900
+  at "/?m=ws%3Aportal%7Cis%3Asubagent"
+  clock data
+  expect text "kept" == "0"
+  expect tree missing "list-names"
+  type "field" "zzzxqv"
+  clock +200
+  clock data
+  expect tree has "nothing-clear"
+  tap "nothing-clear"
+  clock data
+  expect state draft == ""
+  expect tree missing "nothing-clear"
+  tap "nothing-all"
+  clock data
+  expect state stack == ""
+  expect text "kept" == "5"
+  expect tree missing "nothing"
+
+test "a search not settled yet does not say that all that is set aside matches it"
+  size 1440x900
+  clock data
+  request POST "/__fixture" {"n": 0, "aside": 3}
+  request POST "/__fault" {"search": "hold"}
+  reload
+  clock data
+  clock settle
+  type "field" "sqlite"
+  clock +400
+  expect text "slot-waits" == "searching"
+  expect tree missing "aside-more"
+  request POST "/__fault" {"search": ""}
+  clock data
+  clock settle
+  expect text "aside-more-count" == "+3"

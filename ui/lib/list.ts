@@ -15,6 +15,7 @@ import type { Result, Sources } from '../app.contract.d.ts';
 import { calledOf, sentAs, STEM } from './columns';
 import { SET_ASIDE, type Conversation, type Sifted } from './corpus';
 import { compact, dollars, group, plural, shortWhen } from './format';
+import { isOwnTag, tagSaid } from './mesh';
 import { PAGE, type Quote } from './search';
 import { ROW, harnessKey, harnessName, narrowRow } from './table';
 
@@ -139,6 +140,9 @@ export function foldChoices(written: string): Map<string, boolean> {
 
 // ---- A row -----------------------------------------------------------------------------------
 
+/** Siftd's own tags on a conversation, in words. */
+export const ownSaid = (tags: readonly string[]): string => tags.filter(isOwnTag).map(tagSaid).join(', ');
+
 /** A conversation as a row. `why` is a tray's reason its mesh holds this one, or a `~` mesh's score in the list. `over` makes it a thread's row. */
 export function toRow(c: Conversation, epoch: number, offset: number, why = '', over: Partial<Row> = {}): Row {
   return {
@@ -156,7 +160,8 @@ export function toRow(c: Conversation, epoch: number, offset: number, why = '', 
     turns: plural(c.turns, 'turn'),
     tokens: compact(c.tokens),
     cost: c.cost === null ? '' : dollars(c.cost),
-    tags: [...c.tags],
+    tags: c.tags.filter((tag) => !isOwnTag(tag)),
+    own: ownSaid(c.tags),
     why,
     fold: '',
     swarm: 0,
@@ -179,12 +184,12 @@ export function toRow(c: Conversation, epoch: number, offset: number, why = '', 
 
 /** A thread's own row: its figures are the whole thread's while it is folded. */
 function headRow(t: Thread, open: boolean, list: Listing): Row {
-  const { epoch, offset, scoreOf } = list;
+  const { epoch, offset, scoreOf, unscored } = list;
   if (t.kids.length === 0) return toRow(t.head, epoch, offset, scoreOf(t.head));
   const swarm = t.run ? t.kids.length + 1 : t.kids.length, of = t.of;
   const some = of === swarm ? '' : `${group(swarm)} of `;
   const count = t.run ? `${some === '' ? 'A' : `${some}a`} batch of ${plural(of, 'conversation')}` : `${some}${plural(of, 'sub-agent')}`;
-  const head = toRow(t.head, epoch, offset, t.ghost ? '' : scoreOf(t.head), {
+  const head = toRow(t.head, epoch, offset, t.ghost ? unscored : scoreOf(t.head), {
     fold: t.ghost ? '' : open ? 'open' : 'closed',
     swarm,
     swarmOf: of,
@@ -253,8 +258,9 @@ export interface Laying {
   /** The window's width, and the height of the box the list scrolls in. */
   width: number;
   port: number;
-  /** What a `~` mesh says of a conversation. */
+  /** What a `~` mesh says of a conversation, and what stands there for one it says nothing of; '' both when none stands. */
   scoreOf: (c: Conversation) => string;
+  unscored: string;
 }
 
 interface Listing extends Laying {

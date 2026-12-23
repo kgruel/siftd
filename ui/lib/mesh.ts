@@ -433,6 +433,11 @@ export const ASIDE_TAGS: readonly string[] = Object.keys(ASIDE_KINDS);
 /** The kinds in a sentence. */
 export const ASIDE_SAID = Object.values(ASIDE_KINDS).map((kind) => kind.many).join(', ').replace(/, ([^,]*)$/, ', and $1');
 export const ASIDE = parseMesh('-is:aside');
+/** Siftd's own other tags, in words. One line here is all that another takes. */
+const OWN_TAGS: Readonly<Record<string, string>> = { 'siftd:derivative': 'searched siftd' };
+export const isOwnTag = (tag: string): boolean => tag.startsWith('siftd:');
+/** What a tag is called where a page names it: siftd's own in words, a person's as it is. A filter keeps the tag itself. */
+export const tagSaid = (tag: string): string => ASIDE_KINDS[tag]?.one ?? OWN_TAGS[tag] ?? (isOwnTag(tag) ? tag.slice('siftd:'.length) : tag);
 /** Whether one is tagged so. One that is running never counts as set aside, so ask `passes(ASIDE, …)` for that. */
 export const taggedAside = (c: { tags: readonly string[] }): boolean => c.tags.some((t) => ASIDE_TAGS.includes(t));
 /** Whether a filter asks for some of them, and so for none to be set aside: `is:aside` itself, or a tag that one of theirs answers to. */

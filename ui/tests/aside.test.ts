@@ -3,9 +3,9 @@
 import { readFileSync } from 'node:fs';
 import { afterEach, beforeEach, describe as group, expect, test } from 'bun:test';
 import { configure, seedCorpus, SET_ASIDE, sifted, toConversation, type Conversation } from '../lib/corpus';
-import { allRows } from '../lib/list';
+import { allRows, toRow } from '../lib/list';
 import { makeLive } from '../lib/live';
-import { ASIDE_SAID, ASIDE_TAGS, parseMesh, taggedAside } from '../lib/mesh';
+import { ASIDE_SAID, ASIDE_TAGS, tagSaid, parseMesh, taggedAside } from '../lib/mesh';
 import { hintsFor } from '../lib/sift';
 import { targetsFor } from '../lib/field/store';
 import { conv } from './fixtures';
@@ -111,7 +111,17 @@ test('they are the kinds of noise siftd tags, every one, and each is named to wh
   const rules = readFileSync(new URL('../../src/siftd/index/_rules.py', import.meta.url), 'utf8');
   const written = new Set([...rules.matchAll(/"(siftd:[a-z-]+)"/g)].map(([, tag]) => tag!));
   expect([...ASIDE_TAGS, 'siftd:derivative'].sort()).toEqual([...written].sort());
+  // Each is said in words of its own, not by its code name cut short, which is what one without words falls back to.
+  for (const tag of written) expect([tag, tagSaid(tag).includes('siftd:'), tagSaid(tag) === tag.slice(6)]).toEqual([tag, false, false]);
   expect(ASIDE_SAID.split(/, (?:and )?/)).toHaveLength(ASIDE_TAGS.length);
   const row = (tags: string[]) => toConversation({ id: 'x', workspace: '/w/a', model: 'm', harness: 'h', started_at: '2026-11-20T10:00:00Z', prompts: 1, tokens: 1, cost: null, tags });
   expect(ASIDE_TAGS.map((tag) => taggedAside(row(['review', tag])))).toEqual(ASIDE_TAGS.map(() => true));
+});
+
+test('a row says siftd\'s own tags in words and a person\'s as they are', () => {
+  const row = (tags: string[]) => toRow(toConversation({ id: 'x', workspace: '/w/a', model: 'm', harness: 'h', started_at: '2026-11-20T10:00:00Z', prompts: 1, tokens: 1, cost: null, tags }), NOW, 0);
+  const said = ({ tags, own }: ReturnType<typeof row>) => [tags, own];
+  expect(said(row(['review', 'siftd:derivative', 'keep']))).toEqual([['review', 'keep'], 'searched siftd']);
+  expect(said(row([GUESS, 'siftd:derivative']))).toEqual([[], 'guess at your next prompt, searched siftd']);
+  expect(said(row([]))).toEqual([[], '']);
 });
