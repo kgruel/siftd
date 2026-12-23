@@ -313,6 +313,7 @@ def _run_serve(ns: argparse.Namespace, ctx: CallContext, *, stderr: TextIO) -> i
 
         from siftd.serve.app import create_app
         from siftd.serve.auth import validate_auth_config
+        from siftd.serve.origin import configured_hosts
         from siftd.serve.refresh import Refresher
         from siftd.surface.live import LiveDesk
     except ImportError as exc:
@@ -345,9 +346,11 @@ def _run_serve(ns: argparse.Namespace, ctx: CallContext, *, stderr: TextIO) -> i
                 f"name, and says who did it only while the server still has it; now it would be the host name, "
                 f"{ctx.device!r}. Write name = {json.dumps(ctx.device)} under [device], or another, and keep it"
             )
-    hosts = cfg.get("hosts") or []
-    if not isinstance(hosts, list):
-        problems.append('hosts is the names this server is reached by: a list, as in hosts = ["siftd.lan"]')
+    hosts: tuple[str, ...] = ()
+    try:
+        hosts = configured_hosts(cfg.get("hosts"))
+    except ValueError as exc:
+        problems.append(str(exc))
     if problems:
         for problem in problems:
             _err(f"invalid serve configuration: {problem}", stderr=stderr)
@@ -380,7 +383,7 @@ def _run_serve(ns: argparse.Namespace, ctx: CallContext, *, stderr: TextIO) -> i
             config_path=ctx.config_path,
             live=LiveDesk() if live else None,
             refresher=Refresher(_index_update(ctx), at_start=True),
-            names=(host, socket.gethostname(), *map(str, hosts)),
+            names=(host, socket.gethostname(), *hosts),
         )
     except ValueError as exc:
         _err(f"invalid serve configuration: {exc}", stderr=stderr)

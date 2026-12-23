@@ -68,7 +68,7 @@ from siftd.index.columns import encode_columns  # noqa: E402
 from siftd.paths import account_dirs  # noqa: E402
 from siftd.peek.board import LiveBoard  # noqa: E402
 from siftd.serve.app import create_app  # noqa: E402
-from siftd.serve.origin import refusal  # noqa: E402
+from siftd.serve.origin import configured_hosts, refusal  # noqa: E402
 from siftd.serve.refresh import Refresher  # noqa: E402
 from siftd.surface.erase import CannotErase, erase_conversation  # noqa: E402
 from siftd.surface.live import LiveDesk  # noqa: E402
@@ -1186,7 +1186,15 @@ def test_logs_a_machine_has_more_of_are_asked_about_once(tmp_path: Path, monkeyp
 
 
 _OURS = ["localhost", "LocalHost.", "siftd.localhost", "127.0.0.1", "192.168.1.5", "[::1]", "[fe80::1]", "siftd.lan"]
-_THEIRS = ["evil.example", "localhost.evil.example", "127.0.0.1.evil.example", "siftd.lan.evil.example", "lan", "1"]
+_THEIRS = [
+    "evil.example",
+    "evillocalhost",
+    "localhost.evil.example",
+    "127.0.0.1.evil.example",
+    "siftd.lan.evil.example",
+    "lan",
+    "1",
+]
 _THEIRS += ["", "[::1", "::1", "me@localhost", "evil.example/localhost", "localhost evil.example", "127.0.0.1:80:80"]
 
 
@@ -1212,6 +1220,20 @@ def test_a_page_of_another_site_neither_reads_nor_changes_anything(
     comes_in = refusal(method, headers, {"SIFTD.lan"}) is None
     assert comes_in is (at in _OURS and (page is None or own or method in ("GET", "HEAD")))
     assert at in _THEIRS or refusal(method, headers, None) == refusal(method, headers, {"siftd.lan"})
+
+
+@given(name=st.from_regex(r"[A-Za-z0-9_.-]{0,40}[A-Za-z0-9_-]", fullmatch=True), port=st.sampled_from(["", ":8484"]))
+def test_the_name_a_refusal_says_to_write_is_one_the_config_takes_and_is_enough(name: str, port: str) -> None:
+    asked = {"host": f"{name}{port}"}
+    if why := refusal("GET", asked, ()):
+        assert (said := re.search(r'hosts = \["(.+?)"\]', why)) is not None
+        assert refusal("GET", asked, configured_hosts([said[1]])) is None
+
+
+@pytest.mark.parametrize("hosts", ["siftd.lan", True, [1], [""], ["http://siftd.lan"], ["siftd.lan:8484"], ["*.lan"]])
+def test_hosts_that_no_request_could_match_are_refused(hosts: object) -> None:
+    with pytest.raises(ValueError, match="hosts must be a list of the names"):
+        configured_hosts(hosts)
 
 
 def test_a_page_of_another_site_changes_nothing_on_a_server_without_sign_in(tmp_path: Path) -> None:
