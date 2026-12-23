@@ -10,7 +10,7 @@ import shutil
 import tempfile
 import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal, cast
@@ -61,6 +61,7 @@ from siftd.capture.wire import (
 )
 from siftd.paths import account_dirs
 from siftd.surface.backup import MARKER, BackupResult, back_up
+from siftd.surface.ops import CallContext, update_index_of
 
 PEOPLE = ("ada", "Bob B")  # who have an account on a server
 
@@ -398,6 +399,7 @@ class CaptureEraseHeadlessMachine(RuleBasedStateMachine):
         self.own = Store(self.vault_root, self.root / "annotations", "laptop")
         self.accounts = self.root / "accounts"
         self.erased_in: dict[str, set[bytes]] = {}  # what is erased in an account, by who has pushed
+        self.read_in_place = False  # the backup has been: more may be erased in it than in the source
 
         # Live file model for claude_code
         self.seq = 0
@@ -626,23 +628,118 @@ class CaptureEraseHeadlessMachine(RuleBasedStateMachine):
         push(self.own, Store(*account_dirs(self.accounts, name), "hub"))
         self.erased_in[name] = self._erased_texts()
 
+    def _vaults(self, whose: str | None) -> tuple[Path, Path]:
+        """Somebody's vault, or this machine's own, and its copy in the backup."""
+        if whose is None:
+            return self.vault_root, self.root / "backup" / "vault"
+        return account_dirs(self.accounts, whose)[0], account_dirs(self.root / "backup" / "accounts", whose)[0]
+
+    def _is_kept_as_it_reads(self, whose: str | None) -> None:
+        vault, kept = self._vaults(whose)
+        said, here = _said(Reader(kept)), _said(Reader(vault))
+        assert said.keys() == here.keys()
+        for at, (gen, was) in here.items() if self.read_in_place else ():
+            now = said[at][1]
+            if isinstance(was, list) and isinstance(now, list):
+                now = [line if copied.data is None else copied for copied, line in zip(now, was, strict=True)]
+                said[at] = gen, now
+            elif now is None:
+                said[at] = gen, was
+        assert said == here
+        texts = [rawcask_zstd.decompress(zst.read_bytes()) for zst in kept.glob("chunks/*/*.zst")]
+        for secret in self._erased_texts() if whose is None else self.erased_in[whose]:
+            assert not any(secret in text for text in texts)
+
+    def _back_up_one_damaged(self, whose: str | None, how: str, run: Callable[..., BackupResult]) -> None:
+        """Nothing of a store with a damaged file gets into its copy, and all the others are brought up to date."""
+        vault, kept = self._vaults(whose)
+        chunks = (p for p in vault.glob("chunks/*/*") if not (kept / p.relative_to(vault)).exists())
+        found = {
+            "new chunk": next(chunks, None),
+            "manifest": min(vault.glob("devices/laptop/sources/**/*.jsonl")),
+            "erasures": vault / "devices" / "laptop" / "erasures.jsonl",
+        }
+        if (damaged := found[how]) is None:
+            return
+        was = damaged.read_bytes() if damaged.exists() else None
+        damaged.write_bytes(rawcask_zstd.compress(b"other\n") if how == "new chunk" else (was or b"") + b"no record\n")
+        held = {path: path.read_bytes() for path in kept.rglob("*.*") if path.is_file()}
+        done = run(left_out=whose, fails=True)
+        assert str(damaged) in str(done.own_left_out if whose is None else done.accounts_left_out[whose])
+        assert {path: path.read_bytes() for path in kept.rglob("*.*") if path.is_file()} == held
+        for other in {None, *self.erased_in} - {whose}:
+            self._is_kept_as_it_reads(other)
+        if was is None:
+            damaged.unlink()
+        else:
+            damaged.write_bytes(was)
+
+    def _ingest_a_folder_like_a_backup(self, folder: Path) -> None:
+        over = CallContext(
+            index_path=folder.with_suffix(".db"),
+            vault_dir=folder / "vault",
+            annotations_dir=folder / "annotations",
+            vectors_dir=self.root / "vectors",
+            accounts_dir=folder / "accounts",
+            device="laptop",
+            config_path=self.root / "no-config.toml",
+        )
+        with patch.dict(os.environ, {"XDG_CONFIG_HOME": str(self.root)}):
+            update_index_of(over)
+
+    def _read_the_backup_in_place(self) -> None:
+        """An ingest over the backup, and on a later day over the source and over a store restored from the backup:
+        each erases by itself in other copies of a log what is erased in one. The restored store goes on with the same
+        backup, as the source does."""
+        backup, restored = self.root / "backup", self.root / "restored"
+        shutil.rmtree(restored, ignore_errors=True)
+        shutil.copytree(backup, restored)
+        self._ingest_a_folder_like_a_backup(backup)
+        self.read_in_place = True
+        today = time.gmtime
+        with patch("time.gmtime", lambda *at: today((at[0] if at else time.time()) + 86400)):
+            self._ingest_a_folder_like_a_backup(restored)
+            if self.cc_source is not None:
+                self.pass_erasures_on()
+            for name in self.erased_in:
+                spread_erasures(Vault(account_dirs(self.accounts, name)[0], "laptop"))
+        done = back_up(
+            backup,
+            vault_dir=restored / "vault",
+            annotations_dir=restored / "annotations",
+            legacy_db=None,
+            accounts_dir=restored / "accounts",
+        )
+        assert (done.own_left_out, done.accounts_left_out, done.ahead) == (None, {}, ())
+
     @rule(
         taken_back=st.booleans(),
+        damaged=st.none()
+        | st.tuples(st.sampled_from((None, *PEOPLE)), st.sampled_from(["new chunk", "manifest", "erasures"])),
+        in_place=st.booleans(),
         cut_off=st.booleans(),
         pushing=st.none() | st.tuples(st.sampled_from(PEOPLE), st.integers(1, 6)),
     )
     @precondition(lambda self: self.cc_source is not None or self.vs_source is not None)
-    def back_up_everything(self, taken_back: bool, cut_off: bool, pushing: tuple[str, int] | None) -> None:
+    def back_up_everything(
+        self,
+        taken_back: bool,
+        damaged: tuple[str | None, str] | None,
+        in_place: bool,
+        cut_off: bool,
+        pushing: tuple[str, int] | None,
+    ) -> None:
         """A backup, the first or a later one into the same folder, holds every store as it reads, and nothing that was
         erased there. One that was cut off, at any point, or during which somebody pushed, holds no log that names what
-        is neither there nor said to be erased: least of all for a line ``taken_back`` as soon as it was captured."""
+        is neither there nor said to be erased: least of all for a line ``taken_back`` as soon as it was captured. It
+        goes on from one that siftd has read ``in_place``, and then may have more erased in it than the source has."""
         if taken_back:
             self.append_complete_line()
             self.capture_claude()
             self._erase_claude_line(len(self.live_lines))
         target = self.root / "backup"
 
-        def run() -> BackupResult:
+        def run(*, left_out: str | None = None, fails: bool = False) -> BackupResult:
             done = back_up(
                 target,
                 vault_dir=self.own.vault,
@@ -650,9 +747,14 @@ class CaptureEraseHeadlessMachine(RuleBasedStateMachine):
                 legacy_db=None,
                 accounts_dir=self.accounts,
             )
-            assert not done.accounts_left_out and set(done.accounts) == self.erased_in.keys()
+            assert (done.own_left_out is not None) is (fails and left_out is None)
+            assert done.accounts_left_out.keys() == {left_out} - {None}
+            assert set(done.accounts) == self.erased_in.keys() - {left_out}
+            assert not done.ahead
             return done
 
+        if damaged is not None and damaged[0] in (None, *self.erased_in):
+            self._back_up_one_damaged(*damaged, run)
         stood = None
         while cut_off:  # each run puts one more file in place, until the last has nothing left to do
             with _cut_off_after_one_file(), contextlib.suppress(KeyboardInterrupt):
@@ -671,21 +773,16 @@ class CaptureEraseHeadlessMachine(RuleBasedStateMachine):
             _read_all(target)
         run()
 
-        folders = {None: (self.vault_root, target / "vault")}
-        for name in self.erased_in:
-            folders[name] = account_dirs(self.accounts, name)[0], account_dirs(target / "accounts", name)[0]
         assert (target / "accounts").exists() is bool(self.erased_in)
-        for name, (vault, kept) in folders.items():
-            source, copy = Reader(vault), Reader(kept)
-            assert list(copy.sources()) == list(source.sources())
-            assert _said(copy) == _said(source)
-            texts = [rawcask_zstd.decompress(zst.read_bytes()) for zst in kept.glob("chunks/*/*.zst")]
-            for secret in self._erased_texts() if name is None else self.erased_in[name]:
-                assert not any(secret in text for text in texts)
+        for whose in (None, *self.erased_in):
+            self._is_kept_as_it_reads(whose)
 
         held = {path: path.stat().st_ino for path in target.rglob("*.*") if path.name != MARKER}
-        assert run().files_written == 1
+        assert run().files_written == 1 or self.read_in_place
         assert {path: path.stat().st_ino for path in target.rglob("*.*") if path.name != MARKER} == held
+        if in_place:
+            self._read_the_backup_in_place()
+            run()
 
     @invariant()
     def primary_listing_excludes_envelope_children(self) -> None:
