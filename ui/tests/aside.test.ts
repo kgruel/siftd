@@ -1,11 +1,11 @@
 // Set aside: what siftd tagged as noise is out of the list and the picture until it is asked for, and is always
-// counted. It is the filter `-is:aside`, which stands unwritten (lib/mesh.ts).
+// counted. It is the filter `-is:aside`, which stands unwritten (lib/filter.ts).
 import { readFileSync } from 'node:fs';
 import { afterEach, beforeEach, describe as group, expect, test } from 'bun:test';
 import { configure, seedCorpus, SET_ASIDE, sifted, toConversation, type Conversation } from '../lib/corpus';
 import { allRows, toRow } from '../lib/list';
 import { makeLive } from '../lib/live';
-import { ASIDE_SAID, ASIDE_TAGS, tagSaid, parseMesh, taggedAside } from '../lib/mesh';
+import { ASIDE_SAID, ASIDE_TAGS, tagSaid, parseFilter, taggedAside } from '../lib/filter';
 import { hintsFor } from '../lib/sift';
 import { targetsFor } from '../lib/field/store';
 import { conv } from './fixtures';
@@ -30,7 +30,7 @@ test('they are out of the list and the picture, and counted: all is what is kept
   const t = targetsFor(s.fieldSeq)!;
   expect([t.kept, [...t.a].filter((a) => a > 0).length]).toEqual([3, 3]);
   const sifting = await look('in:lab|7d');
-  expect([sifting.ids, sifting.meshes.filter((m) => !m.slot).map((m) => m.held), sifting.aside, sifting.asideAll]).toEqual(['b', [1, 1], 2, 3]);
+  expect([sifting.ids, sifting.filters.filter((m) => !m.slot).map((m) => m.held), sifting.aside, sifting.asideAll]).toEqual(['b', [1, 1], 2, 3]);
   expect(sifting.total).toBe(sifting.kept + 2 + sifting.asideAll);
 });
 
@@ -103,8 +103,8 @@ test('a running one is never set aside: the board says which of them are tagged 
   sessions = [wire('a')];
   expect(await board()).toMatchObject({ marks: 'a', spared: '' });
   // And the filter itself: one that runs passes it.
-  const { passes } = await import('../lib/mesh');
-  expect([passes(parseMesh('-is:aside'), tagged, NOW, 'UTC', new Set(['w1'])), passes(parseMesh('-is:aside'), tagged, NOW, 'UTC', new Set())]).toEqual([true, false]);
+  const { passes } = await import('../lib/filter');
+  expect([passes(parseFilter('-is:aside'), tagged, NOW, 'UTC', new Set(['w1'])), passes(parseFilter('-is:aside'), tagged, NOW, 'UTC', new Set())]).toEqual([true, false]);
 });
 
 test('they are the kinds of noise siftd tags, every one, and each is named to who asks what is set aside', () => {

@@ -71,7 +71,7 @@ test('the Reader\'s base fetch asks for the metrics, and the X-Ray reads that sa
   expect(log).toEqual(['/api/v1/conversations/c1?include_thinking=true&visible=metrics']);
 });
 
-test('the files a conversation touched, how many others touched each, and the mesh that keeps them', () => {
+test('the files a conversation touched, how many others touched each, and the filter that keeps them', () => {
   const body = {
     id: 'c1',
     files: [

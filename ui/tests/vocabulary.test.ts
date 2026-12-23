@@ -52,7 +52,6 @@ const NAMES: Record<string, readonly string[]> = {
     'workspace:',
     'lane',
     'tray-title',
-    'mesh-…-look',
     'papers-open',
     'papers-box',
     'label',
@@ -69,7 +68,7 @@ const NAMES: Record<string, readonly string[]> = {
     'assets/sounds/grain-c.wav',
   ],
   'lib/live.ts': ['grew'],
-  'lib/mesh.ts': [
+  'lib/filter.ts': [
     'workspace',
     'workspaces',
     'service',

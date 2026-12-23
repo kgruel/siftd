@@ -83,7 +83,7 @@ always counted: `4,227 SET ASIDE` under `ALL`, a key that shows them. A sift tha
 of them says how many more in the list's head (`+3 SET ASIDE`). It is one filter nobody has to write, `-is:aside`,
 over those tags: it stands before the others, and stands down when the sift asks for such ones
 (`is:aside`, or a `tag:` one of theirs answers to). A fourth kind is one line in `ASIDE_KINDS`
-(`lib/mesh.ts`), and a test fails when siftd writes a tag that is not there.
+(`lib/filter.ts`), and a test fails when siftd writes a tag that is not there.
 So `ALL` is always what is kept, held back and set aside, and there is no setting. A few cases:
 
 - A swarm counts a sub-agent that is set aside (`◆2/3`). A parent that is set aside still heads
@@ -195,11 +195,11 @@ caching), paid (at API prices), basis, weigh (count by), stratum (column), threa
 the TypeScript behind them. The approved list is Kyle's, of December 22, 2026.
 
 What a person types did not change (`in:`, `via:`, `by:`, `atlas:`, and `ws:` and `workspace:`
-still read), nor did an address (`?m=`): `tests/links.test.ts` holds that. **The code keeps its old
-names for now**, so in it, and in backticks here, a filter is a `Mesh`, what it holds back is its
-`bay`, the list of that the `tray`, the place for the next one the `slot`, the `ALL` key the
-`hopper`, a dot a `grain` or a `bead`, the rows of what runs now the `lane`, the column of turns
-the `core`, the three lists the `papers`, and an area a `claim`.
+still read), nor did an address (`?m=`): `tests/links.test.ts` holds that. **The code says `Filter`
+too, and keeps the picture's names for the rest**: in it, and in backticks here, what a filter
+holds back is its `bay`, the list of that the `tray`, the place for the next one the `slot`, the
+`ALL` key the `hopper`, a dot a `grain` or a `bead`, the rows of what runs now the `lane`, the
+column of turns the `core`, the three lists the `papers`, and an area a `claim`.
 
 ## What you can write
 
@@ -233,7 +233,7 @@ the `core`, the three lists the `papers`, and an area a `claim`.
 
 **A line keeps exactly what it counts.** Whatever on the page names one thing and says how many
 (a share of the strip, a column, a suggestion, a tag's key, a line of the assay) writes the
-filter that asks for that name and no other: `exactly(kind, name)`, `lib/mesh.ts`, is the one
+filter that asks for that name and no other: `exactly(kind, name)`, `lib/filter.ts`, is the one
 place it is written. It does so always, not only where the short form would keep more today: that
 depends on what the archive holds, so the same line would write two filters in two weeks, would
 not show as on, and an address would come to keep what it did not. The plate says the name alone;
@@ -245,7 +245,7 @@ filter but does not parse (`on:banana`) is read as words, and its plate says so.
 
 **Typed together.** Words with no `name:` filter between them are one filter. What is typed
 together keeps what the same filters keep typed one at a time, and they can be written in any
-order. `tests/mesh.test.ts` reads this table.
+order. `tests/filter.test.ts` reads this table.
 
 | You write | It adds | Because |
 |---|---|---|
@@ -341,7 +341,7 @@ the **data module**; it has no page, no clock and no layout.
 | `lib/columns.ts` | What a conversation is here (`Conversation`), read from a row (`toConversation`) or from the columns (`decodeColumns`); what it is called (`calledOf`); and how many projects some are of (`projectsAmong`). The encoder is the server's, `src/siftd/index/columns.py`; `tools/columns.ts` runs that file for the stand-ins and the tests, so there is one. |
 | `lib/folders.ts` | What a folder goes by besides its project's name, for `in:` to find it: its own name, those between it and the project, its git remote (`folderOf`). Project and remote come with the list, one of each a folder. |
 | `lib/auth.ts` | Sign-in as the data module sees it: the bearer for a same-origin `/api/v1/` path and nothing else (`bearerFor`), one refresh after a 401 (`mend`), and the `signin`, `enter` and `leave` sources. The flow is siftd's `/static/oidc.js`, loaded by `app.json`'s head; this reads only its page global, `siftdAuth`. |
-| `lib/mesh.ts` | The grammar of "What you can write": one token as a filter (`parseMesh`), what is typed as the tokens it says (`splitDraft`), the filter that asks for one name (`exactly`), and what is set aside (`ASIDE`, `ASIDE_TAGS`, `asksAside`). |
+| `lib/filter.ts` | The grammar of "What you can write": one token as a filter (`parseFilter`), what is typed as the tokens it says (`splitDraft`), the filter that asks for one name (`exactly`), and what is set aside (`ASIDE`, `ASIDE_TAGS`, `asksAside`). |
 | `lib/table.ts` | The geometry: the only place a length is decided, so the columns and the dots land on the same numbers. Also where every dot rests: the mounds (`placeMounds`, `pour`), the dense horizon and its jewels (`horizonOf`), the `bays` (`pileBays`). |
 | `lib/sift.ts` | The `sift` source: filters, shares and the strip's `+N`, the `tray`, suggestions, a `bay`'s readout and remove note (`readoutOf`); and `passages`, why the rows near the screen are here. |
 | `lib/list.ts` | The list: which conversations fold under which row (a swarm, a batch), how far down each row stands, and the rows round a scroll (`listRows`), which is all the view mounts. |
@@ -354,7 +354,7 @@ the **data module**; it has no page, no clock and no layout.
 | `lib/field/` | The field: `sim.ts` (the springs), `draw.ts` (the surfaces: still, fly, the loupe's own, the narrow strip), `store.ts` (what a sift writes for the draw, by sequence number), `grid.ts` (hit-testing), `lens.ts` (the loupe and the nearest-dot rule), `strata.ts` (the dense horizon, a `bay`'s sediment, the plate's drift), `ghosts.ts` (where a `bay`'s dots would land), `clock.ts` (the time axis, the brush), `palette.ts` (the field's colours), `card.ts` (the loupe's card), `sources.ts` (what the draw cannot say to the view), `index.ts`. |
 | `lib/assay.ts`, `lib/economy.ts`, `lib/days.ts`, `lib/dial.ts` | The `assay` source, and its numbers with no clock and no drawing: the cost and the token ledger, the calendar, the dial. |
 | `lib/plates/` | The assay's canvases: `one.ts` the ledger, `time.ts` the calendar and dial, `card.ts` the card, and what they share (`frame.ts`, `ink.ts`, `glyphs.ts`, `ease.ts`, `palette.ts`, `store.ts`, `index.ts`). |
-| `lib/atlas/` | The atlas: `data.ts` (`/api/v1/atlas` loaded once, in sheet units, 0 to 1000 a side), `view.ts` (the fit, the zoom, the glide), `relief.ts` (the density, the contours, each place's peak), `names.ts` (where each name stands and which print), `sheet.ts` (what the sheet keeps of a map), `draw.ts` and `draw-sizes.ts` (the two canvases), `lens.ts` (the loupe's pick), `claim.ts`, `place.ts` (a place's card), `mesh.ts` (the atlas filter), `sources.ts`, `index.ts`. |
+| `lib/atlas/` | The atlas: `data.ts` (`/api/v1/atlas` loaded once, in sheet units, 0 to 1000 a side), `view.ts` (the fit, the zoom, the glide), `relief.ts` (the density, the contours, each place's peak), `names.ts` (where each name stands and which print), `sheet.ts` (what the sheet keeps of a map), `draw.ts` and `draw-sizes.ts` (the two canvases), `lens.ts` (the loupe's pick), `claim.ts`, `place.ts` (a place's card), `filter.ts` (the atlas filter), `sources.ts`, `index.ts`. |
 | `lib/xray.ts`, `lib/files.ts`, `lib/related.ts`, `lib/lineage.ts` | The X-Ray's log, from the `turn_metrics` of the Reader's own base fetch, and the `papers`: `/files`, `/related`, and the swarm (from the corpus's `parent` and `kin`). |
 | `lib/zone.ts` | The viewer's clock: what it read at a moment (`toLocal`), and the moment it read so (`toMoment`). |
 | `lib/format.ts`, `lib/marks.ts`, `lib/type.ts` | Numbers and dates; which mark and name a harness or lab goes by; the four type roles' font stacks for the canvases, and their advances, so the data module can lay out text it cannot measure. |
@@ -430,7 +430,7 @@ conversations.
   width the data module counts.
 - **An unknown cost is `–`** in a column or a sum, and `unpriced` in a line of facts, where nothing
   names it; never a blank and never a nought.
-- **Siftd's own tags are said in words** (`tagSaid`, `lib/mesh.ts`), after the title in the quiet
+- **Siftd's own tags are said in words** (`tagSaid`, `lib/filter.ts`), after the title in the quiet
   type: `searched siftd`. A person's tags keep their box. The tag and what a filter writes stay
   as they are.
 - **A date has no year while it is the last of its name** (`shortWhen`, `lib/format.ts`): `29 Nov`

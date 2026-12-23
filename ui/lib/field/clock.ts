@@ -75,7 +75,7 @@ const hm = (s: number) => {
   return `${two(d.getUTCHours())}:${two(d.getUTCMinutes())}`;
 };
 
-/** The mesh a snapped span writes: whole days when the unit is a day or longer, else minutes. */
+/** The filter a snapped span writes: whole days when the unit is a day or longer, else minutes. */
 export function spanToken(c: Clock, span: Span): string {
   // Its last minute, read in the offset that holds there: the clock may change at its end.
   const a = shift(c, span.a), last = shift(c, span.b - MIN);

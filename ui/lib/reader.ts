@@ -148,7 +148,7 @@ export function outputText(result: string, attributes: any): string {
   return typeof value === 'object' ? keyValueLines(value).join('\n') : result;
 }
 
-/** The mesh of the file a call was given; '' for a call on none, and for a path that is not plainly one (`../x`). siftd records the paths of these tools alone. */
+/** The filter of the file a call was given; '' for a call on none, and for a path that is not plainly one (`../x`). siftd records the paths of these tools alone. */
 export function fileOf(name: string, input: string): string {
   if (!/^(?:file\.(?:read|edit|write)|(?:read|edit|write)_file)$/.test(name)) return '';
   const given = parse(input) as Record<string, unknown> | null | undefined;

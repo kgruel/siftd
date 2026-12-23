@@ -29,7 +29,7 @@ test('the page: Monday-first week rows, its cells as large as they may be, or as
   expect(d.labels.filter((l) => l.kind === 'weekday').map((l) => l.text).join('')).toBe('MTWTFSS');
   expect(d.labels.find((l) => l.kind === 'weekday')!.token).toBe('dow:mon');
   expect([d.width, d.height]).toEqual([36 + 7 * PAGE_PITCH, 24 + 2 * PAGE_PITCH]);
-  expect(d.dots.every((x) => x.mesh === `on:${x.key}`)).toBe(true);
+  expect(d.dots.every((x) => x.token === `on:${x.key}`)).toBe(true);
 });
 
 test('a narrow page shrinks its pitch', () => {

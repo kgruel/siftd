@@ -1,9 +1,9 @@
 import { afterEach, expect, test } from 'bun:test';
-import { parseMesh, passes, describe as plateWords, looksLikeFilter } from '../lib/mesh';
+import { parseFilter, passes, describe as plateWords, looksLikeFilter } from '../lib/filter';
 import { seedCorpus, sifted } from '../lib/corpus';
 import { plateOf, whyHeld } from '../lib/sift';
 import { seedAtlas, latestAtlas } from '../lib/atlas/data';
-import { askAtlas, claimToken, CLAIM_MAX, foundIn, inPolygon, placeToken, readAtlasToken } from '../lib/atlas/mesh';
+import { askAtlas, claimToken, CLAIM_MAX, foundIn, inPolygon, placeToken, readAtlasToken } from '../lib/atlas/filter';
 import { ATLAS_WIRE, conv } from './fixtures';
 import { sieve } from './field-kit';
 
@@ -20,11 +20,11 @@ test('a place and a claim are one token each, read back as they were written; an
     expect([bad, readAtlasToken(bad)]).toEqual([bad, null]);
   }
   expect(readAtlasToken(`${Array.from({ length: 2 * (CLAIM_MAX + 1) }, (_, i) => i).join(',')}@5f1c9a`)).toBeNull();
-  const place = parseMesh('atlas:c7@5f1c9a');
+  const place = parseFilter('atlas:c7@5f1c9a');
   expect([place.kind, place.negate, plateWords(place)]).toEqual(['atlas', false, { kind: 'in', value: 'a place on the map' }]);
-  const claim = parseMesh('-atlas:1,2,3,4,5,6@5f1c9a');
+  const claim = parseFilter('-atlas:1,2,3,4,5,6@5f1c9a');
   expect([claim.kind, claim.negate, plateWords(claim)]).toEqual(['atlas', true, { kind: 'outside area', value: 'on the map' }]);
-  const odd = parseMesh('atlas:banana');
+  const odd = parseFilter('atlas:banana');
   expect([odd.kind, odd.kind === 'text' && odd.odd]).toEqual(['text', true]);
   expect(looksLikeFilter('atlas:')).toBe(true);
 });
@@ -66,7 +66,7 @@ test('asked of the atlas: kept once a survey stands; another survey keeps nothin
   expect(await askAtlas({ survey: '5f1c9a', place: 0, poly: [] })).toEqual({ found: null, failed: true, resurveyed: false });
 });
 
-test('end to end: a place stands as a mesh, keeps its members, is named on its plate, and says why it holds the rest', async () => {
+test('end to end: a place stands as a filter, keeps its members, is named on its plate, and says why it holds the rest', async () => {
   seedCorpus(corpus());
   seedAtlas(ATLAS_WIRE);
   const s = await sifted('atlas:c0@5f1c9a', '', EPOCH, 'UTC');
@@ -83,7 +83,7 @@ test('end to end: a place stands as a mesh, keeps its members, is named on its p
   expect(ids(claim.kept)).toEqual(['b1', 'b2', 'b3']);
   expect(plateOf(claim.specs[0]!, { draft: true })).toEqual({ kind: 'area', value: 'G7 to J10' });
   // Nothing it is called by is its code.
-  const tips = async (stack: string) => (await sieve({ stack })).meshes[0]!.asks;
+  const tips = async (stack: string) => (await sieve({ stack })).filters[0]!.asks;
   expect([await tips('atlas:c0@5f1c9a'), await tips('atlas:c0@0000aa'), await tips('atlas:700,500,1010,500,1010,700,700,700@5f1c9a')]).toEqual(['The place siftd / sieve on the map', 'A place on an earlier map', 'The area G7 to J10 on the map']);
 });
 
@@ -96,12 +96,12 @@ test('drawn on another survey: it keeps nothing, turned over or not, and its pla
     expect(plateOf(s.specs[0]!)).toEqual({ kind: 'map redrawn', value: 'a place on an earlier map' });
     expect(whyHeld(s.specs[0]!, s.all[0]!, 'UTC')).toBe('an earlier map');
   }
-  const spec = parseMesh('atlas:1,2,3,4,5,6@0000aa');
+  const spec = parseFilter('atlas:1,2,3,4,5,6@0000aa');
   if (spec.kind === 'atlas') spec.resurveyed = true;
   expect(passes(spec, conv({ id: 'a1' }), EPOCH, 'UTC', null)).toBe(false);
 });
 
-test('with no atlas behind it the mesh says the ask failed and holds nothing back, as a failed word search does', async () => {
+test('with no atlas behind it the filter says the ask failed and holds nothing back, as a failed word search does', async () => {
   seedCorpus(corpus());
   seedAtlas({ status: 'missing' });
   const s = await sifted('atlas:c0@5f1c9a', '', EPOCH, 'UTC');

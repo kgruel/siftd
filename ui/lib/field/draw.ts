@@ -149,7 +149,7 @@ const SHAPES = 8;
 const TAU = Math.PI * 2;
 let beadMode = false, plateMode = false;
 export function setBeads(on: boolean, plate: boolean) { beadMode = on; plateMode = plate; }
-/** All of its ore, what a mesh holds, the quiet mass: a grain's tone is its colour in one of the three. */
+/** All of its ore, what a filter holds, the quiet mass: a grain's tone is its colour in one of the three. */
 const TONES = COLOURS * 3;
 const KEYS = SHAPES * TONES * ALPHAS;
 let order = new Int32Array(0), keyOf = new Int16Array(0);

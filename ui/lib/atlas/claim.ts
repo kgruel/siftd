@@ -4,7 +4,7 @@ import { dollars } from '../format';
 import type { Targets } from '../field/store';
 import { HELD } from '../field/store';
 import type { AtlasData } from './data';
-import { CLAIM_MAX, claimToken, inPolygon } from './mesh';
+import { CLAIM_MAX, claimToken, inPolygon } from './filter';
 import { simplify } from './relief';
 import { corpusOf } from './sheet';
 

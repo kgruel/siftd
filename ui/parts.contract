@@ -119,7 +119,7 @@ fn whySaid(why: string): string = why.startsWith("/") and why.length > 19 ? `…
 
 // A count, grouped by thousands (lib/format.ts `group`).
 fn grouped(n: number): string = formatNumber(n, "decimal")
-// The filter that keeps those with this tag and no other: lib/mesh.ts `exactly`, for a tag.
+// The filter that keeps those with this tag and no other: lib/filter.ts `exactly`, for a tag.
 fn tagToken(name: string): string = `tag:=${name.split("%").join("%25").split("|").join("%7C")}`
 fn monoW(s: string, px: number): number = ceil(s.length * 0.65 * px)
 fn plural(n: number, one: string, many: string): string = `${grouped(n)} ${n == 1 ? one : many}`

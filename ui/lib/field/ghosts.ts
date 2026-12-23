@@ -28,7 +28,7 @@ export const captionW = (s: string) => stampWidth(s);
 
 /**
  * A count drawn while the arcs show: its text, where its baseline starts (or ends, or centres), and
- * whose it is (-1 the pan; a bay's mesh index; -4 the new-strata zone's capped pile, -10 - box a
+ * whose it is (-1 the pan; a bay's filter index; -4 the new-strata zone's capped pile, -10 - box a
  * compartment's).
  */
 export interface GhostLabel { text: string; x: number; y: number; align: 'left' | 'right' | 'center'; to: number }
@@ -42,7 +42,7 @@ export interface Ghosts {
   x: Float32Array;
   y: Float32Array;
   a: Float32Array;
-  /** Where it goes: a bay's mesh index, or -1 the pan. */
+  /** Where it goes: a bay's filter index, or -1 the pan. */
   to: Int16Array;
   /** Its ghost bead: centre and radius. */
   bx: Float32Array;

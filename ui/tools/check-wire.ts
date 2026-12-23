@@ -199,7 +199,7 @@ async function main() {
     ok(isStr(F.coverage?.harness) && typeof F.coverage?.recorded === 'boolean', 'coverage has a harness and recorded');
     if (F.coverage?.recorded === false) { sawUnrecorded = true; ok(isStr(F.coverage.note) && F.coverage.note.length > 0, 'unrecorded coverage carries a note'); ok(F.files.length === 0, 'no file calls recorded, no files'); }
   }
-  // ---- who touched a file: the mesh of a whole path keeps this conversation and the others its paper counts
+  // ---- who touched a file: the filter of a whole path keeps this conversation and the others its paper counts
   let sawTouched = false;
   for (const id of picks) {
     const f = (await get(`/api/v1/conversations/${id}/files`)).body?.files?.[0];

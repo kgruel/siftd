@@ -1,5 +1,5 @@
 import { getJson, tokensOf } from './corpus';
-import { parseMesh, type MeshSpec } from './mesh';
+import { parseFilter, type FilterSpec } from './filter';
 import { cleanOpening } from './opening';
 import { callsOn, forgetTouched, ofFile } from './touched';
 
@@ -15,7 +15,7 @@ const STEMMED = /(?:[^s]s|ness|e|y|ed|ing|al|ance|ence|er|ic|able|ible|ant|ment|
 const TERMS = /"[^"]+"|\S+/g;
 
 /**
- * A word mesh's text as siftd's query: every term must be there. A finished word is matched in any of its forms
+ * A word filter's text as siftd's query: every term must be there. A finished word is matched in any of its forms
  * (`lease` finds `leases`, `leased`), an unfinished one as a prefix (`migr`), `sqlite*` as a prefix because it
  * says so, a quoted phrase as it is. The index keeps stems, and a prefix is a prefix of the stem: `lease` asked
  * for as a prefix is `leas…`, and 1,627 of its 1,683 conversations said `least`.
@@ -98,7 +98,7 @@ function ranked(body: { mode?: string; results?: Hit[] }): Near {
 
 const nearby = new Map<string, Promise<Near>>();
 
-/** A `~` mesh's answer. Asked once, on Return: the server keeps a log of what its owner searched for. */
+/** A `~` filter's answer. Asked once, on Return: the server keeps a log of what its owner searched for. */
 export function nearTo(text: string): Promise<Near> {
   const key = text.trim();
   let answer = nearby.get(key);
@@ -115,7 +115,7 @@ export function nearTo(text: string): Promise<Near> {
 
 const best = new Map<string, Promise<Near>>();
 
-/** A word mesh's best matches, best first, for a list in `BEST` order: the first 200, the rest keep their dates. */
+/** A word filter's best matches, best first, for a list in `BEST` order: the first 200, the rest keep their dates. */
 export function bestOf(text: string): Promise<Near> {
   const query = ftsQuery(text);
   let answer = best.get(query);
@@ -132,7 +132,7 @@ export const PAGE = 40;
 const passages = new Map<string, Map<string, Promise<Passage | null>>>();
 
 /**
- * The passages of these rows under a word mesh, those siftd has one for, in the rows' order. Each row is asked
+ * The passages of these rows under a word filter, those siftd has one for, in the rows' order. Each row is asked
  * about once; a page that fails leaves its rows without one, and they are asked about again the next time.
  */
 export async function passagesOf(text: string, ids: readonly string[]): Promise<Passage[]> {
@@ -196,9 +196,9 @@ export function toQuote(id: string, excerpt: string): Quote {
 
 
 /** The words, meanings and files of a sift that a conversation can be opened at, in the stack's order; a draft counts as words or a file, never as a meaning. */
-export function soughtBy(stack: string, draft = ''): MeshSpec[] {
+export function soughtBy(stack: string, draft = ''): FilterSpec[] {
   const { tokens, typing } = tokensOf(stack, draft);
-  return tokens.map(parseMesh)
+  return tokens.map(parseFilter)
     .flatMap((spec, m) => (m !== typing ? [spec] : spec.kind === 'text' ? [{ ...spec, value: typedSoFar(spec.value) }] : ofFile(spec) ? [spec] : []))
     .filter((spec) => !spec.negate && (spec.kind === 'near' || (ofFile(spec) && spec.value !== '') || (spec.kind === 'text' && ftsQuery(spec.value) !== '')));
 }
@@ -247,7 +247,7 @@ const NOWHERE = { moments: [] as Moment[], words: [] as string[] };
 
 /** Where a conversation opens: the passage its row shows, of the last word or meaning standing; for a file, the call that first changed it (else read it). */
 interface Shown { at: Moment; words: string[]; near: boolean }
-async function shownIn(id: string, specs: readonly MeshSpec[]): Promise<Shown | null> {
+async function shownIn(id: string, specs: readonly FilterSpec[]): Promise<Shown | null> {
   const last = specs[specs.length - 1];
   if (!last) return null;
   if (ofFile(last)) {

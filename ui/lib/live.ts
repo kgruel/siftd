@@ -1,5 +1,5 @@
 // This machine's running sessions: the lane over the list, the ring on a live grain, the `is:live`
-// mesh, the bar's key to what waits for the person, and the reader's own copy of a session the
+// filter, the bar's key to what waits for the person, and the reader's own copy of a session the
 // archive has an older cut of, or none.
 //
 // Everything here follows from one answer, `GET /api/v1/live`, asked by the App every two seconds
@@ -16,7 +16,7 @@ import { calledOf, conversationNow, findConversation, getJson, Refusal, sifted, 
 import { compact, plural } from './format';
 import { S } from './field/sim';
 import { harnessMark, vendorOf } from './marks';
-import { parseMesh, passes, taggedAside } from './mesh';
+import { parseFilter, passes, taggedAside } from './filter';
 import { plainPassage } from './search';
 import { harnessKey } from './table';
 
@@ -204,7 +204,7 @@ function standing(rows: readonly Wire[], openId: string): Wire | undefined {
   return id === openId ? undefined : rows.find((r) => r.id === id);
 }
 
-/** A running session as a conversation, for a mesh to judge and the reader to name: the archive's own facts, brought up to date. */
+/** A running session as a conversation, for a filter to judge and the reader to name: the archive's own facts, brought up to date. */
 export function conversationOf(row: Wire, known?: Conversation): Conversation {
   const now = toConversation({
     id: row.id, workspace: row.workspace ?? '', project: row.project, git_remote: row.git_remote, model: row.model ?? 'unknown', harness: row.harness, started_at: row.started_at, ended_at: row.since,
@@ -297,7 +297,7 @@ export function makeLive(deps: Deps) {
    * The sift is drawing a list: how many lines the lane has for it (-1: the server has not said yet), and that
    * list's number, by which `running` answers for it. The same sift over the same archive, asked again because a
    * letter was typed or the window changed, is the same list: the lane's room is not settled again for that. So is
-   * the list that stays while a mesh waits for the server (`s` null): it is the last one drawn.
+   * the list that stays while a filter waits for the server (`s` null): it is the last one drawn.
    */
   function drawLane(stack: string, order: string, s: Sifted | null, zone: string, epoch: number): { laneSeq: number; laneLines: number } {
     const key = `${stack}\n${order}`, before = drawings[drawings.length - 1];

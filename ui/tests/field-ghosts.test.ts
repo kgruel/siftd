@@ -1,4 +1,4 @@
-// A bay's ghosts: with the hand on a bay, where its catch would go were its mesh lifted.
+// A bay's ghosts: with the hand on a bay, where its catch would go were its filter lifted.
 import { afterAll, beforeEach, describe as group, expect, test } from 'bun:test';
 import { BAY_TOP, NOTE_LINE, PAD, PLATE_LINE, layoutTable } from '../lib/table';
 import { targetsFor, type Targets } from '../lib/field/store';
@@ -6,7 +6,7 @@ import { crestAt, skyAt } from '../lib/field/strata';
 import { xOf } from '../lib/field/clock';
 import { GHOSTS, ghostCounts, ghostsOf, readoutBox } from '../lib/field/ghosts';
 import { seedCorpus, sifted } from '../lib/corpus';
-import { exactly } from '../lib/mesh';
+import { exactly } from '../lib/filter';
 import { conv } from './fixtures';
 import { Stage, forget, shownAtPoint, type Mark } from './field-canvas';
 import { DAY, HOUR, NOW, all, boxOf, floorOf, input, isJewel, isKept, isMerged, itemOf, lay, meet, noise, pan, range, sieve, world, type Box } from './field-kit';
@@ -42,7 +42,7 @@ group('the ghosts go where the catch would', () => {
   };
   afterAll(() => seedCorpus(null));
 
-  test('each to the bay, the compartment or the side of the clock it is in once the mesh is lifted; the counts drawn are what the key that removes it says and come to all the bay holds', async () => {
+  test('each to the bay, the compartment or the side of the clock it is in once the filter is lifted; the counts drawn are what the key that removes it says and come to all the bay holds', async () => {
     seed(400);
     let bays = 0;
     for (const [stack, draft] of [['by:anthropic|in:alpha|via:codex', ''], ['by:anthropic|-in:alpha|via:claude', ''], ['-by:openai|in:gamma', 'via:codex'], ['7d|by:anthropic', ''], ['', 'in:beta']] as const) {
@@ -62,7 +62,7 @@ group('the ghosts go where the catch would', () => {
           const spot = key ? now.bins.find((b) => x >= b.x && x <= b.x + b.w)?.token ?? 'none' : at < t.clock!.t0 ? 'earlier' : at > t.clock!.t1 ? 'later' : 'in';
           if (key) { const own = exactly(arrange as 'ws', here.all[i]![key]); expect([...where, `${i}`, spot]).toEqual([...where, `${i}`, now.bins.some((b) => b.token === own) ? own : '+new']); expect(bins.some((b) => b.token === own)).toBe(true); } else expect([...where, `${i}`, x < t.clock!.x0 ? 'earlier' : x > t.clock!.x1 ? 'later' : 'in']).toEqual([...where, `${i}`, spot]);
         }
-        const button = [...now.meshes[m]!.liftNote.matchAll(/(\d+) more|holds back (\d+)/g)].map((x) => Number(x[1] ?? x[2]));
+        const button = [...now.filters[m]!.liftNote.matchAll(/(\d+) more|holds back (\d+)/g)].map((x) => Number(x[1] ?? x[2]));
         expect([...where, ...ghostCounts(g).map((c) => c.n)]).toEqual([...where, ...button]);
         // Drawn: one count a bay downstream and one for the pan, or one a compartment; what falls past the clock says so.
         const onBays = [...g.bays.values()], rest = says.map(number).sort((a, b) => a - b);

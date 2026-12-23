@@ -17,19 +17,19 @@ test "before the archive answers the page is its frame, and says it is pouring"
   expect tree missing "lines"
   expect text "kept" == "5"
 
-test "a word the server is slow to answer: the last answer stays whole, and the waiting mesh says so on its plate"
+test "a word the server is slow to answer: the last answer stays whole, and the waiting filter says so on its plate"
   request POST "/__fault" {"search": "hold"}
   type "field" "sqlite"
   type "field" key "Enter"
   clock +400
-  expect text "mesh-1-waits" == "searching"
-  expect tree missing "mesh-1-held"
+  expect text "filter-1-waits" == "searching"
+  expect tree missing "filter-1-held"
   expect text "kept" == "5"
   expect tree has "line-01B"
   request POST "/__fault" {"search": ""}
   clock data
-  expect tree missing "mesh-1-waits"
-  expect text "mesh-1-held" == "−3"
+  expect tree missing "filter-1-waits"
+  expect text "filter-1-held" == "−3"
   expect text "kept" == "2"
   expect tree missing "line-01B"
 
@@ -39,8 +39,8 @@ test "a search that fails lifts nothing off the screen, and its plate says so"
   type "field" key "Enter"
   clock data
   expect text "kept" == "5"
-  expect text "mesh-1-held" == "0"
-  expect tree has "mesh-1-failed"
+  expect text "filter-1-held" == "0"
+  expect tree has "filter-1-failed"
   request POST "/__fault" {"search": ""}
 
 test "on a narrow window a failed search says so on its chip, where the count would be"
@@ -50,8 +50,8 @@ test "on a narrow window a failed search says so on its chip, where the count wo
   type "field" key "Enter"
   clock data
   expect text "kept" == "5"
-  expect text "mesh-1-held-failed" == "failed"
-  expect tree missing "mesh-1-held"
+  expect text "filter-1-held-failed" == "failed"
+  expect tree missing "filter-1-held"
   request POST "/__fault" {"search": ""}
 
 test "what the archive takes in while the page is up pours in by itself"

@@ -188,7 +188,7 @@ group('nothing on screen goes away for a question', () => {
     seedCorpus(null);
     const frame = look('sqlite|ws:siftd', 0, 1);
     expect([frame.ready, frame.waits, frame.rows]).toEqual([false, 'loading', 0]);
-    expect(frame.meshes.slice(0, 2).map((m) => [m.value, m.state])).toEqual([['sqlite', 'wait'], ['siftd', 'wait']]);
+    expect(frame.filters.slice(0, 2).map((m) => [m.value, m.state])).toEqual([['sqlite', 'wait'], ['siftd', 'wait']]);
     await pourNews();
     await land('sqlite|ws:siftd');
     const whole = look('sqlite|ws:siftd');
@@ -205,7 +205,7 @@ group('nothing on screen goes away for a question', () => {
     expect([look('sqlite').ready, look('sqlite').kept]).toEqual([true, 1]);
   });
 
-  test('while a word is searched: the last whole answer, less what the other meshes hold, and the plate says it waits', async () => {
+  test('while a word is searched: the last whole answer, less what the other filters hold, and the plate says it waits', async () => {
     const server = siftd([row('a', 'sqlite'), row('bb', 'sqlite'), row('ccc')]);
     seedCorpus(null);
     await pourNews();
@@ -215,7 +215,7 @@ group('nothing on screen goes away for a question', () => {
     const landing = land('sqlite');
     const waiting = look('sqlite');
     expect(targetsFor(waiting.fieldSeq)!.stack).toBe('');
-    expect([waiting.waits, waiting.kept, waiting.sought, waiting.meshes[0]!.state, waiting.meshes[0]!.held]).toEqual(['searching', 3, '', 'wait', 0]);
+    expect([waiting.waits, waiting.kept, waiting.sought, waiting.filters[0]!.state, waiting.filters[0]!.held]).toEqual(['searching', 3, '', 'wait', 0]);
     expect(look('sqlite|is:subagent').kept).toBe(0);
     letGo();
     await landing;
@@ -224,7 +224,7 @@ group('nothing on screen goes away for a question', () => {
     // A failed one holds nothing, says so, and is asked again when the stack next is.
     server.fail = true;
     await land('sqlite|tantivy');
-    expect(look('sqlite|tantivy').meshes.slice(0, 2).map((m) => m.state)).toEqual(['ok', 'error']);
+    expect(look('sqlite|tantivy').filters.slice(0, 2).map((m) => m.state)).toEqual(['ok', 'error']);
     expect(look('sqlite|tantivy').kept).toBe(2);
     server.fail = false;
     await land('sqlite|tantivy');
@@ -248,7 +248,7 @@ group('whatever a sift asks the server', () => {
       let letGo = () => {};
       server.hold = new Promise((go) => { letGo = go; });
       const landing = land(stack, 0, order), waiting = look(stack, 0, 0, order);
-      expect([waiting.ready, waiting.waits, waiting.meshes[0]!.state]).toEqual([true, 'searching', 'wait']);
+      expect([waiting.ready, waiting.waits, waiting.filters[0]!.state]).toEqual([true, 'searching', 'wait']);
       expect([waiting.kept, waiting.laneSeq, allRows(waiting.listSeq).map((r) => r.id)]).toEqual([before.kept, before.laneSeq, rows]);
       expect(targetsFor(waiting.fieldSeq)!.stack).toBe(targetsFor(before.fieldSeq)!.stack);
       const told = (await Promise.all([land('', 0), Promise.resolve(letGo()), landing]))[2].landed;
@@ -286,7 +286,7 @@ group('kinOf and agentParents', () => {
   });
 });
 
-group('the mesh of meaning asks the server once, when it is committed', () => {
+group('the filter of meaning asks the server once, when it is committed', () => {
   test('a draft asks nothing and passes everything; Return asks, mode=auto, and keeps the server\'s order and scores', async () => {
     const draft = await sifted('', '~migration plan', NOW, 'UTC');
     expect(searches()).toEqual([]);
@@ -307,7 +307,7 @@ group('the mesh of meaning asks the server once, when it is committed', () => {
     expect(searches()).toHaveLength(1);
   });
 
-  test('a committed mesh and a draft of another: one search, the draft none', async () => {
+  test('a committed filter and a draft of another: one search, the draft none', async () => {
     const s = await sifted('~a b', '~c d', NOW, 'UTC');
     expect(searches()).toHaveLength(1);
     expect(s.near[1]).toBeNull();

@@ -8,14 +8,14 @@
 // scrollbar is the whole list's and the page stays about forty rows whatever is kept.
 //
 // Three things fold rows, and they are one mechanism (`Thread`): a parent and its kept
-// sub-agents, a parent a mesh holds back (a ghost) over its kept ones, and a run: conversations
+// sub-agents, a parent a filter holds back (a ghost) over its kept ones, and a run: conversations
 // a machine launched one after another with the same words. All three are a view of what is kept,
 // derived on every sift and stored nowhere.
 import type { Result, Sources } from '../app.contract.d.ts';
 import { calledOf, sentAs, STEM } from './columns';
 import { SET_ASIDE, type Conversation, type Sifted } from './corpus';
 import { compact, dollars, group, plural, shortWhen } from './format';
-import { isOwnTag, tagSaid } from './mesh';
+import { isOwnTag, tagSaid } from './filter';
 import { PAGE, type Quote } from './search';
 import { ROW, harnessKey, harnessName, narrowRow } from './table';
 
@@ -99,7 +99,7 @@ function kinshipOf(all: readonly Conversation[]): Kinship {
 
 /**
  * The kept conversations as threads, in the order the list reads them: by their head's start,
- * newest first, or by the best rank of any of its members when a `~` mesh stands. A child whose
+ * newest first, or by the best rank of any of its members when a `~` filter stands. A child whose
  * parent is not in the archive stands alone.
  */
 export function threadsOf({ all, band, specs }: Pick<Sifted, 'all' | 'band' | 'specs'>, rank?: ReadonlyMap<string, number>): Thread[] {
@@ -145,7 +145,7 @@ export function foldChoices(written: string): Map<string, boolean> {
 /** Siftd's own tags on a conversation, in words. */
 export const ownSaid = (tags: readonly string[]): string => tags.filter(isOwnTag).map(tagSaid).join(', ');
 
-/** A conversation as a row. `why` is a tray's reason its mesh holds this one, or a `~` mesh's score in the list. `over` makes it a thread's row. */
+/** A conversation as a row. `why` is a tray's reason its filter holds this one, or a `~` filter's score in the list. `over` makes it a thread's row. */
 export function toRow(c: Conversation, epoch: number, zone: string, why = '', over: Partial<Row> = {}): Row {
   return {
     at: 0,
@@ -274,7 +274,7 @@ export interface Laying {
   /** The window's width, and the height of the box the list scrolls in. */
   width: number;
   port: number;
-  /** What the search for the `~` mesh that stands gave each conversation (null: none stands), and what such a figure is called. */
+  /** What the search for the `~` filter that stands gave each conversation (null: none stands), and what such a figure is called. */
   scores: ReadonlyMap<string, number> | null;
   scored: string;
 }
@@ -438,7 +438,7 @@ export const listRows: Sources['listRows'] = ([seq, , y, hold, seek]): List => {
 /**
  * The conversations whose passages the rows near the screen want, a whole page of them at a time, so
  * a scroll asks once every PAGE rows. None for the side list, which shows no passage, and none for a
- * list that is not of what is `sought` yet; a parent a mesh holds back was not found by the words, so
+ * list that is not of what is `sought` yet; a parent a filter holds back was not found by the words, so
  * it is not asked about.
  */
 export function idsRound(seq: number, y: number, seek: number, sought: string): string[] {

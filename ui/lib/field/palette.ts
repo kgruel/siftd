@@ -216,7 +216,7 @@ export interface Paint {
   /** Plate trails by colour and weight step (3 steps): `trail[c * 3 + w]`. */
   trail: string[];
   /**
-   * What a mesh holds, drawn as `fills`, `rims` and `ore` are: a quiet body (by Day its ore thinned, by Night the
+   * What a filter holds, drawn as `fills`, `rims` and `ore` are: a quiet body (by Day its ore thinned, by Night the
    * paper, the same for every lab) with its lab in the line, a 1 px rim in its ore.
    */
   held: Beads;

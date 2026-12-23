@@ -107,7 +107,7 @@ test('hitDial', () => {
   expect(hitDial(500, 500, g)).toBeNull();
 });
 
-test('mesh tokens', () => {
+test('filter tokens', () => {
   expect(hourToken(22)).toBe('at:22');
   expect(hourToken(9)).toBe('at:09');
   expect(dayToken(0)).toBe('dow:mon');

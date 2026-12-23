@@ -4,23 +4,23 @@ import { alikeIn, projectsAmong, type Alike } from './columns';
 import { folderOf } from './folders';
 import { nearTo, passagesOf, soughtBy, type Near } from './search';
 import { askNames, namesLanded, namesNoFile, namesNow, ofFile, touchLines, whyUntouched } from './touched';
-import { ASIDE_SAID, NAMING, answers, asksAside, asksFor, describe, exactly, dowOf, markOf, parseDays, parseMesh, passes, spanAt, splitDraft, taggedAside, tagSaid, valueSaid, type MeshSpec } from './mesh';
+import { ASIDE_SAID, NAMING, answers, asksAside, asksFor, describe, exactly, dowOf, markOf, parseDays, parseFilter, passes, spanAt, splitDraft, taggedAside, tagSaid, valueSaid, type FilterSpec } from './filter';
 import { LIST_HEAD, NOTE_LINE, PLATE_LINE, SCREEN, harnessKey, harnessName, hopperOf, layoutTable, sizer, unitWidth } from './table';
 import { compact, dollars, group, plural, shortWhen } from './format';
 import { toLocal } from './zone';
 import { drawLane } from './live';
 import { OPEN_BELOW, idsRound, keepPassages, layList, threadsOf, toRow, type Row } from './list';
 import { HARNESS_MARKS, VENDOR_MARKS, vendorMark } from './marks';
-import { atlasAsks, atlasPlate, atlasWhy } from './atlas/mesh';
+import { atlasAsks, atlasPlate, atlasWhy } from './atlas/filter';
 import { latestAtlas } from './atlas/data';
 import { MONO_EM, monoWidth, sansWidth } from './type';
 
 type Sieve = Result<'sift'>;
-type Mesh = Sieve['meshes'][number];
+type Filter = Sieve['filters'][number];
 type Share = Sieve['via'][number];
 type Hint = Sieve['hints'][number];
 
-/** A tray lists this many of what its mesh holds. */
+/** A tray lists this many of what its filter holds. */
 export const TRAY = 60;
 /** The pan's make-up names this many, then `other`. */
 export const SHARES = 5;
@@ -97,16 +97,16 @@ export const grade = (pass: number, arriving: number) => {
   return share > 0.5 ? 'coarse' : share > 0.12 ? 'medium' : 'fine';
 };
 
-/** What a `~` mesh's plate says before and after the server has been asked. */
+/** What a `~` filter's plate says before and after the server has been asked. */
 export const NEAR_DRAFT = 'Return to search';
 export const NEAR_WORDS = 'by words: no meaning index here';
 
 /**
- * A mesh's nameplate. A service or lab named by its exact key goes by its name:
+ * A filter's nameplate. A service or lab named by its exact key goes by its name:
  * `codex_cli` reads Codex CLI. A `~` draft says it waits for Return; one the
  * server answered by words says so.
  */
-export function plateOf(spec: MeshSpec, note: { draft?: boolean; words?: boolean } = {}): { kind: string; value: string } {
+export function plateOf(spec: FilterSpec, note: { draft?: boolean; words?: boolean } = {}): { kind: string; value: string } {
   if (spec.kind === 'atlas') return atlasPlate(spec.token, spec.resurveyed, spec.negate, latestAtlas());
   const plate = describe(spec);
   if (spec.kind === 'near') {
@@ -171,7 +171,7 @@ const hhmm = (ms: number, zone: string) => {
 const named = (counts: Record<string, number>, test: (key: string) => boolean, suffix = '') =>
   Object.keys(counts).filter(test).sort((a, b) => counts[b]! - counts[a]!).slice(0, 2).map((k) => `${k} ×${group(counts[k]!)}${suffix}`).join(', ');
 
-export function whyHeld(spec: MeshSpec, c: Conversation, zone: string, scores?: ReadonlyMap<string, number>): string {
+export function whyHeld(spec: FilterSpec, c: Conversation, zone: string, scores?: ReadonlyMap<string, number>): string {
   switch (spec.kind) {
     case 'text': return spec.negate ? 'mentions it' : 'no mention';
     // A worktree is shown as its project, so the tray says which one it is.
@@ -334,7 +334,7 @@ const PREFIXES = new Map<string, Facet['prefix']>([...Object.entries(NAMING), ['
 const HINTS_EACH = 3;
 export const HINTS = 8;
 const HINTS_COUNTED = 16;
-/** How many meshes an empty pan offers to lift. */
+/** How many filters an empty pan offers to lift. */
 const WITHOUT = 3;
 
 /** What a draft asks for: turned over or not, the facet its prefix names (none: any), and the text to match. */
@@ -412,7 +412,7 @@ const NO_PARENTS: ReadonlySet<string> = new Set();
  * (`exactly`) and counts what that keeps. A folder inside a project is asked for as part of a path
  * (`in:ui-flow/`), and is counted by that. `parents` are the conversations that spawned
  * sub-agents (`has:agents`); `zone` places the viewer's weekdays; `reaches`
- * says which of `all` the standing meshes let through to the draft, and `asides`
+ * says which of `all` the standing filters let through to the draft, and `asides`
  * which would come too were they not set aside: a hint that asks for such counts them.
  */
 export function hintsFor(draft: string, all: readonly Conversation[], parents: ReadonlySet<string> = NO_PARENTS, zone = 'UTC', reaches?: (i: number) => boolean, asides?: (i: number) => boolean): Hint[] {
@@ -432,7 +432,7 @@ export function hintsFor(draft: string, all: readonly Conversation[], parents: R
     const naming = NAMING[f.prefix];
     const tokenOf = (v: number) => sign + (naming === undefined || g.aside.has(v) ? `${f.prefix}:${g.values[v]!}` : exactly(naming, g.values[v]!));
     // A tag of theirs keeps them with whoever else has it, and `is:aside` them alone. No other facet asks for them.
-    const asking = f.prefix === 'tag' || f.prefix === 'is' ? g.values.map((_, v) => asksAside(parseMesh(tokenOf(v)))) : [];
+    const asking = f.prefix === 'tag' || f.prefix === 'is' ? g.values.map((_, v) => asksAside(parseFilter(tokenOf(v)))) : [];
     const countOf = (v: number, n: number) => (asking[v] ? aside[n]! + (f.prefix === 'tag' ? counts[n]! : 0) : counts[n]!);
     g.groups.forEach(({ has }, n) => { if (counts[n]! + aside[n]! > 0) for (const v of has) seen[v]! += countOf(v, n); });
     return g.values
@@ -441,7 +441,7 @@ export function hintsFor(draft: string, all: readonly Conversation[], parents: R
       .sort((a, b) => b.n - a.n || (a.value < b.value ? -1 : a.value > b.value ? 1 : 0))
       .slice(0, HINTS_COUNTED)
       .map(({ value, v, n }) => {
-        const token = tokenOf(v), spec = parseMesh(token);
+        const token = tokenOf(v), spec = parseFilter(token);
         // A path may hold a folder of that name higher up: the filter says how many do.
         if (g.aside.has(v)) n = g.groups.reduce((sum, { one }, i) => sum + (passes({ ...spec, negate: false }, one, 0, zone, null) ? counts[i]! : 0), 0);
         return { value, token, spec, asks: asking[v] === true, n, count: negate ? reaching - n : n };
@@ -466,7 +466,7 @@ export function fileHints(draft: string, all: readonly Conversation[], reaches: 
     .filter(({ matched }) => matched > 0 && matched < reach.size)
     .sort((a, b) => Number(b.begins) - Number(a.begins) || b.matched - a.matched)
     .slice(0, bare ? HINTS_EACH : HINTS)
-    .map(({ token, name, matched }) => ({ token, kind: describe(parseMesh(token)).kind, value: name, mark: '', count: negate ? reach.size - matched : matched }));
+    .map(({ token, name, matched }) => ({ token, kind: describe(parseFilter(token)).kind, value: name, mark: '', count: negate ? reach.size - matched : matched }));
 }
 
 /** Whether siftd has anything new (`pourNews`, lib/corpus.ts). */
@@ -487,7 +487,7 @@ export const answered: Sources['answered'] = async ([stack, draft, order, editio
 /** What Return would stand of a draft (`splitDraft`). It is asked at every letter, so that Return never waits for the sift. */
 export const typed: Sources['typed'] = ([draft]) => ({ tokens: splitDraft(draft) });
 
-/** A sift as the field is told of it: the mesh the hand is on is the draft, in the slot, and all before it have bays of their own. */
+/** A sift as the field is told of it: the filter the hand is on is the draft, in the slot, and all before it have bays of their own. */
 function laidAs({ stack, draft }: { stack: string; draft: string }): { stack: string; draft: string; committed: number } {
   const { tokens, committed, typing } = tokensOf(stack, draft), bays = typing < 0 ? committed : typing;
   return { stack: tokens.slice(0, bays).join('|'), draft: tokens[bays] ?? '', committed: bays };
@@ -495,8 +495,8 @@ function laidAs({ stack, draft }: { stack: string; draft: string }): { stack: st
 
 /**
  * The view's whole answer, given at once, always. Before the first it is the frame: every part at its size
- * (`counted`, the last total this browser saw, sizes the hopper) and nothing in it. While a mesh waits for the server
- * it is the last whole answer with that mesh standing in it (`siftedNow`), and `answered` brings the next.
+ * (`counted`, the last total this browser saw, sizes the hopper) and nothing in it. While a filter waits for the server
+ * it is the last whole answer with that filter standing in it (`siftedNow`), and `answered` brings the next.
  * `edition` is the newest corpus the view takes.
  */
 export const sift: Sources['sift'] = ([stack, draft, tray, arrange, openId, began, width, height, zone, folds, order, edition, , counted, epoch]): Sieve => {
@@ -544,11 +544,11 @@ export const sift: Sources['sift'] = ([stack, draft, tray, arrange, openId, bega
   });
 
   let arriving = all.length;
-  const meshes: Mesh[] = specs.map((spec, m) => {
+  const filters: Filter[] = specs.map((spec, m) => {
     const pass = arriving - held[m]!;
     const plate = plates[m]!;
     const read = reads[m]!;
-    const mesh: Mesh = {
+    const filter: Filter = {
       key: tokens[m]!,
       n: m + 1,
       kind: plate.kind,
@@ -562,7 +562,7 @@ export const sift: Sources['sift'] = ([stack, draft, tray, arrange, openId, bega
       slot: m === typing,
       drafted: m >= committed,
       state: stateOf[m]!,
-      x: table.meshX[m]!,
+      x: table.filterX[m]!,
       readout: m < committed && !asking[m] ? read.readout : '',
       readLabs: m < committed && !asking[m] ? read.readLabs : [],
       readY: table.readY[m] ?? 0,
@@ -570,12 +570,12 @@ export const sift: Sources['sift'] = ([stack, draft, tray, arrange, openId, bega
       liftNote: read.liftNote,
     };
     arriving = pass;
-    return mesh;
+    return filter;
   });
   if (!drafting) {
-    meshes.push({
+    filters.push({
       key: '', n: committed + 1, kind: '', value: '', plate: '', mark: '', asks: '', held: 0, pass: kept.length,
-      grade: grade(kept.length, kept.length), slot: true, drafted: false, state: 'ok', x: table.meshX[committed]!,
+      grade: grade(kept.length, kept.length), slot: true, drafted: false, state: 'ok', x: table.filterX[committed]!,
       readout: '', readLabs: [], readY: 0, heldSaid: '', liftNote: 'Remove it',
     });
   }
@@ -585,7 +585,7 @@ export const sift: Sources['sift'] = ([stack, draft, tray, arrange, openId, bega
   const answered = specs.map((spec, m) => (m < committed && !spec.negate && near[m] ? near[m]! : null));
   const lastNear: Near | null = answered.filter((n): n is Near => n !== null).pop() ?? null;
   // What a search ranked last or not at all keeps its date, after the rest; one that cannot be ranked is newest first,
-  // and says so. While a mesh waits the list is the last whole answer's, in its order and with its passages.
+  // and says so. While a filter waits the list is the last whole answer's, in its order and with its passages.
   const last = soughtBy(s.whole.stack, s.whole.draft).pop(), quoted = soughtOf(last);
   // What was done to a file came with the answer, so the rows stand at their height from the first.
   if (ofFile(last)) keepPassages(quoted, touchLines(last, all));
@@ -607,14 +607,14 @@ export const sift: Sources['sift'] = ([stack, draft, tray, arrange, openId, bega
       if (band[i] === trayAt) trayRows.push(toRow(all[i]!, epoch, zone, whyHeld(holding, all[i]!, zone, near[trayAt]?.scores)));
     }
   }
-  // A file mesh speaks for recorded paths alone, so its tray says how many of what it holds have none.
+  // A file filter speaks for recorded paths alone, so its tray says how many of what it holds have none.
   const unnamedHeld = trayAt >= 0 && ofFile(specs[trayAt]) ? heldBy[trayAt]!.reduce((n, c) => n + (namesNoFile(c.id) ? 1 : 0), 0) : 0;
   const trayPlate = trayAt >= 0 ? plateOf(specs[trayAt]!) : { kind: '', value: '' };
   const trayHeld = trayAt >= 0 ? held[trayAt]! : 0;
 
-  // Nothing got through: the standing meshes that would let something through, were one of them lifted.
+  // Nothing got through: the standing filters that would let something through, were one of them lifted.
   const worded = kept.length === 0 && specs.some((spec) => spec.kind === 'text' && !spec.negate);
-  const without = kept.length > 0 ? [] : meshes.flatMap(({ key: token, kind, value, mark }, m): Hint[] =>
+  const without = kept.length > 0 ? [] : filters.flatMap(({ key: token, kind, value, mark }, m): Hint[] =>
     (m < committed && routes[m]!.pan > 0 ? [{ token, kind, value, mark, count: routes[m]!.pan }] : []));
 
   const tally = tallyOf(kept), opened = conversationNow(openId);
@@ -626,7 +626,7 @@ export const sift: Sources['sift'] = ([stack, draft, tray, arrange, openId, bega
     kept: kept.length,
     drawn: table.drawn,
     geo: table.geo,
-    meshes,
+    filters,
     fieldSeq: table.seq,
     via,
     by,
@@ -662,13 +662,13 @@ export const sift: Sources['sift'] = ([stack, draft, tray, arrange, openId, bega
   };
 };
 
-/** Every suggestion for the mesh the hand is on: files alone after `file:` or `wrote:`, and after the other facets for a bare word written like a file's name. */
+/** Every suggestion for the filter the hand is on: files alone after `file:` or `wrote:`, and after the other facets for a bare word written like a file's name. */
 function offeredFor(draft: string, all: readonly Conversation[], parents: ReadonlySet<string>, zone: string, reaches: (i: number) => boolean, asides: (i: number) => boolean): Hint[] {
   const files = fileHints(draft, all, reaches);
-  return ofFile(parseMesh(draft.trim())) ? files : [...hintsFor(draft, all, parents, zone, reaches, asides), ...files].slice(0, HINTS);
+  return ofFile(parseFilter(draft.trim())) ? files : [...hintsFor(draft, all, parents, zone, reaches, asides), ...files].slice(0, HINTS);
 }
 
-const soughtOf = (spec: MeshSpec | undefined) => (spec === undefined ? '' : `${spec.kind} ${spec.value}`);
+const soughtOf = (spec: FilterSpec | undefined) => (spec === undefined ? '' : `${spec.kind} ${spec.value}`);
 
 /**
  * Why the rows near the screen are here: the passages of the last word or meaning standing, a drafted word's

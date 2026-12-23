@@ -9,7 +9,7 @@
 import type { Result, Sources } from '../../app.contract.d.ts';
 import { calledOf, corpusNow, kinOf, loadCorpus, type Conversation } from '../corpus';
 import { compact, dollars, longWhen, plural } from '../format';
-import { parseRange } from '../mesh';
+import { parseRange } from '../filter';
 import { toLocal } from '../zone';
 import { harnessKey, harnessName } from '../table';
 import { DRAFT, FIELD, HELD, JEWEL, targetsFor, type Targets } from './store';

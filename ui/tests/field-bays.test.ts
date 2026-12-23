@@ -87,7 +87,7 @@ group('a bay\'s catch', () => {
     }
   });
 
-  test('of a draft is the same, lighter, and the committed ones are not; a mesh turned over keeps its body', () => {
+  test('of a draft is the same, lighter, and the committed ones are not; a filter turned over keeps its body', () => {
     const items = world(900);
     for (const typed of [10, 300]) {
       const { t, mine } = holding(items, [50, typed], { drafting: true }), solid = holding(items, [50, typed]).t;
@@ -112,11 +112,11 @@ group('a bay\'s readout', () => {
   test('is what the priced of the catch cost, `–` when none is priced, nothing when nothing is held, and the same in a narrow bay', async () => {
     const list = [...range(0, 3).map(() => conv({ vendor: 'google', cost: null })), conv({ name: 'beta', cost: 12_900 }), conv({ name: 'beta', cost: 0.6 }), conv({ name: 'beta', cost: null }), conv({ name: 'alpha', harness: 'codex_cli', cost: 3 }), conv({ name: 'alpha' })];
     seedCorpus(list);
-    const stack = 'by:anthropic|in:alpha|via:claude', said = async (width: number) => (await sieve({ stack, width })).meshes.filter((m) => !m.slot).map((m) => m.readout);
+    const stack = 'by:anthropic|in:alpha|via:claude', said = async (width: number) => (await sieve({ stack, width })).filters.filter((m) => !m.slot).map((m) => m.readout);
     for (const width of [1440, 900]) expect([width, await said(width)]).toEqual([width, ['–', '$13k', '$3.00']]);
-    expect((await sieve({ stack: 'by:anthropic|by:anthropic' })).meshes[1]!.readout).toBe('');
+    expect((await sieve({ stack: 'by:anthropic|by:anthropic' })).filters[1]!.readout).toBe('');
     seed(30, (i) => (i % 2 ? 0.25 : 1.5));
-    expect((await sieve({ stack: '-in:ws1' })).meshes[0]!.readout).toBe('$3.75'); // 1, 8, 15, 22 and 29 are ws1's: three at $0.25 and two at $1.50.
+    expect((await sieve({ stack: '-in:ws1' })).filters[0]!.readout).toBe('$3.75'); // 1, 8, 15, 22 and 29 are ws1's: three at $0.25 and two at $1.50.
   });
 
   test('keeps inside its bay, under the nameplate, and no grain of the catch crosses it, however wide it is, nor the keys over it', async () => {
@@ -125,7 +125,7 @@ group('a bay\'s readout', () => {
       seed(900, cost);
       for (const arrange of ['when', 'plate']) for (const width of [1440, 900]) for (const stack of ['by:openai', 'in:ws1|-in:ws2', '-in:ws1|in:ws2|via:codex', '-on:2026-11-24..2026-11-28|by:google', 'in:=ws1|-model:=a-name-of-two-lines']) {
         const s = await sieve({ stack, arrange, width }), t = targetsFor(s.fieldSeq)!;
-        s.meshes.filter((m) => m.readout !== '').forEach((m) => {
+        s.filters.filter((m) => m.readout !== '').forEach((m) => {
           const bay = t.bays[m.n - 1]!, x0 = bay.x0 + 2, box = { x0, x1: x0 + monoWidth(m.readout, 10, 0.4) + 14 * m.readLabs.length, y0: m.readY, y1: m.readY + READ_H }, says = [arrange, width, stack, m.n];
           expect([...says, box.x1 <= bay.x1 + 1, box.y0 >= BAY_TOP + 2 + (m.plate.includes('\n') ? PLATE_LINE : 0), box.y1 <= bay.floor]).toEqual([...says, true, true, true]);
           // Its letters and marks are 10 px in a line of 14; by WHEN a jewel at the wire may come 1 px over their foot.

@@ -1,6 +1,6 @@
 import { folderOf } from './folders';
 import { dayKey } from './format';
-import { readAtlasToken, type AtlasToken } from './atlas/mesh';
+import { readAtlasToken, type AtlasToken } from './atlas/filter';
 import { toLocal } from './zone';
 import { HARNESS_MARKS, VENDOR_MARKS, vendorMark } from './marks';
 
@@ -186,7 +186,7 @@ export const dowOf = (ms: number, zone: string) => weekday(toLocal(zone, ms));
 /** The kinds that ask for something by its name. */
 export type Naming = 'ws' | 'via' | 'by' | 'model' | 'tag' | 'tool' | 'failed' | 'shell' | 'branch' | 'agent';
 
-export type MeshSpec = { negate: boolean } & (
+export type FilterSpec = { negate: boolean } & (
   | { kind: 'text'; value: string; odd: boolean }
   // `exact`: the one thing of that name, to the letter. Without it a value is part of a name, in small letters.
   | { kind: Naming; value: string; exact?: true }
@@ -253,7 +253,7 @@ const uncoded = (value: string) => value.replace(/(?:%[\da-f]{2})+/gi, (coded) =
  */
 export const exactly = (kind: Naming, name: string): string => (name === '' ? '' : `${kind}:=${name.replace(UNSAFE, encodeURIComponent)}`);
 
-export function parseMesh(token: string): MeshSpec {
+export function parseFilter(token: string): FilterSpec {
   const raw = token.trim();
   const negate = raw.length > 1 && raw.startsWith('-');
   const t = negate ? raw.slice(1).trim() : raw;
@@ -323,7 +323,7 @@ export function parseMesh(token: string): MeshSpec {
 }
 
 /** Kinds that take whatever is written as their value: one word of it in a draft, or more in quotes. The other filters have a form of their own. */
-const OPEN: ReadonlySet<MeshSpec['kind']> = new Set(['ws', 'via', 'by', 'model', 'tag', 'tool', 'failed', 'shell', 'branch', 'agent', 'file', 'wrote']);
+const OPEN: ReadonlySet<FilterSpec['kind']> = new Set(['ws', 'via', 'by', 'model', 'tag', 'tool', 'failed', 'shell', 'branch', 'agent', 'file', 'wrote']);
 /** A piece of a draft: what stands between two spaces, or in quotes. `said` has the quotes round a filter's value off. */
 interface Piece { from: number; to: number; said: string }
 const PIECE = /-?(?:(?:[a-z]+:|#)=?)?"[^"]*"?|\S+/gi;
@@ -334,8 +334,8 @@ const BEGUN = new RegExp(`^-?(?:(?:${[...OURS].join('|')}):|\\$[<>]|[#~]$)`, 'i'
 /** The most pieces a filter with a form is written in: `on: 2026-11-27 13:45 .. 2026-11-27 18:15`. */
 const PIECES = 6;
 
-const isExact = (spec: MeshSpec) => 'exact' in spec && spec.exact === true;
-const written = (spec: MeshSpec) => `${spec.negate ? '-' : ''}${isExact(spec) ? exactly(spec.kind as Naming, String(spec.value)) : `${spec.kind}:${spec.value}`}`;
+const isExact = (spec: FilterSpec) => 'exact' in spec && spec.exact === true;
+const written = (spec: FilterSpec) => `${spec.negate ? '-' : ''}${isExact(spec) ? exactly(spec.kind as Naming, String(spec.value)) : `${spec.kind}:${spec.value}`}`;
 
 /** The filter that begins at piece `i`, as a token, and the piece after it; null when a word does. `fresh`: no word stands before it. */
 function filterAt(text: string, pieces: readonly Piece[], i: number, fresh: boolean): { token: string; next: number } | null {
@@ -349,23 +349,23 @@ function filterAt(text: string, pieces: readonly Piece[], i: number, fresh: bool
   if (!fresh && /^[~#](?!["\p{L}])/u.test(bare) && (after || bare.length > 1)) return null;
   if (bare.startsWith('~')) return { token: text.slice(from), next: pieces.length };
   for (let next = Math.min(pieces.length, i + (/^(?:on|at|dow|is|has):/i.test(bare) ? PIECES : 1)); next > i; next--) {
-    const token = next === i + 1 ? said : text.slice(from, pieces[next - 1]!.to), spec = parseMesh(token);
+    const token = next === i + 1 ? said : text.slice(from, pieces[next - 1]!.to), spec = parseFilter(token);
     if (spec.kind === 'is' || spec.kind === 'has') return { token: written(spec), next };
     if (spec.kind !== 'text' && !OPEN.has(spec.kind)) return { token, next };
   }
-  const spec = parseMesh(said);
+  const spec = parseFilter(said);
   if (OPEN.has(spec.kind) && spec.value !== '') return { token: written(spec), next: i + 1 };
-  if (fresh && after && said.endsWith(':') && !after.said.startsWith('-"') && !BEGUN.test(after.said) && parseMesh(after.said).kind === 'text') {
-    const taken = parseMesh(`${said} ${after.said.replace(/^"([^"]*)"?$/, '$1')}`);
+  if (fresh && after && said.endsWith(':') && !after.said.startsWith('-"') && !BEGUN.test(after.said) && parseFilter(after.said).kind === 'text') {
+    const taken = parseFilter(`${said} ${after.said.replace(/^"([^"]*)"?$/, '$1')}`);
     if (OPEN.has(taken.kind)) return { token: written(taken), next: i + 2 };
   }
   return !after && BEGUN.test(said) ? { token: said, next: i + 1 } : null;
 }
 
 /**
- * What is typed together, as the meshes Return would stand, in the order they are written: each filter is one, and
+ * What is typed together, as the filters Return would stand, in the order they are written: each filter is one, and
  * words with no filter between them are one (README.md, "Typed together", has the rules as a table). A token is
- * written as the address keeps it, in small letters and with no quotes round a filter's value, and `parseMesh` reads
+ * written as the address keeps it, in small letters and with no quotes round a filter's value, and `parseFilter` reads
  * it as it was read here. An address is never split so: its tokens are what they were when they were stood.
  */
 export function splitDraft(draft: string): string[] {
@@ -379,7 +379,7 @@ export function splitDraft(draft: string): string[] {
     const said = text.slice(pieces[words]!.from, pieces[end - 1]!.to), whole = words === 0 && end === pieces.length;
     words = -1;
     // Signs with no word among them ask for nothing, and a word that would be read as a filter in the address is quoted.
-    if (whole || /[\p{L}\p{N}]/u.test(said)) tokens.push(parseMesh(said).kind === 'text' ? said : said.replace(/^(-?\s*)(\S+)/, '$1"$2"'));
+    if (whole || /[\p{L}\p{N}]/u.test(said)) tokens.push(parseFilter(said).kind === 'text' ? said : said.replace(/^(-?\s*)(\S+)/, '$1"$2"'));
   };
   for (let i = 0; i < pieces.length;) {
     const filter = filterAt(text, pieces, i, words < 0);
@@ -390,10 +390,10 @@ export function splitDraft(draft: string): string[] {
   }
   stand(pieces.length);
   // A name asked for to the letter keeps its capitals.
-  return tokens.map((token) => (isExact(parseMesh(token)) ? token : token.toLowerCase()));
+  return tokens.map((token) => (isExact(parseFilter(token)) ? token : token.toLowerCase()));
 }
 
-const NOUN: Record<MeshSpec['kind'], string> = {
+const NOUN: Record<FilterSpec['kind'], string> = {
   text: 'mentions', ws: 'in', via: 'via', by: 'by', model: 'model', tag: 'tag',
   when: 'within', on: 'during', cost: 'cost', tokens: 'tokens', turns: 'turns',
   is: 'is', has: 'has', tool: 'used tool', failed: 'failed', shell: 'shell', branch: 'branch', agent: 'agent',
@@ -401,20 +401,20 @@ const NOUN: Record<MeshSpec['kind'], string> = {
 };
 
 /** A filter's value as it reads, where that is not how it is written. */
-export const valueSaid = (kind: MeshSpec['kind'], value: string): string => (kind === 'is' && value === 'aside' ? 'set aside' : value);
+export const valueSaid = (kind: FilterSpec['kind'], value: string): string => (kind === 'is' && value === 'aside' ? 'set aside' : value);
 
 const NAMED: Record<Naming, string> = {
   ws: 'project', via: 'harness', by: 'lab', model: 'model', tag: 'tag', tool: 'tool', failed: 'tool that failed', shell: 'kind of command', branch: 'branch', agent: 'type of agent',
 };
 /** What a filter by a name asks for, in words: its plate says `name`, and this whether others like it answer too. The token itself for any other. */
-export function asksFor(spec: MeshSpec, name: string, token: string): string {
+export function asksFor(spec: FilterSpec, name: string, token: string): string {
   const noun = NAMED[spec.kind as Naming];
   if (noun === undefined || (!isExact(spec) && /[/*]/.test(String(spec.value)))) return token;
   return isExact(spec) || spec.kind === 'shell' ? `The ${noun} ${name}, and no other` : `Any ${noun} with ${name} in its name`;
 }
 
-/** How a mesh reads on its nameplate. */
-export function describe(spec: MeshSpec): { kind: string; value: string } {
+/** How a filter reads on its nameplate. */
+export function describe(spec: FilterSpec): { kind: string; value: string } {
   if (spec.kind === 'atlas' && spec.token.place < 0) return { kind: spec.negate ? 'outside area' : 'area', value: spec.value };
   const kind = NOUN[spec.kind];
   return { kind: !spec.negate ? kind : spec.kind === 'text' ? 'no mention of' : `not ${kind}`, value: valueSaid(spec.kind, spec.value) };
@@ -434,7 +434,7 @@ export const ASIDE_KINDS: Readonly<Record<string, { one: string; many: string }>
 export const ASIDE_TAGS: readonly string[] = Object.keys(ASIDE_KINDS);
 /** The kinds in a sentence. */
 export const ASIDE_SAID = Object.values(ASIDE_KINDS).map((kind) => kind.many).join(', ').replace(/, ([^,]*)$/, ', and $1');
-export const ASIDE = parseMesh('-is:aside');
+export const ASIDE = parseFilter('-is:aside');
 /** Siftd's own other tags, in words. One line here is all that another takes. */
 const OWN_TAGS: Readonly<Record<string, string>> = { 'siftd:derivative': 'searched siftd' };
 export const isOwnTag = (tag: string): boolean => tag.startsWith('siftd:');
@@ -443,10 +443,10 @@ export const tagSaid = (tag: string): string => ASIDE_KINDS[tag]?.one ?? OWN_TAG
 /** Whether one is tagged so. One that is running never counts as set aside, so ask `passes(ASIDE, …)` for that. */
 export const taggedAside = (c: { tags: readonly string[] }): boolean => c.tags.some((t) => ASIDE_TAGS.includes(t));
 /** Whether a filter asks for some of them, and so for none to be set aside: `is:aside` itself, or a tag that one of theirs answers to. */
-export const asksAside = (spec: MeshSpec): boolean =>
+export const asksAside = (spec: FilterSpec): boolean =>
   !spec.negate && ((spec.kind === 'is' && spec.value === 'aside') || (spec.kind === 'tag' && ASIDE_TAGS.some((t) => answers(spec, t))));
 
-/** What a mesh reads of a conversation. */
+/** What a filter reads of a conversation. */
 export interface Sample {
   id: string;
   name: string;
@@ -514,13 +514,13 @@ const anyKey = (counts: Record<string, number> | undefined, test: (key: string) 
   counts !== undefined && Object.keys(counts).some(test);
 
 /**
- * Whether a conversation passes a mesh. `now` and the viewer's `zone` place the
- * time meshes; `found` is a text, `~` or file mesh's matches, or for `has:agents` the
+ * Whether a conversation passes a filter. `now` and the viewer's `zone` place the
+ * time filters; `found` is a text, `~` or file filter's matches, or for `has:agents` the
  * ids that sent sub-agents out and for `is:live` and `is:aside` those that run now (null passes everything for a text,
- * `~` or file mesh: no search, a draft, or a failed one). An unknown cost passes no cost test,
- * either way, so a cost mesh turned over keeps it.
+ * `~` or file filter: no search, a draft, or a failed one). An unknown cost passes no cost test,
+ * either way, so a cost filter turned over keeps it.
  */
-export function passes(spec: MeshSpec, c: Sample, now: number, zone: string, found: Set<string> | null): boolean {
+export function passes(spec: FilterSpec, c: Sample, now: number, zone: string, found: Set<string> | null): boolean {
   let ok: boolean;
   if (spec.kind === 'near' && found === null) return true;
   if ((spec.kind === 'file' || spec.kind === 'wrote') && (found === null || spec.unnamed)) return true;
@@ -577,8 +577,8 @@ export function vendorFor(value: string, counts?: ReadonlyMap<string, number>): 
   return known[0]!;
 }
 
-/** A mesh's mark: the harness for `via`, the vendor for `by`, else ''. */
-export function markOf(spec: MeshSpec, harnesses?: ReadonlyMap<string, number>, vendors?: ReadonlyMap<string, number>): string {
+/** A filter's mark: the harness for `via`, the vendor for `by`, else ''. */
+export function markOf(spec: FilterSpec, harnesses?: ReadonlyMap<string, number>, vendors?: ReadonlyMap<string, number>): string {
   if (spec.kind === 'via') return !spec.exact ? harnessFor(spec.value, harnesses) : Object.hasOwn(HARNESS_MARKS, spec.value) ? spec.value : 'unknown';
   if (spec.kind === 'by') return spec.exact ? spec.value : vendorFor(spec.value, vendors);
   return '';

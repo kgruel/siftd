@@ -63,7 +63,7 @@ export const ATLAS_WIRE = {
     nn: [1, 2, -1, 0, 2, -1, 0, 1, -1, 4, 5, -1, 3, 5, -1, 3, 4, -1],
   },
   clusters: [
-    { id: 0, size: 3, name: 'siftd / sieve', terms: ['sieve', 'mesh'], workspace: { name: 'siftd', path: '/home/a/code/siftd', share: 0.83 }, harness: { name: 'claude_code', share: 0.6 }, centre: [-0.8, -0.4], exemplars: ['a2', 'a1', 'a3'] },
+    { id: 0, size: 3, name: 'siftd / sieve', terms: ['sieve', 'filter'], workspace: { name: 'siftd', path: '/home/a/code/siftd', share: 0.83 }, harness: { name: 'claude_code', share: 0.6 }, centre: [-0.8, -0.4], exemplars: ['a2', 'a1', 'a3'] },
     { id: 1, size: 3, name: 'core / assignment', terms: ['assignment'], workspace: null, harness: null, centre: [0.6, 0.3], exemplars: ['b2'] },
   ],
   unplaced: { count: 1, ids: ['z9'] },

@@ -8,7 +8,7 @@ import { seedCorpus, sifted, type Conversation } from '../lib/corpus';
 import { readingOf, tOf, xOf } from '../lib/field/clock';
 import { fieldBrush } from '../lib/field/sources';
 import { clock, dayKey, longWhen } from '../lib/format';
-import { dowOf, inHours, monthKey, parseMesh, parseRange, passes } from '../lib/mesh';
+import { dowOf, inHours, monthKey, parseFilter, parseRange, passes } from '../lib/filter';
 import { readTwice, toLocal, toMoment } from '../lib/zone';
 import { conv } from './fixtures';
 import { DAY, HOUR, holding, itemOf, noise, range } from './field-kit';
@@ -96,7 +96,7 @@ test('a drag over a change of the clock writes a span that holds what it covers 
     for (let k = 0; k < 25; k++) {
       const a = c.x0 + (k === 24 ? 0 : noise(k, 1)) * (c.x1 - c.x0), b = c.x0 + (k === 24 ? (at - c.t0) / (c.t1 - c.t0) - 1e-4 : k < 12 ? noise(k, 2) : noise(k, 1) + 0.02) * (c.x1 - c.x0);
       const got = await fieldBrush([a, b, t.seq], {} as never, {} as never), says = [zone, at, span, got.token];
-      const [lo, hi] = [tOf(c, Math.max(c.x0, Math.min(a, b))), tOf(c, Math.min(c.x1, Math.max(a, b)))], held = list.filter((r) => r.at >= lo && r.at < hi), spec = parseMesh(got.token);
+      const [lo, hi] = [tOf(c, Math.max(c.x0, Math.min(a, b))), tOf(c, Math.min(c.x1, Math.max(a, b)))], held = list.filter((r) => r.at >= lo && r.at < hi), spec = parseFilter(got.token);
       // Its first end is written first.
       expect([...says, iso(parseRange(got.token.slice(3))!.start).replace(' ', 'T').startsWith(got.token.slice(3).split('..')[0]!)]).toEqual([...says, true]);
       expect([...says, held.filter((r) => !passes(spec, r, 0, zone, null)).length, got.count]).toEqual([...says, 0, list.filter((r) => passes(spec, r, 0, zone, null)).length]);

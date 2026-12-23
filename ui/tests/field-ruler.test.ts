@@ -4,7 +4,7 @@ import { LABEL_CHAR, PAD } from '../lib/table';
 import { MARK_YEAR } from '../lib/field/store';
 import { floorUnit, readingOf, tOf } from '../lib/field/clock';
 import { fieldBrush } from '../lib/field/sources';
-import { parseMesh, parseRange, passes } from '../lib/mesh';
+import { parseFilter, parseRange, passes } from '../lib/filter';
 import { toMoment } from '../lib/zone';
 import { conv } from './fixtures';
 import { DAY, HOUR, NOW, all, holding, isKept, itemOf, lay, noise, range } from './field-kit';
@@ -19,13 +19,13 @@ const SPANS: [string, number][] = [['three hours', 3 * HOUR], ['a day', DAY], ['
 const WIDTHS = [1440, 900, 390], ZONES = ['UTC', 'Pacific/Pago_Pago', 'Asia/Kolkata', 'America/Chicago'];
 
 group('the ruler', () => {
-  test('is divided whole into the calendar\'s own periods, the viewer\'s: each says its span and holds what the mesh it writes would keep', () => {
+  test('is divided whole into the calendar\'s own periods, the viewer\'s: each says its span and holds what the filter it writes would keep', () => {
     for (const [name, span] of SPANS) for (const width of WIDTHS) for (const zone of ZONES) {
       const { list, items } = over(span), { table, t } = holding(items, [90], { width, zone }), says = [name, width, zone];
       expect([...says, table.bins.reduce((s, b) => s + b.total, 0), table.bins.reduce((s, b) => s + b.kept, 0)]).toEqual([...says, 310, 310]);
       let edge = NaN;
       for (const b of table.bins) {
-        const spec = parseMesh(b.token) as ReturnType<typeof parseMesh> & { start: number; end: number };
+        const spec = parseFilter(b.token) as ReturnType<typeof parseFilter> & { start: number; end: number };
         expect([...says, b.token, b.total]).toEqual([...says, b.token, all(t).filter((i) => isKept(t, i) && passes(spec, list[i]!, NOW, zone, null)).length]);
         if (!Number.isNaN(edge)) expect(spec.start).toBe(edge);
         edge = spec.end;
@@ -73,7 +73,7 @@ group('the ruler', () => {
 });
 
 group('a drag on the field', () => {
-  test('writes a span that holds all it covers, to the next whole unit either way, whichever way it was drawn; and counts what that mesh would keep', async () => {
+  test('writes a span that holds all it covers, to the next whole unit either way, whichever way it was drawn; and counts what that filter would keep', async () => {
     for (const [name, span] of SPANS) for (const zone of ZONES) {
       const { list, items } = over(span), { t } = holding(items, [90], { zone }), c = t.clock!;
       for (let k = 0; k < 12; k++) {
@@ -85,7 +85,7 @@ group('a drag on the field', () => {
         const unit = (c.minor === 30 * DAY ? 31 * DAY : c.minor) + (zone === 'America/Chicago' ? HOUR : 0);
         expect([...says, tOf(c, lo) - start <= unit, end - tOf(c, hi) <= unit]).toEqual([...says, true, true]);
         expect(await fieldBrush([b, a, t.seq], {} as never, {} as never)).toEqual(got);
-        expect([...says, got.count]).toEqual([...says, all(t).filter((i) => isKept(t, i) && passes(parseMesh(got.token), list[i]!, NOW, zone, null)).length]);
+        expect([...says, got.count]).toEqual([...says, all(t).filter((i) => isKept(t, i) && passes(parseFilter(got.token), list[i]!, NOW, zone, null)).length]);
         if (c.minor === 7 * DAY) expect(new Date(of.start).getUTCDay()).toBe(1);
         // A unit is wide enough to aim at.
         expect(((c.x1 - c.x0) * unit) / (c.t1 - c.t0)).toBeGreaterThanOrEqual(6);

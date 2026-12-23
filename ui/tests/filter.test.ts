@@ -1,9 +1,9 @@
 import { describe as group, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import {
-  describe, harnessFor, inWorkspace, looksLikeFilter, markOf, monthKey, parseMesh, parseSpan, passes, periodKey, quarterKey, spanAt, splitDraft, vendorFor, weekKey, yearKey,
+  describe, harnessFor, inWorkspace, looksLikeFilter, markOf, monthKey, parseFilter, parseSpan, passes, periodKey, quarterKey, spanAt, splitDraft, vendorFor, weekKey, yearKey,
   type Sample,
-} from '../lib/mesh';
+} from '../lib/filter';
 
 const HOUR = 3_600_000;
 const at = (iso: string) => Date.parse(iso);
@@ -13,9 +13,9 @@ const sample = (over: Partial<Sample> = {}): Sample => ({
   id: 'c1', name: 'siftd', workspace: '/home/ada/code/siftd', model: 'claude-opus-5-5', vendor: 'anthropic',
   harness: 'claude_code', tags: ['review'], at: at('2026-11-20T10:00:00Z'), cost: 2, tokens: 1000, turns: 3, ...over,
 });
-const passesAt = (token: string, c: Sample, zone = 'UTC') => passes(parseMesh(token), c, NOW, zone, null);
+const passesAt = (token: string, c: Sample, zone = 'UTC') => passes(parseFilter(token), c, NOW, zone, null);
 
-group('parseMesh', () => {
+group('parseFilter', () => {
   test.each([
     ['sqlite migration', { kind: 'text', value: 'sqlite migration', negate: false, odd: false }],
     ['ws:siftd', { kind: 'ws', value: 'siftd', negate: false }],
@@ -30,26 +30,26 @@ group('parseMesh', () => {
     ['-ws:bench', { kind: 'ws', value: 'bench', negate: true }],
     ['-via:aider', { kind: 'via', value: 'aider', negate: true }],
   ])('%s', (token, expected) => {
-    expect(parseMesh(token)).toEqual(expected as never);
+    expect(parseFilter(token)).toEqual(expected as never);
   });
 
   test('a span of time is an amount in milliseconds, worded for the plate', () => {
-    expect(parseMesh('7d')).toMatchObject({ kind: 'when', amount: 7 * 24 * HOUR, value: '7 days' });
-    expect(parseMesh('1h')).toMatchObject({ kind: 'when', amount: HOUR, value: '1 hour' });
-    expect(parseMesh('since:2w')).toMatchObject({ kind: 'when', amount: 14 * 24 * HOUR });
+    expect(parseFilter('7d')).toMatchObject({ kind: 'when', amount: 7 * 24 * HOUR, value: '7 days' });
+    expect(parseFilter('1h')).toMatchObject({ kind: 'when', amount: HOUR, value: '1 hour' });
+    expect(parseFilter('since:2w')).toMatchObject({ kind: 'when', amount: 14 * 24 * HOUR });
   });
 
   test('cost, tokens and turns take a bound', () => {
-    expect(parseMesh('$>5')).toMatchObject({ kind: 'cost', op: '>', amount: 5, value: 'over $5' });
-    expect(parseMesh('<$0.5')).toMatchObject({ kind: 'cost', op: '<', amount: 0.5 });
-    expect(parseMesh('tokens:>1.5m')).toMatchObject({ kind: 'tokens', op: '>', amount: 1_500_000 });
-    expect(parseMesh('turns:<3')).toMatchObject({ kind: 'turns', op: '<', amount: 3 });
+    expect(parseFilter('$>5')).toMatchObject({ kind: 'cost', op: '>', amount: 5, value: 'over $5' });
+    expect(parseFilter('<$0.5')).toMatchObject({ kind: 'cost', op: '<', amount: 0.5 });
+    expect(parseFilter('tokens:>1.5m')).toMatchObject({ kind: 'tokens', op: '>', amount: 1_500_000 });
+    expect(parseFilter('turns:<3')).toMatchObject({ kind: 'turns', op: '<', amount: 3 });
   });
 
   test('what is not a facet is text, punctuation and all', () => {
-    expect(parseMesh('a:b')).toMatchObject({ kind: 'text', value: 'a:b' });
-    expect(parseMesh('-')).toMatchObject({ kind: 'text', value: '-', negate: false });
-    expect(parseMesh('$5')).toMatchObject({ kind: 'text', value: '$5' });
+    expect(parseFilter('a:b')).toMatchObject({ kind: 'text', value: 'a:b' });
+    expect(parseFilter('-')).toMatchObject({ kind: 'text', value: '-', negate: false });
+    expect(parseFilter('$5')).toMatchObject({ kind: 'text', value: '$5' });
   });
 });
 
@@ -67,25 +67,25 @@ group('on: a span of the calendar', () => {
     ['2026-11', 'month', '2026-11', 'Nov 2026'],
     ['2026-W47', 'week', '2026-W47', 'week 47, 2026'],
   ])('%s', (token, unit, key, value) => {
-    expect(parseMesh(token)).toMatchObject({ kind: 'on', unit, key, value, negate: false });
+    expect(parseFilter(token)).toMatchObject({ kind: 'on', unit, key, value, negate: false });
   });
 
   test('only the unambiguous forms go bare; an impossible date is text', () => {
-    expect(parseMesh('2026')).toMatchObject({ kind: 'text', value: '2026' });
-    expect(parseMesh('2026-Q4')).toMatchObject({ kind: 'text' });
-    expect(parseMesh('2026-3')).toMatchObject({ kind: 'text' });
-    expect(parseMesh('on:2026-13')).toMatchObject({ kind: 'text' });
-    expect(parseMesh('2026-02-30')).toMatchObject({ kind: 'text' });
-    expect(parseMesh('on:2026-Q5')).toMatchObject({ kind: 'text' });
-    expect(parseMesh('on:2026-W53')).toMatchObject({ kind: 'on', key: '2026-W53' });
-    expect(parseMesh('2025-W53')).toMatchObject({ kind: 'text' });
-    expect(parseMesh('on:2028-02-29')).toMatchObject({ kind: 'on', key: '2028-02-29' });
+    expect(parseFilter('2026')).toMatchObject({ kind: 'text', value: '2026' });
+    expect(parseFilter('2026-Q4')).toMatchObject({ kind: 'text' });
+    expect(parseFilter('2026-3')).toMatchObject({ kind: 'text' });
+    expect(parseFilter('on:2026-13')).toMatchObject({ kind: 'text' });
+    expect(parseFilter('2026-02-30')).toMatchObject({ kind: 'text' });
+    expect(parseFilter('on:2026-Q5')).toMatchObject({ kind: 'text' });
+    expect(parseFilter('on:2026-W53')).toMatchObject({ kind: 'on', key: '2026-W53' });
+    expect(parseFilter('2025-W53')).toMatchObject({ kind: 'text' });
+    expect(parseFilter('on:2028-02-29')).toMatchObject({ kind: 'on', key: '2028-02-29' });
   });
 
   test('turned over, and on its plate', () => {
-    expect(parseMesh('-on:2026-11')).toMatchObject({ kind: 'on', negate: true });
-    expect(describe(parseMesh('-2026-11'))).toEqual({ kind: 'not during', value: 'Nov 2026' });
-    expect(describe(parseMesh('2026-W47'))).toEqual({ kind: 'during', value: 'week 47, 2026' });
+    expect(parseFilter('-on:2026-11')).toMatchObject({ kind: 'on', negate: true });
+    expect(describe(parseFilter('-2026-11'))).toEqual({ kind: 'not during', value: 'Nov 2026' });
+    expect(describe(parseFilter('2026-W47'))).toEqual({ kind: 'during', value: 'week 47, 2026' });
   });
 
   test('days are the viewer\'s: the zone moves a late conversation to the next day', () => {
@@ -178,12 +178,12 @@ group('via and by', () => {
     expect(passesAt('7d', sample({ at: NOW - 6 * 24 * HOUR }))).toBe(true);
     expect(passesAt('7d', sample({ at: NOW - 8 * 24 * HOUR }))).toBe(false);
     expect(passesAt('$>1', sample())).toBe(true);
-    expect(passes(parseMesh('sqlite'), sample(), NOW, 'UTC', new Set(['other']))).toBe(false);
-    expect(passes(parseMesh('-sqlite'), sample(), NOW, 'UTC', new Set(['other']))).toBe(true);
-    expect(passes(parseMesh('sqlite'), sample(), NOW, 'UTC', null)).toBe(true);
+    expect(passes(parseFilter('sqlite'), sample(), NOW, 'UTC', new Set(['other']))).toBe(false);
+    expect(passes(parseFilter('-sqlite'), sample(), NOW, 'UTC', new Set(['other']))).toBe(true);
+    expect(passes(parseFilter('sqlite'), sample(), NOW, 'UTC', null)).toBe(true);
   });
 
-  test('a mesh\'s mark is the harness or the lab it most likely means', () => {
+  test('a filter\'s mark is the harness or the lab it most likely means', () => {
     expect(harnessFor('pi')).toBe('pi_agent');
     expect(harnessFor('copilot')).toBe('copilot_cli');
     expect(harnessFor('claude', new Map([['claude_web', 9], ['claude_code', 2]]))).toBe('claude_web');
@@ -192,9 +192,9 @@ group('via and by', () => {
     expect(vendorFor('anth')).toBe('anthropic');
     expect(vendorFor('m', new Map([['minimax', 1], ['meta', 5]]))).toBe('meta');
     expect(vendorFor('claude')).toBe('unknown');
-    expect(markOf(parseMesh('via:codex'))).toBe('codex_cli');
-    expect(markOf(parseMesh('by:google'))).toBe('google');
-    expect(markOf(parseMesh('ws:siftd'))).toBe('');
+    expect(markOf(parseFilter('via:codex'))).toBe('codex_cli');
+    expect(markOf(parseFilter('by:google'))).toBe('google');
+    expect(markOf(parseFilter('ws:siftd'))).toBe('');
   });
 });
 
@@ -245,7 +245,7 @@ group('cost, tokens and turns: strict bounds; an unknown cost passes no cost tes
     expect(passesAt('turns:<11', c)).toBe(true);
   });
 
-  test('an unknown cost is neither over nor under; turned over, a cost mesh keeps it', () => {
+  test('an unknown cost is neither over nor under; turned over, a cost filter keeps it', () => {
     const unknown = sample({ cost: null });
     expect(passesAt('$<1', unknown)).toBe(false);
     expect(passesAt('$>0', unknown)).toBe(false);
@@ -265,7 +265,7 @@ group('a filter that did not parse still searches its words, flagged odd', () =>
     '2026-02-30', '2025-W53', '2026-00',
     'sqlite in:siftd', 'migration -via:codex', 'error on:2026-11-20', 'slow $>5',
   ])('%s', (token) => {
-    const spec = parseMesh(token);
+    const spec = parseFilter(token);
     expect(spec).toMatchObject({ kind: 'text', odd: true });
   });
 
@@ -273,27 +273,27 @@ group('a filter that did not parse still searches its words, flagged odd', () =>
     'sqlite migration', 'http://localhost:8792', 'https://example.com/a:b', 'foo::bar', 'std::vector', 'key: value', 'a:b', 'note:', 'TODO: fix',
     '$5', '$HOME', '$PATH:/usr/bin', '<div>', '->', '-', '#', '# heading', '2026', '2026-Q4', '2026-3', '"in:siftd"', '"date:2026" migration', 'C:\\Users',
     'mode:dark', 'type: module', 'localhost:3000', '12:30',
-  ])('%s is content, and typed it is one mesh', (token) => {
-    expect(parseMesh(token)).toMatchObject({ kind: 'text', odd: false });
+  ])('%s is content, and typed it is one filter', (token) => {
+    expect(parseFilter(token)).toMatchObject({ kind: 'text', odd: false });
     expect(splitDraft(token)).toEqual([token.toLowerCase()]);
   });
 
-  test('what parses is never odd, and an odd mesh keeps its words and its turn', () => {
-    for (const token of ['on:2026', 'in:siftd', '$>5', '7d', '#review', '2026-11-20']) expect(parseMesh(token).kind).not.toBe('text');
-    expect(parseMesh('-date:2026')).toEqual({ kind: 'text', value: 'date:2026', negate: true, odd: true });
+  test('what parses is never odd, and an odd filter keeps its words and its turn', () => {
+    for (const token of ['on:2026', 'in:siftd', '$>5', '7d', '#review', '2026-11-20']) expect(parseFilter(token).kind).not.toBe('text');
+    expect(parseFilter('-date:2026')).toEqual({ kind: 'text', value: 'date:2026', negate: true, odd: true });
     expect(looksLikeFilter('a word or two')).toBe(false);
   });
 });
 
 test('nameplates', () => {
-  expect(describe(parseMesh('ws:siftd'))).toEqual({ kind: 'in', value: 'siftd' });
-  expect(describe(parseMesh('-in:siftd'))).toEqual({ kind: 'not in', value: 'siftd' });
-  expect(describe(parseMesh('#review'))).toEqual({ kind: 'tag', value: 'review' });
-  expect(describe(parseMesh('via:claude_code'))).toEqual({ kind: 'via', value: 'claude_code' });
-  expect(describe(parseMesh('-by:openai'))).toEqual({ kind: 'not by', value: 'openai' });
-  expect(describe(parseMesh('model:fable'))).toEqual({ kind: 'model', value: 'fable' });
-  expect(describe(parseMesh('sqlite'))).toEqual({ kind: 'mentions', value: 'sqlite' });
-  expect(describe(parseMesh('on:2026-Q4'))).toEqual({ kind: 'during', value: 'Q4 2026' });
+  expect(describe(parseFilter('ws:siftd'))).toEqual({ kind: 'in', value: 'siftd' });
+  expect(describe(parseFilter('-in:siftd'))).toEqual({ kind: 'not in', value: 'siftd' });
+  expect(describe(parseFilter('#review'))).toEqual({ kind: 'tag', value: 'review' });
+  expect(describe(parseFilter('via:claude_code'))).toEqual({ kind: 'via', value: 'claude_code' });
+  expect(describe(parseFilter('-by:openai'))).toEqual({ kind: 'not by', value: 'openai' });
+  expect(describe(parseFilter('model:fable'))).toEqual({ kind: 'model', value: 'fable' });
+  expect(describe(parseFilter('sqlite'))).toEqual({ kind: 'mentions', value: 'sqlite' });
+  expect(describe(parseFilter('on:2026-Q4'))).toEqual({ kind: 'during', value: 'Q4 2026' });
 });
 
 
@@ -309,7 +309,7 @@ group('is: and has:', () => {
     ['has:errors', { kind: 'has', value: 'error', negate: false }],
     ['has:agents', { kind: 'has', value: 'agents', negate: false }],
     ['-has:error', { kind: 'has', value: 'error', negate: true }],
-  ])('%s parses', (token, spec) => expect(parseMesh(token)).toEqual(spec as never));
+  ])('%s parses', (token, spec) => expect(parseFilter(token)).toEqual(spec as never));
 
   test('a sub-agent and a root, and the opposite of each', () => {
     expect(passesAt('is:subagent', kid())).toBe(true);
@@ -326,15 +326,15 @@ group('is: and has:', () => {
     expect(passesAt('has:error', sample({ errors: 0 }))).toBe(false);
     expect(passesAt('has:error', sample())).toBe(false);
     expect(passesAt('-has:error', sample())).toBe(true);
-    expect(passes(parseMesh('has:agents'), sample({ id: 'p1' }), NOW, 'UTC', new Set(['p1']))).toBe(true);
-    expect(passes(parseMesh('has:agents'), sample({ id: 'c9' }), NOW, 'UTC', new Set(['p1']))).toBe(false);
-    expect(passes(parseMesh('-has:agents'), sample({ id: 'c9' }), NOW, 'UTC', new Set(['p1']))).toBe(true);
+    expect(passes(parseFilter('has:agents'), sample({ id: 'p1' }), NOW, 'UTC', new Set(['p1']))).toBe(true);
+    expect(passes(parseFilter('has:agents'), sample({ id: 'c9' }), NOW, 'UTC', new Set(['p1']))).toBe(false);
+    expect(passes(parseFilter('-has:agents'), sample({ id: 'c9' }), NOW, 'UTC', new Set(['p1']))).toBe(true);
   });
 
   test('a value that is none of ours reads as words and says so', () => {
-    expect(parseMesh('is:banana')).toMatchObject({ kind: 'text', odd: true });
-    expect(parseMesh('has:')).toMatchObject({ kind: 'text', odd: true });
-    expect(parseMesh('has:luck')).toMatchObject({ kind: 'text', odd: true });
+    expect(parseFilter('is:banana')).toMatchObject({ kind: 'text', odd: true });
+    expect(parseFilter('has:')).toMatchObject({ kind: 'text', odd: true });
+    expect(parseFilter('has:luck')).toMatchObject({ kind: 'text', odd: true });
   });
 });
 
@@ -348,7 +348,7 @@ group('tool:, failed:, shell:, branch:, agent:', () => {
     ['branch:Main', { kind: 'branch', value: 'main', negate: false }],
     ['agent:Explore', { kind: 'agent', value: 'explore', negate: false }],
     ['-tool:edit', { kind: 'tool', value: 'edit', negate: true }],
-  ])('%s parses', (token, spec) => expect(parseMesh(token)).toEqual(spec as never));
+  ])('%s parses', (token, spec) => expect(parseFilter(token)).toEqual(spec as never));
 
   test('a tool whose name holds the text, in any case', () => {
     const c = sample({ tools: { 'file.edit': 3, 'shell.execute': 1 } });
@@ -392,13 +392,13 @@ group('tool:, failed:, shell:, branch:, agent:', () => {
   });
 
   test('without a value they are still being typed: words, odd', () => {
-    for (const t of ['tool:', 'failed:', 'shell:', 'branch:', 'agent:']) expect(parseMesh(t)).toMatchObject({ kind: 'text', odd: true });
+    for (const t of ['tool:', 'failed:', 'shell:', 'branch:', 'agent:']) expect(parseFilter(t)).toMatchObject({ kind: 'text', odd: true });
   });
 });
 
 group('on: spans of days and of minutes', () => {
   test('whole days, both ends inclusive, in the viewer\'s day', () => {
-    const spec = parseMesh('on:2026-11-10..2026-11-17');
+    const spec = parseFilter('on:2026-11-10..2026-11-17');
     expect(spec).toMatchObject({ kind: 'on', unit: 'day', key: '2026-11-10..2026-11-17', value: '10 Nov – 17 Nov 2026' });
     expect(passesAt('on:2026-11-10..2026-11-17', sample({ at: at('2026-11-10T00:00:00Z') }))).toBe(true);
     expect(passesAt('on:2026-11-10..2026-11-17', sample({ at: at('2026-11-17T23:59:00Z') }))).toBe(true);
@@ -409,14 +409,14 @@ group('on: spans of days and of minutes', () => {
   });
 
   test('a reversed span is put in order; one day is one day', () => {
-    expect(parseMesh('on:2026-11-17..2026-11-10')).toMatchObject({ key: '2026-11-10..2026-11-17' });
-    expect(parseMesh('on:2026-11-17..2026-11-17')).toMatchObject({ value: '17 Nov 2026' });
-    expect(parseMesh('on:2026-12-30..2027-01-02')).toMatchObject({ value: '30 Dec 2026 – 2 Jan 2027' });
+    expect(parseFilter('on:2026-11-17..2026-11-10')).toMatchObject({ key: '2026-11-10..2026-11-17' });
+    expect(parseFilter('on:2026-11-17..2026-11-17')).toMatchObject({ value: '17 Nov 2026' });
+    expect(parseFilter('on:2026-12-30..2027-01-02')).toMatchObject({ value: '30 Dec 2026 – 2 Jan 2027' });
   });
 
   test('minutes, in full and in the short form', () => {
-    const full = parseMesh('on:2026-11-27T13:45..2026-11-27T18:15');
-    const short = parseMesh('on:2026-11-27T13:45..18:15');
+    const full = parseFilter('on:2026-11-27T13:45..2026-11-27T18:15');
+    const short = parseFilter('on:2026-11-27T13:45..18:15');
     expect(short).toEqual(full);
     expect(full).toMatchObject({ kind: 'on', key: '2026-11-27T13:45..2026-11-27T18:15', value: '27 Nov 13:45 – 18:15' });
     const here = (hhmm: string) => passesAt('on:2026-11-27T13:45..18:15', sample({ at: at(`2026-11-27T${hhmm}:00Z`) }));
@@ -429,15 +429,15 @@ group('on: spans of days and of minutes', () => {
   });
 
   test.each(['on:2026-11-10..banana', 'on:2026-02-30..2026-03-02', 'on:2026-11-27T25:00..2026-11-27T26:00', 'on:2026-11-10..', 'on:..2026-11-10', 'on:2026-11-27..18:15'])(
-    '%s does not parse: words, odd', (token) => expect(parseMesh(token)).toMatchObject({ kind: 'text', odd: true }),
+    '%s does not parse: words, odd', (token) => expect(parseFilter(token)).toMatchObject({ kind: 'text', odd: true }),
   );
 });
 
 group('at: and dow:', () => {
   test('an hour, local; a range, both ends inclusive; it may wrap midnight', () => {
-    expect(parseMesh('at:22')).toMatchObject({ kind: 'at', from: 22, to: 22, value: '22:00' });
-    expect(parseMesh('at:22h')).toMatchObject({ kind: 'at', from: 22, to: 22 });
-    expect(parseMesh('at:21-02')).toMatchObject({ kind: 'at', from: 21, to: 2, value: '21:00 – 02:59' });
+    expect(parseFilter('at:22')).toMatchObject({ kind: 'at', from: 22, to: 22, value: '22:00' });
+    expect(parseFilter('at:22h')).toMatchObject({ kind: 'at', from: 22, to: 22 });
+    expect(parseFilter('at:21-02')).toMatchObject({ kind: 'at', from: 21, to: 2, value: '21:00 – 02:59' });
     const hour = (h: number, m = 0) => at(`2026-11-20T${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:00Z`);
     expect(passesAt('at:22', sample({ at: hour(22, 59) }))).toBe(true);
     expect(passesAt('at:22', sample({ at: hour(23) }))).toBe(false);
@@ -450,14 +450,14 @@ group('at: and dow:', () => {
   });
 
   test('an hour past 23 does not parse', () => {
-    expect(parseMesh('at:24')).toMatchObject({ kind: 'text', odd: true });
-    expect(parseMesh('at:')).toMatchObject({ kind: 'text', odd: true });
+    expect(parseFilter('at:24')).toMatchObject({ kind: 'text', odd: true });
+    expect(parseFilter('at:')).toMatchObject({ kind: 'text', odd: true });
   });
 
   test('a weekday, local; weekday and weekend', () => {
     const fri = sample({ at: at('2026-11-20T23:30:00Z') });
-    expect(parseMesh('dow:mon')).toMatchObject({ kind: 'dow', days: [0], value: 'Monday' });
-    expect(parseMesh('dow:weekend')).toMatchObject({ kind: 'dow', days: [5, 6], value: 'weekends' });
+    expect(parseFilter('dow:mon')).toMatchObject({ kind: 'dow', days: [0], value: 'Monday' });
+    expect(parseFilter('dow:weekend')).toMatchObject({ kind: 'dow', days: [5, 6], value: 'weekends' });
     expect(passesAt('dow:fri', fri)).toBe(true);
     expect(passesAt('dow:friday', fri)).toBe(true);
     expect(passesAt('dow:mon', fri)).toBe(false);
@@ -466,36 +466,36 @@ group('at: and dow:', () => {
     expect(passesAt('-dow:weekend', fri)).toBe(true);
     expect(passesAt('dow:sat', fri, 'Africa/Lagos')).toBe(true);
     expect(passesAt('dow:weekend', fri, 'Africa/Lagos')).toBe(true);
-    expect(parseMesh('dow:someday')).toMatchObject({ kind: 'text', odd: true });
+    expect(parseFilter('dow:someday')).toMatchObject({ kind: 'text', odd: true });
   });
 });
 
 group('~ meaning', () => {
   test('parses its text; negates; a bare ~ is words that look like a filter', () => {
-    expect(parseMesh('~migration plan')).toEqual({ kind: 'near', value: 'migration plan', negate: false });
-    expect(parseMesh('~ migration plan')).toMatchObject({ kind: 'near', value: 'migration plan' });
-    expect(parseMesh('-~migration')).toEqual({ kind: 'near', value: 'migration', negate: true });
-    expect(parseMesh('~')).toMatchObject({ kind: 'text', odd: true });
-    expect(parseMesh('so ~it goes')).toMatchObject({ kind: 'text', odd: false });
+    expect(parseFilter('~migration plan')).toEqual({ kind: 'near', value: 'migration plan', negate: false });
+    expect(parseFilter('~ migration plan')).toMatchObject({ kind: 'near', value: 'migration plan' });
+    expect(parseFilter('-~migration')).toEqual({ kind: 'near', value: 'migration', negate: true });
+    expect(parseFilter('~')).toMatchObject({ kind: 'text', odd: true });
+    expect(parseFilter('so ~it goes')).toMatchObject({ kind: 'text', odd: false });
   });
 
   test('what the server returned passes; a draft, or a failed search, passes everything even turned over', () => {
     const found = new Set(['c1']);
-    expect(passes(parseMesh('~x'), sample({ id: 'c1' }), NOW, 'UTC', found)).toBe(true);
-    expect(passes(parseMesh('~x'), sample({ id: 'c2' }), NOW, 'UTC', found)).toBe(false);
-    expect(passes(parseMesh('-~x'), sample({ id: 'c2' }), NOW, 'UTC', found)).toBe(true);
-    expect(passes(parseMesh('~x'), sample({ id: 'c2' }), NOW, 'UTC', null)).toBe(true);
-    expect(passes(parseMesh('-~x'), sample({ id: 'c2' }), NOW, 'UTC', null)).toBe(true);
+    expect(passes(parseFilter('~x'), sample({ id: 'c1' }), NOW, 'UTC', found)).toBe(true);
+    expect(passes(parseFilter('~x'), sample({ id: 'c2' }), NOW, 'UTC', found)).toBe(false);
+    expect(passes(parseFilter('-~x'), sample({ id: 'c2' }), NOW, 'UTC', found)).toBe(true);
+    expect(passes(parseFilter('~x'), sample({ id: 'c2' }), NOW, 'UTC', null)).toBe(true);
+    expect(passes(parseFilter('-~x'), sample({ id: 'c2' }), NOW, 'UTC', null)).toBe(true);
   });
 });
 
 group('describe', () => {
-  test('the new meshes read in words', () => {
-    expect(describe(parseMesh('is:subagent'))).toEqual({ kind: 'is', value: 'subagent' });
-    expect(describe(parseMesh('-has:error'))).toEqual({ kind: 'not has', value: 'error' });
-    expect(describe(parseMesh('tool:edit'))).toEqual({ kind: 'used tool', value: 'edit' });
-    expect(describe(parseMesh('~plan'))).toEqual({ kind: 'near', value: 'plan' });
-    expect(describe(parseMesh('dow:mon'))).toEqual({ kind: 'on', value: 'Monday' });
+  test('the new filters read in words', () => {
+    expect(describe(parseFilter('is:subagent'))).toEqual({ kind: 'is', value: 'subagent' });
+    expect(describe(parseFilter('-has:error'))).toEqual({ kind: 'not has', value: 'error' });
+    expect(describe(parseFilter('tool:edit'))).toEqual({ kind: 'used tool', value: 'edit' });
+    expect(describe(parseFilter('~plan'))).toEqual({ kind: 'near', value: 'plan' });
+    expect(describe(parseFilter('dow:mon'))).toEqual({ kind: 'on', value: 'Monday' });
   });
 });
 
@@ -505,7 +505,7 @@ const tableOf = (head: string) => {
   const lines = read('README.md').split('\n'), from = lines.findIndex((l) => l.startsWith(head));
   return lines.slice(from + 2, lines.findIndex((l, i) => i > from && l === '')).map((l) => l.split(' | ').map((cell) => [...cell.matchAll(/`([^`]+)`/g)].map((m) => m[1]!)));
 };
-const readsAs = (tokens: readonly string[]) => tokens.map(parseMesh);
+const readsAs = (tokens: readonly string[]) => tokens.map(parseFilter);
 
 group('what is typed together', () => {
   test('the README\'s table: a draft stands what each of its parts stands typed by itself', () => {
@@ -552,7 +552,7 @@ group('what is typed together', () => {
     expect(several).toBeGreaterThan(5000);
   });
 
-  test('nothing typed is lost: every word of a draft is in one of its meshes, in order', () => {
+  test('nothing typed is lost: every word of a draft is in one of its filters, in order', () => {
 // A key may be written another way (`#`, `in:`), and so may two values.
     const other: Record<string, string> = { git: 'vcs', errors: 'error' };
     const letters = (text: string) => (text.toLowerCase().replace(/(?<![a-z])(?:in|ws|tag):/g, ' ').match(/[\p{L}\p{N}]+/gu) ?? []).map((w) => other[w] ?? w);

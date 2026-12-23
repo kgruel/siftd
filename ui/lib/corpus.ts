@@ -1,6 +1,6 @@
 import type { Result } from '../app.contract.d.ts';
-import { ASIDE, asksAside, parseMesh, passes, splitDraft, taggedAside, type MeshSpec } from './mesh';
-import { askAtlas, atlasAnswer } from './atlas/mesh';
+import { ASIDE, asksAside, parseFilter, passes, splitDraft, taggedAside, type FilterSpec } from './filter';
+import { askAtlas, atlasAnswer } from './atlas/filter';
 import { latestAtlas } from './atlas/data';
 import { liveIds, liveIdsNow } from './live';
 import { ofFile, touching } from './touched';
@@ -202,7 +202,7 @@ export async function loadCorpus(): Promise<Conversation[]> {
   return shown!.all;
 }
 
-/** Whether the filter nobody writes holds it back (lib/mesh.ts `ASIDE`). A running session has no reply yet, and is no noise. */
+/** Whether the filter nobody writes holds it back (lib/filter.ts `ASIDE`). A running session has no reply yet, and is no noise. */
 export const setAside = (c: Conversation): boolean => !passes(ASIDE, c, 0, 'UTC', taggedAside(c) ? liveIdsNow() : null);
 /** In the last edition, and not set aside there: one that was, and has its reply now, is news. */
 const inView = (c: Conversation | undefined): boolean => c !== undefined && !setAside(c);
@@ -264,12 +264,12 @@ function forgetAnswers(): void {
 export const splitStack = (stack: string): string[] =>
   stack === '' ? [] : stack.split('|').map((t) => t.trim()).filter((t) => t !== '');
 
-/** What the server said to one mesh: the ids it found, and for a mesh the list is ranked by, their order. */
+/** What the server said to one filter: the ids it found, and for a filter the list is ranked by, their order. */
 interface Answered { found: Set<string> | null; failed: boolean; near: Near | null; best: Near | null; resurveyed?: boolean }
 const ANSWERED: Answered = { found: null, failed: false, near: null, best: null };
 const FAILED: Answered = { ...ANSWERED, failed: true };
 
-/** What a mesh needs of the server: its name, how to ask, and for one the page may already hold, that answer. */
+/** What a filter needs of the server: its name, how to ask, and for one the page may already hold, that answer. */
 interface Question { key: string; ask: () => Promise<Answered>; here?: () => Answered | null }
 
 /** Each answer, by what was asked. It is here or it is not, so a sift never waits for one. */
@@ -277,8 +277,8 @@ const answers = new Map<string, Answered>();
 /** Counts the edition the searches are of, and the answers that have come. */
 let sought = 0, landed = 0;
 
-/** null when the page can answer this mesh alone. `typing`: its last word may not be finished. `ranks`: the list is to be in this mesh's order. */
-function questionOf(spec: MeshSpec, token: string, typing: boolean, ranks: boolean): Question | null {
+/** null when the page can answer this filter alone. `typing`: its last word may not be finished. `ranks`: the list is to be in this filter's order. */
+function questionOf(spec: FilterSpec, token: string, typing: boolean, ranks: boolean): Question | null {
   if (spec.kind === 'is' && spec.value === 'live') {
     const said = (ids: Set<string>): Answered => ({ ...ANSWERED, found: ids });
     return { key: 'live', ask: async () => said(await liveIds()), here: () => { const ids = liveIdsNow(); return ids && said(ids); } };
@@ -299,7 +299,7 @@ function questionOf(spec: MeshSpec, token: string, typing: boolean, ranks: boole
 const hereOf = (q: Question): Answered | null => q.here?.() ?? answers.get(q.key) ?? null;
 
 /**
- * The meshes that stand and those the draft would stand, as tokens. `committed` of them stand. The draft's last, at
+ * The filters that stand and those the draft would stand, as tokens. `committed` of them stand. The draft's last, at
  * `typing` (-1: there is no draft), is the one the hand is on; the ones before it are as they will stand.
  */
 export interface Tokens { tokens: string[]; committed: number; typing: number }
@@ -308,15 +308,15 @@ export function tokensOf(stack: string, draft: string): Tokens {
   return { tokens, committed: stood.length, typing: tokens.length > stood.length ? tokens.length - 1 : -1 };
 }
 
-interface Asked extends Tokens { stack: string; draft: string; specs: MeshSpec[]; ranks: number; questions: (Question | null)[] }
+interface Asked extends Tokens { stack: string; draft: string; specs: FilterSpec[]; ranks: number; questions: (Question | null)[] }
 
 /**
  * A stack and a draft, read. `order` is the list's as the address has it: a meaning reads best first unless it says
- * `newest`, a word newest first unless it says `best`. `ranks` is the mesh whose order that is, -1 for none.
+ * `newest`, a word newest first unless it says `best`. `ranks` is the filter whose order that is, -1 for none.
  */
 function readStack(stack: string, draft: string, order = ''): Asked {
-  const read = tokensOf(stack, draft), { tokens, committed, typing } = read, specs = tokens.map(parseMesh);
-  const last = (test: (spec: MeshSpec) => boolean) => specs.findLastIndex((spec, m) => m < committed && !spec.negate && test(spec));
+  const read = tokensOf(stack, draft), { tokens, committed, typing } = read, specs = tokens.map(parseFilter);
+  const last = (test: (spec: FilterSpec) => boolean) => specs.findLastIndex((spec, m) => m < committed && !spec.negate && test(spec));
   const near = last((spec) => spec.kind === 'near');
   const ranks = order === 'newest' ? -1 : near >= 0 ? near : order === 'best' ? last((spec) => spec.kind === 'text' && ftsQuery(spec.value) !== '') : -1;
   return { ...read, stack, draft, specs, ranks, questions: specs.map((spec, m) => questionOf(spec, tokens[m]!, m === typing, m === ranks)) };
@@ -339,44 +339,44 @@ export async function answerStack(stack: string, draft: string, order = ''): Pro
 
 export interface Sifted extends Tokens {
   all: Conversation[];
-  specs: MeshSpec[];
-  /** Per conversation of `all`: the first mesh that holds it, or `specs.length` when it passes them all; `SET_ASIDE` for one set aside. */
+  specs: FilterSpec[];
+  /** Per conversation of `all`: the first filter that holds it, or `specs.length` when it passes them all; `SET_ASIDE` for one set aside. */
   band: number[];
   /**
-   * Per conversation: were the mesh that holds it lifted, the next mesh that would
+   * Per conversation: were the filter that holds it lifted, the next filter that would
    * hold it too (`specs.length`: none, it would reach the pan). For a kept one, `specs.length`. For one set aside, the
    * first that would hold it.
    */
   next: number[];
-  /** Per mesh: how many it holds. */
+  /** Per filter: how many it holds. */
   held: number[];
-  /** Per mesh: its text search failed (it then passes everything). */
+  /** Per filter: its text search failed (it then passes everything). */
   failed: boolean[];
-  /** Per mesh: the server has not answered it yet. It then lets through what the last whole answer kept. */
+  /** Per filter: the server has not answered it yet. It then lets through what the last whole answer kept. */
   asking: boolean[];
-  /** Per mesh: it is not asked about while it is written so (a meaning before Return, a word of a letter or two), so what it would hold is not known. */
+  /** Per filter: it is not asked about while it is written so (a meaning before Return, a word of a letter or two), so what it would hold is not known. */
   unasked: boolean[];
-  /** Per mesh: the ids it asked for (null: none, or it failed, or it waits). */
+  /** Per filter: the ids it asked for (null: none, or it failed, or it waits). */
   found: (Set<string> | null)[];
-  /** Per mesh: a committed `~` mesh's answer (rank, scores, whether the server fell back to words); null for any other. */
+  /** Per filter: a committed `~` filter's answer (rank, scores, whether the server fell back to words); null for any other. */
   near: (Near | null)[];
   /** The order the list is to be in, best first; null for newest first. */
   best: Near | null;
   /** What passes them all, newest first. */
   kept: Conversation[];
-  /** What would too and is set aside, newest first: none while the sift asks for such (`asksAside`, lib/mesh.ts). And how many are, whatever the sift. */
+  /** What would too and is set aside, newest first: none while the sift asks for such (`asksAside`, lib/filter.ts). And how many are, whatever the sift. */
   aside: Conversation[];
   asideAll: number;
 }
 /** The band of what the filter nobody writes holds back: before every other, and no bay. */
 export const SET_ASIDE = -1;
 
-/** An answer with no mesh waiting: what was asked, and what the page goes on showing of it while the next one waits. */
+/** An answer with no filter waiting: what was asked, and what the page goes on showing of it while the next one waits. */
 export interface Whole { stack: string; draft: string; kept: readonly Conversation[]; aside: readonly Conversation[]; best: Near | null }
 let whole: Whole | null = null;
 const NOTHING: Conversation[] = [];
 
-/** The answer before there is one: every mesh stands and waits, and nothing has come. */
+/** The answer before there is one: every filter stands and waits, and nothing has come. */
 export function unsifted(stack: string, draft: string): Sifted & { whole: Whole } {
   const { tokens, committed, typing, specs } = readStack(stack, draft);
   return {
@@ -385,7 +385,7 @@ export function unsifted(stack: string, draft: string): Sifted & { whole: Whole 
   };
 }
 
-/** The whole answer: every mesh that asks the server is waited for. */
+/** The whole answer: every filter that asks the server is waited for. */
 export async function sifted(stack: string, draft: string, epoch: number, zone: string): Promise<Sifted> {
   await loadCorpus();
   // A newer corpus taken meanwhile has forgotten what was asked of this one.
@@ -397,7 +397,7 @@ export async function sifted(stack: string, draft: string, epoch: number, zone: 
 }
 
 /**
- * What the page shows now, or null before there has been a whole answer. A mesh that waits for the server holds back
+ * What the page shows now, or null before there has been a whole answer. A filter that waits for the server holds back
  * only what the last whole answer did not keep, and the list keeps that one's order, so nothing on screen goes away
  * for a question.
  */

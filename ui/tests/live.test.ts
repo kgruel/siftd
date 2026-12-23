@@ -8,7 +8,7 @@ import { resetDraw } from '../lib/field/draw';
 import { S } from '../lib/field/sim';
 import { blankTargets, keepTargets } from '../lib/field/store';
 import { conversationOf, faceOf, makeLive, orderOf, placesOf, rootsOf, type Deps, type Wire } from '../lib/live';
-import { parseMesh, passes } from '../lib/mesh';
+import { parseFilter, passes } from '../lib/filter';
 import { makeReader } from '../lib/reader';
 import { conv, shapeFields } from './fixtures';
 
@@ -36,9 +36,9 @@ function server(corpus: Conversation[] = []) {
     },
     findConversation: async (id) => corpus.find((c) => c.id === id),
     conversationNow: (id) => corpus.find((c) => c.id === id),
-    // The corpus's own sift, over a corpus of none: what a mesh asks for is what a stack's words say it finds.
+    // The corpus's own sift, over a corpus of none: what a filter asks for is what a stack's words say it finds.
     sifted: async (stack) => {
-      const specs = stack.split('|').map(parseMesh);
+      const specs = stack.split('|').map(parseFilter);
       return { all: at.all, specs, found: specs.map((s) => (s.kind === 'text' ? new Set<string>() : null)) } as unknown as Sifted;
     },
   };
@@ -175,7 +175,7 @@ describe('the lane', () => {
     } finally { S.awakeN = awake; }
   });
 
-  test('a sift lets a line through for the session or for any agent of it, by the archive\'s own meshes', async () => {
+  test('a sift lets a line through for the session or for any agent of it, by the archive\'s own filters', async () => {
     const s = server([conv({ id: 'a', tags: ['release'], workspace: '/w/siftd', name: 'siftd' })]);
     s.at.sessions = [row({ id: 'a' }), row({ id: 'k', parent_id: 'a', workspace: '/w/painted', project: 'painted', agent_type: 'Explore' }), row({ id: 'b', workspace: '/w/portal', project: 'portal', git_remote: 'github.com/ada/reading-room', harness: 'codex_cli', said: 'The lamp is lit.' })];
     const kept = async (stack: string) => (await s.ask(stack)).lines.map((l) => l.id).sort();
@@ -344,10 +344,10 @@ describe('the reader of a running session', () => {
 });
 
 test('is:live keeps what runs now, by the ids the board names', () => {
-  expect(parseMesh('-is:live')).toEqual({ kind: 'is', value: 'live', negate: true });
+  expect(parseFilter('-is:live')).toEqual({ kind: 'is', value: 'live', negate: true });
   const c = conversationOf(row({ id: 'a' }));
   for (const [token, ids, ok] of [['is:live', ['a'], true], ['is:live', ['b'], false], ['is:live', [], false], ['-is:live', ['a'], false], ['-is:live', [], true]] as const) {
-    expect([token, ids, passes(parseMesh(token), c, NOW, 'UTC', new Set(ids))]).toEqual([token, ids, ok]);
+    expect([token, ids, passes(parseFilter(token), c, NOW, 'UTC', new Set(ids))]).toEqual([token, ids, ok]);
   }
 });
 

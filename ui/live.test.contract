@@ -84,7 +84,7 @@ test "the lane's room is settled with the list and holds between: what begins is
   type "field" key "Enter"
   clock data
   clock settle
-  tap "mesh-1-lift"
+  tap "filter-1-lift"
   clock data
   clock settle
   expect state laneH == 96
@@ -153,7 +153,7 @@ test "the one that waits for you comes first, but no line moves under a pointer;
   expect text "lane-more" == "2 more"
   request POST "/__live" {"step": "off"}
 
-test "the lane passes through the sift and says what the sift holds, with no room for lines it has not; is:live is a mesh of its own"
+test "the lane passes through the sift and says what the sift holds, with no room for lines it has not; is:live is a filter of its own"
   clock data
   request POST "/__live" {"step": "two"}
   reload
@@ -180,8 +180,8 @@ test "the lane passes through the sift and says what the sift holds, with no roo
   clock settle
   expect text "lane-tally" == "2 held back"
   expect state laneH == 36
-  tap "mesh-2-lift"
-  tap "mesh-1-lift"
+  tap "filter-2-lift"
+  tap "filter-1-lift"
   clock data
   clock settle
   expect state laneH == 96

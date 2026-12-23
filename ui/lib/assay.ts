@@ -6,7 +6,7 @@ import { KIND_HATCH, ledger, weigh as weighUsage, type Economy, type Usage } fro
 import { compact, dollars } from './format';
 import { toRow } from './list';
 import { HARNESS_MARKS, VENDOR_MARKS, harnessMark, vendorMark, vendorOf } from './marks';
-import { ASIDE_KINDS, exactly, parseMesh } from './mesh';
+import { ASIDE_KINDS, exactly, parseFilter } from './filter';
 import { plates } from './plates';
 import { CARD_DAYS, CARD_W, type CardData, type Lead } from './plates/card';
 import { CROP, onFigure } from './plates/frame';
@@ -230,7 +230,7 @@ function weeksOf(days: Days, weigh: Weigh): Assay['weeks'] {
       label: `Week of ${dayText(monday, false)}`,
       token: `on:${key}`,
       value: weigh === 'count' ? conversations(count) : `${amount(weigh, sum(list.map((d) => d.weight)))} · ${conversations(count)}`,
-      days: list.map((d) => ({ key: d.key, kind: 'day', text: String(d.dom), token: d.mesh, x: d.x, y: d.y, said: `${daySaid(d, weigh)}. Filter by it.` })),
+      days: list.map((d) => ({ key: d.key, kind: 'day', text: String(d.dom), token: d.token, x: d.x, y: d.y, said: `${daySaid(d, weigh)}. Filter by it.` })),
     };
   });
 }
@@ -258,7 +258,7 @@ function hourSpots(dial: Dial, weigh: Weigh): { hours: Spot[]; weekdays: Spot[] 
 function whenFacts(days: Days, dial: Dial, weigh: Weigh): Figure[] {
   const top = days.facts.heaviest, day = top === null ? null : days.dots.find((d) => d.key === top.key)!;
   return [
-    { label: 'most in a day', value: day === null ? '–' : `${amount(weigh, day.weight)} on ${dayText(day.day)}`, token: day?.mesh ?? '' },
+    { label: 'most in a day', value: day === null ? '–' : `${amount(weigh, day.weight)} on ${dayText(day.day)}`, token: day?.token ?? '' },
     { label: 'longest streak', value: noun(days.facts.longestRun, 'day', 'days'), token: '' },
     { label: 'busiest hour', value: dial.facts.busiest || '–', token: dial.busiest === null ? '' : hourToken(dial.busiest) },
     { label: 'after 21:00', value: dial.total > 0 ? share(dial.nightShare) : '–', token: dial.total > 0 ? 'at:21-03' : '' },
@@ -441,7 +441,7 @@ function cardOf(kept: readonly Conversation[], e: Economy, weigh: Weigh, dial: D
   const filters = splitStack(stack), calls = sum(kept.map(callsOf)), facts = dial.facts;
   return {
     scope: filters.length === 0 ? 'every conversation' : filters.length === 1 ? 'under one filter' : `under ${filters.length} filters`,
-    filters: filters.map((token) => { const { kind, value } = plateOf(parseMesh(token)); return `${kind} ${value}`.trim(); }).join('  ·  '),
+    filters: filters.map((token) => { const { kind, value } = plateOf(parseFilter(token)); return `${kind} ${value}`.trim(); }).join('  ·  '),
     span: spanText(span.first, span.last),
     issued: `${now.getUTCDate()} ${MONTHS[now.getUTCMonth()]} ${now.getUTCFullYear()}`,
     lead: leadOf(kept, e, weigh),
@@ -558,7 +558,7 @@ function dayAim(px: number, py: number, x0: number, y0: number, down: boolean, s
   }
   if (at === null) return nothing;
   const dot = days.dots.find((d) => d.key === at)!;
-  return { key: at, token: dot.count > 0 ? dot.mesh : '', caption: dot.count > 0 ? press(daySaid(dot, weigh)) : `${dayText(dot.day)}: nothing.` };
+  return { key: at, token: dot.count > 0 ? dot.token : '', caption: dot.count > 0 ? press(daySaid(dot, weigh)) : `${dayText(dot.day)}: nothing.` };
 }
 
 /** The dial under the pointer, or its key with the focus: the rim is an hour (`at:22`), a ring is a weekday (`dow:mon`). */

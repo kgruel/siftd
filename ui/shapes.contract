@@ -40,7 +40,7 @@ shape Geo
   slotW: number
   ribbonH: number
 
-shape Mesh
+shape Filter
   key: string
   n: number
   kind: string
@@ -53,7 +53,7 @@ shape Mesh
   held: number
   pass: number
   grade: string
-  // It is in the slot: the mesh the hand is on, or the empty place for the next. `drafted`: Return would stand it.
+  // It is in the slot: the filter the hand is on, or the empty place for the next. `drafted`: Return would stand it.
   slot: bool
   drafted: bool
   // `ok`, or what is to be said of it: `wait`, `error`, `odd`, `within`, `words`, `nofile`; `unasked` while it is written
@@ -210,8 +210,8 @@ shape Row
   // The tags a person put on it; and siftd's own, in words ("searched siftd"), or ''.
   tags: string[]
   own: string
-  // In a tray: why its mesh holds this one (its cost, its day, "no mention"). In the list,
-  // a standing `~` mesh's score ("near, 0.71"; "–" for a row it has none of; "near, ◆0.71" on a folded swarm that stands
+  // In a tray: why its filter holds this one (its cost, its day, "no mention"). In the list,
+  // a standing `~` filter's score ("near, 0.71"; "–" for a row it has none of; "near, ◆0.71" on a folded swarm that stands
   // where its nearest sub-agent does, "×" on a batch); otherwise ''.
   why: string
   // A swarm: a parent whose kept sub-agents fold under it is fold "open" or "closed"
@@ -235,13 +235,13 @@ shape Row
   failed: number
   parentAt: number
   said: string
-  // The passage a standing word mesh matched, round the hit, or what was done to a standing file mesh's file; all ''
+  // The passage a standing word filter matched, round the hit, or what was done to a standing file filter's file; all ''
   // until it has arrived.
   before: string
   hit: string
   after: string
 
-// What a draft says (`typed`, lib/sift.ts): the meshes Return would stand, in the order they are written.
+// What a draft says (`typed`, lib/sift.ts): the filters Return would stand, in the order they are written.
 shape Typed
   tokens: string[]
 
@@ -274,14 +274,14 @@ shape Page
 shape Sieve
   // There has been a whole answer. Until then this is the frame: every part at its size, nothing in it.
   ready: bool
-  // What it waits for: "loading" (the corpus), "searching" (the server's part of a mesh: the mesh
+  // What it waits for: "loading" (the corpus), "searching" (the server's part of a filter: the filter
   // that waits says so, and the rest is the last whole answer), or "".
   waits: string
   total: number
   kept: number
   drawn: number
   geo: Geo
-  meshes: Mesh[]
+  filters: Filter[]
   // The field's answer: every grain's rest, kept in the data module under this number.
   fieldSeq: number
   via: Share[]
@@ -314,7 +314,7 @@ shape Sieve
   // has for it, before the most it may show (-1: the server has not yet said what runs).
   laneSeq: number
   laneLines: number
-  // Set aside (lib/mesh.ts ASIDE_TAGS): those that would be kept were they not, or none while the sift asks for such;
+  // Set aside (lib/filter.ts ASIDE_TAGS): those that would be kept were they not, or none while the sift asks for such;
   // all there are; and what kinds of thing they are, in a sentence.
   aside: number
   asideAll: number
@@ -326,7 +326,7 @@ shape Sieve
   tallyWorkspaces: number
   span: string
   hints: Hint[]
-  // Nothing is kept: whether a word is among the meshes; and the standing ones that would let something through, were
+  // Nothing is kept: whether a word is among the filters; and the standing ones that would let something through, were
   // one of them lifted, the fewest first (count: how many).
   worded: bool
   without: Hint[]
@@ -336,7 +336,7 @@ shape Sieve
   trayHeld: number
   tray: Row[]
   trayMore: number
-  // What a file mesh cannot say of those it holds; '' for any other.
+  // What a file filter cannot say of those it holds; '' for any other.
   trayNote: string
   openAt: number
   // The archive's list has the open conversation, wherever the sift puts it: a session still running may be in none.
@@ -630,7 +630,7 @@ shape Call
   // Characters of the output left out before what is shown, and after it.
   skipped: number
   cut: number
-  // The mesh that keeps who touched the file it was given; '' for a call on no file.
+  // The filter that keeps who touched the file it was given; '' for a call on no file.
   file: string
   // The session of the agent it sent out, when its log says which and the page can open it; else ''.
   agent: string
@@ -803,7 +803,7 @@ shape Assay
 
 
 shape AtlasPlace
-  // Its cluster on the wire, and the mesh that keeps it (`atlas:c7@5f1c9a`).
+  // Its cluster on the wire, and the filter that keeps it (`atlas:c7@5f1c9a`).
   id: number
   token: string
   name: string
@@ -826,7 +826,7 @@ shape AtlasPlace
   gx: number
   gy: number
   gz: number
-  // Its mesh stands, or is in the draft.
+  // Its filter stands, or is in the draft.
   on: bool
   // Its name in its two parts (`siftd / pan`): the stamp's part, and the term that tells it from its neighbours.
   head: string
@@ -846,7 +846,7 @@ shape AtlasLabel
   dy: number
   w: number
   h: number
-  // Letter spacing (whole px), the ink token, the spot height ('' for a title), its mesh standing, and a
+  // Letter spacing (whole px), the ink token, the spot height ('' for a title), its filter standing, and a
   // two-part name's term (`siftd / pan`: the stamp SIFTD, the term `pan` quieter beneath it).
   track: number
   tone: string
@@ -1113,7 +1113,7 @@ shape FileRow
   edits: number
   writes: number
   turns: number[]
-  // How many other conversations touched it, and the mesh that keeps them ('' when the address cannot carry its path).
+  // How many other conversations touched it, and the filter that keeps them ('' when the address cannot carry its path).
   others: number
   token: string
   // Its depth strip: a tick at each turn that touched it, depth running right (a path in a 160 by 24 drawing).

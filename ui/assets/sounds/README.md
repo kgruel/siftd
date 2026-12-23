@@ -5,10 +5,10 @@
 | grain-a.wav | a grain lands in the pan (small pebble) | 26.0 | -16.0 | -30.5 | 2202 | 2200 3498 4708 | 96 | 10.5 |
 | grain-b.wav | a grain lands in the pan (middle) | 33.0 | -16.0 | -32.3 | 1701 | 1700 2754 3638 | 95 | 12.0 |
 | grain-c.wav | a grain lands in the pan (larger) | 42.0 | -16.0 | -32.0 | 1303 | 1300 2054 2704 | 94 | 15.0 |
-| held.wav | a grain stopped by a mesh | 36.0 | -15.0 | -28.7 | 899 | 900 1380 3150 | 89 | 11.5 |
-| stand.wav | a mesh is stood up | 100.0 | -12.2 | -25.7 | 210 | 210 580 1134 | 86 | 48.4 |
-| lift.wav | a mesh is lifted out | 110.0 | -16.0 | -28.2 | 487 | 480 1010 | 97 | 81.8 |
-| turn.wav | a mesh is turned over | 85.0 | -15.0 | -27.8 | 323 | 330 911 370 1021 | 88 | 56.9 |
+| held.wav | a grain stopped by a filter | 36.0 | -15.0 | -28.7 | 899 | 900 1380 3150 | 89 | 11.5 |
+| stand.wav | a filter is stood up | 100.0 | -12.2 | -25.7 | 210 | 210 580 1134 | 86 | 48.4 |
+| lift.wav | a filter is lifted out | 110.0 | -16.0 | -28.2 | 487 | 480 1010 | 97 | 81.8 |
+| turn.wav | a filter is turned over | 85.0 | -15.0 | -27.8 | 323 | 330 911 370 1021 | 88 | 56.9 |
 | open.wav | a conversation is opened | 100.0 | -15.0 | -28.0 | 320 | 320 800 | 92 | 52.9 |
 | brush.wav | the time brush is dragged | 70.0 | -22.0 | -35.1 | - | noise (unchanged) | - | 33.9 |
 

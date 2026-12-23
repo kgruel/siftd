@@ -2,7 +2,7 @@ import { afterEach, beforeEach, expect, test } from 'bun:test';
 import { configure, seedCorpus, toConversation } from '../lib/corpus';
 import { filesOf } from '../lib/files';
 import { allRows } from '../lib/list';
-import { describe, parseMesh } from '../lib/mesh';
+import { describe, parseFilter } from '../lib/filter';
 import { fileOf } from '../lib/reader';
 import { forgetSearches, passageIn, soughtIn } from '../lib/search';
 import { answered, sift } from '../lib/sift';
@@ -46,7 +46,7 @@ const sieve = async (stack: string, draft = '', tray = '') => {
 };
 const says = async (stack: string, draft = '') => allRows((await sieve(stack, draft)).listSeq).map((r) => [r.id, r.hit + r.after]);
 
-test('a file mesh keeps who touched it, and each row says in its first frame what was done and where', async () => {
+test('a file filter keeps who touched it, and each row says in its first frame what was done and where', async () => {
   expect(await says('file:lib/corpus.ts')).toEqual([['01A', 'edited 2×, read 1× · lib/corpus.ts'], ['01B', 'read 2× · ~/Code/siftd/lib/Corpus.ts']]);
   expect(await says('wrote:corpus.ts')).toEqual([['01A', 'edited 2×, read 1× · lib/corpus.ts']]);
   expect(await says('file:siftd/')).toEqual([['01A', 'edited 2×, read 2× · 2 files'], ['01B', 'read 2× · ~/Code/siftd/lib/Corpus.ts']]);
@@ -55,7 +55,7 @@ test('a file mesh keeps who touched it, and each row says in its first frame wha
 
 test('a draft that names no recorded file holds nothing back and says so, and one with no name yet asks for nothing; standing, it holds everything', async () => {
   const half = await sieve('', 'file:corp'), stood = await sieve('file:corp'), found = await sieve('', 'file:corpus.ts'), begun = await sieve('', 'wrote:');
-  const said = (s: typeof half) => [s.kept, s.meshes[0]!.state];
+  const said = (s: typeof half) => [s.kept, s.filters[0]!.state];
   expect([half, stood, found, begun].map(said)).toEqual([[4, 'nofile'], [0, 'nofile'], [2, 'ok'], [4, 'unasked']]);
 });
 
@@ -94,7 +94,7 @@ test('a tray says why it holds each, and how many of them name no file at all', 
   expect([over.tray.map((r) => [r.id, r.why]), over.trayNote]).toEqual([[['01A', 'edited 2×, read 1×'], ['01B', 'read 2×']], '']);
 });
 
-test('a path on the page stands the mesh that keeps as many others as it counts; one the grammar cannot carry stands none', async () => {
+test('a path on the page stands the filter that keeps as many others as it counts; one the grammar cannot carry stands none', async () => {
   for (const { id, touches } of every) {
     for (const f of filesOf(buildFiles(id, 'claude_code', touches, every, 0)).files) {
       expect(allRows((await sieve(f.token)).listSeq)).toHaveLength(f.others + 1);
@@ -105,10 +105,10 @@ test('a path on the page stands the mesh that keeps as many others as it counts;
   expect(given('/w/a.ts', 'shell.execute')).toBe('');
 });
 
-test('what a file mesh says of itself', () => {
-  const said = (token: string) => { const spec = parseMesh(token); return [spec.kind, spec.value, describe(spec).kind]; };
+test('what a file filter says of itself', () => {
+  const said = (token: string) => { const spec = parseFilter(token); return [spec.kind, spec.value, describe(spec).kind]; };
   expect(['file:Lib/Corpus.ts', '-wrote: a b.md', 'FILE:src/', 'file:*.sql', 'file:', 'file:/'].map(said)).toEqual([
     ['file', 'lib/corpus.ts', 'touched'], ['wrote', 'a b.md', 'not wrote'], ['file', 'src/', 'touched'], ['file', '*.sql', 'touched'], ['file', '', 'touched'], ['file', '', 'touched'],
   ]);
-  expect(parseMesh('file:src*/a.ts')).toMatchObject({ kind: 'text', odd: true });
+  expect(parseFilter('file:src*/a.ts')).toMatchObject({ kind: 'text', odd: true });
 });

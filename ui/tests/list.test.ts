@@ -121,7 +121,7 @@ group('a run', () => {
     expect(await folded([...run(3, 1), one('k', 5, kid)])).toEqual(['r2', 'r1', 'r0']);
   });
 
-  test('it is a view of what is kept: a mesh leaves the kept of it one row, however far apart, and two of it two rows', async () => {
+  test('it is a view of what is kept: a filter leaves the kept of it one row, however far apart, and two of it two rows', async () => {
     seed(run(12, 10));
     for (const id of ['r2', 'r6', 'r11']) setTags(id, ['x']);
     for (const id of ['r0', 'r11']) setTags(id, [...(id === 'r11' ? ['x'] : []), 'y']);

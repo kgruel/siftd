@@ -6,7 +6,7 @@ import { monoWidth } from '../type';
 import { HELD, targetsFor, type Targets } from '../field/store';
 import { harnessKey, harnessName } from '../table';
 import { atlasFor, latestAtlas, loadAtlas, pointsOf, squareOf, tallyOf, type AtlasData } from './data';
-import { placeToken, readAtlasToken } from './mesh';
+import { placeToken, readAtlasToken } from './filter';
 import { cardsOf, inViewRoom, labsOf, underNames } from './place';
 import { claimOf, closeClaim, papersOf, NO_PAPERS } from './claim';
 import { CLEARING_HIDES, KEYS_BOX, KNOCK, figureOf, labelsAt, ownersOf, placeNames, precede, wordSpace, type GrainIn, type Label, type Pieces, type PlaceIn } from './names';

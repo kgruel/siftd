@@ -11,7 +11,7 @@ import { ALPHAS, COLOURS, LIGHT, ORES, PAPER, darkFromInk, paint, rgba, withAlph
 import { HELD, targetsFor, type Targets } from '../field/store';
 import { STAMP } from '../type';
 import { GRID, atlasFor, gridOf, latestAtlas, type AtlasData } from './data';
-import { readAtlasToken } from './mesh';
+import { readAtlasToken } from './filter';
 import { LIT, PLAIN, SHADE, isIndex, type Lines } from './relief';
 import { UNPRICED, corpusOf, costSteps, covers, cutFor, surveyOf, type Cut, type Survey, zMaxOf } from './sheet';
 import { COLLAR, GLIDE_MS, between, ease, fitScale, mapRect, toPxX, toPxY, toSheetX, toSheetY, viewOf, type View } from './view';

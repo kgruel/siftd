@@ -173,7 +173,7 @@ group('a screen', () => {
   /** A fin's openings, by Night, when nothing else has the wall's ink. */
   const holes = (marks: Mark[], x: number) => marks.filter((m) => m.how === 'fill' && hexOf(m.ink) === DARK.sunk && m.x0 >= x && m.x1 <= x + FIN_W);
 
-  test('is a fin with a solid head and foot, as open as its mesh is coarse, whatever its weave', () => {
+  test('is a fin with a solid head and foot, as open as its filter is coarse, whatever its weave', () => {
     for (const weave of Object.values(WEAVE)) {
       forget();
       const marks = screens(true, [{ weave, spacing: 12 }, { weave, spacing: 3 }]), [coarse, fine] = [holes(marks, 200), holes(marks, 300)], area = ({ points: p }: Mark) => Math.abs(p.reduce((sum, [x, y], k) => { const [u, v] = p[(k + 1) % p.length]!; return sum + x * v - u * y; }, 0)) / 2, open = (list: Mark[]) => list.reduce((sum, m) => sum + area(m), 0);
@@ -254,7 +254,7 @@ group('the strata', () => {
     for (const body of t.strata) for (let l = 0; l < body.layers - 1; l++) expect([body.key, l, s.still.marks.filter((m) => m.how === 'stroke' && m.width > 1 && hexOf(m.ink) === LIGHT[ORES[body.ore[l]!]!]).some((m) => m.points.filter(([x, y]) => Math.abs(body.base - extentAt(body, l, x) - y) < 1).length > 0.8 * m.points.length)]).toEqual([body.key, l, true]);
   });
 
-  test('of a draft are lighter than of a mesh that is committed', () => {
+  test('of a draft are lighter than of a filter that is committed', () => {
     const ground = LIGHT.sunk, ink = (drafting: boolean) => { forget(); const { t } = holding(items, [900], { drafting }), b = t.strata.find((s) => s.bay >= 0)!, x = b.s0 + b.ds * (b.n - 6); return oklchOf(hexOf(seen(rest(t).still, x, b.base - 0.5 * extentAt(b, 0, x))))[0]; };
     expect(ink(true) - ink(false)).toBeGreaterThan(0.05);
     expect(ink(true)).toBeLessThan(oklchOf(ground)[0]);

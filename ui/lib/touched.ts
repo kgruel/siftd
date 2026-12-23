@@ -1,18 +1,18 @@
-// Who touched a file: what a `file:` or a `wrote:` mesh asks of siftd.
+// Who touched a file: what a `file:` or a `wrote:` filter asks of siftd.
 //
 // siftd holds the paths that file tools named, so an answer here is of recorded paths. A conversation that
-// worked through the shell alone names none, and `unnamed` says which those are: a mesh holds them back like
+// worked through the shell alone names none, and `unnamed` says which those are: a filter holds them back like
 // any other, and its tray says so.
 //
-// One answer holds all the list needs of a mesh: which conversations, and what each did to the file. So the
+// One answer holds all the list needs of a filter: which conversations, and what each did to the file. So the
 // rows say why they are here in the frame they are drawn, where a word's passages come after.
 import { getJson, type Conversation } from './corpus';
 import { group } from './format';
-import type { MeshSpec } from './mesh';
+import type { FilterSpec } from './filter';
 import type { Moment, Quote } from './search';
 
-export type FileSpec = Extract<MeshSpec, { kind: 'file' | 'wrote' }>;
-export const ofFile = (spec: MeshSpec | undefined): spec is FileSpec => spec?.kind === 'file' || spec?.kind === 'wrote';
+export type FileSpec = Extract<FilterSpec, { kind: 'file' | 'wrote' }>;
+export const ofFile = (spec: FilterSpec | undefined): spec is FileSpec => spec?.kind === 'file' || spec?.kind === 'wrote';
 
 /** What a conversation did to the files a name means: how often, to how many of them, and which one when it was one. */
 export interface Touch { reads: number; edits: number; writes: number; files: number; path: string }
@@ -27,7 +27,7 @@ const here = new Map<string, Touched>();
 let unnamed: Promise<void> | null = null;
 let nameless: ReadonlySet<string> = new Set();
 
-/** The conversations that did file work and name no file: asked once, with the first mesh; without an answer the tray does not speak of them. */
+/** The conversations that did file work and name no file: asked once, with the first filter; without an answer the tray does not speak of them. */
 function askUnnamed(): Promise<void> {
   unnamed ??= getJson<{ conversations?: { id: string }[] }>('/api/v1/conversations?n=1000000&fields=id&files_recorded=false')
     .then((body) => { nameless = new Set((body.conversations ?? []).map((c) => String(c.id))); }, () => { unnamed = null; });
@@ -35,7 +35,7 @@ function askUnnamed(): Promise<void> {
 }
 export const namesNoFile = (id: string): boolean => nameless.has(id);
 
-/** Who touched the file a mesh names (changed it, for `wrote:`). Nobody touched a file with no name yet, and siftd is not asked. */
+/** Who touched the file a filter names (changed it, for `wrote:`). Nobody touched a file with no name yet, and siftd is not asked. */
 export function touching(spec: FileSpec): Promise<Touched> {
   const key = query(spec);
   if (spec.value === '') return Promise.resolve({ ids: new Set(), by: new Map() });
@@ -73,7 +73,7 @@ export function pathSaid(path: string, workspace: string): string {
 }
 
 const lines = new WeakMap<Touched, Quote[]>();
-/** Why each row is here, for the rows of a list under this mesh: `edited 3×, read 5× · lib/corpus.ts`. None before the answer is here. */
+/** Why each row is here, for the rows of a list under this filter: `edited 3×, read 5× · lib/corpus.ts`. None before the answer is here. */
 export function touchLines(spec: FileSpec, all: readonly Conversation[]): Quote[] {
   const found = here.get(query(spec));
   if (!found) return [];
@@ -90,7 +90,7 @@ export function touchLines(spec: FileSpec, all: readonly Conversation[]): Quote[
   return said;
 }
 
-/** Why a mesh holds this one back: what is recorded of it, which is not all that it may have done. */
+/** Why a filter holds this one back: what is recorded of it, which is not all that it may have done. */
 export function whyUntouched(spec: FileSpec, id: string): string {
   if (spec.negate) { const t = here.get(query(spec))?.by.get(id); return t ? didTo(t) : ''; }
   return namesNoFile(id) ? 'files not recorded' : spec.kind === 'wrote' ? 'no change recorded' : 'no touch recorded';
@@ -120,12 +120,12 @@ export function callsOn(id: string, spec: FileSpec): Promise<Calls> {
   return answer;
 }
 
-/** The mesh a path on the page stands, as the address writes it; '' for one the grammar cannot carry. */
+/** The filter a path on the page stands, as the address writes it; '' for one the grammar cannot carry. */
 export const fileToken = (path: string): string => (path === '' || /[|*]/.test(path) ? '' : `file:${path.toLowerCase()}`);
 
 // ---- Offered ---------------------------------------------------------------------------------
 
-/** A file name worth offering while one is typed, whether it begins as typed, and who touched it: its mesh's own answer, so it can be counted under any sift. */
+/** A file name worth offering while one is typed, whether it begins as typed, and who touched it: its filter's own answer, so it can be counted under any sift. */
 export interface Named { token: string; name: string; ids: readonly string[]; begins: boolean }
 interface Part { kind: FileSpec['kind']; part: string }
 /** As many as are asked for: more than are shown, since a standing sift may keep none of some. */

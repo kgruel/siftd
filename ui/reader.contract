@@ -104,7 +104,7 @@ component Reader
     addLabel: action
     dropLabel: action
     byLabel: action
-    // Stands a mesh, or lifts it when it stands.
+    // Stands a filter, or lifts it when it stands.
     sift: action
     labelOn: action
     labelOff: action

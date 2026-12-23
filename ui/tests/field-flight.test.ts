@@ -280,7 +280,7 @@ group('the sound of a landing', () => {
     void s;
   });
 
-  test('is not heard while the hand types a draft of several meshes, and is when Return stands them or a press adds one', () => {
+  test('is not heard while the hand types a draft of several filters, and is when Return stands them or a press adds one', () => {
     const swarm = (x: number, over: Partial<Targets>) => place(20, (i) => [x + (i * 7) % 60, 150 + i], over);
     const heard = (from: Partial<Targets>, to: Partial<Targets>) => { forget(); const s = at(swarm(100, from)), n = hitsOf(swarm(900, to)).length; void s; return n > 0; };
     const one = { stack: '', draft: 'migration' }, two = { stack: 'migration', draft: 'in:s' };

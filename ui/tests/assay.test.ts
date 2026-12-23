@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import type { Result } from '../app.contract.d.ts';
 import { assay, assayOf, countedBy, daysPlate, GAP, measures, plateAim, spanText, whenFormOf, type Weigh } from '../lib/assay';
 import { configure, seedCorpus, type Conversation } from '../lib/corpus';
-import { parseMesh, passes, taggedAside } from '../lib/mesh';
+import { parseFilter, passes, taggedAside } from '../lib/filter';
 import { plates } from '../lib/plates';
 import { CROP } from '../lib/plates/frame';
 import { conv, shapeFields, usageOf } from './fixtures';
@@ -121,7 +121,7 @@ test('counting by another thing changes every list, the calendar, the hours and 
 // Names that are part of one another are in tests/exact.test.ts.
 test('a line filters to what it counts: its filter keeps the conversations behind it, and no other', () => {
   const list = [...kept, ...BARE.map((c) => ({ ...c, name: 'bench', workspace: '/w/bench', model: 'local-1', vendor: 'unknown', harness: 'pi_agent' }))];
-  const keeps = (token: string) => { const specs = token.split('|').map(parseMesh); return list.filter((c) => specs.every((spec) => passes(spec, c, EPOCH, ZONE, null))); };
+  const keeps = (token: string) => { const specs = token.split('|').map(parseFilter); return list.filter((c) => specs.every((spec) => passes(spec, c, EPOCH, ZONE, null))); };
   let lines = 0, mosts = 0;
   for (const weigh of ['cost', 'count']) {
     const a = run(weigh, '', list);

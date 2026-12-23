@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { contractBlock, drawnWhen } from './fixtures';
 import { group as groupCount } from '../lib/format';
-import { NAMING } from '../lib/mesh';
+import { NAMING } from '../lib/filter';
 import { BAR, BAR_NARROW, LIST_HEAD, RAIL_MAX, RAIL_WIDE, railWidth } from '../lib/table';
 
 const UI = join(import.meta.dir, '..');
@@ -85,7 +85,7 @@ group('the boxed keys', () => {
   test('the hopper\'s count fits its key at any count, and its column holds the key (K1): 21,094 and 1,000,000', async () => {
     const { hopperKeyW, hopperOf, HOPPER } = await import('../lib/table');
     expect(app).toContain('fn hopperKeyW(total: number): number = max(44, monoW(grouped(total), 12) + 9)');
-    expect(block(app, 'MeshRibbon')).toContain('column flex="none" width=max(56, hopperKeyW(total) + 12)');
+    expect(block(app, 'FilterRibbon')).toContain('column flex="none" width=max(56, hopperKeyW(total) + 12)');
     expect(app).toContain('width=geo.hopper box-sizing="border-box" align-items="center"');
     const shown = (n: number) => n.toLocaleString('en-US');
     for (const n of [590, 9_999, 20_000, 21_094, 999_999, 1_000_000]) {
@@ -101,19 +101,19 @@ group('the boxed keys', () => {
     expect(app).not.toContain('buttonStyle="bordered"');
     expect(app).not.toContain('image "symbol:');
     for (const tid of ['tid="arrange-when"', 'tid="arrange-plate"', 'tid="arrange-ws"', 'tid="arrange-via"', 'tid="arrange-by"', 'tid="face-pan"', 'tid="face-assay"',
-      'tid=`mesh-${m.n}-flip`', 'tid=`mesh-${m.n}-lift`', 'tid=`mesh-${m.n}-look`', 'tid=`hint-${h.token}`', 'tid="tray-flip"', 'tid="tray-shut"', 'tid="help"', 'tid="sound"', 'tid="legend-shut"', 'tid="retry"'])
+      'tid=`filter-${m.n}-flip`', 'tid=`filter-${m.n}-lift`', 'tid=`filter-${m.n}-look`', 'tid=`hint-${h.token}`', 'tid="tray-flip"', 'tid="tray-shut"', 'tid="help"', 'tid="sound"', 'tid="legend-shut"', 'tid="retry"'])
       expect([tid, app.includes(tid)]).toEqual([tid, true]);
   });
 
-  test('a turn-over key is latched while its mesh is turned over, on the stage, the ribbon and the strip', () => {
+  test('a turn-over key is latched while its filter is turned over, on the stage, the ribbon and the strip', () => {
     const uses = [...app.matchAll(/KeyGlyphSwitch\(glyph="turn"[^\n]*/g)].map((m) => m[0]);
     expect(uses.length).toBe(2);
     for (const u of uses) expect(u).toContain('on=m.key.startsWith("-")');
-    expect(block(app, 'MeshRibbon')).toContain('MeshChip(');
-    expect(app.match(/MeshChip\(m=m/g)?.length).toBe(2);
+    expect(block(app, 'FilterRibbon')).toContain('FilterChip(');
+    expect(app.match(/FilterChip\(m=m/g)?.length).toBe(2);
   });
 
-  test('the hopper sits flush and out of the Tab order until there is a mesh to lift', () => {
+  test('the hopper sits flush and out of the Tab order until there is a filter to lift', () => {
     const b = block(app, 'HopperKey');
     expect(b).toContain('disabled=(not live)');
     expect(b).toContain('translate=(not live ? "2px 2px" : "0px 0px")');
@@ -179,7 +179,7 @@ group('the director\'s rulings', () => {
     for (const { at, said } of dark) expect([at, /data-lit=/.test(said) || /aria-pressed=/.test(said)]).toEqual([at, true]);
     // A key whose face has its own ink on it (a count, a filter's name) stays dark while it is pressed.
     for (const [src, name] of [[parts, 'KeyOpen'], [read('reader.contract'), 'LayerKey'], [read('reader.contract'), 'LineKey']] as const) expect([name, /:active\n\s+background-color=\(\w+ \? "key\.on" : "sunk"\)\n\s+color=\(\w+ \? "key\.on\.ink" : "ink\.soft"\)/.test(block(src, name))]).toEqual([name, true]);
-    expect(app).toMatch(/testId=`mesh-\$\{m\.n\}-look`\n\s+:active\n\s+background-color=\(tray == m\.key \? "key\.on" : "sunk"\)/);
+    expect(app).toMatch(/testId=`filter-\$\{m\.n\}-look`\n\s+:active\n\s+background-color=\(tray == m\.key \? "key\.on" : "sunk"\)/);
     expect(parts).toMatch(/style Key\n[\s\S]*?:active\n    background-color="sunk"\n    color="ink\.soft"/);
     expect(read('modules/web/index.js')).toContain('button:is([aria-pressed="true"], [data-lit="on"]):not(:disabled):hover { background-image: linear-gradient(${OVER} 0 0) !important; }');
   });
@@ -221,8 +221,8 @@ group('the director\'s rulings', () => {
   });
 
   test('an empty ribbon shows the slot\'s dashed wire and says there are no filters', () => {
-    const r = block(app, 'MeshRibbon');
-    expect(r).toContain('if meshes.filter(x => not x.slot or x.key != "").length == 0');
+    const r = block(app, 'FilterRibbon');
+    expect(r).toContain('if filters.filter(x => not x.slot or x.key != "").length == 0');
     expect(r).toContain('border-left="1.5px dashed var(--ink.faint)"');
     expect(r).toContain('text "no filters" class=Stamp color="ink.soft"');
   });

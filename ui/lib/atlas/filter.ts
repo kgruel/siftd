@@ -72,7 +72,7 @@ export function foundIn(t: AtlasToken, a: AtlasData): Set<string> {
 }
 
 export interface Asked {
-  /** What it keeps; null when the atlas is not there (the mesh then passes everything and says the ask failed). */
+  /** What it keeps; null when the atlas is not there (the filter then passes everything and says the ask failed). */
   found: Set<string> | null;
   failed: boolean;
   /** Drawn on another survey: it keeps nothing, turned over or not. */

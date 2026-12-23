@@ -62,7 +62,7 @@ check for a real siftd. Exit 0 all held, 1 a check failed, 2 no answer.
 ```sh
 bun ui/tools/sample.mjs --url http://127.0.0.1:8794/ --watch '[data-testid="tower"] > div' --do 'type:field:sqlite'
 bun ui/tools/sample.mjs --url http://127.0.0.1:8794/ --canvas --do 'type:field:sqlite' --do 'key:Enter'          # a commit
-bun ui/tools/sample.mjs --url 'http://127.0.0.1:8794/?m=sqlite' --canvas --do 'click:mesh-1-lift'                # a filter removed
+bun ui/tools/sample.mjs --url 'http://127.0.0.1:8794/?m=sqlite' --canvas --do 'click:filter-1-lift'                # a filter removed
 bun ui/tools/sample.mjs --url http://127.0.0.1:8794/ --canvas --do 'click:arrange-plate'                         # an arrangement
 bun ui/tools/sample.mjs --url http://127.0.0.1:8794/ --canvas --do 'drag:500:262:1000:262:900'                   # a brush
 bun ui/tools/sample.mjs --url http://127.0.0.1:8794/ --pointer-cost [--max-ms 4]                                 # one hover move

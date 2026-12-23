@@ -1,6 +1,6 @@
 import type { Result } from '../app.contract.d.ts';
 import { HARNESS_MARKS, vendorMark } from './marks';
-import { PERIODS, exactly, isOwnTag, spanAt, spanOn, tagSaid, type MeshSpec, type Period, type Span } from './mesh';
+import { PERIODS, exactly, isOwnTag, spanAt, spanOn, tagSaid, type FilterSpec, type Period, type Span } from './filter';
 import { buildGrid } from './field/grid';
 import { DIAMOND, DRAFT, ERRORED, FIELD, HELD, HOLLOW, JEWEL, MARK_NAMED, MARK_SPAN, MARK_YEAR, MERGED, WEAVE, blankTargets, keepTargets, type Bay, type Clock, type Sky, type Solid, type Strata, type Targets } from './field/store';
 import { crestAt, extentAt, skyOf, smooth } from './field/strata';
@@ -36,7 +36,7 @@ export function hopperOf(total: number): number {
 export const UNIT_MIN = 72;
 /** The widest a bay stands. A nameplate is the unit less 19 (its insets), its border and padding take 13 more: at 124 it has 92 px, the 13 stamped letters of `not used tool` (91) whole. */
 export const UNIT_MAX = 124;
-/** A mesh's strip, at its unit's right edge. */
+/** A filter's strip, at its unit's right edge. */
 export const SCREEN = 10;
 export const PAD = 28;
 /** The pan's head in the stage: the tally and its controls on one line. */
@@ -58,7 +58,7 @@ export const STAGE_FOOT = 4;
 export const RIBBON_H = 48;
 /**
  * The list's rows, as RowLine (parts.contract) sets them, so the list can be laid without being
- * mounted (lib/list.ts): a dense row, the side list's row, and the line a word mesh's passage adds
+ * mounted (lib/list.ts): a dense row, the side list's row, and the line a word filter's passage adds
  * under the title once it has arrived (a 16 px line, 3 px under it, less the 2 px the mark's box
  * stood taller than the title's; 6 px under it in the narrow window's taller row).
  * `narrow` is about what one of those takes, to say how many make a page; `narrowRow` counts each.
@@ -147,14 +147,14 @@ export const READ_H = 14, MOUND_ROOM = 34;
 export const TALUS_FILL = 0.55, TALUS_MIN_SCALE = 0.35, DRAPE_WAVER = 0.035;
 /** On the plate a drift jewel whose seat at its cost height is taken slides along the outline at most this far (px, A4), and never under the floor. */
 export const PLATE_SLIDE = 14;
-/** The new-strata zone: at least this far right of the last compartment (px), and its label's token (not a mesh: A10). */
+/** The new-strata zone: at least this far right of the last compartment (px), and its label's token (not a filter: A10). */
 export const FRESH_GAP = 18, FRESH_TOKEN = '+new';
 /** A bay's beads and jewels against the pan's (smaller: the bay is narrow); a held bead's alpha. */
 export const BAY_BEAD_SCALE = 0.78, BAY_JEWEL_SCALE = 0.72, BEAD_HELD_ALPHA = 0.85;
 /** The strip below 900 px. */
 export const STRIP_H = 96, STRIP_GUTTER = 16, STRIP_AXIS = 14;
 export const STRIP_PITCHES = [4, 3, 2.5, 2, 1.5] as const;
-/** Where a narrow window's mesh chips sit, seen from the strip: up and to the left of it. */
+/** Where a narrow window's filter chips sit, seen from the strip: up and to the left of it. */
 export const STRIP_CHIP_X = 40, STRIP_CHIP_W = 110, STRIP_CHIP_UP = 30;
 
 export type Arrange = 'when' | 'plate' | 'ws' | 'via' | 'by';
@@ -194,15 +194,15 @@ export interface TableInput {
   /** The viewport. */
   width: number;
   height: number;
-  /** Committed meshes. */
+  /** Committed filters. */
   committed: number;
-  /** A draft is being typed: it is the slot's mesh, and what it holds rests in the slot's bay. */
+  /** A draft is being typed: it is the slot's filter, and what it holds rests in the slot's bay. */
   drafting: boolean;
   /** The corpus, newest first: every one is drawn. */
   items: readonly Item[];
   /** The number the hopper is sized for, when it is not the items' own (the frame before they come). */
   total?: number;
-  /** Per item: the index of the mesh that holds it, or the mesh count when it passes them all; `SET_ASIDE` (lib/corpus.ts) for one set aside, which is in no bay. */
+  /** Per item: the index of the filter that holds it, or the filter count when it passes them all; `SET_ASIDE` (lib/corpus.ts) for one set aside, which is in no bay. */
   band: readonly number[];
   openId: string;
   arrange: string;
@@ -210,28 +210,28 @@ export interface TableInput {
   epoch: number;
   /** Unused: sizes are classed per corpus here. Kept so callers need not change. */
   sizeOf?: (tokens: number) => number;
-  /** Each mesh's test (committed, then the draft): the weave its screen shows. */
-  specs?: readonly MeshSpec[];
+  /** Each filter's test (committed, then the draft): the weave its screen shows. */
+  specs?: readonly FilterSpec[];
   /** The stack and the draft as written, so the field can tell a commit from a keystroke. */
   stack?: string;
   draft?: string;
-  /** The stack and the draft the field is told, when a mesh still waits: the last whole answer's, so the grains fly when the answer lands. */
+  /** The stack and the draft the field is told, when a filter still waits: the last whole answer's, so the grains fly when the answer lands. */
   whole?: { stack: string; draft: string };
   /** A tray is out beside the list (a solid wall to the grains), on the assay page (the pan is covered). */
   tray?: boolean;
   weighing?: boolean;
-  /** Per item held by a mesh: the next mesh that would hold it were that one lifted (the mesh count: none, the pan). */
+  /** Per item held by a filter: the next filter that would hold it were that one lifted (the filter count: none, the pan). */
   route?: readonly number[];
-  /** Per committed mesh: how far its bay's readout runs (px, figure and lab marks; lib/sift.ts sets it), so the plate's beads keep clear of all of it. */
+  /** Per committed filter: how far its bay's readout runs (px, figure and lab marks; lib/sift.ts sets it), so the plate's beads keep clear of all of it. */
   readW?: readonly number[];
-  /** Per mesh: how far its nameplate and what is noted under it reach past one line each, px. */
+  /** Per filter: how far its nameplate and what is noted under it reach past one line each, px. */
   drops?: readonly number[];
 }
 
 export interface Table {
   geo: Geo;
-  /** Each unit's left edge, committed meshes then the slot. */
-  meshX: number[];
+  /** Each unit's left edge, committed filters then the slot. */
+  filterX: number[];
   bins: Bin[];
   decades: Decade[];
   arrange: Arrange;
@@ -243,7 +243,7 @@ export interface Table {
   /** The field's answer, by sequence number (lib/field/store.ts). */
   seq: number;
   targets: Targets;
-  /** Per mesh (committed, then the draft): its readout's top, in table px. */
+  /** Per filter (committed, then the draft): its readout's top, in table px. */
   readY: number[];
 }
 
@@ -483,7 +483,7 @@ function chooseFacet(groupings: readonly Grouping[], fieldW: number, band: numbe
 
 /**
  * The new-strata zone at a pitch: its gap from the last compartment (A10) and its own width, room
- * for its label `+new` and two columns of the pile a lifted mesh would start there (R2).
+ * for its label `+new` and two columns of the pile a lifted filter would start there (R2).
  */
 export const freshGap = (pitch: number) => Math.max(3 * pitch, FRESH_GAP);
 export const freshWidth = (pitch: number) => Math.ceil(Math.max(2 * pitch, 4 * LABEL_CHAR + LABEL_GAP) / pitch) * pitch;
@@ -663,7 +663,7 @@ const decadeLabel = (e: number) => (e <= -1 ? `$.${"0".repeat(-e - 1)}1` : e < 3
 const decadeToken = (e: number) => `$>${e <= -1 ? (10 ** e).toFixed(-e) : 10 ** e}`;
 
 
-function weaveOf(spec: MeshSpec | undefined): number {
+function weaveOf(spec: FilterSpec | undefined): number {
   if (!spec) return WEAVE.words;
   switch (spec.kind as string) {
     case 'text': return WEAVE.words;
@@ -706,9 +706,9 @@ export function layoutTable(input: TableInput): Table {
   const reading = input.openId !== '';
   const arrange = normaliseArrange(input.arrange);
   const n = input.committed + 1;
-  const meshCount = input.committed + (input.drafting ? 1 : 0);
+  const filterCount = input.committed + (input.drafting ? 1 : 0);
   const HOPPER = hopperOf(input.total ?? input.items.length);
-  const unit = unitWidth(W, Math.max(0, meshCount - 1), HOPPER);
+  const unit = unitWidth(W, Math.max(0, filterCount - 1), HOPPER);
   const slotW = input.drafting ? unit : SLOT_W;
   const panX = wide ? HOPPER + input.committed * unit + slotW : 0;
   const panW = W - panX;
@@ -733,17 +733,17 @@ export function layoutTable(input: TableInput): Table {
     stripH: STRIP_H,
     stageH, slotW, ribbonH: RIBBON_H,
   };
-  const meshX = Array.from({ length: n }, (_, m) => (wide ? HOPPER + m * unit : 0));
+  const filterX = Array.from({ length: n }, (_, m) => (wide ? HOPPER + m * unit : 0));
 
   const base = new Uint8Array(N);
   let keptN = 0;
   for (let i = 0; i < N; i++) {
     if (band[i]! >= input.committed) base[i] = 1;
-    if (band[i] === meshCount) keptN++;
+    if (band[i] === filterCount) keptN++;
   }
-  const isKept = (i: number) => band[i] === meshCount;
+  const isKept = (i: number) => band[i] === filterCount;
   /** Held back in a bay: not kept, and not set aside, which waits out of sight where conversations come in. */
-  const isHeld = (i: number) => band[i]! >= 0 && band[i]! < meshCount;
+  const isHeld = (i: number) => band[i]! >= 0 && band[i]! < filterCount;
   const sides = keptN > MANY ? SIDES_MANY : SIDES;
   let baseN = 0;
   for (let i = 0; i < N; i++) baseN += base[i]!;
@@ -751,7 +751,7 @@ export function layoutTable(input: TableInput): Table {
 
   const t = blankTargets(N);
   t.ids = f.ids; t.at = f.at; t.mass = f.mass; t.parentOf = f.parentOf; t.cost = f.cost; t.size = f.size;
-  if (input.route) for (let i = 0; i < N; i++) { const r = input.route[i] ?? meshCount; t.route[i] = r >= meshCount || !isHeld(i) ? -1 : r; }
+  if (input.route) for (let i = 0; i < N; i++) { const r = input.route[i] ?? filterCount; t.route[i] = r >= filterCount || !isHeld(i) ? -1 : r; }
   t.mode = !wide ? 'strip' : reading ? 'spine' : arrange;
   t.stack = input.whole?.stack ?? input.stack ?? ''; t.draft = input.whole?.draft ?? input.draft ?? ''; t.arrange = arrange; t.openId = input.openId;
   t.width = W; t.height = input.height; t.wide = wide; t.kept = keptN; t.beads = beads;
@@ -781,7 +781,7 @@ export function layoutTable(input: TableInput): Table {
     t.screens = [];
     t.grid = buildGrid(t.x, t.y, t.r, N, sw, sh, (i) => t.a[i]! > 0 && !(t.f[i]! & MERGED));
     const seq = keepTargets(t);
-    return { geo, meshX, bins, decades: [], arrange, rows: 0, pitch: t.pitch, drawn: N, seq, targets: t, readY: [] };
+    return { geo, filterX, bins, decades: [], arrange, rows: 0, pitch: t.pitch, drawn: N, seq, targets: t, readY: [] };
   }
 
   const floorY = fieldY + bandH;
@@ -914,7 +914,7 @@ export function layoutTable(input: TableInput): Table {
   const written0 = (input.stack ?? '') === '' ? [] : input.stack!.split('|');
   const unsign = (k: string) => (k.startsWith('-') ? k.slice(1) : k);
   const bayKey = (b: number) => `bay:${unsign(b < input.committed ? (written0[b] ?? `${b}`) : (input.draft ?? ''))}`;
-  const readY = pileBays(t, f, band, meshCount, input.drafting, input.committed,
+  const readY = pileBays(t, f, band, filterCount, input.drafting, input.committed,
     (b) => ({ x0: HOPPER + b * unit + 6, x1: HOPPER + b * unit + unit - SCREEN - 2, y0: BAY_TOP + (input.drops?.[b] ?? 0), y1: floorY - 1, key: bayKey(b), readW: b < input.committed ? input.readW?.[b] : undefined }),
     arrange === 'plate' && plateY ? { yOf: (i) => (Number.isNaN(f.cost[i]!) ? floorY - GUTTER / 2 : plateY!(f.cost[i]!)), top: fieldY + 6, gutterY: floorY - GUTTER / 2 } : null);
   if (!t.sky && !reading) t.sky = skyFromGrains(t, fieldX - PAD, fieldX1 + PAD, floorY, (i) => isKept(i) && (t.f[i]! & FIELD) !== 0);
@@ -954,7 +954,7 @@ export function layoutTable(input: TableInput): Table {
   for (let i = 0; i < N; i++) if (t.y[i]! < floorY && t.y[i]! + t.r[i]! > floorY) t.y[i] = floorY - t.r[i]! - 0.01;
   t.grid = buildGrid(t.x, t.y, t.r, N, W, tableH, (i) => t.a[i]! > 0 && !(t.f[i]! & MERGED) && !under(i));
   const seq = keepTargets(t);
-  return { geo, meshX, bins, decades, arrange, rows, pitch, drawn: N, seq, targets: t, readY };
+  return { geo, filterX, bins, decades, arrange, rows, pitch, drawn: N, seq, targets: t, readY };
 }
 
 function placeHeap(
@@ -1754,20 +1754,20 @@ function plateDrift(t: Targets, f: Facts, list: readonly number[], a: BayArea, g
 }
 
 function pileBays(
-  t: Targets, f: Facts, band: readonly number[], meshCount: number, drafting: boolean, committed: number,
+  t: Targets, f: Facts, band: readonly number[], filterCount: number, drafting: boolean, committed: number,
   area: (bay: number) => BayArea, plate: { yOf: (i: number) => number; top: number; gutterY: number } | null,
 ): number[] {
   const N = band.length;
   const LABS = Math.max(4, f.rankOre.length);
-  const startOf = new Int32Array((meshCount + 1) * LABS + 1);
-  const isHeld = (i: number) => band[i]! >= 0 && band[i]! < meshCount;
+  const startOf = new Int32Array((filterCount + 1) * LABS + 1);
+  const isHeld = (i: number) => band[i]! >= 0 && band[i]! < filterCount;
   for (let i = 0; i < N; i++) if (isHeld(i)) startOf[band[i]! * LABS + f.labRank[i]! + 1]!++;
   for (let k = 0; k < startOf.length - 1; k++) startOf[k + 1]! += startOf[k]!;
   const fill = startOf.slice(), order = new Int32Array(startOf[startOf.length - 1]!);
   for (let i = 0; i < N; i++) if (isHeld(i)) order[fill[band[i]! * LABS + f.labRank[i]!]!++] = i;
   const readY: number[] = [];
   t.bays = [];
-  for (let b = 0; b < meshCount; b++) {
+  for (let b = 0; b < filterCount; b++) {
     const list = Array.from(order.subarray(startOf[b * LABS]!, startOf[(b + 1) * LABS]!));
     const a = area(b);
     const draftBay = drafting && b === committed;

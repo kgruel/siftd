@@ -15,7 +15,7 @@ import { swarmOf } from '../lib/lineage';
 import { allRows, toRow } from '../lib/list';
 import { makeLive, type Wire } from '../lib/live';
 import { makeReader } from '../lib/reader';
-import { exactly, parseMesh, passes } from '../lib/mesh';
+import { exactly, parseFilter, passes } from '../lib/filter';
 import { relatedTitle } from '../lib/related';
 import { hintsFor, sift } from '../lib/sift';
 import { ATLAS_WIRE, conv } from './fixtures';
@@ -139,7 +139,7 @@ const FOLDERS: [folder: string, project: string, remote: string, found: string[]
   ['/', '/', '', []],
   ['', 'unknown', '', []],
 ];
-const keeps = (token: string, c: Conversation) => passes(parseMesh(token), c, 0, 'UTC', null);
+const keeps = (token: string, c: Conversation) => passes(parseFilter(token), c, 0, 'UTC', null);
 
 test.each(FOLDERS)('%s is found as %s, by its own name and by its remote', (folder, project, remote, found) => {
   const c = conv({ workspace: folder, name: project, remote });
@@ -190,7 +190,7 @@ test('whatever siftd calls a project, `in:` finds what it found by the path alon
 const sieve = (over: { stack?: string; draft?: string; tray?: string; arrange?: string } = {}) =>
   sift([over.stack ?? '', over.draft ?? '', over.tray ?? '', over.arrange ?? 'when', '', '', 1440, 900, 'UTC', '', '', 0, 0, 0, AT] as never, none, none) as Result<'sift'>;
 
-test("a project's conversations are counted alike by its stratum, its line on the assay, its suggestion and the mesh they stand", () => {
+test("a project's conversations are counted alike by its stratum, its line on the assay, its suggestion and the filter they stand", () => {
   const all = FOLDERS.flatMap(([folder, project, remote], i) => Array.from({ length: 1 + (i % 3) }, (_, k) => conv({ id: `f${i}.${k}`, at: AT - i * 1000 - k, workspace: folder, name: project, remote })));
   seedCorpus(all);
   const count = new Map<string, number>();

@@ -1,4 +1,4 @@
-use Time, Viewport, Page, Pour, Answered, Geo, Mesh, Share, Bin, Decade, Row, List, Hint, Typed, Sieve, Lens, Brush, FieldProbe, Landings, SoundHit, Transcript, Looked, Cover, Given, Call, Reply, Account, Assay, Aim, AtlasView, AtlasProbe, XRayView, FilesView, RelatedView, SwarmView, Lane, Running from "./shapes.contract"
+use Time, Viewport, Page, Pour, Answered, Geo, Filter, Share, Bin, Decade, Row, List, Hint, Typed, Sieve, Lens, Brush, FieldProbe, Landings, SoundHit, Transcript, Looked, Cover, Given, Call, Reply, Account, Assay, Aim, AtlasView, AtlasProbe, XRayView, FilesView, RelatedView, SwarmView, Lane, Running from "./shapes.contract"
 use Stamp, Fact, Meta, Display, Key, Slab, KeyButton, KeySwitch, KeyPick, KeyOpen, KeyLink, KeyGlyph, KeyGlyphSwitch, KeyAim, KeyName, Glyph, Rivets, PanMark, plural, grouped, tagToken, monoW, RowLine, RowList, ListHead, listHead, rowCalled, KeyHeavy, LoupeCard from "./parts.contract"
 use Mark from "./marks.contract"
 use Reader from "./reader.contract"
@@ -173,7 +173,7 @@ fn hintSaid(hints: Hint[], at: number): string =
 fn said(r: Row, sel: number, kept: number, total: number, aside: number, hints: number): string =
   sel >= 0 ? rowSaid(r) : `${grouped(kept)} of ${grouped(total)} conversations kept${aside > 0 ? `, ${grouped(aside)} set aside` : ""}.${hints > 0 ? ` ${plural(hints, "suggestion", "suggestions")}: Tab picks through them, Return takes the picked one.` : ""}`
 
-// The filter that keeps what is set aside, and those alone (lib/mesh.ts ASIDE).
+// The filter that keeps what is set aside, and those alone (lib/filter.ts ASIDE).
 fn asideToken(): string = "is:aside"
 
 component App
@@ -361,7 +361,7 @@ component App
   resource pour = pour() as shape Pour else empty()
   derive edition = max(taken, pour.shown)
   derive news = pour.newest > edition ? pour.fresh : 0
-  // The meshes Return would stand, known at the letter: the sift follows the draft a moment later.
+  // The filters Return would stand, known at the letter: the sift follows the draft a moment later.
   resource typed = typed(draft) as shape Typed else empty()
   resource answered = answered(stack, live, ordered, edition) as shape Answered else empty()
   resource sieve = sift(stack, live, tray, arrange, openId, readFirst, viewport.width, viewport.height, time.timeZone, unfolded, ordered, edition, answered.landed, (pour.shown > 0 ? 0 : counted)) with time.epochAtZero, (`${stack}|${live}`.includes("is:live") ? lane.marks : lane.spared) as shape Sieve else empty()
@@ -454,7 +454,7 @@ component App
   derive filtered = stack != "" or draft != ""
   // Not while the first answer to it is awaited: what stands then is the list without it, and all of them.
   // Nor while all that stands is a filter nothing is asked for yet (a `~`, a first letter).
-  derive asideMore = filtered and not asideOn and (sieve.aside < sieve.asideAll or (sieve.waits == "" and sieve.meshes.filter(m => m.key != "" and m.state != "unasked").length > 0)) ? sieve.aside : 0
+  derive asideMore = filtered and not asideOn and (sieve.aside < sieve.asideAll or (sieve.waits == "" and sieve.filters.filter(m => m.key != "" and m.state != "unasked").length > 0)) ? sieve.aside : 0
   // What the pan's head has room to say beside the keys that arrange.
   derive headRoom = geo.panW >= 1316 ? 2 : geo.panW >= 1160 ? 1 : geo.panW >= 1056 ? 0 : geo.panW >= 790 ? -1 : geo.panW >= 570 ? -2 : geo.panW >= 480 ? -3 : -4
   // The list's rows are under their columns' names, so with room for every column they leave the words to the head.
@@ -714,7 +714,7 @@ component App
     if added.length > 0 or turned.join("|") != stack
       strike(tokens.join("|"))
       setStack(turned.concat(added).join("|"))
-  // A suggestion is for the mesh the hand is on: it takes that one's place, and what is written before it stands too.
+  // A suggestion is for the filter the hand is on: it takes that one's place, and what is written before it stands too.
   action take(token: string)
     stand(typed.tokens.slice(0, -1).concat([canon(token)]))
   action strike(key: string)
@@ -764,10 +764,10 @@ component App
     focus("tray-title")
   action shut
     tray = ""
-    focus(`mesh-${trayN}-look`)
+    focus(`filter-${trayN}-look`)
   action keepThese
     turnOver(sieve.trayOf)
-    focus(`mesh-${trayN}-look`)
+    focus(`filter-${trayN}-look`)
   action peek(id: string, label: string, on: bool)
     hot = on ? id : ""
     hotLabel = on ? label : ""
@@ -1699,7 +1699,7 @@ component App
                 pointermove=aim pointerdown=grab pointerup=drop hover=overTable
                 cursor=(down ? "col-resize" : "auto")
                 if reading or weighing or mapping
-                  MeshRibbon(meshes=sieve.meshes, total=sieve.total, known=sieve.ready, waits=waits, stack=stack, tray=tray, h=geo.ribbonH, still=still, asideAll=sieve.asideAll, aside=(weighing ? 0 : asideMore), asideOn=asideOn, kinds=sieve.asideKinds, toggleAside=toggle(asideToken()), liftAll=liftAll, pull=pull, turnOver=turnOver, lift=lift)
+                  FilterRibbon(filters=sieve.filters, total=sieve.total, known=sieve.ready, waits=waits, stack=stack, tray=tray, h=geo.ribbonH, still=still, asideAll=sieve.asideAll, aside=(weighing ? 0 : asideMore), asideOn=asideOn, kinds=sieve.asideKinds, toggleAside=toggle(asideToken()), liftAll=liftAll, pull=pull, turnOver=turnOver, lift=lift)
                     News(n=news, trouble=pour.trouble, w=hopperKeyW(sieve.total), still=still, take=takeThem, ask=listen, enter=signIn)
                   if reading
                     row position="absolute" top=geo.ribbonH bottom=0 left=0 right=0 testId="pan"
@@ -1740,8 +1740,8 @@ component App
                       AsideStack(n=sieve.asideAll, on=asideOn, kinds=sieve.asideKinds, w=hopperKeyW(sieve.total), press=toggle(asideToken()))
                     News(n=news, trouble=pour.trouble, w=hopperKeyW(sieve.total), still=still, take=takeThem, ask=listen, enter=signIn)
 
-                  for m in sieve.meshes key=(m.slot ? " slot" : m.drafted ? ` draft ${m.n}` : m.key.startsWith("-") ? m.key.slice(1) : m.key)
-                    column position="absolute" left=0 top=0 height=geo.stageH width=(m.slot ? geo.slotW : geo.unit) translate=`${m.x}px 0px` testId=(m.slot ? "slot" : m.drafted ? `draft-${m.n}` : `mesh-${m.n}`) overflow="hidden" cursor=grainCursor
+                  for m in sieve.filters key=(m.slot ? " slot" : m.drafted ? ` draft ${m.n}` : m.key.startsWith("-") ? m.key.slice(1) : m.key)
+                    column position="absolute" left=0 top=0 height=geo.stageH width=(m.slot ? geo.slotW : geo.unit) translate=`${m.x}px 0px` testId=(m.slot ? "slot" : m.drafted ? `draft-${m.n}` : `filter-${m.n}`) overflow="hidden" cursor=grainCursor
                       hover=bayHover((m.slot or m.drafted ? -1 : m.n - 1))
                       transition=(still ? "none" : "translate 240ms cubic-bezier(0.32, 0.72, 0, 1)")
                       -exact-exit-animation=(still ? "none" : "vanish 140ms ease-out both")
@@ -1768,10 +1768,10 @@ component App
                             text (m.slot ? "no recorded file has that name yet" : "no record of it") font-size=10.5 line-height=1.25 font-style="italic" color="ink.soft" padding="4px 0 0" testId=(m.slot ? "slot-nofile" : `draft-${m.n}-nofile`)
                       if not m.slot and not m.drafted
                         column padding="4px 14px 0 5px" gap=4 align-items="stretch"
-                          button press=pull(m.key, m.n) id=`mesh-${m.n}-look` appearance="none" position="relative" display="flex" flex-direction="column" gap=2 align-items="flex-start" box-sizing="border-box" padding="3px 5px 4px" cursor="pointer" text-align="left"
+                          button press=pull(m.key, m.n) id=`filter-${m.n}-look` appearance="none" position="relative" display="flex" flex-direction="column" gap=2 align-items="flex-start" box-sizing="border-box" padding="3px 5px 4px" cursor="pointer" text-align="left"
                             border=(tray == m.key ? "1.5px solid var(--key.on)" : "1.5px solid var(--line.strong)") border-radius=2 background-color=(tray == m.key ? "key.on" : "raised")
                             animation=(still or not struck.split("|").includes(m.key) ? "none" : `${strikes % 2 == 0 ? "cool" : "coolAgain"} 900ms cubic-bezier(0.23, 1, 0.32, 1) both`)
-                            aria-label=holdsSaid(m) aria-expanded=(tray == m.key) data-lit=(tray == m.key ? "on" : "off") testId=`mesh-${m.n}-look`
+                            aria-label=holdsSaid(m) aria-expanded=(tray == m.key) data-lit=(tray == m.key ? "on" : "off") testId=`filter-${m.n}-look`
                             :active
                               background-color=(tray == m.key ? "key.on" : "sunk")
                             Rivets(tone=(tray == m.key ? "key.on.ink" : "ink.faint"))
@@ -1780,26 +1780,26 @@ component App
                                 row color=(tray == m.key ? "key.on.ink" : "ink.soft") flex="none"
                                   Mark(name=m.mark, size=10)
                               text m.kind class=Stamp color=(tray == m.key ? "key.on.ink" : "ink.soft") white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
-                            text m.plate class=Fact font-size=12 line-height="16px" color=(tray == m.key ? "key.on.ink" : m.state == "error" ? "ink.mute" : "ink") text-decoration=(m.state == "error" ? "line-through" : "none") white-space="pre" overflow="hidden" max-width="100%" title=m.asks testId=`mesh-${m.n}-value`
+                            text m.plate class=Fact font-size=12 line-height="16px" color=(tray == m.key ? "key.on.ink" : m.state == "error" ? "ink.mute" : "ink") text-decoration=(m.state == "error" ? "line-through" : "none") white-space="pre" overflow="hidden" max-width="100%" title=m.asks testId=`filter-${m.n}-value`
                             if m.state == "wait"
-                              Waits(word=waits, tid=`mesh-${m.n}-waits`)
+                              Waits(word=waits, tid=`filter-${m.n}-waits`)
                             else
-                              text less(m.held) class=Fact font-size=11 color=(tray == m.key ? "key.on.ink" : "ink") testId=`mesh-${m.n}-held`
+                              text less(m.held) class=Fact font-size=11 color=(tray == m.key ? "key.on.ink" : "ink") testId=`filter-${m.n}-held`
                           if m.state == "odd"
                             text "not a filter: read as words" font-size=10.5 line-height=1.25 font-style="italic" color="ink.soft"
                           if m.state == "within"
-                            text "a filter goes before the ~" font-size=10.5 line-height=1.25 font-style="italic" color="ink.soft" testId=`mesh-${m.n}-within`
+                            text "a filter goes before the ~" font-size=10.5 line-height=1.25 font-style="italic" color="ink.soft" testId=`filter-${m.n}-within`
                           if m.state == "words"
-                            text "by words" font-size=10.5 line-height=1.25 font-style="italic" color="ink.soft" title=m.asks testId=`mesh-${m.n}-words`
+                            text "by words" font-size=10.5 line-height=1.25 font-style="italic" color="ink.soft" title=m.asks testId=`filter-${m.n}-words`
                           if m.state == "nofile"
-                            text "no record of it" white-space="nowrap" font-size=10.5 line-height=1.25 font-style="italic" color="ink.soft" testId=`mesh-${m.n}-nofile`
+                            text "no record of it" white-space="nowrap" font-size=10.5 line-height=1.25 font-style="italic" color="ink.soft" testId=`filter-${m.n}-nofile`
                           if m.state == "error"
-                            text "the search failed: nothing held back" font-size=10.5 line-height=1.25 font-style="italic" color="ink.soft" testId=`mesh-${m.n}-failed`
+                            text "the search failed: nothing held back" font-size=10.5 line-height=1.25 font-style="italic" color="ink.soft" testId=`filter-${m.n}-failed`
                           row gap=5 padding="0 2px 2px 0"
-                            KeyGlyphSwitch(glyph="turn", said=`Keep what ${m.kind} ${m.value} holds back instead`, tip="Keep what it holds back instead", tid=`mesh-${m.n}-flip`, on=m.key.startsWith("-"), still=still, press=turnOver(m.key))
-                            KeyAim(glyph="lift", said=`Remove ${m.kind} ${m.value}`, tip=m.liftNote, tid=`mesh-${m.n}-lift`, still=still, press=lift(m.key), aim=ghostOn(m.n - 1), unaim=ghostOff)
+                            KeyGlyphSwitch(glyph="turn", said=`Keep what ${m.kind} ${m.value} holds back instead`, tip="Keep what it holds back instead", tid=`filter-${m.n}-flip`, on=m.key.startsWith("-"), still=still, press=turnOver(m.key))
+                            KeyAim(glyph="lift", said=`Remove ${m.kind} ${m.value}`, tip=m.liftNote, tid=`filter-${m.n}-lift`, still=still, press=lift(m.key), aim=ghostOn(m.n - 1), unaim=ghostOff)
                         if m.readout != ""
-                          row position="absolute" left=8 top=m.readY height=14 align-items="center" gap=4 pointer-events="none" aria-hidden=true testId=`mesh-${m.n}-readout`
+                          row position="absolute" left=8 top=m.readY height=14 align-items="center" gap=4 pointer-events="none" aria-hidden=true testId=`filter-${m.n}-readout`
                             text m.readout class=Meta letter-spacing=0.4 text-transform="uppercase" color="ink.soft" white-space="nowrap"
                             for lab in m.readLabs key=lab
                               row color="ink.mute" flex="none"
@@ -1944,8 +1944,8 @@ component App
                   if stack != ""
                     column flex="none" border-bottom="1px solid var(--line)" background-color="sunk"
                       row gap=14 padding="10px 16px 9px" overflow-x="auto" testId="strip" mask-image="linear-gradient(to left, transparent, #000 16px)"
-                        for m in sieve.meshes.filter(m => not m.slot and not m.drafted) key=(m.key.startsWith("-") ? m.key.slice(1) : m.key)
-                          MeshChip(m=m, waits=waits, tray=tray, still=still, pull=pull, turnOver=turnOver, lift=lift)
+                        for m in sieve.filters.filter(m => not m.slot and not m.drafted) key=(m.key.startsWith("-") ? m.key.slice(1) : m.key)
+                          FilterChip(m=m, waits=waits, tray=tray, still=still, pull=pull, turnOver=turnOver, lift=lift)
                   if not weighing and sieve.trayOf == ""
                     view height=geo.stripH flex="none" margin="8px 16px 0" overflow="hidden" aria-hidden=true
                       canvas surface=fieldStrip(sieve.fieldSeq, still, px, down, bx, selId, lane.marks) testId="field-strip"
@@ -1993,7 +1993,7 @@ component App
 
 component Nothing
   props
-    // A word is among the meshes; the standing ones that would let something through, were one lifted; whether more than
+    // A word is among the filters; the standing ones that would let something through, were one lifted; whether more than
     // one stands, and whether one is being written.
     worded: bool
     without: Hint[]
@@ -2037,7 +2037,7 @@ component Nothing
 
 // What a filter takes away, as the plates write it; and all of that for a screen reader.
 fn less(n: number): string = n == 0 ? "0" : `\u{2212}${grouped(n)}`
-fn holdsSaid(m: Mesh): string =
+fn holdsSaid(m: Filter): string =
   m.state == "unasked" ? `${m.kind} ${m.value}: not looked for yet.` : m.state == "error" ? `${m.kind} ${m.value}: the search failed, so it holds nothing back.` : `${m.kind} ${m.value}: holds back ${grouped(m.held)}${m.heldSaid}. Show them.`
 
 fn wellHint(w: number): string =
@@ -2046,7 +2046,7 @@ fn wellHint(w: number): string =
 component Well
   props
     draft: string
-    // It says more than one mesh.
+    // It says more than one filter.
     many: bool
     stack: string
     typing: bool
@@ -2119,7 +2119,7 @@ component HopperKey
       text "all" color="ink.soft"
       text (known ? grouped(total) : "") class=Fact font-size=12 line-height="15px" min-height=15 color="ink" letter-spacing=0 testId="hopper-total"
 
-// What siftd tagged as noise and the pan leaves out (lib/mesh.ts ASIDE_TAGS): always counted, and a press shows it. It is
+// What siftd tagged as noise and the pan leaves out (lib/filter.ts ASIDE_TAGS): always counted, and a press shows it. It is
 // latched while those alone are in the pan. `more`: beside a sift's count, how many more would match.
 fn asideSaid(n: number, more: bool, on: bool, kinds: string): string =
   `${grouped(n)} ${more ? "more " : ""}${n == 1 ? "conversation" : "conversations"} ${more ? "would match and " : ""}${n == 1 ? "is" : "are"} set aside: ${kinds}. ${on ? "Put them back." : "Show them."}`
@@ -2194,7 +2194,7 @@ component TrayFront
   props
     of: string
     held: number
-    // What its mesh cannot say of them, or "".
+    // What its filter cannot say of them, or "".
     note: string
     still: bool
     wide: bool
@@ -2214,9 +2214,9 @@ component TrayFront
       KeyButton(label="keep these instead", said="Keep these instead", tip="Keep what this filter holds back", tid="tray-flip", still=still, press=keep)
       KeyGlyph(glyph="shut", said="Back to what is kept", tip="", tid="tray-shut", still=still, press=shut)
 
-component MeshRibbon
+component FilterRibbon
   props
-    meshes: Mesh[]
+    filters: Filter[]
     total: number
     known: bool
     waits: string
@@ -2241,20 +2241,20 @@ component MeshRibbon
         HopperKey(total=total, known=known, live=(stack != ""), still=still, tall=false, press=liftAll)
       if asideAll > 0
         AsideKey(n=asideAll, more=false, on=asideOn, kinds=kinds, press=toggleAside)
-      if meshes.filter(x => not x.slot or x.key != "").length == 0
+      if filters.filter(x => not x.slot or x.key != "").length == 0
         row align-items="center" gap=10 flex="none" height=h testId="ribbon-empty"
           view width=0 height=28 border-left="1.5px dashed var(--ink.faint)" aria-hidden=true
           text "no filters" class=Stamp color="ink.soft"
-      for m in meshes.filter(x => not x.slot or x.key != "") key=(m.slot ? " slot" : m.drafted ? ` draft ${m.n}` : m.key.startsWith("-") ? m.key.slice(1) : m.key)
-        MeshChip(m=m, waits=waits, tray=tray, still=still, pull=pull, turnOver=turnOver, lift=lift)
+      for m in filters.filter(x => not x.slot or x.key != "") key=(m.slot ? " slot" : m.drafted ? ` draft ${m.n}` : m.key.startsWith("-") ? m.key.slice(1) : m.key)
+        FilterChip(m=m, waits=waits, tray=tray, still=still, pull=pull, turnOver=turnOver, lift=lift)
       if aside > 0
         AsideKey(n=aside, more=true, on=false, kinds=kinds, press=toggleAside)
       view flex=1 min-width=0
       children
 
-component MeshChip
+component FilterChip
   props
-    m: Mesh
+    m: Filter
     waits: string
     tray: string
     still: bool
@@ -2262,22 +2262,22 @@ component MeshChip
     turnOver: action
     lift: action
   view
-    row align-items="center" gap=5 flex="none" padding="0 2px 2px 0" testId=(m.slot ? "slot" : m.drafted ? `draft-${m.n}` : `mesh-${m.n}`)
+    row align-items="center" gap=5 flex="none" padding="0 2px 2px 0" testId=(m.slot ? "slot" : m.drafted ? `draft-${m.n}` : `filter-${m.n}`)
       if m.drafted
-        button press=pull(m.key, m.n) id=`mesh-${m.n}-look` appearance="none" cursor="pointer" display="flex" align-items="center" height=24 box-sizing="border-box" padding="0 8px" border="1.5px dashed var(--kept.ink)" border-radius=2
+        button press=pull(m.key, m.n) id=`filter-${m.n}-look` appearance="none" cursor="pointer" display="flex" align-items="center" height=24 box-sizing="border-box" padding="0 8px" border="1.5px dashed var(--kept.ink)" border-radius=2
           aria-label=holdsSaid(m) aria-expanded=(tray == m.key) testId=(m.slot ? "slot-plate" : `draft-${m.n}-plate`)
           :active
             background-color="sunk"
           ChipFace(m=m, waits=waits, lit=false, drafted=true, tid=(m.slot ? "slot-held" : `draft-${m.n}-held`))
       else
-        KeyOpen(name=`mesh-${m.n}-look`, said=holdsSaid(m), tip=m.asks, tid=`mesh-${m.n}-look`, open=(tray == m.key), still=still, press=pull(m.key, m.n))
-          ChipFace(m=m, waits=waits, lit=(tray == m.key), drafted=false, tid=`mesh-${m.n}-held`)
-        KeyGlyphSwitch(glyph="turn", said=`Keep what ${m.kind} ${m.value} holds back instead`, tip="Keep what it holds back instead", tid=`mesh-${m.n}-flip`, on=m.key.startsWith("-"), still=still, press=turnOver(m.key))
-        KeyGlyph(glyph="lift", said=`Remove ${m.kind} ${m.value}`, tip=m.liftNote, tid=`mesh-${m.n}-lift`, still=still, press=lift(m.key))
+        KeyOpen(name=`filter-${m.n}-look`, said=holdsSaid(m), tip=m.asks, tid=`filter-${m.n}-look`, open=(tray == m.key), still=still, press=pull(m.key, m.n))
+          ChipFace(m=m, waits=waits, lit=(tray == m.key), drafted=false, tid=`filter-${m.n}-held`)
+        KeyGlyphSwitch(glyph="turn", said=`Keep what ${m.kind} ${m.value} holds back instead`, tip="Keep what it holds back instead", tid=`filter-${m.n}-flip`, on=m.key.startsWith("-"), still=still, press=turnOver(m.key))
+        KeyGlyph(glyph="lift", said=`Remove ${m.kind} ${m.value}`, tip=m.liftNote, tid=`filter-${m.n}-lift`, still=still, press=lift(m.key))
 
 component ChipFace
   props
-    m: Mesh
+    m: Filter
     waits: string
     // Its list of what it holds back is open; it is being written.
     lit: bool

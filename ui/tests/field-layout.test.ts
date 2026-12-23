@@ -4,7 +4,7 @@ import { BAR, BAY_TOP, BEADS, CREST_AIR, HORIZON_FILL, JEWEL_LIFT, NORMAL, PAD, 
 import { DIAMOND, ERRORED, FIELD, HOLLOW, WEAVE, type Targets } from '../lib/field/store';
 import { crestAt, extentAt } from '../lib/field/strata';
 import { xOf } from '../lib/field/clock';
-import { exactly, parseMesh } from '../lib/mesh';
+import { exactly, parseFilter } from '../lib/filter';
 import { conv } from './fixtures';
 import { Stage, forget } from './field-canvas';
 import { DAY, HOUR, NOW, all, bursts, closer, dearest, floorOf, gap, holding, isJewel, isKept, isMerged, lay, noise, pan, pickable, range, reachOf, titled, withSwarms, world } from './field-kit';
@@ -41,7 +41,7 @@ const TABLES: { name: string; items: Item[]; table: Table; t: Targets; dense: bo
       one('six bays at 900', [1, 0, n >> 4, n >> 3, n >> 5, n >> 2], { arrange, width: WIDE }),
     ]),
     one('a strip', [], { width: 390 }),
-    one('a strip with a mesh', [n >> 1], { width: 700 }),
+    one('a strip with a filter', [n >> 1], { width: 700 }),
   ];
 });
 /** What breaks a law, by table: none may. */
@@ -113,12 +113,12 @@ group('every conversation', () => {
 });
 
 group('the table', () => {
-  test('fills the window at every width and stack: hopper, a bay a mesh, the slot, then the pan; and a draft gets a bay', () => {
+  test('fills the window at every width and stack: hopper, a bay a filter, the slot, then the pan; and a draft gets a bay', () => {
     const items = world(50);
-    for (const width of [900, 1280, 1440, 2560]) for (const meshes of [0, 1, 3, 7]) for (const drafting of [false, true]) {
-      const { geo, meshX } = holding(items, range(0, meshes + (drafting ? 1 : 0)).map(() => 2), { width, drafting }).table;
-      expect(meshX).toEqual(range(0, meshes + 1).map((m) => geo.hopper + m * geo.unit));
-      expect(geo.panX).toBe(geo.hopper + meshes * geo.unit + geo.slotW);
+    for (const width of [900, 1280, 1440, 2560]) for (const filters of [0, 1, 3, 7]) for (const drafting of [false, true]) {
+      const { geo, filterX } = holding(items, range(0, filters + (drafting ? 1 : 0)).map(() => 2), { width, drafting }).table;
+      expect(filterX).toEqual(range(0, filters + 1).map((m) => geo.hopper + m * geo.unit));
+      expect(geo.panX).toBe(geo.hopper + filters * geo.unit + geo.slotW);
       expect(geo.slotW === geo.unit).toBe(drafting);
       expect(geo.panX + geo.panW).toBe(width);
     }
@@ -138,8 +138,8 @@ group('the table', () => {
     expect(lists.size).toBe(1);
   });
 
-  test('a mesh\'s screen stands at its bay\'s wire in the weave of what it tests, finer the less it lets through, and is the same one turned over', () => {
-    const items = world(400), specs = ['in:ws1', '-sqlite', '$>5', '7d'].map(parseMesh);
+  test('a filter\'s screen stands at its bay\'s wire in the weave of what it tests, finer the less it lets through, and is the same one turned over', () => {
+    const items = world(400), specs = ['in:ws1', '-sqlite', '$>5', '7d'].map(parseFilter);
     const { t } = holding(items, [100, 200, 90, 5], { drafting: true, specs, stack: 'in:ws1|-sqlite|$>5', draft: '7d' });
     expect(t.screens.map((s) => [s.key, s.weave, s.negate, s.draft, s.empty])).toEqual([
       ['in:ws1', WEAVE.facet, false, false, false], ['sqlite', WEAVE.words, true, false, false], ['$>5', WEAVE.plate, false, false, false], [' slot', WEAVE.time, false, true, false],
@@ -161,7 +161,7 @@ group('the table', () => {
 });
 
 group('by when', () => {
-  test('beads to 1,200 kept, a horizon past that, wide or narrow; what a mesh holds does not count, what is typed does not either', () => {
+  test('beads to 1,200 kept, a horizon past that, wide or narrow; what a filter holds does not count, what is typed does not either', () => {
     const items = world(1700, { every: DAY / 30 });
     const dense = (sizes: number[], over: Partial<TableInput> = {}) => holding(items, sizes, over).t.horizon;
     expect([dense([500]), dense([499]), dense([500], { width: 700 }), dense([499], { width: 700 })]).toEqual([false, true, false, true]);
@@ -312,7 +312,7 @@ group('by where, via and lab', () => {
     }
   });
 
-  test('room for a new compartment is kept, right of the last and in the field, only while a mesh holds what the pan has none of', () => {
+  test('room for a new compartment is kept, right of the last and in the field, only while a filter holds what the pan has none of', () => {
     for (const [n, width] of [[1000, 1440], [3000, 1440], [1000, 900], [3000, 900]] as const) {
       const items = world(n, { ws: (i) => (i < 60 ? `fresh${i % 3}` : `ws${i % 16}`) }), { table, t } = holding(items, [60], { arrange: 'ws', width });
       const last = table.bins.filter((b) => b.token !== '+new').at(-1)!, fresh = table.bins.find((b) => b.token === '+new')!;

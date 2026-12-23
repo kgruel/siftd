@@ -1,15 +1,15 @@
 size 1440x900
 
-test "everything is in the pan until a mesh stands"
+test "everything is in the pan until a filter stands"
   clock data
   expect text "kept" == "5"
   expect text "total" == "of 5"
   expect text "listing" == "in the pan"
   expect text "title-0" == "Review the sqlite migration before we merge it."
   expect tree has "slot"
-  expect tree missing "mesh-1"
+  expect tree missing "filter-1"
 
-test "a word is a mesh: typed, it fills the slot; Return stands it up"
+test "a word is a filter: typed, it fills the slot; Return stands it up"
   type "field" "sqlite"
   clock +200
   clock data
@@ -19,10 +19,10 @@ test "a word is a mesh: typed, it fills the slot; Return stands it up"
   clock data
   expect state draft == ""
   expect text "kept" == "2"
-  expect text "mesh-1-held" == "−3"
+  expect text "filter-1-held" == "−3"
   expect tree has "slot"
 
-test "what is typed together is shown as the meshes it says, and Return stands them"
+test "what is typed together is shown as the filters it says, and Return stands them"
   type "field" "in:siftd sqlite"
   clock +200
   clock data
@@ -34,8 +34,8 @@ test "what is typed together is shown as the meshes it says, and Return stands t
   expect state draft == ""
   expect text "kept" == "1"
   expect tree missing "draft-1"
-  expect text "mesh-1-held" == "−3"
-  expect text "mesh-2-held" == "−1"
+  expect text "filter-1-held" == "−3"
+  expect text "filter-2-held" == "−1"
 
 test "Return right after the last letter stands all of it, and the opposite of one that stands turns that one over"
   at "/?m=ws%3Aportal"
@@ -45,10 +45,10 @@ test "Return right after the last letter stands all of it, and the opposite of o
   clock data
   expect text "kept" == "1"
   expect tree has "row-01A"
-  expect tree has "mesh-3"
-  expect tree missing "mesh-4"
+  expect tree has "filter-3"
+  expect tree missing "filter-4"
 
-test "a picked suggestion takes the place of the mesh the hand is on, and what is written before it stands too"
+test "a picked suggestion takes the place of the filter the hand is on, and what is written before it stands too"
   type "field" "$>1 port"
   clock +200
   clock data
@@ -58,9 +58,9 @@ test "a picked suggestion takes the place of the mesh the hand is on, and what i
   expect state draft == ""
   expect text "kept" == "1"
   expect tree has "row-01C"
-  expect tree has "mesh-2"
+  expect tree has "filter-2"
 
-test "an empty pan says where words are looked for, and offers the mesh whose lift lets something through"
+test "an empty pan says where words are looked for, and offers the filter whose lift lets something through"
   at "/?m=ws%3Aportal%7Cmigration"
   clock data
   expect text "kept" == "0"
@@ -70,12 +70,12 @@ test "an empty pan says where words are looked for, and offers the mesh whose li
   expect text "kept" == "1"
   expect tree missing "nothing"
 
-test "a bay pulls out as a tray; its mesh turns over and lifts"
+test "a bay pulls out as a tray; its filter turns over and lifts"
   at "/?m=ws%3Asiftd"
   clock data
   clock settle
   expect text "kept" == "2"
-  tap "mesh-1-look"
+  tap "filter-1-look"
   clock data
   clock settle
   expect text "tray-held" == "3 conversations"
@@ -84,19 +84,19 @@ test "a bay pulls out as a tray; its mesh turns over and lifts"
   clock settle
   expect text "kept" == "3"
   expect tree missing "tray"
-  tap "mesh-1-lift"
+  tap "filter-1-lift"
   clock data
   expect text "kept" == "5"
-  expect tree missing "mesh-1"
+  expect tree missing "filter-1"
 
-test "what the pan is made of is a row of meshes: a service's mark sifts by it"
+test "what the pan is made of is a row of filters: a service's mark sifts by it"
   clock data
   clock settle
   tap "share-via:=claude_code"
   clock data
   clock settle
   expect text "kept" == "2"
-  expect text "mesh-1-held" == "−3"
+  expect text "filter-1-held" == "−3"
   tap "share-via:=claude_code"
   clock data
   expect text "kept" == "5"
@@ -113,9 +113,9 @@ test "Tab picks a suggestion and Return stands it up"
   expect state draft == ""
   expect state stack == "ws:=portal"
   expect text "kept" == "2"
-  expect tree has "mesh-1"
+  expect tree has "filter-1"
 
-test "writing a mesh's opposite turns it over"
+test "writing a filter's opposite turns it over"
   at "/?m=ws%3Asiftd"
   clock data
   expect text "kept" == "2"
@@ -123,8 +123,8 @@ test "writing a mesh's opposite turns it over"
   type "field" key "Enter"
   clock data
   expect text "kept" == "3"
-  expect tree has "mesh-1"
-  expect tree missing "mesh-2"
+  expect tree has "filter-1"
+  expect tree missing "filter-2"
 
 test "Return on a control does not open a conversation"
   clock data
@@ -154,7 +154,7 @@ test "? opens the key from the well while the draft is empty, and is typed once 
   expect tree missing "legend"
   expect text "field" == "sq?"
 
-test "the hopper sits flush until a mesh stands, and then lifts them all"
+test "the hopper sits flush until a filter stands, and then lifts them all"
   clock data
   expect disabled "hopper"
   type "field" "sqlite"
@@ -165,7 +165,7 @@ test "the hopper sits flush until a mesh stands, and then lifts them all"
   tap "hopper"
   clock data
   expect text "kept" == "5"
-  expect tree missing "mesh-1"
+  expect tree missing "filter-1"
   expect disabled "hopper"
 
 test "the pan and the assay are in the bar on every route, and from a conversation the pan is the way back"
@@ -197,7 +197,7 @@ test "the pan and the assay are in the bar on every route, and from a conversati
   expect text "listing" == "in the pan"
   expect tree missing "assay-page"
 
-test "an empty ribbon says no mesh is standing, and a mesh takes its place"
+test "an empty ribbon says no filter is standing, and a filter takes its place"
   at "/assay"
   clock data
   clock settle
@@ -206,9 +206,9 @@ test "an empty ribbon says no mesh is standing, and a mesh takes its place"
   type "field" key "Enter"
   clock data
   expect tree missing "ribbon-empty"
-  expect tree has "mesh-1"
+  expect tree has "filter-1"
 
-test "standing a mesh up strikes it, turning it over strikes it again, and nothing waits for either"
+test "standing a filter up strikes it, turning it over strikes it again, and nothing waits for either"
   clock data
   expect state strikes == 0
   type "field" "sqlite"
@@ -218,12 +218,12 @@ test "standing a mesh up strikes it, turning it over strikes it again, and nothi
   expect state struck == "sqlite"
   expect text "kept" == "2"
   clock settle
-  tap "mesh-1-flip"
+  tap "filter-1-flip"
   clock data
   expect state strikes == 2
   expect state struck == "-sqlite"
   expect text "kept" == "3"
-  tap "mesh-1-flip"
+  tap "filter-1-flip"
   clock data
   expect state struck == "sqlite"
   tap "row-01A"
@@ -245,7 +245,7 @@ test "a conversation opens inside the pan: the sift stays, the next kept is one 
   clock settle
   expect text "reader-title" == "Draw the reading room for the portal."
   expect text "reader-place" == "1 of 2"
-  expect tree has "mesh-1"
+  expect tree has "filter-1"
   expect tree has "turn-0"
   tap "reader-next"
   clock data
@@ -279,7 +279,7 @@ test "from words half remembered to where they were said: the reader opens at th
   clock settle
   expect text "match-said" == "match 2 of 4"
   expect state turnAt == 1
-  tap "mesh-1-lift"
+  tap "filter-1-lift"
   clock data
   expect tree missing "reader-match"
   expect state turnAt == 1
@@ -501,11 +501,11 @@ test "from a conversation to who else worked on its file: +n others keeps them, 
   expect state stack == ""
   expect text "kept" == "5"
 
-test "what a file mesh holds is not all known: its tray says how many name no file, and no such file is said on its plate"
+test "what a file filter holds is not all known: its tray says how many name no file, and no such file is said on its plate"
   at "/?m=wrote%3Amigrate.py"
   clock data
   clock settle
-  tap "mesh-1-look"
+  tap "filter-1-look"
   clock data
   clock settle
   expect text "tray-held" == "4 conversations"
@@ -515,7 +515,7 @@ test "what a file mesh holds is not all known: its tray says how many name no fi
   clock data
   clock settle
   expect text "kept" == "0"
-  expect tree has "mesh-2-nofile"
+  expect tree has "filter-2-nofile"
 
 test "words list the newest first; BEST is a key, and the choice goes with the sift"
   at "/?m=sqlite"
@@ -722,7 +722,7 @@ test "a label sifts by itself"
   tap "sift-review"
   clock data
   expect state stack == "tag:=review"
-  expect tree has "mesh-1"
+  expect tree has "filter-1"
   expect text "reader-place" == "1 of 1"
 
 test "a label goes on and comes off"
@@ -1123,18 +1123,18 @@ test "the assay leads with the cost, and its names are filters"
   tap "harnesses-claude_code"
   clock data
   expect text "kept" == "2"
-  expect tree has "mesh-1"
+  expect tree has "filter-1"
   tap "harnesses-claude_code"
   clock data
   expect text "kept" == "5"
-  expect tree missing "mesh-1"
+  expect tree missing "filter-1"
   tap "models-gpt-6.2-astra"
   clock data
   expect text "kept" == "2"
   tap "project-siftd"
   clock data
   expect text "kept" == "1"
-  expect tree has "mesh-2"
+  expect tree has "filter-2"
 
 test "what the assay counts by changes the whole page, and is kept"
   at "/assay"
@@ -1170,7 +1170,7 @@ test "the assay's keys: the weeks, an hour, and the way to how the saving is wor
   expect tree has "sum"
   tap "hour-09"
   clock data
-  expect tree has "mesh-1"
+  expect tree has "filter-1"
 
 test "an assay still waiting for the archive does not say that nothing is kept"
   at "/assay"
@@ -1273,7 +1273,7 @@ test "has:error keeps what had a failed tool call, and is suggested as you type"
   type "field" key "Enter"
   clock data
   expect text "kept" == "1"
-  expect text "mesh-1-held" == "−4"
+  expect text "filter-1-held" == "−4"
   expect tree has "row-01A"
 
 test "a span of days, typed by hand, keeps those days inclusive"
@@ -1293,7 +1293,7 @@ test "a span of days, typed by hand, keeps those days inclusive"
   clock data
   expect tree has "slot-odd"
 
-test "a meaning mesh waits for Return, then keeps its matches"
+test "a meaning filter waits for Return, then keeps its matches"
   type "field" "~sqlite"
   clock +200
   clock data
@@ -1302,7 +1302,7 @@ test "a meaning mesh waits for Return, then keeps its matches"
   type "field" key "Enter"
   clock data
   expect text "kept" == "2"
-  expect text "mesh-1-held" == "−3"
+  expect text "filter-1-held" == "−3"
   expect tree has "row-01A"
   expect tree has "row-01D"
   expect tree missing "row-01C"
@@ -1315,12 +1315,12 @@ test "a narrow window is the same sift as a page"
   expect tree has "strip"
   expect tree missing "grains"
   expect tree has "field-strip"
-  tap "mesh-1-look"
+  tap "filter-1-look"
   clock data
   expect text "tray-held" == "3 conversations"
   tap "tray-shut"
   expect tree missing "tray"
-  tap "mesh-1-lift"
+  tap "filter-1-lift"
   clock data
   expect text "kept" == "5"
 
@@ -1333,7 +1333,7 @@ test "with reduced motion the same places are reached at once"
   type "field" key "Enter"
   clock data
   expect text "kept" == "2"
-  tap "mesh-1-look"
+  tap "filter-1-look"
   clock data
   expect text "tray-held" == "3 conversations"
   tap "tray-shut"
@@ -1411,7 +1411,7 @@ test "with reduced motion a sift lands in one step"
   expect state probed.trigger == "commit"
   expect state probed.awake == 0
 
-test "the arrangement gains the plate, and its decades are meshes"
+test "the arrangement gains the plate, and its decades are filters"
   clock data
   clock +1200
   tap "arrange-plate"
@@ -1423,7 +1423,7 @@ test "the arrangement gains the plate, and its decades are meshes"
   tap "decade-$>10"
   clock data
   expect text "kept" == "1"
-  expect tree has "mesh-1"
+  expect tree has "filter-1"
 
 test "hovering the field rings the nearest grain and says it in a card; its row washes"
   clock data
@@ -1444,7 +1444,7 @@ test "a drag on the field brushes a span of time into the draft; Return stands i
   expect tree has "slot-value"
   type "field" key "Enter"
   clock data
-  expect tree has "mesh-1"
+  expect tree has "filter-1"
   expect state draft == ""
 
 test "sound is off until switched on, then a commit clacks and a lift lifts"
@@ -1458,7 +1458,7 @@ test "sound is off until switched on, then a commit clacks and a lift lifts"
   clock data
   expect sound has "assets/sounds/stand.wav" gain 0.25
   clock settle
-  tap "mesh-1-lift"
+  tap "filter-1-lift"
   clock data
   expect sound has "assets/sounds/lift.wav"
 
@@ -1501,7 +1501,7 @@ test "a small catch is beads, and hovering its bay says where its grains would g
   type "field" key "Enter"
   clock data
   clock +1500
-  tap "mesh-1" hover
+  tap "filter-1" hover
   clock +100
   tap "field-probe"
   clock data
@@ -1512,7 +1512,7 @@ test "a small catch is beads, and hovering its bay says where its grains would g
   tap "arrange-ws"
   clock data
   clock +1500
-  tap "mesh-1" hover
+  tap "filter-1" hover
   clock +100
   tap "field-probe"
   clock data
@@ -1520,7 +1520,7 @@ test "a small catch is beads, and hovering its bay says where its grains would g
   tap "arrange-plate"
   clock data
   clock +1500
-  tap "mesh-1" hover
+  tap "filter-1" hover
   clock +100
   tap "field-probe"
   clock data
@@ -1540,7 +1540,7 @@ test "focusing a bay's lift button from the keys shows the same arcs as hovering
   clock data
   clock +1500
   expect state ghost == -1
-  type "mesh-1-lift" key "Shift"
+  type "filter-1-lift" key "Shift"
   clock data
   expect state ghost == 0
   clock +100
@@ -1598,7 +1598,7 @@ test "a big bay is sediment under a dense horizon; its arcs are the same in ever
   expect state probed.jewels == 60
   expect state probed.bays == "0:strata:348"
   expect state probed.ghosts == ""
-  tap "mesh-1" hover
+  tap "filter-1" hover
   clock +100
   tap "field-probe"
   clock data
@@ -1606,7 +1606,7 @@ test "a big bay is sediment under a dense horizon; its arcs are the same in ever
   tap "arrange-plate"
   clock data
   clock +2000
-  tap "mesh-1" hover
+  tap "filter-1" hover
   clock +100
   tap "field-probe"
   clock data
@@ -1621,7 +1621,7 @@ test "a big bay is sediment under a dense horizon; its arcs are the same in ever
   clock data
   expect state probed.horizon == true
   expect state probed.jewels == 60
-  tap "mesh-1-lift"
+  tap "filter-1-lift"
   clock data
   clock +2000
   tap "field-probe"
@@ -1654,7 +1654,7 @@ test "two big bays: the arcs split between the next bay and the pan, past the cl
   expect state probed.bays == "0:strata:1393,1:strata:40"
   expect state probed.horizon == false
   expect state probed.ghosts == ""
-  tap "mesh-1" hover
+  tap "filter-1" hover
   clock +100
   tap "field-probe"
   clock data
@@ -1662,12 +1662,12 @@ test "two big bays: the arcs split between the next bay and the pan, past the cl
   tap "arrange-ws"
   clock data
   clock +2000
-  tap "mesh-1" hover
+  tap "filter-1" hover
   clock +100
   tap "field-probe"
   clock data
   expect state probed.ghosts == "pan:1085,bay1:308,edge:0"
-  tap "mesh-2" hover
+  tap "filter-2" hover
   clock +100
   tap "field-probe"
   clock data
@@ -1675,7 +1675,7 @@ test "two big bays: the arcs split between the next bay and the pan, past the cl
   tap "arrange-plate"
   clock data
   clock +2000
-  tap "mesh-1" hover
+  tap "filter-1" hover
   clock +100
   tap "field-probe"
   clock data
@@ -1856,8 +1856,8 @@ test "what siftd tagged as noise is set aside: counted, out of the list, and one
   clock data
   clock settle
   expect text "kept" == "3"
-  expect tree has "mesh-1"
-  expect tree missing "mesh-2"
+  expect tree has "filter-1"
+  expect tree missing "filter-2"
   tap "row-N00"
   clock data
   clock settle
@@ -1950,7 +1950,7 @@ test "a conversation opened from the atlas keeps ATLAS latched, and Escape retur
   clock data
   clock settle
   expect text "kept" == "2"
-  tap "mesh-1-look"
+  tap "filter-1-look"
   clock data
   clock settle
   expect tree has "tray"
@@ -2176,7 +2176,7 @@ test "a place's name filters by it at once, as any name does, and again takes it
   clock settle
   expect state stack == "atlas:c2@24b0cd"
   expect text "kept" == "1"
-  expect tree has "mesh-1"
+  expect tree has "filter-1"
   tap "field-probe"
   clock data
   expect state probed.refused == ""
@@ -2276,7 +2276,7 @@ test "a filter put on or taken off is a step: Back and Forward come as an addres
   clock data
   expect state stack == "ws:portal"
   expect text "kept" == "2"
-  expect tree missing "mesh-2"
+  expect tree missing "filter-2"
   type "page" "/?m=ws:portal%7Csqlite"
   clock data
   expect text "kept" == "1"

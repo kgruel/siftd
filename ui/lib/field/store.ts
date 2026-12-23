@@ -20,7 +20,7 @@ export const JEWEL = 64, MERGED = 128;
  * side 1 grows leftwards from a wire at x = `base`, sampled along y.
  */
 export interface Strata {
-  /** What it is across answers, for the morph: `pan`, or `bay:<the mesh's token>`. */
+  /** What it is across answers, for the morph: `pan`, or `bay:<the filter's token>`. */
   key: string;
   side: number;
   base: number;
@@ -35,7 +35,7 @@ export interface Strata {
   tops: Float32Array;
   /** 1, or a draft's lighter alpha. */
   alpha: number;
-  /** -1 the pan, else the bay (mesh index). */
+  /** -1 the pan, else the bay (filter index). */
   bay: number;
   /** The page under it, for its colours: 0 the pan's page, 1 a bay's sunk ground. */
   ground: number;
@@ -70,16 +70,16 @@ export interface Bay {
  */
 export interface PlateScale { top: number; bottom: number; lo: number; hi: number; gutter: number; decades: number[]; labelX: number }
 
-/** The weave a screen's strip shows, by what its mesh tests (sieve-A §6). */
+/** The weave a screen's strip shows, by what its filter tests (sieve-A §6). */
 export const WEAVE = { words: 0, near: 1, facet: 2, time: 3, plate: 4, twist: 5, bar: 6, comb: 7 } as const;
 
 export interface Screen {
-  /** The mesh's key without its sign: a screen keeps its place when turned over. */
+  /** The filter's key without its sign: a screen keeps its place when turned over. */
   key: string;
   /** The strip's left edge (table px). */
   x: number;
   weave: number;
-  /** Wire spacing by how much the mesh holds back: 12 coarse, 6 medium, 3 fine. */
+  /** Wire spacing by how much the filter holds back: 12 coarse, 6 medium, 3 fine. */
   spacing: number;
   negate: boolean;
   draft: boolean;
@@ -157,7 +157,7 @@ export interface Targets {
   fieldY: number;
   fieldH: number;
   pitch: number;
-  /** Per grain, the bay (mesh index) holding it, or -1 when it is kept. */
+  /** Per grain, the bay (filter index) holding it, or -1 when it is kept. */
   bay: Int16Array;
   /** Conversation ids, start times and masses, by corpus index (shared per corpus). */
   ids: readonly string[];
@@ -167,13 +167,13 @@ export interface Targets {
   parentOf: Int32Array;
   grid: Grid | null;
   kept: number;
-  /** A normal count (NORMAL or fewer pass the committed meshes): the field's grains are beads. */
+  /** A normal count (NORMAL or fewer pass the committed filters): the field's grains are beads. */
   beads: boolean;
   /** Dense and arranged by time: the horizon is drawn at rest instead of every grain. */
   horizon: boolean;
   /** Every body of strata at rest: the pan's horizon, the bays' sediment, the plate's drifts. */
   strata: Strata[];
-  /** Per bay (mesh index), how it shows its catch. */
+  /** Per bay (filter index), how it shows its catch. */
   bays: Bay[];
   /** The pan's surface by time, for a ghost's landing (WHEN and the compartments). */
   sky: Sky | null;

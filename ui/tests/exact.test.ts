@@ -1,10 +1,10 @@
 // A line keeps exactly what it counts. Whatever on the page names one thing and counts it writes the filter that asks
-// for that name to the letter (`exactly`, lib/mesh.ts); what a person types is part of a name. The lines are
+// for that name to the letter (`exactly`, lib/filter.ts); what a person types is part of a name. The lines are
 // enumerated: one that is new belongs here.
 import { afterEach, expect, test } from 'bun:test';
 import { assay } from '../lib/assay';
 import { projectsAmong, seedCorpus, splitStack, type Conversation } from '../lib/corpus';
-import { ASIDE_TAGS, asksAside, exactly, NAMING, parseMesh, passes, splitDraft, type Naming } from '../lib/mesh';
+import { ASIDE_TAGS, asksAside, exactly, NAMING, parseFilter, passes, splitDraft, type Naming } from '../lib/filter';
 import { hintsFor, sharesOf } from '../lib/sift';
 import { conv } from './fixtures';
 import { NOW, sieve } from './field-kit';
@@ -24,7 +24,7 @@ const listOf = (n: number): Conversation[] => Array.from({ length: n }, (_, i) =
   tools: tally(), toolErrors: tally(), toolTags: Object.fromEntries(some().map((name) => [`shell:${name}`, 1])), branch: roll(4) === 0 ? '' : one(),
   ...(roll(2) === 0 ? { kin: 'subagent' as const, agent: roll(4) === 0 ? '' : one() } : {}),
 }));
-const keptBy = (token: string, list: readonly Conversation[]) => { const spec = parseMesh(token); return list.filter((c) => passes(spec, c, NOW, 'UTC', null)).map((c) => c.id); };
+const keptBy = (token: string, list: readonly Conversation[]) => { const spec = parseFilter(token); return list.filter((c) => passes(spec, c, NOW, 'UTC', null)).map((c) => c.id); };
 
 /** What each kind of name is counted by, as a line that lists them would. */
 const HELD: Record<Naming, (c: Conversation) => readonly string[]> = {
@@ -85,7 +85,7 @@ test.each(Object.entries(LINES))('%s keep, each, exactly what it counts', async 
 });
 
 test('a tag asked for to the letter asks for those set aside only where it is one of theirs', () => {
-  const asks = (tag: string) => asksAside(parseMesh(exactly('tag', tag)));
+  const asks = (tag: string) => asksAside(parseFilter(exactly('tag', tag)));
   expect(ASIDE_TAGS.map((tag) => [asks(tag), asks(tag.slice(6)), asks('siftd:')])).toEqual(ASIDE_TAGS.map(() => [true, false, false]));
 });
 
@@ -98,7 +98,7 @@ test('a project and a folder of one name are two suggestions, and each keeps wha
 
 test('a plate reads as the name, and its tip says whether others like it answer', async () => {
   seedCorpus(listOf(3));
-  const plate = async (stack: string) => (await sieve({ stack })).meshes.filter((m) => !m.slot).map((m) => [m.kind, m.value, m.asks, m.mark]);
+  const plate = async (stack: string) => (await sieve({ stack })).filters.filter((m) => !m.slot).map((m) => [m.kind, m.value, m.asks, m.mark]);
   expect(await plate('ws:=Obsidian|in:siftd|-model:=claude-opus-5|via:=codex_cli|by:=anthropic|tag:=a%7Cb|shell:vcs|7d')).toEqual([
     ['in', 'Obsidian', 'The project Obsidian, and no other', ''], ['in', 'siftd', 'Any project with siftd in its name', ''],
     ['not model', 'claude-opus-5', 'The model claude-opus-5, and no other', ''], ['via', 'Codex CLI', 'The harness Codex CLI, and no other', 'codex_cli'], ['by', 'Anthropic', 'The lab Anthropic, and no other', 'anthropic'],
@@ -111,5 +111,5 @@ test('a whole name nobody has yet holds nothing back while it is typed, and all 
   const kept = async (stack: string, draft: string) => (await sieve({ stack, draft })).kept;
   expect([await kept('', 'in:=si'), await kept('', 'in:=siftd'), await kept('in:=si', '')]).toEqual([2, 1, 0]);
   // With no name after it, it is as unfinished as `in:`.
-  for (const begun of ['in:', 'in:=']) expect(parseMesh(begun)).toEqual({ negate: false, kind: 'text', value: begun, odd: true });
+  for (const begun of ['in:', 'in:=']) expect(parseFilter(begun)).toEqual({ negate: false, kind: 'text', value: begun, odd: true });
 });

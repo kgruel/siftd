@@ -31,7 +31,7 @@ export interface Dot {
   /** Within the first to the last active day; bands draw the whole of the first and the last month. */
   inSpan: boolean;
   /** `on:2026-11-17`. */
-  mesh: string;
+  token: string;
   /** 0 = Monday. */
   row: number;
   col: number;
@@ -43,7 +43,7 @@ export interface DayLabel {
   kind: 'weekday' | 'month' | 'week' | 'year';
   /** '' for a bare tick. */
   text: string;
-  /** The mesh token that stands it up. */
+  /** The filter token that stands it up. */
   token: string;
   x: number;
   y: number;
@@ -224,7 +224,7 @@ export function daysOf(records: readonly DayRecord[], opts: DaysOptions): Days {
       key, day, x, y, r, weight, count: t?.count ?? 0, ore,
       priced: !(t && t.count > 0 && t.unpriced === t.count),
       inSpan: any && day >= first && day <= last,
-      mesh: `on:${key}`, row, col, dom: new Date(day * DAY).getUTCDate(),
+      token: `on:${key}`, row, col, dom: new Date(day * DAY).getUTCDate(),
     };
   };
 

@@ -115,7 +115,7 @@ group('the corpus', () => {
 });
 
 group('sifted', () => {
-  test('bands: the first mesh that holds each and where its catch goes when lifted', async () => {
+  test('bands: the first filter that holds each and where its catch goes when lifted', async () => {
     const s = await sifted('ws:siftd|by:openai', '', NOW, 'UTC');
     expect(s.tokens).toEqual(['ws:siftd', 'by:openai']);
     expect(s.committed).toBe(2);
@@ -123,13 +123,13 @@ group('sifted', () => {
     expect(s.held).toEqual([3, 1]);
     expect(s.kept.map((c) => c.id)).toEqual(['01B']);
     const sieve = await ask({ stack: 'ws:siftd|by:openai' });
-    expect(sieve.meshes.slice(0, 2).map((m) => m.liftNote)).toEqual([
+    expect(sieve.filters.slice(0, 2).map((m) => m.liftNote)).toEqual([
       'Remove it: 1 more in the pan, by:openai holds back 2',
       'Remove it: 1 more in the pan',
     ]);
   });
 
-  test('the draft counts as a mesh, after the committed ones', async () => {
+  test('the draft counts as a filter, after the committed ones', async () => {
     const s = await sifted('ws:portal', '  via:anti ', NOW, 'UTC');
     expect(s.tokens).toEqual(['ws:portal', 'via:anti']);
     expect(s.committed).toBe(1);
@@ -137,15 +137,15 @@ group('sifted', () => {
   });
 
   const kept = async (stack: string, draft = '') => (await sifted(stack, draft, NOW, 'UTC')).kept.map((c) => c.id);
-  test('typed together in either order, two meshes keep what they keep typed one at a time', async () => {
+  test('typed together in either order, two filters keep what they keep typed one at a time', async () => {
     const each = ['in:siftd', 'in:"portal"', '-in:portal', 'via:codex', 'by:anthropic', '-by:anthropic', 'model:gpt', '#review', '$>1', '$<10', 'tokens:>1m', 'turns:>1', '7d', '2026-11-18', 'on:2026-11-17 .. 2026-11-19', 'at:9', 'sqlite', '"sqlite migration"', '-sqlite'];
     const alone = new Map<string, string[]>();
-    for (const mesh of each) alone.set(mesh, await kept('', mesh));
+    for (const filter of each) alone.set(filter, await kept('', filter));
     expect(alone.get('in:"portal"')).toEqual(await kept('ws:portal'));
-    const words = (mesh: string) => /sqlite/.test(mesh);
+    const words = (filter: string) => /sqlite/.test(filter);
     let some = 0;
     for (const a of each) for (const b of each) {
-      // Two runs of words side by side are one mesh.
+      // Two runs of words side by side are one filter.
       if (a === b || (words(a) && words(b))) continue;
       const both = alone.get(a)!.filter((id) => alone.get(b)!.includes(id));
       expect([a, b, await kept('', `${a} ${b}`)]).toEqual([a, b, both]);
@@ -154,14 +154,14 @@ group('sifted', () => {
     expect(some).toBeGreaterThan(100);
   });
 
-  test('an address is not read as a draft is: each token is the one mesh it always was', async () => {
+  test('an address is not read as a draft is: each token is the one filter it always was', async () => {
     const s = await sifted('in:siftd migration|sqlite in:siftd|ws:my project|-tag:to do', '', NOW, 'UTC');
     expect(s.specs.map(({ kind, value, negate }) => [kind, value, negate])).toEqual([
       ['ws', 'siftd migration', false], ['text', 'sqlite in:siftd', false], ['ws', 'my project', false], ['tag', 'to do', true],
     ]);
   });
 
-  test('a text mesh asks the server once; a failed one passes everything and says so', async () => {
+  test('a text filter asks the server once; a failed one passes everything and says so', async () => {
     const s = await sifted('sqlite', '', NOW, 'UTC');
     expect(s.kept.map((c) => c.id)).toEqual(['01A', '01D']);
     expect(s.failed).toEqual([false]);
@@ -173,7 +173,7 @@ group('sifted', () => {
     expect(f.failed).toEqual([false, true]);
     expect(f.kept.map((c) => c.id)).toEqual(['01C', '01D']);
     const sieve = await ask({ stack: 'ws:portal', draft: 'migration' });
-    expect(sieve.meshes.map((m) => m.state)).toEqual(['ok', 'error']);
+    expect(sieve.filters.map((m) => m.state)).toEqual(['ok', 'error']);
     searchFails = false;
     const retried = await sifted('ws:siftd', 'migration', NOW, 'UTC');
     expect(retried.failed).toEqual([false, false]);
@@ -188,9 +188,9 @@ group('sifted', () => {
 });
 
 const SHAPES = {
-  Sieve: ['ready', 'waits', 'total', 'kept', 'drawn', 'geo', 'meshes', 'fieldSeq', 'via', 'by', 'arrange', 'bins', 'decades', 'level', 'order', 'sought', 'listSeq', 'rows', 'gutter', 'step', 'page', 'openRow', 'openTop', 'panRow', 'panTop', 'laneSeq', 'laneLines', 'aside', 'asideAll', 'asideKinds', 'subagents', 'tallyTokens', 'tallyCost', 'tallyWorkspaces', 'span', 'hints', 'worded', 'without', 'trayOf', 'trayKind', 'trayValue', 'trayHeld', 'tray', 'trayMore', 'trayNote', 'openAt', 'openHeld', 'openAside', 'prevId', 'nextId', 'viaShown', 'viaMore', 'byShown', 'byMore', 'shareBar'],
+  Sieve: ['ready', 'waits', 'total', 'kept', 'drawn', 'geo', 'filters', 'fieldSeq', 'via', 'by', 'arrange', 'bins', 'decades', 'level', 'order', 'sought', 'listSeq', 'rows', 'gutter', 'step', 'page', 'openRow', 'openTop', 'panRow', 'panTop', 'laneSeq', 'laneLines', 'aside', 'asideAll', 'asideKinds', 'subagents', 'tallyTokens', 'tallyCost', 'tallyWorkspaces', 'span', 'hints', 'worded', 'without', 'trayOf', 'trayKind', 'trayValue', 'trayHeld', 'tray', 'trayMore', 'trayNote', 'openAt', 'openHeld', 'openAside', 'prevId', 'nextId', 'viaShown', 'viaMore', 'byShown', 'byMore', 'shareBar'],
   Geo: ['wide', 'width', 'height', 'hopper', 'unit', 'screen', 'panX', 'panW', 'pad', 'head', 'assayY', 'assayH', 'fieldY', 'fieldH', 'axisH', 'listY', 'railW', 'spineX', 'stripH', 'stageH', 'slotW', 'ribbonH'],
-  Mesh: ['key', 'n', 'kind', 'value', 'plate', 'mark', 'asks', 'held', 'pass', 'grade', 'slot', 'drafted', 'state', 'x', 'readout', 'readLabs', 'readY', 'heldSaid', 'liftNote'],
+  Filter: ['key', 'n', 'kind', 'value', 'plate', 'mark', 'asks', 'held', 'pass', 'grade', 'slot', 'drafted', 'state', 'x', 'readout', 'readLabs', 'readY', 'heldSaid', 'liftNote'],
   Decade: ['token', 'y', 'label'],
   Share: ['token', 'mark', 'name', 'count', 'pct', 'ore', 'on'],
   Bin: ['token', 'x', 'w', 'label', 'mark', 'kept', 'total', 'title'],
@@ -205,7 +205,7 @@ group('the sieve', () => {
     const s = await sieveOf({ stack: 'ws:siftd', draft: 'o', tray: 'ws:siftd' });
     expect(keys(s)).toEqual([...SHAPES.Sieve].sort());
     expect(keys(s.geo)).toEqual([...SHAPES.Geo].sort());
-    for (const m of s.meshes) expect(keys(m)).toEqual([...SHAPES.Mesh].sort());
+    for (const m of s.filters) expect(keys(m)).toEqual([...SHAPES.Filter].sort());
     for (const d of (await ask({ arrange: 'plate' })).decades) expect(keys(d)).toEqual([...SHAPES.Decade].sort());
     for (const x of [...s.via, ...s.by]) expect(keys(x)).toEqual([...SHAPES.Share].sort());
     for (const b of s.bins) expect(keys(b)).toEqual([...SHAPES.Bin].sort());
@@ -218,28 +218,28 @@ group('the sieve', () => {
     expect(s.tray.length).toBeGreaterThan(0);
   });
 
-  test('meshes: each committed one, then the slot', async () => {
+  test('filters: each committed one, then the slot', async () => {
     const s = await ask({ stack: 'ws:siftd|via:codex' });
-    expect(s.meshes.map((m) => [m.key, m.n, m.kind, m.value, m.mark, m.held, m.pass, m.slot])).toEqual([
+    expect(s.filters.map((m) => [m.key, m.n, m.kind, m.value, m.mark, m.held, m.pass, m.slot])).toEqual([
       ['ws:siftd', 1, 'in', 'siftd', '', 3, 2, false],
       ['via:codex', 2, 'via', 'codex', 'codex_cli', 1, 1, false],
       ['', 3, '', '', '', 0, 1, true],
     ]);
-    expect(s.meshes.map((m) => m.grade)).toEqual(['medium', 'medium', 'coarse']);
-    expect(s.meshes.map((m) => m.x)).toEqual([56, 56 + s.geo.unit, 56 + 2 * s.geo.unit]);
+    expect(s.filters.map((m) => m.grade)).toEqual(['medium', 'medium', 'coarse']);
+    expect(s.filters.map((m) => m.x)).toEqual([56, 56 + s.geo.unit, 56 + 2 * s.geo.unit]);
     expect(s.geo.panX).toBe(56 + 2 * s.geo.unit + s.geo.slotW);
 
     const d = await ask({ stack: 'ws:siftd', draft: ' -by:anthropic ' });
-    expect(d.meshes).toHaveLength(2);
-    expect(d.meshes[1]).toMatchObject({ key: '-by:anthropic', n: 2, kind: 'not by', value: 'Anthropic', mark: 'anthropic', held: 1, pass: 1, slot: true });
+    expect(d.filters).toHaveLength(2);
+    expect(d.filters[1]).toMatchObject({ key: '-by:anthropic', n: 2, kind: 'not by', value: 'Anthropic', mark: 'anthropic', held: 1, pass: 1, slot: true });
     expect(d.geo.slotW).toBe(d.geo.unit);
     expect(d.geo.panX).toBe(56 + 2 * d.geo.unit);
   });
 
-  test('a draft of several shows every mesh it would stand, each in its bay, the last in the slot; then they stand where they were shown', async () => {
+  test('a draft of several shows every filter it would stand, each in its bay, the last in the slot; then they stand where they were shown', async () => {
     const s = await ask({ stack: 'ws:siftd', draft: 'sqlite 2026-11 via:cl' }), stood = await ask({ stack: 'ws:siftd|sqlite|2026-11|via:cl' });
-    expect(s.meshes.map((m) => [m.key, m.drafted, m.slot])).toEqual([['ws:siftd', false, false], ['sqlite', true, false], ['2026-11', true, false], ['via:cl', true, true]]);
-    const told = (x: typeof s) => x.meshes.slice(0, 4).map((m) => [m.kind, m.value, m.held, m.pass, m.x]);
+    expect(s.filters.map((m) => [m.key, m.drafted, m.slot])).toEqual([['ws:siftd', false, false], ['sqlite', true, false], ['2026-11', true, false], ['via:cl', true, true]]);
+    const told = (x: typeof s) => x.filters.slice(0, 4).map((m) => [m.kind, m.value, m.held, m.pass, m.x]);
     expect(told(s)).toEqual(told(stood));
     expect(s.rows.map((r) => r.id)).toEqual(stood.rows.map((r) => r.id));
     expect(targetsFor(s.fieldSeq)!).toMatchObject({ stack: 'ws:siftd|sqlite|2026-11', draft: 'via:cl' });
@@ -247,7 +247,7 @@ group('the sieve', () => {
     expect(s.hints.map((h) => h.token)).toEqual((await ask({ stack: 'ws:siftd|sqlite|2026-11', draft: 'via:cl' })).hints.map((h) => h.token));
   });
 
-  test('only the mesh the hand is on is unfinished: a short word before a filter is looked for', async () => {
+  test('only the filter the hand is on is unfinished: a short word before a filter is looked for', async () => {
     await ask({ draft: 'in:siftd go' });
     expect(asked.filter((p) => p.includes('search='))).toEqual([]);
     await ask({ draft: 'go in:siftd' });
@@ -337,7 +337,7 @@ group('the sieve', () => {
     expect([none.openAt, none.prevId, none.nextId]).toEqual([-1, '', '01B']);
   });
 
-  test('the tray: what one mesh is holding', async () => {
+  test('the tray: what one filter is holding', async () => {
     const s = await ask({ stack: 'ws:siftd|by:openai', tray: 'ws:siftd' });
     expect([s.trayOf, s.trayKind, s.trayValue, s.trayHeld, s.trayMore]).toEqual(['ws:siftd', 'in', 'siftd', 3, 0]);
     expect(s.tray.map((r) => r.id)).toEqual(['01C', '01D', '01E']);
@@ -356,7 +356,7 @@ group('the sieve', () => {
     expect(s.trayHeld).toBe(100);
   });
 
-  test('the tray says why its mesh holds each one; the list says nothing', async () => {
+  test('the tray says why its filter holds each one; the list says nothing', async () => {
     const why = async (stack: string, tray = stack) => (await ask({ stack, tray })).tray.map((r) => [r.id, r.why]);
     expect(await why('$>1')).toEqual([['01B', '$0.40'], ['01D', 'unpriced'], ['01E', '$0.10']]);
     expect(await why('-$>1')).toEqual([['01A', '$9.50'], ['01C', '$22.00']]);
@@ -391,13 +391,13 @@ group('the sieve', () => {
 
   test('a filter that did not parse stands as odd; a failed search is still an error', async () => {
     const s = await ask({ stack: 'ws:siftd|on:yesterday', draft: 'sqlite' });
-    expect(s.meshes.map((m) => m.state)).toEqual(['ok', 'odd', 'ok']);
-    expect(s.meshes[1]).toMatchObject({ kind: 'mentions', value: 'on:yesterday' });
-    expect((await ask({ draft: 'date:2026-11-20' })).meshes[0]!.state).toBe('odd');
-    expect((await ask({ draft: 'http://localhost' })).meshes[0]!.state).toBe('ok');
+    expect(s.filters.map((m) => m.state)).toEqual(['ok', 'odd', 'ok']);
+    expect(s.filters[1]).toMatchObject({ kind: 'mentions', value: 'on:yesterday' });
+    expect((await ask({ draft: 'date:2026-11-20' })).filters[0]!.state).toBe('odd');
+    expect((await ask({ draft: 'http://localhost' })).filters[0]!.state).toBe('ok');
     searchFails = true;
     seedCorpus(five());
-    expect((await ask({ draft: 'date:2026-11-20' })).meshes[0]!.state).toBe('error');
+    expect((await ask({ draft: 'date:2026-11-20' })).filters[0]!.state).toBe('error');
   });
 
   test('hints: none for an empty draft; a value\'s kind and name as its nameplate reads them', async () => {
@@ -441,7 +441,7 @@ group('the sieve', () => {
     expect(await tokens('-#')).toEqual([['-tag:=review', 'not tag', 'review', 4]]);
   });
 
-  test('hints: each count is what its mesh keeps when pressed, and no name inside another with it', async () => {
+  test('hints: each count is what its filter keeps when pressed, and no name inside another with it', async () => {
     const at = (id: string, workspace: string, model: string, tags: string[] = []) => toConversation({ id, workspace, project: workspace.split('/').pop(), model, harness: 'claude_code', started_at: '2026-11-20T10:00:00Z', tags });
     seedCorpus([
       at('u1', '/w/ui', 'gpt-6', ['review']), at('u2', '/x/ui', 'gpt-6-mini', ['review-later']), at('u3', '/w/build', 'gpt-6'),
@@ -495,7 +495,7 @@ group('the sieve', () => {
   });
 });
 
-test('the passage around the hit, for the last text mesh, on the row it was found in', async () => {
+test('the passage around the hit, for the last text filter, on the row it was found in', async () => {
   expect((await passagesOf('ws:siftd', '')).rows.every((r) => r.before + r.hit + r.after === '')).toBe(true);
   const { rows } = await passagesOf('ws:siftd|sqlite', '');
   expect(rows.map((r) => [r.id, r.before, r.hit, r.after])).toEqual([['01A', 'Review the ', 'sqlite', ' migration before we merge it.']]);
@@ -541,7 +541,7 @@ group('a passage without its markdown', () => {
 
 
 import { NEAR_DRAFT, NEAR_WORDS, fileSaid, plateLines, plateOf, whyHeld } from '../lib/sift';
-import { parseMesh } from '../lib/mesh';
+import { parseFilter } from '../lib/filter';
 
 const stamp = (m: number) => new Date(at('2026-11-20T10:00:00Z') + m * 60_000).toISOString();
 const sub = (id: string, parent: string, m: number, over: object = {}) => ({
@@ -611,7 +611,7 @@ group('threads and rows', () => {
     expect(foldChoices('').size).toBe(0);
   });
 
-  test('a mesh that holds the parent and keeps the children: a dim header, uncounted, over them', async () => {
+  test('a filter that holds the parent and keeps the children: a dim header, uncounted, over them', async () => {
     seedCorpus(swarmCorpus());
     const s = await ask({ stack: 'is:subagent' });
     expect([s.kept, s.subagents]).toEqual([3, 3]);
@@ -665,21 +665,21 @@ group('threads and rows', () => {
   });
 });
 
-group('nameplates and reasons for the new meshes', () => {
+group('nameplates and reasons for the new filters', () => {
   const one = (over: object = {}) => toConversation({
     id: 'x', workspace: '/w/siftd', project: 'siftd', model: 'claude-opus-5-5', harness: 'claude_code', started_at: '2026-11-20T22:10:00Z', prompts: 1, tokens: 1, cost: 1,
     branch: 'feat/sieve', error_count: 2, tool_calls: { 'file.edit': 3, 'shell.execute': 2 }, tool_errors: { 'file.edit': 2 }, tool_tags: { 'shell:vcs': 2 },
     parent_id: 'p', links: [{ kind: 'subagent', parent_id: 'p' }], agent_type: 'Explore', ...over,
   });
-  const why = (token: string, zone = 'UTC') => whyHeld(parseMesh(token), one(), zone);
+  const why = (token: string, zone = 'UTC') => whyHeld(parseFilter(token), one(), zone);
 
-  test('a plate says what the mesh tests', () => {
-    expect(plateOf(parseMesh('is:subagent'))).toEqual({ kind: 'is', value: 'subagent' });
-    expect(plateOf(parseMesh('-has:error'))).toEqual({ kind: 'not has', value: 'error' });
-    expect(plateOf(parseMesh('tool:edit'))).toEqual({ kind: 'used tool', value: 'edit' });
-    expect(plateOf(parseMesh('shell:git'))).toEqual({ kind: 'shell', value: 'vcs' });
-    expect(plateOf(parseMesh('on:2026-11-10..2026-11-17'))).toEqual({ kind: 'during', value: '10 Nov – 17 Nov 2026' });
-    expect(plateOf(parseMesh('at:21-02'))).toEqual({ kind: 'at', value: '21:00 – 02:59' });
+  test('a plate says what the filter tests', () => {
+    expect(plateOf(parseFilter('is:subagent'))).toEqual({ kind: 'is', value: 'subagent' });
+    expect(plateOf(parseFilter('-has:error'))).toEqual({ kind: 'not has', value: 'error' });
+    expect(plateOf(parseFilter('tool:edit'))).toEqual({ kind: 'used tool', value: 'edit' });
+    expect(plateOf(parseFilter('shell:git'))).toEqual({ kind: 'shell', value: 'vcs' });
+    expect(plateOf(parseFilter('on:2026-11-10..2026-11-17'))).toEqual({ kind: 'during', value: '10 Nov – 17 Nov 2026' });
+    expect(plateOf(parseFilter('at:21-02'))).toEqual({ kind: 'at', value: '21:00 – 02:59' });
   });
 
   test('a plate takes a second line, at a separator, before it cuts a name', () => {
@@ -699,7 +699,7 @@ group('nameplates and reasons for the new meshes', () => {
   });
 
   test('a ~ draft waits for Return; a committed one is its text, or says it went by words', () => {
-    const near = parseMesh('~migration plan');
+    const near = parseFilter('~migration plan');
     expect(plateOf(near, { draft: true })).toEqual({ kind: 'near', value: NEAR_DRAFT });
     expect(NEAR_DRAFT).toBe('Return to search');
     expect(plateOf(near)).toEqual({ kind: 'near', value: 'migration plan' });
@@ -707,13 +707,13 @@ group('nameplates and reasons for the new meshes', () => {
     expect(NEAR_WORDS).toBe('by words: no meaning index here');
   });
 
-  test('why a mesh holds a conversation, in words', () => {
+  test('why a filter holds a conversation, in words', () => {
     expect(why('is:subagent')).toBe('sub-agent, Explore');
     expect(why('is:root')).toBe('sub-agent, Explore');
-    expect(whyHeld(parseMesh('is:subagent'), one({ parent_id: undefined, links: undefined }), 'UTC')).toBe('no parent');
-    expect(whyHeld(parseMesh('has:error'), one({ error_count: 0 }), 'UTC')).toBe('no failure');
-    expect(whyHeld(parseMesh('has:agents'), one(), 'UTC')).toBe('no sub-agents');
-    expect(whyHeld(parseMesh('-has:agents'), one(), 'UTC')).toBe('sent out sub-agents');
+    expect(whyHeld(parseFilter('is:subagent'), one({ parent_id: undefined, links: undefined }), 'UTC')).toBe('no parent');
+    expect(whyHeld(parseFilter('has:error'), one({ error_count: 0 }), 'UTC')).toBe('no failure');
+    expect(whyHeld(parseFilter('has:agents'), one(), 'UTC')).toBe('no sub-agents');
+    expect(whyHeld(parseFilter('-has:agents'), one(), 'UTC')).toBe('sent out sub-agents');
     expect(why('has:error')).toBe('2 failed');
     expect(why('tool:edit')).toBe('file.edit ×3');
     expect(why('failed:edit')).toBe('file.edit ×2 failed');
@@ -725,12 +725,12 @@ group('nameplates and reasons for the new meshes', () => {
     expect(why('dow:fri')).toBe('Friday');
     expect(why('dow:fri', 'Africa/Maputo')).toBe('Saturday');
     expect(why('on:2026-11-20T22:00..22:30')).toBe('20 Nov 2026 22:10');
-    expect(whyHeld(parseMesh('~x'), one(), 'UTC', new Map([['x', 0.714]]))).toBe('near, 0.71');
-    expect(whyHeld(parseMesh('~x'), one(), 'UTC', new Map())).toBe('not near');
+    expect(whyHeld(parseFilter('~x'), one(), 'UTC', new Map([['x', 0.714]]))).toBe('near, 0.71');
+    expect(whyHeld(parseFilter('~x'), one(), 'UTC', new Map())).toBe('not near');
   });
 });
 
-group('suggestions for the new meshes', () => {
+group('suggestions for the new filters', () => {
   const list = [
     { id: 'a', tool_calls: { 'file.edit': 1, 'shell.execute': 2 }, tool_errors: { 'shell.execute': 1 }, error_count: 1, tool_tags: { 'shell:vcs': 2 }, branch: 'main' },
     { id: 'b', tool_calls: { edit_file: 1 }, branch: 'feat/sieve' },
@@ -772,7 +772,7 @@ group('suggestions for the new meshes', () => {
   });
 });
 
-group('the meaning mesh in a sift', () => {
+group('the meaning filter in a sift', () => {
   const searchBody = (mode: string) => Response.json({ mode, view: 'conversations', results: [{ conversation_id: '01C', max_score: 0.712, best_excerpt: 'The reading room is drawn.' }, { conversation_id: '01A', max_score: 0.5, best_excerpt: 'Merge the migration.' }] });
   const withSearch = (mode: string) => {
     const inner = globalThis.fetch;
@@ -784,7 +784,7 @@ group('the meaning mesh in a sift', () => {
   };
 
   test('it takes all that follows it, and says so when a filter is among that', async () => {
-    const states = async (stack: string, draft = '') => (await ask({ stack, draft })).meshes.filter((m) => m.key !== '').map((m) => [m.key, m.state]);
+    const states = async (stack: string, draft = '') => (await ask({ stack, draft })).filters.filter((m) => m.key !== '').map((m) => [m.key, m.state]);
     expect(await states('', 'in:siftd ~lease expiry')).toEqual([['ws:siftd', 'ok'], ['~lease expiry', 'unasked']]);
     expect(await states('~lease 7d', '~lease expiry in:siftd')).toEqual([['~lease 7d', 'within'], ['~lease expiry in:siftd', 'within']]);
   });
@@ -792,7 +792,7 @@ group('the meaning mesh in a sift', () => {
   test('a draft: the slot says it waits; nothing is asked; everything passes', async () => {
     withSearch('hybrid');
     const s = await ask({ draft: '~plan' });
-    expect(s.meshes[0]).toMatchObject({ kind: 'near', value: 'Return to search', slot: true, state: 'unasked' });
+    expect(s.filters[0]).toMatchObject({ kind: 'near', value: 'Return to search', slot: true, state: 'unasked' });
     expect(s.kept).toBe(5);
     expect(asked.filter((a) => a.startsWith('/api/v1/search'))).toEqual([]);
   });
@@ -800,7 +800,7 @@ group('the meaning mesh in a sift', () => {
   test('committed: the server\'s order, each row\'s score in words, one search however often it is drawn again', async () => {
     withSearch('hybrid');
     const s = await ask({ stack: '~plan' });
-    expect(s.meshes[0]).toMatchObject({ kind: 'near', value: 'plan', slot: false, held: 3 });
+    expect(s.filters[0]).toMatchObject({ kind: 'near', value: 'plan', slot: false, held: 3 });
     expect(s.rows.map((r) => [r.id, r.why])).toEqual([['01C', 'near, 0.71'], ['01A', 'near, 0.50']]);
     await ask({ stack: '~plan', width: 1200 });
     await ask({ stack: '~plan|ws:siftd' });
@@ -832,11 +832,11 @@ group('the meaning mesh in a sift', () => {
     expect([order(), order(new Map([['01C', 0], ['01A', 1]])), order(new Map([['01B', 0], ['01C', 1]]))]).toEqual([['01B', '01C'], ['01C', '01B'], ['01B', '01C']]);
   });
 
-  test('answered by words: the plate says so and the mesh still works', async () => {
+  test('answered by words: the plate says so and the filter still works', async () => {
     withSearch('fts');
     const s = await ask({ stack: '~plan' });
-    expect(s.meshes[0]!.value).toContain('by words: no meaning index here');
-    expect(s.meshes[0]).toMatchObject({ plate: 'plan', state: 'words' });
+    expect(s.filters[0]!.value).toContain('by words: no meaning index here');
+    expect(s.filters[0]).toMatchObject({ plate: 'plan', state: 'words' });
     expect(s.rows.map((r) => r.why)).toEqual(['word match, 0.71', 'word match, 0.50']);
     expect(s.kept).toBe(2);
   });

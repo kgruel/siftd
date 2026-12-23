@@ -7,7 +7,7 @@ import { keptPx, placeLineOf, ringsOf, sheetView, veilBox } from '../lib/atlas/s
 import { underNames } from '../lib/atlas/place';
 import { buildGrid } from '../lib/field/grid';
 import { claimOf, closeClaim, papersOf } from '../lib/atlas/claim';
-import { CLAIM_MAX, claimToken, inPolygon, readAtlasToken } from '../lib/atlas/mesh';
+import { CLAIM_MAX, claimToken, inPolygon, readAtlasToken } from '../lib/atlas/filter';
 import { corpusOf, costSteps, keeps, UNPRICED } from '../lib/atlas/sheet';
 import { blot, claimsIn, clearingsIn, drawAttention, drawGrains, drawSheet, heldOf, CONTOUR, HELD_DAY, HELD_NIGHT } from '../lib/atlas/draw';
 import { paint } from '../lib/field/palette';
