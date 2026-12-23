@@ -102,6 +102,7 @@ SHELL = frozenset(
     {
         "siftd",
         "siftd.capture",
+        "siftd.capture.exchange",
         "siftd.capture.vault",
         "siftd.cli",
         "siftd.cli.auth",
@@ -245,6 +246,7 @@ def test_every_pure_module_has_a_property_or_owes_one() -> None:
 
 STATEFUL = {
     "capture": "tests/test_capture_stateful.py::CaptureEraseHeadlessMachine",
+    "exchange": "tests/test_capture_stateful.py::ExchangeMachine",
     "index": "tests/test_index_oracle.py::NukeIndexMachine",
 }
 

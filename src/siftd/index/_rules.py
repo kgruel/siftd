@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import re
 from collections.abc import Iterable, Mapping, Sequence
@@ -223,6 +224,11 @@ _CAVEAT_RE = re.compile(
 
 def person_opening(text: str) -> str:
     """Strip harness boilerplate wrapping from prompt text and collapse whitespace."""
+    return " ".join(_unwrapped(text).split())
+
+
+def _unwrapped(text: str) -> str:
+    """Prompt text without its harness's wrapping, on the lines it was written on; ``''`` when nothing else is left."""
     t = text
     if _WORKFLOW_RE.search(t):
         rest = _WORKFLOW_RE.sub("", t, count=1)
@@ -243,29 +249,56 @@ def person_opening(text: str) -> str:
         for blk in _INJECTED:
             t = blk.sub(" ", t)
         t = _CAVEAT_RE.sub(" ", _IMAGE_TAG.sub(" ", t))
-    t = " ".join(t.split())
     return "" if re.fullmatch(r"[\s…]*", t) else t
 
 
 def cut_line(text: str, max_chars: int = OPENING_CHARS) -> str:
-    return text if len(text) <= max_chars else text[: max_chars - 1].rstrip() + "…"
+    """``text`` in ``max_chars`` at most, cut between two words unless that would take half of it (a long path)."""
+    if len(text) <= max_chars:
+        return text
+    cut = text[: max_chars - 1]
+    if not text[max_chars - 1].isspace() and (word := cut.rfind(" ")) > max_chars // 2:
+        cut = cut[:word]
+    return cut.rstrip() + "…"
 
 
 TITLE_CHARS = 160
-_PLAN_RE = re.compile(r"^Implement the following plan:?\s*#*\s*")
+_PLAN_RE = re.compile(r"^Implement the following plan:?\s*")
 _TEAMMATE_RE = re.compile(r'^<teammate-message\b[^>]*?\bsummary="([^"]+)"')
+_TEAMMATE_TAG_RE = re.compile(r"^<teammate-message\b[^>]*>\s*(?=\{)")  # A teammate's own signal, sent as JSON.
+_REVIEWED_RE = re.compile(r"^<user_action>.*?<results>\s*", re.DOTALL)  # Codex hands a review on: what it found.
 # A command of the harness's own, whatever follows it.
 _OWN_COMMAND = r"/(?:clear|compact|config|context|effort|exit|fast|login|logout|model|plugin|resume|status)\s"
 # A prompt a harness wrote, or a command typed at one: neither says what the conversation is about.
 _NAMELESS_RE = re.compile(
-    r"\{|Warmup$|\[SUGGESTION MODE|\[Request interrupted|\[Image: source|This session is being continued|# AGENTS\.md"
-    r"|# Eval Context|Base directory for this skill:"
+    r"Warmup$|\[SUGGESTION MODE|\[Request interrupted|\[Image: source|This session is being continued|# AGENTS\.md"
+    r"|Base directory for this skill:"
     r"|<(?:command-name|environment_context|recommended_plugins|teammate-message|turn_aborted|user_action)\b"
     rf"|/\S*$|{_OWN_COMMAND}"
 )
 _COMMAND_RE = re.compile(rf"/[\w:-]*$|{_OWN_COMMAND}")  # `/clear`, and not a path somebody pasted
+# What names a brief a script wrote as JSON: the first of these it holds.
+_JSON_NAME_RE = re.compile(r'"(?:title|subject|file_name|name|reason)"\s*:\s*("(?:[^"\\\n]|\\.)+")')
+_HEADING_RE = re.compile(r"^(#{1,6})[ \t]+(\S.*)", re.MULTILINE)
+_FENCED_RE = re.compile(r"^[ \t]*```.*?(?:^[ \t]*```|\Z)", re.DOTALL | re.MULTILINE)
+# A heading over what comes before the work ("Shared context"): the next one of its rank names it.
+_BEFORE_WORK_RE = re.compile(r"(?:[\w-]+ )?context\b|(?:phase \d+ )?ground rules\b", re.IGNORECASE)
+# subtask's brief: its facts line by line, the title among them.
+_TASK_TITLE_RE = re.compile(r"# Task[ \t]*\n(?:\w+:.*\n)*?Title:[ \t]*(\S.*)")
+# A wrapper round what follows: a tag with a line to itself. One within a line is somebody's words.
+_WRAPPER_RE = re.compile(r"<([a-z][\w-]*)(?:\s[^>\n]*)?>[ \t]*(?:\n|\Z)", re.IGNORECASE)
+_ELEMENT_RE = re.compile(r"<([a-z][\w-]*)(?:\s[^>\n]*)?>([^<\n]*\S[^<\n]*)</\1>[ \t]*(?:\n|\Z)", re.IGNORECASE)
+_SKILL_RE = re.compile(r"(?:Base directory for this skill:|<skill\b)")
+# Markdown's marks round words. A glob's stars (`src/**/*.py`) touch a slash and stay.
+_MARKS = (
+    (re.compile(r"(?<![\w/*])(\*\*)(?=[^\s*])(.+?)(?<=[^\s*])\1(?![\w/*])"), r"\2"),
+    (re.compile(r"!?\[([^\]]+)\]\([^)\s]*\)"), r"\1"),
+    (re.compile(r"`{3,}\w*"), ""),
+    (re.compile(r"(`+)([^`]+)\1"), r"\2"),
+    (re.compile(r"^(?:(?:>|[-*+]|#{1,6})\s+)+"), ""),
+)
 # What a harness sets down where a prompt would be, end to end, in text cleaned by `person_opening`. Narrower than
-# `_NAMELESS_RE`: a summary or a JSON brief names nothing, but somebody's words are in it.
+# `_NAMELESS_RE`: a summary of what went before names nothing, but somebody's words are in it.
 _HARNESS_WROTE_RE = re.compile(
     r"# AGENTS\.md instructions[^<]*<INSTRUCTIONS>.*?(?:</INSTRUCTIONS>|\Z)"
     r"|<(environment_context|recommended_plugins|turn_aborted)\b.*?(?:</\1>|\Z)"
@@ -282,34 +315,75 @@ _OWN_CALLS = (
 )
 
 
-def told(said: str) -> str:
-    """What a prompt cleaned by :func:`person_opening` says a conversation is about; ``''`` when it says nothing of it.
+def told(text: str) -> str:
+    """How a prompt opens a conversation; ``''`` when it says nothing of what that is about.
 
-    The one home of that rule: every surface shows what comes of it, and none keeps harness phrases of its own.
+    One line, or two where a person would not call it by its first words: the first is then what it is called. The one
+    home of that rule: every surface shows what comes of it, and none keeps harness phrases of its own.
     """
-    if said.startswith("<teammate-message") and (summary := _TEAMMATE_RE.match(said)) is not None:
-        said = summary[1]
-    elif said.startswith("Implement the following plan"):
-        said = _PLAN_RE.sub("", said)
-    return "" if _NAMELESS_RE.match(said) else said
+    said = _unwrapped(text).strip()
+    if (summary := _TEAMMATE_RE.match(said)) is not None:
+        return cut_line(" ".join(summary[1].split()))
+    said = _TEAMMATE_TAG_RE.sub("", _PLAN_RE.sub("", said))
+    if said.startswith("{"):  # A script's facts: they open nothing, but one of them may be a name.
+        return cut_line(_json_name(said), TITLE_CHARS)
+    said = _REVIEWED_RE.sub("", said)
+    line = " ".join(said.split())
+    if not line or _NAMELESS_RE.match(line):
+        return ""
+    called = _called(said) or line
+    return cut_line(line) if called == line else f"{cut_line(called, TITLE_CHARS)}\n{cut_line(line)}"
+
+
+def _json_name(brief: str) -> str:
+    for found in _JSON_NAME_RE.finditer(brief):
+        with contextlib.suppress(ValueError):  # An escape JSON does not have.
+            if name := " ".join(json.loads(found[1]).split()):
+                return name
+    return ""
+
+
+def _called(said: str) -> str:
+    """What a person would call a prompt, in its own words: its heading if it opens with one, else how it begins."""
+    if (skill := _SKILL_RE.match(said)) is not None:
+        said = said[heading.start(2) :].partition("\n")[0] if (heading := _HEADING_RE.search(said, skill.end())) else ""
+    while (wrapper := _WRAPPER_RE.match(said)) is not None:
+        inside, _, after = said[wrapper.end() :].partition(f"</{wrapper[1]}>")
+        said = inside.strip() or after.strip()
+    if (element := _ELEMENT_RE.match(said)) is not None:
+        said = element[2]
+    elif (titled := _TASK_TITLE_RE.match(said)) is not None:
+        said = titled[1]
+    elif (heading := _HEADING_RE.match(said)) is not None:
+        after, said = said[heading.end() :], heading[2]
+        if _BEFORE_WORK_RE.match(said):
+            ranked = _HEADING_RE.finditer(_FENCED_RE.sub("", after))
+            said = next((h[2] for h in ranked if len(h[1]) <= len(heading[1])), said)
+    name = " ".join(said.split())
+    for marks, words in _MARKS:
+        name = marks.sub(words, name)
+    return " ".join(name.split())
 
 
 def opening_of(texts: Iterable[str], asides: Iterable[str] = ()) -> str:
-    """How a conversation opens: the first of its prompts' ``texts`` that says what it is about, on one line.
+    """How a conversation opens: the first of its prompts' ``texts`` that says what it is about, as :func:`told`.
 
     A harness often speaks first (its context, a ``/clear``), so the person's words may be the third text or the
-    fifth. ``''`` when none of the first :data:`OPENING_TEXTS` says anything. ``asides`` are the texts its harness did
-    not say anybody typed: a script's prompt is one, and opens a conversation in which nobody typed a word.
+    fifth. ``asides`` are the texts its harness did not say anybody typed: a script's prompt is one, and opens a
+    conversation in which nobody typed a word. Where none of the first :data:`OPENING_TEXTS` says anything, a skill or
+    a warm-up that was run is what there was; ``''`` where there was not even that.
     """
-    typed = list(islice(texts, OPENING_TEXTS))
-    if not (opening := _first_told(typed)) and all(heard(text)[0] != "words" for text in typed):
-        return _first_told(islice(asides, OPENING_TEXTS))
-    return opening
+    typed = [text[:OPENING_WINDOW] for text in islice(texts, OPENING_TEXTS)]
+    opening = next(filter(None, map(told, typed)), "")
+    if not opening and all(heard(text)[0] != "words" for text in typed):
+        opening = next(filter(None, (told(text[:OPENING_WINDOW]) for text in islice(asides, OPENING_TEXTS))), "")
+    return opening or next(filter(None, map(_ran, typed)), "")
 
 
-def _first_told(texts: Iterable[str]) -> str:
-    lines = (told(person_opening(text[:OPENING_WINDOW])) for text in texts)
-    return next((cut_line(line) for line in lines if line), "")
+def _ran(text: str) -> str:
+    """What a harness ran where a prompt would be, by its own name for it."""
+    said = _unwrapped(text).strip()
+    return cut_line(_called(said), TITLE_CHARS) if _SKILL_RE.match(said) else said if said == "Warmup" else ""
 
 
 Voice = Literal["words", "command", "harness", ""]
@@ -347,11 +421,22 @@ def nothing_said(voices: Iterable[Voice], *, erased: bool) -> str:
 def conversation_title(custom: str | None, harness_title: str | None, opening: str, task: str | None) -> str:
     """What a person would call a conversation, on one line; ``''`` when nothing here says.
 
-    The name they gave it, else the harness's own, else its opening (:func:`opening_of`), else the task its parent
-    gave it.
+    The name they gave it, else the harness's own, else the task its parent gave it, else the name its opening
+    (:func:`opening_of`) begins with. An agent's opening is a brief, or its parent's own prompt handed on: many agents
+    share one, and its task is what tells them apart.
     """
-    lines = (" ".join(given.split()) for given in (custom, harness_title, opening, task) if given)
+    lines = (" ".join(given.split()) for given in (custom, harness_title, task, opening.partition("\n")[0]) if given)
     return cut_line(next((line for line in lines if line), ""), TITLE_CHARS)
+
+
+def task_line(given: str) -> str:
+    """An agent's task as it is kept, on one line: the call that gave it, its log and the archive then compare."""
+    return cut_line(" ".join(given.split()), TITLE_CHARS)
+
+
+def opening_line(opening: str) -> str:
+    """How a conversation opens, on one line, whatever it is called."""
+    return opening.rpartition("\n")[2]
 
 
 _TOOL_ALIASES = {h.name: h.tool_aliases for h in HARNESSES}

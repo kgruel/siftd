@@ -13,7 +13,8 @@ from siftd.pricing import PriceEntry
 # 2: each owner's own survey in atlas_cache, and idx_events_untokened.
 # 3: a workspace's name is its project's, siftd:warmup, siftd:suggestion and siftd:unanswered, and nothing for a
 #    conversation with nothing in it.
-FOLD_VERSION = 3
+# 4: an opening is two lines where a conversation is not called by its first words, and `<synthetic>` is no model.
+FOLD_VERSION = 4
 
 
 def canonical_json(obj: Any) -> str:

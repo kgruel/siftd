@@ -564,13 +564,13 @@ def test_wire_list_detail_events_files_stats_tags_workspaces(tmp_path: Path, mon
     assert set(by_id[sids["vault_cc"]]["tags"]) >= {"from-legacy", "starred"}
     assert by_id[sids["vault_cc"]]["branch"] == "feat/vault"
 
-    # An index folded when an opening was the first prompt, whoever wrote it, shows no harness text either
+    # An opening kept on two lines is called by the first and opens with the second
     was = by_id[sids["s01"]]["opening"]
-    for opening, shown in (("/clear", None), (was, was)):
+    for opening, title, shown in (("A plan\n# A plan ## Why", "A plan", "# A plan ## Why"), (was, was, was)):
         with contextlib.closing(sqlite3.connect(idx)) as conn, conn:
             conn.execute("UPDATE sessions SET opening = ? WHERE id = ?", (opening, sids["s01"]))
         row = next(c for c in list_conversations(idx, n=0, visible=all_vis)["conversations"] if c["id"] == sids["s01"])
-        assert (row.get("opening"), row["title"]) == (shown, shown or "")
+        assert (row["title"], row["opening"]) == (title, shown)
 
     # A conversation opened goes by the title the listing gave it, whichever part of the rule that was
     with contextlib.closing(sqlite3.connect(idx)) as conn, conn:

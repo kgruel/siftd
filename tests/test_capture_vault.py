@@ -9,6 +9,7 @@ import os
 import shutil
 import sqlite3
 import subprocess
+from collections.abc import Iterator, Mapping
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -24,8 +25,9 @@ from harnesslog.decoders import (
     opencode,
     vscode,
 )
-from rawcask import Address, Erased, Span, Vault, VaultError
+from rawcask import Address, Erased, Reader, Span, Vault, VaultError
 
+from siftd.annotations import append_annotation
 from siftd.capture import (
     ENVELOPE_VERSION,
     HostFacts,
@@ -42,6 +44,19 @@ from siftd.capture import (
     source_id_for,
     spread_erasures,
     sync_lock,
+)
+from siftd.capture.exchange import (
+    ANNOTATIONS,
+    ERASURES,
+    Diverged,
+    ExchangeError,
+    Held,
+    Moved,
+    Parcel,
+    Store,
+    Tail,
+    pull,
+    push,
 )
 
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -1121,6 +1136,156 @@ def test_a_line_is_a_copy_only_if_it_says_the_same(tmp_path: Path) -> None:
             erase_source(again, Address("laptop", source, 1, n), reason="seen")
             held = {line.address.line: line.data for line in again.lines(copy)}
             assert (held.get(n, b"") is None) is (texts[n - 1 : n] == first[n - 1 : n]), name
+
+
+def _exchange_store(root: Path, device: str, *lines: bytes) -> Store:
+    store = Store(root / device / "vault", root / device / "tags", device)
+    if lines:
+        log = root / device / "s.jsonl"
+        log.parent.mkdir(parents=True)
+        log.write_bytes(b"".join(lines))
+        Vault(store.vault, device).capture("claude_code/s", log, force=True)
+    return store
+
+
+def _files(store: Store) -> dict[str, bytes]:
+    root = store.vault.parent
+    return {str(p.relative_to(root)): p.read_bytes() for p in sorted(root.rglob("*")) if p.is_file()}
+
+
+def test_exchange_restores_a_lost_machine_and_never_joins_two_histories(tmp_path: Path) -> None:
+    hub = _exchange_store(tmp_path, "hub")
+    laptop = _exchange_store(tmp_path, "laptop", b"one\n", b"two\n")
+    append_annotation(
+        laptop.annotations, "LapTop", target="session:claude_code/s", tag="keep", state="present", by="me"
+    )
+    assert push(laptop, hub).size > 0 and push(laptop, hub) == Moved()
+    assert hub.held("laptop") == laptop.held("laptop") and hub.devices() == ["laptop"]
+
+    # A new disk: pulled back, the machine goes on where it was
+    restored = _exchange_store(tmp_path / "new-disk", "laptop")
+    assert pull(restored, hub).size > 0 and pull(restored, hub) == Moved()
+    log = tmp_path / "laptop" / "s.jsonl"
+    log.write_bytes(b"one\ntwo\nthree\n")
+    vault = Vault(restored.vault, "laptop")
+    assert vault.capture("claude_code/s", log, force=True).address == Address("laptop", "claude_code/s", 1)
+    push(restored, hub)
+    assert Reader(hub.vault).read(Address("laptop", "claude_code/s", 1)) == b"one\ntwo\nthree\n"
+
+    # The old disk is behind now. A machine that started again under the name says something else, or less
+    for other in (laptop, _exchange_store(tmp_path / "again", "laptop", b"1\n"), _exchange_store(tmp_path, "x")):
+        store = Store(other.vault, other.annotations, "laptop")
+        before = _files(hub), _files(store)
+        with pytest.raises(Diverged):
+            push(store, hub)
+        assert (_files(hub), _files(store)) == before
+    again = Store(tmp_path / "again" / "laptop" / "vault", tmp_path / "again" / "laptop" / "tags", "laptop")
+    with pytest.raises(Diverged):
+        pull(again, hub)
+
+
+def test_exchange_leaves_out_only_the_log_whose_text_is_nowhere(tmp_path: Path) -> None:
+    hub, laptop = _exchange_store(tmp_path, "hub"), _exchange_store(tmp_path, "laptop", b"one\n", b"two\n")
+    log = tmp_path / "laptop" / "t.jsonl"
+    log.write_bytes(b"three\n")
+    Vault(laptop.vault, "laptop").capture("claude_code/t", log, force=True)
+    lost = next(p for p in laptop.vault.glob("chunks/*/*.zst") if b"three" in rawcask_zstd.decompress(p.read_bytes()))
+    kept = lost.read_bytes()
+    lost.unlink()
+    for _ in range(2):
+        assert push(laptop, hub).left_out == (("laptop", "sources/claude_code/t.jsonl"),)
+        assert list(hub.held("laptop")) == ["sources/claude_code/s.jsonl"]
+    lost.write_bytes(kept)
+    assert push(laptop, hub).left_out == () and hub.held("laptop") == laptop.held("laptop")
+
+
+def test_exchange_meets_an_erasure_made_on_the_other_side(tmp_path: Path) -> None:
+    hub, laptop = _exchange_store(tmp_path, "hub"), _exchange_store(tmp_path, "laptop", b"one\n", b"SECRET\n")
+    (parcel,) = laptop.parcels("laptop", {})
+    push(laptop, hub)
+    line, source = Address("laptop", "claude_code/s", 1, 2), Address("laptop", "claude_code/s", 1)
+
+    # The hub erases a line for the first time when the pull has asked for its devices already
+    class ErasesMeanwhile(Store):
+        def parcels(self, device: str, theirs: Mapping[str, Held]) -> Iterator[Parcel]:
+            if not any(hub.vault.glob(f"devices/hub/{ERASURES}")):
+                erase_source(Vault(hub.vault, "hub"), line, reason="meanwhile")
+            return super().parcels(device, theirs)
+
+    bench = _exchange_store(tmp_path, "bench")
+    assert pull(bench, ErasesMeanwhile(hub.vault, hub.annotations, "hub")).left_out == ()
+    assert [got.data for got in Reader(bench.vault).lines(source)] == [b"one\n", None]
+
+    # The laptop does not know of it yet, and sends the chunk once more: the text does not stay
+    (sha,) = parcel.chunks
+    assert hub.receive("laptop", parcel) == (sha,)
+    hub.stage(sha, laptop.chunk(sha))
+    assert hub.receive("laptop", parcel) == ()
+    assert [got.data for got in Reader(hub.vault).lines(source)] == [b"one\n", None]
+    for zst in hub.vault.parent.rglob("*.zst"):
+        assert b"SECRET" not in rawcask_zstd.decompress(zst.read_bytes())
+
+    # A line that a power cut left half written on the hub is replaced by the whole one
+    with (hub.vault / "devices" / "laptop" / "sources" / "claude_code" / "s.jsonl").open("ab") as fh:
+        fh.write(b'{"v":1,"cut o')
+    log = tmp_path / "laptop" / "s.jsonl"
+    log.write_bytes(b"one\nSECRET\nthree\n")
+    Vault(laptop.vault, "laptop").capture("claude_code/s", log, force=True)
+    push(laptop, hub)
+    assert hub.held("laptop") == laptop.held("laptop")
+    assert [got.data for got in Reader(hub.vault).lines(source)] == [b"one\n", None, b"three\n"]
+
+
+def test_exchange_refuses_what_is_damaged_or_misnamed_and_takes_nothing_in(tmp_path: Path) -> None:
+    hub, laptop = _exchange_store(tmp_path, "hub"), _exchange_store(tmp_path, "laptop", b"one\n", b"two\n")
+    Vault(hub.vault, "hub")
+    (good,) = laptop.parcels("laptop", {})
+    (sha,) = good.chunks
+    packed, untouched = laptop.chunk(sha), _files(hub)
+    (tail,) = good.tails
+    for name, data in (
+        (sha, packed[:-3]),
+        (sha, packed + b"x"),
+        (sha, rawcask_zstd.compress(b"one\nTWO\n")),
+        (sha, b"not zstd"),
+        ("0" * 64, packed),
+        ("../../../etc/passwd", packed),
+        (sha.upper(), packed),
+    ):
+        with pytest.raises(ExchangeError):
+            hub.stage(name, data)
+    record = json.loads(tail.data)
+    bad: list[tuple[str, str, bytes]] = [
+        ("laptop", "sources/../../../../x.jsonl", tail.data),
+        ("laptop", "/etc/x.jsonl", tail.data),
+        ("laptop", "sources/claude_code/s.txt", tail.data),
+        ("laptop", "vault.json", tail.data),
+        ("laptop", "sources/claude_code/Upper.jsonl", tail.data),
+        ("../hub", tail.log, tail.data),
+        ("", tail.log, tail.data),
+        ("laptop", tail.log, tail.data[:-1]),
+        ("laptop", tail.log, b"[]\n"),
+        ("laptop", tail.log, b"not json\n"),
+        ("laptop", tail.log, json.dumps({**record, "v": 2}).encode() + b"\n"),
+        ("laptop", tail.log, json.dumps({**record, "chunks": [{"sha256": "../x"}]}).encode() + b"\n"),
+        ("laptop", ERASURES, b'{"v":1,"erase":"cap:nowhere"}\n'),
+        ("laptop", ERASURES, b'{"v":1}\n'),
+        ("laptop", ANNOTATIONS, b'{"target":"session:claude_code/s","tag":"a"}\n'),
+    ]
+    for device, log, data in bad:
+        with pytest.raises(ExchangeError):
+            hub.receive(device, Parcel((Tail(log, Held.of(b""), data),), ()))
+    assert _files(hub) == untouched
+
+    # A chunk whose log never comes is dropped after a day, and the same parcel twice is taken in once
+    hub.stage(sha, packed)
+    (staged,) = (p for p in hub.vault.parent.rglob("*.zst"))
+    os.utime(staged, (0, 0))
+    assert hub.receive("laptop", Parcel((), ())) == () and not staged.exists()
+    assert hub.receive("laptop", good) == (sha,)
+    hub.stage(sha, packed)
+    assert hub.receive("laptop", good) == hub.receive("laptop", good) == ()
+    assert hub.held("laptop") == laptop.held("laptop") and not list(staged.parent.iterdir())
 
 
 def test_capture_all_collects_git_host_facts_and_aider_identity_path_override(tmp_path: Path) -> None:

@@ -1,6 +1,6 @@
 import type { Result } from '../app.contract.d.ts';
 import { HARNESS_MARKS, vendorMark } from './marks';
-import { PERIODS, exactly, spanAt, type MeshSpec, type Period, type Span } from './mesh';
+import { PERIODS, exactly, isOwnTag, spanAt, tagSaid, type MeshSpec, type Period, type Span } from './mesh';
 import { buildGrid } from './field/grid';
 import { DIAMOND, DRAFT, ERRORED, FIELD, HELD, HOLLOW, JEWEL, MARK_NAMED, MARK_SPAN, MARK_YEAR, MERGED, WEAVE, blankTargets, keepTargets, type Bay, type Clock, type Sky, type Solid, type Strata, type Targets } from './field/store';
 import { crestAt, extentAt, skyOf, smooth } from './field/strata';
@@ -65,8 +65,10 @@ export const RIBBON_H = 48;
  * rows are mounted, `over` how far past the box they are.
  */
 export const ROW = { dense: 37, rail: 35, narrow: 92, passage: 17, passageNarrow: 22, step: 222, over: 259 } as const;
-/** A bay's pile starts under its nameplate. */
-export const BAY_TOP = 92;
+/** The list's head, over its rows: app.contract `listHead` is the same. */
+export const LIST_HEAD = 28;
+/** A bay's pile starts under its nameplate, and lower by a second line of the name (lib/sift.ts `plateLines`) and by a note that takes two. */
+export const BAY_TOP = 92, PLATE_LINE = 16, NOTE_LINE = 12;
 export const RAIL_MIN = 240;
 export const RAIL_MAX = 320;
 /** The heap's pitch, largest first: the first that fits the tallest column into the band. */
@@ -213,6 +215,8 @@ export interface TableInput {
   route?: readonly number[];
   /** Per committed mesh: how far its bay's readout runs (px, figure and lab marks; lib/sift.ts sets it), so the plate's beads keep clear of all of it. */
   readW?: readonly number[];
+  /** Per mesh: how far its nameplate and what is noted under it reach past one line each, px. */
+  drops?: readonly number[];
 }
 
 export interface Table {
@@ -650,11 +654,12 @@ export function narrowRow(c: Conversation, width: number, gutter: boolean, epoch
   const lines = sansWidth(`${sent.task} ${sent.title}`.trim().slice(0, 120), 17, 500, -0.085) > room - failed ? 2 : 1;
   const facts = [monoWidth(c.name, 10), monoWidth(harnessName(c.harness), 10)];
   if (c.model !== 'unknown') facts.push(16 + monoWidth(c.model, 10));
-  facts.push(monoWidth(plural(c.turns, 'turn'), 10), monoWidth(`${compact(c.tokens)} tokens`, 10), monoWidth(c.cost === null ? '–' : dollars(c.cost), 10));
+  facts.push(monoWidth(plural(c.turns, 'turn'), 10), monoWidth(`${compact(c.tokens)} tokens`, 10), monoWidth(c.cost === null ? 'unpriced' : dollars(c.cost), 10));
   let factLines = 1, x = -10;
+  for (const tag of c.tags) if (isOwnTag(tag)) facts.push(monoWidth(tagSaid(tag), 10));
   for (const w of facts) { if (x + 10 + w > room && x > 0) { factLines++; x = w; } else x += 10 + w; }
   let tall = 0;
-  for (const tag of c.tags) { const w = Math.min(192, stampWidth(tag) + 10); if (x + 10 + w > room && x > 0) { factLines++; x = w; } else x += 10 + w; tall = 4; }
+  for (const tag of c.tags) { if (isOwnTag(tag)) continue; const w = Math.min(192, stampWidth(tag) + 10); if (x + 10 + w > room && x > 0) { factLines++; x = w; } else x += 10 + w; tall = 4; }
   return 29 + lines * 22.1 + 6 + factLines * 12 + (factLines - 1) * 10 + tall;
 }
 
@@ -872,7 +877,7 @@ export function layoutTable(input: TableInput): Table {
   const unsign = (k: string) => (k.startsWith('-') ? k.slice(1) : k);
   const bayKey = (b: number) => `bay:${unsign(b < input.committed ? (written0[b] ?? `${b}`) : (input.draft ?? ''))}`;
   const readY = pileBays(t, f, band, meshCount, input.drafting, input.committed,
-    (b) => ({ x0: HOPPER + b * unit + 6, x1: HOPPER + b * unit + unit - SCREEN - 2, y0: BAY_TOP, y1: floorY - 1, key: bayKey(b), readW: b < input.committed ? input.readW?.[b] : undefined }),
+    (b) => ({ x0: HOPPER + b * unit + 6, x1: HOPPER + b * unit + unit - SCREEN - 2, y0: BAY_TOP + (input.drops?.[b] ?? 0), y1: floorY - 1, key: bayKey(b), readW: b < input.committed ? input.readW?.[b] : undefined }),
     arrange === 'plate' && plateY ? { yOf: (i) => (Number.isNaN(f.cost[i]!) ? floorY - GUTTER / 2 : plateY!(f.cost[i]!)), top: fieldY + 6, gutterY: floorY - GUTTER / 2 } : null);
   if (!t.sky && !reading) t.sky = skyFromGrains(t, fieldX - PAD, fieldX1 + PAD, floorY, (i) => isKept(i) && (t.f[i]! & FIELD) !== 0);
 

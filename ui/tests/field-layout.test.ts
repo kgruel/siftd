@@ -329,4 +329,6 @@ test('a row of the narrow window\'s list is taller by a line for a title that wr
   const height = (title: string, tags: string[] = []) => narrowRow(conv({ ...titled(title), tags }), 390, false, NOW, 0), short = height('Tidy the shed');
   expect(height('Tidy the shed, then the garden, then the path down to the river')).toBeCloseTo(short + 17 * 1.3, 1);
   expect(height('Tidy the shed', ['one-long-tag', 'another-long-tag', 'a-third-long-tag'])).toBeGreaterThan(short + 10);
+  // Siftd's own tag is words among the facts, not a box: it wraps to one more line of them at most.
+  expect([0, 22].map((n) => n + short)).toContain(height('Tidy the shed', ['siftd:derivative']));
 });

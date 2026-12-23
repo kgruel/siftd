@@ -83,7 +83,7 @@ CREATE TABLE IF NOT EXISTS sessions (
     started_at         TEXT NOT NULL,             -- UTC Z
     ended_at           TEXT,                      -- UTC Z or NULL
     duration_ms        INTEGER,                   -- whole ms or NULL
-    opening            TEXT NOT NULL DEFAULT '',  -- how it opens: the first prompt that says what it is about
+    opening            TEXT NOT NULL DEFAULT '',  -- how it opens, its name on a line before that if that is another
     preamble           INTEGER NOT NULL DEFAULT 0 CHECK (preamble IN (0, 1)),
     prompts            INTEGER NOT NULL DEFAULT 0,
     responses          INTEGER NOT NULL DEFAULT 0,
