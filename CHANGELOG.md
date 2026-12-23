@@ -79,6 +79,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- A filter put on or taken off in the web UI is a step in the browser's history: Back undoes it, where it left the site, and Forward brings it back. A press on a place's name on the atlas filters by it at once, as a press does everywhere else.
 - The web UI's picture is quiet in its mass and loud at its peaks. The horizon, the mounds and what a filter holds back keep a share of their lab's colour, and all of it is in the crest line and in the 60 to 120 costliest conversations, in every arrangement but `PLATE`, which is as it was. Gold now means what the sift kept, or what waits for you: the names of the assay and the atlas, the dial's needle and what is pointed at on the assay are in ink.
 - The web UI's atlas says how many of the kept are not on the map, and why (`10 of the kept are not on the map: nothing was said in them`), where it said `315 EMPTY` of the whole archive, gave a second total beside the bar's and repeated the filters. The contours run on, faded, under a place's name, and are lighter by day, so the kept come first. While the list loads it says so, and no nought.
 - The web UI's assay says when the work was done before the calendar that shows it, no longer repeats the counts in the bar and above the page, and gives a harness or model with no known price `–` for its part of the cost, not `0%`.
@@ -104,6 +105,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The web UI reads every moment with the clock its time zone had then. It used today's offset for the whole year, so in winter `on:`, `at:`, `dow:`, the clock axis, a drag on the picture and the assay's days and hours put every moment of the summer an hour early, and some on the day before.
+- In the web UI, `/` is no letter while the filter box has the focus only because the page opened so. `g` opens a row that says `YOUR TURN` also when it has waited for hours. A swarm's agents stand in the order the list's head states. A meaning marks the words that carry it and not its `a` or `for`, and a folded swarm shows the figure of its nearest agent (`◆0.29`), which is why it stands where it does. The model a tool failed most with, or a project was mostly with, filters by both. A drag over an empty picture writes nothing, and a filter not asked for yet has no count.
+- A running conversation opened in the web UI could ask for its text over and over: it is laid from past its end, and the marker at its top stepped back from there, six turns at a time.
 - A conversation in which only a script spoke (`claude -p`, an SDK) is called by the script's prompt, live and archived. It had no title, because Claude Code marks such a prompt as one nobody typed.
 - A sign-in to a remote siftd is renewed from the middle of its life. Before, siftd waited for its last two minutes, when the renewal token had often run out with it (Authentik gives both 30 days), so a scheduled push failed every month until somebody signed in again.
 - Erasing a line now erases it in every copy the vault holds: another device's capture of the same log, and an earlier or moved capture of the same file. Before, the text stayed searchable through the other copy. `siftd ingest` and `siftd rebuild` do the same for erasures and copies that came from another device. A line counts as a copy only if it says the same, which the checksums in the vault prove when the text is already gone. `ingest` names a copy it cannot be sure of.

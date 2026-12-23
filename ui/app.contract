@@ -1364,7 +1364,8 @@ component App
         goToTurn(i)
         scrollIntoView(`turn-${i}`)
   action xrayEarlier(entry: IntersectionObserverEntry)
-    if entry.isIntersecting and readFrom > 0
+    // A running one is laid from past its end until it stands at its foot (`standAtFoot`): stepping back from there never ends.
+    if entry.isIntersecting and readFrom > 0 and readFrom < script.total
       windowTo(max(0, readFrom - 6), readTo)
   action xrayMore(entry: IntersectionObserverEntry)
     if entry.isIntersecting

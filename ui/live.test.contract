@@ -274,24 +274,27 @@ test "one that waits for you is said on every page, in a room that is always the
   expect tree has "turn-1"
   expect tree missing "live-bar"
   expect tree missing "wait"
+  // Both were opened, so nothing newly waits; their rows still say YOUR TURN, and g goes to the one after this, and round again.
   request POST "/__live" {"step": "both"}
+  clock +2000
+  clock data
+  expect tree missing "wait"
+  type "reader-scroll" key "g"
+  clock data
+  clock +10
+  clock settle
+  expect state openId == "01C"
+  type "reader-scroll" key "g"
+  clock data
+  clock +10
+  clock settle
+  expect state openId == "L1"
   reload
   clock data
   clock settle
   expect tree has "wait-room"
   expect state lane.known == true
   expect tree missing "wait"
-  // Nothing newly waits, and rows still say YOUR TURN: g opens them all the same, the one that has waited least first.
-  type "tally" key "g"
-  clock data
-  clock +10
-  clock settle
-  expect state openId == "L1"
-  type "reader-scroll" key "g"
-  clock data
-  clock +10
-  clock settle
-  expect state openId == "01C"
   request POST "/__live" {"step": "off"}
 
 test "no turn is missing between two numbers: one nobody typed says what the harness wrote there, and that nothing answered it"
