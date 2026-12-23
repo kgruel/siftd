@@ -36,7 +36,9 @@ from siftd.paths import local_tz
 ENVELOPE_VERSION = 1
 ErasedPolicy = Literal["tombstone", "error"]
 _SPREAD_REASON = "erased in another copy"
-_MOVED_SUFFIX = re.compile(r"-[0-9a-f]{12}\Z")  # what _resolve_source_name gives a second file of one name
+# What _resolve_source_name gives a second file of one name. The last group of a UUID looks like it and is none: two
+# sessions that differ only there are two logs.
+_MOVED_SUFFIX = re.compile(r"(?<![0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4})-[0-9a-f]{12}\Z")
 
 
 @dataclass(frozen=True)
