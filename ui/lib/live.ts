@@ -198,6 +198,12 @@ export const counted = (waits: ReadonlyMap<string, Wait>, opened: number): Wait[
   [...waits.values()].filter((w) => !w.met && (w.came || Date.parse(w.since) >= opened || w.minutes < FRESH))
     .sort((a, b) => (a.since < b.since ? 1 : a.since > b.since ? -1 : a.id < b.id ? -1 : 1));
 
+/** With none of those, the one `g` opens: the rows that wait, the one that has waited least first, and round again after the open one. */
+function standing(rows: readonly Wire[], openId: string): Wire | undefined {
+  const waiting = orderOf(rows.filter((r) => faceOf(r) === 'turn')), id = waiting[(waiting.indexOf(openId) + 1) % waiting.length];
+  return id === openId ? undefined : rows.find((r) => r.id === id);
+}
+
 /** A running session as a conversation, for a mesh to judge and the reader to name: the archive's own facts, brought up to date. */
 export function conversationOf(row: Wire, known?: Conversation): Conversation {
   const now = toConversation({
@@ -333,7 +339,7 @@ export function makeLive(deps: Deps) {
     const waiting = off ? [] : counted(waits, epoch), met = metOf(waits);
     const key = off ? 'off' : JSON.stringify([openId, lost, board.key, spared, waiting.map((w) => w.id), met]);
     if (last?.key !== key) {
-      const next = waiting[0] && seen.get(waiting[0].id);
+      const next = waiting[0] ? seen.get(waiting[0].id) : standing(rows, openId);
       last = { key, args, page, lane: {
         off, known: true, lost, seq: (last?.lane.seq ?? 0) + 1, marks: rows.map((r) => r.id).sort().join(' '), spared, open: openOf(openId, rows),
         waiting: waiting.length, next: next ? { id: next.id, title: nameOf(next), turns: next.turns } : NO_NEXT, met,

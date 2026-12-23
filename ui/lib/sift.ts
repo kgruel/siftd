@@ -11,7 +11,7 @@ import { toLocal } from './zone';
 import { drawLane } from './live';
 import { OPEN_BELOW, idsRound, keepPassages, layList, threadsOf, toRow, type Row } from './list';
 import { HARNESS_MARKS, VENDOR_MARKS, vendorMark } from './marks';
-import { atlasPlate, atlasWhy } from './atlas/mesh';
+import { atlasAsks, atlasPlate, atlasWhy } from './atlas/mesh';
 import { latestAtlas } from './atlas/data';
 import { MONO_EM, monoWidth, sansWidth } from './type';
 
@@ -535,7 +535,7 @@ export const sift: Sources['sift'] = ([stack, draft, tray, arrange, openId, bega
     // Where a path is cut, its last name is what is wanted of it.
     return ofFile(specs[m]) && lines.join('').includes('…') ? plateLines(value.slice(value.lastIndexOf('/', value.length - 2) + 1), plateRoom(unit)) : lines;
   });
-  const stateOf = specs.map((spec, m) => (failed[m] ? 'error' : asking[m] ? 'wait' : spec.kind === 'text' && spec.odd ? 'odd' : spec.kind === 'near' && splitDraft(spec.value).length > 1 ? 'within' : byWords(m) ? 'words' : ofFile(spec) && spec.value !== '' && s.found[m]!.size === 0 ? 'nofile' : 'ok'));
+  const stateOf = specs.map((spec, m) => (failed[m] ? 'error' : asking[m] ? 'wait' : spec.kind === 'text' && spec.odd ? 'odd' : spec.kind === 'near' && splitDraft(spec.value).length > 1 ? 'within' : s.unasked[m] ? 'unasked' : byWords(m) ? 'words' : ofFile(spec) && spec.value !== '' && s.found[m]!.size === 0 ? 'nofile' : 'ok'));
   const table = layoutTable({
     width, height, drafting, items: all, total, band, openId, arrange, zone, epoch, sizeOf: facts.sizeOf,
     specs, ...laidAs({ stack, draft }), whole: laidAs(s.whole), tray: trayOut, route: s.next,
@@ -555,7 +555,7 @@ export const sift: Sources['sift'] = ([stack, draft, tray, arrange, openId, bega
       value: plate.value,
       plate: plated[m]!.join('\n'),
       mark: markOf(spec, facts.harnesses, facts.vendors),
-      asks: asksFor(spec, plate.value, tokens[m]!),
+      asks: spec.kind === 'atlas' ? atlasAsks(spec.token, spec.resurveyed, latestAtlas()) : asksFor(spec, plate.value, tokens[m]!),
       held: held[m]!,
       pass,
       grade: grade(pass, arriving),
@@ -589,17 +589,13 @@ export const sift: Sources['sift'] = ([stack, draft, tray, arrange, openId, bega
   const last = soughtBy(s.whole.stack, s.whole.draft).pop(), quoted = soughtOf(last);
   // What was done to a file came with the answer, so the rows stand at their height from the first.
   if (ofFile(last)) keepPassages(quoted, touchLines(last, all));
-  const threads = threadsOf(s, s.best?.rank), unscored = lastNear === null ? '' : '–';
+  const threads = threadsOf(s, s.best?.rank);
   const stands = level(reading, kept.length);
   const list = layList(threads, {
     kind: stands === 'rail' ? 'rail' : stands !== 'rows' ? 'whole' : 'pan', wide: table.geo.wide,
     folds, few: kept.length <= OPEN_BELOW, openId, began, sought: quoted, epoch, zone,
     width: table.geo.width, port: table.geo.height - (!table.geo.wide ? table.geo.stripH + 8 : table.geo.listY + (reading ? 0 : LIST_HEAD)),
-    scoreOf: (c) => {
-      const score = lastNear?.scores.get(c.id);
-      return score === undefined ? unscored : `${lastNear!.words ? 'word match' : 'near'}, ${score.toFixed(2)}`;
-    },
-    unscored,
+    scores: lastNear?.scores ?? null, scored: lastNear?.words ? 'word match' : 'near',
   });
 
   const t = tray.trim();

@@ -70,7 +70,7 @@ const SURFACES: Record<string, (c: Conversation) => string | Promise<string>> = 
     seedAtlas(ATLAS_WIRE);
     const t = blankTargets(ALL.length);
     t.ids = ALL.map(({ id }) => id);
-    return (await atlasLens([-1, -1, 500, 500, 1, latestAtlas().seq, keepTargets(t), 0, 1000, 700, c.id] as never, none, none, none)).title;
+    return (await atlasLens([-1, -1, 500, 500, 1, latestAtlas().seq, keepTargets(t), 'UTC', 1000, 700, c.id] as never, none, none, none)).title;
   },
   "a place's exemplar on the atlas": (c) => exemplarTitle(c),
   'a related row (its workspace has its own column)': (c) => relatedTitle(c) || c.name,
@@ -105,14 +105,14 @@ test('beside the session that sent it, an agent goes by the task it was given; b
   expect(open.agents.map((a) => a.name)).toEqual(['Survey the adapters', 'Explore']);
 });
 
-test('a row under the session that sent it says the task first, then the title, and that once; the same in the list and the SWARM paper', async () => {
+test('a row under the session that sent it says the task first, then the title, and that once; the same in the list, newest first, and the SWARM paper', async () => {
   const kid = (id: string, at: number, over: Partial<Conversation>) => conv({ id, parent: 'top', kin: 'subagent', agent: 'Explore', at: AT + at, ...over });
   const all = [conv({ id: 'top', at: AT, title: 'Audit the docs' }), kid('k1', 1, { agentNote: 'find:docs', title: 'You are one of a survey.' }), kid('k2', 2, { agentNote: 'critic', title: 'critic' }), kid('k3', 3, { title: 'Count the pages' }), kid('k4', 4, { title: '' })];
   const said = [['find:docs', 'You are one of a survey.'], ['critic', ''], ['', 'Count the pages'], ['', 'Explore']];
   expect(swarmOf('top', all, [], AT, 'UTC').sidetracks.map((s) => [s.task, s.title])).toEqual(said);
   seedCorpus([...all].reverse());
-  const { listSeq } = await sift(['', '', '', 'when', '', '', 1440, 900, 0, '', '', 0, 0, 0, AT] as never, none, none) as Result<'sift'>;
-  expect(allRows(listSeq).map((r) => [r.task, r.opening])).toEqual([['', 'Audit the docs'], ...said]);
+  const { listSeq } = await sift(['', '', '', 'when', '', '', 1440, 900, 'UTC', '', '', 0, 0, 0, AT] as never, none, none) as Result<'sift'>;
+  expect(allRows(listSeq).map((r) => [r.task, r.opening])).toEqual([['', 'Audit the docs'], ...said.reverse()]);
 });
 
 test('a conversation the listing has not heard of yet goes by the title of its own answer', async () => {
@@ -188,7 +188,7 @@ test('whatever siftd calls a project, `in:` finds what it found by the path alon
 });
 
 const sieve = (over: { stack?: string; draft?: string; tray?: string; arrange?: string } = {}) =>
-  sift([over.stack ?? '', over.draft ?? '', over.tray ?? '', over.arrange ?? 'when', '', '', 1440, 900, 0, '', '', 0, 0, 0, AT] as never, none, none) as Result<'sift'>;
+  sift([over.stack ?? '', over.draft ?? '', over.tray ?? '', over.arrange ?? 'when', '', '', 1440, 900, 'UTC', '', '', 0, 0, 0, AT] as never, none, none) as Result<'sift'>;
 
 test("a project's conversations are counted alike by its stratum, its line on the assay, its suggestion and the mesh they stand", () => {
   const all = FOLDERS.flatMap(([folder, project, remote], i) => Array.from({ length: 1 + (i % 3) }, (_, k) => conv({ id: `f${i}.${k}`, at: AT - i * 1000 - k, workspace: folder, name: project, remote })));

@@ -114,7 +114,7 @@ const shownIds = () => corpusNow()?.map((c) => c.id);
 
 /** The view's sift, at `edition`, before or after the server's part has landed. */
 type Args = Parameters<typeof sift>[0];
-const look = (stack: string, edition = 0, counted = 0, order = '') => sift([stack, '', '', 'when', '', '', 1440, 900, 0, '', order, edition, 0, counted, NOW] as Args, {} as never, {} as never) as Awaited<ReturnType<typeof sift>>;
+const look = (stack: string, edition = 0, counted = 0, order = '') => sift([stack, '', '', 'when', '', '', 1440, 900, 'UTC', '', order, edition, 0, counted, NOW] as Args, {} as never, {} as never) as Awaited<ReturnType<typeof sift>>;
 const land = (stack: string, edition = 0, order = '') => answered([stack, '', order, edition], {} as never, {} as never);
 
 group('one corpus after another', () => {

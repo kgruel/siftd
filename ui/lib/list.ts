@@ -40,7 +40,7 @@ export interface Thread {
   aside: boolean;
   /** A run: `head` is the first of it, `kids` the rest. Otherwise `kids` are the head's kept sub-agents. */
   run: boolean;
-  /** In the order they started. */
+  /** A run's in the order they were launched; sub-agents in the list's own order, as its head states it. */
   kids: Conversation[];
   /** How many there are of them in the archive, kept or not: the head's sub-agents, or the whole run. */
   of: number;
@@ -117,12 +117,14 @@ export function threadsOf({ all, band, specs }: Pick<Sifted, 'all' | 'band' | 's
     const mine = kids.get(h);
     if (mine) mine.push(all[i]!); else kids.set(h, [all[i]!]);
   }
-  for (const mine of kids.values()) if (mine.length > 1) mine.sort((a, b) => a.at - b.at || (a.id < b.id ? -1 : 1));
+  const of = (c: Conversation) => rank?.get(c.id) ?? Infinity, began = (a: Conversation, b: Conversation) => a.at - b.at || (a.id < b.id ? -1 : 1);
+  // What a search ranked first, then what it did not, the last begun first.
+  const listed = (a: Conversation, b: Conversation) => (of(a) === of(b) ? began(b, a) : of(a) - of(b));
+  for (const [h, mine] of kids) if (mine.length > 1) mine.sort(folds(h) ? began : listed);
   // The corpus is newest first, so its heads, read in its order, are the list's order.
   const list: Thread[] = [], none: Conversation[] = [];
   for (let h = 0; h < n; h++) if (heads[h]) list.push({ head: all[h]!, ghost: band[h] !== kept, aside: band[h] === SET_ASIDE, run: folds(h), kids: kids.get(h) ?? none, of: folds(h) ? runs[run[h]!]! : subs[h]! });
   if (rank) {
-    const of = (c: Conversation) => rank.get(c.id) ?? Infinity;
     const best = new Map(list.map((t) => [t, t.kids.reduce((r, k) => Math.min(r, of(k)), t.ghost ? Infinity : of(t.head))]));
     list.sort((a, b) => best.get(a)! - best.get(b)! || b.head.at - a.head.at);
   }
@@ -182,14 +184,27 @@ export function toRow(c: Conversation, epoch: number, zone: string, why = '', ov
 }
 
 
+/** What stands for one the search said nothing of; '' when no meaning stands. */
+const unscored = ({ scores }: Laying): string => (scores === null ? '' : '–');
+/** How well a conversation answers the meaning that stands, as its row says it. */
+function scoreSaid(list: Laying, c: Conversation, sign = ''): string {
+  const score = list.scores?.get(c.id);
+  return score === undefined ? unscored(list) : `${list.scored}, ${sign}${score.toFixed(2)}`;
+}
+/** A folded thread stands where the best of it does, so that one's score is the row's, with the thread's sign when it is not the head's own. */
+function bestSaid(list: Laying, t: Thread): string {
+  const of = (c: Conversation) => list.scores?.get(c.id) ?? -Infinity, best = t.kids.reduce((a, b) => (of(b) > of(a) ? b : a), t.head);
+  return scoreSaid(list, best, best === t.head ? '' : t.run ? '×' : '◆');
+}
+
 /** A thread's own row: its figures are the whole thread's while it is folded. */
 function headRow(t: Thread, open: boolean, list: Listing): Row {
-  const { epoch, zone, scoreOf, unscored } = list;
-  if (t.kids.length === 0) return toRow(t.head, epoch, zone, scoreOf(t.head));
+  const { epoch, zone } = list;
+  if (t.kids.length === 0) return toRow(t.head, epoch, zone, scoreSaid(list, t.head));
   const swarm = t.run ? t.kids.length + 1 : t.kids.length, of = t.of;
   const some = of === swarm ? '' : `${group(swarm)} of `;
   const count = t.run ? `${some === '' ? 'A' : `${some}a`} batch of ${plural(of, 'conversation')}` : `${some}${plural(of, 'sub-agent')}`;
-  const head = toRow(t.head, epoch, zone, t.ghost ? unscored : scoreOf(t.head), {
+  const head = toRow(t.head, epoch, zone, t.ghost ? unscored(list) : open ? scoreSaid(list, t.head) : bestSaid(list, t), {
     fold: t.ghost ? '' : open ? 'open' : 'closed',
     swarm,
     swarmOf: of,
@@ -206,11 +221,11 @@ function headRow(t: Thread, open: boolean, list: Listing): Row {
   return head;
 }
 
-function kidRow(t: Thread, k: number, parentAt: number, { epoch, zone, scoreOf }: Listing): Row {
-  const c = t.kids[k]!;
-  if (t.run) return toRow(c, epoch, zone, scoreOf(c), { child: true, run: true, parentAt, said: `${group(k + 2)} of ${group(t.kids.length + 1)} in this batch` });
+function kidRow(t: Thread, k: number, parentAt: number, list: Listing): Row {
+  const c = t.kids[k]!, { epoch, zone } = list;
+  if (t.run) return toRow(c, epoch, zone, scoreSaid(list, c), { child: true, run: true, parentAt, said: `${group(k + 2)} of ${group(t.kids.length + 1)} in this batch` });
   const { task, title } = sentAs(c);
-  return toRow(c, epoch, zone, scoreOf(c), { child: true, task, opening: title, agent: c.agent, failed: c.errors, parentAt, said: `Sub-agent of ${calledOf(t.head).slice(0, 60)}` });
+  return toRow(c, epoch, zone, scoreSaid(list, c), { child: true, task, opening: title, agent: c.agent, failed: c.errors, parentAt, said: `Sub-agent of ${calledOf(t.head).slice(0, 60)}` });
 }
 
 // ---- The passages ----------------------------------------------------------------------------
@@ -258,9 +273,9 @@ export interface Laying {
   /** The window's width, and the height of the box the list scrolls in. */
   width: number;
   port: number;
-  /** What a `~` mesh says of a conversation, and what stands there for one it says nothing of; '' both when none stands. */
-  scoreOf: (c: Conversation) => string;
-  unscored: string;
+  /** What the search for the `~` mesh that stands gave each conversation (null: none stands), and what such a figure is called. */
+  scores: ReadonlyMap<string, number> | null;
+  scored: string;
 }
 
 interface Listing extends Laying {

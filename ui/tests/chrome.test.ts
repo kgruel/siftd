@@ -173,9 +173,27 @@ group('the director\'s rulings', () => {
     const well = block(app, 'Well');
     expect(well).toContain('border=(typing ? "1.5px solid var(--kept.ink)" : "1.5px solid var(--line.strong)")');
     expect(well).toMatch(/if not typing\n\s+text "press"/);
-    expect(well).toContain('focus=began blur=ended autofocus=(not reading)');
+    expect(well).toContain('focus=began blur=ended pointerdown=touch autofocus=(not reading)');
     expect(app).toMatch(/action began\n\s+typing = true/);
     expect(app).toMatch(/action ended\n\s+typing = false/);
+  });
+
+  test('a change of the sift is one more visit, which Back can undo; the place read and the order of the list only rewrite the one there is', () => {
+    const action = (name: string) => app.slice(app.indexOf(`\n  action ${name}(`) + 1).split(/\n  (?:action|task|derive|\/\/) /)[0]!;
+    expect(action('setStack')).toMatch(/nav = push\(nav, /);
+    for (const name of ['setOrder', 'restAt', 'setCard']) expect([name, /nav = replace\(nav, /.test(action(name))]).toEqual([name, true]);
+    // Nothing else pushes a sift: whatever changes the filters goes through it.
+    expect(app.match(/nav = push\(/g)).toHaveLength(1);
+  });
+
+  test('a tip says what its press does, and where to find what is not here', () => {
+    expect(read('live.contract')).toContain('text "–" class=Fact flex="0 0 4rem" text-align="right" title="Open it: its page says what it has cost so far"');
+    const assay = read('assay.contract');
+    for (const [token, both] of [['r.withToken', 'filter by the project and the model'], ['t.mostToken', 'filter by ${t.name} failing and the model']]) expect(assay.split('\n').find((line) => line.includes(`pick(${token})`))).toContain(both);
+    // The help says what the keys do that do less than they are taken to.
+    const legend = block(app, 'Legend');
+    expect(legend).toMatch(/keys="g", does="[^"]*In the filter box it is a letter"/);
+    expect(legend).toMatch(/keys="esc", does="[^"]*No filter goes: the browser's Back undoes one"/);
   });
 
   test('an empty ribbon shows the slot\'s dashed wire and says there are no filters', () => {

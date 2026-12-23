@@ -2128,14 +2128,18 @@ test "a grain pressed on the sheet opens it, and Escape brings the sheet back ex
   expect state placeAt == 2
   expect tree has "atlas-grains"
 
-test "a place's name writes its mesh into the draft, and Return stands it: the sift keeps that place"
+test "a place's name filters by it at once, as any name does, and again takes it off; Space in the list of places does the same"
   at "/atlas"
   clock data
   clock +500
   tap "atlas-name-2"
   clock data
-  expect state draft == "atlas:c2@24b0cd"
-  type "field" key "Enter"
+  expect state draft == ""
+  expect state stack == "atlas:c2@24b0cd"
+  tap "atlas-name-2"
+  clock data
+  expect state stack == ""
+  type "gaz-2" key " "
   clock data
   clock settle
   expect state stack == "atlas:c2@24b0cd"
@@ -2227,6 +2231,129 @@ test "the list's head says how it is ordered: in words where there is one way, a
   clock data
   clock settle
   expect tree missing "list-names"
+
+test "a filter put on or taken off is a step: Back and Forward come as an address, and the page is what it says, on every page"
+  size 1440x900
+  at "/?m=ws%3Aportal"
+  clock data
+  type "field" "sqlite"
+  type "field" key "Enter"
+  clock data
+  expect state stack == "ws:portal|sqlite"
+  type "page" "/?m=ws:portal"
+  clock data
+  expect state stack == "ws:portal"
+  expect text "kept" == "2"
+  expect tree missing "mesh-2"
+  type "page" "/?m=ws:portal%7Csqlite"
+  clock data
+  expect text "kept" == "1"
+  // What is being written is no filter yet, and Back leaves it.
+  type "field" "lamp"
+  type "page" "/"
+  clock data
+  expect state stack == ""
+  expect state draft == "lamp"
+  type "field" key "Escape"
+  tap "face-assay"
+  clock data
+  type "field" "sqlite"
+  type "field" key "Enter"
+  clock data
+  type "page" "/assay"
+  clock data
+  expect state weighing == true
+  expect state stack == ""
+  expect text "kept" == "5"
+  type "page" "/"
+  clock data
+  expect state weighing == false
+
+test "a filter put on in a conversation and undone leaves it open where it was read; the way back from it is as it was"
+  size 1440x900
+  at "/?m=ws%3Asiftd"
+  clock data
+  tap "row-01A"
+  clock data
+  clock settle
+  type "reader-scroll" key "j"
+  clock data
+  clock settle
+  expect state turnAt == 1
+  type "field" "by:anthropic"
+  type "field" key "Enter"
+  clock data
+  clock settle
+  expect text "kept" == "1"
+  expect state turnAt == 1
+  type "page" "/c/01A?m=ws:siftd"
+  clock data
+  clock settle
+  expect state openId == "01A"
+  expect state stack == "ws:siftd"
+  expect state turnAt == 1
+  clock +500
+  expect state placeWord == "2"
+  type "field" "by:anthropic"
+  type "field" key "Enter"
+  clock data
+  type "reader-scroll" key "Escape"
+  clock data
+  clock settle
+  expect state reading == false
+  expect state stack == "ws:siftd|by:anthropic"
+  type "page" "/c/01A?m=ws:siftd%7Cby:anthropic"
+  clock data
+  clock settle
+  expect state openId == "01A"
+  type "page" "/?m=ws:siftd"
+  clock data
+  expect state reading == false
+  expect text "kept" == "2"
+
+test "the box has the focus as the page opens, and / is still a key there until something is written"
+  size 1440x900
+  clock data
+  expect state typing == true
+  type "field" key "/"
+  expect state draft == ""
+  // Asked for by its key it is a box like any other, and a slash is a letter.
+  type "field" key "/"
+  expect state draft == "/"
+  type "field" key "Escape"
+  tap "row-01A"
+  clock data
+  clock settle
+  type "reader-scroll" key "Escape"
+  clock data
+  clock settle
+  expect state typing == true
+  type "field" key "/"
+  expect state draft == ""
+
+test "a meaning being written has no count, and nothing set aside is offered for it"
+  size 1440x900
+  clock data
+  request POST "/__fixture" {"n": 0, "aside": 3}
+  reload
+  clock data
+  clock settle
+  type "field" "~sql"
+  clock +200
+  clock data
+  expect text "slot-held" == ""
+  expect tree missing "aside-more"
+  type "field" "s"
+  clock +200
+  clock data
+  expect text "slot-held" == ""
+  expect tree missing "aside-more"
+  type "field" "sqlite"
+  clock +200
+  clock data
+  expect text "slot-held" == "−3"
+  expect text "aside-more-count" == "+3"
+  request POST "/__fixture" {"n": 0}
 
 test "an empty pan offers the way out as keys: clear what is written, remove the one that lets some through, remove them all"
   size 1440x900

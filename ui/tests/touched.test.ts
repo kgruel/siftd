@@ -53,10 +53,10 @@ test('a file mesh keeps who touched it, and each row says in its first frame wha
   expect((await says('-file:corpus.ts')).map(([id]) => id)).toEqual(['01C', '01D']);
 });
 
-test('a draft that names no recorded file holds nothing back and says so; standing, it holds everything', async () => {
+test('a draft that names no recorded file holds nothing back and says so, and one with no name yet asks for nothing; standing, it holds everything', async () => {
   const half = await sieve('', 'file:corp'), stood = await sieve('file:corp'), found = await sieve('', 'file:corpus.ts'), begun = await sieve('', 'wrote:');
   const said = (s: typeof half) => [s.kept, s.meshes[0]!.state];
-  expect([half, stood, found, begun].map(said)).toEqual([[4, 'nofile'], [0, 'nofile'], [2, 'ok'], [4, 'ok']]);
+  expect([half, stood, found, begun].map(said)).toEqual([[4, 'nofile'], [0, 'nofile'], [2, 'ok'], [4, 'unasked']]);
 });
 
 test('files are offered by how many that reach the draft touched them, those that begin as typed first, and asked for once', async () => {

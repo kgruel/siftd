@@ -115,6 +115,13 @@ export function atlasPlate(t: AtlasToken, resurveyed: boolean, negate: boolean, 
   return { kind: negate ? 'not in' : 'in', value: name !== '' ? name : 'a place on the map' };
 }
 
+/** What it asks for, in words, for its plate's tip: never its token, which is numbers. */
+export function atlasAsks(t: AtlasToken, resurveyed: boolean, a: AtlasData): string {
+  const { value } = atlasPlate(t, resurveyed, false, a);
+  if (t.place < 0) return resurveyed ? 'An area on an earlier map' : `The area ${value} on the map`;
+  return resurveyed ? 'A place on an earlier map' : a.clusters.some((c) => c.id === t.place) ? `The place ${value} on the map` : 'A place on the map';
+}
+
 /** Why a place or a claim holds a conversation: the place it lies in, or that it is not on the sheet. */
 export function atlasWhy(resurveyed: boolean, id: string, a: AtlasData): string {
   if (resurveyed) return 'an earlier map';

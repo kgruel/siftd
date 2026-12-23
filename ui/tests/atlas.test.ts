@@ -88,7 +88,7 @@ test('the view answers exactly its shape, ready or not, with a claim or without'
   const v = viewOf(toAtlas(WIRE, 2));
   expect([v.seq, v.status, v.points, v.unplaced, v.places.length, v.neighboursKept]).toEqual([2, 'ready', 6, 1, 2, 0.61]);
   expect(v.flat).toBe('OF THE 10 NEAREST, 61% STAY NEAR');
-  exactly(await atlasLens([0, 0, 500, 500, 1, 2, 0, 0, 1000, 700, ''] as never, undefined as never, undefined as never, undefined as never), 'Lens', 'lens');
+  exactly(await atlasLens([0, 0, 500, 500, 1, 2, 0, 'UTC', 1000, 700, ''] as never, undefined as never, undefined as never, undefined as never), 'Lens', 'lens');
   seedCorpus(null);
   exactly(atlasProbe([0] as never, undefined as never, undefined as never, undefined as never), 'AtlasProbe', 'probe');
 });

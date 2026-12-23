@@ -321,7 +321,7 @@ const projectsOf = (kept: readonly Conversation[], weigh: Weigh, zone: string): 
       marks: most(list, (c) => c.harness).slice(0, 3).map((h) => known(HARNESS_MARKS, h)),
       ore: oreOf(most(list, (c) => c.vendor)[0] ?? 'unknown'),
       dots: strip(list, span!.first, span!.last, 24, weigh, zone),
-      mark: known(VENDOR_MARKS, vendorOf(model)), with: model, withToken: exactly('model', model),
+      mark: known(VENDOR_MARKS, vendorOf(model)), with: model, withToken: `${exactly('ws', name)}|${exactly('model', model)}`,
     };
   });
 };
@@ -399,7 +399,7 @@ function toolsOf(kept: readonly Conversation[]): Pick<Assay, 'calls' | 'failed' 
       loud: loud(t),
       over: loud(t) ? `${times >= 10 ? Math.round(times) : times.toFixed(1)} times the usual` : '',
       most: loud(t) && 2 * n >= t.errors ? `${n < t.errors ? thousands(n) : 'all'} with ${model}` : '',
-      mostToken: loud(t) && 2 * n >= t.errors ? exactly('model', model) : '',
+      mostToken: loud(t) && 2 * n >= t.errors ? `${exactly('failed', name)}|${exactly('model', model)}` : '',
     };
   });
   const shellTop = Math.max(0, ...shells.values());

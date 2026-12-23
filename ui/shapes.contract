@@ -56,6 +56,8 @@ shape Mesh
   // It is in the slot: the mesh the hand is on, or the empty place for the next. `drafted`: Return would stand it.
   slot: bool
   drafted: bool
+  // `ok`, or what is to be said of it: `wait`, `error`, `odd`, `within`, `words`, `nofile`; `unasked` while it is written
+  // so that nothing is asked for yet, and so with no count.
   state: string
   x: number
   // Its bay's readout: what the priced part of its catch cost ("$2.4k", "–" when
@@ -209,7 +211,8 @@ shape Row
   tags: string[]
   own: string
   // In a tray: why its mesh holds this one (its cost, its day, "no mention"). In the list,
-  // a standing `~` mesh's score ("near, 0.71"; "–" for a row it has none of); otherwise ''.
+  // a standing `~` mesh's score ("near, 0.71"; "–" for a row it has none of; "near, ◆0.71" on a folded swarm that stands
+  // where its nearest sub-agent does, "×" on a batch); otherwise ''.
   why: string
   // A swarm: a parent whose kept sub-agents fold under it is fold "open" or "closed"
   // ("" for any other row, and for a held parent's header). swarm counts its kept
@@ -422,7 +425,7 @@ shape Lane
   spared: string
   open: LiveOpen
   // The sessions that wait for the person and were not opened since they began to (lib/live.ts, `counted`), the one that
-  // has waited least, and the opened ones, kept for the next visit.
+  // `g` and the bar's key open (`next`: with none of those, any that waits), and the opened ones, kept for the next visit.
   waiting: number
   next: LiveNext
   met: string
@@ -673,7 +676,8 @@ shape Named
   count: string
   // How much of its tool calls failed.
   failed: string
-  // A project over the span: 0 to 4 for each part of it; and the model with the most of it.
+  // A project over the span: 0 to 4 for each part of it; and the model with the most of it, whose token is two filters,
+  // the project and the model.
   dots: number[]
   with: string
   withToken: string
@@ -718,7 +722,7 @@ shape ToolRow
   rate: string
   // The rate, 0 to 1 of the scale the rows share (`Assay.usual` is on it too).
   share: number
-  // Over twice the usual rate: how far over, and the model most of its failures were with.
+  // Over twice the usual rate: how far over, and the model most of its failures were with; the token is two filters, its failing and the model.
   loud: bool
   over: string
   most: string

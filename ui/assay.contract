@@ -399,7 +399,7 @@ component ProjectLine
             view width=dotSize(d) height=dotSize(d) flex="none" border-radius=4 background-color=(d == 0 ? "line" : r.ore)
         row gap=6 align-items="center" flex="0 0 10rem" min-width=0 color="ink.mute"
           Mark(name=r.mark, size=12)
-          Name(name=r.with, said=`${r.name} was mostly with ${r.with}. Filter by the model.`, title=r.with, tid=`with-${r.key}`, size=13, weight=400, flex="0 1 auto", press=pick(r.withToken))
+          Name(name=r.with, said=`${r.name} was mostly with ${r.with}. Filter by the project and the model.`, title=`${r.with}: filter by the project and the model`, tid=`with-${r.key}`, size=13, weight=400, flex="0 1 auto", press=pick(r.withToken))
       if not thin or weigh == "cost"
         text r.cost flex=(wide ? "0 0 4.75rem" : "0 0 4.5rem") text-align="right" color=(weigh == "cost" ? "ink" : "ink.mute") font-weight=(weigh == "cost" ? 600 : 400)
       if not thin or weigh != "cost"
@@ -505,7 +505,7 @@ component Loud
     row column-gap=5 align-items="baseline" min-width=0 white-space="nowrap" font-family="Schibsted Grotesk, sans-serif" font-variant-numeric="normal" font-size=13 line-height="18px" color="ink.soft" testId=`loud-${t.name}`
       text (t.most == "" ? t.over : `${t.over},`) flex="none"
       if t.most != ""
-        Name(name=t.most, said=`${t.most}. Filter by the model.`, title=t.most, tid=`loud-with-${t.name}`, size=13, weight=400, flex="0 1 auto", press=pick(t.mostToken))
+        Name(name=t.most, said=`${t.name}: ${t.most}. Filter by its failures and the model.`, title=`${t.most}: filter by ${t.name} failing and the model`, tid=`loud-with-${t.name}`, size=13, weight=400, flex="0 1 auto", press=pick(t.mostToken))
 
 component SpotButton
   props

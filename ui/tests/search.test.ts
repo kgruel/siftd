@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, test } from 'bun:test';
 import { answerStack, configure, seedCorpus, sifted, toConversation } from '../lib/corpus';
-import { ftsQuery, passagesOf, soughtIn, PAGE } from '../lib/search';
+import { ftsQuery, nearTo, passagesOf, soughtIn, PAGE } from '../lib/search';
 import { allRows } from '../lib/list';
 import { sift } from '../lib/sift';
 
@@ -49,6 +49,15 @@ test('each row is asked about once, a page at a time; a row without a passage ha
   expect(await passagesOf('gate', ['r1'])).toEqual([]);
   answer = good;
   expect((await passagesOf('gate', ['r1'])).map((p) => p.id)).toEqual(['r1']);
+});
+
+test('of a meaning\'s words only those that carry it are marked in its passages, whatever siftd marks; a word search is marked as it is', async () => {
+  const says = { a: 'Not >>>a<<< word >>>for<<< the >>>Migration<<< >>>plan<<< of >>>one<<<', b: 'It is >>>a<<< thing >>>for<<< later', c: 'here >>>For a<<< >>>one-off plan<<<' };
+  answer = () => ({ mode: 'hybrid', results: Object.entries(says).map(([conversation_id, best_excerpt]) => ({ conversation_id, best_excerpt, event_id: 'e', turn: 1 })) });
+  const { passages } = await nearTo('a plan for one migration');
+  expect([...passages.values()].map((p) => [p.hit, p.words])).toEqual([['Migration', ['migration', 'plan']], ['', []], ['one-off plan', ['one-off plan']]]);
+  expect([passages.get('a')!.before.endsWith('for the '), passages.get('b')!.before]).toEqual([true, 'It is a thing for later']);
+  expect((await passagesOf('for a', ['a']))[0]).toMatchObject({ hit: 'a' });
 });
 
 test('the places a sift\'s words are in a conversation are told in reading order, once each, and it opens at the passage its row shows', async () => {

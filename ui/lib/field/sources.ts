@@ -119,17 +119,21 @@ function lensOf([px, py, seq, zone, lx, still]: [number, number, number, string,
   };
 }
 
+const NO_BRUSH = { token: '', x0: 0, x1: 0, label: '', count: 0 };
 export const fieldBrush: Sources['fieldBrush'] = ([bx, px, seq]) => {
   const t = targetsFor(seq);
-  if (!t || !t.clock || bx < 0 || px < 0) return { token: '', x0: 0, x1: 0, label: '', count: 0 };
+  if (!t || !t.clock || bx < 0 || px < 0) return NO_BRUSH;
   const span = snapSpan(t.clock, bx, px);
   const token = spanToken(t.clock, span), range = parseRange(token.slice(3))!;
-  let count = 0;
+  let count = 0, any = false;
   for (let i = 0; i < t.n; i++) {
-    if (t.f[i]! & HELD && !(t.f[i]! & DRAFT)) continue;
+    if ((t.f[i]! & HELD && !(t.f[i]! & DRAFT)) || t.at[i] === 0) continue;
+    any = true;
     const at = toLocal(t.clock.zone, t.at[i]!);
-    if (t.at[i] !== 0 && at >= range.start && at < range.end) count++;
+    if (at >= range.start && at < range.end) count++;
   }
+  // With nothing on it the clock is of no day.
+  if (!any) return NO_BRUSH;
   return { token, x0: Math.round(span.x0), x1: Math.round(span.x1), label: range.name, count };
 };
 

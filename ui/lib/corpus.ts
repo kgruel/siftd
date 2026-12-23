@@ -354,6 +354,8 @@ export interface Sifted extends Tokens {
   failed: boolean[];
   /** Per mesh: the server has not answered it yet. It then lets through what the last whole answer kept. */
   asking: boolean[];
+  /** Per mesh: it is not asked about while it is written so (a meaning before Return, a word of a letter or two), so what it would hold is not known. */
+  unasked: boolean[];
   /** Per mesh: the ids it asked for (null: none, or it failed, or it waits). */
   found: (Set<string> | null)[];
   /** Per mesh: a committed `~` mesh's answer (rank, scores, whether the server fell back to words); null for any other. */
@@ -379,7 +381,7 @@ export function unsifted(stack: string, draft: string): Sifted & { whole: Whole 
   const { tokens, committed, typing, specs } = readStack(stack, draft);
   return {
     tokens, committed, typing, specs, all: NOTHING, band: [], next: [], kept: [], aside: [], asideAll: 0, best: null, held: specs.map(() => 0), failed: specs.map(() => false),
-    asking: specs.map(() => true), found: specs.map(() => null), near: specs.map(() => null), whole: { stack: '', draft: '', kept: NOTHING, aside: NOTHING, best: null },
+    asking: specs.map(() => true), unasked: specs.map(() => false), found: specs.map(() => null), near: specs.map(() => null), whole: { stack: '', draft: '', kept: NOTHING, aside: NOTHING, best: null },
   };
 }
 
@@ -451,7 +453,7 @@ function siftBy({ tokens, committed, typing, specs, ranks, questions }: Asked, e
     if (stop === specs.length) kept.push(c); else held[stop]!++;
   }
   return {
-    all, tokens, committed, typing, specs, band, next, held, asking, kept, aside, asideAll,
+    all, tokens, committed, typing, specs, band, next, held, asking, unasked: specs.map((spec, m) => m === typing && questions[m] === null && (spec.kind === 'near' || spec.kind === 'text' || ofFile(spec))), kept, aside, asideAll,
     failed: given.map((a) => a?.failed ?? false), found: given.map((a) => a?.found ?? null), near: given.map((a) => a?.near ?? null),
     best: waits ? before!.best : given[ranks]?.best ?? null,
   };

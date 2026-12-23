@@ -565,11 +565,11 @@ function swarmCorpus(more = 0) {
 }
 
 group('threads and rows', () => {
-  test('a parent and its kept sub-agents are one thread, by the parent\'s start, children in the order they began', async () => {
+  test('a parent and its kept sub-agents are one thread, by the parent\'s start, children newest first as the list is', async () => {
     seedCorpus(swarmCorpus());
     const s = await sifted('', '', NOW, 'UTC');
     const threads = threadsOf(s);
-    expect(threads.map((t) => [t.head.id, t.ghost, t.kids.map((k) => k.id)])).toEqual([['R', false, []], ['P', false, ['K1', 'K2', 'K3']], ['Q', false, []]]);
+    expect(threads.map((t) => [t.head.id, t.ghost, t.kids.map((k) => k.id)])).toEqual([['R', false, []], ['P', false, ['K3', 'K2', 'K1']], ['Q', false, []]]);
   });
 
   test('five to twelve kept: the swarm is open, each child under its parent with its own figures', async () => {
@@ -577,17 +577,17 @@ group('threads and rows', () => {
     expect(s.rows.map((r) => r.id)).toEqual(['01A', '01B', '01C', '01D', '01E']);
     seedCorpus(swarmCorpus());
     const open = await ask({});
-    expect(open.rows.map((r) => r.id)).toEqual(['R', 'P', 'K1', 'K2', 'K3', 'Q']);
+    expect(open.rows.map((r) => r.id)).toEqual(['R', 'P', 'K3', 'K2', 'K1', 'Q']);
     expect(open.rows[1]).toMatchObject({ fold: 'open', swarm: 3, swarmOf: 3, sum: false, child: false, tokens: '4.0k', cost: '$4.00', said: '3 sub-agents, unfolded' });
     expect(open.rows[2]).toMatchObject({ child: true, agent: 'Explore', parentAt: 1, fold: '', said: 'Sub-agent of open P' });
-    expect(open.rows.slice(1, 5).map((r) => [r.task, r.opening])).toEqual([['', 'open P'], ['task K1', ''], ['task K2', ''], ['task K3', 'open K3']]);
+    expect(open.rows.slice(1, 5).map((r) => [r.task, r.opening])).toEqual([['', 'open P'], ['task K3', 'open K3'], ['task K2', ''], ['task K1', '']]);
     expect([open.kept, open.subagents]).toEqual([6, 3]);
   });
 
   test('a child given no task and with no title goes by its agent type; with no type, by nothing (the view uses the workspace)', async () => {
     seedCorpus([root('P', 0), sub('K', 'P', 5, { title: '', agent_description: null }), sub('J', 'P', 6, { title: '', agent_type: undefined, agent_description: null })].map(toConversation));
     const s = await ask({});
-    expect(s.rows.map((r) => r.opening)).toEqual(['open P', 'Explore', '']);
+    expect(s.rows.map((r) => r.opening)).toEqual(['open P', '', 'Explore']);
   });
 
   test('more than twelve kept: folded by default, one row with Σ figures, ◆ counts; the count stays in conversations', async () => {
@@ -602,7 +602,7 @@ group('threads and rows', () => {
   test('unfolded by a choice, folded by a choice, over the default either way', async () => {
     seedCorpus(swarmCorpus(OPEN_BELOW));
     const opened = await ask({ folds: '+P' });
-    expect(opened.rows.map((r) => r.id).slice(0, 6)).toEqual(['R', 'P', 'K1', 'K2', 'K3', 'Q']);
+    expect(opened.rows.map((r) => r.id).slice(0, 6)).toEqual(['R', 'P', 'K3', 'K2', 'K1', 'Q']);
     expect(opened.rows[1]).toMatchObject({ fold: 'open', sum: false });
     seedCorpus(swarmCorpus());
     expect((await ask({ folds: '-P' })).rows.map((r) => r.id)).toEqual(['R', 'P', 'Q']);
@@ -615,7 +615,7 @@ group('threads and rows', () => {
     seedCorpus(swarmCorpus());
     const s = await ask({ stack: 'is:subagent' });
     expect([s.kept, s.subagents]).toEqual([3, 3]);
-    expect(s.rows.map((r) => r.id)).toEqual(['P', 'K1', 'K2', 'K3']);
+    expect(s.rows.map((r) => r.id)).toEqual(['P', 'K3', 'K2', 'K1']);
     expect(s.rows[0]).toMatchObject({ ghost: 'held back', fold: '', swarm: 3, swarmOf: 3, said: 'Held back by a filter; 3 sub-agents kept' });
     expect(s.rows[1]).toMatchObject({ child: true, parentAt: 0 });
     seedCorpus(swarmCorpus());
@@ -640,12 +640,12 @@ group('threads and rows', () => {
   test('reading: the swarm of the open conversation stands open, the order is the list\'s, and the rail shows it', async () => {
     seedCorpus(swarmCorpus(OPEN_BELOW));
     const s = await ask({ openId: 'K2' });
-    expect(s.rows.map((r) => r.id).slice(0, 6)).toEqual(['R', 'P', 'K1', 'K2', 'K3', 'Q']);
+    expect(s.rows.map((r) => r.id).slice(0, 6)).toEqual(['R', 'P', 'K3', 'K2', 'K1', 'Q']);
     expect(s.openAt).toBe(3);
-    expect([s.prevId, s.nextId]).toEqual(['K1', 'K3']);
+    expect([s.prevId, s.nextId]).toEqual(['K3', 'K1']);
     const first = await ask({ openId: 'R' });
     expect([first.prevId, first.nextId]).toEqual(['', 'P']);
-    expect((await ask({ openId: 'K3' })).nextId).toBe('Q');
+    expect((await ask({ openId: 'K1' })).nextId).toBe('Q');
   });
 
   test('a conversation whose parent is not in the archive stands alone', async () => {
@@ -783,14 +783,14 @@ group('the meaning mesh in a sift', () => {
 
   test('it takes all that follows it, and says so when a filter is among that', async () => {
     const states = async (stack: string, draft = '') => (await ask({ stack, draft })).meshes.filter((m) => m.key !== '').map((m) => [m.key, m.state]);
-    expect(await states('', 'in:siftd ~lease expiry')).toEqual([['ws:siftd', 'ok'], ['~lease expiry', 'ok']]);
+    expect(await states('', 'in:siftd ~lease expiry')).toEqual([['ws:siftd', 'ok'], ['~lease expiry', 'unasked']]);
     expect(await states('~lease 7d', '~lease expiry in:siftd')).toEqual([['~lease 7d', 'within'], ['~lease expiry in:siftd', 'within']]);
   });
 
   test('a draft: the slot says it waits; nothing is asked; everything passes', async () => {
     withSearch('hybrid');
     const s = await ask({ draft: '~plan' });
-    expect(s.meshes[0]).toMatchObject({ kind: 'near', value: 'Return to search', slot: true, state: 'ok' });
+    expect(s.meshes[0]).toMatchObject({ kind: 'near', value: 'Return to search', slot: true, state: 'unasked' });
     expect(s.kept).toBe(5);
     expect(asked.filter((a) => a.startsWith('/api/v1/search'))).toEqual([]);
   });
@@ -815,6 +815,19 @@ group('the meaning mesh in a sift', () => {
     const s = await ask({ stack: '~plan' });
     expect(allRows(s.listSeq).map((r) => [r.id, r.ghost, r.why])).toEqual([['P', 'held back', '–'], ['01C', '', 'near, 0.71'], ['01A', '', 'near, 0.50']]);
     expect((await ask()).rows.map((r) => r.why)).toEqual(['', '', '']);
+  });
+
+  test('best first, a swarm\'s agents are in that order too, and folded it stands, and is scored, by the nearest of them', async () => {
+    withSearch('hybrid');
+    // 01C is nearer (0.71) than 01A (0.50); 01B is not near at all.
+    const swarm = [root('01A', 0), sub('01C', '01A', 10), sub('01B', '01A', 20), ...Array.from({ length: OPEN_BELOW }, (_, i) => root(`Z${i}`, -100 - i))].map(toConversation).sort((x, y) => y.at - x.at);
+    seedCorpus(swarm);
+    const rows = async (over: Asked) => (await ask({ stack: '~plan', ...over })).rows.map((r) => [r.id, r.why]);
+    expect(await rows({ folds: '-01A' })).toEqual([['01A', 'near, ◆0.71']]);
+    expect(await rows({ folds: '+01A' })).toEqual([['01A', 'near, 0.50'], ['01C', 'near, 0.71']]);
+    // One the search ranked nothing of comes after those it did, the last begun first; by date, all are so.
+    const s = await sifted('', '', NOW, 'UTC'), order = (rank?: ReadonlyMap<string, number>) => threadsOf(s, rank).find((t) => t.head.id === '01A')!.kids.map((k) => k.id);
+    expect([order(), order(new Map([['01C', 0], ['01A', 1]])), order(new Map([['01B', 0], ['01C', 1]]))]).toEqual([['01B', '01C'], ['01C', '01B'], ['01B', '01C']]);
   });
 
   test('answered by words: the plate says so and the mesh still works', async () => {

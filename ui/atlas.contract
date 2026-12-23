@@ -94,7 +94,7 @@ component AtlasPage
     home: action
     claimKey: action
     place: action
-    write: action
+    pick: action
     size: action
     keyed: action
     nameOver: action
@@ -190,7 +190,7 @@ component AtlasPage
     if k == " "
       preventDefault()
       stopPropagation()
-      write(token)
+      pick(token)
   view
     row flex=1 min-height=0 min-width=0 align-items="stretch" gap=20 padding="16px 28px 20px 28px" box-sizing="border-box" testId="atlas-page" key=keyed tabindex=-1
       view flex="1 1 0px" min-width=0 min-height=0 display="flex" box-sizing="border-box" border="2px solid var(--line.strong)" background-color="page" testId="atlas-sheet"
@@ -211,7 +211,7 @@ component AtlasPage
                     view class=AtlasName position="absolute" left=0 top=0 width=l.w height=l.h pointer-events="auto" tabindex=-1
                       translate=`${round((l.x - ax) * k + aw / 2) + l.dx - 18}px ${round((l.y - ay) * k + ah / 2) + l.dy - 18}px`
                       transition=(gliding and not still ? "translate 160ms cubic-bezier(0.23, 1, 0.32, 1)" : "none")
-                      press=write(l.token) pointerdown=holdName hover=nameHover(l.place) title=`Filter by ${l.text != "" ? `${l.text} / ` : ""}${l.term}${l.term2 != "" ? ` ${l.term2}` : ""}` testId=`atlas-name-${l.place}`
+                      press=pick(l.token) pointerdown=holdName hover=nameHover(l.place) title=`Filter by ${l.text != "" ? `${l.text} / ` : ""}${l.term}${l.term2 != "" ? ` ${l.term2}` : ""}` testId=`atlas-name-${l.place}`
                       if l.text != ""
                         text l.text font-family="Departure Mono, Martian Mono, monospace" font-size=l.px line-height=(l.px > 11 ? "24px" : "12px") letter-spacing=`${l.track}px` text-transform="uppercase" color=(l.on ? "kept.ink" : l.none ? "ink.mute" : l.tone)
                       if l.term2 != ""

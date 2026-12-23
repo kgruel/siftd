@@ -121,15 +121,16 @@ test('counting by another thing changes every list, the calendar, the hours and 
 // Names that are part of one another are in tests/exact.test.ts.
 test('a line filters to what it counts: its filter keeps the conversations behind it, and no other', () => {
   const list = [...kept, ...BARE.map((c) => ({ ...c, name: 'bench', workspace: '/w/bench', model: 'local-1', vendor: 'unknown', harness: 'pi_agent' }))];
-  const keeps = (token: string) => { const spec = parseMesh(token); return list.filter((c) => passes(spec, c, EPOCH, ZONE, null)); };
-  let lines = 0;
+  const keeps = (token: string) => { const specs = token.split('|').map(parseMesh); return list.filter((c) => specs.every((spec) => passes(spec, c, EPOCH, ZONE, null))); };
+  let lines = 0, mosts = 0;
   for (const weigh of ['cost', 'count']) {
     const a = run(weigh, '', list);
     for (const rows of [a.projects, a.models, a.harnesses, a.tags, a.labs]) for (const r of rows) {
       lines++;
       expect([r.token, `${keeps(r.token).length}`]).toEqual([r.token, r.count]);
     }
-    for (const p of a.projects) expect(keeps(p.withToken).some((c) => c.name === p.name)).toBe(true);
+    // The model a project was mostly with is the model in that project; the one a tool failed most with, where it failed.
+    for (const p of a.projects) expect([p.name, keeps(p.withToken)]).toEqual([p.name, list.filter((c) => c.name === p.name && c.model === p.with)]);
     for (const w of a.weeks) {
       expect(w.value).toEndWith(` ${keeps(w.token).length === 1 ? 'conversation' : 'conversations'}`);
       for (const d of w.days) expect([d.token, d.said.includes(`${keeps(d.token).length} conversation`)]).toEqual([d.token, true]);
@@ -137,6 +138,7 @@ test('a line filters to what it counts: its filter keeps the conversations behin
     for (const t of a.tools) {
       expect([t.token, keeps(t.token).length > 0]).toEqual([t.token, true]);
       if (t.failToken !== '') expect([t.failToken, keeps(t.failToken).length > 0]).toEqual([t.failToken, true]);
+      if (t.mostToken !== '') { mosts++; const n = keeps(t.mostToken).reduce((sum, c) => sum + (c.toolErrors?.[t.name] ?? 0), 0); expect(t.most.replace('all', t.failed)).toStartWith(`${n} with `); }
     }
     for (const s of a.shells) expect([s.token, keeps(s.token).length > 0]).toEqual([s.token, true]);
   }
@@ -183,7 +185,7 @@ test('the tools: those with the most failures first, one over twice the usual ra
   const a = run();
   expect([a.calls, a.failed, a.failRate]).toEqual(['970', '9', '0.9%']);
   expect(a.tools.map((t) => [t.name, t.failed, t.calls, t.rate, t.loud])).toEqual([['file.edit', '6', '30', '20.0%', true], ['shell.execute', '3', '840', '0.4%', false], ['file.read', '0', '100', '–', false]]);
-  expect([a.tools[0]!.over, a.tools[0]!.most, a.tools[0]!.mostToken]).toEqual(['22 times the usual', 'all with claude-opus-5-5', 'model:=claude-opus-5-5']);
+  expect([a.tools[0]!.over, a.tools[0]!.most, a.tools[0]!.mostToken]).toEqual(['22 times the usual', 'all with claude-opus-5-5', 'failed:=file.edit|model:=claude-opus-5-5']);
   expect(a.tools.map((t) => t.failToken)).toEqual(['failed:=file.edit', 'failed:=shell.execute', '']);
   // The bars and the dashed line share a scale: a loud one ends past twice the line.
   for (const t of a.tools) expect([t.name, t.share > 2 * a.usual]).toEqual([t.name, t.loud]);

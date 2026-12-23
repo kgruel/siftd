@@ -260,6 +260,12 @@ test('what waits for you: counted from when it came to wait, the least first, un
   s.at.sessions = [waits('a', 5, 7), waits('c', -20)];
   expect(await s.board()).toMatchObject({ waiting: 1, next: { id: 'sent', title: 'Title sent' } });
   s.at.sessions = [waits('a', 5, 7), waits('c', -20), row({ id: 'sent' })];
+  // With none left to count, `g` still has the rows that say your turn: the least first, round again past the open one, and never the open one.
+  expect(await s.board()).toMatchObject({ waiting: 0, next: { id: 'c' } });
+  expect(s.board({ openId: 'c' })).toMatchObject({ waiting: 0, next: { id: 'a' } });
+  expect(s.board({ openId: 'a' })).toMatchObject({ waiting: 0, next: { id: 'c' } });
+  s.board({ openId: 'c' });
+  s.at.sessions = [waits('c', -20), row({ id: 'sent' })];
   expect(await s.board()).toMatchObject({ waiting: 0, next: { id: '' } });
   // The next visit knows what was opened on this one.
   const later = server();
@@ -267,7 +273,7 @@ test('what waits for you: counted from when it came to wait, the least first, un
   expect(await later.board({ met })).toMatchObject({ waiting: 1, next: { id: 'b' } });
   // Before you came, a quarter of an hour is as long as it counts.
   later.at.sessions = [waits('b', 8, 15)];
-  expect(await later.board()).toMatchObject({ waiting: 0 });
+  expect(await later.board()).toMatchObject({ waiting: 0, next: { id: 'b', title: 'Title b' } });
 });
 
 describe('the reader of a running session', () => {
@@ -276,7 +282,7 @@ describe('the reader of a running session', () => {
   const reading = (s: ReturnType<typeof server>) => {
     const reader = makeReader({ getJson: s.live.getLively, postJson: async () => { throw new Error('unused'); }, findConversation: s.live.findLively, setTags: () => {}, oreOf: (v) => `ore.${v}`, soughtIn: async () => NOWHERE, passageIn: async () => NOWHERE });
     s.live.onGrown(reader.forget);
-    return (show = '') => reader.transcript(['a', show, 0, 1_000_000, 0, '', '', '', NOW] as never, undefined as never, undefined as never, undefined as never) as Promise<{ total: number; tags: string[]; via: string }>;
+    return (show = '') => reader.transcript(['a', show, 0, 1_000_000, 'UTC', '', '', '', NOW] as never, undefined as never, undefined as never, undefined as never) as Promise<{ total: number; tags: string[]; via: string }>;
   };
   const cost = (s: ReturnType<typeof server>) => s.asked.filter((p) => p !== '/api/v1/live').length;
 
@@ -312,7 +318,7 @@ describe('the reader of a running session', () => {
 
   test('its head is there before its turns: from the board when the listing does not know it, opened from the lane or by its address', async () => {
     const cover = (s: ReturnType<typeof server>) => makeReader({ getJson: s.live.getLively, postJson: async () => { throw new Error('unused'); }, findConversation: s.live.findLively, setTags: () => {}, oreOf: (v) => `ore.${v}`, soughtIn: async () => NOWHERE, passageIn: async () => NOWHERE })
-      .cover(['a', 0] as never, undefined as never, undefined as never, undefined as never) as Promise<{ title: string; total: number; via: string; workspace: string }>;
+      .cover(['a', 'UTC'] as never, undefined as never, undefined as never, undefined as never) as Promise<{ title: string; total: number; via: string; workspace: string }>;
     const cold = server();
     cold.at.sessions = [row({ id: 'a', title: 'Mend the login test', turns: 7 })];
     expect(await cover(cold)).toMatchObject({ title: 'Mend the login test', total: 7, via: 'claude_code', workspace: 'siftd' });

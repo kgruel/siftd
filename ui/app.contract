@@ -199,6 +199,8 @@ component App
   state draft = ""
   state live = ""
   state typing = false
+  // The box has the focus because the page gave it, and nobody has asked for it or written in it since.
+  state lent = true
   state labelling = false
   state tray = ""
   state trayN = 0
@@ -443,7 +445,8 @@ component App
   // A sift stands or is being written: then the list's head says how many more match and are set aside, if any do.
   derive filtered = stack != "" or draft != ""
   // Not while the first answer to it is awaited: what stands then is the list without it, and all of them.
-  derive asideMore = filtered and not asideOn and (sieve.waits == "" or sieve.aside < sieve.asideAll) ? sieve.aside : 0
+  // Nor while all that stands is a filter nothing is asked for yet (a `~`, a first letter).
+  derive asideMore = filtered and not asideOn and (sieve.aside < sieve.asideAll or (sieve.waits == "" and sieve.meshes.filter(m => m.key != "" and m.state != "unasked").length > 0)) ? sieve.aside : 0
   // What the pan's head has room to say beside the keys that arrange.
   derive headRoom = geo.panW >= 1316 ? 2 : geo.panW >= 1160 ? 1 : geo.panW >= 1056 ? 0 : geo.panW >= 790 ? -1 : geo.panW >= 570 ? -2 : geo.panW >= 480 ? -3 : -4
   // The list's rows are under their columns' names, so with room for every column they leave the words to the head.
@@ -502,7 +505,7 @@ component App
     // With no line past the ones it shows by itself, the key goes: the focus stays with the lane.
     if laneAll(running) <= laneLines(wide)
       focus("lane")
-  // The one that has waited for you least, at its last words: that is what waits, not where the sift's words are.
+  // The one that waits for you (`next`, lib/live.ts), at its last words: that is what waits, not where the sift's words are.
   action toWaiting
     let to = lane.next
     if to.id != ""
@@ -623,6 +626,7 @@ component App
     laneRoom = laneHad
 
   action edit(v: string)
+    lent = false
     draft = v.replaceAll("|", " ")
     sel = -1
     hintAt = -1
@@ -630,8 +634,16 @@ component App
     typing = true
   action ended
     typing = false
+    lent = false
   action focusField
+    lent = false
     focus("field")
+  // The page gives the focus to the box, where a key is a letter: until one is written there, `/` still only asks for it.
+  action toField
+    lent = true
+    focus("field")
+  action touchField(e: PointerEvent)
+    lent = false
   // Another question is another list, read from its first row. A conversation being read keeps the
   // side list where it is found in it (sieve.openTop).
   action toTop
@@ -687,21 +699,23 @@ component App
   action strike(key: string)
     strikes = strikes + 1
     struck = key
+  // One filter, or several that ask for one thing together (`failed:=Edit|model:=…`): put on, or taken off where they stand.
   action toggle(token: string)
     if token != ""
-      if stack.split("|").includes(token)
+      let on = stack.split("|")
+      if token.split("|").filter(t => not on.includes(t)).length == 0
         draft = ""
         live = ""
         hintAt = -1
-        setStack(stack.split("|").filter(t => t != token).join("|"))
+        setStack(on.filter(t => not token.split("|").includes(t)).join("|"))
       else
-        stand([canon(token)])
+        stand(token.split("|").map(t => canon(t)))
   action lift(key: string)
     if soundOn
       playSound("assets/sounds/lift.wav", gain=0.22)
     ghost = -1
     setStack(stack.split("|").filter(t => t != key).join("|"))
-    focus("field")
+    toField()
   action liftLast
     if soundOn
       playSound("assets/sounds/lift.wav", gain=0.22)
@@ -709,12 +723,12 @@ component App
   action clearDraft
     draft = ""
     live = ""
-    focus("field")
+    toField()
   action liftAll
     draft = ""
     live = ""
     setStack("")
-    focus("field")
+    toField()
   action turnOver(key: string)
     if soundOn
       playSound("assets/sounds/turn.wav", gain=0.22, playbackRate=(key.startsWith("-") ? 1 : 0.84))
@@ -774,7 +788,7 @@ component App
           dragged = false
           if brush.token != ""
             draft = brush.token
-          focus("field")
+          toField()
         else
           tapping = not wide
       else
@@ -854,7 +868,7 @@ component App
           findPlace()
         tray = ""
         nav = onPan(nav, url)
-        focus("field")
+        toField()
   // Back or Forward over a change of the sift: the page it was made on, under the sift it had. What is open stays as it
   // stands, as when the filter was put on; the list is another, read from its first row.
   action resift(to: Entry, url: string)
@@ -875,7 +889,7 @@ component App
           openAfresh()
           layAhead("")
       if to.name == "home" and top(nav).name != "home"
-        focus("field")
+        toField()
       nav = go(nav, url)
   // A conversation's link pressed, or the browser's Back or Forward to one: a visit, over the one it was opened
   // from. One that is in the stack is come back to, as it was left; any other opens afresh.
@@ -1034,7 +1048,7 @@ component App
     else
       findPlace()
       toPan()
-      focus("field")
+      toField()
   task arrived when reading and script.id == openId and sieve.ready key=openId
     after(40, focusReader)
   task weighed when weighing and sieve.ready key="assay"
@@ -1242,7 +1256,7 @@ component App
         draft = atlas.claim.token
         sel = -1
         hintAt = -1
-        focus("field")
+        toField()
       else
         claim = ""
     else
@@ -1319,11 +1333,6 @@ component App
         atlasSet(p.gx, p.gy, p.gz, true)
       case none
         placeAt = -1
-  action atlasDraft(token: string)
-    draft = token
-    sel = -1
-    hintAt = -1
-    focus("field")
   action toggleXray
     xrayOpen = not xrayOpen
     xrayAim = -1
@@ -1432,9 +1441,9 @@ component App
     let alone = not (e.ctrlKey or e.metaKey or e.altKey)
     if k == "g" and not busy
       toWaiting()
-    if k == "/" and not busy
+    if k == "/" and (not busy or (typing and lent and draft == ""))
       preventDefault()
-      focus("field")
+      focusField()
     if k == "?" and (not busy or (typing and not labelling and draft == ""))
       if busy
         preventDefault()
@@ -1490,7 +1499,7 @@ component App
           walk(at - 1)
         else
           sel = -1
-          focus("field")
+          toField()
       if (k == "PageDown" or k == "PageUp" or ((k == "Home" or k == "End") and draft == "")) and not weighing and not mapping and not lost and sieve.rows > 0
         preventDefault()
         walk(k == "Home" ? 0 : k == "End" ? sieve.rows - 1 : max(0, min(sieve.rows - 1, max(at, 0) + (k == "PageDown" ? pageRows : 0 - pageRows))))
@@ -1527,19 +1536,19 @@ component App
               else
                 if at >= 0
                   sel = -1
-                  focus("field")
+                  toField()
                 else
                   if mapping and aheld
                     focus("atlas-ground")
                   else
                     if weighing or mapping
                       toPan()
-                      focus("field")
+                      toField()
     if k == "Backspace" and typing and draft == "" and stack != ""
       liftLast()
 
   view
-    view navigationKey=`${top(nav).id}` navigate=follow width="100%" height="100%" keycapture=onKey
+    view testId="page" navigationKey=`${top(nav).id}` navigate=follow width="100%" height="100%" keycapture=onKey
       display="flex" flex-direction="column" overflow="hidden" position="relative"
       background-color="page" color="ink" font-family="Schibsted Grotesk, Martian Mono, system-ui, sans-serif" font-size=13
       if not lost
@@ -1555,7 +1564,7 @@ component App
             if wide
               KeyLink(label="atlas", href=(path("atlas") + query), tid="face-atlas", current=(mapping or fromAtlas), still=still)
           if wide
-            Well(draft=draft, many=(typed.tokens.length > 1), stack=stack, typing=typing, hintAt=hintAt, strikes=strikes, still=still, dark=dark, wide=true, reading=reading, says=(waitIn == "words" or not laneStands), tail=0, edit=edit, commit=commit, began=began, ended=ended)
+            Well(draft=draft, many=(typed.tokens.length > 1), stack=stack, typing=typing, hintAt=hintAt, strikes=strikes, still=still, dark=dark, wide=true, reading=reading, says=(waitIn == "words" or not laneStands), tail=0, edit=edit, touch=touchField, commit=commit, began=began, ended=ended)
           else
             view flex=1 min-width=0
           if laneStands and waitIn != "well"
@@ -1576,7 +1585,7 @@ component App
               text (sieve.ready ? `of ${grouped(sieve.total)}` : "") class=Fact font-size=(wide ? 11.5 : 9.5) line-height=(wide ? "normal" : "11px") color="ink.mute" white-space="nowrap" testId="total"
                 width=(wide ? ofLabelAlignedWidth(sieve.total) : "auto")
         if not wide
-          Well(draft=draft, many=(typed.tokens.length > 1), stack=stack, typing=typing, hintAt=hintAt, strikes=strikes, still=still, dark=dark, wide=false, reading=reading, says=false, tail=(laneStands and waitIn == "well" ? waitRoom(true) : 0), edit=edit, commit=commit, began=began, ended=ended)
+          Well(draft=draft, many=(typed.tokens.length > 1), stack=stack, typing=typing, hintAt=hintAt, strikes=strikes, still=still, dark=dark, wide=false, reading=reading, says=false, tail=(laneStands and waitIn == "well" ? waitRoom(true) : 0), edit=edit, touch=touchField, commit=commit, began=began, ended=ended)
         if laneStands and waitIn == "well"
           view position="absolute" top=53 right=20
             WaitKey(count=lane.waiting, title=lane.next.title, short=true, still=still, press=toWaiting)
@@ -1627,7 +1636,7 @@ component App
                 pointermove=aim pointerdown=grab pointerup=drop hover=overTable
                 cursor=(down ? "col-resize" : "auto")
                 if reading or weighing or mapping
-                  MeshRibbon(meshes=sieve.meshes, total=sieve.total, known=sieve.ready, waits=waits, stack=stack, tray=tray, h=geo.ribbonH, still=still, asideAll=sieve.asideAll, aside=(asideOn or not filtered or weighing ? 0 : sieve.aside), asideOn=asideOn, kinds=sieve.asideKinds, toggleAside=toggle(asideToken()), liftAll=liftAll, pull=pull, turnOver=turnOver, lift=lift)
+                  MeshRibbon(meshes=sieve.meshes, total=sieve.total, known=sieve.ready, waits=waits, stack=stack, tray=tray, h=geo.ribbonH, still=still, asideAll=sieve.asideAll, aside=(weighing ? 0 : asideMore), asideOn=asideOn, kinds=sieve.asideKinds, toggleAside=toggle(asideToken()), liftAll=liftAll, pull=pull, turnOver=turnOver, lift=lift)
                     News(n=news, trouble=pour.trouble, w=hopperKeyW(sieve.total), still=still, take=takeThem, ask=listen, enter=signIn)
                   if reading
                     row position="absolute" top=geo.ribbonH bottom=0 left=0 right=0 testId="pan"
@@ -1658,7 +1667,7 @@ component App
                       animation=(still ? "none" : "appear 180ms cubic-bezier(0.23, 1, 0.32, 1) both")
                       AtlasPage(atlas=atlas, at=atlasAt, sieve=sieve, stack=stack, query=query, draft=draft, ax=acx, ay=acy, az=azc, k=ak, aw=aw, ah=ah, vx=avx, vy=avy, vz=avz, glideN=aglide, gliding=agliding,
                         apx=apx, apy=apy, adown=adown, overName=aname, claiming=claiming, claim=claimShown, claimDrag=aclaimDrag, placeAt=placeAt, still=still, dark=dark,
-                        move=atlasMove, press=atlasPress, release=atlasRelease, leave=atlasLeave, wheel=atlasWheel, zoom=atlasZoom, home=atlasHome, claimKey=atlasClaim, place=atlasPlace, write=atlasDraft,
+                        move=atlasMove, press=atlasPress, release=atlasRelease, leave=atlasLeave, wheel=atlasWheel, zoom=atlasZoom, home=atlasHome, claimKey=atlasClaim, place=atlasPlace, pick=toggle,
                         size=atlasSize, keyed=atlasKey, nameOver=atlasName, heedTo=atlasHeed, letGo=alet, walked=akey)
                 else
                   column position="absolute" left=0 top=0 height=geo.stageH width=geo.hopper box-sizing="border-box" align-items="center" padding="6px 0 0"
@@ -1685,7 +1694,7 @@ component App
                             if m.state == "wait"
                               Waits(word=waits, tid=(m.slot ? "slot-waits" : `draft-${m.n}-waits`))
                             else
-                              text less(m.held) class=Fact font-size=11 color="ink" testId=(m.slot ? "slot-held" : `draft-${m.n}-held`)
+                              text (m.state == "unasked" ? "" : less(m.held)) class=Fact font-size=11 line-height="15px" min-height=15 color="ink" testId=(m.slot ? "slot-held" : `draft-${m.n}-held`)
                           if m.state == "odd"
                             text "not a filter: read as words" font-size=10.5 line-height=1.25 font-style="italic" color="ink.soft" padding="4px 0 0" testId=(m.slot ? "slot-odd" : `draft-${m.n}-odd`)
                           if m.state == "within"
@@ -1959,7 +1968,7 @@ component Nothing
 // What a filter takes away, as the plates write it; and all of that for a screen reader.
 fn less(n: number): string = n == 0 ? "0" : `\u{2212}${grouped(n)}`
 fn holdsSaid(m: Mesh): string =
-  m.state == "error" ? `${m.kind} ${m.value}: the search failed, so it holds nothing back.` : `${m.kind} ${m.value}: holds back ${grouped(m.held)}${m.heldSaid}. Show them.`
+  m.state == "unasked" ? `${m.kind} ${m.value}: not looked for yet.` : m.state == "error" ? `${m.kind} ${m.value}: the search failed, so it holds nothing back.` : `${m.kind} ${m.value}: holds back ${grouped(m.held)}${m.heldSaid}. Show them.`
 
 fn wellHint(w: number): string =
   match [7, 6, 5, 4, 3, 2, 1].map(n => ["a word", "in:project", "via:harness", "by:lab", "#tag", "7d", "$>5"].slice(0, n).join(", ")).filter(h => w <= 0 or monoW(h, 14) + 12 <= w).at(0) { case some(h) => h, case none => "" }
@@ -1981,6 +1990,7 @@ component Well
     says: bool
     tail: number
     edit: action
+    touch: action
     commit: action
     began: action
     ended: action
@@ -1995,7 +2005,7 @@ component Well
       box-shadow=(dark ? "none" : "inset 2px 2px 0 color-mix(in srgb, var(--shadow) 14%, transparent)")
       text "sift" class=Stamp aria-hidden=true flex="none" padding="3px 5px 2px" border-radius=1 background-color=(draft != "" ? "kept.ink" : "key.on") color=(draft != "" ? "page" : "key.on.ink") testId="die"
         animation=(still or strikes == 0 ? "none" : `${strikes % 2 == 0 ? "strike" : "strikeAgain"} 170ms cubic-bezier(0.23, 1, 0.32, 1)`)
-      input id="field" value=draft input=edit submit=commit focus=began blur=ended autofocus=(not reading)
+      input id="field" value=draft input=edit submit=commit focus=began blur=ended pointerdown=touch autofocus=(not reading)
         placeholder=wellHint(fieldW) resize=fieldFit aria-label="Add a filter" testId="field"
         autocomplete="off" autocapitalize="off"
         appearance="none" border="none" outline="none" background-color="transparent" color="ink" caret-color="kept"
@@ -2210,6 +2220,8 @@ component ChipFace
       text m.value class=Fact font-size=11.5 line-height="15px" color=(lit ? "key.on.ink" : m.state == "error" ? "ink.mute" : "ink") text-decoration=(m.state == "error" ? "line-through" : "none") letter-spacing=0 text-transform="none" max-width=180 white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
       if m.state == "wait"
         Waits(word=waits, tid=`${tid}-waits`)
+      else if m.state == "unasked"
+        view flex="none" width=0
       else if m.state == "error"
         text "failed" class=Stamp color="ink.soft" testId=`${tid}-failed`
       else
@@ -2393,8 +2405,9 @@ component Legend
             Pressed(wide=wide, keys="up down", does="walk the list")
             Pressed(wide=wide, keys="pgup pgdn", does="by a screenful; home and end, to its ends")
             Pressed(wide=wide, keys="right left", does="unfold and fold a swarm or a batch")
-            Pressed(wide=wide, keys="g", does="opens the one that waits for you; again, the next")
-            Pressed(wide=wide, keys="? esc", does="this help; a step back out")
+            Pressed(wide=wide, keys="g", does="opens the one that waits for you; again, the next. In the filter box it is a letter")
+            Pressed(wide=wide, keys="esc", does="lets go of what is written, picked or open; from another page, to the pan. No filter goes: the browser's Back undoes one")
+            Pressed(wide=wide, keys="?", does="this help")
           HelpGroup(name="In a conversation")
             Pressed(wide=wide, keys="up down", does="the one before in the pan, the next")
             Pressed(wide=wide, keys="j k", does="the next turn, the one before")

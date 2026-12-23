@@ -70,7 +70,8 @@ tall, with every part on one floor line. Under it lie what runs now and the list
   **batch** (`×24`), conversations a program launched one after another: same harness, same
   project, same first 60 characters, three or more, each begun within 30 minutes of the one
   before, none with a parent or sub-agents. Whether they are one batch is settled over the whole
-  archive; what folds is the kept of it, three or more (`×3/34`).
+  archive; what folds is the kept of it, three or more (`×3/34`). A swarm's kept sub-agents stand in
+  the order the list's head states, as the rows do; a batch's in the order they were launched.
 
 **Set aside.** siftd tags three kinds of noise as it reads the logs: a harness's own warm-ups
 (`siftd:warmup`), its guesses at the next prompt (`siftd:suggestion`) and a prompt no model
@@ -104,6 +105,8 @@ NEW BELOW`). The dot of one that is running wears a moss ring.
 in the tab's title, `(1) siftd`. The key, or `g`, opens the one that has waited least, then the
 next. One that already waited when the page was opened counts for its first 15 minutes; one that
 comes to wait after that counts until you open it or it goes on, also once it has left the rows.
+With none to count there is no key in the bar, and `g` still opens the `YOUR TURN` row that has
+waited least, whatever its age.
 What you opened is kept in the browser and nowhere else.
 
 **A conversation** (`/c/<id>`) opens at the full width. The stage folds to a ribbon of the
@@ -126,7 +129,8 @@ conversation's head has the three lists' keys, the kinds of call, `REF` and `EXP
 
 **From a word to where it was said.** Under a word or a meaning every row shows the passage it
 was kept for. The list is the newest first for a word and the best first for a meaning; `BEST`
-and `NEWEST`, in the list's head, change it. A conversation opened from there opens at that passage, with the words
+and `NEWEST`, in the list's head, change it. Of a meaning's words those that say something are marked,
+not its `a` or `for`. A conversation opened from there opens at that passage, with the words
 marked, a tick beside every turn that has a match, and `MATCH 3 OF 7` in the head (`n` and `N`
 step through them, tool calls and thinking included).
 
@@ -146,7 +150,8 @@ saves that as a PNG.
 **The atlas** (`/atlas`, wide only) is a map: every conversation set down by meaning, with the
 places named, the density as contours, and the list of places beside it. It needs siftd's
 embeddings. A sift lights the kept on it. A place, or an area drawn round some ground, is a
-filter.
+filter: a press on a place's name puts it on, as a press does everywhere; an area is written into
+the box first, to be drawn again or added.
 
 **A window narrower than 900 px** gets the same sift as a page: the filters are a strip of chips,
 the picture a short strip of dots, the list the page, and a conversation takes the screen.
@@ -275,14 +280,18 @@ The sift lives in the address on every route (`/?m=in:siftd|sqlite`, `/c/<id>?m=
 and is still there behind a conversation. So does the turn you are at, once you have gone from
 where the conversation opened (`/c/<id>?m=…&t=19`).
 
+A filter put on, taken off or reversed is a step in the browser's history, on every page: Back undoes
+it and stays, Forward brings it back. In a conversation it stays open where you are reading. What is
+being written, the list's order and the turn you are at are no steps.
+
 ## Keys
 
 | Where | Key | Does |
 |---|---|---|
-| Anywhere | `/` | goes to the filter box |
-| | `g` | opens the conversation that waits for you; again, the next |
+| Anywhere | `/` | goes to the filter box. Where the page gave the box the focus by itself, and nothing is written, it is no letter either |
+| | `g` | opens the conversation that waits for you; again, the next. In the filter box it is a letter |
 | | `?` | shows what you can write, and the keys |
-| | Escape | steps back out, one thing at a time |
+| | Escape | lets go of one thing at a time: the help, a picked suggestion, what is written, a list of what a filter holds back, the selected row; on the assay and the atlas, then goes to the pan. It removes no filter |
 | The filter box | Return | adds what is written, or takes the picked suggestion; with a conversation open, gives the keys back to it |
 | | Tab | picks through the suggestions, which are for the last filter written |
 | | Escape, with a conversation open | clears what is written, then gives the keys back |
@@ -428,7 +437,12 @@ conversations.
   and what stands are then the same tokens (`tokensOf`, `lib/corpus.ts`): only the last, at
   `typing`, is treated as unfinished.
 - **A meaning is asked for once.** A `~` draft does not search: every ask embeds the text and
-  searches the vectors. Return commits it.
+  searches the vectors. Return commits it. Until then, and for a word of a letter or two, what it would
+  hold is not known (`unasked`, `lib/corpus.ts`): its plate has no count, not a nought, and nothing set
+  aside is offered for it.
+- **A meaning's figure is not a distance.** siftd ranks by how near a passage is, less how like it is to
+  those it ranked above, and answers that one figure (`max_score`); the column's tip says so. A folded
+  swarm stands where the nearest of its sub-agents does, so its row has that one's figure, with a `◆`.
 - **Every control leaves the focus somewhere.** An action that removes the thing it was pressed
   on says where the focus goes next: into a `tray` and back to its `bay`, to a conversation's text
   when it opens and to the field when it closes.
@@ -599,9 +613,13 @@ conversations.
   list stands the conversation over the one it was opened from (`visit`, `app.contract`), so Back
   goes there; the arrows and the step keys put another in its place. Exact gives Back and Forward
   to the root's `navigate` as an address, the way it gives a press, so the two cannot be told
-  apart: an address already in the stack is gone back to, and no conversation may be in it twice
-  (`onto`). With two of one, Back is an address that changes nothing, which Exact refuses, and the
-  key is dead.
+  apart: an address already in the stack is gone back to, and under one sift no conversation may be in
+  it twice (`onto`). With two of one, Back is an address that changes nothing, which Exact refuses, and
+  the key is dead.
+- **A change of the sift is a visit too** (`setStack`), of the same page under another `m`. Every link
+  is under the sift that stands, so an address under another can only be Back or Forward over such a
+  step (`resift`). Whatever stands in for what is open (a face for a face, the pan for all) does so among
+  the visits since the last such step (`over`), or it would take the step with it.
 - **Come back to, a conversation stands as it was left**: the turns laid, the turn, the match, the
   open call, the lines opened (`Place`), and what was at the top of its room and of its `papers`' box,
   to the pixel. What had not been chosen stays so: one left at the turn its address names comes back

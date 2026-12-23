@@ -88,7 +88,7 @@ component LaneRow
           if l.tool == ""
             text l.note font-size=13 line-height=1.3 color="ink.soft" min-width=0 white-space="nowrap" overflow="hidden" text-overflow="ellipsis" testId=`live-${l.id}-note`
         // The list's columns (RowLine, parts.contract), each under the same room, so the names over the list are true of
-        // these rows too. What it costs so far is not known here.
+        // these rows too. What it costs so far its own page says.
         text l.workspace class=Meta flex="0 0 7rem" color="ink.soft" white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
         if room >= 1
           row align-items="center" gap=5 flex="0 0 10.5rem" min-width=0
@@ -99,7 +99,7 @@ component LaneRow
           text grouped(l.turns) class=Fact flex="0 0 3rem" text-align="right" title=plural(l.turns, "turn", "turns")
           text l.tokens class=Fact flex="0 0 3.25rem" text-align="right"
         if room >= 0
-          text "–" class=Fact flex="0 0 4rem" text-align="right" title="Not known while it runs"
+          text "–" class=Fact flex="0 0 4rem" text-align="right" title="Open it: its page says what it has cost so far"
         if scored
           view flex="0 0 3rem"
         text l.since class=Fact font-size=11 flex="0 0 5.25rem" text-align="right" white-space="nowrap"

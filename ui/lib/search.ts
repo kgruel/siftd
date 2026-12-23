@@ -65,6 +65,12 @@ export interface Near {
   words: boolean;
 }
 
+/** Words that say nothing by themselves of what a meaning is about. siftd marks every word of the question that is in the passage. */
+const SMALL = new Set(('a an and any are as at be been but by can could did do does for from had has have he her his how i if in into is it its me my no not of on one or our she should so some than '
+  + 'that the their them then there these they this those to too up us was we were what when where which who why will with would you your').split(' '));
+/** A meaning's passage with only the words marked that carry it. */
+const unmarkSmall = (excerpt: string): string => excerpt.replace(/>>>(.*?)<<</gs, (mark, words: string) => (words.toLowerCase().split(/[^\p{L}\p{N}]+/u).every((w) => w === '' || SMALL.has(w)) ? words : mark));
+
 interface Hit { conversation_id?: string; max_score?: number; score?: number; best_excerpt?: string; event_id?: string | null; turn?: number | null }
 
 function toPassage(r: Hit): Passage {
@@ -98,7 +104,8 @@ export function nearTo(text: string): Promise<Near> {
   let answer = nearby.get(key);
   if (!answer) {
     answer = /[\p{L}\p{N}]/u.test(key)
-      ? getJson<{ mode?: string; results?: Hit[] }>(`/api/v1/search?q=${encodeURIComponent(key)}&mode=auto&view=conversations&n=200`).then(ranked)
+      ? getJson<{ mode?: string; results?: Hit[] }>(`/api/v1/search?q=${encodeURIComponent(key)}&mode=auto&view=conversations&n=200`)
+        .then((body) => ranked({ ...body, results: body?.results?.map((r) => ({ ...r, best_excerpt: unmarkSmall(String(r?.best_excerpt ?? '')) })) }))
       : Promise.resolve(ranked({}));
     answer.catch(() => nearby.delete(key));
     nearby.set(key, answer);

@@ -93,6 +93,16 @@ group('a drag on the field', () => {
     }
     expect((await fieldBrush([-1, 40, 1], {} as never, {} as never)).token).toBe('');
   });
+
+  test('over an empty picture writes nothing: no filter kept anything, or nothing kept has a date', async () => {
+    const drag = async (t: { clock?: { x0: number; x1: number } | null; seq: number }) => fieldBrush([t.clock!.x0 + 100, t.clock!.x0 + 400, t.seq], {} as never, {} as never);
+    const { items } = over(10 * DAY, 90), none = { token: '', x0: 0, x1: 0, label: '', count: 0 };
+    for (const width of [1440, 390]) {
+      expect([width, await drag(holding(items, [90], { width }).t), await drag(holding(items.map((c) => ({ ...c, at: 0 })), [], { width }).t)]).toEqual([width, none, none]);
+      // What is being written may keep nothing of a picture that is there.
+      expect([width, (await drag(holding(items, [90], { width, drafting: true }).t)).token.slice(0, 5)]).toEqual([width, 'on:20']);
+    }
+  });
 });
 
 test('the crosshair reads a conversation\'s start to the minute, in the viewer\'s calendar', () => {

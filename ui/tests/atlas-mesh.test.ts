@@ -5,6 +5,7 @@ import { plateOf, whyHeld } from '../lib/sift';
 import { seedAtlas, latestAtlas } from '../lib/atlas/data';
 import { askAtlas, claimToken, CLAIM_MAX, foundIn, inPolygon, placeToken, readAtlasToken } from '../lib/atlas/mesh';
 import { ATLAS_WIRE, conv } from './fixtures';
+import { sieve } from './field-kit';
 
 afterEach(() => { seedAtlas(null); seedCorpus(null); });
 
@@ -81,6 +82,9 @@ test('end to end: a place stands as a mesh, keeps its members, is named on its p
   const claim = await sifted('', 'atlas:700,500,1010,500,1010,700,700,700@5f1c9a', EPOCH, 'UTC');
   expect(ids(claim.kept)).toEqual(['b1', 'b2', 'b3']);
   expect(plateOf(claim.specs[0]!, { draft: true })).toEqual({ kind: 'area', value: 'G7 to J10' });
+  // Nothing it is called by is its code.
+  const tips = async (stack: string) => (await sieve({ stack })).meshes[0]!.asks;
+  expect([await tips('atlas:c0@5f1c9a'), await tips('atlas:c0@0000aa'), await tips('atlas:700,500,1010,500,1010,700,700,700@5f1c9a')]).toEqual(['The place siftd / sieve on the map', 'A place on an earlier map', 'The area G7 to J10 on the map']);
 });
 
 test('drawn on another survey: it keeps nothing, turned over or not, and its plate says the map was redrawn', async () => {
