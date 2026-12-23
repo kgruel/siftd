@@ -673,20 +673,10 @@ test "what nobody said at the start is one line, which opens; j and k count ever
   expect text "turn-1-asked" == "/clear"
   tap "quiet"
   expect tree missing "turn-0"
-  type "reader-scroll" key "j"
-  clock data
-  clock settle
-  expect state turnAt == 1
-  expect tree has "turn-1"
-  type "reader-scroll" key "j"
-  clock data
-  clock settle
+  // It opens at the first turn somebody spoke in, and no address or REF names that place.
   expect state turnAt == 2
-  expect tree has "turn-1"
-  tap "quiet"
-  clock data
-  clock settle
-  expect tree missing "turn-1"
+  expect state placeWord == ""
+  expect state refLine == "siftd show 01D"
   type "reader-scroll" key "k"
   clock data
   clock settle

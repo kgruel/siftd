@@ -14,7 +14,8 @@
 //    `navigator.clipboard`, and Exact's `copyText` is silent there.
 // 3. Save a text as a file, under a name.
 // It also says of a table in a reply what Contract has no word for: its rules meet, a row's cells stand level, and a
-// cell's words are in line, so a row copied is one line with a tab between its cells.
+// cell's words are in line, so a row copied is one line with a tab between its cells. A link in the text is the text's
+// colour, underlined; and the list and the running rows above it keep a scroll bar's room alike, so their columns meet.
 
 import { places } from './list.js';
 import { found } from './words.js';
@@ -32,7 +33,9 @@ const STYLE = `
 #reader-flow table { border-collapse: collapse; }
 #reader-flow td { vertical-align: top; }
 #reader-flow th { vertical-align: bottom; }
-#reader-flow :is(td, th) > * { display: inline-block; }`;
+#reader-flow :is(td, th) > * { display: inline-block; }
+#reader-flow [data-moment] a { color: inherit; text-underline-offset: 2px; }
+[data-testid="list"], [data-testid="running-rows"] { scrollbar-gutter: stable; }`;
 /** More marks than this in the turns on the page say nothing more, and each is painted. */
 const MOST = 3000;
 /** How long a match is waited for, and how long after it is there its place is held while the text above it is still being laid out. */
@@ -185,11 +188,11 @@ function begin(root) {
 }
 
 export function element(e) {
+  if (!document.getElementById('page-style')) document.head.append(Object.assign(document.createElement('style'), { id: 'page-style', textContent: STYLE }));
   if (e.hatch === 'places') places(e);
   if (e.hatch === 'place') seat = e;
   if (e.hatch !== 'words') return;
   if (reader?.root !== e.element) {
-    if (!document.getElementById('found-style')) document.head.append(Object.assign(document.createElement('style'), { id: 'found-style', textContent: STYLE }));
     reader?.end();
     reader = begin(e.element);
   }

@@ -367,7 +367,7 @@ test('in the field, each running grain wears a moss ring and no other does', () 
   expect(rings('c a zz')).toEqual([300, 100]);
 });
 
-test('a running row\'s project, model, turns, tokens and cost are the list\'s columns: the same widths, under the same room, in the same order', () => {
+test('a running row\'s project, model, turns, tokens, cost and nearness are the list\'s columns: the same widths, under the same room, in the same order', () => {
   const read = (file: string) => readFileSync(join(import.meta.dir, '..', file), 'utf8');
   const columns = (src: string, from: RegExp, to: string) => {
     const at = src.search(from), lines = src.slice(at, src.indexOf(to, at)).split('\n');
@@ -380,11 +380,11 @@ test('a running row\'s project, model, turns, tokens and cost are the list\'s co
       return width === undefined ? [] : [[asked.at(-1)?.[1] ?? -1, width]];
     });
   };
-  const list = columns(read('parts.contract'), /if columns and room >= 0/, 'if columns and scored');
+  const list = columns(read('parts.contract'), /if columns and room >= 0/, 'text "started"');
   // The list's head counts its room one further, to say "turns" over a bare figure (`columnRoom`, app.contract).
-  expect(list).toEqual([[0, '7rem'], [1, '10.5rem'], [3, '3rem'], [2, '3.25rem'], [0, '4rem']]);
+  expect(list).toEqual([[0, '7rem'], [1, '10.5rem'], [3, '3rem'], [2, '3.25rem'], [0, '4rem'], [0, '3rem']]);
   expect(read('app.contract')).toContain('derive columnRoom = room == 2 ? 3 : room');
   const lane = columns(read('live.contract'), /text l\.workspace class=Meta flex/, 'text l.since');
   expect(lane.map(([, width]) => width)).toEqual(list.map(([, width]) => width));
-  expect(lane.map(([room]) => room)).toEqual([-1, 1, 2, 2, 0]);
+  expect(lane.map(([room]) => room)).toEqual([-1, 1, 2, 2, 0, -1]);
 });

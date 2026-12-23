@@ -57,6 +57,8 @@ component LaneRow
     l: LiveLine
     wide: bool
     room: number
+    // The list has a column more, of how near each is to what is written.
+    scored: bool
     still: bool
     href: string
     grip: action
@@ -98,6 +100,8 @@ component LaneRow
           text l.tokens class=Fact flex="0 0 3.25rem" text-align="right"
         if room >= 0
           text "–" class=Fact flex="0 0 4rem" text-align="right" title="Not known while it runs"
+        if scored
+          view flex="0 0 3rem"
         text l.since class=Fact font-size=11 flex="0 0 5.25rem" text-align="right" white-space="nowrap"
       else
         column flex="1 1 0px" min-width=0 gap=3
@@ -124,6 +128,7 @@ component LiveLane
     // The lines it has room for, and whether they were asked for: then the ones past them scroll inside it.
     lines: number
     room: number
+    scored: bool
     still: bool
     query: string
     hand: action
@@ -141,12 +146,12 @@ component LiveLane
         if more > 0 or lines > laneLines(wide)
           KeySwitch(label=(more > 0 ? `${more} more` : "fewer"), said=(more > 0 ? `Show ${more} more running conversations` : `Show ${laneLines(wide)} running conversations`), tip="", tid="lane-more", on=(more == 0), still=still, press=toggle)
       if lines > 0
-        scroll flex=1 min-height=0 margin="0 0 10px" overscroll-behavior="contain" opacity=(lost ? 0.5 : 1)
+        scroll flex=1 min-height=0 margin="0 0 10px" overscroll-behavior="contain" opacity=(lost ? 0.5 : 1) testId="running-rows"
           for l in (lines < laneMost() ? lane.lines.slice(0, lines) : lane.lines) key=l.id
             if l.state == ""
               view height=laneLine(wide) flex="none" box-sizing="border-box" border-top="1px solid var(--line.soft)" aria-hidden=true testId=`lane-${l.id}`
             else
-              LaneRow(l=l, wide=wide, room=room, still=still, href=(path("conv", l.id) + query), grip=grip, slip=slip, over=over(l.id))
+              LaneRow(l=l, wide=wide, room=room, scored=scored, still=still, href=(path("conv", l.id) + query), grip=grip, slip=slip, over=over(l.id))
 
 // ---- The bar's key, on every page: how many sessions wait for you and were not opened since. Its room is
 // kept while there is none, for two figures, so nothing beside it ever moves; `short` is for a bar with no

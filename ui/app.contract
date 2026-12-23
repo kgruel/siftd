@@ -318,8 +318,10 @@ component App
   derive addressed = match parseNumber(placeWord) { case some(n) => reading and n >= 1 ? floor(n) - 1 : -1, case none => -1 }
   derive byAddress = turnSet < 0 and addressed >= 0
   derive matchAsked = byAddress and matchSet == "" ? "-" : matchSet
+  // Opened with nowhere named, it is at the first turn somebody spoke in: those before it are one folded line.
+  derive openTurn = script.id == openId ? script.quiet : 0
   // An address can name a turn past the last: that is the last.
-  derive turnAt = turnSet >= 0 ? turnSet : byAddress ? (script.id == openId ? max(0, min(addressed, script.total - 1)) : addressed) : max(0, matchTurn)
+  derive turnAt = turnSet >= 0 ? turnSet : byAddress ? (script.id == openId ? max(0, min(addressed, script.total - 1)) : addressed) : matchTurn >= 0 ? matchTurn : openTurn
   derive callOpen = callSet != "" ? callSet : matchCall == callShut ? "" : matchCall
   // Laid at its foot before its turns have come, a running one is at the last of them.
   derive turnNow = min(turnAt, max(0, (script.id == openId ? script.total : cover.total) - 1))
@@ -983,7 +985,7 @@ component App
     givenFor = openId
     send giving = saved(openId)
   // The line an agent reads it with. At a turn past the first, that turn: `siftd show` counts them from 0.
-  derive refLine = turnNow > 0 ? `siftd show ${openId} --anchor at_turn --anchor-value ${turnNow}` : `siftd show ${openId}`
+  derive refLine = turnNow > 0 and not (turnSet < 0 and not byAddress and matchTurn < 0) ? `siftd show ${openId} --anchor at_turn --anchor-value ${turnNow}` : `siftd show ${openId}`
   derive nothingGiven = Given(line="", said="", label="")
   derive given = match giving { case some(g) => givenFor == openId ? g : nothingGiven, case none => nothingGiven }
   action setOrder(v: string)
@@ -1749,7 +1751,7 @@ component App
 
                   view position="absolute" top=geo.listY left=geo.pad right=geo.pad height=laneH testId="lane-room"
                     if laneStands
-                      LiveLane(lane=running, known=lane.known, lost=lane.lost, wide=true, lines=laneRows, room=room, still=still, query=query, hand=laneHand, grip=laneGrip, slip=laneSlip, over=laneHot, toggle=laneMore)
+                      LiveLane(lane=running, known=lane.known, lost=lane.lost, wide=true, lines=laneRows, room=room, scored=(scoredBy != "" and sieve.level == "rows"), still=still, query=query, hand=laneHand, grip=laneGrip, slip=laneSlip, over=laneHot, toggle=laneMore)
                   scroll id="list" position="absolute" top=(geo.listY + laneH) bottom=0 left=0 right=0 padding=`0 ${geo.pad}px 64px ${geo.pad + (trayW > 0 ? trayW + 18 : 0)}px` background-color="page" role="region" aria-label="Kept conversations" testId="list" scroll=scrolled scrollTop=panAt scroll-padding-top=(listHead() + 1)
                     view id="list-head" height=0 aria-hidden=true
                     if sieve.level != "rail" and (bare or sieve.rows > 0)
@@ -1839,7 +1841,7 @@ component App
                         pointermove=aim pointerdown=grab pointerup=drop
                   if not weighing and sieve.trayOf == "" and laneStands
                     view height=laneH flex="none" margin="0 16px" testId="lane-room"
-                      LiveLane(lane=running, known=lane.known, lost=lane.lost, wide=false, lines=laneRows, room=0, still=still, query=query, hand=laneHand, grip=laneGrip, slip=laneSlip, over=laneHot, toggle=laneMore)
+                      LiveLane(lane=running, known=lane.known, lost=lane.lost, wide=false, lines=laneRows, room=0, scored=false, still=still, query=query, hand=laneHand, grip=laneGrip, slip=laneSlip, over=laneHot, toggle=laneMore)
                   if weighing or sieve.trayOf != ""
                     scroll flex=1 min-height=0 padding="0 16px 48px" role="region" aria-label=(weighing ? "The assay" : "Kept conversations") testId="list"
                       if weighing

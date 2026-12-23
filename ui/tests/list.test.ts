@@ -167,6 +167,10 @@ group('the reader\'s side list, and the way back', () => {
 
 /** The page's module over a list laid as the browser would lay it: each row at its top, in a box scrolled to `scrollTop`. */
 group('the rows on the page', () => {
+  // The module styles the page once, on its first hatch: a page that has its styles.
+  const win = globalThis as { document?: unknown }, had = win.document;
+  beforeAll(() => { win.document = { getElementById: () => ({}) }; });
+  afterAll(() => { if (had === undefined) delete win.document; else win.document = had; });
   /** With `head`, the list's head: its height with its line, stuck to the top of the box or gone up with the rows. */
   const page = (scrollTop: number, head: 'sticky' | 'static' | '' = '') => {
     const names = { getBoundingClientRect: () => ({ bottom: 300 + LIST_HEAD + 1 - (head === 'static' ? box.scrollTop : 0) }) };
