@@ -22,6 +22,8 @@ from urllib.parse import unquote
 import anyio
 import httpx
 import pytest
+from hypothesis import given
+from hypothesis import strategies as st
 
 pytest.importorskip("litestar")
 pytest.importorskip("jwt")
@@ -65,6 +67,7 @@ from siftd.index.columns import encode_columns  # noqa: E402
 from siftd.paths import account_dirs  # noqa: E402
 from siftd.peek.board import LiveBoard  # noqa: E402
 from siftd.serve.app import create_app  # noqa: E402
+from siftd.serve.origin import refusal  # noqa: E402
 from siftd.serve.refresh import Refresher  # noqa: E402
 from siftd.surface.erase import CannotErase, erase_conversation  # noqa: E402
 from siftd.surface.live import LiveDesk  # noqa: E402
@@ -1179,6 +1182,53 @@ def test_logs_a_machine_has_more_of_are_asked_about_once(tmp_path: Path, monkeyp
         assert len(pull(bench, side).logs) == 32
         assert bench.held("laptop") == Store(*account_dirs(tmp_path / "hub" / "accounts", "ada"), "hub").held("laptop")
         assert sum(url.endswith("/lacking") for url in asked) <= 5
+
+
+_OURS = ["localhost", "LocalHost.", "siftd.localhost", "127.0.0.1", "192.168.1.5", "[::1]", "[fe80::1]", "siftd.lan"]
+_THEIRS = ["evil.example", "localhost.evil.example", "127.0.0.1.evil.example", "siftd.lan.evil.example", "lan", "1"]
+_THEIRS += ["", "[::1", "::1", "me@localhost", "evil.example/localhost", "localhost evil.example", "127.0.0.1:80:80"]
+
+
+@given(
+    at=st.sampled_from(_OURS + _THEIRS),
+    page=st.none() | st.sampled_from(_OURS + _THEIRS),
+    ports=st.tuples(st.sampled_from(["", ":80", ":8484"]), st.sampled_from(["", ":80", ":8484"])),
+    method=st.sampled_from(["GET", "HEAD", "POST", "PUT", "DELETE", "PATCH"]),
+    says_site=st.booleans(),
+)
+def test_a_page_of_another_site_neither_reads_nor_changes_anything(
+    at: str, page: str | None, ports: tuple[str, str], method: str, says_site: bool
+) -> None:
+    """``page`` is where a browser has a page open, and None a program; ``at`` is the name the request goes to, which
+    whoever owns the name may have pointed at this server. The headers are as browsers send them, newer and older. A
+    page is kept from reading another origin's answers by the browser itself, so there the request may come in."""
+    here, there = (f"{name}{port}" for name, port in zip((at, page), ports, strict=True))
+    own = page is not None and here.lower() == there.lower()
+    headers = {"host": here}
+    if page is not None:
+        headers |= {"origin": f"http://{there}"} if method not in ("GET", "HEAD") else {}
+        headers |= {"sec-fetch-site": "same-origin" if own else "cross-site"} if says_site else {}
+    comes_in = refusal(method, headers, {"SIFTD.lan"}) is None
+    assert comes_in is (at in _OURS and (page is None or own or method in ("GET", "HEAD")))
+    assert at in _THEIRS or refusal(method, headers, None) == refusal(method, headers, {"siftd.lan"})
+
+
+def test_a_page_of_another_site_changes_nothing_on_a_server_without_sign_in(tmp_path: Path) -> None:
+    """Whatever route changes something, also one of push and pull: an erasure needs only to arrive."""
+    app, pushes = _sync_server(tmp_path / "hub")
+    laptop = _machine(tmp_path / "laptop", "laptop", "asks", "adds")
+    before = laptop.held("laptop")
+    routes = {(how, route.path) for route in app.routes for how in getattr(route, "methods", ())}
+    changing = {(how, path) for how, path in routes if how not in ("GET", "HEAD", "OPTIONS")}
+    assert {("POST", "/api/v1/tag"), ("POST", "/api/v1/sync/devices/{name:str}")} < changing
+    with TestClient(app=app) as client:
+        push(laptop, _as(client, ""))
+        hub, told = Store(tmp_path / "hub" / "vault", tmp_path / "hub" / "tags", "hub"), pushes.count
+        for how, path in sorted(changing):
+            for said in ({"Origin": "http://localhost:8862"}, {"Origin": "null"}, {"Sec-Fetch-Site": "same-site"}):
+                sent = client.request(how, re.sub(r"\{.*?\}", "s_1", path), headers=said, content=b'{"agents":true}')
+                assert sent.status_code == 403 and "another site" in sent.json()["detail"], (how, path, said)
+        assert hub.held("laptop") == before and pushes.count == told
 
 
 def _chunks(store: Store) -> Iterator[tuple[str, bytes]]:

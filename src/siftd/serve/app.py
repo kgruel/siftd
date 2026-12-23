@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
@@ -11,9 +11,10 @@ from urllib.parse import urlparse
 from ftsvec import EmbedderUnavailable
 from litestar import Litestar
 from litestar.config.compression import CompressionConfig
-from litestar.datastructures import MutableScopeHeaders
+from litestar.datastructures import Headers, MutableScopeHeaders
 from litestar.di import Provide
 from litestar.enums import ScopeType
+from litestar.exceptions import PermissionDeniedException
 from litestar.middleware import ASGIMiddleware, DefineMiddleware
 from litestar.middleware.compression import CompressionMiddleware
 from litestar.response import Response
@@ -28,6 +29,7 @@ from siftd.paths import vault_dir as default_vault_dir
 from siftd.paths import vectors_dir as default_vectors_dir
 from siftd.serve.auth import create_auth_middleware, validate_auth_config
 from siftd.serve.erase_routes import erase_route, me_route
+from siftd.serve.origin import refusal
 from siftd.serve.refresh import Refresher
 from siftd.serve.routes import (
     KeptColumns,
@@ -136,6 +138,20 @@ class _SecurityHeadersMiddleware(ASGIMiddleware):
         await next_app(scope, receive, send_with_headers)
 
 
+class _OwnPagesOnly(ASGIMiddleware):
+    """In front of every route of a server without sign-in (:mod:`siftd.serve.origin`)."""
+
+    scopes = (ScopeType.HTTP,)
+
+    def __init__(self, names: Collection[str] | None) -> None:
+        self.names = names
+
+    async def handle(self, scope: Any, receive: Any, send: Any, next_app: Any) -> None:
+        if why := refusal(scope["method"], Headers.from_scope(scope), self.names):
+            raise PermissionDeniedException(why)
+        await next_app(scope, receive, send)
+
+
 class _CompressOnce(CompressionMiddleware):
     """Gzip what goes out plain. An answer that comes with a coding of its own (``KeptColumns``) passes as it is.
 
@@ -168,6 +184,7 @@ def create_app(
     config_path: Path | None = None,
     live: LiveDesk | None = None,
     refresher: Refresher | None = None,
+    names: Collection[str] | None = None,
 ) -> Litestar:
     """Create the Litestar ASGI application serving the Sieve JSON routes, push and pull, OIDC, and optional Sieve UI.
 
@@ -175,6 +192,8 @@ def create_app(
     ``live`` reads this machine's session logs; without one the live routes say there is nothing live. A tag is
     written to ``accounts_dir``, for a conversation that is an account's, or else to ``annotations_dir``.
     ``refresher`` brings the index up to date after a push; without one, that is somebody else's to do.
+    ``names`` are those a server without sign-in is reached by, besides loopback and addresses: whoever puts the
+    application on a socket gives them, and it answers to no other.
     """
     resolved_vault = vault_dir if vault_dir is not None else default_vault_dir()
     resolved_annotations = annotations_dir if annotations_dir is not None else default_annotations_dir()
@@ -190,6 +209,8 @@ def create_app(
     if auth_config:
         validate_auth_config(auth_config)
         middleware.append(create_auth_middleware(auth_config))
+    else:
+        middleware.append(_OwnPagesOnly(names))
 
     static_router = create_static_files_router(path="/static", directories=[Path(__file__).parent / "static"])
     route_handlers: list[Any] = [*_ROUTES, static_router, *(create_ui_handlers(ui_dir) if ui_dir is not None else ())]

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import socket
 import sys
 import tomllib
 from collections.abc import Mapping
@@ -318,6 +319,9 @@ def _run_serve(ns: argparse.Namespace, ctx: CallContext, *, stderr: TextIO) -> i
                 f"name, and says who did it only while the server still has it; now it would be the host name, "
                 f"{ctx.device!r}. Write name = {json.dumps(ctx.device)} under [device], or another, and keep it"
             )
+    hosts = cfg.get("hosts") or []
+    if not isinstance(hosts, list):
+        problems.append('hosts is the names this server is reached by: a list, as in hosts = ["siftd.lan"]')
     if problems:
         for problem in problems:
             _err(f"invalid serve configuration: {problem}", stderr=stderr)
@@ -338,6 +342,7 @@ def _run_serve(ns: argparse.Namespace, ctx: CallContext, *, stderr: TextIO) -> i
             config_path=ctx.config_path,
             live=LiveDesk() if live else None,
             refresher=Refresher(_index_update(ctx), at_start=True),
+            names=(host, socket.gethostname(), *map(str, hosts)),
         )
     except ValueError as exc:
         _err(f"invalid serve configuration: {exc}", stderr=stderr)

@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import sqlite3
 import subprocess
@@ -290,9 +291,13 @@ def test_gate1b_synthetic_v16_pre_v13_and_gemini_ro(tmp_path: Path) -> None:
 
 @pytest.mark.slow
 def test_gate1b_live_v16_db_differential_vs_legacy(tmp_path: Path) -> None:
-    """Gate 1b (live oracle): frozen slice of real ~/.local/share/siftd/siftd.db vs ~/code/siftd."""
-    if not (LEGACY_PY.is_file() and LOCAL_V16_DB.is_file()):
-        pytest.skip("host legacy DB or legacy oracle venv unavailable")
+    """Gate 1b (live oracle): frozen slice of real ~/.local/share/siftd/siftd.db vs ~/code/siftd.
+
+    It reads somebody's real archive and leaves a copy in pytest's folder, so it runs only when they say
+    so, with ``SIFTD_READ_MY_ARCHIVE=1``.
+    """
+    if not (os.environ.get("SIFTD_READ_MY_ARCHIVE") and LEGACY_PY.is_file() and LOCAL_V16_DB.is_file()):
+        pytest.skip("SIFTD_READ_MY_ARCHIVE=1 is not set, or host legacy DB or legacy oracle venv unavailable")
 
     frozen_db = tmp_path / "frozen_v16.db"
     oracle_script = """

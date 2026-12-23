@@ -7,6 +7,7 @@ import io
 import json
 import os
 import shutil
+import socket
 import sqlite3
 import sys
 import threading
@@ -1318,6 +1319,7 @@ def test_db_backup_of_a_server_says_whose_folder_it_could_not_read_and_fails(
 
 @pytest.mark.serve
 def test_cli_serve_subcommand(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
     # Serve fail-closed on public host without auth
     out, err = io.StringIO(), io.StringIO()
     rc = cli_main(
@@ -1370,6 +1372,22 @@ def test_cli_serve_subcommand(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -
     )
     assert rc == 0 and launched["host"] == "127.0.0.1" and launched["port"] == 8799
     assert serve_app_kwargs and serve_app_kwargs[0]["config_path"] == serve_cfg
+
+    # Without sign-in it answers to its own names only: another may be a site's, made to lead here
+    from litestar.testing import TestClient
+
+    def answers(name: str) -> int:
+        client = TestClient(app=launched["app"])
+        return client.get("/api/v1/health", headers={"host": f"{name}:8799"}).status_code
+
+    named = ("127.0.0.1", "localhost", socket.gethostname(), "siftd.lan", "evil.example")
+    assert [answers(name) for name in named] == [200, 200, 200, 403, 403]
+    plain = ["serve", "--no-auth", "--config", str(serve_cfg), "--index", str(tmp_path / "index.db")]
+    serve_cfg.write_text('[serve]\nhosts = ["siftd.lan"]\n', encoding="utf-8")
+    assert cli_main(plain, stdout=out, stderr=err) == 0
+    assert [answers(name) for name in named] == [200, 200, 200, 200, 403]
+    serve_cfg.write_text('[serve]\nhosts = "siftd.lan"\n', encoding="utf-8")
+    assert cli_main(plain, stdout=out, stderr=err) == 2 and 'hosts = ["siftd.lan"]' in err.getvalue()
 
     # A 0.17 config with a sign-in does not start until it says who reads
     launched.clear()

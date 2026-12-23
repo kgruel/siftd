@@ -49,6 +49,13 @@ It also needs a name that stays, `name = "homelab"` under `[device]`: what is ta
 
 The sessions running on the server's own machine are a pool of their own. A server with sign-in shows them only when `[serve]` says `live = true`, and then all of them, as they run, to whoever may read.
 
+A server without sign-in is for one person's machine. It answers to `localhost`, to addresses, and to the machine's own host name, and it lets no page of another site change anything, because a browser lets every site send requests there. Name what else it is reached by:
+
+```toml
+[serve]
+hosts = ["siftd.lan"]
+```
+
 ## Sending sessions to a server
 
 In the `config.toml` of each machine, say where a server is and what it gets. Without `push` nothing is sent.
