@@ -1247,6 +1247,27 @@ def test_db_backup_is_read_in_place_and_refuses_folders_that_are_not_its_own(
     rc, _out, err = _siftd("db", "backup", str(target), "--quiet", *data)
     assert rc == 0 and str(manifest) in err and len(restored()) == 2
 
+    # What is damaged does not get in, also not where nobody else's could be backed up; and it is named, not quoted
+    manifest = next(p for p in (tmp_path / "data" / "vault" / "devices").rglob("*.jsonl") if "s-backup" in p.name)
+    was = manifest.read_bytes()
+    manifest.write_bytes(was + b"secret words\n")
+    rc, out, err = _siftd("db", "backup", str(target), *data)
+    assert rc == 1 and "but not what this machine itself captured" in out
+    assert err.startswith("error: what this machine itself") and str(manifest) in err and "secret" not in err
+    assert len(restored()) == 2
+    manifest.write_bytes(was)
+
+    # Another store's backup is left alone, and a backup captures nothing by itself
+    other = store(tmp_path / "other")
+    assert _siftd("capture", "--path", str(log), "--force", "--quiet", *other) == (0, "", "")
+    log.write_text(log.read_text().replace("hello", "bye"))
+    for wrong in (("db", "backup", str(target), *other), ("capture", "--path", str(log), *store(target))):
+        held = {p: p.read_bytes() for p in target.rglob("*.*") if p.is_file()}
+        rc, out, err = _siftd(*wrong)
+        assert (rc, out) == (2, "") and str(target) in err
+        assert {p: p.read_bytes() for p in target.rglob("*.*") if p.is_file()} == held
+    assert _siftd("ingest", "--no-atlas", *store(target))[0] == 2
+
     (tmp_path / "mine").mkdir()
     (tmp_path / "mine" / "notes.txt").write_text("not a backup")
     for folder in (tmp_path / "mine", tmp_path / "data", tmp_path / "data" / "vault" / "chunks", log):

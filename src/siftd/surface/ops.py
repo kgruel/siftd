@@ -47,6 +47,7 @@ from siftd.index import tagmut as idx_tagmut
 from siftd.index import update as idx_update
 from siftd.index._rules import ASIDE_TAGS
 from siftd.index.fingerprints import UnreadableAccount, reading
+from siftd.surface.backup import BACKUP_DEVICE, MARKER, in_backup
 from siftd.surface.erase import CannotErase, erase_conversation
 from siftd.surface.render import render_markdown
 
@@ -96,6 +97,17 @@ def default_call_context(
 
 def _vault_device(raw: str) -> str:
     return _VAULT_DEVICE_BAD_RE.sub("-", raw.strip().lower()).strip("-") or "local"
+
+
+def _vault_to_capture_into(ctx: CallContext) -> Vault:
+    """This machine's vault. A backup takes in what its source captures, and nothing of its own: that would be another
+    history of the same logs, and the next backup would refuse to go on from it."""
+    if in_backup(ctx.vault_dir):
+        raise BadInput(
+            f"{ctx.vault_dir} is in a backup, and nothing is captured into one. `siftd rebuild`, or `siftd ingest "
+            f"--skip-capture`, indexes it as it is; in a folder restored from a backup, delete {MARKER} first"
+        )
+    return Vault(ctx.vault_dir, _vault_device(ctx.device))
 
 
 def _resolve_harnesses(name: str | None) -> tuple[Harness, ...]:
@@ -160,9 +172,10 @@ def _spread_erasures(ctx: CallContext, left_out: dict[str, str]) -> Iterator[Rem
     for account, vault_dir in vaults.items():
         if not (vault_dir / "vault.json").is_file():
             continue
+        device = BACKUP_DEVICE if in_backup(vault_dir) else _vault_device(ctx.device)
         try:
             with reading(account, vault_dir):
-                unsure = capture_vault.spread_erasures(Vault(vault_dir, _vault_device(ctx.device))).held_by
+                unsure = capture_vault.spread_erasures(Vault(vault_dir, device)).held_by
         except UnreadableAccount as exc:
             left_out[exc.account] = exc.why
             continue
@@ -299,7 +312,7 @@ def build_faces(default_context: CallContext | None = None) -> Faces:
     ) -> Answer[dict[str, Any]]:
         """Capture raw harness session logs into the durable vault."""
         ctx = _ctx(caller)
-        vault = Vault(ctx.vault_dir, _vault_device(ctx.device))
+        vault = _vault_to_capture_into(ctx)
         if path is not None:
             target = Path(path).expanduser()
             res = capture_vault.capture_source(
@@ -383,7 +396,7 @@ def build_faces(default_context: CallContext | None = None) -> Faces:
         """Capture new harness logs into the vault and rebuild the disposable index."""
         ctx, cap_summary = _ctx(caller), None
         if not skip_capture:
-            vault = Vault(ctx.vault_dir, _vault_device(ctx.device))
+            vault = _vault_to_capture_into(ctx)
             cap_summary = _cap_summary(
                 vault, capture_vault.capture_all(vault, harnesses=_resolve_harnesses(harness), force=force)
             )

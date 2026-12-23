@@ -169,7 +169,11 @@ DAMAGES = (
 
 def damage_account(accounts: Path, name: str, how: str) -> Callable[[], None]:
     """Damage what an account with a captured log keeps, one of ``DAMAGES``; returns what mends it and nothing else."""
-    vault, annotations = account_dirs(accounts, name)
+    return damage_store(*account_dirs(accounts, name), how)
+
+
+def damage_store(vault: Path, annotations: Path, how: str) -> Callable[[], None]:
+    """:func:`damage_account` of any store: a machine's own is damaged in the same ways."""
     device = next(iter(sorted((vault / "devices").iterdir())))
     manifest = min(p for p in device.glob("sources/*/*.jsonl"))
 
