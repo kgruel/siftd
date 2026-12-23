@@ -1,249 +1,344 @@
-// Formal protocol specification of multi-device rawcask + per-device
-// annotations/<device>.jsonl sync + cross-device erasure + disposable index rebuild.
+// Sync between a person's machines and a server that several people share: the captured sessions (rawcask), the
+// tag logs (annotations/<device>.jsonl) and what was erased, and what the server's index makes of them.
 //
-// Two spokes (laptop, bench) and a union node (homelab) hold one session and one
-// tag name. Each device appends annotation events ONLY to its own per-device log,
-// and any device may record an erasure for the session.
+// Two accounts hold a copy of ONE session each. Ann has two machines, Bob has one, and Bob's has the same device
+// name as Ann's first ("macbook"). A machine appends only to its own log and pushes that; the server appends to a
+// log under a name of its own, for a tag set or a copy erased there. A pull brings a machine everything the server
+// holds of its account.
 //
 // Models:
-//   - safe_per_device_sync:      per-device append-only annotation logs + union
-//                                erasure fold -> SAFE
-//   - bug_shared_annotation_file: spokes overwrite a single shared annotations.jsonl
-//                                -> FAILS no_lost_annotation_on_sync
-//   - bug_ignore_remote_erasure: homelab rebuild checks only its own erasure log
-//                                -> FAILS erased_session_never_indexed
+//   - safe_accounts:              one folder an account, a log a device, every erasure of the account honored -> SAFE
+//   - bug_one_folder_for_all:     all accounts in one folder -> FAILS only_its_account_erases_a_copy
+//   - bug_same_device_name:       the same, seen from the tags: one "macbook" replaces the other's log
+//                                 -> FAILS no_lost_tag
+//   - bug_tag_kept_with_tagger:   a tag set on the server is logged in the folder of whoever set it
+//                                 -> FAILS no_lost_tag
+//   - bug_shared_tag_file:        one tag file an account, which every push replaces -> FAILS no_lost_tag
+//   - bug_ignore_remote_erasure:  an index honors only what its own device erased -> FAILS erased_copy_never_shown
+//
+// The index is a function of the folders (`shown`, `tag_on`), so it has no state here: that a stale or crashed one
+// catches up is specs/index_inplace.spock and specs/index_swap.spock.
 
-type Device; // {laptop, bench, homelab}
-type Spoke;  // {laptop, bench}
+type Account; // {ann, bob}
+type Machine; // {ann_laptop, ann_bench, bob_laptop}
+type Name;    // the device name a log is kept under: {macbook, bench, server}
 
-const HOMELAB: Device;
-const SPOKE_DEV: Map<Spoke, Device>;
-const SPOKE_ACTOR: Map<Spoke, Int>;
+const SERVER: Name;
+const ANYONE: Account; // whose folder holds everything when there is only one
+const OWNER: Map<Machine, Account>;
+const NAME: Map<Machine, Name>;
 const MAX_EVENTS: Int;
 
-// Protocol toggles
-const PER_DEVICE_LOGS: Bool;        // true: each device has its own <device>.jsonl
-const FOLD_ALL_ERASURES: Bool;      // true: index rebuild honors erasures from EVERY device
+const ACCOUNT_FOLDERS: Bool;    // true: the server keeps one folder an account
+const PER_DEVICE_LOGS: Bool;    // true: a tag log a device; false: one tag file, replaced by every push
+const FOLD_ALL_ERASURES: Bool;  // true: an index honors the erasures of every device of the account
+const TAG_WITH_ITS_COPY: Bool;  // true: a tag set on the server is logged with the account that holds the copy
 
 // Tag states: 0 = never tagged, 1 = absent (untagged), 2 = present (tagged)
 type TagState = 0..=2;
 
-struct AnnRecord {
+struct Tag {
     ts: Int,
     state: TagState, // 1=absent, 2=present (add-wins on ts tie: 2 > 1)
-    by: Int,         // deterministic actor tie-break
+    by: Name,        // the log it was written to
+}
+
+// What one folder holds of the session: a machine's own, or an account's on the server.
+struct Folder {
+    tags: Map<Name, Set<Tag>>,
+    erased: Map<Name, Bool>,
 }
 
 struct State {
     clock: Int,
-    events_emitted: Int,
-
-    // Ground truth of every annotation event ever written across all devices
-    all_written: Set<AnnRecord>,
-
-    // Per-node view of each writer's per-device log (when PER_DEVICE_LOGS = true)
-    // dev_logs[node][writer] = set of AnnRecords from `writer` currently present on `node`
-    dev_logs: Map<Device, Map<Device, Set<AnnRecord>>>,
-
-    // Buggy single shared file per node (used when PER_DEVICE_LOGS = false)
-    shared_log: Map<Device, Set<AnnRecord>>,
-
-    // Vault erasure state: erased[node][writer] = whether `writer`'s erasure log on `node` erases the session
-    erased: Map<Device, Map<Device, Bool>>,
-
-    // Which spokes have synced their current state to homelab (invalidated on new spoke write)
-    synced: Map<Spoke, Bool>,
-
-    // Disposable index state on homelab
-    homelab_indexed_session: Bool,
-    homelab_indexed_tag: TagState,
-    homelab_index_fresh: Bool,
+    events: Int,
+    written: Map<Account, Set<Tag>>,  // every tag event ever written about an account's copy
+    wiped: Map<Account, Bool>,        // whether anybody who may erased that copy
+    machine: Map<Machine, Folder>,
+    server: Map<Account, Folder>,
+    pushed: Map<Machine, Bool>,       // nothing written here since the last push
+    pulled: Map<Machine, Bool>,       // nothing new on the server for this account since the last pull
 }
 
-fn beats(a: AnnRecord, b: AnnRecord) -> Bool {
-    a.ts > b.ts
-        || (a.ts == b.ts && a.state > b.state)
-        || (a.ts == b.ts && a.state == b.state && a.by > b.by)
+fn beats(a: Tag, b: Tag) -> Bool {
+    a.ts > b.ts || (a.ts == b.ts && a.state > b.state)
 }
 
-// LWW-element-set fold of a set of AnnRecords (0 if empty, else winning record's state).
-fn fold_tag(recs: Set<AnnRecord>) -> TagState {
+// LWW-element-set fold: the state of a record nothing beats (records alike in time and state say the same).
+fn fold_tag(recs: Set<Tag>) -> TagState {
     if recs == {} {
         0
-    } else if any r in recs { r.state == 2 && all o in recs { o == r || beats(r, o) } } {
+    } else if any r in recs { r.state == 2 && all o in recs { !beats(o, r) } } {
         2
     } else {
         1
     }
 }
 
-fn node_annotations(
-    dev_logs: Map<Device, Set<AnnRecord>>,
-    shared: Set<AnnRecord>,
-) -> Set<AnnRecord> {
-    if PER_DEVICE_LOGS {
-        { r for w: Device, r in dev_logs[w] }
-    } else {
-        shared
-    }
+fn empty_folder() -> Folder {
+    let none: Set<Tag> = {};
+    Folder { tags: { n -> none for n: Name }, erased: { n -> false for n: Name } }
 }
 
-fn is_erased_on(er: Map<Device, Bool>, node: Device) -> Bool {
-    if FOLD_ALL_ERASURES {
-        any w: Device { er[w] }
-    } else {
-        er[node]
-    }
+fn folder_of(a: Account) -> Account {
+    if ACCOUNT_FOLDERS { a } else { ANYONE }
+}
+
+// Where a device's tags go in a folder.
+fn log_of(n: Name) -> Name {
+    if PER_DEVICE_LOGS { n } else { SERVER }
+}
+
+// What an index makes of a folder, for the copy in it.
+fn shown(f: Folder, reader: Name) -> Bool {
+    if FOLD_ALL_ERASURES { all n: Name { !f.erased[n] } } else { !f.erased[reader] }
+}
+
+fn tag_on(f: Folder) -> TagState {
+    fold_tag({ r for n: Name, r in f.tags[n] })
 }
 
 impl State {
     action init() -> State {
-        let empty_recs: Set<AnnRecord> = {};
-        let empty_logs: Map<Device, Set<AnnRecord>> = { w -> empty_recs for w: Device };
-        let no_er: Map<Device, Bool> = { w -> false for w: Device };
+        let none: Set<Tag> = {};
         State {
             clock: 1,
-            events_emitted: 0,
-            all_written: empty_recs,
-            dev_logs: { d -> empty_logs for d: Device },
-            shared_log: { d -> empty_recs for d: Device },
-            erased: { d -> no_er for d: Device },
-            synced: { s -> true for s: Spoke },
-            homelab_indexed_session: true,
-            homelab_indexed_tag: 0,
-            homelab_index_fresh: true,
+            events: 0,
+            written: { a -> none for a: Account },
+            wiped: { a -> false for a: Account },
+            machine: { m -> empty_folder() for m: Machine },
+            server: { a -> empty_folder() for a: Account },
+            pushed: { m -> true for m: Machine },
+            pulled: { m -> true for m: Machine },
         }
     }
 
-    // A spoke appends a tag present/absent event to its local log (clock may advance or tie).
-    action spoke_annotate(self, s: Spoke, st: TagState, advance_clock: Bool) -> State {
+    fn stale(self, a: Account) -> Map<Machine, Bool> {
+        { m -> self.pulled[m] && OWNER[m] != a for m: Machine }
+    }
+
+    // A machine tags or untags its account's copy.
+    action tag(self, m: Machine, st: TagState, later: Bool) -> State {
         require st == 1 || st == 2;
-        require self.events_emitted < MAX_EVENTS;
-        let d: Device = SPOKE_DEV[s];
-        let ts = if advance_clock { self.clock + 1 } else { self.clock };
-        let actor = SPOKE_ACTOR[s];
-        let rec = AnnRecord { ts, state: st, by: actor };
-        require !(rec in self.all_written);
-        let d_logs = self.dev_logs[d].update(d, self.dev_logs[d][d] | {rec});
-        let d_shared = self.shared_log[d] | {rec};
+        require self.events < MAX_EVENTS;
+        let ts = if later { self.clock + 1 } else { self.clock };
+        let to = log_of(NAME[m]);
+        let rec = Tag { ts, state: st, by: NAME[m] };
+        let f = self.machine[m];
         Self {
             ..self,
             clock: ts,
-            events_emitted: self.events_emitted + 1,
-            all_written: self.all_written | {rec},
-            dev_logs: self.dev_logs.update(d, d_logs),
-            shared_log: self.shared_log.update(d, d_shared),
-            synced: self.synced.update(s, false),
-            homelab_index_fresh: false,
+            events: self.events + 1,
+            written: self.written.update(OWNER[m], self.written[OWNER[m]] | {rec}),
+            machine: self.machine.update(m, Folder { ..f, tags: f.tags.update(to, f.tags[to] | {rec}) }),
+            pushed: self.pushed.update(m, false),
         }
     }
 
-    // Any spoke erases the session in its local vault erasure log.
-    action spoke_erase(self, s: Spoke) -> State {
-        let d: Device = SPOKE_DEV[s];
-        require !self.erased[d][d];
+    // On the server, somebody (`who`) tags the copy that `whose` holds: anyone who may tag, tags anything.
+    action tag_on_server(self, who: Account, whose: Account, st: TagState) -> State {
+        require st == 1 || st == 2;
+        require self.events < MAX_EVENTS;
+        let ts = self.clock + 1;
+        let rec = Tag { ts, state: st, by: SERVER };
+        let into = folder_of(if TAG_WITH_ITS_COPY { whose } else { who });
+        let f = self.server[into];
         Self {
             ..self,
-            erased: self.erased.update(d, self.erased[d].update(d, true)),
-            synced: self.synced.update(s, false),
-            homelab_index_fresh: false,
+            clock: ts,
+            events: self.events + 1,
+            written: self.written.update(whose, self.written[whose] | {rec}),
+            server: self.server.update(into, Folder { ..f, tags: f.tags.update(SERVER, f.tags[SERVER] | {rec}) }),
+            pulled: self.stale(whose),
         }
     }
 
-    // Spoke syncs its device directory + annotation log to homelab (under flock -s vault.json).
-    action sync_to_homelab(self, s: Spoke) -> State {
-        require !self.synced[s];
-        let d: Device = SPOKE_DEV[s];
-        let h_logs = self.dev_logs[HOMELAB].update(d, self.dev_logs[d][d]);
-        // Bug mode: syncing a single shared annotations.jsonl overwrites homelab's file with spoke's file!
-        let h_shared = self.shared_log[d];
-        let h_er = self.erased[HOMELAB].update(d, self.erased[HOMELAB][d] || self.erased[d][d]);
+    // A machine erases its account's copy.
+    action erase(self, m: Machine) -> State {
+        let f = self.machine[m];
+        require !f.erased[NAME[m]];
         Self {
             ..self,
-            dev_logs: self.dev_logs.update(HOMELAB, h_logs),
-            shared_log: self.shared_log.update(HOMELAB, h_shared),
-            erased: self.erased.update(HOMELAB, h_er),
-            synced: self.synced.update(s, true),
-            homelab_index_fresh: false,
+            wiped: self.wiped.update(OWNER[m], true),
+            machine: self.machine.update(m, Folder { ..f, erased: f.erased.update(NAME[m], true) }),
+            pushed: self.pushed.update(m, false),
         }
     }
 
-    // Homelab rebuilds its disposable SQLite index from vault + annotations/*.jsonl.
-    action homelab_rebuild_index(self) -> State {
-        require !self.homelab_index_fresh;
-        let erased_now = is_erased_on(self.erased[HOMELAB], HOMELAB);
-        let recs = node_annotations(self.dev_logs[HOMELAB], self.shared_log[HOMELAB]);
-        let folded = if erased_now { 0 } else { fold_tag(recs) };
+    // On the server, the copy `whose` holds is erased, by them or by an admin.
+    action erase_on_server(self, whose: Account) -> State {
+        let into = folder_of(whose);
+        let f = self.server[into];
+        require !f.erased[SERVER];
         Self {
             ..self,
-            homelab_indexed_session: !erased_now,
-            homelab_indexed_tag: folded,
-            homelab_index_fresh: true,
+            wiped: self.wiped.update(whose, true),
+            server: self.server.update(into, Folder { ..f, erased: f.erased.update(SERVER, true) }),
+            pulled: self.stale(whose),
+        }
+    }
+
+    // A machine's own logs go up, into its account's folder: they replace what was there under their name.
+    action push(self, m: Machine) -> State {
+        require !self.pushed[m];
+        let n = NAME[m];
+        let into = folder_of(OWNER[m]);
+        let mine = self.machine[m];
+        let f = self.server[into];
+        let next = Folder {
+            tags: f.tags.update(log_of(n), mine.tags[log_of(n)]),
+            erased: f.erased.update(n, mine.erased[n]),
+        };
+        Self {
+            ..self,
+            server: self.server.update(into, next),
+            pushed: self.pushed.update(m, true),
+            pulled: { o -> o == m || (self.pulled[o] && OWNER[o] != OWNER[m]) for o: Machine }
+                .update(m, self.pulled[m]),
+        }
+    }
+
+    // Everything the server holds of the account comes down, but for the machine's own logs, which only it writes.
+    action pull(self, m: Machine) -> State {
+        require !self.pulled[m];
+        let mine = self.machine[m];
+        let f = self.server[folder_of(OWNER[m])];
+        let next = Folder {
+            tags: { n -> if n == log_of(NAME[m]) { mine.tags[n] } else { f.tags[n] } for n: Name },
+            erased: { n -> if n == NAME[m] { mine.erased[n] } else { f.erased[n] } for n: Name },
+        };
+        Self {
+            ..self,
+            machine: self.machine.update(m, next),
+            pulled: self.pulled.update(m, true),
         }
     }
 
     action next(self) -> State {
         any {
-            any s: Spoke {
+            any m: Machine {
                 any {
-                    self.spoke_annotate(s, 1, true),
-                    self.spoke_annotate(s, 2, true),
-                    self.spoke_annotate(s, 1, false),
-                    self.spoke_annotate(s, 2, false),
-                    self.spoke_erase(s),
-                    self.sync_to_homelab(s),
+                    self.tag(m, 1, true),
+                    self.tag(m, 2, true),
+                    self.tag(m, 1, false),
+                    self.tag(m, 2, false),
+                    self.erase(m),
+                    self.push(m),
+                    self.pull(m),
                 }
             },
-            self.homelab_rebuild_index(),
+            any whose: Account {
+                any {
+                    any who: Account { self.tag_on_server(who, whose, 1) },
+                    any who: Account { self.tag_on_server(who, whose, 2) },
+                    self.erase_on_server(whose),
+                }
+            },
         }
     }
 
     // --- Safety Invariants ---
 
-    // 1. Once all spokes have synced and homelab rebuilt its index, if any spoke erased
-    //    the session, it must not appear in homelab's index.
-    fn erased_session_never_indexed(self) -> Bool {
-        let all_synced = all s: Spoke { self.synced[s] };
-        let any_erased = any s: Spoke { self.erased[SPOKE_DEV[s]][SPOKE_DEV[s]] };
-        (all_synced && self.homelab_index_fresh && any_erased)
-            ==> !self.homelab_indexed_session
+    fn all_pushed(self, a: Account) -> Bool {
+        all m: Machine { OWNER[m] == a ==> self.pushed[m] }
     }
 
-    // 2. Once all spokes have synced and homelab rebuilt its index (for a live session),
-    //    homelab's effective tag state equals the exact order-independent LWW fold of
-    //    ALL annotation events written across every device (zero lost tags).
-    fn no_lost_annotation_on_sync(self) -> Bool {
-        let all_synced = all s: Spoke { self.synced[s] };
-        let any_erased = any s: Spoke { self.erased[SPOKE_DEV[s]][SPOKE_DEV[s]] };
-        (all_synced && self.homelab_index_fresh && !any_erased)
-            ==> self.homelab_indexed_tag == fold_tag(self.all_written)
+    // 1. Once an account's machines have pushed, a copy that any of them erased, or that was erased on the server, is
+    //    not in the server's index.
+    fn erased_copy_never_shown(self) -> Bool {
+        all a: Account {
+            (self.all_pushed(a) && self.wiped[a]) ==> !shown(self.server[folder_of(a)], SERVER)
+        }
+    }
+
+    // 2. A copy is hidden by its own account's erasures and the server's, never by somebody else's: at any time.
+    fn only_its_account_erases_a_copy(self) -> Bool {
+        all a: Account { !self.wiped[a] ==> shown(self.server[folder_of(a)], SERVER) }
+    }
+
+    // 3. Once an account's machines have pushed, the tag on its copy is the fold of everything ever written about that
+    //    copy, wherever it was written, and of nothing that was written about somebody else's.
+    fn no_lost_tag(self) -> Bool {
+        all a: Account {
+            self.all_pushed(a) ==> tag_on(self.server[folder_of(a)]) == fold_tag(self.written[a])
+        }
+    }
+
+    // 4. A machine that has pushed and pulled says of its account's copy what the server says: an erasure on the server
+    //    has reached it.
+    fn machine_agrees_after_exchange(self) -> Bool {
+        all m: Machine {
+            (self.pushed[m] && self.pulled[m]) ==> {
+                let there = self.server[folder_of(OWNER[m])];
+                shown(self.machine[m], NAME[m]) == shown(there, SERVER) && tag_on(self.machine[m]) == tag_on(there)
+            }
+        }
+    }
+
+    // 5. Nothing of another account ever comes down to a machine.
+    fn nothing_of_others_comes_down(self) -> Bool {
+        all m: Machine {
+            all n: Name { all r in self.machine[m].tags[n] { r in self.written[OWNER[m]] } }
+        }
     }
 }
 
-model safe_per_device_sync {
-    type Device = {d_laptop, d_bench, d_homelab};
-    type Spoke = {laptop, bench};
-    const HOMELAB = d_homelab;
-    const SPOKE_DEV = { laptop -> d_laptop, bench -> d_bench };
-    const SPOKE_ACTOR = { laptop -> 1, bench -> 2 };
+model safe_accounts {
+    type Account = {ann, bob};
+    type Machine = {ann_laptop, ann_bench, bob_laptop};
+    type Name = {macbook, bench, server};
+    const SERVER = server;
+    const ANYONE = ann;
+    const OWNER = { ann_laptop -> ann, ann_bench -> ann, bob_laptop -> bob };
+    const NAME = { ann_laptop -> macbook, ann_bench -> bench, bob_laptop -> macbook };
     const MAX_EVENTS = 2;
+    const ACCOUNT_FOLDERS = true;
     const PER_DEVICE_LOGS = true;
     const FOLD_ALL_ERASURES = true;
+    const TAG_WITH_ITS_COPY = true;
     init = State::init;
     next = State::next;
-    invariants = [State::erased_session_never_indexed, State::no_lost_annotation_on_sync];
+    invariants = [
+        State::erased_copy_never_shown,
+        State::only_its_account_erases_a_copy,
+        State::no_lost_tag,
+        State::machine_agrees_after_exchange,
+        State::nothing_of_others_comes_down,
+    ];
     deadlock = false;
     expect = ok;
 }
 
-model bug_shared_annotation_file {
-    ..safe_per_device_sync;
+model bug_one_folder_for_all {
+    ..safe_accounts;
+    const ACCOUNT_FOLDERS = false;
+    invariants = [State::only_its_account_erases_a_copy];
+    expect = invariant(State::only_its_account_erases_a_copy);
+}
+
+model bug_same_device_name {
+    ..safe_accounts;
+    const ACCOUNT_FOLDERS = false;
+    invariants = [State::no_lost_tag];
+    expect = invariant(State::no_lost_tag);
+}
+
+model bug_tag_kept_with_tagger {
+    ..safe_accounts;
+    const TAG_WITH_ITS_COPY = false;
+    expect = invariant(State::no_lost_tag);
+}
+
+model bug_shared_tag_file {
+    ..safe_accounts;
     const PER_DEVICE_LOGS = false;
-    expect = invariant(State::no_lost_annotation_on_sync);
+    invariants = [State::no_lost_tag];
+    expect = invariant(State::no_lost_tag);
 }
 
 model bug_ignore_remote_erasure {
-    ..safe_per_device_sync;
+    ..safe_accounts;
     const FOLD_ALL_ERASURES = false;
-    expect = invariant(State::erased_session_never_indexed);
+    invariants = [State::erased_copy_never_shown];
+    expect = invariant(State::erased_copy_never_shown);
 }
