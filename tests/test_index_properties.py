@@ -49,6 +49,7 @@ from siftd.index.query import (
     get_conversation_detail,
     get_conversation_files,
     get_event_detail,
+    get_index_state,
     get_related,
     get_stats,
     get_stats_economy,
@@ -86,6 +87,7 @@ FILE_NAMES = (
 )
 WORDS = ("sqlite", "atlas", "vectors", "pricing", "lineage")
 # shell:test, shell:vcs, shell:file, and the derived siftd:derivative tag
+ODD = ("odd-state", "odd-turn")  # types of records that no release of harnesslog knows
 COMMANDS = ("pytest -q", "git status", "ls -la", "siftd search sqlite")
 MODELS = {
     "claude_code": ("claude-sonnet-4-5-20250929", "claude-opus-4-1-20250805"),
@@ -132,6 +134,7 @@ class Session:
     cache_write: int = 0  # vault claude_code only: cache_creation_input_tokens per turn
     counted: bool = True  # False: the log gives no token counts for turn 0's reply
     remote: str | None = None  # vault only: the git remote of its folder, on the machine that captured it
+    odd: tuple[str, ...] = ()  # vault only: the types of the records at its end that harnesslog does not know
     forked: int | None = None  # vault codex_cli only: it says it is a fork of the codex_cli session with this ordinal
 
     @property
@@ -389,7 +392,8 @@ def _capture(root: Path, job: Capture, vault_dir: Path | None = None) -> str:
     s = job.session
     path = root / job.origin / job.device / s.log_path
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_bytes(_codex_log(s, job.turns) if s.harness == "codex_cli" else _claude_log(s, job.turns))
+    log = _codex_log(s, job.turns) if s.harness == "codex_cli" else _claude_log(s, job.turns)
+    path.write_bytes(log + _jsonl({"type": kind, "payload": {}} for kind in s.odd))
     vault, facts = Vault(vault_dir or root / "vault", job.device), HostFacts(git_remote=s.remote)
     return capture_source(vault, HARNESSES[s.harness], path, host_facts=facts, force=True).source
 
@@ -775,6 +779,7 @@ def _session(draw: st.DrawFn, n: int, home: str, harness: str, parents: list[int
         cache_read=draw(st.sampled_from((0, 40))) if in_vault else 0,
         cache_write=draw(st.sampled_from((0, 20))) if in_vault else 0,
         counted=draw(st.booleans()),
+        odd=tuple(draw(st.lists(st.sampled_from(ODD), max_size=2))) if in_vault else (),
     )
 
 
@@ -1016,6 +1021,7 @@ _SIFTD_TABLES = (
     "events",
     "event_content",
     "session_tags",
+    "source_ledger",
 )
 # Small and large cache counts whose per-session costs (3.75/1M write, 0.3/1M read) span magnitudes and land on
 # half-microdollar boundaries when summed across five sessions.
@@ -1082,7 +1088,7 @@ _OF_DOC = (
 #: Every row that is an account's, by table: its own, those of its sessions, and what is searched of them.
 _ROWS_OF = {
     **{table: f"SELECT * FROM {table} WHERE {_OF_SESSION}" for table in _SIFTD_TABLES},
-    **{table: f"SELECT * FROM {table} WHERE owner IS ?" for table in ("workspaces", "sessions")},
+    **{table: f"SELECT * FROM {table} WHERE owner IS ?" for table in ("workspaces", "sessions", "source_ledger")},
     "event_content": f"SELECT * FROM event_content WHERE event_id IN (SELECT id FROM events WHERE {_OF_SESSION})",
     "searchidx_units": f"SELECT d.doc, x.anchor, x.text {_OF_DOC.format('units')}",
     "searchidx_chunks": f"SELECT d.doc, x.ord, x.kind, x.sha, x.anchors, x.text {_OF_DOC.format('chunks')}",
@@ -1095,6 +1101,16 @@ def rows_of(index: Path, account: str | None) -> dict[str, list[tuple[Any, ...]]
         found = {table: sorted(conn.execute(sql, (account,)), key=repr) for table, sql in _ROWS_OF.items()}
         key = "inc_state" if account is None else f"inc_state:{account}"
         return {**found, "inc_state": conn.execute("SELECT value FROM index_meta WHERE key = ?", (key,)).fetchall()}
+
+
+def sum_told(ledger: Iterable[dict[str, Any]]) -> dict[tuple[str, str], tuple[Any, ...]]:
+    """What several ledgers say together of each kind of record: how many, in how many logs, since when and where."""
+    out: dict[tuple[str, str], tuple[Any, ...]] = {}
+    for e in ledger:
+        records, logs, *first = out.get((e["harness"], e["reason"]), (0, 0))
+        at = min([(e["since"], e.get("owner") or "", e["example"]), *first])
+        out[e["harness"], e["reason"]] = (records + e["records"], logs + e["logs"], at)
+    return out
 
 
 def count_rows(index: Path) -> dict[str, int]:
@@ -1340,6 +1356,9 @@ def test_accounts_are_a_disjoint_union(pool: Pool, damaged: dict[str, str], own_
             for table, rows in rows_of(index, name).items():
                 assert parts[name][table] == rows, (name, table)
         assert count_rows(whole) == {t: sum(len(part[t]) for part in parts.values()) for t in parts[None]}
+
+        told = {name: get_index_state(index).ledger for name, index in {**alone, "whole": whole}.items()}
+        assert sum_told(told.pop("whole")) == sum_told(entry for ledger in told.values() for entry in ledger)
 
         everything = listing(whole)
         assert {row["id"]: row.get("owner") for row in everything} == pool.whose()

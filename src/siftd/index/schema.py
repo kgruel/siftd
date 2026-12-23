@@ -9,6 +9,7 @@ Schema combines:
   lineage, aliases (legacy ULIDs), workspaces, transcript events, pure folds
   (economy, tools, files, turn_metrics, shell:* tags), and folded user
   annotations.
+- What harnesslog could not take in of each log (``source_ledger``).
 - ``ftsvec`` search tables (``searchidx_*`` via :meth:`ftsvec.Index.ensure_schema`).
 - ``platmap`` cache (``atlas_cache`` storing ``sheet/v1`` and
   ``neighbours/v1`` bytes plus index-generation provenance).
@@ -52,7 +53,7 @@ from ftsvec import Index as SearchIndex
 
 from siftd.paths import index_lock_path
 
-INDEX_SCHEMA_VERSION = 3
+INDEX_SCHEMA_VERSION = 4
 
 _DDL = """
 CREATE TABLE IF NOT EXISTS index_meta (
@@ -286,6 +287,23 @@ CREATE TABLE IF NOT EXISTS event_content (
     content     TEXT NOT NULL,                    -- JSON-encoded block payload
     PRIMARY KEY (event_id, block_index)
 );
+
+-- What harnesslog could not take in of a log, by reason: records of a kind it does not know, and records it knows and
+-- found no place for. The rows of a log are of that log alone, each copy by itself, also when no conversation came of
+-- it. A reason is a name and never what a record says (index/ledger.py).
+CREATE TABLE IF NOT EXISTS source_ledger (
+    owner       TEXT,                             -- the account whose log it is, NULL without one
+    device      TEXT NOT NULL,                    -- the log in the vault: cap:<device>/<source>@<generation>
+    source      TEXT NOT NULL,
+    generation  INTEGER NOT NULL,
+    harness     TEXT NOT NULL,
+    disposition TEXT NOT NULL CHECK (disposition IN ('unknown', 'orphan')),
+    reason      TEXT NOT NULL,
+    records     INTEGER NOT NULL,
+    first_at    TEXT,                             -- UTC Z, or NULL in a log that never says when
+    line        INTEGER                           -- of the first of them, or NULL when no line is to be named
+);
+CREATE INDEX IF NOT EXISTS idx_source_ledger_source ON source_ledger(owner, device, source);
 
 -- Cached platmap artifacts (sheet/v1 + neighbours/v1) paired with this index.
 CREATE TABLE IF NOT EXISTS atlas_cache (

@@ -14,6 +14,7 @@ import logging
 import re
 import struct
 import zlib
+from collections.abc import Callable
 from datetime import date
 from pathlib import Path
 from typing import Any
@@ -76,10 +77,15 @@ def auth_config_route(auth_config: dict[str, Any] | None) -> dict[str, Any]:
 
 
 @get("/api/v1/health", opt={"no_auth": True}, sync_to_thread=True)
-def health_route(index_path: Path, auth_config: dict[str, Any] | None) -> dict[str, Any]:
-    """Health probe (no auth; omits archive counts when auth is enabled)."""
+def health_route(
+    index_path: Path, auth_config: dict[str, Any] | None, update_failed: Callable[[], bool]
+) -> dict[str, Any]:
+    """Health probe (no auth; omits archive counts when auth is enabled). ``update_failed`` is there, and true, while
+    the index could not be brought up to date: it still answers, from what it had. Why is in the server's own log."""
     include_counts = not bool(auth_config)
     body = dict(idx_query.get_health(index_path, include_counts=include_counts))
+    if update_failed():
+        body["update_failed"] = True
     if not include_counts:
         body.pop("conversations", None)
         body.pop("db_size_bytes", None)

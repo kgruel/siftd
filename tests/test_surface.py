@@ -34,7 +34,7 @@ from harnesslog.decoders import HARNESSES, claude_code
 from hypothesis import assume, given
 from hypothesis import strategies as st
 from rawcask import Address, Erased, Pass, Reader, Vault, VaultError
-from verify.helpers import SAID, ConceptStubEmbedder, damage_account, seed_topic_vault
+from verify.helpers import SAID, ConceptStubEmbedder, build_rich_v16_db, damage_account, seed_topic_vault
 
 from siftd.capture import vault as capture_vault
 from siftd.cli import main as cli_main
@@ -54,6 +54,7 @@ from siftd.index import schema as idx_schema
 from siftd.index import tagmut as idx_tagmut
 from siftd.index import update as idx_update
 from siftd.index.embedder import EmbedderSettings
+from siftd.index.ledger import UNNAMED
 from siftd.index.lineage import SpawnCall, agents_named
 from siftd.paths import account_dirs, credential_file
 from siftd.peek import FollowTurn, LiveSession
@@ -140,6 +141,7 @@ def test_build_faces_catalog_and_schemas() -> None:
         "erase",
         "ingest",
         "rebuild",
+        "doctor",
         "search",
         "query",
         "show",
@@ -281,6 +283,7 @@ def test_ops_capture_erase_rebuild_ingest_tag_config(tmp_path: Path, monkeypatch
         vectors_taken_over=7,
         vectors_embedded=2,
         old_vectors_note="only 7 vectors were taken from /old/embeddings.db: it could not be read (disk I/O error)",
+        not_recognized=1204,
     )
     monkeypatch.setattr(idx_rebuild, "rebuild_index", fake_rebuild)
     monkeypatch.setattr(idx_update, "update_index", fake_rebuild)
@@ -327,8 +330,12 @@ def test_ops_capture_erase_rebuild_ingest_tag_config(tmp_path: Path, monkeypatch
     reb_out = to_json(faceplate_call(cat, ops["rebuild"], {"atlas": False}, source="json", caller=caller))
     assert reb_out["sessions_indexed"] == 5 and isinstance(reb_out["index_path"], str)
     assert (reb_out["vectors_taken_over"], reb_out["vectors_embedded"]) == (7, 2)
-    assert [(r["kind"], "only 7 vectors" in r["note"]) for r in reb_out["remainder"]] == [("old-vectors", True)]
+    vectors, unknown = reb_out["remainder"]
+    assert vectors["kind"] == "old-vectors" and "only 7 vectors" in vectors["note"]
+    assert (unknown["kind"], unknown["count"], reb_out["not_recognized"]) == ("not-recognized", 1204, 1204)
+    assert "1,204 records" in unknown["note"] and "`siftd doctor`" in unknown["note"]
     ing_out = to_json(faceplate_call(cat, ops["ingest"], {"skip_capture": True}, source="json", caller=caller))
+    assert ing_out["remainder"] == reb_out["remainder"]
     assert ing_out["capture"] is None and ing_out["index"]["from_vault"] == 4
     left_out = {"not_indexed": 3, "not_indexed_commands": 2, "not_indexed_empty": 1}
     assert reb_out.items() >= left_out.items() and ing_out["index"].items() >= left_out.items()
@@ -424,14 +431,198 @@ def test_an_account_that_cannot_be_read_is_named_and_stops_nobody_else(tmp_path:
         owners, (told,) = run(op)
         assert (owners, told["kind"]) == ({"ada"}, "account-unreadable")
         assert "bob" in told["note"] and SAID not in told["note"] and "\n" not in told["note"]
+        # What only reading the logs shows, the doctor cannot say; that nothing of bob is there, it can.
+        (found,) = _doctor(ctx)["findings"]
+        assert found["kind"] == ("account-not-indexed" if how == "facts" else told["kind"])
+        assert "nothing of bob is in the index" in found["note"] and SAID not in found["note"]
     mend()
     assert run("ingest") == ({"ada", "bob"}, [])
+    assert _doctor(ctx)["ok"]
+    damage_account(ctx.accounts_dir, "ada", "vault.json")
+    (found,) = _doctor(ctx)["findings"]
+    assert "the next `siftd ingest` takes everything of ada out" in found["note"] and SAID not in found["note"]
+    shutil.rmtree(account_dirs(ctx.accounts_dir, "ada")[0].parent)
 
     # This machine's own store has nobody beside it to spare.
     own = seed_topic_vault(ctx.vault_dir, tmp_path / "logs", device="hub")
     (own.root / "vault.json").write_text(SAID)
     with pytest.raises(Unavailable):
         run("ingest")
+    (found,) = _doctor(ctx)["findings"]
+    assert found["kind"] == "store-unreadable" and SAID not in found["note"]
+
+
+def _doctor(ctx: CallContext) -> dict[str, Any]:
+    catalog, op = _op("doctor", ctx)
+    return to_json(faceplate_call(catalog, op, {}, source="json", caller=Caller("python", context=ctx)))
+
+
+def _everything_under(root: Path) -> dict[Path, tuple[int, int, bytes]]:
+    """Each file and folder with when it last changed: a file that came and went leaves its mark on the folder."""
+    paths = [root, *root.rglob("*")]
+    return {p: (p.stat().st_mtime_ns, p.stat().st_mode, p.read_bytes() if p.is_file() else b"") for p in paths}
+
+
+_ODD = "zanzibar quokka"  # a type that is no name, and might be something somebody said
+
+
+def _odd_log(path: Path, sid: str, *kinds: str, cut: bool = False) -> Path:
+    said = {"type": "user", "sessionId": sid, "cwd": "/w", "timestamp": "2026-05-03T10:00:00Z", "uuid": f"{sid}-u"}
+    lines = [json.dumps(r) for r in ({**said, "message": {"role": "user", "content": f"hello from {sid}"}},)]
+    lines += [json.dumps({"type": kind, "sessionId": sid, "text": "marzipan"}) for kind in kinds]
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("\n".join([*lines, *(['{"type":"user","mess'] if cut else [])]) + "\n")
+    return path
+
+
+def test_doctor_says_what_an_ingest_said_and_touches_nothing(
+    tmp_path: Path, tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """On a server with an account: from before there is an index until an unknown record is erased, the doctor names
+    each kind once with where to look, and what an ingest has to say besides. It writes no file anywhere, asks for no
+    embedder and opens no connection, and nothing that a log says is in its answer or in the index's rows."""
+    ctx = replace(_ctx(tmp_path), accounts_dir=tmp_path / "accounts", device="hub")
+    assert ctx.accounts_dir is not None and ctx.config_path is not None
+    claude = next(h for h in HARNESSES if h.name == "claude_code")
+
+    def ask(*flags: str) -> str:
+        with monkeypatch.context() as cut_off:
+            cut_off.setattr(socket.socket, "connect", lambda *_: pytest.fail("the doctor opened a connection"))
+            cut_off.setitem(EMBEDDER_BACKENDS, "stub", lambda *_: pytest.fail("the doctor asked for an embedder"))
+            before = _everything_under(tmp_path_factory.getbasetemp())
+            out, err = io.StringIO(), io.StringIO()
+            paths = {"index": ctx.index_path, "vault": ctx.vault_dir, "annotations": ctx.annotations_dir}
+            paths |= {"accounts": ctx.accounts_dir, "vectors": ctx.vectors_dir, "config": ctx.config_path}
+            given = [f"--{name}={path}" for name, path in paths.items() if path]
+            assert cli_main([*given, "--device=hub", *flags, "doctor"], stdout=out, stderr=err) == 0, err.getvalue()
+            assert _everything_under(tmp_path_factory.getbasetemp()) == before
+        assert not any(word in out.getvalue() for word in (*_ODD.split(), "marzipan"))
+        return out.getvalue()
+
+    def ingest() -> list[dict[str, Any]]:
+        catalog, op = _op("ingest", ctx)
+        asked = {"skip_capture": True, "atlas": False}
+        return to_json(faceplate_call(catalog, op, asked, source="json", caller=Caller("python", context=ctx)))[
+            "remainder"
+        ]
+
+    assert "there is no index" in ask()
+    assert not ctx.index_path.exists() and not ctx.vault_dir.exists()
+
+    own, ada = Vault(ctx.vault_dir, "laptop"), Vault(account_dirs(ctx.accounts_dir, "ada")[0], "bench")
+    capture_vault.capture_source(own, claude, _odd_log(tmp_path / "a/plain.jsonl", "plain", cut=True), force=True)
+    assert ingest() == []
+    calm = json.loads(ask("--json"))
+    assert calm["ok"] and [(e["reason"], e["example"]) for e in calm["left_out"]] == [
+        ("malformed", "cap:laptop/claude_code/plain@1:2")
+    ]
+    assert ask().startswith("Nothing to report: harnesslog ")
+
+    monkeypatch.setitem(EMBEDDER_BACKENDS, "stub", lambda _s, _dl: ConceptStubEmbedder("stub:doctor"))
+    ctx.config_path.write_text('[embed]\nbackend = "stub"\n')
+    odd = capture_vault.capture_source(
+        own, claude, _odd_log(tmp_path / "a/odd.jsonl", "odd", "flux", "flux", _ODD), force=True
+    ).source
+    capture_vault.capture_source(ada, claude, _odd_log(tmp_path / "b/hers.jsonl", "hers", "flux"), force=True)
+    (ctx.accounts_dir / "Not An Account").mkdir()
+    stranger, line = ingest()
+    assert (stranger["kind"], line["kind"], line["count"]) == ("not-an-account", "not-recognized", 4)
+    assert ingest() == [stranger, line]  # also when there was nothing to do
+
+    told = json.loads(ask("--json"))
+    since = {"harness": "claude_code", "since": "2026-05-03T10:00:00Z"}
+    assert told["not_recognized"] == [
+        {**since, "reason": "type:flux", "records": 3, "logs": 2, "example": f"cap:laptop/{odd}@1:2"},
+        {**since, "reason": UNNAMED, "records": 1, "logs": 1, "example": f"cap:laptop/{odd}@1:4"},
+    ]
+    assert told["findings"] == [{"kind": stranger["kind"], "note": stranger["note"]}] and not told["ok"]
+    for text in (ask(), ask("--md")):
+        assert "`type:flux`: 3 records in 2 logs since 2026-05-03" in text and f"cap:laptop/{odd}@1:2" in text
+        assert told["harnesslog"]["upgrade"] in text and told["harnesslog"]["version"] in text
+        assert stranger["note"] in text and "malformed" in text
+
+    # Another device's copy of the log keeps what is erased in this one, until an ingest finds it.
+    capture_vault.capture_source(Vault(own.root, "bench"), claude, tmp_path / "a/odd.jsonl", force=True)
+    own.erase(Address("laptop", odd, 1, 2), reason="only this copy")
+    (stranger, *_) = found = json.loads(ask("--json"))["findings"]
+    assert [(f["kind"], f"cap:bench/{odd}@1" in f["note"]) for f in found] == [
+        ("erasure-waits", True),
+        ("not-an-account", False),
+    ]
+    ingest()
+    told = json.loads(ask("--json"))
+    assert [f["kind"] for f in told["findings"]] == ["not-an-account"]
+    assert [(e["reason"], e["records"], e["logs"], e["example"]) for e in told["not_recognized"]] == [
+        ("type:flux", 3, 3, f"cap:bench/{odd}@1:3"),
+        (UNNAMED, 2, 2, f"cap:bench/{odd}@1:4"),
+    ]
+    for device in ("laptop", "bench"):
+        capture_vault.erase_source(own, Address(device, odd), reason="all of it")
+    shutil.rmtree(account_dirs(ctx.accounts_dir, "ada")[0].parent)
+    assert [r["kind"] for r in ingest()] == ["not-an-account"]
+    assert json.loads(ask("--json"))["not_recognized"] == []
+
+
+@pytest.mark.parametrize(
+    ("change", "standing", "says"),
+    [
+        (None, "unreadable", "cannot be read"),
+        ("UPDATE index_meta SET value = '1' WHERE key = 'schema_version'", "other-siftd", "another version of siftd"),
+        ("UPDATE index_meta SET value = '1' WHERE key = 'fold_version'", "other-siftd", "another version of siftd"),
+        (
+            "UPDATE index_meta SET value = replace(value, '\"ir\":', '\"ir\":9') WHERE key = 'build_stamp'",
+            "other-harnesslog",
+            "another harnesslog than the one installed",
+        ),
+    ],
+)
+def test_doctor_says_when_the_index_is_not_this_siftd_s(
+    tmp_path: Path, change: str | None, standing: str, says: str
+) -> None:
+    """And the next ingest settles it, as it says."""
+    ctx = _ctx(tmp_path)
+    claude = next(h for h in HARNESSES if h.name == "claude_code")
+    capture_vault.capture_source(
+        Vault(ctx.vault_dir, "laptop"), claude, _odd_log(tmp_path / "odd.jsonl", "odd", "flux"), force=True
+    )
+    asked = {"skip_capture": True, "atlas": False}
+    catalog, ingest = _op("ingest", ctx)
+    faceplate_call(catalog, ingest, asked, source="json", caller=Caller("python", context=ctx))
+    if change is None:
+        ctx.index_path.write_bytes(b"no database")
+    else:
+        conn = sqlite3.connect(ctx.index_path)
+        with conn:
+            assert conn.execute(change).rowcount == 1
+        conn.close()
+    told = _doctor(ctx)
+    assert told["index"]["standing"] == standing and not told["ok"]
+    assert [f["kind"] for f in told["findings"]] == [f"index-{standing}"] and says in told["findings"][0]["note"]
+    text = render.render_markdown(told)
+    assert f"harnesslog {told['harnesslog']['version']} does not know" not in text and "Nothing to report" not in text
+    assert ("The harnesslog that read the logs did not know" in text) is (standing == "other-harnesslog")
+    faceplate_call(catalog, ingest, asked, source="json", caller=Caller("python", context=ctx))
+    assert _doctor(ctx)["index"]["standing"] == "current"
+
+
+def test_doctor_names_a_copy_that_may_hold_erased_text_as_an_ingest_does(tmp_path: Path) -> None:
+    """Two lines are erased where another device's log says only one of them: which one, nothing can tell any more."""
+    ctx = _ctx(tmp_path)
+    claude = next(h for h in HARNESSES if h.name == "claude_code")
+    log = tmp_path / "s-fork.jsonl"
+    for device, last in (("laptop", "three"), ("bench", "another")):
+        said = [{"type": "user", "uuid": t, "message": {"content": t}} for t in ("one", "two", last, "four")]
+        log.write_text("".join(json.dumps({**r, "timestamp": "2026-05-03T10:00:00Z"}) + "\n" for r in said))
+        vault = Vault(ctx.vault_dir, device)
+        source = capture_vault.capture_source(vault, claude, log, force=True).source
+        if device == "laptop":
+            vault.erase(Address("laptop", source, 1, 2), 2, reason="before the copy came")
+    catalog, ingest = _op("ingest", ctx)
+    asked = {"skip_capture": True, "atlas": False}
+    said = to_json(faceplate_call(catalog, ingest, asked, source="json", caller=Caller("python", context=ctx)))
+    (unsure,) = said["remainder"]
+    assert unsure["kind"] == "erasure-unsure" and "cap:bench/" in unsure["note"]
+    assert _doctor(ctx)["findings"] == [{"kind": unsure["kind"], "note": unsure["note"]}]
 
 
 def test_resolve_ansi_and_print_rendered_no_color_discipline(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -671,6 +862,7 @@ def test_mcp_server_registration_and_tool_execution(tmp_path: Path, monkeypatch:
         "erase",
         "ingest",
         "rebuild",
+        "doctor",
         "search",
         "query",
         "show",
@@ -685,7 +877,7 @@ def test_mcp_server_registration_and_tool_execution(tmp_path: Path, monkeypatch:
 
     # read_only=True exposes only query tools
     ro_server = mcp_server.build_mcp_server(index_path=tmp_path / "index.db", read_only=True)
-    assert set(ro_server._tool_manager._tools) == {"search", "query", "show", "export", "stats"}
+    assert set(ro_server._tool_manager._tools) == {"doctor", "search", "query", "show", "export", "stats"}
 
     # Execute tools via FastMCP: search resolves lazily once per MCP server (FTS never resolves)
     async def run_calls() -> None:
@@ -1381,8 +1573,8 @@ def test_db_backup_is_read_in_place_and_refuses_folders_that_are_not_its_own(
 
     # Another store's backup is left alone, and a backup captures nothing by itself
     other = store(tmp_path / "other")
+    log.write_text(log.read_text().replace("zanzibar", "elsewhere"))
     assert _siftd("capture", "--path", str(log), "--force", "--quiet", *other) == (0, "", "")
-    log.write_text(log.read_text().replace("hello", "bye"))
     for wrong in (("db", "backup", str(target), *other), ("capture", "--path", str(log), *store(target))):
         held = {p: p.read_bytes() for p in target.rglob("*.*") if p.is_file()}
         rc, out, err = _siftd(*wrong)
@@ -1398,6 +1590,64 @@ def test_db_backup_is_read_in_place_and_refuses_folders_that_are_not_its_own(
     assert [p.name for p in (tmp_path / "mine").iterdir()] == ["notes.txt"]
     assert _siftd("db", "backup", str(tmp_path / "new"), *store(tmp_path / "nowhere"))[0] == 1
     assert not (tmp_path / "new").exists()
+
+
+def test_a_store_that_is_not_there_empties_no_index(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A disk that is not mounted yet, or a path that is wrong: every command that would take it for an empty store
+    fails, names it, and leaves the index as it is and nothing in its place. A rebuild goes by what it finds."""
+    for home in ("HOME", "XDG_CONFIG_HOME"):
+        monkeypatch.setenv(home, str(tmp_path / "home"))
+    launched: list[Any] = []
+    monkeypatch.setitem(sys.modules, "uvicorn", types.SimpleNamespace(run=lambda app, **_: launched.append(app)))
+    stores = {name: tmp_path / name for name in ("vault", "annotations", "accounts", "legacy-db")}
+    index, log = tmp_path / "index.db", tmp_path / "s-own.jsonl"
+    said = {"type": "user", "sessionId": "s-own", "uuid": "u1", "timestamp": "2026-12-08T13:00:00Z"}
+    log.write_text(json.dumps({**said, "message": {"role": "user", "content": "hello"}}) + "\n")
+
+    def run(*argv: str, **elsewhere: Path) -> tuple[int, str, str]:
+        places = [f"--{name}={path}" for name, path in {**stores, **elsewhere}.items()]
+        return _siftd(*places, f"--index={index}", f"--vectors={tmp_path / 'v'}", *argv)
+
+    def rows() -> list[tuple[Any, ...]]:
+        listed = json.loads(run("query", "--set-aside", "--json")[1])["conversations"]
+        return sorted((row["id"], row.get("owner") or "", tuple(row["tags"])) for row in listed)
+
+    build_rich_v16_db(stores["legacy-db"])
+    assert run("capture", "--path", str(log), "--force", "--quiet")[0] == 0
+    hers = Vault(account_dirs(stores["accounts"], "ada")[0], "laptop")
+    capture_vault.capture_source(hers, claude_code.HARNESS, log, force=True)
+    ingest = ("ingest", "--skip-capture", "--no-atlas", "--quiet")
+    assert run(*ingest) == (0, "", "")
+    own = session_id(session_ref("claude_code", "s-own"))
+    assert run("tag", "-e", own, "-t", "keep", "--quiet") == (0, "", "")
+    before, mine = rows(), (own, "", ("keep", "siftd:unanswered"))
+    assert {owner for _, owner, _ in before} >= {"", "ada"} and mine in before
+
+    updates = [ingest, ("ingest", "--no-atlas"), ("serve", "--no-auth")]
+    for name, place in stores.items():
+        for how in ("away", "empty", "elsewhere"):
+            place.rename(away := tmp_path / "away")
+            there = {name: tmp_path / "wrong"} if how == "elsewhere" else {}
+            if how == "empty" and name != "legacy-db":
+                place.mkdir()
+            captures = [("capture", "--path", str(log))] if name == "vault" else []
+            for command in (*updates, *(captures if how != "elsewhere" else ())):
+                rc, out, err = run(*command, **there)
+                assert (rc, out) == (1, "") and str(there.get(name, place)) in err and "siftd rebuild" in err, command
+                assert rows() == before and not launched
+                assert not (tmp_path / "wrong").exists() and (not place.is_dir() or not any(place.iterdir()))
+            told = json.loads(run("doctor", "--json", **there)[1])["findings"]
+            assert "stores-gone" in {finding["kind"] for finding in told}
+            if place.is_dir():
+                place.rmdir()
+            away.rename(place)
+        assert run(*ingest) == (0, "", "") and rows() == before
+    assert run("serve", "--no-auth")[0] == 0 and len(launched) == 1
+
+    shutil.rmtree(stores["accounts"])
+    stores["legacy-db"].unlink()
+    assert run("rebuild", "--no-atlas", "--quiet") == (0, "", "") and rows() == [mine]
+    assert run(*ingest) == (0, "", "")
 
 
 def test_db_backup_of_a_server_says_whose_folder_it_could_not_read_and_fails(

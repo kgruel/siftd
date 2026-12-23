@@ -23,6 +23,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `siftd doctor` is a small command now. Harnesses change their log format without telling anyone, so it says first which records in your logs harnesslog did not recognize: of each harness which kind, how many, in how many logs, since when, and the address of the first; and how to get a newer harnesslog. Then whether the index is missing or another version's, and what an ingest says once and is gone with its output: an account that is left out, a copy that may still hold erased text, a folder that is no account's. It gives the name of a kind of record and never what a record says. It writes nothing, opens no connection and exits with 0 whatever it finds; `--json` has it all, with `ok`. `siftd ingest` and `siftd rebuild` add a line when there are such records (`not-recognized`) and count them (`not_recognized`).
 - `siftd tag --current -t review` tags the conversation that the command runs in, and says which that is. It goes by the id that Claude Code, Codex, Pi, Antigravity and Copilot CLI give their agents' commands, so it needs no hook and no `siftd register`, and it works before the conversation is indexed: the tag is on it as soon as it is. `-a remove` takes a tag off the same way. An agent that another one sent out tags the conversation that sent it. OpenCode and Gemini CLI give their commands no id; there it fails and says so. Where one harness was started from another, the inner one's conversation is tagged. When siftd cannot tell which is the inner one (always on a Mac, and in Codex's sandbox), it tags nothing and names both.
 - `siftd db push NAME` sends a siftd server what this machine captured, tagged and erased and the server does not have, and `siftd db pull NAME` brings back what the server holds of yours, from all your machines. What goes over is the end of each log and the pieces of text it names, so a push with nothing new takes a second and one that was cut off goes on where it stopped. An erasure goes everywhere: what you erase on one machine is erased on every server you push to and, at their next pull, on your other machines.
 - A server can be meant to hold some projects only. It gets their sessions with their tags and erasures, and hears nothing of any other: not a name, a tag or an erasure. A session whose project siftd does not know is held back and counted. `siftd db push NAME --dry-run` says what would go, with the folders and git remotes that each project name stands for.
@@ -127,6 +128,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Removed
 
+- The checks and fixes of `siftd doctor`: `doctor run`, `doctor list`, `doctor fix`, `--strict` and the rest. What they repaired is made anew by an ingest. A script that went by the exit code of `--strict` reads `ok` in `siftd doctor --json`.
 - The mode of `siftd serve` in which a caller sees only their own conversations, and all that was kept for it: `[serve.auth] read_all_scopes`, a map and neighbours for each owner, and an owner on every other question the index answers. The global `--owner` and the MCP server's owner went with it.
 
 ### Deprecated
@@ -135,6 +137,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A store that is not there empties no index. When the disk with what siftd keeps was not mounted, or a path was wrong, `siftd ingest`, and `siftd serve` when it started, took it for an archive from which everything was gone, and said nothing. Now `ingest`, `capture`, `db pull` and `serve` fail before they change anything, name the folder or the old database that is missing, and write nothing in its place; `siftd doctor` says it too. `siftd rebuild` goes by what it finds, for what is gone for good. While a server cannot bring its index up to date it answers from the one it has, and `GET /api/v1/health` says `"update_failed": true`.
 - A command that may not open one of siftd's files, as in a harness's sandbox, says which in one line, where it ended in a traceback.
 - A page of another site can no longer change or read anything on a siftd without sign-in. A browser lets every page it has open send requests to `localhost`, so any site could tag a conversation, and one that points its own name at the machine could read them all. Requests that change something are now taken only from siftd's own page and from programs. This is in 0.17 and earlier too; a server with sign-in was never open to it.
 - Erasing a line of one session no longer reaches another whose UUID differs from it in the last group only, where both say the same at that line. Copies of one log are found as before.
