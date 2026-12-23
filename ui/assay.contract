@@ -574,7 +574,7 @@ component Disclose
     button press=press class=Key align-self="flex-start" aria-expanded=open aria-controls=controls testId=id
       translate=(open ? "2px 2px" : "0px 0px")
       box-shadow=(open ? "0px 0px 0 var(--key.edge)" : "2px 2px 0 var(--key.edge)")
-      border-color=(open ? "kept" : "line.strong") background-color=(open ? "kept.wash" : "raised") color=(open ? "kept.ink" : "ink.soft")
+      border-color=(open ? "key.on" : "line.strong") background-color=(open ? "key.on" : "raised") color=(open ? "key.on.ink" : "ink.soft")
       text label
 
 // The page as one picture to send, at an address of its own.

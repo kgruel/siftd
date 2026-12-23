@@ -773,20 +773,16 @@ apart in OKLab.
 | `ore.clay` / `ore.jade` / `ore.lapis` / `ore.slate` | `#bc533b` / `#1d716b` / `#2658a8` / `#6f7e8d` | `#e6836b` / `#54c6bd` / `#61a2ea` / `#77889b` | a lab, everywhere; never chrome |
 
 **Pyrite is what the sift kept, and what waits for you**: the count in the bar, the pan's edge, the
-filter being written, the selected row, a word that was found, `YOUR TURN`. A caption is ink, money
-is ink, and a key that is on or open is `key.on`.
+filter being written, the row or dot you are on, a word that was found, `YOUR TURN`, and on the
+assay the one figure that sums the kept. A caption is ink, money is ink, so are a needle and a
+hover, and a key that is on or open is `key.on`. Hue is the lab, everywhere: a legend's sample that
+is no lab's is in ink. Moss is what is alive.
 
 Small text in pyrite is `kept.ink`; `kept` is for fills, borders and numerals of 18 px and more.
 On a P3 canvas Night's ores and pyrite are pushed past sRGB at their own lightness and hue
 (`p3Pushed`). Jade and slate are close for a person with deuteranopia, so a lab's colour is
 never alone: a mark or a name stands beside it.
 
-- **One colour, one meaning.** Hue is the lab, everywhere: a legend's sample that is no lab's is in
-  ink. Pyrite is what the sift kept, and what waits for you: the count in the bar, the pan's edge,
-  the filter box in use, the row or dot you are on, a word that was found, `YOUR TURN`, and on
-  the assay the one figure that sums the kept. A caption is ink, and so is money, a needle, a
-  hover. (A key that holds something open wears pyrite too, as the `tray` it opens does.) Moss is
-  what is alive.
 - **The mass is quiet, its peaks are not** (`QUIET`, `lib/field/palette.ts`). A body keeps a share of
   its ore, laid over the floor as one opaque colour: 0.54 by Day and 0.46 by Night for the pan's
   horizon (which keeps its ramp) and for its dots. All of the ore is in the line (the crest, 1.5
@@ -979,7 +975,7 @@ crossing, and on it five flat slabs, one a question, so nothing of the ground li
   into the picture. It names no conversation, project or model, and shows the filters only when
   asked. Its themes are `day` and `night` (`paper` and `obsidian` still read).
 - What is pressed is a key, or a name in its line. The hours and weekdays are switches latched
-  while their filter is on; the weeks open from a key latched in pyrite while open.
+  while their filter is on; the weeks open from a key that is latched while open.
 
 ### The mark
 

@@ -13,7 +13,7 @@ import { stampWidth } from '../type';
 import { STAMP, STAMP_PX, STAMP_TRACK } from '../plates/ink';
 import { eachIn } from './grid';
 import { crestAt, drawStrata, lerpStrata } from './strata';
-import { APEX_TICK, ARC_LEVELS, DASH, RING_LEVELS, drawGhostLabels, ghostStrokes, ghostSummary, ghostsOf } from './ghosts';
+import { APEX_TICK, ARC_LEVELS, DASH, NAMEPLATE_GAP, RING_LEVELS, drawGhostLabels, ghostStrokes, ghostSummary, ghostsOf, readoutBox } from './ghosts';
 import { BAY_JEWEL_SCALE, BEADS, costliest, jewelCount } from '../table';
 
 type C = Ctx2D;
@@ -1261,7 +1261,9 @@ function drawGhosts(c: C, P: Paint, t: Targets, bay: number) {
   c.globalCompositeOperation = P.dark ? 'lighter' : 'source-over';
   const inks = P.dark ? P.tint : P.ore;
   const behind = t.mode !== 'when' && t.mode !== 'plate' && t.sky !== null;
-  if (behind) { c.save(); c.beginPath(); traceOpen(c, t); c.clip(); }
+  c.save();
+  c.beginPath(); traceUnderPlates(c, t); c.clip();
+  if (behind) { c.beginPath(); traceOpen(c, t); c.clip(); }
   c.lineWidth = 0.75;
   c.lineCap = 'butt';
   const arcTop = P.dark ? 0.5 : 0.42;
@@ -1291,7 +1293,7 @@ function drawGhosts(c: C, P: Paint, t: Targets, bay: number) {
     }
     c.stroke();
   }
-  if (behind) c.restore();
+  c.restore();
   c.lineWidth = 0.9;
   const ringTop = P.dark ? 0.9 : 0.8;
   for (let b = 0; b < COLOURS * RING_LEVELS; b++) {
@@ -1326,6 +1328,22 @@ export function traceOpen(c: C, t: Targets): void {
   c.lineTo(sky.x0, H); c.lineTo(-10, H); c.lineTo(-10, -10);
 }
 const OPEN_SLIT = 2;
+/**
+ * Where a ghost arc may show over the bays: not on a nameplate, which it passes behind. By `WHEN` its path keeps
+ * under every plate it can (`ceil0` in ghosts.ts), but from a crest that stands higher than a neighbour's two-line
+ * plate reaches down none can. On `PLATE` a bay's readout is right under its nameplate, and an arc passes behind both.
+ */
+function traceUnderPlates(c: C, t: Targets): void {
+  const W = t.width + 10, H = (t.stageH || t.height) + 40;
+  c.moveTo(-10, -10);
+  t.bays.forEach((b, m) => {
+    const y = b.top - NAMEPLATE_GAP, read = t.mode === 'plate' ? readoutBox(t, m) : null;
+    c.lineTo(b.x0 - 1, -10);
+    if (read) { c.lineTo(b.x0 - 1, read.y1); c.lineTo(read.x1, read.y1); c.lineTo(read.x1, y); } else c.lineTo(b.x0 - 1, y);
+    c.lineTo(b.x1, y); c.lineTo(b.x1, -10);
+  });
+  c.lineTo(W, -10); c.lineTo(W, H); c.lineTo(-10, H); c.lineTo(-10, -10);
+}
 
 function surfaced(t: Targets, i: number): [number, number, number] | null {
   if (!(t.f[i]! & MERGED)) return null;

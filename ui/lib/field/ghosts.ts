@@ -172,7 +172,7 @@ function bayTalus(t: Targets, g: Ghosts, env: ArcEnv, m: number, qs: readonly nu
   for (let row = 0; row < BAY_TALUS_ROWS; row++) {
     for (let x = xa + row * GUTTER_PITCH + (row % 2) * GUTTER_PITCH / 2; x <= xb - row * GUTTER_PITCH + 1e-6; x += GUTTER_PITCH) {
       const y = restOn(x) - 0.5 - r - row * GUTTER_ROW;
-      if (y - r < BAY_TOP + 1) continue;
+      if (y - r < b.top + 1) continue;
       if (box && x + r > box.x0 - 1 && x - r < box.x1 + 1 && y + r > box.y0 - 1 && y - r < box.y1 + 1) continue;
       all.push([x, y, row]);
     }
@@ -489,7 +489,7 @@ function countLabels(t: Targets, g: Ghosts): void {
       let sx = 0, c = 0, top = b.floor;
       for (let q = 0; q < g.n; q++) if (g.to[q] === to) { sx += g.bx[q]!; c++; top = Math.min(top, g.by[q]! - g.br[q]!); }
       const cx = Math.min(b.x1 - w / 2 - 1, Math.max(b.x0 + w / 2 + 1, c > 0 ? sx / c : (b.x0 + b.x1) / 2));
-      const box = readoutBox(t, to), lowest = BAY_TOP + CAPTION_PX;
+      const box = readoutBox(t, to), lowest = b.top + CAPTION_PX;
       const clear = (x: number, y: number) => y >= lowest && y <= b.floor && (!box || !(x + w / 2 > box.x0 - 1 && x - w / 2 < box.x1 + 1 && y + 1 > box.y0 && y - CAPTION_PX - 1 < box.y1));
       const tries: [number, number][] = [[cx, top - 5]];
       if (box) tries.push([cx, box.y0 - 3], [cx, box.y1 + CAPTION_PX + 2], [Math.min(b.x1 - w / 2, box.x1 + 2 + w / 2), Math.max(lowest, top - 5)]);
@@ -567,7 +567,9 @@ function spread(t: Targets, g: Ghosts): void {
 }
 
 
-const NAMEPLATE_GAP = 3, FIELD_GAP = 1;
+/** A nameplate ends this far (px) above where its bay's pile may begin. */
+export const NAMEPLATE_GAP = 3;
+const FIELD_GAP = 1, PLATE_BEFORE = 12;
 const CLEAR = 1.5, END_FREE = 2.5, CEIL_MARGIN = 1;
 /** The sum of coincident arcs' ink is capped near this alpha. */
 export const BEAM_CAP = 0.5;
@@ -669,7 +671,9 @@ function arcEnv(t: Targets, bay: number): ArcEnv {
   }
   for (const box of t.bays.map((_, m) => readoutBox(t, m))) if (box) bodies.push({ x0: box.x0 - 1, x1: box.x1 + 1, y0: box.y0 - 1, y1: box.y1 + 1 });
   const panLeft = t.clock ? t.clock.x0 - PAD : t.width;
-  const ceil0 = (x: number) => (x < panLeft && t.mode !== 'plate' ? BAY_TOP - NAMEPLATE_GAP : t.fieldY + FIELD_GAP);
+  // Each bay's own nameplate, from a little before it, so an arc that climbs into the bay is clear of the corner.
+  const underPlate = (x: number) => { let top = BAY_TOP; for (const b of t.bays) if (x >= b.x0 - PLATE_BEFORE) top = b.top; return top; };
+  const ceil0 = (x: number) => (x < panLeft && t.mode !== 'plate' ? underPlate(x) - NAMEPLATE_GAP : t.fieldY + FIELD_GAP);
   const S = 32, U: number[] = [];
   for (let s = 1; s < 2 * S - 1; s++) U.push(s < S ? (1 - Math.cos((Math.PI * s) / S)) / 2 : (s - S + 0.5) / (S - 1));
   return { W, surf, bodies, panLeft, ceil0, span: Math.max(1, t.width - t.bays[0]!.x0), own: tops[bay] ?? { x0: 0, top: new Float32Array(1) }, U };

@@ -7,7 +7,8 @@
 //    line taller, so the rows below it would move under the hand. The row under the hand stays where it is
 //    instead, and what grew above it goes up: the row pointed at, else the one selected (`data-hand`), else
 //    the first in sight. `data-laid` is the list's number and then how far down the list each row stands,
-//    counted (lib/list.ts), so nothing is measured until something has moved.
+//    counted (lib/list.ts), so nothing is measured until something has moved. The list's head lies over the
+//    top of the box, so a row under it is not in sight.
 
 /** Per list on the page: its number and where its rows stood when it was last laid. */
 const lists = new WeakMap();
@@ -31,7 +32,8 @@ export function places(e) {
   // would be held twice.
   box.style.overflowAnchor = 'none';
   requestAnimationFrame(() => { box.style.overflowAnchor = ''; });
-  const edge = box.getBoundingClientRect().top;
+  const head = box.querySelector('[data-testid="list-names"]');
+  const edge = Math.max(box.getBoundingClientRect().top, head ? head.getBoundingClientRect().bottom - 1 : 0);
   const inSight = (row) => row.getBoundingClientRect().bottom - grew(row) > edge + 1;
   const held = rows.find((row) => row.matches(':hover')) ?? rows.find((row) => row.dataset.at === e.data.hand && inSight(row)) ?? rows.find((row) => !Number.isNaN(grew(row)) && inSight(row));
   if (held && !Number.isNaN(grew(held))) box.scrollTop += grew(held);

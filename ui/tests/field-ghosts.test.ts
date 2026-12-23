@@ -1,6 +1,6 @@
 // A bay's ghosts: with the hand on a bay, where its catch would go were its mesh lifted.
 import { afterAll, beforeEach, describe as group, expect, test } from 'bun:test';
-import { BAY_TOP, PAD, layoutTable } from '../lib/table';
+import { BAY_TOP, NOTE_LINE, PAD, PLATE_LINE, layoutTable } from '../lib/table';
 import { targetsFor, type Targets } from '../lib/field/store';
 import { crestAt, skyAt } from '../lib/field/strata';
 import { xOf } from '../lib/field/clock';
@@ -27,9 +27,9 @@ const lifted = (n: number, held: (i: number) => boolean, over: Parameters<typeof
   return { items, band, ...lay(items, { committed: 1, band, route: items.map(() => 1), stack: 'q', ...over }) };
 };
 /** Three bays, the first of whose catch goes on to each of the others and to the pan. */
-const three = (arrange = 'when', n = 3000) => {
+const three = (arrange = 'when', n = 3000, drops?: number[]) => {
   const items = world(n, { every: DAY / 25 }), band = items.map((_, i) => (i % 5 === 0 ? 0 : i < 400 && i % 5 === 1 ? 1 : i < 1000 && i % 5 === 2 ? 2 : 3));
-  return lay(items, { committed: 3, band, route: items.map((_, i) => (i % 5 === 0 ? [1, 2, 3, 3][(i / 5) % 4]! : 3)), stack: 'a|b|c', arrange }).t;
+  return lay(items, { committed: 3, band, route: items.map((_, i) => (i % 5 === 0 ? [1, 2, 3, 3][(i / 5) % 4]! : 3)), stack: 'a|b|c', arrange, drops }).t;
 };
 const number = (s: string) => Number(s.replace(/[^\d]/g, ''));
 
@@ -151,8 +151,12 @@ group('the arcs', () => {
   /** Where a stroke may be seen: its points inside what it is clipped to. */
   const seen = (m: Mark) => m.points.filter(([x, y]) => shownAtPoint(m, x, y));
   test('leave from the crest and, as drawn, pass over the mounds, the readouts, the columns and the nameplates, never through them', () => {
-    const cases: [string, Targets][] = [['when', three()], ['plate', three('plate')], ['where', three('ws')], ['where, dense', lifted(3000, (i) => i % 7 === 0, { arrange: 'ws' }, { ws: (i) => `ws${i % 16}` }).t], ['past the clock', lifted(2400, (i) => i >= 1800).t]];
-    for (const [name, t] of cases) {
+    // Made one at a time: the store keeps the last few answers.
+    const cases: [string, () => Targets][] = [['when', () => three()], ['plate', () => three('plate')], ['where', () => three('ws')], ['where, dense', () => lifted(3000, (i) => i % 7 === 0, { arrange: 'ws' }, { ws: (i) => `ws${i % 16}` }).t], ['past the clock', () => lifted(2400, (i) => i >= 1800).t]];
+    // One plate with a second line, and one with a note besides.
+    for (const drops of [[PLATE_LINE, 0, 0], [0, PLATE_LINE, 0], [0, 0, PLATE_LINE + NOTE_LINE]]) for (const by of ['when', 'plate', 'ws']) cases.push([`${by}, plates lower by ${drops}`, () => three(by, 3000, drops)]);
+    for (const [name, make] of cases) {
+      const t = make();
       const { g, arcs } = hover(t, 0), b = t.bays[0]!, readouts = t.bays.map((_, m) => readoutBox(t, m)!), kept = all(t).filter((i) => isKept(t, i) && !isMerged(t, i));
       for (let q = 0; q < g.n; q++) {
         const x = g.arc[8 * q]!, y = g.arc[8 * q + 1]!;
@@ -162,13 +166,30 @@ group('the arcs', () => {
       for (const m of arcs) for (const [x, y] of seen(m)) {
         points++;
         if (readouts.some((r) => x > r.x0 + 1 && x < r.x1 - 1 && y > r.y0 + 1 && y < r.y1 - 1)) wrong.readout++;
-        if (y < (x < t.clock!.x0 - PAD && t.mode !== 'plate' ? BAY_TOP - 3.5 : t.fieldY - 2.5)) wrong.nameplate++;
         const bay = t.bays.find((o) => x > o.x0 && x < o.x1);
+        if (y < (bay ? bay.top - 3.5 : x < t.clock!.x0 - PAD && t.mode !== 'plate' ? BAY_TOP - 3.5 : t.fieldY - 2.5)) wrong.nameplate++;
         if (bay && !bay.drift && y > skyAt(bay.sky, x, bay.floor) + 2.5) wrong.mound++;
         if (t.mode === 'ws' && t.sky && x > t.clock!.x0 && y > skyAt(t.sky, x, Infinity) + 3 && kept.some((i) => Math.abs(t.x[i]! - x) < t.r[i]! - 0.5 && Math.abs(t.y[i]! - y) < t.r[i]! - 0.5)) wrong.column++;
       }
       expect(points).toBeGreaterThan(1500);
       expect([name, ...Object.entries(wrong).filter(([, n]) => n > 0.005 * points)]).toEqual([name]);
+    }
+  });
+
+  test('go under a taller plate where there is room, not behind it: 0.97 of them is to be seen', () => {
+    for (const arrange of ['when', 'ws']) for (const drop of [0, PLATE_LINE, PLATE_LINE + NOTE_LINE]) {
+      const { arcs } = hover(three(arrange, 3000, [0, drop, drop]), 0), all = arcs.reduce((n, m) => n + m.points.length, 0);
+      expect([arrange, drop, all > 1500, arcs.reduce((n, m) => n + seen(m).length, 0) > 0.97 * all]).toEqual([arrange, drop, true, true]);
+    }
+  });
+
+  test('a landing dot and its count keep under the plate of their own bay', () => {
+    for (const drop of [0, PLATE_LINE, PLATE_LINE + NOTE_LINE]) for (const arrange of ['when', 'ws']) {
+      const t = three(arrange, 3000, [0, drop, drop]), { g } = hover(t, 0);
+      for (const m of [1, 2]) {
+        const top = t.bays[m]!.top, mine = range(0, g.n).filter((q) => g.to[q] === m && g.own[q]);
+        expect([arrange, drop, m, top, mine.filter((q) => g.by[q]! - g.br[q]! < top).length, g.labels.filter((l) => l.to === m && l.y - 9 < top - 1).length]).toEqual([arrange, drop, m, BAY_TOP + drop, 0, 0]);
+      }
     }
   });
 
