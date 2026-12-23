@@ -116,6 +116,26 @@ test "served by a siftd from before the columns, the page says which is older, a
   expect text "kept" == "5"
   request POST "/__fault" {"list": ""}
 
+test "who may not read is told so, not that siftd is silent, and reads once they may"
+  request POST "/__fault" {"list": "barred"}
+  reload
+  clock data
+  expect tree missing "pouring"
+  expect tree missing "signin"
+  expect text "unreachable-head" == "You may not read this siftd."
+  expect text "unreachable-why" == "It answered, and refused to show its conversations. Ask whoever runs it for access."
+  request POST "/__fault" {"list": ""}
+  tap "retry"
+  clock data
+  expect tree missing "unreachable"
+  expect text "kept" == "5"
+  request POST "/__fault" {"list": "barred"}
+  clock +20100
+  clock data
+  expect text "trouble" == "noaccess"
+  expect text "kept" == "5"
+  request POST "/__fault" {"list": ""}
+
 test "on a narrow window the same is said over the foot of the list"
   size 420x900
   clock data

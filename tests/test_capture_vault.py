@@ -1092,6 +1092,28 @@ def test_an_erasure_follows_a_log_to_its_copies_and_no_further(tmp_path: Path) -
     assert homelab.read(Address("b", facts))
 
 
+def test_a_moved_log_is_a_copy_and_a_session_with_nearly_the_same_uuid_is_none(tmp_path: Path) -> None:
+    """The last group of a UUID reads like the suffix a second file of one name is captured under."""
+    uuid = "00000000-0000-4000-8000-00000000000"
+    vault = Vault(tmp_path / "vault", device="laptop")
+    said = b"".join(b'{"type":"user","message":{"content":"line %d"}}\n' % n for n in range(3))
+    sources = {}
+    for name in ("here/1", "moved/1", "here/2"):
+        path = tmp_path / f"{name.replace('/', '/' + uuid)}.jsonl"
+        path.parent.mkdir(exist_ok=True)
+        path.write_bytes(said)
+        sources[name] = capture_source(vault, claude_code.HARNESS, path, force=True).source
+    assert sources["moved/1"].startswith(f"{sources['here/1']}-")
+
+    erase_source(vault, Address("laptop", sources["here/1"], 1, 2), reason="secret")
+    spread_erasures(vault)
+    gone = {
+        name: [n for n, line in enumerate(vault.lines(Address("laptop", source)), 1) if line.data is None]
+        for name, source in sources.items()
+    }
+    assert gone == {"here/1": [2], "moved/1": [2], "here/2": []}
+
+
 def test_a_line_is_a_copy_only_if_it_says_the_same(tmp_path: Path) -> None:
     """Two devices' logs part exactly at the erased line, so only the text tells a copy from another line, and it is
     gone. The checksums that stay decide; where they cannot, the copy is left alone and named."""

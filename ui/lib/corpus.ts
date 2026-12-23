@@ -18,7 +18,8 @@ export function configure(api: string): void {
 
 /**
  * A refusal from siftd, with its status. A 401 that a refresh could not mend
- * carries `reason` `signin`, which the view reads as `failure(x).code`.
+ * carries `reason` `signin`, and a 403 `barred`: siftd knows who asks, and they
+ * may not. The view reads it as `failure(x).code`.
  */
 export class Refusal extends Error {
   readonly status: number;
@@ -26,7 +27,7 @@ export class Refusal extends Error {
   constructor(message: string, status: number) {
     super(message);
     this.status = status;
-    this.reason = status === 401 ? 'signin' : '';
+    this.reason = status === 401 ? 'signin' : status === 403 ? 'barred' : '';
   }
 }
 
