@@ -11,6 +11,8 @@ across all catalog, FTS, and metadata tables as well as the public read API.
 
 from __future__ import annotations
 
+import contextlib
+import functools
 import hashlib
 import json
 import os
@@ -26,6 +28,7 @@ from unittest.mock import patch
 from zoneinfo import ZoneInfo
 
 import numpy as np
+import pytest
 from harnesslog.decoders import aider, claude_code, codex_cli
 from harnesslog.tree import ContentBlock, Conversation, Prompt, Response, ToolCall, Usage
 from hypothesis import settings
@@ -37,6 +40,7 @@ from verify.helpers import DAMAGES, damage_account
 from siftd.annotations import append_annotation
 from siftd.capture import HostFacts, capture_source, erase_source
 from siftd.ids import canonical_sid, session_id, session_ref
+from siftd.index import StoresGoneError
 from siftd.index.ledger import UNNAMED
 from siftd.index.query import (
     get_atlas,
@@ -998,8 +1002,17 @@ class NukeIndexMachine(RuleBasedStateMachine):
         finally:
             conn.close()
 
+    def _indexes_accounts(self) -> bool:
+        """Whether logs of accounts are in it, and not only what an old database has of them."""
+        if not self.index_path.is_file():
+            return False
+        with contextlib.closing(sqlite3.connect(self.index_path)) as conn:
+            records = conn.execute("SELECT value FROM index_meta WHERE key LIKE 'inc_state:%'").fetchall()
+        return any(json.loads(record)["sources"] for (record,) in records)
+
     def _ingest(self) -> None:
-        made = update_index(
+        update = functools.partial(
+            update_index,
             index_path=self.index_path,
             vault_dir=self.stores[None].vault_dir,
             annotations_dir=self.stores[None].ann_dir,
@@ -1008,6 +1021,14 @@ class NukeIndexMachine(RuleBasedStateMachine):
             legacy_db=self.legacy_db,
             build_atlas=False,
         )
+        if self._indexes_accounts() and not any(self.accounts_dir.iterdir()):
+            # The last one went. That looks as a disk does that is not mounted, so only a rebuild takes it for true.
+            stood = self.index_path.read_bytes()
+            with pytest.raises(StoresGoneError, match=re.escape(str(self.accounts_dir))):
+                update()
+            assert self.index_path.read_bytes() == stood
+            self._rebuild_into(self.index_path)
+        made = update()
         assert made.accounts_left_out.keys() == self.broken.keys()
         for ac in (ac for store in self.stores.values() for ac in store.aider_copies):
             if ac.erased_whole:

@@ -133,6 +133,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A store that is not there empties no index. When the disk with what siftd keeps was not mounted, or a path was wrong, `siftd ingest`, and `siftd serve` when it started, took it for an archive from which everything was gone, and said nothing. Now `ingest`, `capture`, `db pull` and `serve` fail before they change anything, name the folder or the old database that is missing, and write nothing in its place; `siftd doctor` says it too. `siftd rebuild` goes by what it finds, for what is gone for good. While a server cannot bring its index up to date it answers from the one it has, and `GET /api/v1/health` says `"update_failed": true`.
 - A command that may not open one of siftd's files, as in a harness's sandbox, says which in one line, where it ended in a traceback.
 - A page of another site can no longer change or read anything on a siftd without sign-in. A browser lets every page it has open send requests to `localhost`, so any site could tag a conversation, and one that points its own name at the machine could read them all. Requests that change something are now taken only from siftd's own page and from programs. This is in 0.17 and earlier too; a server with sign-in was never open to it.
 - Erasing a line of one session no longer reaches another whose UUID differs from it in the last group only, where both say the same at that line. Copies of one log are found as before.

@@ -35,6 +35,7 @@ class Refresher:
         self._again, self._to_stop = again, to_stop
         self._pushed, self._hurry = asyncio.Event(), asyncio.Event()
         self._waiting: list[asyncio.Future[bool]] = []
+        self.failed = False  # whether the last update did, so that the index lacks what came in since
         if at_start:
             self._pushed.set()
 
@@ -80,6 +81,7 @@ class Refresher:
                 for done in waiting:
                     if not done.done():
                         done.set_result(went_well)
+            self.failed = not went_well
             wait = None if went_well else min(2 * wait if wait else soonest, latest)
 
     async def _until_quiet(self) -> None:

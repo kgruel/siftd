@@ -19,6 +19,7 @@ from faceplate import Remainder
 from rawcask import Address, Reader
 
 from siftd.capture.vault import find_erased_copies
+from siftd.index import StoresGoneError, require_stores
 from siftd.index.fingerprints import UnreadableAccount, reading
 from siftd.index.query import IndexState, get_index_state
 from siftd.index.rebuild import StoreDirs, look_over, store_dirs
@@ -66,7 +67,13 @@ def how_to_upgrade() -> str:
 
 
 def examine(
-    *, index_path: Path, vault_dir: Path, annotations_dir: Path, accounts_dir: Path | None, device: str
+    *,
+    index_path: Path,
+    vault_dir: Path,
+    annotations_dir: Path,
+    accounts_dir: Path | None,
+    legacy_db: Path | None,
+    device: str,
 ) -> dict[str, Any]:
     """What ``siftd doctor`` answers. ``ok`` is that there is nothing in ``not_recognized`` and ``findings``;
     ``left_out`` counts what else harnesslog could not take in, which every archive has some of."""
@@ -75,6 +82,16 @@ def examine(
     if index.standing in _INDEX_NOTES:
         note = _INDEX_NOTES[index.standing].format(path=index_path, version=harnesslog.__version__)
         findings.append(Remainder(kind=f"index-{index.standing}", note=note))
+    try:
+        require_stores(
+            index_path,
+            vault_dir=vault_dir,
+            annotations_dir=annotations_dir,
+            accounts_dir=accounts_dir,
+            legacy_db=legacy_db,
+        )
+    except StoresGoneError as exc:
+        findings.append(Remainder(kind="stores-gone", note=str(exc)))
     findings += _stores(index, StoreDirs(vault_dir, annotations_dir), accounts_dir, server=device)
     unknown = [entry for entry in index.ledger if entry["news"]]
     usual = [entry for entry in index.ledger if not entry["news"]]

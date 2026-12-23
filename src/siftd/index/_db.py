@@ -21,6 +21,10 @@ class IndexUnavailableError(Exception):
     """Raised when the index database does not exist, is unreadable, or was written by another version."""
 
 
+class StoresGoneError(FileNotFoundError):
+    """Raised instead of changing an index whose conversations came from folders or files that are not there now."""
+
+
 class AmbiguousPrefixError(ValueError):
     """Raised when what was asked for, a name or the beginning of an ID, matches more than one entity."""
 

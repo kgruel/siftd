@@ -265,6 +265,7 @@ def create_app(
             ),
             "pushed": Provide(_const(refresher.pushed if refresher is not None else lambda: None)),
             "updated": Provide(_const(refresher.updated if refresher is not None else _not_updated)),
+            "update_failed": Provide(_const(lambda: refresher is not None and refresher.failed)),
         },
         middleware=middleware,
     )
