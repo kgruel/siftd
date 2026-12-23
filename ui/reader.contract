@@ -1,7 +1,7 @@
 use Transcript, Cover, Given, Turn, Told, Piece, Event, Part, PartCell, Layer, Call, Bed, FilesView, RelatedView, SwarmView, LiveOpen from "./shapes.contract"
 use LiveFoot from "./live.contract"
-use Papers, OpenKey from "./xray.contract"
-use Stamp, Fact, Meta, Display, Key, KeySwitch, KeyGlyph, KeyLink, Slab, grouped, tagToken from "./parts.contract"
+use Papers from "./xray.contract"
+use Stamp, Fact, Meta, Display, Key, KeySwitch, KeyGlyph, KeyLink, KeyOpen, Slab, grouped, tagToken from "./parts.contract"
 use Mark from "./marks.contract"
 
 fn familyWord(family: string): string =
@@ -293,7 +293,7 @@ component Reader
                         view width=8 height=10 flex="none" background-image=swatchOf(l.key, l.on) aria-hidden=true
                         LayerFace(l=l)
                     if not moreOn and (not wide or kinds.length > 1)
-                      OpenKey(name="more", said=(wide ? "The tool calls by kind" : "The tool calls by kind, and more about this conversation"), tip=(wide ? kinds.map(l => `${l.name} ${grouped(l.count)}`).join(", ") : ""), tid="more", open=more, still=still, press=toggleMore)
+                      KeyOpen(name="more", said=(wide ? "The tool calls by kind" : "The tool calls by kind, and more about this conversation"), tip=(wide ? kinds.map(l => `${l.name} ${grouped(l.count)}`).join(", ") : ""), tid="more", open=more, still=still, press=toggleMore)
                         text (wide ? "by kind" : "more")
                         Arrow(name=(more ? "up" : "down"))
                     if show != ""
@@ -318,7 +318,7 @@ component Reader
                           ::placeholder
                             color="ink.soft"
                     else
-                      OpenKey(name="label", said="Add a tag", tip="", tid="label-open", open=false, still=still, press=openTag)
+                      KeyOpen(name="label", said="Add a tag", tip="", tid="label-open", open=false, still=still, press=openTag)
                         text "+ tag"
                     if labelError != ""
                       text labelError font-size=12.5 font-style="italic" color="ink.soft" role="alert" testId="label-error"
@@ -334,7 +334,7 @@ component Reader
                   if xrayOpen or not wide
                     row flex="none" gap=6 align-items="center" role="group" aria-label="More about this conversation" testId="papers"
                       for p in ["files", "related", "swarm"].filter(p => passes(shown, p) or not paperOff(p, files, related, swarm)) key=p
-                        OpenKey(name=`paper-${p}`, said=`${p}: ${paperCount(p, files, related, swarm)}. ${passes(shown, p) ? "Open: go to it, or close it." : "Open it."}`, tip="", tid=`paper-${p}`, open=passes(shown, p), still=still, press=paper(p))
+                        KeyOpen(name=`paper-${p}`, said=`${p}: ${paperCount(p, files, related, swarm)}. ${passes(shown, p) ? "Open: go to it, or close it." : "Open it."}`, tip="", tid=`paper-${p}`, open=passes(shown, p), still=still, press=paper(p))
                           text p
                           view flex="none" width=monoBox(paperCount(p, files, related, swarm), 11)
                             text paperCount(p, files, related, swarm) class=Fact font-size=11 letter-spacing=0 text-transform="none" line-height="14px" color=(passes(shown, p) ? "key.on.ink" : "ink.soft")
@@ -379,6 +379,8 @@ component Reader
                     if from > 0 and lazy
                       for boundary in [from] key=boundary
                         view intersect=earlier intersect-margin="900px 0px 0px 0px" height=1 testId="earlier-turns"
+                    // No turn is lower than the reading line is under one gone to (LINE, modules/web/index.js), or the next
+                    // would be the one on the screen.
                     // Every turn is laid, so none is missing between two numbers: one nobody typed says what the harness
                     // wrote there, and one that got no reply says so.
                     if from < script.quiet
@@ -397,7 +399,7 @@ component Reader
                             Arrow(name=(quietOpen ? "down" : "right"))
                           text `${quietSaid(script.quiet)} · ${script.quietSaid}` class=Fact font-size=11.5 line-height="16px" color="ink.soft" min-width=0 white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
                     for t, j in script.turns.slice(start, to) key=t.key
-                      column id=`turn-${start + j}` gap=14 scroll-margin-top=18 testId=t.key
+                      column id=`turn-${start + j}` gap=14 scroll-margin-top=18 min-height=50 testId=t.key
                         if pendingAt == start + j
                           view intersect=arrived(start + j) intersect-margin="0px 0px -84% 0px" height=0 aria-hidden=true
                         row align-items="center" gap=8 min-width=0 margin="0 0 -4px"

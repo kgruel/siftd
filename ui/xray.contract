@@ -197,33 +197,6 @@ component ScaleHead
           background-image=(dash == 0 ? "linear-gradient(ink, ink)" : `repeating-linear-gradient(90deg, ${ink} 0 ${dash}px, transparent ${dash}px ${dash + 3}px)`)
 
 
-// A key that opens something under it, and is down while that is open.
-component OpenKey
-  props
-    name: string
-    said: string
-    tip: string
-    tid: string
-    open: bool
-    still: bool
-    press: action
-  state down = false
-  action sink(e: PointerEvent)
-    down = true
-  action rise(e: PointerEvent)
-    down = false
-  action leave(over: bool)
-    if not over
-      down = false
-  slot
-  view
-    button id=name press=press class=Key flex="none" padding="0 6px" gap=4 pointerdown=sink pointerup=rise hover=leave aria-expanded=open aria-label=said title=tip testId=tid
-      translate=(down or open ? "2px 2px" : "0px 0px")
-      box-shadow=(down or open ? "0px 0px 0 var(--key.edge)" : "2px 2px 0 var(--key.edge)")
-      border-color=(open ? "key.on" : "line.strong") background-color=(open ? "key.on" : "raised") color=(open ? "key.on.ink" : "ink.soft")
-      transition=(still ? "none" : "translate 70ms cubic-bezier(0.23, 1, 0.32, 1), box-shadow 70ms cubic-bezier(0.23, 1, 0.32, 1)")
-      children
-
 component PaperHead
   props
     name: string

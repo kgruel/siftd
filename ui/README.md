@@ -539,7 +539,8 @@ conversations.
   then the turn and the address change in one commit. Asked at every `scrollend`, through an
   action, it cost 20 ms a notch in a conversation of 257 turns.
 - **A jump and that rule do not argue.** A turn gone to stands 18 px under the top and the
-  reading line is 66 px under it. Where the text ends a turn can stand no higher than it does: in
+  reading line 66 px under it, so no turn is lower than 50 px, or `k` to a short one would
+  land on the one after it. Where the text ends a turn can stand no higher than it does: in
   sight, it is still the one. While the module holds a match, or the address's turn, in its place
   as the text is set, a scroll is its own and says nothing. A turn not yet fetched, or with too
   little laid under it, is gone to again when there is more (`xrayPending`).
@@ -854,13 +855,12 @@ conditionally, so there is one key a semantics:
 | `KeyButton(label, said, tip, tid, still, press)` | a key that presses | keep these instead, esc, try again |
 | `KeySwitch(label, said, tip, tid, on, still, press)` | a switch, latched down and inverted while on | sound, the keys that arrange |
 | `KeyPick(name, said, tid, on, still, press)` + face | one of a bank, latched down in pyrite while picked (`name` is its id) | the suggestions: Tab moves the latch, Return takes it |
-| `KeyOpen(name, said, tip, tid, open, still, press)` + face | opens something; down in pyrite while open; `name` is its id, so the focus can come back | the help, a ribbon or strip chip's `tray` |
+| `KeyOpen(name, said, tip, tid, open, still, press)` + face | opens something; down in pyrite while open; `name` is its id, so the focus can come back | the help, a ribbon or strip chip's `tray`, the `papers`' keys, `BY KIND` and `MORE`, `+ TAG` |
 | `KeyLink(label, href, tid, current, still)` | a link in a box, latched while it is the page you are on | `PAN`, `ASSAY` and `ATLAS` in the bar, a running conversation's agents, back to the pan |
 | `KeyGlyph(glyph, …)`, `KeyGlyphSwitch(glyph, …, on, …)`, `KeyAim(glyph, …, aim, unaim)` | 24 square, a pixel glyph for a face; the switch latches; `KeyAim` says when it has the focus | remove, shut; keep what it holds back (latched while it does); a `bay`'s remove, whose focus shows its arcs |
 | `Glyph(name)` | `turn` (two opposed arrows), `lift`/`shut` (an X): whole-pixel rects in an 8 by 8 box (a capital's height), the stamp face's own grid | inside a glyph key |
 | `KeyName(name)` | a key drawn, never pressed: a stamp in a 1 px box with a 2 px skirt, no shadow | the bar's hint, the help's keys, `tab` on a suggestion |
 | `Rivets(tone)` | four 2 px squares 2 px in from a plate's corners | a `bay`'s nameplate, a `tray`'s front |
-| `OpenKey` (`xray.contract`) | `KeyOpen`'s, but down in ink while open | the `papers`' keys, `MORE`, `+ TAG` |
 | `LayerKey`, `StepKey`, `LineKey` (`reader.contract`) | the same box, travel and latch: a switch with a face and an id; a glyph key that sits flush when there is nowhere to step; a key whose tip is the line it stands for | the Reader's layer keys; before and after; `RESUME`, `REF`, `EXPORT .MD` |
 
 The keys that start a heavy redraw are `KeyHeavy` and do not travel: they shrink under the

@@ -26,16 +26,11 @@ test('the readout never leaves the log\'s box (X9): 8 px in from its left, on it
 
 const reader = readFileSync(join(import.meta.dir, '..', 'reader.contract'), 'utf8');
 
-test('the papers\' keys are keys that open (aria-expanded, down in ink while open: pyrite is for what is kept), first in the head\'s second row', () => {
-  const key = xray.slice(xray.indexOf('component OpenKey'), xray.indexOf('component PaperHead'));
-  expect(key).toContain('aria-expanded=open');
-  expect(key).not.toContain('aria-pressed');
-  expect(key).toContain('border-color=(open ? "key.on" : "line.strong") background-color=(open ? "key.on" : "raised")');
-  expect(key).not.toContain('kept');
+test('the papers\' keys are keys that open, first in the head\'s second row', () => {
   const second = contractBlock(reader, /^\s*row .*testId="head-more"/);
   expect(second.indexOf('testId="papers"')).toBeGreaterThan(0);
   expect(second.indexOf('testId="papers"')).toBeLessThan(second.indexOf('testId="kinds"'));
-  expect(second).toContain('OpenKey(name=`paper-${p}`');
+  expect(second).toContain('KeyOpen(name=`paper-${p}`');
   // One with nothing to show is not drawn, but one that is open is, or it could not be put away.
   expect(second).toContain('.filter(p => passes(shown, p) or not paperOff(p, files, related, swarm))');
 });

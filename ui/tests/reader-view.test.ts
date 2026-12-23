@@ -204,6 +204,13 @@ group('the core', () => {
 });
 
 group('the text', () => {
+  test('a turn gone to is the one the page module then finds at its reading line, however short it is', () => {
+    const line = Number(read('modules/web/index.js').match(/const LINE = (\d+)/)![1]);
+    const turn = reader.split('\n').find((l) => l.includes('column id=`turn-${start + j}`'))!;
+    const [margin, least] = ['scroll-margin-top', 'min-height'].map((a) => Number(turn.match(new RegExp(`${a}=(\\d+)`))![1]));
+    expect(margin! + least!).toBeGreaterThan(line);
+  });
+
   test('nothing in a turn is animated: only a new label arrives, a wait worth saying is said, and a key travels', () => {
     const head = block(reader, 'component', 'Reader');
     const turns = head.slice(head.indexOf('for t, j in script.turns.slice(start, to)'));
