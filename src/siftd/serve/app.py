@@ -28,7 +28,7 @@ from siftd.paths import annotations_dir as default_annotations_dir
 from siftd.paths import vault_dir as default_vault_dir
 from siftd.paths import vectors_dir as default_vectors_dir
 from siftd.serve.auth import create_auth_middleware, validate_auth_config
-from siftd.serve.erase_routes import erase_route, me_route
+from siftd.serve.erase_routes import erase_route, erasure_route, me_route
 from siftd.serve.origin import refusal
 from siftd.serve.refresh import Refresher
 from siftd.serve.routes import (
@@ -78,6 +78,7 @@ _ROUTES = (
     live_detail_route,
     *SYNC_ROUTES,
     me_route,
+    erasure_route,
     erase_route,
 )
 

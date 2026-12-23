@@ -44,6 +44,7 @@ from verify.helpers import (  # noqa: E402
     ConceptStubEmbedder,
     asks_of_every_data_route,
     build_rich_v16_db,
+    is_read,
     seed_topic_vault,
 )
 
@@ -585,7 +586,7 @@ def test_every_data_route_answers_whoever_may_read_alike_and_nobody_else(tmp_pat
     with served(read_scopes=["siftd:read"]) as client:
         asks = asks_of_every_data_route(client.app, **names)
         assert {"/api/v1/live", "/api/v1/tag", f"/api/v1/live/{names['running']}"} <= {a["url"] for a in asks}
-        reads = [ask for ask in asks if ask["method"] == "GET"]
+        reads = [ask for ask in asks if is_read(ask)]
         nowhere = asks_of_every_data_route(client.app, **dict.fromkeys(names, "nosuch"))
         for ask in asks + nowhere:
             assert client.request(**ask).status_code == 401, ask
@@ -1424,20 +1425,29 @@ def test_a_conversation_is_erased_by_its_owner_or_an_admin_and_everybody_hears_o
         def erase(name: str, who: dict[str, str], **body: Any) -> httpx.Response:
             return client.post(f"/api/v1/conversations/{name}/erase", json=body, headers=who)
 
+        def meets(name: str, who: dict[str, str], **asked: Any) -> httpx.Response:
+            return client.get(f"/api/v1/conversations/{name}/erase", params=asked, headers=who)
+
         before = _files(hub / "accounts")
         for sub, scopes in (("bob", user), ("ada", "siftd:read"), ("ada", "siftd:write"), ("eve", "siftd:read")):
             assert erase(main, by(sub, scopes), agents=True).status_code == 403, (sub, scopes)
+            assert meets(main, by(sub, scopes)).status_code == 403, (sub, scopes)
         assert client.post(f"/api/v1/conversations/{main}/erase", json={}).status_code == 401
         assert erase("s_nosuch", by("bob", user + " siftd:admin")).status_code == 404
         assert erase(main, by("ada", user), agents="yes").status_code == 400
         asked = erase(main, by("ada", user))
         assert (asked.status_code, asked.json()["kind"], asked.json()["total"]) == (409, "has_agents", 1)
+        known = {"agents": 1, "also_kept_by": ["bob"], "refused": asked.json()}
+        assert meets(main, by("ada", user)).json() == known
+        assert meets(main, by("ada", user), agents=True).json() == {**known, "refused": None}
+        assert meets(other, by("bob", user)).json() == {"agents": 0, "also_kept_by": ["ada"], "refused": None}
+        assert meets("s_nosuch", by("bob", user)).status_code == 404
         assert _files(hub / "accounts") == before
 
         done = erase(main, by("bob", user + " siftd:admin"), agents=True, reason="a  key: leaked")
         assert (done.status_code, done.json()) == (
             200,
-            {"erased": [main, agent], "in_old_database": [], "indexed": True},
+            {"erased": [main, agent], "in_old_database": [], "also_kept_by": ["bob"], "indexed": True},
         )
         assert [row["id"] for row in idx_query.list_conversations(hub / "index.db", n=0)["conversations"]] == [other]
         assert not zanzibar(hub / "accounts" / "ada") and zanzibar(hub / "accounts" / "bob")
@@ -1476,6 +1486,8 @@ def test_what_siftd_cannot_erase_it_leaves_whole_and_says_why(tmp_path: Path) ->
         assert client.get("/api/v1/me").json() == {"name": None, "may": {"tag": True, "erase": "any"}}
         told = client.post(f"/api/v1/conversations/{meta['codex_legacy_id']}/erase", json={"agents": False})
         assert (told.status_code, told.json()["kind"]) == (409, "old_database")
+        met = client.get(f"/api/v1/conversations/{meta['codex_legacy_id']}/erase").json()
+        assert met == {"agents": 0, "also_kept_by": [], "refused": told.json()}
         assert idx_query.resolve_session_id(idx, meta["codex_legacy_id"])
 
     # Aider keeps every conversation of a folder in one file

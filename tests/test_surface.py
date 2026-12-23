@@ -1005,6 +1005,16 @@ def test_siftd_erase_takes_a_conversation_out_for_good(tmp_path: Path, monkeypat
     assert [e.reason for e in erased_logs(tmp_path / "vault", device_name())] == ["a key", "a key"]
     assert _siftd(*paths, "rebuild", "--no-atlas", "--quiet") == (0, "", "") and listed() == {two}
 
+    # It goes on: what is new is kept, and what was erased stays so
+    log = tmp_path / "logs" / "s-one.jsonl"
+    later = {**json.loads(log.read_text()), "uuid": "later", "message": {"role": "user", "content": "a new day"}}
+    log.write_text(log.read_text() + json.dumps(later) + "\n")
+    assert _siftd(*paths, "capture", "--path", str(log), "--force", "--quiet") == (0, "", "")
+    assert _siftd(*paths, "ingest", "--skip-capture", "--no-atlas", "--quiet") == (0, "", "")
+    assert listed() == {one, two}
+    shown = _siftd(*paths, "show", one, "--md")[1]
+    assert "a new day" in shown and "words of s-one" not in shown
+
 
 _HOME = '[sync.remotes.home]\npath = "https://home.example"\n'
 _WORK = '[sync.remotes.work]\npath = "https://work.example"\n'

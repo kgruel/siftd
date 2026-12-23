@@ -32,6 +32,7 @@ from verify.helpers import (
     build_rich_v16_db,
     find_bun,
     free_port,
+    is_read,
 )
 
 FIXTURES = REPO_ROOT / "tests" / "fixtures"
@@ -397,7 +398,7 @@ def test_gate2_every_route_oidc_scope_policy_and_one_pool(tmp_path: Path) -> Non
             alice = _mint("alice", roles=["siftd:access", "siftd:read"])
             auditor = _mint("auditor", roles=["siftd:access", "siftd:read", "siftd:annotate"])
             for ask in asks:
-                if ask["method"] == "GET":
+                if is_read(ask):
                     mine, theirs = (client.request(**ask, headers=who) for who in (alice, auditor))
                     assert (mine.status_code, mine.content) == (theirs.status_code, theirs.content), ask
                     assert mine.status_code == (404 if "/live/" in ask["url"] else 200), ask

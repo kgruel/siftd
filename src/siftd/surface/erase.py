@@ -2,7 +2,7 @@
 
 A conversation is erased with every copy of its log that the store holds. The record stays, in the erasure log of the
 machine or server it was erased on: that is how the other machines hear of it, and how a copy that arrives later is
-erased as well.
+erased as well. What is captured of the conversation after that is new, and is kept as anything else is.
 """
 
 from __future__ import annotations
@@ -35,9 +35,27 @@ class CannotErase(ValueError):
 
 
 @dataclass(frozen=True)
-class ErasedConversations:
-    ids: tuple[str, ...]
-    in_old_database: tuple[str, ...]  # those of them whose text the read-only database of 0.17 still holds
+class Erasure:
+    """What erasing a conversation meets."""
+
+    erasing: tuple[Logged, ...]
+    agents: int  # how many it sent, and they sent, whether or not they are to be erased
+    refused: CannotErase | None
+
+    @property
+    def ids(self) -> tuple[str, ...]:
+        return tuple(one.id for one in self.erasing)
+
+    @property
+    def in_old_database(self) -> tuple[str, ...]:
+        """Those of them whose text the read-only database of 0.17 still holds."""
+        return tuple(one.id for one in self.erasing if one.in_old_database)
+
+    @property
+    def also_kept_by(self) -> tuple[str | None, ...]:
+        """Whoever else has one of them, and keeps it: what is in another's account is theirs. None is the server's
+        own store."""
+        return tuple(sorted({who for one in self.erasing for who in one.kept_by}, key=lambda who: who or ""))
 
 
 @dataclass(frozen=True)
@@ -48,6 +66,32 @@ class ErasedLog:
     source: str
     by: str
     reason: str
+
+
+def plan_erasure(
+    ref_or_id: str, *, index_path: Path, agents: bool | None = None, only_of: str | None = None
+) -> Erasure:
+    """What :func:`erase_conversation` would do, and whether it would. Nothing is changed.
+
+    ``only_of`` is the account of a caller who may erase nobody else's: another's raises PermissionError. ``agents``
+    left open is refused where there are any, since their logs hold what the conversation told them; where neither
+    answer would help, it is refused for that.
+    """
+    family = tuple(logs_of_conversation(index_path, ref_or_id) or ())
+    if not family:
+        raise FileNotFoundError("conversation not found")
+    if only_of is not None and family[0].owner != only_of:
+        raise PermissionError("only its owner or an admin may erase a conversation")
+    erasing, count = family if agents else family[:1], len(family) - 1
+    refused = _why_not(erasing)
+    if count and agents is None and not (refused and _why_not(family)):
+        refused = CannotErase(
+            "has_agents",
+            f"it sent {count:,} agent{'' if count == 1 else 's'}, whose logs hold what it told them: say whether they "
+            "are to be erased too",
+            total=count,
+        )
+    return Erasure(erasing, count, refused)
 
 
 def erase_conversation(
@@ -61,55 +105,41 @@ def erase_conversation(
     by: str | None = None,
     reason: str = "",
     only_of: str | None = None,
-) -> ErasedConversations:
+) -> Erasure:
     """Erase a conversation, and with ``agents`` those of the agents it sent, all of them or none.
 
-    ``only_of`` is the account of a caller who may erase nobody else's: another's raises PermissionError. ``agents``
-    left open raises :class:`CannotErase` where there are any, since their logs hold what the conversation told them.
-    The index is not touched: it follows at its next update.
+    Raises what :func:`plan_erasure` raises, and :class:`CannotErase` where that refuses. The index is not touched: it
+    follows at its next update.
     """
-    family = logs_of_conversation(index_path, ref_or_id)
-    if family is None:
-        raise FileNotFoundError("conversation not found")
-    if only_of is not None and family[0].owner != only_of:
-        raise PermissionError("only its owner or an admin may erase a conversation")
-    if len(family) > 1 and agents is None:
-        count = len(family) - 1
-        raise CannotErase(
-            "has_agents",
-            f"it sent {count:,} agent{'' if count == 1 else 's'}, whose logs hold what it told them: say whether they "
-            "are to be erased too",
-            total=count,
-        )
-    erasing = family if agents else family[:1]
-    _refuse_unless_all_can(erasing)
-
-    owner = family[0].owner
+    plan = plan_erasure(ref_or_id, index_path=index_path, agents=agents, only_of=only_of)
+    if plan.refused:
+        raise plan.refused
+    owner = plan.erasing[0].owner
     if owner is not None and accounts_dir is None:
         raise ValueError(f"the index is over accounts, and the folder that keeps {owner!r}'s was not named")
     vault = Vault(
         account_dirs(accounts_dir, owner)[0] if owner and accounts_dir else vault_dir, normalize_device(device)
     )
-    for log in dict.fromkeys(log for one in erasing for log in one.logs):
+    for log in dict.fromkeys(log for one in plan.erasing for log in one.logs):
         erase_source(vault, Address(*log), reason=_said(by, reason))
-    return ErasedConversations(
-        tuple(one.id for one in erasing), tuple(one.id for one in erasing if one.in_old_database)
-    )
+    return plan
 
 
-def _refuse_unless_all_can(erasing: list[Logged]) -> None:
+def _why_not(erasing: tuple[Logged, ...]) -> CannotErase | None:
+    """What keeps these from being erased, all of them and nothing else."""
     names = {one.id for one in erasing}
     if old := [one for one in erasing if not one.logs]:
-        raise CannotErase(
+        return CannotErase(
             "old_database",
             f"{old[0].id} is only in the database of siftd 0.17 and earlier, which siftd reads and never changes",
         )
     if others := {other for one in erasing for other in one.shares} - names:
-        raise CannotErase(
+        return CannotErase(
             "shared_log",
             f"its harness keeps {len(others):,} other conversations in the same file, and siftd erases a log whole",
             total=len(others),
         )
+    return None
 
 
 def _said(by: str | None, reason: str) -> str:

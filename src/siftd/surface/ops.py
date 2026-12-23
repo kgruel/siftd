@@ -329,7 +329,11 @@ def build_faces(default_context: CallContext | None = None) -> Faces:
         gc: Annotated[bool, Arg(help="Run chunk garbage collection after settling")] = False,
         caller: Caller = Caller("python"),
     ) -> Answer[dict[str, Any]]:
-        """Erase a conversation for good, or a captured line, generation, or source."""
+        """Erase a conversation for good, or a captured line, generation, or source.
+
+        What is captured of the conversation after that is kept: one that goes on, or is resumed, is listed again
+        with that alone.
+        """
         ctx = _ctx(caller)
         if not address.startswith("cap:"):
             try:
@@ -345,11 +349,16 @@ def build_faces(default_context: CallContext | None = None) -> Faces:
                 )
             except CannotErase as exc:
                 raise BadInput(f"{exc} (--agents or --no-agents)" if exc.kind == "has_agents" else str(exc)) from exc
-            kept = Remainder(kind="old-database", note=_IN_OLD_DATABASE, count=len(done.in_old_database))
+            kept = []
+            if done.in_old_database:
+                kept.append(Remainder(kind="old-database", note=_IN_OLD_DATABASE, count=len(done.in_old_database)))
+            if done.also_kept_by:
+                others = ", ".join(who or "the server's own store" for who in done.also_kept_by)
+                kept.append(Remainder(kind="also-kept", note=f"kept by others who have it too: {others}"))
             _, remainders = _run_rebuild(ctx, atlas=True, include_legacy=True, incremental=True)
             return Answer(
                 data={"erased": list(done.ids)},
-                remainder=(*((kept,) if done.in_old_database else ()), *remainders),
+                remainder=(*kept, *remainders),
             )
         addr = Address.parse(address)
         erased = capture_vault.erase_source(

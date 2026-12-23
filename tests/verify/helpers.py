@@ -10,7 +10,7 @@ import shutil
 import socket
 import sqlite3
 import sys
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -847,3 +847,8 @@ def asks_of_every_data_route(
                 for method in sorted(handler.http_methods - {"OPTIONS"})
             ]
     return asks
+
+
+def is_read(ask: Mapping[str, Any]) -> bool:
+    """Whether everybody who may read gets the same answer. What an erasure would meet is told to who may erase."""
+    return ask["method"] == "GET" and not ask["url"].endswith("/erase")
