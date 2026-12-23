@@ -538,6 +538,9 @@ conversations.
   `laneGlance`; never once a server has said it does not read its logs). `lib/live.ts` then
   answers the same object, and Exact commits nothing. So an answer holds no clock: the server
   counts whole minutes.
+- **A running row's project, model, turns, tokens and cost stand in the list's columns**, under the
+  same room (`LaneRow`, `live.contract`), because the names over the list are read as theirs. Change
+  a width in `RowLine` and change it there; `tests/live.test.ts` holds the two together.
 - **`RESUME` is not offered while a session is on the board**, waiting or not: a log does not
   say that its process has ended, and two on one session would write over each other.
 - **What the archive does not hold cannot be saved.** `EXPORT .MD` stands only for a
