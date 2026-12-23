@@ -6,7 +6,7 @@ import { transcript, sought, fits, cover, copied, saved, callDetail, tag } from 
 import { assay, plateAim } from './lib/assay';
 import { fieldSurfaces, drawField, fieldBrush, fieldLandings, fieldLens, fieldProbe } from './lib/field';
 import { plateSurfaces, drawPlate } from './lib/plates';
-import { atlasSurfaces, drawAtlas, atlasView, atlasLens, atlasProbe } from './lib/atlas';
+import { atlasSurfaces, drawAtlas, atlasView, atlasLens, atlasProbe, atlasTime } from './lib/atlas';
 import { xray } from './lib/xray';
 import { files } from './lib/files';
 import { related } from './lib/related';
@@ -20,7 +20,7 @@ askEarly();
 lookEarly();
 export const grants = 'net.fetch http:\nnet.fetch https:';
 
-const sources: Sources = { pour, answered, typed, sift, passages, listRows, listRowWith, transcript, sought, fits, cover, copied, saved, callDetail, tag, assay, plateAim, fieldLens, fieldBrush, fieldLandings, fieldProbe, atlasView, atlasLens, atlasProbe, xray, files, related, swarm, signin, enter, leave, lane, running };
+const sources: Sources = { pour, answered, typed, sift, passages, listRows, listRowWith, transcript, sought, fits, cover, copied, saved, callDetail, tag, assay, plateAim, fieldLens, fieldBrush, fieldLandings, fieldProbe, atlasView, atlasLens, atlasProbe, atlasTime, xray, files, related, swarm, signin, enter, leave, lane, running };
 
 export const answer: Answer = (source, args, store, storage, native) =>
   sources[source](args, store, storage, native);

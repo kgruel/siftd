@@ -2202,7 +2202,7 @@ test "a grain pressed on the sheet opens it, and Escape brings the sheet back ex
   clock +400
   expect state placeAt == 2
   expect state azdeep == true
-  tap "atlas-ground" drag 1 0 from 528 380 mouse
+  tap "atlas-ground" drag 1 0 from 528 344 mouse
   clock data
   clock settle
   expect state reading == true
@@ -2236,6 +2236,69 @@ test "a place's name filters by it at once, as any name does, and again takes it
   tap "field-probe"
   clock data
   expect state probed.refused == ""
+
+// The days (lib/atlas/time.ts). The stand-in's five began one a day, 16 to 20 November; a day on the strip is 189 px.
+test "a drag across the days writes them as a filter, a drag on the span slides it, and Return adds it"
+  at "/atlas"
+  clock data
+  clock +500
+  expect text "kept" == "5"
+  tap "atlas-strip" drag 300 0 from 30 30 over 300 mouse
+  clock data
+  expect text "field" == "on:2026-11-16..2026-11-17"
+  expect text "kept" == "2"
+  tap "atlas-strip" drag 200 0 from 240 30 over 300 mouse
+  clock data
+  expect text "field" == "on:2026-11-17..2026-11-18"
+  type "atlas-strip" key "ArrowRight"
+  clock +10
+  clock data
+  expect text "field" == "on:2026-11-18..2026-11-19"
+  expect state stack == ""
+  type "atlas-strip" key "Enter"
+  clock data
+  expect state stack == "on:2026-11-18..2026-11-19"
+  expect state draft == ""
+  expect text "kept" == "2"
+
+test "a span that stands is moved where it stands, in one step; the other filters stay"
+  at "/atlas?m=ws%3Asiftd%7Con%3A2026-11-19..2026-11-20"
+  clock data
+  clock +500
+  expect text "kept" == "2"
+  tap "atlas-strip" drag -188 0 from 760 30 over 300 mouse
+  clock data
+  expect state stack == "ws:siftd|on:2026-11-18..2026-11-19"
+  expect state draft == ""
+  expect text "kept" == "1"
+
+test "Play fills the map and then keeps everything again; pressed once more, or Escape, it stops where it is"
+  at "/atlas"
+  clock data
+  clock +500
+  tap "atlas-play"
+  clock +8000
+  clock data
+  expect state tmode == "play"
+  expect state atime.done == false
+  expect state atime.count == 2
+  tap "atlas-play"
+  clock data
+  expect state tmode == ""
+  expect text "kept" == "2"
+  expect text "field" == "on:2026-11-16..2026-11-17"
+  tap "atlas-play"
+  clock +20000
+  clock data
+  expect state tmode == ""
+  expect state draft == ""
+  expect text "kept" == "5"
+  tap "atlas-play"
+  clock +5000
+  type "atlas-strip" key "Escape"
+  clock data
+  expect state tmode == ""
+  expect tree has "atlas-page"
 
 test "a claim staked across the sheet writes its polygon into the draft, shows its papers, and Return stands it"
   at "/atlas"

@@ -154,7 +154,11 @@ saves that as a PNG.
 places named, the density as contours, and the list of places beside it. It needs siftd's
 embeddings. A sift lights the kept on it. A place, or an area drawn round some ground, is a
 filter: a press on a place's name puts it on, as a press does everywhere; an area is written into
-the box first, to be drawn again or added.
+the box first, to be drawn again or added. Under the map lie the **days**: a bar a week of what the
+other filters keep. Drag across them and only the conversations of that span are lit; drag the span
+to slide it, or an end of it to make it longer. It is written into the box as `on:A..B`, so it works on
+every page once it is added; one that stands is moved where it stands. A press where nothing is drawn
+keeps that month. `PLAY` moves a span on to the last day; with none, the map fills from the first.
 
 **A window narrower than 900 px** gets the same sift as a page: the filters are a strip of chips,
 the picture a short strip of dots, the list the page, and a conversation takes the screen.
@@ -316,6 +320,8 @@ being written, the list's order and the turn you are at are no steps.
 | | `j`, `k`, Return | step through the kept in view, the costliest first; open the one you are on |
 | | Shift and drag, or `AREA` and drag | filters by the area drawn |
 | Its list of places | the arrows, Return, Space | walk it; go to the place; filter by it |
+| Its days | the arrows, PageUp and PageDown, Home and End | slide the span by a day, by 30, to the first or the last (with none, the last 30 days) |
+| | Return, Escape | adds it as a filter; stops `PLAY`, then clears the span |
 
 ## How it is put together
 
@@ -355,7 +361,7 @@ the **data module**; it has no page, no clock and no layout.
 | `lib/field/` | The field: `sim.ts` (the springs), `draw.ts` (the surfaces: still, fly, the loupe's own, the narrow strip), `store.ts` (what a sift writes for the draw, by sequence number), `grid.ts` (hit-testing), `lens.ts` (the loupe and the nearest-dot rule), `strata.ts` (the dense horizon, a `bay`'s sediment, the plate's drift), `ghosts.ts` (where a `bay`'s dots would land), `clock.ts` (the time axis, the brush), `palette.ts` (the field's colours), `card.ts` (the loupe's card), `sources.ts` (what the draw cannot say to the view), `index.ts`. |
 | `lib/assay.ts`, `lib/economy.ts`, `lib/days.ts`, `lib/dial.ts` | The `assay` source, and its numbers with no clock and no drawing: the cost and the token ledger, the calendar, the dial. |
 | `lib/plates/` | The assay's canvases: `one.ts` the ledger, `time.ts` the calendar and dial, `card.ts` the card, and what they share (`frame.ts`, `ink.ts`, `glyphs.ts`, `ease.ts`, `palette.ts`, `store.ts`, `index.ts`). |
-| `lib/atlas/` | The atlas: `data.ts` (`/api/v1/atlas` loaded once, in sheet units, 0 to 1000 a side), `view.ts` (the fit, the zoom, the glide), `relief.ts` (the density, the contours, each place's peak), `names.ts` (where each name stands and which print), `sheet.ts` (what the sheet keeps of a map), `draw.ts` and `draw-sizes.ts` (the two canvases), `lens.ts` (the loupe's pick), `claim.ts`, `place.ts` (a place's card), `filter.ts` (the atlas filter), `sources.ts`, `index.ts`. |
+| `lib/atlas/` | The atlas: `data.ts` (`/api/v1/atlas` loaded once, in sheet units, 0 to 1000 a side), `view.ts` (the fit, the zoom, the glide), `relief.ts` (the density, the contours, each place's peak), `names.ts` (where each name stands and which print), `sheet.ts` (what the sheet keeps of a map), `draw.ts` and `draw-sizes.ts` (the two canvases), `lens.ts` (the loupe's pick), `claim.ts`, `place.ts` (a place's card), `filter.ts` (the atlas filter), `time.ts` (the days under the map: a span, what a hand or a key makes of it, where `PLAY` is), `source-time.ts` and `draw-time.ts` (what the view and the canvases have of it), `sources.ts`, `index.ts`. |
 | `lib/xray.ts`, `lib/files.ts`, `lib/related.ts`, `lib/lineage.ts` | The X-Ray's log, from the `turn_metrics` of the Reader's own base fetch, and the `papers`: `/files`, `/related`, and the swarm (from the corpus's `parent` and `kin`). |
 | `lib/zone.ts` | The viewer's clock: what it read at a moment (`toLocal`), and the moment it read so (`toMoment`). |
 | `lib/format.ts`, `lib/marks.ts`, `lib/type.ts` | Numbers and dates; which mark and name a harness or lab goes by; the four type roles' font stacks for the canvases, and their advances, so the data module can lay out text it cannot measure. |
@@ -735,6 +741,15 @@ print, their boxes and the figures at every view it lists.
   them. For the same reason no contour is drawn in `ink`: the ground lies under the kept.
 - **The ground runs on under a name.** A contour is faded there, not cut (`UNDER_NAME`,
   `lib/atlas/draw.ts`), as far as leaves the name at Lc 60 over it.
+- **The days keep no filter of their own.** The span on the strip is the `on:` of whole days in the draft,
+  else the last one that stands; what moves it writes that token and nothing else (`daysToken`). The strip
+  runs over all the archive in view, whatever is filtered, so that nothing slides under the hand; its bars
+  count what the filters other than the span keep.
+- **What moves is drawn apart.** While a span is in the hand or `PLAY` runs, `atlasDays` has the span's dots,
+  sixty times a second and with no commit, and the sheet lies still under it with every dot held (`moves`).
+  The figures, the places and the box follow about three times a second, since a sift costs some 45 ms at
+  20,000. At rest the sheet has the dots itself and `atlasDays` is empty. While a span that stands is moved it
+  is out of the sift (`tlift`, `sifts` in `app.contract`), and it goes back as one step that Back undoes.
 - **The margin says what the page does not.** How many are kept is in the bar and what filters
   stand is in the ribbon, so the title block has neither: it has what the kept cost, their labs
   (which sum to the bar's count), and how many of them are not on the map and why. A place is
@@ -1301,6 +1316,10 @@ builds another artefact (`target/web-dist`), whose size does not compare.
 - **With a place held, a zoom drops a few frames** (5 of about 115 on a wheel run): the stroke
   of about 1,100 rings. Left on purpose, since every cure tried draws something else while the
   hand moves.
+- **The map is today's, whatever the days say.** A span lights its conversations where they lie now; the map as it
+  was drawn then is not kept, and nothing in it moves.
+- **The days are whole days.** A span of minutes (`on:…T10:15..12:30`) and `7d` are filters like any other: the
+  bars show what they leave, and the strip does not take hold of them.
 - **It has no pinch on a touch screen**: Exact's web input gives a handler one pointer at a
   time. The levels are in the legend and not along the lines.
 - **It needs siftd's embeddings** on the machine that serves it.

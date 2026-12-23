@@ -1,4 +1,4 @@
-use Time, Viewport, Page, Pour, Answered, Geo, Filter, Share, Bin, Decade, Row, List, Hint, Typed, Sieve, Lens, Brush, FieldProbe, Landings, SoundHit, Transcript, Looked, Cover, Given, Call, Reply, Account, Assay, Aim, AtlasView, AtlasProbe, XRayView, FilesView, RelatedView, SwarmView, Lane, Running, Fits from "./shapes.contract"
+use Time, Viewport, Page, Pour, Answered, Geo, Filter, Share, Bin, Decade, Row, List, Hint, Typed, Sieve, Lens, Brush, FieldProbe, Landings, SoundHit, Transcript, Looked, Cover, Given, Call, Reply, Account, Assay, Aim, AtlasView, AtlasProbe, XRayView, FilesView, RelatedView, SwarmView, Lane, Running, Fits, AtlasTime from "./shapes.contract"
 use Stamp, Fact, Meta, Display, Key, Slab, KeyButton, KeySwitch, KeyPick, KeyOpen, KeyLink, KeyGlyph, KeyGlyphSwitch, KeyAim, KeyName, Glyph, Rivets, PanMark, plural, grouped, tagToken, monoW, RowLine, RowList, ListHead, listHead, rowCalled, KeyHeavy, LoupeCard from "./parts.contract"
 use Mark from "./marks.contract"
 use Reader from "./reader.contract"
@@ -295,6 +295,20 @@ component App
   state aly = 0
   state placeAt = -1
   state akey = ""
+  // Time on the atlas (lib/atlas/time.ts). `tmode` is what has the strip: "hand" from a press to its release, "play", a
+  // key's name until its span is written; "" is nothing. It moves the span `tfrom`..`tto`: by what `tx0` is on, to `tx`,
+  // or as Play number `tplay` does. `tlift` is a filter that stands and is being moved: out of the sift until it is put back.
+  state tw = 0
+  state tmode = ""
+  state tdrag = false
+  state tx0 = -1
+  state tx = -1
+  state tfrom = 0
+  state tto = -1
+  state tfills = false
+  state tplay = 0
+  state ttick = 0
+  state tlift = ""
   state xrayOpen = false
   state xrayDown = false
   state xrayAim = -1
@@ -368,12 +382,14 @@ component App
   derive news = pour.newest > edition ? pour.fresh : 0
   // The filters Return would stand, known at the letter: the sift follows the draft a moment later.
   resource typed = typed(draft) as shape Typed else empty()
-  resource answered = answered(stack, live, ordered, edition) as shape Answered else empty()
-  resource sieve = sift(stack, live, tray, arrange, openId, readFirst, viewport.width, viewport.height, time.timeZone, unfolded, ordered, edition, answered.landed, (pour.shown > 0 ? 0 : counted)) with time.epochAtZero, (`${stack}|${live}`.includes("is:live") ? lane.marks : lane.spared) as shape Sieve else empty()
+  derive tmoves = mapping and (tmode == "hand" ? tdrag : tmode != "")
+  derive sifts = tmoves and tlift != "" ? stack.split("|").filter(t => t != tlift).join("|") : stack
+  resource answered = answered(sifts, live, ordered, edition) as shape Answered else empty()
+  resource sieve = sift(sifts, live, tray, arrange, openId, readFirst, viewport.width, viewport.height, time.timeZone, unfolded, ordered, edition, answered.landed, (pour.shown > 0 ? 0 : counted)) with time.epochAtZero, (`${sifts}|${live}`.includes("is:live") ? lane.marks : lane.spared) as shape Sieve else empty()
   resource lane = lane(openId, time.timeZone) with time.epochAtZero, page.visibilityState, met as shape Lane else empty()
   resource running = running(sieve.laneSeq, laneRows, lane.seq, (laneOver or laneHeld)) as shape Running else empty()
   // Why the rows near the screen are here: asked for the rows that are laid, kept in the data module.
-  resource passages = passages(stack, live, sieve.listSeq, listY, seek) as shape number else empty()
+  resource passages = passages(sifts, live, sieve.listSeq, listY, seek) as shape number else empty()
   resource near = listRows(sieve.listSeq, passages, listY, (reading ? -1 : sel), seek) as shape List else empty()
   resource looked = sought(openId, stack) when openId != "" as shape Looked else empty()
   resource script = transcript(openId, show, (windowFor == openId ? turnsFrom : byAddress ? max(0, addressed - 1) : -1), (byAddress ? max(turnsShown, addressed + 5) : turnsShown), time.timeZone, stack, matchAsked, looked.key) with time.epochAtZero when openId != "" as shape Transcript else empty()
@@ -413,8 +429,9 @@ component App
   resource brush = fieldBrush(bx, px, sieve.fieldSeq) when down and dragged as shape Brush else empty()
   resource landing = fieldLandings(sieve.fieldSeq) when soundOn and not still as shape Landings else empty()
   resource probed = fieldProbe(probeTick) as shape FieldProbe else empty()
-  resource atlas = atlasView(sieve.fieldSeq, aw, ah, avx, avy, avz, claim, stack, draft, aheed, (anamed ? arest : aheed), time.timeZone) when mapping as shape AtlasView else empty()
+  resource atlas = atlasView(sieve.fieldSeq, aw, ah, avx, avy, avz, claim, sifts, draft, aheed, (anamed ? arest : aheed), time.timeZone) when mapping as shape AtlasView else empty()
   resource atlasAt = atlasLens(apx, apy, acx, acy, azc, atlas.seq, sieve.fieldSeq, time.timeZone, aw, ah, akey) when mapping and (apx >= 0 or akey != "") and not aname as shape Lens else empty()
+  resource atime = atlasTime(atlas.seq, sieve.fieldSeq, sifts, live, tw, (tmode == "hand" and not tdrag ? "" : tmode), tx0, tx, tfrom, tto, tplay, ttick, time.timeZone) when mapping as shape AtlasTime else empty()
   resource atlasProbed = atlasProbe(probeTick) when mapping as shape AtlasProbe else empty()
   derive ak0 = aw > 36 and ah > 36 and atlas.spanX > 0 and atlas.spanY > 0 ? min((aw - 36) / atlas.spanX, (ah - 36) / atlas.spanY) : 1
   derive azc = min(max(az, 1), atlas.zoomMax > 0 ? atlas.zoomMax : 64)
@@ -627,7 +644,7 @@ component App
   // It is taken at once unless a hand is on the list (it is scrolled, a row is selected or pointed at, the field is
   // being brushed, a conversation is open): then the hopper says how many wait, and a press takes them.
   derive watched = page.visibilityState != "hidden"
-  derive hand = (listY > 0 and not weighing and not mapping) or sel >= 0 or hot != "" or down or reading
+  derive hand = (listY > 0 and not weighing and not mapping) or sel >= 0 or hot != "" or down or reading or tmoves
   task listens when watched and not unread and (pour.shown > 0 or (failed(pour) and not signinAsked))
     every(20000, listen)
   task leaves when not left and not (watched and page.hasFocus)
@@ -657,6 +674,7 @@ component App
     laneRoom = laneHad
 
   action edit(v: string)
+    timeDrop()
     lent = false
     draft = v.replaceAll("|", " ")
     sel = -1
@@ -692,7 +710,9 @@ component App
     let q = withPlace(next == "" ? "" : `?m=${encodeURIComponent(next)}${ordered == "" ? "" : `&o=${ordered}`}`, reading ? place : "")
     nav = push(nav, (reading ? path("conv", openId) : weighing ? path("assay") : mapping ? path("atlas") : carding ? path("card") : path("home")) + q)
   action commit
-    if sel >= 0 and not reading
+    if tmode == "play"
+      timeStop()
+    else if sel >= 0 and not reading
       openSelected()
     else
       if hintAt >= 0
@@ -1409,6 +1429,88 @@ component App
         atlasSet(p.gx, p.gy, p.gz, true)
       case none
         placeAt = -1
+  action timeSize(w: number, h: number)
+    tw = floor(w)
+  // A press on the strip takes the span as it is: Play stops where it was read last.
+  action timePress(e: PointerEvent)
+    if e.button == 0 and atime.ready
+      tmode = "hand"
+      tdrag = false
+      tx0 = e.offsetX
+      tx = e.offsetX
+      tfrom = atime.from
+      tto = atime.to
+      tlift = atime.standing != "" ? atime.standing : tlift
+  action timeMove(e: PointerEvent)
+    tx = e.offsetX
+    if tmode == "hand" and not tdrag and max(e.offsetX - tx0, tx0 - e.offsetX) > 2
+      tdrag = true
+  action timeRelease(e: PointerEvent)
+    if tmode == "hand"
+      timeWrite(tdrag ? (atime.whole ? "" : atime.token) : atime.tap)
+  action timeLeave(on: bool)
+    if not on and tmode != "hand"
+      tx = -1
+  // The span as a filter: in the place of the one that was moved, else written in the box, to be drawn again or added.
+  action timeWrite(token: string)
+    let lifted = tlift
+    tmode = ""
+    tdrag = false
+    tlift = ""
+    sel = -1
+    hintAt = -1
+    draft = lifted != "" ? "" : token
+    live = lifted != "" ? "" : token
+    if soundOn and not still
+      playSound("assets/sounds/brush.wav", gain=0.18, group="brush", playbackRate=1.2)
+    if lifted != "" and lifted != token
+      setStack(stack.split("|").map(t => t == lifted ? token : t).filter(t => t != "").join("|"))
+  action timePlay
+    if tmode == "play"
+      timeStop()
+    else
+      if atime.ready
+        tlift = atime.standing
+        tfrom = atime.playFrom
+        tto = atime.playTo
+        tfills = atime.fills
+        tplay = tplay + 1
+        tmode = "play"
+  action timeStop
+    timeWrite(atime.whole ? "" : atime.token)
+  // The canvases go by their own frames; the page reads where they are a few times a second, and the sift follows.
+  task timeTicks when mapping and tmode == "play" key=tplay
+    every(120, timeTick)
+  action timeTick
+    ttick = ttick + 1
+  task timeSifts when tmoves and (tmode == "play" or tmode == "hand") and atime.token != live
+    every(320, timeSift)
+  action timeSift
+    draft = atime.token
+    live = atime.token
+  task timeArrives when mapping and tmode == "play" and atime.done key=tplay
+    after(1, timeStop)
+  task timeQuits when not mapping and tmode != ""
+    after(1, timeDrop)
+  action timeDrop
+    tmode = ""
+    tdrag = false
+    tlift = ""
+  action timeKey(k: string)
+    if k == "ArrowLeft" or k == "ArrowRight" or k == "ArrowUp" or k == "ArrowDown" or k == "PageUp" or k == "PageDown" or k == "Home" or k == "End"
+      preventDefault()
+      stopPropagation()
+      if atime.ready and tmode != "hand"
+        tlift = tmode == "" ? atime.standing : tlift
+        tfrom = atime.from
+        tto = atime.to
+        tmode = k
+    if k == "Enter" and draft != ""
+      preventDefault()
+      stopPropagation()
+      commit()
+  task timePut when tmode != "" and tmode != "hand" and tmode != "play" key=`${tmode}|${tfrom}|${tto}`
+    after(1, timeStop)
   action toggleXray
     xrayOpen = not xrayOpen
     xrayAim = -1
@@ -1608,7 +1710,9 @@ component App
         if help
           help = false
         else
-          if hintAt >= 0
+          if tmode == "play"
+            timeStop()
+          else if hintAt >= 0
             hintAt = -1
           else
             if draft != ""
@@ -1752,7 +1856,9 @@ component App
                       AtlasPage(atlas=atlas, at=atlasAt, sieve=sieve, stack=stack, query=query, draft=draft, ax=acx, ay=acy, az=azc, k=ak, aw=aw, ah=ah, vx=avx, vy=avy, vz=avz, glideN=aglide, gliding=agliding,
                         apx=apx, apy=apy, adown=adown, overName=aname, claiming=claiming, claim=claimShown, claimDrag=aclaimDrag, placeAt=placeAt, still=still, dark=dark,
                         move=atlasMove, press=atlasPress, release=atlasRelease, leave=atlasLeave, wheel=atlasWheel, zoom=atlasZoom, home=atlasHome, claimKey=atlasClaim, place=atlasPlace, pick=toggle,
-                        size=atlasSize, keyed=atlasKey, nameOver=atlasName, heedTo=atlasHeed, letGo=alet, walked=akey)
+                        size=atlasSize, keyed=atlasKey, nameOver=atlasName, heedTo=atlasHeed, letGo=alet, walked=akey,
+                        days=atime, moves=tmoves, playing=(tmode == "play"), play=(tmode == "play" ? tplay : 0), dfrom=(tmode == "play" ? tfrom : atime.from), dto=(tmode == "play" ? tto : atime.to), fills=tfills, dw=tw, dayHeld=(tmode == "hand"),
+                        daySize=timeSize, dayPress=timePress, dayMove=timeMove, dayRelease=timeRelease, dayLeave=timeLeave, dayKey=timeKey, playDays=timePlay, zone=time.timeZone)
                 else
                   column position="absolute" left=0 top=0 height=geo.stageH width=geo.hopper box-sizing="border-box" align-items="center" padding="6px 0 0"
                     background-color="sunk" border-right="1px solid var(--line)" gap=8
@@ -2522,6 +2628,7 @@ component Legend
               Pressed(wide=wide, keys="shift", does="hold it and drag round an area to filter by it")
               Pressed(wide=wide, keys="j k return", does="step through the kept, the costliest first; open one")
               Pressed(wide=wide, keys="return space", does="in its list of places: go there; filter by it")
+              Pressed(wide=wide, keys="arrows", does="on the days under it: slide the span by a day; Return adds it")
           HelpGroup(name="In the picture and the list")
             Sign(wide=wide, sign="a dot", keeps="one conversation. Its size is its tokens, its colour the lab. A diamond is a sub-agent; hollow, no known price; a notch, a failed call")
             Sign(wide=wide, sign="\u{25c6}22", keeps="a swarm: the 22 sub-agents it sent out")
