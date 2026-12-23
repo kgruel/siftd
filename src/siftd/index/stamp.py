@@ -14,7 +14,7 @@ from siftd.pricing import PriceEntry
 # 3: a workspace's name is its project's, siftd:warmup, siftd:suggestion and siftd:unanswered, and nothing for a
 #    conversation with nothing in it.
 # 4: an opening is two lines where a conversation is not called by its first words, and `<synthetic>` is no model.
-# 5: a title is a column of its own and an opening one line.
+# 5: a title is a column of its own and an opening one line, and an image's closing tag alone opens nothing.
 FOLD_VERSION = 5
 
 

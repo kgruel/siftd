@@ -106,6 +106,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A conversation that began with a picture is no longer called `</image>`. Codex writes the tags round a picture as texts of their own, or with text between them; both tags now go, as the opening one did. An `</image>` among somebody's words, with no opening tag before it, stays.
 - The web UI reads every moment with the clock its time zone had then. It used today's offset for the whole year, so in winter `on:`, `at:`, `dow:`, the clock axis, a drag on the picture and the assay's days and hours put every moment of the summer an hour early, and some on the day before.
 - In the web UI, `/` is no letter while the filter box has the focus only because the page opened so. `g` opens a row that says `YOUR TURN` also when it has waited for hours. A swarm's agents stand in the order the list's head states. A meaning marks the words that carry it and not its `a` or `for`, and a folded swarm shows the figure of its nearest agent (`◆0.29`), which is why it stands where it does. The model a tool failed most with, or a project was mostly with, filters by both. A drag over an empty picture writes nothing, and a filter not asked for yet has no count.
 - A running conversation opened in the web UI could ask for its text over and over: it is laid from past its end, and the marker at its top stepped back from there, six turns at a time.

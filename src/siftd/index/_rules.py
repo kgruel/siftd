@@ -210,7 +210,10 @@ _INJECTED = tuple(
         "command-message",
     )
 )
-_IMAGE_TAG = re.compile(r"<image\b[^>]*>(?:\s*</image>)?", re.IGNORECASE)
+# A harness's tags round a picture, the text between them kept. Codex writes the two in texts of their own, so a closing
+# tag with nothing else on its line is the harness's too; one among words, with none opened before it, is somebody's.
+_IMAGE_TAGS = re.compile(r"<image\b[^>]*>(?:((?:(?!<image\b).)*?)</image>)?", re.IGNORECASE | re.DOTALL)
+_IMAGE_END = re.compile(r"^[^\S\n]*(?:</image>[^\S\n]*)+$", re.IGNORECASE | re.MULTILINE)
 _WORKFLOW_RE = re.compile(r"^\s*\[Workflow harness\s*[—–-][^\]]*\]\s*", re.IGNORECASE)
 _WORKFLOW_HANDOVER_RE = re.compile(r"\b(?:this request wins|task text follows)\s*:\s*", re.IGNORECASE)
 _CAVEAT_RE = re.compile(
@@ -248,7 +251,7 @@ def _unwrapped(text: str) -> str:
         t = _BASH_IN.sub(lambda m: f" !{m.group(1).strip()} ", t)
         for blk in _INJECTED:
             t = blk.sub(" ", t)
-        t = _CAVEAT_RE.sub(" ", _IMAGE_TAG.sub(" ", t))
+        t = _CAVEAT_RE.sub(" ", _IMAGE_END.sub(" ", _IMAGE_TAGS.sub(r" \1 ", t)))
     return "" if re.fullmatch(r"[\s…]*", t) else t
 
 

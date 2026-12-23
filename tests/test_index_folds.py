@@ -339,6 +339,9 @@ _SPOKEN = (
     ("# AGENTS.md instructions for /x <INSTRUCTIONS> Be\nkind </INSTRUCTIONS>", "harness", ""),
     ("<environment_context>\n<cwd>/x</cwd>\n</environment_context>", "harness", ""),
     ("<recommended_plugins> a b", "harness", ""),
+    ("<image name=[Image #1]>", "harness", ""),
+    ("</image>", "harness", ""),
+    ("Why is </image> left over", "words", "Why is </image> left over"),
     ("[Request interrupted by user for tool use]", "harness", ""),
     *((guess.replace(". ", ".\n\n"), "words", guess) for guess in _GUESSES),
     # Not the harness's request: more than it, less than it, or another wording.
@@ -606,7 +609,7 @@ _GIVEN = st.sampled_from(["", " \n", "Mend\n  the lock ", "word " * 50, "x" * 20
 
 @given(
     opener=st.none() | _openers(),
-    quiet=st.lists(st.sampled_from(["/clear", "<system-reminder>x</system-reminder>"]), max_size=3),
+    quiet=st.lists(st.sampled_from(["/clear", "</image>", "<system-reminder>x</system-reminder>"]), max_size=3),
     script=st.booleans(),
     given_=st.fixed_dictionaries(
         {},
@@ -2320,6 +2323,11 @@ def test_person_opening_strips_harness_wrapping(plain: str, args: str, tag: str,
     assert person_opening(plain) == said(plain)
     out = person_opening(f"<{tag}>{junk}</{tag}>{plain}<IMAGE src='a.png'></image>")
     assert out == said(plain) and out == " ".join(out.split())
+    # A closing image tag is the harness's after an opening one, whatever stands between, and where its line has nothing
+    # else on it. Among words, with none opened before it, it is what somebody said.
+    for text in (f"<image name=[Image #1]>{plain}</image>", f"</image>\n{plain}", f"{plain}\n </IMAGE> </image>\t"):
+        assert person_opening(text) == said(plain)
+    assert person_opening(f"Why </image> {plain}") == " ".join(["Why", "</image>", *plain.split()])
     assert person_opening(f"{plain}<{tag.upper()} id='1'>{junk}") == said(plain)  # an unclosed block runs to the end
     assert person_opening(_CAVEAT + plain) == said(plain)
     assert person_opening(f"[Workflow harness — v1] {junk} Task text follows: {plain}") == said(plain)
