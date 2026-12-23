@@ -32,6 +32,7 @@ from verify.helpers import (
     build_rich_v16_db,
     find_bun,
     free_port,
+    is_read,
 )
 
 FIXTURES = REPO_ROOT / "tests" / "fixtures"
@@ -212,7 +213,7 @@ def test_gate2_booted_serve_ui_and_check_wire(tmp_path: Path) -> None:
         assert b"<html" in body.lower()
         assert hdrs.get("x-content-type-options") == "nosniff"
         assert hdrs.get("x-frame-options") == "DENY"
-        assert hdrs.get("referrer-policy") == "no-referrer"
+        assert hdrs.get("referrer-policy") == "same-origin"
         assert "'wasm-unsafe-eval'" in hdrs.get("content-security-policy", "")
 
         st_spa, _, body_spa = _http_get(f"{base}/c/{alice_sid}")
@@ -397,7 +398,7 @@ def test_gate2_every_route_oidc_scope_policy_and_one_pool(tmp_path: Path) -> Non
             alice = _mint("alice", roles=["siftd:access", "siftd:read"])
             auditor = _mint("auditor", roles=["siftd:access", "siftd:read", "siftd:annotate"])
             for ask in asks:
-                if ask["method"] == "GET":
+                if is_read(ask):
                     mine, theirs = (client.request(**ask, headers=who) for who in (alice, auditor))
                     assert (mine.status_code, mine.content) == (theirs.status_code, theirs.content), ask
                     assert mine.status_code == (404 if "/live/" in ask["url"] else 200), ask

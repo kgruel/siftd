@@ -28,7 +28,7 @@ from siftd.paths import annotations_dir as default_annotations_dir
 from siftd.paths import vault_dir as default_vault_dir
 from siftd.paths import vectors_dir as default_vectors_dir
 from siftd.serve.auth import create_auth_middleware, validate_auth_config
-from siftd.serve.erase_routes import erase_route, me_route
+from siftd.serve.erase_routes import erase_route, erasure_route, me_route
 from siftd.serve.origin import refusal
 from siftd.serve.refresh import Refresher
 from siftd.serve.routes import (
@@ -78,6 +78,7 @@ _ROUTES = (
     live_detail_route,
     *SYNC_ROUTES,
     me_route,
+    erasure_route,
     erase_route,
 )
 
@@ -132,7 +133,8 @@ class _SecurityHeadersMiddleware(ASGIMiddleware):
                 headers.setdefault("Content-Security-Policy", self.csp)
                 headers.setdefault("X-Content-Type-Options", "nosniff")
                 headers.setdefault("X-Frame-Options", "DENY")
-                headers.setdefault("Referrer-Policy", "no-referrer")
+                # Not "no-referrer": under that Firefox sends "Origin: null" from siftd's own page, as from a stranger's
+                headers.setdefault("Referrer-Policy", "same-origin")
             await send(message)
 
         await next_app(scope, receive, send_with_headers)

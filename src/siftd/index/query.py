@@ -841,6 +841,7 @@ class Logged:
     logs: tuple[tuple[str, str], ...]  # every copy of its log in its owner's vault, by device and source
     shares: frozenset[str]  # the other conversations that these logs hold
     in_old_database: bool
+    kept_by: frozenset[str | None]  # who else has the conversation; None is the server's own store
 
 
 def logs_of_conversation(index_path: Path, ref_or_id: str) -> list[Logged] | None:
@@ -882,6 +883,13 @@ def logs_of_conversation(index_path: Path, ref_or_id: str) -> list[Logged] | Non
             )
         }
         ids = {str(row["canonical_ref"]): sid for sid, row in family.items()}
+        kept_by: dict[str, set[str | None]] = {}
+        for row in conn.execute(
+            "SELECT canonical_ref, owner FROM sessions "
+            "WHERE canonical_ref IN (SELECT value FROM json_each(?)) AND owner IS NOT ?",
+            (json.dumps(sorted(ids)), first["owner"]),
+        ):
+            kept_by.setdefault(str(row["canonical_ref"]), set()).add(row["owner"])
         return [
             Logged(
                 id=sid,
@@ -892,6 +900,7 @@ def logs_of_conversation(index_path: Path, ref_or_id: str) -> list[Logged] | Non
                 )
                 - {sid},
                 in_old_database=sid in old or row["source_kind"] == "legacy",
+                kept_by=frozenset(kept_by.get(str(row["canonical_ref"]), ())),
             )
             for sid, row in family.items()
         ]

@@ -35,7 +35,10 @@ else:
     from backports import zstd
 
 MARKER = "siftd-backup.json"
-_DEVICE = "siftd-backup"  # what the sweep of a backup writes, it writes as a device of its own
+#: What siftd erases in a backup, by sweeping it or by reading it in place, it logs as a device of its own: in the log
+#: of a device of the source, it would be a history that the source does not have.
+BACKUP_DEVICE = "siftd-backup"
+_OWN = ""  # stands for this machine's own store among the accounts': no account is called that
 
 
 @dataclass(frozen=True)
@@ -46,9 +49,14 @@ class BackupResult:
     swept: int  # chunks the backup held that nothing needs any more: their text was erased, or replaced
     legacy_copied: bool
     ahead: tuple[Path, ...]  # logs the backup holds more of than the source does: the source has lost records
+    own_left_out: str | None  # one line of why, where this machine's own store was not brought up to date
     accounts: tuple[str, ...]  # whose folders were brought up to date
     accounts_left_out: Mapping[str, str]  # whose were not, each with one line of why
     not_accounts: tuple[Path, ...]  # folders among the accounts' that are nobody's, and were not copied
+
+
+class _AnotherStore(Exception):
+    """A copy that has another history than what is to be laid over it."""
 
 
 @dataclass
@@ -133,19 +141,22 @@ class _Logs:
             at, data = Path(place, log.relative_to(source)), _whole_lines(log)
             path = self.into / at
             kept = path.read_bytes() if path.is_file() else b""
+            if log.parent.name == BACKUP_DEVICE:  # from a backup that was restored: this one has added to it since
+                had = {*kept.splitlines(keepends=True)}
+                data = kept + b"".join(line for line in data.splitlines(keepends=True) if line not in had)
             if data.startswith(kept):
                 if data != kept:
                     self.grown[at] = data
             elif not kept.startswith(data):
                 self.other[at] = data
-            elif path.parent.name != _DEVICE:
+            else:
                 self.ahead.append(log)
 
 
-def _check_account(account: str, vault_dir: Path, logs: _Logs) -> None:
-    """Refuse an account that the readers of a store would stop at, before any of it is in the backup: a damaged log
-    there would spoil the good copy it is laid over. They read the very bytes that would be written, in a folder made
-    for it, and what they say is said of the account's own files."""
+def _check(store: str, vault_dir: Path, annotations_dir: Path, logs: _Logs) -> None:
+    """Refuse a store that its readers would stop at, before any of it is in the backup: a damaged log there would
+    spoil the good copy it is laid over. They read the very bytes that would be written, in a folder made for it, and
+    what they say is said of the store's own files."""
     if _there(vault_dir / "vault.json"):
         Reader(vault_dir)
     with tempfile.TemporaryDirectory(prefix="siftd-backup-") as tmp:
@@ -154,27 +165,27 @@ def _check_account(account: str, vault_dir: Path, logs: _Logs) -> None:
             (trial / at).parent.mkdir(parents=True, exist_ok=True)
             (trial / at).write_bytes(data)
         try:
-            with reading(account, trial / "vault"):
-                Vault(trial / "vault", _DEVICE).settle()  # it goes through every record; there is no chunk to sweep
+            with reading(store, trial / "vault"):
+                # It goes through every record; there is no chunk to sweep
+                Vault(trial / "vault", BACKUP_DEVICE).settle()
                 read_annotations(trial / "annotations")
         except UnreadableAccount as exc:
-            raise UnreadableAccount(account, exc.why.replace(tmp, str(vault_dir.parent))) from exc
+            why = exc.why.replace(str(trial / "vault"), str(vault_dir))
+            raise UnreadableAccount(store, why.replace(str(trial / "annotations"), str(annotations_dir))) from exc
 
 
-def _read_chunk(account: str | None, chunk: Path) -> bytes:
-    """A chunk as it is kept. An account's has to be what its name says: the backup copies a chunk once, so a damaged
-    one would stay in it after the account is mended, and stop every later sweep there."""
+def _read_chunk(store: str, chunk: Path) -> bytes:
+    """A chunk as it is kept, if it is what its name says: the backup copies a chunk once, so a damaged one would stay
+    in it after the source is mended, and stop every later sweep there."""
     packed = chunk.read_bytes()
-    if account is not None:
-        with contextlib.suppress(zstd.ZstdError):
-            if hashlib.sha256(zstd.decompress(packed)).hexdigest() == chunk.stem:
-                return packed
-        raise UnreadableAccount(account, f"{chunk} is damaged")
-    return packed
+    with contextlib.suppress(zstd.ZstdError):
+        if hashlib.sha256(zstd.decompress(packed)).hexdigest() == chunk.stem:
+            return packed
+    raise UnreadableAccount(store, f"{chunk} is damaged")
 
 
-def _back_up_store(account: str | None, vault_dir: Path, annotations_dir: Path, into: Path, tally: _Tally) -> None:
-    """Bring the copy of one store in ``into`` up to date: this machine's own, or an ``account``'s.
+def _back_up_store(store: str, vault_dir: Path, annotations_dir: Path, into: Path, tally: _Tally) -> None:
+    """Bring the copy of one ``store`` in ``into`` up to date: an account's, or this machine's own.
 
     The logs that name chunks are read first and written last. So every chunk they name is in the backup by the time
     they are, whatever is captured or pushed meanwhile. What a log names and nobody has any more was erased, and the
@@ -189,21 +200,20 @@ def _back_up_store(account: str | None, vault_dir: Path, annotations_dir: Path, 
         for erasures in (False, True):  # devices/<device>/ holds the log of its erasures, and folders with the others
             found = [log for log in _files(devices, ".jsonl") if (log.parent.parent == devices) is erasures]
             logs.compare(found, vault_dir, "vault")
-        if account is not None:
-            _check_account(account, vault_dir, logs)
+        _check(store, vault_dir, annotations_dir, logs)
         if logs.other:
-            why = f"{into} is the backup of another store ({next(iter(logs.other)).name} differs): use a new folder"
-            raise ValueError(why) if account is None else UnreadableAccount(account, why)
+            differs = next(iter(logs.other)).name
+            raise _AnotherStore(f"{into} is the backup of another store ({differs} differs): use a new folder")
         chunks = ((copy / chunk.relative_to(vault_dir), chunk) for chunk in _files(vault_dir / "chunks", ".zst"))
-        tally.written += _write_all((kept, _read_chunk(account, chunk)) for kept, chunk in chunks if not kept.exists())
+        tally.written += _write_all((kept, _read_chunk(store, chunk)) for kept, chunk in chunks if not kept.exists())
     writes = [(into / at, data) for at, data in reversed(logs.grown.items())]
     if has_vault and not (copy / "vault.json").exists():
         writes.append((copy / "vault.json", (vault_dir / "vault.json").read_bytes()))
     tally.written += _write_all(writes)
     tally.ahead += logs.ahead
     if has_vault:
-        with reading(account, copy):
-            tally.swept += len(Vault(copy, _DEVICE).settle(gc=True))
+        with reading(store, copy):
+            tally.swept += len(Vault(copy, BACKUP_DEVICE).settle(gc=True))
 
 
 def _claim(target: Path, sources: list[Path]) -> None:
@@ -219,6 +229,12 @@ def _claim(target: Path, sources: list[Path]) -> None:
         raise ValueError(f"{target} holds something other than a siftd backup")
 
 
+def in_backup(vault_dir: Path) -> bool:
+    """Whether a vault is a backup's copy: of a machine's own, or of an account's."""
+    folder = vault_dir.resolve().parent
+    return any((top / MARKER).is_file() for top in (folder, folder.parent.parent))
+
+
 def back_up(
     target: Path, *, vault_dir: Path, annotations_dir: Path, legacy_db: Path | None, accounts_dir: Path | None
 ) -> BackupResult:
@@ -229,33 +245,39 @@ def back_up(
     source is deleted from the backup, except chunks that no log needs: that is how text erased since the last backup
     leaves this one. So the folder of a person who is gone from the server stays.
 
-    An account that cannot be read, or whose copy here is another store's, stops nobody else's: the backup keeps what
-    it held of it, and the result says whose it is and why. This machine's own store has to be sound.
+    A store that cannot be read whole stops none of the others, nor does an account whose copy here is another store's:
+    the backup keeps what it held of it, and the result says which it is and why. Where the copy of this machine's own
+    store is another's, the whole folder is, and it raises ValueError before anything is written there.
     """
-    stores: dict[str, tuple[Path, Path]] = {}
+    stores = {_OWN: (vault_dir, annotations_dir)}
     unknown: list[Path] = []
     if accounts_dir is not None:
         accounts, unknown = list_accounts(accounts_dir)
-        stores = {name: account_dirs(accounts_dir, name) for name in accounts}
+        stores |= {name: account_dirs(accounts_dir, name) for name in accounts}
     has_legacy = legacy_db is not None and legacy_db.is_file()
-    if not ((vault_dir / "vault.json").is_file() or annotations_dir.is_dir() or has_legacy or stores):
+    own = (vault_dir / "vault.json", vault_dir / "devices", annotations_dir)
+    if not (any(map(os.path.exists, own)) or has_legacy or len(stores) > 1):
         raise FileNotFoundError(
             f"nothing to back up: no vault at {vault_dir}, no accounts in {accounts_dir} and no database at {legacy_db}"
         )
     given = (legacy_db, accounts_dir, *(folder for dirs in stores.values() for folder in dirs))
-    _claim(target, [vault_dir, annotations_dir, *(path for path in given if path is not None)])
+    _claim(target, [*(path for path in given if path is not None)])
     target.mkdir(parents=True, exist_ok=True, mode=0o700)
     tally, left_out = _Tally(), {}
     if not (target / MARKER).exists():
         tally.written += _write_all([(target / MARKER, b'{"v": 1}')])
 
-    _back_up_store(None, vault_dir, annotations_dir, target, tally)
     for name, (vault, tags) in stores.items():
+        into = target if name == _OWN else target / "accounts" / account_folder(name)
         try:
             with reading(name, vault):
-                _back_up_store(name, vault, tags, target / "accounts" / account_folder(name), tally)
+                _back_up_store(name, vault, tags, into, tally)
         except UnreadableAccount as exc:
             left_out[name] = exc.why
+        except _AnotherStore as exc:
+            if name == _OWN:
+                raise ValueError(str(exc)) from exc
+            left_out[name] = str(exc)
     copied = has_legacy and legacy_db is not None and copy_legacy(legacy_db, target / "siftd.db")
     if not left_out:  # the marker says when the backup was last whole
         tally.written += _write_all([(target / MARKER, json.dumps({"v": 1, "at": format_utc_instant()}).encode())])
@@ -266,7 +288,8 @@ def back_up(
         swept=tally.swept,
         legacy_copied=copied,
         ahead=tuple(tally.ahead),
-        accounts=tuple(name for name in stores if name not in left_out),
+        own_left_out=left_out.pop(_OWN, None),
+        accounts=tuple(name for name in stores if name not in left_out and name != _OWN),
         accounts_left_out=left_out,
         not_accounts=tuple(unknown),
     )

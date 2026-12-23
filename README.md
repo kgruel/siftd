@@ -8,7 +8,7 @@ Personal LLM usage analytics built on durable raw capture (`rawcask`), pure deco
 - `siftd ingest` / `siftd rebuild` — fold durable captures, per-device `annotations/*.jsonl`, and optional read-only legacy v16 `siftd.db` into the disposable `index.db` and swap it atomically. Conversations with nothing in them are counted, not indexed; `siftd:warmup` and `siftd:suggestion` mark a harness's own calls, `siftd:unanswered` the prompts no model answered. `vectors_taken_over` and `vectors_embedded` in what they print say how many texts got their vector from the old release and how many were embedded.
 - `siftd doctor` — say which records in the logs `harnesslog` did not recognize (a harness changed its format), how to get a newer one, and what else is worth knowing: an index that is missing or another version's, an account left out, a copy that may still hold erased text. It changes nothing and exits with 0 whatever it finds; `--json` has it all, with `ok`. `siftd ingest` says in a line when there is something to see.
 - `siftd query` / `siftd show` / `siftd search` / `siftd stats` / `siftd export` — inspect, search, analyze, and export sessions.
-- `siftd tag` / `siftd annotate` — append conflict-free per-device session annotations (`annotations/<device>.jsonl`).
+- `siftd tag` / `siftd annotate` — append conflict-free per-device session annotations (`annotations/<device>.jsonl`). An agent tags the conversation it is in with `siftd tag --current -t review`, also before siftd has seen anything of it. It works in the shells of Claude Code, Codex, Pi, Antigravity and Copilot CLI.
 - `siftd peek` — inspect and live-tail active harness sessions via `harnesslog.Follower`.
 - `siftd serve` — JSON API + Sieve web UI (`--ui ui/dist`) + OIDC/static-token auth.
 - `siftd mcp` — stdio MCP server over the shared `faceplate` catalog.
@@ -86,7 +86,7 @@ A server that gets named projects hears of nothing else, not by name either. A s
 
 ## Erasing
 
-`siftd erase ID` does away with what a conversation says, in every copy of its log, for good. The next push takes the erasure to each server that has the conversation, and the next pull to your other machines. On a server, `POST /api/v1/conversations/ID/erase` does the same: whoever may push may erase their own, and whoever has one of the `admin_scopes` under `[serve.auth]` may erase anybody's. Who did it, and the reason they gave, stays on record, and the owner hears of it at their next pull.
+`siftd erase ID` does away with a conversation as siftd has it, in every copy of its log, for good. What siftd captures of it after that is new, and is kept: a conversation that goes on, or is resumed, is listed again with that alone. So run `siftd ingest` before you erase one that is still running. The next push takes the erasure to each server that has the conversation, and the next pull to your other machines. On a server, `POST /api/v1/conversations/ID/erase` does the same: whoever may push may erase their own, and whoever has one of the `admin_scopes` under `[serve.auth]` may erase anybody's. Who did it, and the reason they gave, stays on record, and the owner hears of it at their next pull. Somebody else who has the same conversation keeps theirs, and siftd says who; `GET` on the same address says it before anything is erased, and whether it can be.
 
 ## Development
 
