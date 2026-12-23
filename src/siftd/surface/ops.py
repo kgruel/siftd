@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+import errno
 import json
 import re
 import threading
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
@@ -47,6 +48,9 @@ from siftd.index import tagmut as idx_tagmut
 from siftd.index import update as idx_update
 from siftd.index._rules import ASIDE_TAGS
 from siftd.index.fingerprints import UnreadableAccount, reading
+from siftd.surface.backup import BACKUP_DEVICE, MARKER, in_backup
+from siftd.surface.current import Environ, current_session
+from siftd.surface.erase import CannotErase, erase_conversation
 from siftd.surface.render import render_markdown
 
 _VAULT_DEVICE_BAD_RE = re.compile(r"[^a-z0-9-]+")
@@ -54,7 +58,12 @@ _VAULT_DEVICE_BAD_RE = re.compile(r"[^a-z0-9-]+")
 
 @dataclass(frozen=True)
 class CallContext:
-    """Host context injected via :class:`faceplate.Caller` (never exposed on any wire)."""
+    """Host context injected via :class:`faceplate.Caller` (never exposed on any wire).
+
+    ``run_from`` is there when the command is for the conversation it runs in: its environment, and that of each
+    process that started it. Only a command line has that: an MCP server keeps the environment it was started with,
+    also when the harness has gone on to another conversation.
+    """
 
     index_path: Path
     vault_dir: Path
@@ -65,6 +74,7 @@ class CallContext:
     actor: str = "local"
     device: str = "local"
     config_path: Path | None = None
+    run_from: Iterable[Environ] | None = None
 
 
 def default_call_context(
@@ -95,6 +105,17 @@ def default_call_context(
 
 def _vault_device(raw: str) -> str:
     return _VAULT_DEVICE_BAD_RE.sub("-", raw.strip().lower()).strip("-") or "local"
+
+
+def _vault_to_capture_into(ctx: CallContext) -> Vault:
+    """This machine's vault. A backup takes in what its source captures, and nothing of its own: that would be another
+    history of the same logs, and the next backup would refuse to go on from it."""
+    if in_backup(ctx.vault_dir):
+        raise BadInput(
+            f"{ctx.vault_dir} is in a backup, and nothing is captured into one. `siftd rebuild`, or `siftd ingest "
+            f"--skip-capture`, indexes it as it is; in a folder restored from a backup, delete {MARKER} first"
+        )
+    return Vault(ctx.vault_dir, _vault_device(ctx.device))
 
 
 def _resolve_harnesses(name: str | None) -> tuple[Harness, ...]:
@@ -159,9 +180,10 @@ def _spread_erasures(ctx: CallContext, left_out: dict[str, str]) -> Iterator[Rem
     for account, vault_dir in vaults.items():
         if not (vault_dir / "vault.json").is_file():
             continue
+        device = BACKUP_DEVICE if in_backup(vault_dir) else _vault_device(ctx.device)
         try:
             with reading(account, vault_dir):
-                unsure = capture_vault.spread_erasures(Vault(vault_dir, _vault_device(ctx.device))).held_by
+                unsure = capture_vault.spread_erasures(Vault(vault_dir, device)).held_by
         except UnreadableAccount as exc:
             left_out[exc.account] = exc.why
             continue
@@ -237,6 +259,40 @@ def _run_rebuild(
     )
 
 
+_IN_OLD_DATABASE = (
+    "siftd shows it nowhere any more, but the database of siftd 0.17 (siftd.db), which siftd only reads, still holds "
+    "the text"
+)
+
+
+def update_index_of(ctx: CallContext) -> tuple[Remainder, ...]:
+    """Bring the index up to date with the stores of ``ctx``, as an ingest without its capture does."""
+    return _run_rebuild(ctx, atlas=True, include_legacy=True, incremental=True)[1]
+
+
+def _tag_current(
+    ctx: CallContext, run_from: Iterable[Environ], action: str, entity_id: str | None, tags: tuple[str, ...]
+) -> Answer[dict[str, Any]]:
+    if entity_id is not None:
+        raise BadInput("--current is the conversation this command runs in; give it or an ID, not both")
+    if action not in ("apply", "remove"):
+        raise BadInput(f"--current is for tagging one conversation, and {action!r} changes a tag on all of them")
+    if not tags:
+        raise BadInput("--current requires at least one tag (-t)")
+    data = idx_tagmut.apply_tag_mutation(
+        index_path=ctx.index_path,
+        annotations_dir=ctx.annotations_dir,
+        accounts_dir=ctx.accounts_dir,
+        device=ctx.device,
+        actor=ctx.actor,
+        action=action,
+        tags=tags,
+        own_ref=current_session(run_from),
+    )
+    note = "the conversation is not in the index yet; the next 'siftd ingest' that finds it shows it with its tags"
+    return Answer(data=data, remainder=() if data["indexed"] else (Remainder(kind="not-indexed", note=note),))
+
+
 def translate_error(exc: Exception) -> Failure | None:
     """Translate domain exceptions into :class:`faceplate.Failure`."""
     if isinstance(exc, IndexBusyError):
@@ -249,6 +305,8 @@ def translate_error(exc: Exception) -> Failure | None:
         if exc.code in ("address-invalid", "shape-mismatch", "path-conflict", "erased"):
             return BadInput(str(exc))
         return Unavailable(str(exc))
+    if isinstance(exc, OSError) and exc.filename and exc.errno in (errno.EACCES, errno.EPERM, errno.EROFS):
+        return Unavailable(f"siftd may not open {exc.filename} ({exc.strerror}); a sandbox has to allow it that folder")
     if isinstance(exc, (FileNotFoundError, LookupError)):
         return NotFound(str(exc))
     if isinstance(exc, ValueError):
@@ -287,7 +345,7 @@ def build_faces(default_context: CallContext | None = None) -> Faces:
     ) -> Answer[dict[str, Any]]:
         """Capture raw harness session logs into the durable vault."""
         ctx = _ctx(caller)
-        vault = Vault(ctx.vault_dir, _vault_device(ctx.device))
+        vault = _vault_to_capture_into(ctx)
         if path is not None:
             target = Path(path).expanduser()
             res = capture_vault.capture_source(
@@ -304,14 +362,51 @@ def build_faces(default_context: CallContext | None = None) -> Faces:
         )
 
     def erase_op(
-        address: Annotated[str, Arg(help="Capture address cap:<device>/<source>[@<gen>[:<line>]]")],
+        address: Annotated[
+            str,
+            Arg(help="A conversation as `show` takes it, or a capture address cap:<device>/<source>[@<gen>[:<line>]]"),
+        ],
         reason: Annotated[str, Arg(short="-r", help="Audit reason recorded in the erasure log")] = "",
+        agents: Annotated[
+            bool | None,
+            Arg(help="Erase the agents the conversation sent too, or leave them; one is asked for if it sent any"),
+        ] = None,
         settle: Annotated[bool, Arg(help="Rewrite or sweep affected chunks immediately")] = True,
         gc: Annotated[bool, Arg(help="Run chunk garbage collection after settling")] = False,
         caller: Caller = Caller("python"),
     ) -> Answer[dict[str, Any]]:
-        """Erase a captured line, generation, or source from the durable vault."""
-        ctx, addr = _ctx(caller), Address.parse(address)
+        """Erase a conversation for good, or a captured line, generation, or source.
+
+        What is captured of the conversation after that is kept: one that goes on, or is resumed, is listed again
+        with that alone.
+        """
+        ctx = _ctx(caller)
+        if not address.startswith("cap:"):
+            try:
+                done = erase_conversation(
+                    address,
+                    index_path=ctx.index_path,
+                    vault_dir=ctx.vault_dir,
+                    accounts_dir=ctx.accounts_dir,
+                    device=ctx.device,
+                    agents=agents,
+                    by=ctx.actor,
+                    reason=reason,
+                )
+            except CannotErase as exc:
+                raise BadInput(f"{exc} (--agents or --no-agents)" if exc.kind == "has_agents" else str(exc)) from exc
+            kept = []
+            if done.in_old_database:
+                kept.append(Remainder(kind="old-database", note=_IN_OLD_DATABASE, count=len(done.in_old_database)))
+            if done.also_kept_by:
+                others = ", ".join(who or "the server's own store" for who in done.also_kept_by)
+                kept.append(Remainder(kind="also-kept", note=f"kept by others who have it too: {others}"))
+            _, remainders = _run_rebuild(ctx, atlas=True, include_legacy=True, incremental=True)
+            return Answer(
+                data={"erased": list(done.ids)},
+                remainder=(*kept, *remainders),
+            )
+        addr = Address.parse(address)
         erased = capture_vault.erase_source(
             Vault(ctx.vault_dir, _vault_device(ctx.device)), addr, reason=reason, settle=settle, gc=gc
         )
@@ -343,7 +438,7 @@ def build_faces(default_context: CallContext | None = None) -> Faces:
         """Capture new harness logs into the vault and rebuild the disposable index."""
         ctx, cap_summary = _ctx(caller), None
         if not skip_capture:
-            vault = Vault(ctx.vault_dir, _vault_device(ctx.device))
+            vault = _vault_to_capture_into(ctx)
             cap_summary = _cap_summary(
                 vault, capture_vault.capture_all(vault, harnesses=_resolve_harnesses(harness), force=force)
             )
@@ -473,13 +568,15 @@ def build_faces(default_context: CallContext | None = None) -> Faces:
         caller: Caller = Caller("python"),
     ) -> Answer[dict[str, Any]]:
         """Apply, remove, rename, or delete durable session annotations."""
+        ctx = _ctx(caller)
+        if ctx.run_from is not None:
+            return _tag_current(ctx, ctx.run_from, action, entity_id, tags)
         if action in ("apply", "remove") and (not entity_id or not tags):
             raise BadInput(f"action {action!r} requires entity_id and at least one tag")
         if action == "rename" and (not old_name or not new_name):
             raise BadInput("action 'rename' requires old_name and new_name")
         if action == "delete" and not tag_name:
             raise BadInput("action 'delete' requires tag_name")
-        ctx = _ctx(caller)
         return Answer(
             data=dict(
                 idx_tagmut.apply_tag_mutation(

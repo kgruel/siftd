@@ -86,6 +86,7 @@ def test_roster() -> None:
 PURE = frozenset(
     {
         "siftd.annotations",
+        "siftd.capture.wire",
         "siftd.ids",
         "siftd.index._rules",
         "siftd.index.changes",
@@ -95,6 +96,8 @@ PURE = frozenset(
         "siftd.index.tags",
         "siftd.index.workspaces",
         "siftd.pricing",
+        "siftd.serve.origin",
+        "siftd.surface.current",
     }
 )
 # I/O, wiring, rendering: covered by the stateful models, wire tests, and verify gates instead.
@@ -132,20 +135,31 @@ SHELL = frozenset(
         "siftd.serve",
         "siftd.serve.app",
         "siftd.serve.auth",
+        "siftd.serve.erase_routes",
+        "siftd.serve.refresh",
         "siftd.serve.routes",
+        "siftd.serve.sync_routes",
         "siftd.serve.ui_static",
         "siftd.surface",
         "siftd.surface.backup",
         "siftd.surface.credentials",
+        "siftd.surface.erase",
         "siftd.surface.live",
         "siftd.surface.mcp_server",
         "siftd.surface.ops",
+        "siftd.surface.remote",
         "siftd.surface.render",
+        "siftd.surface.sync",
+        "siftd.surface.sync_desk",
     }
 )
 
 PROPERTY_FOR: dict[str, tuple[str, ...]] = {
     "siftd.annotations": ("tests/test_contracts.py::test_annotation_fold_is_commutative_and_idempotent",),
+    "siftd.capture.wire": (
+        "tests/test_capture_stateful.py::test_an_exchange_crosses_the_wire_as_it_was",
+        "tests/test_capture_stateful.py::test_what_is_no_exchange_is_refused_as_one",
+    ),
     "siftd.ids": ("tests/test_contracts.py::test_session_id_is_deterministic_url_safe_and_slash_free",),
     "siftd.index._rules": (
         "tests/test_index_folds.py::test_utc_formatting_round_trips_and_is_idempotent",
@@ -182,6 +196,10 @@ PROPERTY_FOR: dict[str, tuple[str, ...]] = {
         "tests/test_index_folds.py::test_select_remote_provider_picks_minimum_session_id_first_on_ties",
     ),
     "siftd.pricing": ("tests/test_contracts.py::test_compute_cost_components_sum_to_total_and_unpriced_stays_none",),
+    "siftd.serve.origin": ("tests/test_serve.py::test_a_page_of_another_site_neither_reads_nor_changes_anything",),
+    "siftd.surface.current": (
+        "tests/test_surface.py::test_the_current_conversation_is_the_inner_harness_s_or_nobody_s",
+    ),
 }
 
 # PURE modules that owe a property: each why names the property wanted. Empty today; a new PURE module may start here.
@@ -367,6 +385,7 @@ RELATIONS = {
     "rebuild_is_idempotent": f"{RELATIONS_FILE}::test_rebuild_is_idempotent",
     "line_erasure_covers_copies": f"{RELATIONS_FILE}::test_line_erasure_covers_copies",
     "row_order_independence": f"{RELATIONS_FILE}::test_row_order_independence",
+    "tagged_before_it_is_indexed": f"{RELATIONS_FILE}::test_tagged_before_it_is_indexed",
 }
 
 # Relations no property can hold yet: the next job's to-do list. Each why states the relation and what it waits on.
@@ -558,7 +577,7 @@ SKIPS = Allow(
             "legacy oracle venv missing at {LEGACY_PY}; no local raw harness logs available on host", count=2
         ),
         "tests/verify/test_gate1_differential.py::test_gate1b_live_v16_db_differential_vs_legacy": Exempt(
-            "host legacy DB or legacy oracle venv unavailable"
+            "SIFTD_READ_MY_ARCHIVE=1 is not set, or host legacy DB or legacy oracle venv unavailable"
         ),
         "tests/verify/test_gate2_serve_e2e.py::test_gate2_booted_serve_ui_and_check_wire": Exempt(
             "optional 'serve' extra not installed in current environment; bun executable not found for "

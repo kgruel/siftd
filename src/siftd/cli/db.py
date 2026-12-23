@@ -1,4 +1,4 @@
-"""``siftd db``: copy what siftd keeps to somewhere else."""
+"""``siftd db``: back up what siftd keeps, and push it to a server or pull it from one."""
 
 from __future__ import annotations
 
@@ -7,45 +7,178 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import TextIO
 
-from siftd.surface.backup import back_up
-from siftd.surface.ops import CallContext
+from siftd.capture.exchange import ExchangeError
+from siftd.index import IndexBusyError, IndexUnavailableError
+from siftd.surface.backup import BackupResult, back_up
+from siftd.surface.ops import CallContext, update_index_of
+from siftd.surface.remote import HttpSide, Remote, RemoteError
 from siftd.surface.render import render_json
+from siftd.surface.sync import Choice, Pulled, Pushed, pull_from, push_to
+
+_OWN = "what this machine itself captured and tagged"
 
 
 def add_parser(subparsers: argparse._SubParsersAction, shared: argparse.ArgumentParser) -> None:
-    parser = subparsers.add_parser("db", help="Back up what siftd keeps", parents=[shared])
+    parser = subparsers.add_parser("db", help="Back up, push and pull what siftd keeps", parents=[shared])
     commands = parser.add_subparsers(dest="db_command", metavar="COMMAND", required=True)
     backup = commands.add_parser(
         "backup",
-        help="Copy the captured logs, the tags and the old database into a folder",
+        help="Copy the captured logs, the tags, what others pushed and the old database into a folder",
         description=(
             "Copy the captured logs, the tags and the database of siftd 0.17 and earlier into a folder, while siftd "
-            "keeps running. Run it again with the same folder to add what is new; text erased since then leaves the "
-            "backup too. The search index and the embeddings are not copied: `siftd rebuild` makes them again. To "
-            "restore, copy vault/, annotations/ and siftd.db back to siftd's data folder and run `siftd rebuild`."
+            "keeps running; on a server also everything people pushed to it, each account by itself. Run it again with "
+            "the same folder to add what is new; text erased since then leaves the backup too. If files of this "
+            "machine's own, or of an account, are damaged, none of that store is copied and the backup keeps what it "
+            "had of it; the rest is still backed up, and the command says what is damaged and fails. The search index "
+            "and the embeddings are not copied: `siftd rebuild` makes them again, also from the backup as it lies "
+            "there (--vault FOLDER/vault, and so on). To restore, copy vault/, annotations/, accounts/ and siftd.db, "
+            "as many of them as the backup has, back to siftd's data folder and run `siftd rebuild`. To restore one "
+            "account, copy its folder back into accounts/ and run `siftd ingest`."
         ),
         parents=[shared],
     )
     backup.add_argument("folder", metavar="FOLDER", help="Where to keep the backup: a new folder, or an earlier backup")
+    push = commands.add_parser(
+        "push",
+        help="Send a siftd server what it is to get and does not have",
+        description=(
+            "Send a siftd server what this machine has captured, tagged and erased since the last push. What the "
+            'server is to get stands in config.toml, under [sync.remotes.NAME]: push = "everything", or a list of '
+            "projects by name. What was erased here is erased there too."
+        ),
+        parents=[shared],
+    )
+    push.add_argument("remote", metavar="NAME", help="The server, as [sync.remotes.NAME] in config.toml calls it")
+    push.add_argument("--dry-run", action="store_true", help="Say what would be sent, and send nothing")
+    pull = commands.add_parser(
+        "pull",
+        help="Bring back from a siftd server what this machine does not have",
+        description=(
+            "Bring back what a siftd server holds of yours and this machine does not have: the sessions of all your "
+            "machines, their tags, and what was erased. It is erased here too."
+        ),
+        parents=[shared],
+    )
+    pull.add_argument("remote", metavar="NAME", help="The server, as [sync.remotes.NAME] in config.toml calls it")
 
 
 def run(ns: argparse.Namespace, ctx: CallContext, *, stdout: TextIO, stderr: TextIO) -> int:
+    return (_back_up if ns.db_command == "backup" else _exchange)(ns, ctx, stdout=stdout, stderr=stderr)
+
+
+def _exchange(ns: argparse.Namespace, ctx: CallContext, *, stdout: TextIO, stderr: TextIO) -> int:
+    notes: tuple[str, ...] = ()
+    try:
+        remote = Remote.configured(ns.remote, ctx.config_path)
+        with HttpSide(remote) as side:
+            side.check()
+            if ns.db_command == "push":
+                done: Pushed | Pulled = push_to(ctx, remote, side, dry_run=ns.dry_run)
+            else:
+                done = pull_from(ctx, remote, side)
+        if isinstance(done, Pulled):  # also with nothing new: the index may have missed what an earlier pull brought
+            notes = tuple(remainder.note for remainder in update_index_of(ctx))
+    except (RemoteError, ExchangeError, IndexUnavailableError, IndexBusyError, OSError) as exc:
+        stderr.write(f"error: {exc}\n")
+        return 1
+    choice = done.choice if isinstance(done, Pushed) else None
+    for note in (*notes, *_warnings(done, choice)):
+        stderr.write(f"warning: {note}\n")
+    if ns.out_json:
+        stdout.write(render_json(_as_json(done, choice)) + "\n")
+    elif not ns.quiet:
+        stdout.write("\n".join(_said(done, choice)) + "\n")
+    return 0
+
+
+def _warnings(done: Pushed | Pulled, choice: Choice | None) -> list[str]:
+    said = [
+        f"{device}/{log} was left out: some of its text is gone and nothing says that it was erased"
+        for device, log in done.left_out
+    ]
+    if choice and choice.unknown:
+        said.append(f"no project here is called {' or '.join(map(repr, choice.unknown))}")
+    if choice and choice.held_back:
+        said.append(
+            f"{choice.held_back:,} log{'' if choice.held_back == 1 else 's'} not sent, as the index does not say of "
+            "which project all of it is: `siftd ingest` reads what is new"
+        )
+    if choice and choice.mixed:
+        said.append(
+            f"{choice.mixed:,} log{'' if choice.mixed == 1 else 's'} not sent, with sessions of these projects and "
+            "room for those of others: OpenCode keeps all of a person's in one file, and siftd sends a file whole"
+        )
+    return said
+
+
+def _as_json(done: Pushed | Pulled, choice: Choice | None) -> dict[str, object]:
+    out: dict[str, object] = {
+        "remote": done.remote,
+        "sessions": done.sessions,
+        "bytes": done.size,
+        "left_out": [f"{device}/{log}" for device, log in done.left_out],
+    }
+    if isinstance(done, Pushed):
+        out["dry_run"] = done.dry_run
+    else:
+        out["erased"] = [asdict(log) for log in done.erased]
+    if choice:
+        out["projects"] = [asdict(project) for project in choice.projects]
+        out["unknown_projects"], out["held_back"], out["mixed"] = choice.unknown, choice.held_back, choice.mixed
+    return out
+
+
+def _said(done: Pushed | Pulled, choice: Choice | None) -> list[str]:
+    what = f"{done.sessions:,} session{'' if done.sessions == 1 else 's'}" if done.sessions else "tags or erasures"
+    size = f"{done.size / 2**20:,.1f} MiB" if done.size >= 2**20 // 10 else f"{done.size / 2**10:,.1f} KiB"
+    if isinstance(done, Pulled):
+        lines = [f"Pulled {what} from {done.remote}, {size}" if done.size else f"Nothing new on {done.remote}"]
+        for log in done.erased:
+            why = f": {log.reason}" if log.reason else ""
+            lines.append(f"  {log.by} erased {log.source} on {done.remote}, and it is gone here too{why}")
+    elif done.dry_run:
+        lines = [f"Would send {what} to {done.remote}" if done.size else f"Nothing to send to {done.remote}"]
+    else:
+        lines = [f"Pushed {what} to {done.remote}, {size}" if done.size else f"Nothing new for {done.remote}"]
+    if choice and isinstance(done, Pushed) and done.dry_run:
+        lines.append("It is to get the sessions of these projects:")
+        for project in choice.projects:
+            lines.append(f"  {project.name}: {project.sessions:,} here")
+            lines += [f"    {place}" for place in (*project.remotes, *project.folders)]
+    return lines
+
+
+def _back_up(ns: argparse.Namespace, ctx: CallContext, *, stdout: TextIO, stderr: TextIO) -> int:
     try:
         done = back_up(
             Path(ns.folder).expanduser(),
             vault_dir=ctx.vault_dir,
             annotations_dir=ctx.annotations_dir,
             legacy_db=ctx.legacy_db,
+            accounts_dir=ctx.accounts_dir,
         )
     except (OSError, ValueError) as exc:
         stderr.write(f"error: {exc}\n")
         return 2 if isinstance(exc, ValueError) else 1
     for log in done.ahead:
         stderr.write(f"warning: {log} has lost records that the backup still holds: the backup kept them\n")
+    for folder in done.not_accounts:
+        stderr.write(f"warning: {folder} is not named as an account's folder is: it was not backed up\n")
+    if done.own_left_out:
+        stderr.write(f"error: {_OWN} was not backed up: {done.own_left_out}. The backup keeps what it had of it\n")
+    for account, why in done.accounts_left_out.items():
+        stderr.write(f"error: {account} was not backed up: {why}. The backup keeps what it had of this account\n")
     if ns.out_json:
         stdout.write(render_json(asdict(done)) + "\n")
     elif not ns.quiet:
-        old = ", and the old database" if done.legacy_copied else ""
-        size = f"{done.files_written:,} files, {done.bytes_written / 2**20:,.1f} MiB"
-        stdout.write(f"Backed up to {done.target}: wrote {size}{old}\n")
-    return 0
+        stdout.write(_summary(done) + "\n")
+    return 1 if done.own_left_out or done.accounts_left_out else 0
+
+
+def _summary(done: BackupResult) -> str:
+    size = f"{done.files_written:,} files, {done.bytes_written / 2**20:,.1f} MiB"
+    old = ", and the old database" if done.legacy_copied else ""
+    but = f", but not {_OWN}" if done.own_left_out else ""
+    total = len(done.accounts) + len(done.accounts_left_out)
+    whose = f", with {len(done.accounts):,} of {total:,} account{'s' if total != 1 else ''}" if total else ""
+    return f"Backed up to {done.target}{but}{whose}: wrote {size}{old}"

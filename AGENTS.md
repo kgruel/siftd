@@ -34,22 +34,33 @@ specs/              # Spock formal protocol specs (`./dev spec`)
 
 - **Acyclic 8-layer DAG** (`archpin.layers`): `core` <- `capture`/`legacy`/`peek` <- `index` <- `surface` <- `serve`/`cli`.
 - **Single-door SQLite opens:** only `siftd.index.schema` (and read-only `siftd.legacy.reader`) call `sqlite3.connect`. `cli`, `serve`, `surface`, `peek`, and `capture` never import `sqlite3`.
-- **Single-door auth:** only `siftd.serve.auth` reads `request.user`/`caller()`. A server is one pool: `owner_filter(request, Access.READ | Access.ANNOTATE)` refuses who may not read or tag, and hands back the owner the client asked to filter by. Every data route in `serve/routes.py` calls it and stays in `tests/architecture/test_serve_routes.py`.
+- **Single-door auth:** only `siftd.serve.auth` reads `request.user`/`caller()`. A server is one pool: `owner_filter(request, Access.READ | ANNOTATE | ERASE | SYNC)` refuses who may not, and hands back an owner: the one the client asked to filter by, the caller (`SYNC`), or whose conversations the caller may erase (`ERASE`, None for an admin). Without sign-in, `serve/origin.py` turns away what another site's page sends, in front of every route. Every data route in `serve/` calls it and stays in `tests/architecture/test_serve_routes.py`.
 - **Accounts never meet:** the index of a server is the disjoint union of what each account's would be (`test_accounts_are_a_disjoint_union`). Every rule about sessions, tags, erasures, folders and lineage is asked within one account.
 - **Zero decoder internals in `peek`:** use only public `harnesslog` (`Follower`, `Cursor`, `discover`, `open_file`, `assemble`, `harnesslog.decoders.HARNESSES`).
 - **`painted>=0.15.0` color discipline:** print only via `siftd.surface.render.print_rendered()`, which passes explicit `no_color=not use_ansi` to `painted.print_block`.
 - **Dropped for good** (`siftd.api.compat` on 0.17 tells users): the HTMX/HTML UI (`--format html`, `html_*`, `siftd.css`, `auth.js`, `enhance.js`); sync over SSH and to a local path (`asyncssh`, inbox, `db send`/`receive`/`process`/`sync-status`); `db merge`/`slice`; drop-in adapters and formatters, v1 `parse()`; `report`, `adapters`, `copy`, `backfill`, `id`, `register`, `session-id`; the skill and plugin generator; search tuning knobs (`--recall`, `--mmr-lambda`, `--recency*`, `--threshold`, `--select first`).
 
+## Push and pull
+
+`capture/exchange.py` compares two copies of each log, sends what the other side lacks, and stages the chunks it is read with first; `capture/wire.py` is its JSON. `surface/remote.py` is a server seen from a machine, `surface/sync_desk.py` and `serve/sync_routes.py` the server's end. Modelled in `specs/multi_device_sync.spock` and `specs/chosen_push.spock`, and held by `ExchangeMachine`.
+
+- **A log about one session grows at its end; the tag and erasure logs are sets of lines.** A server may hold some of the lines, so no copy of these is compared by its length.
+- **What is said of a session goes where its log goes, and where it already is.** Never decide what to send of an erasure by the index: an erased session is not in it.
+- **A push sends nothing on a guess:** without `push` in the config, or for a session of no known project, it says so.
+- **Take nothing on trust that comes in.** What a store takes in, it can read afterwards, or it refuses (`test_no_parcel_leaves_a_store_that_cannot_be_read`).
+
+## Erasing
+
+`surface/erase.py`, for the command and the server alike: every copy of a conversation's log, and those that come in later. On a server its owner may, and whoever has one of the `admin_scopes`; the head of the record's reason says who (`by "ada": …`).
+
 ## Not carried over yet (returning in a new shape)
 
 Cut to get the rebuild small; these come back as thin compositions of the libraries, not as the old subsystems:
 
-- **Device-to-server sync (push/pull):** `capture/exchange.py` compares two copies of each log, sends the end that the other side lacks, and stages the chunks it names first (modelled in `specs/multi_device_sync.spock`). It has no network part yet, and nothing calls it.
 - **Sieve inside the package:** built into the wheel and served by default. 0.18 does not ship without it, because the HTMX UI is gone.
 - **`install`/`upgrade`:** kept, and better than the 0.17 ones.
 - **Web chat imports**, reading browser cookies through `jarlift`.
 - **`doctor`, smaller:** its main job is to report records `harnesslog` did not recognize (`Assembly.ledger`), which `ingest` reports too. siftd accepts new `harnesslog` releases without one of its own.
-- **`tag --current`:** from the session id the harness gives its shells, with no `register`; it has to work before the session is indexed.
 - **The search log:** which searches ran and which results were opened. With no tuning knobs, it is how the default ranking is judged.
 
 Later, not in 0.18: decoders that users add themselves, through `harnesslog`.

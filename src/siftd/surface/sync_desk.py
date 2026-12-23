@@ -1,0 +1,75 @@
+"""The server's end of a push or a pull: the store of each account, asked and answered in JSON.
+
+Each method is one step of :class:`siftd.capture.exchange.Side`, and the machine that pushes or pulls makes them. An
+account reaches its own store and no other; without sign-in there is one, the server's own.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any
+
+from rawcask import normalize_device
+
+from siftd.capture.exchange import ExchangeError, Store
+from siftd.capture.wire import (
+    PROTOCOL,
+    held_from_json,
+    held_to_json,
+    parcel_from_json,
+    parcel_to_json,
+    refusal_to_json,
+)
+from siftd.paths import account_dirs
+
+__all__ = ["PROTOCOL", "ExchangeError", "SyncDesk", "refusal_to_json"]
+
+
+class SyncDesk:
+    """The stores a server keeps. What a machine must not do raises :class:`ExchangeError`."""
+
+    def __init__(self, *, vault_dir: Path, annotations_dir: Path, accounts_dir: Path, device: str) -> None:
+        self._own = vault_dir, annotations_dir
+        self._accounts_dir, self._device = accounts_dir, normalize_device(device)
+
+    def _store(self, account: str | None) -> Store:
+        vault, annotations = self._own if account is None else account_dirs(self._accounts_dir, account)
+        return Store(vault, annotations, self._device)
+
+    def devices(self, account: str | None) -> dict[str, Any]:
+        store = self._store(account)
+        store.tidy()  # an exchange begins by asking this
+        return {"device": self._device, "devices": store.devices()}
+
+    def held(self, account: str | None, device: str) -> dict[str, Any]:
+        """What is held of each log of ``device``."""
+        return held_to_json(self._store(account).held(device))
+
+    def lacking(self, account: str | None, device: str, theirs: Any) -> dict[str, Any]:
+        """Of the logs in ``theirs``, by what a machine holds of each: what it lacks, as much as one parcel takes."""
+        held = held_from_json(theirs)
+        for parcel in self._store(account).parcels(device, held, list(held)):
+            return parcel_to_json(parcel)
+        return {"tails": []}
+
+    def receive(self, account: str | None, device: str, raw: Any) -> tuple[dict[str, Any], bool]:
+        """Take a parcel in, or name the chunks that have to come first; and whether it was taken in.
+
+        No machine writes a log of the server's name: what is said there the server said, whom it was signed in as
+        included.
+        """
+        if normalize_device(device) == self._device:
+            raise ExchangeError(
+                f"this server writes under the name {self._device!r} itself: give your machine another ([device] name "
+                "in its config.toml)"
+            )
+        parcel = parcel_from_json(raw)
+        lacking = self._store(account).receive(device, parcel)
+        return {"lacking": list(lacking)}, bool(parcel.tails) and not lacking
+
+    def chunk(self, account: str | None, sha256: str) -> bytes:
+        ((_, packed),) = self._store(account).chunks([sha256])
+        return packed
+
+    def stage(self, account: str | None, sha256: str, packed: bytes) -> None:
+        self._store(account).stage([(sha256, packed)])

@@ -3,8 +3,14 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
+import json
+import os
+import socket
 import sys
-from collections.abc import Mapping
+import tomllib
+from collections.abc import Iterator, Mapping
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, TextIO
 
@@ -16,6 +22,7 @@ from harnesslog.decoders import HARNESSES
 from siftd.cli import auth as cli_auth
 from siftd.cli import db as cli_db
 from siftd.config import auth_config as load_auth_config
+from siftd.config import given_device_name
 from siftd.config import serve_config as load_serve_config
 from siftd.peek import (
     AmbiguousSessionError,
@@ -83,6 +90,13 @@ def _build_parser(catalog: Faces) -> tuple[argparse.ArgumentParser, dict[str, Op
             parents=[shared],
         )
         faceplate_cli.add_args(op, sub)
+        if op.name == "tag":
+            sub.add_argument(
+                "--current",
+                action="store_true",
+                help="Tag the conversation this command runs in, by what Claude Code, Codex, Pi, Antigravity or "
+                "Copilot CLI says in the environment; for an agent another one sent out, that other one's",
+            )
         ops_by_cmd[op.name] = op
         for alias in aliases:
             ops_by_cmd[alias] = op
@@ -142,6 +156,21 @@ def _context_from_args(ns: argparse.Namespace) -> CallContext:
         device=getattr(ns, "device", None),
         config_path=_opt_path(ns, "config_path"),
     )
+
+
+def _environs() -> Iterator[Mapping[str, str]]:
+    """The environment of this command, then of each process that started it, as far up as Linux shows them;
+    on another system the first alone."""
+    yield os.environ
+    with contextlib.suppress(OSError):
+        if os.readlink("/proc/self") != str(os.getpid()):
+            return  # /proc of another PID namespace: the same numbers are other processes there
+        pid = os.getppid()
+        while pid:
+            entries = (entry.partition(b"=") for entry in Path(f"/proc/{pid}/environ").read_bytes().split(b"\0"))
+            yield {os.fsdecode(name): os.fsdecode(value) for name, _, value in entries}
+            status = Path(f"/proc/{pid}/status").read_text(encoding="utf-8", errors="replace")
+            pid = int(status.partition("\nPPid:")[2].split()[0])
 
 
 def _output_format(ns: argparse.Namespace) -> str:
@@ -260,11 +289,30 @@ def serves_live(cfg: Mapping[str, Any], *, host: str, no_auth: bool, sign_in: bo
     return said if isinstance(said, bool) else not sign_in and (host in _LOOPBACK_HOSTS or no_auth)
 
 
+def _index_update(ctx: CallContext) -> list[str]:
+    """The command that updates the index of ``ctx`` from what its stores hold, as another process."""
+    paths = {
+        "--index": ctx.index_path,
+        "--vault": ctx.vault_dir,
+        "--annotations": ctx.annotations_dir,
+        "--accounts": ctx.accounts_dir,
+        "--vectors": ctx.vectors_dir,
+        "--legacy-db": ctx.legacy_db,
+        "--config": ctx.config_path,
+        "--device": ctx.device,
+    }
+    given = [f"{flag}={value}" for flag, value in paths.items() if value is not None]
+    run = "import sys; from siftd.cli import main; sys.exit(main())"
+    return [sys.executable, "-c", run, *given, "--quiet", "ingest", "--skip-capture"]
+
+
 def _run_serve(ns: argparse.Namespace, ctx: CallContext, *, stderr: TextIO) -> int:
     try:
         import uvicorn
 
         from siftd.serve.app import create_app
+        from siftd.serve.auth import validate_auth_config
+        from siftd.serve.refresh import Refresher
         from siftd.surface.live import LiveDesk
     except ImportError as exc:
         _err(f"serve dependencies not installed ({exc}); install with 'uv sync --extra serve'", stderr=stderr)
@@ -284,11 +332,32 @@ def _run_serve(ns: argparse.Namespace, ctx: CallContext, *, stderr: TextIO) -> i
         )
         return 2
 
+    problems = []
+    if auth_cfg:
+        try:
+            validate_auth_config(auth_cfg)
+        except ValueError as exc:
+            problems.append(str(exc))
+        if given_device_name(ns.device, path=ctx.config_path) is None:
+            problems.append(
+                "a server with sign-in needs a name that stays. What is tagged and erased on it is kept under that "
+                f"name, and says who did it only while the server still has it; now it would be the host name, "
+                f"{ctx.device!r}. Write name = {json.dumps(ctx.device)} under [device], or another, and keep it"
+            )
+    hosts = cfg.get("hosts") or []
+    if not isinstance(hosts, list):
+        problems.append('hosts is the names this server is reached by: a list, as in hosts = ["siftd.lan"]')
+    if problems:
+        for problem in problems:
+            _err(f"invalid serve configuration: {problem}", stderr=stderr)
+        return 2
+
     live = serves_live(cfg, host=host, no_auth=bool(ns.no_auth), sign_in=bool(auth_cfg))
     ui_raw = ns.ui or cfg.get("ui_dir")
     try:
         app = create_app(
             index_path=ctx.index_path,
+            vault_dir=ctx.vault_dir,
             annotations_dir=ctx.annotations_dir,
             accounts_dir=ctx.accounts_dir,
             vectors_dir=ctx.vectors_dir,
@@ -297,10 +366,15 @@ def _run_serve(ns: argparse.Namespace, ctx: CallContext, *, stderr: TextIO) -> i
             ui_dir=Path(str(ui_raw)).expanduser() if ui_raw else None,
             config_path=ctx.config_path,
             live=LiveDesk() if live else None,
+            refresher=Refresher(_index_update(ctx), at_start=True),
+            names=(host, socket.gethostname(), *map(str, hosts)),
         )
     except ValueError as exc:
         _err(f"invalid serve configuration: {exc}", stderr=stderr)
         return 2
+    if auth_cfg and ctx.accounts_dir is not None:
+        # Before anybody can tag: a tag set while there are no accounts stays behind when its session is somebody's.
+        ctx.accounts_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
 
     stderr.write(f"siftd serve listening on http://{host}:{port}/\n")
     stderr.flush()
@@ -352,7 +426,11 @@ def main(argv: list[str] | None = None, *, stdout: TextIO | None = None, stderr:
         return _run_peek(ns, stdout=out, stderr=err, use_ansi=use_ansi)
     if ns.command == "auth":
         return cli_auth.run(ns, _opt_path(ns, "config_path"), stdout=out, stderr=err)
-    ctx = _context_from_args(ns)
+    try:
+        ctx = _context_from_args(ns)
+    except tomllib.TOMLDecodeError as exc:
+        _err(f"config.toml cannot be read: {exc}", stderr=err)
+        return 2
     if ns.command == "db":
         return cli_db.run(ns, ctx, stdout=out, stderr=err)
     if ns.command == "serve":
@@ -361,6 +439,8 @@ def main(argv: list[str] | None = None, *, stdout: TextIO | None = None, stderr:
         return _run_mcp(ns, ctx, stderr=err)
 
     op = ops_by_cmd[ns.command]
+    if getattr(ns, "current", False):
+        ctx = replace(ctx, run_from=_environs())
     raw = {k: v for k, v in vars(ns).items() if k in op.names}
     try:
         answer = faceplate_call(catalog, op, raw, source="text", caller=Caller("cli", ctx))

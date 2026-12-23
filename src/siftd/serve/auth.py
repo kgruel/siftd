@@ -10,8 +10,8 @@ When no auth_config is provided, middleware is not installed.
 Authorization is the rest of this module. A server is one pool: whoever may read,
 reads every conversation in it, and a group that needs privacy runs a server of
 its own. The middleware turns a token's scopes (the names its ``scope_claims``
-carry) into the three things a caller may do — read, tag, push —
-(:class:`ScopePolicy`, per app), and every route that reads or writes
+carry) into the four things a caller may do — read, tag, push, erase anybody's
+— (:class:`ScopePolicy`, per app), and every route that reads or writes
 conversations goes through :func:`owner_filter` — the one door — which refuses
 who may not, by the route's :class:`Access` class. Whose a conversation is stands
 on its row, to be read and filtered by. Who the caller is, for their own state
@@ -80,6 +80,7 @@ class UserIdentity:
     may_write: bool = False  # push (and everything annotate permits)
     may_annotate: bool = False  # tag conversations, for a caller who may read them
     may_read: bool = False  # read every conversation on the server
+    is_admin: bool = False  # erase any conversation on the server
     tag_refusal: str = _WRITE_REFUSAL  # what a refused tag write says (see ScopePolicy.grant)
 
 
@@ -102,6 +103,7 @@ class ScopePolicy:
     annotate: frozenset[str] = frozenset()  # any-of; write satisfies it too
     read: frozenset[str] = frozenset()  # any-of; empty means nobody
     everyone_reads: bool = False  # whoever can sign in reads, whatever their scopes
+    admin: frozenset[str] = frozenset()  # any-of; empty means nobody
     claims: tuple[str, ...] = _SCOPE_CLAIMS  # the token claims the scopes are read from
 
     @classmethod
@@ -115,6 +117,7 @@ class ScopePolicy:
             annotate=_scope_names("annotate_scopes", auth_config.get("annotate_scopes", [])),
             read=read,
             everyone_reads=everyone_reads,
+            admin=_scope_names("admin_scopes", auth_config.get("admin_scopes", [])),
             claims=_claim_names(auth_config.get("scope_claims", list(_SCOPE_CLAIMS))),
         )
 
@@ -137,7 +140,7 @@ class ScopePolicy:
         own, so it carries the whole policy: whatever the operator configured,
         that token may do.
         """
-        return self.required | self.write | self.annotate | self.read
+        return self.required | self.write | self.annotate | self.read | self.admin
 
     def grant(self, identity: UserIdentity) -> UserIdentity:
         """``identity`` with the permissions its scopes earn under this policy.
@@ -153,6 +156,7 @@ class ScopePolicy:
             may_write=may_write,
             may_annotate=may_write or bool(identity.scopes & self.annotate),
             may_read=self.everyone_reads or bool(identity.scopes & self.read),
+            is_admin=bool(identity.scopes & self.admin),
             tag_refusal=_TAG_REFUSAL if self.annotate else _WRITE_REFUSAL,
         )
 
@@ -238,6 +242,7 @@ class Access(StrEnum):
     READ = "read"  # reads of any conversation on the server
     ANNOTATE = "annotate"  # tag writes on any conversation on the server
     SYNC = "sync"  # push and pull: always the caller's own conversations
+    ERASE = "erase"  # erase the caller's own conversations, or as an admin anybody's
 
 
 def caller(request) -> UserIdentity | None:
@@ -263,6 +268,10 @@ def owner_filter(request, access: Access, requested: str | None = None) -> str |
       ``owner`` of a route that takes one, is a filter like any other.
     - ``SYNC`` is always the caller's own identity: a device pushes and pulls
       as whoever it signed in as.
+    - ``ERASE`` needs a caller who may read, as ``ANNOTATE`` does, and answers
+      whose conversations they may erase: an admin's answer is None,
+      everybody's; whoever may push gets their own identity, since what they
+      may send they may take back.
 
     A caller with no identity of their own (``anonymous``, the identity the
     middleware gives a request it let through without a token, or an empty
@@ -278,6 +287,12 @@ def owner_filter(request, access: Access, requested: str | None = None) -> str |
         return who.sub
     if not who.may_read:
         raise PermissionDeniedException(_READ_REFUSAL)
+    if access is Access.ERASE:
+        if who.is_admin:
+            return None
+        if not who.may_write:
+            raise PermissionDeniedException(_WRITE_REFUSAL)
+        return who.sub
     if access is Access.ANNOTATE and not who.may_annotate:
         raise PermissionDeniedException(who.tag_refusal)
     return requested
@@ -309,6 +324,21 @@ def viewer(request, requested: str | None = None) -> str | None:
     if _names_nobody(who.sub):
         raise PermissionDeniedException("Authentication required")
     return who.sub
+
+
+def permissions(request) -> dict[str, object]:
+    """What the caller may do, for a page to show the keys that work."""
+    who = caller(request)
+    if who is None:
+        return {"tag": True, "erase": "any"}
+    own = "own" if who.may_read and who.may_write else "none"
+    return {"tag": who.may_read and who.may_annotate, "erase": "any" if who.may_read and who.is_admin else own}
+
+
+def erased_by(request) -> str | None:
+    """Who erases, for the record of it. None without sign-in, where nobody knows."""
+    who = caller(request)
+    return who.sub if who is not None else None
 
 
 def actor_identity(request) -> str:

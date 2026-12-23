@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
@@ -11,9 +11,10 @@ from urllib.parse import urlparse
 from ftsvec import EmbedderUnavailable
 from litestar import Litestar
 from litestar.config.compression import CompressionConfig
-from litestar.datastructures import MutableScopeHeaders
+from litestar.datastructures import Headers, MutableScopeHeaders
 from litestar.di import Provide
 from litestar.enums import ScopeType
+from litestar.exceptions import PermissionDeniedException
 from litestar.middleware import ASGIMiddleware, DefineMiddleware
 from litestar.middleware.compression import CompressionMiddleware
 from litestar.response import Response
@@ -24,8 +25,12 @@ from siftd.index import IndexBusyError, IndexUnavailableError, SearchEmbedder
 from siftd.index.query import AmbiguousPrefixError
 from siftd.paths import accounts_dir as default_accounts_dir
 from siftd.paths import annotations_dir as default_annotations_dir
+from siftd.paths import vault_dir as default_vault_dir
 from siftd.paths import vectors_dir as default_vectors_dir
 from siftd.serve.auth import create_auth_middleware, validate_auth_config
+from siftd.serve.erase_routes import erase_route, erasure_route, me_route
+from siftd.serve.origin import refusal
+from siftd.serve.refresh import Refresher
 from siftd.serve.routes import (
     KeptColumns,
     atlas_route,
@@ -46,8 +51,10 @@ from siftd.serve.routes import (
     workspace_detail_route,
     workspaces_route,
 )
+from siftd.serve.sync_routes import SYNC_ROUTES, refused
 from siftd.serve.ui_static import create_ui_handlers
 from siftd.surface.live import LiveDesk
+from siftd.surface.sync_desk import ExchangeError, SyncDesk
 
 log = logging.getLogger("siftd.serve")
 
@@ -69,6 +76,10 @@ _ROUTES = (
     tag_write_route,
     live_route,
     live_detail_route,
+    *SYNC_ROUTES,
+    me_route,
+    erasure_route,
+    erase_route,
 )
 
 
@@ -84,6 +95,11 @@ def _const(value: Any) -> Callable[[], Any]:
         return value
 
     return _provide
+
+
+async def _not_updated() -> bool:
+    """Of a server that leaves its index to somebody else."""
+    return False
 
 
 def _build_csp(auth_config: dict[str, Any] | None, *, allow_wasm: bool = False) -> str:
@@ -117,10 +133,25 @@ class _SecurityHeadersMiddleware(ASGIMiddleware):
                 headers.setdefault("Content-Security-Policy", self.csp)
                 headers.setdefault("X-Content-Type-Options", "nosniff")
                 headers.setdefault("X-Frame-Options", "DENY")
-                headers.setdefault("Referrer-Policy", "no-referrer")
+                # Not "no-referrer": under that Firefox sends "Origin: null" from siftd's own page, as from a stranger's
+                headers.setdefault("Referrer-Policy", "same-origin")
             await send(message)
 
         await next_app(scope, receive, send_with_headers)
+
+
+class _OwnPagesOnly(ASGIMiddleware):
+    """In front of every route of a server without sign-in (:mod:`siftd.serve.origin`)."""
+
+    scopes = (ScopeType.HTTP,)
+
+    def __init__(self, names: Collection[str] | None) -> None:
+        self.names = names
+
+    async def handle(self, scope: Any, receive: Any, send: Any, next_app: Any) -> None:
+        if why := refusal(scope["method"], Headers.from_scope(scope), self.names):
+            raise PermissionDeniedException(why)
+        await next_app(scope, receive, send)
 
 
 class _CompressOnce(CompressionMiddleware):
@@ -145,6 +176,7 @@ class _CompressOnce(CompressionMiddleware):
 def create_app(
     *,
     index_path: Path,
+    vault_dir: Path | None = None,
     annotations_dir: Path | None = None,
     accounts_dir: Path | None = None,
     vectors_dir: Path | None = None,
@@ -153,13 +185,19 @@ def create_app(
     ui_dir: Path | None = None,
     config_path: Path | None = None,
     live: LiveDesk | None = None,
+    refresher: Refresher | None = None,
+    names: Collection[str] | None = None,
 ) -> Litestar:
-    """Create the Litestar ASGI application serving the 15 Sieve JSON routes, OIDC, and optional Sieve UI.
+    """Create the Litestar ASGI application serving the Sieve JSON routes, push and pull, OIDC, and optional Sieve UI.
 
     Search resolves the configured embedder lazily once per app instance; ``[embed]`` changes require a restart.
     ``live`` reads this machine's session logs; without one the live routes say there is nothing live. A tag is
     written to ``accounts_dir``, for a conversation that is an account's, or else to ``annotations_dir``.
+    ``refresher`` brings the index up to date after a push; without one, that is somebody else's to do.
+    ``names`` are those a server without sign-in is reached by, besides loopback and addresses: whoever puts the
+    application on a socket gives them, and it answers to no other.
     """
+    resolved_vault = vault_dir if vault_dir is not None else default_vault_dir()
     resolved_annotations = annotations_dir if annotations_dir is not None else default_annotations_dir()
     resolved_accounts = accounts_dir if accounts_dir is not None else default_accounts_dir()
     resolved_vectors = vectors_dir if vectors_dir is not None else default_vectors_dir()
@@ -173,6 +211,8 @@ def create_app(
     if auth_config:
         validate_auth_config(auth_config)
         middleware.append(create_auth_middleware(auth_config))
+    else:
+        middleware.append(_OwnPagesOnly(names))
 
     static_router = create_static_files_router(path="/static", directories=[Path(__file__).parent / "static"])
     route_handlers: list[Any] = [*_ROUTES, static_router, *(create_ui_handlers(ui_dir) if ui_dir is not None else ())]
@@ -190,11 +230,13 @@ def create_app(
 
     return Litestar(
         route_handlers=route_handlers,
+        lifespan=[refresher.running] if refresher is not None else [],
         exception_handlers={
             IndexBusyError: _err_handler(503, "index is busy", headers={"Retry-After": "1"}),
             IndexUnavailableError: _err_handler(503, "index unavailable"),
             EmbedderUnavailable: _err_handler(503, "embedder unavailable"),
             AmbiguousPrefixError: lambda _request, exc: Response(content=exc.to_dict(), status_code=400),
+            ExchangeError: refused,
             ValueError: _err_handler(400, "invalid request", scrub=False),
             FileNotFoundError: _err_handler(404, "resource not found"),
             LookupError: _err_handler(404, "resource not found"),
@@ -202,6 +244,7 @@ def create_app(
         },
         dependencies={
             "index_path": Provide(_const(index_path)),
+            "vault_dir": Provide(_const(resolved_vault)),
             "annotations_dir": Provide(_const(resolved_annotations)),
             "accounts_dir": Provide(_const(resolved_accounts)),
             "vectors_dir": Provide(_const(resolved_vectors)),
@@ -210,6 +253,18 @@ def create_app(
             "search_embedder": Provide(_const(search_embedder)),
             "live": Provide(_const(live)),
             "kept_columns": Provide(_const(KeptColumns())),
+            "sync_desk": Provide(
+                _const(
+                    SyncDesk(
+                        vault_dir=resolved_vault,
+                        annotations_dir=resolved_annotations,
+                        accounts_dir=resolved_accounts,
+                        device=resolved_device,
+                    )
+                )
+            ),
+            "pushed": Provide(_const(refresher.pushed if refresher is not None else lambda: None)),
+            "updated": Provide(_const(refresher.updated if refresher is not None else _not_updated)),
         },
         middleware=middleware,
     )
