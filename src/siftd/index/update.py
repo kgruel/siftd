@@ -5,6 +5,9 @@ account that is new is one whose sources are all new. One whose folder is gone, 
 (:mod:`siftd.index.rebuild`), leaves with every row it has, and is new once it can be read again. None of that asks for
 a rebuild. What does ask for one (a git remote whose folder lost the session that gave it, an old copy that may come
 back, an account that is new here and that ``siftd.db`` knows) is judged in the account it happens in.
+
+Whether a conversation with nothing in it is listed goes by the tags as they were first read: one whose tag comes or
+goes while an update or a rebuild is at work is put right by the next ingest.
 """
 
 from __future__ import annotations

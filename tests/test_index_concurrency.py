@@ -227,13 +227,61 @@ def test_pre_swap_replay_preserves_mid_rebuild_tag(tmp_path: Path) -> None:
     assert det is not None and "mid-rebuild-tag" in det["conversation"]["tags"]
 
 
-@pytest.mark.parametrize(
+#: What makes an index, and what it calls once it has read everything and written nothing that stands.
+_MAKERS = pytest.mark.parametrize(
     ("make", "seam"),
     [
         (rebuild_index, "siftd.index.schema.finalize_and_swap_index"),
         (update_index, "siftd.index.schema.index_write_lock"),
     ],
 )
+
+
+@_MAKERS
+def test_a_tag_on_an_empty_conversation_that_changes_meanwhile_counts_at_the_next_ingest(
+    tmp_path: Path, make: Callable[..., Any], seam: str
+) -> None:
+    """Only a tag lists a conversation with nothing in it. The next ingest does that in place."""
+    idx, oracle, tags = tmp_path / "index.db", tmp_path / "oracle.db", tmp_path / "annotations"
+    vault = Vault(tmp_path / "vault", "laptop")
+    where: dict[str, Any] = {"vault_dir": vault.root, "annotations_dir": tags, "build_atlas": False}
+    refs = {sid: session_ref("claude_code", sid) for sid in ("loses", "gains", "says")}
+
+    def capture(sid: str, said: str) -> None:
+        log = _write_cc_session(tmp_path / f"{sid}.jsonl", sid, said, "2026-04-02T10:00:00Z")
+        if sid != "says":
+            log.write_bytes(log.read_bytes().splitlines(keepends=True)[0])
+        capture_source(vault, claude_code.HARNESS, log, force=True)
+
+    for sid in ("loses", "gains"):
+        capture(sid, "<command-name>/clear</command-name>")
+    append_annotation(tags, "laptop", target=refs["loses"], tag="keep", state="present", by="ada")
+    rebuild_index(index_path=idx, **where)
+
+    def listed() -> set[str]:
+        return {row["id"] for row in list_conversations(idx)["conversations"]}
+
+    assert listed() == {session_id(refs["loses"])}
+    capture("says", "Hold the lease")
+    goes_on = getattr(idx_schema, seam.rpartition(".")[2])
+
+    def meanwhile(*args: Any, **kwargs: Any) -> Any:
+        append_annotation(tags, "laptop", target=refs["loses"], tag="keep", state="absent", by="ada")
+        append_annotation(tags, "laptop", target=refs["gains"], tag="keep", state="present", by="ada")
+        return goes_on(*args, **kwargs)
+
+    with patch(seam, side_effect=meanwhile):
+        make(index_path=idx, **where)
+    assert listed() == {session_id(refs["loses"]), session_id(refs["says"])}
+    stood = idx.stat().st_ino
+    update_index(index_path=idx, **where)
+    assert listed() == {session_id(refs["gains"]), session_id(refs["says"])}
+    assert idx.stat().st_ino == stood
+    rebuild_index(index_path=oracle, **where)
+    assert_indexes_equal(idx, oracle)
+
+
+@_MAKERS
 def test_an_account_that_breaks_once_it_was_read_is_left_out_whole(
     tmp_path: Path, make: Callable[..., Any], seam: str
 ) -> None:
