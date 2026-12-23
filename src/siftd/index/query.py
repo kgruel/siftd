@@ -81,9 +81,8 @@ def get_health(index_path: Path, *, include_counts: bool = True) -> dict[str, An
     size_bytes, conversations, migration_pending = 0, 0, False
     if index_path.is_file():
         size_bytes = index_path.stat().st_size
-        with ro_connection(index_path) as conn:
-            ver = read_schema_version(conn)
-            migration_pending = ver is None or ver < INDEX_SCHEMA_VERSION
+        with ro_connection(index_path, any_version=True) as conn:
+            migration_pending = read_schema_version(conn) != INDEX_SCHEMA_VERSION
             row = conn.execute("SELECT COUNT(*) FROM sessions").fetchone()
             conversations = int(row[0]) if row is not None else 0
     return {

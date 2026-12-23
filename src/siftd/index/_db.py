@@ -10,7 +10,7 @@ from collections.abc import Callable, Hashable, Iterator
 from pathlib import Path
 from typing import Any
 
-from siftd.index.schema import open_index_ro, read_schema_version
+from siftd.index.schema import INDEX_SCHEMA_VERSION, open_index_ro, read_schema_version
 
 
 class IndexBusyError(Exception):
@@ -18,7 +18,7 @@ class IndexBusyError(Exception):
 
 
 class IndexUnavailableError(Exception):
-    """Raised when the index database does not exist or is unreadable."""
+    """Raised when the index database does not exist, is unreadable, or was written by another version."""
 
 
 class AmbiguousPrefixError(ValueError):
@@ -71,13 +71,26 @@ def _open_read_snapshot(index_path: Path) -> sqlite3.Connection:
     raise AssertionError("unreachable")
 
 
+def require_index(conn: sqlite3.Connection, *, any_version: bool = False) -> None:
+    """Refuse a database that is no index, or one of another version than this siftd reads (unless ``any_version``):
+    its tables are others, and an answer from them would be a guess."""
+    version = read_schema_version(conn)
+    if version is None:
+        raise IndexUnavailableError("index database is uninitialized")
+    if version != INDEX_SCHEMA_VERSION and not any_version:
+        raise IndexUnavailableError("index was written by another version of siftd; run 'siftd ingest' to make it anew")
+
+
 @contextlib.contextmanager
-def ro_connection(index_path: Path) -> Iterator[sqlite3.Connection]:
+def ro_connection(index_path: Path, *, any_version: bool = False) -> Iterator[sqlite3.Connection]:
     """Open a read-only index snapshot via ``schema.open_index_ro`` with domain error mapping.
 
     Holds a ``BEGIN`` read transaction (SQLite ``SHARED`` lock) for the full read call
     (including Python row building) so each call reads a single consistent snapshot and
     pre-swap readers never hit ``SQLITE_READONLY_ROLLBACK`` (776) on a post-swap journal.
+
+    Only an index of this siftd's own version opens (:func:`require_index`); ``any_version`` is for the health check,
+    which has to say that another one stands there.
 
     Known cost: in SQLite's unix VFS, 4+ back-to-back reader threads in one process (e.g.
     ``serve`` above ~400 reads/s) keep the in-process ``SHARED`` count continuously non-zero
@@ -93,8 +106,7 @@ def ro_connection(index_path: Path) -> Iterator[sqlite3.Connection]:
     ready = False
     try:
         conn = _open_read_snapshot(index_path)
-        if read_schema_version(conn) is None:
-            raise IndexUnavailableError("index database is uninitialized")
+        require_index(conn, any_version=any_version)
         ready = True
         yield conn
     except sqlite3.OperationalError as exc:
