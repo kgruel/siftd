@@ -835,8 +835,8 @@ def asks_of_every_data_route(
             fn = getattr(handler.fn, "func", handler.fn)
             if handler.opt.get("no_auth") or not fn.__module__.startswith("siftd."):
                 continue
-            if route.path.startswith("/api/v1/sync/"):
-                continue  # A push or a pull reaches the caller's own sessions only, whoever may read.
+            if route.path.startswith("/api/v1/sync/") or route.path == "/api/v1/me":
+                continue  # These are about the caller, not the pool: they answer whoever signed in, reader or not.
             url = route.path
             for pattern, value in known.items():
                 url = url.replace(pattern, f"{pattern.partition('{')[0]}{value}")

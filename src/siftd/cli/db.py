@@ -108,6 +108,8 @@ def _as_json(done: Pushed | Pulled, choice: Choice | None) -> dict[str, object]:
     }
     if isinstance(done, Pushed):
         out["dry_run"] = done.dry_run
+    else:
+        out["erased"] = [asdict(log) for log in done.erased]
     if choice:
         out["projects"] = [asdict(project) for project in choice.projects]
         out["unknown_projects"], out["held_back"] = choice.unknown, choice.held_back
@@ -119,6 +121,9 @@ def _said(done: Pushed | Pulled, choice: Choice | None) -> list[str]:
     size = f"{done.size / 2**20:,.1f} MiB" if done.size >= 2**20 // 10 else f"{done.size / 2**10:,.1f} KiB"
     if isinstance(done, Pulled):
         lines = [f"Pulled {what} from {done.remote}, {size}" if done.size else f"Nothing new on {done.remote}"]
+        for log in done.erased:
+            why = f": {log.reason}" if log.reason else ""
+            lines.append(f"  {log.by} erased {log.source} on {done.remote}, and it is gone here too{why}")
     elif done.dry_run:
         lines = [f"Would send {what} to {done.remote}" if done.size else f"Nothing to send to {done.remote}"]
     else:

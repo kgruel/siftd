@@ -33,6 +33,7 @@ from verify.helpers import SAID, ConceptStubEmbedder, damage_account, seed_topic
 
 from siftd.capture import vault as capture_vault
 from siftd.cli import main as cli_main
+from siftd.config import device_name
 from siftd.ids import session_id, session_ref
 from siftd.index import (
     EMBEDDER_BACKENDS,
@@ -54,6 +55,7 @@ from siftd.peek import FollowTurn, LiveSession
 from siftd.peek.board import LiveBoard
 from siftd.surface import mcp_server, render
 from siftd.surface.credentials import Issuer, current
+from siftd.surface.erase import erased_logs
 from siftd.surface.live import LiveDesk
 from siftd.surface.ops import CallContext, build_faces, translate_error
 from siftd.surface.remote import HttpSide, Remote, RemoteError
@@ -311,7 +313,7 @@ def test_ops_capture_erase_rebuild_ingest_tag_config(tmp_path: Path, monkeypatch
     )
     assert er_out["removed_chunks"] == ["chunk1"]
     with pytest.raises(BadInput):
-        faceplate_call(cat, ops["erase"], {"address": "not-a-cap-address"}, source="json", caller=caller)
+        faceplate_call(cat, ops["erase"], {"address": "cap:not-an-address"}, source="json", caller=caller)
 
     # rebuild & ingest
     reb_out = to_json(faceplate_call(cat, ops["rebuild"], {"atlas": False}, source="json", caller=caller))
@@ -973,6 +975,34 @@ def test_a_token_the_server_turned_down_is_renewed_once_by_whoever_comes_first(
     with ThreadPoolExecutor(4) as pool:
         got = list(pool.map(lambda _: current(settings, rejected="first")[0].access_token, range(4)))
     assert got == ["second"] * 4 and len(issuer.asked) == 1
+
+
+def test_siftd_erase_takes_a_conversation_out_for_good(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+    named = {"--index": "index.db", "--vault": "vault", "--annotations": "tags", "--accounts": "accounts"}
+    paths = [f"{flag}={tmp_path / name}" for flag, name in {**named, "--vectors": "v", "--legacy-db": "old"}.items()]
+    for sid, agent in (("s-one", None), ("s-one", "a1"), ("s-two", None)):
+        log = tmp_path / "logs" / (f"{sid}/subagents/agent-{agent}.jsonl" if agent else f"{sid}.jsonl")
+        log.parent.mkdir(parents=True, exist_ok=True)
+        said = {"type": "user", "uuid": f"u{agent}", "sessionId": sid, "timestamp": "2026-12-08T13:00:00Z"}
+        said |= {"agentId": agent, "isSidechain": True} if agent else {}
+        log.write_text(json.dumps({**said, "message": {"role": "user", "content": f"words of {sid}"}}) + "\n")
+        assert _siftd(*paths, "capture", "--path", str(log), "--force", "--quiet") == (0, "", "")
+    assert _siftd(*paths, "ingest", "--skip-capture", "--no-atlas", "--quiet") == (0, "", "")
+
+    def listed() -> set[str]:
+        rows = json.loads(_siftd(*paths, "query", "--set-aside", "--json")[1])["conversations"]
+        return {row["id"] for row in rows}
+
+    one, agent, two = (session_id(session_ref("claude_code", sid)) for sid in ("s-one", "s-one.a1", "s-two"))
+    assert listed() == {one, agent, two}
+    rc, out, err = _siftd(*paths, "erase", one)
+    assert (rc, out) == (2, "") and "it sent 1 agent" in err and "--agents or --no-agents" in err
+    assert _siftd(*paths, "erase", "s_nosuch")[0] != 0 and listed() == {one, agent, two}
+    rc, out, _err = _siftd(*paths, "erase", one, "--agents", "-r", "a key", "--json")
+    assert rc == 0 and json.loads(out)["erased"] == [one, agent] and listed() == {two}
+    assert [e.reason for e in erased_logs(tmp_path / "vault", device_name())] == ["a key", "a key"]
+    assert _siftd(*paths, "rebuild", "--no-atlas", "--quiet") == (0, "", "") and listed() == {two}
 
 
 _HOME = '[sync.remotes.home]\npath = "https://home.example"\n'

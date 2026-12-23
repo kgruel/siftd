@@ -27,6 +27,7 @@ from siftd.paths import annotations_dir as default_annotations_dir
 from siftd.paths import vault_dir as default_vault_dir
 from siftd.paths import vectors_dir as default_vectors_dir
 from siftd.serve.auth import create_auth_middleware, validate_auth_config
+from siftd.serve.erase_routes import erase_route, me_route
 from siftd.serve.refresh import Refresher
 from siftd.serve.routes import (
     KeptColumns,
@@ -74,6 +75,8 @@ _ROUTES = (
     live_route,
     live_detail_route,
     *SYNC_ROUTES,
+    me_route,
+    erase_route,
 )
 
 
@@ -89,6 +92,11 @@ def _const(value: Any) -> Callable[[], Any]:
         return value
 
     return _provide
+
+
+async def _not_updated() -> bool:
+    """Of a server that leaves its index to somebody else."""
+    return False
 
 
 def _build_csp(auth_config: dict[str, Any] | None, *, allow_wasm: bool = False) -> str:
@@ -213,6 +221,7 @@ def create_app(
         },
         dependencies={
             "index_path": Provide(_const(index_path)),
+            "vault_dir": Provide(_const(resolved_vault)),
             "annotations_dir": Provide(_const(resolved_annotations)),
             "accounts_dir": Provide(_const(resolved_accounts)),
             "vectors_dir": Provide(_const(resolved_vectors)),
@@ -232,6 +241,7 @@ def create_app(
                 )
             ),
             "pushed": Provide(_const(refresher.pushed if refresher is not None else lambda: None)),
+            "updated": Provide(_const(refresher.updated if refresher is not None else _not_updated)),
         },
         middleware=middleware,
     )

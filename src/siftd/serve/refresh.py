@@ -24,13 +24,23 @@ class Refresher:
         self, command: Sequence[str], *, at_start: bool = False, quiet: float = 3.0, patience: float = 60.0
     ) -> None:
         self._command, self._quiet, self._patience = tuple(command), quiet, patience
-        self._pushed = asyncio.Event()
+        self._pushed, self._hurry = asyncio.Event(), asyncio.Event()
+        self._waiting: list[asyncio.Future[bool]] = []
         if at_start:
             self._pushed.set()
 
     def pushed(self) -> None:
         """Something came in. To be called on the server's event loop."""
         self._pushed.set()
+
+    async def updated(self) -> bool:
+        """Have the index updated now, and wait for it: for an erasure, which must not be found any more once somebody
+        was told that it is done. Whether it went well."""
+        done = asyncio.get_running_loop().create_future()
+        self._waiting.append(done)
+        self._hurry.set()
+        self._pushed.set()
+        return await done
 
     @contextlib.asynccontextmanager
     async def running(self, _app: Any) -> AsyncIterator[None]:
@@ -43,25 +53,42 @@ class Refresher:
             task.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await task
+            for done in self._waiting:
+                done.cancel()
 
     async def _run(self) -> None:
         while True:
             await self._pushed.wait()
             await self._until_quiet()
+            waiting, self._waiting = self._waiting, []
+            went_well = False
             try:
-                await self._update()
-            except OSError as exc:
-                _log.error("the index was not updated after a push: %s", exc)
+                went_well = await self._update()
+            finally:
+                for done in waiting:
+                    if not done.done():
+                        done.set_result(went_well)
 
     async def _until_quiet(self) -> None:
         with contextlib.suppress(TimeoutError):
             async with asyncio.timeout(self._patience):
-                while self._pushed.is_set():
+                while self._pushed.is_set() and not self._hurry.is_set():
                     self._pushed.clear()
-                    await asyncio.sleep(self._quiet)
+                    with contextlib.suppress(TimeoutError):
+                        await asyncio.wait_for(self._hurry.wait(), self._quiet)
         self._pushed.clear()
+        self._hurry.clear()
 
-    async def _update(self) -> None:
+    async def _update(self) -> bool:
+        try:
+            returned, said = await self._run_command()
+        except OSError as exc:
+            returned, said = 1, str(exc)
+        if returned:
+            _log.error("the index was not updated: %s", said.strip()[-500:])
+        return not returned
+
+    async def _run_command(self) -> tuple[int, str]:
         process = await asyncio.create_subprocess_exec(
             *self._command,
             stdin=asyncio.subprocess.DEVNULL,
@@ -75,5 +102,4 @@ class Refresher:
                 process.terminate()
             await process.wait()
             raise
-        if process.returncode:
-            _log.error("the index was not updated after a push: %s", said.decode("utf-8", "replace").strip()[-500:])
+        return process.returncode or 0, said.decode("utf-8", "replace")

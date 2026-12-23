@@ -11,7 +11,7 @@ import re
 import sys
 import time
 import tomllib
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, cast
@@ -31,7 +31,7 @@ from cryptography.hazmat.primitives import serialization  # noqa: E402
 from cryptography.hazmat.primitives.asymmetric import rsa  # noqa: E402
 from faceplate import Caller  # noqa: E402
 from ftsvec import EmbedderUnavailable  # noqa: E402
-from harnesslog.decoders import claude_code  # noqa: E402
+from harnesslog.decoders import aider, claude_code  # noqa: E402
 from jwt.algorithms import RSAAlgorithm  # noqa: E402
 from litestar.testing import TestClient  # noqa: E402
 from rawcask import Address, Reader, Vault  # noqa: E402
@@ -58,14 +58,17 @@ from siftd.index import (  # noqa: E402
 from siftd.index import query as idx_query  # noqa: E402
 from siftd.index import rebuild as idx_rebuild  # noqa: E402
 from siftd.index import tagmut as idx_tagmut  # noqa: E402
+from siftd.index import update as idx_update  # noqa: E402
 from siftd.index.columns import encode_columns  # noqa: E402
 from siftd.paths import account_dirs  # noqa: E402
 from siftd.peek.board import LiveBoard  # noqa: E402
 from siftd.serve.app import create_app  # noqa: E402
 from siftd.serve.refresh import Refresher  # noqa: E402
+from siftd.surface.erase import CannotErase, erase_conversation  # noqa: E402
 from siftd.surface.live import LiveDesk  # noqa: E402
 from siftd.surface.ops import CallContext, build_faces  # noqa: E402
 from siftd.surface.remote import HttpSide, Remote, RemoteError  # noqa: E402
+from siftd.surface.sync import pull_from  # noqa: E402
 
 ISSUER = "https://idp.example.test/oauth/siftd"
 
@@ -1063,6 +1066,9 @@ class _Pushes:
     def pushed(self) -> None:
         self.count += 1
 
+    async def updated(self) -> bool:
+        return False
+
     @contextlib.asynccontextmanager
     async def running(self, _app: Any) -> AsyncIterator[None]:
         yield
@@ -1083,8 +1089,8 @@ def _machine(root: Path, device: str, *lines: str) -> Store:
     return store
 
 
-def _sync_server(root: Path, **auth: Any) -> tuple[Any, _Pushes]:
-    pushes = _Pushes()
+def _sync_server(root: Path, *, updates: bool = False, **auth: Any) -> tuple[Any, _Pushes]:
+    pushes = _Updates(root) if updates else _Pushes()
     where = {"vault_dir": root / "vault", "annotations_dir": root / "tags", "accounts_dir": root / "accounts"}
     cfg = {"issuer": ISSUER, "read_scopes": ["siftd:read"], "write_scopes": ["siftd:write"], **auth} if auth else None
     app = create_app(
@@ -1272,6 +1278,137 @@ class _Kept:
     def close(self) -> None: ...
 
 
+async def _within(seconds: float, scenario: Callable[[], Awaitable[None]]) -> None:
+    with anyio.fail_after(seconds):
+        await scenario()
+
+
+class _Updates(_Pushes):
+    """Stands where the refresher does, and updates the index in this process."""
+
+    def __init__(self, root: Path) -> None:
+        super().__init__()
+        self.root = root
+
+    async def updated(self) -> bool:
+        idx_update.update_index(
+            index_path=self.root / "index.db", accounts_dir=self.root / "accounts", device="Hub", build_atlas=False
+        )
+        return True
+
+
+def _agent_of_both(root: Path, device: str) -> None:
+    """In the store of ``_machine``, the log of an agent that its session sent."""
+    log = root / "logs" / "both" / "subagents" / "agent-a1.jsonl"
+    log.parent.mkdir(parents=True)
+    said = {"type": "user", "uuid": "a1", "sessionId": "both", "agentId": "a1", "isSidechain": True}
+    said |= {"timestamp": "2026-12-20T10:00:05Z", "message": {"content": "zanzibar, said to an agent"}}
+    log.write_text(json.dumps(said) + "\n")
+    capture_source(Vault(root / "vault", device), claude_code.HARNESS, log, force=True)
+
+
+def test_a_conversation_is_erased_by_its_owner_or_an_admin_and_everybody_hears_of_it(tmp_path: Path) -> None:
+    """Two people hold a session of one name. One's is erased with its agent, on every machine of theirs, for good, and
+    the other's stays; whoever may not erase it changes nothing."""
+    hub = tmp_path / "hub"
+    app, updates = _sync_server(hub, audience="siftd", admin_scopes=["siftd:admin"], updates=True)
+    ada, bob = (_machine(tmp_path / who, "laptop", "zanzibar", "more") for who in ("ada", "bob"))
+    _agent_of_both(tmp_path / "ada", "laptop")
+    user = "siftd:read siftd:write"
+
+    def by(sub: str, scopes: str) -> dict[str, str]:
+        return {"Authorization": f"Bearer {_mint_jwt(sub, scopes=scopes)}"}
+
+    def zanzibar(root: Path) -> list[Path]:
+        return [p for p in root.rglob("*.zst") if b"zanzibar" in zstd_unpacked(p.read_bytes())]
+
+    with TestClient(app=app) as client:
+        for who, store in (("ada", ada), ("bob", bob)):
+            push(store, _as(client, who))
+        anyio.run(updates.updated)
+        main, agent, other = (
+            session_id(session_ref("claude_code", sid), account=who)
+            for sid, who in (("both", "ada"), ("both.a1", "ada"), ("both", "bob"))
+        )
+
+        may = {who: client.get("/api/v1/me", headers=by(*who)).json() for who in _CALLERS}
+        assert {who: told["may"]["erase"] for who, told in may.items()} == _CALLERS
+        assert all(told["name"] == sub for (sub, _), told in may.items())
+
+        def erase(name: str, who: dict[str, str], **body: Any) -> httpx.Response:
+            return client.post(f"/api/v1/conversations/{name}/erase", json=body, headers=who)
+
+        before = _files(hub / "accounts")
+        for sub, scopes in (("bob", user), ("ada", "siftd:read"), ("ada", "siftd:write"), ("eve", "siftd:read")):
+            assert erase(main, by(sub, scopes), agents=True).status_code == 403, (sub, scopes)
+        assert client.post(f"/api/v1/conversations/{main}/erase", json={}).status_code == 401
+        assert erase("s_nosuch", by("bob", user + " siftd:admin")).status_code == 404
+        assert erase(main, by("ada", user), agents="yes").status_code == 400
+        asked = erase(main, by("ada", user))
+        assert (asked.status_code, asked.json()["kind"], asked.json()["total"]) == (409, "has_agents", 1)
+        assert _files(hub / "accounts") == before
+
+        done = erase(main, by("bob", user + " siftd:admin"), agents=True, reason="a  key: leaked")
+        assert (done.status_code, done.json()) == (
+            200,
+            {"erased": [main, agent], "in_old_database": [], "indexed": True},
+        )
+        assert [row["id"] for row in idx_query.list_conversations(hub / "index.db", n=0)["conversations"]] == [other]
+        assert not zanzibar(hub / "accounts" / "ada") and zanzibar(hub / "accounts" / "bob")
+
+        ctx = CallContext(tmp_path / "i.db", ada.vault, ada.annotations, tmp_path / "v", device="laptop")
+        remote = Remote("hub", "", "everything", {}, "")
+        told = pull_from(ctx, remote, _as(client, "ada")).erased
+        assert {(log.source, log.by, log.reason) for log in told} == {
+            (source, "bob", "a key: leaked") for source in ("claude_code/both", "claude_code/both.a1")
+        }
+        assert not zanzibar(tmp_path / "ada") and not pull_from(ctx, remote, _as(client, "ada")).erased
+        push(ada, _as(client, "ada"))
+        assert not zanzibar(hub / "accounts" / "ada")
+
+
+#: Who asks, with which scopes, and whose conversations they may erase.
+_CALLERS = {
+    ("ada", "siftd:read siftd:write"): "own",
+    ("ada", "siftd:read"): "none",
+    ("ada", "siftd:write"): "none",
+    ("bob", "siftd:read siftd:admin"): "any",
+    ("bob", "siftd:admin"): "none",
+}
+
+
+def _files(root: Path) -> dict[str, bytes]:
+    return {str(p.relative_to(root)): p.read_bytes() for p in sorted(root.rglob("*")) if p.is_file()}
+
+
+def test_what_siftd_cannot_erase_it_leaves_whole_and_says_why(tmp_path: Path) -> None:
+    legacy, idx = tmp_path / "legacy.db", tmp_path / "index.db"
+    meta = build_rich_v16_db(legacy)
+    idx_rebuild.rebuild_index(index_path=idx, vault_dir=tmp_path / "vault", legacy_db=legacy, build_atlas=False)
+    app = create_app(index_path=idx, vault_dir=tmp_path / "vault", accounts_dir=tmp_path / "accounts")
+    with TestClient(app=app) as client:
+        assert client.get("/api/v1/me").json() == {"name": None, "may": {"tag": True, "erase": "any"}}
+        told = client.post(f"/api/v1/conversations/{meta['codex_legacy_id']}/erase", json={"agents": False})
+        assert (told.status_code, told.json()["kind"]) == (409, "old_database")
+        assert idx_query.resolve_session_id(idx, meta["codex_legacy_id"])
+
+    # Aider keeps every conversation of a folder in one file
+    log = tmp_path / "repo" / ".aider.chat.history.md"
+    log.parent.mkdir()
+    log.write_text(
+        "".join(f"\n# aider chat started at 2026-12-20 1{n}:00:00\n\n#### ask {n}\n\nanswer {n}\n" for n in range(3))
+    )
+    vault = Vault(tmp_path / "vault", "laptop")
+    capture_source(vault, aider.HARNESS, log, force=True)
+    idx_rebuild.rebuild_index(index_path=idx, vault_dir=vault.root, build_atlas=False)
+    rows = idx_query.list_conversations(idx, n=0)["conversations"]
+    before = _files(vault.root)
+    assert len(rows) == 3
+    with pytest.raises(CannotErase) as refused:
+        erase_conversation(rows[0]["id"], index_path=idx, vault_dir=vault.root, accounts_dir=None, device="laptop")
+    assert (refused.value.kind, refused.value.total) == ("shared_log", 2) and _files(vault.root) == before
+
+
 def test_the_index_is_updated_once_for_pushes_that_come_together(tmp_path: Path) -> None:
     ran = tmp_path / "ran"
     write = f"import time; open({str(ran)!r}, 'a').write('x'); time.sleep(0.3)"
@@ -1303,4 +1440,25 @@ def test_the_index_is_updated_once_for_pushes_that_come_together(tmp_path: Path)
             refresher.pushed()
             await until(2)
 
-    anyio.run(scenario)
+        # Whoever asks to be told waits for an update that began after they asked, however long pushes are waited for
+        ran.unlink()
+        async with (refresher := Refresher([sys.executable, "-c", write], quiet=60, patience=60)).running(None):
+            refresher.pushed()
+            await until_asleep()
+            assert await refresher.updated() and ran.read_text() == "x"
+            assert await refresher.updated() and ran.read_text() == "xx"
+        async with (refresher := Refresher(["/nowhere/siftd"])).running(None):
+            assert not await refresher.updated()
+
+        # A server that stops does not leave them waiting
+        slow = Refresher([sys.executable, "-c", "import time; time.sleep(60)"])
+        async with anyio.create_task_group() as asking:
+            async with slow.running(None):
+                asking.start_soon(slow.updated)
+                await anyio.sleep(0.3)
+
+    async def until_asleep() -> None:
+        await anyio.sleep(0.05)
+
+    with anyio.from_thread.start_blocking_portal() as portal:
+        portal.call(_within, 30, scenario)

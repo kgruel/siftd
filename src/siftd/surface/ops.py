@@ -47,6 +47,7 @@ from siftd.index import tagmut as idx_tagmut
 from siftd.index import update as idx_update
 from siftd.index._rules import ASIDE_TAGS
 from siftd.index.fingerprints import UnreadableAccount, reading
+from siftd.surface.erase import CannotErase, erase_conversation
 from siftd.surface.render import render_markdown
 
 _VAULT_DEVICE_BAD_RE = re.compile(r"[^a-z0-9-]+")
@@ -237,6 +238,12 @@ def _run_rebuild(
     )
 
 
+_IN_OLD_DATABASE = (
+    "siftd shows it nowhere any more, but the database of siftd 0.17 (siftd.db), which siftd only reads, still holds "
+    "the text"
+)
+
+
 def update_index_of(ctx: CallContext) -> tuple[Remainder, ...]:
     """Bring the index up to date with the stores of ``ctx``, as an ingest without its capture does."""
     return _run_rebuild(ctx, atlas=True, include_legacy=True, incremental=True)[1]
@@ -309,14 +316,42 @@ def build_faces(default_context: CallContext | None = None) -> Faces:
         )
 
     def erase_op(
-        address: Annotated[str, Arg(help="Capture address cap:<device>/<source>[@<gen>[:<line>]]")],
+        address: Annotated[
+            str,
+            Arg(help="A conversation as `show` takes it, or a capture address cap:<device>/<source>[@<gen>[:<line>]]"),
+        ],
         reason: Annotated[str, Arg(short="-r", help="Audit reason recorded in the erasure log")] = "",
+        agents: Annotated[
+            bool | None,
+            Arg(help="Erase the agents the conversation sent too, or leave them; one is asked for if it sent any"),
+        ] = None,
         settle: Annotated[bool, Arg(help="Rewrite or sweep affected chunks immediately")] = True,
         gc: Annotated[bool, Arg(help="Run chunk garbage collection after settling")] = False,
         caller: Caller = Caller("python"),
     ) -> Answer[dict[str, Any]]:
-        """Erase a captured line, generation, or source from the durable vault."""
-        ctx, addr = _ctx(caller), Address.parse(address)
+        """Erase a conversation for good, or a captured line, generation, or source."""
+        ctx = _ctx(caller)
+        if not address.startswith("cap:"):
+            try:
+                done = erase_conversation(
+                    address,
+                    index_path=ctx.index_path,
+                    vault_dir=ctx.vault_dir,
+                    accounts_dir=ctx.accounts_dir,
+                    device=ctx.device,
+                    agents=agents,
+                    by=ctx.actor,
+                    reason=reason,
+                )
+            except CannotErase as exc:
+                raise BadInput(f"{exc} (--agents or --no-agents)" if exc.kind == "has_agents" else str(exc)) from exc
+            kept = Remainder(kind="old-database", note=_IN_OLD_DATABASE, count=len(done.in_old_database))
+            _, remainders = _run_rebuild(ctx, atlas=True, include_legacy=True, incremental=True)
+            return Answer(
+                data={"erased": list(done.ids)},
+                remainder=(*((kept,) if done.in_old_database else ()), *remainders),
+            )
+        addr = Address.parse(address)
         erased = capture_vault.erase_source(
             Vault(ctx.vault_dir, _vault_device(ctx.device)), addr, reason=reason, settle=settle, gc=gc
         )

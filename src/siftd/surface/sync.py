@@ -16,6 +16,7 @@ from rawcask import normalize_device
 from siftd.capture.exchange import Chosen, Moved, Side, Store, offered, pull, push
 from siftd.capture.vault import classify_vault_source
 from siftd.index.query import captures_of
+from siftd.surface.erase import ErasedLog, erased_logs
 from siftd.surface.ops import CallContext
 from siftd.surface.remote import EVERYTHING, Remote, RemoteError
 
@@ -56,6 +57,7 @@ class Pulled:
     sessions: int
     size: int
     left_out: tuple[tuple[str, str], ...]
+    erased: tuple[ErasedLog, ...] = ()  # conversations erased on the server since the last pull, now gone here too
 
 
 def choose(
@@ -138,5 +140,7 @@ def push_to(ctx: CallContext, remote: Remote, side: Side, *, dry_run: bool = Fal
 
 def pull_from(ctx: CallContext, remote: Remote, side: Side) -> Pulled:
     """Take in what a server holds of whoever is signed in and this machine has not: a way to get a lost one back."""
+    known = set(erased_logs(ctx.vault_dir, side.device))
     moved = pull(own_store(ctx), side)
-    return Pulled(remote.name, _sessions(moved), moved.size, moved.left_out)
+    erased = tuple(log for log in erased_logs(ctx.vault_dir, side.device) if log not in known)
+    return Pulled(remote.name, _sessions(moved), moved.size, moved.left_out, erased)
