@@ -246,16 +246,18 @@ def require_stores(
             ).fetchone()[0]
         made_from = json.loads(meta["build_stamp"])
         states = {key.partition(":")[2]: parse_inc_state(raw) for key, raw in raw_inc_states(meta).items()}
+        logs = {name: len(state["sources"]) for name, state in states.items() if state is not None}
         old = int(meta["from_legacy"])
     except (IndexUnavailableError, sqlite3.DatabaseError, LookupError, ValueError):
         return  # It does not say where it is from. The update makes such an index anew.
-    logs = len(own["sources"]) if (own := states.pop("", None)) else 0
+    own = logs.pop("", 0)
+    accounts = sum(map(bool, logs.values()))  # An old database names some that never had a folder.
     gone = [
         f"{count:,} {what}{'' if count == 1 else 's'} from {was or place}, and there is nothing at {place}"
         for count, what, was, place, is_there in (
-            (logs, "log", made_from.get("vault_key"), vault_dir, _has_logs),
+            (own, "log", made_from.get("vault_key"), vault_dir, _has_logs),
             (tags, "tag", None, annotations_dir, _has_anything),
-            (len(states), "account", made_from.get("accounts_key"), accounts_dir, _has_anything),
+            (accounts, "account", made_from.get("accounts_key"), accounts_dir, _has_anything),
             (old, "conversation", None, legacy_db, Path.is_file),
         )
         if count and place is not None and not is_there(place)

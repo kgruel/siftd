@@ -1003,10 +1003,12 @@ class NukeIndexMachine(RuleBasedStateMachine):
             conn.close()
 
     def _indexes_accounts(self) -> bool:
+        """Whether logs of accounts are in it, and not only what an old database has of them."""
         if not self.index_path.is_file():
             return False
         with contextlib.closing(sqlite3.connect(self.index_path)) as conn:
-            return bool(conn.execute("SELECT 1 FROM index_meta WHERE key LIKE 'inc_state:%'").fetchall())
+            records = conn.execute("SELECT value FROM index_meta WHERE key LIKE 'inc_state:%'").fetchall()
+        return any(json.loads(record)["sources"] for (record,) in records)
 
     def _ingest(self) -> None:
         update = functools.partial(
