@@ -7,6 +7,7 @@ import json
 import shutil
 import tempfile
 from dataclasses import dataclass, field
+from itertools import product
 from pathlib import Path
 from typing import Any, Literal, cast
 from urllib.parse import unquote
@@ -30,7 +31,7 @@ from siftd.capture import (
     spread_erasures,
     sync_lock,
 )
-from siftd.capture.exchange import Store, pull, push
+from siftd.capture.exchange import ANNOTATIONS, ERASURES, Chosen, Store, pull, push
 from siftd.surface.backup import back_up
 
 # ---------------------------------------------------------------------------
@@ -519,10 +520,11 @@ TestCaptureEraseHeadlessOracle.settings = settings(max_examples=60, stateful_ste
 
 
 # ---------------------------------------------------------------------------
-# Stateful exchange between two machines and the store they share
+# Stateful exchange between two machines and the stores they share: one of everything, one of one project
 # ---------------------------------------------------------------------------
 
 _SPOKES = ("laptop", "bench")
+_OPEN = "claude_code/both"  # the one session that the server called work is meant to hold
 
 
 class _Unreliable:
@@ -533,6 +535,8 @@ class _Unreliable:
 
     def __getattr__(self, name: str) -> Any:
         call = getattr(self._side, name)
+        if not callable(call):
+            return call
 
         def cut(*args: Any) -> Any:
             self._left -= 1
@@ -549,7 +553,8 @@ class _Unreliable:
 class ExchangeMachine(RuleBasedStateMachine):
     """Two machines write, capture, erase, tag, push and pull, and are cut off at any point.
 
-    Both have a session of their own and a copy of one session. Every line is written once, so its text names it.
+    Both have a session of their own and a copy of one session. Every line is written once, so its text names it. They
+    exchange with a hub that holds everything, and with ``work``, which may hold that one session only.
     """
 
     def __init__(self) -> None:
@@ -564,15 +569,16 @@ class ExchangeMachine(RuleBasedStateMachine):
         self.written: dict[tuple[str, str], list[bytes]] = {}
         self.erased: set[bytes] = set()
         self.tagged: list[AnnotationEvent] = []
+        self.indexed: dict[str, set[tuple[str, str]]] = {name: set() for name in _SPOKES}
 
-    _names = (*_SPOKES, "hub")
+    _names = (*_SPOKES, "hub", "work")
 
     def teardown(self) -> None:
         self._tmp.cleanup()
 
     @rule(device=st.sampled_from(_SPOKES), shared=st.booleans(), lines=st.integers(1, 3))
     def write_and_capture(self, device: str, shared: bool, lines: int) -> None:
-        source = "claude_code/both" if shared else f"claude_code/{device}"
+        source = _OPEN if shared else f"claude_code/{device}"
         said = self.written.setdefault((device, source), [])
         other = self.written.get(("bench" if device == "laptop" else "laptop", source), []) if shared else []
         for _ in range(lines):
@@ -595,40 +601,80 @@ class ExchangeMachine(RuleBasedStateMachine):
             erase_source(vault, line.address, reason="exchange")
             self.erased.add(line.data)
 
-    @rule(name=st.sampled_from(_names), tag=st.sampled_from("ab"), state=st.sampled_from(["present", "absent"]))
-    def tag_session(self, name: str, tag: str, state: Literal["present", "absent"]) -> None:
+    @rule(
+        name=st.sampled_from(_names),
+        sid=st.sampled_from(["both", *_SPOKES]),
+        tag=st.sampled_from("ab"),
+        state=st.sampled_from(["present", "absent"]),
+    )
+    def tag_session(self, name: str, sid: str, tag: str, state: Literal["present", "absent"]) -> None:
+        if name == "work" and sid != "both":
+            return  # nobody there sees another
         at = f"2026-12-22T10:{len(self.tagged) // 60:02d}:{len(self.tagged) % 60:02d}Z"
-        args = {"target": "session:claude_code/both", "tag": tag, "state": state, "by": name, "at": at}
+        args = {"target": f"session:claude_code/{sid}", "tag": tag, "state": state, "by": name, "at": at}
         self.tagged.append(append_annotation(self.stores[name].annotations, name, **args))
 
-    def _exchange(self, name: str, hub: Store | _Unreliable) -> None:
-        assert not push(self.stores[name], cast(Store, hub)).left_out
-        assert not pull(self.stores[name], cast(Store, hub)).left_out
+    @rule(name=st.sampled_from(_SPOKES))
+    def index(self, name: str) -> None:
+        """From now on this machine can tell the project of each session it holds that is not erased altogether."""
+        vault = Reader(self.stores[name].vault)
+        told = {at for at in vault.sources() if any(line.data is not None for line in vault.lines(at))}
+        self.indexed[name] = {(at.device, at.source) for at in told}
 
-    @rule(name=st.sampled_from(_SPOKES), last=st.integers(1, 12), answered=st.booleans())
-    def exchange_until_cut_off(self, name: str, last: int, answered: bool) -> None:
+    def _exchange(self, name: str, server: str, last: int = 0, *, answered: bool = True) -> None:
+        there = cast(Store, _Unreliable(self.stores[server], last, answered=answered))
+        places = self.indexed[name]
+        chosen = Chosen(
+            logs={at for at in places if at[1] == _OPEN},
+            captured={f"session:{source}": (device, source) for device, source in sorted(places)},
+        )
+        assert not push(self.stores[name], there, chosen if server == "work" else None).left_out
+        assert not pull(self.stores[name], there).left_out
+
+    @rule(
+        name=st.sampled_from(_SPOKES),
+        server=st.sampled_from(["hub", "work"]),
+        last=st.integers(1, 12),
+        answered=st.booleans(),
+    )
+    def exchange_until_cut_off(self, name: str, server: str, last: int, answered: bool) -> None:
         with contextlib.suppress(ConnectionError):
-            self._exchange(name, _Unreliable(self.stores["hub"], last, answered=answered))
+            self._exchange(name, server, last, answered=answered)
 
     @rule()
     def exchange_everything(self) -> None:
-        """Whatever was cut off before, two rounds bring every store to the same state, with nothing erased in it."""
+        """Whatever was cut off before, a few rounds bring every store to the same state, with nothing erased in it;
+        the one of a single project to the same state for that."""
         unsure: set[Address] = set()
-        for _ in range(2):
-            for name in _SPOKES:
-                self._exchange(name, self.stores["hub"])
-                for store in (self.stores[name], self.stores["hub"]):
+        for _ in range(3):
+            for name, server in product(_SPOKES, ("hub", "work")):
+                self.index(name)
+                self._exchange(name, server)
+                for store in (self.stores[name], self.stores[server]):
                     unsure.update(spread_erasures(Vault(store.vault, store.device)).held_by)
-        for name in _SPOKES:
-            self._exchange(name, self.stores["hub"])
-        self._exchange("laptop", self.stores["hub"])
+        for name, server in product((*_SPOKES, "laptop"), ("hub", "work")):
+            self._exchange(name, server)
 
-        held = [{device: store.held(device) for device in store.devices()} for store in self.stores.values()]
-        assert held[0] == held[1] == held[2]
-        reader = Reader(self.stores["hub"].vault)
+        work, hub = self.stores["work"], self.stores["hub"]
+        copies = [{d: self.stores[name].held(d) for d in hub.devices()} for name in (*_SPOKES, "hub")]
+        for copy in copies:
+            copy.get("work", {}).pop(ANNOTATIONS, None)
+        assert copies[0] == copies[1] == copies[2]
+        reader = Reader(hub.vault)
+        there = [
+            at
+            for at in reader.sources()
+            if at.source == _OPEN and any(line.data is not None for line in reader.lines(at))
+        ]
+        for at in there:
+            assert list(Reader(work.vault).lines(at)) == list(reader.lines(at))
         spared = {self.written[at.device, at.source][n] for at in unsure for n in range(len(list(reader.lines(at))))}
-        for store in self.stores.values():
-            assert fold_annotations(read_annotations(store.annotations)) == fold_annotations(self.tagged)
+        for name, store in self.stores.items():
+            # A tag set on one server is told to the machines, and by them to no other server
+            other = {"hub": "work", "work": "hub"}.get(name)
+            said = [t for t in self.tagged if t.by != other and (name != "work" or t.target == f"session:{_OPEN}")]
+            if name != "work" or there:
+                assert fold_annotations(read_annotations(store.annotations)) == fold_annotations(said)
             Vault(store.vault, store.device).settle()
             for zst in store.vault.glob("chunks/*/*.zst"):
                 kept = set(rawcask_zstd.decompress(zst.read_bytes()).splitlines(keepends=True))
@@ -645,6 +691,18 @@ class ExchangeMachine(RuleBasedStateMachine):
                     assert line.data == text or (line.data is None and text in self.erased)
                 if at.device == name:
                     assert len(list(vault.lines(at))) == len(said)
+
+    @invariant()
+    def work_hears_of_one_session_only(self) -> None:
+        """At any time, cut off or not: not a line, a tag or an erasure of another, not even in a chunk kept aside."""
+        work = self.stores["work"]
+        assert {at.source for at in Reader(work.vault).sources()} <= {_OPEN}
+        assert {event.target for event in read_annotations(work.annotations)} <= {f"session:{_OPEN}"}
+        logs = [path.read_text() for path in work.vault.glob(f"devices/*/{ERASURES}")]
+        assert not any(f"/claude_code/{name}" in log for log in logs for name in _SPOKES)
+        others = {text for (_, source), said in self.written.items() if source != _OPEN for text in said}
+        for zst in work.vault.parent.rglob("*.zst"):
+            assert others.isdisjoint(rawcask_zstd.decompress(zst.read_bytes()).splitlines(keepends=True))
 
 
 TestExchange = ExchangeMachine.TestCase

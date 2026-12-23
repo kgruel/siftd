@@ -4,6 +4,10 @@ A store is a vault and its annotations. A device writes only its own logs, and a
 lacks of a device is the end of some of its logs, and the chunks those ends name. Push and pull are the same
 exchange with the sides swapped, and one cut short is finished by the next: nothing remembers how far it got.
 
+The logs of tags and of erasures are about every session, and a server may be sent the lines about some
+(:class:`Chosen`). So copies of them differ by more than their length, and are sets of lines: one takes in what it
+lacks, in any order, since no reader of these logs goes by the order. ``specs/chosen_push.spock`` has the rules.
+
 Chunks arrive before the logs that name them, in a folder beside the vault, and move in under the lock that keeps
 an erasure from sweeping them meanwhile (DESIGN.md of ``rawcask``, "Replication and sync").
 """
@@ -19,15 +23,16 @@ import re
 import sys
 import tempfile
 import time
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Container, Iterator, Mapping
 from dataclasses import dataclass
+from functools import cache
 from pathlib import Path
 from typing import Protocol
 
 from rawcask import DEVICE, Address, Vault, VaultError, normalize_device
 
 from siftd.annotations import AnnotationEvent
-from siftd.capture.vault import sync_lock
+from siftd.capture.vault import classify_vault_source, sync_lock
 
 if sys.version_info >= (3, 14):
     from compression import zstd
@@ -35,6 +40,7 @@ else:
     from backports import zstd
 
 ERASURES, ANNOTATIONS = "erasures.jsonl", "annotations.jsonl"
+_ABOUT_ALL = frozenset({ERASURES, ANNOTATIONS})  # the logs that are about every session; the others are one's each
 MAX_CHUNK = 1 << 30  # bytes a chunk may unpack to: one line of a log is never split, however long
 _PARCEL_LOG_BYTES, _PARCEL_CHUNKS = 8 << 20, 64
 _STAGED_FOR = 86400.0  # seconds a chunk waits for its log: an exchange given up must not keep text for good
@@ -56,19 +62,26 @@ class Diverged(ExchangeError):
 
 @dataclass(frozen=True)
 class Held:
-    """A log as far as its last whole line: its size, and the sha256 of its bytes."""
+    """What a store has of a log, as far as its last whole line: the size, and the sha256 of its bytes.
+
+    Two copies of a log about every session (``_ABOUT_ALL``) are alike when they hold the same lines.
+    """
 
     size: int
     sha256: str
 
     @classmethod
-    def of(cls, data: bytes) -> Held:
+    def of(cls, data: bytes, log: str = "") -> Held:
+        data = b"".join(sorted(set(_lines(data)))) if log in _ABOUT_ALL else data
         return cls(len(data), hashlib.sha256(data).hexdigest())
+
+
+_NOTHING = Held.of(b"")
 
 
 @dataclass(frozen=True)
 class Tail:
-    """The end of a log, for a store that holds ``after`` of it."""
+    """The end of a log, for a store that holds ``after`` of it; of one about every session, lines it may lack."""
 
     log: str  # ERASURES, ANNOTATIONS, or the path of a manifest in the device's folder
     after: Held
@@ -98,6 +111,8 @@ class Moved:
 class Side(Protocol):
     """One end of an exchange: a :class:`Store` here, or a client for one somewhere else."""
 
+    @property
+    def device(self) -> str: ...
     def devices(self) -> list[str]: ...
     def held(self, device: str) -> dict[str, Held]: ...
     def parcels(self, device: str, theirs: Mapping[str, Held]) -> Iterator[Parcel]: ...
@@ -106,8 +121,28 @@ class Side(Protocol):
     def receive(self, device: str, parcel: Parcel) -> tuple[str, ...]: ...
 
 
+@dataclass(frozen=True)
+class Chosen:
+    """The sessions a server is meant to hold, where it is not meant to hold them all.
+
+    A session is named by where its log is: the device, and the primary source in the vault. ``captured`` has that
+    place for every session this machine can tell it of, chosen or not, by the reference tags name it by.
+    """
+
+    logs: Container[tuple[str, str]]
+    captured: Mapping[str, tuple[str, str]]
+
+
+#: Of one log, by its name: whether it goes, or which of its records do.
+_Part = Callable[[str], bool | Callable[[dict], bool]]
+
+
 def _whole_lines(data: bytes) -> bytes:
     return data[: data.rfind(b"\n") + 1]
+
+
+def _lines(data: bytes) -> list[bytes]:
+    return [line + b"\n" for line in data.split(b"\n")[:-1]]
 
 
 def _records(log: str, data: bytes) -> Iterator[dict]:
@@ -121,6 +156,11 @@ def _records(log: str, data: bytes) -> Iterator[dict]:
         if not isinstance(record, dict):
             raise ExchangeError(f"{log}: a line is not a JSON object")
         yield record
+
+
+def _erased(record: dict) -> Address:
+    """What a record of an erasure log is about."""
+    return Address.parse(record["erase"] if "erase" in record else record["replace"])
 
 
 def _named_chunks(tail: Tail) -> Iterator[str]:
@@ -167,32 +207,51 @@ class Store:
             raise ExchangeError(f"not a log of a device: {log!r:.120}")
         return self.vault / "devices" / device / log
 
-    def _logs(self, device: str) -> dict[str, bytes]:
+    def _logs(self, device: str, part: _Part = lambda log: True) -> dict[str, bytes]:
         """Every log of ``device``, in the order to send them: a manifest may name a chunk an erasure has replaced."""
         folder = self.vault / "devices" / device
         paths = {ERASURES: folder / ERASURES}
         paths |= {p.relative_to(folder).as_posix(): p for p in sorted(folder.glob("sources/**/*.jsonl"))}
         paths[ANNOTATIONS] = self._annotation_log(device)
-        logs = {log: _whole_lines(path.read_bytes()) for log, path in paths.items() if path.is_file()}
-        return {log: data for log, data in logs.items() if data}
+        logs = {}
+        for log, path in paths.items():
+            if (goes := part(log)) and path.is_file():
+                data = _whole_lines(path.read_bytes())
+                if callable(goes):
+                    data = b"".join(line for line, record in zip(_lines(data), _records(log, data)) if goes(record))
+                if data:
+                    logs[log] = data
+        return logs
 
     def devices(self) -> list[str]:
         """The devices this store holds something of."""
         captured = {p.name for p in self.vault.glob("devices/*") if DEVICE.fullmatch(p.name)}
         return sorted(captured | {normalize_device(p.stem) for p in self.annotations.glob("*.jsonl")})
 
+    def erased_by(self) -> list[str]:
+        """The devices whose erasures this store holds."""
+        return sorted(
+            p.parent.name for p in self.vault.glob(f"devices/*/{ERASURES}") if DEVICE.fullmatch(p.parent.name)
+        )
+
     def held(self, device: str) -> dict[str, Held]:
-        return {log: Held.of(data) for log, data in self._logs(device).items()}
+        return {log: Held.of(data, log) for log, data in self._logs(device).items()}
 
-    def parcels(self, device: str, theirs: Mapping[str, Held]) -> Iterator[Parcel]:
-        """What a store that holds ``theirs`` of ``device`` lacks. Of a log it has more of, there is nothing to send.
+    def parcels(self, device: str, theirs: Mapping[str, Held], part: _Part = lambda log: True) -> Iterator[Parcel]:
+        """What a store that holds ``theirs`` of ``device`` lacks, of the ``part`` that is for it to have.
 
-        No chunk that a parcel offers is swept from this vault before the next parcel is asked for.
+        Of a session's log it has more of, there is nothing to send. Of a log about every session it gets the lines
+        after those it holds, or all of them when it holds others. No chunk that a parcel offers is swept from this
+        vault before the next parcel is asked for.
         """
         tails = []
-        for log, data in self._logs(device).items():
-            after = theirs.get(log, Held.of(b""))
-            if len(data) >= after.size:
+        for log, data in self._logs(device, part).items():
+            after = theirs.get(log, _NOTHING)
+            if log in _ABOUT_ALL:
+                if Held.of(data, log) != after:
+                    known = after.size if Held.of(data[: after.size], log) == after else 0
+                    tails.append(Tail(log, _NOTHING, data[known:]))
+            elif len(data) >= after.size:
                 if Held.of(data[: after.size]) != after:
                     raise Diverged(f"{device}: {log} says something else there than here")
                 if len(data) > after.size:
@@ -217,12 +276,7 @@ class Store:
     def stage(self, sha256: str, packed: bytes) -> None:
         """Keep a chunk beside the vault until its log arrives, if it is what its name says."""
         self._chunk_path(sha256)
-        try:
-            unpacker = zstd.ZstdDecompressor()
-            data = unpacker.decompress(packed, MAX_CHUNK)
-        except zstd.ZstdError as exc:
-            raise ExchangeError(f"chunk {sha256} arrived damaged") from exc
-        if not unpacker.eof or unpacker.unused_data or hashlib.sha256(data).hexdigest() != sha256:
+        if not _is_chunk(sha256, packed):
             raise ExchangeError(f"chunk {sha256} arrived damaged")
         self._staging.mkdir(parents=True, exist_ok=True, mode=0o700)
         self._drop_forgotten()
@@ -282,7 +336,7 @@ class Store:
                             AnnotationEvent.from_dict(record)
                     elif tail.log == ERASURES:
                         for record in records:
-                            Address.parse(record["erase"] if "erase" in record else record["replace"])
+                            _erased(record)
                     else:
                         sources += 1
                         copy = Path(tmp) / "devices" / device / tail.log
@@ -332,6 +386,22 @@ class Store:
         return None
 
 
+def _is_chunk(sha256: str, packed: bytes) -> bool:
+    """Whether ``packed`` unpacks to what ``sha256`` names. A piece at a time: how much it unpacks to, only it says."""
+    unpacker, digest, size = zstd.ZstdDecompressor(), hashlib.sha256(), 0
+    try:
+        while not unpacker.eof and size <= MAX_CHUNK:
+            piece = unpacker.decompress(packed, 1 << 20)
+            if not piece and not unpacker.eof and unpacker.needs_input:
+                return False
+            packed = b""
+            digest.update(piece)
+            size += len(piece)
+    except zstd.ZstdError:
+        return False
+    return unpacker.eof and not unpacker.unused_data and size <= MAX_CHUNK and digest.hexdigest() == sha256
+
+
 def _append(tail: Tail, path: Path) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("a+b") as fh:
@@ -339,10 +409,15 @@ def _append(tail: Tail, path: Path) -> None:
         fh.seek(0)
         data = fh.read()
         whole = _whole_lines(data)
-        if Held.of(whole[: tail.after.size]) != tail.after or not tail.data.startswith(whole[tail.after.size :]):
+        if tail.log in _ABOUT_ALL:
+            held = set(_lines(whole))
+            new = b"".join(line for line in dict.fromkeys(_lines(tail.data)) if line not in held)
+        elif Held.of(whole[: tail.after.size]) != tail.after or not tail.data.startswith(whole[tail.after.size :]):
             raise Diverged(f"{tail.log} has changed since it was compared")
+        else:
+            new = tail.data[len(whole) - tail.after.size :]
         fh.truncate(len(whole))
-        fh.write(tail.data[len(whole) - tail.after.size :])
+        fh.write(new)
         fh.flush()
         os.fsync(fh.fileno())
 
@@ -372,17 +447,54 @@ def _deliver(device: str, parcel: Parcel, chunk: Callable[[str], bytes], to: Sid
     return Moved(sent)
 
 
-def push(ours: Store, theirs: Side) -> Moved:
-    """Send what ``theirs`` lacks of this machine's own captures, erasures and annotations.
+def push(ours: Store, theirs: Side, chosen: Chosen | None = None) -> Moved:
+    """Send what ``theirs`` lacks of this machine's own captures and tags, all of them or the ``chosen`` ones, and of
+    every erasure that this machine knows of.
 
-    Raises :class:`Diverged` when the other side holds something of this machine that this machine does not: then
-    the two are not one history, or this one has lost part of it.
+    What is said about a session goes where its log goes, and where it already is: a server hears of an erasure when
+    no index knows the session any more, and never hears of a session it is not meant to hold.
+
+    Raises :class:`Diverged` when the other side holds more of a session's log than this machine does: then the two
+    are not one history, or this one has lost part of it.
     """
-    there = theirs.held(ours.device)
-    here = ours.held(ours.device)
-    if ahead := [log for log, held in there.items() if held.size > here.get(log, Held.of(b"")).size]:
+    if normalize_device(ours.device) == normalize_device(theirs.device):
+        raise ExchangeError(f"the other side writes under the name {ours.device} too: give this machine another")
+    held = cache(theirs.held)
+    here, there = ours.held(ours.device), held(ours.device)
+    if ahead := [log for log in there if log not in _ABOUT_ALL and there[log].size > here.get(log, _NOTHING).size]:
         raise Diverged(f"the other side holds more of {ours.device} than this machine does ({len(ahead)} logs)")
-    return sum((_deliver(ours.device, p, ours.chunk, theirs) for p in ours.parcels(ours.device, there)), Moved())
+
+    def goes(device: str, source: str) -> bool:
+        layout = classify_vault_source(source)
+        return chosen is None or (device, layout.parent_source if layout else source) in chosen.logs
+
+    def is_there(device: str, source: str) -> bool:
+        return device == ours.device and goes(device, source) or f"sources/{source}.jsonl" in held(device)
+
+    def erasure(record: dict) -> bool:
+        at = _erased(record)
+        return is_there(at.device, at.source)
+
+    def tag(record: dict) -> bool:
+        at = chosen.captured.get(record["target"]) if chosen is not None else None
+        return at is not None and (goes(*at) or is_there(*at))
+
+    def of_ours(log: str) -> bool | Callable[[dict], bool]:
+        if log in _ABOUT_ALL:
+            return chosen is None or (erasure if log == ERASURES else tag)
+        return goes(ours.device, log.removeprefix("sources/").removesuffix(".jsonl"))
+
+    def of_another(log: str) -> bool | Callable[[dict], bool]:
+        return log == ERASURES and of_ours(log)
+
+    moved = Moved()
+    # The erasures of others come first: this machine may have no more of a log than they left of it.
+    for device in [d for d in ours.erased_by() if d not in (ours.device, theirs.device)]:
+        for parcel in ours.parcels(device, held(device), of_another):
+            moved += _deliver(device, parcel, ours.chunk, theirs)
+    for parcel in ours.parcels(ours.device, there, of_ours):
+        moved += _deliver(ours.device, parcel, ours.chunk, theirs)
+    return moved
 
 
 def pull(ours: Store, theirs: Side) -> Moved:
