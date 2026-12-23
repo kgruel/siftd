@@ -1573,8 +1573,8 @@ def test_db_backup_is_read_in_place_and_refuses_folders_that_are_not_its_own(
 
     # Another store's backup is left alone, and a backup captures nothing by itself
     other = store(tmp_path / "other")
+    log.write_text(log.read_text().replace("zanzibar", "elsewhere"))
     assert _siftd("capture", "--path", str(log), "--force", "--quiet", *other) == (0, "", "")
-    log.write_text(log.read_text().replace("hello", "bye"))
     for wrong in (("db", "backup", str(target), *other), ("capture", "--path", str(log), *store(target))):
         held = {p: p.read_bytes() for p in target.rglob("*.*") if p.is_file()}
         rc, out, err = _siftd(*wrong)
