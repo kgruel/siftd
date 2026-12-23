@@ -1,6 +1,7 @@
 import type { Sources } from '../app.contract.d.ts';
 import { calledOf, getFile, postJson, setTags, oreOf, Refusal, toConversation, type Conversation } from './corpus';
 import { inSight, toTranscript, turnsOpened, wantsCalls, COMMAND_KEYS, normKey, argv } from './transcript';
+import { barredBy } from './auth';
 import { harnessMark, vendorOf } from './marks';
 import { findLively, getLively, onGrown } from './live';
 import { momentKey, passageIn, soughtIn, type Sought } from './search';
@@ -345,8 +346,7 @@ export function makeReader(deps: Deps) {
       deps.setTags(id, next);
       return { ok: true, error: '' };
     } catch (e) {
-      // A 403 here is the write scope: the token reads but may not label.
-      if (e instanceof Refusal && e.status === 403) return { ok: false, error: 'This sign-in does not permit tagging.' };
+      if (e instanceof Refusal && e.status === 403) return { ok: false, error: barredBy('This sign-in does not permit tagging.', e.message) };
       return { ok: false, error: e instanceof Error ? e.message : String(e) };
     }
   };

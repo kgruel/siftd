@@ -1,3 +1,4 @@
+import { useAuth, type PageAuth } from '../lib/auth';
 import { expect, test } from 'bun:test';
 import { makeReader, took, inputText, outputText, type Deps } from '../lib/reader';
 import { Refusal } from '../lib/corpus';
@@ -344,9 +345,11 @@ test('tag refusals are replies, never throws; empty names are not asked', async 
   expect((await miss.reader.tag(['c1', 'x', 'remove'])).ok).toBe(false);
 });
 
-test('a 403 on tagging says the sign-in may not tag, and changes no label', async () => {
+test('a 403 on tagging says the sign-in may not tag, or where nobody signs in what siftd said, and changes no label', async () => {
   const { reader } = setup(8, { postJson: async () => { throw new Refusal('Insufficient scope for write operation', 403); } });
   const before = (await reader.transcript(['c1', '', 0, 6, 0, '', '', '', 0])).tags;
-  expect(await reader.tag(['c1', 'keep', 'apply'])).toEqual({ ok: false, error: 'This sign-in does not permit tagging.' });
+  expect(await reader.tag(['c1', 'keep', 'apply'])).toEqual({ ok: false, error: 'siftd refused it: Insufficient scope for write operation' });
+  useAuth({ token: () => 't' } as PageAuth);
+  try { expect(await reader.tag(['c1', 'keep', 'apply'])).toEqual({ ok: false, error: 'This sign-in does not permit tagging.' }); } finally { useAuth(undefined); }
   expect((await reader.transcript(['c1', '', 0, 6, 0, '', '', '', 0])).tags).toEqual(before);
 });

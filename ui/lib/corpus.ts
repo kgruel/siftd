@@ -94,7 +94,7 @@ export async function getFile(path: string): Promise<{ name: string; text: strin
   return { name: decodeURIComponent(named[1]!), text: await response.text() };
 }
 
-/** A JSON POST. A refusal throws the server's own `{"error": …}` when it sent one, with its `kind` and `total`. */
+/** A JSON POST. A refusal throws the server's own words when it sent any (`error`, or a 403's `detail`), with its `kind` and `total`. */
 export async function postJson<T>(path: string, body: unknown, timeout = 30_000): Promise<T> {
   const response = await send(path, {
     method: 'POST',
@@ -105,8 +105,9 @@ export async function postJson<T>(path: string, body: unknown, timeout = 30_000)
   if (!response.ok) {
     let said = '', kind = '', total = 0;
     try {
-      const reply = JSON.parse(text) as { error?: unknown; kind?: unknown; total?: unknown };
-      if (typeof reply?.error === 'string') said = reply.error;
+      const reply = JSON.parse(text) as { error?: unknown; detail?: unknown; kind?: unknown; total?: unknown };
+      const words = reply?.error ?? reply?.detail;
+      if (typeof words === 'string') said = words;
       if (typeof reply?.kind === 'string') kind = reply.kind;
       total = Number(reply?.total) || 0;
     } catch {   }

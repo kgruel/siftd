@@ -79,6 +79,9 @@ component Reader
     labelDraft: string
     labelError: string
     labelNew: string
+    // The tag field is a key until it is wanted (`tagging`). Both go by the id "label", so the focus that is sent there finds either.
+    tagging: bool
+    openTag: action
     labelling: bool
     show: string
     stack: string
@@ -171,13 +174,6 @@ component Reader
   derive moreOn = xrayOpen or kindOn or (not wide and shown != "")
   action toggleMore
     more = not more
-  // The tag field is a key until it is wanted. Both go by the id "label", so the focus that is sent there finds either.
-  state tagging = false
-  action openTag
-    tagging = true
-  action shutTag
-    tagging = false
-    labelOff()
   // The turns at the start that nobody said anything in are one line until it is pressed, or the reader is at one of them.
   state quietFor = ""
   derive inQuiet = not arriving and turnAt < script.quiet and (turnAt > 0 or script.matchAt >= 0)
@@ -332,7 +328,7 @@ component Reader
                     if tagging or labelling or labelDraft != ""
                       row align-items="center" height=24 box-sizing="border-box" padding="0 8px" border-radius=2 background-color="sunk"
                         border=(labelling ? "1.5px solid var(--kept.ink)" : "1.5px dashed var(--ink.faint)")
-                        input autofocus id="label" value=labelDraft input=editLabel submit=addLabel focus=labelOn blur=shutTag placeholder="add a tag" aria-label="Add a tag" maxlength=48 testId="label-field"
+                        input autofocus id="label" value=labelDraft input=editLabel submit=addLabel focus=labelOn blur=labelOff placeholder="add a tag" aria-label="Add a tag" maxlength=48 testId="label-field"
                           autocomplete="off" autocapitalize="off" appearance="none" border="none" outline="none" background-color="transparent" color="ink" caret-color="kept"
                           font-family="Martian Mono, Schibsted Grotesk, ui-monospace, monospace" font-size=12 width=112
                           ::placeholder

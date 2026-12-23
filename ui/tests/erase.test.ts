@@ -1,7 +1,8 @@
 import { afterEach, expect, test } from 'bun:test';
 import { agentsOf, makeErase, type Deps } from '../lib/erase';
-import { configure, corpusNow, dropConversations, pourNews, Refusal, seedCorpus } from '../lib/corpus';
+import { configure, corpusNow, dropConversations, postJson, pourNews, Refusal, seedCorpus } from '../lib/corpus';
 import { encodeRows } from '../tools/columns';
+import { useAuth, type PageAuth } from '../lib/auth';
 import { conv } from './fixtures';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -110,7 +111,9 @@ test('refused, it stays, and the page says why in words', async () => {
   expect(await told(refusal('has_agents', 12))).toMatchObject({ agents: 12, error: '' });
   expect((await told(refusal('old_database'))).error).toBe('Nothing was erased: only the database of siftd 0.17 has it, which siftd reads and never changes.');
   expect((await told(refusal('shared_log', 1400))).error).toBe('Nothing was erased: Claude Code keeps 1,400 other conversations in the same file, and siftd erases a file whole or not at all.');
-  expect((await told(refusal('', 0, 403))).error).toBe('Nothing was erased: this sign-in does not permit it.');
+  expect((await told(refusal('', 0, 403))).error).toBe("Nothing was erased. siftd refused it: the server's words for ");
+  useAuth({ token: () => 't' } as PageAuth);
+  try { expect((await told(refusal('', 0, 403))).error).toBe('Nothing was erased. This sign-in does not permit it.'); } finally { useAuth(undefined); }
   expect((await told(refusal('', 0, 404))).error).toBe('siftd no longer has it.');
   expect((await told(refusal('index_unavailable', 0, 503))).error).toBe("the server's words for index_unavailable");
   // Without an answer nobody can say which it is.
@@ -156,4 +159,17 @@ test('no key and no letter erases by itself: it is asked for first, and Return i
   expect(ask.match(/press=erase\(/g)).toHaveLength(3);
   expect(ask).not.toContain('submit=');
   expect(ask).not.toContain('autofocus');
+});
+
+test('a refusal is told in the server\'s words, whichever of its two shapes they come in', async () => {
+  const real = globalThis.fetch; configure('http://siftd.test');
+  const said = async (status: number, body: unknown) => {
+    globalThis.fetch = (async () => Response.json(body, { status })) as unknown as typeof fetch;
+    return postJson('/api/v1/tag', {}).then(() => null, (e) => [e.message, e.status, e.kind, e.total]);
+  };
+  try {
+    expect(await said(403, { status_code: 403, detail: 'a page of another site may change nothing here' })).toEqual(['a page of another site may change nothing here', 403, '', 0]);
+    expect(await said(409, { error: 'it sent 2 agents', kind: 'has_agents', total: 2 })).toEqual(['it sent 2 agents', 409, 'has_agents', 2]);
+    expect(await said(500, 'nothing to read')).toEqual(['siftd answered 500 for /api/v1/tag', 500, '', 0]);
+  } finally { globalThis.fetch = real; configure(''); }
 });

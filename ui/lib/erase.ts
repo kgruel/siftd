@@ -1,6 +1,7 @@
 import type { Result, Sources } from '../app.contract.d.ts';
 import { dropConversations, findConversation, getJson, kinOf, loadCorpus, postJson, Refusal, type Conversation } from './corpus';
 import { dropReader } from './reader';
+import { barredBy } from './auth';
 import { plural } from './format';
 import { harnessMark } from './marks';
 
@@ -62,7 +63,7 @@ export function makeErase(deps: Deps): Pick<Sources, 'may' | 'erase'> {
     if (!(e instanceof Refusal)) return 'siftd has not answered, so it may be erased or not. Open it again to see.';
     if (e.kind === 'old_database') return 'Nothing was erased: only the database of siftd 0.17 has it, which siftd reads and never changes.';
     if (e.kind === 'shared_log') return `Nothing was erased: ${via} keeps ${others(e.total)} in the same file, and siftd erases a file whole or not at all.`;
-    if (e.status === 403) return 'Nothing was erased: this sign-in does not permit it.';
+    if (e.status === 403) return `Nothing was erased. ${barredBy('This sign-in does not permit it.', e.message)}`;
     if (e.status === 404) return 'siftd no longer has it.';
     return e.message;
   };

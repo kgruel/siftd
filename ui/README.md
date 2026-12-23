@@ -477,6 +477,8 @@ conversations.
 - **A meaning's figure is not a distance.** siftd ranks by how near a passage is, less how like it is to
   those it ranked above, and answers that one figure (`max_score`); the column's tip says so. A folded
   swarm stands where the nearest of its sub-agents does, so its row has that one's figure, with a `◆`.
+- **What a press takes the focus from must not move what is pressed.** The tag field closes a moment after it is left
+  (`tagShuts`, `app.contract`): closed at once it drew the keys after it from under the pointer, and `ERASE` was not pressed.
 - **Every control leaves the focus somewhere.** An action that removes the thing it was pressed
   on says where the focus goes next: into a `tray` and back to its `bay`, to a conversation's text
   when it opens and to the field when it closes.
