@@ -1,5 +1,5 @@
-"""Backing up what cannot be made again: the vault, the annotations, the old release's database, and on a server what
-each person pushed to it.
+"""Backing up what cannot be made again: the vault, the annotations, the old release's database while it is there, and
+on a server what each person pushed to it.
 
 The index and the vectors are left out, because ``siftd rebuild`` makes both from these. A backup is a folder that
 holds the same four things under fixed names (``vault/``, ``annotations/``, ``siftd.db`` and ``accounts/``), so siftd

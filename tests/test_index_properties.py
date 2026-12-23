@@ -63,6 +63,7 @@ from siftd.index.tagmut import apply_tag_mutation
 from siftd.index.workspaces import project_names
 from siftd.paths import account_dirs
 from siftd.surface.backup import BackupResult, back_up
+from siftd.surface.importing import OldImport, import_old_database
 from siftd.surface.ops import CallContext, update_index_of
 
 # --- Vocabulary --------------------------------------------------------------------------------------------
@@ -95,11 +96,16 @@ MODELS = {
 }
 CLAUDE_TOOLS = {"file.read": "Read", "file.edit": "Edit", "shell.execute": "Bash"}
 USER_TAGS = ("bug", "perf", "ship")
+OLD_TAGS = (*USER_TAGS, "siftd:derivative")  # the last one 0.17 put on by itself
 # An absent edge on a derived tag suppresses it; a person may name a tag as a command's tag is named.
 ANNOTATED_TAGS = (*USER_TAGS, "siftd:derivative", "shell:test")
 FILTER_TAGS = (*ANNOTATED_TAGS, "shell:vcs", "shell:")  # "shell:" is a prefix: every shell tag
 V16_SCHEMA = Path(__file__).parent / "fixtures" / "schemas" / "v16.sql"
-ONLY_DECODERS_NOTICE = ("facts", "log")  # of the ways to damage a store: what a log says, not how it is kept
+ONLY_DECODERS_NOTICE = (
+    "facts",
+    "log",
+    "old rows",
+)  # of the ways to damage a store: what a log says, not how it is kept
 EXHAUSTIVE = 1000  # a search n no corpus here can fill
 
 LIST_VISIBLE = frozenset({"opening", "harness", "remote", "lineage", "timing", "economy"})
@@ -471,7 +477,7 @@ def _write_legacy(path: Path, rows: Sequence[Session]) -> None:
         )
         conn.executemany(
             "INSERT INTO tags (id, name, created_at) VALUES (?, ?, '2026-01-01T00:00:00Z')",
-            [(_ulid("tag", tag), tag) for tag in USER_TAGS],
+            [(_ulid("tag", tag), tag) for tag in OLD_TAGS],
         )
         for s in rows:
             _insert_legacy_row(conn, s)
@@ -555,12 +561,12 @@ def try_pool(root: Path, pool: Pool) -> RebuildResult:
 def index_alone(root: Path, pool: Pool, name: str | None) -> Path:
     """Index one account as if it were the only one there is; the server's own store as a machine without accounts."""
     if name is None:
-        nobodys = [s for s in pool.old if not s.owners]
+        nobodys = [s for s in pool.old if not s.owners] if pool.old is not None else None
         return _index_stores(root, "own", own=root, accounts=None, old=nobodys).index_path
     (alone := root / f"alone-{account_folder(name)}").mkdir()
     if name in pool.holdings:
         (alone / account_folder(name)).symlink_to(root / "accounts" / account_folder(name))
-    old = [replace(s, owners=(name,)) for s in pool.old if name in s.owners]
+    old = [replace(s, owners=(name,)) for s in pool.old if name in s.owners] if pool.old is not None else None
     return _index_stores(root, alone.name, own=root / "nothing", accounts=alone, old=old).index_path
 
 
@@ -598,12 +604,29 @@ def ingest_backup(root: Path) -> Path:
     return index
 
 
+def import_pool(root: Path) -> OldImport:
+    """``siftd db import`` on the server under ``root``, whose index stands."""
+    return import_old_database(
+        CallContext(
+            index_path=root / "whole.db",
+            vault_dir=root / "vault",
+            annotations_dir=root / "annotations",
+            vectors_dir=root / "vectors",
+            legacy_db=root / "siftd.db",
+            accounts_dir=root / "accounts",
+            device=SERVER,
+            config_path=root / "no-config.toml",
+        )
+    )
+
+
 def _index_stores(
-    root: Path, called: str, *, own: Path, accounts: Path | None, old: Sequence[Session]
+    root: Path, called: str, *, own: Path, accounts: Path | None, old: Sequence[Session] | None
 ) -> RebuildResult:
     # Always the one path: a legacy row names the file it is from.
     (root / "siftd.db").unlink(missing_ok=True)
-    _write_legacy(root / "siftd.db", old)
+    if old is not None:
+        _write_legacy(root / "siftd.db", old)
     return rebuild_index(
         index_path=root / f"{called}.db",
         vault_dir=own / "vault",
@@ -855,10 +878,10 @@ class Holding:
 
 @dataclass(frozen=True)
 class Pool:
-    """A server: the store of each account, its own (None), and an old database of everybody's rows."""
+    """A server: the store of each account, its own (None), and an old database of everybody's rows, or none."""
 
     holdings: dict[str | None, Holding]
-    old: tuple[Session, ...]
+    old: tuple[Session, ...] | None
 
     def whose(self) -> dict[str, str | None]:
         """Every conversation there is, by id, and the account it is of."""
@@ -866,7 +889,7 @@ class Pool:
         for name in (None, *PEOPLE, OLD_PERSON):
             held = self.holdings.get(name, Holding())
             erased = {held.captures[i].session.ref for i in held.erased}
-            old = [s for s in self.old if name in (s.owners or (None,))]
+            old = [s for s in self.old or () if name in (s.owners or (None,))]
             for s in (*(c.session for c in held.captures), *old):
                 if s.ref not in erased:
                     out[session_id(s.ref, account=name)] = name
@@ -907,7 +930,7 @@ def pools(draw: st.DrawFn) -> Pool:
     for n in draw(st.lists(st.sampled_from(range(len(CAST))), max_size=4, unique=True)):
         s = replace(draw(_copy(n)), content_sid=None, remote=None, forked=None)
         owners = draw(st.lists(st.sampled_from((*PEOPLE, OLD_PERSON)), max_size=3, unique=True))
-        tags = draw(st.lists(st.sampled_from(USER_TAGS), max_size=2, unique=True))
+        tags = draw(st.lists(st.sampled_from(OLD_TAGS), max_size=2, unique=True))
         old.append(replace(s, owners=tuple(owners), legacy_tags=tuple(tags)))
     return Pool(holdings, tuple(old))
 
@@ -1111,6 +1134,17 @@ def sum_told(ledger: Iterable[dict[str, Any]]) -> dict[tuple[str, str], tuple[An
         at = min([(e["since"], e.get("owner") or "", e["example"]), *first])
         out[e["harness"], e["reason"]] = (records + e["records"], logs + e["logs"], at)
     return out
+
+
+def said_of(index: Path, account: str | None) -> dict[str, list[tuple[Any, ...]]]:
+    """An account's rows but for where each conversation comes from, and what the next ingest knows of that."""
+    said = rows_of(index, account)
+    del said["inc_state"]
+    with contextlib.closing(sqlite3.connect(index)) as conn:
+        columns = [name for (name,) in conn.execute("SELECT name FROM pragma_table_info('sessions')")]
+    whence = [columns.index(name) for name in ("source_kind", "source_device", "source_ref")]
+    said["sessions"] = [tuple(v for i, v in enumerate(row) if i not in whence) for row in said["sessions"]]
+    return said
 
 
 def count_rows(index: Path) -> dict[str, int]:
@@ -1328,6 +1362,41 @@ def _assert_files_are_their_papers(index: Path, everything: list[str]) -> None:
             assert f["others"] == sum(f["path"] in files for j, files in touched.items() if j != i), f["path"]
 
 
+_STORES = {"vault", "annotations", "accounts"}
+
+
+def _assert_an_import_changes_nothing(root: Path, pool: Pool, whole: Path) -> None:
+    """On a copy of the server under ``root``, ``siftd db import`` leaves in everybody's part of the index what was
+    there; and so it stays without the old database, in a backup too, each still what an index over that account alone
+    would have. It writes in place what a rebuild makes, and nothing the second time."""
+    moved = root / "moved"
+    shutil.copytree(root, moved, ignore=lambda top, names: {*names} - _STORES if Path(top) == root else ())
+    everybody = (None, *PEOPLE, OLD_PERSON)
+    said = {name: said_of(whole, name) for name in everybody}
+    index = index_pool(moved, pool)
+
+    done, again = import_pool(moved), import_pool(moved)
+    assert not done.left
+    assert (again.conversations, again.names, again.tags, again.size) == (0, 0, 0, 0)
+    held = {name: {c.session.ref for c in h.captures} for name, h in pool.holdings.items()}
+    if any(s.ref in held.get(name, ()) for s in pool.old or () for name in s.owners or (None,)):
+        event("the old database has a session somebody has the log of")
+    if done.conversations:
+        event("an import of conversations")
+    assert {name: said_of(index, name) for name in everybody} == said
+    in_place = {name: rows_of(index, name) for name in everybody}
+    assert {name: rows_of(index_pool(moved, pool), name) for name in everybody} == in_place
+
+    pool = Pool({**pool.holdings, OLD_PERSON: Holding()}, None)
+    index = index_pool(moved, pool)
+    assert {name: said_of(index, name) for name in everybody} == said
+    parts = {name: rows_of(index, name) for name in everybody}
+    assert {name: rows_of(index_alone(moved, pool, name), name) for name in everybody} == parts
+    assert not back_up_pool(moved).legacy_copied
+    kept = index_backup(moved, pool).index_path
+    assert {name: rows_of(kept, name) for name in everybody} == parts
+
+
 @settings(max_examples=12, deadline=None)
 @given(
     pool=pools(),
@@ -1341,7 +1410,7 @@ def test_accounts_are_a_disjoint_union(pool: Pool, damaged: dict[str, str], own_
     Of an account whose folder cannot be read it holds nothing, whatever an old database has of it, and says so; the
     others' rows are as they were, and so are its own once the folder is mended. An index over a backup of it all is
     the same index, and stays that when an account breaks or goes, or the server's own store does, for the backup
-    keeps what it had of it."""
+    keeps what it had of it. All of that is as true of what was imported out of the old database."""
     held = {name: {c.session.ref for c in h.captures} for name, h in pool.holdings.items()}
     if len(held["alice"] & held["Bob B"]) > 1:
         event("two people hold the same sessions")
@@ -1376,7 +1445,8 @@ def test_accounts_are_a_disjoint_union(pool: Pool, damaged: dict[str, str], own_
                 papers = [[{**f, "others": 0} for f in view["files"]["files"]] for view in (there, here)]
                 assert papers[0] == papers[1]
 
-        names = {*CAST_REFS, *(s.external_id for s in pool.old), *(_ulid("conversation", s.n) for s in pool.old)}
+        old = pool.old or ()
+        names = {*CAST_REFS, *(s.external_id for s in old), *(_ulid("conversation", s.n) for s in old)}
         for key in (*names, "claude_code::sess-0", *(ref[:-1] for ref in CAST_REFS)):
             each = [found_by(index, key) for index in alone.values()]
             assert found_by(whole, key)[0] == sum(count for count, _ in each), key
@@ -1392,6 +1462,7 @@ def test_accounts_are_a_disjoint_union(pool: Pool, damaged: dict[str, str], own_
 
         assert not back_up_pool(root).accounts_left_out
         assert kept() == parts
+        _assert_an_import_changes_nothing(root, pool, whole)
 
         mends = [damage_account(root / "accounts", name, how) for name, how in damaged.items()]
         rest = try_pool(root, pool)

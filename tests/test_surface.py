@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import base64
+import contextlib
 import errno
 import io
 import json
 import os
+import re
 import shutil
 import socket
 import sqlite3
@@ -1213,6 +1215,159 @@ def test_siftd_erase_takes_a_conversation_out_for_good(tmp_path: Path, monkeypat
     assert listed() == {one, two}
     shown = _siftd(*paths, "show", one, "--md")[1]
     assert "a new day" in shown and "words of s-one" not in shown
+
+
+def test_siftd_db_import_takes_in_what_only_the_old_database_has(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """From before there is an index to the day siftd.db is deleted: the command says what it did and what is left,
+    and the doctor sends people there for as long as something is. siftd.db is as it was, to the byte."""
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+    named = {"--index": "index.db", "--vault": "vault", "--annotations": "tags", "--accounts": "accounts"}
+    named |= {"--vectors": "v", "--legacy-db": "siftd.db"}
+    paths, old = [f"{flag}={tmp_path / name}" for flag, name in named.items()], tmp_path / "siftd.db"
+    ingest = ("ingest", "--skip-capture", "--no-atlas", "--quiet")
+
+    def run(*argv: str) -> tuple[int, str, str]:
+        return _siftd(*paths, *argv)
+
+    def rows() -> list[dict[str, Any]]:
+        return json.loads(run("query", "-n", "0", "--set-aside", "--json")[1])["conversations"]
+
+    def findings() -> list[tuple[str, str]]:
+        return [(found["kind"], found["note"]) for found in json.loads(run("doctor", "--json")[1])["findings"]]
+
+    def refused(said: str) -> None:
+        rc, out, err = run("db", "import")
+        assert (rc, out) == (1, "") and said in err and err.count("\n") == 1
+
+    refused(f"there is no database of siftd 0.17 at {old}")
+    ids = build_rich_v16_db(old)
+    as_it_was = old.read_bytes()
+    refused("run `siftd ingest` first")
+    assert run(*ingest) == (0, "", "")
+    log = tmp_path / "logs" / "bob-shared.jsonl"
+    log.parent.mkdir()
+    said = {"type": "user", "sessionId": "bob-shared", "uuid": "u1", "timestamp": "2026-06-05T14:00:00Z"}
+    log.write_text(json.dumps({**said, "message": {"role": "user", "content": "Its log is still there"}}) + "\n")
+    assert run("capture", "--path", str(log), "--force", "--quiet") == (0, "", "")
+    refused("run `siftd ingest` first")
+    assert run(*ingest) == (0, "", "")
+
+    before, stores = rows(), _everything_under(tmp_path)
+    [(kind, note)] = findings()
+    assert kind == "old-database" and note.startswith("6 conversations are only in") and "`siftd db import`" in note
+    assert run("db", "import", "--dry-run") == (
+        0,
+        "Would import 6 conversations that nothing but siftd.db had\n"
+        "Would import the old ids of 1 conversation that siftd has a log of\nWould import 4 tags\n",
+        "",
+    )
+    assert _everything_under(tmp_path) == stores
+    rc, out, err = run("db", "import")
+    assert (rc, err) == (0, "") and re.fullmatch(
+        r"Imported 6 conversations that nothing but siftd.db had, [\d.]+ KiB\n"
+        r"Imported the old ids of 1 conversation that siftd has a log of\nImported 4 tags\n"
+        rf"siftd does not need {re.escape(str(old))} any more: you can delete it, or put it away\n",
+        out,
+    )
+    assert rows() == before and findings() == [] and old.read_bytes() == as_it_was
+    done, stores = (0, f"Nothing to import\n{out.splitlines()[-1]}\n", ""), _everything_under(tmp_path / "vault")
+    assert run("db", "import", "--dry-run") == done and run("db", "import") == done
+    assert _everything_under(tmp_path / "vault") == stores and run("db", "import", "--quiet") == (0, "", "")
+
+    # A tag that is taken off stays off, and what is erased stays away, though siftd.db still says otherwise
+    [one, *_] = ids["alice_legacy_ids"]
+    tagged = {row["id"]: row["tags"] for row in before}
+    parent = json.loads(run("show", one, "--json")[1])["conversation"]["id"]
+    assert "alice-only" in tagged[parent] and run("tag", "-e", one, "-t", "alice-only", "-a", "remove")[0] == 0
+    rc, out, _err = run("erase", ids["codex_legacy_id"], "--json")
+    assert rc == 0 and [r["kind"] for r in json.loads(out)["remainder"]] == ["old-database"]
+    [gone] = json.loads(out)["erased"]
+    assert run("db", "import") == done
+    left = [{**row, "tags": [t for t in row["tags"] if (row["id"], t) != (parent, "alice-only")]} for row in before]
+    left = [row for row in left if row["id"] != gone]
+    assert rows() == left
+
+    # What cannot be put in a vault stays where it is, and the command says so for as long as it does
+    with contextlib.closing(sqlite3.connect(old)) as conn, conn:
+        for sid, told in (("quiet", False), ("x" * 300, True)):
+            conn.execute(
+                "INSERT INTO conversations (id, external_id, harness_id, started_at) VALUES (?, ?, 'h_cc', ?)",
+                (sid, f"claude_code::{sid}", "2026-06-07T10:00:00Z"),
+            )
+            if told:
+                event = ("e1", "prompt", sid, "2026-06-07T10:00:00Z")
+                conn.execute("INSERT INTO events (id, kind, conversation_id, timestamp) VALUES (?, ?, ?, ?)", event)
+                block = ("b1", "e1", 0, "text", '{"text": "Too long a name"}')
+                conn.execute("INSERT INTO event_content VALUES (?, ?, ?, ?, ?)", block)
+    assert run(*ingest) == (0, "", "")
+    for _ in range(2):
+        rc, out, err = run("db", "import")
+        assert (rc, err.count("\n")) == (
+            1,
+            1,
+        ) and "1 conversation stays in siftd.db alone: an id that is too long" in err
+        assert out == (
+            "Nothing to import\nLeft out 1 conversation in which nobody said anything, as siftd does everywhere\n"
+        )
+    assert [kind for kind, _ in findings()] == ["old-database"]
+    old.write_bytes(as_it_was)
+    assert run(*ingest) == (0, "", "") and run("db", "import") == done
+
+    old.unlink()
+    assert run(*ingest) == (0, "", "") and rows() == left and findings() == []
+    for legacy_id in (*ids["alice_legacy_ids"], *ids["bob_legacy_ids"]):
+        assert (run("show", legacy_id, "--json")[0] == 0) is (legacy_id != ids["codex_legacy_id"])
+
+    # The log and what 0.17 called the conversation are erased together. When it goes on, it is there again
+    late = session_id(session_ref("claude_code", "bob-shared"))
+    assert run("erase", late, "--quiet") == (0, "", "") and rows() == [row for row in left if row["id"] != late]
+    more = {**said, "uuid": "u2", "message": {"role": "user", "content": "A new day"}}
+    log.write_text(log.read_text() + json.dumps(more) + "\n")
+    assert run("capture", "--path", str(log), "--force", "--quiet") == (0, "", "") and run(*ingest) == (0, "", "")
+    assert {row["id"] for row in rows()} == {row["id"] for row in left}
+    assert "A new day" in run("show", late, "--md")[1] and run("show", "01BOB000000000000000000001")[0] != 0
+
+    old.write_bytes(as_it_was)
+    assert run("db", "backup", str(tmp_path / "backup"), "--quiet")[0] == 0
+    paths[:] = [
+        f"{flag}={tmp_path / 'backup' / {'--annotations': 'annotations'}.get(flag, n)}" for flag, n in named.items()
+    ]
+    assert run(*ingest)[0] == 0
+    refused("is in a backup")
+
+
+def test_siftd_db_import_on_a_server_says_whose_it_could_not_take(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Each conversation goes to whoever's it is. One of somebody no folder can be named after stays in siftd.db, and so
+    does what is of an account that is damaged, until that is mended; each is counted once, by why."""
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+    named = {"--index": "index.db", "--vault": "vault", "--annotations": "tags", "--accounts": "accounts"}
+    named |= {"--vectors": "v", "--legacy-db": "siftd.db"}
+    paths, accounts = [f"{flag}={tmp_path / name}" for flag, name in named.items()], tmp_path / "accounts"
+    ids = build_rich_v16_db(tmp_path / "siftd.db")
+    with contextlib.closing(sqlite3.connect(tmp_path / "siftd.db")) as conn, conn:
+        nameless = ("x" * 300, ids["codex_legacy_id"])
+        conn.execute("UPDATE conversation_owners SET user_id = ? WHERE conversation_id = ?", nameless)
+    seed_topic_vault(account_dirs(accounts, "bob")[0], tmp_path / "logs")
+
+    def imports(rc: int, conversations: int, left: dict[str, int]) -> None:
+        for command in (("ingest", "--skip-capture", "--no-atlas"), ("db", "import")):
+            code, out, _err = _siftd(*paths, "--json", *command)
+        done = json.loads(out)
+        assert (code, done["conversations"], done["left"]) == (rc, conversations, left)
+
+    stays = {"no folder can have the name of their account": 1}
+    mend = damage_account(accounts, "bob", "manifest")
+    imports(1, 4, {**stays, "what is kept of bob cannot be read": 2})
+    mend()
+    imports(1, 2, stays)
+    imports(1, 0, stays)
+    assert {place.name for place in accounts.iterdir()} == {"alice", "bob"}
+    sources = {name: Reader(account_dirs(accounts, name)[0]).sources(prefix="siftd.db/") for name in ("alice", "bob")}
+    assert {name: len([*found]) for name, found in sources.items()} == {"alice": 4, "bob": 2}
 
 
 _HOME = '[sync.remotes.home]\npath = "https://home.example"\n'
