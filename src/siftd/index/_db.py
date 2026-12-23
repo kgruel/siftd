@@ -1,4 +1,4 @@
-"""Shared index error types, read-only connection wrapper, kept values, owner filters, and ID/prefix resolvers."""
+"""Shared index error types, read-only connection wrapper, kept values, and ID/prefix resolvers."""
 
 from __future__ import annotations
 
@@ -22,7 +22,7 @@ class IndexUnavailableError(Exception):
 
 
 class AmbiguousPrefixError(ValueError):
-    """Raised when an ID prefix matches more than one visible entity."""
+    """Raised when an ID prefix matches more than one entity."""
 
     def __init__(self, prefix: str, matched_ids: list[str], total: int, *, noun: str = "conversations") -> None:
         self.prefix, self.matched_ids, self.total, self.noun = prefix, list(matched_ids[:5]), total, noun
@@ -161,25 +161,6 @@ def file_identity(path: Path) -> tuple[int, int, int, int] | None:
     return st.st_dev, st.st_ino, st.st_mtime_ns, st.st_size
 
 
-def owner_sql(session_col: str, owner: str | None) -> tuple[str, tuple[Any, ...]]:
-    """The owner filter of a statement that reads many sessions: it costs what the owner owns, once a statement."""
-    return (
-        (f"{session_col} IN (SELECT session_id FROM session_owners WHERE owner = ?)", (owner,))
-        if owner is not None
-        else ("", ())
-    )
-
-
-def owns_sql(session_col: str, owner: str | None) -> tuple[str, tuple[Any, ...]]:
-    """The owner filter of a statement that finds one session or a few: one index probe for each row it finds,
-    however many the owner owns."""
-    return (
-        (f"EXISTS (SELECT 1 FROM session_owners o WHERE o.session_id = {session_col} AND o.owner = ?)", (owner,))
-        if owner is not None
-        else ("", ())
-    )
-
-
 def _unique_row(
     conn: sqlite3.Connection, table: str, prefix: str, matches: list[sqlite3.Row], noun: str
 ) -> sqlite3.Row | None:
@@ -198,61 +179,41 @@ def _like_prefix(prefix: str) -> str:
     return prefix.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
 
 
-def resolve_session_row(conn: sqlite3.Connection, ref_or_id: str, *, owner: str | None = None) -> sqlite3.Row | None:
+def resolve_session_row(conn: sqlite3.Connection, ref_or_id: str) -> sqlite3.Row | None:
     """Resolve a session ID, canonical ref, legacy ULID alias, or unique prefix."""
     if not (raw := (ref_or_id or "").strip()):
         return None
-    has_c, has_p = owns_sql("s.id", owner)
-    has_and = f" AND {has_c}" if has_c else ""
-    # The names without an index are looked for among what the owner owns.
-    own_c, own_p = owner_sql("s.id", owner)
-    own_and = f" AND {own_c}" if own_c else ""
     for sql, args in (
         # The two names with an index of their own come first: a full id is found without reading the other sessions.
+        ("SELECT * FROM sessions WHERE id = ? OR canonical_ref = ? ORDER BY id LIMIT 1", (raw, raw)),
+        ("SELECT * FROM sessions WHERE external_id = ? ORDER BY id LIMIT 1", (raw,)),
         (
-            f"SELECT s.* FROM sessions s WHERE (s.id = ? OR s.canonical_ref = ?){has_and} ORDER BY s.id LIMIT 1",
-            (raw, raw, *has_p),
-        ),
-        (f"SELECT s.* FROM sessions s WHERE s.external_id = ?{own_and} ORDER BY s.id LIMIT 1", (raw, *own_p)),
-        (
-            (
-                f"SELECT s.* FROM session_aliases a JOIN sessions s ON s.id = a.session_id WHERE a.alias = ?{has_and} "
-                "LIMIT 1"
-            ),
-            (raw, *has_p),
+            "SELECT s.* FROM session_aliases a JOIN sessions s ON s.id = a.session_id WHERE a.alias = ? LIMIT 1",
+            (raw,),
         ),
     ):
         if row := conn.execute(sql, args).fetchone():
             return row
     pat = _like_prefix(raw)
     matches = conn.execute(
-        (
-            "SELECT DISTINCT s.id FROM sessions s LEFT JOIN session_aliases a ON a.session_id = s.id WHERE (s.id "
-            f"LIKE ? ESCAPE '\\' OR a.alias LIKE ? ESCAPE '\\'){own_and} ORDER BY s.id"
-        ),
-        (pat, pat, *own_p),
+        "SELECT DISTINCT s.id FROM sessions s LEFT JOIN session_aliases a ON a.session_id = s.id WHERE s.id "
+        "LIKE ? ESCAPE '\\' OR a.alias LIKE ? ESCAPE '\\' ORDER BY s.id",
+        (pat, pat),
     ).fetchall()
     return _unique_row(conn, "sessions", raw, matches, "conversations")
 
 
-def resolve_event_row(
-    conn: sqlite3.Connection, event_id_or_prefix: str, *, owner: str | None = None
-) -> sqlite3.Row | None:
-    """Resolve a full event ID, legacy event ULID, or unique prefix (owner-scoped)."""
+def resolve_event_row(conn: sqlite3.Connection, event_id_or_prefix: str) -> sqlite3.Row | None:
+    """Resolve a full event ID, legacy event ULID, or unique prefix."""
     if not (raw := (event_id_or_prefix or "").strip()):
         return None
-    own_c, own_p = owns_sql("e.session_id", owner)
-    own_and = f" AND {own_c}" if own_c else ""
-    if row := conn.execute(
-        f"SELECT e.* FROM events e WHERE (e.id = ? OR e.legacy_id = ?){own_and} LIMIT 1", (raw, raw, *own_p)
-    ).fetchone():
+    if row := conn.execute("SELECT * FROM events WHERE id = ? OR legacy_id = ? LIMIT 1", (raw, raw)).fetchone():
         return row
     # A prefix is a range of the index that holds the column, so an id nobody has costs two probes, not a read of every
     # event (which is most of the file). Event ids are lower case and legacy ULIDs upper, whichever way they are typed.
     low, up = raw.lower(), raw.upper()
     matches = conn.execute(
-        "SELECT e.id FROM events e WHERE ((e.id >= ? AND e.id < ?) OR (e.legacy_id >= ? AND e.legacy_id < ?))"
-        f"{own_and} ORDER BY e.id",
-        (low, low + _AFTER_ANY, up, up + _AFTER_ANY, *own_p),
+        "SELECT id FROM events WHERE (id >= ? AND id < ?) OR (legacy_id >= ? AND legacy_id < ?) ORDER BY id",
+        (low, low + _AFTER_ANY, up, up + _AFTER_ANY),
     ).fetchall()
     return _unique_row(conn, "events", raw, matches, "events")

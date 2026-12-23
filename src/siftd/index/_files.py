@@ -11,7 +11,6 @@ import sqlite3
 from collections.abc import Collection
 from typing import Any
 
-from siftd.index._db import owner_sql
 from siftd.index._rules import FILE_TOOLS, extract_file_path, reading_place
 
 type Clause = tuple[str, tuple[Any, ...]]
@@ -73,9 +72,7 @@ def touched_by(
     }
 
 
-def names_like(
-    conn: sqlite3.Connection, part: str, *, wrote: bool = False, owner: str | None = None, n: int = 20
-) -> list[dict[str, Any]]:
+def names_like(conn: sqlite3.Connection, part: str, *, wrote: bool = False, n: int = 20) -> list[dict[str, Any]]:
     """The ``n`` file names that hold ``part``, those that begin with it first and then by how many conversations
     touched them, each with those conversations.
 
@@ -86,10 +83,8 @@ def names_like(
     if part.strip().endswith("/"):
         folder, last = "/".join(p for p in (folder, last) if p), ""
     inside, in_params = _in_folder(folder)
-    own, own_params = owner_sql("+session_id", owner)  # "+": read the table once, not an owner's sessions one by one
     where = f"basename LIKE ? ESCAPE '\\' AND {inside}{' AND edits + writes > 0' if wrote else ''}"
-    where += f" AND {own}" if own else ""
-    params = (f"%{_escaped(last)}%", *in_params, *own_params)
+    params = (f"%{_escaped(last)}%", *in_params)
     named = {
         str(r["low"]): str(r["name"])
         for r in conn.execute(

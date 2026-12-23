@@ -846,7 +846,7 @@ def _apply_phase2_incremental(
     prior_atlas = (
         load_prior_atlas(conn)
         if (build_atlas and sessions_changed and vectors_dir is not None and embedder is not None)
-        else {}
+        else None
     )
     sessions_indexed, from_vault, from_legacy, chunks_with_vectors, embedded_now, atlas_status = (
         finalize_meta_and_vectors(

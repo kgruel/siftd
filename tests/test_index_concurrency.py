@@ -953,12 +953,10 @@ def test_heavy_answers_are_made_once_and_stand_until_what_they_say_changes(
 ) -> None:
     """Readers who ask for the same whole-archive answer at once share one reading of it, and later ones get it without
     a reading until a commit changes the index. The vectors behind ``related`` outlive a tag, which does not change
-    them. No ask surveys the archive, for any owner; on an index whose surveys were written before owners had their
-    own, one ask does."""
+    them. No ask surveys the archive."""
     idx, ann_dir, legacy_db = tmp_path / "index.db", tmp_path / "annotations", tmp_path / "legacy.db"
     legacy_db.write_bytes(b"stub")
     sessions = _make_sessions(9)
-    sessions[7:] = [replace(s, owners=("bob",)) for s in sessions[7:]]
     sid = session_id(session_ref("claude_code", canonical_sid("claude_code", sessions[0].conversation.external_id)))
 
     def rebuild(count: int) -> None:
@@ -974,10 +972,10 @@ def test_heavy_answers_are_made_once_and_stand_until_what_they_say_changes(
     rebuild(8)
     readers = 4
     whole: dict[str, Callable[[], dict[str, Any]]] = {
-        "stats": lambda: get_stats(idx, owner="alice"),
-        "economy": lambda: get_stats_economy(idx, owner="alice"),
-        "tags": lambda: list_tags(idx, owner="alice", visible=frozenset({"activity"})),
-        "workspaces": lambda: list_workspaces(idx, owner="alice"),
+        "stats": lambda: get_stats(idx),
+        "economy": lambda: get_stats_economy(idx),
+        "tags": lambda: list_tags(idx, visible=frozenset({"activity"})),
+        "workspaces": lambda: list_workspaces(idx),
     }
 
     def readings(ask: Callable[[], dict[str, Any]]) -> int:
@@ -995,58 +993,23 @@ def test_heavy_answers_are_made_once_and_stand_until_what_they_say_changes(
     with monkeypatch.context() as m:
         m.setattr(platmap, "Vectors", decoded := _Together(platmap.Vectors, readers))
         m.setattr(platmap, "survey", surveyed := _Together(platmap.survey, readers))
-        related = _ask_together(readers, lambda: get_related(idx, sid, owner="alice") or {})
+        related = _ask_together(readers, lambda: get_related(idx, sid) or {})
         assert related[0]["status"] == "ready" and decoded.calls == 1
 
         for ask in whole.values():
             ask()
         apply_tag_mutation(
             index_path=idx, annotations_dir=ann_dir, device="laptop", actor="alice", action="apply", tags=["seen"],
-            entity_id=sid, owner="alice",
+            entity_id=sid,
         )  # fmt: skip
         assert "seen" in {t["name"] for t in whole["tags"]()["tags"]}
-        assert get_related(idx, sid, owner="alice") == related[0] and decoded.calls == 1
+        assert get_related(idx, sid) == related[0] and decoded.calls == 1
 
-        atlases = {who: get_atlas(idx, owner=who) for who in (None, "alice", "bob", "nobody")}
-        assert [a["index"]["conversations_indexed"] for a in atlases.values()] == [8, 7, 1, 0]
-        assert surveyed.calls == 0
-        conn = open_index_rw(idx, ensure_schema=False)
-        conn.execute("DELETE FROM atlas_cache WHERE key LIKE 'owner:%'")
-        conn.commit()
-        conn.close()
-        assert all(a == atlases["alice"] for a in _ask_together(readers, lambda: get_atlas(idx, owner="alice")))
-        assert get_atlas(idx, owner="alice") == atlases["alice"] and surveyed.calls == 1
+        assert get_atlas(idx)["index"]["conversations_indexed"] == 8 and surveyed.calls == 0
 
     rebuild(9)
     assert get_stats(idx)["counts"]["conversations"] == 9
-    assert get_atlas(idx, owner="bob")["index"]["conversations_indexed"] == 2
-
-
-def test_an_atlas_never_shows_what_an_owner_no_longer_owns(tmp_path: Path) -> None:
-    """The survey stored for an owner is read against what they own now: a conversation taken from them since it was
-    drawn is gone from their atlas and from their related sessions."""
-    idx, legacy_db = tmp_path / "index.db", tmp_path / "legacy.db"
-    legacy_db.write_bytes(b"stub")
-    sessions = _make_sessions(8)
-    sessions[7] = replace(sessions[7], owners=("bob",))
-    sids = [
-        session_id(session_ref("claude_code", canonical_sid("claude_code", s.conversation.external_id)))
-        for s in sessions
-    ]
-    with patch("siftd.legacy.reader.read_legacy_db", side_effect=lambda _p: iter(sessions)):
-        rebuild_index(
-            index_path=idx, legacy_db=legacy_db, vectors_dir=tmp_path / "vectors", embedder=DeterministicHashEmbedder()
-        )
-    before = get_atlas(idx, owner="alice")
-    assert sids[3] in before["points"]["ids"] and sids[3] in json.dumps(get_related(idx, sids[0], owner="alice"))
-
-    conn = open_index_rw(idx, ensure_schema=False)
-    conn.execute("UPDATE session_owners SET owner = 'bob' WHERE session_id = ?", (sids[3],))
-    conn.commit()
-    conn.close()
-    after = get_atlas(idx, owner="alice")
-    assert after["status"] == "ready" and after["index"]["conversations_indexed"] == 6
-    assert sids[3] not in json.dumps([after, get_related(idx, sids[0], owner="alice")])
+    assert get_atlas(idx)["index"]["conversations_indexed"] == 9
 
 
 def test_kept_vectors_belong_to_the_conversations_that_have_them_now(tmp_path: Path) -> None:

@@ -174,14 +174,12 @@ def test_embeddings_vector_store_hybrid_search_and_platmap_atlas(tmp_path: Path)
     assert res2.chunks_with_vectors == res1.chunks_with_vectors
     assert embedder.embed_calls == calls_after_first  # 100% CAS hit, zero re-embedding!
 
-    # Atlas geometry + kin-free neighbours + owner-scoped private atlas
+    # Atlas geometry + kin-free neighbours
     atlas = get_atlas(idx)
     assert atlas["status"] == "ready"
     pts = atlas["points"]
     assert len(pts["ids"]) == 15 and len(pts["nn"]) == 45
     assert max(abs(v) for v in pts["x"]) <= 1.0 and max(abs(v) for v in pts["y"]) <= 1.0
-    bob_atlas = get_atlas(idx, owner="bob")
-    assert bob_atlas["status"] == "ready" and len(bob_atlas["points"]["ids"]) == 3
 
     # Incremental placement when adding 1 new session (< 25% growth)
     sessions.append(_make_domain_session(15, "db", "alice"))

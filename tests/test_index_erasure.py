@@ -463,7 +463,8 @@ def test_an_empty_session_is_counted_and_comes_in_once_it_says_more(
     source = write(*said)
     assert ingest(in_place=not legacy) == (["Hold the lock"], {})
     if legacy:
-        assert get_conversation_detail(index, "01OLDERCOPY000000000000000", owner="alice") is not None
+        assert get_conversation_detail(index, "01OLDERCOPY000000000000000") is not None
+        assert len(list_conversations(index, owner="alice")["conversations"]) == 1
     for line in [ln.address for ln in vault.lines(Address("laptop", source))][1:]:
         erase_source(vault, line, reason="test: what was said")
     assert ingest() == ([], {"erased": 1})

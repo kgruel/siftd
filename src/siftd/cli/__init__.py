@@ -52,7 +52,6 @@ def _add_common_flags(parser: argparse.ArgumentParser, *, suppress_defaults: boo
         ("--legacy-db", "legacy_db", "PATH", "Override legacy siftd.db path"),
         ("--config", "config_path", "PATH", "Override config.toml path"),
         ("--device", "device", "NAME", "Override local device name"),
-        ("--owner", "owner", "NAME", "Override owner filter"),
     ):
         g.add_argument(flag, dest=dest, metavar=meta, default=d, help=help_txt)
     g.add_argument("--json", dest="out_json", action="store_true", default=bd, help="Emit JSON output")
@@ -137,7 +136,6 @@ def _context_from_args(ns: argparse.Namespace) -> CallContext:
         annotations_dir=_opt_path(ns, "annotations_dir"),
         vectors_dir=_opt_path(ns, "vectors_dir"),
         legacy_db=_opt_path(ns, "legacy_db"),
-        owner=getattr(ns, "owner", None),
         actor="cli",
         device=getattr(ns, "device", None),
         config_path=_opt_path(ns, "config_path"),
@@ -310,7 +308,6 @@ def _run_mcp(ns: argparse.Namespace, ctx: CallContext, *, stderr: TextIO) -> int
             annotations_dir=ctx.annotations_dir,
             vectors_dir=ctx.vectors_dir,
             legacy_db=ctx.legacy_db,
-            owner=ctx.owner,
             device=ctx.device,
             config_path=ctx.config_path,
             read_only=bool(ns.read_only),

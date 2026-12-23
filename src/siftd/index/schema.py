@@ -117,7 +117,7 @@ CREATE TABLE IF NOT EXISTS session_aliases (
 );
 CREATE INDEX IF NOT EXISTS idx_session_aliases_session ON session_aliases(session_id);
 
--- Multi-owner scoping (populated from legacy conversation_owners or vault owner mapping).
+-- Whose a conversation is: a fact about it, and a filter (from legacy conversation_owners, else the default owner).
 CREATE TABLE IF NOT EXISTS session_owners (
     session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
     owner      TEXT NOT NULL,
@@ -281,7 +281,7 @@ CREATE TABLE IF NOT EXISTS event_content (
 
 -- Cached platmap artifacts (sheet/v1 + neighbours/v1) paired with this index.
 CREATE TABLE IF NOT EXISTS atlas_cache (
-    key                TEXT PRIMARY KEY,          -- 'default', 'owner:<owner>' or 'doc_vectors' (siftd.index._atlas)
+    key                TEXT PRIMARY KEY,          -- 'default' or 'doc_vectors' (siftd.index._atlas)
     status             TEXT NOT NULL,             -- ready | empty | needs_rebuild
     index_generation   INTEGER NOT NULL,
     model              TEXT NOT NULL,

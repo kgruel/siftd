@@ -546,16 +546,16 @@ def _populate_search_index(conn: sqlite3.Connection, search_idx: SearchIndex) ->
 
 def _load_prior_atlas_if_needed(
     index_path: Path, *, build_atlas: bool, vectors_dir: Path | None, embedder: Embedder | None
-) -> dict[str, PriorAtlas]:
+) -> PriorAtlas | None:
     if not (build_atlas and vectors_dir is not None and embedder is not None and index_path.is_file()):
-        return {}
+        return None
     with contextlib.suppress(sqlite3.DatabaseError, OSError):
         ro = idx_schema.open_index_ro(index_path)
         try:
             return load_prior_atlas(ro)
         finally:
             ro.close()
-    return {}
+    return None
 
 
 def _texts_without_vectors(conn: sqlite3.Connection, store: VectorStore) -> set[bytes]:
@@ -655,7 +655,7 @@ def finalize_meta_and_vectors(
     vectors_dir: Path | None,
     embedder: Embedder | None,
     build_atlas: bool,
-    prior_atlas: Mapping[str, PriorAtlas],
+    prior_atlas: PriorAtlas | None,
     update_atlas: bool = True,
     extra_meta: Sequence[tuple[str, str]] = (),
 ) -> tuple[int, int, int, int, int, str]:

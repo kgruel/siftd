@@ -2564,7 +2564,7 @@ def test_source_fingerprint_is_order_independent_and_sensitive(
 
 def test_stamp_wire_examples() -> None:
     """Pin stamp wire constants, canonical separators, pricing None-vs-tuple order, and watermark span sort."""
-    assert FOLD_VERSION == 4
+    assert FOLD_VERSION == 5
     assert canonical_json({"b": 1, "a": 2}) == '{"a":2,"b":1}'
 
     pe_none = PriceEntry("m", "p", 1.0, None, None, None, "test", "2026-01-01")
@@ -3074,7 +3074,7 @@ def test_plan_entity_tag_mutation_tracks_sequential_state(
     elsewhere_set: set[str],
     mut_tags: list[str],
 ) -> None:
-    """``plan_entity_tag_mutation`` tracks sequential presence/visibility across duplicate and blank inputs."""
+    """``plan_entity_tag_mutation`` tracks who has a tag, op by op, across duplicate and blank inputs."""
     cleaned = [t.strip() for t in mut_tags if t.strip()]
     if not cleaned:
         with pytest.raises(ValueError, match=r"^tags must be non-empty$"):
@@ -3088,7 +3088,7 @@ def test_plan_entity_tag_mutation_tracks_sequential_state(
         canonical_ref="session:claude_code/s1",
         tags=mut_tags,
         present_tags=present_set,
-        visible_elsewhere=elsewhere_set,
+        used_elsewhere=elsewhere_set,
     )
     seen = set(present_set)
     assert len(ops_apply) == len(cleaned)
@@ -3102,20 +3102,20 @@ def test_plan_entity_tag_mutation_tracks_sequential_state(
         canonical_ref="session:claude_code/s1",
         tags=mut_tags,
         present_tags=present_set,
-        visible_elsewhere=elsewhere_set,
+        used_elsewhere=elsewhere_set,
     )
     rem_present = set(present_set)
-    rem_visible = set(present_set) | set(elsewhere_set)
+    rem_used = set(present_set) | set(elsewhere_set)
     assert len(ops_remove) == len(cleaned)
     for tag, op in zip(cleaned, ops_remove, strict=True):
         assert op.tag == tag
-        if tag not in rem_visible:
+        if tag not in rem_used:
             assert op.event_state is None and op.db_op == "none" and op.status == "not_found" and op.count == 0
         elif tag in rem_present:
             assert op.event_state == "absent" and op.db_op == "delete" and op.status == "removed" and op.count == 1
             rem_present.discard(tag)
             if tag not in elsewhere_set:
-                rem_visible.discard(tag)
+                rem_used.discard(tag)
         else:
             assert op.event_state is None and op.db_op == "none" and op.status == "removed" and op.count == 0
 
@@ -3144,10 +3144,10 @@ def test_tags_validation_and_global_plan_examples() -> None:
 
     targets = [("s_1", "session:claude_code/s1")]
     with pytest.raises(FileNotFoundError, match=r"^Tag not found: bug$"):
-        plan_global_tag_mutation("delete", src="bug", dst=None, targets=(), dst_visible=False)
+        plan_global_tag_mutation("delete", src="bug", dst=None, targets=(), dst_used=False)
     with pytest.raises(ValueError):
-        plan_global_tag_mutation("rename", src="bug", dst="bad tag", targets=targets, dst_visible=False)
-    same_plan = plan_global_tag_mutation("rename", src="bug", dst="bug", targets=targets, dst_visible=True)
+        plan_global_tag_mutation("rename", src="bug", dst="bad tag", targets=targets, dst_used=False)
+    same_plan = plan_global_tag_mutation("rename", src="bug", dst="bug", targets=targets, dst_used=True)
     assert (same_plan.src, same_plan.dst, same_plan.apply_writes, same_plan.targets, same_plan.response) == (
         "bug",
         "bug",
@@ -3156,8 +3156,8 @@ def test_tags_validation_and_global_plan_examples() -> None:
         {"status": "renamed", "old_name": "bug", "new_name": "bug"},
     )
     with pytest.raises(ValueError, match=r"^Tag already exists: fix$"):
-        plan_global_tag_mutation("rename", src="bug", dst="fix", targets=targets, dst_visible=True)
-    ren_plan = plan_global_tag_mutation("rename", src="bug", dst="fix", targets=targets, dst_visible=False)
+        plan_global_tag_mutation("rename", src="bug", dst="fix", targets=targets, dst_used=True)
+    ren_plan = plan_global_tag_mutation("rename", src="bug", dst="fix", targets=targets, dst_used=False)
     assert (ren_plan.src, ren_plan.dst, ren_plan.apply_writes, ren_plan.targets, ren_plan.response) == (
         "bug",
         "fix",
@@ -3165,7 +3165,7 @@ def test_tags_validation_and_global_plan_examples() -> None:
         tuple(targets),
         {"status": "renamed", "old_name": "bug", "new_name": "fix"},
     )
-    del_plan = plan_global_tag_mutation("delete", src="bug", dst=None, targets=targets, dst_visible=False)
+    del_plan = plan_global_tag_mutation("delete", src="bug", dst=None, targets=targets, dst_used=False)
     assert (del_plan.src, del_plan.dst, del_plan.apply_writes, del_plan.targets, del_plan.response) == (
         "bug",
         None,

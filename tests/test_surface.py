@@ -101,14 +101,13 @@ SAMPLE_CONV_DETAIL = {
 }
 
 
-def _ctx(tmp_path: Path, *, owner: str | None = None) -> CallContext:
+def _ctx(tmp_path: Path) -> CallContext:
     return CallContext(
         index_path=tmp_path / "index.db",
         vault_dir=tmp_path / "vault",
         annotations_dir=tmp_path / "annotations",
         vectors_dir=tmp_path / "vectors",
         legacy_db=tmp_path / "siftd.db",
-        owner=owner,
         actor="tester",
         device="MyHost.local",
         config_path=tmp_path / "config.toml",
@@ -161,7 +160,7 @@ def test_translate_error_domain_mapping() -> None:
 
 
 def test_ops_query_show_search_stats_export(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    ctx = _ctx(tmp_path, owner="alice")
+    ctx = _ctx(tmp_path)
     seen: dict[str, Any] = {}
 
     def fake_list(index_path, **kw):
@@ -198,7 +197,7 @@ def test_ops_query_show_search_stats_export(tmp_path: Path, monkeypatch: pytest.
 
     cat, op_q = _op("query")
     ans_q = faceplate_call(
-        cat, op_q, {"workspace": "proj", "n": "10", "visible": "opening,harness"}, source="text", caller=caller
+        cat, op_q, {"owner": "alice", "n": "10", "visible": "opening,harness"}, source="text", caller=caller
     )
     assert to_json(ans_q)["conversations"][0]["id"] == SAMPLE_CONV_ROW["id"]
     assert seen["list"][1]["owner"] == "alice"
@@ -214,8 +213,8 @@ def test_ops_query_show_search_stats_export(tmp_path: Path, monkeypatch: pytest.
         faceplate_call(cat, op_show, {"session_id": "missing"}, source="json", caller=caller)
 
     _, op_search = _op("search")
-    ans_s = faceplate_call(cat, op_search, {"q": "sqlite lock", "mode": "fts"}, source="text", caller=caller)
-    assert to_json(ans_s)["mode"] == "fts"
+    ans_s = faceplate_call(cat, op_search, {"q": "sqlite lock", "owner": "bob"}, source="text", caller=caller)
+    assert to_json(ans_s)["mode"] == "fts" and seen["search"][2]["owner"] == "bob"
     with pytest.raises(BadInput):
         faceplate_call(cat, op_search, {"q": "   "}, source="text", caller=caller)
 
@@ -1062,6 +1061,13 @@ def test_cli_serve_subcommand(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -
     assert rc == 0 and launched["host"] == "127.0.0.1" and launched["port"] == 8799
     assert serve_app_kwargs and serve_app_kwargs[0]["config_path"] == serve_cfg
 
+    # A 0.17 config with a sign-in does not start until it says who reads
+    launched.clear()
+    serve_cfg.write_text('[serve.auth]\nstatic_token = "x"\nread_all_scopes = ["siftd:all"]\n', encoding="utf-8")
+    argv = ["serve", "--config", str(serve_cfg), "--index", str(tmp_path / "index.db")]
+    assert cli_main(argv, stdout=io.StringIO(), stderr=err) == 2 and not launched
+    assert 'read_scopes = ["siftd:all"]' in err.getvalue()
+
 
 @pytest.mark.serve
 @pytest.mark.parametrize(
@@ -1552,9 +1558,7 @@ def test_a_call_says_which_agent_it_sent_only_where_the_log_does(tmp_path: Path)
     for log in logs.rglob("*.jsonl"):
         capture_vault.capture_source(vault, claude, log, force=True)
     index = tmp_path / "index.db"
-    built = idx_rebuild.rebuild_index(
-        index_path=index, vault_dir=tmp_path / "vault", build_atlas=False, default_owner="alice"
-    )
+    built = idx_rebuild.rebuild_index(index_path=index, vault_dir=tmp_path / "vault", build_atlas=False)
     assert (built.sessions_indexed, built.not_indexed) == (1 + len(agents), {"commands": 1})
     ids = {a: session_id(session_ref("claude_code", f"S.{a}")) for a in (*agents, "a6", "a9")}
     parent = session_id(session_ref("claude_code", "S"))
@@ -1575,10 +1579,6 @@ def test_a_call_says_which_agent_it_sent_only_where_the_log_does(tmp_path: Path)
     listed = idx_query.list_conversations(index, visible=frozenset({"opening"}))["conversations"]
     assert running == {row["id"]: row["title"] for row in listed}
     assert running[ids["a1"]] == "Read it" and running[ids["a2"]].startswith("Mend it, whatever")
-
-    with sqlite3.connect(index) as conn:
-        conn.execute("UPDATE session_owners SET owner = 'bob' WHERE session_id = ?", (ids["a2"],))
-    assert told(idx_query.get_conversation_detail(index, parent, owner="alice", **asked)) == {**known, "told": None}
 
 
 @pytest.mark.parametrize(

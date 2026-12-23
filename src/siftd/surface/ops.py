@@ -59,7 +59,6 @@ class CallContext:
     annotations_dir: Path
     vectors_dir: Path
     legacy_db: Path | None = None
-    owner: str | None = None
     actor: str = "local"
     device: str = "local"
     config_path: Path | None = None
@@ -72,7 +71,6 @@ def default_call_context(
     annotations_dir: Path | None = None,
     vectors_dir: Path | None = None,
     legacy_db: Path | None = None,
-    owner: str | None = None,
     actor: str = "local",
     device: str | None = None,
     config_path: Path | None = None,
@@ -84,7 +82,6 @@ def default_call_context(
         annotations_dir=annotations_dir if annotations_dir is not None else siftd_paths.annotations_dir(),
         vectors_dir=vectors_dir if vectors_dir is not None else siftd_paths.vectors_dir(),
         legacy_db=legacy_db if legacy_db is not None else siftd_paths.legacy_db_path(),
-        owner=owner,
         actor=actor,
         device=default_device_name(device, path=config_path),
         config_path=config_path,
@@ -171,7 +168,7 @@ def _run_rebuild(
             legacy_vectors=legacy_vectors,
             vectors_dir=ctx.vectors_dir,
             embedder=embedder,
-            default_owner=default_owner or ctx.owner,
+            default_owner=default_owner,
             build_atlas=atlas,
         )
     else:
@@ -183,7 +180,7 @@ def _run_rebuild(
             legacy_vectors=legacy_vectors,
             vectors_dir=ctx.vectors_dir,
             embedder=embedder,
-            default_owner=default_owner or ctx.owner,
+            default_owner=default_owner,
             build_atlas=atlas,
         )
     if res.old_vectors_note is not None:
@@ -330,6 +327,7 @@ def build_faces(default_context: CallContext | None = None) -> Faces:
         workspace: Annotated[str | None, Arg(short="-w", help="Filter by workspace path substring")] = None,
         model: Annotated[str | None, Arg(short="-m", help="Filter by model name")] = None,
         harness: Annotated[str | None, Arg(help="Filter by harness name")] = None,
+        owner: Annotated[str | None, Arg(help="Filter by whose conversations they are")] = None,
         tag: Annotated[str | None, Arg(short="-t", help="Filter by tag")] = None,
         since: Annotated[str | None, Arg(help="Include sessions started on or after date")] = None,
         before: Annotated[str | None, Arg(help="Include sessions started before date")] = None,
@@ -346,10 +344,10 @@ def build_faces(default_context: CallContext | None = None) -> Faces:
         listed = partial(
             idx_query.list_conversations,
             ctx.index_path,
-            owner=ctx.owner,
             workspace=workspace,
             model=model,
             harness=harness,
+            owner=owner,
             tag=tag,
             since=since,
             before=before,
@@ -381,7 +379,6 @@ def build_faces(default_context: CallContext | None = None) -> Faces:
         data = idx_query.get_conversation_detail(
             ctx.index_path,
             session_id,
-            owner=ctx.owner,
             include_thinking=thinking,
             include_tool_content=tools,
             visible=frozenset({"metrics"}) if metrics else frozenset(),
@@ -402,6 +399,7 @@ def build_faces(default_context: CallContext | None = None) -> Faces:
         workspace: Annotated[str | None, Arg(short="-w", help="Filter by workspace")] = None,
         model: Annotated[str | None, Arg(short="-m", help="Filter by model")] = None,
         harness: Annotated[str | None, Arg(help="Filter by harness")] = None,
+        owner: Annotated[str | None, Arg(help="Filter by whose conversations they are")] = None,
         tag: Annotated[str | None, Arg(short="-t", help="Filter by tag")] = None,
         since: Annotated[str | None, Arg(help="Include sessions on or after date")] = None,
         before: Annotated[str | None, Arg(help="Include sessions before date")] = None,
@@ -419,7 +417,6 @@ def build_faces(default_context: CallContext | None = None) -> Faces:
             data=idx_query.search_index(
                 ctx.index_path,
                 q,
-                owner=ctx.owner,
                 vectors_dir=ctx.vectors_dir,
                 mode=mode,
                 view=view,
@@ -427,6 +424,7 @@ def build_faces(default_context: CallContext | None = None) -> Faces:
                 workspace=workspace,
                 model=model,
                 harness=harness,
+                owner=owner,
                 tag=tag,
                 since=since,
                 before=before,
@@ -468,7 +466,6 @@ def build_faces(default_context: CallContext | None = None) -> Faces:
                     old_name=old_name,
                     new_name=new_name,
                     tag_name=tag_name,
-                    owner=ctx.owner,
                 )
             )
         )
@@ -492,7 +489,6 @@ def build_faces(default_context: CallContext | None = None) -> Faces:
             for r in (
                 idx_query.list_conversations(
                     ctx.index_path,
-                    owner=ctx.owner,
                     n=n,
                     workspace=workspace,
                     tag=tag,
@@ -508,7 +504,6 @@ def build_faces(default_context: CallContext | None = None) -> Faces:
             detail = idx_query.get_conversation_detail(
                 ctx.index_path,
                 sid,
-                owner=ctx.owner,
                 include_thinking=thinking,
                 include_tool_content=tools,
             )
@@ -538,9 +533,9 @@ def build_faces(default_context: CallContext | None = None) -> Faces:
         ctx = _ctx(caller)
         return Answer(
             data=(
-                idx_query.get_stats_economy(ctx.index_path, owner=ctx.owner, model=model, workspace_id=workspace_id)
+                idx_query.get_stats_economy(ctx.index_path, model=model, workspace_id=workspace_id)
                 if (economy or model or workspace_id)
-                else idx_query.get_stats(ctx.index_path, owner=ctx.owner)
+                else idx_query.get_stats(ctx.index_path)
             )
         )
 

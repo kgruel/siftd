@@ -758,3 +758,34 @@ def build_rich_v16_db(db_path: Path) -> dict[str, Any]:
         "unpriced_legacy_id": a5,
         "codex_legacy_id": a3,
     }
+
+
+def asks_of_every_data_route(
+    app: Any, *, session: str, event: str, workspace: str, running: str
+) -> list[dict[str, Any]]:
+    """One ask of each route siftd serves that needs a sign-in, as ``httpx`` takes it, from the app's own route table.
+
+    A path parameter this does not know how to fill fails here, so a new route cannot go unasked.
+    """
+    known = {
+        "/api/v1/conversations/{id:str}": session,
+        "/api/v1/events/{event_id:str}": event,
+        "/api/v1/workspaces/{id:str}": workspace,
+        "/api/v1/live/{id:str}": running,
+    }
+    asks = []
+    for route in app.routes:
+        for handler in getattr(route, "route_handlers", ()):
+            fn = getattr(handler.fn, "func", handler.fn)
+            if handler.opt.get("no_auth") or not fn.__module__.startswith("siftd."):
+                continue
+            url = route.path
+            for pattern, value in known.items():
+                url = url.replace(pattern, f"{pattern.partition('{')[0]}{value}")
+            assert "{" not in url, f"say what to ask {route.path} for"
+            body = {"json": {"action": "apply", "entity_id": session, "tags": ["asked"]}}
+            asks += [
+                {"method": method, "url": url, **(body if method == "POST" else {})}
+                for method in sorted(handler.http_methods - {"OPTIONS"})
+            ]
+    return asks

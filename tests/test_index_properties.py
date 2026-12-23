@@ -43,7 +43,6 @@ from siftd.capture import HostFacts, capture_source, erase_source, list_primary_
 from siftd.ids import session_id, session_ref, workspace_id
 from siftd.index import rebuild_index, resolve_session_id
 from siftd.index.query import (
-    get_atlas,
     get_conversation_detail,
     get_conversation_files,
     get_event_detail,
@@ -543,23 +542,23 @@ def event_ids(detail: dict[str, Any]) -> list[str]:
     ]
 
 
-def session_view(index: Path, sid: str, owner: str | None = None) -> dict[str, Any] | None:
-    """What every per-session lookup returns for ``sid`` asked as ``owner``; None when the detail is not found."""
+def session_view(index: Path, sid: str) -> dict[str, Any] | None:
+    """What every per-session lookup returns for ``sid``; None when the detail is not found."""
     detail = get_conversation_detail(
-        index, sid, owner=owner, visible=DETAIL_VISIBLE, include_thinking=True, include_tool_content=True
+        index, sid, visible=DETAIL_VISIBLE, include_thinking=True, include_tool_content=True
     )
     if detail is None:
         return None
     return {
         "detail": detail,
-        "files": get_conversation_files(index, sid, owner=owner),
-        "related": get_related(index, sid, owner=owner),
-        "events": {eid: get_event_detail(index, eid, owner=owner, neighbors=True) for eid in event_ids(detail)},
+        "files": get_conversation_files(index, sid),
+        "related": get_related(index, sid),
+        "events": {eid: get_event_detail(index, eid, neighbors=True) for eid in event_ids(detail)},
     }
 
 
 def unlink(conversation: dict[str, Any], gone: set[str]) -> dict[str, Any]:
-    """A listing row or conversation detail as it reads when the sessions in ``gone`` cannot be seen: its parent
+    """A listing row or conversation detail as it reads once the sessions in ``gone`` are gone: its parent
     is not named, and its links keep their kind but lose the parent's id."""
     out = {k: v for k, v in conversation.items() if not (k == "parent_id" and v in gone)}
     if "links" in out:
@@ -570,7 +569,7 @@ def unlink(conversation: dict[str, Any], gone: set[str]) -> dict[str, Any]:
 
 
 def forget(view: dict[str, Any], gone: set[str]) -> dict[str, Any]:
-    """A session view as it reads when the sessions in ``gone`` cannot be seen: unlinked from them and sharing no
+    """A session view as it reads once the sessions in ``gone`` are gone: unlinked from them and sharing no
     files with them, the two places a view names another session."""
     shared = [other for other in view["files"]["shared"] if other["id"] not in gone]
     files = [{**f, "others": sum(f["path"] in other["paths"] for other in shared)} for f in view["files"]["files"]]
@@ -581,17 +580,17 @@ def forget(view: dict[str, Any], gone: set[str]) -> dict[str, Any]:
     }
 
 
-def observe(index: Path, probes: Iterable[str], *, owner: str | None = None) -> dict[str, Any]:
+def observe(index: Path, probes: Iterable[str]) -> dict[str, Any]:
     """Everything the public query API reports about the index, keyed by part."""
-    rows = listing(index, owner=owner)
+    rows = listing(index)
     return {
         "listing": rows,
-        "sessions": {row["id"]: session_view(index, row["id"], owner=owner) for row in rows},
-        "tags": list_tags(index, owner=owner, visible=frozenset({"activity"}))["tags"],
-        "workspaces": list_workspaces(index, owner=owner)["workspaces"],
-        "stats": {k: v for k, v in get_stats(index, owner=owner).items() if k not in UNSTORED_STATS},
-        "economy": get_stats_economy(index, owner=owner),
-        "search": {q: hits(index, q, owner=owner) for q in probes},
+        "sessions": {row["id"]: session_view(index, row["id"]) for row in rows},
+        "tags": list_tags(index, visible=frozenset({"activity"}))["tags"],
+        "workspaces": list_workspaces(index)["workspaces"],
+        "stats": {k: v for k, v in get_stats(index).items() if k not in UNSTORED_STATS},
+        "economy": get_stats_economy(index),
+        "search": {q: hits(index, q) for q in probes},
     }
 
 
@@ -624,9 +623,9 @@ def means(name: str, path: str) -> bool:
     return before == folders and re.fullmatch(".*".join(map(re.escape, last.split("*"))), have[-1]) is not None
 
 
-def papers(index: Path, sessions: Iterable[str], **scope: Any) -> dict[str, dict[str, dict[str, int]]]:
+def papers(index: Path, sessions: Iterable[str]) -> dict[str, dict[str, dict[str, int]]]:
     """Per session: what its FILES paper says it did, by path."""
-    told = {i: get_conversation_files(index, i, **scope) for i in sessions}
+    told = {i: get_conversation_files(index, i) for i in sessions}
     return {i: {f["path"]: f["ops"] for f in paper["files"]} for i, paper in told.items() if paper is not None}
 
 
@@ -799,29 +798,6 @@ def line_erasures(draw: st.DrawFn) -> tuple[Corpus, int, str, str, bool]:
     word = draw(st.sampled_from([text.split()[0] for turn in (0, 1) for text in s.texts(turn)]))
     device, late = draw(st.sampled_from([(s.home, False), (s.home, True), (SPARE_DEVICE, False)]))
     return corpus, n, word, device, late
-
-
-@st.composite
-def shared_histories(draw: st.DrawFn) -> list[tuple[tuple[Session, ...], tuple[Session, ...]]]:
-    """What a shared archive holds at each of three or four rebuilds: alice's sessions, which grow by one or stay,
-    and bob's, who may come, go and come back. Bob works in folders named like the words alice writes, and some
-    sub-agents have the other's session for a parent."""
-    sessions: list[Session] = []
-    whose = draw(st.permutations(["alice"] * draw(st.integers(5, 8)) + ["bob"] * draw(st.integers(1, 4))))
-    for n, owner in enumerate(whose):
-        parents = [s.n for s in sessions if s.harness == "claude_code" and s.parent is None]
-        harness = draw(st.sampled_from(sorted(HARNESSES)))
-        s = draw(_session(n, "legacy", owner, harness, parents))
-        if owner == "bob":
-            s = replace(s, workspace=f"/{draw(st.sampled_from(WORDS))}/spot", day=draw(st.integers(1, 9)))
-        sessions.append(s)
-    mine, theirs = ([s for s in sessions if s.owner == who] for who in LEGACY_OWNERS)
-    held = draw(st.integers(4, len(mine)))
-    history = []
-    for bob_is_here in draw(st.lists(st.booleans(), min_size=3, max_size=4)):
-        history.append((tuple(mine[:held]), tuple(theirs) if bob_is_here else ()))
-        held = min(len(mine), held + draw(st.integers(0, 1)))
-    return history
 
 
 _SIFTD_TABLES = (
@@ -1003,65 +979,52 @@ def test_filter_partition(corpus: Corpus, pair: list[dict[str, str]]) -> None:
         assert [row["id"] for row in projected] == both
 
 
-def _assert_hidden(index: Path, s: Session, owner: str) -> None:
-    """Every lookup of a session ``owner`` does not own answers not-found."""
-    for key in s.lookup_keys:
-        assert resolve_session_id(index, key, owner=owner) is None, key
-        assert get_conversation_detail(index, key, owner=owner) is None, key
-        assert get_conversation_files(index, key, owner=owner) is None, key
-        assert get_related(index, key, owner=owner) is None, key
-    view = session_view(index, s.id)
-    assert view is not None
-    for eid in view["events"]:
-        assert get_event_detail(index, eid, owner=owner) is None, eid
-
-
-def _assert_aggregates_scoped(index: Path, owner: str, mine: list[dict[str, Any]]) -> None:
-    """Stats, tags, workspaces and economy asked as ``owner`` describe exactly the rows ``owner`` owns."""
-    tags = {t for row in mine for t in row["tags"]}
-    tool_tags = {t for row in mine for t in row["tool_tags"]}
-    stats = get_stats(index, owner=owner)
-    assert stats["counts"]["conversations"] == len(mine)
-    assert {h["name"] for h in stats["harness_counts"]} == {row["harness"] for row in mine}
-    assert {w["path"] for w in stats["top_workspaces"]} == {row["workspace"] for row in mine}
+def _assert_aggregates_are_their_rows(index: Path, rows: list[dict[str, Any]]) -> None:
+    """Stats, tags, workspaces and economy describe exactly the rows of the listing."""
+    tags = {t for row in rows for t in row["tags"]}
+    tool_tags = {t for row in rows for t in row["tool_tags"]}
+    stats = get_stats(index)
+    assert stats["counts"]["conversations"] == len(rows)
+    assert {h["name"] for h in stats["harness_counts"]} == {row["harness"] for row in rows}
+    assert {w["path"] for w in stats["top_workspaces"]} == {row["workspace"] for row in rows}
     assert {t["name"] for t in stats["top_tags"]} <= tags
-    listed = {t["name"]: t for t in list_tags(index, owner=owner)["tags"]}
+    listed = {t["name"]: t for t in list_tags(index)["tags"]}
     assert set(listed) == tags | tool_tags
     for name, tag in listed.items():
-        assert tag["conversation_count"] == sum(name in row["tags"] for row in mine), name
-    per_workspace = Counter(row["workspace"] for row in mine)
-    assert {w["path"]: w["conversations"] for w in list_workspaces(index, owner=owner)["workspaces"]} == per_workspace
+        assert tag["conversation_count"] == sum(name in row["tags"] for row in rows), name
+    per_workspace = Counter(row["workspace"] for row in rows)
+    assert {w["path"]: w["conversations"] for w in list_workspaces(index)["workspaces"]} == per_workspace
     for path in WORKSPACES:
-        detail = get_workspace_detail(index, workspace_id(path), owner=owner)
+        detail = get_workspace_detail(index, workspace_id(path))
         assert (detail["sessions"] if detail is not None else 0) == per_workspace[path], path
-    projects = Counter(row["project"] for row in mine)
+    projects = Counter(row["project"] for row in rows)
     assert set(projects) <= {"alpha", "beta", "gamma"}
     assert (stats["counts"]["projects"], stats["counts"]["workspaces"]) == (len(projects), len(per_workspace))
     assert {p["name"]: p["conversation_count"] for p in stats["top_projects"]} == projects
-    called = {(row["workspace"], row["project"]) for row in mine}
-    assert {(w["path"], w["project"]) for w in list_workspaces(index, owner=owner)["workspaces"]} == called
+    called = {(row["workspace"], row["project"]) for row in rows}
+    assert {(w["path"], w["project"]) for w in list_workspaces(index)["workspaces"]} == called
     if len(per_workspace) > len(projects):
         event("two folders of one project")
-    economy = get_stats_economy(index, owner=owner)
-    assert economy["conversations"] == len(mine)
+    economy = get_stats_economy(index)
+    assert economy["conversations"] == len(rows)
     assert {t["tag"] for t in economy["tool_tags"]} == tool_tags
 
 
-def _assert_sums_are_their_rows(index: Path, owner: str | None, rows: list[dict[str, Any]]) -> None:
+def _assert_sums_are_their_rows(index: Path, rows: list[dict[str, Any]]) -> None:
     """Every sum over the archive is the sum of its listing rows, taken here in the plainest way: token coverage by
     harness, the economy's totals and models, its days, hours and weekdays, and each tag's last twelve weeks."""
 
     def total(key: str, among: Iterable[dict[str, Any]] = rows) -> Any:
         return pytest.approx(sum(row[key] or 0 for row in among), abs=2e-6)
 
-    coverage = get_stats(index, owner=owner)["token_coverage"]
+    coverage = get_stats(index)["token_coverage"]
     for told in (coverage, *coverage["by_harness"]):
         covered = [row["token_coverage"] for row in rows if told.get("name") in (None, row["harness"])]
         for count in ("responses", "with_tokens"):
             assert told[count] == sum(c[count] for c in covered), (told.get("name"), count)
     assert {h["name"] for h in coverage["by_harness"]} == {row["harness"] for row in rows}
 
-    economy = get_stats_economy(index, owner=owner)
+    economy = get_stats_economy(index)
     for part, prefix, key in (("tokens", "", "_tokens"), ("cost", "cost_", "")):
         for name in ("uncached_input", "cache_read", "cache_creation" if part == "tokens" else "cache_write", "output"):
             if part == "cost" or name != "uncached_input":
@@ -1082,7 +1045,7 @@ def _assert_sums_are_their_rows(index: Path, owner: str | None, rows: list[dict[
             assert (bar["cost"] or 0) == total("cost", within), (name, bar["label"])
 
     newest = max(started.values(), default=None)
-    for tag in list_tags(index, owner=owner, visible=frozenset({"activity"}))["tags"]:
+    for tag in list_tags(index, visible=frozenset({"activity"}))["tags"]:
         weeks = [0] * 12
         for row in rows:
             ago = (newest - started[row["id"]]).days // 7
@@ -1095,119 +1058,53 @@ def _assert_sums_are_their_rows(index: Path, owner: str | None, rows: list[dict[
         event("a reply without token counts")
 
 
-def _assert_files_scoped(index: Path, owner: str, mine: list[str]) -> None:
-    """Who touched a file, asked as ``owner``: their own sessions among everyone's, the names worth offering are those
-    of their own files with the sessions that touched each, and a file's ``others`` are their own others."""
-    touched = papers(index, mine, owner=owner)
+def _assert_files_are_their_papers(index: Path, everything: list[str]) -> None:
+    """The file names worth offering are those the sessions' FILES papers hold, with the sessions that touched each,
+    and a file's ``others`` are the other sessions whose paper has it."""
+    touched = papers(index, everything)
     for how in ("file", "wrote"):
-        for name in FILE_NAMES:
-            assert ids(index, owner=owner, **{how: name}) == [i for i in ids(index, **{how: name}) if i in mine], name
         by_name: dict[str, set[str]] = {}
         for i, files in touched.items():
             for path, ops in files.items():
                 if how == "file" or ops["e"]:
                     by_name.setdefault(path.rsplit("/", 1)[-1], set()).add(i)
-        offered = search_index(index, "o", mode="fts", view={"file": "files"}.get(how, how), n=EXHAUSTIVE, owner=owner)
+        offered = search_index(index, "o", mode="fts", view={"file": "files"}.get(how, how), n=EXHAUSTIVE)
         assert {row["name"]: set(row["ids"]) for row in offered["results"]} == by_name
-    for i in mine:
-        paper = get_conversation_files(index, i, owner=owner)
+    for i in everything:
+        paper = get_conversation_files(index, i)
         assert paper is not None
         for f in paper["files"]:
             assert f["others"] == sum(f["path"] in files for j, files in touched.items() if j != i), f["path"]
 
 
-def _everything_seen(index: Path, owner: str, mine: list[str], q: str) -> str:
-    """Every answer the index gives ``owner`` about the whole index and about ``owner``'s own sessions, as text."""
-    return json.dumps(
-        [
-            listing(index, owner=owner),
-            [session_view(index, sid, owner=owner) for sid in mine],
-            list_tags(index, owner=owner, visible=frozenset({"activity"})),
-            list_workspaces(index, owner=owner),
-            [get_workspace_detail(index, workspace_id(path), owner=owner) for path in WORKSPACES],
-            get_stats(index, owner=owner),
-            get_stats_economy(index, owner=owner),
-            hits(index, q, owner=owner),
-            [search_index(index, "", mode="fts", view=view, owner=owner) for view in ("files", "wrote")],
-        ]
-    )
-
-
 @settings(max_examples=12, deadline=None)
-@given(corpus=corpora(), q=st.sampled_from(WORDS))
-def test_owner_scoping(corpus: Corpus, q: str) -> None:
-    """Asked as an owner, the index lists exactly that owner's sessions, finds none of anyone else's by any key,
-    answers an owned session's lookups as the unscoped index does less what names a hidden session, aggregates
-    over the owned rows alone, and never names a hidden session or quotes its text."""
+@given(corpus=corpora(), pair=filters(2), q=st.sampled_from(WORDS))
+def test_owner_scoping(corpus: Corpus, pair: list[dict[str, str]], q: str) -> None:
+    """``owner=`` is a filter and no wall. It keeps exactly that owner's rows, each as it stands in the whole list,
+    parents and links to other owners' sessions included; it composes with any other filter and with search; an owner
+    nobody has gives none. Every session is somebody's, and every sum over the archive is of everybody's rows."""
+    other = next(flt for flt in pair if "owner" not in flt)
     with workdir() as root:
         index = build(root, corpus).index
-        rows = {row["id"]: row for row in listing(index)}
+        rows = listing(index)
+        whose = {s.id: s.expected_owner for s in corpus.sessions}
+        assert {row["id"]: row["owner"] for row in rows} == whose
+        within, holding = set(ids(index, **other)), set(ids(index, search=q))
+        found = {view: hits(index, q, view=view) for view in ("conversations", "chunks")}
         for owner in OWNERS_ASKED:
-            mine = ids(index, owner=owner)
-            hidden = set(rows) - set(mine)
-            assert mine == [i for i in rows if i in {s.id for s in corpus.sessions if s.expected_owner == owner}]
-            assert listing(index, owner=owner) == [unlink(rows[i], hidden) for i in mine]
-            assert all(rows[i]["owner"] == owner for i in mine)
-            for s in corpus.sessions:
-                if s.id in hidden:
-                    _assert_hidden(index, s, owner)
-                else:
-                    unscoped = session_view(index, s.id)
-                    assert unscoped is not None
-                    assert session_view(index, s.id, owner=owner) == forget(unscoped, hidden), s.id
-            _assert_aggregates_scoped(index, owner, [rows[i] for i in mine])
-            _assert_sums_are_their_rows(index, owner, [rows[i] for i in mine])
-            found = [h["conversation_id"] for h in hits(index, q, owner=owner)]
-            assert found == [h["conversation_id"] for h in hits(index, q) if h["conversation_id"] in mine]
-            assert ids(index, search=q, owner=owner) == [i for i in ids(index, search=q) if i in mine]
-            _assert_files_scoped(index, owner, mine)
-
-            seen = _everything_seen(index, owner, mine, q)
-            for s in corpus.sessions:
-                if s.id in hidden:
-                    assert s.id not in seen and s.token not in seen, (owner, s.n)
-            if {rows[i].get("parent_id") for i in mine} & hidden:
-                event("an owned sub-agent's parent is hidden")
-            shared = {other["id"] for i in mine for other in get_conversation_files(index, i)["shared"]}
-            if shared & hidden:
-                event("an owned session shares a file with a hidden one")
-
-
-def _meaning(index: Path, mine: Sequence[Session], owner: str | None = None) -> dict[str, Any]:
-    """Every answer drawn from the vectors: the atlas, and each of ``mine``'s neighbours."""
-    related = {s.id: get_related(index, s.id, owner=owner) for s in mine}
-    return {"atlas": get_atlas(index, owner=owner), "related": related}
-
-
-@settings(max_examples=20, deadline=None)
-@given(history=shared_histories())
-def test_owner_atlas_is_their_own_index(history: list[tuple[tuple[Session, ...], tuple[Session, ...]]]) -> None:
-    """Over any history of a shared archive, an owner's atlas (layout, neighbours, place names, counts, dates) and
-    related sessions are, field for field, those of an archive that never held anyone else's sessions: another
-    owner's coming, staying and leaving changes nothing they see. The survey the first rebuild stores for them is
-    the one their vectors give when an older index stores none, and the one a rebuild over such an index gives them."""
-    with workdir() as root:
-        shared, alone = Built(root / "shared"), Built(root / "alone")
-        for built in (shared, alone):
-            built.root.mkdir()
-        for step, (mine, theirs) in enumerate(history):
-            here, there = shared.hold([*mine, *theirs]), alone.hold(mine)
-            seen, whole = _meaning(here, mine, "alice"), _meaning(there, mine)
-            assert seen["atlas"]["status"] == "ready"
-            assert_same(seen, whole)
-            assert_same(_meaning(there, mine, "alice"), whole)
-            if seen["atlas"]["layout"]["placed_later"]:
-                event("a session was set down on the owner's older sheet")
-            if theirs:
-                event("someone else's sessions stand beside them")
-            if step == 0:
-                older = Built(root / "older")
-                older.root.mkdir()
-                shutil.copy2(here, older.index)
-                with contextlib.closing(sqlite3.connect(older.index)) as conn, conn:
-                    conn.execute("DELETE FROM atlas_cache WHERE key LIKE 'owner:%'")
-                assert_same(_meaning(older.index, mine, "alice"), seen)
-                assert_same(_meaning(older.hold([*mine, *theirs]), mine, "alice"), seen)
+            mine = [row for row in rows if whose[row["id"]] == owner]
+            assert listing(index, owner=owner) == mine
+            assert owner != STRANGER or mine == []
+            assert listing(index, owner=owner, **other) == [row for row in mine if row["id"] in within]
+            assert listing(index, owner=owner, search=q) == [row for row in mine if row["id"] in holding]
+            for view, every in found.items():
+                kept = [h for h in every if whose[h["conversation_id"]] == owner]
+                assert hits(index, q, view=view, owner=owner) == kept, view
+            if any(whose.get(row.get("parent_id"), owner) != owner for row in mine):
+                event("a sub-agent's row names another owner's session")
+        _assert_aggregates_are_their_rows(index, rows)
+        _assert_sums_are_their_rows(index, rows)
+        _assert_files_are_their_papers(index, [row["id"] for row in rows])
 
 
 @settings(max_examples=15, deadline=None)
@@ -1407,19 +1304,12 @@ def test_row_order_independence(case: tuple[Corpus, int]) -> None:
         finally:
             conn.close()
         lookup_keys = sorted({*(k for s in corpus.sessions for k in s.lookup_keys), *ext_ids})
-        for owner in (None, *OWNERS_ASKED):
-            if owner is not None:
-                assert_same(observe(original, probes, owner=owner), observe(shuffled, probes, owner=owner))
-            for key in lookup_keys:
-                assert resolve_session_id(original, key, owner=owner) == resolve_session_id(
-                    shuffled, key, owner=owner
-                ), (owner, key)
-            for path in WORKSPACES:
-                wid = workspace_id(path)
-                assert get_workspace_detail(original, wid, owner=owner) == get_workspace_detail(
-                    shuffled, wid, owner=owner
-                ), (owner, path)
-            for model in models:
-                assert get_stats_economy(original, owner=owner, model=model) == get_stats_economy(
-                    shuffled, owner=owner, model=model
-                ), (owner, model)
+        for owner in OWNERS_ASKED:
+            assert listing(original, owner=owner) == listing(shuffled, owner=owner), owner
+        for key in lookup_keys:
+            assert resolve_session_id(original, key) == resolve_session_id(shuffled, key), key
+        for path in WORKSPACES:
+            wid = workspace_id(path)
+            assert get_workspace_detail(original, wid) == get_workspace_detail(shuffled, wid), path
+        for model in models:
+            assert get_stats_economy(original, model=model) == get_stats_economy(shuffled, model=model), model
