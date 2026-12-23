@@ -332,6 +332,60 @@ def _md_generic(payload: Mapping[str, Any]) -> str:
     return "\n".join(lines) if lines else "_Empty._"
 
 
+_MOST_KINDS = 20  # of a list in the answer of `siftd doctor`; --json has them all
+
+
+def _doctor_entries(entries: Sequence[Mapping[str, Any]]) -> list[str]:
+    lines = []
+    for e in entries[:_MOST_KINDS]:
+        count = "1 record" if e["records"] == 1 else f"{e['records']:,} records"
+        logs = "1 log" if e["logs"] == 1 else f"{e['logs']:,} logs"
+        since = f" since {e['since'][:10]}" if e["since"] else ""
+        whose = f" of {e['owner']}" if e.get("owner") else ""
+        lines += [f"- {e['harness']} `{e['reason']}`: {count} in {logs}{since}", f"  first at {e['example']}{whose}"]
+    more = len(entries) - _MOST_KINDS
+    return [*lines, f"- and {more:,} more: --json lists them all"] if more > 0 else lines
+
+
+def _doctor_unknown(answer: Mapping[str, Any]) -> list[str]:
+    harnesslog, unknown = answer["harnesslog"], answer["not_recognized"]
+    records = sum(e["records"] for e in unknown)
+    what = "the kind of 1 record" if records == 1 else f"the kinds of {records:,} records"
+    if answer["index"]["standing"] == "other-harnesslog":
+        who, then = f"The harnesslog that read the logs did not know {what}", []
+    else:
+        who = f"harnesslog {harnesslog['version']} does not know {what}"
+        then = [
+            "",
+            f"A newer harnesslog may know them: `{harnesslog['upgrade']}`, then `siftd ingest`.",
+            f"If it does not, tell its author: {harnesslog['issues']}",
+        ]
+    return [f"{who}. What they say may be missing here:", "", *_doctor_entries(unknown), *then]
+
+
+def _doctor_lines(answer: Mapping[str, Any]) -> list[str]:
+    """The answer of `siftd doctor` in lines, which read the same in a terminal and as Markdown."""
+    parts: list[list[str]] = []
+    if answer["ok"]:
+        version = answer["harnesslog"]["version"]
+        parts.append([f"Nothing to report: harnesslog {version} knows every kind of record in the logs of the index."])
+    if answer["not_recognized"]:
+        parts.append(_doctor_unknown(answer))
+    if findings := answer["findings"]:
+        parts.append(["Worth knowing:", "", *(f"- {finding['note']}" for finding in findings)])
+    if usual := answer["left_out"]:
+        why = [
+            "Also left out, as in most archives, and no sign of a new format: lines cut off when a harness was",
+            "stopped, records whose other half is not in the log, and token counts that a log leaves open.",
+        ]
+        parts.append([*why, "", *_doctor_entries(usual)])
+    return [line for part in parts for line in ("", *part)][1:]
+
+
+def _is_doctor(payload: Mapping[str, Any]) -> bool:
+    return "not_recognized" in payload and "findings" in payload
+
+
 def _md_live_sessions(sessions: Sequence[Mapping[str, Any]]) -> str:
     rows = [
         (
@@ -391,6 +445,8 @@ def render_markdown(data: Any) -> str:
             )
     elif isinstance(payload.get("results"), list) and ("q" in payload or "mode" in payload):
         body = _md_search(payload)
+    elif _is_doctor(payload):
+        body = "\n".join(_doctor_lines(payload))
     elif isinstance(payload.get("sessions"), list):
         body = _md_live_sessions(payload["sessions"])
     else:
@@ -487,6 +543,8 @@ def render_terminal(data: Any, *, op_name: str | None = None, width: int | None 
         body = _terminal_conversations(payload["conversations"], width=width)
     elif isinstance(payload.get("results"), list) and ("q" in payload or "mode" in payload):
         body = _terminal_search(payload)
+    elif _is_doctor(payload):
+        body = _lines_to_block([_line((ln, _PLAIN)) for ln in _doctor_lines(payload)])
     else:
         body = markdown_to_block(render_markdown({k: v for k, v in payload.items() if k != "remainder"}), width=width)
 

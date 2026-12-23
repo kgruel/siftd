@@ -37,6 +37,7 @@ from siftd.index._query_detail import (
     find_moments,
 )
 from siftd.index._query_stats import (
+    build_ledger,
     build_stats,
     build_stats_economy,
     build_tags_list,
@@ -44,21 +45,30 @@ from siftd.index._query_stats import (
     build_workspaces_list,
 )
 from siftd.index._rules import ASIDE_TAGS, parse_date_bound
-from siftd.index.changes import decode_source_entry, inc_state_key, parse_inc_state, split_source_key
-from siftd.index.fingerprints import scan_vault_fingerprints
+from siftd.index.changes import (
+    decode_source_entry,
+    inc_state_key,
+    parse_inc_state,
+    parse_inc_states,
+    split_source_key,
+)
+from siftd.index.fingerprints import harness_versions, scan_vault_fingerprints
 from siftd.index.schema import INDEX_SCHEMA_VERSION, read_schema_version
+from siftd.index.stamp import FOLD_VERSION
 from siftd.index.workspaces import project_names
 from siftd.paths import pricing_override_file
 
 __all__ = [
     "AmbiguousPrefixError",
     "IndexBusyError",
+    "IndexState",
     "IndexUnavailableError",
     "get_atlas",
     "get_conversation_detail",
     "get_conversation_files",
     "get_event_detail",
     "get_health",
+    "get_index_state",
     "get_related",
     "get_stats",
     "get_stats_economy",
@@ -94,6 +104,35 @@ def get_health(index_path: Path, *, include_counts: bool = True) -> dict[str, An
         "migration_pending": migration_pending,
         **({"db_size_bytes": size_bytes, "conversations": conversations} if include_counts else {}),
     }
+
+
+@dataclass(frozen=True)
+class IndexState:
+    """Whether this siftd can answer from the index, whose files are in it, and what harnesslog left out of them."""
+
+    standing: Literal["current", "missing", "unreadable", "other-siftd", "other-harnesslog"]
+    accounts: frozenset[str | None] | None = None  # None where it does not say
+    ledger: tuple[dict[str, Any], ...] = ()
+
+
+def get_index_state(index_path: Path) -> IndexState:
+    """Look at the index, whatever stands there. IndexBusyError alone is raised: then nobody can say."""
+    if not index_path.is_file():
+        return IndexState("missing")
+    try:
+        with ro_connection(index_path, any_version=True) as conn:
+            meta = {str(r["key"]): str(r["value"]) for r in conn.execute("SELECT key, value FROM index_meta")}
+            if read_schema_version(conn) != INDEX_SCHEMA_VERSION or meta.get("fold_version") != str(FOLD_VERSION):
+                return IndexState("other-siftd")
+            states = parse_inc_states(meta)
+            read_alike = json.loads(meta["build_stamp"])["harness_versions"] == harness_versions()
+            return IndexState(
+                "current" if read_alike else "other-harnesslog",
+                frozenset(states) if states is not None else None,
+                tuple(build_ledger(conn)),
+            )
+    except (IndexUnavailableError, sqlite3.DatabaseError, LookupError, ValueError):
+        return IndexState("unreadable")
 
 
 def _build_session_filters(

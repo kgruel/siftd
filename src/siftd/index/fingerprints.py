@@ -6,8 +6,8 @@ import contextlib
 import errno
 import os
 import re
-from collections.abc import Iterator, Sequence
-from dataclasses import dataclass
+from collections.abc import Iterator, Mapping, Sequence
+from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -23,6 +23,7 @@ from siftd.config import device_name as default_device_name
 from siftd.index import schema as idx_schema
 from siftd.index.changes import erased_refs_for, is_byte_whole_erased, is_whole_erased, source_key
 from siftd.index.folds import FoldedSession, fold_conversation
+from siftd.index.ledger import ledger_entries
 from siftd.index.stamp import (
     FOLD_VERSION,
     build_stamp,
@@ -99,11 +100,18 @@ class DecodedVaultSource:
     erased_refs: tuple[str, ...]
     generation: Generation | None
     sessions: Iterator[FoldedSession]
+    ledger: tuple[Mapping[str, Any], ...] = ()  # its rows of source_ledger
 
 
 def vault_device_name() -> str:
     """Normalize the local device name for rawcask vault reads."""
     return re.sub(r"[^a-z0-9-]+", "-", default_device_name().lower()).strip("-") or "local"
+
+
+def harness_versions() -> dict[str, Any]:
+    """What decides how the installed harnesslog reads a log, as a build stamp has it: two releases that agree in it
+    read every log alike, and leave the same out."""
+    return {"ir": harnesslog.IR_VERSION, "harnesses": {h.name: h.version for h in HARNESSES}}
 
 
 def compute_build_stamp(
@@ -139,7 +147,7 @@ def compute_build_stamp(
         fold_version=FOLD_VERSION,
         pricing_sha=pricing_digest(pricing_entries),
         ir_version=harnesslog.IR_VERSION,
-        harness_versions={h.name: h.version for h in HARNESSES},
+        harness_versions=harness_versions()["harnesses"],
         legacy_digest=legacy_digest,
         vault_key=str(vault_dir.resolve()) if vault_dir is not None else None,
         accounts_key=str(accounts_dir.resolve()) if accounts_dir is not None else None,
@@ -265,6 +273,20 @@ def fold_conversations(
         del folded  # before the next is folded, as the caller does
 
 
+def _ledger_rows(
+    env: DecodedEnvelope, harness: Harness, addr: Address, asm: harnesslog.Assembly, *, account: str | None
+) -> tuple[Mapping[str, Any], ...]:
+    entries = ledger_entries(asm.ledger, lambda: harnesslog.records(env.bundle), whole=not env.erased_lines)
+    log = {
+        "owner": account,
+        "device": addr.device,
+        "source": addr.source,
+        "generation": env.generation.address.generation,
+        "harness": harness.name,
+    }
+    return tuple({**log, **asdict(entry)} for entry in entries)
+
+
 def decode_vault_source(
     vault: Vault,
     harness: Harness,
@@ -307,4 +329,5 @@ def decode_vault_source(
         (),
         env.generation,
         fold_conversations(env, harness, addr, pricing, asm, account=account),
+        _ledger_rows(env, harness, addr, asm, account=account),
     )

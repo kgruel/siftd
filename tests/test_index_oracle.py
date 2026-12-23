@@ -31,12 +31,13 @@ from harnesslog.tree import ContentBlock, Conversation, Prompt, Response, ToolCa
 from hypothesis import settings
 from hypothesis import strategies as st
 from hypothesis.stateful import RuleBasedStateMachine, initialize, invariant, precondition, rule
-from rawcask import Address, Vault
+from rawcask import Address, Reader, Vault
 from verify.helpers import DAMAGES, damage_account
 
 from siftd.annotations import append_annotation
 from siftd.capture import HostFacts, capture_source, erase_source
 from siftd.ids import canonical_sid, session_id, session_ref
+from siftd.index.ledger import UNNAMED
 from siftd.index.query import (
     get_atlas,
     get_conversation_detail,
@@ -91,6 +92,8 @@ OPENS = (
     "Which lock does the ingest hold",
     "[SUGGESTION MODE: Suggest what the user might type.] Reply with ONLY the suggestion, no quotes or explanation.",
 )
+# Types no release of harnesslog knows. The last is not formed as a name is, and might be something somebody said.
+ODD = ("odd-state", "odd-turn", "an odd thing to say")
 LIST_VISIBLE = frozenset({"opening", "harness", "remote", "lineage", "timing", "economy"})
 
 _SIFTD_DATA_TABLES = (
@@ -108,6 +111,7 @@ _SIFTD_DATA_TABLES = (
     "events",
     "event_content",
     "session_tags",
+    "source_ledger",
 )
 _SIFTD_TABLES = (*_SIFTD_DATA_TABLES, "index_meta")
 
@@ -148,7 +152,7 @@ def _dump_tables(index_path: Path, tables: tuple[str, ...]) -> dict[str, list[tu
 
 
 def dump_normalized_index(index_path: Path, *, ignore_inc_state: bool = False) -> dict[str, list[tuple[Any, ...]]]:
-    """Dump all 16 siftd tables, ``searchidx_*`` (incl. vrows/FTS), and ``atlas_cache`` normalized."""
+    """Dump all siftd tables, ``searchidx_*`` (incl. vrows/FTS), and ``atlas_cache`` normalized."""
     conn = open_index_ro(index_path)
     try:
         out: dict[str, list[tuple[Any, ...]]] = {}
@@ -279,6 +283,7 @@ def _claude_log_bytes(
     turn0_end_sec: int = 30,
     branch: str | None = None,
     opens: str | None = None,
+    odd: tuple[str, ...] = (),
 ) -> bytes:
     who: dict[str, str] = (
         {"sessionId": content_sid or parent_sid, "agentId": agent_id}
@@ -350,6 +355,7 @@ def _claude_log_bytes(
                 },
             }
         )
+    records.extend({"type": kind, **who} for kind in odd)
     return _jsonl(records)
 
 
@@ -461,6 +467,7 @@ class _VaultSession:
     agent_id: str | None = None
     content_sid: str | None = None
     opens: str | None = None
+    odd: tuple[str, ...] = ()  # the types of records at its end that harnesslog does not know
     copies: dict[tuple[str, str], _VaultCopy] = field(default_factory=dict)
 
     @property
@@ -721,6 +728,7 @@ class NukeIndexMachine(RuleBasedStateMachine):
                 turn0_end_sec=turn0_end_sec,
                 branch=branch,
                 opens=sess.opens,
+                odd=sess.odd,
             )
             harness_obj = claude_code.HARNESS
         path.write_bytes(raw)
@@ -828,6 +836,7 @@ class NukeIndexMachine(RuleBasedStateMachine):
                 parent_sid=parent if agent else None,
                 agent_id=agent or None,
                 opens=None if turns else OPENS[0],
+                odd=ODD[:2] if sid == "v_shadow" else (),
             )
             self.here.vault_sessions[sid] = sess
             self._write_and_capture_copy(
@@ -884,7 +893,9 @@ class NukeIndexMachine(RuleBasedStateMachine):
 
         # 2. Mirrored claude_code session: laptop (2 turns, 4 events) wins over bench (1 turn + Read, 3 events).
         #    Shrinking laptop to 1 turn (2 events) makes unchanged bench strictly win (primes M3).
-        v_mirror = _VaultSession(sid="v_mirror", harness="claude_code", workspace="/work/beta", day=2, hour=11)
+        v_mirror = _VaultSession(
+            sid="v_mirror", harness="claude_code", workspace="/work/beta", day=2, hour=11, odd=ODD[:1]
+        )
         self.here.vault_sessions[v_mirror.sid] = v_mirror
         self._write_and_capture_copy(
             v_mirror,
@@ -1380,6 +1391,46 @@ class NukeIndexMachine(RuleBasedStateMachine):
             device=copy.device,
             origin=copy.origin,
             turns=min(copy.turns + 1, 5),
+            git_remote=copy.git_remote,
+            branch=copy.branch,
+            extra_read_turn0=copy.extra_read_turn0,
+            turn0_end_sec=copy.turn0_end_sec,
+        )
+        self._finish_durable_change(sync_now)
+
+    @in_a_store(pick=st.integers(0, 30), sync_now=st.sampled_from([True, True, False]))
+    def log_goes_from_the_vault(self, pick: int, sync_now: bool) -> None:
+        """One capture of a session is not there any more, as after an older backup was put back."""
+        there = [(s, key) for s in self.here.vault_sessions.values() for key in s.copies if s.odd]
+        if not there:
+            return
+        sess, key = there[pick % len(there)]
+        copy = sess.copies.pop(key)
+        manifest = self.here.vault_dir / "devices" / copy.device / "sources" / f"{copy.source}.jsonl"
+        manifest.unlink()
+        shutil.rmtree(manifest.with_suffix(""))
+        if not sess.copies:
+            del self.here.vault_sessions[sess.sid]
+        self._finish_durable_change(sync_now)
+
+    @in_a_store(
+        pick=st.integers(0, 30),
+        odd=st.lists(st.sampled_from(ODD), max_size=4),
+        sync_now=st.sampled_from([True, True, False]),
+    )
+    def harness_changes_its_format(self, pick: int, odd: list[str], sync_now: bool) -> None:
+        """A copy is captured again with records of types nobody has heard of at its end, others than before or none."""
+        live = [(s, c) for s in self.here.vault_sessions.values() for c in s.copies.values() if not c.erased_whole]
+        live = [(s, c) for s, c in live if s.harness == "claude_code" and not s.sid.startswith("v_quiet")]
+        if not live:
+            return
+        sess, copy = live[pick % len(live)]
+        sess.odd = tuple(odd)
+        self._write_and_capture_copy(
+            sess,
+            device=copy.device,
+            origin=copy.origin,
+            turns=copy.turns,
             git_remote=copy.git_remote,
             branch=copy.branch,
             extra_read_turn0=copy.extra_read_turn0,
@@ -1908,6 +1959,34 @@ class NukeIndexMachine(RuleBasedStateMachine):
         self._inc_state_dropped = False
         self._oracle_checked = True
 
+    def _odd_in_the_vaults(self) -> set[tuple[str | None, str, str, str, int, int]]:
+        """What there is to say of the logs as they stand, counted by their lines and without harnesslog."""
+        there = set()
+        for store in self.stores.values():
+            vault = Reader(store.vault_dir)
+            for at in vault.sources(prefix="claude_code/"):
+                if at.source.count("/") > 1 or vault.generation(at).shape != "lines":
+                    continue
+                lines = list(vault.lines(at))
+                kinds = {n: json.loads(line.data)["type"] for n, line in enumerate(lines, 1) if line.data is not None}
+                if len(kinds) < len(lines) and not {"user", "assistant"} & set(kinds.values()):
+                    continue  # Erased but for what nobody can read: the index takes it for erased.
+                for odd in set(kinds.values()) - {"user", "assistant"}:
+                    here = [n for n, kind in kinds.items() if kind == odd]
+                    name = UNNAMED if " " in odd else f"type:{odd}"
+                    there.add((store.name, at.device, at.source, name, len(here), here[0]))
+        return there
+
+    def _odd_in_the_index(self) -> set[tuple[Any, ...]]:
+        conn = open_index_ro(self.index_path)
+        try:
+            told = conn.execute(
+                "SELECT owner, device, source, reason, records, line FROM source_ledger WHERE disposition = 'unknown'"
+            )
+            return {tuple(row) for row in told}
+        finally:
+            conn.close()
+
     @invariant()
     def incremental_index_equals_full_rebuild(self) -> None:
         if self.index_path.is_file():
@@ -1934,6 +2013,7 @@ class NukeIndexMachine(RuleBasedStateMachine):
                 self.oracle_path.unlink()
             self._rebuild_into(self.oracle_path)
             assert_indexes_equal(self.index_path, self.oracle_path, ignore_inc_state=self._inc_state_dropped)
+            assert self._odd_in_the_index() == self._odd_in_the_vaults()
             self._oracle_checked = True
 
 

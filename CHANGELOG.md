@@ -23,6 +23,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `siftd doctor` is a small command now. Harnesses change their log format without telling anyone, so it says first which records in your logs harnesslog did not recognize: of each harness which kind, how many, in how many logs, since when, and the address of the first; and how to get a newer harnesslog. Then whether the index is missing or another version's, and what an ingest says once and is gone with its output: an account that is left out, a copy that may still hold erased text, a folder that is no account's. It gives the name of a kind of record and never what a record says. It writes nothing, opens no connection and exits with 0 whatever it finds; `--json` has it all, with `ok`. `siftd ingest` and `siftd rebuild` add a line when there are such records (`not-recognized`) and count them (`not_recognized`).
 - `siftd db push NAME` sends a siftd server what this machine captured, tagged and erased and the server does not have, and `siftd db pull NAME` brings back what the server holds of yours, from all your machines. What goes over is the end of each log and the pieces of text it names, so a push with nothing new takes a second and one that was cut off goes on where it stopped. An erasure goes everywhere: what you erase on one machine is erased on every server you push to and, at their next pull, on your other machines.
 - A server can be meant to hold some projects only. It gets their sessions with their tags and erasures, and hears nothing of any other: not a name, a tag or an erasure. A session whose project siftd does not know is held back and counted. `siftd db push NAME --dry-run` says what would go, with the folders and git remotes that each project name stands for.
 - Each server can have a sign-in of its own, `[sync.remotes.NAME.auth]` with `token`, `token_command`, or `issuer` and `client_id`; `siftd auth login NAME` signs in to it. A token goes only to the server it is for: `[auth]` serves one server that has none of its own, and with a second one siftd asks for a table.
@@ -121,6 +122,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Removed
 
+- The checks and fixes of `siftd doctor`: `doctor run`, `doctor list`, `doctor fix`, `--strict` and the rest. What they repaired is made anew by an ingest. A script that went by the exit code of `--strict` reads `ok` in `siftd doctor --json`.
 - The mode of `siftd serve` in which a caller sees only their own conversations, and all that was kept for it: `[serve.auth] read_all_scopes`, a map and neighbours for each owner, and an owner on every other question the index answers. The global `--owner` and the MCP server's owner went with it.
 
 ### Deprecated

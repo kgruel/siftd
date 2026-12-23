@@ -377,7 +377,7 @@ def _run_mcp(ns: argparse.Namespace, ctx: CallContext, *, stderr: TextIO) -> int
 
 
 def main(argv: list[str] | None = None, *, stdout: TextIO | None = None, stderr: TextIO | None = None) -> int:
-    """Dispatch CLI commands (``capture``, ``erase``, ``ingest``/``rebuild``, ``search``,
+    """Dispatch CLI commands (``capture``, ``erase``, ``ingest``/``rebuild``, ``doctor``, ``search``,
     ``query``, ``show``, ``tag``/``annotate``, ``export``, ``stats``, ``peek``, ``serve``, ``auth``,
     ``db``, ``mcp``, ``config``).
     """

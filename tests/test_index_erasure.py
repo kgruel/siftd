@@ -26,7 +26,7 @@ from siftd.annotations import append_annotation
 from siftd.capture import capture_source, erase_source
 from siftd.capture.vault import DecodedEnvelope, HostFacts
 from siftd.ids import canonical_sid, session_id, session_ref
-from siftd.index.query import get_conversation_detail, list_conversations
+from siftd.index.query import get_conversation_detail, get_index_state, list_conversations
 from siftd.index.rebuild import rebuild_index
 from siftd.index.schema import open_index_ro
 from siftd.index.tagmut import apply_tag_mutation
@@ -515,3 +515,36 @@ def test_an_automatic_tag_taken_off_by_hand_stays_off(tmp_path: Path, opens: str
     assert ingest("a", asked, more, how=rebuild_index) == {"a": [], "b": [tag]}
     answered = ingest("b", asked, _record("assistant", "Yes"))
     assert answered == {"a": [], "b": [] if tag == "siftd:unanswered" else [tag]}
+
+
+def test_what_was_left_out_of_a_log_goes_with_it(tmp_path: Path) -> None:
+    """A record of an unknown kind is told until it is erased, and a result without its call until its log is not in
+    the vault any more. That a result lost its call to an erasure is not told: whoever erased it knows."""
+    claude = next(h for h in HARNESSES if h.name == "claude_code")
+    vault = Vault(tmp_path / "vault", "laptop")
+    index = tmp_path / "index.db"
+
+    def told() -> dict[str, int]:
+        update_index(index_path=index, vault_dir=vault.root, build_atlas=False)
+        return {entry["reason"]: entry["records"] for entry in get_index_state(index).ledger}
+
+    call = _record("assistant", "")
+    call["message"]["content"] = [{"type": "tool_use", "id": "t1", "name": "Bash", "input": {"command": "ls"}}]
+    result = _record("user", "")
+    result["message"]["content"] = [{"type": "tool_result", "tool_use_id": "t1", "content": "a file"}]
+    log = tmp_path / "s-torn.jsonl"
+    log.write_text("".join(json.dumps(r) + "\n" for r in (_record("user", "hello"), call, result, {"type": "odd"})))
+    source = capture_source(vault, claude, log, force=True).source
+    assert told() == {"type:odd": 1}
+    erase_source(vault, Address("laptop", source, 1, 2), reason="the call")
+    assert told() == {"type:odd": 1}
+
+    lone = tmp_path / "s-lone.jsonl"
+    lone.write_text("".join(json.dumps(r) + "\n" for r in (_record("user", "hello"), result)))
+    there = capture_source(vault, claude, lone, force=True).source
+    assert told() == {"type:odd": 1, "tool result with no call": 1}
+    erase_source(vault, Address("laptop", source, 1, 4), reason="the odd one")
+    assert told() == {"tool result with no call": 1}
+    made = index.stat().st_ino
+    (vault.root / "devices" / "laptop" / "sources" / f"{there}.jsonl").unlink()
+    assert told() == {} and index.stat().st_ino == made

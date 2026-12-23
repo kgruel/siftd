@@ -1,4 +1,4 @@
-"""Aggregate read queries: stats, economy, tags, workspaces, and workspace detail."""
+"""Aggregate read queries: stats, economy, tags, workspaces, workspace detail, and what was left out of the logs."""
 
 from __future__ import annotations
 
@@ -10,8 +10,10 @@ from pathlib import Path
 from typing import Any
 
 from harnesslog.decoders import HARNESSES
+from rawcask import Address
 
 from siftd.index._rules import AUTO_TAG_VOCABULARY, parse_date_bound, parse_model_name
+from siftd.index.ledger import is_news
 from siftd.pricing import PricingTable, compute_cost, load_pricing_reference
 
 _DOW_LABELS = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
@@ -565,3 +567,28 @@ def build_workspace_detail(
             )
         ],
     }
+
+
+def build_ledger(conn: sqlite3.Connection) -> list[dict[str, Any]]:
+    """What harnesslog could not take in, over every log: for each harness and reason how many records in how many
+    logs, since when, and the first of them to look at. The most first."""
+    rows = conn.execute(
+        "SELECT *, SUM(records) OVER kind AS in_all, COUNT(*) OVER kind AS logs, "
+        "ROW_NUMBER() OVER (kind ORDER BY first_at IS NULL, first_at, owner, device, source) AS place "
+        "FROM source_ledger WINDOW kind AS (PARTITION BY harness, disposition, reason) "
+        "ORDER BY in_all DESC, harness, disposition, reason"
+    )
+    return [
+        {
+            "harness": r["harness"],
+            "reason": r["reason"],
+            "records": int(r["in_all"]),
+            "logs": int(r["logs"]),
+            "since": r["first_at"],
+            "example": str(Address(r["device"], r["source"], int(r["generation"]), r["line"])),
+            **_owned(r["owner"]),
+            "news": is_news(r["disposition"], r["reason"]),
+        }
+        for r in rows
+        if r["place"] == 1
+    ]

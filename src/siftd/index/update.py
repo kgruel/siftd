@@ -77,9 +77,11 @@ from siftd.index.lineage import (
 from siftd.index.rebuild import (
     RebuildResult,
     StoreDirs,
+    count_not_recognized,
     desired_tags,
     finalize_meta_and_vectors,
     insert_folded_session,
+    insert_many,
     insert_workspace,
     name_projects,
     store_dirs,
@@ -115,6 +117,7 @@ class _IncPlan:
     #: Conversations with nothing in them and no person's tag on them, each with why: not in the index, or no longer.
     to_leave_out: tuple[tuple[str, str], ...]
     to_upsert: tuple[tuple[SessionRank, FoldedSession], ...]
+    ledger: tuple[Mapping[str, Any], ...]  # the rows of source_ledger of the changed sources
 
 
 @dataclass
@@ -257,6 +260,7 @@ def _fast_noop_result(
             from_vault = int(meta.get("from_vault", "0"))
             from_legacy = int(meta.get("from_legacy", "0"))
             annotations_applied = count_user_tags(existing_tags)
+            not_recognized = count_not_recognized(ro)
             chunks_with_vectors, atlas_status = 0, "no_index"
             if vectors_dir is not None and embedder is not None:
                 store = VectorStore(vectors_dir, embedder)
@@ -281,6 +285,7 @@ def _fast_noop_result(
         atlas_status,
         not_indexed=_not_indexed(accounts),
         accounts_left_out=left_out,
+        not_recognized=not_recognized,
     )
 
 
@@ -292,15 +297,15 @@ def _decode_one_source(
     *,
     generation: Generation | None = None,
     account: str | None = None,
-) -> tuple[Literal["live", "erased", "skip"], tuple[str, ...], list[FoldedSession]]:
+) -> tuple[Literal["live", "erased", "skip"], tuple[str, ...], list[FoldedSession], tuple[Mapping[str, Any], ...]]:
     with reading(account, addr):
         dec = decode_vault_source(vault, harness, addr, pricing, generation=generation, account=account)
         if dec.status == "skip":
-            return "skip", (), []
+            return "skip", (), [], ()
         if dec.status == "erased":
-            return "erased", dec.erased_refs, []
+            return "erased", dec.erased_refs, [], ()
         folded_list = list(dec.sessions)
-    return "live", tuple(f.canonical_ref for f in folded_list), folded_list
+    return "live", tuple(f.canonical_ref for f in folded_list), folded_list, dec.ledger
 
 
 def _plan_incremental_vault(account: _AccountUpdate, pricing: PricingTable) -> _IncPlan | None:
@@ -320,6 +325,7 @@ def _plan_incremental_vault(account: _AccountUpdate, pricing: PricingTable) -> _
     newly_erased_src_names: set[str] = set()
     prev_erased_cleared = False
     live_by_key: dict[str, list[FoldedSession]] = {}
+    ledger: list[Mapping[str, Any]] = []
 
     for key in removed_keys:
         prev_entry = prev_info[key]
@@ -336,9 +342,10 @@ def _plan_incremental_vault(account: _AccountUpdate, pricing: PricingTable) -> _
         prev_erased = prev_entry.erased if prev_entry is not None else False
         if prev_entry is not None:
             affected_refs.update(prev_entry.refs)
-        status, refs, folded_list = _decode_one_source(
+        status, refs, folded_list, not_taken_in = _decode_one_source(
             vault, harness, addr, pricing, generation=gen, account=account.name
         )
+        ledger.extend(not_taken_in)
         if status == "skip":
             if prev_erased:
                 prev_erased_cleared = True
@@ -379,7 +386,7 @@ def _plan_incremental_vault(account: _AccountUpdate, pricing: PricingTable) -> _
             live_affected_refs=live_affected,
         ):
             harness, addr, gen = current_addrs[key]
-            status, _p_refs, folded_list = _decode_one_source(
+            status, _p_refs, folded_list, _as_it_was = _decode_one_source(
                 vault, harness, addr, pricing, generation=gen, account=account.name
             )
             if status == "live":
@@ -411,7 +418,13 @@ def _plan_incremental_vault(account: _AccountUpdate, pricing: PricingTable) -> _
         return None  # It comes back with the aliases siftd.db has for it.
     to_upsert.sort(key=lambda item: item[1].session_id)
     return _IncPlan(
-        changed_keys, removed_keys, new_sources, tuple(to_delete), tuple(sorted(to_leave_out)), tuple(to_upsert)
+        changed_keys,
+        removed_keys,
+        new_sources,
+        tuple(to_delete),
+        tuple(sorted(to_leave_out)),
+        tuple(to_upsert),
+        tuple(ledger),
     )
 
 
@@ -807,6 +820,12 @@ def _apply_account(conn: sqlite3.Connection, search_idx: SearchIndex, account: _
     ):
         return None
 
+    conn.executemany(
+        "DELETE FROM source_ledger WHERE owner IS ? AND device = ? AND source = ?",
+        [(account.name, *split_source_key(key)) for key in sorted(plan.changed_keys | plan.removed_keys)],
+    )
+    insert_many(conn, "source_ledger", plan.ledger)
+
     unsaid = _unsaid_after(conn, account, plan, upserts)
     derived: dict[str, list[str]] = {str(k): [str(t) for t in v] for k, v in account.state["derived"].items()}
     for d in deletes:
@@ -853,6 +872,7 @@ def _take_out(conn: sqlite3.Connection, search_idx: SearchIndex, account: str) -
         search_idx.delete(sid)
     conn.execute("DELETE FROM sessions WHERE owner = ?", (account,))
     conn.execute("DELETE FROM workspaces WHERE owner = ?", (account,))
+    conn.execute("DELETE FROM source_ledger WHERE owner = ?", (account,))
     return bool(sids)
 
 
@@ -915,6 +935,7 @@ def _apply_phase2_incremental(
         not_indexed=_not_indexed(accounts),
         vectors_embedded=embedded_now,
         accounts_left_out=left_out,
+        not_recognized=count_not_recognized(conn),
     )
 
 
