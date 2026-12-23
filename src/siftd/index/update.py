@@ -33,7 +33,13 @@ from siftd.ids import session_id, session_ref
 from siftd.index import rebuild as idx_rebuild
 from siftd.index import schema as idx_schema
 from siftd.index._atlas import load_prior_atlas
-from siftd.index._db import IndexBusyError, is_sqlite_busy
+from siftd.index._db import (
+    IndexBusyError,
+    IndexUnavailableError,
+    StoresGoneError,
+    is_sqlite_busy,
+    ro_connection,
+)
 from siftd.index.changes import (
     SessionRank,
     Unsaid,
@@ -47,6 +53,7 @@ from siftd.index.changes import (
     filter_aliases,
     inc_state_key,
     no_inc_state,
+    parse_inc_state,
     parse_inc_states,
     plan_peer_keys,
     rank_from_catalog,
@@ -208,6 +215,65 @@ def _read_index_meta_ro(
         return "unavailable", None
     except (sqlite3.DatabaseError, OSError):
         return "unavailable", None
+
+
+def require_stores(
+    index_path: Path,
+    *,
+    vault_dir: Path | None = None,
+    annotations_dir: Path | None = None,
+    accounts_dir: Path | None = None,
+    legacy_db: Path | None = None,
+    same_place: bool = False,
+) -> None:
+    """Raise :class:`StoresGoneError` when what the index was made from is not where it is to be now, or that place is
+    empty.
+
+    That is a disk that is not mounted yet, or a wrong path, and nobody's wish: what is erased leaves its record in
+    the store, and a person who leaves a server does not take the others along. To take it for an empty store would
+    empty the index, and to write there would begin another store under the disk that is to be mounted. ``siftd
+    rebuild``, which a person types, goes by what it finds. Of a store that is not given nothing is asked, and with
+    ``same_place`` neither of one that the index was made from elsewhere: whoever only captures may begin another.
+    """
+    if not index_path.is_file():
+        return
+    try:
+        with ro_connection(index_path, any_version=True) as conn:
+            meta = {str(r["key"]): str(r["value"]) for r in conn.execute("SELECT key, value FROM index_meta")}
+            tags = conn.execute(
+                "SELECT COUNT(*) FROM session_tags t JOIN sessions s ON s.id = t.session_id "
+                "WHERE t.source = 'user' AND t.applied_by <> 'legacy' AND s.owner IS NULL"
+            ).fetchone()[0]
+        made_from = json.loads(meta["build_stamp"])
+        states = {key.partition(":")[2]: parse_inc_state(raw) for key, raw in raw_inc_states(meta).items()}
+        old = int(meta["from_legacy"])
+    except (IndexUnavailableError, sqlite3.DatabaseError, LookupError, ValueError):
+        return  # It does not say where it is from. The update makes such an index anew.
+    logs = len(own["sources"]) if (own := states.pop("", None)) else 0
+    gone = [
+        f"{count:,} {what}{'' if count == 1 else 's'} from {was or place}, and there is nothing at {place}"
+        for count, what, was, place, is_there in (
+            (logs, "log", made_from.get("vault_key"), vault_dir, _has_logs),
+            (tags, "tag", None, annotations_dir, _has_anything),
+            (len(states), "account", made_from.get("accounts_key"), accounts_dir, _has_anything),
+            (old, "conversation", None, legacy_db, Path.is_file),
+        )
+        if count and place is not None and not is_there(place)
+        if not (same_place and was and was != str(place.resolve()))
+    ]
+    if gone:
+        raise StoresGoneError(
+            f"the index has {'; '.join(gone)}. Is a disk not mounted, or a path wrong? The index was left as it is. If "
+            "that is gone for good, `siftd rebuild` makes the index of what is left"
+        )
+
+
+def _has_logs(vault_dir: Path) -> bool:
+    return (vault_dir / "vault.json").is_file() and any(vault_dir.glob("devices/*/sources/*"))
+
+
+def _has_anything(folder: Path) -> bool:
+    return folder.is_dir() and any(folder.iterdir())
 
 
 def _read_existing_session_tags(conn: sqlite3.Connection) -> dict[tuple[str, str], TagRow]:
@@ -1068,6 +1134,7 @@ def update_index(
     """Incrementally update ``index_path`` in place, falling back to full rebuild on global invalidation.
 
     It takes what :func:`siftd.index.rebuild.rebuild_index` takes, and what it leaves equals what that would make.
+    Where a store is gone that the index was made from, it changes nothing: see :func:`require_stores`.
     """
 
     def _fallback() -> RebuildResult:
@@ -1086,6 +1153,7 @@ def update_index(
         )
 
     left_out = dict(leave_out or {})
+    accounts_as_named = accounts_dir
     if accounts_dir is not None and not accounts_dir.is_dir():
         accounts_dir = None
     pricing_entries = load_pricing_reference()
@@ -1115,6 +1183,13 @@ def update_index(
                 status0, loaded = "unavailable", None
             else:
                 status0, loaded = _read_index_meta_ro(index_path)
+    require_stores(
+        index_path,
+        vault_dir=vault_dir,
+        annotations_dir=annotations_dir,
+        accounts_dir=accounts_as_named,
+        legacy_db=legacy_db,
+    )
     if status0 != "ok" or loaded is None:
         return _fallback()
     ver0, meta0 = loaded

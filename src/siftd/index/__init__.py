@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from siftd.index._db import StoresGoneError
 from siftd.index.embedder import (
     EMBEDDER_BACKENDS,
     EmbedderConfigError,
@@ -27,7 +28,7 @@ from siftd.index.schema import (
 )
 from siftd.index.stamp import FOLD_VERSION
 from siftd.index.tagmut import apply_tag_mutation
-from siftd.index.update import update_index
+from siftd.index.update import require_stores, update_index
 
 __all__ = [
     "EMBEDDER_BACKENDS",
@@ -40,6 +41,7 @@ __all__ = [
     "IndexUnavailableError",
     "RebuildResult",
     "SearchEmbedder",
+    "StoresGoneError",
     "apply_tag_mutation",
     "ensure_index_schema",
     "finalize_and_swap_index",
@@ -52,6 +54,7 @@ __all__ = [
     "read_schema_version",
     "rebuild_index",
     "recover_hot_journal",
+    "require_stores",
     "resolve_embedder",
     "resolve_search_embedder",
     "resolve_session_id",

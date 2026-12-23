@@ -119,6 +119,16 @@ def _vault_to_capture_into(ctx: CallContext) -> Vault:
     return Vault(ctx.vault_dir, _vault_device(ctx.device))
 
 
+def _require_stores(ctx: CallContext, *, include_legacy: bool = True) -> None:
+    idx_update.require_stores(
+        ctx.index_path,
+        vault_dir=ctx.vault_dir,
+        annotations_dir=ctx.annotations_dir,
+        accounts_dir=ctx.accounts_dir,
+        legacy_db=ctx.legacy_db if include_legacy else None,
+    )
+
+
 def _resolve_harnesses(name: str | None) -> tuple[Harness, ...]:
     if not name:
         return HARNESSES
@@ -347,6 +357,7 @@ def build_faces(default_context: CallContext | None = None) -> Faces:
     ) -> Answer[dict[str, Any]]:
         """Capture raw harness session logs into the durable vault."""
         ctx = _ctx(caller)
+        idx_update.require_stores(ctx.index_path, vault_dir=ctx.vault_dir, same_place=True)
         vault = _vault_to_capture_into(ctx)
         if path is not None:
             target = Path(path).expanduser()
@@ -439,7 +450,8 @@ def build_faces(default_context: CallContext | None = None) -> Faces:
     ) -> Answer[dict[str, Any]]:
         """Capture new harness logs into the vault and rebuild the disposable index."""
         ctx, cap_summary = _ctx(caller), None
-        if not skip_capture:
+        if not skip_capture:  # and begin no other vault where the disk with this one is not mounted
+            _require_stores(ctx, include_legacy=include_legacy)
             vault = _vault_to_capture_into(ctx)
             cap_summary = _cap_summary(
                 vault, capture_vault.capture_all(vault, harnesses=_resolve_harnesses(harness), force=force)
@@ -458,6 +470,7 @@ def build_faces(default_context: CallContext | None = None) -> Faces:
                 vault_dir=ctx.vault_dir,
                 annotations_dir=ctx.annotations_dir,
                 accounts_dir=ctx.accounts_dir,
+                legacy_db=ctx.legacy_db,
                 device=ctx.device,
             )
         )

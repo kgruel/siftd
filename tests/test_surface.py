@@ -34,7 +34,7 @@ from harnesslog.decoders import HARNESSES, claude_code
 from hypothesis import assume, given
 from hypothesis import strategies as st
 from rawcask import Address, Erased, Pass, Reader, Vault, VaultError
-from verify.helpers import SAID, ConceptStubEmbedder, damage_account, seed_topic_vault
+from verify.helpers import SAID, ConceptStubEmbedder, build_rich_v16_db, damage_account, seed_topic_vault
 
 from siftd.capture import vault as capture_vault
 from siftd.cli import main as cli_main
@@ -1590,6 +1590,64 @@ def test_db_backup_is_read_in_place_and_refuses_folders_that_are_not_its_own(
     assert [p.name for p in (tmp_path / "mine").iterdir()] == ["notes.txt"]
     assert _siftd("db", "backup", str(tmp_path / "new"), *store(tmp_path / "nowhere"))[0] == 1
     assert not (tmp_path / "new").exists()
+
+
+def test_a_store_that_is_not_there_empties_no_index(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A disk that is not mounted yet, or a path that is wrong: every command that would take it for an empty store
+    fails, names it, and leaves the index as it is and nothing in its place. A rebuild goes by what it finds."""
+    for home in ("HOME", "XDG_CONFIG_HOME"):
+        monkeypatch.setenv(home, str(tmp_path / "home"))
+    launched: list[Any] = []
+    monkeypatch.setitem(sys.modules, "uvicorn", types.SimpleNamespace(run=lambda app, **_: launched.append(app)))
+    stores = {name: tmp_path / name for name in ("vault", "annotations", "accounts", "legacy-db")}
+    index, log = tmp_path / "index.db", tmp_path / "s-own.jsonl"
+    said = {"type": "user", "sessionId": "s-own", "uuid": "u1", "timestamp": "2026-12-08T13:00:00Z"}
+    log.write_text(json.dumps({**said, "message": {"role": "user", "content": "hello"}}) + "\n")
+
+    def run(*argv: str, **elsewhere: Path) -> tuple[int, str, str]:
+        places = [f"--{name}={path}" for name, path in {**stores, **elsewhere}.items()]
+        return _siftd(*places, f"--index={index}", f"--vectors={tmp_path / 'v'}", *argv)
+
+    def rows() -> list[tuple[Any, ...]]:
+        listed = json.loads(run("query", "--set-aside", "--json")[1])["conversations"]
+        return sorted((row["id"], row.get("owner") or "", tuple(row["tags"])) for row in listed)
+
+    build_rich_v16_db(stores["legacy-db"])
+    assert run("capture", "--path", str(log), "--force", "--quiet")[0] == 0
+    hers = Vault(account_dirs(stores["accounts"], "ada")[0], "laptop")
+    capture_vault.capture_source(hers, claude_code.HARNESS, log, force=True)
+    ingest = ("ingest", "--skip-capture", "--no-atlas", "--quiet")
+    assert run(*ingest) == (0, "", "")
+    own = session_id(session_ref("claude_code", "s-own"))
+    assert run("tag", "-e", own, "-t", "keep", "--quiet") == (0, "", "")
+    before, mine = rows(), (own, "", ("keep", "siftd:unanswered"))
+    assert {owner for _, owner, _ in before} >= {"", "ada"} and mine in before
+
+    updates = [ingest, ("ingest", "--no-atlas"), ("serve", "--no-auth")]
+    for name, place in stores.items():
+        for how in ("away", "empty", "elsewhere"):
+            place.rename(away := tmp_path / "away")
+            there = {name: tmp_path / "wrong"} if how == "elsewhere" else {}
+            if how == "empty" and name != "legacy-db":
+                place.mkdir()
+            captures = [("capture", "--path", str(log))] if name == "vault" else []
+            for command in (*updates, *(captures if how != "elsewhere" else ())):
+                rc, out, err = run(*command, **there)
+                assert (rc, out) == (1, "") and str(there.get(name, place)) in err and "siftd rebuild" in err, command
+                assert rows() == before and not launched
+                assert not (tmp_path / "wrong").exists() and (not place.is_dir() or not any(place.iterdir()))
+            told = json.loads(run("doctor", "--json", **there)[1])["findings"]
+            assert "stores-gone" in {finding["kind"] for finding in told}
+            if place.is_dir():
+                place.rmdir()
+            away.rename(place)
+        assert run(*ingest) == (0, "", "") and rows() == before
+    assert run("serve", "--no-auth")[0] == 0 and len(launched) == 1
+
+    shutil.rmtree(stores["accounts"])
+    stores["legacy-db"].unlink()
+    assert run("rebuild", "--no-atlas", "--quiet") == (0, "", "") and rows() == [mine]
+    assert run(*ingest) == (0, "", "")
 
 
 def test_db_backup_of_a_server_says_whose_folder_it_could_not_read_and_fails(
