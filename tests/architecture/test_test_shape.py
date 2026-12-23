@@ -153,7 +153,7 @@ PROPERTY_FOR: dict[str, tuple[str, ...]] = {
     ),
     "siftd.index.changes": (
         "tests/test_index_folds.py::test_diff_source_fingerprints_partitions_keys",
-        "tests/test_index_folds.py::test_effective_owners_and_filter_aliases_laws",
+        "tests/test_index_folds.py::test_filter_aliases_laws",
         "tests/test_index_folds.py::test_erasure_predicates_match_byte_and_line_coverage",
         "tests/test_index_folds.py::test_session_rank_is_a_strict_preorder_where_vault_beats_legacy",
         "tests/test_index_folds.py::test_source_key_and_entry_codecs_round_trip",
@@ -360,7 +360,7 @@ RELATIONS = {
     "date_partition": f"{RELATIONS_FILE}::test_date_partition",
     "filter_partition": f"{RELATIONS_FILE}::test_filter_partition",
     "owner_scoping": f"{RELATIONS_FILE}::test_owner_scoping",
-    "owner_atlas_is_their_own_index": f"{RELATIONS_FILE}::test_owner_atlas_is_their_own_index",
+    "accounts_are_a_disjoint_union": f"{RELATIONS_FILE}::test_accounts_are_a_disjoint_union",
     "search_consistency": f"{RELATIONS_FILE}::test_search_consistency",
     "erasure": f"{RELATIONS_FILE}::test_erasure",
     "duplicate_idempotence": f"{RELATIONS_FILE}::test_duplicate_idempotence",
