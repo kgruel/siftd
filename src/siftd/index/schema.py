@@ -121,7 +121,7 @@ CREATE INDEX IF NOT EXISTS idx_sessions_harness ON sessions(harness);
 CREATE INDEX IF NOT EXISTS idx_sessions_workspace ON sessions(workspace_id);
 CREATE INDEX IF NOT EXISTS idx_sessions_ref ON sessions(canonical_ref, owner);
 CREATE INDEX IF NOT EXISTS idx_sessions_external ON sessions(external_id, harness);
-CREATE INDEX IF NOT EXISTS idx_sessions_owner ON sessions(owner);
+CREATE INDEX IF NOT EXISTS idx_sessions_owner ON sessions(owner, started_at DESC);
 CREATE INDEX IF NOT EXISTS idx_sessions_parent ON sessions(parent_id);
 
 -- The other ids a session is found by: a legacy ULID, and for an account's copy the id it has on that person's own

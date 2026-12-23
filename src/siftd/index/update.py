@@ -684,16 +684,23 @@ def _resolve_affected_lineage(
         (json.dumps(sorted(touched_sids)),),
     ):
         affected.add(str(row[0]))
-    for row in conn.execute(
-        "SELECT DISTINCT l.session_id FROM session_links l JOIN sessions s ON s.id = l.session_id "
+    # CROSS JOIN: from the account's own sessions to their links. By itself SQLite would begin at the links without a
+    # parent, which are everybody's.
+    unresolved: list[tuple[str, str, str]] = []
+    for sid, parent_external_id, harness, found in conn.execute(
+        "SELECT l.session_id, l.parent_external_id, s.harness, l.parent_session_id FROM sessions s "
+        "CROSS JOIN session_links l ON l.session_id = s.id "
         "WHERE s.owner IS ? AND s.harness IN (SELECT value FROM json_each(?)) "
-        "AND l.parent_external_id IN (SELECT value FROM json_each(?))",
+        "AND (l.parent_session_id IS NULL OR l.parent_external_id IN (SELECT value FROM json_each(?)))",
         (account, json.dumps(sorted(touched_harnesses)), json.dumps(sorted(touched_ext_and_sid))),
     ):
-        affected.add(str(row[0]))
-    if upserts:
-        up_h = sorted({str(u.folded.catalog["harness"]) for u in upserts})
-        up_idents = [
+        if parent_external_id in touched_ext_and_sid:
+            affected.add(str(sid))
+        elif found is None:
+            unresolved.append((str(sid), str(parent_external_id), str(harness)))
+    affected |= match_unresolved_children(
+        unresolved,
+        [
             SessionIdentity(
                 session_id=u.folded.session_id,
                 harness=str(u.folded.catalog["harness"]),
@@ -701,18 +708,8 @@ def _resolve_affected_lineage(
                 sid=str(u.folded.catalog["sid"]),
             )
             for u in upserts
-        ]
-        unresolved_rows = (
-            (str(r[0]), str(r[1]), str(r[2]))
-            for r in conn.execute(
-                "SELECT l.session_id, l.parent_external_id, s.harness FROM session_links l "
-                "JOIN sessions s ON s.id = l.session_id "
-                "WHERE l.parent_session_id IS NULL AND s.owner IS ? "
-                "AND s.harness IN (SELECT value FROM json_each(?))",
-                (account, json.dumps(up_h)),
-            )
-        )
-        affected.update(match_unresolved_children(unresolved_rows, up_idents))
+        ],
+    )
 
     affected -= deleted_sids
     if not affected:

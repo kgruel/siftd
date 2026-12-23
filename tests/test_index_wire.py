@@ -64,6 +64,7 @@ from siftd.index.query import (
     search_index,
 )
 from siftd.index.rebuild import rebuild_index
+from siftd.index.schema import open_index_rw
 from siftd.index.tagmut import apply_tag_mutation
 from siftd.index.update import update_index
 from siftd.legacy.reader import LegacySession, LegacyTag, read_legacy_db, read_legacy_watermark
@@ -1735,6 +1736,70 @@ def test_an_ask_costs_what_its_answer_depends_on(tmp_path: Path, monkeypatch: py
         assert b[0] <= 14 * a[0] + 5 and b[1] <= 14 * a[1] + 5, f"{name}: {a} grew to {b}"
     for name, (a, b) in _pairs(one(lesser), one(greater)):
         assert b[0] <= a[0] + 1 and b[1] <= a[1] + 5, f"one {name}: {a} grew to {b}"
+
+
+def test_an_account_costs_what_is_in_it(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """However much somebody has, their newest few cost the same, and so does one conversation that sent out an agent
+    and does not say which. An ingest that has something of each of four times the accounts costs four times as much,
+    though each has conversations whose parent never came, which are looked at when a new one comes."""
+    legacy_db = tmp_path / "legacy.db"
+    legacy_db.write_bytes(b"stub")
+
+    def reads(count: int) -> dict[str, tuple[int, int]]:
+        def session(i: int) -> LegacySession:
+            at = f"2026-05-{1 + i % 27:02d}T{i % 24:02d}:{i % 60:02d}:00Z"
+            conv = _make_conv(f"claude_code::o{i}", started_at=at, ended_at=at)
+            sent = ToolCall("task.spawn", {"description": "Look"}, {"error": "timed out"}, "error", f"spawn-{i}", at)
+            conv.prompts[0].responses[0].tool_calls.append(sent)
+            return LegacySession(f"01{i}", "claude_code", "anthropic", conv, owners=("ada",))
+
+        monkeypatch.setattr("siftd.legacy.reader.read_legacy_db", lambda _p: map(session, range(count)))
+        (accounts := tmp_path / f"reads-{count}").mkdir()
+        idx = tmp_path / f"reads-{count}.db"
+        rebuild_index(index_path=idx, accounts_dir=accounts, legacy_db=legacy_db, build_atlas=False)
+        one = session_id(session_ref("claude_code", "o7"), account="ada")
+        return {
+            "newest": _work(monkeypatch, lambda: list_conversations(idx, owner="ada", n=5)),
+            "sender": _work(monkeypatch, lambda: get_conversation_detail(idx, one, include_tool_content=True)),
+        }
+
+    for name, (a, b) in _pairs(reads(30), reads(300)):
+        assert b[0] <= a[0] + 1 and b[1] <= a[1] + 5, f"{name}: {a} grew to {b}"
+
+    def ingest(people: int) -> int:
+        accounts, idx = tmp_path / f"of-{people}", tmp_path / f"of-{people}.db"
+        names = [f"person{p}" for p in range(people)]
+
+        def capture(said: str) -> None:
+            path = tmp_path / f"{said}.jsonl"
+            log = _write_vault_cc_log(path, said, workspace="/w", topic=said, ts="2026-06-01T10:00:00Z")
+            for name in names:
+                capture_source(Vault(account_dirs(accounts, name)[0], "laptop"), claude_code.HARNESS, log, force=True)
+
+        capture("first")
+        rebuild_index(index_path=idx, accounts_dir=accounts, build_atlas=False)
+        orphans = [(f"s_{name}-{i}", name, f"claude_code::gone-{i}") for name in names for i in range(200)]
+        with contextlib.closing(open_index_rw(idx, ensure_schema=False)) as conn:
+            conn.executemany(
+                "INSERT INTO sessions (id, owner, canonical_ref, harness, sid, external_id, source_kind, started_at) "
+                "VALUES (?1, ?2, ?1, 'claude_code', ?1, ?1, 'vault', '2026-05-01T10:00:00Z')",
+                [(sid, name) for sid, name, _ in orphans],
+            )
+            conn.executemany(
+                "INSERT INTO session_links (session_id, kind, parent_external_id) VALUES (?, 'subagent', ?)",
+                [(sid, parent) for sid, _, parent in orphans],
+            )
+            conn.commit()
+        capture("second")
+        stood = idx.stat().st_ino
+        steps, _looks = _work(
+            monkeypatch, lambda: update_index(index_path=idx, accounts_dir=accounts, build_atlas=False)
+        )
+        assert idx.stat().st_ino == stood, "in place"
+        return steps
+
+    few, many = ingest(3), ingest(12)
+    assert many <= 5 * few, f"{few} grew to {many}"
 
 
 def test_two_people_s_copies_of_one_session_are_two_conversations(

@@ -116,12 +116,13 @@ def _spawn_call(event: sqlite3.Row) -> SpawnCall:
 
 def _agents_of(conn: sqlite3.Connection, sess_id: str, named: Collection[str]) -> list[SentAgent]:
     """The agents the archive links to a session, and those of ``named`` it has."""
-    marks = ",".join("?" * len(named))
+    # Not "IN ()" when none is named: with it in the OR, SQLite reads every session there is.
+    or_named = f" OR s.id IN ({','.join('?' * len(named))})" if named else ""
     return [
         SentAgent(str(r["id"]), r["anchor"], r["agent_description"] or "")
         for r in conn.execute(
             "SELECT s.id, s.agent_description, l.anchor FROM sessions s LEFT JOIN session_links l ON l.session_id = "
-            f"s.id AND l.kind = 'subagent' WHERE s.parent_id = ? AND s.parent_kind = 'subagent' OR s.id IN ({marks})",
+            f"s.id AND l.kind = 'subagent' WHERE s.parent_id = ? AND s.parent_kind = 'subagent'{or_named}",
             (sess_id, *named),
         )
     ]
