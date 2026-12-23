@@ -195,7 +195,7 @@ def read_annotations(
 
     On a server, ``annotations_dir`` may be an ``account``'s. Its own machines say ``by`` in their own words there (a
     user name, ``cli``), and whoever wrote on them is the account. Only the log of the ``server``, a device too, says
-    whom it was signed in as, and keeps what it says.
+    whom it was signed in as, and keeps what it says; without one named, no log is a server's.
     """
     if not annotations_dir.is_dir():
         return []
@@ -203,7 +203,7 @@ def read_annotations(
     for path in sorted(annotations_dir.glob("*.jsonl")):
         if path.is_file():
             events = read_device_log(path)
-            if account is not None and path.name != f"{server}.jsonl":
+            if account is not None and (server is None or path.name != f"{server}.jsonl"):
                 events = [replace(ev, by=account) for ev in events]
             out.extend(events)
     return out

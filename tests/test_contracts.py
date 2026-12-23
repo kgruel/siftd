@@ -523,14 +523,16 @@ def test_device_log_path_accepts_exactly_the_safe_file_stems(device: str) -> Non
     assert _built(device_log_path, root, device) == (root / f"{device}.jsonl" if ok else None)
 
 
-_DEVICES = st.sampled_from(["laptop", "bench", "a.b", "a", "Desk-2"])
+_DEVICES = st.sampled_from(["laptop", "bench", "a.b", "a", "Desk-2", "None"])
 
 
-@given(writes=st.lists(st.tuples(_DEVICES, _EVENT_ST), max_size=6), server=_DEVICES)
+@given(writes=st.lists(st.tuples(_DEVICES, _EVENT_ST), max_size=6), server=st.none() | _DEVICES)
 @settings(max_examples=25, deadline=None)
-def test_annotations_round_trip_through_per_device_logs(writes: list[tuple[str, AnnotationEvent]], server: str) -> None:
+def test_annotations_round_trip_through_per_device_logs(
+    writes: list[tuple[str, AnnotationEvent]], server: str | None
+) -> None:
     """Every device's log comes back as it was written. In an account's folder on a server, what the account's own
-    machines say is by the account, and only the server's own log says by whom."""
+    machines say is by the account, and only the server's own log says by whom; without a server no log is its."""
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp) / "data" / "annotations"  # neither exists yet: the first append makes both
         by_device: dict[str, list[AnnotationEvent]] = {}
