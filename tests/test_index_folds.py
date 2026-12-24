@@ -151,6 +151,7 @@ from siftd.index.stamp import (
     build_stamp,
     canonical_json,
     legacy_watermark_digest,
+    made_otherwise,
     pricing_digest,
     source_fingerprint,
 )
@@ -2694,18 +2695,25 @@ def test_build_stamp_is_order_independent_and_sensitive(
         "vault_key": vault_key,
         "vectors_cfg": list(vectors_cfg) if vectors_cfg is not None else None,
     }
-    for field, alt in (
-        ("schema_version", schema_ver + 1),
-        ("fold_version", fold_ver + 1),
-        ("pricing_sha", f"{pricing_sha}0"),
-        ("ir_version", f"{ir_ver}!"),
-        ("harness_versions", {**harnesses, "extra": 9}),
-        ("accounts_key", "/accounts" if accounts_key is None else None),
-        ("legacy_digest", "ff" * 16 if legacy_digest != "ff" * 16 else None),
-        ("vault_key", "/vault/other" if vault_key != "/vault/other" else None),
-        ("vectors_cfg", None if vectors_cfg is not None else ["id-x"]),
+    assert made_otherwise(stamp, stamp) is None
+    for field, alt, said in (
+        ("schema_version", schema_ver + 1, None),
+        ("fold_version", fold_ver + 1, None),
+        ("pricing_sha", f"{pricing_sha}0", "prices"),
+        ("ir_version", f"{ir_ver}!", None),
+        ("harness_versions", {**harnesses, "extra": 9}, None),
+        ("accounts_key", "/accounts" if accounts_key is None else None, None),
+        ("legacy_digest", "ff" * 16 if legacy_digest != "ff" * 16 else None, "old-database"),
+        ("vault_key", "/vault/other" if vault_key != "/vault/other" else None, None),
+        ("vectors_cfg", None if vectors_cfg is not None else ["id-x"], "embeddings"),
     ):
-        assert build_stamp(**{**kw, field: alt}) != stamp
+        other = build_stamp(**{**kw, field: alt})
+        assert other != stamp and made_otherwise(stamp, other) == said
+        # What is told from the index itself is said alone, whatever else changed with it.
+        assert made_otherwise(stamp, build_stamp(**{**kw, field: alt, "fold_version": fold_ver + 1})) is None
+    if vectors_cfg is not None:  # the atlas asked for, or not, is no other setting of search by meaning
+        atlas = build_stamp(**{**kw, "vectors_cfg": [*vectors_cfg[:3], not vectors_cfg[3]]})
+        assert made_otherwise(stamp, atlas) is None
 
 
 @given(

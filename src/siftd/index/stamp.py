@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 from collections.abc import Mapping, Sequence
-from typing import Any
+from typing import Any, Literal
 
 from siftd.pricing import PriceEntry
 
@@ -105,6 +105,26 @@ def build_stamp(
             "vectors_cfg": list(vectors_cfg) if vectors_cfg is not None else None,
         }
     )
+
+
+#: Why an update makes the whole index, of what nobody can tell without beginning it.
+WholeReason = Literal["prices", "embeddings", "old-database", "many-logs"]
+
+
+def made_otherwise(made_from: str, now: str) -> WholeReason | None:
+    """What makes ``made_from``, the build stamp of an index, no longer the stamp of what there is ``now``: prices, how
+    search by meaning is set up, or siftd.db. None where they agree, or differ in what is told from the index itself
+    (another siftd, another harnesslog) or in none of these, as where only the atlas is asked for or not."""
+    was, is_ = json.loads(made_from), json.loads(now)
+    differs = {key for key in was.keys() | is_.keys() if was.get(key) != is_.get(key)}
+    if differs & {"schema_version", "fold_version", "harness_versions"}:
+        return None
+    if "pricing_digest" in differs:
+        return "prices"
+    before, after = ((stamp.get("vectors_cfg") or [])[:3] for stamp in (was, is_))  # the fourth is the atlas
+    if before != after:
+        return "embeddings"
+    return "old-database" if "legacy_watermark" in differs else None
 
 
 def source_fingerprint(
