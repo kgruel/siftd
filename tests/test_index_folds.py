@@ -3805,6 +3805,39 @@ def test_a_folder_goes_by_what_siftd_db_says_of_it_as_a_guess() -> None:
     assert _placed([there, other, here], [rule])[here.ref] == Placed("api", "folder", folder_ref("/mnt/api"))
 
 
+def test_what_git_says_of_a_folder_holds_for_whatever_ran_there() -> None:
+    """Where it says that there is no repository, neither one above the folder nor what the folder looks like makes one
+    known."""
+    none = {"outside": True, "in_repository": False}
+    api, lost = _ran("/c/api", "host/org/api"), _ran("/c/api/lost", name="lost")
+    said, tree = _ran("/c/api/lost", name="said", **none), _ran("/c/.worktrees/web/a", name="tree", **none)
+    in_api = folder_ref("/c/api")
+    assert _placed([api, lost])[lost.ref] == Placed("api", "repository", in_api)
+    placed = _placed([api, lost, said, tree])
+    assert placed[lost.ref] == Placed("api", "folder", in_api) and placed[said.ref] == Placed()
+    assert placed[tree.ref] == Placed("web", "folder", folder_ref("/c/.worktrees/web"))
+
+
+def test_what_is_said_of_a_sender_is_in_doubt_where_a_log_from_elsewhere_stands_between() -> None:
+    """One of another machine may say that anybody sent it, and of one that a server for some projects gave nobody
+    knows whether it still says who did."""
+    home = AnnotationEvent.placing(session_ref("claude_code", "c9"), "home", at="2026-12-09T12:00:00Z", by="ada")
+    by_nine, own = Placed("home", "said", home.target), Placed("api", "repository", folder_ref("/c/api"))
+    for above, lines, one, expected in (
+        ("c9", [home], {}, by_nine),
+        ("c9", [home], {"device": "bench"}, replace(by_nine, by="elsewhere")),
+        ("c9", [home], {"elsewhere": True}, replace(by_nine, by="elsewhere")),
+        ("c9", [], {}, own),
+        ("c9", [], {"device": "bench"}, own),
+        ("c9", [], {"elsewhere": True}, replace(own, by="elsewhere")),
+        ("c0", [], {}, own),  # these two sent each other
+        ("c0", [], {"elsewhere": True}, replace(own, by="elsewhere")),
+    ):
+        ran = [_ran("/c/api", branch=True, name=name, sent_by=by) for name, by in (("c3", "c0"), ("c0", "c1"))]
+        placed = _placed([*ran, _ran(None, name="c1", sent_by=above, **one)], lines)
+        assert [placed[each.ref] for each in ran] == [expected] * 2, (above, bool(lines), one)
+
+
 # Two repositories, one with a remote; a worktree elsewhere, of which git said whose it is; and folders in neither: one
 # that both are in, one for what passes, and two that a project may be called after, if no log says that it is in none.
 _REPOSITORIES = {
@@ -3815,13 +3848,16 @@ _REPOSITORIES = {
     "/c/web/a": ("web", "/c/web", None),
 }
 _WORKTREE = "/c/.worktrees/web/a"  # called what a worktree of it would be, and nobody says that it is one
+_ODD = (f"{_WORKTREE}/z.py", "/c/web/../api/x.py")  # and what is spelled so that nobody could say where it is
 _RAN_ST = st.fixed_dictionaries(
     {
         "folder": st.sampled_from([None, "/c", "/tmp", "/c/notes", "/home/ada/lab", _WORKTREE, *_REPOSITORIES]),
         "in_repository": st.sampled_from([None, None, False]),
         "sent_by": st.none() | st.integers(0, 5),
         "files": st.lists(
-            st.tuples(st.sampled_from(["/c/api/x.py", "/c/web/a/y.py", "/c/z.md", "/tmp/w1/x.py"]), st.booleans()),
+            st.tuples(
+                st.sampled_from(["/c/api/x.py", "/c/web/a/y.py", "/c/z.md", "/tmp/w1/x.py", *_ODD]), st.booleans()
+            ),
             max_size=4,
         ),
     }
@@ -3872,7 +3908,7 @@ _ADDRESS_RULES = ["host", "host/org", "host/org/api", "host/org/up", "host/org/u
 @given(
     folders=st.dictionaries(st.sampled_from(_FOLDER_RULES), st.sampled_from(["work", "home"]), max_size=3),
     addresses=st.dictionaries(st.sampled_from(_ADDRESS_RULES), st.sampled_from(["work", "home"]), max_size=3),
-    order=st.permutations(["asked", "silent", "root", "/c/fork", "/c/plain", "/c/x-y/z", "/c/x/y/z"]),
+    order=st.permutations(["asked", "silent", "root", "bare", "/c/fork", "/c/plain", "/c/x-y/z", "/c/x/y/z"]),
 )
 @settings(max_examples=100, deadline=None)
 def test_what_is_said_of_a_place_holds_for_all_that_ran_there(
@@ -3900,9 +3936,11 @@ def _goes_by_the_nearest_rule(
     address = address or (said["remote"].removeprefix("https://").rstrip("/") if "remote" in said else None)
     ran = {"asked": _ran(folder, name="asked", **said), "silent": _ran(folder, name="silent")}
     ran |= {path: _ran(path, branch=True) for path in ("/c/fork", "/c/x-y/z", "/c/x/y/z")}
-    ran |= {"/c/plain": _ran("/c/plain")} | ({"root": _ran(at, name="root")} if "repository" in said else {})
+    ran["/c/plain"] = _ran("/c/plain")
+    if "repository" in said:
+        ran |= {"root": _ran(at, name="root"), "bare": _ran(folder, name="bare", repository=at)}
     placed = _placed([ran[key] for key in order if key in ran], lines)
-    for key in ran.keys() & {"asked", "silent", "root"}:
+    for key in ran.keys() & {"asked", "silent", "root", "bare"}:
         rule = _covering(folder if key != "root" else at, folders) or _covering(at, folders)
         if rule is not None:
             expected = Placed(folders[rule], "place", folder_ref(rule))
@@ -3969,12 +4007,22 @@ def test_a_conversation_is_where_the_first_that_says_anything_puts_it(
         return None if up == i else up
 
     def in_place(folder: str | None) -> Placed:
+        if folder and ".." in folder:
+            return Placed()
         name, at, remote = _REPOSITORIES.get(folder or "", (None, None, None))
         if (rule := _covering(folder, folders) or _covering(at, folders)) is not None:
             return Placed(folders[rule], "place", folder_ref(rule))
         if (rule := _covering(remote, addresses)) is not None:
             return Placed(addresses[rule], "place", repository_ref(rule))
         return Placed(name, "repository", folder_ref(at)) if name and at else Placed()
+
+    def in_worktree() -> Placed:
+        rule = in_place(_WORKTREE)
+        return rule if rule.project else Placed("web", "folder", folder_ref("/c/.worktrees/web"))
+
+    def of_file(path: str) -> Placed:
+        folder = path.rpartition("/")[0]
+        return in_worktree() if folder == _WORKTREE else in_place(folder)
 
     def known(i: int) -> Placed:
         up, seen = i, set()
@@ -3987,14 +4035,14 @@ def test_a_conversation_is_where_the_first_that_says_anything_puts_it(
 
     def by_files(i: int) -> str | None:
         files = [path for path, changed in drawn[i]["files"] if changed] or [path for path, _ in drawn[i]["files"]]
-        of = Counter(in_place(path.rpartition("/")[0]).project for path in files)
+        of = Counter(of_file(path).project for path in files)
         return next((name for name, count in of.items() if name and 2 * count > len(files)), None)
 
     def expected(i: int, below: frozenset[int] = frozenset()) -> Placed:
         if (found := known(i)).project is not None or i >= len(drawn):
             return found
         if drawn[i]["folder"] == _WORKTREE:
-            return Placed("web", "folder", folder_ref("/c/.worktrees/web"))
+            return in_worktree()
         up = sender(i)
         if up is not None and up < len(drawn) and up not in below:
             if (sent_in := expected(up, below | {i}).project) is not None:
