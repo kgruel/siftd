@@ -41,10 +41,12 @@ from siftd.ids import canonical_sid, imported_ref, session_id, session_ref
 from siftd.index import schema as idx_schema
 from siftd.index._atlas import PriorAtlas, build_atlas_cache, load_prior_atlas
 from siftd.index._db import (
+    MADE_BY,
     IndexBusyError,
     IndexUnavailableError,
     file_identity,
     is_sqlite_busy,
+    leave_a_newer,
     ro_connection,
 )
 from siftd.index._query_stats import UnreadLog, unread_logs
@@ -79,7 +81,7 @@ from siftd.index.ledger import is_news
 from siftd.index.lineage import LinkRow, SessionIdentity, build_identity_lookup, resolve_session_links
 from siftd.index.reading import LogReader
 from siftd.index.schema import insert_folded_session, insert_many, insert_workspace
-from siftd.index.stamp import FOLD_VERSION
+from siftd.index.stamp import FOLD_VERSION, canonical_json
 from siftd.index.tags import (
     SessionTagTarget,
     TagRow,
@@ -762,6 +764,7 @@ def finalize_meta_and_vectors(
         ("from_legacy", str(from_legacy)),
         ("fold_version", str(FOLD_VERSION)),
         ("build_stamp", build_stamp),
+        ("made_by", canonical_json(MADE_BY)),
         *extra_meta,
     ]
     chunks_with_vectors, embedded_now, atlas_status = 0, 0, "no_index"
@@ -841,11 +844,16 @@ def _what_it_knows(index_path: Path) -> object:
 
 
 def _swap_once_told(
-    staged_conn: sqlite3.Connection, staged_path: Path, index_path: Path, update: Callable[[], RebuildResult]
+    staged_conn: sqlite3.Connection,
+    staged_path: Path,
+    index_path: Path,
+    update: Callable[[], RebuildResult],
+    look: Callable[[], None],
 ) -> RebuildResult:
     """Put a staged index in the place of one that others changed while it was made: once an ``update`` of it, which
     reads the stores as they are now, has told it what they know. They go on beside that, so a second may follow; the
-    last one holds the index, as long as an update of theirs would. ``Overtaken`` where an update cannot tell."""
+    last one holds the index, as long as an update of theirs would. ``Overtaken`` where an update cannot tell. Each time
+    before it takes that place, ``look`` may raise that it is not to."""
     staged_conn.commit()
     staged_conn.execute("PRAGMA journal_mode = DELETE")  # as an update finds every index
     told: list[RebuildResult] = []
@@ -855,6 +863,7 @@ def _swap_once_told(
             told.append(update())
 
         def last_look(_conn: sqlite3.Connection, held: bool = held, stood: object = stood) -> None:
+            look()
             if held:
                 told.append(update())
             elif file_identity(index_path) != stood:
@@ -884,6 +893,7 @@ def rebuild_index(
     device: str | None = None,
     leave_out: Mapping[str, str] | None = None,
     build_atlas: bool = True,
+    over_newer: bool = False,
 ) -> RebuildResult:
     """Rebuild the disposable SQLite index from durable inputs and swap it atomically. Every log is read anew, also one
     that could not be before.
@@ -899,6 +909,9 @@ def rebuild_index(
     It takes minutes, and nobody waits for it: updates and tags go on, and somebody may be told that what this has read
     is erased. So where the index that stands at the end knows more than the one at the beginning, this one is brought
     up to date before it takes its place (:func:`_swap_once_told`).
+
+    An index that a newer siftd made stays as it is, and :class:`NewerIndexError` is raised, also when that was made
+    meanwhile; unless a person asked for this one, ``over_newer``.
     """
     known = _what_it_knows(index_path)  # before anything is read
     pricing_entries = load_pricing_reference()
@@ -918,6 +931,12 @@ def rebuild_index(
         build_atlas=build_atlas,
     )
     del pricing_entries
+
+    def look() -> None:
+        if not over_newer:
+            leave_a_newer(index_path, stamp)
+
+    look()
     db_id = hashlib.sha256(str(index_path.resolve()).encode("utf-8")).hexdigest()
     today = datetime.now(UTC).date().isoformat()
     prior_atlas = _load_prior_atlas_if_needed(
@@ -1009,6 +1028,7 @@ def rebuild_index(
         # Phase 5: under index_write_lock, replay live annotations and atomically swap, unless the index knows more now.
         def _on_before_swap(conn: sqlite3.Connection) -> None:
             nonlocal annotations_applied
+            look()
             if _what_it_knows(index_path) != known:
                 raise Overtaken
             annotations_applied = _replay_annotations(conn, accounts.values(), server=server)
@@ -1039,7 +1059,7 @@ def rebuild_index(
                 idx_schema.finalize_and_swap_index(staged_conn, staged_path, index_path, on_before_swap=_on_before_swap)
             except Overtaken:
                 accounts.clear()
-                told = _swap_once_told(staged_conn, staged_path, index_path, _update_staged)
+                told = _swap_once_told(staged_conn, staged_path, index_path, _update_staged, look)
         except sqlite3.OperationalError as exc:
             if is_sqlite_busy(exc):
                 raise IndexBusyError("index database is busy") from exc

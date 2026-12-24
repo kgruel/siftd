@@ -57,6 +57,7 @@ from siftd.config import device_name
 from siftd.ids import session_id, session_ref
 from siftd.index import (
     EMBEDDER_BACKENDS,
+    FOLD_VERSION,
     EmbedderConfigError,
     EmbedderExtraMissingError,
     IndexBusyError,
@@ -709,6 +710,12 @@ _ANEW = (
             _ANEW,
         ),
         (
+            "UPDATE index_meta SET value = '99' WHERE key = 'fold_version'",
+            "newer",
+            "was made with a newer siftd, and this one leaves it as it is",
+            "",
+        ),
+        (
             "UPDATE index_meta SET value = replace(value, '\"ir\":', '\"ir\":9') WHERE key = 'build_stamp'",
             "other-harnesslog",
             "another harnesslog than the one installed",
@@ -719,7 +726,8 @@ _ANEW = (
 def test_doctor_says_when_the_index_is_not_this_siftd_s(
     tmp_path: Path, change: str | None, standing: str, says: str, before: str
 ) -> None:
-    """And the next ingest settles it, as it says, after it has said so itself; the one after that says nothing."""
+    """And the next ingest settles it, as it says, after it has said so itself; the one after that says nothing. One
+    that a newer siftd made only a rebuild touches: an ingest and an erasure fail before they do anything to it."""
     ctx = _ctx(tmp_path)
     claude = next(h for h in HARNESSES if h.name == "claude_code")
     capture_vault.capture_source(
@@ -742,6 +750,15 @@ def test_doctor_says_when_the_index_is_not_this_siftd_s(
     assert f"harnesslog {told['harnesslog']['version']} does not know" not in text and "Nothing to report" not in text
     assert ("The harnesslog that read the logs did not know" in text) is (standing == "other-harnesslog")
     again = (*_paths(ctx), "ingest", "--skip-capture", "--no-atlas")
+    if standing == "newer":
+        stood, kept = ctx.index_path.read_bytes(), _everything_under(ctx.vault_dir)
+        refused = "error: the index was made with a newer siftd: upgrade this siftd"
+        for command in (again, (*_paths(ctx), "erase", session_id(session_ref("claude_code", "odd")))):
+            rc, out, err = _siftd(*command)
+            assert (rc, out) == (3, "") and err.startswith(refused) and err.count("\n") == 1, err
+        assert (ctx.index_path.read_bytes(), _everything_under(ctx.vault_dir)) == (stood, kept)
+        rc, _out, err = _siftd(*_paths(ctx), "rebuild", "--no-atlas", "--quiet")
+        assert (rc, err) == (0, "")
     rc, _out, err = _siftd(*again)
     assert rc == 0 and (before in err and err.count("\n") == 1 if before else err == ""), err
     assert _doctor(ctx)["index"]["standing"] == "current"
@@ -1696,7 +1713,10 @@ def test_siftd_db_import_takes_in_what_only_the_old_database_has(
         said = {"type": "user", "sessionId": sid, "uuid": "u1", "timestamp": "2026-06-05T14:00:00Z"}
         log.write_text(json.dumps({**said, "message": {"role": "user", "content": prompt}}) + "\n")
         assert run("capture", "--path", str(log), "--force", "--quiet") == (0, "", "")
-    refused("run `siftd ingest` first")
+    for version, why in (("99", "made with a newer siftd"), (str(FOLD_VERSION), "run `siftd ingest` first")):
+        with contextlib.closing(sqlite3.connect(tmp_path / "index.db")) as conn, conn:
+            conn.execute("UPDATE index_meta SET value = ? WHERE key = 'fold_version'", (version,))
+        refused(why)
     assert run(*ingest) == (0, "", "")
 
     before, stores = rows(), _everything_under(tmp_path)

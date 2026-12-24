@@ -37,6 +37,8 @@ _OWN = "this machine"  # its own store, where a finding needs a name for it
 _INDEX_NOTES = {
     "missing": "there is no index at {path} yet: `siftd ingest` makes it",
     "unreadable": "the index at {path} cannot be read: `siftd ingest` mends it, or makes it anew",
+    "newer": "the index at {path} was made with {newer}, and this one leaves it as it is: upgrade this siftd. `siftd "
+    "rebuild` would make it anew in the older form",
     "other-siftd": "the index at {path} was made by another version of siftd, and this one answers nothing from it: "
     "`siftd ingest` makes it anew",
     "other-harnesslog": "the index was made with another harnesslog than the one installed now, {version}, which reads "
@@ -77,16 +79,22 @@ def why_the_whole_index(reason: WholeReason, *, legacy_db: Path | None) -> str:
     return _announced(_OTHERWISE[reason], legacy_db)
 
 
-def before_the_whole_index(index_path: Path, *, legacy_db: Path | None, captures: bool) -> str | None:
+def before_the_whole_index(
+    index_path: Path, *, legacy_db: Path | None, captures: bool, over_newer: bool = False
+) -> str | None:
     """What a person is told before an ingest, or a rebuild (which captures nothing), makes the whole index, and why;
-    None where it does not. ``legacy_db``: the siftd.db it reads, if it reads one."""
+    None where it does not. ``legacy_db``: the siftd.db it reads, if it reads one. ``over_newer``: whether it makes one
+    in the place of an index that a newer siftd made."""
     try:
-        standing = get_index_state(index_path).standing
+        index = get_index_state(index_path)
     except IndexBusyError:
         return None  # the work itself says so
-    if standing not in _WHOLE:
+    if index.newer is not None and over_newer:
+        why, what = f"The index was made with {index.newer.made_with}", "making it anew in the older form"
+    elif index.standing in _WHOLE:
+        why, what = _WHOLE[index.standing]
+    else:
         return None
-    why, what = _WHOLE[standing]
     what = what.format(logs="them" if captures else "the captured logs", old=" and from siftd.db" if legacy_db else "")
     first = "capturing the logs, then " if captures else ""
     return _announced(f"{why.format(version=harnesslog.__version__)}: {first}{what}.", legacy_db)
@@ -170,7 +178,8 @@ def examine(
     index = get_index_state(index_path)
     findings = []
     if index.standing in _INDEX_NOTES:
-        note = _INDEX_NOTES[index.standing].format(path=index_path, version=harnesslog.__version__)
+        newer = index.newer.made_with if index.newer else ""
+        note = _INDEX_NOTES[index.standing].format(path=index_path, version=harnesslog.__version__, newer=newer)
         findings.append(Remainder(kind=f"index-{index.standing}", note=note))
     try:
         require_stores(

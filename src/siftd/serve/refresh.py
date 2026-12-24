@@ -14,6 +14,9 @@ This machine's logs are taken in by a clock: a third process captures them, and 
 push. So neither a push nor an erasure waits for the logs. The clock starts anew when that is done. While the machine
 sleeps it stands still: nothing piles up, and after it wakes the next run comes when the time that was left is over.
 Where somebody else runs an ingest too, at the same time, neither waits: whoever comes later finds little left to do.
+
+All of these are the siftd that is installed when they start. After an upgrade that is another one than runs here, and
+the index that it makes this one may be unable to read. So the server starts itself anew then (:class:`Replaced`).
 """
 
 from __future__ import annotations
@@ -22,7 +25,9 @@ import asyncio
 import contextlib
 import logging
 import re
-from collections.abc import AsyncIterator, Sequence
+import signal
+from collections.abc import AsyncIterator, Callable, Sequence
+from importlib import metadata
 from typing import Any
 
 _log = logging.getLogger("siftd.serve")
@@ -189,3 +194,68 @@ class Refresher:
             with contextlib.suppress(TimeoutError):
                 await asyncio.wait_for(process.wait(), self._to_stop)
                 return
+
+
+def installed() -> str | None:
+    """The files of the siftd that is installed now, and of what reads its logs, each with its hash; None while one of
+    the two is not there, as when it is being replaced, or once a new one stands somewhere else, as Homebrew puts it. A
+    checkout stays the same."""
+    try:
+        return "".join(metadata.distribution(name).read_text("RECORD") or "" for name in ("siftd", "harnesslog"))
+    except metadata.PackageNotFoundError:
+        return None
+
+
+class Replaced:
+    """Ends the server once another siftd was installed in the place of the one that runs it. ``by_another`` says then
+    that this is why, and whoever ran it runs ``command`` again, which is what this process was started with.
+
+    It only ends for one that has stood there for two looks, each ``every`` so many seconds, and that knows the
+    command. The log says so, or that somebody else has to start it. Ending is as after a Ctrl-C: whoever is being
+    answered still gets the whole answer."""
+
+    def __init__(
+        self,
+        command: Sequence[str],
+        *,
+        every: float = 10.0,
+        look: Callable[[], str | None] = installed,
+        end: Callable[[], None] = lambda: signal.raise_signal(signal.SIGINT),
+    ) -> None:
+        self.command, self.by_another = tuple(command), False
+        self._every, self._look, self._end = every, look, end
+
+    @contextlib.asynccontextmanager
+    async def running(self, _app: Any) -> AsyncIterator[None]:
+        """While the server runs, it looks."""
+        task = asyncio.create_task(self._run())
+        try:
+            yield
+        finally:
+            task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await task
+
+    async def _run(self) -> None:
+        runs = before = self._look()
+        while not self.by_another:
+            await asyncio.sleep(self._every)
+            now = self._look()
+            if now == before != runs:
+                runs = now  # it is asked once
+                if await self._knows_the_command():
+                    _log.warning("another siftd was installed: the server starts anew with it")
+                    self.by_another = True
+                else:
+                    _log.error("this siftd was replaced or removed, and none starts as it did: restart siftd serve")
+            before = now
+        self._end()
+
+    async def _knows_the_command(self) -> bool:
+        nowhere = asyncio.subprocess.DEVNULL
+        asked = (*self.command, "--help")
+        try:
+            process = await asyncio.create_subprocess_exec(*asked, stdin=nowhere, stdout=nowhere, stderr=nowhere)
+        except OSError:
+            return False
+        return not await process.wait()

@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
+import re
 from collections.abc import Mapping, Sequence
 from typing import Any, Literal
 
@@ -125,6 +127,46 @@ def made_otherwise(made_from: str, now: str) -> WholeReason | None:
     if before != after:
         return "embeddings"
     return "old-database" if "legacy_watermark" in differs else None
+
+
+_RELEASE = re.compile(r"(\d+(?:\.\d+)*)(?:(a|b|rc)(\d+))?(?:\.post(\d+))?(?:\.dev(\d+))?")
+
+
+def release_order(version: str) -> tuple[Any, ...]:
+    """A key by which versions sort as they were released: ``0.18.0.dev0``, ``0.18.0rc1``, ``0.18.0``, ``0.18.1``. What
+    is written in no such way comes before them all."""
+    if (found := _RELEASE.fullmatch(version)) is None:
+        return ()
+    numbers, stage, nth, post, dev = found.groups()
+    counted = [int(number) for number in numbers.split(".")]
+    while counted and counted[-1] == 0:
+        counted.pop()  # 0.18 is 0.18.0
+    before = (0, stage, int(nth)) if stage else (-1 if dev and not post else 1, "", 0)
+    return tuple(counted), before, int(post) if post else -1, int(dev) if dev else math.inf
+
+
+def made_with_newer(
+    made: Mapping[str, str], *, stamp: str, releases: Mapping[str, str]
+) -> Literal["siftd", "harnesslog"] | None:
+    """Whether an index, by its ``index_meta``, was ``made`` with a newer siftd or harnesslog than those whose
+    ``stamp`` and ``releases`` are given, and is therefore another than they would make. They leave it as it is: if
+    they made it anew, the newer would do so in turn, for as long as both run.
+
+    The tables and what is in them have numbers that only grow. Other prices, and another reading of the logs, have no
+    order, so there the release decides that brought them; a ``stamp`` that does not have them does not ask. What a
+    person or a store makes different is nobody's.
+    """
+    own, theirs = json.loads(stamp), json.loads(made.get("build_stamp") or "{}")
+    numbers = [(int(said["schema_version"]), int(said["fold_version"])) for said in (made, own)]
+    if numbers[0] != numbers[1]:
+        return "siftd" if numbers[0] > numbers[1] else None
+    by = json.loads(made.get("made_by") or "{}")
+    brought: dict[str, Literal["siftd", "harnesslog"]] = {"pricing_digest": "siftd", "harness_versions": "harnesslog"}
+    for what, name in brought.items():
+        differs = what in own and theirs.get(what) != own[what]
+        if differs and release_order(by.get(name, "")) > release_order(releases[name]):
+            return name
+    return None
 
 
 def source_fingerprint(

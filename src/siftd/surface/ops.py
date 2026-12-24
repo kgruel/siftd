@@ -281,6 +281,7 @@ def _run_rebuild(
             device=ctx.device,
             leave_out=unreadable,
             build_atlas=atlas,
+            over_newer=True,  # `siftd rebuild`, which a person types
         )
     remainders += tuple(left_out(account, why) for account, why in sorted(res.accounts_left_out.items()))
     if res.unread:
@@ -308,13 +309,13 @@ def _run_rebuild(
     )
 
 
-def _tell_before(ctx: CallContext, *, include_legacy: bool, captures: bool) -> Path | None:
+def _tell_before(ctx: CallContext, *, include_legacy: bool, captures: bool, over_newer: bool = False) -> Path | None:
     """Tell a person, if the whole index is about to be made, that it is and why. Answers with the siftd.db that the
     first index here is about to be made with, for what is to be said at the end."""
     if ctx.tell is None:
         return None
     old = ctx.legacy_db if include_legacy and ctx.legacy_db is not None and ctx.legacy_db.is_file() else None
-    if note := before_the_whole_index(ctx.index_path, legacy_db=old, captures=captures):
+    if note := before_the_whole_index(ctx.index_path, legacy_db=old, captures=captures, over_newer=over_newer):
         ctx.tell(note)
     return None if ctx.index_path.is_file() else old
 
@@ -501,7 +502,7 @@ def build_faces(default_context: CallContext | None = None) -> Faces:
     ) -> Answer[dict[str, Any]]:
         """Rebuild the disposable SQLite index from durable vault, legacy DB, and annotations."""
         ctx = _ctx(caller)
-        first_with = _tell_before(ctx, include_legacy=include_legacy, captures=False)
+        first_with = _tell_before(ctx, include_legacy=include_legacy, captures=False, over_newer=True)
         data, remainders = _run_rebuild(ctx, atlas=atlas, include_legacy=include_legacy)
         if first_with:
             remainders += (after_the_first_index(data["from_legacy"], first_with, captured=False),)

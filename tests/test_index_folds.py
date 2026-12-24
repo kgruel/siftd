@@ -40,6 +40,7 @@ from harnesslog.tree import (
 )
 from hypothesis import assume, event, example, given, reject, settings
 from hypothesis import strategies as st
+from packaging.version import Version
 
 from siftd.annotations import AnnotationEvent
 from siftd.ids import (
@@ -152,7 +153,9 @@ from siftd.index.stamp import (
     canonical_json,
     legacy_watermark_digest,
     made_otherwise,
+    made_with_newer,
     pricing_digest,
+    release_order,
     source_fingerprint,
 )
 from siftd.index.tags import (
@@ -2714,6 +2717,73 @@ def test_build_stamp_is_order_independent_and_sensitive(
     if vectors_cfg is not None:  # the atlas asked for, or not, is no other setting of search by meaning
         atlas = build_stamp(**{**kw, "vectors_cfg": [*vectors_cfg[:3], not vectors_cfg[3]]})
         assert made_otherwise(stamp, atlas) is None
+
+
+_NUMBER = st.integers(0, 12)
+_RELEASES = st.builds(
+    lambda numbers, stage, post, dev: ".".join(map(str, numbers)) + stage + post + dev,
+    st.lists(_NUMBER, min_size=1, max_size=3),
+    st.sampled_from(["", "", "a1", "b1", "b2", "rc1", "rc10"]),
+    st.sampled_from(["", "", ".post1"]),
+    st.sampled_from(["", "", ".dev0", ".dev3"]),
+)
+
+
+@given(releases=st.lists(_RELEASES, min_size=2, max_size=6))
+@example(releases=["0.18.0", "0.18.0.dev0", "0.18", "0.18.1", "0.18.0rc1", "0.18.0rc1.dev0", "0.9"])
+def test_releases_are_ordered_as_python_orders_them(releases: list[str]) -> None:
+    for one, other in itertools.product(releases, repeat=2):
+        assert (release_order(one) < release_order(other)) is (Version(one) < Version(other))
+    assert all(release_order(said) < release_order(releases[0]) for said in ("", "main", "0.18.0-dirty"))
+
+
+@st.composite
+def _makers(draw: st.DrawFn) -> dict[str, Any]:
+    """A siftd as its indexes note it: the numbers of its form, its prices, how it reads logs, and the releases."""
+    ascending = st.sampled_from(["0.18.0.dev0", "0.18.0", "0.18.1", "0.19.0"])
+    return {
+        "numbers": (draw(st.integers(4, 5)), draw(st.integers(11, 12))),
+        "prices": draw(st.sampled_from("ab")),
+        "reads": draw(st.sampled_from([1, 2])),
+        "made_by": {"siftd": draw(ascending), "harnesslog": draw(ascending)},
+    }
+
+
+@given(one=_makers(), other=_makers(), here=st.sampled_from([None, "/vault/a"]))
+def test_of_two_siftds_that_share_an_index_one_leaves_it_to_the_other(
+    one: dict[str, Any], other: dict[str, Any], here: str | None
+) -> None:
+    """Else they would make it anew in turns, for as long as both run. Which one goes by what the difference is; where
+    the stores or a person's settings make it, or two releases are the same, neither is newer."""
+
+    def stamp(of: dict[str, Any], vault: str | None) -> str:
+        schema, fold = of["numbers"]
+        common: dict[str, Any] = dict.fromkeys(("legacy_digest", "accounts_key", "vectors_cfg"))
+        made = {"pricing_sha": of["prices"], "ir_version": 1, "harness_versions": {"aider": of["reads"]}}
+        return build_stamp(schema_version=schema, fold_version=fold, vault_key=vault, **made, **common)
+
+    def leaves(own: dict[str, Any], made: dict[str, Any]) -> str | None:
+        schema, fold = made["numbers"]
+        meta = {"schema_version": str(schema), "fold_version": str(fold), "build_stamp": stamp(made, here)}
+        assert made_with_newer(meta, stamp=stamp(own, None), releases=own["made_by"]) in (
+            (None, "siftd") if made["numbers"] > own["numbers"] else (None,)
+        )  # one that does not say who made it goes by its numbers
+        meta["made_by"] = json.dumps(made["made_by"])
+        return made_with_newer(meta, stamp=stamp(own, None), releases=own["made_by"])
+
+    differ = {
+        name: [release_order(maker["made_by"][name]) for maker in (one, other)]
+        for name, what in (("siftd", "prices"), ("harnesslog", "reads"))
+        if one[what] != other[what]
+    }
+    if one["numbers"] != other["numbers"]:
+        assert (leaves(one, other), leaves(other, one)) == (
+            (None, "siftd") if one["numbers"] > other["numbers"] else ("siftd", None)
+        )
+    else:
+        assert leaves(one, other) == next((name for name, (own, made) in differ.items() if made > own), None)
+        ordered = any(own != made for own, made in differ.values())
+        assert bool(leaves(one, other) or leaves(other, one)) is ordered
 
 
 @given(
