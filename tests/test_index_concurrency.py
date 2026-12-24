@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import fcntl
 import json
 import os
 import re
@@ -62,7 +63,7 @@ from siftd.index.schema import (
 from siftd.index.tagmut import apply_tag_mutation
 from siftd.index.update import update_index
 from siftd.legacy.reader import LegacySession
-from siftd.paths import account_dirs
+from siftd.paths import account_dirs, index_lock_path
 from siftd.surface.ops import translate_error
 
 
@@ -1398,6 +1399,47 @@ def test_nobody_waits_for_a_survey(tmp_path: Path) -> None:
     assert after["layout"]["survey"] != before and after["layout"]["placed_later"] == 1
     assert get_atlas(idx) == after and asked == [10]
     assert "quick" in {t["name"] for t in list_tags(idx)["tags"]}
+
+
+def test_a_survey_ends_however_steadily_conversations_come_in(tmp_path: Path) -> None:
+    """While it is drawn beside them, updates come in and it is drawn again; the last time they wait for it."""
+    idx = tmp_path / "index.db"
+    say, where = _atlas_corpus(tmp_path)
+    for i in range(6):
+        say(f"first-{i}")
+    rebuild_index(index_path=idx, **where)
+    before = get_atlas(idx)["layout"]["survey"]
+    for i in range(4):
+        say(f"then-{i}")
+
+    nearest, surveys, here = platmap.nearest, platmap.surveys, threading.get_ident()
+    surveyed, rounds = [], []
+
+    def surveying(*of: Any) -> tuple[platmap.Sheet, ...]:
+        surveyed.append(len(of[0].ids))
+        return surveys(*of)
+
+    def drawing(*of: Any, **how: Any) -> platmap.Neighbours:
+        """What a survey and each drawing of it need: the new one in this thread, an update that comes in in another."""
+        if surveyed and threading.get_ident() == here:
+            with index_lock_path(idx).open("r+") as lock:
+                try:
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    rounds.append("beside")
+                except BlockingIOError:
+                    rounds.append("held")
+            if rounds[-1] == "beside":
+                say(f"meanwhile-{len(rounds)}")
+                with ThreadPoolExecutor(1) as other:
+                    other.submit(update_index, index_path=idx, **where).result(timeout=30)
+        return nearest(*of, **how)
+
+    with patch("platmap.surveys", side_effect=surveying), patch("platmap.nearest", side_effect=drawing):
+        assert update_index(index_path=idx, **where).atlas_status == "ready"
+    after = get_atlas(idx, dial=True)
+    assert (surveyed, rounds) == ([10], ["beside", "beside", "beside", "held"])  # surveyed, drawn, drawn, and held
+    assert after["layout"]["survey"] != before and len(after["points"]["ids"]) == 13
+    assert {len(stop["x"]) for stop in after["dial"]["stops"]} == {13}
 
 
 def test_an_updated_atlas_and_its_dial_are_what_a_rebuild_makes(tmp_path: Path) -> None:

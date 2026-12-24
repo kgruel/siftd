@@ -438,8 +438,9 @@ def _due_for(conn: sqlite3.Connection) -> int | None:
 def make_due_survey(index_path: Path) -> str | None:
     """Make the survey an update found due, if there is one, and return the atlas's status after it.
 
-    Nobody waits for it: the index is held only to store the survey, drawn for what the index has by then. One process
-    makes it. Where the index is busy when it is to be stored, it stays due, and is made after the next update.
+    Nobody waits for it: the index is held only to store the survey, drawn for what the index has by then. Where updates
+    keep coming in while it is drawn, the last drawing holds the index too, as an update's own does. One process makes
+    it. Where the index is busy when it is to be stored, it stays due, and is made after the next update.
     """
     with contextlib.suppress(IndexBusyError, IndexUnavailableError):
         with ro_connection(index_path) as conn:
@@ -454,28 +455,33 @@ def make_due_survey(index_path: Path) -> str | None:
                 source = _read_source(conn)
                 kin = kin_exclude_map(conn, source.vectors.ids)
             fresh = _survey(source.vectors, kin, surveyed_at=source.built_at)
-            while True:
-                with ro_connection(index_path) as conn:
-                    if (due := _due_for(conn)) is None:  # rebuilt meanwhile, with a survey of its own
-                        return None
-                    source = _read_source(conn)
-                    # Each statement by itself from here: a reader who stays keeps a tag from being committed. What an
-                    # update changes between two of them, it also counts.
-                    conn.rollback()
-                    rows = _draw(conn, source, fresh, survey=False)
+            for held in (False, False, True):
+                if not held:
+                    with ro_connection(index_path) as conn:
+                        if (due := _due_for(conn)) is None:  # rebuilt meanwhile, with a survey of its own
+                            return None
+                        source = _read_source(conn)
+                        # Each statement by itself from here: a reader who stays keeps a tag from being committed. What
+                        # an update changes between two of them, it also counts.
+                        conn.rollback()
+                        rows = _draw(conn, source, fresh, survey=False)
                 with index_to_change(index_path, may_lack=True) as conn:
-                    if conn is None:
+                    if conn is None or (found := _due_for(conn)) is None:
                         return None
-                    if _due_for(conn) == due:
-                        _store_rows(
-                            conn,
-                            rows,
-                            generation=source.generation,
-                            model=source.model,
-                            dimension=source.vectors.matrix.shape[1],
-                            built_at=source.built_at,
-                        )
-                        return rows[0].status
+                    if held:
+                        source = _read_source(conn)
+                        rows = _draw(conn, source, fresh, survey=False)
+                    elif found != due:
+                        continue
+                    _store_rows(
+                        conn,
+                        rows,
+                        generation=source.generation,
+                        model=source.model,
+                        dimension=source.vectors.matrix.shape[1],
+                        built_at=source.built_at,
+                    )
+                    return rows[0].status
     return None
 
 
