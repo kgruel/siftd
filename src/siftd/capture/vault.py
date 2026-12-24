@@ -28,7 +28,7 @@ from datetime import tzinfo
 from itertools import islice
 from pathlib import Path, PurePath
 from types import MappingProxyType
-from typing import Any, Literal
+from typing import Any, BinaryIO, Literal
 from urllib.parse import quote, unquote
 
 from harnesslog import (
@@ -226,6 +226,81 @@ def sync_lock(vault_root: Path) -> Iterator[None]:
     finally:
         fcntl.flock(fd, fcntl.LOCK_UN)
         os.close(fd)
+
+
+def beside(vault_root: Path) -> Path:
+    """The folder for what is no part of a vault yet: chunks that wait for their logs, and what :class:`Owing` notes."""
+    return vault_root.with_name(f"{vault_root.name}-incoming")
+
+
+OWED = ".owed"  # what the names of such notes end in
+
+
+class Owing:
+    """For whoever puts text into a vault, or erases some, and then has it settled, which does away with what may not
+    stay.
+
+    Anything may stop a process in between. So what is owed is noted in a file before the first of it is on the disk.
+    When ``with Owing(...)`` is left without an error it has been done, and the file goes. Otherwise it stays, and as
+    nobody has it locked any more, :func:`settle_owed` finds it."""
+
+    def __init__(self, vault_root: Path) -> None:
+        self._folder, self._note = beside(vault_root), None
+
+    def __enter__(self) -> Owing:
+        return self
+
+    def note(self, sent: Mapping[Address, str] | None = None) -> None:
+        """A settle is owed from now on, and ``sent`` for it."""
+        self._folder.mkdir(parents=True, exist_ok=True, mode=0o700)
+        while self._note is None:
+            note = tempfile.NamedTemporaryFile(dir=self._folder, suffix=OWED, delete=False)  # noqa: SIM115
+            with contextlib.suppress(BlockingIOError):
+                fcntl.flock(note, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                if os.path.exists(note.name):
+                    self._note = note
+                    break
+            note.close()  # somebody took it for one that was left, before it was locked, and does away with it
+        self._note.write(json.dumps({str(at): sha256 for at, sha256 in (sent or {}).items()}).encode())
+        self._note.flush()
+        for path in (self._note.name, self._folder, self._folder.parent):
+            fd = os.open(path, os.O_RDONLY)
+            try:
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+
+    def __exit__(self, kind: object, *_error: object) -> None:
+        if self._note is not None:
+            if kind is None:
+                os.unlink(self._note.name)
+            self._note.close()
+
+
+def settle_owed(vault_root: Path, device: str) -> None:
+    """Settle a vault that somebody was stopped over, as :class:`Owing` has it: text that they erased, or that no log
+    came for, may still be on the disk. Where nothing is owed this looks into one folder. In a vault with a damaged log
+    nobody can tell what may go, so it stays owed until the damage is mended or taken away."""
+    waiting = beside(vault_root)
+    with contextlib.ExitStack() as opened:
+        left: list[tuple[Path, BinaryIO]] = []
+        for path in sorted(waiting.glob(f"*{OWED}")):
+            with contextlib.suppress(FileNotFoundError, BlockingIOError):  # done meanwhile, or still at it
+                note = opened.enter_context(path.open("rb"))
+                fcntl.flock(note, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                left.append((path, note))
+        if not left or not (vault_root / "vault.json").is_file():
+            return
+        sent: dict[Address, str] = {}
+        for _, note in left:
+            with contextlib.suppress(ValueError):  # cut off before anything else was done
+                sent |= {Address.parse(at): sha256 for at, sha256 in json.load(note).items()}
+        for path in waiting.glob("*.zst"):  # the text that was erased may be waiting there too
+            path.unlink(missing_ok=True)
+        with contextlib.suppress(VaultError, OSError):
+            Vault(vault_root, device).settle(gc=True, sent=sent)
+            for path, _ in left:
+                path.unlink(missing_ok=True)
 
 
 def encode_segment(name: str) -> str:
@@ -1216,14 +1291,16 @@ def _erase_all(vault: Vault, spans: Collection[Span], *, reason: str, settle: bo
     """``vault.erase_many``, also where what the vault has noted of another log is damaged.
 
     ``rawcask`` records what is erased, and then sweeps the chunks that no log needs any more. Of a damaged log nobody
-    can tell what it needs, so the text stays on the disk until the damage is mended or taken away and something is
-    erased again. It is erased all the same, and shown nowhere; ``held_by`` names it.
+    can tell what it needs, so the text stays on the disk until the damage is mended or taken away, and that it goes
+    then stays :class:`Owing`. It is erased all the same, and shown nowhere; ``held_by`` names it.
     """
     records = vault.root / "devices" / vault.device / "erasures.jsonl"
     before = records.stat().st_size if records.exists() else 0
     try:
-        done = vault.erase_many(spans, reason=reason)
-        swept = vault.settle(gc=gc) if settle else ()
+        with Owing(vault.root) as owing:
+            owing.note()
+            done = vault.erase_many(spans, reason=reason)
+            swept = vault.settle(gc=gc) if settle else ()
     except (VaultError, OSError) as exc:
         on_record = records.exists() and records.stat().st_size > before  # A refusal writes nothing.
         if gc or not on_record or not _is_of_one_source(vault, exc):

@@ -6,6 +6,7 @@ import contextlib
 import fcntl
 import gc
 import hashlib
+import itertools
 import json
 import os
 import re
@@ -13,6 +14,7 @@ import shutil
 import sqlite3
 import subprocess
 import tracemalloc
+from collections import Counter
 from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import replace
 from pathlib import Path
@@ -44,7 +46,7 @@ from harnesslog.decoders import (
     vscode,
 )
 from rawcask import Address, Erased, Reader, Span, Vault, VaultError
-from verify.helpers import RoamSession
+from verify.helpers import RoamSession, stopped_at
 
 from siftd.annotations import append_annotation, read_annotations
 from siftd.capture import (
@@ -83,6 +85,8 @@ from siftd.capture.exchange import (
 from siftd.capture.vault import LogTooLarge, NotCaptured, UnknownFormat
 from siftd.ids import OLD_KINDS, imported_source
 from siftd.index.fingerprints import scan_vault_fingerprints
+from siftd.surface.ops import CallContext, update_index_of
+from siftd.surface.sync_desk import SyncDesk
 
 FIXTURES = Path(__file__).parent / "fixtures"
 
@@ -1417,6 +1421,11 @@ def _exchange_store(root: Path, device: str, *lines: bytes) -> Store:
     return store
 
 
+def _packed(store: Store) -> dict[str, bytes]:
+    """Every chunk in its vault or on its way there, packed."""
+    return {path.stem: path.read_bytes() for path in store.vault.parent.rglob("*.zst")}
+
+
 def _files(store: Store) -> dict[str, bytes]:
     root = store.vault.parent
     return {str(p.relative_to(root)): p.read_bytes() for p in sorted(root.rglob("*")) if p.is_file()}
@@ -1562,14 +1571,6 @@ def test_chunks_that_wait_for_their_logs_take_no_more_room_than_they_may(
     assert set(laptop.held("laptop")) - set(hub.held("laptop")) == {"sources/claude_code/much.jsonl"}
     monkeypatch.setattr("siftd.capture.exchange.MAX_STAGED", 1 << 20)
     assert push(laptop, hub).left_out == () and hub.held("laptop") == laptop.held("laptop")
-
-    # One that was taken in takes no room, and tidy() has to find it when its log did not come after all.
-    monkeypatch.setattr("siftd.capture.exchange.MAX_STAGED", 20_000)
-    taken_in = next(hub.vault.glob("chunks/*/*.zst"))
-    stage(taken_in.stem, taken_in.read_bytes(), 0)
-    for noise in (os.urandom(3000) for _ in range(12)):
-        hub.stage([(hashlib.sha256(noise).hexdigest(), rawcask_zstd.compress(noise))])
-    assert taken_in.stem in waiting()
 
 
 def test_a_chunk_is_kept_before_the_next_is_asked_for(tmp_path: Path) -> None:
@@ -1751,32 +1752,89 @@ def test_exchange_joins_the_tags_of_a_machine_that_is_spelled_two_ways(tmp_path:
     assert pull(new, hub) == pull(mac, hub) == push(mac, hub) == Moved()
 
 
-def test_exchange_leaves_nothing_of_one_that_was_killed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """A chunk is taken in before the log that names it. Killed between the two, nothing names it, and what it says may
-    be erased before the log ever comes: the first exchange an hour later does away with it."""
-    hub, laptop = _exchange_store(tmp_path, "hub"), _exchange_store(tmp_path, "laptop", b"one\n", b"SECRET\n")
+@pytest.mark.parametrize("killed", [True, False])
+@pytest.mark.parametrize("what", ["a log", "a log once more", "a log that is cut", "an erasure", "erasing it here"])
+def test_what_a_step_that_was_stopped_owes_is_done_by_the_next_to_come_by(
+    tmp_path: Path, what: str, killed: bool
+) -> None:
+    """A server is killed, or fails, at every single thing that it does with a file: while it takes in a log, one with a
+    line that was erased there or here meanwhile, or an erasure, or erases something itself. The next that comes, be it
+    the same parcel again, a push, an exchange that begins or an index brought up to date, comes to a store that nobody
+    has cleared up. It leaves nothing there of a text that is erased, or that no log says; and what is left of a log is
+    read as its sender does, whatever else is said to stand in for it."""
+    start, source, texts = tmp_path / "start", "claude_code/s", [b"SECRET\n", b"one\n", b"SECOND\n", b"two\n"]
+    hub, laptop = _exchange_store(start, "hub"), _exchange_store(start, "laptop")
+    (log := tmp_path / "s.jsonl").write_bytes(b"".join(texts))
+    vault = Vault(laptop.vault, "laptop")
+    vault.capture(source, log, target=10, force=True)
+    Vault(hub.vault, "hub")
+    secret = Address("laptop", source, 1, 1)
+    first, second = vault.generation(replace(secret, line=None)).chunks
 
-    def killed() -> None:
-        raise KeyboardInterrupt
+    def sent(theirs: Mapping[str, Held]) -> tuple[Parcel, dict[str, bytes]]:
+        (parcel,) = laptop.parcels("laptop", theirs)
+        return parcel, dict(laptop.chunks(parcel.chunks))
 
-    monkeypatch.setattr(os, "sync", killed)
-    with pytest.raises(KeyboardInterrupt):
+    def erase(laptop: Store = laptop) -> None:
+        """What another device says of it comes first: that the rest of the log stands in for this part of it."""
+        lie = {"v": 1, "when": "2026-12-22T10:00:00Z", "replace": str(secret), "original": first.sha256}
+        with (laptop.vault / "devices" / "laptop" / ERASURES).open("a") as fh:
+            fh.write(json.dumps({**lie, "replacement": second.sha256}) + "\n")
+        erase_source(Vault(laptop.vault, "laptop"), secret)
+
+    (parcel, chunks), was = sent({}), _packed(laptop)
+    if what in ("a log once more", "an erasure", "erasing it here"):
         push(laptop, hub)
-    monkeypatch.undo()
+    if what == "a log once more":
+        erase_source(Vault(hub.vault, "hub"), secret)
+    elif what in ("an erasure", "a log that is cut"):
+        erase()
+        parcel, chunks = sent(hub.held("laptop"))
+    if what == "an erasure":
+        hub.stage(was.items())  # as an exchange does that is still going on
+    came_to = Counter[str]()
+    for step in itertools.count(1):
+        root = tmp_path / str(step)
+        shutil.copytree(start, root)
+        hub, laptop = (Store(root / name / "vault", root / name / "tags", name) for name in ("hub", "laptop"))
 
-    def left() -> list[Path]:
-        zsts = hub.vault.parent.rglob("*.zst")
-        return [p for p in zsts if b"SECRET" in rawcask_zstd.decompress(p.read_bytes())]
+        def step_of_it(hub: Store = hub) -> None:
+            if what == "erasing it here":
+                erase_source(Vault(hub.vault, "hub"), secret)
+                return
+            while lacking := hub.receive("laptop", parcel):
+                hub.stage((sha, chunks[sha]) for sha in lacking)
 
-    assert len(left()) == 2 and not hub.held("laptop")
-    hub.tidy()
-    assert len(left()) == 2  # an exchange that is still going on needs them
-    for path in left():
-        os.utime(path, (0, 0))
-    hub.tidy()
-    assert not left()
-    push(laptop, hub)
-    assert hub.held("laptop") == laptop.held("laptop") and len(left()) == 1
+        if not stopped_at(step, hub.vault.parent, step_of_it, killed=killed):
+            break
+        if what == "a log":
+            erase(laptop)
+        then = ["the same", "a push", "an exchange", "the index"][step % 4]
+        came_to[then] += 1
+        hub = Store(hub.vault, hub.annotations, "hub")
+        folders = {"vault_dir": hub.vault, "annotations_dir": hub.annotations, "device": "hub"}
+        if then != "the same":
+            for path in hub.vault.with_name("vault-incoming").glob("*"):
+                os.utime(path, (0, 0))  # an hour later: until then it is not known whether a log still comes
+        if then == "the same":
+            step_of_it(hub)
+        elif then != "the index":
+            SyncDesk(**folders, accounts_dir=root / "none").devices(None)
+            assert then == "an exchange" or push(laptop, hub).left_out == ()
+        else:
+            others = {"index_path": root / "index.db", "vectors_dir": root / "vectors", "config_path": root / "none"}
+            update_index_of(CallContext(**folders, **others))
+
+        reader = Reader(hub.vault)
+        lines = [line.data for at in reader.sources() for line in reader.lines(at)]
+        assert lines in ([], texts, [None, *texts[1:]])
+        if then == "the same" or (then == "a push" and what != "erasing it here"):
+            assert lines and (lines[0] is None) == (what != "a log" or then != "the same"), (step, then)
+        there = any(b"SECRET" in rawcask_zstd.decompress(packed) for packed in _packed(hub).values())
+        assert there == (b"SECRET\n" in lines), (step, then)
+        if then != "the same":
+            assert not list(hub.vault.with_name("vault-incoming").glob("*")), (step, then)
+    assert min(came_to.values()) > 3 and len(came_to) == 4
 
 
 def test_exchange_sends_no_erased_text_that_another_log_still_holds(tmp_path: Path) -> None:

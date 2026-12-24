@@ -27,7 +27,7 @@ from hypothesis import assume, example, given, settings
 from hypothesis import strategies as st
 from hypothesis.stateful import RuleBasedStateMachine, initialize, invariant, precondition, rule
 from rawcask import Address, Generation, Reader, Vault, VaultError
-from verify.helpers import RoamSession
+from verify.helpers import RoamSession, stopped_at
 
 from siftd.annotations import AnnotationEvent, append_annotation, fold_annotations, read_annotations
 from siftd.capture import (
@@ -1275,11 +1275,11 @@ _SMALL = 700  # bytes of logs that go into one parcel here, so that most logs ta
 
 
 class _Unreliable:
-    """A side at the other end of a wire, which is cut off at the ``last`` call: before it does anything, or after, so
-    that its answer is lost."""
+    """A side at the other end of a wire, which is cut off at the ``last`` call: before it does anything, before the
+    ``step``-th thing that it does with its files, as if killed there, or after all, so that its answer is lost."""
 
-    def __init__(self, side: Store, last: int, *, answered: bool) -> None:
-        self._side, self._left, self._answered = side, last, answered
+    def __init__(self, side: Store, last: int, *, step: int) -> None:
+        self._side, self._left, self._step = side, last, step
 
     def __getattr__(self, name: str) -> Any:
         call = getattr(self._side, name)
@@ -1291,7 +1291,8 @@ class _Unreliable:
                 size = sum(len(tail.data) for tail in args[1].tails)
                 assert size <= _SMALL or [tail.data.count(b"\n") for tail in args[1].tails] == [1]
             self._left -= 1
-            if self._left == 0 and not self._answered:
+            if self._left == 0 and self._step:
+                stopped_at(self._step, self._side.vault.parent, lambda: call(*map(_crossed, args)))
                 raise ConnectionError(name)
             answer = _crossed(call(*map(_crossed, args)))
             if name == "parcels":
@@ -1367,7 +1368,7 @@ class ExchangeMachine(RuleBasedStateMachine):
         self.erased: set[bytes] = set()
         self.tagged: list[AnnotationEvent] = []
         self.indexed: dict[str, set[tuple[str, str]]] = {name: set() for name in _SPOKES}
-        self.forged: set[str] = set()  # chunks that nothing may be read from
+        self.forged: dict[str, str] = {}  # chunks that nothing may be read from, and who made them
 
     _names = (*_SPOKES, "hub", "work")
 
@@ -1448,7 +1449,7 @@ class ExchangeMachine(RuleBasedStateMachine):
             path.write_bytes(text)
             vault.capture(own[1], path, force=True)
         else:
-            self.forged.add(sha)
+            self.forged[sha] = name
         chunk_file = vault.root / "chunks" / sha[:2] / f"{sha}.zst"
         chunk_file.parent.mkdir(parents=True, exist_ok=True)
         chunk_file.write_bytes(rawcask_zstd.compress(text))
@@ -1513,8 +1514,9 @@ class ExchangeMachine(RuleBasedStateMachine):
         told = {at for at in vault.sources() if any(text is not None for text in self._texts(vault, at))}
         self.indexed[name] = {(at.device, at.source) for at in told}
 
-    def _exchange(self, name: str, server: str, last: int = 0, *, answered: bool = True) -> None:
-        there = cast(Store, _Unreliable(self.stores[server], last, answered=answered))
+    def _exchange(self, name: str, server: str, last: int = 0, *, step: int = 0) -> None:
+        self.stores[server].tidy()  # as a server does when it is asked for its devices
+        there = cast(Store, _Unreliable(self.stores[server], last, step=step))
         chosen = {at for at in self.indexed[name] if at[1] in _SHARED}
         chosen = Chosen(logs=chosen, refs={f"session:{_OPEN}"} if chosen else set())
         assert not push(self.stores[name], there, chosen if server == "work" else None).left_out
@@ -1524,11 +1526,11 @@ class ExchangeMachine(RuleBasedStateMachine):
         name=st.sampled_from(_SPOKES),
         server=st.sampled_from(["hub", "work"]),
         last=st.integers(1, 12),
-        answered=st.booleans(),
+        step=st.just(0) | st.integers(1, 60),
     )
-    def exchange_until_cut_off(self, name: str, server: str, last: int, answered: bool) -> None:
+    def exchange_until_cut_off(self, name: str, server: str, last: int, step: int) -> None:
         with contextlib.suppress(ConnectionError):
-            self._exchange(name, server, last, answered=answered)
+            self._exchange(name, server, last, step=step)
 
     @rule()
     def exchange_everything(self) -> None:
@@ -1563,9 +1565,8 @@ class ExchangeMachine(RuleBasedStateMachine):
             said = [t for t in self.tagged if t.by != other and (name != "work" or t.target == f"session:{_OPEN}")]
             if name != "work" or there:
                 assert fold_annotations(read_annotations(store.annotations)) == fold_annotations(said)
-            Vault(store.vault, store.device).settle()
             for zst in store.vault.glob("chunks/*/*.zst"):
-                assert zst.stem not in self.forged
+                assert self.forged.get(zst.stem, name) == name  # it put the file there by hand
                 kept = set(rawcask_zstd.decompress(zst.read_bytes()).splitlines(keepends=True))
                 assert not kept & (self.erased - spared)
 

@@ -41,7 +41,17 @@ from rawcask import DEVICE, TARGET, Address, Chunk, Reader, Vault, VaultError, n
 from rawcask.address import disk_name, source_name
 
 from siftd.annotations import AnnotationEvent, whole_lines
-from siftd.capture.vault import LINE_COSTS, MAX_LOG, classify_vault_source, in_bytes, sync_lock, too_large
+from siftd.capture.vault import (
+    LINE_COSTS,
+    MAX_LOG,
+    Owing,
+    beside,
+    classify_vault_source,
+    in_bytes,
+    settle_owed,
+    sync_lock,
+    too_large,
+)
 
 if sys.version_info >= (3, 14):
     from compression import zstd
@@ -343,7 +353,7 @@ class Store:
 
     @property
     def _staging(self) -> Path:
-        return self.vault.with_name(f"{self.vault.name}-incoming")
+        return beside(self.vault)
 
     def _staged(self, sha256: str) -> Path:
         return self._staging / f"{sha256}.zst"
@@ -457,24 +467,27 @@ class Store:
 
     def _with_chunks(self, device: str, tail: Tail) -> Tail:
         """``tail`` with the chunks to read it with. Of one that text was erased from, what stands in for it, also where
-        the whole one is still here for another log's sake; and none for one that is erased altogether."""
+        the whole one is still here for another log's sake; and none for one that is erased altogether, or where the
+        text is still owed (:func:`siftd.capture.vault.settle_owed`)."""
         named = dict.fromkeys(_named_chunks(tail.log, tail.data))
         if not named or (device, source_of(tail.log)) not in self._erasures().of:
             return replace(tail, chunks=tuple(filter(self._has, named)))
         reader, whole, stand_ins = Reader(self.vault), dict[str, None](), list[StandIn]()
 
         @cache
-        def read_from(number: int) -> dict[int, str]:
-            chunks = reader.read_from(Address(device, source_of(tail.log), number))
-            return {chunk.first_byte: chunk.sha256 for chunk in chunks}
+        def read_from(number: int) -> tuple[dict[int, str], tuple[tuple[int, int], ...]]:
+            at = Address(device, source_of(tail.log), number)
+            return {chunk.first_byte: chunk.sha256 for chunk in reader.read_from(at)}, reader.generation(at).erased
 
         for record in _records(tail.log, tail.data):
             for chunk in record.get("chunks", ()):
-                sha = read_from(record["generation"]).get(chunk["first_byte"])
+                (chunks, erased), first, size = read_from(record["generation"]), chunk["first_byte"], chunk["bytes"]
+                sha = chunks.get(first)
                 if sha is None or not self._has(sha):
                     continue
                 if sha == chunk["sha256"]:
-                    whole[sha] = None
+                    if not any(at < first + size and first < at + gone for at, gone in erased):
+                        whole[sha] = None
                 else:
                     stand_ins.append(StandIn(record["generation"], chunk["first_line"], sha))
         return replace(tail, chunks=tuple(whole), stand_ins=tuple(stand_ins))
@@ -519,8 +532,7 @@ class Store:
         for _, size, path in sorted(waiting) if over > 0 else ():
             if _SHA256.match(path.stem) is None:
                 continue
-            if not self._has(path.stem):  # One that was taken in takes no room, and tidy() has to find it.
-                path.unlink(missing_ok=True)
+            path.unlink(missing_ok=True)
             over -= size
             if over <= 0:
                 return
@@ -528,20 +540,15 @@ class Store:
             raise TooLarge(f"more than {in_bytes(MAX_STAGED)} of text arrived at once")
 
     def tidy(self) -> None:
-        """Do away with what exchanges that were cut off left here an hour ago. To be called when one begins."""
-        if self._clear_staging(older_than=_STAGED_FOR):
-            Vault(self.vault, self.device).settle(gc=True)
-
-    def _clear_staging(self, *, older_than: float) -> bool:
-        """Delete the chunks that have waited so long; whether one had been taken in already, for a log that then may
-        never have come."""
-        taken_in = False
-        for path in self._staging.glob("*") if self._staging.is_dir() else ():
-            with contextlib.suppress(FileNotFoundError):
-                if path.stat().st_mtime <= time.time() - older_than:
-                    path.unlink()
-                    taken_in |= _SHA256.match(path.stem) is not None and self._has(path.stem)
-        return taken_in
+        """Do what exchanges and erasures that were cut off still owe, and away with the chunks that they left here an
+        hour ago. To be called when an exchange begins, and before the index is brought up to date."""
+        settle_owed(self.vault, self.device)
+        for path in (*self._staging.glob("*.zst"), *self._staging.glob(".tmp-*")):
+            with contextlib.suppress(FileNotFoundError, BlockingIOError):  # gone meanwhile, or still arriving
+                if path.stat().st_mtime <= time.time() - _STAGED_FOR:
+                    with path.open("rb") as left:
+                        fcntl.flock(left, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        path.unlink()
 
     def receive(self, device: str, parcel: Parcel) -> tuple[str, ...]:
         """Take ``parcel`` in, or name the chunks to :meth:`stage` first and take in nothing.
@@ -556,42 +563,46 @@ class Store:
         for tail, kept in paths:
             if tail.log in _ABOUT_ALL and sum(p.stat().st_size for p in kept if p.is_file()) > MAX_ABOUT_ALL:
                 raise TooLarge(f"{device}: {tail.log} is full, with {in_bytes(MAX_ABOUT_ALL)}")
-        vault = Vault(self.vault, self.device)
-        news: set[str] = set()
-        with sync_lock(self.vault), tempfile.TemporaryDirectory(prefix="siftd-parcel-") as tmp:
-            trial = Vault(tmp, "check")
-            told = self._told(device, parcel, trial)
-            absent = [sha for sha in parcel.chunks if not self._has(sha)]
-            if lacking := tuple(sha for sha in absent if not self._staged(sha).is_file()):
-                return lacking
-            try:
-                read_from = self._hold_against_chunks(device, parcel, told, trial)
-            except ExchangeError:
-                for sha in absent:
-                    self._staged(sha).unlink(missing_ok=True)
-                raise
-            taken = read_from.intersection(absent)  # no log here would be read from any other
-            for sha in taken:
-                self._chunk_path(sha).parent.mkdir(parents=True, exist_ok=True)
-                # It stays here too until its log is in: if this is cut off, tidy() finds it
-                with contextlib.suppress(FileExistsError):  # another exchange has just brought it
-                    os.link(self._staged(sha), self._chunk_path(sha))
-            os.sync()  # a log must not outlive, in a power cut, the chunks it names
-            for tail, kept in paths:
-                if _append(tail, kept):
-                    news.add(tail.log)
-            os.sync()  # once: each by itself would wait for the disk as long as all of them
-        sent = _stand_ins_of(device, parcel)
-        if ERASURES in news:
-            self._clear_staging(older_than=0)
-            vault.settle(gc=True, sent=sent)  # also of chunks that came in for a log which then never did
-        elif not taken.isdisjoint((on_record := self._erasures()).cut) or any(
-            (device, source_of(t.log)) in on_record.of for t in parcel.tails if t.log not in _ABOUT_ALL
-        ):
-            vault.settle(sent=sent)  # what is erased here may just have come in once more
-        for sha in absent:
-            self._staged(sha).unlink(missing_ok=True)
+        settle_owed(self.vault, self.device)  # this may be sent again because the first time was cut off
+        vault, sent = Vault(self.vault, self.device), _stand_ins_of(device, parcel)
+        with Owing(self.vault) as owing:
+            with sync_lock(self.vault), tempfile.TemporaryDirectory(prefix="siftd-parcel-") as tmp:
+                trial = Vault(tmp, "check")
+                told = self._told(device, parcel, trial)
+                absent = [sha for sha in parcel.chunks if not self._has(sha)]
+                if lacking := tuple(sha for sha in absent if not self._staged(sha).is_file()):
+                    return lacking
+                try:
+                    read_from = self._hold_against_chunks(device, parcel, told, trial)
+                except ExchangeError:
+                    for sha in absent:
+                        self._staged(sha).unlink(missing_ok=True)
+                    raise
+                if any(tail.log != ANNOTATIONS for tail in parcel.tails):
+                    owing.note(sent)
+                taken = read_from.intersection(absent)  # no log here would be read from any other
+                news = self._take_in(taken, paths)
+            for waiting in self._staging.glob("*.zst") if ERASURES in news else map(self._staged, absent):
+                waiting.unlink(missing_ok=True)
+            if ERASURES in news:
+                vault.settle(gc=True, sent=sent)
+            elif not taken.isdisjoint((on_record := self._erasures()).cut) or any(
+                (device, source_of(t.log)) in on_record.of for t in parcel.tails if t.log not in _ABOUT_ALL
+            ):
+                vault.settle(sent=sent)  # what is erased here may just have come in once more
         return ()
+
+    def _take_in(self, chunks: Iterable[str], paths: list[tuple[Tail, list[Path]]]) -> set[str]:
+        """Put ``chunks`` into the vault, and then the ends of logs that name them where each is kept. The logs that
+        there is more of now."""
+        for sha in chunks:
+            self._chunk_path(sha).parent.mkdir(parents=True, exist_ok=True)
+            with contextlib.suppress(FileExistsError):  # another exchange has just brought it
+                os.link(self._staged(sha), self._chunk_path(sha))
+        os.sync()  # a log must not outlive, in a power cut, the chunks it names
+        news = {tail.log for tail, kept in paths if _append(tail, kept)}
+        os.sync()  # once: each by itself would wait for the disk as long as all of them
+        return news
 
     def news(self, device: str, parcel: Parcel) -> Parcel:
         """``parcel`` without the lines about every session that are here already."""
