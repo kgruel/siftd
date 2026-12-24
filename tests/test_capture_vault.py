@@ -1531,43 +1531,23 @@ def test_exchange_reads_no_chunk_twice_and_holds_none_whole(tmp_path: Path) -> N
         assert set(evil.held("evil")) - set(store.held("evil")) == set(left) and len(left) == 2
 
 
-def test_chunks_that_wait_for_their_logs_take_no_more_room_than_they_may(
+def test_a_log_that_needs_more_than_may_wait_is_left_out_by_itself(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Whoever may push can send chunks and no log that names them. The oldest go when there are too many, so those of
-    others still go over; and a log that needs more than may wait is left out by itself."""
-    monkeypatch.setattr("siftd.capture.exchange.MAX_STAGED", 20_000)
+    """The oldest go when too many chunks wait, so those that others sent and no log came for keep nobody out."""
+    monkeypatch.setattr("siftd.capture.exchange.MAX_STAGED", 80_000)
     laptop, hub = _exchange_store(tmp_path, "laptop", b"one\n"), _exchange_store(tmp_path, "hub")
     vault, log = Vault(laptop.vault, "laptop"), tmp_path / "noise.jsonl"
     for name, lines in (("before", 10), ("much", 40), ("then", 10)):
         log.write_bytes(b"".join(os.urandom(500).hex().encode() + b"\n" for _ in range(lines)))
         vault.capture(f"claude_code/{name}", log, target=1000, force=True)
         log.unlink()
-
-    def waiting() -> dict[str, int]:
-        return {path.stem: path.stat().st_size for path in tmp_path.glob("hub/vault-incoming/*")}
-
-    def stage(sha256: str, packed: bytes, at: int) -> str:
-        hub.stage([(sha256, packed)])
-        os.utime(tmp_path / "hub" / "vault-incoming" / f"{sha256}.zst", (at, at))
-        return sha256
-
-    sent: list[str] = []
-    for n, noise in enumerate(os.urandom(3000) for _ in range(12)):
-        sent.append(stage(hashlib.sha256(noise).hexdigest(), rawcask_zstd.compress(noise), n))
-        assert set(waiting()) == set(sent[-6:]) and sum(waiting().values()) <= 20_000
-
-    arriving = hub.arriving(sent[0])
-    monkeypatch.setattr("siftd.capture.exchange.MAX_STAGED", 1 << 20)
-    with pytest.raises(TooLarge, match="at once"):
-        for _ in range(64):
-            arriving.write(bytes(1 << 20))
-    arriving.discard()
-    monkeypatch.setattr("siftd.capture.exchange.MAX_STAGED", 20_000)
+    noise = [os.urandom(3000) for _ in range(30)]
+    hub.stage((hashlib.sha256(text).hexdigest(), rawcask_zstd.compress(text)) for text in noise)
 
     moved = push(laptop, hub)
     assert [left.log for left in moved.left_out] == ["sources/claude_code/much.jsonl"]
-    assert isinstance(moved.left_out[0].why, TooLarge) and sum(waiting().values()) <= 20_000
+    assert isinstance(moved.left_out[0].why, TooLarge)
     assert set(laptop.held("laptop")) - set(hub.held("laptop")) == {"sources/claude_code/much.jsonl"}
     monkeypatch.setattr("siftd.capture.exchange.MAX_STAGED", 1 << 20)
     assert push(laptop, hub).left_out == () and hub.held("laptop") == laptop.held("laptop")

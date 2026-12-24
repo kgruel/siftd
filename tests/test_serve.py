@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import datetime
 import functools
 import hashlib
 import io
+import itertools
 import json
 import os
 import re
@@ -40,6 +42,7 @@ from harnesslog.decoders import aider, claude_code, pi_roam  # noqa: E402
 from jwt.algorithms import RSAAlgorithm  # noqa: E402
 from litestar.testing import TestClient  # noqa: E402
 from rawcask import Address, Reader, Vault  # noqa: E402
+from rawcask._zstd import compress as zstd_packed  # noqa: E402
 from rawcask._zstd import decompress as zstd_unpacked  # noqa: E402
 from verify.helpers import (  # noqa: E402
     ConceptStubEmbedder,
@@ -1363,6 +1366,43 @@ def test_the_largest_that_a_machine_sends_is_taken_and_no_request_may_be_much_la
                 told = client.request(method, f"/api/v1/{path}", content=iter([b"x"]), headers=head)
                 assert (told.status_code == 413) is not taken, (path, size, told.text)
             assert most < 40 * PARCEL_LOG_BYTES or path.startswith("sync/chunks")
+
+
+def test_a_chunk_that_is_left_half_sent_is_given_up_and_a_slow_one_is_not(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Each takes room that the others of its account need, for as long as it is on its way."""
+    monkeypatch.setattr("siftd.serve.sync_routes.SENT_WITHIN", 0.5)
+    monkeypatch.setattr("siftd.serve.sync_routes.AT_LEAST", 1000)
+    app, _pushes = _sync_server(tmp_path / "hub")
+    text = os.urandom(6000)
+    sha256, packed = hashlib.sha256(text).hexdigest(), zstd_packed(text)
+
+    async def answer_to(sent: int) -> int:
+        """The status, for one that sends so many pieces, one every tenth of a second, and then no more."""
+        pieces, status = itertools.batched(packed, 400), list[int]()
+
+        async def receive() -> dict[str, Any]:
+            nonlocal sent
+            await asyncio.sleep(0.1 if sent else 3600)
+            sent -= 1
+            piece = bytes(next(pieces, ()))
+            return {"type": "http.request", "body": piece, "more_body": bool(piece)}
+
+        async def send(message: Any) -> None:
+            status.extend([message["status"]] if message["type"] == "http.response.start" else [])
+
+        path = f"/api/v1/sync/chunks/{sha256}"
+        scope: Any = {"type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1", "method": "PUT", "path": path}
+        scope |= {"raw_path": path.encode(), "root_path": "", "scheme": "http", "query_string": b""}
+        scope |= {"headers": [(b"host", b"127.0.0.1")], "client": ("127.0.0.1", 1), "server": ("127.0.0.1", 80)}
+        async with asyncio.timeout(60):
+            await app(scope, receive, send)
+        return status[0]
+
+    waiting = tmp_path / "hub" / "vault-incoming"
+    assert asyncio.run(answer_to(3)) == 400 and not list(waiting.iterdir())
+    assert asyncio.run(answer_to(1000)) == 204 and [path.stem for path in waiting.iterdir()] == [sha256]
 
 
 def test_a_log_longer_than_a_parcel_is_brought_back_whole(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

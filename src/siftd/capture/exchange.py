@@ -29,10 +29,11 @@ import os
 import re
 import sys
 import tempfile
+import threading
 import time
 from bisect import bisect_right
 from collections.abc import Callable, Container, Iterable, Iterator, Mapping
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from functools import cache, lru_cache
 from pathlib import Path
 from typing import BinaryIO, NamedTuple, Protocol
@@ -44,6 +45,7 @@ from siftd.annotations import AnnotationEvent, whole_lines
 from siftd.capture.vault import (
     LINE_COSTS,
     MAX_LOG,
+    OWED,
     Owing,
     beside,
     classify_vault_source,
@@ -69,10 +71,11 @@ UNPACKS_TO, BESIDES = 100, MAX_CHUNK
 # The most a log of tags or of erasures holds, about 250,000 lines: every reader reads all of it, each time.
 MAX_ABOUT_ALL = 1 << 26
 _STAGED_FOR = 3600.0  # seconds a chunk waits for its log: an exchange given up must not keep text for good
-# The most of them that wait at once, in bytes: what the largest log there may be packs to at the worst. For more, those
-# that have waited longest go, and whose push that breaks off sends them again.
+# The most of them that wait at once, with those that are still arriving, in bytes: what the largest log there may be
+# packs to at the worst. For more, those that have been still for longest go, and whose push that breaks off sends them
+# again.
 MAX_STAGED = MAX_LOG >> 2
-_LOOKED_EVERY = 1 << 24  # so many bytes that arrive, how much waits is looked at
+_BLOCK = 1 << 12  # what a file takes of a disk is a multiple of this, so many tiny ones take more than they hold
 _STAGED_AGAIN = 3  # times that chunks are sent for one parcel: an erasure that comes in meanwhile clears what waits
 _SHA256 = re.compile(r"[0-9a-f]{64}\Z")
 
@@ -306,35 +309,97 @@ def _cut(log: str, data: bytes, start: int = 0) -> Iterator[Tail]:
         yield piece()
 
 
-class Arriving:
-    """A chunk on its way into a store: written to a file beside where it is to be, and never held. It is told to
-    ``make_room`` as it grows, and raises what that does."""
+def _room_of(size: int) -> int:
+    return max(1, -(-size // _BLOCK)) * _BLOCK
 
-    def __init__(self, sha256: str, staged: Path, make_room: Callable[[], None]) -> None:
-        self._sha256, self._staged, self._make_room = sha256, staged, make_room
-        self._unseen = 0
+
+class _Room:
+    """The room that is left in one folder where chunks arrive, and wait for their logs.
+
+    Whoever writes there takes the room first, however many do so at once. So what is there is known without a look at
+    the folder until it may be too much: only then is it counted, and what nobody has written to for longest goes."""
+
+    def __init__(self) -> None:
+        self._lock, self._taken = threading.Lock(), MAX_LOG  # at most; nobody has looked yet
+
+    def take(self, size: int, folder: Path, own: str = "") -> None:
+        """Room for ``size`` more in ``folder``, for the file named ``own`` there. Raises :class:`TooLarge` when that
+        is too much by itself."""
+        with self._lock:
+            if self._taken + size > MAX_STAGED:
+                self._taken = self._make_room(size, folder, own)
+            self._taken += size
+
+    @staticmethod
+    def _make_room(size: int, folder: Path, own: str) -> int:
+        """What is taken once there is room for ``size`` more. A sixteenth is left free besides, so that not every chunk
+        that comes to a full folder has it counted again."""
+        taken, others = 0, list[tuple[int, int, Path]]()
+        for path in folder.iterdir():
+            with contextlib.suppress(FileNotFoundError):
+                stat = path.stat()
+                taken += _room_of(stat.st_size)
+                if path.name != own and path.suffix != OWED:
+                    others.append((stat.st_mtime_ns, _room_of(stat.st_size), path))
+        if taken + size > MAX_STAGED:
+            for _, room, path in sorted(others):
+                with contextlib.suppress(FileNotFoundError):  # it is whole just now, or was taken in
+                    _give_up(path)
+                taken -= room
+                if taken + size <= MAX_STAGED - (MAX_STAGED >> 4):
+                    break
+        if taken + size > MAX_STAGED:
+            raise TooLarge(f"a chunk is more than the {in_bytes(MAX_STAGED)} that may arrive at once")
+        return taken
+
+
+def _give_up(path: Path) -> None:
+    """Do away with a file that may still be written to: it takes no room from now on, and :class:`Arriving` sees that
+    it is gone. One that the vault has too stays whole there."""
+    with path.open("r+b") as file:
+        path.unlink()
+        if not os.fstat(file.fileno()).st_nlink:
+            file.truncate()
+
+
+class Arriving:
+    """A chunk on its way into a store: written to a file beside where it is to be, and never held. It takes its room
+    before each piece. When others need that and this one is held up, it is given up, and the next piece raises
+    :class:`TooLarge`. Its file is locked for as long as it goes on, by which others know it from one that was left
+    behind."""
+
+    def __init__(self, sha256: str, staged: Path, room: _Room) -> None:
+        self._sha256, self._staged, self._room, self._size = sha256, staged, room, 0
+        room.take(_room_of(0), staged.parent)
         fd, self._name = tempfile.mkstemp(dir=staged.parent, prefix=".tmp-")
         self._file: BinaryIO = os.fdopen(fd, "w+b")
+        fcntl.flock(self._file, fcntl.LOCK_EX)
+
+    def _still_there(self) -> None:
+        if not os.fstat(self._file.fileno()).st_nlink:
+            raise TooLarge("others needed the room, and this chunk was held up for longer: exchange again")
 
     def write(self, piece: bytes) -> None:
+        self._still_there()
+        more = _room_of(self._size + len(piece)) - _room_of(self._size)
+        self._room.take(more, self._staged.parent, os.path.basename(self._name))
+        self._size += len(piece)
         self._file.write(piece)
-        self._unseen += len(piece)
-        if self._unseen >= _LOOKED_EVERY:
-            self._look()
-
-    def _look(self) -> None:
-        self._file.flush()
-        self._make_room()
-        self._unseen = 0
+        self._file.flush()  # by the size of the file, others see how much room is left
 
     def keep(self) -> None:
         """Put it where it is to be, now that all of it is here. Raises :class:`ExchangeError` if it is not what its
         name says."""
         self._file.seek(0)
-        if _measured(self._sha256, self._file) is None:
+        is_whole = _measured(self._sha256, self._file) is not None
+        self._still_there()
+        if not is_whole:
             raise ExchangeError(f"chunk {self._sha256} arrived damaged")
-        self._look()
-        os.replace(self._name, self._staged)
+        try:
+            os.replace(self._name, self._staged)
+        except FileNotFoundError:
+            self._still_there()
+            raise
 
     def discard(self) -> None:
         """Be done with it; what was not kept is gone."""
@@ -345,11 +410,13 @@ class Arriving:
 
 @dataclass(frozen=True)
 class Store:
-    """The vault and the annotations of one owner on this machine. ``device`` is the name it writes under."""
+    """The vault and the annotations of one owner on this machine. ``device`` is the name it writes under. Chunks that
+    arrive at once arrive in one object of these, which knows how much they are together."""
 
     vault: Path
     annotations: Path
     device: str
+    _room: _Room = field(default_factory=_Room, repr=False, compare=False)
 
     @property
     def _staging(self) -> Path:
@@ -518,26 +585,7 @@ class Store:
         """A chunk to be staged a piece at a time."""
         self._chunk_path(sha256)
         self._staging.mkdir(parents=True, exist_ok=True, mode=0o700)
-        return Arriving(sha256, self._staged(sha256), self._make_room)
-
-    def _make_room(self) -> None:
-        """Do away with the chunks that have waited longest, for as long as more than :data:`MAX_STAGED` wait. Raises
-        :class:`TooLarge` when those that are still arriving are too many by themselves."""
-        waiting: list[tuple[int, int, Path]] = []
-        for path in self._staging.iterdir():
-            with contextlib.suppress(FileNotFoundError):
-                stat = path.stat()
-                waiting.append((stat.st_mtime_ns, stat.st_size, path))
-        over = sum(size for _, size, _ in waiting) - MAX_STAGED
-        for _, size, path in sorted(waiting) if over > 0 else ():
-            if _SHA256.match(path.stem) is None:
-                continue
-            path.unlink(missing_ok=True)
-            over -= size
-            if over <= 0:
-                return
-        if over > 0:
-            raise TooLarge(f"more than {in_bytes(MAX_STAGED)} of text arrived at once")
+        return Arriving(sha256, self._staged(sha256), self._room)
 
     def tidy(self) -> None:
         """Do what exchanges and erasures that were cut off still owe, and away with the chunks that they left here an

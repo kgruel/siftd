@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import fcntl
 import hashlib
 import itertools
 import json
@@ -51,6 +52,7 @@ from siftd.capture.exchange import (
     StandIn,
     Store,
     Tail,
+    TooLarge,
     Unexplained,
     log_of,
     pull,
@@ -1338,6 +1340,94 @@ def test_a_log_of_tags_that_was_cut_off_says_the_same_to_everybody(said: int, cu
             )
             for folder in (laptop.annotations, hub.annotations, root / "backup" / "annotations"):
                 assert read_annotations(folder) == events
+
+
+_BLOCK, _ROOM = 4096, 16 * 4096
+
+
+@given(
+    steps=st.lists(
+        st.tuples(
+            st.sampled_from(["whole", "send", "write"]), st.integers(0, 3), st.sampled_from([1, 4095, 9000, 30_000])
+        )
+        | st.tuples(st.just("write"), st.integers(0, 3), st.sampled_from([4096, 30_000, 70_000]))
+        | st.tuples(st.sampled_from(["the rest", "keep", "give up", "tidy"]), st.integers(0, 3), st.just(0)),
+        max_size=40,
+    )
+)
+@settings(max_examples=200, deadline=None)
+@patch("siftd.capture.exchange.MAX_STAGED", _ROOM)
+def test_what_arrives_at_once_and_what_waits_take_no_more_room_than_they_may(steps: list[tuple[str, int, int]]) -> None:
+    """Chunks come to one store side by side, in pieces, and wait there for their logs. At any time their files take no
+    more of the disk than all of them may. A piece is refused only where its own chunk is too much. When the room is
+    needed, and at no other time, those go that nothing was written to for longest, whether they are whole or not; but
+    never what another parcel notes there while it is taken in."""
+
+    def room(size: int) -> int:
+        return max(1, -(-size // _BLOCK)) * _BLOCK
+
+    with tempfile.TemporaryDirectory(prefix="siftd_room_") as tmp, contextlib.ExitStack() as opened:
+        hub, folder = Store(Path(tmp) / "vault", Path(tmp) / "tags", "hub"), Path(tmp) / "vault-incoming"
+        Vault(hub.vault, "hub")
+        (taken_in := Path(tmp) / "chunks").mkdir()
+        folder.mkdir()
+        live: dict[int, tuple[Any, str, bytes, list[bytes]]] = {}  # what arrives, its file, and what it is to be
+        there = {"note.owed": (0, _BLOCK)}  # each file, by when it was last written to, and the room it takes
+        fcntl.flock(opened.enter_context((folder / "note.owed").open("wb")), fcntl.LOCK_EX)
+
+        def make_room(own: str, more: int) -> bool:
+            """Whether there is some, once what has to go for it is gone."""
+            taken = sum(size for _, size in there.values()) + more
+            for _, size, name in sorted((*at, name) for name, at in there.items()) if taken > _ROOM else ():
+                if name not in (own, "note.owed") and taken > _ROOM - _ROOM // 16:
+                    del there[name]
+                    taken -= size
+            return taken <= _ROOM
+
+        of = {"whole": ("send", "the rest", "keep")}
+        single = [(one, which, size) for what, which, size in steps for one in of.get(what, (what,))]
+        for n, (what, which, size) in enumerate(single, start=int(time.time())):
+            if what == "tidy":
+                hub.tidy()
+            elif what in ("send", "write") and which not in live:
+                text = hashlib.shake_256(b"%d" % n).digest(size)
+                sha, packed = hashlib.sha256(text).hexdigest(), rawcask_zstd.compress(text)
+                assert make_room("", _BLOCK)
+                arriving, before = hub.arriving(sha), set(there)
+                opened.callback(arriving.discard)
+                (name,) = {path.name for path in folder.iterdir()} - before
+                there[name] = n, _BLOCK
+                live[which] = arriving, name, packed, []
+            if which in live and what not in ("tidy", "send"):
+                arriving, name, packed, pieces = live[which]
+                so_far = b"".join(pieces)
+                piece = packed[len(so_far) :] if what == "the rest" else bytes(size)
+                more = room(len(so_far) + len(piece)) - room(len(so_far))
+                if what in ("write", "the rest"):
+                    fits = name in there and make_room(name, more)
+                    with contextlib.nullcontext() if fits else pytest.raises(TooLarge):
+                        arriving.write(piece)
+                        pieces.append(piece)
+                        there[name] = n, room(len(so_far) + len(piece))
+                else:
+                    del live[which]
+                    is_there = there.pop(name, None)
+                    if what == "keep":
+                        refused = ExchangeError if is_there else TooLarge
+                        with contextlib.nullcontext() if is_there and so_far == packed else pytest.raises(refused):
+                            arriving.keep()
+                            name = f"{hashlib.sha256(rawcask_zstd.decompress(packed)).hexdigest()}.zst"
+                            there[name] = is_there or (0, 0)
+                            os.link(folder / name, taken_in / name)  # as for a log that is just being taken in
+                    arriving.discard()
+            for name, (at, _) in there.items():
+                os.utime(folder / name, (at, at))  # a clock may tell no two of them apart
+            assert {path.name: room(path.stat().st_size) for path in folder.iterdir()} == {
+                name: size for name, (_, size) in there.items()
+            }
+            assert sum(size for _, size in there.values()) <= _ROOM
+        for path in taken_in.iterdir():
+            assert hashlib.sha256(rawcask_zstd.decompress(path.read_bytes())).hexdigest() == path.stem
 
 
 _IMPORTS = _ROWS, _OLD_NAMES, _MORE = tuple(imported_source(f"session:{_OPEN}", kind) for kind in OLD_KINDS)
