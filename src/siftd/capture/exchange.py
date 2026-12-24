@@ -48,7 +48,6 @@ _PARCEL_LOG_BYTES, _PARCEL_CHUNKS = 8 << 20, 64
 _STAGED_FOR = 3600.0  # seconds a chunk waits for its log: an exchange given up must not keep text for good
 _STAGED_AGAIN = 3  # times that chunks are sent for one parcel: an erasure that comes in meanwhile clears what waits
 _SHA256 = re.compile(r"[0-9a-f]{64}\Z")
-_SOURCE_LOG = re.compile(r"sources(/[A-Za-z0-9._~%-]+)+\.jsonl\Z")
 
 
 class ExchangeError(ValueError):
@@ -173,6 +172,14 @@ def source_of(log: str) -> str:
     return source_name(log.removeprefix("sources/").removesuffix(".jsonl"))
 
 
+def _is_manifest(log: str) -> bool:
+    """Whether ``log`` is what a source is kept under. A source has no part that is empty, ``.`` or ``..``."""
+    try:
+        return log_of(Address("local", source_of(log)).source) == log
+    except VaultError:
+        return False
+
+
 @lru_cache(maxsize=64)
 def _erasures_in(logs: tuple[tuple[Path, int, int], ...]) -> dict[tuple[str, str], list[tuple[str, bytes]]]:
     found: dict[tuple[str, str], list[tuple[str, bytes]]] = {}
@@ -213,12 +220,13 @@ class Store:
         return spelled or [self.annotations / f"{device}.jsonl"]
 
     def _paths(self, device: str, log: str) -> list[Path]:
-        """Where ``log`` of ``device`` is kept, or would be."""
+        """Where ``log`` of ``device`` is kept, or would be. The other side names both, and here they are a path: one
+        that names no device, or no source as ``rawcask`` allows them, could lead out of the device's folder."""
         if not DEVICE.fullmatch(device):
             raise ExchangeError(f"not a device name: {device!r:.80}")
         if log == ANNOTATIONS:
             return self._annotation_logs(device)
-        if log != ERASURES and not (_SOURCE_LOG.match(log) and log_of(source_of(log)) == log):
+        if log != ERASURES and not _is_manifest(log):
             raise ExchangeError(f"not a log of a device: {log!r:.120}")
         return [self.vault / "devices" / device / log]
 

@@ -2338,7 +2338,7 @@ requires-dist = [
     { name = "onnxruntime", marker = "extra == 'embed'" },
     { name = "onnxruntime", marker = "extra == 'embed-local'" },
     { name = "painted", specifier = ">=0.15.0" },
-    { name = "platmap", specifier = ">=0.2.0" },
+    { name = "platmap", specifier = ">=0.2.0,<0.3" },
     { name = "playwright", marker = "extra == 'browser'", specifier = "==1.63.0" },
     { name = "pyjwt", extras = ["crypto"], marker = "extra == 'serve'" },
     { name = "pytest", marker = "extra == 'dev'", specifier = ">=8.0" },
