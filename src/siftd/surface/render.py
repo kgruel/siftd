@@ -19,6 +19,7 @@ import mistune
 from faceplate import Answer, to_json
 from painted import Block, Line, Span, Style, join_vertical, print_block
 
+from siftd.config import SET, is_secret
 from siftd.peek import FollowTurn, LiveSession
 
 _HEADING = Style(fg="cyan", bold=True)
@@ -555,6 +556,8 @@ def _settings(key: str, value: Any) -> list[str]:
     """``value`` as lines of dotted keys, each value written as config.toml has it."""
     if isinstance(value, Mapping) and (value or not key):
         return [line for name, under in value.items() for line in _settings(f"{key}.{name}" if key else name, under)]
+    if value == SET and is_secret(key):
+        return [f"{key} = {SET}"]
     return [f"{key} = {json.dumps(value, ensure_ascii=False, default=str)}"]
 
 
@@ -563,7 +566,9 @@ def _said_config(payload: Mapping[str, Any]) -> list[str]:
         where = payload.get("path", "config.toml")
         return _settings("", payload["config"]) or [f"Nothing is set: {where} is not there or empty."]
     if "found" not in payload:
-        return [f"Set {_settings(payload['key'], payload['value'])[0]} in {payload['path']}."]
+        key, value = payload["key"], payload["value"]
+        what = key if value == SET and is_secret(key) else _settings(key, value)[0]
+        return [f"Set {what} in {payload['path']}."]
     if not payload["found"]:
         return [f"{payload['key']} is not set."]
     return _settings(payload["key"], payload["value"])

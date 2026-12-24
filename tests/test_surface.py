@@ -389,6 +389,15 @@ def test_ops_capture_erase_rebuild_ingest_tag_config(tmp_path: Path, monkeypatch
     with pytest.raises(BadInput):
         faceplate_call(cat, ops["config"], {"value": "123"}, source="json", caller=caller)
 
+    # a secret is given to who asks for it by its whole key, and to nobody who lists
+    def config(**asked: str) -> dict[str, Any]:
+        return to_json(faceplate_call(cat, ops["config"], asked, source="json", caller=caller))
+
+    assert config(key="sync.remotes.lab.auth.token", value="hush")["value"] == "(set)"
+    assert config(key="sync.remotes.lab.auth.token")["value"] == "hush"
+    assert config(key="sync.remotes.lab.auth")["value"] == {"token": "(set)"}
+    assert config()["config"]["sync"]["remotes"]["lab"]["auth"] == {"token": "(set)"}
+
 
 # --- renderers & painted no_color discipline ---------------------------------
 
@@ -968,6 +977,8 @@ def test_what_a_command_did_is_said_in_words() -> None:
             ["serve.port = 8484", 'serve.hosts = ["box.lan"]'],
         ),
         ("config", {"key": "serve.port", "found": False, "value": None}, ["serve.port is not set."]),
+        ("config", {"config": {"auth": {"token": "(set)"}}}, ["auth.token = (set)"]),
+        ("config", {"key": "auth.token", "value": "(set)", "path": "/c"}, ["Set auth.token in /c."]),
         (
             "config",
             {"key": "serve.port", "value": 8484, "path": "/c/config.toml"},
