@@ -2047,7 +2047,8 @@ def test_a_named_config_is_the_only_one_that_any_command_reads(
     def run(*command: str, rc: int = 0, but: str = "") -> str:
         done, out, err = _siftd(f"--config={named}", *command)
         assert done == rc and (but in err if but else err == ""), (command, err)
-        assert not re.search("toml|TOML|configuration", (out + err).replace(str(named), "")), (command, out, err)
+        other = (out + err).replace(str(named), "").replace(str(pricing_override_file()), "")  # is no config
+        assert not re.search("toml|TOML|configuration", other), (command, out, err)
         return out
 
     run("capture", "--path", str(log), "--force", "--quiet")
