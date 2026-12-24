@@ -23,7 +23,7 @@ from typing import Literal
 from siftd.annotations import (
     AnnotationEvent,
     AnnotationState,
-    append_annotation,
+    append_annotations,
     device_log_path,
     effective_tags_by_session,
     format_utc_instant,
@@ -69,18 +69,16 @@ class _Logs:
 
     def append(self, said: Iterable[_Said]) -> None:
         """Write each in its account's log, or refuse before any is written."""
-        records = [
-            (account, AnnotationEvent(target=target, tag=tag, state=state, at=format_utc_instant(), by=self.actor))
-            for account, target, tag, state in said
-        ]
-        folders = {account: self.folder(account) for account, _ in records}
+        records: dict[str | None, list[AnnotationEvent]] = {}
+        for account, target, tag, state in said:
+            event = AnnotationEvent(target=target, tag=tag, state=state, at=format_utc_instant(), by=self.actor)
+            records.setdefault(account, []).append(event)
+        folders = {account: self.folder(account) for account in records}
         for account, folder in folders.items():
             device_log_path(folder, self.device)
             tag_events(account, folder, (), server=self.device)
-        for account, ev in records:
-            append_annotation(
-                folders[account], self.device, target=ev.target, tag=ev.tag, state=ev.state, by=ev.by, at=ev.at
-            )
+        for account, folder in folders.items():
+            append_annotations(folder, self.device, records[account])
 
 
 def _tag_used(conn: sqlite3.Connection, tag: str) -> bool:

@@ -1,20 +1,26 @@
-"""Per-device append-only session annotations (``annotations/<device>.jsonl``).
+"""What people say of their conversations: append-only logs, one a device (``annotations/<device>.jsonl``).
 
-Durable state for user tags — never stored exclusively inside the disposable
-index. Each device appends only to its own ``<device>.jsonl`` file, so
-multi-device replication is conflict-free file copy.
+Durable state, never stored only in the disposable index: which tags a conversation has, and which project it is in.
+Each device appends only to its own ``<device>.jsonl`` file, so copying the files replicates it without conflicts.
 
-Each line is compact canonical JSON:
-    {"edge": "edge:tagged:session:<h>/<sid>:<tag>",
-     "target": "session:<h>/<sid>",
-     "tag": "<tag>",
-     "state": "present" | "absent",
-     "at": "2026-12-09T12:00:00.000000Z",
-     "by": "<actor>"}
+Each line is compact canonical JSON, and says one of two things. That something has a tag, or not:
+    {"at": "2026-12-09T12:00:00.000000Z", "by": "<actor>", "edge": "edge:tagged:<target>:<tag>",
+     "state": "present" | "absent", "tag": "<tag>", "target": "session:<h>/<sid>" | "project:<name>"}
+Or which one project it is in:
+    {"at": ..., "by": ..., "edge": "edge:placed:<target>", "project": "<name>", "state": "present",
+     "target": "session:<h>/<sid>" | "folder:/home/ada/work" | "repository:github.com/acme"}
+What takes that back is ``"absent"`` with ``"project": null``: it names no project, so that it can be told to a server
+that is to hear of some projects only (:mod:`siftd.capture.exchange`).
 
-Folding the union of all devices' logs uses a commutative, associative,
-idempotent LWW-element-set ordered by ``(utc_instant, state, by)`` per
-``(target, tag)`` (add-wins on exact timestamp tie).
+What is said of a folder or a repository holds for all that is below it, and what is said of a project for every
+conversation in it (:mod:`siftd.index.projects`).
+
+Folding the union of all devices' logs uses a commutative, associative, idempotent LWW-element-set ordered by
+``(utc_instant, state, by, project)`` per ``(target, tag)`` (add-wins on exact timestamp tie). Of the project of a
+target there is one, so there the ``tag`` is None.
+
+A line whose edge is of a kind that this siftd has not heard of was written by a newer one. It is kept and passed on,
+and says nothing here (:func:`of_another_kind`). Any other line that is no such record stops the reader.
 """
 
 from __future__ import annotations
@@ -22,20 +28,24 @@ from __future__ import annotations
 import fcntl
 import json
 import os
-from collections.abc import Iterable
+import re
+from collections import Counter
+from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal
 
-from siftd.ids import annotation_edge_ref, parse_session_ref
+from siftd.ids import annotation_edge_ref, is_project_name, placement_edge_ref
 
 AnnotationState = Literal["present", "absent"]
 _VALID_STATES = ("present", "absent")
+_EDGE_KIND = re.compile(r"edge:([a-z][a-z0-9_-]{0,31}):[^\s]+\Z")
+_OUR_KINDS = frozenset({"tagged", "placed"})
 
 
 class AnnotationLogError(ValueError):
-    """A line of a tag log that is no record of a tag. ``where`` names the line, and nothing of what stands in it."""
+    """A line of an annotation log that is no record of one. ``where`` names the line, and nothing of what it says."""
 
     def __init__(self, path: Path, lineno: int, what: object) -> None:
         self.where = f"{path}:{lineno}"
@@ -44,33 +54,45 @@ class AnnotationLogError(ValueError):
 
 @dataclass(frozen=True)
 class AnnotationEvent:
-    """One append-only annotation edge event."""
+    """One line of a log: that ``target`` has a ``tag`` or not, or, with no ``tag``, which ``project`` it is in. None is
+    what takes that back."""
 
-    target: str  # canonical session ref: session:<harness>/<sid>
-    tag: str
+    target: str  # canonical ref: session:<harness>/<sid>, folder:..., repository:... or project:...
+    tag: str | None
     state: AnnotationState
     at: str  # UTC ISO-8601 instant ending in 'Z'
     by: str
+    project: str | None = None
 
     def __post_init__(self) -> None:
-        parse_session_ref(self.target)
-        annotation_edge_ref(self.target, self.tag)
+        _ = self.edge
         if self.state not in _VALID_STATES:
             raise ValueError(f"invalid annotation state: {self.state!r}")
+        if self.project is not None and (self.tag is not None or not is_project_name(self.project)):
+            raise ValueError(f"invalid project: {self.project!r:.200}")
+        if self.tag is None and (self.project is None) != (self.state == "absent"):
+            raise ValueError(f"a line says which project, or takes one back and names none: {self.state!r}")
         parse_utc_instant(self.at)
         if not self.by or not self.by.isprintable():
             raise ValueError(f"invalid annotation actor 'by': {self.by!r}")
 
+    @classmethod
+    def placing(cls, target: str, project: str | None, *, at: str, by: str) -> AnnotationEvent:
+        """That ``target`` is in ``project``, or with None in none by what was said of it."""
+        return cls(target, None, "absent" if project is None else "present", at, by, project)
+
     @property
     def edge(self) -> str:
-        """Canonical sln edge ref ``edge:tagged:<target>:<tag>``."""
+        """Canonical sln edge ref ``edge:tagged:<target>:<tag>``, or ``edge:placed:<target>``."""
+        if self.tag is None:
+            return placement_edge_ref(self.target)
         return annotation_edge_ref(self.target, self.tag)
 
-    def to_dict(self) -> dict[str, str]:
+    def to_dict(self) -> dict[str, str | None]:
         return {
             "edge": self.edge,
             "target": self.target,
-            "tag": self.tag,
+            **({"project": self.project} if self.tag is None else {"tag": self.tag}),
             "state": self.state,
             "at": self.at,
             "by": self.by,
@@ -84,18 +106,11 @@ class AnnotationEvent:
 
     @classmethod
     def from_dict(cls, raw: dict[str, object]) -> AnnotationEvent:
-        target = raw.get("target")
-        tag = raw.get("tag")
-        state = raw.get("state")
-        at = raw.get("at")
-        by = raw.get("by")
-        if not (
-            isinstance(target, str)
-            and isinstance(tag, str)
-            and isinstance(state, str)
-            and isinstance(at, str)
-            and isinstance(by, str)
-        ):
+        target, state, at, by = (raw.get(key) for key in ("target", "state", "at", "by"))
+        what = raw.get("project" if "project" in raw else "tag")
+        if not (isinstance(target, str) and isinstance(state, str) and isinstance(at, str) and isinstance(by, str)):
+            raise ValueError(f"malformed annotation record: {raw!r}")
+        if ("project" in raw) == ("tag" in raw) or not (isinstance(what, str) or (what is None and "project" in raw)):
             raise ValueError(f"malformed annotation record: {raw!r}")
         if state == "present":
             lit_state: AnnotationState = "present"
@@ -103,11 +118,26 @@ class AnnotationEvent:
             lit_state = "absent"
         else:
             raise ValueError(f"invalid annotation state: {state!r}")
-        ev = cls(target=target, tag=tag, state=lit_state, at=at, by=by)
+        tag, project = (None, what) if "project" in raw else (what, None)
+        ev = cls(target=target, tag=tag, state=lit_state, at=at, by=by, project=project)
         edge = raw.get("edge")
         if edge is not None and edge != ev.edge:
             raise ValueError(f"annotation edge {edge!r} does not match {ev.edge!r}")
         return ev
+
+
+def of_another_kind(raw: Mapping[str, object]) -> str | None:
+    """The kind of a line that a newer siftd wrote, by the name in its edge; None for one that this siftd knows, or that
+    is no whole line: every one says of what, when and by whom."""
+    kind = _EDGE_KIND.match(edge) if isinstance(edge := raw.get("edge"), str) else None
+    at, by, target = raw.get("at"), raw.get("by"), raw.get("target")
+    if kind is None or kind[1] in _OUR_KINDS or not (isinstance(target, str) and isinstance(by, str)):
+        return None
+    try:
+        parse_utc_instant(at if isinstance(at, str) else "")
+    except ValueError:
+        return None
+    return kind[1] if target and by and by.isprintable() else None
 
 
 def format_utc_instant(dt: datetime | None = None) -> str:
@@ -165,11 +195,9 @@ def append_annotations(annotations_dir: Path, device: str, events: Iterable[Anno
         os.fsync(log.fileno())
 
 
-def read_device_log(path: Path) -> list[AnnotationEvent]:
-    """Read all annotation events from one JSONL log file."""
+def _records(path: Path) -> Iterator[tuple[int, dict[str, object]]]:
     if not path.is_file():
-        return []
-    events: list[AnnotationEvent] = []
+        return
     with path.open("rb") as f:
         for lineno, raw in enumerate(f, start=1):
             stripped = raw.strip()
@@ -181,11 +209,26 @@ def read_device_log(path: Path) -> list[AnnotationEvent]:
                 raise AnnotationLogError(path, lineno, "invalid JSON annotation line") from exc
             if not isinstance(obj, dict):
                 raise AnnotationLogError(path, lineno, "expected JSON object")
-            try:
-                events.append(AnnotationEvent.from_dict(obj))
-            except ValueError as exc:
-                raise AnnotationLogError(path, lineno, exc) from exc
+            yield lineno, obj
+
+
+def read_device_log(path: Path) -> list[AnnotationEvent]:
+    """Read all annotation events from one JSONL log file."""
+    events: list[AnnotationEvent] = []
+    for lineno, record in _records(path):
+        if of_another_kind(record) is not None:
+            continue
+        try:
+            events.append(AnnotationEvent.from_dict(record))
+        except ValueError as exc:
+            raise AnnotationLogError(path, lineno, exc) from exc
     return events
+
+
+def lines_of_other_kinds(annotations_dir: Path) -> Counter[str]:
+    """How many lines a newer siftd wrote that say nothing here, by their kind."""
+    logs = sorted(annotations_dir.glob("*.jsonl")) if annotations_dir.is_dir() else []
+    return Counter(kind for log in logs for _, record in _records(log) if (kind := of_another_kind(record)))
 
 
 def read_annotations(
@@ -209,17 +252,18 @@ def read_annotations(
     return out
 
 
-def _event_rank(ev: AnnotationEvent) -> tuple[datetime, int, str]:
-    """Total order for LWW fold: later instant wins, then 'present' > 'absent', then actor."""
-    return (parse_utc_instant(ev.at), 1 if ev.state == "present" else 0, ev.by)
+def _event_rank(ev: AnnotationEvent) -> tuple[datetime, int, str, str]:
+    """Total order for LWW fold: later instant wins, then 'present' > 'absent', then actor, then the project's name."""
+    return (parse_utc_instant(ev.at), 1 if ev.state == "present" else 0, ev.by, ev.project or "")
 
 
-def fold_annotations(events: Iterable[AnnotationEvent]) -> dict[tuple[str, str], AnnotationEvent]:
+def fold_annotations(events: Iterable[AnnotationEvent]) -> dict[tuple[str, str | None], AnnotationEvent]:
     """Pure, order-independent LWW-element-set fold of annotation events.
 
-    Returns the winning :class:`AnnotationEvent` for each ``(target, tag)``.
+    Returns the winning :class:`AnnotationEvent` for each ``(target, tag)``, and for each target that a project was said
+    of, under ``(target, None)``.
     """
-    winners: dict[tuple[str, str], AnnotationEvent] = {}
+    winners: dict[tuple[str, str | None], AnnotationEvent] = {}
     for ev in events:
         key = (ev.target, ev.tag)
         prev = winners.get(key)
@@ -229,10 +273,11 @@ def fold_annotations(events: Iterable[AnnotationEvent]) -> dict[tuple[str, str],
 
 
 def effective_tags_by_session(events: Iterable[AnnotationEvent]) -> dict[str, dict[str, AnnotationEvent]]:
-    """Return ``{target_session_ref: {tag: winning_present_event}}`` for active tags only."""
-    folded = fold_annotations(events)
+    """Return ``{target_session_ref: {tag: winning_present_event}}`` for active tags only, of those said of the session
+    itself: its project's are :attr:`siftd.index.projects.Said.tags`."""
+    said = (ev for ev in fold_annotations(events).values() if ev.tag is not None and ev.target.startswith("session:"))
     by_session: dict[str, dict[str, AnnotationEvent]] = {}
-    for (target, tag), ev in sorted(folded.items()):
+    for ev in sorted(said, key=lambda ev: (ev.target, ev.tag or "")):
         if ev.state == "present":
-            by_session.setdefault(target, {})[tag] = ev
+            by_session.setdefault(ev.target, {})[ev.tag or ""] = ev
     return by_session

@@ -664,6 +664,13 @@ def test_doctor_says_what_an_ingest_said_and_touches_nothing(
         ("type:flux", 3, 3, f"cap:bench/{odd}@1:3"),
         (UNNAMED, 2, 2, f"cap:bench/{odd}@1:4"),
     ]
+    ctx.annotations_dir.mkdir(exist_ok=True)
+    newer = {"edge": "edge:pinned:x:y", "target": "x:y", "at": "2026-05-03T10:00:00Z", "by": "marzipan"}
+    (ctx.annotations_dir / "phone.jsonl").write_text(f"{json.dumps(newer)}\n" * 2)
+    assert [f["kind"] for f in json.loads(ask("--json"))["findings"]] == ["newer-siftd", "not-an-account"]
+    assert (
+        "2 lines were written among the tags by a newer siftd, of a kind that this one does not know (pinned)" in ask()
+    )
     for device in ("laptop", "bench"):
         capture_vault.erase_source(own, Address(device, odd), reason="all of it")
     shutil.rmtree(account_dirs(ctx.accounts_dir, "ada")[0].parent)

@@ -75,12 +75,12 @@ def legacy_tags_to_events(legacy_tags_raw: Sequence[Sequence[str]]) -> list[Anno
 
 def events_to_legacy_tags(events: Sequence[AnnotationEvent]) -> list[list[str]]:
     """Encode legacy user-tag ``AnnotationEvent`` rows canonically for ``inc_state``."""
-    return sorted([ev.target, ev.tag, ev.at, ev.by] for ev in events)
+    return sorted([ev.target, ev.tag, ev.at, ev.by] for ev in events if ev.tag is not None)
 
 
 def fold_tag_events(
     events: Sequence[AnnotationEvent],
-) -> tuple[dict[tuple[str, str], AnnotationEvent], dict[str, dict[str, AnnotationEvent]]]:
+) -> tuple[dict[tuple[str, str | None], AnnotationEvent], dict[str, dict[str, AnnotationEvent]]]:
     """Fold annotation events into ``(folded_all, effective_by_canonical_ref)``."""
     return fold_annotations(events), effective_tags_by_session(events)
 
@@ -96,7 +96,7 @@ def compute_desired_tags(
     events: Sequence[AnnotationEvent] = (),
     derived: Mapping[str, Iterable[str]] = _EMPTY_DERIVED,
     legacy_derived: Mapping[str, Iterable[str]] = _EMPTY_DERIVED,
-    folded_all: Mapping[tuple[str, str], AnnotationEvent] | None = None,
+    folded_all: Mapping[tuple[str, str | None], AnnotationEvent] | None = None,
     effective: Mapping[str, Mapping[str, AnnotationEvent]] | None = None,
 ) -> dict[tuple[str, str], TagRow]:
     """Compute the exact desired ``session_tags`` table from LWW user events and derived tags.

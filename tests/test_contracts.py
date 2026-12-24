@@ -27,10 +27,13 @@ from rawcask.address import disk_name
 from siftd.annotations import (
     AnnotationEvent,
     append_annotation,
+    append_annotations,
     device_log_path,
     effective_tags_by_session,
     fold_annotations,
     format_utc_instant,
+    lines_of_other_kinds,
+    of_another_kind,
     parse_utc_instant,
     read_annotations,
     read_device_log,
@@ -44,11 +47,18 @@ from siftd.ids import (
     canonical_sid,
     capture_address_ref,
     event_id,
+    folder_ref,
     imported_ref,
     imported_source,
+    is_project_name,
     is_safe_id,
     normalize_workspace_path,
     parse_session_ref,
+    parse_target,
+    placement_edge_ref,
+    project_ref,
+    repository_address,
+    repository_ref,
     session_id,
     session_ref,
     workspace_id,
@@ -435,14 +445,24 @@ def test_annotation_tie_break_add_wins_and_per_device_roundtrip(tmp_path: Path) 
     assert effective[target]["pin"] == ev_add
 
 
+_SESSIONS_ST = st.sampled_from([session_ref("claude_code", "s1"), session_ref("codex_cli", "s2")])
+_CONTESTED_ST = {
+    "at": st.sampled_from([format_utc_instant(datetime(2026, 12, 9, 12, 0, s, tzinfo=UTC)) for s in range(3)]),
+    "by": st.sampled_from(["ada", "bob", "zoe"]),
+}
 _CONTESTED_EVENTS_ST = st.lists(
     st.builds(
         AnnotationEvent,
-        target=st.sampled_from([session_ref("claude_code", "s1"), session_ref("codex_cli", "s2")]),
+        target=_SESSIONS_ST | st.just(project_ref("siftd")),
         tag=st.sampled_from(["pin", "work:review"]),
         state=st.sampled_from(["present", "absent"]),
-        at=st.sampled_from([format_utc_instant(datetime(2026, 12, 9, 12, 0, s, tzinfo=UTC)) for s in range(3)]),
-        by=st.sampled_from(["ada", "bob", "zoe"]),
+        **_CONTESTED_ST,
+    )
+    | st.builds(
+        AnnotationEvent.placing,
+        _SESSIONS_ST | st.just(folder_ref("/code")),
+        st.sampled_from(["siftd", "notes", None]),
+        **_CONTESTED_ST,
     ),
     max_size=12,
 )
@@ -451,15 +471,17 @@ _CONTESTED_EVENTS_ST = st.lists(
 @given(events=_CONTESTED_EVENTS_ST)
 @settings(max_examples=150)
 def test_annotation_fold_keeps_the_latest_then_present_then_greatest_actor(events: list[AnnotationEvent]) -> None:
-    def rank(ev: AnnotationEvent) -> tuple[datetime, bool, str]:
-        return parse_utc_instant(ev.at), ev.state == "present", ev.by
+    """Of each tag of a target, and of the one project it is in: there the greatest name wins what is left of a tie."""
+
+    def rank(ev: AnnotationEvent) -> tuple[datetime, bool, str, str]:
+        return parse_utc_instant(ev.at), ev.state == "present", ev.by, ev.project or ""
 
     keys = {(ev.target, ev.tag) for ev in events}
     winners = {k: max((ev for ev in events if (ev.target, ev.tag) == k), key=rank) for k in keys}
     assert fold_annotations(events) == winners
     active: dict[str, dict[str, AnnotationEvent]] = {}
     for (target, tag), ev in winners.items():
-        if ev.state == "present":
+        if ev.state == "present" and tag is not None and target.startswith("session:"):
             active.setdefault(target, {})[tag] = ev
     assert effective_tags_by_session(events) == active
 
@@ -482,14 +504,30 @@ def test_annotation_fold_is_order_independent_across_spellings_of_one_instant(sp
 # Letters, numbers, punctuation and symbols: printable, never whitespace, often non-ASCII
 _WORD_ST = st.text(st.characters(categories=["L", "N", "P", "S"]), min_size=1, max_size=8)
 _MOMENT_ST = st.datetimes(min_value=datetime(2000, 1, 1), max_value=datetime(2100, 1, 1), timezones=st.just(UTC))
-_EVENT_ST = st.builds(
+_SAID_ST = {"at": _MOMENT_ST.map(format_utc_instant), "by": _ACTOR_ST | _WORD_ST.map(lambda w: f"{w} {w}")}
+_SESSION_ST = st.builds(session_ref, _HARNESS_ST, _SID_ST | _WORD_ST)
+_PROJECT_ST = st.lists(_WORD_ST, min_size=1, max_size=3).map(" ".join)
+_FOLDER_ST = st.lists(_WORD_ST.filter(lambda part: "/" not in part and set(part) != {"."}), max_size=4).map(
+    lambda parts: f"/{'/'.join(parts)}"
+)
+_HOST_ST = st.from_regex(r"[a-z0-9]([a-z0-9-]{0,6}[a-z0-9])?(\.[a-z]{2,3})?", fullmatch=True)
+_ADDRESS_ST = st.tuples(_HOST_ST, st.lists(st.from_regex(r"[a-z0-9_-]{1,8}", fullmatch=True), max_size=3)).map(
+    lambda parts: "/".join([parts[0], *parts[1]])
+)
+_TAG_EVENT_ST = st.builds(
     AnnotationEvent,
-    target=st.builds(session_ref, _HARNESS_ST, _SID_ST | _WORD_ST),
+    target=_SESSION_ST | _PROJECT_ST.map(project_ref),
     tag=_TAG_ST | _WORD_ST,
     state=st.sampled_from(["present", "absent"]),
-    at=_MOMENT_ST.map(format_utc_instant),
-    by=_ACTOR_ST | _WORD_ST.map(lambda w: f"{w} {w}"),
+    **_SAID_ST,
 )
+_PLACING_ST = st.builds(
+    AnnotationEvent.placing,
+    _SESSION_ST | _FOLDER_ST.map(folder_ref) | _ADDRESS_ST.map(repository_ref),
+    st.none() | _PROJECT_ST,
+    **_SAID_ST,
+)
+_EVENT_ST = _TAG_EVENT_ST | _PLACING_ST
 _NON_STR_ST = st.none() | st.integers() | st.booleans() | st.lists(st.integers(), min_size=1)
 
 
@@ -497,10 +535,13 @@ _NON_STR_ST = st.none() | st.integers() | st.booleans() | st.lists(st.integers()
 @settings(max_examples=150)
 def test_annotation_event_round_trips_through_its_canonical_json_line(ev: AnnotationEvent) -> None:
     record = ev.to_dict()
+    if ev.tag is not None:
+        what = {"edge": annotation_edge_ref(ev.target, ev.tag), "tag": ev.tag}
+    else:  # What takes a project back names none.
+        what = {"edge": placement_edge_ref(ev.target), "project": None if ev.state == "absent" else ev.project}
     assert record == {
-        "edge": annotation_edge_ref(ev.target, ev.tag),
+        **what,
         "target": ev.target,
-        "tag": ev.tag,
         "state": ev.state,
         "at": ev.at,
         "by": ev.by,
@@ -514,8 +555,12 @@ def test_annotation_event_round_trips_through_its_canonical_json_line(ev: Annota
 
 
 _BAD_FIELD_ST = {
-    "target": st.sampled_from(["", "s1", "session:/s1", "session:Claude/s1", "session:claude_code/s 1"]),
+    "target": st.sampled_from(
+        ["", "s1", "session:/s1", "session:Claude/s1", "session:claude_code/s 1", "folder:code", "folder:/code/../etc"]
+        + ["folder:/code/", "folder:/a b", "repository:GitHub.com/acme", "repository:/srv/x", "project:", "place:/code"]
+    ),
     "tag": st.sampled_from(["", "a b", "a\tb", "a\x00b"]),
+    "project": st.sampled_from(["", " api", "api\n", "a\x00b"]),
     "state": st.sampled_from(["", "Present", "ABSENT", "deleted"]),
     "at": st.sampled_from(["", "2026-12-09T12:00:00", "2026-12-09T12:00:00+00:00", "2026-12-09T12:00:00z", "noonZ"]),
     "by": st.sampled_from(["", "ada\x00", "ada\nzoe", "\u2028"]),
@@ -526,14 +571,82 @@ _BAD_FIELD_ST = {
 @settings(max_examples=150)
 def test_annotation_record_rejects_each_malformed_field(ev: AnnotationEvent, field: str, data: st.DataObject) -> None:
     record: dict[str, object] = dict(ev.to_dict())
+    field = {"tag": "project", "project": "tag"}.get(field, field) if field not in record else field
     missing = {k: v for k, v in record.items() if k != field}
-    for bad in (missing, {**record, field: data.draw(_BAD_FIELD_ST[field])}, {**record, field: data.draw(_NON_STR_ST)}):
+    no_text = data.draw(_NON_STR_ST.filter(lambda value: value is not record[field]))
+    for bad in (missing, {**record, field: data.draw(_BAD_FIELD_ST[field])}, {**record, field: no_text}):
         with pytest.raises(ValueError):
             AnnotationEvent.from_dict(bad)
     wrong_edge = data.draw(st.text().filter(lambda e: e != record["edge"]))
     with pytest.raises(ValueError):
         AnnotationEvent.from_dict({**record, "edge": wrong_edge})
     assert AnnotationEvent.from_dict({k: v for k, v in record.items() if k != "edge"}) == ev
+    # A line says one thing: of a tag or of a project, and it names a project unless it takes one back.
+    other = {"project": "api"} if ev.tag is not None else {"tag": "pin"}
+    with pytest.raises(ValueError):
+        AnnotationEvent.from_dict({k: v for k, v in {**record, **other}.items() if k != "edge"})
+    if ev.tag is None:
+        turned = {**record, "state": "absent" if ev.state == "present" else "present"}
+        with pytest.raises(ValueError):
+            AnnotationEvent.from_dict(turned)
+
+
+@given(name=_PROJECT_ST | st.text(max_size=6), folder=_FOLDER_ST | st.text(alphabet="/.a ", max_size=8))
+@example(name="siftd", folder="/")
+@example(name="a:b/c%2F", folder="/code/my notes")
+def test_each_thing_that_something_is_said_of_has_one_reference(name: str, folder: str) -> None:
+    ref = _built(project_ref, name)
+    assert (ref is not None) is is_project_name(name) is bool(name and name.isprintable() and name == name.strip())
+    if ref is not None:
+        assert parse_target(str(ref)) == ("project", name)
+        assert _built(placement_edge_ref, ref) is None  # a project is in no other
+    ref = _built(folder_ref, folder)
+    path = str(_built(normalize_workspace_path, folder))  # "None", which is no whole path either
+    parts = path.split("/")
+    whole = parts[0] == "" and "" not in parts[1:-1] and not {".", ".."} & set(parts)
+    assert (ref is not None) is (whole and path == path.strip())
+    if ref is not None:
+        kind, named = parse_target(str(ref))
+        assert (kind, folder_ref(named)) == ("folder", ref) and named == normalize_workspace_path(folder)
+        assert _built(annotation_edge_ref, ref, "pin") is None  # and a folder has no tags
+
+
+@given(address=_ADDRESS_ST, user=st.sampled_from(["", "git@", "x-token:abc@"]), port=st.sampled_from(["", ":2222"]))
+@example(address="github.com/acme/api", user="git@", port="")
+def test_a_repository_has_one_address_however_git_writes_it(address: str, user: str, port: str) -> None:
+    host, slash, path = address.partition("/")
+    spelled = [f"{scheme}://{user}{host}{port}{slash}{path}{end}" for scheme in ("https", "ssh") for end in ("", "/")]
+    if path:
+        spelled += [f"https://{host.upper()}/{path.title()}.git", f"ssh://{user}{host}{port}/{path}.git/"]
+        spelled += [f"{user if ':' not in user else ''}{host}:{path}.git"]
+    assert {repository_address(remote) for remote in [address, *spelled]} == {address}
+    assert parse_target(repository_ref(address)) == ("repository", address)
+    for nowhere in (None, "", f"/{path}", f"file://{host}/{path}", f"../{path}", f"~/{path}", "a b/c"):
+        assert repository_address(nowhere) is None
+
+
+@given(
+    said=st.lists(_EVENT_ST, max_size=3),
+    kind=st.from_regex(r"[a-z][a-z0-9_-]{0,9}", fullmatch=True).filter(lambda kind: kind not in ("tagged", "placed")),
+    at=st.integers(0, 3),
+)
+@settings(max_examples=25, deadline=None)
+def test_a_line_of_a_newer_siftd_is_kept_and_says_nothing(said: list[AnnotationEvent], kind: str, at: int) -> None:
+    """Only a line that is whole: what, when and by whom. Anything else in a log is damage, and stops its reader."""
+    newer = {"edge": f"edge:{kind}:x:y", "target": "x:y", "at": "2026-12-09T12:00:00Z", "by": "ada", "more": 1}
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        append_annotations(root, "laptop", said[:at])
+        with (path := device_log_path(root, "laptop")).open("ab") as log:
+            log.write(json.dumps(newer).encode() + b"\n")
+        append_annotations(root, "laptop", said[at:])
+        assert read_annotations(root) == said
+        assert lines_of_other_kinds(root) == {kind: 1}
+        for broken in ({**newer, "at": "noon"}, {**newer, "by": ""}, {**newer, "target": 7}, {**newer, "edge": "x"}):
+            assert of_another_kind(broken) is None
+            path.write_text(json.dumps(broken) + "\n")
+            with pytest.raises(ValueError):
+                read_annotations(root)
 
 
 @given(
@@ -580,8 +693,11 @@ def test_annotations_round_trip_through_per_device_logs(
         root = Path(tmp) / "data" / "annotations"  # neither exists yet: the first append makes both
         by_device: dict[str, list[AnnotationEvent]] = {}
         for device, ev in writes:
-            appended = append_annotation(root, device, target=ev.target, tag=ev.tag, state=ev.state, by=ev.by, at=ev.at)
-            assert appended == ev
+            if ev.tag is None:
+                append_annotations(root, device, [ev])
+            else:
+                said = {"target": ev.target, "tag": ev.tag, "state": ev.state, "by": ev.by, "at": ev.at}
+                assert append_annotation(root, device, **said) == ev
             by_device.setdefault(device, []).append(ev)
         for device, evs in by_device.items():
             path = device_log_path(root, device)

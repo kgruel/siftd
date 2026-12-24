@@ -60,6 +60,15 @@ def candidate_parent_sids(harness: str, parent_external_id: str) -> tuple[str, .
     return tuple(out)
 
 
+def candidate_parent_refs(harness: str, parent_external_id: str) -> tuple[str, ...]:
+    """The references that ``parent_external_id`` may be of, for a parent that is not in the index."""
+    refs = []
+    for sid in reversed(candidate_parent_sids(harness, parent_external_id)):
+        with contextlib.suppress(ValueError):
+            refs.append(session_ref(harness, sid))
+    return tuple(refs)
+
+
 def build_identity_maps(
     identities: Iterable[SessionIdentity],
 ) -> tuple[dict[tuple[str, str], str], dict[tuple[str, str], str]]:

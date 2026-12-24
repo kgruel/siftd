@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import shlex
 import sys
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -21,6 +21,7 @@ from faceplate import Remainder
 from rawcask import Address, Reader
 from rawcask.address import disk_name
 
+from siftd.annotations import lines_of_other_kinds
 from siftd.capture.vault import NotCaptured, find_erased_copies
 from siftd.index import StoresGoneError, require_stores
 from siftd.index.fingerprints import UnreadableAccount, reading
@@ -181,10 +182,13 @@ def _stores(index: IndexState, own: StoreDirs, accounts_dir: Path | None, *, ser
         try:
             look_over(account or _OWN, dirs, server=server)
             copies = list(_erased_copies(account, dirs.vault))
+            newer = lines_of_other_kinds(dirs.annotations) if dirs.annotations is not None else {}
         except UnreadableAccount as exc:
             yield _unreadable(account, exc.why, still_there=account in (index.accounts or ()))
             continue
         yield from copies
+        if newer:
+            yield _of_a_newer_siftd(account, newer)
         if account is not None and index.accounts is not None and account not in index.accounts:
             note = f"nothing of {account} is in the index: `siftd ingest` takes it in, or says where a log is damaged"
             yield Remainder(kind="account-not-indexed", note=note)
@@ -199,6 +203,16 @@ def _unreadable(account: str | None, why: str, *, still_there: bool) -> Remainde
         note = f"the next `siftd ingest` takes everything of {account} out of the index, until this is mended: {why}"
         return Remainder(kind="account-unreadable", note=note)
     return left_out(account, why)
+
+
+def _of_a_newer_siftd(account: str | None, kinds: Mapping[str, int]) -> Remainder:
+    lines = sum(kinds.values())
+    what, they = ("1 line was", "it says") if lines == 1 else (f"{lines:,} lines were", "they say")
+    note = (
+        f"{f'{account}: ' if account else ''}{what} written among the tags by a newer siftd, of a kind that this one "
+        f"does not know ({', '.join(sorted(kinds))}): kept and passed on, but {they} nothing here"
+    )
+    return Remainder(kind="newer-siftd", note=note, count=lines)
 
 
 def _erased_copies(account: str | None, vault_dir: Path | None) -> Iterator[Remainder]:

@@ -40,7 +40,7 @@ from typing import BinaryIO, NamedTuple, Protocol
 from rawcask import DEVICE, TARGET, Address, Chunk, Reader, Vault, VaultError, normalize_device
 from rawcask.address import disk_name, source_name
 
-from siftd.annotations import AnnotationEvent
+from siftd.annotations import AnnotationEvent, of_another_kind
 from siftd.capture.vault import classify_vault_source, in_bytes, sync_lock, too_large
 
 if sys.version_info >= (3, 14):
@@ -548,7 +548,7 @@ class Store:
             try:
                 if tail.log == ANNOTATIONS:
                     for record in records:
-                        AnnotationEvent.from_dict(record)
+                        of_another_kind(record) or AnnotationEvent.from_dict(record)
                     continue
                 for record in records:
                     _erased(record)
@@ -902,7 +902,10 @@ def offered(ours: Store, theirs: Side, chosen: Chosen | None = None) -> Iterator
         return at.device == me and goes(at.device, at.source)
 
     def tag_goes(line: bytes) -> bool:
-        return chosen is None or json.loads(line)["target"] in chosen.refs
+        if chosen is None:
+            return True
+        record = json.loads(line)
+        return of_another_kind(record) is None and record["target"] in chosen.refs
 
     @cache
     def said_there(device: str) -> dict[str, frozenset[bytes]]:
