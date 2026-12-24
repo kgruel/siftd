@@ -20,7 +20,8 @@ from siftd.pricing import PriceEntry
 # 8: what harnesslog could not take in of each log, in source_ledger.
 # 9: and the logs that could not be read, which are left out.
 # 10: what a conversation says after it was erased together with what was imported of it.
-FOLD_VERSION = 10
+# 11: no cost, and not $0, for what states no token counts.
+FOLD_VERSION = 11
 
 
 def canonical_json(obj: Any) -> str:
