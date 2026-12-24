@@ -12,6 +12,7 @@ from typing import Any, NamedTuple
 from harnesslog.decoders import HARNESSES
 from rawcask import Address
 
+from siftd.ids import parse_target
 from siftd.index._rules import AUTO_TAG_VOCABULARY, parse_date_bound, parse_model_name
 from siftd.index.ledger import UNREAD, is_news
 from siftd.pricing import PricingTable, compute_cost, load_pricing_reference
@@ -523,6 +524,45 @@ def build_workspaces_list(conn: sqlite3.Connection, *, n: int = 10000) -> dict[s
                 f"ORDER BY convs DESC, last_activity DESC, w.path, w.owner{f' LIMIT {int(n)}' if n > 0 else ''}"
             )
         ]
+    }
+
+
+def build_projects_list(
+    conn: sqlite3.Connection, *, name: str | None = None, owner: str | None = None
+) -> dict[str, Any]:
+    """The projects, or the one called ``name``, of all accounts or of ``owner``'s: how many conversations each has, by
+    what these are known to be in it, and what is said of it: its tags, and the folders and repositories that are in it.
+    ``without`` is how many conversations are in none."""
+    whose = " AND owner IS ?" if owner is not None else ""
+    params = [owner] if owner is not None else []
+    found: dict[str, dict[str, Any]] = {}
+
+    def project(called: str) -> dict[str, Any]:
+        new = {"name": called, "conversations": 0, "last_activity": None, "known": {}, "tags": [], "rules": []}
+        return found.setdefault(called, new)
+
+    for row in conn.execute(
+        "SELECT project, project_by, COUNT(*) AS convs, MAX(started_at) AS last_activity FROM sessions "
+        f"WHERE project IS NOT NULL{whose} GROUP BY project, project_by ORDER BY convs DESC, project_by",
+        params,
+    ):
+        one = project(str(row["project"]))
+        one["known"][str(row["project_by"])] = int(row["convs"])
+        one["conversations"] += int(row["convs"])
+        one["last_activity"] = max(filter(None, (one["last_activity"], row["last_activity"])), default=None)
+    for row in conn.execute(
+        f"SELECT owner, target, tag, project FROM project_lines WHERE 1{whose} ORDER BY target, tag, owner", params
+    ):
+        kind, called = parse_target(str(row["target"]))
+        if kind == "project":
+            project(called)["tags"].append({"tag": str(row["tag"]), **_owned(row["owner"])})
+        else:
+            project(str(row["project"]))["rules"].append({kind: called, **_owned(row["owner"])})
+    projects = [one for called, one in found.items() if name is None or called == name]
+    without = conn.execute(f"SELECT COUNT(*) FROM sessions WHERE project IS NULL{whose}", params).fetchone()
+    return {
+        "projects": sorted(projects, key=lambda one: (-one["conversations"], one["name"])),
+        "without": int(without[0]),
     }
 
 

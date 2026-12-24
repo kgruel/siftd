@@ -9,7 +9,7 @@ from __future__ import annotations
 import json
 import os
 import sys
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import asdict, is_dataclass
 from functools import lru_cache
 from pathlib import Path
@@ -20,6 +20,7 @@ from faceplate import Answer, to_json
 from painted import Block, Line, Span, Style, join_vertical, print_block
 
 from siftd.peek import FollowTurn, LiveSession
+from siftd.surface.projects import KNOWN_BY, is_known, why_there
 
 _HEADING = Style(fg="cyan", bold=True)
 _LABEL = Style(fg="yellow", bold=True)
@@ -260,13 +261,13 @@ def _md_conversation(conv: Mapping[str, Any]) -> str:
     lines = [f"# {title or project or workspace or cid}", ""]
     meta = [
         ("ID", cid),
-        ("Project", project if title else None),
+        ("Project", _project_and_why(conv)),
         ("Workspace", workspace),
         ("Harness", conv.get("harness")),
         ("Model", conv.get("model")),
         ("Started", conv.get("started_at")),
         ("Branch", conv.get("branch")),
-        ("Tags", ", ".join(str(t) for t in conv.get("tags") or ()) or None),
+        ("Tags", ", ".join(map(_tag_and_whose(conv), conv.get("tags") or ())) or None),
     ]
     lines.extend(f"- **{k}:** {v}" for k, v in meta if v)
     lines.append("")
@@ -284,6 +285,23 @@ def _md_conversation(conv: Mapping[str, Any]) -> str:
         elif resp := (turn.get("response") or turn.get("response_text")):
             lines.extend(["### Assistant", "", str(resp).strip(), ""])
     return "\n".join(lines).rstrip()
+
+
+def _tag_and_whose(conv: Mapping[str, Any]) -> Callable[[object], str]:
+    """How a tag of a conversation is written: with a word for one that it has by its project."""
+    by_project = frozenset(conv.get("project_tags") or ())
+    return lambda tag: f"{tag} (its project's)" if tag in by_project else str(tag)
+
+
+def _project_and_why(conv: Mapping[str, Any]) -> str | None:
+    """The project of a conversation, by what that is known, and what follows for a server that is sent this project
+    alone: a guess is not sent. None without one, or where the title says it and nobody knows more."""
+    if not (project := conv.get("project")):
+        return None
+    if not conv.get("project_by"):
+        return str(project) if conv.get("title") else None
+    held_back = "" if is_known(conv) else "; not sent to a server for this project"
+    return f"{project} ({why_there(conv)}{held_back})"
 
 
 def _md_table(headers: Sequence[str], align: Sequence[str], rows: Sequence[Sequence[str]], empty: str) -> str:
@@ -330,6 +348,77 @@ def _md_generic(payload: Mapping[str, Any]) -> str:
         else:
             lines.append(f"- **{k}:** {v}")
     return "\n".join(lines) if lines else "_Empty._"
+
+
+def _known_by(project: Mapping[str, Any]) -> list[str]:
+    """How many conversations are known to be in a project by what, the most first."""
+    return [f"{count:,} {KNOWN_BY[by]}" for by, count in project["known"].items()]
+
+
+def _said_of(project: Mapping[str, Any]) -> list[str]:
+    """What people said of a project: its tags, and what is in it."""
+    said = [("tag", one["tag"], one.get("owner")) for one in project["tags"]]
+    for rule in project["rules"]:
+        kind = "folder" if "folder" in rule else "repository"
+        said.append((kind, rule[kind], rule.get("owner")))
+    return [f"{kind} {name}{f', says {owner}' if owner else ''}" for kind, name, owner in said]
+
+
+def _in_no_project(payload: Mapping[str, Any]) -> str:
+    return f"{_conversations(payload['without'])} {'is' if payload['without'] == 1 else 'are'} in no project"
+
+
+def _md_projects(payload: Mapping[str, Any]) -> str:
+    rows = [
+        (
+            str(project["name"]),
+            f"{project['conversations']:,}",
+            str(project["last_activity"] or "-")[:10],
+            "<br>".join(_known_by(project)) or "-",
+            "<br>".join(_said_of(project)) or "-",
+        )
+        for project in payload["projects"]
+    ]
+    headers = ("Project", "Conversations", "Last", "Known by", "What people said")
+    table = _md_table(headers, ("---", "---:", "---", "---", "---"), rows, "_No projects._")
+    return f"{table}\n\n{_in_no_project(payload)}" if payload["without"] else table
+
+
+def _is_projects(payload: Mapping[str, Any]) -> bool:
+    return "projects" in payload and "without" in payload
+
+
+def _conversations(count: int) -> str:
+    return "1 conversation" if count == 1 else f"{count:,} conversations"
+
+
+def _about(payload: Mapping[str, Any]) -> str:
+    """What a person said something of."""
+    counts = (
+        (payload["about"] - payload["folders"] - payload["repositories"], "conversation", "conversations"),
+        (payload["folders"], "folder", "folders"),
+        (payload["repositories"], "repository", "repositories"),
+    )
+    return " and ".join(f"{count:,} {one if count == 1 else many}" for count, one, many in counts if count)
+
+
+def _said_lines(payload: Mapping[str, Any]) -> list[str]:
+    """The answer to who says which project things are in."""
+    project, changed, moved = payload["project"], payload["changed"], payload["moved"]
+    if project is None:
+        lines = [f"Taken back, for {_about(payload)}" if changed else "Nothing was said of that before"]
+    else:
+        lines = [f"In {project} now: {_about(payload)}" if changed else f"That was said to be in {project} already"]
+    if changed and payload["indexed"]:
+        changes = "changes" if moved == 1 else "change"
+        lines.append(f"{_conversations(moved) if moved else 'No conversation'} {changes} project by that")
+    for one in payload["conversations"]:
+        lines.append(f"  {one['id'][:14]}: {_project_and_why(one) or 'in no project'}")
+    return lines
+
+
+def _is_said_of_projects(payload: Mapping[str, Any]) -> bool:
+    return "moved" in payload and "changed" in payload
 
 
 _MOST_KINDS = 20  # of a list in the answer of `siftd doctor`; --json has them all
@@ -447,6 +536,10 @@ def render_markdown(data: Any) -> str:
         return str(payload)
     if payload.get("format") == "md" and isinstance(payload.get("content"), str):
         body = payload["content"]
+    elif _is_projects(payload):
+        body = _md_projects(payload)
+    elif _is_said_of_projects(payload):
+        body = "\n".join(f"- {line.strip()}" for line in _said_lines(payload))
     elif isinstance(payload.get("conversation"), Mapping):
         body = _md_conversation(payload["conversation"])
     elif isinstance(payload.get("turns"), list):
@@ -542,6 +635,21 @@ def _terminal_conversations(convs: Sequence[Mapping[str, Any]], *, width: int | 
     return _lines_to_block(lines)
 
 
+def _terminal_projects(payload: Mapping[str, Any]) -> Block:
+    if not payload["projects"]:
+        return _lines_to_block([_line(("No projects.", _DIM)), _line((_in_no_project(payload), _PLAIN))])
+    width = max(len("PROJECT"), *(len(str(project["name"])) for project in payload["projects"]))
+    lines = [_line((f"{'PROJECT'.ljust(width)}  CONVERSATIONS  LAST", _HEADING))]
+    for project in payload["projects"]:
+        row = f"{project['conversations']:>13,}  {str(project['last_activity'] or '-')[:10]}"
+        lines.append(_line((f"{str(project['name']).ljust(width)}  ", _LABEL), (row, _PLAIN)))
+        lines += [_line((f"  {said}", _PLAIN)) for said in _said_of(project)]
+        lines += [_line((f"  {known}", _DIM)) for known in _known_by(project)]
+    if payload["without"]:
+        lines.append(_line((_in_no_project(payload), _PLAIN)))
+    return _lines_to_block(lines)
+
+
 def _terminal_search(payload: Mapping[str, Any]) -> Block:
     q = payload.get("q") or payload.get("query") or ""
     lines = [_line((f"Search: {q} ", _HEADING), (f"({payload.get('mode') or 'auto'})", _DIM))]
@@ -570,7 +678,11 @@ def render_terminal(data: Any, *, op_name: str | None = None, width: int | None 
     if not isinstance(payload, Mapping):
         return markdown_to_block(str(payload), width=width)
 
-    if isinstance(payload.get("conversations"), list):
+    if _is_projects(payload):
+        body = _terminal_projects(payload)
+    elif _is_said_of_projects(payload):
+        body = _lines_to_block([_line((ln, _PLAIN)) for ln in _said_lines(payload)])
+    elif isinstance(payload.get("conversations"), list):
         body = _terminal_conversations(payload["conversations"], width=width)
     elif isinstance(payload.get("results"), list) and ("q" in payload or "mode" in payload):
         body = _terminal_search(payload)

@@ -16,9 +16,10 @@ from siftd.index import IndexBusyError, IndexUnavailableError
 from siftd.surface.backup import BackupResult, back_up
 from siftd.surface.importing import OldImport, import_old_database
 from siftd.surface.ops import CallContext, update_index_of
+from siftd.surface.projects import KNOWN_BY
 from siftd.surface.remote import HttpSide, Remote, RemoteError
 from siftd.surface.render import render_json
-from siftd.surface.sync import GUESSED_BY, Choice, Guess, Pulled, Pushed, pull_from, push_to
+from siftd.surface.sync import Choice, Guess, Pulled, Pushed, pull_from, push_to
 
 _OWN = "what this machine itself captured and tagged"
 
@@ -255,7 +256,7 @@ def _said_of_guesses(choice: Choice) -> list[str]:
         return []
     lines = ["Not to be sent, as it is a guess that they are of these projects:"]
     for (project, by), found in sorted(_together(choice.guesses).items()):
-        lines.append(f"  {project}: {_conversations(len(found))} {GUESSED_BY[by]}")
+        lines.append(f"  {project}: {_conversations(len(found))}, {KNOWN_BY[by]}")
         folders = Counter(guess.folder for guess in found if guess.folder)
         lines += [f"    {count:,} in {folder}" for folder, count in sorted(folders.items())]
     lines.append("`siftd project NAME --folder PATH` says it of all in a folder, and `siftd project NAME ID` of one")

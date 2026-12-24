@@ -156,6 +156,7 @@ def test_build_faces_catalog_and_schemas() -> None:
         "rebuild",
         "doctor",
         "search",
+        "project",
         "query",
         "show",
         "tag",
@@ -981,6 +982,7 @@ def test_mcp_server_registration_and_tool_execution(tmp_path: Path, monkeypatch:
         "rebuild",
         "doctor",
         "search",
+        "project",
         "query",
         "show",
         "tag",
@@ -992,9 +994,14 @@ def test_mcp_server_registration_and_tool_execution(tmp_path: Path, monkeypatch:
     assert tools["erase"].annotations.destructiveHint is True
     assert tools["tag"].annotations.readOnlyHint is False
 
+    # Which project things are in can be read, and nothing of it be said
+    assert tools["project"].annotations.readOnlyHint is True
+    assert set(tools["project"].parameters["properties"]) == {"name"}
+    assert not any("project" in name for name in tools["tag"].parameters["properties"])
+
     # read_only=True exposes only query tools
     ro_server = mcp_server.build_mcp_server(index_path=tmp_path / "index.db", read_only=True)
-    assert set(ro_server._tool_manager._tools) == {"doctor", "search", "query", "show", "export", "stats"}
+    assert set(ro_server._tool_manager._tools) == {"doctor", "search", "project", "query", "show", "export", "stats"}
 
     # Execute tools via FastMCP: search resolves lazily once per MCP server (FTS never resolves)
     async def run_calls() -> None:
@@ -1908,6 +1915,115 @@ def test_tag_current_from_a_shell_inside_a_harness(tmp_path: Path) -> None:
         code, out, err = tag(*argv, said=said)
         assert (code, out) == (status, "") and says in err and err.count("\n") == 1, err
     assert {path: path.read_bytes() for path in before} == before
+
+
+def test_siftd_project_lists_the_projects_and_says_what_is_in_them(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Said of conversations, of the one a command runs in, of a folder and of a repository's address, it holds at
+    once; taken back, each is where it is without that. What a project is tagged, all in it is. A guess says that it is
+    one, and that it goes to no server on that."""
+    for name in {name for runner in RUNNERS for name in runner.variables}:
+        monkeypatch.delenv(name, raising=False)
+    paths = {"--index": "index.db", "--vault": "vault", "--annotations": "tags", "--accounts": "accounts"}
+    data = [f"{flag}={tmp_path / name}" for flag, name in (paths | {"--legacy-db": "old.db"}).items()]
+
+    def run(*argv: str) -> dict[str, Any]:
+        code, out, err = _siftd(*argv, "--json", *data)
+        assert code == 0, err
+        return json.loads(out)
+
+    def capture(sid: str, folder: str, branch: str | None = None, text: str = "Hold the lock") -> None:
+        log = tmp_path / f"{sid}.jsonl"
+        asked = {"type": "user", "uuid": "u1", "sessionId": sid, "timestamp": "2026-12-08T13:00:01Z", "cwd": folder}
+        asked |= {"gitBranch": branch, "message": {"role": "user", "content": text}}
+        log.write_text(json.dumps(asked) + "\n")
+        run("capture", "--path", str(log), "--force")
+
+    def there() -> dict[str, str | None]:
+        rows = run("query", "-n", "0", "--set-aside")["conversations"]
+        return {ids[row["id"]]: row["project"] for row in rows}
+
+    folders = {"kit": "/w/kit", "docs": "/w/kit/docs", "api": "/w/api", "lone": "/notes/lone", "tmp": "/tmp/x"}
+    for sid, folder in folders.items():
+        capture(sid, folder, "main" if sid in ("kit", "api") else None)
+    ids = {session_id(session_ref("claude_code", sid)): sid for sid in (*folders, "now")}
+    named = {sid: one for one, sid in ids.items()}
+    assert _siftd("ingest", "--skip-capture", "--no-atlas", "--quiet", *data) == (0, "", "")
+    alone = {"kit": "kit", "docs": "kit", "api": "api", "lone": "lone", "tmp": None}
+    assert there() == alone
+    listed = run("project")
+    assert {one["name"]: one["known"] for one in listed["projects"]} == {
+        "kit": {"repository": 2},
+        "api": {"repository": 1},
+        "lone": {"folder": 1},
+    }
+    assert listed["without"] == 1 and run("project", "api")["projects"][0]["conversations"] == 1
+    assert "2 by their repository" in _siftd("project", *data)[1]
+    shown = _siftd("show", named["lone"], *data)[1]
+    assert "Project: lone (a guess: its folder," in shown and "not sent to a server for this project)" in shown
+
+    told = run("project", "home", named["lone"], named["tmp"][:12])
+    assert (told["changed"], told["moved"], {one["project_by"] for one in told["conversations"]}) == (2, 2, {"said"})
+    assert run("project", "home", named["lone"])["changed"] == 0
+    assert there() == alone | {"lone": "home", "tmp": "home"}
+    assert "Project: home (said of it)" in _siftd("show", named["lone"], *data)[1]
+
+    # A folder, also by a path from where the command runs, with all below it; and an address, however it is written.
+    monkeypatch.chdir("/")
+    assert run("project", "work", "--folder", "w", "--repo", "https://ada:hunter2@Example.com/Me/")["moved"] == 3
+    assert there() == {"kit": "work", "docs": "work", "api": "work", "lone": "home", "tmp": "home"}
+    (work,) = run("project", "work")["projects"]
+    assert work["rules"] == [{"folder": "/w"}, {"repository": "example.com/me"}] and work["known"] == {"place": 3}
+    assert "Project: work (/w is in it)" in _siftd("show", named["docs"], *data)[1]
+
+    run("tag", "--project", "work", "-t", "infra", "-t", "ours")
+    run("tag", "-a", "remove", "-e", named["docs"], "-t", "ours")
+    tags = {sid: set(run("show", named[sid])["conversation"]["tags"]) & {"infra", "ours"} for sid in folders}
+    assert tags == {"kit": {"infra", "ours"}, "docs": {"infra"}, "api": {"infra", "ours"}, "lone": set(), "tmp": set()}
+    assert "infra (its project's)" in _siftd("show", named["kit"], *data)[1]
+    text = _siftd("project", *data)[1]
+    assert "tag infra" in text and "folder /w" in text and "repository example.com/me" in text
+    run("tag", "--project", "work", "-t", "infra", "-a", "remove")
+
+    # The conversation that the command runs in, before the index has heard of it.
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "now")
+    told = run("project", "home", "--current")
+    assert (told["changed"], told["conversations"], told["indexed"]) == (1, [], False)
+    assert [left["kind"] for left in told["remainder"]] == ["not-indexed"]
+    capture("now", "/w/kit")
+    run("ingest", "--skip-capture", "--no-atlas")
+    assert there()["now"] == "home"
+
+    assert run("project", "--forget", "--current", named["lone"], "--folder", "/w")["changed"] == 3
+    assert there() == alone | {"tmp": "home", "now": "kit"}
+    run("project", "--forget", named["tmp"])
+    assert _siftd("project", "--forget", "--repo", "example.com/Me", *data)[1].startswith(
+        "Taken back, for 1 repository"
+    )
+    assert there() == alone | {"now": "kit"}
+    assert {one["name"]: (one["tags"], one["rules"]) for one in run("project")["projects"]} == {
+        name: ([{"tag": "ours"}] if name == "work" else [], []) for name in ("kit", "api", "lone", "work")
+    }
+
+    logged = {path: path.read_bytes() for path in (tmp_path / "tags").glob("*.jsonl")}
+    assert not any(b"hunter2" in said for said in logged.values())
+    for argv, status, says in (
+        (("project", "nobody"), 1, "no project is called 'nobody'"),
+        (("project", "--folder", "/w"), 2, "say which project these are in"),
+        (("project", "--forget"), 2, "name what this is about"),
+        (("project", named["kit"], named["api"]), 2, "the name of the project comes first"),
+        (("project", "home", named["kit"], "s_nobody"), 1, "so nothing was said of any"),
+        (("project", "a\nb", named["kit"]), 2, "name"),
+        (("project", "home", "--repo", "/srv/git/x"), 2, "not the address of a repository"),
+        (("tag", "--project", "home", "-e", named["kit"], "-t", "x"), 2, "give one of them"),
+        (("tag", "--project", "home", "--current", "-t", "x"), 2, "give one of them"),
+        (("tag", "--project", "home", "-a", "delete", "--tag-name", "x"), 2, "everywhere"),
+        (("tag", "--project", "home"), 2, "at least one tag"),
+    ):
+        code, out, err = _siftd(*argv, *data)
+        assert (code, out) == (status, "") and says in err and err.count("\n") == 1, (argv, err)
+    assert {path: path.read_bytes() for path in logged} == logged
 
 
 def test_db_backup_is_read_in_place_and_refuses_folders_that_are_not_its_own(

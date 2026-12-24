@@ -54,6 +54,7 @@ from siftd.surface.backup import BACKUP_DEVICE, MARKER, in_backup
 from siftd.surface.current import Environ, current_session
 from siftd.surface.doctor import examine, left_out, no_account, not_captured, not_recognized, unread, unsure_copy
 from siftd.surface.erase import CannotErase, erase_conversation
+from siftd.surface.projects import projects, tag_project
 from siftd.surface.render import render_markdown
 
 _VAULT_DEVICE_BAD_RE = re.compile(r"[^a-z0-9-]+")
@@ -65,7 +66,8 @@ class CallContext:
 
     ``run_from`` is there when the command is for the conversation it runs in: its environment, and that of each
     process that started it. Only a command line has that: an MCP server keeps the environment it was started with,
-    also when the harness has gone on to another conversation.
+    also when the harness has gone on to another conversation. And only a command line tags a project,
+    ``tagged_project``: other faces of siftd read which project things are in, and say nothing of it.
     """
 
     index_path: Path
@@ -78,6 +80,7 @@ class CallContext:
     device: str = "local"
     config_path: Path | None = None
     run_from: Iterable[Environ] | None = None
+    tagged_project: str | None = None
 
 
 def default_call_context(
@@ -323,6 +326,18 @@ def _tag_current(
     return Answer(data=data, remainder=() if data["indexed"] else (Remainder(kind="not-indexed", note=note),))
 
 
+def _tag_project(
+    ctx: CallContext, project: str, action: str, entity_id: str | None, tags: tuple[str, ...]
+) -> Answer[dict[str, Any]]:
+    if entity_id is not None or ctx.run_from is not None:
+        raise BadInput("--project tags a project, and an ID or --current a conversation; give one of them")
+    if action not in ("apply", "remove"):
+        raise BadInput(f"--project puts tags on a project or takes them off, and {action!r} changes a tag everywhere")
+    if not tags:
+        raise BadInput("--project requires at least one tag (-t)")
+    return tag_project(ctx, project, tags, "apply" if action == "apply" else "remove")
+
+
 def translate_error(exc: Exception) -> Failure | None:
     """Translate domain exceptions into :class:`faceplate.Failure`."""
     if isinstance(exc, IndexBusyError):
@@ -502,6 +517,7 @@ def build_faces(default_context: CallContext | None = None) -> Faces:
         )
 
     def query_op(
+        project: Annotated[str | None, Arg(short="-p", help="Filter by project, by its whole name")] = None,
         workspace: Annotated[str | None, Arg(short="-w", help="Filter by workspace path substring")] = None,
         model: Annotated[str | None, Arg(short="-m", help="Filter by model name")] = None,
         harness: Annotated[str | None, Arg(help="Filter by harness name")] = None,
@@ -522,6 +538,7 @@ def build_faces(default_context: CallContext | None = None) -> Faces:
         listed = partial(
             idx_query.list_conversations,
             ctx.index_path,
+            project=project,
             workspace=workspace,
             model=model,
             harness=harness,
@@ -540,6 +557,14 @@ def build_faces(default_context: CallContext | None = None) -> Faces:
             data=listed(n=n, visible=frozenset(visible), aside=False),
             remainder=(Remainder(kind="set-aside", note=note, count=hidden),) if hidden else (),
         )
+
+    def project_op(
+        name: Annotated[str | None, Arg(positional=True, help="Only the project of this name")] = None,
+        caller: Caller = Caller("python"),
+    ) -> Answer[dict[str, Any]]:
+        """List the projects: how many conversations each has and by what they are known to be in it, its tags, and the
+        folders and repositories that are said to be in it."""
+        return projects(_ctx(caller), name)
 
     def show_op(
         session_id: Annotated[str, Arg(help="Session ID, canonical ref, legacy ULID, or unique prefix")],
@@ -574,6 +599,7 @@ def build_faces(default_context: CallContext | None = None) -> Faces:
         mode: Annotated[Literal["auto", "fts", "semantic", "hybrid"], Arg(help="Search mode")] = "auto",
         view: Annotated[Literal["conversations", "chunks"], Arg(help="Result grouping view")] = "conversations",
         n: Annotated[int, Arg(short="-n", help="Maximum results to return")] = 20,
+        project: Annotated[str | None, Arg(short="-p", help="Filter by project, by its whole name")] = None,
         workspace: Annotated[str | None, Arg(short="-w", help="Filter by workspace")] = None,
         model: Annotated[str | None, Arg(short="-m", help="Filter by model")] = None,
         harness: Annotated[str | None, Arg(help="Filter by harness")] = None,
@@ -599,6 +625,7 @@ def build_faces(default_context: CallContext | None = None) -> Faces:
                 mode=mode,
                 view=view,
                 n=n,
+                project=project,
                 workspace=workspace,
                 model=model,
                 harness=harness,
@@ -625,6 +652,8 @@ def build_faces(default_context: CallContext | None = None) -> Faces:
     ) -> Answer[dict[str, Any]]:
         """Apply, remove, rename, or delete durable session annotations."""
         ctx = _ctx(caller)
+        if ctx.tagged_project is not None:
+            return _tag_project(ctx, ctx.tagged_project, action, entity_id, tags)
         if ctx.run_from is not None:
             return _tag_current(ctx, ctx.run_from, action, entity_id, tags)
         if action in ("apply", "remove") and (not entity_id or not tags):
@@ -655,6 +684,7 @@ def build_faces(default_context: CallContext | None = None) -> Faces:
     def export_op(
         ids: Annotated[tuple[str, ...], Arg(positional=True, help="Session ID(s) or prefixes to export")] = (),
         format: Annotated[Literal["md", "json"], Arg(short="-f", help="Export format")] = "md",
+        project: Annotated[str | None, Arg(short="-p", help="Filter by project when no IDs are given")] = None,
         workspace: Annotated[str | None, Arg(short="-w", help="Filter by workspace when no IDs are given")] = None,
         tag: Annotated[str | None, Arg(short="-t", help="Filter by tag when no IDs are given")] = None,
         since: Annotated[str | None, Arg(help="Include sessions on or after date")] = None,
@@ -672,6 +702,7 @@ def build_faces(default_context: CallContext | None = None) -> Faces:
                 idx_query.list_conversations(
                     ctx.index_path,
                     n=n,
+                    project=project,
                     workspace=workspace,
                     tag=tag,
                     since=since,
@@ -752,6 +783,7 @@ def build_faces(default_context: CallContext | None = None) -> Faces:
         query(search_op, name="search"),
         query(query_op, name="query"),
         query(show_op, name="show"),
+        query(project_op, name="project"),
         command(tag_op, name="tag", idempotent=True, destructive=False),
         query(export_op, name="export"),
         query(stats_op, name="stats"),

@@ -38,6 +38,23 @@ siftd db import
 
 It keeps everything 0.17 had of each conversation as it was, with its id, so what you noted down of 0.17 still finds it, and your tags with the times you set them. A conversation that siftd has a log of is compared with it: where `siftd.db` says more, as when a harness had cut the log before siftd kept it, all of that goes into the vault too, beside the log that siftd goes on reading. Nothing in lists, searches and counts changes. A gigabyte takes a few minutes; it can be cut off at any point and run again. At the end it says that siftd no longer needs `siftd.db`, or how many conversations still do and why. Once it does not, nothing that was said is in that file alone, except what was erased: the import leaves that where it is, and says of how many conversations. Then delete the file, or put it away, and the copy that an earlier `siftd db backup` made of it: until you do, they have the text of what you erase from then on. What stays in it is what siftd has no use for any more: which searches were run, pins, and tags on folders and single exchanges. `siftd doctor` has a line for as long as conversations are read from it.
 
+## Projects
+
+A conversation is in one project at most, and has any number of tags. siftd names the project by itself: it is the repository the conversation ran in, wherever a worktree of that stood. When siftd captures a log it asks git where the repository is, so that it is known after the worktree is gone. Where nothing says that there is a repository, siftd guesses, by the conversation that sent this one, by the files it worked on, or by the name of its folder. It says that this is a guess.
+
+What you say goes before all of that:
+
+```bash
+siftd project                                   # the projects, by what their conversations are known to be in them
+siftd project home ID ID                        # these two are in "home"; --current is the one you are in
+siftd project acme --folder ~/clients/acme      # all that ran or will run there or below it
+siftd project acme --repo github.com/acme       # all in the repositories below that address
+siftd project --forget --folder ~/clients/acme  # as if it had not been said
+siftd tag --project acme -t client              # a tag on every conversation in it, also on later ones
+```
+
+What is said of a conversation goes before what is said of a folder, a folder goes before an address, and the nearest folder counts. An agent goes with the conversation that sent it. A tag that you take off one conversation stays off it, whatever its project is tagged. A project cannot be renamed, and none is inside another. All of it goes into the logs of tags, so your other machines hear of it by way of a server that gets everything. `siftd show` says which project a conversation is in and why, and `-p NAME` keeps to one project in `siftd query`, `search` and `export`.
+
 ## Who reads a shared server
 
 A siftd server is one pool: everyone who may read it reads, searches and reviews every conversation in it. Whose a conversation is stands on its row, and `owner` filters by it like any other filter. A group that needs to keep its conversations to itself runs its own server.
@@ -85,7 +102,7 @@ client_id = "siftd"
 
 [sync.remotes.work]
 path = "https://siftd.work.example"
-push = ["siftd", "notes"]           # projects, by the names siftd gives them
+push = ["siftd", "notes"]           # projects, by name
 ```
 
 ```bash
@@ -95,7 +112,7 @@ siftd db push homelab               # captures, tags and erasures that the serve
 siftd db pull homelab               # what the server holds of yours, from all your machines
 ```
 
-A server that gets named projects hears of nothing else, not by name either. A session goes whole or not at all, and only once the index has read it as it is now and knows its project: one it is unsure of is held back and counted. OpenCode keeps all its projects in one database, so its sessions go only to a server that gets everything. What is in the `siftd.db` of 0.17 and nowhere else is sent once `siftd db import` has taken it in. The server updates its index by itself a few seconds after a push.
+A server that gets named projects hears of nothing else, not by name either. Only the project decides what it is sent, and tags never do. A session goes whole or not at all, and only once the index has read it as it is now and its project is known. Where that is a guess it is held back, and `--dry-run` says which these are and why: say it with `siftd project`, and they go. Say that a session is in another project, and the server hears that it is not in that one any more, and no name; what the server has of it by then stays there. Such a server has no say in what it is sent: what somebody says there of projects is not taken in by a pull, and a log that comes from it speaks for no folder of yours. OpenCode keeps all its projects in one database, so its sessions go only to a server that gets everything. What is in the `siftd.db` of 0.17 and nowhere else is sent once `siftd db import` has taken it in. The server updates its index by itself a few seconds after a push.
 
 ## Erasing
 

@@ -21,6 +21,7 @@ from harnesslog.decoders import HARNESSES
 
 from siftd.cli import auth as cli_auth
 from siftd.cli import db as cli_db
+from siftd.cli import project as cli_project
 from siftd.config import auth_config as load_auth_config
 from siftd.config import given_device_name
 from siftd.config import serve_config as load_serve_config
@@ -90,13 +91,23 @@ def _build_parser(catalog: Faces) -> tuple[argparse.ArgumentParser, dict[str, Op
             description=op.doc,
             parents=[shared],
         )
-        faceplate_cli.add_args(op, sub)
+        if op.name == "project":  # which also says things, as no other face of siftd does
+            cli_project.add_arguments(sub)
+        else:
+            faceplate_cli.add_args(op, sub)
         if op.name == "tag":
             sub.add_argument(
                 "--current",
                 action="store_true",
                 help="Tag the conversation this command runs in, by what Claude Code, Codex, Pi, Antigravity or "
                 "Copilot CLI says in the environment; for an agent another one sent out, that other one's",
+            )
+            sub.add_argument(
+                "--project",
+                dest="tagged_project",
+                metavar="NAME",
+                help="Tag a project, and with it every conversation in it, now and later; one that you take a tag off "
+                "by itself goes without it",
             )
         ops_by_cmd[op.name] = op
         for alias in aliases:
@@ -422,7 +433,7 @@ def _run_mcp(ns: argparse.Namespace, ctx: CallContext, *, stderr: TextIO) -> int
 
 def main(argv: list[str] | None = None, *, stdout: TextIO | None = None, stderr: TextIO | None = None) -> int:
     """Dispatch CLI commands (``capture``, ``erase``, ``ingest``/``rebuild``, ``doctor``, ``search``,
-    ``query``, ``show``, ``tag``/``annotate``, ``export``, ``stats``, ``peek``, ``serve``, ``auth``,
+    ``query``, ``show``, ``project``, ``tag``/``annotate``, ``export``, ``stats``, ``peek``, ``serve``, ``auth``,
     ``db``, ``mcp``, ``config``).
     """
     out, err = (stdout or sys.stdout), (stderr or sys.stderr)
@@ -460,12 +471,19 @@ def main(argv: list[str] | None = None, *, stdout: TextIO | None = None, stderr:
     op = ops_by_cmd[ns.command]
     if getattr(ns, "current", False):
         ctx = replace(ctx, run_from=_environs())
+    if (tagged := getattr(ns, "tagged_project", None)) is not None:
+        ctx = replace(ctx, tagged_project=tagged)
     raw = {k: v for k, v in vars(ns).items() if k in op.names}
     try:
-        answer = faceplate_call(catalog, op, raw, source="text", caller=Caller("cli", ctx))
+        answer = (
+            cli_project.answer(ns, ctx)
+            if op.name == "project"
+            else faceplate_call(catalog, op, raw, source="text", caller=Caller("cli", ctx))
+        )
     except Exception as exc:
-        code = faceplate_cli.exit_code(catalog, exc)
-        _err(exc.message if isinstance(exc, Failure) else str(exc), stderr=err)
+        code = faceplate_cli.exit_code(catalog, exc)  # raises again what is no failure but a bug
+        failure = exc if isinstance(exc, Failure) else catalog.translate(exc)
+        _err(failure.message if failure is not None else str(exc), stderr=err)
         return code
 
     if ns.quiet and op.kind == "command":

@@ -45,6 +45,7 @@ from siftd.index._query_detail import (
 from siftd.index._query_stats import (
     UnreadLog,
     build_ledger,
+    build_projects_list,
     build_stats,
     build_stats_economy,
     build_tags_list,
@@ -99,6 +100,7 @@ __all__ = [
     "get_stats_economy",
     "get_workspace_detail",
     "list_conversations",
+    "list_projects",
     "list_tags",
     "list_workspaces",
     "places_of_running",
@@ -172,6 +174,7 @@ def get_index_state(index_path: Path) -> IndexState:
 def _build_session_filters(
     *,
     owner: str | None = None,
+    project: str | None = None,
     workspace: str | None = None,
     workspace_id: str | None = None,
     model: str | None = None,
@@ -200,6 +203,7 @@ def _build_session_filters(
         params.extend((f"%{model}%", f"%{model}%"))
     for sql, val in (
         ("s.owner = ?", owner),
+        ("s.project = ?", project),
         ("s.workspace_id = ?", workspace_id),
         ("s.harness = ?", harness),
         ("s.started_at >= ?", parse_date_bound(since)),
@@ -250,6 +254,7 @@ def _list_conversations_conn(
     *,
     owner: str | None = None,
     n: int = 50,
+    project: str | None = None,
     workspace: str | None = None,
     workspace_id: str | None = None,
     model: str | None = None,
@@ -274,6 +279,7 @@ def _list_conversations_conn(
         raise ValueError("fields 'touched' says what was done to a file: name it in 'file' or 'wrote'")
     clauses, params = _build_session_filters(
         owner=owner,
+        project=project,
         workspace=workspace,
         workspace_id=workspace_id,
         model=model,
@@ -470,6 +476,7 @@ def list_conversations(
     *,
     owner: str | None = None,
     n: int = 50,
+    project: str | None = None,
     workspace: str | None = None,
     workspace_id: str | None = None,
     model: str | None = None,
@@ -492,6 +499,7 @@ def list_conversations(
                 conn,
                 owner=owner,
                 n=n,
+                project=project,
                 workspace=workspace,
                 workspace_id=workspace_id,
                 model=model,
@@ -630,6 +638,7 @@ def search_index(
     mode: str = "auto",
     view: str = "conversations",
     n: int = 20,
+    project: str | None = None,
     workspace: str | None = None,
     model: str | None = None,
     harness: str | None = None,
@@ -671,6 +680,7 @@ def search_index(
     with ro_connection(index_path) as conn:
         clauses, params = _build_session_filters(
             owner=owner,
+            project=project,
             workspace=workspace,
             model=model,
             harness=harness,
@@ -837,6 +847,12 @@ def list_tags(
         with ro_connection(index_path) as conn:
             return build(conn)
     return _summed(index_path, ("tags", visible), build)
+
+
+def list_projects(index_path: Path, *, name: str | None = None, owner: str | None = None) -> dict[str, Any]:
+    return _summed(
+        index_path, ("projects", name, owner), lambda conn: build_projects_list(conn, name=name, owner=owner)
+    )
 
 
 def list_workspaces(index_path: Path, *, n: int = 10000) -> dict[str, Any]:

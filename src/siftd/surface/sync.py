@@ -27,15 +27,6 @@ from siftd.surface.remote import EVERYTHING, Remote, RemoteError
 _EVERY_PROJECT_IN_ONE = frozenset({"opencode"})
 
 
-#: How a person is told by what a project is guessed.
-GUESSED_BY: Mapping[str, str] = {
-    "sender": "by the conversation that sent them",
-    "files": "by the files they worked on",
-    "folder": "by their folder, of which no log says that it is a repository",
-    "elsewhere": "by what another machine's copy or a server says",
-}
-
-
 @dataclass(frozen=True)
 class Project:
     """A project a server is sent: how many sessions, and the folders and git remotes that go by its name."""
