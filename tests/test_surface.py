@@ -1241,16 +1241,30 @@ def test_siftd_db_import_takes_in_what_only_the_old_database_has(
         rc, out, err = run("db", "import")
         assert (rc, out) == (1, "") and said in err and err.count("\n") == 1
 
+    def add_to_old(sid: str, prompt: str | None) -> None:
+        with contextlib.closing(sqlite3.connect(old)) as conn, conn:
+            conn.execute(
+                "INSERT INTO conversations (id, external_id, harness_id, started_at) VALUES (?, ?, 'h_cc', ?)",
+                (sid, f"claude_code::{sid}", "2026-06-07T10:00:00Z"),
+            )
+            if prompt is not None:
+                event = (f"e-{sid}", "prompt", sid, "2026-06-07T10:00:00Z")
+                conn.execute("INSERT INTO events (id, kind, conversation_id, timestamp) VALUES (?, ?, ?, ?)", event)
+                block = (f"b-{sid}", f"e-{sid}", 0, "text", json.dumps({"text": prompt}))
+                conn.execute("INSERT INTO event_content VALUES (?, ?, ?, ?, ?)", block)
+
     refused(f"there is no database of siftd 0.17 at {old}")
     ids = build_rich_v16_db(old)
+    add_to_old("cleared", clear := "<command-name>/clear</command-name>")
     as_it_was = old.read_bytes()
     refused("run `siftd ingest` first")
     assert run(*ingest) == (0, "", "")
-    log = tmp_path / "logs" / "bob-shared.jsonl"
-    log.parent.mkdir()
-    said = {"type": "user", "sessionId": "bob-shared", "uuid": "u1", "timestamp": "2026-06-05T14:00:00Z"}
-    log.write_text(json.dumps({**said, "message": {"role": "user", "content": "Its log is still there"}}) + "\n")
-    assert run("capture", "--path", str(log), "--force", "--quiet") == (0, "", "")
+    logs = {sid: tmp_path / "logs" / f"{sid}.jsonl" for sid in ("cleared", "bob-shared")}
+    (tmp_path / "logs").mkdir()
+    for (sid, log), prompt in zip(logs.items(), (clear, "Its log is still there"), strict=True):
+        said = {"type": "user", "sessionId": sid, "uuid": "u1", "timestamp": "2026-06-05T14:00:00Z"}
+        log.write_text(json.dumps({**said, "message": {"role": "user", "content": prompt}}) + "\n")
+        assert run("capture", "--path", str(log), "--force", "--quiet") == (0, "", "")
     refused("run `siftd ingest` first")
     assert run(*ingest) == (0, "", "")
 
@@ -1260,13 +1274,15 @@ def test_siftd_db_import_takes_in_what_only_the_old_database_has(
     assert run("db", "import", "--dry-run") == (
         0,
         "Would import 6 conversations that nothing but siftd.db had\n"
+        "Would import 1 conversation that siftd.db says more of than the log\n"
         "Would import the old ids of 1 conversation that siftd has a log of\nWould import 4 tags\n",
         "",
     )
     assert _everything_under(tmp_path) == stores
     rc, out, err = run("db", "import")
     assert (rc, err) == (0, "") and re.fullmatch(
-        r"Imported 6 conversations that nothing but siftd.db had, [\d.]+ KiB\n"
+        r"Imported 6 conversations that nothing but siftd.db had\n"
+        r"Imported 1 conversation that siftd.db says more of than the log, [\d.]+ KiB\n"
         r"Imported the old ids of 1 conversation that siftd has a log of\nImported 4 tags\n"
         rf"siftd does not need {re.escape(str(old))} any more: you can delete it, or put it away\n",
         out,
@@ -1284,32 +1300,34 @@ def test_siftd_db_import_takes_in_what_only_the_old_database_has(
     rc, out, _err = run("erase", ids["codex_legacy_id"], "--json")
     assert rc == 0 and [r["kind"] for r in json.loads(out)["remainder"]] == ["old-database"]
     [gone] = json.loads(out)["erased"]
+    erased = "Left out what siftd.db still says of 1 conversation that something was erased from\n"
+    done = (0, done[1].replace("\n", f"\n{erased}", 1), "")
     assert run("db", "import") == done
     left = [{**row, "tags": [t for t in row["tags"] if (row["id"], t) != (parent, "alice-only")]} for row in before]
     left = [row for row in left if row["id"] != gone]
     assert rows() == left
 
-    # What cannot be put in a vault stays where it is, and the command says so for as long as it does
+    # What cannot be put in a vault stays where it is, and what another siftd.db says of a conversation that was
+    # imported before does; and the command says so for as long as they do
+    add_to_old("quiet", None)
+    add_to_old("x" * 300, "Too long a name")
     with contextlib.closing(sqlite3.connect(old)) as conn, conn:
-        for sid, told in (("quiet", False), ("x" * 300, True)):
-            conn.execute(
-                "INSERT INTO conversations (id, external_id, harness_id, started_at) VALUES (?, ?, 'h_cc', ?)",
-                (sid, f"claude_code::{sid}", "2026-06-07T10:00:00Z"),
-            )
-            if told:
-                event = ("e1", "prompt", sid, "2026-06-07T10:00:00Z")
-                conn.execute("INSERT INTO events (id, kind, conversation_id, timestamp) VALUES (?, ?, ?, ?)", event)
-                block = ("b1", "e1", 0, "text", '{"text": "Too long a name"}')
-                conn.execute("INSERT INTO event_content VALUES (?, ?, ?, ?, ?)", block)
+        first = "SELECT id FROM events WHERE conversation_id = ? AND kind = 'prompt' ORDER BY sequence LIMIT 1"
+        told = ('{"text": "Another thing"}', one)
+        assert conn.execute(f"UPDATE event_content SET content = ? WHERE event_id = ({first})", told).rowcount == 1
     assert run(*ingest) == (0, "", "")
     for _ in range(2):
         rc, out, err = run("db", "import")
-        assert (rc, err.count("\n")) == (
-            1,
-            1,
-        ) and "1 conversation stays in siftd.db alone: an id that is too long" in err
+        assert rc == 1 and set(err.splitlines()) == {
+            f"warning: 1 conversation stays in siftd.db alone: {why}"
+            for why in (
+                "an id that is too long for the name of a file",
+                "it says more there than in what was imported before",
+            )
+        }
         assert out == (
             "Nothing to import\nLeft out 1 conversation in which nobody said anything, as siftd does everywhere\n"
+            f"{erased}"
         )
     assert [kind for kind, _ in findings()] == ["old-database"]
     old.write_bytes(as_it_was)
@@ -1320,7 +1338,7 @@ def test_siftd_db_import_takes_in_what_only_the_old_database_has(
     for legacy_id in (*ids["alice_legacy_ids"], *ids["bob_legacy_ids"]):
         assert (run("show", legacy_id, "--json")[0] == 0) is (legacy_id != ids["codex_legacy_id"])
 
-    # The log and what 0.17 called the conversation are erased together. When it goes on, it is there again
+    # The log and what siftd.db had of the conversation are erased together. When it goes on, it is there again
     late = session_id(session_ref("claude_code", "bob-shared"))
     assert run("erase", late, "--quiet") == (0, "", "") and rows() == [row for row in left if row["id"] != late]
     more = {**said, "uuid": "u2", "message": {"role": "user", "content": "A new day"}}

@@ -25,11 +25,11 @@ from siftd.ids import imported_ref, parse_session_ref
 from siftd.index import schema as idx_schema
 from siftd.index.changes import (
     OldNames,
+    beside_a_log,
     erased_refs_for,
     is_byte_whole_erased,
     is_whole_erased,
     join_old_names,
-    only_names,
     source_key,
 )
 from siftd.index.folds import FoldedSession, fold_conversation
@@ -350,7 +350,7 @@ def _decode_imported(
         "live",
         (),
         generation,
-        sessions if not only_names(addr.source) else iter(()),
+        sessions if not beside_a_log(addr.source) else iter(()),
         old_names=tuple(join_old_names(said).values()),
     )
 
