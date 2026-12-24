@@ -7,12 +7,15 @@ account reaches its own store and no other; without sign-in there is one, the se
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any
+from typing import Any, BinaryIO
 
 from rawcask import normalize_device
 
-from siftd.capture.exchange import ExchangeError, Store
+from siftd.capture.exchange import Arriving, ExchangeError, Store
 from siftd.capture.wire import (
+    MAX_PACKED,
+    MAX_PARCEL,
+    MAX_QUESTION,
     PROTOCOL,
     held_from_json,
     held_to_json,
@@ -22,7 +25,15 @@ from siftd.capture.wire import (
 )
 from siftd.paths import account_dirs
 
-__all__ = ["PROTOCOL", "ExchangeError", "SyncDesk", "refusal_to_json"]
+__all__ = [
+    "MAX_PACKED",
+    "MAX_PARCEL",
+    "MAX_QUESTION",
+    "PROTOCOL",
+    "ExchangeError",
+    "SyncDesk",
+    "refusal_to_json",
+]
 
 
 class SyncDesk:
@@ -67,9 +78,8 @@ class SyncDesk:
         lacking = self._store(account).receive(device, parcel)
         return {"lacking": list(lacking)}, bool(parcel.tails) and not lacking
 
-    def chunk(self, account: str | None, sha256: str) -> bytes:
-        ((_, packed),) = self._store(account).chunks([sha256])
-        return packed
+    def open_chunk(self, account: str | None, sha256: str) -> BinaryIO:
+        return self._store(account).open_chunk(sha256)
 
-    def stage(self, account: str | None, sha256: str, packed: bytes) -> None:
-        self._store(account).stage([(sha256, packed)])
+    def arriving(self, account: str | None, sha256: str) -> Arriving:
+        return self._store(account).arriving(sha256)

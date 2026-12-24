@@ -51,12 +51,14 @@ from siftd.serve.routes import (
     workspace_detail_route,
     workspaces_route,
 )
-from siftd.serve.sync_routes import SYNC_ROUTES, refused
+from siftd.serve.sync_routes import SYNC_ROUTES, Turns, refused
 from siftd.serve.ui_static import create_ui_handlers
 from siftd.surface.live import LiveDesk
 from siftd.surface.sync_desk import ExchangeError, SyncDesk
 
 log = logging.getLogger("siftd.serve")
+
+_MAX_BODY = 1 << 16  # of a request that says a tag or an erasure; those of push and pull say how much they need
 
 _ROUTES = (
     auth_config_route,
@@ -263,9 +265,11 @@ def create_app(
                     )
                 )
             ),
+            "turns": Provide(_const(Turns())),
             "pushed": Provide(_const(refresher.pushed if refresher is not None else lambda: None)),
             "updated": Provide(_const(refresher.updated if refresher is not None else _not_updated)),
             "update_failed": Provide(_const(lambda: refresher is not None and refresher.failed)),
         },
         middleware=middleware,
+        request_max_body_size=_MAX_BODY,
     )
