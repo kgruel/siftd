@@ -51,7 +51,6 @@ from pathlib import Path
 from typing import Any, Literal
 
 from harnesslog import Assembler, AssemblyError, DecodeError, Follower, Harness, Line, SessionKey, SideCache, discover
-from harnesslog.decoders import HARNESSES
 from harnesslog.records import (
     Ignored,
     LineageRec,
@@ -653,12 +652,13 @@ _Place = tuple[Harness, Path, str]
 
 
 class LiveBoard:
-    """The sessions whose logs grew lately. Safe to ask from several threads; nothing runs when nobody asks."""
+    """The sessions of ``harnesses`` (:func:`siftd.config.harnesses`) whose logs grew lately. Safe to ask from several
+    threads; nothing runs when nobody asks."""
 
     def __init__(
         self,
+        harnesses: Iterable[Harness],
         *,
-        harnesses: Iterable[Harness] = HARNESSES,
         roots: Mapping[str, Iterable[Path]] | None = None,
         clock: Callable[[], float] = time.time,
         pace: Callable[[], float] = time.monotonic,

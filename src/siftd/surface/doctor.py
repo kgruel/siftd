@@ -21,12 +21,13 @@ from rawcask import Address, Reader
 from rawcask.address import disk_name
 
 from siftd.capture.vault import NotCaptured, find_erased_copies
+from siftd.config import WEB_CHATS, harness_settings, load_config
 from siftd.index import IndexBusyError, NotAnIndexError, StoresGoneError, refuse_early, require_stores
 from siftd.index.fingerprints import UnreadableAccount, reading
 from siftd.index.query import IndexState, UnreadLog, get_index_state
 from siftd.index.rebuild import StoreDirs, look_over, store_dirs
 from siftd.index.stamp import WholeReason
-from siftd.paths import account_dirs, list_accounts, pricing_override_file
+from siftd.paths import account_dirs, config_file, list_accounts, pricing_override_file
 from siftd.pricing import prices_as_of
 from siftd.surface.render import counted
 from siftd.surface.skill import skill_file, skill_folders, skill_state
@@ -165,6 +166,25 @@ def _older_skills() -> Iterator[Remainder]:
         yield Remainder(kind="skill-older", note=note)
 
 
+def _harness_settings(config_path: Path | None) -> tuple[list[str], list[Remainder]]:
+    """The harnesses that config.toml turns off, and what it says of any and does not come to what was meant."""
+    kind, where = "harness-settings", config_path or config_file()
+    try:
+        settings = harness_settings(config_path)
+    except ValueError as exc:
+        return [], [Remainder(kind=kind, note=f"{exc}. Until that is mended no log is taken in")]
+    said = []
+    for name, setting in settings.items():
+        for folder in setting.folders if setting.enabled else ():
+            if not folder.exists():
+                note = f"{folder} is not there: adapters.{name}.locations in {where} names it"
+                said.append(Remainder(kind=kind, note=note))
+    for name in sorted(WEB_CHATS & load_config(config_path).get("adapters", {}).keys()):
+        note = f"adapters.{name} in {where} is read by nothing: siftd does not take in what is said on web pages yet"
+        said.append(Remainder(kind=kind, note=note))
+    return sorted(name for name, setting in settings.items() if not setting.enabled), said
+
+
 def examine(
     *,
     index_path: Path,
@@ -173,10 +193,12 @@ def examine(
     accounts_dir: Path | None,
     legacy_db: Path | None,
     device: str,
+    config_path: Path | None = None,
 ) -> dict[str, Any]:
     """What ``siftd doctor`` answers. ``ok`` is that there is nothing in ``logs_left_out``, ``not_recognized`` and
-    ``findings``; ``left_out`` counts what else harnesslog could not take in, which every archive has some of, and
-    ``unpriced`` names the models that have tokens and no price: neither is a fault."""
+    ``findings``; ``left_out`` counts what else harnesslog could not take in, which every archive has some of,
+    ``turned_off`` names the harnesses that config.toml says to leave alone, and ``unpriced`` the models that have
+    tokens and no price: none of these is a fault."""
     index = get_index_state(index_path)
     findings = []
     try:
@@ -203,6 +225,8 @@ def examine(
             findings.append(_only_in_old_database(index.from_old_database, legacy_db))
     findings += _stores(index, StoreDirs(vault_dir, annotations_dir), accounts_dir, server=device)
     findings += _older_skills()
+    turned_off, said = _harness_settings(config_path)
+    findings += said
     unknown = [entry for entry in index.ledger if entry["news"]]
     usual = [entry for entry in index.ledger if not entry["news"]]
     return {
@@ -212,6 +236,7 @@ def examine(
         "logs_left_out": [_unread_log(log, vault_dir, accounts_dir) for log in index.unread],
         "not_recognized": [{key: said for key, said in entry.items() if key != "news"} for entry in unknown],
         "left_out": [{key: said for key, said in entry.items() if key != "news"} for entry in usual],
+        "turned_off": turned_off,
         "findings": [{"kind": finding.kind, "note": finding.note} for finding in findings],
         "unpriced": {
             "models": list(index.unpriced),

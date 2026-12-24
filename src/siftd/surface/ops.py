@@ -37,7 +37,8 @@ from rawcask import Address, Vault, VaultError
 from siftd import paths as siftd_paths
 from siftd.capture import vault as capture_vault
 from siftd.config import device_name as default_device_name
-from siftd.config import get_config, load_config, set_config, without_secrets
+from siftd.config import get_config, harnesses, load_config, set_config, without_secrets
+from siftd.ids import parse_session_ref
 from siftd.index import (
     EmbedderConfigError,
     IndexBusyError,
@@ -151,13 +152,18 @@ def _vault_to_capture_into(ctx: CallContext) -> Vault:
     return Vault(ctx.vault_dir, _vault_device(ctx.device))
 
 
-def _not_taken_in(ctx: CallContext) -> dict[str, Any]:
-    """For an answer with nothing in it: what of this machine's logs siftd has not taken in, so that nobody takes
-    "not here yet" for "never". Nothing where no log is captured into the vault: in a backup, or on a server."""
+def _nothing_found(data: dict[str, Any], ctx: CallContext, *notes: Remainder) -> Answer[dict[str, Any]]:
+    """An answer with nothing in it says what of this machine's logs siftd has not taken in, so that nobody takes "not
+    here yet" for "never"; but nothing where no log is captured into the vault: in a backup, or on a server."""
     if in_backup(ctx.vault_dir) or not (ctx.vault_dir / "vault.json").is_file():
-        return {}
-    waiting, running = capture_vault.logs_since_capture(ctx.vault_dir, _vault_device(ctx.device), now=time.time())
-    return {"not_taken_in": {"logs": waiting, "still_written": running}}
+        return Answer(data=data, remainder=notes)
+    try:
+        there = harnesses(ctx.config_path)
+    except ValueError as exc:  # and so nothing is taken in
+        return Answer(data=data, remainder=(*notes, Remainder(kind="harness-settings", note=str(exc))))
+    device = _vault_device(ctx.device)
+    waiting, running = capture_vault.logs_since_capture(there, ctx.vault_dir, device, now=time.time())
+    return Answer(data={**data, "not_taken_in": {"logs": waiting, "still_written": running}}, remainder=notes)
 
 
 def _tags_that_wait(ctx: CallContext, tag: str | None = None) -> tuple[Remainder, ...]:
@@ -185,22 +191,11 @@ def _require_stores(ctx: CallContext, *, include_legacy: bool = True) -> None:
     )
 
 
-def _resolve_harnesses(name: str | None) -> tuple[Harness, ...]:
-    if not name:
-        return HARNESSES
-    by_name = {h.name: h for h in HARNESSES}
-    if name not in by_name:
-        raise BadInput(f"unknown harness {name!r}; expected one of: {', '.join(sorted(by_name))}")
-    return (by_name[name],)
-
-
-def _select_harness_for_path(path: Path, name: str | None) -> Harness:
-    if name:
-        return _resolve_harnesses(name)[0]
-    for harness in HARNESSES:
-        if harness.claims(path):
-            return harness
-    raise BadInput(f"could not infer harness for {path}; pass --harness explicitly")
+def _harness_of(ctx: CallContext, path: Path) -> Harness:
+    """The harness that wrote ``path``. One that is turned off is not passed over for another that would do."""
+    if (name := next((harness.name for harness in HARNESSES if harness.claims(path)), None)) is None:
+        raise BadInput(f"could not infer harness for {path}; pass --harness explicitly")
+    return harnesses(ctx.config_path, name=name)[0]
 
 
 def _parse_config_value(raw: str) -> Any:
@@ -386,6 +381,7 @@ def _tag_current(
         raise BadInput(f"--current is for tagging one conversation, and {action!r} changes a tag on all of them")
     if not tags:
         raise BadInput("--current requires at least one tag (-t)")
+    own = current_session(run_from)
     data = idx_tagmut.apply_tag_mutation(
         index_path=ctx.index_path,
         annotations_dir=ctx.annotations_dir,
@@ -394,10 +390,16 @@ def _tag_current(
         actor=ctx.actor,
         action=action,
         tags=tags,
-        own_ref=current_session(run_from),
+        own_ref=own,
     )
+    if data["indexed"]:
+        return Answer(data=data)
     note = "the conversation is not in the index yet; the next 'siftd ingest' that finds it shows it with its tags"
-    return Answer(data=data, remainder=() if data["indexed"] else (Remainder(kind="not-indexed", note=note),))
+    try:
+        harnesses(ctx.config_path, name=parse_session_ref(own)[0])
+    except ValueError as exc:
+        note = f"the conversation is not in the index, and siftd does not take it in: {exc}"
+    return Answer(data=data, remainder=(Remainder(kind="not-indexed", note=note),))
 
 
 _TURNS = re.compile(r"(?=.*\d)([+-]?\d+)?:([+-]?\d+)?")
@@ -435,9 +437,9 @@ def _turns_alone(turns: str) -> dict[str, Any]:
     return {"anchor": "from_start", "window_start": first, "window_end": last}
 
 
-def _show_running(session_id: str) -> Answer[dict[str, Any]]:
+def _show_running(ctx: CallContext, session_id: str) -> Answer[dict[str, Any]]:
     """How the log of a session ends that is not in the index, as `siftd peek` reads it."""
-    if (found := find_live_session(session_id, since_seconds=RECENT)) is None:
+    if (found := find_live_session(session_id, harnesses(ctx.config_path), since_seconds=RECENT)) is None:
         raise NotFound(f"conversation not found: {session_id}")
     harness, session = found
     session, turns = read_live_session(harness, session.path, last_n=LAST_TURNS, target_session_id=session.session_id)
@@ -508,15 +510,18 @@ def build_faces(default_context: CallContext | None = None) -> Faces:
         failed: list[capture_vault.NotCaptured] = []
         if path is not None:
             target = Path(path).expanduser()
-            res = capture_vault.capture_source(
-                vault, _select_harness_for_path(target, harness), target, idle_after=idle_after, force=force
-            )
+            wrote = harnesses(ctx.config_path, name=harness)[0] if harness else _harness_of(ctx, target)
+            res = capture_vault.capture_source(vault, wrote, target, idle_after=idle_after, force=force)
             return Answer(data=_cap_summary(vault, [res]))
         return Answer(
             data=_cap_summary(
                 vault,
                 capture_vault.capture_all(
-                    vault, harnesses=_resolve_harnesses(harness), idle_after=idle_after, force=force, failed=failed
+                    vault,
+                    harnesses=harnesses(ctx.config_path, name=harness or None),
+                    idle_after=idle_after,
+                    force=force,
+                    failed=failed,
                 ),
             ),
             remainder=_with_not_captured(failed),
@@ -610,12 +615,12 @@ def build_faces(default_context: CallContext | None = None) -> Faces:
         if not skip_capture:  # and begin no other vault where the disk with this one is not mounted
             _require_stores(ctx, include_legacy=include_legacy)
             vault = _vault_to_capture_into(ctx)
-            harnesses = _resolve_harnesses(harness)
+            looked_for = harnesses(ctx.config_path, name=harness or None)
         first = not ctx.index_path.exists()
         first_with = _tell_before(ctx, include_legacy=include_legacy, captures=not skip_capture)
         if not skip_capture:
             cap_summary = _cap_summary(
-                vault, capture_vault.capture_all(vault, harnesses=harnesses, force=force, failed=failed)
+                vault, capture_vault.capture_all(vault, harnesses=looked_for, force=force, failed=failed)
             )
         index_data, remainders = _run_rebuild(
             ctx, atlas=atlas, include_legacy=include_legacy, incremental=True, survey=survey
@@ -640,6 +645,7 @@ def build_faces(default_context: CallContext | None = None) -> Faces:
                 accounts_dir=ctx.accounts_dir,
                 legacy_db=ctx.legacy_db,
                 device=ctx.device,
+                config_path=ctx.config_path,
             )
         )
 
@@ -685,7 +691,7 @@ def build_faces(default_context: CallContext | None = None) -> Faces:
         def answer(data: dict[str, Any], *notes: Remainder) -> Answer[dict[str, Any]]:
             rows = data["conversations"]
             if not rows:
-                return Answer(data={**data, **_not_taken_in(ctx)}, remainder=notes)
+                return _nothing_found(data, ctx, *notes)
             if n and len(rows) > n:
                 more = f"these are the newest {n} and there are more: -n {5 * n} lists more, -n 0 all"
                 return Answer(data={**data, "conversations": rows[:n]}, remainder=(Remainder("more", more), *notes))
@@ -730,7 +736,7 @@ def build_faces(default_context: CallContext | None = None) -> Faces:
             **window,
         )
         if data is None:
-            return _show_running(session_id)
+            return _show_running(ctx, session_id)
         if window and not data["conversation"]["turns"]:
             raise BadInput(f"no turns in {turns}: the conversation has 0 to {data['conversation']['turn_count'] - 1}")
         return Answer(data=data)
@@ -786,7 +792,7 @@ def build_faces(default_context: CallContext | None = None) -> Faces:
         )
         hits = found["results"]
         if not hits:
-            return Answer(data={**found, **_not_taken_in(ctx)}, remainder=remainders)
+            return _nothing_found(found, ctx, *remainders)
         whole = [hit for hit in hits if hit.get("all_words", True)]
         if n is None and len(whole) < len(hits) and any(not hit.get("searched_siftd") for hit in whole):
             found |= {"results": whole, "result_count": len(whole)}

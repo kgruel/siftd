@@ -1,7 +1,7 @@
 """Live session introspection (bypasses the disposable index).
 
 Uses ONLY the public ``harnesslog`` API (``discover``, ``open_file``,
-``assemble``, ``Follower``, ``Cursor``, ``harnesslog.decoders.HARNESSES``).
+``assemble``, ``Follower``, ``Cursor``).
 """
 
 from __future__ import annotations
@@ -12,7 +12,6 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from harnesslog import AssemblyError, Cursor, DecodeError, Follower, Harness, SideCache, assemble, discover, open_file
-from harnesslog.decoders import HARNESSES
 from harnesslog.records import PromptRec, Record, ResponseRec, ToolCallRec, ToolResultRec, UsageRec
 from harnesslog.tree import ContentBlock, Conversation, Response
 
@@ -207,22 +206,22 @@ def decode_file(
 
 
 def list_live_sessions(
+    harnesses: Iterable[Harness],
     *,
-    harnesses: tuple[Harness, ...] | None = None,
     limit: int = 20,
     roots: Mapping[str, Iterable[Path]] | None = None,
     workspace: str | None = None,
     branch: str | None = None,
     since_seconds: float | None = None,
 ) -> list[LiveSession]:
-    """Discover and summarize active/recent session files directly from harness roots."""
+    """Discover and summarize the active and recent session files of ``harnesses`` (:func:`siftd.config.harnesses`),
+    directly from their folders."""
     if limit <= 0:
         return []
-    selected = harnesses if harnesses is not None else HARNESSES
     cutoff = time.time() - since_seconds if since_seconds is not None else None
 
     candidates: list[tuple[float, Harness, Path]] = []
-    for harness in selected:
+    for harness in harnesses:
         if roots is not None and harness.name not in roots:
             continue
         for path in discover(harness, roots[harness.name] if roots is not None else None):
@@ -254,8 +253,8 @@ def list_live_sessions(
 
 def find_live_session(
     prefix: str,
+    harnesses: Iterable[Harness],
     *,
-    harnesses: tuple[Harness, ...] | None = None,
     roots: Mapping[str, Iterable[Path]] | None = None,
     since_seconds: float | None = None,
 ) -> tuple[Harness, LiveSession] | None:
@@ -264,10 +263,9 @@ def find_live_session(
     needle = prefix.strip()
     if not needle:
         return None
-    selected = harnesses if harnesses is not None else HARNESSES
-    by_name = {h.name: h for h in selected}
+    by_name = {h.name: h for h in harnesses}
     exact, prefixed = [], []
-    for sess in list_live_sessions(harnesses=selected, limit=10_000, roots=roots, since_seconds=since_seconds):
+    for sess in list_live_sessions(by_name.values(), limit=10_000, roots=roots, since_seconds=since_seconds):
         _, raw_sid = parse_session_ref(sess.canonical_ref)
         keys = (sess.session_id, sess.canonical_ref, raw_sid, sess.path.stem)
         if needle in keys:

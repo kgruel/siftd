@@ -6,11 +6,15 @@ import os
 import re
 import socket
 import tomllib
-from collections.abc import Callable, MutableMapping
+from collections.abc import Callable, Iterable, Iterator, MutableMapping
+from dataclasses import dataclass, replace
+from functools import partial
 from pathlib import Path
 from typing import Any
 
 import tomlkit
+from harnesslog import Harness
+from harnesslog.decoders import HARNESSES
 
 from siftd.paths import atomic_write_secure, config_file
 
@@ -77,6 +81,9 @@ def set_config(key: str, value: Any, *, path: Path | None = None) -> Path:
     target[parts[-1]] = value
     if check := _CHECKS.get(key):
         check(value)
+    if parts[0] == "adapters":
+        said = doc.unwrap()["adapters"]
+        _harness_settings({parts[1]: said[parts[1]]} if len(parts) > 1 else said, "")
     atomic_write_secure(cfg, tomlkit.dumps(doc))
     return cfg
 
@@ -119,6 +126,95 @@ def as_port(raw: Any) -> int:
 
 #: Of keys whose value is good or bad whatever else the config says: a bad one is refused before it is written.
 _CHECKS: dict[str, Callable[[Any], object]] = {"device.name": _as_device, "serve.port": as_port}
+
+
+@dataclass(frozen=True)
+class HarnessSetting:
+    """What ``[adapters.NAME]`` says of a harness: whether siftd takes in its logs, and from which folders where not
+    from its own."""
+
+    enabled: bool = True
+    folders: tuple[Path, ...] = ()
+
+
+#: What siftd 0.17 took from web pages, and had the same settings for. They are no harnesses, and wait here for siftd to
+#: take in such chats again.
+WEB_CHATS = frozenset({"chatgpt_web", "claude_web", "gemini_web"})
+_SWITCH = {"true": True, "1": True, "yes": True, "false": False, "0": False, "no": False}  # siftd 0.17 took these words
+
+
+def harness_settings(path: Path | None = None) -> dict[str, HarnessSetting]:
+    """What config.toml says of harnesses, by the name of each: ``[adapters.NAME]``, as in siftd 0.17, with
+    ``enabled = false`` for one to leave alone, and ``locations`` for the folders to look in and no others. ValueError
+    names the key that is none, or whose value is of another kind."""
+    return _harness_settings(load_config(path).get("adapters", {}), f" in {path or config_file()}")
+
+
+def _harness_settings(said: Any, where: str) -> dict[str, HarnessSetting]:
+    if not isinstance(said, dict):
+        raise ValueError(f"adapters{where}: {said!r} is no table of harnesses")
+    names = {harness.name for harness in HARNESSES}
+    settings = {}
+    for name, table in said.items():
+        key = f"adapters.{name}"
+        if name in WEB_CHATS:
+            continue
+        if name not in names:
+            raise ValueError(f"{key}{where}: siftd knows no harness of this name, but {', '.join(sorted(names))}")
+        if not isinstance(table, dict):
+            raise ValueError(f"{key}{where}: {table!r} is no table with locations or enabled in it")
+        if unknown := sorted(table.keys() - {"enabled", "locations"}):
+            raise ValueError(f"{key}.{unknown[0]}{where}: siftd knows only locations and enabled there")
+        settings[name] = HarnessSetting(
+            _as_switch(table.get("enabled", True), f"{key}.enabled{where}"),
+            tuple(_as_folders(table.get("locations", []), f"{key}.locations{where}")),
+        )
+    return settings
+
+
+def _as_switch(raw: Any, where: str) -> bool:
+    said = raw if isinstance(raw, bool) else _SWITCH.get(raw.strip().lower()) if isinstance(raw, str) else None
+    if said is None:
+        raise ValueError(f"{where}: {raw!r} is neither true nor false")
+    return said
+
+
+def _as_folders(raw: Any, where: str) -> Iterator[Path]:
+    if not isinstance(raw, list) or not all(isinstance(folder, str) and folder.strip() for folder in raw):
+        raise ValueError(f'{where}: {raw!r} is no list of folders, such as ["~/logs"]')
+    for folder in raw:
+        try:
+            yield Path(folder).expanduser()
+        except RuntimeError as exc:
+            raise ValueError(f"{where}: {folder!r}: {exc}") from None
+
+
+def harnesses(path: Path | None = None, *, name: str | None = None) -> tuple[Harness, ...]:
+    """The harnesses whose logs siftd takes in from this machine, each looking where config.toml says, or the one with
+    this ``name``. Whoever looks for logs gets them here. What a vault holds of the others it goes on holding."""
+    settings = harness_settings(path)
+    if name is not None and name not in (names := [harness.name for harness in HARNESSES]):
+        raise ValueError(f"unknown harness {name!r}; expected one of: {', '.join(sorted(names))}")
+    if name is not None and name in settings and not settings[name].enabled:
+        raise ValueError(f"{name} is turned off: adapters.{name}.enabled is false in {path or config_file()}")
+    there = []
+    for harness in HARNESSES:
+        setting = settings.get(harness.name, HarnessSetting())
+        if not setting.enabled or name not in (None, harness.name):
+            continue
+        if folders := setting.folders:
+            look = partial(_look_in, harness.discover, folders)
+            harness = replace(harness, roots=tuple(str(folder) for folder in folders), discover=look)
+        there.append(harness)
+    return tuple(there)
+
+
+def _look_in(
+    discover: Callable[[Iterable[str | Path] | None], Iterator[Path]],
+    folders: tuple[Path, ...],
+    roots: Iterable[str | Path] | None,
+) -> Iterator[Path]:
+    return discover(folders if roots is None else roots)
 
 
 def serve_config(path: Path | None = None) -> dict[str, Any]:

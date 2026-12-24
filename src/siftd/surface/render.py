@@ -530,6 +530,8 @@ def _doctor_lines(answer: Mapping[str, Any]) -> list[str]:
         parts.append(_doctor_unknown(answer))
     if findings := answer["findings"]:
         parts.append(["Worth knowing:", "", *(f"- {finding['note']}" for finding in findings)])
+    if names := answer["turned_off"]:
+        parts.append([f"Turned off in config.toml: {_and(names)}. What siftd has of their logs stays."])
     if usual := answer["left_out"]:
         why = [
             "Also left out, as in most archives, and no sign of a new format: lines cut off when a harness was",

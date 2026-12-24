@@ -49,6 +49,20 @@ After you upgrade siftd, a running `siftd serve` starts itself anew with it with
 
 It does not push. If you send sessions to a server, keep a timer for `siftd db push NAME`; it needs no `siftd ingest` before it while the server runs.
 
+### Which logs it takes in
+
+Those of every coding agent it knows, from where each keeps them by itself. `~/.config/siftd/config.toml` says otherwise:
+
+```toml
+[adapters.aider]
+locations = ["~/code", "/srv/work"]  # look in these folders, and in no others
+
+[adapters.codex_cli]
+enabled = false                      # leave these alone
+```
+
+aider keeps its log in the project it is run in, so siftd finds it only in the folders you name. What siftd took in before you turned one off stays, and `siftd erase` erases it as ever. A name that is none, or a value of another kind, is an error that names the key and says what can stand there, and until it is mended nothing is taken in; `siftd doctor` says which are off, and which folder is not there. The page of a running `siftd serve` shows running sessions by what the config said when it started.
+
 ## Upgrading from 0.17
 
 Run `siftd rebuild` (the first `siftd ingest` does the same). It reads the old `siftd.db`, and with `embed.backend` set it takes over the vectors in the old `embeddings.db` instead of embedding the archive again:

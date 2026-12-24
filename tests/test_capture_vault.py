@@ -240,7 +240,21 @@ def _make_opencode_v2_db(db_path: Path) -> None:
     conn.close()
 
 
-def _build_all_9_harness_corpus(src_root: Path) -> dict[str, tuple[Path, dict]]:
+#: The folder under that of :func:`log_of_each_harness` in which each harness is to look for its log.
+LOG_FOLDERS = {
+    "claude_code": "claude",
+    "codex_cli": "codex",
+    "pi_agent": "pi",
+    "antigravity_cli": "antigravity",
+    "aider": "aider_proj",
+    "opencode": "opencode",
+    "vscode": "vscode/workspaceStorage",
+    "copilot_cli": "copilot",
+    "pi_roam": "roam",
+}
+
+
+def log_of_each_harness(src_root: Path) -> dict[str, tuple[Path, dict]]:
     """Create realistic source files for all 9 harnesses in ``harnesslog.decoders.HARNESSES``."""
     entries: dict[str, tuple[Path, dict]] = {}
 
@@ -404,7 +418,7 @@ def _build_all_9_harness_corpus(src_root: Path) -> dict[str, tuple[Path, dict]]:
 def test_all_nine_harnesses_headless_decode_parity_after_deleting_origin(tmp_path: Path) -> None:
     """Every harness in HARNESSES decodes bit-identically headlessly AFTER deleting all origin files."""
     src_root = tmp_path / "origins"
-    corpus = _build_all_9_harness_corpus(src_root)
+    corpus = log_of_each_harness(src_root)
     assert set(corpus) == {h.name for h in HARNESSES}, "test must cover every harness in HARNESSES"
 
     vault_a = Vault(tmp_path / "vault_a", device="laptop")
@@ -788,7 +802,7 @@ def test_mid_session_line_erase_tombstones_offsets_and_cache_keys(tmp_path: Path
 
 def test_whole_source_erase_sweeps_envelope_children_and_blobs(tmp_path: Path) -> None:
     src_root = tmp_path / "origins"
-    corpus = _build_all_9_harness_corpus(src_root)
+    corpus = log_of_each_harness(src_root)
     vault = Vault(tmp_path / "vault", device="laptop")
 
     ag_path = corpus["antigravity_cli"][0]
@@ -932,18 +946,8 @@ def test_unsealed_open_tail_live_vs_headless(tmp_path: Path) -> None:
 
 def test_capture_all_discovers_all_nine_harnesses_and_respects_empty_roots(tmp_path: Path) -> None:
     src_root = tmp_path / "origins"
-    _build_all_9_harness_corpus(src_root)
-    roots: dict[str, list[Path]] = {
-        "claude_code": [src_root / "claude"],
-        "codex_cli": [src_root / "codex"],
-        "pi_agent": [src_root / "pi"],
-        "antigravity_cli": [src_root / "antigravity"],
-        "aider": [src_root / "aider_proj"],
-        "opencode": [src_root / "opencode"],
-        "vscode": [src_root / "vscode" / "workspaceStorage"],
-        "copilot_cli": [src_root / "copilot"],
-        "pi_roam": [src_root / "roam"],
-    }
+    log_of_each_harness(src_root)
+    roots = {name: [src_root / folder] for name, folder in LOG_FOLDERS.items()}
     vault = Vault(tmp_path / "vault", device="laptop")
     results = capture_all(vault, harnesses=HARNESSES, roots=roots, tz=ZoneInfo("UTC"), force=True)
     assert len(results) == len(HARNESSES) == 9
@@ -2067,7 +2071,7 @@ def test_scan_vault_sources_matches_sources_and_generation(tmp_path: Path) -> No
     shape or of a harness nobody here knows, comes with that said. What a log costs to read is the capture machine's to
     check."""
     src_root = tmp_path / "origins"
-    corpus = _build_all_9_harness_corpus(src_root)
+    corpus = log_of_each_harness(src_root)
     vault_laptop = Vault(tmp_path / "vault", device="laptop")
     vault_bench = Vault(tmp_path / "vault", device="bench")
 

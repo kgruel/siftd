@@ -473,21 +473,22 @@ class NotCaptured:
 def capture_all(
     vault: Vault,
     *,
-    harnesses: Iterable[Harness] | None = None,
+    harnesses: Iterable[Harness],
     roots: dict[str, Iterable[Path]] | None = None,
     tz: tzinfo | None = None,
     idle_after: float = IDLE_AFTER,
     force: bool = False,
     failed: list[NotCaptured] | None = None,
 ) -> list[CaptureResult]:
-    """Discover and capture all sources across the selected harnesses. One that cannot be captured is put with those
-    ``failed``, if there is such a list, and keeps nobody from the others. What ails the vault or the machine does."""
+    """Discover and capture all sources of ``harnesses`` (:func:`siftd.config.harnesses`). One that cannot be captured
+    is put with those ``failed``, if there is such a list, and keeps nobody from the others. What ails the vault or the
+    machine does."""
     cache = SideCache()
     hf_cache: dict[tuple[Path | None, tzinfo | None], HostFacts] = {}
     results: list[CaptureResult] = []
     default_local_tz: tzinfo | None = None
 
-    for harness in HARNESSES if harnesses is None else harnesses:
+    for harness in harnesses:
         harness_roots: list[Path] | None = None
         if roots is not None and harness.name in roots:
             harness_roots = list(roots[harness.name])
@@ -528,15 +529,16 @@ def capture_all(
     return results
 
 
-def logs_since_capture(vault_dir: Path, device: str, *, now: float) -> tuple[int, int]:
-    """How many logs on this machine say more than the vault has of them and wait only to be captured, and how many are
-    being written still, whose end, or all if there is little yet, a capture leaves until they have been quiet.
+def logs_since_capture(harnesses: Iterable[Harness], vault_dir: Path, device: str, *, now: float) -> tuple[int, int]:
+    """How many logs of ``harnesses`` (:func:`siftd.config.harnesses`) say more than the vault has of them and wait
+    only to be captured, and how many are being written still, whose end, or all if there is little yet, a capture
+    leaves until they have been quiet.
 
     It goes by the times of the files alone, as somebody waits for it: a log that was only touched counts too.
     """
     kept = vault_dir / "devices" / device / "sources"
     waiting = running = 0
-    for harness in HARNESSES:
+    for harness in harnesses:
         for path in discover(harness):
             base = primary_source_name(harness, path)
             manifests = [kept / f"{disk_name(n)}.jsonl" for n in (base, _name_by_place(base, os.path.abspath(path)))]
