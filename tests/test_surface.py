@@ -3186,7 +3186,7 @@ def test_cli_and_faceplate_embedder_wiring_e2e(tmp_path: Path, monkeypatch: pyte
     rc, out_m, err_m = _run("search", "containers orchestration", "--mode", "semantic", "--json", cfg=stub_cfg)
     assert rc == 0, err_m
     payload = json.loads(out_m)
-    assert payload["mode"] == "hybrid" and payload["results"][0]["workspace"] == "/work/ops"
+    assert payload["mode"] == "semantic" and payload["results"][0]["workspace"] == "/work/ops"
     assert payload["remainder"] == [] and seen_dl[-1] is False
 
     # 2. One build_faces resolves lazily once per config_path (even under concurrency); a second Faces is independent
@@ -3218,7 +3218,8 @@ def test_cli_and_faceplate_embedder_wiring_e2e(tmp_path: Path, monkeypatch: pyte
         ]
         conc_results = [f.result() for f in futs]
     build_delay[0] = 0.0
-    assert all(r["mode"] == "hybrid" and r["results"][0]["workspace"] == "/work/ops" for r in conc_results)
+    assert [r["mode"] for r in conc_results] == ["semantic" if mode == "semantic" else "hybrid" for mode in modes]
+    assert all(r["results"][0]["workspace"] == "/work/ops" for r in conc_results)
     assert seen_dl == [False]
 
     cat2, search_op2 = _op("search", default_ctx=faces_ctx)
@@ -3227,7 +3228,7 @@ def test_cli_and_faceplate_embedder_wiring_e2e(tmp_path: Path, monkeypatch: pyte
             cat2, search_op2, {"q": "containers orchestration", "mode": "semantic"}, source="json", caller=caller
         )
     )
-    assert sem2["mode"] == "hybrid" and seen_dl == [False, False]
+    assert sem2["mode"] == "semantic" and seen_dl == [False, False]
 
     # 3. Unconfigured and degraded config states (missing extra & legacy backend degrade rebuild/ingest/auto cleanly)
     monkeypatch.setitem(sys.modules, "fastembed", None)
