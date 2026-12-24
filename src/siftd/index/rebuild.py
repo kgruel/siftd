@@ -915,7 +915,6 @@ def rebuild_index(
         accounts_dir=accounts_dir,
         vectors_dir=vectors_dir,
         embedder=embedder,
-        build_atlas=build_atlas,
     )
     del pricing_entries
     db_id = hashlib.sha256(str(index_path.resolve()).encode("utf-8")).hexdigest()

@@ -51,7 +51,7 @@ from siftd.index._query_stats import (
     build_workspaces_list,
     unread_logs,
 )
-from siftd.index._rules import ASIDE_TAGS, parse_date_bound, said_only_in
+from siftd.index._rules import ASIDE_TAGS, NO_MODEL, parse_date_bound, said_only_in
 from siftd.index.changes import (
     SourceEntry,
     decode_source_entry,
@@ -142,6 +142,20 @@ class IndexState:
     ledger: tuple[dict[str, Any], ...] = ()
     unread: tuple[UnreadLog, ...] = ()
     from_old_database: int = 0  # the conversations it takes from siftd.db, which nothing else has
+    unpriced: tuple[dict[str, Any], ...] = ()  # the models with tokens and no price, the most tokens first
+
+
+def _unpriced_models(conn: sqlite3.Connection) -> tuple[dict[str, Any], ...]:
+    """Each model and who served it, where a conversation has tokens of it and no cost. What a log gives no model
+    name for, or a harness wrote itself, needs no price."""
+    rows = conn.execute(
+        "SELECT model, provider, COUNT(*) AS conversations, SUM(input_tokens + output_tokens) AS tokens "
+        "FROM session_model_usage "
+        "WHERE cost IS NULL AND input_tokens + output_tokens > 0 AND model NOT IN ('unknown', ?) "
+        "GROUP BY model, provider ORDER BY tokens DESC, conversations DESC, model, provider",
+        (NO_MODEL,),
+    )
+    return tuple(dict(row) for row in rows)
 
 
 def get_index_state(index_path: Path) -> IndexState:
@@ -161,6 +175,7 @@ def get_index_state(index_path: Path) -> IndexState:
                 tuple(build_ledger(conn)),
                 unread_logs(conn),
                 int(meta["from_legacy"]),
+                _unpriced_models(conn),
             )
     except (IndexUnavailableError, sqlite3.DatabaseError, LookupError, ValueError):
         return IndexState("unreadable")

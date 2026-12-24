@@ -87,6 +87,10 @@ _GEMINI_GA_RE = re.compile(r"^gemini-(\d+(?:\.\d+)?)-(pro|flash|flash-lite|ultra
 _GEMINI_TOOLS_RE = re.compile(r"^gemini-(\d+(?:\.\d+)?)-(pro|flash|flash-lite|ultra)-preview-customtools$")
 
 
+# The model Claude Code names where it answers itself: an API error, an expired login. No model wrote that.
+NO_MODEL = "<synthetic>"
+
+
 def parse_model_name(raw_name: str | None) -> tuple[str | None, str | None]:
     """Return ``(canonical_name, creator)`` for a raw model identifier."""
     if not raw_name or not (name := raw_name.strip()):

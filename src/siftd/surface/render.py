@@ -19,6 +19,7 @@ import mistune
 from faceplate import Answer, to_json
 from painted import Block, Line, Span, Style, join_vertical, print_block
 
+from siftd.config import SET, is_secret
 from siftd.peek import FollowTurn, LiveSession
 
 _HEADING = Style(fg="cyan", bold=True)
@@ -398,6 +399,28 @@ def _doctor_unknown(answer: Mapping[str, Any]) -> list[str]:
     return [f"{who}. What they say may be missing here:", "", *_doctor_entries(unknown), *then]
 
 
+_MOST_UNPRICED = 5
+
+
+def _doctor_unpriced(unpriced: Mapping[str, Any]) -> list[str]:
+    models: Sequence[Mapping[str, Any]] = unpriced["models"]
+    lines = []
+    for m in models[:_MOST_UNPRICED]:
+        served = f", served by {m['provider']}" if m["provider"] else ""
+        count = f"{counted(m['conversations'], 'conversation')}, {counted(m['tokens'], 'token')}"
+        lines.append(f"- {m['model']}{served}: {count}")
+    if (more := len(models) - _MOST_UNPRICED) > 0:
+        lines.append(f"- and {more:,} more: --json lists them all")
+    return [
+        "No price is known for these, so no cost that siftd shows counts their tokens:",
+        "",
+        *lines,
+        "",
+        f"The newest price that comes with siftd is from {unpriced['prices_as_of']}. Prices of your own go in",
+        f"{unpriced['own_prices']}, and the next ingest makes the index anew with them.",
+    ]
+
+
 def _doctor_lines(answer: Mapping[str, Any]) -> list[str]:
     """The answer of `siftd doctor` in lines, which read the same in a terminal and as Markdown."""
     parts: list[list[str]] = []
@@ -416,6 +439,8 @@ def _doctor_lines(answer: Mapping[str, Any]) -> list[str]:
             "stopped, records whose other half is not in the log, and token counts that a log leaves open.",
         ]
         parts.append([*why, "", *_doctor_entries(usual)])
+    if answer["unpriced"]["models"]:
+        parts.append(_doctor_unpriced(answer["unpriced"]))
     return [line for part in parts for line in ("", *part)][1:]
 
 
@@ -555,6 +580,8 @@ def _settings(key: str, value: Any) -> list[str]:
     """``value`` as lines of dotted keys, each value written as config.toml has it."""
     if isinstance(value, Mapping) and (value or not key):
         return [line for name, under in value.items() for line in _settings(f"{key}.{name}" if key else name, under)]
+    if value == SET and is_secret(key):
+        return [f"{key} = {SET}"]
     return [f"{key} = {json.dumps(value, ensure_ascii=False, default=str)}"]
 
 
@@ -563,7 +590,9 @@ def _said_config(payload: Mapping[str, Any]) -> list[str]:
         where = payload.get("path", "config.toml")
         return _settings("", payload["config"]) or [f"Nothing is set: {where} is not there or empty."]
     if "found" not in payload:
-        return [f"Set {_settings(payload['key'], payload['value'])[0]} in {payload['path']}."]
+        key, value = payload["key"], payload["value"]
+        what = key if value == SET and is_secret(key) else _settings(key, value)[0]
+        return [f"Set {what} in {payload['path']}."]
     if not payload["found"]:
         return [f"{payload['key']} is not set."]
     return _settings(payload["key"], payload["value"])

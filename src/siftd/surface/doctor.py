@@ -27,7 +27,8 @@ from siftd.index.fingerprints import UnreadableAccount, reading
 from siftd.index.query import IndexState, UnreadLog, get_index_state
 from siftd.index.rebuild import StoreDirs, look_over, store_dirs
 from siftd.index.stamp import WholeReason
-from siftd.paths import account_dirs, list_accounts
+from siftd.paths import account_dirs, list_accounts, pricing_override_file
+from siftd.pricing import prices_as_of
 from siftd.surface.render import counted
 
 HARNESSLOG_ISSUES = "https://github.com/kgruel/harnesslog/issues"
@@ -59,6 +60,7 @@ _HOW_LONG = "With thousands of conversations this takes many minutes."
 
 # Why an update in place gives up and the whole index is made (`update_index` says which).
 _OTHERWISE: Mapping[WholeReason, str] = {
+    "moved": "The vault or the folder of accounts is another than the index was made from: making the index anew.",
     "prices": "Prices have changed: working out the costs anew.",
     "embeddings": "Search by meaning is not set up as it was when the index was made: making the index anew.",
     "old-database": "siftd.db, the database of siftd 0.17, is not as it was: making the index anew.",
@@ -166,7 +168,8 @@ def examine(
     device: str,
 ) -> dict[str, Any]:
     """What ``siftd doctor`` answers. ``ok`` is that there is nothing in ``logs_left_out``, ``not_recognized`` and
-    ``findings``; ``left_out`` counts what else harnesslog could not take in, which every archive has some of."""
+    ``findings``; ``left_out`` counts what else harnesslog could not take in, which every archive has some of, and
+    ``unpriced`` names the models that have tokens and no price: neither is a fault."""
     index = get_index_state(index_path)
     findings = []
     try:
@@ -201,6 +204,11 @@ def examine(
         "not_recognized": [{key: said for key, said in entry.items() if key != "news"} for entry in unknown],
         "left_out": [{key: said for key, said in entry.items() if key != "news"} for entry in usual],
         "findings": [{"kind": finding.kind, "note": finding.note} for finding in findings],
+        "unpriced": {
+            "models": list(index.unpriced),
+            "prices_as_of": prices_as_of(),
+            "own_prices": str(pricing_override_file()),
+        },
     }
 
 

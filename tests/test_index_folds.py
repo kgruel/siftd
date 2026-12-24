@@ -2656,7 +2656,7 @@ def test_legacy_watermark_digest_is_order_independent_and_sensitive(
     accounts_key=st.sampled_from([None, "/accounts"]),
     legacy_digest=st.sampled_from([None, "00" * 16, "11" * 16]),
     vault_key=st.sampled_from([None, "/vault/a", "/vault/b"]),
-    vectors_cfg=st.sampled_from([None, ("id-1", "sp-1", "/vec", True), ("id-1", "sp-1", "/vec", False)]),
+    vectors_cfg=st.sampled_from([None, ("id-1", "sp-1", "/vec"), ("id-1", "sp-2", "/vec")]),
 )
 def test_build_stamp_is_order_independent_and_sensitive(
     schema_ver: int,
@@ -2702,18 +2702,15 @@ def test_build_stamp_is_order_independent_and_sensitive(
         ("pricing_sha", f"{pricing_sha}0", "prices"),
         ("ir_version", f"{ir_ver}!", None),
         ("harness_versions", {**harnesses, "extra": 9}, None),
-        ("accounts_key", "/accounts" if accounts_key is None else None, None),
+        ("accounts_key", "/accounts" if accounts_key is None else None, "moved"),
         ("legacy_digest", "ff" * 16 if legacy_digest != "ff" * 16 else None, "old-database"),
-        ("vault_key", "/vault/other" if vault_key != "/vault/other" else None, None),
+        ("vault_key", "/vault/other" if vault_key != "/vault/other" else None, "moved"),
         ("vectors_cfg", None if vectors_cfg is not None else ["id-x"], "embeddings"),
     ):
         other = build_stamp(**{**kw, field: alt})
         assert other != stamp and made_otherwise(stamp, other) == said
         # What is told from the index itself is said alone, whatever else changed with it.
         assert made_otherwise(stamp, build_stamp(**{**kw, field: alt, "fold_version": fold_ver + 1})) is None
-    if vectors_cfg is not None:  # the atlas asked for, or not, is no other setting of search by meaning
-        atlas = build_stamp(**{**kw, "vectors_cfg": [*vectors_cfg[:3], not vectors_cfg[3]]})
-        assert made_otherwise(stamp, atlas) is None
 
 
 @given(
