@@ -23,7 +23,7 @@ from pathlib import Path
 from rawcask import Reader, Vault
 
 from siftd.annotations import format_utc_instant, read_annotations
-from siftd.capture.vault import sync_lock
+from siftd.capture.vault import chunks_read, sync_lock
 from siftd.ids import account_folder
 from siftd.index.fingerprints import UnreadableAccount, reading
 from siftd.legacy.snapshot import copy_legacy
@@ -204,6 +204,7 @@ def _back_up_store(store: str, vault_dir: Path, annotations_dir: Path, into: Pat
         if logs.other:
             differs = next(iter(logs.other)).name
             raise _AnotherStore(f"{into} is the backup of another store ({differs} differs): use a new folder")
+        read = chunks_read(Reader(vault_dir)) if _there(vault_dir / "vault.json") else {}
         chunks = ((copy / chunk.relative_to(vault_dir), chunk) for chunk in _files(vault_dir / "chunks", ".zst"))
         tally.written += _write_all((kept, _read_chunk(store, chunk)) for kept, chunk in chunks if not kept.exists())
     writes = [(into / at, data) for at, data in reversed(logs.grown.items())]
@@ -213,7 +214,7 @@ def _back_up_store(store: str, vault_dir: Path, annotations_dir: Path, into: Pat
     tally.ahead += logs.ahead
     if has_vault:
         with reading(store, copy):
-            tally.swept += len(Vault(copy, BACKUP_DEVICE).settle(gc=True))
+            tally.swept += len(Vault(copy, BACKUP_DEVICE).settle(gc=True, sent=read))
 
 
 def _claim(target: Path, sources: list[Path]) -> None:

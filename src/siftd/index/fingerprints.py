@@ -4,6 +4,7 @@ an account, whole, or one log of it."""
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import os
 import re
 from collections.abc import Iterable, Iterator, Mapping, Sequence
@@ -304,8 +305,11 @@ def scan_vault_fingerprints(vault_dir: Path | None, *, device: str) -> VaultScan
         )
         if unknown is None and erased_source(logs[key]) is None:
             said[key] = item.said
-    # An older generation may be what was erased from, which the current one does not show.
-    fingerprints |= {key: f"{fingerprints[key]}:cut" for key, log in logs.items() if log.cut}
+    for key in [key for key, log in logs.items() if log.cut]:
+        # An older generation may be what was erased from, which the current one does not show. Nor does it show what
+        # stands in for a chunk with something erased in it, which is another once the chunk itself comes in.
+        read_from = hashlib.sha256("".join(sorted(said.get(key, ()))).encode()).hexdigest()
+        fingerprints[key] = f"{fingerprints[key]}:cut:{read_from[:16]}"
     for key in say_too_much(
         said,
         lambda key: _session_by_path(logs[key]) or key,
