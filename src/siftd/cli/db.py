@@ -84,10 +84,10 @@ def add_parser(subparsers: argparse._SubParsersAction, shared: argparse.Argument
             "whose logs are gone, the ids by which it knew the others, and the tags. siftd shows those conversations "
             "already, but reads them from that file every time, and cannot erase, push or pull them; from then on they "
             "are as any other. It needs an index that is up to date, so run `siftd ingest` first. siftd.db is only "
-            "read. What was imported already is not imported again, so an import that was cut off is finished by the "
-            "next. When the command says that siftd no longer needs siftd.db, delete the file or put it away; until "
-            "you do, it still holds the text of conversations you erase. What siftd has no use for any more stays in "
-            "there: which searches were run, pins, and tags on folders and single exchanges."
+            "read. What was imported already is not imported again: where an import was cut off, run `siftd ingest` "
+            "and then import again. When the command says that siftd no longer needs siftd.db, delete the file or put "
+            "it away; until you do, it still holds the text of conversations you erase. What siftd has no use for any "
+            "more stays in there: which searches were run, pins, and tags on folders and single exchanges."
         ),
         parents=[shared],
     )

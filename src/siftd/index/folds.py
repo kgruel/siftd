@@ -29,6 +29,7 @@ from siftd.index._rules import (
     FILE_TOOLS,
     NO_MODEL,
     SHELL_TOOLS,
+    Saying,
     Voice,
     aside_tag,
     canonical_tool_name,
@@ -51,6 +52,7 @@ from siftd.index._rules import (
 from siftd.index.workspaces import project_names
 from siftd.pricing import CostBreakdown, PricingTable, compute_cost, uncached_input_tokens
 
+_UNDATED = "1970-01-01T00:00:00Z"
 _EVENT_DEFAULTS: dict[str, Any] = {
     "parent_event_id": None,
     "external_id": None,
@@ -115,6 +117,13 @@ class _ModelAcc:
     cache_write_tokens: int = 0
     cost_acc: list[float | None] = field(default_factory=lambda: [None] * 6)
 
+    def add(self, cb: CostBreakdown, *, true_in: int, out: int, cache_read: int, cache_write: int) -> None:
+        self.input_tokens += true_in
+        self.output_tokens += out
+        self.cache_read_tokens += cache_read
+        self.cache_write_tokens += cache_write
+        _add_cost(self.cost_acc, cb)
+
 
 @dataclass
 class _FileAcc:
@@ -154,6 +163,10 @@ def _mint_event_id(
     return event_id(canon_ref, kind, key, account=account)
 
 
+#: The columns of a cost, in the order in which :func:`_add_cost` sums its parts up.
+COST_COLUMNS = ("cost", "cost_uncached_input", "cost_cache_read", "cost_cache_write", "cost_output", "cache_dividend")
+
+
 def _add_cost(acc: list[float | None], cb: CostBreakdown) -> None:
     if cb.total is not None:
         for i, v in enumerate(
@@ -161,6 +174,11 @@ def _add_cost(acc: list[float | None], cb: CostBreakdown) -> None:
         ):
             if v is not None:
                 acc[i] = (acc[i] or 0.0) + v
+
+
+def _dollars(acc: list[float | None]) -> dict[str, float | None]:
+    """What :func:`_add_cost` summed up, to the micro-dollar, under the names of the columns."""
+    return dict(zip(COST_COLUMNS, map(_rd, acc), strict=True))
 
 
 def _rd(val: float | None) -> float | None:
@@ -232,16 +250,22 @@ def _record_file_touch(
             fe.last_at = tc_ts
 
 
+type _ByModel = dict[tuple[str, str | None], _ModelAcc]  # and by who served it
+
+
 def _apply_session_usage(
     session_usage: list[SessionModelUsage],
-    resp_models: dict[str, _ModelAcc],
+    resp_models: _ByModel,
     *,
     sess_id: str,
     harness_source: str | None,
     pricing: PricingTable,
-) -> tuple[dict[str, _ModelAcc], list[float | None]]:
+) -> tuple[_ByModel, list[float | None]]:
     final_cost: list[float | None] = [None] * 6
-    sess_models: dict[str, _ModelAcc] = {}
+    sess_models: _ByModel = {}
+    responses: Counter[str] = Counter()
+    for acc in resp_models.values():
+        responses[acc.model] += acc.responses
     for su in session_usage:
         sm_model, sm_creator = parse_model_name(su.model)
         mkey = sm_model or "unknown"
@@ -257,18 +281,13 @@ def _apply_session_usage(
             inclusive_input=True,
         )
         _add_cost(final_cost, cb)
-        resp_n = resp_models[mkey].responses if mkey in resp_models else 0
-        cur = sess_models.setdefault(mkey, _ModelAcc(sess_id, mkey, harness_source, responses=resp_n))
-        cur.input_tokens, cur.output_tokens, cur.cache_read_tokens, cur.cache_write_tokens = (
-            cur.input_tokens + max(su_in, su_cr + su_cc),
-            cur.output_tokens + su_out,
-            cur.cache_read_tokens + su_cr,
-            cur.cache_write_tokens + su_cc,
-        )
-        _add_cost(cur.cost_acc, cb)
-    for mkey, acc in resp_models.items():
-        if mkey not in sess_models and mkey != "unknown":
-            sess_models[mkey] = acc
+        whole = _ModelAcc(sess_id, mkey, harness_source, responses=responses[mkey])
+        cur = sess_models.setdefault((mkey, harness_source), whole)
+        cur.add(cb, true_in=max(su_in, su_cr + su_cc), out=su_out, cache_read=su_cr, cache_write=su_cc)
+    told = {model for model, _ in sess_models} | {"unknown"}
+    for by, acc in resp_models.items():
+        if acc.model not in told:
+            sess_models[by] = acc
             for i, val in enumerate(acc.cost_acc):
                 if val is not None:
                     final_cost[i] = (final_cost[i] or 0.0) + val
@@ -312,15 +331,19 @@ def _collect_content(eid: str, blocks: list[ContentBlock], content_out: list[dic
     return "\n".join(texts).strip()
 
 
-def said_in(conv: Conversation) -> Iterator[str]:
-    """All that is said in a conversation, as the index keeps it: the JSON of every block, and of what every tool was
-    asked and answered."""
-    for prompt in conv.prompts:
-        yield from (dump_json(block.content) for block in prompt.content)
-    for response in (*conv.preamble, *(response for prompt in conv.prompts for response in prompt.responses)):
-        yield from (dump_json(block.content) for block in response.content)
-        for call in response.tool_calls:
-            yield from (dump_json(told) for told in (call.input, call.result) if told is not None)
+def said_in(conv: Conversation) -> Iterator[Saying]:
+    """All that is said in a conversation, as the index keeps it."""
+    for prompt, responses in ((None, conv.preamble), *((prompt, prompt.responses) for prompt in conv.prompts)):
+        began = safe_utc_z(conv.started_at) or _UNDATED
+        if prompt is not None:
+            began = safe_utc_z(prompt.timestamp) or began
+            yield Saying(prompt.external_id, began, True, tuple(dump_json(block.content) for block in prompt.content))
+        for response in responses:
+            at = safe_utc_z(response.timestamp) or began
+            yield Saying(response.external_id, at, False, tuple(dump_json(block.content) for block in response.content))
+            for call in response.tool_calls:
+                told = tuple(dump_json(told) for told in (call.input, call.result) if told is not None)
+                yield Saying(call.external_id, safe_utc_z(call.timestamp) or at, False, told)
 
 
 def _record_tc_attrs(attrs_out: list[dict[str, Any]], sess_id: str, tc_eid: str, tc_attrs: dict[str, str]) -> None:
@@ -360,7 +383,7 @@ def fold_conversation(
     raw_ws = (conv.workspace_path or "").strip()
     ws_path = normalize_workspace_path(raw_ws) if raw_ws else None
     ws_id = workspace_id(ws_path, account=account) if ws_path else None
-    started_at, ended_at = safe_utc_z(conv.started_at) or "1970-01-01T00:00:00Z", safe_utc_z(conv.ended_at)
+    started_at, ended_at = safe_utc_z(conv.started_at) or _UNDATED, safe_utc_z(conv.ended_at)
     start_dt, end_dt = safe_instant(started_at), safe_instant(ended_at)
     duration_ms = None
     if start_dt is not None and end_dt is not None:
@@ -387,7 +410,7 @@ def fold_conversation(
     tool_tag_counts: Counter[str] = Counter()
     tool_counts: dict[str, list[int]] = {}
     files_map: dict[str, _FileAcc] = {}
-    model_acc: dict[str, _ModelAcc] = {}
+    model_acc: _ByModel = {}
     derived_tags_set, detail_present, resp_cost_acc = set(), set(), [None] * 6
     detail_sums = {"cache_write_5m": 0, "cache_write_1h": 0, "reasoning": 0}
     seq = prompt_idx = resp_idx = tc_idx = total_tool_errors = shell_commands = unnamed_file_calls = tokens_so_far = 0
@@ -505,18 +528,10 @@ def fold_conversation(
                 turn_costs.append(cb.total)
             if not session_billed:
                 _add_cost(resp_cost_acc, cb)
-            mu = model_acc.setdefault(
-                billed_model or "unknown",
-                _ModelAcc(sess_id, billed_model or "unknown", resp.provider or harness_source),
-            )
-            mu.responses, mu.input_tokens, mu.output_tokens, mu.cache_read_tokens, mu.cache_write_tokens = (
-                mu.responses + 1,
-                mu.input_tokens + true_in,
-                mu.output_tokens + out_val,
-                mu.cache_read_tokens + cr_val,
-                mu.cache_write_tokens + cc_val,
-            )
-            _add_cost(mu.cost_acc, cb)
+            by = billed_model or "unknown", resp.provider or harness_source
+            mu = model_acc.setdefault(by, _ModelAcc(sess_id, *by))
+            mu.responses += 1
+            mu.add(cb, true_in=true_in, out=out_val, cache_read=cr_val, cache_write=cc_val)
 
             add_event(
                 "response",
@@ -740,12 +755,7 @@ def fold_conversation(
     economy = {
         "session_id": sess_id,
         "cost_basis": "session" if session_billed else "responses",
-        "cost": _rd(final_cost_acc[0]),
-        "cost_uncached_input": _rd(final_cost_acc[1]),
-        "cost_cache_read": _rd(final_cost_acc[2]),
-        "cost_cache_write": _rd(final_cost_acc[3]),
-        "cost_output": _rd(final_cost_acc[4]),
-        "cache_dividend": _rd(final_cost_acc[5]),
+        **_dollars(final_cost_acc),
     }
     return FoldedSession(
         sess_id,
@@ -762,9 +772,9 @@ def fold_conversation(
                 "output_tokens": m.output_tokens,
                 "cache_read_tokens": m.cache_read_tokens,
                 "cache_write_tokens": m.cache_write_tokens,
-                "cost": _rd(m.cost_acc[0]),
+                **_dollars(m.cost_acc),
             }
-            for _, m in sorted(model_acc.items())
+            for m in sorted(model_acc.values(), key=lambda m: (m.model, m.provider or ""))
         ),
         tuple(
             {"session_id": sess_id, "tool_name": k, "call_count": v[0], "error_count": v[1]}

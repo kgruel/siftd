@@ -1884,6 +1884,71 @@ def test_siftd_db_import_takes_in_what_only_the_old_database_has(
     refused("is in a backup")
 
 
+@pytest.mark.parametrize("log", [None, "cut", "whole"])
+def test_the_old_database_is_needed_for_words_that_were_said_twice(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, log: str | None
+) -> None:
+    """siftd 0.17 goes on after an import, and what is new in siftd.db is another prompt in the very words of one that
+    was imported, or that the log has. The file can go only when each of the two is somewhere else, and not when the
+    words are."""
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+    named = {"--index": "index.db", "--vault": "vault", "--annotations": "tags", "--accounts": "accounts"}
+    named |= {"--vectors": "v", "--legacy-db": "siftd.db"}
+    paths, old = [f"{flag}={tmp_path / name}" for flag, name in named.items()], tmp_path / "siftd.db"
+
+    def goes_on(minute: int) -> None:
+        with contextlib.closing(sqlite3.connect(old)) as conn, conn:
+            event = (
+                f"e{minute}",
+                "prompt",
+                "its-id",
+                f"claude_code::u{minute}",
+                f"2026-06-07T10:0{minute}:00Z",
+                minute,
+            )
+            conn.execute(
+                "INSERT INTO events (id, kind, conversation_id, external_id, timestamp, sequence) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                event,
+            )
+            block = (f"b{minute}", f"e{minute}", 0, "text", json.dumps({"text": "Go on"}))
+            conn.execute("INSERT INTO event_content VALUES (?, ?, ?, ?, ?)", block)
+
+    def the_log_has(*minutes: int) -> None:
+        said = {"type": "user", "sessionId": "twice", "message": {"role": "user", "content": "Go on"}}
+        lines = ({**said, "uuid": f"u{at}", "timestamp": f"2026-06-07T10:0{at}:00Z"} for at in minutes)
+        (tmp_path / "twice.jsonl").write_text("".join(json.dumps(line) + "\n" for line in lines))
+        capture = ("capture", "--path", str(tmp_path / "twice.jsonl"), "--force", "--quiet")
+        assert _siftd(*paths, *capture) == (0, "", "")
+
+    def imports() -> tuple[int, int, int, dict[str, int]]:
+        assert _siftd(*paths, "ingest", "--skip-capture", "--no-atlas", "--quiet") == (0, "", "")
+        rc, out, _err = _siftd(*paths, "db", "import", "--json")
+        done = json.loads(out)
+        return rc, done["conversations"], done["fuller"], done["left"]
+
+    with contextlib.closing(sqlite3.connect(old)) as conn, conn:
+        conn.executescript((Path(__file__).parent / "fixtures" / "schemas" / "v16.sql").read_text())
+        conn.execute("INSERT INTO harnesses (id, name, source) VALUES ('h', 'claude_code', 'anthropic')")
+        conn.execute(
+            "INSERT INTO conversations (id, external_id, harness_id, started_at) VALUES (?, ?, 'h', ?)",
+            ("its-id", "claude_code::twice", "2026-06-07T10:01:00Z"),
+        )
+    goes_on(1)
+    if log:
+        the_log_has(1)
+    assert imports() == (0, 0 if log else 1, 0, {})
+    goes_on(2)
+    if log:  # which went on too, and has the words as often as siftd.db
+        the_log_has(*((2, 3) if log == "cut" else (1, 2)))
+    if log == "whole":
+        assert imports() == (0, 0, 0, {})
+    elif log == "cut":
+        assert imports() == (0, 0, 1, {}) and imports() == (0, 0, 0, {})
+    else:
+        assert imports() == (1, 0, 0, {"it says more there than in what was imported before": 1}) == imports()
+
+
 def test_an_old_id_that_was_erased_does_not_come_out_of_the_old_database_again(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

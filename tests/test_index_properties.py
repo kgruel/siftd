@@ -34,8 +34,8 @@ from typing import Any, Literal
 from unittest.mock import patch
 
 import pytest
-from harnesslog.decoders import claude_code, codex_cli
-from hypothesis import event, given, settings
+from harnesslog.decoders import claude_code, codex_cli, pi_agent
+from hypothesis import event, example, given, settings
 from hypothesis import strategies as st
 from rawcask import Address, Reader, Vault
 from rawcask.address import disk_name
@@ -63,7 +63,7 @@ from siftd.index.query import (
 )
 from siftd.index.tagmut import apply_tag_mutation
 from siftd.index.workspaces import project_names
-from siftd.paths import account_dirs
+from siftd.paths import account_dirs, pricing_override_file
 from siftd.surface.backup import BackupResult, back_up
 from siftd.surface.importing import OldImport, import_old_database
 from siftd.surface.ops import CallContext, update_index_of
@@ -1373,6 +1373,78 @@ def _assert_sums_are_their_rows(index: Path, rows: list[dict[str, Any]]) -> None
         assert tag["activity"] == weeks, tag["name"]
     if any(row["token_coverage"]["with_tokens"] < row["responses"] for row in rows):
         event("a reply without token counts")
+
+
+_RATES = {("alpha", "one"): (2.0, 8.0), ("alpha", "two"): (10.0, 40.0), ("beta", "one"): (0.5, 1.5)}
+_REPLIES = st.lists(
+    st.tuples(
+        st.sampled_from(["alpha", "alpha", "beta"]),
+        st.sampled_from(["one", "two"]),
+        st.tuples(*[st.sampled_from([0, 7, 1_000_000]) | st.integers(0, 5_000)] * 4),
+    ),
+    min_size=1,
+    max_size=4,
+)
+
+
+@settings(max_examples=25, deadline=None)
+@given(said=st.lists(_REPLIES, min_size=1, max_size=3))
+@example(said=[[("alpha", "one", (1_000_000, 0, 0, 0)), ("alpha", "two", (1_000_000, 0, 0, 0))]])
+def test_what_a_model_cost_is_what_each_provider_asked_for_it(
+    said: list[list[tuple[str, str, tuple[int, int, int, int]]]],
+) -> None:
+    """One conversation may have a model from two providers at two prices, or from one that has none. The parts of a
+    cost are priced as the whole is, so they add up to it, and only the tokens that have a price count as priced."""
+    with workdir() as root, pytest.MonkeyPatch.context() as env:
+        env.setenv("XDG_CONFIG_HOME", str(root / "config"))
+        (prices := pricing_override_file()).parent.mkdir(parents=True)
+        prices.write_text(
+            "".join(
+                f'[[price]]\nmodel = "{model}"\nprovider = "{provider}"\ninput_per_mtok = {rate}\n'
+                f"output_per_mtok = {out_rate}\ncache_read_per_mtok = {rate / 10}\ncache_creation_per_mtok = {rate}\n"
+                for (model, provider), (rate, out_rate) in _RATES.items()
+            )
+        )
+        vault = Vault(root / "vault", HOME_DEVICES[0])
+        for n, replies in enumerate(said):
+            at = {"timestamp": f"2026-04-0{n + 1}T10:00:00Z"}
+            records: list[dict[str, Any]] = [{"type": "session", "version": 3, "id": f"pi-{n}", "cwd": "/work", **at}]
+            for i, (model, provider, tokens) in enumerate(replies):
+                usage = dict(zip(("input", "output", "cacheRead", "cacheWrite"), tokens, strict=True))
+                reply = {"role": "assistant", "content": [{"type": "text", "text": "Done"}], "usage": usage}
+                message = {**reply, "model": model, "provider": provider}
+                records.append({"type": "message", "id": f"r{i}", **at, "message": message})
+            (log := root / f"pi-{n}.jsonl").write_bytes(_jsonl(records))
+            capture_source(vault, pi_agent.HARNESS, log, force=True)
+        rebuild_index(index_path=root / "index.db", vault_dir=vault.root, build_atlas=False)
+
+        def is_told_right(cost: dict[str, Any], whole: str, prefix: str, replies: list[Any]) -> None:
+            parts, asked = [0.0] * 4, [reply for reply in replies if reply[:2] in _RATES]
+            for model, provider, tokens in asked:
+                rate, out_rate = _RATES[model, provider]
+                for k, price in enumerate((rate, out_rate, rate / 10, rate)):
+                    parts[k] += tokens[k] * price / 1e6
+            near = {"abs": 1e-6 * len(said)}  # a conversation's dollars are kept to the nearest micro
+            names = [f"{prefix}{part}" for part in ("uncached_input", "output", "cache_read", "cache_write")]
+            assert [cost[name] or 0 for name in names] == pytest.approx(parts, **near)
+            assert (cost[whole] is None) == (not asked) and (cost[whole] or 0) == pytest.approx(sum(parts), **near)
+            priced = sum(sum(tokens) for *_, tokens in asked)
+            assert cost["priced_input_tokens"] + cost["priced_output_tokens"] == priced
+
+        every = [reply for replies in said for reply in replies]
+        economy = get_stats_economy(root / "index.db")
+        is_told_right(economy["cost"], "total", "", every)
+        assert {row["model"] for row in economy["by_model"]} == {model for model, *_ in every}
+        for row in economy["by_model"]:
+            replies = [reply for reply in every if reply[0] == row["model"]]
+            assert row["input_tokens"] + row["output_tokens"] == sum(sum(tokens) for *_, tokens in replies)
+            is_told_right(row, "cost", "cost_", replies)
+            is_told_right(get_stats_economy(root / "index.db", model=row["model"])["cost"], "total", "", replies)
+        without = Counter[tuple[str, str]]()
+        for model, provider, tokens in every:
+            without[model, provider] += 0 if (model, provider) in _RATES else sum(tokens)
+        named = get_index_state(root / "index.db").unpriced
+        assert {(m["model"], m["provider"]): m["tokens"] for m in named} == +without
 
 
 def _assert_files_are_their_papers(index: Path, everything: list[str]) -> None:

@@ -6,8 +6,7 @@ import contextlib
 import hashlib
 import json
 import sqlite3
-from collections import Counter
-from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
@@ -60,6 +59,7 @@ from siftd.index._rules import (
     ASIDE_TAGS,
     DERIVATIVE_TAG,
     NO_MODEL,
+    Saying,
     as_dict,
     is_search_of_siftd,
     parse_date_bound,
@@ -1203,28 +1203,40 @@ def _with_something_erased(vault_dir: Path, entries: Mapping[tuple[str, str], So
 
 
 def only_in_old_database(
-    index_path: Path, copies: Iterable[LegacySession], *, account: str | None
-) -> Iterator[tuple[str, Counter[str]]]:
-    """Of ``copies``, what ``siftd.db`` has of conversations that ``account`` has a log of, those that say something the
-    index does not: the reference, and the texts. That is so where a harness cut its log, or wrote it anew, before siftd
-    kept it."""
+    index_path: Path,
+    copies: Iterable[LegacySession],
+    *,
+    account: str | None,
+    besides: Callable[[str], Sequence[Saying]],
+) -> Iterator[str]:
+    """Of ``copies``, what ``siftd.db`` has of conversations that ``account`` has a log of, those that say something
+    that the index does not, nor what the vault has ``besides`` of the conversation: the reference of each. That is so
+    where a harness cut its log, or wrote it anew, before siftd kept it."""
     with ro_connection(index_path) as conn:
         for copy in copies:
             ref = session_ref(copy.harness, canonical_sid(copy.harness, copy.conversation.external_id))
-            kept = [
-                str(told)
-                for row in conn.execute(
-                    "SELECT e.tool_input, e.tool_result, c.content FROM events e "
-                    "LEFT JOIN event_content c ON c.event_id = e.id WHERE e.session_id = ?",
-                    (session_id(ref, account=account),),
-                )
-                for told in row
-                if told is not None
-            ]
-            if texts := said_only_in(said_in(copy.conversation), kept):
+            said, shown = [*said_in(copy.conversation)], _said_in_index(conn, session_id(ref, account=account))
+            if said_only_in(said, shown) and said_only_in(said, shown, besides(ref)):
                 old = fold_old_conversation(copy, _NO_PRICES, ref=ref, kind="legacy", at=(None, ""), account=account)
                 if not old.nothing_in:
-                    yield ref, texts
+                    yield ref
+
+
+def _said_in_index(conn: sqlite3.Connection, sess_id: str) -> list[Saying]:
+    """What the index says in a conversation, as :func:`siftd.index.folds.said_in` gives it for one that was read."""
+    blocks: dict[str, list[str]] = {}
+    for eid, content in conn.execute(
+        "SELECT c.event_id, c.content FROM event_content c JOIN events e ON e.id = c.event_id WHERE e.session_id = ?",
+        (sess_id,),
+    ):
+        blocks.setdefault(eid, []).append(content)
+    events = conn.execute(
+        "SELECT id, external_id, timestamp, kind, tool_input, tool_result FROM events WHERE session_id = ?", (sess_id,)
+    )
+    return [
+        Saying(name, at, kind == "prompt", (*blocks.get(eid, ()), *(told for told in tool if told is not None)))
+        for eid, name, at, kind, *tool in events
+    ]
 
 
 def get_workspace_detail(index_path: Path, workspace_id: str) -> dict[str, Any] | None:
