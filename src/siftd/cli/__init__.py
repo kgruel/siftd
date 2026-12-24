@@ -16,13 +16,16 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any, TextIO
 
+import harnesslog
 from faceplate import Caller, Faces, Failure, Op
 from faceplate import call as faceplate_call
 from faceplate import cli as faceplate_cli
 from harnesslog.decoders import HARNESSES
 
+from siftd import __version__
 from siftd.cli import auth as cli_auth
 from siftd.cli import db as cli_db
+from siftd.cli import install as cli_install
 from siftd.config import auth_config as load_auth_config
 from siftd.config import given_device_name
 from siftd.config import serve_config as load_serve_config
@@ -90,8 +93,13 @@ def _add_common_flags(parser: argparse.ArgumentParser, *, of_a_command: bool) ->
 
 def _build_parser(catalog: Faces) -> tuple[argparse.ArgumentParser, dict[str, Op]]:
     parser = argparse.ArgumentParser(
-        prog="siftd", description="Personal LLM session capture, live inspection, search, and analytics."
+        prog="siftd",
+        description="Personal LLM session capture, live inspection, search, and analytics.",
+        epilog="For an agent: `siftd skill` says in a page how to find, read and tag.",
     )
+    # harnesslog is what reads the logs, so its version says which kinds of record siftd knows.
+    versions = f"siftd {__version__} (harnesslog {harnesslog.__version__})"
+    parser.add_argument("--version", action="version", version=versions)
     _add_common_flags(parser, of_a_command=False)
     shared = argparse.ArgumentParser(add_help=False)
     _add_common_flags(shared, of_a_command=True)
@@ -163,6 +171,7 @@ def _build_parser(catalog: Faces) -> tuple[argparse.ArgumentParser, dict[str, Op
 
     cli_auth.add_parser(subparsers, shared)
     cli_db.add_parser(subparsers, shared)
+    cli_install.add_parsers(subparsers)
 
     p_mcp = subparsers.add_parser("mcp", help="Run the MCP stdio server", parents=[shared])
     p_mcp.add_argument("--read-only", action="store_true", help="Expose only read-only query tools")
@@ -497,7 +506,7 @@ def _joined(argv: Sequence[str]) -> list[str]:
 def main(argv: list[str] | None = None, *, stdout: TextIO | None = None, stderr: TextIO | None = None) -> int:
     """Dispatch CLI commands (``capture``, ``erase``, ``ingest``/``rebuild``, ``doctor``, ``search``,
     ``query``, ``show``, ``tag``/``annotate``, ``export``, ``stats``, ``peek``, ``serve``, ``auth``,
-    ``db``, ``mcp``, ``config``).
+    ``db``, ``mcp``, ``config``, ``skill``, ``install``, ``upgrade``).
     """
     out, err = (stdout or sys.stdout), (stderr or sys.stderr)
     args_list = _joined(sys.argv[1:] if argv is None else argv)
@@ -517,6 +526,8 @@ def main(argv: list[str] | None = None, *, stdout: TextIO | None = None, stderr:
     use_ansi = resolve_ansi(stream=out, force_color=getattr(ns, "force_color", None))
     if ns.command == "peek":
         return _run_peek(ns, stdout=out, stderr=err, use_ansi=use_ansi)
+    if ns.command in cli_install.COMMANDS:
+        return cli_install.run(ns, stdout=out, stderr=err)
     try:
         ctx = _context_from_args(ns)
     except (tomllib.TOMLDecodeError, UnicodeDecodeError, OSError) as exc:

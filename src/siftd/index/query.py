@@ -688,9 +688,8 @@ def search_index(
         elif mode in ("hybrid", "semantic"):
             if embedder is None:
                 raise ValueError(
-                    f"mode {mode!r} requires configured embeddings; install 'uv sync --extra embed-local' "
-                    "(or 'pip install siftd[embed-local]'), run 'siftd config embed.backend --value fastembed', "
-                    "then run 'siftd rebuild'"
+                    f"mode {mode!r} requires configured embeddings; run 'siftd install embed-local', "
+                    "'siftd config embed.backend --value fastembed', then 'siftd rebuild'"
                 )
             raise ValueError(f"mode {mode!r} requires a vectors directory")
 

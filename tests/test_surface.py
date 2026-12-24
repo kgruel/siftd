@@ -5,6 +5,8 @@ from __future__ import annotations
 import base64
 import contextlib
 import errno
+import hashlib
+import importlib.util
 import io
 import itertools
 import json
@@ -81,10 +83,12 @@ from siftd.surface import mcp_server, render
 from siftd.surface.credentials import Issuer, current
 from siftd.surface.current import RUNNERS, current_session
 from siftd.surface.erase import erased_logs
+from siftd.surface.install import this_install
 from siftd.surface.live import LiveDesk
 from siftd.surface.ops import CallContext, build_faces, default_call_context, translate_error
 from siftd.surface.outline import LONG_TEXT, LONG_TURN, is_long, outline, shortened
 from siftd.surface.remote import HttpSide, Remote, RemoteError
+from siftd.surface.skill import WRITTEN, skill_file, skill_text
 from siftd.surface.when import bound, told
 
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -92,7 +96,9 @@ FIXTURES = Path(__file__).parent / "fixtures"
 
 @pytest.fixture(autouse=True)
 def _nobody_s_archive(tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch) -> None:
-    """A command that a test gives no path falls back to an empty folder, never to the archive of whoever runs it."""
+    """A command that a test gives no path falls back to an empty folder, never to the archive, or the skills, of
+    whoever runs it."""
+    monkeypatch.setenv("HOME", str(tmp_path_factory.mktemp("home")))
     for kind in ("DATA", "CONFIG", "STATE", "CACHE"):
         monkeypatch.setenv(f"XDG_{kind}_HOME", str(tmp_path_factory.mktemp(kind.lower())))
 
@@ -1334,6 +1340,10 @@ def test_cli_faceplate_commands_aliases_and_exit_codes(tmp_path: Path, monkeypat
     monkeypatch.setattr(idx_query, "get_stats", lambda *a, **kw: (_ for _ in ()).throw(IndexBusyError("busy")))
     out, err = io.StringIO(), io.StringIO()
     assert cli_main(["stats"], stdout=out, stderr=err) == 3
+
+    with contextlib.redirect_stdout(io.StringIO()) as said:
+        assert cli_main(["--version"]) == 0
+    assert re.fullmatch(r"siftd \S+ \(harnesslog \S+\)\n", said.getvalue())
 
     # Empty argv prints help and returns 0
     out, err = io.StringIO(), io.StringIO()
@@ -3598,3 +3608,211 @@ def test_nothing_that_runs_is_said_in_words(monkeypatch: pytest.MonkeyPatch) -> 
     monkeypatch.setattr("siftd.cli.list_live_sessions", lambda **kw: [])
     assert "siftd peek --all" in _siftd("peek")[1]
     assert json.loads(_siftd("peek", "--json")[1]) == []
+
+
+# --- The skill, and the way siftd was installed ------------------------------
+
+
+def _commands(text: str) -> list[list[str]]:
+    """The commands of siftd in the skill: a line of its own, or a few words in backticks."""
+    named = re.findall(r"^    (siftd .+)$|`(siftd [^`]+)`", text, re.MULTILINE)
+    return [shlex.split(line or words)[1:] for line, words in named]
+
+
+def test_every_command_of_the_skill_runs(
+    tidepool: tuple[list[str], dict[str, str]], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """In an archive like the ones it speaks of. What it says to leave to the user is there, and is not run."""
+    store, ids = tidepool
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))  # `ingest` and `peek` look for logs there
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "decided")
+    commands = _commands(skill_text())
+    assert {command[0] for command in commands} == {"search", "query", "show", "ingest", "peek", "tag", "erase", "db"}
+    for command in commands:
+        args = [ids["decided"] if word == "ID" else word for word in command]
+        code, out, err = _siftd(*args, *(["--help"] if args[0] in ("erase", "db") else store))
+        assert code == 0, (command, err)
+        assert "Nothing found" not in out or "--since" in args, command
+    assert _siftd("skill") == (0, skill_text(), "")
+
+
+def test_the_skill_is_one_that_harnesses_take_and_siftd_knows_again() -> None:
+    head = dict(line.split(": ", 1) for line in skill_text().split("---\n")[1].splitlines())
+    assert head["name"] == skill_file(Path("skills")).parent.name and 0 < len(head["description"]) <= 1024
+    digest = hashlib.sha256(skill_text().encode()).hexdigest()
+    assert digest in WRITTEN, f"add {digest} to WRITTEN, or a later siftd takes this text for somebody's own"
+
+
+def test_install_skill_replaces_its_own_text_and_nobody_else_s(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
+    shared, claude = (skill_file(tmp_path / folder / "skills") for folder in (".agents", ".claude"))
+    assert _siftd("install", "skill") == (0, f"Wrote {shared}.\n", "") and not claude.exists()
+    (tmp_path / ".claude").mkdir()
+    assert _siftd("install", "skill")[1] == f"{shared} is up to date.\nWrote {claude}.\n"
+
+    older = "what a siftd before this one wrote"
+    monkeypatch.setattr("siftd.surface.skill.WRITTEN", {*WRITTEN, hashlib.sha256(older.encode()).hexdigest()})
+    shared.write_text(older)
+    claude.write_text(skill_text() + "and what somebody added")
+    found = json.loads(_siftd("doctor", "--json")[1])["findings"]
+    assert [str(shared) in note["note"] for note in found if note["kind"] == "skill-older"] == [True]
+    code, out, _ = _siftd("install", "skill")
+    assert code == 1 and f"Brought {shared} up to date" in out and f"Left {claude} as it is" in out
+    assert shared.read_text() == skill_text() and claude.read_text().endswith("somebody added")
+    assert _siftd("install", "skill", "--to", str(tmp_path / "mine"))[0] == 0
+    assert skill_file(tmp_path / "mine").read_text() == skill_text()
+
+
+_UV = '[tool]\nrequirements = [{{ name = "siftd"{} }}]\nentrypoints = [{{ name = "siftd" }}]\n'
+_PIPX = '{{"main_package": {{"package_or_url": "{}", "pip_args": []}}, "injected_packages": {{{}}}}}'
+_EDITABLE = {"url": "file:///src/my%20siftd", "dir_info": {"editable": True}}
+
+
+@pytest.mark.parametrize(
+    ("at", "left", "source", "how", "upgrade", "extra"),
+    [
+        (
+            "tools/siftd",
+            {"uv-receipt.toml": _UV.format("")},
+            {},
+            "with uv tool",
+            "uv tool upgrade siftd",
+            "uv tool install 'siftd[embed-local]'",
+        ),
+        (
+            "tools/siftd",
+            {"uv-receipt.toml": _UV.format(', specifier = "==0.18.0"')},
+            {},
+            "with uv tool",
+            "? uv tool install siftd && uv tool upgrade siftd",
+            "? uv tool install 'siftd[embed-local]'",
+        ),
+        (
+            "tools/siftd",
+            {"uv-receipt.toml": _UV.format(' }, { name = "cowsay"')},
+            {},
+            "with uv tool",
+            "uv tool upgrade siftd",
+            "? uv tool install 'siftd[embed-local]'",
+        ),
+        (
+            "tools/siftd",
+            {"uv-receipt.toml": _UV.format(', editable = "/src/my siftd"')},
+            _EDITABLE,
+            "from a checkout",
+            "? git -C '/src/my siftd' pull && uv tool install --editable '/src/my siftd'",
+            "? uv tool install --editable '/src/my siftd[embed-local]'",
+        ),
+        (
+            "venvs/siftd",
+            {"pipx_metadata.json": _PIPX.format("siftd[serve]", "")},
+            {},
+            "with pipx",
+            "pipx upgrade siftd && pipx runpip siftd install --upgrade harnesslog",
+            "pipx install --force 'siftd[embed-local]'",
+        ),
+        (
+            "venvs/siftd",
+            {"pipx_metadata.json": _PIPX.format("siftd", '"cowsay": {}')},
+            {},
+            "with pipx",
+            "pipx upgrade siftd && pipx runpip siftd install --upgrade harnesslog",
+            "? pipx install --force 'siftd[embed-local]'",
+        ),
+        (
+            "venvs/siftd",
+            {"pipx_metadata.json": _PIPX.format("siftd==0.18.0", "")},
+            {},
+            "with pipx",
+            "? pipx install --force siftd",
+            "? pipx install --force 'siftd[embed-local]'",
+        ),
+        (
+            "Cellar/siftd/0.18.0/libexec",
+            {},
+            {},
+            "with Homebrew",
+            "brew update && brew upgrade siftd",
+            "? uv tool install 'siftd[embed-local]'",
+        ),
+        ("env", {}, {}, "with pip", "PIP --upgrade siftd harnesslog", "PIP 'siftd[embed-local]'"),
+        (
+            ".venv",
+            {"../pyproject.toml": "[project]"},
+            {},
+            "with pip",
+            "? PIP --upgrade siftd harnesslog",
+            "? PIP 'siftd[embed-local]'",
+        ),
+        (
+            "env",
+            {},
+            {"url": "file:///siftd.whl", "archive_info": {}},
+            "with pip",
+            "? PIP --upgrade siftd harnesslog",
+            "? PIP 'siftd[embed-local]'",
+        ),
+    ],
+)
+def test_siftd_knows_how_it_was_installed(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    at: str,
+    left: dict[str, str],
+    source: dict[str, Any],
+    how: str,
+    upgrade: str,
+    extra: str,
+) -> None:
+    """By what each installer leaves; `?` where siftd says the command and does not run it."""
+    present = importlib.util.find_spec
+    monkeypatch.setattr(
+        importlib.util, "find_spec", lambda name: None if name == "fastembed" else present(name or "sys")
+    )
+    (prefix := tmp_path / at).mkdir(parents=True)
+    for name, text in left.items():
+        (prefix / name).write_text(text)
+    install = this_install(prefix, source)
+    pip = re.compile(r"^(uv pip install --python \S+|\S+ -m pip install)")
+    said = [f"{'? ' if c.unsure else ''}{pip.sub('PIP', str(c))}" for c in (install.upgrade, install.add_extra)]
+    assert (install.how, *said) == (how, upgrade, extra)
+
+
+def test_upgrade_runs_the_installer_and_then_the_new_siftd(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The skill that siftd wrote is written anew by the siftd that is there then; one that somebody changed is not.
+    Where a command fails, nothing comes after it."""
+    prefix, ran = tmp_path / "tools" / "siftd", []
+    prefix.mkdir(parents=True)
+    (prefix / "uv-receipt.toml").write_text(_UV.format(""))
+    fails: set[str] = set()
+
+    def run(command: tuple[str, ...], *, check: bool) -> subprocess.CompletedProcess[str]:
+        ran.append(shlex.join(command))
+        if "absent" in fails:
+            raise FileNotFoundError(command[0])
+        return subprocess.CompletedProcess(command, 1 if fails else 0)
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
+    monkeypatch.setattr(subprocess, "run", run)
+    monkeypatch.setattr("siftd.cli.install.this_install", lambda: this_install(prefix, {}))
+    (tmp_path / ".claude").mkdir()
+    assert _siftd("install", "skill")[0] == 0
+    skill_file(tmp_path / ".claude" / "skills").write_text("somebody's own")
+    assert _siftd("upgrade") == (0, "Running uv tool upgrade siftd\n", "")
+    assert ran == ["uv tool upgrade siftd", f"{sys.prefix}/bin/siftd install skill --to {tmp_path}/.agents/skills"]
+    for how, says in (("fails", "That failed (1)"), ("absent", "uv is not on the PATH")):
+        ran.clear()
+        fails.add(how)
+        code, out, _ = _siftd("upgrade")
+        assert code == 1 and says in out and ran == ["uv tool upgrade siftd"]
+
+    ran.clear()
+    newest = httpx.Response(200, json={"info": {"version": "9.9.9"}}, request=httpx.Request("GET", "https://pypi.org"))
+    monkeypatch.setattr(httpx, "get", lambda url, **kw: newest)
+    code, out, _ = _siftd("upgrade", "--check")
+    assert code == 0 and "PyPI has 9.9.9" in out and "uv tool upgrade siftd" in out and not ran
+    (prefix / "uv-receipt.toml").write_text(_UV.format(', specifier = "==0.18.0"'))
+    code, out, _ = _siftd("upgrade")
+    assert code == 1 and "==0.18.0" in out and not ran

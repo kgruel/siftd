@@ -11,7 +11,6 @@ making an index can tell, such as why the vectors of 0.17 were not taken over.
 from __future__ import annotations
 
 import shlex
-import sys
 from collections.abc import Iterator, Mapping, Sequence
 from pathlib import Path
 from typing import Any
@@ -29,6 +28,7 @@ from siftd.index.rebuild import StoreDirs, look_over, store_dirs
 from siftd.index.stamp import WholeReason
 from siftd.paths import account_dirs, list_accounts
 from siftd.surface.render import counted
+from siftd.surface.skill import skill_file, skill_folders, skill_state
 
 HARNESSLOG_ISSUES = "https://github.com/kgruel/harnesslog/issues"
 _EXAMPLES = 5  # logs that a line of an ingest names
@@ -148,12 +148,11 @@ def after_the_first_index(count: int, legacy_db: Path, *, captured: bool) -> Rem
     return Remainder(kind="old-database", note=note)
 
 
-def how_to_upgrade() -> str:
-    """The command that brings a newer harnesslog in where this siftd is installed."""
-    where = Path(sys.prefix).as_posix()
-    if "/uv/tools/" in where:
-        return "uv tool upgrade siftd"
-    return f"{'pipx runpip siftd' if '/pipx/venvs/' in where else 'pip'} install --upgrade harnesslog"
+def _older_skills() -> Iterator[Remainder]:
+    """The skill that another siftd wrote, where siftd was upgraded without `siftd upgrade`."""
+    for path in (skill_file(folder) for folder in skill_folders() if skill_state(folder) == "older"):
+        note = f"{path} tells agents how to use another version of siftd: `siftd install skill` brings it up to date"
+        yield Remainder(kind="skill-older", note=note)
 
 
 def examine(
@@ -191,12 +190,13 @@ def examine(
         if index.from_old_database:
             findings.append(_only_in_old_database(index.from_old_database, legacy_db))
     findings += _stores(index, StoreDirs(vault_dir, annotations_dir), accounts_dir, server=device)
+    findings += _older_skills()
     unknown = [entry for entry in index.ledger if entry["news"]]
     usual = [entry for entry in index.ledger if not entry["news"]]
     return {
         "ok": not index.unread and not unknown and not findings,
         "index": {"path": str(index_path), "standing": index.standing},
-        "harnesslog": {"version": harnesslog.__version__, "upgrade": how_to_upgrade(), "issues": HARNESSLOG_ISSUES},
+        "harnesslog": {"version": harnesslog.__version__, "upgrade": "siftd upgrade", "issues": HARNESSLOG_ISSUES},
         "logs_left_out": [_unread_log(log, vault_dir, accounts_dir) for log in index.unread],
         "not_recognized": [{key: said for key, said in entry.items() if key != "news"} for entry in unknown],
         "left_out": [{key: said for key, said in entry.items() if key != "news"} for entry in usual],
