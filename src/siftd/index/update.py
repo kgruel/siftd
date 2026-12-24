@@ -16,7 +16,7 @@ import contextlib
 import hashlib
 import json
 import sqlite3
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -102,7 +102,7 @@ from siftd.index.rebuild import (
     without_unreadable_accounts,
 )
 from siftd.index.schema import insert_folded_session, insert_many, insert_workspace
-from siftd.index.stamp import FOLD_VERSION
+from siftd.index.stamp import FOLD_VERSION, WholeReason, made_otherwise
 from siftd.index.tags import (
     TagRow,
     count_user_tags,
@@ -1176,6 +1176,7 @@ def update_index(
     leave_out: Mapping[str, str] | None = None,
     build_atlas: bool = True,
     survey: bool = True,
+    on_whole: Callable[[WholeReason], None] | None = None,
 ) -> RebuildResult:
     """Incrementally update ``index_path`` in place, falling back to full rebuild on global invalidation.
 
@@ -1185,6 +1186,8 @@ def update_index(
     Everything but a new survey of the atlas is there when others can read the index again. ``survey``: make one that
     is due after that, over a minute at 20,000 conversations; or leave it to :func:`make_due_survey`, or to the next
     update that makes it.
+
+    ``on_whole``: told, before a rebuild begins, why there is one where only this can say (:data:`WholeReason`).
     """
 
     def _fallback() -> RebuildResult:
@@ -1255,6 +1258,10 @@ def update_index(
         or meta0.get("build_stamp") != expected_stamp
         or states is None
     ):
+        if on_whole and ver0 == idx_schema.INDEX_SCHEMA_VERSION and meta0.get("fold_version") == str(FOLD_VERSION):
+            with contextlib.suppress(ValueError, AttributeError):  # a stamp that cannot be read says nothing
+                if why := made_otherwise(meta0.get("build_stamp", ""), expected_stamp):
+                    on_whole(why)
         return _fallback()
     for state in states.values():
         state["sources"] = with_retries_due(state["sources"], today)
@@ -1286,6 +1293,8 @@ def update_index(
             return _with_due_survey(noop)
 
     if sum(account.to_read() for account in accounts) > MOST_IN_PLACE:
+        if on_whole:
+            on_whole("many-logs")
         return _fallback()
     pricing = PricingTable(pricing_entries)
     del pricing_entries

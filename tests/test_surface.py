@@ -684,7 +684,10 @@ def _paths(ctx: CallContext) -> list[str]:
     return [*(f"--{name}={path}" for name, path in given.items()), f"--device={ctx.device}"]
 
 
-_ANEW = "The index was made by another version of siftd: making it anew. This can take minutes.\n"
+_ANEW = (
+    "The index was made by another version of siftd: making it anew. "
+    "With thousands of conversations this takes many minutes.\n"
+)
 
 
 @pytest.mark.parametrize(
@@ -741,6 +744,43 @@ def test_doctor_says_when_the_index_is_not_this_siftd_s(
     assert rc == 0 and (before in err and err.count("\n") == 1 if before else err == ""), err
     assert _doctor(ctx)["index"]["standing"] == "current"
     assert _siftd(*again)[2] == ""
+
+
+def test_an_ingest_says_why_it_makes_the_whole_index_after_all(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A new price table, another way of searching by meaning, a siftd.db that changed: said once, before the index is
+    made, and not where nobody reads it."""
+    ctx = _ctx(tmp_path)
+    assert ctx.config_path is not None and ctx.legacy_db is not None
+    monkeypatch.setitem(EMBEDDER_BACKENDS, "stub", lambda *_: ConceptStubEmbedder("stub:why"))
+    argv = (*_paths(ctx), "ingest", "--skip-capture", "--no-atlas")
+    prices = idx_update.load_pricing_reference
+
+    def said(*flags: str) -> str:
+        rc, _out, err = _siftd(*argv, *flags)
+        assert rc == 0, err
+        return err
+
+    said()
+    assert said() == ""
+    many = "With thousands of conversations this takes many minutes."
+
+    monkeypatch.setattr(idx_update, "load_pricing_reference", lambda: prices()[:-1])
+    monkeypatch.setattr(idx_rebuild, "load_pricing_reference", lambda: prices()[:-1])
+    assert said() == f"Prices have changed: working out the costs anew. {many}\n"
+    assert said() == ""
+
+    ctx.config_path.write_text('[embed]\nbackend = "stub"\n')
+    assert said().startswith("Search by meaning is not set up as it was") and said() == ""
+
+    build_rich_v16_db(ctx.legacy_db)
+    read_only = f"{ctx.legacy_db}, the database of siftd 0.17, is only read and stays as it is.\n"
+    err = said()
+    assert err.startswith("siftd.db, the database of siftd 0.17, is not as it was") and err.endswith(read_only)
+    assert said() == ""
+
+    ctx.config_path.write_text("")
+    assert said("--json") == ""  # made anew all the same
+    assert said() == ""
 
 
 @pytest.mark.parametrize("old_database", [True, False], ids=["after-0.17", "new-machine"])

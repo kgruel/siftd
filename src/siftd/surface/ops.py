@@ -51,6 +51,7 @@ from siftd.index._rules import ASIDE_TAGS
 from siftd.index.fingerprints import UnreadableAccount, reading
 from siftd.index.reading import LogReader
 from siftd.index.schema import run_folder
+from siftd.index.stamp import WholeReason
 from siftd.surface.backup import BACKUP_DEVICE, MARKER, in_backup
 from siftd.surface.current import Environ, current_session
 from siftd.surface.doctor import (
@@ -63,6 +64,7 @@ from siftd.surface.doctor import (
     not_recognized,
     unread,
     unsure_copy,
+    why_the_whole_index,
 )
 from siftd.surface.erase import CannotErase, erase_conversation
 from siftd.surface.render import render_markdown
@@ -243,6 +245,13 @@ def _run_rebuild(
         remainders += (Remainder(kind="embed-unavailable", note=str(exc)),)
     legacy_db = ctx.legacy_db if include_legacy else None
     legacy_vectors = siftd_paths.legacy_vectors_path(legacy_db) if legacy_db is not None else None
+    on_whole = None
+    if (tell := ctx.tell) is not None:
+        old = legacy_db if legacy_db is not None and legacy_db.is_file() else None
+
+        def on_whole(reason: WholeReason) -> None:
+            tell(why_the_whole_index(reason, legacy_db=old))
+
     if incremental:
         res = idx_update.update_index(
             index_path=ctx.index_path,
@@ -257,6 +266,7 @@ def _run_rebuild(
             leave_out=unreadable,
             build_atlas=atlas,
             survey=survey,
+            on_whole=on_whole,
         )
     else:
         res = idx_rebuild.rebuild_index(

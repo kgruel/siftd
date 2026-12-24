@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import shlex
 import sys
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -26,6 +26,7 @@ from siftd.index import IndexBusyError, StoresGoneError, require_stores
 from siftd.index.fingerprints import UnreadableAccount, reading
 from siftd.index.query import IndexState, UnreadLog, get_index_state
 from siftd.index.rebuild import StoreDirs, look_over, store_dirs
+from siftd.index.stamp import WholeReason
 from siftd.paths import account_dirs, list_accounts
 from siftd.surface.render import counted
 
@@ -54,6 +55,28 @@ _WHOLE = {
 }
 
 
+_HOW_LONG = "With thousands of conversations this takes many minutes."
+
+# Why an update in place gives up and the whole index is made (`update_index` says which).
+_OTHERWISE: Mapping[WholeReason, str] = {
+    "prices": "Prices have changed: working out the costs anew.",
+    "embeddings": "Search by meaning is not set up as it was when the index was made: making the index anew.",
+    "old-database": "siftd.db, the database of siftd 0.17, is not as it was: making the index anew.",
+    "many-logs": "Too many logs are new or have changed to take them in one by one: making the index anew.",
+}
+
+
+def _announced(why: str, legacy_db: Path | None) -> str:
+    """``why``, how long it takes, and, where siftd.db is read for it, that the file stays as it is."""
+    note = f"{why} {_HOW_LONG}"
+    return f"{note}\n{legacy_db}, the database of siftd 0.17, is only read and stays as it is." if legacy_db else note
+
+
+def why_the_whole_index(reason: WholeReason, *, legacy_db: Path | None) -> str:
+    """What a person is told when an ingest finds, after it began, that it makes the whole index."""
+    return _announced(_OTHERWISE[reason], legacy_db)
+
+
 def before_the_whole_index(index_path: Path, *, legacy_db: Path | None, captures: bool) -> str | None:
     """What a person is told before an ingest, or a rebuild (which captures nothing), makes the whole index, and why;
     None where it does not. ``legacy_db``: the siftd.db it reads, if it reads one."""
@@ -66,8 +89,7 @@ def before_the_whole_index(index_path: Path, *, legacy_db: Path | None, captures
     why, what = _WHOLE[standing]
     what = what.format(logs="them" if captures else "the captured logs", old=" and from siftd.db" if legacy_db else "")
     first = "capturing the logs, then " if captures else ""
-    note = f"{why.format(version=harnesslog.__version__)}: {first}{what}. This can take minutes."
-    return f"{note}\n{legacy_db}, the database of siftd 0.17, is only read and stays as it is." if legacy_db else note
+    return _announced(f"{why.format(version=harnesslog.__version__)}: {first}{what}.", legacy_db)
 
 
 def left_out(account: str, why: str) -> Remainder:
