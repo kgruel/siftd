@@ -167,7 +167,10 @@ saves that as a PNG.
 places named, the density as contours, and the list of places beside it. It needs siftd's
 embeddings. A sift lights the kept on it. A place, or an area drawn round some ground, is a
 filter: a press on a place's name puts it on, as a press does everywhere; an area is written into
-the box first, to be drawn again or added. Under the map lie the **days**: a bar a week of what the
+the box first, to be drawn again or added. The **dial** beside it, `DRAWN AS`, draws the same
+conversations and places from one even land (`DUST`) over `CONTINENTS` and `ISLANDS`, where it opens,
+to tight `KNOTS`, and says at each how many of a conversation's ten nearest by meaning are near it on the
+map: no flat map keeps them all, and none of the four is the true one. Under the map lie the **days**: a bar a week of what the
 other filters keep. Drag across them and only the conversations of that span are lit; drag the span
 to slide it, or an end of it to make it longer. It is written into the box as `on:A..B`, so it works on
 every page once it is added; one that stands is moved where it stands. A press where nothing is drawn
@@ -246,7 +249,7 @@ column of turns the `core`, the three lists the `papers`, and an area a `claim`.
 | `at:22` `at:21-02` | started in that hour of the day, or those hours (a range may wrap midnight) |
 | `dow:mon` `dow:weekend` | started on that day of the week |
 | `$>5` `$<1` `tokens:>1m` `turns:>10` | cost more or less than that at API prices, or used that many tokens or turns |
-| `atlas:c7@5f1c9a` `atlas:412.4,455.3,…@5f1c9a` | lie in that place on the atlas, or inside that area (written by the map, not typed); drawn on another map it keeps nothing and says `map redrawn` |
+| `atlas:c7@5f1c9a` `atlas:412.4,455.3,…@5f1c9a` | lie in that place on the atlas, or inside that area (written by the map, not typed); drawn on another map it keeps nothing and says `map redrawn`. An area drawn with the dial turned ends in its pull, `@5f1c9a~8`, and keeps who was inside it there |
 | `-in:bench` | do not match: a leading `-` keeps what the filter would hold back |
 
 **A line keeps exactly what it counts.** Whatever on the page names one thing and says how many
@@ -333,6 +336,8 @@ being written, the list's order and the turn you are at are no steps.
 | | the arrows | pan |
 | | `j`, `k`, Return | step through the kept in view, the costliest first; open the one you are on |
 | | Shift and drag, or `AREA` and drag | filters by the area drawn |
+| | `[`, `]` | turn the dial to the stop before, the next |
+| Its dial | the arrows, PageUp and PageDown, Home and End | turn it a little; from stop to stop; to an end |
 | Its list of places | the arrows, Return, Space | walk it; go to the place; filter by it |
 | Its days | the arrows, PageUp and PageDown, Home and End | slide the span by a day, by 30, to the first or the last (with none, the last 30 days) |
 | | Return, Escape | adds it as a filter; stops `PLAY`, then clears the span |
@@ -378,7 +383,7 @@ the **data module**; it has no page, no clock and no layout.
 | `lib/field/` | The field: `sim.ts` (the springs), `draw.ts` (the surfaces: still, fly, the loupe's own, the narrow strip), `store.ts` (what a sift writes for the draw, by sequence number), `grid.ts` (hit-testing), `lens.ts` (the loupe and the nearest-dot rule), `strata.ts` (the dense horizon, a `bay`'s sediment, the plate's drift), `ghosts.ts` (where a `bay`'s dots would land), `clock.ts` (the time axis, the brush), `palette.ts` (the field's colours), `card.ts` (the loupe's card), `sources.ts` (what the draw cannot say to the view), `index.ts`. |
 | `lib/assay.ts`, `lib/economy.ts`, `lib/days.ts`, `lib/dial.ts` | The `assay` source, and its numbers with no clock and no drawing: the cost and the token ledger, the calendar, the dial. |
 | `lib/plates/` | The assay's canvases: `one.ts` the ledger, `time.ts` the calendar and dial, `card.ts` the card, and what they share (`frame.ts`, `ink.ts`, `glyphs.ts`, `ease.ts`, `palette.ts`, `store.ts`, `index.ts`). |
-| `lib/atlas/` | The atlas: `data.ts` (`/api/v1/atlas` loaded once, in sheet units, 0 to 1000 a side), `view.ts` (the fit, the zoom, the glide), `relief.ts` (the density, the contours, each place's peak), `names.ts` (where each name stands and which print), `sheet.ts` (what the sheet keeps of a map), `draw.ts` and `draw-sizes.ts` (the two canvases), `lens.ts` (the loupe's pick), `claim.ts`, `place.ts` (a place's card), `filter.ts` (the atlas filter), `time.ts` (the days under the map: a span, what a hand or a key makes of it, where `PLAY` is), `source-time.ts` and `draw-time.ts` (what the view and the canvases have of it), `sources.ts`, `index.ts`. |
+| `lib/atlas/` | The atlas: `data.ts` (`/api/v1/atlas` loaded once, in sheet units, 0 to 1000 a side), `view.ts` (the fit, the zoom, the glide), `relief.ts` (the density, the contours, each place's peak), `names.ts` (where each name stands and which print), `sheet.ts` (what the sheet keeps of a map), `draw.ts` and `draw-sizes.ts` (the two canvases), `lens.ts` (the loupe's pick), `claim.ts`, `place.ts` (a place's card), `filter.ts` (the atlas filter), `dial.ts` (the settings of the dial, and what lies between two), `time.ts` (the days under the map: a span, what a hand or a key makes of it, where `PLAY` is), `source-time.ts` and `draw-time.ts` (what the view and the canvases have of it), `sources.ts`, `index.ts`. |
 | `lib/xray.ts`, `lib/files.ts`, `lib/related.ts`, `lib/lineage.ts` | The X-Ray's log, from the `turn_metrics` of the Reader's own base fetch, and the `papers`: `/files`, `/related`, and the swarm (from the corpus's `parent` and `kin`). |
 | `lib/zone.ts` | The viewer's clock: what it read at a moment (`toLocal`), and the moment it read so (`toMoment`). |
 | `lib/format.ts`, `lib/marks.ts`, `lib/type.ts` | Numbers and dates; which mark and name a harness or lab goes by; the four type roles' font stacks for the canvases, and their advances, so the data module can lay out text it cannot measure. |
@@ -402,7 +407,7 @@ the **data module**; it has no page, no clock and no layout.
 | `GET /api/v1/conversations/{id}/related` and `/files` | the X-Ray's `papers` (`file=` and `wrote=` on `/files`: the calls on one file) |
 | `GET /api/v1/events/{id}` | one tool call, whole |
 | `GET /api/v1/live`, `GET /api/v1/live/{id}` | the `lane`, and a running session read from its log |
-| `GET /api/v1/atlas` | the atlas |
+| `GET /api/v1/atlas` | the atlas; with `?dial=1`, where its dial's other stops put everything |
 | `GET /api/v1/workspaces` | the folders' git remotes, for `in:` |
 | `POST /api/v1/tag` | a tag put on or taken off |
 | `GET /api/v1/me` | who asks, and whether they may tag and erase |
@@ -755,9 +760,21 @@ conversations.
 `tests/atlas-sheet.test.ts` holds these, and `tests/atlas-pin.test.ts` pins the names that
 print, their boxes and the figures at every view it lists.
 
-- **The ground does not move.** Conversations added since the map are set down among their
-  nearest neighbours by the server; no old one moves. A filter of the atlas carries its map's
-  name, and on another map keeps nothing.
+- **The ground does not move**, but under the dial. Conversations added since the map are set down
+  among their nearest neighbours by the server; no old one moves. A filter of the atlas carries its
+  map's name, and on another map keeps nothing.
+- **A setting of the dial is an atlas of its own, with other positions and nothing else** (`atlasAt`,
+  `lib/atlas/data.ts`): it has its own number (`seq`), so the relief, the names and the areas are made
+  for it as for any map, and what goes by who is on the map (`index`) is not made again. The wire has a
+  few stops; between two, everything is on the way from the one to the other, by the logarithm of the
+  pull. The page names the stops at once and asks for where they put everything (`?dial=1`, about as
+  much again as the atlas) when a pointer or the focus first comes to the dial.
+  That answer is a whole map: where another was drawn since the page asked, it takes the old one's place.
+- **While the dial turns the sheet has the dots alone** (`turning`): the ground and the names are a
+  setting's, and take 100 to 200 ms to make at 20,000, so they come once it rests.
+- **An area goes by the map it was drawn on.** Its filter names the setting, keeps the same
+  conversations wherever the dial is turned, and is drawn at that setting alone. A place is the same one
+  at all of them.
 - **A sift never moves a name.** Names are placed on the map, the window's size and the zoom
   step alone. Under a narrow sift a name whose clearing would hide a kept dot is not printed at
   that view; it steps down and never moves.
@@ -1345,8 +1362,8 @@ builds another artefact (`target/web-dist`), whose size does not compare.
 
 **The atlas**
 
-- **It is thin at the closest zoom and under a narrow sift.** On the real archive 19 of 40
-  places are named at the whole view, and three twenty steps of the wheel in. The rest are still
+- **It is thin at the closest zoom and under a narrow sift.** On the real archive 15 to 18 of 40
+  places are named at the whole view, and none twenty steps of the wheel in. The rest are still
   named by `IN VIEW`, the list of places and the card.
 - **Ordinary rings under dense dots read as stipple**, and most names cross some of the
   relief's lines.
@@ -1355,6 +1372,8 @@ builds another artefact (`target/web-dist`), whose size does not compare.
   hand moves.
 - **The map is today's, whatever the days say.** A span lights its conversations where they lie now; the map as it
   was drawn then is not kept, and nothing in it moves.
+- **The dial's stops are the server's four.** Between two the figure is about: the map was measured at the
+  stops, and a point half way is within half a percent of the map's width of where that pull would put it.
 - **The days are whole days.** A span of minutes (`on:…T10:15..12:30`) and `7d` are filters like any other: the
   bars show what they leave, and the strip does not take hold of them.
 - **It has no pinch on a touch screen**: Exact's web input gives a handler one pointer at a

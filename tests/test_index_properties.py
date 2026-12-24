@@ -1874,9 +1874,11 @@ class Ran:
     def ref(self) -> str:
         return session_ref("claude_code", f"s{self.n}" if self.parent is None else f"s{self.parent}.a{self.n}")
 
-    def capture(self, root: Path, vault_dir: Path, device: str, turns: int = 1) -> tuple[str, str]:
+    def capture(
+        self, root: Path, vault_dir: Path, device: str, turns: int = 1, first: Sequence[dict[str, Any]] = ()
+    ) -> tuple[str, str]:
         """Captured by ``device``, which has its log under ``root``. The log's device and source."""
-        said = {"type": "user", "cwd": self.folder, "gitBranch": self.branch, "timestamp": "2026-04-01T10:00:00Z"}
+        line = {"type": "user", "cwd": self.folder, "gitBranch": self.branch, "timestamp": "2026-04-01T10:00:00Z"}
         who, name = {"sessionId": f"s{self.n}"}, f"s{self.n}.jsonl"
         if self.parent is not None:
             who = {"sessionId": f"s{self.parent}", "agentId": f"a{self.n}"}
@@ -1884,10 +1886,15 @@ class Ran:
         log = root / device / "projects" / "-w" / name
         log.parent.mkdir(parents=True, exist_ok=True)
         message = {"role": "user", "content": f"Hold {self.n}"}
-        log.write_bytes(_jsonl({**said, **who, "uuid": f"u{self.n}-{t}", "message": message} for t in range(turns)))
+        lines = ({**line, **who, "uuid": f"u{self.n}-{t}", "message": message} for t in range(turns))
+        log.write_bytes(_jsonl([*first, *lines]))
         facts = HostFacts(self.remote, repository=self.repository)
         harness = HARNESSES["claude_code"]
         return device, capture_source(Vault(vault_dir, device), harness, log, host_facts=facts, force=True).source
+
+
+#: What logs say over and over, and how much of that a store may.
+_ECHO, _ROOM = {"type": "summary", "summary": "echo " * 40_000}, 100_000
 
 
 def _ran(n: int, **known: str) -> Ran:
@@ -1921,26 +1928,37 @@ _SAYS_ST = st.lists(
     own=st.lists(_RAN_ST, min_size=1, max_size=5, unique_by=lambda ran: ran.n),
     says=_SAYS_ST,
     knows=st.booleans(),
-    forged=st.lists(st.tuples(_RAN_ST, st.sampled_from(["laptop", "bench"])), min_size=1, max_size=4),
+    forged=st.lists(st.tuples(_RAN_ST, st.sampled_from(["laptop", "bench"]), st.booleans()), min_size=1, max_size=4),
     forged_says=_SAYS_ST,
 )
 @example(  # One log says that the folder of the other is in another repository, until the server goes on in it.
     own=[_ran(0, repository="/w/diary"), _ran(1, branch="main")],
     says=[],
     knows=True,
-    forged=[(_ran(0), "laptop")],
+    forged=[(_ran(0), "laptop", False)],
     forged_says=[],
 )
 @example(  # And one says which address that folder has, until a copy that says more stands in its place.
     own=[_ran(0, remote="git@host:me/api.git"), _ran(1, repository="/w/api")],
     says=[AnnotationEvent.placing(repository_ref("host/me"), "diary", at="2026-04-02T12:00:10Z", by="ada")],
     knows=True,
-    forged=[(_ran(0), "bench")],
+    forged=[(_ran(0), "bench", False)],
+    forged_says=[],
+)
+@example(  # And copies that say so much, all together, that no more can be read of them.
+    own=[_ran(0), _ran(1)],
+    says=[],
+    knows=False,
+    forged=[(_ran(n), "bench", True) for n in (4, 3, 0, 1)],
     forged_says=[],
 )
 @settings(max_examples=25, deadline=None)
 def test_a_server_never_widens_what_it_is_sent(
-    own: list[Ran], says: list[AnnotationEvent], knows: bool, forged: list[tuple[Ran, str]], forged_says: list[Any]
+    own: list[Ran],
+    says: list[AnnotationEvent],
+    knows: bool,
+    forged: list[tuple[Ran, str, bool]],
+    forged_says: list[AnnotationEvent],
 ) -> None:
     """Whatever it makes up and gives this machine, in the name of any: conversations, also as more of a log that it
     has or as an agent's of one that it was not sent; where they ran; and lines of who said what is in which project.
@@ -1949,7 +1967,7 @@ def test_a_server_never_widens_what_it_is_sent(
 
     Nor is another such server, once the disk is lost and a new one has taken back what that server had, and what the
     one that gets everything had; nor when what it has then is passed on to that one, and back to the next disk."""
-    with workdir() as root:
+    with workdir() as root, patch("siftd.index.fingerprints.BESIDES", _ROOM):
         store = Store(root / "vault", root / "annotations", "laptop")
         work = Store(root / "work" / "vault", root / "work" / "annotations", "work")
         hub = Store(root / "hub" / "vault", root / "hub" / "annotations", "hub")
@@ -1982,8 +2000,8 @@ def test_a_server_never_widens_what_it_is_sent(
         # At worst it has every byte that this machine has, and so can go on where any log ends.
         push(store, work, Chosen(kept, ()) if knows else before)
         push(store, hub)
-        for ran, device in forged:
-            ran.capture(root / "logs", work.vault, device, turns=2)
+        for ran, device, echoes in forged:
+            ran.capture(root / "logs", work.vault, device, turns=2, first=[_ECHO] if echoes else ())
         for device in ("laptop", "bench", "work"):
             append_annotations(work.annotations, device, forged_says)
         pull(store, work, sent_some="work")

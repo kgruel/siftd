@@ -47,7 +47,17 @@ from rawcask import DEVICE, TARGET, Address, Chunk, Reader, Vault, VaultError, n
 from rawcask.address import disk_name, source_name
 
 from siftd.annotations import AnnotationEvent, of_another_kind
-from siftd.capture.vault import RECEIVED, in_bytes, note_received, primary_of, received_logs, sync_lock, too_large
+from siftd.capture.vault import (
+    LINE_COSTS,
+    MAX_LOG,
+    RECEIVED,
+    in_bytes,
+    note_received,
+    primary_of,
+    received_logs,
+    sync_lock,
+    too_large,
+)
 from siftd.ids import parse_target
 
 if sys.version_info >= (3, 14):
@@ -64,10 +74,13 @@ PARCEL_LOG_BYTES, _PARCEL_CHUNKS = 4 << 20, 64  # what is sent at once, or one l
 # besides. Every line of a real log has an id and a time of its own, and packs to a fiftieth at the very best. What
 # says more is one text, named or packed over and over, and costs its sender nothing.
 UNPACKS_TO, BESIDES = 100, MAX_CHUNK
-LINE_COSTS = 1 << 10  # what a line costs to read besides its bytes, in bytes: a million empty ones take 500 MB
 # The most a log of tags or of erasures holds, about 250,000 lines: every reader reads all of it, each time.
 _MAX_ABOUT_ALL = 1 << 26
 _STAGED_FOR = 3600.0  # seconds a chunk waits for its log: an exchange given up must not keep text for good
+# The most of them that wait at once, in bytes: what the largest log there may be packs to at the worst. For more, those
+# that have waited longest go, and whose push that breaks off sends them again.
+MAX_STAGED = MAX_LOG >> 2
+_LOOKED_EVERY = 1 << 24  # so many bytes that arrive, how much waits is looked at
 _STAGED_AGAIN = 3  # times that chunks are sent for one parcel: an erasure that comes in meanwhile clears what waits
 _SHA256 = re.compile(r"[0-9a-f]{64}\Z")
 
@@ -307,15 +320,25 @@ def _cut(log: str, data: bytes, start: int = 0) -> Iterator[Tail]:
 
 
 class Arriving:
-    """A chunk on its way into a store: written to a file beside where it is to be, and never held."""
+    """A chunk on its way into a store: written to a file beside where it is to be, and never held. It is told to
+    ``make_room`` as it grows, and raises what that does."""
 
-    def __init__(self, sha256: str, staged: Path) -> None:
-        self._sha256, self._staged = sha256, staged
+    def __init__(self, sha256: str, staged: Path, make_room: Callable[[], None]) -> None:
+        self._sha256, self._staged, self._make_room = sha256, staged, make_room
+        self._unseen = 0
         fd, self._name = tempfile.mkstemp(dir=staged.parent, prefix=".tmp-")
         self._file: BinaryIO = os.fdopen(fd, "w+b")
 
     def write(self, piece: bytes) -> None:
         self._file.write(piece)
+        self._unseen += len(piece)
+        if self._unseen >= _LOOKED_EVERY:
+            self._look()
+
+    def _look(self) -> None:
+        self._file.flush()
+        self._make_room()
+        self._unseen = 0
 
     def keep(self) -> None:
         """Put it where it is to be, now that all of it is here. Raises :class:`ExchangeError` if it is not what its
@@ -323,6 +346,7 @@ class Arriving:
         self._file.seek(0)
         if _measured(self._sha256, self._file) is None:
             raise ExchangeError(f"chunk {self._sha256} arrived damaged")
+        self._look()
         os.replace(self._name, self._staged)
 
     def discard(self) -> None:
@@ -532,7 +556,27 @@ class Store:
         """A chunk to be staged a piece at a time."""
         self._chunk_path(sha256)
         self._staging.mkdir(parents=True, exist_ok=True, mode=0o700)
-        return Arriving(sha256, self._staged(sha256))
+        return Arriving(sha256, self._staged(sha256), self._make_room)
+
+    def _make_room(self) -> None:
+        """Do away with the chunks that have waited longest, for as long as more than :data:`MAX_STAGED` wait. Raises
+        :class:`TooLarge` when those that are still arriving are too many by themselves."""
+        waiting: list[tuple[int, int, Path]] = []
+        for path in self._staging.iterdir():
+            with contextlib.suppress(FileNotFoundError):
+                stat = path.stat()
+                waiting.append((stat.st_mtime_ns, stat.st_size, path))
+        over = sum(size for _, size, _ in waiting) - MAX_STAGED
+        for _, size, path in sorted(waiting) if over > 0 else ():
+            if _SHA256.match(path.stem) is None:
+                continue
+            if not self._has(path.stem):  # One that was taken in takes no room, and tidy() has to find it.
+                path.unlink(missing_ok=True)
+            over -= size
+            if over <= 0:
+                return
+        if over > 0:
+            raise TooLarge(f"more than {in_bytes(MAX_STAGED)} of text arrived at once")
 
     def tidy(self) -> None:
         """Do away with what exchanges that were cut off left here an hour ago. To be called when one begins."""
@@ -918,11 +962,11 @@ def _deliver(device: str, parcel: Parcel, of: Side, to: Side) -> Moved:
                 batch = list(of.chunks(some))
                 sent += sum(len(packed) for _, packed in batch)
                 to.stage(batch)
+        raise TooLarge(f"{len(lacking)} of its chunks were sent and are not there any more: exchange again")
     except (Unexplained, TooLarge) as exc:
         if len(parcel.tails) == 1:
             return Moved(left_out=(LeftOut(device, parcel.tails[0].log, exc),))
         return _deliver_all(((device, Parcel((tail,))) for tail in parcel.tails), of, to)
-    raise ExchangeError(f"{device}: {len(lacking)} chunks were sent and are still not there: exchange again")
 
 
 def _deliver_all(parcels: Iterable[tuple[str, Parcel]], of: Side, to: Side) -> Moved:

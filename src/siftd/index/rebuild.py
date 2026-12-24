@@ -96,8 +96,6 @@ if TYPE_CHECKING:
 _COMMIT_EVERY = 256
 # Texts and vectors taken over from an old embeddings.db at a time: about 20 MB in memory.
 TAKE_OVER_BATCH = 4096
-#: The row of ``index_meta`` that says by which projects the atlas was drawn (:func:`projects_digest`).
-ATLAS_PROJECTS = "atlas_projects"
 # Old vectors embedded afresh, spread over the file, before any is taken; and the cosine each must reach. On the real
 # archive a stored vector and today's agree to 0.9999996, the same weights pooled another way to at most 0.96.
 _SAMPLE = 64
@@ -175,14 +173,6 @@ def without_unreadable_accounts[Make: Callable[..., RebuildResult]](make: Make) 
     return cast("Make", whole)
 
 
-def projects_digest(conn: sqlite3.Connection) -> str:
-    """Which project each conversation is in, as one name: an atlas whose places are called by others is drawn anew."""
-    digest = hashlib.sha256()
-    for sid, project in conn.execute("SELECT id, project FROM sessions ORDER BY id"):
-        digest.update(f"{sid} {project or ''}\n".encode())
-    return digest.hexdigest()
-
-
 def count_not_recognized(conn: sqlite3.Connection) -> int:
     """How many records the index's logs hold that are of a kind harnesslog does not know."""
     counts = conn.execute("SELECT disposition, reason, SUM(records) FROM source_ledger GROUP BY disposition, reason")
@@ -228,7 +218,9 @@ def look_over(account: str | None, dirs: StoreDirs, *, server: str) -> VaultScan
     """Read all that ``account`` keeps but what its logs say; UnreadableAccount when that cannot be read whole. A
     damaged log is among what is found, and says so."""
     tag_events(account, dirs.annotations, (), server=server)
-    return scan_vault_fingerprints(dirs.vault) if account is None else scan_account(account, *dirs)
+    if account is None:
+        return scan_vault_fingerprints(dirs.vault, device=server)
+    return scan_account(account, *dirs, device=server)
 
 
 def load_session_tag_targets(
@@ -724,6 +716,7 @@ def finalize_meta_and_vectors(
     embedder: Embedder | None,
     build_atlas: bool,
     prior_atlas: PriorAtlas | None,
+    survey: bool,
     update_atlas: bool = True,
     extra_meta: Sequence[tuple[str, str]] = (),
 ) -> tuple[int, int, int, int, int, str]:
@@ -770,13 +763,13 @@ def finalize_meta_and_vectors(
                 else conn.execute("SELECT status FROM atlas_cache WHERE key = 'default'").fetchone()
             )
             if update_atlas or atlas_row is None:
-                meta_rows.append((ATLAS_PROJECTS, projects_digest(conn)))
                 atlas_status = build_atlas_cache(
                     conn,
                     search_idx,
                     store,
                     built_at=built_at,
                     prior=prior_atlas,
+                    survey=survey,
                 )
             else:
                 atlas_status = str(atlas_row[0])
@@ -940,6 +933,7 @@ def rebuild_index(
                 embedder=embedder,
                 build_atlas=build_atlas,
                 prior_atlas=prior_atlas,
+                survey=True,  # this index is nobody's yet
             )
         )
         not_recognized, unread = count_not_recognized(staged_conn), unread_logs(staged_conn)

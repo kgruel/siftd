@@ -83,8 +83,7 @@ async function main() {
     ok(P.x.every(isNum) && P.y.every(isNum), 'x and y are numbers');
     const mx = Math.max(...P.x.map(Math.abs)), my = Math.max(...P.y.map(Math.abs));
     ok(mx <= 1 && my <= 1, `x and y are within [-1, 1] (max |x| ${mx}, max |y| ${my})`);
-    ok(Math.max(mx, my) >= 0.9999, `one factor: the larger of max|x| and max|y| is 1 (got ${Math.max(mx, my)})`);
-    ok(mx >= my, 'the long axis is x');
+    // The larger of the two is 1 on a new survey. On one that stands, what reached farthest may be gone; which axis is the longer is never said.
     ok([...P.x, ...P.y].every((v: number) => Math.abs(v * 1e4 - Math.round(v * 1e4)) < 1e-6), 'coordinates have 4 decimals');
     // nn: a point, never itself, never kin, distinct; -1 pads a shortfall.
     let bad = 0, self = 0, dup = 0, kinned = 0, pad = 0;
@@ -125,6 +124,24 @@ async function main() {
       const onMember = P.ids.some((_: string, i: number) => P.cluster[i] === c.id && P.x[i] === c.centre[0] && P.y[i] === c.centre[1]);
       ok(onMember, 'the centre is the position of a real member');
       ok(Array.isArray(c.exemplars) && c.exemplars.length <= 3 && c.exemplars.length >= 1 && c.exemplars.every((id: string) => atlasIds.has(id)), 'exemplars are up to three known conversations');
+    }
+    // The dial: the same conversations and places at other pulls. The plain answer names its stops, or says null where the survey has none yet.
+    scope = '/api/v1/atlas?dial=1';
+    const { dial: D, ...rest } = (await get('/api/v1/atlas?dial=1')).body, { dial: said, ...plain } = A;
+    ok(Bun.deepEquals(rest, plain), 'asked for the dial, the rest of the answer is as it was');
+    ok(Bun.deepEquals(D && { ...D, stops: D.stops?.map(({ pull, neighbours_kept }: any) => ({ pull, neighbours_kept })) }, said), 'the plain answer names the same stops');
+    if (D !== null) {
+      ok(isNum(D?.at) && Array.isArray(D?.stops) && D.stops.length > 0, 'the dial says where the atlas opens, and has stops beside it');
+      const pulls = [D.at, ...D.stops.map((s: any) => s.pull)];
+      ok(pulls.every((p) => isNum(p) && p > 0) && new Set(pulls).size === pulls.length, `every pull is its own (${pulls})`);
+      for (const s of D.stops) {
+        scope = `/api/v1/atlas?dial=1 stop ${s.pull}`;
+        keysOf(s, ['pull', 'neighbours_kept', 'x', 'y', 'centres'], 'the stop');
+        ok(isNum(s.neighbours_kept) && s.neighbours_kept >= 0 && s.neighbours_kept <= 1, 'neighbours_kept is a share');
+        ok([s.x, s.y].every((v) => Array.isArray(v) && v.length === n && v.every((c: number) => isNum(c) && Math.abs(c) <= 1)), 'x and y have a number in [-1, 1] for every point');
+        const spots = new Set(P.cluster.map((c: number, i: number) => `${c} ${s.x[i]} ${s.y[i]}`));
+        ok(s.centres?.length === C.length && s.centres.every((at: number[], i: number) => spots.has(`${C[i].id} ${at[0]} ${at[1]}`)), 'centres are the positions of real members, in the order of the clusters');
+      }
     }
     scope = '/api/v1/atlas';
     keysOf(A.unplaced, ['count', 'ids'], 'unplaced');

@@ -56,7 +56,7 @@ from urllib.parse import quote
 
 from ftsvec import Index as SearchIndex
 
-from siftd.paths import index_lock_path
+from siftd.paths import index_lock_path, survey_lock_path
 
 if TYPE_CHECKING:
     from siftd.index.folds import FoldedSession
@@ -333,8 +333,8 @@ CREATE INDEX IF NOT EXISTS idx_source_ledger_source ON source_ledger(owner, devi
 
 -- Cached platmap artifacts (sheet/v1 + neighbours/v1) paired with this index.
 CREATE TABLE IF NOT EXISTS atlas_cache (
-    key                TEXT PRIMARY KEY,          -- 'default' or 'doc_vectors' (siftd.index._atlas)
-    status             TEXT NOT NULL,             -- ready | empty | needs_rebuild
+    key                TEXT PRIMARY KEY,          -- default, stop:<pull>, doc_vectors or due (siftd.index._atlas)
+    status             TEXT NOT NULL,             -- of default: ready | empty | building; else internal
     index_generation   INTEGER NOT NULL,
     model              TEXT NOT NULL,
     dimension          INTEGER NOT NULL,
@@ -576,6 +576,22 @@ def _lock_folder(folder: Path) -> int | None:
             return fd
     os.close(fd)
     return None
+
+
+@contextlib.contextmanager
+def survey_turn(live_path: Path) -> Iterator[bool]:
+    """Whether the atlas of ``live_path`` is this process's to survey, for as long as it is held. A second one gets
+    False at once instead of a wait: the first is making the survey it would."""
+    fd = os.open(survey_lock_path(live_path), os.O_RDWR | os.O_CREAT, 0o644)
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            yield False
+        else:
+            yield True
+    finally:
+        os.close(fd)
 
 
 def _fsync_path(path: Path) -> None:

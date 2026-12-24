@@ -14,7 +14,6 @@ said of the same thing before, also where that was said on a machine whose clock
 
 from __future__ import annotations
 
-import contextlib
 import json
 import sqlite3
 from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
@@ -34,8 +33,7 @@ from siftd.annotations import (
     parse_utc_instant,
 )
 from siftd.ids import parse_target, project_ref
-from siftd.index import schema as idx_schema
-from siftd.index._db import IndexBusyError, IndexUnavailableError, is_sqlite_busy, require_index, resolve_session_row
+from siftd.index._db import IndexUnavailableError, index_to_change, resolve_session_row
 from siftd.index.changes import inc_state_key, parse_inc_state
 from siftd.index.placing import place_sessions, tags_of_projects, told_of
 from siftd.index.projects import Placed, Said
@@ -342,39 +340,6 @@ def _follow(conn: sqlite3.Connection, logs: _Logs, heard: _Heard, projects: Coll
     return len(moved)
 
 
-@contextlib.contextmanager
-def _index_to_change(index_path: Path, *, may_lack: bool) -> Iterator[sqlite3.Connection | None]:
-    """The index, locked: committed at the end, and as it was when anything is refused. ``may_lack``: None where there
-    is none that this siftd can read, which the next ingest makes anew from the logs."""
-    with idx_schema.index_write_lock(index_path):
-        conn: sqlite3.Connection | None = None
-        try:
-            idx_schema.recover_hot_journal(index_path)
-            if index_path.is_file():
-                conn = idx_schema.open_index_rw(index_path, ensure_schema=False)
-                try:
-                    require_index(conn)
-                except IndexUnavailableError:
-                    if not may_lack:
-                        raise
-                    conn.close()
-                    conn = None
-            elif not may_lack:
-                raise IndexUnavailableError(f"index not found: {index_path}")
-            yield conn
-            if conn is not None:
-                conn.commit()
-        except sqlite3.DatabaseError as exc:
-            if is_sqlite_busy(exc):
-                raise IndexBusyError("index database is busy") from exc
-            raise IndexUnavailableError("index database is unreadable") from exc
-        finally:
-            if conn is not None:
-                with contextlib.suppress(sqlite3.Error):
-                    conn.rollback()
-                conn.close()
-
-
 def apply_tag_mutation(
     *,
     index_path: Path,
@@ -404,7 +369,7 @@ def apply_tag_mutation(
     logs = _Logs(annotations_dir, accounts_dir, device, actor)
     if own_ref is None and not index_path.is_file():
         raise IndexUnavailableError("index database not found")
-    with _index_to_change(index_path, may_lack=own_ref is not None) as conn:
+    with index_to_change(index_path, may_lack=own_ref is not None) as conn:
         if own_ref is not None:
             if entity_id is not None or eff_action not in ("apply", "remove"):
                 raise ValueError("own_ref names one conversation, to put tags on or take them off")
@@ -473,7 +438,7 @@ def say_project(
     if not (conversations or own_ref or places):
         raise ValueError("name the conversations, the folder or the repository that this is about")
     logs = _Logs(annotations_dir, accounts_dir, device, actor)
-    with _index_to_change(index_path, may_lack=not conversations) as conn:
+    with index_to_change(index_path, may_lack=not conversations) as conn:
         rows = _found(conn, conversations, only_of) if conn is not None else []
         about = [(row["owner"], str(row["canonical_ref"])) for row in rows]
         about += [(only_of, ref) for ref in (*([own_ref] if own_ref else ()), *places)]
@@ -529,7 +494,7 @@ def tag_project(
         )
         return {str(tag): int(count) for tag, count in rows}
 
-    with _index_to_change(index_path, may_lack=True) as conn:
+    with index_to_change(index_path, may_lack=True) as conn:
         heard = logs.heard([only_of])
         last = fold_annotations(event for event in heard[only_of] if event.target == target)
         on = {tag for (_, tag), event in last.items() if event.state == "present"}

@@ -40,7 +40,7 @@ from verify.helpers import LOG_DAMAGES, STORE_DAMAGES, RoamSession, damage_accou
 
 from siftd.annotations import AnnotationEvent, append_annotation, append_annotations, read_device_log
 from siftd.capture import HostFacts, capture_source, erase_source, erase_sources
-from siftd.capture.vault import note_received, spread_erasures
+from siftd.capture.vault import note_received, received_logs, spread_erasures
 from siftd.ids import (
     OLD_ROWS,
     canonical_sid,
@@ -131,6 +131,8 @@ NEW_LOG_DAMAGES = {
     "strange harness": "harness-of-tomorrow/log",
     "old rows": imported_source("session:claude_code/half"),
 }
+# A text that logs say one like the other, and so much beyond what is kept of them that an account may have two of them.
+ECHO, ROOM = "echo " * 40_000, 450_000
 LIST_VISIBLE = frozenset({"opening", "harness", "remote", "lineage", "timing", "economy"})
 
 _SIFTD_DATA_TABLES = (
@@ -668,8 +670,11 @@ class NukeIndexMachine(RuleBasedStateMachine):
         self.known_refs: list[str] = []
         self.sid_of: dict[str, str] = {}  # of every log there ever was, by its name in a vault
         self.next_seq = 1
+        self._room = patch("siftd.index.fingerprints.BESIDES", ROOM)
+        self._room.start()
 
     def teardown(self) -> None:
+        self._room.stop()
         for _store, mend in self.broken.values():
             mend()
         if self._prev_xdg_config is None:
@@ -1612,6 +1617,52 @@ class NukeIndexMachine(RuleBasedStateMachine):
             erase_source(Vault(self.here.vault_dir, "homelab"), at, reason="oracle: nobody can read it", gc=True)
             self.here.damaged_and_erased.add(how)
         self._finish_durable_change(sync_now)
+
+    @in_a_store(
+        come=st.lists(st.sets(st.sampled_from([SERVER, *DEVICES]), min_size=1, max_size=2), max_size=4),
+        go=st.lists(st.tuples(st.integers(0, 30), st.booleans()), max_size=2),
+        sync_now=st.sampled_from([True, True, False]),
+    )
+    def echo(self, come: list[set[str]], go: list[tuple[int, bool]], sync_now: bool) -> None:
+        """Logs that say what others do come in, each from a machine or two; and copies of some are erased, or gone."""
+        for devices in come:
+            sid = f"echo-{self._bump_seq()}"
+            path = self.root / "logs" / f"{sid}.jsonl"
+            said = _claude_log_bytes(sid=sid, workspace="/work/alpha", day=3, hour=4, turns=1, branch="main")
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(said.replace(sid.encode(), b"echo").replace(b"turn 0", ECHO.encode(), 1))
+            for device in devices:
+                capture_source(Vault(self.here.vault_dir, device), claude_code.HARNESS, path, force=True)
+            self.known_refs.append(session_ref("claude_code", sid))
+        vault = Vault(self.here.vault_dir, "homelab")
+        for pick, erased in go:
+            there = [at for at in vault.sources() if re.fullmatch(r"claude_code/echo-\d+", at.source)]
+            if there and erased:
+                erase_source(vault, there[pick % len(there)], reason="oracle: echo", gc=True)
+            elif there:
+                at = there[pick % len(there)]
+                for path in (self.here.vault_dir / "devices" / at.device / "sources").glob(f"{disk_name(at.source)}*"):
+                    shutil.rmtree(path) if path.is_dir() else path.unlink()
+        self._finish_durable_change(sync_now)
+
+    def _echoes_but_two_are_out(self, repeats: set[tuple[Any, ...]]) -> bool:
+        """Whether the index has two echoes of each store, this machine's own before any other, and names all that are
+        left. Copies of one count as one."""
+        for name, store in self.stores.items():
+            vault, noted = Reader(store.vault_dir), received_logs(store.vault_dir)
+            by_sid: dict[tuple[bool, str], set[tuple[Any, ...]]] = {}  # with whether a server for some projects gave it
+            for at in vault.sources(prefix="claude_code/echo-"):
+                if at.source.count("/") == 1 and not vault.generation(at).erased:
+                    one = (at.device, at.source) in noted, at.source
+                    by_sid.setdefault(one, set()).add((name, at.device, at.source, "repeats"))
+            own = [
+                there for (doubtful, _), there in by_sid.items() if not doubtful and SERVER in {d for _, d, *_ in there}
+            ]
+            for some in (own, by_sid.values()):
+                if sum(copies <= repeats for copies in some) != max(0, len(some) - 2):
+                    return False
+            repeats = repeats.difference(*(copies for copies in by_sid.values() if copies <= repeats))
+        return not repeats
 
     @in_a_store(
         pick=st.integers(0, 30),
@@ -2646,7 +2697,9 @@ class NukeIndexMachine(RuleBasedStateMachine):
             self._rebuild_into(self.oracle_path)
             assert_indexes_equal(self.index_path, self.oracle_path, ignore_inc_state=self._inc_state_dropped)
             assert self._odd_in_the_index() == self._odd_in_the_vaults()
-            assert self._unread_in_the_index() == self._unread_in_the_vaults()
+            unread = self._unread_in_the_index()
+            repeats = {(owner, device, source, kind) for owner, device, source, kind in unread if kind == "repeats"}
+            assert unread - repeats == self._unread_in_the_vaults() and self._echoes_but_two_are_out(repeats)
             self._oracle_checked = True
 
 

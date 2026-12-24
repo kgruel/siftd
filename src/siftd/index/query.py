@@ -811,9 +811,9 @@ def get_stats_economy(index_path: Path, *, model: str | None = None, workspace_i
     )
 
 
-def get_atlas(index_path: Path) -> dict[str, Any]:
+def get_atlas(index_path: Path, *, dial: bool = False) -> dict[str, Any]:
     with ro_connection(index_path) as conn:
-        return read_atlas(conn)
+        return read_atlas(conn, dial=dial)
 
 
 def get_related(index_path: Path, session_id: str, *, n: int = 12, kin: str = "include") -> dict[str, Any] | None:
@@ -1057,7 +1057,7 @@ def captured_logs(
         return place if by_this or place.by is None else replace(place, by="elsewhere")
 
     logs = []
-    for key, now in scan_vault_fingerprints(vault_dir).fingerprints.items():
+    for key, now in scan_vault_fingerprints(vault_dir, device=device).fingerprints.items():
         at, source = split_source_key(key)
         if at != device:
             continue
@@ -1109,14 +1109,14 @@ def shares_of_old_database(
     for account, state in states.items():
         vault = vault_dir
         if account is None or over is None:
-            now = scan_vault_fingerprints(vault).fingerprints
+            now = scan_vault_fingerprints(vault, device=device).fingerprints
         else:
             try:
                 vault, tags = account_dirs(over, account)
             except ValueError:
                 continue  # Only siftd.db names it, and no folder can be called that.
             try:
-                now = scan_account(account, vault, tags).fingerprints
+                now = scan_account(account, vault, tags, device=device).fingerprints
             except UnreadableAccount:
                 return None  # It could be read then.
         noted = source_fingerprints_from_state(state["sources"])

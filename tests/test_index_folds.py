@@ -128,6 +128,7 @@ from siftd.index.changes import (
     rank_for_folded,
     rank_from_catalog,
     raw_inc_states,
+    say_too_much,
     select_vault_winners,
     should_replace_existing,
     source_fingerprints_from_state,
@@ -2810,6 +2811,59 @@ _RANK_ST = st.builds(
     source_ref=st.sampled_from(["", "claude_code/a", "claude_code/b"]),
     received=st.booleans(),
 )
+
+
+@settings(max_examples=300)
+@given(
+    said=st.dictionaries(
+        st.sampled_from("abcdefgh"),
+        st.dictionaries(st.sampled_from("1234"), st.integers(1, 12), max_size=3),
+        min_size=2,
+    ),
+    session_of=st.fixed_dictionaries({key: st.sampled_from([key, key, "x", "y"]) for key in "abcdefgh"}),
+    kept=st.fixed_dictionaries({sha: st.sampled_from([None, 1, 1, 2, 5]) for sha in "1234"}),
+    ours=st.sets(st.sampled_from("abcdefgh")),
+    times=st.integers(1, 3),
+    besides=st.integers(0, 40),
+)
+def test_logs_are_left_out_when_all_of_them_together_say_too_much_and_no_others(
+    said: dict[str, dict[str, int]],
+    session_of: dict[str, str],
+    kept: dict[str, int | None],
+    ours: set[str],
+    times: int,
+    besides: int,
+) -> None:
+    """What the others say comes to no more than is kept of it, so many times over, and what there is besides; one more
+    of those left out would be too many. A chunk pays for one session, also where another names it, and all copies of a
+    session count as one. Nothing of ours goes for the sake of others."""
+
+    def too_many(said: dict[str, dict[str, int]]) -> set[str]:
+        return say_too_much(said, session_of.__getitem__, ours=ours, kept=kept.get, times=times, besides=besides)
+
+    out = too_many(said)
+    assert out == too_many(dict(reversed(said.items())))
+    sessions = {name: {key for key in said if session_of[key] == name} for name in map(session_of.get, said)}
+    assert all(keys <= out or keys.isdisjoint(out) for keys in sessions.values())
+    assert out & ours == too_many({key: said[key] for key in said if sessions[session_of[key]] & ours}) & ours
+
+    beyond, named = {}, set[str]()
+    for name in sorted(sessions, key=lambda name: min((key not in ours, key) for key in sessions[name])):
+        there = {sha: max(said[key].get(sha, 0) for key in sessions[name]) for sha in "1234" if kept[sha]}
+        there = {sha: size for sha, size in there.items() if size}
+        paid = times * sum(kept[sha] or 0 for sha in there.keys() - named)
+        named |= there.keys()
+        beyond[name] = max(0, sum(there.values()) - paid)
+    left = {name for name, keys in sessions.items() if keys <= out}
+    event(f"{len(left)} of {len(sessions)} sessions left out")
+    in_all = sum(says for name, says in beyond.items() if name not in left)
+    assert in_all <= besides
+    for name in left:
+        assert beyond[name] + in_all > besides
+        among = [
+            one for one in beyond.keys() - left if sessions[one].isdisjoint(ours) == sessions[name].isdisjoint(ours)
+        ]
+        assert all(beyond[one] <= beyond[name] for one in among)
 
 
 @given(ranks=st.tuples(_RANK_ST, _RANK_ST, _RANK_ST))

@@ -144,6 +144,8 @@ _UNREAD = {
     "out-of-time": "to read it took too long, so it was stopped; it is tried once a day",
     "died": "the process that read it crashed or was killed; it is tried once a day",
     "not-tried": "it waits for tomorrow, as the other logs of the same account took too long together today",
+    "repeats": "it says again what other logs do, or one thing over and over, and together they come to far more than "
+    "is kept of them; it is read once there are fewer",
     "no-room": "there is not the room on the disk to lay it out; it is tried once a day",
     "MemoryError": "it takes more memory to read than half of what this machine has",
     "LogTooLarge": "it holds more than siftd reads of one log",

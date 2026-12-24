@@ -139,6 +139,11 @@ def index_db_path() -> Path:
     return _config_path_override("index", "path") or (data_dir() / "index.db")
 
 
+def survey_lock_path(db: Path) -> Path:
+    """What a process holds while it surveys the atlas of the index ``db``, which the index itself is not held for."""
+    return db.with_name(f"{db.name}.survey.lock")
+
+
 def index_lock_path(db: Path) -> Path:
     """Return the lock file serializing index swaps and live annotation index updates."""
     return db.with_name(f"{db.name}.lock")

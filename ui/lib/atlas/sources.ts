@@ -5,7 +5,8 @@ import { ATLAS_FACT_PX, CARD, fitCard, roomOf } from '../field/card';
 import { monoWidth } from '../type';
 import { HELD, targetsFor, type Targets } from '../field/store';
 import { harnessKey, harnessName } from '../table';
-import { atlasFor, latestAtlas, loadAtlas, pointsOf, squareOf, tallyOf, type AtlasData } from './data';
+import { atlasAt, atlasFor, dialIsLaid, latestAtlas, layDial, loadAtlas, pointsOf, showAtlas, squareOf, tallyOf, type AtlasData } from './data';
+import { keptAt, nameOf, pullAt, settingSaid, turnOf } from './dial';
 import { placeToken, readAtlasToken } from './filter';
 import { cardsOf, inViewRoom, labsOf, underNames } from './place';
 import { claimOf, closeClaim, papersOf, NO_PAPERS } from './claim';
@@ -97,6 +98,26 @@ export function placesOf(a: AtlasData, t: Targets | undefined, w = 0, h = 0, on:
 }
 
 const pct = (v: number) => `${Math.round(v * 100)}%`;
+
+const NO_DIAL: AtlasView['dial'] = { on: false, opens: 0, at: 0, marks: [] };
+/** The dial of an atlas, turned to `turn` (-1: as it opens). */
+function dialView(a: AtlasData, turn: number): AtlasView['dial'] {
+  const d = a.dial;
+  if (!d) return NO_DIAL;
+  const opens = turnOf(d, d.stops[d.opens]!.pull);
+  return { on: true, opens, at: turn >= 0 && pullAt(d, turn) === a.pull ? turn : opens, marks: d.stops.map((s) => ({ at: turnOf(d, s.pull), name: nameOf(s.pull) })) };
+}
+
+/** What a turn of the dial says: its setting, how true the map is there (between two stops, about), and all of it aloud. */
+export const atlasDial: Sources['atlasDial'] = ([seq, turn]) => {
+  const a = atlasFor(seq), d = a?.dial;
+  if (!a || !d) return { said: '', kept: '', aloud: '' };
+  const pull = turn < 0 ? a.pull : pullAt(d, turn), { kept, exact } = keptAt(d, pull), said = settingSaid(d, pull), share = `${exact ? '' : 'about '}${pct(kept)}`;
+  return { said, kept: `of the 10 nearest, ${share} stay near`, aloud: `${said}: of the 10 conversations nearest one by meaning, ${share} are near it on the map` };
+};
+
+/** Lay out the dial, once somebody wants to turn it. `asked`: the server has answered, and what it said may be another map. */
+export const atlasLaid: Sources['atlasLaid'] = () => (dialIsLaid() ? { asked: true, laid: true } : layDial().then((laid) => ({ asked: true, laid })));
 
 /**
  * How many of the kept are not on the map, and why ('' when all are, or before the sift answers). A place is given by
@@ -329,7 +350,7 @@ export function keptHiddenIn(labels: readonly Label[], kept: ReturnType<typeof k
   return under;
 }
 
-export function sheetView(a: AtlasData, t: Targets | undefined, corpus: readonly Conversation[] | null, w: number, h: number, vx: number, vy: number, vz: number, claim: string, stack: string, draft: string, attend = -1, ahead = attend, zone = 'UTC'): AtlasView {
+export function sheetView(a: AtlasData, t: Targets | undefined, corpus: readonly Conversation[] | null, w: number, h: number, vx: number, vy: number, vz: number, claim: string, stack: string, draft: string, attend = -1, ahead = attend, zone = 'UTC', turn = -1): AtlasView {
   const say = sayOf(a.status, a.hint);
   const ready = a.status === 'ready' && a.n > 0;
   const s = ready ? surveyOf(a) : null;
@@ -404,6 +425,7 @@ export function sheetView(a: AtlasData, t: Targets | undefined, corpus: readonly
     cell: s ? s.relief.cell : 0,
     levels: s ? s.relief.levels.join(' ') : '',
     flat: a.neighboursKept >= 0 ? `OF THE 10 NEAREST, ${pct(a.neighboursKept)} STAY NEAR` : '',
+    dial: ready ? dialView(a, turn) : NO_DIAL,
     walk,
     labels,
     hidden,
@@ -415,15 +437,17 @@ export function sheetView(a: AtlasData, t: Targets | undefined, corpus: readonly
 }
 
 export const atlasView: Sources['atlasView'] = (args) => {
-  const [fieldSeq, w, h, vx, vy, vz, claim, stack, draft, attend, ahead, zone] = args;
+  const [fieldSeq, w, h, vx, vy, vz, claim, stack, draft, attend, ahead, zone, turn] = args;
   const known = corpusNow();
   if (!known) void loadCorpus().catch(() => {});
   // Until the list has come the sift keeps nothing because it has nothing: a place then says its size, not `0/821`.
-  const view = (a: AtlasData, corpus: readonly Conversation[] | null) =>
-    sheetView(a, corpus ? targetsFor(fieldSeq) : undefined, corpus, w, h, vx, vy, vz, claim, stack, draft, attend, ahead, zone);
+  const view = (corpus: readonly Conversation[] | null) => {
+    const opens = atlasAt(0) ?? latestAtlas(), turnedTo = turn >= 0 && opens.dial ? atlasAt(pullAt(opens.dial, turn)) : null;
+    return sheetView(showAtlas(turnedTo ?? opens), corpus ? targetsFor(fieldSeq) : undefined, corpus, w, h, vx, vy, vz, claim, stack, draft, attend, ahead, zone, turn);
+  };
   const a = latestAtlas();
-  if (a.seq > 0 && a.status !== 'building') return view(a, known);
-  return loadAtlas().then((b) => view(b, corpusNow()));
+  if (a.seq > 0 && a.status !== 'building') return view(known);
+  return loadAtlas().then(() => view(corpusNow()));
 };
 
 

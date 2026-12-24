@@ -64,7 +64,7 @@ from siftd.capture.exchange import (
     push,
     source_of,
 )
-from siftd.capture.vault import received_logs
+from siftd.capture.vault import LINE_COSTS, kept_of, received_logs
 from siftd.capture.wire import (
     held_from_json,
     held_to_json,
@@ -1038,6 +1038,22 @@ class CaptureEraseHeadlessMachine(RuleBasedStateMachine):
         vs_primaries = [s.address for s in scan_vault_sources(self.analyzer, harnesses=(vscode.HARNESS,))]
         expected_vs = [Address("laptop", self.vs_source)] if self.vs_source is not None else []
         assert vs_primaries == expected_vs
+
+    @invariant()
+    def a_log_says_what_is_left_of_it(self) -> None:
+        """By that, and by the size of the chunks that it is read from, it is held against the others."""
+        for found in scan_vault_sources(self.analyzer, harnesses=(claude_code.HARNESS, vscode.HARNESS)):
+            says = 0
+            for gen in filter(None, (found.generation, found.facts_generation, *dict(found.side_generations).values())):
+                if gen.shape == "blob":
+                    says += 0 if gen.erased else gen.through_byte
+                    continue
+                texts = [line.data for line in self.analyzer.lines(gen.address)]
+                for chunk in gen.chunks:
+                    left = [t for t in texts[chunk.first_line - 1 :][: chunk.lines] if t is not None]
+                    says += sum(map(len, left)) + LINE_COSTS * chunk.lines * bool(left)
+            assert sum(found.said.values()) == says
+            assert all(kept_of(self.analyzer, sha) for sha in found.said)
 
     @invariant()
     def claude_headless_decode_matches_oracle(self) -> None:

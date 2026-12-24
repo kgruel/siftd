@@ -22,7 +22,7 @@ import tempfile
 import weakref
 from collections import Counter
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import tzinfo
 from itertools import islice
 from pathlib import Path, PurePath
@@ -68,6 +68,8 @@ ENVELOPE_VERSION = 1
 MAX_LOG = 1 << 34
 #: And the most lines. Folding one takes some 4 kB of memory, so a log of so many is one that no machine here folds.
 MAX_LINES = 1 << 22
+#: What a line costs to read besides its bytes, in bytes: a million empty ones take 500 MB.
+LINE_COSTS = 1 << 10
 #: The most of what stands beside a log and is held in memory with it. Real ones have a few MB.
 MAX_BESIDE = 1 << 29
 MAX_FACTS = 1 << 22  # and of a facts.json, which is a page and the names of the files in a folder
@@ -243,7 +245,8 @@ class UnknownFormat:
 class ScannedSource:
     """One primary vault source with its pre-fetched primary, facts, and side generations; or with the ``damage`` met
     in the files that say what these are, and as much of them as could be read. ``cut`` is whether something of it is
-    on record as erased, were it in an older generation or in what stood beside it."""
+    on record as erased, were it in an older generation or in what stood beside it. ``said`` is what all of it costs to
+    read, in bytes, by the sha256 of the chunk that each part is in."""
 
     harness: Format | UnknownFormat
     address: Address
@@ -252,6 +255,7 @@ class ScannedSource:
     side_generations: tuple[tuple[str, Generation], ...] = ()
     damage: VaultError | OSError | None = None
     cut: bool = False
+    said: Mapping[str, int] = field(default_factory=dict)
 
 
 @contextlib.contextmanager
@@ -616,6 +620,7 @@ def scan_vault_sources(
             sides_by_parent.setdefault((at.device, cls.parent_source), []).append((cls.side_rel, at))
 
     cut: frozenset[tuple[str, str]] | None = None
+    stand_ins: dict[Address, list[str]] = {}
     for harness in sorted(harness_list, key=lambda h: h.name if isinstance(h, UnknownFormat) else ""):
         addrs = sorted(
             primaries_by_harness[harness.name],
@@ -625,12 +630,13 @@ def scan_vault_sources(
             beside = sorted(sides_by_parent.get((at.device, at.source), ()), key=lambda side: (side[0], side[1].source))
             scanned = _scan_source(vault, harness, at, facts_by_parent.get((at.device, at.source)), beside)
             if cut is None:  # rawcask has read the erasure logs by now, and would have refused damaged ones
-                cut = _cut_sources(vault)
+                cut, stand_ins = _cut_sources(vault)
             if (at.device, at.source) in cut:
                 if scanned.damage is not None and scanned.generation is None:
                     raise scanned.damage
                 scanned = replace(scanned, cut=True)
-            yield scanned
+            gens = (scanned.generation, scanned.facts_generation, *(side for _, side in scanned.side_generations))
+            yield replace(scanned, said=_said_in(vault, filter(None, gens), stand_ins))
 
 
 def _scan_source(
@@ -677,14 +683,44 @@ def _is_of_one_source(vault: Reader, exc: VaultError | OSError) -> bool:
     return not any(str(exc).startswith(f"{exc.code}: {log}: ") for log in logs)
 
 
-def _cut_sources(vault: Reader) -> frozenset[tuple[str, str]]:
+def _said_in(vault: Reader, gens: Iterable[Generation], stand_ins: Mapping[Address, Iterable[str]]) -> dict[str, int]:
+    """What ``gens`` cost to read, by the sha256 of the chunk that each part is in now: of one with something erased in
+    it that is what stands in for it, and what was erased costs nothing."""
+    said: Counter[str] = Counter()
+    for gen in gens:
+        for chunk in gen.chunks:
+            first, end, sha = chunk.first_byte, chunk.first_byte + chunk.bytes, chunk.sha256
+            size = chunk.bytes - sum(max(0, min(end, at + n) - max(first, at)) for at, n in gen.erased)
+            if size < chunk.bytes:
+                named = (sha, *stand_ins.get(replace(gen.address, line=chunk.first_line or None), ()))
+                sha = next((one for one in named if kept_of(vault, one) is not None), sha)
+            if size > 0:
+                said[sha] += size + LINE_COSTS * chunk.lines
+    return dict(said)
+
+
+def kept_of(vault: Reader, sha256: str) -> int | None:
+    """The bytes that ``vault`` keeps of a chunk; None where it has none, or nobody can tell."""
+    try:
+        return (vault.root / "chunks" / sha256[:2] / f"{sha256}.zst").stat().st_size
+    except OSError:
+        return None
+
+
+def _cut_sources(vault: Reader) -> tuple[frozenset[tuple[str, str]], dict[Address, list[str]]]:
     """The primary sources that something is on record as erased from, by device and source, whatever their own files
-    say. What one device noted of its own capture is no part of them."""
-    cut = set()
-    for at in {Address.parse(text) for record in _erasure_records(vault) if (text := record.get("erase"))}:
+    say. What one device noted of its own capture is no part of them. And the chunks that ever stood in for the one
+    that starts at a line, after something was erased in it."""
+    cut, erased, stand_ins = set(), set(), dict[Address, list[str]]()
+    for record in _erasure_records(vault):
+        if text := record.get("erase"):
+            erased.add(Address.parse(text))
+        elif text := record.get("replace"):
+            stand_ins.setdefault(Address.parse(text), []).append(record["replacement"])
+    for at in erased:
         if (cls := classify_vault_source(at.source)) is not None and cls.kind != "facts":
             cut.add((at.device, cls.parent_source))
-    return frozenset(cut)
+    return frozenset(cut), stand_ins
 
 
 def _read_host_facts(doc: Mapping[str, Any]) -> HostFacts:

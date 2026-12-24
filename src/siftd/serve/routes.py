@@ -423,9 +423,11 @@ def stats_economy_route(
 
 
 @get("/api/v1/atlas", sync_to_thread=True)
-def atlas_route(request: Request, index_path: Path) -> dict[str, Any]:
+def atlas_route(
+    request: Request, index_path: Path, dial: bool = Parameter(query="dial", default=False)
+) -> dict[str, Any]:
     owner_filter(request, Access.READ)
-    return idx_query.get_atlas(index_path)
+    return idx_query.get_atlas(index_path, dial=dial)
 
 
 @get("/api/v1/tags", sync_to_thread=True)
