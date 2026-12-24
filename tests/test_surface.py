@@ -672,23 +672,44 @@ def test_doctor_says_what_an_ingest_said_and_touches_nothing(
     assert json.loads(ask("--json"))["not_recognized"] == []
 
 
+def _paths(ctx: CallContext) -> list[str]:
+    """What ``ctx`` has, as a command line gives it."""
+    given = {"index": ctx.index_path, "vault": ctx.vault_dir, "annotations": ctx.annotations_dir}
+    given |= {"vectors": ctx.vectors_dir, "legacy-db": ctx.legacy_db, "config": ctx.config_path}
+    return [*(f"--{name}={path}" for name, path in given.items()), f"--device={ctx.device}"]
+
+
+_ANEW = "The index was made by another version of siftd: making it anew. This can take minutes.\n"
+
+
 @pytest.mark.parametrize(
-    ("change", "standing", "says"),
+    ("change", "standing", "says", "before"),
     [
-        (None, "unreadable", "cannot be read"),
-        ("UPDATE index_meta SET value = '1' WHERE key = 'schema_version'", "other-siftd", "another version of siftd"),
-        ("UPDATE index_meta SET value = '1' WHERE key = 'fold_version'", "other-siftd", "another version of siftd"),
+        (None, "unreadable", "cannot be read", ""),  # what will be done with it, nobody can tell
+        (
+            "UPDATE index_meta SET value = '1' WHERE key = 'schema_version'",
+            "other-siftd",
+            "another version of siftd",
+            _ANEW,
+        ),
+        (
+            "UPDATE index_meta SET value = '1' WHERE key = 'fold_version'",
+            "other-siftd",
+            "another version of siftd",
+            _ANEW,
+        ),
         (
             "UPDATE index_meta SET value = replace(value, '\"ir\":', '\"ir\":9') WHERE key = 'build_stamp'",
             "other-harnesslog",
             "another harnesslog than the one installed",
+            "another harnesslog than the installed",
         ),
     ],
 )
 def test_doctor_says_when_the_index_is_not_this_siftd_s(
-    tmp_path: Path, change: str | None, standing: str, says: str
+    tmp_path: Path, change: str | None, standing: str, says: str, before: str
 ) -> None:
-    """And the next ingest settles it, as it says."""
+    """And the next ingest settles it, as it says, after it has said so itself; the one after that says nothing."""
     ctx = _ctx(tmp_path)
     claude = next(h for h in HARNESSES if h.name == "claude_code")
     capture_vault.capture_source(
@@ -710,8 +731,41 @@ def test_doctor_says_when_the_index_is_not_this_siftd_s(
     text = render.render_markdown(told)
     assert f"harnesslog {told['harnesslog']['version']} does not know" not in text and "Nothing to report" not in text
     assert ("The harnesslog that read the logs did not know" in text) is (standing == "other-harnesslog")
-    faceplate_call(catalog, ingest, asked, source="json", caller=Caller("python", context=ctx))
+    again = (*_paths(ctx), "ingest", "--skip-capture", "--no-atlas")
+    rc, _out, err = _siftd(*again)
+    assert rc == 0 and (before in err and err.count("\n") == 1 if before else err == ""), err
     assert _doctor(ctx)["index"]["standing"] == "current"
+    assert _siftd(*again)[2] == ""
+
+
+@pytest.mark.parametrize("old_database", [True, False], ids=["after-0.17", "new-machine"])
+@pytest.mark.parametrize("command", [("ingest",), ("ingest", "--skip-capture"), ("rebuild",)], ids=" ".join)
+def test_the_first_index_is_announced_to_a_person(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, command: tuple[str, ...], old_database: bool
+) -> None:
+    """Before it is made: that it is, and that siftd.db is only read. At the end: what to do with siftd.db. Neither
+    with --json or --quiet, and the next run says nothing of either."""
+    monkeypatch.setenv("HOME", str(tmp_path))  # where an ingest looks for logs
+    for output in ((), ("--md",), ("--json",), ("--quiet",)):
+        ctx = _ctx(tmp_path / f"run{''.join(output)}")
+        assert ctx.legacy_db is not None
+        ctx.legacy_db.parent.mkdir()
+        if old_database:
+            build_rich_v16_db(ctx.legacy_db)
+        as_it_was = ctx.legacy_db.read_bytes() if old_database else b""
+        argv = (*_paths(ctx), *command, "--no-atlas", *output)
+        rc, out, err = _siftd(*argv)
+        person = output in ((), ("--md",))
+        assert rc == 0 and (person or err == ""), err
+        assert ("No index yet" in err) is person
+        assert ("capturing the logs" in err) is (person and command == ("ingest",))
+        assert (f"{ctx.legacy_db}, the database of siftd 0.17, is only read" in err) is (person and old_database)
+        assert ("siftd db import" in out) is (person and old_database)
+        if output == ("--json",):
+            assert json.loads(out)["remainder"] == []
+        rc, out, err = _siftd(*argv)
+        assert (rc, err) == (0, "") and "siftd db import" not in out
+        assert not old_database or ctx.legacy_db.read_bytes() == as_it_was
 
 
 def test_doctor_names_a_copy_that_may_hold_erased_text_as_an_ingest_does(tmp_path: Path) -> None:
