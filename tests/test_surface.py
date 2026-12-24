@@ -727,7 +727,7 @@ def test_doctor_says_when_the_index_is_not_this_siftd_s(
     catalog, ingest = _op("ingest", ctx)
     faceplate_call(catalog, ingest, asked, source="json", caller=Caller("python", context=ctx))
     if change is None:
-        ctx.index_path.write_bytes(b"no database")
+        ctx.index_path.write_bytes(b"\0" * 100 + ctx.index_path.read_bytes()[100:])
     else:
         conn = sqlite3.connect(ctx.index_path)
         with conn:
@@ -2312,6 +2312,84 @@ def test_a_store_that_is_not_there_empties_no_index(tmp_path: Path, monkeypatch:
     stores["legacy-db"].unlink()
     assert run("rebuild", "--no-atlas", "--quiet") == (0, "", "") and rows() == [mine]
     assert run(*ingest) == (0, "", "")
+
+
+def _another_file(path: Path, what: str) -> None:
+    """Something that is not siftd's index, and may be all that somebody has of it."""
+    if what == "folder":
+        path.mkdir()
+    elif what == "notes":
+        path.write_text("what I meant to do on Monday\n")
+    elif what == "embeddings.db":  # it has an index_meta with a schema_version of its own
+        with contextlib.closing(sqlite3.connect(path)) as conn, conn:
+            conn.execute("CREATE TABLE chunks (id TEXT PRIMARY KEY, text TEXT NOT NULL, embedding BLOB)")
+            conn.execute("CREATE TABLE index_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+            conn.execute("INSERT INTO index_meta VALUES ('schema_version', '3')")
+    else:
+        build_rich_v16_db(path)
+        with contextlib.closing(sqlite3.connect(path)) as conn:
+            conn.execute(f"PRAGMA journal_mode = {'WAL' if what == 'siftd.db as 0.17 leaves it' else 'DELETE'}")
+        if what == "a damaged siftd.db":
+            path.write_bytes(b"\0" * 100 + path.read_bytes()[100:])
+
+
+@pytest.mark.parametrize("named", ["by its name", "by a symlink", "by a hard link", "in the config"])
+@pytest.mark.parametrize(
+    "what",
+    ["siftd.db", "siftd.db as 0.17 leaves it", "a damaged siftd.db", "embeddings.db", "notes", "folder"],
+)
+def test_a_file_that_is_not_siftd_s_index_is_never_written_to_nor_replaced(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, what: str, named: str
+) -> None:
+    """Whatever would make or change the index there refuses, names it, and leaves everything beside it as it was."""
+    for home in ("HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME"):
+        monkeypatch.setenv(home, str(tmp_path / "home"))
+    launched: list[Any] = []
+    monkeypatch.setitem(sys.modules, "uvicorn", types.SimpleNamespace(run=lambda app, **_: launched.append(app)))
+    there, archive, log = tmp_path / "there", tmp_path / "there" / "archive", tmp_path / "s-own.jsonl"
+    there.mkdir()
+    said = {"type": "user", "sessionId": "s-own", "uuid": "u1", "timestamp": "2026-12-08T13:00:00Z"}
+    log.write_text(json.dumps({**said, "message": {"role": "user", "content": "hello"}}) + "\n")
+    _another_file(archive, what)
+    index = archive
+    if named == "by a symlink":
+        (index := there / "index.db").symlink_to(archive)
+    elif named == "by a hard link":
+        if archive.is_dir():
+            return
+        (index := there / "index.db").hardlink_to(archive)
+    places = [f"--{name}={tmp_path / name}" for name in ("vault", "annotations", "accounts", "vectors")]
+    if named == "in the config":
+        (tmp_path / "home" / "siftd").mkdir(parents=True)
+        (tmp_path / "home" / "siftd" / "config.toml").write_text(f'[index]\npath = "{index}"\n')
+    else:
+        places.append(f"--index={index}")
+    assert _siftd(*places, "capture", "--path", str(log), "--force", "--quiet") == (0, "", "")
+
+    def stands() -> dict[str, bytes | None]:
+        """What is there, but for the notes SQLite makes to read a database that keeps a log of its writes."""
+        found = {p.name: p.read_bytes() if p.is_file() else None for p in there.iterdir()}
+        return {name: held for name, held in found.items() if not name.endswith(("-shm", "-wal"))}
+
+    before = stands()
+    ref = session_ref("claude_code", "s-own")
+    for legacy in ([f"--legacy-db={archive}"], [f"--legacy-db={tmp_path / 'none.db'}"]):
+        for command in (
+            ("rebuild", "--no-atlas"),
+            ("rebuild", "--no-atlas", "--no-include-legacy"),
+            ("ingest", "--no-atlas"),
+            ("ingest", "--no-atlas", "--skip-capture"),
+            ("serve", "--no-auth"),
+            ("tag", "-e", ref, "-t", "keep"),
+        ):
+            rc, out, err = _siftd(*places, *legacy, *command)
+            assert rc != 0 and out == "" and not launched, command
+            assert stands() == before, command
+            if command[0] != "tag" or what != "folder":
+                assert str(index) in err and "not siftd's index" in err, (command, err)
+        told = json.loads(_siftd(*places, *legacy, "doctor", "--json")[1])["findings"]
+        assert [finding["kind"] for finding in told][0] == "not-an-index" and str(index) in told[0]["note"]
+    assert not (tmp_path / "annotations").exists()
 
 
 def test_db_backup_of_a_server_says_whose_folder_it_could_not_read_and_fails(

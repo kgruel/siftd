@@ -40,7 +40,9 @@ from siftd.index import (
     EmbedderConfigError,
     IndexBusyError,
     IndexUnavailableError,
+    NotAnIndexError,
     SearchEmbedder,
+    refuse_early,
     resolve_embedder,
 )
 from siftd.index import query as idx_query
@@ -381,7 +383,7 @@ def translate_error(exc: Exception) -> Failure | None:
         return Unavailable(": ".join(str(said) for said in (exc.strerror, exc.filename) if said))
     if isinstance(exc, (FileNotFoundError, LookupError)):
         return NotFound(str(exc))
-    if isinstance(exc, (ValueError, AdapterParseError)):
+    if isinstance(exc, (ValueError, AdapterParseError, NotAnIndexError)):
         return BadInput(str(exc))
     return None
 
@@ -501,6 +503,7 @@ def build_faces(default_context: CallContext | None = None) -> Faces:
     ) -> Answer[dict[str, Any]]:
         """Rebuild the disposable SQLite index from durable vault, legacy DB, and annotations."""
         ctx = _ctx(caller)
+        refuse_early(ctx.index_path)
         first_with = _tell_before(ctx, include_legacy=include_legacy, captures=False)
         data, remainders = _run_rebuild(ctx, atlas=atlas, include_legacy=include_legacy)
         if first_with:
@@ -518,6 +521,7 @@ def build_faces(default_context: CallContext | None = None) -> Faces:
     ) -> Answer[dict[str, Any]]:
         """Capture new harness logs into the vault and rebuild the disposable index."""
         ctx, cap_summary = _ctx(caller), None
+        refuse_early(ctx.index_path)
         failed: list[capture_vault.NotCaptured] = []
         if not skip_capture:  # and begin no other vault where the disk with this one is not mounted
             _require_stores(ctx, include_legacy=include_legacy)

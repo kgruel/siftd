@@ -24,7 +24,7 @@ from siftd.cli import db as cli_db
 from siftd.config import auth_config as load_auth_config
 from siftd.config import given_device_name
 from siftd.config import serve_config as load_serve_config
-from siftd.index import IndexBusyError, StoresGoneError, require_stores
+from siftd.index import IndexBusyError, NotAnIndexError, StoresGoneError, refuse_early, require_stores
 from siftd.peek import (
     AmbiguousSessionError,
     FollowTurn,
@@ -367,6 +367,7 @@ def _run_serve(ns: argparse.Namespace, ctx: CallContext, *, stderr: TextIO) -> i
             _err(f"invalid serve configuration: {problem}", stderr=stderr)
         return 2
     try:  # before anybody can push to a server whose disk is not there
+        refuse_early(ctx.index_path)
         with contextlib.suppress(IndexBusyError):
             require_stores(
                 ctx.index_path,
@@ -375,7 +376,7 @@ def _run_serve(ns: argparse.Namespace, ctx: CallContext, *, stderr: TextIO) -> i
                 accounts_dir=ctx.accounts_dir,
                 legacy_db=ctx.legacy_db,
             )
-    except StoresGoneError as exc:
+    except (NotAnIndexError, StoresGoneError) as exc:
         _err(f"siftd serve does not start: {exc}", stderr=stderr)
         return 1
 

@@ -22,7 +22,7 @@ from rawcask import Address, Reader
 from rawcask.address import disk_name
 
 from siftd.capture.vault import NotCaptured, find_erased_copies
-from siftd.index import IndexBusyError, StoresGoneError, require_stores
+from siftd.index import IndexBusyError, NotAnIndexError, StoresGoneError, refuse_early, require_stores
 from siftd.index.fingerprints import UnreadableAccount, reading
 from siftd.index.query import IndexState, UnreadLog, get_index_state
 from siftd.index.rebuild import StoreDirs, look_over, store_dirs
@@ -169,9 +169,14 @@ def examine(
     ``findings``; ``left_out`` counts what else harnesslog could not take in, which every archive has some of."""
     index = get_index_state(index_path)
     findings = []
-    if index.standing in _INDEX_NOTES:
-        note = _INDEX_NOTES[index.standing].format(path=index_path, version=harnesslog.__version__)
-        findings.append(Remainder(kind=f"index-{index.standing}", note=note))
+    try:
+        refuse_early(index_path)
+    except NotAnIndexError as exc:
+        findings.append(Remainder(kind="not-an-index", note=str(exc)))
+    else:
+        if index.standing in _INDEX_NOTES:
+            note = _INDEX_NOTES[index.standing].format(path=index_path, version=harnesslog.__version__)
+            findings.append(Remainder(kind=f"index-{index.standing}", note=note))
     try:
         require_stores(
             index_path,
