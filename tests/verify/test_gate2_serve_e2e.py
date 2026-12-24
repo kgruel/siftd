@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import re
@@ -14,6 +15,7 @@ import time
 import urllib.error
 import urllib.request
 import zipfile
+from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -23,6 +25,7 @@ import pytest
 
 from siftd.annotations import read_annotations
 from siftd.ids import session_id
+from siftd.index import index_write_lock
 from siftd.index import query as idx_query
 from siftd.index.rebuild import rebuild_index
 from verify.helpers import (
@@ -36,10 +39,18 @@ from verify.helpers import (
     find_bun,
     free_port,
     is_read,
+    own_home,
 )
 
 FIXTURES = REPO_ROOT / "tests" / "fixtures"
 ANSI_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
+
+
+@pytest.fixture
+def held() -> Iterator[contextlib.ExitStack]:
+    """What a test enters here is held until it is over."""
+    with contextlib.ExitStack() as stack:
+        yield stack
 
 
 def _wait_health(base_url: str, *, timeout: float = 15.0) -> dict[str, Any]:
@@ -155,9 +166,9 @@ def _extend_for_wire_atlas(db_path: Path) -> int:
 @pytest.mark.parametrize("with_page", [True, False])
 def test_an_installed_siftd_serves_the_page_it_was_packed_with(tmp_path: Path, with_page: bool) -> None:
     """The archives of a release, made of a copy of the sources with a page of two files, and the wheel installed into
-    an empty environment. Without a page siftd is made and serves all the same, and says what it lacks. Neither archive
-    takes in what else lies in the folder."""
-    tree, home = tmp_path / "siftd", tmp_path / "home"
+    an empty environment. Without a page siftd is made and serves all the same, and says what it lacks. It fills itself
+    with the one log of its home. Neither archive takes in what else lies in the folder."""
+    tree, home = tmp_path / "siftd", own_home(tmp_path)
     ours = subprocess.run(["git", "ls-files", "-z"], cwd=REPO_ROOT, check=True, capture_output=True).stdout.decode()
     packed = [name for name in ours.split("\0") if name.startswith("src/") or "/" not in name]
     for name in filter(None, packed):
@@ -193,8 +204,7 @@ def test_an_installed_siftd_serves_the_page_it_was_packed_with(tmp_path: Path, w
     run("uv", "venv", "--python", sys.executable, tmp_path / "venv")
     run("uv", "pip", "install", "--python", tmp_path / "venv", str(wheel))
     port = free_port()
-    base, env = f"http://127.0.0.1:{port}", {"PATH": os.environ["PATH"], "HOME": str(home)}
-    env |= {f"XDG_{kind}_HOME": str(home / kind) for kind in ("DATA", "CONFIG", "CACHE", "STATE")}
+    base, env = f"http://127.0.0.1:{port}", {"PATH": os.environ["PATH"], **home}
     # An installed siftd opens the archive of whoever runs it: this one is asked where it would look before it does.
     where = ["data_dir", "config_dir", "cache_dir", "state_dir", "vault_dir", "annotations_dir", "accounts_dir"]
     where += ["vectors_dir", "index_db_path", "legacy_db_path"]
@@ -204,13 +214,22 @@ def test_an_installed_siftd_serves_the_page_it_was_packed_with(tmp_path: Path, w
     python = tmp_path / "venv" / "bin" / "python"
     said = subprocess.run([python, "-c", ask], cwd=tmp_path, env=env, check=True, capture_output=True, text=True).stdout
     assert len(said.split()) == 1 + len(where)
-    assert all(Path(place).is_relative_to(home) for place in said.split()), f"not in the empty home: {said}"
+    assert all(Path(place).is_relative_to(home["HOME"]) for place in said.split()), f"not in the empty home: {said}"
+    log = Path(home["HOME"]) / ".claude" / "projects" / "-w" / "s-made-up.jsonl"
+    log.parent.mkdir(parents=True)
+    turn = {"type": "user", "sessionId": "s-made-up", "uuid": "u1", "timestamp": "2026-12-08T13:00:00Z", "cwd": "/w"}
+    log.write_text(json.dumps({**turn, "message": {"role": "user", "content": "Hold the lease"}}) + "\n")
+    os.utime(log, (0, 0))  # nobody writes to it any more
     server = subprocess.Popen(
         [tmp_path / "venv" / "bin" / "siftd", "serve", "--port", str(port)],
         cwd=tmp_path, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
     )  # fmt: skip
     try:
         assert _wait_health(base, timeout=30)["status"] == "ok"
+        deadline = time.monotonic() + 60
+        while _wait_health(base).get("conversations") != 1:  # it takes in the logs of its machine by itself
+            assert time.monotonic() < deadline
+            time.sleep(0.1)
         if with_page:
             for path, name in (("/", "shell.html"), ("/c/x", "shell.html"), ("/assets/fonts/A.ttf",) * 2):
                 assert _http_get(base + path)[::2] == (200, page[name.lstrip("/")].encode())
@@ -226,7 +245,7 @@ def test_an_installed_siftd_serves_the_page_it_was_packed_with(tmp_path: Path, w
 
 @pytest.mark.serve
 @pytest.mark.slow
-def test_gate2_booted_serve_ui_and_check_wire(tmp_path: Path) -> None:
+def test_gate2_booted_serve_ui_and_check_wire(tmp_path: Path, held: contextlib.ExitStack) -> None:
     """Boot real ``siftd serve`` with its page; verify UI, headers, ``bun ui/tools/check-wire.ts`` (0 failed)."""
     bun = find_bun()
     if bun is None:
@@ -255,6 +274,8 @@ def test_gate2_booted_serve_ui_and_check_wire(tmp_path: Path) -> None:
 
     port = free_port()
     base = f"http://127.0.0.1:{port}"
+    # The update that a server begins with would make this index anew, and has no embedder: it does not get its turn
+    held.enter_context(index_write_lock(idx_path))
     proc = subprocess.Popen(
         [
             str(SIFTD_BIN),
@@ -265,12 +286,15 @@ def test_gate2_booted_serve_ui_and_check_wire(tmp_path: Path) -> None:
             str(ann_dir),
             "--vectors",
             str(vec_dir),
+            "--legacy-db",
+            str(leg_db),
             "--host",
             "127.0.0.1",
             "--port",
             str(port),
             "--no-auth",
         ],
+        env={**os.environ, **own_home(tmp_path)},
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
