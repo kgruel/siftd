@@ -1274,7 +1274,7 @@ def update_index(
             else:
                 status0, loaded = _read_index_meta_ro(index_path)
     require_stores(
-        index_path,
+        stands_at or index_path,  # what a rebuild has staged may be from one that was put away since
         vault_dir=vault_dir,
         annotations_dir=annotations_dir,
         accounts_dir=accounts_as_named,

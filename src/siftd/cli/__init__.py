@@ -489,12 +489,16 @@ def main(argv: list[str] | None = None, *, stdout: TextIO | None = None, stderr:
         return 0
 
     use_ansi = resolve_ansi(stream=out, force_color=getattr(ns, "force_color", None))
+    config, makes_it = _opt_path(ns, "config_path"), ns.command == "config" and getattr(ns, "value", None) is not None
+    if config is not None and not config.exists() and not makes_it:
+        _err(f"there is no config at {config}, and --config says to go by it", stderr=err)
+        return 2
     if ns.command == "peek":
         return _run_peek(ns, stdout=out, stderr=err, use_ansi=use_ansi)
     try:
         ctx = _context_from_args(ns)
     except (tomllib.TOMLDecodeError, UnicodeDecodeError, OSError) as exc:
-        _err(f"{_opt_path(ns, 'config_path') or config_file()} cannot be read: {exc}", stderr=err)
+        _err(f"{config or config_file()} cannot be read: {exc}", stderr=err)
         return 2
     if ns.command == "auth":
         return cli_auth.run(ns, ctx.config_path, stdout=out, stderr=err)

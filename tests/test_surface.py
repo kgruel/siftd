@@ -132,6 +132,8 @@ SAMPLE_CONV_DETAIL = {
 
 
 def _ctx(tmp_path: Path) -> CallContext:
+    tmp_path.mkdir(exist_ok=True)
+    (tmp_path / "config.toml").touch()  # what a command is told to go by has to be there
     return CallContext(
         index_path=tmp_path / "index.db",
         vault_dir=tmp_path / "vault",
@@ -849,7 +851,6 @@ def test_the_first_index_is_announced_to_a_person(
     for output in ((), ("--md",), ("--json",), ("--quiet",)):
         ctx = _ctx(tmp_path / f"run{''.join(output)}")
         assert ctx.legacy_db is not None
-        ctx.legacy_db.parent.mkdir()
         if old_database:
             build_rich_v16_db(ctx.legacy_db)
         as_it_was = ctx.legacy_db.read_bytes() if old_database else b""
@@ -1446,6 +1447,7 @@ def test_cli_peek_and_mcp_subcommands(tmp_path: Path, monkeypatch: pytest.Monkey
 
     # MCP subcommand dispatches to run_mcp_stdio and forwards --config
     serve_cfg = tmp_path / "empty.toml"
+    serve_cfg.touch()
     mcp_calls: list[dict[str, Any]] = []
     monkeypatch.setattr("siftd.cli.run_mcp_stdio", lambda **kw: mcp_calls.append(kw))
     out, err = io.StringIO(), io.StringIO()
@@ -1972,6 +1974,21 @@ def test_a_config_that_cannot_be_read_is_said_in_a_line(tmp_path: Path, command:
     rc, out, err = _siftd(*command, "--device=laptop", *([f"--config={config}"] if named else []))
     assert (rc, out) == (2, "") and err.startswith(f"error: {config} cannot be read: ") and err.count("\n") == 1
     assert not data_dir().exists()
+
+
+def test_a_config_that_is_not_there_stops_every_command_but_the_one_that_makes_it(tmp_path: Path) -> None:
+    """A name that is typed wrong sends nobody to the default places. Every command siftd has, by its own help."""
+    config = tmp_path / "typo.toml"
+    commands = [name for name in re.findall(r"^    (\w+)", _siftd()[1], flags=re.MULTILINE) if name != "config"]
+    assert {"peek", "serve", "mcp", "db", "auth", "rebuild", "tag"} <= {*commands}
+    needs = {"auth": ["status"], "capture": ["--path", str(tmp_path)], "db": ["import"], "erase": ["one"]}
+    needs |= {"export": ["one"], "search": ["x"], "show": ["one"], "tag": ["-e", "one", "-t", "keep"]}
+    for command in [*([name, *needs.get(name, [])] for name in commands), ["config"], ["config", "embed.backend"]]:
+        rc, out, err = _siftd(*command, f"--config={config}")
+        assert (rc, out, err) == (2, "", f"error: there is no config at {config}, and --config says to go by it\n")
+    assert not config.exists() and not data_dir().exists()
+    assert _siftd("config", "embed.backend", "--value", "off", f"--config={config}")[0] == 0
+    assert _siftd("config", "embed.backend", f"--config={config}", "--json")[0] == 0 and config.exists()
 
 
 #: What of an archive has a place of its own: its flag, the table of the config with its ``path``, its default name.
@@ -2708,6 +2725,7 @@ def test_a_server_surveys_the_atlas_after_an_update_and_not_in_it(
 @pytest.mark.serve
 def test_cli_serve_subcommand(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
+    (tmp_path / "empty.toml").touch()
     # Serve fail-closed on public host without auth
     out, err = io.StringIO(), io.StringIO()
     rc = cli_main(
@@ -3019,6 +3037,7 @@ def test_cli_and_faceplate_embedder_wiring_e2e(tmp_path: Path, monkeypatch: pyte
     # 3. Unconfigured and degraded config states (missing extra & legacy backend degrade rebuild/ingest/auto cleanly)
     monkeypatch.setitem(sys.modules, "fastembed", None)
     unconf = tmp_path / "unconfigured.toml"
+    unconf.touch()
     rc_u, out_u, err_u = _run("rebuild", "--no-include-legacy", "--json", cfg=unconf)
     assert rc_u == 0 and json.loads(out_u)["remainder"] == [], err_u
     rc_ua, out_ua, _ = _run("search", "kubernetes", "--mode", "auto", "--json", cfg=unconf)

@@ -2596,7 +2596,7 @@ class NukeIndexMachine(RuleBasedStateMachine):
         try:
             build.go_on()
         except StoresGoneError:
-            assert not any(self.accounts_dir.iterdir())
+            assert not self.accounts_dir.is_dir() or not any(self.accounts_dir.iterdir())
         self._oracle_checked = False
 
     def _odd_in_the_vaults(self) -> set[tuple[str | None, str, str, str, int, int]]:
