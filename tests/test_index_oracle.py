@@ -734,16 +734,20 @@ class NukeIndexMachine(RuleBasedStateMachine):
         branch: str | None = "main",
         said: tuple[str, str] | None = None,
     ) -> str:
-        """``said`` is a prompt and its reply that the log has too; without it, what is said is in no log, and is in no
-        other text either: one id may begin with another."""
+        """``said`` is a prompt and its reply that the log has too, as siftd 0.17 took them from there; without it, what
+        is said is in no log, and is in no other text either: one id may begin with another."""
         seq = self._bump_seq()
         prompt, reply = said or (f"Legacy sqlite prompt {external_id}.", f"Legacy atlas answer {external_id}.")
+        names: tuple[str | None, str | None] = (f"old-{seq}.p", f"old-{seq}.r")
+        if said is not None:
+            sid = canonical_sid(harness, external_id)
+            names = (f"claude_code::{sid}-u0", f"claude_code::{sid}-a0") if harness == "claude_code" else (None, None)
         cid = _ulid("conv", external_id, seq)
         wid = _ulid("ws", workspace)
         model = "claude-sonnet-4-5-20250929" if harness == "claude_code" else "gpt-5"
         mid = _ulid("model", model)
         st_at = f"2026-04-{day:02d}T{hour:02d}:00:00Z"
-        en_at = f"2026-04-{day:02d}T{hour:02d}:01:30Z"
+        en_at = f"2026-04-{day:02d}T{hour:02d}:{'00' if said is not None else '01'}:30Z"
         conn.execute(
             "INSERT OR IGNORE INTO workspaces (id, path, discovered_at) VALUES (?, ?, ?)",
             (wid, workspace, st_at),
@@ -757,13 +761,13 @@ class NukeIndexMachine(RuleBasedStateMachine):
         rid = _ulid("ev", cid, "r0")
         conn.execute(
             "INSERT INTO events (id, kind, conversation_id, parent_id, external_id, timestamp, sequence) "
-            "VALUES (?, 'prompt', ?, NULL, 'p0', ?, 0)",
-            (pid, cid, st_at),
+            "VALUES (?, 'prompt', ?, NULL, ?, ?, 0)",
+            (pid, cid, names[0], st_at),
         )
         conn.execute(
             "INSERT INTO events (id, kind, conversation_id, parent_id, external_id, timestamp, sequence) "
-            "VALUES (?, 'response', ?, ?, 'r0', ?, 1)",
-            (rid, cid, pid, en_at),
+            "VALUES (?, 'response', ?, ?, ?, ?, 1)",
+            (rid, cid, pid, names[1], en_at),
         )
         conn.execute(
             "INSERT INTO event_content (id, event_id, block_index, block_type, content) VALUES (?, ?, 0, 'text', ?)",
@@ -2055,6 +2059,7 @@ class NukeIndexMachine(RuleBasedStateMachine):
                 "update_owner",
                 "update_remote",
                 "read_log_anew",
+                "say_it_again",
                 "write_unread",
             ]
         ),
@@ -2150,6 +2155,21 @@ class NukeIndexMachine(RuleBasedStateMachine):
                     ("tag_assignments", "target_id"),
                 ):
                     conn.execute(f"UPDATE {table} SET {column} = ? WHERE {column} = ?", (now, was))
+                mutated_consumed = True
+            elif op == "say_it_again" and self.legacy_conv_ids:  # another prompt, in the words of the first
+                cid, seq = self.legacy_conv_ids[pick % len(self.legacy_conv_ids)], self._bump_seq()
+                conn.execute(
+                    "INSERT INTO events (id, kind, conversation_id, external_id, timestamp, sequence) "
+                    "SELECT ?, 'prompt', ?, ?, strftime('%Y-%m-%dT%H:%M:%SZ', max(timestamp), '+1 minute'), "
+                    "max(sequence) + 1 FROM events WHERE conversation_id = ?",
+                    (_ulid("ev", cid, seq), cid, f"again-{seq}.", cid),
+                )
+                conn.execute(
+                    "INSERT INTO event_content (id, event_id, block_index, block_type, content) "
+                    "SELECT ?, ?, 0, 'text', x.content FROM event_content x JOIN events e ON e.id = x.event_id "
+                    "WHERE e.conversation_id = ? AND e.kind = 'prompt' AND e.sequence = 0",
+                    (_ulid("ec", cid, seq), _ulid("ev", cid, seq), cid),
+                )
                 mutated_consumed = True
             elif op == "write_unread":
                 seq = self._bump_seq()
@@ -2250,10 +2270,11 @@ class NukeIndexMachine(RuleBasedStateMachine):
 
     def _only_in_the_old_database(self) -> set[tuple[str | None, str]]:
         """The conversations that siftd.db says something of that is in no source of their owner's vault, erased or
-        not: by owner and sid. It looks for the very words, whatever they are in, where the vault can be read."""
+        not: by owner and sid. It looks for the very words, whatever they are in, and for the name of the message that
+        says them, which no other has, where the vault can be read."""
         with contextlib.closing(sqlite3.connect(self.legacy_db or "")) as conn:
             rows = conn.execute(
-                "SELECT o.user_id, h.name, c.external_id, x.content FROM conversations c "
+                "SELECT o.user_id, h.name, c.external_id, x.content, e.external_id FROM conversations c "
                 "JOIN harnesses h ON h.id = c.harness_id JOIN events e ON e.conversation_id = c.id "
                 "JOIN event_content x ON x.event_id = e.id LEFT JOIN conversation_owners o ON o.conversation_id = c.id"
             ).fetchall()
@@ -2261,8 +2282,12 @@ class NukeIndexMachine(RuleBasedStateMachine):
         kept = {owner: _all_that_is_kept(self._vault_of(owner)) for owner in owners}
         return {
             (owner, canonical_sid(harness, external_id))
-            for owner, harness, external_id, content in rows
-            if owner not in self.broken and json.loads(content)["text"].encode() not in kept[owner]
+            for owner, harness, external_id, content, name in rows
+            if owner not in self.broken
+            and any(
+                part.encode() not in kept[owner]
+                for part in (json.loads(content)["text"], (name or "").removeprefix("claude_code::"))
+            )
         }
 
     def _in_the_old_database(self, owner: str | None) -> set[str]:
@@ -2325,7 +2350,11 @@ class NukeIndexMachine(RuleBasedStateMachine):
                 event(f"an import of what {what}")
         with contextlib.closing(sqlite3.connect(self.legacy_db)) as conn:
             owners = {owner for (owner,) in conn.execute("SELECT DISTINCT user_id FROM conversation_owners")}
-        assert bool(done.left) == bool(owners & self.broken.keys())
+        alone = {one for one in self._only_in_the_old_database() if not self._was_erased_from(*one)}
+        assert done.left.get("it says more there than in what was imported before", 0) == len(alone)
+        assert bool(done.left) == bool(alone or owners & self.broken.keys())
+        if alone:
+            event("an import that leaves what siftd 0.17 took in since the last one")
         assert_still_says(self.index_path, said)
         again = self._import()
         assert (again.conversations, again.fuller, again.names, again.tags, again.size) == (0, 0, 0, 0, 0)

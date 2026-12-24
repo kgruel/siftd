@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import contextlib
+import functools
 import json
+import operator
 import re
-from collections import Counter
-from collections.abc import Iterable, Mapping, Sequence
+from bisect import bisect_right
+from collections import Counter, defaultdict
+from collections.abc import Hashable, Iterable, Mapping, Sequence
 from datetime import UTC, date, datetime, timedelta
-from itertools import islice
+from itertools import chain, islice
 from pathlib import PurePosixPath
 from typing import Any, Literal, NamedTuple
 
@@ -532,11 +535,81 @@ def texts_of(said: Iterable[str]) -> Counter[str]:
     return texts
 
 
-def said_only_in(one: Iterable[str], other: Iterable[str]) -> Counter[str]:
-    """The texts that ``one`` has more often than ``other`` (:func:`texts_of`): what would be lost with it. Two copies
-    of a conversation agree in nearly all, so only what they do not have alike is looked into."""
-    ours, theirs = Counter(one), Counter(other)
-    return texts_of((ours - theirs).elements()) - texts_of((theirs - ours).elements())
+class Saying(NamedTuple):
+    """What a message or a tool call says in one copy of a conversation."""
+
+    name: str | None  # its id in the log
+    at: str
+    opens: bool  # a prompt, with which a turn begins
+    told: tuple[str, ...]  # the JSON of each block of it, or of what the tool was asked and answered
+
+
+def said_only_in(one: Sequence[Saying], other: Sequence[Saying], *more: Sequence[Saying]) -> Counter[str]:
+    """The texts (:func:`texts_of`) that ``one`` says and no other copy of the same conversation, neither ``other`` nor
+    ``more``: they would be lost with it. Whoever says "go on" twice has said two things, so it is not enough that a
+    copy has the words as often: it has to say them in the same message or tool call.
+
+    That is known by its name, or by the time of it. A harness writes an answer in parts, and one copy may have as one
+    message, with the name and the time of its beginning, what another has as several; so words that are left over are
+    also looked for before and after in the same turn, as long as both copies have the message that began first.
+
+    A copy may lack turns, the beginning of the first it has, and the end of any, as where a log was cut or went on.
+    Then nothing counts as said there that is not. Where names and times say too little, words that another copy does
+    have may count as said in ``one`` alone.
+    """
+    lacking = zip(*(_not_in(one, copy) for copy in (other, *more)), strict=True)
+    return sum((functools.reduce(operator.and_, each) for each in lacking), Counter())
+
+
+#: Where words were said: the message, the moment or the turn, and what puts those of one turn in order.
+type _Place = tuple[Hashable, float] | None
+type _Known = Sequence[tuple[str | None, datetime | None]]  # the name and the time of each
+
+
+def _not_in(one: Sequence[Saying], other: Sequence[Saying]) -> list[Counter[str]]:
+    """For each message and tool call of ``one``, the texts it says that are not said there in ``other``."""
+    mine, its = ([(saying.name, safe_instant(saying.at)) for saying in copy] for copy in (one, other))
+    in_both: set[object] = ({*chain(*mine)} & {*chain(*its)}) - {None}
+    turns = sorted({at for saying in (*one, *other) if saying.opens and (at := safe_instant(saying.at))})
+
+    def by_name(said: _Known) -> list[_Place]:
+        return [(name, 0) if name else None for name, _at in said]
+
+    def by_time(said: _Known) -> list[_Place]:
+        return [(at, 0) if at else None for _name, at in said]
+
+    def by_turn(said: _Known, way: int, *, only: bool = False) -> list[_Place]:
+        """In the order of time or, with ``way`` -1, against it; ``only`` what is in both copies."""
+        return [
+            (bisect_right(turns, at), way * at.timestamp()) if at and (not only or {name, at} & in_both) else None
+            for name, at in said
+        ]
+
+    ours, theirs = ([Counter(saying.told) for saying in copy] for copy in (one, other))
+    for texts in (False, True):  # two copies agree in nearly all, so only what they do not is looked into
+        if texts:
+            ours, theirs = ([texts_of(left.elements()) for left in copy] for copy in (ours, theirs))
+        _pair(ours, theirs, by_name(mine), by_name(its))
+        _pair(ours, theirs, by_time(mine), by_time(its))
+        _pair(ours, theirs, by_turn(mine, 1), by_turn(its, 1, only=True))
+        _pair(ours, theirs, by_turn(mine, -1, only=True), by_turn(its, -1))
+    return [+left for left in ours]
+
+
+def _pair(
+    ours: Sequence[Counter[str]], theirs: Sequence[Counter[str]], where: Sequence[_Place], its_where: Sequence[_Place]
+) -> None:
+    """Take out of both what they say in one place, but for what they say there after us."""
+    there: defaultdict[tuple[Hashable, str], list[tuple[float, int]]] = defaultdict(list)
+    for place, j in sorted(((at, j) for j, at in enumerate(its_where) if at), key=lambda one: one[0][1], reverse=True):
+        for words in theirs[j].elements():
+            there[place[0], words].append((place[1], j))
+    for place, i in sorted(((at, i) for i, at in enumerate(where) if at), key=lambda one: one[0][1]):
+        for words in [*ours[i].elements()]:
+            found = there.get((place[0], words))
+            if found and found[-1][0] <= place[1]:
+                theirs[found.pop()[1]][words] -= 1
+                ours[i][words] -= 1
 
 
 def _as_dict(raw: Any) -> dict[str, Any] | None:

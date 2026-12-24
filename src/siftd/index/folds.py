@@ -28,6 +28,7 @@ from siftd.index._rules import (
     DERIVATIVE_TAG,
     FILE_TOOLS,
     SHELL_TOOL,
+    Saying,
     Voice,
     aside_tag,
     canonical_tool_name,
@@ -50,6 +51,7 @@ from siftd.index._rules import (
 from siftd.index.workspaces import project_names
 from siftd.pricing import CostBreakdown, PricingTable, compute_cost, uncached_input_tokens
 
+_UNDATED = "1970-01-01T00:00:00Z"
 _EVENT_DEFAULTS: dict[str, Any] = {
     "parent_event_id": None,
     "external_id": None,
@@ -315,15 +317,19 @@ def _collect_content(eid: str, blocks: list[ContentBlock], content_out: list[dic
     return "\n".join(texts).strip()
 
 
-def said_in(conv: Conversation) -> Iterator[str]:
-    """All that is said in a conversation, as the index keeps it: the JSON of every block, and of what every tool was
-    asked and answered."""
-    for prompt in conv.prompts:
-        yield from (dump_json(block.content) for block in prompt.content)
-    for response in (*conv.preamble, *(response for prompt in conv.prompts for response in prompt.responses)):
-        yield from (dump_json(block.content) for block in response.content)
-        for call in response.tool_calls:
-            yield from (dump_json(told) for told in (call.input, call.result) if told is not None)
+def said_in(conv: Conversation) -> Iterator[Saying]:
+    """All that is said in a conversation, as the index keeps it."""
+    for prompt, responses in ((None, conv.preamble), *((prompt, prompt.responses) for prompt in conv.prompts)):
+        began = safe_utc_z(conv.started_at) or _UNDATED
+        if prompt is not None:
+            began = safe_utc_z(prompt.timestamp) or began
+            yield Saying(prompt.external_id, began, True, tuple(dump_json(block.content) for block in prompt.content))
+        for response in responses:
+            at = safe_utc_z(response.timestamp) or began
+            yield Saying(response.external_id, at, False, tuple(dump_json(block.content) for block in response.content))
+            for call in response.tool_calls:
+                told = tuple(dump_json(told) for told in (call.input, call.result) if told is not None)
+                yield Saying(call.external_id, safe_utc_z(call.timestamp) or at, False, told)
 
 
 def _record_tc_attrs(attrs_out: list[dict[str, Any]], sess_id: str, tc_eid: str, tc_attrs: dict[str, str]) -> None:
@@ -363,7 +369,7 @@ def fold_conversation(
     raw_ws = (conv.workspace_path or "").strip()
     ws_path = normalize_workspace_path(raw_ws) if raw_ws else None
     ws_id = workspace_id(ws_path, account=account) if ws_path else None
-    started_at, ended_at = safe_utc_z(conv.started_at) or "1970-01-01T00:00:00Z", safe_utc_z(conv.ended_at)
+    started_at, ended_at = safe_utc_z(conv.started_at) or _UNDATED, safe_utc_z(conv.ended_at)
     start_dt, end_dt = safe_instant(started_at), safe_instant(ended_at)
     duration_ms = None
     if start_dt is not None and end_dt is not None:

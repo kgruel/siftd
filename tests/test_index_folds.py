@@ -10,7 +10,7 @@ import math
 import re
 from collections import Counter
 from collections.abc import Iterator
-from dataclasses import asdict, replace
+from dataclasses import asdict, dataclass, replace
 from datetime import UTC, date, datetime, timedelta, timezone
 from itertools import accumulate, islice
 from pathlib import Path, PurePosixPath
@@ -69,6 +69,7 @@ from siftd.index._rules import (
     TITLE_CHARS,
     UNANSWERED_TAG,
     WARMUP_TAG,
+    Saying,
     canonical_tool_name,
     categorize_shell_command,
     conversation_title,
@@ -1485,9 +1486,12 @@ def test_what_is_said_in_a_conversation_is_what_the_index_keeps_of_it(
 ) -> None:
     conv, kw = case
     folded = fold_conversation(conv, **kw)
-    of_tools = [event[side] for event in folded.events for side in ("tool_input", "tool_result")]
-    kept = [*(row["content"] for row in folded.event_content), *(told for told in of_tools if told is not None)]
-    assert Counter(said_in(conv)) == Counter(kept)
+    kept = []
+    for row in folded.events:
+        told = [block["content"] for block in folded.event_content if block["event_id"] == row["id"]]
+        told += [row[side] for side in ("tool_input", "tool_result") if row[side] is not None]
+        kept.append(Saying(row["external_id"], row["timestamp"], row["kind"] == "prompt", tuple(told)))
+    assert [*said_in(conv)] == kept
 
 
 @given(case=_FOLD_ST)
@@ -2183,16 +2187,72 @@ def _told(value: Any) -> Iterator[str]:
         yield from [text] if (text := str(value).strip()) else []
 
 
+def _says(*told: Any) -> list[Saying]:
+    return [Saying("m1", "2026-04-01T10:00:00Z", True, tuple(dump_json(one) for one in told))]
+
+
 @given(alone=st.lists(_TOLD, max_size=3), both=st.lists(_TOLD, max_size=3), more=st.lists(_TOLD, max_size=3))
 @settings(max_examples=300, deadline=None)
-def test_what_one_of_two_copies_says_alone_is_every_text_the_other_has_fewer_of(
+def test_what_one_copy_of_a_message_says_alone_is_every_text_the_other_has_fewer_of(
     alone: list[Any], both: list[Any], more: list[Any]
 ) -> None:
     """Whatever the blocks are called and however they are nested, and in any order. It is what is lost with a copy."""
-    one, other = [dump_json(told) for told in (*alone, *both)], [dump_json(told) for told in (*both[::-1], *more)]
-    assert texts_of(one) == Counter([*_told(alone), *_told(both)])
+    one, other = _says(*alone, *both), _says(*both[::-1], *more)
+    assert texts_of(one[0].told) == Counter([*_told(alone), *_told(both)])
     assert said_only_in(one, other) == Counter(_told(alone)) - Counter(_told(more))
-    assert not said_only_in(one, one) and said_only_in(one, []) == texts_of(one)
+    assert not said_only_in(one, one) and said_only_in(one, []) == texts_of(one[0].told)
+
+
+@dataclass(frozen=True)
+class _Copy:
+    parts: tuple[int, ...]  # of what was said in the conversation, those that it has
+    by_itself: bool  # whether each part is a message there; else some follow others in one message
+    said: list[Saying]
+
+
+@st.composite
+def _copies(draw: st.DrawFn) -> tuple[list[str], list[tuple[int, ...]], list[_Copy]]:
+    """What was said in a conversation, one part after another, the parts of each turn, and copies of it, as of a log
+    that was cut, or that goes on: of each turn one has the beginning, or all, or nothing, and what comes first in it
+    may have lost what was before. Parts of an answer that are one message there have the name and the time of the
+    first."""
+    turns, words = [], []
+    for length in draw(st.lists(st.integers(1, 5), min_size=1, max_size=3)):
+        turns.append(tuple(range(len(words), len(words) + length)))
+        words += draw(st.lists(st.sampled_from(["go on", "ok"]), min_size=length, max_size=length))
+    names = [draw(st.sampled_from([None, f"p{i}"])) for i, _ in enumerate(words)]
+    copies = []
+    for _ in range(draw(st.integers(2, 3))):
+        by_itself, said, held = draw(st.booleans()), [], []
+        for turn in turns:
+            start = 0 if held else draw(st.integers(0, len(turn)))
+            has = turn[start : draw(st.integers(start, len(turn)))]
+            held += has
+            for i in has:
+                told = (dump_json({"text": words[i]}),)
+                if i > max(has[0], turn[0] + 1) and not by_itself and draw(st.booleans()):  # no prompt goes on
+                    said[-1] = said[-1]._replace(told=(*said[-1].told, *told))
+                else:
+                    said.append(Saying(names[i], f"2026-04-01T10:00:{i:02d}Z", i == turn[0], told))
+        copies.append(_Copy(tuple(held), by_itself, said))
+    return words, turns, copies
+
+
+@given(drawn=_copies())
+@settings(max_examples=1000, deadline=None)
+def test_what_is_said_twice_is_lost_with_the_copy_that_has_it_twice(
+    drawn: tuple[list[str], list[tuple[int, ...]], list[_Copy]],
+) -> None:
+    """The words say little, and the copies may have them as often as each other. What no other copy has is never
+    missed; and nothing else is named, where the copies begin each turn alike and one has each part by itself."""
+    words, turns, (one, *others) = drawn
+    lost = Counter(words[i] for i in one.parts if not any(i in other.parts for other in others))
+    found = said_only_in(one.said, *(other.said for other in others))
+    assert not lost - found
+    if len(others) == 1 and (one.by_itself or others[0].by_itself):
+        begun = [{min({*turn} & {*copy.parts}, default=None) for copy in (one, *others)} for turn in turns]
+        if all(len(first - {None}) < 2 for first in begun):
+            assert found == lost
 
 
 @given(
@@ -2217,10 +2277,10 @@ def test_what_siftd_0_17_wrote_in_place_of_a_picture_says_nothing(
         picture = {"image_url": f"data:{media};base64,{data}"} if kind == "input_image" else {"source": source}
         log = {"content": [{"type": kind, **picture}, {"type": "text", "text": beside}]}
         old = {"content": [{"type": kind, "source": filtered}, {"type": "text", "text": beside}]}
-    assert not said_only_in([dump_json(old)], [dump_json(log)])
+    assert not said_only_in(_says(old), _says(log))
     assert not texts_of([dump_json(filtered)])
     lacks = {"content": [{"type": kind}, {"type": "text"}]}
-    assert said_only_in([dump_json(old)], [dump_json(lacks)]) == Counter([beside] if beside else [])
+    assert said_only_in(_says(old), _says(lacks)) == Counter([beside] if beside else [])
     alike = {**filtered, "filtered_reason": ["spam"]}
     assert texts_of([dump_json(alike)]) == Counter(["filtered", "base64", media, str(len(data)), "spam"])
 

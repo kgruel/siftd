@@ -6,8 +6,9 @@ are. Of a conversation whose log siftd holds, what 0.17 called it goes along, so
 tags of both are written in the tag log, at the time they were set. So the index says the same without ``siftd.db`` as
 it did with it.
 
-A log may say less than ``siftd.db`` does: a harness cuts some, or writes them anew. So the two are compared, and where
-something is said in ``siftd.db`` alone, all its rows go in beside the log. The index still goes by the log, but nothing
+A log may say less than ``siftd.db`` does: a harness cuts some, or writes them anew. So the two are compared, message by
+message (:func:`siftd.index._rules.said_only_in`), and where something is said in ``siftd.db`` alone, all its rows go in
+beside the log. The index still goes by the log, but nothing
 is lost with the file. Only what was erased stays behind there: where something was erased from a conversation, nobody
 can tell whether that is what the log lacks, and it is not to come back.
 
@@ -32,7 +33,7 @@ from rawcask import Address, Vault, VaultError, normalize_device
 from siftd.annotations import append_annotations, device_log_path, read_device_log
 from siftd.ids import OLD_KINDS, OLD_MORE, OLD_NAMES, OLD_ROWS, imported_source
 from siftd.index import require_stores
-from siftd.index._rules import texts_of
+from siftd.index._rules import Saying
 from siftd.index.fingerprints import reading
 from siftd.index.folds import said_in
 from siftd.index.query import OldShare, get_index_state, only_in_old_database, shares_of_old_database
@@ -103,7 +104,7 @@ def import_old_database(ctx: CallContext, *, dry_run: bool = False) -> OldImport
     if shares is None:
         raise CannotImport(
             f"the index is not up to date with {legacy_db} and the vault, and it is what says which conversations "
-            "only that file has: run `siftd ingest` first"
+            "only that file has, also where an import was cut off: run `siftd ingest` first"
         )
     left: Counter[str] = Counter()  # those that the index will still take from siftd.db
     unseen: Counter[str] = Counter()  # those it takes from elsewhere, or cannot take
@@ -188,17 +189,26 @@ def _compare(plan: _Plan, ctx: CallContext, legacy_db: Path, old: OldDatabase, u
     vault, imported = Vault(plan.dirs.vault, normalize_device(ctx.device)), plan.share.imported
     copies = read_legacy_db(legacy_db, only={old_id for ids in plan.names.values() for old_id in ids})
     still_more: set[str] = set()
-    for ref, texts in only_in_old_database(ctx.index_path, copies, account=plan.account):
-        before = [source for kind in (OLD_ROWS, OLD_MORE) if (source := imported_source(ref, kind)) in imported]
+
+    def before(ref: str) -> list[Address]:
+        """Where what was said in it is, as far as that was imported before."""
+        sources = (imported_source(ref, kind) for kind in (OLD_ROWS, OLD_MORE))
+        return [Address(vault.device, source) for source in sources if source in imported]
+
+    def said_before(ref: str) -> list[Saying]:
+        if ref in plan.share.erased:
+            return []
+        with reading(plan.account, vault.root):
+            rows = [row for at in before(ref) for row in read_rows(vault.read(at))]
+        return [said for row in rows for said in said_in(row.conversation)]
+
+    for ref in only_in_old_database(ctx.index_path, copies, account=plan.account, besides=said_before):
         if ref in plan.share.erased:
             plan.erased.add(ref)
-        elif not before:
-            plan.fuller[ref] = plan.names[ref]
+        elif before(ref):
+            still_more.add(ref)
         else:
-            with reading(plan.account, plan.dirs.vault):
-                rows = [row for source in before for row in read_rows(vault.read(Address(vault.device, source)))]
-            if texts - texts_of(told for row in rows for told in said_in(row.conversation)):
-                still_more.add(ref)
+            plan.fuller[ref] = plan.names[ref]
     if still_more:
         unseen[_SAYS_MORE] += len(still_more)
     with reading(plan.account, plan.dirs.vault):
