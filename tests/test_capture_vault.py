@@ -8,6 +8,7 @@ import gc
 import hashlib
 import json
 import os
+import re
 import shutil
 import sqlite3
 import subprocess
@@ -19,7 +20,7 @@ from zoneinfo import ZoneInfo
 
 import pytest
 import rawcask._zstd as rawcask_zstd
-from harnesslog import Bundle, Line, NotCacheable, SideCache, assemble, cache_key, open_file, records
+from harnesslog import Bundle, Harness, Line, NotCacheable, SideCache, assemble, cache_key, open_file, records
 from harnesslog.decoders import (
     HARNESSES,
     aider,
@@ -41,7 +42,6 @@ from siftd.capture import (
     collect_host_facts,
     encode_segment,
     erase_source,
-    list_primary_sources,
     primary_source_name,
     reconstruct_bundle,
     scan_vault_sources,
@@ -65,7 +65,7 @@ from siftd.capture.exchange import (
     pull,
     push,
 )
-from siftd.capture.vault import LogTooLarge, NotCaptured
+from siftd.capture.vault import LogTooLarge, NotCaptured, UnknownFormat
 from siftd.ids import OLD_NAMES, OLD_ROWS, imported_source
 
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -404,7 +404,7 @@ def test_all_eight_harnesses_headless_decode_parity_after_deleting_origin(tmp_pa
     vault_b = _copy_vault_headless(tmp_path / "vault_a", tmp_path / "vault_b", delete_source_dir=src_root)
 
     for harness in HARNESSES:
-        primaries = list_primary_sources(vault_b, harness)
+        primaries = [found.address for found in scan_vault_sources(vault_b, harnesses=(harness,))]
         assert primaries == [Address("laptop", captured_addrs[harness.name].source)]
         env = reconstruct_bundle(vault_b, harness, captured_addrs[harness.name])
         _assert_exact_parity(direct_snaps[harness.name], env.bundle)
@@ -918,12 +918,12 @@ def test_capture_all_discovers_all_eight_harnesses_and_respects_empty_roots(tmp_
     empty_res = capture_all(vault, harnesses=[claude_code.HARNESS], roots={"claude_code": []}, force=True)
     assert empty_res == []
 
-    # Verify facts.json envelope version and list_primary_sources device filter
+    # Verify facts.json envelope version and scan_vault_sources device filter
     for res in results:
         doc = json.loads(vault.read(Address("laptop", f"{res.source}/facts.json")).decode("utf-8"))
         assert doc["v"] == ENVELOPE_VERSION
-    assert list_primary_sources(vault, claude_code.HARNESS, device="other-box") == []
-    assert len(list_primary_sources(vault, claude_code.HARNESS, device="laptop")) == 1
+    assert scan_vault_sources(vault, harnesses=(claude_code.HARNESS,), device="other-box") == []
+    assert len(scan_vault_sources(vault, harnesses=(claude_code.HARNESS,), device="laptop")) == 1
 
 
 def test_collect_host_facts_git_repo_detached_and_non_git(tmp_path: Path) -> None:
@@ -1691,7 +1691,7 @@ def test_capture_all_disambiguates_colliding_live_paths_and_stays_idempotent(tmp
     pass3 = capture_all(vault, harnesses=[claude_code.HARNESS], roots={"claude_code": [claude_root]}, force=True)
     assert len(pass3) == 2
     assert all(r.primary.reason == "unchanged" for r in pass3)
-    assert len(list_primary_sources(vault, claude_code.HARNESS)) == 4
+    assert len(scan_vault_sources(vault, harnesses=(claude_code.HARNESS,))) == 4
 
     # Direct capture_source on the remaining journal also resolves to its existing hashed source
     direct_res = capture_source(vault, claude_code.HARNESS, wf_paths[2], force=True)
@@ -1808,9 +1808,10 @@ def test_a_log_that_cannot_be_captured_keeps_no_other_from_it(tmp_path: Path, ai
             folder.chmod(0o700)
 
 
-def test_scan_vault_sources_matches_list_primary_sources_and_generation(tmp_path: Path) -> None:
-    """``scan_vault_sources`` agrees field-for-field with ``list_primary_sources`` + ``vault.generation`` across
-    lines, blobs, side sources, missing facts, shape mismatches, erasures, and multiple devices."""
+def test_scan_vault_sources_matches_sources_and_generation(tmp_path: Path) -> None:
+    """``scan_vault_sources`` agrees field-for-field with ``vault.sources`` + ``vault.generation`` across lines, blobs,
+    side sources, missing facts, erasures, and multiple devices. What it cannot tell how to read, a source of the wrong
+    shape or of a harness nobody here knows, comes with that said."""
     src_root = tmp_path / "origins"
     corpus = _build_all_8_harness_corpus(src_root)
     vault_laptop = Vault(tmp_path / "vault", device="laptop")
@@ -1850,15 +1851,12 @@ def test_scan_vault_sources_matches_list_primary_sources_and_generation(tmp_path
 
     analyzer = Vault(tmp_path / "vault", device="analyzer")
 
-    # Build reference expectation from list_primary_sources + vault.generation.
+    # Build reference expectation from vault.sources + vault.generation.
     def _expected(dev: str | None) -> list[ScannedSource]:
         all_sources = list(analyzer.sources(device=dev))
         expected: list[ScannedSource] = []
         for harness in HARNESSES:
-            primaries = sorted(
-                list_primary_sources(analyzer, harness, device=dev),
-                key=lambda a: (a.device, a.source, a.generation or 0),
-            )
+            primaries = [at for at in all_sources if re.fullmatch(rf"{harness.name}/[^/]+", at.source)]
             for at in primaries:
                 gen = analyzer.generation(at)
                 facts_src = f"{at.source}/facts.json"
@@ -1880,18 +1878,24 @@ def test_scan_vault_sources_matches_list_primary_sources_and_generation(tmp_path
 
     for dev in (None, "laptop", "bench", "missing-dev"):
         got = scan_vault_sources(analyzer, harnesses=HARNESSES, device=dev)
-        assert got == _expected(dev)
+        assert [replace(s, damage=None) for s in got] == _expected(dev)
 
-    # Verify missing facts.json yields facts_generation=None and wrong-shape/unknown harnesses were excluded.
+    # Verify missing facts.json yields facts_generation=None, and what is said of the wrong shape and unknown harness.
     all_got = scan_vault_sources(analyzer)
     no_facts_item = next(s for s in all_got if s.address.source == "claude_code/no-facts")
     assert no_facts_item.facts_generation is None
-    assert not any(s.address.source in ("claude_code/wrong-shape", "unrecognized_harness/ignored") for s in all_got)
+    (wrong,) = [s for s in all_got if s.damage is not None]
+    assert (wrong.address.source, getattr(wrong.damage, "code", None)) == ("claude_code/wrong-shape", "shape-mismatch")
+    *known, unknown = scan_vault_sources(analyzer, also_unknown=True)
+    assert [s.address for s in known] == [s.address for s in all_got]
+    assert unknown.address.source == "unrecognized_harness/ignored"
+    assert unknown.harness == UnknownFormat("unrecognized_harness")
 
     # Verify reconstruct_bundle(..., generation=item.generation) matches default reconstruct_bundle bit-for-bit.
     for item in all_got:
-        if item.address.source == captured["antigravity_cli"].source:
+        if item.address.source in (captured["antigravity_cli"].source, wrong.address.source):
             continue
+        assert isinstance(item.harness, Harness)
         env_default = reconstruct_bundle(analyzer, item.harness, item.address)
         env_reused = reconstruct_bundle(analyzer, item.harness, item.address, generation=item.generation)
         assert env_reused.generation == env_default.generation

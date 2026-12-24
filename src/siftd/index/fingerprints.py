@@ -1,30 +1,31 @@
-"""Shell helpers for build stamps, vault fingerprints, lazy vault source decoding, and accounts that cannot be read."""
+"""Shell helpers for build stamps, vault fingerprints, lazy vault source decoding, and what of a store cannot be read:
+an account, whole, or one log of it."""
 
 from __future__ import annotations
 
 import contextlib
-import errno
 import os
 import re
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import asdict, dataclass
-from pathlib import Path
-from typing import TYPE_CHECKING, Any, Literal
+from pathlib import Path, PurePath
+from typing import TYPE_CHECKING, Any, Literal, NamedTuple
 
 import harnesslog
 from ftsvec import Embedder, VectorStore
-from harnesslog import DecodeError, Harness, SessionKey
+from harnesslog import Harness, SessionKey
 from harnesslog.decoders import HARNESSES
-from rawcask import Address, Generation, Vault, VaultError
+from rawcask import Address, Generation, Reader, VaultError
 
 from siftd.annotations import AnnotationLogError
 from siftd.capture import vault as cap_vault
-from siftd.capture.vault import IMPORTS, Format
-from siftd.config import device_name as default_device_name
+from siftd.capture.vault import IMPORTS, RAN_OUT, Format, UnknownFormat, name_of
 from siftd.ids import imported_ref, parse_session_ref
 from siftd.index import schema as idx_schema
 from siftd.index.changes import (
     OldNames,
+    encode_source_entry,
+    encode_unread_entry,
     erased_refs_for,
     is_byte_whole_erased,
     is_whole_erased,
@@ -33,7 +34,7 @@ from siftd.index.changes import (
     source_key,
 )
 from siftd.index.folds import FoldedSession, fold_conversation
-from siftd.index.ledger import ledger_entries
+from siftd.index.ledger import UNREAD, ledger_entries
 from siftd.index.stamp import (
     FOLD_VERSION,
     build_stamp,
@@ -53,10 +54,9 @@ FORMATS: tuple[Format, ...] = (*HARNESSES, *IMPORTS)
 
 
 #: What the readers of a store raise over a file that is not what was written there. JSON of another shape than its
-#: reader takes for granted (a facts.json that is a list, a log whose ``cwd`` is a number) is an error of its type.
+#: reader takes for granted is an error of its type.
 _DAMAGE = (
     VaultError,
-    DecodeError,
     OSError,
     ValueError,
     TypeError,
@@ -64,8 +64,6 @@ _DAMAGE = (
     LookupError,
     RecursionError,
 )
-#: When this machine has run out of something, no account is at fault.
-_RAN_OUT = frozenset({errno.EMFILE, errno.ENFILE, errno.ENOMEM, errno.ENOSPC, errno.EDQUOT})
 
 
 class UnreadableAccount(ValueError):
@@ -85,7 +83,7 @@ def reading(account: str | None, where: object) -> Iterator[None]:
     except UnreadableAccount:
         raise
     except _DAMAGE as exc:
-        if account is None or (isinstance(exc, OSError) and exc.errno in _RAN_OUT):
+        if account is None or (isinstance(exc, OSError) and exc.errno in RAN_OUT):
             raise
         raise UnreadableAccount(account, _what_is_damaged(exc, where)) from exc
 
@@ -94,8 +92,6 @@ def _what_is_damaged(exc: BaseException, where: object) -> str:
     """One line for a person. The readers' own messages quote what they could not read, so they are not passed on."""
     if isinstance(exc, AnnotationLogError):
         return f"{exc.where} is no record of a tag"
-    if isinstance(exc, RowsError):
-        return str(exc)
     if isinstance(exc, OSError):
         return f"{exc.filename or where}: {exc.strerror or type(exc).__name__}"
     if not isinstance(exc, VaultError):
@@ -105,29 +101,82 @@ def _what_is_damaged(exc: BaseException, where: object) -> str:
     return f"{named[0] if named else where} is damaged ({exc.code})"
 
 
-VaultScan = tuple[Vault | None, dict[str, tuple[Format, Address, Generation]], dict[str, str]]
+Again = Literal["changed", "always", "daily"]
+
+
+@dataclass(frozen=True, slots=True)
+class Unread:
+    """That a log is left out of the index, and only that log: ``kind`` is a name for what became of the reading, and
+    tells nothing of what is in the log.
+
+    ``again`` is when it is tried once more. What a log says does not change by itself, so mostly when the log or what
+    reads it has ("changed"). When it is the files of the log that are at fault, at every run ("always"): nothing else
+    shows that they were mended. A reader that was stopped may have been stopped for another's sake, on a machine that
+    was short of memory or busy, but to try the log costs as much each time: once a day ("daily"). A rebuild tries all.
+    """
+
+    kind: str
+    again: Again = "changed"
+
+
+def unread_because(exc: BaseException) -> Unread:
+    """What an exception met in a log's files, or in what they say, makes of the log."""
+    return Unread(name_of(exc), "always" if isinstance(exc, (VaultError, OSError)) else "changed")
+
+
+@dataclass(frozen=True, slots=True)
+class Log:
+    """A primary source as the scan of its vault found it, with why nothing can be read of it, if that shows already."""
+
+    vault_dir: Path
+    harness: Format | UnknownFormat
+    address: Address
+    generation: Generation | None
+    unread: Unread | None = None
+
+
+class VaultScan(NamedTuple):
+    """What a vault holds, by source key, in the order it is read in."""
+
+    logs: dict[str, Log]
+    fingerprints: dict[str, str]
 
 
 @dataclass(frozen=True, slots=True)
 class DecodedVaultSource:
-    """Result of reconstructing and checking one primary vault source."""
+    """What one primary source comes to."""
 
-    status: Literal["live", "erased", "skip"]
+    status: Literal["live", "erased", "unread"]
     erased_refs: tuple[str, ...]
-    generation: Generation | None
-    sessions: Iterator[FoldedSession]
+    sessions: Iterable[FoldedSession]
     ledger: tuple[Mapping[str, Any], ...] = ()  # its rows of source_ledger
     #: What ``siftd.db`` called the conversation whose rows it holds.
     old_names: tuple[OldNames, ...] = ()
+    unread: Unread | None = None
 
     def refs_of(self, sessions: Iterable[FoldedSession]) -> tuple[str, ...]:
         """The conversations it says anything of: ``sessions``, which are its own, and those it only has names for."""
         return tuple(dict.fromkeys([*(f.canonical_ref for f in sessions), *(said.ref for said in self.old_names)]))
 
+    def entry(self, source: str, fingerprint: str, refs: Iterable[str], *, today: str) -> str | list[Any]:
+        """What ``inc_state`` keeps of it: with ``refs``, the conversations it gave."""
+        if self.unread is not None:
+            return encode_unread_entry(fingerprint, self.unread.again, today)
+        erased = self.status == "erased"
+        return encode_source_entry(source, fingerprint, self.erased_refs if erased else [*refs], erased=erased)
 
-def vault_device_name() -> str:
-    """Normalize the local device name for rawcask vault reads."""
-    return re.sub(r"[^a-z0-9-]+", "-", default_device_name().lower()).strip("-") or "local"
+
+def unread_source(log: Log, unread: Unread, *, account: str | None) -> DecodedVaultSource:
+    """A source of which the index has nothing but that it was left out."""
+    row = {
+        **_ledger_columns(log, account),
+        "disposition": UNREAD,
+        "reason": unread.kind,
+        "records": 0,
+        "first_at": None,
+        "line": None,
+    }
+    return DecodedVaultSource("unread", (), (), (row,), unread=unread)
 
 
 def harness_versions() -> dict[str, Any]:
@@ -179,16 +228,6 @@ def compute_build_stamp(
     )
 
 
-def collect_side_sources(vault: Vault) -> dict[tuple[str, str], list[Address]]:
-    """Group vault side-input sources by their ``(device, primary_source)`` parent."""
-    by_parent: dict[tuple[str, str], list[Address]] = {}
-    for at in vault.sources():
-        cls = cap_vault.classify_vault_source(at.source)
-        if cls is not None and cls.kind == "side":
-            by_parent.setdefault((at.device, cls.parent_source), []).append(at)
-    return by_parent
-
-
 def _fingerprint_from_generations(
     primary_gen: Generation,
     facts_gen: Generation | None,
@@ -202,27 +241,6 @@ def _fingerprint_from_generations(
         facts_input_key=facts_gen.input_key if facts_gen is not None else None,
         side_input_keys=[(sgen.address.source, sgen.input_key) for sgen in side_gens],
     )
-
-
-def compute_source_fingerprint(
-    vault: Vault, addr: Address, primary_gen: Generation, side_addrs: Sequence[Address]
-) -> str | None:
-    """Read side/facts input keys from ``vault`` and compute the pure source fingerprint."""
-    try:
-        facts_gen: Generation | None = vault.generation(Address(addr.device, f"{addr.source}/facts.json"))
-    except VaultError as exc:
-        if exc.code == "source-unknown":
-            facts_gen = None
-        else:
-            return None
-    side_gens: list[Generation] = []
-    for sat in side_addrs:
-        try:
-            side_gens.append(vault.generation(sat))
-        except VaultError as exc:
-            if exc.code != "source-unknown":
-                return None
-    return _fingerprint_from_generations(primary_gen, facts_gen, side_gens)
 
 
 def _raise_unless_absent(exc: OSError) -> None:
@@ -245,24 +263,34 @@ def scan_account(account: str, vault_dir: Path | None, annotations_dir: Path | N
 
 
 def scan_vault_fingerprints(vault_dir: Path | None) -> VaultScan:
-    """Scan every primary vault source once and return ``(vault, sources_by_key, fingerprints_by_key)``."""
+    """Look over every primary source of a vault once. One whose files are damaged is among them, and says so."""
     if vault_dir is None or not (vault_dir / "vault.json").is_file():
-        return None, {}, {}
-    vault = Vault(vault_dir, vault_device_name())
-    scanned_sources = cap_vault.scan_vault_sources(vault, harnesses=FORMATS)
-    current_sources: dict[str, tuple[Format, Address, Generation]] = {}
-    current_fps: dict[str, str] = {}
-    for item in scanned_sources:
-        gen = item.generation
-        fp = _fingerprint_from_generations(
-            gen,
-            item.facts_generation,
-            [sgen for _, sgen in item.side_generations],
-        )
+        return VaultScan({}, {})
+    logs: dict[str, Log] = {}
+    fingerprints: dict[str, str] = {}
+    for item in cap_vault.scan_vault_sources(Reader(vault_dir), harnesses=FORMATS, also_unknown=True):
         key = source_key(item.address.device, item.address.source)
-        current_sources[key] = (item.harness, item.address, gen)
-        current_fps[key] = fp
-    return vault, current_sources, current_fps
+        if item.damage is not None or item.generation is None:
+            # Every scan meets it again, so it is told from the log once mended, erased, or damaged in another way.
+            damage = unread_because(item.damage or ValueError()).kind
+            logs[key] = Log(vault_dir, item.harness, item.address, item.generation, Unread(damage))
+            fingerprints[key] = f"!{damage}:{item.generation.input_key if item.generation is not None else ''}"
+            continue
+        unknown = Unread("unknown-harness") if isinstance(item.harness, UnknownFormat) else None
+        logs[key] = Log(vault_dir, item.harness, item.address, item.generation, unknown)
+        fingerprints[key] = _fingerprint_from_generations(
+            item.generation, item.facts_generation, [side for _, side in item.side_generations]
+        )
+    if any(log.generation and log.generation.chunks and erased_source(log) is None for log in logs.values()):
+        require_vault(vault_dir)
+    return VaultScan(logs, fingerprints)
+
+
+def require_vault(vault_dir: Path) -> None:
+    """Raise when a vault that has logs has nothing to read any of them from: then no single one is damaged."""
+    for part, code in ((vault_dir / "vault.json", "vault-missing"), (vault_dir / "chunks", "chunk-missing")):
+        if not part.exists():
+            raise VaultError(code, str(part))
 
 
 def fold_conversations(
@@ -289,17 +317,8 @@ def fold_conversations(
             erased_lines=len(env.erased_lines),
             account=account,
         )
-        yield _storable(folded)
+        yield folded
         del folded  # before the next is folded, as the caller does
-
-
-def _storable(folded: FoldedSession) -> FoldedSession:
-    """``folded``, if a table can hold it. None can hold half a surrogate pair: for an account's that fails here, where
-    it is known whose it is."""
-    if folded.catalog["owner"] is not None:
-        for text in (part.text for part in (*folded.search_units, *folded.search_chunks)):
-            text.encode()
-    return folded
 
 
 def fold_old_conversation(
@@ -308,39 +327,38 @@ def fold_old_conversation(
     """Fold a conversation of ``siftd.db``, whether it was read there or from its rows in a vault: the two come out
     alike but for where they are from, ``kind`` and ``at``."""
     harness, sid = parse_session_ref(ref)
-    return _storable(
-        fold_conversation(
-            old.conversation,
-            harness=harness,
-            harness_source=old.harness_source,
-            pricing=pricing,
-            path_key=SessionKey(harness, sid),
-            source_kind=kind,
-            source_device=at[0],
-            source_ref=at[1],
-            git_remote=old.git_remote,
-            event_legacy_ids=old.event_legacy_ids,
-            account=account,
-        )
+    return fold_conversation(
+        old.conversation,
+        harness=harness,
+        harness_source=old.harness_source,
+        pricing=pricing,
+        path_key=SessionKey(harness, sid),
+        source_kind=kind,
+        source_device=at[0],
+        source_ref=at[1],
+        git_remote=old.git_remote,
+        event_legacy_ids=old.event_legacy_ids,
+        account=account,
     )
 
 
-def _decode_imported(
-    vault: Vault, addr: Address, pricing: PricingTable, *, generation: Generation, account: str | None
-) -> DecodedVaultSource:
+def erased_source(log: Log) -> DecodedVaultSource | None:
+    """A source that is erased altogether, which its files say without being read; None for any other."""
+    gen = log.generation
+    if gen is None or not is_byte_whole_erased(gen.through_byte, gen.erased):
+        return None
+    key = log.harness.key(PurePath(gen.path)) if isinstance(log.harness, Harness) and gen.path is not None else None
+    refs = erased_refs_for(log.harness.name, log.address.source, key.sid if key is not None else None)
+    return DecodedVaultSource("erased", refs, ())
+
+
+def _decode_imported(vault: Reader, log: Log, pricing: PricingTable, *, account: str | None) -> DecodedVaultSource:
     """Read the rows of one conversation of ``siftd.db`` that ``siftd db import`` put in the vault. It is the one that
     the source is named after, as a log is the session its path names."""
-    if is_byte_whole_erased(generation.through_byte, generation.erased):
-        kind, _, _ = addr.source.partition("/")
-        return DecodedVaultSource("erased", erased_refs_for(kind, addr.source), generation, iter(()))
+    addr = log.address
     if (ref := imported_ref(addr.source)) is None:
         raise RowsError(f"{addr} is not named as what siftd db import keeps is")
-    try:
-        found = read_rows(vault.read(generation.address))
-    except VaultError:
-        return DecodedVaultSource("skip", (), None, iter(()))
-    except RowsError as exc:
-        raise RowsError(f"{addr}: {exc}") from exc
+    found = read_rows(vault.read(log.generation.address if log.generation is not None else addr))
     said = [OldNames(ref, (old.legacy_id,), old.derived_tags) for old in found]
     sessions = (
         fold_old_conversation(old, pricing, ref=ref, kind="imported", at=(addr.device, addr.source), account=account)
@@ -349,69 +367,48 @@ def _decode_imported(
     return DecodedVaultSource(
         "live",
         (),
-        generation,
-        sessions if not only_names(addr.source) else iter(()),
+        sessions if not only_names(addr.source) else (),
         old_names=tuple(join_old_names(said).values()),
     )
 
 
-def _ledger_rows(
-    env: DecodedEnvelope, harness: Harness, addr: Address, asm: harnesslog.Assembly, *, account: str | None
-) -> tuple[Mapping[str, Any], ...]:
-    entries = ledger_entries(asm.ledger, lambda: harnesslog.records(env.bundle), whole=not env.erased_lines)
-    log = {
+def _ledger_columns(log: Log, account: str | None) -> dict[str, Any]:
+    return {
         "owner": account,
-        "device": addr.device,
-        "source": addr.source,
-        "generation": env.generation.address.generation,
-        "harness": harness.name,
+        "device": log.address.device,
+        "source": log.address.source,
+        "generation": log.generation.address.generation if log.generation is not None else None,
+        "harness": log.harness.name,
     }
-    return tuple({**log, **asdict(entry)} for entry in entries)
 
 
 def decode_vault_source(
-    vault: Vault,
-    harness: Format,
-    addr: Address,
-    pricing: PricingTable,
-    *,
-    generation: Generation | None = None,
-    account: str | None = None,
+    vault: Reader, log: Log, pricing: PricingTable, *, account: str | None = None
 ) -> DecodedVaultSource:
-    """Reconstruct one primary source of ``account``'s vault, classify erasure, and return a lazy session iterator."""
+    """Read one primary source of ``account``'s vault: whatever its reader raises is said of that one log. Its sessions
+    are folded one at a time, as they are asked for, so half of them may be there before another cannot be.
+
+    It is for :mod:`siftd.index.reading` to call: a log can hold what no reader comes back from.
+    """
+    harness, addr = log.harness, log.address
+    if isinstance(harness, UnknownFormat):
+        raise TypeError(f"no reader for {harness.name}")
     if not isinstance(harness, Harness):
-        return _decode_imported(vault, addr, pricing, generation=generation or vault.generation(addr), account=account)
+        return _decode_imported(vault, log, pricing, account=account)
     try:
-        env = (
-            cap_vault.reconstruct_bundle(vault, harness, addr, tail=False, generation=generation)
-            if generation is not None
-            else cap_vault.reconstruct_bundle(vault, harness, addr, tail=False)
-        )
+        env = cap_vault.reconstruct_bundle(vault, harness, addr, generation=log.generation)
     except VaultError as exc:
-        if exc.code == "erased":
-            return DecodedVaultSource("erased", erased_refs_for(harness.name, addr.source), None, iter(()))
-        return DecodedVaultSource("skip", (), None, iter(()))
-    if is_byte_whole_erased(env.generation.through_byte, env.generation.erased):
-        path_key = harness.key(env.bundle.path)
-        key_sid = path_key.sid if path_key is not None else None
-        return DecodedVaultSource(
-            "erased", erased_refs_for(harness.name, addr.source, key_sid), env.generation, iter(())
-        )
+        if exc.code != "erased":
+            raise
+        return DecodedVaultSource("erased", erased_refs_for(harness.name, addr.source), ())
     asm = harnesslog.assemble(env.bundle)
-    if is_whole_erased(
-        env.generation.through_byte,
-        env.generation.erased,
-        env.erased_lines,
-        bool(asm.conversations),
-    ):
+    if is_whole_erased(env.generation.through_byte, env.generation.erased, env.erased_lines, bool(asm.conversations)):
         key_sid = asm.key.sid if asm.key is not None else None
-        return DecodedVaultSource(
-            "erased", erased_refs_for(harness.name, addr.source, key_sid), env.generation, iter(())
-        )
+        return DecodedVaultSource("erased", erased_refs_for(harness.name, addr.source, key_sid), ())
+    entries = ledger_entries(asm.ledger, lambda: harnesslog.records(env.bundle), whole=not env.erased_lines)
     return DecodedVaultSource(
         "live",
         (),
-        env.generation,
         fold_conversations(env, harness, addr, pricing, asm, account=account),
-        _ledger_rows(env, harness, addr, asm, account=account),
+        tuple({**_ledger_columns(log, account), **asdict(entry)} for entry in entries),
     )

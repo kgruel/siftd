@@ -26,12 +26,12 @@ import pytest
 from ftsvec import EmbedderUnavailable
 from harnesslog.decoders import HARNESSES, claude_code
 from harnesslog.tree import ContentBlock, Conversation, Lineage, Prompt, Response, ToolCall, Usage
-from rawcask import Address, Generation, Vault, VaultError
+from rawcask import Address, Vault
 from verify.helpers import ConceptStubEmbedder
 
 from siftd.annotations import append_annotation, read_annotations
 from siftd.capture import capture_source, erase_source
-from siftd.capture.vault import DecodedEnvelope, HostFacts
+from siftd.capture.vault import HostFacts
 from siftd.ids import canonical_sid, session_id, session_ref, workspace_id
 from siftd.index.embedder import (
     DEFAULT_FASTEMBED_MODEL,
@@ -222,54 +222,26 @@ def _assert_iso_z(val: Any) -> None:
 def _build_rich_corpus(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, embed: bool = True) -> dict[str, Any]:
     """Build an index combining vault + legacy sessions, kin, files, tags, and embeddings."""
     vault_dir = tmp_path / "vault"
-    Vault(vault_dir, "laptop")
+    vault = Vault(vault_dir, "laptop")
     ann_dir = tmp_path / "annotations"
     vec_dir = tmp_path / "vectors"
     legacy_db = tmp_path / "legacy_siftd.db"
     legacy_db.write_bytes(b"placeholder")
     index_path = tmp_path / "index.db"
 
-    # Vault fixture (real claude_code_minimal.jsonl + erased lines=False blob that raises VaultError)
+    # Vault fixture (real claude_code_minimal.jsonl + an erased blob)
     cc_harness = next(h for h in HARNESSES if h.name == "claude_code")
     cc_src = tmp_path / "test-session-1.jsonl"
     cc_src.write_bytes((FIXTURES / "claude_code_minimal.jsonl").read_bytes())
-    cc_bundle = harnesslog.open_file(cc_harness, cc_src)
-    cc_conv = harnesslog.assemble(cc_bundle).conversations[0]
+    host = HostFacts(git_remote="git@github.com:org/alpha.git", branch="feat/vault")
+    capture_source(vault, cc_harness, cc_src, host_facts=host, force=True)
+    vault.put("opencode/erased.db", b"what it said")
+    vault.erase(Address("laptop", "opencode/erased.db"), reason="gone")
+    cc_asm = harnesslog.assemble(harnesslog.open_file(cc_harness, cc_src))
     cc_cref = session_ref(
-        "claude_code", canonical_sid("claude_code", cc_conv.external_id, path_key=harnesslog.assemble(cc_bundle).key)
+        "claude_code", canonical_sid("claude_code", cc_asm.conversations[0].external_id, path_key=cc_asm.key)
     )
     cc_sid = session_id(cc_cref)
-
-    def _fake_list(_vault: Vault, harness: Any) -> list[Address]:
-        if harness.name == "claude_code":
-            return [Address("laptop", "claude/minimal.jsonl", 1)]
-        if harness.name == "opencode":
-            return [Address("laptop", "opencode/erased.db", 1)]
-        return []
-
-    def _fake_reconstruct(_vault: Vault, harness: Any, addr: Address, *, tail: bool = False) -> DecodedEnvelope:
-        if harness.name == "opencode":
-            raise VaultError("erased")
-        gen = Generation(
-            address=addr,
-            shape="lines",
-            chunks=(),
-            erased=(),
-            through_line=1,
-            through_byte=1,
-            current=True,
-            input_key="k",
-            path=None,
-        )
-        return DecodedEnvelope(
-            bundle=cc_bundle,
-            generation=gen,
-            host_facts=HostFacts(git_remote="git@github.com:org/alpha.git", branch="feat/vault"),
-            erased_lines=(),
-        )
-
-    monkeypatch.setattr("siftd.capture.vault.list_primary_sources", _fake_list)
-    monkeypatch.setattr("siftd.capture.vault.reconstruct_bundle", _fake_reconstruct)
 
     # Legacy sessions: includes duplicate of vault session (to test vault-wins + legacy alias/tag preservation!),
     # 10 diverse sessions, parent+child+sibling+fork kin, duplicate text, empty session,
@@ -433,7 +405,7 @@ def _build_rich_corpus(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, embed
             legacy_id="01LEGACYVAULTDUP0000000000",
             harness="claude_code",
             harness_source="anthropic",
-            conversation=cc_conv,
+            conversation=cc_asm.conversations[0],
             git_remote="git@github.com:org/alpha.git",
             user_tags=(LegacyTag(name="from-legacy", applied_at="2026-03-01T00:00:00Z"),),
         )

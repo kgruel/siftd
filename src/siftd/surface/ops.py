@@ -48,9 +48,11 @@ from siftd.index import tagmut as idx_tagmut
 from siftd.index import update as idx_update
 from siftd.index._rules import ASIDE_TAGS
 from siftd.index.fingerprints import UnreadableAccount, reading
+from siftd.index.reading import LogReader
+from siftd.index.schema import run_folder
 from siftd.surface.backup import BACKUP_DEVICE, MARKER, in_backup
 from siftd.surface.current import Environ, current_session
-from siftd.surface.doctor import examine, left_out, no_account, not_captured, not_recognized, unsure_copy
+from siftd.surface.doctor import examine, left_out, no_account, not_captured, not_recognized, unread, unsure_copy
 from siftd.surface.erase import CannotErase, erase_conversation
 from siftd.surface.render import render_markdown
 
@@ -188,18 +190,26 @@ def _spread_erasures(ctx: CallContext, unreadable: dict[str, str]) -> Iterator[R
     if ctx.accounts_dir is not None:
         accounts, unknown = siftd_paths.list_accounts(ctx.accounts_dir)
         vaults |= {account: siftd_paths.account_dirs(ctx.accounts_dir, account)[0] for account in accounts}
-    for account, vault_dir in vaults.items():
-        if not (vault_dir / "vault.json").is_file():
-            continue
-        device = BACKUP_DEVICE if in_backup(vault_dir) else _vault_device(ctx.device)
-        try:
-            with reading(account, vault_dir):
-                unsure = capture_vault.spread_erasures(Vault(vault_dir, device)).held_by
-        except UnreadableAccount as exc:
-            unreadable[exc.account] = exc.why
-            continue
-        for at in unsure:
-            yield unsure_copy(account, at)
+    erased_from = {
+        account: vault_dir
+        for account, vault_dir in vaults.items()
+        if (vault_dir / "vault.json").is_file() and capture_vault.has_erasures(vault_dir)
+    }
+    if erased_from:
+        with run_folder(ctx.index_path) as folder, LogReader(folder) as reader:
+            for account, vault_dir in erased_from.items():
+                device = BACKUP_DEVICE if in_backup(vault_dir) else _vault_device(ctx.device)
+                try:
+                    with reading(account, vault_dir):
+                        found = reader.erased_copies(vault_dir)
+                        unsure = capture_vault.erase_copies(Vault(vault_dir, device), *found).held_by
+                except UnreadableAccount as exc:
+                    unreadable[exc.account] = exc.why
+                except TimeoutError as exc:
+                    yield Remainder(kind="erasure-unsure", note=f"{exc.filename}: {exc.strerror}")
+                else:
+                    for at in unsure:
+                        yield unsure_copy(account, at)
     yield from map(no_account, unknown)
 
 
@@ -244,6 +254,8 @@ def _run_rebuild(
             build_atlas=atlas,
         )
     remainders += tuple(left_out(account, why) for account, why in sorted(res.accounts_left_out.items()))
+    if res.unread:
+        remainders += (unread(res.unread),)
     if res.old_vectors_note is not None:
         remainders = (*remainders, Remainder(kind="old-vectors", note=res.old_vectors_note))
     return (
@@ -256,6 +268,7 @@ def _run_rebuild(
             "not_indexed": sum(res.not_indexed.values()),
             **{f"not_indexed_{why}": count for why, count in res.not_indexed.items()},
             "not_recognized": res.not_recognized,  # records in the logs, of kinds harnesslog does not know
+            "logs_left_out": len(res.unread),  # as they could not be read
             "annotations_applied": res.annotations_applied,
             "chunks_with_vectors": res.chunks_with_vectors,
             "vectors_taken_over": res.vectors_taken_over,
@@ -323,6 +336,8 @@ def translate_error(exc: Exception) -> Failure | None:
         return Unavailable(str(exc))
     if isinstance(exc, OSError) and exc.filename and exc.errno in (errno.EACCES, errno.EPERM, errno.EROFS):
         return Unavailable(f"siftd may not open {exc.filename} ({exc.strerror}); a sandbox has to allow it that folder")
+    if isinstance(exc, OSError) and exc.errno in capture_vault.RAN_OUT:
+        return Unavailable(": ".join(str(said) for said in (exc.strerror, exc.filename) if said))
     if isinstance(exc, (FileNotFoundError, LookupError)):
         return NotFound(str(exc))
     if isinstance(exc, ValueError):

@@ -9,7 +9,7 @@ Schema combines:
   lineage, aliases (legacy ULIDs), workspaces, transcript events, pure folds
   (economy, tools, files, turn_metrics, shell:* tags), and folded user
   annotations.
-- What harnesslog could not take in of each log (``source_ledger``).
+- What harnesslog could not take in of each log, and which logs could not be read at all (``source_ledger``).
 - ``ftsvec`` search tables (``searchidx_*`` via :meth:`ftsvec.Index.ensure_schema`).
 - ``platmap`` cache (``atlas_cache`` storing ``sheet/v1`` and
   ``neighbours/v1`` bytes plus index-generation provenance).
@@ -43,15 +43,22 @@ from __future__ import annotations
 
 import contextlib
 import fcntl
+import glob
 import os
+import shutil
 import sqlite3
-from collections.abc import Callable, Iterator
+import tempfile
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from pathlib import Path
+from typing import TYPE_CHECKING, Any
 from urllib.parse import quote
 
 from ftsvec import Index as SearchIndex
 
 from siftd.paths import index_lock_path
+
+if TYPE_CHECKING:
+    from siftd.index.folds import FoldedSession
 
 INDEX_SCHEMA_VERSION = 4
 
@@ -290,14 +297,15 @@ CREATE TABLE IF NOT EXISTS event_content (
 
 -- What harnesslog could not take in of a log, by reason: records of a kind it does not know, and records it knows and
 -- found no place for. The rows of a log are of that log alone, each copy by itself, also when no conversation came of
--- it. A reason is a name and never what a record says (index/ledger.py).
+-- it. A reason is a name and never what a record says (index/ledger.py). An 'unread' log is left out altogether: it has
+-- this one row, of no records, and the reason says what became of the reading (index/reading.py).
 CREATE TABLE IF NOT EXISTS source_ledger (
     owner       TEXT,                             -- the account whose log it is, NULL without one
     device      TEXT NOT NULL,                    -- the log in the vault: cap:<device>/<source>@<generation>
     source      TEXT NOT NULL,
-    generation  INTEGER NOT NULL,
+    generation  INTEGER,                          -- NULL where its files do not even say that
     harness     TEXT NOT NULL,
-    disposition TEXT NOT NULL CHECK (disposition IN ('unknown', 'orphan')),
+    disposition TEXT NOT NULL CHECK (disposition IN ('unknown', 'orphan', 'unread')),
     reason      TEXT NOT NULL,
     records     INTEGER NOT NULL,
     first_at    TEXT,                             -- UTC Z, or NULL in a log that never says when
@@ -400,18 +408,14 @@ def open_index_rw(path: Path, *, ensure_schema: bool = True) -> sqlite3.Connecti
     return conn
 
 
-def open_staging_index(staged_path: Path) -> sqlite3.Connection:
-    """Open a fresh staging index for bulk rebuild (caller finalizes via ``finalize_and_swap_index``)."""
-    staged_path.parent.mkdir(parents=True, exist_ok=True)
-    for sidecar in (
-        staged_path,
-        Path(f"{staged_path}-wal"),
-        Path(f"{staged_path}-shm"),
-        Path(f"{staged_path}-journal"),
-    ):
-        with contextlib.suppress(FileNotFoundError):
-            sidecar.unlink()
-    conn = sqlite3.connect(str(staged_path), check_same_thread=False)
+def open_staging_index(staged_path: Path | None) -> sqlite3.Connection:
+    """Open a fresh staging index for bulk rebuild (caller finalizes via ``finalize_and_swap_index``). Without a path it
+    is in memory, to try on it whether the tables take a session's rows."""
+    if staged_path is not None:
+        staged_path.parent.mkdir(parents=True, exist_ok=True)
+        for ext in ("", "-wal", "-shm", "-journal"):
+            Path(f"{staged_path}{ext}").unlink(missing_ok=True)
+    conn = sqlite3.connect(str(staged_path or ":memory:"), check_same_thread=False)
     try:
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA journal_mode = WAL")
@@ -422,6 +426,49 @@ def open_staging_index(staged_path: Path) -> sqlite3.Connection:
         conn.close()
         raise
     return conn
+
+
+def insert_many(
+    conn: sqlite3.Connection, table: str, rows: Sequence[Mapping[str, Any]], *, or_replace: bool = False
+) -> None:
+    """Insert a non-empty sequence of uniform dict rows into ``table``."""
+    if rows:
+        cols = tuple(rows[0])
+        conn.executemany(
+            (
+                f"{'INSERT OR REPLACE' if or_replace else 'INSERT'} INTO {table} ({', '.join(cols)}) VALUES "
+                f"({', '.join(f':{c}' for c in cols)})"
+            ),
+            rows,
+        )
+
+
+def insert_folded_session(conn: sqlite3.Connection, folded: FoldedSession) -> None:
+    """Insert one folded session's catalog row and all child tables."""
+    for table, rows, rep in (
+        ("sessions", (folded.catalog,), False),
+        ("session_aliases", folded.aliases, False),
+        ("session_links", folded.links, False),
+        ("session_economy", (folded.economy,), False),
+        ("session_model_usage", folded.model_usage, False),
+        ("session_tools", folded.tools, False),
+        ("session_tool_tags", folded.tool_tags, False),
+        ("session_attributes", folded.attributes, True),
+        ("session_files", folded.files, False),
+        ("turn_metrics", folded.turn_metrics, False),
+        ("events", folded.events, False),
+        ("event_content", folded.event_content, False),
+    ):
+        insert_many(conn, table, rows, or_replace=rep)
+
+
+def insert_workspace(conn: sqlite3.Connection, workspace: Mapping[str, Any]) -> None:
+    """Insert a folded session's workspace unless it is there."""
+    conn.execute(
+        "INSERT OR IGNORE INTO workspaces (id, owner, path, name, git_remote, first_seen_at, last_seen_at) "
+        "VALUES (:id, :owner, :path, :name, :git_remote, :first_seen_at, :last_seen_at)",
+        workspace,
+    )
 
 
 def is_hot_journal_error(exc: BaseException, live_path: Path) -> bool:
@@ -476,6 +523,41 @@ def index_write_lock(live_path: Path) -> Iterator[None]:
     finally:
         fcntl.flock(fd, fcntl.LOCK_UN)
         os.close(fd)
+
+
+@contextlib.contextmanager
+def run_folder(live_path: Path) -> Iterator[Path]:
+    """A folder beside the index for what one run of an ingest makes and nobody needs after it: an index that is not
+    whole yet, the copy of a database it is reading. A run that is killed leaves its folder, and the next one clears it
+    away: whose run is alive holds a lock on it."""
+    live_path.parent.mkdir(parents=True, exist_ok=True)
+    for left in live_path.parent.glob(f".{glob.escape(live_path.name)}.*.run"):
+        if (lock := _lock_folder(left)) is not None:
+            shutil.rmtree(left, ignore_errors=True)
+            os.close(lock)
+    lock = None
+    while lock is None:  # Before it was locked, another run may have taken it for one that was left.
+        folder = Path(tempfile.mkdtemp(prefix=f".{live_path.name}.", suffix=".run", dir=live_path.parent))
+        lock = _lock_folder(folder)
+    try:
+        yield folder
+    finally:
+        shutil.rmtree(folder, ignore_errors=True)
+        os.close(lock)
+
+
+def _lock_folder(folder: Path) -> int | None:
+    """The only lock on ``folder``, None when somebody else has it, or took the folder away, or keeps it closed."""
+    try:
+        fd = os.open(folder, os.O_RDONLY)
+    except (FileNotFoundError, PermissionError):
+        return None
+    with contextlib.suppress(BlockingIOError):
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        if folder.is_dir():
+            return fd
+    os.close(fd)
+    return None
 
 
 def _fsync_path(path: Path) -> None:

@@ -18,7 +18,8 @@ from siftd.pricing import PriceEntry
 # 6: one survey in atlas_cache, everyone's.
 # 7: whose a conversation is is a column, and on a server with accounts a part of every id; a record an account.
 # 8: what harnesslog could not take in of each log, in source_ledger.
-FOLD_VERSION = 8
+# 9: and the logs that could not be read, which are left out.
+FOLD_VERSION = 9
 
 
 def canonical_json(obj: Any) -> str:

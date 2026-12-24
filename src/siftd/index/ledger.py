@@ -23,6 +23,9 @@ from siftd.index._rules import safe_utc_z
 
 #: Stands for every reason that is not formed as a name.
 UNNAMED = "(not shown: no name)"
+#: The disposition of a log that is left out whole, which is siftd's to say (:mod:`siftd.index.reading`): its reason is
+#: what became of the reading. It counts no records.
+UNREAD = "unread"
 
 # harnesslog's own reasons in words. Another in words, of a later release, is UNNAMED until it is added here.
 _IN_WORDS = frozenset(

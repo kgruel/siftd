@@ -22,7 +22,7 @@ from harnesslog.decoders import HARNESSES
 from rawcask import Vault
 
 from siftd.annotations import append_annotation
-from siftd.capture.vault import capture_all, capture_source, erase_source, list_primary_sources, reconstruct_bundle
+from siftd.capture.vault import capture_all, capture_source, erase_source, reconstruct_bundle, scan_vault_sources
 from siftd.index import query as idx_query
 from siftd.index.rebuild import rebuild_index
 from siftd.legacy.reader import read_legacy_db
@@ -103,7 +103,8 @@ def test_gate1a_fixture_headless_parity_and_colliding_journals(tmp_path: Path) -
     # Delete ALL origin files; headless reconstruction + rebuild_index must still match direct decode
     shutil.rmtree(root)
     decoded = [
-        assemble(reconstruct_bundle(vault, cc, addr, tail=False).bundle) for addr in list_primary_sources(vault, cc)
+        assemble(reconstruct_bundle(vault, cc, source.address, tail=False).bundle)
+        for source in scan_vault_sources(vault, harnesses=(cc,))
     ]
     vault_convs = [c for a in decoded for c in a.conversations]
     assert len(vault_convs) == len(direct.conversations) == 1

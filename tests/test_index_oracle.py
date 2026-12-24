@@ -36,17 +36,18 @@ from hypothesis import strategies as st
 from hypothesis.stateful import RuleBasedStateMachine, initialize, invariant, precondition, rule
 from rawcask import Address, Reader, Vault
 from rawcask.address import disk_name
-from verify.helpers import DAMAGES, damage_account
+from verify.helpers import LOG_DAMAGES, STORE_DAMAGES, damage_account, damage_store
 
 from siftd.annotations import append_annotation
 from siftd.capture import HostFacts, capture_source, erase_source
-from siftd.ids import OLD_ROWS, canonical_sid, imported_ref, session_id, session_ref
+from siftd.ids import OLD_ROWS, canonical_sid, imported_ref, imported_source, session_id, session_ref
 from siftd.index import StoresGoneError
 from siftd.index.ledger import UNNAMED
 from siftd.index.query import (
     get_atlas,
     get_conversation_detail,
     get_conversation_files,
+    get_index_state,
     get_related,
     get_stats,
     get_stats_economy,
@@ -101,6 +102,16 @@ OPENS = (
 )
 # Types no release of harnesslog knows. The last is not formed as a name is, and might be something somebody said.
 ODD = ("odd-state", "odd-turn", "an odd thing to say")
+# The ways a log is one that nobody can read which bring a log of their own, and what that is captured as.
+NEW_LOG_DAMAGES = {
+    "log": "claude_code/half",
+    "no time": "claude_code/timeless",
+    "chunk": "claude_code/chunk",
+    "altered chunk": "claude_code/chunk",
+    "wrong shape": "claude_code/blob",
+    "strange harness": "harness-of-tomorrow/log",
+    "old rows": imported_source("session:claude_code/half"),
+}
 LIST_VISIBLE = frozenset({"opening", "harness", "remote", "lineage", "timing", "economy"})
 
 _SIFTD_DATA_TABLES = (
@@ -327,6 +338,7 @@ def _claude_log_bytes(
     branch: str | None = None,
     opens: str | None = None,
     odd: tuple[str, ...] = (),
+    unreadable: bool = False,
 ) -> bytes:
     who: dict[str, str] = (
         {"sessionId": content_sid or parent_sid, "agentId": agent_id}
@@ -399,6 +411,9 @@ def _claude_log_bytes(
             }
         )
     records.extend({"type": kind, **who} for kind in odd)
+    if unreadable:  # Half of a surrogate pair is JSON, and nothing that a table can hold.
+        said = {"message": {"role": "user", "content": "half \ud800"}, "uuid": f"{sid}-half"}
+        records.append({"type": "user", **who, "cwd": workspace, "timestamp": "2026-04-30T00:00:00Z", **said})
     return _jsonl(records)
 
 
@@ -511,6 +526,7 @@ class _VaultSession:
     content_sid: str | None = None
     opens: str | None = None
     odd: tuple[str, ...] = ()  # the types of records at its end that harnesslog does not know
+    unreadable: bool = False  # whether its last record is one that nobody can read
     copies: dict[tuple[str, str], _VaultCopy] = field(default_factory=dict)
 
     @property
@@ -558,6 +574,9 @@ class _Store:
     aider_copies: list[_AiderCopy] = field(default_factory=list)
     shared_aider_by_dev: dict[str, _AiderCopy] = field(default_factory=dict)
     v_parent_added: bool = False
+    #: One more log each that nobody can read, by what ails it: the device that has it, and what takes it away.
+    damaged: dict[str, tuple[str, Callable[[], None]]] = field(default_factory=dict)
+    damaged_and_erased: set[str] = field(default_factory=set)
 
 
 def in_a_store(**strategies: Any) -> Callable[[Callable[..., None]], Any]:
@@ -772,6 +791,7 @@ class NukeIndexMachine(RuleBasedStateMachine):
                 branch=branch,
                 opens=sess.opens,
                 odd=sess.odd,
+                unreadable=sess.unreadable,
             )
             harness_obj = claude_code.HARNESS
         path.write_bytes(raw)
@@ -908,7 +928,7 @@ class NukeIndexMachine(RuleBasedStateMachine):
         self._finish_durable_change(sync_now)
 
     @precondition(lambda self: len(self.stores) > 1)
-    @rule(pick=st.integers(0, 30), how=st.sampled_from(DAMAGES), sync_now=st.sampled_from([True, True, False]))
+    @rule(pick=st.integers(0, 30), how=st.sampled_from(STORE_DAMAGES), sync_now=st.sampled_from([True, True, False]))
     def account_breaks(self, pick: int, how: str, sync_now: bool) -> None:
         """Its rows leave the index that stands, and nobody else's are read again."""
         name = [name for name in self.stores if name is not None][pick % (len(self.stores) - 1)]
@@ -1483,16 +1503,18 @@ class NukeIndexMachine(RuleBasedStateMachine):
     @in_a_store(
         pick=st.integers(0, 30),
         odd=st.lists(st.sampled_from(ODD), max_size=4),
+        unreadable=st.sampled_from([False, False, True]),
         sync_now=st.sampled_from([True, True, False]),
     )
-    def harness_changes_its_format(self, pick: int, odd: list[str], sync_now: bool) -> None:
-        """A copy is captured again with records of types nobody has heard of at its end, others than before or none."""
+    def harness_changes_its_format(self, pick: int, odd: list[str], unreadable: bool, sync_now: bool) -> None:
+        """A copy is captured again with records of types nobody has heard of at its end, others than before or none; or
+        with one that leaves nobody able to read the log, though the index has had it."""
         live = [(s, c) for s in self.here.vault_sessions.values() for c in s.copies.values() if not c.erased_whole]
         live = [(s, c) for s, c in live if s.harness == "claude_code" and not s.sid.startswith("v_quiet")]
         if not live:
             return
         sess, copy = live[pick % len(live)]
-        sess.odd = tuple(odd)
+        sess.odd, sess.unreadable = tuple(odd), unreadable
         self._write_and_capture_copy(
             sess,
             device=copy.device,
@@ -1503,6 +1525,34 @@ class NukeIndexMachine(RuleBasedStateMachine):
             extra_read_turn0=copy.extra_read_turn0,
             turn0_end_sec=copy.turn0_end_sec,
         )
+        self._finish_durable_change(sync_now)
+
+    @in_a_store(how=st.sampled_from([*NEW_LOG_DAMAGES]), sync_now=st.sampled_from([True, True, False]))
+    def log_that_nobody_can_read_comes_in(self, how: str, sync_now: bool) -> None:
+        """Nobody else's log is read again for it, and nothing is made anew."""
+        if NEW_LOG_DAMAGES[how] not in {
+            NEW_LOG_DAMAGES[had] for had in {*self.here.damaged, *self.here.damaged_and_erased}
+        }:
+            device = min(self.here.vault_dir.glob("devices/*")).name
+            self.here.damaged[how] = device, damage_store(self.here.vault_dir, self.here.ann_dir, how)
+            self._finish_durable_change(sync_now, only_new=True)
+
+    @in_a_store(
+        pick=st.integers(0, 30),
+        what=st.sampled_from(["goes", "is erased by its address"]),
+        sync_now=st.sampled_from([True, True, False]),
+    )
+    def log_that_nobody_can_read_is_done_with(self, pick: int, what: str, sync_now: bool) -> None:
+        if not self.here.damaged:
+            return
+        how = list(self.here.damaged)[pick % len(self.here.damaged)]
+        device, mend = self.here.damaged.pop(how)
+        if what == "goes":
+            mend()
+        else:
+            at = Address(device, NEW_LOG_DAMAGES[how])
+            erase_source(Vault(self.here.vault_dir, "homelab"), at, reason="oracle: nobody can read it", gc=True)
+            self.here.damaged_and_erased.add(how)
         self._finish_durable_change(sync_now)
 
     @in_a_store(
@@ -1970,8 +2020,8 @@ class NukeIndexMachine(RuleBasedStateMachine):
     def _imported(self) -> list[tuple[str, str]]:
         """The device and the source of all that was imported into the store at hand and is still there."""
         vault = Reader(self.here.vault_dir)
-        found = [at for at in vault.sources() if imported_ref(at.source) and not vault.generation(at).erased]
-        return [(at.device, at.source) for at in found]
+        found = [at for at in vault.sources() if imported_ref(at.source) and at.source not in NEW_LOG_DAMAGES.values()]
+        return [(at.device, at.source) for at in found if not vault.generation(at).erased]
 
     @in_a_store(pick=st.integers(0, 30), sync_now=st.sampled_from([True, True, False]))
     def erase_what_was_imported(self, pick: int, sync_now: bool) -> None:
@@ -2149,6 +2199,8 @@ class NukeIndexMachine(RuleBasedStateMachine):
             for at in vault.sources(prefix="claude_code/"):
                 if at.source.count("/") > 1 or vault.generation(at).shape != "lines":
                     continue
+                if at.source in NEW_LOG_DAMAGES.values() or self._cannot_be_read(vault, at):
+                    continue
                 lines = list(vault.lines(at))
                 kinds = {n: json.loads(line.data)["type"] for n, line in enumerate(lines, 1) if line.data is not None}
                 if len(kinds) < len(lines) and not {"user", "assistant"} & set(kinds.values()):
@@ -2158,6 +2210,34 @@ class NukeIndexMachine(RuleBasedStateMachine):
                     name = UNNAMED if " " in odd else f"type:{odd}"
                     there.add((store.name, at.device, at.source, name, len(here), here[0]))
         return there
+
+    def _cannot_be_read(self, vault: Reader, at: Address) -> bool:
+        return any(b"half \\ud800" in line.data for line in vault.lines(at) if line.data is not None)
+
+    def _unread_in_the_vaults(self) -> set[tuple[str | None, str, str, str]]:
+        """Which logs nobody can read, as they stand, and what is to be called of it."""
+        there = set()
+        for store in self.stores.values():
+            vault = Reader(store.vault_dir)
+            there |= {
+                (store.name, device, NEW_LOG_DAMAGES[how], LOG_DAMAGES[how])
+                for how, (device, _mend) in store.damaged.items()
+            }
+            for at in vault.sources(prefix="claude_code/"):
+                if at.source.count("/") > 1 or at.source in NEW_LOG_DAMAGES.values():
+                    continue
+                if self._cannot_be_read(vault, at):
+                    there.add((store.name, at.device, at.source, "UnicodeEncodeError"))
+        return there
+
+    def _unread_in_the_index(self) -> set[tuple[Any, ...]]:
+        unread = get_index_state(self.index_path).unread
+        told = [(log.owner, log.at.device, log.at.source, log.kind) for log in unread]
+        with contextlib.closing(open_index_ro(self.index_path)) as conn:
+            given = conn.execute("SELECT owner, source_device, source_ref FROM sessions").fetchall()
+            assert not {(owner, device, source) for owner, device, source, _ in told} & {tuple(row) for row in given}
+        assert len(told) == len(set(told))
+        return set(told)
 
     def _odd_in_the_index(self) -> set[tuple[Any, ...]]:
         conn = open_index_ro(self.index_path)
@@ -2196,6 +2276,7 @@ class NukeIndexMachine(RuleBasedStateMachine):
             self._rebuild_into(self.oracle_path)
             assert_indexes_equal(self.index_path, self.oracle_path, ignore_inc_state=self._inc_state_dropped)
             assert self._odd_in_the_index() == self._odd_in_the_vaults()
+            assert self._unread_in_the_index() == self._unread_in_the_vaults()
             self._oracle_checked = True
 
 

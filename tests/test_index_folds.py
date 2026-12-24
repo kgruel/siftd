@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ast
 import hashlib
+import itertools
 import json
 import math
 import re
@@ -101,6 +102,7 @@ from siftd.index.changes import (
     diff_source_fingerprints,
     encode_inc_state,
     encode_source_entry,
+    encode_unread_entry,
     erased_ref_from_source,
     erased_refs_for,
     expand_erasures,
@@ -121,6 +123,7 @@ from siftd.index.changes import (
     source_fingerprints_from_state,
     source_key,
     split_source_key,
+    with_retries_due,
 )
 from siftd.index.columns import encode_columns
 from siftd.index.folds import FoldedSession, fold_conversation
@@ -2667,7 +2670,7 @@ def test_source_fingerprint_is_order_independent_and_sensitive(
 
 def test_stamp_wire_examples() -> None:
     """Pin stamp wire constants, canonical separators, pricing None-vs-tuple order, and watermark span sort."""
-    assert FOLD_VERSION == 8
+    assert FOLD_VERSION == 9
     assert canonical_json({"b": 1, "a": 2}) == '{"a":2,"b":1}'
 
     pe_none = PriceEntry("m", "p", 1.0, None, None, None, "test", "2026-01-01")
@@ -2791,6 +2794,15 @@ def test_source_key_and_entry_codecs_round_trip(
         assert isinstance(enc, list) and len(enc) == 2
     assert decode_source_entry(src, enc) == SourceEntry(fp, tuple(sorted(set(refs))), erased_flag)
     assert source_fingerprints_from_state({skey: enc}) == {skey: fp}
+
+    # One that could not be read says nothing of any conversation, and is as it was noted until it is due again.
+    noted_on, later = "2026-12-23", "2026-12-24"
+    for again, day in itertools.product(("changed", "daily", "always"), (noted_on, later)):
+        noted = json.loads(json.dumps({skey: encode_unread_entry(fp, again, noted_on), "other": enc}))
+        kept = with_retries_due(noted, day)
+        stands = again == "changed" or (again == "daily" and day == noted_on)
+        assert decode_source_entry(src, kept[skey]) == SourceEntry(fp if stands else "", (), False)
+        assert kept["other"] == enc
 
     leg_tags = [
         [f"session:{src}", "t2", "2026-01-01T00:00:00Z", "leg"],

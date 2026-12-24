@@ -81,7 +81,8 @@ def health_route(
     index_path: Path, auth_config: dict[str, Any] | None, update_failed: Callable[[], bool]
 ) -> dict[str, Any]:
     """Health probe (no auth; omits archive counts when auth is enabled). ``update_failed`` is there, and true, while
-    the index could not be brought up to date: it still answers, from what it had. Why is in the server's own log."""
+    the index could not be brought up to date: it still answers, from what it had. Why is in the server's own log.
+    ``logs_left_out`` is there while it lacks logs that could not be read: `siftd doctor` on the server names them."""
     include_counts = not bool(auth_config)
     body = dict(idx_query.get_health(index_path, include_counts=include_counts))
     if update_failed():

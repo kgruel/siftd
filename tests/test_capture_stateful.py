@@ -34,8 +34,8 @@ from siftd.capture import (
     encode_segment,
     erase_source,
     erase_sources,
-    list_primary_sources,
     reconstruct_bundle,
+    scan_vault_sources,
     spread_erasures,
     sync_lock,
 )
@@ -931,11 +931,11 @@ class CaptureEraseHeadlessMachine(RuleBasedStateMachine):
 
     @invariant()
     def primary_listing_excludes_envelope_children(self) -> None:
-        cc_primaries = list_primary_sources(self.analyzer, claude_code.HARNESS)
+        cc_primaries = [s.address for s in scan_vault_sources(self.analyzer, harnesses=(claude_code.HARNESS,))]
         expected_cc = [Address("laptop", self.cc_source)] if self.cc_source is not None else []
         assert cc_primaries == expected_cc
 
-        vs_primaries = list_primary_sources(self.analyzer, vscode.HARNESS)
+        vs_primaries = [s.address for s in scan_vault_sources(self.analyzer, harnesses=(vscode.HARNESS,))]
         expected_vs = [Address("laptop", self.vs_source)] if self.vs_source is not None else []
         assert vs_primaries == expected_vs
 

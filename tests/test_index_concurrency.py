@@ -4,15 +4,19 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import select
+import shutil
 import signal
 import sqlite3
 import subprocess
 import sys
 import textwrap
 import threading
+import time
 from collections.abc import Callable
 from dataclasses import replace
+from datetime import datetime, timedelta, tzinfo
 from pathlib import Path
 from typing import Any
 from unittest.mock import patch
@@ -22,13 +26,14 @@ import pytest
 from faceplate import Unavailable
 from harnesslog.decoders import claude_code
 from harnesslog.tree import ContentBlock, Conversation, Prompt, Response, Usage
-from rawcask import Address, Vault
+from rawcask import Address, Vault, VaultError
 from test_index_oracle import assert_indexes_equal
 from verify.helpers import DeterministicHashEmbedder, damage_account
 
 from siftd.annotations import append_annotation, read_annotations
 from siftd.capture import HostFacts, capture_source, erase_source
 from siftd.ids import canonical_sid, session_id, session_ref
+from siftd.index import reading
 from siftd.index import schema as idx_schema
 from siftd.index.query import (
     IndexBusyError,
@@ -315,6 +320,153 @@ def test_an_account_that_breaks_once_it_was_read_is_left_out_whole(
     for index, again in ((idx, update_index), (oracle, rebuild_index)):
         again(index_path=index, accounts_dir=accounts, build_atlas=False)
     assert_indexes_equal(idx, oracle)
+
+
+def _stuck(vault: Vault, source: str) -> Path:
+    """Make a captured log one whose reader never comes back: a pipe nobody writes to stands where its text was, which
+    is put aside."""
+    (chunk,) = vault.generation(Address(vault.device, source)).chunks
+    packed = vault.root / "chunks" / chunk.sha256[:2] / f"{chunk.sha256}.zst"
+    packed.rename(packed.with_suffix(".aside"))
+    os.mkfifo(packed)
+    return packed
+
+
+def _kill_reader_at(pipe: Path) -> None:
+    """Kill the process that reads logs for this one once it is at ``pipe``, as a machine short of memory does."""
+    with pipe.open("wb"):
+        listed = subprocess.run(["ps", "-axo", "pid=,ppid=,args="], capture_output=True, text=True, check=True).stdout
+        (reader,) = re.findall(rf"^ *(\d+) +{os.getpid()} .*siftd\.index\.reading", listed, re.MULTILINE)
+        os.kill(int(reader), signal.SIGKILL)
+
+
+@pytest.mark.parametrize("make", [rebuild_index, update_index])
+@pytest.mark.parametrize("fate", ["out-of-time", "died", *(["MemoryError"] if sys.platform == "linux" else [])])
+def test_a_log_whose_reader_does_not_come_back_costs_only_itself(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, make: Callable[..., Any], fate: str
+) -> None:
+    """The run goes on with the logs after it, and with everybody else's. What only took too long may do better on
+    another day, and is tried then; the same day nobody waits for it again but whoever asks for a rebuild."""
+    accounts, idx = tmp_path / "accounts", tmp_path / "index.db"
+    vaults = {name: Vault(account_dirs(accounts, name)[0], "laptop") for name in ("ada", "bob")}
+    where: dict[str, Any] = {"index_path": idx, "accounts_dir": accounts, "build_atlas": False}
+    more = {"ada": ("a", "z"), "bob": ("a", "k", "z")}
+
+    def capture(name: str, sid: str, text: str = "Hold the lease") -> str:
+        log = _write_cc_session(tmp_path / name / f"{sid}.jsonl", sid, text, "2026-04-02T10:00:00Z")
+        return capture_source(vaults[name], claude_code.HARNESS, log, force=True).source
+
+    capture("ada", "first")
+    rebuild_index(**where)
+    captured = {(name, sid): capture(name, sid) for name, sids in more.items() for sid in sids}
+    source, pipe = captured["bob", "k"], None
+    if fate == "MemoryError":
+        source = capture("bob", "k", "word " * 1_000_000)
+        monkeypatch.setattr("siftd.index.reading.MEMORY_SHARE", (130 << 20) / reading.machine_memory())
+    else:
+        pipe = _stuck(vaults["bob"], source)
+        monkeypatch.setattr("siftd.index.reading.PATIENCE", 3.0 if fate == "out-of-time" else 600.0)
+    if fate == "died":
+        threading.Thread(target=_kill_reader_at, args=(pipe,), daemon=True).start()
+    made = make(**where)
+
+    def listed() -> set[tuple[str, str]]:
+        return {(row["owner"], row["id"]) for row in list_conversations(idx)["conversations"]}
+
+    held = {(name, sid) for name, sid in captured if (name, sid) != ("bob", "k")} | {("ada", "first")}
+    expected = {(name, session_id(session_ref("claude_code", sid), account=name)) for name, sid in held}
+    assert listed() == expected
+    assert [(log.owner, log.at.source, log.kind) for log in made.unread] == [("bob", source, fate)]
+    assert not list(tmp_path.glob(".index.db.*"))
+
+    if pipe is not None:
+        pipe.with_suffix(".aside").replace(pipe)
+    with monkeypatch.context() as only:
+        only.setattr("siftd.index.reading.LogReader.read", lambda *_, **__: pytest.fail("it was read again"))
+        assert update_index(**where).unread == made.unread
+    if fate != "MemoryError":
+        with monkeypatch.context() as tomorrow:
+            tomorrow.setattr("siftd.index.update.datetime", _Tomorrow)
+            assert not update_index(**where).unread
+        assert len(listed()) == len(expected) + 1
+    monkeypatch.undo()
+    assert not rebuild_index(**where).unread
+    assert len(listed()) == len(expected) + 1
+
+
+class _Tomorrow(datetime):
+    @classmethod
+    def now(cls, tz: tzinfo | None = None) -> datetime:
+        return datetime.now(tz) + timedelta(days=1)
+
+
+@pytest.mark.parametrize("how", ["never end", "end just in time"])
+def test_no_number_of_logs_keeps_everybody_waiting(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, how: str) -> None:
+    """Whoever does not come back from one goes for half as long to the next, and an account has so many seconds in a
+    run: the rest of its logs wait for another day. What stands in the way of one's own logs is one's own affair."""
+    accounts, idx, own = tmp_path / "accounts", tmp_path / "index.db", tmp_path / "vault"
+    ends = how != "never end"
+    monkeypatch.setattr("siftd.index.reading.PATIENCE", 60.0 if ends else 2.0)
+    monkeypatch.setattr("siftd.index.reading.ACCOUNT_SECONDS", 1.0 if ends else 4.5)
+    vaults = {name: Vault(account_dirs(accounts, name)[0], "laptop") for name in ("bob", "cid")}
+    for name, vault, sids in (
+        *(("bob", at, "abcdefgh") for at in (vaults["bob"], Vault(own, "laptop"))),
+        ("cid", vaults["cid"], "xyz"),
+    ):
+        for sid in sids if vault.root != own else sids[:2]:
+            log = _write_cc_session(tmp_path / name / f"{sid}.jsonl", sid, f"{name} {sid}", "2026-04-02T10:00:00Z")
+            if name == "bob" and ends:
+                log.write_bytes(log.read_bytes() * 200)
+            source = capture_source(vault, claude_code.HARNESS, log, force=True).source
+            if name == "bob" and not ends:
+                _stuck(vault, source)
+    began = time.monotonic()
+    made = rebuild_index(index_path=idx, vault_dir=own, accounts_dir=accounts, build_atlas=False)
+    if not ends:
+        assert time.monotonic() - began < 10 * 2.0
+    lost = [] if ends else ["out-of-time"]
+    assert [log.kind for log in made.unread if log.owner is None] == lost * 2
+    assert [log.kind for log in made.unread if log.owner] == lost * 3 + ["not-tried"] * (7 if ends else 5)
+    assert made.sessions_indexed == 3 + (3 if ends else 0)
+
+
+def test_what_is_of_the_machine_is_no_logs_fault(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A vault that goes while it is read, and a reader that does not start, stop a run that leaves the index as it
+    was. Neither says of any log that it cannot be read."""
+    vault_dir, _ann, logs_dir, idx, seeded = _seed_kill_corpus(tmp_path, count=3)
+    _mutate_kill_vault(vault_dir, logs_dir, seeded)
+    stood = idx.read_bytes()
+    began = reading.LogReader.read
+
+    def unmounted(*args: Any, **kwargs: Any) -> Any:
+        (vault_dir / "chunks").rename(tmp_path / "aside")
+        return began(*args, **kwargs)
+
+    for make in (rebuild_index, update_index):
+        with monkeypatch.context() as gone:
+            gone.setattr(reading.LogReader, "read", unmounted)
+            with pytest.raises(VaultError, match="chunk-missing"):
+                make(index_path=idx, vault_dir=vault_dir, build_atlas=False)
+        (tmp_path / "aside").rename(vault_dir / "chunks")
+        with monkeypatch.context() as broken:
+            broken.setattr(reading, "MEMORY_SHARE", 0.25)  # so that none is at hand
+            broken.setattr(sys, "executable", "/bin/false")
+            with pytest.raises(RuntimeError, match="did not start"):
+                make(index_path=idx, vault_dir=vault_dir, build_atlas=False)
+        assert idx.read_bytes() == stood
+    assert not list(tmp_path.glob(".index.db.*"))
+
+
+def test_what_a_killed_run_leaves_is_cleared_away_and_what_a_live_one_has_is_not(tmp_path: Path) -> None:
+    idx = tmp_path / "index.db"
+    with idx_schema.run_folder(idx) as alive:
+        (alive / "index.db").write_bytes(b"half of it")
+        left = alive.with_name(".index.db.left.run")
+        shutil.copytree(alive, left)
+        with idx_schema.run_folder(idx) as other:
+            assert (left.exists(), alive.exists(), other.exists()) == (False, True, True)
+        assert (alive / "index.db").read_bytes() == b"half of it"
+    assert not list(tmp_path.iterdir())
 
 
 @pytest.mark.parametrize("remake", [update_index, rebuild_index])

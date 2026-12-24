@@ -6,10 +6,12 @@ copies of a session wins, what an erasure reaches, which tag event is last, what
 a session's parent is are asked among that account's files and rows alone. Two accounts meet in the search tables, the
 vectors and the atlas, and nowhere else.
 
-An account that cannot be read whole is left out whole, also what ``siftd.db`` holds of it: half of one would look like
-all there is. Everybody else's rows are as if its folder were not there, and :class:`RebuildResult` says which were left
-out and why. The files alone decide it, so the index stays a function of them, and the account is back at the first
-ingest after its folder is mended. This machine's own store has nobody beside it to spare, and raises.
+A log that cannot be read is left out by itself (:mod:`siftd.index.reading`), and a row of ``source_ledger`` says so.
+What an account says of all its logs is another matter: its tags, what it erased, which logs there are. If that cannot
+be read, the account is left out whole, also what ``siftd.db`` holds of it: what it erased could come back, and half of
+it would look like all there is. Everybody else's rows are as if its folder were not there, and :class:`RebuildResult`
+says which were left out and why. It is back at the first ingest after its folder is mended. This machine's own store
+has nobody beside it to spare, and raises.
 """
 
 from __future__ import annotations
@@ -19,11 +21,10 @@ import functools
 import hashlib
 import itertools
 import json
-import os
 import sqlite3
-import threading
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, NamedTuple, cast
 
@@ -31,16 +32,14 @@ import numpy as np
 from ftsvec import Chunk, Embedder, Unit, VectorStore
 from ftsvec import Index as SearchIndex
 from ftsvec.keys import chunk_key
-from rawcask import Address, Generation, Vault, VaultError
 
 from siftd.annotations import AnnotationEvent, read_annotations
-from siftd.capture import vault as cap_vault
-from siftd.capture.vault import Format
 from siftd.config import device_name
 from siftd.ids import canonical_sid, session_id, session_ref
 from siftd.index import schema as idx_schema
 from siftd.index._atlas import PriorAtlas, build_atlas_cache, load_prior_atlas
 from siftd.index._db import IndexBusyError, is_sqlite_busy
+from siftd.index._query_stats import UnreadLog, unread_logs
 from siftd.index._rules import safe_utc_z
 from siftd.index.changes import (
     OldNames,
@@ -48,30 +47,27 @@ from siftd.index.changes import (
     Unsaid,
     count_unsaid,
     encode_inc_state,
-    encode_source_entry,
     expand_erasures,
     filter_aliases,
     inc_state_key,
     join_old_names,
     rank_for_folded,
     should_replace_existing,
-    source_key,
 )
 from siftd.index.fingerprints import (
-    FORMATS,
     UnreadableAccount,
-    collect_side_sources,
+    VaultScan,
     compute_build_stamp,
-    compute_source_fingerprint,
-    decode_vault_source,
     fold_old_conversation,
     reading,
     scan_account,
-    vault_device_name,
+    scan_vault_fingerprints,
 )
 from siftd.index.folds import FoldedSession
 from siftd.index.ledger import is_news
 from siftd.index.lineage import LinkRow, SessionIdentity, build_identity_lookup, resolve_session_links
+from siftd.index.reading import LogReader
+from siftd.index.schema import insert_folded_session, insert_many, insert_workspace
 from siftd.index.stamp import FOLD_VERSION
 from siftd.index.tags import (
     SessionTagTarget,
@@ -145,13 +141,15 @@ class RebuildResult:
     accounts_left_out: Mapping[str, str] = field(default_factory=dict)
     #: Records in the index's logs that are of a kind harnesslog does not know (:func:`siftd.index.ledger.is_news`).
     not_recognized: int = 0
+    #: The logs that could not be read. Nothing of theirs is in the index.
+    unread: tuple[UnreadLog, ...] = ()
 
 
 def without_unreadable_accounts[Make: Callable[..., RebuildResult]](make: Make) -> Make:
     """Have ``make``, which takes a ``leave_out``, begin again without an account that turns out unreadable on the way.
 
-    Most damage shows when the accounts are looked over, before anything is made. The rest, in what a log says or in a
-    file that changed meanwhile, is rare, and beginning again leaves nothing behind of what was read of the account.
+    Nearly all damage shows when an account is looked over, before anything of it is read. The rest, in a file that
+    changed meanwhile, is rare, and beginning again leaves nothing behind of what was read of the account.
     """
 
     @functools.wraps(make)
@@ -166,49 +164,6 @@ def without_unreadable_accounts[Make: Callable[..., RebuildResult]](make: Make) 
                 left_out[exc.account] = exc.why
 
     return cast("Make", whole)
-
-
-def insert_many(
-    conn: sqlite3.Connection, table: str, rows: Sequence[Mapping[str, Any]], *, or_replace: bool = False
-) -> None:
-    """Insert a non-empty sequence of uniform dict rows into ``table``."""
-    if rows:
-        cols = tuple(rows[0])
-        conn.executemany(
-            (
-                f"{'INSERT OR REPLACE' if or_replace else 'INSERT'} INTO {table} ({', '.join(cols)}) VALUES "
-                f"({', '.join(f':{c}' for c in cols)})"
-            ),
-            rows,
-        )
-
-
-def insert_folded_session(conn: sqlite3.Connection, folded: FoldedSession) -> None:
-    """Insert one folded session's catalog row and all child tables."""
-    for table, rows, rep in (
-        ("sessions", (folded.catalog,), False),
-        ("session_aliases", folded.aliases, False),
-        ("session_links", folded.links, False),
-        ("session_economy", (folded.economy,), False),
-        ("session_model_usage", folded.model_usage, False),
-        ("session_tools", folded.tools, False),
-        ("session_tool_tags", folded.tool_tags, False),
-        ("session_attributes", folded.attributes, True),
-        ("session_files", folded.files, False),
-        ("turn_metrics", folded.turn_metrics, False),
-        ("events", folded.events, False),
-        ("event_content", folded.event_content, False),
-    ):
-        insert_many(conn, table, rows, or_replace=rep)
-
-
-def insert_workspace(conn: sqlite3.Connection, workspace: Mapping[str, Any]) -> None:
-    """Insert a folded session's workspace unless it is there."""
-    conn.execute(
-        "INSERT OR IGNORE INTO workspaces (id, owner, path, name, git_remote, first_seen_at, last_seen_at) "
-        "VALUES (:id, :owner, :path, :name, :git_remote, :first_seen_at, :last_seen_at)",
-        workspace,
-    )
 
 
 def count_not_recognized(conn: sqlite3.Connection) -> int:
@@ -263,10 +218,11 @@ def tag_events(
         return [*legacy_tags, *read_annotations(annotations_dir, account=account, server=server)]
 
 
-def look_over(account: str, dirs: StoreDirs, *, server: str) -> None:
-    """Read all that ``account`` keeps but what its logs say; UnreadableAccount when some of it is damaged."""
+def look_over(account: str | None, dirs: StoreDirs, *, server: str) -> VaultScan:
+    """Read all that ``account`` keeps but what its logs say; UnreadableAccount when that cannot be read whole. A
+    damaged log is among what is found, and says so."""
     tag_events(account, dirs.annotations, (), server=server)
-    scan_account(account, dirs.vault, dirs.annotations)
+    return scan_vault_fingerprints(dirs.vault) if account is None else scan_account(account, *dirs)
 
 
 def load_session_tag_targets(
@@ -351,7 +307,6 @@ class _StagingIndex:
         self.scratch_path = scratch_path
         self._pending_writes = 0
         self._scratch_attached = False
-        unlink_sqlite_files(scratch_path)
         self.conn.commit()
         self.conn.execute("ATTACH DATABASE ? AS stage_scratch", (str(scratch_path),))
         self._scratch_attached = True
@@ -425,66 +380,28 @@ class _StagingIndex:
         unlink_sqlite_files(self.scratch_path)
 
 
-def _read_vault(stage: _StagingIndex, account: AccountBuild, pricing: PricingTable) -> bool:
-    """Stream an account's captured sessions into staging; whether each of its sources could be noted for an update."""
-    vault_dir = account.dirs.vault
-    if vault_dir is None or not (vault_dir / "vault.json").is_file():
-        return True
-    vault = Vault(vault_dir, vault_device_name())
-    side_by_parent = collect_side_sources(vault)
-    all_noted = True
-
-    def _record_erased_source(addr: Address, erefs: Sequence[str], gen: Generation | None) -> None:
-        nonlocal all_noted
-        side_addrs = side_by_parent.get((addr.device, addr.source), ())
-        fp: str | None = None
-        if gen is None:
-            try:
-                gen = vault.generation(addr)
-            except VaultError:
-                all_noted = False
-        if gen is not None:
-            fp = compute_source_fingerprint(vault, addr, gen, side_addrs)
-            if fp is None:
-                all_noted = False
-        account.sources[source_key(addr.device, addr.source)] = encode_source_entry(
-            addr.source, fp or "", erefs, erased=True
-        )
-
-    def _ingest_source(harness: Format, addr: Address) -> None:
-        nonlocal all_noted
-        dec = decode_vault_source(vault, harness, addr, pricing, account=account.name)
-        if dec.status == "skip":
-            return
-        if dec.status == "erased":
-            _record_erased_source(addr, dec.erased_refs, dec.generation)
-            return
-        assert dec.generation is not None
-        fp = compute_source_fingerprint(vault, addr, dec.generation, side_by_parent.get((addr.device, addr.source), ()))
-        if fp is None:
-            all_noted = False
-        conv_refs = [said.ref for said in dec.old_names]
-        account.old_names += dec.old_names
-        for folded in dec.sessions:
-            conv_refs.append(folded.canonical_ref)
+def _read_vault(
+    stage: _StagingIndex,
+    account: AccountBuild,
+    scan: VaultScan,
+    reader: LogReader,
+    pricing: PricingTable,
+    *,
+    today: str,
+) -> None:
+    """Stream an account's captured sessions into staging, all but those of logs that cannot be read."""
+    reads = reader.read(scan.logs.values(), pricing, account=account.name)
+    for (key, log), read in zip(scan.logs.items(), reads, strict=True):
+        refs = [said.ref for said in read.old_names]
+        account.old_names += read.old_names
+        for folded in read.sessions:
+            refs.append(folded.canonical_ref)
             stage.upsert(account, folded)
-            # Free before folding the next conversation to halve per-session peak memory.
+            # Free before the next conversation comes in to halve per-session peak memory.
             del folded
-        account.sources[source_key(addr.device, addr.source)] = encode_source_entry(
-            addr.source, fp or "", conv_refs, erased=False
-        )
-        insert_many(stage.conn, "source_ledger", dec.ledger)
-
-    for harness in FORMATS:
-        addrs = sorted(
-            cap_vault.list_primary_sources(vault, harness),
-            key=lambda a: (a.device, a.source, a.generation or 0),
-        )
-        for addr in addrs:
-            with reading(account.name, addr):
-                _ingest_source(harness, addr)
-            stage.maybe_commit()
-        del addrs
+        account.sources[key] = read.entry(log.address.source, scan.fingerprints[key], refs, today=today)
+        insert_many(stage.conn, "source_ledger", read.ledger)
+        stage.maybe_commit()
 
     expansion = expand_erasures(account.sources)
     if expansion.erased_refs or expansion.erased_sources:
@@ -497,7 +414,6 @@ def _read_vault(stage: _StagingIndex, account: AccountBuild, pricing: PricingTab
             stage.drop(account, cref)
     stage.commit()
     account.erased_refs.update(expansion.erased_refs)
-    return all_noted
 
 
 def _read_legacy_session(
@@ -872,7 +788,8 @@ def rebuild_index(
     leave_out: Mapping[str, str] | None = None,
     build_atlas: bool = True,
 ) -> RebuildResult:
-    """Rebuild the disposable SQLite index from durable inputs and swap it atomically.
+    """Rebuild the disposable SQLite index from durable inputs and swap it atomically. Every log is read anew, also one
+    that could not be before.
 
     ``legacy_vectors`` is the old release's ``embeddings.db``: what it holds for this index is taken over, not
     embedded again (:func:`take_over_vectors`).
@@ -899,40 +816,38 @@ def rebuild_index(
     )
     del pricing_entries
     db_id = hashlib.sha256(str(index_path.resolve()).encode("utf-8")).hexdigest()
+    today = datetime.now(UTC).date().isoformat()
     prior_atlas = _load_prior_atlas_if_needed(
         index_path, build_atlas=build_atlas, vectors_dir=vectors_dir, embedder=embedder
     )
 
-    tag = f".{index_path.name}.{os.getpid()}.{threading.get_ident()}"
-    staged_path, scratch_path = index_path.with_name(f"{tag}.staging"), index_path.with_name(f"{tag}.scratch")
-    staged_conn = idx_schema.open_staging_index(staged_path)
-    annotations_applied = 0
+    left_out = dict(leave_out or {})
     own = StoreDirs(vault_dir, annotations_dir)
     accounts: dict[str | None, AccountBuild] = {}
+    annotations_applied = 0
 
     def account_of(name: str | None) -> AccountBuild:
         if name not in accounts:
             accounts[name] = AccountBuild(name, store_dirs(name, own=own, accounts_dir=accounts_dir))
         return accounts[name]
 
-    left_out = dict(leave_out or {})
-    named = list_accounts(accounts_dir)[0] if accounts_dir is not None else []
-    for name in named:
-        if name not in left_out:
-            try:
-                look_over(name, store_dirs(name, own=own, accounts_dir=accounts_dir), server=server)
-            except UnreadableAccount as exc:
-                left_out[name] = exc.why
-
-    try:
-        stage = _StagingIndex(staged_conn, scratch_path)
+    with (
+        idx_schema.run_folder(index_path) as folder,
+        contextlib.closing(idx_schema.open_staging_index(staged_path := folder / "index.db")) as staged_conn,
+    ):
+        stage = _StagingIndex(staged_conn, folder / "scratch.db")
 
         # Phase 1: stream every vault, then the legacy sessions, into staging.
+        folders = list_accounts(accounts_dir)[0] if accounts_dir is not None else []
+        with LogReader(folder) as reader:
+            for name in (None, *(name for name in folders if name not in left_out)):
+                try:
+                    scan = look_over(name, store_dirs(name, own=own, accounts_dir=accounts_dir), server=server)
+                except UnreadableAccount as exc:
+                    left_out[exc.account] = exc.why
+                else:
+                    _read_vault(stage, account_of(name), scan, reader, pricing, today=today)
         inc_state_valid = True
-        for name in (None, *(name for name in named if name not in left_out)):
-            store = account_of(name)
-            with reading(name, store.dirs.vault):
-                inc_state_valid &= _read_vault(stage, store, pricing)
         if legacy_db is not None:
             for ls in legacy_reader.read_legacy_db(legacy_db):
                 # Whose a conversation is matters only to a server with accounts; one of nobody's is the server's own.
@@ -980,7 +895,7 @@ def rebuild_index(
                 prior_atlas=prior_atlas,
             )
         )
-        not_recognized = count_not_recognized(staged_conn)
+        not_recognized, unread = count_not_recognized(staged_conn), unread_logs(staged_conn)
         for account in accounts.values():
             if inc_state_valid:
                 _write_inc_state(staged_conn, account)
@@ -998,13 +913,6 @@ def rebuild_index(
             if is_sqlite_busy(exc):
                 raise IndexBusyError("index database is busy") from exc
             raise
-    except BaseException:
-        with contextlib.suppress(Exception):
-            staged_conn.close()
-        unlink_sqlite_files(staged_path)
-        raise
-    finally:
-        unlink_sqlite_files(scratch_path)
     return RebuildResult(
         index_path,
         sessions_indexed,
@@ -1019,4 +927,5 @@ def rebuild_index(
         old_vectors_note=old_vectors_note,
         accounts_left_out=left_out,
         not_recognized=not_recognized,
+        unread=unread,
     )

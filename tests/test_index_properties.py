@@ -38,14 +38,16 @@ from harnesslog.decoders import claude_code, codex_cli
 from hypothesis import event, given, settings
 from hypothesis import strategies as st
 from rawcask import Address, Vault
-from verify.helpers import DAMAGES, SAID, DeterministicHashEmbedder, damage_account, damage_store
+from rawcask.address import disk_name
+from verify.helpers import DAMAGES, LOG_DAMAGES, SAID, DeterministicHashEmbedder, damage_account, damage_store
 
 from siftd.annotations import append_annotation
-from siftd.capture import HostFacts, capture_source, erase_source, list_primary_sources, spread_erasures
+from siftd.capture import HostFacts, capture_source, erase_source, scan_vault_sources, spread_erasures
 from siftd.ids import account_folder, session_id, session_ref, workspace_id
 from siftd.index import RebuildResult, rebuild_index, resolve_session_id
 from siftd.index.query import (
     AmbiguousPrefixError,
+    UnreadLog,
     get_conversation_detail,
     get_conversation_files,
     get_event_detail,
@@ -101,11 +103,10 @@ OLD_TAGS = (*USER_TAGS, "siftd:derivative")  # the last one 0.17 put on by itsel
 ANNOTATED_TAGS = (*USER_TAGS, "siftd:derivative", "shell:test")
 FILTER_TAGS = (*ANNOTATED_TAGS, "shell:vcs", "shell:")  # "shell:" is a prefix: every shell tag
 V16_SCHEMA = Path(__file__).parent / "fixtures" / "schemas" / "v16.sql"
-ONLY_DECODERS_NOTICE = (
-    "facts",
-    "log",
-    "old rows",
-)  # of the ways to damage a store: what a log says, not how it is kept
+# Of the ways to damage a store: what a backup takes in as it is, for it does not read what a log says, and takes a
+# chunk that is not there for an erased one.
+TAKEN_AS_IT_IS = ("facts", "log", "no time", "old rows", "wrong shape", "strange harness", "chunk")
+REFUSED_BY_A_BACKUP = tuple(how for how in DAMAGES if how not in (*TAKEN_AS_IT_IS, "chunks"))  # It has those by now.
 EXHAUSTIVE = 1000  # a search n no corpus here can fill
 
 LIST_VISIBLE = frozenset({"opening", "harness", "remote", "lineage", "timing", "economy"})
@@ -1126,6 +1127,29 @@ def rows_of(index: Path, account: str | None) -> dict[str, list[tuple[Any, ...]]
         return {**found, "inc_state": conn.execute("SELECT value FROM index_meta WHERE key = ?", (key,)).fetchall()}
 
 
+def rows_without(root: Path, pool: Pool, log: UnreadLog) -> dict[str, list[tuple[Any, ...]]]:
+    """The rows of whoever's ``log`` is, over a store that never had it."""
+    owner = log.owner or ""
+    vault = account_dirs(root / "accounts", owner)[0]
+    manifest = vault / "devices" / log.at.device / "sources" / f"{disk_name(log.at.source)}.jsonl"
+    aside = root / "aside"
+    aside.mkdir(exist_ok=True)
+    put_back = [
+        (here.rename(aside / here.name), here) for here in (manifest, manifest.with_suffix("")) if here.exists()
+    ]
+    shutil.rmtree(root / f"alone-{account_folder(owner)}")
+    found = rows_of(index_alone(root, pool, owner), owner)
+    for there, here in put_back:
+        there.rename(here)
+    return found
+
+
+def without_unread(rows: dict[str, list[tuple[Any, ...]]]) -> dict[str, list[tuple[Any, ...]]]:
+    """``rows`` but for what they say of logs that are left out, and what the next ingest knows of each log."""
+    kept = {table: found for table, found in rows.items() if table != "inc_state"}
+    return {**kept, "source_ledger": [row for row in rows["source_ledger"] if "unread" not in row]}
+
+
 def sum_told(ledger: Iterable[dict[str, Any]]) -> dict[tuple[str, str], tuple[Any, ...]]:
     """What several ledgers say together of each kind of record: how many, in how many logs, since when and where."""
     out: dict[tuple[str, str], tuple[Any, ...]] = {}
@@ -1401,16 +1425,17 @@ def _assert_an_import_changes_nothing(root: Path, pool: Pool, whole: Path) -> No
 @given(
     pool=pools(),
     damaged=st.dictionaries(st.sampled_from(PEOPLE), st.sampled_from(DAMAGES), min_size=1),
-    own_damage=st.sampled_from([how for how in DAMAGES if how not in ONLY_DECODERS_NOTICE]),
+    own_damage=st.sampled_from(REFUSED_BY_A_BACKUP),
 )
 def test_accounts_are_a_disjoint_union(pool: Pool, damaged: dict[str, str], own_damage: str) -> None:
     """An index over several accounts holds, of each, the rows of an index over that account alone, table by table,
     and no others; and says of each what that one says. The server's own store is an account without a name: what is
     its own is what a machine that never heard of accounts would have. A name everybody shares finds everybody's.
-    Of an account whose folder cannot be read it holds nothing, whatever an old database has of it, and says so; the
-    others' rows are as they were, and so are its own once the folder is mended. An index over a backup of it all is
-    the same index, and stays that when an account breaks or goes, or the server's own store does, for the backup
-    keeps what it had of it. All of that is as true of what was imported out of the old database."""
+    Of an account whose folder cannot be read it holds nothing, whatever an old database has of it, and says so. Where
+    only a log of it cannot be read, it holds what it would if that log were not there, and says which it is. The
+    others' rows are as they were, and so are its own once all is mended. An index over a backup of it all is the same
+    index, and stays that when an account breaks or goes, or the server's own store does, for the backup keeps what it
+    had of it. All of that is as true of what was imported out of the old database."""
     held = {name: {c.session.ref for c in h.captures} for name, h in pool.holdings.items()}
     if len(held["alice"] & held["Bob B"]) > 1:
         event("two people hold the same sessions")
@@ -1466,17 +1491,23 @@ def test_accounts_are_a_disjoint_union(pool: Pool, damaged: dict[str, str], own_
 
         mends = [damage_account(root / "accounts", name, how) for name, how in damaged.items()]
         rest = try_pool(root, pool)
-        assert rest.accounts_left_out.keys() == damaged.keys()
+        one_log = {name: LOG_DAMAGES[how] for name, how in damaged.items() if how in LOG_DAMAGES}
+        assert rest.accounts_left_out.keys() == damaged.keys() - one_log.keys()
         assert not any(SAID in why or "\n" in why for why in rest.accounts_left_out.values())
-        left = {name: part for name, part in parts.items() if name not in damaged}
-        assert {name: rows_of(rest.index_path, name) for name in left} == left
-        assert count_rows(rest.index_path) == {t: sum(len(part[t]) for part in left.values()) for t in parts[None]}
+        assert {log.owner: log.kind for log in rest.unread} == one_log and len(rest.unread) == len(one_log)
+        now = {name: rows_of(rest.index_path, name) for name in parts if name not in rest.accounts_left_out}
+        left = {name: part for name, part in now.items() if name not in one_log}
+        assert left == {name: part for name, part in parts.items() if name not in damaged}
+        for log in rest.unread:
+            assert without_unread(now[log.owner or ""]) == without_unread(rows_without(root, pool, log)), log
+        assert count_rows(rest.index_path) == {t: sum(len(part[t]) for part in now.values()) for t in parts[None]}
         # A backup takes in whatever its logs keep whole, also what no decoder can make sense of: that is what was said.
-        taken = {name for name, how in damaged.items() if how in ONLY_DECODERS_NOTICE}
+        taken = {name for name, how in damaged.items() if how in TAKEN_AS_IT_IS}
         done = back_up_pool(root)
-        assert done.accounts_left_out.keys() == damaged.keys() - taken
+        assert done.accounts_left_out.keys() == {n for n, how in damaged.items() if how in REFUSED_BY_A_BACKUP}
         assert not any(SAID in why or "\n" in why for why in done.accounts_left_out.values())
-        assert index_backup(root, pool).accounts_left_out.keys() == taken
+        in_backup = index_backup(root, pool)
+        assert not in_backup.accounts_left_out and {log.owner for log in in_backup.unread} == taken
         sound = {name: part for name, part in parts.items() if name not in taken}
         assert {name: part for name, part in kept().items() if name in sound} == sound
 
@@ -1492,7 +1523,8 @@ def test_accounts_are_a_disjoint_union(pool: Pool, damaged: dict[str, str], own_
         done = back_up_pool(root)
         assert not done.accounts_left_out and done.own_left_out is None
         assert {name: part for name, part in kept().items() if name in sound} == sound
-        assert not (again := try_pool(root, pool)).accounts_left_out
+        again = try_pool(root, pool)
+        assert not again.accounts_left_out and not again.unread
         assert {name: rows_of(again.index_path, name) for name in parts} == parts
 
         for name in PEOPLE:
@@ -1691,7 +1723,7 @@ def test_duplicate_idempotence(case: tuple[Corpus, int, str]) -> None:
             )
             twice = build(root / "twice", corpus, extra=[copy])
             vaults = [Vault(b.root / "vault", "reader") for b in (once, twice)]
-            counted = [len(list_primary_sources(vault, HARNESSES[s.harness])) for vault in vaults]
+            counted = [len(scan_vault_sources(vault, harnesses=(HARNESSES[s.harness],))) for vault in vaults]
             assert counted[1] == counted[0] + 1, "the second copy is its own vault source"
         assert_same(observe(once.index, corpus.probes()), observe(twice.index, corpus.probes()))
 

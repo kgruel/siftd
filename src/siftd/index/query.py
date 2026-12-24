@@ -38,12 +38,14 @@ from siftd.index._query_detail import (
     find_moments,
 )
 from siftd.index._query_stats import (
+    UnreadLog,
     build_ledger,
     build_stats,
     build_stats_economy,
     build_tags_list,
     build_workspace_detail,
     build_workspaces_list,
+    unread_logs,
 )
 from siftd.index._rules import ASIDE_TAGS, parse_date_bound
 from siftd.index.changes import (
@@ -61,6 +63,7 @@ from siftd.index.fingerprints import (
     scan_account,
     scan_vault_fingerprints,
 )
+from siftd.index.ledger import UNREAD
 from siftd.index.schema import INDEX_SCHEMA_VERSION, read_schema_version
 from siftd.index.stamp import FOLD_VERSION
 from siftd.index.tags import legacy_tags_to_events
@@ -73,6 +76,7 @@ __all__ = [
     "IndexBusyError",
     "IndexState",
     "IndexUnavailableError",
+    "UnreadLog",
     "get_atlas",
     "get_conversation_detail",
     "get_conversation_files",
@@ -100,29 +104,35 @@ def resolve_session_id(index_path: Path, ref_or_id: str) -> str | None:
 
 def get_health(index_path: Path, *, include_counts: bool = True) -> dict[str, Any]:
     db_id = hashlib.sha256(str(index_path.resolve()).encode("utf-8")).hexdigest()
-    size_bytes, conversations, migration_pending = 0, 0, False
+    size_bytes, conversations, unread, migration_pending = 0, 0, 0, False
     if index_path.is_file():
         size_bytes = index_path.stat().st_size
         with ro_connection(index_path, any_version=True) as conn:
             migration_pending = read_schema_version(conn) != INDEX_SCHEMA_VERSION
             row = conn.execute("SELECT COUNT(*) FROM sessions").fetchone()
             conversations = int(row[0]) if row is not None else 0
+            if not migration_pending:
+                row = conn.execute("SELECT COUNT(*) FROM source_ledger WHERE disposition = ?", (UNREAD,)).fetchone()
+                unread = int(row[0])
     return {
         "service": "siftd",
         "status": "ok",
         "db_id": db_id,
         "migration_pending": migration_pending,
+        **({"logs_left_out": unread} if unread else {}),
         **({"db_size_bytes": size_bytes, "conversations": conversations} if include_counts else {}),
     }
 
 
 @dataclass(frozen=True)
 class IndexState:
-    """Whether this siftd can answer from the index, whose files are in it, and what harnesslog left out of them."""
+    """Whether this siftd can answer from the index, whose files are in it, what harnesslog left out of them, and which
+    of them are left out themselves."""
 
     standing: Literal["current", "missing", "unreadable", "other-siftd", "other-harnesslog"]
     accounts: frozenset[str | None] | None = None  # None where it does not say
     ledger: tuple[dict[str, Any], ...] = ()
+    unread: tuple[UnreadLog, ...] = ()
     from_old_database: int = 0  # the conversations it takes from siftd.db, which nothing else has
 
 
@@ -141,6 +151,7 @@ def get_index_state(index_path: Path) -> IndexState:
                 "current" if read_alike else "other-harnesslog",
                 frozenset(states) if states is not None else None,
                 tuple(build_ledger(conn)),
+                unread_logs(conn),
                 int(meta["from_legacy"]),
             )
     except (IndexUnavailableError, sqlite3.DatabaseError, LookupError, ValueError):
@@ -928,7 +939,7 @@ class CapturedLog:
     #: from another copy of the log: that one may have been written in another folder. What was imported from siftd.db
     #: is of the project its conversation is, whichever copy that goes by.
     projects: tuple[str | None, ...]
-    current: bool  # whether that is what the vault holds of the log now
+    current: bool  # whether that is what the vault holds of the log now, all of it: not of one that cannot be read
 
 
 @dataclass(frozen=True)
@@ -952,12 +963,13 @@ def captured_logs(index_path: Path, vault_dir: Path, device: str) -> tuple[list[
             "SELECT s.canonical_ref AS ref, s.source_device, s.source_ref, w.name, w.path, w.git_remote "
             "FROM sessions s LEFT JOIN workspaces w ON w.id = s.workspace_id WHERE s.owner IS NULL"
         ).fetchall()
+        unread = {(log.at.device, log.at.source) for log in unread_logs(conn) if log.owner is None}
     placed = {str(row["ref"]): Placed(row["name"], row["path"], row["git_remote"]) for row in rows}
     read_from = {(row["source_device"], row["source_ref"], str(row["ref"])): row["name"] for row in rows}
     if (state := parse_inc_state(str(record[0]) if record else None)) is None:
         raise IndexUnavailableError(_UNNOTED)
     logs = []
-    for key, now in scan_vault_fingerprints(vault_dir)[2].items():
+    for key, now in scan_vault_fingerprints(vault_dir).fingerprints.items():
         at, source = split_source_key(key)
         if at != device:
             continue
@@ -968,7 +980,8 @@ def captured_logs(index_path: Path, vault_dir: Path, device: str) -> tuple[list[
                 projects = tuple(placed[ref].project for ref in refs if ref in placed)
             else:
                 projects = tuple(read_from.get((device, source, ref)) for ref in refs)
-            logs.append(CapturedLog(source, projects, current=entry is not None and entry.fingerprint == now))
+            current = entry is not None and entry.fingerprint == now and (at, source) not in unread
+            logs.append(CapturedLog(source, projects, current))
     return logs, placed
 
 
@@ -1009,17 +1022,19 @@ def shares_of_old_database(
     shares = {}
     for account, state in states.items():
         if account is None or over is None:
-            now = scan_vault_fingerprints(vault_dir)[2]
+            now = scan_vault_fingerprints(vault_dir).fingerprints
         else:
             try:
                 dirs = account_dirs(over, account)
             except ValueError:
                 continue  # Only siftd.db names it, and no folder can be called that.
             try:
-                now = scan_account(account, *dirs)[2]
+                now = scan_account(account, *dirs).fingerprints
             except UnreadableAccount:
                 return None  # It could be read then.
         noted = source_fingerprints_from_state(state["sources"])
+        # Of a log whose files are damaged none is noted, for every ingest is to try it: nothing in it was taken for so.
+        now = {key: "" if noted.get(key) == "" else fingerprint for key, fingerprint in now.items()}
         at = {key: split_source_key(key) for key in now}
         imported = {key: ref for key, (by, source) in at.items() if by == device and (ref := imported_ref(source))}
         if any(key in noted or key not in imported for key, _ in now.items() ^ noted.items()):
