@@ -531,7 +531,7 @@ def main(argv: list[str] | None = None, *, stdout: TextIO | None = None, stderr:
     """
     out, err = (stdout or sys.stdout), (stderr or sys.stderr)
     try:
-        code = _dispatch(_joined(sys.argv[1:] if argv is None else argv), out, err)
+        code = _dispatch(_joined(sys.argv[1:] if argv is None else argv), out, err, is_process=argv is None)
         out.flush()  # here, and not when Python ends, which could only complain
         return code
     except BrokenPipeError:  # of the output: a command deals with any other pipe or connection itself
@@ -541,7 +541,8 @@ def main(argv: list[str] | None = None, *, stdout: TextIO | None = None, stderr:
         return 128 + signal.SIGPIPE
 
 
-def _dispatch(args_list: list[str], out: TextIO, err: TextIO) -> int:
+def _dispatch(args_list: list[str], out: TextIO, err: TextIO, *, is_process: bool) -> int:
+    """Run the command. Only one that is its whole process may put another in its place, as a server does."""
     catalog = build_faces()
     parser, ops_by_cmd = _build_parser(catalog)
     if not args_list:
@@ -580,7 +581,7 @@ def _dispatch(args_list: list[str], out: TextIO, err: TextIO) -> int:
     if ns.command == "db":
         return cli_db.run(ns, ctx, stdout=out, stderr=err)
     if ns.command == "serve":
-        return _run_serve(ns, ctx, command=_as_it_was_typed() if argv is None else None, stderr=err)
+        return _run_serve(ns, ctx, command=_as_it_was_typed() if is_process else None, stderr=err)
     if ns.command == "mcp":
         return _run_mcp(ns, ctx)
 
