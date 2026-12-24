@@ -1307,6 +1307,8 @@ def test_a_journal_that_lost_other_text_at_the_same_place_is_searched_all_the_sa
         (["rows", "log", "goes on", "line of after"], ["line of after", "log", "more", "names", "rows"], []),
         (["rows", "line at the start"], ["line at the start", "more", "names", "rows"], ["log"]),
         (["names"], ["names"], []),
+        (["names of before"], ["names"], []),
+        (["names of now"], ["names"], []),
         (["agent's log"], ["agent's log"], []),
     ],
     ids=" and ".join,
@@ -1316,7 +1318,8 @@ def test_what_was_imported_goes_with_the_whole_conversation_only(
 ) -> None:
     """Rows of siftd.db are not the lines of a log, so nobody can say which of them hold a line that was erased. Where
     a conversation is erased whole, what another machine imported of it goes too. Where it is not, or went on since,
-    that stays and is told of; and so is a log of one whose rows were erased, unless it was erased with them."""
+    that stays and is told of; and so is a log of one whose rows were erased, unless it was erased with them. What it
+    was called goes as one, for each time it went in with all of before."""
     vault, bench = (Vault(tmp_path / "vault", device=device) for device in ("laptop", "bench"))
     ref, log = "session:claude_code/s1", tmp_path / "s1.jsonl"
     lines = {"line at the start": 1, "line": 2, "line of after": 4}
@@ -1328,6 +1331,9 @@ def test_what_was_imported_goes_with_the_whole_conversation_only(
     for name, kind in zip(("rows", "names", "more"), OLD_KINDS, strict=True):
         at[name] = Address("bench", imported_source(ref, kind))
         bench.put(at[name].source, name.encode())
+    bench.put(at["names"].source, b"names, and more of them")
+    names = {"names of before": replace(at["names"], generation=1), "names of now": replace(at["names"], generation=2)}
+    at |= names
     for name in erased:
         if name in at:
             vault.erase(at[name], reason="here alone")
@@ -1337,7 +1343,7 @@ def test_what_was_imported_goes_with_the_whole_conversation_only(
 
     told = spread_erasures(Vault(vault.root, device="homelab")).held_by
     assert {name for name, one in at.items() if vault.generation(one).erased and name not in lines} == {
-        "log" if name in lines else name for name in gone
+        "log" if name in lines else name for name in [*gone, *(names if "names" in gone else ())]
     }
     assert [(one.device, one.source) for one in told] == [(at[name].device, at[name].source) for name in unsure]
 
