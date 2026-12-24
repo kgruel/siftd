@@ -139,7 +139,8 @@ class OldDatabase:
         """The rows about the conversations ``ids``: one, or those that the index takes for one.
 
         For the vault of an account, ``owner``, that a conversation is somebody else's too is left out. With
-        ``names_only`` they are the rows that say what it was called and tagged, and nothing of what was said in it.
+        ``names_only`` they are the rows that say what it was called and tagged and of which project it is, and nothing
+        of what was said in it.
         """
         taken: dict[str, _Table] = {}
 
@@ -165,7 +166,7 @@ class OldDatabase:
                 take(table, "target_id", ids, ("conversation",))
                 take(table, "target_id", events, _EVENT_KINDS)
                 take(table, "target_id", held("event_content").values("id"), _BLOCK_KINDS)
-        for table in _NAMED_BY if not names_only else ("harnesses", "tags"):
+        for table in _NAMED_BY if not names_only else ("harnesses", "workspaces", "tags"):
             named = [value for by, column in _NAMED_BY[table] for value in held(by).values(column)]
             take(table, _KEYS[table][0], dict.fromkeys(named))
         if owner is not None and "conversation_owners" in taken:
@@ -234,6 +235,30 @@ def read_rows(data: bytes) -> list[LegacySession]:
         raise
     except (sqlite3.Error, ValueError, TypeError, LookupError, AttributeError, ArithmeticError, RecursionError) as exc:
         raise RowsError(f"rows of siftd.db that cannot be read ({type(exc).__name__})") from exc
+
+
+def join_names(held: bytes, now: bytes) -> bytes:
+    """What a conversation was called at two times, by the rows that say no more: all ids and tags of both, and of a
+    cell that both have a value for, what ``now`` does. It is of the project that ``now`` says, for every id, if any."""
+    before, after = json.loads(held), json.loads(now)
+    outdated = ("workspace_id", "git_remote") if any(said.git_remote for said in read_rows(now)) else ()
+    joined: dict[str, dict[tuple[Any, ...], dict[str, Any]]] = {}
+    columns: dict[str, set[str]] = {}
+    for doc, without in ((before, outdated), (after, ())):
+        for name, table in doc["tables"].items():
+            columns.setdefault(name, set()).update(table["columns"])
+            rows = joined.setdefault(name, {})
+            for row in table["rows"]:
+                cells = [_from_json(cell) if isinstance(cell, dict) else cell for cell in row]
+                said = {c: v for c, v in zip(table["columns"], cells, strict=True) if v is not None}
+                rows.setdefault(tuple(said.get(c) for c in _KEYS[name]), {}).update(
+                    {c: v for c, v in said.items() if c not in without}
+                )
+    taken = {
+        name: _Table(of_it := tuple(sorted(columns[name])), [tuple(map(row.get, of_it)) for row in rows.values()])
+        for name, rows in joined.items()
+    }
+    return _to_json(after["user_version"], taken)
 
 
 def _lay_in(conn: sqlite3.Connection, table: str, columns: list[str], rows: list[list[Any]]) -> None:

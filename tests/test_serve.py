@@ -50,7 +50,17 @@ from verify.helpers import (  # noqa: E402
 
 from siftd.annotations import append_annotation  # noqa: E402
 from siftd.capture import capture_source, erase_source  # noqa: E402
-from siftd.capture.exchange import Diverged, ExchangeError, Moved, Store, pull, push  # noqa: E402
+from siftd.capture.exchange import (  # noqa: E402
+    PARCEL_LOG_BYTES,
+    Diverged,
+    ExchangeError,
+    Held,
+    Moved,
+    Store,
+    pull,
+    push,
+)
+from siftd.capture.wire import MAX_PACKED, MAX_PARCEL, MAX_QUESTION, held_to_json  # noqa: E402
 from siftd.cli import main  # noqa: E402
 from siftd.ids import session_id, session_ref, workspace_id  # noqa: E402
 from siftd.index import (  # noqa: E402
@@ -74,7 +84,7 @@ from siftd.surface.erase import CannotErase, erase_conversation  # noqa: E402
 from siftd.surface.importing import import_old_database  # noqa: E402
 from siftd.surface.live import LiveDesk  # noqa: E402
 from siftd.surface.ops import CallContext, build_faces  # noqa: E402
-from siftd.surface.remote import HttpSide, Remote, RemoteError  # noqa: E402
+from siftd.surface.remote import ASKED_AT_ONCE, HttpSide, Remote, RemoteError  # noqa: E402
 from siftd.surface.sync import pull_from  # noqa: E402
 
 ISSUER = "https://idp.example.test/oauth/siftd"
@@ -1305,6 +1315,99 @@ def test_who_may_push_and_what_a_server_refuses(tmp_path: Path) -> None:
             _as(client, "ada").stage([("0" * 64, b"junk")])
 
 
+class _Counted(httpx.Client):
+    """Notes how many bytes each request sends, by the last part of its path."""
+
+    def __init__(self, client: TestClient) -> None:
+        self._sends, self.sent = client, list[tuple[str, int]]()
+
+    def request(self, method: str, url: Any, **said: Any) -> httpx.Response:
+        built = httpx.Request(method, url, json=said.get("json"), content=said.get("content"))
+        self.sent.append((str(url).rpartition("/")[2], len(built.read())))
+        return self._sends.request(method, url, **said)
+
+
+def test_the_largest_that_a_machine_sends_is_taken_and_no_request_may_be_much_larger(tmp_path: Path) -> None:
+    """A path is what makes a log grow most on its way: it may be long, and all of quotes. The machine moved its log
+    from one such place to another, 1,500 times."""
+    app, _pushes = _sync_server(tmp_path / "hub")
+    laptop, hub = _machine(tmp_path / "laptop", "laptop", "one"), Store(tmp_path / "hub/vault", tmp_path / "hub/t", "h")
+    (log,) = (laptop.vault / "devices" / "laptop" / "sources").rglob("both.jsonl")
+    record = json.loads(log.read_bytes())
+    moved = ({**record, "reason": "unchanged", "chunks": [], "path": f"/{n}/" + '"' * 4000} for n in range(1500))
+    with log.open("ab") as fh:
+        fh.writelines(json.dumps(again, separators=(",", ":")).encode() + b"\n" for again in moved)
+    asked = {f"sources/claude_code/{n:03}{'%2F' * 1300}.jsonl": Held(10**9, "0" * 64) for n in range(ASKED_AT_ONCE)}
+    with TestClient(app=app) as client:
+        counted = _Counted(client)
+        side = HttpSide(_as(client, "")._remote, client=counted)
+        push(laptop, side)
+        assert hub.held("laptop") == laptop.held("laptop")
+        parcels = [size for path, size in counted.sent if path == "laptop"]
+        assert len(parcels) > 3 and max(parcels) > 2 * PARCEL_LOG_BYTES * 0.9
+        assert client.post("/api/v1/sync/devices/laptop/lacking", json=held_to_json(asked)).json() == {"tails": []}
+        for path, method, most in (
+            ("sync/devices/laptop", "POST", MAX_PARCEL),
+            ("sync/devices/laptop/lacking", "POST", MAX_QUESTION),
+            ("sync/chunks/" + "0" * 64, "PUT", MAX_PACKED),
+            ("tag", "POST", 1 << 16),
+        ):
+            for size, taken in ((most, True), (most + 1, False)):
+                head = {"content-length": str(size)}
+                told = client.request(method, f"/api/v1/{path}", content=iter([b"x"]), headers=head)
+                assert (told.status_code == 413) is not taken, (path, size, told.text)
+            assert most < 40 * PARCEL_LOG_BYTES or path.startswith("sync/chunks")
+
+
+def test_a_log_longer_than_a_parcel_is_brought_back_whole(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("siftd.capture.exchange.PARCEL_LOG_BYTES", 1000)
+    app, _pushes = _sync_server(tmp_path / "hub")
+    laptop, log = _machine(tmp_path / "laptop", "laptop"), tmp_path / "s.jsonl"
+
+    def write(lines: int) -> None:
+        for n in range(1, lines + 1):
+            log.write_bytes(b"".join(b"line %d\n" % i for i in range(n)))
+            for name in ("a", "b"):
+                Vault(laptop.vault, "laptop").capture(f"claude_code/{name}", log, force=True)
+
+    write(5)
+    with TestClient(app=app) as client:
+        side, bench = _as(client, ""), _machine(tmp_path / "bench", "bench")
+        push(laptop, side)
+        pull(bench, side)
+        assert bench.held("laptop") == laptop.held("laptop")
+        write(12)
+        push(laptop, side)
+        for store in (bench, _machine(tmp_path / "new", "new")):
+            assert pull(store, side).logs and pull(store, side) == Moved()
+            assert store.held("laptop") == laptop.held("laptop") and _read(store) == _read(laptop)
+
+
+@pytest.mark.parametrize("sign_in", [True, False])
+def test_a_route_is_reached_by_one_spelling_of_its_path(tmp_path: Path, sign_in: bool) -> None:
+    """Whatever stands in front of a server and lets people through by the path sees the path that siftd goes by."""
+    ui = tmp_path / "ui"
+    ui.mkdir()
+    (ui / "shell.html").write_text("<!doctype html>")
+    app = create_app(index_path=tmp_path / "index.db", ui_dir=ui)
+    if sign_in:
+        app, _pushes = _sync_server(tmp_path / "hub", audience="siftd")
+    routes = {(how, route.path) for route in app.routes for how in getattr(route, "methods", ()) if how != "OPTIONS"}
+    assert {("GET", "/api/v1/sync/devices"), ("GET", "/static/{file_path:path}")} < routes
+    with TestClient(app=app) as client:
+        base = str(client.base_url).rstrip("/")
+        for how, path in sorted(routes):
+            path = re.sub(r"\{.*?\}", "x-1", path)
+            slashes = [i for i, char in enumerate(path) if char == "/"]
+            others = [f"{path[: i + 1]}{more}{path[i + 1 :]}" for i in slashes for more in ("/", "%2F", "%2f")]
+            others += [path + "//", *(f"{path[:i]}%2F{path[i + 1 :]}" for i in slashes[1:])]
+            others += [f"{path[:i]}%{ord(path[i]):02x}{path[i + 1 :]}" for i in range(1, len(path)) if path[i] != "/"]
+            for other in others:
+                told = client.request(how, base + other)
+                assert told.status_code == 404 and (how == "HEAD" or "spelled" in told.text), (how, other)
+            assert "spelled" not in client.request(how, base + path).text
+
+
 def test_a_server_without_sign_in_takes_a_push_into_its_own_store(tmp_path: Path) -> None:
     app, pushes = _sync_server(tmp_path / "hub")
     ada = _machine(tmp_path / "ada", "laptop", "one")
@@ -1695,6 +1798,14 @@ def test_the_index_is_updated_once_for_pushes_that_come_together(tmp_path: Path)
                 await until(1)
         with pytest.raises(ProcessLookupError):
             os.kill(int(ran.read_text()), 0)
+
+        # One that does not end is ended, and has failed
+        ran.unlink()
+        endless = f"import os, time; open({str(ran)!r}, 'w').write(str(os.getpid())); time.sleep(60)"
+        async with (refresher := Refresher([sys.executable, "-c", endless], limit=4.0)).running(None):
+            assert not await refresher.updated()
+            with pytest.raises(ProcessLookupError):
+                os.kill(int(ran.read_text()), 0)
 
     async def until_asleep() -> None:
         await anyio.sleep(0.05)

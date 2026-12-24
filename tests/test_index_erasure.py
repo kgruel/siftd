@@ -15,23 +15,22 @@ import json
 import shutil
 import sqlite3
 from collections.abc import Callable
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
-import harnesslog
 import pytest
 from harnesslog.decoders import HARNESSES, aider
 from harnesslog.tree import ContentBlock, Conversation, Prompt, Response, Usage
-from rawcask import Address, Generation, Vault, VaultError
+from rawcask import Address, Span, Vault, VaultError
 from rawcask.address import disk_name
 from test_index_oracle import OPENS, assert_indexes_equal
 from verify.helpers import build_rich_v16_db
 
 from siftd.annotations import append_annotation
 from siftd.capture import capture_source, erase_source
-from siftd.capture.vault import DecodedEnvelope, HostFacts
-from siftd.ids import OLD_NAMES, canonical_sid, imported_source, session_id, session_ref
-from siftd.index.query import get_conversation_detail, get_index_state, list_conversations
+from siftd.ids import OLD_MORE, OLD_NAMES, canonical_sid, imported_source, session_id, session_ref
+from siftd.index.query import captured_logs, get_conversation_detail, get_index_state, list_conversations
 from siftd.index.rebuild import rebuild_index
 from siftd.index.schema import open_index_ro
 from siftd.index.tagmut import apply_tag_mutation
@@ -69,128 +68,47 @@ def _make_legacy_conv(
     )
 
 
-def _live_cc_bundle(tmp_path: Path, stem: str) -> tuple[Any, harnesslog.Bundle]:
-    cc = next(h for h in HARNESSES if h.name == "claude_code")
+def _log_of(tmp_path: Path, stem: str, *, more: bytes = b"") -> Path:
+    log = tmp_path / f"{stem}.jsonl"
     raw = (FIXTURES / "claude_code_minimal.jsonl").read_text(encoding="utf-8").replace("test-session-1", stem)
-    src_file = tmp_path / f"{stem}.jsonl"
-    src_file.write_text(raw, encoding="utf-8")
-    return cc, harnesslog.open_file(cc, src_file)
+    log.write_bytes(raw.encode() + more)
+    return log
 
 
-def _erased_lines_envelope(harness: Any, addr: Address, path: Path, *, through_byte: int = 120) -> DecodedEnvelope:
-    bundle = harnesslog.Bundle(
-        harness=harness,
-        path=path,
-        lines=(harnesslog.Line(1, 0, None), harnesslog.Line(2, 60, None)),
-    )
-    gen = Generation(
-        address=addr,
-        shape="lines",
-        chunks=(),
-        erased=((0, through_byte),),
-        through_line=2,
-        through_byte=through_byte,
-        current=True,
-        input_key="erased-k",
-        path=None,
-    )
-    return DecodedEnvelope(bundle=bundle, generation=gen, host_facts=HostFacts(), erased_lines=(1, 2))
+CLAUDE = next(h for h in HARNESSES if h.name == "claude_code")
 
 
 @pytest.mark.parametrize(("erased_dev", "live_dev"), [("laptop", "bench"), ("bench", "laptop")])
-def test_cross_device_erasure_lines_source_both_orders(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    erased_dev: str,
-    live_dev: str,
-) -> None:
-    """Erasing a lines source on either device suppresses the other device's copy regardless of sort order."""
-    vault_dir = tmp_path / "vault"
-    Vault(vault_dir, "homelab")
-    index_path = tmp_path / "index.db"
-    cc, live_bundle = _live_cc_bundle(tmp_path, "sess-erased")
-    source_name = "claude_code/sess-erased"
+@pytest.mark.parametrize("what", ["whole", "each line", "chunk"])
+def test_cross_device_erasure_in_both_orders(tmp_path: Path, what: str, erased_dev: str, live_dev: str) -> None:
+    """A source erased on either device, at once or line by line, suppresses the other device's longer copy regardless
+    of sort order. One whose text did not arrive yet suppresses nothing: it is said to be left out, and tried at the
+    next ingest though its manifest is as it was."""
+    paths = {"index_path": tmp_path / "index.db", "vault_dir": tmp_path / "vault"}
+    gone = Vault(paths["vault_dir"], erased_dev)
+    source = capture_source(gone, CLAUDE, _log_of(tmp_path, "sess-erased"), force=True).source
+    chunks = [*(paths["vault_dir"] / "chunks").glob("*/*")]
+    longer = _log_of(tmp_path, "sess-erased", more=json.dumps(_record("user", "one more")).encode() + b"\n")
+    capture_source(Vault(paths["vault_dir"], live_dev), CLAUDE, longer, force=True)
+    at = Address(erased_dev, source, 1)
+    if what == "chunk":
+        (chunk,) = [c for c in chunks if c.name.removesuffix(".zst") == gone.generation(at).chunks[0].sha256]
+        chunk.rename(tmp_path / "aside")
+    else:
+        each = [Span(replace(at, line=n + 1)) for n in range(gone.generation(at).through_line)]
+        gone.erase_many([Span(at)] if what == "whole" else each, reason="gone")
 
-    def _fake_list(_vault: Vault, harness: Any) -> list[Address]:
-        if harness.name == "claude_code":
-            return [Address(live_dev, source_name), Address(erased_dev, source_name)]
-        return []
-
-    def _fake_reconstruct(_vault: Vault, harness: Any, addr: Address, *, tail: bool = False) -> DecodedEnvelope:
-        if addr.device == erased_dev:
-            return _erased_lines_envelope(harness, addr, tmp_path / "sess-erased.jsonl")
-        gen = Generation(
-            address=addr,
-            shape="lines",
-            chunks=(),
-            erased=(),
-            through_line=4,
-            through_byte=400,
-            current=True,
-            input_key="live-k",
-            path=None,
-        )
-        return DecodedEnvelope(bundle=live_bundle, generation=gen, host_facts=HostFacts(), erased_lines=())
-
-    monkeypatch.setattr("siftd.capture.vault.list_primary_sources", _fake_list)
-    monkeypatch.setattr("siftd.capture.vault.reconstruct_bundle", _fake_reconstruct)
-
-    res = rebuild_index(index_path=index_path, vault_dir=vault_dir)
-    assert res.sessions_indexed == 0
-    assert res.from_vault == 0
-    assert list_conversations(index_path)["conversations"] == []
-
-
-@pytest.mark.parametrize(("erased_dev", "live_dev"), [("laptop", "bench"), ("bench", "laptop")])
-def test_cross_device_erasure_vault_error_and_non_erased_error(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    erased_dev: str,
-    live_dev: str,
-) -> None:
-    """VaultError('erased') on any device suppresses other copies; VaultError('chunk-missing') does not."""
-    vault_dir = tmp_path / "vault"
-    Vault(vault_dir, "homelab")
-    cc, live_bundle = _live_cc_bundle(tmp_path, "sess-blob")
-    source_name = "claude_code/sess-blob"
-
-    def _fake_list(_vault: Vault, harness: Any) -> list[Address]:
-        if harness.name == "claude_code":
-            return [Address(live_dev, source_name), Address(erased_dev, source_name)]
-        return []
-
-    error_code = "erased"
-
-    def _fake_reconstruct(_vault: Vault, harness: Any, addr: Address, *, tail: bool = False) -> DecodedEnvelope:
-        if addr.device == erased_dev:
-            raise VaultError(error_code, str(addr))
-        gen = Generation(
-            address=addr,
-            shape="blob",
-            chunks=(),
-            erased=(),
-            through_line=0,
-            through_byte=400,
-            current=True,
-            input_key="live-k",
-            path=None,
-        )
-        return DecodedEnvelope(bundle=live_bundle, generation=gen, host_facts=HostFacts(), erased_lines=())
-
-    monkeypatch.setattr("siftd.capture.vault.list_primary_sources", _fake_list)
-    monkeypatch.setattr("siftd.capture.vault.reconstruct_bundle", _fake_reconstruct)
-
-    idx_erased = tmp_path / "erased.db"
-    res_erased = rebuild_index(index_path=idx_erased, vault_dir=vault_dir)
-    assert res_erased.sessions_indexed == 0
-    assert res_erased.from_vault == 0
-
-    # Non-erased VaultError (e.g. incomplete sync) must NOT suppress a healthy peer copy.
-    error_code = "chunk-missing"
-    idx_missing = tmp_path / "missing.db"
-    res_missing = rebuild_index(index_path=idx_missing, vault_dir=vault_dir)
-    assert res_missing.sessions_indexed == 1
-    assert res_missing.from_vault == 1
+    res = rebuild_index(**paths)
+    listed = list_conversations(paths["index_path"])["conversations"]
+    if what != "chunk":
+        assert (res.sessions_indexed, res.from_vault, listed, res.unread) == (0, 0, [], ())
+        return
+    assert (res.sessions_indexed, res.from_vault, len(listed)) == (1, 1, 1)
+    assert [(log.at, log.kind) for log in res.unread] == [(at, "chunk-missing")]
+    assert update_index(**paths).unread == res.unread
+    (tmp_path / "aside").rename(chunk)
+    done = update_index(**paths)
+    assert (done.sessions_indexed, done.unread) == (1, ())
 
 
 def test_vault_erasure_blocks_legacy_resurrection(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -199,7 +117,7 @@ def test_vault_erasure_blocks_legacy_resurrection(tmp_path: Path, monkeypatch: p
     The resurrection source is ``legacy_db``.
     """
     vault_dir = tmp_path / "vault"
-    Vault(vault_dir, "laptop")
+    vault = Vault(vault_dir, "laptop")
     ann_dir = tmp_path / "annotations"
     legacy_db = tmp_path / "legacy.db"
     legacy_db.write_bytes(b"placeholder")
@@ -214,23 +132,15 @@ def test_vault_erasure_blocks_legacy_resurrection(tmp_path: Path, monkeypatch: p
     # Add durable user annotation on an erased session to confirm it is not applied.
     append_annotation(ann_dir, "laptop", target=erased_lines_ref, tag="should-not-appear", state="present", by="alice")
 
-    def _fake_list(_vault: Vault, harness: Any) -> list[Address]:
-        if harness.name == "claude_code":
-            return [
-                Address("laptop", "claude_code/sess-erased-lines"),
-                Address("laptop", "claude_code/sess%3Aencoded"),
-                Address("laptop", "claude_code/sess-disambig-deadbeef1234"),
-            ]
-        if harness.name == "aider":
-            return [Address("laptop", "aider/f8e74e127577%3A%3A2025-07-15%2014%3A32%3A01")]
-        return []
-
-    def _fake_reconstruct(_vault: Vault, harness: Any, addr: Address, *, tail: bool = False) -> DecodedEnvelope:
-        if addr.source == "claude_code/sess-erased-lines":
-            return _erased_lines_envelope(harness, addr, tmp_path / "sess-erased-lines.jsonl")
-        if addr.source == "claude_code/sess-disambig-deadbeef1234":
-            return _erased_lines_envelope(harness, addr, tmp_path / "sess-disambig.jsonl")
-        raise VaultError("erased", str(addr))
+    for source, log in (
+        ("claude_code/sess-erased-lines", "sess-erased-lines.jsonl"),
+        ("claude_code/sess%3Aencoded", "sess:encoded.jsonl"),
+        ("claude_code/sess-disambig-deadbeef1234", "sess-disambig.jsonl"),
+        ("aider/f8e74e127577%3A%3A2025-07-15%2014%3A32%3A01", ".aider.chat.history.md"),
+    ):
+        (tmp_path / log).write_text(f"what {log} said\n")
+        vault.capture(source, tmp_path / log, force=True)
+        vault.erase(Address("laptop", source), reason="gone")
 
     legacy_rows = [
         LegacySession(
@@ -272,8 +182,6 @@ def test_vault_erasure_blocks_legacy_resurrection(tmp_path: Path, monkeypatch: p
         ),
     ]
 
-    monkeypatch.setattr("siftd.capture.vault.list_primary_sources", _fake_list)
-    monkeypatch.setattr("siftd.capture.vault.reconstruct_bundle", _fake_reconstruct)
     monkeypatch.setattr("siftd.legacy.reader.read_legacy_db", lambda _p: list(legacy_rows))
 
     res = rebuild_index(index_path=index_path, vault_dir=vault_dir, annotations_dir=ann_dir, legacy_db=legacy_db)
@@ -294,80 +202,22 @@ def test_vault_erasure_blocks_legacy_resurrection(tmp_path: Path, monkeypatch: p
         assert get_conversation_detail(index_path, leg_alias) is None
 
 
-def test_partial_line_erasure_and_unerased_empty_file_still_index(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_partial_line_erasure_and_unerased_empty_file_still_index(tmp_path: Path) -> None:
     """Partial-line erasure keeps the session indexed; un-erased empty files do not suppress peer copies."""
-    vault_dir = tmp_path / "vault"
-    Vault(vault_dir, "laptop")
-    index_path = tmp_path / "index.db"
-    cc, partial_bundle = _live_cc_bundle(tmp_path, "sess-partial")
-    _, peer_bundle = _live_cc_bundle(tmp_path, "sess-empty-peer")
-
-    def _fake_list(_vault: Vault, harness: Any) -> list[Address]:
-        if harness.name == "claude_code":
-            return [
-                Address("laptop", "claude_code/sess-partial"),
-                Address("laptop", "claude_code/sess-empty-peer"),
-                Address("bench", "claude_code/sess-empty-peer"),
-            ]
-        return []
-
-    def _fake_reconstruct(_vault: Vault, harness: Any, addr: Address, *, tail: bool = False) -> DecodedEnvelope:
-        if addr.source == "claude_code/sess-partial":
-            gen = Generation(
-                address=addr,
-                shape="lines",
-                chunks=(),
-                erased=((10, 40),),
-                through_line=4,
-                through_byte=500,
-                current=True,
-                input_key="part-k",
-                path=None,
-            )
-            return DecodedEnvelope(bundle=partial_bundle, generation=gen, host_facts=HostFacts(), erased_lines=(2,))
-        if addr.device == "laptop":
-            # Un-erased empty file (0 bytes, no erased ranges, no erased lines)
-            empty_bundle = harnesslog.Bundle(harness=harness, path=tmp_path / "sess-empty-peer.jsonl", lines=())
-            gen = Generation(
-                address=addr,
-                shape="lines",
-                chunks=(),
-                erased=(),
-                through_line=0,
-                through_byte=0,
-                current=True,
-                input_key="empty-k",
-                path=None,
-            )
-            return DecodedEnvelope(bundle=empty_bundle, generation=gen, host_facts=HostFacts(), erased_lines=())
-        gen = Generation(
-            address=addr,
-            shape="lines",
-            chunks=(),
-            erased=(),
-            through_line=4,
-            through_byte=500,
-            current=True,
-            input_key="peer-k",
-            path=None,
-        )
-        return DecodedEnvelope(bundle=peer_bundle, generation=gen, host_facts=HostFacts(), erased_lines=())
-
-    monkeypatch.setattr("siftd.capture.vault.list_primary_sources", _fake_list)
-    monkeypatch.setattr("siftd.capture.vault.reconstruct_bundle", _fake_reconstruct)
+    vault_dir, index_path = tmp_path / "vault", tmp_path / "index.db"
+    laptop, bench = Vault(vault_dir, "laptop"), Vault(vault_dir, "bench")
+    partial = capture_source(laptop, CLAUDE, _log_of(tmp_path, "sess-partial"), force=True).source
+    laptop.erase(Address("laptop", partial, 1, 2), reason="one line of it")
+    capture_source(bench, CLAUDE, _log_of(tmp_path, "sess-empty-peer"), force=True)
+    (tmp_path / "sess-empty-peer.jsonl").write_bytes(b"")
+    empty = capture_source(laptop, CLAUDE, tmp_path / "sess-empty-peer.jsonl", force=True).source
+    assert laptop.generation(Address("laptop", empty)).through_byte == 0
 
     res = rebuild_index(index_path=index_path, vault_dir=vault_dir)
-    assert res.sessions_indexed == 2
-    assert res.from_vault == 2
+    assert (res.sessions_indexed, res.from_vault, res.unread) == (2, 2, ())
 
-    conn = open_index_ro(index_path)
-    try:
+    with contextlib.closing(open_index_ro(index_path)) as conn:
         rows = {str(r["sid"]): int(r["erased_lines"]) for r in conn.execute("SELECT sid, erased_lines FROM sessions")}
-    finally:
-        conn.close()
     assert rows == {"sess-partial": 1, "sess-empty-peer": 0}
 
 
@@ -576,9 +426,8 @@ def test_an_old_id_is_there_for_as_long_as_something_says_it(tmp_path: Path, bes
         with open_old_database(other) as old:
             return old.rows_of([old_id], names_only=True)
 
-    cc, _ = _live_cc_bundle(tmp_path, "bob-shared")
     laptop, bench = Vault(tmp_path / "vault", "laptop"), Vault(tmp_path / "vault", "bench")
-    capture_source(laptop, cc, tmp_path / "bob-shared.jsonl", force=True)
+    capture_source(laptop, CLAUDE, _log_of(tmp_path, "bob-shared"), force=True)
     source = imported_source(cref, OLD_NAMES)
     where: dict[str, Any] = {"vault_dir": laptop.root, "legacy_db": legacy_db if beside else None, "build_atlas": False}
     rebuild_index(index_path=index, **where)
@@ -609,3 +458,111 @@ def test_an_old_id_is_there_for_as_long_as_something_says_it(tmp_path: Path, bes
                 t for (t,) in conn.execute("SELECT tag FROM session_tags WHERE session_id = ?", (session_id(cref),))
             }
         assert told == ids | ours and ("siftd:derivative" in tags) is derived
+
+
+@pytest.mark.parametrize("whence", ["siftd.db", "what was imported of it", "another machine"])
+@pytest.mark.parametrize(
+    "steps",
+    [
+        ("a line is erased", "breaks"),
+        ("breaks", "a line is erased"),
+        ("all is erased", "goes on", "breaks"),
+        ("is written anew", "a line of before is erased", "breaks"),
+        ("is written anew", "breaks", "a line of before is erased"),
+    ],
+    ids=", ".join,
+)
+def test_what_was_erased_is_not_shown_from_elsewhere_while_its_log_cannot_be_read(
+    tmp_path: Path, whence: str, steps: tuple[str, ...]
+) -> None:
+    """siftd.db, or another copy, stands in for a log that cannot be read; but where something was erased from that,
+    it may still be said there, and nobody can tell."""
+    legacy_db, index, cref = tmp_path / "siftd.db", tmp_path / "index.db", session_ref("claude_code", "bob-shared")
+    build_rich_v16_db(legacy_db)
+    laptop, bench = Vault(tmp_path / "vault", "laptop"), Vault(tmp_path / "vault", "bench")
+    log = _log_of(tmp_path, "bob-shared")
+    source = capture_source(laptop, CLAUDE, log, force=True).source
+    if whence == "another machine":
+        capture_source(bench, CLAUDE, log, force=True)
+    elif whence == "what was imported of it":
+        with contextlib.closing(sqlite3.connect(legacy_db)) as conn:
+            ids = conn.execute("SELECT id FROM conversations WHERE external_id = 'claude_code::bob-shared'").fetchone()
+        with open_old_database(legacy_db) as old:
+            bench.put(imported_source(cref), old.rows_of(ids))
+    where: dict[str, Any] = {
+        "vault_dir": laptop.root,
+        "legacy_db": legacy_db if whence == "siftd.db" else None,
+        "build_atlas": False,
+    }
+    rebuild_index(index_path=index, **where)
+
+    def says(*said: str) -> None:
+        turns = [{**_record("user", text), "sessionId": "bob-shared", "uuid": text} for text in said]
+        log.write_bytes(log.read_bytes() + b"".join(json.dumps(turn).encode() + b"\n" for turn in turns))
+        capture_source(laptop, CLAUDE, log, force=True)
+
+    def step(what: str) -> None:
+        if what == "breaks":
+            says("half \ud800")
+        elif what == "goes on":
+            says("one more")
+        elif what == "is written anew":
+            log.write_bytes(b"")
+            says("another beginning")
+        else:
+            laptop.erase(Address("laptop", source, *(() if what == "all is erased" else (1, 2))), reason=what)
+
+    def listed() -> bool:
+        update_index(index_path=index, **where)
+        rebuild_index(index_path=tmp_path / "full.db", **where)
+        assert_indexes_equal(index, tmp_path / "full.db")
+        with contextlib.closing(open_index_ro(index)) as conn:
+            return conn.execute("SELECT 1 FROM sessions WHERE canonical_ref = ?", (cref,)).fetchone() is not None
+
+    for what in steps:
+        assert listed() is (what != "goes on")
+        step(what)
+    assert not listed()
+    assert [log.kind for log in get_index_state(index).unread] == ["UnicodeEncodeError"]
+    (kept,) = [log for log in captured_logs(index, laptop.root, "laptop")[0] if log.source == source]
+    assert not kept.current  # so a push of some projects holds it back, and says so
+    now = laptop.generation(Address("laptop", source))
+    laptop.erase(replace(now.address, line=now.through_line), reason="the line that nobody can read")
+    assert listed() and not get_index_state(index).unread
+
+
+@pytest.mark.parametrize("kind", [OLD_NAMES, OLD_MORE])
+def test_what_was_erased_beside_a_log_stays_in_the_old_database_when_the_log_goes(tmp_path: Path, kind: str) -> None:
+    """All it had of the conversation, if that was erased. If it was what the conversation was called there, by itself,
+    then nothing that was said is erased: the conversation is taken from there, and has that id. An import changes
+    nothing about it."""
+    legacy_db, cref = tmp_path / "siftd.db", session_ref("claude_code", "bob-shared")
+    build_rich_v16_db(legacy_db)
+    vault, index = Vault(tmp_path / "vault", "hub"), tmp_path / "index.db"
+    log = capture_source(vault, CLAUDE, _log_of(tmp_path, "bob-shared"), force=True).source
+    with contextlib.closing(sqlite3.connect(legacy_db)) as conn:
+        ids = conn.execute("SELECT id FROM conversations WHERE external_id = 'claude_code::bob-shared'").fetchone()
+
+    def told() -> set[str]:
+        for make, at in ((update_index, index), (rebuild_index, tmp_path / "full.db")):
+            make(index_path=at, vault_dir=vault.root, legacy_db=legacy_db, device="hub", build_atlas=False)
+        assert_indexes_equal(index, tmp_path / "full.db")
+        with contextlib.closing(open_index_ro(index)) as conn:
+            return {
+                a
+                for (a,) in conn.execute("SELECT alias FROM session_aliases WHERE session_id = ?", (session_id(cref),))
+            }
+
+    with open_old_database(legacy_db) as old:
+        beside, rows = old.rows_of(ids, names_only=kind == OLD_NAMES), old.rows_of(ids)
+    vault.put(imported_source(cref, kind), beside)
+    assert told() == set(ids)
+    vault.erase(Address("hub", imported_source(cref, kind)), reason="what siftd.db had")
+    assert told() == set()
+    (vault.root / "devices" / "hub" / "sources" / f"{disk_name(log)}.jsonl").unlink()
+    if kind == OLD_MORE:
+        assert told() == set() and get_conversation_detail(index, session_id(cref)) is None
+        return
+    assert told() == set(ids)
+    vault.put(imported_source(cref), rows)
+    assert told() == set(ids)

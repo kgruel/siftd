@@ -339,12 +339,41 @@ def _doctor_entries(entries: Sequence[Mapping[str, Any]]) -> list[str]:
     lines = []
     for e in entries[:_MOST_KINDS]:
         count = "1 record" if e["records"] == 1 else f"{e['records']:,} records"
-        logs = "1 log" if e["logs"] == 1 else f"{e['logs']:,} logs"
         since = f" since {e['since'][:10]}" if e["since"] else ""
         whose = f" of {e['owner']}" if e.get("owner") else ""
-        lines += [f"- {e['harness']} `{e['reason']}`: {count} in {logs}{since}", f"  first at {e['example']}{whose}"]
+        lines += [
+            f"- {e['harness']} `{e['reason']}`: {count} in {_logs(e['logs'])}{since}",
+            f"  first at {e['example']}{whose}",
+        ]
     more = len(entries) - _MOST_KINDS
     return [*lines, f"- and {more:,} more: --json lists them all"] if more > 0 else lines
+
+
+def _logs(count: int) -> str:
+    return "1 log" if count == 1 else f"{count:,} logs"
+
+
+def _doctor_unread(answer: Mapping[str, Any]) -> list[str]:
+    unread: Sequence[Mapping[str, Any]] = answer["logs_left_out"]
+    by_kind: dict[tuple[str, str], list[str]] = {}
+    for log in unread:
+        whose = f" of {log['owner']}" if log.get("owner") else ""
+        by_kind.setdefault((log["kind"], log["why"]), []).append(f"  {log['address']}{whose}")
+    lines = []
+    for (kind, why), named in sorted(by_kind.items(), key=lambda entry: (-len(entry[1]), entry[0])):
+        lines += [f"- {_logs(len(named))} (`{kind}`): {why}", *named[:_MOST_KINDS]]
+        if (more := len(named) - _MOST_KINDS) > 0:
+            lines.append(f"  and {more:,} more: --json lists them all")
+    erase = next((log["erase"] for log in unread if "erase" in log), None)
+    return [
+        f"{_logs(len(unread))} could not be read. Nothing of what they say is in the index:",
+        "",
+        *lines,
+        "",
+        "Each is read again once it changes, or once siftd or harnesslog is another version",
+        f"(`{answer['harnesslog']['upgrade']}`), and `siftd rebuild` tries them all.",
+        *([f"To do away with one for good: `{erase}`, then `siftd ingest`."] if erase else []),
+    ]
 
 
 def _doctor_unknown(answer: Mapping[str, Any]) -> list[str]:
@@ -369,6 +398,8 @@ def _doctor_lines(answer: Mapping[str, Any]) -> list[str]:
     if answer["ok"]:
         version = answer["harnesslog"]["version"]
         parts.append([f"Nothing to report: harnesslog {version} knows every kind of record in the logs of the index."])
+    if answer["logs_left_out"]:
+        parts.append(_doctor_unread(answer))
     if answer["not_recognized"]:
         parts.append(_doctor_unknown(answer))
     if findings := answer["findings"]:

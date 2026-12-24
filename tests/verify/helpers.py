@@ -17,11 +17,11 @@ from typing import Any
 import numpy as np
 from ftsvec import EmbedderUnavailable
 from harnesslog.decoders import HARNESSES
-from rawcask import Vault
+from rawcask import Address, Vault
 from rawcask.address import disk_name
 
 from siftd.capture.vault import capture_source
-from siftd.ids import OLD_ROWS, imported_source
+from siftd.ids import imported_source
 from siftd.paths import account_dirs
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -162,11 +162,33 @@ def seed_topic_vault(vault_dir: Path, logs_dir: Path, *, prefix: str = "cc", dev
 
 #: What a damaged line says. No report of the damage may repeat it.
 SAID = "what-somebody-said"
-#: The ways an account's folder can be one that its readers cannot read whole.
-DAMAGES = (
-    *("tag log", "tag of nothing", "vault.json", "manifest", "erasures", "facts", "log", "old rows", "no folder"),
+#: The ways a store can be one of which nobody can say what is whole in it, so that all of it is left out.
+STORE_DAMAGES = (
+    *(
+        "tag log",
+        "tag of nothing",
+        "vault.json",
+        "erasures",
+        "erasure of nothing",
+        "erased manifest",
+        "chunks",
+        "no folder",
+    ),
     *(() if os.geteuid() == 0 else ("locked",)),
 )
+#: The ways a log can be one that nobody can read, though all the others can be; and the name for what comes of it.
+LOG_DAMAGES = {
+    "manifest": "format-unknown",
+    "facts": "AttributeError",
+    "log": "UnicodeEncodeError",
+    "no time": "AssemblyError",
+    "old rows": "RowsError",
+    "chunk": "chunk-missing",
+    "altered chunk": "chunk-altered",
+    "wrong shape": "shape-mismatch",
+    "strange harness": "unknown-harness",
+}
+DAMAGES = (*STORE_DAMAGES, *LOG_DAMAGES)
 
 
 def damage_account(accounts: Path, name: str, how: str) -> Callable[[], None]:
@@ -174,53 +196,93 @@ def damage_account(accounts: Path, name: str, how: str) -> Callable[[], None]:
     return damage_store(*account_dirs(accounts, name), how)
 
 
-def damage_store(vault: Path, annotations: Path, how: str) -> Callable[[], None]:
+def _rewrite(path: Path, *, add: bytes = b"", now: bytes | None = None) -> Callable[[], None]:
+    was = path.read_bytes() if path.exists() else None
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes((was or b"") + add if now is None else now)
+    return path.unlink if was is None else lambda: path.write_bytes(was) and None
+
+
+def _set_aside(path: Path) -> Callable[[], None]:
+    aside = path.rename(path.with_name(f"{path.name}.aside"))
+    return lambda: aside.rename(path) and None
+
+
+def damage_store(vault_dir: Path, annotations: Path, how: str) -> Callable[[], None]:
     """:func:`damage_account` of any store: a machine's own is damaged in the same ways."""
-    logs = (p for p in vault.glob("devices/*/sources/*/*.jsonl") if not p.parent.name.startswith(OLD_ROWS))
-    manifest = min(logs)
-    device = manifest.parents[2]
-
-    def rewrite(path: Path, *, add: bytes = b"", now: bytes | None = None) -> Callable[[], None]:
-        was = path.read_bytes() if path.exists() else None
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes((was or b"") + add if now is None else now)
-        return path.unlink if was is None else lambda: path.write_bytes(was) and None
-
+    device = min(vault_dir.glob("devices/*"))
+    if how in LOG_DAMAGES:
+        return _damage_log(Vault(vault_dir, device.name), how)
     if how == "tag log":
-        return rewrite(annotations / "laptop.jsonl", add=f"{{{SAID}\n".encode())
+        return _rewrite(annotations / "laptop.jsonl", add=f"{{{SAID}\n".encode())
     if how == "tag of nothing":
-        return rewrite(annotations / "laptop.jsonl", add=json.dumps({"tag": SAID}).encode() + b"\n")
+        return _rewrite(annotations / "laptop.jsonl", add=json.dumps({"tag": SAID}).encode() + b"\n")
     if how == "vault.json":
-        return rewrite(vault / "vault.json", now=SAID.encode())
-    if how == "manifest":
-        return rewrite(manifest, add=f"{SAID}\n".encode())
+        return _rewrite(vault_dir / "vault.json", now=SAID.encode())
     if how == "erasures":
-        return rewrite(device / "erasures.jsonl", add=f"{SAID}\n".encode())
-    if how == "facts":
-        source = f"{manifest.parent.name}/{manifest.stem}/facts.json"
-        mend = rewrite(manifest.with_suffix("") / "facts.json.jsonl")
-        Vault(vault, device.name).put(source, json.dumps([SAID]).encode())
-        return mend
-    if how == "log":  # half of a surrogate pair, which JSON can say and no table can hold
-        said = {"type": "user", "timestamp": "2026-04-02T10:00:00Z", "message": {"role": "user", "content": "\ud800"}}
-        log = vault.parent / "half.jsonl"
-        log.write_text(json.dumps({**said, "cwd": f"/{SAID}"}) + "\n")
-        harness = next(h for h in HARNESSES if h.name == "claude_code")
-        capture_source(Vault(vault, device.name), harness, log, force=True)
-        log.unlink()
-        shown = device / "sources" / "claude_code"
-        return lambda: ((shown / "half.jsonl").unlink(), shutil.rmtree(shown / "half")) and None
-    if how == "old rows":
-        source = imported_source("session:claude_code/half")
-        Vault(vault, device.name).put(source, json.dumps({"v": 1, "tables": {SAID: {}}}).encode())
-        return (device / "sources" / f"{disk_name(source)}.jsonl").unlink
+        return _rewrite(device / "erasures.jsonl", add=f"{SAID}\n".encode())
+    if how == "erasure of nothing":
+        return _rewrite(device / "erasures.jsonl", add=json.dumps({"erase": "cap:x/y/z@1:1"}).encode() + b"\n")
+    if how == "erased manifest":  # What was erased there nobody can follow to its other copies.
+        vault = Vault(vault_dir, device.name)
+        source, goes = _another_log(vault, "erased")
+        vault.erase(Address(vault.device, source), reason="gone")
+        _rewrite(device / "sources" / f"{disk_name(source)}.jsonl", add=f"{SAID}\n".encode())
+        return goes
+    if how == "chunks":
+        return _set_aside(vault_dir / "chunks")
     if how == "no folder":
-        aside = vault.rename(vault.with_name("aside"))
-        vault.write_text(SAID)
-        return lambda: (vault.unlink(), aside.rename(vault)) and None
+        mend = _set_aside(vault_dir)
+        vault_dir.write_text(SAID)
+        return lambda: (vault_dir.unlink(), mend()) and None
     assert how == "locked", how
     device.chmod(0)
     return lambda: device.chmod(0o755)
+
+
+def _another_log(vault: Vault, name: str, *said: Mapping[str, Any]) -> tuple[str, Callable[[], None]]:
+    """Capture one more log, which says ``said``; its source, and what takes it out of the vault again."""
+    records = said or [{"type": "user", "timestamp": "2026-04-02T10:00:00Z", "cwd": f"/{SAID}", "message": {}}]
+    log = vault.root.parent / f"{name}.jsonl"
+    log.write_text("".join(json.dumps({**record, "uuid": SAID}) + "\n" for record in records))
+    harness = next(h for h in HARNESSES if h.name == "claude_code")
+    source = capture_source(vault, harness, log, force=True).source
+    log.unlink()
+    manifest = vault.root / "devices" / vault.device / "sources" / f"{disk_name(source)}.jsonl"
+    return source, lambda: (manifest.unlink(), shutil.rmtree(manifest.with_suffix(""))) and None
+
+
+def _damage_log(vault: Vault, how: str) -> Callable[[], None]:
+    device = vault.root / "devices" / vault.device / "sources"
+    if how in ("manifest", "facts"):  # of a log that is whole, if there is one: the index has read it before
+        logs = [at for at in vault.sources(device=vault.device) if at.source.count("/") == 1]
+        whole = [at.source for at in logs if not at.source.startswith("siftd.db") and not vault.generation(at).erased]
+        source, goes = (whole[0], None) if whole else _another_log(vault, "whole")
+        manifest = device / f"{disk_name(source)}.jsonl"
+        if how == "manifest":
+            mend = _rewrite(manifest, add=f"{SAID}\n".encode())
+        else:
+            mend = _rewrite(manifest.with_suffix("") / "facts.json.jsonl")
+            vault.put(f"{source}/facts.json", json.dumps([SAID]).encode())
+        return goes or mend
+    if how in ("chunk", "altered chunk"):
+        source, goes = _another_log(vault, "chunk")
+        (chunk,) = vault.generation(Address(vault.device, source)).chunks
+        packed = vault.root / "chunks" / chunk.sha256[:2] / f"{chunk.sha256}.zst"
+        mend = _set_aside(packed) if how == "chunk" else _rewrite(packed, now=SAID.encode())
+        return lambda: (mend(), goes()) and None
+    if how == "log":  # half of a surrogate pair, which JSON can say and no table can hold
+        said = {"type": "user", "timestamp": "2026-04-02T10:00:00Z", "cwd": f"/{SAID}"}
+        return _another_log(vault, "half", {**said, "message": {"role": "user", "content": "\ud800"}})[1]
+    if how == "no time":
+        return _another_log(vault, "timeless", {"type": "user", "message": {"role": "user", "content": SAID}})[1]
+    source, said = {
+        "old rows": (imported_source("session:claude_code/half"), json.dumps({"v": 1, "tables": {SAID: {}}})),
+        "wrong shape": ("claude_code/blob", SAID),
+        "strange harness": ("harness-of-tomorrow/log", SAID),
+    }[how]
+    vault.put(source, said.encode())
+    return (device / f"{disk_name(source)}.jsonl").unlink
 
 
 def build_rich_v16_db(db_path: Path) -> dict[str, Any]:

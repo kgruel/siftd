@@ -2,7 +2,9 @@
 
 Reading sessions into the index keeps a processor busy, for minutes after somebody's first push, and in this process
 every other request would wait. Several pushes at once are taken together. One that comes while an update runs is
-taken by the next. An update that fails, because the index is busy say, is tried again after a while.
+taken by the next. An update that fails, because the index is busy say, is tried again after a while. No log can keep
+one busy for long (:mod:`siftd.index.reading`); one that does not end for whatever other reason is ended, and what it
+has embedded by then the next one need not.
 """
 
 from __future__ import annotations
@@ -19,7 +21,8 @@ _log = logging.getLogger("siftd.serve")
 class Refresher:
     """Runs ``command`` once pushes have been quiet for ``quiet`` seconds, or have gone on for ``patience``; and
     ``at_start``, for what came in before. One that fails is tried ``again`` after so many seconds at first, twice as
-    many each time, and so many at most. When the server stops, a run has ``to_stop`` seconds to do so itself."""
+    many each time, and so many at most. One that takes more seconds than its ``limit`` has failed. When it is to end,
+    or the server does, it has ``to_stop`` seconds to do so itself."""
 
     def __init__(
         self,
@@ -29,10 +32,11 @@ class Refresher:
         quiet: float = 3.0,
         patience: float = 60.0,
         again: tuple[float, float] = (5.0, 900.0),
+        limit: float = 12 * 3600.0,
         to_stop: float = 10.0,
     ) -> None:
         self._command, self._quiet, self._patience = tuple(command), quiet, patience
-        self._again, self._to_stop = again, to_stop
+        self._again, self._limit, self._to_stop = again, limit, to_stop
         self._pushed, self._hurry = asyncio.Event(), asyncio.Event()
         self._waiting: list[asyncio.Future[bool]] = []
         self.failed = False  # whether the last update did, so that the index lacks what came in since
@@ -111,13 +115,20 @@ class Refresher:
             stderr=asyncio.subprocess.PIPE,
         )
         try:
-            _, said = await process.communicate()
+            async with asyncio.timeout(self._limit):
+                _, said = await process.communicate()
+        except TimeoutError:
+            await self._stop(process)
+            return 1, f"it did not end within {self._limit:,.0f} seconds"
         except asyncio.CancelledError:
-            for stop in (process.terminate, process.kill):
-                with contextlib.suppress(ProcessLookupError):
-                    stop()
-                with contextlib.suppress(TimeoutError):
-                    await asyncio.wait_for(process.wait(), self._to_stop)
-                    break
+            await self._stop(process)
             raise
         return process.returncode or 0, said.decode("utf-8", "replace")
+
+    async def _stop(self, process: asyncio.subprocess.Process) -> None:
+        for stop in (process.terminate, process.kill):
+            with contextlib.suppress(ProcessLookupError):
+                stop()
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(process.wait(), self._to_stop)
+                return

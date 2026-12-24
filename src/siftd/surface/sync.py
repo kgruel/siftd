@@ -12,7 +12,7 @@ from dataclasses import dataclass
 
 from rawcask import normalize_device
 
-from siftd.capture.exchange import Chosen, Moved, Side, Store, offered, pull, push, source_of
+from siftd.capture.exchange import Chosen, LeftOut, Moved, Side, Store, offered, pull, push, source_of
 from siftd.capture.vault import classify_vault_source
 from siftd.index import require_stores
 from siftd.index.query import CapturedLog, Placed, captured_logs
@@ -50,7 +50,7 @@ class Pushed:
     remote: str
     sessions: int  # whose log grew on the server
     size: int  # bytes; of a dry run, those of the logs without the text they name
-    left_out: tuple[tuple[str, str], ...]
+    left_out: tuple[LeftOut, ...]
     choice: Choice | None = None
     dry_run: bool = False
 
@@ -60,7 +60,7 @@ class Pulled:
     remote: str
     sessions: int
     size: int
-    left_out: tuple[tuple[str, str], ...]
+    left_out: tuple[LeftOut, ...]
     erased: tuple[ErasedLog, ...] = ()  # conversations erased on the server since the last pull, now gone here too
 
 

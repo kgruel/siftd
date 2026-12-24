@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ast
 import hashlib
+import itertools
 import json
 import math
 import re
@@ -42,6 +43,7 @@ from hypothesis import strategies as st
 
 from siftd.annotations import AnnotationEvent
 from siftd.ids import (
+    OLD_KINDS,
     OLD_MORE,
     OLD_NAMES,
     OLD_ROWS,
@@ -105,6 +107,7 @@ from siftd.index.changes import (
     diff_source_fingerprints,
     encode_inc_state,
     encode_source_entry,
+    encode_unread_entry,
     erased_ref_from_source,
     erased_refs_for,
     expand_erasures,
@@ -114,6 +117,7 @@ from siftd.index.changes import (
     is_whole_erased,
     join_old_names,
     no_inc_state,
+    old_names_erased,
     parse_inc_state,
     parse_inc_states,
     plan_peer_keys,
@@ -125,6 +129,7 @@ from siftd.index.changes import (
     source_fingerprints_from_state,
     source_key,
     split_source_key,
+    with_retries_due,
 )
 from siftd.index.columns import encode_columns
 from siftd.index.folds import FoldedSession, fold_conversation, said_in
@@ -2741,7 +2746,7 @@ def test_source_fingerprint_is_order_independent_and_sensitive(
 
 def test_stamp_wire_examples() -> None:
     """Pin stamp wire constants, canonical separators, pricing None-vs-tuple order, and watermark span sort."""
-    assert FOLD_VERSION == 8
+    assert FOLD_VERSION == 9
     assert canonical_json({"b": 1, "a": 2}) == '{"a":2,"b":1}'
 
     pe_none = PriceEntry("m", "p", 1.0, None, None, None, "test", "2026-01-01")
@@ -2866,6 +2871,18 @@ def test_source_key_and_entry_codecs_round_trip(
     assert decode_source_entry(src, enc) == SourceEntry(fp, tuple(sorted(set(refs))), erased_flag)
     assert source_fingerprints_from_state({skey: enc}) == {skey: fp}
 
+    # One that could not be read says nothing of any conversation, or keeps out those that something was erased from,
+    # and is as it was noted until it is due again.
+    noted_on, later = "2026-12-23", "2026-12-24"
+    for again, day in itertools.product(("changed", "daily", "always"), (noted_on, later)):
+        said = encode_unread_entry(fp, again, noted_on, refs if erased_flag else (), erased=erased_flag)
+        noted = json.loads(json.dumps({skey: said, "other": enc}))
+        kept = with_retries_due(noted, day)
+        stands = again == "changed" or (again == "daily" and day == noted_on)
+        still_out = tuple(sorted(set(refs))) if erased_flag else ()
+        assert decode_source_entry(src, kept[skey]) == SourceEntry(fp if stands else "", still_out, erased_flag)
+        assert kept["other"] == enc
+
     leg_tags = [
         [f"session:{src}", "t2", "2026-01-01T00:00:00Z", "leg"],
         ["session:a/0", "t1", "2026-01-01T00:00:00Z", "leg"],
@@ -2976,6 +2993,32 @@ def test_a_conversation_is_known_by_all_the_names_anybody_gave_it(names: list[Ol
             ref, tuple(sorted({i for s in of_it for i in s.ids})), tuple(sorted({t for s in of_it for t in s.tags}))
         )
     assert join_old_names([*data.draw(st.permutations(names)), *joined.values()]) == joined
+
+
+@given(
+    kinds=st.dictionaries(st.sampled_from(OLD_KINDS), st.sampled_from(["there", "erased", "untold"])),
+    elsewhere=st.sampled_from([None, "there", "erased"]),
+    log=st.sampled_from([None, "whole", "went on"]),
+)
+def test_old_names_stay_in_the_old_database_once_what_was_imported_is_erased(
+    kinds: dict[str, str], elsewhere: str | None, log: str | None
+) -> None:
+    """All of it, by what its files say. Of one that says nothing nobody takes it to be there, nor to be erased unless
+    its conversation was. What another machine imported is that machine's."""
+    ref = "session:claude_code/s"
+    states = {source_key("hub", imported_source(ref, kind)): is_ for kind, is_ in kinds.items()}
+    entries = {
+        key: SourceEntry("fp", (ref,) if state == "there" else (), state == "erased") for key, state in states.items()
+    }
+    if elsewhere:
+        entries[source_key("bench", imported_source(ref))] = SourceEntry("fp", (ref,), elsewhere == "erased")
+    if log:
+        entries[source_key("bench", "claude_code/s")] = SourceEntry("fp", (ref,), False)
+    untold = {key for key, is_ in states.items() if is_ == "untold"}
+    went_on = {source_key("bench", "claude_code/s")} if log == "went on" else set()
+    out = old_names_erased(entries, device="hub", untold=untold, went_on=went_on)
+    had = set(kinds.values())
+    assert out == ({ref} if "there" not in had and ("erased" in had or ("untold" in had and went_on)) else set())
 
 
 def test_changes_rules_examples() -> None:

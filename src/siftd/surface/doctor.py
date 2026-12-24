@@ -1,7 +1,8 @@
 """``siftd doctor``: what a person should know of their archive and would not hear otherwise.
 
-First of all the records that harnesslog did not recognize, for a harness changes its format without a word. Then what
-an ingest says once and is gone with its output, and whether the index is one this siftd can answer from.
+First of all the logs that could not be read, and the records that harnesslog did not recognize, for a harness changes
+its format without a word. Then what an ingest says once and is gone with its output, and whether the index is one this
+siftd can answer from.
 
 It looks and does nothing else: it writes no file, not even a lock, and opens no connection. So it leaves out what only
 making an index can tell, such as why the vectors of 0.17 were not taken over.
@@ -9,23 +10,26 @@ making an index can tell, such as why the vectors of 0.17 were not taken over.
 
 from __future__ import annotations
 
+import shlex
 import sys
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from pathlib import Path
 from typing import Any
 
 import harnesslog
 from faceplate import Remainder
 from rawcask import Address, Reader
+from rawcask.address import disk_name
 
-from siftd.capture.vault import find_erased_copies
+from siftd.capture.vault import NotCaptured, find_erased_copies
 from siftd.index import StoresGoneError, require_stores
 from siftd.index.fingerprints import UnreadableAccount, reading
-from siftd.index.query import IndexState, get_index_state
+from siftd.index.query import IndexState, UnreadLog, get_index_state
 from siftd.index.rebuild import StoreDirs, look_over, store_dirs
-from siftd.paths import list_accounts
+from siftd.paths import account_dirs, list_accounts
 
 HARNESSLOG_ISSUES = "https://github.com/kgruel/harnesslog/issues"
+_EXAMPLES = 5  # logs that a line of an ingest names
 _OWN = "this machine"  # its own store, where a finding needs a name for it
 
 _INDEX_NOTES = {
@@ -58,6 +62,25 @@ def not_recognized(records: int) -> Remainder:
     return Remainder(kind="not-recognized", note=note, count=records)
 
 
+def _named(what: Sequence[str]) -> str:
+    more = f" and {len(what) - _EXAMPLES:,} more" if len(what) > _EXAMPLES else ""
+    return ", ".join(what[:_EXAMPLES]) + more
+
+
+def unread(logs: Sequence[UnreadLog]) -> Remainder:
+    """The line of an ingest: what may be done about them stands in the answer of ``siftd doctor``."""
+    which = _named([f"{log.at}{f' of {log.owner}' if log.owner else ''} ({log.kind})" for log in logs])
+    what = "1 log cannot be read and is" if len(logs) == 1 else f"{len(logs):,} logs cannot be read and are"
+    note = f"{what} left out of the index: {which}. `siftd doctor` says what may help"
+    return Remainder(kind="log-unread", note=note, count=len(logs))
+
+
+def not_captured(logs: Sequence[NotCaptured]) -> Remainder:
+    which = _named([f"{log.path} ({log.kind})" for log in logs])
+    what = "1 log" if len(logs) == 1 else f"{len(logs):,} logs"
+    return Remainder(kind="log-not-captured", note=f"{what} could not be captured: {which}", count=len(logs))
+
+
 def _only_in_old_database(count: int, legacy_db: Path | None) -> Remainder:
     what, them = ("1 conversation is", "it") if count == 1 else (f"{count:,} conversations are", "them")
     note = f"{what} only in {legacy_db}, the database of siftd 0.17: `siftd db import` takes {them} into the vault"
@@ -81,8 +104,8 @@ def examine(
     legacy_db: Path | None,
     device: str,
 ) -> dict[str, Any]:
-    """What ``siftd doctor`` answers. ``ok`` is that there is nothing in ``not_recognized`` and ``findings``;
-    ``left_out`` counts what else harnesslog could not take in, which every archive has some of."""
+    """What ``siftd doctor`` answers. ``ok`` is that there is nothing in ``logs_left_out``, ``not_recognized`` and
+    ``findings``; ``left_out`` counts what else harnesslog could not take in, which every archive has some of."""
     index = get_index_state(index_path)
     findings = []
     if index.standing in _INDEX_NOTES:
@@ -105,13 +128,49 @@ def examine(
     unknown = [entry for entry in index.ledger if entry["news"]]
     usual = [entry for entry in index.ledger if not entry["news"]]
     return {
-        "ok": not unknown and not findings,
+        "ok": not index.unread and not unknown and not findings,
         "index": {"path": str(index_path), "standing": index.standing},
         "harnesslog": {"version": harnesslog.__version__, "upgrade": how_to_upgrade(), "issues": HARNESSLOG_ISSUES},
+        "logs_left_out": [_unread_log(log, vault_dir, accounts_dir) for log in index.unread],
         "not_recognized": [{key: said for key, said in entry.items() if key != "news"} for entry in unknown],
         "left_out": [{key: said for key, said in entry.items() if key != "news"} for entry in usual],
         "findings": [{"kind": finding.kind, "note": finding.note} for finding in findings],
     }
+
+
+#: What became of the reading of a log, for a person. Any other name is one that harnesslog or siftd gave up with.
+_UNREAD = {
+    "out-of-time": "to read it took too long, so it was stopped; it is tried once a day",
+    "died": "the process that read it crashed or was killed; it is tried once a day",
+    "not-tried": "it waits for tomorrow, as the other logs of the same account took too long together today",
+    "no-room": "there is not the room on the disk to lay it out; it is tried once a day",
+    "MemoryError": "it takes more memory to read than half of what this machine has",
+    "LogTooLarge": "it holds more than siftd reads of one log",
+    "unknown-harness": "this siftd does not know its harness, and a newer one may",
+    "shape-mismatch": "it is not kept as the logs of its harness are, and a newer siftd may know why",
+    "chunk-missing": "a part of it is not in the vault; a backup may have it, or the machine it is from",
+    "chunk-altered": "a part of it is damaged in the vault; a backup may have it whole, or the machine it is from",
+    "format-unknown": "what the vault has noted of it is damaged, or was written by a newer siftd: "
+    "{}, or a file in the folder of the same name. Until that is mended or taken away, the text of what is erased "
+    "stays on the disk, though siftd shows it nowhere",
+}
+
+
+def _unread_log(log: UnreadLog, vault_dir: Path, accounts_dir: Path | None) -> dict[str, Any]:
+    """An entry of ``logs_left_out``, with the command that does away with the log. Where the vault cannot tell what
+    the log is, it cannot erase it either; then the entry names the file that is damaged."""
+    if log.kind.startswith("E") and log.kind.isupper():  # as `errno` has it
+        why = "a file of it cannot be opened in the vault"
+    else:
+        why = _UNREAD.get(log.kind, "harnesslog and siftd can make no sense of it")
+    entry = {"address": str(log.at), "harness": log.harness, "kind": log.kind}
+    command = ["siftd", "erase", str(log.at)]
+    if log.owner is not None and accounts_dir is not None:
+        entry["owner"], vault_dir = log.owner, account_dirs(accounts_dir, log.owner)[0]
+        command += ["--vault", str(vault_dir)]
+    manifest = vault_dir / "devices" / log.at.device / "sources" / f"{disk_name(log.at.source)}.jsonl"
+    entry["why"] = why.format(manifest)
+    return entry if why != entry["why"] else {**entry, "erase": shlex.join(command)}
 
 
 def _stores(index: IndexState, own: StoreDirs, accounts_dir: Path | None, *, server: str) -> Iterator[Remainder]:

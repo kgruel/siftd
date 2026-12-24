@@ -11,6 +11,9 @@ something is said in ``siftd.db`` alone, all its rows go in beside the log. The 
 is lost with the file. Only what was erased stays behind there: where something was erased from a conversation, nobody
 can tell whether that is what the log lacks, and it is not to come back.
 
+siftd 0.17 may go on after an import, and call a conversation by another id, give it a tag of its own, or learn the git
+remote of its folder. The next import takes that in too, together with what the first one did.
+
 It is the index that says what is to be imported, for it knows what the logs hold and what was erased: so it has to be
 one of the stores as they are now. ``siftd.db`` itself is only read. The conversations go in last and one at a time, so
 an import that is cut off has taken in whole ones. The others still come from ``siftd.db``, and the next one takes them.
@@ -35,13 +38,14 @@ from siftd.index.folds import said_in
 from siftd.index.query import OldShare, get_index_state, only_in_old_database, shares_of_old_database
 from siftd.index.rebuild import StoreDirs, store_dirs
 from siftd.legacy.reader import read_legacy_db
-from siftd.legacy.rows import OldConversation, OldDatabase, open_old_database, read_rows
+from siftd.legacy.rows import OldConversation, OldDatabase, join_names, open_old_database, read_rows
 from siftd.paths import list_accounts
 from siftd.surface.backup import MARKER, in_backup
 from siftd.surface.ops import CallContext, update_index_of
 
 _NO_FILE_NAME = "an id that is too long for the name of a file"
 _SAYS_MORE = "it says more there than in what was imported before"
+_UNREAD = "what was imported of it before cannot be read any more, and `siftd doctor` says why"
 
 
 class CannotImport(ValueError):
@@ -107,7 +111,7 @@ def import_old_database(ctx: CallContext, *, dry_run: bool = False) -> OldImport
     with open_old_database(legacy_db) as old:
         plans = _plans(ctx, old.conversations(), shares, left=left, unseen=unseen)
         for plan in plans:
-            _compare(plan, ctx, legacy_db, unseen)
+            _compare(plan, ctx, legacy_db, old, unseen)
         tags = sum(_import_tags(plan, ctx.device, dry_run=dry_run) for plan in plans)
         if not dry_run:
             size = sum(_import_rows(plan, old, normalize_device(ctx.device), left, unseen) for plan in plans)
@@ -164,6 +168,8 @@ def _plans(
                     unseen[f"what is kept of {account} cannot be read"] += 1
                 else:
                     left["no folder can have the name of their account"] += 1
+            elif one.ref in plan.share.unread & (plan.share.only_there | plan.share.in_vault):
+                (left if one.ref in plan.share.only_there else unseen)[_UNREAD] += 1
             elif one.ref in plan.share.only_there:
                 plan.rows.setdefault(one.ref, []).append(one.id)
             elif one.ref in plan.share.in_vault:
@@ -173,9 +179,10 @@ def _plans(
     return list(plans.values())
 
 
-def _compare(plan: _Plan, ctx: CallContext, legacy_db: Path, unseen: Counter[str]) -> None:
+def _compare(plan: _Plan, ctx: CallContext, legacy_db: Path, old: OldDatabase, unseen: Counter[str]) -> None:
     """Settle what goes in of each conversation of ``plan`` that the vault has too: all that ``siftd.db`` has of it,
-    where it says something that siftd keeps nowhere else, and only what it was called where it does not."""
+    where it says something that siftd keeps nowhere else, and only what it was called where it does not, unless that
+    was imported before."""
     if not plan.names or plan.dirs.vault is None:
         return
     vault, imported = Vault(plan.dirs.vault, normalize_device(ctx.device)), plan.share.imported
@@ -189,16 +196,38 @@ def _compare(plan: _Plan, ctx: CallContext, legacy_db: Path, unseen: Counter[str
             plan.fuller[ref] = plan.names[ref]
         else:
             with reading(plan.account, plan.dirs.vault):
-                rows = [old for source in before for old in read_rows(vault.read(Address(vault.device, source)))]
-            if texts - texts_of(told for old in rows for told in said_in(old.conversation)):
+                rows = [row for source in before for row in read_rows(vault.read(Address(vault.device, source)))]
+            if texts - texts_of(told for row in rows for told in said_in(row.conversation)):
                 still_more.add(ref)
     if still_more:
         unseen[_SAYS_MORE] += len(still_more)
-    plan.names = {
-        ref: ids
-        for ref, ids in plan.names.items()
-        if ref not in plan.fuller and imported.isdisjoint(imported_source(ref, kind) for kind in OLD_KINDS)
-    }
+    with reading(plan.account, plan.dirs.vault):
+        plan.names = {ref: ids for ref, ids in plan.names.items() if _has_other_names(plan, ref, vault, old)}
+
+
+def _has_other_names(plan: _Plan, ref: str, vault: Vault, old: OldDatabase) -> bool:
+    """Whether the names of a conversation are to go in: where nothing imported of it says what ``siftd.db`` calls it.
+    Names that are in have the last word, so they are kept up beside all its rows too. What was erased of anything
+    imported does not go in again."""
+    sources = {kind: source for kind in OLD_KINDS if (source := imported_source(ref, kind)) in plan.share.imported}
+    imported = {kind: vault.generation(Address(vault.device, source)) for kind, source in sources.items()}
+    if any(one.erased for one in imported.values()) or (ref in plan.fuller and OLD_NAMES not in imported):
+        return False
+    if not imported:
+        return True
+    held = vault.read(imported[OLD_NAMES if OLD_NAMES in imported else next(iter(imported))].address)
+    now = old.rows_of(plan.names[ref], owner=plan.account, names_only=True)
+    return now != held and not _called(now) <= _called(held)
+
+
+def _called(rows: bytes) -> set[tuple[str, str]]:
+    """What a conversation was called: its ids in ``siftd.db``, the tags that siftd 0.17 gave it by itself, and the git
+    remote of its folder, which is what its project goes by."""
+    names: set[tuple[str, str]] = set()
+    for said in read_rows(rows):
+        names |= {("id", said.legacy_id), *(("tag", tag) for tag in said.derived_tags)}
+        names |= {(said.legacy_id, said.git_remote)} if said.git_remote else set()
+    return names
 
 
 def _import_tags(plan: _Plan, device: str, *, dry_run: bool) -> int:
@@ -227,9 +256,12 @@ def _import_rows(plan: _Plan, old: OldDatabase, device: str, left: Counter[str],
             (OLD_ROWS, plan.rows, left),
         ):
             for ref, ids in list(taken.items()):
-                rows = old.rows_of(ids, owner=plan.account, names_only=kind == OLD_NAMES)
+                source, names_only = imported_source(ref, kind), kind == OLD_NAMES
+                rows = old.rows_of(ids, owner=plan.account, names_only=names_only)
+                if names_only and source in plan.share.imported:
+                    rows = join_names(vault.read(Address(vault.device, source)), rows)
                 try:
-                    size += vault.put(imported_source(ref, kind), rows).bytes
+                    size += vault.put(source, rows).bytes
                 except VaultError as exc:
                     if exc.code != "address-invalid":
                         raise

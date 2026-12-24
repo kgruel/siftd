@@ -7,13 +7,13 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import date, timedelta
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 from harnesslog.decoders import HARNESSES
 from rawcask import Address
 
 from siftd.index._rules import AUTO_TAG_VOCABULARY, parse_date_bound, parse_model_name
-from siftd.index.ledger import is_news
+from siftd.index.ledger import UNREAD, is_news
 from siftd.pricing import PricingTable, compute_cost, load_pricing_reference
 
 _DOW_LABELS = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
@@ -569,14 +569,38 @@ def build_workspace_detail(
     }
 
 
+class UnreadLog(NamedTuple):
+    """A log that is left out of the index by itself: whose it is, where it is captured, and what became of the
+    reading."""
+
+    owner: str | None
+    at: Address
+    harness: str
+    kind: str
+
+
+def unread_logs(conn: sqlite3.Connection) -> tuple[UnreadLog, ...]:
+    """Every log that is left out of the index because it could not be read."""
+    rows = conn.execute(
+        "SELECT owner, device, source, generation, harness, reason FROM source_ledger WHERE disposition = ? "
+        "ORDER BY owner, device, source",
+        (UNREAD,),
+    )
+    return tuple(
+        UnreadLog(r["owner"], Address(r["device"], r["source"], r["generation"]), r["harness"], r["reason"])
+        for r in rows
+    )
+
+
 def build_ledger(conn: sqlite3.Connection) -> list[dict[str, Any]]:
-    """What harnesslog could not take in, over every log: for each harness and reason how many records in how many
+    """What harnesslog could not take in of the logs it read: for each harness and reason how many records in how many
     logs, since when, and the first of them to look at. The most first."""
     rows = conn.execute(
         "SELECT *, SUM(records) OVER kind AS in_all, COUNT(*) OVER kind AS logs, "
         "ROW_NUMBER() OVER (kind ORDER BY first_at IS NULL, first_at, owner, device, source) AS place "
-        "FROM source_ledger WINDOW kind AS (PARTITION BY harness, disposition, reason) "
-        "ORDER BY in_all DESC, harness, disposition, reason"
+        "FROM source_ledger WHERE disposition != ? WINDOW kind AS (PARTITION BY harness, disposition, reason) "
+        "ORDER BY in_all DESC, harness, disposition, reason",
+        (UNREAD,),
     )
     return [
         {

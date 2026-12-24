@@ -18,16 +18,16 @@ import json
 import sqlite3
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal
 
 from ftsvec import Embedder, VectorStore
 from ftsvec import Index as SearchIndex
 from ftsvec.keys import chunk_key
-from rawcask import Address, Generation, Vault, VaultError
+from rawcask import VaultError, normalize_device
 
 from siftd.annotations import AnnotationEvent
-from siftd.capture.vault import Format
 from siftd.config import device_name
 from siftd.ids import imported_ref, session_id, session_ref
 from siftd.index import rebuild as idx_rebuild
@@ -40,21 +40,25 @@ from siftd.index._db import (
     is_sqlite_busy,
     ro_connection,
 )
+from siftd.index._query_stats import unread_logs
 from siftd.index.changes import (
+    ErasureExpansion,
     OldNames,
     SessionRank,
+    SourceEntry,
     Unsaid,
     count_unsaid,
     decode_source_entry,
     decode_unsaid,
     diff_source_fingerprints,
     encode_inc_state,
-    encode_source_entry,
     expand_erasures,
     filter_aliases,
     inc_state_key,
     join_old_names,
     no_inc_state,
+    old_names_erased,
+    old_texts_erased,
     parse_inc_state,
     parse_inc_states,
     plan_peer_keys,
@@ -65,13 +69,13 @@ from siftd.index.changes import (
     source_fingerprints_from_state,
     source_key,
     split_source_key,
+    with_retries_due,
 )
 from siftd.index.fingerprints import (
-    DecodedVaultSource,
+    Log,
     UnreadableAccount,
+    VaultScan,
     compute_build_stamp,
-    decode_vault_source,
-    reading,
     scan_account,
     scan_vault_fingerprints,
 )
@@ -84,20 +88,19 @@ from siftd.index.lineage import (
     match_unresolved_children,
     resolve_session_links,
 )
+from siftd.index.reading import LogReader
 from siftd.index.rebuild import (
     RebuildResult,
     StoreDirs,
     count_not_recognized,
     desired_tags,
     finalize_meta_and_vectors,
-    insert_folded_session,
-    insert_many,
-    insert_workspace,
     name_projects,
     store_dirs,
     tag_events,
     without_unreadable_accounts,
 )
+from siftd.index.schema import insert_folded_session, insert_many, insert_workspace
 from siftd.index.stamp import FOLD_VERSION
 from siftd.index.tags import (
     TagRow,
@@ -118,9 +121,10 @@ from siftd.paths import list_accounts
 from siftd.pricing import PricingTable, load_pricing_reference
 
 #: An update holds all it reads of the sources that changed until it writes, about 0.2 MB of a conversation of 130 KB.
-#: Where more than so many did, a rebuild makes the index, which holds one at a time: after ``siftd db import`` of an
-#: old archive, or the first pull of one.
+#: Where more than so many did, or they come to more than so many bytes, a rebuild makes the index, which holds one
+#: conversation at a time: after ``siftd db import`` of an old archive, or the first pull of one.
 MOST_IN_PLACE = 2000
+MOST_HELD = 1 << 28
 
 
 @dataclass(frozen=True, slots=True)
@@ -149,8 +153,7 @@ class _AccountUpdate:
     new: bool  # the index holds nothing of it, and no record
     has_legacy: bool  # siftd.db holds conversations of it, which only a rebuild reads
     server: str
-    vault: Vault | None = None
-    addrs: dict[str, tuple[Format, Address, Generation]] = field(default_factory=dict)
+    logs: dict[str, Log] = field(default_factory=dict)
     fps: dict[str, str] = field(default_factory=dict)
     plan: _IncPlan | None = None
     record: str = ""  # its inc_state once the plan is carried out
@@ -162,11 +165,14 @@ class _AccountUpdate:
 
     def scan(self) -> None:
         """Take the fingerprints of what its vault holds now."""
-        self.vault, self.addrs, self.fps = (
-            scan_vault_fingerprints(self.dirs.vault)
-            if self.name is None
-            else scan_account(self.name, self.dirs.vault, self.dirs.annotations)
+        self.logs, self.fps = (
+            scan_vault_fingerprints(self.dirs.vault) if self.name is None else scan_account(self.name, *self.dirs)
         )
+
+    def make_plan(self, reader: LogReader, pricing: PricingTable, *, today: str) -> bool:
+        """Read what changed; whether that is enough to say what is to be done. If not, only a full rebuild can."""
+        self.plan = _plan_incremental_vault(self, reader, pricing, today=today)
+        return self.plan is not None
 
     def to_read(self) -> int:
         """How many sources are not as the record says."""
@@ -347,7 +353,7 @@ def _fast_noop_result(
             from_vault = int(meta.get("from_vault", "0"))
             from_legacy = int(meta.get("from_legacy", "0"))
             annotations_applied = count_user_tags(existing_tags)
-            not_recognized = count_not_recognized(ro)
+            not_recognized, unread = count_not_recognized(ro), unread_logs(ro)
             chunks_with_vectors, atlas_status = 0, "no_index"
             if vectors_dir is not None and embedder is not None:
                 store = VectorStore(vectors_dir, embedder)
@@ -373,21 +379,15 @@ def _fast_noop_result(
         not_indexed=_not_indexed(accounts),
         accounts_left_out=left_out,
         not_recognized=not_recognized,
+        unread=unread,
     )
 
 
-def _decode_one_source(
-    vault: Vault, where: tuple[Format, Address, Generation], pricing: PricingTable, *, account: str | None
-) -> tuple[DecodedVaultSource, list[FoldedSession]]:
-    harness, addr, generation = where
-    with reading(account, addr):
-        decoded = decode_vault_source(vault, harness, addr, pricing, generation=generation, account=account)
-        return decoded, list(decoded.sessions)
-
-
-def _plan_incremental_vault(account: _AccountUpdate, pricing: PricingTable) -> _IncPlan | None:
+def _plan_incremental_vault(
+    account: _AccountUpdate, reader: LogReader, pricing: PricingTable, *, today: str
+) -> _IncPlan | None:
     """What an account's changed sources come to, or None when only a full rebuild can tell."""
-    vault, current_addrs, current_fps = account.vault, account.addrs, account.fps
+    logs, current_fps = account.logs, account.fps
     prev_sources: Mapping[str, Any] = account.state["sources"]
     unsaid, tagged = account.unsaid, account.tagged
     prev_info = {k: decode_source_entry(split_source_key(k)[1], v) for k, v in prev_sources.items()}
@@ -412,34 +412,31 @@ def _plan_incremental_vault(account: _AccountUpdate, pricing: PricingTable) -> _
             prev_erased_cleared = True
             unerased_src_names.add(split_source_key(key)[1])
 
-    for key in current_addrs:
-        if key not in changed_keys or vault is None:
-            continue
-        addr = current_addrs[key][1]
+    changed = [key for key in logs if key in changed_keys]
+    reads = reader.read((logs[key] for key in changed), pricing, account=account.name)
+    for key, read in zip(changed, reads, strict=True):
+        source = logs[key].address.source
         prev_entry = prev_info.get(key)
         prev_erased = prev_entry.erased if prev_entry is not None else False
         if prev_entry is not None:
             affected_refs.update(prev_entry.refs)
-        dec, folded_list = _decode_one_source(vault, current_addrs[key], pricing, account=account.name)
-        ledger.extend(dec.ledger)
-        old_names.extend(dec.old_names)
-        if dec.status == "skip":
-            if prev_erased:
-                prev_erased_cleared = True
-                unerased_src_names.add(addr.source)
+        sessions = list(read.sessions)
+        if reader.given > MOST_HELD:
+            return None
+        ledger.extend(read.ledger)
+        old_names.extend(read.old_names)
+        refs = read.refs_of(sessions)
+        new_sources[key] = read.entry(source, current_fps[key], refs, today=today)
+        if read.status == "erased":
+            affected_refs.update(read.erased_refs)
+            newly_erased_src_names.add(source)
             continue
-        if dec.status == "erased":
-            new_sources[key] = encode_source_entry(addr.source, current_fps[key], dec.erased_refs, erased=True)
-            affected_refs.update(dec.erased_refs)
-            newly_erased_src_names.add(addr.source)
-        else:
-            refs = dec.refs_of(folded_list)
-            new_sources[key] = encode_source_entry(addr.source, current_fps[key], refs, erased=False)
+        if prev_erased:
+            prev_erased_cleared = True
+            unerased_src_names.add(source)
+        if read.status == "live":
             affected_refs.update(refs)
-            live_by_key[key] = folded_list
-            if prev_erased:
-                prev_erased_cleared = True
-                unerased_src_names.add(addr.source)
+            live_by_key[key] = sessions
 
     expansion = expand_erasures(new_sources, newly_erased_sources=newly_erased_src_names)
     affected_refs.update(expansion.newly_erased_peer_refs)
@@ -453,20 +450,20 @@ def _plan_incremental_vault(account: _AccountUpdate, pricing: PricingTable) -> _
     untagged = {ref for ref, u in unsaid.items() if u.kept and ref not in tagged} - affected_refs
     affected_refs.update(ref for ref, u in unsaid.items() if not u.kept and ref in tagged)
 
-    ordered_keys = list(current_addrs)
+    ordered_keys = list(logs)
     live_affected = affected_refs - expansion.erased_refs
-    if vault is not None:
-        for key in plan_peer_keys(
-            ordered_keys,
-            expansion.decoded,
-            changed_keys=changed_keys,
-            erased_sources=expansion.erased_sources,
-            live_affected_refs=live_affected,
-        ):
-            dec, folded_list = _decode_one_source(vault, current_addrs[key], pricing, account=account.name)
-            old_names.extend(dec.old_names)
-            if dec.status == "live":
-                live_by_key[key] = [f for f in folded_list if f.canonical_ref in live_affected]
+    peers = plan_peer_keys(
+        ordered_keys,
+        expansion.decoded,
+        changed_keys=changed_keys,
+        erased_sources=expansion.erased_sources,
+        live_affected_refs=live_affected,
+    )
+    for key, read in zip(peers, reader.read((logs[key] for key in peers), pricing, account=account.name), strict=True):
+        if read.status != "live":
+            return None  # It was read before, and is as it was: whatever ails it now is not of this update.
+        old_names.extend(read.old_names)
+        live_by_key[key] = [f for f in read.sessions if f.canonical_ref in live_affected]
 
     winners = select_vault_winners(
         ordered_keys,
@@ -490,9 +487,17 @@ def _plan_incremental_vault(account: _AccountUpdate, pricing: PricingTable) -> _
     if account.has_legacy:
         # siftd.db may have a copy to put in the place of one that went. And which ids are siftd.db's own is not noted:
         # what a source in the vault no longer says may still stand there.
-        lost = {ref for key in (*modified, *removed) if (ref := imported_ref(split_source_key(key)[1]))}
+        lost = {
+            ref
+            for key in (*modified, *removed)
+            if (ref := imported_ref(split_source_key(key)[1])) and not _says_nothing_still(key, prev_info, expansion)
+        }
         if account.new or prev_erased_cleared or not expansion.erased_refs.issuperset({*to_delete, *lost}):
             return None
+        if _staying_there(account, expansion.decoded) != _staying_there(account, prev_info):
+            return None
+        if any(imported_ref(log.address.source) in affected_refs for log in logs.values() if log.generation is None):
+            return None  # Whether it is erased is told by how its conversation goes.
         if any((was := unsaid.get(f.canonical_ref)) and was.legacy and not was.kept for _, f in to_upsert):
             return None  # It comes back with the ids siftd.db has for it.
     to_upsert.sort(key=lambda item: item[1].session_id)
@@ -508,6 +513,19 @@ def _plan_incremental_vault(account: _AccountUpdate, pricing: PricingTable) -> _
         join_old_names(old_names),
         frozenset(renamed),
     )
+
+
+def _staying_there(account: _AccountUpdate, entries: Mapping[str, SourceEntry]) -> tuple[set[str], set[str]]:
+    """The conversations whose names, and those whose texts, stay in ``siftd.db`` by what ``entries`` say is erased."""
+    found, device = VaultScan(account.logs, account.fps), normalize_device(account.server)
+    names = old_names_erased(entries, device=device, untold=found.untold(), went_on=found.went_on())
+    return names, old_texts_erased(entries)
+
+
+def _says_nothing_still(key: str, before: Mapping[str, SourceEntry], now: ErasureExpansion) -> bool:
+    """Whether a source gave nothing to the index and still does not, and is erased if it was."""
+    was, entry = before[key], now.decoded.get(key)
+    return entry is not None and not was.refs and not entry.refs and was.erased == entry.erased
 
 
 def _existing_row_is_stale(row: sqlite3.Row, ref: str, plan: _IncPlan) -> bool:
@@ -982,8 +1000,7 @@ def _apply_phase2_incremental(
     for name in leaving:
         sessions_changed |= _take_out(conn, search_idx, name)
     for account in accounts:
-        with reading(account.name, account.dirs.vault):  # what a log says may be nothing a table can hold
-            changed = _apply_account(conn, search_idx, account)
+        changed = _apply_account(conn, search_idx, account)
         if changed is None:
             return None
         sessions_changed |= changed
@@ -1023,6 +1040,7 @@ def _apply_phase2_incremental(
         vectors_embedded=embedded_now,
         accounts_left_out=left_out,
         not_recognized=count_not_recognized(conn),
+        unread=unread_logs(conn),
     )
 
 
@@ -1214,7 +1232,7 @@ def update_index(
     if status0 != "ok" or loaded is None:
         return _fallback()
     ver0, meta0 = loaded
-    states = parse_inc_states(meta0)
+    states, today = parse_inc_states(meta0), datetime.now(UTC).date().isoformat()
     if (
         ver0 != idx_schema.INDEX_SCHEMA_VERSION
         or meta0.get("fold_version") != str(FOLD_VERSION)
@@ -1222,6 +1240,8 @@ def update_index(
         or states is None
     ):
         return _fallback()
+    for state in states.values():
+        state["sources"] = with_retries_due(state["sources"], today)
 
     # Phase 1 (no lock, no SQL on the index): scan every vault's fingerprints, check fast no-op, decode changed
     # sources, pre-embed.
@@ -1236,8 +1256,8 @@ def update_index(
         )
     except VaultError:
         return _fallback()  # this machine's own vault: a rebuild says what is wrong with it
-    leaving = sorted(name for name in states.keys() - {account.name for account in accounts} if name is not None)
     db_id = hashlib.sha256(str(index_path.resolve()).encode("utf-8")).hexdigest()
+    leaving = sorted(name for name in states.keys() - {account.name for account in accounts} if name is not None)
     if (
         meta0.get("db_id") == db_id
         and not leaving
@@ -1254,10 +1274,12 @@ def update_index(
     pricing = PricingTable(pricing_entries)
     del pricing_entries
     pre_embedded = 0
-    for account in accounts:
-        account.plan = _plan_incremental_vault(account, pricing)
-        if account.plan is None:
-            return _fallback()
+    with idx_schema.run_folder(index_path) as folder, LogReader(folder) as reader:
+        in_place = all(account.make_plan(reader, pricing, today=today) for account in accounts)
+    if not in_place:
+        for account in accounts:
+            account.plan = None  # A rebuild is not to hold what was read as well.
+        return _fallback()
     for account in accounts:
         assert account.plan is not None
         pre_embedded += _pre_embed_chunks(index_path, vectors_dir, embedder, account.plan)

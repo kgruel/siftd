@@ -9,6 +9,7 @@ import io
 import json
 import os
 import re
+import shlex
 import shutil
 import socket
 import sqlite3
@@ -36,7 +37,15 @@ from harnesslog.decoders import HARNESSES, claude_code
 from hypothesis import assume, given
 from hypothesis import strategies as st
 from rawcask import Address, Erased, Pass, Reader, Vault, VaultError
-from verify.helpers import SAID, ConceptStubEmbedder, build_rich_v16_db, damage_account, seed_topic_vault
+from verify.helpers import (
+    LOG_DAMAGES,
+    SAID,
+    ConceptStubEmbedder,
+    build_rich_v16_db,
+    damage_account,
+    damage_store,
+    seed_topic_vault,
+)
 
 from siftd.capture import vault as capture_vault
 from siftd.cli import main as cli_main
@@ -168,6 +177,7 @@ def test_translate_error_domain_mapping() -> None:
     assert isinstance(translate_error(VaultError("source-unknown", "x")), NotFound)
     assert isinstance(translate_error(VaultError("address-invalid", "x")), BadInput)
     assert isinstance(translate_error(VaultError("chunk-missing", "x")), Unavailable)
+    assert str(translate_error(OSError(errno.ENOSPC, "no room", "/there"))) == "no room: /there"
     assert isinstance(translate_error(FileNotFoundError("no such session")), NotFound)
     assert isinstance(translate_error(ValueError("bad query")), BadInput)
     boxed = translate_error(OSError(errno.EROFS, "Read-only file system", "/data/index.db.lock"))
@@ -406,9 +416,9 @@ def test_ingest_erases_another_devices_copy_of_an_erased_line(tmp_path: Path) ->
     assert not idx_query.list_conversations(ctx.index_path, search="zanzibar")["conversations"]
 
 
-@pytest.mark.parametrize("how", ["erasures", "tag log", "facts", "chunks"])
+@pytest.mark.parametrize("how", ["erasures", "erasure of nothing", "tag log", "erased manifest", "chunks"])
 def test_an_account_that_cannot_be_read_is_named_and_stops_nobody_else(tmp_path: Path, how: str) -> None:
-    """Whichever step finds it: letting erasures reach every copy, looking the accounts over, or reading a log."""
+    """Whichever step finds it: letting erasures reach every copy, or looking the accounts over."""
     ctx = replace(_ctx(tmp_path), accounts_dir=tmp_path / "accounts", device="hub")
     assert ctx.accounts_dir is not None
     for name in ("ada", "bob"):
@@ -424,18 +434,13 @@ def test_an_account_that_cannot_be_read_is_named_and_stops_nobody_else(tmp_path:
         rows = idx_query.list_conversations(ctx.index_path)["conversations"]
         return {row["owner"] for row in rows}, said["remainder"]
 
-    if how == "chunks":
-        aside = (vault.root / "chunks").rename(tmp_path / "aside")
-        mend = lambda: aside.rename(vault.root / "chunks")  # noqa: E731
-    else:
-        mend = damage_account(ctx.accounts_dir, "bob", how)
+    mend = damage_account(ctx.accounts_dir, "bob", how)
     for op in ("ingest", "rebuild", "ingest"):
         owners, (told,) = run(op)
         assert (owners, told["kind"]) == ({"ada"}, "account-unreadable")
         assert "bob" in told["note"] and SAID not in told["note"] and "\n" not in told["note"]
-        # What only reading the logs shows, the doctor cannot say; that nothing of bob is there, it can.
         (found,) = _doctor(ctx)["findings"]
-        assert found["kind"] == ("account-not-indexed" if how == "facts" else told["kind"])
+        assert found["kind"] == told["kind"]
         assert "nothing of bob is in the index" in found["note"] and SAID not in found["note"]
     mend()
     assert run("ingest") == ({"ada", "bob"}, [])
@@ -452,6 +457,105 @@ def test_an_account_that_cannot_be_read_is_named_and_stops_nobody_else(tmp_path:
         run("ingest")
     (found,) = _doctor(ctx)["findings"]
     assert found["kind"] == "store-unreadable" and SAID not in found["note"]
+
+
+@pytest.mark.parametrize("whose", [None, "ada"])
+@pytest.mark.parametrize("how", LOG_DAMAGES)
+def test_a_log_that_cannot_be_read_is_left_out_and_said_each_time(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, whose: str | None, how: str
+) -> None:
+    """On a machine of one's own and in an account: every ingest names it, with its address and what became of the
+    reading and nothing of what it says, and is no failure. So do the doctor, with the command that does away with it,
+    and the health of a server. And a push of some projects holds it back, as nobody knows of which it is."""
+    for home in ("CONFIG", "DATA"):
+        monkeypatch.setenv(f"XDG_{home}_HOME", str(tmp_path / home))
+    accounts, index = tmp_path / "accounts", tmp_path / "index.db"
+    folder, said_in = account_dirs(accounts, whose) if whose else (tmp_path / "vault", tmp_path / "tags")
+    named = {"index": "index.db", "vault": "vault", "annotations": "tags", "accounts": "accounts", "vectors": "v"}
+    paths = [f"--{flag}={tmp_path / name}" for flag, name in {**named, "legacy-db": "siftd.db"}.items()]
+
+    def siftd(*command: str) -> str:
+        rc, out, err = _siftd(*paths, "--device=hub", *command)
+        assert (rc, err) == (0, "") and SAID not in out
+        return out
+
+    def ingest(command: str = "ingest") -> tuple[int, list[dict[str, Any]]]:
+        done = json.loads(siftd("--json", command, "--no-atlas", *(["--skip-capture"] if command == "ingest" else [])))
+        return done.get("index", done)["sessions_indexed"], done["remainder"]
+
+    seed_topic_vault(folder, tmp_path / "logs", device="hub")
+    whole, said = ingest()
+    assert said == [] and "logs_left_out" not in idx_query.get_health(index)
+    damage_store(folder, said_in, how)
+    if how in ("chunk", "altered chunk"):  # Whoever has something to erase meanwhile can.
+        capture_vault.erase_source(Vault(folder, "hub"), next(Reader(folder).sources()), reason="something else")
+        whole -= 1
+    for command in ("ingest", "ingest", "rebuild"):
+        sessions, (told,) = ingest(command)
+        assert sessions == whole - (how in ("manifest", "facts"))
+        assert (told["kind"], told["count"]) == ("log-unread", 1)
+        assert f"({LOG_DAMAGES[how]})" in told["note"] and "cap:hub/" in told["note"]
+        assert (f" of {whose}" in told["note"]) is (whose is not None)
+    assert idx_query.get_health(index)["logs_left_out"] == 1
+
+    answer = json.loads(siftd("--json", "doctor"))
+    (entry,) = answer["logs_left_out"]
+    assert (answer["ok"], entry["kind"], entry.get("owner")) == (False, LOG_DAMAGES[how], whose)
+    assert entry["address"] in told["note"] and entry["address"] in siftd("doctor") and entry["why"] in siftd("doctor")
+    if whose is None:
+        (held,) = [log for log in idx_query.captured_logs(index, folder, "hub")[0] if not log.current]
+        assert held.source == Address.parse(entry["address"]).source
+
+    if how == "chunk":  # Nothing but reading the log again shows that its text is back.
+        (aside,) = folder.rglob("*.zst.aside")
+        aside.rename(aside.with_suffix(""))
+        assert ingest() == (whole, [])
+        aside.with_suffix("").rename(aside)
+    if how == "manifest":  # The vault cannot erase what it cannot tell; a person can take the file away.
+        assert "erase" not in entry
+        (named,) = [path for path in folder.rglob("*.jsonl") if str(path) in entry["why"]]
+        named.unlink()
+    else:
+        siftd(*shlex.split(entry["erase"])[1:])
+    assert ingest() == (whole - (how in ("manifest", "facts")), [])
+    assert json.loads(siftd("--json", "doctor"))["ok"]
+
+
+@pytest.mark.parametrize("whose", [None, "ada"])
+@pytest.mark.parametrize("ails", ["chunk-missing", "out-of-time"])
+def test_a_copy_that_cannot_be_held_against_what_was_erased_is_said(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, whose: str | None, ails: str
+) -> None:
+    """One whose text is not there may still hold what was erased, and it is out of the index anyway. Where to look for
+    copies does not end, a person's own store goes on and says so; of an account nothing is shown until it does."""
+    ctx = replace(_ctx(tmp_path), accounts_dir=tmp_path / "accounts", device="hub")
+    assert ctx.accounts_dir is not None
+    folder = account_dirs(ctx.accounts_dir, whose)[0] if whose else ctx.vault_dir
+    vault = seed_topic_vault(folder, tmp_path / "logs", device="laptop")
+    log = next((tmp_path / "logs").rglob("cc-db.jsonl"))
+    log.write_bytes(log.read_bytes() + log.read_bytes().splitlines(keepends=True)[-1])
+    claude = next(h for h in HARNESSES if h.name == "claude_code")
+    copy = capture_vault.capture_source(Vault(folder, "bench"), claude, log, force=True).address
+    vault.erase(Address("laptop", copy.source, 1, 1), reason="only this copy")
+    (chunk,) = vault.generation(copy).chunks
+    packed = folder / "chunks" / chunk.sha256[:2] / f"{chunk.sha256}.zst"
+    packed.unlink()
+    if ails == "out-of-time":
+        os.mkfifo(packed)
+        monkeypatch.setattr("siftd.index.reading.PATIENCE", 2.0)
+
+    catalog, op = _op("ingest", ctx)
+    asked = {"skip_capture": True, "atlas": False}
+    done = to_json(faceplate_call(catalog, op, asked, source="json", caller=Caller("python", context=ctx)))
+    said = {told["kind"]: told["note"] for told in done["remainder"]}
+    listed = idx_query.list_conversations(ctx.index_path)["conversations"]
+    if whose and ails == "out-of-time":
+        assert said.keys() == {"account-unreadable"} and "what was erased" in said["account-unreadable"]
+        assert not listed
+    else:
+        assert said.keys() == {"erasure-unsure", "log-unread"} and f"{copy} " in said["log-unread"]
+        assert (str(copy) if ails == "chunk-missing" else "what was erased") in said["erasure-unsure"]
+        assert len(listed) == 4
 
 
 def _doctor(ctx: CallContext) -> dict[str, Any]:
@@ -1275,7 +1379,7 @@ def test_siftd_db_import_takes_in_what_only_the_old_database_has(
         0,
         "Would import 6 conversations that nothing but siftd.db had\n"
         "Would import 1 conversation that siftd.db says more of than the log\n"
-        "Would import the old ids of 1 conversation that siftd has a log of\nWould import 4 tags\n",
+        "Would import the old ids and project of 1 conversation that siftd has already\nWould import 4 tags\n",
         "",
     )
     assert _everything_under(tmp_path) == stores
@@ -1283,7 +1387,7 @@ def test_siftd_db_import_takes_in_what_only_the_old_database_has(
     assert (rc, err) == (0, "") and re.fullmatch(
         r"Imported 6 conversations that nothing but siftd.db had\n"
         r"Imported 1 conversation that siftd.db says more of than the log, [\d.]+ KiB\n"
-        r"Imported the old ids of 1 conversation that siftd has a log of\nImported 4 tags\n"
+        r"Imported the old ids and project of 1 conversation that siftd has already\nImported 4 tags\n"
         rf"siftd does not need {re.escape(str(old))} any more: you can delete it, or put it away\n",
         out,
     )
@@ -1333,13 +1437,35 @@ def test_siftd_db_import_takes_in_what_only_the_old_database_has(
     old.write_bytes(as_it_was)
     assert run(*ingest) == (0, "", "") and run("db", "import") == done
 
+    # siftd 0.17 went on: a conversation with a log and one without get a tag of its own from it, then another id twice,
+    # and last their folder is of another project, and is not after all. They keep all that, and what they were called
+    its, at = "WHERE external_id LIKE 'claude_code::bob-%'", "2026-06-08T10:00:00Z"
+    tag = f"SELECT 'late' || c.id, 'conversation', c.id, 'tg_deriv', '{at}' FROM conversations c"
+    again = "Imported the old ids and projects of 2 conversations that siftd has already"
+    for changes in (
+        [f"INSERT INTO tag_assignments {tag} {its}"],
+        [f"UPDATE conversations SET id = 'anew-' || id {its}"],
+        [f"UPDATE conversations SET id = 'newer-' || id {its}"],
+        [f"INSERT INTO workspaces VALUES ('moved', '/moved', 'git@example:moved/here.git', '{at}')"]
+        + [f"UPDATE conversations SET workspace_id = 'moved' {its}"],
+        [f"UPDATE conversations SET workspace_id = 'w_shared' {its}"],
+    ):
+        with contextlib.closing(sqlite3.connect(old)) as conn, conn:
+            for change in changes:
+                conn.execute(change)
+        assert run(*ingest) == (0, "", "")
+        assert run("db", "import") == (0, done[1].replace("Nothing to import", again), ""), changes
+        assert run("db", "import") == done
+    late, _ = bobs = [session_id(session_ref("claude_code", sid)) for sid in ("bob-shared", "bob-private")]
+    left = [{**row, "tags": sorted([*row["tags"], *["siftd:derivative"][: row["id"] in bobs]])} for row in left]
+
     old.unlink()
     assert run(*ingest) == (0, "", "") and rows() == left and findings() == []
-    for legacy_id in (*ids["alice_legacy_ids"], *ids["bob_legacy_ids"]):
+    since = [f"{new}{was}" for new in ("anew-", "newer-anew-") for was in ids["bob_legacy_ids"]]
+    for legacy_id in (*ids["alice_legacy_ids"], *ids["bob_legacy_ids"], *since):
         assert (run("show", legacy_id, "--json")[0] == 0) is (legacy_id != ids["codex_legacy_id"])
 
     # The log and what siftd.db had of the conversation are erased together. When it goes on, it is there again
-    late = session_id(session_ref("claude_code", "bob-shared"))
     assert run("erase", late, "--quiet") == (0, "", "") and rows() == [row for row in left if row["id"] != late]
     more = {**said, "uuid": "u2", "message": {"role": "user", "content": "A new day"}}
     log.write_text(log.read_text() + json.dumps(more) + "\n")
@@ -1418,7 +1544,7 @@ def test_siftd_db_import_on_a_server_says_whose_it_could_not_take(
         assert (code, done["conversations"], done["left"]) == (rc, conversations, left)
 
     stays = {"no folder can have the name of their account": 1}
-    mend = damage_account(accounts, "bob", "manifest")
+    mend = damage_account(accounts, "bob", "erasures")
     imports(1, 4, {**stays, "what is kept of bob cannot be read": 2})
     mend()
     imports(1, 2, stays)

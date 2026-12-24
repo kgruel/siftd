@@ -121,7 +121,8 @@ def _said_of_import(done: OldImport, ctx: CallContext) -> list[str]:
     if lines and done.size:
         lines[-1] += f", {_size(done.size)}"
     if done.names:
-        lines.append(f"{verb} the old ids of {_conversations(done.names)} that siftd has a log of")
+        project = "project" if done.names == 1 else "projects"
+        lines.append(f"{verb} the old ids and {project} of {_conversations(done.names)} that siftd has already")
     if done.tags:
         lines.append(f"{verb} {done.tags:,} tag{'' if done.tags == 1 else 's'}")
     not_needed = not done.left and not (done.dry_run and lines)
@@ -164,10 +165,7 @@ def _exchange(ns: argparse.Namespace, ctx: CallContext, *, stdout: TextIO, stder
 
 
 def _warnings(done: Pushed | Pulled, choice: Choice | None) -> list[str]:
-    said = [
-        f"{device}/{log} was left out: some of its text is gone and nothing says that it was erased"
-        for device, log in done.left_out
-    ]
+    said = [f"{left.why}: it was left out" for left in done.left_out]
     if choice and choice.unknown:
         said.append(f"no project here is called {' or '.join(map(repr, choice.unknown))}")
     if choice and choice.held_back:
@@ -188,7 +186,7 @@ def _as_json(done: Pushed | Pulled, choice: Choice | None) -> dict[str, object]:
         "remote": done.remote,
         "sessions": done.sessions,
         "bytes": done.size,
-        "left_out": [f"{device}/{log}" for device, log in done.left_out],
+        "left_out": [f"{left.device}/{left.log}" for left in done.left_out],
     }
     if isinstance(done, Pushed):
         out["dry_run"] = done.dry_run
