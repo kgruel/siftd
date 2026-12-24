@@ -16,6 +16,7 @@ import socket
 import sqlite3
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import types
@@ -72,7 +73,7 @@ from siftd.index.embedder import EmbedderSettings
 from siftd.index.ledger import UNNAMED
 from siftd.index.lineage import SpawnCall, agents_named
 from siftd.index.schema import survey_turn
-from siftd.paths import account_dirs, credential_file, vault_dir
+from siftd.paths import account_dirs, config_file, credential_file, data_dir, vault_dir
 from siftd.peek import FollowTurn, LiveSession
 from siftd.peek.board import LiveBoard
 from siftd.surface import mcp_server, render
@@ -80,7 +81,7 @@ from siftd.surface.credentials import Issuer, current
 from siftd.surface.current import RUNNERS, current_session
 from siftd.surface.erase import erased_logs
 from siftd.surface.live import LiveDesk
-from siftd.surface.ops import CallContext, build_faces, translate_error
+from siftd.surface.ops import CallContext, build_faces, default_call_context, translate_error
 from siftd.surface.remote import HttpSide, Remote, RemoteError
 
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -1910,11 +1911,124 @@ def test_a_server_that_is_not_set_up_whole_is_asked_nothing(
     assert (rc, out) == (1, "") and said in err
 
 
-@pytest.mark.parametrize("command", [("stats",), ("search", "x"), ("db", "push", "home"), ("serve",)])
-def test_a_config_that_cannot_be_read_is_said_in_a_line(tmp_path: Path, command: tuple[str, ...]) -> None:
-    (tmp_path / "config.toml").write_text("[sync.remotes.home\n")
-    rc, out, err = _siftd(*command, "--config", str(tmp_path / "config.toml"))
-    assert (rc, out) == (2, "") and err.startswith("error: config.toml cannot be read: ") and err.count("\n") == 1
+@pytest.mark.parametrize(
+    "command", [("stats",), ("search", "x"), ("db", "push", "home"), ("serve",), ("auth", "status"), ("rebuild",)]
+)
+@pytest.mark.parametrize("named", [True, False])
+def test_a_config_that_cannot_be_read_is_said_in_a_line(tmp_path: Path, command: tuple[str, ...], named: bool) -> None:
+    """And nothing is done with the default places instead, also where the command says all that is read first."""
+    config = tmp_path / "config.toml" if named else config_file()
+    config.parent.mkdir(exist_ok=True)
+    config.write_text("[sync.remotes.home\n")
+    rc, out, err = _siftd(*command, "--device=laptop", *([f"--config={config}"] if named else []))
+    assert (rc, out) == (2, "") and err.startswith(f"error: {config} cannot be read: ") and err.count("\n") == 1
+    assert not data_dir().exists()
+
+
+#: What of an archive has a place of its own: its flag, the table of the config with its ``path``, its default name.
+_PLACES = {
+    "index_path": ("--index", "index", "index.db"),
+    "vault_dir": ("--vault", "vault", "vault"),
+    "annotations_dir": ("--annotations", "annotations", "annotations"),
+    "accounts_dir": ("--accounts", "accounts", "accounts"),
+    "vectors_dir": ("--vectors", "vectors", "vectors"),
+    "legacy_db": ("--legacy-db", "legacy", "siftd.db"),
+}
+
+
+@given(
+    given_so=st.sets(st.sampled_from(sorted(_PLACES))),
+    said_so=st.sets(st.sampled_from(sorted(_PLACES))),
+    of_whoever=st.sets(st.sampled_from(sorted(_PLACES))),
+    named=st.booleans(),
+)
+def test_a_place_is_the_given_one_or_the_one_config_s_or_the_default(
+    given_so: set[str], said_so: set[str], of_whoever: set[str], named: bool
+) -> None:
+    """A config that is named is the only one: what it does not say, the config of whoever runs siftd does not say
+    either."""
+    with tempfile.TemporaryDirectory() as folder, pytest.MonkeyPatch.context() as env:
+        root = Path(folder)
+        for kind in ("DATA", "CONFIG"):
+            env.setenv(f"XDG_{kind}_HOME", str(root / kind))
+        configs = {root / "named.toml": said_so if named else set(), config_file(): of_whoever}
+        for config, places in configs.items():
+            config.parent.mkdir(parents=True, exist_ok=True)
+            says = (f'[{_PLACES[place][1]}]\npath = "{root / config.stem / place}"\n' for place in sorted(places))
+            config.write_text("".join(says))
+        ctx = default_call_context(
+            **{place: root / "given" / place for place in given_so}, config_path=root / "named.toml" if named else None
+        )
+        one = root / "named.toml" if named else config_file()
+        assert {place: getattr(ctx, place) for place in _PLACES} == {
+            place: root / "given" / place
+            if place in given_so
+            else (root / one.stem / place if place in configs[one] else data_dir() / _PLACES[place][2])
+            for place in _PLACES
+        }
+
+
+@pytest.mark.serve
+@pytest.mark.parametrize("says", ["all", "nothing"])
+def test_a_named_config_is_the_only_one_that_any_command_reads(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, says: str
+) -> None:
+    """Nobody can read the one of whoever runs siftd here, so whatever looks into it fails, or says so: a command, and
+    the processes that `siftd serve` starts. What the named one does not say is in the default place."""
+    launched: list[dict[str, Any]] = []
+    monkeypatch.setitem(sys.modules, "uvicorn", types.SimpleNamespace(run=lambda app, **_: None))
+    monkeypatch.setattr("siftd.serve.app.create_app", lambda **how: launched.append(how))
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    config_file().parent.mkdir(parents=True)
+    config_file().write_text("nobody [can read this")
+    there = tmp_path / "there" if says == "all" else data_dir()
+    places = {place: there / name for place, (_flag, _table, name) in _PLACES.items()}
+    tables = [f'[{table}]\npath = "{places[place]}"' for place, (_flag, table, _name) in _PLACES.items()]
+    tables += ['[device]\nname = "from-the-named"', '[embed]\nbackend = "off"']
+    tables += ['[sync.remotes.home]\npath = "https://siftd.invalid"\npush = "everything"']
+    tables += ['[auth]\nissuer = "https://issuer.invalid"\nclient_id = "siftd"', "[serve]\nport = 9999"]
+    named = tmp_path / "named.toml"
+    named.write_text("\n".join(tables if says == "all" else ['[embed]\nbackend = "off"']))
+    there.mkdir(parents=True)
+    build_rich_v16_db(places["legacy_db"])
+    log = tmp_path / "s-own.jsonl"
+    said = {"type": "user", "sessionId": "s-own", "uuid": "u1", "timestamp": "2026-12-08T13:00:00Z"}
+    log.write_text(json.dumps({**said, "message": {"role": "user", "content": "hello"}}) + "\n")
+    own = session_id(session_ref("claude_code", "s-own"))
+
+    def run(*command: str, rc: int = 0, but: str = "") -> str:
+        done, out, err = _siftd(f"--config={named}", *command)
+        assert done == rc and (but in err if but else err == ""), (command, err)
+        assert not re.search("toml|TOML|configuration", (out + err).replace(str(named), "")), (command, out, err)
+        return out
+
+    run("capture", "--path", str(log), "--force", "--quiet")
+    run("ingest", "--skip-capture", "--no-atlas", "--quiet")
+    run("rebuild", "--no-atlas", "--quiet")
+    run("tag", "-e", own, "-t", "keep", "--quiet")
+    assert "keep" in run("show", own, "--json")
+    for command in (("query",), ("search", "hello"), ("stats",), ("doctor",), ("export", own), ("config",)):
+        run(*command, "--json")
+    run("db", "import", "--quiet")
+    run("db", "backup", str(tmp_path / "backup"), "--quiet")
+    if says == "all":
+        run("db", "push", "home", rc=1, but="cannot reach home")
+        run("auth", "status", rc=1, but="issuer.invalid")
+    run("serve", "--no-auth", but="listening on")
+    (server,) = launched
+    assert {place: server[place] for place in _PLACES} == places
+
+    async def updates() -> bool:
+        async with server["refresher"].running(None):
+            return await server["refresher"].updated()
+
+    assert anyio.run(updates)
+    run("erase", own, "--quiet")
+    assert not {row["id"] for row in json.loads(run("query", "--set-aside", "--json"))["conversations"]} & {own}
+    assert all(path.exists() for place, path in places.items() if place not in ("vectors_dir", "accounts_dir"))
+    if says == "all":
+        assert not data_dir().exists()
+        assert [log.stem for log in places["annotations_dir"].iterdir()] == ["from-the-named"]
 
 
 @pytest.mark.parametrize(
@@ -2663,24 +2777,26 @@ def test_serve_reads_live_logs_only_without_sign_in_or_when_told_to(
 def test_serve_takes_in_this_machines_logs_only_into_its_own_archive_or_when_told_to(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Every 5 minutes there. Into a server that people sign in to, a backup, or a store that the command line names, no
-    log of whoever starts it gets unless they say so."""
+    """Every 5 minutes there. Into a server that people sign in to, a backup, or a store that the command line names, or
+    a config named there may, no log of whoever starts it gets unless they say so."""
     started: list[dict[str, Any]] = []
     monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path))
     monkeypatch.setitem(sys.modules, "uvicorn", types.SimpleNamespace(run=lambda app, **_: None))
     monkeypatch.setattr("siftd.serve.app.create_app", lambda **_: None)
     monkeypatch.setattr("siftd.serve.refresh.Refresher", lambda *_, **how: started.append(how))
-    config, marker = tmp_path / "config.toml", vault_dir().with_name("siftd-backup.json")
-    marker.parent.mkdir()
+    named, marker = tmp_path / "config.toml", vault_dir().with_name("siftd-backup.json")
+    for folder in (marker.parent, config_file().parent):
+        folder.mkdir()
 
     def serve(said: str, *argv: str) -> tuple[int, str]:
-        config.write_text(f"[device]\nname = 'hub'\n{said}", encoding="utf-8")
+        (named if "--config" in argv else config_file()).write_text(f"[device]\nname = 'hub'\n{said}", encoding="utf-8")
         started.clear()
-        rc, _, err = _siftd("serve", "--config", str(config), *argv)
+        rc, _, err = _siftd("serve", *argv)
         return rc, err
 
     auth = '[serve.auth]\nstatic_token = "not-a-real-token"\nread_scopes = "everyone"\n'
     stores = [(), ("--vault", str(tmp_path / "other")), ("--index", str(tmp_path / "other.db"))]
+    stores.append(("--config", str(named)))
     for sign_in, backup, store in itertools.product((False, True), (False, True), stores):
         marker.touch() if backup else marker.unlink(missing_ok=True)
         for configured, asked in itertools.product((None, 0, 2), (None, 0, 0.5)):

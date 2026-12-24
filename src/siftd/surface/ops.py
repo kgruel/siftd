@@ -112,14 +112,16 @@ def default_call_context(
     device: str | None = None,
     config_path: Path | None = None,
 ) -> CallContext:
-    """Resolve a :class:`CallContext` from explicit overrides or XDG defaults."""
+    """Resolve a :class:`CallContext`: each value as it is given, else as the config file says, else where siftd keeps
+    it by default. ``config_path`` is that file, and no other is read then; without it, it is the one of whoever runs
+    siftd."""
     return CallContext(
-        index_path=index_path if index_path is not None else siftd_paths.index_db_path(),
-        vault_dir=vault_dir if vault_dir is not None else siftd_paths.vault_dir(),
-        annotations_dir=annotations_dir if annotations_dir is not None else siftd_paths.annotations_dir(),
-        vectors_dir=vectors_dir if vectors_dir is not None else siftd_paths.vectors_dir(),
-        legacy_db=legacy_db if legacy_db is not None else siftd_paths.legacy_db_path(),
-        accounts_dir=accounts_dir if accounts_dir is not None else siftd_paths.accounts_dir(),
+        index_path=index_path if index_path is not None else siftd_paths.index_db_path(config_path),
+        vault_dir=vault_dir if vault_dir is not None else siftd_paths.vault_dir(config_path),
+        annotations_dir=(annotations_dir if annotations_dir is not None else siftd_paths.annotations_dir(config_path)),
+        vectors_dir=vectors_dir if vectors_dir is not None else siftd_paths.vectors_dir(config_path),
+        legacy_db=legacy_db if legacy_db is not None else siftd_paths.legacy_db_path(config_path),
+        accounts_dir=accounts_dir if accounts_dir is not None else siftd_paths.accounts_dir(config_path),
         actor=actor,
         device=default_device_name(device, path=config_path),
         config_path=config_path,
@@ -246,7 +248,7 @@ def _run_rebuild(
     except EmbedderConfigError as exc:
         remainders += (Remainder(kind="embed-unavailable", note=str(exc)),)
     legacy_db = ctx.legacy_db if include_legacy else None
-    legacy_vectors = siftd_paths.legacy_vectors_path(legacy_db) if legacy_db is not None else None
+    legacy_vectors = siftd_paths.legacy_vectors_path(legacy_db, ctx.config_path) if legacy_db is not None else None
     on_whole = None
     if (tell := ctx.tell) is not None:
         old = legacy_db if legacy_db is not None and legacy_db.is_file() else None
