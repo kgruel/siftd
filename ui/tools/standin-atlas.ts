@@ -46,6 +46,8 @@ export interface Atlas {
   index_of: Map<string, number>;
   grid: { cells: Int32Array; start: Int32Array; size: number };
   json: string;
+  /** With the dial laid out. */
+  turned: string;
   built_ms: number;
 }
 
@@ -287,9 +289,17 @@ export function buildAtlas(all: AtlasConv[], seed: number, held: Held = { empty:
     conversations_indexed: n, conversations_empty: nEmpty, conversations_total: all.length, chunks: n * 22,
   };
   const out: Atlas = {
-    n, ids, x, y, cluster, nn, clusters, layout, index, parent, index_of, grid: { cells, start, size: G }, built_ms, json: '',
+    n, ids, x, y, cluster, nn, clusters, layout, index, parent, index_of, grid: { cells, start, size: G }, built_ms, json: '', turned: '',
   };
-  out.json = JSON.stringify({ status: 'ready', index, layout, points: { ids, x, y, cluster, nn }, clusters, unplaced: { count: unplaced.length, ids: unplaced } });
+  // The dial's other stops: each place drawn wider or tighter about where its name stands, the whole of it in the same box.
+  const stops = ([[0.4, 2.6, 0.31], [1, 1.7, 0.44], [8, 0.35, 0.47]] as const).map(([pull, wide, kept]) => {
+    const at = (v: number[], k: 0 | 1) => v.map((q, i) => { const c = clusters[cluster[i]!]!.centre[k]!; return c + (q - c) * wide; });
+    const X = at(x, 0), Y = at(y, 1), most = X.reduce((m, v, i) => Math.max(m, Math.abs(v), Math.abs(Y[i]!)), 1e-9), four = (v: number) => Math.round((v / most) * 1e4) / 1e4;
+    return { pull, neighbours_kept: kept, x: X.map(four), y: Y.map(four), centres: clusters.map((c) => c.centre.map(four)) };
+  });
+  const said = { status: 'ready', index, layout, points: { ids, x, y, cluster, nn }, clusters, unplaced: { count: unplaced.length, ids: unplaced } };
+  out.json = JSON.stringify({ ...said, dial: { at: 2.2, stops: stops.map(({ pull, neighbours_kept }) => ({ pull, neighbours_kept })) } });
+  out.turned = JSON.stringify({ ...said, dial: { at: 2.2, stops } });
   return out;
 }
 
@@ -343,11 +353,11 @@ export function atlasHandlers(host: AtlasHost) {
     status, hint, index: null, layout: null, points: { ids: [], x: [], y: [], cluster: [], nn: [] }, clusters: [], unplaced: { count: 0, ids: [] },
   });
   return {
-    atlas(): Response {
+    atlas(dial = false): Response {
       const cs = host.convs();
       if (host.noIndex) return host.json(notReady('no_index'));
       if (cs.length === 0) return host.json(notReady('empty'));
-      return new Response(get().json, { headers: { 'content-type': 'application/json', 'cache-control': 'no-store', 'access-control-allow-origin': '*' } });
+      return new Response(dial ? get().turned : get().json, { headers: { 'content-type': 'application/json', 'cache-control': 'no-store', 'access-control-allow-origin': '*' } });
     },
     related(id: string, q: URLSearchParams): Response {
       const cs = host.convs();

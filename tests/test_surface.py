@@ -69,6 +69,7 @@ from siftd.index import update as idx_update
 from siftd.index.embedder import EmbedderSettings
 from siftd.index.ledger import UNNAMED
 from siftd.index.lineage import SpawnCall, agents_named
+from siftd.index.schema import survey_turn
 from siftd.paths import account_dirs, credential_file
 from siftd.peek import FollowTurn, LiveSession
 from siftd.peek.board import LiveBoard
@@ -2112,6 +2113,62 @@ def test_db_backup_of_a_server_says_whose_folder_it_could_not_read_and_fails(
     for folder in (accounts, accounts / "bob", tmp_path):
         rc, out, err = _siftd("db", "backup", str(folder), *at(accounts))
         assert (rc, out) == (2, "") and "overlaps" in err
+
+
+_FAKE_FASTEMBED = """
+import zlib, numpy
+class TextEmbedding:
+    def __init__(self, **_): pass
+    def passage_embed(self, texts):
+        return [numpy.random.default_rng(zlib.crc32(text.encode())).normal(size=8) for text in texts]
+"""
+
+
+@pytest.mark.serve
+def test_a_server_surveys_the_atlas_after_an_update_and_not_in_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The commands that `siftd serve` keeps its index with, as they run: whoever waits for the update, to be told that
+    something is erased, has the old map still, and the new one comes by itself."""
+    for home in ("CONFIG", "CACHE"):
+        monkeypatch.setenv(f"XDG_{home}_HOME", str(tmp_path / home))
+    (tmp_path / "lib").mkdir()
+    (tmp_path / "lib" / "fastembed.py").write_text(_FAKE_FASTEMBED)
+    monkeypatch.setenv("PYTHONPATH", str(tmp_path / "lib"))  # for the server's commands, and here:
+    exec(_FAKE_FASTEMBED, vars(fake := types.ModuleType("fastembed")))
+    monkeypatch.setitem(sys.modules, "fastembed", fake)
+    launched: list[dict[str, Any]] = []
+    monkeypatch.setitem(sys.modules, "uvicorn", types.SimpleNamespace(run=lambda app, **_: None))
+    monkeypatch.setattr("siftd.serve.app.create_app", lambda **how: launched.append(how))
+    index, config = tmp_path / "index.db", tmp_path / "config.toml"
+    config.write_text('[embed]\nbackend = "fastembed"\n')
+    stores = ("vault", "annotations", "accounts", "vectors", "legacy-db")
+    paths = [f"--index={index}", f"--config={config}", *(f"--{name}={tmp_path / name}" for name in stores)]
+
+    def survey() -> str:
+        return idx_query.get_atlas(index)["layout"]["survey"]
+
+    seed_topic_vault(tmp_path / "vault", tmp_path / "logs")
+    assert _siftd(*paths, "rebuild", "--quiet") == (0, "", "")
+    before = survey()
+    seed_topic_vault(tmp_path / "vault", tmp_path / "logs", prefix="later")
+    assert _siftd(*paths, "serve", "--no-auth")[0] == 0
+    (server,) = launched
+
+    async def scenario() -> None:
+        async with server["refresher"].running(None):
+            with survey_turn(index) as mine:  # as if one were being made already
+                assert mine and await server["refresher"].updated()
+                shown = idx_query.get_atlas(index)["layout"]
+                assert (shown["survey"], shown["placed_later"]) == (before, 4)
+            assert await server["refresher"].updated()
+            with anyio.fail_after(60):
+                while survey() == before:
+                    await anyio.sleep(0.05)
+
+    anyio.run(scenario)
+    shown = idx_query.get_atlas(index)
+    assert shown["layout"]["placed_later"] == 0 and len(shown["points"]["ids"]) == 8
 
 
 @pytest.mark.serve

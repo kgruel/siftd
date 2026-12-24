@@ -2066,7 +2066,7 @@ test "the sheet stands every grain on its ground, names its places in the gazett
   expect tree has "atlas-legend"
   expect tree has "gaz-0"
   expect tree has "gaz-2"
-  expect text "atlas-flat" == "OF THE 10 NEAREST, 60% STAY NEAR"
+  expect text "atlas-dial-kept" == "of the 10 nearest, 60% stay near"
   expect text "atlas-clearing" == "under names: none"
   expect state probed.refused == ""
 
@@ -2208,6 +2208,62 @@ test "the keys glide the sheet in and out, 0 shows the whole of it, and a wheel 
   tap "atlas-home"
   clock +400
   expect state az == 1
+
+test "the dial draws the same conversations as knots or as dust: the names wait for the ground, an area goes by the map it was drawn on"
+  at "/atlas"
+  clock data
+  clock +500
+  expect text "atlas-dial-said" == "islands"
+  expect state turning == false
+  type "atlas-ground" key "j"
+  clock data
+  expect tree has "loupe-card"
+  tap "atlas-dial-knots"
+  clock data
+  expect text "atlas-dial-said" == "knots"
+  expect text "atlas-dial-kept" == "of the 10 nearest, 47% stay near"
+  expect state turning == true
+  clock +400
+  clock data
+  expect state turning == false
+  expect state atlas.dial.at == 1
+  expect tree missing "loupe-card"
+  expect state atlas.places.length == 3
+  expect state atlas.points == 5
+  type "atlas-dial" key "PageDown"
+  expect text "atlas-dial-said" == "islands"
+  type "atlas-dial" key "ArrowLeft"
+  expect text "atlas-dial-said" == "continents to islands"
+  type "atlas-dial" key "Home"
+  clock +400
+  clock data
+  expect text "atlas-dial-said" == "dust"
+  expect state atlas.dial.at == 0
+  tap "atlas-dial" drag 100 0 from 60 13 over 200 mouse
+  clock +400
+  clock data
+  expect text "atlas-dial-said" == "islands"
+  expect state turning == false
+  type "atlas-ground" key "]"
+  clock +400
+  clock data
+  expect text "atlas-dial-said" == "knots"
+  tap "atlas-claim"
+  tap "atlas-ground" drag 700 500 from 60 60 over 300 mouse
+  clock data
+  expect text "atlas-claim-kept" == "3"
+  type "atlas-ground" key "["
+  clock +400
+  clock data
+  expect tree missing "atlas-papers"
+  type "field" key "Enter"
+  clock data
+  clock settle
+  expect tree has "filter-1"
+  expect text "kept" == "3"
+  tap "field-probe"
+  clock data
+  expect state probed.refused == ""
 
 test "a grain pressed on the sheet opens it, and Escape brings the sheet back exactly as it was left"
   at "/atlas"

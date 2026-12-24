@@ -214,7 +214,7 @@ def _spread_erasures(ctx: CallContext, unreadable: dict[str, str]) -> Iterator[R
 
 
 def _run_rebuild(
-    ctx: CallContext, *, atlas: bool, include_legacy: bool, incremental: bool = False
+    ctx: CallContext, *, atlas: bool, include_legacy: bool, incremental: bool = False, survey: bool = False
 ) -> tuple[dict[str, Any], tuple[Remainder, ...]]:
     unreadable: dict[str, str] = {}
     remainders = tuple(_spread_erasures(ctx, unreadable))
@@ -238,6 +238,7 @@ def _run_rebuild(
             device=ctx.device,
             leave_out=unreadable,
             build_atlas=atlas,
+            survey=survey,
         )
     else:
         res = idx_rebuild.rebuild_index(
@@ -295,7 +296,8 @@ _IN_OLD_DATABASE = (
 
 
 def update_index_of(ctx: CallContext) -> tuple[Remainder, ...]:
-    """Bring the index up to date with the stores of ``ctx``, as an ingest without its capture does."""
+    """Bring the index up to date with the stores of ``ctx``, as an ingest without its capture does. A new survey of the
+    atlas that is due is left to the next ingest: whoever takes something in or erases it does not wait for that."""
     return _run_rebuild(ctx, atlas=True, include_legacy=True, incremental=True)[1]
 
 
@@ -467,6 +469,7 @@ def build_faces(default_context: CallContext | None = None) -> Faces:
         force: Annotated[bool, Arg(help="Force sealing held complete lines immediately")] = False,
         skip_capture: Annotated[bool, Arg(help="Skip raw log capture and only rebuild the index")] = False,
         atlas: Annotated[bool, Arg(help="Build 2-D atlas projection and neighbour index")] = True,
+        survey: Annotated[bool, Arg(help="Draw the atlas anew once a new survey of it is due")] = True,
         include_legacy: Annotated[bool, Arg(help="Read an old siftd.db and embeddings.db when present")] = True,
         caller: Caller = Caller("python"),
     ) -> Answer[dict[str, Any]]:
@@ -480,7 +483,9 @@ def build_faces(default_context: CallContext | None = None) -> Faces:
             cap_summary = _cap_summary(
                 vault, capture_vault.capture_all(vault, harnesses=harnesses, force=force, failed=failed)
             )
-        index_data, remainders = _run_rebuild(ctx, atlas=atlas, include_legacy=include_legacy, incremental=True)
+        index_data, remainders = _run_rebuild(
+            ctx, atlas=atlas, include_legacy=include_legacy, incremental=True, survey=survey
+        )
         return Answer(
             data={"capture": cap_summary, "index": index_data},
             remainder=(*_with_not_captured(failed), *_with_not_recognized(index_data, remainders)),

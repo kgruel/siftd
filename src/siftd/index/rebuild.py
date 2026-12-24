@@ -696,6 +696,7 @@ def finalize_meta_and_vectors(
     embedder: Embedder | None,
     build_atlas: bool,
     prior_atlas: PriorAtlas | None,
+    survey: bool,
     update_atlas: bool = True,
     extra_meta: Sequence[tuple[str, str]] = (),
 ) -> tuple[int, int, int, int, int, str]:
@@ -748,6 +749,7 @@ def finalize_meta_and_vectors(
                     store,
                     built_at=built_at,
                     prior=prior_atlas,
+                    survey=survey,
                 )
             else:
                 atlas_status = str(atlas_row[0])
@@ -907,6 +909,7 @@ def rebuild_index(
                 embedder=embedder,
                 build_atlas=build_atlas,
                 prior_atlas=prior_atlas,
+                survey=True,  # this index is nobody's yet
             )
         )
         not_recognized, unread = count_not_recognized(staged_conn), unread_logs(staged_conn)

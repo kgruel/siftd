@@ -382,7 +382,7 @@ function api(url: URL, req: Request): Response {
     const c = BY_ID.get(id);
     return c ? json(filesBodyOf(asD(c), dctx, q)) : json({ error: 'conversation not found' }, 404);
   }
-  if (p === '/api/v1/atlas') return wave2.atlas();
+  if (p === '/api/v1/atlas') return wave2.atlas(q.get('dial') === '1');
   const ev = /^\/api\/v1\/events\/([^/]+)$/.exec(p);
   if (ev) { const d = eventBody(decodeURIComponent(ev[1]!), dctx); return json(d.body, d.status); }
   if (p === '/api/v1/search') {

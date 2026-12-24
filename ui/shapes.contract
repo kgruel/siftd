@@ -1031,8 +1031,9 @@ shape AtlasView
   // The relief's legend: a cell's side (sheet units), and the doubling levels as written (`1 2 4 8 16`).
   cell: number
   levels: string
-  // What meaning loses by being drawn flat, stamped (`OF THE 10 NEAREST, 35% STAY NEAR`), or ''.
+  // What meaning loses by being drawn flat, stamped (`OF THE 10 NEAREST, 35% STAY NEAR`), or ''. With a dial that is on it.
   flat: string
+  dial: AtlasDial
   // The kept grains in the settled view, costliest first (at most 200 conversation ids): `j` and `k` walk the loupe through them.
   walk: string[]
   // The names and titles that print at the settled view, and the claim being drawn (its papers).
@@ -1045,6 +1046,29 @@ shape AtlasView
   // so each draw lays exactly these names.
   names: number
   claim: AtlasClaim
+
+// The dial (lib/atlas/dial.ts): how hard the near draw each other, against all being kept apart. A turn of it is 0 to 1.
+// `on`: the survey has one; `opens`, `at`: where it opens, and what this answer is made for.
+shape AtlasDial
+  on: bool
+  opens: number
+  at: number
+  marks: DialMark[]
+
+shape DialMark
+  at: number
+  name: string
+
+// What a turn says: the setting's name (`islands to knots` between two), how true the map is there, and both aloud.
+shape DialSaid
+  said: string
+  kept: string
+  aloud: string
+
+// Whether the dial can turn: `asked` once the server has answered, `laid` where that said how.
+shape DialLaid
+  asked: bool
+  laid: bool
 
 // Time on the atlas (lib/atlas/time.ts): the days there are, the span on the strip (`to` before `from`: none) and the
 // filter that says it, `said` in words with how many it keeps. `standing` is that filter where it stands in the sift,
