@@ -573,8 +573,10 @@ def test_gate2_cli_e2e_and_defect3_regression(tmp_path: Path) -> None:
         "verify-cli",
     ]
 
+    env = {**os.environ, **own_home(tmp_path)}
+
     def _run(*args: str) -> subprocess.CompletedProcess[str]:
-        return subprocess.run([str(SIFTD_BIN), *common, *args], capture_output=True, text=True, check=False)
+        return subprocess.run([str(SIFTD_BIN), *common, *args], env=env, capture_output=True, text=True, check=False)
 
     # 1. capture + rebuild
     r_cap = _run(

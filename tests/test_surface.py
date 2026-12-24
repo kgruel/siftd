@@ -47,6 +47,7 @@ from hypothesis import assume, given, settings
 from hypothesis import strategies as st
 from rawcask import Address, Erased, Pass, Reader, Vault, VaultError
 from verify.helpers import (
+    DAMAGES,
     LOG_DAMAGES,
     SAID,
     ConceptStubEmbedder,
@@ -60,6 +61,7 @@ from verify.helpers import (
 
 from siftd.annotations import append_annotation
 from siftd.capture import vault as capture_vault
+from siftd.capture.wire import PROTOCOL
 from siftd.cli import main as cli_main
 from siftd.config import device_name
 from siftd.ids import session_id, session_ref
@@ -81,17 +83,17 @@ from siftd.index.embedder import EmbedderSettings
 from siftd.index.ledger import UNNAMED
 from siftd.index.lineage import SpawnCall, agents_named
 from siftd.index.schema import survey_turn
-from siftd.paths import account_dirs, config_file, credential_file, data_dir, pricing_override_file, vault_dir
+from siftd.paths import account_dirs, config_file, credential_file, data_dir, log_file, pricing_override_file, vault_dir
 from siftd.peek import FollowTurn, LiveSession
 from siftd.peek.board import LiveBoard
 from siftd.pricing import load_pricing_reference
-from siftd.surface import mcp_server, render
+from siftd.surface import journal, mcp_server, render
 from siftd.surface.credentials import Issuer, current
 from siftd.surface.current import RUNNERS, current_session
 from siftd.surface.erase import erased_logs
 from siftd.surface.install import this_install
 from siftd.surface.live import LiveDesk
-from siftd.surface.ops import CallContext, build_faces, default_call_context, translate_error
+from siftd.surface.ops import CallContext, build_faces, changes_the_archive, default_call_context, translate_error
 from siftd.surface.outline import LONG_TEXT, LONG_TURN, outline, shortened
 from siftd.surface.remote import HttpSide, Remote, RemoteError
 from siftd.surface.skill import WRITTEN, skill_file, skill_text
@@ -3872,6 +3874,307 @@ def test_a_tag_whose_conversation_is_not_indexed_yet_is_not_lost(
     for asked in (("tag",), ("query", "-t", "barcode"), ("query", "-t", "bar:"), ("query", "-t", "other")):
         waits = "1 more tagged conversation is not in the index yet" in _siftd(*asked, *store)[1]
         assert waits is ("bar:" not in asked and "other" not in asked), asked
+
+
+# --- The log of what siftd did ------------------------------------------------
+
+
+def _by_itself(*argv: str) -> tuple[int, str, str]:
+    """:func:`_siftd` as a process of its own runs it, which keeps the log."""
+    with journal.kept():
+        return _siftd(*argv)
+
+
+def _ran(*, on: str | None = "") -> list[journal.Ran]:
+    lines = log_file().read_text().splitlines() if log_file().exists() else []
+    runs = [run for line in lines if (run := journal.Ran.read(line))]
+    return [run for run in runs if on is None or run.on == on]
+
+
+def test_every_run_that_changes_something_is_a_line_and_one_that_reads_is_none(tmp_path: Path) -> None:
+    """Every command there is, by its kind. Of one that fails, the line says so; and where the log cannot be written,
+    everything else is as it was."""
+    log = _odd_log(tmp_path / "s-one.jsonl", "s-one")
+    own = session_id(session_ref("claude_code", "s-one"))
+    no_server = "no server is called 'home': add [sync.remotes.home] to config.toml"
+    changing: dict[str, tuple[tuple[str, ...], str | None]] = {
+        "capture": (("capture", "--path", str(log), "--force"), "1 log captured"),
+        "ingest": (("ingest", "--no-atlas"), "1 log read; 1 conversation in the index"),
+        "rebuild": (("rebuild", "--no-atlas"), "1 log read; 1 conversation in the index"),
+        "tag": (("tag", own, "keep", "later"), "2 tags changed"),
+        "backup": (("db", "backup", str(tmp_path / "backup")), None),
+        "push": (("db", "push", "home"), no_server),
+        "pull": (("db", "pull", "home"), no_server),
+        "import": (("db", "import"), None),
+        "erase": (("erase", own), "1 conversation erased"),
+    }
+    reading = [("tag",), ("search", "hello"), ("show", own), ("export", own), ("query",), ("doctor",), ("stats",)]
+    reading += [("config",), ("config", "embed.backend", "--value", "off"), ("db", "import", "--dry-run")]
+    reading += [("db", "push", "home", "--dry-run"), ("query", "ingest", "--nonsense")]
+    kinds = {op.name: changes_the_archive(op) for op in build_faces().ops}
+    assert {name for name, changes in kinds.items() if changes} == {*changing} - {"backup", "push", "pull", "import"}
+    assert {name for name, changes in kinds.items() if not changes} <= {command[0] for command in reading}
+
+    said = {name: _by_itself(*command) for name, (command, _) in changing.items() if name != "erase"}
+    stood = _everything_under(log_file().parent)
+    for command in reading:
+        _by_itself(*command)
+        assert _everything_under(log_file().parent) == stood, command
+    assert (log_file().stat().st_mode & 0o777, log_file().parent.stat().st_mode & 0o777) == (0o600, 0o700)
+    said["erase"] = _by_itself(*changing["erase"][0])
+    assert [run.what.split()[0] for run in _ran()] == list(changing)
+    for run in _ran():
+        name = run.what.split()[0]
+        assert (run.ended == "ok") is (said[name][0] == 0), run
+        assert changing[name][1] in (None, run.said), run
+    assert _ran()[4].what == f"backup to {tmp_path / 'backup'}" and "written" in _ran()[4].said
+
+    shutil.rmtree(log_file().parent)
+    log_file().parent.write_text("no folder")
+    assert _by_itself("ingest", "--no-atlas") == _siftd("ingest", "--no-atlas")
+    assert _by_itself("erase", "nobody") == _siftd("erase", "nobody") and log_file().parent.read_text() == "no folder"
+
+
+def test_a_command_that_never_began_is_told_of_if_it_would_have_changed_something(tmp_path: Path) -> None:
+    """An upgrade may take away a flag that a timer's line still has. What is typed is not said: it may be a search."""
+    broken = tmp_path / "broken.toml"
+    broken.write_text("nobody [can read this")
+    unknown = "the command line is not one that this siftd knows"
+    whys = {
+        ("ingest", f"--{SAID}"): unknown,
+        ("--index", str(tmp_path / "i.db"), "db", "push", "home", SAID): unknown,
+        ("ingest", f"--config={tmp_path / 'typo.toml'}"): f"there is no config at {tmp_path / 'typo.toml'}",
+        ("rebuild", f"--config={broken}"): f"{broken} cannot be read",
+        ("annotate", "--device=---", "x", SAID): "what this machine is to be called is no device name",
+    }
+    for command in whys:
+        assert _by_itself(*command)[0] == 2
+    for command in (("search", "ingest", f"--{SAID}"), ("serve", f"--{SAID}"), (SAID,), ("ingest", "--help")):
+        _by_itself(*command)
+    assert [(run.ended, run.said) for run in _ran()] == [("failed", why) for why in whys.values()]
+    assert [run.what for run in _ran()] == ["ingest", "push", "ingest", "rebuild", "annotate"]
+    assert SAID not in log_file().read_text()
+
+
+@pytest.mark.parametrize("damage", [None, *DAMAGES])
+def test_the_log_says_nothing_that_anybody_said(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, damage: str | None
+) -> None:
+    """Not a prompt, a file that was touched, a tag, a search, a reason or a token, nor an account's mail address; not
+    even where siftd stumbles over them, or a server says them again."""
+    log = tmp_path / "one.jsonl"
+    who = {"sessionId": "s-one", "cwd": "/w", "timestamp": "2026-05-03T10:00:00Z"}
+    call = {"type": "tool_use", "id": "t", "name": "Edit", "input": {"file_path": f"/w/{SAID}.py", "new_string": SAID}}
+    lines = [
+        {**who, "type": "user", "uuid": "u", "message": {"role": "user", "content": SAID}},
+        {**who, "type": "assistant", "uuid": "a", "message": {"role": "assistant", "id": "m", "content": [call]}},
+        {**who, "type": f"{SAID} odd", "uuid": "o"},
+    ]
+    log.write_text("".join(json.dumps(line) + "\n" for line in lines))
+    accounts, ctx = tmp_path / "accounts", _ctx(tmp_path)
+    for vault in (ctx.vault_dir, account_dirs(accounts, "ada@example.org")[0]):
+        capture_vault.capture_source(Vault(vault, "laptop"), claude_code.HARNESS, log, force=True)
+    (tmp_path / "config.toml").write_text(
+        f'[sync.remotes.home]\npath = "https://{SAID}:x@siftd.invalid"\npush = "everything"\n'
+        f'[sync.remotes.home.auth]\ntoken = "{SAID}"\n'
+    )
+
+    def answers(_client: httpx.Client, _method: str, url: str, **_how: Any) -> httpx.Response:
+        known = {"protocol_version": PROTOCOL}
+        return httpx.Response(200, json=known) if url.endswith("/status") else httpx.Response(500, json={"error": SAID})
+
+    monkeypatch.setattr(httpx.Client, "request", answers)
+    if damage is not None:
+        damage_store(*account_dirs(accounts, "ada@example.org"), damage)
+    own = session_id(session_ref("claude_code", "one"))
+    commands: list[tuple[str, ...]] = [
+        ("ingest", "--no-atlas", "--skip-capture"),
+        ("rebuild", "--no-atlas"),
+        ("tag", own, SAID),
+        ("tag", "-a", "rename", "--old-name", SAID, "--new-name", f"{SAID}-2"),
+        ("tag", SAID, SAID),
+        ("tag", "-a", "delete", "--tag-name", f"{SAID}-2"),
+        ("db", "push", "home"),
+        ("db", "pull", "home"),
+        ("db", "backup", str(tmp_path / "backup")),
+        ("erase", own, "-r", SAID),
+        ("erase", SAID),
+        ("search", SAID),
+    ]
+    for command in commands:
+        _by_itself(*_paths(ctx), f"--accounts={accounts}", *command)
+    told = log_file().read_text()
+    assert len(_ran(on=None)) == len(commands) - 1 and SAID not in told and "example" not in told
+    assert "home answered with HTTP 500" in told
+    if damage is None:
+        assert [run.said.partition(";")[0] for run in _ran(on=None)][2:4] == ["1 tag changed", "done"]
+    else:
+        assert re.search(r"^    (account|log)-unread(able)?: .*\bada@", told, re.MULTILINE), told
+
+
+def _thrown(exc: BaseException) -> Callable[[], None]:
+    def throw() -> None:
+        raise exc
+
+    return throw
+
+
+_QUOTING = st.sampled_from(
+    [
+        lambda: json.loads(f'{{"a": {SAID}'),
+        lambda: sqlite3.connect(":memory:").execute(f"SELECT 1 FROM '{SAID}'"),
+        lambda: {}[SAID],
+        lambda: int(SAID),
+        lambda: SAID.encode().decode("utf-32"),
+        _thrown(VaultError("shape-mismatch", SAID)),
+        _thrown(BadInput(SAID)),
+        _thrown(RemoteError("home wants a sign-in", SAID)),
+        _thrown(ExceptionGroup(SAID, [ValueError(SAID)])),
+        _thrown(KeyboardInterrupt(SAID)),
+    ]
+)
+_ANSWERS = st.recursive(
+    st.integers(0, 9) | st.booleans() | st.none() | st.sampled_from([SAID, f"{SAID}  2", f"\n2026 {SAID}"]),
+    lambda part: st.one_of(
+        st.lists(part, max_size=3),
+        st.dictionaries(st.sampled_from(["new", "logs_read", "erased", "count", "sessions_indexed", SAID]), part),
+    ),
+    max_leaves=12,
+)
+
+
+@given(runs=st.lists(st.tuples(st.sampled_from(["ingest", "tag"]), _ANSWERS | _QUOTING), min_size=1, max_size=8))
+def test_of_an_answer_only_numbers_are_told_and_of_an_error_what_it_is(runs: list[tuple[str, Any]]) -> None:
+    with tempfile.TemporaryDirectory() as folder, pytest.MonkeyPatch.context() as env:
+        env.setenv("XDG_STATE_HOME", folder)
+        with journal.kept():
+            for what, answer in runs:
+                with contextlib.suppress(Exception, KeyboardInterrupt), journal.run(what) as run:
+                    run.did(answer() if callable(answer) else answer)
+        assert SAID not in log_file().read_text()
+        assert sum(run.times for run in _ran()) == len(runs)
+
+
+@given(
+    runs=st.lists(
+        st.tuples(
+            st.sampled_from(["capture", "ingest"]),
+            st.sampled_from([0, 0, 0, 3, None]),
+            st.frozensets(st.integers(1, 2)),
+        ),
+        max_size=25,
+    )
+)
+def test_runs_that_find_nothing_new_are_counted_on_one_line(runs: list[tuple[str, int | None, frozenset[int]]]) -> None:
+    """Every run is there, in its order, and what it warned of is there once. One that finds nothing new right after
+    another of its kind that did not either has no line of its own, whatever other kinds find nothing between them."""
+    lines: list[tuple[str, int | None, frozenset[int], int]] = []  # the last is how many runs a line stands for
+    warned: set[int] = set()
+    for what, new, notes in runs:
+        idle = itertools.takewhile(lambda at: lines[at][1] == 0, reversed(range(len(lines))))
+        before = next((at for at in idle if lines[at][0] == what), None)
+        if new == 0 and notes <= warned and before is not None and len(lines[before][2]) == len(notes):
+            lines[before] = (*lines[before][:3], lines[before][3] + 1)
+        else:
+            lines.append((what, new, notes, 1))
+        warned |= notes if new is not None else set()
+
+    with tempfile.TemporaryDirectory() as folder, pytest.MonkeyPatch.context() as env:
+        env.setenv("XDG_STATE_HOME", folder)
+        with journal.kept():
+            for what, new, notes in runs:
+                with contextlib.suppress(RuntimeError), journal.run(what) as run:
+                    if new is None:
+                        raise RuntimeError
+                    about = [Remainder("log-unread", f"cap:laptop/claude_code/{n} (died)") for n in sorted(notes)]
+                    run.did({"new": new, "sessions_indexed": 5}, about)
+        told = log_file().read_text() if log_file().exists() else ""
+        ran = _ran()
+    ended = {0: "ok nothing new", 3: "ok 3 logs captured", None: "failed RuntimeError"}
+    assert [(run.what, f"{run.ended} {run.said.partition(';')[0]}", run.times) for run in ran] == [
+        (what, ended[new], times) for what, new, _, times in lines
+    ]
+    for run, (_, new, notes, _) in zip(ran, lines, strict=True):
+        assert new is None or run.said.endswith(f"in the index; log-unread {len(notes)}" if notes else "in the index")
+    assert sorted(re.findall(r"^    log-unread: cap:laptop/claude_code/(\d) \(died\)$", told, re.MULTILINE)) == [
+        str(n) for n in sorted(warned)
+    ]
+
+
+def test_runs_with_a_gap_between_them_are_not_counted_on_one_line() -> None:
+    """A night in which a machine slept, or a server was down, is one that a reader is to see."""
+    with journal.kept():
+        for _ in range(3):
+            with journal.run("ingest") as run:
+                run.did({"new": 0})
+        (line,) = log_file().read_text().splitlines()
+        (ran,) = _ran()
+        assert ran.last is not None
+        log_file().write_text(line.replace(ran.last.isoformat(), (ran.last - timedelta(hours=8)).isoformat()) + "\n")
+        for _ in range(2):
+            with journal.run("ingest") as run:
+                run.did({"new": 0})
+    assert [run.times for run in _ran()] == [3, 2]
+
+
+def test_many_processes_write_one_log_and_none_loses_or_tears_a_line(tmp_path: Path) -> None:
+    """Also where one of them begins a new file while the others write. All files together stay under 3 MiB."""
+    write = """
+import sys
+from faceplate import Remainder
+from siftd.surface import journal
+with journal.kept():
+    for n in range(100):
+        with journal.run(f"push to {sys.argv[1]}-{n}") as run:
+            run.did({"sessions": n + 1}, [Remainder("note", f"{i} {sys.argv[1]}-{n} " + "x" * 370) for i in range(15)])
+"""
+    env = {**os.environ, **own_home(tmp_path)}
+    writers = [subprocess.Popen([sys.executable, "-c", write, str(name)], env=env) for name in range(4)]
+    assert [writer.wait(timeout=120) for writer in writers] == [0] * 4
+    files = sorted((Path(env["XDG_STATE_HOME"]) / "siftd").iterdir())
+    lines = [line for file in files for line in file.read_text().splitlines()]
+    runs = [run for line in lines if (run := journal.Ran.read(line))]
+    assert sorted(run.what for run in runs) == sorted(f"push to {w}-{n}" for w in range(4) for n in range(100))
+    assert len(lines) == 16 * len(runs) and all(
+        re.match("    note: .*x{370}$", line) for line in lines if line[0] == " "
+    )
+    assert [file.name for file in files] == ["siftd.log", "siftd.log.1", "siftd.log.2"]
+    assert all(file.stat().st_size <= 2**20 and file.stat().st_mode & 0o777 == 0o600 for file in files)
+
+
+def test_doctor_says_from_the_log_alone_when_each_last_ran(tmp_path: Path) -> None:
+    """What a person finds in the morning. Nothing where there is no log, and of another archive only where that one is
+    asked about."""
+    assert json.loads(_siftd("doctor", "--json")[1])["last_runs"] == [] and "did last" not in _siftd("doctor")[1]
+    now, day, other = datetime.now().astimezone().replace(microsecond=0), timedelta(days=1), tmp_path / "other.db"
+
+    def line(ago: timedelta, what: str, ended: str, said: str) -> str:
+        return f"{(now - ago).isoformat()}  0.18.0  {what:<16}  {ended:<6}      4.2 s  {said}\n"
+
+    last = (now - timedelta(minutes=3)).isoformat()
+    log_file().parent.mkdir(parents=True)
+    log_file().with_name("siftd.log.1").write_text(
+        line(9 * day, "push to homelab", "ok", "3 conversations, 0.2 MiB")
+        + line(8 * day, "push to work", "ok", "nothing new")
+        + "    log-unread: cap:laptop/claude_code/x (died)\nno line of siftd's\n"
+    )
+    log_file().write_text(
+        line(day, "push to homelab", "failed", "cannot reach homelab: ConnectError")
+        + line(day, "erase", "failed", "FileNotFoundError at surface/erase.py:90")
+        + line(timedelta(minutes=5), "ingest", "ok", f"nothing new  on {other}")
+        + line(day, "ingest", "ok", f"nothing new; 5 conversations in the index  240 times, the last {last}")
+        + "2026-12-24T22:1"  # torn
+    )
+    said = _siftd("doctor")[1].partition(f"What siftd did last, by {log_file()}:\n\n")[2]
+    assert said.splitlines() == [
+        "- ingest: 3 min ago, went well",
+        f"- push to homelab: yesterday {now - day:%H:%M}, failed: cannot reach homelab: ConnectError. It last went "
+        f"well {now - 9 * day:%Y-%m-%d %H:%M}",
+        f"- push to work: {now - 8 * day:%Y-%m-%d %H:%M}, went well",
+    ]
+    (theirs,) = json.loads(_siftd("doctor", "--json", f"--index={other}")[1])["last_runs"]
+    assert (theirs["what"], theirs["at"]) == ("ingest", (now - timedelta(minutes=5)).isoformat())
+    assert _by_itself("ingest", "--no-atlas")[0] == 0 and _ran()[-1].what == "ingest"
 
 
 _ZONES = st.sampled_from(["UTC", "America/Chicago", "Asia/Kolkata", "Pacific/Apia", "America/Sao_Paulo", "Asia/Beirut"])

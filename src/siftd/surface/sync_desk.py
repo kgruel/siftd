@@ -11,7 +11,7 @@ from typing import Any, BinaryIO
 
 from rawcask import normalize_device
 
-from siftd.capture.exchange import Arriving, ExchangeError, Store
+from siftd.capture.exchange import Arriving, ExchangeError, Moved, Store
 from siftd.capture.wire import (
     MAX_PACKED,
     MAX_PARCEL,
@@ -31,6 +31,7 @@ __all__ = [
     "MAX_QUESTION",
     "PROTOCOL",
     "ExchangeError",
+    "Moved",
     "SyncDesk",
     "refusal_to_json",
 ]
@@ -63,8 +64,8 @@ class SyncDesk:
             return parcel_to_json(parcel)
         return {"tails": []}
 
-    def receive(self, account: str | None, device: str, raw: Any) -> tuple[dict[str, Any], bool]:
-        """Take a parcel in, or name the chunks that have to come first; and whether it was taken in.
+    def receive(self, account: str | None, device: str, raw: Any) -> tuple[dict[str, Any], Moved | None]:
+        """Take a parcel in, or name the chunks that have to come first; and what came in, if anything did.
 
         No machine writes a log of the server's name: what is said there the server said, whom it was signed in as
         included.
@@ -76,7 +77,9 @@ class SyncDesk:
             )
         parcel = parcel_from_json(raw)
         lacking = self._store(account).receive(device, parcel)
-        return {"lacking": list(lacking)}, bool(parcel.tails) and not lacking
+        size = sum(len(tail.data) for tail in parcel.tails)
+        came_in = Moved.of(normalize_device(device), parcel, size) if parcel.tails and not lacking else None
+        return {"lacking": list(lacking)}, came_in
 
     def open_chunk(self, account: str | None, sha256: str) -> BinaryIO:
         return self._store(account).open_chunk(sha256)

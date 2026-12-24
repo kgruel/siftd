@@ -54,6 +54,7 @@ from siftd.capture.exchange import (  # noqa: E402
     ExchangeError,
     Held,
     Moved,
+    Parcel,
     Store,
     pull,
     push,
@@ -73,11 +74,12 @@ from siftd.index import rebuild as idx_rebuild  # noqa: E402
 from siftd.index import tagmut as idx_tagmut  # noqa: E402
 from siftd.index import update as idx_update  # noqa: E402
 from siftd.index.columns import encode_columns  # noqa: E402
-from siftd.paths import account_dirs  # noqa: E402
+from siftd.paths import account_dirs, log_file  # noqa: E402
 from siftd.peek.board import LiveBoard  # noqa: E402
 from siftd.serve.app import create_app  # noqa: E402
 from siftd.serve.origin import configured_hosts, refusal  # noqa: E402
 from siftd.serve.refresh import Refresher, Replaced  # noqa: E402
+from siftd.surface import journal  # noqa: E402
 from siftd.surface.erase import CannotErase, erase_conversation  # noqa: E402
 from siftd.surface.importing import import_old_database  # noqa: E402
 from siftd.surface.live import LiveDesk  # noqa: E402
@@ -1182,6 +1184,40 @@ def test_each_person_pushes_to_and_pulls_from_their_own_store_only(tmp_path: Pat
         assert _read(Store(*account_dirs(tmp_path / "hub" / "accounts", "bob"), "hub")) == _read(bob)
 
 
+def test_the_log_of_a_server_has_who_pushed_and_what_was_changed_there(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A push is many requests and one line, with the account as its folder is called and no mail address. A tag that is
+    set there and an erasure are lines as the command line's are, and what somebody only reads is none."""
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    app, updates = _sync_server(tmp_path / "hub", audience="siftd", updates=True)
+    who = "Ada@example.org"
+    ada, other = _machine(tmp_path / "ada", "laptop", "zanzibar", "more"), tmp_path / "ada" / "other.jsonl"
+    other.write_text(json.dumps({"type": "user", "uuid": "u", "message": {"content": "zanzibar"}}) + "\n")
+    gone = capture_source(Vault(ada.vault, "laptop"), claude_code.HARNESS, other, force=True).address
+    erase_source(Vault(ada.vault, "laptop"), gone, reason="zanzibar")
+    user = {"Authorization": f"Bearer {_mint_jwt(who, scopes='siftd:read siftd:write')}"}
+    own = session_id(session_ref("claude_code", "both"), account=who)
+
+    with journal.kept(), TestClient(app=app) as client:
+        assert push(ada, _as(client, who)).sessions == 2 and push(ada, _as(client, who)) == Moved()
+        with pytest.raises(ExchangeError, match="writes under the name"):
+            _as(client, who).receive("hub", Parcel(()))
+        anyio.run(updates.updated)
+        change = {"action": "apply", "entity_id": own, "tags": ["zanzibar"]}
+        assert client.post("/api/v1/tag", json=change, headers=user).status_code == 200
+        assert client.get(f"/api/v1/conversations/{own}", headers=user).status_code == 200
+        assert client.post(f"/api/v1/conversations/{own}/erase", json={}, headers=user).json()["erased"] == [own]
+    told = log_file().read_text()
+    runs = {run.what: run for run in map(journal.Ran.read, told.splitlines()) if run and run.ended == "ok"}
+    assert set(runs) == {"receive from laptop of ^ada@", "tag", "erase"}
+    assert re.fullmatch(r"2 conversations, 1 erasure, [\d.]+ KiB", runs["receive from laptop of ^ada@"].said)
+    assert (runs["tag"].said, runs["erase"].said) == ("1 tag changed", "1 conversation erased")
+    (no,) = (run for run in map(journal.Ran.read, told.splitlines()) if run and run.ended == "failed")
+    assert no.what == "receive from hub of ^ada@" and no.said.startswith("this server writes under the name 'hub'")
+    assert len(told.splitlines()) == 4 and "zanzibar" not in told and "example" not in told
+
+
 def test_logs_a_machine_has_more_of_are_asked_about_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("siftd.surface.remote.ASKED_AT_ONCE", 8)
     app, _pushes = _sync_server(tmp_path / "hub", audience="siftd")
@@ -1883,6 +1919,28 @@ def test_a_server_ends_for_another_siftd_once_that_one_stands_there_and_starts(
 
     with anyio.from_thread.start_blocking_portal() as portal:
         portal.call(_within, 60, scenario)
+
+
+def test_what_cannot_say_itself_that_it_failed_the_server_says_in_the_log(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Once, however often it is tried. One that fails by itself has its own line, which the server does not add to."""
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
+
+    async def scenario() -> None:
+        killed = [sys.executable, "-c", "import os; os.kill(os.getpid(), 9)"]
+        for command in (killed, ["/nowhere/siftd"], [sys.executable, "-c", "raise SystemExit(3)"]):
+            async with (refresher := Refresher(command, quiet=0.001)).running(None):
+                for _ in range(3):
+                    assert not await refresher.updated()
+
+    with journal.kept(), anyio.from_thread.start_blocking_portal() as portal:
+        portal.call(_within, 60, scenario)
+    runs = [journal.Ran.read(line) for line in log_file().read_text().splitlines()]
+    assert [(run.what, run.ended, run.said) for run in runs if run] == [
+        ("ingest", "failed", "it was ended by SIGKILL"),
+        ("ingest", "failed", "it did not start: No such file or directory"),
+    ]
 
 
 def test_a_clock_takes_in_the_logs_of_this_machine_and_nobody_waits_for_it(

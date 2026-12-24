@@ -52,7 +52,7 @@ from siftd.serve.routes import (
     workspace_detail_route,
     workspaces_route,
 )
-from siftd.serve.sync_routes import SYNC_ROUTES, Turns, refused
+from siftd.serve.sync_routes import SYNC_ROUTES, Incoming, Turns, refused
 from siftd.serve.ui_static import create_ui_handlers, no_page
 from siftd.surface.live import LiveDesk
 from siftd.surface.sync_desk import ExchangeError, SyncDesk
@@ -257,6 +257,7 @@ def create_app(
 
         return _handle
 
+    incoming = Incoming(index_path)
     told: set[str] = set()
 
     def _of_a_newer_siftd(_request: Any, exc: Any) -> Response:
@@ -270,7 +271,7 @@ def create_app(
 
     return Litestar(
         route_handlers=route_handlers,
-        lifespan=[runs.running for runs in (refresher, replaced) if runs is not None],
+        lifespan=[runs.running for runs in (refresher, replaced, incoming) if runs is not None],
         exception_handlers={
             IndexBusyError: _err_handler(503, "index is busy", headers={"Retry-After": "1"}),
             NewerIndexError: _of_a_newer_siftd,
@@ -306,6 +307,7 @@ def create_app(
                 )
             ),
             "turns": Provide(_const(Turns())),
+            "incoming": Provide(_const(incoming)),
             "pushed": Provide(_const(refresher.pushed if refresher is not None else lambda: None)),
             "updated": Provide(_const(refresher.updated if refresher is not None else _not_updated)),
             "update_failed": Provide(_const(lambda: refresher is not None and refresher.failed)),
