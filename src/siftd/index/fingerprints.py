@@ -225,13 +225,12 @@ def compute_build_stamp(
     accounts_dir: Path | None,
     vectors_dir: Path | None,
     embedder: Embedder | None,
-    build_atlas: bool,
 ) -> str:
     """Gather global build inputs from the environment and compute the pure build stamp."""
     vectors_cfg: list[Any] | None = None
     if vectors_dir is not None and embedder is not None:
         store = VectorStore(vectors_dir, embedder)
-        vectors_cfg = [store.identity, store.space, str(vectors_dir.resolve()), bool(build_atlas)]
+        vectors_cfg = [store.identity, store.space, str(vectors_dir.resolve())]  # not the atlas: it is added in place
     return build_stamp(
         schema_version=idx_schema.INDEX_SCHEMA_VERSION,
         fold_version=FOLD_VERSION,

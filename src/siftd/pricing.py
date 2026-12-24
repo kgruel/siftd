@@ -224,6 +224,11 @@ def _load_override() -> dict[tuple[str, str], PriceEntry]:
     return _parse_toml(path.read_text(encoding="utf-8"))
 
 
+def prices_as_of() -> str | None:
+    """The newest day a price that comes with siftd was taken on: how old the shipped list is."""
+    return max((entry.as_of for entry in _load_shipped().values() if entry.as_of), default=None)
+
+
 def load_pricing_reference() -> list[PriceEntry]:
     """Return the effective price list: shipped reference, overridden per
     ``(model, provider)`` by the user file. The user override wins.

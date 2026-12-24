@@ -103,9 +103,10 @@ OLD_TAGS = (*USER_TAGS, "siftd:derivative")  # the last one 0.17 put on by itsel
 ANNOTATED_TAGS = (*USER_TAGS, "siftd:derivative", "shell:test")
 FILTER_TAGS = (*ANNOTATED_TAGS, "shell:vcs", "shell:")  # "shell:" is a prefix: every shell tag
 V16_SCHEMA = Path(__file__).parent / "fixtures" / "schemas" / "v16.sql"
-# Of the ways to damage a store: what a backup takes in as it is, for it does not read what a log says, and takes a
-# chunk that is not there for an erased one.
-TAKEN_AS_IT_IS = ("facts", "log", "no time", "old rows", "wrong shape", "strange harness", "chunk")
+# Of the ways to damage a store: what a backup takes in as it is, for it does not read what a log says. Of a log that
+# lacks a chunk it takes in the rest, and says so.
+WITHOUT_A_CHUNK = ("chunk", "altered chunk")
+TAKEN_AS_IT_IS = ("facts", "log", "no time", "old rows", "wrong shape", "strange harness", *WITHOUT_A_CHUNK)
 REFUSED_BY_A_BACKUP = tuple(how for how in DAMAGES if how not in (*TAKEN_AS_IT_IS, "chunks"))  # It has those by now.
 EXHAUSTIVE = 1000  # a search n no corpus here can fill
 
@@ -1434,6 +1435,11 @@ def test_what_a_model_cost_is_what_each_provider_asked_for_it(
             assert row["input_tokens"] + row["output_tokens"] == sum(sum(tokens) for *_, tokens in replies)
             is_told_right(row, "cost", "cost_", replies)
             is_told_right(get_stats_economy(root / "index.db", model=row["model"])["cost"], "total", "", replies)
+        without = Counter[tuple[str, str]]()
+        for model, provider, tokens in every:
+            without[model, provider] += 0 if (model, provider) in _RATES else sum(tokens)
+        named = get_index_state(root / "index.db").unpriced
+        assert {(m["model"], m["provider"]): m["tokens"] for m in named} == +without
 
 
 def _assert_files_are_their_papers(index: Path, everything: list[str]) -> None:
@@ -1591,6 +1597,7 @@ def test_accounts_are_a_disjoint_union(pool: Pool, damaged: dict[str, str], own_
         done = back_up_pool(root)
         assert done.accounts_left_out.keys() == {n for n, how in damaged.items() if how in REFUSED_BY_A_BACKUP}
         assert not any(SAID in why or "\n" in why for why in done.accounts_left_out.values())
+        assert {log.account for log in done.not_whole} == {n for n, how in damaged.items() if how in WITHOUT_A_CHUNK}
         in_backup = index_backup(root, pool)
         assert not in_backup.accounts_left_out and {log.owner for log in in_backup.unread} == taken
         sound = {name: part for name, part in parts.items() if name not in taken}

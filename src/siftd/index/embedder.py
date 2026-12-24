@@ -19,10 +19,7 @@ if TYPE_CHECKING:
 
 DEFAULT_FASTEMBED_MODEL = "BAAI/bge-small-en-v1.5"
 
-_EXTRA_MISSING_MSG = (
-    "embed.backend 'fastembed' requires the 'embed-local' extra; "
-    "install with 'uv sync --extra embed-local' or 'pip install siftd[embed-local]'"
-)
+_EXTRA_MISSING_MSG = "embed.backend 'fastembed' requires the 'embed-local' extra; 'siftd install embed-local' adds it"
 
 
 class EmbedderConfigError(ValueError):
@@ -184,8 +181,8 @@ def _unconfigured_embedder_message(mode: str, *, disabled: bool = False) -> str:
         else f"mode {mode!r} requires configured embeddings"
     )
     return (
-        f"{prefix}; install 'uv sync --extra embed-local' (or 'pip install siftd[embed-local]'), "
-        "run 'siftd config embed.backend --value fastembed', then run 'siftd rebuild'"
+        f"{prefix}; run 'siftd install embed-local', 'siftd config embed.backend --value fastembed', "
+        "then 'siftd rebuild'"
     )
 
 

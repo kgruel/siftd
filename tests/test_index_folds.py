@@ -83,6 +83,7 @@ from siftd.index._rules import (
     format_utc_z,
     heard,
     is_derivative_tool_call,
+    is_search_of_siftd,
     opening_of,
     parse_date_bound,
     parse_model_name,
@@ -291,15 +292,50 @@ def test_shell_categorization(cmd: str, expected: str | None) -> None:
     assert shell_tag_for_call("file.read", {"command": cmd}) is None
 
 
-def test_derivative_detection() -> None:
-    assert is_derivative_tool_call("mcp__siftd__search", {})
-    assert is_derivative_tool_call("siftd_show", {})
-    assert is_derivative_tool_call("shell.execute", {"command": "siftd query -n 5"})
-    assert is_derivative_tool_call("shell.execute", {"command": "siftd search sqlite"})
-    assert is_derivative_tool_call("shell.execute", {"command": "siftd ask 'why'"})
-    assert is_derivative_tool_call("skill.invoke", {"skill": "siftd"})
-    assert not is_derivative_tool_call("shell.execute", {"command": "git status"})
-    assert not is_derivative_tool_call("skill.invoke", {"skill": "other"})
+def _ran(command: str) -> tuple[str, dict[str, str]]:
+    return "shell.execute", {"command": command}
+
+
+@pytest.mark.parametrize(
+    ("call", "reads"),
+    [
+        (("mcp__siftd__search", {}), True),
+        (("mcp__siftd__query", {}), True),
+        (("mcp__siftd__list_conversations", {}), True),
+        (("siftd_show", {}), True),
+        (("mcp__siftd__tag", {}), False),
+        (("mcp__siftd__stats", {}), False),
+        (("skill.invoke", {"skill": "siftd"}), False),  # it reads how to, and nothing yet
+        (("skill.invoke", {"skill": "other"}), False),
+        (_ran("siftd ask 'why'"), True),
+        (_ran("cd ~/code && siftd --json search sqlite | head"), True),
+        (_ran("uvx siftd --index /tmp/i.db show s_abc --around 'one box'"), True),
+        (_ran("git status\nsiftd peek"), True),
+        (_ran("siftd tag --current review"), False),
+        (_ran("siftd --version; rg query"), False),
+        (_ran("cd siftd && rg search"), False),
+    ],
+)
+def test_a_conversation_is_derivative_once_it_reads_others(call: tuple[str, dict[str, str]], reads: bool) -> None:
+    assert is_derivative_tool_call(*call) is reads
+
+
+@pytest.mark.parametrize(
+    ("calls", "spent"),
+    [
+        ([_ran("siftd search queue"), _ran("siftd show s_abc --at-turn 3"), _ran("siftd show s_def")], True),
+        ([("skill.invoke", {"skill": "siftd"}), ("mcp__siftd__search", {"q": "queue"})], True),
+        ([_ran("siftd search queue"), _ran("cargo test"), _ran("git commit")], False),
+        ([_ran("siftd show s_abc"), _ran("siftd show s_abc --from-end")], False),  # to go on with it
+        ([_ran("siftd query --since yesterday")], False),
+        ([_ran("cargo test")], False),
+        ([], False),
+    ],
+)
+def test_a_turn_is_spent_on_a_search_of_siftd_if_it_does_little_else(
+    calls: list[tuple[str, dict[str, str]]], spent: bool
+) -> None:
+    assert is_search_of_siftd(calls) is spent
 
 
 def test_opening_cleaner_and_rules() -> None:
@@ -1660,20 +1696,24 @@ def test_fold_conserves_tokens_from_events_to_turns_models_and_catalog(
         accumulate(t["input_tokens"] + t["output_tokens"] for t in tms)
     )
 
-    # Model rows: one per billed model (a session snapshot replaces what its responses said); the catalog sums them
-    billed = Counter(_billed(resp)[0] or "unknown" for resp, _ in responses)
-    rows = {r["model"]: r for r in folded.model_usage}
-    assert list(rows) == sorted(rows)
+    # Model rows: one per billed model and who served it (a session snapshot replaces what the responses of a model
+    # said, and is of the harness's own provider); the catalog sums them
+    billed = Counter((_billed(resp)[0] or "unknown", resp.provider or source) for resp, _ in responses)
+    rows = {(r["model"], r["provider"]): r for r in folded.model_usage}
+    assert list(rows) == sorted(rows) and len(rows) == len(folded.model_usage)
     by_session: dict[str, list[SessionModelUsage]] = {}
     for su in conv.session_usage:
         by_session.setdefault(parse_model_name(su.model)[0] or "", []).append(su)
-    from_responses = set(billed) - ({"unknown"} if _session_billed(conv) else set()) - set(by_session)
-    assert set(rows) == set(by_session) | from_responses
-    for model, row in rows.items():
-        assert row["responses"] == billed[model]
+    covered = {*by_session, *(["unknown"] if _session_billed(conv) else [])}
+    assert set(rows) == {(model, source) for model in by_session} | {by for by in billed if by[0] not in covered}
+    for (model, provider), row in rows.items():
         assert row["input_tokens"] >= row["cache_read_tokens"] + row["cache_write_tokens"]
         sus = by_session.get(model)
-        mine = [(resp, ev) for resp, ev in responses if (_billed(resp)[0] or "unknown") == model]
+        of_it = [n for by, n in billed.items() if by[0] == model and (sus is not None or by[1] == provider)]
+        assert row["responses"] == sum(of_it)
+        mine = [
+            (r, ev) for r, ev in responses if (_billed(r)[0] or "unknown", r.provider or source) == (model, provider)
+        ]
         if sus is not None:  # the snapshot's input includes its cache
             assert (row["input_tokens"], row["output_tokens"], row["cache_read_tokens"], row["cache_write_tokens"]) == (
                 sum(max(s.input_tokens or 0, (s.cache_read_tokens or 0) + (s.cache_creation_tokens or 0)) for s in sus),
@@ -1730,7 +1770,7 @@ def test_fold_prices_each_response_and_the_economy_sums_the_models(case: tuple[C
     assert eco["cost_basis"] == ("session" if session_billed else "responses")
 
     # Each model row costs what its responses (or its session snapshot, priced at its totals) cost
-    expected: dict[str, list[CostBreakdown]] = {}
+    expected: dict[tuple[str, str], list[CostBreakdown]] = {}
     for su in conv.session_usage:
         model, creator = parse_model_name(su.model)
         counts = (su.input_tokens, su.output_tokens, su.cache_read_tokens, su.cache_creation_tokens)
@@ -1739,18 +1779,18 @@ def test_fold_prices_each_response_and_the_economy_sums_the_models(case: tuple[C
         cb = compute_cost(
             price, input_tokens=i, output_tokens=o, cache_read_tokens=r, cache_creation_tokens=c, inclusive_input=True
         )
-        expected.setdefault(model or "", []).append(cb)
-    covered = set(expected)
+        expected.setdefault((model or "", source), []).append(cb)
+    covered = {model for model, _ in expected}
     for (resp, _, _), cb in zip(responses, costs, strict=True):
         model = _billed(resp)[0] or "unknown"
         if model not in covered and not (session_billed and model == "unknown"):
-            expected.setdefault(model, []).append(cb)
-    rows = {r["model"]: r for r in folded.model_usage}
+            expected.setdefault((model, resp.provider or source), []).append(cb)
+    rows = {(r["model"], r["provider"]): r for r in folded.model_usage}
     assert set(rows) == set(expected)
 
     # A row's dollars and the economy's are those of what is priced, component by component; unpriced is None, never 0
     everything = [cb for cbs in expected.values() for cb in cbs]
-    for told, cbs in ((eco, everything), *((rows[model], cbs) for model, cbs in expected.items())):
+    for told, cbs in ((eco, everything), *((rows[by], cbs) for by, cbs in expected.items())):
         for column, part in (
             ("cost", "total"),
             ("cost_uncached_input", "uncached_input"),
@@ -2588,10 +2628,7 @@ def test_shell_commands_tag_by_category_and_siftd_reads_are_derivative(
     assert shell_tag_for_call(tool, {key: cmd}) == (tag if tool == SHELL_TOOL else None)
     assert shell_tag_for_call(SHELL_TOOL, {key: 7}) is None and shell_tag_for_call(SHELL_TOOL, None) is None
     inputs = {key: f"{cmd} && {asks}".strip(), **({"skill": skill} if skill else {})}
-    reads_siftd = any(p in asks for p in ("siftd ask", "siftd query", "siftd search"))
-    assert is_derivative_tool_call(tool, inputs) == (
-        tool in _SIFTD_READS or (tool == SHELL_TOOL and reads_siftd) or (tool == "skill.invoke" and skill == "siftd")
-    )
+    assert is_derivative_tool_call(tool, inputs) == (tool in _SIFTD_READS or (tool == SHELL_TOOL and asks != ""))
     assert is_derivative_tool_call(tool, {}) == is_derivative_tool_call(tool, None) == (tool in _SIFTD_READS)
 
 
@@ -2713,7 +2750,7 @@ def test_legacy_watermark_digest_is_order_independent_and_sensitive(
     accounts_key=st.sampled_from([None, "/accounts"]),
     legacy_digest=st.sampled_from([None, "00" * 16, "11" * 16]),
     vault_key=st.sampled_from([None, "/vault/a", "/vault/b"]),
-    vectors_cfg=st.sampled_from([None, ("id-1", "sp-1", "/vec", True), ("id-1", "sp-1", "/vec", False)]),
+    vectors_cfg=st.sampled_from([None, ("id-1", "sp-1", "/vec"), ("id-1", "sp-2", "/vec")]),
 )
 def test_build_stamp_is_order_independent_and_sensitive(
     schema_ver: int,
@@ -2759,18 +2796,15 @@ def test_build_stamp_is_order_independent_and_sensitive(
         ("pricing_sha", f"{pricing_sha}0", "prices"),
         ("ir_version", f"{ir_ver}!", None),
         ("harness_versions", {**harnesses, "extra": 9}, None),
-        ("accounts_key", "/accounts" if accounts_key is None else None, None),
+        ("accounts_key", "/accounts" if accounts_key is None else None, "moved"),
         ("legacy_digest", "ff" * 16 if legacy_digest != "ff" * 16 else None, "old-database"),
-        ("vault_key", "/vault/other" if vault_key != "/vault/other" else None, None),
+        ("vault_key", "/vault/other" if vault_key != "/vault/other" else None, "moved"),
         ("vectors_cfg", None if vectors_cfg is not None else ["id-x"], "embeddings"),
     ):
         other = build_stamp(**{**kw, field: alt})
         assert other != stamp and made_otherwise(stamp, other) == said
         # What is told from the index itself is said alone, whatever else changed with it.
         assert made_otherwise(stamp, build_stamp(**{**kw, field: alt, "fold_version": fold_ver + 1})) is None
-    if vectors_cfg is not None:  # the atlas asked for, or not, is no other setting of search by meaning
-        atlas = build_stamp(**{**kw, "vectors_cfg": [*vectors_cfg[:3], not vectors_cfg[3]]})
-        assert made_otherwise(stamp, atlas) is None
 
 
 @given(
@@ -2824,7 +2858,7 @@ def test_source_fingerprint_is_order_independent_and_sensitive(
 
 def test_stamp_wire_examples() -> None:
     """Pin stamp wire constants, canonical separators, pricing None-vs-tuple order, and watermark span sort."""
-    assert FOLD_VERSION == 11
+    assert FOLD_VERSION == 12
     assert canonical_json({"b": 1, "a": 2}) == '{"a":2,"b":1}'
 
     pe_none = PriceEntry("m", "p", 1.0, None, None, None, "test", "2026-01-01")

@@ -27,6 +27,7 @@ from siftd.ids import canonical_sid, event_id, normalize_workspace_path, session
 from siftd.index._rules import (
     DERIVATIVE_TAG,
     FILE_TOOLS,
+    NO_MODEL,
     SHELL_TOOL,
     Saying,
     Voice,
@@ -108,13 +109,12 @@ class FoldedSession:
 class _ModelAcc:
     session_id: str
     model: str
+    provider: str | None
     responses: int = 0
     input_tokens: int = 0
     output_tokens: int = 0
     cache_read_tokens: int = 0
     cache_write_tokens: int = 0
-    priced_input_tokens: int = 0
-    priced_output_tokens: int = 0
     cost_acc: list[float | None] = field(default_factory=lambda: [None] * 6)
 
     def add(self, cb: CostBreakdown, *, true_in: int, out: int, cache_read: int, cache_write: int) -> None:
@@ -122,9 +122,6 @@ class _ModelAcc:
         self.output_tokens += out
         self.cache_read_tokens += cache_read
         self.cache_write_tokens += cache_write
-        if cb.total is not None:
-            self.priced_input_tokens += true_in
-            self.priced_output_tokens += out
         _add_cost(self.cost_acc, cb)
 
 
@@ -253,16 +250,22 @@ def _record_file_touch(
             fe.last_at = tc_ts
 
 
+type _ByModel = dict[tuple[str, str | None], _ModelAcc]  # and by who served it
+
+
 def _apply_session_usage(
     session_usage: list[SessionModelUsage],
-    resp_models: dict[str, _ModelAcc],
+    resp_models: _ByModel,
     *,
     sess_id: str,
     harness_source: str | None,
     pricing: PricingTable,
-) -> tuple[dict[str, _ModelAcc], list[float | None]]:
+) -> tuple[_ByModel, list[float | None]]:
     final_cost: list[float | None] = [None] * 6
-    sess_models: dict[str, _ModelAcc] = {}
+    sess_models: _ByModel = {}
+    responses: Counter[str] = Counter()
+    for acc in resp_models.values():
+        responses[acc.model] += acc.responses
     for su in session_usage:
         sm_model, sm_creator = parse_model_name(su.model)
         mkey = sm_model or "unknown"
@@ -278,25 +281,22 @@ def _apply_session_usage(
             inclusive_input=True,
         )
         _add_cost(final_cost, cb)
-        resp_n = resp_models[mkey].responses if mkey in resp_models else 0
-        cur = sess_models.setdefault(mkey, _ModelAcc(sess_id, mkey, responses=resp_n))
+        whole = _ModelAcc(sess_id, mkey, harness_source, responses=responses[mkey])
+        cur = sess_models.setdefault((mkey, harness_source), whole)
         cur.add(cb, true_in=max(su_in, su_cr + su_cc), out=su_out, cache_read=su_cr, cache_write=su_cc)
-    for mkey, acc in resp_models.items():
-        if mkey not in sess_models and mkey != "unknown":
-            sess_models[mkey] = acc
+    told = {model for model, _ in sess_models} | {"unknown"}
+    for by, acc in resp_models.items():
+        if acc.model not in told:
+            sess_models[by] = acc
             for i, val in enumerate(acc.cost_acc):
                 if val is not None:
                     final_cost[i] = (final_cost[i] or 0.0) + val
     return sess_models, final_cost
 
 
-# The model Claude Code names where it answers itself: an API error, an expired login. No model wrote that.
-_NO_MODEL = "<synthetic>"
-
-
 def _replied(resp: Response) -> bool:
     """Whether a model said anything in a response, or thought it."""
-    return resp.model != _NO_MODEL and any(
+    return resp.model != NO_MODEL and any(
         b.block_type != "text" or extract_text(b.content).strip() for b in resp.content
     )
 
@@ -410,7 +410,7 @@ def fold_conversation(
     tool_tag_counts: Counter[str] = Counter()
     tool_counts: dict[str, list[int]] = {}
     files_map: dict[str, _FileAcc] = {}
-    model_acc: dict[str, _ModelAcc] = {}
+    model_acc: _ByModel = {}
     derived_tags_set, detail_present, resp_cost_acc = set(), set(), [None] * 6
     detail_sums = {"cache_write_5m": 0, "cache_write_1h": 0, "reasoning": 0}
     seq = prompt_idx = resp_idx = tc_idx = total_tool_errors = shell_commands = unnamed_file_calls = tokens_so_far = 0
@@ -473,7 +473,7 @@ def fold_conversation(
             turn_later.append(resp_ts)
 
             sel_model, _ = parse_model_name(resp.model)
-            if resp.model != _NO_MODEL:
+            if resp.model != NO_MODEL:
                 selected_models[sel_model] += 1
             if sel_model and sel_model not in turn_models:
                 turn_models.append(sel_model)
@@ -528,7 +528,8 @@ def fold_conversation(
                 turn_costs.append(cb.total)
             if not session_billed:
                 _add_cost(resp_cost_acc, cb)
-            mu = model_acc.setdefault(billed_model or "unknown", _ModelAcc(sess_id, billed_model or "unknown"))
+            by = billed_model or "unknown", resp.provider or harness_source
+            mu = model_acc.setdefault(by, _ModelAcc(sess_id, *by))
             mu.responses += 1
             mu.add(cb, true_in=true_in, out=out_val, cache_read=cr_val, cache_write=cc_val)
 
@@ -766,16 +767,15 @@ def fold_conversation(
             {
                 "session_id": m.session_id,
                 "model": m.model,
+                "provider": m.provider,
                 "responses": m.responses,
                 "input_tokens": m.input_tokens,
                 "output_tokens": m.output_tokens,
                 "cache_read_tokens": m.cache_read_tokens,
                 "cache_write_tokens": m.cache_write_tokens,
-                "priced_input_tokens": m.priced_input_tokens,
-                "priced_output_tokens": m.priced_output_tokens,
                 **_dollars(m.cost_acc),
             }
-            for _, m in sorted(model_acc.items())
+            for m in sorted(model_acc.values(), key=lambda m: (m.model, m.provider or ""))
         ),
         tuple(
             {"session_id": sess_id, "tool_name": k, "call_count": v[0], "error_count": v[1]}

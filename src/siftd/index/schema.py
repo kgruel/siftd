@@ -171,25 +171,23 @@ CREATE TABLE IF NOT EXISTS session_economy (
     cache_dividend       REAL
 );
 
--- Per-model token & cost rollup within a session. Each response has the price of the provider that served it, so what
--- a model cost in all is no one price times its tokens.
+-- Token & cost rollup within a session per model and who served it, for each of them has a price of its own.
 CREATE TABLE IF NOT EXISTS session_model_usage (
-    session_id           TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
-    model                TEXT NOT NULL,
-    responses            INTEGER NOT NULL DEFAULT 0,
-    input_tokens         INTEGER NOT NULL DEFAULT 0,
-    output_tokens        INTEGER NOT NULL DEFAULT 0,
-    cache_read_tokens    INTEGER NOT NULL DEFAULT 0,
-    cache_write_tokens   INTEGER NOT NULL DEFAULT 0,
-    priced_input_tokens  INTEGER NOT NULL DEFAULT 0,  -- of what has a price
-    priced_output_tokens INTEGER NOT NULL DEFAULT 0,
-    cost                 REAL,                        -- NULL = unpriced, never $0; and its parts, as of the session
-    cost_uncached_input  REAL,
-    cost_cache_read      REAL,
-    cost_cache_write     REAL,
-    cost_output          REAL,
-    cache_dividend       REAL,
-    PRIMARY KEY (session_id, model)
+    session_id          TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+    model               TEXT NOT NULL,
+    provider            TEXT,
+    responses           INTEGER NOT NULL DEFAULT 0,
+    input_tokens        INTEGER NOT NULL DEFAULT 0,
+    output_tokens       INTEGER NOT NULL DEFAULT 0,
+    cache_read_tokens   INTEGER NOT NULL DEFAULT 0,
+    cache_write_tokens  INTEGER NOT NULL DEFAULT 0,
+    cost                REAL,                         -- NULL = unpriced, never $0; and its parts, as of the session
+    cost_uncached_input REAL,
+    cost_cache_read     REAL,
+    cost_cache_write    REAL,
+    cost_output         REAL,
+    cache_dividend      REAL,
+    PRIMARY KEY (session_id, model, provider)
 );
 CREATE INDEX IF NOT EXISTS idx_session_model_usage_model ON session_model_usage(model);
 

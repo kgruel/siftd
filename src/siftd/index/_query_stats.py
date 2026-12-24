@@ -260,12 +260,16 @@ def build_stats_economy(
 
     mu_clauses, mu_params = ([*clauses, "m.model = ?"], [*params, model]) if model is not None else (clauses, params)
     mu_where = f" WHERE {' AND '.join(mu_clauses)}" if mu_clauses else ""
-    summed = (*_TOKEN_COLUMNS, "priced_input_tokens", "priced_output_tokens", *COST_COLUMNS)
+    summed = [f"SUM(m.{c}) AS {c}" for c in (*_TOKEN_COLUMNS, *COST_COLUMNS)]
+    priced = [
+        f"COALESCE(SUM(m.{c}) FILTER (WHERE m.cost IS NOT NULL), 0) AS priced_{c}"
+        for c in ("input_tokens", "output_tokens")
+    ]
     by_model = [
         _model_row(r)
         for r in conn.execute(
             (
-                f"SELECT m.model, COUNT(*) AS conversations, {', '.join(f'SUM(m.{c}) AS {c}' for c in summed)} FROM "
+                f"SELECT m.model, COUNT(DISTINCT s.id) AS conversations, {', '.join([*summed, *priced])} FROM "
                 f"session_model_usage m JOIN sessions s ON s.id = m.session_id{mu_where} GROUP BY 1 "
                 "ORDER BY SUM(m.input_tokens + m.output_tokens) DESC, 1"
             ),

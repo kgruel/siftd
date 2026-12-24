@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
 
-from ftsvec import Embedder, VectorStore, matches, parse_query, search
+from ftsvec import Embedder, Hit, VectorStore, matches, parse_query, search
 from ftsvec import Index as SearchIndex
 from harnesslog.tree import CONTAINMENT_KINDS
 from rawcask import Reader
@@ -39,6 +39,7 @@ from siftd.index._query_detail import (
     build_event_detail,
     event_turns,
     find_moments,
+    told_of,
 )
 from siftd.index._query_stats import (
     UnreadLog,
@@ -50,7 +51,16 @@ from siftd.index._query_stats import (
     build_workspaces_list,
     unread_logs,
 )
-from siftd.index._rules import ASIDE_TAGS, Saying, parse_date_bound, said_only_in
+from siftd.index._rules import (
+    ASIDE_TAGS,
+    DERIVATIVE_TAG,
+    NO_MODEL,
+    Saying,
+    as_dict,
+    is_search_of_siftd,
+    parse_date_bound,
+    said_only_in,
+)
 from siftd.index.changes import (
     SourceEntry,
     decode_source_entry,
@@ -141,6 +151,20 @@ class IndexState:
     ledger: tuple[dict[str, Any], ...] = ()
     unread: tuple[UnreadLog, ...] = ()
     from_old_database: int = 0  # the conversations it takes from siftd.db, which nothing else has
+    unpriced: tuple[dict[str, Any], ...] = ()  # the models with tokens and no price, the most tokens first
+
+
+def _unpriced_models(conn: sqlite3.Connection) -> tuple[dict[str, Any], ...]:
+    """Each model and who served it, where a conversation has tokens of it and no cost. What a log gives no model
+    name for, or a harness wrote itself, needs no price."""
+    rows = conn.execute(
+        "SELECT model, provider, COUNT(*) AS conversations, SUM(input_tokens + output_tokens) AS tokens "
+        "FROM session_model_usage "
+        "WHERE cost IS NULL AND input_tokens + output_tokens > 0 AND model NOT IN ('unknown', ?) "
+        "GROUP BY model, provider ORDER BY tokens DESC, conversations DESC, model, provider",
+        (NO_MODEL,),
+    )
+    return tuple(dict(row) for row in rows)
 
 
 def get_index_state(index_path: Path) -> IndexState:
@@ -160,6 +184,7 @@ def get_index_state(index_path: Path) -> IndexState:
                 tuple(build_ledger(conn)),
                 unread_logs(conn),
                 int(meta["from_legacy"]),
+                _unpriced_models(conn),
             )
     except (IndexUnavailableError, sqlite3.DatabaseError, LookupError, ValueError):
         return IndexState("unreadable")
@@ -179,7 +204,10 @@ def _build_session_filters(
     wrote: str | None = None,
     files_recorded: bool | None = None,
     aside: bool | None = None,
+    active: bool = False,
 ) -> tuple[list[str], list[Any]]:
+    """The conditions a listed session meets. ``since`` and ``before`` go by when it began; with ``active``, by when
+    anything was said or done in it."""
     clauses: list[str] = []
     params: list[Any] = []
     if workspace:
@@ -198,12 +226,20 @@ def _build_session_filters(
         ("s.owner = ?", owner),
         ("s.workspace_id = ?", workspace_id),
         ("s.harness = ?", harness),
-        ("s.started_at >= ?", parse_date_bound(since)),
-        ("s.started_at < ?", parse_date_bound(before)),
+        (
+            "COALESCE(s.ended_at, s.started_at) >= ?" if active else "s.started_at >= ?",
+            first := parse_date_bound(since),
+        ),
+        ("s.started_at < ?", last := parse_date_bound(before)),
     ):
         if val:
             clauses.append(sql)
             params.append(val)
+    if active and first and last:
+        clauses.append(
+            "EXISTS (SELECT 1 FROM events e WHERE e.session_id = s.id AND e.timestamp >= ? AND e.timestamp < ?)"
+        )
+        params.extend((first, last))
     if tag:
         t_op, t_val = ("LIKE ?", f"{tag}%") if tag.endswith(":") else ("= ?", tag)
         clauses.append(
@@ -257,6 +293,7 @@ def _list_conversations_conn(
     wrote: str | None = None,
     files_recorded: bool | None = None,
     aside: bool | None = None,
+    active: bool = False,
     search_q: str | None = None,
     visible: frozenset[str] = frozenset(),
     omit: frozenset[str] = frozenset(),
@@ -281,6 +318,7 @@ def _list_conversations_conn(
         wrote=wrote,
         files_recorded=files_recorded,
         aside=aside,
+        active=active,
     )
     if search_q is not None and search_q.strip():
         if parse_query(search_q) is None or not (matched := matches(SearchIndex(conn), search_q)):
@@ -435,9 +473,9 @@ def _list_conversations_conn(
                 item["agent_description"] = agent_description
             if sid in links_by_sid:
                 item["links"] = links_by_sid[sid]
+        if (timing or "ended" in visible) and ended is not None:
+            item["ended_at"] = ended
         if timing:
-            if ended is not None:
-                item["ended_at"] = ended
             if branch is not None:
                 item["branch"] = branch
             item["error_count"] = errors
@@ -478,6 +516,7 @@ def list_conversations(
     wrote: str | None = None,
     files_recorded: bool | None = None,
     aside: bool | None = None,
+    active: bool = False,
     search: str | None = None,
     visible: frozenset[str] = frozenset(),
     omit: frozenset[str] = frozenset(),
@@ -500,6 +539,7 @@ def list_conversations(
                 wrote=wrote,
                 files_recorded=files_recorded,
                 aside=aside,
+                active=active,
                 search_q=search,
                 visible=visible,
                 omit=omit,
@@ -554,6 +594,22 @@ def _apply_marks(text: str, marks: tuple[tuple[int, int], ...]) -> str:
             parts.extend((text[pos:start], ">>>", text[start:end], "<<<"))
             pos = end
     return "".join([*parts, text[pos:]])
+
+
+def _spent_on_a_search(conn: sqlite3.Connection, turns: Collection[tuple[str, int]]) -> set[tuple[str, int]]:
+    """Which of ``turns``, each a conversation and its turn, were spent on a search of siftd."""
+    calls: dict[tuple[str, int], list[tuple[str, dict[str, Any] | None]]] = {}
+    tagged = "SELECT 1 FROM session_tags st WHERE st.session_id = e.session_id AND st.tag = ?"
+    for r in conn.execute(
+        "SELECT e.session_id, e.turn, e.tool_name, "
+        "CASE WHEN e.tool_name IN ('shell.execute', 'skill.invoke') THEN e.tool_input END AS given "
+        "FROM json_each(?) t JOIN events e ON e.session_id = t.value ->> 0 AND e.turn = t.value ->> 1 "
+        f"WHERE e.kind = 'tool_call' AND EXISTS ({tagged})",
+        (json.dumps(sorted(turns)), DERIVATIVE_TAG),
+    ):
+        at = str(r["session_id"]), int(r["turn"])
+        calls.setdefault(at, []).append((str(r["tool_name"]), as_dict(r["given"])))
+    return {at for at, of_turn in calls.items() if is_search_of_siftd(of_turn)}
 
 
 SEARCH_VIEWS = frozenset({"conversations", "chunks", "passages", "hits", "files", "wrote"})
@@ -618,6 +674,32 @@ def _search_named(index_path: Path, q: str, *, view: str, ids: Collection[str]) 
     }
 
 
+def _to_read(
+    conn: sqlite3.Connection,
+    index: SearchIndex,
+    q: str,
+    hits: Iterable[Hit],
+    turns: Mapping[str, int],
+    *,
+    loosened: bool,
+) -> list[tuple[Hit, dict[str, Any]]]:
+    """``hits`` in the order :func:`search_index` has them in for a reader, each with what sets it back."""
+    found = [(h, (h.doc, turns.get(h.anchor, -1))) for h in hits]
+    searches = _spent_on_a_search(conn, {at for _, at in found})
+    whole = matches(index, q, scope={h.doc for h, _ in found}) if loosened else frozenset()
+    said = [
+        (
+            h,
+            {
+                **({"searched_siftd": True} if at in searches else {}),
+                **({"all_words": h.doc in whole} if loosened else {}),
+            },
+        )
+        for h, at in found
+    ]
+    return sorted(said, key=lambda hit: ("searched_siftd" in hit[1], not hit[1].get("all_words", True)))
+
+
 def search_index(
     index_path: Path,
     q: str,
@@ -638,10 +720,16 @@ def search_index(
     log: bool = True,
     embedder: Embedder | None = None,
     ids: Collection[str] | None = None,
+    to_read: bool = False,
 ) -> dict[str, Any]:
     """Search the archive: its best ``n`` conversations (or chunks) that pass the filters; with ``view`` ``passages`` or
     ``hits``, inside the conversations ``ids`` names (see :func:`_search_named`); with ``files`` or ``wrote``, the names
-    of the files it touched (see :func:`_search_names`)."""
+    of the files it touched (see :func:`_search_names`).
+
+    ``to_read`` is for whoever reads the answer as it is, as an agent does, and not on a page that asks further. What
+    was found in a turn that itself searched siftd (:func:`is_search_of_siftd`) comes behind everything else, so that it
+    is left out where there is enough else, and is marked ``searched_siftd``. Where the words were loosened, those that
+    say ``all_words`` come first. A result has the time it was said, ``said_at``, and under a prompt the ``reply``."""
     del log
     if mode not in ("auto", "fts", "hybrid", "semantic") or view not in SEARCH_VIEWS or n < 1:
         raise ValueError(f"invalid search params: mode={mode!r}, view={view!r}, n={n}")
@@ -659,9 +747,8 @@ def search_index(
         elif mode in ("hybrid", "semantic"):
             if embedder is None:
                 raise ValueError(
-                    f"mode {mode!r} requires configured embeddings; install 'uv sync --extra embed-local' "
-                    "(or 'pip install siftd[embed-local]'), run 'siftd config embed.backend --value fastembed', "
-                    "then run 'siftd rebuild'"
+                    f"mode {mode!r} requires configured embeddings; run 'siftd install embed-local', "
+                    "'siftd config embed.backend --value fastembed', then 'siftd rebuild'"
                 )
             raise ValueError(f"mode {mode!r} requires a vectors directory")
 
@@ -676,6 +763,7 @@ def search_index(
             before=before,
             file=file,
             wrote=wrote,
+            active=to_read,
         )
         scope = (
             {str(r[0]) for r in conn.execute(f"SELECT s.id FROM sessions s WHERE {' AND '.join(clauses)}", params)}
@@ -692,7 +780,8 @@ def search_index(
                 "results": [],
             }
         search_idx = SearchIndex(conn)
-        hits, rem = search(search_idx, q, n=n, scope=scope, store=store, fusion=fusion)
+        wanted = 2 * n if to_read else n
+        hits, rem = search(search_idx, q, n=wanted, scope=scope, store=store, fusion=fusion)
         if mode in ("semantic", "hybrid") and rem.engine != "hybrid":
             if rem.reason == "embedder-unavailable":
                 raise IndexUnavailableError(
@@ -716,16 +805,21 @@ def search_index(
                 "result_count": 0,
                 "results": [],
             }
+        turns = event_turns(conn, {h.anchor for h in hits})
+        best: list[tuple[Hit, dict[str, Any]]] = [(h, {}) for h in hits]
+        if to_read:
+            best = _to_read(conn, search_idx, q, hits, turns, loosened=rem.or_fallback and executed == "fts")[:n]
+            told = told_of(conn, {h.anchor for h, _ in best})
+            best = [(h, {**said, **told.get(h.anchor, {})}) for h, said in best]
         sess_meta = {
             str(r["id"]): {"started_at": r["started_at"], "workspace": r["workspace_path"], "project": r["name"]}
             for r in conn.execute(
                 "SELECT s.id, s.started_at, s.workspace_path, w.name FROM sessions s LEFT JOIN workspaces w "
                 "ON w.id = s.workspace_id WHERE s.id IN (SELECT value FROM json_each(?))",
-                (json.dumps(sorted({h.doc for h in hits})),),
+                (json.dumps(sorted({h.doc for h, _ in best})),),
             )
         }
         no_meta = dict.fromkeys(("started_at", "workspace", "project"))
-        turns = event_turns(conn, {h.anchor for h in hits})
         if view == "conversations":
             rows_out = [
                 {
@@ -737,8 +831,9 @@ def search_index(
                     "best_excerpt": _apply_marks(h.text, h.marks),
                     "event_id": h.anchor or None,
                     "turn": turns.get(h.anchor),
+                    **said,
                 }
-                for h in hits
+                for h, said in best
             ]
         else:
             rows_out = [
@@ -753,8 +848,9 @@ def search_index(
                     "turn_index": turns.get(h.anchor),
                     "display_label": "",
                     **({"event_id": h.anchor} if h.anchor else {}),
+                    **said,
                 }
-                for h in hits
+                for h, said in best
             ]
         return {
             "mode": executed,

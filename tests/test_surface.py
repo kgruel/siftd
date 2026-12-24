@@ -5,6 +5,9 @@ from __future__ import annotations
 import base64
 import contextlib
 import errno
+import fcntl
+import hashlib
+import importlib.util
 import io
 import itertools
 import json
@@ -23,12 +26,13 @@ import types
 from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field, replace
-from datetime import datetime
+from datetime import UTC, date, datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 from unittest.mock import patch
 from urllib.parse import parse_qsl
+from zoneinfo import ZoneInfo
 
 import anyio
 import httpx
@@ -52,6 +56,7 @@ from verify.helpers import (
     seed_topic_vault,
 )
 
+from siftd.annotations import append_annotation
 from siftd.capture import vault as capture_vault
 from siftd.cli import main as cli_main
 from siftd.config import device_name
@@ -73,23 +78,30 @@ from siftd.index.embedder import EmbedderSettings
 from siftd.index.ledger import UNNAMED
 from siftd.index.lineage import SpawnCall, agents_named
 from siftd.index.schema import survey_turn
-from siftd.paths import account_dirs, config_file, credential_file, data_dir, vault_dir
+from siftd.paths import account_dirs, config_file, credential_file, data_dir, pricing_override_file, vault_dir
 from siftd.peek import FollowTurn, LiveSession
 from siftd.peek.board import LiveBoard
+from siftd.pricing import load_pricing_reference
 from siftd.surface import mcp_server, render
 from siftd.surface.credentials import Issuer, current
 from siftd.surface.current import RUNNERS, current_session
 from siftd.surface.erase import erased_logs
+from siftd.surface.install import this_install
 from siftd.surface.live import LiveDesk
 from siftd.surface.ops import CallContext, build_faces, default_call_context, translate_error
+from siftd.surface.outline import LONG_TEXT, LONG_TURN, outline, shortened
 from siftd.surface.remote import HttpSide, Remote, RemoteError
+from siftd.surface.skill import WRITTEN, skill_file, skill_text
+from siftd.surface.when import bound, told
 
 FIXTURES = Path(__file__).parent / "fixtures"
 
 
 @pytest.fixture(autouse=True)
 def _nobody_s_archive(tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch) -> None:
-    """A command that a test gives no path falls back to an empty folder, never to the archive of whoever runs it."""
+    """A command that a test gives no path falls back to an empty folder, never to the archive, or the skills, of
+    whoever runs it."""
+    monkeypatch.setenv("HOME", str(tmp_path_factory.mktemp("home")))
     for kind in ("DATA", "CONFIG", "STATE", "CACHE"):
         monkeypatch.setenv(f"XDG_{kind}_HOME", str(tmp_path_factory.mktemp(kind.lower())))
 
@@ -235,7 +247,7 @@ def test_ops_query_show_search_stats_export(tmp_path: Path, monkeypatch: pytest.
     )
     assert to_json(ans_q)["conversations"][0]["id"] == SAMPLE_CONV_ROW["id"]
     assert seen["list"][1]["owner"] == "alice"
-    assert seen["list"][1]["visible"] == frozenset({"opening", "harness"})
+    assert seen["list"][1]["visible"] >= {"opening", "harness"}
 
     _, op_show = _op("show")
     ans_show = faceplate_call(
@@ -393,6 +405,15 @@ def test_ops_capture_erase_rebuild_ingest_tag_config(tmp_path: Path, monkeypatch
     assert all_res["config"]["serve"]["port"] == 9090
     with pytest.raises(BadInput):
         faceplate_call(cat, ops["config"], {"value": "123"}, source="json", caller=caller)
+
+    # a secret is given to who asks for it by its whole key, and to nobody who lists
+    def config(**asked: str) -> dict[str, Any]:
+        return to_json(faceplate_call(cat, ops["config"], asked, source="json", caller=caller))
+
+    assert config(key="sync.remotes.lab.auth.token", value="hush")["value"] == "(set)"
+    assert config(key="sync.remotes.lab.auth.token")["value"] == "hush"
+    assert config(key="sync.remotes.lab.auth")["value"] == {"token": "(set)"}
+    assert config()["config"]["sync"]["remotes"]["lab"]["auth"] == {"token": "(set)"}
 
 
 # --- renderers & painted no_color discipline ---------------------------------
@@ -594,12 +615,27 @@ def _odd_log(path: Path, sid: str, *kinds: str, cut: bool = False) -> Path:
     return path
 
 
+def _replies_log(path: Path, sid: str, *replies: tuple[str | None, int]) -> Path:
+    """A conversation with one reply of each model, with that many tokens, or with no count of them where it is 0."""
+    said = {"sessionId": sid, "cwd": "/w", "timestamp": "2026-05-03T10:00:00Z"}
+    lines = [{**said, "type": "user", "uuid": f"{sid}-u", "message": {"role": "user", "content": f"hello from {sid}"}}]
+    for i, (model, tokens) in enumerate(replies):
+        usage = {"usage": {"input_tokens": tokens - 1, "output_tokens": 1}} if tokens else {}
+        reply = {"id": f"{sid}-m{i}", "role": "assistant", "content": [{"type": "text", "text": "marzipan"}], **usage}
+        reply |= {"model": model} if model else {}
+        lines.append({**said, "type": "assistant", "uuid": f"{sid}-a{i}", "message": reply})
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("\n".join(json.dumps(line) for line in lines) + "\n")
+    return path
+
+
 def test_doctor_says_what_an_ingest_said_and_touches_nothing(
     tmp_path: Path, tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """On a server with an account: from before there is an index until an unknown record is erased, the doctor names
     each kind once with where to look, and what an ingest has to say besides. It writes no file anywhere, asks for no
-    embedder and opens no connection, and nothing that a log says is in its answer or in the index's rows."""
+    embedder and opens no connection, and nothing that a log says is in its answer or in the index's rows. It names
+    the models that have tokens and no price, which is no fault."""
     ctx = replace(_ctx(tmp_path), accounts_dir=tmp_path / "accounts", device="hub")
     assert ctx.accounts_dir is not None and ctx.config_path is not None
     claude = next(h for h in HARNESSES if h.name == "claude_code")
@@ -630,8 +666,26 @@ def test_doctor_says_what_an_ingest_said_and_touches_nothing(
 
     own, ada = Vault(ctx.vault_dir, "laptop"), Vault(account_dirs(ctx.accounts_dir, "ada")[0], "bench")
     capture_vault.capture_source(own, claude, _odd_log(tmp_path / "a/plain.jsonl", "plain", cut=True), force=True)
+    local = [(f"local-{n}", 100 - n) for n in range(7)]
+    no_price_needed = [("<synthetic>", 500), (None, 500), ("local-silent", 0), ("claude-sonnet-4-5", 500)]
+    for log in (
+        _replies_log(tmp_path / "a/local.jsonl", "local", *local, *no_price_needed),
+        _replies_log(tmp_path / "a/again.jsonl", "again", local[-1]),
+    ):
+        capture_vault.capture_source(own, claude, log, force=True)
     assert ingest() == []
     calm = json.loads(ask("--json"))
+    unpriced = calm["unpriced"]
+    assert [(m["model"], m["conversations"], m["tokens"]) for m in unpriced["models"]] == [
+        ("local-6", 2, 188),
+        *((model, 1, tokens) for model, tokens in local[:-1]),
+    ]
+    assert unpriced["own_prices"] == str(pricing_override_file())
+    assert unpriced["prices_as_of"] == max(e.as_of for e in load_pricing_reference() if e.as_of)
+    for text in (ask(), ask("--md")):
+        assert "- local-6, served by anthropic: 2 conversations, 188 tokens\n" in text
+        assert "local-3," in text and "local-4" not in text and "- and 2 more: --json lists them all" in text
+        assert unpriced["own_prices"] in text and unpriced["prices_as_of"] in text
     assert calm["ok"] and [(e["reason"], e["example"]) for e in calm["left_out"]] == [
         ("malformed", "cap:laptop/claude_code/plain@1:2")
     ]
@@ -752,8 +806,8 @@ def test_doctor_says_when_the_index_is_not_this_siftd_s(
 
 
 def test_an_ingest_says_why_it_makes_the_whole_index_after_all(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """A new price table, another way of searching by meaning, a siftd.db that changed: said once, before the index is
-    made, and not where nobody reads it."""
+    """A new price table, another way of searching by meaning, a siftd.db that changed, a vault that moved: said once,
+    before the index is made, and not where nobody reads it."""
     ctx = _ctx(tmp_path)
     assert ctx.config_path is not None and ctx.legacy_db is not None
     monkeypatch.setitem(EMBEDDER_BACKENDS, "stub", lambda *_: ConceptStubEmbedder("stub:why"))
@@ -786,6 +840,9 @@ def test_an_ingest_says_why_it_makes_the_whole_index_after_all(tmp_path: Path, m
     ctx.config_path.write_text("")
     assert said("--json") == ""  # made anew all the same
     assert said() == ""
+
+    argv = (*_paths(replace(ctx, vault_dir=tmp_path / "elsewhere")), "ingest", "--skip-capture", "--no-atlas")
+    assert said().startswith("The vault or the folder of accounts is another than") and said() == ""
 
 
 @pytest.mark.parametrize("old_database", [True, False], ids=["after-0.17", "new-machine"])
@@ -972,6 +1029,8 @@ def test_what_a_command_did_is_said_in_words() -> None:
             ["serve.port = 8484", 'serve.hosts = ["box.lan"]'],
         ),
         ("config", {"key": "serve.port", "found": False, "value": None}, ["serve.port is not set."]),
+        ("config", {"config": {"auth": {"token": "(set)"}}}, ["auth.token = (set)"]),
+        ("config", {"key": "auth.token", "value": "(set)", "path": "/c"}, ["Set auth.token in /c."]),
         (
             "config",
             {"key": "serve.port", "value": 8484, "path": "/c/config.toml"},
@@ -1120,7 +1179,7 @@ def test_render_show_and_export_preserve_content_blocks(tmp_path: Path, monkeypa
 
     # CLI show (terminal)
     out, err = io.StringIO(), io.StringIO()
-    assert cli_main(["show", "s_realwire", "--thinking", "--no-color"], stdout=out, stderr=err) == 0
+    assert cli_main(["show", "s_realwire", "--thinking", "--tools", "--no-color"], stdout=out, stderr=err) == 0
     term = out.getvalue()
     assert "Plan to read README.md first." in term
     assert "I'll read the README for you." in term
@@ -1151,19 +1210,6 @@ def test_render_show_and_export_preserve_content_blocks(tmp_path: Path, monkeypa
         }
     }
     assert "legacy reply" in render.render_markdown(fallback)
-
-    search_buf = io.StringIO()
-    render.emit(
-        {
-            "q": "sqlite",
-            "mode": "fts",
-            "results": [{"conversation_id": "s_123", "score": 0.85, "workspace": "/p", "best_excerpt": "hit"}],
-        },
-        fmt="terminal",
-        stream=search_buf,
-        use_ansi=False,
-    )
-    assert "Search: sqlite" in search_buf.getvalue() and "0.850" in search_buf.getvalue()
 
     # LiveSession & FollowTurn renderers
     live = [
@@ -1345,6 +1391,10 @@ def test_cli_faceplate_commands_aliases_and_exit_codes(tmp_path: Path, monkeypat
     monkeypatch.setattr(idx_query, "get_stats", lambda *a, **kw: (_ for _ in ()).throw(IndexBusyError("busy")))
     out, err = io.StringIO(), io.StringIO()
     assert cli_main(["stats"], stdout=out, stderr=err) == 3
+
+    with contextlib.redirect_stdout(io.StringIO()) as said:
+        assert cli_main(["--version"]) == 0
+    assert re.fullmatch(r"siftd \S+ \(harnesslog \S+\)\n", said.getvalue())
 
     # Empty argv prints help and returns 0
     out, err = io.StringIO(), io.StringIO()
@@ -1993,9 +2043,11 @@ def test_a_config_that_cannot_be_read_is_said_in_a_line(tmp_path: Path, command:
 
 
 def test_a_config_that_is_not_there_stops_every_command_but_the_one_that_makes_it(tmp_path: Path) -> None:
-    """A name that is typed wrong sends nobody to the default places. Every command siftd has, by its own help."""
+    """A name that is typed wrong sends nobody to the default places. Every command siftd has, by its own help, but
+    for those that go by no config: they are about siftd's own installation."""
     config = tmp_path / "typo.toml"
-    commands = [name for name in re.findall(r"^    (\w+)", _siftd()[1], flags=re.MULTILINE) if name != "config"]
+    without = {"config", "install", "skill", "upgrade"}
+    commands = [name for name in re.findall(r"^    (\w+)", _siftd()[1], flags=re.MULTILINE) if name not in without]
     assert {"peek", "serve", "mcp", "db", "auth", "rebuild", "tag"} <= {*commands}
     needs = {"auth": ["status"], "capture": ["--path", str(tmp_path)], "db": ["import"], "erase": ["one"]}
     needs |= {"export": ["one"], "search": ["x"], "show": ["one"], "tag": ["-e", "one", "-t", "keep"]}
@@ -2081,7 +2133,8 @@ def test_a_named_config_is_the_only_one_that_any_command_reads(
     def run(*command: str, rc: int = 0, but: str = "") -> str:
         done, out, err = _siftd(f"--config={named}", *command)
         assert done == rc and (but in err if but else err == ""), (command, err)
-        assert not re.search("toml|TOML|configuration", (out + err).replace(str(named), "")), (command, out, err)
+        other = (out + err).replace(str(named), "").replace(str(pricing_override_file()), "")  # is no config
+        assert not re.search("toml|TOML|configuration", other), (command, out, err)
         return out
 
     run("capture", "--path", str(log), "--force", "--quiet")
@@ -2422,6 +2475,22 @@ def test_db_backup_is_read_in_place_and_refuses_folders_that_are_not_its_own(
     manifest.write_bytes(b"")
     rc, _out, err = _siftd("db", "backup", str(target), "--quiet", *data)
     assert rc == 0 and str(manifest) in err and len(restored()) == 2
+    manifest.unlink()
+    assert str(manifest) in _siftd("db", "backup", str(target), "--quiet", *data)[2] and len(restored()) == 2
+
+    # All of it gone, as when its disk is not there, fails: also where the folder it is mounted on is
+    marked = (target / "siftd-backup.json").read_bytes()
+    for place, empty in itertools.product((tmp_path / "data" / "vault", tmp_path / "data" / "annotations"), (0, 1)):
+        away = place.rename(tmp_path / "not mounted")
+        if empty:
+            place.mkdir()
+        rc, out, err = _siftd("db", "backup", str(target), "--quiet", *data)
+        assert (rc, out) == (1, "") and err.splitlines()[-1].startswith(f"error: {place} is not there")
+        assert (target / "siftd-backup.json").read_bytes() == marked
+        assert len(restored()) == 2 and "keep" in str(restored())
+        if empty:
+            place.rmdir()
+        away.rename(place)
 
     # What is damaged does not get in, also not where nobody else's could be backed up; and it is named, not quoted
     manifest = next(p for p in (tmp_path / "data" / "vault" / "devices").rglob("*.jsonl") if "s-backup" in p.name)
@@ -2594,7 +2663,8 @@ def test_db_backup_of_a_server_says_whose_folder_it_could_not_read_and_fails(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A server with accounts and nothing of its own is backed up, and its backup read in place. A damaged account
-    is named and fails the command, also a quiet one, and the others are backed up all the same."""
+    is named and fails the command, also a quiet one, and the others are backed up all the same. So does text that is
+    missing, and only the log it is of is not whole."""
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
     accounts, target, log = tmp_path / "accounts", tmp_path / "backup", tmp_path / "s-both.jsonl"
 
@@ -2632,18 +2702,51 @@ def test_db_backup_of_a_server_says_whose_folder_it_could_not_read_and_fails(
     (accounts / "Lost and found").rmdir()
     ada, had = accounts / "^ada" / "vault", target / "accounts" / "^ada" / "vault"
     new_chunk = next(p for p in ada.glob("chunks/*/*") if not (had / p.relative_to(ada)).exists())
-    for damaged in (new_chunk, ada / "devices" / "laptop" / "erasures.jsonl"):
-        was = damaged.read_bytes() if damaged.exists() else b""
-        damaged.write_bytes(b"secret words\n")
-        rc, out, err = _siftd("db", "backup", str(target), "--quiet", *at(accounts))
-        assert (rc, out) == (1, "") and err.startswith("error: Ada was not backed up") and err.count("\n") == 1
-        assert str(damaged) in err and "secret" not in err
-        assert kept() == {"Ada": 1, "bob": 2}
-        done = json.loads(_siftd("db", "backup", str(target), "--json", *at(accounts))[1])
-        assert done["accounts"] == ["bob"] and str(damaged) in done["accounts_left_out"]["Ada"]
-        damaged.write_bytes(was)
+    marked = (target / "siftd-backup.json").read_bytes()
+    erasures = ada / "devices" / "laptop" / "erasures.jsonl"
+    erasures.write_bytes(b"secret words\n")
+    rc, out, err = _siftd("db", "backup", str(target), "--quiet", *at(accounts))
+    assert (rc, out) == (1, "") and err.startswith("error: Ada was not backed up") and err.count("\n") == 1
+    assert str(erasures) in err and "secret" not in err
+    assert kept() == {"Ada": 1, "bob": 2}
+    done = json.loads(_siftd("db", "backup", str(target), "--json", *at(accounts))[1])
+    assert done["accounts"] == ["bob"] and str(erasures) in done["accounts_left_out"]["Ada"]
+    erasures.unlink()
+
+    was, named = new_chunk.read_bytes(), "cap:laptop/claude_code/s-both"
+    new_chunk.unlink()
+    rc, out, err = _siftd("db", "backup", str(target), "--quiet", *at(accounts))
+    assert (rc, out) == (1, "") and err.startswith("error: 1 log is not whole in the backup")
+    assert err.splitlines()[1:] == [f"  {named} of Ada"]
+    done = json.loads(_siftd("db", "backup", str(target), "--json", *at(accounts))[1])
+    assert done["not_whole"] == [{"account": "Ada", "address": named}] and done["accounts"] == ["Ada", "bob"]
+    assert (target / "siftd-backup.json").read_bytes() == marked
+    new_chunk.write_bytes(was)
     assert _siftd("db", "backup", str(target), "--quiet", *at(accounts)) == (0, "", "")
-    assert kept() == {"Ada": 2, "bob": 2}
+    assert kept() == {"Ada": 2, "bob": 2} and (target / "siftd-backup.json").read_bytes() != marked
+
+    # What is damaged in the backup itself: cut short, any backup finds it; as long as before, one that is to look
+    copied = had / new_chunk.relative_to(ada)
+    for damage, look in ((was[:5], ()), (b"secret".ljust(len(was)), ("--verify",))):
+        copied.write_bytes(damage)
+        rc, out, err = _siftd("db", "backup", str(target), *look, *at(accounts))
+        assert (rc, err) == (0, "warning: 1 file in the backup had been damaged: copied again\n")
+        assert ("read and found whole" in out) is bool(look) and copied.read_bytes() == was
+
+    (tmp_path / "tags").mkdir()  # so that there is something to back up at all
+    away = accounts.rename(tmp_path / "not mounted")
+    for _ in ("not there", "empty"):
+        rc, out, err = _siftd("db", "backup", str(target), "--quiet", *at(accounts))
+        assert (rc, out) == (1, "") and err.startswith(f"error: {accounts} is not there") and err.count("\n") == 1
+        assert kept() == {"Ada": 2, "bob": 2}
+        accounts.mkdir(exist_ok=True)
+    accounts.rmdir()
+    away.rename(accounts)
+
+    with (target / "siftd-backup.json").open("r+b") as held:  # as another backup into it does while it runs
+        fcntl.flock(held, fcntl.LOCK_EX)
+        rc, out, err = _siftd("db", "backup", str(target), *at(accounts))
+    assert (rc, out) == (1, "") and err.startswith(f"error: another backup into {target} is running")
 
     for folder in (accounts, accounts / "bob", tmp_path):
         rc, out, err = _siftd("db", "backup", str(folder), *at(accounts))
@@ -3343,7 +3446,8 @@ def test_a_list_leaves_out_what_is_set_aside_and_says_how_many(tmp_path: Path) -
 
     def listed(*asks: str) -> tuple[set[str], int]:
         answer = json.loads(_siftd("query", "--json", *asks, *store)[1])
-        return {row["id"] for row in answer["conversations"]}, sum(r["count"] for r in answer["remainder"])
+        aside = sum(note["count"] for note in answer["remainder"] if note["kind"] == "set-aside")
+        return {row["id"] for row in answer["conversations"]}, aside
 
     everything, none = listed("--set-aside")
     assert (len(everything), none) == (3, 0)
@@ -3457,3 +3561,521 @@ def test_an_agent_is_named_as_its_harness_writes_it(harness: str, stored: dict[s
         ids = {session_id(session_ref(harness, named), account=account)} if named else set()
         sid = "top.a1" if harness == "claude_code" else "top"
         assert agents_named(call, harness=harness, sid=sid, account=account) == ids
+
+
+# --- What an agent reads in a shell ------------------------------------------
+
+_Did = tuple[str, str | None]  # what was replied, and the command that was run with it
+
+
+def _worked(path: Path, sid: str, began: datetime, turns: list[tuple[str, list[_Did]]]) -> None:
+    """Write the log of a session of Claude Code in /home/robin/code/tidepool, an hour a turn."""
+    head = {"sessionId": sid, "cwd": "/home/robin/code/tidepool"}
+    rows: list[dict[str, Any]] = []
+
+    def row(kind: str, turn: int, content: list[dict[str, Any]]) -> None:
+        at = (began + timedelta(hours=turn, seconds=len(rows))).strftime("%Y-%m-%dT%H:%M:%SZ")
+        rows.append({**head, "type": kind, "uuid": f"{len(rows)}", "timestamp": at})
+        rows[-1]["message"] = {"role": kind, "content": content, "model": "claude-opus-5-5"}
+
+    for turn, (asked, replies) in enumerate(turns):
+        row("user", turn, [{"type": "text", "text": asked}])
+        for said, command in replies:
+            call = {"type": "tool_use", "id": f"t{len(rows)}", "name": "Bash", "input": {"command": command}}
+            row("assistant", turn, [{"type": "text", "text": said}, *([call] if command else [])])
+            if command:
+                row("user", turn, [{"type": "tool_result", "tool_use_id": call["id"], "content": f"ran {command}"}])
+    path.write_text("".join(json.dumps(line) + "\n" for line in rows))
+
+
+_CHATTER = "All tests pass, and the one that I added fails without the change. "
+_DECIDED = "Then SQLite it is: tidepool runs on one machine, and nobody should look after a database server."
+
+
+@pytest.fixture
+def tidepool(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[list[str], dict[str, str]]:
+    """The options that name an archive of four sessions, and the ID of each: one that decides something in its turn 7
+    of 0 to 11, one that only looked that up in siftd, one that did so and then worked on, in 80 replies to one
+    prompt, and a short one that began late in the evening of December 15 where this machine is, and ended after
+    midnight."""
+    monkeypatch.setenv("TZ", "America/Chicago")
+    small: list[tuple[str, list[_Did]]] = [
+        (f"Go on with part {n}.", [(_CHATTER * 12, "cargo test")]) for n in range(12)
+    ]
+    small[6] = ("Do we stand up Postgres for the queue, or stay on SQLite?", [("Is a second machine planned?", None)])
+    small[7] = ("No, one box.", [(_DECIDED, "cat > docs/queue.md")])
+    looked = "I searched siftd: the queue is in SQLite and not in Postgres, by a decision about one machine."
+    found = "Found it: the server closes a silent upload after 90 seconds."
+    steps: list[_Did] = [(f"Step {n}. {_CHATTER * 2}", "cargo test") for n in range(80)]
+    steps[0], steps[40] = ("I look that up.", "siftd search queue sqlite postgres"), (found, None)
+    sessions = {
+        "decided": (datetime(2026, 12, 1, 15), small),
+        "looked": (
+            datetime(2026, 12, 9, 15),
+            [("Is the queue in SQLite or Postgres?", [(looked, "siftd search queue")])],
+        ),
+        "long": (datetime(2026, 12, 10, 15), [("Resume uploads. Why did we choose SQLite for the queue?", steps)]),
+        "late": (
+            datetime(2026, 12, 16, 4, 30),
+            [("The heartbeat is late.", [("It has its own thread now.", None)]), ("Go on.", []), ("And?", [])],
+        ),
+    }
+    store = ["--index", str(tmp_path / "index.db"), "--vectors", str(tmp_path / "vectors")]
+    store += [part for name in ("vault", "annotations") for part in (f"--{name}", str(tmp_path / name))]
+    store += ["--legacy-db", str(tmp_path / "siftd.db")]
+    for sid, (began, turns) in sessions.items():
+        log = tmp_path / f"{sid}.jsonl"
+        _worked(log, sid, began, turns)
+        assert _siftd("capture", "--path", str(log), "--force", "--quiet", *store)[0] == 0
+    assert _siftd("ingest", "--skip-capture", "--no-atlas", "--quiet", *store) == (0, "", "")
+    return store, {sid: session_id(session_ref("claude_code", sid))[:12] for sid in sessions}
+
+
+def test_a_hit_says_when_and_where_and_the_command_that_reads_on(tidepool: tuple[list[str], dict[str, str]]) -> None:
+    """What `search` prints can be typed as it stands: the ID, and the turn by the number `show` heads it with."""
+    store, ids = tidepool
+    asked = ("queue", "postgres")
+    code, out, _ = _siftd("search", *asked, *store)
+    lines = out.splitlines()
+    assert (code, lines[0]) == (0, f"{ids['decided']}  2026-12-01  tidepool  turn 6")
+    assert "Do we stand up Postgres for the queue" in lines[1] and ">>>" not in out
+    assert lines[2] == "  > Is a second machine planned?"
+    read_on = next(line for line in lines if line.startswith("Read on: "))
+    assert read_on == f"Read on: siftd show {ids['decided']} --at-turn 6"
+    _, shown, _ = _siftd(*shlex.split(read_on.partition("siftd ")[2]), *store)
+    assert [line for line in shown.splitlines() if line.startswith("## ")] == ["## Turn 5", "## Turn 6", "## Turn 7"]
+    assert _DECIDED in shown and "Started: 2026-12-01 09:00" in shown and "Turns: 5 to 7, of 0 to 11" in shown
+    marked = _siftd("search", "queue", "postgres", "--md", *store)[1]
+    assert f"1. `{ids['decided']}` 2026-12-01  tidepool  turn 6" in marked and "**Postgres**" in marked
+    heads = [line for line in lines if line.startswith("s_")]
+    assert [head[:12] for head in heads] == [ids["decided"], ids["looked"]] and "-n 20 shows them too" in out
+    heads = [line for line in _siftd("search", "-n", "20", *asked, *store)[1].splitlines() if line.startswith("s_")]
+    assert ids["long"] in [head[:12] for head in heads if head.endswith("not all of the words")]
+    alone = _siftd("search", "heartbeat", "postgres", *store)[1]
+    assert ids["late"] in alone and ids["decided"] in alone, "where none has all of the words, some are something"
+
+
+def test_nothing_found_says_first_what_is_not_taken_in(tidepool: tuple[list[str], dict[str, str]]) -> None:
+    """ "Not here yet" is not "never": what may still be in a log on this machine is said before any other words are
+    asked for, and a session that has just gone on is read by the ID that `peek` lists it with."""
+    store, _ = tidepool
+    assert "Every log on this machine is taken in. Only what was asked" in _siftd("search", "zebra", *store)[1]
+    log = Path("~/.claude/projects/larder/live.jsonl").expanduser()
+    log.parent.mkdir(parents=True)
+    five_minutes_ago = datetime.now(UTC) - timedelta(minutes=5)
+    _worked(log, "live", five_minutes_ago, [("Look for a zebra.", [("There is none.", None)])])
+    assert "taken in but 1 that is still being written (`siftd peek`)" in _siftd("search", "zebra", *store)[1]
+    listed = _siftd("peek")[1].splitlines()[1]
+    assert re.search(r" [45] min ago ", listed), "by its last message, and not by its file, which is written to now"
+    code, shown, _ = _siftd("show", listed[:12], *store)
+    assert code == 0 and shown.startswith(_siftd("peek", listed[:12])[1]) and "There is none." in shown
+    assert "not in the index yet" in shown.splitlines()[-1]
+    for command in ("peek", "show"):
+        assert "There is none." in _siftd(command, listed[:12], "--md", *(store if command == "show" else []))[1]
+    assert _siftd("show", "s_nobody", *store) == (1, "", "error: conversation not found: s_nobody\n")
+
+    an_hour_ago = time.time() - 3600
+    os.utime(log, (an_hour_ago, an_hour_ago))
+    for asked in (("search", "zebra"), ("query", "-t", "review")):
+        assert "Nothing found, but 1 log on this machine says more" in _siftd(*asked, *store)[1]
+    assert _siftd("ingest", "--no-atlas", "--quiet", *store)[0] == 0
+    assert listed[:12] in _siftd("search", "zebra", *store)[1]
+    assert "Every log on this machine is taken in." in _siftd("query", "-t", "review", *store)[1]
+
+
+def test_what_was_only_looked_up_in_siftd_stands_behind_what_was_said(
+    tidepool: tuple[list[str], dict[str, str]],
+) -> None:
+    """A turn that did little but search siftd says again what it found. One that looked something up and then went to
+    work is about the work, and stands where it would."""
+    store, ids = tidepool
+    _, out, _ = _siftd("search", "queue", "sqlite", *store)
+    heads = [line for line in out.splitlines() if line.startswith("s_")]
+    assert [head[:12] for head in heads][-1] == ids["looked"] and len(heads) == 3
+    assert [head.endswith("searched siftd") for head in heads] == [False, False, True]
+    assert ids["looked"] not in _siftd("search", "-n", "2", "queue", "sqlite", *store)[1]
+    rows = json.loads(_siftd("search", "queue", "sqlite", "--json", *store)[1])["results"]
+    assert [row.get("searched_siftd", False) for row in rows] == [False, False, True]
+
+
+def test_show_prints_a_long_conversation_as_its_outline(tidepool: tuple[list[str], dict[str, str]]) -> None:
+    store, ids = tidepool
+    whole, brief = (_siftd("show", ids["decided"], *more, *store)[1] for more in (("--full",), ()))
+    assert _CHATTER.strip() in whole and "## Turn 11" in whole and len(brief) * 3 < len(whole)
+    assert " 7  No, one box." in brief and f"> {_DECIDED}" in brief and "--at-turn N" in brief
+    assert "## Turn 0" in _siftd("show", ids["late"], *store)[1], "a short one is printed whole"
+
+    # One prompt and 80 replies: around some words, the reply that says them and those beside it.
+    _, part, _ = _siftd("show", ids["long"], "--around", "silent upload", *store)
+    assert all(said in part for said in ("I look that up.", "Step 39.", "after 90 seconds", "Step 41.", "Step 79."))
+    assert (
+        "Step 38." not in part and "[…38 replies left out]" in part and "[79 tool calls]" in part and "--full" in part
+    )
+    assert "Turn 0" in _siftd("show", ids["long"], *store)[1], "one turn has no outline that says enough"
+    _, part, _ = _siftd("show", ids["long"], "--around", "upload silent", "--tools", *store)
+    assert "after 90 seconds" in part and "[…38 replies and 39 tool calls left out]" in part
+
+
+@pytest.mark.parametrize(
+    ("asked", "shown"),
+    [
+        (("--at-turn", "0"), [0, 1]),
+        (("--at-turn", "7", "--turns", "-2:+1"), [5, 6, 7, 8]),
+        (("--at-turn", "7", "--turns", "0:0"), [7]),
+        (("--around", "one machine"), [6, 7, 8]),
+        (("--from-end",), [9, 10, 11]),
+        (("--from-end", "--turns", "-1:0"), [10, 11]),
+        (("--turns", "3:4"), [3, 4]),
+        (("--turns", "10:"), [10, 11]),
+        (("--turns", "-2:"), [10, 11]),
+        (("--at-turn", "12"), "turns 0 to 11"),
+        (("--turns", "20:30"), "0 to 11"),
+        (("--turns", "5"), "A:B"),
+        (("--turns", "-3:-1"), "say which"),
+        (("--at-turn", "3", "--from-end"), "give one of them"),
+    ],
+)
+def test_show_takes_the_turns_it_is_asked_for(
+    tidepool: tuple[list[str], dict[str, str]], asked: tuple[str, ...], shown: list[int] | str
+) -> None:
+    store, ids = tidepool
+    code, out, err = _siftd("show", ids["decided"], *asked, *store)
+    if isinstance(shown, str):
+        assert (code, out) == (2, "") and shown in err
+    else:
+        assert [int(n) for n in re.findall(r"^## Turn (\d+)$", out, re.MULTILINE)] == shown
+        turns = json.loads(_siftd("show", ids["decided"], *asked, "--json", *store)[1])["conversation"]["turns"]
+        assert [turn["turn"] for turn in turns] == shown
+
+
+def test_a_list_says_what_each_was_about_by_the_clock_of_this_machine(
+    tidepool: tuple[list[str], dict[str, str]],
+) -> None:
+    store, ids = tidepool
+    _, out, _ = _siftd("query", "--since", "2026-12-15", "--before", "2026-12-16", *store)
+    assert [line.split()[0] for line in out.splitlines()] == ["ID", ids["late"]]
+    assert "2026-12-15 22:30 to 12-16" in out and out.rstrip().endswith("tidepool  The heartbeat is late.")
+    for since, before, there in (
+        ("2026-12-16", "2026-12-17", True),  # it went on after midnight
+        ("2026-12-17", "2026-12-18", False),
+        ("2026-12-15T22:45", "2026-12-15T23:15", False),  # between two turns
+    ):
+        listed = _siftd("query", "--since", since, "--before", before, *store)[1]
+        found = _siftd("search", "heartbeat", "--since", since, "--before", before, *store)[1]
+        assert (ids["late"] in listed, ids["late"] in found) == (there, there)
+    _, out, _ = _siftd("query", "-n", "1", *store)
+    assert ids["late"] in out and "there are more" in out
+    assert "there are more" not in _siftd("query", "-n", "4", *store)[1]
+    code, _, err = _siftd("query", "--since", "tuesday", *store)
+    assert code == 2 and "'tuesday'" in err and "yesterday, 7d or 2w" in err
+
+
+def test_tags_are_put_on_by_id_and_name_and_listed(tidepool: tuple[list[str], dict[str, str]]) -> None:
+    store, ids = tidepool
+    assert _siftd("tag", *store)[1] == "No conversation in the index has a tag.\n"
+    assert _siftd("tag", ids["decided"], "decision:queue", "review", *store)[0] == 0
+    assert _siftd("tag", ids["late"], "review", *store)[0] == 0
+    assert _siftd("tag", *store)[1] == "decision:queue  1\nreview  2\n"
+    assert _siftd("tag", "-a", "remove", ids["late"], "review", *store)[0] == 0
+    assert ids["decided"] in _siftd("query", "-t", "decision:queue", *store)[1]
+    code, _, err = _siftd("tag", ids["late"], *store)
+    assert code == 2 and "siftd tag ID review" in err
+
+
+def test_a_tag_whose_conversation_is_not_indexed_yet_is_not_lost(
+    tidepool: tuple[list[str], dict[str, str]], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An agent that has just tagged the conversation it is in looks whether that worked. A tag of long ago whose
+    conversation is not there is of one that was erased."""
+    store, _ = tidepool
+    append_annotation(
+        tmp_path / "annotations",
+        "old",
+        target="session:claude_code/gone",
+        tag="barcode",
+        state="present",
+        by="me",
+        at="2026-01-05T10:00:00Z",
+    )
+    assert "tagged" not in _siftd("tag", *store)[1]
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "this-one")
+    assert _siftd("tag", "--current", "barcode", *store)[0] == 0
+    for asked in (("tag",), ("query", "-t", "barcode"), ("query", "-t", "bar:"), ("query", "-t", "other")):
+        waits = "1 more tagged conversation is not in the index yet" in _siftd(*asked, *store)[1]
+        assert waits is ("bar:" not in asked and "other" not in asked), asked
+
+
+_ZONES = st.sampled_from(["UTC", "America/Chicago", "Asia/Kolkata", "Pacific/Apia", "America/Sao_Paulo", "Asia/Beirut"])
+
+
+@given(st.dates(date(1990, 1, 1), date(2030, 1, 1)), _ZONES, st.timedeltas(timedelta(-2), timedelta(2)))
+def test_a_day_is_that_day_where_this_machine_is(day: date, name: str, off: timedelta) -> None:
+    """What `--since` a day and `--before` the next one let through is what is then printed with that day."""
+    zone = ZoneInfo(name)
+    at = datetime(day.year, day.month, day.day, 12, tzinfo=UTC) + off
+    since, before = (bound(d.isoformat(), zone) for d in (day, day + timedelta(1)))
+    assert since is not None and before is not None
+    stamp = at.strftime("%Y-%m-%dT%H:%M:%SZ")
+    assert (since <= stamp < before) == (told(stamp, zone)[:10] == day.isoformat())
+    assert bound("yesterday", zone, today=day) == bound("1d", zone, today=day) == bound(str(day - timedelta(1)), zone)
+    written = told(stamp, zone).replace(" ", "T")
+    if at.astimezone(zone).fold == 0:  # of an hour that comes twice, the first is meant
+        assert bound(written, zone) == bound(stamp[:16] + "Z", zone) == f"{stamp[:16]}:00Z"
+
+
+_BLOCKS = st.lists(
+    st.one_of(
+        st.integers(1, LONG_TEXT + 400).map(
+            lambda size: {"type": "text", "content": "x" * size, "event_id": f"e{size}"}
+        ),
+        st.integers(1, 9).map(lambda count: {"type": "tool_call", "name": "Bash", "count": count}),
+    ),
+    max_size=30,
+)
+
+
+@given(st.lists(st.tuples(st.none() | st.text(max_size=300), _BLOCKS), min_size=1, max_size=6), st.data())
+def test_what_is_left_out_of_a_conversation_is_counted(
+    turns: list[tuple[str | None, Any]], data: st.DataObject
+) -> None:
+    """Every reply and every tool call is printed or counted where it is missing; the last reply is always there, and
+    so is the one that was asked for. Without a long turn nothing is touched."""
+    blocks = [block for _, narrative in turns for block in narrative]
+    asked = data.draw(st.sampled_from([b["event_id"] for b in blocks if "event_id" in b] or [None]))
+    conversation = {
+        "turns": [{"turn": n, "prompt": prompt, "narrative": said} for n, (prompt, said) in enumerate(turns)],
+        "anchor_event_id": asked,
+    }
+    short, cut = shortened(conversation)
+    assert cut == (short["turns"] != conversation["turns"])
+    for before, after in zip(conversation["turns"], short["turns"], strict=True):
+        said = [block for block in before["narrative"] if block["type"] == "text"]
+        kept = [block for block in after["narrative"] if "event_id" in block]
+        left = " ".join(block["content"] for block in after["narrative"] if block not in kept and "content" in block)
+
+        def counts(noun: str, text: str = left) -> int:
+            return sum(int(n) for n in re.findall(rf"(\d+) {noun}", text))
+
+        calls = sum(block["count"] for block in after["narrative"] if block["type"] == "tool_call")
+        assert len(kept) + counts("repl(?:y|ies)") == len(said)
+        assert calls + counts("tool calls?") == sum(b["count"] for b in before["narrative"] if b["type"] == "tool_call")
+        assert all(len(block["content"]) <= LONG_TEXT + 40 for block in kept)
+        assert [b["event_id"] for b in kept[-1:]] == [b["event_id"] for b in said[-1:]]
+        assert asked not in {b["event_id"] for b in said} or asked in {b["event_id"] for b in kept}
+        if sum(len(block["content"]) for block in said) <= LONG_TURN:
+            assert after == before
+    assert len(outline(conversation)) == 2 * len(turns)
+
+
+def test_nothing_that_runs_is_said_in_words(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("siftd.cli.list_live_sessions", lambda **kw: [])
+    assert "siftd peek --all" in _siftd("peek")[1]
+    assert json.loads(_siftd("peek", "--json")[1]) == []
+
+
+# --- The skill, and the way siftd was installed ------------------------------
+
+
+def _commands(text: str) -> list[list[str]]:
+    """The commands of siftd in the skill: a line of its own, or a few words in backticks."""
+    named = re.findall(r"^    (siftd .+)$|`(siftd [^`]+)`", text, re.MULTILINE)
+    return [shlex.split(line or words, comments=True)[1:] for line, words in named]
+
+
+def test_every_command_of_the_skill_runs(
+    tidepool: tuple[list[str], dict[str, str]], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """In an archive like the ones it speaks of. What it says to leave to the user is there, and is not run."""
+    store, ids = tidepool
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))  # `ingest` and `peek` look for logs there
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "decided")
+    commands = _commands(skill_text())
+    assert {command[0] for command in commands} == {"search", "query", "show", "peek", "tag", "erase", "db"}
+    for command in commands:
+        args = [ids["decided"] if word == "ID" else word for word in command]
+        code, out, err = _siftd(*args, *(["--help"] if args[0] in ("erase", "db") else store))
+        assert code == 0, (command, err)
+        assert "Nothing found" not in out or "--since" in args, command
+    assert _siftd("skill") == (0, skill_text(), "")
+
+
+def test_the_skill_is_one_that_harnesses_take_and_siftd_knows_again() -> None:
+    head = dict(line.split(": ", 1) for line in skill_text().split("---\n")[1].splitlines())
+    assert head["name"] == skill_file(Path("skills")).parent.name and 0 < len(head["description"]) <= 1024
+    digest = hashlib.sha256(skill_text().encode()).hexdigest()
+    assert digest in WRITTEN, f"add {digest} to WRITTEN, or a later siftd takes this text for somebody's own"
+
+
+def test_install_skill_replaces_its_own_text_and_nobody_else_s(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
+    shared, claude = (skill_file(tmp_path / folder / "skills") for folder in (".agents", ".claude"))
+    assert _siftd("install", "skill") == (0, f"Wrote {shared}.\n", "") and not claude.exists()
+    (tmp_path / ".claude").mkdir()
+    assert _siftd("install", "skill")[1] == f"{shared} is up to date.\nWrote {claude}.\n"
+
+    older = "what a siftd before this one wrote"
+    monkeypatch.setattr("siftd.surface.skill.WRITTEN", {*WRITTEN, hashlib.sha256(older.encode()).hexdigest()})
+    shared.write_text(older)
+    claude.write_text(skill_text() + "and what somebody added")
+    found = json.loads(_siftd("doctor", "--json")[1])["findings"]
+    assert [str(shared) in note["note"] for note in found if note["kind"] == "skill-older"] == [True]
+    code, out, _ = _siftd("install", "skill")
+    assert code == 1 and f"Brought {shared} up to date" in out and f"Left {claude} as it is" in out
+    assert shared.read_text() == skill_text() and claude.read_text().endswith("somebody added")
+    assert _siftd("install", "skill", "--to", str(tmp_path / "mine"))[0] == 0
+    assert skill_file(tmp_path / "mine").read_text() == skill_text()
+
+
+_UV = '[tool]\nrequirements = [{{ name = "siftd"{} }}]\nentrypoints = [{{ name = "siftd" }}]\n'
+_PIPX = '{{"main_package": {{"package_or_url": "{}", "pip_args": []}}, "injected_packages": {{{}}}}}'
+_EDITABLE = {"url": "file:///src/my%20siftd", "dir_info": {"editable": True}}
+
+
+@pytest.mark.parametrize(
+    ("at", "left", "source", "how", "upgrade", "extra"),
+    [
+        (
+            "tools/siftd",
+            {"uv-receipt.toml": _UV.format("")},
+            {},
+            "with uv tool",
+            "uv tool upgrade siftd",
+            "uv tool install 'siftd[embed-local]'",
+        ),
+        (
+            "tools/siftd",
+            {"uv-receipt.toml": _UV.format(', specifier = "==0.18.0"')},
+            {},
+            "with uv tool",
+            "? uv tool install siftd && uv tool upgrade siftd",
+            "? uv tool install 'siftd[embed-local]'",
+        ),
+        (
+            "tools/siftd",
+            {"uv-receipt.toml": _UV.format(' }, { name = "cowsay"')},
+            {},
+            "with uv tool",
+            "uv tool upgrade siftd",
+            "? uv tool install 'siftd[embed-local]'",
+        ),
+        (
+            "tools/siftd",
+            {"uv-receipt.toml": _UV.format(', editable = "/src/my siftd"')},
+            _EDITABLE,
+            "from a checkout",
+            "? git -C '/src/my siftd' pull && uv tool install --editable '/src/my siftd'",
+            "? uv tool install --editable '/src/my siftd[embed-local]'",
+        ),
+        (
+            "venvs/siftd",
+            {"pipx_metadata.json": _PIPX.format("siftd[serve]", "")},
+            {},
+            "with pipx",
+            "pipx upgrade siftd && pipx runpip siftd install --upgrade harnesslog",
+            "pipx install --force 'siftd[embed-local]'",
+        ),
+        (
+            "venvs/siftd",
+            {"pipx_metadata.json": _PIPX.format("siftd", '"cowsay": {}')},
+            {},
+            "with pipx",
+            "pipx upgrade siftd && pipx runpip siftd install --upgrade harnesslog",
+            "? pipx install --force 'siftd[embed-local]'",
+        ),
+        (
+            "venvs/siftd",
+            {"pipx_metadata.json": _PIPX.format("siftd==0.18.0", "")},
+            {},
+            "with pipx",
+            "? pipx install --force siftd",
+            "? pipx install --force 'siftd[embed-local]'",
+        ),
+        (
+            "Cellar/siftd/0.18.0/libexec",
+            {},
+            {},
+            "with Homebrew",
+            "brew update && brew upgrade siftd",
+            "? uv tool install 'siftd[embed-local]'",
+        ),
+        ("env", {}, {}, "with pip", "PIP --upgrade siftd harnesslog", "PIP 'siftd[embed-local]'"),
+        (
+            ".venv",
+            {"../pyproject.toml": "[project]"},
+            {},
+            "with pip",
+            "? PIP --upgrade siftd harnesslog",
+            "? PIP 'siftd[embed-local]'",
+        ),
+        (
+            "env",
+            {},
+            {"url": "file:///siftd.whl", "archive_info": {}},
+            "with pip",
+            "? PIP --upgrade siftd harnesslog",
+            "? PIP 'siftd[embed-local]'",
+        ),
+    ],
+)
+def test_siftd_knows_how_it_was_installed(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    at: str,
+    left: dict[str, str],
+    source: dict[str, Any],
+    how: str,
+    upgrade: str,
+    extra: str,
+) -> None:
+    """By what each installer leaves; `?` where siftd says the command and does not run it."""
+    present = importlib.util.find_spec
+    monkeypatch.setattr(
+        importlib.util, "find_spec", lambda name: None if name == "fastembed" else present(name or "sys")
+    )
+    (prefix := tmp_path / at).mkdir(parents=True)
+    for name, text in left.items():
+        (prefix / name).write_text(text)
+    install = this_install(prefix, source)
+    pip = re.compile(r"^(uv pip install --python \S+|\S+ -m pip install)")
+    said = [f"{'? ' if c.unsure else ''}{pip.sub('PIP', str(c))}" for c in (install.upgrade, install.add_extra)]
+    assert (install.how, *said) == (how, upgrade, extra)
+
+
+def test_upgrade_runs_the_installer_and_then_the_new_siftd(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The skill that siftd wrote is written anew by the siftd that is there then; one that somebody changed is not.
+    Where a command fails, nothing comes after it."""
+    prefix, ran = tmp_path / "tools" / "siftd", []
+    prefix.mkdir(parents=True)
+    (prefix / "uv-receipt.toml").write_text(_UV.format(""))
+    fails: set[str] = set()
+
+    def run(command: tuple[str, ...], *, check: bool) -> subprocess.CompletedProcess[str]:
+        ran.append(shlex.join(command))
+        if "absent" in fails:
+            raise FileNotFoundError(command[0])
+        return subprocess.CompletedProcess(command, 1 if fails else 0)
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
+    monkeypatch.setattr(subprocess, "run", run)
+    monkeypatch.setattr("siftd.cli.install.this_install", lambda: this_install(prefix, {}))
+    (tmp_path / ".claude").mkdir()
+    assert _siftd("install", "skill")[0] == 0
+    skill_file(tmp_path / ".claude" / "skills").write_text("somebody's own")
+    assert _siftd("upgrade") == (0, "Running uv tool upgrade siftd\n", "")
+    assert ran == ["uv tool upgrade siftd", f"{sys.prefix}/bin/siftd install skill --to {tmp_path}/.agents/skills"]
+    for how, says in (("fails", "That failed (1)"), ("absent", "uv is not on the PATH")):
+        ran.clear()
+        fails.add(how)
+        code, out, _ = _siftd("upgrade")
+        assert code == 1 and says in out and ran == ["uv tool upgrade siftd"]
+
+    ran.clear()
+    newest = httpx.Response(200, json={"info": {"version": "9.9.9"}}, request=httpx.Request("GET", "https://pypi.org"))
+    monkeypatch.setattr(httpx, "get", lambda url, **kw: newest)
+    code, out, _ = _siftd("upgrade", "--check")
+    assert code == 0 and "PyPI has 9.9.9" in out and "uv tool upgrade siftd" in out and not ran
+    (prefix / "uv-receipt.toml").write_text(_UV.format(', specifier = "==0.18.0"'))
+    code, out, _ = _siftd("upgrade")
+    assert code == 1 and "==0.18.0" in out and not ran

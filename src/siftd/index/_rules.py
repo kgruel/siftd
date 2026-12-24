@@ -90,6 +90,10 @@ _GEMINI_GA_RE = re.compile(r"^gemini-(\d+(?:\.\d+)?)-(pro|flash|flash-lite|ultra
 _GEMINI_TOOLS_RE = re.compile(r"^gemini-(\d+(?:\.\d+)?)-(pro|flash|flash-lite|ultra)-preview-customtools$")
 
 
+# The model Claude Code names where it answers itself: an API error, an expired login. No model wrote that.
+NO_MODEL = "<synthetic>"
+
+
 def parse_model_name(raw_name: str | None) -> tuple[str | None, str | None]:
     """Return ``(canonical_name, creator)`` for a raw model identifier."""
     if not raw_name or not (name := raw_name.strip()):
@@ -150,9 +154,13 @@ AUTO_TAG_VOCABULARY = frozenset(f"{SHELL_TAG_PREFIX}{c}" for c, *_ in _SHELL_RUL
     DERIVATIVE_TAG,
     *ASIDE_TAGS,
 }
-_SIFTD_MCP_READ_TOOLS = frozenset(
-    p + t for p in ("mcp__siftd__", "siftd_") for t in ("search", "list_conversations", "show")
+_SIFTD_MCP = ("mcp__siftd__", "siftd_")  # before the name of a tool, as one harness and another write it
+_SIFTD_IN_SHELL = re.compile(
+    r"\bsiftd(?:\s+-[^\s;|&]+(?:\s+[^-\s;|&][^\s;|&]*)??)*?"  # and any flags before the command
+    r"\s+(ask|doctor|export|ingest|peek|query|search|show|skill|stats|tag)\b"
 )
+_SIFTD_SEARCHES: frozenset[str] = frozenset(("ask", "search"))  # `ask` was siftd's search until 0.4
+_SIFTD_READS = _SIFTD_SEARCHES | {"export", "list_conversations", "peek", "query", "show"}
 
 
 def categorize_shell_command(cmd: str) -> str | None:
@@ -178,15 +186,31 @@ def shell_tag_for_call(tool_name: str, input_data: Mapping[str, Any] | None) -> 
     return f"{SHELL_TAG_PREFIX}{cat}" if (cat := categorize_shell_command(cmd)) else None
 
 
-def is_derivative_tool_call(tool_name: str, input_data: Mapping[str, Any] | None) -> bool:
-    if tool_name in _SIFTD_MCP_READ_TOOLS:
-        return True
-    if not input_data:
-        return False
+def _of_siftd(tool_name: str, input_data: Mapping[str, Any] | None) -> set[str]:
+    """What of siftd a tool call runs, by the names of its commands and MCP tools; its skill is "skill"."""
+    for prefix in _SIFTD_MCP:
+        if tool_name.startswith(prefix):
+            return {tool_name.removeprefix(prefix)}
+    given = input_data or {}
     if tool_name == "shell.execute":
-        cmd = input_data.get("command") or input_data.get("cmd") or ""
-        return isinstance(cmd, str) and any(s in cmd for s in ("siftd ask", "siftd query", "siftd search"))
-    return tool_name == "skill.invoke" and input_data.get("skill") == "siftd"
+        cmd = given.get("command") or given.get("cmd")
+        return set(_SIFTD_IN_SHELL.findall(cmd)) if isinstance(cmd, str) else set()
+    return {"skill"} if tool_name == "skill.invoke" and given.get("skill") == "siftd" else set()
+
+
+def is_derivative_tool_call(tool_name: str, input_data: Mapping[str, Any] | None) -> bool:
+    """Whether a tool call reads other conversations through siftd: searches, lists or shows them. One such call and
+    a conversation is `siftd:derivative`, as what it says may come from another."""
+    return not _SIFTD_READS.isdisjoint(_of_siftd(tool_name, input_data))
+
+
+def is_search_of_siftd(calls: Sequence[tuple[str, Mapping[str, Any] | None]]) -> bool:
+    """Whether a turn with these tool calls was spent on a search of siftd: it searched, and half of its calls or more
+    were of siftd. An agent says there again what it searched for and what it found, so it answers to the same words
+    as what it found. A turn that searched and then went to work is about the work, and one that only read a
+    conversation, to go on with it, searched for nothing."""
+    of_siftd = [run for name, given in calls if (run := _of_siftd(name, given))]
+    return 2 * len(of_siftd) >= len(calls) and any(not _SIFTD_SEARCHES.isdisjoint(run) for run in of_siftd)
 
 
 OPENING_WINDOW, OPENING_CHARS, OPENING_TEXTS = 4000, 240, 16
@@ -612,7 +636,7 @@ def _pair(
                 ours[i][words] -= 1
 
 
-def _as_dict(raw: Any) -> dict[str, Any] | None:
+def as_dict(raw: Any) -> dict[str, Any] | None:
     if isinstance(raw, dict):
         return raw
     if isinstance(raw, str) and raw:
@@ -625,7 +649,7 @@ def _as_dict(raw: Any) -> dict[str, Any] | None:
 
 
 def extract_text(raw: Any) -> str:
-    obj = _as_dict(raw)
+    obj = as_dict(raw)
     return (
         obj["text"] if (obj is not None and isinstance(obj.get("text"), str)) else (raw if isinstance(raw, str) else "")
     )
@@ -633,7 +657,7 @@ def extract_text(raw: Any) -> str:
 
 def injected_text(raw: Any) -> str:
     """What a ``meta_text`` block holds: text its harness did not say a person typed. A script's prompt is one too."""
-    return str((_as_dict(raw) or {}).get("meta_text") or "")
+    return str((as_dict(raw) or {}).get("meta_text") or "")
 
 
 _SUMMARY = _xml_block("summary")
@@ -653,7 +677,7 @@ def injected_line(raw: Any) -> str:
 
 
 def extract_thinking(raw: Any) -> str:
-    if (obj := _as_dict(raw)) is not None:
+    if (obj := as_dict(raw)) is not None:
         for k in ("thinking", "text"):
             if isinstance(obj.get(k), str):
                 return obj[k]
@@ -664,7 +688,7 @@ def extract_thinking(raw: Any) -> str:
 
 
 def extract_tool_use_id(raw: Any) -> str | None:
-    obj = _as_dict(raw)
+    obj = as_dict(raw)
     return (
         next((v for k in ("id", "tool_use_id", "call_id") if isinstance(v := obj.get(k), str) and v), None)
         if obj
@@ -673,7 +697,7 @@ def extract_tool_use_id(raw: Any) -> str | None:
 
 
 def extract_tool_result(raw: Any) -> str:
-    if (obj := _as_dict(raw)) is not None:
+    if (obj := as_dict(raw)) is not None:
         for k in ("text", "content", "output", "result"):
             if k in obj:
                 val = obj[k]
