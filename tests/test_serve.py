@@ -49,7 +49,7 @@ from verify.helpers import (  # noqa: E402
     seed_topic_vault,
 )
 
-from siftd.annotations import append_annotation  # noqa: E402
+from siftd.annotations import AnnotationEvent, append_annotation, append_annotations  # noqa: E402
 from siftd.capture import capture_source, erase_source  # noqa: E402
 from siftd.capture.exchange import (  # noqa: E402
     PARCEL_LOG_BYTES,
@@ -63,7 +63,7 @@ from siftd.capture.exchange import (  # noqa: E402
 )
 from siftd.capture.wire import MAX_PACKED, MAX_PARCEL, MAX_QUESTION, held_to_json  # noqa: E402
 from siftd.cli import main  # noqa: E402
-from siftd.ids import session_id, session_ref, workspace_id  # noqa: E402
+from siftd.ids import folder_ref, project_ref, session_id, session_ref, workspace_id  # noqa: E402
 from siftd.index import (  # noqa: E402
     EMBEDDER_BACKENDS,
     IndexBusyError,
@@ -821,10 +821,21 @@ def test_live_routes_show_what_runs_where_the_server_reads_its_logs(
 
     with TestClient(app=create_app(**where, live=desk)) as client:  # No auth: everybody who can ask may read.
         (told,) = client.get("/api/v1/live").json()["sessions"]
-        assert (told["id"], told["project"]) == (row["id"], Path(row["workspace"]).name)
+        assert (told["id"], told["project"], told["git_remote"]) == (row["id"], None, None)
+        # What is said of its folder holds as soon as it is said, before any index has the conversation.
+        at_once = {"at": "2026-12-20T10:00:00Z", "by": "ada"}
+        rule = AnnotationEvent.placing(folder_ref(str(Path(row["workspace"]).parent)), "kit", **at_once)
+        tags = [AnnotationEvent(project_ref("kit"), tag, "present", **at_once) for tag in ("spring", "team")]
+        ref = session_ref("claude_code", "test-session-1")
+        own = [AnnotationEvent(ref, "team", "absent", **at_once), AnnotationEvent(ref, "mine", "present", **at_once)]
+        append_annotations(tmp_path / "ann", "laptop", [rule, *tags, *own])
+        (told,) = client.get("/api/v1/live").json()["sessions"]
+        assert (told["id"], told["project"]) == (row["id"], "kit")
         assert client.get("/api/v1/live?minutes=0").status_code == 400
         opened = client.get(f"{at}?include_tool_content=true").json()["conversation"]
-        assert (opened["id"], opened["project"]) == (row["id"], told["project"])
+        assert (opened["id"], opened["project"], opened["project_by"]) == (row["id"], "kit", "place")
+        assert opened["project_from"] == {"folder": str(Path(row["workspace"]).parent)}
+        assert (opened["project_tags"], opened["tags"]) == (["spring"], ["mine", "spring"])
         call = next(b["tool_call_id"] for t in opened["turns"] for b in t["narrative"] if b["type"] == "tool_call")
         assert client.get(f"/api/v1/events/{call}").json()["kind"] == "tool_call"
         assert client.get("/api/v1/live/s_nosuchsession").status_code == 404
@@ -1461,7 +1472,8 @@ def test_db_push_sends_what_config_says_and_db_pull_brings_it_back(
         log = tmp_path / "logs" / f"{project}-1.jsonl"
         log.parent.mkdir(exist_ok=True)
         said = {"type": "user", "uuid": "u1", "cwd": f"/code/{project}", "timestamp": "2026-12-20T10:00:00Z"}
-        log.write_text(json.dumps({**said, "message": {"content": f"about the {project}"}}) + "\n")
+        said |= {"gitBranch": "main", "message": {"content": f"about the {project}"}}
+        log.write_text(json.dumps(said) + "\n")
         assert siftd("laptop", "capture", "--path", str(log), "--force")[0] == 0
 
     with TestClient(app=app) as client:
@@ -1522,6 +1534,7 @@ def test_what_was_imported_from_an_old_database_goes_where_any_conversation_goes
     build_rich_v16_db(tmp_path / "laptop" / "siftd.db")
     (tmp_path / "logs").mkdir()
     said = {"type": "user", "uuid": "u1", "cwd": "/proj/shared", "timestamp": "2026-06-05T14:00:00Z"}
+    said["gitBranch"] = "main"
     (tmp_path / "logs" / "bob-shared.jsonl").write_text(json.dumps({**said, "message": {"content": "Late"}}) + "\n")
 
     with TestClient(app=app) as client:
@@ -1536,7 +1549,7 @@ def test_what_was_imported_from_an_old_database_goes_where_any_conversation_goes
         assert siftd("laptop", "db", "import")["conversations"] == 7
 
         sent = siftd("laptop", "db", "push", "hub")
-        assert (sent["sessions"], sent["held_back"], sent["mixed"]) == (4, 0, 0)
+        assert (sent["sessions"], sent["held_back"], sent["mixed"]) == (4, 1, 0)  # one ran in no known repository
         assert not any(b"bob-secret" in path.read_bytes() for path in hub.rglob("*.jsonl"))
         assert not any(b"alice-lab" in zstd_unpacked(path.read_bytes()) for path in hub.rglob("*.zst"))
         assert siftd("bench", "db", "pull", "hub")["sessions"] == 4
@@ -1547,7 +1560,7 @@ def test_what_was_imported_from_an_old_database_goes_where_any_conversation_goes
         siftd("laptop", "ingest", "--skip-capture", "--no-atlas")
         assert [len(listed(m, "shared")) for m in ("laptop", "bench")] == [4, 4]
         sent = siftd("laptop", "db", "push", "hub")
-        assert (sent["sessions"], sent["held_back"]) == (1, 0)
+        assert (sent["sessions"], sent["held_back"]) == (1, 1)
         assert siftd("laptop", "db", "push", "hub")["bytes"] == 0
 
         anyio.run(updates.updated)

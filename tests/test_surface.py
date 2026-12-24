@@ -76,7 +76,7 @@ from siftd.surface import mcp_server, render
 from siftd.surface.credentials import Issuer, current
 from siftd.surface.current import RUNNERS, current_session
 from siftd.surface.erase import erased_logs
-from siftd.surface.live import LiveDesk
+from siftd.surface.live import Archive, LiveDesk
 from siftd.surface.ops import CallContext, build_faces, translate_error
 from siftd.surface.remote import HttpSide, Remote, RemoteError
 
@@ -1751,7 +1751,7 @@ def test_what_the_index_knows_of_a_log_goes_stale_and_never_speaks_for_a_copy(tm
     def capture(device: str, sid: str, folder: str, *texts: str) -> None:
         log = tmp_path / device / f"{sid}.jsonl"
         log.parent.mkdir(exist_ok=True)
-        said = {"type": "user", "sessionId": sid, "cwd": folder}
+        said = {"type": "user", "sessionId": sid, "cwd": folder, "gitBranch": "main"}
         log.write_text(
             "".join(
                 json.dumps({**said, "uuid": f"u{n}", "timestamp": f"2026-12-08T13:00:0{n}Z", "message": {"content": t}})
@@ -2463,13 +2463,19 @@ def test_live_session_is_answered_exactly_as_the_index_answers_it(tmp_path: Path
 
     asked: dict[str, Any] = {"include_thinking": True, "include_tool_content": True, "visible": frozenset({"metrics"})}
     held = {c["id"]: c for c in idx_query.list_conversations(index)["conversations"]}
-    live = {s["id"]: s for s in desk.sessions()["sessions"]}
+    archive = Archive(index, tmp_path / "tags", tmp_path / "vault", "laptop")
+    live = {s["id"]: s for s in desk.sessions(archive=archive)["sessions"]}
     for sid in held:  # Aider's file holds two sessions; only the later one can be running.
-        assert desk.conversation(sid, **asked) == idx_query.get_conversation_detail(index, sid, **asked)
+        told = desk.conversation(sid, **asked, archive=archive)
+        assert told is not None and "git_remote" in told["conversation"]
+        del told["conversation"]["git_remote"]
+        assert told == idx_query.get_conversation_detail(index, sid, **asked)
     assert len(live) == 1 and live.keys() <= held.keys()
     for sid, row in live.items():
         assert (row["tokens"], row["turns"]) == (held[sid]["tokens"], held[sid]["prompts"])
-        assert (row["model"], row["workspace"]) == (held[sid]["model"], held[sid]["workspace"])
+        assert [row[k] for k in ("model", "workspace", "project")] == [
+            held[sid][k] for k in ("model", "workspace", "project")
+        ]
 
 
 @pytest.mark.parametrize(

@@ -46,6 +46,7 @@ from siftd.ids import (
     annotation_edge_ref,
     canonical_sid,
     capture_address_ref,
+    clean_remote,
     event_id,
     folder_ref,
     imported_ref,
@@ -620,6 +621,8 @@ def test_a_repository_has_one_address_however_git_writes_it(address: str, user: 
         spelled += [f"https://{host.upper()}/{path.title()}.git", f"ssh://{user}{host}{port}/{path}.git/"]
         spelled += [f"{user if ':' not in user else ''}{host}:{path}.git"]
     assert {repository_address(remote) for remote in [address, *spelled]} == {address}
+    assert not any("abc" in str(clean_remote(remote)) for remote in spelled if "abc" not in address)
+    assert {repository_address(clean_remote(remote)) for remote in [address, *spelled]} == {address}
     assert parse_target(repository_ref(address)) == ("repository", address)
     for nowhere in (None, "", f"/{path}", f"file://{host}/{path}", f"../{path}", f"~/{path}", "a b/c"):
         assert repository_address(nowhere) is None

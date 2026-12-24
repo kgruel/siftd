@@ -9,7 +9,7 @@ import json
 import math
 import re
 from collections import Counter
-from collections.abc import Iterator
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import asdict, replace
 from datetime import UTC, date, datetime, timedelta, timezone
 from itertools import accumulate, islice
@@ -49,9 +49,11 @@ from siftd.ids import (
     OLD_ROWS,
     canonical_sid,
     event_id,
+    folder_ref,
     imported_source,
     is_safe_id,
     normalize_workspace_path,
+    repository_ref,
     session_id,
     session_ref,
     workspace_id,
@@ -145,6 +147,7 @@ from siftd.index.lineage import (
     resolve_session_links,
     select_primary_parent,
 )
+from siftd.index.projects import KNOWN, Facts, Placed, Said, place_all
 from siftd.index.stamp import (
     FOLD_VERSION,
     build_stamp,
@@ -172,7 +175,6 @@ from siftd.index.workspaces import (
     SessionWorkspaceFact,
     aggregate_workspace,
     is_remote_provider_lost,
-    project_names,
     refresh_workspace_remote,
     select_remote_provider,
     session_time_bounds,
@@ -673,18 +675,15 @@ _NAMES = st.sampled_from(["", "main", "claude-opus-5-5", 'a "b"', "編集"])
 _COUNT = st.integers(0, 5_000_000)
 _DOLLARS = st.none() | st.integers(0, 10**9).map(lambda micro: micro / 1e6)
 _TALLY = st.dictionaries(st.sampled_from(["shell.execute", "file.read", "編集"]), st.integers(1, 300))
-_PROJECT_OF = {"/w/siftd": "siftd", "/w/siftd/.claude/worktrees/a": "siftd", "/": "/"}
-_TWO_PEOPLE_S = {
-    ("ada", "/w/siftd"): {"git_remote": "git.example/ada/siftd"},
-    ("Bob B", "/w/siftd"): {"git_remote": "git.example/bob/fork", "project": "fork"},
-}
+_REMOTES = {("ada", "/w/siftd"): "git.example/ada/siftd", ("Bob B", "/w/siftd"): "git.example/bob/fork"}
 _ROW = st.fixed_dictionaries(
     {
         "started_at": st.integers(0, 2**41).map(
             lambda ms: f"{datetime.fromtimestamp(ms / 1000, UTC):%Y-%m-%dT%H:%M:%S}Z"
         ),
         "prompts": st.integers(0, 40),
-        "workspace": st.sampled_from([None, *_PROJECT_OF]),
+        "workspace": st.sampled_from([None, "/w/siftd", "/w/siftd/.claude/worktrees/a", "/"]),
+        "project": st.sampled_from([None, "siftd", "notes"]),
         "owner": st.sampled_from([None, "ada", "Bob B"]),
         "model": st.none() | _NAMES,
         "title": _NAMES,
@@ -711,15 +710,8 @@ def test_columns_keep_what_the_rows_say(drawn: list[dict[str, Any]], wire: bool)
     """Read back by the plainest reader, the columns are the rows. (``ui/lib/columns.ts`` is the one that ships.)"""
     ids = [(f"s_{i:024d}" if wire else f"X{i}") for i in range(len(drawn))]
     rows = [
-        {
-            "id": sid,
-            "project": _PROJECT_OF.get(row["workspace"]),
-            "git_remote": None,
-            **row,
-            **_TWO_PEOPLE_S.get(key, {}),
-        }
+        {"id": sid, "git_remote": _REMOTES.get((row["owner"], row["workspace"])), **row}
         for sid, row in zip(ids, drawn, strict=True)
-        for key in [(row["owner"], row["workspace"])]
     ]
     c = json.loads(json.dumps(encode_columns(rows)))
 
@@ -744,8 +736,9 @@ def test_columns_keep_what_the_rows_say(drawn: list[dict[str, Any]], wire: bool)
     ) == ids
     assert words(c["title"]) == [r["title"] for r in rows]
     assert words(c["model"]) == [r["model"] for r in rows]
-    folders = zip(c["workspace"][0], c["owner"], c["project"], c["remote"], strict=True)
-    told = [tuple(r[k] for k in ("workspace", "owner", "project", "git_remote")) for r in rows]
+    assert words(c["project"]) == [r["project"] for r in rows]
+    folders = zip(c["workspace"][0], c["owner"], c["remote"], strict=True)
+    told = [tuple(r[k] for k in ("workspace", "owner", "git_remote")) for r in rows]
     assert list(map(tuple, words([list(folders), c["workspace"][1]]))) == told
     assert len(c["owner"]) == len(set(told)), "a folder is written once"
     began = [-at for at in accumulate(c["began"])]
@@ -1166,6 +1159,7 @@ _FOLD_DEFAULTS: dict[str, Any] = {
     "source_ref": None,
     "cache_key": None,
     "git_remote": None,
+    "repository": None,
     "fallback_branch": None,
     "erased_lines": 0,
     "capture_refs": None,
@@ -1230,6 +1224,7 @@ def _folds(draw: st.DrawFn) -> tuple[Conversation, dict[str, Any]]:
         "source_ref": st.just("ref.jsonl"),
         "cache_key": st.just("ck"),
         "git_remote": st.sampled_from(["", "git@host:proj"]),
+        "repository": st.just("/work"),
         "fallback_branch": st.just("trunk"),
         "erased_lines": st.integers(0, 3),
         "capture_refs": st.dictionaries(_EVENT_SLOT_ST, st.sampled_from(["cap:lap/s@1:3", "cap:lap/s@1:9"])),
@@ -1980,11 +1975,15 @@ def test_fold_catalog_describes_the_conversation(case: tuple[Conversation, dict[
             "id": workspace_id(ws, account=account),
             "owner": account,
             "path": ws,
-            "name": PurePosixPath(ws).name or "/",
             "git_remote": git_remote or None,
             "first_seen_at": cat["started_at"],
             "last_seen_at": cat["ended_at"] or cat["started_at"],
         }
+    )
+    assert (cat["git_remote"], cat["old_remote"], cat["repository"]) == (
+        git_remote or None,
+        None,
+        _opt(kw, "repository"),
     )
     if git_remote == "":
         assert folded.workspace is None or folded.workspace["git_remote"] is None
@@ -2746,7 +2745,7 @@ def test_source_fingerprint_is_order_independent_and_sensitive(
 
 def test_stamp_wire_examples() -> None:
     """Pin stamp wire constants, canonical separators, pricing None-vs-tuple order, and watermark span sort."""
-    assert FOLD_VERSION == 9
+    assert FOLD_VERSION == 10
     assert canonical_json({"b": 1, "a": 2}) == '{"a":2,"b":1}'
 
     pe_none = PriceEntry("m", "p", 1.0, None, None, None, "test", "2026-01-01")
@@ -3512,52 +3511,239 @@ _WS_FACT_ST = st.builds(
 )
 
 
-# A folder, its remote, and what its project is called in an archive that knows all of these.
+# A folder, its remote, whether its log names a branch, and what its project is called where all these are known.
 _FOLDERS = (
-    ("/home/ada/code/siftd", "git@host:me/siftd.git", "siftd"),
-    ("/home/ada/code/siftd-rust", "https://host/me/siftd-rust", "siftd-rust"),
-    ("/Users/ada/Code/siftd", "ssh://git.example/org/siftd/", "siftd"),  # a mirror, on another machine
-    ("/home/ada/code/siftd/.claude/worktrees/agent-1", None, "siftd"),
-    ("/home/ada/code/siftd/.claude/worktrees/agent-1/docs", None, "siftd"),
-    ("/home/ada/code/.worktrees/siftd/ui-flow", None, "siftd"),
-    ("/home/ada/code/.worktrees/siftd/ui-flow/.claude/worktrees/wf_1", None, "siftd"),
-    ("/home/ada/.subtask/workspaces/-home-ada-code-siftd--7", None, "siftd"),
+    ("/home/ada/code/siftd", "git@host:me/siftd.git", False, "siftd"),
+    ("/home/ada/code/siftd-rust", "https://host/me/siftd-rust", False, "siftd-rust"),
+    ("/Users/ada/Code/siftd", "ssh://git.example/org/siftd/", False, "siftd"),  # a mirror, on another machine
+    ("/home/ada/code/siftd/.claude/worktrees/agent-1", None, False, "siftd"),
+    ("/home/ada/code/siftd/.claude/worktrees/agent-1/docs", None, False, "siftd"),
+    ("/home/ada/code/.worktrees/siftd/ui-flow", None, False, "siftd"),
+    ("/home/ada/code/.worktrees/siftd/ui-flow/.claude/worktrees/wf_1", None, False, "siftd"),
+    ("/home/ada/.subtask/workspaces/-home-ada-code-siftd--7", None, False, "siftd"),
     # A folder in a repository is the repository; one with a remote of another name keeps its own.
-    ("/home/ada/code/loops/meta/notes", "git@host:org/loops.git", "loops"),
-    ("/home/ada/code/pile", "host/org/bpile", "pile"),
-    ("/home/ada/code/pile/.claude/worktrees/x", "host/org/bpile", "pile"),
-    ("/home/ada/.subtask/workspaces/-home-ada-code-pile--2/src", "host/org/bpile", "pile"),
+    ("/home/ada/code/loops/meta/notes", "git@host:org/loops.git", False, "loops"),
+    ("/home/ada/code/loops/apps", None, False, "loops"),
+    ("/home/ada/code/pile", "host/org/bpile", False, "pile"),
+    ("/home/ada/code/pile/src/lib", None, False, "pile"),
+    ("/home/ada/code/pile/.claude/worktrees/x", "host/org/bpile", False, "pile"),
+    ("/home/ada/.subtask/workspaces/-home-ada-code-pile--2/src", "host/org/bpile", False, "pile"),
     # Worktrees a repository keeps in itself, and the same place beside projects.
-    ("/home/ada/code/lab", "host/org/lab", "lab"),
-    ("/home/ada/code/lab/.worktrees/spike", None, "lab"),
-    ("/home/ada/code/lab/.worktrees/fix/lock", None, "lab"),
-    ("/srv/.worktrees/portal/feature/lamp", None, "portal"),
-    ("/srv/own/.worktrees/feature/lamp", "host/org/own", "own"),
+    ("/home/ada/code/lab", "host/org/lab", False, "lab"),
+    ("/home/ada/code/lab/.worktrees/spike", None, False, "lab"),
+    ("/home/ada/code/lab/.worktrees/fix/lock", None, False, "lab"),
+    ("/srv/.worktrees/portal/feature/lamp", None, False, "portal"),
+    ("/srv/own/.worktrees/feature/lamp", "host/org/own", False, "own"),
+    ("/home/ada/.gemini/antigravity-cli/worktrees/7f/spike", "host/org/lab", False, "lab"),
     # Where the dashes were slashes: the archive knows the folder, or the remote says, or nobody does.
-    ("/home/ada/code/mcp/comms", None, "comms"),
-    ("/home/ada/.subtask/workspaces/-home-ada-code-mcp-comms--4", None, "comms"),
-    ("/home/ada/.subtask/workspaces/-home-ada-dots--1", "https://host/org/dotfiles/", "dotfiles"),
-    ("/home/ada/.subtask/workspaces/-home-ada-code-tbd-v2--4", None, "-home-ada-code-tbd-v2--4"),
-    ("/home/ada/code/.worktrees/spike", None, "spike"),
-    ("/home/ada/code", None, "code"),
-    ("/", None, "/"),
+    ("/home/ada/code/mcp/comms", None, True, "comms"),
+    ("/home/ada/code/mcp/comms/docs", None, False, "comms"),
+    ("/home/ada/.subtask/workspaces/-home-ada-code-mcp-comms--4", None, False, "comms"),
+    ("/home/ada/.subtask/workspaces/-home-ada-dots--1", "https://host/org/dotfiles/", False, "dotfiles"),
+    # Nothing says of these that they are in a repository, or of which one they are a worktree.
+    ("/home/ada/.subtask/workspaces/-home-ada-code-tbd-v2--4", None, True, None),
+    ("/home/ada/.gemini/antigravity-cli/worktrees/7f/lamp", None, True, None),
+    ("/home/ada/code/.worktrees/spike", None, True, None),
+    ("/home/ada/code", None, False, None),
+    ("/home/ada/notes", None, False, None),
+    ("/", None, False, None),
+    # A home folder may be a repository, and what is in it is not of that one.
+    ("/home/ada", "host/ada/dots", True, "ada"),
 )
+
+
+def _ran(folder: str | None, remote: str | None = None, branch: bool = False, **more: Any) -> Facts:
+    name = more.pop("name", folder)
+    ref = session_ref("claude_code", str(name).replace("/", "."))
+    given_ = {"device": "laptop", "folder": folder, "remote": remote, "in_repository": branch, **more}
+    return Facts(ref=ref, harness="claude_code", external_id=ref, sid=str(name).replace("/", "."), **given_)
+
+
+def _placed(ran: Iterable[Facts], said: Iterable[AnnotationEvent] = (), **files: Any) -> dict[str, Placed]:
+    """Where each of ``ran`` is, by its reference, given the files that each touched."""
+    return place_all({one.ref: one for one in ran}, Said.of(said), lambda refs: {ref: files[ref] for ref in files})
 
 
 @given(order=st.permutations(_FOLDERS), others=st.sets(st.sampled_from(["/w/x", "/w/y/siftd", "/tmp"])))
 @settings(max_examples=60, deadline=None)
-def test_a_project_is_called_by_its_own_name(order: list[tuple[str, str | None, str]], others: set[str]) -> None:
-    """Whatever order the folders come in and whatever else the archive holds; and the name can be searched for: it is
-    in the path, or in the remote."""
-    names = project_names({**dict.fromkeys(others), **{path: remote for path, remote, _ in order}})
-    assert {path: names[path] for path, _, _ in order} == {path: name for path, _, name in order}
-    assert all(name in path or name in (remote or "") for path, remote, name in order)
+def test_a_project_is_called_by_its_own_name(
+    order: list[tuple[str, str | None, bool, str | None]], others: set[str]
+) -> None:
+    """Whatever order the logs come in and whatever else the archive holds; and the name can be searched for: it is
+    in the path, or in the remote. A folder that is in no repository names none."""
+    ran = [_ran(folder, remote, branch) for folder, remote, branch, _ in order]
+    placed = _placed([*ran, *map(_ran, others)])
+    assert {one.folder: placed[one.ref].project for one in ran} == {folder: name for folder, _, _, name in order}
+    assert {placed[one.ref].by for one in ran} == {"repository", None}
+    assert {placed[one.ref].project for one in map(_ran, others)} <= {None}
+    assert all(name is None or name in folder or name in (remote or "") for folder, remote, _, name in order)
 
 
 def test_a_dashed_name_that_spells_two_folders_is_neither() -> None:
-    place = "/h/.subtask/workspaces/-c-a-b--1"
-    assert project_names({place: None, "/c/a/b": None, "/c/a-b": None})[place] == "-c-a-b--1"
-    assert project_names({place: None, "/c/a-b": None})[place] == "a-b"
+    place, one, other = (
+        _ran("/h/.subtask/workspaces/-c-a-b--1"),
+        _ran("/c/a/b", branch=True),
+        _ran("/c/a-b", None, True),
+    )
+    assert _placed([place, one, other])[place.ref] == Placed()
+    assert _placed([place, other])[place.ref].project == "a-b"
+
+
+# Two repositories, one with a remote; a folder between them; a worktree elsewhere, of which git said whose it is.
+_REPOSITORIES = {
+    "/c/api": ("api", "/c/api", "host/org/api"),
+    "/c/api/docs": ("api", "/c/api", "host/org/api"),
+    "/tmp/w1": ("api", "/c/api", "host/org/api"),
+    "/c/web": ("web", "/c/web", None),
+    "/c/web/a": ("web", "/c/web", None),
+}
+_RAN_ST = st.fixed_dictionaries(
+    {
+        "folder": st.sampled_from([None, "/c", "/tmp", *_REPOSITORIES]),
+        "sent_by": st.none() | st.integers(0, 5),
+        "files": st.lists(
+            st.tuples(st.sampled_from(["/c/api/x.py", "/c/web/a/y.py", "/c/z.md", "/tmp/w1/x.py"]), st.booleans()),
+            max_size=4,
+        ),
+    }
+)
+_LINES_ST = st.lists(
+    st.builds(
+        AnnotationEvent.placing,
+        st.integers(0, 6).map(lambda i: session_ref("claude_code", f"c{i}"))
+        | st.sampled_from(["/", "/c", "/c/api", "/c/api/docs", "/c/web/a", "/tmp"]).map(folder_ref)
+        | st.sampled_from(["host", "host/org", "host/org/api", "host/org/ap"]).map(repository_ref),
+        st.sampled_from(["work", "home", "api", None]),
+        at=st.integers(10, 20).map(lambda s: f"2026-12-09T12:00:{s}Z"),
+        by=st.just("ada"),
+    ),
+    max_size=6,
+)
+
+
+def _covering(place: str | None, rules: Mapping[str, str]) -> str | None:
+    """The project of the longest of ``rules`` that ``place`` is, or is in."""
+    over = [rule for rule in rules if place and (place == rule or place.startswith(f"{rule.rstrip('/')}/"))]
+    return rules[max(over, key=len)] if over else None
+
+
+@given(drawn=st.lists(_RAN_ST, max_size=6), lines=_LINES_ST, order=st.randoms(use_true_random=False))
+@settings(max_examples=400, deadline=None)
+def test_a_conversation_is_where_the_first_that_says_anything_puts_it(
+    drawn: list[dict[str, Any]], lines: list[AnnotationEvent], order: Any
+) -> None:
+    """Said of it, or else of the nearest that sent it; the nearest rule for its folder, for that of its repository, for
+    an address; the repository; whatever its sender is in; and the files most of its work was on, the changed ones
+    first. Written here in the plainest way, over an archive whose folders are known from two logs of their own."""
+    last: dict[str, AnnotationEvent] = {}
+    for line in sorted(lines, key=lambda ev: (ev.at, ev.project is not None, ev.project or "")):
+        last[line.target] = line
+    said = {ref: ev.project for ref, ev in last.items() if ev.project is not None}
+    folders = {ref.removeprefix("folder:"): name for ref, name in said.items() if ref.startswith("folder:")}
+    addresses = {ref.removeprefix("repository:"): name for ref, name in said.items() if ref.startswith("repository:")}
+    ref_of = [session_ref("claude_code", f"c{i}") for i in range(len(drawn))]
+
+    def sender(i: int) -> int | None:  # one that is not in the archive is known by its name alone
+        up = drawn[i]["sent_by"] if i < len(drawn) else None
+        return None if up == i else up
+
+    def in_place(folder: str | None) -> tuple[str | None, str | None]:
+        name, at, remote = _REPOSITORIES.get(folder or "", (None, None, None))
+        rule = _covering(folder, folders) or _covering(at, folders) or _covering(remote, addresses)
+        return (rule, "place") if rule else (name, "repository" if name else None)
+
+    def known(i: int) -> tuple[str | None, str | None]:
+        up, seen = i, set()
+        while up is not None and up not in seen:
+            if (project := said.get(session_ref("claude_code", f"c{up}"))) is not None:
+                return project, "said"
+            seen.add(up)
+            up = sender(up)
+        return in_place(drawn[i]["folder"]) if i < len(drawn) else (None, None)
+
+    def by_files(i: int) -> str | None:
+        files = [path for path, changed in drawn[i]["files"] if changed] or [path for path, _ in drawn[i]["files"]]
+        of = Counter(in_place(path.rpartition("/")[0])[0] for path in files)
+        return next((name for name, count in of.items() if name and 2 * count > len(files)), None)
+
+    def expected(i: int, below: frozenset[int] = frozenset()) -> tuple[str | None, str | None]:
+        found = known(i)
+        if found[0] is None and i < len(drawn):
+            up = sender(i)
+            sent_in = expected(up, below | {i})[0] if up is not None and up < len(drawn) and up not in below else None
+            found = (sent_in, "sender") if sent_in else (name, "files") if (name := by_files(i)) else (None, None)
+        return found
+
+    ran = [
+        _ran("/c/api", "git@host:org/api.git", name="known-api", repository="/c/api"),
+        _ran("/c/web", branch=True, name="known-web"),
+        _ran("/tmp/w1", "git@host:org/api.git", name="known-w1", repository="/c/api"),
+        *(
+            _ran(one["folder"], name=f"c{i}", sent_by=None if one["sent_by"] is None else f"c{one['sent_by']}")
+            for i, one in enumerate(drawn)
+        ),
+    ]
+    order.shuffle(ran)
+    placed = _placed(ran, lines, **{ref: one["files"] for ref, one in zip(ref_of, drawn, strict=True)})
+    for i, ref in enumerate(ref_of):
+        if (sent_in_a_ring := _is_in_a_ring(i, sender)) and known(i)[0] is None:
+            continue  # Where they sent each other, any of them may be the first.
+        assert (placed[ref].project, placed[ref].by) == expected(i), (i, sent_in_a_ring)
+        some = _placing_of(ran, lines, drawn, ref_of, ref)
+        assert some == placed[ref], "asked alone, it is where it is among all"
+
+
+def _is_in_a_ring(i: int | None, sender: Callable[[int], int | None]) -> bool:
+    seen: set[int] = set()
+    while i is not None:
+        if i in seen:
+            return True
+        seen.add(i)
+        i = sender(i)
+    return False
+
+
+def _placing_of(
+    ran: list[Facts], lines: list[AnnotationEvent], drawn: list[dict[str, Any]], refs: list[str], ref: str
+) -> Placed:
+    files = {of: one["files"] for of, one in zip(refs, drawn, strict=True)}
+    facts = {one.ref: one for one in ran}
+    return place_all(facts, Said.of(lines), lambda asked: {one: files.get(one, []) for one in asked}, only=[ref])[ref]
+
+
+_FORGED_ST = st.builds(
+    _ran,
+    st.sampled_from([None, "/c", "/c/api", "/c/new", "/tmp/w1", "/c/web/a"]),
+    st.sampled_from([None, "host/org/api", "host/org/work", "/srv/work"]),
+    st.booleans(),
+    name=st.integers(0, 9).map(lambda i: f"c{i}"),
+    repository=st.sampled_from([None, "/c/work", "/c/api"]),
+    sent_by=st.none() | st.integers(0, 9).map(lambda i: f"c{i}"),
+)
+
+
+@given(
+    own=st.lists(_FORGED_ST, max_size=5, unique_by=lambda one: one.ref),
+    forged=st.lists(
+        st.tuples(_FORGED_ST, st.sampled_from(["laptop", "bench"])), max_size=5, unique_by=lambda one: one[0].ref
+    ),
+    lines=_LINES_ST,
+)
+@settings(max_examples=400, deadline=None)
+def test_no_log_from_elsewhere_makes_a_project_known(
+    own: list[Facts], forged: list[tuple[Facts, str]], lines: list[AnnotationEvent]
+) -> None:
+    """Whatever a server that is sent some projects only gives this machine for its own logs, or for another machine's:
+    what is known here of a conversation is what would be without them, or less. Of theirs, only what a person says."""
+    alone = _placed(own, lines)
+    refs = {one.ref for one in own}
+    theirs = [replace(one, device=at, elsewhere=at == "laptop") for one, at in forged if one.ref not in refs]
+    placed = _placed([*theirs, *own], lines)
+    for ref, place in alone.items():
+        assert placed[ref] == place or placed[ref].by not in KNOWN, "a log from elsewhere put it in a project"
+    for one in theirs:
+        if one.elsewhere and one.ref not in Said.of(lines).sessions:
+            assert placed[one.ref].by not in KNOWN
 
 
 @given(

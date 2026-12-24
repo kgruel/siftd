@@ -62,7 +62,6 @@ from siftd.index.query import (
     search_index,
 )
 from siftd.index.tagmut import apply_tag_mutation
-from siftd.index.workspaces import project_names
 from siftd.paths import account_dirs
 from siftd.surface.backup import BackupResult, back_up
 from siftd.surface.importing import OldImport, import_old_database
@@ -1303,16 +1302,17 @@ def _assert_aggregates_are_their_rows(index: Path, rows: list[dict[str, Any]]) -
     folders = list_workspaces(index)["workspaces"]
     assert {(w.get("owner"), w["path"]): w["conversations"] for w in folders} == per_workspace
     for owner in {row.get("owner") for row in rows}:
-        remotes = {w["path"]: w["git_remote"] for w in folders if w.get("owner") == owner}
-        assert {w["path"]: w["project"] for w in folders if w.get("owner") == owner} == project_names(remotes)
         for path in POOL_WORKSPACES:
             detail = get_workspace_detail(index, workspace_id(path, account=owner))
             assert (detail["sessions"] if detail is not None else 0) == per_workspace[owner, path], (owner, path)
-    projects = Counter(row["project"] for row in rows)
+    projects = Counter(row["project"] for row in rows if row["project"] is not None)
     assert (stats["counts"]["projects"], stats["counts"]["workspaces"]) == (len(projects), len(per_workspace))
     assert {p["name"]: p["conversation_count"] for p in stats["top_projects"]} == projects
-    called = {(row.get("owner"), row["workspace"], row["project"], row.get("git_remote")) for row in rows}
-    assert {(w.get("owner"), w["path"], w["project"], w["git_remote"]) for w in folders} == called
+    called = {(row.get("owner"), row["workspace"], row.get("git_remote")) for row in rows}
+    assert {(w.get("owner"), w["path"], w["git_remote"]) for w in folders} == called
+    for folder in folders:
+        mine = [r for r in rows if (r.get("owner"), r["workspace"]) == (folder.get("owner"), folder["path"])]
+        assert Counter(folder["projects"]) == Counter({r["project"] for r in mine} - {None})
     if len(per_workspace) > len(projects):
         event("two folders of one project")
     economy = get_stats_economy(index)

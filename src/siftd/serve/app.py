@@ -54,7 +54,7 @@ from siftd.serve.routes import (
 )
 from siftd.serve.sync_routes import SYNC_ROUTES, Turns, refused
 from siftd.serve.ui_static import create_ui_handlers
-from siftd.surface.live import LiveDesk
+from siftd.surface.live import Archive, LiveDesk
 from siftd.surface.sync_desk import ExchangeError, SyncDesk
 
 log = logging.getLogger("siftd.serve")
@@ -274,6 +274,7 @@ def create_app(
             "auth_config": Provide(_const(auth_config)),
             "search_embedder": Provide(_const(search_embedder)),
             "live": Provide(_const(live)),
+            "archive": Provide(_const(Archive(index_path, resolved_annotations, resolved_vault, resolved_device))),
             "kept_columns": Provide(_const(KeptColumns())),
             "sync_desk": Provide(
                 _const(

@@ -129,7 +129,9 @@ class LiveRow:
     #: When this state began: the turn's end (``ended``, ``asked``), the last growth (``quiet``, ``grew``), and for
     #: ``working`` the turn's start, so that ordering by it does not shuffle sessions that all grow at once.
     since: float
+    #: The conversation that sent this one, by its id and its reference.
     parent_id: str | None = None
+    parent_ref: str | None = None
     workspace_path: str | None = None
     model: str | None = None
     branch: str | None = None
@@ -464,19 +466,19 @@ class _Fold:
         else:
             state, since = "quiet", grew_at
         shown = next((c for c in calls if c.asks), calls[0] if calls else None)
-        parent = self.parent
+        name, parent = self.harness.name, self.parent
+        parent_ref = session_ref(name, canonical_sid(name, parent)) if parent else None
         return LiveRow(
             session_id=sid,
             canonical_ref=ref,
-            harness=self.harness.name,
+            harness=name,
             state=state,
             rev=rev,
             minutes=int(max(0.0, now - since) // 60),
             grew_at=grew_at,
             since=since,
-            parent_id=session_id(session_ref(self.harness.name, canonical_sid(self.harness.name, parent)))
-            if parent
-            else None,
+            parent_id=session_id(parent_ref) if parent_ref else None,
+            parent_ref=parent_ref,
             workspace_path=self.workspace,
             model=self.models.most_common(1)[0][0] if self.models else self._context_model,
             branch=self.branch,

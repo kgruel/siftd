@@ -1,9 +1,9 @@
 """An index of one session, in memory: the archive's own folds, schema and builders over a session it may not hold.
 
 A running session answers ``GET /api/v1/live/{id}`` in the shape of ``GET /api/v1/conversations/{id}`` because it
-*is* that answer, built by the same code from the same tables. The labels a person put on it are the archive's to
-know, not the log's, so only derived tags are here, and not the one that says no model answered: the answer may be on
-its way. Nothing is written to disk.
+*is* that answer, built by the same code from the same tables. Its project and the labels a person put on it are the
+archive's to know, not the log's, so only derived tags are here, and not the one that says no model answered: the
+answer may be on its way. Nothing is written to disk.
 """
 
 from __future__ import annotations
@@ -65,6 +65,16 @@ class SessionIndex:
             self._units = ()
         row = self._conn.execute("SELECT * FROM sessions WHERE id = ?", (self.session_id,)).fetchone()
         return build_conversation_detail(self._conn, row, **asked)
+
+    def ran_in(self) -> dict[str, Any]:
+        """Which conversation it is, where it runs, and what sent it, as its log says."""
+        row = self._conn.execute(
+            "SELECT s.canonical_ref AS ref, s.workspace_path AS folder, s.branch, s.git_remote AS remote, "
+            "l.parent_external_id AS sent_by FROM sessions s "
+            "LEFT JOIN session_links l ON l.session_id = s.id AND l.kind = 'subagent' WHERE s.id = ?",
+            (self.session_id,),
+        ).fetchone()
+        return dict(row)
 
     def event(self, event_id: str, *, neighbors: bool = False) -> dict[str, Any] | None:
         """The payload of ``GET /api/v1/events/{id}``, or None when this session has no such event."""

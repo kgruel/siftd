@@ -125,10 +125,9 @@ def _describe_clusters(
     """Name and describe the clusters of a survey. A word common in the archive's tools and folders names no place."""
     pos = {cid: i for i, cid in enumerate(ids)}
     grounds = {
-        r["id"]: ((r["name"], r["workspace_path"]), r["harness"])
+        r["id"]: ((r["project"], r["workspace_path"]), r["harness"])
         for r in conn.execute(
-            "SELECT s.id, w.name, s.workspace_path, s.harness FROM sessions s LEFT JOIN workspaces w ON "
-            "w.id = s.workspace_id WHERE s.id IN (SELECT value FROM json_each(?))",
+            "SELECT id, project, workspace_path, harness FROM sessions WHERE id IN (SELECT value FROM json_each(?))",
             (json.dumps(list(ids)),),
         )
     }

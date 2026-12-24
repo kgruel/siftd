@@ -16,13 +16,14 @@ from siftd.annotations import (
 from siftd.ids import annotation_edge_ref
 
 _EMPTY_DERIVED: Mapping[str, Iterable[str]] = {}
+_NO_PROJECTS: Mapping[str, Mapping[str, AnnotationEvent]] = {}
 
 
 @dataclass(frozen=True, slots=True)
 class TagRow:
     """Desired or stored row attributes for one ``(session_id, tag)`` pair."""
 
-    source: Literal["user", "derived"]
+    source: Literal["user", "project", "derived"]  # said of the session, or of its project; or siftd's own
     applied_at: str
     applied_by: str
 
@@ -96,12 +97,15 @@ def compute_desired_tags(
     events: Sequence[AnnotationEvent] = (),
     derived: Mapping[str, Iterable[str]] = _EMPTY_DERIVED,
     legacy_derived: Mapping[str, Iterable[str]] = _EMPTY_DERIVED,
+    of_projects: Mapping[str, Mapping[str, AnnotationEvent]] = _NO_PROJECTS,
     folded_all: Mapping[tuple[str, str | None], AnnotationEvent] | None = None,
     effective: Mapping[str, Mapping[str, AnnotationEvent]] | None = None,
 ) -> dict[tuple[str, str], TagRow]:
-    """Compute the exact desired ``session_tags`` table from LWW user events and derived tags.
+    """Compute the exact desired ``session_tags`` table from LWW user events, the tags that come with each session's
+    project (``of_projects``), and derived tags.
 
-    User ``present`` tags always override derived tags; user ``absent`` tombstones suppress derived tags.
+    What is said of the session itself comes first, whichever was said later: a ``present`` tag is its own also where
+    the project has it, and an ``absent`` one keeps the project's and the derived one off it.
     """
     if folded_all is None or effective is None:
         folded_all, effective = fold_tag_events(events)
@@ -110,10 +114,11 @@ def compute_desired_tags(
         cref = target.canonical_ref
         for tag, ev in sorted(effective.get(cref, {}).items()):
             desired[(sid, tag)] = TagRow(source="user", applied_at=ev.at, applied_by=ev.by)
+        for tag, ev in sorted(of_projects.get(sid, {}).items()):
+            if (cref, tag) not in folded_all:
+                desired[(sid, tag)] = TagRow(source="project", applied_at=ev.at, applied_by=ev.by)
         for tag in sorted(set(derived.get(sid, ())) | set(legacy_derived.get(sid, ()))):
-            if (sid, tag) in desired:
-                continue
-            if (existing := folded_all.get((cref, tag))) is None or existing.state != "absent":
+            if (sid, tag) not in desired and (cref, tag) not in folded_all:
                 desired[(sid, tag)] = TagRow(source="derived", applied_at=target.started_at, applied_by="siftd")
     return desired
 

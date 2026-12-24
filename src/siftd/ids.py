@@ -28,6 +28,8 @@ from pathlib import PurePosixPath
 from typing import TYPE_CHECKING
 from urllib.parse import quote, unquote, unquote_to_bytes
 
+from harnesslog import git_address
+
 if TYPE_CHECKING:
     from harnesslog import SessionKey
 
@@ -238,14 +240,23 @@ def folder_ref(path: str) -> str:
     return f"folder:{quote(folder, safe='/')}"
 
 
+def clean_remote(remote: str | None) -> str | None:
+    """A git remote without its credentials, None for one that they cannot be told apart in: nothing else of a remote is
+    kept or shown. ``siftd.db`` has them as ``host/owner/name``, which git itself would take for a folder."""
+    given = (remote or "").strip()
+    if (address := git_address(given)) or "@" in given or "://" in given:
+        return address
+    return (git_address(f"https://{given}") or "").removeprefix("https://") or None
+
+
 _HOST_RE = re.compile(r"[a-z0-9]([a-z0-9._-]*[a-z0-9])?\Z")
 
 
 def repository_address(remote: str | None) -> str | None:
     """A git remote in the one form that addresses are compared in: ``host/owner/name``, whichever way it is written.
     ``git@host:me/x.git``, ``ssh://git@host:222/me/x`` and ``https://token@host/me/x/`` are all ``host/me/x``. None for
-    one that names no host, such as a path."""
-    scheme, sep, rest = (remote or "").strip().rpartition("://")
+    one that names no host, such as a path, and for one that :func:`clean_remote` gives none for."""
+    scheme, sep, rest = (clean_remote(remote) or "").rpartition("://")
     if (sep and scheme.lower() == "file") or rest.startswith((".", "/", "~")):
         return None
     host, _, path = rest.partition("/")

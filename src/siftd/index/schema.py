@@ -6,7 +6,8 @@ Everything in this database is derived from durable inputs (``rawcask``,
 
 Schema combines:
 - Session catalog (whole numbers + UTC ``Z`` instants, sln-positioned),
-  lineage, aliases (legacy ULIDs), workspaces, transcript events, pure folds
+  lineage, aliases (legacy ULIDs), workspaces, the project of each session and
+  what is said of projects, transcript events, pure folds
   (economy, tools, files, turn_metrics, shell:* tags), and folded user
   annotations.
 - What harnesslog could not take in of each log, and which logs could not be read at all (``source_ledger``).
@@ -60,7 +61,7 @@ from siftd.paths import index_lock_path
 if TYPE_CHECKING:
     from siftd.index.folds import FoldedSession
 
-INDEX_SCHEMA_VERSION = 4
+INDEX_SCHEMA_VERSION = 5
 
 _DDL = """
 CREATE TABLE IF NOT EXISTS index_meta (
@@ -73,7 +74,6 @@ CREATE TABLE IF NOT EXISTS workspaces (
     id            TEXT PRIMARY KEY,          -- deterministic w_<24 base32>
     owner         TEXT,                      -- the account, NULL without one
     path          TEXT NOT NULL,             -- normalized absolute path
-    name          TEXT NOT NULL,             -- what its project is called (index/workspaces.py project_names)
     git_remote    TEXT,
     first_seen_at TEXT NOT NULL,             -- UTC Z
     last_seen_at  TEXT NOT NULL              -- UTC Z
@@ -97,7 +97,13 @@ CREATE TABLE IF NOT EXISTS sessions (
     cache_key          TEXT,                      -- harnesslog cache_key (NULL for imported/legacy/uncacheable)
     workspace_id       TEXT REFERENCES workspaces(id) ON DELETE SET NULL,
     workspace_path     TEXT,
+    git_remote         TEXT,                      -- of its repository, by its log or as git said at capture
+    old_remote         TEXT,                      -- and what siftd.db had for it
+    repository         TEXT,                      -- the folder its repository is at, as git said at capture
     branch             TEXT,
+    project            TEXT,                      -- the one it is in (index/projects.py), NULL for none
+    project_by         TEXT,                      -- by what that is known: said, place, repository, ...
+    project_at         TEXT,                      -- the reference of what says so
     model              TEXT,                      -- primary/display model name
     started_at         TEXT NOT NULL,             -- UTC Z
     ended_at           TEXT,                      -- UTC Z or NULL
@@ -131,6 +137,18 @@ CREATE INDEX IF NOT EXISTS idx_sessions_ref ON sessions(canonical_ref, owner);
 CREATE INDEX IF NOT EXISTS idx_sessions_external ON sessions(external_id, harness);
 CREATE INDEX IF NOT EXISTS idx_sessions_owner ON sessions(owner, started_at DESC);
 CREATE INDEX IF NOT EXISTS idx_sessions_parent ON sessions(parent_id);
+CREATE INDEX IF NOT EXISTS idx_sessions_project ON sessions(project, owner);
+
+-- What people say of projects, each account of its own, as far as it is in effect: which project a folder or a
+-- repository's address is in, and what a project is tagged. What is said of one session stands with the session.
+CREATE TABLE IF NOT EXISTS project_lines (
+    owner   TEXT,                                 -- the account, NULL without one
+    target  TEXT NOT NULL,                        -- folder:..., repository:... or project:...
+    tag     TEXT,                                 -- of a project; NULL where a project is named instead
+    project TEXT,
+    at      TEXT NOT NULL,                        -- UTC Z
+    by      TEXT NOT NULL
+);
 
 -- The other ids a session is found by: a legacy ULID, and for an account's copy the id it has on that person's own
 -- machine. Two accounts' copies of one session share both.
@@ -196,12 +214,12 @@ CREATE TABLE IF NOT EXISTS session_tool_tags (
     PRIMARY KEY (session_id, tag)
 );
 
--- Folded durable user annotations (from annotations/*.jsonl + legacy user tags)
--- plus derived session-level tags ('siftd:derivative', 'siftd:warmup', 'siftd:suggestion', 'siftd:unanswered').
+-- Folded durable user annotations (from annotations/*.jsonl + legacy user tags), those that come with a session's
+-- project, and derived session-level tags ('siftd:derivative', 'siftd:warmup', 'siftd:suggestion', 'siftd:unanswered').
 CREATE TABLE IF NOT EXISTS session_tags (
     session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
     tag        TEXT NOT NULL,
-    source     TEXT NOT NULL DEFAULT 'user' CHECK (source IN ('user', 'derived')),
+    source     TEXT NOT NULL DEFAULT 'user' CHECK (source IN ('user', 'project', 'derived')),
     applied_at TEXT NOT NULL,                     -- UTC Z
     applied_by TEXT NOT NULL,
     PRIMARY KEY (session_id, tag)
@@ -465,8 +483,8 @@ def insert_folded_session(conn: sqlite3.Connection, folded: FoldedSession) -> No
 def insert_workspace(conn: sqlite3.Connection, workspace: Mapping[str, Any]) -> None:
     """Insert a folded session's workspace unless it is there."""
     conn.execute(
-        "INSERT OR IGNORE INTO workspaces (id, owner, path, name, git_remote, first_seen_at, last_seen_at) "
-        "VALUES (:id, :owner, :path, :name, :git_remote, :first_seen_at, :last_seen_at)",
+        "INSERT OR IGNORE INTO workspaces (id, owner, path, git_remote, first_seen_at, last_seen_at) "
+        "VALUES (:id, :owner, :path, :git_remote, :first_seen_at, :last_seen_at)",
         workspace,
     )
 

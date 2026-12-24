@@ -89,14 +89,17 @@ from siftd.index.lineage import (
     match_unresolved_children,
     resolve_session_links,
 )
+from siftd.index.placing import place_sessions, places_stand
+from siftd.index.projects import Said
 from siftd.index.reading import LogReader
 from siftd.index.rebuild import (
+    ATLAS_PROJECTS,
     RebuildResult,
     StoreDirs,
     count_not_recognized,
     desired_tags,
     finalize_meta_and_vectors,
-    name_projects,
+    projects_digest,
     store_dirs,
     tag_events,
     without_unreadable_accounts,
@@ -190,9 +193,24 @@ class _AccountUpdate:
         old = legacy_tags_to_events(self.state["legacy_tags"])
         return tag_events(self.name, self.dirs.annotations, old, server=self.server)
 
-    def desired_tags(self, conn: sqlite3.Connection) -> dict[tuple[str, str], TagRow]:
-        legacy_derived = self.state["legacy_derived"]
-        return desired_tags(conn, self.name, self.events(), derived=self.derived, legacy_derived=legacy_derived)
+    def place(self, conn: sqlite3.Connection, events: Sequence[AnnotationEvent]) -> None:
+        """Put its conversations in the projects they are in by what is said now."""
+        place_sessions(conn, self.name, Said.of(events), device=self.server, vault_dir=self.dirs.vault)
+
+    def is_placed(self, conn: sqlite3.Connection, events: Sequence[AnnotationEvent]) -> bool:
+        return places_stand(conn, self.name, Said.of(events), device=self.server, vault_dir=self.dirs.vault)
+
+    def desired_tags(
+        self, conn: sqlite3.Connection, events: Sequence[AnnotationEvent]
+    ) -> dict[tuple[str, str], TagRow]:
+        return desired_tags(
+            conn,
+            self.name,
+            events,
+            Said.of(events),
+            derived=self.derived,
+            legacy_derived=self.state["legacy_derived"],
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -213,6 +231,7 @@ class _UpsertOp:
     old_ext: str | None
     old_sid_val: str | None
     old_ids: tuple[str, ...]  # those it had in siftd.db
+    old_remote: str | None  # and its git remote there
 
 
 def _read_index_meta_ro(
@@ -267,6 +286,11 @@ def require_stores(
                 "SELECT s.canonical_ref, t.tag, t.applied_at, t.applied_by FROM session_tags t "
                 "JOIN sessions s ON s.id = t.session_id WHERE t.source = 'user' AND s.owner IS NULL"
             ).fetchall()
+            of_projects = conn.execute(
+                "SELECT (SELECT COUNT(*) FROM project_lines WHERE owner IS NULL) + "
+                "(SELECT COUNT(*) FROM sessions WHERE owner IS NULL AND project_by = 'said' "
+                "AND project_at = canonical_ref)"
+            ).fetchone()[0]
         made_from = json.loads(meta["build_stamp"])
         states = {key.partition(":")[2]: parse_inc_state(raw) for key, raw in raw_inc_states(meta).items()}
         logs = {name: len(state["sources"]) for name, state in states.items() if state is not None}
@@ -283,6 +307,7 @@ def require_stores(
         for count, what, was, place, is_there in (
             (own, "log", made_from.get("vault_key"), vault_dir, _has_logs),
             (tags, "tag", None, annotations_dir, _has_anything),
+            (of_projects, "project line", None, annotations_dir, _has_anything),
             (accounts, "account", made_from.get("accounts_key"), accounts_dir, _has_anything),
             (old, "conversation", None, legacy_db, Path.is_file),
         )
@@ -307,17 +332,16 @@ def _has_anything(folder: Path) -> bool:
 def _read_existing_session_tags(conn: sqlite3.Connection) -> dict[tuple[str, str], TagRow]:
     out: dict[tuple[str, str], TagRow] = {}
     for r in conn.execute("SELECT session_id, tag, source, applied_at, applied_by FROM session_tags"):
-        src: Literal["user", "derived"] = "user" if str(r[2]) == "user" else "derived"
-        out[(str(r[0]), str(r[1]))] = TagRow(source=src, applied_at=str(r[3]), applied_by=str(r[4]))
+        out[(str(r[0]), str(r[1]))] = TagRow(source=r[2], applied_at=str(r[3]), applied_by=str(r[4]))
     return out
 
 
-def _desired_tags(conn: sqlite3.Connection, accounts: Iterable[_AccountUpdate]) -> dict[tuple[str, str], TagRow]:
-    return {key: row for account in accounts for key, row in account.desired_tags(conn).items()}
-
-
-def _reconcile_all_session_tags(conn: sqlite3.Connection, accounts: Iterable[_AccountUpdate]) -> int:
-    desired = _desired_tags(conn, accounts)
+def _reconcile_projects_and_tags(conn: sqlite3.Connection, accounts: Iterable[_AccountUpdate]) -> int:
+    desired: dict[tuple[str, str], TagRow] = {}
+    for account in accounts:
+        events = account.events()
+        account.place(conn, events)
+        desired |= account.desired_tags(conn, events)
     diff = diff_session_tags(_read_existing_session_tags(conn), desired)
     if diff.to_delete:
         conn.executemany("DELETE FROM session_tags WHERE session_id = ? AND tag = ?", diff.to_delete)
@@ -347,8 +371,13 @@ def _fast_noop_result(
     try:
         ro = idx_schema.open_index_ro(index_path)
         try:
-            existing_tags = _read_existing_session_tags(ro)
-            if existing_tags != _desired_tags(ro, accounts):
+            existing_tags, desired = _read_existing_session_tags(ro), {}
+            for account in accounts:
+                events = account.events()
+                if not account.is_placed(ro, events):
+                    return None
+                desired |= account.desired_tags(ro, events)
+            if existing_tags != desired:
                 return None
             sessions_indexed = int(ro.execute("SELECT COUNT(*) FROM sessions").fetchone()[0])
             from_vault = int(meta.get("from_vault", "0"))
@@ -363,6 +392,8 @@ def _fast_noop_result(
                     for r in ro.execute("SELECT rows FROM searchidx_vrows WHERE space = ?", (store.space,))
                 )
                 if build_atlas:
+                    if meta.get(ATLAS_PROJECTS) != projects_digest(ro):
+                        return None
                     row = ro.execute("SELECT status FROM atlas_cache WHERE key = 'default'").fetchone()
                     atlas_status = str(row[0]) if row is not None else "no_index"
         finally:
@@ -615,6 +646,14 @@ def _old_ids_of(conn: sqlite3.Connection, account: _AccountUpdate, plan: _IncPla
     return tuple(sorted(said))
 
 
+def _old_remote_of(conn: sqlite3.Connection, account: _AccountUpdate, plan: _IncPlan, ref: str) -> str | None:
+    """The git remote a session had in ``siftd.db``. The index has it, as it has :func:`_old_ids_of` it."""
+    if account.has_legacy or ref not in plan.read_again:
+        row = conn.execute("SELECT old_remote FROM sessions WHERE id = ?", (session_id(ref, account=account.name),))
+        return next((remote for (remote,) in row), None)
+    return None
+
+
 def _collect_phase2_ops(
     conn: sqlite3.Connection, account: _AccountUpdate, plan: _IncPlan
 ) -> tuple[list[_DeleteOp], list[_UpsertOp], set[str], dict[str, set[str]], dict[str, list[RemoteProvider]]]:
@@ -671,6 +710,7 @@ def _collect_phase2_ops(
                 old_ext=str(row["external_id"]) if row is not None else None,
                 old_sid_val=str(row["sid"]) if row is not None else None,
                 old_ids=_old_ids_of(conn, account, plan, folded.canonical_ref),
+                old_remote=_old_remote_of(conn, account, plan, folded.canonical_ref),
             )
         )
         if old_ws_id is not None:
@@ -736,7 +776,6 @@ def _unsaid_after(
 
 def _refresh_touched_workspaces(
     conn: sqlite3.Connection,
-    account: str | None,
     touched_ws: set[str],
     ws_remotes: dict[str, RemoteProvider],
     deleted_sids: set[str],
@@ -777,8 +816,6 @@ def _refresh_touched_workspaces(
             "UPDATE workspaces SET first_seen_at = ?, last_seen_at = ?, git_remote = ? WHERE id = ?",
             (span.first_seen_at, span.last_seen_at, new_remote, wid),
         )
-    if touched_ws:
-        name_projects(conn, account)
 
 
 def _resolve_affected_lineage(
@@ -901,8 +938,8 @@ def _resolve_affected_lineage(
 
 
 def _apply_account(conn: sqlite3.Connection, search_idx: SearchIndex, account: _AccountUpdate) -> bool | None:
-    """Carry out an account's plan, all but its tags; whether a session changed. None when only a full rebuild can say
-    what a folder's git remote is now."""
+    """Carry out an account's plan, all but its projects and tags; whether a session changed. None when only a full
+    rebuild can say what a folder's git remote is now."""
     plan = account.plan
     assert plan is not None
     deletes, upserts, touched_ws, ws_affected_sids, ws_upserted_remotes = _collect_phase2_ops(conn, account, plan)
@@ -945,6 +982,8 @@ def _apply_account(conn: sqlite3.Connection, search_idx: SearchIndex, account: _
         if u.existed:
             conn.execute("DELETE FROM sessions WHERE id = ?", (f.session_id,))
         insert_folded_session(conn, f)
+        if u.old_remote is not None:
+            conn.execute("UPDATE sessions SET old_remote = ? WHERE id = ?", (u.old_remote, f.session_id))
         if alias_rows := filter_aliases(((a, f.session_id) for a in u.old_ids), {f.session_id}):
             conn.executemany("INSERT OR IGNORE INTO session_aliases (alias, session_id) VALUES (?, ?)", alias_rows)
         old = plan.old_names.get(f.canonical_ref)
@@ -954,9 +993,7 @@ def _apply_account(conn: sqlite3.Connection, search_idx: SearchIndex, account: _
             derived.pop(f.session_id, None)
         search_idx.put(f.session_id, f.search_units, f.search_chunks)
 
-    _refresh_touched_workspaces(
-        conn, account.name, touched_ws, ws_remotes, deleted_sids, upserted_sids, ws_upserted_remotes
-    )
+    _refresh_touched_workspaces(conn, touched_ws, ws_remotes, deleted_sids, upserted_sids, ws_upserted_remotes)
     _resolve_affected_lineage(conn, account.name, deletes, upserts)
 
     account.unsaid, account.derived = unsaid, derived
@@ -979,6 +1016,7 @@ def _take_out(conn: sqlite3.Connection, search_idx: SearchIndex, account: str) -
     conn.execute("DELETE FROM sessions WHERE owner = ?", (account,))
     conn.execute("DELETE FROM workspaces WHERE owner = ?", (account,))
     conn.execute("DELETE FROM source_ledger WHERE owner = ?", (account,))
+    conn.execute("DELETE FROM project_lines WHERE owner = ?", (account,))
     return bool(sids)
 
 
@@ -1005,15 +1043,15 @@ def _apply_phase2_incremental(
         if changed is None:
             return None
         sessions_changed |= changed
-    annotations_applied = _reconcile_all_session_tags(conn, accounts)
+    annotations_applied = _reconcile_projects_and_tags(conn, accounts)
 
     records = {inc_state_key(account.name): account.record for account in accounts}
     conn.executemany("DELETE FROM index_meta WHERE key = ?", [(key,) for key in raw_states.keys() - records.keys()])
-    prior_atlas = (
-        load_prior_atlas(conn)
-        if (build_atlas and sessions_changed and vectors_dir is not None and embedder is not None)
-        else None
-    )
+    draw = build_atlas and vectors_dir is not None and embedder is not None
+    if draw and not sessions_changed:
+        drawn_by = conn.execute("SELECT value FROM index_meta WHERE key = ?", (ATLAS_PROJECTS,)).fetchone()
+        draw = drawn_by is None or drawn_by[0] != projects_digest(conn)
+    prior_atlas = load_prior_atlas(conn) if draw else None
     sessions_indexed, from_vault, from_legacy, chunks_with_vectors, embedded_now, atlas_status = (
         finalize_meta_and_vectors(
             conn,
@@ -1024,7 +1062,7 @@ def _apply_phase2_incremental(
             embedder=embedder,
             build_atlas=build_atlas,
             prior_atlas=prior_atlas,
-            update_atlas=sessions_changed,
+            update_atlas=draw,
             extra_meta=[(key, record) for key, record in records.items() if raw_states.get(key) != record],
         )
     )

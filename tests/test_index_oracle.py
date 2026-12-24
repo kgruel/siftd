@@ -38,14 +38,17 @@ from rawcask import Address, Reader, Vault, VaultError
 from rawcask.address import disk_name
 from verify.helpers import LOG_DAMAGES, STORE_DAMAGES, RoamSession, damage_account, damage_store
 
-from siftd.annotations import append_annotation
+from siftd.annotations import AnnotationEvent, append_annotation, append_annotations
 from siftd.capture import HostFacts, capture_source, erase_source, erase_sources
 from siftd.capture.vault import spread_erasures
 from siftd.ids import (
     OLD_ROWS,
     canonical_sid,
+    folder_ref,
     imported_ref,
     imported_source,
+    project_ref,
+    repository_ref,
     session_id,
     session_ref,
     session_with_agents,
@@ -93,6 +96,12 @@ REMOTES = (
     None,
 )
 BRANCHES = ("main", "feat/inc", "fix/peer", None)
+PROJECTS = ("alpha", "beta", "delta", "one work", None)  # two that folders give by themselves; None takes one back
+# What lines about projects are about, besides conversations: folders and addresses, some inside others.
+PLACES = (
+    *map(folder_ref, ("/work", "/work/alpha", "/work/alpha/.claude", "/work/gamma/.worktrees/w2", "/home/ada", "/")),
+    *map(repository_ref, ("example", "example/org", "example/org/alpha-a", "example/org/beta")),
+)
 TAGS = (
     "bug",
     "perf",
@@ -140,6 +149,7 @@ _SIFTD_DATA_TABLES = (
     "event_content",
     "session_tags",
     "source_ledger",
+    "project_lines",
 )
 _SIFTD_TABLES = (*_SIFTD_DATA_TABLES, "index_meta")
 
@@ -2125,6 +2135,49 @@ class NukeIndexMachine(RuleBasedStateMachine):
             at = f"2025-06-{(1 + seq % 25):02d}T12:{(seq % 60):02d}:00.000000Z"
         append_annotation(self.here.ann_dir, device, target=cref, tag=tag, state=state, by=f"u-{device}", at=at)
         self._finish_durable_change(sync_now)
+
+    @in_a_store(
+        lines=st.lists(
+            st.tuples(
+                st.integers(0, 30) | st.sampled_from(PLACES) | st.sampled_from(PROJECTS[:-1]).map(project_ref),
+                st.sampled_from(PROJECTS),
+                st.sampled_from([*TAGS, "team"]),
+                st.sampled_from(ANN_DEVICES),
+                st.sampled_from(["normal", "normal", "equal", "skewed_future"]),
+            ),
+            min_size=1,
+            max_size=3,
+        ),
+        sync_now=st.sampled_from([True, True, False]),
+    )
+    def people_speak_of_projects(
+        self, lines: list[tuple[int | str, str | None, str, str, str]], sync_now: bool
+    ) -> None:
+        """That a conversation, a folder or an address is in a project, or a project is tagged; or not any more. On any
+        device, whose clock may be years ahead or stand still. Nothing is read again for it, and nothing made anew."""
+        for about, project, tag, device, clock in lines:
+            seq = self._bump_seq()
+            at = {"skewed_future": "2099-01-01T00:00:00.000000Z", "equal": "2025-06-15T12:00:00.000000Z"}.get(
+                clock, f"2025-06-{(1 + seq % 25):02d}T12:{(seq % 60):02d}:00.000000Z"
+            )
+            target = about if isinstance(about, str) else self.known_refs[about % len(self.known_refs)]
+            if target.startswith("project:"):
+                state: Literal["present", "absent"] = "absent" if project is None else "present"
+                line = AnnotationEvent(target, tag, state, at, f"u-{device}")
+            else:
+                line = AnnotationEvent.placing(target, project, at=at, by=f"u-{device}")
+            append_annotations(self.here.ann_dir, device, [line])
+        self._finish_durable_change(sync_now, only_new=True)
+
+    @in_a_store(pick=st.integers(0, 30), sync_now=st.sampled_from([True, True, False]))
+    def log_came_from_a_server_for_some_projects(self, pick: int, sync_now: bool) -> None:
+        """A log is noted to have come back from a server that is sent some projects only: it is no witness any more."""
+        there = [(c.device, c.source) for s in self.here.vault_sessions.values() for c in s.copies.values()]
+        if there:
+            device, source = there[pick % len(there)]
+            with (self.here.vault_dir / "devices" / device / "returned.jsonl").open("a") as noted:
+                noted.write(json.dumps({"source": source}) + "\n")
+            self._finish_durable_change(sync_now, only_new=True)
 
     @precondition(lambda self: self.index_path.is_file())
     @rule(

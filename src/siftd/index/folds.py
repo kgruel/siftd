@@ -13,6 +13,7 @@ from harnesslog import SessionKey
 from harnesslog.tree import (
     BILLED_MODEL_ATTRIBUTE,
     CONTAINMENT_KINDS,
+    GIT_REMOTE_ATTRIBUTE,
     SESSION_COVERED_RESPONSE_ATTRIBUTE,
     UNALLOCATED_MODEL_USAGE_ATTRIBUTE,
     UNALLOCATED_SESSION_USAGE_ATTRIBUTE,
@@ -23,7 +24,15 @@ from harnesslog.tree import (
     SessionModelUsage,
 )
 
-from siftd.ids import canonical_sid, event_id, normalize_workspace_path, session_id, session_ref, workspace_id
+from siftd.ids import (
+    canonical_sid,
+    clean_remote,
+    event_id,
+    normalize_workspace_path,
+    session_id,
+    session_ref,
+    workspace_id,
+)
 from siftd.index._rules import (
     DERIVATIVE_TAG,
     FILE_TOOLS,
@@ -47,7 +56,6 @@ from siftd.index._rules import (
     shell_tag_for_call,
     task_line,
 )
-from siftd.index.workspaces import project_names
 from siftd.pricing import CostBreakdown, PricingTable, compute_cost, uncached_input_tokens
 
 _EVENT_DEFAULTS: dict[str, Any] = {
@@ -349,6 +357,7 @@ def fold_conversation(
     source_ref: str | None = None,
     cache_key: str | None = None,
     git_remote: str | None = None,
+    repository: str | None = None,
     fallback_branch: str | None = None,
     erased_lines: int = 0,
     capture_refs: dict[tuple[str, int], str] | None = None,
@@ -363,6 +372,8 @@ def fold_conversation(
     canon_ref = session_ref(harness, sid)
     sess_id = session_id(canon_ref, account=account)
 
+    # What the harness wrote as it ran, before what git said when siftd looked. Neither may hold a credential.
+    git_remote = clean_remote(conv.attributes.get(GIT_REMOTE_ATTRIBUTE)) or clean_remote(git_remote)
     raw_ws = (conv.workspace_path or "").strip()
     ws_path = normalize_workspace_path(raw_ws) if raw_ws else None
     ws_id = workspace_id(ws_path, account=account) if ws_path else None
@@ -376,8 +387,7 @@ def fold_conversation(
             "id": ws_id,
             "owner": account,
             "path": ws_path,
-            "name": project_names({ws_path: git_remote})[ws_path],
-            "git_remote": git_remote or None,
+            "git_remote": git_remote,
             "first_seen_at": started_at,
             "last_seen_at": ended_at or started_at,
         }
@@ -712,6 +722,9 @@ def fold_conversation(
         "cache_key": cache_key,
         "workspace_id": ws_id,
         "workspace_path": ws_path,
+        "git_remote": git_remote,
+        "old_remote": None,
+        "repository": repository,
         "branch": (conv.branch or fallback_branch or "").strip() or None,
         "model": primary_model,
         "started_at": started_at,

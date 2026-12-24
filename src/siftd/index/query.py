@@ -7,7 +7,7 @@ import hashlib
 import json
 import sqlite3
 from collections import Counter
-from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
@@ -17,10 +17,10 @@ from ftsvec import Index as SearchIndex
 from harnesslog.tree import CONTAINMENT_KINDS
 from rawcask import Reader
 
-from siftd.annotations import AnnotationEvent
+from siftd.annotations import AnnotationEvent, fold_annotations
 from siftd.capture.journal import journaled
 from siftd.capture.vault import erased_from
-from siftd.ids import canonical_sid, imported_ref, normalize_workspace_path, session_id, session_ref
+from siftd.ids import canonical_sid, imported_ref, session_id, session_ref
 from siftd.index._atlas import read_atlas, read_related
 from siftd.index._db import (
     AmbiguousPrefixError,
@@ -71,10 +71,12 @@ from siftd.index.fingerprints import (
 )
 from siftd.index.folds import said_in
 from siftd.index.ledger import UNREAD
+from siftd.index.placing import facts_of, told_of, touched_by_each
+from siftd.index.projects import KNOWN, Facts, Said, place_all
+from siftd.index.rebuild import tag_events
 from siftd.index.schema import INDEX_SCHEMA_VERSION, read_schema_version
 from siftd.index.stamp import FOLD_VERSION
 from siftd.index.tags import legacy_tags_to_events
-from siftd.index.workspaces import project_names
 from siftd.legacy.reader import LegacySession, read_legacy_watermark
 from siftd.paths import account_dirs, pricing_override_file
 from siftd.pricing import PricingTable
@@ -98,7 +100,7 @@ __all__ = [
     "list_conversations",
     "list_tags",
     "list_workspaces",
-    "projects_of",
+    "places_of_running",
     "resolve_session_id",
     "search_index",
 ]
@@ -237,7 +239,7 @@ _CATALOG = (
     "s.id, s.owner, s.workspace_id, s.workspace_path, s.model, s.started_at, s.prompts, s.responses, s.total_tokens, "
     "s.preamble, s.title, s.opening, s.harness, s.agent_type, s.agent_description, s.ended_at, s.branch, "
     "s.error_count, s.input_tokens, s.output_tokens, s.cache_read_tokens, s.cache_write_tokens, s.cache_write_5m, "
-    "s.cache_write_1h, s.reasoning_tokens, e.cost, e.cost_uncached_input, e.cost_cache_read, "
+    "s.cache_write_1h, s.reasoning_tokens, s.project, e.cost, e.cost_uncached_input, e.cost_cache_read, "
     "e.cost_cache_write, e.cost_output, e.cache_dividend"
 )
 
@@ -327,7 +329,7 @@ def _list_conversations_conn(
         )
         return found if ids_json or everything else (r for r in found if r[0] in ids)
 
-    folders = {wid: (name, remote) for wid, name, remote in cur.execute("SELECT id, name, git_remote FROM workspaces")}
+    remotes = dict(cur.execute("SELECT id, git_remote FROM workspaces").fetchall())
     tags_by_sid: dict[str, list[str]] = {}
     for sid, name in beside("session_id, tag", "session_tags", tail=" ORDER BY tag"):
         tags_by_sid.setdefault(sid, []).append(name)
@@ -395,10 +397,9 @@ def _list_conversations_conn(
         sid, whose, workspace_id, workspace_path, model_name, started, prompts, responses, total,
         preamble, title, opening, harness_name, agent_type, agent_description, ended, branch, errors, tokens_in,
         tokens_out, read, written, written_5m, written_1h,
-        reasoning, cost, cost_uncached, cost_read, cost_write, cost_output,
+        reasoning, project, cost, cost_uncached, cost_read, cost_write, cost_output,
         dividend,
     ) in rows:  # fmt: skip
-        project, remote = folders.get(workspace_id, (None, None))
         item: dict[str, Any] = {
             "id": sid,
             "workspace": workspace_path,
@@ -425,7 +426,7 @@ def _list_conversations_conn(
             item["title"] = title
         if with_harness and harness_name:
             item["harness"] = harness_name
-        if with_remote and remote:
+        if with_remote and (remote := remotes.get(workspace_id)):
             item["git_remote"] = remote
         if lineage:
             if (parent := sub_parent.get(sid)) is not None:
@@ -718,10 +719,10 @@ def search_index(
                 "results": [],
             }
         sess_meta = {
-            str(r["id"]): {"started_at": r["started_at"], "workspace": r["workspace_path"], "project": r["name"]}
+            str(r["id"]): {"started_at": r["started_at"], "workspace": r["workspace_path"], "project": r["project"]}
             for r in conn.execute(
-                "SELECT s.id, s.started_at, s.workspace_path, w.name FROM sessions s LEFT JOIN workspaces w "
-                "ON w.id = s.workspace_id WHERE s.id IN (SELECT value FROM json_each(?))",
+                "SELECT id, started_at, workspace_path, project FROM sessions "
+                "WHERE id IN (SELECT value FROM json_each(?))",
                 (json.dumps(sorted({h.doc for h in hits})),),
             )
         }
@@ -772,13 +773,19 @@ _SUMS: Kept[dict[str, Any]] = Kept(16)
 
 
 def _summed(
-    index_path: Path, question: tuple[Any, ...], build: Callable[[sqlite3.Connection], dict[str, Any]]
+    index_path: Path,
+    question: tuple[Any, ...],
+    build: Callable[[sqlite3.Connection], dict[str, Any]],
+    *,
+    beside: Sequence[Path] = (),
 ) -> dict[str, Any]:
+    """``beside`` the index, the files that the answer is made from."""
+
     def make() -> dict[str, Any]:
         with ro_connection(index_path) as conn:
             return build(conn)
 
-    made_from = (file_identity(index_path), file_identity(pricing_override_file()))
+    made_from = tuple(map(file_identity, (index_path, pricing_override_file(), *beside)))
     return _SUMS.ask((str(index_path), *question), made_from, make)
 
 
@@ -835,29 +842,37 @@ def list_workspaces(index_path: Path, *, n: int = 10000) -> dict[str, Any]:
     return _summed(index_path, ("workspaces", n), lambda conn: build_workspaces_list(conn, n=n))
 
 
-def projects_of(index_path: Path, folders: Iterable[str]) -> dict[str, dict[str, str | None]]:
-    """What the project of each folder of this machine is called, by all the archive knows of its folders, and the
-    folder's git remote; by their paths alone while there is no archive to ask. For sessions that are running and may
-    not be in it yet. An account's folders are on other machines, whatever they are called."""
+def places_of_running(
+    index_path: Path, running: Collection[Facts], *, annotations_dir: Path, vault_dir: Path | None, device: str
+) -> dict[str, dict[str, Any]]:
+    """The project of each of this machine's ``running`` conversations by its reference, as the index has it, or would
+    have it if it were in there: by what people say, and by all that the archive knows of the folders. With it the git
+    remote, the tags that come with the project, and those that people have put on it or taken off (``said_tags``).
+    While there is no archive to ask, by what is said and the logs themselves."""
 
-    asked = {folder: normalize_workspace_path(folder) for folder in folders}
-
-    def placed(known: dict[str, str | None]) -> dict[str, Any]:
-        names = project_names({**dict.fromkeys(asked.values()), **known})
-        return {path: {"project": names[path], "git_remote": known.get(path)} for path in asked.values()}
-
-    def named(conn: sqlite3.Connection) -> dict[str, Any]:
-        return placed(
-            {
-                str(r["path"]): r["git_remote"]
-                for r in conn.execute("SELECT path, git_remote FROM workspaces WHERE owner IS NULL")
+    def placed(conn: sqlite3.Connection | None) -> dict[str, Any]:
+        here = facts_of(conn, None, device=device, vault_dir=vault_dir) if conn is not None else {}
+        ids = {session_id(one.ref): one for one in running}
+        events = tag_events(None, annotations_dir, (), server=device)
+        said, tagged = Said.of(events), fold_annotations(events)
+        places = place_all({**ids, **here}, said, lambda sids: touched_by_each(conn, sids) if conn else {}, only=ids)
+        told = {}
+        for sid, one in ids.items():
+            place, one = places[sid], here.get(sid, one)
+            said_tags = {tag: ev.state for (target, tag), ev in tagged.items() if tag and target == one.ref}
+            told[one.ref] = {
+                **told_of(place, one.ref, account=None),
+                "git_remote": one.remote,
+                "project_tags": sorted(said.tags.get(place.project or "", ())),
+                "said_tags": said_tags,
             }
-        )
+        return told
 
-    places = placed({})
-    with contextlib.suppress(IndexUnavailableError, IndexBusyError):  # A page asks every few seconds: name them once.
-        places = _summed(index_path, ("projects", *sorted(asked.values())), named)
-    return {folder: places[path] for folder, path in asked.items()}
+    logs = sorted(annotations_dir.glob("*.jsonl")) if annotations_dir.is_dir() else []
+    question = ("running", *sorted(running, key=lambda one: one.ref))
+    with contextlib.suppress(IndexUnavailableError, IndexBusyError):  # A page asks every few seconds: place them once.
+        return _summed(index_path, question, placed, beside=logs)
+    return placed(None)
 
 
 _NO_PRICES = PricingTable(())
@@ -949,16 +964,17 @@ class CapturedLog:
     """What the index knows of one log that this machine captured."""
 
     source: str
-    #: The project of each conversation in it that something is said in. None where the index does not know, or knows it
-    #: from another copy of the log: that one may have been written in another folder. What was imported from siftd.db
-    #: is of the project its conversation is, whichever copy that goes by.
+    #: The project of each conversation in it that something is said in. None where that is a guess, or the index knows
+    #: it from another copy of the log: that one may have been written in another folder. What was imported from
+    #: siftd.db is of the project its conversation is, whichever copy that goes by.
     projects: tuple[str | None, ...]
     current: bool  # whether that is what the vault holds of the log now, all of it: not of one that cannot be read
 
 
 @dataclass(frozen=True)
 class Placed:
-    """The project of a conversation of this machine's own index, and the folder and git remote it goes by."""
+    """The project of a conversation of this machine's own index, None where that is a guess, and the folder and git
+    remote it goes by."""
 
     project: str | None
     folder: str | None
@@ -974,12 +990,13 @@ def captured_logs(index_path: Path, vault_dir: Path, device: str) -> tuple[list[
     with ro_connection(index_path) as conn:
         record = conn.execute("SELECT value FROM index_meta WHERE key = ?", (inc_state_key(None),)).fetchone()
         rows = conn.execute(
-            "SELECT s.canonical_ref AS ref, s.source_device, s.source_ref, w.name, w.path, w.git_remote "
-            "FROM sessions s LEFT JOIN workspaces w ON w.id = s.workspace_id WHERE s.owner IS NULL"
+            "SELECT s.canonical_ref AS ref, s.source_device, s.source_ref, s.project, s.project_by, s.workspace_path, "
+            "COALESCE(s.git_remote, s.old_remote) AS git_remote FROM sessions s WHERE s.owner IS NULL"
         ).fetchall()
         unread = {(log.at.device, log.at.source) for log in unread_logs(conn) if log.owner is None}
-    placed = {str(row["ref"]): Placed(row["name"], row["path"], row["git_remote"]) for row in rows}
-    read_from = {(row["source_device"], row["source_ref"], str(row["ref"])): row["name"] for row in rows}
+    known = {str(row["ref"]): row["project"] if row["project_by"] in KNOWN else None for row in rows}
+    placed = {str(row["ref"]): Placed(known[row["ref"]], row["workspace_path"], row["git_remote"]) for row in rows}
+    read_from = {(row["source_device"], row["source_ref"], str(row["ref"])): known[row["ref"]] for row in rows}
     if (state := parse_inc_state(str(record[0]) if record else None)) is None:
         raise IndexUnavailableError(_UNNOTED)
     logs = []

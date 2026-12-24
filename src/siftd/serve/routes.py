@@ -33,7 +33,7 @@ from siftd.index import tagmut as idx_tagmut
 from siftd.index._db import Kept, file_identity
 from siftd.index.columns import COLUMNS_VERSION, encode_columns
 from siftd.serve.auth import Access, actor_identity, owner_filter
-from siftd.surface.live import LiveDesk
+from siftd.surface.live import Archive, LiveDesk
 from siftd.surface.render import render_markdown
 
 _log = logging.getLogger("siftd.serve")
@@ -298,36 +298,29 @@ def event_detail_route(
     return _err("event not found", 404) if result is None else result
 
 
-def _with_projects(index_path: Path, sessions: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Running ``sessions``, each with the name of its project as the archive has it, or would, and its git remote."""
-    places = idx_query.projects_of(index_path, {s["workspace"] for s in sessions if s["workspace"]})
-    return [{**s, **places.get(s["workspace"], {"project": None, "git_remote": None})} for s in sessions]
-
-
 # The live routes show the sessions running on the server's own machine, all of them, to whoever may read; a log does
 # not say whose it is. With sign-in on, the server reads those logs only when its admin says so (``serve.live = true``,
 # see ``siftd.cli.serves_live``); a caller who may not read gets the 403 of every other route, not a "nothing live".
 @get("/api/v1/live", sync_to_thread=True)
 def live_route(
     request: Request,
-    index_path: Path,
     live: LiveDesk | None,
+    archive: Archive,
     minutes: float = Parameter(query="minutes", default=15.0),
 ) -> dict[str, Any] | Response:
     """This machine's running sessions, or ``{"live": false}`` where the server does not read its logs."""
     owner_filter(request, Access.READ)
     if live is None:
         return {"live": False}
-    found = live.sessions(minutes)
-    return {**found, "sessions": _with_projects(index_path, found["sessions"])}
+    return live.sessions(minutes, archive=archive)
 
 
 @get("/api/v1/live/{id:str}", sync_to_thread=True)
 def live_detail_route(
     request: Request,
-    index_path: Path,
     id: str,
     live: LiveDesk | None,
+    archive: Archive,
     include_thinking: bool = Parameter(query="include_thinking", default=False),
     include_tool_content: bool = Parameter(query="include_tool_content", default=False),
     visible: str | None = Parameter(query="visible", default=None),
@@ -341,6 +334,7 @@ def live_detail_route(
     result = (
         live.conversation(
             id,
+            archive=archive,
             include_thinking=include_thinking,
             include_tool_content=include_tool_content,
             visible=_csv_set(visible),
@@ -354,7 +348,7 @@ def live_detail_route(
     )
     if result is None:
         return _err("no log of that session on this machine", 404)
-    return {**result, "conversation": _with_projects(index_path, [result["conversation"]])[0]}
+    return result
 
 
 @get("/api/v1/search", sync_to_thread=True)
