@@ -6,7 +6,7 @@ Personal LLM usage analytics built on durable raw capture (`rawcask`), pure deco
 
 - `siftd capture` / `siftd erase` — capture harness logs into `rawcask` (with sidecars & host facts) and mark-and-sweep erase lines or sources. A session of Pi Roam is a database that changes in its middle: it is kept as lines, one for each row that is new or says something else, so an hour's work adds an hour's lines and one conversation of it can be erased.
 - `siftd ingest` / `siftd rebuild` — fold durable captures, per-device `annotations/*.jsonl`, and optional read-only legacy v16 `siftd.db` into the disposable `index.db` and swap it atomically. A log that cannot be read (damaged, of a form nobody knows, too much for the machine) is left out by itself, and each of these says so (`log-unread`). Conversations with nothing in them are counted, not indexed; `siftd:warmup` and `siftd:suggestion` mark a harness's own calls, `siftd:unanswered` the prompts no model answered. What they print says how many texts were made ready for search by meaning, and how many of those were taken over from the old release (`vectors_embedded`, `vectors_taken_over` in `--json`).
-- `siftd doctor` — say which logs could not be read and are left out of the index, why, and what may help; which records in the others `harnesslog` did not recognize (a harness changed its format) and how to get a newer one; and what else is worth knowing: an index that is missing or another version's, an account left out, a copy that may still hold erased text, conversations that only the old `siftd.db` has. It also names the models that have tokens and no price, which is no fault. It changes nothing and exits with 0 whatever it finds; `--json` has it all, with `ok`. `siftd ingest` says in a line when there is something to see.
+- `siftd doctor` — say which logs could not be read and are left out of the index, why, and what may help; which records in the others `harnesslog` did not recognize (a harness changed its format) and how to get a newer one; and what else is worth knowing: an index that is missing or another version's, an account left out, a copy that may still hold erased text, a log that the vault has lost a part of, conversations that only the old `siftd.db` has. It also names the models that have tokens and no price, which is no fault. It changes nothing and exits with 0 whatever it finds; `--json` has it all, with `ok`. `siftd ingest` says in a line when there is something to see.
 - `siftd search WORDS` finds conversations by what was asked and said, and `siftd query` lists them, the newest first; `-w`, `-t`, `--since` and `--before` narrow either. Each hit names its conversation and its turn, and an answer with nothing in it says whether a log is still to be taken in.
 - `siftd show ID` reads one: `--at-turn 10` or `--around "some words"` with the turns beside it, a long one as an outline, `--full` all of it. Turns are counted from 0. `siftd export` writes one out whole, and `siftd stats` counts them.
 - `siftd tag ID review` / `siftd annotate` — append conflict-free per-device session annotations (`annotations/<device>.jsonl`); `siftd tag` alone lists the tags. An agent tags the conversation it is in with `siftd tag --current review`, also before siftd has seen anything of it. It works in the shells of Claude Code, Codex, Pi, Antigravity and Copilot CLI.
@@ -48,6 +48,20 @@ journalctl --user -u siftd          # what goes wrong is said here, once
 After you upgrade siftd, a running `siftd serve` starts itself anew with it within half a minute.
 
 It does not push. If you send sessions to a server, keep a timer for `siftd db push NAME`; it needs no `siftd ingest` before it while the server runs.
+
+### Which logs it takes in
+
+Those of every coding agent it knows, from where each keeps them by itself. `~/.config/siftd/config.toml` says otherwise:
+
+```toml
+[adapters.aider]
+locations = ["~/code", "/srv/work"]  # look in these folders, and in no others
+
+[adapters.codex_cli]
+enabled = false                      # leave these alone
+```
+
+aider keeps its log in the project it is run in, so siftd finds it only in the folders you name. What siftd took in before you turned one off stays, and `siftd erase` erases it as ever. A name that is none, or a value of another kind, is an error that names the key and says what can stand there, and until it is mended nothing is taken in; `siftd doctor` says which are off, and which folder is not there. The page of a running `siftd serve` shows running sessions by what the config said when it started.
 
 ## Upgrading from 0.17
 

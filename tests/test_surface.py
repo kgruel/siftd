@@ -6,6 +6,7 @@ import base64
 import contextlib
 import errno
 import fcntl
+import functools
 import hashlib
 import importlib.util
 import io
@@ -24,7 +25,7 @@ import tempfile
 import threading
 import time
 import types
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime, timedelta
@@ -42,10 +43,12 @@ import tomlkit
 from faceplate import Answer, BadInput, Caller, NotFound, Remainder, Unavailable, input_schema, to_json
 from faceplate import call as faceplate_call
 from ftsvec import EmbedderUnavailable
+from harnesslog import Harness, discover
 from harnesslog.decoders import HARNESSES, claude_code
 from hypothesis import assume, given, settings
 from hypothesis import strategies as st
 from rawcask import Address, Erased, Pass, Reader, Vault, VaultError
+from test_capture_vault import LOG_FOLDERS, log_of_each_harness
 from verify.helpers import (
     LOG_DAMAGES,
     SAID,
@@ -59,6 +62,7 @@ from verify.helpers import (
 )
 
 from siftd.annotations import append_annotation
+from siftd.capture import scan_vault_sources
 from siftd.capture import vault as capture_vault
 from siftd.cli import main as cli_main
 from siftd.config import device_name
@@ -737,6 +741,45 @@ def test_doctor_says_what_an_ingest_said_and_touches_nothing(
     shutil.rmtree(account_dirs(ctx.accounts_dir, "ada")[0].parent)
     assert [r["kind"] for r in ingest()] == ["not-an-account"]
     assert json.loads(ask("--json"))["not_recognized"] == []
+
+
+def test_doctor_names_the_logs_that_the_vault_has_lost_a_part_of(tmp_path: Path) -> None:
+    """Whichever file goes, those are the logs that the next index will be without; an ingest does not read them again,
+    so it does not find out. What was erased is missing nowhere."""
+    ctx = replace(_ctx(tmp_path), accounts_dir=tmp_path / "accounts", device="hub")
+    assert ctx.accounts_dir is not None
+    stores = {None: ctx.vault_dir, "ada": account_dirs(ctx.accounts_dir, "ada")[0]}
+    for owner, folder in stores.items():
+        vault = seed_topic_vault(folder, tmp_path / f"logs-{owner}", device="laptop")
+        capture_vault.erase_source(vault, Address("laptop", "claude_code/cc-rs", 1, 1), reason="a line of it")
+        capture_vault.erase_source(vault, Address("laptop", "claude_code/cc-ui"), reason="all of it")
+    paths = [*_paths(ctx), f"--accounts={ctx.accounts_dir}"]
+    assert _siftd(*paths, "rebuild", "--no-atlas", "--quiet") == (0, "", "")
+
+    def told() -> dict[str, Any]:
+        return json.loads(_siftd(*paths, "doctor", "--json")[1])
+
+    assert told()["ok"]
+    lost = 0
+    for owner, folder in stores.items():
+        for file in sorted(folder.glob("chunks/??/*.zst")):
+            away = file.rename(tmp_path / "away")
+            anew = idx_rebuild.rebuild_index(
+                index_path=tmp_path / "anew.db", vault_dir=ctx.vault_dir, accounts_dir=ctx.accounts_dir, device="hub"
+            )
+            without = [str(log.at) for log in anew.unread if (log.owner, log.kind) == (owner, "chunk-missing")]
+            assert len(without) == len(anew.unread)
+            findings = [found["note"] for found in told()["findings"] if found["kind"] == "chunk-missing"]
+            assert len(findings) == bool(without)
+            for note in findings:
+                assert note.startswith(f"{owner}: a part of 1 log " if owner else "a part of 1 log ")
+                assert all(f"{at}" in note for at in without) and str(folder / "chunks") in note
+            lost += len(without)
+            away.rename(file)
+    assert lost >= 6 and told()["ok"]
+    file.rename(tmp_path / "away")
+    assert _siftd(*paths, "rebuild", "--no-atlas", "--quiet")[0] == 0
+    assert (told()["findings"], [log["kind"] for log in told()["logs_left_out"]]) == ([], ["chunk-missing"])
 
 
 def _paths(ctx: CallContext) -> list[str]:
@@ -1439,9 +1482,10 @@ def test_cli_peek_and_mcp_subcommands(tmp_path: Path, monkeypatch: pytest.Monkey
         1,
     )
 
-    monkeypatch.setattr("siftd.cli.list_live_sessions", lambda **kw: [fake_sess])
+    monkeypatch.setattr("siftd.cli.list_live_sessions", lambda there, **kw: [fake_sess])
     monkeypatch.setattr(
-        "siftd.cli.find_live_session", lambda prefix, **kw: (claude, fake_sess) if prefix.startswith("s_cli") else None
+        "siftd.cli.find_live_session",
+        lambda prefix, there, **kw: (claude, fake_sess) if prefix.startswith("s_cli") else None,
     )
 
     out, err = io.StringIO(), io.StringIO()
@@ -2444,6 +2488,10 @@ def test_tag_current_from_a_shell_inside_a_harness(tmp_path: Path) -> None:
     answer = json.loads(out)
     assert code == 0 and answer["conversation"] == f"session:claude_code/{sid}" and not answer["indexed"]
     assert [left["kind"] for left in answer["remainder"]] == ["not-indexed"]
+    (off := tmp_path / "config.toml").write_text("[adapters.claude_code]\nenabled = false\n")
+    code, out, _ = tag("--current", "-t", "review", "--json", f"--config={off}", said=inner)
+    (left,) = json.loads(out)["remainder"]
+    assert code == 0 and f"adapters.claude_code.enabled is false in {off}" in left["note"], "no ingest will find it"
 
     code, out, err = tag("--current", "-t", "nested", "--json", said=inner, inside=outer)
     if sys.platform == "linux":
@@ -3069,8 +3117,12 @@ def test_serve_takes_in_this_machines_logs_only_into_its_own_archive_or_when_tol
 
 
 @pytest.mark.serve
-def test_a_server_fills_itself_with_the_logs_of_its_machine(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """The commands of a server on a machine that has no archive yet, as they run, in a home with one log in it."""
+@pytest.mark.parametrize("elsewhere", [False, True])
+def test_a_server_fills_itself_with_the_logs_of_its_machine(
+    elsewhere: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The commands of a server on a machine that has no archive yet, as they run, in a home with one log in it, where
+    its harness keeps it or where the config says; there its live page looks too."""
     for name, place in (home := own_home(tmp_path)).items():
         monkeypatch.setenv(name, place)
     for name in ("OPENCODE_DB", "COPILOT_HOME"):
@@ -3080,13 +3132,20 @@ def test_a_server_fills_itself_with_the_logs_of_its_machine(tmp_path: Path, monk
     launched: list[dict[str, Any]] = []
     monkeypatch.setitem(sys.modules, "uvicorn", types.SimpleNamespace(run=lambda app, **_: None))
     monkeypatch.setattr("siftd.serve.app.create_app", lambda **how: launched.append(how))
-    log = Path(home["HOME"]) / ".claude" / "projects" / "-w" / "s-made-up.jsonl"
+    log = Path(home["HOME"], "disk" if elsewhere else ".claude/projects", "-w", "s-made-up.jsonl")
     log.parent.mkdir(parents=True)
+    if elsewhere:
+        config_file().parent.mkdir()
+        config_file().write_text('[adapters.claude_code]\nlocations = ["~/disk"]\n[adapters.aider]\nenabled = false')
+    lives: list[Iterable[Harness]] = []
+    monkeypatch.setattr("siftd.peek.board.LiveBoard", lambda harnesses: lives.append(harnesses))
     turn = {"type": "user", "sessionId": "s-made-up", "uuid": "u1", "timestamp": "2026-12-08T13:00:00Z", "cwd": "/w"}
     log.write_text(json.dumps({**turn, "message": {"role": "user", "content": "Hold the lease"}}) + "\n")
     os.utime(log, (0, 0))  # nobody writes to it any more
     assert _siftd("serve")[0] == 0
-    (server,) = launched
+    (server,), (live,) = launched, lives
+    assert [path for harness in live for path in discover(harness)] == [log]
+    assert elsewhere is ("aider" not in {harness.name for harness in live})
 
     async def scenario() -> None:
         async with server["refresher"].running(None):
@@ -3147,7 +3206,7 @@ def test_cli_and_faceplate_embedder_wiring_e2e(tmp_path: Path, monkeypatch: pyte
     rc, out_m, err_m = _run("search", "containers orchestration", "--mode", "semantic", "--json", cfg=stub_cfg)
     assert rc == 0, err_m
     payload = json.loads(out_m)
-    assert payload["mode"] == "hybrid" and payload["results"][0]["workspace"] == "/work/ops"
+    assert payload["mode"] == "semantic" and payload["results"][0]["workspace"] == "/work/ops"
     assert payload["remainder"] == [] and seen_dl[-1] is False
 
     # 2. One build_faces resolves lazily once per config_path (even under concurrency); a second Faces is independent
@@ -3179,7 +3238,8 @@ def test_cli_and_faceplate_embedder_wiring_e2e(tmp_path: Path, monkeypatch: pyte
         ]
         conc_results = [f.result() for f in futs]
     build_delay[0] = 0.0
-    assert all(r["mode"] == "hybrid" and r["results"][0]["workspace"] == "/work/ops" for r in conc_results)
+    assert [r["mode"] for r in conc_results] == ["semantic" if mode == "semantic" else "hybrid" for mode in modes]
+    assert all(r["results"][0]["workspace"] == "/work/ops" for r in conc_results)
     assert seen_dl == [False]
 
     cat2, search_op2 = _op("search", default_ctx=faces_ctx)
@@ -3188,7 +3248,7 @@ def test_cli_and_faceplate_embedder_wiring_e2e(tmp_path: Path, monkeypatch: pyte
             cat2, search_op2, {"q": "containers orchestration", "mode": "semantic"}, source="json", caller=caller
         )
     )
-    assert sem2["mode"] == "hybrid" and seen_dl == [False, False]
+    assert sem2["mode"] == "semantic" and seen_dl == [False, False]
 
     # 3. Unconfigured and degraded config states (missing extra & legacy backend degrade rebuild/ingest/auto cleanly)
     monkeypatch.setitem(sys.modules, "fastembed", None)
@@ -3321,7 +3381,7 @@ def _running(tmp_path: Path, name: str) -> tuple[Path, LiveDesk]:
         roam = RoamSession(log.parents[1], log.parent.name)
         roam.ask(1, "How many trays are there?")
         roam.answer(1, "Twelve.")
-    board = LiveBoard(roots={name: [tmp_path / "session-state"]}, look_every=0.0, walk_every=0.0)
+    board = LiveBoard(HARNESSES, roots={name: [tmp_path / "session-state"]}, look_every=0.0, walk_every=0.0)
     return log, LiveDesk(board)
 
 
@@ -3425,7 +3485,7 @@ def test_a_turn_nobody_typed_is_counted_and_says_what_the_harness_wrote(
     capture_vault.capture_source(vault, next(h for h in HARNESSES if h.name == name), log, force=True)
     index = tmp_path / "index.db"
     idx_rebuild.rebuild_index(index_path=index, vault_dir=tmp_path / "vault", build_atlas=False)
-    desk = LiveDesk(LiveBoard(roots={name: [tmp_path / "session-state"]}, look_every=0.0, walk_every=0.0))
+    desk = LiveDesk(LiveBoard(HARNESSES, roots={name: [tmp_path / "session-state"]}, look_every=0.0, walk_every=0.0))
     (row,) = desk.sessions()["sessions"]
     for detail in (desk.conversation(row["id"]), idx_query.get_conversation_detail(index, row["id"])):
         assert detail is not None
@@ -3489,7 +3549,7 @@ def test_a_script_s_run_is_titled_alike_live_and_archived_and_unanswered_only_on
     capture_vault.capture_source(vault, next(h for h in HARNESSES if h.name == "claude_code"), log, force=True)
     index = tmp_path / "index.db"
     idx_rebuild.rebuild_index(index_path=index, vault_dir=tmp_path / "vault", build_atlas=False)
-    desk = LiveDesk(LiveBoard(roots={"claude_code": [tmp_path / "logs"]}))
+    desk = LiveDesk(LiveBoard(HARNESSES, roots={"claude_code": [tmp_path / "logs"]}))
     (row,) = desk.sessions()["sessions"]
     running, archived = desk.conversation(row["id"]), idx_query.get_conversation_detail(index, row["id"])
     assert running is not None and archived is not None
@@ -3594,7 +3654,9 @@ def test_a_call_says_which_agent_it_sent_only_where_the_log_does(tmp_path: Path)
     known = {"named": ids["a1"], "told": ids["a2"], "twin": ids["a3"], "either": None, "gone": None, "mute": None}
     asked: dict[str, Any] = {"include_tool_content": True}
     assert told(idx_query.get_conversation_detail(index, parent, **asked)) == known
-    desk = LiveDesk(LiveBoard(roots={"claude_code": [tmp_path / "session-state"]}, look_every=0.0, walk_every=0.0))
+    desk = LiveDesk(
+        LiveBoard(HARNESSES, roots={"claude_code": [tmp_path / "session-state"]}, look_every=0.0, walk_every=0.0)
+    )
     # A log says whom its call names, archived or not; the page looks for that one before it offers it.
     assert told(desk.conversation(parent, **asked)) == {**known, "gone": ids["a9"], "mute": ids["a6"]}
     # On a server ada's call sent ada's agent, though the server ran the same session.
@@ -3980,7 +4042,7 @@ def test_output_that_nobody_reads_to_its_end_ends_quietly(
 
 
 def test_nothing_that_runs_is_said_in_words(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr("siftd.cli.list_live_sessions", lambda **kw: [])
+    monkeypatch.setattr("siftd.cli.list_live_sessions", lambda there, **kw: [])
     assert "siftd peek --all" in _siftd("peek")[1]
     assert json.loads(_siftd("peek", "--json")[1]) == []
 
@@ -4191,3 +4253,163 @@ def test_upgrade_runs_the_installer_and_then_the_new_siftd(tmp_path: Path, monke
     (prefix / "uv-receipt.toml").write_text(_UV.format(', specifier = "==0.18.0"'))
     code, out, _ = _siftd("upgrade")
     assert code == 1 and "==0.18.0" in out and not ran
+
+
+@pytest.fixture(scope="module")
+def a_log_of_each(tmp_path_factory: pytest.TempPathFactory) -> tuple[Path, dict[str, dict[str, Path]]]:
+    """A home with a log of every harness in each of three places, by the place and the harness: where the harness
+    keeps them by itself (""), and two folders of the person's own. Nobody has written to them for an hour."""
+    home = Path(own_home(tmp_path_factory.mktemp("somebody"))["HOME"])
+    logs = {place: {name: log for name, (log, _) in log_of_each_harness(home / place).items()} for place in _OWN}
+    logs[""] = {}
+    with patch.dict(os.environ, {"HOME": str(home)}):
+        for harness in HARNESSES:
+            folder, by_itself = home / "disk" / LOG_FOLDERS[harness.name], Path(harness.roots[0]).expanduser()
+            shutil.copytree(folder, by_itself)
+            logs[""][harness.name] = by_itself / logs["disk"][harness.name].relative_to(folder)
+    _written(logs.values(), hours_ago=1)
+    return home, logs
+
+
+def _written(logs: Iterable[dict[str, Path]], *, hours_ago: float) -> None:
+    at = time.time() - hours_ago * 3600
+    for log in itertools.chain.from_iterable(each.values() for each in logs):
+        os.utime(log, (at, at))
+
+
+_OWN, _WORDS = ("disk", "work"), {"true": True, "1": True, "Yes": True, "false": False, "0": False, "no": False}
+_SAID_OF_ONE = st.fixed_dictionaries(
+    {},
+    optional={
+        "enabled": st.booleans() | st.sampled_from(sorted(_WORDS)),
+        "locations": st.lists(st.sampled_from([*_OWN, "gone"]), unique=True),
+    },
+)
+_SAID_OF_HARNESSES = st.fixed_dictionaries({}, optional={harness.name: _SAID_OF_ONE for harness in HARNESSES})
+
+
+@settings(max_examples=15, deadline=None)
+@given(said=st.lists(_SAID_OF_HARNESSES, min_size=2, max_size=2), short=st.booleans(), named=st.booleans())
+def test_logs_are_those_of_the_harnesses_that_are_on_in_the_folders_they_are_told(
+    a_log_of_each: tuple[Path, dict[str, dict[str, Path]]], said: list[dict[str, Any]], short: bool, named: bool
+) -> None:
+    """Whatever ``[adapters.NAME]`` says of each harness, in the config a command is told to go by or else in the one
+    that is there, every command that looks for logs finds the same ones. Those taken in before stay."""
+    home, logs = a_log_of_each
+    taken: set[Path] = set()
+    sessions: set[str] = set()
+    with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, own_home(home.parent)):
+        for name in ("OPENCODE_DB", "COPILOT_HOME"):
+            os.environ.pop(name, None)
+        config = Path(folder) / "config.toml" if named else config_file()
+        config_file().parent.mkdir(exist_ok=True)
+        config_file().write_text("".join(f"[adapters.{harness.name}]\nenabled = false\n" for harness in HARNESSES))
+        by = ("--config", str(config)) if named else ()
+        store = [*by, "--device", "laptop"]
+        store += [part for name in ("vault", "annotations", "vectors") for part in (f"--{name}", f"{folder}/{name}")]
+        store += ["--index", f"{folder}/index.db", "--legacy-db", f"{folder}/siftd.db"]
+
+        def answer(*argv: str) -> Any:
+            code, out, err = _siftd(*argv, "--json", *(by if argv[0] == "peek" else store))
+            assert code == 0, err
+            return json.loads(out)
+
+        for tables in said:
+            folders = {
+                name: [f"{'~' if short else home}/{own}/{LOG_FOLDERS[name]}" for own in table.get("locations", ())]
+                for name, table in tables.items()
+            }
+            adapters = {name: table | {"locations": folders[name]} for name, table in tables.items()}
+            config.write_text(tomlkit.dumps({"adapters": adapters}))
+            off = {name for name, table in tables.items() if not _WORDS.get(on := table.get("enabled", True), on)}
+            places = {h.name: tables.get(h.name, {}).get("locations") or [""] for h in HARNESSES if h.name not in off}
+            there = {logs[own][name] for name, owned in places.items() for own in owned if own != "gone"}
+
+            seen = answer("peek", "--all", "--limit", "1000")
+            assert {Path(row["path"]) for row in seen} == there
+            sessions |= {row["session_id"] for row in seen}
+            assert answer("ingest", "--no-atlas")["capture"]["captured"] == len(there)
+            taken |= there
+            vault = Reader(f"{folder}/vault")
+            facts = [Address("laptop", f"{log.address.source}/facts.json") for log in scan_vault_sources(vault)]
+            assert {Path(json.loads(vault.read(at))["source_path"]) for at in facts} == taken
+            assert sessions <= {row["id"] for row in answer("query", "-n", "0")["conversations"]}
+
+            _written(logs.values(), hours_ago=-1)
+            waits = answer("query", "-t", "nobody-s")["not_taken_in"]
+            assert waits["logs"] + waits["still_written"] == len(there)
+            _written(logs.values(), hours_ago=1)
+
+            doctor = answer("doctor")
+            notes = [found["note"] for found in doctor["findings"] if found["kind"] == "harness-settings"]
+            assert set(doctor["turned_off"]) == off and len(notes) == sum("gone" in owned for owned in places.values())
+            for name in sorted(off)[:1]:
+                by_name, log = ("--harness", name), logs["disk"][name]
+                # Claude Code claims a rollout of Codex too, where it is not under ~/.codex, and is asked first.
+                first = next(harness.name for harness in HARNESSES if harness.claims(log))
+                for command in (
+                    ("peek", *by_name, *by),
+                    ("ingest", *by_name, *store),
+                    ("capture", *by_name, *store),
+                    ("capture", "--path", str(log), *(() if first == name else by_name), *store),
+                ):
+                    code, _, err = _siftd(*command)
+                    assert code == 2 and f"adapters.{name}.enabled is false in {config}" in err
+
+
+_NO_SWITCH = (
+    st.integers() | st.floats(allow_nan=False) | st.lists(st.booleans()) | st.sampled_from(["", "off", "flase", "2"])
+)
+_NO_FOLDERS = st.sampled_from(
+    ["~/logs", "", True, 1, {"mine": "~/logs"}, [1], [""], [" "], [["~/logs"]], ["~/a", True]]
+)
+_WRONG_OF_HARNESSES = st.one_of(
+    st.tuples(st.just("adapters"), st.sampled_from([5, True, "codex_cli", ["codex_cli"]])),
+    st.tuples(
+        st.sampled_from(["codex", "claude", "Codex_CLI", "nobody-s", "gemini_cli"]).map("adapters.{}".format),
+        st.just({"enabled": False}),
+    ),
+    st.sampled_from(sorted(LOG_FOLDERS)).flatmap(
+        lambda name: st.one_of(
+            st.tuples(st.just(f"adapters.{name}"), st.sampled_from([False, "off", ["~/logs"]])),
+            st.tuples(
+                st.sampled_from([f"adapters.{name}.{key}" for key in ("enable", "location", "path")]), st.just(1)
+            ),
+            st.tuples(st.just(f"adapters.{name}.enabled"), _NO_SWITCH),
+            st.tuples(st.just(f"adapters.{name}.locations"), _NO_FOLDERS),
+        )
+    ),
+)
+
+
+@settings(max_examples=30, deadline=None)
+@given(wrong=_WRONG_OF_HARNESSES)
+def test_what_is_wrong_in_the_config_about_a_harness_is_said_by_its_key(wrong: tuple[str, Any]) -> None:
+    """Nobody's logs are taken in, or left out, on a guess: a name that is no harness, and a value of another kind, is
+    an error of every command that looks for logs. The others go on, and `siftd config` refuses to write it."""
+    key, value = wrong
+    said: dict[str, Any] = {}
+    *tables, last = key.split(".")
+    functools.reduce(lambda table, name: table.setdefault(name, {}), tables, said)[last] = value
+    with tempfile.TemporaryDirectory() as folder:
+        config = Path(folder) / "config.toml"
+        by = ("--config", str(config))
+        store = [part for name in ("vault", "annotations", "vectors") for part in (f"--{name}", f"{folder}/{name}")]
+        store += ["--index", f"{folder}/index.db", "--legacy-db", f"{folder}/siftd.db", "--device", "laptop", *by]
+        config.write_text("")
+        assert _siftd("ingest", "--no-atlas", "--quiet", *store)[0] == 0
+        refused = _siftd("config", key, f"--value={tomlkit.item(value).as_string()}", *by)
+        assert refused[0] == 2 and f"{key}: " in refused[2] and config.read_text() == ""
+
+        config.write_text(tomlkit.dumps(said))
+        if tables:  # one is mended after the other
+            other = next(name for name in LOG_FOLDERS if name not in key)
+            assert _siftd("config", f"adapters.{other}.enabled", "--value", "false", *by)[0] == 0
+        for command in (("peek", *by), ("capture", *store), ("ingest", *store), ("show", "s_nobody", *store)):
+            code, _, err = _siftd(*command)
+            assert code == 2 and err.startswith(f"error: {key} in {config}: "), (command, err)
+        (found,) = json.loads(_siftd("doctor", "--json", *store)[1])["findings"]
+        assert found["kind"] == "harness-settings" and f"{key} in {config}: " in found["note"]
+        answer = json.loads(_siftd("query", "-t", "nobody-s", "--json", *store)[1])
+        assert [note["kind"] for note in answer["remainder"]] == ["harness-settings"] and "not_taken_in" not in answer
+        assert _siftd("config", *by)[0] == 0

@@ -32,7 +32,7 @@ from cryptography.hazmat.primitives import serialization  # noqa: E402
 from cryptography.hazmat.primitives.asymmetric import rsa  # noqa: E402
 from faceplate import Caller  # noqa: E402
 from ftsvec import EmbedderUnavailable  # noqa: E402
-from harnesslog.decoders import aider, claude_code, pi_roam  # noqa: E402
+from harnesslog.decoders import HARNESSES, aider, claude_code, pi_roam  # noqa: E402
 from jwt.algorithms import RSAAlgorithm  # noqa: E402
 from litestar.testing import TestClient  # noqa: E402
 from rawcask import Address, Reader, Vault  # noqa: E402
@@ -574,7 +574,7 @@ def _running(root: Path) -> LiveDesk:
     log.parent.mkdir(parents=True)
     log.write_bytes((Path(__file__).parent / "fixtures" / "claude_code_minimal.jsonl").read_bytes())
     now = time.time()
-    return LiveDesk(LiveBoard(roots={"claude_code": [root / "logs"]}, clock=lambda: now))
+    return LiveDesk(LiveBoard(HARNESSES, roots={"claude_code": [root / "logs"]}, clock=lambda: now))
 
 
 def test_every_data_route_answers_whoever_may_read_alike_and_nobody_else(tmp_path: Path) -> None:
@@ -1052,7 +1052,8 @@ def test_serve_embedder_wiring_search_modes_atlas_and_errors(tmp_path: Path, mon
     for resp in conc_responses:
         assert resp.status_code == 200
         body = resp.json()
-        assert body["mode"] == "hybrid" and body["result_count"] >= 1
+        ran = "semantic" if resp.request.url.params["mode"] == "semantic" else "hybrid"
+        assert body["mode"] == ran and body["result_count"] >= 1
         assert body["results"][0]["workspace"] == "/work/ops"
     assert stub_builds == [False]
 

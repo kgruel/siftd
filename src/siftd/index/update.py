@@ -343,7 +343,6 @@ def _not_indexed(accounts: Iterable[_AccountUpdate]) -> dict[str, int]:
 
 def _fast_noop_result(
     index_path: Path,
-    meta: Mapping[str, str],
     accounts: Sequence[_AccountUpdate],
     left_out: Mapping[str, str],
     *,
@@ -354,6 +353,10 @@ def _fast_noop_result(
     try:
         ro = idx_schema.open_index_ro(index_path)
         try:
+            ro.execute("BEGIN")  # Another run may finish meanwhile, and the counts are of one moment.
+            meta = {str(r["key"]): str(r["value"]) for r in ro.execute("SELECT key, value FROM index_meta")}
+            states = (parse_inc_states(meta) or {}).values()
+            not_indexed = count_unsaid(u for state in states for u in decode_unsaid(state["unsaid"]).values())
             existing_tags = _read_existing_session_tags(ro)
             if existing_tags != _desired_tags(ro, accounts):
                 return None
@@ -386,7 +389,7 @@ def _fast_noop_result(
         annotations_applied,
         chunks_with_vectors,
         atlas_status,
-        not_indexed=_not_indexed(accounts),
+        not_indexed=not_indexed,
         accounts_left_out=left_out,
         not_recognized=not_recognized,
         unread=unread,
@@ -1324,7 +1327,7 @@ def update_index(
         and all(account.stands() and not account.new for account in accounts)
     ):
         noop = _fast_noop_result(
-            index_path, meta0, accounts, left_out, vectors_dir=vectors_dir, embedder=embedder, build_atlas=build_atlas
+            index_path, accounts, left_out, vectors_dir=vectors_dir, embedder=embedder, build_atlas=build_atlas
         )
         if noop is not None:
             return _with_due_survey(noop)

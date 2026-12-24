@@ -435,6 +435,43 @@ def test_an_index_that_nobody_can_bring_up_to_date_is_made_anew_and_after_three_
     assert rises == [1, 2, 3, 4, 5]
 
 
+def test_the_counts_of_an_answer_are_all_of_one_moment(tmp_path: Path) -> None:
+    """Another run takes in more, at each point in turn where this one opens the index. It has nothing to do itself, and
+    counts what was there before, or what is there after, and never some of either."""
+    idx, vault = tmp_path / "index.db", Vault(tmp_path / "vault", "laptop")
+    where: dict[str, Any] = {"vault_dir": vault.root, "build_atlas": False}
+
+    def capture(n: int) -> None:
+        for sid, said in ((f"says-{n}", "Hold the lease"), (f"quiet-{n}", "<command-name>/clear</command-name>")):
+            log = _write_cc_session(tmp_path / f"{sid}.jsonl", sid, said, "2026-04-02T10:00:00Z")
+            if sid.startswith("quiet"):  # and nobody answers it, so nothing is in it
+                log.write_bytes(log.read_bytes().splitlines(keepends=True)[0])
+            capture_source(vault, claude_code.HARNESS, log, force=True)
+
+    capture(0)
+    rebuild_index(index_path=idx, **where)
+    points, there = 0, 1
+    while True:
+        opened: list[Path] = []
+
+        def meanwhile(path: Path, opened: list[Path] = opened, at: int = points) -> sqlite3.Connection:
+            opened.append(path)
+            if len(opened) == at + 1:
+                capture(there)
+                with patch("siftd.index.schema.open_index_ro", open_index_ro):
+                    update_index(index_path=idx, **where)
+            return open_index_ro(path)
+
+        with patch("siftd.index.schema.open_index_ro", side_effect=meanwhile):
+            told = update_index(index_path=idx, **where)
+        if len(opened) <= points:
+            break
+        counts = {told.sessions_indexed, told.from_vault, sum(told.not_indexed.values())}
+        assert counts in ({there}, {there + 1}), points
+        points, there = points + 1, there + 1
+    assert points >= 2
+
+
 @pytest.mark.parametrize("others", [1, 3], ids=["one other run", "others each time"])
 def test_an_update_that_another_run_was_faster_than_begins_anew(tmp_path: Path, others: int) -> None:
     """It changes what is left to change, and makes the whole index only where the others do not let it get that far."""

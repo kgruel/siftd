@@ -10,9 +10,9 @@ import sqlite3
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, cast
 
-from ftsvec import Embedder, Hit, VectorStore, matches, parse_query, search
+from ftsvec import Embedder, Hit, Role, VectorStore, matches, parse_query, search
 from ftsvec import Index as SearchIndex
 from harnesslog.tree import CONTAINMENT_KINDS
 from rawcask import Reader
@@ -737,6 +737,20 @@ def _to_read(
     return sorted(said, key=lambda hit: ("searched_siftd" in hit[1], not hit[1].get("all_words", True)))
 
 
+class _AsksOnly:
+    """An embedder to which every question is ``q``.
+
+    Where a search has no word to go by, ftsvec goes by the vectors alone, over everything in scope, and has even a
+    question without words embedded once (its ``DESIGN.md``, "narrow", and ``docs/api.md``, "search"). So one that asks
+    for no word, with this embedder, is a search for ``q`` by its meaning alone."""
+
+    def __init__(self, embedder: Embedder, q: str) -> None:
+        self.identity, self._embedder, self._q = embedder.identity, embedder, q
+
+    def embed(self, texts: Sequence[str], role: Role) -> Any:
+        return self._embedder.embed([self._q] if role == "query" else texts, role)
+
+
 def search_index(
     index_path: Path,
     q: str,
@@ -763,6 +777,10 @@ def search_index(
     ``hits``, inside the conversations ``ids`` names (see :func:`_search_named`); with ``files`` or ``wrote``, the names
     of the files it touched (see :func:`_search_names`).
 
+    ``mode``: "fts" goes by the words of ``q``, "semantic" by its meaning (:class:`_AsksOnly`), "hybrid" by both, each
+    ranked by itself and then joined. "auto" finds by the words and puts what it found in order by the meaning, or by
+    the words where no meaning can be had.
+
     ``to_read`` is for whoever reads the answer as it is, as an agent does, and not on a page that asks further. What
     was found in a turn that itself searched siftd (:func:`is_search_of_siftd`) comes behind everything else, so that it
     is left out where there is enough else, and is marked ``searched_siftd``. Where the words were loosened, those that
@@ -777,10 +795,12 @@ def search_index(
     if view in ("files", "wrote"):
         return _search_names(index_path, q, view=view, n=n)
     store: VectorStore | None = None
-    fusion: Literal["narrow", "rrf"] = "narrow"
+    words, fusion = q, cast('Literal["narrow", "rrf"]', "rrf" if mode == "hybrid" else "narrow")
     if mode != "fts":
         if vectors_dir is not None and embedder is not None:
-            store, fusion = VectorStore(vectors_dir, embedder), ("rrf" if mode == "hybrid" else "narrow")
+            if mode == "semantic":
+                words, embedder = "", _AsksOnly(embedder, q)
+            store = VectorStore(vectors_dir, embedder)
         elif mode in ("hybrid", "semantic"):
             if embedder is None:
                 raise ValueError(
@@ -809,7 +829,7 @@ def search_index(
         )
         if not q or not q.strip():
             return {
-                "mode": "hybrid" if store is not None else "fts",
+                "mode": mode if mode != "auto" else "hybrid" if store is not None else "fts",
                 "view": view,
                 "n_skipped": 0,
                 "empty_reason": "empty query",
@@ -818,7 +838,7 @@ def search_index(
             }
         search_idx = SearchIndex(conn)
         wanted = 2 * n if to_read else n
-        hits, rem = search(search_idx, q, n=wanted, scope=scope, store=store, fusion=fusion)
+        hits, rem = search(search_idx, words, n=wanted, scope=scope, store=store, fusion=fusion)
         if mode in ("semantic", "hybrid") and rem.engine != "hybrid":
             if rem.reason == "embedder-unavailable":
                 raise IndexUnavailableError(
@@ -832,7 +852,7 @@ def search_index(
                     raise ValueError(
                         f"mode {mode!r} requires built embeddings for the configured model; run 'siftd rebuild'"
                     )
-        executed = "hybrid" if rem.engine == "hybrid" else "fts"
+        executed = "semantic" if mode == "semantic" else "hybrid" if rem.engine == "hybrid" else "fts"
         if not hits:
             return {
                 "mode": executed,
