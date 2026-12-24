@@ -10,6 +10,7 @@ from collections.abc import Callable, Hashable, Iterator
 from pathlib import Path
 from typing import Any
 
+from siftd.index import schema as idx_schema
 from siftd.index.schema import INDEX_SCHEMA_VERSION, open_index_ro, read_schema_version
 
 
@@ -131,6 +132,39 @@ def ro_connection(index_path: Path, *, any_version: bool = False) -> Iterator[sq
                 if conn.in_transaction:
                     conn.execute("ROLLBACK")
             with contextlib.suppress(sqlite3.Error):
+                conn.close()
+
+
+@contextlib.contextmanager
+def index_to_change(index_path: Path, *, may_lack: bool) -> Iterator[sqlite3.Connection | None]:
+    """The index, locked: committed at the end, and as it was when anything is refused. ``may_lack``: None where there
+    is none that this siftd can read, which the next ingest makes anew from the logs."""
+    with idx_schema.index_write_lock(index_path):
+        conn: sqlite3.Connection | None = None
+        try:
+            idx_schema.recover_hot_journal(index_path)
+            if index_path.is_file():
+                conn = idx_schema.open_index_rw(index_path, ensure_schema=False)
+                try:
+                    require_index(conn)
+                except IndexUnavailableError:
+                    if not may_lack:
+                        raise
+                    conn.close()
+                    conn = None
+            elif not may_lack:
+                raise IndexUnavailableError(f"index not found: {index_path}")
+            yield conn
+            if conn is not None:
+                conn.commit()
+        except sqlite3.DatabaseError as exc:
+            if is_sqlite_busy(exc):
+                raise IndexBusyError("index database is busy") from exc
+            raise IndexUnavailableError("index database is unreadable") from exc
+        finally:
+            if conn is not None:
+                with contextlib.suppress(sqlite3.Error):
+                    conn.rollback()
                 conn.close()
 
 

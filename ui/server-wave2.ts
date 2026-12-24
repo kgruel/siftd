@@ -72,7 +72,7 @@ export function wave2(host: Host) {
     /** Whether a conversation's files are known: it named one, or did nothing through the shell. */
     recorded: (c: Fx) => touchesOf(c).length > 0 || shellCallsOf(c) === 0,
     routes: {
-      '/api/v1/atlas': () => handlers.atlas(),
+      '/api/v1/atlas': (req: Request) => handlers.atlas(new URL(req.url).searchParams.get('dial') === '1'),
       '/api/v1/conversations/:id/related': (req: Request & { params: { id: string } }) => handlers.related(req.params.id, new URL(req.url).searchParams),
       '/api/v1/conversations/:id/files': (req: Request & { params: { id: string } }) => {
         const c = host.find(req.params.id);

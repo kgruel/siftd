@@ -290,9 +290,16 @@ def serves_live(cfg: Mapping[str, Any], *, host: str, no_auth: bool, sign_in: bo
     return said if isinstance(said, bool) else not sign_in and (host in _LOOPBACK_HOSTS or no_auth)
 
 
-def _index_update(ctx: CallContext) -> list[str]:
-    """The command that updates the index of ``ctx`` from what its stores hold, as another process. Told to stop, it
+def _python(code: str, *given: str) -> list[str]:
+    """The command that runs ``code`` of siftd's as another process, with the arguments ``given``. Told to stop, it
     clears away what it was making first."""
+    stop = "signal.signal(signal.SIGTERM, lambda *_: sys.exit(1))"
+    return [sys.executable, "-P", "-c", f"import signal, sys; {stop}; {code}", *given]
+
+
+def _index_update(ctx: CallContext) -> list[str]:
+    """The command that updates the index of ``ctx`` from what its stores hold. It leaves a new survey of the atlas that
+    is due to :func:`_due_survey`: somebody may be waiting for the update."""
     paths = {
         "--index": ctx.index_path,
         "--vault": ctx.vault_dir,
@@ -304,9 +311,14 @@ def _index_update(ctx: CallContext) -> list[str]:
         "--device": ctx.device,
     }
     given = [f"{flag}={value}" for flag, value in paths.items() if value is not None]
-    stop = "signal.signal(signal.SIGTERM, lambda *_: sys.exit(1))"
-    run = f"import signal, sys; {stop}; from siftd.cli import main; sys.exit(main())"
-    return [sys.executable, "-P", "-c", run, *given, "--quiet", "ingest", "--skip-capture"]
+    run = "from siftd.cli import main; sys.exit(main())"
+    return _python(run, *given, "--quiet", "ingest", "--skip-capture", "--no-survey")
+
+
+def _due_survey(ctx: CallContext) -> list[str]:
+    """The command that surveys the atlas of the index anew where that is due."""
+    run = "from pathlib import Path; from siftd.index.update import make_due_survey; make_due_survey(Path(sys.argv[1]))"
+    return _python(run, str(ctx.index_path))
 
 
 def _run_serve(ns: argparse.Namespace, ctx: CallContext, *, stderr: TextIO) -> int:
@@ -385,7 +397,7 @@ def _run_serve(ns: argparse.Namespace, ctx: CallContext, *, stderr: TextIO) -> i
             ui_dir=Path(str(ui_raw)).expanduser() if ui_raw else None,
             config_path=ctx.config_path,
             live=LiveDesk() if live else None,
-            refresher=Refresher(_index_update(ctx), at_start=True),
+            refresher=Refresher(_index_update(ctx), survey=_due_survey(ctx), at_start=True),
             names=(host, socket.gethostname(), *hosts),
         )
     except ValueError as exc:

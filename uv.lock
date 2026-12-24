@@ -1559,14 +1559,14 @@ wheels = [
 
 [[package]]
 name = "platmap"
-version = "0.2.0"
+version = "0.3.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "numpy" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/15/00/30273e8d4649d4457577c5cb976a99227a0aa7349a9ad46ba8bfd0808de6/platmap-0.2.0.tar.gz", hash = "sha256:f78e32fc56858074269f8f8e20cb4c79b276584f59b423d47f8fb0842d305fcf", size = 120214, upload-time = "2026-12-22T05:43:42.606Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/ff/dc/11bf5c1bc8e99007bc211f5701e53f6788c4db943bda032aa35b53b094bb/platmap-0.3.0.tar.gz", hash = "sha256:d24ddb6d4239c95fc7976bf90510be71273ce9817a2b7458ccbf6be165fff056", size = 127705, upload-time = "2026-12-24T03:34:42.258Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/86/e2/b5cf9e4cfbde43b593eda937fb00eb4f4305ffe23becc6f994e746fb137d/platmap-0.2.0-py3-none-any.whl", hash = "sha256:320d83a84596d6c6129eee0568da0779264cd9597c1c332343962872227354e0", size = 25217, upload-time = "2026-12-22T05:43:41.49Z" },
+    { url = "https://files.pythonhosted.org/packages/25/40/1f360f790afeec5376fd1b1c1e5d3f2c18b310e355b7f51ebf49b5cdb6a1/platmap-0.3.0-py3-none-any.whl", hash = "sha256:c550a8dca40f7ca429d774a3f5fe930f7279f51030744b741be8fa071c0d9dbe", size = 28208, upload-time = "2026-12-24T03:34:40.812Z" },
 ]
 
 [[package]]
@@ -2338,7 +2338,7 @@ requires-dist = [
     { name = "onnxruntime", marker = "extra == 'embed'" },
     { name = "onnxruntime", marker = "extra == 'embed-local'" },
     { name = "painted", specifier = ">=0.15.0" },
-    { name = "platmap", specifier = ">=0.2.0,<0.3" },
+    { name = "platmap", specifier = ">=0.3.0,<0.4" },
     { name = "playwright", marker = "extra == 'browser'", specifier = "==1.63.0" },
     { name = "pyjwt", extras = ["crypto"], marker = "extra == 'serve'" },
     { name = "pytest", marker = "extra == 'dev'", specifier = ">=8.0" },

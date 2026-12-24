@@ -1,4 +1,4 @@
-use Sieve, Lens, AtlasView, AtlasPlace, AtlasLabel, AtlasTime from "./shapes.contract"
+use Sieve, Lens, AtlasView, AtlasPlace, AtlasLabel, AtlasTime, AtlasDial, DialMark, DialSaid from "./shapes.contract"
 use Stamp, Fact, Display, PanMark, KeyHeavy, KeySwitch, LoupeCard, grouped, plural from "./parts.contract"
 use Mark from "./marks.contract"
 
@@ -57,6 +57,89 @@ style CardRow
 // itself before it is broken at all, so one that is, is longer than the line, and its hyphen beats the middle of a word.
 fn bindHyphens(s: string): string = s.replaceAll("-", "-\u{2060}")
 
+style MarkKey
+  appearance="none"
+  cursor="pointer"
+  position="absolute"
+  top=0
+  height=20
+  padding="0 4px"
+  border="none"
+  background-color="transparent"
+  font-family="Departure Mono, Martian Mono, monospace"
+  font-size=11
+  line-height="20px"
+  text-transform="uppercase"
+  white-space="nowrap"
+  color="ink.soft"
+  :hover
+    color="ink"
+    background-color="sunk"
+
+// The dial's track is 280 px, and its ends are 8 px in.
+fn dialX(turn: number): number = 8 + round(264 * turn)
+// The turn at a px of the track: a stop near by takes it, else it stands at a hundredth.
+fn caught(marks: DialMark[], turn: number, near: number): number = match marks.filter(m => max(m.at - turn, turn - m.at) <= near).at(0) {
+  case some(m) => m.at,
+  case none => round(min(1, max(0, turn)) * 100) / 100
+}
+
+// The dial stands in the title block, where a chart says its projection: the same conversations and places drawn from one
+// even land to tight knots, and how true the map is at each.
+component DialRow
+  props
+    dial: AtlasDial
+    to: number
+    said: DialSaid
+    still: bool
+    touch: action
+    turn: action
+    step: action
+  state held = false
+  action turnTo(px: number)
+    turn(caught(dial.marks, (px - 8) / 264, 0.025))
+  action press(e: PointerEvent)
+    if e.button == 0
+      held = true
+      turnTo(e.offsetX)
+  action move(e: PointerEvent)
+    if held
+      turnTo(e.offsetX)
+  action release(e: PointerEvent)
+    held = false
+  action over(on: bool)
+    if on
+      touch()
+  action focused(e: FocusEvent)
+    touch()
+  action key(k: string)
+    if k == "ArrowLeft" or k == "ArrowRight" or k == "ArrowUp" or k == "ArrowDown" or k == "PageUp" or k == "PageDown" or k == "Home" or k == "End"
+      preventDefault()
+      stopPropagation()
+      if k == "PageUp" or k == "PageDown"
+        step(k == "PageUp")
+      else
+        turn(k == "Home" ? 0 : k == "End" ? 1 : caught(dial.marks, to + (k == "ArrowRight" or k == "ArrowUp" ? 0.04 : -0.04), 0.015))
+  view
+    column gap=0 padding="8px 10px 9px" border-top="1px solid var(--line)" hover=over focusin=focused testId="atlas-dial-row"
+      row align-items="baseline" gap=6 min-height=14
+        text "drawn as" class=Stamp color="ink.soft" flex="none"
+        text said.said class=Stamp color="ink" testId="atlas-dial-said"
+      view width=280 height=26 position="relative" touch-action="none" id="atlas-dial" tabindex=0 cursor=(held ? "grabbing" : "pointer")
+        pointerdown=press pointermove=move pointerup=release key=key
+        role="slider" aria-orientation="horizontal" aria-valuemin=0 aria-valuemax=100 aria-valuenow=round(to * 100) aria-valuetext=said.aloud
+        aria-label="How the map is drawn, from one even land to tight knots: Page Up and Page Down go from stop to stop" testId="atlas-dial"
+        view position="absolute" left=8 top=14 width=265 height=1 background-color="line.strong" pointer-events="none"
+        for m in dial.marks key=m.at
+          view position="absolute" left=dialX(m.at) top=9 width=1 height=11 background-color="line.strong" pointer-events="none"
+        view position="absolute" left=0 top=5 width=11 height=18 translate=`${dialX(to) - 5}px 0px` box-sizing="border-box" border="1.5px solid var(--line.strong)" border-radius=2 background-color=(held ? "sunk" : "raised") box-shadow="2px 2px 0 var(--key.edge)" pointer-events="none"
+          transition=(held or still ? "none" : "translate 160ms cubic-bezier(0.23, 1, 0.32, 1)") testId="atlas-dial-thumb"
+      view width=280 height=20 position="relative"
+        for m in dial.marks.filter(m => m.name != "") key=m.at
+          button class=MarkKey press=turn(m.at) tabindex=-1 left=(m.at == 0 ? 0 : m.at == 1 ? 280 : dialX(m.at)) translate=(m.at == 0 ? "0px 0px" : m.at == 1 ? "-100% 0px" : "-50% 0px") color=(m.at == to ? "ink" : "ink.soft") aria-label=`Draw it as ${m.name}` testId=`atlas-dial-${m.name}`
+            text m.name
+      text said.kept class=Fact font-size=11 line-height="14px" color="ink.soft" padding="3px 0 0" white-space="nowrap" testId="atlas-dial-kept"
+
 component AtlasPage
   props
     atlas: AtlasView
@@ -102,6 +185,13 @@ component AtlasPage
     heedTo: action
     letGo: number
     walked: string
+    // The dial (lib/atlas/dial.ts): where it is put, what that says, and whether the grains are still on their way there.
+    dial: number
+    dialSaid: DialSaid
+    turning: bool
+    dialTouch: action
+    dialTurn: action
+    dialStep: action
     // Time (lib/atlas/time.ts): the strip's span, `dfrom`..`dto` as the canvases have it, and what moves it.
     days: AtlasTime
     moves: bool
@@ -223,13 +313,13 @@ component AtlasPage
               cursor=(claimDrag or claiming ? "crosshair" : adown ? "grabbing" : at.near ? "pointer" : "grab")
               role="application" aria-keyshortcuts="ArrowLeft ArrowRight ArrowUp ArrowDown + - 0" aria-label=`The map: ${plural(atlas.points, "conversation", "conversations")} placed by meaning, ${plural(atlas.places.length, "place", "places")}. Arrows pan, plus and minus zoom, zero shows all of it; the list beside it walks the places.`
               testId="atlas-ground"
-              canvas surface=atlasSheet(atlas.seq, sieve.fieldSeq, ax, ay, az, vx, vy, vz, glideN, still, stack, draft, atlas.heed, atlas.names, moves)
+              canvas surface=atlasSheet(atlas.seq, sieve.fieldSeq, ax, ay, az, vx, vy, vz, glideN, still, stack, draft, atlas.heed, atlas.names, moves, (turning ? dial : atlas.dial.at), atlas.dial.at)
                 position="absolute" left=0 top=0 width=aw height=ah min-height=0 pointer-events="none" aria-hidden=true color="ink" testId="atlas-grains"
-              canvas surface=atlasDays(atlas.seq, sieve.fieldSeq, ax, ay, az, moves, dfrom, dto, play, fills, still, days.time, zone, atlas.names, glideN)
+              canvas visibility=(turning ? "hidden" : "visible") surface=atlasDays(atlas.seq, sieve.fieldSeq, ax, ay, az, moves, dfrom, dto, play, fills, still, days.time, zone, atlas.names, glideN)
                 position="absolute" left=0 top=0 width=aw height=ah min-height=0 pointer-events="none" aria-hidden=true color="ink" testId="atlas-days"
-              canvas surface=atlasOver(atlas.seq, sieve.fieldSeq, ax, ay, az, glideN, still, (overName ? -1 : apx), apy, adown, claim, claimDrag, walked, attend, atlas.names)
+              canvas visibility=(turning ? "hidden" : "visible") surface=atlasOver(atlas.seq, sieve.fieldSeq, ax, ay, az, glideN, still, (overName ? -1 : apx), apy, adown, claim, claimDrag, walked, attend, atlas.names)
                 position="absolute" left=0 top=0 width=aw height=ah min-height=0 pointer-events="none" aria-hidden=true color="ink" testId="atlas-over"
-              view position="absolute" left=18 top=18 width=max(0, aw - 36) height=max(0, ah - 36) overflow="hidden" pointer-events="none" aria-hidden=true testId="atlas-names"
+              view position="absolute" left=18 top=18 width=max(0, aw - 36) height=max(0, ah - 36) overflow="hidden" visibility=(turning ? "hidden" : "visible") pointer-events="none" aria-hidden=true testId="atlas-names"
                 for l in atlas.labels key=l.key
                   if l.kind == "place"
                     view class=AtlasName position="absolute" left=0 top=0 width=l.w height=l.h pointer-events="auto" tabindex=-1
@@ -272,7 +362,7 @@ component AtlasPage
               button class=KeyHeavy press=claimKey aria-pressed=claiming aria-label="Area: drag on the map to filter by what is inside; a straight stroke takes the box it spans" title="Drag round an area, or straight across a box, to filter by it (or hold Shift and drag)" testId="atlas-claim"
                 text "area"
           view position="absolute" left=0 top=0 width=0 height=0 z-index=5 pointer-events="none" aria-hidden=true
-            if at.id != "" and not adown and not claimDrag
+            if at.id != "" and (apx >= 0 or walked != "") and not adown and not claimDrag and not turning
               LoupeCard(lens=at, still=still, factPx=11)
         if atlas.status == "ready"
           row flex="none" height=72 align-items="center" gap=8 padding="0 18px 0 18px" box-sizing="border-box" border-top="1px solid var(--line.strong)" testId="atlas-time"
@@ -316,6 +406,8 @@ component AtlasPage
                   text grouped(s.count) class=Fact font-size=11 color="ink.soft"
               else
                 text `+${grouped(s.count)}` class=Fact font-size=11 color="ink.soft" flex="none" title=`${plural(s.count, "conversation", "conversations")} from other labs`
+          if atlas.dial.on
+            DialRow(dial=atlas.dial, to=dial, said=dialSaid, still=still, touch=dialTouch, turn=dialTurn, step=dialStep)
 
         if atlas.status == "ready"
           column flex="none" gap=5 padding="0 2px" testId="atlas-legend" position="relative" resize=legendBox visibility=(attend >= 0 and atlas.cards.filter(c => c.id == attend).length > 0 ? "hidden" : "visible")
@@ -361,7 +453,7 @@ component AtlasPage
                 path d="M0 1h2v2h-2zM3 7h2v2h-2zM1 10h2v2h-2zM5 2h2v2h-2zM23 0h2v2h-2zM26 4h2v2h-2zM22 8h2v2h-2zM25 10h2v2h-2zM10 0h2v2h-2zM17 10h2v2h-2z" fill="var(--ink.soft)"
                 path d="M9 6H13M15 6H19" fill="none" stroke="var(--ink.soft)" stroke-width=2
               text (atlas.hidden == 0 ? "under names: none" : atlas.hiddenKept >= 0 ? `under names: ${grouped(atlas.hidden)}, ${atlas.hiddenKept > 0 ? grouped(atlas.hiddenKept) : "none"} kept` : `under names: ${grouped(atlas.hidden)} not drawn`) class=Fact font-size=11 line-height="14px" height=14 color="ink.soft" white-space="nowrap" testId="atlas-clearing"
-            if atlas.flat != ""
+            if atlas.flat != "" and not atlas.dial.on
               column gap=2 padding="5px 0 0" border-top="1px solid var(--line)"
                 text "meaning, drawn flat:" class=Stamp color="ink.soft"
                 text atlas.flat class=Stamp color="ink.soft" testId="atlas-flat"

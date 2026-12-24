@@ -32,7 +32,7 @@ from siftd.config import device_name
 from siftd.ids import imported_ref, session_id, session_ref
 from siftd.index import rebuild as idx_rebuild
 from siftd.index import schema as idx_schema
-from siftd.index._atlas import load_prior_atlas
+from siftd.index._atlas import load_prior_atlas, make_due_survey
 from siftd.index._db import (
     IndexBusyError,
     IndexUnavailableError,
@@ -1026,6 +1026,7 @@ def _apply_phase2_incremental(
             embedder=embedder,
             build_atlas=build_atlas,
             prior_atlas=prior_atlas,
+            survey=False,  # everybody's index is held for this: `update_index` makes one that is due afterwards
             update_atlas=sessions_changed,
             extra_meta=[(key, record) for key, record in records.items() if raw_states.get(key) != record],
         )
@@ -1172,11 +1173,16 @@ def update_index(
     device: str | None = None,
     leave_out: Mapping[str, str] | None = None,
     build_atlas: bool = True,
+    survey: bool = True,
 ) -> RebuildResult:
     """Incrementally update ``index_path`` in place, falling back to full rebuild on global invalidation.
 
     It takes what :func:`siftd.index.rebuild.rebuild_index` takes, and what it leaves equals what that would make.
     Where a store is gone that the index was made from, it changes nothing: see :func:`require_stores`.
+
+    Everything but a new survey of the atlas is there when others can read the index again. ``survey``: make one that
+    is due after that, over a minute at 20,000 conversations; or leave it to :func:`make_due_survey`, or to the next
+    update that makes it.
     """
 
     def _fallback() -> RebuildResult:
@@ -1193,6 +1199,11 @@ def update_index(
             leave_out=left_out,
             build_atlas=build_atlas,
         )
+
+    def _with_due_survey(result: RebuildResult) -> RebuildResult:
+        if not (survey and build_atlas) or vectors_dir is None or embedder is None:
+            return result
+        return replace(result, atlas_status=make_due_survey(index_path) or result.atlas_status)
 
     left_out = dict(leave_out or {})
     accounts_as_named = accounts_dir
@@ -1270,7 +1281,7 @@ def update_index(
             index_path, meta0, accounts, left_out, vectors_dir=vectors_dir, embedder=embedder, build_atlas=build_atlas
         )
         if noop is not None:
-            return noop
+            return _with_due_survey(noop)
 
     if sum(account.to_read() for account in accounts) > MOST_IN_PLACE:
         return _fallback()
@@ -1300,6 +1311,5 @@ def update_index(
         db_id=db_id,
         expected_stamp=expected_stamp,
     )
-    if result is None:
-        result = _fallback()
+    result = _with_due_survey(result) if result is not None else _fallback()
     return replace(result, vectors_embedded=pre_embedded + result.vectors_embedded)
