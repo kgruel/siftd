@@ -86,7 +86,7 @@ test('FILES not recorded says so in the paper\'s head too (X18): no counts, no o
 
 test('RELATED\'s titles (X23): never the workspace, which has its own column; a long one wraps, and past two lines ends with … (R5-7)', async () => {
   const { relatedTitle } = await import('../lib/related');
-  expect(['', 'sdk', 'Map the config anchors'].map((title) => relatedTitle({ title, name: 'sdk' }))).toEqual(['', '', 'Map the config anchors']);
+  expect(['', 'sdk', 'Map the config anchors'].map((title) => relatedTitle({ title, agent: '', name: 'sdk' }))).toEqual(['', '', 'Map the config anchors']);
   const papers = contractBlock(xray, /^component Papers$/);
   const title = lineOf(papers, 'text r.title');
   expect(title).toContain('line-height="18px"');

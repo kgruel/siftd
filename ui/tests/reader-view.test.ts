@@ -102,7 +102,8 @@ group('the slab and its keys', () => {
     expect(facts).not.toMatch(/class=Stamp|Key\(/);
     // Each brings its dot, and the box cuts the one that would begin a line: the row starts one dot's width before it.
     expect(facts).toMatch(/^\s*view overflow="hidden"[^\n]*\n\s*row [^\n]*margin=\(wide \? `0 0 0 \$\{0 - factDot\(\)\}px` : "0"\)/);
-    expect(facts.match(/HeadFact\(dotted=wide\)/g)).toHaveLength(7);
+    expect(facts.match(/HeadFact\(dotted=wide\)/g)).toHaveLength(8);
+    expect(head).toMatch(/text tag\.lead class=Meta font-size=11 [^\n]*width=monoBox\(tag\.lead, 11\)/);
     expect(facts).not.toContain('"·"');
     expect(block(reader, 'component', 'HeadFact')).toContain('text "·" color="ink.mute" flex="none" width=factDot()');
     expect(reader).toContain('left=(wide ? "auto" : `round(nearest, calc(${b.top * 100}% - ${b.tick.length * 3.5}px), 1px)`)');

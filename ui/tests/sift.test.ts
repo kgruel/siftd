@@ -80,7 +80,7 @@ group('the corpus', () => {
     expect(a).toMatchObject({ name: 'siftd', vendor: 'anthropic', ore: 'ore.clay', harness: 'claude_code', turns: 3 });
     expect(d).toMatchObject({ vendor: 'google', ore: 'ore.lapis', cost: null });
     expect(e).toMatchObject({ vendor: 'openai', ore: 'ore.jade', title: '', turns: 1 });
-    expect(toConversation({ id: 'x', model: 'kimi-k2' })).toMatchObject({ harness: 'unknown', vendor: 'moonshot', ore: 'ore.slate', name: 'unknown', at: 0 });
+    expect(toConversation({ id: 'x', model: 'kimi-k2' })).toMatchObject({ harness: 'unknown', vendor: 'moonshot', ore: 'ore.slate', name: '', at: 0 });
   });
 
   test('loaded once, newest first, as columns; a failure is not kept', async () => {

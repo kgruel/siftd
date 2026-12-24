@@ -15,8 +15,10 @@ export function encodeRows(rows: readonly unknown[]): string {
 /** Every `visible` value: what a columns answer holds. */
 export const EVERY_VISIBLE = ['opening', 'harness', 'remote', 'lineage', 'timing', 'economy'];
 
-/** What siftd calls the project of a stand-in's folder: each is a project's own. */
-export const projectOf = (folder: string): string => folder.slice(folder.lastIndexOf('/') + 1);
+/** The project a conversation in a stand-in's folder is in: each is a repository but `scratch`, and what ran there is in none. */
+export const projectOf = (folder: string): string | null => (folder.endsWith('/scratch') ? null : folder.slice(folder.lastIndexOf('/') + 1));
+/** The same as the answer for one conversation says it, with by what that is known. */
+export const placedIn = (folder: string) => (projectOf(folder) === null ? { project: null, project_by: null, project_tags: [] } : { project: projectOf(folder), project_by: 'repository', project_from: { folder }, project_tags: [] });
 
 const kept = new Map<string, Response>();
 

@@ -1,3 +1,4 @@
+import { NO_PROJECT } from './columns';
 import { folderOf } from './folders';
 import { dayKey } from './format';
 import { readAtlasToken, type AtlasToken } from './atlas/filter';
@@ -194,7 +195,7 @@ export type FilterSpec = { negate: boolean } & (
   | { kind: 'on'; value: string; unit: Period; key: string; start: number; end: number }
   | { kind: 'cost' | 'tokens' | 'turns'; value: string; op: '<' | '>'; amount: number }
   | { kind: 'is'; value: 'subagent' | 'root' | 'live' | 'aside' }
-  | { kind: 'has'; value: 'error' | 'agents' }
+  | { kind: 'has'; value: 'error' | 'agents' | 'project' }
   | { kind: 'at'; value: string; from: number; to: number }
   | { kind: 'dow'; value: string; days: number[] }
   | { kind: 'near'; value: string }
@@ -253,6 +254,8 @@ const uncoded = (value: string) => value.replace(/(?:%[\da-f]{2})+/gi, (coded) =
  * filters in two weeks, and an address would come to keep what it did not. '' for a name that is none.
  */
 export const exactly = (kind: Naming, name: string): string => (name === '' ? '' : `${kind}:=${name.replace(UNSAFE, encodeURIComponent)}`);
+/** The filter that keeps a project and nothing else; for '', the conversations that are in none. */
+export const inProject = (name: string): string => exactly('ws', name) || '-has:project';
 
 export function parseFilter(token: string): FilterSpec {
   const raw = token.trim();
@@ -279,6 +282,7 @@ export function parseFilter(token: string): FilterSpec {
     const v = m[1]!.trim().toLowerCase();
     if (v === 'error' || v === 'errors') return { negate, kind: 'has', value: 'error' };
     if (v === 'agents' || v === 'agent' || v === 'subagents') return { negate, kind: 'has', value: 'agents' };
+    if (v === 'project') return { negate, kind: 'has', value: 'project' };
   } else if ((m = t.match(/^(tool|failed|branch|agent|who):\s*(\S.*)$/i))) {
     return { negate, kind: m[1]!.toLowerCase() as 'tool' | 'failed' | 'branch' | 'agent' | 'who', value: m[2]!.trim().toLowerCase() };
   } else if ((m = t.match(/^(file|wrote):(.*)$/i))) {
@@ -417,6 +421,7 @@ export function asksFor(spec: FilterSpec, name: string, token: string): string {
 /** How a filter reads on its nameplate. */
 export function describe(spec: FilterSpec): { kind: string; value: string } {
   if (spec.kind === 'atlas' && spec.token.place < 0) return { kind: spec.negate ? 'outside area' : 'area', value: spec.value };
+  if (spec.kind === 'has' && spec.value === 'project' && spec.negate) return { kind: NOUN.ws, value: NO_PROJECT };
   const kind = NOUN[spec.kind];
   return { kind: !spec.negate ? kind : spec.kind === 'text' ? 'no mention of' : `not ${kind}`, value: valueSaid(spec.kind, spec.value) };
 }
@@ -490,8 +495,8 @@ export const byMatches = (vendor: string, value: string) => vendor === value || 
  * (`siftd/` is siftd and what is under it, not siftd-old).
  */
 export function inWorkspace(value: string, c: Pick<Sample, 'name' | 'workspace' | 'remote'>): boolean {
-  const { name } = c;
-  if (value === '/') return name === '/';  // The root itself, not every path that has one.
+  const { name, workspace } = c;
+  if (value === '/') return workspace === '/';  // The root itself, not every path that has one.
   const { names, paths } = folderOf(c);
   if (!value.includes('/')) return name.toLowerCase().includes(value) || names.some((other) => other.toLowerCase().includes(value));
   const from = value.startsWith('/') ? value : `/${value}`;
@@ -540,7 +545,7 @@ export function passes(spec: FilterSpec, c: Sample, now: number, zone: string, f
     case 'tokens': ok = compare(spec.op, c.tokens, spec.amount); break;
     case 'turns': ok = compare(spec.op, c.turns, spec.amount); break;
     case 'is': ok = isIt(spec.value, c, found); break;
-    case 'has': ok = spec.value === 'error' ? (c.errors ?? 0) > 0 : found?.has(c.id) === true; break;
+    case 'has': ok = spec.value === 'error' ? (c.errors ?? 0) > 0 : spec.value === 'project' ? c.name !== '' : found?.has(c.id) === true; break;
     case 'tool': ok = anyKey(c.tools, (k) => answers(spec, k)); break;
     case 'failed': ok = anyOf(spec) ? (c.errors ?? 0) > 0 : anyKey(c.toolErrors, (k) => answers(spec, k)); break;
     case 'shell': ok = anyKey(c.toolTags, (k) => k.startsWith('shell:') && (anyOf(spec) || k.slice(6) === spec.value)); break;

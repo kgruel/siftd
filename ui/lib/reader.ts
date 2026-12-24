@@ -7,6 +7,7 @@ import { harnessMark, vendorOf } from './marks';
 import { findLively, getLively, onGrown } from './live';
 import { momentKey, passageIn, soughtIn, type Sought } from './search';
 import { fileToken } from './touched';
+import { folderSaid } from './folders';
 import { compact, dollars, longWhen } from './format';
 
 export interface Deps {
@@ -258,7 +259,7 @@ export function makeReader(deps: Deps) {
     const several = await base(id).then(() => null, (e) => (e instanceof Refusal ? e.several : null));
     const list = await Promise.all((several?.ids ?? []).map(async (one) => {
       const c = await deps.findConversation(one);
-      return { id: one, title: c ? calledOf(c) : one, workspace: c?.workspace ? c.name : '', who: c ? personSaid(c.owner) : '', when: c ? longWhen(c.at, zone) : '' };
+      return { id: one, title: c ? calledOf(c) : one, workspace: c?.name ?? '', who: c ? personSaid(c.owner) : '', when: c ? longWhen(c.at, zone) : '' };
     }));
     return { total: several?.total ?? 0, list };
   };
@@ -275,7 +276,7 @@ export function makeReader(deps: Deps) {
     if (!c) throw new Error('not in the archive');
     const sender = c.kin === 'subagent' && c.parent !== '' ? await deps.findConversation(c.parent) : undefined;
     return {
-      id: c.id, title: calledOf(c), who: whoSaid(c), owner: c.owner, workspace: c.workspace ? c.name : '', path: c.workspace, model: c.model,
+      id: c.id, title: calledOf(c), who: whoSaid(c), owner: c.owner, workspace: c.name, path: c.workspace, folder: c.name === '' ? folderSaid(c.workspace) : '', model: c.model,
       via: c.harness, viaName: harnessMark(c.harness).name, by: c.vendor, ore: c.ore,
       started: longWhen(c.at, zone), tokens: compact(c.tokens), cost: c.cost === null ? '' : dollars(c.cost), total: c.turns,
       parent: sender?.id ?? '',

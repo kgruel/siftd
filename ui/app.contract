@@ -2659,7 +2659,7 @@ component Legend
           column gap=18 flex=(wide ? "1 1 350px" : "none") min-width=0
             HelpGroup(name="What it did")
               Wrote(wide=wide, write="tool:edit  failed:edit", keeps="used a tool with that in its name; had a call of one fail")
-              Wrote(wide=wide, write="has:error  has:agents", keeps="had a failed tool call; sent out sub-agents")
+              Wrote(wide=wide, write="has:error  has:agents  -has:project", keeps="had a failed tool call; sent out sub-agents; are in no project")
               Wrote(wide=wide, write="shell:vcs  shell:*", keeps="ran shell commands of that kind (git is vcs); of any")
               Wrote(wide=wide, write="file:corpus.ts  file:lib/", keeps="touched a file whose path ends so; one in that folder. * is part of a name")
               Wrote(wide=wide, write="wrote:corpus.ts", keeps="changed it, not only read it. Only files a file tool named are recorded")

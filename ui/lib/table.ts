@@ -1,7 +1,7 @@
 import type { Result } from '../app.contract.d.ts';
 import { whoSaid } from './people';
 import { HARNESS_MARKS, vendorMark } from './marks';
-import { PERIODS, exactly, isOwnTag, spanAt, spanOn, tagSaid, type FilterSpec, type Period, type Span } from './filter';
+import { PERIODS, exactly, inProject, isOwnTag, spanAt, spanOn, tagSaid, type FilterSpec, type Period, type Span } from './filter';
 import { buildGrid } from './field/grid';
 import { DIAMOND, DRAFT, ERRORED, FIELD, HELD, HOLLOW, JEWEL, MARK_NAMED, MARK_SPAN, MARK_YEAR, MERGED, WEAVE, blankTargets, keepTargets, type Bay, type Clock, type Sky, type Solid, type Strata, type Targets } from './field/store';
 import { crestAt, extentAt, skyOf, smooth } from './field/strata';
@@ -11,7 +11,7 @@ import { isSpan, massOf } from './field/sim';
 import { MONO_EM, monoWidth, sansWidth, stampWidth } from './type';
 import { compact, dollars, group, plural, shortWhen } from './format';
 import { toLocal, toMoment } from './zone';
-import { calledOf, sentAs } from './columns';
+import { calledOf, projectSaid, sentAs } from './columns';
 import type { Conversation } from './corpus';
 
 type Sieve = Result<'sift'>;
@@ -354,7 +354,7 @@ function facetGroupings(items: readonly Item[], base: Uint8Array, arrange: 'ws' 
   const rankOf = new Map(ranked.map(([k], r) => [k, r]));
   for (let i = 0; i < n; i++) if (base[i] !== 0) rankOfItem[i] = rankOf.get(keys[i]!)!;
   const describe = (key: string) => arrange === 'ws'
-    ? { token: exactly('ws', key), name: key, mark: '' }
+    ? { token: inProject(key), name: projectSaid(key), mark: '' }
     : arrange === 'via'
       ? { token: exactly('via', key), name: harnessName(key), mark: harnessKey(key) }
       : { token: exactly('by', key), name: vendorMark(key).name, mark: key };
@@ -691,7 +691,7 @@ export function narrowRow(c: Conversation, width: number, gutter: boolean, epoch
   const sent = c.kin === 'subagent' ? sentAs(c) : { task: '', title: calledOf(c) };
   const failed = c.kin === 'subagent' && c.errors > 0 ? 22 + monoWidth(group(c.errors), 11) : 0;
   const lines = sansWidth(`${sent.task} ${sent.title}`.trim().slice(0, 120), 17, 500, -0.085) > room - failed ? 2 : 1;
-  const facts = [monoWidth(c.name, 10), monoWidth(harnessName(c.harness), 10)], who = c.kin === 'subagent' ? '' : whoSaid(c);
+  const facts = [monoWidth(projectSaid(c.name), 10), monoWidth(harnessName(c.harness), 10)], who = c.kin === 'subagent' ? '' : whoSaid(c);
   if (who !== '') facts.unshift(monoWidth(who, 10));
   if (c.model !== 'unknown') facts.push(16 + monoWidth(c.model, 10));
   facts.push(monoWidth(plural(c.turns, 'turn'), 10), monoWidth(`${compact(c.tokens)} tokens`, 10), monoWidth(c.cost === null ? 'unpriced' : dollars(c.cost), 10));

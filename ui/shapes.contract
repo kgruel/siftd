@@ -552,6 +552,9 @@ shape Layer
 shape Worn
   name: string
   said: string
+  // It comes with the conversation's project; and before the first that does, whose they are ("from siftd").
+  given: bool
+  lead: string
 
 // The conversations an id fits when it is not one's alone, the first of them, and how many there are.
 shape Fits
@@ -574,6 +577,11 @@ shape Transcript
   title: string
   workspace: string
   path: string
+  // The folder it ran in, where it is in no project; else ''.
+  folder: string
+  // By what its project is known, in words, and whether that is a guess.
+  known: string
+  guess: bool
   model: string
   via: string
   viaName: string
@@ -625,6 +633,8 @@ shape Cover
   owner: string
   workspace: string
   path: string
+  // The folder it ran in, where it is in no project; else ''.
+  folder: string
   model: string
   via: string
   viaName: string

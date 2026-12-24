@@ -13,6 +13,7 @@
 // change place together. `running` is that lane, for that list, and answers at once.
 import type { Result, Sources } from '../app.contract.d.ts';
 import { calledOf, conversationNow, findConversation, getJson, Refusal, sifted, splitStack, toConversation, type Conversation, type Sifted } from './corpus';
+import { projectSaid } from './columns';
 import { compact, plural } from './format';
 import { S } from './field/sim';
 import { harnessMark, vendorOf } from './marks';
@@ -31,7 +32,7 @@ export interface Wire {
   title: string;
   harness: string;
   workspace: string | null;
-  /** What its project is called; null when its log names no folder. */
+  /** What its project is called; null when it is in none. */
   project: string | null;
   git_remote: string | null;
   model: string | null;
@@ -101,7 +102,7 @@ export function wordOf(row: Stated & Pick<Wire, 'minutes'>): { word: string; sin
 
 /** A tool by the last part of its name (`mcp__github__create_issue` is `create_issue`). */
 const toolName = (name: string): string => name.split('__').pop() || name;
-const projectOf = (row: Wire): string => row.project ?? 'unknown';
+const projectOf = (row: Wire): string => row.project ?? '';
 const nameOf = (row: Wire): string => calledOf({ title: row.title, agent: row.agent_type ?? '', name: projectOf(row) });
 /** An agent beside the session that sent it goes by the task it was given, which says more there than its title: often the first words of a long brief. */
 const agentName = (row: Wire): string => cut((row.agent_description ?? '').replace(/\s+/g, ' ').trim() || nameOf(row), 56);
@@ -122,7 +123,7 @@ function lineOf(row: Wire, out: readonly Wire[]): Line {
   const faces = ['working', 'quiet', 'done'].map((face) => ({ face, n: out.filter((a) => agentFace(a) === face).length }));
   const agents = faces.flatMap(({ face, n }) => new Array<string>(n).fill(face));
   const agentsSaid = agents.length === 0 ? '' : `${plural(agents.length, 'sub-agent')}: ${faces.filter(({ n }) => n > 0).map(({ face, n }) => `${n} ${face}`).join(', ')}`;
-  const workspace = projectOf(row), via = harnessKey(row.harness), viaName = harnessMark(row.harness).name;
+  const workspace = projectSaid(projectOf(row)), via = harnessKey(row.harness), viaName = harnessMark(row.harness).name;
   const title = nameOf(row);
   return {
     id: row.id, state: faceOf(row), word, since, via, viaName, title, workspace, tool, note,
@@ -211,7 +212,7 @@ export function conversationOf(row: Wire, known?: Conversation): Conversation {
     prompts: row.turns, tokens: row.tokens, title: row.title, branch: row.branch, parent_id: row.parent_id,
     links: row.parent_id === undefined ? [] : [{ kind: 'subagent' }], agent_type: row.agent_type, agent_description: row.agent_description,
   });
-  return known ? { ...known, title: now.title || known.title, turns: now.turns, tokens: now.tokens, branch: now.branch || known.branch } : now;
+  return known ? { ...known, name: now.name, title: now.title || known.title, turns: now.turns, tokens: now.tokens, branch: now.branch || known.branch } : now;
 }
 
 const CONVERSATION = /^\/api\/v1\/conversations\/([^/?]+)(\?.*)?$/;
@@ -396,11 +397,7 @@ export function makeLive(deps: Deps) {
     const fromLog = async (): Promise<T> => {
       const row = seen.get(id);
       if (row) asked.set(id, row.rev);
-      const said = await deps.getJson<any>(`/api/v1/live/${m[1]}${m[2] ?? ''}`);
-      const known = await deps.findConversation(id);
-      // A log knows only the labels siftd derives; the ones a person put on it are the archive's.
-      if (known && said?.conversation) said.conversation.tags = [...new Set([...(said.conversation.tags ?? []), ...known.tags])];
-      return said as T;
+      return deps.getJson<T>(`/api/v1/live/${m[1]}${m[2] ?? ''}`);
     };
     if (seen.has(id)) {
       try { return await fromLog(); } catch (e) { if (!missing(e)) throw e; }

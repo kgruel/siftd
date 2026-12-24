@@ -557,7 +557,24 @@ test('the turns at the start nobody said anything in are counted, and never one 
   expect([t.total, t.beds.length, ...t.turns.map((x) => x.n)]).toEqual([3, 3, '01', '02', '03']);
 });
 
-test('siftd\'s own tags are called what they mean; what a filter writes is the tag itself', () => {
+test('siftd\'s own tags are called what they mean; what a filter writes is the tag itself; those of its project come last, and say whose they are', () => {
   const worn = run(conv([TURN], { tags: ['siftd:derivative', 'siftd:unanswered', 'review'] })).tags;
-  expect(worn).toEqual([{ name: 'siftd:derivative', said: 'searched siftd' }, { name: 'siftd:unanswered', said: 'prompt no model answered' }, { name: 'review', said: 'review' }]);
+  const its = { given: false, lead: '' };
+  expect(worn).toEqual([{ name: 'siftd:derivative', said: 'searched siftd', ...its }, { name: 'siftd:unanswered', said: 'prompt no model answered', ...its }, { name: 'review', said: 'review', ...its }]);
+  const given = run(conv([TURN], { tags: ['a', 'mine', 'z'], project_tags: ['z', 'a', 'taken off here'] })).tags;
+  expect(given.map((t) => [t.name, t.given, t.lead])).toEqual([['mine', false, ''], ['a', true, 'from siftd'], ['z', true, '']]);
+});
+
+test('by what its project is known, in words, and whether it is a guess', () => {
+  const known = (over: object) => { const { workspace, known, guess } = run(conv([TURN], over)); return [workspace, known, guess]; };
+  expect([
+    { project_by: 'repository', project_from: { folder: '/home/ada/code/siftd' } }, { project_by: 'said' }, { project_by: 'said', project_from: { conversation: 's_1' } },
+    { project_by: 'place', project_from: { folder: '/home/ada/code' } }, { project_by: 'place', project_from: { repository: 'github.com/ada' } },
+    { project_by: 'files' }, { project_by: 'sender', project_from: { conversation: 's_1' } }, { project_by: 'elsewhere' }, { project_by: 'something new' }, { project: null, project_by: null },
+  ].map(known)).toEqual([
+    ['siftd', 'By the repository it ran in.', false], ['siftd', 'Somebody said so.', false], ['siftd', 'Somebody said so of the conversation that sent it.', false],
+    ['siftd', 'By a rule for /home/ada/code.', false], ['siftd', 'By a rule for github.com/ada.', false],
+    ['siftd', 'A guess: most of the files it touched are in it.', true], ['siftd', 'A guess: the conversation that sent it is in it.', true], ['siftd', 'A guess: nothing here says so for certain.', true], ['siftd', 'A guess: nothing here says so for certain.', true],
+    ['', 'In no project that siftd knows of.', false],
+  ]);
 });
