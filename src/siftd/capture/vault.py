@@ -981,7 +981,11 @@ def _compared(
 
 
 def _same_blob(gen: Generation, copy: Generation) -> list[Span]:
-    same = [c.sha256 for c in gen.chunks] == [c.sha256 for c in copy.chunks]
+    """``copy``, where it says what ``gen`` does. What a conversation was called goes in with all that it was called
+    before (:func:`siftd.legacy.rows.join_names`), so of that every generation of a source says what the others do."""
+    mine, other = gen.address, copy.address
+    of_names = mine.source.startswith(f"{OLD_NAMES}/") and (mine.device, mine.source) == (other.device, other.source)
+    same = of_names or [c.sha256 for c in gen.chunks] == [c.sha256 for c in copy.chunks]
     return [Span(copy.address)] if same and not copy.erased else []
 
 
