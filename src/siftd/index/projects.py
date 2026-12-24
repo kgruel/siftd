@@ -7,11 +7,11 @@ A conversation is in one project at most. What decides it is the first of these 
 2. what is said of its folder, of the folder of its repository, or of its repository's address, each with all that is
    below it: the nearest wins, and a folder before an address (``place``);
 3. the repository it ran in, by its name (``repository``);
-4. for an agent, whatever the conversation that sent it is in (``sender``);
-5. the project that most of the files are in that it changed, or, if it changed none, read (``files``);
-6. its folder: what another log says of that which is no witness for the first five, such as one from ``siftd.db``;
-   where it is a place for worktrees, the project that its path names; or, where no log says so much as that there is no
-   repository, what the folder is called (``folder``).
+4. where its folder is a place for worktrees, the project that the path of it names (``folder``);
+5. for an agent, whatever the conversation that sent it is in (``sender``);
+6. the project that most of the files are in that it changed, or, if it changed none, read (``files``);
+7. its folder: what another log says of that which is no witness for the first six, such as one from ``siftd.db``; or,
+   where no log says so much as that there is no repository, what the folder is called (``folder``).
 
 The first three are known, and the others are guesses. That there is a repository is known from git, which was asked
 when the log was captured, from a remote or a branch that a log names, or from the folder above. What git says goes
@@ -436,27 +436,30 @@ class _Placing:
         return rule or Placed(found.name, "repository", _ref(folder_ref, found.folder))
 
     def _guessed(self, sid: str, placed: Mapping[str, Placed], touched: Touched) -> Placed:
+        one = self._facts[sid]
+        if one.folder is not None and _SHELVES.fullmatch(one.folder) and (named := self._by_name(one, self._folders)):
+            return named
         if (up := self._senders[sid].sid) is not None and (sender := placed.get(up)) is not None:
             if sender.project is not None:
                 return Placed(sender.project, "sender", self._facts[up].ref)
-        project = self._by_files(self._facts[sid].device, touched)
-        return Placed(project, "files") if project is not None else self._by_its_folder(self._facts[sid])
+        project = self._by_files(one.device, touched)
+        return Placed(project, "files") if project is not None else self._by_name(one, self._all_folders) or Placed()
 
-    def _by_its_folder(self, one: Facts) -> Placed:
-        """What a folder makes likely that nothing is known of."""
+    def _by_name(self, one: Facts, folders: Mapping[str, Folders]) -> Placed | None:
+        """What a folder makes likely that nothing is known of, by what the logs of ``folders`` say."""
         if one.folder is None:
-            return Placed()
+            return None
         likely = not one.outside or _SHELVES.fullmatch(one.folder) is not None
-        found = self._all_folders[one.device].repository_of(one.folder, sure=one.in_repository is True, likely=likely)
+        found = folders[one.device].repository_of(one.folder, sure=one.in_repository is True, likely=likely)
         if found is not None and _HOME.fullmatch(found.folder):
-            return Placed()
+            return None
         if found is None and one.in_repository is None and self._may_name(one.device, one.folder):
             name = _called(one.folder, None)
             if (alike := self._called_like.get(name)) is not None:
                 return Placed(alike, "folder", _ref(folder_ref, one.folder))
             found = Repository(name, None, one.folder)
         place = self._place(one.folder, found) if found is not None else None
-        return replace(place, by="folder") if place is not None else Placed()
+        return replace(place, by="folder") if place is not None else None
 
     @cached_property
     def _all_folders(self) -> dict[str, Folders]:

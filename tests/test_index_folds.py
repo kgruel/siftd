@@ -3769,9 +3769,10 @@ _REPOSITORIES = {
     "/c/web": ("web", "/c/web", None),
     "/c/web/a": ("web", "/c/web", None),
 }
+_WORKTREE = "/c/.worktrees/web/a"  # called what a worktree of it would be, and nobody says that it is one
 _RAN_ST = st.fixed_dictionaries(
     {
-        "folder": st.sampled_from([None, "/c", "/tmp", "/c/notes", "/home/ada/lab", *_REPOSITORIES]),
+        "folder": st.sampled_from([None, "/c", "/tmp", "/c/notes", "/home/ada/lab", _WORKTREE, *_REPOSITORIES]),
         "in_repository": st.sampled_from([None, None, False]),
         "sent_by": st.none() | st.integers(0, 5),
         "files": st.lists(
@@ -3907,9 +3908,9 @@ def test_a_conversation_is_where_the_first_that_says_anything_puts_it(
     drawn: list[dict[str, Any]], lines: list[AnnotationEvent], order: Any
 ) -> None:
     """Said of it, or else of the nearest that sent it; the nearest rule for its folder, for that of its repository, for
-    an address; the repository; whatever its sender is in; the files most of its work was on, the changed ones first;
-    and what its folder is called. Written here in the plainest way, over an archive whose folders are known from logs
-    of their own."""
+    an address; the repository; the one that its folder would be a worktree of; whatever its sender is in; the files
+    most of its work was on, the changed ones first; and what its folder is called. Written here in the plainest way,
+    over an archive whose folders are known from logs of their own."""
     last: dict[str, AnnotationEvent] = {}
     for line in sorted(lines, key=lambda ev: (ev.at, ev.project is not None, ev.project or "")):
         last[line.target] = line
@@ -3947,6 +3948,8 @@ def test_a_conversation_is_where_the_first_that_says_anything_puts_it(
     def expected(i: int, below: frozenset[int] = frozenset()) -> Placed:
         if (found := known(i)).project is not None or i >= len(drawn):
             return found
+        if drawn[i]["folder"] == _WORKTREE:
+            return Placed("web", "folder", folder_ref("/c/.worktrees/web"))
         up = sender(i)
         if up is not None and up < len(drawn) and up not in below:
             if (sent_in := expected(up, below | {i}).project) is not None:
