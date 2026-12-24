@@ -13,7 +13,7 @@ import tempfile
 import threading
 import time
 from collections.abc import Callable, Iterator
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Literal, cast
 from unittest.mock import patch
@@ -1140,7 +1140,18 @@ class ExchangeMachine(RuleBasedStateMachine):
     def import_from_an_old_database(self, device: str, source: str) -> None:
         """The same rows again change nothing, also once they are erased."""
         said = self.written.setdefault((device, source), [f"{device} in {source}\n".encode()])
-        Vault(self.stores[device].vault, device).put(source, said[0])
+        Vault(self.stores[device].vault, device).put(source, said[-1])
+
+    @rule(device=st.sampled_from(_SPOKES))
+    def import_other_names(self, device: str) -> None:
+        """What a conversation is called since goes in once more, with what it was called before, unless that was
+        erased."""
+        vault = Vault(self.stores[device].vault, device)
+        if (said := self.written.get((device, _OLD_NAMES))) and not vault.generation(
+            Address(device, _OLD_NAMES)
+        ).erased:
+            said.append(said[-1] + f"and {len(said)}\n".encode())
+            vault.put(_OLD_NAMES, said[-1])
 
     @rule(name=st.sampled_from(_names))
     def erase_the_conversation(self, name: str) -> None:
@@ -1152,10 +1163,12 @@ class ExchangeMachine(RuleBasedStateMachine):
 
     @staticmethod
     def _texts(vault: Reader, at: Address) -> list[bytes | None]:
-        """What a source says, a text for each line or one for a whole object; None where it is erased."""
+        """What a source says, one for each line or for each whole object it has been; None where it is erased."""
         generation = vault.generation(at)
         if generation.shape == "blob":
-            return [None if generation.erased else vault.read(at)]
+            last = generation.address.generation or 0
+            objects = [vault.generation(replace(at, generation=n)) for n in range(1, last + 1)]
+            return [None if one.erased else vault.read(one.address) for one in objects]
         return [line.data for line in vault.lines(at)]
 
     @rule(

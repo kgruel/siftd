@@ -1934,6 +1934,8 @@ class NukeIndexMachine(RuleBasedStateMachine):
                 "update_branch",
                 "update_tag",
                 "update_owner",
+                "update_remote",
+                "read_log_anew",
                 "write_unread",
             ]
         ),
@@ -2011,6 +2013,24 @@ class NukeIndexMachine(RuleBasedStateMachine):
                         "INSERT INTO conversation_owners (conversation_id, user_id, assigned_at) VALUES (?, ?, ?)",
                         (cid, owner, "2026-04-05T12:00:00Z"),
                     )
+                mutated_consumed = True
+            elif op == "update_remote" and self.legacy_conv_ids:
+                cid = self.legacy_conv_ids[pick % len(self.legacy_conv_ids)]
+                its = "(SELECT workspace_id FROM conversations WHERE id = ?)"
+                remote = f"git@example:old/{branch}.git"
+                conn.execute(f"UPDATE workspaces SET git_remote = ? WHERE id = {its}", (remote, cid))
+                mutated_consumed = True
+            elif op == "read_log_anew" and self.legacy_conv_ids:  # siftd 0.17 gives it another id then
+                was = self.legacy_conv_ids.pop(pick % len(self.legacy_conv_ids))
+                now = _ulid("conv", was, self._bump_seq())
+                self.legacy_conv_ids.append(now)
+                for table, column in (
+                    ("conversations", "id"),
+                    ("conversation_owners", "conversation_id"),
+                    ("events", "conversation_id"),
+                    ("tag_assignments", "target_id"),
+                ):
+                    conn.execute(f"UPDATE {table} SET {column} = ? WHERE {column} = ?", (now, was))
                 mutated_consumed = True
             elif op == "write_unread":
                 seq = self._bump_seq()
