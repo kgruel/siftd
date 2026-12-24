@@ -9,10 +9,14 @@ A conversation is in one project at most. What decides it is the first of these 
 3. the repository it ran in, by its name (``repository``);
 4. for an agent, whatever the conversation that sent it is in (``sender``);
 5. the project that most of the files are in that it changed, or, if it changed none, read (``files``);
-6. its folder: what another log says of that which is no witness for the first five, such as one from ``siftd.db``; or,
-   where no log says so much as that there is no repository, what the folder is called (``folder``).
+6. its folder: what another log says of that which is no witness for the first five, such as one from ``siftd.db``;
+   where it is a place for worktrees, the project that its path names; or, where no log says so much as that there is no
+   repository, what the folder is called (``folder``).
 
-The first three are known, and the others are guesses. A folder that is in no repository names no project.
+The first three are known, and the others are guesses. That there is a repository is known from git, which was asked
+when the log was captured, from a remote or a branch that a log names, or from the folder above. What git says goes
+before what a path looks like, and a folder that is in no repository names no project. A path that is spelled so that it
+may lead elsewhere, as ``/w/api/../notes`` does, is no known folder: no rule is about it, and it has no name.
 
 What a log says of a folder it says of a folder of the machine that captured it, so only the logs of that machine are
 asked about it (:class:`Folders`). A log that came here from a server that is sent some projects only is no
@@ -86,6 +90,7 @@ class Facts:
     remote: str | None = None  # of its repository
     repository: str | None = None  # the folder of it, as git said when the log was captured
     in_repository: bool | None = None  # whether there is one, as far as anybody said when it ran or was captured
+    outside: bool = False  # git said that there is none, and the log does not say that there was
     old: bool = False  # from siftd.db: with a remote, its folder may be another checkout of the repository
     elsewhere: bool = False  # the log came from a server that is sent some projects only
     sent_by: str | None = None  # what the log calls the conversation that sent this one, an agent
@@ -97,18 +102,25 @@ def where_it_ran(
     """What is known of the place of a conversation, as :class:`Facts` take it: from the ``branch`` its log names, and
     from what git said of the folder when the log was captured, where ``repository`` is no text for none.
 
-    What is in a home folder that is a repository is not of that one, so neither is that one's remote its own."""
-    if repository and folder and folder != repository and _HOME.fullmatch(repository):
-        if repository in _upwards(folder):
-            remote, repository = None, None
+    What is in a home folder that is a repository is not of that one, so neither is that one's remote its own. Of a
+    folder that is spelled oddly only git can say where that is."""
+    at = _plain(repository)
+    if at and folder != at and _HOME.fullmatch(at) and (_plain(folder) is None or at in _upwards(folder or "")):
+        remote, at = None, None
     named = branch not in (None, "", NO_BRANCH)
     said_none = branch == NO_BRANCH or repository == ""
     return {
-        "folder": folder,
+        "folder": _plain(folder),
         "remote": remote,
-        "repository": repository or None,
-        "in_repository": True if named or repository else False if said_none else None,
+        "repository": at,
+        "in_repository": True if named or at else False if said_none else None,
+        "outside": repository == "" and not named and remote is None,
     }
+
+
+def _plain(folder: str | None) -> str | None:
+    """``folder``, if its path says where that is: a whole one, that goes back nowhere."""
+    return parse_target(ref)[1] if folder and (ref := _ref(folder_ref, folder)) is not None else None
 
 
 def places_over(folder: str | None, repository: str | None, remote: str | None) -> Iterator[str]:
@@ -191,10 +203,13 @@ class Folders:
         self._remotes: dict[str, str] = {}
         self._on_a_branch: set[str] = set()
         self._in_none: set[str] = set()
+        self._outside: set[str] = set()  # those that git says so of
         self._spelled: dict[str, set[str]] = {}
         for one in facts:
-            if one.elsewhere or (one.old and not with_old) or (folder := one.folder) is None:
+            if one.elsewhere or (one.old and not with_old) or (folder := one.folder or one.repository) is None:
                 continue
+            if one.outside:
+                self._outside.add(folder)
             if one.repository is not None:
                 self._at.setdefault(folder, one.repository)
                 self._at.setdefault(one.repository, one.repository)
@@ -209,7 +224,7 @@ class Folders:
                 self._spelled.setdefault(folder.replace("/", "-"), set()).add(folder)
 
     def repository_of(
-        self, folder: str, *, remote: str | None = None, at: str | None = None, sure: bool = False
+        self, folder: str, *, remote: str | None = None, at: str | None = None, sure: bool = False, likely: bool = False
     ) -> Repository | None:
         """The repository that ``folder`` is in, None when nothing says that it is in one.
 
@@ -225,24 +240,30 @@ class Folders:
         - with a remote of another name, by its own last segment;
         - by the nearest folder above it that is a repository, but for a home folder;
         - by its own last segment, when a log says that there is a repository.
+
+        A path alone does not say that there is a repository, however much it looks like the place of a worktree. For
+        what is ``likely``, that is enough.
         """
         if (at := at or self._at.get(folder)) is not None:
             remote = remote or self._remotes.get(folder) or self._remotes.get(at)
             return Repository(_called(at, remote), remote, at)
+        remote, sure = remote or self._remotes.get(folder), sure or folder in self._on_a_branch
+        there_is_one = sure or likely or remote is not None
+        if folder in self._outside and not there_is_one:
+            return None
         if inside := _INSIDE.fullmatch(folder):
-            return self.repository_of(inside[1], remote=remote or self._remotes.get(folder), sure=True)
-        remote = remote or self._remotes.get(folder)
+            return self.repository_of(inside[1], remote=remote, sure=there_is_one)
         shelf, dashed = _SHELF.fullmatch(folder), _SPELLED.fullmatch(folder)
         if shelf and self._is_known(shelf[1]):
             return self.repository_of(shelf[1], remote=remote)
-        if dashed:
+        if dashed and there_is_one:
             homes = [self.repository_of(home, remote=remote, sure=True) for home in self._spelled.get(dashed[1], ())]
             if len({home.name for home in homes if home is not None}) == 1:
                 return min((home for home in homes if home is not None), key=lambda home: home.folder)
         named = remote_name(remote) if remote is not None else None
         if named is not None and (root := _root_by_name(folder, named)) is not None:
             return Repository(named, remote, root)
-        if shelf and "/" in shelf[2]:
+        if shelf and "/" in shelf[2] and there_is_one:
             project = shelf[2].split("/")[0]
             return Repository(project, remote, f"{shelf[1]}/.worktrees/{project}")
         if named is not None:
@@ -250,7 +271,7 @@ class Folders:
             return Repository(named if borrowed else _called(folder, None), remote, folder)
         if (above := self._above(folder)) is not None:
             return above
-        if not (sure or folder in self._on_a_branch) or shelf or dashed or _LENT.fullmatch(folder):
+        if not sure or shelf or dashed or _LENT.fullmatch(folder):
             return None  # Of a worktree's own name nobody could say what it is a worktree of.
         return Repository(_called(folder, None), None, folder)
 
@@ -321,6 +342,7 @@ class _Placing:
         self._ran_in: dict[tuple[object, ...], Placed | None] = {}
         self._of_folder: dict[tuple[str, str], str | None] = {}
         self._senders = _senders(facts)
+        self._said_above: dict[str, tuple[Placed | None, bool]] = {}
 
     def all(
         self, files_of: Callable[[Collection[str]], Mapping[str, Touched]], wanted: Iterable[str]
@@ -336,9 +358,9 @@ class _Placing:
         left = [sid for sid in known if sid not in placed]
         touched = files_of(left) if left else {}
         for sid in left:
-            line = [sid]  # from this one up to the first that is placed: each goes with the next
-            while (up := self._senders[line[-1]].sid) is not None and up not in placed and up not in line:
-                line.append(up)
+            line = {(at := sid): None}  # from this one up to the first that is placed: each goes with the next
+            while (up := self._senders[at].sid) is not None and up not in placed and up not in line:
+                line[(at := up)] = None
             for one in reversed(line):
                 if one not in placed:
                     placed[one] = self._guessed(one, placed, touched.get(one, ()))
@@ -356,39 +378,56 @@ class _Placing:
         """What is said of the nearest conversation above this one of which anything is; and whether that is no more
         than another machine's log makes of it. Of a log that came from a server that is sent some projects only,
         nobody knows what it said before, so with one of these on the way it is doubtful too that nothing is said."""
-        foreign, received, seen = False, False, {sid}
-        while True:
-            up = self._senders[sid]
-            for ref in up.refs:
-                if ref in self._said.sessions:
-                    return Placed(self._said.sessions[ref], "said", ref), foreign
-            if up.sid is None or up.sid in seen:
-                return None, received
-            seen.add(sid := up.sid)
-            foreign, received = foreign or up.foreign, received or self._facts[sid].elsewhere
-            if (ref := self._facts[sid].ref) in self._said.sessions:
-                return Placed(self._said.sessions[ref], "said", ref), foreign
+        line, at, found = dict[str, None](), sid, None  # from this one up to the first that is known of
+        while found is None and at not in self._said_above and at not in line:
+            line[at] = None
+            up = self._senders[at]
+            if (ref := next((ref for ref in up.refs if ref in self._said.sessions), None)) is not None:
+                found = Placed(self._said.sessions[ref], "said", ref), False
+            elif up.sid is None:
+                found = None, False
+            elif (ref := self._facts[up.sid].ref) in self._said.sessions:
+                found = Placed(self._said.sessions[ref], "said", ref), up.foreign
+            else:
+                at = up.sid
+        steps = list(line)
+        if found is not None:
+            self._said_above[steps.pop()] = found
+        elif at in line:  # They sent each other, and nothing is said of any.
+            ring = steps[steps.index(at) :]
+            del steps[-len(ring) :]
+            received = any(self._facts[one].elsewhere for one in ring)
+            self._said_above |= dict.fromkeys(ring, (None, received))
+        for one in reversed(steps):
+            up = self._senders[one]
+            place, doubtful = self._said_above[str(up.sid)]
+            more = up.foreign if place is not None else self._facts[str(up.sid)].elsewhere
+            self._said_above[one] = place, doubtful or more
+        return self._said_above[sid]
 
     def _by_folder(self, one: Facts) -> Placed | None:
-        key = (one.device, one.folder, one.remote, one.repository, one.in_repository, one.old)
+        key = (one.device, one.folder, one.remote, one.repository, one.in_repository, one.outside, one.old)
         if key not in self._ran_in:
             self._ran_in[key] = self._place_of(one)
         return self._ran_in[key]
 
     def _place_of(self, one: Facts) -> Placed | None:
         """What is said of where a conversation ran, else the repository it ran in."""
-        if one.remote is not None and (one.old or one.folder is None):
+        folder = one.folder or one.repository
+        if one.remote is not None and (one.old or folder is None):
             address = repository_address(one.remote)
             name, at = remote_name(one.remote), repository_ref(address) if address else None
             rule = self._said.of_folder(one.folder) if one.folder is not None else None
             rule = rule or self._said.of_repository(one.remote)
             return rule or (Placed(name, "repository", at) if name else None)
-        if one.folder is None:
+        if folder is None:
             return None
-        found = self._folders[one.device].repository_of(
-            one.folder, remote=one.remote, at=one.repository, sure=one.in_repository is True
-        )
-        return self._place(one.folder, found)
+        found = None
+        if not one.outside:
+            found = self._folders[one.device].repository_of(
+                folder, remote=one.remote, at=one.repository, sure=one.in_repository is True
+            )
+        return self._place(folder, found)
 
     def _place(self, folder: str, found: Repository | None) -> Placed | None:
         if (rule := self._said.of_folder(folder)) is not None or found is None:
@@ -407,7 +446,8 @@ class _Placing:
         """What a folder makes likely that nothing is known of."""
         if one.folder is None:
             return Placed()
-        found = self._all_folders[one.device].repository_of(one.folder, sure=one.in_repository is True)
+        likely = not one.outside or _SHELVES.fullmatch(one.folder) is not None
+        found = self._all_folders[one.device].repository_of(one.folder, sure=one.in_repository is True, likely=likely)
         if found is not None and _HOME.fullmatch(found.folder):
             return Placed()
         if found is None and one.in_repository is None and self._may_name(one.device, one.folder):
@@ -454,7 +494,8 @@ class _Placing:
         projects: Counter[str] = Counter()
         for folder, count in Counter(path.rpartition("/")[0] or "/" for path in paths).items():
             if (key := (device, folder)) not in self._of_folder:
-                found = self._place(folder, self._folders[device].repository_of(folder))
+                known = _plain(folder) is not None
+                found = self._place(folder, self._folders[device].repository_of(folder, likely=True)) if known else None
                 self._of_folder[key] = found.project if found is not None else None
             if (project := self._of_folder[key]) is not None:
                 projects[project] += count

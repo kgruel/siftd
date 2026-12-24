@@ -3542,9 +3542,9 @@ _FOLDERS = (
     ("/Users/ada/Code/siftd", "ssh://git.example/org/siftd/", None, "siftd"),  # a mirror, on another machine
     ("/home/ada/code/siftd/.claude/worktrees/agent-1", None, None, "siftd"),
     ("/home/ada/code/siftd/.claude/worktrees/agent-1/docs", None, None, "siftd"),
-    ("/home/ada/code/.worktrees/siftd/ui-flow", None, None, "siftd"),
-    ("/home/ada/code/.worktrees/siftd/ui-flow/.claude/worktrees/wf_1", None, None, "siftd"),
-    ("/home/ada/.subtask/workspaces/-home-ada-code-siftd--7", None, None, "siftd"),
+    ("/home/ada/code/.worktrees/siftd/ui-flow", None, True, "siftd"),
+    ("/home/ada/code/.worktrees/siftd/ui-flow/.claude/worktrees/wf_1", None, True, "siftd"),
+    ("/home/ada/.subtask/workspaces/-home-ada-code-siftd--7", None, True, "siftd"),
     # A folder in a repository is the repository; one with a remote of another name keeps its own.
     ("/home/ada/code/loops/meta/notes", "git@host:org/loops.git", None, "loops"),
     ("/home/ada/code/loops/apps", None, None, "loops"),
@@ -3556,13 +3556,13 @@ _FOLDERS = (
     ("/home/ada/code/lab", "host/org/lab", None, "lab"),
     ("/home/ada/code/lab/.worktrees/spike", None, None, "lab"),
     ("/home/ada/code/lab/.worktrees/fix/lock", None, None, "lab"),
-    ("/srv/.worktrees/portal/feature/lamp", None, None, "portal"),
+    ("/srv/.worktrees/portal/feature/lamp", None, True, "portal"),
     ("/srv/own/.worktrees/feature/lamp", "host/org/own", None, "own"),
     ("/home/ada/.gemini/antigravity-cli/worktrees/7f/spike", "host/org/lab", None, "lab"),
     # Where the dashes were slashes: the archive knows the folder, or the remote says, or nobody does.
     ("/home/ada/code/mcp/comms", None, True, "comms"),
     ("/home/ada/code/mcp/comms/docs", None, None, "comms"),
-    ("/home/ada/.subtask/workspaces/-home-ada-code-mcp-comms--4", None, None, "comms"),
+    ("/home/ada/.subtask/workspaces/-home-ada-code-mcp-comms--4", None, True, "comms"),
     ("/home/ada/.subtask/workspaces/-home-ada-dots--1", "https://host/org/dotfiles/", None, "dotfiles"),
     # A home folder may be a repository, and what is in it is not of that one.
     ("/home/ada", "host/ada/dots", True, "ada"),
@@ -3573,6 +3573,11 @@ _FOLDERS_BY_NAME = (
     ("/home/ada/notes/trip", None, None, "trip"),
     ("/Users/ada/Code/pile", None, None, "pile"),  # as the one on another machine, whatever that is in
     ("/home/ada/code/sketch", None, None, "sketch"),
+    # The place of a worktree says of which project it is one, and not that it is one.
+    ("/home/ada/code/.worktrees/siftd/old", None, None, "siftd"),
+    ("/home/ada/code/.worktrees/siftd/old/.claude/worktrees/wf_2", None, None, "siftd"),
+    ("/home/ada/.subtask/workspaces/-home-ada-code-siftd--8", None, None, "siftd"),
+    ("/srv/gone/.claude/worktrees/x", None, None, "gone"),
     # Whose worktree it is, nobody could say; nor what a place is that repositories are kept in, or things pass through.
     ("/home/ada/.subtask/workspaces/-home-ada-code-tbd-v2--4", None, True, None),
     ("/home/ada/.gemini/antigravity-cli/worktrees/7f/lamp", None, True, None),
@@ -3635,7 +3640,8 @@ def test_a_dashed_name_that_spells_two_folders_is_neither() -> None:
 def test_where_a_conversation_ran_is_told_by_its_log_and_by_git() -> None:
     """The branch that a log names, and where git said the repository is, or that there is none. A home folder that is
     a repository has only itself in it, and worktrees of it elsewhere."""
-    remote, silent = "host/me/dots", {"repository": None, "in_repository": None}
+    remote, silent = "host/me/dots", {"repository": None, "in_repository": None, "outside": False}
+    there = {"in_repository": True, "outside": False}
     for folder, branch, repository, told in (
         ("/w/x", None, None, silent),
         ("/w/x", "main", None, silent | {"in_repository": True}),
@@ -3643,9 +3649,9 @@ def test_where_a_conversation_ran_is_told_by_its_log_and_by_git() -> None:
         ("/w/x", None, "", silent | {"in_repository": False}),
         ("/w/x", "", None, silent),
         ("/w/x", "main", "", silent | {"in_repository": True}),
-        ("/w/x", "HEAD", "/w", {"repository": "/w", "in_repository": True}),
-        ("/home/ada", None, "/home/ada", {"repository": "/home/ada", "in_repository": True}),
-        ("/tmp/fix", None, "/home/ada", {"repository": "/home/ada", "in_repository": True}),
+        ("/w/x", "HEAD", "/w", {"repository": "/w"} | there),
+        ("/home/ada", None, "/home/ada", {"repository": "/home/ada"} | there),
+        ("/tmp/fix", None, "/home/ada", {"repository": "/home/ada"} | there),
         ("/home/ada/notes", None, "/home/ada", silent),
         ("/home/ada/notes", "main", "/home/ada", silent | {"in_repository": True}),
         (None, None, None, silent),
@@ -3655,6 +3661,12 @@ def test_where_a_conversation_ran_is_told_by_its_log_and_by_git() -> None:
             **{"folder": folder, "remote": its_own},
             **told,
         }
+    assert where_it_ran("/w/x", remote=None, branch=None, repository="")["outside"]
+    for odd in ("/w/x/../y", "//w/x", "w/x", "C:\\w\\x", "~/x"):  # Nobody but git knows where that is.
+        told = where_it_ran(odd, remote=remote, branch="main", repository="/w/y")
+        assert told == {"folder": None, "remote": remote, "repository": "/w/y"} | there
+        nobody = where_it_ran(odd, remote=remote, branch=None, repository="/home/ada")
+        assert (nobody["folder"], nobody["repository"], nobody["remote"]) == (None, None, None)
 
 
 def test_a_folder_goes_by_what_siftd_db_says_of_it_as_a_guess() -> None:
@@ -3736,6 +3748,7 @@ def _covering(place: str | None, rules: Collection[str]) -> str | None:
 
 # Every way in which one log says which repository its folder is in, by git or by a remote alone: what that is called,
 # the folder it is at, and its address.
+_BRANCH = {"branch": True}
 _WAYS = (
     ("/c/api/docs", {"remote": "git@host:org/api.git", "repository": "/c/api"}, "api", "/c/api", "host/org/api"),
     ("/c/siftd/main", {"remote": "host/org/siftd", "repository": "/c/siftd/main"}, "siftd", "/c/siftd/main", None),
@@ -3744,12 +3757,12 @@ _WAYS = (
     ("/c/lib/src", {"remote": "https://host/org/lib/"}, "lib", "/c/lib", None),
     ("/c/fork", {"remote": "host/org/upstream"}, "fork", "/c/fork", None),
     ("/c/fork/.claude/worktrees/w", {"remote": "host/org/upstream"}, "fork", "/c/fork", None),
-    ("/c/lone/.claude/worktrees/w", {}, "lone", "/c/lone", None),
+    ("/c/lone/.claude/worktrees/w", _BRANCH, "lone", "/c/lone", None),
     ("/c/fork/.worktrees/w", {"remote": "host/org/upstream"}, "fork", "/c/fork", None),
     ("/c/.worktrees/zed/w", {"remote": "host/org/upstream"}, "zed", "/c/.worktrees/zed", None),
     ("/h/.subtask/workspaces/-c-fork--1", {"remote": "host/org/upstream"}, "fork", "/c/fork", None),
-    ("/h/.subtask/workspaces/-c-x-y-z--1", {}, "z", "/c/x-y/z", None),  # it spells two that are called alike
-    ("/h/.subtask/workspaces/-c-plain--1", {}, "plain", "/c/plain", None),
+    ("/h/.subtask/workspaces/-c-x-y-z--1", _BRANCH, "z", "/c/x-y/z", None),  # it spells two that are called alike
+    ("/h/.subtask/workspaces/-c-plain--1", _BRANCH, "plain", "/c/plain", None),
     ("/h/.gemini/antigravity-cli/worktrees/u/w", {"remote": "host/org/lent"}, "lent", None, None),
 )
 _FOLDER_RULES = ["/c", "/c/api", "/c/api/docs", "/c/fork", "/c/.worktrees", "/c/lone/.claude", "/h", "/srv/tool.git"]
@@ -3920,6 +3933,34 @@ def test_a_conversation_is_where_the_first_that_says_anything_puts_it(
         assert placed[ref] == expected(i), (i, sent_in_a_ring)
         some = _placing_of(ran, lines, drawn, ref_of, ref)
         assert some == {ref: placed[ref]}, "asked alone, it is where it is among all"
+
+
+class _Counted(dict[str, Facts]):
+    """The conversations, and how often one was looked up."""
+
+    asked = 0
+
+    def get(self, ref: str, default: Any = None) -> Any:
+        self.asked += 1
+        return super().get(ref, default)
+
+    def __getitem__(self, ref: str) -> Facts:
+        self.asked += 1
+        return super().__getitem__(ref)
+
+
+@pytest.mark.parametrize("ring", [False, True])
+def test_who_sent_whom_is_followed_once_however_long_the_chain(ring: bool) -> None:
+    """Agents that send each other: where the last of a chain stands is asked of each in it, but not of each anew."""
+
+    def asked(n: int) -> int:
+        last = f"c{n - 1}" if ring else None
+        ran = [_ran("/c/plain", name=f"c{i}", sent_by=f"c{i - 1}" if i else last) for i in range(n)]
+        facts = _Counted({one.ref: one for one in ran})
+        place_all(facts, Said.of([]), lambda _refs: {})
+        return facts.asked
+
+    assert asked(400) <= 4.2 * asked(100)
 
 
 def _is_in_a_ring(i: int | None, sender: Callable[[int], int | None]) -> bool:

@@ -40,7 +40,7 @@ It keeps everything 0.17 had of each conversation as it was, with its id, so wha
 
 ## Projects
 
-A conversation is in one project at most, and has any number of tags. siftd names the project by itself: it is the repository the conversation ran in, wherever a worktree of that stood. When siftd captures a log it asks git where the repository is, so that it is known after the worktree is gone. Where nothing says that there is a repository, siftd guesses, by the conversation that sent this one, by the files it worked on, or by the name of its folder. It says that this is a guess.
+A conversation is in one project at most, and has any number of tags. siftd names the project by itself: it is the repository the conversation ran in, wherever a worktree of that stood. When siftd captures a log it asks git where the repository is, so that it is known after the worktree is gone. Where nothing says that there is a repository, siftd guesses, by the conversation that sent this one, by the files it worked on, or by the name of its folder, as where that is called what a worktree would be. It says that this is a guess.
 
 What you say goes before all of that:
 
