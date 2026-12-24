@@ -159,9 +159,7 @@ def _describe_clusters(
         path, _ = _top_item(Counter(path for project, path in folders if project == ws))
         hs, hs_n = _top_item(Counter(grounds.get(ids[i], ((None, None), None))[1] for i in m_idx))
         leaf = ws.strip("/").lower() or None if ws else None
-        ws_info[c.id] = (
-            {"name": leaf or "unknown", "path": path, "share": max(0.01, round(ws_n / size, 2))} if ws else None
-        )
+        ws_info[c.id] = {"name": leaf or ws, "path": path, "share": max(0.01, round(ws_n / size, 2))} if ws else None
         hs_info[c.id] = {"name": hs, "share": max(0.01, round(hs_n / size, 2))} if hs else None
         leads[c.id] = leaf if ws and (ws_n / size) >= 0.6 and platmap.reads_as_name(leaf or "") else None
         spares[c.id], strike[c.id] = [leaf, hs], set(platmap.WORD.findall(leaf or "")) | ({leaf} if leaf else set())
@@ -185,7 +183,7 @@ def _describe_clusters(
                 "size": size,
                 "name": c_names.get(c.id) or "unnamed",
                 "terms": list(c_terms.get(c.id, []))[:2],
-                "workspace": ws_info.get(c.id) or {"name": "unknown", "path": "", "share": 1.0},
+                "workspace": ws_info.get(c.id),  # None where not one of them is in a project.
                 "harness": hs_info.get(c.id) or {"name": "unknown", "share": 1.0},
                 "centre": [round(float(x[ci]), 4), round(float(y[ci]), 4)],
                 "exemplars": exemplars[:3],
