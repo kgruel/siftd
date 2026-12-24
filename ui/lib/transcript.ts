@@ -569,6 +569,7 @@ function knownBy(c: any): { known: string; guess: boolean } {
     case 'repository': return { known: 'By the repository it ran in.', guess: false };
     case 'sender': return { known: 'A guess: the conversation that sent it is in it.', guess: true };
     case 'files': return { known: 'A guess: most of the files it touched are in it.', guess: true };
+    case 'folder': return { known: 'A guess, by the folder it ran in.', guess: true };
     default: return { known: 'A guess: nothing here says so for certain.', guess: true };
   }
 }
