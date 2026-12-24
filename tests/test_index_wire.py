@@ -1248,9 +1248,7 @@ def test_a_place_on_the_atlas_where_no_conversation_has_a_project_names_none(tmp
     vault = Vault(tmp_path / "vault", "laptop")
     for k, topic in enumerate(("sqlite fts5 search", "sqlite btree vacuum", "kubernetes pod", "kubernetes probe") * 2):
         path = tmp_path / "logs" / f"loose-{k}.jsonl"
-        log = _write_vault_cc_log(
-            path, f"loose-{k}", workspace="/scratch", topic=topic, ts=f"2026-04-0{k + 1}T10:00:00Z"
-        )
+        log = _write_vault_cc_log(path, f"loose-{k}", workspace="/tmp", topic=topic, ts=f"2026-04-0{k + 1}T10:00:00Z")
         capture_source(vault, claude_code.HARNESS, log, force=True)
     rebuild_index(
         index_path=tmp_path / "index.db",
