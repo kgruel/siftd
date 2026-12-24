@@ -77,7 +77,7 @@ from siftd.paths import account_dirs  # noqa: E402
 from siftd.peek.board import LiveBoard  # noqa: E402
 from siftd.serve.app import create_app  # noqa: E402
 from siftd.serve.origin import configured_hosts, refusal  # noqa: E402
-from siftd.serve.refresh import Refresher  # noqa: E402
+from siftd.serve.refresh import Refresher, Replaced  # noqa: E402
 from siftd.surface.erase import CannotErase, erase_conversation  # noqa: E402
 from siftd.surface.importing import import_old_database  # noqa: E402
 from siftd.surface.live import LiveDesk  # noqa: E402
@@ -736,25 +736,33 @@ def test_columns_say_what_the_rows_say_and_are_confirmed_by_name(
             assert client.get(f"/api/v1/conversations?{bad}", headers=alice).status_code == 400
 
 
-def test_an_index_of_another_version_is_unavailable_and_the_server_healthy(tmp_path: Path) -> None:
-    """The container stays up on it, and every other route says what to do."""
+@pytest.mark.parametrize("version", ["1", "99"], ids=["older", "newer"])
+def test_an_index_of_another_version_is_unavailable_and_the_server_healthy(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], version: str
+) -> None:
+    """The container stays up on it, and every other route says what to do: to make an older one anew, and to restart
+    the server for one that a newer siftd made, which the log says once and the health check too."""
     idx = tmp_path / "index.db"
     idx_rebuild.rebuild_index(index_path=idx, vault_dir=tmp_path / "vault", annotations_dir=tmp_path / "ann")
     conn = open_index_rw(idx, ensure_schema=False)
     try:
-        conn.execute("UPDATE index_meta SET value = '1' WHERE key = 'schema_version'")
+        conn.execute("UPDATE index_meta SET value = ? WHERE key = 'schema_version'", (version,))
         conn.commit()
     finally:
         conn.close()
     with TestClient(app=create_app(index_path=idx, annotations_dir=tmp_path / "ann")) as client:
         health = client.get("/api/v1/health")
-        assert (health.status_code, health.json()["migration_pending"]) == (200, True)
+        newer = version == "99"
+        assert (health.status_code, health.json()["migration_pending"]) == (200, not newer)
+        assert health.json().get("restart", "").startswith("restart siftd serve") is newer
         refused = [
             client.get(f"/api/v1/{route}") for route in ("conversations", "conversations?shape=columns", "stats")
         ]
         refused.append(client.post("/api/v1/tag", json={"action": "apply", "entity_id": "s_1", "tags": ["pin"]}))
         for answer in refused:
-            assert answer.status_code == 503 and "run 'siftd ingest'" in answer.json()["error"]
+            assert answer.status_code == 503 and ("run 'siftd ingest'" in answer.json()["error"]) is not newer
+            assert ("restart siftd serve" in answer.json()["error"]) is newer
+    assert capsys.readouterr().err.count("restart siftd serve") == newer
 
 
 def test_a_conversation_is_saved_as_the_file_siftd_export_writes(
@@ -1834,6 +1842,44 @@ def test_nobody_waits_for_a_survey_after_an_update(tmp_path: Path) -> None:
                     await anyio.sleep(0.05)
             assert await one.updated() and not one.failed
             await until("<<")
+
+    with anyio.from_thread.start_blocking_portal() as portal:
+        portal.call(_within, 60, scenario)
+
+
+def test_a_server_ends_for_another_siftd_once_that_one_stands_there_and_starts(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """And for nothing less: not while it is still being put there, nor for one that does not know the command, which
+    the log says once. Where only the old one is gone, the new one may stand somewhere else."""
+    fine, not_so = ([sys.executable, "-c", f"import sys; sys.exit({rc})"] for rc in (0, 2))
+
+    async def ends(command: list[str], *looks: str | None) -> bool:
+        """Whether the server is ended when it finds this at its ``looks``, and the last of it from then on."""
+        over, looked = anyio.Event(), 0
+
+        def look() -> str | None:
+            nonlocal looked
+            looked += 1
+            if looked == len(looks) + 20:
+                over.set()
+            return looks[min(looked, len(looks)) - 1]
+
+        async with (replaced := Replaced(command, every=0.001, look=look, end=over.set)).running(None):
+            await over.wait()
+        assert replaced.by_another is (looked < len(looks) + 20)
+        return replaced.by_another
+
+    async def scenario() -> None:
+        for looks in (["old"], ["old", None, "ne", None, "old"], [None]):
+            assert not await ends(fine, *looks)
+        assert not caplog.records
+        for looks in (["old", None, "ne", "new"], ["old", None]):
+            assert await ends(fine, *looks)
+            assert "starts anew" in caplog.records.pop().getMessage()
+            for command in (not_so, ["/nowhere/siftd"]):
+                assert not await ends(command, *looks)
+                assert "restart siftd serve" in caplog.records.pop().getMessage() and not caplog.records
 
     with anyio.from_thread.start_blocking_portal() as portal:
         portal.call(_within, 60, scenario)

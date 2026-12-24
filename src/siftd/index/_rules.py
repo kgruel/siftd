@@ -486,28 +486,76 @@ FILE_TOOLS = {
     "read_file": "r",
     "edit_file": "e",
     "write_file": "w",
+    "apply_patch": "e",
 }
 SHELL_TOOL = "shell.execute"
+SHELL_TOOLS = (SHELL_TOOL, "shell")  # as Codex called it at first, whose logs name it so
+PATCH_BEGINS = "*** Begin Patch"
+_PATH_KEYS = ("file_path", "path", "Path", "filePath", "AbsolutePath", "TargetFile")
+_PATCH_KEYS = ("raw", "patchText", "patch", "input")
+_COMMAND_KEYS = ("command", "cmd", "raw")
+_APPLIES = re.compile(r"\bapply_?patch\b")
+_GOES_TO = re.compile(r"""(?:^|[;&|(\n])\s*cd\s+("[^"\n]+"|'[^'\n]+'|[^\s;&|)]+)""")
+_PATCH_LINE = re.compile(r"^\*\*\* (?:(Add|Update|Delete) File|Move to): (.*\S)", re.MULTILINE)
 
 
 def canonical_tool_name(harness: str, raw_name: str | None) -> str:
     return _TOOL_ALIASES.get(harness, {}).get(raw_name, raw_name) if raw_name else "unknown"
 
 
-def extract_file_path(input_data: Mapping[str, Any] | None, *, workspace_path: str | None = None) -> str | None:
-    if not isinstance(input_data, Mapping) or not (
-        raw := next(
-            (v.strip() for k in ("file_path", "path", "Path") if isinstance(v := input_data.get(k), str) and v.strip()),
-            None,
-        )
-    ):
-        return None
-    if not raw.startswith("/"):
-        if not (workspace_path and workspace_path.startswith("/")):
+def _absolute(path: str, folder: str | None) -> str | None:
+    """``path``, which may start from ``folder``; None where nobody can say from where it does."""
+    if not path.startswith("/"):
+        if not (folder and folder.startswith("/")):
             return None
-        raw = str(PurePosixPath(workspace_path) / raw)
-    cleaned = str(PurePosixPath(raw)).rstrip("/") or "/"
+        path = str(PurePosixPath(folder) / path)
+    cleaned = str(PurePosixPath(path)).rstrip("/") or "/"
     return cleaned if cleaned.startswith("/") else None
+
+
+def _said(given: Mapping[str, Any], keys: Sequence[str]) -> str:
+    """The first of ``keys`` that says something."""
+    return next((said.strip() for said in map(given.get, keys) if isinstance(said, str) and said.strip()), "")
+
+
+def _patched(patch: str) -> dict[str, str]:
+    """The files that a patch in the form of ``apply_patch`` changes, as it names them, and how. Each has a header, and
+    no line of a file can look like one: those begin with a space, a plus or a minus."""
+    _, begins, body = patch.partition(PATCH_BEGINS)
+    if begins and body.lstrip(" ").startswith("\\n"):  # a string in a script that makes the call
+        body = body.replace("\\n", "\n")
+    ops = {"Add": "w", "Update": "e", "Delete": "e", "": "w"}  # one that is moved is written where it goes
+    return {path: ops[how] for how, path in _PATCH_LINE.findall(body)}
+
+
+def touched_files(tool: str, given: Mapping[str, Any] | None, *, workspace_path: str | None = None) -> dict[str, str]:
+    """The files that a tool call names, by their whole paths, and whether it reads (``r``), edits (``e``) or writes
+    (``w``) each. ``tool`` is its :func:`canonical_tool_name`, and ``given`` what it was called with.
+
+    A tool for files names one, or has a patch that names several. A shell command names those of the patch that it
+    gives to ``apply_patch``, and of any other command nobody can say what it does to which.
+    """
+    if not isinstance(given, Mapping):
+        return {}
+    folder = workspace_path
+    if tool in SHELL_TOOLS:
+        words = given.get("command")  # the last of which may be a script, `bash -lc` before it
+        command = "\n".join(map(str, words)) if isinstance(words, list) else _said(given, _COMMAND_KEYS)
+        before, begins, _ = command.partition(PATCH_BEGINS)
+        if not begins or not _APPLIES.search(before):
+            return {}
+        for typed in filter(None, (_said(given, ("workdir",)), *_GOES_TO.findall(before))):
+            goes_to = typed.strip("\"'")
+            only_the_shell_knows = goes_to.startswith(("~", "-")) or "$" in goes_to
+            folder = None if only_the_shell_knows else _absolute(goes_to, folder)
+        named = _patched(command)
+    elif tool not in FILE_TOOLS:
+        return {}
+    elif path := _said(given, _PATH_KEYS):
+        named = {path: FILE_TOOLS[tool]}
+    else:
+        named = _patched(_said(given, _PATCH_KEYS))
+    return {whole: op for path, op in named.items() if (whole := _absolute(path, folder))}
 
 
 def reading_place(seq: int, *, thinking: bool = False) -> int:

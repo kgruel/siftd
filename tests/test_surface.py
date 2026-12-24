@@ -38,6 +38,7 @@ from zoneinfo import ZoneInfo
 import anyio
 import httpx
 import pytest
+import tomlkit
 from faceplate import Answer, BadInput, Caller, NotFound, Remainder, Unavailable, input_schema, to_json
 from faceplate import call as faceplate_call
 from ftsvec import EmbedderUnavailable
@@ -64,6 +65,7 @@ from siftd.config import device_name
 from siftd.ids import session_id, session_ref
 from siftd.index import (
     EMBEDDER_BACKENDS,
+    FOLD_VERSION,
     EmbedderConfigError,
     EmbedderExtraMissingError,
     IndexBusyError,
@@ -767,6 +769,12 @@ _ANEW = (
             _ANEW,
         ),
         (
+            "UPDATE index_meta SET value = '99' WHERE key = 'fold_version'",
+            "newer",
+            "was made with a newer siftd, and this one leaves it as it is",
+            "",
+        ),
+        (
             "UPDATE index_meta SET value = replace(value, '\"ir\":', '\"ir\":9') WHERE key = 'build_stamp'",
             "other-harnesslog",
             "another harnesslog than the one installed",
@@ -777,7 +785,8 @@ _ANEW = (
 def test_doctor_says_when_the_index_is_not_this_siftd_s(
     tmp_path: Path, change: str | None, standing: str, says: str, before: str
 ) -> None:
-    """And the next ingest settles it, as it says, after it has said so itself; the one after that says nothing."""
+    """And the next ingest settles it, as it says, after it has said so itself; the one after that says nothing. One
+    that a newer siftd made only a rebuild touches: an ingest and an erasure fail before they do anything to it."""
     ctx = _ctx(tmp_path)
     claude = next(h for h in HARNESSES if h.name == "claude_code")
     capture_vault.capture_source(
@@ -800,6 +809,15 @@ def test_doctor_says_when_the_index_is_not_this_siftd_s(
     assert f"harnesslog {told['harnesslog']['version']} does not know" not in text and "Nothing to report" not in text
     assert ("The harnesslog that read the logs did not know" in text) is (standing == "other-harnesslog")
     again = (*_paths(ctx), "ingest", "--skip-capture", "--no-atlas")
+    if standing == "newer":
+        stood, kept = ctx.index_path.read_bytes(), _everything_under(ctx.vault_dir)
+        refused = "error: the index was made with a newer siftd: upgrade this one"
+        for command in (again, (*_paths(ctx), "erase", session_id(session_ref("claude_code", "odd")))):
+            rc, out, err = _siftd(*command)
+            assert (rc, out) == (3, "") and err.startswith(refused) and err.count("\n") == 1, err
+        assert (ctx.index_path.read_bytes(), _everything_under(ctx.vault_dir)) == (stood, kept)
+        rc, _out, err = _siftd(*_paths(ctx), "rebuild", "--no-atlas", "--quiet")
+        assert (rc, err) == (0, "")
     rc, _out, err = _siftd(*again)
     assert rc == 0 and (before in err and err.count("\n") == 1 if before else err == ""), err
     assert _doctor(ctx)["index"]["standing"] == "current"
@@ -1750,7 +1768,10 @@ def test_siftd_db_import_takes_in_what_only_the_old_database_has(
         said = {"type": "user", "sessionId": sid, "uuid": "u1", "timestamp": "2026-06-05T14:00:00Z"}
         log.write_text(json.dumps({**said, "message": {"role": "user", "content": prompt}}) + "\n")
         assert run("capture", "--path", str(log), "--force", "--quiet") == (0, "", "")
-    refused("run `siftd ingest` first")
+    for version, why in (("99", "made with a newer siftd"), (str(FOLD_VERSION), "run `siftd ingest` first")):
+        with contextlib.closing(sqlite3.connect(tmp_path / "index.db")) as conn, conn:
+            conn.execute("UPDATE index_meta SET value = ? WHERE key = 'fold_version'", (version,))
+        refused(why)
     assert run(*ingest) == (0, "", "")
 
     before, stores = rows(), _everything_under(tmp_path)
@@ -1965,14 +1986,17 @@ def test_a_server_that_is_not_set_up_whole_is_asked_nothing(
 
 
 @pytest.mark.parametrize(
-    "command", [("stats",), ("search", "x"), ("db", "push", "home"), ("serve",), ("auth", "status"), ("rebuild",)]
+    "command",
+    [("stats",), ("search", "x"), ("db", "push", "home"), ("serve",), ("auth", "status"), ("rebuild",), ("config",)],
 )
-@pytest.mark.parametrize("named", [True, False])
-def test_a_config_that_cannot_be_read_is_said_in_a_line(tmp_path: Path, command: tuple[str, ...], named: bool) -> None:
+@pytest.mark.parametrize(("named", "says"), [(True, b"[sync.remotes.home\n"), (False, b'name = "\xff"\n')])
+def test_a_config_that_cannot_be_read_is_said_in_a_line(
+    tmp_path: Path, command: tuple[str, ...], named: bool, says: bytes
+) -> None:
     """And nothing is done with the default places instead, also where the command says all that is read first."""
     config = tmp_path / "config.toml" if named else config_file()
     config.parent.mkdir(exist_ok=True)
-    config.write_text("[sync.remotes.home\n")
+    config.write_bytes(says)
     rc, out, err = _siftd(*command, "--device=laptop", *([f"--config={config}"] if named else []))
     assert (rc, out) == (2, "") and err.startswith(f"error: {config} cannot be read: ") and err.count("\n") == 1
     assert not data_dir().exists()
@@ -2100,6 +2124,50 @@ def test_a_named_config_is_the_only_one_that_any_command_reads(
     if says == "all":
         assert not data_dir().exists()
         assert [log.stem for log in places["annotations_dir"].iterdir()] == ["from-the-named"]
+
+
+_NEEDS = {  # the commands that a value stops
+    "device.name": (("query",), ("doctor",), ("ingest",), ("db", "push", "x"), ("mcp",), ("serve",)),
+    "serve.port": (("serve",),),
+}
+
+
+@pytest.mark.parametrize(
+    ("key", "bad", "good"),
+    [
+        *(("device.name", bad, "homelab") for bad in ("---", "_._", "日本", ["a"])),
+        *(("serve.port", bad, 8485) for bad in ("eighty", -1, 65536, 80.5, {"a": 1})),
+    ],
+)
+def test_a_value_that_cannot_be_used_is_refused_where_it_is_set_and_said_where_it_stands(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, key: str, bad: Any, good: Any
+) -> None:
+    """And `siftd config`, which mends it, works with it."""
+    monkeypatch.setitem(sys.modules, "uvicorn", types.SimpleNamespace(run=lambda *_, **__: pytest.fail("it started")))
+    monkeypatch.setattr("siftd.cli.run_mcp_stdio", lambda **_: pytest.fail("it started"))
+    where = [f"--{of}={tmp_path / of}" for of in ("config", "index", "vault", "annotations", "legacy-db")]
+    file, typed = tmp_path / "config", f"--value={bad if isinstance(bad, str) else json.dumps(bad)}"
+
+    def refused(*command: str) -> None:
+        rc, out, err = _siftd(*where, *command)
+        assert (rc, out, err.count("\n")) == (2, "", 1) and re.match("error: .*is no (device name|port),", err)
+
+    refused("config", key, typed)
+    assert not file.exists()
+    table, name = key.split(".")
+    file.write_text(stood := tomlkit.dumps({table: {name: bad}}))
+    for command in _NEEDS[key]:
+        refused(*command)
+    refused("config", key, typed)
+    assert file.read_text() == stood
+    for rest in ((), (key,), (key, f"--value={good}")):
+        assert _siftd(where[0], "config", *rest)[0] == 0
+    assert tomlkit.parse(file.read_text()).unwrap() == {table: {name: good}}
+    if key == "device.name" and isinstance(bad, str):
+        assert _siftd(*where, "ingest", "--skip-capture", "--quiet")[0] == 0
+        refused(f"--device={bad}", "query")
+        monkeypatch.setenv("SIFTD_DEVICE", bad)
+        refused("query")
 
 
 @pytest.mark.parametrize(

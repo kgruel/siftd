@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from siftd.index._db import StoresGoneError
+from siftd.index._db import NewerIndexError, StoresGoneError
 from siftd.index.embedder import (
     EMBEDDER_BACKENDS,
     EmbedderConfigError,
@@ -41,6 +41,7 @@ __all__ = [
     "FoldedSession",
     "IndexBusyError",
     "IndexUnavailableError",
+    "NewerIndexError",
     "NotAnIndexError",
     "RebuildResult",
     "SearchEmbedder",

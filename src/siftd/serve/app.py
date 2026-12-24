@@ -22,7 +22,7 @@ from litestar.response import Response
 from litestar.static_files import create_static_files_router
 
 from siftd.config import device_name
-from siftd.index import IndexBusyError, IndexUnavailableError, SearchEmbedder
+from siftd.index import IndexBusyError, IndexUnavailableError, NewerIndexError, SearchEmbedder
 from siftd.index.query import AmbiguousPrefixError
 from siftd.paths import accounts_dir as default_accounts_dir
 from siftd.paths import annotations_dir as default_annotations_dir
@@ -31,7 +31,7 @@ from siftd.paths import vectors_dir as default_vectors_dir
 from siftd.serve.auth import create_auth_middleware, validate_auth_config
 from siftd.serve.erase_routes import erase_route, erasure_route, me_route
 from siftd.serve.origin import refusal
-from siftd.serve.refresh import Refresher
+from siftd.serve.refresh import Refresher, Replaced
 from siftd.serve.routes import (
     KeptColumns,
     atlas_route,
@@ -207,6 +207,7 @@ def create_app(
     config_path: Path | None = None,
     live: LiveDesk | None = None,
     refresher: Refresher | None = None,
+    replaced: Replaced | None = None,
     names: Collection[str] | None = None,
 ) -> Litestar:
     """Create the Litestar ASGI application serving the Sieve JSON routes, push and pull, OIDC, and optional Sieve UI.
@@ -216,6 +217,7 @@ def create_app(
     written to ``accounts_dir``, for a conversation that is an account's, or else to ``annotations_dir``.
     ``legacy_db`` is the ``siftd.db`` whose conversations are in the index too, to say whose text is still in there.
     ``refresher`` brings the index up to date after a push; without one, that is somebody else's to do.
+    ``replaced`` ends the server when another siftd is installed, for whoever then starts it again.
     ``names`` are those a server without sign-in is reached by, besides loopback and addresses: whoever puts the
     application on a socket gives them, and it answers to no other.
     """
@@ -255,11 +257,23 @@ def create_app(
 
         return _handle
 
+    told: set[str] = set()
+
+    def _of_a_newer_siftd(_request: Any, exc: Any) -> Response:
+        """Every request meets it until somebody does something about it, so the log has it once."""
+        again = "if that does not help, upgrade the siftd that runs it"
+        why = f"the index was made with {exc.made_with}: restart siftd serve; {again}"
+        if why not in told:
+            log.error(why)
+        told.add(why)
+        return Response(content={"error": why, "kind": "newer_index"}, status_code=503)
+
     return Litestar(
         route_handlers=route_handlers,
-        lifespan=[refresher.running] if refresher is not None else [],
+        lifespan=[runs.running for runs in (refresher, replaced) if runs is not None],
         exception_handlers={
             IndexBusyError: _err_handler(503, "index is busy", headers={"Retry-After": "1"}),
+            NewerIndexError: _of_a_newer_siftd,
             IndexUnavailableError: _err_handler(503, "index unavailable"),
             EmbedderUnavailable: _err_handler(503, "embedder unavailable"),
             AmbiguousPrefixError: lambda _request, exc: Response(content=exc.to_dict(), status_code=400),

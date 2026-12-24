@@ -3,15 +3,23 @@
 from __future__ import annotations
 
 import contextlib
+import json
 import sqlite3
 import threading
 from collections import OrderedDict
-from collections.abc import Callable, Hashable, Iterator
+from collections.abc import Callable, Hashable, Iterator, Mapping
 from pathlib import Path
 from typing import Any
 
+import harnesslog
+
+from siftd import __version__
 from siftd.index import schema as idx_schema
 from siftd.index.schema import INDEX_SCHEMA_VERSION, open_index_ro, read_schema_version
+from siftd.index.stamp import FOLD_VERSION, made_with_newer
+
+#: What makes the indexes of this siftd: an index notes it.
+MADE_BY = {"siftd": __version__, "harnesslog": harnesslog.__version__}
 
 
 class IndexBusyError(Exception):
@@ -20,6 +28,20 @@ class IndexBusyError(Exception):
 
 class IndexUnavailableError(Exception):
     """Raised when the index database does not exist, is unreadable, or was written by another version."""
+
+
+class NewerIndexError(IndexUnavailableError):
+    """Raised instead of changing an index that a newer siftd made, or of reading one whose tables it changed.
+
+    ``made_with`` says with what: only the version of the newer one can do more with it."""
+
+    def __init__(self, name: str = "siftd", *, made: str | None = None, own: str = __version__) -> None:
+        versions = f" ({made}, and this is {own})" if made not in (None, own) else ""
+        self.made_with = f"a newer {name}{versions}"
+        super().__init__(
+            f"the index was made with {self.made_with}: upgrade this one (`siftd upgrade`), or start it again if it "
+            "has been running since before an upgrade"
+        )
 
 
 class StoresGoneError(FileNotFoundError):
@@ -85,7 +107,25 @@ def require_index(conn: sqlite3.Connection, *, any_version: bool = False) -> Non
     if version is None:
         raise IndexUnavailableError("index database is uninitialized")
     if version != INDEX_SCHEMA_VERSION and not any_version:
+        if newer := newer_index(read_index_meta(conn)):
+            raise newer
         raise IndexUnavailableError("index was written by another version of siftd; run 'siftd ingest' to make it anew")
+
+
+def read_index_meta(conn: sqlite3.Connection) -> dict[str, str]:
+    return {str(key): str(value) for key, value in conn.execute("SELECT key, value FROM index_meta")}
+
+
+def newer_index(meta: Mapping[str, str], stamp: str | None = None) -> NewerIndexError | None:
+    """What to say of an index with this ``index_meta`` that a newer siftd made in another form: with other tables, or
+    other things in them. Given the build ``stamp`` of what this siftd would make of the same stores, also of one that
+    is newer only in its prices, or in how the logs were read: this one reads and tags that like its own, but does not
+    make it anew (:func:`siftd.index.stamp.made_with_newer`)."""
+    form = json.dumps({"schema_version": INDEX_SCHEMA_VERSION, "fold_version": FOLD_VERSION})
+    with contextlib.suppress(LookupError, ValueError, TypeError, AttributeError):  # it does not say what made it
+        if name := made_with_newer(meta, stamp=stamp or form, releases=MADE_BY):
+            return NewerIndexError(name, made=json.loads(meta.get("made_by") or "{}").get(name), own=MADE_BY[name])
+    return None
 
 
 @contextlib.contextmanager
@@ -135,10 +175,20 @@ def ro_connection(index_path: Path, *, any_version: bool = False) -> Iterator[sq
                 conn.close()
 
 
+def leave_a_newer(index_path: Path, stamp: str) -> None:
+    """Raise :class:`NewerIndexError` where the index that stands is none for this siftd to replace."""
+    meta: dict[str, str] = {}
+    with contextlib.suppress(IndexUnavailableError, sqlite3.DatabaseError):
+        with ro_connection(index_path, any_version=True) as conn:
+            meta = read_index_meta(conn)
+    if newer := newer_index(meta, stamp):
+        raise newer
+
+
 @contextlib.contextmanager
 def index_to_change(index_path: Path, *, may_lack: bool) -> Iterator[sqlite3.Connection | None]:
-    """The index, locked: committed at the end, and as it was when anything is refused. ``may_lack``: None where there
-    is none that this siftd can read, which the next ingest makes anew from the logs."""
+    """The index, locked: committed at the end, and as it was when anything is refused, as where a newer siftd made it.
+    ``may_lack``: None where there is none that this siftd can change, as before the next ingest makes it anew."""
     with idx_schema.index_write_lock(index_path):
         conn: sqlite3.Connection | None = None
         try:
@@ -147,6 +197,8 @@ def index_to_change(index_path: Path, *, may_lack: bool) -> Iterator[sqlite3.Con
                 conn = idx_schema.open_index_rw(index_path, ensure_schema=False)
                 try:
                     require_index(conn)
+                    if newer := newer_index(read_index_meta(conn)):
+                        raise newer
                 except IndexUnavailableError:
                     if not may_lack:
                         raise

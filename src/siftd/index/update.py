@@ -39,6 +39,8 @@ from siftd.index._db import (
     IndexUnavailableError,
     StoresGoneError,
     is_sqlite_busy,
+    newer_index,
+    read_index_meta,
     ro_connection,
 )
 from siftd.index._query_stats import unread_logs
@@ -231,7 +233,7 @@ def _read_index_meta_ro(
             ver = idx_schema.read_schema_version(ro)
             if ver is None:
                 return "unavailable", None
-            meta = {str(r["key"]): str(r["value"]) for r in ro.execute("SELECT key, value FROM index_meta")}
+            meta = read_index_meta(ro)
             return "ok", (ver, meta)
         finally:
             ro.close()
@@ -267,7 +269,7 @@ def require_stores(
         return
     try:
         with ro_connection(index_path, any_version=True) as conn:
-            meta = {str(r["key"]): str(r["value"]) for r in conn.execute("SELECT key, value FROM index_meta")}
+            meta = read_index_meta(conn)
             tagged = conn.execute(
                 "SELECT s.canonical_ref, t.tag, t.applied_at, t.applied_by FROM session_tags t "
                 "JOIN sessions s ON s.id = t.session_id WHERE t.source = 'user' AND s.owner IS NULL"
@@ -1110,7 +1112,7 @@ def _commit_phase2_under_lock(
             ver_now = idx_schema.read_schema_version(conn)
             if ver_now != idx_schema.INDEX_SCHEMA_VERSION:
                 return None
-            meta_now = {str(r["key"]): str(r["value"]) for r in conn.execute("SELECT key, value FROM index_meta")}
+            meta_now = read_index_meta(conn)
             if meta_now.get("fold_version") != str(FOLD_VERSION) or meta_now.get("build_stamp") != expected_stamp:
                 return None
             if raw_inc_states(meta_now) != raw_states:
@@ -1207,7 +1209,8 @@ def update_index(
     """Incrementally update ``index_path`` in place, falling back to full rebuild on global invalidation.
 
     It takes what :func:`siftd.index.rebuild.rebuild_index` takes, and what it leaves equals what that would make.
-    Where a store is gone that the index was made from, it changes nothing: see :func:`require_stores`.
+    Where a store is gone that the index was made from, it changes nothing: see :func:`require_stores`. Nor does it
+    where a newer siftd made the index in its own form: :class:`NewerIndexError`.
 
     Everything but a new survey of the atlas is there when others can read the index again. ``survey``: make one that
     is due after that, over a minute at 20,000 conversations; or leave it to :func:`make_due_survey`, or to the next
@@ -1290,6 +1293,8 @@ def update_index(
         or meta0.get("build_stamp") != expected_stamp
         or states is None
     ):
+        if newer := newer_index(meta0, expected_stamp):
+            raise newer
         if on_whole and ver0 == idx_schema.INDEX_SCHEMA_VERSION and meta0.get("fold_version") == str(FOLD_VERSION):
             with contextlib.suppress(ValueError, AttributeError):  # a stamp that cannot be read says nothing
                 if why := made_otherwise(meta0.get("build_stamp", ""), expected_stamp):

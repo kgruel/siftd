@@ -45,6 +45,8 @@ systemctl --user enable --now siftd
 journalctl --user -u siftd          # what goes wrong is said here, once
 ```
 
+After you upgrade siftd, a running `siftd serve` starts itself anew with it within half a minute.
+
 It does not push. If you send sessions to a server, keep a timer for `siftd db push NAME`; it needs no `siftd ingest` before it while the server runs.
 
 ## Upgrading from 0.17

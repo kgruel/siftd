@@ -131,8 +131,8 @@ class Session:
     words: tuple[str, ...]
     model: str
     command: str | None  # shell command run in turn 1
-    reads: str | None  # FILES entry read in turn 0 (never on a codex log: codex has no file tool)
-    edits: str | None  # FILES entry edited in turn 1, when it runs no command there (never on a codex log)
+    reads: str | None  # FILES entry read in turn 0 (never on a codex log: codex reads files through the shell)
+    edits: str | None  # FILES entry edited in turn 1, when it runs no command there (by a patch on a codex log)
     legacy_tags: tuple[str, ...]  # user tags on the legacy row
     mirror: bool  # vault only: the other home device holds an older copy, turn 0 alone
     legacy_copy: bool  # vault only: siftd.db holds a row for it too (its user tags count, its content does not)
@@ -373,14 +373,15 @@ def _codex_log(s: Session, turns: int) -> bytes:
             )
         )
         if (tool := s.tool(turn)) is not None:
-            assert tool[0] == "shell.execute", "a codex log can only run shell commands"
-            call = {
-                "type": "function_call",
-                "name": "shell_command",
-                "arguments": json.dumps(tool[1]),
-                "call_id": f"c{turn}",
-            }
-            records.append(item(s.at(turn, 30), call))
+            name, given = tool
+            assert name in ("shell.execute", "file.edit"), "a codex log can only run commands and apply patches"
+            call = {"type": "function_call", "name": "shell_command", "arguments": json.dumps(given)}
+            if name == "file.edit":  # by the tool of its own, or through the shell
+                patch = f"*** Begin Patch\n*** Update File: {given['file_path']}\n@@\n-a\n+b\n*** End Patch"
+                typed = json.dumps({"command": f"apply_patch <<'EOF'\n{patch}\nEOF"})
+                own = {"type": "custom_tool_call", "name": "apply_patch", "input": patch}
+                call = own if s.n % 2 else {**call, "arguments": typed}
+            records.append(item(s.at(turn, 30), {**call, "call_id": f"c{turn}"}))
         if not (s.counted or turn):
             continue
         usage = {"input_tokens": 100 + turn, "output_tokens": 10 + turn}
@@ -781,7 +782,7 @@ def _session(draw: st.DrawFn, n: int, home: str, harness: str, parents: list[int
     """Session ``n``; a claude_code one may be a sub-agent of one of ``parents`` (top-level claude_code sessions)."""
     in_vault = home != "legacy"
     legacy_copy = in_vault and draw(st.booleans())
-    files = st.none() if (in_vault and harness == "codex_cli") else st.none() | st.sampled_from(FILES)
+    files = st.none() | st.sampled_from(FILES)
     return Session(
         n=n,
         harness=harness,
@@ -793,7 +794,7 @@ def _session(draw: st.DrawFn, n: int, home: str, harness: str, parents: list[int
         words=tuple(draw(st.lists(st.sampled_from(WORDS), min_size=1, max_size=3, unique=True))),
         model=draw(st.sampled_from(MODELS[harness])),
         command=draw(st.none() | st.sampled_from(COMMANDS)),
-        reads=draw(files),
+        reads=draw(files) if not (in_vault and harness == "codex_cli") else None,
         edits=draw(files),
         legacy_tags=tuple(draw(st.lists(st.sampled_from(USER_TAGS), max_size=2, unique=True)))
         if (legacy_copy or not in_vault)
@@ -1262,6 +1263,10 @@ def test_filter_partition(corpus: Corpus, pair: list[dict[str, str]]) -> None:
         for tag in FILTER_TAGS:
             assert ids(index, tag=tag) == [row["id"] for row in rows if carries(row, tag)], tag
         touched = papers(index, everything)
+        for s in corpus.sessions:
+            called = [call for turn in (0, 1) if (call := s.tool(turn))]
+            edited = {given["file_path"] for name, given in called if name == "file.edit"}
+            assert {path for path, ops in touched[s.id].items() if ops["e"]} == edited
         for name in FILE_NAMES:
             for how in ("file", "wrote"):
                 done = {
