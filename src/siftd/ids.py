@@ -34,7 +34,8 @@ ID_VERSION = 1
 
 #: Under what `siftd db import` keeps the rows of ``siftd.db``, the database of siftd 0.17, in a vault: all of a
 #: conversation that nothing else has; and beside the log of one that siftd holds, only those that say what it was
-#: called, or all again where they say more than the log. No harness has a name with a dot in it.
+#: called and of which project it is, or all again where they say more than the log. No harness has a name with a dot in
+#: it.
 OLD_ROWS, OLD_NAMES, OLD_MORE = OLD_KINDS = ("siftd.db", "siftd.db-names", "siftd.db-more")
 
 _SESSION_PREFIX = "s_"

@@ -48,7 +48,7 @@ from siftd.index.embedder import FastEmbedder
 from siftd.legacy import LegacySession, LegacyTag, LegacyWatermark, read_legacy_db, read_legacy_watermark
 from siftd.legacy import reader as legacy_reader
 from siftd.legacy.reader import DERIVATIVE_TAG, open_legacy_ro
-from siftd.legacy.rows import RowsError, open_old_database, read_rows
+from siftd.legacy.rows import RowsError, join_names, open_old_database, read_rows
 from siftd.legacy.snapshot import copy_legacy
 
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -1549,13 +1549,27 @@ def _kept_cells(data: bytes) -> dict[str, tuple[list[str], set[tuple[Any, ...]]]
     }
 
 
+def _told(data: bytes) -> dict[str, list[dict[str, Any]]]:
+    """Of each row that was taken out, the cells that hold something."""
+    return {
+        name: [{c: v for c, v in zip(table["columns"], row, strict=True) if v is not None} for row in table["rows"]]
+        for name, table in json.loads(data)["tables"].items()
+    }
+
+
+def _which(row: dict[str, Any]) -> list[Any]:
+    return [row.get(column) for column in ("id", "conversation_id", "user_id")]
+
+
 @settings(max_examples=80, deadline=None)
 @given(tables=_old_tables(), order=st.randoms(use_true_random=False))
 def test_rows_taken_out_say_what_the_old_database_does(tables: OldTables, order: Any) -> None:
     """Rows of a conversation are read as the file is, and hold every value that is about it, with the type it has
     there: whatever the values are, and whichever columns and tables an older file lacks. The same conversation gives
     the same bytes, wherever its rows stand in the file. What only says its names says nothing of what is in it. Some
-    of the file's conversations read by themselves are as they are among all."""
+    of the file's conversations read by themselves are as they are among all. What a conversation was called at two
+    times is joined to the ids and tags of both, and to the project of the later one, or of the earlier where that says
+    none."""
     with tempfile.TemporaryDirectory(prefix="siftd_old_rows_") as tmp:
         path, other = (_write_old(Path(tmp) / f"{n}.db", tables, order) for n in "ab")
         try:
@@ -1578,6 +1592,10 @@ def test_rows_taken_out_say_what_the_old_database_does(tables: OldTables, order:
             names = {i: old.rows_of([i], names_only=True) for i in found}
             together = old.rows_of(sorted(found))
             hers = {i: old.rows_of([i], owner="alice") for i, one in found.items() if "alice" in one.owners}
+            a, b = ({i for i in found if order.random() < 0.6} for _ in "ab")
+            parts = old.rows_of(sorted(a), names_only=True), old.rows_of(sorted(b), names_only=True)
+            with open_old_database(_write_old(Path(tmp) / "c.db", _rich_tables(), order)) as later:
+                now, before = (one.rows_of(sorted(found), names_only=True) for one in (later, old))
         assert {i: read_rows(rows) for i, rows in kept.items()} == {i: [s] for i, s in whole.items()}
         assert {s.legacy_id: s for s in read_rows(together)} == whole
 
@@ -1585,10 +1603,29 @@ def test_rows_taken_out_say_what_the_old_database_does(tables: OldTables, order:
             [said] = read_rows(rows)
             assert (said.legacy_id, said.owners) == (i, whole[i].owners)
             assert (said.user_tags, said.derived_tags) == (whole[i].user_tags, whole[i].derived_tags)
+            assert (said.conversation.workspace_path, said.git_remote) == (
+                whole[i].conversation.workspace_path,
+                whole[i].git_remote,
+            )
             assert (said.conversation.prompts, said.conversation.preamble) == ([], [])
             assert {table for table, (_, cells) in _kept_cells(rows).items() if cells} <= {
-                *("conversations", "harnesses", "conversation_owners", "tag_assignments", "tags")
+                *("conversations", "harnesses", "workspaces", "conversation_owners", "tag_assignments", "tags")
             }
+
+        # Two files that say different things of the same rows, and may not have the same columns; and two parts of one
+        for first, second in ((before, now), (now, before), parts):
+            texts = (first, second, join_names(first, second))
+            one, two, both = ({said.legacy_id: said for said in read_rows(rows)} for rows in texts)
+            assert both.keys() == one.keys() | two.keys()
+            were, are, last = ({i: s.git_remote for i, s in said.items() if s.git_remote} for said in (one, two, both))
+            assert last == are if are else {*last.values()} == {*were.values()}
+            earlier, later, rows_of = (_told(rows) for rows in texts)
+            for table, rows in rows_of.items():
+                assert all(any(row.items() <= one.items() for one in rows) for row in later.get(table, []))
+                for row in earlier.get(table, []):
+                    kept_of_it = {c: v for c, v in row.items() if not are or c not in ("workspace_id", "git_remote")}
+                    same = [one for one in later.get(table, []) if _which(one) == _which(row)]
+                    assert {**kept_of_it, **(same[0] if same else {})} in rows
 
         for i, rows in hers.items():
             assert read_rows(rows) == [replace(whole[i], owners=("alice",))]
