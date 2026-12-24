@@ -2409,11 +2409,20 @@ def test_db_backup_is_read_in_place_and_refuses_folders_that_are_not_its_own(
     assert rc == 0 and str(manifest) in err and len(restored()) == 2
     manifest.unlink()
     assert str(manifest) in _siftd("db", "backup", str(target), "--quiet", *data)[2] and len(restored()) == 2
-    vault = (tmp_path / "data" / "vault").rename(tmp_path / "not mounted")
-    rc, _out, err = _siftd("db", "backup", str(target), "--quiet", *data)
-    assert rc == 0 and err.startswith(f"warning: {tmp_path / 'data' / 'vault'} has lost") and err.count("\n") == 1
-    assert len(restored()) == 2
-    vault.rename(tmp_path / "data" / "vault")
+
+    # All of it gone, as when its disk is not there, fails: also where the folder it is mounted on is
+    marked = (target / "siftd-backup.json").read_bytes()
+    for place, empty in itertools.product((tmp_path / "data" / "vault", tmp_path / "data" / "annotations"), (0, 1)):
+        away = place.rename(tmp_path / "not mounted")
+        if empty:
+            place.mkdir()
+        rc, out, err = _siftd("db", "backup", str(target), "--quiet", *data)
+        assert (rc, out) == (1, "") and err.splitlines()[-1].startswith(f"error: {place} is not there")
+        assert (target / "siftd-backup.json").read_bytes() == marked
+        assert len(restored()) == 2 and "keep" in str(restored())
+        if empty:
+            place.rmdir()
+        away.rename(place)
 
     # What is damaged does not get in, also not where nobody else's could be backed up; and it is named, not quoted
     manifest = next(p for p in (tmp_path / "data" / "vault" / "devices").rglob("*.jsonl") if "s-backup" in p.name)
@@ -2655,6 +2664,16 @@ def test_db_backup_of_a_server_says_whose_folder_it_could_not_read_and_fails(
         rc, out, err = _siftd("db", "backup", str(target), *look, *at(accounts))
         assert (rc, err) == (0, "warning: 1 file in the backup had been damaged: copied again\n")
         assert ("read and found whole" in out) is bool(look) and copied.read_bytes() == was
+
+    (tmp_path / "tags").mkdir()  # so that there is something to back up at all
+    away = accounts.rename(tmp_path / "not mounted")
+    for _ in ("not there", "empty"):
+        rc, out, err = _siftd("db", "backup", str(target), "--quiet", *at(accounts))
+        assert (rc, out) == (1, "") and err.startswith(f"error: {accounts} is not there") and err.count("\n") == 1
+        assert kept() == {"Ada": 2, "bob": 2}
+        accounts.mkdir(exist_ok=True)
+    accounts.rmdir()
+    away.rename(accounts)
 
     with (target / "siftd-backup.json").open("r+b") as held:  # as another backup into it does while it runs
         fcntl.flock(held, fcntl.LOCK_EX)

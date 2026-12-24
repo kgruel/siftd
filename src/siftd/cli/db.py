@@ -37,12 +37,14 @@ def add_parser(subparsers: argparse._SubParsersAction, shared: argparse.Argument
             "keeps what it had of it. If a piece of text is missing or damaged in the vault and in the backup, "
             "everything else is copied. Either way the command names what is not whole, and fails. What was copied "
             "before is held against the vault by its size, and what was cut short is copied again; --verify reads all "
-            "of it. The search index and the embeddings are not copied: `siftd rebuild` makes them again, also from "
-            "the backup as it lies there (--vault FOLDER/vault, and so on). To restore, copy vault/, annotations/, "
-            "accounts/ and siftd.db, as many of them as the backup has, back to siftd's data folder and run `siftd "
-            "rebuild`. If siftd has been used on that machine since, move away what it has there first: a copy laid "
-            "over it would take the place of newer logs and tags. To restore one account, copy its folder back into "
-            "accounts/ and run `siftd ingest`."
+            "of it. If the vault, the tags or the accounts are gone altogether, as when a disk is not mounted, the "
+            "backup keeps them and the command fails. The search index and the embeddings are not copied: `siftd "
+            "rebuild` makes them again, also from the backup as it lies there (--vault FOLDER/vault, and so on). Nor "
+            "are config.toml, pricing.toml and what you are signed in to: keep a copy of your own of these two files, "
+            "and sign in again. To restore, copy vault/, annotations/, accounts/ and siftd.db, as many of them as the "
+            "backup has, back to siftd's data folder and run `siftd rebuild`. If siftd has been used on that machine "
+            "since, move away what it has there first: a copy laid over it would take the place of newer logs and "
+            "tags. To restore one account, copy its folder back into accounts/ and run `siftd ingest`."
         ),
         parents=[shared],
     )
@@ -247,6 +249,11 @@ def _back_up(ns: argparse.Namespace, ctx: CallContext, *, stdout: TextIO, stderr
         stderr.write(f"warning: {counted(done.mended, 'file')} in the backup had been damaged: copied again\n")
     for folder in done.not_accounts:
         stderr.write(f"warning: {folder} is not named as an account's folder is: it was not backed up\n")
+    for gone in done.gone:
+        stderr.write(
+            f"error: {gone} is not there or has nothing in it, and the backup has: it keeps that. Is its disk mounted? "
+            "If you did away with it, begin a new backup in another folder\n"
+        )
     if done.own_left_out:
         stderr.write(f"error: {_OWN} was not backed up: {done.own_left_out}. The backup keeps what it had of it\n")
     for account, why in done.accounts_left_out.items():
@@ -264,7 +271,8 @@ def _back_up(ns: argparse.Namespace, ctx: CallContext, *, stdout: TextIO, stderr
         stdout.write(render_json(asdict(done)) + "\n")
     elif not ns.quiet:
         stdout.write(_summary(done) + "\n")
-    return 1 if done.own_left_out or done.accounts_left_out or done.legacy_left_out or done.not_whole else 0
+    left_out = done.own_left_out or done.accounts_left_out or done.legacy_left_out
+    return 1 if left_out or done.not_whole or done.gone else 0
 
 
 def _summary(done: BackupResult) -> str:
