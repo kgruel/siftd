@@ -10,6 +10,7 @@ import json
 import os
 import re
 import sys
+import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import asdict, is_dataclass
 from functools import lru_cache
@@ -20,9 +21,10 @@ import mistune
 from faceplate import Answer, to_json
 from painted import Block, Line, Span, Style, join_vertical, print_block
 
+from siftd.index._rules import OPENING_CHARS, cut_line
 from siftd.paths import local_tz
 from siftd.peek import FollowTurn, LiveSession
-from siftd.surface.when import told
+from siftd.surface.when import ago, told
 
 _HEADING = Style(fg="cyan", bold=True)
 _LABEL = Style(fg="yellow", bold=True)
@@ -319,6 +321,8 @@ def _md_conversation(conv: Mapping[str, Any]) -> str:
         narrative = turn.get("narrative")
         if isinstance(narrative, list) and narrative:
             lines.extend(["### Assistant", ""])
+            if calls := turn.get("calls"):  # counted, by who left the calls themselves out
+                lines.extend([f"[{calls}]", ""])
             for blk in narrative:
                 if isinstance(blk, Mapping):
                     _md_narrative_block(blk, lines)
@@ -343,28 +347,61 @@ def _where(row: Mapping[str, Any]) -> str:
     return str(said.get("project") or said.get("workspace") or "")
 
 
-_NO_MATCH = (
-    "Nothing found. Only what was asked and said is searched, not what tools printed: other words may find it. "
-    "`siftd ingest` takes in what is new, and `siftd peek` shows the sessions that run now."
-)
+def _nothing_found(payload: Mapping[str, Any], *, words: bool = False) -> str:
+    """What an answer with nothing in it says: first whether anything is still to be taken in. ``words``: it was
+    searched for some."""
+    state = payload.get("not_taken_in")
+    if state is not None and (waiting := state["logs"]):
+        have = "log on this machine says" if waiting == 1 else "logs on this machine say"
+        return f"Nothing found, but {waiting:,} {have} more than siftd has taken in: `siftd ingest`, then ask again."
+    said = "Nothing found."
+    if state is not None:
+        still = state["still_written"]
+        those = "1 that is" if still == 1 else f"{still:,} that are"
+        but = f" but {those} still being written (`siftd peek`)" if still else ""
+        said = f"Nothing found. Every log on this machine is taken in{but}."
+    other = " Only what was asked and said is searched, not what tools printed: other words may find it."
+    return f"{said}{other if words else ''}"
 
 
-def _hits(payload: Mapping[str, Any]) -> list[tuple[str, str, list[tuple[str, bool]]]]:
-    """Of each hit the ID, where and when it was said, and the passage, in pieces, each with whether it was searched."""
+_WHOLE_HITS = 3  # the first ones, which are read; of the others a line tells which to turn to
+
+
+def _hits(payload: Mapping[str, Any]) -> list[tuple[str, str, list[tuple[str, bool]], str]]:
+    """Of each hit the ID, where and when it was said, the passage, in pieces, each with whether it was searched, and
+    what was replied to it."""
     hits = []
-    for hit in payload["results"]:
-        when = (hit.get("conversation") or hit).get("started_at")
+    for nth, hit in enumerate(payload["results"]):
+        when = hit.get("said_at") or (hit.get("conversation") or hit).get("started_at")
         turn = hit.get("turn", hit.get("turn_index"))
         about = (
             told(when, local_tz())[:10],
             _where(hit),
             "" if turn is None else f"turn {turn}",
             "searched siftd" if hit.get("searched_siftd") else "",
+            "not all of the words" if hit.get("all_words") is False else "",
         )
         passage = " ".join(str(hit.get("best_excerpt") or hit.get("text") or "").split())
-        pieces = [(piece, nth % 2 == 1) for nth, piece in enumerate(_MARKED.split(passage)) if piece]
-        hits.append((str(hit["conversation_id"])[:12], "  ".join(filter(None, about)), pieces))
+        if nth >= _WHOLE_HITS:
+            passage = _around_the_first(passage)
+        pieces = [(piece, at % 2 == 1) for at, piece in enumerate(_MARKED.split(passage)) if piece]
+        reply = str(hit.get("reply") or "")
+        hits.append((str(hit["conversation_id"])[:12], "  ".join(filter(None, about)), pieces, reply))
     return hits
+
+
+def _around_the_first(passage: str) -> str:
+    """As much of ``passage`` as goes on a line, with the first word that was found."""
+    if len(passage) <= OPENING_CHARS:
+        return passage
+    found = _MARKED.search(passage)
+    start = max(0, found.start() - OPENING_CHARS // 3) if found else 0
+    if start:
+        start = passage.find(" ", start) + 1
+    kept = cut_line(passage[start:])
+    if kept.count(">>>") > kept.count("<<<"):  # cut within a mark
+        kept = kept[: kept.rindex(">>>")].rstrip() + "…"
+    return f"{'…' if start else ''}{kept}"
 
 
 _MARKED = re.compile(r">>>(.+?)<<<")  # as `search_index` marks the words it found
@@ -379,11 +416,11 @@ def _read_on(payload: Mapping[str, Any]) -> str:
 
 def _md_search(payload: Mapping[str, Any]) -> str:
     if not payload["results"]:
-        return _NO_MATCH
+        return _nothing_found(payload, words=True)
     lines = []
-    for idx, (sid, about, passage) in enumerate(_hits(payload), start=1):
+    for idx, (sid, about, passage, reply) in enumerate(_hits(payload), start=1):
         said = "".join(f"**{piece}**" if found else piece for piece, found in passage)
-        lines += [f"{idx}. `{sid}` {about}", f"   > {said}"]
+        lines += [f"{idx}. `{sid}` {about}", f"   > {said}", *([f"   > Reply: {reply}"] if reply else [])]
     return "\n".join([*lines, "", f"Read on: `{_read_on(payload)}`"])
 
 
@@ -575,7 +612,9 @@ def _said_rebuild(payload: Mapping[str, Any]) -> list[str]:
 def _said_tag(payload: Mapping[str, Any]) -> list[str]:
     if "tags" in payload:
         own = [tag for tag in payload["tags"] if not tag["name"].startswith(("siftd:", "shell:"))]
-        return [f"{tag['name']}  {tag['conversation_count']:,}" for tag in own] or ["No conversation has a tag yet."]
+        return [f"{tag['name']}  {tag['conversation_count']:,}" for tag in own] or [
+            "No conversation in the index has a tag."
+        ]
     if payload.get("status") == "renamed":
         return [f"Renamed the tag {payload['old_name']} to {payload['new_name']}."]
     if payload.get("status") == "deleted":
@@ -716,12 +755,18 @@ _LISTED = ("Started", "Turns", "Cost", "Project", "Title")
 _TITLE = 80
 
 
+def _began(conv: Mapping[str, Any]) -> str:
+    """When a conversation began, and the day it ended where that is another."""
+    began, ended = (told(conv.get(end), local_tz()) for end in ("started_at", "ended_at"))
+    return f"{began} to {ended[5:10]}" if ended[:10] > began[:10] else began
+
+
 def _listed(conv: Mapping[str, Any]) -> tuple[str, ...]:
     """A conversation in a list: its ID, then what `_LISTED` names."""
     title = str(conv.get("title") or "-").replace("|", "/")
     return (
         str(conv.get("id", ""))[:12],
-        told(conv.get("started_at"), local_tz()),
+        _began(conv),
         str(conv.get("prompts", 0)),
         "-" if conv.get("cost") is None else _dollars_said(conv["cost"]),
         _where(conv) or "-",
@@ -737,12 +782,13 @@ def _md_live_sessions(sessions: Sequence[Mapping[str, Any]]) -> str:
             str(s.get("workspace_path") or "-"),
             str(s.get("model") or "-"),
             str(s.get("turns", 0)),
+            ago(time.time() - s["mtime"]),
         )
         for s in sessions
     ]
     return _md_table(
-        ("Session", "Harness", "Workspace", "Model", "Turns"),
-        ("---", "---", "---", "---", "---:"),
+        ("Session", "Harness", "Workspace", "Model", "Turns", "Last went on"),
+        ("---", "---", "---", "---", "---:", "---"),
         rows,
         "_No live sessions found._",
     )
@@ -773,7 +819,7 @@ def render_markdown(data: Any, *, op_name: str | None = None) -> str:
         else:
             rows = [(f"`{sid}`", *said) for sid, *said in map(_listed, convs)]
             align = ("---", "---", "---:", "---:", "---", "---")
-            body = _md_table(("ID", *_LISTED), align, rows, "_No conversations found._")
+            body = _md_table(("ID", *_LISTED), align, rows, _nothing_found(payload))
     elif isinstance(payload.get("results"), list) and ("q" in payload or "mode" in payload):
         body = _md_search(payload)
     elif _is_doctor(payload):
@@ -798,7 +844,7 @@ def render_follow_turn(turn: FollowTurn, *, width: int | None = None) -> Block:
     """Render a single live :class:`siftd.peek.FollowTurn` as a ``painted.Block``."""
     parts: list[tuple[str, Style]] = [(f"[{turn.role}]", _USER if turn.role == "user" else _ASSISTANT)]
     if turn.timestamp:
-        parts.append((f" {turn.timestamp}", _DIM))
+        parts.append((f" {told(turn.timestamp, local_tz())}", _DIM))
     if turn.input_tokens or turn.output_tokens:
         parts.append((f" ({turn.input_tokens}in/{turn.output_tokens}out)", _DIM))
     blocks: list[Block] = [_lines_to_block([_line(*parts)])]
@@ -815,19 +861,21 @@ def render_live_sessions_block(sessions: Sequence[LiveSession]) -> Block:
     if not sessions:
         none = "No session has gone on in the last two hours. `siftd peek --all` lists the ones before that."
         return _lines_to_block([_line((none, _DIM))])
-    lines = [_line(("SESSION      HARNESS          TURNS  MODEL                WORKSPACE", _HEADING))]
+    lines = [_line(("SESSION      HARNESS          TURNS  LAST WENT ON  MODEL                WORKSPACE", _HEADING))]
     for s in sessions:
         harness_col = s.harness[:16].ljust(16)
         turns_col = str(s.turns).rjust(5)
         model_col = (s.model or "-")[:20].ljust(20)
-        row = f"{harness_col} {turns_col}  {model_col} {s.workspace_path or '-'}"
+        last_col = ago(time.time() - s.mtime).ljust(12)
+        row = f"{harness_col} {turns_col}  {last_col}  {model_col} {s.workspace_path or '-'}"
         lines.append(_line((f"{s.session_id[:12].ljust(12)} ", _LABEL), (row, _PLAIN)))
     return _lines_to_block(lines)
 
 
-def _terminal_conversations(convs: Sequence[Mapping[str, Any]], *, width: int | None = None) -> Block:
+def _terminal_conversations(payload: Mapping[str, Any], *, width: int | None = None) -> Block:
+    convs: Sequence[Mapping[str, Any]] = payload["conversations"]
     if not convs:
-        return _lines_to_block([_line(("No conversations found.", _DIM))])
+        return text_to_block([_nothing_found(payload)])
     if any("turns" in c for c in convs):
         return markdown_to_block("\n\n---\n\n".join(_md_conversation(c) for c in convs), width=width)
     rows = [("ID", *_LISTED), *(_listed(c) for c in convs)]
@@ -847,11 +895,13 @@ def _terminal_conversations(convs: Sequence[Mapping[str, Any]], *, width: int | 
 
 def _terminal_search(payload: Mapping[str, Any]) -> Block:
     if not payload["results"]:
-        return text_to_block([_NO_MATCH])
+        return text_to_block([_nothing_found(payload, words=True)])
     lines = []
-    for sid, about, passage in _hits(payload):
+    for sid, about, passage, reply in _hits(payload):
         lines.append(_line((sid, _LABEL), (f"  {about}", _DIM)))
         lines.append(_line(("  ", _PLAIN), *((piece, _BOLD if found else _PLAIN) for piece, found in passage)))
+        if reply:
+            lines.append(_line((f"  > {reply}", _PLAIN)))
     return _lines_to_block([*lines, _line(("", _PLAIN)), _line((f"Read on: {_read_on(payload)}", _DIM))])
 
 
@@ -870,7 +920,7 @@ def render_terminal(data: Any, *, op_name: str | None = None, width: int | None 
         if table := _by_model(payload):
             body = join_vertical(body, markdown_to_block(table, width=width))
     elif isinstance(payload.get("conversations"), list):
-        body = _terminal_conversations(payload["conversations"], width=width)
+        body = _terminal_conversations(payload, width=width)
     elif isinstance(payload.get("results"), list) and ("q" in payload or "mode" in payload):
         body = _terminal_search(payload)
     elif _is_doctor(payload):

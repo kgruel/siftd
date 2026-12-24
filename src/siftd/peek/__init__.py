@@ -19,6 +19,8 @@ from harnesslog.tree import ContentBlock, Conversation, Response
 from siftd.ids import canonical_sid, parse_session_ref, session_id, session_ref
 from siftd.paths import local_tz
 
+RECENT = 7200.0  # seconds since a session went on, up to which it counts as one that runs now
+
 
 @dataclass(frozen=True)
 class LiveSession:
@@ -251,15 +253,17 @@ def find_live_session(
     *,
     harnesses: tuple[Harness, ...] | None = None,
     roots: Mapping[str, Iterable[Path]] | None = None,
+    since_seconds: float | None = None,
 ) -> tuple[Harness, LiveSession] | None:
-    """Resolve a session ID, canonical ref, raw sid, or unique prefix on disk."""
+    """Resolve a session ID, canonical ref, raw sid, or unique prefix on disk; with ``since_seconds``, among the
+    sessions that went on since then alone, which is much faster."""
     needle = prefix.strip()
     if not needle:
         return None
     selected = harnesses if harnesses is not None else HARNESSES
     by_name = {h.name: h for h in selected}
     exact, prefixed = [], []
-    for sess in list_live_sessions(harnesses=selected, limit=10_000, roots=roots):
+    for sess in list_live_sessions(harnesses=selected, limit=10_000, roots=roots, since_seconds=since_seconds):
         _, raw_sid = parse_session_ref(sess.canonical_ref)
         keys = (sess.session_id, sess.canonical_ref, raw_sid, sess.path.stem)
         if needle in keys:
@@ -327,6 +331,7 @@ def follow_live_session(
 
 
 __all__ = [
+    "RECENT",
     "AmbiguousSessionError",
     "FollowTurn",
     "LiveSession",

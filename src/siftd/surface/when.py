@@ -37,12 +37,26 @@ def _day(said: str, today: date) -> date | None:
     return date.fromisoformat(said) if len(said) == len("2026-12-15") else None
 
 
-def told(stamp: str | None, zone: tzinfo) -> str:
-    """A stamp of the index by the clock of ``zone``, to the minute; ``""`` where there is none."""
+def told(stamp: str | None, zone: tzinfo, *, zone_too: bool = False) -> str:
+    """A stamp of the index by the clock of ``zone``, to the minute; ``""`` where there is none. ``zone_too`` says
+    which clock that is, for a time that stands alone."""
     if not stamp:
         return ""
     at = datetime.fromisoformat(stamp)
-    return (at.replace(tzinfo=UTC) if at.tzinfo is None else at).astimezone(zone).strftime("%Y-%m-%d %H:%M")
+    at = (at.replace(tzinfo=UTC) if at.tzinfo is None else at).astimezone(zone)
+    return at.strftime("%Y-%m-%d %H:%M %Z" if zone_too else "%Y-%m-%d %H:%M")
 
 
-__all__ = ["bound", "told"]
+def ago(seconds: float) -> str:
+    """How long ago something was, roughly: "just now", "5 min ago", "3 h ago", "2 days ago"."""
+    minutes = int(seconds // 60)
+    if minutes < 1:
+        return "just now"
+    if minutes < 60:
+        return f"{minutes} min ago"
+    if minutes < 48 * 60:
+        return f"{minutes // 60} h ago"
+    return f"{minutes // (24 * 60)} days ago"
+
+
+__all__ = ["ago", "bound", "told"]

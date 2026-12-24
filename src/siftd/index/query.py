@@ -5,7 +5,6 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import json
-import re
 import sqlite3
 from collections import Counter
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
@@ -13,7 +12,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
 
-from ftsvec import Embedder, VectorStore, matches, parse_query, search
+from ftsvec import Embedder, Hit, VectorStore, matches, parse_query, search
 from ftsvec import Index as SearchIndex
 from harnesslog.tree import CONTAINMENT_KINDS
 from rawcask import Reader
@@ -41,6 +40,7 @@ from siftd.index._query_detail import (
     build_event_detail,
     event_turns,
     find_moments,
+    told_of,
 )
 from siftd.index._query_stats import (
     UnreadLog,
@@ -52,7 +52,7 @@ from siftd.index._query_stats import (
     build_workspaces_list,
     unread_logs,
 )
-from siftd.index._rules import ASIDE_TAGS, DERIVATIVE_TAG, parse_date_bound, said_only_in
+from siftd.index._rules import ASIDE_TAGS, DERIVATIVE_TAG, as_dict, is_search_of_siftd, parse_date_bound, said_only_in
 from siftd.index.changes import (
     SourceEntry,
     decode_source_entry,
@@ -181,7 +181,10 @@ def _build_session_filters(
     wrote: str | None = None,
     files_recorded: bool | None = None,
     aside: bool | None = None,
+    active: bool = False,
 ) -> tuple[list[str], list[Any]]:
+    """The conditions a listed session meets. ``since`` and ``before`` go by when it began; with ``active``, by when
+    anything was said or done in it."""
     clauses: list[str] = []
     params: list[Any] = []
     if workspace:
@@ -200,12 +203,20 @@ def _build_session_filters(
         ("s.owner = ?", owner),
         ("s.workspace_id = ?", workspace_id),
         ("s.harness = ?", harness),
-        ("s.started_at >= ?", parse_date_bound(since)),
-        ("s.started_at < ?", parse_date_bound(before)),
+        (
+            "COALESCE(s.ended_at, s.started_at) >= ?" if active else "s.started_at >= ?",
+            first := parse_date_bound(since),
+        ),
+        ("s.started_at < ?", last := parse_date_bound(before)),
     ):
         if val:
             clauses.append(sql)
             params.append(val)
+    if active and first and last:
+        clauses.append(
+            "EXISTS (SELECT 1 FROM events e WHERE e.session_id = s.id AND e.timestamp >= ? AND e.timestamp < ?)"
+        )
+        params.extend((first, last))
     if tag:
         t_op, t_val = ("LIKE ?", f"{tag}%") if tag.endswith(":") else ("= ?", tag)
         clauses.append(
@@ -259,6 +270,7 @@ def _list_conversations_conn(
     wrote: str | None = None,
     files_recorded: bool | None = None,
     aside: bool | None = None,
+    active: bool = False,
     search_q: str | None = None,
     visible: frozenset[str] = frozenset(),
     omit: frozenset[str] = frozenset(),
@@ -283,6 +295,7 @@ def _list_conversations_conn(
         wrote=wrote,
         files_recorded=files_recorded,
         aside=aside,
+        active=active,
     )
     if search_q is not None and search_q.strip():
         if parse_query(search_q) is None or not (matched := matches(SearchIndex(conn), search_q)):
@@ -437,9 +450,9 @@ def _list_conversations_conn(
                 item["agent_description"] = agent_description
             if sid in links_by_sid:
                 item["links"] = links_by_sid[sid]
+        if (timing or "ended" in visible) and ended is not None:
+            item["ended_at"] = ended
         if timing:
-            if ended is not None:
-                item["ended_at"] = ended
             if branch is not None:
                 item["branch"] = branch
             item["error_count"] = errors
@@ -480,6 +493,7 @@ def list_conversations(
     wrote: str | None = None,
     files_recorded: bool | None = None,
     aside: bool | None = None,
+    active: bool = False,
     search: str | None = None,
     visible: frozenset[str] = frozenset(),
     omit: frozenset[str] = frozenset(),
@@ -502,6 +516,7 @@ def list_conversations(
                 wrote=wrote,
                 files_recorded=files_recorded,
                 aside=aside,
+                active=active,
                 search_q=search,
                 visible=visible,
                 omit=omit,
@@ -558,27 +573,20 @@ def _apply_marks(text: str, marks: tuple[tuple[int, int], ...]) -> str:
     return "".join([*parts, text[pos:]])
 
 
-_READS_SIFTD = re.compile(r"\bsiftd\s[^|;&\n]*\b(?:ask|peek|query|search|show|skill)\b")
-
-
-def _searched_siftd(conn: sqlite3.Connection, turns: Collection[tuple[str, int]]) -> set[tuple[str, int]]:
-    """Which of ``turns``, each a conversation and its turn, did little but look things up in siftd: half of their tool
-    calls or more. An agent says there again what it searched for and what it found, so they answer to the same words
-    as what they found. A turn that looked something up and then went to work is about the work."""
-    calls: Counter[tuple[str, int]] = Counter()
-    of_siftd: Counter[tuple[str, int]] = Counter()
+def _spent_on_a_search(conn: sqlite3.Connection, turns: Collection[tuple[str, int]]) -> set[tuple[str, int]]:
+    """Which of ``turns``, each a conversation and its turn, were spent on a search of siftd."""
+    calls: dict[tuple[str, int], list[tuple[str, dict[str, Any] | None]]] = {}
     tagged = "SELECT 1 FROM session_tags st WHERE st.session_id = e.session_id AND st.tag = ?"
     for r in conn.execute(
-        "SELECT e.session_id, e.turn, e.tool_name, substr(e.tool_input, 1, 4000) AS given "
+        "SELECT e.session_id, e.turn, e.tool_name, "
+        "CASE WHEN e.tool_name IN ('shell.execute', 'skill.invoke') THEN e.tool_input END AS given "
         "FROM json_each(?) t JOIN events e ON e.session_id = t.value ->> 0 AND e.turn = t.value ->> 1 "
         f"WHERE e.kind = 'tool_call' AND EXISTS ({tagged})",
         (json.dumps(sorted(turns)), DERIVATIVE_TAG),
     ):
-        at, name, given = (str(r["session_id"]), int(r["turn"])), str(r["tool_name"]), str(r["given"] or "")
-        calls[at] += 1
-        asks = name.startswith(("mcp__siftd__", "siftd_")) or (name == "skill.invoke" and '"siftd"' in given)
-        of_siftd[at] += asks or (name == "shell.execute" and _READS_SIFTD.search(given) is not None)
-    return {at for at, count in calls.items() if 2 * of_siftd[at] >= count}
+        at = str(r["session_id"]), int(r["turn"])
+        calls.setdefault(at, []).append((str(r["tool_name"]), as_dict(r["given"])))
+    return {at for at, of_turn in calls.items() if is_search_of_siftd(of_turn)}
 
 
 SEARCH_VIEWS = frozenset({"conversations", "chunks", "passages", "hits", "files", "wrote"})
@@ -643,6 +651,32 @@ def _search_named(index_path: Path, q: str, *, view: str, ids: Collection[str]) 
     }
 
 
+def _to_read(
+    conn: sqlite3.Connection,
+    index: SearchIndex,
+    q: str,
+    hits: Iterable[Hit],
+    turns: Mapping[str, int],
+    *,
+    loosened: bool,
+) -> list[tuple[Hit, dict[str, Any]]]:
+    """``hits`` in the order :func:`search_index` has them in for a reader, each with what sets it back."""
+    found = [(h, (h.doc, turns.get(h.anchor, -1))) for h in hits]
+    searches = _spent_on_a_search(conn, {at for _, at in found})
+    whole = matches(index, q, scope={h.doc for h, _ in found}) if loosened else frozenset()
+    said = [
+        (
+            h,
+            {
+                **({"searched_siftd": True} if at in searches else {}),
+                **({"all_words": h.doc in whole} if loosened else {}),
+            },
+        )
+        for h, at in found
+    ]
+    return sorted(said, key=lambda hit: ("searched_siftd" in hit[1], not hit[1].get("all_words", True)))
+
+
 def search_index(
     index_path: Path,
     q: str,
@@ -663,14 +697,16 @@ def search_index(
     log: bool = True,
     embedder: Embedder | None = None,
     ids: Collection[str] | None = None,
-    own_searches_last: bool = False,
+    to_read: bool = False,
 ) -> dict[str, Any]:
     """Search the archive: its best ``n`` conversations (or chunks) that pass the filters; with ``view`` ``passages`` or
     ``hits``, inside the conversations ``ids`` names (see :func:`_search_named`); with ``files`` or ``wrote``, the names
     of the files it touched (see :func:`_search_names`).
 
-    ``own_searches_last`` puts what was found in a turn that itself searched siftd (:func:`_searched_siftd`) behind
-    everything else, so that it is left out where there is enough else, and marks it ``searched_siftd``."""
+    ``to_read`` is for whoever reads the answer as it is, as an agent does, and not on a page that asks further. What
+    was found in a turn that itself searched siftd (:func:`is_search_of_siftd`) comes behind everything else, so that it
+    is left out where there is enough else, and is marked ``searched_siftd``. Where the words were loosened, those that
+    say ``all_words`` come first. A result has the time it was said, ``said_at``, and under a prompt the ``reply``."""
     del log
     if mode not in ("auto", "fts", "hybrid", "semantic") or view not in SEARCH_VIEWS or n < 1:
         raise ValueError(f"invalid search params: mode={mode!r}, view={view!r}, n={n}")
@@ -704,6 +740,7 @@ def search_index(
             before=before,
             file=file,
             wrote=wrote,
+            active=to_read,
         )
         scope = (
             {str(r[0]) for r in conn.execute(f"SELECT s.id FROM sessions s WHERE {' AND '.join(clauses)}", params)}
@@ -720,7 +757,7 @@ def search_index(
                 "results": [],
             }
         search_idx = SearchIndex(conn)
-        wanted = 2 * n if own_searches_last else n
+        wanted = 2 * n if to_read else n
         hits, rem = search(search_idx, q, n=wanted, scope=scope, store=store, fusion=fusion)
         if mode in ("semantic", "hybrid") and rem.engine != "hybrid":
             if rem.reason == "embedder-unavailable":
@@ -746,18 +783,17 @@ def search_index(
                 "results": [],
             }
         turns = event_turns(conn, {h.anchor for h in hits})
-        echoes: set[str] = set()
-        if own_searches_last:
-            found_in = {h.doc: (h.doc, turns[h.anchor]) for h in hits if h.anchor in turns}
-            searches = _searched_siftd(conn, set(found_in.values()))
-            echoes = {doc for doc, at in found_in.items() if at in searches}
-            hits = sorted(hits, key=lambda h: h.doc in echoes)[:n]
+        best: list[tuple[Hit, dict[str, Any]]] = [(h, {}) for h in hits]
+        if to_read:
+            best = _to_read(conn, search_idx, q, hits, turns, loosened=rem.or_fallback and executed == "fts")[:n]
+            told = told_of(conn, {h.anchor for h, _ in best})
+            best = [(h, {**said, **told.get(h.anchor, {})}) for h, said in best]
         sess_meta = {
             str(r["id"]): {"started_at": r["started_at"], "workspace": r["workspace_path"], "project": r["name"]}
             for r in conn.execute(
                 "SELECT s.id, s.started_at, s.workspace_path, w.name FROM sessions s LEFT JOIN workspaces w "
                 "ON w.id = s.workspace_id WHERE s.id IN (SELECT value FROM json_each(?))",
-                (json.dumps(sorted({h.doc for h in hits})),),
+                (json.dumps(sorted({h.doc for h, _ in best})),),
             )
         }
         no_meta = dict.fromkeys(("started_at", "workspace", "project"))
@@ -772,9 +808,9 @@ def search_index(
                     "best_excerpt": _apply_marks(h.text, h.marks),
                     "event_id": h.anchor or None,
                     "turn": turns.get(h.anchor),
-                    **({"searched_siftd": True} if h.doc in echoes else {}),
+                    **said,
                 }
-                for h in hits
+                for h, said in best
             ]
         else:
             rows_out = [
@@ -789,9 +825,9 @@ def search_index(
                     "turn_index": turns.get(h.anchor),
                     "display_label": "",
                     **({"event_id": h.anchor} if h.anchor else {}),
-                    **({"searched_siftd": True} if h.doc in echoes else {}),
+                    **said,
                 }
-                for h in hits
+                for h, said in best
             ]
         return {
             "mode": executed,

@@ -32,6 +32,7 @@ from siftd.config import serve_config as load_serve_config
 from siftd.index import IndexBusyError, NotAnIndexError, StoresGoneError, refuse_early, require_stores
 from siftd.paths import config_file
 from siftd.peek import (
+    RECENT,
     AmbiguousSessionError,
     FollowTurn,
     find_live_session,
@@ -242,7 +243,7 @@ def _run_peek(ns: argparse.Namespace, *, stdout: TextIO, stderr: TextIO, use_ans
             )
             return 2
 
-    fmt, since_s = _output_format(ns), (None if ns.include_all else 7200.0)
+    fmt, since_s = _output_format(ns), (None if ns.include_all else RECENT)
     if not ns.session_id and not ns.follow and not ns.last_response and not ns.last_prompt:
         sessions = list_live_sessions(
             harnesses=harnesses, limit=ns.limit, workspace=ns.workspace, branch=ns.branch, since_seconds=since_s
@@ -573,7 +574,11 @@ def main(argv: list[str] | None = None, *, stdout: TextIO | None = None, stderr:
         return 0
     if op.name == "show" and fmt == "terminal":
         part = bool(raw.keys() & {"at_turn", "around", "from_end", "turns"})
-        print_rendered(render_show(answer.data["conversation"], part=part, full=ns.full), stream=out, use_ansi=use_ansi)
+        print_rendered(
+            render_show(answer.data["conversation"], part=part, full=ns.full, tools=raw.get("tools", False)),
+            stream=out,
+            use_ansi=use_ansi,
+        )
         return 0
     emit(answer, fmt=fmt, op_name=op.name, stream=out, use_ansi=use_ansi)
     return 0

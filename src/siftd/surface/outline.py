@@ -13,11 +13,13 @@ from typing import Any
 
 from painted import Block, join_vertical
 
+from siftd.index._rules import cut_line
 from siftd.paths import local_tz
 from siftd.surface.render import counted, markdown_to_block, render_markdown, text_to_block, tool_text
 from siftd.surface.when import told
 
 SHORT = 8_000  # characters of a conversation that is printed whole: some 2,000 tokens
+FEW = 3  # turns, of which an outline would say too little
 LONG_TURN = 6_000  # characters a turn may have before its middle is left out
 LONG_TEXT = 6_000  # characters of a prompt, or of one reply, that are printed
 LONG_CALL = 1_500  # characters of what a tool was given, and of what it gave back
@@ -33,18 +35,18 @@ def _length(turn: Mapping[str, Any]) -> int:
     return len(turn.get("prompt") or "") + sum(len(_said(block)) for block in turn["narrative"])
 
 
-def is_long(conversation: Mapping[str, Any]) -> bool:
-    return sum(map(_length, conversation["turns"])) > SHORT
+def _calls(blocks: Iterable[Mapping[str, Any]]) -> str:
+    """How many tool calls are among ``blocks``, in words; ``""`` where there are none."""
+    count = failed = 0
+    for block in blocks:
+        if block.get("type") == "tool_call":
+            calls = int(block.get("count") or 1)
+            count, failed = count + calls, failed + (calls if block.get("status") == "error" else 0)
+    return f"{counted(count, 'tool call')}{f', {failed:,} failed' if failed else ''}" if count else ""
 
 
 def _line(text: str) -> str:
-    """``text`` on one line, cut between two words."""
-    line = " ".join(text.split())
-    return line if len(line) <= _LINE else f"{line[:_LINE].rsplit(' ', 1)[0]}…"
-
-
-def _calls(blocks: Iterable[Mapping[str, Any]]) -> int:
-    return sum(int(block.get("count") or 1) for block in blocks if block.get("type") == "tool_call")
+    return cut_line(" ".join(text.split()), _LINE)
 
 
 def outline(conversation: Mapping[str, Any]) -> list[str]:
@@ -54,11 +56,8 @@ def outline(conversation: Mapping[str, Any]) -> list[str]:
     for turn in conversation["turns"]:
         asked = turn.get("prompt") or f"({turn.get('injected') or 'nobody typed anything'})"
         replies = [said for block in turn["narrative"] if block.get("type") == "text" and (said := _said(block))]
-        calls = f"({counted(_calls(turn['narrative']), 'tool call')} and no reply)"
-        lines += [
-            f"{turn['turn']:>{width}}  {_line(asked)}",
-            f"{'':{width}}  > {_line(replies[-1] if replies else calls)}",
-        ]
+        reply = replies[-1] if replies else f"(no reply; {_calls(turn['narrative']) or 'no tool calls'})"
+        lines += [f"{turn['turn']:>{width}}  {_line(asked)}", f"{'':{width}}  > {_line(reply)}"]
     return lines
 
 
@@ -74,9 +73,8 @@ def _cut_call(stored: str) -> str:
 
 def _left_out(blocks: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
     """The block that stands for ``blocks``."""
-    replies, calls = sum(1 for block in blocks if _said(block)), _calls(blocks)
-    parts = [counted(replies, "reply", "replies")] if replies else []
-    parts += [counted(calls, "tool call")] if calls else []
+    replies = sum(1 for block in blocks if _said(block))
+    parts = filter(None, (counted(replies, "reply", "replies") if replies else "", _calls(blocks)))
     return {"type": "text", "content": f"[…{' and '.join(parts) or counted(len(blocks), 'block')} left out]"}
 
 
@@ -116,24 +114,35 @@ def shortened(conversation: Mapping[str, Any]) -> tuple[dict[str, Any], bool]:
     return {**conversation, "turns": turns}, turns != list(conversation["turns"])
 
 
-def _with_note(body: Block, note: str) -> Block:
-    return join_vertical(body, text_to_block(["", note])) if note else body
+def _calls_counted(turn: Mapping[str, Any]) -> dict[str, Any]:
+    """The turn without its tool calls, and with how many there were."""
+    said = [block for block in turn["narrative"] if block.get("type") != "tool_call"]
+    return {**turn, "narrative": said, "calls": _calls(turn["narrative"])}
 
 
-def render_show(conversation: Mapping[str, Any], *, part: bool, full: bool) -> Block:
-    """What ``siftd show`` prints of the answer to it. ``part``: some of the turns were asked for, not all."""
-    sid = str(conversation["id"])[:12]
-    conversation = {**conversation, "started_at": told(conversation.get("started_at"), local_tz())}
+def render_show(conversation: Mapping[str, Any], *, part: bool, full: bool, tools: bool) -> Block:
+    """What ``siftd show`` prints of the answer to it. ``part``: some of the turns were asked for, not all. ``tools``:
+    with what each tool was given and gave back."""
+    sid, turns = str(conversation["id"])[:12], conversation["turns"]
+    length = sum(map(_length, turns))
+    shown = {**conversation, "started_at": told(conversation.get("started_at"), local_tz(), zone_too=True)}
+
+    def whole(note: str = "") -> Block:
+        body = markdown_to_block(render_markdown({"conversation": shown}))
+        return join_vertical(body, text_to_block(["", note])) if note else body
+
+    everything = f"--full prints everything, some {max(1, round(length / 4_000)):,},000 tokens."
+    if not (full or part) and length > SHORT and len(turns) > FEW:
+        shown["turns"] = []
+        note = f"An outline, as it is long. A turn, with those beside it: siftd show {sid} --at-turn N. {everything}"
+        return join_vertical(whole(), text_to_block(["", *outline(conversation), "", note]))
+    if not tools:
+        shown["turns"] = list(map(_calls_counted, turns))
     if full:
-        return markdown_to_block(render_markdown({"conversation": conversation}))
-    if part or not is_long(conversation):
-        conversation, cut = shortened(conversation)
-        note = f"Left out at […]: siftd show {sid} --around WORDS prints the reply that says them, --full everything."
-        return _with_note(markdown_to_block(render_markdown({"conversation": conversation})), note if cut else "")
-    head = markdown_to_block(render_markdown({"conversation": {**conversation, "turns": []}}))
-    turns = text_to_block(["", *outline(conversation)])
-    note = f"An outline, as it is long. A turn, with those beside it: siftd show {sid} --at-turn N. Everything: --full."
-    return _with_note(join_vertical(head, turns), note)
+        return whole()
+    shown, cut = shortened(shown)
+    note = f"Left out at […]: siftd show {sid} --around WORDS prints the reply that says them. {everything}"
+    return whole(note if cut else "")
 
 
-__all__ = ["LONG_TEXT", "LONG_TURN", "SHORT", "is_long", "outline", "render_show", "shortened"]
+__all__ = ["LONG_TEXT", "LONG_TURN", "SHORT", "outline", "render_show", "shortened"]

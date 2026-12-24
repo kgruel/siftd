@@ -82,6 +82,7 @@ from siftd.index._rules import (
     format_utc_z,
     heard,
     is_derivative_tool_call,
+    is_search_of_siftd,
     opening_of,
     parse_date_bound,
     parse_model_name,
@@ -290,15 +291,50 @@ def test_shell_categorization(cmd: str, expected: str | None) -> None:
     assert shell_tag_for_call("file.read", {"command": cmd}) is None
 
 
-def test_derivative_detection() -> None:
-    assert is_derivative_tool_call("mcp__siftd__search", {})
-    assert is_derivative_tool_call("siftd_show", {})
-    assert is_derivative_tool_call("shell.execute", {"command": "siftd query -n 5"})
-    assert is_derivative_tool_call("shell.execute", {"command": "siftd search sqlite"})
-    assert is_derivative_tool_call("shell.execute", {"command": "siftd ask 'why'"})
-    assert is_derivative_tool_call("skill.invoke", {"skill": "siftd"})
-    assert not is_derivative_tool_call("shell.execute", {"command": "git status"})
-    assert not is_derivative_tool_call("skill.invoke", {"skill": "other"})
+def _ran(command: str) -> tuple[str, dict[str, str]]:
+    return "shell.execute", {"command": command}
+
+
+@pytest.mark.parametrize(
+    ("call", "reads"),
+    [
+        (("mcp__siftd__search", {}), True),
+        (("mcp__siftd__query", {}), True),
+        (("mcp__siftd__list_conversations", {}), True),
+        (("siftd_show", {}), True),
+        (("mcp__siftd__tag", {}), False),
+        (("mcp__siftd__stats", {}), False),
+        (("skill.invoke", {"skill": "siftd"}), False),  # it reads how to, and nothing yet
+        (("skill.invoke", {"skill": "other"}), False),
+        (_ran("siftd ask 'why'"), True),
+        (_ran("cd ~/code && siftd --json search sqlite | head"), True),
+        (_ran("uvx siftd --index /tmp/i.db show s_abc --around 'one box'"), True),
+        (_ran("git status\nsiftd peek"), True),
+        (_ran("siftd tag --current review"), False),
+        (_ran("siftd --version; rg query"), False),
+        (_ran("cd siftd && rg search"), False),
+    ],
+)
+def test_a_conversation_is_derivative_once_it_reads_others(call: tuple[str, dict[str, str]], reads: bool) -> None:
+    assert is_derivative_tool_call(*call) is reads
+
+
+@pytest.mark.parametrize(
+    ("calls", "spent"),
+    [
+        ([_ran("siftd search queue"), _ran("siftd show s_abc --at-turn 3"), _ran("siftd show s_def")], True),
+        ([("skill.invoke", {"skill": "siftd"}), ("mcp__siftd__search", {"q": "queue"})], True),
+        ([_ran("siftd search queue"), _ran("cargo test"), _ran("git commit")], False),
+        ([_ran("siftd show s_abc"), _ran("siftd show s_abc --from-end")], False),  # to go on with it
+        ([_ran("siftd query --since yesterday")], False),
+        ([_ran("cargo test")], False),
+        ([], False),
+    ],
+)
+def test_a_turn_is_spent_on_a_search_of_siftd_if_it_does_little_else(
+    calls: list[tuple[str, dict[str, str]]], spent: bool
+) -> None:
+    assert is_search_of_siftd(calls) is spent
 
 
 def test_opening_cleaner_and_rules() -> None:
@@ -2531,10 +2567,7 @@ def test_shell_commands_tag_by_category_and_siftd_reads_are_derivative(
     assert shell_tag_for_call(tool, {key: cmd}) == (tag if tool == SHELL_TOOL else None)
     assert shell_tag_for_call(SHELL_TOOL, {key: 7}) is None and shell_tag_for_call(SHELL_TOOL, None) is None
     inputs = {key: f"{cmd} && {asks}".strip(), **({"skill": skill} if skill else {})}
-    reads_siftd = any(p in asks for p in ("siftd ask", "siftd query", "siftd search"))
-    assert is_derivative_tool_call(tool, inputs) == (
-        tool in _SIFTD_READS or (tool == SHELL_TOOL and reads_siftd) or (tool == "skill.invoke" and skill == "siftd")
-    )
+    assert is_derivative_tool_call(tool, inputs) == (tool in _SIFTD_READS or (tool == SHELL_TOOL and asks != ""))
     assert is_derivative_tool_call(tool, {}) == is_derivative_tool_call(tool, None) == (tool in _SIFTD_READS)
 
 
@@ -2767,7 +2800,7 @@ def test_source_fingerprint_is_order_independent_and_sensitive(
 
 def test_stamp_wire_examples() -> None:
     """Pin stamp wire constants, canonical separators, pricing None-vs-tuple order, and watermark span sort."""
-    assert FOLD_VERSION == 11
+    assert FOLD_VERSION == 12
     assert canonical_json({"b": 1, "a": 2}) == '{"a":2,"b":1}'
 
     pe_none = PriceEntry("m", "p", 1.0, None, None, None, "test", "2026-01-01")

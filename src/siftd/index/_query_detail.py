@@ -19,6 +19,7 @@ from harnesslog.tree import CONTAINMENT_KINDS
 
 from siftd.index._files import calls_on, files_sql
 from siftd.index._rules import (
+    cut_line,
     extract_text,
     extract_thinking,
     extract_tool_result,
@@ -269,9 +270,11 @@ def _resolve_anchor_idx(
             if matched
             else None
         )
-        if hit is None or int(hit["turn"]) >= len(turns):
-            raise ValueError(f"around {phrase!r} not found in conversation")
-        return int(hit["turn"]), str(matched[0])
+        if hit is not None and int(hit["turn"]) < len(turns):
+            return int(hit["turn"]), str(matched[0])
+        if (best := best_passages(conn, [sess_id], phrase).get(sess_id)) is not None:  # not in this order, then
+            return best[2], best[0]
+        raise ValueError(f"around {phrase!r} not found in conversation: no prompt or reply in it has all these words")
     raise ValueError(f"unknown anchor: {anchor!r}")
 
 
@@ -612,6 +615,28 @@ def event_turns(conn: sqlite3.Connection, event_ids: Collection[str]) -> dict[st
             "SELECT id, turn FROM events WHERE id IN (SELECT value FROM json_each(?))", (json.dumps(sorted(event_ids)),)
         )
     }
+
+
+def told_of(conn: sqlite3.Connection, event_ids: Collection[str]) -> dict[str, dict[str, str]]:
+    """Of each event when it was, ``said_at``, and of a prompt also the last thing that was replied to it, ``reply``,
+    on one line."""
+    told = {}
+    for event in conn.execute(
+        "SELECT id, session_id, turn, kind, timestamp FROM events WHERE id IN (SELECT value FROM json_each(?))",
+        (json.dumps(sorted(event_ids)),),
+    ).fetchall():
+        said = {"said_at": str(event["timestamp"])}
+        if event["kind"] == "prompt":
+            reply = conn.execute(
+                "SELECT c.content FROM events e JOIN event_content c ON c.event_id = e.id AND c.block_type = 'text' "
+                "WHERE e.session_id = ? AND e.turn = ? AND e.kind = 'response' "
+                "ORDER BY e.seq DESC, c.block_index DESC LIMIT 1",
+                (event["session_id"], event["turn"]),
+            ).fetchone()
+            if reply is not None and (line := " ".join(extract_text(reply["content"]).split())):
+                said["reply"] = cut_line(line)
+        told[str(event["id"])] = said
+    return told
 
 
 def build_event_detail(conn: sqlite3.Connection, event_row: sqlite3.Row, *, neighbors: bool = False) -> dict[str, Any]:

@@ -86,7 +86,7 @@ from siftd.surface.erase import erased_logs
 from siftd.surface.install import this_install
 from siftd.surface.live import LiveDesk
 from siftd.surface.ops import CallContext, build_faces, default_call_context, translate_error
-from siftd.surface.outline import LONG_TEXT, LONG_TURN, is_long, outline, shortened
+from siftd.surface.outline import LONG_TEXT, LONG_TURN, outline, shortened
 from siftd.surface.remote import HttpSide, Remote, RemoteError
 from siftd.surface.skill import WRITTEN, skill_file, skill_text
 from siftd.surface.when import bound, told
@@ -242,7 +242,7 @@ def test_ops_query_show_search_stats_export(tmp_path: Path, monkeypatch: pytest.
     )
     assert to_json(ans_q)["conversations"][0]["id"] == SAMPLE_CONV_ROW["id"]
     assert seen["list"][1]["owner"] == "alice"
-    assert seen["list"][1]["visible"] == frozenset({"opening", "harness"})
+    assert seen["list"][1]["visible"] >= {"opening", "harness"}
 
     _, op_show = _op("show")
     ans_show = faceplate_call(
@@ -1128,7 +1128,7 @@ def test_render_show_and_export_preserve_content_blocks(tmp_path: Path, monkeypa
 
     # CLI show (terminal)
     out, err = io.StringIO(), io.StringIO()
-    assert cli_main(["show", "s_realwire", "--thinking", "--no-color"], stdout=out, stderr=err) == 0
+    assert cli_main(["show", "s_realwire", "--thinking", "--tools", "--no-color"], stdout=out, stderr=err) == 0
     term = out.getvalue()
     assert "Plan to read README.md first." in term
     assert "I'll read the README for you." in term
@@ -3409,7 +3409,8 @@ _DECIDED = "Then SQLite it is: tidepool runs on one machine, and nobody should l
 def tidepool(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[list[str], dict[str, str]]:
     """The options that name an archive of four sessions, and the ID of each: one that decides something in its turn 7
     of 0 to 11, one that only looked that up in siftd, one that did so and then worked on, in 80 replies to one
-    prompt, and a short one of late in the evening of December 15 where this machine is."""
+    prompt, and a short one that began late in the evening of December 15 where this machine is, and ended after
+    midnight."""
     monkeypatch.setenv("TZ", "America/Chicago")
     small: list[tuple[str, list[_Did]]] = [
         (f"Go on with part {n}.", [(_CHATTER * 12, "cargo test")]) for n in range(12)
@@ -3427,7 +3428,10 @@ def tidepool(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[list[str]
             [("Is the queue in SQLite or Postgres?", [(looked, "siftd search queue")])],
         ),
         "long": (datetime(2026, 12, 10, 15), [("Resume uploads. Why did we choose SQLite for the queue?", steps)]),
-        "late": (datetime(2026, 12, 16, 4, 30), [("The heartbeat is late.", [("It has its own thread now.", None)])]),
+        "late": (
+            datetime(2026, 12, 16, 4, 30),
+            [("The heartbeat is late.", [("It has its own thread now.", None)]), ("Go on.", []), ("And?", [])],
+        ),
     }
     store = ["--index", str(tmp_path / "index.db"), "--vectors", str(tmp_path / "vectors")]
     store += [part for name in ("vault", "annotations") for part in (f"--{name}", str(tmp_path / name))]
@@ -3447,13 +3451,38 @@ def test_a_hit_says_when_and_where_and_the_command_that_reads_on(tidepool: tuple
     lines = out.splitlines()
     assert (code, lines[0]) == (0, f"{ids['decided']}  2026-12-01  tidepool  turn 6")
     assert "Do we stand up Postgres for the queue" in lines[1] and ">>>" not in out
+    assert lines[2] == "  > Is a second machine planned?"
     assert lines[-1] == f"Read on: siftd show {ids['decided']} --at-turn 6"
     _, shown, _ = _siftd(*shlex.split(lines[-1].partition("siftd ")[2]), *store)
     assert [line for line in shown.splitlines() if line.startswith("## ")] == ["## Turn 5", "## Turn 6", "## Turn 7"]
     assert _DECIDED in shown and "Started: 2026-12-01 09:00" in shown and "Turns: 5 to 7, of 0 to 11" in shown
     marked = _siftd("search", "queue", "postgres", "--md", *store)[1]
     assert f"1. `{ids['decided']}` 2026-12-01  tidepool  turn 6" in marked and "**Postgres**" in marked
-    assert "siftd ingest" in _siftd("search", "zebra", *store)[1]
+    with_both = [line[:12] for line in lines if line.startswith("s_") and not line.endswith("not all of the words")]
+    assert with_both == [ids["decided"], ids["looked"]] and ids["long"] in out
+
+
+def test_nothing_found_says_first_what_is_not_taken_in(tidepool: tuple[list[str], dict[str, str]]) -> None:
+    """ "Not here yet" is not "never": what may still be in a log on this machine is said before any other words are
+    asked for, and a session that has just gone on can be read by the ID that `peek` lists it with."""
+    store, _ = tidepool
+    assert "Every log on this machine is taken in. Only what was asked" in _siftd("search", "zebra", *store)[1]
+    log = Path("~/.claude/projects/larder/live.jsonl").expanduser()
+    log.parent.mkdir(parents=True)
+    _worked(log, "live", datetime(2026, 12, 20), [("Look for a zebra.", [("There is none.", None)])])
+    assert "taken in but 1 that is still being written (`siftd peek`)" in _siftd("search", "zebra", *store)[1]
+    listed = _siftd("peek")[1].splitlines()[1]
+    assert "just now" in listed
+    code, _, err = _siftd("show", listed[:12], *store)
+    assert code == 1 and f"`siftd peek {listed[:12]}`" in err
+
+    an_hour_ago = time.time() - 3600
+    os.utime(log, (an_hour_ago, an_hour_ago))
+    for asked in (("search", "zebra"), ("query", "-t", "review")):
+        assert "Nothing found, but 1 log on this machine says more" in _siftd(*asked, *store)[1]
+    assert _siftd("ingest", "--no-atlas", "--quiet", *store)[0] == 0
+    assert listed[:12] in _siftd("search", "zebra", *store)[1]
+    assert "Every log on this machine is taken in." in _siftd("query", "-t", "review", *store)[1]
 
 
 def test_what_was_only_looked_up_in_siftd_stands_behind_what_was_said(
@@ -3481,7 +3510,12 @@ def test_show_prints_a_long_conversation_as_its_outline(tidepool: tuple[list[str
     # One prompt and 80 replies: around some words, the reply that says them and those beside it.
     _, part, _ = _siftd("show", ids["long"], "--around", "silent upload", *store)
     assert all(said in part for said in ("I look that up.", "Step 39.", "after 90 seconds", "Step 41.", "Step 79."))
-    assert "Step 38." not in part and "[…38 replies and 39 tool calls left out]" in part and "--full" in part
+    assert (
+        "Step 38." not in part and "[…38 replies left out]" in part and "[79 tool calls]" in part and "--full" in part
+    )
+    assert "Turn 0" in _siftd("show", ids["long"], *store)[1], "one turn has no outline that says enough"
+    _, part, _ = _siftd("show", ids["long"], "--around", "upload silent", "--tools", *store)
+    assert "after 90 seconds" in part and "[…38 replies and 39 tool calls left out]" in part
 
 
 @pytest.mark.parametrize(
@@ -3522,7 +3556,15 @@ def test_a_list_says_what_each_was_about_by_the_clock_of_this_machine(
     store, ids = tidepool
     _, out, _ = _siftd("query", "--since", "2026-12-15", "--before", "2026-12-16", *store)
     assert [line.split()[0] for line in out.splitlines()] == ["ID", ids["late"]]
-    assert "2026-12-15 22:30" in out and out.rstrip().endswith("tidepool  The heartbeat is late.")
+    assert "2026-12-15 22:30 to 12-16" in out and out.rstrip().endswith("tidepool  The heartbeat is late.")
+    for since, before, there in (
+        ("2026-12-16", "2026-12-17", True),  # it went on after midnight
+        ("2026-12-17", "2026-12-18", False),
+        ("2026-12-15T22:45", "2026-12-15T23:15", False),  # between two turns
+    ):
+        listed = _siftd("query", "--since", since, "--before", before, *store)[1]
+        found = _siftd("search", "heartbeat", "--since", since, "--before", before, *store)[1]
+        assert (ids["late"] in listed, ids["late"] in found) == (there, there)
     _, out, _ = _siftd("query", "-n", "1", *store)
     assert ids["late"] in out and "there are more" in out
     assert "there are more" not in _siftd("query", "-n", "4", *store)[1]
@@ -3532,7 +3574,7 @@ def test_a_list_says_what_each_was_about_by_the_clock_of_this_machine(
 
 def test_tags_are_put_on_by_id_and_name_and_listed(tidepool: tuple[list[str], dict[str, str]]) -> None:
     store, ids = tidepool
-    assert _siftd("tag", *store)[1] == "No conversation has a tag yet.\n"
+    assert _siftd("tag", *store)[1] == "No conversation in the index has a tag.\n"
     assert _siftd("tag", ids["decided"], "decision:queue", "review", *store)[0] == 0
     assert _siftd("tag", ids["late"], "review", *store)[0] == 0
     assert _siftd("tag", *store)[1] == "decision:queue  1\nreview  2\n"
@@ -3601,7 +3643,7 @@ def test_what_is_left_out_of_a_conversation_is_counted(
         assert asked not in {b["event_id"] for b in said} or asked in {b["event_id"] for b in kept}
         if sum(len(block["content"]) for block in said) <= LONG_TURN:
             assert after == before
-    assert len(outline(conversation)) == 2 * len(turns) and isinstance(is_long(conversation), bool)
+    assert len(outline(conversation)) == 2 * len(turns)
 
 
 def test_nothing_that_runs_is_said_in_words(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -3616,7 +3658,7 @@ def test_nothing_that_runs_is_said_in_words(monkeypatch: pytest.MonkeyPatch) -> 
 def _commands(text: str) -> list[list[str]]:
     """The commands of siftd in the skill: a line of its own, or a few words in backticks."""
     named = re.findall(r"^    (siftd .+)$|`(siftd [^`]+)`", text, re.MULTILINE)
-    return [shlex.split(line or words)[1:] for line, words in named]
+    return [shlex.split(line or words, comments=True)[1:] for line, words in named]
 
 
 def test_every_command_of_the_skill_runs(
@@ -3627,7 +3669,7 @@ def test_every_command_of_the_skill_runs(
     monkeypatch.setenv("HOME", str(tmp_path / "home"))  # `ingest` and `peek` look for logs there
     monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "decided")
     commands = _commands(skill_text())
-    assert {command[0] for command in commands} == {"search", "query", "show", "ingest", "peek", "tag", "erase", "db"}
+    assert {command[0] for command in commands} == {"search", "query", "show", "peek", "tag", "erase", "db"}
     for command in commands:
         args = [ids["decided"] if word == "ID" else word for word in command]
         code, out, err = _siftd(*args, *(["--help"] if args[0] in ("erase", "db") else store))

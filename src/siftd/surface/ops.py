@@ -7,6 +7,7 @@ import errno
 import json
 import re
 import threading
+import time
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass
 from functools import partial
@@ -55,6 +56,7 @@ from siftd.index.reading import LogReader
 from siftd.index.schema import run_folder
 from siftd.index.stamp import WholeReason
 from siftd.paths import local_tz
+from siftd.peek import RECENT, find_live_session
 from siftd.surface.backup import BACKUP_DEVICE, MARKER, in_backup
 from siftd.surface.current import Environ, current_session
 from siftd.surface.doctor import (
@@ -73,8 +75,8 @@ from siftd.surface.erase import CannotErase, erase_conversation
 from siftd.surface.render import render_markdown
 from siftd.surface.when import bound
 
-_SINCE = "Began on this day or after it: 2026-12-15, today, yesterday, 7d or 2w, or a time, 2026-12-15T10:00"
-_BEFORE = "Began before this day or time, written as for since"
+_SINCE = "Active on this day or later: 2026-12-15, today, yesterday, 7d or 2w, or a time, 2026-12-15T10:00"
+_BEFORE = "Active before this day or time, written as for since"
 _VAULT_DEVICE_BAD_RE = re.compile(r"[^a-z0-9-]+")
 
 
@@ -145,6 +147,15 @@ def _vault_to_capture_into(ctx: CallContext) -> Vault:
             f"--skip-capture`, indexes it as it is; in a folder restored from a backup, delete {MARKER} first"
         )
     return Vault(ctx.vault_dir, _vault_device(ctx.device))
+
+
+def _not_taken_in(ctx: CallContext) -> dict[str, Any]:
+    """For an answer with nothing in it: what of this machine's logs siftd has not taken in, so that nobody takes
+    "not here yet" for "never". Nothing where no log is captured into the vault: in a backup, or on a server."""
+    if in_backup(ctx.vault_dir) or not (ctx.vault_dir / "vault.json").is_file():
+        return {}
+    waiting, running = capture_vault.logs_since_capture(ctx.vault_dir, _vault_device(ctx.device), now=time.time())
+    return {"not_taken_in": {"logs": waiting, "still_written": running}}
 
 
 def _require_stores(ctx: CallContext, *, include_legacy: bool = True) -> None:
@@ -628,18 +639,21 @@ def build_faces(default_context: CallContext | None = None) -> Faces:
             tag=tag,
             since=bound(since, local_tz()),
             before=bound(before, local_tz()),
+            active=True,
             search=search,
         )
 
         def titled(**of: Any) -> dict[str, Any]:
             """The rows with their titles, and without the opening words that come with them, unless asked for."""
-            data = listed(n=n + 1 if n else 0, visible=frozenset({*visible, "opening"}), **of)
+            data = listed(n=n + 1 if n else 0, visible=frozenset({*visible, "opening", "ended"}), **of)
             for row in data["conversations"] if "opening" not in visible else ():
                 row.pop("opening", None)
             return data
 
         def answer(data: dict[str, Any], *notes: Remainder) -> Answer[dict[str, Any]]:
             rows = data["conversations"]
+            if not rows:
+                return Answer(data={**data, **_not_taken_in(ctx)}, remainder=notes)
             if n and len(rows) > n:
                 more = f"these are the newest {n} and there are more: -n {5 * n} lists more, -n 0 all"
                 return Answer(data={**data, "conversations": rows[:n]}, remainder=(Remainder("more", more), *notes))
@@ -662,7 +676,8 @@ def build_faces(default_context: CallContext | None = None) -> Faces:
             int | None, Arg(help="Only this turn, as `search` and `show` number them from 0, and the ones beside it")
         ] = None,
         around: Annotated[
-            str | None, Arg(help="Only the first turn that says these words, and the ones beside it")
+            str | None,
+            Arg(help="Only the first turn that says this phrase, or else best holds its words, and the ones beside it"),
         ] = None,
         from_end: Annotated[bool, Arg(help="Only the last three turns")] = False,
         turns: Annotated[
@@ -683,7 +698,12 @@ def build_faces(default_context: CallContext | None = None) -> Faces:
             **window,
         )
         if data is None:
-            raise NotFound(f"conversation not found: {session_id}")
+            if (running := find_live_session(session_id, since_seconds=RECENT)) is None:
+                raise NotFound(f"conversation not found: {session_id}")
+            raise NotFound(
+                f"{session_id} is not taken in yet: `siftd peek {running[1].session_id[:12]}` reads it as it is now. "
+                "`siftd ingest` takes it in once it has been quiet for 15 minutes"
+            )
         if window and not data["conversation"]["turns"]:
             raise BadInput(f"no turns in {turns}: the conversation has 0 to {data['conversation']['turn_count'] - 1}")
         return Answer(data=data)
@@ -713,27 +733,25 @@ def build_faces(default_context: CallContext | None = None) -> Faces:
         ctx = _ctx(caller)
         embedder, note = _search_embedder(ctx.config_path).for_mode(mode)
         remainders = (Remainder(kind="embed-unavailable", note=note),) if note is not None else ()
-        return Answer(
-            data=idx_query.search_index(
-                ctx.index_path,
-                q,
-                vectors_dir=ctx.vectors_dir,
-                mode=mode,
-                view=view,
-                n=n,
-                workspace=workspace,
-                model=model,
-                harness=harness,
-                owner=owner,
-                tag=tag,
-                since=bound(since, local_tz()),
-                before=bound(before, local_tz()),
-                log=True,
-                embedder=embedder,
-                own_searches_last=True,
-            ),
-            remainder=remainders,
+        found = idx_query.search_index(
+            ctx.index_path,
+            q,
+            vectors_dir=ctx.vectors_dir,
+            mode=mode,
+            view=view,
+            n=n,
+            workspace=workspace,
+            model=model,
+            harness=harness,
+            owner=owner,
+            tag=tag,
+            since=bound(since, local_tz()),
+            before=bound(before, local_tz()),
+            log=True,
+            embedder=embedder,
+            to_read=True,
         )
+        return Answer(data=found if found["results"] else {**found, **_not_taken_in(ctx)}, remainder=remainders)
 
     def tag_op(
         action: Annotated[
@@ -803,6 +821,7 @@ def build_faces(default_context: CallContext | None = None) -> Faces:
                     tag=tag,
                     since=bound(since, local_tz()),
                     before=bound(before, local_tz()),
+                    active=True,
                 ).get("conversations")
                 or ()
             )
