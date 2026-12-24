@@ -10,7 +10,7 @@ making an index can tell, such as why the vectors of 0.17 were not taken over.
 from __future__ import annotations
 
 import sys
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -18,7 +18,7 @@ import harnesslog
 from faceplate import Remainder
 from rawcask import Address, Reader
 
-from siftd.capture.vault import find_erased_copies
+from siftd.capture.vault import NotCaptured, find_erased_copies
 from siftd.index import StoresGoneError, require_stores
 from siftd.index.fingerprints import UnreadableAccount, reading
 from siftd.index.query import IndexState, get_index_state
@@ -26,6 +26,7 @@ from siftd.index.rebuild import StoreDirs, look_over, store_dirs
 from siftd.paths import list_accounts
 
 HARNESSLOG_ISSUES = "https://github.com/kgruel/harnesslog/issues"
+_EXAMPLES = 5  # logs that a line of an ingest names
 _OWN = "this machine"  # its own store, where a finding needs a name for it
 
 _INDEX_NOTES = {
@@ -56,6 +57,17 @@ def not_recognized(records: int) -> Remainder:
     what = "1 record is of a kind" if records == 1 else f"{records:,} records are of kinds"
     note = f"{what} that harnesslog {harnesslog.__version__} does not know: `siftd doctor` says which"
     return Remainder(kind="not-recognized", note=note, count=records)
+
+
+def _named(what: Sequence[str]) -> str:
+    more = f" and {len(what) - _EXAMPLES:,} more" if len(what) > _EXAMPLES else ""
+    return ", ".join(what[:_EXAMPLES]) + more
+
+
+def not_captured(logs: Sequence[NotCaptured]) -> Remainder:
+    which = _named([f"{log.path} ({log.kind})" for log in logs])
+    what = "1 log" if len(logs) == 1 else f"{len(logs):,} logs"
+    return Remainder(kind="log-not-captured", note=f"{what} could not be captured: {which}", count=len(logs))
 
 
 def _only_in_old_database(count: int, legacy_db: Path | None) -> Remainder:

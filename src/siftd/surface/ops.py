@@ -6,7 +6,7 @@ import errno
 import json
 import re
 import threading
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
@@ -50,7 +50,7 @@ from siftd.index._rules import ASIDE_TAGS
 from siftd.index.fingerprints import UnreadableAccount, reading
 from siftd.surface.backup import BACKUP_DEVICE, MARKER, in_backup
 from siftd.surface.current import Environ, current_session
-from siftd.surface.doctor import examine, left_out, no_account, not_recognized, unsure_copy
+from siftd.surface.doctor import examine, left_out, no_account, not_captured, not_recognized, unsure_copy
 from siftd.surface.erase import CannotErase, erase_conversation
 from siftd.surface.render import render_markdown
 
@@ -266,6 +266,10 @@ def _run_rebuild(
     )
 
 
+def _with_not_captured(failed: Sequence[capture_vault.NotCaptured]) -> tuple[Remainder, ...]:
+    return (not_captured(failed),) if failed else ()
+
+
 def _with_not_recognized(index: dict[str, Any], remainders: tuple[Remainder, ...]) -> tuple[Remainder, ...]:
     """Only an ingest and a rebuild say it: to who erases or pulls something it is beside the point."""
     return (*remainders, not_recognized(count)) if (count := index["not_recognized"]) else remainders
@@ -359,6 +363,7 @@ def build_faces(default_context: CallContext | None = None) -> Faces:
         ctx = _ctx(caller)
         idx_update.require_stores(ctx.index_path, vault_dir=ctx.vault_dir, same_place=True)
         vault = _vault_to_capture_into(ctx)
+        failed: list[capture_vault.NotCaptured] = []
         if path is not None:
             target = Path(path).expanduser()
             res = capture_vault.capture_source(
@@ -369,9 +374,10 @@ def build_faces(default_context: CallContext | None = None) -> Faces:
             data=_cap_summary(
                 vault,
                 capture_vault.capture_all(
-                    vault, harnesses=_resolve_harnesses(harness), idle_after=idle_after, force=force
+                    vault, harnesses=_resolve_harnesses(harness), idle_after=idle_after, force=force, failed=failed
                 ),
-            )
+            ),
+            remainder=_with_not_captured(failed),
         )
 
     def erase_op(
@@ -451,15 +457,18 @@ def build_faces(default_context: CallContext | None = None) -> Faces:
     ) -> Answer[dict[str, Any]]:
         """Capture new harness logs into the vault and rebuild the disposable index."""
         ctx, cap_summary = _ctx(caller), None
+        failed: list[capture_vault.NotCaptured] = []
         if not skip_capture:  # and begin no other vault where the disk with this one is not mounted
             _require_stores(ctx, include_legacy=include_legacy)
             vault = _vault_to_capture_into(ctx)
+            harnesses = _resolve_harnesses(harness)
             cap_summary = _cap_summary(
-                vault, capture_vault.capture_all(vault, harnesses=_resolve_harnesses(harness), force=force)
+                vault, capture_vault.capture_all(vault, harnesses=harnesses, force=force, failed=failed)
             )
         index_data, remainders = _run_rebuild(ctx, atlas=atlas, include_legacy=include_legacy, incremental=True)
         return Answer(
-            data={"capture": cap_summary, "index": index_data}, remainder=_with_not_recognized(index_data, remainders)
+            data={"capture": cap_summary, "index": index_data},
+            remainder=(*_with_not_captured(failed), *_with_not_recognized(index_data, remainders)),
         )
 
     def doctor_op(caller: Caller = Caller("python")) -> Answer[dict[str, Any]]:

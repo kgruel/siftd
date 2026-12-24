@@ -10,6 +10,7 @@ Sync holds shared ``flock -s`` on ``vault.json`` (:func:`sync_lock`).
 from __future__ import annotations
 
 import contextlib
+import errno
 import fcntl
 import hashlib
 import json
@@ -55,6 +56,8 @@ MAX_LINES = 1 << 22
 #: The most of what stands beside a log and is held in memory with it. Real ones have a few MB.
 MAX_BESIDE = 1 << 29
 MAX_FACTS = 1 << 22  # and of a facts.json, which is a page and the names of the files in a folder
+#: What of :mod:`errno` says that this machine has run out of something. Then no file is at fault, and nobody's store.
+RAN_OUT = frozenset({errno.EMFILE, errno.ENFILE, errno.ENOMEM, errno.ENOSPC, errno.EDQUOT})
 ErasedPolicy = Literal["tombstone", "error"]
 _SPREAD_REASON = "erased in another copy"
 # What _resolve_source_name gives a second file of one name. The last group of a UUID looks like it and is none: two
@@ -417,6 +420,15 @@ def capture_source(
     )
 
 
+@dataclass(frozen=True)
+class NotCaptured:
+    """A log that could not be captured, and what it met with, by a name."""
+
+    harness: str
+    path: Path
+    kind: str
+
+
 def capture_all(
     vault: Vault,
     *,
@@ -425,8 +437,10 @@ def capture_all(
     tz: tzinfo | None = None,
     idle_after: float = 900.0,
     force: bool = False,
+    failed: list[NotCaptured] | None = None,
 ) -> list[CaptureResult]:
-    """Discover and capture all sources across the selected harnesses."""
+    """Discover and capture all sources across the selected harnesses. One that cannot be captured is put with those
+    ``failed``, if there is such a list, and keeps nobody from the others. What ails the vault or the machine does."""
     cache = SideCache()
     hf_cache: dict[tuple[Path | None, tzinfo | None], HostFacts] = {}
     results: list[CaptureResult] = []
@@ -445,14 +459,14 @@ def capture_all(
         discovered = sorted(discover(harness, harness_roots))
         base_counts = Counter(primary_source_name(harness, p) for p in discovered)
         for path in discovered:
-            ws = _workspace_hint(harness, path, cache)
-            if (ws, effective_tz) not in hf_cache:
-                hf_cache[(ws, effective_tz)] = collect_host_facts(ws, tz=effective_tz)
-            source = _resolve_source_name(
-                vault, harness, path, force_suffix=base_counts[primary_source_name(harness, path)] > 1
-            )
-            results.append(
-                _capture_named(
+            try:
+                ws = _workspace_hint(harness, path, cache)
+                if (ws, effective_tz) not in hf_cache:
+                    hf_cache[(ws, effective_tz)] = collect_host_facts(ws, tz=effective_tz)
+                source = _resolve_source_name(
+                    vault, harness, path, force_suffix=base_counts[primary_source_name(harness, path)] > 1
+                )
+                captured = _capture_named(
                     vault,
                     harness,
                     path,
@@ -464,8 +478,31 @@ def capture_all(
                     idle_after=idle_after,
                     force=force,
                 )
-            )
+            except Exception as exc:
+                if failed is None or not _is_of_one_log(vault, exc):
+                    raise
+                failed.append(NotCaptured(harness.name, path, name_of(exc)))
+            else:
+                results.append(captured)
     return results
+
+
+def _is_of_one_log(vault: Vault, exc: Exception) -> bool:
+    """Whether a log could not be captured for what it is, or for what the vault has noted of it, and any other could
+    be. What may not be opened or written in the vault stops them all."""
+    if isinstance(exc, OSError):
+        named = Path(str(exc.filename)) if exc.filename is not None else vault.root
+        return exc.errno not in RAN_OUT and not named.is_relative_to(vault.root)
+    return not isinstance(exc, VaultError) or _is_of_one_source(vault, exc)
+
+
+def name_of(exc: BaseException) -> str:
+    """What to call an exception that a log's files gave rise to. Its message may quote them, so it is not for this."""
+    if isinstance(exc, VaultError):
+        return exc.code
+    if isinstance(exc, OSError):
+        return errno.errorcode.get(exc.errno or 0, type(exc).__name__)
+    return type(exc).__name__
 
 
 def list_primary_sources(vault: Vault, harness: Format, *, device: str | None = None) -> list[Address]:
@@ -538,6 +575,18 @@ def scan_vault_sources(
                         raise
             scanned.append(ScannedSource(harness, at, gen, facts_gen, tuple(side_gens)))
     return scanned
+
+
+def _is_of_one_source(vault: Reader, exc: VaultError | OSError) -> bool:
+    """Whether what was met while a source was read is the matter of that source alone: not of an erasure log, which
+    every reading begins with, nor of a machine that has run out of something."""
+    if isinstance(exc, OSError) and exc.errno in RAN_OUT:
+        return False
+    logs = [str(device / "erasures.jsonl") for device in (vault.root / "devices").iterdir()]
+    if isinstance(exc, OSError):
+        return str(exc.filename) not in logs
+    # rawcask names the file before it quotes what it could not read there.
+    return not any(str(exc).startswith(f"{exc.code}: {log}: ") for log in logs)
 
 
 def _read_facts_envelope(

@@ -65,7 +65,7 @@ from siftd.capture.exchange import (
     pull,
     push,
 )
-from siftd.capture.vault import LogTooLarge
+from siftd.capture.vault import LogTooLarge, NotCaptured
 from siftd.ids import OLD_NAMES, OLD_ROWS, imported_source
 
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -1763,6 +1763,49 @@ def test_capture_source_disambiguates_sequential_and_blob_path_collisions(tmp_pa
         for r in vs_res
     }
     assert workspaces == {"/proj/one", "/proj/two"}
+
+
+@pytest.mark.parametrize("ails", ["manifest", *(["locked"] if os.geteuid() else [])])
+def test_a_log_that_cannot_be_captured_keeps_no_other_from_it(tmp_path: Path, ails: str) -> None:
+    """What the vault has noted of it is damaged, or nobody may open its file. Where the vault itself cannot be written
+    in, no log can be captured, and that is no log's fault."""
+    roots = {"claude_code": [tmp_path / "projects"]}
+    logs = [tmp_path / "projects" / "-w" / f"{name}.jsonl" for name in ("a", "b", "c")]
+    logs[0].parent.mkdir(parents=True)
+
+    def say(what: str) -> None:
+        for log in logs:
+            log.write_bytes(_jsonl_bytes([{"type": "user", "uuid": what, "timestamp": "2026-12-09T12:00:00Z"}]))
+
+    def capture(failed: list[NotCaptured] | None) -> list[str]:
+        done = capture_all(vault, harnesses=[claude_code.HARNESS], roots=roots, force=True, failed=failed)
+        return [result.source for result in done]
+
+    vault = Vault(tmp_path / "vault", "laptop")
+    say("one")
+    assert len(capture(None)) == 3
+    say("two")
+    if ails == "manifest":
+        with (tmp_path / "vault/devices/laptop/sources/claude_code/b.jsonl").open("ab") as manifest:
+            manifest.write(b"no record\n")
+    else:
+        logs[1].chmod(0)
+    failed: list[NotCaptured] = []
+    assert capture(failed) == ["claude_code/a", "claude_code/c"]
+    assert failed == [NotCaptured("claude_code", logs[1], "format-unknown" if ails == "manifest" else "EACCES")]
+    with pytest.raises((VaultError, OSError)):
+        capture(None)
+
+    if os.geteuid():
+        logs[1].chmod(0o600)
+        say("three")
+        chunks = tmp_path / "vault" / "chunks"
+        for folder in (*chunks.iterdir(), chunks):
+            folder.chmod(0o500)
+        with pytest.raises(PermissionError):
+            capture([])
+        for folder in (chunks, *chunks.iterdir()):
+            folder.chmod(0o700)
 
 
 def test_scan_vault_sources_matches_list_primary_sources_and_generation(tmp_path: Path) -> None:
