@@ -13,6 +13,7 @@ goes while an update or a rebuild is at work is put right by the next ingest.
 from __future__ import annotations
 
 import contextlib
+import functools
 import hashlib
 import json
 import sqlite3
@@ -20,7 +21,7 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, cast
 
 from ftsvec import Embedder, VectorStore
 from ftsvec import Index as SearchIndex
@@ -126,6 +127,8 @@ from siftd.pricing import PricingTable, load_pricing_reference
 #: conversation at a time: after ``siftd db import`` of an old archive, or the first pull of one.
 MOST_IN_PLACE = 2000
 MOST_HELD = 1 << 28
+#: Times that an update begins, where others change the index before it can write what it planned.
+_TRIES = 3
 
 
 @dataclass(frozen=True, slots=True)
@@ -1050,6 +1053,23 @@ def _apply_phase2_incremental(
     )
 
 
+class _MovedOn(Exception):
+    """Another run has changed the index since this one planned what to change in it."""
+
+
+def _begun_anew_where_it_moved_on[Update: Callable[..., RebuildResult]](update: Update) -> Update:
+    """Have ``update`` look again when another run was faster: that one leaves it little to do."""
+
+    @functools.wraps(update)
+    def until_it_stands(**inputs: Any) -> RebuildResult:
+        for _ in range(_TRIES - 1):
+            with contextlib.suppress(_MovedOn):
+                return update(**inputs, may_begin_anew=True)
+        return update(**inputs)
+
+    return cast("Update", until_it_stands)
+
+
 def _commit_phase2_under_lock(
     *,
     index_path: Path,
@@ -1087,12 +1107,10 @@ def _commit_phase2_under_lock(
             if ver_now != idx_schema.INDEX_SCHEMA_VERSION:
                 return None
             meta_now = {str(r["key"]): str(r["value"]) for r in conn.execute("SELECT key, value FROM index_meta")}
-            if (
-                meta_now.get("fold_version") != str(FOLD_VERSION)
-                or meta_now.get("build_stamp") != expected_stamp
-                or raw_inc_states(meta_now) != raw_states
-            ):
+            if meta_now.get("fold_version") != str(FOLD_VERSION) or meta_now.get("build_stamp") != expected_stamp:
                 return None
+            if raw_inc_states(meta_now) != raw_states:
+                raise _MovedOn
             result = _apply_phase2_incremental(
                 conn,
                 accounts=accounts,
@@ -1162,6 +1180,7 @@ def _open_accounts(
 
 
 @without_unreadable_accounts
+@_begun_anew_where_it_moved_on
 def update_index(
     *,
     index_path: Path,
@@ -1179,6 +1198,7 @@ def update_index(
     on_whole: Callable[[WholeReason], None] | None = None,
     stands_at: Path | None = None,
     anew: Callable[..., RebuildResult] | None = None,
+    may_begin_anew: bool = False,
 ) -> RebuildResult:
     """Incrementally update ``index_path`` in place, falling back to full rebuild on global invalidation.
 
@@ -1193,6 +1213,10 @@ def update_index(
 
     A rebuild brings the index it has staged up to date with it: ``stands_at`` is where that is to stand, and ``anew``
     is what makes the whole index instead of :func:`siftd.index.rebuild.rebuild_index`.
+
+    Several may run at once, and none waits for another. One that finds the index changed when it is to write begins
+    anew (``may_begin_anew``, which is not the caller's to say), and makes the whole index only when others are faster
+    each time.
     """
 
     def _fallback() -> RebuildResult:
@@ -1315,17 +1339,22 @@ def update_index(
         pre_embedded += _pre_embed_chunks(index_path, vectors_dir, embedder, account.plan)
 
     # Phase 2 (under index_write_lock): re-verify, apply in-place RW transaction, or fall back outside lock.
-    result = _commit_phase2_under_lock(
-        index_path=index_path,
-        accounts=accounts,
-        leaving=leaving,
-        left_out=left_out,
-        raw_states=raw_inc_states(meta0),
-        vectors_dir=vectors_dir,
-        embedder=embedder,
-        build_atlas=build_atlas,
-        db_id=db_id,
-        expected_stamp=expected_stamp,
-    )
+    try:
+        result = _commit_phase2_under_lock(
+            index_path=index_path,
+            accounts=accounts,
+            leaving=leaving,
+            left_out=left_out,
+            raw_states=raw_inc_states(meta0),
+            vectors_dir=vectors_dir,
+            embedder=embedder,
+            build_atlas=build_atlas,
+            db_id=db_id,
+            expected_stamp=expected_stamp,
+        )
+    except _MovedOn:
+        if may_begin_anew:
+            raise
+        result = None
     result = _with_due_survey(result) if result is not None else _fallback()
     return replace(result, vectors_embedded=pre_embedded + result.vectors_embedded)

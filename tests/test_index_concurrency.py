@@ -415,6 +415,36 @@ def test_an_index_that_nobody_can_bring_up_to_date_is_made_anew_and_after_three_
     assert rises == [1, 2, 3, 4, 5]
 
 
+@pytest.mark.parametrize("others", [1, 3], ids=["one other run", "others each time"])
+def test_an_update_that_another_run_was_faster_than_begins_anew(tmp_path: Path, others: int) -> None:
+    """It changes what is left to change, and makes the whole index only where the others do not let it get that far."""
+    idx, oracle, vault = tmp_path / "index.db", tmp_path / "oracle.db", Vault(tmp_path / "vault", "laptop")
+    where: dict[str, Any] = {"vault_dir": vault.root, "build_atlas": False}
+    to_come, goes_on = list(range(others)), idx_schema.index_write_lock
+
+    def capture(sid: str) -> None:
+        log = _write_cc_session(tmp_path / f"{sid}.jsonl", sid, f"Hold {sid}", "2026-04-02T10:00:00Z")
+        capture_source(vault, claude_code.HARNESS, log, force=True)
+
+    def meanwhile(path: Path) -> Any:
+        if to_come:
+            capture(f"theirs-{len(to_come)}")
+            with patch("siftd.index.schema.index_write_lock", goes_on):
+                update_index(index_path=idx, **where)
+            capture(f"after-{to_come.pop()}")
+        return goes_on(path)
+
+    capture("first")
+    rebuild_index(index_path=idx, **where)
+    capture("mine")
+    with idx.open("rb") as stood:  # held, so that no other file is given its number
+        with patch("siftd.index.schema.index_write_lock", side_effect=meanwhile):
+            assert update_index(index_path=idx, **where).sessions_indexed == 2 + 2 * others
+        assert os.path.samestat(os.fstat(stood.fileno()), idx.stat()) is (others == 1)
+    rebuild_index(index_path=oracle, **where)
+    assert_indexes_equal(idx, oracle)
+
+
 @_MAKERS
 def test_an_account_that_breaks_once_it_was_read_is_left_out_whole(
     tmp_path: Path, make: Callable[..., Any], seam: str

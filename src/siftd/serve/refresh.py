@@ -1,4 +1,4 @@
-"""Bringing the index up to date after a push, in a process of its own.
+"""Bringing the index up to date after a push, and with this machine's own logs, in processes of their own.
 
 Reading sessions into the index keeps a processor busy, for minutes after somebody's first push, and in this process
 every other request would wait. Several pushes at once are taken together. One that comes while an update runs is
@@ -9,6 +9,11 @@ has embedded by then the next one need not.
 A new survey of the atlas takes longer than all the rest and changes nothing that is found or shown of a conversation.
 So it is no part of an update, but a second process (:func:`siftd.index.update.make_due_survey`), beside whatever
 update comes next.
+
+This machine's logs are taken in by a clock: a third process captures them, and then an update is asked for, as for a
+push. So neither a push nor an erasure waits for the logs. The clock starts anew when that is done. While the machine
+sleeps it stands still: nothing piles up, and after it wakes the next run comes when the time that was left is over.
+Where somebody else runs an ingest too, at the same time, neither waits: whoever comes later finds little left to do.
 """
 
 from __future__ import annotations
@@ -16,10 +21,18 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+import re
 from collections.abc import AsyncIterator, Sequence
 from typing import Any
 
 _log = logging.getLogger("siftd.serve")
+
+# The three things it runs, each by what the log says of it when it fails, and when it goes well after that.
+_CAPTURE = "this machine's logs were not taken in", "this machine's logs are taken in again"
+_UPDATE = "the index was not updated", "the index is updated again"
+_SURVEY = "the atlas was not surveyed", "the atlas is surveyed again"
+# The same trouble has another path at each try, where it is met by a file made for the time being.
+_PATH = re.compile(r"\S*/\S*")
 
 
 class Refresher:
@@ -28,15 +41,22 @@ class Refresher:
     many each time, and so many at most. One that takes more seconds than its ``limit`` has failed. When it is to end,
     or the server does, it has ``to_stop`` seconds to do so itself.
 
+    ``capture`` is run first of all, and again ``every`` so many seconds after the update that follows it; never, with
+    0. With it there is no other update ``at_start``: a first index would be made twice.
+
     ``survey`` is run after each update that went well, one at a time, with as many seconds of its own. Neither an
     update nor whoever waits for one waits for it. It has nothing to do unless an update found a survey due; one that
-    fails is made after the next update."""
+    fails is made after the next update.
+
+    What fails is said once in the log and not at each try, and so is that it goes well again."""
 
     def __init__(
         self,
         command: Sequence[str],
         *,
         survey: Sequence[str] = (),
+        capture: Sequence[str] = (),
+        every: float = 0.0,
         at_start: bool = False,
         quiet: float = 3.0,
         patience: float = 60.0,
@@ -45,12 +65,18 @@ class Refresher:
         to_stop: float = 10.0,
     ) -> None:
         self._command, self._survey, self._quiet, self._patience = tuple(command), tuple(survey), quiet, patience
+        self._capture, self._every = tuple(capture), every
         self._again, self._limit, self._to_stop = again, limit, to_stop
         self._pushed, self._hurry, self._went_well = asyncio.Event(), asyncio.Event(), asyncio.Event()
         self._waiting: list[asyncio.Future[bool]] = []
-        self.failed = False  # whether the last update did, so that the index lacks what came in since
-        if at_start:
+        self._failing: dict[tuple[str, str], str] = {}  # what does not go well, and what was said of it
+        if at_start and not every:
             self._pushed.set()
+
+    @property
+    def failed(self) -> bool:
+        """Whether the last update did, or the last capture, so that the index lacks what came in since."""
+        return not self._failing.keys().isdisjoint((_UPDATE, _CAPTURE))
 
     def pushed(self) -> None:
         """Something came in. To be called on the server's event loop."""
@@ -69,7 +95,7 @@ class Refresher:
     async def running(self, _app: Any) -> AsyncIterator[None]:
         """While the server runs, so does this. An update that is under way when the server stops is stopped too, and
         leaves the index as it was; so does a survey."""
-        tasks = [asyncio.create_task(run) for run in (self._run(), self._run_surveys())]
+        tasks = [asyncio.create_task(run) for run in (self._run(), self._run_surveys(), self._run_clock())]
         try:
             yield
         finally:
@@ -91,12 +117,11 @@ class Refresher:
             waiting, self._waiting = self._waiting, []
             went_well = False
             try:
-                went_well = await self._does(self._command, "the index was not updated")
+                went_well = await self._does(self._command, _UPDATE)
             finally:
                 for done in waiting:
                     if not done.done():
                         done.set_result(went_well)
-            self.failed = not went_well
             if went_well:
                 self._went_well.set()
             wait = None if went_well else min(2 * wait if wait else soonest, latest)
@@ -105,7 +130,13 @@ class Refresher:
         while self._survey:
             await self._went_well.wait()
             self._went_well.clear()  # an update that goes well from now on may find one due that this one leaves out
-            await self._does(self._survey, "the atlas was not surveyed")
+            await self._does(self._survey, _SURVEY)
+
+    async def _run_clock(self) -> None:
+        while self._every:
+            await self._does(self._capture, _CAPTURE)
+            await self.updated()  # also after a capture that failed: it may have taken some in
+            await asyncio.sleep(self._every)
 
     async def _until_quiet(self) -> None:
         with contextlib.suppress(TimeoutError):
@@ -117,14 +148,20 @@ class Refresher:
         self._pushed.clear()
         self._hurry.clear()
 
-    async def _does(self, command: Sequence[str], otherwise: str) -> bool:
-        """Whether ``command`` went well; if not, the log says ``otherwise``, and why."""
+    async def _does(self, command: Sequence[str], what: tuple[str, str]) -> bool:
+        """Whether ``command`` went well; if not, the log says of ``what`` it does that it was not done, and why."""
+        not_done, again = what
         try:
             returned, said = await self._run_command(command)
         except OSError as exc:
             returned, said = 1, str(exc)
         if returned:
-            _log.error("%s: %s", otherwise, said.strip()[-500:])
+            why = _PATH.sub("", said)
+            if self._failing.get(what) != why:
+                _log.error("%s, and siftd goes on trying: %s", not_done, said.strip()[-500:])
+            self._failing[what] = why
+        elif self._failing.pop(what, None) is not None:
+            _log.warning(again)
         return not returned
 
     async def _run_command(self, command: Sequence[str]) -> tuple[int, str]:
