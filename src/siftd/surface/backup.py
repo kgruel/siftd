@@ -66,8 +66,10 @@ class BackupResult:
     not_whole: tuple[NotWhole, ...]
     legacy_copied: bool
     legacy_left_out: str | None  # one line of why, where the old database could not be copied
-    #: What the source has lost and the backup still holds: the end of a log, a log, or everything in a folder.
-    ahead: tuple[Path, ...]
+    ahead: tuple[Path, ...]  # what the source has lost and the backup still holds: a log, or the end of one
+    #: Folders with nothing in them any more, or that are not there, of which the backup has something: a vault, tags or
+    #: the accounts. Their disk may not be mounted, so the backup does not count as whole.
+    gone: tuple[Path, ...]
     own_left_out: str | None  # one line of why, where this machine's own store was not brought up to date
     accounts: tuple[str, ...]  # whose folders were brought up to date
     accounts_left_out: Mapping[str, str]  # whose were not, each with one line of why
@@ -89,6 +91,7 @@ class _Run:
     verified: int = 0
     not_whole: list[NotWhole] = field(default_factory=list)
     ahead: list[Path] = field(default_factory=list)
+    gone: list[Path] = field(default_factory=list)
 
     def write_all(self, files: Iterable[tuple[Path, bytes]]) -> None:
         """Put each file in place whole or not at all, in the order given.
@@ -216,17 +219,21 @@ class _Logs:
             else:
                 self.ahead.append(log)
 
-    def lost(self, vault_dir: Path, annotations_dir: Path) -> list[Path]:
-        """What the copy holds more of than its source: the logs that are ahead and those that are gone, or the whole
-        vault where no log is left, as when its disk is not there."""
-        kept = [at.relative_to(self.into) for at in _files(self.into / "vault" / "devices", ".jsonl")]
-        gone = [at for at in kept if at not in self.seen and at.parts[2] != BACKUP_DEVICE]
-        if gone and not any(at.parts[0] == "vault" for at in self.seen):
-            lost = [vault_dir]
-        else:
-            lost = [vault_dir / at.relative_to("vault") for at in gone]
-        tags = (at.relative_to(self.into) for at in _files(self.into / "annotations", ".jsonl"))
-        return self.ahead + lost + [annotations_dir / at.name for at in tags if at not in self.seen]
+    def lost(self, vault_dir: Path, annotations_dir: Path) -> tuple[list[Path], list[Path]]:
+        """What the copy holds and its source has lost: the logs of which it has more or all; and the folders in which
+        no log is left at all, as when their disk is not there."""
+        logs, folders = [*self.ahead], []
+        for place, source, among in (
+            ("vault", vault_dir, self.into / "vault" / "devices"),
+            ("annotations", annotations_dir, self.into / "annotations"),
+        ):
+            kept = [at.relative_to(self.into / place) for at in _files(among, ".jsonl")]
+            missing = [at for at in kept if Path(place, at) not in self.seen and BACKUP_DEVICE not in at.parts[:2]]
+            if missing and not any(at.parts[0] == place for at in self.seen):
+                folders.append(source)
+            else:
+                logs += [source / at for at in missing]
+        return logs, folders
 
 
 def _check(store: str, vault_dir: Path, annotations_dir: Path, logs: _Logs) -> None:
@@ -351,7 +358,7 @@ def _back_up_store(
                     run.write_all([(copy / "vault.json", said)])  # first: from then on, what is there can be read
             read = chunks_read(Reader(vault_dir)) if has_vault else {}
             whole = _copy_chunks(run, vault_dir, copy, verify=verify)
-        lost = logs.lost(vault_dir, annotations_dir)
+        lost, gone = logs.lost(vault_dir, annotations_dir)
         run.write_all((into / at, data) for at, data in reversed(logs.grown.items()))
     if has_vault or has_copy:
         with reading(store, copy):
@@ -363,6 +370,7 @@ def _back_up_store(
                 return _back_up_store(run, store, vault_dir, annotations_dir, into, verify=True)
             _look_for_what_is_missing(run, store, copy, whole)
     run.ahead += lost
+    run.gone += gone
 
 
 def _claim(target: Path, sources: list[Path]) -> None:
@@ -444,7 +452,7 @@ def back_up(
             kept_accounts.mkdir(exist_ok=True, mode=0o700)
         kept_only = [name for name in list_accounts(kept_accounts)[0] if name not in stores]
         if kept_only and len(stores) == 1 and accounts_dir is not None:
-            run.ahead.append(accounts_dir)
+            run.gone.append(accounts_dir)
         for name in kept_only if verify else ():
             copy = account_dirs(kept_accounts, name)[0]
             try:
@@ -464,7 +472,9 @@ def back_up(
                 copied = became == "copied"
                 if became == "empty" and kept.exists():
                     run.ahead.append(legacy_db)
-        if not (left_out or legacy_left_out or run.not_whole):  # the marker says when the backup was last whole
+        if not (
+            left_out or legacy_left_out or run.not_whole or run.gone
+        ):  # the marker says when the backup was last whole
             os.sync()
             _mark(marker, {"v": 1, "at": format_utc_instant()})
     return BackupResult(
@@ -478,6 +488,7 @@ def back_up(
         legacy_copied=copied,
         legacy_left_out=legacy_left_out,
         ahead=tuple(run.ahead),
+        gone=tuple(run.gone),
         own_left_out=left_out.pop(_OWN, None),
         accounts=tuple(name for name in stores if name not in left_out and name != _OWN),
         accounts_left_out=left_out,
