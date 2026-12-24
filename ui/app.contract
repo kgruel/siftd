@@ -1940,7 +1940,7 @@ component App
                       hover=bayHover((m.slot or m.drafted ? -1 : m.n - 1))
                       transition=(still ? "none" : "translate 240ms cubic-bezier(0.32, 0.72, 0, 1)")
                       -exact-exit-animation=(still ? "none" : "vanish 140ms ease-out both")
-                      background-color=(tray == m.key and not m.slot ? "raised" : "sunk")
+                      background-color=(m.slot and m.key == "" ? "transparent" : tray == m.key and not m.slot ? "raised" : "sunk")
                       if m.slot and m.key == ""
                         button press=focusField appearance="none" width="100%" height=geo.head cursor="text" aria-label="Add a filter" testId="slot-plate"
                       if m.drafted

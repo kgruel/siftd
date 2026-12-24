@@ -379,8 +379,8 @@ component Reader
               if given.line != ""
                 row gap=8 align-items="center" min-width=0 margin="10px 0 0" role="status" aria-live="polite" testId="given"
                   text given.said class=Stamp color="ink" flex="none" testId="given-said"
-                  input id="given" value=given.line readonly=true aria-label=given.label testId="given-line"
-                    appearance="none" border="none" outline="none" background-color="sunk" color="ink" border-radius=2 padding="3px 7px 4px" height=22 box-sizing="border-box" flex=1 min-width=0
+                  input id="given" value=given.line readonly=true title=given.line aria-label=given.label testId="given-line"
+                    appearance="none" border="none" outline="none" background-color="sunk" color="ink" border-radius=2 padding="3px 7px 4px" height=22 box-sizing="border-box" flex=1 min-width=0 text-overflow="ellipsis"
                     font-family="Martian Mono, Schibsted Grotesk, ui-monospace, monospace" font-size=11.5
 
               if asking
