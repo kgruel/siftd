@@ -552,6 +552,7 @@ def test_gate2_cli_e2e_and_defect3_regression(tmp_path: Path) -> None:
     vec_dir = tmp_path / "vectors"
     idx_path = tmp_path / "index.db"
     cfg_path = tmp_path / "config.toml"
+    cfg_path.touch()
     absent_legacy = tmp_path / "no-legacy.db"
     common = [
         "--vault",
