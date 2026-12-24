@@ -54,6 +54,18 @@ class ErasureExpansion:
     erased_sources: frozenset[str]
     erased_refs: frozenset[str]
     newly_erased_peer_refs: frozenset[str]
+    #: Of the conversations in ``erased_refs``, those erased with what was imported of them that went on since, each
+    #: with the logs that say how: these were erased with it, so they alone say nothing that was.
+    gone_on: Mapping[str, frozenset[str]]
+
+    @property
+    def silent_refs(self) -> frozenset[str]:
+        """The conversations that no source in the vault says anything of any more."""
+        return self.erased_refs - self.gone_on.keys()
+
+    def speaks(self, key: str, ref: str) -> bool:
+        """Whether what the source ``key`` says of the conversation ``ref`` may be shown."""
+        return ref not in self.erased_refs or key in self.gone_on.get(ref, ())
 
 
 @dataclass(frozen=True, slots=True)
@@ -387,8 +399,10 @@ def expand_erasures(
     sources: Mapping[str, Any],
     *,
     newly_erased_sources: AbstractSet[str] = frozenset(),
+    went_on: AbstractSet[str] = frozenset(),
 ) -> ErasureExpansion:
-    """Decode ``sources`` and propagate whole-source erasures to the peers of each (:func:`refs_of_peers`)."""
+    """Decode ``sources`` and propagate whole-source erasures to the peers of each (:func:`refs_of_peers`). ``went_on``
+    are the logs that were erased altogether and say something again."""
     decoded: dict[str, SourceEntry] = {}
     erased_sources: set[str] = set()
     erased_refs: set[str] = set()
@@ -400,11 +414,20 @@ def expand_erasures(
             erased_sources.add(src)
             erased_refs.update(info.refs)
     newly = erased_sources & newly_erased_sources
+    logs = {source for source in erased_sources if imported_ref(source) is None}
+    by_logs = _refs_of_erased(decoded, logs)
+    by_logs |= refs_of_peers(decoded, logs, by_logs)
+    gone_on: dict[str, set[str]] = {}
+    for key in went_on & decoded.keys():
+        for ref in () if decoded[key].erased else decoded[key].refs:
+            if ref in erased_refs - by_logs:
+                gone_on.setdefault(ref, set()).add(key)
     return ErasureExpansion(
         decoded=decoded,
         erased_sources=frozenset(erased_sources),
         erased_refs=frozenset(erased_refs | refs_of_peers(decoded, erased_sources, erased_refs)),
         newly_erased_peer_refs=frozenset(refs_of_peers(decoded, newly, _refs_of_erased(decoded, newly))),
+        gone_on={ref: frozenset(keys) for ref, keys in gone_on.items()},
     )
 
 

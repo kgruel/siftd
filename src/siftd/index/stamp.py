@@ -19,10 +19,12 @@ from siftd.pricing import PriceEntry
 # 7: whose a conversation is is a column, and on a server with accounts a part of every id; a record an account.
 # 8: what harnesslog could not take in of each log, in source_ledger.
 # 9: and the logs that could not be read, which are left out.
-# 10: the project of each conversation is a column of its own, by a rule that people can speak to, with what git and
-#     siftd.db say of its repository.
-# 11: an event without an id of its own goes by its time, no longer by its place.
-FOLD_VERSION = 12
+# 10: what a conversation says after it was erased together with what was imported of it.
+# 11: no cost, and not $0, for what states no token counts.
+# 12: the project of each conversation is a column of its own, by a rule that people can speak to, with what git and
+#     siftd.db say of its repository; and an event without an id of its own goes by its time, no longer by its place.
+# 13: what came from a server that is sent some projects only comes after every other copy, and is a column.
+FOLD_VERSION = 13
 
 
 def canonical_json(obj: Any) -> str:

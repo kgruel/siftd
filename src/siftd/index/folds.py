@@ -248,14 +248,11 @@ def _apply_session_usage(
     for su in session_usage:
         sm_model, sm_creator = parse_model_name(su.model)
         mkey = sm_model or "unknown"
-        su_in, su_out, su_cr, su_cc = (
-            su.input_tokens or 0,
-            su.output_tokens or 0,
-            su.cache_read_tokens or 0,
-            su.cache_creation_tokens or 0,
-        )
+        counts = (su.input_tokens, su.output_tokens, su.cache_read_tokens, su.cache_creation_tokens)
+        su_in, su_out, su_cr, su_cc = (n or 0 for n in counts)
+        price = pricing.resolve(sm_model, provider=None, harness_source=harness_source, creator=sm_creator)
         cb = compute_cost(
-            pricing.resolve(sm_model, provider=None, harness_source=harness_source, creator=sm_creator),
+            price if any(n is not None for n in counts) else None,
             input_tokens=su_in,
             output_tokens=su_out,
             cache_read_tokens=su_cr,
@@ -490,10 +487,14 @@ def fold_conversation(
                 + cc_val
             )
             has_in, out_val = (raw_in is not None or true_in > 0), (max(0, raw_out) if raw_out is not None else 0)
+            has_cc = "cache_creation_input_tokens" in resp.attributes
+            # What states no counts at all has a cost that nobody knows, and not one of $0.
+            counted = has_in or raw_out is not None or cr is not None or has_cc
+            price = pricing.resolve(
+                billed_model, provider=resp.provider, harness_source=harness_source, creator=billed_creator
+            )
             cb = compute_cost(
-                pricing.resolve(
-                    billed_model, provider=resp.provider, harness_source=harness_source, creator=billed_creator
-                ),
+                price if counted else None,
                 input_tokens=raw_in or 0,
                 output_tokens=out_val,
                 cache_read_tokens=cr_val,
@@ -509,7 +510,8 @@ def fold_conversation(
                 turn_cc + cc_val,
             )
             turn_ctx = true_in if has_in else turn_ctx
-            turn_costs.append(cb.total)
+            if counted:
+                turn_costs.append(cb.total)
             if not session_billed:
                 _add_cost(resp_cost_acc, cb)
             mu = model_acc.setdefault(
@@ -537,7 +539,7 @@ def fold_conversation(
                 input_tokens=true_in if has_in else None,
                 output_tokens=raw_out,
                 cache_read=cr_val if cr is not None else None,
-                cache_creation=cc_val if "cache_creation_input_tokens" in resp.attributes else None,
+                cache_creation=cc_val if has_cc else None,
                 legacy_id=r_leg,
             )
             if joined_r := _collect_content(resp_eid, resp.content, content_out):

@@ -475,7 +475,9 @@ def _plan_incremental_vault(
             affected_refs.update(refs)
             live_by_key[key] = sessions
 
-    expansion = expand_erasures(new_sources, newly_erased_sources=newly_erased_src_names)
+    expansion = expand_erasures(
+        new_sources, newly_erased_sources=newly_erased_src_names, went_on=VaultScan(logs, current_fps).went_on()
+    )
     affected_refs.update(expansion.newly_erased_peer_refs)
     affected_refs.update(refs_of_peers(expansion.decoded, unerased_src_names, unerased_refs))
 
@@ -485,7 +487,7 @@ def _plan_incremental_vault(
     affected_refs.update(ref for ref, u in unsaid.items() if not u.kept and ref in tagged)
 
     ordered_keys = list(logs)
-    live_affected = affected_refs - expansion.erased_refs
+    live_affected = affected_refs - expansion.silent_refs
     peers = plan_peer_keys(
         ordered_keys,
         expansion.decoded,
@@ -501,7 +503,7 @@ def _plan_incremental_vault(
 
     winners = select_vault_winners(
         ordered_keys,
-        live_by_key,
+        {key: [f for f in found if expansion.speaks(key, f.canonical_ref)] for key, found in live_by_key.items()},
         erased_sources=expansion.erased_sources,
         live_affected_refs=live_affected,
     )
@@ -510,7 +512,7 @@ def _plan_incremental_vault(
     to_leave_out = [(ref, unsaid[ref].why) for ref in untagged]
     to_upsert: list[tuple[SessionRank, FoldedSession]] = []
     for cref in sorted(affected_refs):
-        if cref in expansion.erased_refs or cref not in winners:
+        if cref not in winners:
             to_delete.append(cref)
         elif (why := winners[cref][1].nothing_in) and cref not in tagged:
             to_leave_out.append((cref, why))

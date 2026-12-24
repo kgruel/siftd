@@ -1329,12 +1329,12 @@ _ONE_NAMED_ONE_NOT = _case(  # a tie between a model and no model
 _CLAUDE_SUBAGENT = _case(  # a claude_code subagent that states another relation but not its parent session
     Conversation("s::agent::a7", HarnessInfo("claude_code", "anthropic"), f"{_T}0Z", lineage=(Lineage("fork", "p-1"),))
 )
-_SERVED_SNAPSHOT = (  # a session snapshot of a model that only the harness's own provider prices
+_SERVED_SNAPSHOT = (  # a snapshot of a model that only the harness's own provider prices, and of one without counts
     Conversation(
         "s",
         HarnessInfo("copilot_cli", "github"),
         "2026-03-01T10:00:00Z",
-        session_usage=[SessionModelUsage("local-llm", 1000, 100, 40, 0)],
+        session_usage=[SessionModelUsage("local-llm", 1000, 100, 40, 0), SessionModelUsage("gpt-5")],
     ),
     {"harness": "copilot_cli", "harness_source": "github", "pricing": _PRICING},
 )
@@ -1397,8 +1397,15 @@ def _billed(resp: Response) -> tuple[str | None, str | None]:
     return parse_model_name(resp.attributes.get(BILLED_MODEL_ATTRIBUTE) or resp.model)
 
 
+def _is_counted(event: dict[str, Any]) -> bool:
+    """Whether a response states any token count, were it 0."""
+    return any(event[count] is not None for count in ("input_tokens", "output_tokens", "cache_read", "cache_creation"))
+
+
 def _response_cost(resp: Response, event: dict[str, Any], harness_source: str) -> CostBreakdown:
     """A response's billed price applied to the counts its event reports (input there includes the cache)."""
+    if not _is_counted(event):
+        return CostBreakdown(total=None)
     model, creator = _billed(resp)
     return compute_cost(
         _PRICING.resolve(model, provider=resp.provider, harness_source=harness_source, creator=creator),
@@ -1714,6 +1721,7 @@ def test_fold_conserves_tokens_from_events_to_turns_models_and_catalog(
 @example(case=_priced_turn("opencode", "multi"))
 @example(case=_priced_turn("copilot_cli", "github"))
 @example(case=_SERVED_SNAPSHOT)
+@example(case=_ONE_NAMED_ONE_NOT)
 @settings(max_examples=50, deadline=None)
 def test_fold_prices_each_response_and_the_economy_sums_the_models(case: tuple[Conversation, dict[str, Any]]) -> None:
     conv, kw = case
@@ -1731,8 +1739,8 @@ def test_fold_prices_each_response_and_the_economy_sums_the_models(case: tuple[C
     expected: dict[str, list[CostBreakdown]] = {}
     for su in conv.session_usage:
         model, creator = parse_model_name(su.model)
-        price = _PRICING.resolve(model, harness_source=source, creator=creator)
         counts = (su.input_tokens, su.output_tokens, su.cache_read_tokens, su.cache_creation_tokens)
+        price = None if set(counts) == {None} else _PRICING.resolve(model, harness_source=source, creator=creator)
         i, o, r, c = (n or 0 for n in counts)
         cb = compute_cost(
             price, input_tokens=i, output_tokens=o, cache_read_tokens=r, cache_creation_tokens=c, inclusive_input=True
@@ -1766,13 +1774,17 @@ def test_fold_prices_each_response_and_the_economy_sums_the_models(case: tuple[C
     money += [tm[c] for tm in folded.turn_metrics for c in ("cost", "cumulative_cost")]
     assert all(m is None or m == round(m, 6) for m in money)  # stored to the micro-dollar
 
-    # A turn costs its responses when every one is priced; the running total counts whatever was priced
+    # A turn costs its responses when every one that states its tokens is priced; the running total counts whatever was
     if session_billed:
         assert all(tm["cost"] is None and tm["cumulative_cost"] is None for tm in folded.turn_metrics)
         return
     running: list[float] = []
     for tm in folded.turn_metrics:
-        mine = [cb.total for (_, _, turn), cb in zip(responses, costs, strict=True) if turn == tm["turn"]]
+        mine = [
+            cb.total
+            for (_, ev, turn), cb in zip(responses, costs, strict=True)
+            if turn == tm["turn"] and _is_counted(ev)
+        ]
         known = [c for c in mine if c is not None]
         assert tm["cost"] == (_money(known) if mine and len(known) == len(mine) else None)
         running += known
@@ -2758,7 +2770,7 @@ def test_source_fingerprint_is_order_independent_and_sensitive(
 
 def test_stamp_wire_examples() -> None:
     """Pin stamp wire constants, canonical separators, pricing None-vs-tuple order, and watermark span sort."""
-    assert FOLD_VERSION == 12
+    assert FOLD_VERSION == 13
     assert canonical_json({"b": 1, "a": 2}) == '{"a":2,"b":1}'
 
     pe_none = PriceEntry("m", "p", 1.0, None, None, None, "test", "2026-01-01")
@@ -3095,6 +3107,39 @@ def test_old_names_stay_in_the_old_database_once_what_was_imported_is_erased(
     out = old_names_erased(entries, device="hub", untold=untold, went_on=went_on)
     had = set(kinds.values())
     assert out == ({ref} if "there" not in had and ("erased" in had or ("untold" in had and went_on)) else set())
+
+
+@given(
+    imported=st.sampled_from([None, "there", "erased"]),
+    logs=st.dictionaries(st.sampled_from(["laptop", "bench", "hub"]), st.sampled_from(["there", "erased", "went on"])),
+)
+def test_after_an_erasure_only_a_log_that_was_erased_too_and_went_on_speaks(
+    imported: str | None, logs: dict[str, str]
+) -> None:
+    """Where what was imported of a conversation is erased, any other log may still say that. And a log that is erased
+    keeps every other one out."""
+    ref = "session:claude_code/s"
+    entries = {
+        source_key(by, f"claude_code/s-{by}"): SourceEntry("fp", (ref,), is_ == "erased") for by, is_ in logs.items()
+    }
+    if imported:
+        entries[source_key("hub", imported_source(ref))] = SourceEntry("fp", (ref,), imported == "erased")
+    went_on = {source_key(by, f"claude_code/s-{by}") for by, is_ in logs.items() if is_ == "went on"}
+    encoded = {
+        key: encode_source_entry(split_source_key(key)[1], said.fingerprint, said.refs, erased=said.erased)
+        for key, said in entries.items()
+    }
+    found = expand_erasures(encoded, went_on=went_on)
+    any_log, any_rows = "erased" in logs.values(), imported == "erased"
+    speak = {key for key, said in entries.items() if not said.erased and found.speaks(key, ref)}
+    if any_log:
+        assert not speak
+    elif any_rows:
+        assert speak == went_on
+    else:
+        assert speak == entries.keys()
+    assert found.silent_refs == ({ref} if (any_log or any_rows) and not speak else set())
+    assert (ref in found.erased_refs) == (any_log or any_rows)
 
 
 def test_changes_rules_examples() -> None:

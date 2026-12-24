@@ -2451,6 +2451,63 @@ class NukeIndexMachine(RuleBasedStateMachine):
         self._write_and_capture_copy(sess, device=device, origin="origin", turns=turns, git_remote=None, branch="main")
         self._finish_durable_change(sync_now)
 
+    @in_a_store(
+        pick=st.integers(0, 30),
+        then=st.sampled_from(["is erased again", "another machine has it", "another machine has it otherwise"]),
+        seen_erased=st.booleans(),
+    )
+    def imported_conversation_is_erased_and_goes_on(self, pick: int, then: str, seen_erased: bool) -> None:
+        """Erased as `siftd erase` does it, its log with what was imported of it. What it says after that is listed, and
+        that alone. What was erased comes from nowhere: not from the rows, not out of siftd.db, and not from another
+        machine's copy of the log that turns up after all, also when nobody knows that for a copy."""
+        vault = Vault(self.here.vault_dir, SERVER)
+        rows = [at for at in vault.sources() if at.source.startswith(f"{OLD_ROWS}/claude_code%2Flegacy")]
+        if not rows:
+            return
+        ref = imported_ref(rows[pick % len(rows)].source) or ""
+        rows = [at for at in rows if imported_ref(at.source) == ref]
+        sid = ref.partition("/")[2]
+        if sid in self.here.vault_sessions:
+            return
+        sess = self.here.vault_sessions[sid] = _VaultSession(
+            sid=sid, harness="claude_code", workspace=WORKSPACES[0], day=2, hour=9, opens=OPENS[0]
+        )
+
+        def capture(device: str, branch: str) -> _VaultCopy:
+            copy = dict(device=device, origin="origin", branch=branch)
+            return self._write_and_capture_copy(sess, **copy, turns=2, git_remote=None)
+
+        def goes_on() -> str:
+            said = f"sqlite after all {self._bump_seq()}"
+            record = json.loads(copy.path.read_bytes().splitlines()[1])
+            record |= {"uuid": said, "message": {"role": "user", "content": said}}
+            copy.path.write_bytes(copy.path.read_bytes() + _jsonl([record]))
+            capture_source(Vault(self.here.vault_dir, copy.device), claude_code.HARNESS, copy.path, force=True)
+            return said
+
+        def said_now() -> set[str]:
+            self._ingest()
+            with contextlib.closing(open_index_ro(self.index_path)) as conn:
+                texts = conn.execute(
+                    "SELECT c.content FROM event_content c JOIN events e ON e.id = c.event_id "
+                    "JOIN sessions s ON s.id = e.session_id WHERE s.canonical_ref = ? AND s.owner IS ?",
+                    (ref, self.here.name),
+                )
+                return {json.loads(content)["text"] for (content,) in texts}
+
+        copy = capture("laptop", "main")
+        logs = [Address(copy.device, copy.source), *rows]
+        for _ in range(2 if then == "is erased again" else 1):
+            erase_sources(vault, logs, refs={ref}, reason="oracle: erase the conversation")
+            if seen_erased:
+                assert not said_now()
+            said = {goes_on(), goes_on()}
+            assert said_now() == said
+        if then != "is erased again":
+            capture("homelab", "main" if then == "another machine has it" else "other")
+            assert said_now() == said
+        event(f"a conversation that was imported and erased goes on, and {then}")
+
     def _live_tag(self, device: str, action: str, **what: Any) -> dict[str, Any]:
         """Tag as whoever asks, on a server always by the server, under its one name. It is refused over an account
         whose tags cannot be read and that no ingest has left out yet, and then nobody's log has a word of it."""
