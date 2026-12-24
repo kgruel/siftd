@@ -1558,6 +1558,24 @@ def test_chunks_that_wait_for_their_logs_take_no_more_room_than_they_may(
     assert taken_in.stem in waiting()
 
 
+def test_a_chunk_is_kept_before_the_next_is_asked_for(tmp_path: Path) -> None:
+    """Together they may be more than fits in memory: whoever is at the other end says how large they are."""
+    laptop, hub = _exchange_store(tmp_path, "laptop"), _exchange_store(tmp_path, "hub")
+    log = tmp_path / "s.jsonl"
+    log.write_bytes(b"".join(os.urandom(500).hex().encode() + b"\n" for _ in range(20)))
+    Vault(laptop.vault, "laptop").capture("claude_code/s", log, target=1000, force=True)
+    given = list[str]()
+
+    class Watched(Store):
+        def chunks(self, sha256s: Iterable[str]) -> Iterator[tuple[str, bytes]]:
+            for sha in sha256s:
+                assert {path.stem for path in tmp_path.glob("hub/vault-incoming/*")} == set(given)
+                yield from super().chunks([sha])
+                given.append(sha)
+
+    assert push(Watched(laptop.vault, laptop.annotations, "laptop"), hub).logs and len(given) == 20
+
+
 @pytest.mark.parametrize("over", [0, 1])
 def test_no_more_is_laid_out_or_held_of_a_log_than_siftd_reads(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, over: int

@@ -57,7 +57,7 @@ PARCEL_LOG_BYTES, _PARCEL_CHUNKS = 4 << 20, 64  # what is sent at once, or one l
 # says more is one text, named or packed over and over, and costs its sender nothing.
 UNPACKS_TO, BESIDES = 100, MAX_CHUNK
 # The most a log of tags or of erasures holds, about 250,000 lines: every reader reads all of it, each time.
-_MAX_ABOUT_ALL = 1 << 26
+MAX_ABOUT_ALL = 1 << 26
 _STAGED_FOR = 3600.0  # seconds a chunk waits for its log: an exchange given up must not keep text for good
 # The most of them that wait at once, in bytes: what the largest log there may be packs to at the worst. For more, those
 # that have waited longest go, and whose push that breaks off sends them again.
@@ -528,8 +528,8 @@ class Store:
         paths = [(tail, self._paths(device, tail.log)) for tail in parcel.tails]
         self._check(parcel)
         for tail, kept in paths:
-            if tail.log in _ABOUT_ALL and sum(p.stat().st_size for p in kept if p.is_file()) > _MAX_ABOUT_ALL:
-                raise TooLarge(f"{device}: {tail.log} is full, with {in_bytes(_MAX_ABOUT_ALL)}")
+            if tail.log in _ABOUT_ALL and sum(p.stat().st_size for p in kept if p.is_file()) > MAX_ABOUT_ALL:
+                raise TooLarge(f"{device}: {tail.log} is full, with {in_bytes(MAX_ABOUT_ALL)}")
         vault = Vault(self.vault, self.device)
         news: set[str] = set()
         with sync_lock(self.vault):
@@ -872,14 +872,19 @@ def _append(tail: Tail, kept: list[Path]) -> bool:
 def _deliver(device: str, parcel: Parcel, of: Side, to: Side) -> Moved:
     """Hand ``parcel`` over, chunks first. If a log in it cannot be taken in, the others still are."""
     sent = sum(len(tail.data) for tail in parcel.tails)
+
+    def counted(chunks: Iterable[tuple[str, bytes]]) -> Iterator[tuple[str, bytes]]:
+        nonlocal sent
+        for sha, packed in chunks:
+            sent += len(packed)
+            yield sha, packed
+
     try:
         for _ in range(_STAGED_AGAIN + 1):
             if not (lacking := to.receive(device, parcel)):
                 return Moved(sent, logs=frozenset((device, tail.log) for tail in parcel.tails))
             for some in itertools.batched(lacking, _PARCEL_CHUNKS):
-                batch = list(of.chunks(some))
-                sent += sum(len(packed) for _, packed in batch)
-                to.stage(batch)
+                to.stage(counted(of.chunks(some)))  # one by one: together they may be more than fits in memory
         raise TooLarge(f"{len(lacking)} of its chunks were sent and are not there any more: exchange again")
     except (Unexplained, TooLarge) as exc:
         if len(parcel.tails) == 1:
@@ -941,7 +946,7 @@ def offered(ours: Store, theirs: Side, chosen: Chosen | None = None) -> Iterator
     @cache
     def said_there(device: str) -> dict[str, frozenset[bytes]]:
         manifests = {log: there for log, there in held(device).items() if log not in _ABOUT_ALL}
-        tails = [tail for parcel in theirs.parcels(device, manifests) for tail in parcel.tails]
+        tails = (tail for parcel in theirs.parcels(device, manifests) for tail in parcel.tails)
         return {tail.log: frozenset(_lines(tail.data)) for tail in tails if tail.log in _ABOUT_ALL}
 
     def unsaid(device: str, log: str, is_for_them: Callable[[bytes], bool]) -> Iterator[tuple[str, Parcel]]:

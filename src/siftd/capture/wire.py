@@ -11,6 +11,7 @@ from collections.abc import Mapping
 from typing import Any
 
 from siftd.capture.exchange import (
+    MAX_ABOUT_ALL,
     MAX_CHUNK,
     PARCEL_LOG_BYTES,
     Diverged,
@@ -31,6 +32,11 @@ PROTOCOL = 2
 #: it. A question names :data:`siftd.surface.remote.ASKED_AT_ONCE` logs, whose paths are 4096 characters at most. And
 #: what does not pack grows by a 256th.
 MAX_PARCEL, MAX_QUESTION, MAX_PACKED = 4 * PARCEL_LOG_BYTES, 1 << 21, MAX_CHUNK + (MAX_CHUNK >> 7)
+
+#: And the most that a machine reads of an answer that is none of these. What is held of a device comes at once, in some
+#: 150 bytes a log: this is enough for 100,000 conversations captured on one machine. A log of tags or of erasures comes
+#: whole. Anything else is a few names or words. JSON may take twenty times its size in memory, so no more than that.
+MAX_HELD, MAX_WHOLE, MAX_WORDS = 1 << 26, 2 * MAX_ABOUT_ALL + MAX_PARCEL, 1 << 20
 
 _SHA256 = re.compile(r"[0-9a-f]{64}\Z")
 _REFUSALS: dict[str, type[ExchangeError]] = {
