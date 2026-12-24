@@ -139,6 +139,7 @@ def rule_peek_has_zero_internal_decoder_imports(tree: Tree) -> Report:
             "harnesslog.decoders.copilot_cli",
             "harnesslog.decoders.opencode",
             "harnesslog.decoders.pi_agent",
+            "harnesslog.decoders.pi_roam",
             "harnesslog.decoders.vscode",
         ],
         fix="use harnesslog.Follower, Cursor, and harnesslog.decoders.HARNESSES instead of decoder internals",
