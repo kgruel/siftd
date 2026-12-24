@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import re
@@ -15,6 +16,7 @@ import textwrap
 import threading
 import time
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from datetime import datetime, timedelta, tzinfo
 from pathlib import Path
@@ -1315,7 +1317,7 @@ def test_heavy_answers_are_made_once_and_stand_until_what_they_say_changes(
 
     with monkeypatch.context() as m:
         m.setattr(platmap, "Vectors", decoded := _Together(platmap.Vectors, readers))
-        m.setattr(platmap, "survey", surveyed := _Together(platmap.survey, readers))
+        m.setattr(platmap, "surveys", surveyed := _Together(platmap.surveys, readers))
         related = _ask_together(readers, lambda: get_related(idx, sid) or {})
         assert related[0]["status"] == "ready" and decoded.calls == 1
 
@@ -1333,6 +1335,122 @@ def test_heavy_answers_are_made_once_and_stand_until_what_they_say_changes(
     rebuild(9)
     assert get_stats(idx)["counts"]["conversations"] == 9
     assert get_atlas(idx)["index"]["conversations_indexed"] == 9
+
+
+def _atlas_corpus(tmp_path: Path) -> tuple[Callable[[str], None], dict[str, Any]]:
+    """What captures a conversation that says something, and what an index of them is made from."""
+    vault = Vault(tmp_path / "vault", "laptop")
+
+    def say(sid: str) -> None:
+        log = _write_cc_session(tmp_path / "logs" / f"{sid}.jsonl", sid, f"words of {sid}", "2026-04-02T10:00:00Z")
+        capture_source(vault, claude_code.HARNESS, log, force=True)
+
+    where = {
+        "vault_dir": vault.root,
+        "annotations_dir": tmp_path / "annotations",
+        "vectors_dir": tmp_path / "vectors",
+        "embedder": DeterministicHashEmbedder(),
+    }
+    return say, where
+
+
+def test_nobody_waits_for_a_survey(tmp_path: Path) -> None:
+    """While an update surveys the atlas anew, a tag goes through and every conversation is there to read, the new ones
+    set down on the survey that stood. What came in meanwhile is on the new one; a second update leaves the survey to
+    the first, and an update that is killed at it leaves it to the next."""
+    idx = tmp_path / "index.db"
+    say, where = _atlas_corpus(tmp_path)
+    for i in range(6):
+        say(f"first-{i}")
+    rebuild_index(index_path=idx, **where)
+    before = get_atlas(idx)["layout"]["survey"]
+    for i in range(4):
+        say(f"then-{i}")
+
+    surveys = platmap.surveys
+    asked: list[int] = []
+
+    def meanwhile() -> dict[str, Any]:
+        apply_tag_mutation(
+            index_path=idx, annotations_dir=where["annotations_dir"], device="laptop", actor="ada", action="apply",
+            tags=["quick"], entity_id=session_id(session_ref("claude_code", "then-0")),
+        )  # fmt: skip
+        say("meanwhile")
+        assert update_index(index_path=idx, **where).atlas_status == "ready"
+        return get_atlas(idx)
+
+    def slow(vecs: platmap.Vectors, *how: Any) -> tuple[platmap.Sheet, ...]:
+        asked.append(len(vecs.ids))
+        other = ThreadPoolExecutor(1)
+        shown = other.submit(meanwhile).result(timeout=30)
+        other.shutdown()
+        assert (shown["layout"]["survey"], len(shown["points"]["ids"])) == (before, 11)
+        return surveys(vecs, *how)
+
+    with patch("platmap.surveys", side_effect=KeyboardInterrupt), pytest.raises(KeyboardInterrupt):
+        update_index(index_path=idx, **where)
+    assert get_atlas(idx)["layout"]["survey"] == before
+    with patch("platmap.surveys", side_effect=slow):
+        assert update_index(index_path=idx, **where).atlas_status == "ready"
+        assert asked == [10]
+        after = get_atlas(idx)
+        update_index(index_path=idx, **where)
+    assert after["layout"]["survey"] != before and after["layout"]["placed_later"] == 1
+    assert get_atlas(idx) == after and asked == [10]
+    assert "quick" in {t["name"] for t in list_tags(idx)["tags"]}
+
+
+def test_an_updated_atlas_and_its_dial_are_what_a_rebuild_makes(tmp_path: Path) -> None:
+    """Whether the survey stands or a new one is due, and with a conversation gone, on every stop alike."""
+    idx, rebuilt = tmp_path / "index.db", tmp_path / "rebuilt.db"
+    say, where = _atlas_corpus(tmp_path)
+    for i in range(9):
+        say(f"first-{i}")
+    rebuild_index(index_path=idx, **where)
+    first = get_atlas(idx, dial=True)
+    erase_source(Vault(where["vault_dir"], "laptop"), Address("laptop", "claude_code/first-0"))
+    for more, stands in ((["then-0"], True), (["then-1", "then-2", "then-3"], False)):
+        for sid in more:
+            say(sid)
+        shutil.copyfile(idx, rebuilt)
+        update_index(index_path=idx, **where)
+        rebuild_index(index_path=rebuilt, **where)
+        assert_indexes_equal(idx, rebuilt)
+        now = get_atlas(idx, dial=True)
+        assert (now["layout"]["survey"] == first["layout"]["survey"]) is stands
+        assert session_id(session_ref("claude_code", "first-0")) not in now["points"]["ids"]
+        assert {len(stop["x"]) for stop in now["dial"]["stops"]} == {len(now["points"]["ids"])}
+    vault = Vault(where["vault_dir"], "laptop")
+    for source in vault.sources(prefix="claude_code/"):
+        erase_source(vault, source)
+    for index, make in ((idx, update_index), (rebuilt, rebuild_index)):
+        assert make(index_path=index, **where).atlas_status == "empty"
+    assert_indexes_equal(idx, rebuilt)
+
+
+def test_an_atlas_that_cannot_be_read_is_being_drawn_until_it_is(tmp_path: Path) -> None:
+    """A sheet this platmap refuses is not shown again: what it holds may be gone from the archive since."""
+    idx, oracle = tmp_path / "index.db", tmp_path / "oracle.db"
+    say, where = _atlas_corpus(tmp_path)
+    for i in range(6):
+        say(f"first-{i}")
+    rebuild_index(index_path=idx, **where)
+    with contextlib.closing(sqlite3.connect(idx)) as conn, conn:
+        conn.execute("UPDATE atlas_cache SET sheet_blob = 'of another method' WHERE sheet_blob != ''")
+    say("then")
+    surveys, seen = platmap.surveys, []
+
+    def looked_at(*args: Any) -> tuple[platmap.Sheet, ...]:
+        seen.append(get_atlas(idx, dial=True))
+        return surveys(*args)
+
+    with patch("platmap.surveys", side_effect=looked_at):
+        assert update_index(index_path=idx, **where).atlas_status == "ready"
+    (shown,) = seen
+    assert (shown["status"], shown["hint"], shown["dial"]) == ("building", "", None)
+    assert (shown["points"]["ids"], shown["unplaced"]) == ([], {"count": 0, "ids": []})
+    rebuild_index(index_path=oracle, **where)
+    assert_indexes_equal(idx, oracle)
 
 
 def test_kept_vectors_belong_to_the_conversations_that_have_them_now(tmp_path: Path) -> None:

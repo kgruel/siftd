@@ -794,9 +794,9 @@ def get_stats_economy(index_path: Path, *, model: str | None = None, workspace_i
     )
 
 
-def get_atlas(index_path: Path) -> dict[str, Any]:
+def get_atlas(index_path: Path, *, dial: bool = False) -> dict[str, Any]:
     with ro_connection(index_path) as conn:
-        return read_atlas(conn)
+        return read_atlas(conn, dial=dial)
 
 
 def get_related(index_path: Path, session_id: str, *, n: int = 12, kin: str = "include") -> dict[str, Any] | None:

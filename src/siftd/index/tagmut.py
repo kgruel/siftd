@@ -12,10 +12,9 @@ so every log is found and read, and every record made, before the first is writt
 
 from __future__ import annotations
 
-import contextlib
 import json
 import sqlite3
-from collections.abc import Iterable, Iterator, Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
@@ -28,8 +27,7 @@ from siftd.annotations import (
     effective_tags_by_session,
     format_utc_instant,
 )
-from siftd.index import schema as idx_schema
-from siftd.index._db import IndexBusyError, IndexUnavailableError, is_sqlite_busy, require_index, resolve_session_row
+from siftd.index._db import IndexUnavailableError, index_to_change, resolve_session_row
 from siftd.index.changes import inc_state_key, parse_inc_state
 from siftd.index.rebuild import tag_events
 from siftd.index.tags import (
@@ -269,39 +267,6 @@ def _mutate_global_tag(
     return dict(plan.response)
 
 
-@contextlib.contextmanager
-def _index_to_change(index_path: Path, *, may_lack: bool) -> Iterator[sqlite3.Connection | None]:
-    """The index, locked: committed at the end, and as it was when anything is refused. ``may_lack``: None where there
-    is none that this siftd can read, which the next ingest makes anew from the logs."""
-    with idx_schema.index_write_lock(index_path):
-        conn: sqlite3.Connection | None = None
-        try:
-            idx_schema.recover_hot_journal(index_path)
-            if index_path.is_file():
-                conn = idx_schema.open_index_rw(index_path, ensure_schema=False)
-                try:
-                    require_index(conn)
-                except IndexUnavailableError:
-                    if not may_lack:
-                        raise
-                    conn.close()
-                    conn = None
-            elif not may_lack:
-                raise IndexUnavailableError(f"index not found: {index_path}")
-            yield conn
-            if conn is not None:
-                conn.commit()
-        except sqlite3.DatabaseError as exc:
-            if is_sqlite_busy(exc):
-                raise IndexBusyError("index database is busy") from exc
-            raise IndexUnavailableError("index database is unreadable") from exc
-        finally:
-            if conn is not None:
-                with contextlib.suppress(sqlite3.Error):
-                    conn.rollback()
-                conn.close()
-
-
 def apply_tag_mutation(
     *,
     index_path: Path,
@@ -331,7 +296,7 @@ def apply_tag_mutation(
     logs = _Logs(annotations_dir, accounts_dir, device, actor)
     if own_ref is None and not index_path.is_file():
         raise IndexUnavailableError("index database not found")
-    with _index_to_change(index_path, may_lack=own_ref is not None) as conn:
+    with index_to_change(index_path, may_lack=own_ref is not None) as conn:
         if own_ref is not None:
             if entity_id is not None or eff_action not in ("apply", "remove"):
                 raise ValueError("own_ref names one conversation, to put tags on or take them off")

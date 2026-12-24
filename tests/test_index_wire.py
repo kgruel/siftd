@@ -690,7 +690,7 @@ def test_wire_atlas_related_incremental_place_and_search(tmp_path: Path, monkeyp
     n = len(P["ids"])
     assert n == 10 and len(P["x"]) == len(P["y"]) == len(P["cluster"]) == n and len(P["nn"]) == 3 * n
     mx, my = max(abs(v) for v in P["x"]), max(abs(v) for v in P["y"])
-    assert mx <= 1.0 and my <= 1.0 and max(mx, my) >= 0.9999 and mx >= my
+    assert max(mx, my) == 1.0  # a new survey fills the box one way or the other; platmap does not say which
     assert all(abs(v * 1e4 - round(v * 1e4)) < 1e-6 for v in [*P["x"], *P["y"]])
     # nn never self, never dup, never kin
     kin_pairs = {
@@ -704,6 +704,17 @@ def test_wire_atlas_related_incremental_place_and_search(tmp_path: Path, monkeyp
         assert i not in trio and len(set(trio)) == len(trio)
         for j in trio:
             assert (P["ids"][i], P["ids"][j]) not in kin_pairs and (P["ids"][j], P["ids"][i]) not in kin_pairs
+    # The dial: the same conversations and places at other pulls, in the same order; where they are only for who asks
+    turned = get_atlas(idx, dial=True)
+    dial = turned["dial"]
+    said = [{name: stop[name] for name in ("pull", "neighbours_kept")} for stop in dial["stops"]]
+    assert atlas == {**turned, "dial": {"at": 2.2, "stops": said}} and [s["pull"] for s in said] == [0.4, 1.0, 8.0]
+    for stop in dial["stops"]:
+        assert set(stop) == {"pull", "neighbours_kept", "x", "y", "centres"} and 0 <= stop["neighbours_kept"] <= 1
+        assert len(stop["x"]) == len(stop["y"]) == n and len(stop["centres"]) == len(C)
+        assert max(abs(v) for v in [*stop["x"], *stop["y"]]) == 1.0 and (stop["x"], stop["y"]) != (P["x"], P["y"])
+        spots = list(zip(P["cluster"], stop["x"], stop["y"], strict=True))
+        assert all((c["id"], *centre) in spots for c, centre in zip(C, stop["centres"], strict=True))
     # Clusters: centre on real member, exemplars 1..3 in ids
     atlas_set = set(P["ids"])
     where = {r["id"]: (r["project"], r["workspace"]) for r in list_conversations(idx, n=0)["conversations"]}
@@ -776,6 +787,33 @@ def test_wire_atlas_related_incremental_place_and_search(tmp_path: Path, monkeyp
         and atlas2["layout"]["survey"] == L["survey"]
         and atlas2["layout"]["placed_later"] == 1
     )
+    dial2 = get_atlas(idx, dial=True)["dial"]
+    assert [len(stop["x"]) for stop in dial2["stops"]] == [11, 11, 11]
+
+    # ---- A dial is of one survey, or there is none: that is no reason to survey again, only the next one brings it
+    def without_a_dial(statement: str) -> dict[str, Any]:
+        with contextlib.closing(sqlite3.connect(idx)) as conn, conn:
+            assert conn.execute(statement).rowcount == 1
+        assert get_atlas(idx, dial=True) == {**atlas2, "dial": None}
+        with monkeypatch.context() as m:
+            m.delattr("platmap.surveys")
+            rebuild_index(
+                index_path=idx,
+                vault_dir=env["vault_dir"],
+                annotations_dir=env["ann_dir"],
+                legacy_db=env["legacy_db"],
+                vectors_dir=env["vec_dir"],
+                embedder=env["embedder"],
+            )
+        return get_atlas(idx, dial=True)
+
+    before = idx.read_bytes()
+    for spoiled in (
+        "UPDATE atlas_cache SET meta_json = json_set(meta_json, '$.of', 'another') WHERE key = 'stop:1'",
+        "DELETE FROM atlas_cache WHERE key = 'stop:8'",
+    ):
+        assert without_a_dial(spoiled) == {**atlas2, "dial": None}
+        idx.write_bytes(before)
 
     # ---- /api/v1/search (fts, auto, hybrid, semantic, chunks, >>>marks<<<)
     s_fts = search_index(idx, "kubernetes", mode="fts", log=False)

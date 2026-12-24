@@ -999,6 +999,9 @@ def test_serve_embedder_wiring_search_modes_atlas_and_errors(tmp_path: Path, mon
 
         r_atlas = client.get("/api/v1/atlas")
         assert r_atlas.status_code == 200 and r_atlas.json()["status"] == "ready"
+        turned = client.get("/api/v1/atlas", params={"dial": 1}).json()
+        assert all(len(stop["x"]) == len(turned["points"]["ids"]) for stop in turned.pop("dial")["stops"])
+        assert r_atlas.json().items() >= turned.items()
         first_sid = r_atlas.json()["points"]["ids"][0]
         r_tag = client.post("/api/v1/tag", json={"action": "apply", "entity_id": first_sid, "tags": ["wired"]})
         assert r_tag.status_code == 200 and (ann_dir / "cfg-host.jsonl").is_file()

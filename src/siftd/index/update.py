@@ -32,7 +32,7 @@ from siftd.config import device_name
 from siftd.ids import imported_ref, session_id, session_ref
 from siftd.index import rebuild as idx_rebuild
 from siftd.index import schema as idx_schema
-from siftd.index._atlas import load_prior_atlas
+from siftd.index._atlas import load_prior_atlas, make_due_survey
 from siftd.index._db import (
     IndexBusyError,
     IndexUnavailableError,
@@ -1024,6 +1024,7 @@ def _apply_phase2_incremental(
             embedder=embedder,
             build_atlas=build_atlas,
             prior_atlas=prior_atlas,
+            survey=False,  # everybody's index is held for this: `update_index` makes one that is due afterwards
             update_atlas=sessions_changed,
             extra_meta=[(key, record) for key, record in records.items() if raw_states.get(key) != record],
         )
@@ -1192,6 +1193,11 @@ def update_index(
             build_atlas=build_atlas,
         )
 
+    def _with_due_survey(result: RebuildResult) -> RebuildResult:
+        if not build_atlas or vectors_dir is None or embedder is None:
+            return result
+        return replace(result, atlas_status=make_due_survey(index_path) or result.atlas_status)
+
     left_out = dict(leave_out or {})
     accounts_as_named = accounts_dir
     if accounts_dir is not None and not accounts_dir.is_dir():
@@ -1268,7 +1274,7 @@ def update_index(
             index_path, meta0, accounts, left_out, vectors_dir=vectors_dir, embedder=embedder, build_atlas=build_atlas
         )
         if noop is not None:
-            return noop
+            return _with_due_survey(noop)
 
     if sum(account.to_read() for account in accounts) > MOST_IN_PLACE:
         return _fallback()
@@ -1298,6 +1304,5 @@ def update_index(
         db_id=db_id,
         expected_stamp=expected_stamp,
     )
-    if result is None:
-        result = _fallback()
+    result = _with_due_survey(result) if result is not None else _fallback()
     return replace(result, vectors_embedded=pre_embedded + result.vectors_embedded)
