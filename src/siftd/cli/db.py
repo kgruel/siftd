@@ -268,9 +268,9 @@ def _back_up(ns: argparse.Namespace, ctx: CallContext, *, stdout: TextIO, stderr
 
 
 def _summary(done: BackupResult) -> str:
-    size = f"wrote {counted(done.files_written, 'file')}, {sized(done.bytes_written)}"
-    wrote = size if done.files_written else "nothing new"
-    old = ", copied the old database" if done.legacy_copied else ""
+    wrote = [f"wrote {counted(done.files_written, 'file')}, {sized(done.bytes_written)}"] if done.files_written else []
+    old = ["copied the old database"] if done.legacy_copied else []
+    news = ", and ".join(wrote + old) or "nothing new"
     but = f", but not {_OWN}" if done.own_left_out else ""
     total = len(done.accounts) + len(done.accounts_left_out)
     whose = f", with {len(done.accounts):,} of {counted(total, 'account')}" if total else ""
@@ -279,4 +279,4 @@ def _summary(done: BackupResult) -> str:
         read = f"; {counted(done.verified, 'piece')} of text in it read and found whole"
         if done.own_left_out or done.accounts_left_out or done.not_whole:
             read += ", but not all"
-    return f"Backed up to {done.target}{but}{whose}: {wrote}{old}{read}"
+    return f"Backed up to {done.target}{but}{whose}: {news}{read}"
