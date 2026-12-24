@@ -6,7 +6,8 @@ exchange with the sides swapped, and one cut short is finished by the next: noth
 
 The logs of tags and of erasures are about every session, and a server may be sent the lines about some
 (:class:`Chosen`). So copies of them differ by more than their length, and are sets of lines: one takes in what it
-lacks, in any order, since no reader of these logs goes by the order. ``specs/chosen_push.spock`` has the rules.
+lacks, in any order, since no reader of these logs goes by the order. ``specs/chosen_push.spock`` has the rules, and
+``specs/said_projects.spock`` those for what is said of projects.
 
 Which project a conversation is in decides what such a server is sent, so it has no say in that: what it says of
 projects is not taken in, and its logs are noted as :func:`received_logs` before they are.
