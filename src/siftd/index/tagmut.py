@@ -1,13 +1,15 @@
-"""Locked in-place live tag mutations backed by durable per-device annotations logs.
+"""What people say of conversations and projects, written down for good and put in the index at once.
 
 What is said about a conversation is kept with the account whose conversation it is, whoever says it: a server writes
-a tag into that account's folder, in a log under its own device name, and ``by`` is whom it was signed in as.
+it into that account's folder, in a log under its own device name, and ``by`` is whom it was signed in as. So is what
+somebody says of a folder, a repository's address or a project: it holds for their own conversations, and nobody else's.
 
-A conversation of this machine's own can be tagged by its reference before the index, or siftd, has seen it: the log is
-all that keeps a tag, and it stands on the conversation as soon as that is indexed.
+A conversation of this machine's own can be spoken of by its reference before the index, or siftd, has seen it: the log
+is all that keeps what is said, and it stands on the conversation as soon as that is indexed.
 
 One change may be for several accounts. The index takes back what it did when one of them refuses it, a log does not:
-so every log is found and read, and every record made, before the first is written.
+so every log is found and read, and every record made, before the first is written. A record is later than whatever was
+said of the same thing before, also where that was said on a machine whose clock is ahead: who speaks last, is heard.
 """
 
 from __future__ import annotations
@@ -15,10 +17,11 @@ from __future__ import annotations
 import contextlib
 import json
 import sqlite3
-from collections.abc import Iterable, Iterator, Mapping, Sequence
+from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal, NamedTuple
 
 from siftd.annotations import (
     AnnotationEvent,
@@ -26,12 +29,17 @@ from siftd.annotations import (
     append_annotations,
     device_log_path,
     effective_tags_by_session,
+    fold_annotations,
     format_utc_instant,
+    parse_utc_instant,
 )
+from siftd.ids import parse_target, project_ref
 from siftd.index import schema as idx_schema
 from siftd.index._db import IndexBusyError, IndexUnavailableError, is_sqlite_busy, require_index, resolve_session_row
 from siftd.index.changes import inc_state_key, parse_inc_state
-from siftd.index.rebuild import tag_events
+from siftd.index.placing import place_sessions, tags_of_projects, told_of
+from siftd.index.projects import Placed, Said
+from siftd.index.rebuild import StoreDirs, tag_events
 from siftd.index.tags import (
     EntityTagOp,
     SessionTagTarget,
@@ -46,43 +54,77 @@ from siftd.index.tags import (
 )
 from siftd.paths import account_dirs
 
-_Said = tuple[str | None, str, str, AnnotationState]  # of whose conversation, its ref, the tag, and what of it
+_Heard = Mapping[str | None, Sequence[AnnotationEvent]]  # all that is said in each account
+
+
+class _Word(NamedTuple):
+    """What is to be said of one thing, all of it at one instant: of tags, each with whether it is there, or of the
+    projects that it is in and, by None, that it is in no more."""
+
+    account: str | None
+    target: str
+    tags: tuple[tuple[str, AnnotationState], ...] = ()
+    projects: tuple[str | None, ...] = ()
+
+    def events(self, *, at: str, by: str) -> list[AnnotationEvent]:
+        return [
+            *(AnnotationEvent(self.target, tag, state, at, by) for tag, state in self.tags),
+            *(AnnotationEvent.placing(self.target, project, at=at, by=by) for project in self.projects),
+        ]
 
 
 @dataclass(frozen=True)
 class _Logs:
-    """Where tags are written, and by whom: ``annotations`` is this machine's own folder, and each account's lies
-    under ``accounts``."""
+    """Where it is written, and by whom: ``own`` is this machine's own store, and each account's lies under
+    ``accounts``."""
 
-    annotations: Path
+    own: StoreDirs
     accounts: Path | None
     device: str
     actor: str
 
-    def folder(self, account: str | None) -> Path:
+    def dirs(self, account: str | None) -> StoreDirs:
         if account is None:
-            return self.annotations
+            return self.own
         if self.accounts is None:
             raise ValueError(f"the index is over accounts, and the folder that keeps {account!r}'s was not named")
-        _vault, annotations = account_dirs(self.accounts, account)
-        return annotations
+        return StoreDirs(*account_dirs(self.accounts, account))
 
-    def append(self, said: Iterable[_Said]) -> None:
-        """Write each in its account's log, or refuse before any is written."""
-        records: dict[str | None, list[AnnotationEvent]] = {}
-        for account, target, tag, state in said:
-            event = AnnotationEvent(target=target, tag=tag, state=state, at=format_utc_instant(), by=self.actor)
-            records.setdefault(account, []).append(event)
-        folders = {account: self.folder(account) for account in records}
-        for account, folder in folders.items():
+    def _folder(self, account: str | None) -> Path:
+        folder = self.dirs(account).annotations
+        assert folder is not None
+        return folder
+
+    def heard(self, accounts: Iterable[str | None]) -> _Heard:
+        """What is said in each account by now."""
+        folders = {account: self._folder(account) for account in accounts}
+        for folder in folders.values():
             device_log_path(folder, self.device)
-            tag_events(account, folder, (), server=self.device)
-        for account, folder in folders.items():
-            append_annotations(folder, self.device, records[account])
+        return {account: tag_events(account, folder, (), server=self.device) for account, folder in folders.items()}
+
+    def write(self, words: Iterable[_Word]) -> _Heard:
+        """Write each in its account's log, or refuse before any is written; what is said in those accounts then."""
+        words = list(words)
+        heard, now = self.heard(dict.fromkeys(word.account for word in words)), datetime.now(UTC)
+        last = {account: fold_annotations(events) for account, events in heard.items()}
+        new: dict[str | None, list[AnnotationEvent]] = {account: [] for account in heard}
+        for account, target, tags, projects in words:
+            keys = [(target, tag) for tag, _ in tags] + [(target, None)] * bool(projects)
+            at = max([now, *(_just_after(last[account][key]) for key in keys if key in last[account])])
+            new[account] += _Word(account, target, tags, projects).events(at=format_utc_instant(at), by=self.actor)
+        for account, events in new.items():
+            append_annotations(self._folder(account), self.device, events)
+        return {account: [*heard[account], *events] for account, events in new.items()}
+
+
+def _just_after(event: AnnotationEvent) -> datetime:
+    at = parse_utc_instant(event.at)
+    return at + timedelta(microseconds=1) if at < datetime.max.replace(tzinfo=UTC) else at
 
 
 def _tag_used(conn: sqlite3.Connection, tag: str) -> bool:
-    return conn.execute("SELECT 1 FROM session_tags WHERE tag = ? LIMIT 1", (tag,)).fetchone() is not None
+    used = "SELECT 1 FROM session_tags WHERE tag = ? UNION ALL SELECT 1 FROM project_lines WHERE tag = ? LIMIT 1"
+    return conn.execute(used, (tag, tag)).fetchone() is not None
 
 
 def _tags_used_elsewhere(conn: sqlite3.Connection, tags: Sequence[str], *, exclude_session_id: str) -> set[str]:
@@ -96,80 +138,43 @@ def _tags_used_elsewhere(conn: sqlite3.Connection, tags: Sequence[str], *, exclu
     return {str(r[0]) for r in rows}
 
 
-def _tagged_sessions(conn: sqlite3.Connection, tag: str) -> list[sqlite3.Row]:
-    """Every conversation that has ``tag``, whoever's it is."""
-    return conn.execute(
-        "SELECT s.id, s.owner, s.canonical_ref, s.started_at FROM session_tags st JOIN sessions s "
-        "ON s.id = st.session_id WHERE st.tag = ? ORDER BY s.id",
-        (tag,),
-    ).fetchall()
+_ROWS = "SELECT s.id, s.owner, s.canonical_ref, s.started_at FROM sessions s "
 
 
-def _reconcile(conn: sqlite3.Connection, logs: _Logs, touched: Sequence[sqlite3.Row]) -> None:
-    """Make the tags of ``touched`` sessions what is now said of each in its account."""
+def _reconcile(conn: sqlite3.Connection, touched: Iterable[sqlite3.Row], heard: _Heard) -> None:
+    """Make the tags of ``touched`` sessions what is now said of each, and of its project, in its account."""
     by_account: dict[str | None, dict[str, SessionTagTarget]] = {}
     for row in touched:
         target = SessionTagTarget(str(row["canonical_ref"]), str(row["started_at"]))
         by_account.setdefault(row["owner"], {})[str(row["id"])] = target
     for account, targets in by_account.items():
-        _reconcile_session_tags(conn, logs, account, targets)
+        _reconcile_session_tags(conn, account, targets, heard[account])
 
 
 def _reconcile_session_tags(
-    conn: sqlite3.Connection, logs: _Logs, account: str | None, targets: Mapping[str, SessionTagTarget]
+    conn: sqlite3.Connection,
+    account: str | None,
+    targets: Mapping[str, SessionTagTarget],
+    events: Sequence[AnnotationEvent],
 ) -> None:
     sids = sorted(targets)
+    existing = {
+        (str(r["session_id"]), str(r["tag"])): TagRow(
+            source=r["source"], applied_at=str(r["applied_at"]), applied_by=str(r["applied_by"])
+        )
+        for r in conn.execute(
+            "SELECT session_id, tag, source, applied_at, applied_by FROM session_tags "
+            "WHERE session_id IN (SELECT value FROM json_each(?))",
+            (json.dumps(sids),),
+        )
+    }
     touched_crefs = {t.canonical_ref for t in targets.values()}
-    existing: dict[tuple[str, str], TagRow] = {}
-    for r in conn.execute(
-        "SELECT session_id, tag, source, applied_at, applied_by FROM session_tags "
-        "WHERE session_id IN (SELECT value FROM json_each(?))",
-        (json.dumps(sids),),
-    ):
-        src: Literal["user", "derived"] = "user" if str(r["source"]) == "user" else "derived"
-        existing[(str(r["session_id"]), str(r["tag"]))] = TagRow(
-            source=src,
-            applied_at=str(r["applied_at"]),
-            applied_by=str(r["applied_by"]),
-        )
-
-    meta_row = conn.execute("SELECT value FROM index_meta WHERE key = ?", (inc_state_key(account),)).fetchone()
-    inc_state = parse_inc_state(str(meta_row[0]) if meta_row is not None else None)
-    if inc_state is not None:
-        legacy_events = legacy_tags_to_events(
-            [row for row in inc_state["legacy_tags"] if len(row) >= 4 and str(row[0]) in touched_crefs]
-        )
-        derived: Mapping[str, Sequence[str]] = {
-            sid: inc_state["derived"][sid] for sid in sids if sid in inc_state["derived"]
-        }
-        legacy_derived: Mapping[str, Sequence[str]] = {
-            sid: inc_state["legacy_derived"][sid] for sid in sids if sid in inc_state["legacy_derived"]
-        }
-    else:
-        legacy_events = [
-            AnnotationEvent(
-                target=targets[sid].canonical_ref,
-                tag=tag,
-                state="present",
-                at=row.applied_at,
-                by=row.applied_by,
-            )
-            for (sid, tag), row in existing.items()
-            if row.source == "user" and row.applied_by == "legacy"
-        ]
-        derived_map: dict[str, list[str]] = {}
-        for (sid, tag), row in existing.items():
-            if row.source == "derived":
-                derived_map.setdefault(sid, []).append(tag)
-        derived = derived_map
-        legacy_derived = {}
-
-    events = tag_events(account, logs.folder(account), legacy_events, server=logs.device)
+    legacy_events, derived = _by_itself(conn, account, targets, existing)
     desired = compute_desired_tags(
         targets,
-        events=[ev for ev in events if ev.target in touched_crefs],
+        events=[ev for ev in (*legacy_events, *events) if ev.target in touched_crefs],
         derived=derived,
-        legacy_derived=legacy_derived,
+        of_projects=tags_of_projects(conn, account, Said.of(events), sids=sids),
     )
     diff = diff_session_tags(existing, desired)
     if diff.to_delete:
@@ -180,6 +185,34 @@ def _reconcile_session_tags(
             "VALUES (?, ?, ?, ?, ?)",
             diff.to_upsert,
         )
+
+
+def _by_itself(
+    conn: sqlite3.Connection,
+    account: str | None,
+    targets: Mapping[str, SessionTagTarget],
+    existing: Mapping[tuple[str, str], TagRow],
+) -> tuple[list[AnnotationEvent], dict[str, set[str]]]:
+    """The tags that each of ``targets`` has without anybody saying so here: those people gave it in ``siftd.db``, and
+    siftd's own. Without a record of them, by the rows that ``existing`` has of them."""
+    meta_row = conn.execute("SELECT value FROM index_meta WHERE key = ?", (inc_state_key(account),)).fetchone()
+    inc_state = parse_inc_state(str(meta_row[0]) if meta_row is not None else None)
+    derived: dict[str, set[str]] = {}
+    if inc_state is not None:
+        for tags_of in (inc_state["derived"], inc_state["legacy_derived"]):
+            for sid in targets.keys() & tags_of.keys():
+                derived.setdefault(sid, set()).update(tags_of[sid])
+        crefs = {target.canonical_ref for target in targets.values()}
+        rows = [row for row in inc_state["legacy_tags"] if len(row) >= 4 and str(row[0]) in crefs]
+        return legacy_tags_to_events(rows), derived
+    legacy_events = []
+    for (sid, tag), row in existing.items():
+        if row.source == "derived":
+            derived.setdefault(sid, set()).add(tag)
+        elif row.source == "user" and row.applied_by == "legacy":
+            ref = targets[sid].canonical_ref
+            legacy_events.append(AnnotationEvent(ref, tag, "present", row.applied_at, row.applied_by))
+    return legacy_events, derived
 
 
 def _mutate_entity_tags(
@@ -194,12 +227,8 @@ def _mutate_entity_tags(
     if (row := resolve_session_row(conn, entity_id)) is None:
         raise FileNotFoundError("no matching entities found")
     ops = _plan_for(conn, row, action, tags)
-    said: list[_Said] = [
-        (row["owner"], str(row["canonical_ref"]), op.tag, op.event_state) for op in ops if op.event_state is not None
-    ]
-    if said:
-        logs.append(said)
-        _reconcile(conn, logs, [row])
+    if said := tuple((op.tag, op.event_state) for op in ops if op.event_state is not None):
+        _reconcile(conn, [row], logs.write([_Word(row["owner"], str(row["canonical_ref"]), said)]))
     return {"action": action, "results": _results(ops)}
 
 
@@ -234,14 +263,14 @@ def _mutate_own_tags(
     if conn is not None and row is not None:
         ops = _plan_for(conn, row, action, tags)
     else:
-        logged = tag_events(None, logs.annotations, (), server=logs.device)
-        present = effective_tags_by_session(logged).get(ref, {}).keys()
+        present = effective_tags_by_session(logs.heard([None])[None]).get(ref, {}).keys()
         ops = plan_entity_tag_mutation(
             action, canonical_ref=ref, tags=tags, present_tags=present, used_elsewhere=set(tags)
         )
-    logs.append((None, ref, op.tag, "present" if action == "apply" else "absent") for op in ops)
+    state: AnnotationState = "present" if action == "apply" else "absent"
+    heard = logs.write([_Word(None, ref, tuple((op.tag, state) for op in ops))])
     if conn is not None and row is not None:
-        _reconcile(conn, logs, [row])
+        _reconcile(conn, [row], heard)
     return {"action": action, "conversation": ref, "indexed": row is not None, "results": _results(ops)}
 
 
@@ -253,18 +282,70 @@ def _mutate_global_tag(
     new_name: str | None,
     tag_name: str | None,
 ) -> dict[str, object]:
+    """A tag that comes with a project is changed there, once, and not on each conversation in it. Where the project's
+    hid one that siftd itself gives, that has to go too."""
     src, dst = parse_global_tag_names(action, old_name=old_name, new_name=new_name, tag_name=tag_name)
-    tagged = {str(row["id"]): row for row in _tagged_sessions(conn, src)}
-    targets = [(sid, str(row["canonical_ref"])) for sid, row in tagged.items()]
+    projects = conn.execute("SELECT owner, target FROM project_lines WHERE tag = ? ORDER BY owner, target", (src,))
+    of_projects = [(row["owner"], str(row["target"])) for row in projects]
+    tagged = conn.execute(
+        "SELECT s.id, s.owner, s.canonical_ref, s.started_at, st.source FROM session_tags st JOIN sessions s "
+        "ON s.id = st.session_id WHERE st.tag = ? ORDER BY s.id",
+        (src,),
+    ).fetchall()
+    targets = [(str(row["id"]), str(row["canonical_ref"])) for row in tagged] + [("", ref) for _, ref in of_projects]
     dst_used = _tag_used(conn, dst) if (dst is not None and dst != src and targets) else False
     plan = plan_global_tag_mutation(action, src=src, dst=dst, targets=targets, dst_used=dst_used)
     if plan.apply_writes:
-        now: list[tuple[str, AnnotationState]] = [(plan.src, "absent")]
-        if plan.dst is not None:
-            now.append((plan.dst, "present"))
-        logs.append((tagged[sid]["owner"], cref, tag, state) for sid, cref in plan.targets for tag, state in now)
-        _reconcile(conn, logs, [tagged[sid] for sid, _ in plan.targets])
+        gone: tuple[tuple[str, AnnotationState], ...] = ((plan.src, "absent"),)
+        now = gone if plan.dst is None else (*gone, (plan.dst, "present"))
+        hidden = _hidden_by_projects(conn, [row for row in tagged if row["source"] == "project"], src)
+        words = [_Word(owner, ref, now) for owner, ref in of_projects]
+        for row in tagged:
+            if row["source"] != "project" or row["id"] in hidden:
+                word = gone if row["source"] == "project" else now
+                words.append(_Word(row["owner"], str(row["canonical_ref"]), word))
+        heard = logs.write(words)
+        _keep_lines(conn, logs, heard)
+        _reconcile(conn, [*tagged, *_in_projects(conn, of_projects)], heard)
     return dict(plan.response)
+
+
+def _hidden_by_projects(conn: sqlite3.Connection, rows: Sequence[sqlite3.Row], tag: str) -> set[str]:
+    """Those of ``rows``, where ``tag`` comes with the project, that would have it from siftd itself without that."""
+    hidden: set[str] = set()
+    for account in {row["owner"] for row in rows}:
+        targets = {
+            str(row["id"]): SessionTagTarget(str(row["canonical_ref"]), str(row["started_at"]))
+            for row in rows
+            if row["owner"] == account
+        }
+        _, derived = _by_itself(conn, account, targets, {})
+        hidden |= {sid for sid, tags in derived.items() if tag in tags}
+    return hidden
+
+
+def _in_projects(conn: sqlite3.Connection, projects: Iterable[tuple[str | None, str]]) -> Iterator[sqlite3.Row]:
+    """The conversations in each project, by its account and reference."""
+    for account, ref in projects:
+        yield from conn.execute(f"{_ROWS}WHERE s.owner IS ? AND s.project = ?", (account, parse_target(ref)[1]))
+
+
+def _keep_lines(conn: sqlite3.Connection, logs: _Logs, heard: _Heard) -> dict[str | None, list[str]]:
+    """Have the index say what is now said of projects, and put each conversation where it is by that; which of each
+    account were elsewhere."""
+    return {
+        account: place_sessions(conn, account, Said.of(events), device=logs.device, vault_dir=logs.dirs(account).vault)
+        for account, events in heard.items()
+    }
+
+
+def _follow(conn: sqlite3.Connection, logs: _Logs, heard: _Heard, projects: Collection[str] = ()) -> int:
+    """Put in the index what was just said of projects, with the tags of the conversations that moved, and of all that
+    are in ``projects``, by reference; how many moved."""
+    moved = [sid for sids in _keep_lines(conn, logs, heard).values() for sid in sids]
+    rows = conn.execute(f"{_ROWS}WHERE s.id IN (SELECT value FROM json_each(?))", (json.dumps(moved),)).fetchall()
+    _reconcile(conn, [*rows, *_in_projects(conn, ((account, ref) for account in heard for ref in projects))], heard)
+    return len(moved)
 
 
 @contextlib.contextmanager
@@ -307,6 +388,7 @@ def apply_tag_mutation(
     device: str,
     actor: str,
     action: str,
+    vault_dir: Path | None,
     tags: Sequence[str] = (),
     entity_id: str | None = None,
     own_ref: str | None = None,
@@ -319,14 +401,14 @@ def apply_tag_mutation(
     """Durably append annotation event(s) to ``<device>.jsonl`` and update live index under lock.
 
     The log is in the folder of the account whose conversation it is, under ``accounts_dir``; for a conversation of
-    nobody's, in ``annotations_dir``. A tag that is renamed or deleted is so for everybody's conversations, each in
-    its own account's folder.
+    nobody's, in ``annotations_dir``, beside which this machine's own captures are in ``vault_dir``. A tag that is
+    renamed or deleted is so for everybody's conversations, each in its own account's folder.
 
     A conversation is found in the index by ``entity_id``. ``own_ref`` is the whole reference of one of this machine's
     own instead, and it need not be in the index, nor the index be there: what is said of it is the same either way.
     """
     eff_action = resolve_tag_action(action, state)
-    logs = _Logs(annotations_dir, accounts_dir, device, actor)
+    logs = _Logs(StoreDirs(vault_dir, annotations_dir), accounts_dir, device, actor)
     if own_ref is None and not index_path.is_file():
         raise IndexUnavailableError("index database not found")
     with _index_to_change(index_path, may_lack=own_ref is not None) as conn:
@@ -338,3 +420,143 @@ def apply_tag_mutation(
         if eff_action in ("apply", "remove"):
             return _mutate_entity_tags(conn, logs, eff_action, entity_id, tags)
         return _mutate_global_tag(conn, logs, eff_action, old_name, new_name, tag_name)
+
+
+def _said_directly(heard: _Heard, account: str | None, target: str) -> str | None:
+    """The project that is said of ``target`` itself."""
+    last = fold_annotations(event for event in heard[account] if event.target == target).get((target, None))
+    return last.project if last is not None else None
+
+
+def _placing(heard: _Heard, account: str | None, target: str, project: str | None) -> _Word | None:
+    """What is to be said so that ``target`` is in ``project``, or with None in none by a word of its own; None when
+    that is said already. One project after another takes the first back too, at the same instant: a server that is not
+    to hear of the second still hears that the first is over (:mod:`siftd.capture.exchange`)."""
+    had = _said_directly(heard, account, target)
+    if had == project:
+        return None
+    return _Word(account, target, projects=(project,) if had is None or project is None else (None, project))
+
+
+def _found(conn: sqlite3.Connection, ids: Iterable[str], only_of: str | None) -> list[sqlite3.Row]:
+    """The conversations that ``ids`` name, each once, or a refusal of them all."""
+    rows: dict[str, sqlite3.Row] = {}
+    for one in ids:
+        if (row := resolve_session_row(conn, one)) is None:
+            raise FileNotFoundError(f"no conversation is called {one!r:.80}, so nothing was said of any")
+        if only_of is not None and row["owner"] != only_of:
+            raise PermissionError("only its owner may say which project a conversation is in: nothing was said of any")
+        rows[str(row["id"])] = row
+    return list(rows.values())
+
+
+def say_project(
+    *,
+    index_path: Path,
+    annotations_dir: Path,
+    vault_dir: Path | None,
+    device: str,
+    actor: str,
+    project: str | None,
+    conversations: Sequence[str] = (),
+    own_ref: str | None = None,
+    places: Sequence[str] = (),
+    accounts_dir: Path | None = None,
+    only_of: str | None = None,
+) -> dict[str, Any]:
+    """Say that ``conversations`` and ``places`` are in ``project``, all of them or none; with None, that what was said
+    of each before holds no more, and it is where it is without that.
+
+    A conversation is found in the index by its id; ``own_ref`` is the whole reference of one of this machine's own
+    instead, which need not be in there. A place is the reference of a folder or of a repository's address, with all
+    that is below it. It is one of the conversations of ``only_of``, who may say nothing of anybody else's; without
+    that, of this machine's own.
+
+    The answer: how many of them something was ``changed`` of, where each conversation is now, how many conversations
+    ``moved`` in all, and whether the index has it (``indexed``): it lacks one that it has not read yet, and one that
+    this siftd cannot read has nothing until the next ingest.
+    """
+    if project is not None:
+        project_ref(project)
+    if not (conversations or own_ref or places):
+        raise ValueError("name the conversations, the folder or the repository that this is about")
+    logs = _Logs(StoreDirs(vault_dir, annotations_dir), accounts_dir, device, actor)
+    with _index_to_change(index_path, may_lack=not conversations) as conn:
+        rows = _found(conn, conversations, only_of) if conn is not None else []
+        about = [(row["owner"], str(row["canonical_ref"])) for row in rows]
+        about += [(only_of, ref) for ref in (*([own_ref] if own_ref else ()), *places)]
+        heard = logs.heard(dict.fromkeys(account for account, _ in about))
+        words = [word for account, ref in about if (word := _placing(heard, account, ref, project)) is not None]
+        moved = 0
+        if words:
+            heard = logs.write(words)
+            moved = _follow(conn, logs, heard) if conn is not None else 0
+        told = [
+            {
+                "id": str(row["id"]),
+                **told_of(Placed(row["project"], row["project_by"], row["project_at"]), ref, account=account),
+            }
+            for account, ref in about
+            if conn is not None and ref not in places
+            for row in conn.execute("SELECT * FROM sessions WHERE canonical_ref = ? AND owner IS ?", (ref, account))
+        ]
+    indexed = conn is not None and len(told) == len(about) - len(places)
+    return {"project": project, "changed": len(words), "moved": moved, "conversations": told, "indexed": indexed}
+
+
+def tag_project(
+    *,
+    index_path: Path,
+    annotations_dir: Path,
+    vault_dir: Path | None,
+    device: str,
+    actor: str,
+    project: str,
+    tags: Sequence[str],
+    action: Literal["apply", "remove"] = "apply",
+    accounts_dir: Path | None = None,
+    only_of: str | None = None,
+) -> dict[str, Any]:
+    """Put tags on a project, or take them off: they are on every conversation in it, also on those that come later,
+    but for one that says itself that a tag is not on it. The conversations are those of ``only_of``, or without that
+    this machine's own. ``count`` says on how many a tag came, or from how many it went."""
+    target, cleaned = project_ref(project), list(dict.fromkeys(str(tag).strip() for tag in tags if str(tag).strip()))
+    if not cleaned:
+        raise ValueError("tags must be non-empty")
+    if action not in ("apply", "remove"):
+        raise ValueError(f"unsupported tag action: {action!r}")
+    logs = _Logs(StoreDirs(vault_dir, annotations_dir), accounts_dir, device, actor)
+
+    def with_tags(conn: sqlite3.Connection | None) -> dict[str, int]:
+        rows = (
+            conn.execute(
+                "SELECT tag, COUNT(*) FROM session_tags WHERE tag IN (SELECT value FROM json_each(?)) GROUP BY tag",
+                (json.dumps(cleaned),),
+            )
+            if conn is not None
+            else ()
+        )
+        return {str(tag): int(count) for tag, count in rows}
+
+    with _index_to_change(index_path, may_lack=True) as conn:
+        heard = logs.heard([only_of])
+        last = fold_annotations(event for event in heard[only_of] if event.target == target)
+        on = {tag for (_, tag), event in last.items() if event.state == "present"}
+        state: AnnotationState = "present" if action == "apply" else "absent"
+        new = tuple((tag, state) for tag in cleaned if (tag in on) is (action == "remove"))
+        before = with_tags(conn)
+        if new:
+            heard = logs.write([_Word(only_of, target, new)])
+            if conn is not None:
+                _follow(conn, logs, heard, [target])
+        after = with_tags(conn)
+    status = {"apply": "applied", "remove": "removed"}[action]
+    results = [
+        {
+            "tag": tag,
+            "status": status if action == "apply" or tag in on else "not_found",
+            "count": abs(after.get(tag, 0) - before.get(tag, 0)),
+        }
+        for tag in cleaned
+    ]
+    return {"project": project, "action": action, "results": results, "indexed": conn is not None}

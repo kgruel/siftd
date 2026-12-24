@@ -66,12 +66,19 @@ class Unsaid:
 
 @dataclass(frozen=True, slots=True)
 class OldNames:
-    """What ``siftd.db`` knew a conversation by: the ids it had there, and the tags that 0.17 put on by itself. They
-    stand whichever copy of the conversation is indexed."""
+    """What ``siftd.db`` knew a conversation by: the ids it had there, the tags that 0.17 put on by itself, and the git
+    remotes of its folder. They stand whichever copy of the conversation is indexed."""
 
     ref: str
     ids: tuple[str, ...] = ()
     tags: tuple[str, ...] = ()
+    #: Each with what says it: the kind of source, by how much its word is worth, and the device that imported it.
+    remotes: tuple[tuple[int, str, str], ...] = ()
+
+    def remote(self, device: str) -> str | None:
+        """The one that ``siftd.db`` said last, as far as was imported: names are kept up where a conversation's rows go
+        in once. Of those that several machines imported, what ``device``, this one, did comes first."""
+        return min(((kind, by != device, by, said) for kind, by, said in self.remotes), default=(None,))[-1]
 
 
 def join_old_names(names: Iterable[OldNames]) -> dict[str, OldNames]:
@@ -79,8 +86,8 @@ def join_old_names(names: Iterable[OldNames]) -> dict[str, OldNames]:
     joined: dict[str, OldNames] = {}
     for said in names:
         had = joined.get(said.ref, OldNames(said.ref))
-        ids, tags = {*had.ids, *said.ids}, {*had.tags, *said.tags}
-        joined[said.ref] = OldNames(said.ref, tuple(sorted(ids)), tuple(sorted(tags)))
+        ids, tags, remotes = {*had.ids, *said.ids}, {*had.tags, *said.tags}, {*had.remotes, *said.remotes}
+        joined[said.ref] = OldNames(said.ref, tuple(sorted(ids)), tuple(sorted(tags)), tuple(sorted(remotes)))
     return joined
 
 

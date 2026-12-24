@@ -1529,7 +1529,8 @@ def test_siftd_db_import_takes_in_what_only_the_old_database_has(
         assert run("db", "import") == (0, done[1].replace("Nothing to import", again), ""), changes
         assert run("db", "import") == done
     late, _ = bobs = [session_id(session_ref("claude_code", sid)) for sid in ("bob-shared", "bob-private")]
-    left = [{**row, "tags": sorted([*row["tags"], *["siftd:derivative"][: row["id"] in bobs]])} for row in left]
+    for row in (row for row in left if row["id"] in bobs):  # the last word on the folder's remote is siftd.db's
+        row |= {"tags": sorted([*row["tags"], "siftd:derivative"]), "project": "shared"}
 
     old.unlink()
     assert run(*ingest) == (0, "", "") and rows() == left and findings() == []

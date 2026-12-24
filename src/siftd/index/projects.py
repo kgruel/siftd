@@ -331,7 +331,7 @@ class _Placing:
 
     def _place_of(self, one: Facts) -> Placed | None:
         """What is said of where a conversation ran, else the repository it ran in."""
-        if one.old and one.remote is not None:
+        if one.remote is not None and (one.old or one.folder is None):
             address = repository_address(one.remote)
             name, at = remote_name(one.remote), repository_ref(address) if address else None
             return self._said.of_repository(one.remote) or (Placed(name, "repository", at) if name else None)

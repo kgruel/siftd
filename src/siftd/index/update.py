@@ -144,6 +144,7 @@ class _IncPlan:
     read_again: frozenset[str]  # the conversations of which every copy was read
     old_names: Mapping[str, OldNames]  # what the vault has of siftd.db's, of those
     renamed: frozenset[str]  # those for which that may have changed
+    named_before: frozenset[str]  # and those of which the vault had something of siftd.db's before
 
 
 @dataclass
@@ -544,6 +545,7 @@ def _plan_incremental_vault(
         frozenset(affected_refs),
         join_old_names(old_names),
         frozenset(renamed),
+        frozenset(ref for key in prev_info if (ref := imported_ref(split_source_key(key)[1]))),
     )
 
 
@@ -646,16 +648,29 @@ def _old_ids_of(conn: sqlite3.Connection, account: _AccountUpdate, plan: _IncPla
     return tuple(sorted(said))
 
 
-def _old_remote_of(conn: sqlite3.Connection, account: _AccountUpdate, plan: _IncPlan, ref: str) -> str | None:
-    """The git remote a session had in ``siftd.db``. The index has it, as it has :func:`_old_ids_of` it."""
-    if account.has_legacy or ref not in plan.read_again:
+def _old_remotes(conn: sqlite3.Connection, account: _AccountUpdate, plan: _IncPlan) -> dict[str, str | None] | None:
+    """The git remote that each conversation of the plan had in ``siftd.db``, or None when only a full rebuild can say.
+    The index has it, but does not say whether it is from ``siftd.db`` itself, which has the first word, or from what
+    was imported."""
+    remotes: dict[str, str | None] = {}
+    here = normalize_device(account.server)
+    for ref in (folded.canonical_ref for _, folded in plan.to_upsert):
         row = conn.execute("SELECT old_remote FROM sessions WHERE id = ?", (session_id(ref, account=account.name),))
-        return next((remote for (remote,) in row), None)
-    return None
+        had = next((remote for (remote,) in row), None)
+        now = plan.old_names[ref].remote(here) if ref in plan.old_names else None
+        if ref not in plan.read_again or (account.has_legacy and ref not in plan.renamed):
+            remotes[ref] = had
+        elif not account.has_legacy:
+            remotes[ref] = now
+        elif ref in plan.named_before and had is not None and had != now:
+            return None
+        else:
+            remotes[ref] = had or now
+    return remotes
 
 
 def _collect_phase2_ops(
-    conn: sqlite3.Connection, account: _AccountUpdate, plan: _IncPlan
+    conn: sqlite3.Connection, account: _AccountUpdate, plan: _IncPlan, old_remotes: Mapping[str, str | None]
 ) -> tuple[list[_DeleteOp], list[_UpsertOp], set[str], dict[str, set[str]], dict[str, list[RemoteProvider]]]:
     deletes: list[_DeleteOp] = []
     upserts: list[_UpsertOp] = []
@@ -710,7 +725,7 @@ def _collect_phase2_ops(
                 old_ext=str(row["external_id"]) if row is not None else None,
                 old_sid_val=str(row["sid"]) if row is not None else None,
                 old_ids=_old_ids_of(conn, account, plan, folded.canonical_ref),
-                old_remote=_old_remote_of(conn, account, plan, folded.canonical_ref),
+                old_remote=old_remotes[folded.canonical_ref],
             )
         )
         if old_ws_id is not None:
@@ -939,10 +954,14 @@ def _resolve_affected_lineage(
 
 def _apply_account(conn: sqlite3.Connection, search_idx: SearchIndex, account: _AccountUpdate) -> bool | None:
     """Carry out an account's plan, all but its projects and tags; whether a session changed. None when only a full
-    rebuild can say what a folder's git remote is now."""
+    rebuild can say what the git remote of a folder is now, or of what ``siftd.db`` had."""
     plan = account.plan
     assert plan is not None
-    deletes, upserts, touched_ws, ws_affected_sids, ws_upserted_remotes = _collect_phase2_ops(conn, account, plan)
+    if (old_remotes := _old_remotes(conn, account, plan)) is None:
+        return None
+    deletes, upserts, touched_ws, ws_affected_sids, ws_upserted_remotes = _collect_phase2_ops(
+        conn, account, plan, old_remotes
+    )
     deleted_sids = {d.sid for d in deletes}
     upserted_sids = {u.folded.session_id for u in upserts}
     upserted_ws_by_sid = {

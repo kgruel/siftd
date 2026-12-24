@@ -313,6 +313,7 @@ def test_slow_scaled_nuke_and_concurrent_swap_stress(tmp_path: Path) -> None:
                 res = apply_tag_mutation(
                     index_path=idx,
                     annotations_dir=ann_dir,
+                    vault_dir=None,
                     device=device,
                     actor=f"actor-{device}",
                     action="apply",

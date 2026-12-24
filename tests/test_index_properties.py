@@ -704,6 +704,17 @@ def unlink(conversation: dict[str, Any], gone: set[str]) -> dict[str, Any]:
     return out
 
 
+#: By what a project is known, the best first.
+BY = ("said", "place", "repository", "sender", "files", "elsewhere", None)
+
+
+def placeless(told: Any) -> Any:
+    """An answer without which project anything is in."""
+    if isinstance(told, dict):
+        return {k: placeless(v) for k, v in told.items() if k not in ("project", "project_by", "project_from")}
+    return [placeless(one) for one in told] if isinstance(told, list) else told
+
+
 def forget(view: dict[str, Any], gone: set[str]) -> dict[str, Any]:
     """A session view as it reads once the sessions in ``gone`` are gone: unlinked from them and sharing no
     files with them, the two places a view names another session."""
@@ -1646,7 +1657,8 @@ def test_search_consistency(case: tuple[Corpus, str, int, dict[str, str]]) -> No
 @given(case=vault_picks())
 def test_erasure(case: tuple[Corpus, int]) -> None:
     """Erasing one session's source from the vault and rebuilding removes it from every listing, lookup and search
-    (its token appears nowhere), and leaves every other session reading exactly as before."""
+    (its token appears nowhere), and leaves every other session reading exactly as before, but that its log may have
+    been what said that a folder is in a repository: then nobody is known to be in a project by that any more."""
     corpus, n = case
     victim = corpus.sessions[n]
     with workdir() as root:
@@ -1666,8 +1678,15 @@ def test_erasure(case: tuple[Corpus, int]) -> None:
         for eid in before["sessions"][victim.id]["events"]:
             assert get_event_detail(built.index, eid) is None, eid
         gone = {victim.id}
-        assert after["listing"] == [unlink(row, gone) for row in before["listing"] if row["id"] != victim.id]
-        assert after["sessions"] == {i: forget(v, gone) for i, v in before["sessions"].items() if i != victim.id}
+        rest = [unlink(row, gone) for row in before["listing"] if row["id"] != victim.id]
+        assert list(map(placeless, after["listing"])) == list(map(placeless, rest))
+        for i, was in ((i, forget(v, gone)) for i, v in before["sessions"].items() if i != victim.id):
+            now = after["sessions"][i]
+            assert placeless(now) == placeless(was)
+            how = [BY.index(view["detail"]["conversation"]["project_by"]) for view in (was, now)]
+            assert how == sorted(how), "known better than before"
+            if how[0] == how[1] and victim.id not in json.dumps(before["sessions"][i]["detail"]):
+                assert now == was
 
 
 @settings(max_examples=10, deadline=None)
@@ -1768,6 +1787,7 @@ def test_tagged_before_it_is_indexed(corpus: Corpus, said: list[tuple[int, str, 
                     apply_tag_mutation(
                         index_path=where / "index.db",
                         annotations_dir=where / "annotations",
+                        vault_dir=None,
                         device=SPARE_DEVICE,
                         actor="cli",
                         action=action,

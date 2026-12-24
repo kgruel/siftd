@@ -717,6 +717,7 @@ def test_columns_say_what_the_rows_say_and_are_confirmed_by_name(
         idx_tagmut.apply_tag_mutation(
             index_path=idx,
             annotations_dir=ann,
+            vault_dir=None,
             accounts_dir=accounts,
             action="apply",
             entity_id=sid,
@@ -1534,7 +1535,6 @@ def test_what_was_imported_from_an_old_database_goes_where_any_conversation_goes
     build_rich_v16_db(tmp_path / "laptop" / "siftd.db")
     (tmp_path / "logs").mkdir()
     said = {"type": "user", "uuid": "u1", "cwd": "/proj/shared", "timestamp": "2026-06-05T14:00:00Z"}
-    said["gitBranch"] = "main"
     (tmp_path / "logs" / "bob-shared.jsonl").write_text(json.dumps({**said, "message": {"content": "Late"}}) + "\n")
 
     with TestClient(app=app) as client:

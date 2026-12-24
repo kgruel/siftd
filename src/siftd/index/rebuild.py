@@ -574,13 +574,15 @@ def _resolve_lineage(conn: sqlite3.Connection, account: AccountBuild) -> None:
         )
 
 
-def _put_old_names(conn: sqlite3.Connection, account: AccountBuild) -> None:
+def _put_old_names(conn: sqlite3.Connection, account: AccountBuild, *, device: str) -> None:
     """Have each conversation found by the ids it had in ``siftd.db``, tagged as 0.17 tagged it by itself, and known by
     the git remote that was noted there."""
-    aliases = list(account.legacy_aliases.items())
+    aliases, remotes = list(account.legacy_aliases.items()), account.old_remotes
     for ref, said in join_old_names(account.old_names).items():
         if (rank := account.ranks.get(ref)) is not None:
             aliases += [(alias, rank.session_id) for alias in said.ids]
+            if ref not in remotes and (remote := said.remote(device)) is not None:
+                remotes[ref] = remote
             if said.tags:
                 account.derived.setdefault(rank.session_id, set()).update(said.tags)
     conn.executemany(
@@ -589,11 +591,7 @@ def _put_old_names(conn: sqlite3.Connection, account: AccountBuild) -> None:
     )
     conn.executemany(
         "UPDATE sessions SET old_remote = ? WHERE id = ?",
-        [
-            (remote, rank.session_id)
-            for ref, remote in sorted(account.old_remotes.items())
-            if (rank := account.ranks.get(ref)) is not None
-        ],
+        [(remotes[ref], account.ranks[ref].session_id) for ref in sorted(remotes.keys() & account.ranks.keys())],
     )
 
 
@@ -914,7 +912,7 @@ def rebuild_index(
             _leave_out_unsaid(stage, account, server=server)
             _finalize_workspaces(staged_conn, account)
             _resolve_lineage(staged_conn, account)
-            _put_old_names(staged_conn, account)
+            _put_old_names(staged_conn, account, device=normalize_device(server))
             account.place(staged_conn, server=server)  # The atlas names what it draws by the projects.
             account.let_go()
 

@@ -839,6 +839,7 @@ def test_no_index_atlas_and_tag_mutations(tmp_path: Path, monkeypatch: pytest.Mo
     r1 = apply_tag_mutation(
         index_path=idx,
         annotations_dir=ann_dir,
+        vault_dir=None,
         device="laptop",
         actor="alice",
         action="apply",
@@ -852,6 +853,7 @@ def test_no_index_atlas_and_tag_mutations(tmp_path: Path, monkeypatch: pytest.Mo
     r2 = apply_tag_mutation(
         index_path=idx,
         annotations_dir=ann_dir,
+        vault_dir=None,
         device="laptop",
         actor="alice",
         action="apply",
@@ -864,6 +866,7 @@ def test_no_index_atlas_and_tag_mutations(tmp_path: Path, monkeypatch: pytest.Mo
     r3 = apply_tag_mutation(
         index_path=idx,
         annotations_dir=ann_dir,
+        vault_dir=None,
         device="laptop",
         actor="alice",
         action="remove",
@@ -879,6 +882,7 @@ def test_no_index_atlas_and_tag_mutations(tmp_path: Path, monkeypatch: pytest.Mo
     r_state = apply_tag_mutation(
         index_path=idx,
         annotations_dir=ann_dir,
+        vault_dir=None,
         device="laptop",
         actor="alice",
         action="apply",
@@ -892,6 +896,7 @@ def test_no_index_atlas_and_tag_mutations(tmp_path: Path, monkeypatch: pytest.Mo
     apply_tag_mutation(
         index_path=idx,
         annotations_dir=ann_dir,
+        vault_dir=None,
         device="laptop",
         actor="alice",
         action="apply",
@@ -901,6 +906,7 @@ def test_no_index_atlas_and_tag_mutations(tmp_path: Path, monkeypatch: pytest.Mo
     ren = apply_tag_mutation(
         index_path=idx,
         annotations_dir=ann_dir,
+        vault_dir=None,
         device="laptop",
         actor="alice",
         action="rename",
@@ -912,6 +918,7 @@ def test_no_index_atlas_and_tag_mutations(tmp_path: Path, monkeypatch: pytest.Mo
         apply_tag_mutation(
             index_path=idx,
             annotations_dir=ann_dir,
+            vault_dir=None,
             device="laptop",
             actor="alice",
             action="rename",
@@ -923,6 +930,7 @@ def test_no_index_atlas_and_tag_mutations(tmp_path: Path, monkeypatch: pytest.Mo
     dele = apply_tag_mutation(
         index_path=idx,
         annotations_dir=ann_dir,
+        vault_dir=None,
         device="laptop",
         actor="alice",
         action="delete",
@@ -1874,6 +1882,7 @@ def test_two_people_s_copies_of_one_session_are_two_conversations(
 
     # A tag set here is kept with whose conversation it is, though she has no folder yet, and says who set it.
     tag = {"index_path": index, "annotations_dir": own, "device": "hub", "actor": "dora", "entity_id": olds["carol"]}
+    tag["vault_dir"] = None
     with pytest.raises(ValueError, match="accounts"):
         apply_tag_mutation(**tag, action="apply", tags=["seen"])
     apply_tag_mutation(**tag, action="apply", tags=["seen"], accounts_dir=accounts)
@@ -1916,6 +1925,7 @@ def test_a_tag_change_that_is_refused_is_written_nowhere(tmp_path: Path, monkeyp
     before = everything()
     for tag, there in (("nowhere", accounts), ("damaged", accounts), ("unsaid", None)):
         who: dict[str, Any] = {"index_path": index, "annotations_dir": own, "device": "hub", "actor": "dora"}
+        who["vault_dir"] = None
         owner = {"nowhere": "no\nfolder", "damaged": "bob", "unsaid": "ada"}[tag]
         one = session_id(session_ref("claude_code", f"{tag}-0"), account=owner)
         for change in (

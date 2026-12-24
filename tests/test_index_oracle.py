@@ -71,7 +71,7 @@ from siftd.index.query import (
 )
 from siftd.index.rebuild import rebuild_index
 from siftd.index.schema import open_index_ro, open_index_rw
-from siftd.index.tagmut import apply_tag_mutation
+from siftd.index.tagmut import apply_tag_mutation, say_project, tag_project
 from siftd.index.update import update_index
 from siftd.legacy.reader import LegacySession, LegacyTag
 from siftd.paths import account_dirs
@@ -2397,6 +2397,7 @@ class NukeIndexMachine(RuleBasedStateMachine):
             answer = apply_tag_mutation(
                 index_path=self.index_path,
                 annotations_dir=self.stores[None].ann_dir,
+                vault_dir=self.stores[None].vault_dir,
                 accounts_dir=self.accounts_dir,
                 device=SERVER if self.accounts_dir.is_dir() else device,
                 actor=f"u-{device}",
@@ -2423,6 +2424,42 @@ class NukeIndexMachine(RuleBasedStateMachine):
         refs = sorted({sess.canonical_ref for sess in self.stores[None].vault_sessions.values()})
         if not self._live_tag(device, action, own_ref=refs[target_idx % len(refs)], tags=[tag]).get("indexed"):
             self._finish_durable_change(sync_now)
+
+    @precondition(lambda self: self.index_path.is_file() and self.here.name not in self.broken)
+    @in_a_store(
+        picks=st.lists(st.integers(0, 30), max_size=3),
+        places=st.lists(st.sampled_from(PLACES), max_size=2),
+        project=st.sampled_from(PROJECTS),
+        tags=st.lists(st.sampled_from([*TAGS, "team"]), max_size=2),
+        off=st.booleans(),
+    )
+    def somebody_says_which_project(
+        self, picks: list[int], places: list[str], project: str | None, tags: list[str], off: bool
+    ) -> None:
+        """Of conversations and places of theirs, or what a project is tagged: the index has it at once, whole."""
+        rows = [row for row in list_conversations(self.index_path, n=0)["conversations"]]
+        rows = [row for row in rows if row.get("owner") == self.here.name]
+        who = {
+            "index_path": self.index_path,
+            "annotations_dir": self.stores[None].ann_dir,
+            "vault_dir": self.stores[None].vault_dir,
+            "accounts_dir": self.accounts_dir,
+            "device": SERVER,
+            "actor": "u-hub",
+            "only_of": self.here.name,
+        }
+        if tags and project is not None:
+            told = tag_project(**who, project=project, tags=tags, action="remove" if off else "apply")
+            assert [one["tag"] for one in told["results"]] == list(dict.fromkeys(tags)) and told["indexed"]
+        ids = [rows[pick % len(rows)]["id"] for pick in picks if rows]
+        if ids or places:
+            told = say_project(**who, project=project, conversations=ids, places=places)
+            assert {one["id"] for one in told["conversations"]} == set(ids) and told["indexed"]
+            if project is not None:
+                assert {(one["project"], one["project_by"]) for one in told["conversations"]} <= {(project, "said")}
+            again = say_project(**who, project=project, conversations=ids, places=places)
+            assert (again["changed"], again["moved"]) == (0, 0)
+        self._after_live_tag("apply")
 
     def _logs(self) -> dict[Path, bytes]:
         folders = [self.stores[None].ann_dir, *self.accounts_dir.glob("*/annotations")]
