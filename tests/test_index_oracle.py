@@ -21,7 +21,7 @@ import shutil
 import sqlite3
 import tempfile
 from collections.abc import Callable, Iterator
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Literal
 from unittest.mock import patch
@@ -31,7 +31,7 @@ import numpy as np
 import pytest
 from harnesslog.decoders import aider, claude_code, codex_cli
 from harnesslog.tree import ContentBlock, Conversation, Prompt, Response, ToolCall, Usage
-from hypothesis import settings
+from hypothesis import event, settings
 from hypothesis import strategies as st
 from hypothesis.stateful import RuleBasedStateMachine, initialize, invariant, precondition, rule
 from rawcask import Address, Reader, Vault
@@ -217,6 +217,19 @@ def dump_normalized_index(index_path: Path, *, ignore_inc_state: bool = False) -
         return out
     finally:
         conn.close()
+
+
+def _all_that_is_kept(vault_dir: Path) -> bytes:
+    """What every source of a vault holds now, one after the other, and nothing of what was erased."""
+    if not (vault_dir / "vault.json").is_file():
+        return b""
+    kept, vault = [], Reader(vault_dir)
+    for at in vault.sources():
+        if vault.generation(at).shape != "blob":
+            kept += [line.data or b"" for line in vault.lines(at)]
+        elif not vault.generation(at).erased:
+            kept.append(vault.read(at))
+    return b"".join(kept)
 
 
 def said_of_everything(index_path: Path) -> dict[str, Any]:
@@ -523,6 +536,13 @@ class _VaultSession:
             return f"{self.harness}::{self.parent_sid}::agent::{self.agent_id}"
         return f"{self.harness}::{self.sid}"
 
+    @property
+    def first_turn(self) -> tuple[str, str]:
+        """What its log says of its first full turn, if it has one."""
+        if self.harness == "codex_cli":
+            return f"Codex sqlite {self.sid} turn 0", f"Codex atlas done {self.sid} turn 0"
+        return f"Investigate sqlite {self.sid} turn 0", f"Resolved sqlite atlas turn 0 for {self.sid}"
+
     def rel_log_path(self) -> Path:
         if self.harness == "codex_cli":
             return Path(
@@ -603,6 +623,7 @@ class NukeIndexMachine(RuleBasedStateMachine):
         self.legacy_conv_ids: list[str] = []
         self.legacy_ext_ids: set[str] = set()
         self.known_refs: list[str] = []
+        self.sid_of: dict[str, str] = {}  # of every log there ever was, by its name in a vault
         self.next_seq = 1
 
     def teardown(self) -> None:
@@ -668,8 +689,11 @@ class NukeIndexMachine(RuleBasedStateMachine):
         owner: str | None,
         tag: str | None,
         branch: str | None = "main",
+        said: tuple[str, str] | None = None,
     ) -> str:
+        """``said`` is a prompt and its reply that the log has too; without it, what is said is in no log."""
         seq = self._bump_seq()
+        prompt, reply = said or (f"Legacy sqlite prompt {external_id}", f"Legacy atlas answer {external_id}")
         cid = _ulid("conv", external_id, seq)
         wid = _ulid("ws", workspace)
         model = "claude-sonnet-4-5-20250929" if harness == "claude_code" else "gpt-5"
@@ -699,11 +723,11 @@ class NukeIndexMachine(RuleBasedStateMachine):
         )
         conn.execute(
             "INSERT INTO event_content (id, event_id, block_index, block_type, content) VALUES (?, ?, 0, 'text', ?)",
-            (_ulid("ec", pid), pid, json.dumps({"text": f"Legacy sqlite prompt {external_id}"})),
+            (_ulid("ec", pid), pid, json.dumps({"text": prompt})),
         )
         conn.execute(
             "INSERT INTO event_content (id, event_id, block_index, block_type, content) VALUES (?, ?, 0, 'text', ?)",
-            (_ulid("ec", rid), rid, json.dumps({"text": f"Legacy atlas answer {external_id}"})),
+            (_ulid("ec", rid), rid, json.dumps({"text": reply})),
         )
         conn.execute(
             "INSERT INTO event_response (event_id, model_id, input_tokens, output_tokens) VALUES (?, ?, 110, 30)",
@@ -796,6 +820,7 @@ class NukeIndexMachine(RuleBasedStateMachine):
             erased_whole=False,
         )
         sess.copies[(device, origin)] = copy
+        self.sid_of[cap.source] = sess.sid
         if sess.canonical_ref not in self.known_refs:
             self.known_refs.append(sess.canonical_ref)
         return copy
@@ -842,8 +867,9 @@ class NukeIndexMachine(RuleBasedStateMachine):
         mode=st.sampled_from(["vault_only", "vault_and_legacy", "imported", "imported_and_put_away"]),
         server=st.booleans(),
         cut_after=st.sampled_from([None, 1, 2]),
+        a_line_gone=st.booleans(),
     )
-    def seed_initial(self, mode: str, server: bool, cut_after: int | None) -> None:
+    def seed_initial(self, mode: str, server: bool, cut_after: int | None, a_line_gone: bool) -> None:
         if server:
             self.accounts_dir.mkdir()
         if mode != "vault_only":
@@ -855,6 +881,10 @@ class NukeIndexMachine(RuleBasedStateMachine):
         self._seed_store()
         if self.legacy_db is not None:
             self._seed_legacy()
+        if a_line_gone:  # of a session that siftd.db has more of: nobody can tell from what it lacks what was erased
+            [copy] = self.here.vault_sessions["v_shadow"].copies.values()
+            line = Address(copy.device, copy.source, 1, 1)
+            erase_source(Vault(self.here.vault_dir, copy.device), line, reason="oracle: erase the first line")
         self._rebuild_into(self.index_path)
         self.synced = True
         self._inc_state_dropped = False
@@ -1023,16 +1053,18 @@ class NukeIndexMachine(RuleBasedStateMachine):
         self._tag_quiet("v_quiet_kept", "present")
 
     def _seed_legacy(self) -> None:
-        """Shadow v_shadow in siftd.db + 1 legacy-only session, and a fuller copy of one with nothing in it."""
+        """Shadow v_shadow in siftd.db + 2 legacy-only sessions, a fuller copy of one with nothing in it, and one that
+        says no more than the log."""
         assert self.legacy_db is not None
-        shadow, older = (self.here.vault_sessions[sid].legacy_external_id for sid in ("v_shadow", "v_quiet_older"))
+        shadow, older, mirror = (self.here.vault_sessions[sid] for sid in ("v_shadow", "v_quiet_older", "v_mirror"))
         conn = sqlite3.connect(self.legacy_db)
         try:
-            for external_id, workspace, day, hour, owner, tag in (
-                (shadow, "/work/alpha", 2, 10, PEOPLE[0], "siftd:derivative"),
-                ("claude_code::legacy-only-0", "/work/gamma", 2, 9, PEOPLE[1], "legacy-seed"),
-                ("claude_code::legacy-only-1", "/work/alpha", 3, 9, None, "bug"),
-                (older, "/work/beta", 4, 9, None, None),
+            for external_id, workspace, day, hour, owner, tag, said in (
+                (shadow.legacy_external_id, "/work/alpha", 2, 10, PEOPLE[0], "siftd:derivative", None),
+                ("claude_code::legacy-only-0", "/work/gamma", 2, 9, PEOPLE[1], "legacy-seed", None),
+                ("claude_code::legacy-only-1", "/work/alpha", 3, 9, None, "bug", None),
+                (older.legacy_external_id, "/work/beta", 4, 9, None, None, None),
+                (mirror.legacy_external_id, "/work/beta", 2, 11, None, "perf", mirror.first_turn),
             ):
                 self._insert_legacy_conv(
                     conn,
@@ -1043,6 +1075,7 @@ class NukeIndexMachine(RuleBasedStateMachine):
                     hour=hour,
                     owner=owner,
                     tag=tag,
+                    said=said,
                 )
             conn.commit()
         finally:
@@ -1770,10 +1803,11 @@ class NukeIndexMachine(RuleBasedStateMachine):
         tag=st.sampled_from(["legacy-seed", "bug", "perf", "ship", "siftd:derivative"]),
         branch=st.sampled_from(["main", "legacy/branch", "hotfix"]),
         ws=st.sampled_from(WORKSPACES),
+        alike=st.booleans(),
         sync_now=st.booleans(),
     )
     def mutate_legacy_db(
-        self, op: str, pick: int, owner: str | None, tag: str, branch: str, ws: str, sync_now: bool
+        self, op: str, pick: int, owner: str | None, tag: str, branch: str, ws: str, alike: bool, sync_now: bool
     ) -> None:
         assert self.legacy_db is not None
         conn = sqlite3.connect(self.legacy_db)
@@ -1810,6 +1844,7 @@ class NukeIndexMachine(RuleBasedStateMachine):
                     owner=owner,
                     tag=tag,
                     branch=branch,
+                    said=sess.first_turn if alike else None,
                 )
                 mutated_consumed = True
             elif op == "update_branch" and self.legacy_conv_ids:
@@ -1919,7 +1954,7 @@ class NukeIndexMachine(RuleBasedStateMachine):
         else:
             self._live_tag(device, action, tag_name=old_name)
 
-    def _import(self) -> OldImport:
+    def _import(self, *, dry_run: bool = False) -> OldImport:
         assert self.legacy_db is not None
         return import_old_database(
             CallContext(
@@ -1931,15 +1966,46 @@ class NukeIndexMachine(RuleBasedStateMachine):
                 accounts_dir=self.accounts_dir,
                 device=SERVER,
                 config_path=self.root / "no-config.toml",
-            )
+            ),
+            dry_run=dry_run,
         )
+
+    def _only_in_the_old_database(self) -> set[tuple[str | None, str]]:
+        """The conversations that siftd.db says something of that is in no source of their owner's vault, erased or
+        not: by owner and sid. It looks for the very words, whatever they are in, where the vault can be read."""
+        with contextlib.closing(sqlite3.connect(self.legacy_db or "")) as conn:
+            rows = conn.execute(
+                "SELECT o.user_id, h.name, c.external_id, x.content FROM conversations c "
+                "JOIN harnesses h ON h.id = c.harness_id JOIN events e ON e.conversation_id = c.id "
+                "JOIN event_content x ON x.event_id = e.id LEFT JOIN conversation_owners o ON o.conversation_id = c.id"
+            ).fetchall()
+        owners = {owner for owner, *_ in rows} - self.broken.keys()
+        kept = {owner: _all_that_is_kept(self._vault_of(owner)) for owner in owners}
+        return {
+            (owner, canonical_sid(harness, external_id))
+            for owner, harness, external_id, content in rows
+            if owner not in self.broken and json.loads(content)["text"].encode() not in kept[owner]
+        }
+
+    def _vault_of(self, owner: str | None) -> Path:
+        if owner is None or not self.accounts_dir.is_dir():
+            return self.stores[None].vault_dir
+        return account_dirs(self.accounts_dir, owner)[0]
+
+    def _was_erased_from(self, owner: str | None, sid: str) -> bool:
+        """Whether something was erased from a log of a conversation, or from what was imported of it."""
+        logs = self._vault_of(owner).glob("devices/*/erasures.jsonl")
+        records = [json.loads(line) for log in logs for line in log.read_text().splitlines()]
+        sources = {Address.parse(record["erase"]).source for record in records if "erase" in record}
+        return sid in {self.sid_of.get(s) or (imported_ref(s) or "").partition("/")[2] for s in sources}
 
     @precondition(lambda self: self.legacy_db is not None)
     @rule(cut_after=st.sampled_from([None, None, 0, 1, 3]), ingest_then=st.booleans(), put_away=st.booleans())
     def import_the_old_database(self, cut_after: int | None, ingest_then: bool, put_away: bool) -> None:
         """``siftd db import``. The index says after it what it said before, also once siftd.db is put away, and one
         that is cut off changes nothing the index says either: the next one finishes it. Of an account that nobody can
-        read it leaves everything, and says so."""
+        read it leaves everything, and says so. And once it says that siftd.db is not needed, nothing that was said is
+        there alone, but of conversations that something was erased from: it says how many."""
         self._import_and_compare(cut_after, ingest_then=ingest_then, put_away=put_away)
 
     def _import_and_compare(self, cut_after: int | None, *, ingest_then: bool, put_away: bool) -> None:
@@ -1947,19 +2013,30 @@ class NukeIndexMachine(RuleBasedStateMachine):
         if not self.synced or self._inc_state_dropped:
             self._ingest()
         said = said_of_everything(self.index_path)
+        alone_before = self._only_in_the_old_database()
         if cut_after is not None:
             with _cut_off(cut_after):
                 self._import()
             if ingest_then:
                 self._ingest()
             assert_still_says(self.index_path, said)
+        planned = self._import(dry_run=True)
         done = self._import()
+        assert planned == replace(done, size=0, notes=(), dry_run=True)
+        for what, count in (("says more than a log", done.fuller), ("says no more", done.names)):
+            if count:
+                event(f"an import of what {what}")
         with contextlib.closing(sqlite3.connect(self.legacy_db)) as conn:
             owners = {owner for (owner,) in conn.execute("SELECT DISTINCT user_id FROM conversation_owners")}
         assert bool(done.left) == bool(owners & self.broken.keys())
         assert_still_says(self.index_path, said)
         again = self._import()
-        assert (again.conversations, again.names, again.tags, again.size) == (0, 0, 0, 0)
+        assert (again.conversations, again.fuller, again.names, again.tags, again.size) == (0, 0, 0, 0, 0)
+        assert (again.left, again.erased) == (done.left, done.erased)
+        if not done.left:
+            alone = self._only_in_the_old_database()
+            assert len(alone) <= done.erased
+            assert alone == {one for one in alone_before if self._was_erased_from(*one)}
         self._oracle_checked = False
         if put_away and not done.left:
             self.legacy_db.unlink()

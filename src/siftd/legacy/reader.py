@@ -15,9 +15,10 @@ import contextlib
 import hashlib
 import json
 import sqlite3
-from collections.abc import Iterator
+from collections.abc import Container, Iterator
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from itertools import islice
 from pathlib import Path
 from typing import Any, Literal
 from urllib.parse import quote
@@ -682,22 +683,26 @@ def read_legacy_accounts(db_path: Path) -> frozenset[str | None]:
         return frozenset({str(r[0]) for r in named if r[0]} | ({None} if unnamed else set()))
 
 
-def read_legacy_db(db_path: Path) -> Iterator[LegacySession]:
-    """Stream all conversations from a v16 ``siftd.db`` opened strictly read-only (``mode=ro``)."""
+def read_legacy_db(db_path: Path, *, only: Container[str] | None = None) -> Iterator[LegacySession]:
+    """Stream all conversations from a v16 ``siftd.db`` opened strictly read-only (``mode=ro``), or those that ``only``
+    has the id of."""
     if not db_path.is_file():
         return
     conn = open_legacy_ro(db_path)
     try:
         conn.execute("BEGIN")
-        yield from read_legacy_conversations(conn)
+        yield from read_legacy_conversations(conn, only=only)
     finally:
         with contextlib.suppress(sqlite3.Error):
             conn.execute("ROLLBACK")
         conn.close()
 
 
-def read_legacy_conversations(conn: sqlite3.Connection) -> Iterator[LegacySession]:
-    """Stream the conversations of an open v16 database, whether it is the file or rows of it in memory."""
+def read_legacy_conversations(
+    conn: sqlite3.Connection, *, only: Container[str] | None = None
+) -> Iterator[LegacySession]:
+    """Stream the conversations of an open v16 database, whether it is the file or rows of it in memory: all, or those
+    that ``only`` has the id of."""
     inspected = _inspect_schema(conn)
     if inspected is None:
         return
@@ -707,7 +712,8 @@ def read_legacy_conversations(conn: sqlite3.Connection) -> Iterator[LegacySessio
         "SELECT id, external_id, harness_id, workspace_id, branch, started_at, ended_at "
         "FROM conversations ORDER BY started_at, id"
     )
-    while conv_rows := conv_cur.fetchmany(_BATCH_SIZE):
+    wanted = (row for row in conv_cur if only is None or row["id"] in only)
+    while conv_rows := [*islice(wanted, _BATCH_SIZE)]:
         conv_ids = [r["id"] for r in conv_rows]
         ph = ",".join("?" * len(conv_ids))
         events_by_conv = _fetch_events(conn, conv_ids, ph, tables, has_seq)

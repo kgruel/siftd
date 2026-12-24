@@ -34,6 +34,8 @@ from rawcask import TARGET, Address, Erased, Generation, Pass, Reader, Span, Vau
 from rawcask import Line as VaultLine
 
 from siftd.ids import (
+    OLD_KINDS,
+    OLD_MORE,
     OLD_NAMES,
     OLD_ROWS,
     canonical_sid,
@@ -92,7 +94,7 @@ class OldRows:
     lines: bool = False
 
 
-IMPORTS = (OldRows(OLD_ROWS), OldRows(OLD_NAMES))
+IMPORTS = tuple(OldRows(kind) for kind in OLD_KINDS)
 Format = Harness | OldRows
 
 
@@ -107,8 +109,8 @@ class ClassifiedSource:
 
     @property
     def holds_conversation(self) -> bool:
-        """Whether something said may be in it, by itself: not in a side file, nor in what only says old names."""
-        return self.kind == "primary" and self.harness_seg != OLD_NAMES
+        """Whether it is what a conversation is read from: no side file, nor rows of ``siftd.db`` beside a log."""
+        return self.kind == "primary" and self.harness_seg not in (OLD_NAMES, OLD_MORE)
 
 
 def classify_vault_source(source: str) -> ClassifiedSource | None:
@@ -832,6 +834,11 @@ def _read_erasures(vault: Reader) -> _Erasures:
     return _Erasures([gen for gen in found if gen.erased], stand_ins)
 
 
+def erased_from(vault: Reader) -> set[tuple[str, str]]:
+    """The sources that something was erased from, were it a line of an older generation, by device and source."""
+    return {(gen.address.device, gen.address.source) for gen in _read_erasures(vault).generations}
+
+
 def _is_covered(erased: Generation, copy: Generation) -> bool:
     """Whether ``copy`` already has erased every byte range that ``erased`` has, as far as it reaches."""
     return all(
@@ -896,14 +903,14 @@ def _erased_beside_rows(vault: Reader, erased: Iterable[Generation]) -> tuple[li
     logs: set[str] = set()
     for gen in erased:
         cls = classify_vault_source(gen.address.source)
-        if cls is None or not cls.holds_conversation:
-            continue
+        if cls is None or cls.kind != "primary" or cls.harness_seg == OLD_NAMES:
+            continue  # nothing said is in it
         imported = imported_ref(gen.address.source)
         refs = {imported} if imported is not None else _named_by_log(gen.address.source)
         if not gen.current or sum(size for _, size in gen.erased) < gen.through_byte:
-            in_part.update(imported_source(ref) for ref in refs)
+            in_part.update(imported_source(ref, kind) for ref in refs for kind in (OLD_ROWS, OLD_MORE))
             continue
-        gone.update(imported_source(ref, kind) for ref in refs for kind in (OLD_ROWS, OLD_NAMES))
+        gone.update(imported_source(ref, kind) for ref in refs for kind in OLD_KINDS)
         if imported is not None:
             harness, sid = parse_session_ref(imported)
             logs.add(f"{harness}/{encode_segment(sid)}")

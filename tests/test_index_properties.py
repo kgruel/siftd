@@ -37,7 +37,7 @@ import pytest
 from harnesslog.decoders import claude_code, codex_cli
 from hypothesis import event, given, settings
 from hypothesis import strategies as st
-from rawcask import Address, Vault
+from rawcask import Address, Reader, Vault
 from verify.helpers import DAMAGES, SAID, DeterministicHashEmbedder, damage_account, damage_store
 
 from siftd.annotations import append_annotation
@@ -928,7 +928,9 @@ def pools(draw: st.DrawFn) -> Pool:
     holdings = {name: draw(_holdings()) for name in (None, *PEOPLE)}
     old = []
     for n in draw(st.lists(st.sampled_from(range(len(CAST))), max_size=4, unique=True)):
-        s = replace(draw(_copy(n)), content_sid=None, remote=None, forked=None)
+        logs = [c.session for held in holdings.values() for c in held.captures if c.session.n == n]
+        s = draw(st.sampled_from(logs) | _copy(n) if logs else _copy(n))  # it says what a log does, or something else
+        s = replace(s, content_sid=None, remote=None, forked=None)
         owners = draw(st.lists(st.sampled_from((*PEOPLE, OLD_PERSON)), max_size=3, unique=True))
         tags = draw(st.lists(st.sampled_from(OLD_TAGS), max_size=2, unique=True))
         old.append(replace(s, owners=tuple(owners), legacy_tags=tuple(tags)))
@@ -1365,6 +1367,17 @@ def _assert_files_are_their_papers(index: Path, everything: list[str]) -> None:
 _STORES = {"vault", "annotations", "accounts"}
 
 
+def _is_lost_with_the_old_database(root: Path, name: str | None, old: Session) -> bool:
+    """Whether something is said in a row of the old database that no source in the vault of ``name`` holds, going by
+    the very words."""
+    vault = Reader(account_dirs(root / "accounts", name)[0] if name is not None else root / "vault")
+    whole = [at for at in vault.sources() if not vault.generation(at).erased]
+    kept = b"".join(block for at in whole for block in vault.blocks(at))
+    told = [text for turn in range(2) for text in old.texts(turn)]
+    told += [json.dumps(value)[1:-1] for turn in range(2) for value in (old.tool(turn) or ("", {}))[1].values()]
+    return any(text.encode() not in kept for text in told)
+
+
 def _assert_an_import_changes_nothing(root: Path, pool: Pool, whole: Path) -> None:
     """On a copy of the server under ``root``, ``siftd db import`` leaves in everybody's part of the index what was
     there; and so it stays without the old database, in a backup too, each still what an index over that account alone
@@ -1377,10 +1390,15 @@ def _assert_an_import_changes_nothing(root: Path, pool: Pool, whole: Path) -> No
 
     done, again = import_pool(moved), import_pool(moved)
     assert not done.left
-    assert (again.conversations, again.names, again.tags, again.size) == (0, 0, 0, 0)
-    held = {name: {c.session.ref for c in h.captures} for name, h in pool.holdings.items()}
-    if any(s.ref in held.get(name, ()) for s in pool.old or () for name in s.owners or (None,)):
-        event("the old database has a session somebody has the log of")
+    assert (again.conversations, again.fuller, again.names, again.tags, again.size) == (0, 0, 0, 0, 0)
+    erased = {(name, h.captures[i].session.ref) for name, h in pool.holdings.items() for i in h.erased}
+    old = {(name, s.ref): s for s in pool.old or () for name in s.owners or (None,)}
+    alone = {whose for whose, s in old.items() if _is_lost_with_the_old_database(moved, whose[0], s)}
+    assert alone <= erased
+    assert len(alone) <= done.erased == again.erased <= len(erased & old.keys())
+    for what, count in (("says more", done.fuller), ("says no more", done.names), ("has erased text", len(alone))):
+        if count:
+            event(f"the old database {what} of a session somebody has the log of")
     if done.conversations:
         event("an import of conversations")
     assert {name: said_of(index, name) for name in everybody} == said

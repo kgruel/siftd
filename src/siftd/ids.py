@@ -32,10 +32,10 @@ if TYPE_CHECKING:
 
 ID_VERSION = 1
 
-#: Under what `siftd db import` keeps the rows of ``siftd.db``, the database of siftd 0.17, in a vault: those of a
-#: conversation that nothing else has, whole; and of one whose log siftd holds, only those that say what it was called.
-#: No harness has either name, for the dot in it.
-OLD_ROWS, OLD_NAMES = "siftd.db", "siftd.db-names"
+#: Under what `siftd db import` keeps the rows of ``siftd.db``, the database of siftd 0.17, in a vault: all of a
+#: conversation that nothing else has; and beside the log of one that siftd holds, only those that say what it was
+#: called, or all again where they say more than the log. No harness has a name with a dot in it.
+OLD_ROWS, OLD_NAMES, OLD_MORE = OLD_KINDS = ("siftd.db", "siftd.db-names", "siftd.db-more")
 
 _SESSION_PREFIX = "s_"
 _EVENT_PREFIX = "e_"
@@ -127,9 +127,9 @@ def imported_source(canonical_ref: str, kind: str = OLD_ROWS) -> str:
 
 
 def imported_ref(source: str) -> str | None:
-    """The conversation whose rows a vault source of ``siftd.db`` holds, of either kind; None for any other source."""
+    """The conversation whose rows a vault source of ``siftd.db`` holds, of any kind; None for any other source."""
     kind, _, name = source.partition("/")
-    if kind not in (OLD_ROWS, OLD_NAMES):
+    if kind not in OLD_KINDS:
         return None
     ref = f"session:{unquote(name)}"
     with contextlib.suppress(ValueError):

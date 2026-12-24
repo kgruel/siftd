@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from typing import Any
 from urllib.parse import unquote
 
-from siftd.ids import OLD_NAMES, canonical_sid, imported_ref, session_ref
+from siftd.ids import OLD_MORE, OLD_NAMES, canonical_sid, imported_ref, session_ref
 from siftd.index.folds import FoldedSession
 from siftd.index.stamp import canonical_json
 
@@ -282,16 +282,17 @@ def erased_ref_from_source(harness_name: str, source: str) -> str | None:
     return None
 
 
-def only_names(source: str) -> bool:
-    """Whether a source says nothing but what ``siftd.db`` called a conversation. It goes when the conversation is
-    erased, and its own erasure is not the conversation's: one that goes on after that is listed again."""
-    return source.startswith(f"{OLD_NAMES}/")
+def beside_a_log(source: str) -> bool:
+    """Whether a source is what ``siftd.db`` had of a conversation that is read from its log: the index takes from it
+    what that was called, and no more. It goes when the conversation is erased, and its own erasure is not the
+    conversation's: one that goes on after that is listed again."""
+    return source.startswith((f"{OLD_NAMES}/", f"{OLD_MORE}/"))
 
 
 def erased_refs_for(harness_name: str, source: str, key_sid: str | None = None) -> tuple[str, ...]:
     """Return all canonical session refs suppressed by erasing ``(harness_name, source)``."""
     if (imported := imported_ref(source)) is not None:
-        return () if only_names(source) else (imported,)
+        return () if beside_a_log(source) else (imported,)
     refs: set[str] = set()
     if key_sid:
         with contextlib.suppress(ValueError):
@@ -314,7 +315,7 @@ def expand_erasures(
         _, src = split_source_key(key)
         info = decode_source_entry(src, entry)
         decoded[key] = info
-        if info.erased and not only_names(src):
+        if info.erased and not beside_a_log(src):
             erased_sources.add(src)
             erased_refs.update(info.refs)
     newly_erased_peer_refs: set[str] = set()
