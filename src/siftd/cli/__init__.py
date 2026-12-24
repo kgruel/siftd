@@ -532,7 +532,8 @@ def main(argv: list[str] | None = None, *, stdout: TextIO | None = None, stderr:
     out, err = (stdout or sys.stdout), (stderr or sys.stderr)
     try:
         code = _dispatch(_joined(sys.argv[1:] if argv is None else argv), out, err, is_process=argv is None)
-        out.flush()  # here, and not when Python ends, which could only complain
+        if not out.closed:  # as the MCP server leaves it
+            out.flush()  # here, and not when Python ends, which could only complain
         return code
     except BrokenPipeError:  # of the output: a command deals with any other pipe or connection itself
         nowhere = os.open(os.devnull, os.O_WRONLY)
@@ -617,7 +618,13 @@ def _dispatch(args_list: list[str], out: TextIO, err: TextIO, *, is_process: boo
     if op.name == "show" and fmt == "terminal" and "conversation" in answer.data:
         part = bool(raw.keys() & {"at_turn", "around", "from_end", "turns"})
         print_rendered(
-            render_show(answer.data["conversation"], part=part, full=ns.full, tools=raw.get("tools", False)),
+            render_show(
+                answer.data["conversation"],
+                part=part,
+                full=ns.full,
+                tools=raw.get("tools", False),
+                around=raw.get("around") or "",
+            ),
             stream=out,
             use_ansi=use_ansi,
         )

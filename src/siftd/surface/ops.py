@@ -652,6 +652,9 @@ def build_faces(default_context: CallContext | None = None) -> Faces:
         since: Annotated[str | None, Arg(help=_SINCE)] = None,
         before: Annotated[str | None, Arg(help=_BEFORE)] = None,
         search: Annotated[str | None, Arg(short="-s", help="Filter by FTS query")] = None,
+        wrote: Annotated[
+            str | None, Arg(help="Only those that changed this file: the end of its path, as retry.py or core/retry.py")
+        ] = None,
         n: Annotated[int, Arg(short="-n", help="Maximum conversations to return")] = 20,
         visible: Annotated[tuple[str, ...], Arg(help="Extra sections (opening,harness,lineage,timing,economy)")] = (),
         set_aside: Annotated[bool, Arg(help="List warm-ups, prompt guesses and unanswered prompts too")] = False,
@@ -673,6 +676,7 @@ def build_faces(default_context: CallContext | None = None) -> Faces:
             before=bound(before, local_tz()),
             active=True,
             search=search,
+            wrote=wrote,
         )
 
         def titled(**of: Any) -> dict[str, Any]:
@@ -726,7 +730,7 @@ def build_faces(default_context: CallContext | None = None) -> Faces:
             session_id,
             include_thinking=thinking,
             include_tool_content=tools,
-            visible=frozenset({"metrics"}) if metrics else frozenset(),
+            visible=frozenset({"lineage", "metrics"} if metrics else {"lineage"}),
             **window,
         )
         if data is None:

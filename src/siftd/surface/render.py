@@ -252,9 +252,22 @@ def tool_text(stored: str) -> str:
         value = json.loads(stored)
     except ValueError:
         return stored
-    if isinstance(value, dict) and isinstance(command := value.get("command") or value.get("cmd"), str):
-        return command
+    if isinstance(value, dict):
+        if isinstance(command := value.get("command") or value.get("cmd"), str):
+            return command
+        if value.keys() in ({"content"}, {"output"}):  # what a tool gave back, by one harness and by another
+            (value,) = value.values()
+    if isinstance(value, list) and value and None not in (parts := [_said_in(part) for part in value]):
+        return "\n".join(map(str, parts))
     return value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
+
+
+def _said_in(part: Any) -> str | None:
+    """A part of what a tool gave back, where it is a text or a picture."""
+    if not isinstance(part, dict):
+        return None
+    text = part.get("text")
+    return text if isinstance(text, str) else "[picture]" if part.get("type") in ("image", "input_image") else None
 
 
 def _fenced(text: str) -> list[str]:

@@ -92,8 +92,9 @@ from siftd.surface.erase import erased_logs
 from siftd.surface.install import this_install
 from siftd.surface.live import LiveDesk
 from siftd.surface.ops import CallContext, build_faces, default_call_context, translate_error
-from siftd.surface.outline import LONG_TEXT, LONG_TURN, outline, shortened
+from siftd.surface.outline import LONG_TEXT, LONG_TURN, cut, outline, shortened
 from siftd.surface.remote import HttpSide, Remote, RemoteError
+from siftd.surface.room import outline_that_fits, size, turns_that_fit
 from siftd.surface.skill import WRITTEN, skill_file, skill_text
 from siftd.surface.when import bound, told
 
@@ -257,7 +258,7 @@ def test_ops_query_show_search_stats_export(tmp_path: Path, monkeypatch: pytest.
         cat, op_show, {"session_id": SAMPLE_CONV_ROW["id"], "metrics": True}, source="json", caller=caller
     )
     assert to_json(ans_show)["conversation"]["id"] == SAMPLE_CONV_ROW["id"]
-    assert seen["detail"][2]["visible"] == frozenset({"metrics"})
+    assert seen["detail"][2]["visible"] == frozenset({"lineage", "metrics"})
     with pytest.raises(NotFound):
         faceplate_call(cat, op_show, {"session_id": "missing"}, source="json", caller=caller)
 
@@ -1295,101 +1296,27 @@ def test_render_show_and_export_preserve_content_blocks(tmp_path: Path, monkeypa
 # --- MCP stdio server --------------------------------------------------------
 
 
-def test_mcp_server_registration_and_tool_execution(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    from mcp.server.fastmcp.exceptions import ToolError
-
-    monkeypatch.setattr(  # One conversation, and it is not one that is set aside.
-        idx_query,
-        "list_conversations",
-        lambda *a, aside=None, **kw: {"conversations": [] if aside else [SAMPLE_CONV_ROW]},
-    )
-    monkeypatch.setattr(
-        idx_query, "get_conversation_detail", lambda _p, sid, **kw: None if sid == "missing" else SAMPLE_CONV_DETAIL
-    )
-    monkeypatch.setattr(
-        idx_query,
-        "search_index",
-        lambda _p, _q, **kw: {"mode": "hybrid" if kw.get("embedder") is not None else "fts", "results": []},
-    )
-
-    mcp_builds: list[bool] = []
+def test_mcp_resolves_the_embedder_once_and_downloads_nothing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(idx_query, "search_index", lambda _p, _q, **kw: {"mode": "hybrid", "results": []})
+    builds: list[bool] = []
     monkeypatch.setitem(
-        EMBEDDER_BACKENDS,
-        "stub",
-        lambda _s, dl: (mcp_builds.append(dl), ConceptStubEmbedder("stub:mcp"))[1],
+        EMBEDDER_BACKENDS, "stub", lambda _s, dl: (builds.append(dl), ConceptStubEmbedder("stub:mcp"))[1]
     )
-    mcp_cfg = tmp_path / "mcp-config.toml"
-    mcp_cfg.write_text('[embed]\nbackend = "stub"\n', encoding="utf-8")
-
+    config = tmp_path / "config.toml"
+    config.write_text('[embed]\nbackend = "stub"\n', encoding="utf-8")
     server = mcp_server.build_mcp_server(
-        index_path=tmp_path / "index.db",
-        vault_dir=tmp_path / "vault",
-        annotations_dir=tmp_path / "annotations",
-        vectors_dir=tmp_path / "vectors",
-        config_path=mcp_cfg,
+        index_path=tmp_path / "index.db", vectors_dir=tmp_path / "vectors", config_path=config
     )
-    tools = server._tool_manager._tools
-    assert set(tools) == {
-        "capture",
-        "erase",
-        "ingest",
-        "rebuild",
-        "doctor",
-        "search",
-        "query",
-        "show",
-        "tag",
-        "export",
-        "stats",
-        "config",
-    }
-    assert tools["query"].annotations.readOnlyHint is True
-    assert tools["erase"].annotations.destructiveHint is True
-    assert tools["tag"].annotations.readOnlyHint is False
+    assert builds == []
+    for _ in range(2):
+        assert anyio.run(server.call_tool, "search", {"q": "words"}).structuredContent["hits"] == []
+    assert builds == [False]
 
-    # read_only=True exposes only query tools
-    ro_server = mcp_server.build_mcp_server(index_path=tmp_path / "index.db", read_only=True)
-    assert set(ro_server._tool_manager._tools) == {"doctor", "search", "query", "show", "export", "stats"}
-
-    # Execute tools via FastMCP: search resolves lazily once per MCP server (FTS never resolves)
-    async def run_calls() -> None:
-        res = await server.call_tool("query", {"n": 5})
-        payload = res[1] if isinstance(res, tuple) else res.structuredContent
-        assert payload["conversations"][0]["id"] == SAMPLE_CONV_ROW["id"]
-        assert payload["remainder"] == []
-
-        res_fts = await server.call_tool("search", {"q": "hit", "mode": "fts"})
-        assert (res_fts[1] if isinstance(res_fts, tuple) else res_fts.structuredContent)["mode"] == "fts"
-        assert mcp_builds == []
-
-        for mode in ("auto", "semantic"):
-            res_s = await server.call_tool("search", {"q": "semantic hit", "mode": mode})
-            assert (res_s[1] if isinstance(res_s, tuple) else res_s.structuredContent)["mode"] == "hybrid"
-        assert mcp_builds == [False]
-
-        with pytest.raises(ToolError, match="not-found:"):
-            await server.call_tool("show", {"session_id": "missing"})
-
-        with pytest.raises(ToolError, match="bad-input:"):
-            await server.call_tool("search", {"q": ""})
-
-    anyio.run(run_calls)
-
-    # run_mcp_stdio forwards config_path and invokes server.run(transport="stdio")
-    ran: list[str] = []
-    stdio_kwargs: list[dict[str, Any]] = []
-
-    class FakeServer:
-        def run(self, *, transport: str) -> None:
-            ran.append(transport)
-
-    def _fake_build(**kw: Any) -> FakeServer:
-        stdio_kwargs.append(kw)
-        return FakeServer()
-
-    monkeypatch.setattr(mcp_server, "build_mcp_server", _fake_build)
-    mcp_server.run_mcp_stdio(index_path=tmp_path / "index.db", config_path=mcp_cfg)
-    assert ran == ["stdio"] and stdio_kwargs[0]["config_path"] == mcp_cfg
+    ran: list[Any] = []
+    fake = types.SimpleNamespace(run=lambda *, transport: ran.append(transport))
+    monkeypatch.setattr(mcp_server, "build_mcp_server", lambda **kw: (ran.append(kw["config_path"]), fake)[1])
+    mcp_server.run_mcp_stdio(index_path=tmp_path / "index.db", config_path=config)
+    assert ran == [config, "stdio"]
 
 
 # --- CLI dispatch ------------------------------------------------------------
@@ -1508,8 +1435,9 @@ def test_cli_peek_and_mcp_subcommands(tmp_path: Path, monkeypatch: pytest.Monkey
     serve_cfg = tmp_path / "empty.toml"
     serve_cfg.touch()
     mcp_calls: list[dict[str, Any]] = []
-    monkeypatch.setattr("siftd.cli.run_mcp_stdio", lambda **kw: mcp_calls.append(kw))
     out, err = io.StringIO(), io.StringIO()
+    # The server closes its output when the client goes.
+    monkeypatch.setattr("siftd.cli.run_mcp_stdio", lambda **kw: (mcp_calls.append(kw), out.close()))
     assert (
         cli_main(
             ["mcp", "--read-only", "--index", str(tmp_path / "index.db"), "--config", str(serve_cfg)],
@@ -3634,6 +3562,11 @@ def test_a_call_says_which_agent_it_sent_only_where_the_log_does(tmp_path: Path)
     known = {"named": ids["a1"], "told": ids["a2"], "twin": ids["a3"], "either": None, "gone": None, "mute": None}
     asked: dict[str, Any] = {"include_tool_content": True}
     assert told(idx_query.get_conversation_detail(index, parent, **asked)) == known
+    server = mcp_server.build_mcp_server(index_path=index)
+    sent_out = anyio.run(server.call_tool, "show", {"id": ids["a1"]}).structuredContent["conversation"]
+    assert sent_out["sent_by"] == parent
+    said = anyio.run(server.call_tool, "show", {"id": parent, "tools": "calls"}).structuredContent["turns"][0]["said"]
+    assert [ids["a1"] in call for call in said] == [True, False, False, False, False, False]
     desk = LiveDesk(LiveBoard(roots={"claude_code": [tmp_path / "session-state"]}, look_every=0.0, walk_every=0.0))
     # A log says whom its call names, archived or not; the page looks for that one before it offers it.
     assert told(desk.conversation(parent, **asked)) == {**known, "gone": ids["a9"], "mute": ids["a6"]}
@@ -3674,7 +3607,7 @@ def test_an_agent_is_named_as_its_harness_writes_it(harness: str, stored: dict[s
 
 # --- What an agent reads in a shell ------------------------------------------
 
-_Did = tuple[str, str | None]  # what was replied, and the command that was run with it
+_Did = tuple[str, str | None]  # what was replied, and the command that was run with it, or `Edit FILE`
 
 
 def _worked(path: Path, sid: str, began: datetime, turns: list[tuple[str, list[_Did]]]) -> None:
@@ -3690,7 +3623,12 @@ def _worked(path: Path, sid: str, began: datetime, turns: list[tuple[str, list[_
     for turn, (asked, replies) in enumerate(turns):
         row("user", turn, [{"type": "text", "text": asked}])
         for said, command in replies:
-            call = {"type": "tool_use", "id": f"t{len(rows)}", "name": "Bash", "input": {"command": command}}
+            call: dict[str, Any] = {"type": "tool_use", "id": f"t{len(rows)}"}
+            if command and command.startswith("Edit "):
+                file = f"{head['cwd']}/{command.removeprefix('Edit ')}"
+                call |= {"name": "Edit", "input": {"file_path": file, "old_string": "1", "new_string": "2"}}
+            else:
+                call |= {"name": "Bash", "input": {"command": command}}
             row("assistant", turn, [{"type": "text", "text": said}, *([call] if command else [])])
             if command:
                 row("user", turn, [{"type": "tool_result", "tool_use_id": call["id"], "content": f"ran {command}"}])
@@ -3713,6 +3651,7 @@ def tidepool(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[list[str]
     ]
     small[6] = ("Do we stand up Postgres for the queue, or stay on SQLite?", [("Is a second machine planned?", None)])
     small[7] = ("No, one box.", [(_DECIDED, "cat > docs/queue.md")])
+    small[8] = ("Go on with part 8.", [(_CHATTER * 12, "Edit core/retry.py")])
     looked = "I searched siftd: the queue is in SQLite and not in Postgres, by a decision about one machine."
     found = "Found it: the server closes a silent upload after 90 seconds."
     steps: list[_Did] = [(f"Step {n}. {_CHATTER * 2}", "cargo test") for n in range(80)]
@@ -3777,7 +3716,8 @@ def test_nothing_found_says_first_what_is_not_taken_in(tidepool: tuple[list[str]
     listed = _siftd("peek")[1].splitlines()[1]
     assert re.search(r" [45] min ago ", listed), "by its last message, and not by its file, which is written to now"
     code, shown, _ = _siftd("show", listed[:12], *store)
-    assert code == 0 and shown.startswith(_siftd("peek", listed[:12])[1]) and "There is none." in shown
+    peeked = re.sub(r"\d+ min", "", _siftd("peek", listed[:12])[1])  # a minute may have gone by
+    assert code == 0 and re.sub(r"\d+ min", "", shown).startswith(peeked) and "There is none." in shown
     assert "not in the index yet" in shown.splitlines()[-1]
     for command in ("peek", "show"):
         assert "There is none." in _siftd(command, listed[:12], "--md", *(store if command == "show" else []))[1]
@@ -3914,6 +3854,207 @@ def test_a_tag_whose_conversation_is_not_indexed_yet_is_not_lost(
         assert waits is ("bar:" not in asked and "other" not in asked), asked
 
 
+# --- What an agent reads over MCP ---------------------------------------------
+
+
+@pytest.fixture
+def over_mcp(tidepool: tuple[list[str], dict[str, str]], tmp_path: Path) -> Callable[..., Any]:
+    """Asks a tool of `siftd mcp` something of the archive of `tidepool`; a refusal is the text of it."""
+    from mcp.server.fastmcp.exceptions import ToolError
+
+    server = mcp_server.build_mcp_server(
+        index_path=tmp_path / "index.db",
+        annotations_dir=tmp_path / "annotations",
+        vault_dir=tmp_path / "vault",
+        vectors_dir=tmp_path / "vectors",
+        config_path=tmp_path / "config.toml",
+    )
+
+    def ask(tool: str, **given: Any) -> Any:
+        try:
+            said = anyio.run(server.call_tool, tool, given)
+        except ToolError as refused:
+            return str(refused).partition(": ")[2]
+        assert json.loads(said.content[0].text) == said.structuredContent, "a client reads the one or the other"
+        return said.structuredContent
+
+    return ask
+
+
+def test_an_agent_reads_and_tags_over_mcp_and_does_nothing_else(tmp_path: Path) -> None:
+    """What it reads was written by others, and may tell it to do things. So the tools are named here one by one, and
+    what the shell gains is not one of them unasked."""
+    tools = {tool.name: tool for tool in anyio.run(mcp_server.build_mcp_server(index_path=tmp_path / "i").list_tools)}
+    reads = {name for name, tool in tools.items() if tool.annotations and tool.annotations.readOnlyHint}
+    assert reads == {"search", "list_conversations", "show", "doctor"}
+    assert tools.keys() - reads == {"tag"}
+    assert all(tool.annotations and tool.annotations.openWorldHint is False for tool in tools.values())
+    said = tools["tag"].annotations
+    assert said and (said.destructiveHint, said.idempotentHint) == (False, True)
+    only_read = mcp_server.build_mcp_server(index_path=tmp_path / "i", read_only=True)
+    assert {tool.name for tool in anyio.run(only_read.list_tools)} == reads
+
+
+def test_a_hit_over_mcp_leads_to_the_turn_that_says_it(
+    tidepool: tuple[list[str], dict[str, str]], over_mcp: Callable[..., Any]
+) -> None:
+    _, ids = tidepool
+    first = over_mcp("search", q="queue postgres")["hits"][0]
+    assert (first["id"][:12], first["turn"], first["said_at"]) == (ids["decided"], 6, "2026-12-01 15:00")
+    assert first["passage"].startswith("Do we stand up Postgres") and first["reply"] == "Is a second machine planned?"
+    read = over_mcp("show", id=first["id"], at_turn=first["turn"])
+    assert [turn["turn"] for turn in read["turns"]] == [5, 6, 7] and read["conversation"]["turns"] == 12
+    assert read["turns"][2]["said"] == [_DECIDED] and read["turns"][2]["tool_calls"] == "1 tool call"
+    assert over_mcp("show", id=ids["decided"], turns="7:7", tools="calls")["turns"][0]["said"] == [
+        _DECIDED,
+        "[shell.execute] cat > docs/queue.md",
+    ]
+    full = over_mcp("show", id=ids["decided"], turns="7:7", tools="full")["turns"][0]["said"][1]
+    assert full == {"tool": "shell.execute", "given": "cat > docs/queue.md", "gave": "ran cat > docs/queue.md"}
+    assert over_mcp("show", id=ids["decided"], from_end=True, turns="0:0")["turns"][0]["turn"] == 11
+    around = over_mcp("show", id=ids["long"], around="silent upload")
+    assert any("after 90 seconds" in said for said in around["turns"][0]["said"])
+    assert [note["kind"] for note in around["remainder"]] == ["cut"]
+
+    outlined = over_mcp("show", id=ids["decided"])
+    assert "turns" not in outlined and f"> {_DECIDED}" in outlined["outline"]
+    assert "at_turn=N" in outlined["remainder"][0]["note"]
+
+
+def test_what_an_agent_asks_wrongly_over_mcp_it_is_told_how_to_ask(
+    tidepool: tuple[list[str], dict[str, str]], over_mcp: Callable[..., Any]
+) -> None:
+    _, ids = tidepool
+    for asked, told_so in (
+        (("show", {"id": "s_nobody"}), "list_conversations name the IDs there are"),
+        (("tag", {"id": "s_nobody", "add": ["a"]}), "list_conversations name the IDs there are"),
+        (("show", {"id": ids["decided"], "at_turn": 12}), "turns 0 to 11"),
+        (("search", {"q": "queue", "since": "last week"}), "7d or 2w"),
+        (("search", {"q": "queue", "harness": "claude"}), "one of claude_code, codex_cli"),
+        (("search", {"q": "queue", "n": 51}), "1 to 50"),
+        (("list_conversations", {"n": 0}), "1 to 100"),
+        (("tag", {"add": ["a"]}), "which conversation"),
+        (("tag", {"id": ids["decided"]}), "add or remove"),
+    ):
+        assert told_so in over_mcp(asked[0], **asked[1]), asked
+    assert "`tag` alone" in over_mcp("list_conversations", tag="nosuch")["remainder"][0]["note"]
+
+
+def test_an_agent_lists_and_tags_over_mcp(
+    tidepool: tuple[list[str], dict[str, str]], over_mcp: Callable[..., Any], tmp_path: Path
+) -> None:
+    store, ids = tidepool
+    listed = over_mcp("list_conversations", n=1)
+    assert listed["conversations"][0] == {
+        "id": listed["conversations"][0]["id"],
+        "title": "The heartbeat is late.",
+        "project": "tidepool",
+        "harness": "claude_code",
+        "model": "claude-opus-5-5",
+        "started": "2026-12-15 22:30",
+        "ended": "2026-12-16 00:30",
+        "turns": 3,
+    }
+    assert "higher n" in listed["remainder"][0]["note"]
+    changed = over_mcp("list_conversations", changed="core/retry.py")
+    assert [found["id"][:12] for found in changed["conversations"]] == [ids["decided"]] and changed["remainder"] == []
+    assert over_mcp("tag", id=ids["late"], add=["keep", "review"])["added"][1]["status"] == "applied"
+    assert over_mcp("tag", id=ids["late"], remove=["keep"])["remainder"] == []
+    assert over_mcp("tag")["tags"] == [{"tag": "review", "conversations": 1}]
+    assert over_mcp("list_conversations", tag="review")["conversations"][0]["tags"] == ["review"]
+    # The conversation it is in is not in the index before it has been quiet for a while.
+    mine = "session:claude_code/this-one"
+    assert over_mcp("tag", id=mine, add=["review"])["remainder"][0]["kind"] == "not-indexed"
+    log = tmp_path / "this-one.jsonl"
+    _worked(log, "this-one", datetime(2026, 12, 20, 9), [("Tag this one.", [("Done.", None)])])
+    assert _siftd("capture", "--path", str(log), "--force", "--quiet", *store)[0] == 0
+    assert _siftd("ingest", "--skip-capture", "--no-atlas", "--quiet", *store)[0] == 0
+    assert over_mcp("tag")["tags"] == [{"tag": "review", "conversations": 2}]
+    assert over_mcp("tag", id=mine, remove=["review"])["remainder"] == []
+
+
+def test_a_running_conversation_is_read_over_mcp(over_mcp: Callable[..., Any]) -> None:
+    log = Path("~/.claude/projects/larder/live.jsonl").expanduser()
+    log.parent.mkdir(parents=True)
+    _worked(log, "live", datetime.now(UTC) - timedelta(minutes=5), [("Look for a zebra.", [("There is none.", None)])])
+    found = over_mcp("search", q="zebra")
+    assert found["hits"] == [] and "1 more are being written" in found["remainder"][0]["note"]
+    read = over_mcp("show", id=session_id(session_ref("claude_code", "live")))
+    assert [turn["said"] for turn in read["turns"]] == ["Look for a zebra.", "There is none."]
+
+
+_SIZES = st.sampled_from([0, 1, 300, LONG_TURN - 1, 20_000])
+_CHARS = st.sampled_from('ab \n"é')
+
+
+@given(
+    st.lists(
+        st.tuples(_SIZES, _CHARS, st.lists(st.tuples(st.sampled_from(["text", "tool_call"]), _SIZES), max_size=40)),
+        min_size=1,
+    ),
+    st.sampled_from(["count", "calls", "full"]),
+    st.data(),
+)
+@settings(max_examples=60, deadline=None)
+def test_no_answer_over_mcp_is_longer_than_a_client_takes(
+    sizes: list[tuple[int, str, list[tuple[str, int]]]], tools: str, data: st.DataObject
+) -> None:
+    """Of whatever conversation: the turn that was asked for is there, those next to it are while there is room, and
+    the others are named, as they are to be asked for."""
+
+    def block(kind: str, text: str) -> dict[str, Any]:
+        made = {"type": "text", "content": text} if kind == "text" else {"input": json.dumps(text), "name": "Bash"}
+        return {"type": kind, "result": json.dumps(text), "status": "success"} | made
+
+    turns = [
+        {"turn": nth, "prompt": char * asked, "narrative": [block(kind, char * size) for kind, size in said]}
+        for nth, (asked, char, said) in enumerate(sizes, start=7)
+    ]
+    at = data.draw(st.sampled_from([turn["turn"] for turn in turns]))
+    kept, notes = turns_that_fit({"turns": turns}, tools=tools, at=at, around="")
+    assert size(kept) < 38_000
+    there = [turn["turn"] for turn in kept]
+    assert at in there and there == list(range(there[0], there[-1] + 1))
+    named = [part for note in notes if note.kind == "more" for part in re.findall(r"(\d+):(\d+)", note.note)]
+    missing = [n for first, last in named for n in range(int(first), int(last) + 1)]
+    assert sorted([*missing, *there]) == [turn["turn"] for turn in turns]
+    assert size(outline_that_fits({"turns": turns * 40})[0]) < 38_000
+
+
+@pytest.mark.parametrize(
+    ("stored", "text"),
+    [
+        ({"command": "ls", "timeout": 5}, "ls"),
+        ({"content": "one\ntwo"}, "one\ntwo"),
+        (
+            {"output": [{"type": "text", "text": "one"}, {"type": "input_image", "image_url": "data:…"}]},
+            "one\n[picture]",
+        ),
+        (
+            {"content": [{"type": "tool_reference", "tool_name": "Bash"}]},
+            '[{"type": "tool_reference", "tool_name": "Bash"}]',
+        ),
+        ({"content": "x", "original_size": 9}, '{"content": "x", "original_size": 9}'),
+        ({"output": []}, "[]"),
+        ("as it is", "as it is"),
+    ],
+)
+def test_what_a_tool_gave_back_is_read_as_text(stored: Any, text: str) -> None:
+    assert render.tool_text(json.dumps(stored)) == text
+
+
+@given(st.text("ab \n", max_size=300), st.sampled_from(["zebra crossing", "crossing the zebra"]), st.integers(20, 200))
+def test_a_long_text_is_cut_to_the_part_that_says_the_words(around: str, words: str, most: int) -> None:
+    text = f"{around}A Zebra Crossing.{around}"
+    part = cut(text, most, around=words)
+    assert "zebra" in part.casefold() or "crossing" in part.casefold()
+    if len(text) <= most:
+        assert part == text
+    else:
+        left = sum(int(n) for n in re.findall(r"\[…(\d+) ", part))
+        assert left == len(text) - most and re.sub(r"\[…\d+ [a-z ]+\] ?", "", part).strip() in text
+
+
 _ZONES = st.sampled_from(["UTC", "America/Chicago", "Asia/Kolkata", "Pacific/Apia", "America/Sao_Paulo", "Asia/Beirut"])
 
 
@@ -3955,8 +4096,8 @@ def test_what_is_left_out_of_a_conversation_is_counted(
         "turns": [{"turn": n, "prompt": prompt, "narrative": said} for n, (prompt, said) in enumerate(turns)],
         "anchor_event_id": asked,
     }
-    short, cut = shortened(conversation)
-    assert cut == (short["turns"] != conversation["turns"])
+    short, was_cut = shortened(conversation)
+    assert was_cut == (short["turns"] != conversation["turns"])
     for before, after in zip(conversation["turns"], short["turns"], strict=True):
         said = [block for block in before["narrative"] if block["type"] == "text"]
         kept = [block for block in after["narrative"] if "event_id" in block]
