@@ -17,6 +17,33 @@ Personal LLM usage analytics built on durable raw capture (`rawcask`), pure deco
 - `siftd db import` — take what only the old `siftd.db` has into the vault, once, so that the file can go; `--dry-run` says how much that is.
 - `siftd config` — read and update `~/.config/siftd/config.toml`.
 
+## Keeping it up to date
+
+On your own machine `siftd serve` does it: when it starts, and again every 5 minutes, it takes in what your coding agents have logged, as `siftd ingest` does. Processes of their own do the work, so the page answers meanwhile; where there are many logs, the first run takes minutes. `--ingest-every MINUTES`, or `ingest_every` under `[serve]`, says how often, and 0 turns it off. It does not matter if you, or a timer, run `siftd ingest` at the same time.
+
+It takes in nothing by itself where the archive is not simply yours: on a server that people sign in to, for a backup, and when the command line names a store (`--vault`, `--index` and the like). There it does when you give it a number.
+
+To have it run whenever you are logged in, on Linux, write this into `~/.config/systemd/user/siftd.service` (`command -v siftd` says where your siftd is):
+
+```ini
+[Unit]
+Description=siftd: the web page, and this machine's logs every 5 minutes
+
+[Service]
+ExecStart=%h/.local/bin/siftd serve
+Restart=on-failure
+
+[Install]
+WantedBy=default.target
+```
+
+```bash
+systemctl --user enable --now siftd
+journalctl --user -u siftd          # what goes wrong is said here, once
+```
+
+It does not push. If you send sessions to a server, keep a timer for `siftd db push NAME`; it needs no `siftd ingest` before it while the server runs.
+
 ## Upgrading from 0.17
 
 Run `siftd rebuild` (the first `siftd ingest` does the same). It reads the old `siftd.db`, and with `embed.backend` set it takes over the vectors in the old `embeddings.db` instead of embedding the archive again:

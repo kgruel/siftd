@@ -1838,6 +1838,72 @@ def test_nobody_waits_for_a_survey_after_an_update(tmp_path: Path) -> None:
         portal.call(_within, 60, scenario)
 
 
+def test_a_clock_takes_in_the_logs_of_this_machine_and_nobody_waits_for_it(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """They are captured first of all, so that the first index is made once, and each time an update follows. A push and
+    an erasure go before a capture that takes long. What fails is said once, whichever file it met with this time."""
+    ran, held, broken = tmp_path / "ran", tmp_path / "held", tmp_path / "broken"
+    update = f"open({str(ran)!r}, 'a').write('u')"
+    capture = (
+        "import os, sys, time\n"
+        f"open({str(ran)!r}, 'a').write('c')\n"
+        f"while os.path.exists({str(held)!r}): time.sleep(0.01)\n"
+        f"if os.path.exists({str(broken)!r}): sys.exit(f'may not open /vault/.tmp-{{os.getpid()}} (Read-only)')"
+    )
+
+    def refresher(every: float) -> Refresher:
+        commands = [[sys.executable, "-c", code] for code in (update, capture)]
+        return Refresher(commands[0], capture=commands[1], every=every, at_start=True, quiet=0.01)
+
+    async def until(done: Callable[[], bool]) -> None:
+        with anyio.fail_after(20):
+            while not done():
+                await anyio.sleep(0.02)
+
+    def says(what: str) -> bool:
+        return ran.exists() and ran.read_text() == what
+
+    def told() -> list[str]:
+        return [record.getMessage() for record in caplog.records if record.name == "siftd.serve"]
+
+    async def scenario() -> None:
+        async with refresher(0.05).running(None):
+            await until(lambda: ran.exists() and len(ran.read_text()) >= 6)
+        assert ran.read_text().startswith("cucucu") and not told()
+
+        ran.unlink()
+        async with (one := refresher(3600)).running(None):
+            await until(lambda: says("cu"))
+            one.pushed()
+            await until(lambda: says("cuu"))
+
+        ran.unlink()
+        held.touch()
+        async with (one := refresher(3600)).running(None):
+            await until(lambda: says("c"))
+            assert await one.updated() and says("cu")
+            held.unlink()
+            await until(lambda: says("cuu"))
+
+        ran.unlink()
+        broken.touch()
+        async with (one := refresher(0.05)).running(None):
+            await until(lambda: ran.exists() and len(ran.read_text()) >= 6)
+            assert one.failed and len(told()) == 1 and "/vault/.tmp-" in told()[0]
+            broken.unlink()
+            await until(lambda: not one.failed)
+            assert len(told()) == 2 and "again" in told()[1]
+
+        ran.unlink()
+        async with (one := refresher(0)).running(None):
+            await until(lambda: says("u"))
+            assert await one.updated() and says("uu")
+
+    with anyio.from_thread.start_blocking_portal() as portal:
+        portal.call(_within, 60, scenario)
+
+
 def test_the_index_is_updated_once_for_pushes_that_come_together(tmp_path: Path) -> None:
     ran = tmp_path / "ran"
     write = f"import time; open({str(ran)!r}, 'a').write('x'); time.sleep(0.3)"
