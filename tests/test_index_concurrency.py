@@ -61,7 +61,7 @@ from siftd.index.schema import (
     read_schema_version,
 )
 from siftd.index.tagmut import apply_tag_mutation
-from siftd.index.update import update_index
+from siftd.index.update import make_due_survey, update_index
 from siftd.legacy.reader import LegacySession
 from siftd.paths import account_dirs, index_lock_path
 from siftd.surface.ops import translate_error
@@ -1388,8 +1388,10 @@ def test_nobody_waits_for_a_survey(tmp_path: Path) -> None:
         assert (shown["layout"]["survey"], len(shown["points"]["ids"])) == (before, 11)
         return surveys(vecs, *how)
 
-    with patch("platmap.surveys", side_effect=KeyboardInterrupt), pytest.raises(KeyboardInterrupt):
-        update_index(index_path=idx, **where)
+    with patch("platmap.surveys", side_effect=KeyboardInterrupt):
+        assert update_index(index_path=idx, **where, survey=False).atlas_status == "ready"  # it is left to another
+        with pytest.raises(KeyboardInterrupt):
+            update_index(index_path=idx, **where)
     assert get_atlas(idx)["layout"]["survey"] == before
     with patch("platmap.surveys", side_effect=slow):
         assert update_index(index_path=idx, **where).atlas_status == "ready"
@@ -1443,7 +1445,8 @@ def test_a_survey_ends_however_steadily_conversations_come_in(tmp_path: Path) ->
 
 
 def test_an_updated_atlas_and_its_dial_are_what_a_rebuild_makes(tmp_path: Path) -> None:
-    """Whether the survey stands or a new one is due, and with a conversation gone, on every stop alike."""
+    """Whether the survey stands or a new one is due, which is made apart from the update as on a server, and with a
+    conversation gone, on every stop alike."""
     idx, rebuilt = tmp_path / "index.db", tmp_path / "rebuilt.db"
     say, where = _atlas_corpus(tmp_path)
     for i in range(9):
@@ -1455,7 +1458,8 @@ def test_an_updated_atlas_and_its_dial_are_what_a_rebuild_makes(tmp_path: Path) 
         for sid in more:
             say(sid)
         shutil.copyfile(idx, rebuilt)
-        update_index(index_path=idx, **where)
+        update_index(index_path=idx, **where, survey=False)
+        assert make_due_survey(idx) == (None if stands else "ready") and make_due_survey(idx) is None
         rebuild_index(index_path=rebuilt, **where)
         assert_indexes_equal(idx, rebuilt)
         now = get_atlas(idx, dial=True)

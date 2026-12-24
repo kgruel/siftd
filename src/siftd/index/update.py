@@ -1171,11 +1171,16 @@ def update_index(
     device: str | None = None,
     leave_out: Mapping[str, str] | None = None,
     build_atlas: bool = True,
+    survey: bool = True,
 ) -> RebuildResult:
     """Incrementally update ``index_path`` in place, falling back to full rebuild on global invalidation.
 
     It takes what :func:`siftd.index.rebuild.rebuild_index` takes, and what it leaves equals what that would make.
     Where a store is gone that the index was made from, it changes nothing: see :func:`require_stores`.
+
+    Everything but a new survey of the atlas is there when others can read the index again. ``survey``: make one that
+    is due after that, over a minute at 20,000 conversations; or leave it to :func:`make_due_survey`, or to the next
+    update that makes it.
     """
 
     def _fallback() -> RebuildResult:
@@ -1194,7 +1199,7 @@ def update_index(
         )
 
     def _with_due_survey(result: RebuildResult) -> RebuildResult:
-        if not build_atlas or vectors_dir is None or embedder is None:
+        if not (survey and build_atlas) or vectors_dir is None or embedder is None:
             return result
         return replace(result, atlas_status=make_due_survey(index_path) or result.atlas_status)
 

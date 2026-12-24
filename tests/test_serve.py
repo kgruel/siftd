@@ -1765,6 +1765,70 @@ def test_what_siftd_cannot_erase_it_leaves_whole_and_says_why(tmp_path: Path) ->
     assert (refused.value.kind, refused.value.total) == ("shared_log", 2) and _files(vault.root) == before
 
 
+def test_nobody_waits_for_a_survey_after_an_update(tmp_path: Path) -> None:
+    """It is made beside whatever comes next, one at a time, and once more for what was updated meanwhile; after an
+    update that failed there is none. It ends with the server, and by itself after so long."""
+    said, go, pid = tmp_path / "said", tmp_path / "go", tmp_path / "pid"
+    survey = (
+        "import os, pathlib, time\n"
+        f"said, go, pid = map(pathlib.Path, {[str(said), str(go), str(pid)]!r})\n"
+        "pid.write_text(str(os.getpid()))\n"
+        "said.open('a').write('<')\n"
+        "while not go.exists(): time.sleep(0.01)\n"
+        "said.open('a').write('>')"
+    )
+
+    def refresher(update: str = "", **how: Any) -> Refresher:
+        commands = [[sys.executable, "-c", code] for code in (update, survey)]
+        return Refresher(commands[0], survey=commands[1], quiet=0.01, **how)
+
+    async def until(what: str) -> None:
+        with anyio.fail_after(20):
+            while not said.exists() or said.read_text() != what:
+                await anyio.sleep(0.02)
+
+    def ended() -> bool:
+        with contextlib.suppress(ProcessLookupError):
+            os.kill(int(pid.read_text()), 0)
+            return False
+        return True
+
+    async def scenario() -> None:
+        async with (one := refresher()).running(None):
+            assert await one.updated()
+            await until("<")
+            for _ in range(3):
+                assert await one.updated()
+            assert said.read_text() == "<" and not ended()
+            go.touch()
+            await until("<><>")
+            await anyio.sleep(0.5)
+            assert said.read_text() == "<><>"
+
+            go.unlink()
+            assert await one.updated()
+            await until("<><><")
+        assert ended()
+
+        said.unlink()
+        async with (failing := refresher("raise SystemExit(1)")).running(None):
+            assert not await failing.updated()
+            await anyio.sleep(0.3)
+        assert not said.exists()
+
+        async with (one := refresher(limit=4.0)).running(None):  # and an update goes well after it all the same
+            assert await one.updated()
+            await until("<")
+            with anyio.fail_after(20):
+                while not ended():
+                    await anyio.sleep(0.05)
+            assert await one.updated() and not one.failed
+            await until("<<")
+
+    with anyio.from_thread.start_blocking_portal() as portal:
+        portal.call(_within, 60, scenario)
+
+
 def test_the_index_is_updated_once_for_pushes_that_come_together(tmp_path: Path) -> None:
     ran = tmp_path / "ran"
     write = f"import time; open({str(ran)!r}, 'a').write('x'); time.sleep(0.3)"
