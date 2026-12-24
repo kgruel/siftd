@@ -76,6 +76,7 @@ _HARNESS_ST = st.sampled_from(
         "claude_code",
         "codex_cli",
         "pi_agent",
+        "pi_roam",
         "antigravity_cli",
         "aider",
         "opencode",
@@ -106,6 +107,12 @@ def test_canonical_sid_aligns_claude_subagent_vault_and_legacy() -> None:
     from_legacy = canonical_sid("claude_code", "claude_code::sess-1::agent::agent-a")
     assert from_vault == from_legacy == "sess-1.agent-a"
     assert session_id(session_ref("claude_code", from_vault)) == session_id(session_ref("claude_code", from_legacy))
+
+
+def test_canonical_sid_goes_by_what_a_log_of_several_says_and_not_by_its_path() -> None:
+    path_key = SessionKey("pi_roam", "sess-1")
+    said = ("pi_roam::sess-1", "pi_roam::sess-1::agent::7")
+    assert [canonical_sid("pi_roam", one, path_key=path_key) for one in said] == ["sess-1", "sess-1.7"]
 
 
 def test_canonical_sid_normalizes_aider_and_whitespace() -> None:
@@ -329,11 +336,11 @@ def test_canonical_sid_escapes_whitespace_and_folds_each_harness_spelling(
         assert sid == canonical_sid(harness, session.strip().replace(" ", "T"))
     else:
         assert unquote(sid) == session.strip()
-    # A claude_code sub-agent id and its dotted vault form are one session; no other harness reads "::agent::"
+    # The id of a sub-agent in a log and its dotted form in the vault are one session, where a harness has such ids
     s, a = session.strip(), agent.strip() or "x"
     sub = canonical_sid(harness, f"{s}::agent::{a}")
-    assert ("::agent::" in sub) == (harness != "claude_code")
-    if harness == "claude_code":
+    assert ("::agent::" in sub) == (harness not in ("claude_code", "pi_roam"))
+    if harness in ("claude_code", "pi_roam"):
         assert sub == canonical_sid(harness, f"{s}.{a}")
 
 

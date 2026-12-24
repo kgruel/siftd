@@ -76,9 +76,11 @@ def canonical_sid(
     takes precedence (path key wins over content disagreements). Otherwise,
     strips the leading ``<harness>::`` prefix from ``external_id`` and normalizes
     Claude sub-agent ``<session>::agent::<agent_id>`` to ``<session>.<agent_id>``
-    so legacy v16 DB rows match captured raw logs identically.
+    so legacy v16 DB rows match captured raw logs identically. Pi Roam keeps a
+    session's agents in one file with it, so there the ``external_id`` says which
+    of them it is, and never the path.
     """
-    if path_key is not None and path_key.sid:
+    if path_key is not None and path_key.sid and harness != "pi_roam":
         return path_key.sid
     raw = external_id.strip()
     lead = f"{harness}::"
@@ -86,7 +88,7 @@ def canonical_sid(
         raw = raw[len(lead) :].strip()
     if not raw:
         raise ValueError(f"cannot derive canonical sid for harness={harness!r}, external_id={external_id!r}")
-    if harness == "claude_code" and "::agent::" in raw:
+    if harness in ("claude_code", "pi_roam") and "::agent::" in raw:
         raw = raw.replace("::agent::", ".", 1)
     elif harness == "aider":
         raw = raw.replace(" ", "T")

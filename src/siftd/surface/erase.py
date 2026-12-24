@@ -1,8 +1,10 @@
 """Erasing whole conversations: from the store of whoever's they are, for good, with who did it and why.
 
-A conversation is erased with every copy of its log that the store holds. The record stays, in the erasure log of the
-machine or server it was erased on: that is how the other machines hear of it, and how a copy that arrives later is
-erased as well. What is captured of the conversation after that is new, and is kept as anything else is.
+A conversation is erased with every copy of its log that the store holds. Where a harness keeps several in one file, a
+log is erased whole or not at all, but for a journal (:mod:`siftd.capture.journal`), which can lose one of them. The
+record stays, in the erasure log of the machine or server it was erased on: that is how the other machines hear of it,
+and how a copy that arrives later is erased as well. What is captured of the conversation after that is new, and is kept
+as anything else is.
 """
 
 from __future__ import annotations
@@ -15,7 +17,8 @@ from pathlib import Path
 
 from rawcask import Address, Vault, normalize_device
 
-from siftd.capture.vault import classify_vault_source, erase_source
+from siftd.capture.journal import journaled
+from siftd.capture.vault import classify_vault_source, erase_conversations, erase_source
 from siftd.index.query import Logged, logs_of_conversation
 from siftd.paths import account_dirs
 
@@ -66,6 +69,7 @@ class ErasedLog:
     source: str
     by: str
     reason: str
+    part: bool  # it lost some of what it holds: conversations of a journal, which may hold others
 
 
 def plan_erasure(
@@ -120,8 +124,12 @@ def erase_conversation(
     vault = Vault(
         account_dirs(accounts_dir, owner)[0] if owner and accounts_dir else vault_dir, normalize_device(device)
     )
+    refs = frozenset(one.ref for one in plan.erasing)
     for log in dict.fromkeys(log for one in plan.erasing for log in one.logs):
-        erase_source(vault, Address(*log), reason=_said(by, reason))
+        if journaled(log[1]):
+            erase_conversations(vault, Address(*log), refs, reason=_said(by, reason))
+        else:
+            erase_source(vault, Address(*log), reason=_said(by, reason))
     return plan
 
 
@@ -133,7 +141,8 @@ def _why_not(erasing: tuple[Logged, ...]) -> CannotErase | None:
             "old_database",
             f"{old[0].id} is only in the database of siftd 0.17 and earlier, which siftd reads and never changes",
         )
-    if others := {other for one in erasing for other in one.shares} - names:
+    whole = [one for one in erasing if not all(journaled(source) for _, source in one.logs)]
+    if others := {other for one in whole for other in one.shares} - names:
         return CannotErase(
             "shared_log",
             f"its harness keeps {len(others):,} other conversations in the same file, and siftd erases a log whole",
@@ -150,17 +159,28 @@ def _said(by: str | None, reason: str) -> str:
     return f"by {json.dumps(by, ensure_ascii=False)}{f': {reason}' if reason else ''}"
 
 
-def erased_logs(vault_dir: Path, device: str) -> Iterator[ErasedLog]:
-    """The conversations erased on ``device`` by somebody it names, in the order they were."""
-    log = vault_dir / "devices" / normalize_device(device) / "erasures.jsonl"
+def erased_logs(vault_dir: Path, device: str, *, after: int = 0) -> Iterator[ErasedLog]:
+    """The conversations erased on ``device`` by somebody it names, in the order they were: what its record of them
+    says ``after`` so many bytes (:func:`erasures_known`)."""
+    log = _record_of(vault_dir, device)
     seen: set[ErasedLog] = set()
-    for raw in log.read_bytes().split(b"\n")[:-1] if log.is_file() else ():
+    for raw in log.read_bytes()[after:].split(b"\n")[:-1] if log.is_file() else ():
         record = json.loads(raw)
         if "erase" not in record or not (said := _BY.match(str(record.get("reason") or ""))):
             continue
         at = Address.parse(record["erase"])
         layout = classify_vault_source(at.source)
-        found = ErasedLog(at.device, at.source, json.loads(said[1]), said[2] or "")
+        found = ErasedLog(at.device, at.source, json.loads(said[1]), said[2] or "", part=at.line is not None)
         if layout is not None and layout.kind == "primary" and found not in seen:
             seen.add(found)
             yield found
+
+
+def erasures_known(vault_dir: Path, device: str) -> int:
+    """How far the record of ``device``'s erasures goes here, in bytes. It only grows."""
+    log = _record_of(vault_dir, device)
+    return log.stat().st_size if log.is_file() else 0
+
+
+def _record_of(vault_dir: Path, device: str) -> Path:
+    return vault_dir / "devices" / normalize_device(device) / "erasures.jsonl"

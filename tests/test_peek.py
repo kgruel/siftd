@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import shutil
+import sqlite3
 import tempfile
 import threading
 import time
@@ -20,6 +22,7 @@ from harnesslog.records import PromptRec, ResponseRec, ToolCallRec, ToolResultRe
 from harnesslog.tree import ContentBlock, Usage
 from hypothesis import example, given, settings
 from hypothesis import strategies as st
+from verify.helpers import RoamSession
 
 from siftd.ids import is_safe_id, parse_session_ref
 from siftd.peek import (
@@ -540,6 +543,21 @@ def test_board_shows_only_growth_where_a_harness_does_not_record_a_turns_end(tmp
     assert {r.state for r in board.rows()} == {"grew"}
     clock.now += 7 * 60
     assert {(r.state, r.minutes) for r in board.rows()} == {("grew", 7)}
+
+
+def test_board_sees_what_a_database_holds_only_in_the_log_beside_it(tmp_path: Path) -> None:
+    clock = _Clock()
+    roam = RoamSession(tmp_path / "default" / "workers", "roam")
+    os.utime(roam.path, (clock.now, clock.now))
+    board = _board({"pi_roam": [tmp_path]}, clock)
+    with contextlib.closing(sqlite3.connect(roam.path)) as reader:  # while it is open, the database keeps its log
+        reader.execute("SELECT count(*) FROM chord_tables").fetchone()
+        for said in ("Twelve.", "Thirteen."):
+            roam.ask(1, "How many trays?")
+            roam.answer(1, said)
+            clock.now += 2
+            os.utime(roam.path.with_name("store.sqlite-wal"), (clock.now, clock.now))
+            assert (_only(board).said, _only(board).state) == (said, "grew")
 
 
 def test_board_counts_a_running_agent_as_its_parents_open_work(tmp_path: Path) -> None:

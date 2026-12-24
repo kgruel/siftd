@@ -16,7 +16,7 @@ from siftd.capture.exchange import Chosen, Moved, Side, Store, offered, pull, pu
 from siftd.capture.vault import classify_vault_source
 from siftd.index import require_stores
 from siftd.index.query import CapturedLog, Placed, captured_logs
-from siftd.surface.erase import ErasedLog, erased_logs
+from siftd.surface.erase import ErasedLog, erased_logs, erasures_known
 from siftd.surface.ops import CallContext
 from siftd.surface.remote import EVERYTHING, Remote, RemoteError
 
@@ -141,7 +141,7 @@ def push_to(ctx: CallContext, remote: Remote, side: Side, *, dry_run: bool = Fal
 def pull_from(ctx: CallContext, remote: Remote, side: Side) -> Pulled:
     """Take in what a server holds of whoever is signed in and this machine has not: a way to get a lost one back."""
     require_stores(ctx.index_path, vault_dir=ctx.vault_dir)
-    known = set(erased_logs(ctx.vault_dir, side.device))
+    known = erasures_known(ctx.vault_dir, side.device)
     moved = pull(own_store(ctx), side)
-    erased = tuple(log for log in erased_logs(ctx.vault_dir, side.device) if log not in known)
+    erased = tuple(erased_logs(ctx.vault_dir, side.device, after=known))
     return Pulled(remote.name, _sessions(moved), moved.size, moved.left_out, erased)

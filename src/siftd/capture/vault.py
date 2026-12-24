@@ -1,6 +1,7 @@
 """Collector envelope bridging ``rawcask`` and ``harnesslog``.
 
-Layout: ``<harness>/<source_id>`` (lines or blob), ``.../side/<role>[/<name>]`` (blobs),
+Layout: ``<harness>/<source_id>`` (lines, a :mod:`~siftd.capture.journal`, or a blob),
+``.../side/<role>[/<name>]`` (blobs),
 and ``.../facts.json`` (harness facts, host facts, identity_path, side_manifest, source_path).
 Sync holds shared ``flock -s`` on ``vault.json`` (:func:`sync_lock`).
 """
@@ -18,7 +19,7 @@ import subprocess
 import tempfile
 import weakref
 from collections import Counter
-from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import Collection, Iterable, Iterator, Mapping
 from dataclasses import dataclass, replace
 from datetime import tzinfo
 from itertools import islice
@@ -26,11 +27,23 @@ from pathlib import Path, PurePath
 from typing import Any, Literal
 from urllib.parse import quote, unquote
 
-from harnesslog import Bundle, Harness, Line, SideCache, discover, parse_zone, read_facts, zone
+from harnesslog import (
+    AdapterParseError,
+    Bundle,
+    Harness,
+    Line,
+    SideCache,
+    discover,
+    parse_zone,
+    read_facts,
+    said_again,
+    zone,
+)
 from harnesslog.decoders import HARNESSES
 from rawcask import TARGET, Address, Erased, Generation, Pass, Reader, Span, Vault, VaultError
 from rawcask import Line as VaultLine
 
+from siftd.capture.journal import capture_journal, journaled, read_lines, said_lines
 from siftd.paths import local_tz
 
 ENVELOPE_VERSION = 1
@@ -59,6 +72,8 @@ class CaptureResult:
     primary: Pass
     side_passes: dict[str, Pass | dict[str, Pass]]
     facts_pass: Pass
+    #: Why the source could not be read, and nothing of it was captured.
+    unread: str | None = None
 
 
 @dataclass(frozen=True)
@@ -244,7 +259,7 @@ def _bound_path(vault: Vault, source: str) -> str | None:
         if exc.code == "source-unknown":
             return None
         raise
-    if gen.path is not None:
+    if gen.path is not None and not journaled(source):
         return gen.path
     try:
         doc = json.loads(vault.read(Address(vault.device, f"{source}/facts.json")).decode("utf-8"))
@@ -289,14 +304,21 @@ def _capture_named(
     idle_after: float,
     force: bool,
 ) -> CaptureResult:
-    primary_pass = (
-        vault.capture(source, path, target=target, idle_after=idle_after, force=force)
-        if harness.lines
-        else vault.put_file(source, path, target=target)
-    )
-    if primary_pass.reason == "missing":
+    unread = None
+    if harness.journal:
+        try:
+            primary_pass = capture_journal(
+                vault, harness, source, path, target=target, idle_after=idle_after, force=force
+            )
+        except AdapterParseError as exc:
+            primary_pass, unread = Pass(Address(vault.device, source), "missing", 0, 0, 0, ()), str(exc)
+    elif harness.lines:
+        primary_pass = vault.capture(source, path, target=target, idle_after=idle_after, force=force)
+    else:
+        primary_pass = vault.put_file(source, path, target=target)
+    if primary_pass.reason == "missing" or primary_pass.address.generation is None:
         facts_pass = Pass(Address(vault.device, f"{source}/facts.json"), "missing", 0, 0, 0, ())
-        return CaptureResult(source, primary_pass.address, primary_pass, {}, facts_pass)
+        return CaptureResult(source, primary_pass.address, primary_pass, {}, facts_pass, unread)
 
     side_passes, side_manifest = _capture_side_inputs(vault, source, _side_inputs_for(harness, path), target=target)
     hf = host_facts if host_facts is not None else (HostFacts(tz=local_tz()) if harness.local_time else HostFacts())
@@ -658,7 +680,7 @@ def reconstruct_bundle(
         )
     if gen.shape != "lines":
         raise ValueError(f"{at} has shape {gen.shape!r}, expected 'lines'")
-    raw_path = gen.path or source_path_str
+    raw_path = (source_path_str or gen.path) if harness.journal else (gen.path or source_path_str)
     if raw_path is None:
         raise ValueError(f"{at} has no bound path in generation metadata")
     source_path = PurePath(raw_path)
@@ -825,6 +847,11 @@ def _erased_lines_in(
     """
     if erased.shape == "blob":
         return _same_blob(erased, copy), False
+    if journaled(erased.address.source):
+        # Its rows stand elsewhere in another journal, and it names those that are erased. One that says something else
+        # there is another text.
+        again = set(said_again(read_lines(vault, erased.address), read_lines(vault, copy.address)))
+        return _spans(line for line in vault.lines(copy.address) if line.address.line in again), False
     spans: list[Span] = []
     unsure = False
     gone_lines, copy_lines = vault.lines(erased.address), vault.lines(copy.address)
@@ -864,7 +891,7 @@ def find_erased_copies(vault: Reader) -> tuple[list[Span], list[Address]]:
     spans: dict[Span, None] = {}
     unsure: set[Address] = set()
     for gen, copy in _copies_of(vault, erasures.generations):
-        if not _is_covered(gen, copy):
+        if journaled(gen.address.source) or not _is_covered(gen, copy):
             found, more = _erased_lines_in(vault, gen, copy, erasures.stand_ins)
             spans.update(dict.fromkeys(found))
             if more:
@@ -898,7 +925,15 @@ def erase_source(
     """Erase a line, generation, or whole source in every copy ``vault`` holds, and optionally settle chunks.
 
     A copy is another capture of the same log. What it says at the same line, word for word, is erased with it.
+    Of a journal, the lines stay that only name something (:func:`erase_conversations`).
     """
+    if (harness := journaled(address.source)) and _is_primary(address):
+        if address.line is None:
+            return erase_conversations(vault, address, None, reason=reason, settle=settle, gc=gc)
+        gen = vault.generation(_generation_of(address))
+        env = reconstruct_bundle(vault, harness, _generation_of(address), generation=gen)
+        if address.line <= gen.through_line and address.line not in {*said_lines(env.bundle, None), *env.erased_lines}:
+            raise ValueError(f"{address} only names what was captured, by which siftd knows what is erased")
     whole = address.generation is None and address.line is None
     children = vault.sources(device=address.device, prefix=f"{address.source}/") if whole else ()
     erasing = [address, *children]
@@ -913,3 +948,36 @@ def erase_source(
     res = vault.erase_many([*map(Span, erasing), *copies], reason=reason)
     swept = vault.settle(gc=gc) if settle else ()
     return Erased(tuple(sorted({*res.removed, *swept})), res.held_by)
+
+
+def _is_primary(at: Address) -> bool:
+    cls = classify_vault_source(at.source)
+    return cls is not None and cls.kind == "primary"
+
+
+def erase_conversations(
+    vault: Vault,
+    address: Address,
+    refs: Collection[str] | None,
+    *,
+    reason: str = "",
+    settle: bool = True,
+    gc: bool = False,
+) -> Erased:
+    """Erase what the conversations ``refs`` say, or with None all, in a journal and in every copy of it.
+
+    The lines stay that name a conversation or what was captured. By them the next capture knows what was erased, and
+    adds a row again only when it says something else.
+    """
+    harness = journaled(address.source)
+    if harness is None:
+        raise ValueError(f"{address} is no journal, and is erased whole")
+    gens = _generations(vault, address)
+    spans: list[Span] = []
+    for gen in {gen.address: gen for gen in (*gens, *(copy for _, copy in _copies_of(vault, gens)))}.values():
+        env = reconstruct_bundle(vault, harness, Address(gen.address.device, gen.address.source), generation=gen)
+        said = set(said_lines(env.bundle, refs))
+        spans += _spans(line for line in vault.lines(gen.address) if line.address.line in said)
+    done = vault.erase_many(spans, reason=reason) if spans else Erased((), ())
+    swept = vault.settle(gc=gc) if settle else ()
+    return Erased(tuple(sorted({*done.removed, *swept})), done.held_by)

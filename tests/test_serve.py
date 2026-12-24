@@ -35,13 +35,14 @@ from cryptography.hazmat.primitives import serialization  # noqa: E402
 from cryptography.hazmat.primitives.asymmetric import rsa  # noqa: E402
 from faceplate import Caller  # noqa: E402
 from ftsvec import EmbedderUnavailable  # noqa: E402
-from harnesslog.decoders import aider, claude_code  # noqa: E402
+from harnesslog.decoders import aider, claude_code, pi_roam  # noqa: E402
 from jwt.algorithms import RSAAlgorithm  # noqa: E402
 from litestar.testing import TestClient  # noqa: E402
 from rawcask import Address, Reader, Vault  # noqa: E402
 from rawcask._zstd import decompress as zstd_unpacked  # noqa: E402
 from verify.helpers import (  # noqa: E402
     ConceptStubEmbedder,
+    RoamSession,
     asks_of_every_data_route,
     build_rich_v16_db,
     is_read,
@@ -1494,6 +1495,36 @@ def test_a_conversation_is_erased_by_its_owner_or_an_admin_and_everybody_hears_o
         assert not zanzibar(tmp_path / "ada") and not pull_from(ctx, remote, _as(client, "ada")).erased
         push(ada, _as(client, "ada"))
         assert not zanzibar(hub / "accounts" / "ada")
+
+
+def test_each_conversation_erased_from_one_log_is_heard_of(tmp_path: Path) -> None:
+    """A session of Pi Roam and its agents are one log, and are erased from it one by one."""
+    hub, ada = tmp_path / "hub", Store(tmp_path / "ada" / "vault", tmp_path / "ada" / "tags", "laptop")
+    app, updates = _sync_server(hub, audience="siftd", updates=True)
+    roam = RoamSession(tmp_path / "ada" / "workers", "roam")
+    agents = {1: "roam", **{(sent := roam.send_agent(1)): f"roam.{sent}" for _ in range(2)}}
+    for agent, sid in agents.items():
+        roam.ask(agent, f"zanzibar of {sid}!")
+    capture_source(Vault(ada.vault, "laptop"), pi_roam.HARNESS, roam.path, force=True)
+
+    def said(root: Path) -> set[str]:
+        texts = b"".join(zstd_unpacked(p.read_bytes()) for p in root.rglob("*.zst"))
+        return {sid for sid in agents.values() if f"zanzibar of {sid}!".encode() in texts}
+
+    ctx = CallContext(tmp_path / "i.db", ada.vault, ada.annotations, tmp_path / "v", device="laptop")
+    user = {"Authorization": f"Bearer {_mint_jwt('ada', scopes='siftd:read siftd:write')}"}
+    with TestClient(app=app) as client:
+        push(ada, _as(client, "ada"))
+        left = set(agents.values())
+        for sid in reversed(agents.values()):
+            anyio.run(updates.updated)
+            at = session_id(session_ref("pi_roam", sid), account="ada")
+            assert client.post(f"/api/v1/conversations/{at}/erase", json={}, headers=user).json()["erased"] == [at]
+            left.remove(sid)
+            assert said(hub) == left
+            (told,) = pull_from(ctx, Remote("hub", "", "everything", {}, ""), _as(client, "ada")).erased
+            assert (told.source, told.by, told.part) == ("pi_roam/roam", "ada", True)
+            assert said(tmp_path / "ada") == left
 
 
 #: Who asks, with which scopes, and whose conversations they may erase.

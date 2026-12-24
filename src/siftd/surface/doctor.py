@@ -47,6 +47,10 @@ def unsure_copy(account: str | None, at: Address) -> Remainder:
     return Remainder(kind="erasure-unsure", note=note)
 
 
+def not_captured(source: str, why: str) -> Remainder:
+    return Remainder(kind="not-captured", note=f"nothing new of {source} was captured: {why}")
+
+
 def no_account(folder: Path) -> Remainder:
     return Remainder(kind="not-an-account", note=f"{folder} is not named as an account's folder is, and is not read")
 

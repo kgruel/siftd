@@ -837,6 +837,7 @@ class Logged:
     """A conversation, and what is kept of it where."""
 
     id: str
+    ref: str
     owner: str | None
     logs: tuple[tuple[str, str], ...]  # every copy of its log in its owner's vault, by device and source
     shares: frozenset[str]  # the other conversations that these logs hold
@@ -893,6 +894,7 @@ def logs_of_conversation(index_path: Path, ref_or_id: str) -> list[Logged] | Non
         return [
             Logged(
                 id=sid,
+                ref=str(row["canonical_ref"]),
                 owner=row["owner"],
                 logs=tuple(sorted(logs.get(str(row["canonical_ref"]), ()))),
                 shares=frozenset(

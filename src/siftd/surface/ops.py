@@ -50,7 +50,7 @@ from siftd.index._rules import ASIDE_TAGS
 from siftd.index.fingerprints import UnreadableAccount, reading
 from siftd.surface.backup import BACKUP_DEVICE, MARKER, in_backup
 from siftd.surface.current import Environ, current_session
-from siftd.surface.doctor import examine, left_out, no_account, not_recognized, unsure_copy
+from siftd.surface.doctor import examine, left_out, no_account, not_captured, not_recognized, unsure_copy
 from siftd.surface.erase import CannotErase, erase_conversation
 from siftd.surface.render import render_markdown
 
@@ -164,19 +164,24 @@ def _cap_summary(vault: Vault, results: list[capture_vault.CaptureResult]) -> di
     return {
         "vault_dir": str(vault.root),
         "device": vault.device,
-        "captured": len(results),
+        "captured": sum(not r.unread for r in results),
         "results": [
             {
                 "source": r.source,
                 "address": str(r.address),
-                "reason": r.primary.reason,
+                "reason": "unread" if r.unread else r.primary.reason,
                 "lines": r.primary.lines,
                 "bytes": r.primary.bytes,
                 "held": r.primary.held,
+                **({"unread": r.unread} if r.unread else {}),
             }
             for r in results
         ],
     }
+
+
+def _unread(results: Iterable[capture_vault.CaptureResult]) -> tuple[Remainder, ...]:
+    return tuple(not_captured(r.source, r.unread) for r in results if r.unread)
 
 
 def _spread_erasures(ctx: CallContext, unreadable: dict[str, str]) -> Iterator[Remainder]:
@@ -364,15 +369,11 @@ def build_faces(default_context: CallContext | None = None) -> Faces:
             res = capture_vault.capture_source(
                 vault, _select_harness_for_path(target, harness), target, idle_after=idle_after, force=force
             )
-            return Answer(data=_cap_summary(vault, [res]))
-        return Answer(
-            data=_cap_summary(
-                vault,
-                capture_vault.capture_all(
-                    vault, harnesses=_resolve_harnesses(harness), idle_after=idle_after, force=force
-                ),
-            )
+            return Answer(data=_cap_summary(vault, [res]), remainder=_unread([res]))
+        results = capture_vault.capture_all(
+            vault, harnesses=_resolve_harnesses(harness), idle_after=idle_after, force=force
         )
+        return Answer(data=_cap_summary(vault, results), remainder=_unread(results))
 
     def erase_op(
         address: Annotated[
@@ -449,16 +450,16 @@ def build_faces(default_context: CallContext | None = None) -> Faces:
         caller: Caller = Caller("python"),
     ) -> Answer[dict[str, Any]]:
         """Capture new harness logs into the vault and rebuild the disposable index."""
-        ctx, cap_summary = _ctx(caller), None
+        ctx, cap_summary, unread = _ctx(caller), None, ()
         if not skip_capture:  # and begin no other vault where the disk with this one is not mounted
             _require_stores(ctx, include_legacy=include_legacy)
             vault = _vault_to_capture_into(ctx)
-            cap_summary = _cap_summary(
-                vault, capture_vault.capture_all(vault, harnesses=_resolve_harnesses(harness), force=force)
-            )
+            results = capture_vault.capture_all(vault, harnesses=_resolve_harnesses(harness), force=force)
+            cap_summary, unread = _cap_summary(vault, results), _unread(results)
         index_data, remainders = _run_rebuild(ctx, atlas=atlas, include_legacy=include_legacy, incremental=True)
         return Answer(
-            data={"capture": cap_summary, "index": index_data}, remainder=_with_not_recognized(index_data, remainders)
+            data={"capture": cap_summary, "index": index_data},
+            remainder=(*unread, *_with_not_recognized(index_data, remainders)),
         )
 
     def doctor_op(caller: Caller = Caller("python")) -> Answer[dict[str, Any]]:
