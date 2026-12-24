@@ -47,6 +47,7 @@ from siftd.index.query import (
     get_atlas,
     get_conversation_detail,
     get_health,
+    get_index_state,
     get_related,
     get_stats,
     get_stats_economy,
@@ -63,10 +64,18 @@ from siftd.index.schema import (
     open_index_ro,
     open_index_rw,
     read_schema_version,
+    refuse_early,
 )
 from siftd.index.tagmut import apply_tag_mutation
-from siftd.index.update import make_due_survey, update_index
-from siftd.legacy.reader import LegacySession
+from siftd.index.update import make_due_survey, require_stores, update_index
+from siftd.legacy.reader import (
+    LegacySession,
+    LegacyVectorsError,
+    open_legacy_vectors,
+    read_legacy_db,
+    read_legacy_watermark,
+)
+from siftd.legacy.rows import RowsError, open_old_database, still_in_old_database
 from siftd.paths import account_dirs, index_lock_path
 from siftd.surface.ops import translate_error
 
@@ -294,7 +303,7 @@ def test_a_tag_on_an_empty_conversation_that_changes_meanwhile_counts_at_the_nex
 
 
 @pytest.mark.parametrize("whole", [rebuild_index, update_index])
-@pytest.mark.parametrize("what", ["erased", "captured and erased", "an account that went"])
+@pytest.mark.parametrize("what", ["erased", "captured and erased", "an account that went", "siftd.db was put away"])
 def test_what_an_ingest_took_off_does_not_come_back_with_a_build_that_began_before_it(
     tmp_path: Path, whole: Callable[..., Any], what: str
 ) -> None:
@@ -302,7 +311,10 @@ def test_what_an_ingest_took_off_does_not_come_back_with_a_build_that_began_befo
     index of another version, and what it had read by then is older than what stands."""
     accounts, idx, oracle = tmp_path / "accounts", tmp_path / "index.db", tmp_path / "oracle.db"
     own, ada = Vault(tmp_path / "vault", "laptop"), Vault(account_dirs(accounts, "ada")[0], "laptop")
-    where: dict[str, Any] = {"vault_dir": own.root, "accounts_dir": accounts, "build_atlas": False}
+    old = tmp_path / "siftd.db"
+    where: dict[str, Any] = {"vault_dir": own.root, "accounts_dir": accounts, "legacy_db": old, "build_atlas": False}
+    if what == "siftd.db was put away":
+        build_rich_v16_db(old)
 
     def capture(vault: Vault, sid: str) -> Address:
         log = _write_cc_session(tmp_path / f"{sid}.jsonl", sid, "Hold the lease", "2026-04-02T10:00:00Z")
@@ -324,6 +336,9 @@ def test_what_an_ingest_took_off_does_not_come_back_with_a_build_that_began_befo
     rebuild_index(index_path=idx, **where)
     if what == "an account that went":
         shutil.rmtree(ada.root.parent)
+    elif what == "siftd.db was put away":
+        old.unlink()
+        rebuild_index(index_path=idx, **where)
     else:
         erase_source(own, said[-1], reason="made up")
     update_index(index_path=idx, **where)
@@ -1211,6 +1226,41 @@ def test_a_damaged_file_is_made_anew_when_it_is_known_for_an_index_and_else_left
         else:
             assert ours or len(held) < 2  # SQLite takes a file of one byte for an empty one
             assert_indexes_equal(there, Path(where["vault_dir"]).parent / "index.db", check_read_api=False)
+
+
+def _with_a_damaged_name(database: bytes, name: str) -> bytes:
+    """The database, with bytes that are no UTF-8 for the name of one of its indexes in the table that says what there
+    is. SQLite quotes them where it says that the file is damaged."""
+    assert (row := f"index{name}".encode()) in database
+    return database.replace(row, b"index" + b"\xa5" * len(name))
+
+
+@pytest.mark.parametrize("make", [rebuild_index, update_index])
+def test_an_index_with_a_name_that_nobody_can_read_is_a_damaged_one(
+    _whole: _Whole, tmp_path: Path, make: Callable[..., Any]
+) -> None:
+    (there := tmp_path / "index.db").write_bytes(held := _with_a_damaged_name(_whole.index, "idx_events_legacy"))
+    assert get_index_state(there).standing == "unreadable"
+    with pytest.raises(IndexUnavailableError, match="unreadable"):
+        list_conversations(there)
+    require_stores(there, vault_dir=tmp_path / "nowhere")
+    refuse_early(there)
+    assert there.read_bytes() == held
+    make(index_path=there, **_whole.where)
+    assert_indexes_equal(there, _whole.where["vault_dir"].parent / "index.db", check_read_api=False)
+
+
+def test_an_old_database_with_a_name_that_nobody_can_read_is_a_damaged_one(_whole: _Whole, tmp_path: Path) -> None:
+    held = _with_a_damaged_name(_whole.others["siftd.db"], "idx_events_parent")
+    (old := tmp_path / "siftd.db").write_bytes(held)
+    assert (said := read_legacy_watermark(old)) is not None and said.status == "unreadable"
+    assert still_in_old_database(old, ["one"]) == {"one"}
+    with pytest.raises(sqlite3.DatabaseError):
+        list(read_legacy_db(old))
+    with pytest.raises(RowsError), open_old_database(old):
+        pass
+    with pytest.raises(LegacyVectorsError), open_legacy_vectors(old):
+        pass
 
 
 def test_update_index_maps_busy_to_index_busy_error(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

@@ -57,6 +57,7 @@ from urllib.parse import quote
 
 from ftsvec import Index as SearchIndex
 
+from siftd.legacy.reader import Connection
 from siftd.paths import index_lock_path, survey_lock_path
 
 if TYPE_CHECKING:
@@ -412,7 +413,7 @@ def refuse_early(path: Path) -> None:
 
 def open_index_ro(path: Path) -> sqlite3.Connection:
     """Single door for read-only index connections (serve & read CLI/MCP queries)."""
-    conn = sqlite3.connect(_sqlite_ro_uri(path), uri=True, check_same_thread=False)
+    conn = sqlite3.connect(_sqlite_ro_uri(path), uri=True, check_same_thread=False, factory=Connection)
     try:
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA query_only = ON")
@@ -448,7 +449,7 @@ def open_index_rw(path: Path, *, ensure_schema: bool = True) -> sqlite3.Connecti
     else:
         target, use_uri = _sqlite_rw_uri(path), True
 
-    conn = sqlite3.connect(target, uri=use_uri, check_same_thread=False)
+    conn = sqlite3.connect(target, uri=use_uri, check_same_thread=False, factory=Connection)
     try:
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA busy_timeout = 5000")
