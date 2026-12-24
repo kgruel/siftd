@@ -12,6 +12,7 @@ import shutil
 import socket
 import sqlite3
 import sys
+import tempfile
 import traceback
 import warnings
 from collections.abc import Callable, Iterator, Mapping, Sequence
@@ -1028,6 +1029,7 @@ def stopped_at(step: int, under: Path, work: Callable[[], object], *, killed: bo
         child = os.fork()
     if child == 0:
         try:
+            tempfile.tempdir = tempfile.mkdtemp(dir=under.parent)  # it may leave something there
             sys.addaudithook(stop)
             work()
         except BaseException:
