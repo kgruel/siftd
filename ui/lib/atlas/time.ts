@@ -68,13 +68,13 @@ function calendarOf(at: Float64Array, zone: string): Calendar {
   return calendar;
 }
 
-const lanes = new WeakMap<Targets, { seq: number; zone: string; time: number; lane: Lane }>();
+const lanes = new WeakMap<Targets, { index: AtlasData['index']; zone: string; time: number; lane: Lane }>();
 
 /** `time` is where the span stands in the answer's stack (-1: it does not): what that filter alone holds back is on the strip. */
 export function laneOf(a: AtlasData, t: Targets | undefined, zone: string, time: number): Lane {
   if (!t || t.n === 0) return NO_LANE;
   const had = lanes.get(t);
-  if (had && had.seq === a.seq && had.zone === zone && had.time === time) return had.lane;
+  if (had && had.index === a.index && had.zone === zone && had.time === time) return had.lane;
   const points = pointsOf(a, t.ids), step = costSteps(t.cost), { local, order } = calendarOf(t.at, zone), on: number[] = [];
   let lo = -1, hi = -1;
   for (const i of order) {
@@ -90,7 +90,7 @@ export function laneOf(a: AtlasData, t: Targets | undefined, zone: string, time:
     at: Float64Array.from(on, (i) => local[i]!), point: Int32Array.from(on, (i) => points[i]!),
     key: Int32Array.from(on, (i) => (5 + (step[i] === UNPRICED ? 4 : step[i]!)) * COLOURS + t.c[i]!),
   };
-  lanes.set(t, { seq: a.seq, zone, time, lane });
+  lanes.set(t, { index: a.index, zone, time, lane });
   return lane;
 }
 

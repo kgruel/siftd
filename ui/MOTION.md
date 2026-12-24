@@ -349,6 +349,7 @@ Two canvases redrawn on every frame the view moves, and a third for a span of da
 | The loupe's ring, threads and card | 0 | not drawn while a glide runs; then the shared card, which never slides |
 | A span of days in the hand | 0 | 1 to 1: its dots are lit in that frame. The figures, the places and the box follow about every 320 ms, and at once when it is let go |
 | `PLAY` | 16,000 for all the days there are (`PLAY_MS`), linear | the span goes on to the last day, or fills from the first. What came in the last 7 days is drawn 0.9 px larger (`FRESH`); behind a span that goes along, the 21 days it has left fade (`FADE`). With reduced motion it steps every 700 ms, with neither |
+| The dial, turned | 60 to 320 `out` by how far (`TURN_MS`) | every dot goes on a straight line from where one setting has it to where the next does, and a dial in the hand is followed as it goes. The contours, the names and the areas are off meanwhile and come with a cut, 330 after the hand rests. With reduced motion: a cut |
 | An area being drawn | 0 | the pyrite line follows the pointer, a vertex each 4 px |
 | A place with attention (its row in the list, its card, a printed name pointed at) | 0 | its card over the legend, its dots ringed in pyrite, its name placed ahead of the others: all of it a cut, on and off. Escape lets it go before it leaves the page |
 

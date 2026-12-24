@@ -2,7 +2,8 @@
 //
 //   atlasSheet  the ground (graticule, the collar's ticks and index letters, the relief) with every grain on
 //               it and the claims that stand. Redrawn whole on each frame the view moves, and once when an
-//               answer lands; at rest it draws nothing.
+//               answer lands; at rest it draws nothing. While the dial turns (dial.ts) it has the grains alone,
+//               on their way: the ground and the names are those of a setting, and are made once it is there.
 //   atlasDays   the dots of a span that is moving (draw-time.ts), over the sheet, which then has every dot held.
 //   atlasOver   what the pointer brings: the reticle on the grain under the loupe, its leader to the card,
 //               its threads, and a claim being drawn. Redrawn only when one of those changes.
@@ -12,10 +13,11 @@ import { ALPHAS, COLOURS, LIGHT, ORES, PAPER, darkFromInk, paint, rgba, withAlph
 import { HELD, targetsFor, type Targets } from '../field/store';
 import { STAMP } from '../type';
 import { GRID, atlasFor, gridOf, latestAtlas, type AtlasData } from './data';
-import { readAtlasToken } from './filter';
-import { LIT, PLAIN, SHADE, isIndex, type Lines } from './relief';
+import { pointsAt, pullAt } from './dial';
+import { claimPull, readAtlasToken } from './filter';
+import { LIT, PLAIN, SHADE, isIndex, sigmaOf, type Lines } from './relief';
 import { UNPRICED, corpusOf, costSteps, covers, cutFor, surveyOf, type Cut, type Survey, zMaxOf } from './sheet';
-import { COLLAR, GLIDE_MS, between, ease, fitScale, mapRect, toPxX, toPxY, toSheetX, toSheetY, viewOf, type View } from './view';
+import { COLLAR, GLIDE_MS, between, ease, extentOf, fitScale, mapRect, toPxX, toPxY, toSheetX, toSheetY, viewOf, type View } from './view';
 import { placedNames, ringsOf, seen } from './sources';
 import type { Label } from './names';
 import { drawnHalf as drawnHalfFor, hotOf, lensCard, threadsOf } from './lens';
@@ -304,8 +306,8 @@ export function drawClaim(c: C, G: Ground, v: View, poly: readonly number[], dra
   }
 }
 
-/** The claims in a stack and draft (`|`-joined), as polygons: committed first, then the draft's. */
-export function claimsIn(stack: string, draft: string, survey: string): { poly: number[]; draft: boolean; negate: boolean }[] {
+/** The claims in a stack and draft (`|`-joined) that were drawn at `pull`, as polygons: committed first, then the draft's. */
+export function claimsIn(stack: string, draft: string, survey: string, pull = 0): { poly: number[]; draft: boolean; negate: boolean }[] {
   const out: { poly: number[]; draft: boolean; negate: boolean }[] = [];
   const take = (tok: string, isDraft: boolean) => {
     const t = tok.trim();
@@ -313,7 +315,7 @@ export function claimsIn(stack: string, draft: string, survey: string): { poly: 
     const body = (negate ? t.slice(1) : t);
     if (!body.toLowerCase().startsWith('atlas:')) return;
     const a = readAtlasToken(body.slice(6));
-    if (!a || a.place >= 0 || !survey.toLowerCase().startsWith(a.survey)) return;
+    if (!a || a.place >= 0 || a.pull !== pull || !survey.toLowerCase().startsWith(a.survey)) return;
     out.push({ poly: a.poly, draft: isDraft, negate });
   };
   for (const tok of stack === '' ? [] : stack.split('|')) take(tok, false);
@@ -339,16 +341,16 @@ let beadMode = false, heldBeadMode = false, liveBeads = false;
 export interface Lay { order: Int32Array; bounds: Int32Array }
 export { KEYS };
 
-let held = { seq: -1, lay: { order: new Int32Array(0), bounds: new Int32Array(KEYS + 1) } as Lay };
+let held = { index: null as AtlasData['index'] | null, lay: { order: new Int32Array(0), bounds: new Int32Array(KEYS + 1) } as Lay };
 /** Every dot held, whatever the sift says: the ground a moving span lies on. */
 function allHeld(a: AtlasData): Lay {
-  if (held.seq !== a.seq) held = { seq: a.seq, lay: { order: Int32Array.from({ length: a.n }, (_, p) => p), bounds: new Int32Array(KEYS + 1).fill(a.n, 1) } };
+  if (held.index !== a.index) held = { index: a.index, lay: { order: Int32Array.from({ length: a.n }, (_, p) => p), bounds: new Int32Array(KEYS + 1).fill(a.n, 1) } };
   return held.lay;
 }
 
-const sortedFor = { seq: -1, t: null as Targets | null | undefined, order: new Int32Array(0), bounds: new Int32Array(KEYS + 1) };
+const sortedFor = { index: null as AtlasData['index'] | null, t: null as Targets | null | undefined, order: new Int32Array(0), bounds: new Int32Array(KEYS + 1) };
 function paintOrder(a: AtlasData, t: Targets | undefined): { order: Int32Array; bounds: Int32Array } {
-  if (sortedFor.seq === a.seq && sortedFor.t === t) return sortedFor;
+  if (sortedFor.index === a.index && sortedFor.t === t) return sortedFor;
   const n = a.n, of = t ? corpusOf(a, t) : null, stepOf = t ? costSteps(t.cost) : null;
   const key = new Int32Array(n), counts = new Int32Array(KEYS + 1);
   for (let p = 0; p < n; p++) {
@@ -362,7 +364,7 @@ function paintOrder(a: AtlasData, t: Targets | undefined): { order: Int32Array; 
   for (let q = 0; q < KEYS; q++) counts[q + 1]! += counts[q]!;
   const at = counts.slice(0, KEYS), order = new Int32Array(n);
   for (let p = 0; p < n; p++) order[at[key[p]!]!++] = p;
-  sortedFor.seq = a.seq; sortedFor.t = t; sortedFor.order = order; sortedFor.bounds = counts;
+  sortedFor.index = a.index; sortedFor.t = t; sortedFor.order = order; sortedFor.bounds = counts;
   return sortedFor;
 }
 
@@ -507,13 +509,38 @@ export function drawGrains(c: C, P: Paint, a: AtlasData, t: Targets | undefined,
 }
 
 
+/** The dial as it is drawn: on its way from one turn (0 to 1) to the one it was put to. */
+const dialled = { index: null as AtlasData['index'] | null, now: 0, from: 0, to: 0, t0: 0, ms: 0 };
+/** The longest it is on its way, from one end to the other (ms); app.contract waits as long before it asks for the ground. */
+export const TURN_MS = 320;
+
+/** Where the dial is at `time`, put to `to` with the atlas made for `settled`. */
+function dialNow(a: AtlasData, settled: number, to: number, time: number, still: boolean): number {
+  const d = dialled;
+  if (d.index !== a.index) { d.index = a.index; d.now = d.from = d.to = settled; d.t0 = 0; d.ms = 0; }
+  if (to !== d.to) { d.from = d.now; d.to = to; d.t0 = time; d.ms = Math.min(TURN_MS, 60 + 520 * Math.abs(to - d.from)); }
+  const u = still || d.ms === 0 ? 1 : (time - d.t0) / d.ms;
+  return (d.now = u >= 1 ? to : d.from + (to - d.from) * ease(u));
+}
+
+let atWayX = new Float32Array(0), atWayY = new Float32Array(0);
+/** The atlas with its grains where a turn has them, on their way: no number of its own, so nothing is made for it but this frame. */
+function onItsWay(a: AtlasData, turn: number): AtlasData {
+  if (atWayX.length !== a.n) { atWayX = new Float32Array(a.n); atWayY = new Float32Array(a.n); }
+  pointsAt(a.dial!.laid!, a.dial!, pullAt(a.dial!, turn), atWayX, atWayY);
+  return { ...a, x: atWayX, y: atWayY, extent: extentOf(atWayX, atWayY, a.n, 3 * sigmaOf(a.n)) };
+}
+
 const sheetLast = { key: '', args: '' };
 let lastCut: Cut | null = null;
 
 export function drawSheet(c: C, args: any[], frame: Frame): boolean {
-  const [seq, fieldSeq, ax, ay, az, vx, vy, vz, glideN, still, stack, draft, heed, namesArg, moves] = args as [number, number, number, number, number, number, number, number, number, boolean, string, string, number | undefined, number | undefined, boolean | undefined];
+  const [seq, fieldSeq, ax, ay, az, vx, vy, vz, glideN, still, stack, draft, heed, namesArg, moves, dial, dialAt] = args as [number, number, number, number, number, number, number, number, number, boolean, string, string, number | undefined, number | undefined, boolean | undefined, number | undefined, number | undefined];
   const names = namesArg ?? -1;
-  const a = atlasFor(seq);
+  const sheet = atlasFor(seq);
+  // The dial's turn: -1 where there is none, or it is not laid out.
+  const turn = sheet?.dial?.laid ? dialNow(sheet, dialAt ?? 0, dial ?? dialAt ?? 0, frame.time, still) : -1, turning = turn >= 0 && turn !== dialAt, moving = turn >= 0 && turn !== dialled.to;
+  const a = sheet && turning ? onItsWay(sheet, turn) : sheet;
   if (!a || a.status !== 'ready' || frame.width <= 2 * COLLAR || frame.height <= 2 * COLLAR) {
     c.clearRect(0, 0, frame.width, frame.height);
     sheetLast.key = ''; sheetLast.args = '';
@@ -522,19 +549,18 @@ export function drawSheet(c: C, args: any[], frame: Frame): boolean {
   const target = viewOf(a.extent, frame.width, frame.height, ax, ay, az, zMaxOf(a, frame.width, frame.height));
   // While a span moves every dot of the ground is held, whatever the sift comes to meanwhile.
   const answer = moves ? 'moves' : fieldSeq;
-  const argsKey = `${seq}|${answer}|${target.cx}|${target.cy}|${target.k}|${vx}|${vy}|${vz}|${stack}|${moves ? '' : draft}|${heed ?? -1}|${names}|${moves === true}`;
+  const argsKey = `${seq}|${turn}|${answer}|${target.cx}|${target.cy}|${target.k}|${vx}|${vy}|${vz}|${stack}|${moves ? '' : draft}|${heed ?? -1}|${names}|${moves === true}`;
   if (argsOnly(frame)) {
     const g = viewNow(target, glideN, frame.time, still);
-    return g.gliding || argsKey !== sheetLast.args;
+    return g.gliding || moving || argsKey !== sheetLast.args;
   }
   const { v, gliding } = viewNow(target, glideN, frame.time, still);
   const dark = schemeOf(c);
-  const key = `${seq}|${answer}|${v.cx}|${v.cy}|${v.k}|${vx}|${vy}|${vz}|${stack}|${moves ? '' : draft}|${dark}|${frame.width}|${frame.height}|${heed ?? -1}|${names}|${moves === true}`;
-  if (key === sheetLast.key && !whole(frame) && !gliding) return false;
+  const key = `${seq}|${turn}|${answer}|${v.cx}|${v.cy}|${v.k}|${vx}|${vy}|${vz}|${stack}|${moves ? '' : draft}|${dark}|${frame.width}|${frame.height}|${heed ?? -1}|${names}|${moves === true}`;
+  if (key === sheetLast.key && !whole(frame) && !gliding) return moving;
   sheetLast.key = key;
   sheetLast.args = argsKey;
   seen.draws++;
-  const s = surveyOf(a);
   const P = paint(dark, false), G = groundOf(P);
   const t = targetsFor(fieldSeq);
   c.globalCompositeOperation = 'source-over';
@@ -546,12 +572,20 @@ export function drawSheet(c: C, args: any[], frame: Frame): boolean {
   c.beginPath();
   c.rect(r.x0, r.y0, r.x1 - r.x0, r.y1 - r.y0);
   c.clip();
+  if (turning) {
+    seen.segments = 0;
+    sawGrains(drawGrains(c, P, a, t, v, v.k / fitScale(a.extent, frame.width, frame.height), frame.scale));
+    c.restore();
+    seen.awake = moving ? 1 : 0;
+    return gliding || moving;
+  }
+  const s = surveyOf(a);
   const settled = !gliding && Math.abs(vx - ax) < 1e-6 && Math.abs(vy - ay) < 1e-6 && Math.abs(vz - az) < 1e-6;
   const home = viewOf(a.extent, frame.width, frame.height, -1, -1, 1, zMaxOf(a, frame.width, frame.height));
   if (settled || !lastCut || lastCut.key.split('|')[0] !== String(a.seq)) lastCut = cutFor(a, s, settled ? v : home);
   const lines = lastCut && covers(lastCut, v) ? lastCut.lines : cutFor(a, s, home).lines;
   seen.segments = drawRelief(c, P, G, v, lines);
-  for (const k of claimsIn(stack, draft, a.survey)) drawClaim(c, G, v, k.poly, k.draft, k.negate, frame.scale);
+  for (const k of claimsIn(stack, draft, a.survey, claimPull(a))) drawClaim(c, G, v, k.poly, k.draft, k.negate, frame.scale);
   c.restore();
   fadeUnderNames(c, P, v, a.seq, names);
   c.save();
@@ -559,20 +593,24 @@ export function drawSheet(c: C, args: any[], frame: Frame): boolean {
   c.rect(r.x0, r.y0, r.x1 - r.x0, r.y1 - r.y0);
   c.clip();
   const z = v.k / fitScale(a.extent, frame.width, frame.height);
-  const pass = drawGrains(c, P, a, t, v, z, frame.scale, clearingsIn(v, a.seq, z, names), moves ? 'ground' : null);
+  sawGrains(drawGrains(c, P, a, t, v, z, frame.scale, clearingsIn(v, a.seq, z, names), moves ? 'ground' : null));
   c.restore();
   c.save();
   knockout(c, v, a.seq, names);
   drawRelief(c, P, G, v, lines, true);
   drawSpotHeights(c, P, a, s, v, frame.scale, names);
   c.restore();
+  seen.awake = gliding || moving ? 1 : 0;
+  return gliding || moving;
+}
+
+
+function sawGrains(pass: GrainPass): void {
   seen.inView = pass.inView;
   seen.beads = pass.beads;
   seen.painted = pass.painted;
   seen.keptInView = pass.keptInView;
   seen.keptPainted = pass.keptPainted;
-  seen.awake = gliding ? 1 : 0;
-  return gliding;
 }
 
 

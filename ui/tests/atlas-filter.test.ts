@@ -14,9 +14,9 @@ const corpus = () => ['a1', 'a2', 'a3', 'b1', 'b2', 'b3', 'z9'].map((id) => conv
 const ids = (list: { id: string }[]) => list.map((c) => c.id).sort();
 
 test('a place and a claim are one token each, read back as they were written; anything else is words, and odd', () => {
-  expect(readAtlasToken('c7@5f1c9a')).toEqual({ survey: '5f1c9a', place: 7, poly: [] });
-  expect(readAtlasToken('412.377,455.301,430.1,470,401.5,480@5F1C9A')).toEqual({ survey: '5f1c9a', place: -1, poly: [412.377, 455.301, 430.1, 470, 401.5, 480] });
-  for (const bad of ['c7', 'c7@', 'c@5f1c9a', 'x7@5f1c9a', '1,2,3,4@5f1c9a', '1,2,3,4,5@5f1c9a', '1,2,3,a,5,6@5f1c9a', 'c7@zz12', '1,2,3,4,5,6@5f1c9a@1']) {
+  expect(readAtlasToken('c7@5f1c9a')).toEqual({ survey: '5f1c9a', place: 7, poly: [], pull: 0 });
+  expect(readAtlasToken('412.377,455.301,430.1,470,401.5,480@5F1C9A')).toEqual({ survey: '5f1c9a', place: -1, poly: [412.377, 455.301, 430.1, 470, 401.5, 480], pull: 0 });
+  for (const bad of ['c7', 'c7@', 'c@5f1c9a', 'x7@5f1c9a', '1,2,3,4@5f1c9a', '1,2,3,4,5@5f1c9a', '1,2,3,a,5,6@5f1c9a', 'c7@zz12', '1,2,3,4,5,6@5f1c9a@1', '1,2,3,4,5,6@5f1c9a~', '1,2,3,4,5,6@5f1c9a~x', 'c7@5f1c9a~8']) {
     expect([bad, readAtlasToken(bad)]).toEqual([bad, null]);
   }
   expect(readAtlasToken(`${Array.from({ length: 2 * (CLAIM_MAX + 1) }, (_, i) => i).join(',')}@5f1c9a`)).toBeNull();
@@ -54,16 +54,16 @@ test('point in polygon: inside and outside a square, a concave notch, and a self
 test('found: a place is its members; a claim is what lies inside it on the sheet', () => {
   seedAtlas(ATLAS_WIRE);
   const a = latestAtlas();
-  expect([...foundIn({ survey: '5f1c9a', place: 1, poly: [] }, a)].sort()).toEqual(['b1', 'b2', 'b3']);
-  expect([...foundIn({ survey: '5f1c9a', place: -1, poly: [20, 220, 130, 220, 130, 330, 20, 330] }, a)].sort()).toEqual(['a1', 'a2']);
+  expect([...foundIn({ survey: '5f1c9a', place: 1, poly: [], pull: 0 }, a)].sort()).toEqual(['b1', 'b2', 'b3']);
+  expect([...foundIn({ survey: '5f1c9a', place: -1, poly: [20, 220, 130, 220, 130, 330, 20, 330], pull: 0 }, a)].sort()).toEqual(['a1', 'a2']);
 });
 
 test('asked of the atlas: kept once a survey stands; another survey keeps nothing; no atlas at all fails and passes everything', async () => {
   seedAtlas(ATLAS_WIRE);
-  expect([...(await askAtlas({ survey: '5f1c9a', place: 0, poly: [] })).found!].sort()).toEqual(['a1', 'a2', 'a3']);
-  expect(await askAtlas({ survey: '0000aa', place: 0, poly: [] })).toEqual({ found: new Set(), failed: false, resurveyed: true });
+  expect([...(await askAtlas({ survey: '5f1c9a', place: 0, poly: [], pull: 0 })).found!].sort()).toEqual(['a1', 'a2', 'a3']);
+  expect(await askAtlas({ survey: '0000aa', place: 0, poly: [], pull: 0 })).toEqual({ found: new Set(), failed: false, resurveyed: true });
   seedAtlas({ status: 'no_index', hint: 'siftd rebuild', points: { ids: [], x: [], y: [], cluster: [], nn: [] }, clusters: [] });
-  expect(await askAtlas({ survey: '5f1c9a', place: 0, poly: [] })).toEqual({ found: null, failed: true, resurveyed: false });
+  expect(await askAtlas({ survey: '5f1c9a', place: 0, poly: [], pull: 0 })).toEqual({ found: null, failed: true, resurveyed: false });
 });
 
 test('end to end: a place stands as a filter, keeps its members, is named on its plate, and says why it holds the rest', async () => {

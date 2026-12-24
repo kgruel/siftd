@@ -2,7 +2,7 @@ import type { Result, Sources } from '../app.contract.d.ts';
 import { calledOf, findConversation, getJson, type Conversation } from './corpus';
 import { shortWhen } from './format';
 import { harnessKey } from './table';
-import { loadAtlas } from './atlas/data';
+import { latestAtlas, loadAtlas } from './atlas/data';
 
 type RelatedView = Result<'related'>;
 
@@ -25,7 +25,7 @@ const asked = new Map<string, Promise<{ status: string; related: Neighbour[] }>>
 
 export const related: Sources['related'] = async ([id, zone, wide, epoch]) => {
   // Only a wide window has the atlas to go to.
-  const sheet = !wide ? Promise.resolve([-1, -1]) : loadAtlas().then((a) => { const k = a.index.get(id); return k === undefined ? [-1, -1] : [a.x[k]!, a.y[k]!]; }, () => [-1, -1]);
+  const sheet = !wide ? Promise.resolve([-1, -1]) : loadAtlas().then(() => { const a = latestAtlas(), k = a.index.get(id); return k === undefined ? [-1, -1] : [a.x[k]!, a.y[k]!]; }, () => [-1, -1]);
   let p = asked.get(id);
   if (!p) {
     p = getJson<any>(`/api/v1/conversations/${encodeURIComponent(id)}/related?n=12`).then(neighboursOf);

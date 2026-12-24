@@ -1,4 +1,4 @@
-use Time, Viewport, Page, Pour, Answered, Geo, Filter, Share, Bin, Decade, Row, List, Hint, Typed, Sieve, Lens, Brush, FieldProbe, Landings, SoundHit, Transcript, Looked, Cover, Given, Call, Reply, Account, Assay, Aim, AtlasView, AtlasProbe, XRayView, FilesView, RelatedView, SwarmView, Lane, Running, Fits, AtlasTime, Erased, May, Erasure from "./shapes.contract"
+use Time, Viewport, Page, Pour, Answered, Geo, Filter, Share, Bin, Decade, Row, List, Hint, Typed, Sieve, Lens, Brush, FieldProbe, Landings, SoundHit, Transcript, Looked, Cover, Given, Call, Reply, Account, Assay, Aim, AtlasView, AtlasProbe, XRayView, FilesView, RelatedView, SwarmView, Lane, Running, Fits, AtlasTime, DialSaid, DialLaid, Erased, May, Erasure from "./shapes.contract"
 use Stamp, Fact, Meta, Display, Key, Slab, KeyButton, KeySwitch, KeyPick, KeyOpen, KeyLink, KeyGlyph, KeyGlyphSwitch, KeyAim, KeyName, Glyph, Rivets, PanMark, plural, grouped, tagToken, monoW, RowLine, RowList, ListHead, listHead, rowCalled, KeyHeavy, LoupeCard from "./parts.contract"
 use Mark from "./marks.contract"
 use Reader from "./reader.contract"
@@ -306,6 +306,11 @@ component App
   state aly = 0
   state placeAt = -1
   state akey = ""
+  // The dial on the atlas (lib/atlas/dial.ts): the turn it was put to (-1: as the map opens), and the one the map was last
+  // asked for. Between the two the grains are on their way, and the ground and the names wait. The first touch lays it out.
+  state dial = -1
+  state dialAsked = -1
+  state dialTries = 0
   // Time on the atlas (lib/atlas/time.ts). `tmode` is what has the strip: "hand" from a press to its release, "play", a
   // key's name until its span is written; "" is nothing. It moves the span `tfrom`..`tto`: by what `tx0` is on, to `tx`,
   // or as Play number `tplay` does. `tlift` is a filter that stands and is being moved: out of the sift until it is put back.
@@ -449,8 +454,12 @@ component App
   resource brush = fieldBrush(bx, px, sieve.fieldSeq) when down and dragged as shape Brush else empty()
   resource landing = fieldLandings(sieve.fieldSeq) when soundOn and not still as shape Landings else empty()
   resource probed = fieldProbe(probeTick) as shape FieldProbe else empty()
-  resource atlas = atlasView(sieve.fieldSeq, aw, ah, avx, avy, avz, claim, sifts, draft, aheed, (anamed ? arest : aheed), time.timeZone) when mapping as shape AtlasView else empty()
-  resource atlasAt = atlasLens(apx, apy, acx, acy, azc, atlas.seq, sieve.fieldSeq, time.timeZone, aw, ah, akey) when mapping and (apx >= 0 or akey != "") and not aname as shape Lens else empty()
+  resource atlas = atlasView(sieve.fieldSeq, aw, ah, avx, avy, avz, claim, sifts, draft, aheed, (anamed ? arest : aheed), time.timeZone, dialAsked) when mapping as shape AtlasView else empty()
+  resource dialLaid = atlasLaid(atlas.survey, dialTries) when mapping and dialTries > 0 and atlas.dial.on as shape DialLaid else empty()
+  derive dialTo = dial >= 0 ? dial : atlas.dial.opens
+  resource dialSaid = atlasDial(atlas.seq, dialTo) when mapping and atlas.dial.on as shape DialSaid else empty()
+  derive turning = mapping and dialLaid.laid and dialTo != atlas.dial.at
+  resource atlasAt = atlasLens(apx, apy, acx, acy, azc, atlas.seq, sieve.fieldSeq, time.timeZone, aw, ah, akey) when mapping and (apx >= 0 or akey != "") and not aname and not turning as shape Lens else empty()
   resource atime = atlasTime(atlas.seq, sieve.fieldSeq, sifts, live, tw, (tmode == "hand" and not tdrag ? "" : tmode), tx0, tx, tfrom, tto, tplay, ttick, time.timeZone) when mapping as shape AtlasTime else empty()
   resource atlasProbed = atlasProbe(probeTick) when mapping as shape AtlasProbe else empty()
   derive ak0 = aw > 36 and ah > 36 and atlas.spanX > 0 and atlas.spanY > 0 ? min((aw - 36) / atlas.spanX, (ah - 36) / atlas.spanY) : 1
@@ -1473,6 +1482,9 @@ component App
     if k == "0"
       preventDefault()
       atlasHome()
+    if (k == "[" or k == "]") and atlas.dial.on
+      preventDefault()
+      dialStep(k == "]")
     if k == "ArrowLeft"
       preventDefault()
       atlasSet(acx - ahw / 2, acy, azc, true)
@@ -1488,6 +1500,31 @@ component App
   action atlasClaim
     claiming = not claiming
     claim = ""
+  task dialSettles when turning and dialTo != dialAsked and not still key=dialTo
+    after(330, dialSettle)
+  task dialSets when turning and dialTo != dialAsked and still key=dialTo
+    after(1, dialSettle)
+  action dialSettle
+    dialAsked = dialTo
+  // The answer may be another map than the page has: one drawn since, or with somebody new on it.
+  task dialNews when mapping and dialLaid.asked key=atlas.survey
+    after(1, atlasAsk)
+  action dialTouch
+    if not dialLaid.laid
+      dialTries = dialTries + 1
+  action dialTurn(to: number)
+    dialTouch()
+    akey = ""
+    apx = -1
+    apy = -1
+    dial = to
+  // To the next stop up the dial, or down it.
+  action dialStep(up: bool)
+    match (up ? atlas.dial.marks.filter(m => m.at > dialTo).at(0) : atlas.dial.marks.filter(m => m.at < dialTo).at(-1))
+      case some(m)
+        dialTurn(m.at)
+      case none
+        dialTouch()
   action atlasPlace(id: number)
     placeAt = id
     match atlas.places.filter(p => p.id == id).at(0)
@@ -1924,6 +1961,7 @@ component App
                       AtlasPage(atlas=atlas, at=atlasAt, sieve=sieve, stack=stack, query=query, draft=draft, ax=acx, ay=acy, az=azc, k=ak, aw=aw, ah=ah, vx=avx, vy=avy, vz=avz, glideN=aglide, gliding=agliding,
                         apx=apx, apy=apy, adown=adown, overName=aname, claiming=claiming, claim=claimShown, claimDrag=aclaimDrag, placeAt=placeAt, still=still, dark=dark,
                         move=atlasMove, press=atlasPress, release=atlasRelease, leave=atlasLeave, wheel=atlasWheel, zoom=atlasZoom, home=atlasHome, claimKey=atlasClaim, place=atlasPlace, pick=toggle,
+                        dial=dialTo, dialSaid=dialSaid, turning=turning, dialTouch=dialTouch, dialTurn=dialTurn, dialStep=dialStep,
                         size=atlasSize, keyed=atlasKey, nameOver=atlasName, heedTo=atlasHeed, letGo=alet, walked=akey,
                         days=atime, moves=tmoves, playing=(tmode == "play"), play=(tmode == "play" ? tplay : 0), dfrom=(tmode == "play" ? tfrom : atime.from), dto=(tmode == "play" ? tto : atime.to), fills=tfills, dw=tw, dayHeld=(tmode == "hand"),
                         daySize=timeSize, dayPress=timePress, dayMove=timeMove, dayRelease=timeRelease, dayLeave=timeLeave, dayKey=timeKey, playDays=timePlay, zone=time.timeZone)
@@ -2693,6 +2731,7 @@ component Legend
           if wide
             HelpGroup(name="On the atlas")
               Pressed(wide=wide, keys="+ - 0", does="zoom in, zoom out, the whole map; the arrows pan")
+              Pressed(wide=wide, keys="[ ]", does="turn the dial: down towards one even land, up towards tight knots")
               Pressed(wide=wide, keys="shift", does="hold it and drag round an area to filter by it")
               Pressed(wide=wide, keys="j k return", does="step through the kept, the costliest first; open one")
               Pressed(wide=wide, keys="return space", does="in its list of places: go there; filter by it")

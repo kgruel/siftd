@@ -319,7 +319,7 @@ function questionOf(spec: FilterSpec, token: string, typing: boolean, ranks: boo
   }
   if (spec.kind === 'atlas') {
     // A sheet that is here answers at once: a claim is drawn with the hand on it.
-    return { key: `atlas ${token}`, ask: async () => ({ ...ANSWERED, ...await askAtlas(spec.token) }), here: () => { const sheet = latestAtlas(); return sheet.status === 'ready' ? { ...ANSWERED, ...atlasAnswer(spec.token, sheet) } : null; } };
+    return { key: `atlas ${token}`, ask: async () => ({ ...ANSWERED, ...await askAtlas(spec.token) }), here: () => { const sheet = latestAtlas(), said = sheet.status === 'ready' ? atlasAnswer(spec.token, sheet) : null; return said && { ...ANSWERED, ...said }; } };
   }
   if (spec.kind === 'near' && !typing) return { key: `near ${spec.value}`, ask: async () => { const near = await nearTo(spec.value); return { ...ANSWERED, found: new Set(near.ids), near, best: near }; } };
   // Who touched a file; one with no name yet is nobody's to answer.
