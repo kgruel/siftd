@@ -28,7 +28,8 @@ Concurrency & crash-safety protocols (verified in ``specs/index_swap.spock`` and
   inode cleanly while ``os.replace(staged, live)`` atomically publishes a
   complete, self-contained new inode.
 - Full rebuilds stage into a temporary WAL DB, acquire exclusive ``flock`` on
-  ``<live>.lock``, replay annotations appended during the build, checkpoint and
+  ``<live>.lock``, make sure that the live index knows nothing of the stores that
+  the staged one does not, replay annotations appended during the build, checkpoint and
   switch to ``journal_mode=DELETE`` + ``fsync``, recover any hot rollback
   journal into its owning ``live_path`` inode via :func:`recover_hot_journal`,
   and only then ``os.replace(staged, live)`` + ``fsync(parent)``.
@@ -44,6 +45,7 @@ from __future__ import annotations
 import contextlib
 import fcntl
 import glob
+import mmap
 import os
 import shutil
 import sqlite3
@@ -61,6 +63,10 @@ if TYPE_CHECKING:
     from siftd.index.folds import FoldedSession
 
 INDEX_SCHEMA_VERSION = 4
+
+#: The tables by which an index is known for one, of whichever version, so they stay. No other database has all of them:
+#: siftd 0.17's ``embeddings.db`` too has an ``index_meta``, with a ``schema_version`` in it.
+_MARKS = frozenset({"index_meta", "sessions", "searchidx_meta"})
 
 _DDL = """
 CREATE TABLE IF NOT EXISTS index_meta (
@@ -359,6 +365,51 @@ def read_schema_version(conn: sqlite3.Connection) -> int | None:
     return int(ver[0]) if ver is not None else None
 
 
+class NotAnIndexError(FileExistsError):
+    """Raised instead of writing to a file that is not siftd's index, or in its place."""
+
+
+def _is_an_index(path: Path) -> bool:
+    if not path.is_file():
+        return False
+    if (size := path.stat().st_size) == 0:
+        return True
+    conn = open_index_ro(path)
+    try:
+        tables = {str(name) for (name,) in conn.execute("SELECT name FROM sqlite_master")}
+        # An empty database is one page. A damaged one may look empty, and be anything.
+        return tables >= _MARKS or (not tables and size <= conn.execute("PRAGMA page_size").fetchone()[0])
+    except sqlite3.DatabaseError as exc:
+        if (getattr(exc, "sqlite_errorcode", 0) & 0xFF) in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+            raise
+    finally:
+        conn.close()
+    # Damaged, or a write to it was cut off. The rows in which SQLite keeps its tables' names may still be there.
+    with path.open("rb") as file, mmap.mmap(file.fileno(), 0, access=mmap.ACCESS_READ) as raw:
+        return all(raw.find(f"table{name}{name}".encode()) >= 0 for name in _MARKS)
+
+
+def require_an_index(path: Path) -> None:
+    """Refuse to write to what stands at ``path`` unless that is siftd's index: of any version, empty, or damaged but
+    still to be known for one. siftd makes its index anew whenever it has to, and a path given by mistake may be that
+    of somebody's only copy of something else. The caller holds :func:`index_write_lock`: SQLite says that it is busy
+    while somebody writes there, and then nobody can tell."""
+    if path.exists() and not _is_an_index(path):
+        link = f", which is {path.resolve()}," if path.is_symlink() else ""
+        raise NotAnIndexError(
+            f"{path}{link} is not siftd's index, or is too damaged to be known for one, and siftd writes its index "
+            "there. It was left as it is: move it away, or name another path for the index (--index, or index.path in "
+            "the config)"
+        )
+
+
+def refuse_early(path: Path) -> None:
+    """:func:`require_an_index` for whoever does not hold the index yet: before any work is done, or anything is put
+    beside it. While somebody else writes there it lets pass, and whoever goes on asks again once they hold it."""
+    with contextlib.suppress(sqlite3.OperationalError):
+        require_an_index(path)
+
+
 def open_index_ro(path: Path) -> sqlite3.Connection:
     """Single door for read-only index connections (serve & read CLI/MCP queries)."""
     conn = sqlite3.connect(_sqlite_ro_uri(path), uri=True, check_same_thread=False)
@@ -383,7 +434,10 @@ def open_index_rw(path: Path, *, ensure_schema: bool = True) -> sqlite3.Connecti
     When ``ensure_schema=False``, opens via URI ``?mode=rw`` so a missing path
     raises :class:`sqlite3.OperationalError` instead of creating a 0-byte file
     and an existing schema version is never overwritten.
+
+    A file that is not an index is refused (:func:`require_an_index`).
     """
+    require_an_index(path)
     if ensure_schema:
         path.parent.mkdir(parents=True, exist_ok=True)
         orphan_journal = Path(f"{path}-journal")
@@ -514,6 +568,7 @@ def recover_hot_journal(live_path: Path) -> bool:
 @contextlib.contextmanager
 def index_write_lock(live_path: Path) -> Iterator[None]:
     """Exclusive flock serializing live index swaps, incremental updates, and live tag mutations."""
+    refuse_early(live_path)
     lock_file = index_lock_path(live_path)
     lock_file.parent.mkdir(parents=True, exist_ok=True)
     fd = os.open(lock_file, os.O_RDWR | os.O_CREAT, 0o644)
@@ -530,6 +585,7 @@ def run_folder(live_path: Path) -> Iterator[Path]:
     """A folder beside the index for what one run of an ingest makes and nobody needs after it: an index that is not
     whole yet, the copy of a database it is reading. A run that is killed leaves its folder, and the next one clears it
     away: whose run is alive holds a lock on it."""
+    refuse_early(live_path)
     live_path.parent.mkdir(parents=True, exist_ok=True)
     for left in live_path.parent.glob(f".{glob.escape(live_path.name)}.*.run"):
         if (lock := _lock_folder(left)) is not None:
@@ -597,7 +653,9 @@ def finalize_and_swap_index(
     1. Acquire exclusive ``index_write_lock(live_path)`` so no in-place update,
        live annotation write, or competing rebuild races the swap.
     2. Run ``on_before_swap(staged_conn)`` (replaying any ``annotations/*.jsonl``
-       events appended during the build) and commit.
+       events appended during the build) and commit. Where the live index has moved
+       on since the staged one was made, it raises: the lock is let go, nothing has
+       changed, and ``staged_conn`` is still open for another try.
     3. Checkpoint WAL and switch ``staged_conn`` to ``PRAGMA journal_mode=DELETE``,
        eliminating ``-wal``/``-shm`` sidecars completely, then close and ``fsync``.
     4. Call :func:`recover_hot_journal` on ``live_path`` BEFORE ``os.replace`` so
@@ -605,10 +663,13 @@ def finalize_and_swap_index(
        never applied to the incoming staged inode. Only if ``live_path`` itself is
        ``SQLITE_NOTADB`` or ``SQLITE_CORRUPT`` are ``live_path`` and its journal
        unlinked in durable order (``live_path`` -> fsync -> ``-journal`` -> fsync).
+       By then :func:`require_an_index` has seen that it is siftd's index: whatever
+       else stands there is not replaced.
     5. Atomically ``os.replace(staged_path, live_path)`` and ``fsync`` the parent dir.
     """
     live_path.parent.mkdir(parents=True, exist_ok=True)
     with index_write_lock(live_path):
+        require_an_index(live_path)
         if on_before_swap is not None:
             on_before_swap(staged_conn)
         staged_conn.commit()

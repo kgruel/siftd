@@ -1027,9 +1027,10 @@ class CaptureEraseHeadlessMachine(RuleBasedStateMachine):
         sides = dict(zip(("source", "backup"), self._vaults(whose), strict=True))
         if not (chunks := sorted(sides[of].glob("chunks/*/*.zst"))):
             return
-        piece = chunks[pick % len(chunks)]
-        elsewhere = sides["backup" if of == "source" else "source"] / piece.relative_to(sides[of])
-        was, had = piece.read_bytes(), elsewhere.exists()
+        other_side = sides["backup" if of == "source" else "source"]
+        alone = [chunk for chunk in chunks if not (other_side / chunk.relative_to(sides[of])).exists()]
+        piece = (alone or chunks)[pick % len(alone or chunks)]
+        was, had = piece.read_bytes(), not alone
         now = {"missing": None, "empty": b"", "cut": was[: len(was) // 2], "altered": was[:-1] + bytes([was[-1] ^ 1])}
         piece.unlink() if now[how] is None else piece.write_bytes(now[how] or b"")
         said = self._last_whole()

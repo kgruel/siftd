@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import json
+import math
 import os
 import socket
 import sys
@@ -24,7 +25,8 @@ from siftd.cli import db as cli_db
 from siftd.config import auth_config as load_auth_config
 from siftd.config import given_device_name
 from siftd.config import serve_config as load_serve_config
-from siftd.index import IndexBusyError, StoresGoneError, require_stores
+from siftd.index import IndexBusyError, NotAnIndexError, StoresGoneError, refuse_early, require_stores
+from siftd.paths import config_file
 from siftd.peek import (
     AmbiguousSessionError,
     FollowTurn,
@@ -33,6 +35,7 @@ from siftd.peek import (
     list_live_sessions,
     read_live_session,
 )
+from siftd.surface.backup import in_backup
 from siftd.surface.mcp_server import run_mcp_stdio
 from siftd.surface.ops import CallContext, build_faces, default_call_context
 from siftd.surface.render import (
@@ -44,6 +47,8 @@ from siftd.surface.render import (
     resolve_ansi,
 )
 
+# The flags by which the command line names another archive than this machine's own. A config says where one lies too.
+_STORES = ("index_path", "vault_dir", "annotations_dir", "accounts_dir", "vectors_dir", "legacy_db", "config_path")
 _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "::1", "localhost"})
 _OP_ALIASES: dict[str, tuple[str, ...]] = {"tag": ("annotate",)}
 
@@ -59,7 +64,7 @@ def _add_common_flags(parser: argparse.ArgumentParser, *, suppress_defaults: boo
         ("--accounts", "accounts_dir", "PATH", "Override the folder of accounts on a server"),
         ("--vectors", "vectors_dir", "PATH", "Override vectors directory"),
         ("--legacy-db", "legacy_db", "PATH", "Override legacy siftd.db path"),
-        ("--config", "config_path", "PATH", "Override config.toml path"),
+        ("--config", "config_path", "PATH", "Go by this config file, and by no other"),
         ("--device", "device", "NAME", "Override local device name"),
     ):
         g.add_argument(flag, dest=dest, metavar=meta, default=d, help=help_txt)
@@ -127,6 +132,13 @@ def _build_parser(catalog: Faces) -> tuple[argparse.ArgumentParser, dict[str, Op
     p_serve.add_argument("--host", metavar="ADDR", help="Bind address (default: serve.host or 127.0.0.1)")
     p_serve.add_argument("--port", type=int, metavar="PORT", help="Listen port (default: serve.port or 8484)")
     p_serve.add_argument("--ui", metavar="DIR", help="Serve the web page in DIR and not the one in this siftd")
+    p_serve.add_argument(
+        "--ingest-every",
+        type=float,
+        metavar="MINUTES",
+        help="Take in this machine's logs so often, 0 for never (default: serve.ingest_every, else 5, but never with "
+        "sign-in, for a backup, or with --config or a store named here, such as --vault)",
+    )
     p_serve.add_argument("--no-auth", action="store_true", help="Disable authentication middleware")
     p_serve.add_argument(
         "--unsafe-public-no-auth", action="store_true", help="Allow binding a public address without auth"
@@ -290,6 +302,19 @@ def serves_live(cfg: Mapping[str, Any], *, host: str, no_auth: bool, sign_in: bo
     return said if isinstance(said, bool) else not sign_in and (host in _LOOPBACK_HOSTS or no_auth)
 
 
+def ingests_every(cfg: Mapping[str, Any], *, given: float | None, own_archive: bool) -> float:
+    """After how many minutes the server takes in this machine's logs again, 0 for never: as ``--ingest-every`` says,
+    or ``serve.ingest_every``. Unsaid it is 5 for this machine's ``own_archive``, and 0 for any other: a server that
+    people sign in to holds what they push to it, a backup takes in nothing of its own, and whoever names a store on
+    the command line, or a config, which says where the stores are, is looking at a copy, or trying something out. No
+    real log is to get into that unasked.
+    """
+    every = given if given is not None else cfg.get("ingest_every", 5 if own_archive else 0)
+    if isinstance(every, bool) or not isinstance(every, (int, float)) or not 0 <= every < math.inf:
+        raise ValueError(f"ingest_every must be a number of minutes, or 0 for never, and not {every!r}")
+    return every
+
+
 def _python(code: str, *given: str) -> list[str]:
     """The command that runs ``code`` of siftd's as another process, with the arguments ``given``. Told to stop, it
     clears away what it was making first."""
@@ -297,9 +322,8 @@ def _python(code: str, *given: str) -> list[str]:
     return [sys.executable, "-P", "-c", f"import signal, sys; {stop}; {code}", *given]
 
 
-def _index_update(ctx: CallContext) -> list[str]:
-    """The command that updates the index of ``ctx`` from what its stores hold. It leaves a new survey of the atlas that
-    is due to :func:`_due_survey`: somebody may be waiting for the update."""
+def _siftd(ctx: CallContext, *command: str) -> list[str]:
+    """The siftd ``command`` that does its work in the stores of ``ctx``, and says nothing unless it fails."""
     paths = {
         "--index": ctx.index_path,
         "--vault": ctx.vault_dir,
@@ -312,7 +336,7 @@ def _index_update(ctx: CallContext) -> list[str]:
     }
     given = [f"{flag}={value}" for flag, value in paths.items() if value is not None]
     run = "from siftd.cli import main; sys.exit(main())"
-    return _python(run, *given, "--quiet", "ingest", "--skip-capture", "--no-survey")
+    return _python(run, *given, "--quiet", *command)
 
 
 def _due_survey(ctx: CallContext) -> list[str]:
@@ -362,11 +386,18 @@ def _run_serve(ns: argparse.Namespace, ctx: CallContext, *, stderr: TextIO) -> i
         hosts = configured_hosts(cfg.get("hosts"))
     except ValueError as exc:
         problems.append(str(exc))
+    every = 0.0
+    own_archive = not (auth_cfg or in_backup(ctx.vault_dir) or any(_opt_path(ns, store) for store in _STORES))
+    try:
+        every = ingests_every(cfg, given=ns.ingest_every, own_archive=own_archive)
+    except ValueError as exc:
+        problems.append(str(exc))
     if problems:
         for problem in problems:
             _err(f"invalid serve configuration: {problem}", stderr=stderr)
         return 2
     try:  # before anybody can push to a server whose disk is not there
+        refuse_early(ctx.index_path)
         with contextlib.suppress(IndexBusyError):
             require_stores(
                 ctx.index_path,
@@ -375,7 +406,7 @@ def _run_serve(ns: argparse.Namespace, ctx: CallContext, *, stderr: TextIO) -> i
                 accounts_dir=ctx.accounts_dir,
                 legacy_db=ctx.legacy_db,
             )
-    except StoresGoneError as exc:
+    except (NotAnIndexError, StoresGoneError) as exc:
         _err(f"siftd serve does not start: {exc}", stderr=stderr)
         return 1
 
@@ -395,7 +426,13 @@ def _run_serve(ns: argparse.Namespace, ctx: CallContext, *, stderr: TextIO) -> i
             ui_dir=ui_dir,
             config_path=ctx.config_path,
             live=LiveDesk() if live else None,
-            refresher=Refresher(_index_update(ctx), survey=_due_survey(ctx), at_start=True),
+            refresher=Refresher(
+                _siftd(ctx, "ingest", "--skip-capture", "--no-survey"),  # who waits for it waits for no new survey
+                survey=_due_survey(ctx),
+                capture=_siftd(ctx, "capture"),
+                every=60 * every,
+                at_start=True,
+            ),
             names=(host, socket.gethostname(), *hosts),
         )
     except ValueError as exc:
@@ -408,6 +445,9 @@ def _run_serve(ns: argparse.Namespace, ctx: CallContext, *, stderr: TextIO) -> i
     if ui_dir is None:
         stderr.write(f"{NO_PAGE}\n")
     stderr.write(f"siftd serve listening on http://{host}:{port}/\n")
+    if every:
+        often = "every minute" if every == 1 else f"every {every:g} minutes"
+        stderr.write(f"taking in this machine's logs {often}; --ingest-every 0 turns that off\n")
     stderr.flush()
     uvicorn.run(app, host=host, port=port, log_level="info")
     return 0
@@ -451,13 +491,13 @@ def main(argv: list[str] | None = None, *, stdout: TextIO | None = None, stderr:
     use_ansi = resolve_ansi(stream=out, force_color=getattr(ns, "force_color", None))
     if ns.command == "peek":
         return _run_peek(ns, stdout=out, stderr=err, use_ansi=use_ansi)
-    if ns.command == "auth":
-        return cli_auth.run(ns, _opt_path(ns, "config_path"), stdout=out, stderr=err)
     try:
         ctx = _context_from_args(ns)
-    except tomllib.TOMLDecodeError as exc:
-        _err(f"config.toml cannot be read: {exc}", stderr=err)
+    except (tomllib.TOMLDecodeError, UnicodeDecodeError, OSError) as exc:
+        _err(f"{_opt_path(ns, 'config_path') or config_file()} cannot be read: {exc}", stderr=err)
         return 2
+    if ns.command == "auth":
+        return cli_auth.run(ns, ctx.config_path, stdout=out, stderr=err)
     if ns.command == "db":
         return cli_db.run(ns, ctx, stdout=out, stderr=err)
     if ns.command == "serve":

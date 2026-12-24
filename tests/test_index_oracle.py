@@ -36,7 +36,7 @@ from hypothesis import strategies as st
 from hypothesis.stateful import RuleBasedStateMachine, initialize, invariant, precondition, rule
 from rawcask import Address, Reader, Vault, VaultError
 from rawcask.address import disk_name
-from verify.helpers import LOG_DAMAGES, STORE_DAMAGES, RoamSession, damage_account, damage_store
+from verify.helpers import LOG_DAMAGES, STORE_DAMAGES, HeldBuild, RoamSession, damage_account, damage_store
 
 from siftd.annotations import append_annotation
 from siftd.capture import HostFacts, capture_source, erase_source, erase_sources
@@ -655,6 +655,8 @@ class NukeIndexMachine(RuleBasedStateMachine):
         self.synced = False
         self._inc_state_dropped = False
         self._oracle_checked = False
+        self.other_build: HeldBuild | None = None
+        self.other_ends_after = 0
         self.legacy_conv_ids: list[str] = []
         self.legacy_ext_ids: set[str] = set()
         self.known_refs: list[str] = []
@@ -664,6 +666,9 @@ class NukeIndexMachine(RuleBasedStateMachine):
         self._room.start()
 
     def teardown(self) -> None:
+        if self.other_build is not None:
+            with contextlib.suppress(StoresGoneError):
+                self.other_build.go_on()
         self._room.stop()
         for _store, mend in self.broken.values():
             mend()
@@ -1164,6 +1169,10 @@ class NukeIndexMachine(RuleBasedStateMachine):
         if sync_now:
             self._ingest()
             assert stood in (None, self.index_path.stat().st_ino), "rebuilt in full for what an update can do"
+            if self.other_build is not None:
+                self.other_ends_after -= 1
+                if not self.other_ends_after:
+                    self._another_rebuild_ends()
 
     def _tag_quiet(self, sid: str, state: Literal["present", "absent"]) -> None:
         append_annotation(
@@ -2562,6 +2571,25 @@ class NukeIndexMachine(RuleBasedStateMachine):
         self.synced = True
         self._inc_state_dropped = False
         self._oracle_checked = True
+
+    @precondition(lambda self: self.other_build is None)
+    @rule(ends_after=st.integers(1, 3))
+    def another_rebuild_reads_everything(self, ends_after: int) -> None:
+        """Somebody else makes the whole index too, which takes long: what it has read by now it puts in place once so
+        many ingests have ended."""
+        self.other_build = HeldBuild(functools.partial(self._rebuild_into, self.index_path))
+        self.other_ends_after = ends_after
+
+    def _another_rebuild_ends(self) -> None:
+        """What the index said by the last ingest it says still, whatever the other had read. The other leaves it as it
+        is where a store has gone that it has read, as an ingest does."""
+        assert self.other_build is not None
+        build, self.other_build = self.other_build, None
+        try:
+            build.go_on()
+        except StoresGoneError:
+            assert not any(self.accounts_dir.iterdir())
+        self._oracle_checked = False
 
     def _odd_in_the_vaults(self) -> set[tuple[str | None, str, str, str, int, int]]:
         """What there is to say of the logs as they stand, counted by their lines and without harnesslog."""
