@@ -612,7 +612,6 @@ def scan_vault_sources(
             sides_by_parent.setdefault((at.device, cls.parent_source), []).append((cls.side_rel, at))
 
     cut: frozenset[tuple[str, str]] | None = None
-    stand_ins: dict[Address, list[str]] = {}
     for harness in sorted(harness_list, key=lambda h: h.name if isinstance(h, UnknownFormat) else ""):
         addrs = sorted(
             primaries_by_harness[harness.name],
@@ -622,13 +621,13 @@ def scan_vault_sources(
             beside = sorted(sides_by_parent.get((at.device, at.source), ()), key=lambda side: (side[0], side[1].source))
             scanned = _scan_source(vault, harness, at, facts_by_parent.get((at.device, at.source)), beside)
             if cut is None:  # rawcask has read the erasure logs by now, and would have refused damaged ones
-                cut, stand_ins = _cut_sources(vault)
+                cut = _cut_sources(vault)
             if (at.device, at.source) in cut:
                 if scanned.damage is not None and scanned.generation is None:
                     raise scanned.damage
                 scanned = replace(scanned, cut=True)
             gens = (scanned.generation, scanned.facts_generation, *(side for _, side in scanned.side_generations))
-            yield replace(scanned, said=_said_in(vault, filter(None, gens), stand_ins))
+            yield replace(scanned, said=_said_in(vault, filter(None, gens)))
 
 
 def _scan_source(
@@ -675,19 +674,14 @@ def _is_of_one_source(vault: Reader, exc: VaultError | OSError) -> bool:
     return not any(str(exc).startswith(f"{exc.code}: {log}: ") for log in logs)
 
 
-def _said_in(vault: Reader, gens: Iterable[Generation], stand_ins: Mapping[Address, Iterable[str]]) -> dict[str, int]:
-    """What ``gens`` cost to read, by the sha256 of the chunk that each part is in now: of one with something erased in
-    it that is what stands in for it, and what was erased costs nothing."""
+def _said_in(vault: Reader, gens: Iterable[Generation]) -> dict[str, int]:
+    """What ``gens`` cost to read, by the sha256 of the chunk that each part is read from: of one with something erased
+    in it that is what stands in for it here, and one that is erased whole costs nothing."""
     said: Counter[str] = Counter()
     for gen in gens:
-        for chunk in gen.chunks:
-            first, end, sha = chunk.first_byte, chunk.first_byte + chunk.bytes, chunk.sha256
-            size = chunk.bytes - sum(max(0, min(end, at + n) - max(first, at)) for at, n in gen.erased)
-            if size < chunk.bytes:
-                named = (sha, *stand_ins.get(replace(gen.address, line=chunk.first_line or None), ()))
-                sha = next((one for one in named if kept_of(vault, one) is not None), sha)
-            if size > 0:
-                said[sha] += size + LINE_COSTS * chunk.lines
+        with contextlib.suppress(VaultError, OSError):  # A chunk that is damaged is met again by who reads the log.
+            for chunk in vault.read_from(gen.address) if gen.erased else gen.chunks:
+                said[chunk.sha256] += chunk.bytes + LINE_COSTS * chunk.lines
     return dict(said)
 
 
@@ -699,20 +693,14 @@ def kept_of(vault: Reader, sha256: str) -> int | None:
         return None
 
 
-def _cut_sources(vault: Reader) -> tuple[frozenset[tuple[str, str]], dict[Address, list[str]]]:
+def _cut_sources(vault: Reader) -> frozenset[tuple[str, str]]:
     """The primary sources that something is on record as erased from, by device and source, whatever their own files
-    say. What one device noted of its own capture is no part of them. And the chunks that ever stood in for the one
-    that starts at a line, after something was erased in it."""
-    cut, erased, stand_ins = set(), set(), dict[Address, list[str]]()
-    for record in _erasure_records(vault):
-        if text := record.get("erase"):
-            erased.add(Address.parse(text))
-        elif text := record.get("replace"):
-            stand_ins.setdefault(Address.parse(text), []).append(record["replacement"])
-    for at in erased:
+    say. What one device noted of its own capture is no part of them."""
+    cut = set()
+    for at in {Address.parse(text) for record in _erasure_records(vault) if (text := record.get("erase"))}:
         if (cls := classify_vault_source(at.source)) is not None and cls.kind != "facts":
             cut.add((at.device, cls.parent_source))
-    return frozenset(cut), stand_ins
+    return frozenset(cut)
 
 
 def _read_facts_envelope(
@@ -1078,21 +1066,45 @@ def _read_erasures(vault: Reader) -> _Erasures:
     return _Erasures([gen for gen in found if gen.erased], stand_ins)
 
 
-def parts_read(vault: Reader) -> Iterator[tuple[Address, tuple[str, ...]]]:
-    """Every part of every generation in ``vault`` that is not erased whole, by its source: the chunks that it may be
-    read from, by their sha256. That is the chunk its log names and, once something in it was erased, what any device
-    put in its place. It reads the logs, and does not look whether the chunks are there."""
-    stand_ins = _read_erasures(vault).stand_ins
+def parts_read(vault: Reader) -> Iterator[tuple[Address, str | None]]:
+    """Every part of every generation in ``vault`` that is not erased whole, by its source: the chunk that it is read
+    from (``Reader.read_from``), by its sha256; None for one with something erased in it of which nothing is left. It
+    does not look whether a chunk that nothing was erased from is there."""
     for at in vault.sources():
         for gen in _generations(vault, at):
+            if not gen.erased:
+                yield from ((at, chunk.sha256) for chunk in gen.chunks)
+                continue
+            read: dict[int, str] = {}
+            with _unless_altered():
+                read = {chunk.first_line: chunk.sha256 for chunk in vault.read_from(gen.address)}
             for chunk in gen.chunks:
                 first, end = chunk.first_byte, chunk.first_byte + chunk.bytes
-                gone = sum(max(0, min(end, start + size) - max(first, start)) for start, size in gen.erased)
-                if gone == 0:
-                    yield at, (chunk.sha256,)
-                elif gone < chunk.bytes:
-                    place = replace(gen.address, line=chunk.first_line or None)
-                    yield at, (chunk.sha256, *sorted(stand_ins.get(place, ())))
+                if sum(max(0, min(end, start + n) - max(first, start)) for start, n in gen.erased) < chunk.bytes:
+                    yield at, read.get(chunk.first_line)
+
+
+def chunks_read(vault: Reader) -> dict[Address, str]:
+    """What is read here for the chunk that starts at each of these lines, of every log with something erased in it. For
+    whoever copies the vault: what stands in for a chunk was chosen here, and nothing in the logs says which it is. Of a
+    log with a damaged chunk it says nothing."""
+    read: dict[Address, str] = {}
+    for gen in _read_erasures(vault).generations:
+        if gen.shape == "lines":
+            with _unless_altered():
+                read |= {
+                    replace(gen.address, line=chunk.first_line): chunk.sha256 for chunk in vault.read_from(gen.address)
+                }
+    return read
+
+
+@contextlib.contextmanager
+def _unless_altered() -> Iterator[None]:
+    try:
+        yield
+    except VaultError as exc:
+        if exc.code != "chunk-altered":
+            raise
 
 
 def erased_from(vault: Reader) -> set[tuple[str, str]]:

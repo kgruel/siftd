@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import datetime
 import functools
+import hashlib
 import io
 import json
 import os
@@ -49,6 +50,7 @@ from verify.helpers import (  # noqa: E402
 from siftd.annotations import append_annotation  # noqa: E402
 from siftd.capture import capture_source, erase_source  # noqa: E402
 from siftd.capture.exchange import (  # noqa: E402
+    ANNOTATIONS,
     PARCEL_LOG_BYTES,
     Diverged,
     ExchangeError,
@@ -1203,8 +1205,8 @@ def test_logs_a_machine_has_more_of_are_asked_about_once(tmp_path: Path, monkeyp
         bench = _machine(tmp_path / "bench", "bench")
         shutil.copytree(new.vault, bench.vault)
         push(laptop, side)
-        ask = client.request
-        monkeypatch.setattr(client, "request", lambda how, url, **kw: (asked.append(url), ask(how, url, **kw))[1])
+        ask = client.stream
+        monkeypatch.setattr(client, "stream", lambda how, url, **kw: (asked.append(url), ask(how, url, **kw))[1])
         capture((f"s{n:02}" for n in range(30)), b"one\ntwo\nthree\n")
         assert pull(laptop, side) == Moved() and sum(url.endswith("/lacking") for url in asked) == 4
         asked.clear()
@@ -1338,10 +1340,10 @@ class _Counted(httpx.Client):
     def __init__(self, client: TestClient) -> None:
         self._sends, self.sent = client, list[tuple[str, int]]()
 
-    def request(self, method: str, url: Any, **said: Any) -> httpx.Response:
+    def stream(self, method: str, url: Any, **said: Any) -> contextlib.AbstractContextManager[httpx.Response]:
         built = httpx.Request(method, url, json=said.get("json"), content=said.get("content"))
         self.sent.append((str(url).rpartition("/")[2], len(built.read())))
-        return self._sends.request(method, url, **said)
+        return self._sends.stream(method, url, **said)
 
 
 def test_the_largest_that_a_machine_sends_is_taken_and_no_request_may_be_much_larger(tmp_path: Path) -> None:
@@ -1400,6 +1402,25 @@ def test_a_log_longer_than_a_parcel_is_brought_back_whole(tmp_path: Path, monkey
             assert store.held("laptop") == laptop.held("laptop") and _read(store) == _read(laptop)
 
 
+def test_the_largest_that_a_server_answers_is_read(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A log of tags comes whole, however many parcels it would fill, and a chunk that is larger than nearly all are
+    comes too."""
+    monkeypatch.setattr("siftd.surface.remote.TARGET", 1 << 18)
+    app, _pushes = _sync_server(tmp_path / "hub")
+    hub, bench = Store(tmp_path / "hub/vault", tmp_path / "hub/tags", "hub"), _machine(tmp_path / "bench", "bench")
+    log = tmp_path / "s.jsonl"
+    log.write_bytes(b"".join(os.urandom(size).hex().encode() + b"\n" for size in (10, 1 << 19, 10, 1 << 19)))
+    Vault(hub.vault, "hub").capture("claude_code/large", log, target=1 << 18, force=True)
+    for n in range(45):  # each quote takes two bytes in the log, and four on its way
+        tag = f"{n}{'"' * 100_000}"
+        append_annotation(hub.annotations, "hub", target="session:claude_code/large", tag=tag, state="present", by="x")
+    with TestClient(app=app) as client:
+        asked = {ANNOTATIONS: [0, hashlib.sha256().hexdigest()]}
+        assert len(client.post("/api/v1/sync/devices/hub/lacking", json=asked).content) > MAX_PARCEL
+        pull(bench, _as(client, ""))
+    assert _read(bench) == _read(hub) and bench.held("hub") == hub.held("hub")
+
+
 @pytest.mark.parametrize("sign_in", [True, False])
 def test_a_route_is_reached_by_one_spelling_of_its_path(tmp_path: Path, sign_in: bool) -> None:
     """Whatever stands in front of a server and lets people through by the path sees the path that siftd goes by."""
@@ -1427,6 +1448,8 @@ def test_a_route_is_reached_by_one_spelling_of_its_path(tmp_path: Path, sign_in:
                 told = client.request(how, base + other)
                 assert told.status_code == 404 and (how == "HEAD" or "spelled" in told.text), (how, other)
             assert "spelled" not in client.request(how, base + path).text
+        nowhere = client.get("/api/v1/nowhere")
+        assert (nowhere.status_code, nowhere.json()) == (404, {"error": "there is no such address"})
 
 
 def test_a_server_without_sign_in_takes_a_push_into_its_own_store(tmp_path: Path) -> None:
@@ -1593,7 +1616,7 @@ class _Kept:
     """A client that outlives whoever closes it."""
 
     def __init__(self, client: httpx.Client) -> None:
-        self.request = client.request
+        self.stream = client.stream
 
     def close(self) -> None: ...
 

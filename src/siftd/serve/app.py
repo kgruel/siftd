@@ -15,7 +15,7 @@ from litestar.config.compression import CompressionConfig
 from litestar.datastructures import Headers, MutableScopeHeaders
 from litestar.di import Provide
 from litestar.enums import ScopeType
-from litestar.exceptions import HTTPException, PermissionDeniedException
+from litestar.exceptions import HTTPException, NotFoundException, PermissionDeniedException
 from litestar.middleware import ASGIMiddleware, DefineMiddleware
 from litestar.middleware.compression import CompressionMiddleware
 from litestar.response import Response
@@ -278,6 +278,7 @@ def create_app(
             EmbedderUnavailable: _err_handler(503, "embedder unavailable"),
             AmbiguousPrefixError: lambda _request, exc: Response(content=exc.to_dict(), status_code=400),
             ExchangeError: refused,
+            NotFoundException: lambda _request, _exc: Response({"error": "there is no such address"}, status_code=404),
             ValueError: _err_handler(400, "invalid request", scrub=False),
             FileNotFoundError: _err_handler(404, "resource not found"),
             LookupError: _err_handler(404, "resource not found"),

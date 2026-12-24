@@ -50,6 +50,7 @@ from siftd.capture.exchange import (
     ExchangeError,
     Held,
     Parcel,
+    StandIn,
     Store,
     Tail,
     Unexplained,
@@ -67,6 +68,7 @@ from siftd.capture.wire import (
     refusal_to_json,
 )
 from siftd.ids import OLD_KINDS, imported_source
+from siftd.index.fingerprints import scan_vault_fingerprints
 from siftd.paths import account_dirs, list_accounts
 from siftd.surface.backup import MARKER, BackupResult, back_up
 from siftd.surface.ops import CallContext, update_index_of
@@ -92,7 +94,9 @@ _SHA = st.sampled_from(["0" * 64, "f" * 64, "0" * 63, "F" * 64, "../etc"])
 _JSON = st.recursive(
     st.none() | st.booleans() | st.integers(-1, 3) | st.text(max_size=3) | _SHA,
     lambda inner: st.lists(inner, max_size=3)
-    | st.dictionaries(st.sampled_from(["tails", "log", "after", "data", "chunks", "x"]), inner, max_size=5),
+    | st.dictionaries(
+        st.sampled_from(["tails", "log", "after", "data", "chunks", "stand_ins", "x"]), inner, max_size=5
+    ),
     max_leaves=12,
 )
 
@@ -105,6 +109,9 @@ _JSON = st.recursive(
             after=_HELD,
             data=st.text(st.characters(codec="utf-8"), max_size=20).map(str.encode),
             chunks=st.lists(_SHA.filter(lambda sha: sha in ("0" * 64, "f" * 64)), max_size=3).map(tuple),
+            stand_ins=st.lists(
+                st.builds(StandIn, st.integers(1, 3), st.integers(1), st.just("0" * 64)), max_size=2
+            ).map(tuple),
         ),
         max_size=3,
     ),
@@ -254,6 +261,133 @@ def test_no_parcel_leaves_a_store_that_cannot_be_read(data: st.DataObject) -> No
         fold_annotations(read_annotations(target.annotations))
         push(laptop, hub)  # and it goes on as if nothing had been sent
         assert target is not hub or [*Reader(hub.vault).lines(Address("laptop", "claude_code/s", 1))]
+
+
+_HOWS = ["honest", "as long", "uneven", "longer", "too few", "far longer", "blank", "the next chunk"]
+
+
+def _forged(how: str, lines: list[bytes], left: list[int], following: list[bytes]) -> list[bytes]:
+    """Something to stand in for ``lines``, of which only those at the places ``left`` are not erased."""
+    text = [line if i in left else b"\n" for i, line in enumerate(lines)]
+    first, last = left[0], left[-1]
+    match how:
+        case "as long":
+            return [line.upper() for line in text]
+        case "uneven":
+            text[first], text[last] = b"X" + text[first], text[last][1:] or b"\n"
+        case "longer":
+            text[first] = b"X" + text[first]
+        case "too few":
+            text.pop(first)
+        case "far longer":
+            text[first] = b"X" * 99_999 + b"\n"
+        case "blank":
+            return [b"\n"] * len(text)
+        case "the next chunk":
+            return following
+    return text
+
+
+@given(
+    lines=st.lists(st.sampled_from([b"a\n", b"bb\n", b"cc\n", b"dddd\n"]), min_size=3, max_size=9),
+    gone=st.sets(st.integers(0, 8), min_size=1, max_size=3),
+    pick=st.integers(0, 2),
+    how=st.sampled_from(_HOWS),
+    here=st.sampled_from(["nothing", "nothing", "whole", "what is left"]),
+    sender=st.sampled_from(["honest", "lying", "lying", "silent"]),
+    apart=st.booleans(),
+)
+@example([b"a\n", b"bb\n", b"dddd\n", b"a\n", b"cc\n", b"dddd\n"], {0}, 0, "the next chunk", "nothing", "honest", True)
+@example(
+    [b"a\n", b"bb\n", b"dddd\n", b"a\n", b"cc\n", b"dddd\n"], {0, 3}, 0, "the next chunk", "nothing", "honest", False
+)
+@settings(max_examples=250, deadline=None)
+def test_what_stands_in_for_text_is_believed_only_where_none_of_it_is_here(
+    lines: list[bytes], gone: set[int], pick: int, how: str, here: str, sender: str, apart: bool
+) -> None:
+    """Any device's log may say that any text stands in for a chunk that something was erased from. A store that has the
+    chunk, or what was left of it, goes by that. One with nothing of it takes what the sender itself reads there, if
+    there may be so much of it. Nothing that is not read is kept, and what is read costs what is kept."""
+    gone = {n for n in gone if n < len(lines)}
+    with tempfile.TemporaryDirectory(prefix="siftd_stand_in_") as tmp:
+        root, at = Path(tmp), Address("laptop", "claude_code/s", 1)
+        hub, laptop = (Store(root / name / "vault", root / name / "tags", name) for name in ("hub", "laptop"))
+        vault, taker = Vault(laptop.vault, "laptop"), Vault(hub.vault, "hub")
+        (path := root / "s.jsonl").write_bytes(b"".join(lines))
+        vault.capture(at.source, path, target=8, force=True)
+        if here == "whole":
+            push(laptop, hub)
+        for n in sorted(gone):
+            erase_source(vault, replace(at, line=n + 1), reason="stand-in")
+        if here == "what is left":
+            push(laptop, hub)
+        chunks = vault.generation(at).chunks
+        ranges = [range(c.first_line - 1, c.first_line - 1 + c.lines) for c in chunks]
+        in_part = [i for i, which in enumerate(ranges) if 0 < len(gone.intersection(which)) < len(which)]
+        assume(in_part)
+        chunk, which = chunks[pick := in_part[pick % len(in_part)]], ranges[pick]
+        following = [b"\n" if n in gone else lines[n] for n in ranges[(pick + 1) % len(ranges)]]
+        was = lines[which.start : which.stop]
+        text = _forged(how, was, [i for i, n in enumerate(which) if n not in gone], following)
+
+        def between(texts: list[bytes]) -> list[int]:
+            """The bytes that are not erased, from one erased line to the next."""
+            sizes = [0]
+            for n, line in zip(which, texts, strict=True):
+                sizes = [*sizes, 0] if n in gone else [*sizes[:-1], sizes[-1] + len(line)]
+            return sizes
+
+        fits = len(text) == len(was) and between(text) == between(was) and len(b"".join(text)) <= chunk.bytes
+        sha, place = hashlib.sha256(b"".join(text)).hexdigest(), replace(at, line=chunk.first_line)
+        claim = {"v": 1, "when": "2026-12-22T10:00:00Z", "replace": str(place), "original": chunk.sha256}
+        tails = {tail.log: tail for parcel in laptop.parcels("laptop", {}) for tail in parcel.tails}
+        erasures, log = tails[ERASURES], tails[log_of(at.source)]
+        stray = hashlib.sha256(b"stray").hexdigest()
+        packed = {sha: rawcask_zstd.compress(b"".join(text)), stray: rawcask_zstd.compress(b"stray")}
+        packed |= dict(laptop.chunks(Parcel((log,)).chunks))
+        erasures = replace(erasures, data=json.dumps({**claim, "replacement": sha}).encode() + b"\n" + erasures.data)
+        if sender != "honest":
+            others = [one for one in log.stand_ins if one.first_line != chunk.first_line]
+            lie = [StandIn(1, chunk.first_line, sha)] if sender == "lying" else []
+            log = replace(log, chunks=(*log.chunks, sha, stray), stand_ins=(*others, *lie))
+        parcels = [Parcel((erasures,)), Parcel((log,))] if apart else [Parcel((erasures, log))]
+        if here == "whole" and apart:
+            here = "what is left"
+        if chunk.sha256 in log.chunks:
+            here = "whole"  # comes in with the log, as another part of it says the same
+        refused = here != "whole" and not (sender == "honest" or sender == "lying" and fits)
+        with pytest.raises(Unexplained) if refused else contextlib.nullcontext():
+            for parcel in parcels:
+                while lacking := hub.receive("laptop", parcel):
+                    hub.stage((one, packed[one]) for one in lacking)
+
+        now = [None if n in gone else line for n, line in enumerate(lines)]
+        if here == "nothing" and sender == "lying" and fits:
+            now[which.start : which.stop] = [None if n in gone else text[i] for i, n in enumerate(which)]
+        reads = [[line.data for line in taker.lines(source)] for source in taker.sources()]
+        assert reads == ([] if refused and here == "nothing" else [now])
+        kept = {p.stem: rawcask_zstd.decompress(p.read_bytes()) for p in hub.vault.rglob("*.zst")}
+        read = [part for source in taker.sources() for part in taker.read_from(source)]
+        assert set(kept) == {part.sha256 for part in read}
+        for found in scan_vault_sources(taker):
+            costs = [(part.sha256, len(kept[part.sha256]) + LINE_COSTS * part.lines) for part in read]
+            assert found.said == {one: sum(cost for other, cost in costs if other == one) for one in kept}
+
+        if len(log.stand_ins) > 1 or how == "honest":
+            back_up(root / "b", vault_dir=hub.vault, annotations_dir=root / "t", legacy_db=None, accounts_dir=None)
+            copy = Reader(root / "b" / "vault")
+            assert [[line.data for line in copy.lines(source)] for source in copy.sources()] == reads
+
+        if reads == [now] and now[which.start : which.stop] != [None if n in gone else lines[n] for n in which]:
+            before = scan_vault_fingerprints(hub.vault, device="hub").fingerprints
+            (path := root / "copy.jsonl").write_bytes(b"".join(was))
+            Vault(root / "bench" / "vault", "bench").capture("claude_code/copy", path, force=True)
+            push(Store(root / "bench" / "vault", root / "bench" / "tags", "bench"), hub)
+            assert [line.data for line in taker.lines(at)] == [
+                None if n in gone else line for n, line in enumerate(lines)
+            ]
+            after = scan_vault_fingerprints(hub.vault, device="hub").fingerprints
+            assert all(after[log] != seen for log, seen in before.items())  # the index has to read it again
 
 
 _TEXTS = [b"\n" * 60, b"a\n", b"z" * 900 + b"\n"]
@@ -1216,8 +1350,9 @@ class CaptureEraseHeadlessMachine(RuleBasedStateMachine):
                     continue
                 texts = [line.data for line in self.analyzer.lines(gen.address)]
                 for chunk in gen.chunks:
-                    left = [t for t in texts[chunk.first_line - 1 :][: chunk.lines] if t is not None]
-                    says += sum(map(len, left)) + LINE_COSTS * chunk.lines * bool(left)
+                    lines = texts[chunk.first_line - 1 :][: chunk.lines]
+                    if any(line is not None for line in lines):  # of one that is erased, its end is still read
+                        says += sum(len(line or b"\n") for line in lines) + LINE_COSTS * chunk.lines
             assert sum(found.said.values()) == says
             assert all(kept_of(self.analyzer, sha) for sha in found.said)
 
@@ -1356,7 +1491,7 @@ class ExchangeMachine(RuleBasedStateMachine):
     Both have a session of their own and a copy of one session. Every line is written once, so its text names it. They
     exchange with a hub that holds everything, and with ``work``, which may hold that one session only. Either may
     import what an old database had of that session: its rows, whose text nobody can compare with the log's, by
-    themselves or beside the log, or its names alone.
+    themselves or beside the log, or its names alone. And either may forge what stands in for a chunk of the other's.
     """
 
     def __init__(self) -> None:
@@ -1374,6 +1509,7 @@ class ExchangeMachine(RuleBasedStateMachine):
         self.erased: set[bytes] = set()
         self.tagged: list[AnnotationEvent] = []
         self.indexed: dict[str, set[tuple[str, str]]] = {name: set() for name in _SPOKES}
+        self.forged: set[str] = set()  # chunks that nothing may be read from
 
     _names = (*_SPOKES, "hub", "work")
 
@@ -1417,6 +1553,52 @@ class ExchangeMachine(RuleBasedStateMachine):
             assert line.data is not None
             erase_source(vault, line.address, reason="exchange")
             self.erased.add(line.data)
+
+    @rule(
+        name=st.sampled_from(_SPOKES),
+        pick=st.integers(0, 50),
+        log=st.sampled_from(_SPOKES),  # no server takes what others put into its own
+        as_long=st.booleans(),
+        kept=st.booleans(),
+    )
+    def forge_a_stand_in(self, name: str, pick: int, log: str, as_long: bool, kept: bool) -> None:
+        """Erase a line of what somebody else wrote, as any machine may, and say in the log of any device that another
+        text stands in for the rest of its chunk; perhaps one that is also in a log of this machine's own."""
+        vault = Vault(self.stores[name].vault, name)
+        logs = [at for at in vault.sources() if at.device != name and at.source not in _IMPORTS]
+        if not logs:
+            return
+        gen = vault.generation(logs[pick % len(logs)])
+        chunk = gen.chunks[pick % len(gen.chunks)]
+        at = replace(gen.address, line=chunk.first_line)
+        lines = [line.data for line in itertools.islice(vault.lines(at), chunk.lines)]
+        if lines[0] is not None and any(line is not None for line in lines[1:]):
+            erase_source(vault, at, reason="exchange")
+            self.erased.add(lines[0])
+            lines[0] = None
+        if None not in lines or not any(lines):
+            return
+        self.count += len(lines)
+        made = [b"\n" if line is None else b"made-%05d\n" % (self.count - n) for n, line in enumerate(lines)]
+        text = b"".join(made if as_long else [*made[:-1], b"X" * 99 + made[-1]])
+        sha = hashlib.sha256(text).hexdigest()
+        if kept:
+            self.count += 1
+            own = (name, f"claude_code/{name}-{self.count}")
+            self.written[own] = text.splitlines(keepends=True)
+            path = self.root / name / "logs" / f"forged-{self.count}.jsonl"
+            path.write_bytes(text)
+            vault.capture(own[1], path, force=True)
+        else:
+            self.forged.add(sha)
+        chunk_file = vault.root / "chunks" / sha[:2] / f"{sha}.zst"
+        chunk_file.parent.mkdir(parents=True, exist_ok=True)
+        chunk_file.write_bytes(rawcask_zstd.compress(text))
+        record = {"v": 1, "when": "2026-12-22T10:00:00Z", "replace": str(at), "original": chunk.sha256}
+        erasures = vault.root / "devices" / log / ERASURES
+        erasures.parent.mkdir(exist_ok=True)
+        with erasures.open("ab") as fh:
+            fh.write(json.dumps({**record, "replacement": sha}).encode() + b"\n")
 
     @rule(device=st.sampled_from(_SPOKES), source=st.sampled_from([_ROWS, _ROWS, _MORE, _OLD_NAMES]))
     def import_from_an_old_database(self, device: str, source: str) -> None:
@@ -1516,6 +1698,7 @@ class ExchangeMachine(RuleBasedStateMachine):
             assert self._texts(Reader(work.vault), at) == self._texts(reader, at)
         self._rows_go_with_the_conversation(reader, unsure)
         spared = {self.written[at.device, at.source][n] for at in unsure for n in range(len(self._texts(reader, at)))}
+        spared.add(b"\n")  # what is left of a line, which a forged log says too
         for name, store in self.stores.items():
             # A tag set on one server is told to the machines, and by them to no other server
             other = {"hub": "work", "work": "hub"}.get(name)
@@ -1524,6 +1707,7 @@ class ExchangeMachine(RuleBasedStateMachine):
                 assert fold_annotations(read_annotations(store.annotations)) == fold_annotations(said)
             Vault(store.vault, store.device).settle()
             for zst in store.vault.glob("chunks/*/*.zst"):
+                assert zst.stem not in self.forged
                 kept = set(rawcask_zstd.decompress(zst.read_bytes()).splitlines(keepends=True))
                 assert not kept & (self.erased - spared)
 
@@ -1568,7 +1752,9 @@ class ExchangeMachine(RuleBasedStateMachine):
         assert {event.target for event in read_annotations(work.annotations)} <= {f"session:{_OPEN}"}
         logs = [path.read_text() for path in work.vault.glob(f"devices/*/{ERASURES}")]
         assert not any(f"/claude_code/{name}" in log for log in logs for name in _SPOKES)
-        others = {text for (_, source), said in self.written.items() if source not in _SHARED for text in said}
+        others = {text for (_, source), said in self.written.items() if source not in _SHARED for text in said} - {
+            b"\n"
+        }
         for zst in work.vault.parent.rglob("*.zst"):
             assert others.isdisjoint(rawcask_zstd.decompress(zst.read_bytes()).splitlines(keepends=True))
 

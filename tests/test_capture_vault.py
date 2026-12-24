@@ -1481,7 +1481,8 @@ def test_exchange_leaves_out_only_the_log_whose_text_is_nowhere(tmp_path: Path) 
 def test_exchange_reads_no_chunk_twice_and_holds_none_whole(tmp_path: Path) -> None:
     """A chunk of 32 MB that packs to 1 kB, named once by each of three logs: each may be read, and is read a piece at
     a time. Together they say too much for one parcel, so the sender hands them over one by one. A log that names the
-    chunk over and over is left out, by a server and by a machine that pulls alike, and what else there is goes over."""
+    chunk over and over is left out, by a server and by a machine that pulls alike, and so is one that is said to be
+    read from as much where it had two lines; what else there is goes over."""
     text = bytes(32 << 20)
     sha, packed = hashlib.sha256(text).hexdigest(), rawcask_zstd.compress(text)
     evil, laptop = _exchange_store(tmp_path, "evil", b"one\n"), _exchange_store(tmp_path, "laptop", b"two\n")
@@ -1503,6 +1504,18 @@ def test_exchange_reads_no_chunk_twice_and_holds_none_whole(tmp_path: Path) -> N
     hub.stage(evil.chunks(first.chunks))
     with pytest.raises(TooLarge, match="over and over"):
         hub.receive("evil", replace(first, tails=tuple(t for t in first.tails if "bomb" not in t.log)))
+
+    (path := tmp_path / "cut.jsonl").write_bytes(b"one\ntwo\n")
+    cut = Vault(evil.vault, "evil").capture("claude_code/cut", path, force=True).address
+    erase_source(Vault(evil.vault, "evil"), replace(cut, line=1))
+    stand_in = b"\n" + text + b"\n"
+    sha = hashlib.sha256(stand_in).hexdigest()
+    (evil.vault / "chunks" / sha[:2]).mkdir(parents=True, exist_ok=True)
+    (evil.vault / "chunks" / sha[:2] / f"{sha}.zst").write_bytes(rawcask_zstd.compress(stand_in))
+    chosen = {"v": 1, "when": "2026-12-22T10:00:00Z", "at": f"{cut}:1", "sha256": sha, "bytes": len(stand_in)}
+    with (evil.vault / "stand-ins.jsonl").open("a") as fh:
+        fh.write(json.dumps(chosen) + "\n")
+    del stand_in
     tracemalloc.start()
     try:
         moved = push(evil, hub), pull(laptop, evil)
@@ -1511,10 +1524,11 @@ def test_exchange_reads_no_chunk_twice_and_holds_none_whole(tmp_path: Path) -> N
         tracemalloc.stop()
     assert most < len(text) / 4
     for store, by in zip((hub, laptop), moved, strict=True):
-        (left,) = by.left_out
-        assert left[:2] == ("evil", "sources/opencode/bomb.jsonl") and isinstance(left.why, TooLarge)
-        assert "31.2 GB" in str(left.why)
-        assert set(evil.held("evil")) - set(store.held("evil")) == {left.log}
+        left = {log: why for _, log, why in by.left_out}
+        bomb = left["sources/opencode/bomb.jsonl"]
+        assert isinstance(bomb, TooLarge) and "31.2 GB" in str(bomb)
+        assert isinstance(left["sources/claude_code/cut.jsonl"], Unexplained)
+        assert set(evil.held("evil")) - set(store.held("evil")) == set(left) and len(left) == 2
 
 
 def test_chunks_that_wait_for_their_logs_take_no_more_room_than_they_may(
@@ -1565,6 +1579,24 @@ def test_chunks_that_wait_for_their_logs_take_no_more_room_than_they_may(
     for noise in (os.urandom(3000) for _ in range(12)):
         hub.stage([(hashlib.sha256(noise).hexdigest(), rawcask_zstd.compress(noise))])
     assert taken_in.stem in waiting()
+
+
+def test_a_chunk_is_kept_before_the_next_is_asked_for(tmp_path: Path) -> None:
+    """Together they may be more than fits in memory: whoever is at the other end says how large they are."""
+    laptop, hub = _exchange_store(tmp_path, "laptop"), _exchange_store(tmp_path, "hub")
+    log = tmp_path / "s.jsonl"
+    log.write_bytes(b"".join(os.urandom(500).hex().encode() + b"\n" for _ in range(20)))
+    Vault(laptop.vault, "laptop").capture("claude_code/s", log, target=1000, force=True)
+    given = list[str]()
+
+    class Watched(Store):
+        def chunks(self, sha256s: Iterable[str]) -> Iterator[tuple[str, bytes]]:
+            for sha in sha256s:
+                assert {path.stem for path in tmp_path.glob("hub/vault-incoming/*")} == set(given)
+                yield from super().chunks([sha])
+                given.append(sha)
+
+    assert push(Watched(laptop.vault, laptop.annotations, "laptop"), hub).logs and len(given) == 20
 
 
 @pytest.mark.parametrize("over", [0, 1])

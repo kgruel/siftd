@@ -57,7 +57,7 @@ PARCEL_LOG_BYTES, _PARCEL_CHUNKS = 4 << 20, 64  # what is sent at once, or one l
 # says more is one text, named or packed over and over, and costs its sender nothing.
 UNPACKS_TO, BESIDES = 100, MAX_CHUNK
 # The most a log of tags or of erasures holds, about 250,000 lines: every reader reads all of it, each time.
-_MAX_ABOUT_ALL = 1 << 26
+MAX_ABOUT_ALL = 1 << 26
 _STAGED_FOR = 3600.0  # seconds a chunk waits for its log: an exchange given up must not keep text for good
 # The most of them that wait at once, in bytes: what the largest log there may be packs to at the worst. For more, those
 # that have waited longest go, and whose push that breaks off sends them again.
@@ -102,6 +102,14 @@ class Held:
 _NOTHING = Held.of(b"")
 
 
+class StandIn(NamedTuple):
+    """What a store reads in place of a chunk that something was erased from: the one that starts at this line."""
+
+    generation: int
+    first_line: int
+    sha256: str
+
+
 @dataclass(frozen=True)
 class Tail:
     """The end of a log, for a store that holds ``after`` of it; of one about every session, lines it may lack."""
@@ -109,8 +117,9 @@ class Tail:
     log: str  # ERASURES, ANNOTATIONS, or the path of a manifest in the device's folder
     after: Held
     data: bytes
-    #: The chunks it is read with: those it names, and for one that text was erased from, what stands in for it.
+    #: The chunks it is read with, of those it names; and what the sender reads for the others.
     chunks: tuple[str, ...] = ()
+    stand_ins: tuple[StandIn, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -121,7 +130,9 @@ class Parcel:
 
     @property
     def chunks(self) -> tuple[str, ...]:
-        return tuple(dict.fromkeys(sha for tail in self.tails for sha in tail.chunks))
+        return tuple(
+            dict.fromkeys(sha for tail in self.tails for sha in (*tail.chunks, *(one.sha256 for one in tail.stand_ins)))
+        )
 
 
 class LeftOut(NamedTuple):
@@ -222,13 +233,23 @@ def _is_manifest(log: str) -> bool:
         return False
 
 
+class _Erasures(NamedTuple):
+    """Every record of an erasure, and whose it is, by the device and the source it is about; and the chunks that
+    something else stands in for."""
+
+    of: dict[tuple[str, str], list[tuple[str, bytes]]]
+    cut: set[str]
+
+
 @lru_cache(maxsize=64)
-def _erasures_in(logs: tuple[tuple[Path, int, int], ...]) -> dict[tuple[str, str], list[tuple[str, bytes]]]:
-    found: dict[tuple[str, str], list[tuple[str, bytes]]] = {}
+def _erasures_in(logs: tuple[tuple[Path, int, int], ...]) -> _Erasures:
+    found = _Erasures({}, set())
     for path, _size, _changed in logs:
         for line in _lines(_whole_lines(path.read_bytes())):
-            at = _erased(json.loads(line))
-            found.setdefault((at.device, at.source), []).append((path.parent.name, line))
+            at = _erased(record := json.loads(line))
+            found.of.setdefault((at.device, at.source), []).append((path.parent.name, line))
+            if "replace" in record:
+                found.cut.add(str(record.get("original")))  # nothing else holds it against anything
     return found
 
 
@@ -236,6 +257,16 @@ def _named_chunks(log: str, data: bytes) -> Iterator[str]:
     """The chunks a session's log names. A log about every session needs none."""
     for record in _records(log, data) if log not in _ABOUT_ALL else ():
         yield from (chunk["sha256"] for chunk in record.get("chunks", ()))
+
+
+def _stand_ins_of(device: str, parcel: Parcel) -> dict[Address, str]:
+    """What whoever sent ``parcel`` reads for the chunk that starts at each of these lines."""
+    return {
+        Address(device, source_of(tail.log), one.generation, one.first_line): one.sha256
+        for tail in parcel.tails
+        if tail.log not in _ABOUT_ALL
+        for one in tail.stand_ins
+    }
 
 
 def _spoken(tail: Tail) -> int:
@@ -372,8 +403,7 @@ class Store:
         """The devices whose erasures this store holds."""
         return [p.parent.name for p in self._erasure_logs()]
 
-    def _erasures(self) -> dict[tuple[str, str], list[tuple[str, bytes]]]:
-        """Every record of an erasure, and whose it is, by the device and the source it is about."""
+    def _erasures(self) -> _Erasures:
         stats = ((p, p.stat()) for p in self._erasure_logs())
         return _erasures_in(tuple((p, stat.st_size, stat.st_mtime_ns) for p, stat in stats))
 
@@ -424,34 +454,34 @@ class Store:
 
     def _parcel(self, device: str, tails: list[Tail]) -> Parcel:
         with sync_lock(self.vault) if any(tail.log not in _ABOUT_ALL for tail in tails) else contextlib.nullcontext():
-            return Parcel(tuple(replace(tail, chunks=tuple(self._read_with(device, tail))) for tail in tails))
+            return Parcel(tuple(self._with_chunks(device, tail) for tail in tails))
 
     def _has(self, sha256: str) -> bool:
         return self._chunk_path(sha256).is_file()
 
-    def _read_with(self, device: str, tail: Tail) -> Iterator[str]:
-        """The chunks to read ``tail`` with. Of one that text was erased from, what stands in for it, also where the
-        whole one is still here for another log's sake; and none for one that is erased altogether."""
+    def _with_chunks(self, device: str, tail: Tail) -> Tail:
+        """``tail`` with the chunks to read it with. Of one that text was erased from, what stands in for it, also where
+        the whole one is still here for another log's sake; and none for one that is erased altogether."""
         named = dict.fromkeys(_named_chunks(tail.log, tail.data))
-        if not named or not (records := self._erasures().get((device, source_of(tail.log)))):
-            yield from (sha for sha in named if self._has(sha))
-            return
-        stand_ins: dict[str, list[str]] = {}
-        for record in (json.loads(line) for _, line in records):
-            if "replace" in record:
-                stand_ins.setdefault(record["original"], []).append(record["replacement"])
-        reader, given = Reader(self.vault), set()
-        erased_of = cache(lambda number: reader.generation(Address(device, source_of(tail.log), number)).erased)
+        if not named or (device, source_of(tail.log)) not in self._erasures().of:
+            return replace(tail, chunks=tuple(filter(self._has, named)))
+        reader, whole, stand_ins = Reader(self.vault), dict[str, None](), list[StandIn]()
+
+        @cache
+        def read_from(number: int) -> dict[int, str]:
+            chunks = reader.read_from(Address(device, source_of(tail.log), number))
+            return {chunk.first_byte: chunk.sha256 for chunk in chunks}
+
         for record in _records(tail.log, tail.data):
-            erased = erased_of(record["generation"])
             for chunk in record.get("chunks", ()):
-                sha, first, end = chunk["sha256"], chunk["first_byte"], chunk["first_byte"] + chunk["bytes"]
-                if any(at <= first and end <= at + size for at, size in erased):
+                sha = read_from(record["generation"]).get(chunk["first_byte"])
+                if sha is None or not self._has(sha):
                     continue
-                touched = any(at < end and first < at + size for at, size in erased)
-                whole = [sha] if self._has(sha) else []
-                given.update([s for s in stand_ins.get(sha, ()) if self._has(s)] or whole if touched else whole)
-        yield from sorted(given)
+                if sha == chunk["sha256"]:
+                    whole[sha] = None
+                else:
+                    stand_ins.append(StandIn(record["generation"], chunk["first_line"], sha))
+        return replace(tail, chunks=tuple(whole), stand_ins=tuple(stand_ins))
 
     def chunks(self, sha256s: Iterable[str]) -> Iterator[tuple[str, bytes]]:
         """Chunks as they are kept, packed. Raises :class:`ExchangeError` for one that is no longer here."""
@@ -528,22 +558,24 @@ class Store:
         paths = [(tail, self._paths(device, tail.log)) for tail in parcel.tails]
         self._check(parcel)
         for tail, kept in paths:
-            if tail.log in _ABOUT_ALL and sum(p.stat().st_size for p in kept if p.is_file()) > _MAX_ABOUT_ALL:
-                raise TooLarge(f"{device}: {tail.log} is full, with {in_bytes(_MAX_ABOUT_ALL)}")
+            if tail.log in _ABOUT_ALL and sum(p.stat().st_size for p in kept if p.is_file()) > MAX_ABOUT_ALL:
+                raise TooLarge(f"{device}: {tail.log} is full, with {in_bytes(MAX_ABOUT_ALL)}")
         vault = Vault(self.vault, self.device)
         news: set[str] = set()
-        with sync_lock(self.vault):
-            told = self._told(device, parcel)
+        with sync_lock(self.vault), tempfile.TemporaryDirectory(prefix="siftd-parcel-") as tmp:
+            trial = Vault(tmp, "check")
+            told = self._told(device, parcel, trial)
             absent = [sha for sha in parcel.chunks if not self._has(sha)]
             if lacking := tuple(sha for sha in absent if not self._staged(sha).is_file()):
                 return lacking
             try:
-                self._hold_against_chunks(device, parcel, told)
+                read_from = self._hold_against_chunks(device, parcel, told, trial)
             except ExchangeError:
                 for sha in absent:
                     self._staged(sha).unlink(missing_ok=True)
                 raise
-            for sha in absent:
+            taken = read_from.intersection(absent)  # no log here would be read from any other
+            for sha in taken:
                 self._chunk_path(sha).parent.mkdir(parents=True, exist_ok=True)
                 # It stays here too until its log is in: if this is cut off, tidy() finds it
                 with contextlib.suppress(FileExistsError):  # another exchange has just brought it
@@ -553,11 +585,14 @@ class Store:
                 if _append(tail, kept):
                     news.add(tail.log)
             os.sync()  # once: each by itself would wait for the disk as long as all of them
+        sent = _stand_ins_of(device, parcel)
         if ERASURES in news:
             self._clear_staging(older_than=0)
-            vault.settle(gc=True)  # also of chunks that came in for a log which then never did
-        elif any((device, source_of(t.log)) in self._erasures() for t in parcel.tails if t.log not in _ABOUT_ALL):
-            vault.settle()  # what is erased here may just have come in once more
+            vault.settle(gc=True, sent=sent)  # also of chunks that came in for a log which then never did
+        elif not taken.isdisjoint((on_record := self._erasures()).cut) or any(
+            (device, source_of(t.log)) in on_record.of for t in parcel.tails if t.log not in _ABOUT_ALL
+        ):
+            vault.settle(sent=sent)  # what is erased here may just have come in once more
         for sha in absent:
             self._staged(sha).unlink(missing_ok=True)
         return ()
@@ -594,39 +629,43 @@ class Store:
             except (*_MISSHAPEN, VaultError) as exc:
                 raise ExchangeError(f"{tail.log}: a record is not one siftd writes") from exc
 
-    def _told(self, device: str, parcel: Parcel) -> list[_Told]:
-        """What the sessions' logs in ``parcel`` say anew, generation by generation. Raises where a log is not in the
-        form a vault reads, where it does not go on as ``rawcask`` writes it, and where it says too much."""
+    def _told(self, device: str, parcel: Parcel, trial: Vault) -> list[_Told]:
+        """What the sessions' logs in ``parcel`` say anew, generation by generation, and they in the vault for a
+        ``trial``. Raises where a log is not in the form a vault reads, where it does not go on as ``rawcask`` writes
+        it, and where it says too much."""
         told: list[_Told] = []
-        with tempfile.TemporaryDirectory(prefix="siftd-parcel-") as tmp:
-            trial = Vault(tmp, "check")
-            for tail in (tail for tail in parcel.tails if tail.log not in _ABOUT_ALL):
-                held = self._read(device, tail.log)[: tail.after.size]
-                if Held.of(held) != tail.after:
-                    raise Diverged(f"{device}: {tail.log} has changed since it was compared")
-                going_on = _last_generation(held)
-                path = trial.root / "devices" / device / tail.log
-                try:
-                    records = list(_records(tail.log, going_on + tail.data))
-                    path.parent.mkdir(parents=True, exist_ok=True)
-                    path.write_bytes(going_on + tail.data)
-                    trial.generation(Address(device, source_of(tail.log)))  # reads every record as a vault does
-                    told += _generations(tail.log, records, known=going_on.count(b"\n"))
-                except ExchangeError:
-                    raise
-                except (*_MISSHAPEN, VaultError, OSError) as exc:
-                    what = exc.code if isinstance(exc, VaultError) else type(exc).__name__
-                    raise ExchangeError(f"{device}: {tail.log} is not a manifest siftd writes ({what})") from exc
+        for tail in (tail for tail in parcel.tails if tail.log not in _ABOUT_ALL):
+            held = self._read(device, tail.log)[: tail.after.size]
+            if Held.of(held) != tail.after:
+                raise Diverged(f"{device}: {tail.log} has changed since it was compared")
+            going_on = _last_generation(held)
+            path = trial.root / "devices" / device / tail.log
+            try:
+                records = list(_records(tail.log, going_on + tail.data))
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(going_on + tail.data)
+                trial.generation(Address(device, source_of(tail.log)))  # reads every record as a vault does
+                told += _generations(tail.log, records, known=going_on.count(b"\n"))
+            except ExchangeError:
+                raise
+            except (*_MISSHAPEN, VaultError, OSError) as exc:
+                what = exc.code if isinstance(exc, VaultError) else type(exc).__name__
+                raise ExchangeError(f"{device}: {tail.log} is not a manifest siftd writes ({what})") from exc
         for gen in told:
             if why := too_large(f"{device}: {gen.log}", gen.bytes, gen.lines):
                 raise TooLarge(why)
         return told
 
-    def _hold_against_chunks(self, device: str, parcel: Parcel, told: list[_Told]) -> None:
-        """Raise unless the chunks that ``told`` names are here, or are erased; hold what it says of them; and would
-        not come to far more text than is kept of it. Each is unpacked once, however often it is named, and only when
-        all of that has been found of its size."""
+    def _hold_against_chunks(self, device: str, parcel: Parcel, told: list[_Told], trial: Vault) -> set[str]:
+        """The chunks that ``told`` will be read from. Raises unless they are here, or are erased; hold what it says of
+        them; and would not come to far more text than is kept of it. Each is unpacked once, however often it is named,
+        and only when all of that has been found of its size.
+
+        Of what stands in for a chunk with something erased in it, only what the sender reads there is taken, and only
+        where ``rawcask`` would read it, had it nothing else: anybody can make one and say so.
+        """
         sent, erased = set(parcel.chunks), self._erased_of(device, parcel, {source_of(gen.log) for gen in told})
+        stand_ins = _stand_ins_of(device, parcel)
 
         @cache
         def kept(sha256: str) -> tuple[Path, int] | None:
@@ -635,27 +674,33 @@ class Store:
                     return path, path.stat().st_size
             return None
 
-        said: dict[str, set[tuple[int | None, int | None]]] = {}  # of each chunk to read: its bytes and its lines
+        said: dict[str, set[tuple[int, int | None]]] = {}  # of each chunk to read: its bytes and its lines
         new_of: dict[str, _Weighed] = {}  # by log, of the generation with the most: of them all only the last is read
+        stands_in: dict[Address, list[tuple[Chunk, str]]] = {}
         for gen in told:
-            all_of_it, new, gone = _Weighed(), _Weighed(), erased[source_of(gen.log)]
+            at = Address(device, source_of(gen.log), gen.number)
+            all_of_it, new, gone = _Weighed(), _Weighed(), erased[at.source]
+            here = Reader(self.vault).read_from(at) if gen.known and gone.runs.get(gen.number) else ()
+            reads = {chunk.first_line: chunk.sha256 for chunk in here}
             for i, chunk in enumerate(gen.chunks):
                 if gone.whole(gen, chunk):
                     continue
-                named = (chunk.sha256, *gone.stand_ins.get((gen.number, chunk.first_line), ()))
-                sha = next((sha for sha in named if kept(sha)), None)
-                if sha is None:
+                sha = chunk.sha256
+                if not kept(sha):
+                    place = replace(at, line=chunk.first_line or None)
+                    sha = reads.get(chunk.first_line, sha) if i < gen.known else stand_ins.get(place, sha)
+                if (there := kept(sha)) is None:
                     if i < gen.known:
                         continue
-                    why = f"{device}: some of the text of {gen.log} is gone, and nothing says that it was erased"
-                    raise Unexplained(why)
-                _, packed = kept(sha) or (None, 0)
+                    raise Unexplained(_GONE.format(device=device, log=gen.log))
+                _, packed = there
                 all_of_it.add(chunk, sha, packed)
                 if i >= gen.known:
                     new.add(chunk, sha, packed)
-                    # What stands in for a chunk has a line for each of its lines, and an erased one is empty
-                    size = chunk.bytes if sha == chunk.sha256 else None
-                    said.setdefault(sha, set()).add((size, chunk.lines if gen.shape == "lines" else None))
+                    if sha == chunk.sha256:
+                        said.setdefault(sha, set()).add((chunk.bytes, chunk.lines if gen.shape == "lines" else None))
+                    else:
+                        stands_in.setdefault(at, []).append((chunk, sha))
             all_of_it.check(f"{device}: {gen.log}")
             new_of[gen.log] = max(new_of.get(gen.log, new), new, key=lambda weighed: weighed.says)
         _Weighed.sum(new_of.values()).check(f"what is sent of {device} at once")
@@ -663,19 +708,48 @@ class Store:
             path, _ = kept(sha) or (self._chunk_path(sha), 0)
             with path.open("rb") as packed_chunk:
                 held = _measured(sha, packed_chunk)
-            if held is None or any(
-                size not in (held[0], None) or lines not in (held[1], None) for size, lines in as_said
-            ):
+            if held is None or any(size != held[0] or lines not in (held[1], None) for size, lines in as_said):
                 raise ExchangeError(f"{device}: a log says something else of chunk {sha} than what it holds")
+        lines = (line for source in {at.source for at in stands_in} for line in erased[source].lines)
+        self._hold_stand_ins(stands_in, lines, stand_ins, trial)
+        return {*said, *(sha for places in stands_in.values() for _, sha in places)}
+
+    def _hold_stand_ins(
+        self,
+        stands_in: dict[Address, list[tuple[Chunk, str]]],
+        erasures: Iterable[bytes],
+        sent: dict[Address, str],
+        trial: Vault,
+    ) -> None:
+        """Raise unless each generation that is new, in the vault for a ``trial``, would be read from what is said to
+        stand in for these chunks of it. None is unpacked further than the longest chunk that it stands in for."""
+        longest: dict[str, int] = {}
+        for chunk, sha in itertools.chain.from_iterable(stands_in.values()):
+            longest[sha] = max(longest.get(sha, 0), chunk.bytes)
+        for sha, most in longest.items():
+            path = self._chunk_path(sha) if self._has(sha) else self._staged(sha)
+            with path.open("rb") as packed_chunk:
+                if _measured(sha, packed_chunk, at_most=most) is None:
+                    continue  # so the vault for the trial has none of it
+            there = trial.root / "chunks" / sha[:2] / path.name
+            there.parent.mkdir(parents=True, exist_ok=True)
+            there.symlink_to(path.absolute())
+        log = trial.root / "devices" / "check" / ERASURES
+        log.parent.mkdir(parents=True, exist_ok=True)
+        log.write_bytes(b"".join(erasures))
+        for at, places in stands_in.items():
+            reads = {chunk.first_line: chunk.sha256 for chunk in trial.read_from(at, sent=sent)}
+            if any(reads.get(chunk.first_line) != sha for chunk, sha in places):
+                raise Unexplained(_GONE.format(device=at.device, log=log_of(at.source)))
 
     def _erased_of(self, device: str, parcel: Parcel, sources: set[str]) -> dict[str, _Erased]:
         """What is erased of ``sources``, here already or by what ``parcel`` says."""
-        said = {source: [line for _, line in self._erasures().get((device, source), ())] for source in sources}
+        said = {source: [line for _, line in self._erasures().of.get((device, source), ())] for source in sources}
         for tail in (tail for tail in parcel.tails if tail.log == ERASURES):
             for line in _lines(tail.data):
                 if (at := _erased(json.loads(line))).device == device and at.source in sources:
                     said[at.source].append(line)
-        return {source: _Erased.of(map(json.loads, lines)) for source, lines in said.items()}
+        return {source: _Erased.of(lines) for source, lines in said.items()}
 
 
 @dataclass(frozen=True)
@@ -737,23 +811,19 @@ def _generations(log: str, records: Iterable[dict], known: int) -> Iterator[_Tol
 @dataclass(frozen=True)
 class _Erased:
     """What is erased of one source: runs of lines by generation, each from its first to the one after its last; and
-    the chunks that stand in for the one that starts at a line."""
+    the ``lines`` that say so."""
 
     runs: dict[int, list[tuple[int, float]]]
-    stand_ins: dict[tuple[int, int], list[str]]
+    lines: list[bytes]
 
     @classmethod
-    def of(cls, records: Iterable[dict]) -> _Erased:
+    def of(cls, lines: list[bytes]) -> _Erased:
         found: dict[int, list[tuple[int, float]]] = {}
-        stand_ins: dict[tuple[int, int], list[str]] = {}
-        for record in records:
+        for record in (record for record in map(json.loads, lines) if "erase" in record):
             at = _erased(record)
             line = at.line or 0
-            if "erase" in record:
-                end = line + record["lines"] if at.line is not None else math.inf
-                found.setdefault(at.generation or 0, []).append((line, end))
-            else:
-                stand_ins.setdefault((at.generation or 0, line), []).append(record["replacement"])
+            end = line + record["lines"] if at.line is not None else math.inf
+            found.setdefault(at.generation or 0, []).append((line, end))
         runs: dict[int, list[tuple[int, float]]] = {}
         for number, spans in found.items():
             merged = runs[number] = []
@@ -762,7 +832,7 @@ class _Erased:
                     merged[-1] = (merged[-1][0], max(merged[-1][1], end))
                 else:
                     merged.append((first, end))
-        return cls(runs, stand_ins)
+        return cls(runs, lines)
 
     def whole(self, gen: _Told, chunk: Chunk) -> bool:
         """Whether nothing of ``chunk`` is left to read. Of a file that is kept as it is, all or nothing is erased."""
@@ -816,17 +886,19 @@ class _AsItStands(Mapping[str, Held]):
         return sum(1 for _ in self)
 
 
+_GONE = "{device}: some of the text of {log} is gone, and nothing that is erased there explains it"
+
 #: What a reader of these logs runs into where a record has another shape than siftd gives it.
 _MISSHAPEN = (AttributeError, KeyError, TypeError, ValueError)
 
 
-def _measured(sha256: str, packed: BinaryIO) -> tuple[int, int] | None:
+def _measured(sha256: str, packed: BinaryIO, at_most: int = MAX_CHUNK) -> tuple[int, int] | None:
     """How many bytes and lines the chunk ``sha256`` holds; None when ``packed`` does not unpack to it, or to more than
-    a chunk holds. Only it says how much, so it is unpacked a piece at a time, and no piece is kept. A chunk ends with
+    it may hold. Only it says how much, so it is unpacked a piece at a time, and no piece is kept. A chunk ends with
     the line that fills it, so it has a line a byte at most."""
     unpacker, digest, size, lines, last = zstd.ZstdDecompressor(), hashlib.sha256(), 0, 0, b""
     try:
-        while not unpacker.eof and size <= MAX_CHUNK and lines <= TARGET:
+        while not unpacker.eof and size <= at_most and lines <= TARGET:
             more = packed.read(1 << 20) if unpacker.needs_input else b""
             if unpacker.needs_input and not more:
                 return None
@@ -835,7 +907,7 @@ def _measured(sha256: str, packed: BinaryIO) -> tuple[int, int] | None:
             size, lines, last = size + len(piece), lines + piece.count(b"\n"), piece[-1:] or last
     except zstd.ZstdError:
         return None
-    if not unpacker.eof or unpacker.unused_data or packed.read(1) or size > MAX_CHUNK or digest.hexdigest() != sha256:
+    if not unpacker.eof or unpacker.unused_data or packed.read(1) or size > at_most or digest.hexdigest() != sha256:
         return None
     return size, lines + (last not in (b"", b"\n"))
 
@@ -872,14 +944,19 @@ def _append(tail: Tail, kept: list[Path]) -> bool:
 def _deliver(device: str, parcel: Parcel, of: Side, to: Side) -> Moved:
     """Hand ``parcel`` over, chunks first. If a log in it cannot be taken in, the others still are."""
     sent = sum(len(tail.data) for tail in parcel.tails)
+
+    def counted(chunks: Iterable[tuple[str, bytes]]) -> Iterator[tuple[str, bytes]]:
+        nonlocal sent
+        for sha, packed in chunks:
+            sent += len(packed)
+            yield sha, packed
+
     try:
         for _ in range(_STAGED_AGAIN + 1):
             if not (lacking := to.receive(device, parcel)):
                 return Moved(sent, logs=frozenset((device, tail.log) for tail in parcel.tails))
             for some in itertools.batched(lacking, _PARCEL_CHUNKS):
-                batch = list(of.chunks(some))
-                sent += sum(len(packed) for _, packed in batch)
-                to.stage(batch)
+                to.stage(counted(of.chunks(some)))  # one by one: together they may be more than fits in memory
         raise TooLarge(f"{len(lacking)} of its chunks were sent and are not there any more: exchange again")
     except (Unexplained, TooLarge) as exc:
         if len(parcel.tails) == 1:
@@ -941,7 +1018,7 @@ def offered(ours: Store, theirs: Side, chosen: Chosen | None = None) -> Iterator
     @cache
     def said_there(device: str) -> dict[str, frozenset[bytes]]:
         manifests = {log: there for log, there in held(device).items() if log not in _ABOUT_ALL}
-        tails = [tail for parcel in theirs.parcels(device, manifests) for tail in parcel.tails]
+        tails = (tail for parcel in theirs.parcels(device, manifests) for tail in parcel.tails)
         return {tail.log: frozenset(_lines(tail.data)) for tail in tails if tail.log in _ABOUT_ALL}
 
     def unsaid(device: str, log: str, is_for_them: Callable[[bytes], bool]) -> Iterator[tuple[str, Parcel]]:
