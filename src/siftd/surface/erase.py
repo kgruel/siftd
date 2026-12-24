@@ -22,6 +22,7 @@ from siftd.ids import imported_ref, parse_session_ref
 from siftd.index.query import Logged, logs_of_conversation
 from siftd.legacy.rows import still_in_old_database
 from siftd.paths import account_dirs
+from siftd.surface.render import counted
 
 _BY = re.compile(r'by ("(?:[^"\\]|\\.)*")(?:: (.*))?\Z', re.DOTALL)
 _MAX_REASON = 500
@@ -94,7 +95,7 @@ def plan_erasure(
     if count and agents is None and not (refused and _why_not(family)):
         refused = CannotErase(
             "has_agents",
-            f"it sent {count:,} agent{'' if count == 1 else 's'}, whose logs hold what it told them: say whether they "
+            f"it sent {counted(count, 'agent')}, whose logs hold what it told them: say whether they "
             "are to be erased too",
             total=count,
         )

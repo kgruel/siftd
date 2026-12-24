@@ -1483,7 +1483,7 @@ def test_db_push_sends_what_config_says_and_db_pull_brings_it_back(
         assert siftd("laptop", "db", "push", "hub")[0] == 1  # nothing is indexed yet, so no project is known
         assert siftd("laptop", "ingest", "--skip-capture", "--no-atlas")[0] == 0
         rc, out, err = siftd("laptop", "db", "push", "hub", "--dry-run")
-        assert rc == 0 and "Would send 1 session" in out and "/code/api" in out and "diary" not in out
+        assert rc == 0 and "Would send 1 conversation" in out and "/code/api" in out and "diary" not in out
         assert "no project here is called 'apu'" in err
         assert not (tmp_path / "hub" / "accounts").exists()
 
@@ -1492,7 +1492,7 @@ def test_db_push_sends_what_config_says_and_db_pull_brings_it_back(
         assert siftd("laptop", "db", "push", "hub")[1] == "Nothing new for hub\n"
         assert not any(b"diary" in path.read_bytes() for path in (tmp_path / "hub").rglob("*") if path.is_file())
 
-        assert siftd("bench", "db", "pull", "hub")[1].startswith("Pulled 1 session from hub")
+        assert siftd("bench", "db", "pull", "hub")[1].startswith("Pulled 1 conversation from hub")
         (tmp_path / "bench" / "index.db").unlink()  # as if it had been busy: what is in the vault is read next time
         assert siftd("bench", "db", "pull", "hub")[1] == "Nothing new on hub\n"
         listed = json.loads(siftd("bench", "query", "--set-aside", "--json")[1])["conversations"]

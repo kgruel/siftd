@@ -27,6 +27,7 @@ from siftd.index.fingerprints import UnreadableAccount, reading
 from siftd.index.query import IndexState, UnreadLog, get_index_state
 from siftd.index.rebuild import StoreDirs, look_over, store_dirs
 from siftd.paths import account_dirs, list_accounts
+from siftd.surface.render import counted
 
 HARNESSLOG_ISSUES = "https://github.com/kgruel/harnesslog/issues"
 _EXAMPLES = 5  # logs that a line of an ingest names
@@ -84,7 +85,7 @@ def no_account(folder: Path) -> Remainder:
 
 def not_recognized(records: int) -> Remainder:
     """The line of an ingest: what it is about stands in the answer of ``siftd doctor``."""
-    what = "1 record is of a kind" if records == 1 else f"{records:,} records are of kinds"
+    what = f"{counted(records, 'record')} {'is of a kind' if records == 1 else 'are of kinds'}"
     note = f"{what} that harnesslog {harnesslog.__version__} does not know: `siftd doctor` says which"
     return Remainder(kind="not-recognized", note=note, count=records)
 
@@ -97,20 +98,21 @@ def _named(what: Sequence[str]) -> str:
 def unread(logs: Sequence[UnreadLog]) -> Remainder:
     """The line of an ingest: what may be done about them stands in the answer of ``siftd doctor``."""
     which = _named([f"{log.at}{f' of {log.owner}' if log.owner else ''} ({log.kind})" for log in logs])
-    what = "1 log cannot be read and is" if len(logs) == 1 else f"{len(logs):,} logs cannot be read and are"
+    what = f"{counted(len(logs), 'log')} cannot be read and {'is' if len(logs) == 1 else 'are'}"
     note = f"{what} left out of the index: {which}. `siftd doctor` says what may help"
     return Remainder(kind="log-unread", note=note, count=len(logs))
 
 
 def not_captured(logs: Sequence[NotCaptured]) -> Remainder:
     which = _named([f"{log.path} ({log.kind})" for log in logs])
-    what = "1 log" if len(logs) == 1 else f"{len(logs):,} logs"
-    return Remainder(kind="log-not-captured", note=f"{what} could not be captured: {which}", count=len(logs))
+    note = f"{counted(len(logs), 'log')} could not be captured: {which}"
+    return Remainder(kind="log-not-captured", note=note, count=len(logs))
 
 
 def _only_in_old_database(count: int, legacy_db: Path | None) -> Remainder:
-    what, them = ("1 conversation is", "it") if count == 1 else (f"{count:,} conversations are", "them")
-    note = f"{what} only in {legacy_db}, the database of siftd 0.17: `siftd db import` takes {them} into the vault"
+    are, them = ("is", "it") if count == 1 else ("are", "them")
+    only = f"{counted(count, 'conversation')} {are} only in {legacy_db}, the database of siftd 0.17"
+    note = f"{only}: `siftd db import` takes {them} into the vault"
     return Remainder(kind="old-database", note=note)
 
 

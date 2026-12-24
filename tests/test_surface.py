@@ -35,7 +35,7 @@ from faceplate import Answer, BadInput, Caller, NotFound, Remainder, Unavailable
 from faceplate import call as faceplate_call
 from ftsvec import EmbedderUnavailable
 from harnesslog.decoders import HARNESSES, claude_code
-from hypothesis import assume, given
+from hypothesis import assume, given, settings
 from hypothesis import strategies as st
 from rawcask import Address, Erased, Pass, Reader, Vault, VaultError
 from verify.helpers import (
@@ -281,7 +281,9 @@ def test_ops_capture_erase_rebuild_ingest_tag_config(tmp_path: Path, monkeypatch
         facts_pass=sample_pass,
     )
 
-    monkeypatch.setattr(capture_vault, "capture_all", lambda vault, **kw: [sample_cap])
+    still = Pass(address=sample_addr, reason="unchanged", lines=0, bytes=0, held=0, chunks=())
+    unchanged = replace(sample_cap, source="claude_code/s2", primary=still)
+    monkeypatch.setattr(capture_vault, "capture_all", lambda vault, **kw: [sample_cap, unchanged])
     monkeypatch.setattr(capture_vault, "capture_source", lambda vault, h, p, **kw: sample_cap)
     monkeypatch.setattr(
         capture_vault, "erase_source", lambda vault, addr, **kw: Erased(removed=("chunk1",), held_by=())
@@ -313,7 +315,8 @@ def test_ops_capture_erase_rebuild_ingest_tag_config(tmp_path: Path, monkeypatch
 
     # capture (all + single path + bad harness)
     cap_out = to_json(faceplate_call(cat, ops["capture"], {"harness": "claude_code"}, source="json", caller=caller))
-    assert cap_out["captured"] == 1 and cap_out["device"] == "myhost-local"
+    assert cap_out["captured"] == 2 and cap_out["device"] == "myhost-local"
+    assert [log["source"] for log in cap_out["results"]] == ["claude_code/s1"]  # with which something happened
     cap_single = to_json(
         faceplate_call(
             cat,
@@ -354,9 +357,11 @@ def test_ops_capture_erase_rebuild_ingest_tag_config(tmp_path: Path, monkeypatch
     assert ing_out["capture"] is None and ing_out["index"]["from_vault"] == 4
     left_out = {"not_indexed": 3, "not_indexed_commands": 2, "not_indexed_empty": 1}
     assert reb_out.items() >= left_out.items() and ing_out["index"].items() >= left_out.items()
-    assert "**not_indexed:** 3" in render.render_markdown(ing_out)
+    assert "3 conversations with nothing said in them are not listed." in render.render_markdown(
+        reb_out, op_name="rebuild"
+    )
     ing_full = to_json(faceplate_call(cat, ops["ingest"], {}, source="json", caller=caller))
-    assert ing_full["capture"]["captured"] == 1
+    assert ing_full["capture"]["captured"] == 2
 
     # tag validation + apply
     tag_out = to_json(
@@ -746,6 +751,11 @@ def test_the_first_index_is_announced_to_a_person(
     """Before it is made: that it is, and that siftd.db is only read. At the end: what to do with siftd.db. Neither
     with --json or --quiet, and the next run says nothing of either."""
     monkeypatch.setenv("HOME", str(tmp_path))  # where an ingest looks for logs
+    cleared = tmp_path / ".claude" / "projects" / "p" / "cleared.jsonl"  # in which nobody said anything
+    cleared.parent.mkdir(parents=True)
+    said = {"type": "user", "sessionId": "cleared", "uuid": "u", "timestamp": "2026-05-03T10:00:00Z"}
+    cleared.write_text(json.dumps({**said, "message": {"content": "<command-name>/clear</command-name>"}}) + "\n")
+    os.utime(cleared, (0, 0))
     for output in ((), ("--md",), ("--json",), ("--quiet",)):
         ctx = _ctx(tmp_path / f"run{''.join(output)}")
         assert ctx.legacy_db is not None
@@ -761,10 +771,12 @@ def test_the_first_index_is_announced_to_a_person(
         assert ("capturing the logs" in err) is (person and command == ("ingest",))
         assert (f"{ctx.legacy_db}, the database of siftd 0.17, is only read" in err) is (person and old_database)
         assert ("siftd db import" in out) is (person and old_database)
+        assert ("nothing said in it is not listed" in out) is (person and command == ("ingest",))
         if output == ("--json",):
             assert json.loads(out)["remainder"] == []
         rc, out, err = _siftd(*argv)
         assert (rc, err) == (0, "") and "siftd db import" not in out
+        assert command == ("rebuild",) or "not listed" not in out  # an ingest says it the first time only
         assert not old_database or ctx.legacy_db.read_bytes() == as_it_was
 
 
@@ -830,6 +842,156 @@ def test_resolve_ansi_and_print_rendered_no_color_discipline(monkeypatch: pytest
         {"use_ansi": False, "no_color": True},
         {"use_ansi": True, "no_color": False},
     ]
+
+
+def _log_read(source: str = "claude_code/s1", *, lines: int = 0, held: int = 0) -> dict[str, Any]:
+    """A log as ``capture.results`` names it."""
+    return {"source": source, "reason": "appended", "lines": lines, "bytes": 100 * lines, "held": held}
+
+
+def _index_made(conversations: int, **counts: int) -> dict[str, Any]:
+    nothing = {"from_legacy": 0, "not_indexed": 0, "vectors_taken_over": 0, "vectors_embedded": 0}
+    return {"sessions_indexed": conversations, **nothing, **counts}
+
+
+def test_what_a_command_did_is_said_in_words() -> None:
+    """In a terminal and as Markdown alike."""
+    grown = [*(_log_read(lines=2) for _ in range(12)), _log_read(held=9), _log_read(held=9)]
+    upgraded = _index_made(7, not_indexed=1, vectors_taken_over=3, vectors_embedded=4) | {"first_index": True}
+    tagged = [{"tag": "review", "status": "applied", "count": 0}, {"tag": "keep", "status": "applied", "count": 1}]
+    cases: list[tuple[str, dict[str, Any], list[str]]] = [
+        (
+            "ingest",
+            {"capture": {"captured": 3583, "results": grown}, "index": _index_made(3560, not_indexed=41)},
+            [
+                "12 logs were new or had grown, of 3,583; 2 are still being written and come later.",
+                "3,560 conversations in the index.",
+            ],
+        ),
+        (
+            "ingest",
+            {"capture": {"captured": 8, "results": [_log_read(held=9)]}, "index": _index_made(1)},
+            ["Nothing new: 1 conversation in the index; 1 log is still being written and comes later."],
+        ),
+        (
+            "ingest",
+            {"capture": {"captured": 0, "results": []}, "index": upgraded},
+            [
+                "No logs found.",
+                "7 conversations in the index.",
+                "1 conversation with nothing said in it is not listed.",
+                "7 texts made ready for search by meaning, 3 of them taken over from siftd 0.17.",
+            ],
+        ),
+        (
+            "rebuild",
+            _index_made(1, from_legacy=1, vectors_taken_over=1),
+            [
+                "Made the index: 1 conversation.",
+                "1 of them is only in siftd.db.",
+                "1 text made ready for search by meaning, taken over from siftd 0.17.",
+            ],
+        ),
+        ("capture", {"captured": 8, "results": []}, ["Nothing new in 8 logs."]),
+        ("capture", {"captured": 1, "results": [_log_read(lines=1)]}, ["Captured claude_code/s1: 1 line."]),
+        (
+            "capture",
+            {"captured": 1, "results": [_log_read(held=9)]},
+            ["claude_code/s1 is still being written: --force takes it now."],
+        ),
+        (
+            "tag",
+            {"named": "s_abc123456789012345678901", "results": tagged},
+            ["s_abc1234567 had the tag review already.", "Tagged s_abc1234567 keep."],
+        ),
+        (
+            "tag",
+            {"conversation": "session:claude_code/s1", "results": [{"tag": "a", "status": "removed", "count": 1}]},
+            ["Took the tag a off claude_code/s1."],
+        ),
+        ("tag", {"status": "renamed", "old_name": "a", "new_name": "b"}, ["Renamed the tag a to b."]),
+        (
+            "erase",
+            {"erased": ["s_aaaaaaaaaaaa", "s_bbbbbbbbbbbb"]},
+            [
+                "Erased 2 conversations for good: s_aaaaaaaaaa and s_bbbbbbbbbb.",
+            ],
+        ),
+        (
+            "erase",
+            {"address": "cap:a/x@1", "removed_chunks": [], "held_by": ["cap:a/y@1"]},
+            ["Erased cap:a/x@1.", "Some of the same text is still in cap:a/y@1: erase that too to be rid of it."],
+        ),
+        (
+            "config",
+            {"config": {"serve": {"port": 8484, "hosts": ["box.lan"]}}},
+            ["serve.port = 8484", 'serve.hosts = ["box.lan"]'],
+        ),
+        ("config", {"key": "serve.port", "found": False, "value": None}, ["serve.port is not set."]),
+        (
+            "config",
+            {"key": "serve.port", "value": 8484, "path": "/c/config.toml"},
+            ["Set serve.port = 8484 in /c/config.toml."],
+        ),
+    ]
+    for op_name, data, words in cases:
+        assert render.render_markdown(data, op_name=op_name) == "\n".join(words), (op_name, data)
+        shown = io.StringIO()
+        render.emit(data, op_name=op_name, stream=shown, use_ansi=False)
+        assert [line.rstrip() for line in shown.getvalue().splitlines()] == words
+
+
+_HOW_MANY = st.sampled_from([0, 1, 2, 1000, 1234567])
+_NOUNS = "conversation|log|text|line|reply|prompt|tool call|project|token"
+
+
+@st.composite
+def _answers(draw: st.DrawFn) -> tuple[str, dict[str, Any]]:
+    """What a command that counts something answers, with any counts."""
+    logs = st.lists(st.builds(_log_read, lines=_HOW_MANY, held=_HOW_MANY), max_size=2)
+    capture = {"captured": draw(_HOW_MANY), "results": draw(logs)}
+    fields = ("from_legacy", "not_indexed", "vectors_taken_over", "vectors_embedded")
+    index = _index_made(draw(_HOW_MANY), **{name: draw(_HOW_MANY) for name in fields})
+    index["first_index"] = draw(st.booleans())
+    counts = {name: draw(_HOW_MANY) for name in ("conversations", "projects", "prompts", "responses", "tool_calls")}
+    named = [{"name": "claude_code", "conversation_count": draw(_HOW_MANY)}]
+    stats = {"counts": counts, "harness_counts": named, "top_projects": named, "models": ["m"]}
+    stats |= {"activity_window": ["2026-11-01T00:00:00Z"] * 2, "db_size_bytes": draw(_HOW_MANY)}
+    used = {"input": draw(_HOW_MANY), "output": draw(_HOW_MANY)}
+    priced = {"total": draw(st.none() | st.floats(0, 1e6))}
+    priced |= {"priced_input_tokens": draw(_HOW_MANY), "priced_output_tokens": 0}
+    economy = {"scope": {"model": None, "workspace_id": None}, "conversations": draw(_HOW_MANY), "tokens": used}
+    economy |= {"cache": {"hit_pct": 0.0}, "cost": priced, "by_model": []}
+    ids = ["s_abc"] * draw(st.sampled_from([1, 2, 1000]))
+    return draw(
+        st.sampled_from(
+            [
+                ("ingest", {"capture": draw(st.sampled_from([None, capture])), "index": index}),
+                ("rebuild", index),
+                ("capture", capture),
+                ("stats", stats),
+                ("stats", economy),
+                ("erase", {"erased": ids}),
+            ]
+        )
+    )
+
+
+@given(answer=_answers())
+@settings(max_examples=300)
+def test_the_words_of_a_command_count_one_and_many_and_separate_thousands(
+    answer: tuple[str, dict[str, Any]],
+) -> None:
+    op_name, data = answer
+    said = render.render_markdown(data, op_name=op_name)
+    for count, noun in re.findall(rf"(?<![\d,.])(\d[\d,]*) ({_NOUNS})\b", said):
+        assert count == "1", f"{count} {noun}: {said}"
+    assert not re.search(
+        r"(?<![\d,.])1 (conversations|logs|texts|lines|replies|prompts|tool calls|projects|tokens)\b", said
+    )
+    assert not re.search(r"(?<![\d,.])1 (of them |\w+ )?(are|were|come)\b", said), said
+    assert not re.search(r"(?<![\d,.-])\d{4,}(?![\d-])", said), said
+    assert "$0.00" not in said or data["cost"]["total"] == 0
 
 
 def test_render_markdown_terminal_json_and_mistune_elements() -> None:
@@ -1114,6 +1276,10 @@ def test_cli_faceplate_commands_aliases_and_exit_codes(tmp_path: Path, monkeypat
     out, err = io.StringIO(), io.StringIO()
     rc = cli_main(["annotate", "-e", "s_1", "-t", "pin", "--json"], stdout=out, stderr=err)
     assert rc == 0 and json.loads(out.getvalue())["results"][0]["status"] == "applied"
+
+    # what was tagged is named, also where the index cannot be asked for its ID
+    assert _siftd("annotate", "-e", "s_1", "-t", "pin") == (0, "Tagged s_1 pin.\n", "")
+    assert _siftd("config")[1].startswith("Nothing is set: ")
 
     # export outputs pure markdown by default
     out, err = io.StringIO(), io.StringIO()
@@ -2535,13 +2701,14 @@ def test_upgrading_takes_the_old_vectors_over_and_says_so(
         assert (counts["vectors_taken_over"], counts["vectors_embedded"], answer["remainder"]) == (3, 1, [])
         assert counts["chunks_with_vectors"] == 4
     printed = _run("rebuild", "printed")
-    assert "vectors_taken_over: 3" in printed and "vectors_embedded: 1" in printed and "old-vectors" not in printed
+    said = "4 texts made ready for search by meaning, 3 of them taken over from siftd 0.17."
+    assert said in printed and "old-vectors" not in printed
     declined = json.loads(_run("rebuild", "declined", "--no-include-legacy", "--json"))
     assert (declined["vectors_taken_over"], declined["vectors_embedded"], declined["remainder"]) == (0, 4, [])
 
     old.write_bytes(b"not a database" * 99)
     printed = _run("rebuild", "broken")
-    assert "vectors_taken_over: 0" in printed and "vectors_embedded: 4" in printed
+    assert "4 texts made ready for search by meaning." in printed
     assert f"! [old-vectors] no vectors were taken from {old}: it could not be read (file is not a database)" in printed
 
 

@@ -9,7 +9,7 @@ from __future__ import annotations
 import json
 import os
 import sys
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import asdict, is_dataclass
 from functools import lru_cache
 from pathlib import Path
@@ -217,6 +217,16 @@ def markdown_to_block(text: str, *, width: int | None = None, indent: str = "") 
 # --- Markdown document output rendering --------------------------------------
 
 
+def counted(count: int, one: str, many: str | None = None) -> str:
+    """``count`` of something in words: "1 log", "3,560 conversations"."""
+    return f"{count:,} {one if count == 1 else many or f'{one}s'}"
+
+
+def sized(size: int) -> str:
+    """A number of bytes, in MiB or, under a tenth of one, in KiB."""
+    return f"{size / 2**20:,.1f} MiB" if size >= 2**20 // 10 else f"{size / 2**10:,.1f} KiB"
+
+
 def _fmt_num(val: Any, kind: str) -> str:
     if val is None:
         return "-"
@@ -338,19 +348,15 @@ _MOST_KINDS = 20  # of a list in the answer of `siftd doctor`; --json has them a
 def _doctor_entries(entries: Sequence[Mapping[str, Any]]) -> list[str]:
     lines = []
     for e in entries[:_MOST_KINDS]:
-        count = "1 record" if e["records"] == 1 else f"{e['records']:,} records"
+        count = counted(e["records"], "record")
         since = f" since {e['since'][:10]}" if e["since"] else ""
         whose = f" of {e['owner']}" if e.get("owner") else ""
         lines += [
-            f"- {e['harness']} `{e['reason']}`: {count} in {_logs(e['logs'])}{since}",
+            f"- {e['harness']} `{e['reason']}`: {count} in {counted(e['logs'], 'log')}{since}",
             f"  first at {e['example']}{whose}",
         ]
     more = len(entries) - _MOST_KINDS
     return [*lines, f"- and {more:,} more: --json lists them all"] if more > 0 else lines
-
-
-def _logs(count: int) -> str:
-    return "1 log" if count == 1 else f"{count:,} logs"
 
 
 def _doctor_unread(answer: Mapping[str, Any]) -> list[str]:
@@ -361,12 +367,12 @@ def _doctor_unread(answer: Mapping[str, Any]) -> list[str]:
         by_kind.setdefault((log["kind"], log["why"]), []).append(f"  {log['address']}{whose}")
     lines = []
     for (kind, why), named in sorted(by_kind.items(), key=lambda entry: (-len(entry[1]), entry[0])):
-        lines += [f"- {_logs(len(named))} (`{kind}`): {why}", *named[:_MOST_KINDS]]
+        lines += [f"- {counted(len(named), 'log')} (`{kind}`): {why}", *named[:_MOST_KINDS]]
         if (more := len(named) - _MOST_KINDS) > 0:
             lines.append(f"  and {more:,} more: --json lists them all")
     erase = next((log["erase"] for log in unread if "erase" in log), None)
     return [
-        f"{_logs(len(unread))} could not be read. Nothing of what they say is in the index:",
+        f"{counted(len(unread), 'log')} could not be read. Nothing of what they say is in the index:",
         "",
         *lines,
         "",
@@ -417,6 +423,232 @@ def _is_doctor(payload: Mapping[str, Any]) -> bool:
     return "not_recognized" in payload and "findings" in payload
 
 
+# --- What a command that changes or reports something says, to a person -------
+
+_MOST_NAMED = 10  # of a list in such an answer; --json has them all
+
+
+def _and(names: Sequence[str]) -> str:
+    """ "a", "a and b", "a, b and c"."""
+    return " and ".join(filter(None, (", ".join(names[:-1]), names[-1])))
+
+
+def _some(names: Sequence[str]) -> str:
+    more = len(names) - _MOST_NAMED
+    return f"{', '.join(names[:_MOST_NAMED])} and {more:,} more" if more > 0 else _and(names)
+
+
+def _logs_read(capture: Mapping[str, Any]) -> tuple[int, int]:
+    """How many of the logs a capture names had something new for the vault, and how many are still being written."""
+    results = capture.get("results") or ()
+    return sum(r["bytes"] > 0 for r in results), sum(r["held"] > 0 for r in results)
+
+
+def _still_written(held: int, *, of_logs: bool = False) -> str:
+    if not held:
+        return ""
+    what = counted(held, "log") if of_logs else f"{held:,}"
+    return f"; {what} {'is' if held == 1 else 'are'} still being written and {'comes' if held == 1 else 'come'} later"
+
+
+def _said_of_logs(capture: Mapping[str, Any]) -> str:
+    total, (new, held) = capture["captured"], _logs_read(capture)
+    if not total:
+        return "No logs found."
+    if not new:
+        return f"Nothing new in {counted(total, 'log')}{_still_written(held)}."
+    were = "was" if new == 1 else "were"
+    return f"{counted(new, 'log')} {were} new or had grown, of {total:,}{_still_written(held)}."
+
+
+def _said_capture(payload: Mapping[str, Any]) -> list[str]:
+    results = payload["results"]
+    if payload["captured"] != 1 or len(results) != 1:
+        return [_said_of_logs(payload)]
+    log = results[0]  # one log, by its name
+    name = log["source"]
+    if log["bytes"]:
+        got = counted(log["lines"], "line") if log["lines"] else sized(log["bytes"])
+        rest = "; the rest is still being written and comes later" if log["held"] else ""
+        return [f"Captured {name}: {got}{rest}."]
+    if log["held"]:
+        return [f"{name} is still being written: --force takes it now."]
+    return [f"{name} is no longer there." if log["reason"] == "missing" else f"Nothing new in {name}."]
+
+
+def _said_not_listed(index: Mapping[str, Any]) -> list[str]:
+    if not (count := index["not_indexed"]):
+        return []
+    in_them, are = ("it", "is") if count == 1 else ("them", "are")
+    return [f"{counted(count, 'conversation')} with nothing said in {in_them} {are} not listed."]
+
+
+def _said_searchable(index: Mapping[str, Any]) -> list[str]:
+    """What was made ready for search by meaning in this run, if anything was."""
+    taken, made = index["vectors_taken_over"], index["vectors_embedded"]
+    if not taken + made:
+        return []
+    old = f", {f'{taken:,} of them ' if made else ''}taken over from siftd 0.17" if taken else ""
+    return [f"{counted(taken + made, 'text')} made ready for search by meaning{old}."]
+
+
+def _said_ingest(payload: Mapping[str, Any]) -> list[str]:
+    capture, index = payload["capture"], payload["index"]
+    there = f"{counted(index['sessions_indexed'], 'conversation')} in the index"
+    first = index.get("first_index", False)
+    if capture is None:
+        lines = [f"{there}."]
+    elif first or not capture["captured"] or _logs_read(capture)[0]:
+        lines = [_said_of_logs(capture), f"{there}."]
+    else:
+        lines = [f"Nothing new: {there}{_still_written(_logs_read(capture)[1], of_logs=True)}."]
+    return [*lines, *(_said_not_listed(index) if first else []), *_said_searchable(index)]
+
+
+def _said_rebuild(payload: Mapping[str, Any]) -> list[str]:
+    lines = [f"Made the index: {counted(payload['sessions_indexed'], 'conversation')}."]
+    if old := payload["from_legacy"]:
+        lines.append(f"{old:,} of them {'is' if old == 1 else 'are'} only in siftd.db.")
+    return [*lines, *_said_not_listed(payload), *_said_searchable(payload)]
+
+
+def _said_tag(payload: Mapping[str, Any]) -> list[str]:
+    if payload.get("status") == "renamed":
+        return [f"Renamed the tag {payload['old_name']} to {payload['new_name']}."]
+    if payload.get("status") == "deleted":
+        return [f"Deleted the tag {payload['tag_name']}."]
+    if named := payload.get("named"):
+        what = str(named)[:12] if str(named).startswith("s_") else str(named)  # an ID, as `siftd query` shows it
+    else:
+        what = str(payload.get("conversation", "it")).removeprefix("session:")
+    subject = "It" if what == "it" else what
+    by_outcome: dict[tuple[bool, bool], list[str]] = {}
+    for result in payload["results"]:
+        outcome = (result["status"] == "applied", result["count"] > 0)
+        by_outcome.setdefault(outcome, []).append(result["tag"])
+    lines = []
+    for (applied, changed), tags in by_outcome.items():
+        named_tags = f"the tag{'' if len(tags) == 1 else 's'} {_and(tags)}"
+        if applied:
+            lines.append(f"Tagged {what} {_and(tags)}." if changed else f"{subject} had {named_tags} already.")
+        else:
+            lines.append(f"Took {named_tags} off {what}." if changed else f"{subject} did not have {named_tags}.")
+    return lines
+
+
+def _said_erase(payload: Mapping[str, Any]) -> list[str]:
+    if "erased" in payload:
+        ids = [str(one)[:12] for one in payload["erased"]]
+        if len(ids) == 1:
+            return [f"Erased {ids[0]} for good."]
+        return [f"Erased {counted(len(ids), 'conversation')} for good: {_some(ids)}."]
+    if not (held := payload["held_by"]):
+        return [f"Erased {payload['address']} for good."]
+    them = "that" if len(held) == 1 else "those"
+    return [
+        f"Erased {payload['address']}.",
+        f"Some of the same text is still in {_some(held)}: erase {them} too to be rid of it.",
+    ]
+
+
+def _settings(key: str, value: Any) -> list[str]:
+    """``value`` as lines of dotted keys, each value written as config.toml has it."""
+    if isinstance(value, Mapping) and (value or not key):
+        return [line for name, under in value.items() for line in _settings(f"{key}.{name}" if key else name, under)]
+    return [f"{key} = {json.dumps(value, ensure_ascii=False, default=str)}"]
+
+
+def _said_config(payload: Mapping[str, Any]) -> list[str]:
+    if "config" in payload:
+        where = payload.get("path", "config.toml")
+        return _settings("", payload["config"]) or [f"Nothing is set: {where} is not there or empty."]
+    if "found" not in payload:
+        return [f"Set {_settings(payload['key'], payload['value'])[0]} in {payload['path']}."]
+    if not payload["found"]:
+        return [f"{payload['key']} is not set."]
+    return _settings(payload["key"], payload["value"])
+
+
+def _said_stats(payload: Mapping[str, Any]) -> list[str]:
+    counts = payload["counts"]
+    if not counts["conversations"]:
+        return ["No conversations in the index."]
+    since, until = (str(at or "")[:10] for at in payload["activity_window"])
+    when = f", {since} to {until}" if since != until else f", on {since}"
+    said = [
+        counted(counts["prompts"], "prompt"),
+        counted(counts["responses"], "reply", "replies"),
+        counted(counts["tool_calls"], "tool call"),
+    ]
+    head = f"{counted(counts['conversations'], 'conversation')} in {counted(counts['projects'], 'project')}{when}"
+    projects = [f"{p['name']} {p['conversation_count']:,}" for p in payload["top_projects"]]
+    harnesses = [f"{h['name']} {h['conversation_count']:,}" for h in payload["harness_counts"]]
+    return [
+        f"{head}: {', '.join(said)}.",
+        f"Harnesses: {', '.join(harnesses)}.",
+        *([f"Models: {_some(payload['models'])}."] if payload["models"] else []),
+        *([f"Most used projects: {', '.join(projects)}."] if projects else []),
+        f"Index: {sized(payload['db_size_bytes'])}.",
+    ]
+
+
+def _dollars_said(cost: float | None) -> str:
+    if cost is None:
+        return "no price"
+    return "under $0.01" if 0 < cost < 0.005 else f"${cost:,.2f}"
+
+
+def _said_economy(payload: Mapping[str, Any]) -> list[str]:
+    scope, tokens, cost = payload["scope"], payload["tokens"], payload["cost"]
+    of = f" with {scope['model']}" if scope["model"] else ""
+    of += f" in workspace {scope['workspace_id']}" if scope["workspace_id"] else ""
+    if not payload["conversations"]:
+        return [f"No conversations{of} in the index."]
+    cached = int(payload["cache"]["hit_pct"])
+    lines = [
+        f"{counted(payload['conversations'], 'conversation')}{of}: "
+        f"{counted(tokens['input'], 'token')} in ({cached}% from cache), {tokens['output']:,} out."
+    ]
+    priced, used = cost["priced_input_tokens"] + cost["priced_output_tokens"], tokens["input"] + tokens["output"]
+    if cost["total"] is None or not priced:
+        return [*lines, "Nothing here has a price."]
+    share = 100 if priced >= used else int(priced / used * 100)  # never 100% where some have none
+    return [*lines, f"{_dollars_said(cost['total'])} at list price; {share}% of tokens priced."]
+
+
+def _by_model(payload: Mapping[str, Any]) -> str:
+    """The table under what `siftd stats --economy` says, as Markdown."""
+    if not payload.get("by_model"):
+        return ""
+    rows = [
+        (
+            m["model"],
+            f"{m['conversations']:,}",
+            f"{m['input_tokens']:,}",
+            f"{m['output_tokens']:,}",
+            _dollars_said(m["cost"]),
+        )
+        for m in payload["by_model"]
+    ]
+    return _md_table(
+        ("Model", "Conversations", "Tokens in", "Tokens out", "Cost"),
+        ("---", "---:", "---:", "---:", "---:"),
+        rows,
+        "",
+    )
+
+
+_SAID: Mapping[str, Callable[[Mapping[str, Any]], list[str]]] = {
+    "capture": _said_capture,
+    "ingest": _said_ingest,
+    "rebuild": _said_rebuild,
+    "tag": _said_tag,
+    "erase": _said_erase,
+    "config": _said_config,
+    "stats": lambda payload: _said_economy(payload) if "by_model" in payload else _said_stats(payload),
+}
+
+
 def _md_live_sessions(sessions: Sequence[Mapping[str, Any]]) -> str:
     rows = [
         (
@@ -436,8 +668,9 @@ def _md_live_sessions(sessions: Sequence[Mapping[str, Any]]) -> str:
     )
 
 
-def render_markdown(data: Any) -> str:
-    """Render an op answer or domain payload as Markdown."""
+def render_markdown(data: Any, *, op_name: str | None = None) -> str:
+    """Render an op answer or domain payload as Markdown. ``op_name`` names the command that answered, for those
+    that say what they did in words."""
     payload = _normalize(data)
     if isinstance(payload, list):
         if payload and isinstance(payload[0], Mapping) and "session_id" in payload[0]:
@@ -445,7 +678,9 @@ def render_markdown(data: Any) -> str:
         return "\n".join(f"- {x}" for x in payload) if payload else "_Empty._"
     if not isinstance(payload, Mapping):
         return str(payload)
-    if payload.get("format") == "md" and isinstance(payload.get("content"), str):
+    if op_name in _SAID:
+        body = "\n\n".join(filter(None, ("\n".join(_SAID[op_name](payload)), _by_model(payload))))
+    elif payload.get("format") == "md" and isinstance(payload.get("content"), str):
         body = payload["content"]
     elif isinstance(payload.get("conversation"), Mapping):
         body = _md_conversation(payload["conversation"])
@@ -561,7 +796,6 @@ def _terminal_search(payload: Mapping[str, Any]) -> Block:
 
 def render_terminal(data: Any, *, op_name: str | None = None, width: int | None = None) -> Block:
     """Render an op answer or domain object into a ``painted.Block``."""
-    del op_name
     if isinstance(data, FollowTurn):
         return render_follow_turn(data, width=width)
     if isinstance(data, list) and data and all(isinstance(x, LiveSession) for x in data):
@@ -570,7 +804,11 @@ def render_terminal(data: Any, *, op_name: str | None = None, width: int | None 
     if not isinstance(payload, Mapping):
         return markdown_to_block(str(payload), width=width)
 
-    if isinstance(payload.get("conversations"), list):
+    if op_name in _SAID:
+        body = _lines_to_block([_line((ln, _PLAIN)) for ln in _SAID[op_name](payload)])
+        if table := _by_model(payload):
+            body = join_vertical(body, markdown_to_block(table, width=width))
+    elif isinstance(payload.get("conversations"), list):
         body = _terminal_conversations(payload["conversations"], width=width)
     elif isinstance(payload.get("results"), list) and ("q" in payload or "mode" in payload):
         body = _terminal_search(payload)
@@ -607,7 +845,7 @@ def emit(
         out.write(render_json(data) + "\n")
         out.flush()
     elif mode in ("md", "markdown"):
-        out.write(render_markdown(data) + "\n")
+        out.write(render_markdown(data, op_name=op_name) + "\n")
         out.flush()
     elif mode == "terminal":
         print_rendered(render_terminal(data, op_name=op_name, width=width), stream=out, use_ansi=use_ansi)
@@ -616,6 +854,7 @@ def emit(
 
 
 __all__ = [
+    "counted",
     "emit",
     "markdown_to_block",
     "print_rendered",
@@ -625,4 +864,5 @@ __all__ = [
     "render_markdown",
     "render_terminal",
     "resolve_ansi",
+    "sized",
 ]
