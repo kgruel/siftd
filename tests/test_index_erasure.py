@@ -10,7 +10,10 @@ Covers ``specs/multi_device_sync.spock`` (``erased_session_never_indexed``):
 
 from __future__ import annotations
 
+import contextlib
 import json
+import shutil
+import sqlite3
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -20,18 +23,21 @@ import pytest
 from harnesslog.decoders import HARNESSES, aider
 from harnesslog.tree import ContentBlock, Conversation, Prompt, Response, Usage
 from rawcask import Address, Generation, Vault, VaultError
+from rawcask.address import disk_name
 from test_index_oracle import OPENS, assert_indexes_equal
+from verify.helpers import build_rich_v16_db
 
 from siftd.annotations import append_annotation
 from siftd.capture import capture_source, erase_source
 from siftd.capture.vault import DecodedEnvelope, HostFacts
-from siftd.ids import canonical_sid, session_id, session_ref
+from siftd.ids import OLD_NAMES, canonical_sid, imported_source, session_id, session_ref
 from siftd.index.query import get_conversation_detail, get_index_state, list_conversations
 from siftd.index.rebuild import rebuild_index
 from siftd.index.schema import open_index_ro
 from siftd.index.tagmut import apply_tag_mutation
 from siftd.index.update import update_index
 from siftd.legacy.reader import LegacySession, LegacyTag
+from siftd.legacy.rows import open_old_database
 from siftd.paths import account_dirs
 
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -429,6 +435,7 @@ def test_an_empty_session_is_counted_and_comes_in_once_it_says_more(
             owners=(account,) if account else (),
         )
         monkeypatch.setattr("siftd.legacy.reader.read_legacy_db", lambda _p: iter([older]))
+        monkeypatch.setattr("siftd.legacy.reader.read_legacy_accounts", lambda _p: frozenset({account}))
 
     def write(*records: dict[str, Any]) -> str:
         log.parent.mkdir(exist_ok=True)
@@ -548,3 +555,57 @@ def test_what_was_left_out_of_a_log_goes_with_it(tmp_path: Path) -> None:
     made = index.stat().st_ino
     (vault.root / "devices" / "laptop" / "sources" / f"{there}.jsonl").unlink()
     assert told() == {} and index.stat().st_ino == made
+
+
+@pytest.mark.parametrize("beside", [False, True], ids=["siftd.db is gone", "siftd.db is there"])
+def test_an_old_id_is_there_for_as_long_as_something_says_it(tmp_path: Path, beside: bool) -> None:
+    """Two machines had 0.17, and each knew a conversation by an id of its own. What the other one imported comes with
+    a pull, says another thing, and goes, and the log of the conversation never changes. Each time an update leaves
+    what a rebuild would: in place, but where siftd.db may have said the id that went, for nobody noted whose it was."""
+    legacy_db, index, cref = tmp_path / "siftd.db", tmp_path / "index.db", session_ref("claude_code", "bob-shared")
+    build_rich_v16_db(legacy_db)
+
+    def names(old_id: str, tag: str) -> bytes:
+        """What another machine keeps of the same conversation, by ``old_id``."""
+        shutil.copy(legacy_db, other := tmp_path / f"{old_id}.db")
+        with contextlib.closing(sqlite3.connect(other)) as conn, conn:
+            theirs = "id FROM conversations WHERE external_id = 'claude_code::bob-shared'"
+            conn.execute(f"UPDATE tag_assignments SET tag_id = ? WHERE target_id = (SELECT {theirs})", (tag,))
+            conn.execute(f"UPDATE tag_assignments SET target_id = ? WHERE target_id = (SELECT {theirs})", (old_id,))
+            conn.execute("UPDATE conversations SET id = ? WHERE external_id = 'claude_code::bob-shared'", (old_id,))
+        with open_old_database(other) as old:
+            return old.rows_of([old_id], names_only=True)
+
+    cc, _ = _live_cc_bundle(tmp_path, "bob-shared")
+    laptop, bench = Vault(tmp_path / "vault", "laptop"), Vault(tmp_path / "vault", "bench")
+    capture_source(laptop, cc, tmp_path / "bob-shared.jsonl", force=True)
+    source = imported_source(cref, OLD_NAMES)
+    where: dict[str, Any] = {"vault_dir": laptop.root, "legacy_db": legacy_db if beside else None, "build_atlas": False}
+    rebuild_index(index_path=index, **where)
+
+    def goes() -> None:
+        (bench.root / "devices" / "bench" / "sources" / f"{disk_name(source)}.jsonl").unlink()
+
+    ours = {"01BOB000000000000000000001"} if beside else set()
+    for change, ids, derived, in_place in (
+        (lambda: bench.put(source, names("01THEIRS", "tg_deriv")), {"01THEIRS"}, True, True),
+        (lambda: bench.put(source, names("01OTHER", "tg_bob")), {"01OTHER"}, False, not beside),
+        (goes, set(), False, not beside),
+        (lambda: bench.put(source, names("01THEIRS", "tg_deriv")), {"01THEIRS"}, True, True),
+        (lambda: erase_source(bench, Address("bench", source), reason="gone"), set(), False, not beside),
+    ):
+        stood = index.stat().st_ino
+        change()
+        update_index(index_path=index, **where)
+        assert (index.stat().st_ino == stood) is in_place
+        rebuild_index(index_path=tmp_path / "full.db", **where)
+        assert_indexes_equal(index, tmp_path / "full.db")
+        with contextlib.closing(open_index_ro(index)) as conn:
+            told = {
+                a
+                for (a,) in conn.execute("SELECT alias FROM session_aliases WHERE session_id = ?", (session_id(cref),))
+            }
+            tags = {
+                t for (t,) in conn.execute("SELECT tag FROM session_tags WHERE session_id = ?", (session_id(cref),))
+            }
+        assert told == ids | ours and ("siftd:derivative" in tags) is derived

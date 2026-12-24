@@ -1802,6 +1802,33 @@ def test_an_account_costs_what_is_in_it(tmp_path: Path, monkeypatch: pytest.Monk
     assert many <= 5 * few, f"{few} grew to {many}"
 
 
+def test_an_update_that_would_hold_too_much_makes_the_index_anew(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """What an update reads it holds until it writes. How much that is counts over all the accounts together."""
+    monkeypatch.setattr("siftd.index.update.MOST_IN_PLACE", 2)
+    where: dict[str, Any] = {"index_path": tmp_path / "index.db", "accounts_dir": tmp_path / "accounts"}
+    changed = [("ada", "one"), ("ada", "two"), ("bob", "one")]
+
+    def capture(turn: int, count: int) -> None:
+        for name, sid in changed[:count]:
+            log = tmp_path / name / f"{sid}.jsonl"
+            log.parent.mkdir(exist_ok=True)
+            _write_vault_cc_log(log, sid, workspace="/w", topic=f"turn {turn}", ts="2026-06-01T10:00:00Z")
+            capture_source(
+                Vault(account_dirs(where["accounts_dir"], name)[0], "d"), claude_code.HARNESS, log, force=True
+            )
+
+    capture(0, 3)
+    rebuild_index(**where, build_atlas=False)
+    for count, stays in ((2, True), (3, False)):
+        stood = where["index_path"].stat().st_ino
+        capture(count, count)
+        assert update_index(**where, build_atlas=False).sessions_indexed == 3
+        assert (where["index_path"].stat().st_ino == stood) is stays
+        assert len(search_index(where["index_path"], f"turn {count}", mode="fts")["results"]) >= count
+
+
 def test_two_people_s_copies_of_one_session_are_two_conversations(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

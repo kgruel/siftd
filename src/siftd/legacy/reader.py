@@ -2,8 +2,8 @@
 
 Reproduces exact pre-v13 NULL-``sequence`` fallback order (``ORDER BY sequence, timestamp, id``),
 preserves retired harnesses (``gemini_cli``), carries ``conversation_owners``, legacy ULIDs,
-``conversation_links``, ``conversation_model_usage``, and user tags so the legacy DB remains
-a permanent read-only input to the disposable index.
+``conversation_links``, ``conversation_model_usage``, and user tags so the legacy DB is a read-only
+input to the disposable index for as long as it has something that ``siftd db import`` has not taken in.
 
 ``open_legacy_vectors`` reads the ``embeddings.db`` that release kept its vectors in, so an upgrade need not embed
 the archive again (``siftd.index.rebuild`` decides which of them to take).
@@ -87,10 +87,11 @@ class _Lookups:
     tools: dict[str, str]
 
 
-def open_legacy_ro(db_path: Path) -> sqlite3.Connection:
-    """Single door for strictly read-only legacy v16 SQLite connections."""
-    uri = f"file:{quote(str(db_path.resolve()), safe='/')}?mode=ro"
-    conn = sqlite3.connect(uri, uri=True, check_same_thread=False)
+def open_legacy_ro(db_path: Path | None) -> sqlite3.Connection:
+    """Single door for legacy v16 SQLite connections: strictly read-only over the file at ``db_path``, or without one
+    to an empty database in memory, which is how :mod:`siftd.legacy.rows` reads rows that were taken out of one."""
+    at = f"file:{quote(str(db_path.resolve()), safe='/')}?mode=ro" if db_path is not None else ":memory:"
+    conn = sqlite3.connect(at, uri=True, check_same_thread=False)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA query_only = ON")
     conn.execute("PRAGMA busy_timeout = 5000")
@@ -322,7 +323,7 @@ def _fetch_conv_metadata(
     if {"conversation_model_usage", "models"}.issubset(tables):
         for r in conn.execute(
             "SELECT conversation_id, model_id, input_tokens, output_tokens, cache_read_tokens, cache_creation_tokens "
-            f"FROM conversation_model_usage WHERE conversation_id IN ({ph})",
+            f"FROM conversation_model_usage WHERE conversation_id IN ({ph}) ORDER BY conversation_id, model_id",
             conv_ids,
         ):
             model = lookups.models.get(r["model_id"])
@@ -688,62 +689,65 @@ def read_legacy_db(db_path: Path) -> Iterator[LegacySession]:
     conn = open_legacy_ro(db_path)
     try:
         conn.execute("BEGIN")
-        inspected = _inspect_schema(conn)
-        if inspected is None:
-            return
-        tables, has_seq = inspected
-        lookups = _load_lookups(conn, tables)
-        conv_cur = conn.execute(
-            "SELECT id, external_id, harness_id, workspace_id, branch, started_at, ended_at "
-            "FROM conversations ORDER BY started_at, id"
-        )
-        while conv_rows := conv_cur.fetchmany(_BATCH_SIZE):
-            conv_ids = [r["id"] for r in conv_rows]
-            ph = ",".join("?" * len(conv_ids))
-            events_by_conv = _fetch_events(conn, conv_ids, ph, tables, has_seq)
-            content_by_event = _fetch_content(conn, conv_ids, ph, tables)
-            conv_attrs, event_attrs = _fetch_attributes(conn, conv_ids, ph, tables)
-            owners, links, model_usage, user_tags, derived_tags = _fetch_conv_metadata(
-                conn, conv_ids, ph, tables, lookups
-            )
-            for row in conv_rows:
-                harness_info = lookups.harnesses.get(row["harness_id"])
-                if harness_info is None:
-                    continue
-                cid, ws_id = row["id"], row["workspace_id"]
-                ws = lookups.workspaces.get(ws_id) if ws_id is not None else None
-                preamble, prompts, event_legacy_ids = _assemble_events(
-                    events_by_conv.get(cid, []),
-                    started_at=row["started_at"],
-                    lookups=lookups,
-                    content_by_event=content_by_event,
-                    event_attrs=event_attrs,
-                )
-                conv = Conversation(
-                    external_id=row["external_id"],
-                    harness=harness_info,
-                    started_at=row["started_at"],
-                    prompts=prompts,
-                    preamble=preamble,
-                    session_usage=model_usage.get(cid, []),
-                    workspace_path=ws[0] if ws else None,
-                    branch=row["branch"] or None,
-                    ended_at=row["ended_at"] or None,
-                    attributes=conv_attrs.get(cid, {}),
-                    lineage=_resolve_lineage(row["external_id"], links.get(cid, ())),
-                )
-                yield LegacySession(
-                    legacy_id=cid,
-                    harness=harness_info.name,
-                    harness_source=harness_info.source,
-                    conversation=conv,
-                    git_remote=ws[1] if ws else None,
-                    owners=owners.get(cid, ()),
-                    user_tags=user_tags.get(cid, ()),
-                    derived_tags=derived_tags.get(cid, ()),
-                    event_legacy_ids=event_legacy_ids,
-                )
+        yield from read_legacy_conversations(conn)
     finally:
         with contextlib.suppress(sqlite3.Error):
             conn.execute("ROLLBACK")
         conn.close()
+
+
+def read_legacy_conversations(conn: sqlite3.Connection) -> Iterator[LegacySession]:
+    """Stream the conversations of an open v16 database, whether it is the file or rows of it in memory."""
+    inspected = _inspect_schema(conn)
+    if inspected is None:
+        return
+    tables, has_seq = inspected
+    lookups = _load_lookups(conn, tables)
+    conv_cur = conn.execute(
+        "SELECT id, external_id, harness_id, workspace_id, branch, started_at, ended_at "
+        "FROM conversations ORDER BY started_at, id"
+    )
+    while conv_rows := conv_cur.fetchmany(_BATCH_SIZE):
+        conv_ids = [r["id"] for r in conv_rows]
+        ph = ",".join("?" * len(conv_ids))
+        events_by_conv = _fetch_events(conn, conv_ids, ph, tables, has_seq)
+        content_by_event = _fetch_content(conn, conv_ids, ph, tables)
+        conv_attrs, event_attrs = _fetch_attributes(conn, conv_ids, ph, tables)
+        owners, links, model_usage, user_tags, derived_tags = _fetch_conv_metadata(conn, conv_ids, ph, tables, lookups)
+        for row in conv_rows:
+            harness_info = lookups.harnesses.get(row["harness_id"])
+            if harness_info is None:
+                continue
+            cid, ws_id = row["id"], row["workspace_id"]
+            ws = lookups.workspaces.get(ws_id) if ws_id is not None else None
+            preamble, prompts, event_legacy_ids = _assemble_events(
+                events_by_conv.get(cid, []),
+                started_at=row["started_at"],
+                lookups=lookups,
+                content_by_event=content_by_event,
+                event_attrs=event_attrs,
+            )
+            conv = Conversation(
+                external_id=row["external_id"],
+                harness=harness_info,
+                started_at=row["started_at"],
+                prompts=prompts,
+                preamble=preamble,
+                session_usage=model_usage.get(cid, []),
+                workspace_path=ws[0] if ws else None,
+                branch=row["branch"] or None,
+                ended_at=row["ended_at"] or None,
+                attributes=conv_attrs.get(cid, {}),
+                lineage=_resolve_lineage(row["external_id"], links.get(cid, ())),
+            )
+            yield LegacySession(
+                legacy_id=cid,
+                harness=harness_info.name,
+                harness_source=harness_info.source,
+                conversation=conv,
+                git_remote=ws[1] if ws else None,
+                owners=owners.get(cid, ()),
+                user_tags=user_tags.get(cid, ()),
+                derived_tags=derived_tags.get(cid, ()),
+                event_legacy_ids=event_legacy_ids,
+            )

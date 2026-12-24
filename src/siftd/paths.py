@@ -5,7 +5,8 @@ Durable data (never destroyed by rebuilding the index):
 - ``annotations_dir()`` — ``~/.local/share/siftd/annotations`` (per-device ``<device>.jsonl``)
 - ``accounts_dir()``    — ``~/.local/share/siftd/accounts`` (on a server: a folder with both for each person)
 - ``vectors_dir()``     — ``~/.local/share/siftd/vectors`` (ftsvec CAS VectorStore)
-- ``legacy_db_path()``  — ``~/.local/share/siftd/siftd.db`` (permanent read-only v16 archive)
+- ``legacy_db_path()``  — ``~/.local/share/siftd/siftd.db`` (the database of siftd 0.17, only read, until
+  ``siftd db import`` has taken in what nothing else has)
 - ``legacy_vectors_path()`` — ``~/.local/share/siftd/embeddings.db`` (that release's vectors, read-only)
 
 Disposable derived index (safe to delete and rebuild at any time):

@@ -9,14 +9,16 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
 from rawcask import Address, Vault, normalize_device
 
-from siftd.capture.vault import classify_vault_source, erase_source
+from siftd.capture.vault import classify_vault_source, encode_segment, erase_sources
+from siftd.ids import imported_ref, parse_session_ref
 from siftd.index.query import Logged, logs_of_conversation
+from siftd.legacy.rows import still_in_old_database
 from siftd.paths import account_dirs
 
 _BY = re.compile(r'by ("(?:[^"\\]|\\.)*")(?:: (.*))?\Z', re.DOTALL)
@@ -41,15 +43,11 @@ class Erasure:
     erasing: tuple[Logged, ...]
     agents: int  # how many it sent, and they sent, whether or not they are to be erased
     refused: CannotErase | None
+    in_old_database: tuple[str, ...] = ()  # those of them whose text siftd.db still holds, which nothing changes
 
     @property
     def ids(self) -> tuple[str, ...]:
         return tuple(one.id for one in self.erasing)
-
-    @property
-    def in_old_database(self) -> tuple[str, ...]:
-        """Those of them whose text the read-only database of 0.17 still holds."""
-        return tuple(one.id for one in self.erasing if one.in_old_database)
 
     @property
     def also_kept_by(self) -> tuple[str | None, ...]:
@@ -60,7 +58,8 @@ class Erasure:
 
 @dataclass(frozen=True)
 class ErasedLog:
-    """What the record of an erased conversation says: which log of which device, who erased it, and why."""
+    """What the record of an erased conversation says: which log of which device, who erased it, and why. One that was
+    imported from ``siftd.db`` goes by the name its log would have."""
 
     device: str
     source: str
@@ -69,7 +68,12 @@ class ErasedLog:
 
 
 def plan_erasure(
-    ref_or_id: str, *, index_path: Path, agents: bool | None = None, only_of: str | None = None
+    ref_or_id: str,
+    *,
+    index_path: Path,
+    legacy_db: Path | None = None,
+    agents: bool | None = None,
+    only_of: str | None = None,
 ) -> Erasure:
     """What :func:`erase_conversation` would do, and whether it would. Nothing is changed.
 
@@ -91,7 +95,9 @@ def plan_erasure(
             "are to be erased too",
             total=count,
         )
-    return Erasure(erasing, count, refused)
+    held = still_in_old_database(legacy_db, [old_id for one in erasing for old_id in one.old_ids])
+    in_old = tuple(one.id for one in erasing if not held.isdisjoint(one.old_ids))
+    return Erasure(erasing, count, refused, in_old)
 
 
 def erase_conversation(
@@ -101,6 +107,7 @@ def erase_conversation(
     vault_dir: Path,
     accounts_dir: Path | None,
     device: str,
+    legacy_db: Path | None = None,
     agents: bool | None = None,
     by: str | None = None,
     reason: str = "",
@@ -111,7 +118,7 @@ def erase_conversation(
     Raises what :func:`plan_erasure` raises, and :class:`CannotErase` where that refuses. The index is not touched: it
     follows at its next update.
     """
-    plan = plan_erasure(ref_or_id, index_path=index_path, agents=agents, only_of=only_of)
+    plan = plan_erasure(ref_or_id, index_path=index_path, legacy_db=legacy_db, agents=agents, only_of=only_of)
     if plan.refused:
         raise plan.refused
     owner = plan.erasing[0].owner
@@ -120,18 +127,18 @@ def erase_conversation(
     vault = Vault(
         account_dirs(accounts_dir, owner)[0] if owner and accounts_dir else vault_dir, normalize_device(device)
     )
-    for log in dict.fromkeys(log for one in plan.erasing for log in one.logs):
-        erase_source(vault, Address(*log), reason=_said(by, reason))
+    erase_sources(vault, [Address(*log) for one in plan.erasing for log in one.logs], reason=_said(by, reason))
     return plan
 
 
-def _why_not(erasing: tuple[Logged, ...]) -> CannotErase | None:
+def _why_not(erasing: Sequence[Logged]) -> CannotErase | None:
     """What keeps these from being erased, all of them and nothing else."""
     names = {one.id for one in erasing}
-    if old := [one for one in erasing if not one.logs]:
+    if old := [one for one in erasing if one.only_in_old_database]:
         return CannotErase(
             "old_database",
-            f"{old[0].id} is only in the database of siftd 0.17 and earlier, which siftd reads and never changes",
+            f"{old[0].id} is only in siftd.db, the database of siftd 0.17 and earlier, which siftd reads and never "
+            "changes: `siftd db import` takes it into the vault, and then it can be erased",
         )
     if others := {other for one in erasing for other in one.shares} - names:
         return CannotErase(
@@ -159,8 +166,11 @@ def erased_logs(vault_dir: Path, device: str) -> Iterator[ErasedLog]:
         if "erase" not in record or not (said := _BY.match(str(record.get("reason") or ""))):
             continue
         at = Address.parse(record["erase"])
-        layout = classify_vault_source(at.source)
-        found = ErasedLog(at.device, at.source, json.loads(said[1]), said[2] or "")
-        if layout is not None and layout.kind == "primary" and found not in seen:
+        layout, source = classify_vault_source(at.source), at.source
+        if (ref := imported_ref(source)) is not None:
+            harness, sid = parse_session_ref(ref)
+            source = f"{harness}/{encode_segment(sid)}"
+        found = ErasedLog(at.device, source, json.loads(said[1]), said[2] or "")
+        if layout is not None and layout.holds_conversation and found not in seen:
             seen.add(found)
             yield found

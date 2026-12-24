@@ -41,8 +41,11 @@ from hypothesis import strategies as st
 
 from siftd.annotations import AnnotationEvent
 from siftd.ids import (
+    OLD_NAMES,
+    OLD_ROWS,
     canonical_sid,
     event_id,
+    imported_source,
     is_safe_id,
     normalize_workspace_path,
     session_id,
@@ -87,6 +90,7 @@ from siftd.index._rules import (
 )
 from siftd.index.changes import (
     INC_STATE_KEYS,
+    OldNames,
     SessionRank,
     SourceEntry,
     Unsaid,
@@ -104,6 +108,7 @@ from siftd.index.changes import (
     inc_state_key,
     is_byte_whole_erased,
     is_whole_erased,
+    join_old_names,
     no_inc_state,
     parse_inc_state,
     parse_inc_states,
@@ -1211,7 +1216,7 @@ def _folds(draw: st.DrawFn) -> tuple[Conversation, dict[str, Any]]:
         "path_key": st.builds(
             SessionKey, st.just(harness), st.sampled_from(["", "key-1"]), st.sampled_from([None, "", "parent-1"])
         ),
-        "source_kind": st.sampled_from(["vault", "legacy"]),
+        "source_kind": st.sampled_from(["vault", "imported", "legacy"]),
         "source_device": st.sampled_from([None, "laptop"]),
         "source_ref": st.just("ref.jsonl"),
         "cache_key": st.just("ck"),
@@ -2708,7 +2713,7 @@ def test_stamp_wire_examples() -> None:
 _RANK_ST = st.builds(
     SessionRank,
     session_id=st.sampled_from(["s_1", "s_2", "s_3"]),
-    source_kind=st.sampled_from(["vault", "legacy"]),
+    source_kind=st.sampled_from(["vault", "imported", "legacy"]),
     event_count=st.integers(0, 5),
     activity_at=st.sampled_from(["", "2026-01-01T00:00:00Z", "2026-02-01T00:00:00Z"]),
     source_device=st.sampled_from(["", "alpha", "beta"]),
@@ -2720,7 +2725,8 @@ _RANK_ST = st.builds(
 def test_session_rank_is_a_strict_preorder_where_vault_beats_legacy(
     ranks: tuple[SessionRank, SessionRank, SessionRank],
 ) -> None:
-    """``candidate_beats`` is a strict preorder where vault always outranks legacy and tie-breaks strictly."""
+    """``candidate_beats`` is a strict preorder that breaks ties strictly. A log outranks rows of ``siftd.db`` that
+    were imported, and those the ones still in the file, whatever is in them."""
     r1, r2, r3 = ranks
     assert not candidate_beats(r1, r1)
     if candidate_beats(r1, r2):
@@ -2728,9 +2734,9 @@ def test_session_rank_is_a_strict_preorder_where_vault_beats_legacy(
     if candidate_beats(r1, r2) and candidate_beats(r2, r3):
         assert candidate_beats(r1, r3)
 
-    vault_r = replace(r1, source_kind="vault")
-    legacy_r = replace(r2, source_kind="legacy")
-    assert candidate_beats(vault_r, legacy_r) and not candidate_beats(legacy_r, vault_r)
+    for better, worse in (("vault", "imported"), ("imported", "legacy"), ("vault", "legacy")):
+        first, second = replace(r1, source_kind=better), replace(r2, source_kind=worse)
+        assert candidate_beats(first, second) and not candidate_beats(second, first)
 
     assert candidate_beats(
         replace(r1, event_count=r1.event_count + 1, activity_at="", source_device="", source_ref=""), r1
@@ -2874,6 +2880,30 @@ def test_filter_aliases_laws(alias_pairs: list[tuple[str, str]], valid_ids: set[
     assert all((a, sid) in aliases for a, sid in alias_pairs if sid in valid_ids)
 
 
+@given(
+    names=st.lists(
+        st.builds(
+            OldNames,
+            st.sampled_from(["session:claude_code/a", "session:aider/b"]),
+            st.lists(st.sampled_from(["01A", "01B", "01C"]), max_size=2).map(tuple),
+            st.lists(st.sampled_from(["siftd:derivative", "x"]), max_size=2).map(tuple),
+        ),
+        max_size=5,
+    ),
+    data=st.data(),
+)
+def test_a_conversation_is_known_by_all_the_names_anybody_gave_it(names: list[OldNames], data: st.DataObject) -> None:
+    """``join_old_names`` is a union by conversation: whoever says them, in whatever order and however often."""
+    joined = join_old_names(names)
+    assert joined.keys() == {said.ref for said in names}
+    for ref, all_of_it in joined.items():
+        of_it = [said for said in names if said.ref == ref]
+        assert all_of_it == OldNames(
+            ref, tuple(sorted({i for s in of_it for i in s.ids})), tuple(sorted({t for s in of_it for t in s.tags}))
+        )
+    assert join_old_names([*data.draw(st.permutations(names)), *joined.values()]) == joined
+
+
 def test_changes_rules_examples() -> None:
     """Pin boundary/wire examples for rank constructors, malformed inc_state, erasure expansion, and peer planning."""
     assert split_source_key("dev\0a\0b") == ("dev", "a\0b")
@@ -2955,9 +2985,8 @@ def test_changes_rules_examples() -> None:
         source_device="dev-a",
         source_ref="codex_cli/s1",
     )
-    assert rank_for_folded(
-        replace(f_bare, catalog={**f_bare.catalog, "started_at": "", "ended_at": None}), "legacy"
-    ) == SessionRank(f_bare.session_id, "legacy", 0, "", "", "")
+    f_old = replace(f_bare, catalog={**f_bare.catalog, "source_kind": "legacy", "started_at": "", "ended_at": None})
+    assert rank_for_folded(f_old) == SessionRank(f_bare.session_id, "legacy", 0, "", "", "")
     assert candidate_beats(rf_big, rf_small)
 
     # parse_inc_state malformed rejection
@@ -2994,6 +3023,9 @@ def test_changes_rules_examples() -> None:
     )
     assert erased_refs_for("claude_code", "claude_code/sess-1", "") == ("session:claude_code/sess-1",)
     assert erased_refs_for("claude_code", "claude_code/", "bad id") == ()
+    ref = "session:claude_code/sess-1"
+    assert erased_refs_for(OLD_ROWS, imported_source(ref)) == (ref,)
+    assert erased_refs_for(OLD_NAMES, imported_source(ref, OLD_NAMES)) == ()
 
     # Cross-device erasure expansion
     k_er, k_peer, k_other = (
