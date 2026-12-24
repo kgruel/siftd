@@ -1303,6 +1303,42 @@ class _Unreliable:
         return cut
 
 
+@given(said=st.integers(1, 4), cut=st.integers(0, 10**6))
+@settings(max_examples=40, deadline=None)
+def test_a_log_of_tags_that_was_cut_off_says_the_same_to_everybody(said: int, cut: int) -> None:
+    """As a power cut leaves it, anywhere in its lines: what is read here, pushed and backed up is every tag that was
+    written whole. And so it is once the next is written, which the rest of a line does not swallow."""
+    with tempfile.TemporaryDirectory(prefix="siftd_torn_") as tmp:
+        root = Path(tmp)
+        laptop, hub = (Store(root / name / "vault", root / name / "tags", name) for name in ("laptop", "hub"))
+        Vault(laptop.vault, "laptop")
+        events: list[AnnotationEvent] = []
+
+        def tag(name: str) -> None:
+            args: dict[str, Any] = {"target": "session:claude_code/s", "tag": name, "state": "present", "by": "me"}
+            events.append(append_annotation(laptop.annotations, "laptop", **args))
+
+        for n in range(said):
+            tag(f"{n}")
+        log = laptop.annotations / "laptop.jsonl"
+        data = log.read_bytes()
+        log.write_bytes(data[: cut % (len(data) + 1)])
+        del events[log.read_bytes().count(b"\n") :]
+        for again in (False, True):
+            if again:
+                tag("next")
+            push(laptop, hub)
+            back_up(
+                root / "backup",
+                vault_dir=laptop.vault,
+                annotations_dir=laptop.annotations,
+                legacy_db=None,
+                accounts_dir=None,
+            )
+            for folder in (laptop.annotations, hub.annotations, root / "backup" / "annotations"):
+                assert read_annotations(folder) == events
+
+
 _IMPORTS = _ROWS, _OLD_NAMES, _MORE = tuple(imported_source(f"session:{_OPEN}", kind) for kind in OLD_KINDS)
 _SHARED = (_OPEN, *_IMPORTS)
 

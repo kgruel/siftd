@@ -22,7 +22,7 @@ from pathlib import Path
 
 from rawcask import Reader, Vault
 
-from siftd.annotations import format_utc_instant, read_annotations
+from siftd.annotations import format_utc_instant, read_annotations, whole_lines
 from siftd.capture.vault import chunks_read, sync_lock
 from siftd.ids import account_folder
 from siftd.index.fingerprints import UnreadableAccount, reading
@@ -96,12 +96,6 @@ def _write_all(files: Iterable[tuple[Path, bytes]]) -> list[int]:
     return sizes
 
 
-def _whole_lines(path: Path) -> bytes:
-    """A log as far as its last whole line: its writer may be in the middle of the next one."""
-    data = path.read_bytes()
-    return data[: data.rfind(b"\n") + 1]
-
-
 def _there(path: Path) -> bool:
     """Whether ``path`` exists. Where nobody may look, that is not known, and an error."""
     try:
@@ -138,7 +132,7 @@ class _Logs:
 
     def compare(self, logs: Iterable[Path], source: Path, place: str) -> None:
         for log in logs:
-            at, data = Path(place, log.relative_to(source)), _whole_lines(log)
+            at, data = Path(place, log.relative_to(source)), whole_lines(log.read_bytes())
             path = self.into / at
             kept = path.read_bytes() if path.is_file() else b""
             if log.parent.name == BACKUP_DEVICE:  # from a backup that was restored: this one has added to it since

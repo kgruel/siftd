@@ -40,7 +40,7 @@ from typing import BinaryIO, NamedTuple, Protocol
 from rawcask import DEVICE, TARGET, Address, Chunk, Reader, Vault, VaultError, normalize_device
 from rawcask.address import disk_name, source_name
 
-from siftd.annotations import AnnotationEvent
+from siftd.annotations import AnnotationEvent, whole_lines
 from siftd.capture.vault import LINE_COSTS, MAX_LOG, classify_vault_source, in_bytes, sync_lock, too_large
 
 if sys.version_info >= (3, 14):
@@ -176,10 +176,6 @@ class Chosen:
     refs: Container[str]  # the reference that tags name each by
 
 
-def _whole_lines(data: bytes) -> bytes:
-    return data[: data.rfind(b"\n") + 1]
-
-
 def _lines(data: bytes) -> list[bytes]:
     return [line + b"\n" for line in data.split(b"\n")[:-1]]
 
@@ -245,7 +241,7 @@ class _Erasures(NamedTuple):
 def _erasures_in(logs: tuple[tuple[Path, int, int], ...]) -> _Erasures:
     found = _Erasures({}, set())
     for path, _size, _changed in logs:
-        for line in _lines(_whole_lines(path.read_bytes())):
+        for line in _lines(whole_lines(path.read_bytes())):
             at = _erased(record := json.loads(line))
             found.of.setdefault((at.device, at.source), []).append((path.parent.name, line))
             if "replace" in record:
@@ -375,7 +371,7 @@ class Store:
         return [self.vault / "devices" / device / log]
 
     def _read(self, device: str, log: str) -> bytes:
-        return b"".join(_whole_lines(p.read_bytes()) for p in self._paths(device, log) if p.is_file())
+        return b"".join(whole_lines(p.read_bytes()) for p in self._paths(device, log) if p.is_file())
 
     def _log_names(self, device: str) -> list[str]:
         """Every log ``device`` may have here, in the order to send them: what an erasure did away with, a manifest
@@ -925,7 +921,7 @@ def _append(tail: Tail, kept: list[Path]) -> bool:
     with fh:
         fcntl.flock(fh, fcntl.LOCK_EX)
         fh.seek(0)
-        whole = _whole_lines(fh.read())
+        whole = whole_lines(fh.read())
         after = whole[tail.after.size :]
         if tail.log in _ABOUT_ALL:
             held = {line for data in (whole, *(p.read_bytes() for p in others)) for line in _lines(data)}
