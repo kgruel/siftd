@@ -31,13 +31,13 @@ import numpy as np
 from ftsvec import Chunk, Embedder, Unit, VectorStore
 from ftsvec import Index as SearchIndex
 from ftsvec.keys import chunk_key
-from rawcask import Address, Generation, Vault, VaultError
+from rawcask import Address, Generation, Vault, VaultError, normalize_device
 
 from siftd.annotations import AnnotationEvent, read_annotations
 from siftd.capture import vault as cap_vault
 from siftd.capture.vault import Format
 from siftd.config import device_name
-from siftd.ids import canonical_sid, session_id, session_ref
+from siftd.ids import canonical_sid, imported_ref, session_id, session_ref
 from siftd.index import schema as idx_schema
 from siftd.index._atlas import PriorAtlas, build_atlas_cache, load_prior_atlas
 from siftd.index._db import IndexBusyError, is_sqlite_busy
@@ -56,6 +56,7 @@ from siftd.index.changes import (
     rank_for_folded,
     should_replace_existing,
     source_key,
+    split_source_key,
 )
 from siftd.index.fingerprints import (
     FORMATS,
@@ -333,6 +334,7 @@ class AccountBuild:
     legacy_tags: list[AnnotationEvent] = field(default_factory=list)
     legacy_aliases: dict[str, str] = field(default_factory=dict)
     old_names: list[OldNames] = field(default_factory=list)  # what its vault has of siftd.db's
+    old_names_erased: set[str] = field(default_factory=set)  # those this machine imported, by canonical ref
 
     def events(self, *, server: str) -> list[AnnotationEvent]:
         return tag_events(self.name, self.dirs.annotations, self.legacy_tags, server=server)
@@ -425,7 +427,7 @@ class _StagingIndex:
         unlink_sqlite_files(self.scratch_path)
 
 
-def _read_vault(stage: _StagingIndex, account: AccountBuild, pricing: PricingTable) -> bool:
+def _read_vault(stage: _StagingIndex, account: AccountBuild, pricing: PricingTable, *, server: str) -> bool:
     """Stream an account's captured sessions into staging; whether each of its sources could be noted for an update."""
     vault_dir = account.dirs.vault
     if vault_dir is None or not (vault_dir / "vault.json").is_file():
@@ -497,20 +499,28 @@ def _read_vault(stage: _StagingIndex, account: AccountBuild, pricing: PricingTab
             stage.drop(account, cref)
     stage.commit()
     account.erased_refs.update(expansion.erased_refs)
+    imported: dict[bool, set[str]] = {True: set(), False: set()}  # from this machine's siftd.db: what is erased, or not
+    for key, info in expansion.decoded.items():
+        by, source = split_source_key(key)
+        if by == normalize_device(server) and (ref := imported_ref(source)) is not None:
+            imported[info.erased].add(ref)
+    account.old_names_erased.update(imported[True] - imported[False])
     return all_noted
 
 
 def _read_legacy_session(
     stage: _StagingIndex, account: AccountBuild, ls: LegacySession, pricing: PricingTable, *, legacy_db: Path
 ) -> None:
-    """Take what the old database holds of one conversation for ``account``: its aliases and tags always, itself
-    unless the account's vault holds a copy, a log of it or these very rows, or says it was erased."""
+    """Take what the old database holds of one conversation for ``account``: what it was called there unless that was
+    imported and erased, the tags people gave it always, and itself unless the account's vault holds a copy, a log of
+    it or these very rows, or says it was erased."""
     cref = session_ref(ls.harness, canonical_sid(ls.harness, ls.conversation.external_id))
     sess_id = session_id(cref, account=account.name)
-    if ls.legacy_id and ls.legacy_id != sess_id:
-        account.legacy_aliases[ls.legacy_id] = sess_id
-    if ls.derived_tags:
-        account.legacy_derived.setdefault(sess_id, set()).update(ls.derived_tags)
+    if cref not in account.old_names_erased:
+        if ls.legacy_id and ls.legacy_id != sess_id:
+            account.legacy_aliases[ls.legacy_id] = sess_id
+        if ls.derived_tags:
+            account.legacy_derived.setdefault(sess_id, set()).update(ls.derived_tags)
     for lt in ls.user_tags:
         if tag_name := lt.name.strip():
             ts = safe_utc_z(lt.applied_at) or safe_utc_z(ls.conversation.started_at) or "1970-01-01T00:00:00Z"
@@ -932,7 +942,7 @@ def rebuild_index(
         for name in (None, *(name for name in named if name not in left_out)):
             store = account_of(name)
             with reading(name, store.dirs.vault):
-                inc_state_valid &= _read_vault(stage, store, pricing)
+                inc_state_valid &= _read_vault(stage, store, pricing, server=server)
         if legacy_db is not None:
             for ls in legacy_reader.read_legacy_db(legacy_db):
                 # Whose a conversation is matters only to a server with accounts; one of nobody's is the server's own.
