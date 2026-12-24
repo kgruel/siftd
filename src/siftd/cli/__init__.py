@@ -413,22 +413,18 @@ def _run_serve(ns: argparse.Namespace, ctx: CallContext, *, stderr: TextIO) -> i
     return 0
 
 
-def _run_mcp(ns: argparse.Namespace, ctx: CallContext, *, stderr: TextIO) -> int:
-    try:
-        run_mcp_stdio(
-            index_path=ctx.index_path,
-            vault_dir=ctx.vault_dir,
-            annotations_dir=ctx.annotations_dir,
-            accounts_dir=ctx.accounts_dir,
-            vectors_dir=ctx.vectors_dir,
-            legacy_db=ctx.legacy_db,
-            device=ctx.device,
-            config_path=ctx.config_path,
-            read_only=bool(ns.read_only),
-        )
-    except RuntimeError as exc:
-        _err(str(exc), stderr=stderr)
-        return 1
+def _run_mcp(ns: argparse.Namespace, ctx: CallContext) -> int:
+    run_mcp_stdio(
+        index_path=ctx.index_path,
+        vault_dir=ctx.vault_dir,
+        annotations_dir=ctx.annotations_dir,
+        accounts_dir=ctx.accounts_dir,
+        vectors_dir=ctx.vectors_dir,
+        legacy_db=ctx.legacy_db,
+        device=ctx.device,
+        config_path=ctx.config_path,
+        read_only=bool(ns.read_only),
+    )
     return 0
 
 
@@ -467,7 +463,7 @@ def main(argv: list[str] | None = None, *, stdout: TextIO | None = None, stderr:
     if ns.command == "serve":
         return _run_serve(ns, ctx, stderr=err)
     if ns.command == "mcp":
-        return _run_mcp(ns, ctx, stderr=err)
+        return _run_mcp(ns, ctx)
 
     op = ops_by_cmd[ns.command]
     if not (ns.quiet or ns.out_json):

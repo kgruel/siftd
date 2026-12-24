@@ -25,9 +25,6 @@ import pytest
 from hypothesis import given
 from hypothesis import strategies as st
 
-pytest.importorskip("litestar")
-pytest.importorskip("jwt")
-
 pytestmark = pytest.mark.serve
 
 import jwt  # noqa: E402
@@ -863,11 +860,6 @@ def test_serve_static_token_and_config_validation(tmp_path: Path, monkeypatch: p
     # Invalid auth config fails loudly at boot
     with pytest.raises(ValueError, match="names no auth mode"):
         create_app(index_path=tmp_path / "index.db", auth_config={"required_scopes": ["a"]})
-    with monkeypatch.context() as plain, pytest.raises(ValueError, match=r"Install siftd\[serve\]"):
-        plain.setitem(sys.modules, "jwt", None)
-        create_app(
-            index_path=tmp_path / "index.db", auth_config={"issuer": "https://id.example", "read_scopes": "everyone"}
-        )
     with pytest.raises(ValueError, match="annotate_scopes is set without write_scopes"):
         create_app(
             index_path=tmp_path / "index.db",

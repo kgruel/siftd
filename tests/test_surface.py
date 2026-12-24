@@ -986,7 +986,6 @@ def test_render_show_and_export_preserve_content_blocks(tmp_path: Path, monkeypa
 
 
 def test_mcp_server_registration_and_tool_execution(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    pytest.importorskip("mcp")
     from mcp.server.fastmcp.exceptions import ToolError
 
     monkeypatch.setattr(  # One conversation, and it is not one that is set aside.

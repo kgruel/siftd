@@ -33,13 +33,14 @@ dependencies = [
     "numpy>=2.0",
     "litestar",
     "uvicorn",
+    "PyJWT[crypto]",
+    "mcp>=1.30,<2",
 ]
 
 [project.scripts]
 siftd = "siftd.cli:main"
 
 [project.optional-dependencies]
-mcp = ["mcp>=1.30,<2"]
 embed-local = [
     "fastembed",
     "onnxruntime",
@@ -52,12 +53,9 @@ embed = [
     "tokenizers",
     "huggingface-hub",
 ]
-# `siftd serve` needs neither for one person's own machine: PyJWT is for a server that people sign in to, and
-# uvicorn's extras make a busy one quicker.
-serve = [
-    "uvicorn[standard]",
-    "PyJWT[crypto]",
-]
+# Names of 0.17 for what is in siftd itself now. An install by them goes on working until 1.0.0.
+serve = []
+mcp = []
 dev = [
     "archpin>=0.2.0",
     "codehygiene",

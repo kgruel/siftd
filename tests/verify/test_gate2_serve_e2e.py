@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import importlib.util
 import json
 import os
 import re
@@ -229,8 +228,6 @@ def test_an_installed_siftd_serves_the_page_it_was_packed_with(tmp_path: Path, w
 @pytest.mark.slow
 def test_gate2_booted_serve_ui_and_check_wire(tmp_path: Path) -> None:
     """Boot real ``siftd serve`` with its page; verify UI, headers, ``bun ui/tools/check-wire.ts`` (0 failed)."""
-    if importlib.util.find_spec("litestar") is None or importlib.util.find_spec("uvicorn") is None:
-        pytest.skip("optional 'serve' extra not installed in current environment")
     bun = find_bun()
     if bun is None:
         pytest.skip("bun executable not found for ui/tools/check-wire.ts")
@@ -638,10 +635,7 @@ def test_gate2_cli_e2e_and_defect3_regression(tmp_path: Path) -> None:
 
 @pytest.mark.slow
 def test_gate2_mcp_stdio_e2e(tmp_path: Path) -> None:
-    """Real ``siftd mcp --read-only`` JSON-RPC stdio roundtrip (skips cleanly if optional ``mcp`` extra absent)."""
-    if importlib.util.find_spec("mcp") is None:
-        pytest.skip("optional 'mcp' extra not installed in current environment")
-
+    """Real ``siftd mcp --read-only`` JSON-RPC stdio roundtrip."""
     leg_db = tmp_path / "mcp_v16.db"
     build_rich_v16_db(leg_db)
     idx_path = tmp_path / "index.db"

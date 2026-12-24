@@ -1,8 +1,8 @@
 # syntax=docker/dockerfile:1
 #
-# Production image for `siftd serve` (the [serve] extra).
+# Production image for `siftd serve`.
 #
-# Multi-stage: the builder resolves and installs siftd + its serve
+# Multi-stage: the builder resolves and installs siftd and its
 # dependencies into an isolated venv; the runtime stage copies only that
 # venv, so build tooling (uv, compilers) never ships in the final image.
 #
@@ -30,10 +30,10 @@ WORKDIR /src
 COPY pyproject.toml README.md ./
 COPY src ./src
 
-# Install siftd + the serve extra into a relocatable venv. Same base image in
+# Install siftd into a relocatable venv. Same base image in
 # both stages, so the venv's interpreter shebangs resolve in the runtime stage.
 RUN uv venv /opt/venv \
-    && uv pip install --python /opt/venv/bin/python --no-cache '.[serve]'
+    && uv pip install --python /opt/venv/bin/python --no-cache .
 
 # ---- runtime ---------------------------------------------------------------
 FROM python:3.13-slim AS runtime
