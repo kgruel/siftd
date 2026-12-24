@@ -1162,7 +1162,6 @@ _FOLD_DEFAULTS: dict[str, Any] = {
     "repository": None,
     "fallback_branch": None,
     "erased_lines": 0,
-    "capture_refs": None,
     "event_legacy_ids": None,
     "account": None,
 }
@@ -1227,7 +1226,6 @@ def _folds(draw: st.DrawFn) -> tuple[Conversation, dict[str, Any]]:
         "repository": st.just("/work"),
         "fallback_branch": st.just("trunk"),
         "erased_lines": st.integers(0, 3),
-        "capture_refs": st.dictionaries(_EVENT_SLOT_ST, st.sampled_from(["cap:lap/s@1:3", "cap:lap/s@1:9"])),
         "event_legacy_ids": st.dictionaries(_EVENT_SLOT_ST, st.sampled_from(["01LEG_A", "01LEG_B"])),
         "account": st.sampled_from(["ada", "Ada Lovelace"]),
     }
@@ -1372,19 +1370,16 @@ def _ordinals(nodes: list[tuple[str, Any, int, int | None]]) -> list[int]:
     return out
 
 
-def _documented_event_ids(
-    nodes: list[tuple[str, Any, int, int | None]], ref: str, caps: dict, account: str | None
-) -> list[str]:
-    """``native:<id>`` (``#<ordinal>`` on a repeat), else ``cap:<ref>#<ordinal>``, else ``seq:<ordinal>``."""
-    repeated: set[tuple[str, str]] = set()
+def _documented_event_ids(nodes: list[tuple[str, Any, int, int | None]], ref: str, account: str | None) -> list[str]:
+    """``native:<id>``, else ``at:<time>``, else ``seq:<ordinal>``; ``again:<n>:`` before one that was there."""
+    before: list[tuple[str, str]] = []
     ids = []
     for (kind, node, _, _), n in zip(nodes, _ordinals(nodes), strict=True):
-        if node.external_id:
-            key = f"native:{node.external_id}" + (f"#{n}" if (kind, node.external_id) in repeated else "")
-            repeated.add((kind, node.external_id))
-        else:
-            key = f"cap:{caps[(kind, n)]}#{n}" if caps.get((kind, n)) else f"seq:{n}"
-        ids.append(event_id(ref, kind, key, account=account))
+        at = safe_utc_z(node.timestamp)
+        key = f"native:{node.external_id}" if node.external_id else f"at:{at}" if at else f"seq:{n}"
+        again = before.count((kind, key))
+        before.append((kind, key))
+        ids.append(event_id(ref, kind, f"again:{again}:{key}" if again else key, account=account))
     return ids
 
 
@@ -1476,6 +1471,27 @@ def test_what_is_said_in_a_conversation_is_what_the_index_keeps_of_it(
     assert Counter(said_in(conv)) == Counter(kept)
 
 
+@given(case=_FOLD_ST, place=st.integers(0, 4))
+def test_a_link_to_an_event_holds_when_another_is_found_before_it(
+    case: tuple[Conversation, dict[str, Any]], place: int
+) -> None:
+    """A later harnesslog takes a record for a prompt, at a time of its own, that this one did not know."""
+    conv, kw = case
+    found = Prompt(timestamp="1999-01-01T00:00:00Z", content=[])
+    more = replace(conv, prompts=[*conv.prompts[:place], found, *conv.prompts[place:]])
+
+    def ids(conv: Conversation) -> list[str]:
+        """Of the events that say an id or a time."""
+        told = zip(_walk(conv), fold_conversation(conv, **kw).events, strict=True)
+        return [
+            ev["id"]
+            for (_, node, _, _), ev in told
+            if node is not found and (node.external_id or safe_utc_z(node.timestamp))
+        ]
+
+    assert ids(more) == ids(conv)
+
+
 @given(case=_FOLD_ST)
 @settings(max_examples=50, deadline=None)
 def test_fold_emits_one_safe_distinct_event_per_node_in_document_order(
@@ -1484,21 +1500,17 @@ def test_fold_emits_one_safe_distinct_event_per_node_in_document_order(
     conv, kw = case
     folded = fold_conversation(conv, **kw)
     nodes = _walk(conv)
-    caps, legacy = _opt(kw, "capture_refs") or {}, _opt(kw, "event_legacy_ids") or {}
+    legacy = _opt(kw, "event_legacy_ids") or {}
     events = folded.events
     ids = [ev["id"] for ev in events]
     assert [(ev["seq"], ev["kind"], ev["turn"]) for ev in events] == [
         (seq, kind, turn) for seq, (kind, _, turn, _) in enumerate(nodes)
     ]
     assert len(set(ids)) == len(ids) and all(i.startswith("e_") and is_safe_id(i) for i in ids)
-    assert ids == _documented_event_ids(nodes, folded.canonical_ref, caps, _opt(kw, "account"))
+    assert ids == _documented_event_ids(nodes, folded.canonical_ref, _opt(kw, "account"))
     for ev, (kind, node, _, parent), n in zip(events, nodes, _ordinals(nodes), strict=True):
         assert ev["parent_event_id"] == (None if parent is None else ids[parent])
-        assert (ev["external_id"], ev["capture_ref"], ev["legacy_id"]) == (
-            node.external_id,
-            caps.get((kind, n)),
-            legacy.get((kind, n)),
-        )
+        assert (ev["external_id"], ev["legacy_id"]) == (node.external_id, legacy.get((kind, n)))
         tool_fields = (ev["tool_name"], ev["raw_tool_name"], ev["tool_status"], ev["tool_input"], ev["tool_result"])
         if kind == "tool_call":
             tool = canonical_tool_name(kw["harness"], node.tool_name)
@@ -2050,9 +2062,7 @@ def test_fold_catalog_model_is_the_most_used_named_model(models: list[str | None
     assert _one_turn(responses).catalog["model"] == (min(named, key=lambda m: (-named[m], m)) if named else None)
 
 
-@pytest.mark.xfail(strict=True, reason="a repeat is keyed native:<id>#<n>, which can be another event's own key")
-@given(prompt_ids=st.lists(st.sampled_from(["a", "a#1", "a#2", None]), min_size=1, max_size=5))
-@example(prompt_ids=["a", "a#2", "a"])
+@given(prompt_ids=st.lists(st.sampled_from(["a", "a#1", "again:1:native:a", None]), min_size=1, max_size=5))
 @settings(max_examples=40, deadline=None)
 def test_fold_event_ids_are_distinct_whatever_the_external_ids(prompt_ids: list[str | None]) -> None:
     ids = [ev["id"] for ev in _one_turn(prompt_ids=prompt_ids).events]
@@ -2745,7 +2755,7 @@ def test_source_fingerprint_is_order_independent_and_sensitive(
 
 def test_stamp_wire_examples() -> None:
     """Pin stamp wire constants, canonical separators, pricing None-vs-tuple order, and watermark span sort."""
-    assert FOLD_VERSION == 10
+    assert FOLD_VERSION == 11
     assert canonical_json({"b": 1, "a": 2}) == '{"a":2,"b":1}'
 
     pe_none = PriceEntry("m", "p", 1.0, None, None, None, "test", "2026-01-01")

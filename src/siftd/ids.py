@@ -161,8 +161,8 @@ def session_id(canonical_ref: str, *, account: str | None = None) -> str:
 def event_id(canonical_ref: str, kind: str, event_key: str, *, account: str | None = None) -> str:
     """URL-safe, slash-free deterministic event ID (``e_<24 base32>``).
 
-    ``event_key`` is a stable key within ``(canonical_ref, kind)`` — e.g.
-    ``native:<id>``, ``line:<n>:<i>``, or ``seq:<ord>`` for legacy unaddressed rows.
+    ``event_key`` is a stable key within ``(canonical_ref, kind)``: ``native:<id>``, ``at:<time>``, or ``seq:<ord>`` for
+    an event that has neither; and ``again:<n>:<key>`` for the ones after the first that would have the same.
     """
     parse_session_ref(canonical_ref)
     if not kind or not event_key:
