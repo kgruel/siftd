@@ -22,6 +22,7 @@ const tally = () => Object.fromEntries(some().map((name) => [name, 1 + roll(3)])
 const listOf = (n: number): Conversation[] => Array.from({ length: n }, (_, i) => conv({
   id: `x${i}`, at: NOW - i * 60_000, name: one(), workspace: roll(8) === 0 ? '/home/ada/docs' : `/w/${roll(5)}/docs`, model: one(), vendor: roll(3) === 0 ? 'unknown' : one(), harness: one(), tags: some(),
   tools: tally(), toolErrors: tally(), toolTags: Object.fromEntries(some().map((name) => [`shell:${name}`, 1])), branch: roll(4) === 0 ? '' : one(),
+  owner: roll(4) === 0 ? '' : one(),
   ...(roll(2) === 0 ? { kin: 'subagent' as const, agent: roll(4) === 0 ? '' : one() } : {}),
 }));
 const keptBy = (token: string, list: readonly Conversation[]) => { const spec = parseFilter(token); return list.filter((c) => passes(spec, c, NOW, 'UTC', null)).map((c) => c.id); };
@@ -31,6 +32,7 @@ const HELD: Record<Naming, (c: Conversation) => readonly string[]> = {
   ws: (c) => [c.name], via: (c) => [c.harness], by: (c) => [c.vendor], model: (c) => [c.model], tag: (c) => c.tags,
   tool: (c) => Object.keys(c.tools), failed: (c) => Object.keys(c.toolErrors), shell: (c) => Object.keys(c.toolTags).map((tag) => tag.slice(6)),
   branch: (c) => (c.branch === '' ? [] : [c.branch]), agent: (c) => (c.kin === 'subagent' && c.agent !== '' ? [c.agent] : []),
+  who: (c) => (c.owner === '' ? [] : [c.owner]),
 };
 
 test('the filter of any name of any kind keeps exactly those that have it, also as it comes back from an address or a draft', () => {

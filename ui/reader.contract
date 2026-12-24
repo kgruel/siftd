@@ -1,4 +1,5 @@
-use Transcript, Cover, Given, Turn, Told, Piece, Event, Part, PartCell, Layer, Call, Bed, FilesView, RelatedView, SwarmView, LiveOpen from "./shapes.contract"
+use Transcript, Cover, Given, Turn, Told, Piece, Event, Part, PartCell, Layer, Call, Bed, FilesView, RelatedView, SwarmView, LiveOpen, Fits, May, Erasure, Erased from "./shapes.contract"
+use EraseAsk, EraseDone from "./erase.contract"
 use LiveFoot from "./live.contract"
 use Papers from "./xray.contract"
 use Stamp, Fact, Meta, Display, Key, KeySwitch, KeyGlyph, KeyLink, KeyOpen, Slab, grouped, tagToken from "./parts.contract"
@@ -57,6 +58,9 @@ component Reader
     id: string
     cover: Cover
     missing: bool
+    // It is missing because its id fits several, and which.
+    several: bool
+    fits: Fits
     loading: bool
     call: Call
     callOpen: string
@@ -75,6 +79,9 @@ component Reader
     labelDraft: string
     labelError: string
     labelNew: string
+    // The tag field is a key until it is wanted (`tagging`). Both go by the id "label", so the focus that is sent there finds either.
+    tagging: bool
+    openTag: action
     labelling: bool
     show: string
     stack: string
@@ -108,6 +115,25 @@ component Reader
     sift: action
     labelOn: action
     labelOff: action
+    // What whoever asks may do to it, whether erasing it is being asked for (`asking`), and what came of that. It is `gone`
+    // once siftd has erased it, and stays so for as long as its address is open.
+    may: May
+    asking: bool
+    // What siftd says erasing it would meet, once it answers this asking.
+    erasure: Erasure
+    asks: number
+    erasing: bool
+    // `erased` answers this asking.
+    told: bool
+    erased: Erased
+    gone: bool
+    why: string
+    askErase: action
+    keepIt: action
+    eraseIt: action
+    editWhy: action
+    whyOn: action
+    whyOff: action
     moreTurns: action
     earlier: action
     papers: string
@@ -135,8 +161,11 @@ component Reader
     resumable: bool
   slot
   state pendingAt = -1
-  derive arriving = script.id != id
-  derive head = arriving ? cover : Cover(id=script.id, title=script.title, workspace=script.workspace, path=script.path, model=script.model, via=script.via, viaName=script.viaName, by=script.by, ore=script.ore, started=script.started, tokens=script.tokens, cost=script.cost, total=script.total, parent=sender)
+  // Of one that is erased nothing is shown, though its transcript is the last that came.
+  derive arriving = script.id != id or gone
+  // Until siftd has said who asks, the keys for tags are there, as they were: it refuses a tag it does not take.
+  derive tags = may.id != id or may.tag
+  derive head = arriving ? cover : Cover(id=script.id, title=script.title, who=(cover.id == script.id ? cover.who : ""), owner=(cover.id == script.id ? cover.owner : ""), workspace=script.workspace, path=script.path, model=script.model, via=script.via, viaName=script.viaName, by=script.by, ore=script.ore, started=script.started, tokens=script.tokens, cost=script.cost, total=script.total, parent=sender)
   derive known = head.id == id
   // A title past one line of the large size is set smaller, so it takes two lines and no more room.
   derive long = head.title.length > (wide ? 46 : 38)
@@ -150,13 +179,6 @@ component Reader
   derive moreOn = xrayOpen or kindOn or (not wide and shown != "")
   action toggleMore
     more = not more
-  // The tag field is a key until it is wanted. Both go by the id "label", so the focus that is sent there finds either.
-  state tagging = false
-  action openTag
-    tagging = true
-  action shutTag
-    tagging = false
-    labelOff()
   // The turns at the start that nobody said anything in are one line until it is pressed, or the reader is at one of them.
   state quietFor = ""
   derive inQuiet = not arriving and turnAt < script.quiet and (turnAt > 0 or script.matchAt >= 0)
@@ -238,7 +260,7 @@ component Reader
           class=Slab background-color="raised" border="1.5px solid var(--line.strong)" border-radius=3
           column flex="none" padding=(wide ? "10px 16px 10px 24px" : "8px 12px 9px 16px")
             row align-items="flex-start" gap=16 min-width=0
-              text (missing ? "Not found" : known ? head.title : "") class=Display flex=1 min-width=0 min-height=(wide ? 30 : 24)
+              text (gone ? "Erased" : several ? "Which one?" : missing ? "Not found" : known ? head.title : "") class=Display flex=1 min-width=0 min-height=(wide ? 30 : 24)
                 font-size=(long ? (wide ? 19 : 17) : wide ? 25 : 20) line-height=(long ? (wide ? "23px" : "21px") : wide ? "30px" : "24px") letter-spacing="-0.01em"
                 line-clamp=2 overflow="hidden" overflow-wrap="anywhere" role="heading" aria-level=1 id="reader-title" testId="reader-title" title=(known and not missing ? (head.title == head.workspace ? head.path : long ? head.title : "") : "")
               row flex="none" gap=6 align-items="center" margin=(wide ? "3px 0 0" : "0")
@@ -262,6 +284,9 @@ component Reader
                         row align-items="center" gap=5 min-width=0
                           Mark(name=head.by, size=11)
                           text head.model white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
+                    if head.who != ""
+                      HeadFact(dotted=wide)
+                        text head.who color="ink" white-space="nowrap" max-width="12rem" overflow="hidden" text-overflow="ellipsis" title=(head.owner == head.who ? "" : head.owner) testId="reader-who"
                     if head.workspace != "" and head.title != head.workspace
                       HeadFact(dotted=wide)
                         text head.workspace color="ink" title=head.path testId="reader-workspace"
@@ -305,17 +330,18 @@ component Reader
                         animation=(still or tag.name != labelNew ? "none" : "labelIn 120ms cubic-bezier(0.23, 1, 0.32, 1) both")
                         KeySwitch(label=tag.said, said=`Tag ${tag.said}. ${stack.split("|").includes(tagToken(tag.name)) ? "Remove this filter." : "Filter by it."}`, tip=(tag.said == tag.name ? "" : tag.name), tid=`sift-${tag.name}`, on=stack.split("|").includes(tagToken(tag.name)), still=still, press=byLabel(tag.name))
                         // Against its tag, over the tag's shadow: the two are one key in two parts.
-                        view margin="0 0 0 -1px"
-                          KeyGlyph(glyph="shut", said=`Take the tag ${tag.said} off`, tip="", tid=`unlabel-${tag.name}`, still=still, press=dropLabel(tag.name))
+                        if tags
+                          view margin="0 0 0 -1px"
+                            KeyGlyph(glyph="shut", said=`Take the tag ${tag.said} off`, tip="", tid=`unlabel-${tag.name}`, still=still, press=dropLabel(tag.name))
                     if tagging or labelling or labelDraft != ""
                       row align-items="center" height=24 box-sizing="border-box" padding="0 8px" border-radius=2 background-color="sunk"
                         border=(labelling ? "1.5px solid var(--kept.ink)" : "1.5px dashed var(--ink.faint)")
-                        input autofocus id="label" value=labelDraft input=editLabel submit=addLabel focus=labelOn blur=shutTag placeholder="add a tag" aria-label="Add a tag" maxlength=48 testId="label-field"
+                        input autofocus id="label" value=labelDraft input=editLabel submit=addLabel focus=labelOn blur=labelOff placeholder="add a tag" aria-label="Add a tag" maxlength=48 testId="label-field"
                           autocomplete="off" autocapitalize="off" appearance="none" border="none" outline="none" background-color="transparent" color="ink" caret-color="kept"
                           font-family="Martian Mono, Schibsted Grotesk, ui-monospace, monospace" font-size=12 width=112
                           ::placeholder
                             color="ink.soft"
-                    else
+                    else if tags
                       KeyOpen(name="label", said="Add a tag", tip="", tid="label-open", open=false, still=still, press=openTag)
                         text "+ tag"
                     if labelError != ""
@@ -327,6 +353,10 @@ component Reader
                       row flex="none" align-items="center" gap=4
                         StepKey(glyph="up", said="The match before this one", tip="Match before (N)", tid="match-prev", off=false, still=still, press=stepMatch(-1))
                         StepKey(glyph="down", said="The next match", tip="Next match (n)", tid="match-next", off=false, still=still, press=stepMatch(1))
+                // The last of them, so nothing moves when siftd has said that it may be pressed.
+                if not arriving and may.id == id and may.erase
+                  KeyOpen(name="erase", said="Erase this conversation", tip="", tid="erase", open=asking, still=still, press=askErase)
+                    text "erase"
               if moreOn or (more and (not wide or kinds.length > 1))
                 row align-items="center" column-gap=14 row-gap=8 flex-wrap="wrap" margin="8px 0 0" testId="head-more"
                   if xrayOpen or not wide
@@ -353,7 +383,27 @@ component Reader
                     appearance="none" border="none" outline="none" background-color="sunk" color="ink" border-radius=2 padding="3px 7px 4px" height=22 box-sizing="border-box" flex=1 min-width=0
                     font-family="Martian Mono, Schibsted Grotesk, ui-monospace, monospace" font-size=11.5
 
-          if missing
+              if asking
+                EraseAsk(may=may, via=head.viaName, erasure=erasure, answered=(erasure.id == id and erasure.ask == asks), agents=max(erasure.id == id ? erasure.agents : 0, told ? erased.agents : 0), why=why, busy=erasing, error=(told ? erased.error : ""), still=still, wide=wide, write=editWhy, writing=whyOn, written=whyOff, keep=keepIt, erase=eraseIt)
+
+          if gone
+            EraseDone(erased=erased, backTo=backTo, still=still, wide=wide, leave=leave)
+          else if several
+            column gap=10 padding=(wide ? "20px 24px 28px" : "16px") border-top="1px solid var(--line)" testId="several"
+              text (fits.total == 0 ? "This link fits several conversations." : `This link fits ${grouped(fits.total)} conversations.`) class=Display font-size=20
+              text (fits.total > fits.list.length ? `Its id is too short to say which. The first ${fits.list.length}:` : "Open the one you meant.") class=Fact color="ink.soft"
+              column gap=0 min-width=0
+                for f in fits.list key=f.id
+                  link href=(path("conv", f.id) + query) display="flex" align-items="center" gap=12 min-height=34 box-sizing="border-box" padding="5px 0" border-bottom="1px solid var(--line.soft)" min-width=0
+                    text-decoration="none" color="ink" testId=`fit-${f.id}`
+                    :hover
+                      background-color="sunk"
+                    text f.title font-size=13.5 line-height="18px" flex=1 min-width=0 line-clamp=2 overflow="hidden" overflow-wrap="anywhere"
+                    if f.who != ""
+                      text f.who class=Fact font-size=11 color="ink.soft" flex="none" max-width="33%" overflow-wrap="anywhere" testId=`fit-who-${f.id}`
+                    text f.workspace class=Meta font-size=11 color="ink.soft" flex="none" max-width="33%" overflow-wrap="anywhere"
+                    text f.when class=Fact font-size=11 color="ink.soft" flex="none"
+          else if missing
             column gap=10 padding=(wide ? "20px 24px 28px" : "16px") border-top="1px solid var(--line)" testId="missing"
               text "siftd has no such conversation." class=Display font-size=20
               text "It may have been removed, or the link is from another siftd." class=Fact color="ink.soft"

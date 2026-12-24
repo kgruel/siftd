@@ -285,7 +285,7 @@ group('the list\'s edges', () => {
         const depth = line.search(/\S/), said = line.trim();
         if (said === '') continue;
         while (under.length > 0 && under.at(-1)![0] >= depth) under.pop();
-        const when = said.match(/^(?:if|else if) .*?(room (?:>=|==) \d)/);
+        const when = said.match(/^(?:if|else if) .*?(room (?:>=|==) \d|shared$)/);
         if (when) under.push([depth, when[1]!]);
         const box = said.match(/flex="0 0 ([\d.]+rem)"/);
         if (box) out.push([box[1], /text-align="right"/.test(said) ? 'right' : 'left', ...under.map(([, w]) => w)].join(' '));
@@ -298,7 +298,9 @@ group('the list\'s edges', () => {
     const cells = columns(dense.filter((_, i) => ![alone, alone + 1, unpriced, unpriced + 1].includes(i)).join('\n'));
     const names = columns(block(parts, 'ListHead'));
     expect(names).toEqual([...cells, '5.25rem right']);
-    expect(names).toHaveLength(7);
+    expect(names).toHaveLength(8);
+    // Whose it is comes first, and only where the archive is of more than one person.
+    expect(names[0]).toBe('5rem left room >= 0 shared');
     expect([dense[unpriced + 1], dense[unpriced + 3]].map((line) => columns(line!))).toEqual([['4rem right'], ['4rem right']]);
     expect(row).toContain('flex=(level == "rail" ? "none" : wide ? "0 0 5.25rem" : "none")');
     expect(parts).toContain(`fn listHead(): number = ${LIST_HEAD}\n`);
@@ -309,7 +311,7 @@ group('the list\'s edges', () => {
     const drawn = (node: string, level: string, wide: boolean) => drawnWhen(row, node).filter((when) => when({ r, level, wide })).length;
     for (const level of ['rows', 'tall', 'slabs']) for (const wide of [true, false]) expect([level, wide, drawn('testId=`own-', level, wide), drawn('testId=`ghost-', level, wide)]).toEqual([level, wide, 1, 1]);
     for (const wide of [true, false]) expect([drawn('testId=`own-', 'rail', wide), drawn('testId=`ghost-', 'rail', wide)]).toEqual([0, 0]);
-    expect(row).toContain('title=(level == "rail" and r.ghost != "" ? r.said : "")');
+    expect(row).toContain('title=(level != "rail" ? "" : r.ghost != "" ? r.said : r.who)');
   });
 
   test('a row under the pointer is one colour: the row says so, its link has no ground of its own, and every list tells its rows', () => {

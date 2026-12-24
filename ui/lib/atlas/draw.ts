@@ -1,8 +1,9 @@
-// The atlas's canvases. Two, because one cannot be drawn onto another (README, "Exact"):
+// The atlas's canvases. One cannot be drawn onto another (README, "Exact"), so what moves has its own:
 //
 //   atlasSheet  the ground (graticule, the collar's ticks and index letters, the relief) with every grain on
 //               it and the claims that stand. Redrawn whole on each frame the view moves, and once when an
 //               answer lands; at rest it draws nothing.
+//   atlasDays   the dots of a span that is moving (draw-time.ts), over the sheet, which then has every dot held.
 //   atlasOver   what the pointer brings: the reticle on the grain under the loupe, its leader to the card,
 //               its threads, and a claim being drawn. Redrawn only when one of those changes.
 //
@@ -23,12 +24,12 @@ import { claimOf, closeClaim } from './claim';
 import { BEADS, BEADS_OFF, BEADS_ON, BEAD_R, HELD_SIZE, SQUARE_HALF, WHOLE_Z, growOf, veilOf } from './draw-sizes';
 export { BEADS, BEAD_R, HELD_SIZE, SQUARE_HALF, growOf };
 
-type C = Ctx2D;
+export type C = Ctx2D;
 const TAU = Math.PI * 2;
-const argsOnly = (frame: Frame) => frame.causes.every((k) => k === 'args');
-const whole = (frame: Frame) => frame.causes.some((k) => k === 'mount' || k === 'size' || k === 'style' || k === 'font');
+export const argsOnly = (frame: Frame) => frame.causes.every((k) => k === 'args');
+export const whole = (frame: Frame) => frame.causes.some((k) => k === 'mount' || k === 'size' || k === 'style' || k === 'font');
 
-function schemeOf(c: C): boolean {
+export function schemeOf(c: C): boolean {
   (c as any).fillStyle = 'currentColor';
   return darkFromInk(String((c as any).fillStyle));
 }
@@ -332,7 +333,18 @@ export const HELD_NIGHT = withAlpha(PAPER, 0.5);
 export const heldOf = (dark: boolean): string => (dark ? HELD_NIGHT : HELD_DAY);
 
 const KEYS = 2 * 5 * COLOURS;
-let beadMode = false, heldBeadMode = false;
+let beadMode = false, heldBeadMode = false, liveBeads = false;
+
+/** Which dots are painted, in the order of their paint: `order[bounds[k]..bounds[k + 1]]` are paint `k`'s, the held before the kept. */
+export interface Lay { order: Int32Array; bounds: Int32Array }
+export { KEYS };
+
+let held = { seq: -1, lay: { order: new Int32Array(0), bounds: new Int32Array(KEYS + 1) } as Lay };
+/** Every dot held, whatever the sift says: the ground a moving span lies on. */
+function allHeld(a: AtlasData): Lay {
+  if (held.seq !== a.seq) held = { seq: a.seq, lay: { order: Int32Array.from({ length: a.n }, (_, p) => p), bounds: new Int32Array(KEYS + 1).fill(a.n, 1) } };
+  return held.lay;
+}
 
 const sortedFor = { seq: -1, t: null as Targets | null | undefined, order: new Int32Array(0), bounds: new Int32Array(KEYS + 1) };
 function paintOrder(a: AtlasData, t: Targets | undefined): { order: Int32Array; bounds: Int32Array } {
@@ -372,9 +384,12 @@ export function clearingsIn(v: View, seq: number, z: number, names = -1): [numbe
   return out;
 }
 
-/** Every grain in view as the sift paints it, but those whose centre lies in a clearing (`veils`, px), not drawn at all. */
-export function drawGrains(c: C, P: Paint, a: AtlasData, t: Targets | undefined, v: View, z: number, scale: number, veils: readonly (readonly number[])[] = []): GrainPass {
-  const { order, bounds } = paintOrder(a, t);
+/**
+ * Every grain in view as the sift paints it, but those whose centre lies in a clearing (`veils`, px), not drawn at all.
+ * `lay` is other than the sift while a span moves: 'ground' the ground alone, or the span's own dots and no others.
+ */
+export function drawGrains(c: C, P: Paint, a: AtlasData, t: Targets | undefined, v: View, z: number, scale: number, veils: readonly (readonly number[])[] = [], lay: Lay | 'ground' | null = null): GrainPass {
+  const { order, bounds } = lay === null ? paintOrder(a, t) : lay === 'ground' ? allHeld(a) : lay;
   const W = Math.ceil(v.w) + 1, rows = Math.ceil(v.h) + 1;
   const veiled = veils.length > 0;
   if (veiled) {
@@ -394,9 +409,11 @@ export function drawGrains(c: C, P: Paint, a: AtlasData, t: Targets | undefined,
   let about = 0, aboutKept = 0;
   for (let p = 0; p < a.n; p++) { const x = X[p]! * k + half, y = Y[p]! * k + halfY; if (x >= x0 && x <= x1 && y >= y0 && y <= y1) about++; }
   for (let q = bounds[5 * COLOURS]!; q < bounds[KEYS]!; q++) { const p = order[q]!, x = X[p]! * k + half, y = Y[p]! * k + halfY; if (x >= x0 && x <= x1 && y >= y0 && y <= y1) aboutKept++; }
-  beadMode = beadMode ? aboutKept <= BEADS_OFF : aboutKept <= BEADS_ON;
-  heldBeadMode = heldBeadMode ? about <= BEADS_OFF : about <= BEADS_ON;
-  const beads = beadMode, heldBeads = heldBeadMode && beadMode;
+  const few = (was: boolean, n: number) => n <= (was ? BEADS_OFF : BEADS_ON);
+  heldBeadMode = few(heldBeadMode, about);
+  // The ground alone leaves the kept as they were drawn last: the loupe draws one by that.
+  if (lay === null) beadMode = few(beadMode, aboutKept); else if (lay !== 'ground') liveBeads = few(liveBeads, aboutKept);
+  const beads = lay === null ? beadMode : lay === 'ground' ? heldBeadMode : liveBeads, heldBeads = heldBeadMode && beads;
   const px = (q: number) => Math.round(q * scale) / scale;
   let inView = 0, painted = 0, keptIn = 0, keptPainted = 0;
   if (beads && !P.dark && P.cast !== '') {
@@ -421,7 +438,7 @@ export function drawGrains(c: C, P: Paint, a: AtlasData, t: Targets | undefined,
     const from = bounds[key]!, to = bounds[key + 1]!;
     if (from === to) continue;
     const kept = key >= 5 * COLOURS, st = Math.floor(key / COLOURS) % 5, ore = key % COLOURS;
-    const beads = kept ? beadMode : heldBeads;
+    const round = kept ? beads : heldBeads;
     const style = ore * ALPHAS + KEPT_STEP;
     const size = kept ? 1 : HELD_SIZE;
     const mark = stamp + key;
@@ -429,7 +446,7 @@ export function drawGrains(c: C, P: Paint, a: AtlasData, t: Targets | undefined,
     if (st === 4) {
       c.strokeStyle = fill;
       c.lineWidth = 1;
-      if (beads) {
+      if (round) {
         const R = Math.max(1.2, BEAD_R[1]! * grow * size - 0.5);
         c.beginPath();
         for (let q = from; q < to; q++) {
@@ -456,7 +473,7 @@ export function drawGrains(c: C, P: Paint, a: AtlasData, t: Targets | undefined,
       continue;
     }
     c.fillStyle = fill;
-    if (beads) {
+    if (round) {
       const R = BEAD_R[st]! * grow * size;
       c.beginPath();
       for (let q = from; q < to; q++) {
@@ -494,7 +511,7 @@ const sheetLast = { key: '', args: '' };
 let lastCut: Cut | null = null;
 
 export function drawSheet(c: C, args: any[], frame: Frame): boolean {
-  const [seq, fieldSeq, ax, ay, az, vx, vy, vz, glideN, still, stack, draft, heed, namesArg] = args as [number, number, number, number, number, number, number, number, number, boolean, string, string, number | undefined, number | undefined];
+  const [seq, fieldSeq, ax, ay, az, vx, vy, vz, glideN, still, stack, draft, heed, namesArg, moves] = args as [number, number, number, number, number, number, number, number, number, boolean, string, string, number | undefined, number | undefined, boolean | undefined];
   const names = namesArg ?? -1;
   const a = atlasFor(seq);
   if (!a || a.status !== 'ready' || frame.width <= 2 * COLLAR || frame.height <= 2 * COLLAR) {
@@ -503,14 +520,16 @@ export function drawSheet(c: C, args: any[], frame: Frame): boolean {
     return false;
   }
   const target = viewOf(a.extent, frame.width, frame.height, ax, ay, az, zMaxOf(a, frame.width, frame.height));
-  const argsKey = `${seq}|${fieldSeq}|${target.cx}|${target.cy}|${target.k}|${vx}|${vy}|${vz}|${stack}|${draft}|${heed ?? -1}|${names}`;
+  // While a span moves every dot of the ground is held, whatever the sift comes to meanwhile.
+  const answer = moves ? 'moves' : fieldSeq;
+  const argsKey = `${seq}|${answer}|${target.cx}|${target.cy}|${target.k}|${vx}|${vy}|${vz}|${stack}|${moves ? '' : draft}|${heed ?? -1}|${names}|${moves === true}`;
   if (argsOnly(frame)) {
     const g = viewNow(target, glideN, frame.time, still);
     return g.gliding || argsKey !== sheetLast.args;
   }
   const { v, gliding } = viewNow(target, glideN, frame.time, still);
   const dark = schemeOf(c);
-  const key = `${seq}|${fieldSeq}|${v.cx}|${v.cy}|${v.k}|${vx}|${vy}|${vz}|${stack}|${draft}|${dark}|${frame.width}|${frame.height}|${heed ?? -1}|${names}`;
+  const key = `${seq}|${answer}|${v.cx}|${v.cy}|${v.k}|${vx}|${vy}|${vz}|${stack}|${moves ? '' : draft}|${dark}|${frame.width}|${frame.height}|${heed ?? -1}|${names}|${moves === true}`;
   if (key === sheetLast.key && !whole(frame) && !gliding) return false;
   sheetLast.key = key;
   sheetLast.args = argsKey;
@@ -540,7 +559,7 @@ export function drawSheet(c: C, args: any[], frame: Frame): boolean {
   c.rect(r.x0, r.y0, r.x1 - r.x0, r.y1 - r.y0);
   c.clip();
   const z = v.k / fitScale(a.extent, frame.width, frame.height);
-  const pass = drawGrains(c, P, a, t, v, z, frame.scale, clearingsIn(v, a.seq, z, names));
+  const pass = drawGrains(c, P, a, t, v, z, frame.scale, clearingsIn(v, a.seq, z, names), moves ? 'ground' : null);
   c.restore();
   c.save();
   knockout(c, v, a.seq, names);

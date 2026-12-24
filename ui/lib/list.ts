@@ -11,6 +11,7 @@
 // sub-agents, a parent a filter holds back (a ghost) over its kept ones, and a run: conversations
 // a machine launched one after another with the same words. All three are a view of what is kept,
 // derived on every sift and stored nowhere.
+import { whoSaid } from './people';
 import type { Result, Sources } from '../app.contract.d.ts';
 import { calledOf, sentAs, STEM } from './columns';
 import { SET_ASIDE, type Conversation, type Sifted } from './corpus';
@@ -79,7 +80,7 @@ function kinshipOf(all: readonly Conversation[]): Kinship {
   for (let i = all.length - 1; i >= 0; i--) {
     const c = all[i]!;
     if (c.parent !== '' || subs[i]! > 0 || c.at === 0 || c.stem === '') continue;
-    const key = `${c.harness}\n${c.name}\n${c.stem}`;
+    const key = `${c.owner}\n${c.harness}\n${c.name}\n${c.stem}`;
     const group = same.get(key);
     if (group) group.push(i); else same.set(key, [i]);
   }
@@ -151,6 +152,8 @@ export function toRow(c: Conversation, epoch: number, zone: string, why = '', ov
     at: 0,
     id: c.id,
     workspace: c.name,
+    who: whoSaid(c),
+    owner: c.owner,
     task: '',
     opening: c.title || c.agent,
     when: shortWhen(c.at, epoch, zone),

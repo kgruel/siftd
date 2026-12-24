@@ -1,6 +1,8 @@
 import type { Sources } from '../app.contract.d.ts';
 import { calledOf, getFile, postJson, setTags, oreOf, Refusal, toConversation, type Conversation } from './corpus';
 import { inSight, toTranscript, turnsOpened, wantsCalls, COMMAND_KEYS, normKey, argv } from './transcript';
+import { barredBy } from './auth';
+import { personSaid, whoSaid } from './people';
 import { harnessMark, vendorOf } from './marks';
 import { findLively, getLively, onGrown } from './live';
 import { momentKey, passageIn, soughtIn, type Sought } from './search';
@@ -176,8 +178,10 @@ export function makeReader(deps: Deps) {
     let p = bases.get(id);
     if (!p) {
       p = deps.getJson<{ conversation: any }>(`/api/v1/conversations/${encodeURIComponent(id)}?include_thinking=true&visible=metrics`).then((r) => r.conversation);
-      bases.set(id, p);
-      p.catch(() => { if (bases.get(id) === p) bases.delete(id); });
+      const asked = p;
+      bases.set(id, asked);
+      // Asked by another of its names, it is known by its own from here on, which the address is about to say.
+      asked.then((c) => { const own = String(c?.id ?? ''); if (own !== '' && !bases.has(own)) bases.set(own, asked); }, () => { if (bases.get(id) === asked) bases.delete(id); });
     }
     return p;
   };
@@ -243,9 +247,20 @@ export function makeReader(deps: Deps) {
     // The row that was pressed and the head it opens under say one thing: the listing's title, and the answer's own
     // where the listing has none yet.
     const known = meta ?? toConversation(conv), title = calledOf({ ...known, title: known.title || String(conv?.title ?? '') });
-    return toTranscript({ ...conv, turns }, {
+    const laidOut = toTranscript({ ...conv, turns }, {
       show, shown, sought, at: now, zone, title, via, viaName: harnessMark(via).name, by, ore: meta?.ore ?? deps.oreOf(by),
     });
+    return { asked: id, ...laidOut };
+  };
+
+  /** The conversations an id fits when it is not one's alone: the beginning of several, or a session that two people have. */
+  const fits: Sources['fits'] = async ([id, zone]) => {
+    const several = await base(id).then(() => null, (e) => (e instanceof Refusal ? e.several : null));
+    const list = await Promise.all((several?.ids ?? []).map(async (one) => {
+      const c = await deps.findConversation(one);
+      return { id: one, title: c ? calledOf(c) : one, workspace: c?.workspace ? c.name : '', who: c ? personSaid(c.owner) : '', when: c ? longWhen(c.at, zone) : '' };
+    }));
+    return { total: several?.total ?? 0, list };
   };
 
   /** Answers when everywhere the sift's words are in a conversation is known: a name for that answer. */
@@ -260,7 +275,7 @@ export function makeReader(deps: Deps) {
     if (!c) throw new Error('not in the archive');
     const sender = c.kin === 'subagent' && c.parent !== '' ? await deps.findConversation(c.parent) : undefined;
     return {
-      id: c.id, title: calledOf(c), workspace: c.workspace ? c.name : '', path: c.workspace, model: c.model,
+      id: c.id, title: calledOf(c), who: whoSaid(c), owner: c.owner, workspace: c.workspace ? c.name : '', path: c.workspace, model: c.model,
       via: c.harness, viaName: harnessMark(c.harness).name, by: c.vendor, ore: c.ore,
       started: longWhen(c.at, zone), tokens: compact(c.tokens), cost: c.cost === null ? '' : dollars(c.cost), total: c.turns,
       parent: sender?.id ?? '',
@@ -332,8 +347,7 @@ export function makeReader(deps: Deps) {
       deps.setTags(id, next);
       return { ok: true, error: '' };
     } catch (e) {
-      // A 403 here is the write scope: the token reads but may not label.
-      if (e instanceof Refusal && e.status === 403) return { ok: false, error: 'This sign-in does not permit tagging.' };
+      if (e instanceof Refusal && e.status === 403) return { ok: false, error: barredBy('This sign-in does not permit tagging.', e.message) };
       return { ok: false, error: e instanceof Error ? e.message : String(e) };
     }
   };
@@ -348,13 +362,24 @@ export function makeReader(deps: Deps) {
     for (const [callId, call] of calls) if (call.status === 'pending') calls.delete(callId);
   };
 
-  return { transcript, sought, cover, copied, saved, callDetail, tag, base, forget };
+  /** They are erased: nothing that was read of them stays here. Whose a call was is not known, so all of those go. */
+  const drop = (ids: readonly string[]): void => {
+    for (const id of ids) {
+      bases.delete(id);
+      for (const key of blocks.keys()) if (key.startsWith(`${id}:`)) blocks.delete(key);
+    }
+    calls.clear();
+  };
+
+  return { transcript, sought, fits, cover, copied, saved, callDetail, tag, base, forget, drop };
 }
 
 const reader = makeReader({ getJson: getLively, getFile, postJson, findConversation: findLively, setTags, oreOf, soughtIn, passageIn });
 onGrown(reader.forget);
+export const dropReader: (ids: readonly string[]) => void = reader.drop;
 export const transcript: Sources['transcript'] = reader.transcript;
 export const sought: Sources['sought'] = reader.sought;
+export const fits: Sources['fits'] = reader.fits;
 export const cover: Sources['cover'] = reader.cover;
 export const copied: Sources['copied'] = reader.copied;
 export const saved: Sources['saved'] = reader.saved;

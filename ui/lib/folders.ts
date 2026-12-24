@@ -10,14 +10,15 @@ export interface Folder {
   /** What a value with a `/` is read against, in small letters between slashes: the path, for a worktree the one it is of, the remote. */
   paths: readonly string[];
 }
-const folders = new Map<string, Folder & { project: string; remote: string }>();
+/** By path: one for each project and remote it was read with, since two people may each have a folder there. */
+const folders = new Map<string, (Folder & { project: string; remote: string })[]>();
 
 const lastOf = (path: string): string => path.slice(path.lastIndexOf('/') + 1);
 
 /** What the folder at `workspace` goes by, one of the project called `project`, with its git remote ('': none). */
 export function folderOf({ workspace: path, name: project, remote = '' }: { workspace: string; name: string; remote?: string }): Folder {
-  const known = folders.get(path);
-  if (known?.project === project && known.remote === remote) return known;
+  const here = folders.get(path) ?? [], known = here.find((f) => f.project === project && f.remote === remote);
+  if (known) return known;
   const trees: string[] = [];
   let home = path.replace(/(?<=.)\/+$/, '');
   for (let m: RegExpExecArray | null; ;) {
@@ -31,6 +32,6 @@ export function folderOf({ workspace: path, name: project, remote = '' }: { work
   const kept = remote.replace(/:/g, '/').replace(/(\.git)?\/*$/, '');
   const names = [...between.split('/'), ...trees, lastOf(kept)].filter((name) => name !== '' && name !== project);
   const folder = { project, remote, names: [...new Set(names)], paths: [path, home, kept].filter((p) => p !== '').map((p) => `/${p.toLowerCase().replace(/^\/+|\/+$/g, '')}/`) };
-  folders.set(path, folder);
+  folders.set(path, [...here, folder]);
   return folder;
 }

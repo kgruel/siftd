@@ -125,8 +125,8 @@ test('the atlas is loaded once; a seeded one answers without the network', async
   }
 });
 
-test('the third family of canvases: the sheet and its overlay; an unknown surface draws nothing', () => {
-  expect(atlasSurfaces).toEqual({ atlasSheet: 12, atlasOver: 13 });
+test('the third family of canvases: the sheet, its overlay, the dots of a moving span and the days; an unknown surface draws nothing', () => {
+  expect(atlasSurfaces).toEqual({ atlasSheet: 12, atlasOver: 13, atlasDays: 15, atlasStrip: 11 });
   const cleared: number[][] = [];
   const ctx = {
     clearRect: (...rect: number[]) => { cleared.push(rect); },
@@ -134,7 +134,7 @@ test('the third family of canvases: the sheet and its overlay; an unknown surfac
   const frame = { width: 1000, height: 700 } as Parameters<typeof drawAtlas>[3];
   expect(drawAtlas('none', [], ctx, frame)).toBe(false);
   expect(cleared).toEqual([]);
-  for (const surface of ['atlasSheet', 'atlasOver']) {
+  for (const surface of ['atlasSheet', 'atlasOver', 'atlasStrip']) {
     expect(drawAtlas(surface, [0], ctx, frame)).toBe(false);
     expect(cleared.splice(0)).toEqual([[0, 0, 1000, 700]]);
   }

@@ -57,11 +57,13 @@ admin_scopes = ["siftd:admin"]      # any of these erases anybody's; left out, n
 
 With a `[serve.auth]`, `siftd serve` does not start until `read_scopes` says who reads: 0.17 showed a caller only their own conversations, and nobody's should be shown to others unannounced. `read_all_scopes`, the 0.17 key, is gone.
 
+A conversation belongs to whoever one claim of the sign-in names: `sub`, unless `identity_claim` names another (`username` when a token is checked by introspection). Choose one that people can read, that never changes, and that nobody can change for themselves: whoever gets another's name gets their account. Choose it before the first push, because the name is part of the ids of everything that is pushed.
+
 It also needs a name that stays, `name = "homelab"` under `[device]`: what is tagged and erased on a server is kept under its name, and the host name of a container changes.
 
 The sessions running on the server's own machine are a pool of their own. A server with sign-in shows them only when `[serve]` says `live = true`, and then all of them, as they run, to whoever may read.
 
-A server without sign-in is for one person's machine. It answers to `localhost`, to addresses, and to the machine's own host name, and it lets no page of another site change anything, because a browser lets every site send requests there. Name what else it is reached by:
+A server without sign-in is for one person's machine. It answers to `localhost`, to addresses, and to the machine's own host name, and it lets no page of another site change anything or load anything into itself, because a browser lets every site send requests there. A link to it opens. Name what else it is reached by:
 
 ```toml
 [serve]

@@ -68,7 +68,7 @@ from siftd.index.columns import encode_columns  # noqa: E402
 from siftd.paths import account_dirs  # noqa: E402
 from siftd.peek.board import LiveBoard  # noqa: E402
 from siftd.serve.app import create_app  # noqa: E402
-from siftd.serve.origin import refusal  # noqa: E402
+from siftd.serve.origin import configured_hosts, refusal  # noqa: E402
 from siftd.serve.refresh import Refresher  # noqa: E402
 from siftd.surface.erase import CannotErase, erase_conversation  # noqa: E402
 from siftd.surface.importing import import_old_database  # noqa: E402
@@ -1187,7 +1187,15 @@ def test_logs_a_machine_has_more_of_are_asked_about_once(tmp_path: Path, monkeyp
 
 
 _OURS = ["localhost", "LocalHost.", "siftd.localhost", "127.0.0.1", "192.168.1.5", "[::1]", "[fe80::1]", "siftd.lan"]
-_THEIRS = ["evil.example", "localhost.evil.example", "127.0.0.1.evil.example", "siftd.lan.evil.example", "lan", "1"]
+_THEIRS = [
+    "evil.example",
+    "evillocalhost",
+    "localhost.evil.example",
+    "127.0.0.1.evil.example",
+    "siftd.lan.evil.example",
+    "lan",
+    "1",
+]
 _THEIRS += ["", "[::1", "::1", "me@localhost", "evil.example/localhost", "localhost evil.example", "127.0.0.1:80:80"]
 
 
@@ -1197,22 +1205,40 @@ _THEIRS += ["", "[::1", "::1", "me@localhost", "evil.example/localhost", "localh
     ports=st.tuples(st.sampled_from(["", ":80", ":8484"]), st.sampled_from(["", ":80", ":8484"])),
     method=st.sampled_from(["GET", "HEAD", "POST", "PUT", "DELETE", "PATCH"]),
     says_site=st.booleans(),
+    into=st.sampled_from(["document", "empty", "image", "iframe"]),
 )
 def test_a_page_of_another_site_neither_reads_nor_changes_anything(
-    at: str, page: str | None, ports: tuple[str, str], method: str, says_site: bool
+    at: str, page: str | None, ports: tuple[str, str], method: str, says_site: bool, into: str
 ) -> None:
     """``page`` is where a browser has a page open, and None a program; ``at`` is the name the request goes to, which
     whoever owns the name may have pointed at this server. The headers are as browsers send them, newer and older. A
-    page is kept from reading another origin's answers by the browser itself, so there the request may come in."""
+    page is kept from reading another origin's answers by the browser itself, so a link to siftd opens; what the page
+    would load ``into`` itself is refused where the browser says so."""
     here, there = (f"{name}{port}" for name, port in zip((at, page), ports, strict=True))
     own = page is not None and here.lower() == there.lower()
     headers = {"host": here}
     if page is not None:
         headers |= {"origin": f"http://{there}"} if method not in ("GET", "HEAD") else {}
-        headers |= {"sec-fetch-site": "same-origin" if own else "cross-site"} if says_site else {}
+        site = "same-origin" if own else "cross-site"
+        headers |= {"sec-fetch-site": site, "sec-fetch-dest": into} if says_site else {}
+    link = into == "document" or not says_site
     comes_in = refusal(method, headers, {"SIFTD.lan"}) is None
-    assert comes_in is (at in _OURS and (page is None or own or method in ("GET", "HEAD")))
+    assert comes_in is (at in _OURS and (page is None or own or (method in ("GET", "HEAD") and link)))
     assert at in _THEIRS or refusal(method, headers, None) == refusal(method, headers, {"siftd.lan"})
+
+
+@given(name=st.from_regex(r"[A-Za-z0-9_.-]{0,40}[A-Za-z0-9_-]", fullmatch=True), port=st.sampled_from(["", ":8484"]))
+def test_the_name_a_refusal_says_to_write_is_one_the_config_takes_and_is_enough(name: str, port: str) -> None:
+    asked = {"host": f"{name}{port}"}
+    if why := refusal("GET", asked, ()):
+        assert (said := re.search(r'hosts = \["(.+?)"\]', why)) is not None
+        assert refusal("GET", asked, configured_hosts([said[1]])) is None
+
+
+@pytest.mark.parametrize("hosts", ["siftd.lan", True, [1], [""], ["http://siftd.lan"], ["siftd.lan:8484"], ["*.lan"]])
+def test_hosts_that_no_request_could_match_are_refused(hosts: object) -> None:
+    with pytest.raises(ValueError, match="hosts must be a list of the names"):
+        configured_hosts(hosts)
 
 
 def test_a_page_of_another_site_changes_nothing_on_a_server_without_sign_in(tmp_path: Path) -> None:

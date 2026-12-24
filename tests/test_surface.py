@@ -1935,7 +1935,7 @@ def test_cli_serve_subcommand(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -
     assert cli_main(plain, stdout=out, stderr=err) == 0
     assert [answers(name) for name in named] == [200, 200, 200, 200, 403]
     serve_cfg.write_text('[serve]\nhosts = "siftd.lan"\n', encoding="utf-8")
-    assert cli_main(plain, stdout=out, stderr=err) == 2 and 'hosts = ["siftd.lan"]' in err.getvalue()
+    assert cli_main(plain, stdout=out, stderr=err) == 2 and "hosts must be a list" in err.getvalue()
 
     # A 0.17 config with a sign-in does not start until it says who reads
     launched.clear()

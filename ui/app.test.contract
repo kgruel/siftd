@@ -1347,6 +1347,32 @@ test "a conversation that is not in the archive says so"
   expect tree has "missing"
   expect text "reader-title" == "Not found"
 
+test "a link that names a conversation by another of its ids opens it, at its turn, and the address says its own"
+  at "/c/own-01A?t=2"
+  clock data
+  clock settle
+  expect tree missing "missing"
+  expect tree missing "opening"
+  expect text "reader-title" == "Review the sqlite migration before we merge it."
+  expect state openId == "01A"
+  expect state placeWord == "2"
+  expect state turnAt == 1
+
+test "a link that fits several conversations lists them, and a press opens the one that was meant"
+  at "/c/01"
+  clock data
+  expect tree has "several"
+  expect tree missing "missing"
+  expect text "reader-title" == "Which one?"
+  expect tree has "fit-01A"
+  expect tree has "fit-01E"
+  tap "fit-01C"
+  clock data
+  expect tree missing "several"
+  expect tree missing "opening"
+  expect state openId == "01C"
+  expect text "reader-title" == "Draw the reading room for the portal."
+
 test "a conversation with no opening is titled by its workspace, and the line beneath begins with the tokens"
   at "/c/01E"
   clock data
@@ -1786,6 +1812,51 @@ test "on a narrow window the keys reach the last row too"
   expect tree has "row-X03121"
   expect tree missing "row-X00000"
 
+test "on a server that several people push to, who: keeps one person's, and the help says so"
+  clock data
+  tap "help"
+  expect tree has "legend"
+  expect tree missing "legend-who"
+  tap "legend-shut"
+  expect tree missing "who-01A"
+  request POST "/__fixture" {"n": 0, "people": true}
+  reload
+  clock data
+  clock settle
+  tap "help"
+  expect tree has "legend-who"
+  tap "legend-shut"
+  type "field" "who:"
+  clock +200
+  clock data
+  expect tree has "hint-who:=ada"
+  expect tree has "hint-who:=bob"
+  type "field" "who:bo"
+  type "field" key "Enter"
+  clock data
+  expect text "kept" == "2"
+  expect tree has "row-01C"
+  expect tree has "row-01D"
+  expect tree missing "row-01A"
+  tap "filter-1-look"
+  clock data
+  expect text "tray-held" == "3 conversations"
+  request POST "/__fixture" {"n": 0}
+
+test "a row says whose it is where the archive is of more than one person, and so does the conversation"
+  size 1440x900
+  request POST "/__fixture" {"n": 0, "people": true}
+  reload
+  clock data
+  clock settle
+  expect text "who-01A" == "ada"
+  expect text "who-01C" == "bob"
+  expect tree missing "who-01E"
+  tap "row-01C"
+  clock data
+  expect text "reader-who" == "bob"
+  request POST "/__fixture" {"n": 0}
+
 test "conversations a machine launched alike are one row, which opens in place as a swarm does"
   size 1440x900
   clock data
@@ -2146,7 +2217,7 @@ test "a grain pressed on the sheet opens it, and Escape brings the sheet back ex
   clock +400
   expect state placeAt == 2
   expect state azdeep == true
-  tap "atlas-ground" drag 1 0 from 528 380 mouse
+  tap "atlas-ground" drag 1 0 from 528 344 mouse
   clock data
   clock settle
   expect state reading == true
@@ -2180,6 +2251,69 @@ test "a place's name filters by it at once, as any name does, and again takes it
   tap "field-probe"
   clock data
   expect state probed.refused == ""
+
+// The days (lib/atlas/time.ts). The stand-in's five began one a day, 16 to 20 November; a day on the strip is 189 px.
+test "a drag across the days writes them as a filter, a drag on the span slides it, and Return adds it"
+  at "/atlas"
+  clock data
+  clock +500
+  expect text "kept" == "5"
+  tap "atlas-strip" drag 300 0 from 30 30 over 300 mouse
+  clock data
+  expect text "field" == "on:2026-11-16..2026-11-17"
+  expect text "kept" == "2"
+  tap "atlas-strip" drag 200 0 from 240 30 over 300 mouse
+  clock data
+  expect text "field" == "on:2026-11-17..2026-11-18"
+  type "atlas-strip" key "ArrowRight"
+  clock +10
+  clock data
+  expect text "field" == "on:2026-11-18..2026-11-19"
+  expect state stack == ""
+  type "atlas-strip" key "Enter"
+  clock data
+  expect state stack == "on:2026-11-18..2026-11-19"
+  expect state draft == ""
+  expect text "kept" == "2"
+
+test "a span that stands is moved where it stands, in one step; the other filters stay"
+  at "/atlas?m=ws%3Asiftd%7Con%3A2026-11-19..2026-11-20"
+  clock data
+  clock +500
+  expect text "kept" == "2"
+  tap "atlas-strip" drag -188 0 from 760 30 over 300 mouse
+  clock data
+  expect state stack == "ws:siftd|on:2026-11-18..2026-11-19"
+  expect state draft == ""
+  expect text "kept" == "1"
+
+test "Play fills the map and then keeps everything again; pressed once more, or Escape, it stops where it is"
+  at "/atlas"
+  clock data
+  clock +500
+  tap "atlas-play"
+  clock +8000
+  clock data
+  expect state tmode == "play"
+  expect state atime.done == false
+  expect state atime.count == 2
+  tap "atlas-play"
+  clock data
+  expect state tmode == ""
+  expect text "kept" == "2"
+  expect text "field" == "on:2026-11-16..2026-11-17"
+  tap "atlas-play"
+  clock +20000
+  clock data
+  expect state tmode == ""
+  expect state draft == ""
+  expect text "kept" == "5"
+  tap "atlas-play"
+  clock +5000
+  type "atlas-strip" key "Escape"
+  clock data
+  expect state tmode == ""
+  expect tree has "atlas-page"
 
 test "a claim staked across the sheet writes its polygon into the draft, shows its papers, and Return stands it"
   at "/atlas"

@@ -20,7 +20,7 @@ playwright-core of the Exact checkout: the one `EXACT` names, else `~/code/exact
 ## standin.ts: a big stand-in for `siftd serve --ui`
 
 ```sh
-bun ui/tools/standin.ts --n 20000 --dist ui/dist --port 8794 [--seed 7] [--no-index]
+bun ui/tools/standin.ts --n 20000 --dist ui/dist --port 8794 [--seed 7] [--no-index] [--people 4]
 ```
 
 It serves a build's files and the JSON API the UI uses on one 127.0.0.1 origin, over a
@@ -28,6 +28,9 @@ deterministic archive (a seeded generator, with "now" fixed at 2026-11-28T12:00:
 Content-Security-Policy of `siftd serve --ui`. Unknown paths outside the API answer the page, so
 `/c/<id>` can be opened. It has no running sessions. `ui/server.ts` is the small one, for the
 journeys.
+
+`--people 4` makes the archive that of up to four, each named as another sort of sign-in does: a
+name, an address, a hash, a long name. Without it nobody is recorded, as on a machine of one's own.
 
 - `standin-atlas.ts`: `/api/v1/atlas` and `/conversations/:id/related`. One island a project,
   places named from the conversations' own titles; the same bytes for a seed. `--no-index` makes
