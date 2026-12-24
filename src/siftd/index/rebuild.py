@@ -7,6 +7,7 @@ a session's parent is are asked among that account's files and rows alone. Two a
 vectors and the atlas, and nowhere else.
 
 A log that cannot be read is left out by itself (:mod:`siftd.index.reading`), and a row of ``source_ledger`` says so.
+If something was erased from it, no other copy of its conversation stands in for it, nor what ``siftd.db`` has.
 What an account says of all its logs is another matter: its tags, what it erased, which logs there are. If that cannot
 be read, the account is left out whole, also what ``siftd.db`` holds of it: what it erased could come back, and half of
 it would look like all there is. Everybody else's rows are as if its folder were not there, and :class:`RebuildResult`

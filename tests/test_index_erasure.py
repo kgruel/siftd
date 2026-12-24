@@ -30,7 +30,7 @@ from verify.helpers import build_rich_v16_db
 from siftd.annotations import append_annotation
 from siftd.capture import capture_source, erase_source
 from siftd.ids import OLD_NAMES, canonical_sid, imported_source, session_id, session_ref
-from siftd.index.query import get_conversation_detail, get_index_state, list_conversations
+from siftd.index.query import captured_logs, get_conversation_detail, get_index_state, list_conversations
 from siftd.index.rebuild import rebuild_index
 from siftd.index.schema import open_index_ro
 from siftd.index.tagmut import apply_tag_mutation
@@ -458,3 +458,74 @@ def test_an_old_id_is_there_for_as_long_as_something_says_it(tmp_path: Path, bes
                 t for (t,) in conn.execute("SELECT tag FROM session_tags WHERE session_id = ?", (session_id(cref),))
             }
         assert told == ids | ours and ("siftd:derivative" in tags) is derived
+
+
+@pytest.mark.parametrize("whence", ["siftd.db", "what was imported of it", "another machine"])
+@pytest.mark.parametrize(
+    "steps",
+    [
+        ("a line is erased", "breaks"),
+        ("breaks", "a line is erased"),
+        ("all is erased", "goes on", "breaks"),
+        ("is written anew", "a line of before is erased", "breaks"),
+        ("is written anew", "breaks", "a line of before is erased"),
+    ],
+    ids=", ".join,
+)
+def test_what_was_erased_is_not_shown_from_elsewhere_while_its_log_cannot_be_read(
+    tmp_path: Path, whence: str, steps: tuple[str, ...]
+) -> None:
+    """siftd.db, or another copy, stands in for a log that cannot be read; but where something was erased from that,
+    it may still be said there, and nobody can tell."""
+    legacy_db, index, cref = tmp_path / "siftd.db", tmp_path / "index.db", session_ref("claude_code", "bob-shared")
+    build_rich_v16_db(legacy_db)
+    laptop, bench = Vault(tmp_path / "vault", "laptop"), Vault(tmp_path / "vault", "bench")
+    log = _log_of(tmp_path, "bob-shared")
+    source = capture_source(laptop, CLAUDE, log, force=True).source
+    if whence == "another machine":
+        capture_source(bench, CLAUDE, log, force=True)
+    elif whence == "what was imported of it":
+        with contextlib.closing(sqlite3.connect(legacy_db)) as conn:
+            ids = conn.execute("SELECT id FROM conversations WHERE external_id = 'claude_code::bob-shared'").fetchone()
+        with open_old_database(legacy_db) as old:
+            bench.put(imported_source(cref), old.rows_of(ids))
+    where: dict[str, Any] = {
+        "vault_dir": laptop.root,
+        "legacy_db": legacy_db if whence == "siftd.db" else None,
+        "build_atlas": False,
+    }
+    rebuild_index(index_path=index, **where)
+
+    def says(*said: str) -> None:
+        turns = [{**_record("user", text), "sessionId": "bob-shared", "uuid": text} for text in said]
+        log.write_bytes(log.read_bytes() + b"".join(json.dumps(turn).encode() + b"\n" for turn in turns))
+        capture_source(laptop, CLAUDE, log, force=True)
+
+    def step(what: str) -> None:
+        if what == "breaks":
+            says("half \ud800")
+        elif what == "goes on":
+            says("one more")
+        elif what == "is written anew":
+            log.write_bytes(b"")
+            says("another beginning")
+        else:
+            laptop.erase(Address("laptop", source, *(() if what == "all is erased" else (1, 2))), reason=what)
+
+    def listed() -> bool:
+        update_index(index_path=index, **where)
+        rebuild_index(index_path=tmp_path / "full.db", **where)
+        assert_indexes_equal(index, tmp_path / "full.db")
+        with contextlib.closing(open_index_ro(index)) as conn:
+            return conn.execute("SELECT 1 FROM sessions WHERE canonical_ref = ?", (cref,)).fetchone() is not None
+
+    for what in steps:
+        assert listed() is (what != "goes on")
+        step(what)
+    assert not listed()
+    assert [log.kind for log in get_index_state(index).unread] == ["UnicodeEncodeError"]
+    (kept,) = [log for log in captured_logs(index, laptop.root, "laptop")[0] if log.source == source]
+    assert not kept.current  # so a push of some projects holds it back, and says so
+    now = laptop.generation(Address("laptop", source))
+    laptop.erase(replace(now.address, line=now.through_line), reason="the line that nobody can read")
+    assert listed() and not get_index_state(index).unread

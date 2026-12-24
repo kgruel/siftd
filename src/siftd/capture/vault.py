@@ -188,7 +188,8 @@ class UnknownFormat:
 @dataclass(frozen=True)
 class ScannedSource:
     """One primary vault source with its pre-fetched primary, facts, and side generations; or with the ``damage`` met
-    in the files that say what these are, and as much of them as could be read."""
+    in the files that say what these are, and as much of them as could be read. ``cut`` is whether something of it is
+    on record as erased, were it in an older generation or in what stood beside it."""
 
     harness: Format | UnknownFormat
     address: Address
@@ -196,6 +197,7 @@ class ScannedSource:
     facts_generation: Generation | None = None
     side_generations: tuple[tuple[str, Generation], ...] = ()
     damage: VaultError | OSError | None = None
+    cut: bool = False
 
 
 @contextlib.contextmanager
@@ -555,6 +557,7 @@ def scan_vault_sources(
         elif cls.kind == "side":
             sides_by_parent.setdefault((at.device, cls.parent_source), []).append((cls.side_rel, at))
 
+    cut: frozenset[tuple[str, str]] | None = None
     for harness in sorted(harness_list, key=lambda h: h.name if isinstance(h, UnknownFormat) else ""):
         addrs = sorted(
             primaries_by_harness[harness.name],
@@ -562,7 +565,14 @@ def scan_vault_sources(
         )
         for at in addrs:
             beside = sorted(sides_by_parent.get((at.device, at.source), ()), key=lambda side: (side[0], side[1].source))
-            yield _scan_source(vault, harness, at, facts_by_parent.get((at.device, at.source)), beside)
+            scanned = _scan_source(vault, harness, at, facts_by_parent.get((at.device, at.source)), beside)
+            if cut is None:  # rawcask has read the erasure logs by now, and would have refused damaged ones
+                cut = _cut_sources(vault)
+            if (at.device, at.source) in cut:
+                if scanned.damage is not None and scanned.generation is None:
+                    raise scanned.damage
+                scanned = replace(scanned, cut=True)
+            yield scanned
 
 
 def _scan_source(
@@ -582,7 +592,7 @@ def _scan_source(
         facts = _generation_if_there(vault, facts_at) if facts_at is not None else None
         side = [(rel, found) for rel, sat in beside if (found := _generation_if_there(vault, sat)) is not None]
     except (VaultError, OSError) as exc:
-        if not _is_of_one_source(vault, exc) or (gen is None and _is_erased_from(vault, at)):
+        if not _is_of_one_source(vault, exc):
             raise
         damage = exc
     return ScannedSource(harness, at, gen, facts, tuple(side), damage)
@@ -609,10 +619,14 @@ def _is_of_one_source(vault: Reader, exc: VaultError | OSError) -> bool:
     return not any(str(exc).startswith(f"{exc.code}: {log}: ") for log in logs)
 
 
-def _is_erased_from(vault: Reader, at: Address) -> bool:
-    """Whether something of the source at ``at`` is recorded as erased, whatever its own files say."""
-    named = (Address.parse(text) for record in _erasure_records(vault) if (text := record.get("erase")))
-    return any((erased.device, erased.source) == (at.device, at.source) for erased in named)
+def _cut_sources(vault: Reader) -> frozenset[tuple[str, str]]:
+    """The primary sources that something is on record as erased from, by device and source, whatever their own files
+    say. What one device noted of its own capture is no part of them."""
+    cut = set()
+    for at in {Address.parse(text) for record in _erasure_records(vault) if (text := record.get("erase"))}:
+        if (cls := classify_vault_source(at.source)) is not None and cls.kind != "facts":
+            cut.add((at.device, cls.parent_source))
+    return frozenset(cut)
 
 
 def _read_facts_envelope(

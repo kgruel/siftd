@@ -1899,7 +1899,8 @@ def test_scan_vault_sources_matches_sources_and_generation(tmp_path: Path) -> No
                         key=lambda s: s.source[len(side_prefix) :],
                     )
                 )
-                expected.append(ScannedSource(harness, at, gen, facts_gen, side_gens))
+                cut = any(there.erased for there in (gen, *(side for _, side in side_gens)))  # and not for its facts
+                expected.append(ScannedSource(harness, at, gen, facts_gen, side_gens, cut=cut))
         return expected
 
     for dev in (None, "laptop", "bench", "missing-dev"):

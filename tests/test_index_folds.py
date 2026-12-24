@@ -2869,13 +2869,16 @@ def test_source_key_and_entry_codecs_round_trip(
     assert decode_source_entry(src, enc) == SourceEntry(fp, tuple(sorted(set(refs))), erased_flag)
     assert source_fingerprints_from_state({skey: enc}) == {skey: fp}
 
-    # One that could not be read says nothing of any conversation, and is as it was noted until it is due again.
+    # One that could not be read says nothing of any conversation, or keeps out those that something was erased from,
+    # and is as it was noted until it is due again.
     noted_on, later = "2026-12-23", "2026-12-24"
     for again, day in itertools.product(("changed", "daily", "always"), (noted_on, later)):
-        noted = json.loads(json.dumps({skey: encode_unread_entry(fp, again, noted_on), "other": enc}))
+        said = encode_unread_entry(fp, again, noted_on, refs if erased_flag else (), erased=erased_flag)
+        noted = json.loads(json.dumps({skey: said, "other": enc}))
         kept = with_retries_due(noted, day)
         stands = again == "changed" or (again == "daily" and day == noted_on)
-        assert decode_source_entry(src, kept[skey]) == SourceEntry(fp if stands else "", (), False)
+        still_out = tuple(sorted(set(refs))) if erased_flag else ()
+        assert decode_source_entry(src, kept[skey]) == SourceEntry(fp if stands else "", still_out, erased_flag)
         assert kept["other"] == enc
 
     leg_tags = [

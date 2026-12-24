@@ -134,6 +134,7 @@ class Log:
     generation: Generation | None
     unread: Unread | None = None
     beside: tuple[Address, ...] = ()  # the sources of what stood beside it
+    cut: bool = False  # whether something was erased from it, or from any of these
 
 
 class VaultScan(NamedTuple):
@@ -145,7 +146,8 @@ class VaultScan(NamedTuple):
 
 @dataclass(frozen=True, slots=True)
 class DecodedVaultSource:
-    """What one primary source comes to."""
+    """What one primary source comes to. One that cannot be read is "unread"; or "erased", when something was erased
+    from it: another copy of the conversation may still say that, and nobody can tell."""
 
     status: Literal["live", "erased", "unread"]
     erased_refs: tuple[str, ...]
@@ -161,14 +163,15 @@ class DecodedVaultSource:
 
     def entry(self, source: str, fingerprint: str, refs: Iterable[str], *, today: str) -> str | list[Any]:
         """What ``inc_state`` keeps of it: with ``refs``, the conversations it gave."""
-        if self.unread is not None:
-            return encode_unread_entry(fingerprint, self.unread.again, today)
         erased = self.status == "erased"
+        if self.unread is not None:
+            return encode_unread_entry(fingerprint, self.unread.again, today, self.erased_refs, erased=erased)
         return encode_source_entry(source, fingerprint, self.erased_refs if erased else [*refs], erased=erased)
 
 
 def unread_source(log: Log, unread: Unread, *, account: str | None) -> DecodedVaultSource:
-    """A source of which the index has nothing but that it was left out."""
+    """A source of which the index has nothing but that it was left out. If something was erased from it, nothing else
+    stands in for it either, as if all of it were erased: not a copy, nor what ``siftd.db`` had of the conversation."""
     row = {
         **_ledger_columns(log, account),
         "disposition": UNREAD,
@@ -177,7 +180,8 @@ def unread_source(log: Log, unread: Unread, *, account: str | None) -> DecodedVa
         "first_at": None,
         "line": None,
     }
-    return DecodedVaultSource("unread", (), (), (row,), unread=unread)
+    status, refs = ("erased", _refs_by_name(log)) if log.cut else ("unread", ())
+    return DecodedVaultSource(status, refs, (), (row,), unread=unread)
 
 
 def harness_versions() -> dict[str, Any]:
@@ -274,15 +278,17 @@ def scan_vault_fingerprints(vault_dir: Path | None) -> VaultScan:
         if item.damage is not None or item.generation is None:
             # Every scan meets it again, so it is told from the log once mended, erased, or damaged in another way.
             damage = unread_because(item.damage or ValueError()).kind
-            logs[key] = Log(vault_dir, item.harness, item.address, item.generation, Unread(damage))
+            logs[key] = Log(vault_dir, item.harness, item.address, item.generation, Unread(damage), cut=item.cut)
             fingerprints[key] = f"!{damage}:{item.generation.input_key if item.generation is not None else ''}"
             continue
         unknown = Unread("unknown-harness") if isinstance(item.harness, UnknownFormat) else None
         beside = tuple(Address(at.device, at.source) for at in (side.address for _, side in item.side_generations))
-        logs[key] = Log(vault_dir, item.harness, item.address, item.generation, unknown, beside)
+        logs[key] = Log(vault_dir, item.harness, item.address, item.generation, unknown, beside, item.cut)
         fingerprints[key] = _fingerprint_from_generations(
             item.generation, item.facts_generation, [side for _, side in item.side_generations]
         )
+    # An older generation may be what was erased from, which the current one does not show.
+    fingerprints |= {key: f"{fingerprints[key]}:cut" for key, log in logs.items() if log.cut}
     if any(log.generation and log.generation.chunks and erased_source(log) is None for log in logs.values()):
         require_vault(vault_dir)
     return VaultScan(logs, fingerprints)
@@ -349,9 +355,14 @@ def erased_source(log: Log) -> DecodedVaultSource | None:
     gen = log.generation
     if gen is None or not is_byte_whole_erased(gen.through_byte, gen.erased):
         return None
-    key = log.harness.key(PurePath(gen.path)) if isinstance(log.harness, Harness) and gen.path is not None else None
-    refs = erased_refs_for(log.harness.name, log.address.source, key.sid if key is not None else None)
-    return DecodedVaultSource("erased", refs, ())
+    return DecodedVaultSource("erased", _refs_by_name(log), ())
+
+
+def _refs_by_name(log: Log) -> tuple[str, ...]:
+    """The conversations that a source is of by what it is called, for nothing in it is read."""
+    path = log.generation.path if log.generation is not None else None
+    key = log.harness.key(PurePath(path)) if isinstance(log.harness, Harness) and path is not None else None
+    return erased_refs_for(log.harness.name, log.address.source, key.sid if key is not None else None)
 
 
 def _decode_imported(vault: Reader, log: Log, pricing: PricingTable, *, account: str | None) -> DecodedVaultSource:

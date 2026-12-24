@@ -982,8 +982,9 @@ def captured_logs(index_path: Path, vault_dir: Path, device: str) -> tuple[list[
         if at != device:
             continue
         entry = decode_source_entry(source, state["sources"][key]) if key in state["sources"] else None
-        if entry is None or not entry.erased:
-            refs = [ref for ref in entry.refs if ref not in state["unsaid"]] if entry is not None else []
+        if entry is None or not entry.erased or (at, source) in unread:
+            said = entry.refs if entry is not None and not entry.erased else ()
+            refs = [ref for ref in said if ref not in state["unsaid"]]
             if imported_ref(source) is not None:
                 projects = tuple(placed[ref].project for ref in refs if ref in placed)
             else:

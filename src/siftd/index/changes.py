@@ -174,19 +174,20 @@ def encode_source_entry(source: str, fp: str, refs: Sequence[str], *, erased: bo
     return [fp, sorted_refs]
 
 
-def encode_unread_entry(fp: str, again: str, today: str) -> list[Any]:
-    """Encode a source that could not be read: it says nothing of any conversation. Its fingerprint is noted if it is
-    enough to be tried again when that is another; with the day, if it is tried again on another ``today``; and not at
-    all if it is tried at every ingest."""
-    if again == "always":
-        return ["", []]
-    return [fp, [], 0, today] if again == "daily" else [fp, []]
+def encode_unread_entry(
+    fp: str, again: str, today: str, refs: Sequence[str] = (), *, erased: bool = False
+) -> list[Any]:
+    """Encode a source that could not be read: it says nothing of any conversation, or keeps ``refs`` out as one that
+    is ``erased`` does. Its fingerprint is noted if it is enough to be tried again when that is another; with the day,
+    if it is tried again on another ``today``; and not at all if it is tried at every ingest."""
+    entry: list[Any] = ["" if again == "always" else fp, sorted(set(refs)), int(erased)]
+    return [*entry, today] if again == "daily" else entry
 
 
 def with_retries_due(sources: Mapping[str, Any], today: str) -> dict[str, Any]:
     """``sources``, where one that was given up on another day than ``today`` is noted as changed."""
     return {
-        key: ["", []] if isinstance(entry, list) and len(entry) > 3 and entry[3] != today else entry
+        key: ["", *entry[1:3]] if isinstance(entry, list) and len(entry) > 3 and entry[3] != today else entry
         for key, entry in sources.items()
     }
 
