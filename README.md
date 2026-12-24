@@ -13,7 +13,7 @@ Personal LLM usage analytics built on durable raw capture (`rawcask`), pure deco
 - `siftd serve` — the web UI (Sieve, at `http://127.0.0.1:8484/`) + JSON API + OIDC/static-token auth. Every release has the web UI in it. A siftd installed from a checkout has it once `./dev ui` has run there, and else says at start and at `/` that it has only its API; `--ui DIR` (or `serve.ui_dir`) serves another build.
 - `siftd mcp` — stdio MCP server over the shared `faceplate` catalog.
 - `siftd auth login` / `status` / `logout` — sign in to a remote siftd (OAuth device flow); the sign-in renews itself from the middle of its life.
-- `siftd db backup FOLDER` — copy the vault, the annotations, on a server everybody's `accounts/`, and the old `siftd.db` into a folder while siftd runs; run it again to add what is new. `siftd db backup --help` says how to restore.
+- `siftd db backup FOLDER` — copy the vault, the annotations, on a server everybody's `accounts/`, and the old `siftd.db` into a folder while siftd runs; run it again to add what is new. It holds what it copied before against the vault by size, and copies again what was cut short; `--verify` reads all of it, which takes a few times as long, so it is one for once a month. Where text is missing or damaged in the vault and in the backup it copies the rest, names the logs that are not whole and exits with 1. `siftd db backup --help` says how to restore.
 - `siftd db import` — take what only the old `siftd.db` has into the vault, once, so that the file can go; `--dry-run` says how much that is.
 - `siftd config` — read and update `~/.config/siftd/config.toml`.
 

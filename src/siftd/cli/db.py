@@ -19,6 +19,7 @@ from siftd.surface.render import counted, render_json, sized
 from siftd.surface.sync import Choice, Pulled, Pushed, pull_from, push_to
 
 _OWN = "what this machine itself captured and tagged"
+_MOST_NAMED = 20  # in a warning or an error
 
 
 def add_parser(subparsers: argparse._SubParsersAction, shared: argparse.ArgumentParser) -> None:
@@ -30,17 +31,27 @@ def add_parser(subparsers: argparse._SubParsersAction, shared: argparse.Argument
         description=(
             "Copy the captured logs, the tags and the database of siftd 0.17 and earlier into a folder, while siftd "
             "keeps running; on a server also everything people pushed to it, each account by itself. Run it again with "
-            "the same folder to add what is new; text erased since then leaves the backup too. If files of this "
-            "machine's own, or of an account, are damaged, none of that store is copied and the backup keeps what it "
-            "had of it; the rest is still backed up, and the command says what is damaged and fails. The search index "
-            "and the embeddings are not copied: `siftd rebuild` makes them again, also from the backup as it lies "
-            "there (--vault FOLDER/vault, and so on). To restore, copy vault/, annotations/, accounts/ and siftd.db, "
-            "as many of them as the backup has, back to siftd's data folder and run `siftd rebuild`. To restore one "
-            "account, copy its folder back into accounts/ and run `siftd ingest`."
+            "the same folder to add what is new; text erased since then leaves the backup too. One that was cut off is "
+            "finished by the next, and a second one into the same folder at the same time is refused. If the logs or "
+            "tags of this machine's own, or of an account, are damaged, none of that store is copied and the backup "
+            "keeps what it had of it. If a piece of text is missing or damaged in the vault and in the backup, "
+            "everything else is copied. Either way the command names what is not whole, and fails. What was copied "
+            "before is held against the vault by its size, and what was cut short is copied again; --verify reads all "
+            "of it. The search index and the embeddings are not copied: `siftd rebuild` makes them again, also from "
+            "the backup as it lies there (--vault FOLDER/vault, and so on). To restore, copy vault/, annotations/, "
+            "accounts/ and siftd.db, as many of them as the backup has, back to siftd's data folder and run `siftd "
+            "rebuild`. If siftd has been used on that machine since, move away what it has there first: a copy laid "
+            "over it would take the place of newer logs and tags. To restore one account, copy its folder back into "
+            "accounts/ and run `siftd ingest`."
         ),
         parents=[shared],
     )
     backup.add_argument("folder", metavar="FOLDER", help="Where to keep the backup: a new folder, or an earlier backup")
+    backup.add_argument(
+        "--verify",
+        action="store_true",
+        help="Also read every piece of text in the backup and copy again what is damaged, and the old database anyway",
+    )
     push = commands.add_parser(
         "push",
         help="Send a siftd server what it is to get and does not have",
@@ -223,29 +234,49 @@ def _back_up(ns: argparse.Namespace, ctx: CallContext, *, stdout: TextIO, stderr
             annotations_dir=ctx.annotations_dir,
             legacy_db=ctx.legacy_db,
             accounts_dir=ctx.accounts_dir,
+            verify=ns.verify,
         )
     except (OSError, ValueError) as exc:
         stderr.write(f"error: {exc}\n")
         return 2 if isinstance(exc, ValueError) else 1
-    for log in done.ahead:
+    for log in done.ahead[:_MOST_NAMED]:
         stderr.write(f"warning: {log} has lost records that the backup still holds: the backup kept them\n")
+    if (more := len(done.ahead) - _MOST_NAMED) > 0:
+        stderr.write(f"warning: and so {'has 1 other' if more == 1 else f'have {more:,} others'} (--json names all)\n")
+    if done.mended:
+        stderr.write(f"warning: {counted(done.mended, 'file')} in the backup had been damaged: copied again\n")
     for folder in done.not_accounts:
         stderr.write(f"warning: {folder} is not named as an account's folder is: it was not backed up\n")
     if done.own_left_out:
         stderr.write(f"error: {_OWN} was not backed up: {done.own_left_out}. The backup keeps what it had of it\n")
     for account, why in done.accounts_left_out.items():
         stderr.write(f"error: {account} was not backed up: {why}. The backup keeps what it had of this account\n")
+    if done.legacy_left_out:
+        stderr.write(f"error: {done.legacy_left_out}. The backup keeps the copy it had, if it had one\n")
+    if done.not_whole:
+        logs = "1 log is" if len(done.not_whole) == 1 else f"{len(done.not_whole):,} logs are"
+        stderr.write(f"error: {logs} not whole in the backup, as some of the text is missing or damaged here too:\n")
+        for log in done.not_whole[:_MOST_NAMED]:
+            stderr.write(f"  {log.address}{f' of {log.account}' if log.account else ''}\n")
+        if (more := len(done.not_whole) - _MOST_NAMED) > 0:
+            stderr.write(f"  and {more:,} more (--json names them all)\n")
     if ns.out_json:
         stdout.write(render_json(asdict(done)) + "\n")
     elif not ns.quiet:
         stdout.write(_summary(done) + "\n")
-    return 1 if done.own_left_out or done.accounts_left_out else 0
+    return 1 if done.own_left_out or done.accounts_left_out or done.legacy_left_out or done.not_whole else 0
 
 
 def _summary(done: BackupResult) -> str:
-    size = f"{counted(done.files_written, 'file')}, {sized(done.bytes_written)}"
-    old = ", and the old database" if done.legacy_copied else ""
+    wrote = [f"wrote {counted(done.files_written, 'file')}, {sized(done.bytes_written)}"] if done.files_written else []
+    old = ["copied the old database"] if done.legacy_copied else []
+    news = ", and ".join(wrote + old) or "nothing new"
     but = f", but not {_OWN}" if done.own_left_out else ""
     total = len(done.accounts) + len(done.accounts_left_out)
     whose = f", with {len(done.accounts):,} of {counted(total, 'account')}" if total else ""
-    return f"Backed up to {done.target}{but}{whose}: wrote {size}{old}"
+    read = ""
+    if done.verified is not None:
+        read = f"; {counted(done.verified, 'piece')} of text in it read and found whole"
+        if done.own_left_out or done.accounts_left_out or done.not_whole:
+            read += ", but not all"
+    return f"Backed up to {done.target}{but}{whose}: {news}{read}"
