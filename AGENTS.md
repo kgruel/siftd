@@ -8,7 +8,7 @@ Personal LLM session capture and analytics built on 6 standalone libraries:
 ## Architecture
 
 Durable state is separated from the disposable SQLite index:
-- **Durable:** `vault/` (`rawcask`), `annotations/<device>.jsonl` (per-device append-only edge log), `vectors/` (`ftsvec.VectorStore`), optional read-only legacy v16 `siftd.db` with its `embeddings.db`. On a server, `accounts/<account>/{vault,annotations}`: one folder a person.
+- **Durable:** `vault/` (`rawcask`), `annotations/<device>.jsonl` (per-device append-only edge log), `vectors/` (`ftsvec.VectorStore`), and until `siftd db import` has taken it in, a read-only legacy v16 `siftd.db` with its `embeddings.db`. On a server, `accounts/<account>/{vault,annotations}`: one folder a person.
 - **Disposable:** `index.db` — SQLite catalog + pure folds + `ftsvec` `searchidx_*` + `platmap` `atlas_cache`. A full rebuild goes through a staging DB + atomic swap (`finalize_and_swap_index`, `DELETE` journal mode, `index.db.lock` + pre-swap annotation replay); `siftd ingest` updates it in place for changed sources (`update_index`, same lock, hot-journal recovery, modelled in `specs/index_inplace.spock`) and must equal a full rebuild.
 
 ```
@@ -20,7 +20,7 @@ src/siftd/
 ├── annotations.py  # Per-device append-only annotations.jsonl + commutative LWW fold
 ├── data/           # pricing.toml (lifted verbatim)
 ├── capture/        # rawcask + harnesslog collector envelope, flock -s vault.json sync, erase
-├── legacy/         # Read-only v16 siftd.db -> harnesslog models (exact pre-v13 NULL-sequence order); embeddings.db -> vectors by content
+├── legacy/         # Read-only v16 siftd.db, or its rows in the vault -> harnesslog models (exact pre-v13 NULL-sequence order); embeddings.db -> vectors by content
 ├── index/          # schema.py (locked), pure folds and rules, rebuild/swap, in-place update, read-only query API
 ├── peek/           # Live session introspection via public harnesslog.Follower / Cursor ONLY
 ├── surface/        # faceplate.Op / Faces catalog, painted>=0.15.0 renderers, MCP stdio

@@ -7,7 +7,7 @@ import { DIAMOND, DRAFT, ERRORED, FIELD, HELD, HOLLOW, JEWEL, MARK_NAMED, MARK_S
 import { crestAt, extentAt, skyOf, smooth } from './field/strata';
 import { minorFor, ticksOf } from './field/clock';
 import { oreIndex } from './field/palette';
-import { massOf } from './field/sim';
+import { isSpan, massOf } from './field/sim';
 import { MONO_EM, monoWidth, sansWidth, stampWidth } from './type';
 import { compact, dollars, group, plural, shortWhen } from './format';
 import { toLocal, toMoment } from './zone';
@@ -749,7 +749,10 @@ export function layoutTable(input: TableInput): Table {
   const sides = keptN > MANY ? SIDES_MANY : SIDES;
   let baseN = 0;
   for (let i = 0; i < N; i++) baseN += base[i]!;
-  const beads = wide && baseN <= NORMAL;
+  // What is typed counts once it leaves few enough, so Return changes nothing in the pan but its place. A span being
+  // dragged does not: what is in it would pour again at every move of the hand.
+  const typed = input.drafting && arrange === 'when' && keptN <= NORMAL && !isSpan(input.whole?.draft ?? input.draft ?? '');
+  const beads = wide && (baseN <= NORMAL || typed);
 
   const t = blankTargets(N);
   t.ids = f.ids; t.at = f.at; t.mass = f.mass; t.parentOf = f.parentOf; t.cost = f.cost; t.size = f.size;

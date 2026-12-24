@@ -1,4 +1,5 @@
-"""Read-only contract of the old release's files: the v16 ``siftd.db`` and its ``embeddings.db``."""
+"""Read-only contract of the old release's files: the v16 ``siftd.db`` and its ``embeddings.db``, and the rows of the
+former that ``siftd db import`` keeps (:mod:`siftd.legacy.rows`)."""
 
 from __future__ import annotations
 

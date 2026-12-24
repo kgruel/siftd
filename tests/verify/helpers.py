@@ -19,8 +19,10 @@ import numpy as np
 from ftsvec import EmbedderUnavailable
 from harnesslog.decoders import HARNESSES
 from rawcask import Vault
+from rawcask.address import disk_name
 
 from siftd.capture.vault import capture_source
+from siftd.ids import OLD_ROWS, imported_source
 from siftd.paths import account_dirs
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -163,7 +165,7 @@ def seed_topic_vault(vault_dir: Path, logs_dir: Path, *, prefix: str = "cc", dev
 SAID = "what-somebody-said"
 #: The ways an account's folder can be one that its readers cannot read whole.
 DAMAGES = (
-    *("tag log", "tag of nothing", "vault.json", "manifest", "erasures", "facts", "log", "no folder"),
+    *("tag log", "tag of nothing", "vault.json", "manifest", "erasures", "facts", "log", "old rows", "no folder"),
     *(() if os.geteuid() == 0 else ("locked",)),
 )
 
@@ -175,8 +177,9 @@ def damage_account(accounts: Path, name: str, how: str) -> Callable[[], None]:
 
 def damage_store(vault: Path, annotations: Path, how: str) -> Callable[[], None]:
     """:func:`damage_account` of any store: a machine's own is damaged in the same ways."""
-    device = next(iter(sorted((vault / "devices").iterdir())))
-    manifest = min(p for p in device.glob("sources/*/*.jsonl"))
+    logs = (p for p in vault.glob("devices/*/sources/*/*.jsonl") if not p.parent.name.startswith(OLD_ROWS))
+    manifest = min(logs)
+    device = manifest.parents[2]
 
     def rewrite(path: Path, *, add: bytes = b"", now: bytes | None = None) -> Callable[[], None]:
         was = path.read_bytes() if path.exists() else None
@@ -208,6 +211,10 @@ def damage_store(vault: Path, annotations: Path, how: str) -> Callable[[], None]
         log.unlink()
         shown = device / "sources" / "claude_code"
         return lambda: ((shown / "half.jsonl").unlink(), shutil.rmtree(shown / "half")) and None
+    if how == "old rows":
+        source = imported_source("session:claude_code/half")
+        Vault(vault, device.name).put(source, json.dumps({"v": 1, "tables": {SAID: {}}}).encode())
+        return (device / "sources" / f"{disk_name(source)}.jsonl").unlink
     if how == "no folder":
         aside = vault.rename(vault.with_name("aside"))
         vault.write_text(SAID)

@@ -59,7 +59,7 @@ test('a letter typed reads each conversation a few times, for what it catches, a
   const list = items(20_000).map((c) => new Proxy(c, { get: (o, k) => { count++; return o[k as keyof Item]; } }));
   const reads = (arrange: string, draft: string, band: number[]) => { count = 0; layoutTable(input(list, { arrange, drafting: true, draft, band })); return count / list.length; };
   for (const arrange of ['when', 'plate', 'ws', 'via', 'by']) {
-    reads(arrange, 'x', list.map(() => 0));
+    reads(arrange, 'x', list.map(() => 1));
     for (const k of [3, 4, 5]) expect([arrange, k, reads(arrange, 'x'.repeat(k), list.map((_, i) => (i % k ? 1 : 0))) < (arrange === 'plate' ? 10 : 3)]).toEqual([arrange, k, true]);
   }
 });

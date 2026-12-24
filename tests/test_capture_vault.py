@@ -7,6 +7,7 @@ import fcntl
 import gc
 import json
 import os
+import re
 import shutil
 import sqlite3
 import subprocess
@@ -41,6 +42,7 @@ from siftd.capture import (
     collect_host_facts,
     encode_segment,
     erase_source,
+    erase_sources,
     list_primary_sources,
     primary_source_name,
     reconstruct_bundle,
@@ -63,6 +65,7 @@ from siftd.capture.exchange import (
     pull,
     push,
 )
+from siftd.ids import OLD_KINDS, imported_source
 
 FIXTURES = Path(__file__).parent / "fixtures"
 
@@ -1108,10 +1111,13 @@ def test_an_erasure_follows_a_log_to_its_copies_and_no_further(tmp_path: Path) -
 
 
 def test_a_journal_loses_what_was_said_and_never_what_names_it(tmp_path: Path) -> None:
-    """By the lines that name what was captured, a later capture knows what not to bring back."""
+    """By the lines that name what was captured, a later capture knows what not to bring back. In another machine's
+    journal, what goes is what says the same, wherever it stands."""
     roam = RoamSession(tmp_path / "workers", "roam")
+    vault, bench = (Vault(tmp_path / "vault", device=device) for device in ("laptop", "bench"))
+    other = capture_source(bench, pi_roam.HARNESS, roam.path, force=True).address
     roam.ask(1, "TOP_SECRET")
-    vault = Vault(tmp_path / "vault", device="laptop")
+    capture_source(bench, pi_roam.HARNESS, roam.path, force=True)
     at = capture_source(vault, pi_roam.HARNESS, roam.path, force=True).address
     refused = 0
     for line in list(vault.lines(at)):
@@ -1121,9 +1127,37 @@ def test_a_journal_loses_what_was_said_and_never_what_names_it(tmp_path: Path) -
             assert "only names what was captured" in str(exc) and b"TOP_SECRET" not in (line.data or b"")
             refused += 1
     assert refused == 2  # the conversation, and what was captured
+    assert not any(b"TOP_SECRET" in (line.data or b"") for line in bench.lines(other))
+    assert sum(line.data is None for line in bench.lines(other)) == sum(line.data is None for line in vault.lines(at))
     erase_source(vault, at, reason="whole")
     assert capture_source(vault, pi_roam.HARNESS, roam.path, force=True).primary.reason == "unchanged"
     assert vault.generation(at).address == at
+
+
+def test_sources_of_every_kind_are_erased_at_once_and_a_journal_by_conversation(tmp_path: Path) -> None:
+    roam = RoamSession(tmp_path / "workers", "roam")
+    roam.ask(1, "TOP_SECRET of main")
+    agent = roam.send_agent(1)
+    roam.ask(agent, "TOP_SECRET of the agent")
+    log = tmp_path / "s1.jsonl"
+    log.write_bytes(b'{"type":"user","message":{"content":"TOP_SECRET of a log"}}\n')
+    vault, ref = Vault(tmp_path / "vault", device="laptop"), f"session:pi_roam/roam.{agent}"
+    journal = capture_source(vault, pi_roam.HARNESS, roam.path, force=True).address
+    lines = capture_source(vault, claude_code.HARNESS, log, force=True).address
+    vault.put(imported_source(ref), b"TOP_SECRET of siftd.db")
+    whole = [Address("laptop", at) for at in (journal.source, lines.source, imported_source(ref))]
+
+    def secrets() -> list[bytes]:
+        texts = b"".join(rawcask_zstd.decompress(p.read_bytes()) for p in (tmp_path / "vault").rglob("*.zst"))
+        return re.findall(rb"TOP_SECRET of (main|the agent|a log|siftd.db)", texts)
+
+    assert len(secrets()) == 4
+    with pytest.raises(VaultError):
+        erase_sources(vault, [*whole, Address("laptop", "claude_code/not-there")], refs={ref})
+    assert len(secrets()) == 4
+    erase_sources(vault, whole, refs={ref})
+    assert secrets() == [b"main"]
+    assert spread_erasures(vault).removed == ()
 
 
 def test_a_journal_waits_for_a_session_that_is_being_written(tmp_path: Path) -> None:
@@ -1174,6 +1208,51 @@ def test_a_journal_that_lost_other_text_at_the_same_place_is_searched_all_the_sa
     assert secret()
     spread_erasures(Vault(hub.vault, "hub"))
     assert not secret()
+
+
+@pytest.mark.parametrize(
+    ("erased", "gone", "unsure"),
+    [
+        (["log"], ["log", "more", "names", "rows"], []),
+        (["line"], ["line"], ["more", "rows"]),
+        (["log", "goes on"], ["log"], ["more", "rows"]),
+        (["rows"], ["more", "names", "rows"], ["log"]),
+        (["more"], ["more", "names", "rows"], ["log"]),
+        (["rows", "line"], ["line", "more", "names", "rows"], ["log"]),
+        (["rows", "log", "goes on"], ["log", "more", "names", "rows"], []),
+        (["names"], ["names"], []),
+        (["agent's log"], ["agent's log"], []),
+    ],
+    ids=" and ".join,
+)
+def test_what_was_imported_goes_with_the_whole_conversation_only(
+    tmp_path: Path, erased: list[str], gone: list[str], unsure: list[str]
+) -> None:
+    """Rows of siftd.db are not the lines of a log, so nobody can say which of them hold a line that was erased. Where
+    a conversation is erased whole, what another machine imported of it goes too. Where it is not, or went on since,
+    that stays and is told of; and so is a log of one whose rows were erased."""
+    vault, bench = (Vault(tmp_path / "vault", device=device) for device in ("laptop", "bench"))
+    ref, log = "session:claude_code/s1", tmp_path / "s1.jsonl"
+    log.write_bytes(b"".join(b'{"type":"user","message":{"content":"line %d"}}\n' % n for n in range(3)))
+    at = {"log": Address("laptop", capture_source(vault, claude_code.HARNESS, log, force=True).source)}
+    at["line"] = Address("laptop", at["log"].source, 1, 2)
+    at["agent's log"] = Address("laptop", "claude_code/s1.a1")
+    vault.capture(at["agent's log"].source, log, force=True)
+    for name, kind in zip(("rows", "names", "more"), OLD_KINDS, strict=True):
+        at[name] = Address("bench", imported_source(ref, kind))
+        bench.put(at[name].source, name.encode())
+    for name in erased:
+        if name in at:
+            vault.erase(at[name], reason="here alone")
+        else:
+            log.write_bytes(log.read_bytes() + b'{"type":"user","message":{"content":"a new day"}}\n')
+            capture_source(vault, claude_code.HARNESS, log, force=True)
+
+    told = spread_erasures(Vault(vault.root, device="homelab")).held_by
+    assert sorted(name for name, one in at.items() if vault.generation(one).erased and name != "line") == sorted(
+        {"log" if name == "line" else name for name in gone}
+    )
+    assert [(one.device, one.source) for one in told] == [(at[name].device, at[name].source) for name in unsure]
 
 
 def test_a_moved_log_is_a_copy_and_a_session_with_nearly_the_same_uuid_is_none(tmp_path: Path) -> None:

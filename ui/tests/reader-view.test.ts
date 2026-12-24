@@ -226,10 +226,10 @@ group('the text', () => {
 
   test('asked and said are told apart without a card: asked heavier, under the core\'s solid ink rule; thought italic in moss; code and tool I/O telemetry on sunk', () => {
     const head = block(reader, 'component', 'Reader');
-    expect(head).toMatch(/border-left="3px solid var\(--ink\)" max-width="35rem"\n[^\n]*\n\s*if t\.pieces\.length == 0\n\s*text t\.prompt markup="markdown" data-moment=t\.moment font-size=17 font-weight=500/);
+    expect(head).toMatch(/border-left="3px solid var\(--ink\)" max-width="35rem"\n[^\n]*\n\s*if t\.pieces\.length == 0\n\s*text t\.prompt markup="markdown" white-space="pre-wrap" data-moment=t\.moment font-size=17 font-weight=500/);
     // What was pasted has a caption, and is no louder than a reply: it is not what the person said.
-    expect(head).toMatch(/text "pasted" class=Stamp color="ink\.soft"\n\s*text p\.text markup="markdown" data-moment=p\.moment font-size=16 line-height/);
-    expect(head).toMatch(/text e\.body markup="markdown" data-moment=e\.moment font-size=16 line-height=1\.6/);
+    expect(head).toMatch(/text "pasted" class=Stamp color="ink\.soft"\n\s*text p\.text markup="markdown" white-space="pre-wrap" data-moment=p\.moment font-size=16 line-height/);
+    expect(head).toMatch(/text e\.body markup="markdown" white-space="pre-wrap" data-moment=e\.moment font-size=16 line-height=1\.6/);
     expect(head).toMatch(/border-left="2px solid var\(--moss\)"[^\n]*\n\s*text "thought" class=Stamp color="moss"\n\s*text e\.body data-moment=e\.moment font-style="italic" font-size=15/);
     expect(head).toMatch(/text call\.input class=Fact[^\n]*\n\s*padding="8px 10px" background-color="sunk" border="1px solid var\(--line\)" border-radius=2/);
     expect(head).toMatch(/scroll max-height=320 padding="8px 10px" background-color="sunk" border="1px solid var\(--line\)" border-radius=2/);

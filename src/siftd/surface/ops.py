@@ -277,8 +277,8 @@ def _with_not_recognized(index: dict[str, Any], remainders: tuple[Remainder, ...
 
 
 _IN_OLD_DATABASE = (
-    "siftd shows it nowhere any more, but the database of siftd 0.17 (siftd.db), which siftd only reads, still holds "
-    "the text"
+    "siftd shows it nowhere any more, but siftd.db, the database of siftd 0.17, still holds the text, and siftd never "
+    "changes that file: delete it to be rid of the text, once `siftd db import` says that nothing else needs it"
 )
 
 
@@ -403,6 +403,7 @@ def build_faces(default_context: CallContext | None = None) -> Faces:
                     vault_dir=ctx.vault_dir,
                     accounts_dir=ctx.accounts_dir,
                     device=ctx.device,
+                    legacy_db=ctx.legacy_db,
                     agents=agents,
                     by=ctx.actor,
                     reason=reason,

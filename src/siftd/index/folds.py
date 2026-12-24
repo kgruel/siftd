@@ -318,6 +318,17 @@ def _collect_content(eid: str, blocks: list[ContentBlock], content_out: list[dic
     return "\n".join(texts).strip()
 
 
+def said_in(conv: Conversation) -> Iterator[str]:
+    """All that is said in a conversation, as the index keeps it: the JSON of every block, and of what every tool was
+    asked and answered."""
+    for prompt in conv.prompts:
+        yield from (dump_json(block.content) for block in prompt.content)
+    for response in (*conv.preamble, *(response for prompt in conv.prompts for response in prompt.responses)):
+        yield from (dump_json(block.content) for block in response.content)
+        for call in response.tool_calls:
+            yield from (dump_json(told) for told in (call.input, call.result) if told is not None)
+
+
 def _record_tc_attrs(attrs_out: list[dict[str, Any]], sess_id: str, tc_eid: str, tc_attrs: dict[str, str]) -> None:
     scope = f"event:{tc_eid}"
     for ak, av in sorted(tc_attrs.items()):

@@ -24,12 +24,12 @@ from typing import Any, Literal
 from ftsvec import Embedder, VectorStore
 from ftsvec import Index as SearchIndex
 from ftsvec.keys import chunk_key
-from harnesslog import Harness
 from rawcask import Address, Generation, Vault, VaultError
 
 from siftd.annotations import AnnotationEvent
+from siftd.capture.vault import Format
 from siftd.config import device_name
-from siftd.ids import session_id, session_ref
+from siftd.ids import imported_ref, session_id, session_ref
 from siftd.index import rebuild as idx_rebuild
 from siftd.index import schema as idx_schema
 from siftd.index._atlas import load_prior_atlas
@@ -41,6 +41,7 @@ from siftd.index._db import (
     ro_connection,
 )
 from siftd.index.changes import (
+    OldNames,
     SessionRank,
     Unsaid,
     count_unsaid,
@@ -52,6 +53,7 @@ from siftd.index.changes import (
     expand_erasures,
     filter_aliases,
     inc_state_key,
+    join_old_names,
     no_inc_state,
     parse_inc_state,
     parse_inc_states,
@@ -65,6 +67,7 @@ from siftd.index.changes import (
     split_source_key,
 )
 from siftd.index.fingerprints import (
+    DecodedVaultSource,
     UnreadableAccount,
     compute_build_stamp,
     decode_vault_source,
@@ -114,6 +117,11 @@ from siftd.legacy import reader as legacy_reader
 from siftd.paths import list_accounts
 from siftd.pricing import PricingTable, load_pricing_reference
 
+#: An update holds all it reads of the sources that changed until it writes, about 0.2 MB of a conversation of 130 KB.
+#: Where more than so many did, a rebuild makes the index, which holds one at a time: after ``siftd db import`` of an
+#: old archive, or the first pull of one.
+MOST_IN_PLACE = 2000
+
 
 @dataclass(frozen=True, slots=True)
 class _IncPlan:
@@ -125,6 +133,9 @@ class _IncPlan:
     to_leave_out: tuple[tuple[str, str], ...]
     to_upsert: tuple[tuple[SessionRank, FoldedSession], ...]
     ledger: tuple[Mapping[str, Any], ...]  # the rows of source_ledger of the changed sources
+    read_again: frozenset[str]  # the conversations of which every copy was read
+    old_names: Mapping[str, OldNames]  # what the vault has of siftd.db's, of those
+    renamed: frozenset[str]  # those for which that may have changed
 
 
 @dataclass
@@ -139,7 +150,7 @@ class _AccountUpdate:
     has_legacy: bool  # siftd.db holds conversations of it, which only a rebuild reads
     server: str
     vault: Vault | None = None
-    addrs: dict[str, tuple[Harness, Address, Generation]] = field(default_factory=dict)
+    addrs: dict[str, tuple[Format, Address, Generation]] = field(default_factory=dict)
     fps: dict[str, str] = field(default_factory=dict)
     plan: _IncPlan | None = None
     record: str = ""  # its inc_state once the plan is carried out
@@ -156,6 +167,11 @@ class _AccountUpdate:
             if self.name is None
             else scan_account(self.name, self.dirs.vault, self.dirs.annotations)
         )
+
+    def to_read(self) -> int:
+        """How many sources are not as the record says."""
+        noted = source_fingerprints_from_state(self.state["sources"])
+        return sum(noted.get(key) != fingerprint for key, fingerprint in self.fps.items())
 
     def stands(self) -> bool:
         """Whether every source, and which conversations with nothing in them are tagged, is as the record says."""
@@ -189,7 +205,7 @@ class _UpsertOp:
     old_harness: str | None
     old_ext: str | None
     old_sid_val: str | None
-    old_aliases: tuple[str, ...]  # those siftd.db gave it
+    old_ids: tuple[str, ...]  # those it had in siftd.db
 
 
 def _read_index_meta_ro(
@@ -240,10 +256,10 @@ def require_stores(
     try:
         with ro_connection(index_path, any_version=True) as conn:
             meta = {str(r["key"]): str(r["value"]) for r in conn.execute("SELECT key, value FROM index_meta")}
-            tags = conn.execute(
-                "SELECT COUNT(*) FROM session_tags t JOIN sessions s ON s.id = t.session_id "
-                "WHERE t.source = 'user' AND t.applied_by <> 'legacy' AND s.owner IS NULL"
-            ).fetchone()[0]
+            tagged = conn.execute(
+                "SELECT s.canonical_ref, t.tag, t.applied_at, t.applied_by FROM session_tags t "
+                "JOIN sessions s ON s.id = t.session_id WHERE t.source = 'user' AND s.owner IS NULL"
+            ).fetchall()
         made_from = json.loads(meta["build_stamp"])
         states = {key.partition(":")[2]: parse_inc_state(raw) for key, raw in raw_inc_states(meta).items()}
         logs = {name: len(state["sources"]) for name, state in states.items() if state is not None}
@@ -251,6 +267,9 @@ def require_stores(
     except (IndexUnavailableError, sqlite3.DatabaseError, LookupError, ValueError):
         return  # It does not say where it is from. The update makes such an index anew.
     own = logs.pop("", 0)
+    noted = states.get("")
+    in_old = {tuple(row) for row in noted["legacy_tags"]} if noted else {tuple(r) for r in tagged if r[3] == "legacy"}
+    tags = sum(tuple(row) not in in_old for row in tagged)
     accounts = sum(map(bool, logs.values()))  # An old database names some that never had a folder.
     gone = [
         f"{count:,} {what}{'' if count == 1 else 's'} from {was or place}, and there is nothing at {place}"
@@ -358,22 +377,12 @@ def _fast_noop_result(
 
 
 def _decode_one_source(
-    vault: Vault,
-    harness: Harness,
-    addr: Address,
-    pricing: PricingTable,
-    *,
-    generation: Generation | None = None,
-    account: str | None = None,
-) -> tuple[Literal["live", "erased", "skip"], tuple[str, ...], list[FoldedSession], tuple[Mapping[str, Any], ...]]:
+    vault: Vault, where: tuple[Format, Address, Generation], pricing: PricingTable, *, account: str | None
+) -> tuple[DecodedVaultSource, list[FoldedSession]]:
+    harness, addr, generation = where
     with reading(account, addr):
-        dec = decode_vault_source(vault, harness, addr, pricing, generation=generation, account=account)
-        if dec.status == "skip":
-            return "skip", (), [], ()
-        if dec.status == "erased":
-            return "erased", dec.erased_refs, [], ()
-        folded_list = list(dec.sessions)
-    return "live", tuple(f.canonical_ref for f in folded_list), folded_list, dec.ledger
+        decoded = decode_vault_source(vault, harness, addr, pricing, generation=generation, account=account)
+        return decoded, list(decoded.sessions)
 
 
 def _plan_incremental_vault(account: _AccountUpdate, pricing: PricingTable) -> _IncPlan | None:
@@ -394,6 +403,7 @@ def _plan_incremental_vault(account: _AccountUpdate, pricing: PricingTable) -> _
     prev_erased_cleared = False
     live_by_key: dict[str, list[FoldedSession]] = {}
     ledger: list[Mapping[str, Any]] = []
+    old_names: list[OldNames] = []
 
     for key in removed_keys:
         prev_entry = prev_info[key]
@@ -405,25 +415,25 @@ def _plan_incremental_vault(account: _AccountUpdate, pricing: PricingTable) -> _
     for key in current_addrs:
         if key not in changed_keys or vault is None:
             continue
-        harness, addr, gen = current_addrs[key]
+        addr = current_addrs[key][1]
         prev_entry = prev_info.get(key)
         prev_erased = prev_entry.erased if prev_entry is not None else False
         if prev_entry is not None:
             affected_refs.update(prev_entry.refs)
-        status, refs, folded_list, not_taken_in = _decode_one_source(
-            vault, harness, addr, pricing, generation=gen, account=account.name
-        )
-        ledger.extend(not_taken_in)
-        if status == "skip":
+        dec, folded_list = _decode_one_source(vault, current_addrs[key], pricing, account=account.name)
+        ledger.extend(dec.ledger)
+        old_names.extend(dec.old_names)
+        if dec.status == "skip":
             if prev_erased:
                 prev_erased_cleared = True
                 unerased_src_names.add(addr.source)
             continue
-        if status == "erased":
-            new_sources[key] = encode_source_entry(addr.source, current_fps[key], refs, erased=True)
-            affected_refs.update(refs)
+        if dec.status == "erased":
+            new_sources[key] = encode_source_entry(addr.source, current_fps[key], dec.erased_refs, erased=True)
+            affected_refs.update(dec.erased_refs)
             newly_erased_src_names.add(addr.source)
         else:
+            refs = dec.refs_of(folded_list)
             new_sources[key] = encode_source_entry(addr.source, current_fps[key], refs, erased=False)
             affected_refs.update(refs)
             live_by_key[key] = folded_list
@@ -453,11 +463,9 @@ def _plan_incremental_vault(account: _AccountUpdate, pricing: PricingTable) -> _
             erased_sources=expansion.erased_sources,
             live_affected_refs=live_affected,
         ):
-            harness, addr, gen = current_addrs[key]
-            status, _p_refs, folded_list, _as_it_was = _decode_one_source(
-                vault, harness, addr, pricing, generation=gen, account=account.name
-            )
-            if status == "live":
+            dec, folded_list = _decode_one_source(vault, current_addrs[key], pricing, account=account.name)
+            old_names.extend(dec.old_names)
+            if dec.status == "live":
                 live_by_key[key] = [f for f in folded_list if f.canonical_ref in live_affected]
 
     winners = select_vault_winners(
@@ -478,12 +486,15 @@ def _plan_incremental_vault(account: _AccountUpdate, pricing: PricingTable) -> _
         else:
             to_upsert.append(winners[cref])
 
-    if account.has_legacy and (
-        account.new or prev_erased_cleared or any(cref not in expansion.erased_refs for cref in to_delete)
-    ):
-        return None
-    if any((was := unsaid.get(f.canonical_ref)) and was.legacy and not was.kept for _, f in to_upsert):
-        return None  # It comes back with the aliases siftd.db has for it.
+    renamed = {ref for key in changed_keys | removed_keys if (ref := imported_ref(split_source_key(key)[1]))}
+    if account.has_legacy:
+        # siftd.db may have a copy to put in the place of one that went. And which ids are siftd.db's own is not noted:
+        # what a source in the vault no longer says may still stand there.
+        lost = {ref for key in (*modified, *removed) if (ref := imported_ref(split_source_key(key)[1]))}
+        if account.new or prev_erased_cleared or not expansion.erased_refs.issuperset({*to_delete, *lost}):
+            return None
+        if any((was := unsaid.get(f.canonical_ref)) and was.legacy and not was.kept for _, f in to_upsert):
+            return None  # It comes back with the ids siftd.db has for it.
     to_upsert.sort(key=lambda item: item[1].session_id)
     return _IncPlan(
         changed_keys,
@@ -493,11 +504,16 @@ def _plan_incremental_vault(account: _AccountUpdate, pricing: PricingTable) -> _
         tuple(sorted(to_leave_out)),
         tuple(to_upsert),
         tuple(ledger),
+        frozenset(affected_refs),
+        join_old_names(old_names),
+        frozenset(renamed),
     )
 
 
-def _existing_row_is_stale(row: sqlite3.Row, plan: _IncPlan) -> bool:
-    if str(row["source_kind"]) != "vault":
+def _existing_row_is_stale(row: sqlite3.Row, ref: str, plan: _IncPlan) -> bool:
+    if ref in plan.renamed:
+        return True
+    if str(row["source_kind"]) == "legacy":
         return False
     existing_key = source_key(str(row["source_device"] or ""), str(row["source_ref"] or ""))
     return existing_key in plan.changed_keys or existing_key in plan.removed_keys
@@ -537,7 +553,7 @@ def _pre_embed_chunks(index_path: Path, vectors_dir: Path | None, embedder: Embe
                         source_ref=row["source_ref"],
                     )
                     if not should_replace_existing(
-                        rank, existing_rank, existing_stale=_existing_row_is_stale(row, plan)
+                        rank, existing_rank, existing_stale=_existing_row_is_stale(row, folded.canonical_ref, plan)
                     ):
                         continue
                 winning_folded.append(folded)
@@ -567,15 +583,21 @@ def _pre_embed_chunks(index_path: Path, vectors_dir: Path | None, embedder: Embe
     return len(texts)
 
 
-def _legacy_aliases_of(conn: sqlite3.Connection, folded: FoldedSession) -> tuple[str, ...]:
-    """The other ids ``siftd.db`` gave a session; its fold brings the one it has on its account's own machines."""
-    own = session_id(folded.canonical_ref)
-    rows = conn.execute("SELECT alias FROM session_aliases WHERE session_id = ?", (folded.session_id,))
-    return tuple(alias for (alias,) in rows if alias != own)
+def _old_ids_of(conn: sqlite3.Connection, account: _AccountUpdate, plan: _IncPlan, ref: str) -> tuple[str, ...]:
+    """The ids a session had in ``siftd.db``. The index has them, but where a source that said one is not there any
+    more they are what the vault says now; with ``siftd.db`` itself beside it, the plan has seen to it that none went.
+    The other alias there is, the id a session has on its account's own machines, comes with its fold."""
+    said = set(plan.old_names[ref].ids) if ref in plan.old_names else set()
+    if account.has_legacy or ref not in plan.read_again:
+        rows = conn.execute(
+            "SELECT alias FROM session_aliases WHERE session_id = ?", (session_id(ref, account=account.name),)
+        )
+        said.update(alias for (alias,) in rows if alias != session_id(ref))
+    return tuple(sorted(said))
 
 
 def _collect_phase2_ops(
-    conn: sqlite3.Connection, account: str | None, plan: _IncPlan
+    conn: sqlite3.Connection, account: _AccountUpdate, plan: _IncPlan
 ) -> tuple[list[_DeleteOp], list[_UpsertOp], set[str], dict[str, set[str]], dict[str, list[RemoteProvider]]]:
     deletes: list[_DeleteOp] = []
     upserts: list[_UpsertOp] = []
@@ -586,7 +608,7 @@ def _collect_phase2_ops(
     for cref in (*plan.to_delete, *(ref for ref, _ in plan.to_leave_out)):
         row = conn.execute(
             "SELECT id, workspace_id, harness, external_id, sid FROM sessions WHERE id = ?",
-            (session_id(cref, account=account),),
+            (session_id(cref, account=account.name),),
         ).fetchone()
         if row is None:
             continue
@@ -603,10 +625,10 @@ def _collect_phase2_ops(
             "started_at, ended_at FROM sessions WHERE id = ?",
             (folded.session_id,),
         ).fetchone()
-        if row is not None and not _existing_row_is_stale(row, plan):
+        if row is not None and not _existing_row_is_stale(row, folded.canonical_ref, plan):
             ev_cnt = (
                 int(conn.execute("SELECT COUNT(*) FROM events WHERE session_id = ?", (row["id"],)).fetchone()[0])
-                if str(row["source_kind"]) == "vault"
+                if str(row["source_kind"]) != "legacy"
                 else 0
             )
             existing_rank = rank_from_catalog(
@@ -629,7 +651,7 @@ def _collect_phase2_ops(
                 old_harness=str(row["harness"]) if row is not None else None,
                 old_ext=str(row["external_id"]) if row is not None else None,
                 old_sid_val=str(row["sid"]) if row is not None else None,
-                old_aliases=_legacy_aliases_of(conn, folded),
+                old_ids=_old_ids_of(conn, account, plan, folded.canonical_ref),
             )
         )
         if old_ws_id is not None:
@@ -683,17 +705,13 @@ def _unsaid_after(
     after = {ref: u for ref, u in account.unsaid.items() if ref not in plan.to_delete}
     for u in upserts:
         if u.folded.nothing_in:
-            after[u.folded.canonical_ref] = Unsaid(u.folded.nothing_in, bool(u.old_aliases), True)
+            after[u.folded.canonical_ref] = Unsaid(u.folded.nothing_in, bool(u.old_ids), True)
         else:
             after.pop(u.folded.canonical_ref, None)
     for ref, why in plan.to_leave_out:
-        # Only siftd.db gives a session an alias besides the id it has on its account's own machines.
-        aliased = conn.execute(
-            "SELECT 1 FROM session_aliases WHERE session_id = ? AND alias != ?",
-            (session_id(ref, account=account.name), session_id(ref)),
-        ).fetchone()
         was = account.unsaid.get(ref)
-        after[ref] = Unsaid(why, aliased is not None or (was is not None and was.legacy), False)
+        still = was is not None and was.legacy and (account.has_legacy or ref not in plan.read_again)
+        after[ref] = Unsaid(why, bool(_old_ids_of(conn, account, plan, ref)) or still, False)
     return after
 
 
@@ -868,7 +886,7 @@ def _apply_account(conn: sqlite3.Connection, search_idx: SearchIndex, account: _
     what a folder's git remote is now."""
     plan = account.plan
     assert plan is not None
-    deletes, upserts, touched_ws, ws_affected_sids, ws_upserted_remotes = _collect_phase2_ops(conn, account.name, plan)
+    deletes, upserts, touched_ws, ws_affected_sids, ws_upserted_remotes = _collect_phase2_ops(conn, account, plan)
     deleted_sids = {d.sid for d in deletes}
     upserted_sids = {u.folded.session_id for u in upserts}
     upserted_ws_by_sid = {
@@ -908,10 +926,11 @@ def _apply_account(conn: sqlite3.Connection, search_idx: SearchIndex, account: _
         if u.existed:
             conn.execute("DELETE FROM sessions WHERE id = ?", (f.session_id,))
         insert_folded_session(conn, f)
-        if alias_rows := filter_aliases(((a, f.session_id) for a in u.old_aliases), {f.session_id}):
+        if alias_rows := filter_aliases(((a, f.session_id) for a in u.old_ids), {f.session_id}):
             conn.executemany("INSERT OR IGNORE INTO session_aliases (alias, session_id) VALUES (?, ?)", alias_rows)
-        if f.derived_tags:
-            derived[f.session_id] = sorted(f.derived_tags)
+        old = plan.old_names.get(f.canonical_ref)
+        if tags := {*f.derived_tags, *(old.tags if old is not None else ())}:
+            derived[f.session_id] = sorted(tags)
         else:
             derived.pop(f.session_id, None)
         search_idx.put(f.session_id, f.search_units, f.search_chunks)
@@ -1230,6 +1249,8 @@ def update_index(
         if noop is not None:
             return noop
 
+    if sum(account.to_read() for account in accounts) > MOST_IN_PLACE:
+        return _fallback()
     pricing = PricingTable(pricing_entries)
     del pricing_entries
     pre_embedded = 0

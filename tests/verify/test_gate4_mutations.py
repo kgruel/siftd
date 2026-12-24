@@ -146,7 +146,7 @@ def test_mutant_04_legacy_strict_readonly_guard(tmp_path: Path) -> None:
     mut_legacy = _load_mutated_copy(
         tmp_path,
         "src/siftd/legacy/reader.py",
-        "conn = sqlite3.connect(uri, uri=True, check_same_thread=False)\n"
+        "conn = sqlite3.connect(at, uri=True, check_same_thread=False)\n"
         "    conn.row_factory = sqlite3.Row\n"
         '    conn.execute("PRAGMA query_only = ON")',
         "conn = sqlite3.connect(str(db_path), check_same_thread=False)\n"

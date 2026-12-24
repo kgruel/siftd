@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import base64
 import contextlib
+import functools
 import hashlib
 import json
 import os
@@ -13,7 +15,7 @@ import sys
 import tempfile
 import tracemalloc
 from collections.abc import Callable, Iterable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 from unittest.mock import patch
@@ -37,6 +39,7 @@ from harnesslog.tree import (
 )
 from hypothesis import event, given, settings
 from hypothesis import strategies as st
+from verify.helpers import build_rich_v16_db
 
 from siftd.annotations import parse_utc_instant
 from siftd.ids import canonical_sid, session_id, session_ref
@@ -45,6 +48,7 @@ from siftd.index.embedder import FastEmbedder
 from siftd.legacy import LegacySession, LegacyTag, LegacyWatermark, read_legacy_db, read_legacy_watermark
 from siftd.legacy import reader as legacy_reader
 from siftd.legacy.reader import DERIVATIVE_TAG, open_legacy_ro
+from siftd.legacy.rows import RowsError, open_old_database, read_rows
 from siftd.legacy.snapshot import copy_legacy
 
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -1428,6 +1432,217 @@ def test_hypothesis_event_order_and_legacy_id_bijection(
     [session] = list(read_legacy_db(_hyp_order_db))
     assert [p.external_id for p in session.conversation.prompts] == expected_ids
     assert [session.event_legacy_ids[("prompt", i)] for i in range(len(expected_ids))] == expected_ids
+
+
+# --- Rows taken out of the old database ----------------------------------------------------------------------
+#
+# What `siftd db import` keeps of a conversation is its rows. They have to say all that the file did, value for value,
+# and be read as the file is: also from a file of an earlier siftd, and with values in it that no siftd meant to write.
+
+Cell = Any  # as sqlite3 gives it, but for text that is not UTF-8: that is a _BadText
+OldTables = dict[str, tuple[tuple[str, ...], list[tuple[Cell, ...]]]]  # columns with their types, and rows
+
+
+class _BadText(bytes):
+    """Text in a file that is not UTF-8."""
+
+
+_OF_ONE = (
+    *("conversations", "conversation_owners", "conversation_links", "conversation_model_usage", "ingested_files"),
+    *("events", "event_response", "event_tool_call", "event_content", "attributes", "tag_assignments"),
+)
+_SHARED = ("harnesses", "workspaces", "models", "providers", "tools", "tags", "content_blobs")
+_WHICH = ("id", "hash", "external_id", "target_kind", "kind")  # and what ends in _id: which row it is, or another
+
+
+@functools.cache
+def _rich_tables() -> OldTables:
+    with tempfile.TemporaryDirectory(prefix="siftd_old_rows_") as tmp:
+        build_rich_v16_db(Path(tmp) / "siftd.db")
+        with contextlib.closing(sqlite3.connect(Path(tmp) / "siftd.db")) as conn:
+            tables: OldTables = {}
+            for table in (*_OF_ONE, *_SHARED):
+                about = conn.execute(f"SELECT name, type FROM pragma_table_info('{table}')")
+                columns = tuple(f"{name} {kind}" for name, kind in about)
+                tables[table] = columns, conn.execute(f"SELECT * FROM {table} ORDER BY rowid").fetchall()
+    conv, day = tables["conversations"][1][0][0], "2026-06-01T10:00:00Z"
+    tables["conversation_owners"][1].append((conv, "bob", None, day))
+    tables["ingested_files"][1].append(("if_1", "/logs/a.jsonl", "00", "h_cc", conv, day, None, 1.5, 7))
+    tables["attributes"][1].append(("at_1", "conversation", conv, "title", "Vector search", None))
+    return tables
+
+
+_CELLS = (
+    st.none()
+    | st.integers(-(2**63), 2**63 - 1)
+    | st.floats(allow_nan=False)
+    | st.text(st.characters(codec="utf-8"), max_size=6)
+    | st.sampled_from(["", "2025-01-01 10:00:00", "2025-01-01T12:00:00+02:00", '{"text": 1}', "[]", "a\0b"])
+    | st.binary(max_size=4)
+    | st.just(_BadText(b"caf\xe9"))
+)
+
+
+@st.composite
+def _old_tables(draw: st.DrawFn) -> OldTables:
+    """The rich database with some values changed to anything SQLite holds, and without some of its columns or
+    tables, as it would be from an earlier siftd."""
+    tables = {name: (columns, list(rows)) for name, (columns, rows) in _rich_tables().items()}
+    for _ in range(draw(st.integers(0, 4))):
+        name = draw(st.sampled_from(sorted(tables)))
+        columns, rows = tables[name]
+        free = [i for i, c in enumerate(columns) if not c.split()[0].endswith("_id") and c.split()[0] not in _WHICH]
+        if rows and free:
+            row, at, cell = draw(st.integers(0, len(rows) - 1)), draw(st.sampled_from(free)), draw(_CELLS)
+            rows[row] = (*rows[row][:at], cell, *rows[row][at + 1 :])
+    for name in draw(st.lists(st.sampled_from([*_OF_ONE, *_SHARED]), max_size=1)):
+        if draw(st.booleans()) and name not in ("conversations", "harnesses", "events"):
+            del tables[name]
+        else:
+            columns, rows = tables[name]
+            gone = draw(st.integers(1, len(columns) - 1))
+            tables[name] = columns[:gone] + columns[gone + 1 :], [row[:gone] + row[gone + 1 :] for row in rows]
+    return tables
+
+
+def _write_old(path: Path, tables: OldTables, order: Any) -> Path:
+    with contextlib.closing(sqlite3.connect(path)) as conn:
+        conn.execute("PRAGMA synchronous = OFF")
+        conn.execute("PRAGMA user_version = 16")
+        for name, (columns, rows) in tables.items():
+            conn.execute(f"CREATE TABLE {name} ({', '.join(columns)})")
+            for row in order.sample(rows, len(rows)):
+                marks = ", ".join("CAST(? AS TEXT)" if isinstance(cell, _BadText) else "?" for cell in row)
+                conn.execute(f"INSERT INTO {name} VALUES ({marks})", row)
+        conn.commit()
+    return path
+
+
+def _cells(path: Path, table: str) -> tuple[list[str], set[tuple[Any, ...]]]:
+    """Every value of a table by its column's name, with the type SQLite says it has and its very bytes."""
+    with contextlib.closing(sqlite3.connect(path)) as conn:
+        conn.text_factory = bytes
+        columns = sorted(name.decode() for (name,) in conn.execute(f"SELECT name FROM pragma_table_info('{table}')"))
+        each = ", ".join(f"typeof({c}), {c}" for c in columns)
+        rows = conn.execute(f"SELECT {each} FROM {table}") if columns else []
+        return columns, {tuple(v.decode() if i % 2 == 0 else v for i, v in enumerate(row)) for row in rows}
+
+
+def _kept_cells(data: bytes) -> dict[str, tuple[list[str], set[tuple[Any, ...]]]]:
+    """The same of rows that were taken out, read by nothing of siftd's."""
+
+    def typed(cell: Any) -> tuple[str, Any]:
+        match cell:
+            case None:
+                return "null", None
+            case {"blob": value}:
+                return "blob", base64.b64decode(value)
+            case {"text": value}:
+                return "text", base64.b64decode(value)
+            case {"real": value}:
+                return "real", float(value)
+        return {int: "integer", float: "real", str: "text"}[type(cell)], cell.encode() if type(cell) is str else cell
+
+    return {
+        name: (table["columns"], {tuple(v for cell in row for v in typed(cell)) for row in table["rows"]})
+        for name, table in json.loads(data)["tables"].items()
+    }
+
+
+@settings(max_examples=80, deadline=None)
+@given(tables=_old_tables(), order=st.randoms(use_true_random=False))
+def test_rows_taken_out_say_what_the_old_database_does(tables: OldTables, order: Any) -> None:
+    """Rows of a conversation are read as the file is, and hold every value that is about it, with the type it has
+    there: whatever the values are, and whichever columns and tables an older file lacks. The same conversation gives
+    the same bytes, wherever its rows stand in the file. What only says its names says nothing of what is in it. Some
+    of the file's conversations read by themselves are as they are among all."""
+    with tempfile.TemporaryDirectory(prefix="siftd_old_rows_") as tmp:
+        path, other = (_write_old(Path(tmp) / f"{n}.db", tables, order) for n in "ab")
+        try:
+            whole = {old.legacy_id: old for old in read_legacy_db(path)}
+            refs = {
+                i: session_ref(s.harness, canonical_sid(s.harness, s.conversation.external_id))
+                for i, s in whole.items()
+            }
+        except (sqlite3.Error, ValueError, TypeError, AttributeError) as exc:
+            event(f"no siftd reads the file: {type(exc).__name__}")
+            return
+        event("a file that is read")
+        some = {i for i in whole if order.random() < 0.5}
+        assert [*read_legacy_db(path, only=some)] == [old for i, old in whole.items() if i in some]
+        with open_old_database(path) as old, open_old_database(other) as same:
+            found = {one.id: one for one in old.conversations()}
+            assert {i: one.ref for i, one in found.items()} == refs
+            kept = {i: old.rows_of([i]) for i in found}
+            assert kept == {i: same.rows_of([i]) for i in found}
+            names = {i: old.rows_of([i], names_only=True) for i in found}
+            together = old.rows_of(sorted(found))
+            hers = {i: old.rows_of([i], owner="alice") for i, one in found.items() if "alice" in one.owners}
+        assert {i: read_rows(rows) for i, rows in kept.items()} == {i: [s] for i, s in whole.items()}
+        assert {s.legacy_id: s for s in read_rows(together)} == whole
+
+        for i, rows in names.items():
+            [said] = read_rows(rows)
+            assert (said.legacy_id, said.owners) == (i, whole[i].owners)
+            assert (said.user_tags, said.derived_tags) == (whole[i].user_tags, whole[i].derived_tags)
+            assert (said.conversation.prompts, said.conversation.preamble) == ([], [])
+            assert {table for table, (_, cells) in _kept_cells(rows).items() if cells} <= {
+                *("conversations", "harnesses", "conversation_owners", "tag_assignments", "tags")
+            }
+
+        for i, rows in hers.items():
+            assert read_rows(rows) == [replace(whole[i], owners=("alice",))]
+            assert {t: c for t, c in _kept_cells(rows).items() if t != "conversation_owners"} == {
+                t: c for t, c in _kept_cells(kept[i]).items() if t != "conversation_owners"
+            }
+            assert "bob" not in str(_kept_cells(rows)["conversation_owners"])
+
+        every = [_kept_cells(rows) for rows in kept.values()]
+        for table in tables:
+            columns, cells = _cells(path, table)
+            taken = set().union(*(part[table][1] for part in every if table in part))
+            assert all(part[table][0] == columns for part in every if table in part)
+            assert taken <= cells
+            whose = {"id"} if table == "conversations" else {"conversation_id", "event_id", "target_id"}
+            if table not in _SHARED and not whose.isdisjoint(columns):  # each row there is about one of them
+                assert taken == cells, table
+
+
+_ANY_JSON = st.recursive(
+    st.none() | st.booleans() | st.integers(-2, 2**70) | st.floats() | st.text(max_size=4),
+    lambda inner: st.lists(inner, max_size=3)
+    | st.dictionaries(
+        st.sampled_from(["v", "tables", "columns", "rows", "blob", "text", "real", "x"]), inner, max_size=3
+    ),
+    max_leaves=6,
+)
+
+
+@settings(max_examples=200, deadline=None)
+@given(data=st.data())
+def test_rows_that_nobody_took_out_of_an_old_database_are_refused(data: st.DataObject) -> None:
+    """Rows come in from other machines too. With anything changed in them they are read, or refused in words that say
+    nothing of what is in them, and nothing else happens."""
+    with tempfile.TemporaryDirectory(prefix="siftd_old_rows_") as tmp:
+        path = _write_old(Path(tmp) / "a.db", _rich_tables(), data.draw(st.randoms(use_true_random=False)))
+        with open_old_database(path) as old:
+            ids = [one.id for one in old.conversations()]
+            whole = {"doc": json.loads(old.rows_of([data.draw(st.sampled_from(ids))]))}
+    at: Any = whole
+    key: Any = "doc"
+    for _ in range(data.draw(st.integers(0, 6))):
+        if not isinstance(at[key], (dict, list)) or not at[key]:
+            break
+        at = at[key]
+        key = data.draw(st.sampled_from(sorted(at) if isinstance(at, dict) else range(len(at))))
+    at[key] = data.draw(_ANY_JSON | st.just("SECRET"))
+    changed = json.dumps(whole["doc"]).encode()[: data.draw(st.sampled_from([None, None, None, -1, 40]))]
+    try:
+        assert all(isinstance(old, LegacySession) for old in read_rows(changed))
+        event("read")
+    except RowsError as exc:
+        event(str(exc))
+        assert "SECRET" not in str(exc) and "\n" not in str(exc)
 
 
 # --- The old release's vectors -----------------------------------------------------------------------------

@@ -62,6 +62,12 @@ def not_recognized(records: int) -> Remainder:
     return Remainder(kind="not-recognized", note=note, count=records)
 
 
+def _only_in_old_database(count: int, legacy_db: Path | None) -> Remainder:
+    what, them = ("1 conversation is", "it") if count == 1 else (f"{count:,} conversations are", "them")
+    note = f"{what} only in {legacy_db}, the database of siftd 0.17: `siftd db import` takes {them} into the vault"
+    return Remainder(kind="old-database", note=note)
+
+
 def how_to_upgrade() -> str:
     """The command that brings a newer harnesslog in where this siftd is installed."""
     where = Path(sys.prefix).as_posix()
@@ -96,6 +102,9 @@ def examine(
         )
     except StoresGoneError as exc:
         findings.append(Remainder(kind="stores-gone", note=str(exc)))
+    else:
+        if index.from_old_database:
+            findings.append(_only_in_old_database(index.from_old_database, legacy_db))
     findings += _stores(index, StoreDirs(vault_dir, annotations_dir), accounts_dir, server=device)
     unknown = [entry for entry in index.ledger if entry["news"]]
     usual = [entry for entry in index.ledger if not entry["news"]]

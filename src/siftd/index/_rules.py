@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import json
 import re
+from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
 from datetime import UTC, date, datetime, timedelta
 from itertools import islice
@@ -505,6 +506,37 @@ def unrecorded_file_note(harness: str | None, shell: int, unnamed: int) -> str:
 
 def dump_json(obj: Any) -> str:
     return json.dumps(obj, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+
+
+#: What siftd 0.17 left out of a tool's result, and the keys it wrote in its place.
+_LEFT_OUT = ("binary_content", "base64_content")
+_STAND_IN = frozenset({"content", "filtered_reason", "media_type", "original_size", "original_type", "type"})
+
+
+def texts_of(said: Iterable[str]) -> Counter[str]:
+    """The texts and numbers in ``said``, each the JSON of what was said at once, and how often each is there.
+
+    What 0.17 wrote in place of a picture or a binary file is none: it says only that something was there.
+    """
+    texts: Counter[str] = Counter()
+    inside = [json.loads(one) for one in said]
+    while inside:
+        value = inside.pop()
+        if isinstance(value, dict):
+            stands_in = value.get("filtered_reason") in _LEFT_OUT
+            inside.extend(held for key, held in value.items() if not (stands_in and key in _STAND_IN))
+        elif isinstance(value, list):
+            inside.extend(value)
+        elif value is not None and not isinstance(value, bool) and (text := str(value).strip()):
+            texts[text] += 1
+    return texts
+
+
+def said_only_in(one: Iterable[str], other: Iterable[str]) -> Counter[str]:
+    """The texts that ``one`` has more often than ``other`` (:func:`texts_of`): what would be lost with it. Two copies
+    of a conversation agree in nearly all, so only what they do not have alike is looked into."""
+    ours, theirs = Counter(one), Counter(other)
+    return texts_of((ours - theirs).elements()) - texts_of((theirs - ours).elements())
 
 
 def _as_dict(raw: Any) -> dict[str, Any] | None:

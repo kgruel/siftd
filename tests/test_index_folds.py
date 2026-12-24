@@ -8,6 +8,7 @@ import json
 import math
 import re
 from collections import Counter
+from collections.abc import Iterator
 from dataclasses import asdict, replace
 from datetime import UTC, date, datetime, timedelta, timezone
 from itertools import accumulate, islice
@@ -41,8 +42,12 @@ from hypothesis import strategies as st
 
 from siftd.annotations import AnnotationEvent
 from siftd.ids import (
+    OLD_MORE,
+    OLD_NAMES,
+    OLD_ROWS,
     canonical_sid,
     event_id,
+    imported_source,
     is_safe_id,
     normalize_workspace_path,
     session_id,
@@ -81,12 +86,15 @@ from siftd.index._rules import (
     person_opening,
     safe_instant,
     safe_utc_z,
+    said_only_in,
     shell_tag_for_call,
+    texts_of,
     to_utc,
     unrecorded_file_note,
 )
 from siftd.index.changes import (
     INC_STATE_KEYS,
+    OldNames,
     SessionRank,
     SourceEntry,
     Unsaid,
@@ -104,6 +112,7 @@ from siftd.index.changes import (
     inc_state_key,
     is_byte_whole_erased,
     is_whole_erased,
+    join_old_names,
     no_inc_state,
     parse_inc_state,
     parse_inc_states,
@@ -118,7 +127,7 @@ from siftd.index.changes import (
     split_source_key,
 )
 from siftd.index.columns import encode_columns
-from siftd.index.folds import FoldedSession, fold_conversation
+from siftd.index.folds import FoldedSession, fold_conversation, said_in
 from siftd.index.ledger import UNNAMED, LedgerEntry, is_news, ledger_entries, reason_name
 from siftd.index.lineage import (
     LinkRow,
@@ -1211,7 +1220,7 @@ def _folds(draw: st.DrawFn) -> tuple[Conversation, dict[str, Any]]:
         "path_key": st.builds(
             SessionKey, st.just(harness), st.sampled_from(["", "key-1"]), st.sampled_from([None, "", "parent-1"])
         ),
-        "source_kind": st.sampled_from(["vault", "legacy"]),
+        "source_kind": st.sampled_from(["vault", "imported", "legacy"]),
         "source_device": st.sampled_from([None, "laptop"]),
         "source_ref": st.just("ref.jsonl"),
         "cache_key": st.just("ck"),
@@ -1453,6 +1462,18 @@ def test_fold_is_deterministic_and_blind_to_dict_order(case: tuple[Conversation,
     assert fold_conversation(flipped, **kw) == folded
     assert all(row["session_id"] == folded.session_id for row in _rows(folded))
     assert folded.catalog["id"] == folded.economy["session_id"] == folded.session_id
+
+
+@given(case=_FOLD_ST)
+@settings(max_examples=50, deadline=None)
+def test_what_is_said_in_a_conversation_is_what_the_index_keeps_of_it(
+    case: tuple[Conversation, dict[str, Any]],
+) -> None:
+    conv, kw = case
+    folded = fold_conversation(conv, **kw)
+    of_tools = [event[side] for event in folded.events for side in ("tool_input", "tool_result")]
+    kept = [*(row["content"] for row in folded.event_content), *(told for told in of_tools if told is not None)]
+    assert Counter(said_in(conv)) == Counter(kept)
 
 
 @given(case=_FOLD_ST)
@@ -2127,6 +2148,64 @@ def test_parse_model_name_keeps_the_maker_of_its_own_names(raw: str) -> None:
     assert name is None or parse_model_name(name) == (name, creator)
 
 
+_TOLD = st.recursive(
+    st.none() | st.booleans() | st.integers(0, 12) | st.text(alphabet="ab1 é\n", max_size=3),
+    lambda inner: st.lists(inner, max_size=3)
+    | st.dictionaries(st.sampled_from(["type", "text", "content", "source", "filtered_reason"]), inner, max_size=3),
+    max_leaves=6,
+)
+
+
+def _told(value: Any) -> Iterator[str]:
+    if isinstance(value, (dict, list)):
+        for inner in value.values() if isinstance(value, dict) else value:
+            yield from _told(inner)
+    elif value not in (None, True, False) or type(value) is int:
+        yield from [text] if (text := str(value).strip()) else []
+
+
+@given(alone=st.lists(_TOLD, max_size=3), both=st.lists(_TOLD, max_size=3), more=st.lists(_TOLD, max_size=3))
+@settings(max_examples=300, deadline=None)
+def test_what_one_of_two_copies_says_alone_is_every_text_the_other_has_fewer_of(
+    alone: list[Any], both: list[Any], more: list[Any]
+) -> None:
+    """Whatever the blocks are called and however they are nested, and in any order. It is what is lost with a copy."""
+    one, other = [dump_json(told) for told in (*alone, *both)], [dump_json(told) for told in (*both[::-1], *more)]
+    assert texts_of(one) == Counter([*_told(alone), *_told(both)])
+    assert said_only_in(one, other) == Counter(_told(alone)) - Counter(_told(more))
+    assert not said_only_in(one, one) and said_only_in(one, []) == texts_of(one)
+
+
+@given(
+    data=st.text(alphabet="AZaz09+/", min_size=500, max_size=520),
+    media=st.sampled_from(["image/png", "application/pdf"]),
+    beside=st.sampled_from(["", "It says 3 errors"]),
+    kind=st.sampled_from(["image", "document", "input_image", "text"]),
+)
+@settings(max_examples=60, deadline=None)
+def test_what_siftd_0_17_wrote_in_place_of_a_picture_says_nothing(
+    data: str, media: str, beside: str, kind: str
+) -> None:
+    """0.17 kept no picture and no binary file of a tool's result, and wrote what it had left out. A log has the thing
+    itself, so there siftd.db says less, not more. What it says beside it counts, and so does what only looks alike."""
+    source = {"type": "base64", "media_type": media, "data": data}
+    size = {"original_size": len(data), "filtered_reason": "binary_content"}
+    filtered = {"type": "filtered", "original_type": "base64", "media_type": media, **size}
+    if kind == "text":
+        log: Any = {"content": data, "note": beside}
+        old: Any = {**log, "content": "[base64 content filtered]", **size, "filtered_reason": "base64_content"}
+    else:
+        picture = {"image_url": f"data:{media};base64,{data}"} if kind == "input_image" else {"source": source}
+        log = {"content": [{"type": kind, **picture}, {"type": "text", "text": beside}]}
+        old = {"content": [{"type": kind, "source": filtered}, {"type": "text", "text": beside}]}
+    assert not said_only_in([dump_json(old)], [dump_json(log)])
+    assert not texts_of([dump_json(filtered)])
+    lacks = {"content": [{"type": kind}, {"type": "text"}]}
+    assert said_only_in([dump_json(old)], [dump_json(lacks)]) == Counter([beside] if beside else [])
+    alike = {**filtered, "filtered_reason": ["spam"]}
+    assert texts_of([dump_json(alike)]) == Counter(["filtered", "base64", media, str(len(data)), "spam"])
+
+
 @given(text=st.text(alphabet=" ab…\n", max_size=14), limit=st.integers(1, 10))
 @settings(max_examples=150)
 def test_cut_line_fits_and_keeps_a_prefix(text: str, limit: int) -> None:
@@ -2708,7 +2787,7 @@ def test_stamp_wire_examples() -> None:
 _RANK_ST = st.builds(
     SessionRank,
     session_id=st.sampled_from(["s_1", "s_2", "s_3"]),
-    source_kind=st.sampled_from(["vault", "legacy"]),
+    source_kind=st.sampled_from(["vault", "imported", "legacy"]),
     event_count=st.integers(0, 5),
     activity_at=st.sampled_from(["", "2026-01-01T00:00:00Z", "2026-02-01T00:00:00Z"]),
     source_device=st.sampled_from(["", "alpha", "beta"]),
@@ -2720,7 +2799,8 @@ _RANK_ST = st.builds(
 def test_session_rank_is_a_strict_preorder_where_vault_beats_legacy(
     ranks: tuple[SessionRank, SessionRank, SessionRank],
 ) -> None:
-    """``candidate_beats`` is a strict preorder where vault always outranks legacy and tie-breaks strictly."""
+    """``candidate_beats`` is a strict preorder that breaks ties strictly. A log outranks rows of ``siftd.db`` that
+    were imported, and those the ones still in the file, whatever is in them."""
     r1, r2, r3 = ranks
     assert not candidate_beats(r1, r1)
     if candidate_beats(r1, r2):
@@ -2728,9 +2808,9 @@ def test_session_rank_is_a_strict_preorder_where_vault_beats_legacy(
     if candidate_beats(r1, r2) and candidate_beats(r2, r3):
         assert candidate_beats(r1, r3)
 
-    vault_r = replace(r1, source_kind="vault")
-    legacy_r = replace(r2, source_kind="legacy")
-    assert candidate_beats(vault_r, legacy_r) and not candidate_beats(legacy_r, vault_r)
+    for better, worse in (("vault", "imported"), ("imported", "legacy"), ("vault", "legacy")):
+        first, second = replace(r1, source_kind=better), replace(r2, source_kind=worse)
+        assert candidate_beats(first, second) and not candidate_beats(second, first)
 
     assert candidate_beats(
         replace(r1, event_count=r1.event_count + 1, activity_at="", source_device="", source_ref=""), r1
@@ -2874,6 +2954,30 @@ def test_filter_aliases_laws(alias_pairs: list[tuple[str, str]], valid_ids: set[
     assert all((a, sid) in aliases for a, sid in alias_pairs if sid in valid_ids)
 
 
+@given(
+    names=st.lists(
+        st.builds(
+            OldNames,
+            st.sampled_from(["session:claude_code/a", "session:aider/b"]),
+            st.lists(st.sampled_from(["01A", "01B", "01C"]), max_size=2).map(tuple),
+            st.lists(st.sampled_from(["siftd:derivative", "x"]), max_size=2).map(tuple),
+        ),
+        max_size=5,
+    ),
+    data=st.data(),
+)
+def test_a_conversation_is_known_by_all_the_names_anybody_gave_it(names: list[OldNames], data: st.DataObject) -> None:
+    """``join_old_names`` is a union by conversation: whoever says them, in whatever order and however often."""
+    joined = join_old_names(names)
+    assert joined.keys() == {said.ref for said in names}
+    for ref, all_of_it in joined.items():
+        of_it = [said for said in names if said.ref == ref]
+        assert all_of_it == OldNames(
+            ref, tuple(sorted({i for s in of_it for i in s.ids})), tuple(sorted({t for s in of_it for t in s.tags}))
+        )
+    assert join_old_names([*data.draw(st.permutations(names)), *joined.values()]) == joined
+
+
 def test_changes_rules_examples() -> None:
     """Pin boundary/wire examples for rank constructors, malformed inc_state, erasure expansion, and peer planning."""
     assert split_source_key("dev\0a\0b") == ("dev", "a\0b")
@@ -2955,9 +3059,8 @@ def test_changes_rules_examples() -> None:
         source_device="dev-a",
         source_ref="codex_cli/s1",
     )
-    assert rank_for_folded(
-        replace(f_bare, catalog={**f_bare.catalog, "started_at": "", "ended_at": None}), "legacy"
-    ) == SessionRank(f_bare.session_id, "legacy", 0, "", "", "")
+    f_old = replace(f_bare, catalog={**f_bare.catalog, "source_kind": "legacy", "started_at": "", "ended_at": None})
+    assert rank_for_folded(f_old) == SessionRank(f_bare.session_id, "legacy", 0, "", "", "")
     assert candidate_beats(rf_big, rf_small)
 
     # parse_inc_state malformed rejection
@@ -2994,6 +3097,9 @@ def test_changes_rules_examples() -> None:
     )
     assert erased_refs_for("claude_code", "claude_code/sess-1", "") == ("session:claude_code/sess-1",)
     assert erased_refs_for("claude_code", "claude_code/", "bad id") == ()
+    ref = "session:claude_code/sess-1"
+    assert erased_refs_for(OLD_ROWS, imported_source(ref)) == (ref,)
+    assert [erased_refs_for(kind, imported_source(ref, kind)) for kind in (OLD_NAMES, OLD_MORE)] == [(), ()]
 
     # Cross-device erasure expansion
     k_er, k_peer, k_other = (

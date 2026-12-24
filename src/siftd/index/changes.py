@@ -14,11 +14,14 @@ from dataclasses import dataclass
 from typing import Any
 from urllib.parse import unquote
 
-from siftd.ids import canonical_sid, session_ref
+from siftd.ids import OLD_MORE, OLD_NAMES, canonical_sid, imported_ref, session_ref
 from siftd.index.folds import FoldedSession
 from siftd.index.stamp import canonical_json
 
 INC_STATE_KEYS = ("derived", "legacy_derived", "legacy_tags", "sources", "unsaid", "ws_remotes")
+
+#: Where a session comes from, the best last: ``siftd.db``, its rows in a vault (`siftd db import`), or a log.
+_SOURCE_KINDS = ("legacy", "imported", "vault")
 
 
 @dataclass(frozen=True, slots=True)
@@ -57,8 +60,28 @@ class Unsaid:
     """A conversation with nothing in it, as ``inc_state`` keeps it by canonical ref for the next ingest."""
 
     why: str  # _rules.nothing_said
-    legacy: bool  # siftd.db has it too: its aliases come back with it, which only a rebuild reads
+    legacy: bool  # it has an old id, which comes back with it; where siftd.db gave it, only a rebuild reads that
     kept: bool  # a person's tag was on it, so it is indexed
+
+
+@dataclass(frozen=True, slots=True)
+class OldNames:
+    """What ``siftd.db`` knew a conversation by: the ids it had there, and the tags that 0.17 put on by itself. They
+    stand whichever copy of the conversation is indexed."""
+
+    ref: str
+    ids: tuple[str, ...] = ()
+    tags: tuple[str, ...] = ()
+
+
+def join_old_names(names: Iterable[OldNames]) -> dict[str, OldNames]:
+    """All that several sources say of each conversation's old names, by its reference."""
+    joined: dict[str, OldNames] = {}
+    for said in names:
+        had = joined.get(said.ref, OldNames(said.ref))
+        ids, tags = {*had.ids, *said.ids}, {*had.tags, *said.tags}
+        joined[said.ref] = OldNames(said.ref, tuple(sorted(ids)), tuple(sorted(tags)))
+    return joined
 
 
 def decode_unsaid(raw: Mapping[str, Sequence[Any]]) -> dict[str, Unsaid]:
@@ -73,7 +96,7 @@ def count_unsaid(unsaid: Iterable[Unsaid]) -> dict[str, int]:
 
 def _rank_tuple(rank: SessionRank) -> tuple[int, int, str, str, str]:
     return (
-        1 if rank.source_kind == "vault" else 0,
+        _SOURCE_KINDS.index(rank.source_kind),
         rank.event_count,
         rank.activity_at,
         rank.source_device,
@@ -81,11 +104,11 @@ def _rank_tuple(rank: SessionRank) -> tuple[int, int, str, str, str]:
     )
 
 
-def rank_for_folded(folded: FoldedSession, source_kind: str = "vault") -> SessionRank:
+def rank_for_folded(folded: FoldedSession) -> SessionRank:
     """Build a :class:`SessionRank` from a freshly folded session."""
     return SessionRank(
         session_id=folded.session_id,
-        source_kind=source_kind,
+        source_kind=str(folded.catalog["source_kind"]),
         event_count=len(folded.events),
         activity_at=str(folded.catalog.get("ended_at") or folded.catalog.get("started_at") or ""),
         source_device=str(folded.catalog.get("source_device") or ""),
@@ -115,7 +138,8 @@ def rank_from_catalog(
 
 
 def candidate_beats(candidate: SessionRank, existing: SessionRank) -> bool:
-    """Return True iff ``candidate`` strictly outranks ``existing`` (vault always beats legacy)."""
+    """Return True iff ``candidate`` strictly outranks ``existing``: a log always beats the rows of ``siftd.db``, and
+    those in a vault the ones in the file."""
     return _rank_tuple(candidate) > _rank_tuple(existing)
 
 
@@ -258,8 +282,17 @@ def erased_ref_from_source(harness_name: str, source: str) -> str | None:
     return None
 
 
+def beside_a_log(source: str) -> bool:
+    """Whether a source is what ``siftd.db`` had of a conversation that is read from its log: the index takes from it
+    what that was called, and no more. It goes when the conversation is erased, and its own erasure is not the
+    conversation's: one that goes on after that is listed again."""
+    return source.startswith((f"{OLD_NAMES}/", f"{OLD_MORE}/"))
+
+
 def erased_refs_for(harness_name: str, source: str, key_sid: str | None = None) -> tuple[str, ...]:
     """Return all canonical session refs suppressed by erasing ``(harness_name, source)``."""
+    if (imported := imported_ref(source)) is not None:
+        return () if beside_a_log(source) else (imported,)
     refs: set[str] = set()
     if key_sid:
         with contextlib.suppress(ValueError):
@@ -282,7 +315,7 @@ def expand_erasures(
         _, src = split_source_key(key)
         info = decode_source_entry(src, entry)
         decoded[key] = info
-        if info.erased:
+        if info.erased and not beside_a_log(src):
             erased_sources.add(src)
             erased_refs.update(info.refs)
     newly_erased_peer_refs: set[str] = set()

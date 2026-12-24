@@ -161,11 +161,20 @@ group('the table', () => {
 });
 
 group('by when', () => {
-  test('beads to 1,200 kept, a horizon past that, wide or narrow; what a filter holds does not count, what is typed does not either', () => {
+  test('beads to 1,200 kept, a horizon past that, wide or narrow; what a filter holds does not count, nor what is typed, but a span being dragged does', () => {
     const items = world(1700, { every: DAY / 30 });
     const dense = (sizes: number[], over: Partial<TableInput> = {}) => holding(items, sizes, over).t.horizon;
     expect([dense([500]), dense([499]), dense([500], { width: 700 }), dense([499], { width: 700 })]).toEqual([false, true, false, true]);
-    expect([dense([0, 900], { drafting: true }), dense([], { openId: 'w9' })]).toEqual([true, false]);
+    expect([dense([], { openId: 'w9' }), dense([900], { drafting: true, draft: 'auth' }), dense([400], { drafting: true, draft: 'auth' })]).toEqual([false, false, true]);
+    expect([dense([900], { drafting: true, draft: 'on:2026-10-04..2026-10-19' }), dense([900], { drafting: true, draft: 'auth', arrange: 'plate' })]).toEqual([true, false]);
+  });
+
+  test('Return changes nothing in the pan but its place: what is typed is drawn as it will stand', () => {
+    const items = world(1700, { every: DAY / 30 }), draft = 'auth';
+    const typed = holding(items, [900], { drafting: true, draft }).t, stood = holding(items, [900], { stack: draft }).t;
+    const kept = all(typed).filter((i) => isKept(typed, i));
+    expect([typed.beads, stood.beads, kept.length]).toEqual([true, true, 800]);
+    expect(kept.filter((i) => Math.abs(typed.r[i]! - stood.r[i]!) > 0.75)).toEqual([]);
   });
 
   test('across is time: a bead at its minute or slid aside a little by its neighbours, a merged grain in its own column', () => {

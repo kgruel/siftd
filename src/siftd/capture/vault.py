@@ -3,6 +3,8 @@
 Layout: ``<harness>/<source_id>`` (lines, a :mod:`~siftd.capture.journal`, or a blob),
 ``.../side/<role>[/<name>]`` (blobs),
 and ``.../facts.json`` (harness facts, host facts, identity_path, side_manifest, source_path).
+What ``siftd db import`` took out of ``siftd.db`` lies beside them, a blob for each conversation
+(:func:`siftd.ids.imported_source`).
 Sync holds shared ``flock -s`` on ``vault.json`` (:func:`sync_lock`).
 """
 
@@ -44,6 +46,17 @@ from rawcask import TARGET, Address, Erased, Generation, Pass, Reader, Span, Vau
 from rawcask import Line as VaultLine
 
 from siftd.capture.journal import capture_journal, journaled, read_lines, said_lines
+from siftd.ids import (
+    OLD_KINDS,
+    OLD_MORE,
+    OLD_NAMES,
+    OLD_ROWS,
+    canonical_sid,
+    imported_ref,
+    imported_source,
+    parse_session_ref,
+    session_ref,
+)
 from siftd.paths import local_tz
 
 ENVELOPE_VERSION = 1
@@ -88,6 +101,18 @@ class DecodedEnvelope:
     peeled_held: bool = False
 
 
+@dataclass(frozen=True)
+class OldRows:
+    """A format that no harness wrote and harnesslog does not read: rows of ``siftd.db`` (:mod:`siftd.legacy.rows`)."""
+
+    name: str
+    lines: bool = False
+
+
+IMPORTS = tuple(OldRows(kind) for kind in OLD_KINDS)
+Format = Harness | OldRows
+
+
 @dataclass(frozen=True, slots=True)
 class ClassifiedSource:
     """Parsed vault source layout classification: primary, ``facts.json``, or ``side/<rel>``."""
@@ -96,6 +121,11 @@ class ClassifiedSource:
     harness_seg: str
     parent_source: str
     side_rel: str = ""
+
+    @property
+    def holds_conversation(self) -> bool:
+        """Whether it is what a conversation is read from: no side file, nor rows of ``siftd.db`` beside a log."""
+        return self.kind == "primary" and self.harness_seg not in (OLD_NAMES, OLD_MORE)
 
 
 def classify_vault_source(source: str) -> ClassifiedSource | None:
@@ -122,7 +152,7 @@ def classify_vault_source(source: str) -> ClassifiedSource | None:
 class ScannedSource:
     """One primary vault source with its pre-fetched primary, facts, and side generations."""
 
-    harness: Harness
+    harness: Format
     address: Address
     generation: Generation
     facts_generation: Generation | None
@@ -420,7 +450,7 @@ def capture_all(
     return results
 
 
-def list_primary_sources(vault: Vault, harness: Harness, *, device: str | None = None) -> list[Address]:
+def list_primary_sources(vault: Vault, harness: Format, *, device: str | None = None) -> list[Address]:
     """List primary sources for ``harness`` in ``vault``, excluding ``/side/...`` and ``/facts.json``."""
     expected_shape = "lines" if harness.lines else "blob"
     harness_seg = encode_segment(harness.name)
@@ -438,7 +468,7 @@ def list_primary_sources(vault: Vault, harness: Harness, *, device: str | None =
 def scan_vault_sources(
     vault: Vault,
     *,
-    harnesses: Iterable[Harness] = HARNESSES,
+    harnesses: Iterable[Format] = HARNESSES,
     device: str | None = None,
 ) -> list[ScannedSource]:
     """Walk ``vault`` once and fetch ``generation()`` once per primary, facts, and side source."""
@@ -826,6 +856,11 @@ def _read_erasures(vault: Reader) -> _Erasures:
     return _Erasures([gen for gen in found if gen.erased], stand_ins)
 
 
+def erased_from(vault: Reader) -> set[tuple[str, str]]:
+    """The sources that something was erased from, were it a line of an older generation, by device and source."""
+    return {(gen.address.device, gen.address.source) for gen in _read_erasures(vault).generations}
+
+
 def _is_covered(erased: Generation, copy: Generation) -> bool:
     """Whether ``copy`` already has erased every byte range that ``erased`` has, as far as it reaches."""
     return all(
@@ -884,6 +919,64 @@ def _erased_lines_in(
     return spans, unsure
 
 
+def _erased_beside_rows(vault: Reader, erased: Iterable[Generation]) -> tuple[list[Span], list[Address]]:
+    """The rows of ``siftd.db`` that are still there of a conversation which is erased whole, as a log or as such rows:
+    they are of that one conversation and older than its erasure, so they go. And the copies of which nobody can tell:
+    rows of a conversation that is erased in part, or went on since, and a log of one whose rows are erased, unless it
+    was erased with them and went on.
+    """
+    gone: set[str] = set()
+    in_part: set[str] = set()
+    logs: set[str] = set()
+    for gen in erased:
+        cls = classify_vault_source(gen.address.source)
+        if cls is None or cls.kind != "primary" or cls.harness_seg == OLD_NAMES:
+            continue  # nothing said is in it
+        imported = imported_ref(gen.address.source)
+        refs = {imported} if imported is not None else _named_by_log(gen.address.source)
+        if not gen.current or sum(size for _, size in gen.erased) < gen.through_byte:
+            in_part.update(imported_source(ref, kind) for ref in refs for kind in (OLD_ROWS, OLD_MORE))
+            continue
+        gone.update(imported_source(ref, kind) for ref in refs for kind in OLD_KINDS)
+        if imported is not None:
+            harness, sid = parse_session_ref(imported)
+            logs.add(f"{harness}/{encode_segment(sid)}")
+    if not gone and not in_part:
+        return [], []
+    spans: list[Span] = []
+    unsure: list[Address] = []
+    for at in vault.sources():
+        if at.source in gone:
+            spans += [Span(gen.address) for gen in _generations(vault, at) if not gen.erased]
+        elif at.source in in_part:
+            unsure += [gen.address for gen in _generations(vault, at) if not gen.erased]
+        elif not logs.isdisjoint(_copy_names(at.source)):
+            gens = _generations(vault, at)
+            if not _begins_erased(gens[0]):
+                unsure.append(gens[-1].address)
+    return spans, unsure
+
+
+def _begins_erased(gen: Generation) -> bool:
+    """Whether what is erased of a log is its beginning, as when it was erased whole and went on."""
+    end = 0
+    for first, size in sorted(gen.erased):
+        if first != end:
+            return False
+        end += size
+    return end > 0
+
+
+def _named_by_log(source: str) -> set[str]:
+    """The conversations that a log's name may be of, by reference."""
+    refs = set()
+    for name in _copy_names(source):
+        harness, _, sid = name.partition("/")
+        with contextlib.suppress(ValueError):
+            refs.add(session_ref(harness, canonical_sid(harness, unquote(sid))))
+    return refs
+
+
 def find_erased_copies(vault: Reader) -> tuple[list[Span], list[Address]]:
     """The lines that are proven to be a copy of what was erased elsewhere in ``vault``, which are still to be erased,
     and the copies that may hold more of it. It writes nothing."""
@@ -896,6 +989,9 @@ def find_erased_copies(vault: Reader) -> tuple[list[Span], list[Address]]:
             spans.update(dict.fromkeys(found))
             if more:
                 unsure.add(copy.address)
+    rows, untold = _erased_beside_rows(vault, erasures.generations)
+    spans.update(dict.fromkeys(rows))
+    unsure.update(untold)
     return list(spans), sorted(unsure, key=lambda at: str(at))
 
 
@@ -907,11 +1003,18 @@ def spread_erasures(vault: Vault) -> Erased:
     erased too, the text stays in the vault and in the index. The records go in this device's own erasure log.
     Run it after another device's captures or erasures arrive. It writes nothing when every copy agrees.
 
-    Only text proven to be the erased text is erased. ``held_by`` names the copies that may hold more of it.
+    Only text proven to be the erased text is erased, and what was imported from ``siftd.db`` of a conversation that is
+    erased whole. ``held_by`` names the copies that may hold more of it.
     """
     spans, unsure = find_erased_copies(vault)
     done = vault.erase_many(spans, reason=_SPREAD_REASON) if spans else Erased((), ())
     return Erased(done.removed, tuple(sorted({*done.held_by, *unsure}, key=lambda at: str(at))))
+
+
+def _folders(source: str) -> list[str]:
+    """The sources that ``source`` lies below, if they are any."""
+    parts = source.split("/")
+    return ["/".join(parts[:n]) for n in range(1, len(parts))]
 
 
 def erase_source(
@@ -925,27 +1028,48 @@ def erase_source(
     """Erase a line, generation, or whole source in every copy ``vault`` holds, and optionally settle chunks.
 
     A copy is another capture of the same log. What it says at the same line, word for word, is erased with it.
-    Of a journal, the lines stay that only name something (:func:`erase_conversations`).
+    Of a journal, the lines stay that only name something: by them the next capture knows what was erased, and adds a
+    row again only when it says something else.
     """
-    if (harness := journaled(address.source)) and _is_primary(address):
-        if address.line is None:
-            return erase_conversations(vault, address, None, reason=reason, settle=settle, gc=gc)
-        gen = vault.generation(_generation_of(address))
-        env = reconstruct_bundle(vault, harness, _generation_of(address), generation=gen)
-        if address.line <= gen.through_line and address.line not in {*said_lines(env.bundle, None), *env.erased_lines}:
-            raise ValueError(f"{address} only names what was captured, by which siftd knows what is erased")
-    whole = address.generation is None and address.line is None
-    children = vault.sources(device=address.device, prefix=f"{address.source}/") if whole else ()
-    erasing = [address, *children]
-    gens = [gen for at in erasing if not _is_facts(at) for gen in _generations(vault, _generation_of(at))]
-    own = {(at.device, at.source) for at in erasing} if whole else set()
+    return erase_sources(vault, [address], reason=reason, settle=settle, gc=gc)
+
+
+def erase_sources(
+    vault: Vault,
+    addresses: Iterable[Address],
+    *,
+    refs: Collection[str] | None = None,
+    reason: str = "",
+    settle: bool = True,
+    gc: bool = False,
+) -> Erased:
+    """:func:`erase_source` of several, all of them or none, going over the vault once for all.
+
+    With ``refs``, a journal loses what those conversations say and keeps the others. No other log can.
+    """
+    addresses = list(dict.fromkeys(addresses))
+    journals = [at for at in addresses if journaled(at.source) and _is_primary(at)]
+    spans = [span for at in journals for span in _said_in_journal(vault, at, refs)]
+    addresses = [at for at in addresses if at not in journals]
+    whole = {(at.device, at.source) for at in addresses if at.generation is None and at.line is None}
+    below = [at for at in vault.sources() if any((at.device, up) in whole for up in _folders(at.source))]
+    erasing = [*addresses, *below]
+    gens: dict[Address, Generation] = {}
+    lines: dict[Address, list[int | None]] = {}
+    for at in (at for at in erasing if not _is_facts(at)):
+        for gen in _generations(vault, _generation_of(at)):
+            gens[gen.address] = gen
+            lines.setdefault(gen.address, []).append(at.line)
+    own = whole | {(at.device, at.source) for at in below}
     copies = [
         span
-        for gen, copy in _copies_of(vault, gens)
+        for gen, copy in _copies_of(vault, gens.values())
         if (copy.address.device, copy.address.source) not in own
-        for span in _same_lines(vault, gen, address.line, copy)
+        for line in lines[gen.address]
+        for span in _same_lines(vault, gen, line, copy)
     ]
-    res = vault.erase_many([*map(Span, erasing), *copies], reason=reason)
+    spans += [*map(Span, erasing), *copies]
+    res = vault.erase_many(spans, reason=reason) if spans else Erased((), ())
     swept = vault.settle(gc=gc) if settle else ()
     return Erased(tuple(sorted({*res.removed, *swept})), res.held_by)
 
@@ -955,29 +1079,27 @@ def _is_primary(at: Address) -> bool:
     return cls is not None and cls.kind == "primary"
 
 
-def erase_conversations(
-    vault: Vault,
-    address: Address,
-    refs: Collection[str] | None,
-    *,
-    reason: str = "",
-    settle: bool = True,
-    gc: bool = False,
-) -> Erased:
-    """Erase what the conversations ``refs`` say, or with None all, in a journal and in every copy of it.
-
-    The lines stay that name a conversation or what was captured. By them the next capture knows what was erased, and
-    adds a row again only when it says something else.
-    """
-    harness = journaled(address.source)
-    if harness is None:
-        raise ValueError(f"{address} is no journal, and is erased whole")
-    gens = _generations(vault, address)
-    spans: list[Span] = []
+def _said_in_journal(vault: Vault, at: Address, refs: Collection[str] | None) -> Iterator[Span]:
+    """What there is to erase of a journal and of every copy of it, where the same rows are other lines: the line that
+    ``at`` names, or what the conversations ``refs`` say, or with None any."""
+    harness = journaled(at.source)
+    assert harness is not None
+    gens = _generations(vault, _generation_of(at))
+    text = None
+    if at.line is not None:
+        [gen] = gens
+        bundle = reconstruct_bundle(vault, harness, gen.address, generation=gen).bundle
+        named = next((line for line in bundle.lines if line.n == at.line), None)
+        text = named.data if named is not None else None
+        if text is not None and at.line not in said_lines(bundle, None):
+            raise ValueError(f"{at} only names what was captured, by which siftd knows what is erased")
+        yield Span(at)
+        if text is None:
+            return
     for gen in {gen.address: gen for gen in (*gens, *(copy for _, copy in _copies_of(vault, gens)))}.values():
-        env = reconstruct_bundle(vault, harness, Address(gen.address.device, gen.address.source), generation=gen)
-        said = set(said_lines(env.bundle, refs))
-        spans += _spans(line for line in vault.lines(gen.address) if line.address.line in said)
-    done = vault.erase_many(spans, reason=reason) if spans else Erased((), ())
-    swept = vault.settle(gc=gc) if settle else ()
-    return Erased(tuple(sorted({*done.removed, *swept})), done.held_by)
+        if text is not None:
+            yield from _spans(line for line in vault.lines(gen.address) if line.data == text)
+            continue
+        bundle = reconstruct_bundle(vault, harness, _generation_of(gen.address), generation=gen).bundle
+        said = set(said_lines(bundle, refs))
+        yield from _spans(line for line in vault.lines(gen.address) if line.address.line in said)

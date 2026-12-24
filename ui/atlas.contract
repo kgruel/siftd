@@ -130,6 +130,9 @@ component AtlasPage
   state boxH = 0
   // Nothing is known to be kept yet: no figure of it is said, not even a nought.
   derive bare = sieve.waits != "" and sieve.kept == 0
+  // The list's counts have the room its largest place needs, the same in every row whatever is kept.
+  derive largest = match first(sortBy(atlas.places, q => q.size, "desc")) { case some(p) => p.size, case none => 0 }
+  derive countsW = largest >= 10000 ? 93 : largest >= 1000 ? 79 : 66
   derive heed = gazOver >= 0 ? gazOver : gazIn >= 0 ? gazIn : (onCard or inCard) ? cardAt : -1
   // A name that stops printing under the pointer (a zoom or a sift steps it down) fires no leave: the App lets it go
   // (R5-1), and a name hovered before that let-go no longer counts.
@@ -449,5 +452,5 @@ component AtlasPage
                         if p.term != ""
                           text (p.head != "" ? `/ ${p.term}` : p.term) font-size=12.5 line-height="16px" color=(p.on ? "kept.ink" : p.kept > 0 ? "ink" : "ink.mute") min-width=0 overflow-wrap="anywhere"
                       text p.square class=Stamp color="ink.soft" flex="none" width=21 line-height="16px" testId=`gaz-square-${p.id}`
-                      text (bare ? "" : `${grouped(p.kept)}/${grouped(p.size)}`) class=Fact font-size=11 line-height="16px" color=(p.kept > 0 ? "ink.soft" : "ink.mute") flex="none" text-align="right" width=66
-                      text (bare ? "" : p.cost) class=Fact font-size=11 line-height="16px" color="ink.soft" flex="none" text-align="right" width=46
+                      text (bare ? "" : `${grouped(p.kept)}/${grouped(p.size)}`) class=Fact font-size=11 line-height="16px" color=(p.kept > 0 ? "ink.soft" : "ink.mute") flex="none" text-align="right" width=countsW
+                      text (bare ? "" : p.cost) class=Fact font-size=11 line-height="16px" color="ink.soft" flex="none" text-align="right" width=52

@@ -25,12 +25,17 @@ import re
 import string
 from pathlib import PurePosixPath
 from typing import TYPE_CHECKING
-from urllib.parse import unquote_to_bytes
+from urllib.parse import quote, unquote, unquote_to_bytes
 
 if TYPE_CHECKING:
     from harnesslog import SessionKey
 
 ID_VERSION = 1
+
+#: Under what `siftd db import` keeps the rows of ``siftd.db``, the database of siftd 0.17, in a vault: all of a
+#: conversation that nothing else has; and beside the log of one that siftd holds, only those that say what it was
+#: called, or all again where they say more than the log. No harness has a name with a dot in it.
+OLD_ROWS, OLD_NAMES, OLD_MORE = OLD_KINDS = ("siftd.db", "siftd.db-names", "siftd.db-more")
 
 _SESSION_PREFIX = "s_"
 _EVENT_PREFIX = "e_"
@@ -112,6 +117,28 @@ def parse_session_ref(ref: str) -> tuple[str, str]:
     if not m:
         raise ValueError(f"invalid canonical session ref: {ref!r}")
     return m.group(1), m.group(2)
+
+
+def imported_source(canonical_ref: str, kind: str = OLD_ROWS) -> str:
+    """The vault source for what ``siftd.db`` had of a conversation: ``siftd.db/<harness>%2F<sid>``.
+
+    It says whose rows they are also when they are erased, which is how an erased conversation stays gone.
+    """
+    harness, sid = parse_session_ref(canonical_ref)
+    return f"{kind}/{quote(f'{harness}/{sid}', safe='')}"
+
+
+def imported_ref(source: str) -> str | None:
+    """The conversation whose rows a vault source of ``siftd.db`` holds, of any kind; None for any other source."""
+    kind, _, name = source.partition("/")
+    if kind not in OLD_KINDS:
+        return None
+    ref = f"session:{unquote(name)}"
+    with contextlib.suppress(ValueError):
+        parse_session_ref(ref)
+        if imported_source(ref, kind) == source:
+            return ref
+    return None
 
 
 def session_id(canonical_ref: str, *, account: str | None = None) -> str:
