@@ -1020,11 +1020,20 @@ class CaptureEraseHeadlessMachine(RuleBasedStateMachine):
         else:
             damaged.write_bytes(was)
 
-    def _back_up_without_a_piece(self, whose: str | None, of: str, how: str, pick: int) -> None:
+    @rule(
+        whose=st.sampled_from((None, *PEOPLE)),
+        of=st.sampled_from(["source", "backup"]),
+        how=st.sampled_from(["missing", "empty", "cut", "altered"]),
+        pick=st.integers(0, 99),
+    )
+    @precondition(lambda self: self.cc_source or self.vs_source or self.roam_source)
+    def back_up_without_a_piece(self, whose: str | None, of: str, how: str, pick: int) -> None:
         """A chunk is gone or damaged, here or in the backup. Where the other side has it whole, the backup has it whole
         in the end; one that is as long as before it finds when it is to ``verify``. Where nobody has it, the backup
         says so of every log that needs it and of no other, and has all the rest."""
         sides = dict(zip(("source", "backup"), self._vaults(whose), strict=True))
+        if whose not in (None, *self.erased_in):
+            return
         if not (chunks := sorted(sides[of].glob("chunks/*/*.zst"))):
             return
         other_side = sides["backup" if of == "source" else "source"]
@@ -1047,7 +1056,8 @@ class CaptureEraseHeadlessMachine(RuleBasedStateMachine):
         assert (self._last_whole() == said) is bool(done.own_left_out or done.accounts_left_out or lost)
         if of == "source" or not had:
             piece.write_bytes(was)
-        for other in {None, *self.erased_in} - ({whose} if lost else set()):
+            self._back_up_whole()
+        for other in (None, *self.erased_in):
             self._is_kept_as_it_reads(other)
 
     def _ingest_a_folder_like_a_backup(self, folder: Path) -> None:
@@ -1106,13 +1116,6 @@ class CaptureEraseHeadlessMachine(RuleBasedStateMachine):
     @rule(
         taken_back=st.booleans(),
         damaged=st.none() | st.tuples(st.sampled_from((None, *PEOPLE)), st.sampled_from(["manifest", "erasures"])),
-        without=st.none()
-        | st.tuples(
-            st.sampled_from((None, *PEOPLE)),
-            st.sampled_from(["source", "backup"]),
-            st.sampled_from(["missing", "empty", "cut", "altered"]),
-            st.integers(0, 99),
-        ),
         in_place=st.booleans(),
         cut_off=st.booleans(),
         pushing=st.none() | st.tuples(st.sampled_from(PEOPLE), st.integers(1, 6)),
@@ -1123,7 +1126,6 @@ class CaptureEraseHeadlessMachine(RuleBasedStateMachine):
         self,
         taken_back: bool,
         damaged: tuple[str | None, str] | None,
-        without: tuple[str | None, str, str, int] | None,
         in_place: bool,
         cut_off: bool,
         pushing: tuple[str, int] | None,
@@ -1151,8 +1153,6 @@ class CaptureEraseHeadlessMachine(RuleBasedStateMachine):
             stands = {(path, path.stat().st_size) for path in target.rglob("*.*")}
             assert not cut_off or stands != stood, "a run that was cut off got no further than the one before it"
             stood = stands
-        if without is not None and without[0] in (None, *self.erased_in):
-            self._back_up_without_a_piece(*without)
         if pushing is not None and pushing[0] in self.erased_in:
             name, reads = pushing
             theirs = Store(*account_dirs(self.accounts, name), "hub")
