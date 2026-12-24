@@ -1157,7 +1157,9 @@ def test_ro_connection_snapshot_prevents_torn_reads_and_old_inode_776(
                 release_pre.set()
         return conn
 
-    os.utime(idx)  # as after a commit: the answer kept for the file as it stood does not stand in for a read
+    # As after a commit: the answer kept for the file as it stood does not stand in for a read. The clock may not have
+    # ticked since that answer.
+    os.utime(idx, ns=(idx.stat().st_atime_ns, idx.stat().st_mtime_ns + 1))
     try:
         with monkeypatch.context() as mp:
             mp.setattr(sqlite3, "connect", _pre_ready_776_connect)
